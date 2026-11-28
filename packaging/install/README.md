@@ -87,7 +87,7 @@ sandboxctl deploy plan --config deploy.yaml --observations observations.json --j
 
 The local target flag identifies the VM that runs the command. It reads local files, catalogs, unit status and the selected Worker probes. Combine reports from the VMs you administer using the same deployment configuration. Repeated `--target` or `--role` options select multiple values, and using both selects their intersection. Keep the cluster lock target's observation available for any plan selection.
 
-The catalog probes use a read-only snapshot and report unknown when SQLite has a nonempty WAL or rollback journal. An unreadable catalog or installation lock also produces an incomplete observation.
+For a managed release pin, catalog probes can read a stable copy of an active SQLite WAL from private scratch space. They report unknown when the catalog changes during the copy or a rollback journal is present. A legacy plan reports unknown for either nonempty journal. An unreadable catalog or installation lock also produces an incomplete observation.
 
 For a Worker that will serve saved files, set `worker.saved_files_unit` to the managed Worker service and select Worker schema 35 or later. The local observation inspects the service's mount namespace prerequisites, loop-control device and saved-reader tools. Use the enrolled Worker ID as the deployment target ID so a saved view's exact reader is matched to its original Worker.
 

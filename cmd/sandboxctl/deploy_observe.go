@@ -30,8 +30,10 @@ func newDeployObserver(fixturePath, localTarget string) (deploy.Observer, error)
 	default:
 		return nil, nil
 	}
-	return deploy.ObserverFunc(func(ctx context.Context, _ deploy.Config, target deploy.Target) (deploy.Observation, error) {
-		evidence, err := observe(ctx, deploymentObservationTarget(target))
+	return deploy.ObserverFunc(func(ctx context.Context, config deploy.Config, target deploy.Target) (deploy.Observation, error) {
+		observationTarget := deploymentObservationTarget(target)
+		observationTarget.CatalogWAL = config.Release != nil
+		evidence, err := observe(ctx, observationTarget)
 		if err != nil {
 			return deploy.Observation{}, err
 		}
