@@ -59,7 +59,13 @@ func (s *Store) MachineSpecPackages(ctx context.Context, machine string) ([]Mach
 }
 
 func capturedSpecPackages(ctx context.Context, q queryer, machine string) ([]MachineSpecPackage, error) {
-	return readSpecPackages(ctx, q, machine, "AND state='done'")
+	items, err := readSpecPackages(ctx, q, machine, "AND state='done' AND selected=1")
+	for i := range items {
+		// Retain the Task and execution provenance in snapshots. Stream output
+		// remains in the source record and out of portable capture metadata.
+		items[i].Stdout, items[i].Stderr = nil, nil
+	}
+	return items, err
 }
 
 func restoreCompletedSpecPackages(ctx context.Context, tx *sql.Tx, machine string, packages []MachineSpecPackage) error {

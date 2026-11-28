@@ -48,6 +48,7 @@ type machineSpecPlan struct {
 	configure      patchMachine
 	environment    *environment.Configuration
 	explicitExpiry bool
+	waitForRunning bool
 }
 
 type machineSpecResult struct {
@@ -200,7 +201,10 @@ func (s *Server) applyMachineSpec(w http.ResponseWriter, r *http.Request, p auth
 		}
 		var config json.RawMessage
 		if plan.configure.Resources != nil || plan.configure.Policy != nil {
-			config = lifecycle.JSON(plan.configure)
+			config = lifecycle.JSON(struct {
+				patchMachine
+				WaitForRunning bool `json:"machine_spec_wait_for_running,omitempty"`
+			}{plan.configure, plan.waitForRunning})
 		}
 		value, err := s.DB.WriteMachineSpecTx(ctx, tx, current, plan.Next, time.Now(), plan.explicitExpiry, config, p.ID, p.CredentialID)
 		if err != nil {
@@ -244,7 +248,9 @@ func (s *Server) applyMachineSpec(w http.ResponseWriter, r *http.Request, p auth
 				response.Status = "pending"
 			}
 		case "packages":
-			if slices.ContainsFunc(view.Packages, func(item registry.MachineSpecPackage) bool {
+			if slices.ContainsFunc(view.Packages, func(item registry.MachineSpecPackage) bool { return item.Selected && item.State == "failed" }) {
+				response.Status = "partial"
+			} else if slices.ContainsFunc(view.Packages, func(item registry.MachineSpecPackage) bool {
 				return item.Selected && (item.State == "pending" || item.State == "running")
 			}) {
 				response.Status = "pending"
@@ -274,6 +280,14 @@ func (s *Server) applyMachineSpec(w http.ResponseWriter, r *http.Request, p auth
 				response.Status = "unknown"
 			case !op.Terminal():
 				response.Status = "pending"
+			case op.State == registry.Succeeded && response.Status == "pending":
+				var result struct {
+					Status string `json:"status"`
+				}
+				if json.Unmarshal(op.Result, &result) == nil && result.Status == "applied" &&
+					!slices.ContainsFunc(receipt.Plan.Changes, func(change machineSpecChange) bool { return change.Path == "networks" || change.Path == "packages" }) {
+					response.Status = "applied"
+				}
 			}
 		}
 	}
