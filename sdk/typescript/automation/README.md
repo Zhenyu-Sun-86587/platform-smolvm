@@ -3,6 +3,9 @@
 Create a typed project with `sandboxctl run init`. Run the generated
 `heartbeat.run.ts` from a machine that has the Sandbox Platform Automation
 template installed. The CLI takes the file's absolute path inside the Guest.
+For editing on another machine, point `run init --automation-package` and
+`--client-package` to the corresponding npm tarballs. Run `npm install` and
+`npm run check` in the generated project.
 
 ```sh
 sandboxctl run /workspace/heartbeat.run.ts --machine MACHINE
