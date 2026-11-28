@@ -140,7 +140,7 @@ func (s *Server) createDesktopSession(w http.ResponseWriter, r *http.Request, p 
 			AND kind='vnc' AND public_host IS NULL AND public_port IS NULL`, request.ServiceID, mid).Scan(&session.serviceRev, &guestPort); err != nil {
 			return registry.MutationResult{}, err
 		}
-		if desktopProfile == templates.DesktopComputerUse && (guestPort != 5900 || binding.PowerState == registry.PowerStopped) {
+		if desktopProfile == templates.DesktopComputerUse && (guestPort != computerVNCGuestPort || binding.PowerState == registry.PowerStopped) {
 			return registry.MutationResult{}, &lifecycle.Failure{Code: "DESKTOP_NOT_READY", Message: "Start the machine and select its private VNC service on port 5900"}
 		}
 		if session.ID, err = registry.NewID("desk_"); err != nil {
@@ -198,13 +198,18 @@ func (s *Server) createDesktopSession(w http.ResponseWriter, r *http.Request, p 
 }
 
 func (s *Server) requiresDesktopSession(ctx context.Context, v service) (bool, error) {
-	if v.Protocol != "vnc" {
+	if v.Protocol != "vnc" && v.GuestPort != computerVNCGuestPort {
 		return false, nil
 	}
-	var enabled bool
-	err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM machines m JOIN templates t ON t.id=m.template_id
-		WHERE m.id=? AND m.deleted_at IS NULL AND json_extract(t.spec_json,'$.desktop_profile') IN (?,?))`, v.MachineID, templates.DesktopSoftwareVNC, templates.DesktopComputerUse).Scan(&enabled)
-	return enabled, err
+	profile, err := s.desktopProfile(ctx, v.MachineID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return v.Protocol == "vnc" && templates.HasDesktop(profile) ||
+		v.GuestPort == computerVNCGuestPort && profile == templates.DesktopComputerUse, nil
 }
 
 func (s *Server) desktopFor(ctx context.Context, id string, p auth.Principal) (desktopSession, error) {

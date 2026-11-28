@@ -20,7 +20,10 @@ import (
 	"sandbox-platform/internal/templates"
 )
 
-const desktopGuestCommand = "/usr/local/libexec/sandbox-desktop"
+const (
+	desktopGuestCommand  = "/usr/local/libexec/sandbox-desktop"
+	computerVNCGuestPort = 5900
+)
 
 var computerIdentifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
@@ -149,10 +152,16 @@ func (s *Server) checkComputerCredential(ctx context.Context, p auth.Principal, 
 	return nil
 }
 
-func (s *Server) computerBinding(ctx context.Context, machine string) (registry.Binding, error) {
+func (s *Server) desktopProfile(ctx context.Context, machine string) (string, error) {
 	var profile string
-	if err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT COALESCE(json_extract(t.spec_json,'$.desktop_profile'),'')
-		FROM machines m JOIN templates t ON t.id=m.template_id WHERE m.id=? AND m.deleted_at IS NULL`, machine).Scan(&profile); err != nil {
+	err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT COALESCE(json_extract(t.spec_json,'$.desktop_profile'),'')
+		FROM machines m JOIN templates t ON t.id=m.template_id WHERE m.id=? AND m.deleted_at IS NULL`, machine).Scan(&profile)
+	return profile, err
+}
+
+func (s *Server) computerBinding(ctx context.Context, machine string) (registry.Binding, error) {
+	profile, err := s.desktopProfile(ctx, machine)
+	if err != nil {
 		return registry.Binding{}, err
 	}
 	if profile != templates.DesktopComputerUse {
@@ -225,7 +234,7 @@ func (s *Server) callDesktopGuest(ctx context.Context, binding registry.Binding,
 	if result.ExitCode != 0 || json.Unmarshal([]byte(result.Stdout), &reply) != nil {
 		return reply, &lifecycle.Failure{Code: "DESKTOP_NOT_READY", Message: "The Guest desktop helper did not return a valid result"}
 	}
-	if reply.Screenshot != nil && reply.Screenshot.Data == "" {
+	if method != "screenshot-chunk" && reply.Screenshot != nil && reply.Screenshot.Data == "" {
 		var ref struct {
 			Screenshot computerScreenshotBlob `json:"screenshot"`
 		}

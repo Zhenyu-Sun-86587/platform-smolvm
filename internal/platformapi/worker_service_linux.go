@@ -11,6 +11,7 @@ import (
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/runtime/workerclient"
+	"sandbox-platform/internal/templates"
 )
 
 func workerServiceAttachment(ctx context.Context, worker workerclient.BindingControl, binding registry.Binding) (workerclient.NetworkAttachment, error) {
@@ -39,6 +40,16 @@ func (s *Server) editWorkerService(ctx context.Context, j *lifecycle.Job, worker
 		svc, err := s.requestedService(j)
 		if err != nil {
 			return err
+		}
+		if svc.GuestPort == computerVNCGuestPort {
+			profile, err := s.desktopProfile(ctx, svc.MachineID)
+			if err != nil {
+				return err
+			}
+			if profile == templates.DesktopComputerUse &&
+				(svc.Protocol != "vnc" || svc.PublicHost != "" || svc.PublicPort != 0) {
+				return &lifecycle.Failure{Code: "DESKTOP_SESSION_REQUIRED", Message: "The managed Desktop port requires a private VNC service"}
+			}
 		}
 		if j.Binding.PowerState == registry.PowerStopped && j.Binding.ExecutionEpoch == 0 && svc.Protocol == "vnc" {
 			if err := s.admitOfflineDesktopService(ctx, j, svc); err != nil {

@@ -10,7 +10,8 @@ root=$(cd "$1" && pwd)
 src=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 for program in /usr/lib/xorg/Xorg /usr/bin/openbox /usr/bin/x11vnc /usr/bin/thunar \
     /usr/bin/xdotool /usr/bin/xterm /usr/bin/python3 /usr/bin/xrandr /usr/bin/xauth \
-    /usr/bin/dbus-run-session /usr/bin/import /usr/bin/xprop /usr/bin/xclip /usr/bin/xfconf-query; do
+    /usr/bin/dbus-run-session /usr/bin/import /usr/bin/xprop /usr/bin/xclip /usr/bin/xfconf-query \
+    /usr/bin/xrdb /usr/sbin/ip /usr/bin/ss; do
     if ! chroot "$root" /usr/bin/test -x "$program"; then
         echo "Desktop dependency missing from template root: $program" >&2
         exit 1
