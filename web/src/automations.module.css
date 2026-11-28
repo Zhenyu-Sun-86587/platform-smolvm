@@ -1,0 +1,100 @@
+.page, .detail, .subsection {
+  display: grid;
+  min-width: 0;
+  gap: 1rem;
+}
+.detail, .toolbar, .jobs {
+  padding: 1rem;
+}
+.toolbar, .metadata, .tabs, .rename {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.toolbar { justify-content: space-between; }
+.metadata { gap: 1rem; }
+.metadata a, .list a { display: inline-flex; align-items: center; gap: 0.25rem; }
+.search {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 100%;
+}
+.search input { width: min(100%, 18rem); }
+.jobs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 0.75rem; }
+.jobs:empty { display: none; }
+.job, .node {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  color: inherit;
+  background: var(--card);
+  cursor: pointer;
+}
+.job {
+  display: grid;
+  gap: 0.4rem;
+  min-width: 0;
+  padding: 0.75rem;
+  text-align: left;
+}
+.job:hover, .job[aria-pressed="true"], .node:hover, .node[aria-pressed="true"] {
+  border-color: var(--primary);
+}
+.jobTitle { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.35rem; }
+.job code, .detail code { overflow-wrap: anywhere; }
+.subsection { gap: 0.65rem; }
+.subsection h3 { margin: 0; }
+.list { list-style: none; margin: 0; padding: 0; }
+.list:empty { display: none; }
+.list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.6rem;
+  border-bottom: 1px solid var(--border);
+  padding: 0.45rem 0;
+}
+.list pre, .logs { white-space: pre-wrap; overflow-wrap: anywhere; }
+.logs {
+  max-height: 18rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.8rem;
+  margin: 0;
+  background: var(--muted);
+}
+.viewport {
+  overflow: auto;
+  max-height: 29rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--muted);
+}
+.graph { position: absolute; transform-origin: top left; }
+.edge {
+  position: absolute;
+  height: 2px;
+  background: var(--primary);
+  opacity: 0.6;
+  transform-origin: left center;
+}
+.edge::after {
+  content: "";
+  position: absolute;
+  left: 60%;
+  top: -3px;
+  width: 8px;
+  height: 8px;
+  border: solid var(--primary);
+  border-width: 2px 2px 0 0;
+  transform: rotate(45deg);
+}
+.node {
+  position: absolute;
+  width: 180px;
+  min-height: 54px;
+  padding: 0.45rem;
+  overflow-wrap: anywhere;
+}
