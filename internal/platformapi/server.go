@@ -370,6 +370,7 @@ func list[T any](w http.ResponseWriter, r *http.Request, items []T, id func(T) s
 }
 func (s *Server) routes() {
 	s.deviceAuthorizationRoutes()
+	s.localBridgeRoutes()
 	s.RegisterAccountRoutes(s.accounts)
 	s.environmentRoutes()
 	s.workerRoutes()

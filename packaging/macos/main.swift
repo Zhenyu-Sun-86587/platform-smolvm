@@ -2,6 +2,7 @@ import AppKit
 
 struct MenuSettings {
     let cli: CLI
+    let profile: String
     let menuIcon: URL
 
     init() throws {
@@ -20,28 +21,75 @@ struct MenuSettings {
         guard FileManager.default.isExecutableFile(atPath: cli.path) else {
             throw CLIError(message: "Sandbox Menu.app is missing its sandboxctl executable.")
         }
+        let environment = ProcessInfo.processInfo.environment
         let defaultConfig = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                         appropriateFor: nil, create: false).appendingPathComponent("sandboxctl")
-        let config = options["--config-dir"].map { URL(fileURLWithPath: $0) } ?? defaultConfig
-        let brand = options["--brand-dir"].map { URL(fileURLWithPath: $0) } ?? config.appendingPathComponent("brand")
-        self.cli = CLI(executable: cli, options: ["--profile", options["--profile"] ?? "default", "--config-dir", config.path])
-        self.menuIcon = brand.appendingPathComponent("menu-icon.png")
+        let config = (options["--config-dir"] ?? environment["SANDBOXCTL_CONFIG_DIR"])
+            .map { URL(fileURLWithPath: $0) } ?? defaultConfig
+        let brand = (options["--brand-dir"] ?? environment["SANDBOXCTL_BRAND_DIR"])
+            .map { URL(fileURLWithPath: $0) } ?? config.appendingPathComponent("brand")
+        profile = options["--profile"] ?? environment["SANDBOX_PROFILE"] ?? "default"
+        self.cli = CLI(executable: cli, options: ["--profile", profile, "--config-dir", config.path])
+        menuIcon = brand.appendingPathComponent("menu-icon.png")
     }
 }
 
-final class SandboxMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
+@MainActor
+final class SandboxMenu: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
+    private enum Page {
+        case workspaces
+        case create([Template], URL)
+        case power(PowerAction, URL)
+        case settings
+        case devices(DeviceList)
+    }
+
+    private struct PowerAction {
+        let machine: Machine
+        let title: String
+        let verb: String
+        let detail: String
+        var extra: [String] = []
+        var enabled = true
+    }
+
+    private struct Inventory {
+        let daemon: Result<DaemonStatus, Error>
+        let profile: Result<Profile, Error>
+        let machines: Result<[Machine], Error>
+    }
+
     private let settings: MenuSettings
+    private let defaults = UserDefaults.standard
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    private let menu = NSMenu()
+    private let popover = NSPopover()
     private let worker = DispatchQueue(label: "org.smolvm.sandbox-menu.cli", qos: .userInitiated)
+    private let terminalLauncher = TerminalLauncher()
+    private let search = NSSearchField(frame: .zero)
+    private let machineList = ScrollColumn()
+    private lazy var dashboard = MenuPopover { [weak self] in self?.refreshFromButton() }
+    private lazy var newWorkspace = ActionButton("New Workspace", symbol: "plus") { [weak self] _ in self?.loadTemplates() }
     private var timer: Timer?
-    private var origin: URL?
+    private var page = Page.workspaces
+    private var profile: Profile?
     private var machines: [Machine] = []
-    private var saved = false
-    private var problem: String?
+    private var daemonStatus: DaemonStatus?
+    private var daemonProblem: String?
+    private var inventoryProblem: String?
     private var busy: String?
+    private var feedback: String?
+    private var terminalProgress: String?
     private var lastRefresh = Date.distantPast
-    private var showingDialog = false
+
+    private var terminalChoice: TerminalChoice {
+        get { TerminalChoice(rawValue: defaults.string(forKey: "terminalChoice") ?? "") ?? .terminal }
+        set { defaults.set(newValue.rawValue, forKey: "terminalChoice") }
+    }
+
+    private var customTerminal: CustomTerminal {
+        CustomTerminal(executable: defaults.string(forKey: "customTerminalExecutable") ?? "",
+                       arguments: defaults.stringArray(forKey: "customTerminalArguments") ?? [CustomTerminal.scriptArgument])
+    }
 
     init(settings: MenuSettings) {
         self.settings = settings
@@ -49,237 +97,286 @@ final class SandboxMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        menu.delegate = self
-        menu.autoenablesItems = false
-        item.menu = menu
+        popover.behavior = .transient
+        popover.contentViewController = dashboard
+        popover.contentSize = MenuPopover.contentSize
         let icon = NSImage(contentsOf: settings.menuIcon)
         icon?.size = NSSize(width: 16, height: 16)
         icon?.isTemplate = true
         item.button?.image = icon ?? NSImage(systemSymbolName: "shippingbox", accessibilityDescription: "Sandbox Platform")
         item.button?.setAccessibilityLabel("Sandbox Platform")
         item.button?.imagePosition = .imageLeading
+        item.button?.target = self
+        item.button?.action = #selector(togglePopover)
+
+        search.placeholderString = "Search workspaces"
+        search.setAccessibilityLabel("Search workspaces")
+        search.delegate = self
+        renderPage()
         let timer = Timer(timeInterval: 20, repeats: true) { [weak self] _ in
-            DispatchQueue.main.async { self?.refresh() }
+            DispatchQueue.main.async {
+                guard let self, self.popover.isShown, case .workspaces = self.page else { return }
+                self.refresh()
+            }
         }
         self.timer = timer
         RunLoop.main.add(timer, forMode: .common)
         refresh()
     }
 
-    func menuWillOpen(_ menu: NSMenu) {
-        if Date().timeIntervalSince(lastRefresh) > 4 {
-            refresh()
-        }
-    }
-
     func applicationWillTerminate(_ notification: Notification) {
         timer?.invalidate()
     }
 
-    private func rebuildMenu() {
-        menu.removeAllItems()
-        let running = machines.filter { $0.powerState == "running" }.count
-        item.button?.title = running > 0 ? String(running) : ""
-        item.button?.toolTip = running > 0 ? "\(running) running workspaces" : "Sandbox Platform"
-
-        if let origin {
-            menu.addItem(label(origin.host ?? "Sandbox Platform"))
-        } else {
-            menu.addItem(label("Sandbox Platform"))
-        }
-        if let busy {
-            menu.addItem(label(busy))
-        }
-        if let problem {
-            let error = actionItem("Show Error…", #selector(showProblem))
-            error.toolTip = problem
-            menu.addItem(error)
-        }
-        menu.addItem(.separator())
-
-        if machines.isEmpty && busy == nil && problem == nil {
-            menu.addItem(label(saved ? "No workspaces" : "Sign in to see workspaces"))
-        }
-        for machine in machines {
-            let row = NSMenuItem(title: "\(machine.name)  ·  \(machine.status)", action: nil, keyEquivalent: "")
-            row.submenu = machineMenu(machine)
-            row.isEnabled = busy == nil
-            menu.addItem(row)
-        }
-
-        menu.addItem(.separator())
-        menu.addItem(actionItem("New Workspace…", #selector(create), enabled: saved && origin != nil && busy == nil))
-        menu.addItem(actionItem(saved ? "Update Login in Terminal…" : "Sign In in Terminal…",
-                                #selector(signIn), enabled: busy == nil))
-        menu.addItem(actionItem("Refresh", #selector(refreshNow), enabled: busy == nil, key: "r"))
-        menu.addItem(.separator())
-        menu.addItem(actionItem("Quit Sandbox Menu", #selector(quit), key: "q"))
+    func controlTextDidChange(_ notification: Notification) {
+        if let field = notification.object as? NSSearchField, field === search { updateMachines() }
     }
 
-    private func machineMenu(_ machine: Machine) -> NSMenu {
-        let submenu = NSMenu()
-        submenu.autoenablesItems = false
-        if ["running", "standby", "hibernated"].contains(machine.powerState) {
-            submenu.addItem(actionItem("Open Terminal", #selector(connect(_:)), value: machine.terminalArguments))
+    @objc private func togglePopover() {
+        if popover.isShown {
+            popover.performClose(self)
+            return
         }
-        let website = actionItem("Open Website", #selector(openWebsite(_:)), value: machine.website,
-                                 enabled: machine.website != nil)
-        website.toolTip = machine.website?.absoluteString
-        submenu.addItem(website)
-        submenu.addItem(actionItem("Open in Console", #selector(openConsole(_:)), value: machine.machineId))
-        if machine.operationInProgress { return submenu }
-
-        submenu.addItem(.separator())
-        switch machine.powerState {
-        case "running":
-            submenu.addItem(powerItem("Standby", "standby", machine, enabled: machine.supports("lifecycle.standby")))
-            submenu.addItem(powerItem("Hibernate", "hibernate", machine, enabled: machine.supports("state.hibernate")))
-            submenu.addItem(powerItem("Stop", "stop", machine))
-        case "standby":
-            submenu.addItem(powerItem("Wake", "wake-full", machine, extra: ["--from", "standby"],
-                                      enabled: machine.supports("lifecycle.standby_wake")))
-            submenu.addItem(powerItem("Hibernate", "hibernate", machine, enabled: machine.supports("state.hibernate")))
-            submenu.addItem(powerItem("Stop", "stop", machine))
-        case "hibernated":
-            submenu.addItem(powerItem("Wake", "wake-full", machine, extra: ["--from", "hibernated"]))
-            submenu.addItem(powerItem("Stop", "stop", machine))
-        case "stopped":
-            submenu.addItem(powerItem("Start", "cold-start", machine))
-        default:
-            submenu.addItem(label("Waiting for a reported power state"))
+        guard let button = item.button else { return }
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        if case .workspaces = page {
+            dashboard.view.window?.makeFirstResponder(search)
+            if Date().timeIntervalSince(lastRefresh) > 4 { refresh() }
         }
-        return submenu
     }
 
-    private func label(_ title: String) -> NSMenuItem {
-        let row = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        row.isEnabled = false
-        return row
-    }
-
-    private func actionItem(_ title: String, _ action: Selector, value: Any? = nil,
-                            enabled: Bool = true, key: String = "") -> NSMenuItem {
-        let row = NSMenuItem(title: title, action: action, keyEquivalent: key)
-        row.target = self
-        row.representedObject = value
-        row.isEnabled = enabled
-        return row
-    }
-
-    private struct PowerAction {
-        let title: String
-        let verb: String
-        let machine: Machine
-        let extra: [String]
-    }
-
-    private func powerItem(_ title: String, _ verb: String, _ machine: Machine,
-                           extra: [String] = [], enabled: Bool = true) -> NSMenuItem {
-        actionItem(title, #selector(changePower(_:)), value: PowerAction(title: title, verb: verb, machine: machine, extra: extra),
-                   enabled: enabled)
-    }
-
-    private func perform<Value>(_ status: String, work: @escaping (CLI) throws -> Value,
-                                done: @escaping (Result<Value, Error>) -> Void) {
-        guard busy == nil else { return }
-        busy = status
-        rebuildMenu()
-        let cli = settings.cli
-        worker.async {
-            let result = Result { try work(cli) }
-            DispatchQueue.main.async {
-                self.busy = nil
-                done(result)
-                self.rebuildMenu()
-            }
-        }
+    private func refreshFromButton() {
+        feedback = nil
+        refresh()
     }
 
     private func refresh() {
-        guard !showingDialog else { return }
-        struct Inventory {
-            let profile: Profile
-            let machines: [Machine]
-            let error: String?
-        }
-        perform("Refreshing…", work: { cli in
-            let profile: Profile = try cli.read(["profile", "status"])
-            guard profile.saved, let origin = profile.origin else {
-                return Inventory(profile: profile, machines: [], error: nil)
+        perform("Refreshing…", preservingFeedback: true, work: { cli in
+            let daemon = Result { try cli.daemon(["status"]) }
+            let profile: Result<Profile, Error>
+            switch daemon {
+            case .success(let status): profile = .success(status.identity)
+            case .failure: profile = Result { try cli.read(["profile", "status"]) }
             }
-            do {
-                let machines: [Machine] = try cli.list(["machines", "list"], at: origin)
-                return Inventory(profile: profile, machines: machines.sorted {
-                    $0.name.localizedStandardCompare($1.name) == .orderedAscending
-                }, error: nil)
-            } catch {
-                return Inventory(profile: profile, machines: [], error: error.localizedDescription)
+            let machines = Result {
+                let selected = try profile.get()
+                guard selected.saved, let origin = selected.origin else { return [Machine]() }
+                return try cli.list(["machines", "list"], at: origin) as [Machine]
             }
+            return Inventory(daemon: daemon, profile: profile, machines: machines)
         }, done: { result in
+            guard case .success(let inventory) = result else { return }
             self.lastRefresh = Date()
-            switch result {
-            case .success(let inventory):
-                self.origin = inventory.profile.origin
-                self.saved = inventory.profile.saved
-                self.machines = inventory.machines
-                self.problem = inventory.error
+            self.daemonStatus = try? inventory.daemon.get()
+            self.daemonProblem = nil
+            if case .failure(let error) = inventory.daemon {
+                self.daemonProblem = error.localizedDescription
+            }
+
+            let previousProfile = self.profile
+            self.profile = try? inventory.profile.get()
+            let previousMachines = self.machines
+            switch inventory.machines {
+            case .success(let values):
+                self.inventoryProblem = nil
+                self.machines = values.sorted {
+                    $0.name.localizedStandardCompare($1.name) == .orderedAscending
+                }
             case .failure(let error):
-                self.origin = nil
-                self.saved = false
-                self.machines = []
-                self.problem = error.localizedDescription
+                self.inventoryProblem = error.localizedDescription
+                if self.profile != previousProfile { self.machines = [] }
+            }
+
+            switch self.page {
+            case .workspaces:
+                if self.profile != previousProfile || self.machines != previousMachines || self.machines.isEmpty {
+                    self.updateMachines(preservingScroll: true)
+                }
+            case .settings:
+                self.renderPage()
+            default:
+                break
             }
         })
     }
 
-    @objc private func refreshNow() { refresh() }
-    @objc private func quit() { NSApp.terminate(self) }
-
-    @objc private func showProblem() {
-        if let problem { showAlert("Sandbox Platform", problem) }
+    private func updateChrome() {
+        let count = profile?.saved == true && inventoryProblem == nil
+            ? machines.filter { $0.powerState == "running" }.count : nil
+        item.button?.title = count.map { $0 > 0 ? String($0) : "" } ?? ""
+        item.button?.toolTip = count.map { "\($0) running workspaces" } ?? "Sandbox Platform"
+        let daemon = daemonStatus?.description ?? (daemonProblem == nil ? "Checking daemon…" : "Daemon status unavailable")
+        dashboard.updateHeader(profile: profile?.profile ?? settings.profile, origin: profile?.origin,
+                               daemon: daemon, count: count, busy: busy != nil)
+        let connectionProblem = inventoryProblem == nil ? nil : (machines.isEmpty
+            ? "Couldn’t load workspaces." : "Workspace list is out of date.")
+        let progress = terminalProgress ?? busy
+        dashboard.updateNotice(progress ?? feedback ?? connectionProblem,
+                               isError: progress == nil && feedback == nil && inventoryProblem != nil)
+        newWorkspace.isEnabled = busy == nil && profile?.saved == true && inventoryProblem == nil
+        if progress == nil, feedback == nil, inventoryProblem != nil {
+            dashboard.setNoticeAction { [weak self] in self?.showInventoryProblem() }
+        } else {
+            dashboard.setNoticeAction(nil)
+        }
     }
 
-    @objc private func signIn() { openTerminal(["login", "--no-ssh-config"]) }
-
-    @objc private func connect(_ sender: NSMenuItem) {
-        guard let arguments = sender.representedObject as? [String], let origin else { return }
-        openTerminal(arguments, at: origin)
+    private func renderPage() {
+        switch page {
+        case .workspaces:
+            updateMachines()
+            let settingsButton = ActionButton("Settings", symbol: "gearshape") { [weak self] _ in self?.show(.settings) }
+            let hide = ActionButton("Hide") { _ in NSApp.terminate(nil) }
+            hide.toolTip = "Hide Sandbox Menu. Reopen with sandboxctl menubar."
+            dashboard.setPage(body: column([search, machineList], spacing: 8),
+                              footer: row([newWorkspace, filler(), settingsButton, hide]))
+        case .create(let templates, let origin):
+            renderCreate(templates, at: origin)
+        case .power(let action, let origin):
+            renderPower(action, at: origin)
+        case .settings:
+            renderSettings()
+        case .devices(let devices):
+            renderDevices(devices)
+        }
+        updateChrome()
     }
 
-    @objc private func openConsole(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String, let origin,
-              var url = URLComponents(url: origin, resolvingAgainstBaseURL: false) else { return }
-        url.path = "/"
-        url.fragment = "/machines/" + id
-        if let target = url.url, !NSWorkspace.shared.open(target) {
-            showAlert("Couldn't Open Console", target.absoluteString)
+    private func show(_ page: Page) {
+        self.page = page
+        renderPage()
+    }
+
+    private func updateMachines(preservingScroll: Bool = false) {
+        let searchText = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = machines.filter {
+            searchText.isEmpty || $0.name.localizedStandardContains(searchText)
+                || $0.machineId.localizedStandardContains(searchText)
+        }
+        if matches.isEmpty {
+            var rows: [NSView] = []
+            if profile?.saved == true {
+                let message: String
+                if inventoryProblem != nil { message = "Workspaces are unavailable." }
+                else if machines.isEmpty { message = "No workspaces yet." }
+                else { message = "No matching workspaces." }
+                rows.append(label(message, color: .secondaryLabelColor))
+            } else {
+                rows.append(label(profile == nil ? "Checking profile…" : "Sign in to this profile to see your workspaces.",
+                                  color: .secondaryLabelColor, wrapping: true))
+                if profile != nil {
+                    rows.append(row([ActionButton("Sign In", symbol: "person.crop.circle") { [weak self] _ in
+                        self?.signIn()
+                    }, filler()]))
+                }
+            }
+            machineList.replaceRows(rows, preservingScroll: preservingScroll)
+            return
+        }
+        machineList.replaceRows(matches.map(makeRow), preservingScroll: preservingScroll)
+    }
+
+    private func makeRow(_ machine: Machine) -> NSView {
+        let connect = ActionButton("Connect") { [weak self] _ in
+            guard let self, let origin = self.profile?.origin else { return }
+            self.openTerminal(machine.terminalArguments, at: origin, subject: machine.name)
+        }
+        connect.isEnabled = machine.canConnect
+        connect.setAccessibilityLabel("Connect to \(machine.name)")
+        let open = ActionButton("Open") { [weak self] _ in self?.openConsole(machine) }
+        open.toolTip = "Open in Console"
+        open.setAccessibilityLabel("Open \(machine.name) in Console")
+        let overflow = ActionButton("", symbol: "ellipsis") { [weak self] button in self?.showActions(machine, from: button) }
+        overflow.toolTip = "More workspace actions"
+        overflow.setAccessibilityLabel("More actions for \(machine.name)")
+        return WorkspaceRow(machine, actions: [connect, open, overflow])
+    }
+
+    private func showActions(_ machine: Machine, from button: NSButton) {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let website = NSMenuItem(title: "Open Website", action: #selector(openWebsite(_:)), keyEquivalent: "")
+        website.target = self
+        website.representedObject = machine.website
+        website.isEnabled = machine.website != nil
+        menu.addItem(website)
+
+        let actions = powerActions(for: machine)
+        if !actions.isEmpty { menu.addItem(.separator()) }
+        for action in actions {
+            let item = NSMenuItem(title: action.title, action: #selector(confirmPower(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = action
+            item.isEnabled = action.enabled && busy == nil && inventoryProblem == nil
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: .zero, in: button)
+    }
+
+    private func powerActions(for machine: Machine) -> [PowerAction] {
+        guard !machine.operationInProgress else { return [] }
+        let stop = PowerAction(machine: machine, title: "Stop", verb: "stop",
+                               detail: "The workspace will shut down and in-memory work may be lost.")
+        let hibernate = PowerAction(machine: machine, title: "Hibernate", verb: "hibernate",
+                                    detail: "Save execution state and release the running VM.",
+                                    enabled: machine.supports("state.hibernate"))
+        switch machine.powerState {
+        case "running":
+            return [PowerAction(machine: machine, title: "Standby", verb: "standby",
+                                detail: "Pause the workspace and keep its live state on the host.",
+                                enabled: machine.supports("lifecycle.standby")), hibernate, stop]
+        case "standby":
+            return [PowerAction(machine: machine, title: "Wake", verb: "wake-full",
+                                detail: "Resume the workspace from standby.", extra: ["--from", "standby"],
+                                enabled: machine.supports("lifecycle.standby_wake")), hibernate, stop]
+        case "hibernated":
+            return [PowerAction(machine: machine, title: "Wake", verb: "wake-full",
+                                detail: "Restore the workspace from its hibernated state.", extra: ["--from", "hibernated"]), stop]
+        case "stopped":
+            return [PowerAction(machine: machine, title: "Start", verb: "cold-start", detail: "Start the workspace.")]
+        default:
+            return []
         }
     }
 
     @objc private func openWebsite(_ sender: NSMenuItem) {
-        guard let target = sender.representedObject as? URL else { return }
-        if !NSWorkspace.shared.open(target) {
-            showAlert("Couldn't Open Website", target.absoluteString)
-        }
+        guard let website = sender.representedObject as? URL else { return }
+        open(website, title: "Couldn’t Open Website")
     }
 
-    @objc private func create() {
-        guard let origin else { return }
+    private func openConsole(_ machine: Machine) {
+        guard let origin = profile?.origin, var url = URLComponents(url: origin, resolvingAgainstBaseURL: false) else { return }
+        url.path = "/"
+        url.fragment = "/machines/" + machine.machineId
+        if let target = url.url { open(target, title: "Couldn’t Open \(machine.name)") }
+    }
+
+    private func open(_ url: URL, title: String) {
+        if NSWorkspace.shared.open(url) { popover.performClose(self) }
+        else { showAlert(title, url.absoluteString) }
+    }
+
+    private func loadTemplates() {
+        guard let origin = profile?.origin else { return }
         perform("Loading templates…", work: { cli in
             try cli.list(["templates", "list"], at: origin) as [Template]
         }, done: { result in
             switch result {
             case .success(let templates):
-                self.showCreateDialog(templates, at: origin)
+                guard case .workspaces = self.page else { return }
+                self.show(.create(templates, origin))
             case .failure(let error):
-                self.showAlert("Couldn't Load Templates", error.localizedDescription)
+                self.showAlert("Couldn’t Load Templates", error.localizedDescription)
             }
         })
     }
 
-    private func showCreateDialog(_ templates: [Template], at origin: URL) {
+    private func renderCreate(_ templates: [Template], at origin: URL) {
+        let cancel = ActionButton("Cancel") { [weak self] _ in self?.show(.workspaces) }
+        let title = label("New Workspace", size: 17, weight: .semibold)
         guard !templates.isEmpty else {
-            showAlert("No Registered Templates", "Register a template before creating a workspace.")
+            dashboard.setPage(body: column([title, label("Register a template before creating a workspace."), NSView()]),
+                              footer: row([cancel, filler()]))
             return
         }
         let name = NSTextField(string: "")
@@ -288,116 +385,331 @@ final class SandboxMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let choice = NSPopUpButton(frame: .zero, pullsDown: false)
         choice.setAccessibilityLabel("Template")
         choice.addItems(withTitles: templates.map { "\($0.name) (\($0.templateId))" })
-        let form = NSStackView(views: [name, choice])
-        form.orientation = .vertical
-        form.alignment = .leading
-        form.spacing = 8
-        form.translatesAutoresizingMaskIntoConstraints = false
-        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 60))
-        accessory.addSubview(form)
-        NSLayoutConstraint.activate([
-            form.leadingAnchor.constraint(equalTo: accessory.leadingAnchor),
-            form.trailingAnchor.constraint(equalTo: accessory.trailingAnchor),
-            form.topAnchor.constraint(equalTo: accessory.topAnchor),
-            name.widthAnchor.constraint(equalTo: form.widthAnchor),
-            choice.widthAnchor.constraint(equalTo: form.widthAnchor)
-        ])
-
-        let alert = NSAlert()
-        alert.messageText = "New Workspace"
-        alert.accessoryView = accessory
-        alert.addButton(withTitle: "Create")
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = name
-        while present(alert) == .alertFirstButtonReturn {
+        let create = ActionButton("Create Workspace", symbol: "plus") { [weak self] _ in
+            guard let self else { return }
             let value = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !value.isEmpty, templates.indices.contains(choice.indexOfSelectedItem) else {
-                alert.informativeText = "Enter a name and select a template."
-                continue
+                self.showAlert("Enter a Workspace Name", "A name and a template are required.")
+                return
             }
             let template = templates[choice.indexOfSelectedItem]
             var command = ["machines", "create", "--template", template.templateId]
-            if let mode = template.spec?.bootMode, ["system", "oci"].contains(mode) {
-                command += ["--boot-mode", mode]
-            }
-            mutate(command + ["--", value], title: "Creating workspace…", at: origin)
-            return
+            if let mode = template.spec?.bootMode, ["system", "oci"].contains(mode) { command += ["--boot-mode", mode] }
+            self.mutate(command + ["--", value], title: "Create \(value)", at: origin)
         }
+        dashboard.setPage(body: column([title, label("Name", weight: .semibold), name,
+                                        label("Template", weight: .semibold), choice, NSView()], spacing: 10),
+                          footer: row([cancel, filler(), create]))
+        dashboard.view.window?.makeFirstResponder(name)
     }
 
-    @objc private func changePower(_ sender: NSMenuItem) {
-        guard let power = sender.representedObject as? PowerAction, let origin else { return }
-        switch power.verb {
-        case "standby", "hibernate", "stop":
-            let text: String
-            switch power.verb {
-            case "standby": text = "The running workspace will pause and keep its live state on the host."
-            case "hibernate": text = "The workspace will save its execution state and release the running VM."
-            default: text = "The workspace will shut down and in-memory work may be lost."
+    @objc private func confirmPower(_ sender: NSMenuItem) {
+        guard busy == nil, let action = sender.representedObject as? PowerAction, let origin = profile?.origin else { return }
+        show(.power(action, origin))
+    }
+
+    private func renderPower(_ action: PowerAction, at origin: URL) {
+        let cancel = ActionButton("Cancel") { [weak self] _ in self?.show(.workspaces) }
+        let confirm = ActionButton(action.title) { [weak self] _ in
+            var command = ["machines", action.verb] + action.extra
+            if action.machine.bindingGeneration > 0 && action.machine.revision > 0 {
+                command += ["--generation", String(action.machine.bindingGeneration), "--revision", String(action.machine.revision)]
             }
-            let alert = NSAlert()
-            alert.messageText = "\(power.title) \(power.machine.name)?"
-            alert.informativeText = text
-            alert.addButton(withTitle: "Cancel")
-            alert.addButton(withTitle: power.title).hasDestructiveAction = power.verb == "stop"
-            guard present(alert) == .alertSecondButtonReturn else { return }
-        default:
-            break
+            self?.mutate(command + ["--", action.machine.machineId], title: "\(action.title) \(action.machine.name)", at: origin)
         }
-        var command = ["machines", power.verb] + power.extra
-        if power.machine.bindingGeneration > 0 && power.machine.revision > 0 {
-            command += ["--generation", String(power.machine.bindingGeneration), "--revision", String(power.machine.revision)]
-        }
-        mutate(command + ["--", power.machine.machineId], title: "\(power.title) · \(power.machine.name)", at: origin)
+        confirm.hasDestructiveAction = action.verb == "stop"
+        dashboard.setPage(body: column([label("\(action.title) \(action.machine.name)?", size: 17, weight: .semibold, wrapping: true),
+                                        label(action.detail, color: .secondaryLabelColor, wrapping: true), NSView()], spacing: 10),
+                          footer: row([cancel, filler(), confirm]))
     }
 
     private func mutate(_ command: [String], title: String, at origin: URL) {
-        perform(title, work: { cli in
+        guard busy == nil else { return }
+        show(.workspaces)
+        perform("\(title)…", work: { cli in
             try cli.run(["--strict-result"] + command, at: origin, timeout: 200)
         }, done: { result in
-            if case .failure(let error) = result {
-                self.showAlert(title, error.localizedDescription)
+            switch result {
+            case .success: self.feedback = "Completed · \(title)"
+            case .failure(let error): self.showAlert(title, error.localizedDescription)
             }
             self.refresh()
         })
     }
 
-    private func openTerminal(_ arguments: [String], at origin: URL? = nil) {
-        let manager = FileManager.default
-        let directory = manager.temporaryDirectory.appendingPathComponent("sandbox-terminal-" + UUID().uuidString)
-        let script = directory.appendingPathComponent("Sandbox.command")
+    private func renderSettings() {
+        let signedIn = profile?.saved == true
+        let signIn = ActionButton(signedIn ? "Update Sign-In" : "Sign In", symbol: "person.crop.circle") { [weak self] _ in
+            self?.signIn()
+        }
+        let settingsTitle = label("Settings", size: 17, weight: .semibold)
+        var rows: [NSView] = [settingsTitle]
+        if let device = profile?.deviceId {
+            let identity = label("Device \(device)", color: .secondaryLabelColor)
+            identity.toolTip = device
+            rows.append(identity)
+        }
+        rows.append(row([signIn, filler()]))
+        rows.append(separator())
+        rows += terminalRows()
+        rows += daemonRows()
+        dashboard.setPage(body: ScrollColumn(rows), footer: backFooter(to: .workspaces))
+    }
+
+    private func daemonRows() -> [NSView] {
+        let status = daemonStatus
+        let power = ActionButton(status?.running == true ? "Stop Daemon" : "Start Daemon") { [weak self] _ in
+            let stop = status?.running == true
+            self?.changeDaemon([stop ? "stop" : "start"], title: stop ? "Stop Daemon" : "Start Daemon")
+        }
+        power.isEnabled = status != nil && (status?.running == true || profile?.saved == true)
+        let ssh = ActionButton("Synchronize SSH aliases") { [weak self] button in
+            self?.changeDaemon(["settings", "--ssh-sync=\(button.state == .on)"], title: "Update SSH Sync")
+        }
+        ssh.setButtonType(.switch)
+        ssh.state = status?.sshSyncEnabled == true ? .on : .off
+        ssh.isEnabled = status != nil
+        let install = ActionButton("Install SSH Include") { [weak self] _ in self?.installSSHInclude() }
+        install.isEnabled = profile?.saved == true
+
+        let bridge = ActionButton("Enable local bridge") { [weak self] button in
+            self?.changeDaemon(["settings", "--bridge=\(button.state == .on)"], title: "Update Local Bridge")
+        }
+        bridge.setButtonType(.switch)
+        bridge.state = status?.bridgeEnabled == true ? .on : .off
+        bridge.isEnabled = status != nil
+
+        let devices = ActionButton("Devices") { [weak self] _ in self?.loadDevices() }
+        devices.isEnabled = profile?.saved == true
+        let clipboard = ActionButton("Share Clipboard Image") { [weak self] _ in self?.shareClipboard() }
+        clipboard.isEnabled = status?.running == true && status?.bridgeEnabled == true
+
+        var views: [NSView] = [
+            separator(),
+            row([label(status?.description ?? "Daemon status unavailable", weight: .semibold), filler(), power]),
+            row([ssh, filler(), install]),
+            row([bridge, filler(), devices, clipboard])
+        ]
+        if status?.bridgeEnabled == true, status?.running == true {
+            views.append(label(status?.bridgeConnected == true ? "Local bridge connected" : "Local bridge waiting for connection",
+                               color: .secondaryLabelColor))
+        }
+        if let date = status?.lastSshSyncAt {
+            let aliases = status?.sshAliasCount.map { "\($0) aliases" }
+            let detail = ["Last SSH sync \(displayTime(date))", aliases].compactMap { $0 }.joined(separator: " · ")
+            views.append(label(detail, color: .secondaryLabelColor))
+        }
+        let problems = [daemonProblem, status?.platformError, status?.sshSyncError, status?.bridgeError].compactMap { $0 }
+        if !problems.isEmpty {
+            views.append(label(problems.joined(separator: "\n"), color: .systemRed, wrapping: true))
+        }
+        return views
+    }
+
+    private func terminalRows() -> [NSView] {
+        let selector = NSPopUpButton(frame: .zero, pullsDown: false)
+        selector.setAccessibilityLabel("Terminal")
+        selector.addItems(withTitles: TerminalChoice.allCases.map(\.title))
+        if let index = TerminalChoice.allCases.firstIndex(of: terminalChoice) { selector.selectItem(at: index) }
+        selector.target = self
+        selector.action = #selector(selectTerminal(_:))
+        var views: [NSView] = [row([label("Terminal", weight: .semibold), filler(), selector])]
+        if terminalChoice == .custom {
+            let executable = NSTextField(string: customTerminal.executable)
+            executable.placeholderString = "/absolute/path/to/terminal-launcher"
+            executable.setAccessibilityLabel("Terminal launcher executable")
+            let arguments = NSTextView()
+            arguments.isRichText = false
+            arguments.isAutomaticQuoteSubstitutionEnabled = false
+            arguments.isAutomaticDashSubstitutionEnabled = false
+            arguments.string = customTerminal.arguments.joined(separator: "\n")
+            arguments.setAccessibilityLabel("Terminal launcher arguments")
+            let editor = NSScrollView()
+            editor.documentView = arguments
+            editor.borderType = .bezelBorder
+            editor.hasVerticalScroller = true
+            editor.heightAnchor.constraint(equalToConstant: 60).isActive = true
+            arguments.autoresizingMask = [.width]
+            let save = ActionButton("Save Terminal") { [weak self] _ in
+                self?.saveTerminal(path: executable.stringValue, lines: arguments.string)
+            }
+            views += [executable, label("Enter one argument per line. Include {script} on its own line.",
+                                        color: .secondaryLabelColor, wrapping: true), editor, row([filler(), save])]
+        } else {
+            do { _ = try terminalChoice.application() }
+            catch { views.append(label(error.localizedDescription, color: .systemRed, wrapping: true)) }
+        }
+        return views
+    }
+
+    @objc private func selectTerminal(_ sender: NSPopUpButton) {
+        let index = sender.indexOfSelectedItem
+        guard TerminalChoice.allCases.indices.contains(index) else { return }
+        terminalChoice = TerminalChoice.allCases[index]
+        renderPage()
+    }
+
+    private func saveTerminal(path: String, lines: String) {
+        let custom = CustomTerminal(executable: path.trimmingCharacters(in: .whitespacesAndNewlines),
+                                    arguments: lines.components(separatedBy: .newlines).filter { !$0.isEmpty })
         do {
-            try manager.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-            let command = settings.cli.terminalCommand(arguments, at: origin)
-            let text = "#!/bin/sh\n/usr/bin/unlink \"$0\"\n/bin/rmdir \"${0%/*}\"\n" + command + "\n"
-            try text.write(to: script, atomically: true, encoding: .utf8)
-            try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
-            guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else {
-                throw CLIError(message: "Terminal.app could not be found.")
-            }
-            NSWorkspace.shared.open([script], withApplicationAt: terminal, configuration: .init()) { _, error in
-                guard let error else { return }
-                try? manager.removeItem(at: directory)
-                DispatchQueue.main.async { self.showAlert("Couldn't Open Terminal", error.localizedDescription) }
-            }
+            let executable = try custom.validatedURL()
+            defaults.set(executable.path, forKey: "customTerminalExecutable")
+            defaults.set(custom.arguments, forKey: "customTerminalArguments")
+            feedback = "Custom terminal saved."
+            updateChrome()
         } catch {
-            try? manager.removeItem(at: directory)
-            showAlert("Couldn't Open Terminal", error.localizedDescription)
+            showAlert("Couldn’t Save Terminal", error.localizedDescription)
         }
     }
 
-    private func showAlert(_ title: String, _ detail: String) {
+    private func changeDaemon(_ command: [String], title: String) {
+        perform("\(title)…", work: { cli in
+            try cli.daemon(command)
+        }, done: { result in
+            switch result {
+            case .success(let status):
+                self.daemonStatus = status
+                self.daemonProblem = nil
+            case .failure(let error):
+                self.showAlert(title, error.localizedDescription)
+            }
+            if case .settings = self.page { self.renderPage() }
+        })
+    }
+
+    private func installSSHInclude() {
+        perform("Installing SSH Include…", work: { cli in
+            try cli.run(["ssh-config", "sync", "--install"], at: nil)
+        }, done: { result in
+            switch result {
+            case .success: self.feedback = "Managed SSH Include installed."
+            case .failure(let error): self.showAlert("Couldn’t Install SSH Include", error.localizedDescription)
+            }
+        })
+    }
+
+    private func loadDevices() {
+        perform("Loading devices…", work: { cli in
+            try cli.read(["local", "devices"]) as DeviceList
+        }, done: { result in
+            switch result {
+            case .success(let devices):
+                if case .settings = self.page { self.show(.devices(devices)) }
+            case .failure(let error):
+                self.showAlert("Couldn’t Load Devices", error.localizedDescription)
+            }
+        })
+    }
+
+    private func renderDevices(_ devices: DeviceList) {
+        var rows: [NSView] = [label("Devices", size: 17, weight: .semibold)]
+        for device in devices.devices ?? [] {
+            let connection = !device.enabled ? "Disabled" : device.connected ? "Connected" : "Offline"
+            let lastSeen = device.connected ? nil : device.lastSeenAt.map { "Seen \(displayTime($0))" }
+            let detail = [connection, device.platform ?? "", device.deviceId == profile?.deviceId ? "This Mac" : "",
+                          device.deviceId == devices.defaultDeviceId ? "Default" : "", lastSeen ?? ""]
+                .filter { !$0.isEmpty }.joined(separator: " · ")
+            let title = label(device.label.isEmpty ? device.deviceId : device.label, size: 13, weight: .semibold)
+            title.toolTip = device.deviceId
+            rows += [title, label(detail, color: .secondaryLabelColor), separator()]
+        }
+        if rows.count == 1 { rows.append(label("No devices are registered.")) }
+        dashboard.setPage(body: ScrollColumn(rows), footer: backFooter(to: .settings))
+    }
+
+    private func displayTime(_ value: String) -> String {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = parser.date(from: value) { return date.formatted(date: .abbreviated, time: .shortened) }
+        parser.formatOptions = [.withInternetDateTime]
+        return parser.date(from: value)?.formatted(date: .abbreviated, time: .shortened) ?? value
+    }
+
+    private func backFooter(to page: Page) -> NSView {
+        row([ActionButton("Back", symbol: "chevron.left") { [weak self] _ in self?.show(page) }, filler()])
+    }
+
+    private func shareClipboard() {
+        guard busy == nil, daemonStatus?.running == true, daemonStatus?.bridgeEnabled == true else { return }
+        let board = NSPasteboard.general
+        let png = board.data(forType: .png) ?? board.data(forType: .tiff)
+            .flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
+        guard let png else {
+            showAlert("No Clipboard Image", "Copy an image or take a screenshot to the clipboard.")
+            return
+        }
+        perform("Sharing clipboard image…", work: { cli in
+            let manager = FileManager.default
+            let folder = manager.temporaryDirectory.appendingPathComponent("sandbox-clipboard-" + UUID().uuidString)
+            try manager.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            defer { try? manager.removeItem(at: folder) }
+            let file = folder.appendingPathComponent("clipboard.png")
+            try png.write(to: file)
+            return try cli.run(["local", "clipboard", "publish", "--", file.path], at: nil)
+        }, done: { result in
+            switch result {
+            case .success: self.feedback = "Clipboard image shared with the local bridge."
+            case .failure(let error): self.showAlert("Couldn’t Share Clipboard Image", error.localizedDescription)
+            }
+        })
+    }
+
+    private func signIn() {
+        openTerminal(["login", "--browser", "--no-ssh-config"], subject: "profile \(settings.profile)")
+    }
+
+    private func openTerminal(_ arguments: [String], at origin: URL? = nil, subject: String, in overrideChoice: TerminalChoice? = nil) {
+        guard terminalProgress == nil else { return }
+        let choice = overrideChoice ?? terminalChoice
+        terminalProgress = "Opening \(choice.title)…"
+        updateChrome()
+        let command = settings.cli.terminalCommand(arguments, at: origin)
+        terminalLauncher.open(choice, custom: customTerminal, command: command) { [weak self] result in
+            guard let self else { return }
+            self.terminalProgress = nil
+            self.updateChrome()
+            switch result {
+            case .success: self.popover.performClose(self)
+            case .failure(let error):
+                let allowFallback = (error as? TerminalError)?.offerTerminal == true
+                let retry: (() -> Void)? = allowFallback ? {
+                    self.openTerminal(arguments, at: origin, subject: subject, in: .terminal)
+                } : nil
+                self.showAlert("Couldn’t Open \(choice.title) for \(subject)", error.localizedDescription, useTerminal: retry)
+            }
+        }
+    }
+
+    private func showInventoryProblem() {
+        if let inventoryProblem { showAlert("Couldn’t Refresh Workspaces", inventoryProblem) }
+    }
+
+    private func perform<Value>(_ status: String, preservingFeedback: Bool = false,
+                                work: @escaping (CLI) throws -> Value, done: @escaping (Result<Value, Error>) -> Void) {
+        guard busy == nil else { return }
+        if !preservingFeedback { feedback = nil }
+        busy = status
+        updateChrome()
+        let cli = settings.cli
+        worker.async {
+            let result = Result { try work(cli) }
+            DispatchQueue.main.async {
+                self.busy = nil
+                done(result)
+                self.updateChrome()
+            }
+        }
+    }
+
+    private func showAlert(_ title: String, _ detail: String, useTerminal: (() -> Void)? = nil) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail
-        _ = present(alert)
-    }
-
-    private func present(_ alert: NSAlert) -> NSApplication.ModalResponse {
-        showingDialog = true
-        defer { showingDialog = false }
+        alert.addButton(withTitle: "OK")
+        if useTerminal != nil { alert.addButton(withTitle: "Open in Terminal") }
         NSApp.activate(ignoringOtherApps: true)
-        return alert.runModal()
+        if alert.runModal() == .alertSecondButtonReturn { useTerminal?() }
     }
 }
 

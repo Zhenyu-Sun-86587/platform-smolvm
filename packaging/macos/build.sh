@@ -36,8 +36,9 @@ esac
     CGO_ENABLED=0 GOOS=darwin GOARCH="$go_arch" go build -mod=readonly -buildvcs=false -trimpath -o "$contents/Helpers/sandboxctl" ./cmd/sandboxctl
 )
 xcrun swiftc -swift-version 5 -O -target "$arch-apple-macos13.0" \
-    "$source_dir/CLI.swift" "$source_dir/main.swift" -o "$contents/MacOS/SandboxMenu"
-/usr/bin/plutil -lint "$contents/Info.plist"
+    "$source_dir/CLI.swift" "$source_dir/Terminal.swift" "$source_dir/Popover.swift" "$source_dir/main.swift" \
+    -o "$contents/MacOS/SandboxMenu"
+/usr/bin/plutil -lint "$contents/Info.plist" "$source_dir/SandboxMenu.entitlements"
 
 identity=${SANDBOX_MENU_SIGN_IDENTITY:--}
 declare -a sign_options=()
@@ -47,7 +48,8 @@ else
     sign_options=(--timestamp=none)
 fi
 /usr/bin/codesign --force --sign "$identity" "${sign_options[@]}" "$contents/Helpers/sandboxctl"
-/usr/bin/codesign --force --sign "$identity" "${sign_options[@]}" "$app"
+/usr/bin/codesign --force --sign "$identity" "${sign_options[@]}" \
+    --entitlements "$source_dir/SandboxMenu.entitlements" "$app"
 /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
 mv "$app" "$final"
 printf '%s\n' "$final"

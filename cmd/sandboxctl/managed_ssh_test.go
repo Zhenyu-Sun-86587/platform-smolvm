@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +21,8 @@ import (
 
 	"github.com/coder/websocket"
 	"golang.org/x/crypto/ssh"
+
+	"sandbox-platform/internal/gateway"
 )
 
 func TestMain(m *testing.M) {
@@ -43,17 +46,38 @@ func fixtureSSHSigner(t *testing.T) ssh.Signer {
 	return signer
 }
 
-func serveManagedFixtureSSH(w http.ResponseWriter, r *http.Request, config *ssh.ServerConfig) error {
+func serveManagedFixtureSSH(w http.ResponseWriter, r *http.Request, config *ssh.ServerConfig, transferDir string) error {
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	conn, err := net.DialTCP("tcp4", nil, listener.Addr().(*net.TCPAddr))
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	peer, err := listener.AcceptTCP()
+	if err != nil {
+		return err
+	}
+	defer peer.Close()
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{tunnelProtocol}})
 	if err != nil {
 		return err
 	}
 	defer ws.CloseNow()
-	if err := ws.Write(r.Context(), websocket.MessageText, []byte(`{"type":"ready"}`)); err != nil {
-		return err
-	}
-	conn := websocket.NetConn(r.Context(), ws, websocket.MessageBinary)
-	defer conn.Close()
+	finished := make(chan error, 1)
+	go func() {
+		defer peer.Close()
+		finished <- serveManagedFixtureSSHPeer(peer, config, transferDir)
+	}()
+	// Use the production tunnel framing for both halves of the SSH stream.
+	_ = gateway.TunnelConn(r.Context(), ws, conn, func(context.Context) error { return nil })
+	return <-finished
+}
+
+func serveManagedFixtureSSHPeer(conn *net.TCPConn, config *ssh.ServerConfig, transferDir string) error {
 	sshConn, channels, requests, err := ssh.NewServerConn(conn, config)
 	if err != nil {
 		return err
@@ -70,17 +94,76 @@ func serveManagedFixtureSSH(w http.ResponseWriter, r *http.Request, config *ssh.
 	}
 	defer channel.Close()
 	req, ok := <-session
-	if !ok || req.Type != "exec" {
-		return errors.New("client did not submit an SSH command")
+	if !ok {
+		return errors.New("client did not submit an SSH request")
+	}
+	var remote struct{ Command string }
+	if err := ssh.Unmarshal(req.Payload, &remote); err != nil {
+		return err
+	}
+	var transfer *exec.Cmd
+	status := uint32(17)
+	switch {
+	case req.Type == "exec" && remote.Command == "test":
+	case req.Type == "subsystem" && remote.Command == "sftp":
+		transfer = exec.Command(fixtureSFTPServer(), "-d", transferDir)
+	case req.Type == "exec" && strings.HasPrefix(remote.Command, "rsync --server "):
+		args := strings.Fields(remote.Command)[1:]
+		if args[len(args)-1] != filepath.Join(transferDir, "rsync-copy") {
+			return errors.New("unexpected rsync target")
+		}
+		transfer = exec.Command("rsync", args...)
+	default:
+		return fmt.Errorf("unexpected SSH session %s: %s", req.Type, remote.Command)
 	}
 	if err := req.Reply(true, nil); err != nil {
 		return err
 	}
-	if _, err := io.WriteString(channel, "managed\n"); err != nil {
+	if transfer == nil {
+		if _, err := io.WriteString(channel, "managed\n"); err != nil {
+			return err
+		}
+	} else {
+		stdin, input, err := os.Pipe()
+		if err != nil {
+			return err
+		}
+		defer stdin.Close()
+		defer input.Close()
+		// rsync can finish while the SSH client keeps its input channel open.
+		// Let the child own a native pipe so Wait only joins its output writers.
+		go func() {
+			_, _ = io.Copy(input, channel)
+			_ = input.Close()
+		}()
+		transfer.Stdin, transfer.Stdout, transfer.Stderr = stdin, channel, channel.Stderr()
+		transfer.Dir = transferDir
+		transfer.WaitDelay = 5 * time.Second
+		if err := transfer.Run(); err != nil {
+			return err
+		}
+		status = 0
+	}
+	if _, err := channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status})); err != nil {
 		return err
 	}
-	_, err = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{17}))
-	return err
+	if err := channel.Close(); err != nil {
+		return err
+	}
+	if err := conn.CloseWrite(); err != nil {
+		return err
+	}
+	_ = sshConn.Wait()
+	return nil
+}
+
+func fixtureSFTPServer() string {
+	for _, path := range []string{"/usr/lib/openssh/sftp-server", "/usr/libexec/sftp-server"} {
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
+	}
+	return ""
 }
 
 func TestManagedOpenSSHAliasAfterCreate(t *testing.T) {
@@ -101,6 +184,10 @@ func TestManagedOpenSSHAliasAfterCreate(t *testing.T) {
 	root := t.TempDir()
 	profile := filepath.Join(root, "local profile")
 	sshConfig := filepath.Join(root, "my ssh", "config")
+	transferDir := filepath.Join(root, "transfer")
+	if err := os.Mkdir(transferDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Mkdir(filepath.Dir(sshConfig), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -122,6 +209,12 @@ func TestManagedOpenSSHAliasAfterCreate(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v1/control":
 			_, _ = io.WriteString(w, `{"control_epoch":"epoch"}`)
+		case "GET /v1/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, ": heartbeat\n\n")
+			if err := http.NewResponseController(w).Flush(); err == nil {
+				<-r.Context().Done()
+			}
 		case "GET /v1/machines":
 			inventoryReads.Add(1)
 			if failList.Load() {
@@ -178,7 +271,7 @@ func TestManagedOpenSSHAliasAfterCreate(t *testing.T) {
 				return nil, nil
 			}}
 			config.AddHostKey(host)
-			if err := serveManagedFixtureSSH(w, r, config); err != nil {
+			if err := serveManagedFixtureSSH(w, r, config, transferDir); err != nil {
 				t.Error(err)
 			}
 		default:
@@ -214,6 +307,20 @@ func TestManagedOpenSSHAliasAfterCreate(t *testing.T) {
 	if err != nil || len(keyFiles) != 2 || keyFiles[0].Name() != ".credentials.lock" || keyFiles[1].Name() != "ssh-ed25519" {
 		t.Fatalf("unexpected profile identity files: %v, %v", keyFiles, err)
 	}
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		_ = exec.CommandContext(cleanup, binary, "daemon", "stop").Run()
+	})
+	if out, err := cli("", "--json", "daemon", "start"); err != nil || !strings.Contains(string(out), `"running":true`) {
+		t.Fatalf("daemon did not start: %v %s", err, out)
+	}
+	if out, err := cli("", "--json", "daemon", "stop"); err != nil || !strings.Contains(string(out), `"running":false`) {
+		t.Fatalf("daemon did not stop: %v %s", err, out)
+	}
+	if current, err := os.ReadFile(path); err != nil || string(current) != string(data) {
+		t.Fatalf("daemon stop changed the managed Include: %v", err)
+	}
 	reads := inventoryReads.Load()
 	check := exec.CommandContext(ctx, stockSSH, "-G", "-F", sshConfig, "myapp.sandbox")
 	if out, err := check.Output(); err != nil || !strings.Contains(string(out), "hostkeyalias sandbox-m_exact") || inventoryReads.Load() != reads {
@@ -240,6 +347,35 @@ func TestManagedOpenSSHAliasAfterCreate(t *testing.T) {
 	if !errors.As(err, &remote) || remote.ExitCode() != 255 || !strings.Contains(string(rejected), "no longer identifies its configured machine") || tunneled.Load() != 2 {
 		t.Fatalf("stale alias was accepted: err=%v out=%q tunneled=%d", err, rejected, tunneled.Load())
 	}
+	reassigned.Store(false)
+	source := filepath.Join(root, "source")
+	const content = "file transfer through a stopped daemon's SSH Include\n"
+	if err := os.WriteFile(source, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	transfers := []struct {
+		name, target string
+		args         []string
+		available    bool
+	}{
+		{"scp", "scp-copy", []string{"-q", "-F", sshConfig, source, "myapp.sandbox:" + filepath.Join(transferDir, "scp-copy")}, fixtureSFTPServer() != ""},
+		{"rsync", "rsync-copy", []string{"-e", fmt.Sprintf("%s -F '%s'", stockSSH, sshConfig), source, "myapp.sandbox:" + filepath.Join(transferDir, "rsync-copy")}, true},
+	}
+	for _, transfer := range transfers {
+		binary, err := exec.LookPath(transfer.name)
+		if err != nil || !transfer.available {
+			t.Logf("%s unavailable", transfer.name)
+			continue
+		}
+		cmd := exec.CommandContext(ctx, binary, transfer.args...)
+		if out, err := cmd.CombinedOutput(); err != nil || len(out) != 0 {
+			t.Fatalf("%s via stopped daemon Include: %v %s", transfer.name, err, out)
+		}
+		if got, err := os.ReadFile(filepath.Join(transferDir, transfer.target)); err != nil || string(got) != content {
+			t.Fatalf("%s copied incorrect bytes: %v %q", transfer.name, err, got)
+		}
+		t.Logf("stock %s completed through the Include after daemon stop", transfer.name)
+	}
 	failList.Store(true)
 	cmd = exec.CommandContext(ctx, binary, "--json", "operations", "wait", "op_create")
 	var stderr strings.Builder
@@ -247,6 +383,53 @@ func TestManagedOpenSSHAliasAfterCreate(t *testing.T) {
 	out, err = cmd.Output()
 	if err != nil || !json.Valid(out) || !json.Valid([]byte(stderr.String())) || !strings.Contains(stderr.String(), "warning") || writes.Load() != 1 {
 		t.Fatalf("failed alias refresh altered the receipt: err=%v stdout=%q stderr=%q creates=%d", err, out, stderr.String(), writes.Load())
+	}
+}
+
+func TestManagedSSHOriginPinRejectsLegacyIncludeAfterFreshLogin(t *testing.T) {
+	config := t.TempDir()
+	c := &client{profileName: "default", configDir: config}
+	dir, err := c.profileDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensurePrivateDirectory(dir); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(config, "installed-ssh.json")
+	if err := writeInstalledSSH(marker, installedSSH{Profile: "default", Target: filepath.Join(config, "ssh.conf")}); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "profile.json")
+	save := func(origin string) {
+		t.Helper()
+		profile, err := json.Marshal(localProfile{Origin: origin, Token: "fixture"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writePrivate(file, profile); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldOrigin, newOrigin := "https://first.example.test", "https://second.example.test"
+	save(oldOrigin)
+	if _, err := c.pinnedManagedSSHClient(""); err != nil {
+		t.Fatalf("installed legacy Include rejected its original saved profile: %v", err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.protectLegacySSHInstall(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	save(newOrigin)
+	for _, pin := range []string{"", managedSSHOriginPin(oldOrigin)} {
+		if _, err := c.pinnedManagedSSHClient(pin); !errors.Is(err, errManagedSSHOrigin) {
+			t.Fatalf("different profile origin satisfied a stale Include: %v", err)
+		}
+	}
+	if pinned, err := c.pinnedManagedSSHClient(managedSSHOriginPin(newOrigin)); err != nil || pinned.origin != newOrigin {
+		t.Fatalf("origin explicitly selected by a new Include rejected its saved profile: %v", err)
 	}
 }
 

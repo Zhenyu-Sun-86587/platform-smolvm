@@ -56,7 +56,9 @@ OpenSSH config. `--no-ssh-config` saves only the profile.
 Use `--ssh-config PATH` to choose a separate OpenSSH configuration file
 and point ssh, scp or VS Code Remote SSH at that file. The default profile
 is named `default`. Select another using `--profile NAME` or `SANDBOX_PROFILE`.
-The generated aliases use the selected saved origin and credential.
+The generated aliases pin the selected saved origin and use that profile's
+credential. Use `sandboxctl ssh-config sync --install` to switch the Include
+to a different saved profile or origin.
 
 Use `ssh myapp.sandbox`, `scp file myapp.sandbox:/tmp/`, or select
 `myapp.sandbox` in VS Code Remote SSH. Managed SSH uses a qualified
@@ -72,9 +74,10 @@ Aliases come from unique visible workspaces whose names are ASCII DNS
 labels. With the OpenSSH Include installed, successful local machine
 creation, fork, restore, rename, and deletion refresh aliases. After
 `--no-wait`, use `sandboxctl operations wait OPERATION` or
-`sandboxctl machines list` to refresh once changes are visible. Use
-`sandboxctl ssh-config sync` to refresh aliases after changes from other
-clients. An older mapping rejects a changed, deleted or ambiguous target.
+`sandboxctl machines list` to refresh once changes are visible. The daemon
+refreshes aliases after machine changes from other clients. Use
+`sandboxctl ssh-config sync` for a manual refresh. An older mapping rejects a
+changed, deleted or ambiguous target.
 The sync command prints the generated config path for use with
 `ssh -F PATH` or an OpenSSH Include.
 
@@ -91,3 +94,42 @@ The SSH shortcut uses OpenSSH with `KnownHostsCommand` support. The host-key
 callback requires read access. Opening the managed tunnel requires manage
 access to the machine. The proxy can wake the Guest under its existing
 lifecycle policy.
+
+## Background client and owner-device sharing
+
+`sandboxctl daemon start` starts this profile's per-user daemon. `daemon status` also
+works when it is stopped. Use `daemon settings --ssh-sync=false` to pause background
+OpenSSH synchronization. Restore it with `--ssh-sync=true`. To create the Include
+on a fresh profile, use `sandboxctl ssh-config sync --install`. The Include and
+standard SSH, SCP and rsync commands remain available after `daemon stop`.
+
+Local sharing stays off until a browser-authorized device enables it with
+`sandboxctl daemon settings --bridge=true`. Share individual files by name with
+`sandboxctl local share add NAME /path/inside/home`. Remove an approval with
+`sandboxctl local share remove NAME`. A remote device can only request an approved
+name. The daemon rejects symlink paths and files over 100 MiB. Clipboard sharing
+requires explicitly publishing a PNG with `sandboxctl local clipboard publish FILE`
+or the menu bar app. The published image can be requested for two minutes.
+
+```sh
+sandboxctl local devices
+sandboxctl local ls --device DEVICE
+sandboxctl local read NAME --device DEVICE --head 20
+sandboxctl local clipboard read --device DEVICE > clipboard.png
+```
+
+An explicit device selector is an ID, exact label or unique prefix. An unavailable
+selection returns its error. With no selector, the Platform uses the authenticated
+source device when present, or the recently connected account device otherwise.
+Read output is a byte stream. `--json` reports the selected device on stderr for
+file and image streams.
+
+## Client installation
+
+`sandboxctl client install --binary ./sandboxctl` installs a local release binary
+under `~/.local/bin` by default. PATH integration, completions, the per-user daemon,
+local sharing, the current CLI Skill and the macOS app have separate install
+options. Use `sandboxctl client install --help` for the options. The daemon's
+login startup uses the macOS user LaunchAgent or Linux user systemd service.
+`sandboxctl client update --binary ./sandboxctl` keeps prior installation selections.
+`--sha256` verifies the CLI against a separately supplied release digest.
