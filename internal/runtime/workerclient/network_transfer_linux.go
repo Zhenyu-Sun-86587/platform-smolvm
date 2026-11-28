@@ -61,6 +61,7 @@ type NetworkTransferPayload struct {
 	Transfer      NetworkTransfer       `json:"transfer"`
 	Membership    *NetworkMembership    `json:"membership,omitempty"`
 	OwnerDecision *NetworkOwnerDecision `json:"owner_decision,omitempty"`
+	SourceFence   *OverlaySourceFence   `json:"source_fence,omitempty"`
 }
 
 type NetworkTransferRequest struct {

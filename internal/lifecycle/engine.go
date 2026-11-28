@@ -14,6 +14,7 @@ import (
 
 	"sandbox-platform/internal/config"
 	"sandbox-platform/internal/environment"
+	"sandbox-platform/internal/managedoverlay"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/runtime/workerclient"
@@ -23,6 +24,7 @@ import (
 )
 
 type Engine struct {
+	ManagedOverlay        *managedoverlay.Controller
 	ReconcileSpecs        func(context.Context, time.Time)
 	ReconcileWorkerLeases func(context.Context, registry.Binding, workerclient.LifecycleControl)
 	ReleaseDesktopLeases  func(context.Context)

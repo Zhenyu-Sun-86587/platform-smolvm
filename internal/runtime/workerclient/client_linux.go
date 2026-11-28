@@ -61,10 +61,11 @@ func (f *Fault) Error() string { return f.Code + ": " + f.Message }
 func (c Client) call(ctx context.Context, q request, pass *os.File, expect *descriptor) (json.RawMessage, *os.File, error) {
 	backup := q.Method == "PrepareBackupClosure" || q.Method == "ReadBackupMember" || q.Method == "ReleaseBackupClosure"
 	statePointRelease := q.Method == "ReleaseStatePoint"
+	overlay := q.Method == QueryOverlayStatus || q.Method == ApplyOverlayRoutes
 	privateWake := q.Method == "QueryPrivatePacketWakeEndpoint" || q.Method == "QueryPrivatePacketWakeRule" || q.Method == "ApplyPrivatePacketWakeRule"
 	stoppedNetwork := (q.Method == "ApplyMachineNetworkMembership" || q.Method == "ReserveNetworkAttachment") && q.Expected != nil && q.Expected.IncarnationID == ""
 	readOnly := q.Method == "Health" || q.Method == "QueryWorkerBudget" || q.Method == "QueryResource" || q.Method == "QueryOperation" || q.Method == "QueryInstanceBinding"
-	if !filepath.IsAbs(c.Socket) || c.Bundle == "" || (!backup && !statePointRelease && !readOnly && q.Expected == nil) ||
+	if !filepath.IsAbs(c.Socket) || c.Bundle == "" || (!backup && !statePointRelease && !overlay && !readOnly && q.Expected == nil) ||
 		(q.Expected != nil && (q.Expected.InstanceID == "" || q.Expected.Epoch < 0 ||
 			(!lifecycleMethod(q.Method) && !stoppedNetwork && (q.Expected.Epoch < 1 || q.Expected.IncarnationID == "" && !privateWake)))) {
 		return nil, nil, errors.New("invalid local Worker execution scope")
@@ -143,7 +144,7 @@ func workerReplyError(method string, err error) error {
 	switch method {
 	case "SubmitNativeResize", "SetManagedCPULimit", "ApplyPrivatePacketWakeRule", "ReleaseStatePoint",
 		"PrepareBackupClosure", "ReleaseBackupClosure",
-		"ApplyMachineNetworkMembership", "ApplyHostBoundDelivery", "ReserveNetworkAttachment", PrepareTransfer, CommitTransfer, AbortTransfer:
+		"ApplyMachineNetworkMembership", "ApplyHostBoundDelivery", "ReserveNetworkAttachment", ApplyOverlayRoutes, FenceOverlayTransfer, PrepareTransfer, CommitTransfer, AbortTransfer:
 		mutates = true
 	default:
 		mutates = lifecycleMethod(method) && !LifecycleReadOnly(method)

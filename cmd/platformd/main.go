@@ -125,6 +125,10 @@ func run() error {
 		return err
 	}
 	engine := lifecycle.New(db, runtime.NewResolver(official, custom), c)
+	engine.ManagedOverlay, err = nodes.OverlayController(db, c.ManagedRouteDomains, workers)
+	if err != nil {
+		return err
+	}
 	catalog, err := snapshots.Open(db, c)
 	if err != nil {
 		return err
@@ -146,6 +150,8 @@ func run() error {
 	go api.StartTCP(ctx)
 	nodesDone := make(chan struct{})
 	go func() { defer close(nodesDone); nodes.Run(ctx, workers, engine) }()
+	overlayDone := make(chan struct{})
+	go func() { defer close(overlayDone); engine.ManagedOverlay.Run(ctx) }()
 	backupDone := make(chan struct{})
 	go func() { defer close(backupDone); backups.Run(ctx, db, c, *cfg) }()
 	workerDone := make(chan struct{})
@@ -173,6 +179,7 @@ func run() error {
 	<-workerDone
 	<-agentSessionsDone
 	<-backupDone
+	<-overlayDone
 	<-nodesDone
 	if errors.Is(result, http.ErrServerClosed) {
 		return nil

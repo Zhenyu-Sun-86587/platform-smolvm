@@ -245,7 +245,7 @@ func requestMutates(path string, in any) bool {
 		nodeproto.RetryForkPath, nodeproto.CancelForkPath, nodeproto.GuestExecPath, nodeproto.GuestUploadPath,
 		nodeproto.VolumeApplyPath, nodeproto.SetGatePath, nodeproto.BackupReleasePath,
 		nodeproto.WorkerPath + "resize", nodeproto.WorkerPath + "set-cpu-limit", nodeproto.WorkerPath + "release-statepoint",
-		nodeproto.WorkerPath + "network-memberships", nodeproto.WorkerPath + "network-transfer-reserve", nodeproto.WorkerPath + "host-bound-delivery":
+		nodeproto.WorkerPath + "network-memberships", nodeproto.WorkerPath + "network-transfer-reserve", nodeproto.WorkerPath + "host-bound-delivery", nodeproto.OverlayRoutesPath, nodeproto.OverlayFencePath:
 		return true
 	case nodeproto.WorkerPath + "packet-rule":
 		rule, ok := in.(nodeproto.PacketRule)
