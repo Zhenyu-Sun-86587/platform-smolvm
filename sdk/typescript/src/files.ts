@@ -51,6 +51,7 @@ export interface FileTransfer {
   id: string
   state: FileTransferState
   bytes?: number
+  size?: number
   sha256?: string
   items?: { path: string; path_bytes?: string; state: string; code?: string }[]
   code?: string

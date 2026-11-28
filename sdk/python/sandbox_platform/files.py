@@ -60,6 +60,7 @@ class FileTransfer(TypedDict, total=False):
     id: str
     state: Literal["running", "completed", "cancelled", "failed", "outcome_unknown"]
     bytes: int
+    size: int
     sha256: str
     items: list[FileTransferItem]
     code: str
