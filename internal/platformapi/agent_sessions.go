@@ -391,7 +391,9 @@ func (s *Server) refreshAgentStatus(ctx context.Context, row agentsindex.Record,
 			row.ErrorCode = "AGENT_ADAPTER_ERROR"
 		}
 		row.UpdatedAt = g.UpdatedAt
-		if g.Boundary != nil {
+		// A branch keeps the source boundary recorded by its Fork receipt.
+		// The Guest's evolving boundary belongs to the child's own provider thread.
+		if row.SourceSessionID == "" && g.Boundary != nil {
 			row.Boundary = lifecycle.JSON(g.Boundary)
 		}
 		var summaries []agentsindex.Summary
@@ -632,7 +634,11 @@ func (s *Server) reconcileAgentMessage(ctx context.Context, row agentsindex.Reco
 	}
 	finish := func(code string) agentsindex.Message {
 		result.QueueState, result.ErrorCode = "rejected", code
-		_ = s.agentIndex().Complete(ctx, in, result)
+		if err := s.agentIndex().Complete(ctx, in, result); err != nil {
+			if prior, lookupErr := s.agentIndex().Inbox(ctx, in.SessionID, in.RequestID); lookupErr == nil {
+				return prior.Message
+			}
+		}
 		return result
 	}
 	var b registry.Binding
@@ -640,6 +646,13 @@ func (s *Server) reconcileAgentMessage(ctx context.Context, row agentsindex.Reco
 	if in.State == "pending" {
 		if !deliver {
 			return result
+		}
+		control, err := s.DB.Control(ctx)
+		if err != nil || control.Maintenance {
+			return result
+		}
+		if control.ControlEpoch != in.ControlEpoch {
+			return finish("AGENT_CONTROL_EPOCH_CHANGED")
 		}
 		p, err := s.agentInboxPrincipal(ctx, in)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && !p.Allows(auth.ActionManage, row.MachineID) {
@@ -712,10 +725,21 @@ func (s *Server) reconcileAgentMessage(ctx context.Context, row agentsindex.Reco
 	}
 	b, err = s.runningAgentBinding(ctx, row)
 	if err != nil {
+		var failure *lifecycle.Failure
+		if in.State == "sending" && errors.As(err, &failure) && failure.Code == "AGENT_EXECUTION_CHANGED" {
+			return finish("AGENT_DELIVERY_UNKNOWN")
+		}
 		return result
 	}
 	res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "request", RequestID: in.RequestID})
-	if err != nil || res.Message == nil || res.Message.RequestID != in.RequestID {
+	if err != nil {
+		if in.State == "sending" && time.Since(in.AcceptedAt) >= 30*time.Second &&
+			errors.Is(agentRPCFailure(err), registry.ErrNotFound) {
+			_ = s.agentIndex().Requeue(ctx, in)
+		}
+		return result
+	}
+	if res.Message == nil || res.Message.RequestID != in.RequestID {
 		return result
 	}
 	result = agentMessage(in, res.Message)

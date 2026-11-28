@@ -291,7 +291,9 @@ func Reserve(ctx context.Context, tx *sql.Tx, in Inbox) (Message, error) {
 
 func (s Store) Claim(ctx context.Context, in Inbox) (bool, error) {
 	result, err := s.DB.DB().ExecContext(ctx, `UPDATE agent_inbox SET state='sending'
-		WHERE session_id=? AND request_id=? AND state='pending'`, in.SessionID, in.RequestID)
+		WHERE session_id=? AND request_id=? AND state='pending' AND NOT EXISTS(
+			SELECT 1 FROM agent_inbox older WHERE older.session_id=agent_inbox.session_id
+			AND older.rowid<agent_inbox.rowid AND older.state IN ('pending','sending'))`, in.SessionID, in.RequestID)
 	if err != nil {
 		return false, err
 	}
@@ -304,14 +306,30 @@ func (s Store) Complete(ctx context.Context, in Inbox, message Message) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.DB().ExecContext(ctx, `UPDATE agent_inbox SET state='complete',receipt=?,ciphertext=NULL
+	result, err := s.DB.DB().ExecContext(ctx, `UPDATE agent_inbox SET state='complete',receipt=?,ciphertext=NULL
 		WHERE session_id=? AND request_id=? AND state=?`, raw, in.SessionID, in.RequestID, in.State)
+	if err != nil {
+		return err
+	}
+	if changed, err := result.RowsAffected(); err != nil {
+		return err
+	} else if changed != 1 {
+		return registry.ErrConflict
+	}
+	return nil
+}
+
+// Requeue is used only after the exact Guest execution proved it has no
+// record of the delivery. The message still carries its original request ID.
+func (s Store) Requeue(ctx context.Context, in Inbox) error {
+	_, err := s.DB.DB().ExecContext(ctx, `UPDATE agent_inbox SET state='pending'
+		WHERE session_id=? AND request_id=? AND state='sending'`, in.SessionID, in.RequestID)
 	return err
 }
 
 func (s Store) Pending(ctx context.Context, machine string) ([]Inbox, error) {
 	rows, err := s.DB.ReadDB().QueryContext(ctx, "SELECT "+inboxFields+" FROM agent_inbox WHERE session_id IN (SELECT id FROM agent_sessions WHERE machine_id=?) "+
-		"AND state IN ('pending','sending') ORDER BY accepted_at,request_id LIMIT 32", machine)
+		"AND state IN ('pending','sending') ORDER BY rowid LIMIT 32", machine)
 	if err != nil {
 		return nil, err
 	}
