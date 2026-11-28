@@ -18,6 +18,15 @@ export interface FileCapabilities {
   home_bytes?: string
 }
 
+export interface SavedFileMount {
+  path: string
+  path_bytes: string
+  volume_id?: string
+  generation_id?: string
+  filesystem: string
+  reason?: string
+}
+
 export interface FileView {
   source_kind: "live_guest" | "saved_filesystem"
   capture_id?: string
@@ -25,6 +34,7 @@ export interface FileView {
   captured_at?: string
   read_only: boolean
   scope?: string | string[]
+  mounts?: SavedFileMount[]
   execution_epoch?: number
 }
 
@@ -32,6 +42,8 @@ export interface FileViewOptions {
   view?: "live" | "saved"
   /** Pin subsequent calls to the immutable view returned by the first saved listing. */
   viewId?: string
+  snapshotId?: string
+  snapshotName?: string
   signal?: AbortSignal
 }
 
@@ -84,10 +96,12 @@ function pathFields(path: FilePath, field = "path"): Record<string, string> {
   return typeof path === "string" ? { [field]: path } : { [field + "_bytes"]: encodePath(path) }
 }
 
-function viewFields({ view, viewId }: FileViewOptions): Record<string, string> {
+function viewFields({ view, viewId, snapshotId, snapshotName }: FileViewOptions): Record<string, string> {
   return {
     ...(view ? { view } : {}),
     ...(viewId ? { view_id: viewId } : {}),
+    ...(snapshotId ? { snapshot_id: snapshotId } : {}),
+    ...(snapshotName ? { snapshot_name: snapshotName } : {}),
   }
 }
 

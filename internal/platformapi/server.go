@@ -388,6 +388,8 @@ func (s *Server) routes() {
 	s.environmentRoutes()
 	s.workerRoutes()
 	s.backupRoutes()
+	s.machineBackupRoutes()
+	s.bucketStorageRoutes()
 	s.mux.HandleFunc("POST /v1/auth/login", func(w http.ResponseWriter, r *http.Request) {
 		if origin := r.Header.Get("Origin"); origin != "" && origin != s.Config.API.PublicOrigin {
 			fail(w, r, auth.ErrForbidden)

@@ -220,6 +220,7 @@ func (s *Store) migrate(ctx context.Context, marker string, hasMarker bool) (Con
 		{1039, "1039_automation.sql"},
 		{1040, "1040_automation_descriptions.sql"},
 		{1041, "1041_managed_route_overlay.sql"},
+		{1042, "1042_m12_saved_files_and_machine_backups.sql"},
 	}
 	latest := files[len(files)-1].version
 	known := current == 0

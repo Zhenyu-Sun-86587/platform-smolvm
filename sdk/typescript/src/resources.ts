@@ -17,6 +17,8 @@ export class MachinesResource {
   constructor(private readonly client: Client) { this.spec = new MachineSpecsResource(client) }
   get files() { return this.client.files }
   get fs() { return this.client.fs }
+  get backups() { return this.client.machineBackups }
+  get storage() { return this.client.machineStorage }
   get tasks() { return this.client.tasks }
   get execs() { return this.client.execs }
   get agents() { return this.client.agents }

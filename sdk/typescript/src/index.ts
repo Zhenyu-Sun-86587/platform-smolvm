@@ -7,12 +7,14 @@ import { ExecsResource, FilesResource, MachinesResource, OperationsResource, Tas
 import type { ExecSession, ExecSpec, PageOptions, PowerAction } from "./resources.js"
 import { FileSystemResource } from "./files.js"
 import { SnapshotVersionsResource } from "./snapshot-versions.js"
+import { MachineBackupsResource, MachineStorageResource } from "./machine-storage.js"
 import { AgentSessionsResource } from "./agent-sessions.js"
 import { ComposioResource } from "./composio.js"
 
 export * from "./errors.js"
 export * from "./resources.js"
 export * from "./snapshot-versions.js"
+export * from "./machine-storage.js"
 export * from "./files.js"
 export * from "./agent-sessions.js"
 export * from "./composio.js"
@@ -582,6 +584,8 @@ export class Client {
   readonly files = new FilesResource(this)
   readonly fs = new FileSystemResource(this)
   readonly snapshots = new SnapshotVersionsResource(this)
+  readonly machineBackups = new MachineBackupsResource(this)
+  readonly machineStorage = new MachineStorageResource(this)
   readonly agents = new AgentSessionsResource(this)
 
   constructor(url: string, private readonly token?: string, options: ClientOptions = {}) {

@@ -2251,9 +2251,13 @@ paths:
     - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
     get:
       operationId: get_machine_file_v2_capabilities
-      summary: Probe the active Guest file protocol
-      description: Explicit access may wake the Guest. Protocol 1 continues to use the original file endpoints. The attested Guest relay accepts the same filesystem routes with a current machine.files grant and Guest network policy checks.
+      summary: Probe the live or saved Guest file protocol
+      description: Live access may wake the Guest. A saved view reads a fixed capture without waking the Guest. Protocol 1 continues to use the original file endpoints. The attested Guest relay accepts the same filesystem routes with a current machine.files grant and Guest network policy checks.
       parameters:
+      - {$ref: '#/components/parameters/FileV2View'}
+      - {$ref: '#/components/parameters/FileV2ViewID'}
+      - {$ref: '#/components/parameters/FileV2SnapshotID'}
+      - {$ref: '#/components/parameters/FileV2SnapshotName'}
       responses:
         '200':
           description: Successful response
@@ -2266,9 +2270,13 @@ paths:
     - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
     get:
       operationId: list_machine_files_v2
-      summary: List a live Guest directory page
-      description: Omitting both path identifiers lists the root. Saved view parameters are reserved for the immutable reader and return unsupported in this implementation.
+      summary: List a Guest directory page
+      description: Omitting both path identifiers lists the root. Use view=saved to read a fixed capture. Retain its view_id for pagination and subsequent reads.
       parameters:
+      - {$ref: '#/components/parameters/FileV2View'}
+      - {$ref: '#/components/parameters/FileV2ViewID'}
+      - {$ref: '#/components/parameters/FileV2SnapshotID'}
+      - {$ref: '#/components/parameters/FileV2SnapshotName'}
       - {$ref: '#/components/parameters/FileV2Path'}
       - {$ref: '#/components/parameters/FileV2PathBytes'}
       - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 100}}
@@ -2287,6 +2295,10 @@ paths:
       operationId: stat_machine_file_v2
       summary: Inspect a Guest filesystem entry
       parameters:
+      - {$ref: '#/components/parameters/FileV2View'}
+      - {$ref: '#/components/parameters/FileV2ViewID'}
+      - {$ref: '#/components/parameters/FileV2SnapshotID'}
+      - {$ref: '#/components/parameters/FileV2SnapshotName'}
       - {$ref: '#/components/parameters/FileV2Path'}
       - {$ref: '#/components/parameters/FileV2PathBytes'}
       - {name: follow, in: query, schema: {type: boolean, default: false}}
@@ -2305,6 +2317,10 @@ paths:
       summary: Check whether a Guest path exists
       description: A missing entry returns false. Permission, transport and execution failures return their own errors.
       parameters:
+      - {$ref: '#/components/parameters/FileV2View'}
+      - {$ref: '#/components/parameters/FileV2ViewID'}
+      - {$ref: '#/components/parameters/FileV2SnapshotID'}
+      - {$ref: '#/components/parameters/FileV2SnapshotName'}
       - {$ref: '#/components/parameters/FileV2Path'}
       - {$ref: '#/components/parameters/FileV2PathBytes'}
       - {name: follow, in: query, schema: {type: boolean, default: false}}
@@ -2322,6 +2338,10 @@ paths:
       operationId: resolve_machine_file_v2_path
       summary: Resolve a Guest path
       parameters:
+      - {$ref: '#/components/parameters/FileV2View'}
+      - {$ref: '#/components/parameters/FileV2ViewID'}
+      - {$ref: '#/components/parameters/FileV2SnapshotID'}
+      - {$ref: '#/components/parameters/FileV2SnapshotName'}
       - {$ref: '#/components/parameters/FileV2Path'}
       - {$ref: '#/components/parameters/FileV2PathBytes'}
       responses:
@@ -2339,6 +2359,10 @@ paths:
       summary: Stream a Guest file or byte range
       description: Verify stream completion before using the returned bytes. An execution fence or loss of authorization terminates an incomplete stream.
       parameters:
+      - {$ref: '#/components/parameters/FileV2View'}
+      - {$ref: '#/components/parameters/FileV2ViewID'}
+      - {$ref: '#/components/parameters/FileV2SnapshotID'}
+      - {$ref: '#/components/parameters/FileV2SnapshotName'}
       - {$ref: '#/components/parameters/FileV2Path'}
       - {$ref: '#/components/parameters/FileV2PathBytes'}
       - {name: offset, in: query, schema: {type: integer, format: int64, minimum: 0, default: 0}}
@@ -2396,6 +2420,10 @@ paths:
       summary: Stream a Guest directory as tar
       description: The tar contains one relative root named for the source directory. Verify stream completion before using the returned bytes. An execution fence or loss of authorization terminates an incomplete stream.
       parameters:
+      - {$ref: '#/components/parameters/FileV2View'}
+      - {$ref: '#/components/parameters/FileV2ViewID'}
+      - {$ref: '#/components/parameters/FileV2SnapshotID'}
+      - {$ref: '#/components/parameters/FileV2SnapshotName'}
       - {$ref: '#/components/parameters/FileV2Path'}
       - {$ref: '#/components/parameters/FileV2PathBytes'}
       responses:
@@ -3388,6 +3416,178 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Operation'}
         default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/backups:
+    parameters:
+    - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+    get:
+      operationId: list_machine_backups
+      summary: List machine backups
+      parameters:
+      - {$ref: '#/components/parameters/Limit'}
+      - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MachineBackupPage'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: trigger_machine_backup
+      summary: Queue a machine backup
+      description: Full StatePoint backups include RAM and persistent disks. Unsupported disk-only leases return a capability error.
+      parameters:
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/CSRF'}
+      - {$ref: '#/components/parameters/Revision'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MachineBackupTrigger'}
+      responses:
+        '202':
+          description: Accepted Operation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/backups/schedule:
+    parameters:
+    - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+    get:
+      operationId: get_machine_backup_schedule
+      summary: Read the machine backup schedule
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MachineBackupSchedule'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: set_machine_backup_schedule
+      summary: Set the machine backup schedule
+      parameters:
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MachineBackupScheduleSpec'}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MachineBackupSchedule'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: clear_machine_backup_schedule
+      summary: Disable the machine backup schedule
+      parameters:
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/CSRF'}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MachineBackupSchedule'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/backups/{backup}:
+    parameters:
+    - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+    - {name: backup, in: path, required: true, schema: {type: string, minLength: 1}}
+    get:
+      operationId: get_machine_backup
+      summary: Read the backup capture and status
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MachineBackup'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: delete_machine_backup
+      summary: Delete a backup with no active references
+      description: If-Match is the revision returned by the backup record.
+      parameters:
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/CSRF'}
+      - {$ref: '#/components/parameters/Revision'}
+      responses:
+        '202':
+          description: Accepted Operation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/backups/{backup}/restore:
+    parameters:
+    - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+    - {name: backup, in: path, required: true, schema: {type: string, minLength: 1}}
+    post:
+      operationId: restore_machine_backup
+      summary: Restore the original machine with a managed Operation
+      description: This is a destructive restore of a full StatePoint. Confirm the restore and supply the current machine revision and binding generation.
+      parameters:
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/CSRF'}
+      - {$ref: '#/components/parameters/Revision'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MachineBackupRestore'}
+      responses:
+        '202':
+          description: Accepted Operation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/storage:
+    parameters:
+    - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+    get:
+      operationId: get_machine_bucket_storage
+      summary: Read storage backend and remote durability
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MachineBucketStorageStatus'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: change_machine_bucket_storage
+      summary: Queue an explicit storage backend change or sync
+      description: Availability is reported by the status endpoint. An accepted Operation keeps the original attempt ID while reconciling remote durability.
+      parameters:
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/CSRF'}
+      - {$ref: '#/components/parameters/Revision'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MachineBucketStorageCommand'}
+      responses:
+        '202':
+          description: Accepted Operation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        default: {$ref: '#/components/responses/Error'}
   /backups:
     get:
       operationId: list_backup_runs
@@ -4365,6 +4565,26 @@ components:
     AgentMachine: {name: machine, in: path, required: true, schema: {type: string}}
     AgentSession: {name: session, in: path, required: true, schema: {type: string}}
     AgentRequest: {name: request, in: path, required: true, schema: {type: string}}
+    FileV2View:
+      name: view
+      in: query
+      schema: {type: string, enum: [live, saved]}
+      description: Saved reads use an immutable capture and preserve Guest power. Omit for live file access.
+    FileV2ViewID:
+      name: view_id
+      in: query
+      schema: {type: string}
+      description: Use the fixed view_id for saved pagination and follow-up requests. Mutually exclusive with snapshot selectors.
+    FileV2SnapshotID:
+      name: snapshot_id
+      in: query
+      schema: {type: string}
+      description: Open a saved view at this immutable snapshot ID. Mutually exclusive with snapshot_name and view_id.
+    FileV2SnapshotName:
+      name: snapshot_name
+      in: query
+      schema: {type: string}
+      description: Open the current version of a snapshot name or select name@version. Follow-up calls use view_id.
     FileV2Path:
       name: path
       in: query
@@ -4599,6 +4819,98 @@ components:
       properties:
         items: {type: array, items: {$ref: '#/components/schemas/AutomationJob'}}
         next_cursor: {type: string}
+    MachineBackupScheduleSpec:
+      type: object
+      additionalProperties: false
+      required: [retention_seconds]
+      properties:
+        retention_seconds: {type: integer, format: int64, minimum: 1}
+        interval_seconds: {type: integer, format: int64, minimum: 1}
+        cron: {type: string, description: Five-field cron evaluated in UTC.}
+      oneOf:
+      - required: [interval_seconds]
+      - required: [cron]
+    MachineBackupSchedule:
+      type: object
+      required: [enabled, revision, retention_seconds]
+      properties:
+        enabled: {type: boolean}
+        revision: {type: integer, format: int64, minimum: 0}
+        retention_seconds: {type: integer, format: int64, minimum: 0}
+        interval_seconds: {type: integer, format: int64, minimum: 1}
+        cron: {type: string}
+        next_at: {type: string, format: date-time}
+    MachineBackupPage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/MachineBackup'}}
+        next_cursor: {type: string}
+    MachineBackup:
+      type: object
+      required: [backup_id, machine_id, operation_id, kind, trigger, state, includes_ram, created_at, revision]
+      properties:
+        backup_id: {type: string}
+        machine_id: {type: string}
+        operation_id: {type: string}
+        kind: {type: string, enum: [statepoint, disk]}
+        trigger: {type: string, enum: [manual, schedule]}
+        state: {type: string}
+        includes_ram: {type: boolean}
+        snapshot_id: {type: string}
+        revision: {type: integer, format: int64, minimum: 1}
+        created_at: {type: string, format: date-time}
+        finished_at: {type: string, format: date-time}
+        delete_operation_id: {type: string}
+        failure: {type: object}
+        disks:
+          type: array
+          items:
+            type: object
+            properties:
+              device_id: {type: string}
+              role: {type: string}
+              volume_id: {type: string}
+              generation_id: {type: string}
+              read_only: {type: boolean}
+              capacity_bytes: {type: integer, format: int64, minimum: 0}
+    MachineBackupTrigger:
+      type: object
+      additionalProperties: false
+      required: [expected_generation]
+      properties:
+        kind: {type: string, enum: [statepoint, disk], default: statepoint}
+        expected_generation: {type: integer, format: int64, minimum: 1}
+    MachineBackupRestore:
+      type: object
+      additionalProperties: false
+      required: [confirm, expected_generation]
+      properties:
+        confirm: {const: true}
+        expected_generation: {type: integer, format: int64, minimum: 1}
+    MachineBucketStorageStatus:
+      type: object
+      required: [backend, status, bucket_supported, durability, unsynced]
+      properties:
+        backend: {type: string, enum: [file, bucket]}
+        status: {type: string}
+        bucket_supported: {type: boolean}
+        durability: {type: string}
+        attempt_id: {type: string}
+        closure_digest: {type: string}
+        last_remote_commit: {type: string, format: date-time}
+        unsynced: {type: boolean}
+    MachineBucketStorageCommand:
+      type: object
+      additionalProperties: false
+      required: [expected_generation]
+      properties:
+        expected_generation: {type: integer, format: int64, minimum: 1}
+        backend: {type: string, enum: [file, bucket]}
+        sync: {const: true}
+      oneOf:
+      - required: [backend]
+      - required: [sync]
     ComposioConnection:
       type: object
       properties:
@@ -6027,6 +6339,29 @@ components:
       properties:
         items: {type: array, items: {$ref: '#/components/schemas/FileV2Entry'}}
         next_cursor: {type: string, contentEncoding: base64}
+        view: {$ref: '#/components/schemas/SavedFileView'}
+    SavedFileView:
+      type: object
+      required: [source_kind, capture_id, view_id, captured_at, read_only, scope]
+      properties:
+        source_kind: {const: saved_filesystem}
+        capture_id: {type: string}
+        view_id: {type: string}
+        captured_at: {type: string, format: date-time}
+        read_only: {const: true}
+        scope: {type: array, items: {type: string}}
+        mounts:
+          type: array
+          items:
+            type: object
+            required: [path, path_bytes, filesystem]
+            properties:
+              path: {type: string}
+              path_bytes: {type: string, contentEncoding: base64}
+              volume_id: {type: string}
+              generation_id: {type: string}
+              filesystem: {type: string}
+              reason: {type: string}
     FileV2Capabilities:
       type: object
       required: [version, operations, max_upload_bytes, max_download_bytes, max_archive_entries]

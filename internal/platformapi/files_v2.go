@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -64,14 +65,11 @@ func (s *Server) fileV2Routes() {
 }
 
 func (s *Server) serveFileV2(w http.ResponseWriter, r *http.Request, endpoint fileV2Route, access fileV2Authority) error {
-	// A saved reader must take its own immutable capture lease before live
-	// Access is considered. Until it is available, reject pinned views here.
 	q := r.URL.Query()
-	if view := q.Get("view"); q.Has("view_id") || view != "" && view != "live" {
-		return &rt.CapabilityError{Capability: "saved_file_view", Status: rt.Capability{
-			Status: "unsupported", ReasonCode: "SAVED_FILE_VIEW_UNSUPPORTED",
-			Message: "This endpoint cannot open a saved file capture.",
-		}}
+	if view := q.Get("view"); view == "saved" || view == "" && (q.Has("view_id") || q.Has("snapshot_id") || q.Has("snapshot_name")) {
+		return s.serveSavedFileV2(w, r, endpoint, access)
+	} else if q.Has("view_id") || q.Has("snapshot_id") || q.Has("snapshot_name") || view != "" && view != "live" {
+		return savedFileUnavailable()
 	}
 	if endpoint.mutation {
 		return s.mutateFileV2(w, r, endpoint, access)
@@ -170,7 +168,14 @@ func fileV2Number(value string) (int64, error) {
 	return n, nil
 }
 
-func serveFileV2Session(w http.ResponseWriter, r *http.Request, suffix string, session *guestfiles.Session) error {
+type fileV2Reader interface {
+	ListV2([]byte, int, []byte) (guestfiles.FilePage, error)
+	StatV2([]byte, bool) (guestfiles.FileEntry, error)
+	RealpathV2([]byte) (guestfiles.FilePath, error)
+	ReadV2([]byte, int64, *int64, bool, io.Writer) (guestfiles.V2Receipt, error)
+}
+
+func serveFileV2Session(w http.ResponseWriter, r *http.Request, suffix string, session fileV2Reader) error {
 	q := r.URL.Query()
 	var fallback string
 	if suffix == "/list" {
@@ -227,7 +232,7 @@ func serveFileV2Session(w http.ResponseWriter, r *http.Request, suffix string, s
 	}
 }
 
-func downloadFileV2(w http.ResponseWriter, q url.Values, path []byte, archive bool, session *guestfiles.Session) error {
+func downloadFileV2(w http.ResponseWriter, q url.Values, path []byte, archive bool, session fileV2Reader) error {
 	var offset int64
 	var length *int64
 	if q.Has("offset") {

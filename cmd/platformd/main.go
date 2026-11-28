@@ -153,7 +153,7 @@ func run() error {
 	overlayDone := make(chan struct{})
 	go func() { defer close(overlayDone); engine.ManagedOverlay.Run(ctx) }()
 	backupDone := make(chan struct{})
-	go func() { defer close(backupDone); backups.Run(ctx, db, c, *cfg) }()
+	go func() { defer close(backupDone); backups.Run(ctx, db, c, *cfg, api.ReconcileMachineBackups) }()
 	workerDone := make(chan struct{})
 	go func() { defer close(workerDone); engine.Run(ctx) }()
 	agentSessionsDone := make(chan struct{})

@@ -389,6 +389,12 @@ func (e *Engine) drive(parent context.Context, op registry.Operation) error {
 		}
 		return rt.ErrUnsupported
 	}
+	if op.Kind == rt.BucketStorageOperation {
+		if run := e.Extra[op.Kind]; run != nil {
+			return run(ctx, j)
+		}
+		return rt.ErrUnsupported
+	}
 	j.Runtime, err = e.ForBinding(j.Binding)
 	if op.Kind == "delete" && !bindingRuntime(j.Binding).Legacy() {
 		return j.driveSystemDelete(ctx, err)

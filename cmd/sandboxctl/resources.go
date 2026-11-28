@@ -160,6 +160,7 @@ func (c *client) machineResize() *cobra.Command {
 func (c *client) machines() *cobra.Command {
 	group := &cobra.Command{Use: "machines", Aliases: []string{"machine"}, Short: "Manage persistent workspaces"}
 	group.AddCommand(c.machineProductCommands()...)
+	group.AddCommand(c.machineBackupCommands(), c.machineStorageCommands())
 	group.AddCommand(c.machineSpecCommand(), c.machineLabelsCommand())
 	group.AddCommand(c.list("list", "machines", false), c.showItem("machines"), c.update("patch MACHINE", "machines", "PATCH", true))
 	group.AddCommand(sub("dependencies MACHINE", "List lineage and native dependencies", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
@@ -759,6 +760,7 @@ func (c *client) files() *cobra.Command {
 		}),
 	)
 	c.addFilesV2(group)
+	group.AddCommand(c.savedFileCommands())
 	return group
 }
 
