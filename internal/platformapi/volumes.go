@@ -226,7 +226,10 @@ func (s *Server) volumeControl(ctx context.Context, route rt.VolumeRoute) (rt.Vo
 
 func (s *Server) acceptVolume(w http.ResponseWriter, r *http.Request, p auth.Principal, intent volumeIntent, machine string, generation int64) error {
 	req := registry.AcceptRequest{Kind: rt.VolumeOperation, MachineID: machine, ExpectedGeneration: generation,
-		Heavy: intent.Command.Action == "grow"}
+		Heavy: intent.Command.Action == "grow",
+		OnAccepted: func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
+			return s.DB.CheckVolumeMutationTx(ctx, tx, op, intent.VolumeID, intent.VolumeRoute)
+		}}
 	if machine == "" {
 		req.RuntimeInstanceID = intent.RuntimeInstanceID
 	}

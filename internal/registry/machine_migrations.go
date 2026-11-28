@@ -276,7 +276,10 @@ func (s *Store) SeedMigrationTx(ctx context.Context, tx *sql.Tx, op Operation, i
 		source_owner_epoch,target_worker_id,target_binding_id,target_generation,target_owner_epoch,ticket_json,phase,evidence_json)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, op.ID, m.ID, source.WorkerID, source.BindingID, source.OwnerEpoch, target.WorkerID,
 		target.BindingID, target.Generation, target.OwnerEpoch, string(encoded), MigrationPreparing, string(evidence))
-	return err
+	if err != nil {
+		return err
+	}
+	return seedMigrationVolumes(ctx, tx, ticket)
 }
 
 func migrationRequiredOne(result sql.Result, err error) error {
@@ -581,6 +584,9 @@ func (s *Store) CommitMachineMigration(ctx context.Context, op Operation) (Opera
 		AND operation_id=? AND expected_generation=?`, target.Generation, m.Ticket.MachineID, m.Ticket.ID, source.Generation)); err != nil {
 		return Operation{}, err
 	}
+	if err := commitMigrationVolumes(ctx, tx, m); err != nil {
+		return Operation{}, err
+	}
 	// Historical Guest credentials remain available as operation evidence.
 	// Moving current_binding_id immediately removes their dispatch authority.
 	m.Phase = MigrationCommitted
@@ -612,6 +618,9 @@ func (s *Store) RecordMigrationActivation(ctx context.Context, op Operation, pha
 	if current.State != Observing || m.Decision != "target" || m.Phase != MigrationActivating ||
 		!call.Matches(evidence.Receipts[rt.MigrationActivateTarget]) {
 		return Operation{}, ErrOperationState
+	}
+	if err := activateMigrationVolumes(ctx, tx, m, evidence.Receipts[rt.MigrationActivateTarget]); err != nil {
+		return Operation{}, err
 	}
 	now := time.Now().UnixMilli()
 	if err := migrationRequiredOne(tx.ExecContext(ctx, `UPDATE runtime_bindings SET power_state='running',

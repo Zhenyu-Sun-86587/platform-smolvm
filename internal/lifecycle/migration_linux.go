@@ -343,18 +343,7 @@ func (d *migrationDriver) verifyFreshGuest(ctx context.Context) error {
 }
 
 func (d *migrationDriver) checkVolumeRoutes(ctx context.Context) error {
-	// The closure includes every native disk. A product volume additionally
-	// needs a catalog receipt for the same public volume and attachment IDs.
-	var productVolume bool
-	err := d.engine.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM volume_attachments
-		WHERE machine_id=? AND state='reserved')`, d.record.Ticket.MachineID).Scan(&productVolume)
-	if err != nil {
-		return err
-	}
-	if productVolume {
-		return &rt.Error{Code: "NOT_SUPPORTED", Message: "source has a product volume without a cross-Worker catalog rebind contract"}
-	}
-	return nil
+	return d.engine.DB.CheckMigrationVolumeInspection(ctx, d.op.ID, d.record.Evidence.Receipts[rt.MigrationInspectSource])
 }
 
 func (d *migrationDriver) inspectNetwork(ctx context.Context) error {

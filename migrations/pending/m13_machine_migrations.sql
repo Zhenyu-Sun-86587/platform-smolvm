@@ -64,3 +64,44 @@ WHEN OLD.worker_id=NEW.worker_id AND OLD.migration_owner_epoch IS NOT NULL
 BEGIN
     UPDATE machines SET migration_owner_epoch=OLD.migration_owner_epoch+1 WHERE id=NEW.id;
 END;
+
+CREATE TABLE machine_migration_volumes (
+    operation_id TEXT NOT NULL REFERENCES machine_migrations(operation_id),
+    volume_id TEXT NOT NULL REFERENCES volumes(id),
+    attachment_id TEXT NOT NULL REFERENCES volume_attachments(id),
+    selection_json TEXT NOT NULL CHECK(json_valid(selection_json)),
+    PRIMARY KEY (operation_id,volume_id),
+    UNIQUE (operation_id,attachment_id)
+);
+CREATE INDEX machine_migration_volume_lookup ON machine_migration_volumes(volume_id,operation_id);
+
+DROP TRIGGER volume_route_immutable;
+CREATE TRIGGER volume_route_immutable BEFORE UPDATE OF runtime_instance_id,runtime_bundle_id ON volumes
+WHEN (NEW.runtime_instance_id IS NOT OLD.runtime_instance_id OR NEW.runtime_bundle_id IS NOT OLD.runtime_bundle_id)
+  AND NOT EXISTS (
+    SELECT 1 FROM machine_migration_volumes selected
+    JOIN machine_migrations j USING(operation_id) JOIN operation_locks l USING(operation_id)
+    JOIN machines m ON m.id=j.machine_id AND m.current_binding_id=j.target_binding_id
+    WHERE selected.volume_id=OLD.id AND j.machine_id=l.machine_id AND j.decision='target' AND j.phase='activating'
+      AND OLD.runtime_instance_id=json_extract(j.ticket_json,'$.source.runtime_instance_id')
+      AND OLD.runtime_bundle_id=json_extract(j.ticket_json,'$.source.bundle_id')
+      AND NEW.runtime_instance_id=json_extract(j.ticket_json,'$.target.runtime_instance_id')
+      AND NEW.runtime_bundle_id=json_extract(j.ticket_json,'$.target.bundle_id')
+)
+BEGIN SELECT RAISE(ABORT,'volume Worker route is immutable'); END;
+
+DROP TRIGGER volume_binding_route_immutable;
+CREATE TRIGGER volume_binding_route_immutable BEFORE UPDATE OF volume_id,machine_id,binding_id ON volume_attachments
+WHEN NEW.volume_id IS NOT OLD.volume_id OR NEW.machine_id IS NOT OLD.machine_id
+  OR (NEW.binding_id IS NOT OLD.binding_id AND NOT EXISTS (
+    SELECT 1 FROM machine_migration_volumes selected
+    JOIN machine_migrations j USING(operation_id) JOIN operation_locks l USING(operation_id)
+    JOIN volumes v ON v.id=OLD.volume_id
+    JOIN runtime_bindings b ON b.id=j.target_binding_id AND b.status='current'
+    WHERE selected.attachment_id=OLD.id AND selected.volume_id=OLD.volume_id
+      AND j.machine_id=l.machine_id AND j.machine_id=OLD.machine_id
+      AND j.source_binding_id=OLD.binding_id AND j.target_binding_id=NEW.binding_id
+      AND j.decision='target' AND j.phase='activating' AND OLD.state='reserved' AND NEW.state='reserved'
+      AND b.runtime_instance_id=v.runtime_instance_id AND b.runtime_bundle_id=v.runtime_bundle_id
+))
+BEGIN SELECT RAISE(ABORT,'volume attachment Worker route is immutable'); END;
