@@ -289,7 +289,7 @@ type providerToolResult struct {
 }
 
 func (s *ToolService) Execute(ctx context.Context, intent registry.MutationRequest, slug string, call ToolCall) (ToolExecution, error) {
-	return s.execute(ctx, intent, slug, call, func(ctx context.Context) (Connection, error) {
+	return s.execute(ctx, intent, slug, call, nil, func(ctx context.Context) (Connection, error) {
 		return s.connection(ctx, intent.PrincipalID, call.Toolkit, call.Connection)
 	})
 }
@@ -320,12 +320,12 @@ func (s *ToolService) ExecuteJobTool(ctx context.Context, job JobToolScope, tool
 		PrincipalID: job.PrincipalID, Epoch: job.ControlEpoch, Key: job.InvocationID, Request: request,
 		Scope: fmt.Sprintf("POST /internal/composio/jobs/%s/generations/%d/tools/%s", url.PathEscape(job.JobID), job.Generation, slug),
 	}
-	return s.execute(ctx, intent, slug, call, func(ctx context.Context) (Connection, error) {
+	return s.execute(ctx, intent, slug, call, &job, func(ctx context.Context) (Connection, error) {
 		return s.provider.ResolveJobConnection(ctx, job.PrincipalID, job.JobID, job.Generation, toolkit)
 	})
 }
 
-func (s *ToolService) execute(ctx context.Context, intent registry.MutationRequest, slug string, call ToolCall, resolve func(context.Context) (Connection, error)) (ToolExecution, error) {
+func (s *ToolService) execute(ctx context.Context, intent registry.MutationRequest, slug string, call ToolCall, job *JobToolScope, resolve func(context.Context) (Connection, error)) (ToolExecution, error) {
 	if !executionID.MatchString(intent.Key) || !toolkitSlug.MatchString(call.Toolkit) ||
 		!catalogueSlug.MatchString(slug) || (call.SchemaHash != "" && !hexHash.MatchString(call.SchemaHash)) {
 		return ToolExecution{}, registry.ErrInvalid
@@ -365,7 +365,7 @@ func (s *ToolService) execute(ctx context.Context, intent registry.MutationReque
 	}
 
 	dispatchCtx, stop := context.WithTimeout(ctx, toolDispatchTimeout)
-	execution, err = s.dispatch(dispatchCtx, intent, execution, call, args, resolve)
+	execution, err = s.dispatch(dispatchCtx, intent, execution, call, args, job, resolve)
 	stop()
 	// The remote call may finish as the client disconnects. Preserve any refs
 	// and outcome with a bounded context independent of the request.
@@ -384,7 +384,7 @@ func (s *ToolService) execute(ctx context.Context, intent registry.MutationReque
 	return execution, nil
 }
 
-func (s *ToolService) dispatch(ctx context.Context, intent registry.MutationRequest, execution ToolExecution, call ToolCall, args map[string]any, resolve func(context.Context) (Connection, error)) (ToolExecution, error) {
+func (s *ToolService) dispatch(ctx context.Context, intent registry.MutationRequest, execution ToolExecution, call ToolCall, args map[string]any, job *JobToolScope, resolve func(context.Context) (Connection, error)) (ToolExecution, error) {
 	conn, err := resolve(ctx)
 	if err != nil {
 		return execution, err
@@ -422,17 +422,8 @@ func (s *ToolService) dispatch(ctx context.Context, intent registry.MutationRequ
 	}
 	execution.ProviderSessionID = session.ID
 	execution.State, execution.Effect = "dispatching", "unknown"
-	execution.UpdatedAt = time.Now().UnixMilli()
-	dispatch, err := s.store.DB().ExecContext(ctx, `UPDATE composio_tool_executions SET connection_id=?,schema_hash=?,
-		state='dispatching',effect='unknown',provider_session_id=?,updated_at=?
-		WHERE principal_id=? AND id=? AND state='preparing'
-		AND EXISTS (SELECT 1 FROM meta WHERE id=1 AND control_epoch=? AND maintenance=0)`,
-		execution.ConnectionID, execution.SchemaHash, session.ID, execution.UpdatedAt, intent.PrincipalID, execution.ID, intent.Epoch)
-	if err != nil {
+	if err := s.markDispatching(ctx, intent, &execution, conn, job); err != nil {
 		return execution, err
-	}
-	if count, err := dispatch.RowsAffected(); err != nil || count != 1 {
-		return execution, errors.Join(registry.ErrControlEpoch, err)
 	}
 	input["session_id"], input["arguments"] = session.ID, call.Arguments
 	var result providerToolResult
@@ -472,6 +463,44 @@ func (s *ToolService) dispatch(ctx context.Context, intent registry.MutationRequ
 	return execution, nil
 }
 
+func (s *ToolService) markDispatching(ctx context.Context, intent registry.MutationRequest, execution *ToolExecution, conn Connection, job *JobToolScope) error {
+	execution.UpdatedAt = time.Now().UnixMilli()
+	query := `UPDATE composio_tool_executions SET connection_id=?,schema_hash=?,
+		state='dispatching',effect='unknown',provider_session_id=?,updated_at=?
+		WHERE principal_id=? AND id=? AND state='preparing'
+		AND EXISTS (SELECT 1 FROM meta WHERE id=1 AND control_epoch=? AND maintenance=0)`
+	args := []any{conn.ID, execution.SchemaHash, execution.ProviderSessionID, execution.UpdatedAt,
+		intent.PrincipalID, execution.ID, intent.Epoch}
+	if job != nil {
+		// Fence a job generation in the same statement that commits the
+		// dispatch intent. Preparing a provider session can take several seconds.
+		query += ` AND EXISTS (SELECT 1 FROM composio_job_bindings b
+			JOIN composio_connections c ON c.id=b.connection_id
+			WHERE b.principal_id=? AND b.job_id=? AND b.toolkit=? AND b.job_generation=?
+			AND b.connection_id=? AND c.connected_account_id=? AND c.status='active')`
+		args = append(args, job.PrincipalID, job.JobID, conn.Toolkit, job.Generation, conn.ID, conn.ConnectedAccountID)
+	}
+	result, err := s.store.DB().ExecContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil || count == 1 {
+		return err
+	}
+	control, err := s.store.Control(ctx)
+	if err != nil {
+		return err
+	}
+	if control.ControlEpoch != intent.Epoch {
+		return registry.ErrControlEpoch
+	}
+	if control.Maintenance {
+		return registry.ErrMaintenance
+	}
+	return registry.ErrGeneration
+}
+
 func toolFailureCode(err error) string {
 	var provider *ProviderError
 	switch {
@@ -493,6 +522,8 @@ func toolFailureCode(err error) string {
 		return "COMPOSIO_CONFIGURATION_REQUIRED"
 	case errors.Is(err, registry.ErrControlEpoch):
 		return "CONTROL_EPOCH_CHANGED"
+	case errors.Is(err, registry.ErrMaintenance):
+		return "MAINTENANCE"
 	case errors.Is(err, registry.ErrGeneration):
 		return "GENERATION_CONFLICT"
 	case errors.Is(err, registry.ErrConflict):
