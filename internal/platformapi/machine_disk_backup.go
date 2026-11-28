@@ -339,7 +339,8 @@ func matchesDiskBackupSlots(backup machineBackup, restored []rt.DiskBackupDisk) 
 	for _, disk := range restored {
 		if !slices.ContainsFunc(backup.Disks, func(saved snapshots.CaptureDisk) bool {
 			return disk.DeviceID == saved.DeviceID && disk.Role == saved.Role && disk.VolumeID == saved.VolumeID &&
-				disk.ReadOnly == saved.ReadOnly && disk.CapacityBytes == saved.CapacityBytes
+				disk.ReadOnly == saved.ReadOnly && disk.CapacityBytes == saved.CapacityBytes &&
+				disk.GenerationID == saved.GenerationID
 		}) {
 			return false
 		}

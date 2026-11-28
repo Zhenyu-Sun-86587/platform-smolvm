@@ -77,3 +77,42 @@ func (j *Job) diskBackupRestoreResult(launch map[string]any) map[string]any {
 	}
 	return result
 }
+
+type diskBackupWriter struct {
+	rt.DiskBackupDisk
+	WritableHeadID string `json:"writable_head_id,omitempty"`
+}
+
+func verifyDiskBackupLaunch(receipt *rt.DiskBackupReceipt, inventory rt.NativeInventory) ([]diskBackupWriter, error) {
+	invalid := &Failure{"RECOVERY_REQUIRED", "The verified System launch does not use every restored disk writer."}
+	if len(inventory.ForkDisks()) != len(receipt.Disks) {
+		return nil, invalid
+	}
+	byDevice := map[string]*rt.NativeBlock{}
+	for _, device := range inventory.Inventory.Devices {
+		if device.VirtioType == 2 && device.Block != nil && device.Block.ManagedAttachment != nil {
+			byDevice[device.Block.ManagedAttachment.DeviceID] = device.Block
+		}
+	}
+	observedHeads := map[string]string{}
+	for _, volume := range receipt.VolumeObservations {
+		observedHeads[volume.ID] = volume.HeadResourceID
+	}
+	writers := make([]diskBackupWriter, 0, len(receipt.Disks))
+	for _, disk := range receipt.Disks {
+		block := byDevice[disk.DeviceID]
+		if block == nil || block.CapacityBytes != disk.CapacityBytes || block.ReadOnly != disk.ReadOnly {
+			return nil, invalid
+		}
+		attachment := block.ManagedAttachment
+		if attachment.Role != disk.Role || attachment.VolumeID != disk.VolumeID ||
+			attachment.GenerationID != disk.GenerationID {
+			return nil, invalid
+		}
+		if head, ok := observedHeads[disk.VolumeID]; ok && head != attachment.WritableHeadID {
+			return nil, invalid
+		}
+		writers = append(writers, diskBackupWriter{DiskBackupDisk: disk, WritableHeadID: attachment.WritableHeadID})
+	}
+	return writers, nil
+}

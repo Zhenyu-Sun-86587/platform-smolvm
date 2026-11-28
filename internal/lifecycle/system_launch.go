@@ -307,9 +307,6 @@ func (j *Job) promoteSystemExecution(ctx context.Context, launcher rt.NativeLaun
 		}
 		result["boot_environment_revision"] = attempt.Revision
 	}
-	if j.Intent.DiskBackup != nil {
-		result = j.diskBackupRestoreResult(result)
-	}
 	ref, err := launcher.DiscoverExecution(ctx, j.Binding.RuntimeName)
 	if errors.Is(err, rt.ErrUnavailable) {
 		return err
@@ -332,6 +329,14 @@ func (j *Job) promoteSystemExecution(ctx context.Context, launcher rt.NativeLaun
 		vm.PIDStartTime < 1 || vm.HostBootID == "" || inventory.Inventory.SourceDisposition != "RUNNING" ||
 		!slices.ContainsFunc(inventory.Inventory.Devices, func(device rt.NativeDevice) bool { return device.VirtioType == 2 }) {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "new execution lacks verified running block-root inventory"})
+	}
+	if backup := j.Intent.DiskBackup; backup != nil {
+		writers, err := verifyDiskBackupLaunch(backup, inventory)
+		if err != nil {
+			return j.fail(ctx, err)
+		}
+		result["disk_writers"] = writers
+		result = j.diskBackupRestoreResult(result)
 	}
 	profile := ""
 	if inventory.ManagedStandby() {
