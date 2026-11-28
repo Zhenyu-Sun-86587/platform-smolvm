@@ -50,7 +50,10 @@ from .machine_storage import (
     AsyncMachineBackupsResource, AsyncMachineStorageResource, BucketRemoteRef, BucketStorageStatus,
     MachineBackup, MachineBackupSchedule, MachineBackupsResource, MachineStorageResource,
 )
-from .migrations import AsyncMigrationsResource, MigrationMode, MigrationsResource, MigrationStatus
+from .migrations import (
+    AsyncMigrationsResource, MigrationBootEnvironmentProof, MigrationBootExecution, MigrationMode, MigrationsResource,
+    MigrationStatus,
+)
 from .personal_account import (
     AccountConfig, AccountPlacement, AccountResource, AccountSSHKey, AsyncAccountResource, PersonalAccount, RegionInventory,
 )

@@ -6820,6 +6820,19 @@ components:
         manifest_digest: {type: string}
         pause_ms: {type: integer, format: int64, minimum: 0, description: Control-plane hold-to-activation interval in live mode.}
         connections: {type: string, enum: [reconnect, isolated]}
+        boot_environment:
+          type: object
+          description: Present only after the target Guest acknowledges applying the boot environment.
+          required: [revision, execution]
+          properties:
+            revision: {$ref: '#/components/schemas/EnvironmentRevision'}
+            execution:
+              type: object
+              required: [instance_id, incarnation_id, execution_epoch]
+              properties:
+                instance_id: {type: string}
+                incarnation_id: {type: string}
+                execution_epoch: {type: integer, minimum: 1}
         error: {anyOf: [{$ref: '#/components/schemas/OperationError'}, {type: 'null'}]}
     MachineBackupTrigger:
       type: object

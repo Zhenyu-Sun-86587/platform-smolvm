@@ -1,9 +1,19 @@
+import type { EnvironmentRevision } from "./environment.js"
 import { machine } from "./index.js"
 import type { Client, ErrorDetail, Operation, OperationState, WriteOptions } from "./index.js"
 
 export interface MigrationRequest {
   target_worker_id: string
   mode?: "cold" | "live"
+}
+
+export interface MigrationBootEnvironmentProof {
+  revision: EnvironmentRevision
+  execution: {
+    instance_id: string
+    incarnation_id: string
+    execution_epoch: number
+  }
 }
 
 export interface MigrationStatus {
@@ -22,6 +32,8 @@ export interface MigrationStatus {
   manifest_digest?: string
   pause_ms?: number
   connections: "reconnect" | "isolated"
+  /** Present only after the target Guest acknowledges applying the boot environment. */
+  boot_environment?: MigrationBootEnvironmentProof
   error?: ErrorDetail | null
 }
 

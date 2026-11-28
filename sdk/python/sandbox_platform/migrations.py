@@ -3,10 +3,24 @@
 from typing import Literal, TypedDict
 
 from ._wire import item
+from .environment import EnvironmentRevision
 from .types import Operation
 
 
 MigrationMode = Literal["cold", "live"]
+
+
+class MigrationBootExecution(TypedDict):
+    instance_id: str
+    incarnation_id: str
+    execution_epoch: int
+
+
+class MigrationBootEnvironmentProof(TypedDict):
+    """Acknowledgement of the applied boot environment from the target Guest."""
+
+    revision: EnvironmentRevision
+    execution: MigrationBootExecution
 
 
 class MigrationStatus(TypedDict, total=False):
@@ -24,6 +38,7 @@ class MigrationStatus(TypedDict, total=False):
     capture_id: str
     manifest_digest: str
     pause_ms: int
+    boot_environment: MigrationBootEnvironmentProof
     connections: str
     error: dict
 
