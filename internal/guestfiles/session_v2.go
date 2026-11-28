@@ -42,6 +42,17 @@ type FileEntry struct {
 type FilePage struct {
 	Items      []FileEntry `json:"items"`
 	NextCursor []byte      `json:"next_cursor,omitempty"`
+	View       *FileView   `json:"view,omitempty"`
+}
+
+type FileView struct {
+	SourceKind string              `json:"source_kind"`
+	CaptureID  string              `json:"capture_id"`
+	ViewID     string              `json:"view_id"`
+	CapturedAt time.Time           `json:"captured_at"`
+	ReadOnly   bool                `json:"read_only"`
+	Scope      []string            `json:"scope"`
+	Mounts     []rt.SavedFileMount `json:"mounts,omitempty"`
 }
 
 type V2Capabilities struct {

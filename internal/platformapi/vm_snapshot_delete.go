@@ -45,8 +45,9 @@ func (s *Server) vmSnapshotWorker(ctx context.Context, snapshot snapshots.Snapsh
 
 func (s *Server) deleteVMSnapshot(ctx context.Context, j *lifecycle.Job) error {
 	var request struct {
-		ID       string `json:"snapshot_id"`
-		Revision int64  `json:"revision"`
+		ID              string `json:"snapshot_id"`
+		Revision        int64  `json:"revision"`
+		MachineBackupID string `json:"machine_backup_id"`
 	}
 	if err := json.Unmarshal(j.Op.Request, &request); err != nil {
 		return err
@@ -67,13 +68,22 @@ func (s *Server) deleteVMSnapshot(ctx context.Context, j *lifecycle.Job) error {
 			request.ID, j.Op.ID, request.Revision+1).Scan(&owns); err != nil || owns {
 			return err
 		}
+		pinCheck := "SELECT 1 FROM snapshot_pins WHERE snapshot_id=?"
+		args := []any{request.ID, request.Revision, request.ID}
+		if request.MachineBackupID != "" {
+			pinCheck = `SELECT 1 FROM snapshot_pins p WHERE p.snapshot_id=? AND NOT (
+				p.owner_kind='machine_backup' AND p.owner_id=? AND EXISTS(SELECT 1 FROM machine_backups b
+					WHERE b.id=p.owner_id AND b.snapshot_id=p.snapshot_id AND b.delete_operation_id=?))`
+			args = append(args, request.MachineBackupID, j.Op.ID)
+		}
+		args = append(args, request.ID)
 		mark, err := tx.ExecContext(ctx, `UPDATE snapshots SET state='deleting',revision=revision+1
 			WHERE id=? AND revision=? AND state='ready'
 			AND NOT EXISTS(SELECT 1 FROM snapshot_names WHERE ready_snapshot_id=snapshots.id)
-			AND NOT EXISTS(SELECT 1 FROM snapshot_pins WHERE snapshot_id=?)
+			AND NOT EXISTS(`+pinCheck+`)
 			AND NOT EXISTS(SELECT 1 FROM operations WHERE kind IN ('vm_restore','vm_rollback','restore','rollback','snapshot_verify')
 				AND state NOT IN ('succeeded','failed','cancelled') AND json_extract(request_json,'$.snapshot_id')=?)`,
-			request.ID, request.Revision, request.ID, request.ID)
+			args...)
 		if err != nil {
 			return err
 		}

@@ -15,17 +15,23 @@ import (
 	"sandbox-platform/internal/registry"
 )
 
-func Run(ctx context.Context, db *registry.Store, cfg config.Config, configPath string) {
-	if len(cfg.Backups) == 0 {
+func Run(ctx context.Context, db *registry.Store, cfg config.Config, configPath string, machine ...func(context.Context, time.Time, bool) error) {
+	if len(cfg.Backups) == 0 && len(machine) == 0 {
 		return
 	}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	var nextRetention time.Time
 	for {
-		checkRetention := !time.Now().Before(nextRetention)
+		now := time.Now().UTC()
+		checkRetention := !now.Before(nextRetention)
 		if checkRetention {
-			nextRetention = time.Now().Add(time.Minute)
+			nextRetention = now.Add(time.Minute)
+		}
+		for _, reconcile := range machine {
+			if err := reconcile(ctx, now, checkRetention); err != nil && ctx.Err() == nil {
+				slog.Warn("machine backup schedules await reconciliation", "error", err)
+			}
 		}
 		for _, policy := range cfg.Backups {
 			if ctx.Err() != nil {

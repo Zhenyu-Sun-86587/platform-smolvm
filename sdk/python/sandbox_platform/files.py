@@ -23,6 +23,15 @@ class FileCapabilities(TypedDict, total=False):
     home_bytes: str
 
 
+class SavedFileMount(TypedDict, total=False):
+    path: str
+    path_bytes: str
+    volume_id: str
+    generation_id: str
+    filesystem: str
+    reason: str
+
+
 class FileView(TypedDict, total=False):
     source_kind: Literal["live_guest", "saved_filesystem"]
     capture_id: str
@@ -30,6 +39,7 @@ class FileView(TypedDict, total=False):
     captured_at: str
     read_only: bool
     scope: str | list[str]
+    mounts: list[SavedFileMount]
     execution_epoch: int
 
 
@@ -124,9 +134,10 @@ class FileSystemResource:
     def capabilities(self, machine_id: str) -> FileCapabilities:
         return self._client.get(_base(machine_id) + "/capabilities")
 
-    def list(self, machine_id: str, path: FilePath, *, cursor="", limit=100, view=None, view_id=None) -> FilePage:
+    def list(self, machine_id: str, path: FilePath, *, cursor="", limit=100, view=None, view_id=None,
+             snapshot_id=None, snapshot_name=None) -> FilePage:
         return self._client.get(_base(machine_id) + "/list", **_read_fields(
-            path, cursor=cursor, limit=limit, view=view, view_id=view_id))
+            path, cursor=cursor, limit=limit, view=view, view_id=view_id, snapshot_id=snapshot_id, snapshot_name=snapshot_name))
 
     def stat(self, machine_id: str, path: FilePath, *, follow=True, view=None, view_id=None) -> FileEntry:
         return self._client.get(_base(machine_id) + "/stat", **_read_fields(
@@ -197,9 +208,10 @@ class AsyncFileSystemResource:
     async def capabilities(self, machine_id: str) -> FileCapabilities:
         return await self._client.get(_base(machine_id) + "/capabilities")
 
-    async def list(self, machine_id: str, path: FilePath, *, cursor="", limit=100, view=None, view_id=None) -> FilePage:
+    async def list(self, machine_id: str, path: FilePath, *, cursor="", limit=100, view=None, view_id=None,
+             snapshot_id=None, snapshot_name=None) -> FilePage:
         return await self._client.get(_base(machine_id) + "/list", **_read_fields(
-            path, cursor=cursor, limit=limit, view=view, view_id=view_id))
+            path, cursor=cursor, limit=limit, view=view, view_id=view_id, snapshot_id=snapshot_id, snapshot_name=snapshot_name))
 
     async def stat(self, machine_id: str, path: FilePath, *, follow=True, view=None, view_id=None) -> FileEntry:
         return await self._client.get(_base(machine_id) + "/stat", **_read_fields(
