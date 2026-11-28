@@ -43,13 +43,13 @@ func (m *manager) managedPayload(task Task) (*ManagedPayload, error) {
 	return request.ManagedPayload, nil
 }
 
-func (m *manager) idleManagedPayload(task Task) bool {
+func (m *manager) idleManagedPayload(task Task) *ManagedPayload {
 	if task.State != "running" || task.Runner == nil || task.OriginTaskID != "" {
-		return false
+		return nil
 	}
 	payload, err := m.managedPayload(task)
 	if err != nil || payload == nil {
-		return false
+		return nil
 	}
 	var activity struct {
 		PID  int  `json:"pid"`
@@ -61,10 +61,13 @@ func (m *manager) idleManagedPayload(task Task) bool {
 	}
 	err = readJSON(path, &activity)
 	if err != nil || activity.Busy || activity.PID != task.Runner.ChildPID {
-		return false
+		return nil
 	}
 	start, err := processStart(activity.PID)
-	return err == nil && start == task.Runner.ChildTime
+	if err != nil || start != task.Runner.ChildTime {
+		return nil
+	}
+	return payload
 }
 
 func (m *manager) dispositionCancelled(frozen FrozenTask, operationID string) bool {

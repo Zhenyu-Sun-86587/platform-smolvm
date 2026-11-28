@@ -10,6 +10,7 @@ import (
 
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/tasks"
 )
 
 func (e *Engine) NativePowerCapability(binding registry.Binding, kind string) rt.Capability {
@@ -187,16 +188,30 @@ func (j *Job) checkNativeStandbyActivity(ctx context.Context) error {
 	if active {
 		return &Failure{"ACTIVE_ACTIVITY", "machine has active connections"}
 	}
-	var held bool
+	var held, activeTasks bool
 	err := j.DB.ReadDB().QueryRowContext(ctx, `SELECT
 		EXISTS(SELECT 1 FROM leases WHERE machine_id=? AND binding_generation=? AND state!='released') OR
-		EXISTS(SELECT 1 FROM exec_sessions WHERE binding_id=? AND state NOT IN ('done','exited','lost','failed')) OR
+		EXISTS(SELECT 1 FROM exec_sessions WHERE binding_id=? AND state NOT IN ('done','exited','lost','failed')),
 		(?=0 AND EXISTS(SELECT 1 FROM tasks WHERE task_namespace=? AND state NOT IN ('succeeded','failed','cancelled','interrupted')))`,
-		j.Op.MachineID, j.Binding.Generation, j.Binding.ID, request.ActivityPolicy.AllowActiveTasks, j.Binding.TaskNamespace).Scan(&held)
+		j.Op.MachineID, j.Binding.Generation, j.Binding.ID, request.ActivityPolicy.AllowActiveTasks, j.Binding.TaskNamespace).Scan(&held, &activeTasks)
 	if err != nil {
 		return err
 	}
-	if held {
+	if !held && activeTasks {
+		status, callErr := j.Call(ctx, j.Binding, tasks.Request{Method: "hello"})
+		if callErr == nil && status.Binding != nil && *status.Binding == *GuestBinding(j.Binding) {
+			idle := idleAutomationTaskIDs(status.Hello)
+			if idle != "[]" {
+				err := j.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE task_namespace=?
+					AND state NOT IN ('succeeded','failed','cancelled','interrupted')
+					AND NOT EXISTS(SELECT 1 FROM json_each(?) WHERE value=tasks.id))`, j.Binding.TaskNamespace, idle).Scan(&activeTasks)
+				if err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if held || activeTasks {
 		return &Failure{"ACTIVE_ACTIVITY", "machine has active tasks, sessions or leases"}
 	}
 	return nil

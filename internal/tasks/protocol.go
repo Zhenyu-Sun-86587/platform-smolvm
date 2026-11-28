@@ -123,15 +123,16 @@ type Output struct {
 }
 
 type Hello struct {
-	Protocol   int      `json:"protocol"`
-	BootID     string   `json:"boot_id"`
-	ManagerPID int      `json:"manager_pid"`
-	Cgroup     bool     `json:"cgroup_v2_usable"`
-	Reason     string   `json:"reason,omitempty"`
-	Barrier    *Capture `json:"barrier,omitempty"`
-	Transition string   `json:"pending_transition,omitempty"`
-	Active     int      `json:"active"`
-	Unknown    int      `json:"unknown"`
+	Protocol            int      `json:"protocol"`
+	BootID              string   `json:"boot_id"`
+	ManagerPID          int      `json:"manager_pid"`
+	Cgroup              bool     `json:"cgroup_v2_usable"`
+	Reason              string   `json:"reason,omitempty"`
+	Barrier             *Capture `json:"barrier,omitempty"`
+	Transition          string   `json:"pending_transition,omitempty"`
+	Active              int      `json:"active"`
+	Unknown             int      `json:"unknown"`
+	IdleAutomationTasks []string `json:"idle_automation_tasks,omitempty"`
 }
 
 type FrozenTask struct {

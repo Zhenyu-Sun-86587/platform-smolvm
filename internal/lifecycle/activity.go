@@ -141,7 +141,9 @@ func (e *Engine) reportActivity(ctx context.Context, m registry.Machine, b regis
 	if err := e.DB.ReadDB().QueryRowContext(ctx, "SELECT COUNT(*) FROM leases WHERE machine_id=? AND binding_generation=? AND worker_revision IS NULL AND semantics_version=1 AND state IN ('active','suspect')", m.ID, b.Generation).Scan(&legacyLeases); err == nil {
 		platform["legacy_lease"] = legacyLeases
 	}
-	if err := e.DB.ReadDB().QueryRowContext(ctx, "SELECT COUNT(*) FROM tasks WHERE machine_id=? AND binding_generation=? AND state NOT IN ('exited','completed','succeeded','failed','cancelled','interrupted')", m.ID, b.Generation).Scan(&taskCount); err == nil {
+	if err := e.DB.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks
+		WHERE machine_id=? AND binding_generation=? AND state NOT IN ('exited','completed','succeeded','failed','cancelled','interrupted')
+		AND NOT EXISTS(SELECT 1 FROM json_each(?) WHERE value=tasks.id)`, m.ID, b.Generation, idleAutomationTaskIDs(manager)).Scan(&taskCount); err == nil {
 		platform["task"] = taskCount
 	}
 	if err := e.DB.ReadDB().QueryRowContext(ctx, "SELECT COUNT(*) FROM exec_sessions WHERE machine_id=? AND binding_id=? AND state IN ('reserved','starting','running')", m.ID, b.ID).Scan(&execCount); err == nil {
@@ -173,4 +175,14 @@ func (e *Engine) reportActivity(ctx context.Context, m registry.Machine, b regis
 		}
 	}
 	publish("guest", guest)
+}
+
+// Use only an exact, complete Task Manager sample to distinguish wait-only
+// Automation processes from ordinary, adopted or active Task payloads.
+func idleAutomationTaskIDs(hello *tasks.Hello) string {
+	if hello == nil || hello.Protocol != tasks.ProtocolVersion || !hello.Cgroup || hello.Unknown != 0 || hello.Barrier != nil || hello.Transition != "" ||
+		len(hello.IdleAutomationTasks) == 0 {
+		return "[]"
+	}
+	return string(JSON(hello.IdleAutomationTasks))
 }
