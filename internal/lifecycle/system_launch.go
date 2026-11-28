@@ -278,8 +278,14 @@ func (j *Job) confirmSystemLaunch(ctx context.Context, launcher rt.NativeLaunche
 		if j.Intent.BootEnvironment != nil {
 			code, message = "BOOT_ENVIRONMENT_LAUNCH_ABORTED", "Worker aborted the launch before confirming a running System with its boot environment"
 		}
+		effect := registry.EffectNone
+		var result json.RawMessage
+		if j.Intent.DiskBackup != nil {
+			effect = registry.EffectPartial
+			result = JSON(j.diskBackupRestoreResult(nil))
+		}
 		return j.finish(ctx, registry.Failed, registry.TransitionRequest{
-			Effect: registry.EffectNone, Error: JSON(map[string]string{"code": code, "message": message}),
+			Effect: effect, Result: result, Error: JSON(map[string]string{"code": code, "message": message}),
 		})
 	case "COMPLETED":
 		return j.promoteSystemExecution(ctx, launcher, receipt)
@@ -300,6 +306,9 @@ func (j *Job) promoteSystemExecution(ctx context.Context, launcher rt.NativeLaun
 			return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker launch completion has no matching boot environment proof"})
 		}
 		result["boot_environment_revision"] = attempt.Revision
+	}
+	if j.Intent.DiskBackup != nil {
+		result = j.diskBackupRestoreResult(result)
 	}
 	ref, err := launcher.DiscoverExecution(ctx, j.Binding.RuntimeName)
 	if errors.Is(err, rt.ErrUnavailable) {

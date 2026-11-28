@@ -223,6 +223,7 @@ func (s *Store) migrate(ctx context.Context, marker string, hasMarker bool) (Con
 		{1042, "1042_m12_saved_files_and_machine_backups.sql"},
 		{1043, "1043_desktop_computer.sql"},
 		{1044, "1044_machine_migrations.sql"},
+		{1045, "1045_m12_disk_backup_attempts.sql"},
 	}
 	latest := files[len(files)-1].version
 	known := current == 0
