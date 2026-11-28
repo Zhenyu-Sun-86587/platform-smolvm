@@ -9,8 +9,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-
-	"sandbox-platform/internal/nodeproto"
 )
 
 type Selection struct {
@@ -129,7 +127,7 @@ func buildInventory(ctx context.Context, config Config, selection Selection, obs
 
 func (i *Inventory) addBundleRestrictions(readers []ReaderObservation) {
 	for _, reader := range readers {
-		if !nodeproto.ValidDigest(reader.Digest) {
+		if !digestPattern.MatchString(reader.Digest) {
 			continue
 		}
 		switch reader.Security {
@@ -181,7 +179,7 @@ func (o *Observation) normalize(t Target) {
 		}
 	}
 	o.Install.State = observationState(o.Install.State)
-	if o.Install.State == Present && !nodeproto.ValidID(o.Install.Revision) {
+	if o.Install.State == Present && !idPattern.MatchString(o.Install.Revision) {
 		o.Install.State = Unknown
 	}
 	o.assess(t, "install_state", t.Paths.InstallState, o.Install.State, o.Install.Detail)
@@ -250,7 +248,7 @@ func (o *Observation) normalizePaths(t Target) {
 			// Observation kinds may be descriptive labels rather than stat types.
 			p.Kind = expected.kind
 		}
-		if expected.digest != "" && p.State == Present && !nodeproto.ValidDigest(p.Digest) {
+		if expected.digest != "" && p.State == Present && !digestPattern.MatchString(p.Digest) {
 			p.State = Unknown
 		}
 		o.assess(t, expected.code, p.Path, p.State, p.Detail)
@@ -267,7 +265,7 @@ func (o *Observation) normalizeUnits(t Target) {
 			u = list[index]
 			u.State = observationState(u.State)
 		}
-		if expected.Digest != "" && u.State == Present && !nodeproto.ValidDigest(u.Digest) {
+		if expected.Digest != "" && u.State == Present && !digestPattern.MatchString(u.Digest) {
 			u.State = Unknown
 		}
 		o.assess(t, "systemd_unit", expected.Name, u.State, u.Detail)

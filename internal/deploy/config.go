@@ -15,8 +15,6 @@ import (
 	"strings"
 	"unicode"
 
-	"sandbox-platform/internal/nodeproto"
-
 	"gopkg.in/yaml.v3"
 )
 
@@ -135,6 +133,8 @@ type Artifact struct {
 	Digest string `yaml:"digest" json:"digest"`
 }
 
+var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 var unitPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@:-]{0,199}\.(service|socket|slice|target|timer)$`)
 var readerPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:+/-]{0,511}$`)
 
@@ -184,7 +184,7 @@ func Load(filename string) (Config, error) {
 }
 
 func normalizeConfig(config Config) (Config, error) {
-	if config.Format != Format || !nodeproto.ValidID(config.InstallRevision) {
+	if config.Format != Format || !idPattern.MatchString(config.InstallRevision) {
 		return Config{}, errors.New("deployment format 1 and a valid install_revision are required")
 	}
 	if len(config.Targets) == 0 || len(config.Targets) > 64 {
@@ -197,7 +197,7 @@ func normalizeConfig(config Config) (Config, error) {
 	seen := make(map[string]bool)
 	for i := range config.Targets {
 		target := &config.Targets[i]
-		if !nodeproto.ValidID(target.ID) || seen[target.ID] {
+		if !idPattern.MatchString(target.ID) || seen[target.ID] {
 			return Config{}, errors.New("deployment targets require distinct valid IDs")
 		}
 		seen[target.ID] = true
@@ -228,20 +228,20 @@ func normalizeTarget(t *Target, config Config) error {
 	if t.SSH.Port == 0 {
 		t.SSH.Port = 22
 	}
-	if !validHost(t.SSH.Host) || !nodeproto.ValidID(t.SSH.User) || t.SSH.Port < 1 || t.SSH.Port > 65535 ||
+	if !validHost(t.SSH.Host) || !idPattern.MatchString(t.SSH.User) || t.SSH.Port < 1 || t.SSH.Port > 65535 ||
 		!optionalPath(t.SSH.IdentityFile) || !optionalPath(t.SSH.KnownHostsFile) {
 		return errors.New("invalid SSH host, user, port or credential file reference")
 	}
 	if err := validatePaths(t.Paths, t.Role, config); err != nil {
 		return err
 	}
-	if !nodeproto.ValidDigest(t.ConfigDigest) {
+	if !digestPattern.MatchString(t.ConfigDigest) {
 		return errors.New("config_digest must be a lowercase SHA-256 pin")
 	}
 	if t.Role == Worker && t.Bundle == nil {
 		return errors.New("Worker requires a pinned RuntimeBundle and reader")
 	}
-	if t.Bundle != nil && (!nodeproto.ValidDigest(t.Bundle.Digest) || !readerPattern.MatchString(t.Bundle.ReaderID) ||
+	if t.Bundle != nil && (!digestPattern.MatchString(t.Bundle.Digest) || !readerPattern.MatchString(t.Bundle.ReaderID) ||
 		!validPath(t.Bundle.Manifest)) {
 		return errors.New("runtime_bundle requires a SHA-256 digest, an exact reader ID and an absolute manifest path")
 	}
@@ -293,11 +293,11 @@ func validatePaths(p ManagedPaths, role Role, config Config) error {
 }
 
 func validateWorker(w WorkerProfile) error {
-	if !nodeproto.ValidID(w.KernelProfile) || !nodeproto.ValidID(w.KernelRelease) || !nodeproto.ValidID(w.RequiredClocksource) ||
+	if !idPattern.MatchString(w.KernelProfile) || !idPattern.MatchString(w.KernelRelease) || !idPattern.MatchString(w.RequiredClocksource) ||
 		len(w.RequiredCPUFlags) == 0 || w.Disk == nil || !validPath(w.Disk.Path) ||
 		!strings.HasPrefix(w.Disk.Path, "/dev/") || !validDiskIdentity(w.Disk.Identity) || w.Disk.MinimumBytes == 0 ||
 		!optionalPath(w.NetworkNamespace) || !optionalPath(w.OverlayConfig) ||
-		(w.KernelABI != "" && !nodeproto.ValidID(w.KernelABI) && !nodeproto.ValidDigest(w.KernelABI)) {
+		(w.KernelABI != "" && !idPattern.MatchString(w.KernelABI) && !digestPattern.MatchString(w.KernelABI)) {
 		return errors.New("Worker requires an exact kernel profile and release, CPU flags, clocksource and disk path, identity and size")
 	}
 	if (strings.Contains(w.KernelProfile, "cow") || strings.Contains(w.KernelProfile, "canary")) && w.KernelABI == "" {
@@ -305,7 +305,7 @@ func validateWorker(w WorkerProfile) error {
 	}
 	last := ""
 	for _, flag := range w.RequiredCPUFlags {
-		if !nodeproto.ValidID(flag) || flag == last {
+		if !idPattern.MatchString(flag) || flag == last {
 			return errors.New("Worker requires distinct valid required_cpu_flags")
 		}
 		last = flag
@@ -334,7 +334,7 @@ func (t Target) validateRouteDomains() error {
 	seen := make(map[string]bool)
 	active := 0
 	for _, domain := range t.ManagedRouteDomains {
-		if !nodeproto.ValidID(domain.ID) || seen[domain.ID] {
+		if !idPattern.MatchString(domain.ID) || seen[domain.ID] {
 			return errors.New("Worker route domain opt-ins require distinct valid IDs")
 		}
 		seen[domain.ID] = true
@@ -361,7 +361,7 @@ func (t Target) validateManagedFiles() error {
 	}
 	for _, unit := range t.Units {
 		file := path.Join(t.Paths.UnitDir, unit.Name)
-		if !unitPattern.MatchString(unit.Name) || (unit.Digest != "" && !nodeproto.ValidDigest(unit.Digest)) || files[file] {
+		if !unitPattern.MatchString(unit.Name) || (unit.Digest != "" && !digestPattern.MatchString(unit.Digest)) || files[file] {
 			return errors.New("expected distinct valid systemd unit names and optional SHA-256 pins")
 		}
 		files[file] = true
@@ -380,8 +380,8 @@ func (t Target) validateManagedFiles() error {
 	}
 	ids := make(map[string]bool)
 	for _, artifact := range t.Artifacts {
-		if !nodeproto.ValidID(artifact.ID) || ids[artifact.ID] || !within(t.Paths.Root, artifact.Path) ||
-			!nodeproto.ValidDigest(artifact.Digest) || files[artifact.Path] {
+		if !idPattern.MatchString(artifact.ID) || ids[artifact.ID] || !within(t.Paths.Root, artifact.Path) ||
+			!digestPattern.MatchString(artifact.Digest) || files[artifact.Path] {
 			return errors.New("artifacts require distinct IDs, SHA-256 pins and unique paths below the managed root")
 		}
 		ids[artifact.ID], files[artifact.Path] = true, true
