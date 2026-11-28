@@ -17,6 +17,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
+
 	"sandbox-platform/internal/deploy"
 	"sandbox-platform/internal/deployobserve"
 )
@@ -373,6 +375,10 @@ func deployTargetCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// The SSH bootstrap protects the temporary helper with a private
+			// umask. Published release directories must be traversable by
+			// the role account. Private files and staging use explicit modes.
+			unix.Umask(0o022)
 			return runRoleRequest(cmd.Context(), input, cmd.OutOrStdout(), req)
 		},
 	}
