@@ -94,6 +94,17 @@ func (r Ref) aad() string {
 	return r.SecretRef + ":" + strconv.FormatInt(r.Version, 10)
 }
 
+// TaskCipher preserves the installation key shared by existing Task, desktop
+// and Worker lease callers. New consumers should use Put and Open.
+func (s *Store) TaskCipher(create bool) (cipher.AEAD, error) {
+	key, err := s.key(TaskKeyName, create)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key)
+	return newAEAD(key)
+}
+
 func (s *Store) PutTaskEnv(raw []byte) (string, error) {
 	hash := sha256.Sum256(raw)
 	id := hex.EncodeToString(hash[:])

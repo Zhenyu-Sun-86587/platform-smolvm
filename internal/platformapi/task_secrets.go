@@ -1,10 +1,15 @@
 package platformapi
 
 import (
+	"crypto/cipher"
 	"encoding/json"
 
 	"sandbox-platform/internal/sealed"
 )
+
+func (s *Server) taskEnvCipher(create bool) (cipher.AEAD, error) {
+	return sealed.New(s.Config.StateDir).TaskCipher(create)
+}
 
 func (s *Server) storeEnv(env map[string]string) (string, error) {
 	if len(env) == 0 {

@@ -262,8 +262,14 @@ func verifyTaskRecovery(ctx context.Context, db *sql.DB, recovery map[string][]b
 				return errors.New("backup task environment integrity check failed")
 			}
 			clear(raw)
-		} else if _, err := sealed.CheckTaskEnv(digest, recovery["task-env/"+digest]); err != nil {
-			return errors.New("backup is missing a referenced task environment")
+		} else {
+			raw := recovery["task-env/"+digest]
+			if len(raw) == 0 {
+				return errors.New("backup is missing a referenced task environment")
+			}
+			if _, err := sealed.CheckTaskEnv(digest, raw); err != nil {
+				return errors.New("backup is missing a referenced task environment")
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
