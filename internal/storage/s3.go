@@ -180,6 +180,10 @@ func s3Status(operation string, status int) error {
 }
 
 func (s *s3Backend) request(ctx context.Context, method, key string, query url.Values, body io.Reader, size int64, expected string, conditional bool) (*http.Response, error) {
+	return s.requestWithRange(ctx, method, key, query, body, size, expected, conditional, "")
+}
+
+func (s *s3Backend) requestWithRange(ctx context.Context, method, key string, query url.Values, body io.Reader, size int64, expected string, conditional bool, rangeHeader string) (*http.Response, error) {
 	if !validMemberName(key) {
 		return nil, ErrInvalid
 	}
@@ -203,6 +207,9 @@ func (s *s3Backend) request(ctx context.Context, method, key string, query url.V
 	req.Header.Set("Accept-Encoding", "identity")
 	if conditional {
 		req.Header.Set("If-None-Match", "*")
+	}
+	if rangeHeader != "" {
+		req.Header.Set("Range", rangeHeader)
 	}
 	s.sign(req, strings.TrimPrefix(expected, "sha256:"))
 	response, err := s.client.Do(req)
@@ -232,6 +239,9 @@ func (s *s3Backend) sign(req *http.Request, payloadDigest string) {
 	}
 	if match := req.Header.Get("If-None-Match"); match != "" {
 		headers["if-none-match"] = match
+	}
+	if requested := req.Header.Get("Range"); requested != "" {
+		headers["range"] = requested
 	}
 	names := make([]string, 0, len(headers))
 	for name := range headers {

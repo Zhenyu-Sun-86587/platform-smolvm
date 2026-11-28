@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,9 @@ type siloFixture struct {
 	aborts       int
 	failPart     bool
 	forceIfMatch bool
+	failRange    bool
+	wrongRange   bool
+	rangeReads   int
 }
 
 const testScope = "/capture-bucket/limited/archive/"
@@ -88,6 +92,28 @@ func startSilo(t *testing.T) (*Provider, *siloFixture) {
 			object, exists := fixture.objects[key]
 			if !exists {
 				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if span := r.Header.Get("Range"); span != "" {
+				var start, end int
+				if items, err := fmt.Sscanf(span, "bytes=%d-%d", &start, &end); err != nil || items != 2 ||
+					start < 0 || end < start || end >= len(object) || !strings.Contains(r.Header.Get("Authorization"), "SignedHeaders=host;range;") {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				fixture.rangeReads++
+				if fixture.failRange {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				total := len(object)
+				if fixture.wrongRange {
+					total++
+				}
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
+				w.Header().Set("Content-Length", strconv.Itoa(end-start+1))
+				w.WriteHeader(http.StatusPartialContent)
+				w.Write(object[start : end+1])
 				return
 			}
 			w.Header().Set("Content-Length", strconv.Itoa(len(object)))
