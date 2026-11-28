@@ -3,6 +3,7 @@ package tasks
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,6 +23,8 @@ const (
 	DefaultStateDir = "/var/lib/sandbox-taskd"
 	documentLimit   = 2 << 20
 )
+
+const ManagedSnapshotCapturePurpose = "managed_automation_snapshot"
 
 type Binding struct {
 	MachineID  string `json:"machine_id"`
@@ -47,22 +50,24 @@ type ManagedPayload struct {
 }
 
 type Request struct {
-	ManagedPayload *ManagedPayload `json:"managed_payload,omitempty"`
-	Method         string          `json:"method"`
-	Protocol       int             `json:"protocol,omitempty"`
-	Binding        *Binding        `json:"binding,omitempty"`
-	Source         *Binding        `json:"source,omitempty"`
-	Spec           *Spec           `json:"spec,omitempty"`
-	TaskID         string          `json:"task_id,omitempty"`
-	StartToken     string          `json:"start_token,omitempty"`
-	SpecHash       string          `json:"spec_hash,omitempty"`
-	Stream         string          `json:"stream,omitempty"`
-	OperationID    string          `json:"operation_id,omitempty"`
-	Policy         string          `json:"policy,omitempty"`
-	StopEvidence   string          `json:"stop_evidence,omitempty"`
-	Offset         int64           `json:"offset,omitempty"`
-	Limit          int             `json:"limit,omitempty"`
-	GraceSeconds   *int            `json:"grace_seconds,omitempty"`
+	ManagedPayload     *ManagedPayload `json:"managed_payload,omitempty"`
+	Method             string          `json:"method"`
+	Protocol           int             `json:"protocol,omitempty"`
+	Binding            *Binding        `json:"binding,omitempty"`
+	Source             *Binding        `json:"source,omitempty"`
+	Spec               *Spec           `json:"spec,omitempty"`
+	TaskID             string          `json:"task_id,omitempty"`
+	StartToken         string          `json:"start_token,omitempty"`
+	SpecHash           string          `json:"spec_hash,omitempty"`
+	Stream             string          `json:"stream,omitempty"`
+	OperationID        string          `json:"operation_id,omitempty"`
+	CaptureOperationID string          `json:"capture_operation_id,omitempty"`
+	CaptureDigest      string          `json:"capture_digest,omitempty"`
+	Policy             string          `json:"policy,omitempty"`
+	StopEvidence       string          `json:"stop_evidence,omitempty"`
+	Offset             int64           `json:"offset,omitempty"`
+	Limit              int             `json:"limit,omitempty"`
+	GraceSeconds       *int            `json:"grace_seconds,omitempty"`
 }
 
 type Task struct {
@@ -143,6 +148,12 @@ type Capture struct {
 	Frozen      []FrozenTask     `json:"frozen,omitempty"`
 	Processes   []CaptureProcess `json:"processes,omitempty"`
 	Ready       bool             `json:"ready"`
+}
+
+// Digest binds a restore to the exact durable barrier observed before capture.
+func (c Capture) Digest() string {
+	raw, _ := json.Marshal(c)
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
 }
 
 type RPCError struct {

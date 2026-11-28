@@ -53,6 +53,10 @@ func snapshotUseError(err error) error {
 	return err
 }
 
+func managedAutomationPolicyMismatch() error {
+	return &lifecycle.Failure{Code: "MANAGED_AUTOMATION_POLICY_MISMATCH", Message: "the selected Snapshot version was saved without managed Automations"}
+}
+
 func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v copyRequest, item snapshots.Snapshot) (registry.SnapshotRestore, error) {
 	resolved := registry.SnapshotRestore{Kind: "restore"}
 	if err := p.Authorize(auth.ActionManage, item.MachineID); err != nil {
@@ -63,6 +67,12 @@ func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v 
 	}
 	if v.RequireCaptureMode == snapshots.CaptureVM && item.VM == nil {
 		return resolved, &lifecycle.Failure{Code: "CAPTURE_MODE_CONFLICT", Message: "this action requires a full VM state point"}
+	}
+	if v.ManagedAutomations && !item.ManagedAutomations {
+		return resolved, managedAutomationPolicyMismatch()
+	}
+	if item.ManagedAutomations && item.CapturedAutomations == nil {
+		return resolved, &lifecycle.Failure{Code: "MANAGED_AUTOMATION_CAPTURE_UNVERIFIED", Message: "the selected Snapshot version lacks a verified Automation count"}
 	}
 	if item.VM == nil {
 		if v.VolumeRestorePolicy != "" || v.NetworkMode != "" {
@@ -116,7 +126,7 @@ func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v 
 		resolved.RuntimeInstanceID, resolved.DesiredPower = item.VM.RuntimeInstanceID, "running"
 		resolved.DefaultIdlePolicy = lifecycle.JSON(lifecycle.IdlePolicy{Enabled: false})
 	}
-	v.SnapshotID = item.ID
+	v.SnapshotID, v.ManagedAutomations = item.ID, item.ManagedAutomations
 	resolved.Request = lifecycle.JSON(v)
 	return resolved, nil
 }

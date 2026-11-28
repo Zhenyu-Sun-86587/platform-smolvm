@@ -15,6 +15,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 
 from managed_system_vsock import Platform, digest, request, wait_for, worker
 from m05_agents_guest_kvm import assert_raw_fork
@@ -66,6 +67,19 @@ every("30s", ({scheduled_at}) => {
     state.count = (state.count ?? 0) + 1;
     console.log(`m07-tick ${state.count} ${scheduled_at}`);
     if (state.count === 1) throw new Error("m07-handler-error");
+});
+"""
+
+SNAPSHOT_SCRIPT = """
+import { every, object } from "@sandbox-platform/automation";
+import { writeFileSync } from "node:fs";
+const state = object<{ starts?: number, ticks?: number }>("m07-snapshot-fixture");
+state.starts = (state.starts ?? 0) + 1;
+writeFileSync("/root/m07/snapshot-starts", String(state.starts));
+writeFileSync("/root/m07/snapshot-version", "version-one");
+every("3s", () => {
+    state.ticks = (state.ticks ?? 0) + 1;
+    writeFileSync("/root/m07/snapshot-ticks", String(state.ticks));
 });
 """
 
@@ -494,11 +508,123 @@ def verify_managed_fork(platform, source, ref, job):
         remove_machine(platform, child_machine)
 
 
+def verify_managed_snapshot(platform, source, ref, credential):
+    def read(execution, name):
+        return platform.guest(execution, ["/bin/cat", f"{WORKSPACE}/snapshot-{name}"])
+
+    def tick(execution):
+        return int(read(execution, "ticks"))
+
+    def jobs(machine):
+        return platform.app("automations?machine_id=" + machine)["items"]
+
+    def description(job):
+        return platform.app(f"automations/{job['id']}/description")
+
+    path = f"machines/{source}"
+    write_guest(platform, ref, "snapshot.run.ts", SNAPSHOT_SCRIPT)
+    run = start_automation(platform, source, credential, "snapshot")
+    active = run_ready(platform, run, lambda row: row.get("job_id") and row["state"] == "background")
+    original, = jobs(source)
+    assert original["id"] == active["job_id"], original
+    write_guest(platform, ref, "snapshot-excluded.run.ts",
+                'import {every} from "@sandbox-platform/automation"; every("1h", () => {});')
+    excluded = start_automation(platform, source, credential, "snapshot-excluded")
+    exited = run_ready(platform, excluded, lambda row: row.get("job_id") and row["state"] == "background")
+    platform.change(f"automations/{exited['job_id']}/stop", "m07-snapshot-exclude", {}, status=200)
+    wait_for(lambda: platform.app(f"automations/{exited['job_id']}")["state"] == "exited")
+
+    # Seed the completed document store in the isolated fixture.
+    document = {"name": "Snapshot timer", "summary": "Saved summary", "nodes": [], "edges": []}
+    with closing(sqlite3.connect(platform.root / "platform/platform.db", timeout=5)) as db, db:
+        db.execute("""INSERT INTO automation_descriptions
+            (job_id,source_hash,state,truncated,reason,document_json,created_at) VALUES (?,?,'ready',0,'',?,?)
+            ON CONFLICT(job_id,source_hash) DO UPDATE SET state='ready',reason='',document_json=excluded.document_json""",
+                   (original["id"], original["source_hash"], json.dumps(document), int(time.time() * 1000)))
+    desc_path = f"automations/{original['id']}/description/name"
+    platform.change(desc_path, "m07-snapshot-original-name", {"name": "Saved timer"}, method="PUT", status=200)
+    saved_description = description(original)
+    assert saved_description["state"] == "ready" and saved_description["name"] == "Saved timer", saved_description
+    retries = (OSError, RuntimeError, ValueError)
+    before = wait_for(lambda: tick(ref), retry=retries)
+    platform.guest(ref, ["/bin/sync"])
+    source_view = platform.wait_capability(path, "state.checkpoint")
+    save_body = {"capture_mode": "vm", "purpose": "clone", "name": "m07-snapshot", "managed_automations": True}
+    save = platform.change(path + "/snapshots", "m07-managed-snapshot", save_body, source_view)
+    saved = platform.complete(save)["result"]
+    assert saved["managed_automations"] is True and saved["captured_automations"] == 1, saved
+    snapshot = saved["snapshot_id"]
+    item = platform.app("snapshots/" + snapshot)
+    assert item["managed_automations"] is True and item["captured_automations"] == 1, item
+    assert item["vm_provenance"]["operation_id"] == save["operation_id"], item
+    assert item["vm_provenance"]["runtime_capture_id"] == saved["capture_id"], item
+    versions = platform.app("snapshot-names/m07-snapshot/versions")
+    fixed, = versions["items"]
+    assert fixed["snapshot_version"]["version"] == snapshot and fixed["managed_automations"], fixed
+    assert platform.context(source)[1] == ref, ref
+    wait_for(lambda: tick(ref) > before, retry=retries)
+
+    platform.change(desc_path, "m07-snapshot-new-name", {"name": "New source timer"}, method="PUT", status=200)
+    platform.change(f"automations/{original['id']}/stop", "m07-snapshot-source-stop", {}, status=200)
+    write_guest(platform, ref, "snapshot.run.ts", SNAPSHOT_SCRIPT.replace("version-one", "version-two"))
+    updated_run = restart_job(platform, original, "m07-snapshot-source-restart")
+    run_ready(platform, updated_run, lambda row: row["state"] == "background")
+    current = platform.app("automations/" + original["id"])
+    assert current["source_hash"] != original["source_hash"], current
+    assert read(ref, "version") == b"version-two" and read(ref, "starts") == b"2"
+
+    body = {"from_snapshot": f"m07-snapshot@{snapshot}", "name": "M07 snapshot child"}
+    restore = platform.change("restores", "m07-managed-restore", body)
+    completed = platform.complete(restore)
+    replay = platform.change("restores", "m07-managed-restore", body)
+    assert replay["operation_id"] == restore["operation_id"], replay
+    result = completed["result"]
+    assert result["managed_automations"] is True and result["paused_automations"] == 1, completed
+    child = completed["machine_id"]
+    try:
+        _, child_ref = platform.context(child)
+        assert child_ref["instance_id"] != ref["instance_id"], child_ref
+        paused, = jobs(child)
+        assert paused["id"] != original["id"] and paused["state"] == "paused", paused
+        assert paused["source_hash"] == original["source_hash"], paused
+        assert not paused.get("task_id") and not any(r.get("provider_id") or r.get("next_at")
+                                                     for r in paused["registrations"]), paused
+        assert description(paused) == saved_description, description(paused)
+        ticks = tick(child_ref)
+        assert before <= ticks <= tick(ref), ticks
+        assert read(child_ref, "starts") == b"1" and read(child_ref, "version") == b"version-one"
+        time.sleep(7)
+        assert tick(child_ref) == ticks and read(child_ref, "starts") == b"1"
+        assert jobs(child) == [paused], jobs(child)
+
+        child_run = restart_job(platform, paused, "m07-snapshot-child-restart")
+        launched = run_ready(platform, child_run, lambda row: row["state"] == "background")
+        independent, = jobs(child)
+        assert independent["id"] == paused["id"] and independent["generation"] > paused["generation"], independent
+        assert launched["task_id"] not in (original["task_id"], current["task_id"]), launched
+        registration, = independent["registrations"]
+        assert registration["kind"] == "schedule" and registration["next_at"], independent
+        assert read(child_ref, "starts") == b"2" and read(child_ref, "version") == b"version-one"
+        wait_for(lambda: tick(child_ref) > ticks, retry=retries)
+        assert read(ref, "starts") == b"2" and read(ref, "version") == b"version-two"
+        print("Managed Snapshot and independent restart", json.dumps({
+            "save_operation": save["operation_id"], "snapshot": snapshot, "capture": saved["capture_id"],
+            "restore_operation": restore["operation_id"], "source": source, "child": child,
+            "source_job": original["id"], "child_job": paused["id"], "child_job_generation": independent["generation"],
+            "child_restart_operation": child_run["operation_id"], "paused_automations": result["paused_automations"],
+            "child_ticks_at_capture": ticks, "child_ticks_after_restart": tick(child_ref),
+        }), flush=True)
+        remove_job(platform, independent)
+    finally:
+        remove_machine(platform, child)
+
+
 def exercise(platform):
+    memory = 512 if platform.args.scenario == "snapshot" else 1024
     accepted = platform.change("machines", "m07-create", {
         "template_id": "t_system", "name": "M07 fixture", "boot_mode": "system",
         "runtime_instance_id": platform.serve_id, "start": True,
-        "resources": {"cpu_count": 2, "memory_mib": 1024},
+        "resources": {"cpu_count": 2, "memory_mib": memory},
     })
     machine = platform.complete(accepted)["machine_id"]
     path = "machines/" + machine
@@ -515,6 +641,9 @@ def exercise(platform):
         if platform.args.scenario == "raw":
             platform.guest(ref, ["/usr/bin/mkdir", "-p", "/tmp/m05-provider"])
             print("Raw Fork", json.dumps(assert_raw_fork(platform, machine, ref)), flush=True)
+        if platform.args.scenario == "snapshot":
+            _, credential = enrolled_device(platform)
+            verify_managed_snapshot(platform, machine, ref, credential)
         if platform.args.scenario in ("one-shot", "wake", "fork", "descriptions"):
             device_id, credential = enrolled_device(platform)
             print("Authenticated source device", device_id, flush=True)
@@ -547,7 +676,7 @@ def main():
     parser.add_argument("--trace-worker", type=Path)
     parser.add_argument("--node", default="node")
     parser.add_argument("--work-dir", default=Path("/var/tmp"), type=Path)
-    parser.add_argument("--scenario", choices=("sdk", "one-shot", "wake", "fork", "raw", "descriptions"), default="wake")
+    parser.add_argument("--scenario", choices=("sdk", "one-shot", "wake", "fork", "raw", "descriptions", "snapshot"), default="wake")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():

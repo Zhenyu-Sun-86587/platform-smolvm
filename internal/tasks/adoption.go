@@ -9,13 +9,15 @@ import (
 )
 
 type bindingTransition struct {
-	Method      string      `json:"method"`
-	OperationID string      `json:"operation_id"`
-	Source      Binding     `json:"source"`
-	Target      Binding     `json:"target"`
-	Policy      string      `json:"policy,omitempty"`
-	Fence       string      `json:"fence,omitempty"`
-	Aliases     []taskIndex `json:"aliases,omitempty"`
+	Method             string      `json:"method"`
+	OperationID        string      `json:"operation_id"`
+	CaptureOperationID string      `json:"capture_operation_id,omitempty"`
+	CaptureDigest      string      `json:"capture_digest,omitempty"`
+	Source             Binding     `json:"source"`
+	Target             Binding     `json:"target"`
+	Policy             string      `json:"policy,omitempty"`
+	Fence              string      `json:"fence,omitempty"`
+	Aliases            []taskIndex `json:"aliases,omitempty"`
 }
 
 func (m *manager) transitionPath() string {
@@ -50,10 +52,14 @@ func (m *manager) adopt(r Request) (Response, error) {
 	} else if r.Binding.MachineID == r.Source.MachineID {
 		return Response{}, rpcError("INVALID_REQUEST", "copy requires a new logical machine")
 	}
+	if r.Method == "complete_managed_snapshot" &&
+		(!identifier.MatchString(r.CaptureOperationID) || r.CaptureOperationID == r.OperationID || r.CaptureDigest == "") {
+		return Response{}, rpcError("INVALID_REQUEST", "restore requires a distinct saved capture Operation and barrier digest")
+	}
 
 	expected := bindingTransition{
 		Method: r.Method, OperationID: r.OperationID, Source: *r.Source, Target: *r.Binding,
-		Policy: r.Policy, Fence: r.StopEvidence,
+		Policy: r.Policy, Fence: r.StopEvidence, CaptureOperationID: r.CaptureOperationID, CaptureDigest: r.CaptureDigest,
 	}
 	receipts := filepath.Join(m.j.root, "transitions")
 	path := filepath.Join(receipts, r.OperationID+".json")
@@ -102,9 +108,12 @@ func (m *manager) adopt(r Request) (Response, error) {
 				return Response{}, err
 			}
 		}
-		if pending.Method == "complete_managed_fork" {
+		if pending.disposesManagedCapture() {
 			for _, frozen := range m.barrier.Frozen {
 				if err := m.disposeFrozen(frozen, pending.OperationID, "cancel_captured"); err != nil {
+					if pending.Method == "complete_managed_snapshot" && errors.Is(err, errCapturedCancellationPending) {
+						return Response{}, rpcError("TASK_TRANSITION_PENDING", err.Error())
+					}
 					return Response{}, err
 				}
 			}
@@ -149,7 +158,12 @@ func (m *manager) adopt(r Request) (Response, error) {
 
 func sameTransition(a, b bindingTransition) bool {
 	return a.Method == b.Method && a.OperationID == b.OperationID && a.Source == b.Source &&
-		a.Target == b.Target && a.Policy == b.Policy && a.Fence == b.Fence
+		a.Target == b.Target && a.Policy == b.Policy && a.Fence == b.Fence &&
+		a.CaptureOperationID == b.CaptureOperationID && a.CaptureDigest == b.CaptureDigest
+}
+
+func (t *bindingTransition) disposesManagedCapture() bool {
+	return t.Method == "complete_managed_fork" || t.Method == "complete_managed_snapshot"
 }
 
 func (m *manager) planTransition(t *bindingTransition) error {
@@ -170,7 +184,7 @@ func (m *manager) planTransition(t *bindingTransition) error {
 		return err
 	}
 	preserved := map[string]bool{}
-	if t.Method == "complete_managed_fork" {
+	if t.disposesManagedCapture() {
 		for _, frozen := range m.barrier.Frozen {
 			preserved[frozen.RunID] = true
 		}
@@ -206,9 +220,18 @@ func (m *manager) verifyCapture(t *bindingTransition) error {
 		(m.barrier.Purpose != "managed_agent_fork" || m.barrier.OperationID != t.OperationID) {
 		return rpcError("OUTCOME_UNKNOWN", "guest lacks the expected managed Session capture barrier")
 	}
+	if t.Method == "complete_managed_snapshot" {
+		if m.barrier.Purpose != ManagedSnapshotCapturePurpose || m.barrier.Policy != "automations" ||
+			m.barrier.OperationID != t.CaptureOperationID || m.barrier.Digest() != t.CaptureDigest {
+			return rpcError("OUTCOME_UNKNOWN", "guest lacks the exact saved Automation capture barrier")
+		}
+	} else if m.barrier.Purpose == ManagedSnapshotCapturePurpose {
+		return rpcError("OUTCOME_UNKNOWN", "saved Automation capture requires its managed restore disposition")
+	}
 	for _, frozen := range m.barrier.Frozen {
-		if t.Method == "complete_managed_fork" {
-			if frozen.ManagedPayload == nil {
+		if t.disposesManagedCapture() {
+			if frozen.ManagedPayload == nil ||
+				(t.Method == "complete_managed_snapshot" && frozen.ManagedPayload.AutomationRunID == "") {
 				return rpcError("OUTCOME_UNKNOWN", "capture barrier includes an unregistered payload")
 			}
 			if m.dispositionCancelled(frozen, t.OperationID) {
@@ -218,6 +241,10 @@ func (m *manager) verifyCapture(t *bindingTransition) error {
 		state, err := m.frozenState(frozen)
 		if err != nil {
 			return err
+		}
+		if t.Method == "complete_managed_snapshot" && !state.populated &&
+			m.hasRestoreCancellationIntent(frozen, t.OperationID) {
+			continue
 		}
 		if !state.frozen || !state.populated {
 			return rpcError("OUTCOME_UNKNOWN", "saved task did not remain frozen and populated")
