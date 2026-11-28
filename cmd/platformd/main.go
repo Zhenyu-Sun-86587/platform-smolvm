@@ -137,6 +137,9 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("configure Snapshot Archive: %w", err)
 	}
+	if err := startBucketManager(ctx, catalog.ArchiveProvider, c.Runtime.Custom); err != nil {
+		return fmt.Errorf("configure Worker Bucket storage: %w", err)
+	}
 	api := platformapi.New(engine, catalog, web.Handler())
 	if err := api.StartGuestRelays(ctx); err != nil {
 		return err

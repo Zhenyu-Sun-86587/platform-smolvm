@@ -86,6 +86,24 @@ func (p *Provider) UploadClosure(ctx context.Context, manifest Manifest, source 
 }
 
 func (p *Provider) uploadMember(ctx context.Context, key, name string, member Member, source Source) error {
+	if pinned, ok := source.(*PinnedClosure); ok && name != WorkerManifestFile {
+		// The Worker keeps this immutable member pinned for the whole
+		// transfer. Reuse the verified descriptor without spooling a full disk.
+		in, err := pinned.OpenMember(ctx, name)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		if file, ok := in.(*os.File); ok {
+			if err := copyVerified(ctx, io.Discard, file, member); err != nil {
+				return err
+			}
+			if _, err := file.Seek(0, io.SeekStart); err != nil {
+				return err
+			}
+			return p.putVerified(ctx, key, member, file)
+		}
+	}
 	file, err := os.CreateTemp(p.stageDir, ".closure-upload-")
 	if err != nil {
 		return err

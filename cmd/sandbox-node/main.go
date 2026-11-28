@@ -93,6 +93,9 @@ func run(ctx context.Context, configPath, rebindFrom string) error {
 		return err
 	}
 	go gateway.RunGuestRelays(ctx)
+	if err := startBucketManager(ctx, c.BucketSilo, routes); err != nil {
+		return fmt.Errorf("configure Worker Bucket storage: %w", err)
+	}
 	tlsConfig, err := gateway.TLSConfig(certificate, roots, c.TLS.ControllerSPKIPin)
 	if err != nil {
 		return err
