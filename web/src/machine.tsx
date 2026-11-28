@@ -415,7 +415,7 @@ export function Tasks({ machine, actions, revision, initialTask }: Context & {in
     })}>Start task</button>
   const empty = history.items && !history.items.length && (!machine.task_metadata_status || machine.task_metadata_status === "complete")
   return <>
-    {empty && <WorkspaceGuide label="Persistent tasks" title="Automate work on this machine"
+    {empty && <WorkspaceGuide label="Persistent tasks" title={fixtureScene ? "Automate work on this machine" : "Run a persistent task"}
       description="Run a command inside this machine and follow its state and output here." actions={start} />}
     {!empty && <Section title="Persistent tasks" actions={start}>
       <FeatureStatus reason={blocked} />

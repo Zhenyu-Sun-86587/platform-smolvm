@@ -218,7 +218,7 @@ function MachineCatalog({ page, machines, actions, revision }: CatalogContext & 
   }, [keys, key, page, machine?.machine_id, revision])
 
   return <>
-    <PageHeader title={taskPage ? "Automations" : "Services"} icon={taskPage ? <Zap /> : <Globe2 />}
+    <PageHeader title={taskPage ? (fixtureScene ? "Automations" : "Tasks") : "Services"} icon={taskPage ? <Zap /> : <Globe2 />}
       description={automationPreview ? "Scripts running on your machines, driven by schedules and events."
         : taskPage ? "View persistent guest tasks and their execution status." : "Manage published guest ports and connection details."}
       actions={<>{machines?.length && !automationPreview ? <select className={styles.scope} aria-label="Machine scope" value={machine?.machine_id ?? ""} onChange={event => setSelected(event.target.value)}>

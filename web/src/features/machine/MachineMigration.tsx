@@ -1,6 +1,7 @@
 import { useState } from "react"
 import type { Machine, MigrationStatus, Operation, Worker } from "../../../../sdk/typescript/src/index"
 import { machine as machinePath, terminalStates } from "../../../../sdk/typescript/src/index"
+import type { EnvironmentRevision } from "../../../../sdk/typescript/src/environment"
 import { useCollection } from "../../api"
 import { bundleBound, Callout, Details, label, machinePowerState, Section, segment, str, useRemote } from "../../common"
 import { Button } from "../../daytona/button"
@@ -70,12 +71,19 @@ export function MachineMigration({ machine, actions, revision }: Props) {
   </Section>
 }
 
+type MigrationJournalStatus = MigrationStatus & {
+  boot_environment?: {
+    revision: EnvironmentRevision
+    execution: { instance_id: string; incarnation_id: string; execution_epoch: number }
+  }
+}
+
 export function useMigrationJournal(item: Operation, revision: number) {
   const path = item.kind === "machine_migrate" && item.machine_id
     ? machinePath(item.machine_id) + "/migrations/" + segment(item.operation_id)
     : ""
-  const journal = useRemote<MigrationStatus>(path, revision + item.revision)
-  const confirmed = item.result?.migration_id === item.operation_id ? item.result as unknown as MigrationStatus : undefined
+  const journal = useRemote<MigrationJournalStatus>(path, revision + item.revision)
+  const confirmed = item.result?.migration_id === item.operation_id ? item.result as unknown as MigrationJournalStatus : undefined
   return { data: journal.data ?? confirmed, error: journal.error }
 }
 
@@ -84,7 +92,7 @@ function MigrationJournal({ item, revision }: { item: Operation; revision: numbe
   return <MigrationJournalDetails {...journal} />
 }
 
-export function MigrationJournalDetails({ data, error }: { data?: MigrationStatus; error?: unknown }) {
+export function MigrationJournalDetails({ data, error }: { data?: MigrationJournalStatus; error?: unknown }) {
   const scope = data?.phase === "aborted" ? "Migration aborted"
     : data && ["preparing", "inspect_source"].includes(data.phase) ? "Awaiting Worker verification"
     : data?.connections === "isolated" ? "Isolated. Re-establish Guest relay sessions on the target."
@@ -107,6 +115,10 @@ export function MigrationJournalDetails({ data, error }: { data?: MigrationStatu
           data.phase === "aborted" ? "Unmeasured" : data.mode === "cold" ? "Unmeasured. The target starts a new execution." :
           "Awaiting a measured source pause",
       }} />
+      {data.boot_environment && <Details value={{
+        applied_target_boot_environment_revision: data.boot_environment.revision,
+        target_boot_execution: data.boot_environment.execution,
+      }} />}
       {data.cancel_requested && <p role="status">Cancellation requested. Follow the journal for the source and target decisions.</p>}
       {data.error && <div className="callout" role="alert">
         <strong>{data.error.code}</strong><span>{data.error.message}</span>
