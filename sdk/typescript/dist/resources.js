@@ -3,6 +3,7 @@ import { PlatformError } from "./errors.js";
 import { checkedInteger, decodeBytes, observeUntil, query, retryRead } from "./streaming.js";
 import { pause } from "./transport.js";
 import { MachineSpecsResource } from "./machine-spec.js";
+import { guestSelfDeleteHeaders } from "./guest-self-delete.js";
 export class MachinesResource {
     client;
     spec;
@@ -36,6 +37,12 @@ export class OperationsResource {
         this.client = client;
     }
     get(id, signal) { return this.client.getOperation(id, signal); }
+    async guestSelfDelete(receipt, signal) {
+        const response = await this.client.response(machine(receipt.machine_id) + "/guest-self-delete-operation", {
+            headers: guestSelfDeleteHeaders(receipt), signal,
+        });
+        return response.json();
+    }
     list(signal) { return this.client.pages("operations", 100, signal); }
     listPage(options) { return this.client.page("operations", options); }
     wait(id, options) { return this.client.waitOperation(id, options); }

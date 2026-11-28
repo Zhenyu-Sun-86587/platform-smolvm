@@ -6,6 +6,7 @@ import { FileSystemResource } from "./files.js";
 import { SnapshotVersionsResource } from "./snapshot-versions.js";
 import { AgentSessionsResource } from "./agent-sessions.js";
 import { ComposioResource } from "./composio.js";
+import { AccountResource } from "./personal-account.js";
 export * from "./errors.js";
 export * from "./resources.js";
 export * from "./snapshot-versions.js";
@@ -13,6 +14,8 @@ export * from "./files.js";
 export * from "./agent-sessions.js";
 export * from "./composio.js";
 export * from "./machine-spec.js";
+export * from "./personal-account.js";
+export { GuestSelfDeleteUnknownError } from "./guest-self-delete.js";
 export const terminalStates = new Set(["succeeded", "failed", "cancelled", "recovery_required"]);
 const segment = encodeURIComponent;
 export function machine(id) { return "machines/" + segment(id); }
@@ -32,6 +35,7 @@ export class Client {
     csrf;
     machines = new MachinesResource(this);
     composio = new ComposioResource(this);
+    account = new AccountResource(this);
     operations = new OperationsResource(this);
     tasks = new TasksResource(this);
     execs = new ExecsResource(this);

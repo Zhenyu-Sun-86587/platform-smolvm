@@ -16,6 +16,8 @@ from .files import (
     FileSystemResource, FileTransfer, FileTransferItem, FileView,
 )
 from .guest import AsyncGuestClient, GuestClient, GuestCredentialTransportError, GuestError
+from .guest_self_delete import GuestSelfDeleteIntent, GuestSelfDeleteUnknownError
+from .personal_account import AccountConfig, AccountResource, AccountSSHKey, AsyncAccountResource, PersonalAccount
 from .snapshot_versions import AsyncSnapshotVersionsResource, SnapshotVersionsResource
 from .machine_spec import AsyncMachineSpecsResource, MachineSpecBuilder, MachineSpecsResource
 from .types import (

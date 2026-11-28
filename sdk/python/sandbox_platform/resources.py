@@ -8,6 +8,7 @@ from .machine_spec import AsyncMachineSpecsResource, MachineSpecsResource
 from .machine_storage import (AsyncMachineBackupsResource, AsyncMachineStorageResource,
                               MachineBackupsResource, MachineStorageResource)
 from .snapshot_versions import AsyncSnapshotVersionsResource, SnapshotVersionsResource
+from .personal_account import AccountResource, AsyncAccountResource
 
 
 MACHINES = {
@@ -22,7 +23,7 @@ MACHINES = {
 OPERATIONS = {
     "get": "get_operation", "list": "list_operations", "wait": "wait_operation",
     "wait_success": "wait_operation_success", "cancel": "cancel_operation", "retry_fork_targets": "retry_fork_targets",
-    "placement": "get_placement",
+    "placement": "get_placement", "guest_self_delete": "guest_self_delete_operation",
 }
 TASKS = {
     "start": "start_task", "list": "list_tasks", "get": "get_task", "cancel": "cancel_task",
@@ -52,6 +53,7 @@ def register_resources(client, *, asynchronous=False):
         AsyncMachineStorageResource(client) if asynchronous else MachineStorageResource(client)
     )
     client.operations = group(client, OPERATIONS)
+    client.account = AsyncAccountResource(client) if asynchronous else AccountResource(client)
     client.agents = client.machines.agents = (
         AsyncAgentSessionsResource(client) if asynchronous else AgentSessionsResource(client)
     )
