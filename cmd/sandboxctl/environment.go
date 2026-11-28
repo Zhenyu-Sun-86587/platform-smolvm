@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,27 +11,45 @@ import (
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
-
-	"sandbox-platform/internal/environment"
 )
+
+// Environment commands use only the remote API contract. The Platform
+// implementation carries server-only runtime and database dependencies.
+const (
+	environmentKindVariable = "env"
+	environmentKindSecret   = "secret"
+	environmentScopeGlobal  = "global"
+	environmentValueLimit   = 32 << 10
+)
+
+type environmentCatalog struct {
+	Revision int64             `json:"revision"`
+	Items    []json.RawMessage `json:"items"`
+}
+
+type environmentReference struct {
+	Kind  string `json:"kind"`
+	Name  string `json:"name"`
+	Scope string `json:"scope"`
+}
 
 // environmentCommands is called from the root command registry.
 func (c *client) environmentCommands() []*cobra.Command {
 	return []*cobra.Command{
-		c.environmentCommand("env", environment.Env, "Manage environment variables and machine bindings"),
-		c.environmentCommand("secrets", environment.Secret, "Manage sealed environment secrets and machine bindings"),
+		c.environmentCommand("env", environmentKindVariable, "Manage environment variables and machine bindings"),
+		c.environmentCommand("secrets", environmentKindSecret, "Manage sealed environment secrets and machine bindings"),
 	}
 }
 
 func (c *client) environmentCommand(use, kind, summary string) *cobra.Command {
 	root := &cobra.Command{Use: use, Short: summary}
 	var scope string
-	root.PersistentFlags().StringVar(&scope, "scope", environment.Global, "Catalog scope (global or unattached)")
+	root.PersistentFlags().StringVar(&scope, "scope", environmentScopeGlobal, "Catalog scope (global or unattached)")
 	revision := func(cmd *cobra.Command) (int64, error) {
 		if c.revision > 0 {
 			return c.revision, nil
 		}
-		var current environment.Catalog
+		var current environmentCatalog
 		err := c.get(cmd.Context(), "environment", &current)
 		return current.Revision, err
 	}
@@ -38,13 +57,20 @@ func (c *client) environmentCommand(use, kind, summary string) *cobra.Command {
 		return "environment/" + kind + "/" + url.PathEscape(scope) + "/" + url.PathEscape(name)
 	}
 	root.AddCommand(sub("list", "List entries and the catalog revision", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
-		var current environment.Catalog
+		var current environmentCatalog
 		if err := c.get(cmd.Context(), "environment", &current); err != nil {
 			return err
 		}
-		items := make([]environment.Entry, 0, len(current.Items))
+		items := make([]json.RawMessage, 0, len(current.Items))
 		for _, entry := range current.Items {
-			if entry.Kind == kind && (!cmd.Flags().Changed("scope") || entry.Scope == scope) {
+			var metadata struct {
+				Kind  string `json:"kind"`
+				Scope string `json:"scope"`
+			}
+			if err := json.Unmarshal(entry, &metadata); err != nil {
+				return err
+			}
+			if metadata.Kind == kind && (!cmd.Flags().Changed("scope") || metadata.Scope == scope) {
 				items = append(items, entry)
 			}
 		}
@@ -53,7 +79,7 @@ func (c *client) environmentCommand(use, kind, summary string) *cobra.Command {
 	}))
 	setArgs := cobra.ExactArgs(2)
 	setUsage := "set NAME VALUE"
-	if kind == environment.Secret {
+	if kind == environmentKindSecret {
 		setArgs = cobra.ExactArgs(1)
 		setUsage = "set NAME"
 	}
@@ -63,7 +89,7 @@ func (c *client) environmentCommand(use, kind, summary string) *cobra.Command {
 			return err
 		}
 		var value string
-		if kind == environment.Secret {
+		if kind == environmentKindSecret {
 			value, err = readEnvironmentSecret(cmd)
 			if err != nil {
 				return err
@@ -73,7 +99,7 @@ func (c *client) environmentCommand(use, kind, summary string) *cobra.Command {
 		}
 		return c.mutation(cmd, http.MethodPut, entryPath(args[0]), map[string]string{"value": value}, rev)
 	})
-	if kind == environment.Secret {
+	if kind == environmentKindSecret {
 		set.Long = "Set or rotate a secret using hidden terminal input or UTF-8 text from standard input."
 	}
 	root.AddCommand(set,
@@ -99,7 +125,7 @@ func (c *client) environmentCommand(use, kind, summary string) *cobra.Command {
 			return c.show(cmd, "machines/"+url.PathEscape(m.ID)+"/environment")
 		}),
 		sub("bind MACHINE VARIABLE NAME", "Bind a catalog entry to a machine variable", cobra.ExactArgs(3), func(cmd *cobra.Command, args []string) error {
-			return c.changeMachineEnvironment(cmd, args[0], args[1], &environment.Reference{Kind: kind, Name: args[2], Scope: scope})
+			return c.changeMachineEnvironment(cmd, args[0], args[1], &environmentReference{Kind: kind, Name: args[2], Scope: scope})
 		}),
 		sub("unbind MACHINE VARIABLE", "Remove an explicit machine binding", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
 			return c.changeMachineEnvironment(cmd, args[0], args[1], nil)
@@ -108,25 +134,33 @@ func (c *client) environmentCommand(use, kind, summary string) *cobra.Command {
 	return root
 }
 
-func (c *client) changeMachineEnvironment(cmd *cobra.Command, name, key string, ref *environment.Reference) error {
+func (c *client) changeMachineEnvironment(cmd *cobra.Command, name, key string, ref *environmentReference) error {
 	m, err := c.machine(cmd.Context(), name)
 	if err != nil {
 		return err
 	}
 	path := "machines/" + url.PathEscape(m.ID) + "/environment"
-	var current environment.MachineView
+	var current struct {
+		Revision struct {
+			Machine int64 `json:"machine"`
+		} `json:"revision"`
+		Configuration struct {
+			Env      map[string]string               `json:"env"`
+			Bindings map[string]environmentReference `json:"bindings"`
+		} `json:"configuration"`
+	}
 	if err := c.get(cmd.Context(), path, &current); err != nil {
 		return err
 	}
 	input := struct {
-		Env      map[string]string                `json:"env,omitempty"`
-		Bindings map[string]environment.Reference `json:"bindings,omitempty"`
+		Env      map[string]string               `json:"env,omitempty"`
+		Bindings map[string]environmentReference `json:"bindings,omitempty"`
 	}{current.Configuration.Env, current.Configuration.Bindings}
 	if ref == nil {
 		delete(input.Bindings, key)
 	} else {
 		if input.Bindings == nil {
-			input.Bindings = map[string]environment.Reference{}
+			input.Bindings = map[string]environmentReference{}
 		}
 		input.Bindings[key] = *ref
 	}
@@ -142,14 +176,14 @@ func readEnvironmentSecret(cmd *cobra.Command) (string, error) {
 		raw, err = term.ReadPassword(int(terminal.Fd()))
 		_, _ = fmt.Fprintln(cmd.ErrOrStderr())
 	} else {
-		raw, err = io.ReadAll(io.LimitReader(in, environment.MaxValue+1))
+		raw, err = io.ReadAll(io.LimitReader(in, environmentValueLimit+1))
 	}
 	defer clear(raw)
 	if err != nil {
 		return "", err
 	}
-	if len(raw) > environment.MaxValue {
-		return "", fmt.Errorf("secret values may contain at most %d bytes", environment.MaxValue)
+	if len(raw) > environmentValueLimit {
+		return "", fmt.Errorf("secret values may contain at most %d bytes", environmentValueLimit)
 	}
 	if !utf8.Valid(raw) {
 		return "", fmt.Errorf("secret value must be valid UTF-8")

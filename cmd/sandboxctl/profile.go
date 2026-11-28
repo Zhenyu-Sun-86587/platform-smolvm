@@ -243,11 +243,21 @@ func (c *client) login() *cobra.Command {
 			result["credential_expires_at"] = device.CredentialExpiresAt
 		}
 		if installSSH && !noSSH {
-			path, count, err := c.syncSSHAliases(ctx, true, sshConfig)
+			settings, err := c.readDaemonSettings()
+			if err != nil {
+				return err
+			}
+			if !settings.SSHSync && !cmd.Flags().Changed("install-ssh-config") && sshConfig == "" {
+				return c.print(cmd, result)
+			}
+			path, sync, err := c.syncSSHAliases(ctx, true, sshConfig)
 			if err != nil {
 				return fmt.Errorf("profile saved; could not configure SSH aliases: %w", err)
 			}
-			result["ssh_config"], result["ssh_aliases"] = path, count
+			result["ssh_config"], result["ssh_aliases"] = path, sync.Count
+			if len(sync.Conflicts) != 0 {
+				result["ssh_alias_conflicts"] = sync.Conflicts
+			}
 		}
 		return c.print(cmd, result)
 	})
@@ -268,7 +278,7 @@ func ensurePrivateDirectory(path string) error {
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 || !ownsSSHConfig(info) {
 		return fmt.Errorf("directory %s must be private (0700)", path)
 	}
 	return nil
