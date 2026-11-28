@@ -1,12 +1,13 @@
 import { Client } from "./index.js";
 import type { MachineWriteOptions, Mutation, Operation, Task, TaskSpec, WriteOptions } from "./index.js";
+import { GuestLocalBridgeResource } from "./guest-local-bridge.js";
 import type { GuestSelfDeleteIntent } from "./guest-self-delete.js";
 import type { ClientOptions, Fetcher } from "./transport.js";
 export interface GuestClientOptions extends Omit<ClientOptions, "fetch"> {
     port?: number;
     connectTimeoutMs?: number;
     python?: string;
-    /** Trusted attested relay transport. Default uses Linux AF_VSOCK through Python 3.8+. */
+    /** Trusted attested relay transport. Default uses Linux AF_VSOCK through Python 3.10+. */
     wire?: Fetcher;
 }
 export interface GuestIdentity {
@@ -33,6 +34,7 @@ export interface GuestExecResult {
     exit_code: number;
 }
 export declare class GuestClient extends Client {
+    readonly localBridge: GuestLocalBridgeResource;
     constructor({ port, connectTimeoutMs, python, wire, ...options }?: GuestClientOptions);
     identity(signal?: AbortSignal): Promise<GuestIdentity>;
     /** Prepare an intent that management can use even if the Guest exits before its reply. */
@@ -54,5 +56,6 @@ export declare class GuestClient extends Client {
         complete: boolean;
         gap: boolean;
     }>;
+    cancelGuestTask(machineId: string, taskId: string, graceSeconds?: number, options?: WriteOptions): Promise<Operation>;
     recoverOperation(method: string, path: string, intent: Mutation, signal?: AbortSignal): Promise<Operation>;
 }

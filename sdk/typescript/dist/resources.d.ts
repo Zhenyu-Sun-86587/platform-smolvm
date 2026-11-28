@@ -1,6 +1,7 @@
-import type { Client, CreateMachine, ForkBatch, GuestFileEntry, GuestFileUpload, Machine, MachineWriteOptions, MemoryForkBackend, Operation, Page, Task, TaskSpec, WriteOptions } from "./index.js";
+import type { Client, CreateMachine, ForkBatch, GuestFileEntry, GuestFileUpload, Machine, MachineWriteOptions, MemoryForkBackend, Operation, Page, ResourcePatch, Task, TaskSpec, WriteOptions } from "./index.js";
 import type { WaitOptions } from "./streaming.js";
 import { MachineSpecsResource } from "./machine-spec.js";
+import type { SpecDeleteAfter, SpecExpectation } from "./machine-spec.js";
 import type { GuestSelfDeleteIntent } from "./guest-self-delete.js";
 export interface PageOptions {
     cursor?: string;
@@ -19,6 +20,39 @@ export declare class MachinesResource {
     get tasks(): TasksResource;
     get execs(): ExecsResource;
     get agents(): import("./agent-sessions.js").AgentSessionsResource;
+    get automations(): import("./automations.js").AutomationsResource;
+    get computer(): import("./computer.js").ComputerResource;
+    get ingress(): import("./machine-ingress.js").MachineIngressResource;
+    get ports(): import("./machine-ingress.js").PortsResource;
+    get proxies(): import("./networks.js").ProxiesResource;
+    get domains(): import("./machine-ingress.js").DomainsResource;
+    get networks(): import("./networks.js").NetworksResource;
+    get migrations(): import("./migrations.js").MigrationsResource;
+    get checkpoints(): import("./snapshot-versions.js").SnapshotVersionsResource;
+    suggestName(): string;
+    usage(id: string, signal?: AbortSignal): Promise<import("./index.js").MachineMetrics>;
+    resources(id: string, signal?: AbortSignal): Promise<import("./index.js").MachineResourceStatus>;
+    resize(id: string, patch: ResourcePatch, options?: MachineWriteOptions): Promise<Operation>;
+    rename(id: string, name: string, options?: MachineWriteOptions): Promise<Operation>;
+    clone(id: string, childName: string, options?: MachineWriteOptions): Promise<Operation>;
+    waitReady(id: string, options?: WaitOptions<Machine>): Promise<Machine>;
+    lifecycle(id: string, signal?: AbortSignal): Promise<import("./index.js").LifecycleStatus>;
+    setAutoSuspendTimeout(id: string, seconds: number, options?: MachineWriteOptions & {
+        policyRevision?: number;
+    }): Promise<Operation>;
+    setAutoHibernateTimeout(id: string, seconds: number, options?: MachineWriteOptions & {
+        policyRevision?: number;
+    }): Promise<Operation>;
+    setIdleIgnoreOutbound(id: string, enabled: boolean, options?: MachineWriteOptions & {
+        policyRevision?: number;
+    }): Promise<Operation>;
+    setDeleteAfter(id: string, rule: SpecDeleteAfter, expected: SpecExpectation, options?: WriteOptions): Promise<import("./machine-spec.js").MachineSpecResult>;
+    setSSH(id: string, enabled: boolean, options: WriteOptions & {
+        revision: number;
+    }): Promise<import("./machine-ingress.js").IngressSettings>;
+    setBotProtection(id: string, mode: "on" | "sleep_only" | "off", options: WriteOptions & {
+        revision: number;
+    }): Promise<import("./machine-ingress.js").IngressSettings>;
     create(spec: CreateMachine, options?: WriteOptions): Promise<Operation>;
     get(id: string, signal?: AbortSignal): Promise<Machine>;
     list(signal?: AbortSignal): AsyncGenerator<Machine, any, any>;
@@ -41,6 +75,7 @@ export declare class OperationsResource {
     wait(id: string, options?: WaitOptions<Operation>): Promise<Operation>;
     waitSuccess(id: string, options?: WaitOptions<Operation>): Promise<Operation>;
     cancel(id: string, options?: WriteOptions): Promise<Operation>;
+    reconcile(id: string, options?: WriteOptions): Promise<Operation>;
 }
 export interface TaskOutputOptions {
     stream?: "stdout" | "stderr";
@@ -96,12 +131,15 @@ export interface ExecFrame {
 }
 export interface ExecSession {
     exec_id: string;
+    environment_revision?: import("./environment.js").EnvironmentRevision;
     machine_id: string;
     state: string;
     error?: string;
     exit_code?: number | null;
     output: ExecFrame[];
     next: number;
+    source_device_id?: string;
+    source_binding?: "bound" | "unbound";
     retained_from: number;
     end: number;
     gap?: {
@@ -110,14 +148,12 @@ export interface ExecSession {
     };
     stdin_seq: number;
     done: boolean;
-    environment_revision?: unknown;
 }
 export interface ExecListItem {
     exec_id: string;
     machine_id: string;
     state: string;
     exit_code?: number | null;
-    environment_revision?: unknown;
 }
 export type ExecOutput = Omit<ExecSession, "output"> & {
     output: (Omit<ExecFrame, "data"> & {
@@ -159,6 +195,10 @@ export type FileUploadOptions = Omit<WriteOptions, "method">;
 export declare class FilesResource {
     private readonly client;
     constructor(client: Client);
+    mkdir: Client["fs"]["mkdir"];
+    rename: Client["fs"]["rename"];
+    delete: Client["fs"]["remove"];
+    copy: Client["fs"]["copy"];
     get v2(): import("./files.js").FileSystemResource;
     list(id: string, path?: string, signal?: AbortSignal): AsyncGenerator<GuestFileEntry, any, any>;
     listPage(id: string, path?: string, options?: PageOptions): Promise<Page<GuestFileEntry>>;

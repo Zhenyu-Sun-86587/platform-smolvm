@@ -48,16 +48,20 @@ export declare class SnapshotVersionsResource {
     delete(id: string, options?: WriteOptions): Promise<import("./index.js").Operation>;
     versions(name: string, signal?: AbortSignal): Promise<SnapshotVersions>;
     setCurrentVersion(name: string, version: string, options?: WriteOptions): Promise<SnapshotPromotion>;
-    create(id: string, name: string, { staged, captureMode, purpose, label, aliasRevision, ...options }?: MachineWriteOptions & {
+    create(id: string, name: string, { staged, captureMode, purpose, label, aliasRevision, managedAutomations, ...options }?: MachineWriteOptions & {
         staged?: boolean;
         captureMode?: CaptureMode;
         purpose?: "clone" | "recovery";
         label?: string;
         aliasRevision?: number;
+        managedAutomations?: boolean;
     }): Promise<import("./index.js").Operation>;
-    restore(from: string, name: string, { volumeRestorePolicy, ...options }?: WriteOptions & {
+    restore(from: string, name: string, { volumeRestorePolicy, managedAutomations, ...options }?: WriteOptions & {
         volumeRestorePolicy?: VolumeRestorePolicy;
+        managedAutomations?: boolean;
     }): Promise<import("./index.js").Operation>;
+    capture: Client["capture"];
+    checkpoint: Client["checkpoint"];
     archive(id: string, options?: WriteOptions): Promise<import("./index.js").Operation>;
     unarchive(id: string, options?: WriteOptions): Promise<import("./index.js").Operation>;
     private transferSnapshot;

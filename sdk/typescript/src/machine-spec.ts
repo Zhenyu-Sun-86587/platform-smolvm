@@ -1,4 +1,5 @@
 import type { Client, CreateMachine, Machine, Operation, WriteOptions } from "./index.js"
+import type { EnvironmentRevision } from "./environment.js"
 import type { PageOptions } from "./resources.js"
 import { PlatformError } from "./errors.js"
 
@@ -120,7 +121,7 @@ export type MachineSpecObserved = {
   resource_error?: string
   networks: { networks: string[]; policy_revision: number; applied_revision: number; status: string }
   lifecycle?: unknown
-  environment_revision?: unknown
+  environment_revision?: EnvironmentRevision
   operation?: Operation
 }
 export type MachineSpecView = {

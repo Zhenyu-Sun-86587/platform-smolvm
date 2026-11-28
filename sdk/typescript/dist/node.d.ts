@@ -3,6 +3,7 @@ import type { FileUploadOptions } from "./resources.js";
 import type { ClientOptions } from "./transport.js";
 export * from "./index.js";
 export * from "./node-guest.js";
+export * from "./guest-local-bridge.js";
 export interface NodeClientOptions extends ClientOptions {
     /** DNS, TCP and TLS connection deadline. Defaults to 10 seconds. */
     connectTimeoutMs?: number;

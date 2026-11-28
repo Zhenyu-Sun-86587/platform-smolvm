@@ -9,6 +9,14 @@ import { MachineBackupsResource, MachineStorageResource } from "./machine-storag
 import { AgentSessionsResource } from "./agent-sessions.js";
 import { ComposioResource } from "./composio.js";
 import { AccountResource } from "./personal-account.js";
+import { AutomationsResource } from "./automations.js";
+import { CredentialAccountsResource } from "./credential-accounts.js";
+import { DevicesResource, GuestGrantsResource } from "./devices.js";
+import { EnvironmentEntriesResource, EnvironmentResource } from "./environment.js";
+import { DomainsResource, MachineIngressResource, PortsResource } from "./machine-ingress.js";
+import { ApiKeysResource, DisksResource, RegionsResource } from "./management-resources.js";
+import { MigrationsResource } from "./migrations.js";
+import { NetworksResource, ProxiesResource, ServicesResource } from "./networks.js";
 export * from "./errors.js";
 export * from "./resources.js";
 export * from "./snapshot-versions.js";
@@ -20,6 +28,15 @@ export * from "./computer.js";
 export * from "./computer-models.js";
 export * from "./machine-spec.js";
 export * from "./personal-account.js";
+export * from "./automations.js";
+export * from "./credential-accounts.js";
+export * from "./devices.js";
+export * from "./environment.js";
+export * from "./machine-ingress.js";
+export { suggestMachineName } from "./machine-name.js";
+export * from "./management-resources.js";
+export * from "./migrations.js";
+export * from "./networks.js";
 export { GuestSelfDeleteUnknownError } from "./guest-self-delete.js";
 export const terminalStates = new Set(["succeeded", "failed", "cancelled", "recovery_required"]);
 const segment = encodeURIComponent;
@@ -42,6 +59,26 @@ export class Client {
     composio = new ComposioResource(this);
     computer = new ComputerResource(this);
     account = new AccountResource(this);
+    automations = new AutomationsResource(this);
+    credentialAccounts = new CredentialAccountsResource(this);
+    devices = new DevicesResource(this);
+    guestGrants = new GuestGrantsResource(this);
+    machineTokens = this.guestGrants;
+    apiKeys = new ApiKeysResource(this);
+    environment = new EnvironmentResource(this);
+    env = new EnvironmentEntriesResource(this, "env");
+    secrets = new EnvironmentEntriesResource(this, "secret");
+    regions = new RegionsResource(this);
+    ingress = new MachineIngressResource(this);
+    ports = new PortsResource(this);
+    domains = new DomainsResource(this);
+    networks = new NetworksResource(this);
+    services = new ServicesResource(this);
+    proxies = new ProxiesResource(this);
+    migrations = new MigrationsResource(this);
+    disks = new DisksResource(this);
+    volumes = this.disks;
+    integrations = this.composio;
     operations = new OperationsResource(this);
     tasks = new TasksResource(this);
     execs = new ExecsResource(this);
@@ -141,7 +178,11 @@ export class Client {
         }
     }
     async mutate(path, body = {}, options = {}) {
-        return this.write(path, options.method ?? "POST", JSON.stringify(body), new Headers({ "Content-Type": "application/json" }), options);
+        return this.mutateJSON(path, body, options);
+    }
+    mutateJSON(path, body, options, headers = new Headers()) {
+        headers.set("Content-Type", "application/json");
+        return this.write(path, options.method ?? "POST", JSON.stringify(body), headers, options);
     }
     async upload(path, data, options = {}) {
         const headers = new Headers({ "Content-Type": "application/octet-stream" });
@@ -308,12 +349,13 @@ export class Client {
         return this.mutate("system/settings", { default_lifecycle_policy: policy }, { ...options, method: "PATCH", revision });
     }
     async updateLifecyclePolicy(id, policy, options = {}) {
-        const current = await this.getMachine(id, options.signal);
-        const policyRevision = options.policyRevision ?? current.lifecycle_policy?.desired_revision;
+        const current = options.revision === undefined || options.generation === undefined || options.policyRevision === undefined
+            ? await this.getMachine(id, options.signal) : undefined;
+        const policyRevision = options.policyRevision ?? current?.lifecycle_policy?.desired_revision;
         if (policyRevision === undefined)
             throw new Error("Machine has no lifecycle policy revision");
         return this.mutate(machine(id), { lifecycle_policy: policy, expected_policy_revision: policyRevision,
-            expected_generation: options.generation ?? current.binding_generation }, { ...options, method: "PATCH", revision: options.revision ?? current.revision });
+            expected_generation: options.generation ?? current?.binding_generation }, { ...options, method: "PATCH", revision: options.revision ?? current?.revision });
     }
     applyDefaultLifecyclePolicy(revision, machines, options) {
         return this.mutate("lifecycle-policy-applications", { default_policy_revision: revision, machines }, options);
@@ -481,6 +523,9 @@ export class Client {
     changePower(id, action, options) {
         return this.machineMutation(id, action, {}, options);
     }
+    renameMachine(id, name, options) {
+        return this.machineMutation(id, "", { name }, { ...options, method: "PATCH" });
+    }
     deleteMachine(id, options = {}) {
         return this.machineMutation(id, "", {}, { ...options, method: "DELETE" });
     }
@@ -508,11 +553,11 @@ export class Client {
         }
         return this.mutate(task(id) + "/cancel", { grace_seconds: graceSeconds }, { ...options, revision });
     }
-    capture(id, purpose, label, { captureMode, ...options } = {}) {
-        return this.machineMutation(id, "snapshots", { purpose, label, capture_mode: captureMode }, options);
+    capture(id, purpose, label, { captureMode, managedAutomations, ...options } = {}) {
+        return this.machineMutation(id, "snapshots", { purpose, label, capture_mode: captureMode, managed_automations: managedAutomations }, options);
     }
-    checkpoint(id, label = "", options) {
-        return this.machineMutation(id, "snapshots", { label, capture_mode: "vm" }, options);
+    checkpoint(id, label = "", { managedAutomations, ...options } = {}) {
+        return this.machineMutation(id, "snapshots", { label, capture_mode: "vm", managed_automations: managedAutomations }, options);
     }
     clone(id, childName, options) {
         return this.machineMutation(id, "clones", { child_name: childName, copy_policy: "managed_clean" }, options);
@@ -525,8 +570,8 @@ export class Client {
     forkBatch(id, request, options) {
         return this.machineMutation(id, "fork-batches", { require_independent: true, ...request }, options);
     }
-    restore(snapshotID, name, { volumeRestorePolicy, ...options } = {}) {
-        return this.mutate("restores", { snapshot_id: snapshotID, name, volume_restore_policy: volumeRestorePolicy }, options);
+    restore(snapshotID, name, { volumeRestorePolicy, managedAutomations, ...options } = {}) {
+        return this.mutate("restores", { snapshot_id: snapshotID, name, volume_restore_policy: volumeRestorePolicy, managed_automations: managedAutomations }, options);
     }
     rollbackVM(id, snapshotID, volumeRestorePolicy = "clone_conflicts", options) {
         return this.machineMutation(id, "rollback", { snapshot_id: snapshotID, volume_restore_policy: volumeRestorePolicy }, options);

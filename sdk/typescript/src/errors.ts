@@ -8,6 +8,7 @@ export class PlatformError extends Error {
 
   get code() { return this.detail.code }
   get operationId() { return this.detail.operation_id }
+  get runId() { return this.detail.run_id }
   get requestId() { return this.detail.request_id }
   get execId() { return this.detail.exec_id }
   get retry() { return this.detail.retry }
@@ -19,12 +20,13 @@ export class UnknownWriteError extends PlatformError {
     readonly revision?: number, location?: string | null,
     readonly retryOriginal?: (signal?: AbortSignal) => Promise<unknown>) {
     const prior = cause instanceof PlatformError ? cause : undefined
-    const receipt = /^\/v1\/(operations|execs)\/([a-zA-Z0-9_-]+)$/.exec(location ?? "")
+    const receipt = /^\/v1\/(operations|execs|automation-runs)\/([a-zA-Z0-9_-]+)$/.exec(location ?? "")
     super(prior?.status ?? 0, {
       code: "OUTCOME_UNKNOWN", effect: "unknown",
       retry: receipt?.[1] === "operations" ? "poll_operation" : "verify_original_intent",
       operation_id: receipt?.[1] === "operations" ? receipt[2] : undefined,
       exec_id: receipt?.[1] === "execs" ? receipt[2] : undefined,
+      run_id: receipt?.[1] === "automation-runs" ? receipt[2] : undefined,
       message: "The platform write outcome is unknown. Recover the original intent before resubmitting.",
       ...prior?.detail,
     })

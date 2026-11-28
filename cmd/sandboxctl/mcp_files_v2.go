@@ -32,6 +32,30 @@ func (p mcpFileV2Path) query() url.Values {
 	return q
 }
 
+type mcpFileV2View struct {
+	View         string `json:"view,omitempty" jsonschema:"live or saved"`
+	ViewID       string `json:"view_id,omitempty" jsonschema:"Pin to the view_id returned by saved list"`
+	SnapshotID   string `json:"snapshot_id,omitempty"`
+	SnapshotName string `json:"snapshot_name,omitempty" jsonschema:"Snapshot name or fixed NAME@VERSION"`
+}
+
+func (v mcpFileV2View) query(q url.Values) {
+	for key, value := range map[string]string{
+		"view": v.View, "view_id": v.ViewID, "snapshot_id": v.SnapshotID, "snapshot_name": v.SnapshotName,
+	} {
+		if value != "" {
+			q.Set(key, value)
+		}
+	}
+}
+
+func (v mcpFileV2View) source() string {
+	if v.View == "saved" || v.ViewID != "" || v.SnapshotID != "" || v.SnapshotName != "" {
+		return "saved-v2"
+	}
+	return "live-v2"
+}
+
 type mcpFileV2Operation struct {
 	mcpFileV2Path
 	Operation        string `json:"operation" jsonschema:"mkdir, remove, copy, or rename"`
@@ -43,15 +67,17 @@ type mcpFileV2Operation struct {
 
 func (c *client) registerMCPFileV2Tools(server *mcp.Server) {
 	base := func(machine string) string { return res("machines", machine) + "/files/v2/" }
-	mcp.AddTool(server, &mcp.Tool{Name: "inspect_files_v2", Description: "Probe live file capabilities or use v2 list, stat, exists or realpath. Use path_bytes for non-UTF-8 paths."},
+	mcp.AddTool(server, &mcp.Tool{Name: "inspect_files_v2", Description: "Probe file capabilities or use v2 list, stat, exists or realpath. Saved listing returns a view_id for subsequent reads. Use path_bytes for non-UTF-8 paths."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 			mcpMachineID
 			mcpFileV2Path
+			mcpFileV2View
 			mcpPage
 			Method string `json:"method"`
 			Follow *bool  `json:"follow,omitempty" jsonschema:"Follow the final symlink on stat or exists"`
 		}) (*mcp.CallToolResult, mcpResult, error) {
 			q := in.mcpFileV2Path.query()
+			in.mcpFileV2View.query(q)
 			switch in.Method {
 			case "list":
 				if in.Limit > 200 {
@@ -86,10 +112,11 @@ func (c *client) registerMCPFileV2Tools(server *mcp.Server) {
 			}
 			return c.mcpRequest(ctx, http.MethodPost, base(in.MachineID)+"operations", in.mcpFileV2Operation, in.mcpWriteIntent, in.Revision)
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "read_file_v2", Description: "Read a live file range of up to 1 MiB at any supported byte offset."},
+	mcp.AddTool(server, &mcp.Tool{Name: "read_file_v2", Description: "Read a live or saved file range up to 1 MiB at any supported byte offset. Use a saved view_id to pin multi-page reads."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 			mcpMachineID
 			mcpFileV2Path
+			mcpFileV2View
 			Offset int64 `json:"offset,omitempty"`
 			Length int   `json:"length,omitempty" jsonschema:"Bytes to return, 1 to 1048576 (default 65536)"`
 		}) (*mcp.CallToolResult, mcpResult, error) {
@@ -100,6 +127,7 @@ func (c *client) registerMCPFileV2Tools(server *mcp.Server) {
 				in.Length = 65536
 			}
 			q := in.mcpFileV2Path.query()
+			in.mcpFileV2View.query(q)
 			q.Set("offset", strconv.FormatInt(in.Offset, 10))
 			q.Set("length", strconv.Itoa(in.Length+1))
 			r, err := c.request(ctx, http.MethodGet, base(in.MachineID)+"read?"+q.Encode(), nil, nil)
@@ -114,13 +142,17 @@ func (c *client) registerMCPFileV2Tools(server *mcp.Server) {
 			if len(data) > in.Length+1 {
 				return nil, nil, errors.New("platform response exceeded the requested file range")
 			}
-			if digest := r.Trailer.Get("X-Content-SHA256"); digest != "" && digest != fmt.Sprintf("%x", sha256.Sum256(data)) {
+			digest := r.Trailer.Get("X-Content-SHA256")
+			if digest == "" {
+				digest = r.Header.Get("X-Content-SHA256")
+			}
+			if digest != "" && digest != fmt.Sprintf("%x", sha256.Sum256(data)) {
 				return nil, nil, errors.New("file range digest does not match the platform response")
 			}
 			complete := len(data) <= in.Length
 			data = data[:min(len(data), in.Length)]
 			return nil, mcpResult{"offset": in.Offset, "next_offset": in.Offset + int64(len(data)),
-				"complete": complete, "data_base64": base64.StdEncoding.EncodeToString(data), "source": "live-v2"}, nil
+				"complete": complete, "data_base64": base64.StdEncoding.EncodeToString(data), "source": in.mcpFileV2View.source()}, nil
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "write_file_v2", Description: "Commit up to 1 MiB of decoded live file data with its SHA-256 digest and explicit overwrite policy."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in struct {

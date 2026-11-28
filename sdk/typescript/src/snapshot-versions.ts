@@ -71,25 +71,30 @@ export class SnapshotVersionsResource {
   }
 
   async create(id: string, name: string, {
-    staged, captureMode = "vm", purpose = "clone", label, aliasRevision, ...options
+    staged, captureMode = "vm", purpose = "clone", label, aliasRevision, managedAutomations, ...options
   }: MachineWriteOptions & {
     staged?: boolean
     captureMode?: CaptureMode
     purpose?: "clone" | "recovery"
     label?: string
     aliasRevision?: number
+    managedAutomations?: boolean
   } = {}) {
     const machine = options.revision === undefined || options.generation === undefined
       ? await this.client.getMachine(id, options.signal) : undefined
     return this.client.mutate("machines/" + encodeURIComponent(id) + "/snapshots", {
       name, staged, capture_mode: captureMode, purpose, label, expected_alias_revision: aliasRevision,
+      managed_automations: managedAutomations,
       expected_generation: options.generation ?? machine?.binding_generation,
     }, { ...options, revision: options.revision ?? machine?.revision })
   }
 
-  restore(from: string, name: string, { volumeRestorePolicy, ...options }: WriteOptions & { volumeRestorePolicy?: VolumeRestorePolicy } = {}) {
-    return this.client.mutate("restores", { from_snapshot: from, name, volume_restore_policy: volumeRestorePolicy }, options)
+  restore(from: string, name: string, { volumeRestorePolicy, managedAutomations, ...options }: WriteOptions & { volumeRestorePolicy?: VolumeRestorePolicy; managedAutomations?: boolean } = {}) {
+    return this.client.mutate("restores", { from_snapshot: from, name, volume_restore_policy: volumeRestorePolicy, managed_automations: managedAutomations }, options)
   }
+
+  capture: Client["capture"] = (...args) => this.client.capture(...args)
+  checkpoint: Client["checkpoint"] = (...args) => this.client.checkpoint(...args)
 
   archive(id: string, options?: WriteOptions) { return this.transferSnapshot(id, "archive", options) }
   unarchive(id: string, options?: WriteOptions) { return this.transferSnapshot(id, "unarchive", options) }
