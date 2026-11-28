@@ -13,8 +13,11 @@ cookie = cookie.trim();
 const separator = cookie.indexOf("=");
 assert.ok(separator > 0);
 const profile = await mkdtemp(join(tmpdir(), "m07-browser-"));
-const browser = spawn(binary, ["--no-sandbox", "--disable-background-networking", "--disable-dev-shm-usage",
-  "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank"], { stdio: "ignore" });
+const browser = spawn(binary, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-background-networking",
+  "--disable-dev-shm-usage", "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank"],
+  { stdio: ["ignore", "ignore", "pipe"] });
+let browserError = "";
+browser.stderr.on("data", chunk => { browserError = (browserError + chunk).slice(-4000); });
 const stopped = new Promise(resolve => browser.once("close", resolve));
 
 async function waitFor(check) {
@@ -28,6 +31,7 @@ async function waitFor(check) {
 
 try {
   const port = await waitFor(async () => {
+    if (browser.exitCode !== null) throw new Error(browserError || "Chromium exited before opening DevTools");
     const file = await readFile(join(profile, "DevToolsActivePort"), "utf8").catch(() => "");
     return Number(file.split("\n")[0]);
   });
@@ -70,7 +74,7 @@ try {
     await waitFor(() => evaluate(`document.body.innerText.includes('30s') && /deliveries/i.test(document.body.innerText)`));
     await command("Page.navigate", { url: origin + "/#/machines/" + machine + "/automations" });
     await waitFor(() => evaluate(`document.body.innerText.includes('scheduled.run.ts') &&
-      document.body.innerText.includes('Persistent tasks')`));
+      /persistent tasks/i.test(document.body.innerText)`));
     console.log("Chromium observed the live job, schedule, delivery section, log command and ordinary Tasks.");
   } finally {
     socket.close();

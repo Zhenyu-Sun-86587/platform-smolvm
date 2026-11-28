@@ -371,8 +371,11 @@ def verify_browser(platform, machine, job):
     args = platform.args
     if args.browser:
         script = Path(__file__).with_name("m07_automation_browser.mjs")
+        env = dict(os.environ)
+        if args.browser_libs:
+            env["LD_LIBRARY_PATH"] = str(args.browser_libs)
         subprocess.run([args.node, script, args.browser, platform.origin, machine, job["id"]],
-                       input=platform.cookie, text=True, check=True, timeout=70)
+                       input=platform.cookie, text=True, check=True, timeout=70, env=env)
 
 
 def test_job_lifecycle(platform, job, ref):
@@ -534,6 +537,7 @@ def main():
         parser.add_argument("--" + name, required=True, type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--sandboxctl", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--browser", type=lambda value: Path(value).resolve(strict=True))
+    parser.add_argument("--browser-libs", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--codex", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--trace-worker", type=Path)
     parser.add_argument("--node", default="node")
