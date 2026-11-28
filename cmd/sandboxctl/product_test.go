@@ -153,8 +153,11 @@ func TestGuardedCommandsUseExpectedPowerAndVMOnlyModes(t *testing.T) {
 		{[]string{"machines", "fork-batch", "m_target", "one", "two", "--memory-fork-backend", "auto"}, "/v1/machines/m_target/fork-batches", `{"children":[{"name":"one"},{"name":"two"}],"expected_generation":7,"require_independent":true,"memory_fork_backend":"auto"}`},
 		{[]string{"machines", "fork", "m_target", "new"}, "/v1/machines/m_target/forks", `{"child_name":"new","expected_generation":7}`},
 		{[]string{"snapshots", "capture-vm", "m_target"}, "/v1/machines/m_target/snapshots", `{"capture_mode":"vm","expected_generation":7,"label":"","purpose":"recovery"}`},
+		{[]string{"snapshots", "capture-vm", "m_target", "--managed-automations"}, "/v1/machines/m_target/snapshots", `{"capture_mode":"vm","expected_generation":7,"label":"","purpose":"recovery","managed_automations":true}`},
 		{[]string{"snapshots", "capture", "m_target"}, "/v1/machines/m_target/snapshots", `{"expected_generation":7,"label":"","purpose":"clone"}`},
 		{[]string{"snapshots", "restore-vm", "snap_old", "new", "--volume-restore-policy", "exact"}, "/v1/restores", `{"name":"new","require_capture_mode":"vm","snapshot_id":"snap_old","volume_restore_policy":"exact"}`},
+		{[]string{"snapshots", "save", "m_target", "base", "--staged", "--managed-automations"}, "/v1/machines/m_target/snapshots", `{"name":"base","staged":true,"capture_mode":"vm","expected_generation":7,"purpose":"clone","managed_automations":true}`},
+		{[]string{"snapshots", "restore-version", "base@snap_saved", "new", "--managed-automations"}, "/v1/restores", `{"name":"new","from_snapshot":"base@snap_saved","managed_automations":true}`},
 		{[]string{"snapshots", "rollback-vm", "m_target", "snap_old"}, "/v1/machines/m_target/rollback", `{"expected_generation":7,"require_capture_mode":"vm","snapshot_id":"snap_old","volume_restore_policy":"clone_conflicts"}`},
 	}
 	for _, tc := range tests {
