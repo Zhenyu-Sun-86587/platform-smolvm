@@ -13,6 +13,17 @@ function rawTool(tool) {
   };
 }
 
+function rawTrigger(trigger) {
+  return {
+    slug: trigger.slug,
+    name: trigger.name,
+    toolkit: trigger.toolkit.slug,
+    version: trigger.version,
+    config_schema: trigger.config,
+    payload_schema: trigger.payload,
+  };
+}
+
 function trace(error) {
   let status, requestID, logID;
   // Core wraps client errors in one or more typed errors.
@@ -64,17 +75,14 @@ export const toolOperations = {
       const batch = await Promise.all(slugs.slice(index, index + 4).map(slug => composio.triggers.getType(slug, noRetries)));
       for (const trigger of batch) {
         if (trigger.toolkit.slug.toLowerCase() !== toolkit) continue;
-        triggers.push({
-          slug: trigger.slug,
-          name: trigger.name,
-          toolkit,
-          version: trigger.version,
-          config_schema: trigger.config,
-          payload_schema: trigger.payload,
-        });
+        triggers.push(rawTrigger(trigger));
       }
     }
     return { tools, triggers };
+  },
+
+  async trigger_schema(composio, { slug }) {
+    return rawTrigger(await composio.triggers.getType(slug, noRetries));
   },
 
   async tool_schema(composio, { slug }) {
