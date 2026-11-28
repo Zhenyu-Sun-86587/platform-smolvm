@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,7 +15,14 @@ import (
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "sandbox-git-credential: GitHub credential delivery unavailable")
+		message := gitcredentials.ErrUnavailable
+		switch {
+		case errors.Is(err, gitcredentials.ErrReauth):
+			message = gitcredentials.ErrReauth
+		case errors.Is(err, gitcredentials.ErrConfiguration):
+			message = gitcredentials.ErrConfiguration
+		}
+		fmt.Fprintln(os.Stderr, "sandbox-git-credential:", message)
 		os.Exit(1)
 	}
 }
@@ -117,12 +125,6 @@ func runGH(ctx context.Context, client gitcredentials.Client, args []string) err
 	if (host != "" && !strings.EqualFold(host, "github.com")) || os.Getenv("GH_TOKEN") != "" || os.Getenv("GITHUB_TOKEN") != "" {
 		return replace("gh", args, os.Environ())
 	}
-	// gh can check its local credential store without validating an external
-	// account. With no output streams attached, the probe discards the token.
-	native := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", "github.com")
-	if native.Run() == nil {
-		return replace("gh", args, os.Environ())
-	}
 	// The managed token is for normal github.com commands. Native account
 	// management, explicit host overrides and print-token commands stay local.
 	for i, arg := range args {
@@ -132,6 +134,12 @@ func runGH(ctx context.Context, client gitcredentials.Client, args []string) err
 		}
 	}
 	if repo := os.Getenv("GH_REPO"); strings.Count(repo, "/") > 1 && !strings.HasPrefix(repo, "github.com/") {
+		return replace("gh", args, os.Environ())
+	}
+	// gh can check its local credential store without validating an external
+	// account. With no output streams attached, the probe discards the token.
+	native := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", "github.com")
+	if native.Run() == nil {
 		return replace("gh", args, os.Environ())
 	}
 	value, err := client.Get(ctx, gitcredentials.Request{Tool: gitcredentials.GH, Protocol: "https", Host: "github.com"})

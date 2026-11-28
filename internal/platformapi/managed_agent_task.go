@@ -28,11 +28,12 @@ func (s *Server) prepareManagedAgentTask(ctx context.Context, binding registry.B
 		launch, err := s.accounts.ModelConfig(ctx, accounts.Choice{Kind: accounts.Model,
 			Provider: cfg.Harness, MachineID: cfg.MachineID, AccountID: cfg.AccountID, Guest: cfg.GuestAccount}, profile, resolved)
 		if err != nil {
-			return nil, err
+			return nil, accountError(err)
 		}
 		for key, value := range launch.Env {
 			resolved[key] = value
 		}
+		cfg.AccountID = ""
 		if launch.Account != nil {
 			cfg.AccountID = launch.Account.ID
 		}

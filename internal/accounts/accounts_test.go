@@ -223,13 +223,21 @@ func TestGitHubPKCERefreshSingleWriterExpiryAndRelogin(t *testing.T) {
 	owner := LoginOwner{PrincipalID: "owner"}
 	login := func(account Metadata) (Metadata, string) {
 		t.Helper()
-		start, err := svc.BeginGitHubLogin(ctx, owner, account.ID, account.Revision, Mutation{Alias: "git-account", CommitName: "Commit Name"})
+		input := Mutation{}
+		if account.ID == "" {
+			input = Mutation{Alias: "git-account", CommitName: "Commit Name"}
+		}
+		start, err := svc.BeginGitHubLogin(ctx, owner, account.ID, account.Revision, input)
 		if err != nil {
 			t.Fatal(err)
 		}
 		authorization, err := url.Parse(start.URL)
 		if err != nil || authorization.Host != "github.com" || authorization.Query().Get("code_challenge_method") != "S256" {
 			t.Fatal("invalid PKCE authorization URL", err)
+		}
+		alternate, err := svc.GitHubLogin(start.ID, LoginOwner{PrincipalID: owner.PrincipalID, CredentialID: "alternate"})
+		if err != nil || alternate.URL != "" || alternate.Status != "pending" {
+			t.Fatal("GitHub authorization URL was shared with an alternate credential", err)
 		}
 		challenge = authorization.Query().Get("code_challenge")
 		state := authorization.Query().Get("state")
@@ -275,8 +283,14 @@ func TestGitHubPKCERefreshSingleWriterExpiryAndRelogin(t *testing.T) {
 	if !errors.Is(err, ErrReauth) || expired.Status != "reauth_required" {
 		t.Fatal(expired, err)
 	}
-	reconnected, _ := login(expired)
-	if reconnected.Version != current.Version+1 || reconnected.Status != "ready" || exchanges.Load() != 2 {
+	metadataOnly, err := accountTx(ctx, svc, func(tx *sql.Tx) (Metadata, error) {
+		return svc.SaveManualTx(ctx, tx, Git, "github", expired.ID, expired.Revision, Mutation{Alias: "git-relinked", CommitName: "Commit Name"})
+	})
+	if err != nil || metadataOnly.Ref != expired.Ref || metadataOnly.Status != expired.Status {
+		t.Fatal("editing GitHub commit metadata changed the credential", err)
+	}
+	reconnected, _ := login(metadataOnly)
+	if reconnected.Alias != metadataOnly.Alias || reconnected.Version != current.Version+1 || reconnected.Status != "ready" || exchanges.Load() != 2 {
 		t.Fatal("OAuth reconnection did not update original account")
 	}
 }

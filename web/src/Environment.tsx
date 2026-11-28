@@ -2,21 +2,32 @@ import { LockKeyhole, Plus } from "lucide-react"
 import { useState } from "react"
 import type { Machine } from "../../sdk/typescript/src/index"
 import { api } from "./api"
-import { Callout, Section, segment, str, useRemote } from "./common"
+import { Callout, Section, State, segment, str, useRemote } from "./common"
 import type { Actions } from "./main"
 import { Button, PageHeader, Skeleton } from "./ui"
 
 type Scope = "global" | "unattached"
 type Kind = "env" | "secret"
 type Reference = { kind: Kind; name: string; scope: Scope }
-type Entry = Reference & { value?: string; version: number; status: string }
+type Entry = Reference & { value?: string; version: number; status: string; domains?: string[]; replace_in?: string[] }
 type Catalog = { revision: number; items: Entry[] }
 type Config = { env?: Record<string, string>; bindings?: Record<string, Reference> }
 type MachineEnvironment = {
   revision: { catalog: number; machine: number }
   configuration: Config
-  effective: { variable: string; kind: Kind; name: string; scope: Scope | "machine"; status: string; version?: number }[]
+  effective: { variable: string; kind: Kind; name: string; scope: Scope | "machine"; status: string; version?: number; delivery?: "host_bound" }[]
 }
+
+type DeliveryResult = { host_bound_delivery?: "applied" | "pending" }
+type Trust = {
+  status: "not_configured" | "execution_required" | "trust_required" | "installed" | "unavailable"
+  reason_code?: string
+  machine_revision: number
+  execution_epoch?: number
+}
+
+const hostBoundParts = ["url", "headers", "body"]
+const list = (value: string) => value.split(/[\s,]+/).filter(Boolean)
 
 const scopeOptions = [{ value: "global", label: "Global" }, { value: "unattached", label: "Unattached" }]
 const scopeLabel = (scope: string) => scope === "global" ? "Global" : scope === "unattached" ? "Unattached" : "Machine"
@@ -26,6 +37,7 @@ const entryPath = (entry: Reference) => "environment/" + identity({ ...entry, na
 export function EnvironmentPage({ actions, revision, machines }: { actions: Actions; revision: number; machines?: Machine[] }) {
   const catalog = useRemote<Catalog>("environment", revision)
   const [machine, setMachine] = useState("")
+  const [delivery, setDelivery] = useState<DeliveryResult["host_bound_delivery"]>()
   const edit = (kind: Kind, entry?: Entry) => {
     const current = catalog.data
     if (!current) return
@@ -39,13 +51,24 @@ export function EnvironmentPage({ actions, revision, machines }: { actions: Acti
           { name: "scope", label: "Scope", options: scopeOptions, value: "global" },
         ]),
         { name: "value", label: "Value", type: secret ? "password" : "textarea", value: entry?.value },
+        ...(secret ? [
+          { name: "domains", label: "HTTPS destinations", value: entry?.domains?.join(", "),
+            note: "Separate hostnames with commas. Leave blank for ordinary Guest delivery." },
+          { name: "parts", label: "Replace in", value: entry?.replace_in?.join(", "),
+            note: "Use url, headers, or body. Leave blank to enable all parts for selected destinations." },
+        ] : []),
       ],
       act: async form => {
         const target = entry ?? { kind, name: str(form, "name").trim(), scope: str(form, "scope") as Scope }
         const payload = { value: str(form, "value"), version: entry?.version }
         const options = { method: "PUT", revision: current.revision }
         if (secret) {
-          await actions.tracked(intent => api.mutate(entryPath(target), payload, { ...options, intent }))
+          const domains = list(str(form, "domains"))
+          const replaceIn = domains.length ? list(str(form, "parts")) : []
+          if (replaceIn.some(part => !hostBoundParts.includes(part))) throw new Error("Choose replacement parts from url, headers, and body.")
+          const result = await actions.tracked(intent => api.mutate<DeliveryResult>(entryPath(target),
+            { ...payload, domains, replace_in: replaceIn }, { ...options, intent }))
+          setDelivery(result.host_bound_delivery)
         } else {
           await actions.mutate(entryPath(target), payload, options)
         }
@@ -62,9 +85,10 @@ export function EnvironmentPage({ actions, revision, machines }: { actions: Acti
       submit: move ? "Move" : "Remove",
       destructive: !move,
       act: async () => {
-        await actions.mutate(entryPath(entry) + (move ? "/move" : ""),
+        const result = await actions.mutate<DeliveryResult>(entryPath(entry) + (move ? "/move" : ""),
           { version: entry.version, scope: move ? scope : undefined },
           { method: move ? "POST" : "DELETE", revision: current.revision })
+        setDelivery(result.host_bound_delivery)
       },
     })
   }
@@ -75,11 +99,13 @@ export function EnvironmentPage({ actions, revision, machines }: { actions: Acti
         <Button disabled={!catalog.data} onClick={() => edit("secret")}><Plus size={14} /> Add secret</Button>
       </>} />
     <Callout error={catalog.error} />
+    {delivery === "pending" && <p role="status">The catalog change was saved. Worker delivery is pending.</p>}
     {catalog.data && <Section title={`Catalog · revision ${catalog.data.revision}`}>
       {!catalog.data.items.length && <p>No variables or secrets.</p>}
       <div className="rows">{catalog.data.items.map(entry => <div className="row" key={identity(entry)}>
         <strong>{entry.name}</strong><span>{entry.kind === "secret" ? "Secret" : "Variable"} · {scopeLabel(entry.scope)}</span>
         {entry.kind === "env" && <code>{entry.value}</code>}
+        {!!entry.domains?.length && <span>Host-bound · {entry.domains.join(", ")} · {entry.replace_in?.join(", ")}</span>}
         <span>Version {entry.version}</span>
         <Button variant="secondary" onClick={() => edit(entry.kind, entry)}>{entry.kind === "secret" ? "Rotate" : "Edit"}</Button>
         <Button variant="secondary" onClick={() => change(entry, true)}>Move</Button>
@@ -88,7 +114,7 @@ export function EnvironmentPage({ actions, revision, machines }: { actions: Acti
     </Section>}
     {!catalog.data && !catalog.error && <Skeleton className="h-24" />}
     <Section title="Machine bindings">
-      <p>Updates apply to new Exec and Task processes and new managed SSH connections. Running processes keep their original environment.</p>
+      <p>Running processes keep their original environment. New supported processes resolve the current settings.</p>
       <label className="field"><span>Machine</span><select value={machine} onChange={event => setMachine(event.target.value)}>
         <option value="">Select a machine</option>
         {machines?.map(item => <option key={item.machine_id} value={item.machine_id}>{item.name}</option>)}
@@ -103,10 +129,13 @@ function MachineBindings({ machine, catalog, actions, revision }: {
 }) {
   const path = `machines/${segment(machine)}/environment`
   const { data, error } = useRemote<MachineEnvironment>(path, revision)
+  const [delivery, setDelivery] = useState<DeliveryResult["host_bound_delivery"]>()
   if (!data) return error ? <Callout error={error} /> : <Skeleton className="h-24" />
-  const save = (bindings: Config["bindings"]) => actions.mutate(path, {
-    env: data.configuration.env, bindings,
-  }, { method: "PUT", revision: data.revision.machine })
+  const save = async (bindings: Config["bindings"]) => {
+    const result = await actions.mutate<DeliveryResult>(path, { env: data.configuration.env, bindings },
+      { method: "PUT", revision: data.revision.machine })
+    setDelivery(result.host_bound_delivery)
+  }
   const bind = () => {
     if (!catalog?.items.length) return
     actions.dialog({
@@ -138,10 +167,33 @@ function MachineBindings({ machine, catalog, actions, revision }: {
   return <>
     <p>Machine revision {data.revision.machine} · Catalog revision {data.revision.catalog}</p>
     <Button onClick={bind} disabled={!catalog?.items.length}>Bind entry</Button>
+    {delivery === "pending" && <p role="status">The binding change was saved. Worker delivery is pending.</p>}
     <div className="rows">{data.effective.map(entry => <div className="row" key={entry.variable}>
-      <strong>{entry.variable}</strong><span>{entry.name} · {scopeLabel(entry.scope)}</span>
+      <strong>{entry.variable}</strong><span>{entry.name} · {scopeLabel(entry.scope)}{entry.delivery === "host_bound" && " · Host-bound"}</span>
       <span>{entry.status === "missing" ? "Reference missing" : `Version ${entry.version}`}</span>
       {data.configuration.bindings?.[entry.variable] && <Button variant="secondary" onClick={() => unbind(entry.variable)}>Unbind</Button>}
     </div>)}</div>
+    <MachineTrust path={path + "/host-bound-trust"} actions={actions} revision={revision} />
   </>
+}
+
+function MachineTrust({ path, actions, revision }: { path: string; actions: Actions; revision: number }) {
+  const { data, error } = useRemote<Trust>(path, revision)
+  if (!data) return <Callout error={error} />
+  if (data.status === "not_configured") return null
+  const epoch = data.execution_epoch
+  const install = () => actions.dialog({
+    title: "Install destination-scoped TLS trust",
+    description: "Install a Worker CA in this Guest's system trust store. Applications with certificate pinning or a private trust store may require ordinary Secret delivery.",
+    submit: "Install CA",
+    act: () => actions.mutate(path, { install_ca: true, expected_execution_epoch: epoch },
+      { revision: data.machine_revision }),
+  })
+  return <div className="row">
+    <strong>Host-bound TLS trust</strong><State value={data.status} />
+    {data.reason_code && <span>{data.reason_code}</span>}
+    {data.status === "execution_required" && <span>Start the Guest to install trust for its current execution.</span>}
+    {data.status === "installed" && <span>CA registered for execution {epoch}</span>}
+    {data.status === "trust_required" && epoch && <Button variant="secondary" onClick={install}>Install CA</Button>}
+  </div>
 }

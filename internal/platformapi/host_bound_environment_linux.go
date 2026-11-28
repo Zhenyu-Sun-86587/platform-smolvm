@@ -148,22 +148,9 @@ func (s *Server) getHostBoundTrust(w http.ResponseWriter, r *http.Request, p aut
 	if m.DeletedAt != nil {
 		return registry.ErrNotFound
 	}
-	available, err := environment.HostBoundSchemaAvailable(ctx, s.DB.ReadDB())
+	result, err := s.hostBoundTrustStatus(ctx, m)
 	if err != nil {
 		return err
-	}
-	result := map[string]any{"status": "unavailable"}
-	if available && m.CurrentBinding != nil {
-		b := *m.CurrentBinding
-		digest, err := s.trustedHostBoundCA(ctx, b)
-		if err != nil {
-			return err
-		}
-		result["status"] = "trust_required"
-		result["execution_epoch"] = b.ExecutionEpoch
-		if digest != "" {
-			result["status"], result["ca_sha256"] = "installed", digest
-		}
 	}
 	return write(w, http.StatusOK, result)
 }
@@ -195,6 +182,9 @@ func (s *Server) installHostBoundCA(w http.ResponseWriter, r *http.Request, p au
 		return registry.ErrGeneration
 	}
 	b := *m.CurrentBinding
+	if err := s.currentIngressBinding(ctx, b); err != nil {
+		return err
+	}
 	rev, plan, err := s.environmentStore().HostBoundPlan(ctx, id)
 	if err != nil {
 		return environmentError(err)

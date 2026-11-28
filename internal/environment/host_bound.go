@@ -110,3 +110,38 @@ func writeHostBound(ctx context.Context, tx *sql.Tx, ref Reference, options *Hos
 		ref.Scope, ref.Name, "SMOLVM_SECRET_"+hex.EncodeToString(id[:]), string(domains), string(parts))
 	return err
 }
+
+// inheritHostBound merges rotation options in the catalog transaction. A nil
+// field inherits while an explicit empty list resets that field.
+func inheritHostBound(ctx context.Context, tx *sql.Tx, ref Reference, options *HostBoundOptions) (*HostBoundOptions, error) {
+	var next HostBoundOptions
+	if options != nil {
+		next = *options
+	}
+	if next.Domains != nil && len(next.Domains) == 0 {
+		return &next, nil
+	}
+	present, err := HostBoundSchemaAvailable(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	var domains, parts string
+	if present {
+		err = tx.QueryRowContext(ctx, `SELECT domains_json,parts_json FROM host_bound_secret_options WHERE scope=? AND name=?`,
+			ref.Scope, ref.Name).Scan(&domains, &parts)
+		if err != nil && err != sql.ErrNoRows {
+			return nil, err
+		}
+	}
+	if domains != "" && next.Domains == nil {
+		if err := json.Unmarshal([]byte(domains), &next.Domains); err != nil {
+			return nil, err
+		}
+	}
+	if parts != "" && next.ReplaceIn == nil {
+		if err := json.Unmarshal([]byte(parts), &next.ReplaceIn); err != nil {
+			return nil, err
+		}
+	}
+	return &next, nil
+}

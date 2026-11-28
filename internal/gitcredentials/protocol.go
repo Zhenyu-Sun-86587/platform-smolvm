@@ -28,9 +28,11 @@ const (
 )
 
 var (
-	ErrInvalid     = errors.New("invalid GitHub credential request")
-	ErrUnavailable = errors.New("GitHub credential delivery unavailable")
-	validRepo      = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$`)
+	ErrInvalid       = errors.New("invalid GitHub credential request")
+	ErrUnavailable   = errors.New("GitHub credential delivery unavailable")
+	ErrReauth        = errors.New("the selected GitHub account requires reauthorization")
+	ErrConfiguration = errors.New("the selected GitHub account requires provider configuration")
+	validRepo        = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$`)
 )
 
 type Request struct {
@@ -119,7 +121,20 @@ func (c Client) Get(ctx context.Context, request Request) (Response, error) {
 		return Response{}, nil
 	}
 	if reply.StatusCode != http.StatusOK {
-		return Response{}, ErrUnavailable
+		var fault struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(reply.Body, 4096)).Decode(&fault)
+		switch fault.Error.Code {
+		case "ACCOUNT_REAUTH_REQUIRED":
+			return Response{}, ErrReauth
+		case "ACCOUNT_CONFIGURATION_REQUIRED":
+			return Response{}, ErrConfiguration
+		default:
+			return Response{}, ErrUnavailable
+		}
 	}
 	var out Response
 	decoder := json.NewDecoder(io.LimitReader(reply.Body, 32<<10))

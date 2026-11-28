@@ -116,36 +116,6 @@ func ValidProvider(kind, provider string) bool {
 	}
 }
 
-type Capabilities struct {
-	Kind         string   `json:"kind"`
-	Provider     string   `json:"provider"`
-	AuthTypes    []string `json:"auth_types"`
-	GuestLogin   string   `json:"guest_login"`
-	BrowserLogin string   `json:"browser_login"`
-	Refresh      string   `json:"refresh"`
-}
-
-func (s *Service) Capabilities(kind, provider string) (Capabilities, error) {
-	if !ValidProvider(kind, provider) {
-		return Capabilities{}, registry.ErrInvalid
-	}
-	out := Capabilities{Kind: kind, Provider: provider, GuestLogin: "native", BrowserLogin: "guest", Refresh: "reauthenticate"}
-	if kind == Model {
-		out.AuthTypes = []string{APIKey}
-		return out, nil
-	}
-	out.AuthTypes = []string{PersonalToken}
-	out.BrowserLogin = "configuration_required"
-	if s.github != nil {
-		if _, err := s.github.start("", ""); err == nil {
-			out.AuthTypes = append(out.AuthTypes, OAuth)
-			out.BrowserLogin = "configured"
-			out.Refresh = "provider_issued_refresh_token"
-		}
-	}
-	return out, nil
-}
-
 func validLine(value string, maximum int) bool {
 	return len(value) <= maximum && !strings.ContainsAny(value, "\x00\r\n") && strings.TrimSpace(value) == value
 }
@@ -238,6 +208,13 @@ func (s *Service) SaveManualTx(ctx context.Context, tx *sql.Tx, kind, provider, 
 	authType := APIKey
 	if kind == Git {
 		authType = PersonalToken
+		if id != "" && in.Token == "" {
+			current, err := readAccount(ctx, tx, kind, provider, id)
+			if err != nil {
+				return Metadata{}, err
+			}
+			authType = current.AuthType
+		}
 	}
 	return s.saveTx(ctx, tx, kind, provider, id, authType, expected, in, nil)
 }
