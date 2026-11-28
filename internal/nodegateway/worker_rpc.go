@@ -55,6 +55,7 @@ func (s *Server) registerWorkerRPC(mux *http.ServeMux) {
 	s.registerSample(mux)
 	s.registerMachineNetworkWorkerRPC(mux)
 	s.registerNetworkTransferWorkerRPC(mux)
+	s.registerOverlayWorkerRPC(mux)
 	s.registerHostBoundWorkerRPC(mux)
 	rpc(s, mux, nodeproto.WorkerPath+"resolve-network", func(ctx context.Context, r Route, in *rt.LaunchNetwork) (*rt.LaunchNetwork, error) {
 		if in != nil && (in.RouteDomainID != "" || in.CIDR != "") {

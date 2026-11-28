@@ -24,6 +24,7 @@ import (
 )
 
 type Route struct {
+	overlayNetworks      map[string]overlayNetwork
 	Reader               string
 	LoadManifest         func() (json.RawMessage, error)
 	Adapter              rt.Adapter

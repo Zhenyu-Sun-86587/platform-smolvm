@@ -18,11 +18,12 @@ import (
 )
 
 type Config struct {
-	Nodes         []Node `yaml:"nodes,omitempty"`
-	Version       int
-	TemplatesFile string `yaml:"templates_file"`
-	StateDir      string `yaml:"state_dir"`
-	API           struct {
+	ManagedRouteDomains []ManagedRouteDomain `yaml:"managed_route_domains,omitempty"`
+	Nodes               []Node               `yaml:"nodes,omitempty"`
+	Version             int
+	TemplatesFile       string `yaml:"templates_file"`
+	StateDir            string `yaml:"state_dir"`
+	API                 struct {
 		Listen       string
 		PublicOrigin string `yaml:"public_origin"`
 		TLSCert      string `yaml:"tls_cert_file"`
@@ -209,6 +210,9 @@ func Load(path string) (Config, error) {
 		sockets[route.Socket] = true
 	}
 	if err := validateNodes(c.Nodes, instances); err != nil {
+		return c, err
+	}
+	if err := validateManagedRouteDomains(c.ManagedRouteDomains, c.Nodes); err != nil {
 		return c, err
 	}
 	if c.Storage.MinPercent < 0 || c.Storage.MinPercent > 100 || c.Lifecycle.Heavy < 1 || c.Gateway.MaxConnections < 1 || c.Gateway.MaxWaiters < 1 || c.Gateway.WaitSeconds < 1 {

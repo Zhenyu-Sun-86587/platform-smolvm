@@ -29,9 +29,10 @@ type Config struct {
 }
 
 type RouteConfig struct {
-	RuntimeInstanceID  string   `yaml:"runtime_instance_id"`
-	RootGenerations    []string `yaml:"root_generations,omitempty"`
-	customsmolvm.Route `yaml:",inline"`
+	OverlayRouteDomains []string `yaml:"overlay_route_domains,omitempty"`
+	RuntimeInstanceID   string   `yaml:"runtime_instance_id"`
+	RootGenerations     []string `yaml:"root_generations,omitempty"`
+	customsmolvm.Route  `yaml:",inline"`
 }
 
 func LoadConfig(path string) (Config, error) {
@@ -80,6 +81,7 @@ func (c Config) RuntimeRoutes() (map[nodeproto.Route]Route, error) {
 	routes := make(map[nodeproto.Route]Route, len(c.Routes))
 	sockets := make(map[string]bool, len(c.Routes))
 	global := make(map[string]bool, len(c.Routes))
+	var configuredDomain string
 	local := make(map[[2]string]bool, len(c.Routes))
 	for _, spec := range c.Routes {
 		scope := nodeproto.Route{RuntimeInstanceID: spec.RuntimeInstanceID, LocalInstanceID: spec.InstanceID, BundleDigest: spec.Bundle}
@@ -103,7 +105,17 @@ func (c Config) RuntimeRoutes() (map[nodeproto.Route]Route, error) {
 			}
 			roots[id] = true
 		}
-		routes[scope] = Route{Adapter: a, Worker: workerclient.Client{Socket: spec.WorkerSocket, Bundle: spec.Bundle},
+		overlay, err := configuredOverlayNetworks(spec)
+		if err != nil {
+			return nil, fmt.Errorf("configure runtime %s: %w", scope.RuntimeInstanceID, err)
+		}
+		for domain := range overlay {
+			if configuredDomain != "" {
+				return nil, errors.New("a Node may enable one managed route domain on one runtime route")
+			}
+			configuredDomain = domain
+		}
+		routes[scope] = Route{Adapter: a, overlayNetworks: overlay, Worker: workerclient.Client{Socket: spec.WorkerSocket, Bundle: spec.Bundle},
 			Reader: spec.Reader, LoadManifest: spec.LoadManifest, ResolveNetwork: spec.ResolvePrivateNetwork, RootGenerations: roots, GuestRelayDir: spec.GuestRelayDir}
 	}
 	return routes, nil
