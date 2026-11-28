@@ -208,38 +208,14 @@ func (c *client) guestCommand() *cobra.Command {
 			map[string]int64{"expected_generation": machine.Generation}, machine.Revision)
 	})
 	cleanup.Flags().BoolVar(&confirm, "yes", false, "Confirm removal")
-	deleteSelf := sub("delete-self", "Remove this Guest", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
-		confirmed, err := cmd.Flags().GetBool("yes")
+	stop := sub("stop MACHINE", "Stop an allowed machine before cleanup", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+		machine, err := guest.machine(cmd.Context(), args[0])
 		if err != nil {
 			return err
 		}
-		if !confirmed {
-			return errors.New("guest delete-self requires --yes")
-		}
-		var identity struct {
-			MachineID string `json:"machine_id"`
-		}
-		if err := guest.get(cmd.Context(), "guest/identity", &identity); err != nil {
-			return err
-		}
-		machine, err := guest.machine(cmd.Context(), identity.MachineID)
-		if err != nil {
-			return err
-		}
-		payload, err := json.Marshal(map[string]any{"expected_generation": machine.Generation, "confirm": true})
-		if err != nil {
-			return err
-		}
-		headers, err := guest.intent(cmd.Context(), machine.Revision)
-		if err != nil {
-			return err
-		}
-		headers.Set("Content-Type", "application/json")
-		headers.Set("X-Guest-Target-Machine", machine.ID)
-		guest.noWait = true // The source transport closes as the deletion takes effect.
-		return guest.write(cmd, http.MethodDelete, "guest/self", bytes.NewReader(payload), headers, machine.Generation)
+		return guest.mutation(cmd, http.MethodPost, res("machines", machine.ID)+"/stop",
+			map[string]int64{"expected_generation": machine.Generation}, machine.Revision)
 	})
-	deleteSelf.Flags().Bool("yes", false, "Confirm removal of this Guest")
-	group.AddCommand(cleanup, deleteSelf)
+	group.AddCommand(stop, cleanup)
 	return group
 }

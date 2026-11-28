@@ -58,7 +58,7 @@ func (s *Server) verifiedGuestRelay(binding registry.Binding, verify func(contex
 			return "", auth.ErrUnauthenticated
 		}
 		current := machine.CurrentBinding
-		if current == nil || current.ID != binding.ID || current.Generation != binding.Generation ||
+		if current == nil || current.ID != binding.ID || current.Generation != binding.Generation || machine.BindingGeneration != binding.Generation ||
 			current.BundleRoute() != binding.BundleRoute() || current.ExecutionRef() != binding.ExecutionRef() ||
 			current.PowerState != registry.PowerRunning {
 			return "", auth.ErrUnauthenticated

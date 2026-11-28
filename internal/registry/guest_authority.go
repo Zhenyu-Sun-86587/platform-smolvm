@@ -9,6 +9,30 @@ import (
 
 var ErrGuestAuthorityRevoked = errors.New("Guest operation authority is no longer current")
 
+// A named private network is local to its Worker runtime. Both sides can
+// use the default network pool, or occupy the same named private network.
+const guestDataNetwork = `
+	SELECT 1 FROM machines target
+	LEFT JOIN runtime_bindings target_binding ON target_binding.id=target.current_binding_id
+	LEFT JOIN runtime_bindings source_binding ON source_binding.id=m.current_binding_id
+	WHERE target.id=`
+
+const matchingGuestDataNetwork = ` AND target.deleted_at IS NULL AND (
+	m.id=target.id OR (
+		COALESCE(json_extract(m.spec_json,'$.network.network_id'),'')=
+			COALESCE(json_extract(target.spec_json,'$.network.network_id'),'')
+		AND (COALESCE(json_extract(m.spec_json,'$.network.network_id'),'')='' OR (
+			m.worker_id=target.worker_id AND source_binding.runtime_instance_id=target_binding.runtime_instance_id))))
+`
+
+func (s *Store) GuestDataNetworkAllowed(ctx context.Context, source, target string) (bool, error) {
+	var allowed bool
+	err := s.reader.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM machines m WHERE m.id=?
+		AND m.deleted_at IS NULL AND EXISTS(`+guestDataNetwork+`?`+matchingGuestDataNetwork+`))`,
+		source, target).Scan(&allowed)
+	return allowed, err
+}
+
 // CheckGuestDispatch revalidates the exact credential recorded at acceptance.
 // Owner and internal operations use the existing authorization path.
 func (s *Store) CheckGuestDispatch(ctx context.Context, operation string) error {
@@ -21,7 +45,7 @@ func (s *Store) CheckGuestDispatch(ctx context.Context, operation string) error 
 		JOIN runtime_bindings b ON b.id=m.current_binding_id AND b.machine_id=m.id
 		WHERE a.credential_id=c.id AND a.grant_id=g.id AND a.grant_revision=g.revision
 		AND g.revoked_at IS NULL AND g.expires_at>? AND c.expires_at>? AND p.disabled=0
-		AND m.deleted_at IS NULL AND b.status='current' AND b.power_state='running'
+		AND m.deleted_at IS NULL AND b.status='current' AND b.power_state='running' AND b.generation=m.binding_generation
 		AND c.binding_id=b.id AND c.runtime_instance_id=b.runtime_instance_id AND c.runtime_bundle_id=b.runtime_bundle_id
 		AND c.runtime_object_id=b.runtime_instance_object_id AND c.incarnation_id=b.incarnation_id
 		AND c.execution_epoch=b.execution_epoch AND c.receipt_operation_id IS NULL
@@ -29,7 +53,7 @@ func (s *Store) CheckGuestDispatch(ctx context.Context, operation string) error 
 		AND (o.kind='create' AND g.action='machine.create'
 			OR o.kind IN ('independent_fork','fork_batch','fork') AND g.action='machine.fork'
 			OR o.kind IN ('task_start','task_cancel') AND g.action='machine.task'
-			OR o.kind='delete' AND g.action='machine.delete')
+			OR o.kind IN ('delete','stop') AND g.action='machine.delete')
 		AND (g.action='machine.create' OR
 			(g.scope='target' AND g.target_machine_id=CASE o.kind WHEN 'fork' THEN o.source_machine_id ELSE o.machine_id END) OR
 			(g.scope IN ('self','self_and_created') AND m.id=CASE o.kind WHEN 'fork' THEN o.source_machine_id ELSE o.machine_id END) OR
@@ -38,6 +62,7 @@ func (s *Store) CheckGuestDispatch(ctx context.Context, operation string) error 
 				AND child.creator_principal_id=i.principal_id AND child.owner_principal_id=i.owner_principal_id)))
 		AND EXISTS (SELECT 1 FROM installation_owner owner JOIN principals principal ON principal.id=owner.principal_id
 			WHERE owner.singleton=1 AND owner.principal_id=i.owner_principal_id AND principal.disabled=0)
+		AND (o.kind NOT IN ('task_start','task_cancel') OR EXISTS (`+guestDataNetwork+`o.machine_id`+matchingGuestDataNetwork+`))
 		AND i.principal_id=o.principal_id
 	) FROM guest_operation_authority a JOIN operations o ON o.id=a.operation_id WHERE o.id=?`, now, now, operation).Scan(&authorized)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -210,12 +210,13 @@ func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request, p auth.Princ
 		func(ctx context.Context) (registry.Binding, func(), error) { return s.Access(ctx, p, machine) },
 		func(ctx context.Context, b registry.Binding, adapter rt.Adapter) (*guestfiles.Session, error) {
 			return s.openNativeFiles(ctx, p, b, adapter, rt.FileWriteCapability)
-		})
+		}, nil)
 }
 
 func (s *Server) uploadFileWithAccess(w http.ResponseWriter, r *http.Request, p auth.Principal,
 	access func(context.Context) (registry.Binding, func(), error),
-	open func(context.Context, registry.Binding, rt.Adapter) (*guestfiles.Session, error)) error {
+	open func(context.Context, registry.Binding, rt.Adapter) (*guestfiles.Session, error),
+	admit func(context.Context, *sql.Tx) error) error {
 	machine := r.PathValue("machine")
 	target, err := guestPath(r, false)
 	if err != nil {
@@ -264,6 +265,9 @@ func (s *Server) uploadFileWithAccess(w http.ResponseWriter, r *http.Request, p 
 	var binding string
 	raw, replay, err := s.DB.Mutate(ctx, env, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 		binding, err = checkAccessRevision(ctx, tx, machine, env.ExpectedRevision, "")
+		if err == nil && admit != nil {
+			err = admit(ctx, tx)
+		}
 		return registry.MutationResult{Response: lifecycle.JSON(reservation)}, err
 	})
 	if err != nil {

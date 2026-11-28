@@ -3,7 +3,6 @@ package platformapi
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"net/http"
 	"time"
 
@@ -99,37 +98,11 @@ func (s *Server) guestMachineList(w http.ResponseWriter, r *http.Request, peer a
 
 // Cross-machine Guest data access follows the registered private network.
 func (s *Server) checkGuestNetwork(ctx context.Context, peer auth.AttestedGuestContext, target string) error {
-	if target == peer.MachineID {
-		return nil
-	}
-	networkID := func(id string) (string, error) {
-		machine, err := s.DB.GetMachine(ctx, id)
-		if err != nil {
-			return "", err
-		}
-		if machine.DeletedAt != nil {
-			return "", registry.ErrNotFound
-		}
-		var spec struct {
-			Network *rt.LaunchNetwork `json:"network"`
-		}
-		if err := json.Unmarshal(machine.Spec, &spec); err != nil {
-			return "", err
-		}
-		if spec.Network == nil {
-			return "", nil
-		}
-		return spec.Network.NetworkID, nil
-	}
-	sourceNetwork, err := networkID(peer.MachineID)
+	allowed, err := s.DB.GuestDataNetworkAllowed(ctx, peer.MachineID, target)
 	if err != nil {
 		return err
 	}
-	targetNetwork, err := networkID(target)
-	if err != nil {
-		return err
-	}
-	if sourceNetwork != targetNetwork {
+	if !allowed {
 		return auth.ErrForbidden
 	}
 	return nil
@@ -151,15 +124,20 @@ func (s *Server) beginGuestResourceCall(r *http.Request, peer auth.AttestedGuest
 	if err != nil {
 		return auth.Principal{}, nil, nil, err
 	}
-	return auth.Principal{ID: caller.ID, CredentialID: caller.CredentialID}, func(ctx context.Context) error {
+	return auth.Principal{ID: caller.ID, CredentialID: caller.CredentialID}, s.guestResourceCheck(r, peer, secret, verify, caller), release, nil
+}
+
+func (s *Server) guestResourceCheck(r *http.Request, peer auth.AttestedGuestContext, secret string, verify guestVerifier,
+	caller auth.GuestPrincipal) func(context.Context) error {
+	return func(ctx context.Context) error {
 		if _, err := verify(r.WithContext(ctx)); err != nil {
 			return err
 		}
 		if err := s.Auth.CheckGuestGrant(ctx, peer, secret, caller); err != nil {
 			return err
 		}
-		return s.checkGuestNetwork(ctx, peer, target)
-	}, release, nil
+		return s.checkGuestNetwork(ctx, peer, caller.Target)
+	}
 }
 
 func (s *Server) guestTask(w http.ResponseWriter, r *http.Request, peer auth.AttestedGuestContext, secret string, verify guestVerifier, suffix string) error {
@@ -269,21 +247,33 @@ func (s *Server) guestReadFiles(w http.ResponseWriter, r *http.Request, peer aut
 
 func (s *Server) guestUploadFile(w http.ResponseWriter, r *http.Request, peer auth.AttestedGuestContext, secret string, verify guestVerifier) error {
 	target := r.PathValue("machine")
-	caller, check, release, err := s.beginGuestResourceCall(r, peer, secret, verify, auth.GuestFiles, target, 5*time.Minute)
+	caller, err := s.Auth.AuthenticateGuest(r.Context(), peer, secret, auth.GuestFiles, target)
 	if err != nil {
 		return err
 	}
-	defer release()
+	check := s.guestResourceCheck(r, peer, secret, verify, caller)
+	if err := check(r.Context()); err != nil {
+		return err
+	}
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	call, cancel := watchGuestAuthority(r.Context(), check)
 	defer cancel(nil)
+	accessPrincipal := auth.Principal{ID: caller.ID, CredentialID: caller.CredentialID}
 	return s.uploadFileWithAccess(w, r.WithContext(call), auth.Principal{ID: caller.ID},
 		func(ctx context.Context) (registry.Binding, func(), error) {
-			return s.AccessGuest(ctx, caller, target, check)
+			return s.AccessGuest(ctx, accessPrincipal, target, check)
 		},
 		func(ctx context.Context, binding registry.Binding, adapter rt.Adapter) (*guestfiles.Session, error) {
-			if !nativeFileBinding(binding) {
-				return nil, rt.ErrUnsupported
-			}
 			return s.openNativeFilesWithAuthority(ctx, binding, adapter, rt.FileWriteCapability, check)
+		},
+		func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			release, err = s.Auth.ReserveGuestMutationCallTx(ctx, tx, peer, secret, caller, 5*time.Minute)
+			return err
 		})
 }

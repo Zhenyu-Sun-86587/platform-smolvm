@@ -223,7 +223,7 @@ func (s *Service) CreateGuestGrantTx(ctx context.Context, tx *sql.Tx, owner Prin
 
 const currentGuest = `m.id=? AND b.id=? AND b.runtime_instance_id=? AND b.runtime_bundle_id=?
 	AND b.runtime_instance_object_id=? AND b.incarnation_id=? AND b.execution_epoch=?
-	AND m.deleted_at IS NULL AND b.status='current' AND b.power_state='running'
+	AND m.deleted_at IS NULL AND b.status='current' AND b.power_state='running' AND b.generation=m.binding_generation
 	AND (?=0 OR b.generation=?) AND (?='' OR (b.worker_id=? AND m.worker_id=?))`
 
 func (peer AttestedGuestContext) fields() []any {
