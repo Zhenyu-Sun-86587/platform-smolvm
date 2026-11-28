@@ -70,16 +70,20 @@ class SnapshotVersionsResource:
             _path("snapshot-names", name) + "/current", {"snapshot_version": version}, revision=revision, intent=intent,
         )
 
-    def create(self, machine_id: str, name: str, *, staged=False, purpose="clone", capture_mode="vm", label=None, alias_revision=None, **options) -> Operation:
+    def create(self, machine_id: str, name: str, *, staged=False, purpose="clone", capture_mode="vm", label=None, alias_revision=None, managed_automations=False, **options) -> Operation:
         body = {"name": name, "staged": staged, "purpose": purpose, "capture_mode": capture_mode}
         if label is not None:
             body["label"] = label
+        if managed_automations:
+            body["managed_automations"] = True
         if alias_revision is not None:
             body["expected_alias_revision"] = alias_revision
         return self._client._machine_mutation(machine_id, "snapshots", body, **options)
 
-    def restore(self, from_snapshot: str, name: str, *, volume_restore_policy=None, **options) -> Operation:
+    def restore(self, from_snapshot: str, name: str, *, volume_restore_policy=None, managed_automations=False, **options) -> Operation:
         body = {"from_snapshot": from_snapshot, "name": name}
+        if managed_automations:
+            body["managed_automations"] = True
         if volume_restore_policy is not None:
             body["volume_restore_policy"] = volume_restore_policy
         return self._client.mutate("restores", body, **options)
@@ -118,16 +122,20 @@ class AsyncSnapshotVersionsResource:
         )
 
     async def create(self, machine_id: str, name: str, *, staged=False, purpose="clone", capture_mode="vm",
-                     label=None, alias_revision=None, **options) -> Operation:
+                     label=None, alias_revision=None, managed_automations=False, **options) -> Operation:
         body = {"name": name, "staged": staged, "purpose": purpose, "capture_mode": capture_mode}
         if label is not None:
             body["label"] = label
+        if managed_automations:
+            body["managed_automations"] = True
         if alias_revision is not None:
             body["expected_alias_revision"] = alias_revision
         return await self._client._machine_mutation(machine_id, "snapshots", body, **options)
 
-    async def restore(self, from_snapshot: str, name: str, *, volume_restore_policy=None, **options) -> Operation:
+    async def restore(self, from_snapshot: str, name: str, *, volume_restore_policy=None, managed_automations=False, **options) -> Operation:
         body = {"from_snapshot": from_snapshot, "name": name}
+        if managed_automations:
+            body["managed_automations"] = True
         if volume_restore_policy is not None:
             body["volume_restore_policy"] = volume_restore_policy
         return await self._client.mutate("restores", body, **options)

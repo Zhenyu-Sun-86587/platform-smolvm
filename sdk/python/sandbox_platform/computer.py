@@ -6,6 +6,7 @@ from json import JSONDecodeError
 from math import floor
 from typing import Literal, TypedDict
 
+from .environment import EnvironmentRevision
 from ._wire import Mutation, item
 from .errors import PlatformError, UnknownOutcomeError
 
@@ -81,6 +82,7 @@ class ComputerError(TypedDict):
 
 class ComputerReceipt(ComputerFence, total=False):
     action_id: str
+    environment_revision: EnvironmentRevision
     status: Literal["sent", "completed", "failed", "unknown"]
     error: ComputerError
     screenshot: ComputerScreenshot
@@ -229,6 +231,20 @@ class ComputerResource:
             raise
         return _check_receipt(action_id, fence, receipt)
 
+    def click(self, machine_id, fence: ComputerFence, x, y, *, button="left", count=1, **options) -> ComputerReceipt:
+        action: ComputerAction = {"type": "click", "x": x, "y": y, "button": button, "count": count}
+        return self.action(machine_id, fence, action, **options)
+
+    def key(self, machine_id, fence: ComputerFence, key, *, modifiers=(), **options) -> ComputerReceipt:
+        action: ComputerAction = {"type": "key", "key": key, "modifiers": list(modifiers)}
+        return self.action(machine_id, fence, action, **options)
+
+    def resize(self, session_id, width, height, *, display_generation, intent=None) -> ComputerDisplay:
+        """Resize an existing managed Desktop Session at the observed display generation."""
+        return self._client.desktop.resize(
+            session_id, width, height, display_generation=display_generation, intent=intent,
+        )
+
     def sequence(self, machine_id: str, fence: ComputerFence, steps: list[ComputerStep]) -> list[ComputerStepResult]:
         results = [{"status": "not_run"} for _ in steps]
         for index, step in enumerate(steps):
@@ -284,6 +300,20 @@ class AsyncComputerResource:
                 return _unknown(action_id, fence, error)
             raise
         return _check_receipt(action_id, fence, receipt)
+
+    async def click(self, machine_id, fence: ComputerFence, x, y, *, button="left", count=1, **options) -> ComputerReceipt:
+        action: ComputerAction = {"type": "click", "x": x, "y": y, "button": button, "count": count}
+        return await self.action(machine_id, fence, action, **options)
+
+    async def key(self, machine_id, fence: ComputerFence, key, *, modifiers=(), **options) -> ComputerReceipt:
+        action: ComputerAction = {"type": "key", "key": key, "modifiers": list(modifiers)}
+        return await self.action(machine_id, fence, action, **options)
+
+    async def resize(self, session_id, width, height, *, display_generation, intent=None) -> ComputerDisplay:
+        """Resize an existing managed Desktop Session at the observed display generation."""
+        return await self._client.desktop.resize(
+            session_id, width, height, display_generation=display_generation, intent=intent,
+        )
 
     async def sequence(self, machine_id: str, fence: ComputerFence, steps: list[ComputerStep]) -> list[ComputerStepResult]:
         results = [{"status": "not_run"} for _ in steps]
