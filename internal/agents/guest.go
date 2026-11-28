@@ -269,6 +269,7 @@ func terminal(ctx context.Context, id string, in io.Reader, out io.Writer) error
 	tick := time.NewTicker(350 * time.Millisecond)
 	defer tick.Stop()
 	var turn string
+	streamed := make(map[string]bool)
 	for {
 		select {
 		case <-ctx.Done():
@@ -288,13 +289,28 @@ func terminal(ctx context.Context, id string, in io.Reader, out io.Writer) error
 					turn = event.TurnID
 				case "turn.finished":
 					turn = ""
+					clear(streamed)
 					_, _ = fmt.Fprintln(out)
 				case "message.delta":
 					var payload struct {
-						Delta string `json:"delta"`
+						ItemID string `json:"item_id"`
+						Delta  string `json:"delta"`
+					}
+					if json.Unmarshal(event.Payload, &payload) == nil && payload.Delta != "" {
+						streamed[payload.ItemID] = true
+						_, _ = fmt.Fprint(out, safeTerminalText(payload.Delta))
+					}
+				case "message.completed":
+					var payload struct {
+						ItemID string `json:"item_id"`
+						Text   string `json:"text"`
 					}
 					if json.Unmarshal(event.Payload, &payload) == nil {
-						_, _ = fmt.Fprint(out, safeTerminalText(payload.Delta))
+						if !streamed[payload.ItemID] && !streamed[""] && payload.Text != "" {
+							_, _ = fmt.Fprint(out, safeTerminalText(payload.Text))
+						}
+						delete(streamed, payload.ItemID)
+						delete(streamed, "")
 					}
 				case "provider.blocked":
 					var pending struct {

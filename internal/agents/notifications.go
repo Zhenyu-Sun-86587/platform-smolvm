@@ -33,6 +33,7 @@ func (a *adapter) observe() {
 type notificationFields struct {
 	ThreadID      string          `json:"threadId"`
 	TurnID        string          `json:"turnId"`
+	ItemID        string          `json:"itemId"`
 	Turn          providerTurn    `json:"turn"`
 	Item          providerItem    `json:"item"`
 	RequestID     json.RawMessage `json:"requestId"`
@@ -110,13 +111,13 @@ func (a *adapter) notification(frame wirePacket) {
 		}
 		a.finishProvider(t, msg.Turn)
 	case "item/agentMessage/delta":
-		a.record("message.delta", t.ID, map[string]string{"delta": msg.Delta})
+		a.record("message.delta", t.ID, map[string]string{"item_id": msg.ItemID, "delta": msg.Delta})
 	case "item/reasoning/summaryTextDelta":
 		a.record("thinking.delta", t.ID, map[string]string{"delta": msg.Delta})
 	case "item/completed":
 		if msg.Item.Type == "agentMessage" && msg.Item.Text != "" {
 			t.LastReply = msg.Item.Text
-			a.record("message.completed", t.ID, map[string]string{"text": msg.Item.Text, "phase": msg.Item.Phase})
+			a.record("message.completed", t.ID, map[string]string{"item_id": msg.Item.ID, "text": msg.Item.Text, "phase": msg.Item.Phase})
 		}
 		a.proveMessages(t, []providerItem{msg.Item})
 	case "item/started":
