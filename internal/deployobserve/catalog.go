@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -25,57 +26,159 @@ type catalogObservation struct {
 
 type catalogReader func(context.Context, *sql.DB, *catalogObservation) error
 
-func observeCatalog(ctx context.Context, path string, query catalogReader) catalogObservation {
-	result := catalogObservation{activity: Unknown}
+func observeCatalog(ctx context.Context, path string, query catalogReader, includeWAL bool) catalogObservation {
+	unavailable := func(detail string) catalogObservation {
+		return catalogObservation{activity: Unknown, Schema: Schema{Evidence: Evidence{Unknown, detail}}}
+	}
 	if path == "" {
-		result.Evidence = Evidence{Unknown, "catalog path is unspecified"}
-		return result
+		return unavailable("catalog path is unspecified")
 	}
 	realPath, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		result.Evidence = absent(err)
-		return result
+		return catalogObservation{activity: Unknown, Schema: Schema{Evidence: absent(err)}}
 	}
 	before, err := regularStamp(realPath)
 	if err != nil {
-		result.Evidence = absent(err)
-		return result
+		return catalogObservation{activity: Unknown, Schema: Schema{Evidence: absent(err)}}
+	}
+	if includeWAL {
+		snapshot, err := readCatalogSnapshot(ctx, path, realPath, before, query)
+		if err != nil {
+			return unavailable(err.Error())
+		}
+		return snapshot
 	}
 	if err := quietCatalog(realPath); err != nil {
-		result.Evidence = Evidence{Unknown, err.Error()}
-		return result
+		return unavailable(err.Error())
 	}
 	// Immutable read-only SQLite access opens no journal or shared-memory side
 	// files. A nonempty journal invalidates this observation because immutable
 	// mode otherwise would read an older database view.
-	dsn := url.URL{Scheme: "file", Path: realPath, RawQuery: "mode=ro&immutable=1&_query_only=on"}
-	db, err := sql.Open("sqlite3", dsn.String())
-	if err != nil {
-		result.Evidence = Evidence{Unknown, "cannot open catalog read-only"}
-		return result
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&result.Version)
-	if err == nil {
-		err = query(ctx, db, &result)
-	}
+	result, err := readCatalog(ctx, realPath, true, query)
 	after, statErr := regularStamp(realPath)
 	rechecked, resolveErr := filepath.EvalSymlinks(path)
 	switch {
-	case resolveErr != nil || rechecked != realPath || statErr != nil || !os.SameFile(before, after) ||
-		before.ModTime() != after.ModTime() || before.Size() != after.Size():
-		result.Evidence = Evidence{Unknown, "catalog changed during the read-only observation"}
+	case resolveErr != nil || rechecked != realPath || statErr != nil || !sameCatalogStamp(before, after):
+		return unavailable("catalog changed during the read-only observation")
 	case quietCatalog(realPath) != nil:
-		result.Evidence = Evidence{Unknown, "catalog journal changed during the read-only observation"}
+		return unavailable("catalog journal changed during the read-only observation")
 	case err != nil:
-		result.Evidence = Evidence{Unknown, "catalog schema or reader records could not be inspected"}
+		return unavailable(err.Error())
 	default:
-		result.Evidence = Evidence{State: Present}
 		return result
 	}
-	result.Version, result.refs, result.security, result.activity = 0, nil, nil, Unknown
-	return result
+}
+
+func readCatalogSnapshot(ctx context.Context, requestedPath, source string, before os.FileInfo, query catalogReader) (catalogObservation, error) {
+	var zero catalogObservation
+	wal, err := catalogSidecarStamp(source + "-wal")
+	if err != nil {
+		return zero, errors.New("cannot inspect catalog WAL")
+	}
+	if _, err := os.Lstat(source + "-journal"); !errors.Is(err, fs.ErrNotExist) {
+		return zero, errors.New("cannot snapshot a catalog with a rollback journal")
+	}
+	scratch, err := os.MkdirTemp("", "sandbox-deploy-catalog-")
+	if err != nil {
+		return zero, errors.New("cannot create a private catalog snapshot")
+	}
+	defer os.RemoveAll(scratch)
+	snapshot := filepath.Join(scratch, "catalog.sqlite")
+	if err := copyCatalogFile(ctx, source, snapshot, before); err != nil {
+		return zero, err
+	}
+	if wal != nil && wal.Size() != 0 {
+		if err := copyCatalogFile(ctx, source+"-wal", snapshot+"-wal", wal); err != nil {
+			return zero, err
+		}
+	}
+	rechecked, resolveErr := filepath.EvalSymlinks(requestedPath)
+	after, statErr := regularStamp(source)
+	walAfter, walErr := catalogSidecarStamp(source + "-wal")
+	_, journalErr := os.Lstat(source + "-journal")
+	if resolveErr != nil || rechecked != source || statErr != nil || !sameCatalogStamp(before, after) ||
+		walErr != nil || !sameCatalogStamp(wal, walAfter) || !errors.Is(journalErr, fs.ErrNotExist) {
+		return zero, errors.New("catalog or WAL changed during the read-only snapshot")
+	}
+	// SQLite can build its WAL shared-memory index in this private directory.
+	// The live database and its sidecars are never passed to SQLite.
+	return readCatalog(ctx, snapshot, false, query)
+}
+
+func catalogSidecarStamp(filename string) (os.FileInfo, error) {
+	info, err := os.Lstat(filename)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err == nil && !info.Mode().IsRegular() {
+		return nil, errors.New("catalog sidecar is not a regular file")
+	}
+	return info, err
+}
+
+func sameCatalogStamp(before, after os.FileInfo) bool {
+	if before == nil || after == nil {
+		return before == after
+	}
+	return os.SameFile(before, after) && before.Mode() == after.Mode() &&
+		before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
+}
+
+func copyCatalogFile(ctx context.Context, source, dest string, stamp os.FileInfo) error {
+	input, opened, err := openRegular(source)
+	if err != nil {
+		return errors.New("cannot open the catalog or WAL for a read-only snapshot")
+	}
+	defer input.Close()
+	if !sameCatalogStamp(stamp, opened) {
+		return errors.New("catalog or WAL changed before the read-only snapshot")
+	}
+	output, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return errors.New("cannot create a private catalog snapshot file")
+	}
+	_, copyErr := io.CopyN(output, catalogSnapshotReader{ctx, input}, stamp.Size())
+	closeErr := output.Close()
+	after, statErr := input.Stat()
+	if copyErr != nil || closeErr != nil || statErr != nil || !sameCatalogStamp(stamp, after) {
+		return errors.New("cannot copy a stable catalog or WAL for the read-only snapshot")
+	}
+	return nil
+}
+
+type catalogSnapshotReader struct {
+	ctx   context.Context
+	input *os.File
+}
+
+func (r catalogSnapshotReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.input.Read(p)
+}
+
+func readCatalog(ctx context.Context, filename string, immutable bool, query catalogReader) (catalogObservation, error) {
+	queryParameters := "mode=ro&_query_only=on"
+	if immutable {
+		queryParameters += "&immutable=1"
+	}
+	dsn := url.URL{Scheme: "file", Path: filename, RawQuery: queryParameters}
+	db, err := sql.Open("sqlite3", dsn.String())
+	if err != nil {
+		return catalogObservation{}, errors.New("cannot open catalog read-only")
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	result := catalogObservation{activity: Unknown}
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&result.Version); err != nil {
+		return catalogObservation{}, errors.New("catalog schema could not be inspected")
+	}
+	if err := query(ctx, db, &result); err != nil {
+		return catalogObservation{}, errors.New("catalog schema or reader records could not be inspected")
+	}
+	result.Evidence = Evidence{State: Present}
+	return result, nil
 }
 
 func quietCatalog(path string) error {
@@ -274,7 +377,7 @@ func (o *Observation) observeReaders(ctx context.Context, target Target) {
 		if item.path == "" {
 			continue
 		}
-		result := observeCatalog(ctx, item.path, item.query)
+		result := observeCatalog(ctx, item.path, item.query, target.CatalogWAL)
 		*item.schema = &result.Schema
 		if item.schema == &o.WorkerSchema {
 			o.WorkerActivity = result.activity

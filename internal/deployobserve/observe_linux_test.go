@@ -3,6 +3,7 @@
 package deployobserve
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -134,6 +135,79 @@ func TestWorkerCatalogReferencesAndJournalNeverModified(t *testing.T) {
 	shmAfter, err := os.Stat(shm)
 	if err != nil || !os.SameFile(shmBefore, shmAfter) || shmBefore.ModTime() != shmAfter.ModTime() {
 		t.Fatalf("read-only observation modified shared memory: %v", err)
+	}
+}
+
+func TestManagedCatalogReadsCommittedWALWithoutTouchingLiveFiles(t *testing.T) {
+	root := t.TempDir()
+	scratch := t.TempDir()
+	t.Setenv("TMPDIR", scratch)
+	path := filepath.Join(root, "catalog.sqlite")
+	history := filepath.Join(root, "history")
+	reader := writeBundle(t, history, "reader:wal", "runtime")
+	createWorkerCatalog(t, path, reader.Digest)
+	db := openTestDB(t, path)
+	defer db.Close()
+	execTestSQL(t, db, `PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+		BEGIN;
+		UPDATE executions SET phase='exited';
+		CREATE TABLE bucket_block_bases(resource_id,bundle_digest);
+		CREATE TABLE machine_migrations(migration_id,ticket_json,side,state);
+		PRAGMA user_version=39;
+		COMMIT`)
+	ticket, err := json.Marshal(map[string]map[string]string{
+		"source": {"bundle_digest": reader.Digest, "reader_id": reader.ReaderID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execTestSQL(t, db, "INSERT INTO machine_migrations VALUES ('wal-only',?,'source','held')", string(ticket))
+	type liveFile struct {
+		path string
+		info os.FileInfo
+		data []byte
+	}
+	var live []liveFile
+	for _, filename := range []string{path, path + "-wal", path + "-shm"} {
+		info, err := os.Stat(filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filename)
+		if err != nil || len(data) == 0 {
+			t.Fatalf("missing live file contents in %s: %v", filename, err)
+		}
+		live = append(live, liveFile{filename, info, data})
+	}
+	target := Target{ID: "worker-fixture", Role: "worker", CatalogWAL: true,
+		Paths: Paths{WorkerDB: path, BundleHistory: history}}
+	observed, err := Observe(t.Context(), target)
+	if err != nil || observed.WorkerSchema == nil || observed.WorkerSchema.State != Present ||
+		observed.WorkerSchema.Version != 39 || observed.WorkerActivity != "active" ||
+		!slices.ContainsFunc(observed.ReaderReferences, func(ref Reference) bool {
+			return ref.Kind == "worker-migration-source" && ref.ID == "wal-only" && ref.BundleDigest == reader.Digest && ref.ReaderID == reader.ReaderID
+		}) {
+		t.Fatalf("uncheckpointed schema or reader evidence was lost: %v, %+v", err, observed)
+	}
+	for _, file := range live {
+		info, err := os.Stat(file.path)
+		if err != nil || !sameCatalogStamp(file.info, info) {
+			t.Fatalf("observation replaced or modified %s: %v", file.path, err)
+		}
+		data, err := os.ReadFile(file.path)
+		if err != nil || !bytes.Equal(file.data, data) {
+			t.Fatalf("observation changed bytes in %s: %v", file.path, err)
+		}
+	}
+	entries, err := os.ReadDir(scratch)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("catalog observation left scratch files: %v, %v", entries, err)
+	}
+	writeFixture(t, path+"-journal", "rollback journal")
+	blocked, err := Observe(t.Context(), target)
+	if err != nil || blocked.WorkerSchema.State != Unknown || blocked.WorkerActivity != Unknown ||
+		!strings.Contains(blocked.WorkerSchema.Detail, "rollback journal") {
+		t.Fatalf("rollback journal was not rejected: %v, %+v", err, blocked)
 	}
 }
 

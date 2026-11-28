@@ -35,6 +35,7 @@ type Target struct {
 	Artifacts  []Artifact
 	Bundle     BundlePin
 	Worker     *WorkerProfile
+	CatalogWAL bool `json:",omitempty"`
 }
 
 type Paths struct {
