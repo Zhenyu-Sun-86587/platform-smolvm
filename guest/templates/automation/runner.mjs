@@ -57,10 +57,13 @@ function guestAPI(config) {
       body: JSON.stringify(body ?? {}),
       signal: AbortSignal.timeout(method === "tool" ? 120000 : 20000),
     })
-    const value = await response.json()
+    const value = await response.json().catch(error => {
+      if (response.ok) throw error
+      return {}
+    })
     if (!response.ok) {
       const detail = value.error ?? value
-      throw Object.assign(new Error(detail.message || `Automation request failed (${response.status})`), detail)
+      throw Object.assign(new Error(detail.message || `Automation ${method} failed (${response.status})`), detail, { status: response.status })
     }
     return value
   }
@@ -100,10 +103,8 @@ async function main() {
   const api = config ? guestAPI(config) : undefined
   const sdk = new GuestClient()
   if (config) {
-    const identity = await sdk.identity(AbortSignal.timeout(15000))
-    if (identity.machine_id !== config.machine_id || identity.binding_id !== config.binding_id ||
-        identity.binding_generation !== config.binding_generation || identity.incarnation_id !== config.incarnation_id ||
-        identity.execution_epoch !== config.execution_epoch) throw new Error("Automation launch does not match the attested Guest execution")
+    // The host verifies the private launch against its attested Guest peer.
+    // The SDK still discovers its ordinary grant when the script uses it.
     const decision = await api("preflight", plan)
     if (decision.blocked) {
       for (const dependency of decision.bindings) {
