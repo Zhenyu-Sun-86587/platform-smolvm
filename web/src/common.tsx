@@ -2,7 +2,7 @@ import { ReactNode, useEffect, useRef, useState } from "react"
 import { PlatformError } from "../../sdk/typescript/src/index"
 import type { Machine, NetworkMode } from "../../sdk/typescript/src/index"
 
-import { api } from "./api"
+import { api, segment } from "./api"
 import { Dialog as Root, DialogContent, DialogTitle, DialogDescription, DialogHeader, DialogFooter, DialogOverlay } from "./daytona/dialog"
 import { Button } from "./daytona/button"
 import { AlertCircle } from "lucide-react"
@@ -53,7 +53,7 @@ export function useRemote<T>(path: string, revision: number) {
   return { data: loadedPath === path ? data : undefined, error: loadedPath === path ? error : undefined }
 }
 
-export function Callout({ error }: { error: unknown }) {
+export function Callout({ error, onFollowOperation }: { error: unknown; onFollowOperation?: () => void }) {
   if (!error) return null
   const message = error instanceof Error ? error.message : String(error)
   const detail = error instanceof PlatformError ? error.detail : undefined
@@ -66,7 +66,7 @@ export function Callout({ error }: { error: unknown }) {
       </li>)}</ul>}
     {detail?.stage && <span>Stage {label(detail.stage)}</span>}
     {detail?.scope && <span>Scope {label(detail.scope)}</span>}
-    {detail?.operation_id && <span>Operation {detail.operation_id}</span>}
+    {detail?.operation_id && <a href={"#/operations/" + segment(detail.operation_id)} onClick={onFollowOperation}>View original operation</a>}
     {detail?.effect && <span>Effect {detail.effect}</span>}
     {detail?.retry && <span>Retry {label(detail.retry)}</span>}
   </div>
@@ -142,6 +142,7 @@ export function Dialog({ config, close }: { config: DialogConfig; close: () => v
   const previousFocus = useRef<HTMLElement | null>(null)
   const dynamic = typeof config.fields === "function"
   const fields = typeof config.fields === "function" ? config.fields(values) : config.fields
+  const original = error instanceof PlatformError && error.effect === "unknown" ? error.operationId : undefined
   return <Root open onOpenChange={open => { if (!open && !busy) close() }}>
     <DialogContent placement={config.sheet ? "right" : "center"} animate={!config.sheet}
       className={config.sheet ? "form-sheet" : "form-dialog"} overlay={<DialogOverlay className="console-overlay legacy-form-overlay" />}
@@ -157,11 +158,11 @@ export function Dialog({ config, close }: { config: DialogConfig; close: () => v
       {config.content}
       <form onChange={dynamic ? event => setValues(new FormData(event.currentTarget)) : undefined} onSubmit={event => {
         event.preventDefault()
-        if (busy) return
+        if (busy || original) return
         const form = new FormData(event.currentTarget)
         setBusy(true)
         setError(undefined)
-        config.act(form).then(close).catch(setError).finally(() => setBusy(false))
+        Promise.resolve().then(() => config.act(form)).then(close).catch(setError).finally(() => setBusy(false))
       }}>
         {fields?.map(field => <label key={field.name} className={field.type === "checkbox" ? "checkbox" : "field"}>
           <span>{field.label}</span>
@@ -173,8 +174,8 @@ export function Dialog({ config, close }: { config: DialogConfig; close: () => v
                 : <input type={field.type ?? "text"} name={field.name} defaultValue={field.type === "file" ? undefined : String(field.value ?? "")} min={field.min} max={field.max} required={field.required} />}
           {field.note && <small>{field.note}</small>}
         </label>)}
-        <Callout error={error} />
-        <DialogFooter><Button variant="outline" type="button" onClick={close} disabled={busy}>Cancel</Button><Button variant={config.destructive ? "destructive" : "default"} type="submit" disabled={busy}>{busy ? "Submitting…" : config.submit ?? config.title}</Button></DialogFooter>
+        <Callout error={error} onFollowOperation={close} />
+        <DialogFooter><Button variant="outline" type="button" onClick={close} disabled={busy}>Cancel</Button><Button variant={config.destructive ? "destructive" : "default"} type="submit" disabled={busy || Boolean(original)}>{busy ? "Submitting…" : config.submit ?? config.title}</Button></DialogFooter>
       </form>
     </DialogContent>
   </Root>
