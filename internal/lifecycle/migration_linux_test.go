@@ -210,6 +210,30 @@ func TestMachineMigrationReplaysCommittedTargetAfterLostActivation(t *testing.T)
 	}
 }
 
+func TestMachineMigrationRejectsNetworkedInactiveColdSourceBeforeHold(t *testing.T) {
+	for _, power := range []string{"stopped", "hibernated"} {
+		t.Run(power, func(t *testing.T) {
+			f := newMigrationFixture(t, rt.MigrationCold, power)
+			_, err := f.engine.DB.DB().ExecContext(f.ctx, `UPDATE machines
+				SET spec_json='{"network":{"network_id":"private","mode":"native"}}' WHERE id='m_machine'`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			final := f.runTo(t, registry.Failed)
+			status, err := f.engine.DB.GetMigrationStatus(f.ctx, final.ID, "m_machine")
+			if err != nil || final.Effect != registry.EffectNone || status.Decision != "source" ||
+				!slices.Equal(*f.source.steps, []string{rt.MigrationInspectSource}) {
+				t.Fatalf("inactive network safety: operation=%+v status=%+v steps=%v err=%v",
+					final, status, *f.source.steps, err)
+			}
+			source, err := f.engine.DB.GetBinding(f.ctx, "source-binding")
+			if err != nil || source.Status != "current" || source.LastCaptureID != "original-capture" {
+				t.Fatalf("inactive source or saved point changed: %+v %v", source, err)
+			}
+		})
+	}
+}
+
 func TestMachineMigrationAbortTargetBeforeResumingFencedSource(t *testing.T) {
 	f := newMigrationFixture(t, rt.MigrationLive, "running")
 	op := f.runTo(t, registry.MigrationSourceFenced)
