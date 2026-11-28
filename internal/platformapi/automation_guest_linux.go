@@ -1,6 +1,7 @@
 package platformapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"database/sql"
@@ -336,6 +337,17 @@ func (s *Server) settleAutomation(w http.ResponseWriter, r *http.Request, run au
 	if run.Settled {
 		return write(w, http.StatusOK, map[string]string{"job_id": run.JobID})
 	}
+	// A crash retry shares the old generation and its buffered deliveries.
+	// Changes to evaluated configuration must be registered by a fresh start.
+	if run.Attempt > 1 {
+		job, err := automation.GetJob(ctx, s.DB.ReadDB(), run.JobKey)
+		if err != nil {
+			return err
+		}
+		if !sameAutomationManifest(job.Registrations, registrations) {
+			return &lifecycle.Failure{Code: "AUTOMATION_MANIFEST_CHANGED", Message: "The registered handlers changed during automatic recovery. Restart the job to register a new generation"}
+		}
+	}
 	seen := make(map[string]bool, len(registrations))
 	for i := range registrations {
 		value := &registrations[i]
@@ -384,6 +396,21 @@ func (s *Server) settleAutomation(w http.ResponseWriter, r *http.Request, run au
 		return write(w, http.StatusOK, map[string]string{"job_id": run.JobKey})
 	}
 	return write(w, http.StatusOK, map[string]string{})
+}
+
+func sameAutomationManifest(a, b []automation.Registration) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i, prior := range a {
+		current := b[i]
+		if prior.ID != current.ID || prior.Kind != current.Kind || prior.Spec != current.Spec ||
+			prior.Toolkit != current.Toolkit || prior.Alias != current.Alias || prior.Slug != current.Slug ||
+			prior.SchemaHash != current.SchemaHash || !bytes.Equal(prior.Config, current.Config) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) saveAutomationJob(ctx context.Context, tx *sql.Tx, run automation.RunRecord, registrations []automation.Registration, message string) error {

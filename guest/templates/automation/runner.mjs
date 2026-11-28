@@ -58,7 +58,10 @@ function guestAPI(config) {
       signal: AbortSignal.timeout(method === "tool" ? 120000 : 20000),
     })
     const value = await response.json()
-    if (!response.ok) throw Object.assign(new Error(value.message || `Automation request failed (${response.status})`), value)
+    if (!response.ok) {
+      const detail = value.error ?? value
+      throw Object.assign(new Error(detail.message || `Automation request failed (${response.status})`), detail)
+    }
     return value
   }
 }
@@ -140,10 +143,10 @@ async function main() {
   }
   const runtime = Object.freeze({
     sdk,
-    device: Object.freeze({
+    device: api ? Object.freeze({
       share: async name => new Uint8Array(Buffer.from((await api("device", { type: "file_read", share: name })).data, "base64")),
       clipboard: async () => new Uint8Array(Buffer.from((await api("device", { type: "clipboard_png" })).data, "base64")),
-    }),
+    }) : undefined,
     object: name => (objects ??= openObjects()).object(name),
     panic(message) {
       console.error(message || "Automation panic")
@@ -220,12 +223,22 @@ async function main() {
   for (;;) {
     try {
       for (const [id, reason] of acknowledge) {
-        await api("ack", { id, reason })
-        acknowledge.delete(id)
+        try {
+          await api("ack", { id, reason })
+          acknowledge.delete(id)
+        } catch (error) {
+          if (["NOT_FOUND", "GENERATION_MISMATCH", "UNAUTHENTICATED", "PERMISSION_DENIED"].includes(error.code)) {
+            acknowledge.delete(id)
+          }
+        }
       }
       if (activeEvents < 16) {
         const batch = await api("pending", { limit: 16 - activeEvents })
         for (const delivery of batch.items ?? []) {
+          if (Date.parse(delivery.expires_at) <= Date.now()) {
+            acknowledge.set(delivery.id, "delivery_expired")
+            continue
+          }
           activeEvents++
           void (async () => {
             const results = await Promise.all(delivery.registration_ids.map(id => {

@@ -17,10 +17,10 @@ destination="${root%/}/opt/sandbox-automation"
 
 test -d "$root"
 test "$("$node" --version)" = v24.22.1
-case "$("$python/bin/python3" --version)" in
-    'Python 3.12.'*) ;;
-    *) echo "expected CPython 3.12" >&2; exit 2 ;;
-esac
+if [ "$("$python/bin/python3" --version)" != "Python 3.12.16" ]; then
+    echo "expected CPython 3.12.16" >&2
+    exit 2
+fi
 test -f "$automation/dist/redact.js"
 test -f "$client/dist/vsock.js"
 test -f "$dependencies/typescript/lib/typescript.js"

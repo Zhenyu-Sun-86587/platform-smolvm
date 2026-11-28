@@ -152,14 +152,15 @@ func (s *Server) claimAutomationDeliveries(w http.ResponseWriter, r *http.Reques
 		}
 		for query.Next() {
 			var delivery automation.Delivery
-			var registrations []byte
+			var registrations, payload []byte
 			var expires int64
-			if err = query.Scan(&delivery.ID, &registrations, &delivery.Payload, &delivery.EventID, &delivery.ProviderLogID, &expires); err != nil {
+			if err = query.Scan(&delivery.ID, &registrations, &payload, &delivery.EventID, &delivery.ProviderLogID, &expires); err != nil {
 				break
 			}
 			if err = json.Unmarshal(registrations, &delivery.Registrations); err != nil {
 				break
 			}
+			delivery.Payload = json.RawMessage(payload)
 			delivery.ExpiresAt = time.UnixMilli(expires).UTC()
 			result = append(result, delivery)
 		}
@@ -185,14 +186,14 @@ func (s *Server) claimAutomationDeliveries(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) finishAutomationDelivery(w http.ResponseWriter, r *http.Request, run automation.RunRecord, id, reason string) error {
-	if !automationRequestID.MatchString(id) || (reason != "" && reason != "handler_failed" && reason != "registration_missing") {
+	if !automationRequestID.MatchString(id) || (reason != "" && reason != "handler_failed" && reason != "registration_missing" && reason != "delivery_expired") {
 		return registry.ErrInvalid
 	}
 	ctx := r.Context()
 	err := s.updateAutomationRun(ctx, run, func(tx *sql.Tx, row *automation.RunRecord) error {
-		result, err := tx.ExecContext(ctx, `UPDATE automation_deliveries SET state='completed',reason=?,payload='null',updated_at=?
-            WHERE id=? AND run_id=? AND generation=? AND (state='claimed' OR (state='completed' AND reason=?))`,
-			reason, s.automation.now().UnixMilli(), id, row.ID, row.Generation, reason)
+		result, err := tx.ExecContext(ctx, `UPDATE automation_deliveries SET state=CASE WHEN ?='delivery_expired' THEN 'dropped' ELSE 'completed' END,reason=?,payload='null',updated_at=?
+            WHERE id=? AND run_id=? AND generation=? AND (state='claimed' OR (state IN ('completed','dropped') AND reason=?))`,
+			reason, reason, s.automation.now().UnixMilli(), id, row.ID, row.Generation, reason)
 		if err != nil {
 			return err
 		}

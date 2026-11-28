@@ -111,6 +111,24 @@ export function preflight(filename) {
     }
   }
 
+  function scopedTarget(expr, seen = new Set()) {
+    if (!expr || seen.has(expr)) return
+    seen.add(expr)
+    if (ts.isPropertyAccessExpression(expr) && expr.name.text === "scoped" ||
+        ts.isElementAccessExpression(expr) && literal(expr.argumentExpression) === "scoped") {
+      return expr.expression
+    }
+    if (ts.isIdentifier(expr)) {
+      for (const declaration of checker.getSymbolAtLocation(expr)?.declarations ?? []) {
+        if (ts.isVariableDeclaration(declaration)) return scopedTarget(declaration.initializer, seen)
+        if (ts.isBindingElement(declaration) && ts.isVariableDeclaration(declaration.parent.parent) &&
+            (declaration.propertyName ?? declaration.name).getText() === "scoped") {
+          return declaration.parent.parent.initializer
+        }
+      }
+    }
+  }
+
   function account(expr, seen = new Set()) {
     if (!expr || seen.has(expr)) return
     seen.add(expr)
@@ -123,8 +141,9 @@ export function preflight(filename) {
         if (!toolkit || !/^[a-z][a-z0-9_]{0,63}$/.test(toolkit)) throw new Error(`${location(expr)}: toolkit name must be a literal provider slug`)
         return { toolkit }
       }
-      if (ts.isPropertyAccessExpression(expr.expression) && expr.expression.name.text === "scoped") {
-        const owner = account(expr.expression.expression, seen)
+      const scope = scopedTarget(expr.expression)
+      if (scope) {
+        const owner = account(scope, seen)
         if (!owner) return
         const alias = literal(expr.arguments[0])
         if (!alias || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(alias)) {
@@ -150,12 +169,9 @@ export function preflight(filename) {
   const visit = node => {
     if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
       const property = ts.isPropertyAccessExpression(node) ? node.name.text : literal(node.argumentExpression)
-      if (property === "scoped") {
-        if (ts.isCallExpression(node.parent) && node.parent.expression === node) add(account(node.parent))
-      } else if (property !== "events") {
-        add(account(node.expression))
-      }
+      if (property !== "scoped" && property !== "events") add(account(node.expression))
     }
+    if (ts.isCallExpression(node) && scopedTarget(node.expression)) add(account(node))
     if (ts.isBindingElement(node) && ts.isVariableDeclaration(node.parent.parent)) {
       const property = node.propertyName?.getText() ?? node.name.getText()
       if (property !== "scoped" && property !== "events") add(account(node.parent.parent.initializer))
