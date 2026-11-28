@@ -555,6 +555,12 @@ paths:
       parameters:
       - {$ref: '#/components/parameters/Cursor'}
       - {$ref: '#/components/parameters/Limit'}
+      - name: label
+        in: query
+        style: form
+        explode: true
+        description: Repeat key or key=value to require all predicates.
+        schema: {type: array, items: {type: string}}
       responses:
         '200':
           description: Successful response
@@ -585,6 +591,144 @@ paths:
               description: Path of the accepted operation
               schema: {type: string}
         default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/spec:
+    parameters: &machine_spec_machine
+    - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+    get:
+      operationId: get_machine_spec
+      summary: Read created, current, and observed Machine Spec
+      responses:
+        '200':
+          description: Desired configuration and observed effects
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MachineSpecView'}
+        default: {$ref: '#/components/responses/Error'}
+    patch:
+      operationId: apply_machine_spec
+      summary: Apply a Machine Spec merge patch with revision or hash CAS
+      parameters: &machine_spec_write
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+              - {$ref: '#/components/schemas/MachineSpecPatchRequest'}
+              - anyOf: [{required: [expected_revision]}, {required: [expected_hash]}]
+      responses:
+        '200':
+          description: Apply receipt and current observation. Pending work may have an Operation.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MachineSpecApply'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/spec/plan:
+    parameters: *machine_spec_machine
+    post:
+      operationId: plan_machine_spec
+      summary: Preview a Machine Spec merge patch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MachineSpecPatchRequest'}
+      responses:
+        '200':
+          description: Proposed configuration and effect on each changed field
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MachineSpecPlan'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/spec/yaml:
+    parameters: *machine_spec_machine
+    get:
+      operationId: export_machine_spec_yaml
+      summary: Export Machine Spec YAML with inline environment values omitted
+      parameters:
+      - {name: view, in: query, schema: {enum: [current, created], default: current}}
+      responses:
+        '200':
+          description: Exported YAML
+          content:
+            application/yaml:
+              schema: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /machine-spec/yaml:
+    post:
+      operationId: validate_machine_spec_yaml
+      summary: Validate YAML and return its JSON form
+      parameters:
+      - {name: mode, in: query, schema: {enum: [spec, patch], default: spec}}
+      requestBody:
+        required: true
+        content:
+          application/yaml:
+            schema: {type: string}
+      responses:
+        '200':
+          description: Validated complete Spec or merge patch
+          content:
+            application/json:
+              schema: {type: object}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/spec/packages/retry:
+    parameters: *machine_spec_machine
+    post:
+      operationId: retry_machine_spec_package
+      summary: Queue a failed bootstrap command for retry
+      parameters: *machine_spec_write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [index]
+              properties:
+                index: {type: integer, minimum: 0}
+              additionalProperties: false
+      responses:
+        '200':
+          description: The selected command is pending
+          content:
+            application/json:
+              schema: {type: object, required: [state], properties: {state: {const: pending}}}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/labels:
+    parameters: *machine_spec_machine
+    get:
+      operationId: get_machine_labels
+      summary: Read user Labels and the current Spec revision and hash
+      responses: &machine_spec_label_response
+        '200':
+          description: User Labels and Spec guard
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MachineSpecLabels'}
+        default: {$ref: '#/components/responses/Error'}
+    patch:
+      operationId: patch_machine_labels
+      summary: Set or remove Labels, or replace the entire map
+      parameters: *machine_spec_write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              anyOf: [{required: [expected_revision]}, {required: [expected_hash]}]
+              properties:
+                expected_revision: {type: integer, minimum: 0}
+                expected_hash: {type: string}
+                set: {$ref: '#/components/schemas/UserLabels'}
+                remove: {type: array, items: {type: string}}
+                replace_all: {$ref: '#/components/schemas/UserLabels'}
+              additionalProperties: false
+      responses: *machine_spec_label_response
   /machines/{machine}:
     get:
       operationId: get_machines_machine
@@ -925,6 +1069,7 @@ paths:
               type: object
               properties:
                 child_name: {type: string, minLength: 1}
+                labels: {$ref: '#/components/schemas/UserLabels'}
                 expected_generation: {type: integer, minimum: 1}
                 require_independent: {type: boolean, default: false}
                 memory_fork_backend: {$ref: '#/components/schemas/MemoryForkBackend'}
@@ -1557,6 +1702,7 @@ paths:
                 snapshot_name: {type: string, minLength: 1}
                 snapshot_version: {type: string, minLength: 1, description: Fixed Snapshot ID used with snapshot_name}
                 name: {type: string, minLength: 1}
+                labels: {$ref: '#/components/schemas/UserLabels'}
                 volume_restore_policy: {$ref: '#/components/schemas/VolumeRestorePolicy'}
                 require_capture_mode: {const: vm, description: Reject managed-task snapshots before accepting the operation.}
                 network_mode: {type: string, enum: [snapshot], description: Applies to VM StatePoints}
@@ -4437,6 +4583,7 @@ components:
             required: [name]
             properties:
               name: {type: string, minLength: 1, maxLength: 255}
+              labels: {$ref: '#/components/schemas/UserLabels'}
         volume_policy:
           type: object
           additionalProperties: false
@@ -4671,9 +4818,133 @@ components:
         enabled: {type: boolean}
         timeout_seconds: {type: integer, minimum: 1}
       additionalProperties: false
+    UserLabels:
+      type: object
+      maxProperties: 64
+      additionalProperties: {type: string, maxLength: 256}
+    MachineSpec:
+      type: object
+      required: [version]
+      additionalProperties: false
+      properties:
+        version: {const: 1}
+        base: {type: string}
+        size:
+          type: object
+          additionalProperties: false
+          properties:
+            cpu_count: {type: integer, minimum: 1}
+            memory_mib: {type: integer, minimum: 1}
+            storage_gib: {type: integer, minimum: 1}
+            overlay_gib: {type: integer, minimum: 1}
+        env: {type: object, additionalProperties: {type: string}}
+        secrets:
+          type: object
+          description: Map from Guest environment variable to the catalog Secret name.
+          additionalProperties: {type: string}
+        labels: {$ref: '#/components/schemas/UserLabels'}
+        networks:
+          type: array
+          maxItems: 32
+          items: {type: string, minLength: 1, maxLength: 63, pattern: '^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$'}
+        packages: {type: array, items: {type: string}}
+        delete_after:
+          oneOf:
+          - {type: object, required: [seconds], properties: {seconds: {type: integer, minimum: 0}}, additionalProperties: false}
+          - {type: object, required: [cron], properties: {cron: {type: string, description: Five-field UTC cron.}}, additionalProperties: false}
+        auto_suspend: {type: boolean}
+        auto_hibernate: {type: boolean}
+        idle_ignore_outbound: {type: boolean}
+        live_compute_growth: {type: boolean}
+        memory_fork_profile: {type: string}
+    MachineSpecGuard:
+      type: object
+      properties:
+        machine_id: {type: string}
+        revision: {type: integer, minimum: 0}
+        hash: {type: string}
+      required: [machine_id, revision, hash]
+    MachineSpecView:
+      allOf:
+      - {$ref: '#/components/schemas/MachineSpecGuard'}
+      - type: object
+        required: [created, current, observed, packages]
+        properties:
+          created:
+            oneOf:
+            - {$ref: '#/components/schemas/MachineSpec'}
+            - {type: 'null'}
+          current: {$ref: '#/components/schemas/MachineSpec'}
+          adopted_at: {type: string, format: date-time}
+          delete_at: {type: string, format: date-time}
+          expiry_error: {type: string}
+          observed: {type: object}
+          packages:
+            type: array
+            items:
+              type: object
+              required: [index, command, state, attempts, selected]
+              properties:
+                index: {type: integer, minimum: 0}
+                command: {type: string}
+                state: {enum: [pending, running, done, failed, skipped]}
+                attempts: {type: integer, minimum: 0}
+                selected: {type: boolean}
+                started_at: {type: string, format: date-time}
+                operation_id: {type: string}
+                task_id: {type: string}
+                execution: {type: object}
+                stdout: {type: string}
+                stderr: {type: string}
+                error: {type: string}
+    MachineSpecPatchRequest:
+      type: object
+      required: [patch]
+      additionalProperties: false
+      properties:
+        patch:
+          type: object
+          description: Spec JSON Merge Patch. Null removes optional fields or map entries. List values replace the whole list.
+        expected_revision: {type: integer, minimum: 0}
+        expected_hash: {type: string}
+    MachineSpecPlan:
+      allOf:
+      - {$ref: '#/components/schemas/MachineSpecGuard'}
+      - type: object
+        required: [applicable, next, changes]
+        properties:
+          applicable: {type: boolean}
+          next: {$ref: '#/components/schemas/MachineSpec'}
+          changes:
+            type: array
+            items:
+              type: object
+              required: [path, effect, reason]
+              properties:
+                path: {type: string}
+                effect: {enum: [live, reboot_recommended, reboot, refused]}
+                reason: {type: string}
+                before: {}
+                after: {}
+    MachineSpecApply:
+      type: object
+      required: [status, plan, spec]
+      properties:
+        status: {enum: [applied, pending, partial, refused, superseded, unknown]}
+        plan: {$ref: '#/components/schemas/MachineSpecPlan'}
+        spec: {$ref: '#/components/schemas/MachineSpecView'}
+        operation: {$ref: '#/components/schemas/Operation'}
+    MachineSpecLabels:
+      allOf:
+      - {$ref: '#/components/schemas/MachineSpecGuard'}
+      - type: object
+        required: [labels]
+        properties:
+          labels: {$ref: '#/components/schemas/UserLabels'}
     CreateMachine:
       type: object
       properties:
+        spec: {$ref: '#/components/schemas/MachineSpec'}
         placement:
           oneOf:
           - {type: object, required: [mode], properties: {mode: {const: auto}}, additionalProperties: false}
@@ -4689,9 +4960,8 @@ components:
         resources: {$ref: '#/components/schemas/Resources'}
         idle_policy: {$ref: '#/components/schemas/IdlePolicy'}
         start: {type: boolean, description: Start after creation. Leave false to attach volumes to a stopped System machine before first boot.}
-      required:
-      - name
-      - template_id
+      required: [name]
+      anyOf: [{required: [template_id]}, {required: [spec]}]
       additionalProperties: false
     BootMode:
       type: string
@@ -4717,6 +4987,8 @@ components:
     Machine:
       type: object
       properties:
+        labels: {$ref: '#/components/schemas/UserLabels'}
+        delete_at: {type: string, format: date-time}
         web_url: {type: string, format: uri, description: Canonical HTTPS endpoint when the installation has an apps domain. Availability depends on the enabled HTTP service.}
         worker_id: {type: string}
         lifecycle_policy: {$ref: '#/components/schemas/LifecycleStatus'}

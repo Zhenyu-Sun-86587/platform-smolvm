@@ -13,6 +13,7 @@ from .errors import (
 )
 from .guest import AsyncGuestClient, GuestClient, GuestCredentialTransportError, GuestError
 from .snapshot_versions import AsyncSnapshotVersionsResource, SnapshotVersionsResource
+from .machine_spec import AsyncMachineSpecsResource, MachineSpecBuilder, MachineSpecsResource
 from .types import (
     ExecChunk, ExecGap, ExecResult, GuestFileEntry, GuestFileUpload, GuestIdentity, LifecycleStatus, Machine, MachineMetrics, MemoryForkBackend,
     Operation, RunningLease, Service, Snapshot, SystemMetrics, Task, TaskOutput,

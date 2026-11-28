@@ -201,7 +201,11 @@ func (j *Job) prepareStatePoint(ctx context.Context, control rt.StatePointContro
 		if m.CurrentBinding == nil || m.CurrentBinding.ID != j.Binding.ID || m.CurrentBinding.ExecutionRef() != ref || m.ActiveOperationID != j.Op.ID {
 			return request, registry.ErrGeneration
 		}
-		config, err := snapshots.CaptureSpec(m.Spec, m.TemplateID, m.Revision, request.Parameters.CaptureID)
+		captureSpec, err := j.DB.WithMachineSpecCapture(ctx, m.ID, m.Spec)
+		if err != nil {
+			return request, err
+		}
+		config, err := snapshots.CaptureSpec(captureSpec, m.TemplateID, m.Revision, request.Parameters.CaptureID)
 		if err != nil {
 			return request, err
 		}

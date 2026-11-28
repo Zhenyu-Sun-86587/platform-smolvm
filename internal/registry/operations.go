@@ -417,6 +417,9 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 		if err = SeedLifecycle(ctx, tx, op.MachineID, op.SourceMachineID, r.Request, op.ID); err != nil {
 			return Operation{}, false, err
 		}
+		if err = SeedMachineSpec(ctx, tx, op.MachineID, op.SourceMachineID, r.Name, op.Kind, r.Request, r.MachineSpec, now, r.PrincipalID, r.CredentialID); err != nil {
+			return Operation{}, false, err
+		}
 	}
 
 	locks := make(map[string]Lock)
@@ -492,6 +495,11 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 	if rt.IsNativeFork(op.Kind) {
 		if err := allocateForkChildren(ctx, tx, &op, prior, r.ForkChildren, route, locks); err != nil {
 			return Operation{}, false, err
+		}
+		for i, child := range op.Children {
+			if err := SeedMachineSpec(ctx, tx, child.MachineID, prior.ID, r.ForkChildren[i], op.Kind, op.Request, nil, now, r.PrincipalID, r.CredentialID); err != nil {
+				return Operation{}, false, err
+			}
 		}
 	}
 	if r.AdmitGuest != nil {

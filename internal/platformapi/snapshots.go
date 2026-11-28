@@ -23,6 +23,7 @@ import (
 )
 
 type copyRequest struct {
+	Labels                map[string]string      `json:"labels,omitempty"`
 	CaptureMode           snapshots.CaptureMode  `json:"capture_mode,omitempty"`
 	RequireCaptureMode    snapshots.CaptureMode  `json:"require_capture_mode,omitempty"`
 	FromSnapshot          string                 `json:"from_snapshot,omitempty"`
@@ -430,6 +431,10 @@ func (s *Server) capture(ctx context.Context, j *lifecycle.Job, b registry.Bindi
 	if err = j.Stage(ctx, "checkpoint", ""); err != nil {
 		return "", err
 	}
+	product, err := s.DB.CaptureMachineSpec(ctx, m.ID)
+	if err != nil {
+		return "", err
+	}
 	pr, pw := io.Pipe()
 	go func() {
 		var err error
@@ -444,7 +449,7 @@ func (s *Server) capture(ctx context.Context, j *lifecycle.Job, b registry.Bindi
 		}
 		pw.CloseWithError(err)
 	}()
-	manifest := snapshots.Manifest{TemplateID: m.TemplateID, TemplateDigest: tpl.ImageDigest, SourceMachineID: m.ID, SourceGeneration: b.Generation, OperationID: j.Op.ID, Purpose: purpose, TaskContent: content, GuestStatus: guest, CaptureReceipt: evidence, Dependencies: []string{}, Environment: capturedEnvironment}
+	manifest := snapshots.Manifest{TemplateID: m.TemplateID, TemplateDigest: tpl.ImageDigest, SourceMachineID: m.ID, SourceGeneration: b.Generation, OperationID: j.Op.ID, Purpose: purpose, TaskContent: content, GuestStatus: guest, CaptureReceipt: evidence, Dependencies: []string{}, Environment: capturedEnvironment, Product: product}
 	artifact, err := snapshots.Capture(dir, pr, 1<<40, manifest, s.Snapshots.KeyID, s.Snapshots.Key)
 	pr.CloseWithError(err)
 	if err != nil {

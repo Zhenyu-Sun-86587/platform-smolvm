@@ -1,5 +1,6 @@
 import type { Client, CreateMachine, ForkBatch, GuestFileEntry, GuestFileUpload, Machine, MachineWriteOptions, MemoryForkBackend, Operation, Page, Task, TaskSpec, WriteOptions } from "./index.js";
 import type { WaitOptions } from "./streaming.js";
+import { MachineSpecsResource } from "./machine-spec.js";
 export interface PageOptions {
     cursor?: string;
     limit?: number;
@@ -8,6 +9,7 @@ export interface PageOptions {
 export type PowerAction = "start" | "stop" | "pause" | "resume" | "wake" | "standby" | "hibernate";
 export declare class MachinesResource {
     private readonly client;
+    readonly spec: MachineSpecsResource;
     constructor(client: Client);
     get files(): FilesResource;
     get tasks(): TasksResource;

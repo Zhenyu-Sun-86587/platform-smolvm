@@ -23,6 +23,8 @@ type machineHealth struct {
 }
 
 type machineView struct {
+	Labels             map[string]string           `json:"labels,omitempty"`
+	DeleteAt           *time.Time                  `json:"delete_at,omitempty"`
 	WebURL             string                      `json:"web_url,omitempty"`
 	OwnerStatus        string                      `json:"owner_status,omitempty"`
 	LastConfirmedPower registry.PowerState         `json:"last_confirmed_power_state,omitempty"`

@@ -10,6 +10,7 @@ export * from "./resources.js";
 export * from "./snapshot-versions.js";
 export * from "./agent-sessions.js";
 export * from "./composio.js";
+export * from "./machine-spec.js";
 export const terminalStates = new Set(["succeeded", "failed", "cancelled", "recovery_required"]);
 const segment = encodeURIComponent;
 export function machine(id) { return "machines/" + segment(id); }

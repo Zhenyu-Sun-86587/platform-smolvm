@@ -25,6 +25,7 @@ import (
 	"sandbox-platform/internal/buildinfo"
 	"sandbox-platform/internal/gateway"
 	"sandbox-platform/internal/lifecycle"
+	"sandbox-platform/internal/machinespec"
 	"sandbox-platform/internal/placement"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -55,6 +56,7 @@ func New(e *lifecycle.Engine, catalog *snapshots.Catalog, web http.Handler) *Ser
 	s.accounts = s.NewAccountService()
 	s.ReconcileWorkerLeases = s.recoverWorkerLeases
 	s.ReleaseDesktopLeases = s.recoverDesktopLeases
+	s.ReconcileSpecs = s.ReconcileMachineSpecs
 	s.routes()
 	return s
 }
@@ -535,6 +537,8 @@ func (s *Server) routes() {
 	s.execRoutes()
 	s.fileRoutes()
 	s.machineRoutes()
+	s.registerMachineSpecRoutes()
+	s.registerMachineSpecYAMLRoutes()
 	s.networkRoutes()
 	s.guestGrantRoutes()
 	s.operationsRoutes()
@@ -542,18 +546,27 @@ func (s *Server) routes() {
 }
 func (s *Server) machineRoutes() {
 	s.route("GET /v1/machines", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		selectors, err := machinespec.ParseLabelSelectors(r.URL.Query()["label"])
+		if err != nil {
+			return machineSpecError(err)
+		}
+		metadata, err := s.DB.MachineSpecListMetadata(r.Context())
+		if err != nil {
+			return err
+		}
 		ms, err := s.DB.ListMachines(r.Context())
 		if err != nil {
 			return err
 		}
 		visible := make([]machineView, 0, len(ms))
 		for _, m := range ms {
-			if p.Allows("read", m.ID) {
+			if p.Allows("read", m.ID) && machinespec.MatchLabels(metadata[m.ID].Labels, selectors) {
 				v, err := s.viewMachine(r.Context(), m, false)
 				if err != nil {
 					return err
 				}
 				v.projectManagedSSHPrincipal(p)
+				v.Labels, v.DeleteAt = metadata[m.ID].Labels, metadata[m.ID].DeleteAt
 				visible = append(visible, v)
 			}
 		}
@@ -573,16 +586,29 @@ func (s *Server) machineRoutes() {
 			return err
 		}
 		v.projectManagedSSHPrincipal(p)
+		if m.DeletedAt == nil {
+			product, err := s.DB.GetMachineSpec(r.Context(), id)
+			if err == nil {
+				v.Labels, v.DeleteAt = product.Current.Labels, product.DeleteAt
+			} else if !errors.Is(err, registry.ErrNotFound) {
+				return err
+			}
+		}
 		return write(w, 200, v)
 	})
 	s.route("POST /v1/machines", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		if err := p.Authorize("manage", ""); err != nil {
 			return err
 		}
-		var v lifecycle.Create
-		if err := decode(r, &v); err != nil {
+		var input machineSpecCreateRequest
+		if err := decode(r, &input); err != nil {
 			return err
 		}
+		product, err := s.resolveMachineSpecCreate(p, &input)
+		if err != nil {
+			return err
+		}
+		v := input.Create
 		if v.Name == "" || v.TemplateID == "" {
 			return registry.ErrInvalid
 		}
@@ -644,12 +670,19 @@ func (s *Server) machineRoutes() {
 				v.Resources.Overlay = 2
 			}
 		}
-		req.ResolveCreateDefaults = s.createDefaults(v, boot, useDefaultBoot, tpl.GuestRelease != "", true)
+		req.ResolveCreateDefaults = s.createMachineSpecDefaults(v, boot, useDefaultBoot, tpl.GuestRelease != "", product)
 		if v.IdlePolicy != nil {
 			if v.IdlePolicy.Enabled && v.IdlePolicy.Timeout < 1 {
 				return registry.ErrInvalid
 			}
 			req.IdlePolicy = lifecycle.JSON(v.IdlePolicy)
+		}
+		raw, err := completeMachineSpecCreate(v, product, boot.BootMode, tpl.GuestRelease)
+		if err != nil {
+			return err
+		}
+		if raw != nil {
+			return s.accept(w, r, p, machineSpecCreateRequest{Create: v, ProductSpec: raw}, req)
 		}
 		return s.accept(w, r, p, v, req)
 	})
@@ -672,11 +705,12 @@ func (s *Server) machineRoutes() {
 					return auth.ErrForbidden
 				}
 				var v struct {
-					LifecyclePolicy    json.RawMessage `json:"lifecycle_policy,omitempty"`
-					ChildName          string          `json:"child_name"`
-					ExpectedGeneration int64           `json:"expected_generation"`
-					RequireIndependent bool            `json:"require_independent,omitempty"`
-					MemoryForkBackend  string          `json:"memory_fork_backend,omitempty"`
+					LifecyclePolicy    json.RawMessage   `json:"lifecycle_policy,omitempty"`
+					ChildName          string            `json:"child_name"`
+					Labels             map[string]string `json:"labels,omitempty"`
+					ExpectedGeneration int64             `json:"expected_generation"`
+					RequireIndependent bool              `json:"require_independent,omitempty"`
+					MemoryForkBackend  string            `json:"memory_fork_backend,omitempty"`
 				}
 				if err := decode(r, &v); err != nil {
 					return err

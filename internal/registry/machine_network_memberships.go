@@ -5,35 +5,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"regexp"
 	"slices"
-	"strings"
-)
 
-var machineNetworkLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	"sandbox-platform/internal/networklabels"
+)
 
 // CanonicalMachineNetworks is shared by the machine Networks and Spec inputs.
 func CanonicalMachineNetworks(input []string) ([]string, error) {
-	if len(input) > 256 {
-		return nil, ErrInvalid
-	}
-	networks := make([]string, 0, len(input))
-	for _, label := range input {
-		// Restrict the input alphabet before case folding.
-		for _, c := range label {
-			if c > 127 {
-				return nil, ErrInvalid
-			}
-		}
-		label = strings.ToLower(label)
-		if !machineNetworkLabel.MatchString(label) {
-			return nil, ErrInvalid
-		}
-		networks = append(networks, label)
-	}
-	slices.Sort(networks)
-	networks = slices.Compact(networks)
-	if len(networks) > 32 {
+	networks, err := networklabels.Canonical(input)
+	if err != nil {
 		return nil, ErrInvalid
 	}
 	return networks, nil

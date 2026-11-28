@@ -18,6 +18,9 @@ func (e *Engine) monitor(ctx context.Context) {
 	defer tick.Stop()
 	for {
 		e.sample(ctx, started, bootID)
+		if e.ReconcileSpecs != nil {
+			e.ReconcileSpecs(ctx, time.Now().UTC())
+		}
 		select {
 		case <-ctx.Done():
 			return

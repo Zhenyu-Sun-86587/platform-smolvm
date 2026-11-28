@@ -27,7 +27,8 @@ type forkBatchRequest struct {
 	RequireIndependent   bool            `json:"require_independent"`
 	Admission            string          `json:"admission,omitempty"`
 	Children             []struct {
-		Name string `json:"name"`
+		Name   string            `json:"name"`
+		Labels map[string]string `json:"labels,omitempty"`
 	} `json:"children"`
 	VolumePolicy *struct {
 		Default string `json:"default,omitempty"`

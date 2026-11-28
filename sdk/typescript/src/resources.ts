@@ -7,12 +7,14 @@ import { PlatformError } from "./errors.js"
 import { checkedInteger, decodeBytes, observeUntil, query, retryRead } from "./streaming.js"
 import type { WaitOptions } from "./streaming.js"
 import { pause } from "./transport.js"
+import { MachineSpecsResource } from "./machine-spec.js"
 
 export interface PageOptions { cursor?: string; limit?: number; signal?: AbortSignal }
 export type PowerAction = "start" | "stop" | "pause" | "resume" | "wake" | "standby" | "hibernate"
 
 export class MachinesResource {
-  constructor(private readonly client: Client) {}
+  readonly spec: MachineSpecsResource
+  constructor(private readonly client: Client) { this.spec = new MachineSpecsResource(client) }
   get files() { return this.client.files }
   get tasks() { return this.client.tasks }
   get execs() { return this.client.execs }

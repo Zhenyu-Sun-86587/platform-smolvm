@@ -14,6 +14,7 @@ export * from "./resources.js"
 export * from "./snapshot-versions.js"
 export * from "./agent-sessions.js"
 export * from "./composio.js"
+export * from "./machine-spec.js"
 export type { ClientOptions, Fetcher } from "./transport.js"
 export type { FollowEventsOptions, WaitOptions } from "./streaming.js"
 

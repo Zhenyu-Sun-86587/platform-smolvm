@@ -23,6 +23,7 @@ import (
 )
 
 type Engine struct {
+	ReconcileSpecs        func(context.Context, time.Time)
 	ReconcileWorkerLeases func(context.Context, registry.Binding, workerclient.LifecycleControl)
 	ReleaseDesktopLeases  func(context.Context)
 	collectorSession      string

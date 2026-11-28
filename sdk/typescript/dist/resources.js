@@ -2,10 +2,13 @@ import { machine, task } from "./index.js";
 import { PlatformError } from "./errors.js";
 import { checkedInteger, decodeBytes, observeUntil, query, retryRead } from "./streaming.js";
 import { pause } from "./transport.js";
+import { MachineSpecsResource } from "./machine-spec.js";
 export class MachinesResource {
     client;
+    spec;
     constructor(client) {
         this.client = client;
+        this.spec = new MachineSpecsResource(client);
     }
     get files() { return this.client.files; }
     get tasks() { return this.client.tasks; }
