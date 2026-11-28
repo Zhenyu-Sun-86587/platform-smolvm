@@ -477,6 +477,7 @@ func selectRoleRelease(req roleRequest) error {
 		env["LD_LIBRARY_PATH"] = filepath.Join(bundle, "lib")
 		if overlay := t.Worker.OverlayConfig; len(t.EnabledRouteDomains()) != 0 && overlay != "" {
 			env["SANDBOX_WORKER_OVERLAY"] = overlay
+			env["SANDBOX_WORKER_NETWORK_NAMESPACE"] = t.Worker.NetworkNamespace
 		}
 		if bucket := t.Worker.BucketStorage; bucket != nil {
 			env["SMOLVM_WORKER_BUCKET_SOCKET"] = bucket.BrokerSocket

@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=exec
 EnvironmentFile=%f
-ExecStart=:/bin/sh -ec 'kvm_gid=$(getent group kvm | cut -d: -f3); test -n "$kvm_gid"; set --; if test -n "$SANDBOX_WORKER_OVERLAY"; then set -- --private-network-overlay-config "$SANDBOX_WORKER_OVERLAY"; fi; exec "$SANDBOX_BUNDLE_ROOT/smolvm-resourced" serve --state-dir "$SANDBOX_ROLE_DATA/worker" --socket "$SANDBOX_ROLE_DATA/worker.sock" --socket-gid "$kvm_gid" --admin-uid "$(id -u sandbox-platform)" "$@"'
+ExecStart=:/bin/sh -ec 'kvm_gid=$(getent group kvm | cut -d: -f3); test -n "$kvm_gid"; set -- "$SANDBOX_BUNDLE_ROOT/smolvm-resourced" serve --state-dir "$SANDBOX_ROLE_DATA/worker" --socket "$SANDBOX_ROLE_DATA/worker.sock" --socket-gid "$kvm_gid" --admin-uid "$(id -u sandbox-platform)"; if test -n "$SANDBOX_WORKER_OVERLAY"; then set -- /usr/bin/nsenter --net="$SANDBOX_WORKER_NETWORK_NAMESPACE" -- "$@" --private-network-overlay-config "$SANDBOX_WORKER_OVERLAY"; fi; exec "$@"'
 ExecStartPost=:/bin/sh -ec 'for i in $(seq 1 60); do if test -S "$SANDBOX_ROLE_DATA/worker.sock" && test "$(stat -c %%U "$SANDBOX_ROLE_DATA/worker.sock")" = sandbox-platform; then chown root:kvm "$SANDBOX_ROLE_DATA/worker.sock"; exit; fi; sleep 0.5; done; exit 1'
 UMask=0077
 PrivateMounts=yes
