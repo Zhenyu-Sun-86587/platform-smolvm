@@ -11,6 +11,11 @@ touch "$XAUTHORITY"
 chmod 0600 "$XAUTHORITY"
 cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 xauth -f "$XAUTHORITY" add "$DISPLAY" MIT-MAGIC-COOKIE-1 "$cookie"
+# The restored Guest may get a different hostname while this X server is
+# still running. Let local X clients select the same private cookie by display.
+authority=$(xauth -f "$XAUTHORITY" nlist "$DISPLAY")
+test -n "$authority"
+printf '%s\n' "$authority" | sed 's/^..../ffff/' | xauth -f "$XAUTHORITY" nmerge -
 chown "$account:$account" "$XAUTHORITY"
 
 runuser -u "$account" -- /usr/bin/Xtigervnc "$DISPLAY" -geometry 1280x800 -depth 24 \
