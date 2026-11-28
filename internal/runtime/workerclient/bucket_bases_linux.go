@@ -12,6 +12,7 @@ type BucketBaseRegistration struct {
 	ResourceID     string `json:"resource_id"`
 	ClosureDigest  string `json:"closure_digest"`
 	ManifestDigest string `json:"manifest_digest"`
+	MemberDigest   string `json:"member_digest"`
 	MemberBytes    int64  `json:"member_bytes"`
 	BrokerSocket   string `json:"broker_socket"`
 }
