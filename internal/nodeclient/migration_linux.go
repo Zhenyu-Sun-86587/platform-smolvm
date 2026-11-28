@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -53,7 +54,7 @@ func (m MigrationControl) MigrationStep(ctx context.Context, in rt.MigrationStep
 		}
 		if ready.Fault == nil || ready.Fault.Code != "E_MIGRATION_TRANSFER_REQUIRED" {
 			if ready.Fault != nil {
-				return rt.MigrationReceipt{}, ready.Fault
+				return rt.MigrationReceipt{}, migrationFault(ready.Fault)
 			}
 			return rt.MigrationReceipt{}, rt.ErrConflict
 		}
@@ -68,14 +69,17 @@ func (m MigrationControl) MigrationStep(ctx context.Context, in rt.MigrationStep
 		return rt.MigrationReceipt{}, err
 	}
 	if out.Fault != nil {
-		return rt.MigrationReceipt{}, out.Fault
+		return rt.MigrationReceipt{}, migrationFault(out.Fault)
 	}
 	if !in.Matches(out.Value) {
 		return rt.MigrationReceipt{}, rt.ErrConflict
 	}
 	if in.Step == rt.MigrationFinalizeSource || in.Step == rt.MigrationResumeSource {
 		if err := m.Source.ReleaseBackup(ctx, nodeproto.MigrationBackupID(in.Ticket)); err != nil {
-			return rt.MigrationReceipt{}, err
+			var fault *wc.Fault
+			if !errors.As(err, &fault) || fault.Code != "E_NOT_FOUND" {
+				return rt.MigrationReceipt{}, err
+			}
 		}
 	}
 	return out.Value, nil
@@ -168,7 +172,7 @@ func (a *Adapter) receiveMigration(ctx context.Context, wire nodeproto.Migration
 		return rt.MigrationReceipt{}, transportError(true)
 	}
 	if result.Fault != nil {
-		return rt.MigrationReceipt{}, result.Fault
+		return rt.MigrationReceipt{}, migrationFault(result.Fault)
 	}
 	if !wire.Request.Matches(result.Value) {
 		return rt.MigrationReceipt{}, rt.ErrConflict
@@ -204,4 +208,15 @@ func writeMigration(ctx context.Context, writer io.Writer, header []byte, pin *s
 		}
 	}
 	return nil
+}
+
+func migrationFault(fault *wc.Fault) error {
+	switch fault.Code {
+	case "E_CAPABILITY_UNSUPPORTED", "E_BUNDLE_UNAVAILABLE":
+		return errors.Join(rt.ErrUnsupported, fault)
+	case "E_INVALID_REQUEST", "E_BACKUP_CLOSURE_INVALID":
+		return errors.Join(rt.ErrInvalid, fault)
+	default:
+		return fault
+	}
 }

@@ -61,7 +61,7 @@ func (f *Fault) Error() string { return f.Code + ": " + f.Message }
 func (c Client) call(ctx context.Context, q request, pass *os.File, expect *descriptor) (json.RawMessage, *os.File, error) {
 	storage := q.Method == "PrepareBackupClosure" || q.Method == "ReadBackupMember" || q.Method == "ReleaseBackupClosure" ||
 		q.Method == "PrepareSavedFiles" || q.Method == "ReadSavedFiles" || q.Method == "RegisterBucketBase" ||
-		q.Method == "ImportImmutableClosure" || q.Method == "ReleaseImmutableClosure"
+		q.Method == "ImportImmutableClosure" || q.Method == "ReleaseImmutableClosure" || q.Method == "MachineMigrationStep"
 	statePointRelease := q.Method == "ReleaseStatePoint"
 	overlay := q.Method == QueryOverlayStatus || q.Method == ApplyOverlayRoutes
 	privateWake := q.Method == "QueryPrivatePacketWakeEndpoint" || q.Method == "QueryPrivatePacketWakeRule" || q.Method == "ApplyPrivatePacketWakeRule"
@@ -73,7 +73,7 @@ func (c Client) call(ctx context.Context, q request, pass *os.File, expect *desc
 		return nil, nil, errors.New("invalid local Worker execution scope")
 	}
 	timeout := callTimeout
-	if q.Method == "PrepareBackupClosure" || q.Method == "ImportImmutableClosure" || q.Method == "RegisterBucketBase" {
+	if q.Method == "PrepareBackupClosure" || q.Method == "ImportImmutableClosure" || q.Method == "RegisterBucketBase" || q.Method == "MachineMigrationStep" {
 		timeout = 120 * time.Second
 	}
 	if q.Method == "QueryNativeResources" || q.Method == "SubmitNativeResize" {
