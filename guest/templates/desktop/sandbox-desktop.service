@@ -1,0 +1,12 @@
+[Unit]
+Description=Sandbox software desktop
+After=systemd-user-sessions.service
+ConditionPathExists=/etc/X11/sandbox-desktop-xorg.conf
+
+[Service]
+Type=simple
+RuntimeDirectory=sandbox-desktop
+RuntimeDirectoryMode=0755
+ExecStart=/usr/local/libexec/sandbox-desktop-start
+Restart=on-failure
+RestartSec=2s

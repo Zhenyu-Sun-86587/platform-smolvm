@@ -16,6 +16,7 @@ import (
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/runtime/workerclient"
+	"sandbox-platform/internal/templates"
 )
 
 const desktopIntentMethod = "DesktopSessionLease"
@@ -53,6 +54,7 @@ type desktopLeasePlan struct {
 	TTLSeconds      int64               `json:"ttl_seconds"`
 	AcceptedPower   registry.PowerState `json:"accepted_power"`
 	Upgrade         bool                `json:"upgrade,omitempty"`
+	Exclusive       bool                `json:"exclusive_viewer,omitempty"`
 }
 
 type desktopLeaseIntent struct {
@@ -229,7 +231,7 @@ func (s *Server) createDesktopIntent(ctx context.Context, tx *sql.Tx, session de
 	}
 	secret := key.Seal(nonce, nonce, token, []byte("desktop/"+session.ID))
 	plan := desktopLeasePlan{ServiceID: session.ServiceID, ServiceRevision: session.serviceRev, Generation: session.Generation,
-		ControlEpoch: controlEpoch, ExpiresAt: session.Expires.UnixMilli(), TTLSeconds: ttl, AcceptedPower: binding.PowerState, Upgrade: upgrade}
+		ControlEpoch: controlEpoch, ExpiresAt: session.Expires.UnixMilli(), TTLSeconds: ttl, AcceptedPower: binding.PowerState, Upgrade: upgrade, Exclusive: session.Profile == templates.DesktopComputerUse}
 	_, err = tx.ExecContext(ctx, `INSERT INTO lifecycle_lease_intents
 		(id,lease_id,machine_id,binding_id,method,principal,credential,scope_json,request_json,secret,lease_revision,state,created_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, session.ID, session.LeaseID, session.MachineID, session.BindingID,
@@ -323,6 +325,20 @@ func (s *Server) driveDesktopIntent(ctx context.Context, id string, p auth.Princ
 		return err
 	}
 	defer release()
+	if intent.plan.Exclusive {
+		unlock, err := s.lockLeaseDelivery(ctx, "computer:"+intent.machine)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		reply, err := s.callDesktopGuest(ctx, ready, "display", struct{}{})
+		if err != nil {
+			return err
+		}
+		if reply.Error != nil {
+			return desktopGuestError(reply.Error)
+		}
+	}
 	scope := lifecycle.WorkerExecution(ready)
 	if ready.ID != intent.binding || ready.Generation != intent.plan.Generation || scope.IncarnationID == "" || scope.Epoch < 1 {
 		return registry.ErrGeneration
@@ -394,13 +410,20 @@ func (s *Server) publishDesktopProtection(ctx context.Context, intent desktopLea
 			semantics_version,worker_revision,incarnation_id,execution_epoch) VALUES(?,?,?,?,?,'Desktop session',?,'active',2,?,?,?)`,
 			intent.lease, intent.machine, intent.plan.Generation, intent.owner, hash, expires, ack.Revision, intent.scope.IncarnationID, intent.scope.Epoch)
 		if err == nil {
-			_, err = tx.ExecContext(ctx, `INSERT INTO desktop_sessions VALUES(?,?,?,?,?,?,?,?,?)`, intent.id, intent.lease,
+			_, err = tx.ExecContext(ctx, `INSERT INTO desktop_sessions (id,lease_id,service_id,service_revision,binding_id,execution_epoch,credential_id,control_epoch,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, intent.id, intent.lease,
 				intent.plan.ServiceID, intent.plan.ServiceRevision, intent.binding, intent.scope.Epoch, intent.credential,
 				intent.plan.ControlEpoch, time.Now().UnixMilli())
 		}
 	}
 	if err != nil {
 		return err
+	}
+	var replaced []string
+	if intent.plan.Exclusive && !intent.plan.Upgrade {
+		replaced, err = takeOverDesktopViewers(ctx, tx, intent)
+		if err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE lifecycle_lease_intents SET state=?,receipt_json=? WHERE id=? AND state=?",
 		desktopApplied, string(lifecycle.JSON(ack)), intent.id, desktopSent); err != nil {
@@ -409,7 +432,54 @@ func (s *Server) publishDesktopProtection(ctx context.Context, intent desktopLea
 	if err := registry.AppendEvent(ctx, tx, "lease", intent.machine, "", map[string]string{"lease_id": intent.lease, "state": "active"}, false); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, id := range replaced {
+		s.cancelDesktopTunnel(id)
+		go func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = s.releaseDesktopProtection(cleanup, id)
+		}()
+	}
+	return nil
+}
+
+func takeOverDesktopViewers(ctx context.Context, tx *sql.Tx, intent desktopLeaseIntent) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `UPDATE desktop_sessions SET end_reason='taken_over'
+		WHERE id!=? AND binding_id=? AND execution_epoch=?
+		AND EXISTS (SELECT 1 FROM leases l WHERE l.id=desktop_sessions.lease_id AND l.state='active')
+		RETURNING id,lease_id`, intent.id, intent.binding, intent.scope.Epoch)
+	if err != nil {
+		return nil, err
+	}
+	var ended [][2]string
+	for rows.Next() {
+		var viewer [2]string
+		if err := rows.Scan(&viewer[0], &viewer[1]); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ended = append(ended, viewer)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var sessions []string
+	for _, end := range ended {
+		if _, err := tx.ExecContext(ctx, "UPDATE leases SET state='released',revision=revision+1 WHERE id=?", end[1]); err != nil {
+			return nil, err
+		}
+		if err := registry.AppendEvent(ctx, tx, "lease", intent.machine, "", map[string]string{"lease_id": end[1], "state": "released"}, false); err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, end[0])
+	}
+	return sessions, nil
 }
 
 func (s *Server) releaseDesktopProtection(ctx context.Context, id string) error {

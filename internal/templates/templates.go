@@ -24,7 +24,14 @@ type Spec struct {
 	DesktopProfile   string      `json:"desktop_profile,omitempty"`
 }
 
-const DesktopSoftwareVNC = "software-vnc-v1"
+const (
+	DesktopSoftwareVNC = "software-vnc-v1"
+	DesktopComputerUse = "computer-use-v1"
+)
+
+func HasDesktop(profile string) bool {
+	return profile == DesktopSoftwareVNC || profile == DesktopComputerUse
+}
 
 var generationID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 var imageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -40,7 +47,7 @@ func ReadSpec(t registry.Template) (Spec, error) {
 	if !spec.BootModeExplicit {
 		spec.BootMode = rt.BootOCI
 	}
-	if spec.DesktopProfile != "" && (spec.BootMode != rt.BootSystem || spec.DesktopProfile != DesktopSoftwareVNC) {
+	if spec.DesktopProfile != "" && (spec.BootMode != rt.BootSystem || !HasDesktop(spec.DesktopProfile)) {
 		return spec, fmt.Errorf("%w: unsupported desktop template profile", registry.ErrInvalid)
 	}
 	switch spec.BootMode {
