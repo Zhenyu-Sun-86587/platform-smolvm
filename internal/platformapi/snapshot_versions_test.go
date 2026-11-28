@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -17,7 +18,32 @@ import (
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/snapshots"
+	"sandbox-platform/migrations"
 )
+
+func installSnapshotStorageTestSchema(t *testing.T, ctx context.Context, db *registry.Store) {
+	t.Helper()
+	var present bool
+	if err := db.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='snapshot_names')`).Scan(&present); err != nil {
+		t.Fatal(err)
+	}
+	if present {
+		return
+	}
+	// Main assigns the migration number in the integration branch. Apply the
+	// same DDL to this fixture when running on the isolated Task branch.
+	files, err := fs.Glob(migrations.Files, "*_snapshot_versions_and_archive.sql")
+	if err != nil || len(files) != 1 {
+		t.Fatalf("locate Snapshot migration: %v, %v", files, err)
+	}
+	ddl, err := migrations.Files.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB().ExecContext(ctx, string(ddl)); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 	ctx := context.Background()
@@ -26,6 +52,7 @@ func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	installSnapshotStorageTestSchema(t, ctx, db)
 	ctl, err := db.Control(ctx)
 	if err != nil {
 		t.Fatal(err)

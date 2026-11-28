@@ -88,6 +88,9 @@ func RestorePlannedBackup(ctx context.Context, cfg config.Config, configPath, ar
 	if err := staged.MarkRestoredHistory(ctx); err != nil {
 		return result, err
 	}
+	if err := reconcileRestoredStandaloneSnapshots(ctx, staged.DB()); err != nil {
+		return result, err
+	}
 	artifacts, err := readyArtifacts(ctx, staged.ReadDB())
 	if err != nil {
 		return result, err
