@@ -14,7 +14,7 @@ type Registration = {
 }
 type Job = {
   id: string; machine_id: string; entry_path: string; generation: number; source_hash?: string; state: string;
-  source_device_id?: string; attempt?: number; next_attempt_at?: string; last_run_at?: string;
+  source_device_id?: string; source_binding?: "bound" | "unbound" | "unverified"; attempt?: number; next_attempt_at?: string; last_run_at?: string;
   bindings?: Binding[]; registrations?: Registration[]; task_id?: string; error?: string; error_code?: string;
 }
 type Summary = { name?: string; summary?: string }
@@ -190,7 +190,7 @@ function AutomationDetail({ job, machineId, name, revision, refresh }: {
         {doc?.overview && <p>{doc.overview}</p>}
         <div className={styles.metadata}>
           <span>Last execution {time(job.last_run_at)}</span>
-          {job.source_device_id && <span>Source device <code>{job.source_device_id}</code></span>}
+          <span>Local bridge source {job.source_binding === "unverified" ? "Unverified" : job.source_device_id ? <code>{job.source_device_id}</code> : "Unbound"}</span>
         </div>
         {renaming ? <form className={styles.rename} onSubmit={event => { event.preventDefault(); void saveName() }}>
           <label htmlFor="automation-display-name">Display name</label>

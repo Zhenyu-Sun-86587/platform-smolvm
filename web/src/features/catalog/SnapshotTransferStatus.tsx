@@ -3,11 +3,12 @@ import { SnapshotVersionsResource } from "../../../../sdk/typescript/src/snapsho
 import type { SnapshotTransfer } from "../../../../sdk/typescript/src/snapshot-versions"
 import { api } from "../../api"
 import { label } from "../../common"
+import { operationHref } from "../operations/OperationResults"
 
 const versions = new SnapshotVersionsResource(api)
 
-export function SnapshotTransferStatus({ operation }: { operation: string }) {
-  const [attempt, setAttempt] = useState<SnapshotTransfer>()
+export function SnapshotTransferStatus({ operation, revision = 0, link = true }: { operation: string; revision?: number; link?: boolean }) {
+  const [current, setCurrent] = useState<{ id: string; attempt?: SnapshotTransfer; unavailable?: boolean }>()
   useEffect(() => {
     const controller = new AbortController()
     let retry: number | undefined
@@ -15,12 +16,14 @@ export function SnapshotTransferStatus({ operation }: { operation: string }) {
       try {
         const transfer = await versions.transfer(operation, controller.signal)
         if (controller.signal.aborted) return
-        setAttempt(transfer)
+        setCurrent({ id: operation, attempt: transfer })
         if (!["succeeded", "failed", "cancelled"].includes(transfer.state)) {
           retry = window.setTimeout(read, 1000)
         }
       } catch {
-        if (!controller.signal.aborted) retry = window.setTimeout(read, 2500)
+        if (controller.signal.aborted) return
+        setCurrent(previous => ({ id: operation, attempt: previous?.id === operation ? previous.attempt : undefined, unavailable: true }))
+        retry = window.setTimeout(read, 2500)
       }
     }
     void read()
@@ -28,10 +31,12 @@ export function SnapshotTransferStatus({ operation }: { operation: string }) {
       controller.abort()
       window.clearTimeout(retry)
     }
-  }, [operation])
-  if (attempt?.transfer_attempt_id !== operation) return null
+  }, [operation, revision])
+  const attempt = current?.id === operation ? current.attempt : undefined
+  const unavailable = current?.id === operation && current.unavailable
   return <p className="subtle" role="status">
-    {label(attempt.direction)} · {label(attempt.state)} · {attempt.bytes_transferred.toLocaleString()} bytes
-    {attempt.error_code && ` · ${label(attempt.error_code)}`}
+    {link ? <a href={operationHref(operation)}>View transfer operation</a> : "Snapshot transfer"}
+    {unavailable ? " · Transfer status unknown" : attempt ? <> · {label(attempt.direction)} · {label(attempt.state)}</> : " · Loading transfer status"}
+    {attempt && <> · {attempt.bytes_transferred.toLocaleString()} bytes{attempt.error_code && " · " + attempt.error_code}</>}
   </p>
 }
