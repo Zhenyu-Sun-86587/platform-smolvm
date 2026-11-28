@@ -29,14 +29,14 @@ func (c Catalogue) TypeScript() string {
 	for i, tool := range c.Tools {
 		name := uniqueName(friendlyName(c.Toolkit, tool.Slug), names)
 		toolNames[i] = name
-		out.WriteString(tsSchema(name+"Input", tool.Input))
-		out.WriteString(tsSchema(name+"Output", tool.Output))
+		out.WriteString(tsSchema(name+"Input", tool.Input, true))
+		out.WriteString(tsSchema(name+"Output", tool.Output, false))
 	}
 	for i, trigger := range c.Triggers {
 		name := uniqueName(friendlyName(c.Toolkit, trigger.Slug), names)
 		triggerNames[i] = name
-		out.WriteString(tsSchema(name+"Config", trigger.Config))
-		out.WriteString(tsSchema(name+"Payload", trigger.Payload))
+		out.WriteString(tsSchema(name+"Config", trigger.Config, false))
+		out.WriteString(tsSchema(name+"Payload", trigger.Payload, false))
 	}
 	out.WriteString("\nexport const tools = {\n")
 	for i, tool := range c.Tools {
@@ -164,14 +164,18 @@ type tsTypes struct {
 	queue  []string
 }
 
-func tsSchema(name string, raw json.RawMessage) string {
+func tsSchema(name string, raw json.RawMessage, requireObject bool) string {
 	var root any
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.UseNumber()
 	_ = dec.Decode(&root)
 	t := tsTypes{root: root, prefix: name, refs: map[string]string{"#": name}}
 	var out strings.Builder
-	fmt.Fprintf(&out, "export type %s = %s\n", name, t.render(root))
+	body := t.render(root)
+	if requireObject {
+		body = tsJoin([]string{body, "object"}, " & ", "object")
+	}
+	fmt.Fprintf(&out, "export type %s = %s\n", name, body)
 	for i := 0; i < len(t.queue); i++ {
 		ref := t.queue[i]
 		fmt.Fprintf(&out, "type %s = %s\n", t.refs[ref], t.render(t.resolve(ref)))

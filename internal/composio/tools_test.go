@@ -16,10 +16,11 @@ import (
 const githubTestTool = "GITHUB_LIST_PULL_REQUESTS"
 
 type fixtureToolProvider struct {
-	calls      int
-	account    string
-	job        string
-	generation int64
+	calls         int
+	account       string
+	job           string
+	generation    int64
+	beforeSession func() error
 }
 
 func (p *fixtureToolProvider) ResolveConnection(_ context.Context, _, toolkit, selector string) (Connection, error) {
@@ -40,6 +41,11 @@ func (p *fixtureToolProvider) Invoke(_ context.Context, operation string, input,
 	case "tool_schema":
 		data = `{"slug":"GITHUB_LIST_PULL_REQUESTS","name":"List pull requests","toolkit":"github","version":"20261116_01","input_schema":{"type":"object","required":["owner","repo"],"properties":{"owner":{"type":"string"},"repo":{"type":"string"},"state":{"enum":["open","closed","all"]},"per_page":{"type":"integer","maximum":100}}}}`
 	case "tool_session":
+		if p.beforeSession != nil {
+			if err := p.beforeSession(); err != nil {
+				return err
+			}
+		}
 		data = `{"session_id":"trs_fixture"}`
 	case "tool_execute":
 		p.calls++
@@ -58,17 +64,22 @@ func TestToolExecutionReservesIntentAndRetainsUnknownProviderReferences(t *testi
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	var exists bool
-	if err := store.DB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='composio_tool_executions')").Scan(&exists); err != nil {
-		t.Fatal(err)
-	}
-	if !exists {
-		migration, err := migrations.Files.ReadFile("composio_tool_calls.sql")
-		if err != nil {
+	for _, schema := range []struct{ table, file string }{
+		{"composio_job_bindings", "composio.sql"},
+		{"composio_tool_executions", "composio_tool_calls.sql"},
+	} {
+		var exists bool
+		if err := store.DB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=?)", schema.table).Scan(&exists); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.DB().ExecContext(ctx, string(migration)); err != nil {
-			t.Fatal(err)
+		if !exists {
+			migration, err := migrations.Files.ReadFile(schema.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.DB().ExecContext(ctx, string(migration)); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	owner, err := auth.New(store).Bootstrap(ctx, "owner", "fixture-password")
@@ -116,9 +127,28 @@ func TestToolExecutionReservesIntentAndRetainsUnknownProviderReferences(t *testi
 		t.Fatalf("replay dispatched a second call: %+v (calls %d)", replay, provider.calls)
 	}
 	job := JobToolScope{PrincipalID: owner.ID, ControlEpoch: control.ControlEpoch, JobID: "job_fixture", Generation: 2, InvocationID: "job_invocation_key"}
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO composio_connections
+		(id,principal_id,provider_user_id,toolkit,alias,status,connected_account_id,authorize_key,authorize_request,expires_at,updated_at)
+		VALUES ('appconn_secondary',?,'usr_fixture','github','secondary','active','ca_secondary','test','{}',0,0)`, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO composio_job_bindings
+		(principal_id,job_id,toolkit,job_generation,connection_id) VALUES (?,?,'github',?,'appconn_secondary')`,
+		owner.ID, job.JobID, job.Generation); err != nil {
+		t.Fatal(err)
+	}
 	bound, err := tools.ExecuteJobTool(ctx, job, "github", githubTestTool, "", json.RawMessage(writeArgs))
 	if err != nil || bound.State != "unknown" || provider.job != job.JobID || provider.generation != job.Generation || provider.calls != 2 {
 		t.Fatalf("job invocation failed to resolve committed generation: %+v, %v", bound, err)
+	}
+	provider.beforeSession = func() error {
+		_, err := store.DB().ExecContext(ctx, `UPDATE composio_job_bindings SET job_generation=3 WHERE job_id=?`, job.JobID)
+		return err
+	}
+	job.InvocationID = "job_generation_raced"
+	fenced, err := tools.ExecuteJobTool(ctx, job, "github", githubTestTool, "", json.RawMessage(writeArgs))
+	if err != nil || fenced.State != "not_dispatched" || fenced.Code != "GENERATION_CONFLICT" || provider.calls != 2 {
+		t.Fatalf("job was dispatched after binding generation changed: %+v, %v", fenced, err)
 	}
 	if _, err := store.DB().ExecContext(ctx, "UPDATE composio_tool_executions SET state='preparing',effect='none',updated_at=? WHERE id=?",
 		time.Now().Add(-3*time.Minute).UnixMilli(), invalid.ID); err != nil {
