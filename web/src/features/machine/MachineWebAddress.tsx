@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { Machine, Service } from "../../../../sdk/typescript/src/index"
 import { service } from "../../../../sdk/typescript/src/index"
-import { api, Callout } from "../../common"
+import { api, Callout, useRemote } from "../../common"
+import { machineIngressPath, type MachineIngress } from "../../../../sdk/typescript/src/machine-ingress"
+import { IngressControls } from "./IngressControls"
 import { machineHref } from "../../routes"
 import { Button } from "../../daytona/button"
 
@@ -13,56 +15,57 @@ function httpsOrigin(value?: string) {
   } catch { return undefined }
 }
 
-function usePreview(item: Service | undefined, origin: string | undefined, machineAddress: boolean) {
+function usePreview(machineID: string | undefined, origin: string | undefined, ticketPath: string | undefined) {
   const [error, setError] = useState<unknown>()
   const [opening, setOpening] = useState(false)
   const request = useRef<AbortController | undefined>(undefined)
-  const id = item?.service_id
-  const machineID = item?.machine_id
-  const enabled = item?.enabled
   useEffect(() => {
     setError(undefined)
     setOpening(false)
     return () => { request.current?.abort(); request.current = undefined }
-  }, [origin, id, item?.revision, enabled, machineAddress])
+  }, [origin, ticketPath])
   const open = useCallback(async (target: "_blank" | "_self") => {
-    if (!id || !machineID || !origin || request.current || enabled === false) return
+    if (!machineID || !origin || !ticketPath || request.current) return
     const controller = new AbortController()
     request.current = controller
     setOpening(true)
     setError(undefined)
     try {
-      const path = service(id) + "/preview-ticket" + (machineAddress ? "?address=machine" : "")
-      const response = await api.response(path, { method: "POST", signal: controller.signal })
-      const { action, ticket } = await response.json()
-      if (controller.signal.aborted || (target === "_self" && location.hash.split("?")[0] !== machineHref(machineID, "networking"))) return
-      if (action !== origin + "/.sandbox/session" || typeof ticket !== "string" || !ticket.trim()) {
-        throw new Error("The preview ticket does not match the requested HTTPS address.")
-      }
-      const form = document.createElement("form")
-      form.method = "POST"
-      form.action = action
-      form.target = target
-      form.rel = "noopener"
-      form.hidden = true
-      const input = document.createElement("input")
-      input.name = "ticket"
-      input.value = ticket
-      form.append(input)
-      document.body.append(form)
-      try { form.submit() } finally { form.remove() }
+      await openPreview(ticketPath, origin, target, controller.signal, machineID)
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause)
     } finally {
       if (request.current === controller) { request.current = undefined; setOpening(false) }
     }
-  }, [id, machineID, origin, enabled, machineAddress])
+  }, [machineID, origin, ticketPath])
   return { open, opening, error }
+}
+
+async function openPreview(path: string, origin: string, target: "_self" | "_blank", signal?: AbortSignal, machineID?: string) {
+  const response = await api.response(path, { method: "POST", signal })
+  const { action, ticket } = await response.json()
+  if (signal?.aborted || (target === "_self" && location.hash.split("?")[0] !== machineHref(machineID!, "networking"))) return
+  if (action !== origin + "/.sandbox/session" || typeof ticket !== "string" || !ticket.trim()) {
+    throw new Error("The preview ticket does not match the requested HTTPS address.")
+  }
+  const form = document.createElement("form")
+  form.method = "POST"
+  form.action = action
+  form.target = target
+  form.rel = "noopener"
+  form.hidden = true
+  const input = document.createElement("input")
+  input.type = "hidden"
+  input.name = "ticket"
+  input.value = ticket
+  form.append(input)
+  document.body.append(form)
+  try { form.submit() } finally { form.remove() }
 }
 
 export function PreviewButton({ item }: { item: Service }) {
   const origin = httpsOrigin(item.public_host ? "https://" + item.public_host : undefined)
-  const preview = usePreview(item, origin, false)
+  const preview = usePreview(item.machine_id, origin, item.enabled === false ? undefined : service(item.service_id) + "/preview-ticket")
   return <><Button size="sm" variant="outline" disabled={!origin || item.enabled === false || preview.opening}
     onClick={() => void preview.open("_blank")}>{preview.opening ? "Opening…" : "Open preview ↗"}</Button>
     <Callout error={preview.error} /></>
@@ -71,34 +74,43 @@ export function PreviewButton({ item }: { item: Service }) {
 export function MachineWebAddress({ machine, services, openWeb, servicesError }: {
   machine: Machine; services?: Service[]; openWeb?: boolean; servicesError?: unknown
 }) {
-  const origin = httpsOrigin(machine.web_url)
+  const path = machineIngressPath(machine.machine_id)
+  const [revision, setRevision] = useState(0)
+  const ingress = useRemote<MachineIngress>(path, revision)
+  const origin = httpsOrigin(ingress.data?.default_https.url ?? machine.web_url)
   const [error, setError] = useState<unknown>()
   const [copied, setCopied] = useState("")
   const candidates = services?.filter(item => item.machine_id === machine.machine_id && item.enabled === true &&
     item.public_host && (item.protocol === "http" || item.protocol === "https"))
   const named = candidates?.filter(item => item.name === "web")
   const target = named?.length === 1 ? named[0] : candidates?.length === 1 ? candidates[0] : undefined
-  const preview = usePreview(target, origin, true)
+  const ready = ingress.data ? ingress.data.default_https.upstream_readiness !== "ambiguous" : Boolean(target)
+  const previewPath = ingress.data ? path + "/preview-ticket" : target ? service(target.service_id) + "/preview-ticket?address=machine" : undefined
+  const preview = usePreview(machine.machine_id, origin, ready ? previewPath : undefined)
   useEffect(() => {
-    if (!openWeb || !origin || (!services && !servicesError)) return
+    if (!openWeb || !origin || (!ingress.data && (!ingress.error || !services && !servicesError))) return
     const [path, query] = location.hash.split("?")
     const params = new URLSearchParams(query)
     if (path !== machineHref(machine.machine_id, "networking") || params.get("open") !== "web") return
     params.delete("open")
     history.replaceState(history.state, "", path + (params.size ? "?" + params : ""))
-    if (target && !servicesError) void preview.open("_self")
-  }, [openWeb, origin, services, servicesError, machine.machine_id, target, preview.open])
-  if (!origin) return openWeb ? <p className="subtle">This machine has no published web address.</p> : null
+    if (ready) void preview.open("_self")
+  }, [openWeb, origin, services, servicesError, machine.machine_id, ingress.data, ingress.error, ready, preview.open])
+  const controls = ingress.data && <IngressControls key={machine.machine_id} machineID={machine.machine_id} state={ingress.data}
+    refresh={() => setRevision(value => value + 1)} openDomain={host =>
+      openPreview(path + "/preview-ticket?domain=" + encodeURIComponent(host), "https://" + host, "_blank")} />
+  if (!origin) return <>{openWeb && <p className="subtle">This machine has no published web address.</p>}{controls}</>
   return <section aria-label="Machine web address">
     <h3>Machine web address</h3><p><code style={{overflowWrap:"anywhere"}}>{origin}</code></p>
     <div className="actions"><Button size="sm" variant="outline" onClick={() =>
       navigator.clipboard.writeText(origin).then(() => { setCopied(origin); setError(undefined) }).catch(setError)
     }>{copied === origin ? "Copied" : "Copy URL"}</Button>
-    {target && <Button size="sm" variant="outline" disabled={preview.opening} onClick={() => void preview.open("_blank")}>
+    {ready && <Button size="sm" variant="outline" disabled={preview.opening} onClick={() => void preview.open("_blank")}>
       {preview.opening ? "Opening…" : "Open machine preview ↗"}</Button>}</div>
-    {!target && <p className="subtle">{servicesError ? "Published services could not be loaded." : !services ? "Checking published HTTP services…"
+    {!ready && <p className="subtle">{servicesError ? "Published services could not be loaded." : !services ? "Checking published HTTP services…"
       : candidates?.length ? "Name one enabled HTTP service web to select it for this address."
       : "Publish an HTTP or HTTPS service to preview this address."}</p>}
     <Callout error={error || preview.error} />
+    {controls}
   </section>
 }

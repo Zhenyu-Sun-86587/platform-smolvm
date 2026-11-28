@@ -37,7 +37,7 @@ func (s *Server) previewRoutes() {
 			if host == "" {
 				return registry.ErrNotFound
 			}
-			target, err := s.httpServiceForHost(r.Context(), host)
+			target, _, err := s.defaultHTTPSTarget(r.Context(), v.MachineID)
 			if err != nil {
 				return err
 			}
@@ -47,15 +47,20 @@ func (s *Server) previewRoutes() {
 		default:
 			return registry.ErrInvalid
 		}
-		key, err := registry.NewID("preview_")
-		if err != nil {
-			return err
-		}
-		s.tickets.Store(key, previewSession{Target: v.ID, CredentialID: p.CredentialID, PrincipalID: p.ID, Host: host, Scope: p.Scope, Expiry: time.Now().Add(30 * time.Second)})
-		time.AfterFunc(30*time.Second, func() { s.tickets.Delete(key) })
-		return write(w, 200, map[string]string{"ticket": key, "action": "https://" + host + "/.sandbox/session"})
+		return s.issuePreview(w, p, v.ID, host)
 	})
 }
+
+func (s *Server) issuePreview(w http.ResponseWriter, p auth.Principal, target, host string) error {
+	key, err := registry.NewID("preview_")
+	if err != nil {
+		return err
+	}
+	s.tickets.Store(key, previewSession{Target: target, CredentialID: p.CredentialID, PrincipalID: p.ID, Host: host, Scope: p.Scope, Expiry: time.Now().Add(30 * time.Second)})
+	time.AfterFunc(30*time.Second, func() { s.tickets.Delete(key) })
+	return write(w, 200, map[string]string{"ticket": key, "action": "https://" + host + "/.sandbox/session"})
+}
+
 func (s *Server) previewAuth(w http.ResponseWriter, r *http.Request, v service) (auth.Principal, bool, error) {
 	var p auth.Principal
 	if r.URL.Path == "/.sandbox/session" {

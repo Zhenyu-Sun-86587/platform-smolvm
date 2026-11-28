@@ -376,11 +376,36 @@ func (s *Server) tunnelAuthorized(w http.ResponseWriter, r *http.Request, v serv
 	return nil
 }
 func (s *Server) resolve(ctx context.Context, p auth.Principal, v service) (gateway.Backend, func(context.Context) error, func(), error) {
+	return s.resolveGuarded(ctx, p, v, nil)
+}
+
+func (s *Server) resolveGuarded(ctx context.Context, p auth.Principal, v service, guard func(context.Context) error) (gateway.Backend, func(context.Context) error, func(), error) {
 	var empty gateway.Backend
 	if !v.Enabled {
 		return empty, nil, nil, registry.ErrConflict
 	}
+	if v.Protocol == "ssh" {
+		sshRevision, err := s.sshIngressRevision(ctx, v.MachineID)
+		if err != nil {
+			return empty, nil, nil, err
+		}
+		previous := guard
+		guard = func(ctx context.Context) error {
+			if err := s.checkSSHIngress(ctx, v.MachineID, sshRevision); err != nil {
+				return err
+			}
+			if previous != nil {
+				return previous(ctx)
+			}
+			return nil
+		}
+	}
 	reauthorize := func(ctx context.Context) error {
+		if guard != nil {
+			if err := guard(ctx); err != nil {
+				return err
+			}
+		}
 		current, err := s.getService(ctx, v.ID)
 		if err != nil {
 			return err
@@ -437,6 +462,11 @@ func (s *Server) resolve(ctx context.Context, p auth.Principal, v service) (gate
 		observe(servicehealth.Diagnose(servicehealth.StageGuestManagement, nil))
 	}
 	checkBinding := func(ctx context.Context) error {
+		if guard != nil {
+			if err := guard(ctx); err != nil {
+				return err
+			}
+		}
 		if p.CredentialID != "" {
 			var active bool
 			err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM credentials c
@@ -576,12 +606,25 @@ func (s *Server) serviceHTTP(w http.ResponseWriter, r *http.Request, host string
 	if _, err := r.Cookie(previewCookie); err == http.ErrNoCookie && s.machineWebNavigation(w, r, host) {
 		return
 	}
-	v, err := s.httpServiceForHost(r.Context(), host)
+	mid := s.webMachine(host)
+	defaultEntrance := mid != ""
+	domain, custom := s.activeDomain(r.Context(), host)
+	if custom {
+		mid = domain.MachineID
+	}
+	var v service
+	var settings ingressSettings
+	var err error
+	if mid == "" {
+		v, err = s.httpServiceForHost(r.Context(), host)
+	} else {
+		v, settings, err = s.defaultHTTPSTarget(r.Context(), mid)
+	}
 	if err != nil {
 		w.Header().Set(gateway.ForwardingHeader, "not_started")
 		// Resolve ambiguity for an authorized caller without disclosing inventory
 		// or starting a Guest for anonymous visitors.
-		if mid := s.webMachine(host); mid != "" {
+		if mid != "" {
 			if p, _, authErr := s.authenticate(r); authErr == nil && p.Authorize("tunnel", mid) == nil {
 				fail(w, r, err)
 				return
@@ -604,7 +647,39 @@ func (s *Server) serviceHTTP(w http.ResponseWriter, r *http.Request, host string
 		fail(w, r, err)
 		return
 	}
-	b, check, end, err := s.resolve(r.Context(), p, v)
+	if defaultEntrance && s.botChallenge(w, r, mid, settings) {
+		return
+	}
+	var guard func(context.Context) error
+	if mid != "" {
+		guard = func(ctx context.Context) error {
+			if custom {
+				current, ok := s.activeDomain(ctx, host)
+				if !ok || current.ID != domain.ID {
+					return registry.ErrRevision
+				}
+			}
+			fresh, policy, err := s.defaultHTTPSTarget(ctx, mid)
+			if err != nil {
+				return err
+			}
+			if fresh.ID != v.ID || fresh.Revision != v.Revision || policy.Revision != settings.Revision {
+				return registry.ErrRevision
+			}
+			if defaultEntrance {
+				return s.checkBotAdmission(r, ctx, mid, settings)
+			}
+			return nil
+		}
+	}
+	var b gateway.Backend
+	var check func(context.Context) error
+	var end func()
+	if mid != "" && v.Protocol == "" {
+		b, check, end, err = s.resolveDefaultHTTPS(r.Context(), p, v, settings, guard)
+	} else {
+		b, check, end, err = s.resolveGuarded(r.Context(), p, v, guard)
+	}
 	if err != nil {
 		w.Header().Set(gateway.ForwardingHeader, "not_started")
 		fail(w, r, err)

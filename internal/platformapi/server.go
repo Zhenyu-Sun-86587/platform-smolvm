@@ -47,6 +47,7 @@ type Server struct {
 	leaseDeliveries sync.Map
 	uploadSlots     chan struct{}
 	serviceHealth   servicehealth.Tracker
+	ingress         ingressRuntime
 }
 
 func New(e *lifecycle.Engine, catalog *snapshots.Catalog, web http.Handler) *Server {
