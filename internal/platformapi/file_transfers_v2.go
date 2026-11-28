@@ -225,6 +225,13 @@ func (s *Server) mutateFileV2(w http.ResponseWriter, r *http.Request, endpoint f
 	var intent any
 	var target []byte
 	var effect func(*guestfiles.Session, func(int64)) (guestfiles.V2Receipt, error)
+	var uploadIntent *guestfiles.V2Write
+	var drop *desktopFileDrop
+	desktopHeaders := r.Header.Values(desktopDropSessionHeader)
+	if len(desktopHeaders) != 0 && (len(desktopHeaders) != 1 ||
+		access.guestGrant != "" || endpoint.suffix == "/operations" || !computerIdentifier.MatchString(desktopHeaders[0])) {
+		return registry.ErrInvalid
+	}
 	if endpoint.suffix == "/operations" {
 		operation, err := fileV2OperationIntent(r)
 		if err != nil {
@@ -242,7 +249,18 @@ func (s *Server) mutateFileV2(w http.ResponseWriter, r *http.Request, endpoint f
 		if err != nil {
 			return err
 		}
-		intent, target = upload, upload.Path
+		intent, target, uploadIntent = upload, upload.Path, &upload
+		if len(desktopHeaders) != 0 {
+			if upload.Follow {
+				return registry.ErrInvalid
+			}
+			upload.DesktopOwner = true
+			drop = &desktopFileDrop{session: desktopHeaders[0], upload: upload}
+			intent = struct {
+				guestfiles.V2Write
+				Session string `json:"desktop_session"`
+			}{upload, drop.session}
+		}
 		effect = func(session *guestfiles.Session, progress func(int64)) (guestfiles.V2Receipt, error) {
 			return session.WriteV2(upload, fileV2RequestBody{r.Body, http.NewResponseController(w)}, progress)
 		}
@@ -276,12 +294,12 @@ func (s *Server) mutateFileV2(w http.ResponseWriter, r *http.Request, endpoint f
 	defer cancel()
 	active := &fileV2ActiveTransfer{cancel: cancel}
 	defer fileV2Transfers.CompareAndDelete(key, active)
-	if upload, ok := intent.(guestfiles.V2Write); ok {
-		pending.Size = &upload.Size
-		pending.SHA256 = upload.SHA256
+	if uploadIntent != nil {
+		pending.Size = &uploadIntent.Size
+		pending.SHA256 = uploadIntent.SHA256
 	}
 
-	var expected registry.Binding
+	expected := registry.Binding{MachineID: machine}
 	raw, replay, err := s.DB.Mutate(ctx, env, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 		expected.ID, err = checkAccessRevision(ctx, tx, machine, env.ExpectedRevision, "")
 		if err != nil {
@@ -306,7 +324,7 @@ func (s *Server) mutateFileV2(w http.ResponseWriter, r *http.Request, endpoint f
 	if replay {
 		return s.writeFileV2Status(w, key, raw, false)
 	}
-	receipt, effectErr := s.runFileV2(ctx, access, expected, env.Epoch, effect, active)
+	receipt, effectErr := s.runFileV2(ctx, access, expected, env.Epoch, effect, active, drop)
 	pending.Bytes = active.bytes.Load()
 	pending.State = "completed"
 	if effectErr == nil {
@@ -332,13 +350,22 @@ func (s *Server) mutateFileV2(w http.ResponseWriter, r *http.Request, endpoint f
 }
 
 func (s *Server) runFileV2(ctx context.Context, access fileV2Authority, expected registry.Binding, epoch string,
-	effect func(*guestfiles.Session, func(int64)) (guestfiles.V2Receipt, error), active *fileV2ActiveTransfer) (guestfiles.V2Receipt, error) {
+	effect func(*guestfiles.Session, func(int64)) (guestfiles.V2Receipt, error), active *fileV2ActiveTransfer,
+	drop *desktopFileDrop) (guestfiles.V2Receipt, error) {
 	var empty guestfiles.V2Receipt
 	select {
 	case s.uploadSlots <- struct{}{}:
 		defer func() { <-s.uploadSlots }()
 	default:
 		return empty, &lifecycle.Failure{Code: "RESOURCE_EXHAUSTED", Message: "too many concurrent file transfers"}
+	}
+	var verifyDrop func(context.Context) error
+	if drop != nil {
+		var err error
+		verifyDrop, err = s.authorizeDesktopFileDrop(ctx, access.principal, expected, drop.session)
+		if err != nil {
+			return empty, err
+		}
 	}
 	check := func(ctx context.Context) error {
 		if err := access.check(ctx); err != nil {
@@ -350,6 +377,9 @@ func (s *Server) runFileV2(ctx context.Context, access fileV2Authority, expected
 		}
 		if control.ControlEpoch != epoch {
 			return registry.ErrControlEpoch
+		}
+		if verifyDrop != nil {
+			return verifyDrop(ctx)
 		}
 		return nil
 	}
@@ -364,6 +394,14 @@ func (s *Server) runFileV2(ctx context.Context, access fileV2Authority, expected
 	if binding.ID != expected.ID || binding.Generation != expected.Generation ||
 		expected.PowerState == registry.PowerRunning && binding.ExecutionRef() != expected.ExecutionRef() {
 		return empty, registry.ErrGeneration
+	}
+	if drop != nil {
+		if binding.ExecutionRef() != expected.ExecutionRef() {
+			return empty, registry.ErrGeneration
+		}
+		if err := s.checkDesktopDropTarget(ctx, binding, drop.upload); err != nil {
+			return empty, err
+		}
 	}
 	session, err := s.openFileV2(ctx, binding, check)
 	if err != nil {

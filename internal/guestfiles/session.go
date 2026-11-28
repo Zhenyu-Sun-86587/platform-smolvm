@@ -50,6 +50,7 @@ type Session struct {
 	reauthorize  func(context.Context) error
 	authorizedAt time.Time
 	version      int
+	desktopDrop  bool
 	v2Watch      sync.Once
 	cancelCause  context.CancelCauseFunc
 }
@@ -117,6 +118,7 @@ func open(ctx context.Context, conn net.Conn, reauthorize func(context.Context) 
 	if slices.Contains(pong.Capabilities, CapabilityV2) {
 		s.version = 2
 	}
+	s.desktopDrop = slices.Contains(pong.Capabilities, CapabilityDesktopDrop)
 	return s, nil
 }
 
