@@ -51,21 +51,29 @@ function installLoader() {
 function guestAPI(config) {
   const wire = vsockFetch(6001, 10000, "python3")
   return async (method, body) => {
-    const response = await wire(new URL(`/v1/guest/automation/${config.run_id}/${method}`, "http://guest-relay"), {
+    const url = new URL(`/v1/guest/automation/${config.run_id}/${method}`, "http://guest-relay")
+    const request = {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${config.proof}` },
       body: JSON.stringify(body ?? {}),
-      signal: AbortSignal.timeout(method === "tool" ? 120000 : 20000),
-    })
-    const value = await response.json().catch(error => {
-      if (response.ok) throw error
-      return {}
-    })
-    if (!response.ok) {
+    }
+    for (let attempt = 0; ; attempt++) {
+      const response = await wire(url, { ...request, signal: AbortSignal.timeout(method === "tool" ? 120000 : 20000) })
+      const value = await response.json().catch(error => {
+        if (response.ok) throw error
+        return {}
+      })
+      if (response.ok) return value
       const detail = value.error ?? value
+      // A relay authentication rejection occurs before dispatch. Retrying the
+      // launch handshake lets the verified connection settle without replaying
+      // the TypeScript program or a tool call.
+      if (method === "preflight" && response.status === 401 && detail.code === "UNAUTHENTICATED" && attempt < 4) {
+        await wait(250 * 2 ** attempt)
+        continue
+      }
       throw Object.assign(new Error(detail.message || `Automation ${method} failed (${response.status})`), detail, { status: response.status })
     }
-    return value
   }
 }
 
