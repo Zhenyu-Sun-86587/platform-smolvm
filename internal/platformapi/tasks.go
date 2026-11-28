@@ -22,6 +22,7 @@ type taskRequest struct {
 	TaskKey            string `json:"task_key,omitempty"`
 	ExpectedGeneration int64  `json:"expected_generation,omitempty"`
 	managedAgent       bool
+	managedAutomation  string
 }
 
 type taskView struct {
@@ -152,6 +153,10 @@ func (s *Server) listMachineTasks(w http.ResponseWriter, r *http.Request, id str
 }
 
 func (s *Server) readMachineTask(w http.ResponseWriter, r *http.Request, id, mid string, gen int64, raw []byte, revision, suffix string) error {
+	return s.readMachineTaskWithOutput(w, r, id, mid, gen, raw, revision, suffix, nil)
+}
+
+func (s *Server) readMachineTaskWithOutput(w http.ResponseWriter, r *http.Request, id, mid string, gen int64, raw []byte, revision, suffix string, output map[string]any) error {
 	m, err := s.DB.GetMachine(r.Context(), mid)
 	if err != nil {
 		return err
@@ -215,7 +220,12 @@ func (s *Server) readMachineTask(w http.ResponseWriter, r *http.Request, id, mid
 	if o == nil {
 		return errors.New("missing guest output record")
 	}
-	return write(w, 200, map[string]any{"data_base64": o.Data, "start": o.Start, "end": o.End, "next": o.Next, "gap": o.Gap, "complete": o.Complete, "dropped": o.Dropped})
+	if output == nil {
+		output = make(map[string]any, 7)
+	}
+	output["data_base64"], output["start"], output["end"], output["next"] = o.Data, o.Start, o.End, o.Next
+	output["gap"], output["complete"], output["dropped"] = o.Gap, o.Complete, o.Dropped
+	return write(w, 200, output)
 }
 
 func (s *Server) startTask(ctx context.Context, j *lifecycle.Job) error {
@@ -271,11 +281,14 @@ func (s *Server) startTask(ctx context.Context, j *lifecycle.Job) error {
 		return err
 	}
 	var managed *tasks.ManagedPayload
-	if req.managedAgent {
+	switch {
+	case req.managedAgent:
 		managed, err = s.prepareManagedAgentTask(ctx, j.Binding, req.Env, resolved.Values)
-		if err != nil {
-			return err
-		}
+	case req.managedAutomation != "":
+		managed, err = s.prepareManagedAutomationTask(ctx, j.Binding, req.managedAutomation, resolved.Values, lifecycle.JSON(resolved.Revision))
+	}
+	if err != nil {
+		return err
 	}
 	req.Env = resolved.Values
 	// Only the guest needs the hash of the process spec with resolved secrets.

@@ -171,24 +171,34 @@ func (trigger *TriggerSchema) version() error {
 // ValidateTriggerConfig checks the current provider schema for a trusted job
 // registration. A stale generated manifest is rejected before provider writes.
 func (s *Service) ValidateTriggerConfig(ctx context.Context, toolkit, slug, expectedHash string, config json.RawMessage) error {
-	if !toolkitSlug.MatchString(toolkit) || !catalogueSlug.MatchString(slug) ||
-		(expectedHash != "" && !hexHash.MatchString(expectedHash)) {
-		return registry.ErrInvalid
-	}
-	var trigger TriggerSchema
-	if err := s.Invoke(ctx, "trigger_schema", map[string]string{"slug": slug}, &trigger); err != nil {
+	trigger, err := s.ResolveTriggerSchema(ctx, toolkit, slug, expectedHash)
+	if err != nil {
 		return err
-	}
-	if trigger.Slug != slug || !strings.EqualFold(trigger.Toolkit, toolkit) {
-		return registry.ErrNotFound
-	}
-	if err := trigger.version(); err != nil {
-		return err
-	}
-	if expectedHash != "" && trigger.Hash != expectedHash {
-		return ErrToolSchemaChanged
 	}
 	return validateTriggerJSON(trigger.Config, config)
+}
+
+// ResolveTriggerSchema verifies the catalogue version used by a Job against
+// the current provider schema before using it for event validation.
+func (s *Service) ResolveTriggerSchema(ctx context.Context, toolkit, slug, expectedHash string) (TriggerSchema, error) {
+	var trigger TriggerSchema
+	if !toolkitSlug.MatchString(toolkit) || !catalogueSlug.MatchString(slug) ||
+		(expectedHash != "" && !hexHash.MatchString(expectedHash)) {
+		return trigger, registry.ErrInvalid
+	}
+	if err := s.Invoke(ctx, "trigger_schema", map[string]string{"slug": slug}, &trigger); err != nil {
+		return trigger, err
+	}
+	if trigger.Slug != slug || !strings.EqualFold(trigger.Toolkit, toolkit) {
+		return trigger, registry.ErrNotFound
+	}
+	if err := trigger.version(); err != nil {
+		return trigger, err
+	}
+	if expectedHash != "" && trigger.Hash != expectedHash {
+		return trigger, ErrToolSchemaChanged
+	}
+	return trigger, nil
 }
 
 // ValidatePayload checks a delivery against a pinned catalogue entry. A

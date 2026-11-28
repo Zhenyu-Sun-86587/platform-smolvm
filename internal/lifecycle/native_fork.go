@@ -144,6 +144,7 @@ func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
 		Admission            string `json:"admission"`
 		MemoryForkBackend    string `json:"memory_fork_backend"`
 		ManagedAgentSessions bool   `json:"managed_agent_sessions"`
+		ManagedAutomations   bool   `json:"managed_automations"`
 	}
 	if len(j.Op.Request) != 0 {
 		if err := json.Unmarshal(j.Op.Request, &input); err != nil {
@@ -177,11 +178,11 @@ func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
 		Submission: request, SourceDisks: inventory.ForkDisks(), SourceDisposition: registry.SourceDisposition(inventory.Inventory.SourceDisposition),
 	}
 	j.Intent.SourceTaskBinding = GuestBinding(j.Binding)
-	if input.ManagedAgentSessions {
+	if input.ManagedAgentSessions || input.ManagedAutomations {
 		if j.Binding.PowerState != registry.PowerRunning {
-			return j.fail(ctx, &Failure{"STATE_CONFLICT", "managed Agent fork requires a running source"})
+			return j.fail(ctx, &Failure{"STATE_CONFLICT", "managed fork requires a running source"})
 		}
-		j.Intent.Fork.AgentGate = &managedAgentFork{}
+		j.Intent.Fork.AgentGate = &managedAgentFork{CaptureAutomation: input.ManagedAutomations, AutomationOnly: input.ManagedAutomations && !input.ManagedAgentSessions}
 		if err := j.Stage(ctx, "managed_agent_prepare", ""); err != nil {
 			return err
 		}
@@ -353,7 +354,9 @@ func (j *Job) confirmNativeFork(ctx context.Context, control rt.NativeForkContro
 			observed := time.Now().UTC()
 			gate.CaptureObservedAt = &observed
 		}
-		result["managed_agent_sessions"] = gate.Sessions
+		if !gate.AutomationOnly {
+			result["managed_agent_sessions"] = gate.Sessions
+		}
 		if gate.CaptureObservedAt != nil {
 			result["vm_capture"] = map[string]any{"capture_id": progress.CaptureID, "observed_at": gate.CaptureObservedAt}
 		}
@@ -492,6 +495,8 @@ func (j *Job) recordForkProgress(ctx context.Context, step registry.TransitionRe
 func (j *Job) confirmForkChildren(ctx context.Context, control rt.NativeForkControl, receipt rt.OperationReceipt, step registry.TransitionRequest, result map[string]any) error {
 	proof := append([]rt.ForkDiskEvidence(nil), j.Intent.Fork.SourceDisks...)
 	var projections []forkVolumeProjection
+	var pausedChildren []registry.OperationChild
+	gate := j.Intent.Fork.AgentGate
 	ready, failed := 0, 0
 	for _, child := range j.Op.Children {
 		if child.State == "ready" {
@@ -533,6 +538,9 @@ func (j *Job) confirmForkChildren(ctx context.Context, control rt.NativeForkCont
 				continue
 			}
 			step.ForkChildren = append(step.ForkChildren, change)
+			if gate != nil && gate.CaptureAutomation {
+				pausedChildren = append(pausedChildren, child)
+			}
 			if projection != nil {
 				projections = append(projections, *projection)
 			}
@@ -542,8 +550,13 @@ func (j *Job) confirmForkChildren(ctx context.Context, control rt.NativeForkCont
 			conflict = &Failure{"RECOVERY_REQUIRED", "Worker returned an unrecognized child phase"}
 		}
 	}
-	if len(projections) != 0 {
+	if len(projections) != 0 || len(pausedChildren) != 0 {
 		step.Apply = func(ctx context.Context, tx *sql.Tx) error {
+			for _, child := range pausedChildren {
+				if err := j.savePausedForkAutomations(ctx, tx, child.MachineID, gate.Automations); err != nil {
+					return err
+				}
+			}
 			for _, projection := range projections {
 				for _, product := range projection.volumes {
 					child := projection.child
@@ -556,6 +569,12 @@ func (j *Job) confirmForkChildren(ctx context.Context, control rt.NativeForkCont
 			return nil
 		}
 	}
+	if gate != nil && gate.CaptureAutomation {
+		result["paused_automations"] = ready * len(gate.Automations)
+		result["automation_restore_command"] = "sandboxctl run restart JOB"
+		step.Result = JSON(result)
+	}
+
 	if ready > 0 {
 		step.Effect = registry.EffectPartial
 		if j.Op.Kind == rt.IndependentFork {

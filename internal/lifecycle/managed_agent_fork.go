@@ -6,16 +6,20 @@ import (
 	"time"
 
 	"sandbox-platform/internal/agents"
+	"sandbox-platform/internal/automation"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/tasks"
 )
 
 type managedAgentFork struct {
-	Ready             bool            `json:"ready"`
-	PreparedAt        time.Time       `json:"prepared_at,omitempty"`
-	CaptureObservedAt *time.Time      `json:"capture_observed_at,omitempty"`
-	Sessions          []capturedAgent `json:"sessions"`
+	Ready             bool                   `json:"ready"`
+	PreparedAt        time.Time              `json:"prepared_at,omitempty"`
+	CaptureObservedAt *time.Time             `json:"capture_observed_at,omitempty"`
+	Sessions          []capturedAgent        `json:"sessions"`
+	CaptureAutomation bool                   `json:"capture_automation,omitempty"`
+	AutomationOnly    bool                   `json:"automation_only,omitempty"`
+	Automations       []automation.JobRecord `json:"automations,omitempty"`
 }
 
 type capturedAgent struct {
@@ -141,14 +145,22 @@ func (j *Job) prepareAgentForkSource(ctx context.Context) error {
 			return err
 		}
 	}
-	reply, err := j.Call(ctx, j.Binding, tasks.Request{Method: "prepare_managed_fork", OperationID: j.Op.ID})
+	gate := j.Intent.Fork.AgentGate
+	policy := ""
+	if gate.CaptureAutomation {
+		policy = "agents_and_automations"
+		if gate.AutomationOnly {
+			policy = "automations"
+		}
+	}
+	reply, err := j.Call(ctx, j.Binding, tasks.Request{Method: "prepare_managed_fork", OperationID: j.Op.ID, Policy: policy})
 	if err != nil {
 		return err
 	}
 	capture := reply.Capture
 	if capture == nil || !capture.Ready || capture.ReadyAt == nil || capture.Source != *binding ||
-		capture.OperationID != j.Op.ID || capture.Purpose != "managed_agent_fork" {
-		return &Failure{"CAPABILITY_NOT_VERIFIED", "source did not prove its managed Agent cgroups frozen"}
+		capture.OperationID != j.Op.ID || capture.Purpose != "managed_agent_fork" || capture.Policy != policy {
+		return &Failure{"CAPABILITY_NOT_VERIFIED", "source did not prove its selected managed cgroups frozen"}
 	}
 	guest, ok := j.Runtime.(rt.NativeGuestControl)
 	if !ok {
@@ -168,7 +180,17 @@ func (j *Job) prepareAgentForkSource(ctx context.Context) error {
 	seen := map[string]bool{}
 	for _, frozen := range capture.Frozen {
 		payload := frozen.ManagedPayload
-		if payload == nil || seen[payload.SessionID] {
+		if payload != nil && payload.AutomationRunID != "" {
+			if !gate.CaptureAutomation || seen[payload.AutomationRunID] {
+				return &Failure{"CAPABILITY_NOT_VERIFIED", "unexpected frozen Automation identity"}
+			}
+			if err := j.verifyFrozenAutomation(ctx, frozen); err != nil {
+				return err
+			}
+			seen[payload.AutomationRunID] = true
+			continue
+		}
+		if payload == nil || gate.AutomationOnly || seen[payload.SessionID] {
 			return &Failure{"CAPABILITY_NOT_VERIFIED", "frozen payload has no unique Session identity"}
 		}
 		seen[payload.SessionID] = true
@@ -189,7 +211,13 @@ func (j *Job) prepareAgentForkSource(ctx context.Context) error {
 		sessions = append(sessions, capturedAgent{SessionID: session.ID, RequestID: session.RequestID, Harness: session.Harness,
 			Model: session.Model, Effort: session.Effort, Cwd: session.Cwd, AccountID: session.AccountID, Boundary: session.Boundary})
 	}
-	gate := j.Intent.Fork.AgentGate
+	if gate.CaptureAutomation {
+		var err error
+		gate.Automations, err = j.captureAutomationDefinitions(ctx, seen)
+		if err != nil {
+			return err
+		}
+	}
 	gate.Ready, gate.PreparedAt, gate.Sessions = true, *capture.ReadyAt, sessions
 	return nil
 }

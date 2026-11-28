@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+prefix=/opt/sandbox-automation
+PATH="$prefix/python/bin:$prefix/bin:$PATH"
+export PATH
+exec "$prefix/bin/node" --disable-warning=ExperimentalWarning "$prefix/runner.mjs" "$@"
