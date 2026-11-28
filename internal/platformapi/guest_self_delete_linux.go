@@ -17,7 +17,7 @@ func (s *Server) guestSelfDeleteRoutes(mux *http.ServeMux, peer auth.AttestedGue
 		if err := decode(r, &input); err != nil {
 			return err
 		}
-		if !input.Confirm || r.URL.RawQuery != "" {
+		if !input.Confirm || r.URL.RawQuery != "" || len(r.Header.Values("X-Guest-Target-Machine")) != 0 {
 			return registry.ErrInvalid
 		}
 
