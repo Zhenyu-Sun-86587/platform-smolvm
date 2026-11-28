@@ -26,7 +26,7 @@ func (s *Server) RegisterComposioToolRoutes(tools *composio.ToolService) {
 	s.composioRoute("GET "+base+"/catalogue", auth.ActionRead, func(w http.ResponseWriter, r *http.Request, actor auth.Principal) error {
 		query := r.URL.Query()
 		format := query.Get("format")
-		if format != "" && format != "typescript" {
+		if format != "" && format != "typescript" && format != "automation-typescript" {
 			return registry.ErrInvalid
 		}
 		catalogue, err := tools.Catalogue(r.Context(), actor.ID, query.Get("toolkit"), query.Get("connection"))
@@ -38,9 +38,15 @@ func (s *Server) RegisterComposioToolRoutes(tools *composio.ToolService) {
 			w.WriteHeader(http.StatusNotModified)
 			return nil
 		}
-		if format == "typescript" {
+		if format == "typescript" || format == "automation-typescript" {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			_, err := w.Write([]byte(catalogue.TypeScript()))
+			var source string
+			if format == "automation-typescript" {
+				source = catalogue.AutomationTypeScript()
+			} else {
+				source = catalogue.TypeScript()
+			}
+			_, err := w.Write([]byte(source))
 			return err
 		}
 		return write(w, http.StatusOK, catalogue)
