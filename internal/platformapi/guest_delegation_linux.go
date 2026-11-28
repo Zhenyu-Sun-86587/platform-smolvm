@@ -96,10 +96,10 @@ func (s *Server) guestDelegationRoutes(mux *http.ServeMux, peer auth.AttestedGue
 		if r.PathValue("machine") == peer.MachineID {
 			return auth.ErrForbidden
 		}
-		return s.guestDelete(w, r, peer, secret, r.PathValue("machine"))
+		return s.guestCleanup(w, r, peer, secret, "delete")
 	}))
-	mux.HandleFunc("DELETE /v1/guest/self", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
-		return s.guestDelete(w, r, peer, secret, peer.MachineID)
+	mux.HandleFunc("POST /v1/machines/{machine}/stop", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
+		return s.guestCleanup(w, r, peer, secret, "stop")
 	}))
 	mux.HandleFunc("GET /v1/operations/{operation}", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
 		caller, err := s.Auth.AuthenticateGuestCredential(r.Context(), peer, secret)
@@ -240,22 +240,22 @@ func (s *Server) guestFork(w http.ResponseWriter, r *http.Request, peer auth.Att
 	return s.accept(w, r, auth.Principal{ID: caller.ID}, request, accept)
 }
 
-func (s *Server) guestDelete(w http.ResponseWriter, r *http.Request, peer auth.AttestedGuestContext, secret, target string) error {
+func (s *Server) guestCleanup(w http.ResponseWriter, r *http.Request, peer auth.AttestedGuestContext, secret, kind string) error {
+	target := r.PathValue("machine")
 	caller, err := s.Auth.AuthenticateGuest(r.Context(), peer, secret, auth.GuestDelete, target)
 	if err != nil {
 		return err
 	}
 	var input struct {
 		ExpectedGeneration int64 `json:"expected_generation"`
-		Confirm            bool  `json:"confirm,omitempty"`
 	}
 	if err := decode(r, &input); err != nil {
 		return err
 	}
-	if input.ExpectedGeneration < 1 || target == peer.MachineID && !input.Confirm {
+	if input.ExpectedGeneration < 1 {
 		return registry.ErrInvalid
 	}
-	return s.accept(w, r, auth.Principal{ID: caller.ID}, input, registry.AcceptRequest{Kind: "delete",
+	return s.accept(w, r, auth.Principal{ID: caller.ID}, input, registry.AcceptRequest{Kind: kind,
 		MachineID: target, ExpectedGeneration: input.ExpectedGeneration, AdmitGuest: s.guestOperationAdmission(peer, secret, caller, 0)})
 }
 

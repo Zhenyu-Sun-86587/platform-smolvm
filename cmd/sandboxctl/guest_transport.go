@@ -116,7 +116,7 @@ func guestCredentialFor(req *http.Request) guestCredentialSelector {
 			return guestCredentialSelector{Action: "machine.create"}
 		case target == "":
 			return guestCredentialSelector{Action: "machine.list"}
-		case suffix == "" && req.Method == http.MethodDelete:
+		case suffix == "" && req.Method == http.MethodDelete || suffix == "stop" && req.Method == http.MethodPost:
 			return guestCredentialSelector{Action: "machine.delete", Target: target}
 		case suffix == "":
 			return guestCredentialSelector{Action: "machine.read", Target: target}
@@ -133,10 +133,6 @@ func guestCredentialFor(req *http.Request) guestCredentialSelector {
 		return guestCredentialSelector{Action: "machine.task", Target: req.Header.Get("X-Guest-Target-Machine")}
 	case "operations":
 		return guestCredentialSelector{Operation: target}
-	case "guest":
-		if target == "self" {
-			return guestCredentialSelector{Action: "machine.delete", Target: req.Header.Get("X-Guest-Target-Machine")}
-		}
 	}
 	return guestCredentialSelector{}
 }
