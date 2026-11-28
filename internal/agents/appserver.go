@@ -267,8 +267,9 @@ func discover(ctx context.Context) Response {
 	reply := Response{Harnesses: []HarnessDescriptor{{Harness: "codex"}, {
 		Harness: "claude", Reason: "Official Agent SDK bridge is unavailable",
 	}, {Harness: "antigravity", Reason: "ACP bridge is unavailable"}}}
-	if rex, err := defaultRex().probe(ctx); err == nil {
-		reply.Rex = &rex
+	rex := defaultRex()
+	if info, err := rex.probe(ctx); err == nil {
+		reply.Rex = &info
 	}
 	version, err := codexVersion(ctx, "codex", os.Environ())
 	reply.Harnesses[0].InstalledVersion = version

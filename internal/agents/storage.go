@@ -172,7 +172,7 @@ func (s *diskState) view(dir string, r Request) (Response, error) {
 			id := fmt.Sprintf("turn_%d", ordinal)
 			turn := s.Turns[id]
 			if turn != nil && turn.FinishedAt != nil && uint64(ordinal) > r.AfterSeq {
-				sums = append(sums, Summary{SessionID: s.Session.ID, MachineID: s.Session.MachineID,
+				sums = append(sums, Summary{Ordinal: uint64(ordinal), SessionID: s.Session.ID, MachineID: s.Session.MachineID,
 					TurnID: id, Harness: s.Session.Harness, Model: s.Session.Model, FinishedAt: *turn.FinishedAt,
 					FinishReason: turn.FinishReason, DurationMS: turn.FinishedAt.Sub(turn.StartedAt).Milliseconds(),
 					Usage: s.summaryUsage(turn), HasError: turn.Error != ""})

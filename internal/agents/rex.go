@@ -10,7 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -59,7 +61,7 @@ func (r rexClient) run(ctx context.Context, input any, out any, args ...string) 
 	return json.Unmarshal(raw, out)
 }
 
-func (r rexClient) probe(ctx context.Context) (RexVersion, error) {
+func (r *rexClient) probe(ctx context.Context) (RexVersion, error) {
 	var version RexVersion
 	withVersion := exec.CommandContext(ctx, r.binary, "version")
 	local, err := withVersion.Output()
@@ -71,12 +73,8 @@ func (r rexClient) probe(ctx context.Context) (RexVersion, error) {
 		!strings.HasPrefix(lines[3], "api: revision 19 ") {
 		return version, errors.New("Rex client release identity mismatch")
 	}
-	var status struct {
-		Endpoint string `json:"endpoint"`
-	}
-	if err := r.run(ctx, nil, &status, "server", "status", "--json"); err != nil ||
-		!strings.HasPrefix(status.Endpoint, "unix:///") {
-		return version, errors.New("Rex is unavailable on a local Unix socket")
+	if err := r.resolveLocalServer(ctx); err != nil {
+		return version, err
 	}
 	if err := r.run(ctx, nil, &version, "api", "call", "server.version"); err != nil ||
 		version.Version != rexRelease || version.Commit != rexCommit || version.APIRevision != rexRevision || version.Dirty {
@@ -100,6 +98,71 @@ func (r rexClient) probe(ctx context.Context) (RexVersion, error) {
 		}
 	}
 	return version, nil
+}
+
+func (r *rexClient) resolveLocalServer(ctx context.Context) error {
+	local := func(client rexClient) bool {
+		var status struct {
+			Endpoint string `json:"endpoint"`
+		}
+		if err := client.run(ctx, nil, &status, "server", "status", "--json"); err != nil {
+			return false
+		}
+		return strings.HasPrefix(status.Endpoint, "unix:///")
+	}
+	if local(*r) {
+		return nil
+	}
+	if r.server != "" {
+		return errors.New("configured Rex Unix socket is unavailable")
+	}
+	uid := os.Geteuid()
+	stateHome := os.Getenv("XDG_STATE_HOME")
+	home, _ := os.UserHomeDir()
+	if stateHome == "" {
+		stateHome = filepath.Join(home, ".local", "state")
+	}
+	runtimeDirs := []string{
+		os.Getenv("REX_RUNTIME_DIR"),
+		filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "rex"),
+		filepath.Join("/run/user", strconv.Itoa(uid), "rex"),
+		filepath.Join(stateHome, "rex", "run"),
+	}
+	for _, dir := range runtimeDirs {
+		endpoint := rexRuntimeEndpoint(dir, uid)
+		if endpoint == "" {
+			continue
+		}
+		selected := *r
+		selected.server = endpoint
+		if local(selected) {
+			r.server = endpoint
+			return nil
+		}
+	}
+	return errors.New("Rex is unavailable on a local Unix socket")
+}
+
+// The Task runner may omit XDG_RUNTIME_DIR from its process environment.
+func rexRuntimeEndpoint(dir string, uid int) string {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return ""
+	}
+	socket := filepath.Join(dir, "server.sock")
+	for _, path := range []string{dir, socket} {
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode().Perm()&0022 != 0 {
+			return ""
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || int(stat.Uid) != uid {
+			return ""
+		}
+		if (path == socket && info.Mode().Type() != os.ModeSocket) || (path != socket && !info.IsDir()) {
+			return ""
+		}
+	}
+	return "unix://" + socket
 }
 
 func (r rexClient) open(ctx context.Context, cfg Config) (sessionID, blockID string, err error) {
