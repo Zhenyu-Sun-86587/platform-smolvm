@@ -9,6 +9,7 @@ import (
 
 func (c *client) vmSnapshotCommands() []*cobra.Command {
 	var label, purpose string
+	var captureAutomations, requireAutomations bool
 	capture := sub("capture-vm MACHINE", "Capture a verified full VM state point", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		if purpose != "recovery" && purpose != "clone" {
 			return errors.New("--purpose must be recovery or clone")
@@ -17,23 +18,33 @@ func (c *client) vmSnapshotCommands() []*cobra.Command {
 		if err != nil {
 			return err
 		}
-		return c.mutation(cmd, http.MethodPost, res("machines", m.ID)+"/snapshots", map[string]any{
+		body := map[string]any{
 			"expected_generation": m.Generation, "capture_mode": "vm", "purpose": purpose, "label": label,
-		}, m.Revision)
+		}
+		if captureAutomations {
+			body["managed_automations"] = true
+		}
+		return c.mutation(cmd, http.MethodPost, res("machines", m.ID)+"/snapshots", body, m.Revision)
 	})
 	capture.Flags().StringVar(&label, "label", "", "Snapshot label")
 	capture.Flags().StringVar(&purpose, "purpose", "recovery", "Snapshot purpose (recovery or clone)")
+	capture.Flags().BoolVar(&captureAutomations, "managed-automations", false, "Save managed Automations for paused restore")
 
 	var restorePolicy, rollbackPolicy string
 	restore := sub("restore-vm SNAPSHOT NAME", "Create a machine from a verified full VM state point", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
 		if err := validateVMRestore(args[0], restorePolicy); err != nil {
 			return err
 		}
-		return c.mutation(cmd, http.MethodPost, "restores", map[string]string{
+		body := map[string]any{
 			"snapshot_id": args[0], "name": args[1], "require_capture_mode": "vm", "volume_restore_policy": restorePolicy,
-		}, 0)
+		}
+		if requireAutomations {
+			body["managed_automations"] = true
+		}
+		return c.mutation(cmd, http.MethodPost, "restores", body, 0)
 	})
 	restore.Flags().StringVar(&restorePolicy, "volume-restore-policy", "clone_conflicts", "VM volume policy (exact or clone_conflicts)")
+	restore.Flags().BoolVar(&requireAutomations, "managed-automations", false, "Require a Snapshot saved with managed Automations")
 	rollback := sub("rollback-vm MACHINE SNAPSHOT", "Replace a machine execution from a verified full VM state point", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
 		if err := validateVMRestore(args[1], rollbackPolicy); err != nil {
 			return err

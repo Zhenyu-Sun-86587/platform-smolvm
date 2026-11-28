@@ -26,6 +26,7 @@ type copyRequest struct {
 	Labels                map[string]string      `json:"labels,omitempty"`
 	CaptureMode           snapshots.CaptureMode  `json:"capture_mode,omitempty"`
 	RequireCaptureMode    snapshots.CaptureMode  `json:"require_capture_mode,omitempty"`
+	ManagedAutomations    bool                   `json:"managed_automations,omitempty"`
 	FromSnapshot          string                 `json:"from_snapshot,omitempty"`
 	SnapshotName          string                 `json:"snapshot_name,omitempty"`
 	SnapshotVersion       string                 `json:"snapshot_version,omitempty"`
@@ -127,6 +128,9 @@ func (s *Server) snapshotRoutes() {
 			}
 			switch kind {
 			case "snapshot":
+				if v.ManagedAutomations && v.CaptureMode != snapshots.CaptureVM {
+					return &lifecycle.Failure{Code: "CAPTURE_MODE_CONFLICT", Message: "managed Automations require a full VM state point"}
+				}
 				if v.Name != "" {
 					if !snapshots.ValidName(v.Name) || v.ExpectedAliasRevision < 0 {
 						return registry.ErrInvalid
@@ -160,6 +164,9 @@ func (s *Server) snapshotRoutes() {
 					return registry.ErrInvalid
 				}
 			case "clone":
+				if v.ManagedAutomations {
+					return registry.ErrInvalid
+				}
 				if v.CopyPolicy != "" && v.CopyPolicy != "managed_clean" {
 					return registry.ErrInvalid
 				}
@@ -214,6 +221,9 @@ func (s *Server) snapshotRoutes() {
 				if v.RequireCaptureMode == snapshots.CaptureVM && item.VM == nil {
 					return &lifecycle.Failure{Code: "CAPTURE_MODE_CONFLICT", Message: "this action requires a full VM state point"}
 				}
+				if v.ManagedAutomations && !item.ManagedAutomations {
+					return managedAutomationPolicyMismatch()
+				}
 				req.OnAccepted = func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
 					return snapshots.PinLocal(ctx, tx, item.ID, op.ID)
 				}
@@ -223,6 +233,9 @@ func (s *Server) snapshotRoutes() {
 					}
 					if item.MachineID != mid {
 						return registry.ErrConflict
+					}
+					if item.ManagedAutomations {
+						return &lifecycle.Failure{Code: "MANAGED_AUTOMATION_ROLLBACK_UNSUPPORTED", Message: "restore this managed Automation snapshot to a new machine"}
 					}
 					if v.Disposition != "" || v.OldStatePolicy != "" || v.ExpectedGeneration < 1 ||
 						(v.VolumeRestorePolicy != "" && v.VolumeRestorePolicy != rt.RestoreExact &&
