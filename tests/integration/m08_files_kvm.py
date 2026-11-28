@@ -202,6 +202,8 @@ def test_guest_authority(platform, target, execution, probe_binary):
     })
     assert status == 200, status
     token = json.loads(body)["token"]
+    control_status, _ = guest_request(platform, source_execution, probe, "GET", "control", token=token)
+    assert control_status == 200, ("M01 verifies the delegated credential", control_status)
     params = urlencode({"path": target_file})
     route = f"machines/{target}/files/v2/read?" + params
     capability_route = f"machines/{target}/files/v2/capabilities"

@@ -72,13 +72,25 @@ try {
     await call("Input.dispatchKeyEvent", { type: "keyDown", key: value, code, modifiers, windowsVirtualKeyCode: virtualKey })
     await call("Input.dispatchKeyEvent", { type: "keyUp", key: value, code, modifiers, windowsVirtualKeyCode: virtualKey })
   }
-  const go = async path => {
-    await until("file browser address", () => evaluate("(() => { " +
-      "const input = document.querySelector('input[aria-label=\"Guest directory\"]'); if (!input) return false; " +
-      "input.focus(); input.select(); return true; })()"))
-    await call("Input.insertText", { text: path })
-    await key("Enter", "Enter", 13)
-    await until(path, () => evaluate("Array.from(document.querySelectorAll('footer code')).some(e => e.textContent === " + quote(path) + ")"))
+  const go = async destination => {
+    const address = "document.querySelector('section[aria-labelledby=\"guest-files-title\"] footer code')?.textContent"
+    let path = await until("loaded file browser", async () =>
+      await evaluate("Boolean(document.querySelector('[aria-label=\"Guest file listing\"][data-loaded=true]'))") && evaluate(address))
+    while (path !== destination) {
+      const prefix = path === "/" ? path : path + "/"
+      let next
+      if (destination.startsWith(prefix)) {
+        const basename = destination.slice(prefix.length).split("/")[0]
+        await until(basename, () => evaluate("(row => { if (row) { row.dispatchEvent(new MouseEvent('dblclick',{bubbles:true})); return true } })(" + fileRow(basename) + ")"))
+        next = prefix + basename
+      } else {
+        const parent = "document.querySelector('button[aria-label=\"Parent directory\"]:enabled')"
+        await until("Parent directory", () => evaluate("(b => { if (b) { b.click(); return true } })(" + parent + ")"))
+        next = path.slice(0, path.lastIndexOf("/")) || "/"
+      }
+      await until(next, async () => await evaluate(address) === next)
+      path = next
+    }
   }
   const choose = async (name, add = false) => {
     await until(name, () => evaluate("(row => { if (row) { row.focus(); row.dispatchEvent(new MouseEvent('click'," +
