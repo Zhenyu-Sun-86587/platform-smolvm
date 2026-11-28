@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"sandbox-platform/internal/runtime/customsmolvm"
+	"sandbox-platform/internal/storage"
 
 	"gopkg.in/yaml.v3"
 )
@@ -58,11 +59,12 @@ type Config struct {
 		ClientCAKey    string `yaml:"client_ca_key_file"`
 	}
 	Storage struct {
-		MinBytes   uint64 `yaml:"minimum_free_bytes"`
-		MinPercent int    `yaml:"minimum_free_percent"`
-		Encoding   string `yaml:"snapshot_encoding"`
-		KeyID      string `yaml:"manifest_signing_key_id"`
-		KeyFile    string `yaml:"manifest_signing_key_file"`
+		MinBytes   uint64            `yaml:"minimum_free_bytes"`
+		MinPercent int               `yaml:"minimum_free_percent"`
+		Encoding   string            `yaml:"snapshot_encoding"`
+		KeyID      string            `yaml:"manifest_signing_key_id"`
+		KeyFile    string            `yaml:"manifest_signing_key_file"`
+		Silo       *storage.S3Config `yaml:"silo,omitempty" json:"-"`
 		Trusted    []struct {
 			ID   string `yaml:"key_id"`
 			File string `yaml:"public_key_file"`
@@ -159,6 +161,11 @@ func Load(path string) (Config, error) {
 	}
 	if c.Version != 1 || c.Runtime.Version != "1.37.1" || c.Tasks.Protocol != 1 || c.Storage.Encoding != "standalone" {
 		return c, errors.New("unsupported platform, runtime, task protocol or snapshot format")
+	}
+	if c.Storage.Silo != nil {
+		if err := c.Storage.Silo.Validate(); err != nil {
+			return c, fmt.Errorf("invalid storage.silo: %w", err)
+		}
 	}
 	if err := c.validateCredentialProxies(); err != nil {
 		return c, err

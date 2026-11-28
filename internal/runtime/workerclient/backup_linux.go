@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -17,11 +18,20 @@ type BackupCapture struct {
 }
 
 type BackupSelection struct {
-	ID             string          `json:"backup_id"`
-	Reader         string          `json:"state_reader_id"`
-	Captures       []BackupCapture `json:"-"`
-	Generations    []string        `json:"generation_ids"`
-	BundleManifest json.RawMessage `json:"bundle_manifest"`
+	ID                   string          `json:"backup_id"`
+	Reader               string          `json:"state_reader_id"`
+	Captures             []BackupCapture `json:"-"`
+	Generations          []string        `json:"generation_ids"`
+	BundleManifest       json.RawMessage `json:"bundle_manifest"`
+	RequireMemberDigests bool            `json:"require_member_digests,omitempty"`
+}
+
+// UnsupportedBackupDigests recognizes a pre-transfer Worker without weakening
+// the validation of its other backup input.
+func UnsupportedBackupDigests(err error) bool {
+	var fault *Fault
+	return errors.As(err, &fault) && fault.Code == "E_INVALID_REQUEST" &&
+		strings.Contains(fault.Message, "unknown field `require_member_digests`")
 }
 
 func (c Client) PrepareBackup(ctx context.Context, selected BackupSelection) (*os.File, string, error) {

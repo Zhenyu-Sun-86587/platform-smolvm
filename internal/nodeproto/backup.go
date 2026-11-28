@@ -30,10 +30,11 @@ func ValidMember(member string) bool {
 }
 
 type BackupSelection struct {
-	ID          string                       `json:"backup_id"`
-	Reader      string                       `json:"state_reader_id"`
-	Captures    []workerclient.BackupCapture `json:"captures"`
-	Generations []string                     `json:"generation_ids"`
+	ID                   string                       `json:"backup_id"`
+	Reader               string                       `json:"state_reader_id"`
+	Captures             []workerclient.BackupCapture `json:"captures"`
+	Generations          []string                     `json:"generation_ids"`
+	RequireMemberDigests bool                         `json:"require_member_digests,omitempty"`
 }
 type BackupMember struct {
 	ID     string `json:"backup_id"`

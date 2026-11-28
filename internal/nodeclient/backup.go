@@ -106,7 +106,7 @@ func backupStream[T any](ctx context.Context, a *Adapter, path string, in T) (_ 
 }
 
 func (a *Adapter) BackupManifest(ctx context.Context, in wc.BackupSelection) (io.ReadCloser, string, error) {
-	r, size, d, err := backupStream(ctx, a, nodeproto.BackupManifestPath, nodeproto.BackupSelection{ID: in.ID, Reader: in.Reader, Captures: in.Captures, Generations: in.Generations})
+	r, size, d, err := backupStream(ctx, a, nodeproto.BackupManifestPath, nodeproto.BackupSelection{ID: in.ID, Reader: in.Reader, Captures: in.Captures, Generations: in.Generations, RequireMemberDigests: in.RequireMemberDigests})
 	if err == nil && (!nodeproto.ValidDigest(d) || size > 16<<20) {
 		r.Close()
 		return nil, "", errors.New("invalid pinned manifest receipt")

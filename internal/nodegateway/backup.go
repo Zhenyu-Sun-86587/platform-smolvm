@@ -124,8 +124,11 @@ func (s *Server) registerBackups(mux *http.ServeMux) {
 		if err != nil {
 			return backupSource{}, err
 		}
-		f, d, err := r.Worker.PrepareBackup(ctx, wc.BackupSelection{ID: in.ID, Reader: r.Reader, Captures: in.Captures, Generations: in.Generations, BundleManifest: raw})
+		f, d, err := r.Worker.PrepareBackup(ctx, wc.BackupSelection{ID: in.ID, Reader: r.Reader, Captures: in.Captures, Generations: in.Generations, BundleManifest: raw, RequireMemberDigests: in.RequireMemberDigests})
 		if err != nil {
+			if in.RequireMemberDigests && wc.UnsupportedBackupDigests(err) {
+				return backupSource{}, rt.ErrUnsupported
+			}
 			return backupSource{}, err
 		}
 		info, err := f.Stat()
