@@ -89,6 +89,7 @@ func TestM03AccountAndHostBoundManagementPaths(t *testing.T) {
 	t.Setenv("SANDBOX_GITHUB_OAUTH_CLIENT_ID", "m03-fixture")
 	t.Setenv("SANDBOX_GITHUB_OAUTH_CLIENT_SECRET_FILE", keyPath)
 	configured := New(lifecycle.New(db, rt.NewResolver(nil, nil), cfg), &snapshots.Catalog{DB: db, Stage: state}, nil)
+	cap = accounts.Capabilities{}
 	call(configured, "GET", gitPath+"/capabilities", "", "", "", 200, &cap)
 	if cap.BrowserLogin != "configured" || cap.ReasonCode != "" || len(cap.AuthTypes) != 2 {
 		t.Fatal("configured GitHub capability", cap)
