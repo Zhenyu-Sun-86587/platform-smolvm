@@ -2,7 +2,9 @@ package workerclient
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/netip"
 
 	rt "sandbox-platform/internal/runtime"
@@ -91,7 +93,74 @@ func NetworkTransferMethod(method string) bool {
 	}
 }
 
+// TransferReservation identifies the address that must be held before the
+// target starts. TargetWorkerID is checked by Node before touching IPAM.
+type TransferReservation struct {
+	TargetWorkerID string     `json:"target_worker_id"`
+	Expected       Execution  `json:"expected"`
+	OperationID    string     `json:"operation_id"`
+	RequestDigest  string     `json:"request_digest"`
+	NetworkID      string     `json:"network_id"`
+	MigrationID    string     `json:"migration_id"`
+	Mode           string     `json:"mode"`
+	PrivateAddress netip.Addr `json:"private_ipv4"`
+	GuestAddress   netip.Addr `json:"guest_ipv4"`
+}
+
+type TransferReservationReceipt struct {
+	AttachmentID   string     `json:"attachment_id"`
+	OperationID    string     `json:"operation_id"`
+	InstanceID     string     `json:"instance_id"`
+	NetworkID      string     `json:"network_id"`
+	RouteDomainID  string     `json:"route_domain_id"`
+	Mode           string     `json:"mode"`
+	PrivateAddress netip.Addr `json:"private_ipv4"`
+	GuestAddress   netip.Addr `json:"guest_ipv4"`
+	Revision       int64      `json:"revision"`
+	State          string     `json:"state"`
+}
+
+func transferResourceKey(instance, label string) string {
+	digest := sha256.Sum256([]byte(instance + "\x00" + label + "\x000"))
+	return fmt.Sprintf("%s-%x", label, digest[:16])
+}
+
+func VerifyTransferReservation(in TransferReservation, out TransferReservationReceipt) bool {
+	return out.AttachmentID == transferResourceKey(in.Expected.InstanceID, "net") &&
+		out.OperationID == in.OperationID && out.InstanceID == in.Expected.InstanceID &&
+		out.NetworkID == in.NetworkID && out.RouteDomainID != "" && out.Mode == in.Mode &&
+		out.PrivateAddress == in.PrivateAddress && out.GuestAddress == in.GuestAddress &&
+		out.Revision >= 1 && out.State == "reserved"
+}
+
+func (c Client) ReserveTransferTarget(ctx context.Context, in TransferReservation) (TransferReservationReceipt, error) {
+	var receipt TransferReservationReceipt
+	payload := map[string]any{
+		"attachment_id": transferResourceKey(in.Expected.InstanceID, "net"),
+		"dns_name":      transferResourceKey(in.Expected.InstanceID, "vm") + ".private",
+		"network_id":    in.NetworkID, "device_id": "net0", "mode": in.Mode,
+		"preferred_private_ipv4": in.PrivateAddress, "transfer_id": in.MigrationID,
+	}
+	if in.Mode == rt.FixedInternalNetwork {
+		payload["guest_ipv4"] = in.GuestAddress
+	} else if in.Mode != rt.NativeNetwork || in.PrivateAddress != in.GuestAddress {
+		return receipt, rt.ErrInvalid
+	}
+	raw, _, err := c.call(ctx, request{
+		Method: "ReserveNetworkAttachment", Expected: &in.Expected, OperationID: in.OperationID,
+		RequestDigest: in.RequestDigest, Payload: payload,
+	}, nil, nil)
+	if err != nil {
+		return receipt, err
+	}
+	if json.Unmarshal(raw, &receipt) != nil || !VerifyTransferReservation(in, receipt) {
+		return TransferReservationReceipt{}, rt.ErrUncertain
+	}
+	return receipt, nil
+}
+
 type TransferControl interface {
+	ReserveTransferTarget(context.Context, TransferReservation) (TransferReservationReceipt, error)
 	TransferNetworkAttachment(context.Context, string, NetworkTransferRequest) (NetworkTransferReceipt, error)
 }
 

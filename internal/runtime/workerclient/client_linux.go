@@ -62,11 +62,11 @@ func (c Client) call(ctx context.Context, q request, pass *os.File, expect *desc
 	backup := q.Method == "PrepareBackupClosure" || q.Method == "ReadBackupMember" || q.Method == "ReleaseBackupClosure"
 	statePointRelease := q.Method == "ReleaseStatePoint"
 	privateWake := q.Method == "QueryPrivatePacketWakeEndpoint" || q.Method == "QueryPrivatePacketWakeRule" || q.Method == "ApplyPrivatePacketWakeRule"
-	stoppedMembership := q.Method == "ApplyMachineNetworkMembership" && q.Expected != nil && q.Expected.IncarnationID == ""
+	stoppedNetwork := (q.Method == "ApplyMachineNetworkMembership" || q.Method == "ReserveNetworkAttachment") && q.Expected != nil && q.Expected.IncarnationID == ""
 	readOnly := q.Method == "Health" || q.Method == "QueryWorkerBudget" || q.Method == "QueryResource" || q.Method == "QueryOperation" || q.Method == "QueryInstanceBinding"
 	if !filepath.IsAbs(c.Socket) || c.Bundle == "" || (!backup && !statePointRelease && !readOnly && q.Expected == nil) ||
 		(q.Expected != nil && (q.Expected.InstanceID == "" || q.Expected.Epoch < 0 ||
-			(!lifecycleMethod(q.Method) && !stoppedMembership && (q.Expected.Epoch < 1 || q.Expected.IncarnationID == "" && !privateWake)))) {
+			(!lifecycleMethod(q.Method) && !stoppedNetwork && (q.Expected.Epoch < 1 || q.Expected.IncarnationID == "" && !privateWake)))) {
 		return nil, nil, errors.New("invalid local Worker execution scope")
 	}
 	timeout := callTimeout
@@ -143,7 +143,7 @@ func workerReplyError(method string, err error) error {
 	switch method {
 	case "SubmitNativeResize", "SetManagedCPULimit", "ApplyPrivatePacketWakeRule", "ReleaseStatePoint",
 		"PrepareBackupClosure", "ReleaseBackupClosure",
-		"ApplyMachineNetworkMembership", "ApplyHostBoundDelivery", PrepareTransfer, CommitTransfer, AbortTransfer:
+		"ApplyMachineNetworkMembership", "ApplyHostBoundDelivery", "ReserveNetworkAttachment", PrepareTransfer, CommitTransfer, AbortTransfer:
 		mutates = true
 	default:
 		mutates = lifecycleMethod(method) && !LifecycleReadOnly(method)

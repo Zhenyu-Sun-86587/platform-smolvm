@@ -17,3 +17,11 @@ func (a *Adapter) TransferNetworkAttachment(ctx context.Context, method string, 
 	}
 	return result, err
 }
+
+func (a *Adapter) ReserveTransferTarget(ctx context.Context, in wc.TransferReservation) (wc.TransferReservationReceipt, error) {
+	receipt, err := workerCall[wc.TransferReservation, wc.TransferReservationReceipt](ctx, a, "network-transfer-reserve", in)
+	if err == nil && !wc.VerifyTransferReservation(in, receipt) {
+		return wc.TransferReservationReceipt{}, transportError(true)
+	}
+	return receipt, err
+}

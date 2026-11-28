@@ -21,10 +21,11 @@ type HostBoundDeliveryRequest struct {
 }
 
 type HostBoundDeliveryReceipt struct {
-	Expected        Execution `json:"expected"`
-	CatalogRevision int64     `json:"catalog_revision"`
-	MachineRevision int64     `json:"machine_revision"`
-	CAPEM           string    `json:"ca_pem"`
+	Expected        Execution  `json:"expected"`
+	CatalogRevision int64      `json:"catalog_revision"`
+	MachineRevision int64      `json:"machine_revision"`
+	CAPEM           string     `json:"ca_pem"`
+	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
 }
 
 type HostBoundControl interface {
@@ -60,7 +61,8 @@ var activeDeliveries = struct {
 
 func VerifyHostBoundReceipt(in HostBoundDeliveryRequest, out HostBoundDeliveryReceipt) bool {
 	return in.Expected == out.Expected && in.CatalogRevision == out.CatalogRevision &&
-		in.MachineRevision == out.MachineRevision && (len(in.Bindings) == 0) == (out.CAPEM == "")
+		in.MachineRevision == out.MachineRevision && (len(in.Bindings) == 0) == (out.CAPEM == "") &&
+		(len(in.Bindings) == 0) == (out.ExpiresAt == nil)
 }
 
 func (c Client) ApplyHostBoundDelivery(ctx context.Context, in HostBoundDeliveryRequest) (HostBoundDeliveryReceipt, error) {
@@ -70,10 +72,13 @@ func (c Client) ApplyHostBoundDelivery(ctx context.Context, in HostBoundDelivery
 		return HostBoundDeliveryReceipt{}, rt.ErrInvalid
 	}
 	type Relay struct {
-		Hosts []string `json:"hosts"`
+		CatalogRevision int64    `json:"catalog_revision"`
+		MachineRevision int64    `json:"machine_revision"`
+		Hosts           []string `json:"hosts"`
+		LeaseSeconds    int64    `json:"lease_seconds"`
 		hostbound.Endpoint
 	}
-	payload := Relay{Hosts: []string{}}
+	payload := Relay{Hosts: []string{}, CatalogRevision: in.CatalogRevision, MachineRevision: in.MachineRevision}
 	key := deliveryKey{socket: c.Socket, bundle: c.Bundle, instance: in.Expected.InstanceID}
 	now := time.Now()
 	activeDeliveries.Lock()
@@ -123,6 +128,9 @@ func (c Client) ApplyHostBoundDelivery(ctx context.Context, in HostBoundDelivery
 			}
 		}
 		result.CAPEM = proxy.CA
+		leaseExpiry := now.Add(hostbound.LeaseDuration)
+		result.ExpiresAt = &leaseExpiry
+		payload.LeaseSeconds = int64(hostbound.LeaseDuration / time.Second)
 		payload.Endpoint = proxy.Endpoint
 	}
 	raw, _, err := c.call(ctx, request{Method: "ApplyHostBoundDelivery", Expected: &in.Expected, Payload: payload}, nil, nil)
