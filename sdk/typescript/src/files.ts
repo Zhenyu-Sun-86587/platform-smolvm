@@ -70,6 +70,8 @@ export interface FileWriteOptions extends FileMutationOptions {
   sha256: string
   size?: number
   follow?: boolean
+  /** Active desktop viewer for publishing a drop to the graphical account. */
+  desktopSession?: string
 }
 
 function encodePath(path: Uint8Array): string {
@@ -217,6 +219,7 @@ export class FileSystemResource {
       "X-Content-SHA256": options.sha256.toLowerCase(), "X-File-Size": String(size),
       "If-Control-Epoch": intent.epoch, "Idempotency-Key": intent.key,
     })
+    if (options.desktopSession) headers.set("X-Desktop-Session", options.desktopSession)
     if (options.revision !== undefined) headers.set("If-Match", '"' + options.revision + '"')
     options.signal?.throwIfAborted()
     const init: RequestInit & { duplex?: "half" } = { method: "PUT", body, headers, signal: options.signal }
