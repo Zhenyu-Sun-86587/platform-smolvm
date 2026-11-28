@@ -21,7 +21,6 @@ import (
 
 	"sandbox-platform/internal/registry"
 	"sandbox-platform/internal/sealed"
-	"sandbox-platform/migrations"
 )
 
 func accountFixture(t *testing.T, github GitHub) *Service {
@@ -32,25 +31,12 @@ func accountFixture(t *testing.T, github GitHub) *Service {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	schema, err := migrations.Files.ReadFile("m03_credential_accounts.sql")
-	if err != nil {
-		// Main assigns the production migration number on integration.
-		entries, findErr := migrations.Files.ReadDir(".")
-		if findErr != nil {
-			t.Fatal(findErr)
-		}
-		for _, entry := range entries {
-			if strings.HasSuffix(entry.Name(), "_credential_accounts.sql") {
-				schema, err = migrations.Files.ReadFile(entry.Name())
-				break
-			}
-		}
-	}
 	var present bool
 	if queryErr := db.DB().QueryRowContext(t.Context(), "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='credential_accounts')").Scan(&present); queryErr != nil {
 		t.Fatal(queryErr)
 	}
 	if !present {
+		schema, err := os.ReadFile(filepath.Join("..", "..", "migrations", "pending", "m03_credential_accounts.sql"))
 		if err != nil {
 			t.Fatal(err)
 		}
