@@ -68,6 +68,37 @@ func capturedSpecPackages(ctx context.Context, q queryer, machine string) ([]Mac
 	return items, err
 }
 
+func capturedRunningSpecPackage(ctx context.Context, q queryer, machine string) (*MachineSpecPackage, error) {
+	items, err := readSpecPackages(ctx, q, machine, "AND state='running'")
+	if err != nil || len(items) == 0 {
+		return nil, err
+	}
+	item := items[0]
+	item.Stdout, item.Stderr = nil, nil
+	var taskState string
+	if item.OperationID != "" {
+		err = q.QueryRowContext(ctx, `SELECT COALESCE(t.id,''),COALESCE(t.state,'') FROM operations o
+			LEFT JOIN tasks t ON t.id=json_extract(o.result_json,'$.task_id') AND t.machine_id=o.machine_id
+			WHERE o.id=? AND o.machine_id=?`, item.OperationID, machine).Scan(&item.TaskID, &taskState)
+	} else {
+		err = q.QueryRowContext(ctx, `SELECT t.id,t.state FROM tasks t JOIN machines m ON m.id=t.machine_id
+			JOIN runtime_bindings b ON b.id=m.current_binding_id AND b.task_namespace=t.task_namespace
+			WHERE t.machine_id=? AND json_extract(t.result_json,'$.origin_task_id')=?
+			AND json_extract(t.result_json,'$.origin_machine_id')=json_extract(?,'$.origin_machine_id')`, machine, item.TaskID, string(item.Execution)).
+			Scan(&item.TaskID, &taskState)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		item.TaskID = ""
+	}
+	if taskState == "succeeded" {
+		item.State = "done"
+	}
+	return &item, nil
+}
+
 func restoreCompletedSpecPackages(ctx context.Context, tx *sql.Tx, machine string, packages []MachineSpecPackage) error {
 	for _, p := range packages {
 		if p.State != "done" {

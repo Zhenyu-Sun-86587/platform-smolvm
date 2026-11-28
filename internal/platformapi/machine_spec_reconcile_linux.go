@@ -2,6 +2,7 @@ package platformapi
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -175,7 +176,14 @@ func (s *Server) expireMachineSpec(ctx context.Context, now time.Time, owner, ep
 		if !deadline.Valid || deadline.Int64 != value.DeleteAt.UnixMilli() || deadline.Int64 > now.UnixMilli() {
 			return registry.ErrRevision
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE machine_specs SET expiry_failure=NULL WHERE machine_id=?", m.ID)
+		if _, err := tx.ExecContext(ctx, "UPDATE machine_specs SET expiry_failure=NULL WHERE machine_id=?", m.ID); err != nil {
+			return err
+		}
+		// Expiration owns shutdown, so the platform's own package hold can
+		// yield to it. User-created leases still follow delete admission.
+		_, err := tx.ExecContext(ctx, `UPDATE leases SET state='released',revision=revision+1,release_reason='machine expired'
+			WHERE state<>'released' AND machine_id=? AND id IN
+			(SELECT 'spec-package-'||operation_id FROM machine_spec_packages WHERE machine_id=?)`, m.ID, m.ID)
 		return err
 	}
 	_, _, err := s.DB.Accept(ctx, req)
@@ -248,7 +256,17 @@ func (s *Server) startMachineSpecPackage(ctx context.Context, now time.Time, epo
 		if count, err := result.RowsAffected(); err != nil || count != 1 {
 			return errors.Join(registry.ErrRevision, err)
 		}
-		return nil
+		// Feed the same lifecycle activity lease monitor used by existing
+		// callers. The token is never returned outside this package.
+		var token [32]byte
+		if _, err := rand.Read(token[:]); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO leases(id,machine_id,binding_generation,principal_id,token_hash,reason,expires_at,state)
+			VALUES(?,?,?,?,?,'Spec package bootstrap',?,'active')`,
+			"spec-package-"+op.ID, m.ID, m.BindingGeneration, principal.String, fmt.Sprintf("%x", sha256.Sum256(token[:])),
+			now.Add(31*time.Minute).UnixMilli())
+		return err
 	}
 	_, _, err := s.DB.Accept(ctx, req)
 	if errors.Is(err, registry.ErrUnauthorized) {
@@ -258,6 +276,9 @@ func (s *Server) startMachineSpecPackage(ctx context.Context, now time.Time, epo
 }
 
 func (s *Server) observeMachineSpecPackage(ctx context.Context, m registry.Machine, item registry.MachineSpecPackage) error {
+	if item.OperationID == "" {
+		return s.observeSnapshotPackage(ctx, m, item)
+	}
 	op, err := s.DB.GetOperation(ctx, item.OperationID)
 	if err != nil || !op.Terminal() {
 		return err
@@ -319,6 +340,43 @@ func (s *Server) observeMachineSpecPackage(ctx context.Context, m registry.Machi
 	return s.finishMachineSpecPackage(ctx, m.ID, item, state, issue, stdout, stderr)
 }
 
+func (s *Server) observeSnapshotPackage(ctx context.Context, m registry.Machine, item registry.MachineSpecPackage) error {
+	b := m.CurrentBinding
+	if b == nil || m.ActiveOperationID != "" || lifecycle.TaskMetadataStatus(*b) != "complete" {
+		return nil
+	}
+	var raw []byte
+	err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT result_json FROM tasks WHERE machine_id=? AND task_namespace=?
+		AND binding_generation=? AND json_extract(result_json,'$.origin_task_id')=?
+		AND json_extract(result_json,'$.origin_machine_id')=json_extract(?,'$.origin_machine_id')`,
+		m.ID, b.TaskNamespace, b.Generation, item.TaskID, string(item.Execution)).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s.finishMachineSpecPackage(ctx, m.ID, item, "failed", "snapshot has no adopted Task receipt for this unfinished package; retry is available", nil, nil)
+	}
+	if err != nil {
+		return err
+	}
+	var observed tasks.Task
+	if err := json.Unmarshal(raw, &observed); err != nil {
+		return err
+	}
+	if !observed.Terminal() {
+		return nil
+	}
+	state, issue := "done", ""
+	if observed.State != "succeeded" {
+		state, issue = "failed", "adopted Guest Task "+observed.State
+		if observed.State == "interrupted" && item.Attempts < 3 {
+			state = "pending"
+		}
+	}
+	_, err = s.DB.DB().ExecContext(ctx, `UPDATE machine_spec_packages SET state=?,error=?,task_id=?,execution_json=?
+		WHERE machine_id=? AND command=? AND state='running' AND operation_id IS NULL AND task_id=?`,
+		state, issue, observed.ID, string(lifecycle.JSON(specPackageExecution{ExecutionRef: b.ExecutionRef(), BindingID: b.ID, Generation: b.Generation})),
+		m.ID, item.Command, item.TaskID)
+	return err
+}
+
 func (s *Server) machineSpecPackageOutput(ctx context.Context, b registry.Binding, id string, revision environment.Revision) (*string, *string) {
 	env, err := s.environmentStore().Machine(ctx, b.MachineID)
 	if err != nil || env.Revision != revision {
@@ -350,8 +408,26 @@ func (s *Server) machineSpecPackageOutput(ctx context.Context, b registry.Bindin
 }
 
 func (s *Server) finishMachineSpecPackage(ctx context.Context, machine string, item registry.MachineSpecPackage, state, issue string, stdout, stderr *string) error {
-	_, err := s.DB.DB().ExecContext(ctx, `UPDATE machine_spec_packages SET state=?,error=?,stdout=?,stderr=?
+	tx, err := s.DB.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `UPDATE machine_spec_packages SET state=?,error=?,stdout=?,stderr=?
 		WHERE machine_id=? AND command=? AND state=? AND attempts=? AND COALESCE(operation_id,'')=?`,
 		state, issue, stdout, stderr, machine, item.Command, item.State, item.Attempts, item.OperationID)
-	return err
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 1 && item.OperationID != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE leases SET state='released',revision=revision+1,release_reason='Spec package settled'
+			WHERE id=? AND machine_id=? AND state<>'released'`, "spec-package-"+item.OperationID, machine); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
