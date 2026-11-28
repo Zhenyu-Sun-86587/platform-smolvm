@@ -243,6 +243,15 @@ func savedFileError(err error) error {
 	if errors.Is(err, rt.ErrUnsupported) {
 		return savedFileUnavailable()
 	}
+	var upstream *rt.Error
+	if errors.As(err, &upstream) {
+		switch upstream.Code {
+		case "SAVED_FILE_UNAVAILABLE", "FILE_TYPE", "FILE_TOO_LARGE":
+			return &lifecycle.Failure{Code: upstream.Code, Message: upstream.Message}
+		case "FILE_RANGE":
+			return &lifecycle.Failure{Code: "FILE_RANGE_INVALID", Message: upstream.Message}
+		}
+	}
 	return err
 }
 
