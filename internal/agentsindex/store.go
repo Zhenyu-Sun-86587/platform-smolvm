@@ -50,10 +50,22 @@ type Session struct {
 
 type Record struct {
 	Session
-	PrincipalID string
-	Fingerprint string
-	BindingID   string
-	OwnerEpoch  string
+	PrincipalID    string
+	Fingerprint    string
+	BindingID      string
+	OwnerEpoch     string
+	SummaryOrdinal uint64
+	SummaryPending bool
+}
+
+type storedSession struct {
+	Session
+	SummaryOrdinal uint64 `json:"_summary_ordinal,omitempty"`
+	SummaryPending bool   `json:"_summary_pending,omitempty"`
+}
+
+func sessionDocument(r Record) ([]byte, error) {
+	return json.Marshal(storedSession{r.Session, r.SummaryOrdinal, r.SummaryPending})
 }
 
 type Summary struct {
@@ -99,7 +111,7 @@ type queryer interface {
 }
 
 func Insert(ctx context.Context, tx *sql.Tx, r Record) error {
-	raw, err := json.Marshal(r.Session)
+	raw, err := sessionDocument(r)
 	if err != nil {
 		return err
 	}
@@ -127,7 +139,9 @@ func scanRecord(row scanner) (r Record, err error) {
 	var raw []byte
 	err = row.Scan(&r.PrincipalID, &r.Fingerprint, &r.BindingID, &r.OwnerEpoch, &raw)
 	if err == nil {
-		err = json.Unmarshal(raw, &r.Session)
+		var document storedSession
+		err = json.Unmarshal(raw, &document)
+		r.Session, r.SummaryOrdinal, r.SummaryPending = document.Session, document.SummaryOrdinal, document.SummaryPending
 	}
 	return r, err
 }
@@ -157,7 +171,8 @@ func (s Store) ActiveMachines(ctx context.Context, after string) ([]string, erro
 	rows, err := s.DB.ReadDB().QueryContext(ctx, `SELECT DISTINCT a.machine_id
 		FROM agent_sessions a JOIN machines m ON m.id=a.machine_id
 		WHERE a.machine_id>? AND ((m.deleted_at IS NULL AND m.current_binding_id=a.binding_id
-		    AND json_extract(a.document,'$.state') NOT IN ('closed','failed'))
+		    AND (json_extract(a.document,'$.state') NOT IN ('closed','failed')
+		      OR json_extract(a.document,'$._summary_pending')=1))
 		    OR EXISTS(SELECT 1 FROM agent_inbox i WHERE i.session_id=a.id AND i.state IN ('pending','sending')))
 		ORDER BY a.machine_id LIMIT 32`, after)
 	if err != nil {
@@ -178,7 +193,7 @@ func (s Store) ActiveMachines(ctx context.Context, after string) ([]string, erro
 // Observe advances a session and its summaries in one transaction. A replaced
 // binding or an older Guest observation cannot overwrite the current record.
 func (s Store) Observe(ctx context.Context, r Record, summaries []Summary) error {
-	raw, err := json.Marshal(r.Session)
+	raw, err := sessionDocument(r)
 	if err != nil {
 		return err
 	}
@@ -189,10 +204,11 @@ func (s Store) Observe(ctx context.Context, r Record, summaries []Summary) error
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, `UPDATE agent_sessions SET document=?,updated_at=?,last_seq=?
 		WHERE id=? AND binding_id=? AND binding_generation=? AND owner_epoch=? AND updated_at<=? AND last_seq<=?
+		AND COALESCE(json_extract(document,'$._summary_ordinal'),0)<=?
 		AND EXISTS(SELECT 1 FROM machines m JOIN runtime_bindings b ON b.id=m.current_binding_id
 			WHERE m.id=? AND m.current_binding_id=? AND m.deleted_at IS NULL AND (?=0 OR b.execution_epoch=?))`,
 		raw, r.UpdatedAt.UnixMilli(), r.LastSeq, r.ID, r.BindingID, r.BindingGeneration, r.OwnerEpoch,
-		r.UpdatedAt.UnixMilli(), r.LastSeq, r.MachineID, r.BindingID, r.ExecutionEpoch, r.ExecutionEpoch)
+		r.UpdatedAt.UnixMilli(), r.LastSeq, r.SummaryOrdinal, r.MachineID, r.BindingID, r.ExecutionEpoch, r.ExecutionEpoch)
 	if err != nil {
 		return err
 	}

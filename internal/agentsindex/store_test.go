@@ -115,6 +115,11 @@ func TestInboxOrderingReceiptAndSummaryRetention(t *testing.T) {
 	if claimed, err := store.Claim(ctx, second); !claimed || err != nil {
 		t.Fatalf("second request claim: %v, %v", claimed, err)
 	}
+	second.State = "sending"
+	second.ID, second.QueueState, second.Delivery = "second_message", "queued", "queued"
+	if err := store.Complete(ctx, second, second.Message); err != nil {
+		t.Fatal(err)
+	}
 	exec(`INSERT INTO tasks(id,machine_id,binding_generation,task_namespace,guest_task_id,start_token,spec_hash,spec_json,state,observed_at,result_json)
 		VALUES('task_inherited','m_child',2,'child','task_inherited','key','hash','{}','running',?,?)`,
 		now.UnixMilli(), `{"origin_task_id":"task_source","origin_machine_id":"m_source"}`)
@@ -133,10 +138,24 @@ func TestInboxOrderingReceiptAndSummaryRetention(t *testing.T) {
 	if observed, err := store.Get(ctx, row.ID); err != nil || observed.LastSeq != 0 {
 		t.Fatalf("stale execution changed index: %#v, %v", observed, err)
 	}
-	row.LastSeq = 10
+	row.LastSeq, row.SummaryOrdinal, row.SummaryPending = 10, 129, true
+	row.State = "closed"
 	if err := store.Observe(ctx, row, []Summary{summary, {ID: "expired", SessionID: row.ID, MachineID: row.MachineID,
 		TurnID: "old", Harness: "codex", FinishedAt: now.Add(-SummaryRetention - time.Hour), FinishReason: "done"}}); err != nil {
 		t.Fatal(err)
+	}
+	if observed, err := store.Get(ctx, row.ID); err != nil || observed.SummaryOrdinal != 129 || !observed.SummaryPending {
+		t.Fatalf("summary cursor: %#v, %v", observed, err)
+	}
+	if machines, err := store.ActiveMachines(ctx, ""); err != nil || len(machines) != 1 || machines[0] != row.MachineID {
+		t.Fatalf("closed session still has summary pages: %v, %v", machines, err)
+	}
+	row.SummaryPending = false
+	if err := store.Observe(ctx, row, nil); err != nil {
+		t.Fatal(err)
+	}
+	if machines, err := store.ActiveMachines(ctx, ""); err != nil || len(machines) != 0 {
+		t.Fatalf("closed session has no summary pages left: %v, %v", machines, err)
 	}
 	exec("UPDATE machines SET deleted_at=? WHERE id=?", now.UnixMilli(), row.MachineID)
 	if summaries, err := store.Summaries(ctx, row.MachineID); err != nil || len(summaries) != 1 || summaries[0].ID != summary.ID {
