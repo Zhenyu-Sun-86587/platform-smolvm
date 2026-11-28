@@ -88,6 +88,8 @@ func BuildPlan(ctx context.Context, config Config, selection Selection, observer
 	}
 	for i := range inventory.Targets {
 		inventory.Targets[i].Observed.Recorded = nil
+		// Broker readiness can change while the reviewed installation plan is applied.
+		inventory.Targets[i].Observed.WorkerBroker = ""
 	}
 	evidenceDigest, err := digestJSON(inventory)
 	if err != nil {

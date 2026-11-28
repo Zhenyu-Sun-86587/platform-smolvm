@@ -99,6 +99,7 @@ func deploymentObservation(e deployobserve.Observation) (deploy.Observation, err
 		ReaderReferencesState:  e.ReaderReferencesState.State,
 		ReaderReferencesDetail: e.ReaderReferencesState.Detail,
 		WorkerActivity:         e.WorkerActivity,
+		WorkerBroker:           e.WorkerBroker,
 	}
 	for _, path := range e.Paths {
 		out.Paths = append(out.Paths, deploy.PathObservation{

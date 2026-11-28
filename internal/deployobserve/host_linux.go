@@ -22,6 +22,7 @@ import (
 
 	"golang.org/x/sys/unix"
 	"sandbox-platform/internal/runtime/customsmolvm"
+	"sandbox-platform/internal/runtime/workerclient"
 )
 
 func verifyRuntimeManifest(raw []byte, digest, reader string) error {
@@ -135,6 +136,21 @@ func runLocal(ctx context.Context, name string, args ...string) ([]byte, error) 
 
 func capability(id string, state Evidence, value string) Capability {
 	return Capability{ID: id, Evidence: state, Value: value}
+}
+
+func observeWorkerBroker(ctx context.Context, data, bundle string) string {
+	client := workerclient.Client{Socket: filepath.Join(data, "worker.sock"), Bundle: bundle}
+	health, err := client.Health(ctx)
+	switch {
+	case err == nil:
+		return health.State
+	case health.State == "recovering" && health.BrokerSessionID != "" && health.HostBootID != "":
+		return health.State
+	case errors.Is(err, fs.ErrNotExist):
+		return Missing
+	default:
+		return Unknown
+	}
 }
 
 func observeWorker(ctx context.Context, id string, worker *WorkerProfile, requiredKVM []string) []Capability {

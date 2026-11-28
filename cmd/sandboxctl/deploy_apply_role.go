@@ -25,6 +25,7 @@ import (
 	"sandbox-platform/internal/nodegateway"
 	"sandbox-platform/internal/nodeproto"
 	"sandbox-platform/internal/runtime/customsmolvm"
+	"sandbox-platform/internal/runtime/workerclient"
 )
 
 func roleFileDigest(path string) (string, error) {
@@ -158,16 +159,11 @@ func checkRoleConfig(req roleRequest) error {
 		if route == nil {
 			return errors.New("Node configuration must select the exact Bundle, reader and managed Worker/Serve sockets")
 		}
-		state := filepath.Join(t.Paths.Data, "serve")
-		marker := filepath.Join(state, ".smolvm-deep-state-v1")
-		info, err := os.Lstat(marker)
-		if err != nil || !info.Mode().IsRegular() || info.Size() > 128 || info.Mode().Perm()&0o022 != 0 {
-			return errors.New("initialize the private Serve state directory before applying the Node route")
+		instance, err := managedServeInstance(t.Paths.Data)
+		if err != nil {
+			return err
 		}
-		raw, err := os.ReadFile(marker)
-		hash := sha256.Sum256([]byte(state))
-		expected := fmt.Sprintf("smolvm-deep-state/1\n%x\n%s\n", hash[:16], route.InstanceID)
-		if err != nil || string(raw) != expected {
+		if instance != route.InstanceID {
 			return errors.New("the Node route must pin the identity of the managed Serve state directory")
 		}
 	case deploy.Proxy:
@@ -622,6 +618,12 @@ func waitRoleReady(ctx context.Context, req roleRequest) error {
 			last = err
 			if err == nil && handshake.RuntimeInstanceID != workerRoute.InstanceID {
 				last = errors.New("Worker Serve identity differs from the configured Node route")
+			}
+		}
+		if last == nil && workerRoute != nil {
+			broker := workerclient.Client{Socket: workerRoute.WorkerSocket, Bundle: workerRoute.Bundle}
+			if _, err := broker.Health(ctx); err != nil {
+				last = fmt.Errorf("Worker broker is not ready: %w", err)
 			}
 		}
 		if last == nil && schema != nil {

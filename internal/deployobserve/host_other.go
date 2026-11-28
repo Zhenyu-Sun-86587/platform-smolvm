@@ -28,6 +28,8 @@ func observeWorker(context.Context, string, *WorkerProfile, []string) []Capabili
 
 func observeWorkerFeatures(context.Context, *WorkerProfile, Bundle) []Capability { return nil }
 
+func observeWorkerBroker(context.Context, string, string) string { return Unknown }
+
 func linkCount(os.FileInfo) uint64 { return 0 }
 
 func regularStamp(path string) (os.FileInfo, error) {

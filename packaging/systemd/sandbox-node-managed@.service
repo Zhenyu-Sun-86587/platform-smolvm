@@ -7,6 +7,7 @@ Requires=sandbox-worker-serve@%i.service
 Type=exec
 User=sandbox-platform
 Group=sandbox-platform
+SupplementaryGroups=kvm
 EnvironmentFile=%f
 ExecStart=:/bin/sh -ec 'exec "$SANDBOX_INSTALL_ROOT/current/bin/sandbox-node" -config "$SANDBOX_ROLE_CONFIG"'
 UMask=0077

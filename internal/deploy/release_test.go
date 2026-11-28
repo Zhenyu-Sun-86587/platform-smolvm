@@ -54,21 +54,35 @@ func TestManagedReleasePlanStagingAndImmutableRevision(t *testing.T) {
 		t.Fatal("changed restart plan passed digest validation")
 	}
 
-	installed := func(releaseDigest string) Observer {
+	installed := func(releaseDigest, workerBroker string) Observer {
 		return observer(func(_ Config, t Target, item *Observation) {
 			item.Install.Release = release.Version
 			item.Install.ReleaseDigest = releaseDigest
 			item.Install.ConfigDigest = t.ConfigDigest
+			item.WorkerBroker = workerBroker
 			for i := range item.Units {
 				item.Units[i].Digest = release.unitDigest(t, item.Units[i].Name)
 			}
 		})
 	}
-	status, err := BuildStatus(t.Context(), config, selection, installed(pin.Digest))
-	if err != nil || !status.Ready || status.Targets[0].State != "current" {
+	status, err := BuildStatus(t.Context(), config, selection, installed(pin.Digest, "ready"))
+	if err != nil || !status.Ready || status.Targets[0].State != "current" || status.Targets[0].WorkerBroker != "ready" {
 		t.Fatalf("current status: %v, %+v", err, status)
 	}
-	plan, err = BuildPlan(t.Context(), config, selection, installed(otherDigest))
+	recovering, err := BuildStatus(t.Context(), config, selection, installed(pin.Digest, "recovering"))
+	if err != nil || recovering.Ready || recovering.Targets[0].State != "worker_not_ready" ||
+		recovering.Targets[0].WorkerBroker != "recovering" {
+		t.Fatalf("recovering Worker status: %v, %+v", err, recovering)
+	}
+	readyPlan, err := BuildPlan(t.Context(), config, selection, installed(pin.Digest, "ready"))
+	if err != nil || !readyPlan.Executable {
+		t.Fatalf("ready Worker plan: %v, %+v", err, readyPlan.Findings)
+	}
+	recoveringPlan, err := BuildPlan(t.Context(), config, selection, installed(pin.Digest, "recovering"))
+	if err != nil || recoveringPlan.Digest != readyPlan.Digest {
+		t.Fatalf("broker status changed reviewed plan: %v, %q to %q", err, readyPlan.Digest, recoveringPlan.Digest)
+	}
+	plan, err = BuildPlan(t.Context(), config, selection, installed(otherDigest, "ready"))
 	if err != nil || plan.Executable || !slices.ContainsFunc(plan.Findings, func(f Finding) bool { return f.Code == "install_revision_reused" }) {
 		t.Fatalf("changed release revision: %v, %+v", err, plan.Findings)
 	}

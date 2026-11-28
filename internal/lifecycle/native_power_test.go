@@ -216,6 +216,18 @@ func TestNativePowerReconcilesOriginalWorkerOperationAfterRestart(t *testing.T) 
 		t.Fatal(dispatched, worker.submissions, err)
 	}
 	engine = New(db, engine.runtimes, engine.Config)
+	completedStop := worker.receipt
+	worker.receipt.Phase = "NEW"
+	worker.receipt.Native = &rt.NativeProgress{Stage: "parking", Mode: "managed", SourceDisposition: "GUEST_HELD"}
+	if err := engine.drive(ctx, dispatched); err != nil {
+		t.Fatal(err)
+	}
+	dispatched, err = db.GetOperation(ctx, exit.ID)
+	if err != nil || dispatched.State != registry.Observing || dispatched.Stage != "parking" ||
+		dispatched.SourceDisposition != registry.SourceHeld || worker.submissions != 3 {
+		t.Fatal(dispatched, worker.submissions, err)
+	}
+	worker.receipt = completedStop
 	if err := engine.drive(ctx, dispatched); err != nil {
 		t.Fatal(err)
 	}

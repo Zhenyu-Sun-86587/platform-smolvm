@@ -103,7 +103,7 @@ func registerDeployApply(root *cobra.Command, configPath, observationsPath, loca
 	apply.Flags().StringVar(&planPath, "plan", "", "Reviewed deployment plan JSON file")
 	apply.Flags().StringVar(&expected, "plan-digest", "", "Exact reviewed plan SHA-256")
 	apply.Flags().BoolVar(&resume, "resume", false, "Continue an interrupted transaction for the same plan")
-	root.AddCommand(apply, deployTargetCommand(), deployProxyCommand())
+	root.AddCommand(apply, deployTargetCommand(), deployProxyCommand(), deployPrepareWorkerCommand())
 }
 
 func readApplyPlan(path string) (deploy.Plan, error) {

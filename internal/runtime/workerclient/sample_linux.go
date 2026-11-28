@@ -31,6 +31,20 @@ func (c Client) Health(ctx context.Context) (Health, error) {
 	return h, nil
 }
 
+// RecoverCatalog asks the Worker to finish recovery for its current broker session.
+// The Worker keeps its fence closed while any operations or resources are unresolved.
+func (c Client) RecoverCatalog(ctx context.Context) error {
+	health, err := c.Health(ctx)
+	if err == nil || health.State != "recovering" || health.BrokerSessionID == "" || health.HostBootID == "" {
+		return err
+	}
+	_, _, err = c.call(ctx, request{
+		Method:  "CompleteRecovery",
+		Payload: map[string]string{"broker_session_id": health.BrokerSessionID},
+	}, nil, nil)
+	return err
+}
+
 func (c Client) Budget(ctx context.Context) (placement.Budget, error) {
 	type vector struct {
 		VCPU    *int64 `json:"vcpus"`

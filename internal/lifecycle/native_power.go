@@ -291,6 +291,9 @@ func (j *Job) recordNativeReceipt(ctx context.Context, receipt rt.OperationRecei
 	}
 	progress := receipt.Native
 	disposition := registry.SourceDisposition(progress.SourceDisposition)
+	if receipt.Phase == "NEW" && progress.SourceDisposition == "GUEST_HELD" {
+		disposition = registry.SourceHeld
+	}
 	result := registry.TransitionRequest{SourceDisposition: disposition}
 	switch receipt.Phase {
 	case "NEW":

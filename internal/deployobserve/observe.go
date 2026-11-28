@@ -89,6 +89,7 @@ type Observation struct {
 	ReaderReferences      []Reference  `json:"reader_references,omitempty"`
 	Capabilities          []Capability `json:"capabilities,omitempty"`
 	WorkerActivity        string       `json:"worker_activity,omitempty"`
+	WorkerBroker          string       `json:"worker_broker,omitempty"`
 }
 
 type Install struct {
@@ -365,6 +366,9 @@ func Observe(ctx context.Context, target Target) (Observation, error) {
 		}
 		o.Capabilities = append(o.Capabilities, observeWorker(ctx, target.ID, target.Worker, o.Bundle.requiredKVM)...)
 		o.Capabilities = append(o.Capabilities, observeWorkerFeatures(ctx, target.Worker, o.Bundle)...)
+		if target.CatalogWAL {
+			o.WorkerBroker = observeWorkerBroker(ctx, p.Data, target.Bundle.Digest)
+		}
 	}
 	o.observeReaders(ctx, target)
 	if err := ctx.Err(); err != nil {

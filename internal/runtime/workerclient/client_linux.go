@@ -67,8 +67,9 @@ func (c Client) call(ctx context.Context, q request, pass *os.File, expect *desc
 	privateWake := q.Method == "QueryPrivatePacketWakeEndpoint" || q.Method == "QueryPrivatePacketWakeRule" || q.Method == "ApplyPrivatePacketWakeRule"
 	stoppedMutation := q.Method == diskBackupMethod || (q.Method == "ApplyMachineNetworkMembership" || q.Method == "ReserveNetworkAttachment") && q.Expected != nil && q.Expected.IncarnationID == ""
 	bucket := q.Method == "BucketStatus" || q.Method == "BucketConfigure"
-	readOnly := q.Method == "Health" || q.Method == "QueryWorkerBudget" || q.Method == "QueryResource" || q.Method == "QueryOperation" || q.Method == "QueryInstanceBinding"
-	if !filepath.IsAbs(c.Socket) || c.Bundle == "" || (!storage && !statePointRelease && !overlay && !readOnly && q.Expected == nil) ||
+	unscoped := q.Method == "Health" || q.Method == "CompleteRecovery" || q.Method == "QueryWorkerBudget" ||
+		q.Method == "QueryResource" || q.Method == "QueryOperation" || q.Method == "QueryInstanceBinding"
+	if !filepath.IsAbs(c.Socket) || c.Bundle == "" || (!storage && !statePointRelease && !overlay && !unscoped && q.Expected == nil) ||
 		(q.Expected != nil && (q.Expected.InstanceID == "" || q.Expected.Epoch < 0 ||
 			(!lifecycleMethod(q.Method) && !stoppedMutation && !bucket && (q.Expected.Epoch < 1 || q.Expected.IncarnationID == "" && !privateWake)))) {
 		return nil, nil, errors.New("invalid local Worker execution scope")

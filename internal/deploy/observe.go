@@ -40,6 +40,7 @@ type Observation struct {
 	ReaderReferences       []ReaderReference       `json:"reader_references,omitempty"`
 	Capabilities           []CapabilityObservation `json:"capabilities,omitempty"`
 	WorkerActivity         string                  `json:"worker_activity,omitempty"`
+	WorkerBroker           string                  `json:"worker_broker,omitempty"`
 	Findings               []Finding               `json:"findings,omitempty"`
 }
 
