@@ -21,6 +21,7 @@ type TriggerSpec struct {
 	JobGeneration   int64
 	Toolkit         string
 	Slug            string
+	SchemaHash      string
 	Config          json.RawMessage
 	Type            string
 	PollingInterval *int
@@ -57,6 +58,9 @@ func (s *Service) RegisterTrigger(ctx context.Context, principal string, spec Tr
 	requestKey := hex.EncodeToString(digest[:])
 	connection, err := s.ResolveJobConnection(ctx, principal, spec.JobID, spec.JobGeneration, spec.Toolkit)
 	if err != nil {
+		return ProviderTrigger{}, err
+	}
+	if err := s.ValidateTriggerConfig(ctx, spec.Toolkit, spec.Slug, spec.SchemaHash, config); err != nil {
 		return ProviderTrigger{}, err
 	}
 

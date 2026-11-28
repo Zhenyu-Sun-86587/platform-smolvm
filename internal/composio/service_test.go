@@ -96,6 +96,11 @@ func TestConnectionBindingAndDurableInbox(t *testing.T) {
 			id := input.(map[string]string)["id"]
 			*output.(*providerConnection) = providerConnection{ID: id, Status: status[id],
 				Toolkit: "github", AuthConfigID: "ac_fixture"}
+		case "trigger_schema":
+			*output.(*TriggerSchema) = TriggerSchema{
+				Slug: "GITHUB_COMMIT_EVENT", Toolkit: "github", Version: "fixture",
+				Config: json.RawMessage(`{"type":"object","required":["a","c"],"properties":{"a":{"type":"string"},"c":{"type":"string"}}}`),
+			}
 		case "trigger.upsert":
 			upserts++
 			wire, err := json.Marshal(input)
@@ -155,6 +160,16 @@ func TestConnectionBindingAndDurableInbox(t *testing.T) {
 	}
 	spec := TriggerSpec{JobID: "job", JobGeneration: 1, Toolkit: "github", Slug: "GITHUB_COMMIT_EVENT",
 		Config: json.RawMessage(`{"a":"b","c":"d"}`)}
+	invalid := spec
+	invalid.Config = json.RawMessage(`{"a":"b"}`)
+	if _, err := service.RegisterTrigger(ctx, "owner", invalid); !errors.Is(err, ErrInvalidToolInput) {
+		t.Fatalf("incomplete config reached trigger upsert: %v", err)
+	}
+	stale := spec
+	stale.SchemaHash = strings.Repeat("0", 64)
+	if _, err := service.RegisterTrigger(ctx, "owner", stale); !errors.Is(err, ErrToolSchemaChanged) {
+		t.Fatalf("stale config schema reached trigger upsert: %v", err)
+	}
 	if _, err := service.RegisterTrigger(ctx, "owner", spec); err != nil {
 		t.Fatal(err)
 	}

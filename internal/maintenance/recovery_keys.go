@@ -291,7 +291,7 @@ func verifyTaskRecovery(ctx context.Context, db *sql.DB, recovery map[string][]b
 	return nil
 }
 
-// The schema of an older backup may predate one or both sealed consumers.
+// Older backup schemas may predate individual sealed consumers.
 func sealedRecoveryRefs(ctx context.Context, db *sql.DB) ([]sealed.Ref, error) {
 	var refs []sealed.Ref
 	for _, source := range []struct {
@@ -300,6 +300,7 @@ func sealedRecoveryRefs(ctx context.Context, db *sql.DB) ([]sealed.Ref, error) {
 	}{
 		{"credential_accounts", `SELECT secret_ref, version FROM credential_accounts`},
 		{"environment_entries", `SELECT secret_ref, version FROM environment_entries WHERE kind='secret'`},
+		{"composio_project_secrets", `SELECT secret_ref, version FROM composio_project_secrets`},
 	} {
 		var present bool
 		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)`, source.table).Scan(&present)
