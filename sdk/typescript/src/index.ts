@@ -6,10 +6,12 @@ import type { FollowEventsOptions, WaitOptions } from "./streaming.js"
 import { ExecsResource, FilesResource, MachinesResource, OperationsResource, TasksResource } from "./resources.js"
 import type { ExecSession, ExecSpec, PageOptions, PowerAction } from "./resources.js"
 import { SnapshotVersionsResource } from "./snapshot-versions.js"
+import { ComposioResource } from "./composio.js"
 
 export * from "./errors.js"
 export * from "./resources.js"
 export * from "./snapshot-versions.js"
+export * from "./composio.js"
 export type { ClientOptions, Fetcher } from "./transport.js"
 export type { FollowEventsOptions, WaitOptions } from "./streaming.js"
 
@@ -566,6 +568,7 @@ export class Client {
   private readonly transport: FetchTransport
   private csrf?: string
   readonly machines = new MachinesResource(this)
+  readonly composio = new ComposioResource(this)
   readonly operations = new OperationsResource(this)
   readonly tasks = new TasksResource(this)
   readonly execs = new ExecsResource(this)

@@ -1,0 +1,9 @@
+{
+  "name": "sandbox-platform-composio-worker",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.22.3" },
+  "dependencies": {
+    "@composio/core": "0.32.0"
+  }
+}

@@ -174,6 +174,9 @@ func rootCommand() (*cobra.Command, *client) {
 	root.AddCommand(api.backups())
 	root.AddCommand(api.guestCommand())
 	root.AddCommand(api.ingressCommand())
+	authCommands := &cobra.Command{Use: "auth", Short: "Manage app authorization"}
+	authCommands.AddCommand(api.composioCommand())
+	root.AddCommand(authCommands)
 	root.AddCommand(api.providerAccounts())
 	root.AddCommand(api.environmentCommands()...)
 	registerLocalCommands(root)

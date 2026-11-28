@@ -3074,6 +3074,461 @@ paths:
             text/event-stream:
               schema: {type: string}
         default: {$ref: '#/components/responses/Error'}
+  /integrations/composio/connections:
+    get:
+      operationId: list_composio_connections
+      summary: List personal connections
+      responses:
+        '200':
+          description: List personal connections
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ComposioConnection'
+                  next_cursor:
+                    type: string
+                required:
+                - items
+        default:
+          $ref: '#/components/responses/Error'
+      parameters:
+      - name: toolkit
+        in: query
+        required: false
+        schema:
+          type: string
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+    post:
+      operationId: start_composio_connection
+      summary: Start personal toolkit authorization
+      responses:
+        '202':
+          description: Start personal toolkit authorization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComposioConnection'
+        default:
+          $ref: '#/components/responses/Error'
+      parameters:
+      - $ref: '#/components/parameters/ControlEpoch'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                toolkit:
+                  type: string
+                alias:
+                  type: string
+                callback_url:
+                  type: string
+              required:
+              - toolkit
+              - alias
+              additionalProperties: false
+  /integrations/composio/connections/{connection}:
+    parameters:
+    - name: connection
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: get_composio_connection
+      summary: Refresh and read authorization status
+      responses:
+        '200':
+          description: Refresh and read authorization status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComposioConnection'
+        default:
+          $ref: '#/components/responses/Error'
+  /integrations/composio/connections/{connection}/cancel:
+    parameters:
+    - name: connection
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: cancel_composio_connection
+      summary: Cancel pending toolkit authorization
+      responses:
+        '200':
+          description: Cancel pending toolkit authorization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComposioConnection'
+        default:
+          $ref: '#/components/responses/Error'
+      parameters:
+      - $ref: '#/components/parameters/ControlEpoch'
+  /integrations/composio/machines/{machine}/bindings:
+    parameters:
+    - name: machine
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: list_composio_machine_bindings
+      summary: Read selected machine connections
+      responses:
+        '200':
+          description: Read selected machine connections
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ComposioBinding'
+                required:
+                - items
+        default:
+          $ref: '#/components/responses/Error'
+  /integrations/composio/machines/{machine}/bindings/{toolkit}:
+    parameters:
+    - name: machine
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: toolkit
+      in: path
+      required: true
+      schema:
+        type: string
+    put:
+      operationId: set_composio_machine_binding
+      summary: Bind an exact active connection to a machine
+      responses:
+        '200':
+          description: Bind an exact active connection to a machine
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComposioBinding'
+        default:
+          $ref: '#/components/responses/Error'
+      parameters:
+      - $ref: '#/components/parameters/ControlEpoch'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                connection:
+                  type: string
+              required:
+              - connection
+              additionalProperties: false
+  /integrations/composio/project:
+    get:
+      operationId: get_composio_project
+      summary: Read project configuration status
+      responses:
+        '200':
+          description: Read project configuration status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComposioProject'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: set_composio_project
+      summary: Seal provider API key or webhook signing secret
+      responses:
+        '200':
+          description: Seal provider API key or webhook signing secret
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComposioProject'
+        default:
+          $ref: '#/components/responses/Error'
+      parameters:
+      - $ref: '#/components/parameters/ControlEpoch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                api_key:
+                  type: string
+                  writeOnly: true
+                webhook_secret:
+                  type: string
+                  writeOnly: true
+              additionalProperties: false
+  /integrations/composio/project/webhook:
+    put:
+      operationId: set_composio_project_webhook
+      summary: Configure the single project subscription
+      responses:
+        '200':
+          description: Configure the single project subscription
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComposioProject'
+        default:
+          $ref: '#/components/responses/Error'
+      parameters:
+      - $ref: '#/components/parameters/ControlEpoch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                url:
+                  type: string
+                  format: uri
+              required:
+              - url
+              additionalProperties: false
+  /integrations/composio/project/usage:
+    get:
+      operationId: get_composio_project_usage
+      summary: Read provider project usage for the last 30 days
+      responses:
+        '200':
+          description: Read provider project usage for the last 30 days
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComposioUsage'
+        default:
+          $ref: '#/components/responses/Error'
+  /integrations/composio/webhook:
+    post:
+      operationId: receive_composio_webhook
+      summary: Receive a signed provider event after durable commit
+      responses:
+        '200':
+          description: Receive a signed provider event after durable commit
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  event_id:
+                    type: string
+                  duplicate:
+                    type: boolean
+                required:
+                - event_id
+                - duplicate
+        default:
+          $ref: '#/components/responses/Error'
+        '401':
+          description: Invalid signature or timestamp
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                        enum:
+                        - WEBHOOK_SIGNATURE_INVALID
+                        - WEBHOOK_TIMESTAMP_INVALID
+                      message:
+                        type: string
+                    required:
+                    - code
+                    - message
+                required:
+                - error
+      parameters:
+      - name: webhook-id
+        in: header
+        required: true
+        schema:
+          type: string
+      - name: webhook-timestamp
+        in: header
+        required: true
+        schema:
+          type: string
+      - name: webhook-signature
+        in: header
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      security: []
+      description: The HMAC covers the original body bytes. The window is 300 seconds and the body limit is 10 MiB.
+  /integrations/composio/catalogue:
+    get:
+      operationId: get_composio_catalogue
+      summary: Read the versioned catalogue for an authorized toolkit
+      responses:
+        '200':
+          description: Read the versioned catalogue for an authorized toolkit
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComposioCatalogue'
+            text/plain:
+              schema:
+                type: string
+                description: Generated TypeScript source.
+          headers:
+            ETag:
+              schema:
+                type: string
+        default:
+          $ref: '#/components/responses/Error'
+        '304':
+          description: The catalogue schema hash has not changed.
+      parameters:
+      - name: toolkit
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: connection
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: format
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - typescript
+      - name: If-None-Match
+        in: header
+        required: false
+        schema:
+          type: string
+  /integrations/composio/tools/{slug}/execute:
+    parameters:
+    - name: slug
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: execute_composio_tool
+      summary: Invoke a tool once with an explicit connected account
+      responses:
+        '200':
+          description: Invoke a tool once with an explicit connected account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComposioExecution'
+        default:
+          $ref: '#/components/responses/Error'
+      parameters:
+      - $ref: '#/components/parameters/ControlEpoch'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                toolkit:
+                  type: string
+                connection:
+                  type: string
+                arguments:
+                  type: object
+                schema_hash:
+                  type: string
+                  pattern: ^[a-f0-9]{64}$
+              required:
+              - toolkit
+              - connection
+              - arguments
+              additionalProperties: false
+      description: The receipt reports effect and state. Use the same execution ID to observe uncertain outcomes.
+  /integrations/composio/executions/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: get_composio_execution
+      summary: Recover the original tool execution receipt
+      responses:
+        '200':
+          description: Recover the original tool execution receipt
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComposioExecution'
+        default:
+          $ref: '#/components/responses/Error'
+  /integrations/composio/executions/{id}/provider-log:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: get_composio_execution_provider_log
+      summary: Read provider log metadata for an owned execution
+      responses:
+        '200':
+          description: Read provider log metadata for an owned execution
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  status:
+                    type: string
+                  timestamp:
+                    type: string
+                required:
+                - id
+                - status
+                - timestamp
+        default:
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearer:
@@ -3143,6 +3598,231 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/ErrorEnvelope'}
   schemas:
+    ComposioConnection:
+      type: object
+      properties:
+        id:
+          type: string
+        toolkit:
+          type: string
+        alias:
+          type: string
+        connected_account_id:
+          type: string
+        auth_config_id:
+          type: string
+        status:
+          type: string
+          enum:
+          - pending
+          - active
+          - expired
+          - canceled
+          - failed
+          - unknown
+        redirect_url:
+          type: string
+          format: uri
+        updated_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - toolkit
+      - alias
+      - status
+      - updated_at
+    ComposioBinding:
+      type: object
+      properties:
+        machine_id:
+          type: string
+        toolkit:
+          type: string
+        connection_id:
+          type: string
+        alias:
+          type: string
+        status:
+          type: string
+          enum:
+          - pending
+          - active
+          - expired
+          - canceled
+          - failed
+          - unknown
+      required:
+      - machine_id
+      - toolkit
+      - connection_id
+      - alias
+      - status
+    ComposioProject:
+      type: object
+      properties:
+        api_key_configured:
+          type: boolean
+        webhook_secret_configured:
+          type: boolean
+        webhook_url:
+          type: string
+        subscription_id:
+          type: string
+      required:
+      - api_key_configured
+      - webhook_secret_configured
+    ComposioUsage:
+      type: object
+      properties:
+        from:
+          type: integer
+        to:
+          type: integer
+        instant_charge_usd:
+          type: string
+        entities:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              unit:
+                type: string
+              total_quantity:
+                type: string
+              event_count:
+                type: integer
+            required:
+            - unit
+            - total_quantity
+            - event_count
+      required:
+      - from
+      - to
+      - instant_charge_usd
+      - entities
+    ComposioCatalogue:
+      type: object
+      properties:
+        sdk_version:
+          type: string
+        toolkit:
+          type: string
+        schema_hash:
+          type: string
+        tools:
+          type: array
+          items:
+            type: object
+            properties:
+              slug:
+                type: string
+              name:
+                type: string
+              toolkit:
+                type: string
+              version:
+                type: string
+              schema_hash:
+                type: string
+              input_schema:
+                type:
+                - object
+                - boolean
+              output_schema:
+                type:
+                - object
+                - boolean
+            required:
+            - slug
+            - name
+            - toolkit
+            - schema_hash
+            - input_schema
+        triggers:
+          type: array
+          items:
+            type: object
+            properties:
+              slug:
+                type: string
+              name:
+                type: string
+              toolkit:
+                type: string
+              version:
+                type: string
+              schema_hash:
+                type: string
+              config_schema:
+                type:
+                - object
+                - boolean
+              payload_schema:
+                type:
+                - object
+                - boolean
+            required:
+            - slug
+            - name
+            - toolkit
+            - schema_hash
+      required:
+      - sdk_version
+      - toolkit
+      - schema_hash
+      - tools
+      - triggers
+    ComposioExecution:
+      type: object
+      properties:
+        id:
+          type: string
+        toolkit:
+          type: string
+        tool_slug:
+          type: string
+        connection_id:
+          type: string
+        schema_hash:
+          type: string
+        code:
+          type: string
+        provider_log_id:
+          type: string
+        provider_request_id:
+          type: string
+        provider_session_id:
+          type: string
+        state:
+          type: string
+          enum:
+          - preparing
+          - dispatching
+          - completed
+          - failed
+          - blocked
+          - not_dispatched
+          - unknown
+        effect:
+          type: string
+          enum:
+          - none
+          - applied
+          - unknown
+        data: {}
+        updated_at:
+          type: integer
+      required:
+      - id
+      - toolkit
+      - tool_slug
+      - state
+      - effect
+      - updated_at
     GuestIdentity:
       type: object
       required: [version, machine_id, worker_id, binding_id, binding_generation, incarnation_id, execution_epoch, expires_at, actions]
