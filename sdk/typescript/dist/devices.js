@@ -40,7 +40,9 @@ export class DevicesResource {
         return this.post(authorization(id) + "/review", { user_code: userCode }, signal);
     }
     decide(id, userCode, decision, options) {
-        return this.client.mutate(authorization(id) + "/decision", { user_code: userCode, decision }, { ...options, method: "POST" });
+        return this.client.mutate(authorization(id) + "/decision", {
+            user_code: userCode, decision: decision === "approve" ? "approved" : "denied",
+        }, { ...options, method: "POST" });
     }
     async post(path, body, signal) {
         const response = await this.client.response(path, {

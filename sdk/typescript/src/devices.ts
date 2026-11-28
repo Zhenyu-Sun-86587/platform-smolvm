@@ -85,8 +85,9 @@ export class DevicesResource {
   }
 
   decide(id: string, userCode: string, decision: "approve" | "deny", options?: WriteOptions) {
-    return this.client.mutate<DeviceAuthorization>(authorization(id) + "/decision", { user_code: userCode, decision },
-      { ...options, method: "POST" })
+    return this.client.mutate<DeviceAuthorization>(authorization(id) + "/decision", {
+      user_code: userCode, decision: decision === "approve" ? "approved" : "denied",
+    }, { ...options, method: "POST" })
   }
 
   private async post<T>(path: string, body: object, signal?: AbortSignal): Promise<T> {

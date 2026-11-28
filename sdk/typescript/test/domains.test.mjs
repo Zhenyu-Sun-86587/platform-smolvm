@@ -18,6 +18,11 @@ for (const Client of [BrowserClient, NodeClient]) {
         { mode: "guest", revision: 0 }, { mode: "guest", revision: 1 }],
       ["GET", "/v1/credential-accounts/git/github/capabilities", undefined,
         { browser_login: "configuration_required", reason_code: "ACCOUNT_CONFIGURATION_REQUIRED" }],
+      ["GET", "/v1/integrations/composio/project", undefined,
+        { api_key_configured: false, webhook_secret_configured: false }],
+      ["POST", "/v1/integrations/composio/tools/SYNTHETIC/execute",
+        { toolkit: "fixture", connection: "fixture-connection", arguments: { item: "fixture" } },
+        { id: intent.key, state: "unknown", effect: "unknown" }],
       ["GET", "/v1/machines/vm_fixture/environment/host-bound-trust", undefined,
         { status: "trust_required", machine_revision: 4, execution_epoch: 5 }],
       ["POST", "/v1/machines/vm_fixture/environment/host-bound-trust",
@@ -73,6 +78,9 @@ for (const Client of [BrowserClient, NodeClient]) {
     const selection = await accounts.setSelection("git", "github", { mode: "guest", revision: 0 }, { machineId: "vm_fixture", intent })
     assert.deepEqual(selection, { mode: "guest", revision: 1 })
     assert.equal((await accounts.capabilities("git", "github")).browser_login, "configuration_required")
+    assert.equal((await client.integrations.project()).api_key_configured, false)
+    const execution = await client.integrations.execute("fixture", "SYNTHETIC", "fixture-connection", { item: "fixture" }, { intent })
+    assert.deepEqual(execution, { id: intent.key, state: "unknown", effect: "unknown" })
     const trust = await client.environment.hostBoundTrust("vm_fixture")
     assert.equal((await client.environment.installHostBoundTrust("vm_fixture", trust.execution_epoch,
       { revision: trust.machine_revision, intent })).status, "installed")
@@ -157,4 +165,25 @@ test("device proof generates the wire challenge using Web Crypto", async () => {
   assert.match(proof, /^[A-Za-z0-9_-]{43}$/)
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(proof))
   assert.equal(challenge, Buffer.from(digest).toString("hex"))
+})
+
+test("device decisions use the owner session and translate action names into API states", async t => {
+  const actions = ["approved", "denied"]
+  const client = new BrowserClient(syntheticOrigin, undefined, { fetch: async (url, init) => {
+    assert.equal(init.headers.get("Authorization"), null)
+    if (url.pathname === "/v1/control") {
+      return Response.json({ control_epoch: intent.epoch, csrf_token: "fixture-csrf" })
+    }
+    assert.equal(url.pathname, "/v1/auth/device-authorizations/da_fixture/decision")
+    assert.equal(init.headers.get("X-CSRF-Token"), "fixture-csrf")
+    assert.equal(init.headers.get("Idempotency-Key"), intent.key)
+    const decision = actions.shift()
+    assert.deepEqual(JSON.parse(init.body), { user_code: "ABCDE-FGHIJ", decision })
+    return Response.json({ state: decision })
+  } })
+  t.after(() => client.close())
+  await client.control()
+  assert.equal((await client.devices.decide("da_fixture", "ABCDE-FGHIJ", "approve", { intent })).state, "approved")
+  assert.equal((await client.devices.decide("da_fixture", "ABCDE-FGHIJ", "deny", { intent })).state, "denied")
+  assert.deepEqual(actions, [])
 })
