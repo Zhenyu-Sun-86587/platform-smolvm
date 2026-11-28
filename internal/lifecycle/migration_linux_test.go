@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
+	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/config"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -90,22 +92,22 @@ func newMigrationFixture(t *testing.T, mode, power string) migrationFixture {
 	INSERT INTO principals(id,username,created_at) VALUES ('owner','migrator',1);
 	INSERT INTO templates(id,name,version,image_digest,spec_json,capabilities_json) VALUES('t','base',1,'image','{}','{}');
 	INSERT INTO machines(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running,worker_id)
-		 VALUES('machine','machine','t',1,1,?,'{}','{}',1,'source-worker');
+		 VALUES('m_machine','m_machine','t',1,1,?,'{}','{}',1,'source-worker');
 	INSERT INTO runtime_bindings(id,machine_id,generation,runtime_name,status,task_namespace,spec_hash,observed_state,
 		worker_id,runtime_instance_id,runtime_bundle_id,runtime_instance_object_id,incarnation_id,execution_epoch,power_state,last_capture_id)
-		VALUES('source-binding','machine',1,'machine-runtime','current','namespace','spec',?,
+		VALUES('source-binding','m_machine',1,'machine-runtime','current','namespace','spec',?,
 			'source-worker','source-worker-route','bundle','source-execution','source-incarnation',5,?,'original-capture');
 	INSERT INTO runtime_bindings(id,machine_id,generation,runtime_name,status,task_namespace,spec_hash,worker_id,
-		runtime_instance_id,runtime_bundle_id) VALUES('old-attempt','machine',2,'failed-runtime','retired','old-namespace','spec',
+		runtime_instance_id,runtime_bundle_id) VALUES('old-attempt','m_machine',2,'failed-runtime','retired','old-namespace','spec',
 		'source-worker','source-worker-route','bundle');
-	UPDATE machines SET current_binding_id='source-binding' WHERE id='machine';`, power, power, power)
+	UPDATE machines SET current_binding_id='source-binding' WHERE id='m_machine';`, power, power, power)
 	if err != nil {
 		t.Fatal(err)
 	}
 	engine := New(db, rt.NewResolver(nil, routes), config.Config{})
 	input := registry.MigrationInput{Mode: mode, TargetWorkerID: dst.id}
-	request := registry.AcceptRequest{Kind: rt.MigrateMachine, MachineID: "machine", PrincipalID: "owner", Epoch: ctl.ControlEpoch,
-		Key: "one-migration", Scope: "POST /v1/machines/machine/migrations", ExpectedRevision: 1, Request: JSON(input),
+	request := registry.AcceptRequest{Kind: rt.MigrateMachine, MachineID: "m_machine", PrincipalID: "owner", Epoch: ctl.ControlEpoch,
+		Key: "one-migration", Scope: "POST /v1/machines/m_machine/migrations", ExpectedRevision: 1, Request: JSON(input),
 		AdmitRuntime: engine.AdmitMigrationRoute,
 		OnAccepted: func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
 			return db.SeedMigrationTx(ctx, tx, op, input)
@@ -119,10 +121,10 @@ func newMigrationFixture(t *testing.T, mode, power string) migrationFixture {
 		t.Fatalf("replay %+v, replay=%v, err=%v", replay, replayed, err)
 	}
 	var active *registry.ActiveOperationError
-	if err := db.CheckMigrationAccess(ctx, "machine"); !errors.As(err, &active) || active.OperationID != op.ID {
+	if err := db.CheckMigrationAccess(ctx, "m_machine"); !errors.As(err, &active) || active.OperationID != op.ID {
 		t.Fatalf("gateway access overlapped migration: %v", err)
 	}
-	_, err = db.DB().ExecContext(ctx, `UPDATE machines SET worker_id='target-worker' WHERE id='machine'`)
+	_, err = db.DB().ExecContext(ctx, `UPDATE machines SET worker_id='target-worker' WHERE id='m_machine'`)
 	if err == nil {
 		t.Fatal("direct Worker owner change bypassed the migration journal")
 	}
@@ -173,7 +175,7 @@ func TestMachineMigrationReplaysCommittedTargetAfterLostActivation(t *testing.T)
 			}
 			return
 		}
-		m, err := f.engine.DB.GetMachine(f.ctx, "machine")
+		m, err := f.engine.DB.GetMachine(f.ctx, "m_machine")
 		if err != nil || in.Decision == nil || m.WorkerID != f.target.id || m.BindingGeneration != 3 ||
 			in.Decision.Source.OwnerEpoch != 1 || in.Decision.Target.OwnerEpoch != 2 ||
 			in.Decision.SourceFenceProof != "proof-fence_source" || in.Decision.TargetReadyProof != "proof-prepare_target" {
@@ -192,14 +194,14 @@ func TestMachineMigrationReplaysCommittedTargetAfterLostActivation(t *testing.T)
 	if err != nil || source.Status != "retired" || source.LastCaptureID != "original-capture" {
 		t.Fatalf("original capture or binding changed: %+v %v", source, err)
 	}
-	machine, err := f.engine.DB.GetMachine(f.ctx, "machine")
-	if err != nil || machine.WorkerID != f.target.id || machine.CurrentBinding.PowerState != registry.PowerRunning || machine.ID != "machine" {
+	machine, err := f.engine.DB.GetMachine(f.ctx, "m_machine")
+	if err != nil || machine.WorkerID != f.target.id || machine.CurrentBinding.PowerState != registry.PowerRunning || machine.ID != "m_machine" {
 		t.Fatalf("unexpected target machine %+v %v", machine, err)
 	}
 	if slices.Contains(*f.source.steps, rt.MigrationResumeSource) {
 		t.Fatal("source resumed after target ownership")
 	}
-	if err := f.engine.DB.CheckMigrationAccess(f.ctx, "machine"); err != nil {
+	if err := f.engine.DB.CheckMigrationAccess(f.ctx, "m_machine"); err != nil {
 		t.Fatalf("completed migration retained access lock: %v", err)
 	}
 	result, err := f.engine.DB.GetMigrationStatus(f.ctx, final.ID, machine.ID)
@@ -223,7 +225,7 @@ func TestMachineMigrationAbortTargetBeforeResumingFencedSource(t *testing.T) {
 	if aborted < 0 || resumed <= aborted || slices.Contains(steps, rt.MigrationActivateTarget) {
 		t.Fatalf("invalid rollback sequence %v", steps)
 	}
-	m, err := f.engine.DB.GetMachine(f.ctx, "machine")
+	m, err := f.engine.DB.GetMachine(f.ctx, "m_machine")
 	if err != nil || m.WorkerID != f.source.id || m.BindingGeneration != 1 || m.CurrentBinding.ID != "source-binding" {
 		t.Fatalf("rollback altered ownership %+v %v", m, err)
 	}
@@ -233,7 +235,7 @@ func TestMachineMigrationRequiresFenceWhenSourceUnreachable(t *testing.T) {
 	f := newMigrationFixture(t, rt.MigrationLive, "running")
 	f.source.fail[rt.MigrationFenceSource] = rt.ErrUnavailable
 	unknown := f.runTo(t, registry.RecoveryRequired)
-	m, err := f.engine.DB.GetMachine(f.ctx, "machine")
+	m, err := f.engine.DB.GetMachine(f.ctx, "m_machine")
 	if err != nil || m.WorkerID != f.source.id || slices.Contains(*f.source.steps, rt.MigrationActivateTarget) {
 		t.Fatalf("source outage allowed activation: %+v %v %v", m, err, *f.source.steps)
 	}
@@ -247,5 +249,86 @@ func TestMachineMigrationRequiresFenceWhenSourceUnreachable(t *testing.T) {
 	}
 	if f.source.ticket == "" || f.source.ticket != f.target.ticket {
 		t.Fatalf("Workers did not reconcile one immutable ticket: %q %q", f.source.ticket, f.target.ticket)
+	}
+}
+
+func TestMachineMigrationRebindsAutomaticGuestCredentials(t *testing.T) {
+	f := newMigrationFixture(t, rt.MigrationLive, "running")
+	service := auth.New(f.engine.DB)
+	owner, err := service.Bootstrap(f.ctx, "migration-owner", "migration-fixture-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := service.CreateGuestGrant(f.ctx, owner, auth.GuestGrantSpec{SourceMachineID: "m_machine",
+		Action: auth.GuestRead, Automatic: true, Scope: auth.GuestScopeSelf, MaximumUses: 4, ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attestation := func() auth.AttestedGuestContext {
+		t.Helper()
+		m, err := f.engine.DB.GetMachine(f.ctx, "m_machine")
+		if err != nil || m.CurrentBinding == nil {
+			t.Fatalf("machine missing current binding: %+v %v", m, err)
+		}
+		b := m.CurrentBinding
+		return auth.AttestedGuestContext{MachineID: m.ID, WorkerID: b.WorkerID, BindingID: b.ID, Generation: b.Generation,
+			RuntimeInstanceID: b.RuntimeInstanceID, RuntimeBundleID: b.RuntimeBundleID, RuntimeObjectID: b.RuntimeInstanceObjectID,
+			IncarnationID: b.IncarnationID, ExecutionEpoch: b.ExecutionEpoch}
+	}
+	issue := func(peer auth.AttestedGuestContext) (auth.GuestCredential, error) {
+		return service.IssueAutomaticGuestCredential(f.ctx, peer, auth.GuestCredentialRequest{Action: auth.GuestRead, Target: peer.MachineID})
+	}
+	use := func(peer auth.AttestedGuestContext, secret string) error {
+		return service.UseGuestGrant(f.ctx, peer, secret, auth.GuestRead, peer.MachineID, func(_ *sql.Tx, p auth.GuestPrincipal) error {
+			if p.GrantID != grant {
+				t.Fatalf("grant changed after migration: %s", p.GrantID)
+			}
+			return nil
+		})
+	}
+	source := attestation()
+	prior, err := issue(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := use(source, prior.Token); err != nil {
+		t.Fatal(err)
+	}
+	f.runTo(t, registry.Succeeded)
+	target := attestation()
+	if source.MachineID != target.MachineID || source.BindingID == target.BindingID || target.WorkerID != f.target.id ||
+		target.Generation <= source.Generation || target.IncarnationID == source.IncarnationID {
+		t.Fatalf("target did not rotate exact scope: source=%+v target=%+v", source, target)
+	}
+	if _, err := issue(source); err == nil {
+		t.Fatal("retired source attestation could renew credentials")
+	}
+	if err := use(source, prior.Token); err == nil {
+		t.Fatal("retired source attestation still authorized old credential")
+	}
+	if err := use(target, prior.Token); err == nil {
+		t.Fatal("target attestation accepted the old credential")
+	}
+	next, err := issue(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := use(target, next.Token); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMachineMigrationReplaysWorkerProgress(t *testing.T) {
+	f := newMigrationFixture(t, rt.MigrationCold, "running")
+	f.source.fail[rt.MigrationHoldSource] = &wc.Fault{Code: "E_OPERATION_IN_PROGRESS", Message: "still holding"}
+	f.runTo(t, registry.Succeeded)
+	var holds int
+	for _, step := range *f.source.steps {
+		if step == rt.MigrationHoldSource {
+			holds++
+		}
+	}
+	if holds != 2 {
+		t.Fatalf("source hold replay count = %d", holds)
 	}
 }
