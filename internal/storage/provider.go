@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -143,65 +144,110 @@ func (p *Provider) EnsureLocal(ctx context.Context, ref Ref, destination string,
 	if err != nil {
 		return Manifest{}, err
 	}
+	err = materializeClosure(ctx, manifest, destination, verify, progress, func(name string, member Member, out io.Writer) error {
+		return p.verifyObject(ctx, objectKey(member.Digest), member, out)
+	})
+	return manifest, err
+}
+
+// MaterializeClosure stages a pinned closure directly from its source. It
+// verifies every member before publishing the directory. A retry verifies and
+// reuses an existing destination, and a conflict preserves the prior copy.
+func MaterializeClosure(ctx context.Context, manifest Manifest, source Source, destination string, verify func(string) error, progress Progress) error {
+	if _, err := manifest.Ref(); err != nil {
+		return err
+	}
+	return materializeClosure(ctx, manifest, destination, verify, progress, func(name string, member Member, out io.Writer) error {
+		in, err := source.OpenMember(ctx, name)
+		if err != nil {
+			return err
+		}
+		return errors.Join(copyVerified(ctx, out, in, member), in.Close())
+	})
+}
+
+func materializeClosure(ctx context.Context, manifest Manifest, destination string, verify func(string) error, progress Progress, copyMember func(string, Member, io.Writer) error) error {
 	if destination == "" {
-		return Manifest{}, ErrInvalid
+		return ErrInvalid
 	}
 	destination = filepath.Clean(destination)
 	parent := filepath.Dir(destination)
 	if _, err := os.Lstat(destination); err == nil {
-		return manifest, verifyLocal(ctx, destination, manifest, verify, progress)
+		return verifyLocal(ctx, destination, manifest, verify, progress)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return Manifest{}, err
+		return err
 	}
 	stage, err := os.MkdirTemp(parent, ".closure-download-")
 	if err != nil {
-		return Manifest{}, err
+		return err
 	}
 	defer os.RemoveAll(stage)
 	var total int64
 	for _, name := range memberNames(manifest) {
 		path := filepath.Join(stage, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			return Manifest{}, err
+			return err
 		}
 		out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0400)
 		if err != nil {
-			return Manifest{}, err
+			return err
 		}
 		member := manifest.Members[name]
-		err = p.verifyObject(ctx, objectKey(member.Digest), member, out)
+		var destination io.Writer = out
+		isBlock := strings.HasPrefix(name, "blocks/")
+		if isBlock {
+			destination = sparseClosureFile{out}
+		}
+		err = copyMember(name, member, destination)
+		if err == nil && isBlock {
+			err = out.Truncate(member.Bytes)
+		}
 		if err == nil {
 			err = out.Sync()
 		}
 		if err := errors.Join(err, out.Close()); err != nil {
-			return Manifest{}, fmt.Errorf("retrieve member %q: %w", name, err)
+			return fmt.Errorf("retrieve member %q: %w", name, err)
 		}
 		total += member.Bytes
 		if progress != nil {
 			if err := progress(total); err != nil {
-				return Manifest{}, err
+				return err
 			}
 		}
 	}
 	if verify != nil {
 		if err := verify(stage); err != nil {
-			return Manifest{}, err
+			return err
 		}
 	}
 	if err := syncDirectories(stage); err != nil {
-		return Manifest{}, err
+		return err
 	}
 	if err := ctx.Err(); err != nil {
-		return Manifest{}, err
+		return err
 	}
 	err = publishDirectory(stage, destination)
 	if errors.Is(err, os.ErrExist) {
-		return manifest, verifyLocal(ctx, destination, manifest, verify, nil)
+		return verifyLocal(ctx, destination, manifest, verify, nil)
 	}
 	if err != nil {
-		return Manifest{}, err
+		return err
 	}
-	return manifest, syncDirectory(parent)
+	return syncDirectory(parent)
+}
+
+type sparseClosureFile struct{ *os.File }
+
+func (file sparseClosureFile) Write(data []byte) (int, error) {
+	for _, value := range data {
+		if value != 0 {
+			return file.File.Write(data)
+		}
+	}
+	if _, err := file.Seek(int64(len(data)), io.SeekCurrent); err != nil {
+		return 0, err
+	}
+	return len(data), nil
 }
 
 func verifyLocal(ctx context.Context, destination string, manifest Manifest, verify func(string) error, progress Progress) error {
