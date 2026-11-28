@@ -105,12 +105,12 @@ func (e *Engine) driveMigration(ctx context.Context, op registry.Operation) erro
 func (d *migrationDriver) advance(ctx context.Context) error {
 	switch d.record.Phase {
 	case registry.MigrationPreparing:
-		if err := d.checkVolumeRoutes(ctx); err != nil {
-			return d.fail(ctx, err)
-		}
 		return d.save(ctx, rt.MigrationInspectSource)
 	case rt.MigrationInspectSource:
 		if err := d.worker(ctx, rt.MigrationInspectSource); err != nil {
+			return d.fail(ctx, err)
+		}
+		if err := d.checkVolumeRoutes(ctx); err != nil {
 			return d.fail(ctx, err)
 		}
 		if err := d.inspectNetwork(ctx); err != nil {
