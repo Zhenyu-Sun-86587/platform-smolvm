@@ -81,14 +81,14 @@ async function readText(response: Response, max: number) {
   }
 }
 
-export function Files(props: { machine: Machine; actions: Actions }) {
+export function Files(props: { machine: Machine; actions: Actions; initialSaved?: boolean }) {
   return <FileViews key={props.machine.machine_id} {...props} />
 }
 
-function FileViews({ machine, actions }: { machine: Machine; actions: Actions }) {
+function FileViews({ machine, actions, initialSaved = false }: { machine: Machine; actions: Actions; initialSaved?: boolean }) {
   const current = execution(machine)
   const power = machinePowerState(machine)
-  const [saved, setSaved] = useState(false)
+  const [saved, setSaved] = useState(initialSaved)
   const [probe, setProbe] = useState<{ current: string; capability?: FileCapabilities; error?: unknown }>()
   const [attempt, retry] = useState(0)
 

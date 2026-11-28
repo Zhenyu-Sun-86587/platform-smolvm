@@ -108,6 +108,7 @@ function AgentObservation({ session }: { session: AgentSession }) {
     <div className="row">
       <State value={item.state} />
       <span>{item.queued ?? 0} queued · {item.background_count ?? 0} background</span>
+      <span>Local bridge source {item.source_device_id ? <code>{item.source_device_id}</code> : "Unbound"}</span>
       {item.close_when_done && <span>Closing when work completes</span>}
       <span>Updated {date(item.updated_at)}</span>
       {item.error_code && <strong>{label(item.error_code)}</strong>}

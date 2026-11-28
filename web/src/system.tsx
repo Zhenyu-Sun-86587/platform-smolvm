@@ -2,9 +2,14 @@ import { Archive, Building2, FileClock, RefreshCw, Settings2, Stethoscope, Layer
 import { useEffect, useState } from "react"
 import { Button, PageHeader } from "./ui"
 import { ApiKeys } from "./features/settings/ApiKeys"
+import { MigrationJournalDetails, useMigrationJournal } from "./features/machine/MachineMigration"
+import { BackupRestoreResult, BucketResult, isManagedSnapshotCapture, operationOutcome, SnapshotAutomationResult, useOperation } from "./features/operations/OperationResults"
+import { SnapshotTransferStatus } from "./features/catalog/SnapshotTransferStatus"
 import { OrganizationPreview, PreviewPage } from "./features/settings/Previews"
 import styles from "./features/settings/settings.module.css"
 import catalog from "./features/catalog/catalog.module.css"
+import { terminalStates } from "../../sdk/typescript/src/index"
+import type { BucketStorageStatus } from "../../sdk/typescript/src/machine-storage"
 import type { BackupPolicy, BackupRun, LifecyclePolicy, Machine, NetworkDefaults, Operation, Page, PolicyApplication, PrivateNetwork, RuntimeProfile, SystemMetrics, Worker } from "../../sdk/typescript/src/index"
 import { policyFields, policyInput } from "./lifecycle-policy"
 import { operation } from "../../sdk/typescript/src/index"
@@ -100,16 +105,16 @@ function Operations({ actions, revision, id, operationIds }: Omit<Props, "tab">)
   const [lookup, setLookup] = useState(id ?? "")
   useEffect(() => setLookup(id ?? ""), [id])
   const [restores, setRestores] = useState(false)
-  const op = useRemote<Operation>(id ? operation(id) : "", revision)
+  const op = useOperation(id, revision)
   const all = useCollection<Operation>(restores ? "restores" : "operations", revision)
   return <>
     <Section title="Operation lookup"><form className="inline-form" onSubmit={event => {
       event.preventDefault()
       location.hash = "/operations/" + segment(lookup.trim())
     }}><label htmlFor="operation-id">Operation ID</label><input id="operation-id" value={lookup} onChange={event => setLookup(event.target.value)} required /><button>Find</button></form>
-      <Callout error={op.error} />
-      {id && !op.data && !op.error && <p role="status">Loading operation…</p>}
-      {op.data && <OperationDetail item={op.data} actions={actions} />}
+      <Callout error={op?.error} />
+      {id && !op?.item && !op?.error && <p role="status">Loading operation…</p>}
+      {op?.item && <OperationDetail item={op.item} actions={actions} revision={revision} observationLost={Boolean(op.error)} />}
     </Section>
     <Section title="Operation history" actions={<select aria-label="Operation history filter" value={restores ? "restores" : "all"} onChange={event => setRestores(event.target.value === "restores")}>
       <option value="all">All operations</option><option value="restores">Restores</option>
@@ -117,30 +122,78 @@ function Operations({ actions, revision, id, operationIds }: Omit<Props, "tab">)
       <Callout error={all.error} />
       {!all.items && !all.error && <p role="status">Loading operations…</p>}
       <div className="rows">{all.items ? all.items.map(item => <div key={item.operation_id} className="row">
-        <a href={"#/operations/" + segment(item.operation_id)}>{item.operation_id}</a><strong>{label(item.kind)}</strong><State value={item.state} /><span>{item.stage}</span>
+        <a href={"#/operations/" + segment(item.operation_id)}>{item.operation_id}</a><strong>{label(item.kind)}</strong><span>{operationOutcome(item)}</span><span>{label(item.stage)}</span>
       </div>) : !restores && operationIds.map(item => <div key={item} className="row"><a href={"#/operations/" + segment(item)}>{item}</a></div>)}</div>
       {all.items && !all.items.length && <p className="empty">{restores ? "No restores returned." : "No recent operations returned."}</p>}
     </Section>
   </>
 }
 
-function OperationDetail({ item, actions }: { item: Operation; actions: Actions }) {
+function OperationDetail({ item, actions, revision, observationLost }: {
+  item: Operation; actions: Actions; revision: number; observationLost: boolean
+}) {
   const { requested_memory_fork_backend: requested, selected_memory_fork_backend: selected,
     memory_fork_profile: profile, ...otherResult } = item.result ?? {}
+  const journal = useMigrationJournal(item, revision)
+  const migration = item.kind === "machine_migrate"
+  const managedCapture = isManagedSnapshotCapture(item)
+  const active = !terminalStates.has(item.state)
+  const transfer = item.kind === "snapshot_archive" || item.kind === "snapshot_unarchive"
+  const activeTransfer = transfer && active && item.stage !== "cancelling_transfer"
+  const activeCapture = managedCapture && active && item.stage !== "automation_snapshot_cancelling"
+  const recover = item.state === "recovery_required"
+  const cancelMigration = migration && (active || recover) && !journal.error &&
+    journal.data?.decision === "pending" && !journal.data.cancel_requested
   const activeFork = (item.kind === "fork_batch" || item.kind === "independent_fork") &&
     (item.state === "dispatching" || item.state === "observing") && item.children?.some(child => child.state === "pending") &&
     !["fork_cancel_requested", "fork_retry", "worker_fork_retry"].includes(item.stage)
+  const retryFork = item.source_lock_released && (item.state === "succeeded" || item.state === "failed") &&
+    item.children?.some(child => child.error_code === "NATIVE_CHILD_ABORTED")
+  const retryTransfer = transfer && (item.state === "failed" || item.state === "cancelled") && item.effect === "none"
+  const cancel = migration ? cancelMigration : (item.state === "queued" && item.kind !== "wake") ||
+    activeFork || activeCapture || activeTransfer
+  const bucket = item.kind === "bucket_storage" && item.result && typeof item.result.status === "string"
+    ? item.result as unknown as Omit<BucketStorageStatus, "bucket_supported"> : undefined
+
+  const cancelTitle = activeFork ? "Cancel pending targets"
+    : migration ? "Cancel migration"
+    : managedCapture ? "Cancel managed capture"
+    : transfer ? "Cancel transfer"
+    : item.kind === "vm_restore" || item.kind === "restore" ? "Cancel restore"
+    : "Cancel operation"
+  const cancelDescription = activeFork ? "The Worker will cancel targets that have not committed. You can follow each target in this operation."
+    : migration ? "Cancellation depends on the current owner decision. Follow this operation until the source and target are settled."
+    : managedCapture ? "Follow this operation to see whether the Worker cancels the capture or finishes a durable StatePoint."
+    : transfer ? "Follow this operation while the Worker settles the transfer and cleans up its staged data."
+    : undefined
+  const apply = async (action: "cancel" | "reconcile" | "retry") => {
+    const original = await api.getOperation(item.operation_id)
+    return actions.mutate(operation(original.operation_id) + "/" + action, {}, action === "retry" ? { revision: original.revision } : undefined)
+  }
+
   return <>
+    <p role="status"><strong>{observationLost && active ? "Outcome unknown" : operationOutcome(item)}</strong>
+      {observationLost && active && <> · Reconnecting to the original operation</>}</p>
     <Details value={{
-      operation: item.operation_id, kind: item.kind, stage: item.stage, state: item.state,
+      operation: item.operation_id, kind: item.kind, stage: label(item.stage), state: label(item.state),
       machine_id: item.machine_id, generation: item.binding_generation, worker: item.worker_id, effect: item.effect,
       source_disposition: item.source_disposition, source_lock_released: item.source_lock_released,
       ...(requested ? { requested_memory_fork_backend: memoryForkBackendLabel(requested) } : {}),
       ...(selected ? { selected_memory_fork_backend: memoryForkBackendLabel(selected) } : {}),
       ...(profile ? { memory_fork_profile: memoryForkProfileLabel(profile) } : {}),
     }} />
-    {item.error && <div className="callout" role="alert"><strong>{item.error.code}</strong><span>{item.error.message}</span><span>Effect {item.error.effect ?? item.effect}</span>{item.error.retry && <span>Retry {label(item.error.retry)}</span>}</div>}
-    {item.result != null && (Object.keys(otherResult).length > 0 || !(requested || selected || profile)) && <Records value={otherResult} />}
+    {item.error && !journal.data?.error && <div className="callout" role="alert">
+      <strong>{item.error.code}</strong><span>{item.error.message}</span><span>Effect {item.error.effect ?? item.effect}</span>
+      {item.error.reason_code && <span>{item.error.reason_code}</span>}
+      {item.error.retry && <span>Retry {label(item.error.retry)}</span>}
+    </div>}
+    {migration && <MigrationJournalDetails {...journal} />}
+    {bucket && <BucketResult status={bucket} />}
+    <BackupRestoreResult item={item} />
+    <SnapshotAutomationResult item={item} />
+    {transfer && <SnapshotTransferStatus operation={item.operation_id} revision={item.revision} link={false} />}
+    {item.result != null && !bucket && !journal.data && (Object.keys(otherResult).length > 0 || !(requested || selected || profile)) &&
+      <details className="disclosure"><summary>Result fields</summary><Records value={otherResult} /></details>}
     {Boolean(item.children?.length) && <div className="rows" aria-label="Forked machines">
       {item.children?.map(child => <div className="row" key={child.ordinal}>
         {child.state === "ready" ? <a href={"#/machines/" + segment(child.machine_id)}>{child.machine_id}</a> : <code>{child.machine_id}</code>}
@@ -150,23 +203,22 @@ function OperationDetail({ item, actions }: { item: Operation; actions: Actions 
         {child.error_code && <code>{child.error_code}</code>}
       </div>)}
     </div>}
-    <div className="panel-footer actions">
-      {item.source_lock_released && (item.state === "succeeded" || item.state === "failed") && item.children?.some(child => child.error_code === "NATIVE_CHILD_ABORTED") &&
-        <button onClick={() => actions.dialog({
-          title: "Retry failed fork targets",
-          description: "Start a new attempt for each eligible failed target using the original captured state.",
-          act: () => actions.mutate(operation(item.operation_id) + "/retry", {}, { revision: item.revision })
-        })}>Retry failed targets</button>}
-      <button onClick={() => actions.dialog({
-        title: "Reconcile operation", description: "Observe the current state and resume reconciliation for this operation.",
-        act: () => actions.mutate(operation(item.operation_id) + "/reconcile")
-      })}>Reconcile</button>
-      {(item.state === "queued" || activeFork) && <button onClick={() => actions.dialog({
-        title: activeFork ? "Cancel pending fork targets" : "Cancel queued operation", destructive: true,
-        description: activeFork ? "The Worker will cancel targets that have not committed. You can follow each target in this operation." : undefined,
-        act: () => actions.mutate(operation(item.operation_id) + "/cancel")
-      })}>{activeFork ? "Cancel pending targets" : "Cancel operation"}</button>}
-    </div>
+    {(retryFork || retryTransfer || recover || cancel) && <div className="panel-footer actions">
+      {(retryFork || retryTransfer) && <button disabled={observationLost} onClick={() => actions.dialog({
+        title: retryFork ? "Retry failed fork targets" : "Retry snapshot transfer",
+        description: retryFork ? "Start a new attempt for each eligible failed target using the original captured state." :
+          "Start a new transfer attempt under this operation ID.",
+        act: () => apply("retry"),
+      })}>{retryFork ? "Retry failed targets" : "Retry transfer"}</button>}
+      {recover && <button disabled={observationLost} onClick={() => actions.dialog({
+        title: "Reconcile operation", description: "Resume reconciliation for this operation ID.",
+        act: () => apply("reconcile"),
+      })}>Reconcile</button>}
+      {cancel && <button disabled={observationLost} onClick={() => actions.dialog({
+        title: cancelTitle, destructive: true, description: cancelDescription,
+        act: () => apply("cancel"),
+      })}>{cancelTitle}</button>}
+    </div>}
   </>
 }
 

@@ -138,17 +138,25 @@ export function copyDialog(m: Machine, actions: Actions, live: boolean, independ
 }
 
 export function forkBatchDialog(m: Machine, actions: Actions) {
+  const managedAvailable = !fixtureScene && machinePowerState(m) === "running"
   actions.dialog({
     title: "Fork batch",
-    description: "Create independent children from one source capture.",
+    description: "Create independent children from one source capture." +
+      (!fixtureScene && !managedAvailable ? " Managed Fork options require a running source." : ""),
     submit: "Fork batch",
     fields: [{ name: "children", label: "Child names, one per line", type: "textarea", required: true },
       forkMemoryField(m.capabilities?.["state.fork_batch"]),
+      ...(managedAvailable ? [
+        { name: "managed_agent_sessions", label: "Record Agent sessions for adoption", type: "checkbox" as const },
+        { name: "managed_automations", label: "Copy Automation jobs in the paused state", type: "checkbox" as const },
+      ] : []),
       { name: "best_effort", label: "Create as many children as the Worker can admit", type: "checkbox" }],
     act: (f) => actions.mutate("machines/" + segment(m.machine_id) + "/fork-batches", {
       expected_generation: m.binding_generation,
       require_independent: true,
       ...forkMemoryRequest(f),
+      ...(managedAvailable && f.has("managed_agent_sessions") ? { managed_agent_sessions: true } : {}),
+      ...(managedAvailable && f.has("managed_automations") ? { managed_automations: true } : {}),
       ...(f.has("best_effort") ? { admission: "best_effort" } : {}),
       children: str(f, "children").split("\n").map(name => name.trim()).filter(Boolean).map(name => ({name})),
     }, { revision: m.revision }),
@@ -165,7 +173,7 @@ export function hasVerifiedSSHHostKey(machine: Machine) {
   return evidence?.ssh_ready === true && Boolean(evidence.ssh_host_key?.trim())
 }
 
-function ConnectionInfo({ machine }: { machine: Machine }) {
+function ConnectionInfo({ machine, actions }: { machine: Machine; actions: Actions }) {
   const { items, error } = useCollection<Service>("machines/" + segment(machine.machine_id) + "/services", machine.revision)
   const [copiedCommand, setCopiedCommand] = useState(""),
     [copyError, setError] = useState<unknown>()
@@ -200,7 +208,7 @@ function ConnectionInfo({ machine }: { machine: Machine }) {
       </details> : !managed && !fixtureScene && <p className={consoleStyles.sshHint}>Add the verified host key to <code>~/.ssh/sandbox_known_hosts</code> and the generated Host entry to your SSH configuration.</p>}
     </> : !items && !error ? <p role="status">Checking published services…</p> : items ? <p className={consoleStyles.sshHint}><a href={"#/machines/" + segment(machine.machine_id) + "/networking"}>Publish an SSH service</a> for guest port 22 to connect.</p> : null}
   </section>
-    <MachineWebAddress machine={machine} services={items} /></>
+    <MachineWebAddress machine={machine} services={items} servicesError={error} actions={actions} revision={machine.revision} /></>
 }
 
 function useTerminalLaunch(machine: Machine, actions: Actions, onOpened?: () => void) {
@@ -238,7 +246,7 @@ export function ConnectDialog({ machine, actions, open, onOpenChange }: {
   return <Modal open={open} onOpenChange={onOpenChange} busy={opening} size="md" className={consoleStyles.connectDialog}
     title={`Open ${machine.name}`} description="Pick how you want to get into this machine.">
     <div className={consoleStyles.connectBody}>
-      <ConnectionInfo machine={machine} />
+      <ConnectionInfo machine={machine} actions={actions} />
       <section aria-label="Web">
       <div className={consoleStyles.connectionLabel}><h3>Web</h3></div>
       <div className={consoleStyles.connectionLinks}>

@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import * as Dropdown from "@radix-ui/react-dropdown-menu"
+import { PlatformError } from "../../sdk/typescript/src/index"
 import type { Machine, Service, Task } from "../../sdk/typescript/src/index"
 import type { SnapshotRecord } from "../../sdk/typescript/src/snapshot-versions"
 import { ArrowUpRight, Check, Globe2, Layers3, MapPin, Plus, Search, Upload, Zap } from "lucide-react"
 import { api, collection, fixtureScene, segment, useCollection } from "./api"
-import { bundleBound, Callout, fullStateBlock, label, time, useRemote } from "./common"
+import { bundleBound, Callout, fullStateBlock, label, machinePowerState, time, useRemote } from "./common"
 import { capabilityReason, fileDigest, Services, ServiceStatus, Snapshots, Tasks } from "./machine"
 import { machineHref } from "./routes"
 import { DocumentationLink } from "./features/catalog/DocumentationLink"
+import { rememberManagedSnapshot } from "./features/operations/OperationResults"
 import { Button, Modal, PageHeader, StatusBadge } from "./ui"
 import styles from "./features/catalog/catalog.module.css"
 import type { Actions } from "./main"
@@ -102,6 +104,7 @@ function NewSnapshot({ machines, actions, close }: { machines: Machine[]; action
   const [name, setName] = useState("")
   const [mode, setMode] = useState("")
   const [staged, setStaged] = useState(false)
+  const [managedAutomations, setManagedAutomations] = useState(false)
   const control = useRemote<{ principal?: { scope?: { access?: string; machine_id?: string } } }>("control", 0)
   const scope = control.data?.principal?.scope
   const named = scope?.access === "manage" && !scope.machine_id
@@ -119,9 +122,12 @@ function NewSnapshot({ machines, actions, close }: { machines: Machine[]; action
     { value: "recovery", label: "Recovery snapshot", available: can.recovery },
     { value: "vm", label: "VM checkpoint", available: can.vm },
   ].filter(option => option.available)
+  const running = machine && machinePowerState(machine) === "running"
   const selected = options.some(option => option.value === mode) ? mode : options[0]?.value
   const validName = !named || /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(name)
-  const capture = Boolean(name.trim() && validName && selected && machine && !machine.operation_id)
+  const managedUnavailable = managedAutomations && (selected !== "vm" || !running)
+  const original = error instanceof PlatformError && error.effect === "unknown" ? error.operationId : undefined
+  const capture = Boolean(name.trim() && validName && selected && machine && !machine.operation_id && !managedUnavailable && !original)
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -130,12 +136,13 @@ function NewSnapshot({ machines, actions, close }: { machines: Machine[]; action
     setBusy(true)
     setError(undefined)
     try {
-      await actions.mutate(`machines/${segment(machine.machine_id)}/snapshots`, {
+      const operation = await actions.mutate(`machines/${segment(machine.machine_id)}/snapshots`, {
         label: name.trim(),
         ...(named ? { name, staged } : {}),
-        ...(selected === "vm" ? { capture_mode: "vm" } : { purpose: selected }),
+        ...(selected === "vm" ? { capture_mode: "vm", ...(managedAutomations ? { managed_automations: true } : {}) } : { purpose: selected }),
         expected_generation: machine.binding_generation,
       }, { revision: machine.revision })
+      if (managedAutomations) rememberManagedSnapshot(operation)
       close()
     } catch (reason) {
       setError(reason)
@@ -150,19 +157,30 @@ function NewSnapshot({ machines, actions, close }: { machines: Machine[]; action
     footer={<><Button variant="ghost" onClick={close} disabled={busy}>Cancel</Button>
       <Button variant="primary" type="submit" form="capture-snapshot" disabled={busy || !capture}>{busy ? "Capturing…" : "Capture"}</Button></>}>
     <form id="capture-snapshot" className={styles.form} onSubmit={submit}>
-      <label>Machine<select aria-label="Machine" value={source} disabled={busy} onChange={event => { setSource(event.target.value); setMode("") }}>
+      <label>Machine<select aria-label="Machine" value={source} disabled={busy} onChange={event => {
+        setSource(event.target.value)
+        setMode("")
+        setManagedAutomations(false)
+      }}>
         <option value="">Select a machine…</option>
         {machines.map(item => <option key={item.machine_id} value={item.machine_id}>{item.name}</option>)}
       </select></label>
       <label>Snapshot name<input value={name} placeholder="e.g. base-image" disabled={busy} aria-invalid={!validName} onChange={event => setName(event.target.value)} /></label>
       {named && <label><input type="checkbox" checked={staged} disabled={busy} onChange={event => setStaged(event.target.checked)} /> Keep the current version</label>}
-      {options.length > 1 && <label>Capture type<select aria-label="Capture type" value={selected} disabled={busy} onChange={event => setMode(event.target.value)}>
+      {options.length > 1 && <label>Capture type<select aria-label="Capture type" value={selected} disabled={busy} onChange={event => {
+        setMode(event.target.value)
+        setManagedAutomations(false)
+      }}>
         {options.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
       </select></label>}
-      {selected === "vm" && <p>Capture RAM and supported disks for a System machine.</p>}
+      {selected === "vm" && <>
+        <p>Capture RAM and supported disks for a System machine.</p>
+        {(running || managedAutomations) && <label><input type="checkbox" checked={managedAutomations} disabled={busy} onChange={event => setManagedAutomations(event.target.checked)} /> Restore Automation jobs paused</label>}
+      </>}
       {machine && !options.length && <p role="status">No capture mode is available for this machine.</p>}
+      {managedUnavailable && <p role="status">Managed Automation capture requires an available VM checkpoint on a running machine.</p>}
       {machine?.operation_id && <p role="status">Wait for the active machine operation to finish.</p>}
-      <Callout error={error} />
+      <Callout error={error} onFollowOperation={close} />
     </form>
   </Modal>
 }
@@ -200,7 +218,7 @@ function MachineCatalog({ page, machines, actions, revision }: CatalogContext & 
   }, [keys, key, page, machine?.machine_id, revision])
 
   return <>
-    <PageHeader title={taskPage ? "Automations" : "Services"} icon={taskPage ? <Zap /> : <Globe2 />}
+    <PageHeader title={taskPage ? (fixtureScene ? "Automations" : "Tasks") : "Services"} icon={taskPage ? <Zap /> : <Globe2 />}
       description={automationPreview ? "Scripts running on your machines, driven by schedules and events."
         : taskPage ? "View persistent guest tasks and their execution status." : "Manage published guest ports and connection details."}
       actions={<>{machines?.length && !automationPreview ? <select className={styles.scope} aria-label="Machine scope" value={machine?.machine_id ?? ""} onChange={event => setSelected(event.target.value)}>

@@ -15,6 +15,7 @@
 .guest :global(.state) { background: none; border: 0; padding-inline: 0; font-size: inherit; }
 
 .tabs { display: flex; gap: 6px; overflow-x: auto; overscroll-behavior-inline: contain; scrollbar-width: none; border-bottom: 1px solid var(--detail-border); }
+.tabs[data-live] { scrollbar-width: thin; }
 .tabs a { flex: none; height: 38px; display: inline-flex; align-items: center; padding-inline: 12px; color: var(--detail-muted); font-size: 13px; text-decoration: none; border-bottom: 2px solid transparent; }
 .tabs a:hover, .tabs a[aria-current="page"] { color: #f4f4f5; }
 .tabs a[aria-current="page"] { border-bottom-color: #f4f4f5; }
