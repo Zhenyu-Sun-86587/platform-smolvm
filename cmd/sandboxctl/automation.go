@@ -22,9 +22,10 @@ const automationRunsPath = "automation-runs"
 const automationJobsPath = "automations"
 
 type automationCLIRunRequest struct {
-	EntryPath string   `json:"entry_path"`
-	Args      []string `json:"args,omitempty"`
-	RequestID string   `json:"request_id"`
+	EntryPath          string   `json:"entry_path"`
+	Args               []string `json:"args,omitempty"`
+	RequestID          string   `json:"request_id"`
+	ExpectedGeneration int64    `json:"expected_generation,omitempty"`
 }
 
 type automationCLIRecord struct {
@@ -152,7 +153,7 @@ func (c *client) runAutomation(cmd *cobra.Command, which, entry string, args []s
 		return errors.New("--wait-timeout must be positive")
 	}
 	target := res("machines", machine.ID) + "/automations/run"
-	input := &automationCLIRunRequest{EntryPath: entry, Args: args}
+	input := &automationCLIRunRequest{EntryPath: entry, Args: args, ExpectedGeneration: machine.Generation}
 	raw, headers, err := c.automationMutation(cmd, http.MethodPost, target, input, machine.Revision)
 	if err != nil {
 		var response *apiError

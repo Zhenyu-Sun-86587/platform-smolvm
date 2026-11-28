@@ -25,7 +25,7 @@ import (
 
 func GuestCommand(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("expected serve, rpc or terminal")
+		return errors.New("expected serve, rpc, terminal or describe")
 	}
 	switch args[0] {
 	case "serve":
@@ -47,6 +47,11 @@ func GuestCommand(ctx context.Context, args []string, in io.Reader, out io.Write
 		}
 		response, err := guestRPC(ctx, request)
 		return json.NewEncoder(out).Encode(withError(response, err))
+	case "describe":
+		if len(args) != 1 {
+			return errors.New("unexpected automation description options")
+		}
+		return describeAutomation(ctx, out)
 	case "terminal":
 		if len(args) != 2 || !idPattern.MatchString(args[1]) {
 			return errors.New("terminal requires an Agent Session ID")
