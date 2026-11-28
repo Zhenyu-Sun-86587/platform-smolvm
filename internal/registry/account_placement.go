@@ -49,6 +49,10 @@ func (s *Store) ListCreatePlacementStatus(ctx context.Context, remoteRoutes []st
 			current.Reason = "control_maintenance"
 			continue
 		}
+		if worker.id == LocalWorkerID {
+			current.Reason = "explicit_runtime"
+			continue
+		}
 		sample, reason, err := workerPlacementRejection(ctx, tx, worker, control.ControlEpoch, "create", req, now)
 		if err != nil {
 			return nil, err
