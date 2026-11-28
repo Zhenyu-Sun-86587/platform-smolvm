@@ -3,6 +3,7 @@ package sealed
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -41,6 +42,23 @@ type Store struct {
 
 func New(stateDir string) *Store {
 	return &Store{dir: filepath.Join(stateDir, "secrets")}
+}
+
+// Fingerprint returns an installation-specific retry fingerprint for a secret
+// input. Callers can persist this digest without recording the input itself.
+func (s *Store) Fingerprint(raw []byte) (string, error) {
+	key, err := s.key(KeyName, true)
+	if err != nil {
+		return "", err
+	}
+	defer clear(key)
+	derive := hmac.New(sha256.New, key)
+	_, _ = derive.Write([]byte("SandboxSealedMutationFingerprint/1"))
+	subkey := derive.Sum(nil)
+	defer clear(subkey)
+	mac := hmac.New(sha256.New, subkey)
+	_, _ = mac.Write(raw)
+	return hex.EncodeToString(mac.Sum(nil)), nil
 }
 
 func (s *Store) Put(raw []byte) (Ref, error) {

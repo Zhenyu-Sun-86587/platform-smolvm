@@ -2,7 +2,6 @@ package platformapi
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -98,10 +97,18 @@ func (s *Server) RegisterAccountRoutes(service *accounts.Service) {
 		choice := accountChoice(r)
 		metadata := m
 		metadata.Token = ""
+		var tokenHash string
+		if m.Token != "" {
+			var err error
+			tokenHash, err = sealed.New(s.Config.StateDir).Fingerprint([]byte(m.Token))
+			if err != nil {
+				return err
+			}
+		}
 		fingerprint := struct {
 			accounts.Mutation
-			TokenHash [32]byte `json:"token_hash"`
-		}{metadata, sha256.Sum256([]byte(m.Token))}
+			TokenHash string `json:"token_hash,omitempty"`
+		}{metadata, tokenHash}
 		raw, err := s.applyMutation(r, principal, fingerprint, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 			value, err := service.SaveManualTx(ctx, tx, choice.Kind, choice.Provider, id, expected, m)
 			return registry.MutationResult{Response: lifecycle.JSON(value)}, err

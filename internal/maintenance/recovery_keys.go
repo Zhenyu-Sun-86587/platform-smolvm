@@ -174,10 +174,9 @@ func exportRecovery(ctx context.Context, db *sql.DB, cfg config.Config, output s
 	if err != nil {
 		return nil, err
 	}
-	if len(refs) != 0 {
-		if err := read(paths[sealed.KeyName], sealed.KeyName); err != nil {
-			return nil, err
-		}
+	if err := read(paths[sealed.KeyName], sealed.KeyName); err != nil &&
+		(len(refs) != 0 || !errors.Is(err, os.ErrNotExist)) {
+		return nil, err
 	}
 	for _, ref := range refs {
 		member := sealed.BlobDir + "/" + ref.SecretRef
