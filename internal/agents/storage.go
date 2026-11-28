@@ -172,16 +172,69 @@ func (s *diskState) view(dir string, r Request) (Response, error) {
 			id := fmt.Sprintf("turn_%d", ordinal)
 			turn := s.Turns[id]
 			if turn != nil && turn.FinishedAt != nil && uint64(ordinal) > r.AfterSeq {
-				sums = append(sums, Summary{SessionID: s.Session.ID, MachineID: s.Session.MachineID,
+				sums = append(sums, Summary{Ordinal: uint64(ordinal), SessionID: s.Session.ID, MachineID: s.Session.MachineID,
 					TurnID: id, Harness: s.Session.Harness, Model: s.Session.Model, FinishedAt: *turn.FinishedAt,
 					FinishReason: turn.FinishReason, DurationMS: turn.FinishedAt.Sub(turn.StartedAt).Milliseconds(),
-					Usage: turn.Usage, HasError: turn.Error != ""})
+					Usage: s.summaryUsage(turn), HasError: turn.Error != ""})
 			}
 		}
 		return Response{Summaries: sums}, nil
 	default:
 		return Response{}, failure("INVALID_REQUEST", "unknown Agent Session method")
 	}
+}
+
+// Keep the provider's cumulative and last-request counters in the turn and
+// event journals. Run summaries publish a turn delta when both boundaries
+// are available.
+func (s *diskState) summaryUsage(turn *Turn) json.RawMessage {
+	readTotal := func(raw json.RawMessage) map[string]uint64 {
+		var usage struct {
+			Total map[string]uint64 `json:"total"`
+		}
+		if json.Unmarshal(raw, &usage) != nil {
+			return nil
+		}
+		return usage.Total
+	}
+	total := readTotal(turn.Usage)
+	if len(total) == 0 {
+		return nil
+	}
+	var prior map[string]uint64
+	if turn.Ordinal > 1 {
+		previous := s.Turns[fmt.Sprintf("turn_%d", turn.Ordinal-1)]
+		if previous == nil {
+			return nil
+		}
+		prior = readTotal(previous.Usage)
+		if len(prior) == 0 {
+			return nil
+		}
+	} else if s.Session.OriginBoundary != nil {
+		return nil
+	}
+	fields := map[string]string{
+		"totalTokens": "total_tokens", "inputTokens": "input_tokens", "cachedInputTokens": "cached_input_tokens",
+		"cacheWriteInputTokens": "cache_write_input_tokens", "outputTokens": "output_tokens", "reasoningOutputTokens": "reasoning_output_tokens",
+	}
+	delta := map[string]uint64{}
+	for provider, name := range fields {
+		after, exists := total[provider]
+		if !exists {
+			continue
+		}
+		before, known := prior[provider]
+		if !known && prior != nil || after < before {
+			continue
+		}
+		delta[name] = after - before
+	}
+	if len(delta) == 0 {
+		return nil
+	}
+	raw, _ := json.Marshal(delta)
+	return raw
 }
 
 func (s *diskState) events(dir string, r Request) (Response, error) {

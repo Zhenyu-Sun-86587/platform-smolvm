@@ -148,6 +148,7 @@ type EventPage struct {
 }
 
 type Summary struct {
+	Ordinal      uint64          `json:"ordinal"`
 	SessionID    string          `json:"session_id"`
 	MachineID    string          `json:"machine_id"`
 	TurnID       string          `json:"turn_id"`
