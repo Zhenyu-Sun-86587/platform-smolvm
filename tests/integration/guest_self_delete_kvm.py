@@ -128,8 +128,11 @@ def exercise(platform):
     _, execution = platform.context(victim)
 
     def probe_for(ref):
-        wait_for((platform.relay_dir / (ref["incarnation_id"] + ".sock")).is_socket)
-        return platform.place_probe(ref, platform.args.probe)
+        wait_for((platform.relay_dir / (ref["incarnation_id"] + ".sock")).is_socket, timeout=20)
+        wait_for(lambda: platform.guest(ref, ["cat", "/proc/1/comm"]) == b"systemd\n",
+                 timeout=25, retry=(OSError, RuntimeError))
+        return wait_for(lambda: platform.place_probe(ref, platform.args.probe),
+                        timeout=15, retry=(OSError, RuntimeError))
 
     probe = probe_for(execution)
 
