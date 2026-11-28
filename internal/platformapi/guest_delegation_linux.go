@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"sandbox-platform/internal/auth"
@@ -30,8 +31,50 @@ func guestHandler(verify guestVerifier, run func(http.ResponseWriter, *http.Requ
 }
 
 func (s *Server) guestDelegationRoutes(mux *http.ServeMux, peer auth.AttestedGuestContext, verify guestVerifier) {
+	mux.HandleFunc("GET /v1/guest/identity", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
+		if secret != "" {
+			return auth.ErrUnauthenticated
+		}
+		identity, err := s.Auth.DiscoverGuestIdentity(r.Context(), peer)
+		if err != nil {
+			return err
+		}
+		return write(w, http.StatusOK, identity)
+	}))
+	mux.HandleFunc("POST /v1/guest/credential", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
+		if secret != "" {
+			return auth.ErrUnauthenticated
+		}
+		var request auth.GuestCredentialRequest
+		if err := decode(r, &request); err != nil {
+			return err
+		}
+		credential, err := s.Auth.IssueAutomaticGuestCredential(r.Context(), peer, request)
+		if err != nil {
+			return err
+		}
+		return write(w, http.StatusOK, credential)
+	}))
+	mux.HandleFunc("GET /v1/guest/operation", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
+		if secret != "" {
+			return auth.ErrUnauthenticated
+		}
+		query := r.URL.Query()
+		op, err := s.Auth.ObserveGuestOperationIntent(r.Context(), peer, query.Get("method"), query.Get("path"),
+			r.Header.Get("If-Control-Epoch"), r.Header.Get("Idempotency-Key"))
+		if err != nil {
+			return err
+		}
+		return write(w, http.StatusOK, op)
+	}))
 	mux.HandleFunc("GET /v1/control", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
-		if _, err := s.Auth.AuthenticateGuestCredential(r.Context(), peer, secret); err != nil {
+		// Control discovery carries no authority. A supplied credential still
+		// must belong to this execution for compatibility with manual clients.
+		if secret != "" {
+			if _, err := s.Auth.AuthenticateGuestCredential(r.Context(), peer, secret); err != nil {
+				return err
+			}
+		} else if _, err := s.Auth.DiscoverGuestIdentity(r.Context(), peer); err != nil {
 			return err
 		}
 		state, err := s.DB.Control(r.Context())
@@ -46,15 +89,31 @@ func (s *Server) guestDelegationRoutes(mux *http.ServeMux, peer auth.AttestedGue
 	mux.HandleFunc("POST /v1/machines/{machine}/forks", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
 		return s.guestFork(w, r, peer, secret)
 	}))
+	mux.HandleFunc("POST /v1/machines/{machine}/fork-batches", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
+		return s.guestFork(w, r, peer, secret)
+	}))
+	mux.HandleFunc("DELETE /v1/machines/{machine}", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
+		if r.PathValue("machine") == peer.MachineID {
+			return auth.ErrForbidden
+		}
+		return s.guestDelete(w, r, peer, secret, r.PathValue("machine"))
+	}))
+	mux.HandleFunc("DELETE /v1/guest/self", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
+		return s.guestDelete(w, r, peer, secret, peer.MachineID)
+	}))
 	mux.HandleFunc("GET /v1/operations/{operation}", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
 		caller, err := s.Auth.AuthenticateGuestCredential(r.Context(), peer, secret)
 		if err != nil {
 			return err
 		}
-		if caller.Action != auth.GuestCreate && caller.Action != auth.GuestFork {
+		operationID := r.PathValue("operation")
+		if caller.ReceiptOperation != "" && caller.ReceiptOperation != operationID {
 			return auth.ErrForbidden
 		}
-		result, err := s.DB.GuestOperation(r.Context(), r.PathValue("operation"), caller.ID, caller.GrantID)
+		if caller.Action != auth.GuestCreate && caller.Action != auth.GuestFork && caller.Action != auth.GuestTask && caller.Action != auth.GuestDelete {
+			return auth.ErrForbidden
+		}
+		result, err := s.DB.GuestOperation(r.Context(), operationID, caller.ID, caller.GrantID)
 		if err != nil {
 			return err
 		}
@@ -117,16 +176,6 @@ func (s *Server) guestFork(w http.ResponseWriter, r *http.Request, peer auth.Att
 	if err != nil {
 		return err
 	}
-	var input struct {
-		ChildName          string `json:"child_name"`
-		ExpectedGeneration int64  `json:"expected_generation"`
-	}
-	if err := decode(r, &input); err != nil {
-		return err
-	}
-	if !validChildName(input.ChildName) || input.ExpectedGeneration < 1 {
-		return registry.ErrInvalid
-	}
 	machine, err := s.DB.GetMachine(r.Context(), source)
 	if err != nil {
 		return err
@@ -135,10 +184,79 @@ func (s *Server) guestFork(w http.ResponseWriter, r *http.Request, peer auth.Att
 	if err := json.Unmarshal(machine.Spec, &spec); err != nil || spec.Resources.Memory == 0 {
 		return registry.ErrStaleObservation
 	}
-	accept := registry.AcceptRequest{Kind: rt.IndependentFork, MachineID: source,
-		ExpectedGeneration: input.ExpectedGeneration, ForkChildren: []string{input.ChildName}, Heavy: true,
+	accept := registry.AcceptRequest{MachineID: source, Heavy: true,
 		AdmitGuest: s.guestOperationAdmission(peer, secret, caller, int64(spec.Resources.Memory))}
-	return s.accept(w, r, auth.Principal{ID: caller.ID}, input, accept)
+	var request any
+	if strings.HasSuffix(r.URL.Path, "/fork-batches") {
+		if !caller.Automatic {
+			return auth.ErrForbidden
+		}
+		var input forkBatchRequest
+		if err := decode(r, &input); err != nil {
+			return err
+		}
+		if input.ExpectedGeneration < 1 || len(input.Children) == 0 || len(input.Children) > rt.MaxForkChildren ||
+			!input.RequireIndependent || !rt.ValidMemoryForkBackend(input.MemoryForkBackend) ||
+			(rt.ForkAdmission(input.Admission) != rt.ForkAllOrReject && input.Admission != rt.ForkBestEffort) ||
+			(input.VolumePolicy != nil && input.VolumePolicy.Default != "" && input.VolumePolicy.Default != "clone") {
+			return registry.ErrInvalid
+		}
+		seen := make(map[string]bool, len(input.Children))
+		for _, child := range input.Children {
+			if !validChildName(child.Name) || seen[child.Name] {
+				return registry.ErrInvalid
+			}
+			seen[child.Name] = true
+			accept.ForkChildren = append(accept.ForkChildren, child.Name)
+		}
+		accept.Kind, accept.ExpectedGeneration, accept.MemoryForkBackend = rt.ForkBatch, input.ExpectedGeneration, input.MemoryForkBackend
+		request = input
+	} else {
+		var input struct {
+			ChildName          string `json:"child_name"`
+			ExpectedGeneration int64  `json:"expected_generation"`
+			RequireIndependent *bool  `json:"require_independent,omitempty"`
+			MemoryForkBackend  string `json:"memory_fork_backend,omitempty"`
+		}
+		if err := decode(r, &input); err != nil {
+			return err
+		}
+		if !validChildName(input.ChildName) || input.ExpectedGeneration < 1 ||
+			!rt.ValidMemoryForkBackend(input.MemoryForkBackend) {
+			return registry.ErrInvalid
+		}
+		accept.ExpectedGeneration = input.ExpectedGeneration
+		if input.RequireIndependent == nil || *input.RequireIndependent {
+			accept.Kind, accept.ForkChildren = rt.IndependentFork, []string{input.ChildName}
+			accept.MemoryForkBackend = input.MemoryForkBackend
+		} else {
+			if !caller.Automatic || input.MemoryForkBackend != "" {
+				return auth.ErrForbidden
+			}
+			accept.Kind, accept.Name = "fork", input.ChildName
+		}
+		request = input
+	}
+	return s.accept(w, r, auth.Principal{ID: caller.ID}, request, accept)
+}
+
+func (s *Server) guestDelete(w http.ResponseWriter, r *http.Request, peer auth.AttestedGuestContext, secret, target string) error {
+	caller, err := s.Auth.AuthenticateGuest(r.Context(), peer, secret, auth.GuestDelete, target)
+	if err != nil {
+		return err
+	}
+	var input struct {
+		ExpectedGeneration int64 `json:"expected_generation"`
+		Confirm            bool  `json:"confirm,omitempty"`
+	}
+	if err := decode(r, &input); err != nil {
+		return err
+	}
+	if input.ExpectedGeneration < 1 || target == peer.MachineID && !input.Confirm {
+		return registry.ErrInvalid
+	}
+	return s.accept(w, r, auth.Principal{ID: caller.ID}, input, registry.AcceptRequest{Kind: "delete",
+		MachineID: target, ExpectedGeneration: input.ExpectedGeneration, AdmitGuest: s.guestOperationAdmission(peer, secret, caller, 0)})
 }
 
 func (s *Server) guestOperationAdmission(peer auth.AttestedGuestContext, secret string, caller auth.GuestPrincipal,

@@ -262,16 +262,24 @@ func (j *Job) NativeTaskAccess(ctx context.Context) (func(), error) {
 		return nil, rt.ErrUnsupported
 	}
 	actor := auth.Principal{ID: j.Op.PrincipalID, CredentialID: j.Intent.TaskCredentialID}
-	var scope []byte
-	err := j.DB.ReadDB().QueryRowContext(ctx, "SELECT scope_json FROM credentials WHERE id=? AND principal_id=?", actor.CredentialID, actor.ID).Scan(&scope)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, auth.ErrUnauthenticated
-	}
+	guestCredential, err := j.DB.GuestOperationCredential(ctx, j.Op.ID)
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(scope, &actor.Scope); err != nil {
-		return nil, err
+	if guestCredential != "" {
+		actor.CredentialID = guestCredential
+	} else {
+		var scope []byte
+		err = j.DB.ReadDB().QueryRowContext(ctx, "SELECT scope_json FROM credentials WHERE id=? AND principal_id=?", actor.CredentialID, actor.ID).Scan(&scope)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, auth.ErrUnauthenticated
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(scope, &actor.Scope); err != nil {
+			return nil, err
+		}
 	}
 	check := func(ctx context.Context) error {
 		m, err := j.DB.GetMachine(ctx, j.Binding.MachineID)
@@ -283,10 +291,19 @@ func (j *Job) NativeTaskAccess(ctx context.Context) (func(), error) {
 			(j.Intent.TaskExecution != nil && m.CurrentBinding.ExecutionRef() != *j.Intent.TaskExecution) {
 			return registry.ErrGeneration
 		}
+		if guestCredential != "" {
+			return j.DB.CheckGuestDispatch(ctx, j.Op.ID)
+		}
 		return actor.Authorize(auth.ActionManage, m.ID)
 	}
-	b, release, err := j.AccessAt(ctx, actor, j.Binding.MachineID, AccessEndpoint{Trigger: "api_access", Revision: 1,
-		operationID: j.Op.ID, Reauthorize: check})
+	var b registry.Binding
+	var release func()
+	if guestCredential != "" {
+		b, release, err = j.accessGuest(ctx, actor, j.Binding.MachineID, j.Op.ID, check)
+	} else {
+		b, release, err = j.AccessAt(ctx, actor, j.Binding.MachineID, AccessEndpoint{Trigger: "api_access", Revision: 1,
+			operationID: j.Op.ID, Reauthorize: check})
+	}
 	if err != nil {
 		return nil, err
 	}

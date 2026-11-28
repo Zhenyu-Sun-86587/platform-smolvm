@@ -21,6 +21,7 @@ type AccessEndpoint struct {
 	ServiceID   string
 	Reauthorize func(context.Context) error
 	operationID string
+	guest       bool
 }
 type protectionReceipt struct {
 	ID          string `json:"protection_id"`
@@ -114,8 +115,10 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 	assigned := false
 	var wakeHeld bool
 	reauthorize := func() error {
-		if err := e.checkAccessPrincipal(ctx, p, b.MachineID, entry.ServiceID); err != nil {
-			return err
+		if !entry.guest {
+			if err := e.checkAccessPrincipal(ctx, p, b.MachineID, entry.ServiceID); err != nil {
+				return err
+			}
 		}
 		if entry.Reauthorize != nil {
 			return entry.Reauthorize(ctx)

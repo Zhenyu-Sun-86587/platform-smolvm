@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -159,6 +160,10 @@ func TestRemoteGuestRelayAttestsAndCancelsCredentialProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := authn.CreateGuestGrant(ctx, owner, auth.GuestGrantSpec{SourceMachineID: "m_source",
+		Action: auth.GuestRead, Scope: auth.GuestScopeSelf, Automatic: true, MaximumUses: 3, ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
 
 	const providerSecret = "fixture-provider-key"
 	upstreamStarted, upstreamCancelled := make(chan struct{}), make(chan struct{})
@@ -225,10 +230,12 @@ func TestRemoteGuestRelayAttestsAndCancelsCredentialProxy(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Authorization", "Bearer "+token)
+		if path != "/v1/guest/identity" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
 		return unixHTTP.Do(req)
 	}
-	if reply, err := call("/v1/control"); err == nil {
+	if reply, err := call("/v1/guest/identity"); err == nil {
 		reply.Body.Close()
 		t.Fatal("unverified Unix connection reached the controller")
 	}
@@ -241,6 +248,18 @@ func TestRemoteGuestRelayAttestsAndCancelsCredentialProxy(t *testing.T) {
 		t.Fatal("Node did not inspect the accepted socket")
 	}
 	transportAttested.Store(true)
+
+	identityResponse, err := call("/v1/guest/identity")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var identity auth.GuestIdentity
+	err = json.NewDecoder(identityResponse.Body).Decode(&identity)
+	identityResponse.Body.Close()
+	if err != nil || identityResponse.StatusCode != http.StatusOK || identity.WorkerID != authority.WorkerID ||
+		identity.MachineID != "m_source" || identity.ExecutionEpoch != ref.ExecutionEpoch || identity.BindingGeneration != 1 {
+		t.Fatalf("wrong remote Guest identity: status=%d, identity=%+v, err=%v", identityResponse.StatusCode, identity, err)
+	}
 
 	reply, err := call("/v1/credential-proxies/other/invoke")
 	if err != nil {

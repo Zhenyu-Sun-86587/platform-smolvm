@@ -15,6 +15,24 @@ import (
 func (e *Engine) Access(ctx context.Context, p auth.Principal, id string) (registry.Binding, func(), error) {
 	return e.AccessAt(ctx, p, id, AccessEndpoint{Trigger: "api_access", Revision: 1})
 }
+
+// AccessGuest acquires the normal Worker wake and hold using an already
+// admitted Guest caller. The caller must provide current grant attestation.
+func (e *Engine) AccessGuest(ctx context.Context, principal auth.Principal, id string, reauthorize func(context.Context) error) (registry.Binding, func(), error) {
+	return e.accessGuest(ctx, principal, id, "", reauthorize)
+}
+
+func (e *Engine) accessGuest(ctx context.Context, principal auth.Principal, id, operation string, reauthorize func(context.Context) error) (registry.Binding, func(), error) {
+	if reauthorize == nil || principal.ID == "" || principal.CredentialID == "" {
+		return registry.Binding{}, nil, auth.ErrUnauthenticated
+	}
+	if err := reauthorize(ctx); err != nil {
+		return registry.Binding{}, nil, err
+	}
+	return e.AccessAt(ctx, principal, id, AccessEndpoint{Trigger: "api_access", Revision: 1,
+		guest: true, operationID: operation, Reauthorize: reauthorize})
+}
+
 func (e *Engine) AccessAt(ctx context.Context, p auth.Principal, id string, entry AccessEndpoint) (registry.Binding, func(), error) {
 	var zero registry.Binding
 	ctl, err := e.DB.Control(ctx)
@@ -55,6 +73,8 @@ func (e *Engine) AccessAt(ctx context.Context, p auth.Principal, id string, entr
 			err = routeErr
 		} else if client, ok := PolicyClient(adapter, *m.CurrentBinding); ok {
 			b, hostRelease, err = e.workerAccess(ctx, p, *m.CurrentBinding, client, entry)
+		} else if entry.guest {
+			err = rt.ErrUnsupported
 		} else {
 			b, err = e.waitForRunning(ctx, p, ctl, id)
 		}

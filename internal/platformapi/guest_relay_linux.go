@@ -26,14 +26,13 @@ func (s *Server) GuestRelay(workerSocket string, binding registry.Binding) *http
 		Epoch: binding.ExecutionEpoch,
 	}
 	peer := guestContext(binding)
-	verify := func(r *http.Request) (string, error) {
-		connection, _ := r.Context().Value(guestTransportKey{}).(*net.UnixConn)
-		secret, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || connection == nil || worker.VerifyGuestTransport(r.Context(), execution, connection) != nil {
-			return "", auth.ErrUnauthenticated
+	verify := s.verifiedGuestRelay(binding, func(ctx context.Context) error {
+		connection, _ := ctx.Value(guestTransportKey{}).(*net.UnixConn)
+		if connection == nil {
+			return auth.ErrUnauthenticated
 		}
-		return secret, nil
-	}
+		return worker.VerifyGuestTransport(ctx, execution, connection)
+	})
 	return &http.Server{
 		Handler: s.guestRelayHandler(peer, verify), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second,
 		MaxHeaderBytes: 32 * 1024,
@@ -46,9 +45,40 @@ func (s *Server) GuestRelay(workerSocket string, binding registry.Binding) *http
 	}
 }
 
+// verifiedGuestRelay validates the host-verified stream before accepting
+// either a scoped credential or a credential-free identity handshake.
+func (s *Server) verifiedGuestRelay(binding registry.Binding, verify func(context.Context) error) guestVerifier {
+	return func(r *http.Request) (string, error) {
+		ctx := r.Context()
+		if err := verify(ctx); err != nil {
+			return "", auth.ErrUnauthenticated
+		}
+		machine, err := s.DB.GetMachine(ctx, binding.MachineID)
+		if err != nil || machine.DeletedAt != nil || machine.WorkerID != binding.BundleRoute().Owner() {
+			return "", auth.ErrUnauthenticated
+		}
+		current := machine.CurrentBinding
+		if current == nil || current.ID != binding.ID || current.Generation != binding.Generation ||
+			current.BundleRoute() != binding.BundleRoute() || current.ExecutionRef() != binding.ExecutionRef() ||
+			current.PowerState != registry.PowerRunning {
+			return "", auth.ErrUnauthenticated
+		}
+		header := r.Header.Get("Authorization")
+		if header == "" {
+			return "", nil
+		}
+		secret, ok := strings.CutPrefix(header, "Bearer ")
+		if !ok || secret == "" {
+			return "", auth.ErrUnauthenticated
+		}
+		return secret, nil
+	}
+}
+
 func (s *Server) guestRelayHandler(peer auth.AttestedGuestContext, verify guestVerifier) http.Handler {
 	mux := http.NewServeMux()
 	s.guestDelegationRoutes(mux, peer, verify)
+	s.guestResourceRoutes(mux, peer, verify)
 	mux.HandleFunc("/v1/credential-proxies/{proxy}/{route...}", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
 		return s.serveCredentialProxy(w, r, peer, secret, verify)
 	}))
@@ -108,61 +138,48 @@ func (s *Server) guestRelayExec(w http.ResponseWriter, r *http.Request, peer aut
 
 	ctx := r.Context()
 	target := r.PathValue("machine")
-	var scope registry.Binding
-	var control rt.NativeGuestControl
-	authorized, release, err := s.Auth.BeginGuestCall(ctx, peer, secret, auth.GuestExec, target, 125*time.Second, 0, func(tx *sql.Tx, guest auth.GuestPrincipal) error {
-		machine, err := s.DB.GetMachine(ctx, target)
-		if err != nil {
-			return err
-		}
-		if machine.CurrentBinding == nil || machine.DeletedAt != nil || machine.CurrentBinding.PowerState != registry.PowerRunning || machine.CurrentBinding.ExecutionEpoch < 1 {
-			return registry.ErrStaleObservation
-		}
-		scope = *machine.CurrentBinding
-		adapter, err := s.ForBinding(scope)
-		if err != nil {
-			return err
-		}
-		var ok bool
-		control, ok = adapter.(rt.NativeGuestControl)
-		if !ok {
-			return rt.ErrUnsupported
-		}
-		return registry.AppendEvent(ctx, tx, "auth", target, "", map[string]string{"action": "guest_exec_admitted", "grant_id": guest.GrantID}, true)
-	})
+	caller, check, release, err := s.beginGuestResourceCall(r, peer, secret, verify, auth.GuestExec, target, 125*time.Second)
 	if err != nil {
 		return err
 	}
 	defer release()
-	check := func(ctx context.Context) error {
-		if _, err := verify(r.WithContext(ctx)); err != nil {
-			return err
-		}
-		if err := s.Auth.CheckGuestGrant(ctx, peer, secret, authorized); err != nil {
-			return err
-		}
-		latest, err := s.DB.GetMachine(ctx, target)
-		if err != nil {
-			return err
-		}
-		if current := latest.CurrentBinding; current == nil || current.ID != scope.ID || current.ExecutionRef() != scope.ExecutionRef() || current.PowerState != registry.PowerRunning {
-			return registry.ErrStaleObservation
-		}
-		return nil
-	}
-	if err := check(ctx); err != nil {
-		return err
-	}
-	stopActivity, err := s.holdGuestRelayActivity(ctx, scope, authorized.GrantID, "guest_exec")
+	call, cancel := watchGuestAuthority(ctx, check)
+	defer cancel(nil)
+
+	machine, err := s.DB.GetMachine(call, target)
 	if err != nil {
 		return err
 	}
-	defer stopActivity()
-	if err := check(ctx); err != nil {
+	if machine.CurrentBinding == nil || machine.DeletedAt != nil {
+		return registry.ErrStaleObservation
+	}
+	scope := *machine.CurrentBinding
+	adapter, err := s.ForBinding(scope)
+	if err != nil {
 		return err
 	}
-	call, cancel := watchGuestAuthority(ctx, check)
-	defer cancel(nil)
+	if _, supported := lifecycle.PolicyClient(adapter, scope); supported {
+		var hold func()
+		scope, hold, err = s.AccessGuest(call, caller, target, check)
+		if err != nil {
+			return err
+		}
+		defer hold()
+		adapter, err = s.ForBinding(scope)
+		if err != nil {
+			return err
+		}
+	}
+	if scope.PowerState != registry.PowerRunning || scope.ExecutionEpoch < 1 {
+		return registry.ErrStaleObservation
+	}
+	control, ok := adapter.(rt.NativeGuestControl)
+	if !ok {
+		return rt.ErrUnsupported
+	}
+	if err := check(call); err != nil {
+		return err
+	}
 	result, err := control.GuestExec(call, scope.ExecutionRef(), rt.ExecRequest{
 		Command: request.Command, Env: request.Env, Cwd: request.Cwd, Stdin: request.Stdin, TimeoutSeconds: request.Timeout,
 	})
@@ -174,6 +191,14 @@ func (s *Server) guestRelayExec(w http.ResponseWriter, r *http.Request, peer aut
 	}
 	if err := check(ctx); err != nil {
 		return err
+	}
+	latest, err := s.DB.GetMachine(ctx, target)
+	if err != nil {
+		return err
+	}
+	if current := latest.CurrentBinding; current == nil || current.ID != scope.ID ||
+		current.Generation != scope.Generation || current.ExecutionRef() != scope.ExecutionRef() || current.PowerState != registry.PowerRunning {
+		return registry.ErrStaleObservation
 	}
 	return write(w, http.StatusOK, result)
 }

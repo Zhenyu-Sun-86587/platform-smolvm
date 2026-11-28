@@ -121,18 +121,19 @@ func (s *Service) AuthorizeGuestOperation(ctx context.Context, tx *sql.Tx, peer 
 		}
 		return nil
 	}
-	var machineID string
-	switch op.Kind {
-	case "create":
-		if p.Action == GuestCreate {
-			machineID = op.MachineID
+	var children []string
+	switch {
+	case op.Kind == "create" && p.Action == GuestCreate:
+		children = []string{op.MachineID}
+	case op.Kind == "fork" && p.Action == GuestFork && p.Target == op.SourceMachineID && p.Automatic:
+		children = []string{op.MachineID}
+	case rt.IsNativeFork(op.Kind) && p.Action == GuestFork && p.Target == op.MachineID && (p.Automatic || len(op.Children) == 1):
+		for _, child := range op.Children {
+			children = append(children, child.MachineID)
 		}
-	case rt.IndependentFork:
-		if p.Action == GuestFork && p.Target == op.MachineID && len(op.Children) == 1 {
-			machineID = op.Children[0].MachineID
-		}
-	}
-	if machineID == "" || memoryMiB < 1 {
+	case op.Kind == "delete" && p.Action == GuestDelete && p.Target == op.MachineID:
+	case (op.Kind == "task_start" || op.Kind == "task_cancel") && p.Action == GuestTask && p.Target == op.MachineID:
+	default:
 		return ErrForbidden
 	}
 	if err := guestConcurrency(ctx, tx, p); err != nil {
@@ -141,24 +142,45 @@ func (s *Service) AuthorizeGuestOperation(ctx context.Context, tx *sql.Tx, peer 
 	if err := consumeGuestUse(ctx, tx, p); err != nil {
 		return err
 	}
-	limits, err := p.Limits()
-	if err != nil {
+	if p.Action == GuestCreate || p.Action == GuestFork {
+		limits, err := p.Limits()
+		if err != nil {
+			return err
+		}
+		var count, reserved int64
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(c.reserved_memory_mib),0)
+			FROM guest_created_machines c JOIN machines m ON m.id=c.machine_id WHERE c.owner_principal_id=?
+			AND c.creator_principal_id=? AND m.deleted_at IS NULL`, p.OwnerID, p.ID).Scan(&count, &reserved); err != nil {
+			return err
+		}
+		size := int64(len(children))
+		if size == 0 || memoryMiB < 1 || size > limits.MaximumChildren-count ||
+			reserved > limits.MaximumMemoryMiB || memoryMiB > (limits.MaximumMemoryMiB-reserved)/size {
+			return ErrGuestQuota
+		}
+		var expiry int64
+		if limits.ChildIdentityUses > 0 {
+			if err := tx.QueryRowContext(ctx, "SELECT expires_at FROM guest_grants WHERE id=?", p.GrantID).Scan(&expiry); err != nil {
+				return err
+			}
+		}
+		for _, machineID := range children {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO guest_created_machines VALUES(?,?,?,?)`, machineID, p.OwnerID, p.ID, memoryMiB); err != nil {
+				return err
+			}
+			if limits.ChildIdentityUses > 0 {
+				owner := Principal{ID: p.OwnerID, Scope: Scope{Access: AccessManage}}
+				if _, err := s.CreateGuestGrantTx(ctx, tx, owner, GuestGrantSpec{SourceMachineID: machineID,
+					Action: GuestRead, Scope: GuestScopeSelf, Automatic: true, MaximumUses: limits.ChildIdentityUses,
+					MaximumConcurrent: p.MaximumConcurrent, ExpiresAt: time.UnixMilli(expiry)}); err != nil {
+					return err
+				}
+			}
+
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO guest_operation_authority VALUES(?,?,?,?)`, op.ID, p.CredentialID, p.GrantID, p.Revision); err != nil {
 		return err
 	}
-	var children, memory int64
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(c.reserved_memory_mib),0)
-		FROM guest_created_machines c JOIN machines m ON m.id=c.machine_id WHERE c.owner_principal_id=?
-		AND c.creator_principal_id=? AND m.deleted_at IS NULL`, p.OwnerID, p.ID).Scan(&children, &memory); err != nil {
-		return err
-	}
-	if children >= limits.MaximumChildren || memoryMiB > limits.MaximumMemoryMiB || memory > limits.MaximumMemoryMiB-memoryMiB {
-		return ErrGuestQuota
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO guest_created_machines VALUES(?,?,?,?)`, machineID, p.OwnerID, p.ID, memoryMiB); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO guest_operation_authority VALUES(?,?,?,?)`, op.ID, p.CredentialID, p.GrantID, p.Revision); err != nil {
-		return err
-	}
-	return registry.AppendEvent(ctx, tx, "auth", machineID, op.ID, map[string]string{"action": p.Action, "grant_id": p.GrantID}, true)
+	return registry.AppendEvent(ctx, tx, "auth", op.MachineID, op.ID, map[string]string{"action": p.Action, "grant_id": p.GrantID}, true)
 }
