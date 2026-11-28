@@ -25,6 +25,7 @@ const (
 	GuestFiles          = "machine.files"
 	GuestDelete         = "machine.delete"
 	GuestGitCredentials = "git.credentials.use"
+	GuestLocalBridge    = "local_bridge.read"
 
 	GuestScopeTarget  = "target"
 	GuestScopeSelf    = "self"
@@ -64,6 +65,7 @@ type GuestLimits struct {
 	MaximumMemoryMiB  int64               `json:"max_total_memory_mib,omitempty"`
 	Create            *GuestCreateProfile `json:"create,omitempty"`
 	ChildIdentityUses int64               `json:"child_identity_uses,omitempty"`
+	BridgeResultBytes int64               `json:"max_bridge_result_bytes,omitempty"`
 }
 
 type GuestCreateProfile struct {
@@ -86,7 +88,7 @@ func guestTarget(action, target string) bool {
 	switch action {
 	case GuestCreate, GuestList:
 		return target == ""
-	case GuestFork, GuestExec, GuestRead, GuestTask, GuestFiles, GuestDelete, GuestGitCredentials:
+	case GuestFork, GuestExec, GuestRead, GuestTask, GuestFiles, GuestDelete, GuestGitCredentials, GuestLocalBridge:
 		return validMachineID(target)
 	case GuestProxy:
 		return config.ValidCredentialProxyID(target)
@@ -149,6 +151,10 @@ func (s *Service) CreateGuestGrantTx(ctx context.Context, tx *sql.Tx, owner Prin
 	if grant.Action == GuestGitCredentials {
 		validTarget = validTarget && (grant.Scope == GuestScopeSelf ||
 			grant.Scope == GuestScopeTarget && grant.TargetMachineID == grant.SourceMachineID)
+	}
+	if grant.Action == GuestLocalBridge {
+		validTarget = validTarget && grant.Scope == GuestScopeSelf &&
+			grant.MaximumUses <= 256 && grant.ExpiresAt.Before(time.Now().Add(24*time.Hour))
 	}
 	if grant.MaximumConcurrent == 0 {
 		grant.MaximumConcurrent = 4
@@ -291,7 +297,7 @@ func mintGuestCredential(ctx context.Context, tx *sql.Tx, peer AttestedGuestCont
 		JOIN principals p ON p.id=i.principal_id JOIN machines m ON m.id=i.machine_id
 		JOIN runtime_bindings b ON b.id=m.current_binding_id AND b.machine_id=m.id
 		WHERE g.id=? AND i.owner_principal_id=? AND g.expires_at>? AND g.revoked_at IS NULL
-			AND p.disabled=0 AND (g.used_count<g.maximum_uses OR ?<>'') AND `+currentGuest+`
+			AND p.disabled=0 AND (g.used_count<g.maximum_uses OR ?<>'' OR (g.automatic=1 AND g.action='local_bridge.read')) AND `+currentGuest+`
 		RETURNING expires_at`, fields...).Scan(&expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, ErrForbidden
@@ -430,6 +436,10 @@ func verifyGuestCredential(ctx context.Context, db interface {
 
 func (grant GuestGrantSpec) validateLimits() error {
 	limits := grant.Limits
+	if limits.BridgeResultBytes < 0 || limits.BridgeResultBytes > 100<<20 ||
+		(limits.BridgeResultBytes != 0 && grant.Action != GuestLocalBridge) {
+		return registry.ErrInvalid
+	}
 	if limits.ChildIdentityUses < 0 || (limits.ChildIdentityUses > 0 &&
 		(!grant.Automatic || grant.Action != GuestCreate && grant.Action != GuestFork)) {
 		return registry.ErrInvalid
