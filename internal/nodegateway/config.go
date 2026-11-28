@@ -13,13 +13,15 @@ import (
 	"sandbox-platform/internal/nodeproto"
 	"sandbox-platform/internal/runtime/customsmolvm"
 	"sandbox-platform/internal/runtime/workerclient"
+	"sandbox-platform/internal/storage"
 )
 
 type Config struct {
-	Authority nodeproto.Authority `yaml:"authority"`
-	Listen    string              `yaml:"listen"`
-	StateDir  string              `yaml:"state_dir"`
-	TLS       struct {
+	Authority  nodeproto.Authority `yaml:"authority"`
+	Listen     string              `yaml:"listen"`
+	StateDir   string              `yaml:"state_dir"`
+	BucketSilo *storage.S3Config   `yaml:"bucket_silo,omitempty"`
+	TLS        struct {
 		Certificate       string `yaml:"certificate"`
 		Key               string `yaml:"key"`
 		ClientCA          string `yaml:"client_ca"`

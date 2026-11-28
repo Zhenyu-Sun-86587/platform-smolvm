@@ -52,6 +52,7 @@ func workerExecutionRPC[In, Out any](s *Server, mux *http.ServeMux, path string,
 }
 
 func (s *Server) registerWorkerRPC(mux *http.ServeMux) {
+	s.registerBucketWorkerRPC(mux)
 	s.registerSample(mux)
 	s.registerMachineNetworkWorkerRPC(mux)
 	s.registerNetworkTransferWorkerRPC(mux)
