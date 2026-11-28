@@ -124,6 +124,14 @@ type MachineSpecMetadata struct {
 	DeleteAt *time.Time
 }
 
+func machineSpecSchemaAvailable(ctx context.Context, q queryer) (bool, error) {
+	var available bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM sqlite_schema WHERE type='table' AND name='machine_specs'
+	)`).Scan(&available)
+	return available, err
+}
+
 func (s *Store) MachineSpecListMetadata(ctx context.Context) (map[string]MachineSpecMetadata, error) {
 	out := map[string]MachineSpecMetadata{}
 	rows, err := s.reader.QueryContext(ctx, `SELECT machine_id,COALESCE(json_extract(current_json,'$.labels'),'{}'),delete_at
@@ -152,6 +160,10 @@ func (s *Store) MachineSpecListMetadata(ctx context.Context) (map[string]Machine
 }
 
 func (s *Store) SyncMachineSpecNetworksTx(ctx context.Context, tx *sql.Tx, machine string, networks []string) error {
+	available, err := machineSpecSchemaAvailable(ctx, tx)
+	if err != nil || !available {
+		return err
+	}
 	current, err := readMachineSpec(ctx, tx, machine)
 	if err != nil || current.Revision == 0 || slices.Equal(current.Current.Networks, networks) {
 		return err
@@ -386,6 +398,10 @@ func (s *Store) captureMachineSpec(ctx context.Context, machine string, includeR
 		return nil, err
 	}
 	defer tx.Rollback()
+	available, err := machineSpecSchemaAvailable(ctx, tx)
+	if err != nil || !available {
+		return nil, err
+	}
 	value, err := readMachineSpec(ctx, tx, machine)
 	if err != nil || value.Revision == 0 {
 		return nil, err

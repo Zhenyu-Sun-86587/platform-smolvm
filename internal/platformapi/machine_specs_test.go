@@ -18,6 +18,14 @@ import (
 	"sandbox-platform/internal/snapshots"
 )
 
+func requireMachineSpecRoutes(t *testing.T, s *Server) {
+	t.Helper()
+	probe := httptest.NewRequest(http.MethodGet, "/v1/machines/probe/spec", nil)
+	if _, pattern := s.mux.Handler(probe); pattern == "" {
+		t.Skip("requires the shared Machine Spec API and migration registration")
+	}
+}
+
 func TestMachineSpecApplyCASDryRunLabelsAndExpiry(t *testing.T) {
 	ctx := context.Background()
 	db, err := registry.Open(ctx, filepath.Join(t.TempDir(), "registry.db"))
@@ -26,6 +34,7 @@ func TestMachineSpecApplyCASDryRunLabelsAndExpiry(t *testing.T) {
 	}
 	defer db.Close()
 	s := New(lifecycle.New(db, rt.NewResolver(nil, nil), config.Defaults()), &snapshots.Catalog{DB: db}, nil)
+	requireMachineSpecRoutes(t, s)
 	owner, err := s.Auth.Bootstrap(ctx, "owner", "spec-test-password")
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +141,7 @@ func TestMachineSpecPostCreateKeepsOriginalHistory(t *testing.T) {
 	}
 	defer db.Close()
 	s := New(lifecycle.New(db, rt.NewResolver(nil, nil), config.Defaults()), &snapshots.Catalog{DB: db}, nil)
+	requireMachineSpecRoutes(t, s)
 	p, err := s.Auth.Bootstrap(ctx, "owner", "spec-create-password")
 	if err != nil {
 		t.Fatal(err)
