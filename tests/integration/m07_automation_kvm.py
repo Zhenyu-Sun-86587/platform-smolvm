@@ -471,6 +471,11 @@ def verify_managed_fork(platform, source, ref, job):
         assert not any(r.get("provider_id") for r in child_job["registrations"]), child_job
         assert platform.guest(child_ref, ["/bin/cat", f"{WORKSPACE}/starts"]) == b"1"
         assert platform.app("automations/" + job["id"])["state"] == "background"
+        print("Managed Fork published paused Automation", json.dumps({
+            "operation": fork["operation_id"], "child": child_machine, "job": child_job["id"],
+            "capture": completed["result"]["capture_id"], "paused_automations": 1,
+            "source_lock_released": completed["source_lock_released"],
+        }), flush=True)
         run = restart_job(platform, child_job, "m07-child-restart")
         launched = run_ready(platform, run, lambda state: state["state"] == "background")
         assert launched["job_id"] == child_job["id"] and launched["task_id"] != job["task_id"], launched

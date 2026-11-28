@@ -65,10 +65,12 @@ function guestAPI(config) {
       })
       if (response.ok) return value
       const detail = value.error ?? value
-      // A relay authentication rejection occurs before dispatch. Retrying the
-      // launch handshake lets the verified connection settle without replaying
-      // the TypeScript program or a tool call.
-      if (method === "preflight" && response.status === 401 && detail.code === "UNAUTHENTICATED" && attempt < 4) {
+      // The relay can reject the handshake before dispatch while Worker proof
+      // is unavailable. Legacy relays return 401 for this condition.
+      const proofUnavailable =
+        (response.status === 503 && detail.code === "RUNTIME_UNAVAILABLE") ||
+        (response.status === 401 && detail.code === "UNAUTHENTICATED")
+      if (method === "preflight" && proofUnavailable && attempt < 4) {
         await wait(250 * 2 ** attempt)
         continue
       }
