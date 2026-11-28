@@ -257,3 +257,16 @@ func TestForkChecksAndRetainsInheritedCompletedTurn(t *testing.T) {
 		t.Fatal("a different provider turn was accepted")
 	}
 }
+
+func TestSummaryUsageUsesTurnBoundaries(t *testing.T) {
+	from := &Turn{Ordinal: 1, Usage: json.RawMessage(`{"total":{"inputTokens":100,"outputTokens":10},"last":{"inputTokens":40,"outputTokens":5}}`)}
+	to := &Turn{Ordinal: 2, Usage: json.RawMessage(`{"total":{"inputTokens":130,"outputTokens":22},"last":{"inputTokens":10,"outputTokens":3}}`)}
+	state := diskState{Turns: map[string]*Turn{"turn_1": from, "turn_2": to}}
+	if actual := string(state.summaryUsage(to)); actual != `{"input_tokens":30,"output_tokens":12}` {
+		t.Fatal(actual)
+	}
+	state.Session.OriginBoundary = &Boundary{}
+	if actual := state.summaryUsage(from); actual != nil {
+		t.Fatalf("inherited usage attributed to child: %s", actual)
+	}
+}
