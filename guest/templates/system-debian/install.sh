@@ -100,6 +100,10 @@ if [ "$managed_ssh" = yes ]; then
     ln -sfn "../$ssh_unit" "$enabled/$ssh_unit"
 fi
 
+if [ -x "$bin/sandboxctl" ]; then
+    "$source_dir/../guest-identity/install.sh" "$root" "$bin"
+fi
+
 uplink_tmp=$(mktemp -- "$network/.smolvm-uplink.XXXXXXXX")
 trap 'rm -f -- "$uplink_tmp"' EXIT
 printf '[Match]\nName=%s\n\n[Link]\nUnmanaged=yes\n' "$uplink" >"$uplink_tmp"
