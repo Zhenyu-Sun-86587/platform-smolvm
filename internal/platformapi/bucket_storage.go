@@ -199,7 +199,11 @@ func validBucketStorageStatus(status rt.BucketStorageStatus) bool {
 		if status.Backend != "bucket" || !status.Unsynced {
 			return false
 		}
-	case "pending", "ready", "failed":
+	case "ready":
+		if status.Unsynced {
+			return false
+		}
+	case "pending", "failed":
 		if status.AttemptID == "" {
 			return false
 		}
