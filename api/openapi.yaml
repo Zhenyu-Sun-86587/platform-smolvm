@@ -104,6 +104,39 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Operation'}
         default: {$ref: '#/components/responses/Error'}
+  /guest/self-delete:
+    servers:
+    - url: http://guest-relay/v1
+    post:
+      operationId: post_guest_self_delete
+      summary: Stop and delete the current attested Guest
+      description: Send a Guest credential authorized for machine.delete on the current execution. Save the attested machine ID, control epoch and original idempotency key before submitting so a management client can recover the Operation after the Guest exits.
+      security:
+      - bearer: []
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [confirm]
+              properties:
+                confirm: {type: boolean, const: true}
+      responses:
+        '202':
+          description: Durably accepted delete Operation
+          headers:
+            Location:
+              schema: {type: string}
+              description: Management path of the accepted Operation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        default: {$ref: '#/components/responses/Error'}
   /workers:
     get:
       operationId: list_workers
@@ -418,6 +451,66 @@ paths:
                 - status
                 - revision
                 additionalProperties: false
+        default: {$ref: '#/components/responses/Error'}
+  /account:
+    get:
+      operationId: get_personal_account
+      summary: Read the authenticated personal account
+      responses:
+        '200':
+          description: Account and credential scope
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PersonalAccount'}
+        default: {$ref: '#/components/responses/Error'}
+  /account/config:
+    get:
+      operationId: get_personal_account_config
+      summary: Read template, placement and route-domain configuration
+      responses:
+        '200':
+          description: Current installation configuration and observed Worker availability
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PersonalAccountConfig'}
+        default: {$ref: '#/components/responses/Error'}
+  /account/ssh-key:
+    get:
+      operationId: get_personal_device_ssh_key
+      summary: Read the SSH key linked to the current authenticated device
+      security:
+      - bearer: []
+      responses:
+        '200':
+          description: Current device key
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PersonalDeviceSSHKey'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: put_personal_device_ssh_key
+      summary: Link or replace the SSH key for the current authenticated device
+      security:
+      - bearer: []
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [public_key]
+              properties:
+                public_key: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: Current device key after linking
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PersonalDeviceSSHKey'}
         default: {$ref: '#/components/responses/Error'}
   /ssh-keys:
     get:
@@ -805,6 +898,26 @@ paths:
             Location:
               description: Path of the accepted operation
               schema: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/guest-self-delete-operation:
+    get:
+      operationId: get_guest_self_delete_operation
+      summary: Recover the original self-delete Operation from a management client
+      description: Read the accepted Operation using the original machine ID, control epoch and idempotency key, including after the Guest has exited.
+      parameters:
+      - {name: machine, in: path, required: true, schema: {type: string}}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      responses:
+        '200':
+          description: Original delete Operation and its current effect
+          headers:
+            Location:
+              schema: {type: string}
+              description: Management path of the accepted Operation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
         default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/start:
     post:
@@ -6516,6 +6629,91 @@ components:
         lease_token: {type: string}
       required:
       - lease_id
+    PersonalAccount:
+      type: object
+      required: [principal_id, username, scope, installation_id, can_link_ssh_key]
+      properties:
+        principal_id: {type: string}
+        username: {type: string}
+        device_id: {type: string}
+        scope: {$ref: '#/components/schemas/TokenScope'}
+        installation_id: {type: string}
+        can_link_ssh_key: {type: boolean}
+    PersonalAccountConfig:
+      type: object
+      required: [default_template_id, default_zone, default_boot_mode, requires_template, templates, placement]
+      properties:
+        default_template_id: {type: [string, 'null']}
+        default_zone: {type: [string, 'null']}
+        default_boot_mode: {$ref: '#/components/schemas/BootMode'}
+        requires_template: {type: boolean}
+        templates:
+          type: array
+          items:
+            type: object
+            required: [template_id, name, version, image_digest, boot_mode, boot_mode_explicit]
+            properties:
+              template_id: {type: string}
+              name: {type: string}
+              version: {type: integer, minimum: 1}
+              image_digest: {type: string}
+              boot_mode: {$ref: '#/components/schemas/BootMode'}
+              boot_mode_explicit: {type: boolean}
+              verified_at: {type: string, format: date-time}
+        placement:
+          type: object
+          required: [default_system_mode, remote_system_modes, local_runtime_ids, runtime_profiles_path, workers, route_domains]
+          properties:
+            default_system_mode: {type: string, enum: [explicit_runtime, auto]}
+            remote_system_modes:
+              type: array
+              items: {type: string, enum: [auto, pinned]}
+            local_runtime_ids:
+              type: array
+              items: {type: string}
+            runtime_profiles_path: {type: string}
+            workers:
+              type: array
+              items:
+                type: object
+                required: [worker_id, desired_mode, observed_status, ready_system_runtime_ids]
+                properties:
+                  worker_id: {type: string}
+                  desired_mode: {type: string}
+                  observed_status: {type: string}
+                  ready_system_runtime_ids:
+                    type: array
+                    items: {type: string}
+                  reason: {type: string}
+                  runtime_rejections:
+                    type: array
+                    items:
+                      type: object
+                      required: [worker_id, reason]
+                      properties:
+                        worker_id: {type: string}
+                        runtime_instance_id: {type: string}
+                        reason: {type: string}
+            route_domains:
+              type: array
+              items:
+                type: object
+                required: [route_domain_id, network_id, worker_ids]
+                properties:
+                  route_domain_id: {type: string}
+                  network_id: {type: string}
+                  worker_ids:
+                    type: array
+                    items: {type: string}
+    PersonalDeviceSSHKey:
+      type: object
+      required: [id, device_id, public_key, revision]
+      properties:
+        id: {type: string}
+        device_id: {type: string}
+        public_key: {type: string}
+        revision: {type: integer, minimum: 1}
+        replaced_id: {type: string}
     TokenScope:
       type: object
       properties:

@@ -1,6 +1,7 @@
 import type { Client, CreateMachine, ForkBatch, GuestFileEntry, GuestFileUpload, Machine, MachineWriteOptions, MemoryForkBackend, Operation, Page, Task, TaskSpec, WriteOptions } from "./index.js";
 import type { WaitOptions } from "./streaming.js";
 import { MachineSpecsResource } from "./machine-spec.js";
+import type { GuestSelfDeleteIntent } from "./guest-self-delete.js";
 export interface PageOptions {
     cursor?: string;
     limit?: number;
@@ -13,6 +14,8 @@ export declare class MachinesResource {
     constructor(client: Client);
     get files(): FilesResource;
     get fs(): import("./files.js").FileSystemResource;
+    get backups(): import("./machine-storage.js").MachineBackupsResource;
+    get storage(): import("./machine-storage.js").MachineStorageResource;
     get tasks(): TasksResource;
     get execs(): ExecsResource;
     get agents(): import("./agent-sessions.js").AgentSessionsResource;
@@ -32,6 +35,7 @@ export declare class OperationsResource {
     private readonly client;
     constructor(client: Client);
     get(id: string, signal?: AbortSignal): Promise<Operation>;
+    guestSelfDelete(receipt: GuestSelfDeleteIntent, signal?: AbortSignal): Promise<Operation>;
     list(signal?: AbortSignal): AsyncGenerator<Operation, any, any>;
     listPage(options?: PageOptions): Promise<Page<Operation>>;
     wait(id: string, options?: WaitOptions<Operation>): Promise<Operation>;

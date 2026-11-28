@@ -22,6 +22,7 @@ from ._wire import (
 from .errors import (
     PlatformError, UnknownOutcomeError, WaitCancelled, WaitTimeout, successful_operation, successful_process,
 )
+from .guest_self_delete import GuestSelfDeleteIntent
 from .resources import register_resources
 from .snapshot_versions import AsyncSnapshotVersionsResource
 from .types import (
@@ -94,6 +95,12 @@ class AsyncClient:
         return await self._mutation_request(
             method, path, intent, json={} if body is None else body, headers=mutation_headers(intent, revision),
         )
+
+    async def guest_self_delete_operation(self, receipt: GuestSelfDeleteIntent) -> Operation:
+        """Look up the original Operation using the management account after Guest disconnect."""
+        path = _item("machines", receipt.machine_id) + "/guest-self-delete-operation"
+        response = await self._request("GET", path, headers=mutation_headers(receipt.mutation, None))
+        return response.json()
 
     async def get_operation(self, operation_id) -> Operation:
         return await self.get(_item("operations", operation_id))

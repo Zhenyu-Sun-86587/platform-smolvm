@@ -81,6 +81,7 @@ func (s *Server) verifiedGuestRelay(binding registry.Binding, verify func(contex
 func (s *Server) guestRelayHandler(peer auth.AttestedGuestContext, verify guestVerifier) http.Handler {
 	mux := http.NewServeMux()
 	s.guestDelegationRoutes(mux, peer, verify)
+	s.guestSelfDeleteRoutes(mux, peer, verify)
 	s.guestResourceRoutes(mux, peer, verify)
 	s.guestAutomationRoutes(mux, peer, verify)
 	s.guestGitCredentialRoutes(mux, peer, verify)

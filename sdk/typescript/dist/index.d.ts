@@ -3,16 +3,25 @@ import type { FollowEventsOptions, WaitOptions } from "./streaming.js";
 import { ExecsResource, FilesResource, MachinesResource, OperationsResource, TasksResource } from "./resources.js";
 import type { ExecSession, ExecSpec, PageOptions, PowerAction } from "./resources.js";
 import { FileSystemResource } from "./files.js";
+import { ComputerResource } from "./computer.js";
 import { SnapshotVersionsResource } from "./snapshot-versions.js";
+import { MachineBackupsResource, MachineStorageResource } from "./machine-storage.js";
 import { AgentSessionsResource } from "./agent-sessions.js";
 import { ComposioResource } from "./composio.js";
+import { AccountResource } from "./personal-account.js";
 export * from "./errors.js";
 export * from "./resources.js";
 export * from "./snapshot-versions.js";
+export * from "./machine-storage.js";
 export * from "./files.js";
 export * from "./agent-sessions.js";
 export * from "./composio.js";
+export * from "./computer.js";
+export * from "./computer-models.js";
 export * from "./machine-spec.js";
+export * from "./personal-account.js";
+export { GuestSelfDeleteUnknownError } from "./guest-self-delete.js";
+export type { GuestSelfDeleteIntent } from "./guest-self-delete.js";
 export type { ClientOptions, Fetcher } from "./transport.js";
 export type { FollowEventsOptions, WaitOptions } from "./streaming.js";
 export type Effect = "none" | "applied" | "partial" | "unknown";
@@ -125,6 +134,7 @@ export interface RuntimeProfile {
 export interface ActivityPolicy {
     allow_active_tasks?: boolean;
 }
+export type DesktopProfile = "software-vnc-v1" | "computer-use-v1";
 export interface DesktopSession {
     desktop_session_id: string;
     machine_id: string;
@@ -136,6 +146,8 @@ export interface DesktopSession {
     state: "active" | "released" | "suspect";
     revision: number;
     expires_at: string;
+    desktop_profile?: DesktopProfile;
+    end_reason?: string;
 }
 export type MemoryForkBackend = "native" | "kernel_cow" | "auto";
 export type MemoryForkProfile = "kernel_cow_anon_v1";
@@ -528,7 +540,7 @@ export interface Machine extends Omit<CreateMachine, "lifecycle_policy" | "netwo
     network?: Required<NetworkSelection>;
     machine_id: string;
     worker_id?: string;
-    desktop_profile?: "software-vnc-v1";
+    desktop_profile?: DesktopProfile;
     spec?: {
         resources?: Resources;
     };
@@ -834,12 +846,16 @@ export declare class Client {
     private csrf?;
     readonly machines: MachinesResource;
     readonly composio: ComposioResource;
+    readonly computer: ComputerResource;
+    readonly account: AccountResource;
     readonly operations: OperationsResource;
     readonly tasks: TasksResource;
     readonly execs: ExecsResource;
     readonly files: FilesResource;
     readonly fs: FileSystemResource;
     readonly snapshots: SnapshotVersionsResource;
+    readonly machineBackups: MachineBackupsResource;
+    readonly machineStorage: MachineStorageResource;
     readonly agents: AgentSessionsResource;
     constructor(url: string, token?: string | undefined, options?: ClientOptions);
     close(): void;

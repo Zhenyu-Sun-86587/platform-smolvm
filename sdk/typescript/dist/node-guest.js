@@ -1,5 +1,6 @@
 import { Client, machine, task } from "./index.js";
 import { PlatformError } from "./errors.js";
+import { GuestSelfDeleteUnknownError, guestSelfDeleteHeaders } from "./guest-self-delete.js";
 import { checkedInteger, decodeBytes, query } from "./streaming.js";
 import { vsockFetch } from "./vsock.js";
 const relay = new URL("http://guest-relay");
@@ -16,6 +17,9 @@ function selector(url, method, headers) {
                 message: "Use guestTask or guestTaskOutput with the attested task machine ID",
             });
         return { action: "machine.task", target_machine_id: target };
+    }
+    if (resource === "guest" && id === "self-delete" && !suffix && method === "POST") {
+        return { action: "machine.delete", target_machine_id: headers.get(targetHeader) ?? undefined };
     }
     if (resource === "machines") {
         if (!id)
@@ -102,6 +106,38 @@ export class GuestClient extends Client {
         super(relay.origin, undefined, { ...options, fetch: transport.fetch });
     }
     identity(signal) { return this.get("guest/identity", signal); }
+    /** Prepare an intent that management can use even if the Guest exits before its reply. */
+    async prepareSelfDelete({ intent, signal } = {}) {
+        const identity = await this.identity(signal);
+        const { epoch, key } = intent ?? await this.intent(signal);
+        return { machine_id: identity.machine_id, control_epoch: epoch, idempotency_key: key };
+    }
+    /** Submit once and return the accepted Operation without waiting inside the Guest. */
+    async deleteSelf({ confirm, receipt, signal }) {
+        if (confirm !== true)
+            throw new Error("Guest self-delete requires explicit confirmation");
+        const original = { ...receipt };
+        signal?.throwIfAborted();
+        let response;
+        try {
+            response = await this.response("guest/self-delete", {
+                method: "POST", signal, body: JSON.stringify({ confirm: true }),
+                headers: { ...guestSelfDeleteHeaders(original), "Content-Type": "application/json", [targetHeader]: original.machine_id },
+            });
+            const op = await response.json();
+            if (response.status !== 202 || op.machine_id !== original.machine_id || op.kind !== "delete" ||
+                !op.operation_id || !op.state || response.headers.get("Location") !== `/v1/operations/${op.operation_id}`) {
+                throw new Error("Guest relay returned an invalid self-delete receipt");
+            }
+            return op;
+        }
+        catch (error) {
+            if (error instanceof PlatformError && error.effect !== "unknown" && error.code !== "OUTCOME_UNKNOWN" &&
+                (error.status < 500 || error.effect === "none"))
+                throw error;
+            throw new GuestSelfDeleteUnknownError(original, error, response?.headers.get("Location"));
+        }
+    }
     create(name, options) { return this.mutate("machines", { name }, options); }
     startGuestTask(id, spec, options) { return this.startTask(id, spec, options); }
     async guestExec(id, spec, signal) {

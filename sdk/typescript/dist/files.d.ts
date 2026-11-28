@@ -5,12 +5,21 @@ export type FileOperation = "mkdir" | "remove" | "copy" | "rename";
 export type FileCapability = FileOperation | "list" | "stat" | "exists" | "realpath" | "read" | "write" | "archive" | "cancel";
 export interface FileCapabilities {
     version: 1 | 2;
+    desktop_owner?: true;
     operations: FileCapability[];
     max_upload_bytes?: number;
     max_download_bytes?: number;
     max_archive_entries?: number;
     home?: string;
     home_bytes?: string;
+}
+export interface SavedFileMount {
+    path: string;
+    path_bytes: string;
+    volume_id?: string;
+    generation_id?: string;
+    filesystem: string;
+    reason?: string;
 }
 export interface FileView {
     source_kind: "live_guest" | "saved_filesystem";
@@ -19,12 +28,15 @@ export interface FileView {
     captured_at?: string;
     read_only: boolean;
     scope?: string | string[];
+    mounts?: SavedFileMount[];
     execution_epoch?: number;
 }
 export interface FileViewOptions {
     view?: "live" | "saved";
     /** Pin subsequent calls to the immutable view returned by the first saved listing. */
     viewId?: string;
+    snapshotId?: string;
+    snapshotName?: string;
     signal?: AbortSignal;
 }
 export interface FileEntry {
@@ -66,6 +78,8 @@ export interface FileWriteOptions extends FileMutationOptions {
     sha256: string;
     size?: number;
     follow?: boolean;
+    /** Active desktop viewer for publishing a drop to the graphical account. */
+    desktopSession?: string;
 }
 export declare function decodeFilePath(path: string): Uint8Array;
 /** Typed v2 file operations. Older Guests retain the existing Client.files resource. */

@@ -8,6 +8,8 @@ import { checkedInteger, decodeBytes, observeUntil, query, retryRead } from "./s
 import type { WaitOptions } from "./streaming.js"
 import { pause } from "./transport.js"
 import { MachineSpecsResource } from "./machine-spec.js"
+import { guestSelfDeleteHeaders } from "./guest-self-delete.js"
+import type { GuestSelfDeleteIntent } from "./guest-self-delete.js"
 
 export interface PageOptions { cursor?: string; limit?: number; signal?: AbortSignal }
 export type PowerAction = "start" | "stop" | "pause" | "resume" | "wake" | "standby" | "hibernate"
@@ -41,6 +43,12 @@ export class MachinesResource {
 export class OperationsResource {
   constructor(private readonly client: Client) {}
   get(id: string, signal?: AbortSignal) { return this.client.getOperation(id, signal) }
+  async guestSelfDelete(receipt: GuestSelfDeleteIntent, signal?: AbortSignal): Promise<Operation> {
+    const response = await this.client.response(machine(receipt.machine_id) + "/guest-self-delete-operation", {
+      headers: guestSelfDeleteHeaders(receipt), signal,
+    })
+    return response.json()
+  }
   list(signal?: AbortSignal) { return this.client.pages<Operation>("operations", 100, signal) }
   listPage(options?: PageOptions) { return this.client.page<Operation>("operations", options) }
   wait(id: string, options?: WaitOptions<Operation>) { return this.client.waitOperation(id, options) }

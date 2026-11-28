@@ -10,10 +10,12 @@ export function decodeFilePath(path) {
 function pathFields(path, field = "path") {
     return typeof path === "string" ? { [field]: path } : { [field + "_bytes"]: encodePath(path) };
 }
-function viewFields({ view, viewId }) {
+function viewFields({ view, viewId, snapshotId, snapshotName }) {
     return {
         ...(view ? { view } : {}),
         ...(viewId ? { view_id: viewId } : {}),
+        ...(snapshotId ? { snapshot_id: snapshotId } : {}),
+        ...(snapshotName ? { snapshot_name: snapshotName } : {}),
     };
 }
 function base(id) { return machine(id) + "/files/v2"; }
@@ -126,6 +128,8 @@ export class FileSystemResource {
             "X-Content-SHA256": options.sha256.toLowerCase(), "X-File-Size": String(size),
             "If-Control-Epoch": intent.epoch, "Idempotency-Key": intent.key,
         });
+        if (options.desktopSession)
+            headers.set("X-Desktop-Session", options.desktopSession);
         if (options.revision !== undefined)
             headers.set("If-Match", '"' + options.revision + '"');
         options.signal?.throwIfAborted();

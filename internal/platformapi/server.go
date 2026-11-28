@@ -377,6 +377,8 @@ func list[T any](w http.ResponseWriter, r *http.Request, items []T, id func(T) s
 }
 func (s *Server) routes() {
 	s.deviceAuthorizationRoutes()
+	s.personalAccountRoutes()
+	s.guestSelfDeleteReceiptRoutes()
 	s.localBridgeRoutes()
 	s.RegisterAccountRoutes(s.accounts)
 	composioService := s.NewComposioService()

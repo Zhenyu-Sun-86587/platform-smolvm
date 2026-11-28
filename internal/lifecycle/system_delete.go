@@ -34,6 +34,19 @@ func (e *Engine) AdmitNativeDelete(b registry.Binding, _ string) error {
 }
 
 func (j *Job) driveSystemDelete(ctx context.Context, routeError error) error {
+	var request struct {
+		SelfDelete *GuestSelfDeleteRequest `json:"guest_self_delete,omitempty"`
+	}
+	if err := json.Unmarshal(j.Op.Request, &request); err != nil {
+		return err
+	}
+	if request.SelfDelete != nil {
+		return j.driveGuestSelfDelete(ctx, routeError, *request.SelfDelete)
+	}
+	return j.driveSystemRetirement(ctx, routeError)
+}
+
+func (j *Job) driveSystemRetirement(ctx context.Context, routeError error) error {
 	launcher, supported := j.Runtime.(rt.NativeLauncher)
 	client, managed := PolicyClient(j.Runtime, j.Binding)
 	if routeError != nil || !supported || !managed {
@@ -53,8 +66,10 @@ func (j *Job) driveSystemDelete(ctx context.Context, routeError error) error {
 	}
 	args := map[string]string{"name": j.Binding.RuntimeName}
 	if j.Intent.Retirement == nil {
-		if err := j.prepareDispatch(ctx); err != nil || j.Op.Terminal() {
-			return err
+		if !j.Intent.SelfStopped {
+			if err := j.prepareDispatch(ctx); err != nil || j.Op.Terminal() {
+				return err
+			}
 		}
 		if err := j.preflightSystemDelete(ctx, launcher); err != nil {
 			if errors.Is(err, rt.ErrUnavailable) {
@@ -82,9 +97,13 @@ func (j *Job) driveSystemDelete(ctx context.Context, routeError error) error {
 	}
 	receipt, err := launcher.QueryOperation(ctx, j.Op.ID)
 	if launchReceiptMissing(err) {
-		prior, authErr := j.checkGuestSubmission(ctx, launcher.QueryOperation)
-		if authErr != nil || j.Op.Terminal() {
-			return authErr
+		var prior *rt.OperationReceipt
+		if !j.Intent.SelfStopped {
+			var authErr error
+			prior, authErr = j.checkGuestSubmission(ctx, launcher.QueryOperation)
+			if authErr != nil || j.Op.Terminal() {
+				return authErr
+			}
 		}
 		if prior != nil {
 			receipt, err = *prior, nil
@@ -93,6 +112,11 @@ func (j *Job) driveSystemDelete(ctx context.Context, routeError error) error {
 			if refusal := retirementRefusal(err); refusal != nil {
 				j.Written = false
 				return j.fail(ctx, refusal)
+			}
+			if j.Intent.SelfStopped && workerclient.RetryDelivery(err) && ctx.Err() == nil && j.Op.Effect != registry.EffectUnknown {
+				return j.transition(ctx, registry.TransitionRequest{
+					State: registry.Observing, Stage: j.Intent.Stage, Effect: registry.EffectUnknown,
+				})
 			}
 		}
 	}
@@ -129,6 +153,20 @@ func (j *Job) preflightSystemDelete(ctx context.Context, launcher rt.NativeLaunc
 	if err := j.AdmitNativeDelete(j.Binding, "delete"); err != nil {
 		return err
 	}
+	if err := j.checkSystemDeleteEligibility(ctx); err != nil {
+		return err
+	}
+	actual, err := launcher.DiscoverLaunchBinding(ctx, j.Binding.RuntimeName)
+	if err != nil {
+		return err
+	}
+	if actual.InstanceID != j.Binding.RuntimeInstanceObjectID || actual.ExecutionEpoch != j.Binding.ExecutionEpoch || actual.IncarnationID != nil {
+		return registry.ErrStaleObservation
+	}
+	return nil
+}
+
+func (j *Job) checkSystemDeleteEligibility(ctx context.Context) error {
 	machine, err := j.DB.GetMachine(ctx, j.Op.MachineID)
 	if err != nil {
 		return err
@@ -147,13 +185,6 @@ func (j *Job) preflightSystemDelete(ctx context.Context, launcher rt.NativeLaunc
 	}
 	if dependent {
 		return &Failure{"DEPENDENCY_BLOCKED", "live fork child retains a native resource dependency"}
-	}
-	actual, err := launcher.DiscoverLaunchBinding(ctx, j.Binding.RuntimeName)
-	if err != nil {
-		return err
-	}
-	if actual.InstanceID != j.Binding.RuntimeInstanceObjectID || actual.ExecutionEpoch != j.Binding.ExecutionEpoch || actual.IncarnationID != nil {
-		return registry.ErrStaleObservation
 	}
 	return nil
 }

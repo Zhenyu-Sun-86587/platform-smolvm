@@ -196,9 +196,7 @@ type sshEvidence struct {
 }
 
 func (e *Engine) SSHKeyRevision(ctx context.Context) (int64, error) {
-	var n int64
-	err := e.DB.ReadDB().QueryRowContext(ctx, "SELECT COALESCE(MAX(MAX(created_at,COALESCE(revoked_at,0))),0) FROM credentials WHERE kind='ssh_public_key'").Scan(&n)
-	return n, err
+	return e.DB.SSHKeyRevision(ctx)
 }
 func (e *Engine) refreshSSH(ctx context.Context, m registry.Machine, x *registry.Observation) {
 	var prev sshEvidence

@@ -109,43 +109,51 @@ func (e *Engine) observeNativePower(ctx context.Context, binding registry.Bindin
 }
 
 func (j *Job) nativePower(ctx context.Context, control rt.NativeControl) error {
-	ref := j.Binding.ExecutionRef()
-	inventory, err := control.NativeInventory(ctx, ref)
+	request, err := j.nativePowerRequest(ctx, control, j.Op.Kind, j.Op.ID)
 	if err != nil {
 		return err
 	}
-	if !inventory.ManagedStandby() {
-		return rt.NativePowerUnavailable(j.Op.Kind)
-	}
-	parameters := rt.NativeParameters{}
-	if j.Op.Kind == "stop" {
-		if !inventory.Inventory.StopBarrier {
-			return rt.NativePowerUnavailable(j.Op.Kind)
-		}
-		if inventory.Inventory.SourceDisposition != "RUNNING" {
-			return &Failure{"STATE_CONFLICT", "cold stop requires a running System execution"}
-		}
-	} else if j.Op.Kind == rt.Standby {
-		if inventory.Inventory.SourceDisposition != "RUNNING" {
-			return &Failure{"STATE_CONFLICT", "native execution is not running"}
-		}
-		if err := j.checkNativeStandbyActivity(ctx); err != nil {
-			return err
-		}
-		parameters.Mode = "managed"
-	} else if inventory.Inventory.SourceDisposition != "STANDBY" {
-		return &Failure{"STATE_CONFLICT", "native execution is not in standby"}
-	}
-	request := rt.NativeSubmission{OperationID: j.Op.ID, Expected: ref, Kind: j.Op.Kind, Parameters: parameters}
-	request.RequestDigest = fmt.Sprintf("sha256:%x", sha256.Sum256(JSON(request)))
 	j.Intent.Native = &request
 	if err := j.Stage(ctx, "worker_submission", ""); err != nil {
 		return err
 	}
-	return j.submitNative(ctx, control)
+	return j.submitNative(ctx, control, j.Op.ID)
 }
 
-func (j *Job) submitNative(ctx context.Context, control rt.NativeControl) error {
+func (j *Job) nativePowerRequest(ctx context.Context, control rt.NativeControl, kind, id string) (rt.NativeSubmission, error) {
+	ref := j.Binding.ExecutionRef()
+	inventory, err := control.NativeInventory(ctx, ref)
+	if err != nil {
+		return rt.NativeSubmission{}, err
+	}
+	if !inventory.ManagedStandby() {
+		return rt.NativeSubmission{}, rt.NativePowerUnavailable(kind)
+	}
+	parameters := rt.NativeParameters{}
+	if kind == "stop" {
+		if !inventory.Inventory.StopBarrier {
+			return rt.NativeSubmission{}, rt.NativePowerUnavailable(kind)
+		}
+		if inventory.Inventory.SourceDisposition != "RUNNING" {
+			return rt.NativeSubmission{}, &Failure{"STATE_CONFLICT", "cold stop requires a running System execution"}
+		}
+	} else if kind == rt.Standby {
+		if inventory.Inventory.SourceDisposition != "RUNNING" {
+			return rt.NativeSubmission{}, &Failure{"STATE_CONFLICT", "native execution is not running"}
+		}
+		if err := j.checkNativeStandbyActivity(ctx); err != nil {
+			return rt.NativeSubmission{}, err
+		}
+		parameters.Mode = "managed"
+	} else if inventory.Inventory.SourceDisposition != "STANDBY" {
+		return rt.NativeSubmission{}, &Failure{"STATE_CONFLICT", "native execution is not in standby"}
+	}
+	request := rt.NativeSubmission{OperationID: id, Expected: ref, Kind: kind, Parameters: parameters}
+	request.RequestDigest = fmt.Sprintf("sha256:%x", sha256.Sum256(JSON(request)))
+	return request, nil
+}
+
+func (j *Job) submitNative(ctx context.Context, control rt.NativeControl, workerOperation string) error {
 	request := *j.Intent.Native
 	receipt, err := control.SubmitNative(ctx, request)
 	if err != nil {
@@ -156,7 +164,7 @@ func (j *Job) submitNative(ctx context.Context, control rt.NativeControl) error 
 			known, queryErr := control.QueryOperation(ctx, request.OperationID)
 			if queryErr == nil {
 				j.Written = true
-				return j.recordNativeReceipt(ctx, known)
+				return j.recordNativeReceipt(ctx, known, workerOperation)
 			}
 			if launchReceiptMissing(queryErr) {
 				j.Written = false
@@ -170,7 +178,7 @@ func (j *Job) submitNative(ctx context.Context, control rt.NativeControl) error 
 		})
 	}
 	j.Written = true
-	return j.recordNativeReceipt(ctx, receipt)
+	return j.recordNativeReceipt(ctx, receipt, workerOperation)
 }
 
 func (j *Job) checkNativeStandbyActivity(ctx context.Context) error {
@@ -253,7 +261,7 @@ func (j *Job) reconcileNative(ctx context.Context, control rt.NativeControl) err
 		if j.Intent.Native == nil || j.Intent.Native.Expected != j.Binding.ExecutionRef() {
 			return j.fail(ctx, registry.ErrStaleObservation)
 		}
-		err = j.submitNative(ctx, control)
+		err = j.submitNative(ctx, control, j.Op.ID)
 		if err != nil && !errors.Is(err, registry.ErrOperationState) && !errors.Is(err, rt.ErrUnavailable) {
 			return j.fail(ctx, err)
 		}
@@ -265,17 +273,17 @@ func (j *Job) reconcileNative(ctx context.Context, control rt.NativeControl) err
 		}
 		return j.fail(ctx, err)
 	}
-	err = j.recordNativeReceipt(ctx, receipt)
+	err = j.recordNativeReceipt(ctx, receipt, j.Op.ID)
 	if err != nil && !errors.Is(err, registry.ErrOperationState) && (j.Op.Kind != "stop" || !errors.Is(err, rt.ErrUnavailable)) {
 		return j.fail(ctx, err)
 	}
 	return err
 }
 
-func (j *Job) recordNativeReceipt(ctx context.Context, receipt rt.OperationReceipt) error {
+func (j *Job) recordNativeReceipt(ctx context.Context, receipt rt.OperationReceipt, workerOperation string) error {
 	request := j.Intent.Native
 	if request == nil || request.Expected != j.Binding.ExecutionRef() || receipt.Native == nil ||
-		receipt.OperationID != j.Op.ID || receipt.RouteID != "deep" || receipt.BundleDigest != j.Binding.RuntimeBundleID ||
+		receipt.OperationID != workerOperation || receipt.RouteID != "deep" || receipt.BundleDigest != j.Binding.RuntimeBundleID ||
 		receipt.Kind != request.Kind || receipt.RequestDigest != request.RequestDigest ||
 		receipt.InstanceID != request.Expected.InstanceID || receipt.ExpectedExecutionEpoch != request.Expected.ExecutionEpoch ||
 		receipt.ExpectedIncarnationID == nil || *receipt.ExpectedIncarnationID != request.Expected.IncarnationID {

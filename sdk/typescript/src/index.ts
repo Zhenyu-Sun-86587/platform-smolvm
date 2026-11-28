@@ -11,6 +11,7 @@ import { SnapshotVersionsResource } from "./snapshot-versions.js"
 import { MachineBackupsResource, MachineStorageResource } from "./machine-storage.js"
 import { AgentSessionsResource } from "./agent-sessions.js"
 import { ComposioResource } from "./composio.js"
+import { AccountResource } from "./personal-account.js"
 
 export * from "./errors.js"
 export * from "./resources.js"
@@ -22,6 +23,9 @@ export * from "./composio.js"
 export * from "./computer.js"
 export * from "./computer-models.js"
 export * from "./machine-spec.js"
+export * from "./personal-account.js"
+export { GuestSelfDeleteUnknownError } from "./guest-self-delete.js"
+export type { GuestSelfDeleteIntent } from "./guest-self-delete.js"
 export type { ClientOptions, Fetcher } from "./transport.js"
 export type { FollowEventsOptions, WaitOptions } from "./streaming.js"
 
@@ -585,6 +589,7 @@ export class Client {
   readonly machines = new MachinesResource(this)
   readonly composio = new ComposioResource(this)
   readonly computer = new ComputerResource(this)
+  readonly account = new AccountResource(this)
   readonly operations = new OperationsResource(this)
   readonly tasks = new TasksResource(this)
   readonly execs = new ExecsResource(this)

@@ -27,6 +27,7 @@ from ._wire import (
 from .errors import (
     PlatformError, UnknownOutcomeError, WaitCancelled, WaitTimeout, successful_operation, successful_process,
 )
+from .guest_self_delete import GuestSelfDeleteIntent
 from .resources import register_resources
 
 
@@ -122,6 +123,12 @@ class Client:
         """Yield raw bytes. Closing the iterator releases the response."""
         with self._stream(path, params=params or None) as response:
             yield from response.iter_bytes()
+
+    def guest_self_delete_operation(self, receipt: GuestSelfDeleteIntent) -> Operation:
+        """Look up the original Operation using the management account after Guest disconnect."""
+        path = _item("machines", receipt.machine_id) + "/guest-self-delete-operation"
+        response = self._request("GET", path, headers=mutation_headers(receipt.mutation, None))
+        return response.json()
 
     def get_operation(self, operation_id) -> Operation:
         return self.get(_item("operations", operation_id))
