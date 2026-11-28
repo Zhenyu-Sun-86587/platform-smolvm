@@ -45,7 +45,7 @@ def xdotool(*args):
 
 def dimensions():
     output = command("xrandr", "--current").decode("utf-8")
-    match = re.search(r"^DUMMY0 connected (?:primary )?(\d+)x(\d+)\+", output, re.MULTILINE)
+    match = re.search(r"^Screen \d+:[^\n]* current (\d+) x (\d+),", output, re.MULTILINE)
     if match is None:
         raise Rejected("DESKTOP_NOT_READY", "The desktop display is unavailable")
     return int(match[1]), int(match[2])
@@ -88,20 +88,24 @@ def set_display(display, width, height, held):
     if (width, height) != (display["width"], display["height"]):
         mode = f"sandbox-{width}x{height}"
         output = command("xrandr", "--current").decode("utf-8")
+        monitor = re.search(r"^(\S+) connected(?:\s|$)", output, re.MULTILINE)
+        if monitor is None:
+            raise Rejected("DISPLAY_SIZE_UNAVAILABLE", "X11 reported no connected display output")
+        connector = monitor[1]
         if not re.search(rf"^\s+{mode}\s", output, re.MULTILINE):
             htotal, vtotal = width + 160, height + 28
-            clock = f"{htotal * vtotal * 45 / 1000000:.3f}"
+            clock = f"{min(280, htotal * vtotal * 45 / 1000000):.3f}"
             command("xrandr", "--newmode", mode, clock, str(width), str(width + 32),
                     str(width + 64), str(htotal), str(height), str(height + 3),
                     str(height + 9), str(vtotal), "+HSync", "-VSync")
-            command("xrandr", "--addmode", "DUMMY0", mode)
-        command("xrandr", "--output", "DUMMY0", "--mode", mode)
+            command("xrandr", "--addmode", connector, mode)
+        command("xrandr", "--output", connector, "--mode", mode)
         if dimensions() != (width, height):
             raise Rejected("DISPLAY_SIZE_UNAVAILABLE", "X11 refused the requested display dimensions")
         previous = f"sandbox-{display['width']}x{display['height']}"
         if previous in output:
             try:
-                command("xrandr", "--delmode", "DUMMY0", previous)
+                command("xrandr", "--delmode", connector, previous)
                 command("xrandr", "--rmmode", previous)
             except subprocess.SubprocessError:
                 pass
