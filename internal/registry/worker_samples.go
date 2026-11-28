@@ -168,6 +168,9 @@ func (s *Store) RecordWorkerSample(ctx context.Context, sample placement.Sample,
 	if _, err := tx.ExecContext(ctx, `UPDATE workers SET observed_status='ready' WHERE id=?`, sample.WorkerID); err != nil {
 		return err
 	}
+	if err := releaseRetiredExecutionReservations(ctx, tx, sample.WorkerID); err != nil {
+		return err
+	}
 	if err := coverReservations(ctx, tx, sample); err != nil {
 		return err
 	}

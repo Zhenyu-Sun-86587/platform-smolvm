@@ -224,6 +224,81 @@ func TestPlacementUnknownRechecksOriginalAndRequiresCausalBudget(t *testing.T) {
 	}
 }
 
+func TestPlacementReleasesOnlyConfirmedRetiredBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		disposition   registry.SourceDisposition
+		covered       bool
+		expectedPhase string
+	}{
+		{"historical unknown reservation", registry.SourceExited, false, placement.Released},
+		{"covered reservation after broker restart", registry.SourceExited, true, placement.Released},
+		{"tombstone without exit evidence", "", true, placement.Unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := placementDB(t)
+			ctx := context.Background()
+			sample := f.worker(t, "a")
+			sample.Budget.Capacity.HeavySlots = 1
+			savePlacementSample(t, f.db, sample)
+			create, _, err := f.db.Accept(ctx, f.request("retiring"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			transition := func(id string, change registry.TransitionRequest) {
+				t.Helper()
+				if _, err := f.db.Transition(ctx, id, change); err != nil {
+					t.Fatal(err)
+				}
+			}
+			transition(create.ID, registry.TransitionRequest{State: registry.Dispatching, Stage: "worker_launch",
+				Dispatch: []byte(`{"launch":{"request_digest":"sha256:native"}}`)})
+			transition(create.ID, registry.TransitionRequest{State: registry.Observing, Stage: "worker_launch", Effect: registry.EffectUnknown})
+			transition(create.ID, registry.TransitionRequest{State: registry.Succeeded, Stage: "completed", Effect: registry.EffectApplied, PromoteBinding: true})
+			if tc.covered {
+				proof := placement.Admission{OperationID: create.ID, Attempt: 1, WorkerID: "a", RuntimeInstanceID: "global-a",
+					BundleID: "bundle", ControlEpoch: f.epoch, EnrollmentGeneration: 1, Session: sample.Session,
+					Kind: placement.AdmissionOperation, NativeDigest: "sha256:native", ReceiptID: create.ID, ConfirmedThroughSequence: sample.Sequence}
+				if err := f.db.RecordPlacementAdmission(ctx, proof); err != nil {
+					t.Fatal(err)
+				}
+				sample.Sequence, sample.QueryNonce = 2, "covered"
+				savePlacementSample(t, f.db, sample)
+			}
+			req := f.request("delete")
+			req.Kind, req.MachineID, req.ExpectedGeneration, req.Placement = "delete", create.MachineID, 1, nil
+			req.AdmitNative = func(registry.Binding, string) error { return nil }
+			remove, _, err := f.db.Accept(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			transition(remove.ID, registry.TransitionRequest{State: registry.Dispatching, Stage: "worker_retirement", Dispatch: []byte(`{}`)})
+			transition(remove.ID, registry.TransitionRequest{State: registry.Observing, Stage: "worker_retirement", Effect: registry.EffectUnknown})
+			transition(remove.ID, registry.TransitionRequest{State: registry.Succeeded, Stage: "completed", Effect: registry.EffectApplied,
+				MarkDeleted: true, SourceDisposition: tc.disposition})
+			if tc.covered {
+				sample.Session.BrokerSessionID, sample.Sequence = "restarted-broker", 1
+			} else {
+				sample.Sequence++
+			}
+			sample.QueryNonce = "after-retirement"
+			savePlacementSample(t, f.db, sample)
+			reservation, err := f.db.GetPlacementReservation(ctx, create.ID)
+			if err != nil || reservation.Phase != tc.expectedPhase {
+				t.Fatalf("reservation = %+v, want %s, err=%v", reservation, tc.expectedPhase, err)
+			}
+			_, _, err = f.db.Accept(ctx, f.request("replacement"))
+			if tc.expectedPhase == placement.Released {
+				if err != nil {
+					t.Fatalf("retired binding still consumes Worker capacity: %v", err)
+				}
+			} else if !errors.Is(err, placement.ErrNoCandidate) {
+				t.Fatalf("capacity released without an exit receipt: %v", err)
+			}
+		})
+	}
+}
+
 func TestPinnedPlacementCannotOverrideOwnerOrReader(t *testing.T) {
 	f := placementDB(t)
 	ctx := context.Background()
