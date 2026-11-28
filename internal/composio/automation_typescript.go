@@ -44,8 +44,3 @@ func (c Catalogue) AutomationTypeScript() string {
 	fmt.Fprintf(&out, "})\n\nexport default %s\n", binding)
 	return out.String()
 }
-
-// ValidateArguments lets the CLI reject schema-invalid arguments before requesting an invocation.
-func (tool ToolSchema) ValidateArguments(args map[string]any) error {
-	return validateSchema(tool.Input, args)
-}

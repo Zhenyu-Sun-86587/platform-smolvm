@@ -15,8 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/jsonschema-go/jsonschema"
-
+	composioapi "sandbox-platform/internal/composio/api"
 	"sandbox-platform/internal/registry"
 )
 
@@ -30,8 +29,8 @@ var (
 	executionID   = regexp.MustCompile(`^[a-zA-Z0-9_-]{8,128}$`)
 	hexHash       = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
-	ErrSchemaUnavailable = errors.New("tool schema is unavailable")
-	ErrInvalidToolInput  = errors.New("arguments do not match the Composio schema")
+	ErrSchemaUnavailable = composioapi.ErrSchemaUnavailable
+	ErrInvalidToolInput  = composioapi.ErrInvalidToolInput
 	ErrToolSchemaChanged = errors.New("the Composio tool schema has changed")
 )
 
@@ -54,15 +53,7 @@ func NewToolService(store *registry.Store, provider toolProvider, concurrentCall
 	return &ToolService{store: store, provider: provider, slots: make(chan struct{}, concurrentCalls)}
 }
 
-type ToolSchema struct {
-	Slug    string          `json:"slug"`
-	Name    string          `json:"name"`
-	Toolkit string          `json:"toolkit"`
-	Version string          `json:"version,omitempty"`
-	Hash    string          `json:"schema_hash"`
-	Input   json.RawMessage `json:"input_schema"`
-	Output  json.RawMessage `json:"output_schema,omitempty"`
-}
+type ToolSchema = composioapi.ToolSchema
 
 type TriggerSchema struct {
 	Slug    string          `json:"slug"`
@@ -106,7 +97,7 @@ func (s *ToolService) connection(ctx context.Context, userID, toolkit, selector 
 func (c *Catalogue) version() error {
 	tools := c.Tools[:0]
 	for _, tool := range c.Tools {
-		if strings.EqualFold(tool.Toolkit, c.Toolkit) && tool.version() == nil {
+		if strings.EqualFold(tool.Toolkit, c.Toolkit) && versionTool(&tool) == nil {
 			tools = append(tools, tool)
 		}
 	}
@@ -140,7 +131,7 @@ func (c *Catalogue) version() error {
 	return nil
 }
 
-func (tool *ToolSchema) version() error {
+func versionTool(tool *ToolSchema) error {
 	if !catalogueSlug.MatchString(tool.Slug) {
 		return ErrSchemaUnavailable
 	}
@@ -250,44 +241,12 @@ func schemaHash(slug, version string, schemas ...json.RawMessage) (string, error
 }
 
 func validateSchema(raw json.RawMessage, value any) error {
-	var schema jsonschema.Schema
-	if err := json.Unmarshal(raw, &schema); err != nil {
-		return ErrSchemaUnavailable
-	}
-	// No network loader. A catalogue cannot initiate requests to schema URLs.
-	resolved, err := schema.Resolve(nil)
-	if err != nil {
-		return ErrSchemaUnavailable
-	}
-	if err := resolved.Validate(value); err != nil {
-		// Validation failures can contain arguments. Keep those out of traces.
-		return ErrInvalidToolInput
-	}
-	return nil
+	return composioapi.ValidateSchema(raw, value)
 }
 
-type ToolCall struct {
-	Toolkit    string          `json:"toolkit"`
-	Connection string          `json:"connection"`
-	SchemaHash string          `json:"schema_hash,omitempty"`
-	Arguments  json.RawMessage `json:"arguments"`
-}
+type ToolCall = composioapi.ToolCall
 
-type ToolExecution struct {
-	ID                string          `json:"id"`
-	Toolkit           string          `json:"toolkit"`
-	Tool              string          `json:"tool_slug"`
-	ConnectionID      string          `json:"connection_id,omitempty"`
-	SchemaHash        string          `json:"schema_hash,omitempty"`
-	State             string          `json:"state"`
-	Effect            string          `json:"effect"`
-	Code              string          `json:"code,omitempty"`
-	ProviderLogID     string          `json:"provider_log_id,omitempty"`
-	ProviderRequestID string          `json:"provider_request_id,omitempty"`
-	ProviderSessionID string          `json:"provider_session_id,omitempty"`
-	Data              json.RawMessage `json:"data,omitempty"`
-	UpdatedAt         int64           `json:"updated_at"`
-}
+type ToolExecution = composioapi.ToolExecution
 
 type providerToolResult struct {
 	Type      string          `json:"result_type"`
@@ -407,7 +366,7 @@ func (s *ToolService) dispatch(ctx context.Context, intent registry.MutationRequ
 	if tool.Slug != execution.Tool || !strings.EqualFold(tool.Toolkit, call.Toolkit) {
 		return execution, registry.ErrNotFound
 	}
-	if err := tool.version(); err != nil {
+	if err := versionTool(&tool); err != nil {
 		return execution, err
 	}
 	execution.SchemaHash = tool.Hash

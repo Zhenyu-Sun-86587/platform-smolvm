@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"sandbox-platform/internal/composio"
+	composioapi "sandbox-platform/internal/composio/api"
 
 	"github.com/spf13/cobra"
 )
@@ -55,33 +55,43 @@ func (c *client) automationCatalogue(mode string) *cobra.Command {
 	return cmd
 }
 
+type automationToolConnection struct {
+	ID      string `json:"id"`
+	Toolkit string `json:"toolkit"`
+	Status  string `json:"status"`
+}
+
+type automationToolCatalogue struct {
+	Tools []composioapi.ToolSchema `json:"tools"`
+}
+
 func (c *client) automationToolsList(cmd *cobra.Command, toolkit, connection, query string) error {
 	if connection != "" && toolkit == "" {
 		return errors.New("--connection also requires --toolkit")
 	}
-	var connections []composio.Connection
+	var connections []automationToolConnection
 	if connection != "" {
-		connections = []composio.Connection{{ID: connection, Toolkit: toolkit}}
+		connections = []automationToolConnection{{ID: connection, Toolkit: toolkit}}
 	} else {
 		var list struct {
-			Items []composio.Connection `json:"items"`
+			Items []automationToolConnection `json:"items"`
 		}
 		if err := c.get(cmd.Context(), composioAPI+"/connections", &list); err != nil {
 			return err
 		}
 		connections = list.Items
-		connections = slices.DeleteFunc(connections, func(item composio.Connection) bool {
+		connections = slices.DeleteFunc(connections, func(item automationToolConnection) bool {
 			return item.Status != "active" || (toolkit != "" && item.Toolkit != toolkit)
 		})
 	}
-	items := []composio.ToolSchema{}
+	items := []composioapi.ToolSchema{}
 	seen := map[string]bool{}
 	for _, account := range connections {
 		if seen[account.Toolkit] {
 			continue
 		}
 		seen[account.Toolkit] = true
-		var catalogue composio.Catalogue
+		var catalogue automationToolCatalogue
 		params := url.Values{"toolkit": {account.Toolkit}, "connection": {account.ID}}
 		if err := c.get(cmd.Context(), composioAPI+"/catalogue?"+params.Encode(), &catalogue); err != nil {
 			return err
@@ -115,11 +125,11 @@ func (c *client) automationTool() *cobra.Command {
 		}
 		toolkit, connection, slug := positionals[0], positionals[1], positionals[2]
 		params := url.Values{"toolkit": {toolkit}, "connection": {connection}}
-		var catalogue composio.Catalogue
+		var catalogue automationToolCatalogue
 		if err := c.get(cmd.Context(), composioAPI+"/catalogue?"+params.Encode(), &catalogue); err != nil {
 			return err
 		}
-		i := slices.IndexFunc(catalogue.Tools, func(tool composio.ToolSchema) bool { return strings.EqualFold(tool.Slug, slug) })
+		i := slices.IndexFunc(catalogue.Tools, func(tool composioapi.ToolSchema) bool { return strings.EqualFold(tool.Slug, slug) })
 		if i < 0 {
 			return fmt.Errorf("tool %q is absent from the %s catalogue", slug, toolkit)
 		}
@@ -147,8 +157,8 @@ func (c *client) automationTool() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		call := composio.ToolCall{Toolkit: toolkit, Connection: connection, SchemaHash: tool.Hash, Arguments: arguments}
-		var execution composio.ToolExecution
+		call := composioapi.ToolCall{Toolkit: toolkit, Connection: connection, SchemaHash: tool.Hash, Arguments: arguments}
+		var execution composioapi.ToolExecution
 		raw, err := c.composioMutation(cmd, providerAccountPath(composioAPI+"/tools", tool.Slug, "execute"), call, &execution, "execution")
 		if err != nil {
 			return err
@@ -248,7 +258,7 @@ var (
 	automationFlagWords   = regexp.MustCompile(`[A-Za-z0-9]+`)
 )
 
-func automationSchemaFlags(tool composio.ToolSchema) ([]automationSchemaFlag, error) {
+func automationSchemaFlags(tool composioapi.ToolSchema) ([]automationSchemaFlag, error) {
 	var schema struct {
 		Required   []string `json:"required"`
 		Properties map[string]struct {
@@ -277,7 +287,7 @@ func automationSchemaFlags(tool composio.ToolSchema) ([]automationSchemaFlag, er
 	return fields, nil
 }
 
-func automationParseToolFlags(args []string, fields []automationSchemaFlag, tool composio.ToolSchema) (map[string]any, error) {
+func automationParseToolFlags(args []string, fields []automationSchemaFlag, tool composioapi.ToolSchema) (map[string]any, error) {
 	byFlag := make(map[string]automationSchemaFlag, len(fields))
 	collisions := map[string]bool{}
 	for _, field := range fields {

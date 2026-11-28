@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"sandbox-platform/internal/tasks"
+	"sandbox-platform/internal/apitypes"
 
 	"github.com/spf13/cobra"
 )
@@ -367,7 +367,7 @@ func (c *client) automationOutput(ctx context.Context, cmd *cobra.Command, endpo
 				params.Set("task_id", logs.task)
 			}
 			var output struct {
-				tasks.Output
+				apitypes.TaskOutput
 				DataBase64 []byte `json:"data_base64"`
 			}
 			if err := c.get(ctx, endpoint+"?"+params.Encode(), &output); err != nil {
@@ -383,8 +383,8 @@ func (c *client) automationOutput(ctx context.Context, cmd *cobra.Command, endpo
 						Type       string `json:"type"`
 						Generation int64  `json:"generation,omitempty"`
 						TaskID     string `json:"task_id,omitempty"`
-						tasks.Output
-					}{"log", logs.generation, logs.task, output.Output}
+						apitypes.TaskOutput
+					}{"log", logs.generation, logs.task, output.TaskOutput}
 					if err := c.print(cmd, record); err != nil {
 						return err
 					}

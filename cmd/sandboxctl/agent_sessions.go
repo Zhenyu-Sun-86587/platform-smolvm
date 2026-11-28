@@ -14,7 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"sandbox-platform/internal/agentsindex"
+	"sandbox-platform/internal/apitypes"
 )
 
 type agentCLIStart struct {
@@ -107,7 +107,7 @@ func (c *client) agentSessions() *cobra.Command {
 			return err
 		}
 		path := res("agents", args[0]) + "/messages"
-		var out agentsindex.Message
+		var out apitypes.AgentMessage
 		if input.RequestID == "" {
 			input.RequestID, err = c.agentRequestID(cmd, 0)
 			if err != nil {
@@ -248,15 +248,15 @@ func (c *client) agentWrite(cmd *cobra.Command, path string, payload any, revisi
 }
 
 func (c *client) agentChange(cmd *cobra.Command, session, action string, body any) error {
-	var state agentsindex.Session
+	var state apitypes.AgentSession
 	if err := c.agentWrite(cmd, res("agents", session)+"/"+action, body, 0, 0, &state); err != nil {
 		return err
 	}
 	return c.print(cmd, state)
 }
 
-func (c *client) agentStartForCLI(cmd *cobra.Command, machineRef string, start agentCLIStart, wait bool) (agentsindex.Session, json.RawMessage, error) {
-	var session agentsindex.Session
+func (c *client) agentStartForCLI(cmd *cobra.Command, machineRef string, start agentCLIStart, wait bool) (apitypes.AgentSession, json.RawMessage, error) {
+	var session apitypes.AgentSession
 	var raw json.RawMessage
 	m, err := c.machine(cmd.Context(), machineRef)
 	if err != nil {
@@ -330,7 +330,7 @@ func (c *client) waitAgentTurn(parent context.Context, session, request string) 
 	var turn agentCLITurn
 	failures := 0
 	err := c.observeAgentCLI(ctx, func() (bool, error) {
-		var message agentsindex.Message
+		var message apitypes.AgentMessage
 		err := c.get(ctx, path+"/"+res("requests", request), &message)
 		if err == nil && message.TargetTurnID != "" {
 			err = c.get(ctx, path+"/"+res("turns", message.TargetTurnID), &turn)
@@ -406,7 +406,7 @@ func (c *client) watchAgentEvents(cmd *cobra.Command, id string, after uint64, f
 }
 
 func (c *client) runAgentCLI(cmd *cobra.Command, machineRef, reuse string, keep bool, start agentCLIStart, input agentCLIMessage) error {
-	var session agentsindex.Session
+	var session apitypes.AgentSession
 	if reuse != "" {
 		if start != (agentCLIStart{}) {
 			return errors.New("a reused Agent Session cannot accept start settings")
@@ -441,7 +441,7 @@ func (c *client) runAgentCLI(cmd *cobra.Command, machineRef, reuse string, keep 
 	path := res("agents", session.ID)
 	requestPath := path + "/" + res("requests", input.RequestID)
 	finish := func(whenDone, fresh bool) error {
-		var target agentsindex.Session
+		var target apitypes.AgentSession
 		command := cmd
 		if fresh {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), 5*time.Second)
@@ -452,7 +452,7 @@ func (c *client) runAgentCLI(cmd *cobra.Command, machineRef, reuse string, keep 
 		}
 		return c.agentWrite(command, path+"/close", map[string]bool{"when_done": whenDone}, 0, 0, &target)
 	}
-	var message agentsindex.Message
+	var message apitypes.AgentMessage
 	err = c.agentWrite(cmd, path+"/messages", input, 0, 0, &message)
 	if err != nil {
 		var failure *apiError
@@ -471,7 +471,7 @@ func (c *client) runAgentCLI(cmd *cobra.Command, machineRef, reuse string, keep 
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), 5*time.Second)
 			defer cancel()
 			if c.get(ctx, requestPath, &message) == nil && message.ID != "" && message.Delivery != "joined" {
-				var target agentsindex.Session
+				var target apitypes.AgentSession
 				command := &cobra.Command{}
 				command.SetContext(ctx)
 				command.SetErr(cmd.ErrOrStderr())
