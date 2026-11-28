@@ -75,7 +75,11 @@ func (m *manager) dispositionCancelled(frozen FrozenTask, operationID string) bo
 	if err != nil || result == nil || result.Reason != "interrupted_by_restore" {
 		return false
 	}
+	return m.hasRestoreCancellationIntent(frozen, operationID)
+}
+
+func (m *manager) hasRestoreCancellationIntent(frozen FrozenTask, operationID string) bool {
 	var intent cancelIntent
-	err = readJSON(m.j.run(frozen.RunID, "cancel.json"), &intent)
-	return err == nil && intent.OperationID == operationID && intent.Reason == result.Reason
+	err := readJSON(m.j.run(frozen.RunID, "cancel.json"), &intent)
+	return err == nil && intent.OperationID == operationID && intent.Reason == "interrupted_by_restore"
 }

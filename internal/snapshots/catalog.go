@@ -61,6 +61,9 @@ type Snapshot struct {
 	storage.Ref
 	RemoteCommittedAt *time.Time `json:"remote_committed_at,omitempty"`
 	TransferAttemptID string     `json:"transfer_attempt_id,omitempty"`
+
+	ManagedAutomations  bool `json:"managed_automations,omitempty"`
+	CapturedAutomations *int `json:"captured_automations,omitempty"`
 }
 
 type VMProvenance struct {
@@ -258,6 +261,7 @@ func scan(row scanner) (Snapshot, error) {
 	if s.VM != nil {
 		summary := SummarizeCapture(s)
 		s.CaptureSummary = &summary
+		s.readManagedAutomations()
 	}
 	return s, err
 }

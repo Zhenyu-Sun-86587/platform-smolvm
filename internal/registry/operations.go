@@ -613,7 +613,8 @@ func (s *Store) TransitionTx(ctx context.Context, tx *sql.Tx, id string, r Trans
 	if op.Kind == rt.MigrateMachine || r.ExpectedVersion != 0 && r.ExpectedVersion != op.Version {
 		return Operation{}, ErrOperationState
 	}
-	if !allowedTransition(op, r.State) && !verifiedForkCancellation(op, r) && !snapshotTransferCancellation(op, r) {
+	if !allowedTransition(op, r.State) && !verifiedForkCancellation(op, r) && !snapshotTransferCancellation(op, r) &&
+		!verifiedManagedAutomationSnapshotCancellation(op, r) {
 		return Operation{}, fmt.Errorf("%w: %s to %s", ErrOperationState, op.State, r.State)
 	}
 	if r.Stage == "" {

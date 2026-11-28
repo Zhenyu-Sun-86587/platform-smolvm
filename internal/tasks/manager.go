@@ -198,7 +198,7 @@ func (m *manager) handle(request Request) (Response, error) {
 		return m.bind(request.Binding)
 	}
 	switch request.Method {
-	case "adopt_live_fork", "complete_copy", "complete_recovery", "complete_managed_fork":
+	case "adopt_live_fork", "complete_copy", "complete_recovery", "complete_managed_fork", "complete_managed_snapshot":
 		return m.adopt(request)
 	}
 	if request.Binding == nil || m.binding == nil || *request.Binding != *m.binding {
@@ -219,7 +219,7 @@ func (m *manager) handle(request Request) (Response, error) {
 		return Response{Tasks: tasks}, err
 	case "status", "output", "cancel":
 		return m.taskRPC(request)
-	case "prepare_copy", "prepare_recovery_capture", "prepare_managed_fork":
+	case "prepare_copy", "prepare_recovery_capture", "prepare_managed_fork", "prepare_managed_snapshot":
 		return m.prepareCapture(request)
 	case "finish_capture":
 		return m.finishCapture(request)

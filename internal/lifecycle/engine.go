@@ -127,6 +127,12 @@ type Intent struct {
 	PauseID           string                          `json:"pause_id,omitempty"`
 	BindingID         string                          `json:"binding_id"`
 	WorkloadFailure   *workloadStartFailure           `json:"workload_failure,omitempty"`
+
+	ManagedSnapshot         *managedAutomationCapture `json:"managed_automation_snapshot,omitempty"`
+	SnapshotCancelRequested bool                      `json:"snapshot_cancel_requested,omitempty"`
+	SnapshotSendAttempted   bool                      `json:"snapshot_send_attempted,omitempty"`
+	SnapshotSourceThawed    bool                      `json:"snapshot_source_thawed,omitempty"`
+	SnapshotRefusal         *Failure                  `json:"snapshot_refusal,omitempty"`
 }
 
 type workloadStartFailure struct {
@@ -297,7 +303,7 @@ func (j *Job) finish(ctx context.Context, state string, r registry.TransitionReq
 	}
 	return err
 }
-func (j *Job) fail(ctx context.Context, err error) error {
+func operationFailureCode(err error) string {
 	code := "PRECONDITION_FAILED"
 	var re *rt.Error
 	if errors.As(err, &re) {
@@ -318,12 +324,16 @@ func (j *Job) fail(ctx context.Context, err error) error {
 	if errors.As(err, &pe) {
 		code = pe.Code
 	}
+	return code
+}
+
+func (j *Job) fail(ctx context.Context, err error) error {
 	unknown := errors.Is(err, rt.ErrUncertain) || j.Written
 	effect := registry.EffectNone
 	if j.Intent.SelfStopped {
 		effect = registry.EffectPartial
 	}
-	fault := map[string]string{"code": code, "message": err.Error()}
+	fault := map[string]string{"code": operationFailureCode(err), "message": err.Error()}
 	if errors.Is(err, rt.ErrVolumeRequiresStopped) {
 		fault["reason_code"] = "REQUIRES_STOPPED"
 	}
