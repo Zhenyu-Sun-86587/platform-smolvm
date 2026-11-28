@@ -96,7 +96,8 @@ func (a *adapter) initialize() error {
 	}
 	var response struct {
 		Thread struct {
-			ID string `json:"id"`
+			ID         string `json:"id"`
+			ForkedFrom string `json:"forkedFromId"`
 		} `json:"thread"`
 		Model string `json:"model"`
 	}
@@ -105,7 +106,8 @@ func (a *adapter) initialize() error {
 	}
 	if response.Thread.ID == "" || response.Model != model ||
 		(providerID != "" && response.Thread.ID != providerID) ||
-		(a.cfg.Boundary != nil && response.Thread.ID == a.cfg.Boundary.ProviderSessionID) {
+		(method == "thread/fork" && (response.Thread.ID == a.cfg.Boundary.ProviderSessionID ||
+			response.Thread.ForkedFrom != a.cfg.Boundary.ProviderSessionID)) {
 		return errors.New("Codex returned a different session configuration")
 	}
 	s := &a.state.Session
@@ -118,10 +120,37 @@ func (a *adapter) initialize() error {
 	}
 	if providerID == "" {
 		a.record("session.started", "", map[string]any{"harness_version": version, "model": model, "effort": effort})
+		if method == "thread/fork" {
+			if err := a.verifyForkBoundary(); err != nil {
+				return err
+			}
+		} else if a.cfg.BranchSourceSessionID != "" {
+			a.record("session.branched", "", map[string]string{"source_session_id": a.cfg.BranchSourceSessionID})
+		}
 	} else {
 		a.record("session.resumed", "", nil)
 	}
 	return a.persist()
+}
+
+func (a *adapter) verifyForkBoundary() error {
+	s := &a.state.Session
+	source := a.cfg.Boundary
+	var reply struct {
+		Turns []providerTurn `json:"data"`
+	}
+	if err := a.rpc("thread/turns/list", map[string]any{"threadId": s.ProviderSessionID, "limit": 1,
+		"sortDirection": "desc", "itemsView": "notLoaded"}, &reply); err != nil {
+		return err
+	}
+	if len(reply.Turns) != 1 || reply.Turns[0].ID != source.ProviderTurnID || reply.Turns[0].Status != "completed" {
+		return failure("BRANCH_BOUNDARY_MISMATCH", "Codex did not prove the requested completed boundary in the child")
+	}
+	a.record("session.branched", "", map[string]any{"source_session_id": a.cfg.BranchSourceSessionID, "source_boundary": source})
+	s.OriginBoundary = source
+	s.Boundary = &Boundary{ProviderSessionID: s.ProviderSessionID, ProviderTurnID: reply.Turns[0].ID,
+		Seq: s.LastSeq, CompletedAt: source.CompletedAt, SourceMachineID: s.MachineID, SourceExecutionEpoch: s.ExecutionEpoch}
+	return nil
 }
 
 func childEnvironment() []string {
@@ -220,6 +249,9 @@ func textInput(input string) []map[string]any {
 func (a *adapter) request(r Request) (Response, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.ctx.Err() != nil {
+		return Response{}, failure("OUTCOME_UNKNOWN", "Agent Session owner is shutting down")
+	}
 	if r.OwnerEpoch != a.cfg.OwnerEpoch || r.SessionID != a.cfg.SessionID || !bindingMatches(a.state) {
 		return Response{}, failure("STALE_OWNER", "Agent Session belongs to a different execution")
 	}

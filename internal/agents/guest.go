@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -77,6 +78,8 @@ func hold(dir string) (*os.File, error) {
 }
 
 func serve(ctx context.Context, cfg Config) error {
+	ctx, stopOwner := context.WithCancel(ctx)
+	defer stopOwner()
 	dir := directory(cfg.SessionID)
 	lock, err := hold(dir)
 	if err != nil {
@@ -101,7 +104,16 @@ func serve(ctx context.Context, cfg Config) error {
 		}
 		return err
 	}
-	defer a.app.close()
+	var workers sync.WaitGroup
+	defer func() {
+		stopOwner()
+		a.app.close()
+		workers.Wait()
+		// Any in-flight RPC that crossed cancellation finishes before
+		// releasing this Session's persistent owner lock.
+		a.mu.Lock()
+		a.mu.Unlock()
+	}()
 	if err := os.MkdirAll(RuntimeDir, 0700); err != nil {
 		return err
 	}
@@ -128,8 +140,8 @@ func serve(ctx context.Context, cfg Config) error {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(withError(reply, err))
 	})
-	go a.observe()
-	go a.openRex()
+	workers.Go(a.observe)
+	workers.Go(a.openRex)
 	ended := make(chan error, 1)
 	go func() { ended <- server.Serve(listener) }()
 	select {
@@ -138,8 +150,8 @@ func serve(ctx context.Context, cfg Config) error {
 	case err := <-ended:
 		return err
 	}
-	shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
+	shutdown, stopShutdown := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stopShutdown()
 	return server.Shutdown(shutdown)
 }
 
@@ -149,7 +161,7 @@ func (a *adapter) openRex() {
 	id, block, err := defaultRex().open(ctx, a.cfg)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.state.Session.State == "closed" {
+	if a.state.Session.State == "closed" || a.ctx.Err() != nil {
 		return
 	}
 	if err != nil {
