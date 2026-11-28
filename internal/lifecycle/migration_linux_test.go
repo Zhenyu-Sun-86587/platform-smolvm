@@ -568,6 +568,63 @@ func TestMachineMigrationRequiresTargetRelayFenceBeforeNetworkRollback(t *testin
 	}
 }
 
+func TestMachineMigrationReopenAfterWorkerTAPRecovery(t *testing.T) {
+	f := newMigrationFixture(t, rt.MigrationLive, "running")
+	m, err := f.engine.DB.GetMachineMigration(f.ctx, f.op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := migrationTestAttachment(m.Ticket.Source)
+	tun := migrationTestTransfer(m.Ticket, original)
+	d := migrationDriver{engine: f.engine, source: f.source, record: m}
+	d.record.Evidence.Receipts = make(map[string]rt.MigrationReceipt)
+	n := migrationNetwork{Source: original, Ready: &migrationNetworkReadyProof{Transfer: tun},
+		TargetAbort: &wc.NetworkTransferReceipt{Transfer: tun, State: "aborted", ActivationRevision: 2}}
+	d.saveNetwork(n)
+	proof := migrationRecoveredTAP{OriginalRevision: original.Lease.Revision,
+		ClosedRevision: original.Lease.Revision + 2, BrokerSessionID: "new-broker-session"}
+	for _, test := range []struct {
+		name      string
+		change    func(*migrationRecoveredTAP, *wc.NetworkAttachment)
+		disagrees bool
+		wantErr   bool
+	}{
+		{name: "exact recovery"},
+		{name: "missing proof", change: func(p *migrationRecoveredTAP, _ *wc.NetworkAttachment) { *p = migrationRecoveredTAP{} }, wantErr: true},
+		{name: "wrong original revision", change: func(p *migrationRecoveredTAP, _ *wc.NetworkAttachment) { p.OriginalRevision++ }, wantErr: true},
+		{name: "wrong closed revision", change: func(p *migrationRecoveredTAP, _ *wc.NetworkAttachment) { p.ClosedRevision++ }, wantErr: true},
+		{name: "reused broker session", change: func(p *migrationRecoveredTAP, _ *wc.NetworkAttachment) { p.BrokerSessionID = original.Lease.Session }, wantErr: true},
+		{name: "different host boot", change: func(_ *migrationRecoveredTAP, a *wc.NetworkAttachment) { a.Lease.HostBootID = "different-boot" }, wantErr: true},
+		{name: "current Worker lease disagrees", disagrees: true, wantErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			received := proof
+			reopened := original
+			reopened.Lease.Revision = proof.ClosedRevision + 1
+			if test.change != nil {
+				test.change(&received, &reopened)
+			}
+			observed := reopened
+			if test.disagrees {
+				observed.Lease.Revision++
+			}
+			f.source.attachment = &observed
+			details := map[string]any{"reopened_attachment": reopened}
+			if received != (migrationRecoveredTAP{}) {
+				details["recovered_tap"] = received
+			}
+			d.record.Evidence.Receipts[rt.MigrationResumeSource] = rt.MigrationReceipt{
+				MigrationID: m.Ticket.ID, TicketDigest: m.Ticket.Digest(), Step: rt.MigrationResumeSource,
+				Execution: m.Ticket.Source.Execution, Proof: "resume-proof", Details: JSON(details),
+			}
+			err := d.restoreAbortedNetwork(f.ctx)
+			if test.wantErr && !errors.Is(err, rt.ErrUncertain) || !test.wantErr && err != nil {
+				t.Fatalf("restore with recovery proof returned %v", err)
+			}
+		})
+	}
+}
+
 type migrationBootTestTarget struct {
 	*migrationTestWorker
 	delivered int

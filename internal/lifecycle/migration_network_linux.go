@@ -354,6 +354,20 @@ func (d *migrationDriver) acceptNetworkTargetAbort() error {
 	return nil
 }
 
+// A restarted broker can adopt the same TAP while its forwarding is closed.
+// The recovery receipt accounts for those lease revisions before reopening.
+type migrationRecoveredTAP struct {
+	OriginalRevision int64  `json:"original_revision"`
+	ClosedRevision   int64  `json:"closed_revision"`
+	BrokerSessionID  string `json:"broker_session_id"`
+}
+
+func (p migrationRecoveredTAP) matches(original, reopened wc.NetworkLease) bool {
+	return p.OriginalRevision == original.Revision && p.ClosedRevision > original.Revision &&
+		reopened.Revision > p.ClosedRevision && reopened.Revision-p.ClosedRevision == 1 &&
+		nodeproto.ValidID(p.BrokerSessionID) && p.BrokerSessionID != original.Session
+}
+
 func (d *migrationDriver) restoreAbortedNetwork(ctx context.Context) error {
 	n, err := d.loadNetwork()
 	if err != nil {
@@ -361,13 +375,15 @@ func (d *migrationDriver) restoreAbortedNetwork(ctx context.Context) error {
 	}
 	resume := d.record.Evidence.Receipts[rt.MigrationResumeSource]
 	var details struct {
-		Reopened *wc.NetworkAttachment `json:"reopened_attachment"`
+		Reopened  *wc.NetworkAttachment  `json:"reopened_attachment"`
+		Recovered *migrationRecoveredTAP `json:"recovered_tap"`
 	}
-	if json.Unmarshal(resume.Details, &details) != nil {
+	request := rt.MigrationStepRequest{Ticket: d.record.Ticket, Step: rt.MigrationResumeSource}
+	if !request.Matches(resume) || json.Unmarshal(resume.Details, &details) != nil {
 		return rt.ErrUncertain
 	}
 	if n.Historical != nil {
-		if details.Reopened != nil {
+		if details.Reopened != nil || details.Recovered != nil {
 			return rt.ErrUncertain
 		}
 		if n.Withdrawn {
@@ -387,8 +403,14 @@ func (d *migrationDriver) restoreAbortedNetwork(ctx context.Context) error {
 	if reopened.Lease.Attachment != original.Attachment || reopened.NetworkID != n.Source.NetworkID ||
 		reopened.DNSName != n.Source.DNSName || reopened.PolicyRevision != n.Source.PolicyRevision ||
 		reopened.RequestDigest != n.Source.RequestDigest || reopened.Lease.OperationID != original.OperationID ||
-		reopened.Lease.LeaseID != original.LeaseID || reopened.Lease.Session != original.Session || reopened.Lease.HostBootID != original.HostBootID ||
-		reopened.Lease.Revision < original.Revision || reopened.Lease.Revision-original.Revision > 1 ||
+		reopened.Lease.LeaseID != original.LeaseID || reopened.Lease.Session != original.Session || reopened.Lease.HostBootID != original.HostBootID {
+		return rt.ErrUncertain
+	}
+	if proof := details.Recovered; proof != nil {
+		if n.Ready == nil || n.TargetAbort == nil || !proof.matches(original, reopened.Lease) {
+			return rt.ErrUncertain
+		}
+	} else if reopened.Lease.Revision < original.Revision || reopened.Lease.Revision-original.Revision > 1 ||
 		n.OverlayFence != nil && reopened.Lease.Revision == original.Revision {
 		return rt.ErrUncertain
 	}
