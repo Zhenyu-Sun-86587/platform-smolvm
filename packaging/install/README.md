@@ -30,6 +30,39 @@ tar -xzf sandbox-platform-0.1.0-linux-amd64.tar.gz
 
 The optional fourth argument selects a Git reference. The default is the current commit.
 
+## Managed PVE inventory and plan
+
+Use the managed deployment configuration to describe existing control, Worker and proxy VMs. Set the SSH address and managed paths per VM, the expected configuration and artifact SHA-256 pins, and the proposed installation revision. A Worker also needs its exact RuntimeBundle and state reader, kernel profile, clock and CPU requirements, and block device identity. Declare an authorized Worker namespace and overlay configuration for each enabled private route domain. TLS files and DNS or Silo credentials are represented by references. [Managed deployment example](deploy.example.yaml)
+
+Run local observation on the named VM. Keep one report per target and use the resulting records to review a multi-VM plan from one machine.
+
+```sh
+sandboxctl deploy inventory --config deploy.yaml --target control-a \
+  --local-target control-a --json > control-a.json
+sandboxctl deploy inventory --config deploy.yaml --target worker-a \
+  --local-target worker-a --json > worker-a.json
+sandboxctl deploy inventory --config deploy.yaml --target proxy-a \
+  --local-target proxy-a --json > proxy-a.json
+
+jq -s '{format: 1, targets: (map(.targets[]
+  | select(.observed.recorded != null)
+  | {key: .desired.id, value: .observed.recorded}) | from_entries)}' \
+  control-a.json worker-a.json proxy-a.json > observations.json
+sandboxctl deploy plan --config deploy.yaml --observations observations.json --json
+```
+
+The local target flag identifies the VM that runs the command. It reads local files, catalogs, unit status and the selected Worker probes. Combine reports from the VMs you administer using the same deployment configuration. Repeated `--target` or `--role` options select multiple values, and using both selects their intersection. Keep the cluster lock target's observation available for any plan selection.
+
+The catalog probes use a read-only snapshot and report unknown when SQLite has a nonempty WAL or rollback journal. An unreadable catalog or installation lock also produces an incomplete observation.
+
+For a Worker that will serve saved files, set `worker.saved_files_unit` to the managed Worker service and select Worker schema 35 or later. The local observation inspects the service's mount namespace prerequisites, loop-control device and saved-reader tools. Use the enrolled Worker ID as the deployment target ID so a saved view's exact reader is matched to its original Worker.
+
+`worker.bucket_storage` optionally records the proposed protected local broker socket and rebuildable cache below Worker data. The plan checks those paths and the indexed libkrun range export. Bucket production plans remain blocked pending broker lifecycle, conversion and remote-commit verification.
+
+Inventory returns 0 when its observations are complete and 3 when observations are unavailable. Plan returns 0 when its observed prerequisites permit the proposed changes and 4 when findings block the proposed changes. Status 2 indicates invalid inputs. Review the reported installation revisions, lock, file and unit changes, independent schema backups and migrations, reader retention, and Worker drain or downtime before approving a later apply. The plan includes digests of the configuration, normalized evidence, and plan. Collect current evidence and produce a new plan when the configuration or installation changes.
+
+The existing release installer continues to take its own configuration. Use its documented `install.sh --plan` invocation for checksum and host preflight.
+
 ## Install
 
 Prepare an owner password file with mode 0600 and an operator configuration based on the included example. The example binds management to loopback on port 8443. Configure TLS and a distinct management origin before changing that bind to a public address. The units expect the fixed runtime and platform directories in the example.

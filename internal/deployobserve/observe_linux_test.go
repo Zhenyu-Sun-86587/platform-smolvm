@@ -1,0 +1,332 @@
+//go:build linux && cgo
+
+package deployobserve
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"golang.org/x/sys/unix"
+	"sandbox-platform/internal/registry"
+)
+
+func TestObserveLegacyStateAndRoleScopedCapabilities(t *testing.T) {
+	root := t.TempDir()
+	config := filepath.Join(root, "config.yaml")
+	marker := filepath.Join(root, ".installed")
+	lock := filepath.Join(root, ".release.lock")
+	writeFixture(t, config, "secret: never-print-this\n")
+	writeFixture(t, marker, "")
+	releaseManifest := filepath.Join(root, "releases", "1.2.3", "release-manifest.json")
+	writeFixture(t, releaseManifest, `{"version":"1.2.3","schema_version":1041}`)
+	if err := os.Symlink(filepath.Dir(releaseManifest), filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, lock, "")
+	fd, err := os.Open(lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fd.Close()
+	if err := unix.Flock(int(fd.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Flock(int(fd.Fd()), unix.LOCK_UN)
+	artifact := filepath.Join(root, "release-artifact")
+	writeFixture(t, artifact, "controlled artifact")
+	target := Target{ID: "proxy-qa", Role: "proxy", Paths: Paths{
+		Root: root, Config: config, Data: filepath.Join(root, "missing-data"), UnitDir: root, Lock: lock, InstallState: marker,
+	}, Artifacts: []Artifact{{ID: "proxy-build", Path: artifact}}}
+	observation, err := Observe(t.Context(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if observation.Install.State != Present || observation.Install.Revision != "1.2.3" {
+		t.Fatalf("legacy install not detected: %+v", observation.Install)
+	}
+	if observation.Lock.State != Present || !observation.Lock.Held {
+		t.Fatalf("held flock not detected: %+v", observation.Lock)
+	}
+	paths := make(map[string]Path)
+	for _, path := range observation.Paths {
+		paths[path.Kind] = path
+	}
+	if paths["config"].Digest != digestBytes([]byte("secret: never-print-this\n")) || paths["data"].State != Missing ||
+		paths["artifact"].ID != "proxy-build" || paths["artifact"].Digest != digestBytes([]byte("controlled artifact")) {
+		t.Fatalf("unexpected path evidence: %+v", paths)
+	}
+	if len(observation.Capabilities) != 1 || observation.Capabilities[0].ID != "architecture" {
+		t.Fatalf("proxy got non-role probes: %+v", observation.Capabilities)
+	}
+	data, err := json.Marshal(observation)
+	if err != nil || strings.Contains(string(data), "never-print-this") {
+		t.Fatalf("config leaked into observation: %s, %v", data, err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if partial := observeInstall(marker, root); partial.State != Unknown {
+		t.Fatalf("partial installation mistaken for fresh state: %+v", partial)
+	}
+}
+
+func TestWorkerCatalogReferencesAndJournalNeverModified(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "catalog.sqlite")
+	history := filepath.Join(root, "runtime")
+	older := writeBundle(t, history, "reader:worker-old", "first")
+	current := writeBundle(t, history, "reader:worker-new", "second")
+	createWorkerCatalog(t, path, older.Digest)
+	backups := filepath.Join(root, "backups")
+	writeFixture(t, filepath.Join(backups, "save-1", "backup-manifest.json"),
+		`{"format":2,"backup_id":"save-1","native_closures":[{"bundle_digest":"`+older.Digest+`","state_reader_id":"reader:worker-old"}]}`)
+	target := Target{ID: "worker-qa", Role: "worker", Paths: Paths{WorkerDB: path, BundleHistory: history, Backups: backups},
+		Bundle: current}
+	observed, err := Observe(t.Context(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if observed.Bundle.State != Present || observed.WorkerSchema == nil || observed.WorkerSchema.Version != 34 ||
+		observed.ReaderReferencesState.State != Present || observed.ReaderHistory.State != Present || observed.WorkerActivity != "active" {
+		t.Fatalf("unexpected observation: %+v", observed)
+	}
+	for _, kind := range []string{"worker-statepoint", "worker-backup", "worker-execution", "backup-manifest"} {
+		if !slices.ContainsFunc(observed.ReaderReferences, func(ref Reference) bool {
+			return ref.Kind == kind && ref.BundleDigest == older.Digest && ref.ReaderID == older.ReaderID
+		}) {
+			t.Errorf("missing exact %s: %+v", kind, observed.ReaderReferences)
+		}
+	}
+	if _, err := os.Stat(path + "-shm"); !os.IsNotExist(err) {
+		t.Fatalf("observation created SQLite shared memory: %v", err)
+	}
+
+	db := openTestDB(t, path)
+	defer db.Close()
+	execTestSQL(t, db, "PRAGMA journal_mode=WAL; INSERT INTO executions VALUES ('new','unknown',?)", older.Digest)
+	wal := path + "-wal"
+	walBefore, err := os.ReadFile(wal)
+	if err != nil || len(walBefore) == 0 {
+		t.Fatalf("fixture WAL missing: %v", err)
+	}
+	shm := path + "-shm"
+	shmBefore, err := os.Stat(shm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unavailable, err := Observe(t.Context(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unavailable.WorkerSchema.State != Unknown || unavailable.ReaderReferencesState.State != Unknown || unavailable.WorkerActivity != Unknown {
+		t.Fatalf("potentially stale observation became authoritative: %+v", unavailable)
+	}
+	walAfter, err := os.ReadFile(wal)
+	if err != nil || string(walBefore) != string(walAfter) {
+		t.Fatalf("read-only observation modified WAL: %v", err)
+	}
+	shmAfter, err := os.Stat(shm)
+	if err != nil || !os.SameFile(shmBefore, shmAfter) || shmBefore.ModTime() != shmAfter.ModTime() {
+		t.Fatalf("read-only observation modified shared memory: %v", err)
+	}
+}
+
+func TestPlatformCurrentSchemaAndStandaloneReaderSecurity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "platform.db")
+	store, err := registry.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	control, err := store.Control(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := digestBytes([]byte("revoked-current-reader"))
+	execTestSQL(t, store.DB(), `INSERT INTO runtime_bundles(id,manifest_digest,manifest_json,verification_status,security_status,created_at)
+		VALUES (?,?,'{"contracts":{"state_reader_id":"reader:revoked"}}','verified','revoked',1)`, digest, digest)
+	execTestSQL(t, store.DB(), `INSERT INTO runtime_bundle_refs(bundle_id,owner_kind,owner_id) VALUES (?,'backup','backup-pin')`, digest)
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	target := Target{ID: "control-qa", Role: "control", Paths: Paths{PlatformDB: path}}
+	o, err := Observe(t.Context(), target)
+	if err != nil || o.PlatformSchema == nil || o.PlatformSchema.State != Present || o.PlatformSchema.Version != control.SchemaVersion {
+		t.Fatalf("platform schema did not observe: %+v, %v", o, err)
+	}
+	if len(o.ReaderReferences) != 1 || o.ReaderReferences[0].ReaderID != "reader:revoked" ||
+		len(o.Readers) != 1 || o.Readers[0].State != Missing || o.Readers[0].Security != "revoked" {
+		t.Fatalf("registry security and remote reader pin were lost: %+v", o)
+	}
+}
+
+func TestBundleVerificationRejectsTamperingAndReaderMismatch(t *testing.T) {
+	bundle := writeBundle(t, t.TempDir(), "pinned-reader", "fixture")
+	if result := observeBundle(t.Context(), bundle.Manifest, &bundle, true); result.State != Present {
+		t.Fatalf("not accepted: %+v", result)
+	}
+	mismatch := bundle
+	mismatch.ReaderID = "other-reader"
+	if result := observeBundle(t.Context(), bundle.Manifest, &mismatch, false); result.State != Mismatch {
+		t.Fatalf("reader mismatch accepted: %+v", result)
+	}
+	artifact := filepath.Join(filepath.Dir(bundle.Manifest), "artifact.bin")
+	if err := os.Chmod(artifact, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(artifact, []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(artifact, 0444); err != nil {
+		t.Fatal(err)
+	}
+	if result := observeBundle(t.Context(), bundle.Manifest, &bundle, true); result.State != Mismatch {
+		t.Fatalf("tampered artifact accepted: %+v", result)
+	}
+}
+
+func TestFixtureBindsObservationToVMEndpointAndProbeSelection(t *testing.T) {
+	target := Target{ID: "worker-fixture", Role: "worker", SSHAddress: "operator@worker.example.test:22",
+		Units: []string{"b.service", "a.service"}, Worker: &WorkerProfile{OverlayDomains: []string{"qa-domain"}}}
+	jsonPath := filepath.Join(t.TempDir(), "observations.json")
+	input := Fixture{Format: 1, Targets: map[string]Observation{target.ID: {
+		TargetFingerprint: Fingerprint(target), Lock: Lock{Evidence: Evidence{State: Present}, Held: true},
+	}}}
+	raw, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, jsonPath, string(raw))
+	read, err := OpenFixture(jsonPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(target.Units)
+	o, err := read.Observe(context.Background(), target)
+	if err != nil || !o.Lock.Held {
+		t.Fatalf("matching evidence was rejected: %+v, %v", o, err)
+	}
+	other := target
+	other.SSHAddress = "operator@other.example.test:22"
+	if _, err := read.Observe(t.Context(), other); err == nil {
+		t.Fatal("accepted recorded observation after SSH endpoint changed")
+	}
+	other = target
+	other.Worker = &WorkerProfile{}
+	if _, err := read.Observe(t.Context(), other); err == nil {
+		t.Fatal("accepted recorded observation after enabled domain changed")
+	}
+}
+
+func TestKernelABIMarkerAndEnabledOverlaySelection(t *testing.T) {
+	validMarker := []byte("abi_id=smolvm_cow_v1\nsyscall_nr=500\nlayout_sha256=03e38c51fd9ac381993e22a9e9116060a0d867f39da57de3b717a2c6fa3a37a2\n")
+	if actual := parseKernelABI(validMarker, "smolvm_cow_v1"); actual.State != Present {
+		t.Fatal(actual)
+	}
+	if actual := parseKernelABI(validMarker, "smolvm_cow_v2"); actual.State != Mismatch {
+		t.Fatal(actual)
+	}
+	if actual := parseKernelABI([]byte("smolvm_cow_v1"), "smolvm_cow_v1"); actual.State != Unknown {
+		t.Fatal(actual)
+	}
+	worker := &WorkerProfile{NetworkNamespace: "/run/netns/fixture", OverlayConfig: filepath.Join(t.TempDir(), "overlay.json")}
+	if actual := observeWorker(t.Context(), "worker-a", worker, nil); slices.ContainsFunc(actual, func(c Capability) bool { return c.Domain != "" }) {
+		t.Fatalf("disabled Worker overlay was inspected: %+v", actual)
+	}
+	worker.OverlayDomains = []string{"domain-a"}
+	writeFixture(t, worker.OverlayConfig, `{"version":1,"worker_id":"other-worker","route_domain_id":"domain-a","worker_namespace":"/run/netns/fixture"}`)
+	capabilities := observeWorker(t.Context(), "worker-a", worker, nil)
+	if !slices.ContainsFunc(capabilities, func(c Capability) bool {
+		return c.ID == "wireguard-config" && c.State == Mismatch && c.Domain == "domain-a"
+	}) || !slices.ContainsFunc(capabilities, func(c Capability) bool {
+		return c.ID == "wireguard-namespace" && c.State == Unknown && c.Domain == "domain-a"
+	}) {
+		t.Fatalf("unauthorized Worker overlay accepted: %+v", capabilities)
+	}
+}
+
+func writeFixture(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeBundle(t *testing.T, root, reader, artifact string) BundlePin {
+	t.Helper()
+	doc := map[string]any{
+		"schema": "RuntimeBundle/1", "platform": "linux-x86_64", "contracts": map[string]string{"state_reader_id": reader},
+		"artifacts": []map[string]any{{
+			"path": "artifact.bin", "sha256": strings.TrimPrefix(digestBytes([]byte(artifact)), "sha256:"), "size": len(artifact),
+		}},
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := digestBytes(raw)
+	doc["bundle_digest"] = sum
+	raw, err = json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Join(root, strings.TrimPrefix(sum, "sha256:"))
+	manifest := filepath.Join(parent, manifestName)
+	file := filepath.Join(parent, "artifact.bin")
+	writeFixture(t, manifest, string(raw))
+	writeFixture(t, file, artifact)
+	for _, path := range []string{manifest, file} {
+		if err := os.Chmod(path, 0444); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(parent, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(parent, 0700) })
+	return BundlePin{Manifest: manifest, Digest: sum, ReaderID: reader}
+}
+
+func openTestDB(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func execTestSQL(t *testing.T, db *sql.DB, sql string, args ...any) {
+	t.Helper()
+	if _, err := db.Exec(sql, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func createWorkerCatalog(t *testing.T, path, digest string) {
+	t.Helper()
+	db := openTestDB(t, path)
+	defer db.Close()
+	execTestSQL(t, db, `PRAGMA user_version=34;
+		CREATE TABLE executions(incarnation_id, phase, bundle_digest);
+		CREATE TABLE operations(operation_id, phase, bundle_digest);
+		CREATE TABLE statepoints(capture_id, operation_id, phase);
+		CREATE TABLE native_backup_imports(capture_id, state_reader_id);
+		CREATE TABLE lifecycle_policies(instance_id, bundle_digest);
+		CREATE TABLE root_refs(state, resource_id);
+		CREATE TABLE resource_edges(owner_resource_id, child_resource_id);
+		CREATE TABLE resources(resource_id, created_by_operation);
+		CREATE TABLE native_backup_exports(backup_id, bundle_digest, phase, manifest_json, selection_json)`)
+	execTestSQL(t, db, "INSERT INTO executions VALUES ('old-execution','registered',?)", digest)
+	execTestSQL(t, db, "INSERT INTO operations VALUES ('an-operation','COMPLETED',?)", digest)
+	execTestSQL(t, db, "INSERT INTO statepoints VALUES ('capture','an-operation','hibernated')")
+	execTestSQL(t, db, `INSERT INTO native_backup_exports VALUES ('worker-save',?,'pinned','{"state_reader_id":"reader:worker-old"}','{}')`, digest)
+}
