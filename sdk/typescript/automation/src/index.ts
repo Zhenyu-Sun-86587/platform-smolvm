@@ -3,9 +3,19 @@ import type { GuestClient } from "@sandbox-platform/client/node"
 export type Handler<T> = (value: T) => void | Promise<void>
 export interface ScheduleEvent { scheduled_at: string }
 
+export interface AutomationDeviceSelection {
+  device?: string
+}
+
+export interface AutomationFileSelection extends AutomationDeviceSelection {
+  head?: number
+  tail?: number
+  range?: string
+}
+
 export interface AutomationDevice {
-  share(name: string): Promise<Uint8Array>
-  clipboard(): Promise<Uint8Array>
+  share(name: string, options?: AutomationFileSelection): Promise<Uint8Array>
+  clipboard(options?: AutomationDeviceSelection): Promise<Uint8Array>
 }
 
 export interface ToolAddress {

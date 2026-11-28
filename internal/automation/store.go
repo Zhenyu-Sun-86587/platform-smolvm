@@ -28,11 +28,19 @@ func load[T any](ctx context.Context, q Queryer, query string, id string) (T, er
 }
 
 func GetRun(ctx context.Context, q Queryer, id string) (RunRecord, error) {
-	return load[RunRecord](ctx, q, `SELECT body FROM automation_runs WHERE id=?`, id)
+	run, err := load[RunRecord](ctx, q, `SELECT body FROM automation_runs WHERE id=?`, id)
+	if err == nil {
+		run.SourceBinding = observedSourceBinding(run.SourceBinding, run.SourceDeviceID)
+	}
+	return run, err
 }
 
 func GetJob(ctx context.Context, q Queryer, id string) (JobRecord, error) {
-	return load[JobRecord](ctx, q, `SELECT body FROM automation_jobs WHERE id=?`, id)
+	job, err := load[JobRecord](ctx, q, `SELECT body FROM automation_jobs WHERE id=?`, id)
+	if err == nil {
+		job.SourceBinding = observedSourceBinding(job.SourceBinding, job.SourceDeviceID)
+	}
+	return job, err
 }
 
 func SaveRun(ctx context.Context, tx *sql.Tx, run RunRecord) error {
@@ -84,6 +92,7 @@ func ReadJobs(rows *sql.Rows) ([]JobRecord, error) {
 		if err := json.Unmarshal(raw, &j); err != nil {
 			return nil, err
 		}
+		j.SourceBinding = observedSourceBinding(j.SourceBinding, j.SourceDeviceID)
 		result = append(result, j)
 	}
 	return result, rows.Err()
@@ -101,7 +110,19 @@ func ReadRuns(rows *sql.Rows) ([]RunRecord, error) {
 		if err := json.Unmarshal(raw, &run); err != nil {
 			return nil, err
 		}
+		run.SourceBinding = observedSourceBinding(run.SourceBinding, run.SourceDeviceID)
 		result = append(result, run)
 	}
 	return result, rows.Err()
+}
+
+func observedSourceBinding(binding, device string) string {
+	switch {
+	case binding != "":
+		return binding
+	case device != "":
+		return "unverified"
+	default:
+		return "unbound"
+	}
 }

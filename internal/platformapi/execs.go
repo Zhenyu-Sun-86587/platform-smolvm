@@ -53,6 +53,8 @@ type execRecord struct {
 	BootMode            rt.BootMode     `json:"-"`
 	OutputEnd           uint64          `json:"-"`
 	EnvironmentRevision json.RawMessage `json:"environment_revision,omitempty"`
+	SourceBinding       string          `json:"source_binding"`
+	SourceDeviceID      string          `json:"source_device_id,omitempty"`
 }
 
 const execColumns = `x.id,x.machine_id,x.state,x.exit_code,x.binding_id,x.principal_id,x.upstream_exec_id,b.runtime_name,
@@ -154,6 +156,8 @@ func (s *Server) listExecs(w http.ResponseWriter, r *http.Request, p auth.Princi
 		if x.Binding != x.Current && !execTerminal(x.State) {
 			x.State = "session_lost"
 		}
+		source := s.execBridgeSource(x, execTerminal(x.State))
+		x.SourceBinding, x.SourceDeviceID = bridgeSourceBinding(source), source.DeviceID
 		result = append(result, x)
 	}
 	if err := rows.Err(); err != nil {
@@ -462,12 +466,16 @@ type execResponse struct {
 
 func (s *Server) execView(w http.ResponseWriter, x execRecord, cursor uint64, limit int) error {
 	view, _ := s.streamFor(x).Read(cursor, limit)
-	var source bridgeSource
-	if active, ok := s.guestExecs.Load(x.ID); ok && !view.Done && x.Binding == x.Current {
-		source = active.(*guestExec).source
-	}
+	source := s.execBridgeSource(x, view.Done)
 	return write(w, 200, execResponse{ID: x.ID, Machine: x.Machine, EnvironmentRevision: x.EnvironmentRevision,
 		SourceBinding: bridgeSourceBinding(source), SourceDeviceID: source.DeviceID, Snapshot: view})
+}
+
+func (s *Server) execBridgeSource(x execRecord, done bool) bridgeSource {
+	if active, ok := s.guestExecs.Load(x.ID); ok && !done && x.Binding == x.Current {
+		return active.(*guestExec).source
+	}
+	return bridgeSource{}
 }
 
 type terminalInput struct {

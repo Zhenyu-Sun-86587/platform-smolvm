@@ -343,12 +343,23 @@ func (s *Server) acceptAutomationRun(ctx context.Context, p auth.Principal, mach
 				}
 			}
 			source := principalBridgeSource(p)
+			sourceBinding := bridgeSourceBinding(source)
 			if exists {
 				source = automationBridgeSource(previous.SourceDeviceID, previous.SourceCredentialID, previous.CredentialID)
+				sourceBinding = previous.SourceBinding
+				if sourceBinding == "unverified" && source.CredentialID != "" {
+					device, err := registry.ReadDeviceByCredential(ctx, tx, p.ID, source.CredentialID, time.Now())
+					if err != nil && !errors.Is(err, registry.ErrNotFound) {
+						return err
+					}
+					if device.ID == source.DeviceID {
+						sourceBinding = "bound"
+					}
+				}
 			}
 			run := automation.RunRecord{Run: automation.Run{ID: id, MachineID: machine, EntryPath: input.EntryPath, Generation: generation,
 				TaskID: "task_" + strings.TrimPrefix(op.ID, "op_"), OperationID: op.ID, State: "running",
-				SourceDeviceID: source.DeviceID, SourceBinding: bridgeSourceBinding(source)},
+				SourceDeviceID: source.DeviceID, SourceBinding: sourceBinding},
 				JobKey: jobID, Args: input.Args, PrincipalID: p.ID, CredentialID: p.CredentialID, SourceCredentialID: source.CredentialID,
 				ControlEpoch: env.Epoch, BindingID: op.BindingID, BindingGeneration: op.BindingGeneration, Attempt: attempt}
 			if exists {
@@ -365,7 +376,7 @@ func (s *Server) acceptAutomationRun(ctx context.Context, p auth.Principal, mach
 				previous.Generation, previous.Attempt, previous.State, previous.RunID = generation, attempt, "running", id
 				previous.TaskID, previous.Error, previous.NextAttemptAt, previous.LastRunAt = run.TaskID, "", nil, &now
 				previous.CredentialID = p.CredentialID
-				previous.SourceDeviceID, previous.SourceCredentialID, previous.SourceBinding = source.DeviceID, source.CredentialID, bridgeSourceBinding(source)
+				previous.SourceDeviceID, previous.SourceCredentialID, previous.SourceBinding = source.DeviceID, source.CredentialID, sourceBinding
 				previous.Args = input.Args
 				if err = automation.SaveJob(ctx, tx, previous); err != nil {
 					return err
