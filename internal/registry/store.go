@@ -215,6 +215,7 @@ func (s *Store) migrate(ctx context.Context, marker string, hasMarker bool) (Con
 		{1034, "1034_m11_host_bound_environment.sql"},
 		{1035, "1035_composio.sql"},
 		{1036, "1036_composio_tool_calls.sql"},
+		{1037, "1037_agent_sessions.sql"},
 	}
 	latest := files[len(files)-1].version
 	known := current == 0

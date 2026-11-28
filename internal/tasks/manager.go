@@ -182,7 +182,7 @@ func (m *manager) handle(request Request) (Response, error) {
 			if task.State == "unknown" {
 				summary.Unknown++
 			}
-			if !task.Terminal() {
+			if !task.Terminal() && !m.idleManagedPayload(task) {
 				summary.Active++
 			}
 		}
@@ -192,7 +192,7 @@ func (m *manager) handle(request Request) (Response, error) {
 		return m.bind(request.Binding)
 	}
 	switch request.Method {
-	case "adopt_live_fork", "complete_copy", "complete_recovery":
+	case "adopt_live_fork", "complete_copy", "complete_recovery", "complete_managed_fork":
 		return m.adopt(request)
 	}
 	if request.Binding == nil || m.binding == nil || *request.Binding != *m.binding {
@@ -213,7 +213,7 @@ func (m *manager) handle(request Request) (Response, error) {
 		return Response{Tasks: tasks}, err
 	case "status", "output", "cancel":
 		return m.taskRPC(request)
-	case "prepare_copy", "prepare_recovery_capture":
+	case "prepare_copy", "prepare_recovery_capture", "prepare_managed_fork":
 		return m.prepareCapture(request)
 	case "finish_capture":
 		return m.finishCapture(request)
@@ -258,6 +258,9 @@ func (m *manager) start(r Request) (Response, error) {
 	if r.Spec == nil || !identifier.MatchString(r.TaskID) || r.StartToken == "" || len(r.StartToken) > 512 {
 		return Response{}, rpcError("INVALID_REQUEST", "start requires a task ID, token, and spec")
 	}
+	if err := validateManagedPayload(r.ManagedPayload, *r.Spec); err != nil {
+		return Response{}, err
+	}
 	spec, err := normalize(*r.Spec)
 	if err != nil {
 		return Response{}, rpcError("INVALID_REQUEST", err.Error())
@@ -274,7 +277,7 @@ func (m *manager) start(r Request) (Response, error) {
 	var record taskRequest
 	requestPath := m.j.run(runID, "request.json")
 	if err := readJSON(requestPath, &record); err == nil {
-		if record.Binding != *m.binding || record.SpecHash != specHash || record.StartToken != r.StartToken {
+		if record.Binding != *m.binding || record.SpecHash != specHash || record.StartToken != r.StartToken || !sameManagedPayload(record.ManagedPayload, r.ManagedPayload) {
 			return Response{Task: nil}, rpcError("IDEMPOTENCY_CONFLICT", "start token is already used with a different spec")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -303,7 +306,7 @@ func (m *manager) start(r Request) (Response, error) {
 		if free < minimumFreeSpace+spec.OutputLimit || allocated+spec.OutputLimit > guestOutputLimit {
 			return Response{}, rpcError("TASK_STORAGE_LIMIT", "insufficient guest storage for requested task output")
 		}
-		record = taskRequest{ID: r.TaskID, RunID: runID, Binding: *m.binding, StartToken: r.StartToken, SpecHash: specHash, Spec: spec, CreatedAt: time.Now().UTC(), BootID: m.boot}
+		record = taskRequest{ManagedPayload: r.ManagedPayload, ID: r.TaskID, RunID: runID, Binding: *m.binding, StartToken: r.StartToken, SpecHash: specHash, Spec: spec, CreatedAt: time.Now().UTC(), BootID: m.boot}
 		for _, path := range []string{m.j.run(runID), m.j.run(runID, "stdout"), m.j.run(runID, "stderr")} {
 			if err := mkdir(path); err != nil {
 				return Response{}, err

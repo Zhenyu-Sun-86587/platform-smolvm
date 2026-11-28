@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 
+from .agent_sessions import AgentSessionsResource, AsyncAgentSessionsResource
 from .snapshot_versions import AsyncSnapshotVersionsResource, SnapshotVersionsResource
 
 
@@ -40,6 +41,9 @@ def group(client, methods):
 def register_resources(client, *, asynchronous=False):
     client.machines = group(client, MACHINES)
     client.operations = group(client, OPERATIONS)
+    client.agents = client.machines.agents = (
+        AsyncAgentSessionsResource(client) if asynchronous else AgentSessionsResource(client)
+    )
     client.tasks = client.machines.tasks = group(client, TASKS)
     client.execs = client.machines.execs = group(client, EXECS)
     client.files = client.machines.files = group(client, FILES)

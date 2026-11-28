@@ -531,6 +531,7 @@ func (s *Server) routes() {
 	s.fullStateRoutes()
 	s.artifactRoutes()
 	s.taskRoutes()
+	s.agentSessionsRoutes()
 	s.execRoutes()
 	s.fileRoutes()
 	s.machineRoutes()

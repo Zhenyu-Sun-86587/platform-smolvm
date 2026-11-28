@@ -178,6 +178,7 @@ func rootCommand() (*cobra.Command, *client) {
 	authCommands.AddCommand(api.composioCommand())
 	root.AddCommand(authCommands)
 	root.AddCommand(api.providerAccounts())
+	root.AddCommand(api.agentSessions())
 	root.AddCommand(api.environmentCommands()...)
 	registerLocalCommands(root)
 	root.AddCommand(api.profileStatus(), api.menuBarCommand(), api.daemonCommand(), api.localBridgeCommand(), api.clientInstallCommand())

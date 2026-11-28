@@ -12,6 +12,7 @@ export declare class MachinesResource {
     get files(): FilesResource;
     get tasks(): TasksResource;
     get execs(): ExecsResource;
+    get agents(): import("./agent-sessions.js").AgentSessionsResource;
     create(spec: CreateMachine, options?: WriteOptions): Promise<Operation>;
     get(id: string, signal?: AbortSignal): Promise<Machine>;
     list(signal?: AbortSignal): AsyncGenerator<Machine, any, any>;

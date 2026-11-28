@@ -1,5 +1,9 @@
 """Authenticated clients for the Sandbox Platform management plane."""
 
+from .agent_sessions import (
+    AgentEventGap, AgentMessage, AgentRunResult, AgentSend, AgentSession, AgentSessionsResource,
+    AgentStart, AgentTurn, AsyncAgentSessionsResource,
+)
 from ._wire import Event, Mutation, TERMINAL_OPERATIONS, item as _item
 from .async_client import AsyncClient
 from .client import Client

@@ -1,0 +1,492 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"sandbox-platform/internal/agentsindex"
+)
+
+type agentCLIStart struct {
+	Harness            string `json:"harness,omitempty"`
+	Model              string `json:"model,omitempty"`
+	Effort             string `json:"effort,omitempty"`
+	Cwd                string `json:"cwd,omitempty"`
+	AccountID          string `json:"account_id,omitempty"`
+	GuestAccount       bool   `json:"guest_account,omitempty"`
+	RequestID          string `json:"request_id,omitempty"`
+	ExpectedGeneration int64  `json:"expected_generation"`
+	ForkOperationID    string `json:"fork_operation_id,omitempty"`
+	SourceSessionID    string `json:"source_session_id,omitempty"`
+}
+
+type agentCLIMessage struct {
+	RequestID   string `json:"request_id,omitempty"`
+	Input       string `json:"input"`
+	When        string `json:"when,omitempty"`
+	TimeoutSecs int    `json:"timeout_secs,omitempty"`
+	MaxSteps    int    `json:"max_steps,omitempty"`
+}
+
+type agentCLITurn struct {
+	ID           string          `json:"turn_id"`
+	FinishReason string          `json:"finish_reason,omitempty"`
+	LastReply    string          `json:"last_reply,omitempty"`
+	Usage        json.RawMessage `json:"usage,omitempty"`
+	Error        string          `json:"error,omitempty"`
+}
+
+func agentCLIStartFlags(cmd *cobra.Command, start *agentCLIStart) {
+	cmd.Flags().StringVar(&start.Harness, "harness", "", "Installed model harness")
+	cmd.Flags().StringVar(&start.Model, "model", "", "Model exposed by the installed harness")
+	cmd.Flags().StringVar(&start.Effort, "effort", "", "Reasoning effort exposed by the model")
+	cmd.Flags().StringVar(&start.Cwd, "cwd", "", "Absolute working directory in the Guest")
+	cmd.Flags().StringVar(&start.AccountID, "account", "", "Managed model account ID")
+	cmd.Flags().BoolVar(&start.GuestAccount, "guest-account", false, "Select the Guest's own login")
+	cmd.Flags().StringVar(&start.ForkOperationID, "fork-operation", "", "Managed Fork Operation receipt")
+	cmd.Flags().StringVar(&start.SourceSessionID, "source-session", "", "Source session in the managed Fork receipt")
+}
+
+func agentCLIMessageFlags(cmd *cobra.Command, input *agentCLIMessage, fromStdin *bool) {
+	cmd.Flags().StringVar(&input.When, "when", "next", "Deliver at the next turn or now")
+	cmd.Flags().IntVar(&input.TimeoutSecs, "timeout-secs", 0, "Harness turn time limit")
+	cmd.Flags().IntVar(&input.MaxSteps, "max-steps", 0, "Harness tool step limit")
+	cmd.Flags().BoolVar(fromStdin, "stdin", false, "Read the message from standard input")
+	cmd.Flags().StringVar(&input.RequestID, "request-id", "", "Stable message request ID")
+}
+
+func (c *client) agentSessions() *cobra.Command {
+	group := &cobra.Command{Use: "agent", Short: "Manage Guest Agent Sessions"}
+	group.AddCommand(c.list("list MACHINE", "agents", true), c.showItem("agents"))
+	group.AddCommand(sub("harnesses MACHINE", "Discover Guest harness versions and capabilities", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+		path, err := c.machinePath(cmd.Context(), args[0], "/agent-harnesses")
+		if err != nil {
+			return err
+		}
+		return c.show(cmd, path)
+	}))
+	var startFlags agentCLIStart
+	start := sub("start MACHINE", "Start a managed Agent Session", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+		session, op, err := c.agentStartForCLI(cmd, args[0], startFlags, !c.noWait)
+		if err != nil {
+			return err
+		}
+		if c.noWait {
+			return c.print(cmd, op)
+		}
+		return c.print(cmd, session)
+	})
+	agentCLIStartFlags(start, &startFlags)
+	start.Flags().StringVar(&startFlags.RequestID, "request-id", "", "Stable session creation request ID")
+	group.AddCommand(start)
+	group.AddCommand(sub("start-receipt MACHINE REQUEST", "Read the original Agent Session start receipt", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
+		path, err := c.machinePath(cmd.Context(), args[0], "/agents/by-request/"+url.PathEscape(args[1]))
+		if err != nil {
+			return err
+		}
+		return c.show(cmd, path)
+	}))
+	group.AddCommand(sub("request SESSION REQUEST", "Read the original message delivery", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
+		return c.show(cmd, res("agents", args[0])+"/"+res("requests", args[1]))
+	}))
+	var sendInput agentCLIMessage
+	var sendStdin bool
+	send := sub("send SESSION [INPUT]", "Send a message to a managed session", cobra.RangeArgs(1, 2), func(cmd *cobra.Command, args []string) error {
+		input, err := readAgentCLIInput(cmd, sendInput, args[1:], sendStdin)
+		if err != nil {
+			return err
+		}
+		path := res("agents", args[0]) + "/messages"
+		var out agentsindex.Message
+		if input.RequestID == "" {
+			input.RequestID, err = c.agentRequestID(cmd, 0)
+			if err != nil {
+				return err
+			}
+		}
+		if err := c.agentWrite(cmd, path, input, 0, 0, &out); err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Agent message request %s\n", input.RequestID)
+			return err
+		}
+		return c.print(cmd, out)
+	})
+	agentCLIMessageFlags(send, &sendInput, &sendStdin)
+	group.AddCommand(send)
+	group.AddCommand(sub("wait SESSION REQUEST", "Wait for the turn associated with a message", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
+		turn, err := c.waitAgentTurn(cmd.Context(), args[0], args[1])
+		if err != nil {
+			return err
+		}
+		return c.print(cmd, turn)
+	}))
+	var after uint64
+	var follow bool
+	events := sub("events SESSION", "Read structured events after a sequence cursor", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+		return c.watchAgentEvents(cmd, args[0], after, follow)
+	})
+	events.Flags().Uint64Var(&after, "after-seq", 0, "Resume strictly after this sequence")
+	events.Flags().BoolVar(&follow, "follow", false, "Continue observing new events")
+	group.AddCommand(events)
+	var targetTurn, targetMessage string
+	interrupt := sub("interrupt SESSION", "Interrupt an owned turn or message", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+		if (targetTurn == "") == (targetMessage == "") {
+			return errors.New("select exactly one --turn or --message")
+		}
+		body := map[string]string{"turn_id": targetTurn, "message_id": targetMessage}
+		return c.agentChange(cmd, args[0], "interrupt", body)
+	})
+	interrupt.Flags().StringVar(&targetTurn, "turn", "", "Interrupt this turn")
+	interrupt.Flags().StringVar(&targetMessage, "message", "", "Withdraw or interrupt this message")
+	group.AddCommand(interrupt)
+	var whenDone bool
+	closeCmd := sub("close SESSION", "Close a managed session", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+		return c.agentChange(cmd, args[0], "close", map[string]bool{"when_done": whenDone})
+	})
+	closeCmd.Flags().BoolVar(&whenDone, "when-done", false, "Wait for turns, queued messages and background commands")
+	group.AddCommand(closeCmd)
+	group.AddCommand(sub("respond SESSION PROVIDER_REQUEST", "Answer a pending harness request with a JSON object on stdin", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
+		body, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 64<<10+1))
+		if err != nil {
+			return err
+		}
+		if len(body) > 64<<10 {
+			return errors.New("provider response exceeds 64 KiB")
+		}
+		response, err := jsonBody(string(bytes.TrimSpace(body)))
+		if err != nil {
+			return err
+		}
+		return c.agentChange(cmd, args[0], "respond", map[string]any{"provider_request_id": args[1], "response": response})
+	}))
+	var machineRef string
+	runs := sub("runs", "List compact completed turns", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
+		path := "agent-runs"
+		if machineRef != "" {
+			machine, err := c.machineID(cmd.Context(), machineRef)
+			if err != nil {
+				return err
+			}
+			path += "?machine_id=" + url.QueryEscape(machine)
+		}
+		return c.show(cmd, path)
+	})
+	runs.Flags().StringVar(&machineRef, "machine", "", "Filter by machine")
+	group.AddCommand(runs)
+	var runStart agentCLIStart
+	var runInput agentCLIMessage
+	var runStdin, keep bool
+	var reuse string
+	run := sub("run MACHINE [INPUT]", "Send a message, wait for the reply and close an owned session", cobra.RangeArgs(1, 2), func(cmd *cobra.Command, args []string) error {
+		input, err := readAgentCLIInput(cmd, runInput, args[1:], runStdin)
+		if err != nil {
+			return err
+		}
+		return c.runAgentCLI(cmd, args[0], reuse, keep, runStart, input)
+	})
+	agentCLIStartFlags(run, &runStart)
+	agentCLIMessageFlags(run, &runInput, &runStdin)
+	run.Flags().StringVar(&runStart.RequestID, "start-request-id", "", "Stable session creation request ID")
+	run.Flags().StringVar(&reuse, "session", "", "Reuse a session on the selected machine")
+	run.Flags().BoolVar(&keep, "keep", false, "Keep a newly created session open")
+	group.AddCommand(run)
+	return group
+}
+
+func readAgentCLIInput(cmd *cobra.Command, input agentCLIMessage, args []string, stdin bool) (agentCLIMessage, error) {
+	if stdin == (len(args) != 0) {
+		return input, errors.New("supply INPUT or --stdin")
+	}
+	if stdin {
+		b, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 64<<10+1))
+		if err != nil {
+			return input, err
+		}
+		if len(b) > 64<<10 {
+			return input, errors.New("agent input exceeds 64 KiB")
+		}
+		input.Input = string(b)
+	} else {
+		input.Input = args[0]
+	}
+	return input, nil
+}
+
+func (c *client) agentRequestID(cmd *cobra.Command, revision int64) (string, error) {
+	h, err := c.intent(cmd.Context(), revision)
+	return h.Get("Idempotency-Key"), err
+}
+
+func (c *client) agentWrite(cmd *cobra.Command, path string, payload any, revision, generation int64, output any) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	headers, err := c.intent(cmd.Context(), revision)
+	if err != nil {
+		return err
+	}
+	headers.Set("Content-Type", "application/json")
+	resp, err := c.request(cmd.Context(), http.MethodPost, path, bytes.NewReader(body), headers)
+	if err != nil {
+		return c.mutationError(cmd, http.MethodPost, path, headers, generation, err)
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(output); err != nil {
+		return c.mutationError(cmd, http.MethodPost, path, headers, generation, err)
+	}
+	return nil
+}
+
+func (c *client) agentChange(cmd *cobra.Command, session, action string, body any) error {
+	var state agentsindex.Session
+	if err := c.agentWrite(cmd, res("agents", session)+"/"+action, body, 0, 0, &state); err != nil {
+		return err
+	}
+	return c.print(cmd, state)
+}
+
+func (c *client) agentStartForCLI(cmd *cobra.Command, machineRef string, start agentCLIStart, wait bool) (agentsindex.Session, json.RawMessage, error) {
+	var session agentsindex.Session
+	var raw json.RawMessage
+	m, err := c.machine(cmd.Context(), machineRef)
+	if err != nil {
+		return session, nil, err
+	}
+	start.ExpectedGeneration = m.Generation
+	if start.RequestID == "" {
+		start.RequestID, err = c.agentRequestID(cmd, m.Revision)
+		if err != nil {
+			return session, nil, err
+		}
+	}
+	path := res("machines", m.ID) + "/agents"
+	receipt := path + "/by-request/" + url.PathEscape(start.RequestID)
+	var original operation
+	if err := c.agentWrite(cmd, path, start, m.Revision, m.Generation, &raw); err != nil {
+		var failure *apiError
+		if !wait || !errors.As(err, &failure) || failure.Detail.Effect != "unknown" ||
+			c.get(cmd.Context(), receipt, &session) != nil || session.OperationID == "" {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Agent start request %s\n", start.RequestID)
+			return session, raw, err
+		}
+		original.ID = session.OperationID
+	} else if err := json.Unmarshal(raw, &original); err != nil || original.ID == "" {
+		return session, raw, errors.New("invalid Agent start Operation receipt")
+	}
+	if !wait {
+		return session, raw, nil
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), c.waitTimeout)
+	defer cancel()
+	if err := c.observeAgentCLI(ctx, func() (bool, error) {
+		var op operation
+		if err := c.get(ctx, res("operations", original.ID), &op); err != nil {
+			return false, err
+		}
+		if op.ID != original.ID {
+			return false, errors.New("invalid Agent start Operation observation")
+		}
+		if op.terminal() && (op.State != "succeeded" || op.Effect != "applied") {
+			return false, fmt.Errorf("Agent start Operation %s ended in %s with effect %s", op.ID, op.State, op.Effect)
+		}
+		return op.terminal(), nil
+	}); err != nil {
+		return session, raw, operationObservationError(ctx, original.ID, original.Effect, err)
+	}
+	err = c.get(cmd.Context(), receipt, &session)
+	return session, raw, err
+}
+
+func (c *client) observeAgentCLI(ctx context.Context, read func() (bool, error)) error {
+	tick := time.NewTicker(350 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		done, err := read()
+		if err != nil || done {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+func (c *client) waitAgentTurn(parent context.Context, session, request string) (agentCLITurn, error) {
+	ctx, cancel := context.WithTimeout(parent, c.waitTimeout)
+	defer cancel()
+	path := res("agents", session)
+	var turn agentCLITurn
+	failures := 0
+	err := c.observeAgentCLI(ctx, func() (bool, error) {
+		var message agentsindex.Message
+		err := c.get(ctx, path+"/"+res("requests", request), &message)
+		if err == nil && message.TargetTurnID != "" {
+			err = c.get(ctx, path+"/"+res("turns", message.TargetTurnID), &turn)
+		}
+		if err != nil {
+			if ctx.Err() == nil && retryAgentCLIRead(err) && failures < 5 {
+				failures++
+				return false, nil
+			}
+			return false, err
+		}
+		failures = 0
+		if message.ErrorCode != "" || message.QueueState == "discarded" || message.QueueState == "cancelled" {
+			return false, fmt.Errorf("Agent message %s ended in %s (%s)", request, message.QueueState, message.ErrorCode)
+		}
+		return turn.FinishReason != "", nil
+	})
+	return turn, err
+}
+
+func retryAgentCLIRead(err error) bool {
+	var info *apiError
+	return !errors.As(err, &info) || info.Status >= 500 ||
+		info.Detail.Code == "SERVICE_NOT_READY" || info.Detail.Code == "OPERATION_IN_PROGRESS"
+}
+
+func (c *client) watchAgentEvents(cmd *cobra.Command, id string, after uint64, follow bool) error {
+	failures := 0
+	return c.observeAgentCLI(cmd.Context(), func() (bool, error) {
+		var page struct {
+			Items []struct {
+				Seq  uint64          `json:"seq"`
+				Type string          `json:"type"`
+				Data json.RawMessage `json:"payload,omitempty"`
+				Turn string          `json:"turn_id,omitempty"`
+				Time time.Time       `json:"time"`
+			} `json:"items"`
+			Next     uint64 `json:"next_after_seq"`
+			Gap      bool   `json:"gap"`
+			Resume   uint64 `json:"resume_after_seq"`
+			Complete bool   `json:"complete"`
+		}
+		path := res("agents", id) + "/events?after_seq=" + strconv.FormatUint(after, 10)
+		if err := c.get(cmd.Context(), path, &page); err != nil {
+			if follow && retryAgentCLIRead(err) && failures < 5 {
+				failures++
+				return false, nil
+			}
+			return false, err
+		}
+		failures = 0
+		initial := after
+		if page.Gap {
+			if err := c.print(cmd, map[string]any{"gap": true, "resume_after_seq": page.Resume}); err != nil {
+				return false, err
+			}
+			after = page.Resume
+		}
+		for _, event := range page.Items {
+			if event.Seq > after {
+				if err := c.print(cmd, event); err != nil {
+					return false, err
+				}
+				after = event.Seq
+			}
+		}
+		if page.Next < after {
+			return false, errors.New("Agent event cursor regressed")
+		}
+		after = page.Next
+		return page.Complete || !follow && after == initial, nil
+	})
+}
+
+func (c *client) runAgentCLI(cmd *cobra.Command, machineRef, reuse string, keep bool, start agentCLIStart, input agentCLIMessage) error {
+	var session agentsindex.Session
+	if reuse != "" {
+		if start != (agentCLIStart{}) {
+			return errors.New("a reused Agent Session cannot accept start settings")
+		}
+		machine, err := c.machineID(cmd.Context(), machineRef)
+		if err != nil {
+			return err
+		}
+		if err := c.get(cmd.Context(), res("agents", reuse), &session); err != nil {
+			return err
+		}
+		if session.MachineID != machine {
+			return errors.New("the session belongs to a different machine")
+		}
+	} else {
+		var err error
+		session, _, err = c.agentStartForCLI(cmd, machineRef, start, true)
+		if err != nil {
+			return err
+		}
+	}
+	if session.ID == "" {
+		return errors.New("missing Agent Session ID")
+	}
+	var err error
+	if input.RequestID == "" {
+		input.RequestID, err = c.agentRequestID(cmd, 0)
+		if err != nil {
+			return err
+		}
+	}
+	path := res("agents", session.ID)
+	requestPath := path + "/" + res("requests", input.RequestID)
+	finish := func(whenDone, fresh bool) error {
+		var target agentsindex.Session
+		command := cmd
+		if fresh {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), 5*time.Second)
+			defer cancel()
+			command = &cobra.Command{}
+			command.SetContext(ctx)
+			command.SetErr(cmd.ErrOrStderr())
+		}
+		return c.agentWrite(command, path+"/close", map[string]bool{"when_done": whenDone}, 0, 0, &target)
+	}
+	var message agentsindex.Message
+	err = c.agentWrite(cmd, path+"/messages", input, 0, 0, &message)
+	if err != nil {
+		var failure *apiError
+		if errors.As(err, &failure) && failure.Detail.Effect == "unknown" && c.get(cmd.Context(), requestPath, &message) == nil {
+			err = nil
+		}
+	}
+	var turn agentCLITurn
+	if err == nil {
+		turn, err = c.waitAgentTurn(cmd.Context(), session.ID, input.RequestID)
+	}
+	if err != nil {
+		if reuse == "" {
+			_ = finish(false, true)
+		} else if errors.Is(cmd.Context().Err(), context.Canceled) {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), 5*time.Second)
+			defer cancel()
+			if c.get(ctx, requestPath, &message) == nil && message.ID != "" && message.Delivery != "joined" {
+				var target agentsindex.Session
+				command := &cobra.Command{}
+				command.SetContext(ctx)
+				command.SetErr(cmd.ErrOrStderr())
+				_ = c.agentWrite(command, path+"/interrupt", map[string]string{"message_id": message.ID}, 0, 0, &target)
+			}
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "Agent message request %s\n", input.RequestID)
+		return err
+	}
+	result := map[string]any{"session_id": session.ID, "operation_id": session.OperationID,
+		"request_id": input.RequestID, "turn": turn, "reply": turn.LastReply, "kept": keep || reuse != ""}
+	if !keep && reuse == "" {
+		if err := finish(true, false); err != nil {
+			result["kept"], result["close_error"] = true, err.Error()
+		}
+	}
+	return c.print(cmd, result)
+}

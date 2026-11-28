@@ -3,10 +3,12 @@ import { OperationError, PlatformError, UnknownWriteError } from "./errors.js";
 import { checkedInteger, followEvents, observeUntil, query as withQuery } from "./streaming.js";
 import { ExecsResource, FilesResource, MachinesResource, OperationsResource, TasksResource } from "./resources.js";
 import { SnapshotVersionsResource } from "./snapshot-versions.js";
+import { AgentSessionsResource } from "./agent-sessions.js";
 import { ComposioResource } from "./composio.js";
 export * from "./errors.js";
 export * from "./resources.js";
 export * from "./snapshot-versions.js";
+export * from "./agent-sessions.js";
 export * from "./composio.js";
 export const terminalStates = new Set(["succeeded", "failed", "cancelled", "recovery_required"]);
 const segment = encodeURIComponent;
@@ -32,6 +34,7 @@ export class Client {
     execs = new ExecsResource(this);
     files = new FilesResource(this);
     snapshots = new SnapshotVersionsResource(this);
+    agents = new AgentSessionsResource(this);
     constructor(url, token, options = {}) {
         this.token = token;
         this.base = new URL(url.replace(/\/$/, "") + "/v1/");

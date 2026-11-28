@@ -150,6 +150,8 @@ func run() error {
 	go func() { defer close(backupDone); backups.Run(ctx, db, c, *cfg) }()
 	workerDone := make(chan struct{})
 	go func() { defer close(workerDone); engine.Run(ctx) }()
+	agentSessionsDone := make(chan struct{})
+	go func() { defer close(agentSessionsDone); api.RunAgentSessions(ctx) }()
 	errs := make(chan error, 1)
 	go func() {
 		if c.API.TLSCert != "" {
@@ -169,6 +171,7 @@ func run() error {
 	_ = httpServer.Shutdown(shutdown)
 	_ = httpServer.Close()
 	<-workerDone
+	<-agentSessionsDone
 	<-backupDone
 	<-nodesDone
 	if errors.Is(result, http.ErrServerClosed) {

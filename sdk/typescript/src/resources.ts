@@ -16,6 +16,7 @@ export class MachinesResource {
   get files() { return this.client.files }
   get tasks() { return this.client.tasks }
   get execs() { return this.client.execs }
+  get agents() { return this.client.agents }
   create(spec: CreateMachine, options?: WriteOptions) { return this.client.createMachine(spec, options) }
   get(id: string, signal?: AbortSignal) { return this.client.getMachine(id, signal) }
   list(signal?: AbortSignal) { return this.client.listMachines(signal) }

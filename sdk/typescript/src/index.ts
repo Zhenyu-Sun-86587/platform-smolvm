@@ -6,11 +6,13 @@ import type { FollowEventsOptions, WaitOptions } from "./streaming.js"
 import { ExecsResource, FilesResource, MachinesResource, OperationsResource, TasksResource } from "./resources.js"
 import type { ExecSession, ExecSpec, PageOptions, PowerAction } from "./resources.js"
 import { SnapshotVersionsResource } from "./snapshot-versions.js"
+import { AgentSessionsResource } from "./agent-sessions.js"
 import { ComposioResource } from "./composio.js"
 
 export * from "./errors.js"
 export * from "./resources.js"
 export * from "./snapshot-versions.js"
+export * from "./agent-sessions.js"
 export * from "./composio.js"
 export type { ClientOptions, Fetcher } from "./transport.js"
 export type { FollowEventsOptions, WaitOptions } from "./streaming.js"
@@ -118,6 +120,7 @@ export interface MemoryForkObservation {
   unavailable_reason?: string
 }
 export interface ForkBatch {
+  managed_agent_sessions?: boolean
   memory_fork_backend?: MemoryForkBackend
   children: { name: string }[]
   require_independent?: boolean
@@ -574,6 +577,7 @@ export class Client {
   readonly execs = new ExecsResource(this)
   readonly files = new FilesResource(this)
   readonly snapshots = new SnapshotVersionsResource(this)
+  readonly agents = new AgentSessionsResource(this)
 
   constructor(url: string, private readonly token?: string, options: ClientOptions = {}) {
     this.base = new URL(url.replace(/\/$/, "") + "/v1/")

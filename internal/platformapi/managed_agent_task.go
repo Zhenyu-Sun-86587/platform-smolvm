@@ -1,0 +1,51 @@
+package platformapi
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+
+	"sandbox-platform/internal/accounts"
+	"sandbox-platform/internal/agents"
+	"sandbox-platform/internal/registry"
+	"sandbox-platform/internal/tasks"
+)
+
+func (s *Server) prepareManagedAgentTask(ctx context.Context, binding registry.Binding, submitted, resolved map[string]string) (*tasks.ManagedPayload, error) {
+	var cfg agents.Config
+	if json.Unmarshal([]byte(submitted[agents.ConfigEnv]), &cfg) != nil || cfg.MachineID != binding.MachineID || binding.ExecutionEpoch < 1 {
+		return nil, registry.ErrGeneration
+	}
+	cfg.ExecutionEpoch = binding.ExecutionEpoch
+	cfg.BindingNonce = binding.ID
+	delete(resolved, agents.ModelKeyEnv)
+	if s.accounts != nil && accounts.ValidProvider(accounts.Model, cfg.Harness) {
+		profileSession := cfg.SessionID
+		if cfg.BranchSourceSessionID != "" {
+			profileSession = cfg.BranchSourceSessionID
+		}
+		profile := filepath.Join(agents.StateDir, profileSession, "codex")
+		launch, err := s.accounts.ModelConfig(ctx, accounts.Choice{Kind: accounts.Model,
+			Provider: cfg.Harness, MachineID: cfg.MachineID, AccountID: cfg.AccountID, Guest: cfg.GuestAccount}, profile, resolved)
+		if err != nil {
+			return nil, err
+		}
+		for key, value := range launch.Env {
+			resolved[key] = value
+		}
+		if launch.Account != nil {
+			cfg.AccountID = launch.Account.ID
+		}
+		if cfg.Harness == "codex" && launch.RPCParams["apiKey"] != "" {
+			resolved[agents.ModelKeyEnv] = launch.RPCParams["apiKey"]
+		}
+	}
+	// The sealed acceptance record is authoritative for the adapter
+	// configuration. Guest-bound identity comes from the actual execution.
+	spec, err := agents.TaskSpec(cfg)
+	if err != nil {
+		return nil, registry.ErrInvalid
+	}
+	resolved[agents.ConfigEnv] = spec.Env[agents.ConfigEnv]
+	return &tasks.ManagedPayload{SessionID: cfg.SessionID, OwnerEpoch: cfg.OwnerEpoch}, nil
+}

@@ -3529,6 +3529,191 @@ paths:
                 - timestamp
         default:
           $ref: '#/components/responses/Error'
+
+  /machines/{machine}/agent-harnesses:
+    parameters: [{$ref: '#/components/parameters/AgentMachine'}]
+    get:
+      operationId: discover_agent_harnesses
+      summary: Discover installed Agent harness capabilities without waking the machine
+      responses:
+        '200':
+          description: Guest harness and Rex availability
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/AgentHarness'}}
+                  rex: {type: [object, 'null']}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/agents:
+    parameters: [{$ref: '#/components/parameters/AgentMachine'}]
+    get:
+      operationId: list_agent_sessions
+      summary: List managed Sessions and observed raw Task copies on a machine
+      parameters: [{$ref: '#/components/parameters/Limit'}, {$ref: '#/components/parameters/Cursor'}]
+      responses:
+        '200':
+          description: Machine Session index
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/AgentSession'}}
+                  next_cursor: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: start_agent_session
+      summary: Accept a managed Agent Session as a Task Operation
+      description: Provide the original Fork Operation and source Session to start a managed child from its captured conversation boundary. Read back the Session using the stable request ID.
+      parameters: [{$ref: '#/components/parameters/ControlEpoch'}, {$ref: '#/components/parameters/IdempotencyKey'}, {$ref: '#/components/parameters/Revision'}, {$ref: '#/components/parameters/CSRF'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AgentStart'}
+      responses:
+        '202':
+          description: Existing task_start Operation receipt
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/agents/by-request/{request}:
+    parameters: [{$ref: '#/components/parameters/AgentMachine'}, {$ref: '#/components/parameters/AgentRequest'}]
+    get:
+      operationId: get_agent_start_receipt
+      summary: Recover the original start Session and Task Operation
+      responses:
+        '200': {$ref: '#/components/responses/AgentSession'}
+        default: {$ref: '#/components/responses/Error'}
+  /agents/{session}:
+    parameters: [{$ref: '#/components/parameters/AgentSession'}]
+    get:
+      operationId: get_agent_session
+      summary: Read Agent Session state and its current execution identity
+      responses:
+        '200': {$ref: '#/components/responses/AgentSession'}
+        default: {$ref: '#/components/responses/Error'}
+  /agents/{session}/messages:
+    parameters: [{$ref: '#/components/parameters/AgentSession'}]
+    post:
+      operationId: send_agent_message
+      summary: Submit a message for the active or next turn
+      description: The inbox commits before wake. On a lost response, query the original request ID before resubmitting. A queued delivery may receive its turn ID later.
+      parameters: [{$ref: '#/components/parameters/ControlEpoch'}, {$ref: '#/components/parameters/IdempotencyKey'}, {$ref: '#/components/parameters/CSRF'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AgentSend'}
+      responses:
+        '200': {$ref: '#/components/responses/AgentMessage'}
+        '202': {$ref: '#/components/responses/AgentMessage'}
+        default: {$ref: '#/components/responses/Error'}
+  /agents/{session}/requests/{request}:
+    parameters: [{$ref: '#/components/parameters/AgentSession'}, {$ref: '#/components/parameters/AgentRequest'}]
+    get:
+      operationId: get_agent_message_receipt
+      summary: Observe the original message delivery and linked turn
+      responses:
+        '200': {$ref: '#/components/responses/AgentMessage'}
+        default: {$ref: '#/components/responses/Error'}
+  /agents/{session}/turns/{turn}:
+    parameters:
+    - {$ref: '#/components/parameters/AgentSession'}
+    - {name: turn, in: path, required: true, schema: {type: string}}
+    get:
+      operationId: get_agent_turn
+      summary: Read a Guest-stored model turn and available reply
+      responses:
+        '200':
+          description: Turn observation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentTurn'}
+        default: {$ref: '#/components/responses/Error'}
+  /agents/{session}/events:
+    parameters: [{$ref: '#/components/parameters/AgentSession'}]
+    get:
+      operationId: list_agent_events
+      summary: Read Guest-stored Agent events strictly after a sequence
+      description: Stopping observation leaves the Agent and Task running.
+      parameters:
+      - {name: after_seq, in: query, schema: {type: integer, minimum: 0, maximum: 9007199254740991, default: 0}}
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 100}}
+      responses:
+        '200':
+          description: Event page and retention gap
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentEventPage'}
+        default: {$ref: '#/components/responses/Error'}
+  /agent-runs:
+    get:
+      operationId: list_agent_run_summaries
+      summary: Read compact completed runs retained for 30 days
+      parameters:
+      - {$ref: '#/components/parameters/Limit'}
+      - {$ref: '#/components/parameters/Cursor'}
+      - {name: machine_id, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: Completed runs remain available after machine deletion
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/AgentRunSummary'}}
+                  next_cursor: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /agents/{session}/interrupt:
+    parameters: [{$ref: '#/components/parameters/AgentSession'}]
+    post:
+      operationId: interrupt_agent_session
+      summary: Interrupt an owned Agent turn or message
+      parameters: [{$ref: '#/components/parameters/ControlEpoch'}, {$ref: '#/components/parameters/IdempotencyKey'}, {$ref: '#/components/parameters/CSRF'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, properties: {turn_id: {type: string}, message_id: {type: string}}, oneOf: [{required: [turn_id]}, {required: [message_id]}]}
+      responses:
+        '200': {$ref: '#/components/responses/AgentSession'}
+        default: {$ref: '#/components/responses/Error'}
+  /agents/{session}/close:
+    parameters: [{$ref: '#/components/parameters/AgentSession'}]
+    post:
+      operationId: close_agent_session
+      summary: Close an Agent Session immediately or when work completes
+      parameters: [{$ref: '#/components/parameters/ControlEpoch'}, {$ref: '#/components/parameters/IdempotencyKey'}, {$ref: '#/components/parameters/CSRF'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, properties: {when_done: {type: boolean}}}
+      responses:
+        '200': {$ref: '#/components/responses/AgentSession'}
+        default: {$ref: '#/components/responses/Error'}
+  /agents/{session}/respond:
+    parameters: [{$ref: '#/components/parameters/AgentSession'}]
+    post:
+      operationId: respond_agent_session
+      summary: Answer a pending provider permission or question
+      parameters: [{$ref: '#/components/parameters/ControlEpoch'}, {$ref: '#/components/parameters/IdempotencyKey'}, {$ref: '#/components/parameters/CSRF'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, required: [provider_request_id, response], properties: {provider_request_id: {type: string}, response: {type: object}}}
+      responses:
+        '200': {$ref: '#/components/responses/AgentSession'}
+        default: {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
     bearer:
@@ -3545,6 +3730,9 @@ components:
       description: HTTPS management session. The loopback HTTP installation uses the host-only sandbox-loopback-session cookie scoped to /v1.
       name: __Host-sandbox-session
   parameters:
+    AgentMachine: {name: machine, in: path, required: true, schema: {type: string}}
+    AgentSession: {name: session, in: path, required: true, schema: {type: string}}
+    AgentRequest: {name: request, in: path, required: true, schema: {type: string}}
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -3582,6 +3770,16 @@ components:
       schema: {type: string}
       description: Pass the previous page's next_cursor unchanged. An empty next_cursor ends the listing.
   responses:
+    AgentSession:
+      description: Indexed Agent Session observation
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/AgentSession'}
+    AgentMessage:
+      description: Message acceptance and current Guest delivery receipt
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/AgentMessage'}
     PrivatePacketWakeRule:
       description: Current peer authorization and the last reconciled wake
       content:
@@ -4065,6 +4263,159 @@ components:
       enum: [native, kernel_cow, auto]
       default: native
       description: RAM provider for a full-state Fork. The Worker selects once before capture. An explicit unavailable provider fails admission.
+
+    AgentStart:
+      type: object
+      additionalProperties: false
+      required: [expected_generation]
+      anyOf: [{required: [harness]}, {required: [fork_operation_id, source_session_id]}]
+      properties:
+        expected_generation: {type: integer, minimum: 1}
+        request_id: {type: string, maxLength: 256}
+        harness: {type: string, enum: [codex, claude, antigravity]}
+        model: {type: string}
+        effort: {type: string}
+        cwd: {type: string}
+        account_id: {type: string}
+        guest_account: {type: boolean}
+        instructions: {type: string}
+        env: {type: object, additionalProperties: {type: string}}
+        fork_operation_id: {type: string}
+        source_session_id: {type: string}
+    AgentSession:
+      type: object
+      required: [session_id, machine_id, binding_generation, state, harness, last_seq, created_at, updated_at]
+      properties:
+        session_id: {type: string}
+        request_id: {type: string}
+        operation_id: {type: string}
+        machine_id: {type: string}
+        binding_generation: {type: integer}
+        execution_epoch: {type: integer}
+        task_id: {type: string}
+        state: {enum: [starting, idle, running, closed, failed, unknown, not_adopted]}
+        harness: {type: string}
+        harness_version: {type: string}
+        provider_session_id: {type: string}
+        model: {type: string}
+        effort: {type: string}
+        cwd: {type: string}
+        account_id: {type: string}
+        active_turn_id: {type: string}
+        queued: {type: integer}
+        last_seq: {type: integer}
+        background_count: {type: integer}
+        close_when_done: {type: boolean}
+        rex_session_id: {type: string}
+        rex_block_id: {type: string}
+        rex_error: {type: string}
+        error_code: {type: string}
+        fork_operation_id: {type: string}
+        source_session_id: {type: string}
+        source_machine_id: {type: string}
+        vm_capture_id: {type: string}
+        vm_captured_at: {type: string, format: date-time, description: Time by which the control plane had observed the VM capture.}
+        boundary: {$ref: '#/components/schemas/AgentConversationBoundary'}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    AgentConversationBoundary:
+      type: object
+      required: [provider_session_id, provider_turn_id, seq, completed_at, source_machine_id, source_execution_epoch]
+      properties:
+        provider_session_id: {type: string}
+        provider_turn_id: {type: string}
+        seq: {type: integer}
+        completed_at: {type: string, format: date-time}
+        source_machine_id: {type: string}
+        source_execution_epoch: {type: integer}
+    AgentSize:
+      type: object
+      additionalProperties: {type: integer, minimum: 0}
+    AgentSend:
+      type: object
+      additionalProperties: false
+      required: [input]
+      properties:
+        input: {type: string, minLength: 1, maxLength: 65536}
+        request_id: {type: string, maxLength: 256}
+        when: {enum: [now, next], default: next}
+        timeout_secs: {type: integer, minimum: 0, maximum: 86400}
+        max_steps: {type: integer, minimum: 0}
+    AgentMessage:
+      type: object
+      required: [request_id, delivery, queue_state, accepted_at]
+      properties:
+        message_id: {type: string}
+        request_id: {type: string}
+        delivery: {enum: [started, queued, joined, queued_fallback, unknown]}
+        queue_state: {type: string}
+        target_turn_id: {type: string}
+        error_code: {type: string}
+        accepted_at: {type: string, format: date-time}
+    AgentFinishReason: {enum: [done, interrupted, timeout, max_steps, max_tokens, refused, failed, unknown]}
+    AgentTurn:
+      type: object
+      required: [turn_id, started_at]
+      properties:
+        turn_id: {type: string}
+        provider_turn_id: {type: string}
+        started_at: {type: string, format: date-time}
+        finished_at: {type: string, format: date-time}
+        finish_reason: {$ref: '#/components/schemas/AgentFinishReason'}
+        ordinal: {type: integer}
+        message_ids: {type: array, items: {type: string}}
+        usage: {$ref: '#/components/schemas/AgentSize'}
+        last_reply: {type: string}
+        error: {type: string}
+    AgentEventPage:
+      type: object
+      required: [items, next_after_seq, gap, resume_after_seq, complete]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [seq, time, type]
+            properties:
+              seq: {type: integer, minimum: 1}
+              time: {type: string, format: date-time}
+              type: {type: string}
+              turn_id: {type: string}
+              payload: {}
+        next_after_seq: {type: integer, minimum: 0}
+        gap: {type: boolean}
+        resume_after_seq: {type: integer, minimum: 0}
+        complete: {type: boolean}
+    AgentRunSummary:
+      type: object
+      required: [summary_id, session_id, machine_id, turn_id, harness, finished_at, finish_reason]
+      properties:
+        summary_id: {type: string}
+        session_id: {type: string}
+        machine_id: {type: string}
+        turn_id: {type: string}
+        harness: {type: string}
+        model: {type: string}
+        finished_at: {type: string, format: date-time}
+        finish_reason: {$ref: '#/components/schemas/AgentFinishReason'}
+        duration_ms: {type: integer}
+        usage: {$ref: '#/components/schemas/AgentSize'}
+        has_error: {type: boolean}
+    AgentHarness:
+      type: object
+      required: [harness, available, mid_turn_input, fork_boundary_capability]
+      properties:
+        harness: {type: string}
+        available: {type: boolean}
+        installed_version: {type: string}
+        protocol_revision: {type: string}
+        reason: {type: string}
+        root_permission_mode: {type: string}
+        auth_modes: {type: array, items: {type: string}}
+        auth_state: {type: string}
+        models: {type: array, items: {type: object}}
+        mid_turn_input: {type: boolean}
+        fork_boundary_capability: {type: boolean}
     ForkBatchRequest:
       type: object
       required: [expected_generation, children]
@@ -4072,6 +4423,7 @@ components:
       properties:
         expected_generation: {type: integer, minimum: 1}
         require_independent: {type: boolean}
+        managed_agent_sessions: {type: boolean, description: Freeze and dispose registered managed Agent payloads on the child and record conversation boundaries.}
         admission: {type: string, enum: [all_or_reject, best_effort]}
         memory_fork_backend: {$ref: '#/components/schemas/MemoryForkBackend'}
         children:

@@ -3,10 +3,12 @@ import type { FollowEventsOptions, WaitOptions } from "./streaming.js";
 import { ExecsResource, FilesResource, MachinesResource, OperationsResource, TasksResource } from "./resources.js";
 import type { ExecSession, ExecSpec, PageOptions, PowerAction } from "./resources.js";
 import { SnapshotVersionsResource } from "./snapshot-versions.js";
+import { AgentSessionsResource } from "./agent-sessions.js";
 import { ComposioResource } from "./composio.js";
 export * from "./errors.js";
 export * from "./resources.js";
 export * from "./snapshot-versions.js";
+export * from "./agent-sessions.js";
 export * from "./composio.js";
 export type { ClientOptions, Fetcher } from "./transport.js";
 export type { FollowEventsOptions, WaitOptions } from "./streaming.js";
@@ -141,6 +143,7 @@ export interface MemoryForkObservation {
     unavailable_reason?: string;
 }
 export interface ForkBatch {
+    managed_agent_sessions?: boolean;
     memory_fork_backend?: MemoryForkBackend;
     children: {
         name: string;
@@ -832,6 +835,7 @@ export declare class Client {
     readonly execs: ExecsResource;
     readonly files: FilesResource;
     readonly snapshots: SnapshotVersionsResource;
+    readonly agents: AgentSessionsResource;
     constructor(url: string, token?: string | undefined, options?: ClientOptions);
     close(): void;
     private url;

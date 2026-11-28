@@ -21,6 +21,7 @@ type taskRequest struct {
 	tasks.Spec
 	TaskKey            string `json:"task_key,omitempty"`
 	ExpectedGeneration int64  `json:"expected_generation,omitempty"`
+	managedAgent       bool
 }
 
 type taskView struct {
@@ -120,7 +121,7 @@ func (s *Server) acceptTask(w http.ResponseWriter, r *http.Request, p auth.Princ
 		return err
 	}
 	v.Env = nil
-	return s.accept(w, r, p, storedTask{v, digest}, registry.AcceptRequest{Kind: "task_start", MachineID: id,
+	return s.accept(w, r, p, storedTask{taskRequest: v, EnvDigest: digest}, registry.AcceptRequest{Kind: "task_start", MachineID: id,
 		ExpectedGeneration: v.ExpectedGeneration, AdmitGuest: admit})
 }
 
@@ -269,6 +270,13 @@ func (s *Server) startTask(ctx context.Context, j *lifecycle.Job) error {
 	if err != nil {
 		return err
 	}
+	var managed *tasks.ManagedPayload
+	if req.managedAgent {
+		managed, err = s.prepareManagedAgentTask(ctx, j.Binding, req.Env, resolved.Values)
+		if err != nil {
+			return err
+		}
+	}
 	req.Env = resolved.Values
 	// Only the guest needs the hash of the process spec with resolved secrets.
 	specHash, err := tasks.HashSpec(req.Spec)
@@ -284,7 +292,7 @@ func (s *Server) startTask(ctx context.Context, j *lifecycle.Job) error {
 	}); err != nil {
 		return err
 	}
-	res, err := s.Call(ctx, j.Binding, tasks.Request{Method: "start", StartToken: req.TaskKey, TaskID: id, Spec: &req.Spec, SpecHash: specHash, OperationID: j.Op.ID})
+	res, err := s.Call(ctx, j.Binding, tasks.Request{Method: "start", StartToken: req.TaskKey, TaskID: id, Spec: &req.Spec, SpecHash: specHash, OperationID: j.Op.ID, ManagedPayload: managed})
 	if err != nil {
 		var rpc *tasks.RPCError
 		if !errors.As(err, &rpc) || rpc.Code == "OUTCOME_UNKNOWN" {

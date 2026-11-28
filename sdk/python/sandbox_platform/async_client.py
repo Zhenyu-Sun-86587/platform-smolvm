@@ -406,9 +406,11 @@ class AsyncClient:
             body["memory_fork_backend"] = memory_fork_backend
         return await self._machine_mutation(machine_id, "forks", body, **options)
 
-    async def fork_batch(self, machine_id, children, *, require_independent=True, volume_policy=None, admission=None, memory_fork_backend: MemoryForkBackend | None = None, **options):
+    async def fork_batch(self, machine_id, children, *, require_independent=True, managed_agent_sessions=False, volume_policy=None, admission=None, memory_fork_backend: MemoryForkBackend | None = None, **options):
         """Submit a single capture and keep the ordered child IDs through partial completion."""
         body = {"children": children, "require_independent": require_independent}
+        if managed_agent_sessions:
+            body["managed_agent_sessions"] = True
         if memory_fork_backend is not None:
             body["memory_fork_backend"] = memory_fork_backend
         if volume_policy is not None:
