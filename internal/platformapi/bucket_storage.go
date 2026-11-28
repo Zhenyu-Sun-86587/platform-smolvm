@@ -147,11 +147,6 @@ func (s *Server) driveBucketStorage(ctx context.Context, j *lifecycle.Job) error
 		}
 		return err
 	}
-	if j.Op.State == registry.Queued {
-		if err := j.Stage(ctx, "bucket_storage_dispatched", ""); err != nil {
-			return err
-		}
-	}
 	var raw []byte
 	if err := s.DB.ReadDB().QueryRowContext(ctx, "SELECT execution_json FROM machine_bucket_attempts WHERE operation_id=?", j.Op.ID).Scan(&raw); err != nil {
 		return err
@@ -160,10 +155,17 @@ func (s *Server) driveBucketStorage(ctx context.Context, j *lifecycle.Job) error
 	if err := json.Unmarshal(raw, &expected); err != nil {
 		return err
 	}
-	if expected != j.Binding.ExecutionRef() {
-		return j.Failed(ctx, registry.TransitionRequest{Effect: registry.EffectNone,
-			Error: lifecycle.JSON(map[string]string{"code": "EXECUTION_EPOCH_CHANGED", "message": "The storage attempt lost its original execution."})})
+	if j.Op.State == registry.Queued {
+		if expected != j.Binding.ExecutionRef() {
+			return j.Failed(ctx, registry.TransitionRequest{Effect: registry.EffectNone,
+				Error: lifecycle.JSON(map[string]string{"code": "EXECUTION_EPOCH_CHANGED", "message": "The storage attempt lost its original execution."})})
+		}
+		if err := j.Stage(ctx, "bucket_storage_dispatched", ""); err != nil {
+			return err
+		}
 	}
+	// A replay uses the original execution even if the Worker finished the
+	// switch and advanced it before the control plane observed the receipt.
 	status, err := control.BucketConfigure(ctx, rt.BucketStorageRequest{
 		Expected: expected, InstanceID: expected.InstanceID,
 		Backend: command.Backend, Sync: command.Sync, AttemptID: j.Op.ID,

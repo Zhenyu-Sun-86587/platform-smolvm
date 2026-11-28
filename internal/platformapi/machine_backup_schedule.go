@@ -141,6 +141,11 @@ func (s *Server) ReconcileMachineBackups(ctx context.Context, now time.Time, ret
 	if err != nil || control.Maintenance {
 		return err
 	}
+	if retention {
+		if _, err := s.DB.DB().ExecContext(ctx, "DELETE FROM saved_file_views WHERE expires_at<=?", now.UnixMilli()); err != nil {
+			return err
+		}
+	}
 	rows, err := s.DB.ReadDB().QueryContext(ctx, machineBackupScheduleProjection+` WHERE next_at<=?
 		AND EXISTS(SELECT 1 FROM machines WHERE id=machine_id AND deleted_at IS NULL)
 		ORDER BY next_at,machine_id`, now.UnixMilli())
@@ -217,7 +222,7 @@ func (s *Server) retireMachineBackups(ctx context.Context, now time.Time, owner,
 		}
 		env := registry.MutationRequest{PrincipalID: owner, Epoch: epoch,
 			Key: fmt.Sprintf("retention-%d-%s", item.Revision, item.DeleteOperationID), Scope: "DELETE /internal/machine-backups/" + item.ID}
-		_, err = s.acceptMachineBackupDelete(ctx, env, item, item.Revision)
+		_, err = s.acceptMachineBackupDelete(ctx, env, item, item.Revision, &now)
 		if err != nil && !noMachineBackupWork(err) {
 			allErrors = errors.Join(allErrors, err)
 		}

@@ -25,8 +25,9 @@ import (
 const savedFileViewLifetime = 24 * time.Hour
 
 type savedFileCapture struct {
-	id, operation, binding, instance, digest string
-	capturedAt                               int64
+	id, operation, snapshot, instance, digest string
+	route                                     rt.BundleRoute
+	capturedAt                                int64
 }
 
 func savedFileUnavailable() error {
@@ -50,7 +51,7 @@ func (s *Server) serveSavedFileV2(w http.ResponseWriter, r *http.Request, endpoi
 	}
 	go watchSavedFileAuthority(ctx, cancel, authority.check)
 	machine := r.PathValue("machine")
-	item, reader, view, err := s.openSavedFileView(ctx, machine, r.URL.Query())
+	item, reader, view, err := s.openSavedFileView(ctx, machine, r.URL.Query(), endpoint.suffix == "/list")
 	if err != nil {
 		return err
 	}
@@ -80,7 +81,7 @@ func watchSavedFileAuthority(ctx context.Context, cancel context.CancelCauseFunc
 	}
 }
 
-func (s *Server) openSavedFileView(ctx context.Context, machine string, q url.Values) (savedFileCapture, rt.SavedFileReader, guestfiles.FileView, error) {
+func (s *Server) openSavedFileView(ctx context.Context, machine string, q url.Values, persist bool) (savedFileCapture, rt.SavedFileReader, guestfiles.FileView, error) {
 	var capture savedFileCapture
 	var view guestfiles.FileView
 	observed, err := s.DB.GetMachine(ctx, machine)
@@ -98,10 +99,11 @@ func (s *Server) openSavedFileView(ctx context.Context, machine string, q url.Va
 			return capture, nil, view, registry.ErrInvalid
 		}
 		var raw []byte
-		err = s.DB.ReadDB().QueryRowContext(ctx, `SELECT capture_id,source_operation_id,binding_id,runtime_object_id,
-			manifest_digest,captured_at,scope_json FROM saved_file_views WHERE id=? AND machine_id=? AND expires_at>?`,
-			view.ViewID, machine, now.UnixMilli()).Scan(&capture.id, &capture.operation, &capture.binding, &capture.instance,
-			&capture.digest, &capture.capturedAt, &raw)
+		err = s.DB.ReadDB().QueryRowContext(ctx, `SELECT capture_id,source_operation_id,COALESCE(snapshot_id,''),runtime_object_id,
+			manifest_digest,captured_at,scope_json,worker_id,runtime_instance_id,runtime_bundle_id,local_instance_id
+			FROM saved_file_views WHERE id=? AND machine_id=? AND expires_at>?`,
+			view.ViewID, machine, now.UnixMilli()).Scan(&capture.id, &capture.operation, &capture.snapshot, &capture.instance,
+			&capture.digest, &capture.capturedAt, &raw, &capture.route.WorkerID, &capture.route.InstanceID, &capture.route.BundleID, &capture.route.LocalInstanceID)
 		if err == nil {
 			err = json.Unmarshal(raw, &view)
 			view.ViewID = q.Get("view_id")
@@ -118,18 +120,13 @@ func (s *Server) openSavedFileView(ctx context.Context, machine string, q url.Va
 	if err != nil {
 		return capture, nil, view, err
 	}
-	binding, err := s.DB.GetBinding(ctx, capture.binding)
-	if err != nil {
-		return capture, nil, view, err
-	}
-	if binding.MachineID != machine || capture.instance == "" {
+	if capture.instance == "" || capture.route.InstanceID == "" || capture.route.BundleID == "" {
 		return capture, nil, view, savedFileUnavailable()
 	}
-	// A historical capture keeps the original Worker slot and Bundle. It
-	// must never bind to a different execution after failover or restore.
-	binding.RuntimeInstanceObjectID = capture.instance
-	binding.IncarnationID, binding.ExecutionEpoch = "", 0
-	adapter, err := s.ForBinding(binding)
+	adapter, err := s.ForBinding(registry.Binding{
+		WorkerID: capture.route.WorkerID, RuntimeInstanceID: capture.route.InstanceID,
+		RuntimeBundleID: capture.route.BundleID, LocalInstanceID: capture.route.LocalInstanceID,
+	})
 	if err != nil {
 		return capture, nil, view, err
 	}
@@ -150,6 +147,9 @@ func (s *Server) openSavedFileView(ctx context.Context, machine string, q url.Va
 		return capture, nil, view, savedFileUnavailable()
 	}
 	view.Scope, view.Mounts = scope.Scope, scope.Mounts
+	if !persist {
+		return capture, reader, view, nil
+	}
 	view.ViewID, err = registry.NewID("fview_")
 	if err != nil {
 		return capture, nil, view, err
@@ -162,10 +162,24 @@ func (s *Server) openSavedFileView(ctx context.Context, machine string, q url.Va
 	if _, err = tx.ExecContext(ctx, "DELETE FROM saved_file_views WHERE expires_at<=?", now.UnixMilli()); err != nil {
 		return capture, nil, view, err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO saved_file_views
-		(id,machine_id,binding_id,capture_id,source_operation_id,runtime_object_id,manifest_digest,captured_at,scope_json,expires_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?)`, view.ViewID, machine, capture.binding, capture.id, capture.operation, capture.instance,
-		capture.digest, capture.capturedAt, lifecycle.JSON(view), now.Add(savedFileViewLifetime).UnixMilli()); err != nil {
+	// Keep the selected immutable version available until this view expires.
+	// The insert, state check, and pin trigger serialize with snapshot deletion.
+	created, err := tx.ExecContext(ctx, `INSERT INTO saved_file_views
+		(id,machine_id,snapshot_id,worker_id,runtime_instance_id,runtime_bundle_id,local_instance_id,capture_id,
+			source_operation_id,runtime_object_id,manifest_digest,captured_at,scope_json,opened_at,expires_at)
+		SELECT ?,?,NULLIF(?,''),?,?,?,?,?,?,?,?,?,?,?,?
+		WHERE ?='' OR EXISTS(SELECT 1 FROM snapshots sn WHERE sn.id=? AND sn.state='ready'
+			AND NOT EXISTS(SELECT 1 FROM snapshot_storage ss WHERE ss.snapshot_id=sn.id AND ss.residency='remote'))`,
+		view.ViewID, machine, capture.snapshot, capture.route.WorkerID, capture.route.InstanceID,
+		capture.route.BundleID, capture.route.LocalInstanceID, capture.id, capture.operation, capture.instance,
+		capture.digest, capture.capturedAt, lifecycle.JSON(view), now.UnixMilli(), now.Add(savedFileViewLifetime).UnixMilli(), capture.snapshot, capture.snapshot)
+	if err != nil {
+		return capture, nil, view, err
+	}
+	if count, err := created.RowsAffected(); err != nil || count != 1 {
+		if err == nil {
+			err = registry.ErrConflict
+		}
 		return capture, nil, view, err
 	}
 	return capture, reader, view, tx.Commit()
@@ -196,17 +210,19 @@ func (s *Server) selectSavedFileCapture(ctx context.Context, machine string, q u
 	}
 	// The dispatch object is preferred to the binding's current observation.
 	// In particular, a stopped capture no longer has an active incarnation.
-	err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT r.capture_id,r.operation_id,r.binding_id,
+	err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT r.capture_id,r.operation_id,COALESCE(sn.id,''),
 		COALESCE(json_extract(o.dispatch_json,'$.statepoint.expected.instance_id'),b.runtime_instance_object_id),
-		r.manifest_digest,COALESCE(sn.created_at,o.updated_at)
+		r.manifest_digest,COALESCE(sn.created_at,o.updated_at),o.worker_id,r.runtime_instance_id,r.runtime_bundle_id,i.local_instance_id
 		FROM managed_statepoint_receipts r JOIN runtime_bindings b ON b.id=r.binding_id
 		JOIN operations o ON o.id=r.operation_id
+		JOIN runtime_instances i ON i.id=r.runtime_instance_id
 		LEFT JOIN vm_snapshot_provenance v ON v.runtime_instance_id=r.runtime_instance_id AND v.runtime_capture_id=r.capture_id
 		LEFT JOIN snapshots sn ON sn.id=v.snapshot_id
 		WHERE b.machine_id=? AND (r.purpose='hibernate' OR sn.state='ready')
 		AND NOT EXISTS(SELECT 1 FROM snapshot_storage ss WHERE ss.snapshot_id=sn.id AND ss.residency='remote')`+selector+
 		" ORDER BY COALESCE(sn.created_at,o.updated_at) DESC, r.capture_id DESC LIMIT 1", append([]any{machine}, args...)...).
-		Scan(&capture.id, &capture.operation, &capture.binding, &capture.instance, &capture.digest, &capture.capturedAt)
+		Scan(&capture.id, &capture.operation, &capture.snapshot, &capture.instance, &capture.digest, &capture.capturedAt,
+			&capture.route.WorkerID, &capture.route.InstanceID, &capture.route.BundleID, &capture.route.LocalInstanceID)
 	return capture, err
 }
 

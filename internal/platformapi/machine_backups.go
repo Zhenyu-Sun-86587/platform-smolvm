@@ -288,14 +288,14 @@ func (s *Server) deleteMachineBackup(w http.ResponseWriter, r *http.Request, p a
 		return err
 	}
 	env := envelope(r, p, body)
-	op, err := s.acceptMachineBackupDelete(r.Context(), env, item, expected)
+	op, err := s.acceptMachineBackupDelete(r.Context(), env, item, expected, nil)
 	if err != nil {
 		return err
 	}
 	return writeMachineBackupOperation(w, op)
 }
 
-func (s *Server) acceptMachineBackupDelete(ctx context.Context, env registry.MutationRequest, item machineBackup, revision int64) (registry.Operation, error) {
+func (s *Server) acceptMachineBackupDelete(ctx context.Context, env registry.MutationRequest, item machineBackup, revision int64, retentionAt *time.Time) (registry.Operation, error) {
 	var empty registry.Operation
 	if item.SnapshotID == "" {
 		return empty, registry.ErrOperationState
@@ -327,6 +327,18 @@ func (s *Server) acceptMachineBackupDelete(ctx context.Context, env registry.Mut
 			}
 			if revision != current.Revision {
 				return registry.ErrRevision
+			}
+			if retentionAt != nil {
+				var due bool
+				err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM machine_backup_schedules
+					WHERE machine_id=? AND ? <= ? - retention_seconds * 1000)`,
+					item.MachineID, current.FinishedAt.UnixMilli(), retentionAt.UnixMilli()).Scan(&due)
+				if err != nil {
+					return err
+				}
+				if !due {
+					return registry.ErrRevision
+				}
 			}
 			var pinned bool
 			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM snapshot_pins WHERE snapshot_id=?
