@@ -241,6 +241,29 @@ def exercise(platform, ca, stack):
     print("Stock OpenSSH Include binds its source and retains exit status and scp after stopping the daemon",
           flush=True)
 
+    identity = beta.home / "native-ssh"
+    beta.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", identity])
+    public_key = identity.with_suffix(".pub")
+    beta.ctl("account", "link-ssh-key", public_key)
+    key_fields = public_key.read_bytes().split()[:2]
+    authorized_keys = "/etc/ssh/sandbox-managed/authorized_keys"
+    wait_for(lambda: key_fields in [line.split()[:2] for line in platform.guest(execution, ["cat", authorized_keys]).splitlines()],
+             timeout=25, retry=(RuntimeError, OSError))
+    native_ssh = r"""umask 077
+directory=$(mktemp -d /tmp/m02-native-ssh.XXXXXXXX)
+trap 'rm -r -- "$directory"' EXIT
+cat > "$directory/id"
+printf '[127.0.0.1]:2222 %s\n' "$(ssh-keygen -y -f /etc/ssh/sandbox-managed/host_ed25519_key)" > "$directory/known"
+ssh -F /dev/null -p 2222 -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
+    -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
+    -o "UserKnownHostsFile=$directory/known" -i "$directory/id" root@127.0.0.1 "$@"
+"""
+    unbound = platform.guest(execution, ["/bin/sh", "-ec", native_ssh, "native-ssh", *guest_cli("devices", "--json")],
+                             identity.read_text())
+    observed = json.loads(unbound)
+    assert not observed.get("source_device_id") and observed["default_device_id"] == beta.id, observed
+    print("Native OpenSSH with a linked key authenticates and reports an unbound bridge source", flush=True)
+
     old_epoch = execution["execution_epoch"]
     platform.complete(platform.change(machine + "/stop", "m02-stop", {}, platform.app(machine)))
     platform.complete(platform.change(machine + "/start", "m02-start", {}, platform.app(machine)))
