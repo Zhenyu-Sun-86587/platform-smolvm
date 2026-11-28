@@ -8,6 +8,8 @@ import type { Actions } from "../../main"
 import { Button, Modal } from "../../ui"
 import { CommandPanel } from "../machine/WorkspaceGuide"
 import { fileDigest } from "./digest"
+import type { FileCapabilities } from "../../../../sdk/typescript/src/files"
+import { FileBrowserV2, fileSystem } from "./FileBrowserV2"
 import styles from "./files.module.css"
 
 type Transfer = { mode: "upload"; picked?: File } | { mode: "preview"; path: string; contents: string; editable: boolean }
@@ -79,7 +81,51 @@ async function readText(response: Response, max: number) {
   }
 }
 
-export function Files({ machine, actions }: { machine: Machine; actions: Actions }) {
+export function Files(props: { machine: Machine; actions: Actions }) {
+  return <FileViews key={props.machine.machine_id} {...props} />
+}
+
+function FileViews({ machine, actions }: { machine: Machine; actions: Actions }) {
+  const current = execution(machine)
+  const power = machinePowerState(machine)
+  const [saved, setSaved] = useState(false)
+  const [probe, setProbe] = useState<{ current: string; capability?: FileCapabilities; error?: unknown }>()
+  const [attempt, retry] = useState(0)
+
+  useEffect(() => {
+    if (fixtureScene || saved || power !== "running") return
+    const request = new AbortController()
+    void fileSystem.capabilities(machine.machine_id, request.signal)
+      .then(capability => { if (!request.signal.aborted) setProbe({ current, capability }) })
+      .catch(error => {
+        if (request.signal.aborted) return
+        const legacy = error instanceof PlatformError && (error.status === 404 || error.status === 405 ||
+          error.code === "CAPABILITY_UNSUPPORTED")
+        setProbe(legacy ? { current } : { current, error })
+      })
+    return () => request.abort()
+  }, [current, power, saved, attempt])
+
+  if (fixtureScene) return <LegacyFiles machine={machine} actions={actions} />
+  const detected = probe?.current === current ? probe : undefined
+  return <div className={styles.files}>
+    <div className={styles.actions} aria-label="File source">
+      <Button size="sm" aria-pressed={!saved} onClick={() => setSaved(false)}>Live Guest</Button>
+      <Button size="sm" aria-pressed={saved} onClick={() => setSaved(true)}>Saved capture</Button>
+    </div>
+    {saved ? <FileBrowserV2 key="saved" machine={machine} saved />
+      : power === "running" && !detected ? <p role="status">Checking Guest file capabilities…</p>
+      : detected?.error ? <>
+        <Callout error={detected.error} />
+        <Button size="sm" onClick={() => { setProbe(undefined); retry(previous => previous + 1) }}>Retry file capabilities</Button>
+      </>
+      : power === "running" && detected?.capability?.version === 2
+        ? <FileBrowserV2 key={current} machine={machine} capability={detected.capability} saved={false} />
+        : <LegacyFiles machine={machine} actions={actions} />}
+  </div>
+}
+
+function LegacyFiles({ machine, actions }: { machine: Machine; actions: Actions }) {
   const current = execution(machine)
   const initial = useRef(current)
   return <Browser key={current} machine={machine} actions={actions} current={current} autoload={initial.current === current} />

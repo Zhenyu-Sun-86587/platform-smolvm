@@ -50,3 +50,30 @@
   .table th:nth-child(4), .table td:nth-child(4), .table th:nth-child(5), .table td:nth-child(5) { display: none; }
   .pathBar input { font-size: 16px; min-height: 30px; }
 }
+
+.table tr[data-cut="true"] .entry { opacity: .62; }
+.table tr[data-target="true"] td { background: #313148; }
+.transferStatus {
+  border: 1px solid var(--border, #3f3f46);
+  border-radius: 6px;
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  font-size: 12px;
+}
+.transferStatus > ul { display: grid; gap: 6px; margin: 0; padding-left: 18px; }
+.transferStatus li { overflow-wrap: anywhere; }
+.transferStatus li > button { margin-inline-start: 6px; }
+.contextMenu {
+  position: fixed;
+  z-index: 10;
+  display: grid;
+  min-width: 150px;
+  max-width: min(210px, 100vw);
+  padding: 5px;
+  border: 1px solid var(--border, #3f3f46);
+  border-radius: 6px;
+  background: #191a21;
+  box-shadow: 0 8px 20px #0006;
+}
+.contextMenu button { justify-content: flex-start; }
