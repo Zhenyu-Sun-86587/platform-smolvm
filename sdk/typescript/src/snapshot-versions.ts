@@ -46,6 +46,20 @@ export type SnapshotRecord = Snapshot & SnapshotStorage
 export class SnapshotVersionsResource {
   constructor(private readonly client: Client) {}
 
+  list(machineId?: string, signal?: AbortSignal) {
+    return this.client.pages<SnapshotRecord>(machineId ? "machines/" + encodeURIComponent(machineId) + "/snapshots" : "snapshots",
+      100, signal)
+  }
+
+  get(id: string, signal?: AbortSignal) {
+    return this.client.get<SnapshotRecord>("snapshots/" + encodeURIComponent(id), signal)
+  }
+
+  async delete(id: string, options: WriteOptions = {}) {
+    const revision = options.revision ?? (await this.get(id, options.signal)).revision
+    return this.client.mutate("snapshots/" + encodeURIComponent(id), {}, { ...options, method: "DELETE", revision })
+  }
+
   versions(name: string, signal?: AbortSignal) {
     return this.client.get<SnapshotVersions>("snapshot-names/" + encodeURIComponent(name) + "/versions", signal)
   }

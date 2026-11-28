@@ -1,0 +1,291 @@
+import type {
+  Client, CreateMachine, ForkBatch, GuestFileEntry, GuestFileUpload, Machine, MachineWriteOptions,
+  MemoryForkBackend, Operation, Page, Task, TaskSpec, WriteOptions,
+} from "./index.js"
+import { machine, task } from "./index.js"
+import { PlatformError } from "./errors.js"
+import { checkedInteger, decodeBytes, observeUntil, query, retryRead } from "./streaming.js"
+import type { WaitOptions } from "./streaming.js"
+import { pause } from "./transport.js"
+
+export interface PageOptions { cursor?: string; limit?: number; signal?: AbortSignal }
+export type PowerAction = "start" | "stop" | "pause" | "resume" | "wake" | "standby" | "hibernate"
+
+export class MachinesResource {
+  constructor(private readonly client: Client) {}
+  get files() { return this.client.files }
+  get tasks() { return this.client.tasks }
+  get execs() { return this.client.execs }
+  create(spec: CreateMachine, options?: WriteOptions) { return this.client.createMachine(spec, options) }
+  get(id: string, signal?: AbortSignal) { return this.client.getMachine(id, signal) }
+  list(signal?: AbortSignal) { return this.client.listMachines(signal) }
+  listPage(options?: PageOptions) { return this.client.page<Machine>("machines", options) }
+  power(id: string, action: PowerAction, options?: MachineWriteOptions) {
+    return this.client.changePower(id, action, options)
+  }
+  delete(id: string, options?: MachineWriteOptions) { return this.client.deleteMachine(id, options) }
+  fork(id: string, name: string, options?: MachineWriteOptions & { requireIndependent?: boolean; memoryForkBackend?: MemoryForkBackend }) {
+    return this.client.fork(id, name, options)
+  }
+  forkBatch(id: string, spec: ForkBatch, options?: MachineWriteOptions) {
+    return this.client.forkBatch(id, spec, options)
+  }
+}
+
+export class OperationsResource {
+  constructor(private readonly client: Client) {}
+  get(id: string, signal?: AbortSignal) { return this.client.getOperation(id, signal) }
+  list(signal?: AbortSignal) { return this.client.pages<Operation>("operations", 100, signal) }
+  listPage(options?: PageOptions) { return this.client.page<Operation>("operations", options) }
+  wait(id: string, options?: WaitOptions<Operation>) { return this.client.waitOperation(id, options) }
+  waitSuccess(id: string, options?: WaitOptions<Operation>) {
+    return this.client.waitOperationSuccess(id, options)
+  }
+  cancel(id: string, options?: WriteOptions) { return this.client.cancelOperation(id, options) }
+}
+
+export interface TaskOutputOptions {
+  stream?: "stdout" | "stderr"
+  offset?: number
+  limit?: number
+  signal?: AbortSignal
+}
+
+export interface TaskOutput {
+  start: number
+  end: number
+  next: number
+  gap: boolean
+  complete: boolean
+  dropped: number
+  bytes: Uint8Array
+}
+
+const taskFinished = new Set<Task["state"]>(["succeeded", "failed", "cancelled", "interrupted"])
+
+export class TasksResource {
+  constructor(private readonly client: Client) {}
+  start(id: string, spec: TaskSpec, options?: MachineWriteOptions) { return this.client.startTask(id, spec, options) }
+  get(id: string, signal?: AbortSignal) { return this.client.getTask(id, signal) }
+  list(id: string, signal?: AbortSignal) { return this.client.pages<Task>(machine(id) + "/tasks", 100, signal) }
+  listPage(id: string, options?: PageOptions) { return this.client.page<Task>(machine(id) + "/tasks", options) }
+  wait(id: string, options?: WaitOptions<Task>) {
+    return observeUntil("task", id, signal => this.get(id, signal), value => taskFinished.has(value.state), options)
+  }
+  cancel(id: string, graceSeconds = 5, options?: WriteOptions) {
+    return this.client.cancelTask(id, graceSeconds, options)
+  }
+
+  async readOutput(id: string, { stream = "stdout", offset = 0, limit = 65536, signal }: TaskOutputOptions = {}) {
+    const output = await this.client.get<Omit<TaskOutput, "bytes"> & { data_base64?: string }>(
+      query(task(id) + "/output", {
+        stream, offset: String(checkedInteger(offset, "offset")), limit: String(checkedInteger(limit, "limit", 1, 65536)),
+      }), signal)
+    const { data_base64, ...metadata } = output
+    const bytes = decodeBytes(data_base64)
+    if (!Number.isSafeInteger(output.next) || output.next < offset || (bytes.length && output.next === offset)) {
+      throw new Error("Invalid task output cursor")
+    }
+    return { ...metadata, bytes }
+  }
+
+  async *output(id: string, options: TaskOutputOptions = {}): AsyncGenerator<TaskOutput> {
+    let offset = options.offset ?? 0
+    for (;;) {
+      const page = await retryRead(() => this.readOutput(id, { ...options, offset }), options.signal)
+      if (page.bytes.length || page.gap || page.next !== offset || page.complete) yield page
+      offset = page.next
+      if (page.complete) return
+      if (!page.bytes.length) await pause(400, options.signal)
+    }
+  }
+}
+
+export interface ExecSpec {
+  argv: string[]
+  cwd?: string
+  user?: string
+  env?: Record<string, string>
+  tty?: boolean
+  interactive?: boolean
+  cols?: number
+  rows?: number
+  wait_seconds?: number
+  timeout_seconds?: number
+}
+
+export interface ExecFrame { stream: "stdout" | "stderr" | "pty"; offset: number; data: string }
+export interface ExecSession {
+  exec_id: string
+  machine_id: string
+  state: string
+  error?: string
+  exit_code?: number | null
+  output: ExecFrame[]
+  next: number
+  retained_from: number
+  end: number
+  gap?: { from: number; to: number }
+  stdin_seq: number
+  done: boolean
+  environment_revision?: unknown
+}
+
+export interface ExecListItem {
+  exec_id: string
+  machine_id: string
+  state: string
+  exit_code?: number | null
+  environment_revision?: unknown
+}
+
+export type ExecOutput = Omit<ExecSession, "output"> & {
+  output: (Omit<ExecFrame, "data"> & { bytes: Uint8Array })[]
+}
+export interface ExecOutputOptions { cursor?: number; limit?: number; signal?: AbortSignal }
+
+export class ExecsResource {
+  constructor(private readonly client: Client) {}
+  start(id: string, spec: ExecSpec, options?: WriteOptions) { return this.client.startExec(id, spec, options) }
+  get(id: string, signal?: AbortSignal) { return this.client.get<ExecSession>("execs/" + encodeURIComponent(id), signal) }
+  list(id: string, signal?: AbortSignal) { return this.client.pages<ExecListItem>(machine(id) + "/execs", 100, signal) }
+  listPage(id: string, options?: PageOptions) { return this.client.page<ExecListItem>(machine(id) + "/execs", options) }
+  wait(id: string, options?: WaitOptions<ExecSession>) {
+    return observeUntil("exec", id, signal => this.get(id, signal), value => value.done, options)
+  }
+  terminate(id: string, signal?: AbortSignal) { return this.client.terminateExec(id, signal) }
+
+  async readOutput(id: string, { cursor = 0, limit = 65536, signal }: ExecOutputOptions = {}): Promise<ExecOutput> {
+    const view = await this.client.get<ExecSession>(query("execs/" + encodeURIComponent(id) + "/output", {
+      cursor: String(checkedInteger(cursor, "cursor")), limit: String(checkedInteger(limit, "limit", 1, 512 << 10)),
+    }), signal)
+    if (!Number.isSafeInteger(view.next) || view.next < cursor || (view.output.length && view.next === cursor)) {
+      throw new Error("Invalid exec output cursor")
+    }
+    return {
+      ...view,
+      output: view.output.map(({ data, ...frame }) => ({ ...frame, bytes: decodeBytes(data) })),
+    }
+  }
+
+  async *output(id: string, options: ExecOutputOptions = {}): AsyncGenerator<ExecOutput> {
+    let cursor = options.cursor ?? 0
+    for (;;) {
+      const page = await retryRead(() => this.readOutput(id, { ...options, cursor }), options.signal)
+      const done = page.done && page.next >= page.end
+      if (page.output.length || page.gap || page.next !== cursor || done) yield page
+      cursor = page.next
+      if (done) return
+      if (!page.output.length) await pause(350, options.signal)
+    }
+  }
+
+  attach(id: string, signal?: AbortSignal) {
+    const path = "execs/" + encodeURIComponent(id)
+    return this.client.browserSocket(path + "/attach", path + "/attach-ticket", "sandbox.terminal.v1", signal)
+  }
+}
+
+const maxFileSkip = 16 << 20
+const maxFileRead = 1 << 20
+export const maxUploadBytes = 64 << 20
+
+export interface FileReadOptions { offset?: number; length?: number; signal?: AbortSignal }
+export interface FileRead {
+  offset: number
+  nextOffset: number
+  complete: boolean
+  bytes: Uint8Array
+  source: "http-range" | "live-stream"
+}
+export type FileUploadOptions = Omit<WriteOptions, "method">
+
+function fileEndpoint(id: string, path: string) { return query(machine(id) + "/files", { path }) }
+
+export class FilesResource {
+  constructor(private readonly client: Client) {}
+  list(id: string, path?: string, signal?: AbortSignal) { return this.client.listFiles(id, path, signal) }
+  listPage(id: string, path?: string, options?: PageOptions) {
+    const endpoint = machine(id) + "/files/list"
+    return this.client.page<GuestFileEntry>(path === undefined ? endpoint : query(endpoint, { path }), options)
+  }
+  download(id: string, path: string, signal?: AbortSignal) { return this.client.downloadFile(id, path, signal) }
+  upload(id: string, path: string, data: Blob | ReadableStream<Uint8Array>, options?: FileUploadOptions) {
+    if (data instanceof Blob && data.size > maxUploadBytes) throw new RangeError("File uploads are limited to 64 MiB")
+    return this.client.upload<GuestFileUpload>(fileEndpoint(id, path),
+      data instanceof Blob ? data : limitUpload(data), options)
+  }
+
+  async read(id: string, path: string, { offset = 0, length = 65536, signal }: FileReadOptions = {}): Promise<FileRead> {
+    checkedInteger(offset, "offset", 0, Number.MAX_SAFE_INTEGER - maxFileRead)
+    checkedInteger(length, "length", 1, maxFileRead)
+    const last = offset + length - 1
+    const headers = new Headers({ Range: `bytes=${offset}-${last}` })
+    const response = await this.client.response(fileEndpoint(id, path), { headers, signal })
+    const reader = response.body?.getReader()
+    try {
+      let skip = offset
+      let total: number | undefined
+      const source = response.status === 206 ? "http-range" : "live-stream"
+      if (source === "http-range") {
+        const range = /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(response.headers.get("Content-Range") ?? "")
+        if (!range || Number(range[1]) !== offset || Number(range[2]) < offset || Number(range[2]) > last) {
+          throw new Error("Invalid file Content-Range")
+        }
+        total = range[3] === "*" ? undefined : checkedInteger(Number(range[3]), "file size", Number(range[2]) + 1)
+        length = Number(range[2]) - offset + 1
+        skip = 0
+      } else if (skip > maxFileSkip) {
+        throw new PlatformError(0, {
+          code: "CAPABILITY_UNSUPPORTED", capability: "files.range",
+          message: "The live file endpoint supports local offsets up to 16 MiB",
+        })
+      }
+      const bytes = new Uint8Array(length)
+      let used = 0
+      let complete = !reader
+      while (reader && used < length) {
+        const next = await reader.read()
+        if (next.done) {
+          if (source === "http-range") throw new Error("File range ended before all declared bytes arrived")
+          complete = true
+          break
+        }
+        const start = Math.min(skip, next.value.length)
+        skip -= start
+        const selected = next.value.subarray(start, start + length - used)
+        bytes.set(selected, used)
+        used += selected.length
+        const hasRemainder = start + selected.length < next.value.length
+        if (hasRemainder && source === "http-range") throw new Error("File response exceeded the declared Content-Range")
+        if (hasRemainder) {
+          return { offset, nextOffset: offset + used, complete: false, bytes, source }
+        }
+      }
+      if (source === "http-range" && used !== length) {
+        throw new Error("File range ended before all declared bytes arrived")
+      }
+      if (source === "live-stream" && reader && used === length && !complete) {
+        complete = (await reader.read()).done
+      }
+      const nextOffset = offset + used
+      return { offset, nextOffset, complete: complete || nextOffset === total, bytes: bytes.subarray(0, used), source }
+    } finally {
+      if (reader) {
+        await reader.cancel().catch(() => {})
+        reader.releaseLock()
+      }
+    }
+  }
+}
+
+function limitUpload(source: ReadableStream<Uint8Array>) {
+  let size = 0
+  return source.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, writer) {
+      size += chunk.byteLength
+      if (size > maxUploadBytes) throw new RangeError("File uploads are limited to 64 MiB")
+      writer.enqueue(chunk)
+    },
+  }))
+}

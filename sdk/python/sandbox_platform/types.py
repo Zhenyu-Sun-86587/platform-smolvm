@@ -303,3 +303,73 @@ class Snapshot(TypedDict, total=False):
     capture_mode: Literal["vm", "managed_tasks"]
     capture_summary: CaptureSummary
     vm_provenance: dict[str, str]
+
+
+class TaskLogIndex(TypedDict, total=False):
+    committed_to: int
+    dropped: int
+    retained_from: int
+
+
+class Task(TypedDict, total=False):
+    id: str
+    run_id: str
+    machine_id: str
+    task_namespace: str
+    binding_generation: int
+    state: str
+    reason: str
+    exit_code: int
+    signal: str
+    created_at: str
+    observed_at: str
+    stdout: TaskLogIndex
+    stderr: TaskLogIndex
+    environment_revision: dict[str, object]
+
+
+class TaskOutput(TypedDict):
+    data_base64: str | None
+    start: int
+    end: int
+    next: int
+    gap: bool
+    complete: bool
+    dropped: int
+
+
+class ExecChunk(TypedDict):
+    stream: str
+    offset: int
+    data: str
+
+
+ExecGap = TypedDict("ExecGap", {"from": int, "to": int})
+
+
+class ExecResult(TypedDict, total=False):
+    exec_id: str
+    machine_id: str
+    state: str
+    error: str
+    exit_code: int
+    output: list[ExecChunk]
+    next: int
+    retained_from: int
+    end: int
+    gap: ExecGap
+    stdin_seq: int
+    done: bool
+    environment_revision: dict[str, object]
+
+
+class GuestIdentity(TypedDict):
+    version: int
+    machine_id: str
+    worker_id: str
+    binding_id: str
+    binding_generation: int
+    incarnation_id: str
+    execution_epoch: int
+    expires_at: str
+    actions: list[str]
