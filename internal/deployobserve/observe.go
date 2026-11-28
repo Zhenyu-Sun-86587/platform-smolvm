@@ -92,11 +92,12 @@ type Observation struct {
 
 type Install struct {
 	Evidence
-	Revision     string `json:"revision,omitempty"`
-	Release      string `json:"release,omitempty"`
-	ConfigDigest string `json:"config_digest,omitempty"`
-	BundleDigest string `json:"bundle_digest,omitempty"`
-	ReaderID     string `json:"reader_id,omitempty"`
+	Revision      string `json:"revision,omitempty"`
+	Release       string `json:"release,omitempty"`
+	ReleaseDigest string `json:"release_digest,omitempty"`
+	ConfigDigest  string `json:"config_digest,omitempty"`
+	BundleDigest  string `json:"bundle_digest,omitempty"`
+	ReaderID      string `json:"reader_id,omitempty"`
 }
 
 type Lock struct {
@@ -389,13 +390,15 @@ func observeInstall(marker, root string) Install {
 	}
 	if len(bytes.TrimSpace(raw)) != 0 {
 		var state struct {
-			Revision     string `json:"revision"`
-			Release      string `json:"release"`
-			ConfigDigest string `json:"config_digest"`
-			BundleDigest string `json:"bundle_digest"`
-			ReaderID     string `json:"state_reader_id"`
+			Revision      string `json:"revision"`
+			Release       string `json:"release"`
+			ReleaseDigest string `json:"release_digest"`
+			ConfigDigest  string `json:"config_digest"`
+			BundleDigest  string `json:"bundle_digest"`
+			ReaderID      string `json:"state_reader_id"`
 		}
 		if json.Unmarshal(raw, &state) != nil || strings.TrimSpace(state.Revision) == "" ||
+			(state.ReleaseDigest != "" && !validDigest(state.ReleaseDigest)) ||
 			(state.ConfigDigest != "" && !validDigest(state.ConfigDigest)) ||
 			(state.BundleDigest != "" && !validDigest(state.BundleDigest)) ||
 			(state.BundleDigest == "") != (state.ReaderID == "") {
@@ -403,7 +406,7 @@ func observeInstall(marker, root string) Install {
 			return out
 		}
 		return Install{Evidence: Evidence{State: Present}, Revision: state.Revision, Release: state.Release,
-			ConfigDigest: state.ConfigDigest, BundleDigest: state.BundleDigest, ReaderID: state.ReaderID}
+			ReleaseDigest: state.ReleaseDigest, ConfigDigest: state.ConfigDigest, BundleDigest: state.BundleDigest, ReaderID: state.ReaderID}
 	}
 	// The legacy installer writes an empty .installed marker and atomically
 	// selects the release through current. Its version is the exposed revision.

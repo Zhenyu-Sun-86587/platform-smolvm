@@ -2,6 +2,8 @@ package deploy
 
 import (
 	"context"
+	"errors"
+	"path"
 	"slices"
 	"strings"
 )
@@ -20,6 +22,7 @@ type Plan struct {
 	ConfigDigest    string       `json:"config_digest"`
 	EvidenceDigest  string       `json:"evidence_digest"`
 	InstallRevision string       `json:"install_revision"`
+	Release         *ReleasePin  `json:"release_manifest,omitempty"`
 	Executable      bool         `json:"executable"`
 	ClusterLock     ClusterLock  `json:"cluster_lock"`
 	Targets         []TargetPlan `json:"targets"`
@@ -36,6 +39,7 @@ type TargetPlan struct {
 	RetainReaders    []ReaderRetention `json:"retain_readers"`
 	Restart          string            `json:"restart"`
 	WorkerMigration  string            `json:"worker_migration,omitempty"`
+	Units            []UnitObservation `json:"observed_units,omitempty"`
 }
 
 type Change struct {
@@ -66,6 +70,18 @@ func BuildPlan(ctx context.Context, config Config, selection Selection, observer
 	if err != nil {
 		return Plan{}, InputError{err.Error()}
 	}
+	var release *ReleaseManifest
+	var releaseErr error
+	if config.Release != nil {
+		verified, err := verifyRelease(ctx, config.Release.Path, config.Release.Digest)
+		releaseErr = err
+		if err == nil {
+			release = &verified
+		}
+		if ctx.Err() != nil {
+			return Plan{}, ctx.Err()
+		}
+	}
 	inventory, err := buildInventory(ctx, config, selection, observer)
 	if err != nil {
 		return Plan{}, err
@@ -78,9 +94,12 @@ func BuildPlan(ctx context.Context, config Config, selection Selection, observer
 		return Plan{}, err
 	}
 	result := Plan{Format: Format, ConfigDigest: inventory.ConfigDigest, EvidenceDigest: evidenceDigest,
-		InstallRevision: config.InstallRevision, ClusterLock: inventory.ClusterLock, Findings: inventory.Findings}
+		InstallRevision: config.InstallRevision, Release: config.Release, ClusterLock: inventory.ClusterLock, Findings: inventory.Findings}
+	if releaseErr != nil {
+		result.Findings = append(result.Findings, Finding{"release_verification_failed", SeverityBlocker, "", config.Release.Path, releaseErr.Error()})
+	}
 	for _, item := range inventory.Targets {
-		t, findings := planTarget(config, inventory.Targets, inventory.RestrictedBundles, item)
+		t, findings := planTarget(config, inventory.Targets, inventory.RestrictedBundles, item, release)
 		result.Targets = append(result.Targets, t)
 		result.Findings = append(result.Findings, findings...)
 	}
@@ -90,7 +109,30 @@ func BuildPlan(ctx context.Context, config Config, selection Selection, observer
 	return result, err
 }
 
-func planTarget(config Config, targets []InventoryTarget, restrictedBundles []string, item InventoryTarget) (TargetPlan, []Finding) {
+// ValidatePlanDigest verifies the canonical reviewed plan with its digest field omitted.
+func ValidatePlanDigest(plan Plan) error {
+	expected := plan.Digest
+	plan.Digest = ""
+	actual, err := digestJSON(plan)
+	if err != nil {
+		return err
+	}
+	if !digestPattern.MatchString(expected) || actual != expected {
+		return errors.New("deployment plan digest differs")
+	}
+	return nil
+}
+
+// ConfigDigest identifies normalized deployment configuration.
+func ConfigDigest(config Config) (string, error) {
+	normalized, err := normalizeConfig(config)
+	if err != nil {
+		return "", InputError{err.Error()}
+	}
+	return digestJSON(normalized)
+}
+
+func planTarget(config Config, targets []InventoryTarget, restrictedBundles []string, item InventoryTarget, release *ReleaseManifest) (TargetPlan, []Finding) {
 	t, o := item.Desired, item.Observed
 	plan := TargetPlan{Desired: t, ObservedRevision: o.Install.Revision, RetainReaders: []ReaderRetention{}, Restart: "none"}
 	var findings []Finding
@@ -99,6 +141,14 @@ func planTarget(config Config, targets []InventoryTarget, restrictedBundles []st
 	} else {
 		plan.InstallAction = fileAction(o.Install.State, o.Install.Revision, config.InstallRevision)
 	}
+	if release != nil && plan.InstallAction == ActionUnchanged && !installedReleaseMatches(o.Install, t, release.Version, config.Release.Digest) {
+		plan.InstallAction = ActionBlocked
+		findings = append(findings, Finding{"install_revision_reused", SeverityBlocker, t.ID, t.Paths.InstallState,
+			"Select a new install_revision when the release, role configuration or RuntimeBundle changes."})
+	}
+	if release != nil {
+		plan.Units = o.Units
+	}
 	for i, spec := range managedPaths(t) {
 		p := o.Paths[i]
 		change := makeChange(p, spec.digest)
@@ -106,10 +156,20 @@ func planTarget(config Config, targets []InventoryTarget, restrictedBundles []st
 			change.Action = ActionBlocked
 			findings = append(findings, unmanagedFile(t, change.Path))
 		}
-		if spec.kind == "artifact" && (change.Action == ActionCreate || change.Action == ActionUpdate) {
+		stagedArtifact := false
+		if spec.kind == "artifact" && release != nil {
+			artifact := slices.IndexFunc(t.Artifacts, func(a Artifact) bool { return a.Path == p.Path })
+			_, stagedArtifact = release.ArtifactPath(t, t.Artifacts[artifact])
+		}
+		if spec.kind == "artifact" && !stagedArtifact && (change.Action == ActionCreate || change.Action == ActionUpdate || release != nil) {
 			change.Action = ActionBlocked
 			findings = append(findings, Finding{"pinned_artifact_unavailable", SeverityBlocker, t.ID, p.Path,
 				"Stage the release artifact matching the configured digest before proceeding."})
+		}
+		if spec.kind == "configuration" && config.Release != nil && change.Action != ActionUnchanged {
+			change.Action = ActionBlocked
+			findings = append(findings, Finding{"role_configuration_not_staged", SeverityBlocker, t.ID, p.Path,
+				"Stage role configuration on the target with the exact configured digest before reviewing an installation."})
 		}
 		plan.Changes = append(plan.Changes, change)
 		if spec.kind == "overlay_configuration" && p.State == Missing {
@@ -120,6 +180,14 @@ func planTarget(config Config, targets []InventoryTarget, restrictedBundles []st
 	for i, u := range o.Units {
 		digest := t.Units[i].Digest
 		unitPath := unitPath(t, u.Name)
+		if release != nil {
+			pinned := release.unitDigest(t, u.Name)
+			if pinned == "" || (digest != "" && digest != pinned) {
+				findings = append(findings, Finding{"release_unit_mismatch", SeverityBlocker, t.ID, unitPath,
+					"The configured systemd unit and digest must match a role unit supplied in the pinned release."})
+			}
+			digest = pinned
+		}
 		action := fileAction(u.State, u.Digest, digest)
 		if o.Install.State == Missing && (u.Activity == "active" || u.Activity == "transitioning" ||
 			(u.State == Present && (digest == "" || action == ActionUpdate))) {
@@ -135,7 +203,8 @@ func planTarget(config Config, targets []InventoryTarget, restrictedBundles []st
 			(o.Install.BundleDigest != t.Bundle.Digest || o.Install.ReaderID != t.Bundle.ReaderID) {
 			action = ActionUpdate
 		}
-		if b.State == Missing {
+		stagedBundle := release != nil && matchesReleaseBundle(t, release.RuntimeBundle)
+		if b.State == Missing && !stagedBundle {
 			action = ActionBlocked
 			findings = append(findings, Finding{"pinned_runtime_bundle_unavailable", SeverityBlocker, t.ID, b.Path,
 				"Stage and verify the configured RuntimeBundle and exact reader before proceeding."})
@@ -156,10 +225,9 @@ func planTarget(config Config, targets []InventoryTarget, restrictedBundles []st
 			findings = append(findings, Finding{"worker_feature_schema", SeverityBlocker, t.ID, t.Paths.WorkerDB,
 				"Selected saved-file and Bucket features require Worker schema 35 or later."})
 		}
-		if t.Worker.BucketStorage != nil {
-			findings = append(findings, Finding{"bucket_storage_production_unverified", SeverityBlocker, t.ID, "",
-				"Production Bucket broker lifecycle, conversion and remote commit remain to be verified for this release."})
-		}
+	}
+	if release != nil {
+		findings = append(findings, checkReleaseTarget(config, release, t)...)
 	}
 	for _, ref := range o.ReaderReferences {
 		retention := retainReader(targets, restrictedBundles, t, ref)
@@ -206,6 +274,55 @@ func planTarget(config Config, targets []InventoryTarget, restrictedBundles []st
 		}
 	}
 	return plan, findings
+}
+
+func (m ReleaseManifest) unitDigest(target Target, unit string) string {
+	source := ReleaseUnitPath(unit)
+	if !slices.Contains(m.Roles[target.Role], source) {
+		return ""
+	}
+	for _, file := range m.Files {
+		if file.Path == source {
+			return "sha256:" + file.SHA256
+		}
+	}
+	return ""
+}
+
+func matchesReleaseBundle(target Target, bundle ReleaseBundle) bool {
+	return target.Bundle != nil && target.Paths.BundleHistory != "" && target.Bundle.Digest == bundle.Digest &&
+		target.Bundle.ReaderID == bundle.ReaderID && target.Bundle.Manifest ==
+		path.Join(target.Paths.BundleHistory, strings.TrimPrefix(bundle.Digest, "sha256:"), path.Base(bundle.Manifest))
+}
+
+func checkReleaseTarget(config Config, release *ReleaseManifest, t Target) []Finding {
+	var findings []Finding
+	add := func(code, subject, message string) {
+		findings = append(findings, Finding{code, SeverityBlocker, t.ID, subject, message})
+	}
+	if t.Role == Control && config.PlatformSchema != release.PlatformSchema ||
+		t.Role == Worker && config.WorkerSchema != release.WorkerSchema {
+		add("release_schema_mismatch", "", "Configure the exact schema version supported by the pinned release for this role.")
+	}
+	if t.Role == Worker && !matchesReleaseBundle(t, release.RuntimeBundle) {
+		add("release_runtime_bundle_mismatch", t.Bundle.Manifest, "Configure the release RuntimeBundle, exact reader and digest-addressed history path.")
+	}
+	if t.Role != Worker && t.Bundle != nil {
+		add("release_runtime_bundle_role", t.Bundle.Manifest, "The pinned release installs RuntimeBundles on the Worker role.")
+	}
+	for _, template := range releaseRoleUnits[t.Role] {
+		required := roleUnitName(template, t.Paths.Root)
+		if !slices.ContainsFunc(t.Units, func(u ManagedUnit) bool { return u.Name == required }) {
+			add("release_unit_instance_required", required, "Configure the managed role unit instance for this target root.")
+		}
+	}
+	for _, unit := range t.Units {
+		template := path.Base(ReleaseUnitPath(unit.Name))
+		if strings.Contains(template, "@") && unit.Name != roleUnitName(template, t.Paths.Root) {
+			add("release_unit_instance_mismatch", unit.Name, "The unit instance must identify the managed role environment under this target root.")
+		}
+	}
+	return findings
 }
 
 func unmanagedFile(t Target, subject string) Finding {

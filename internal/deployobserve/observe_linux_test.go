@@ -165,6 +165,42 @@ func TestPlatformCurrentSchemaAndStandaloneReaderSecurity(t *testing.T) {
 	}
 }
 
+func TestWorkerSchema39UnresolvedMigrationRetainsItsReader(t *testing.T) {
+	root := t.TempDir()
+	dbPath := filepath.Join(root, "worker.sqlite")
+	history := filepath.Join(root, "bundles")
+	old := writeBundle(t, history, "reader:worker-old", "legacy runtime")
+	createWorkerCatalog(t, dbPath, old.Digest)
+	db := openTestDB(t, dbPath)
+	defer db.Close()
+	execTestSQL(t, db, `PRAGMA user_version=39;
+		UPDATE executions SET phase='exited';
+		CREATE TABLE bucket_block_bases(resource_id,bundle_digest);
+		CREATE TABLE machine_migrations(migration_id,ticket_json,side,state)`)
+	ticket, err := json.Marshal(map[string]map[string]string{
+		"target": {"bundle_digest": old.Digest, "reader_id": old.ReaderID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execTestSQL(t, db, "INSERT INTO machine_migrations VALUES ('held-target',?,'target','ready')", string(ticket))
+	target := Target{ID: "worker-fixture", Role: "worker", Paths: Paths{WorkerDB: dbPath, BundleHistory: history}}
+	observed, err := Observe(t.Context(), target)
+	if err != nil || observed.WorkerSchema == nil || observed.WorkerSchema.State != Present || observed.WorkerSchema.Version != 39 ||
+		observed.WorkerActivity != "active" || !slices.ContainsFunc(observed.ReaderReferences, func(ref Reference) bool {
+		return ref.Kind == "worker-migration-target" && ref.ID == "held-target" && ref.BundleDigest == old.Digest && ref.ReaderID == old.ReaderID
+	}) {
+		t.Fatalf("pending migration did not pin its reader: %v, %+v", err, observed)
+	}
+	execTestSQL(t, db, "UPDATE machine_migrations SET state='complete'")
+	observed, err = Observe(t.Context(), target)
+	if err != nil || observed.WorkerActivity != "idle" || slices.ContainsFunc(observed.ReaderReferences, func(ref Reference) bool {
+		return ref.Kind == "worker-migration-target"
+	}) {
+		t.Fatalf("terminal migration kept Worker active: %v, %+v", err, observed)
+	}
+}
+
 func TestBundleVerificationRejectsTamperingAndReaderMismatch(t *testing.T) {
 	bundle := writeBundle(t, t.TempDir(), "pinned-reader", "fixture")
 	if result := observeBundle(t.Context(), bundle.Manifest, &bundle, true); result.State != Present {

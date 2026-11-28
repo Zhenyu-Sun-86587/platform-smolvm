@@ -153,17 +153,30 @@ func platformCatalog(ctx context.Context, db *sql.DB, out *catalogObservation) e
 		  COALESCE(json_extract(b.manifest_json,'$.contracts.state_reader_id'),''), v.worker_id
 		  FROM saved_file_views v JOIN runtime_bundles b ON b.id=v.runtime_bundle_id`)
 	}
+	if version >= 1044 {
+		queries = append(queries, `SELECT 'migration-source', operation_id,
+		   json_extract(ticket_json,'$.source.bundle_digest'), json_extract(ticket_json,'$.source.reader_id'), source_worker_id
+		   FROM machine_migrations WHERE phase NOT IN ('aborted','completed')
+		   UNION ALL
+		   SELECT 'migration-target', operation_id,
+		   json_extract(ticket_json,'$.target.bundle_digest'), json_extract(ticket_json,'$.target.reader_id'), target_worker_id
+		   FROM machine_migrations WHERE phase NOT IN ('aborted','completed')`)
+	}
 	return out.readReferences(ctx, db, queries)
 }
 
 func workerCatalog(ctx context.Context, db *sql.DB, out *catalogObservation) error {
 	version := out.Version
-	if version < 1 || version > 38 {
+	if version < 1 || version > 39 {
 		return errors.New("unexpected Worker catalog schema")
 	}
 	var active bool
-	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM executions WHERE phase!='exited'
-		   UNION ALL SELECT 1 FROM operations WHERE phase='NEW')`).Scan(&active)
+	activity := `SELECT EXISTS(SELECT 1 FROM executions WHERE phase!='exited'
+		   UNION ALL SELECT 1 FROM operations WHERE phase='NEW'`
+	if version >= 38 {
+		activity += ` UNION ALL SELECT 1 FROM machine_migrations WHERE state NOT IN ('aborted','resumed','complete')`
+	}
+	err := db.QueryRowContext(ctx, activity+`)`).Scan(&active)
 	if err != nil {
 		return err
 	}
@@ -202,6 +215,11 @@ func workerCatalog(ctx context.Context, db *sql.DB, out *catalogObservation) err
 	}
 	if version >= 35 {
 		queries = append(queries, `SELECT 'worker-bucket-base', resource_id, bundle_digest, '' FROM bucket_block_bases`)
+	}
+	if version >= 38 {
+		queries = append(queries, `SELECT 'worker-migration-' || side, migration_id,
+		   json_extract(ticket_json,'$.' || side || '.bundle_digest'), json_extract(ticket_json,'$.' || side || '.reader_id')
+		   FROM machine_migrations WHERE state NOT IN ('aborted','resumed','complete')`)
 	}
 	return out.readReferences(ctx, db, queries)
 }

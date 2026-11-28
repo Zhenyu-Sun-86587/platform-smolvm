@@ -30,12 +30,13 @@ const (
 )
 
 type Config struct {
-	Format          int      `yaml:"format" json:"format"`
-	InstallRevision string   `yaml:"install_revision" json:"install_revision"`
-	LockTarget      string   `yaml:"cluster_lock_target" json:"cluster_lock_target"`
-	PlatformSchema  int      `yaml:"platform_schema,omitempty" json:"platform_schema,omitempty"`
-	WorkerSchema    int      `yaml:"worker_schema,omitempty" json:"worker_schema,omitempty"`
-	Targets         []Target `yaml:"targets" json:"targets"`
+	Format          int         `yaml:"format" json:"format"`
+	InstallRevision string      `yaml:"install_revision" json:"install_revision"`
+	LockTarget      string      `yaml:"cluster_lock_target" json:"cluster_lock_target"`
+	PlatformSchema  int         `yaml:"platform_schema,omitempty" json:"platform_schema,omitempty"`
+	WorkerSchema    int         `yaml:"worker_schema,omitempty" json:"worker_schema,omitempty"`
+	Release         *ReleasePin `yaml:"release_manifest,omitempty" json:"release_manifest,omitempty"`
+	Targets         []Target    `yaml:"targets" json:"targets"`
 }
 
 type Target struct {
@@ -143,7 +144,7 @@ type Artifact struct {
 
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-var unitPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@:-]{0,199}\.(service|socket|slice|target|timer)$`)
+var unitPattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_.@:-]|\\x[0-9a-f]{2})*\.(service|socket|slice|target|timer)$`)
 var readerPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:+/-]{0,511}$`)
 
 func (t Target) UnitNames() []string {
@@ -200,6 +201,9 @@ func normalizeConfig(config Config) (Config, error) {
 	}
 	if config.PlatformSchema < 0 || config.WorkerSchema < 0 {
 		return Config{}, errors.New("desired database schema versions must be positive when specified")
+	}
+	if config.Release != nil && (!validPath(config.Release.Path) || !digestPattern.MatchString(config.Release.Digest)) {
+		return Config{}, errors.New("release_manifest requires an absolute controller path and SHA-256 pin")
 	}
 	config.Targets = append([]Target(nil), config.Targets...)
 	seen := make(map[string]bool)
@@ -380,7 +384,7 @@ func (t Target) validateManagedFiles() error {
 	}
 	for _, unit := range t.Units {
 		file := path.Join(t.Paths.UnitDir, unit.Name)
-		if !unitPattern.MatchString(unit.Name) || (unit.Digest != "" && !digestPattern.MatchString(unit.Digest)) || files[file] {
+		if len(unit.Name) > 255 || !unitPattern.MatchString(unit.Name) || (unit.Digest != "" && !digestPattern.MatchString(unit.Digest)) || files[file] {
 			return errors.New("expected distinct valid systemd unit names and optional SHA-256 pins")
 		}
 		files[file] = true

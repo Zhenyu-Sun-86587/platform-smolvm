@@ -44,13 +44,14 @@ type Observation struct {
 }
 
 type InstallObservation struct {
-	State        string `json:"state"`
-	Detail       string `json:"detail,omitempty"`
-	Revision     string `json:"revision,omitempty"`
-	Release      string `json:"release,omitempty"`
-	ConfigDigest string `json:"config_digest,omitempty"`
-	BundleDigest string `json:"bundle_digest,omitempty"`
-	ReaderID     string `json:"state_reader_id,omitempty"`
+	State         string `json:"state"`
+	Detail        string `json:"detail,omitempty"`
+	Revision      string `json:"revision,omitempty"`
+	Release       string `json:"release,omitempty"`
+	ReleaseDigest string `json:"release_digest,omitempty"`
+	ConfigDigest  string `json:"config_digest,omitempty"`
+	BundleDigest  string `json:"bundle_digest,omitempty"`
+	ReaderID      string `json:"state_reader_id,omitempty"`
 }
 
 type LockObservation struct {
