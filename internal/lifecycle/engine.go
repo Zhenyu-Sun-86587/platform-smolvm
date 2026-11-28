@@ -107,6 +107,7 @@ type Action struct {
 	CancelTasks        bool                `json:"cancel_tasks,omitempty"`
 }
 type Intent struct {
+	SelfStopped       bool                            `json:"guest_self_stop_confirmed,omitempty"`
 	SourceTaskBinding *tasks.Binding                  `json:"source_task_binding,omitempty"`
 	TaskCredentialID  string                          `json:"task_credential_id,omitempty"`
 	TaskAcceptedPower registry.PowerState             `json:"task_accepted_power,omitempty"`
@@ -314,6 +315,9 @@ func (j *Job) fail(ctx context.Context, err error) error {
 	}
 	unknown := errors.Is(err, rt.ErrUncertain) || j.Written
 	effect := registry.EffectNone
+	if j.Intent.SelfStopped {
+		effect = registry.EffectPartial
+	}
 	fault := map[string]string{"code": code, "message": err.Error()}
 	if errors.Is(err, rt.ErrVolumeRequiresStopped) {
 		fault["reason_code"] = "REQUIRES_STOPPED"

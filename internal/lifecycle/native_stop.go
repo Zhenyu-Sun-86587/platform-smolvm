@@ -29,7 +29,7 @@ func (j *Job) confirmNativeStop(ctx context.Context, receipt rt.OperationReceipt
 	observation.RuntimeIdentity = nil
 	observation.Ports = JSON([]rt.Port{})
 	observation.GuestManagementEvidence = JSON(map[string]any{})
-	return j.Done(ctx, registry.TransitionRequest{
+	step := registry.TransitionRequest{
 		Observation: &observation, Effect: registry.EffectApplied, SourceDisposition: registry.SourceExited, DesiredPower: "stopped",
 		Result: JSON(map[string]any{"machine_id": j.Op.MachineID, "execution_epoch": source.ExecutionEpoch}),
 		Apply: func(ctx context.Context, tx *sql.Tx) error {
@@ -51,5 +51,13 @@ func (j *Job) confirmNativeStop(ctx context.Context, receipt rt.OperationReceipt
 				j.Op.MachineID, j.Binding.Generation, source.IncarnationID, source.ExecutionEpoch)
 			return err
 		},
-	})
+	}
+	if j.Op.Kind == "delete" {
+		j.Intent.SelfStopped = true
+		j.Intent.Stage = "guest_self_stopped"
+		step.State, step.Stage = registry.Observing, j.Intent.Stage
+		step.Effect, step.Dispatch = registry.EffectPartial, JSON(j.Intent)
+		return j.transition(ctx, step)
+	}
+	return j.Done(ctx, step)
 }
