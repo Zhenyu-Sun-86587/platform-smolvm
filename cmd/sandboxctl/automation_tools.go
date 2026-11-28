@@ -103,25 +103,25 @@ func (c *client) automationToolsList(cmd *cobra.Command, toolkit, connection, qu
 
 func (c *client) automationTool() *cobra.Command {
 	cmd := sub("tool TOOLKIT CONNECTION SLUG [--FIELD VALUE...]", "Inspect or invoke a tool using its generated schema flags", nil, func(cmd *cobra.Command, args []string) error {
-		if len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h")) {
-			return cmd.Help()
-		}
-		if len(args) < 3 {
-			return errors.New("provide TOOLKIT CONNECTION SLUG. Append --help for schema and arguments")
-		}
-
-		flags, help, err := c.automationExtractToolFlags(cmd, args[3:])
+		positionals, flags, help, err := c.automationExtractToolFlags(cmd, args)
 		if err != nil {
 			return err
 		}
-		params := url.Values{"toolkit": {args[0]}, "connection": {args[1]}}
+		if len(positionals) == 0 && (help || len(args) == 0) {
+			return cmd.Help()
+		}
+		if len(positionals) != 3 {
+			return errors.New("provide TOOLKIT CONNECTION SLUG. Append --help for schema and arguments")
+		}
+		toolkit, connection, slug := positionals[0], positionals[1], positionals[2]
+		params := url.Values{"toolkit": {toolkit}, "connection": {connection}}
 		var catalogue composio.Catalogue
 		if err := c.get(cmd.Context(), composioAPI+"/catalogue?"+params.Encode(), &catalogue); err != nil {
 			return err
 		}
-		i := slices.IndexFunc(catalogue.Tools, func(tool composio.ToolSchema) bool { return strings.EqualFold(tool.Slug, args[2]) })
+		i := slices.IndexFunc(catalogue.Tools, func(tool composio.ToolSchema) bool { return strings.EqualFold(tool.Slug, slug) })
 		if i < 0 {
-			return fmt.Errorf("tool %q is absent from the %s catalogue", args[2], args[0])
+			return fmt.Errorf("tool %q is absent from the %s catalogue", slug, toolkit)
 		}
 		tool := catalogue.Tools[i]
 		fields, err := automationSchemaFlags(tool)
@@ -147,7 +147,7 @@ func (c *client) automationTool() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		call := composio.ToolCall{Toolkit: args[0], Connection: args[1], SchemaHash: tool.Hash, Arguments: arguments}
+		call := composio.ToolCall{Toolkit: toolkit, Connection: connection, SchemaHash: tool.Hash, Arguments: arguments}
 		var execution composio.ToolExecution
 		raw, err := c.composioMutation(cmd, providerAccountPath(composioAPI+"/tools", tool.Slug, "execute"), call, &execution, "execution")
 		if err != nil {
@@ -167,12 +167,11 @@ func (c *client) automationTool() *cobra.Command {
 	})
 	// These flags are driven by the fetched catalogue, so Cobra does not parse them ahead of RunE.
 	cmd.DisableFlagParsing = true
+	cmd.Long = "Inspect or invoke a tool using catalogue-generated fields. Put connection and Platform options such as --url or --token before TOOLKIT. After SLUG, use schema flags, --arguments, --help or --json."
 	return cmd
 }
 
-func (c *client) automationExtractToolFlags(cmd *cobra.Command, args []string) ([]string, bool, error) {
-	tool := []string{}
-	help := false
+func (c *client) automationExtractToolFlags(cmd *cobra.Command, args []string) (positionals, tool []string, help bool, err error) {
 	global := cmd.InheritedFlags()
 	for i := 0; i < len(args); i++ {
 		name, value, hasValue := strings.Cut(args[i], "=")
@@ -180,8 +179,20 @@ func (c *client) automationExtractToolFlags(cmd *cobra.Command, args []string) (
 			help = true
 			continue
 		}
-		flag := global.Lookup(strings.TrimPrefix(name, "--"))
-		if !strings.HasPrefix(name, "--") || flag == nil {
+		beforeFields := len(positionals) < 3
+		if beforeFields && !strings.HasPrefix(name, "-") {
+			positionals = append(positionals, args[i])
+			continue
+		}
+		key := strings.TrimPrefix(name, "--")
+		flag := global.Lookup(key)
+		// After the slug only these output/recovery flags are reserved.
+		// For example, --token and --url are then schema fields.
+		reserved := key == "json" || key == "idempotency-key" || key == "control-epoch"
+		if !strings.HasPrefix(name, "--") || flag == nil || (!beforeFields && !reserved) {
+			if beforeFields {
+				return nil, nil, false, fmt.Errorf("unexpected option before tool slug: %q", name)
+			}
 			tool = append(tool, args[i])
 			continue
 		}
@@ -192,16 +203,16 @@ func (c *client) automationExtractToolFlags(cmd *cobra.Command, args []string) (
 				i++
 				value = args[i]
 			} else {
-				return nil, false, fmt.Errorf("flag %s requires a value", name)
+				return nil, nil, false, fmt.Errorf("flag %s requires a value", name)
 			}
 		}
 		if err := global.Set(flag.Name, value); err != nil {
-			return nil, false, err
+			return nil, nil, false, err
 		}
 	}
 	c.explicitOrigin = c.explicitOrigin || global.Changed("url")
 	c.explicitProfile = c.explicitProfile || global.Changed("profile")
-	return tool, help, nil
+	return positionals, tool, help, nil
 }
 
 type automationSchemaFlag struct {

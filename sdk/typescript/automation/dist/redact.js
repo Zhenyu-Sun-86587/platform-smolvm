@@ -8,7 +8,7 @@ const markers = [
 ];
 const authorization = /(\b(?:bearer|basic)\s+)[A-Za-z0-9_=+./-]{8,}/gi;
 const urlPassword = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@"'`]+:)[^\s/@"'`]+(?=@)/gi;
-const namedString = /(\b[\w.-]*(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|credential|authorization)[\w.-]*\s*["']?\s*(?::|=(?!=))\s*)(["'`])(?:\\.|(?!\2)[\s\S])*?\2/gi;
+const namedString = /(\b[\w.-]*(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|credential|authorization)[\w.-]*\s*["']?\s*(?::\s*[A-Za-z][\w.<>{}\[\]| &?]*\s*=|:|=(?!=))\s*)(["'`])(?:\\[\s\S]|(?!\2)[^\\])*?(?:\2|$)/gi;
 export function sanitizeAutomationSource(content) {
     for (const pattern of markers)
         content = content.replace(pattern, credential);
