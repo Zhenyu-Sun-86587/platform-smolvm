@@ -12,10 +12,11 @@ import (
 )
 
 type NetworkAttachment struct {
-	Lease         NetworkLease `json:"lease"`
-	RequestDigest string       `json:"request_digest"`
-	NetworkID     string       `json:"network_id"`
-	DNSName       string       `json:"dns_name"`
+	Lease          NetworkLease `json:"lease"`
+	RequestDigest  string       `json:"request_digest"`
+	NetworkID      string       `json:"network_id"`
+	DNSName        string       `json:"dns_name"`
+	PolicyRevision int64        `json:"policy_revision"`
 }
 
 type NetworkLease struct {
@@ -33,6 +34,10 @@ type NetworkLease struct {
 		Address      netip.Addr `json:"private_ipv4"`
 		GuestAddress netip.Addr `json:"guest_ipv4"`
 		Mode         string     `json:"mode"`
+		RouteDomain  string     `json:"route_domain_id"`
+		Gateway      netip.Addr `json:"gateway_ipv4"`
+		Prefix       uint8      `json:"guest_prefix"`
+		MAC          [6]uint8   `json:"mac"`
 	} `json:"attachment"`
 }
 
