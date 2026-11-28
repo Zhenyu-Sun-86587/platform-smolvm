@@ -297,8 +297,10 @@ func (s *Server) deleteSnapshot(ctx context.Context, j *lifecycle.Job) error {
 		}
 	}
 	return j.Done(ctx, registry.TransitionRequest{Effect: "applied", Result: lifecycle.JSON(map[string]string{"snapshot_id": v.ID}), Apply: func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE snapshots SET state='deleted',revision=revision+1 WHERE id=? AND state='deleting'", v.ID)
-		return err
+		if _, err := tx.ExecContext(ctx, "UPDATE snapshots SET state='deleted',revision=revision+1 WHERE id=? AND state='deleting'", v.ID); err != nil {
+			return err
+		}
+		return snapshots.ForgetArchivedClosure(ctx, tx, v.ID)
 	}})
 }
 func (s *Server) verifySnapshot(ctx context.Context, j *lifecycle.Job) error {

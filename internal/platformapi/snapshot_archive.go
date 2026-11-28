@@ -189,11 +189,11 @@ func (s *Server) copySnapshotClosure(ctx context.Context, item snapshots.Snapsho
 	}
 	// Native captures remain pinned on their original Worker. This publishes
 	// a checked management copy, preserving that Worker catalog and route.
-	parent := filepath.Join(catalog.Root, "native-archive")
-	if err := os.MkdirAll(parent, 0700); err != nil {
+	destination := catalog.NativeArchivePath(item.ID)
+	if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
 		return storage.Commit{}, err
 	}
-	_, err := catalog.ArchiveProvider.EnsureLocal(ctx, item.Ref, filepath.Join(parent, item.ID), nil, progress)
+	_, err := catalog.ArchiveProvider.EnsureLocal(ctx, item.Ref, destination, nil, progress)
 	return commit, err
 }
 

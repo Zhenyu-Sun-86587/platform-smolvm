@@ -207,3 +207,26 @@ func (c *Catalog) EvictCommittedLocal(item Snapshot, a Transfer) error {
 	}
 	return syncDir(c.Root)
 }
+
+func (c *Catalog) NativeArchivePath(id string) string {
+	return filepath.Join(c.Root, "native-archive", id)
+}
+
+func (c *Catalog) RemoveNativeArchive(item Snapshot) error {
+	if c.Root == "" || item.TransferAttemptID == "" {
+		return nil
+	}
+	path := c.NativeArchivePath(item.ID)
+	if err := os.RemoveAll(path); err != nil {
+		return err
+	}
+	if err := syncDir(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func ForgetArchivedClosure(ctx context.Context, tx *sql.Tx, id string) error {
+	_, err := tx.ExecContext(ctx, "DELETE FROM snapshot_storage WHERE snapshot_id=?", id)
+	return err
+}

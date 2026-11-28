@@ -327,8 +327,12 @@ type Failure struct{ Code, Message string }
 
 func (e *Failure) Error() string { return e.Message }
 func (e *Engine) drive(parent context.Context, op registry.Operation) error {
-	ctx, cancel := context.WithTimeout(parent, 15*time.Minute)
-	defer cancel()
+	ctx := parent
+	if !registry.IsSnapshotTransfer(op.Kind) {
+		bounded, cancel := context.WithTimeout(parent, 15*time.Minute)
+		defer cancel()
+		ctx = bounded
+	}
 	ctl, err := e.DB.Control(ctx)
 	if err != nil {
 		return err
