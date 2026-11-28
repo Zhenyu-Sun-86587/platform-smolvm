@@ -111,7 +111,7 @@ func (c *client) daemonLocalStatus() (daemonStatus, localProfile, daemonSettings
 	status.SSHSync = settings.SSHSync
 	if dir, dirErr := c.localDirectory(); dirErr == nil && status.Saved {
 		marker, markerErr := readInstalledSSH(filepath.Join(dir, "installed-ssh.json"))
-		if markerErr == nil && marker.Profile == c.profileName {
+		if markerErr == nil && marker.Profile == c.profileName && marker.matchesOrigin(profile.Origin) {
 			info, statErr := os.Lstat(filepath.Join(dir, "managed-ssh.conf"))
 			if statErr == nil && info.Mode().IsRegular() {
 				lastSync := info.ModTime().UTC()

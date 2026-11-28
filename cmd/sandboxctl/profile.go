@@ -188,6 +188,11 @@ func (c *client) login() *cobra.Command {
 		if existing.Origin != "" && c.origin != existing.Origin {
 			return errors.New("this profile is bound to a different origin; choose a new profile name")
 		}
+		if existing.Origin == "" {
+			if err := c.protectLegacySSHInstall(cmd.Context()); err != nil {
+				return err
+			}
+		}
 		if c.caFile == "" {
 			c.caFile = existing.CAFile
 		}
