@@ -12,18 +12,21 @@ import (
 const eventReplayLimit = 4096
 
 type diskState struct {
-	Session         Session                 `json:"session"`
-	BindingNonce    string                  `json:"binding_nonce,omitempty"`
-	Messages        map[string]*Message     `json:"messages"`
-	Turns           map[string]*Turn        `json:"turns"`
-	Queue           []string                `json:"queue,omitempty"`
-	Tools           map[string]toolActivity `json:"tools,omitempty"`
-	InterruptReason string                  `json:"interrupt_reason,omitempty"`
+	Session          Session                 `json:"session"`
+	BindingNonce     string                  `json:"binding_nonce,omitempty"`
+	Messages         map[string]*Message     `json:"messages"`
+	Turns            map[string]*Turn        `json:"turns"`
+	Queue            []string                `json:"queue,omitempty"`
+	Tools            map[string]toolActivity `json:"tools,omitempty"`
+	InterruptReason  string                  `json:"interrupt_reason,omitempty"`
+	Instructions     string                  `json:"instructions,omitempty"`
+	UnverifiedBranch bool                    `json:"unverified_branch,omitempty"`
 }
 
 type toolActivity struct {
-	TurnID    string `json:"turn_id"`
-	ProcessID string `json:"process_id,omitempty"`
+	TurnID     string `json:"turn_id"`
+	ProcessID  string `json:"process_id,omitempty"`
+	Background bool   `json:"background,omitempty"`
 }
 
 func atomicJSON(path string, v any) error {
@@ -141,7 +144,12 @@ func writeTaskActivity(dir string, busy bool) error {
 
 func (s *diskState) view(dir string, r Request) (Response, error) {
 	switch r.Method {
-	case "status", "snapshot":
+	case "snapshot":
+		if s.UnverifiedBranch {
+			return Response{}, failure("CAPABILITY_NOT_VERIFIED", "Harness has no verified exact branch for the completed conversation")
+		}
+		fallthrough
+	case "status":
 		view := s.Session
 		return Response{Session: &view}, nil
 	case "request":
@@ -188,6 +196,23 @@ func (s *diskState) view(dir string, r Request) (Response, error) {
 // event journals. Run summaries publish a turn delta when both boundaries
 // are available.
 func (s *diskState) summaryUsage(turn *Turn) json.RawMessage {
+	if s.Session.Harness != "codex" {
+		var values map[string]json.RawMessage
+		_ = json.Unmarshal(turn.Usage, &values)
+		counters := make(map[string]uint64)
+		for _, key := range []string{"total_tokens", "input_tokens", "cached_input_tokens",
+			"cache_write_input_tokens", "output_tokens", "reasoning_output_tokens"} {
+			var value *uint64
+			if json.Unmarshal(values[key], &value) == nil && value != nil {
+				counters[key] = *value
+			}
+		}
+		if len(counters) == 0 {
+			return nil
+		}
+		raw, _ := json.Marshal(counters)
+		return raw
+	}
 	readTotal := func(raw json.RawMessage) map[string]uint64 {
 		var usage struct {
 			Total map[string]uint64 `json:"total"`

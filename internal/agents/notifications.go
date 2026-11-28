@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"context"
 	"encoding/json"
 )
 
@@ -190,7 +191,18 @@ func (a *adapter) respond(r Request) error {
 	if len(r.ProviderResponse) > 64<<10 || json.Unmarshal(r.ProviderResponse, &object) != nil || object == nil {
 		return failure("INVALID_REQUEST", "provider response must be an object")
 	}
-	if err := a.app.respond(id, r.ProviderResponse); err != nil {
+	var err error
+	if a.harness != nil {
+		ctx, cancel := context.WithTimeout(a.ctx, appRequestLimit)
+		defer cancel()
+		err = a.harness.Respond(ctx, r.ProviderRequestID, r.ProviderResponse)
+		if isHarnessRejection(err) {
+			return err
+		}
+	} else {
+		err = a.app.respond(id, r.ProviderResponse)
+	}
+	if err != nil {
 		return failure("OUTCOME_UNKNOWN", "provider response delivery is unknown")
 	}
 	delete(a.approvals, r.ProviderRequestID)

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 )
 
 const (
@@ -261,21 +260,13 @@ func (c *appServer) descriptor(ctx context.Context, version string) (HarnessDesc
 	return result, errors.New("Codex model listing did not complete")
 }
 
-func discover(ctx context.Context) Response {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	reply := Response{Harnesses: []HarnessDescriptor{{Harness: "codex"}, {
-		Harness: "claude", Reason: "Official Agent SDK bridge is unavailable",
-	}, {Harness: "antigravity", Reason: "ACP bridge is unavailable"}}}
-	rex := defaultRex()
-	if info, err := rex.probe(ctx); err == nil {
-		reply.Rex = &info
-	}
+func discoverCodex(ctx context.Context) HarnessDescriptor {
+	descriptor := HarnessDescriptor{Harness: "codex"}
 	version, err := codexVersion(ctx, "codex", os.Environ())
-	reply.Harnesses[0].InstalledVersion = version
+	descriptor.InstalledVersion = version
 	if err == nil && version != codexRelease {
-		reply.Harnesses[0].Reason = "installed Codex release has no verified managed app-server schema"
-		return reply
+		descriptor.Reason = "installed Codex release has no verified managed app-server schema"
+		return descriptor
 	}
 	if err == nil {
 		var app *appServer
@@ -283,12 +274,12 @@ func discover(ctx context.Context) Response {
 		if err == nil {
 			defer app.close()
 			if err = app.initialize(ctx); err == nil {
-				reply.Harnesses[0], err = app.descriptor(ctx, version)
+				descriptor, err = app.descriptor(ctx, version)
 			}
 		}
 	}
 	if err != nil {
-		reply.Harnesses[0].Reason = "Codex CLI or its app-server capability is unavailable"
+		descriptor.Reason = "Codex CLI or its app-server capability is unavailable"
 	}
-	return reply
+	return descriptor
 }

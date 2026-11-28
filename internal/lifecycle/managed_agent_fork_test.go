@@ -20,6 +20,7 @@ type controlledManagedFork struct {
 	rt.NativeGuestControl
 	barrier          *tasks.Capture
 	lostPrepareReply bool
+	unverifiedBranch bool
 	methods          []string
 }
 
@@ -40,6 +41,10 @@ func (w *controlledManagedFork) GuestExec(_ context.Context, ref rt.ExecutionRef
 		session := agents.Session{ID: input.SessionID, OwnerEpoch: input.OwnerEpoch, MachineID: "source", ExecutionEpoch: ref.ExecutionEpoch,
 			Harness: "codex", Model: "test-model", Effort: "high", Cwd: "/workspace", State: "running", ActiveTurn: "turn_2", LastSeq: 11, ProviderSessionID: "provider",
 			Boundary: &agents.Boundary{ProviderSessionID: "provider", ProviderTurnID: "provider_turn_1", CompletedAt: now.Add(-time.Second), Seq: 5, SourceMachineID: "source", SourceExecutionEpoch: ref.ExecutionEpoch}}
+		if w.unverifiedBranch {
+			return rt.ExecResult{Stdout: JSON(agents.Response{Error: &agents.RPCError{Code: "CAPABILITY_NOT_VERIFIED",
+				Message: "Harness has no verified exact branch for the completed conversation"}})}, nil
+		}
 		return rt.ExecResult{Stdout: JSON(agents.Response{Session: &session})}, nil
 	}
 	if req.Command[0] != tasks.TaskctlPath {
@@ -81,11 +86,11 @@ func (w *controlledManagedFork) GuestExec(_ context.Context, ref rt.ExecutionRef
 }
 
 func TestManagedAgentForkGateReconcilesBeforeSubmission(t *testing.T) {
-	for _, scenario := range []string{"continue", "cancel", "unexpected_worker_receipt"} {
+	for _, scenario := range []string{"continue", "cancel", "unexpected_worker_receipt", "unverified_branch"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			engine, worker, req := nativeForkFixture(t, ctx)
-			fixture := &controlledManagedFork{forkRuntime: worker, lostPrepareReply: true}
+			fixture := &controlledManagedFork{forkRuntime: worker, lostPrepareReply: true, unverifiedBranch: scenario == "unverified_branch"}
 			engine.runtimes = rt.NewResolver(&createRuntime{}, map[rt.BundleRoute]rt.Adapter{worker.route: fixture})
 			req.Request = JSON(map[string]bool{"managed_agent_sessions": true})
 			op, _, err := engine.DB.Accept(ctx, req)
@@ -106,6 +111,16 @@ func TestManagedAgentForkGateReconcilesBeforeSubmission(t *testing.T) {
 			}
 			engine = New(engine.DB, engine.runtimes, engine.Config)
 			switch scenario {
+			case "unverified_branch":
+				if err := engine.drive(ctx, read()); err != nil {
+					t.Fatal(err)
+				}
+				final := read()
+				var failure Failure
+				if final.State != registry.Failed || json.Unmarshal(final.Error, &failure) != nil || failure.Code != "CAPABILITY_NOT_VERIFIED" ||
+					fixture.barrier != nil || worker.submissions != 0 {
+					t.Fatalf("unsupported history did not release source before Worker submission: %#v", final)
+				}
 			case "cancel":
 				current := read()
 				_, _, err := engine.DB.Mutate(ctx, registry.MutationRequest{PrincipalID: req.PrincipalID, Epoch: req.Epoch, Key: "cancel",

@@ -132,6 +132,9 @@ async function run() {
   } else {
     for (const child of children) {
       const id = child.machine_id
+      const stopped = await acceptedOperation(() => client.machines.power(id, "stop"))
+      log({ machine_id: id, stop_operation_id: stopped.operation_id })
+      await client.operations.waitSuccess(stopped.operation_id)
       const deleted = await acceptedOperation(() => client.machines.delete(id))
       log({ machine_id: id, delete_operation_id: deleted.operation_id })
       await client.operations.waitSuccess(deleted.operation_id)
