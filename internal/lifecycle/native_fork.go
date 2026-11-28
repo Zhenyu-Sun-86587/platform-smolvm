@@ -199,7 +199,7 @@ func nativeForkDigest(request rt.ForkSubmission) string {
 }
 
 func (j *Job) submitNativeFork(ctx context.Context, control rt.NativeForkControl) error {
-	prior, err := j.checkGuestSubmission(ctx, control.QueryOperation)
+	prior, err := j.checkForkSubmission(ctx, control)
 	if err != nil || j.Op.Terminal() {
 		return err
 	}
@@ -247,6 +247,9 @@ func (j *Job) reconcileNativeFork(ctx context.Context, control rt.NativeForkCont
 	}
 	receipt, err := control.QueryOperation(ctx, j.Op.ID)
 	if launchReceiptMissing(err) && !j.Op.SourceLockReleased {
+		if intent.AgentGate != nil && intent.CancelRequested {
+			return j.cancelUnsubmittedAgentFork(ctx)
+		}
 		return j.submitNativeFork(ctx, control)
 	}
 	if errors.Is(err, rt.ErrUnavailable) {
