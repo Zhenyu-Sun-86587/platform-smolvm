@@ -7,5 +7,8 @@ mv "$XDG_RUNTIME_DIR/bus-address.new" "$XDG_RUNTIME_DIR/bus-address"
 # Debian Bullseye uses the boolean setting, newer Thunar uses the enum.
 xfconf-query -c thunar -p /misc-full-path-in-title -n -t bool -s true
 xfconf-query -c thunar -p /misc-window-title-style -n -t string -s THUNAR_WINDOW_TITLE_STYLE_FULL_PATH_WITH_THUNAR_SUFFIX
-printf "%s\n" "XTerm*VT100.Translations: #override Ctrl <Key>V: insert-selection(CLIPBOARD)" | xrdb -merge
+xrdb -merge <<'XRESOURCES'
+XTerm*VT100.Translations: #override \n\
+    Ctrl <Key>V: insert-selection(CLIPBOARD)
+XRESOURCES
 exec openbox
