@@ -24,6 +24,13 @@ func run(args []string) error {
 		return gitcredentials.ErrInvalid
 	}
 	client := gitcredentials.Client{Socket: os.Getenv("SANDBOX_GIT_RELAY_SOCKET"), TokenFile: os.Getenv("SANDBOX_GIT_RELAY_TOKEN_FILE")}
+	if port := os.Getenv("SANDBOX_GIT_GUEST_RELAY_PORT"); port != "" && !client.Enabled() {
+		value, err := strconv.ParseUint(port, 10, 32)
+		if err != nil || value == 0 {
+			return gitcredentials.ErrInvalid
+		}
+		client.GuestRelayPort = uint32(value)
+	}
 	ctx := context.Background()
 	switch args[0] {
 	case "get", "store", "erase":
@@ -38,7 +45,7 @@ func run(args []string) error {
 }
 
 func runGit(ctx context.Context, client gitcredentials.Client, args []string) error {
-	if client.Socket == "" && client.TokenFile == "" {
+	if !client.Enabled() {
 		return replace("git", args, os.Environ())
 	}
 	identity, err := client.Get(ctx, gitcredentials.Request{Tool: gitcredentials.Identity, Protocol: "https", Host: "github.com"})
@@ -102,7 +109,7 @@ func shellQuote(value string) string {
 
 func runGH(ctx context.Context, client gitcredentials.Client, args []string) error {
 	host := os.Getenv("GH_HOST")
-	if client.Socket == "" && client.TokenFile == "" {
+	if !client.Enabled() {
 		return replace("gh", args, os.Environ())
 	}
 	// An explicit environment token or a different host belongs to the

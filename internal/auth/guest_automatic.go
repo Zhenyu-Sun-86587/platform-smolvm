@@ -96,6 +96,12 @@ func (s *Service) IssueAutomaticGuestCredential(ctx context.Context, peer Attest
 	if !peer.valid() || peer.Generation < 1 || peer.WorkerID == "" {
 		return GuestCredential{}, ErrUnauthenticated
 	}
+	if request.OperationID == "" && request.Action == GuestGitCredentials {
+		if request.Target != "" && request.Target != peer.MachineID {
+			return GuestCredential{}, ErrForbidden
+		}
+		request.Target = peer.MachineID
+	}
 	if request.OperationID != "" {
 		if request.Action != "" || request.Target != "" || len(request.OperationID) > 128 {
 			return GuestCredential{}, registry.ErrInvalid

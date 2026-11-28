@@ -11,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"sandbox-platform/internal/accounts"
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/config"
+	"sandbox-platform/internal/gitcredentials"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -45,6 +47,7 @@ func TestGuestAutomaticIdentityRequiresCurrentRelayProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.Defaults()
+	cfg.StateDir = t.TempDir()
 	server := New(lifecycle.New(db, rt.NewResolver(nil, nil), cfg), &snapshots.Catalog{DB: db}, nil)
 	owner, err := server.Auth.Bootstrap(ctx, "owner", "test-password")
 	if err != nil {
@@ -125,6 +128,49 @@ func TestGuestAutomaticIdentityRequiresCurrentRelayProof(t *testing.T) {
 			t.Fatalf("credential returned invalid expiry %s", credential.ExpiresAt)
 		}
 		return credential
+	}
+	{
+		grant := auth.GuestGrantSpec{SourceMachineID: "m_source", Automatic: true, Action: auth.GuestGitCredentials,
+			Scope: auth.GuestScopeCreated, MaximumUses: 1, ExpiresAt: expiry}
+		if _, err := server.Auth.CreateGuestGrant(ctx, owner, grant); err != registry.ErrInvalid {
+			t.Fatalf("cross-machine Git grant returned %v", err)
+		}
+		grant.Scope = auth.GuestScopeSelf
+		id, err := server.Auth.CreateGuestGrant(ctx, owner, grant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx, err := db.DB().BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		const fixture = "github-test-credential"
+		account, err := server.accounts.SaveManualTx(ctx, tx, accounts.Git, "github", "", 0, accounts.Mutation{Alias: "lab", Token: fixture})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := server.accounts.SetSelectionTx(ctx, tx, accounts.Choice{Kind: accounts.Git, Provider: "github", MachineID: "m_source"},
+			accounts.Selection{Mode: accounts.ModeAccount, AccountID: account.ID}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		body := `{"tool":"gh","protocol":"https","host":"github.com"}`
+		call(relay, "POST", gitcredentials.Path, body, "", http.StatusUnauthorized)
+		call(relay, "POST", "/v1/guest/credential", `{"action":"git.credentials.use","target_machine_id":"m_child"}`, "", http.StatusForbidden)
+		credential := mint(relay, `{"action":"git.credentials.use"}`)
+		call(server, "POST", gitcredentials.Path, body, credential.Token, http.StatusNotFound)
+		var delivered gitcredentials.Response
+		if err := json.Unmarshal(call(relay, "POST", gitcredentials.Path, body, credential.Token, http.StatusOK), &delivered); err != nil || delivered.Password != fixture {
+			t.Fatal("Git helper did not receive the selected fixture credential")
+		}
+		call(relay, "POST", gitcredentials.Path, body, credential.Token, http.StatusForbidden)
+		if err := server.Auth.RevokeGuestGrant(ctx, owner, id, 1); err != nil {
+			t.Fatal(err)
+		}
+		call(relay, "POST", gitcredentials.Path, body, credential.Token, http.StatusUnauthorized)
 	}
 	if identity := getIdentity(relay); identity.MachineID != "m_source" || identity.BindingGeneration != 1 || identity.ExecutionEpoch != 1 || identity.WorkerID != rt.LocalWorkerID {
 		t.Fatalf("wrong attested identity %+v", identity)

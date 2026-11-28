@@ -1,0 +1,87 @@
+-- SQLite rebuilds the checked grant action and its referencing tables together.
+ALTER TABLE guest_operation_authority RENAME TO guest_operation_authority_1027;
+ALTER TABLE guest_call_leases RENAME TO guest_call_leases_1027;
+ALTER TABLE guest_proxy_rate RENAME TO guest_proxy_rate_1027;
+ALTER TABLE guest_credentials RENAME TO guest_credentials_1027;
+ALTER TABLE guest_grants RENAME TO guest_grants_1027;
+
+CREATE TABLE guest_grants (
+    id TEXT PRIMARY KEY,
+    source_machine_id TEXT NOT NULL REFERENCES guest_identities(machine_id),
+    action TEXT NOT NULL CHECK (action IN ('machine.create','machine.fork','machine.exec','machine.read','credential_proxy.use','machine.list','machine.task','machine.files','machine.delete','git.credentials.use')),
+    target_machine_id TEXT REFERENCES machines(id),
+    expires_at INTEGER NOT NULL,
+    revoked_at INTEGER,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    maximum_uses INTEGER NOT NULL CHECK (maximum_uses > 0),
+    used_count INTEGER NOT NULL DEFAULT 0 CHECK (used_count BETWEEN 0 AND maximum_uses),
+    proxy_id TEXT,
+    maximum_concurrent INTEGER NOT NULL DEFAULT 4 CHECK (maximum_concurrent BETWEEN 1 AND 64),
+    limits_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(limits_json) AND json_type(limits_json)='object'),
+    automatic INTEGER NOT NULL DEFAULT 0 CHECK (automatic IN (0,1)),
+    scope TEXT NOT NULL DEFAULT 'target' CHECK (scope IN ('target','self','created','self_and_created')),
+    CHECK ((action IN ('machine.create','credential_proxy.use','machine.list') OR scope<>'target') = (target_machine_id IS NULL)),
+    CHECK (scope='target' OR automatic=1),
+    CHECK (action NOT IN ('machine.create','credential_proxy.use') OR scope='target'),
+    CHECK (action <> 'git.credentials.use' OR scope='self' OR
+        (scope='target' AND target_machine_id=source_machine_id)),
+    CHECK ((action = 'credential_proxy.use') = (proxy_id IS NOT NULL))
+);
+CREATE TABLE guest_credentials (
+    id TEXT PRIMARY KEY,
+    digest TEXT NOT NULL UNIQUE,
+    grant_id TEXT NOT NULL REFERENCES guest_grants(id),
+    binding_id TEXT NOT NULL REFERENCES runtime_bindings(id),
+    runtime_instance_id TEXT NOT NULL REFERENCES runtime_instances(id),
+    runtime_bundle_id TEXT NOT NULL REFERENCES runtime_bundles(id),
+    runtime_object_id TEXT NOT NULL,
+    incarnation_id TEXT NOT NULL,
+    execution_epoch INTEGER NOT NULL CHECK (execution_epoch > 0),
+    binding_generation INTEGER NOT NULL DEFAULT 0 CHECK (binding_generation >= 0),
+    worker_id TEXT NOT NULL DEFAULT '',
+    receipt_operation_id TEXT REFERENCES operations(id),
+    expires_at INTEGER NOT NULL
+);
+CREATE TABLE guest_operation_authority (
+    operation_id TEXT PRIMARY KEY REFERENCES operations(id),
+    credential_id TEXT NOT NULL REFERENCES guest_credentials(id),
+    grant_id TEXT NOT NULL REFERENCES guest_grants(id),
+    grant_revision INTEGER NOT NULL CHECK (grant_revision > 0)
+);
+
+CREATE TABLE guest_call_leases (
+    id TEXT PRIMARY KEY,
+    grant_id TEXT NOT NULL REFERENCES guest_grants(id),
+    expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE guest_proxy_rate (
+    grant_id TEXT PRIMARY KEY REFERENCES guest_grants(id),
+    window INTEGER NOT NULL,
+    uses INTEGER NOT NULL CHECK (uses > 0)
+);
+
+INSERT INTO guest_grants (id,source_machine_id,action,target_machine_id,expires_at,revoked_at,
+    revision,maximum_uses,used_count,proxy_id,maximum_concurrent,limits_json,automatic,scope)
+SELECT id,source_machine_id,action,target_machine_id,expires_at,revoked_at,
+    revision,maximum_uses,used_count,proxy_id,maximum_concurrent,limits_json,automatic,scope FROM guest_grants_1027;
+
+INSERT INTO guest_credentials (id,digest,grant_id,binding_id,runtime_instance_id,runtime_bundle_id,
+    runtime_object_id,incarnation_id,execution_epoch,binding_generation,worker_id,receipt_operation_id,expires_at)
+SELECT id,digest,grant_id,binding_id,runtime_instance_id,runtime_bundle_id,
+    runtime_object_id,incarnation_id,execution_epoch,binding_generation,worker_id,receipt_operation_id,expires_at
+FROM guest_credentials_1027;
+
+INSERT INTO guest_operation_authority SELECT * FROM guest_operation_authority_1027;
+INSERT INTO guest_call_leases SELECT * FROM guest_call_leases_1027;
+INSERT INTO guest_proxy_rate SELECT * FROM guest_proxy_rate_1027;
+
+DROP TABLE guest_operation_authority_1027;
+DROP TABLE guest_call_leases_1027;
+DROP TABLE guest_proxy_rate_1027;
+DROP TABLE guest_credentials_1027;
+DROP TABLE guest_grants_1027;
+
+CREATE INDEX guest_operations_by_grant ON guest_operation_authority(grant_id);
+CREATE INDEX guest_calls_by_grant ON guest_call_leases(grant_id,expires_at);
+CREATE INDEX guest_automatic_grants ON guest_grants(source_machine_id,action) WHERE automatic=1 AND revoked_at IS NULL;

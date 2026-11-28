@@ -15,15 +15,16 @@ import (
 )
 
 const (
-	GuestCreate = "machine.create"
-	GuestFork   = "machine.fork"
-	GuestExec   = "machine.exec"
-	GuestRead   = "machine.read"
-	GuestProxy  = "credential_proxy.use"
-	GuestList   = "machine.list"
-	GuestTask   = "machine.task"
-	GuestFiles  = "machine.files"
-	GuestDelete = "machine.delete"
+	GuestCreate         = "machine.create"
+	GuestFork           = "machine.fork"
+	GuestExec           = "machine.exec"
+	GuestRead           = "machine.read"
+	GuestProxy          = "credential_proxy.use"
+	GuestList           = "machine.list"
+	GuestTask           = "machine.task"
+	GuestFiles          = "machine.files"
+	GuestDelete         = "machine.delete"
+	GuestGitCredentials = "git.credentials.use"
 
 	GuestScopeTarget  = "target"
 	GuestScopeSelf    = "self"
@@ -85,7 +86,7 @@ func guestTarget(action, target string) bool {
 	switch action {
 	case GuestCreate, GuestList:
 		return target == ""
-	case GuestFork, GuestExec, GuestRead, GuestTask, GuestFiles, GuestDelete:
+	case GuestFork, GuestExec, GuestRead, GuestTask, GuestFiles, GuestDelete, GuestGitCredentials:
 		return validMachineID(target)
 	case GuestProxy:
 		return config.ValidCredentialProxyID(target)
@@ -144,6 +145,10 @@ func (s *Service) CreateGuestGrantTx(ctx context.Context, tx *sql.Tx, owner Prin
 	}
 	if grant.Action == GuestList && (!grant.Automatic || grant.Scope == GuestScopeTarget) {
 		validTarget = false
+	}
+	if grant.Action == GuestGitCredentials {
+		validTarget = validTarget && (grant.Scope == GuestScopeSelf ||
+			grant.Scope == GuestScopeTarget && grant.TargetMachineID == grant.SourceMachineID)
 	}
 	if grant.MaximumConcurrent == 0 {
 		grant.MaximumConcurrent = 4

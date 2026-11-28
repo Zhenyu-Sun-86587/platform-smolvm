@@ -2,6 +2,7 @@ package platformapi
 
 import (
 	"net/http"
+	"time"
 
 	"sandbox-platform/internal/accounts"
 	"sandbox-platform/internal/auth"
@@ -9,45 +10,25 @@ import (
 	"sandbox-platform/internal/registry"
 )
 
-// GitCredentialAuthorizer verifies a Git-specific authorization on the
-// attested execution. An optional account ID comes from an authorized session
-// choice, never from the Guest request. Authorization must be repeatable so
-// expiry, revocation and transport can be checked again before release.
-type GitCredentialAuthorizer func(*http.Request, auth.AttestedGuestContext, string, gitcredentials.Request) (accountID string, err error)
-
-// RegisterGitCredentialRoute installs the credential consumer on the
-// Guest-only listener after transport verification. The management mux must
-// never register this handler.
-func (s *Server) RegisterGitCredentialRoute(mux *http.ServeMux, service *accounts.Service, peer auth.AttestedGuestContext, verify guestVerifier, authorize GitCredentialAuthorizer) {
+func (s *Server) guestGitCredentialRoutes(mux *http.ServeMux, peer auth.AttestedGuestContext, verify guestVerifier) {
 	mux.HandleFunc("POST "+gitcredentials.Path, guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
-		if authorize == nil {
+		if s.accounts == nil {
 			return auth.ErrForbidden
 		}
 		var request gitcredentials.Request
 		if err := decode(r, &request); err != nil || !request.Valid() {
 			return registry.ErrInvalid
 		}
-		accountID, err := authorize(r, peer, secret, request)
+		_, check, release, err := s.beginGuestResourceCall(r, peer, secret, verify, auth.GuestGitCredentials, peer.MachineID, 30*time.Second)
 		if err != nil {
 			return err
 		}
-		check := func() error {
-			latest, err := verify(r)
-			if err != nil {
-				return err
-			}
-			current, err := authorize(r, peer, latest, request)
-			if err != nil {
-				return err
-			}
-			if current != accountID {
-				return auth.ErrForbidden
-			}
-			return nil
-		}
-		choice := accounts.Choice{Kind: accounts.Git, Provider: "github", MachineID: peer.MachineID, AccountID: accountID}
+		defer release()
+		ctx, cancel := watchGuestAuthority(r.Context(), check)
+		defer cancel(nil)
+		choice := accounts.Choice{Kind: accounts.Git, Provider: "github", MachineID: peer.MachineID}
 		if request.Tool == gitcredentials.Identity {
-			resolved, err := service.Resolve(r.Context(), choice)
+			resolved, err := s.accounts.Resolve(ctx, choice)
 			if err != nil {
 				return accountError(err)
 			}
@@ -55,14 +36,14 @@ func (s *Server) RegisterGitCredentialRoute(mux *http.ServeMux, service *account
 				w.WriteHeader(http.StatusNoContent)
 				return nil
 			}
-			if err := check(); err != nil {
+			if err := check(ctx); err != nil {
 				return err
 			}
 			return write(w, http.StatusOK, gitcredentials.Response{
 				CommitName: resolved.Account.CommitName, CommitEmail: resolved.Account.CommitEmail, Managed: true,
 			})
 		}
-		resolved, credential, err := service.Open(r.Context(), choice)
+		resolved, credential, err := s.accounts.Open(ctx, choice)
 		if err != nil {
 			return accountError(err)
 		}
@@ -78,15 +59,15 @@ func (s *Server) RegisterGitCredentialRoute(mux *http.ServeMux, service *account
 			w.WriteHeader(http.StatusNoContent)
 			return nil
 		}
-		if err := check(); err != nil {
-			return err
-		}
-		current, err := service.Resolve(r.Context(), choice)
+		current, err := s.accounts.Resolve(ctx, choice)
 		if err != nil {
 			return accountError(err)
 		}
 		if current.Account == nil || current.Account.Ref != resolved.Account.Ref {
 			return registry.ErrConflict
+		}
+		if err := check(ctx); err != nil {
+			return err
 		}
 		if current.Account.Status == "expired" || current.Account.Status == "reauth_required" {
 			return accountError(accounts.ErrReauth)

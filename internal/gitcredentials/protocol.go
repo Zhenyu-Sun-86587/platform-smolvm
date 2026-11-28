@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"sandbox-platform/internal/guesttransport"
 )
 
 const (
@@ -69,46 +71,45 @@ func line(value string) bool {
 
 type Client struct {
 	Socket, TokenFile string
+	GuestRelayPort    uint32
+}
+
+func (c Client) Enabled() bool {
+	return c.Socket != "" || c.TokenFile != "" || c.GuestRelayPort != 0
 }
 
 func (c Client) Get(ctx context.Context, request Request) (Response, error) {
 	if !request.Valid() {
 		return Response{}, ErrInvalid
 	}
-	if !filepath.IsAbs(c.Socket) || filepath.Clean(c.Socket) != c.Socket ||
-		!filepath.IsAbs(c.TokenFile) || filepath.Clean(c.TokenFile) != c.TokenFile {
+	if !c.Enabled() {
 		return Response{}, ErrUnavailable
 	}
-	info, err := os.Lstat(c.TokenFile)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 8192 {
-		return Response{}, ErrUnavailable
-	}
-	secret, err := os.ReadFile(c.TokenFile)
-	if err != nil {
-		return Response{}, ErrUnavailable
-	}
-	defer clear(secret)
-	token := strings.TrimSpace(string(secret))
-	if token == "" || !line(token) {
-		return Response{}, ErrUnavailable
+	explicit := c.Socket != "" || c.TokenFile != ""
+	transport := &http.Transport{DisableKeepAlives: !explicit, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		if explicit {
+			var dial net.Dialer
+			return dial.DialContext(ctx, "unix", c.Socket)
+		}
+		return guesttransport.DialHost(ctx, c.GuestRelayPort)
+	}}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	token, err := c.relayToken(ctx, client, explicit)
+	if err != nil || token == "" {
+		return Response{}, err
 	}
 	raw, err := json.Marshal(request)
 	if err != nil {
 		return Response{}, ErrInvalid
 	}
-	httpRequest, err := http.NewRequestWithContext(ctx, "POST", "http://sandbox-guest"+Path, strings.NewReader(string(raw)))
+	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://sandbox-guest"+Path, strings.NewReader(string(raw)))
 	if err != nil {
 		return Response{}, ErrUnavailable
 	}
 	httpRequest.Header.Set("Authorization", "Bearer "+token)
 	httpRequest.Header.Set("Content-Type", "application/json")
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		var dial net.Dialer
-		return dial.DialContext(ctx, "unix", c.Socket)
-	}}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	reply, err := client.Do(httpRequest)
 	if err != nil {
 		return Response{}, ErrUnavailable
@@ -133,6 +134,56 @@ func (c Client) Get(ctx context.Context, request Request) (Response, error) {
 		return Response{}, ErrUnavailable
 	}
 	return out, nil
+}
+
+func (c Client) relayToken(ctx context.Context, client *http.Client, explicit bool) (string, error) {
+	if !explicit {
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://sandbox-guest/v1/guest/credential",
+			strings.NewReader(`{"action":"git.credentials.use"}`))
+		if err != nil {
+			return "", ErrUnavailable
+		}
+		request.Header.Set("Content-Type", "application/json")
+		reply, err := client.Do(request)
+		if err != nil {
+			return "", ErrUnavailable
+		}
+		defer reply.Body.Close()
+		if reply.StatusCode == http.StatusForbidden {
+			return "", nil
+		}
+		if reply.StatusCode != http.StatusOK {
+			return "", ErrUnavailable
+		}
+		var credential struct {
+			Token     string    `json:"token"`
+			ExpiresAt time.Time `json:"expires_at"`
+		}
+		if err := json.NewDecoder(io.LimitReader(reply.Body, 4096)).Decode(&credential); err != nil ||
+			len(credential.Token) != 47 || !strings.HasPrefix(credential.Token, "sbg_") ||
+			!line(credential.Token) || !credential.ExpiresAt.After(time.Now()) {
+			return "", ErrUnavailable
+		}
+		return credential.Token, nil
+	}
+	if !filepath.IsAbs(c.Socket) || filepath.Clean(c.Socket) != c.Socket ||
+		!filepath.IsAbs(c.TokenFile) || filepath.Clean(c.TokenFile) != c.TokenFile {
+		return "", ErrUnavailable
+	}
+	info, err := os.Lstat(c.TokenFile)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 8192 {
+		return "", ErrUnavailable
+	}
+	secret, err := os.ReadFile(c.TokenFile)
+	if err != nil {
+		return "", ErrUnavailable
+	}
+	defer clear(secret)
+	token := strings.TrimSpace(string(secret))
+	if token == "" || !line(token) {
+		return "", ErrUnavailable
+	}
+	return token, nil
 }
 
 // Helper implements git credential's stdin/stdout protocol. Credentials are
