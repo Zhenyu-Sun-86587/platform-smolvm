@@ -51,6 +51,9 @@ func (s *Server) verifiedGuestRelay(binding registry.Binding, verify func(contex
 	return func(r *http.Request) (string, error) {
 		ctx := r.Context()
 		if err := verify(ctx); err != nil {
+			if workerclient.RetryDelivery(err) {
+				return "", rt.ErrUnavailable
+			}
 			return "", auth.ErrUnauthenticated
 		}
 		machine, err := s.DB.GetMachine(ctx, binding.MachineID)

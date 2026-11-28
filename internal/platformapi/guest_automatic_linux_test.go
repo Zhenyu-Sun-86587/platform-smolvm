@@ -77,13 +77,10 @@ func TestGuestAutomaticIdentityRequiresCurrentRelayProof(t *testing.T) {
 		return *machine.CurrentBinding
 	}
 	source := binding("m_source")
-	attested := false
+	var proofErr error = auth.ErrUnauthenticated
 	handler := func(b registry.Binding) http.Handler {
 		return server.guestRelayHandler(guestContext(b), server.verifiedGuestRelay(b, func(context.Context) error {
-			if !attested {
-				return auth.ErrUnauthenticated
-			}
-			return nil
+			return proofErr
 		}))
 	}
 	call := func(h http.Handler, method, path, body, token string, status int) []byte {
@@ -106,7 +103,11 @@ func TestGuestAutomaticIdentityRequiresCurrentRelayProof(t *testing.T) {
 	call(server, "GET", "/v1/guest/identity", "", "", http.StatusNotFound)
 	call(server.GuestRelay("/unused", source).Handler, "GET", "/v1/guest/identity", "", "", http.StatusUnauthorized)
 	call(relay, "GET", "/v1/guest/identity", "", "", http.StatusUnauthorized)
-	attested = true
+	proofErr = context.DeadlineExceeded
+	if body := call(relay, "GET", "/v1/guest/identity", "", "", http.StatusServiceUnavailable); !strings.Contains(string(body), `"code":"RUNTIME_UNAVAILABLE"`) {
+		t.Fatalf("temporary proof failure returned %s", body)
+	}
+	proofErr = nil
 	getIdentity := func(h http.Handler) auth.GuestIdentity {
 		t.Helper()
 		var identity auth.GuestIdentity
