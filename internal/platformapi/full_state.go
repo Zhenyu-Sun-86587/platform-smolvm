@@ -21,6 +21,7 @@ type fullStateAction struct {
 
 type forkBatchRequest struct {
 	ManagedAgentSessions bool            `json:"managed_agent_sessions,omitempty"`
+	ManagedAutomations   bool            `json:"managed_automations,omitempty"`
 	MemoryForkBackend    string          `json:"memory_fork_backend,omitempty"`
 	LifecyclePolicy      json.RawMessage `json:"lifecycle_policy,omitempty"`
 	ExpectedGeneration   int64           `json:"expected_generation"`

@@ -16,9 +16,12 @@ func (m *manager) prepareCapture(r Request) (Response, error) {
 	if !identifier.MatchString(r.OperationID) {
 		return Response{}, rpcError("INVALID_REQUEST", "capture requires an operation ID")
 	}
-	purpose := "recovery"
+	purpose, policy := "recovery", ""
 	if r.Method == "prepare_managed_fork" {
-		purpose = "managed_agent_fork"
+		purpose, policy = "managed_agent_fork", r.Policy
+		if policy != "" && policy != "automations" && policy != "agents_and_automations" {
+			return Response{}, rpcError("INVALID_REQUEST", "unknown managed capture selection")
+		}
 	}
 	if r.Method == "prepare_copy" {
 		purpose = "clone"
@@ -28,7 +31,7 @@ func (m *manager) prepareCapture(r Request) (Response, error) {
 	}
 
 	if m.barrier == nil {
-		capture, err := m.planCapture(r.OperationID, purpose)
+		capture, err := m.planCapture(r.OperationID, purpose, policy)
 		if err != nil {
 			return Response{}, err
 		}
@@ -37,7 +40,7 @@ func (m *manager) prepareCapture(r Request) (Response, error) {
 		}
 		m.barrier = capture
 	}
-	if m.barrier.OperationID != r.OperationID || m.barrier.Source != *m.binding || m.barrier.Purpose != purpose {
+	if m.barrier.OperationID != r.OperationID || m.barrier.Source != *m.binding || m.barrier.Purpose != purpose || m.barrier.Policy != policy {
 		return Response{}, rpcError("TASK_CAPTURE_PENDING", "a different capture owns the task barrier")
 	}
 
@@ -82,11 +85,11 @@ func (m *manager) prepareCapture(r Request) (Response, error) {
 	return Response{Capture: m.barrier, Binding: m.binding}, nil
 }
 
-func (m *manager) planCapture(operationID, purpose string) (*Capture, error) {
+func (m *manager) planCapture(operationID, purpose, policy string) (*Capture, error) {
 	if err := m.startGate(); err != nil {
 		return nil, err
 	}
-	capture := &Capture{OperationID: operationID, Purpose: purpose, Source: *m.binding, Content: "clean"}
+	capture := &Capture{OperationID: operationID, Purpose: purpose, Policy: policy, Source: *m.binding, Content: "clean"}
 	tasks, err := m.list()
 	if err != nil {
 		return nil, err
@@ -104,7 +107,8 @@ func (m *manager) planCapture(operationID, purpose string) (*Capture, error) {
 			if err != nil {
 				return nil, err
 			}
-			if payload == nil {
+			if payload == nil || (policy == "" && payload.AutomationRunID != "") ||
+				(policy == "automations" && payload.AutomationRunID == "") {
 				continue
 			}
 		}
