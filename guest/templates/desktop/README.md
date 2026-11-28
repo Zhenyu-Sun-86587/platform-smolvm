@@ -6,7 +6,8 @@ Install the desktop packages in that root filesystem:
 ```sh
 apt-get install --no-install-recommends tigervnc-standalone-server \
     openbox x11vnc thunar xdotool xterm python3 python3-gi x11-xserver-utils \
-    x11-utils xauth dbus-x11 libgtk-3-bin imagemagick fonts-dejavu-core xclip xfconf iproute2
+    x11-utils xauth dbus-x11 libgtk-3-bin imagemagick fonts-dejavu-core xfonts-base \
+    xclip xfconf iproute2
 guest/templates/desktop/install.sh "$rootfs"
 ```
 
@@ -24,8 +25,10 @@ The VNC listener accepts the Worker router's IPv4 gateway address, and the
 platform checks the Desktop session and credential for the private tunnel.
 Guest managed execution continues to use root. The graphical user's home is
 `/home/sandbox-desktop` and graphical programs use that user's UID, groups,
-and file permissions. The existing M08 file API performs transfers as Guest
-root.
+and file permissions. General M08 file transfers run as Guest root.
+Desktop drops require an active viewer and a destination directory owned by
+the desktop account. The System Agent sets that account's ownership in
+private staging before publishing each file or directory.
 
 Registering desktop entries for installed applications makes them available
 from the launcher. Thunar's directory title uses its full local path and the
