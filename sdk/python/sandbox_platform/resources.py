@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 from .agent_sessions import AgentSessionsResource, AsyncAgentSessionsResource
+from .files import AsyncFileSystemResource, FileSystemResource
 from .machine_spec import AsyncMachineSpecsResource, MachineSpecsResource
 from .snapshot_versions import AsyncSnapshotVersionsResource, SnapshotVersionsResource
 
@@ -49,6 +50,8 @@ def register_resources(client, *, asynchronous=False):
     client.tasks = client.machines.tasks = group(client, TASKS)
     client.execs = client.machines.execs = group(client, EXECS)
     client.files = client.machines.files = group(client, FILES)
+    resource = AsyncFileSystemResource(client) if asynchronous else FileSystemResource(client)
+    client.fs = client.machines.fs = client.files.v2 = resource
     client.snapshots = group(client, {
         "list": "list_snapshots", "get": "get_snapshot", "capture": "capture", "checkpoint": "checkpoint",
         "restore": "restore",

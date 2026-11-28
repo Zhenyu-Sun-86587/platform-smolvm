@@ -11,6 +11,7 @@ export class MachinesResource {
         this.spec = new MachineSpecsResource(client);
     }
     get files() { return this.client.files; }
+    get fs() { return this.client.fs; }
     get tasks() { return this.client.tasks; }
     get execs() { return this.client.execs; }
     get agents() { return this.client.agents; }
@@ -137,6 +138,7 @@ export class FilesResource {
     constructor(client) {
         this.client = client;
     }
+    get v2() { return this.client.fs; }
     list(id, path, signal) { return this.client.listFiles(id, path, signal); }
     listPage(id, path, options) {
         const endpoint = machine(id) + "/files/list";

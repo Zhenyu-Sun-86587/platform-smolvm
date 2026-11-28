@@ -16,6 +16,7 @@ export class MachinesResource {
   readonly spec: MachineSpecsResource
   constructor(private readonly client: Client) { this.spec = new MachineSpecsResource(client) }
   get files() { return this.client.files }
+  get fs() { return this.client.fs }
   get tasks() { return this.client.tasks }
   get execs() { return this.client.execs }
   get agents() { return this.client.agents }
@@ -207,6 +208,7 @@ function fileEndpoint(id: string, path: string) { return query(machine(id) + "/f
 
 export class FilesResource {
   constructor(private readonly client: Client) {}
+  get v2() { return this.client.fs }
   list(id: string, path?: string, signal?: AbortSignal) { return this.client.listFiles(id, path, signal) }
   listPage(id: string, path?: string, options?: PageOptions) {
     const endpoint = machine(id) + "/files/list"

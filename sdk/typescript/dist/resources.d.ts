@@ -12,6 +12,7 @@ export declare class MachinesResource {
     readonly spec: MachineSpecsResource;
     constructor(client: Client);
     get files(): FilesResource;
+    get fs(): import("./files.js").FileSystemResource;
     get tasks(): TasksResource;
     get execs(): ExecsResource;
     get agents(): import("./agent-sessions.js").AgentSessionsResource;
@@ -154,6 +155,7 @@ export type FileUploadOptions = Omit<WriteOptions, "method">;
 export declare class FilesResource {
     private readonly client;
     constructor(client: Client);
+    get v2(): import("./files.js").FileSystemResource;
     list(id: string, path?: string, signal?: AbortSignal): AsyncGenerator<GuestFileEntry, any, any>;
     listPage(id: string, path?: string, options?: PageOptions): Promise<Page<GuestFileEntry>>;
     download(id: string, path: string, signal?: AbortSignal): Promise<Response>;

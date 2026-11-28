@@ -5,6 +5,7 @@ import { checkedInteger, followEvents, observeUntil, query as withQuery } from "
 import type { FollowEventsOptions, WaitOptions } from "./streaming.js"
 import { ExecsResource, FilesResource, MachinesResource, OperationsResource, TasksResource } from "./resources.js"
 import type { ExecSession, ExecSpec, PageOptions, PowerAction } from "./resources.js"
+import { FileSystemResource } from "./files.js"
 import { SnapshotVersionsResource } from "./snapshot-versions.js"
 import { AgentSessionsResource } from "./agent-sessions.js"
 import { ComposioResource } from "./composio.js"
@@ -12,6 +13,7 @@ import { ComposioResource } from "./composio.js"
 export * from "./errors.js"
 export * from "./resources.js"
 export * from "./snapshot-versions.js"
+export * from "./files.js"
 export * from "./agent-sessions.js"
 export * from "./composio.js"
 export * from "./machine-spec.js"
@@ -577,6 +579,7 @@ export class Client {
   readonly tasks = new TasksResource(this)
   readonly execs = new ExecsResource(this)
   readonly files = new FilesResource(this)
+  readonly fs = new FileSystemResource(this)
   readonly snapshots = new SnapshotVersionsResource(this)
   readonly agents = new AgentSessionsResource(this)
 

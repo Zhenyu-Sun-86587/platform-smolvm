@@ -88,6 +88,7 @@ func (c *client) mcpServer() *mcp.Server {
 	c.registerMCPOperationTools(server)
 	c.registerMCPProcessTools(server)
 	c.registerMCPFileTools(server)
+	c.registerMCPFileV2Tools(server)
 	return server
 }
 

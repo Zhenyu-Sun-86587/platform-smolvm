@@ -2246,6 +2246,258 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/GuestFilePage'}
         default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/files/v2/capabilities:
+    parameters:
+    - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+    get:
+      operationId: get_machine_file_v2_capabilities
+      summary: Probe the active Guest file protocol
+      description: Explicit access may wake the Guest. Protocol 1 continues to use the original file endpoints. The attested Guest relay accepts the same filesystem routes with a current machine.files grant and Guest network policy checks.
+      parameters:
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FileV2Capabilities'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/files/v2/list:
+    parameters:
+    - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+    get:
+      operationId: list_machine_files_v2
+      summary: List a live Guest directory page
+      description: Omitting both path identifiers lists the root. Saved view parameters are reserved for the immutable reader and return unsupported in this implementation.
+      parameters:
+      - {$ref: '#/components/parameters/FileV2Path'}
+      - {$ref: '#/components/parameters/FileV2PathBytes'}
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 100}}
+      - {name: cursor, in: query, schema: {type: string, contentEncoding: base64}}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FileV2Page'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/files/v2/stat:
+    parameters:
+    - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+    get:
+      operationId: stat_machine_file_v2
+      summary: Inspect a Guest filesystem entry
+      parameters:
+      - {$ref: '#/components/parameters/FileV2Path'}
+      - {$ref: '#/components/parameters/FileV2PathBytes'}
+      - {name: follow, in: query, schema: {type: boolean, default: false}}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FileV2Entry'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/files/v2/exists:
+    parameters:
+    - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+    get:
+      operationId: check_machine_file_v2_exists
+      summary: Check whether a Guest path exists
+      description: A missing entry returns false. Permission, transport and execution failures return their own errors.
+      parameters:
+      - {$ref: '#/components/parameters/FileV2Path'}
+      - {$ref: '#/components/parameters/FileV2PathBytes'}
+      - {name: follow, in: query, schema: {type: boolean, default: false}}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {type: object, required: [exists], properties: {exists: {type: boolean}}}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/files/v2/realpath:
+    parameters:
+    - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+    get:
+      operationId: resolve_machine_file_v2_path
+      summary: Resolve a Guest path
+      parameters:
+      - {$ref: '#/components/parameters/FileV2Path'}
+      - {$ref: '#/components/parameters/FileV2PathBytes'}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FileV2Path'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/files/v2/read:
+    parameters:
+    - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+    get:
+      operationId: read_machine_file_v2
+      summary: Stream a Guest file or byte range
+      description: Verify stream completion before using the returned bytes. An execution fence or loss of authorization terminates an incomplete stream.
+      parameters:
+      - {$ref: '#/components/parameters/FileV2Path'}
+      - {$ref: '#/components/parameters/FileV2PathBytes'}
+      - {name: offset, in: query, schema: {type: integer, format: int64, minimum: 0, default: 0}}
+      - {name: length, in: query, schema: {type: integer, format: int64, minimum: 0}}
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Content-SHA256:
+              description: SHA-256 of the emitted data. For streamed responses it is sent as an HTTP trailer.
+              schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/files/v2/write:
+    parameters:
+    - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+    put:
+      operationId: write_machine_file_v2
+      summary: Stream and atomically commit a Guest file
+      description: Send the exact byte size by Content-Length or X-File-Size and the SHA-256 before streaming. Query the original Location or intent key after losing the response. The attested Guest relay accepts the same filesystem routes with a current machine.files grant and Guest network policy checks.
+      parameters:
+      - {$ref: '#/components/parameters/FileV2Path'}
+      - {$ref: '#/components/parameters/FileV2PathBytes'}
+      - {name: follow, in: query, schema: {type: boolean, default: false}}
+      - {$ref: '#/components/parameters/FileV2Overwrite'}
+      - {$ref: '#/components/parameters/FileV2IntentKey'}
+      - {$ref: '#/components/parameters/FileV2ControlEpoch'}
+      - {$ref: '#/components/parameters/OptionalRevision'}
+      - {$ref: '#/components/parameters/CSRF'}
+      - {name: X-File-Size, in: header, schema: {type: integer, format: int64, minimum: 0}}
+      - {name: X-Content-SHA256, in: header, required: true, schema: {type: string, pattern: '^[0-9a-f]{64}$'}}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            Location:
+              description: Authenticated path for polling or cancelling the original receipt.
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FileV2Transfer'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/files/v2/archive:
+    parameters:
+    - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+    get:
+      operationId: download_machine_directory_v2
+      summary: Stream a Guest directory as tar
+      description: The tar contains one relative root named for the source directory. Verify stream completion before using the returned bytes. An execution fence or loss of authorization terminates an incomplete stream.
+      parameters:
+      - {$ref: '#/components/parameters/FileV2Path'}
+      - {$ref: '#/components/parameters/FileV2PathBytes'}
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Content-SHA256:
+              description: SHA-256 of the emitted data. For streamed responses it is sent as an HTTP trailer.
+              schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+          content:
+            application/x-tar:
+              schema: {type: string, format: binary}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: upload_machine_directory_v2
+      summary: Upload one rooted tar to a Guest parent directory
+      description: Send the exact byte size by Content-Length or X-File-Size and the SHA-256 before streaming. Query the original Location or intent key after losing the response. The tar contains one relative root named for the source directory.
+      parameters:
+      - {$ref: '#/components/parameters/FileV2Path'}
+      - {$ref: '#/components/parameters/FileV2PathBytes'}
+      - {$ref: '#/components/parameters/FileV2Overwrite'}
+      - {$ref: '#/components/parameters/FileV2IntentKey'}
+      - {$ref: '#/components/parameters/FileV2ControlEpoch'}
+      - {$ref: '#/components/parameters/OptionalRevision'}
+      - {$ref: '#/components/parameters/CSRF'}
+      - {name: X-File-Size, in: header, schema: {type: integer, format: int64, minimum: 0}}
+      - {name: X-Content-SHA256, in: header, required: true, schema: {type: string, pattern: '^[0-9a-f]{64}$'}}
+      requestBody:
+        required: true
+        content:
+          application/x-tar:
+            schema: {type: string, format: binary}
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            Location:
+              description: Authenticated path for polling or cancelling the original receipt.
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FileV2Transfer'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/files/v2/operations:
+    parameters:
+    - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+    post:
+      operationId: mutate_machine_file_v2
+      summary: Create a directory, remove, copy or rename a Guest path
+      description: A replace targets the named destination. Cross-device rename returns a typed error. Query partial or unknown effects using the original transfer ID.
+      parameters:
+      - {$ref: '#/components/parameters/FileV2IntentKey'}
+      - {$ref: '#/components/parameters/FileV2ControlEpoch'}
+      - {$ref: '#/components/parameters/OptionalRevision'}
+      - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FileV2Operation'}
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            Location:
+              description: Authenticated path for polling or cancelling the original receipt.
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FileV2Transfer'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/files/v2/transfers/{transfer}:
+    parameters:
+    - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+    get:
+      operationId: get_machine_file_v2_transfer
+      summary: Read the original file transfer receipt
+      parameters:
+      - {name: transfer, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      - {$ref: '#/components/parameters/FileV2ControlEpoch'}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FileV2Transfer'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: cancel_machine_file_v2_transfer
+      summary: Request cancellation of the original file transfer
+      description: A running response can carry cancel_requested. Keep polling to confirm the final state. A committed effect is preserved.
+      parameters:
+      - {name: transfer, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      - {$ref: '#/components/parameters/FileV2ControlEpoch'}
+      - {$ref: '#/components/parameters/CSRF'}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FileV2Transfer'}
+        default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/lifecycle:
     get:
       operationId: get_machine_lifecycle
@@ -3879,6 +4131,30 @@ components:
     AgentMachine: {name: machine, in: path, required: true, schema: {type: string}}
     AgentSession: {name: session, in: path, required: true, schema: {type: string}}
     AgentRequest: {name: request, in: path, required: true, schema: {type: string}}
+    FileV2Path:
+      name: path
+      in: query
+      schema: {type: string}
+      description: Absolute Guest path in text. Supply either path or path_bytes.
+    FileV2PathBytes:
+      name: path_bytes
+      in: query
+      schema: {type: string, contentEncoding: base64}
+      description: Standard padded Base64 for an absolute Guest byte path. Supply either path_bytes or path.
+    FileV2Overwrite:
+      name: overwrite
+      in: query
+      schema: {type: string, enum: [reject, replace], default: reject}
+    FileV2IntentKey:
+      name: Idempotency-Key
+      in: header
+      schema: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._~-]+$'}
+      description: Caller-chosen transfer ID. Supply it before streaming so it remains available after a disconnect.
+    FileV2ControlEpoch:
+      name: If-Control-Epoch
+      in: header
+      schema: {type: string}
+      description: When present, the epoch must match the current control epoch.
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -5342,6 +5618,77 @@ components:
               host_key_status: {enum: [observed, unavailable, unknown], description: Fresh verified host-key evidence for the current execution.}
               agent_exec_stream: {enum: [observed, unavailable, unknown], description: Fresh Guest Agent exec-stream evidence for the current execution.}
               reachability: {enum: [unknown, unavailable], description: The passive view never probes SSH reachability.}
+    FileV2Path:
+      type: object
+      required: [path, path_bytes]
+      properties:
+        path: {type: string}
+        path_bytes: {type: string, contentEncoding: base64}
+    FileV2Entry:
+      allOf:
+      - {$ref: '#/components/schemas/FileV2Path'}
+      - type: object
+        required: [name, type, size, mode]
+        properties:
+          name: {type: string}
+          type: {type: string, enum: [file, directory, symlink, fifo, socket, character_device, block_device, other]}
+          size: {type: integer, format: int64, minimum: 0}
+          mode: {type: integer, minimum: 0, maximum: 4095}
+          modified_at: {type: string, format: date-time}
+          modified_unix: {type: integer, format: int64}
+    FileV2Page:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/FileV2Entry'}}
+        next_cursor: {type: string, contentEncoding: base64}
+    FileV2Capabilities:
+      type: object
+      required: [version, operations, max_upload_bytes, max_download_bytes, max_archive_entries]
+      properties:
+        version: {type: integer, enum: [1, 2]}
+        operations: {type: array, items: {type: string}}
+        max_upload_bytes: {type: integer, format: int64, minimum: 0}
+        max_download_bytes: {type: integer, format: int64, minimum: 0}
+        max_archive_entries: {type: integer, minimum: 0}
+        home: {type: string}
+        home_bytes: {type: string, contentEncoding: base64}
+    FileV2Operation:
+      type: object
+      required: [operation]
+      additionalProperties: false
+      properties:
+        operation: {type: string, enum: [mkdir, remove, copy, rename]}
+        path: {type: string}
+        path_bytes: {type: string, contentEncoding: base64}
+        destination: {type: string}
+        destination_bytes: {type: string, contentEncoding: base64}
+        recursive: {type: boolean}
+        overwrite: {type: string, enum: [reject, replace]}
+      oneOf:
+      - required: [path]
+      - required: [path_bytes]
+    FileV2TransferItem:
+      allOf:
+      - {$ref: '#/components/schemas/FileV2Path'}
+      - type: object
+        required: [state]
+        properties:
+          state: {type: string}
+          code: {type: string}
+    FileV2Transfer:
+      type: object
+      required: [id, state, bytes]
+      properties:
+        id: {type: string}
+        state: {type: string, enum: [running, completed, cancelled, failed, outcome_unknown]}
+        bytes: {type: integer, format: int64, minimum: 0}
+        size: {type: integer, format: int64, minimum: 0}
+        sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+        items: {type: array, items: {$ref: '#/components/schemas/FileV2TransferItem'}}
+        code: {type: string}
+        message: {type: string}
+        cancel_requested: {type: boolean}
     GuestFileCapability:
       allOf:
       - {$ref: '#/components/schemas/Capability'}

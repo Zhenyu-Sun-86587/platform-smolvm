@@ -536,6 +536,7 @@ func (s *Server) routes() {
 	s.agentSessionsRoutes()
 	s.execRoutes()
 	s.fileRoutes()
+	s.fileV2Routes()
 	s.machineRoutes()
 	s.registerMachineSpecRoutes()
 	s.registerMachineSpecYAMLRoutes()

@@ -13,6 +13,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"sandbox-platform/internal/auth"
@@ -48,6 +49,9 @@ type Session struct {
 	stop         func() bool
 	reauthorize  func(context.Context) error
 	authorizedAt time.Time
+	version      int
+	v2Watch      sync.Once
+	cancelCause  context.CancelCauseFunc
 }
 
 type vmTarget struct {
@@ -61,6 +65,7 @@ type request struct {
 	TotalSize *int64          `json:"total_size,omitempty"`
 	Data      json.RawMessage `json:"data,omitempty"`
 	Done      *bool           `json:"done,omitempty"`
+	V2        *v2Request      `json:"request,omitempty"`
 }
 
 type response struct {
@@ -94,7 +99,11 @@ func Open(ctx context.Context, adapter rt.Adapter, binding registry.Binding, rea
 
 func open(ctx context.Context, conn net.Conn, reauthorize func(context.Context) error) (*Session, error) {
 	ctx, cancel := context.WithTimeout(ctx, sessionTimeout)
-	s := &Session{conn: conn, ctx: ctx, cancel: cancel, reauthorize: reauthorize}
+	ctx, cancelCause := context.WithCancelCause(ctx)
+	s := &Session{conn: conn, ctx: ctx, cancel: func() {
+		cancelCause(nil)
+		cancel()
+	}, cancelCause: cancelCause, reauthorize: reauthorize}
 	s.stop = context.AfterFunc(ctx, func() { _ = conn.Close() })
 	pong, err := s.exchange(request{Method: "ping"}, frameLimit)
 	if err == nil && (pong.Status != "pong" || pong.Version != 1 || !slices.Contains(pong.Capabilities, Capability)) {
@@ -103,6 +112,10 @@ func open(ctx context.Context, conn net.Conn, reauthorize func(context.Context) 
 	if err != nil {
 		_ = s.Close()
 		return nil, err
+	}
+	s.version = 1
+	if slices.Contains(pong.Capabilities, CapabilityV2) {
+		s.version = 2
 	}
 	return s, nil
 }
@@ -125,7 +138,7 @@ func (s *Session) start(method, target string, directory bool) (request, error) 
 }
 
 func (s *Session) authorize() error {
-	if err := s.ctx.Err(); err != nil {
+	if err := context.Cause(s.ctx); err != nil {
 		return err
 	}
 	if err := s.reauthorize(s.ctx); err != nil {
@@ -136,7 +149,7 @@ func (s *Session) authorize() error {
 }
 
 func (s *Session) recheck() error {
-	if err := s.ctx.Err(); err != nil {
+	if err := context.Cause(s.ctx); err != nil {
 		return err
 	}
 	if time.Since(s.authorizedAt) >= authorizeEvery {
@@ -331,7 +344,7 @@ func (s *Session) exchange(req request, limit uint32) (response, error) {
 }
 
 func (s *Session) deadline() (time.Time, error) {
-	if err := s.ctx.Err(); err != nil {
+	if err := context.Cause(s.ctx); err != nil {
 		return time.Time{}, err
 	}
 	session, _ := s.ctx.Deadline()

@@ -2,12 +2,14 @@ import { combineSignals, FetchTransport, pause } from "./transport.js";
 import { OperationError, PlatformError, UnknownWriteError } from "./errors.js";
 import { checkedInteger, followEvents, observeUntil, query as withQuery } from "./streaming.js";
 import { ExecsResource, FilesResource, MachinesResource, OperationsResource, TasksResource } from "./resources.js";
+import { FileSystemResource } from "./files.js";
 import { SnapshotVersionsResource } from "./snapshot-versions.js";
 import { AgentSessionsResource } from "./agent-sessions.js";
 import { ComposioResource } from "./composio.js";
 export * from "./errors.js";
 export * from "./resources.js";
 export * from "./snapshot-versions.js";
+export * from "./files.js";
 export * from "./agent-sessions.js";
 export * from "./composio.js";
 export * from "./machine-spec.js";
@@ -34,6 +36,7 @@ export class Client {
     tasks = new TasksResource(this);
     execs = new ExecsResource(this);
     files = new FilesResource(this);
+    fs = new FileSystemResource(this);
     snapshots = new SnapshotVersionsResource(this);
     agents = new AgentSessionsResource(this);
     constructor(url, token, options = {}) {

@@ -40,16 +40,18 @@ def constrain_receive_window(platform, client):
         client.sock = transport.dup()
 
 
-def check_file_fence(platform, path, before, source):
+def check_file_fence(platform, path, before, source, *, v2=False, on_stopped=None):
     platform.wait_capability(path, "files.read")
+    endpoint = "/files/v2/read" if v2 else "/files"
+    size = 128 << 20 if v2 else SIZE
     original = ("original-" + os.urandom(16).hex()).encode()
     replacement = ("replacement-" + os.urandom(16).hex()).encode()
     platform.guest(source, [
         "/bin/sh", "-ec", 'printf %s "$2" >"$1"; truncate -s "$3" "$1"; sync "$1"',
-        "old-download", TARGET, original.decode(), str(SIZE),
+        "old-download", TARGET, original.decode(), str(size),
     ])
 
-    route = path + "/files?" + urlencode({"path": TARGET})
+    route = path + endpoint + "?" + urlencode({"path": TARGET})
     consumed = 0
     prefix_digest = hashlib.sha256()
 
@@ -82,6 +84,8 @@ def check_file_fence(platform, path, before, source):
             assert stopped["source_disposition"] == "EXITED", stopped
             stopped_view = platform.app(path)
             assert stopped_view["power_state"] == "stopped", stopped_view
+            if on_stopped is not None:
+                on_stopped()
             started = platform.complete(platform.change(
                 path + "/start", "file-fence-start", {}, stopped_view,
             ))
@@ -105,7 +109,7 @@ def check_file_fence(platform, path, before, source):
                 cut = True
             except ConnectionResetError:
                 cut = True
-            assert cut and 4096 <= consumed < SIZE, (
+            assert cut and 4096 <= consumed < size, (
                 "old HTTP stream must be explicitly incomplete after replacing its execution", cut, consumed,
             )
 
@@ -117,6 +121,7 @@ def check_file_fence(platform, path, before, source):
     wait_for(lambda: platform.app(path + "/metrics")["platform"]["active_access_holds"] == 0)
     print(json.dumps({
         "case": "J02-file-execution-fence",
+        "file_protocol": 2 if v2 else 1,
         "bundle": platform.bundle_id,
         "machine_id": before["machine_id"],
         "binding_id": before["binding"]["binding_id"],
@@ -124,7 +129,7 @@ def check_file_fence(platform, path, before, source):
         "successor": successor,
         "stop_operation_id": stopped["operation_id"],
         "start_operation_id": started["operation_id"],
-        "original_size": SIZE,
+        "original_size": size,
         "original_stream": "interrupted",
         "original_bytes_verified": consumed,
         "original_prefix_sha256": prefix_digest.hexdigest(),
@@ -137,7 +142,7 @@ def isolated_namespaces(parser):
     if (origin := os.environ.get(NAMESPACE_ORIGIN)) is None:
         os.execvpe("unshare", [
             "unshare", "--mount", "--propagation", "private", "--net", "--",
-            sys.executable, str(Path(__file__).resolve()), *sys.argv[1:],
+            sys.executable, "-B", str(Path(sys.argv[0]).resolve()), *sys.argv[1:],
         ], {**os.environ, NAMESPACE_ORIGIN: current})
     if len(origin.split(":")) != 2 or any(a == b for a, b in zip(origin.split(":"), current.split(":"))):
         parser.error("fixture requires its own mount and network namespaces")
@@ -147,6 +152,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for argument in ("bundle", "platformd", "system-image", "work-dir"):
         parser.add_argument("--" + argument, type=lambda path: Path(path).resolve(), required=True)
+    parser.add_argument("--v2", action="store_true", help="exercise the v2 download endpoint with a 128 MiB file")
     args = parser.parse_args()
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():
         parser.error("requires Linux root and KVM")
@@ -177,7 +183,7 @@ def main():
             platform.complete(accepted)
             machine = accepted["machine_id"]
             before, source = platform.context(machine)
-            check_file_fence(platform, "machines/" + machine, before, source)
+            check_file_fence(platform, "machines/" + machine, before, source, v2=args.v2)
         except BaseException:
             for log in (root / "platform.log", root / "worker.log", root / "serve.log"):
                 if log.exists():

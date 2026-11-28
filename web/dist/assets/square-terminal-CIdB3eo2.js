@@ -1,4 +1,4 @@
-import{c as e}from"./console.module-oWpO_A0_.js";/**
+import{c as e}from"./console.module-Ci92Zosp.js";/**
  * @license lucide-react v0.562.0 - ISC
  *
  * This source code is licensed under the ISC license.

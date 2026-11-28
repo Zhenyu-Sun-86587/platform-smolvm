@@ -14,6 +14,7 @@ import (
 )
 
 func (s *Server) guestResourceRoutes(mux *http.ServeMux, peer auth.AttestedGuestContext, verify guestVerifier) {
+	s.guestFileV2Routes(mux, peer, verify)
 	mux.HandleFunc("GET /v1/machines", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
 		return s.guestMachineList(w, r, peer, secret)
 	}))

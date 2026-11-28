@@ -149,7 +149,7 @@ func TestMCPWorkspaceProtocol(t *testing.T) {
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
-	wantNames := strings.Fields("cancel_operation cancel_task change_power create_machine delete_machine exec_guest fork_batch get_control get_exec get_machine get_operation get_task list_execs list_files list_machines list_tasks read_exec_output read_file read_task_output start_task terminate_exec wait_operation write_file")
+	wantNames := strings.Fields("apply_file_operation_v2 cancel_operation cancel_task change_power create_machine delete_machine exec_guest file_transfer_v2 fork_batch get_control get_exec get_machine get_operation get_task inspect_files_v2 list_execs list_files list_machines list_tasks read_exec_output read_file read_file_v2 read_task_output start_task terminate_exec wait_operation write_file write_file_v2")
 	if !slices.Equal(names, wantNames) {
 		t.Fatalf("registered tools %v, want %v", names, wantNames)
 	}

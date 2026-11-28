@@ -17,6 +17,7 @@ from ._wire import TERMINAL_TASKS, http_options, item as _item, mutation_headers
 from .async_client import AsyncClient
 from .client import Client
 from .errors import PlatformError
+from .files import AsyncFileSystemResource, FileSystemResource
 from .resources import FILES, TASKS, group
 from .types import GuestIdentity, Task, TaskOutput
 
@@ -60,7 +61,7 @@ def _selector(method, path, target_machine=None):
     if resource == "machines":
         if not target:
             return {"action": "machine.create" if method == "POST" else "machine.list"}
-        if method == "DELETE" or suffix == "stop":
+        if (method == "DELETE" and not suffix) or suffix == "stop":
             action = "delete"
         else:
             action = {
@@ -173,6 +174,7 @@ class GuestClient(_GuestResources, Client):
 
     def __init__(self, token: str | None = None, *, port: int = 6001, timeout: float = 90, connect_timeout=None):
         self._init_guest(token, port)
+        self.fs = self.machines.fs = self.files.v2 = FileSystemResource(self)
         self._timeout = timeout
         self._credential_lock = Lock()
         self._http = httpx.Client(
@@ -309,6 +311,7 @@ class AsyncGuestClient(_GuestResources, AsyncClient):
 
     def __init__(self, token: str | None = None, *, port: int = 6001, timeout: float = 90, connect_timeout=None):
         self._init_guest(token, port)
+        self.fs = self.machines.fs = self.files.v2 = AsyncFileSystemResource(self)
         self._credential_lock = asyncio.Lock()
         self._http = httpx.AsyncClient(
             **http_options(_RELAY_ORIGIN, None, timeout, connect_timeout, True),

@@ -126,7 +126,7 @@ func guestCredentialFor(req *http.Request) guestCredentialSelector {
 			return guestCredentialSelector{Action: "machine.exec", Target: target}
 		case suffix == "tasks":
 			return guestCredentialSelector{Action: "machine.task", Target: target}
-		case suffix == "files" || suffix == "files/list":
+		case suffix == "files" || suffix == "files/list" || strings.HasPrefix(suffix, "files/v2/"):
 			return guestCredentialSelector{Action: "machine.files", Target: target}
 		}
 	case "tasks":

@@ -754,6 +754,7 @@ func (c *client) files() *cobra.Command {
 			return c.upload(cmd, args[1], "PUT", path(m.ID, args[2], ""), m.Revision, true)
 		}),
 	)
+	c.addFilesV2(group)
 	return group
 }
 

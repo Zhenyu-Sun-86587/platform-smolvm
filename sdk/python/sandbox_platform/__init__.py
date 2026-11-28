@@ -11,6 +11,10 @@ from .errors import (
     OperationCancelledError, OperationError, OperationPartialError, OperationUnknownError, PlatformError,
     ProcessError, UnknownOutcomeError, WaitCancelled, WaitTimeout,
 )
+from .files import (
+    AsyncFileSystemResource, FileCapabilities, FileEntry, FileLocation, FileOverwrite, FilePage, FilePath,
+    FileSystemResource, FileTransfer, FileTransferItem, FileView,
+)
 from .guest import AsyncGuestClient, GuestClient, GuestCredentialTransportError, GuestError
 from .snapshot_versions import AsyncSnapshotVersionsResource, SnapshotVersionsResource
 from .machine_spec import AsyncMachineSpecsResource, MachineSpecBuilder, MachineSpecsResource
