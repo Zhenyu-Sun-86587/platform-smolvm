@@ -18,7 +18,10 @@ import (
 
 const machineBackupURL = "/v1/machines/{machine}/backups"
 
-const machineBackupFull = "statepoint"
+const (
+	machineBackupFull = "statepoint"
+	machineBackupDisk = "disk"
+)
 
 type machineBackup struct {
 	ID                string                  `json:"backup_id"`
@@ -41,7 +44,9 @@ const machineBackupProjection = `SELECT b.id,b.machine_id,b.operation_id,b.kind,
 	CASE WHEN d.state='succeeded' THEN 'deleted' WHEN d.state IN ('queued','dispatching','observing','recovery_required') THEN 'deleting'
 	WHEN o.state='succeeded' THEN 'ready' ELSE o.state END,b.trigger,o.created_at,o.updated_at,o.state,
 	COALESCE(b.snapshot_id,''),COALESCE(s.revision,1),COALESCE(b.delete_operation_id,''),
-	COALESCE(o.error_json,'null'),COALESCE(json_extract(s.manifest_json,'$.captured_scope.disks'),'[]')
+	COALESCE(o.error_json,'null'),
+	COALESCE(CASE WHEN b.kind='disk' THEN json_extract(o.result_json,'$.disks')
+		ELSE json_extract(s.manifest_json,'$.captured_scope.disks') END,'[]')
 	FROM machine_backups b JOIN operations o ON o.id=b.operation_id
 	LEFT JOIN operations d ON d.id=b.delete_operation_id LEFT JOIN snapshots s ON s.id=b.snapshot_id`
 
@@ -109,6 +114,7 @@ func (s *Server) machineBackupRoutes() {
 		}
 		return write(w, http.StatusOK, item)
 	})
+	s.Extra[rt.DiskBackupOperation] = s.driveMachineDiskBackup
 	s.route("POST "+machineBackupURL, s.triggerMachineBackup)
 	s.route("DELETE "+machineBackupURL+"/{backup}", s.deleteMachineBackup)
 	s.route("POST "+machineBackupURL+"/{backup}/restore", s.restoreMachineBackup)
@@ -150,24 +156,30 @@ func (s *Server) triggerMachineBackup(w http.ResponseWriter, r *http.Request, p 
 	if body.Kind == "" {
 		body.Kind = machineBackupFull
 	}
-	if body.Kind != machineBackupFull {
-		return machineBackupKindError(body.Kind)
+	if body.Kind != machineBackupFull && body.Kind != machineBackupDisk {
+		return registry.ErrInvalid
 	}
 	expected, err := revision(r)
 	if err != nil {
 		return err
 	}
-	op, err := s.acceptMachineBackup(r.Context(), envelope(r, p, body), machine, expected, body.ExpectedGeneration, time.Now().UTC(), nil)
+	env := envelope(r, p, body)
+	now := time.Now().UTC()
+	var op registry.Operation
+	if body.Kind == machineBackupDisk {
+		op, err = s.acceptMachineDiskBackup(r.Context(), env, machine, expected, machineDiskBackupCommand{
+			Action: rt.DiskBackupCapture, ExpectedGeneration: body.ExpectedGeneration,
+		}, now, nil)
+	} else {
+		op, err = s.acceptMachineBackup(r.Context(), env, machine, expected, body.ExpectedGeneration, now, nil)
+	}
 	if err != nil {
 		return err
 	}
 	return writeMachineBackupOperation(w, op)
 }
 
-func machineBackupKindError(kind string) error {
-	if kind != "disk" {
-		return registry.ErrInvalid
-	}
+func machineDiskBackupUnavailable() error {
 	return &rt.CapabilityError{Capability: "machine_disk_backup", Status: rt.Capability{
 		Status: "unsupported", ReasonCode: "DISK_BACKUP_RUNTIME_UNAVAILABLE",
 		Message: "This Worker cannot capture and cold-restore an in-place disk backup.",
@@ -239,8 +251,18 @@ func (s *Server) restoreMachineBackup(w http.ResponseWriter, r *http.Request, p 
 	if err != nil {
 		return err
 	}
-	if item.Kind != machineBackupFull {
-		return machineBackupKindError(item.Kind)
+	if item.Kind == machineBackupDisk {
+		expected, err := revision(r)
+		if err != nil {
+			return err
+		}
+		op, err := s.acceptMachineDiskBackup(r.Context(), envelope(r, p, body), machine, expected, machineDiskBackupCommand{
+			Action: rt.DiskBackupRestore, BackupID: id, ExpectedGeneration: body.ExpectedGeneration,
+		}, time.Now().UTC(), nil)
+		if err != nil {
+			return err
+		}
+		return writeMachineBackupOperation(w, op)
 	}
 	if item.SnapshotID == "" {
 		return registry.ErrOperationState
@@ -296,6 +318,11 @@ func (s *Server) deleteMachineBackup(w http.ResponseWriter, r *http.Request, p a
 }
 
 func (s *Server) acceptMachineBackupDelete(ctx context.Context, env registry.MutationRequest, item machineBackup, revision int64, retentionAt *time.Time) (registry.Operation, error) {
+	if item.Kind == machineBackupDisk {
+		return s.acceptMachineDiskBackup(ctx, env, item.MachineID, revision, machineDiskBackupCommand{
+			Action: rt.DiskBackupDelete, BackupID: item.ID,
+		}, time.Now().UTC(), retentionAt)
+	}
 	var empty registry.Operation
 	if item.SnapshotID == "" {
 		return empty, registry.ErrOperationState

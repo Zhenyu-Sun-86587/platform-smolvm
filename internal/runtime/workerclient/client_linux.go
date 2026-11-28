@@ -65,15 +65,16 @@ func (c Client) call(ctx context.Context, q request, pass *os.File, expect *desc
 	statePointRelease := q.Method == "ReleaseStatePoint"
 	overlay := q.Method == QueryOverlayStatus || q.Method == ApplyOverlayRoutes
 	privateWake := q.Method == "QueryPrivatePacketWakeEndpoint" || q.Method == "QueryPrivatePacketWakeRule" || q.Method == "ApplyPrivatePacketWakeRule"
-	stoppedNetwork := (q.Method == "ApplyMachineNetworkMembership" || q.Method == "ReserveNetworkAttachment") && q.Expected != nil && q.Expected.IncarnationID == ""
+	stoppedMutation := q.Method == diskBackupMethod || (q.Method == "ApplyMachineNetworkMembership" || q.Method == "ReserveNetworkAttachment") && q.Expected != nil && q.Expected.IncarnationID == ""
+	bucket := q.Method == "BucketStatus" || q.Method == "BucketConfigure"
 	readOnly := q.Method == "Health" || q.Method == "QueryWorkerBudget" || q.Method == "QueryResource" || q.Method == "QueryOperation" || q.Method == "QueryInstanceBinding"
 	if !filepath.IsAbs(c.Socket) || c.Bundle == "" || (!storage && !statePointRelease && !overlay && !readOnly && q.Expected == nil) ||
 		(q.Expected != nil && (q.Expected.InstanceID == "" || q.Expected.Epoch < 0 ||
-			(!lifecycleMethod(q.Method) && !stoppedNetwork && (q.Expected.Epoch < 1 || q.Expected.IncarnationID == "" && !privateWake)))) {
+			(!lifecycleMethod(q.Method) && !stoppedMutation && !bucket && (q.Expected.Epoch < 1 || q.Expected.IncarnationID == "" && !privateWake)))) {
 		return nil, nil, errors.New("invalid local Worker execution scope")
 	}
 	timeout := callTimeout
-	if q.Method == "PrepareBackupClosure" || q.Method == "ImportImmutableClosure" || q.Method == "RegisterBucketBase" || q.Method == "MachineMigrationStep" {
+	if q.Method == "PrepareBackupClosure" || q.Method == "ImportImmutableClosure" || q.Method == "RegisterBucketBase" || q.Method == "MachineMigrationStep" || q.Method == diskBackupMethod {
 		timeout = 120 * time.Second
 	}
 	if q.Method == "QueryNativeResources" || q.Method == "SubmitNativeResize" {
@@ -144,8 +145,8 @@ func workerReplyError(method string, err error) error {
 	}
 	mutates := false
 	switch method {
-	case "MachineMigrationStep", "SubmitNativeResize", "SetManagedCPULimit", "ApplyPrivatePacketWakeRule", "ReleaseStatePoint",
-		"PrepareBackupClosure", "ReleaseBackupClosure", "ImportImmutableClosure", "ReleaseImmutableClosure", "RegisterBucketBase",
+	case diskBackupMethod, "MachineMigrationStep", "SubmitNativeResize", "SetManagedCPULimit", "ApplyPrivatePacketWakeRule", "ReleaseStatePoint",
+		"PrepareBackupClosure", "ReleaseBackupClosure", "ImportImmutableClosure", "ReleaseImmutableClosure", "RegisterBucketBase", "BucketConfigure",
 		"ApplyMachineNetworkMembership", "ApplyHostBoundDelivery", "ReserveNetworkAttachment", ApplyOverlayRoutes, FenceOverlayTransfer, PrepareTransfer, CommitTransfer, AbortTransfer:
 		mutates = true
 	default:

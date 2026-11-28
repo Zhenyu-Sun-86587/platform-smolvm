@@ -74,7 +74,7 @@ type m12StorageFixture struct {
 	epoch, manageToken, readToken string
 }
 
-func newM12StorageFixture(t *testing.T) m12StorageFixture {
+func newM12StorageFixture(t *testing.T, adapters ...rt.Adapter) m12StorageFixture {
 	t.Helper()
 	ctx := t.Context()
 	db, err := registry.Open(ctx, filepath.Join(t.TempDir(), "registry.db"))
@@ -117,7 +117,11 @@ func newM12StorageFixture(t *testing.T) m12StorageFixture {
 	}
 	cfg := config.Defaults()
 	cfg.API.PublicOrigin = "https://platform.test"
-	server := New(lifecycle.New(db, rt.NewResolver(nil, map[rt.BundleRoute]rt.Adapter{route: m12TestAdapter{}}), cfg), &snapshots.Catalog{DB: db}, nil)
+	var adapter rt.Adapter = m12TestAdapter{}
+	if len(adapters) != 0 {
+		adapter = adapters[0]
+	}
+	server := New(lifecycle.New(db, rt.NewResolver(nil, map[rt.BundleRoute]rt.Adapter{route: adapter}), cfg), &snapshots.Catalog{DB: db}, nil)
 	for pattern, register := range map[string]func(){
 		machineBackupURL + "/schedule": server.machineBackupRoutes, bucketStoragePath: server.bucketStorageRoutes,
 	} {

@@ -138,7 +138,7 @@ func request[In, Out any](ctx context.Context, c *Client, scope nodeproto.Route,
 	switch path {
 	case nodeproto.WorkerPath + "resources", nodeproto.WorkerPath + "resize":
 		timeout = 35 * time.Second
-	case nodeproto.GuestPingPath, nodeproto.GuestExecPath, nodeproto.GuestUploadPath, nodeproto.VolumeApplyPath:
+	case nodeproto.GuestPingPath, nodeproto.GuestExecPath, nodeproto.GuestUploadPath, nodeproto.VolumeApplyPath, nodeproto.WorkerPath + "disk-backup":
 		timeout = 135 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -249,6 +249,7 @@ func requestMutates(path string, in any) bool {
 		nodeproto.RetryForkPath, nodeproto.CancelForkPath, nodeproto.GuestExecPath, nodeproto.GuestUploadPath,
 		nodeproto.VolumeApplyPath, nodeproto.SetGatePath, nodeproto.BackupReleasePath,
 		nodeproto.WorkerPath + "resize", nodeproto.WorkerPath + "set-cpu-limit", nodeproto.WorkerPath + "release-statepoint",
+		nodeproto.WorkerPath + "disk-backup", nodeproto.WorkerPath + "bucket-configure",
 		nodeproto.WorkerPath + "network-memberships", nodeproto.WorkerPath + "network-transfer-reserve", nodeproto.WorkerPath + "host-bound-delivery", nodeproto.OverlayRoutesPath, nodeproto.OverlayFencePath:
 		return true
 	case nodeproto.WorkerPath + "packet-rule":

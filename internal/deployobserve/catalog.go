@@ -99,7 +99,7 @@ func platformCatalog(ctx context.Context, db *sql.DB, out *catalogObservation) e
 		return err
 	}
 	if meta != version || (version != 1 && version != 2 && version != 1001 && version != 1002 &&
-		(version < 1005 || version > 1045)) {
+		(version < 1005 || version > 1046)) {
 		return errors.New("unexpected platform catalog schema")
 	}
 	if version <= 2 {
@@ -158,7 +158,7 @@ func platformCatalog(ctx context.Context, db *sql.DB, out *catalogObservation) e
 
 func workerCatalog(ctx context.Context, db *sql.DB, out *catalogObservation) error {
 	version := out.Version
-	if version < 1 || version > 37 {
+	if version < 1 || version > 38 {
 		return errors.New("unexpected Worker catalog schema")
 	}
 	var active bool

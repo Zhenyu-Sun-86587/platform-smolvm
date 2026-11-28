@@ -278,8 +278,14 @@ func (j *Job) confirmSystemLaunch(ctx context.Context, launcher rt.NativeLaunche
 		if j.Intent.BootEnvironment != nil {
 			code, message = "BOOT_ENVIRONMENT_LAUNCH_ABORTED", "Worker aborted the launch before confirming a running System with its boot environment"
 		}
+		effect := registry.EffectNone
+		var result json.RawMessage
+		if j.Intent.DiskBackup != nil {
+			effect = registry.EffectPartial
+			result = JSON(j.diskBackupRestoreResult(nil))
+		}
 		return j.finish(ctx, registry.Failed, registry.TransitionRequest{
-			Effect: registry.EffectNone, Error: JSON(map[string]string{"code": code, "message": message}),
+			Effect: effect, Result: result, Error: JSON(map[string]string{"code": code, "message": message}),
 		})
 	case "COMPLETED":
 		return j.promoteSystemExecution(ctx, launcher, receipt)
@@ -323,6 +329,14 @@ func (j *Job) promoteSystemExecution(ctx context.Context, launcher rt.NativeLaun
 		vm.PIDStartTime < 1 || vm.HostBootID == "" || inventory.Inventory.SourceDisposition != "RUNNING" ||
 		!slices.ContainsFunc(inventory.Inventory.Devices, func(device rt.NativeDevice) bool { return device.VirtioType == 2 }) {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "new execution lacks verified running block-root inventory"})
+	}
+	if backup := j.Intent.DiskBackup; backup != nil {
+		writers, err := verifyDiskBackupLaunch(backup, inventory)
+		if err != nil {
+			return j.fail(ctx, err)
+		}
+		result["disk_writers"] = writers
+		result = j.diskBackupRestoreResult(result)
 	}
 	profile := ""
 	if inventory.ManagedStandby() {

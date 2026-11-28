@@ -196,7 +196,7 @@ func (s *Server) retireMachineBackups(ctx context.Context, now time.Time, owner,
 	rows, err := s.DB.ReadDB().QueryContext(ctx, machineBackupProjection+`
 		JOIN machine_backup_schedules sch ON sch.machine_id=b.machine_id
 		JOIN machines target ON target.id=b.machine_id AND target.deleted_at IS NULL
-		WHERE o.state='succeeded' AND s.state='ready' AND (d.state IS NULL OR d.state IN ('failed','cancelled'))
+		WHERE o.state='succeeded' AND (b.kind='disk' OR s.state='ready') AND (d.state IS NULL OR d.state IN ('failed','cancelled'))
 		AND o.updated_at <= ? - (sch.retention_seconds * 1000)
 		AND NOT EXISTS(SELECT 1 FROM snapshot_pins p WHERE p.snapshot_id=s.id AND NOT (p.owner_kind='machine_backup' AND p.owner_id=b.id))
 		ORDER BY o.updated_at,b.id`, now.UnixMilli())

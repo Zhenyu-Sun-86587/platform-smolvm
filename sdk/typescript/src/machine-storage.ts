@@ -45,6 +45,12 @@ export interface BucketStorageStatus {
   closure_digest?: string
   durability: string
   last_remote_commit?: string
+  remote_ref?: {
+    closure_digest: string
+    bundle_digest: string
+    reader_id: string
+    disk_generations: string[]
+  }
   unsynced: boolean
 }
 

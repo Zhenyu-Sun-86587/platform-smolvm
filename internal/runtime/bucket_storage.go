@@ -23,11 +23,21 @@ type BucketStorageRequest struct {
 }
 
 type BucketStorageStatus struct {
-	Backend          string     `json:"backend"`
-	Status           string     `json:"status"`
-	AttemptID        string     `json:"attempt_id,omitempty"`
-	ClosureDigest    string     `json:"closure_digest,omitempty"`
-	Durability       string     `json:"durability"`
-	LastRemoteCommit *time.Time `json:"last_remote_commit,omitempty"`
-	Unsynced         bool       `json:"unsynced"`
+	Backend          string           `json:"backend"`
+	Status           string           `json:"status"`
+	AttemptID        string           `json:"attempt_id,omitempty"`
+	ClosureDigest    string           `json:"closure_digest,omitempty"`
+	Durability       string           `json:"durability"`
+	LastRemoteCommit *time.Time       `json:"last_remote_commit,omitempty"`
+	RemoteRef        *BucketRemoteRef `json:"remote_ref,omitempty"`
+	Unsynced         bool             `json:"unsynced"`
+}
+
+// BucketRemoteRef identifies the exact verified immutable closure that can be
+// imported if the Worker and its local writer are lost.
+type BucketRemoteRef struct {
+	ClosureDigest   string   `json:"closure_digest"`
+	BundleDigest    string   `json:"bundle_digest"`
+	ReaderID        string   `json:"reader_id"`
+	DiskGenerations []string `json:"disk_generations"`
 }

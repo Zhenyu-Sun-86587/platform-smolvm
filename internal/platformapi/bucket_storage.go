@@ -3,9 +3,12 @@ package platformapi
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
+	"time"
 
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/lifecycle"
@@ -30,90 +33,142 @@ func bucketStorageUnavailable() error {
 
 func (s *Server) bucketStorageRoutes() {
 	s.Extra[rt.BucketStorageOperation] = s.driveBucketStorage
-	s.route("GET "+bucketStoragePath, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		machine := r.PathValue("machine")
-		if err := p.Authorize(auth.ActionRead, machine); err != nil {
-			return err
-		}
-		current, err := s.DB.GetMachine(r.Context(), machine)
-		if err != nil {
-			return err
-		}
-		if current.DeletedAt != nil {
-			return registry.ErrNotFound
-		}
-		status := rt.BucketStorageStatus{Backend: "file", Status: "local", Durability: "local"}
-		supported := false
-		if current.CurrentBinding != nil {
-			control, err := s.bucketStorageControl(*current.CurrentBinding)
-			if err == nil {
-				observed, err := control.BucketStatus(r.Context(), current.CurrentBinding.ExecutionRef())
-				if err == nil {
-					if !validBucketStorageStatus(observed) {
-						return rt.ErrUnavailable
-					}
-					status, supported = observed, true
-				} else if !errors.Is(err, rt.ErrUnsupported) {
-					return err
-				}
-			} else {
-				var capability *rt.CapabilityError
-				if !errors.As(err, &capability) {
-					return err
-				}
+	s.route("GET "+bucketStoragePath, s.readMachineBucketStorage)
+	s.route("PUT "+bucketStoragePath, s.configureMachineBucketStorage)
+}
+
+func (s *Server) readMachineBucketStorage(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	machine := r.PathValue("machine")
+	if err := p.Authorize(auth.ActionRead, machine); err != nil {
+		return err
+	}
+	ctx := r.Context()
+	current, err := s.DB.GetMachine(ctx, machine)
+	if err != nil {
+		return err
+	}
+	if current.DeletedAt != nil {
+		return registry.ErrNotFound
+	}
+	status := rt.BucketStorageStatus{Backend: "file", Status: "local", Durability: "local"}
+	var supported bool
+	if current.CurrentBinding != nil {
+		binding := *current.CurrentBinding
+		observed, err := s.readBucketWorker(ctx, binding)
+		switch {
+		case err == nil:
+			status, supported = observed, true
+		default:
+			previous, _, readErr := readBucketObservation(ctx, s.DB.ReadDB(), binding.ID)
+			if readErr != nil {
+				return readErr
+			}
+			if previous.Backend != "" {
+				status = previous
+				status.Status, status.Durability, status.Unsynced = "unavailable", "unknown", true
+				supported = !bucketUnsupported(err)
+			} else if !bucketUnsupported(err) {
+				return err
 			}
 		}
-		return write(w, http.StatusOK, struct {
-			rt.BucketStorageStatus
-			BucketSupported bool `json:"bucket_supported"`
-		}{status, supported})
-	})
-	s.route("PUT "+bucketStoragePath, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		machine := r.PathValue("machine")
-		if err := p.Authorize(auth.ActionManage, machine); err != nil {
-			return err
+	}
+	return write(w, http.StatusOK, struct {
+		rt.BucketStorageStatus
+		BucketSupported bool `json:"bucket_supported"`
+	}{status, supported})
+}
+
+func (s *Server) readBucketWorker(ctx context.Context, binding registry.Binding) (rt.BucketStorageStatus, error) {
+	control, err := s.bucketStorageControl(binding)
+	if err != nil {
+		return rt.BucketStorageStatus{}, err
+	}
+	expected := binding.ExecutionRef()
+	if binding.PowerState == registry.PowerStopped {
+		expected.IncarnationID = ""
+	}
+	at := time.Now()
+	observed, err := control.BucketStatus(ctx, expected)
+	if err != nil {
+		return observed, err
+	}
+	if !validBucketStorageStatus(observed) {
+		return observed, rt.ErrUnavailable
+	}
+	return s.rememberBucketObservation(ctx, binding, at, observed)
+}
+
+func (s *Server) configureMachineBucketStorage(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	machine := r.PathValue("machine")
+	if err := p.Authorize(auth.ActionManage, machine); err != nil {
+		return err
+	}
+	var command bucketStorageCommand
+	if err := decode(r, &command); err != nil {
+		return err
+	}
+	if command.ExpectedGeneration < 1 || command.Sync && command.Backend != "" ||
+		!command.Sync && command.Backend != "file" && command.Backend != "bucket" {
+		return registry.ErrInvalid
+	}
+	if _, err := revision(r); err != nil {
+		return err
+	}
+	ctx := r.Context()
+	current, err := s.DB.GetMachine(ctx, machine)
+	if err != nil {
+		return err
+	}
+	env := envelope(r, p, command)
+	var replay bool
+	err = s.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM idempotency WHERE control_epoch=? AND
+		principal_id=? AND scope=? AND key=?)`, env.Epoch, env.PrincipalID, env.Scope, env.Key).Scan(&replay)
+	if err != nil {
+		return err
+	}
+	if !replay {
+		if current.CurrentBinding == nil || current.DeletedAt != nil {
+			return bucketStorageUnavailable()
 		}
-		var command bucketStorageCommand
-		if err := decode(r, &command); err != nil {
-			return err
+		if current.CurrentBinding.PowerState != registry.PowerRunning {
+			return &lifecycle.Failure{Code: "BUCKET_STORAGE_REQUIRES_RUNNING", Message: "Online storage changes require a running machine."}
 		}
-		if command.ExpectedGeneration < 1 || command.Sync && command.Backend != "" ||
-			!command.Sync && command.Backend != "file" && command.Backend != "bucket" {
-			return registry.ErrInvalid
+		observed, err := s.readBucketWorker(ctx, *current.CurrentBinding)
+		if bucketUnsupported(err) {
+			return bucketStorageUnavailable()
 		}
-		current, err := s.DB.GetMachine(r.Context(), machine)
 		if err != nil {
 			return err
 		}
-		return s.accept(w, r, p, command, registry.AcceptRequest{
-			Kind: rt.BucketStorageOperation, MachineID: machine, ExpectedGeneration: command.ExpectedGeneration, Heavy: true,
-			AdmitRuntime: func(route rt.BundleRoute, _ string) error {
-				control, err := s.bucketStorageControl(registry.Binding{WorkerID: route.WorkerID, RuntimeInstanceID: route.InstanceID,
-					RuntimeBundleID: route.BundleID, LocalInstanceID: route.LocalInstanceID})
-				if err != nil {
-					return err
-				}
-				if control == nil {
-					return bucketStorageUnavailable()
-				}
-				return nil
-			},
-			OnAccepted: func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
-				if current.CurrentBinding == nil || current.CurrentBinding.BundleRoute().Legacy() {
-					return bucketStorageUnavailable()
-				}
-				if op.BindingID != current.CurrentBinding.ID || op.BindingGeneration != current.BindingGeneration {
-					return registry.ErrGeneration
-				}
-				_, err := tx.ExecContext(ctx, "INSERT INTO machine_bucket_attempts(operation_id,execution_json) VALUES(?,?)",
-					op.ID, lifecycle.JSON(current.CurrentBinding.ExecutionRef()))
-				return err
-			},
-		})
+		if command.Sync && observed.Backend != "bucket" {
+			return &lifecycle.Failure{Code: "BUCKET_STORAGE_REQUIRES_BUCKET", Message: "Remote sync requires Bucket Storage."}
+		}
+	}
+	return s.accept(w, r, p, command, registry.AcceptRequest{
+		Kind: rt.BucketStorageOperation, MachineID: machine, ExpectedGeneration: command.ExpectedGeneration, Heavy: true,
+		AdmitRuntime: func(route rt.BundleRoute, _ string) error {
+			_, err := s.bucketStorageControl(registry.Binding{WorkerID: route.WorkerID, RuntimeInstanceID: route.InstanceID,
+				RuntimeBundleID: route.BundleID, LocalInstanceID: route.LocalInstanceID})
+			return err
+		},
+		OnAccepted: func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
+			if current.CurrentBinding == nil || current.CurrentBinding.BundleRoute().Legacy() {
+				return bucketStorageUnavailable()
+			}
+			if op.BindingID != current.CurrentBinding.ID || op.BindingGeneration != current.BindingGeneration {
+				return registry.ErrGeneration
+			}
+			_, err := tx.ExecContext(ctx, "INSERT INTO machine_bucket_attempts(operation_id,execution_json) VALUES(?,?)",
+				op.ID, lifecycle.JSON(current.CurrentBinding.ExecutionRef()))
+			return err
+		},
 	})
 }
 
 func (s *Server) bucketStorageControl(binding registry.Binding) (rt.BucketStorage, error) {
+	if binding.BundleRoute().Legacy() {
+		return nil, bucketStorageUnavailable()
+	}
 	adapter, err := s.ForBinding(binding)
 	if err != nil {
 		return nil, err
@@ -125,12 +180,70 @@ func (s *Server) bucketStorageControl(binding registry.Binding) (rt.BucketStorag
 	return control, nil
 }
 
+func bucketUnsupported(err error) bool {
+	var capability *rt.CapabilityError
+	return errors.Is(err, rt.ErrUnsupported) ||
+		errors.As(err, &capability) && capability.Status.Status == "unsupported"
+}
+
 func validBucketStorageStatus(status rt.BucketStorageStatus) bool {
-	if (status.Backend != "file" && status.Backend != "bucket") || status.Status == "" || status.Durability == "" {
+	if status.Backend != "file" && status.Backend != "bucket" {
 		return false
 	}
-	// A Worker can report an unsynced bucket alongside its previous commit.
-	return status.Durability != "remote_committed" || status.LastRemoteCommit != nil && status.ClosureDigest != ""
+	switch status.Status {
+	case "local":
+		if status.Backend != "file" || status.Unsynced {
+			return false
+		}
+	case "unsynced":
+		if status.Backend != "bucket" || !status.Unsynced {
+			return false
+		}
+	case "ready":
+		if status.Unsynced {
+			return false
+		}
+	case "pending", "failed":
+		if status.AttemptID == "" {
+			return false
+		}
+	default:
+		return false
+	}
+	committed := status.LastRemoteCommit != nil && !status.LastRemoteCommit.IsZero() && validBucketDigest(status.ClosureDigest)
+	if (status.LastRemoteCommit != nil || status.ClosureDigest != "") && !committed {
+		return false
+	}
+	if ref := status.RemoteRef; ref != nil {
+		if !committed || ref.ClosureDigest != status.ClosureDigest || !validBucketDigest(ref.BundleDigest) ||
+			ref.ReaderID == "" || len(ref.DiskGenerations) == 0 {
+			return false
+		}
+		seen := make(map[string]bool, len(ref.DiskGenerations))
+		for _, id := range ref.DiskGenerations {
+			if id == "" || seen[id] {
+				return false
+			}
+			seen[id] = true
+		}
+	}
+	switch status.Durability {
+	case "local_fsync":
+		return true
+	case "remote_committed":
+		return committed && !status.Unsynced
+	default:
+		return false
+	}
+}
+
+func validBucketDigest(digest string) bool {
+	raw, ok := strings.CutPrefix(digest, "sha256:")
+	if !ok || len(raw) != 64 || strings.ToLower(raw) != raw {
+		return false
+	}
+	_, err := hex.DecodeString(raw)
+	return err == nil
 }
 
 func (s *Server) driveBucketStorage(ctx context.Context, j *lifecycle.Job) error {
@@ -140,10 +253,8 @@ func (s *Server) driveBucketStorage(ctx context.Context, j *lifecycle.Job) error
 	}
 	control, err := s.bucketStorageControl(j.Binding)
 	if err != nil {
-		var capability *rt.CapabilityError
-		if errors.As(err, &capability) {
-			return j.Failed(ctx, registry.TransitionRequest{Effect: registry.EffectNone,
-				Error: lifecycle.JSON(map[string]string{"code": capability.Status.ReasonCode, "message": capability.Error()})})
+		if bucketUnsupported(err) && j.Op.State == registry.Queued {
+			return failStorageOperation(ctx, j, "ONLINE_BUCKET_STORAGE_UNAVAILABLE", bucketStorageUnavailable().Error(), nil)
 		}
 		return err
 	}
@@ -156,23 +267,22 @@ func (s *Server) driveBucketStorage(ctx context.Context, j *lifecycle.Job) error
 		return err
 	}
 	if j.Op.State == registry.Queued {
-		if expected != j.Binding.ExecutionRef() {
-			return j.Failed(ctx, registry.TransitionRequest{Effect: registry.EffectNone,
-				Error: lifecycle.JSON(map[string]string{"code": "EXECUTION_EPOCH_CHANGED", "message": "The storage attempt lost its original execution."})})
+		if expected != j.Binding.ExecutionRef() || j.Binding.PowerState != registry.PowerRunning {
+			return failStorageOperation(ctx, j, "EXECUTION_EPOCH_CHANGED", "The storage attempt lost its original running execution.", nil)
 		}
-		if err := j.Stage(ctx, "bucket_storage_dispatched", ""); err != nil {
+		if err := j.DispatchStorage(ctx, "bucket_storage_dispatched"); err != nil {
 			return err
 		}
 	}
-	// A replay uses the original execution even if the Worker finished the
-	// switch and advanced it before the control plane observed the receipt.
+	at := time.Now()
+	// A replay uses the original execution even when the Worker already
+	// recorded a valid result and the platform missed the reply.
 	status, err := control.BucketConfigure(ctx, rt.BucketStorageRequest{
 		Expected: expected, InstanceID: expected.InstanceID,
 		Backend: command.Backend, Sync: command.Sync, AttemptID: j.Op.ID,
 	})
-	if errors.Is(err, rt.ErrUnsupported) {
-		return j.Failed(ctx, registry.TransitionRequest{Effect: registry.EffectNone,
-			Error: lifecycle.JSON(map[string]string{"code": "ONLINE_BUCKET_STORAGE_UNAVAILABLE", "message": bucketStorageUnavailable().Error()})})
+	if bucketUnsupported(err) {
+		return failStorageOperation(ctx, j, "ONLINE_BUCKET_STORAGE_UNAVAILABLE", bucketStorageUnavailable().Error(), nil)
 	}
 	if err != nil {
 		return err
@@ -180,15 +290,22 @@ func (s *Server) driveBucketStorage(ctx context.Context, j *lifecycle.Job) error
 	if !validBucketStorageStatus(status) || status.AttemptID != j.Op.ID {
 		return rt.ErrUnavailable
 	}
-	if status.Status == "failed" {
-		return j.Failed(ctx, registry.TransitionRequest{Effect: registry.EffectNone, Result: lifecycle.JSON(status),
-			Error: lifecycle.JSON(map[string]string{"code": "BUCKET_STORAGE_FAILED", "message": "Worker retained the current storage backend."})})
+	status, err = s.rememberBucketObservation(ctx, j.Binding, at, status)
+	if err != nil {
+		return err
 	}
-	if status.Unsynced || status.Status == "pending" {
+	switch status.Status {
+	case "failed":
+		return failStorageOperation(ctx, j, "BUCKET_STORAGE_FAILED", "Worker retained the current storage backend.", lifecycle.JSON(status))
+	case "pending":
+		return j.ObserveBucketStorage(ctx, status)
+	case "ready":
+		if status.Unsynced || command.Backend != "" && status.Backend != command.Backend ||
+			(status.Backend == "bucket" || command.Sync) && status.Durability != "remote_committed" {
+			return rt.ErrUnavailable
+		}
+		return j.Done(ctx, registry.TransitionRequest{Effect: registry.EffectApplied, Result: lifecycle.JSON(status)})
+	default:
 		return rt.ErrUnavailable
 	}
-	if command.Backend != "" && status.Backend != command.Backend || (status.Backend == "bucket" || command.Sync) && status.Durability != "remote_committed" {
-		return rt.ErrUnavailable
-	}
-	return j.Done(ctx, registry.TransitionRequest{Effect: registry.EffectApplied, Result: lifecycle.JSON(status)})
 }
