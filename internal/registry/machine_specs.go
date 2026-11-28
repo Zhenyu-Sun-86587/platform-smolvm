@@ -119,26 +119,47 @@ func (s *Store) GetMachineSpecTx(ctx context.Context, tx *sql.Tx, id string) (Ma
 	return readMachineSpec(ctx, tx, id)
 }
 
-func (s *Store) MachineLabels(ctx context.Context) (map[string]map[string]string, error) {
-	out := map[string]map[string]string{}
-	rows, err := s.reader.QueryContext(ctx, `SELECT machine_id,json_extract(current_json,'$.labels')
-		FROM machine_specs WHERE json_type(current_json,'$.labels')='object'`)
+type MachineSpecMetadata struct {
+	Labels   map[string]string
+	DeleteAt *time.Time
+}
+
+func (s *Store) MachineSpecListMetadata(ctx context.Context) (map[string]MachineSpecMetadata, error) {
+	out := map[string]MachineSpecMetadata{}
+	rows, err := s.reader.QueryContext(ctx, `SELECT machine_id,COALESCE(json_extract(current_json,'$.labels'),'{}'),delete_at
+		FROM machine_specs WHERE json_type(current_json,'$.labels')='object' OR delete_at IS NOT NULL`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id, raw string
-		if err := rows.Scan(&id, &raw); err != nil {
+		var expiry sql.NullInt64
+		if err := rows.Scan(&id, &raw, &expiry); err != nil {
 			return nil, err
 		}
-		var labels map[string]string
-		if err := json.Unmarshal([]byte(raw), &labels); err != nil {
+		var value MachineSpecMetadata
+		if err := json.Unmarshal([]byte(raw), &value.Labels); err != nil {
 			return nil, err
 		}
-		out[id] = labels
+		if expiry.Valid {
+			at := time.UnixMilli(expiry.Int64).UTC()
+			value.DeleteAt = &at
+		}
+		out[id] = value
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) SyncMachineSpecNetworksTx(ctx context.Context, tx *sql.Tx, machine string, networks []string) error {
+	current, err := readMachineSpec(ctx, tx, machine)
+	if err != nil || current.Revision == 0 || slices.Equal(current.Current.Networks, networks) {
+		return err
+	}
+	next := current.Current
+	next.Networks = networks
+	_, err = s.WriteMachineSpecTx(ctx, tx, current, next, time.Now(), false, nil, "", "")
+	return err
 }
 
 func specExpiry(spec machinespec.Spec, now time.Time) (any, error) {

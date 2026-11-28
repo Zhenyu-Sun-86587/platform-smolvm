@@ -81,6 +81,9 @@ func (s *Server) putMachineNetworkPolicy(w http.ResponseWriter, r *http.Request,
 	raw, err := s.applyMutation(r, p, networks, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 		result, err := s.DB.ReplaceMachineNetworkPolicyTx(ctx, tx, id, binding.ID, expected, networks)
 		if err == nil {
+			err = s.DB.SyncMachineSpecNetworksTx(ctx, tx, id, result.Networks)
+		}
+		if err == nil {
 			err = registry.AppendEvent(ctx, tx, "machine", id, "", map[string]any{"action": "network_policy", "policy_revision": result.PolicyRevision}, false)
 		}
 		return registry.MutationResult{Response: lifecycle.JSON(result)}, err

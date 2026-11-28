@@ -20,14 +20,15 @@ import (
 )
 
 type machineSpecObserved struct {
-	Power          string                        `json:"power"`
-	Resources      json.RawMessage               `json:"resources,omitempty"`
-	ResourceSource string                        `json:"resource_source"`
-	ResourceError  string                        `json:"resource_error,omitempty"`
-	Networks       registry.MachineNetworkPolicy `json:"networks"`
-	Lifecycle      *registry.LifecycleSettings   `json:"lifecycle,omitempty"`
-	Environment    *environment.Revision         `json:"environment_revision,omitempty"`
-	Operation      *registry.Operation           `json:"operation,omitempty"`
+	Power                 string                        `json:"power"`
+	Resources             json.RawMessage               `json:"resources,omitempty"`
+	ResourceSource        string                        `json:"resource_source"`
+	ResourceError         string                        `json:"resource_error,omitempty"`
+	Networks              registry.MachineNetworkPolicy `json:"networks"`
+	Lifecycle             *registry.LifecycleSettings   `json:"lifecycle,omitempty"`
+	Environment           *environment.Revision         `json:"environment_revision,omitempty"`
+	OperationSpecRevision int64                         `json:"operation_spec_revision,omitempty"`
+	Operation             *registry.Operation           `json:"operation,omitempty"`
 }
 
 func (s *Server) observeMachineSpec(ctx context.Context, id string) (machineSpecObserved, error) {
@@ -52,7 +53,7 @@ func (s *Server) observeMachineSpec(ctx context.Context, id string) (machineSpec
 	}
 	if work.OperationID != "" {
 		if op, err := s.DB.GetOperation(ctx, work.OperationID); err == nil {
-			out.Operation = &op
+			out.Operation, out.OperationSpecRevision = &op, work.Revision
 		}
 	}
 	if m.CurrentBinding == nil {
@@ -63,14 +64,14 @@ func (s *Server) observeMachineSpec(ctx context.Context, id string) (machineSpec
 		out.Power = string(b.PowerState)
 	}
 	adapter, err := s.ForBinding(b)
-	if err != nil {
+	if err != nil || adapter == nil {
 		out.ResourceError = "the assigned Runtime is unavailable"
 		return out, nil
 	}
 	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if worker := workerclient.ForAdapter(adapter, b.RuntimeBundleID); worker != nil && b.RuntimeInstanceObjectID != "" {
-		if b.IncarnationID == "" {
+		if b.IncarnationID == "" || b.PowerState == registry.PowerStopped {
 			out.ResourceError = "the System machine has no live execution"
 			return out, nil
 		}
@@ -312,6 +313,7 @@ func (s *Server) machineSpecSizePlan(ctx context.Context, m registry.Machine, bi
 			plan.refuse("size.overlay_gib", "disk shrink is unsupported")
 		}
 		if seen.State != "running" || !seen.Identity.Complete() {
+			plan.waitForRunning, plan.configure.Resources = true, &size
 			for _, i := range indexes {
 				if plan.Changes[i].Effect != "refused" {
 					plan.Changes[i].Effect, plan.Changes[i].Reason = "reboot", "the existing Runtime requires a new running execution to attempt this resize"

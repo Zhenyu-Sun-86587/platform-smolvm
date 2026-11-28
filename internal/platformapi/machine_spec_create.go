@@ -2,6 +2,7 @@ package platformapi
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 
@@ -11,6 +12,7 @@ import (
 	"sandbox-platform/internal/machinespec"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/templates"
 )
 
 type machineSpecCreateRequest struct {
@@ -18,7 +20,7 @@ type machineSpecCreateRequest struct {
 	ProductSpec json.RawMessage `json:"spec,omitempty"`
 }
 
-func (s *Server) resolveMachineSpecCreate(ctx context.Context, p auth.Principal, input *machineSpecCreateRequest) (*machinespec.Spec, error) {
+func (s *Server) resolveMachineSpecCreate(p auth.Principal, input *machineSpecCreateRequest) (*machinespec.Spec, error) {
 	if len(input.ProductSpec) == 0 {
 		return nil, nil
 	}
@@ -75,11 +77,7 @@ func (s *Server) resolveMachineSpecCreate(ctx context.Context, p auth.Principal,
 		if create.Environment != nil {
 			return nil, conflict("environment")
 		}
-		config, err := s.specEnvironment(ctx, environment.Configuration{}, machinespec.Spec{}, spec)
-		if err != nil {
-			return nil, machineSpecError(err)
-		}
-		create.Environment = &config
+
 	}
 	if len(spec.Networks) != 0 {
 		if err := p.Authorize(auth.ActionAdmin, ""); err != nil {
@@ -113,4 +111,20 @@ func completeMachineSpecCreate(input lifecycle.Create, product *machinespec.Spec
 		spec.LiveComputeGrowth = &input.LiveComputeGrowth
 	}
 	return lifecycle.JSON(spec), nil
+}
+
+// Resolve catalog names together with the launch defaults after the existing
+// create Operation has checked for a replay.
+func (s *Server) createMachineSpecDefaults(input lifecycle.Create, boot templates.Spec, useDefaultBoot, managed bool, spec *machinespec.Spec) func(context.Context, *sql.Tx) (json.RawMessage, json.RawMessage, error) {
+	return func(ctx context.Context, tx *sql.Tx) (json.RawMessage, json.RawMessage, error) {
+		resolved := input
+		if spec != nil && (len(spec.Env) != 0 || len(spec.Secrets) != 0) {
+			config, err := s.specEnvironment(ctx, environment.Configuration{}, machinespec.Spec{}, *spec)
+			if err != nil {
+				return nil, nil, machineSpecError(err)
+			}
+			resolved.Environment = &config
+		}
+		return s.createDefaults(resolved, boot, useDefaultBoot, managed, true)(ctx, tx)
+	}
 }

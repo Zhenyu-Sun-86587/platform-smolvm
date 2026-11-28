@@ -2,6 +2,7 @@ package platformapi
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -83,9 +84,15 @@ func (s *Server) reconcileMachineSpec(ctx context.Context, now time.Time, owner,
 }
 
 func (s *Server) acceptMachineSpecConfiguration(ctx context.Context, owner, epoch string, m registry.Machine, work registry.MachineSpecWork) error {
-	var patch patchMachine
+	var patch struct {
+		patchMachine
+		WaitForRunning bool `json:"machine_spec_wait_for_running,omitempty"`
+	}
 	if err := json.Unmarshal(work.Configure, &patch); err != nil {
 		return err
+	}
+	if patch.WaitForRunning && m.ObservedState != "running" {
+		return nil
 	}
 	req := registry.AcceptRequest{Kind: "configure", MachineID: m.ID, PrincipalID: owner, Epoch: epoch,
 		Scope: "POST /internal/spec/configure/" + m.ID, Key: fmt.Sprint(work.Revision),
@@ -112,7 +119,7 @@ func (s *Server) reconcileSpecNetworks(ctx context.Context, b registry.Binding) 
 		return err
 	}
 	adapter, err := s.ForBinding(b)
-	if err != nil {
+	if err != nil || adapter == nil {
 		return err
 	}
 	worker := workerclient.MembershipForAdapter(adapter, b.RuntimeBundleID)
@@ -206,6 +213,12 @@ func (s *Server) reconcileMachineSpecPackages(ctx context.Context, now time.Time
 	return nil
 }
 
+type specPackageExecution struct {
+	rt.ExecutionRef
+	BindingID  string `json:"binding_id"`
+	Generation int64  `json:"binding_generation"`
+}
+
 func (s *Server) startMachineSpecPackage(ctx context.Context, now time.Time, epoch string, m registry.Machine, item registry.MachineSpecPackage) error {
 	var principal, credential sql.NullString
 	if err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT package_principal_id,package_credential_id FROM machine_specs WHERE machine_id=?`, m.ID).Scan(&principal, &credential); err != nil {
@@ -214,7 +227,7 @@ func (s *Server) startMachineSpecPackage(ctx context.Context, now time.Time, epo
 	if !principal.Valid || !credential.Valid {
 		return s.finishMachineSpecPackage(ctx, m.ID, item, "failed", "package dispatch requires a current authorized operator", nil, nil)
 	}
-	key := fmt.Sprintf("package-%d-%d", m.Revision, item.Attempts+1)
+	key := fmt.Sprintf("package-%s-%x-%d", m.ID, sha256.Sum256([]byte(item.Command)), item.Attempts+1)
 	payload := storedTask{taskRequest: taskRequest{TaskKey: key, ExpectedGeneration: m.BindingGeneration, Spec: tasks.Spec{
 		Argv: []string{"/usr/bin/timeout", "--kill-after=10s", "1800", "/bin/sh", "-c", item.Command},
 		Cwd:  "/", User: "root", OutputPolicy: "truncate", OutputLimit: 64 << 10,
@@ -228,7 +241,7 @@ func (s *Server) startMachineSpecPackage(ctx context.Context, now time.Time, epo
 			WHERE machine_id=? AND command=? AND state='pending' AND selected=1 AND attempts=? AND ordinal=?
 			AND NOT EXISTS(SELECT 1 FROM machine_spec_packages previous WHERE previous.machine_id=machine_spec_packages.machine_id
 				AND previous.selected=1 AND previous.ordinal<machine_spec_packages.ordinal AND previous.state IN ('failed','pending','running'))`,
-			now.UnixMilli(), op.ID, string(lifecycle.JSON(m.CurrentBinding.ExecutionRef())), m.ID, item.Command, item.Attempts, item.Index)
+			now.UnixMilli(), op.ID, string(lifecycle.JSON(specPackageExecution{ExecutionRef: m.CurrentBinding.ExecutionRef(), BindingID: m.CurrentBinding.ID, Generation: m.BindingGeneration})), m.ID, item.Command, item.Attempts, item.Index)
 		if err != nil {
 			return err
 		}
@@ -298,7 +311,9 @@ func (s *Server) observeMachineSpecPackage(ctx context.Context, m registry.Machi
 		}
 	}
 	var stdout, stderr *string
-	if m.CurrentBinding != nil && m.CurrentBinding.ID == op.BindingID && m.CurrentBinding.Generation == op.BindingGeneration && m.ObservedState == "running" {
+	var execution specPackageExecution
+	if m.CurrentBinding != nil && m.CurrentBinding.ID == op.BindingID && m.CurrentBinding.Generation == op.BindingGeneration && m.ObservedState == "running" &&
+		json.Unmarshal(item.Execution, &execution) == nil && execution.ExecutionRef == m.CurrentBinding.ExecutionRef() {
 		stdout, stderr = s.machineSpecPackageOutput(ctx, *m.CurrentBinding, receipt.TaskID, receipt.Environment)
 	}
 	return s.finishMachineSpecPackage(ctx, m.ID, item, state, issue, stdout, stderr)
