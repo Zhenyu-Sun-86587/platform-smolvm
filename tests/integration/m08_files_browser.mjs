@@ -120,8 +120,9 @@ try {
   await shortcut("c")
   await go(target)
   await click("Paste")
-  const dialog = "document.querySelector('[role=dialog]')"
-  await click("Replace", dialog)
+  const overwriteDialog = "Array.from(document.querySelectorAll('[role=dialog]:not([aria-hidden=true])')).find(dialog => " +
+    "document.getElementById(dialog.getAttribute('aria-labelledby'))?.textContent === " + quote("Replace existing items?") + ")"
+  await click("Replace", overwriteDialog)
   await until("copied files", () => evaluate("Boolean(" + fileRow("alpha") + ") && Boolean(" + fileRow("beta") + ")"))
   assert.equal(await evaluate("document.body.textContent.includes('completed')"), true)
 
@@ -150,7 +151,7 @@ try {
   const { nodeId } = await call("DOM.querySelector", { nodeId: doc.root.nodeId, selector: "input[type=file]" })
   assert.notEqual(nodeId, 0)
   await call("DOM.setFileInputFiles", { nodeId, files: [completedFile, cancelFile] })
-  await click("Replace", dialog)
+  await click("Replace", overwriteDialog)
   await until("actual upload request", () => transfers.some(({ url, method }) => method === "PUT" && url.pathname.endsWith("/write")), 20000)
   const active = "Array.from(document.querySelectorAll('[aria-label=\"File transfers\"] li')).find(li => " +
     "li.querySelector('strong')?.textContent.includes('cancel.bin'))?.querySelector('code')"
