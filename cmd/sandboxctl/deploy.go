@@ -14,7 +14,7 @@ type deployObserverFactory func(observationsPath, localTarget string) (deploy.Ob
 func deployCommand(newObserver deployObserverFactory) *cobra.Command {
 	var configPath, observationsPath, localTarget string
 	var targets, roles []string
-	root := &cobra.Command{Use: "deploy", Short: "Inspect managed PVE virtual machines and plan deployment changes"}
+	root := &cobra.Command{Use: "deploy", Short: "Inspect and manage deployment releases"}
 	root.PersistentFlags().StringVar(&configPath, "config", "", "Managed deployment YAML file (required)")
 	root.PersistentFlags().StringSliceVar(&targets, "target", nil, "Select target IDs")
 	root.PersistentFlags().StringSliceVar(&roles, "role", nil, "Select roles: control, worker, proxy")
@@ -27,6 +27,7 @@ func deployCommand(newObserver deployObserverFactory) *cobra.Command {
 	}{
 		{"inventory", "Read selected role and installation evidence"},
 		{"plan", "Build a read-only deployment plan for selected roles"},
+		{"status", "Read the current installation and unit state"},
 	} {
 		root.AddCommand(&cobra.Command{
 			Use:   entry.command,
@@ -74,6 +75,7 @@ func deployCommand(newObserver deployObserverFactory) *cobra.Command {
 			},
 		})
 	}
+	registerDeployApply(root, &configPath, &observationsPath, &localTarget)
 	return root
 }
 
@@ -100,6 +102,19 @@ func runDeployRead(cmd *cobra.Command, command string, config deploy.Config, sel
 			return err
 		}
 		if !inventory.Complete {
+			return exitStatus(3)
+		}
+		return nil
+	}
+	if command == "status" {
+		status, err := deploy.BuildStatus(cmd.Context(), config, selection, observer)
+		if err != nil {
+			return deployError(err)
+		}
+		if err := out.Encode(status); err != nil {
+			return err
+		}
+		if !status.Ready {
 			return exitStatus(3)
 		}
 		return nil

@@ -1,5 +1,39 @@
 # Sandbox Platform release and maintenance
 
+## Managed releases
+
+Build the platform binaries on Linux x86-64 with CGO from a clean checkout of the release commit. Set the build version with `-ldflags "-X sandbox-platform/internal/buildinfo.Version=$version"` and keep Go VCS metadata. The managed inputs JSON specifies absolute paths to the following build inputs.
+
+| Key | Contents |
+| --- | --- |
+| `source_commits` | Full commits for `platform`, `runtime`, `libkrun`, `libkrunfw`, and `worker_kernel_archive` |
+| `worker_kernel_archive_source` | The clean Worker kernel archive checkout at its pinned commit |
+| `runtime_bundle` | The verified Bundle directory with measured OCI and Debian System Guest evidence, including the exact `platformd` digest |
+| `components` | A map from release-relative names to files. Include `bin/platformd`, `bin/sandboxctl`, `bin/sandbox-node`, `guest/bin/{sandboxctl,sandbox-git-credential,sandbox-agent-session,taskd,taskctl,task-runner}`, `guest/packages/{automation,client}.tgz`, and `composio/bin/node` |
+| `composio_node_modules` | Production npm dependencies installed with the Composio Worker lockfile |
+
+```sh
+packaging/install/archive-release.sh "$version" --managed /path/to/inputs.json ./releases
+(cd releases && sha256sum -c "sandbox-platform-$version-linux-amd64.tar.gz.sha256")
+```
+
+Use the format 2 release manifest and its SHA-256 from your trusted release channel. Put the absolute manifest path and digest under `release_manifest` in the deployment configuration. Set `install_revision` to a unique identifier for these release and configuration bytes. Use the exact Platform and Worker schemas, Bundle and reader shown in the manifest. A Worker Bundle path uses `paths.bundle_history/<digest without sha256:>/runtime-bundle.json`.
+
+Stage each service configuration at the target's `paths.config` and pin its SHA-256. Use file references for TLS, SSH and Silo material. The installer uses strict OpenSSH host-key verification and a privileged target session. A non-root SSH user needs `sudo -n`. Provision the `sandbox-platform` service account on the selected VMs. For a fresh control role, put a mode 0600 `owner-password` file beside its configuration. For the Worker, point NodeGateway at `paths.data/serve.sock`, `paths.data/worker.sock` and the exact installed Bundle. The Worker catalog is `paths.data/worker/catalog.sqlite`. A proxy needs `listen`, `upstream` and, for TLS, `tls_cert_file` and `tls_key_file` in its role configuration.
+
+For every selected unit, pin the release template's file digest. Derive the instance with `systemd-escape --path "$role_root/.deploy-role.env"`. The managed service templates are `sandbox-control@.service`, `sandbox-worker@.service`, `sandbox-worker-serve@.service`, `sandbox-node-managed@.service` and `sandbox-proxy@.service`. Declare the Worker kernel profile already booted inside the Worker VM and review the actual KVM, kernel, CPU, clock and existing disk probes. A Worker upgrade that requires a restart needs an idle Worker. Drain or migrate its workload before reviewing the plan.
+
+```sh
+./install.sh --managed plan --config deploy.yaml --observations observations.json --json > plan.json
+plan_digest=$(jq -er .plan_digest plan.json)
+./install.sh --managed apply --config deploy.yaml --plan plan.json --plan-digest "$plan_digest" --json
+./install.sh --managed status --config deploy.yaml --observations fresh-observations.json --json
+```
+
+Apply acquires the cluster installer lock and checks the role configuration digest, installation revision, release membership and current observations against the approved plan. Repeat apply with the same inputs to check the installed revision. If apply reports an interrupted installation, retain the plan and release bytes and pass `--resume` with the original digest. The per-role transaction resumes from its saved phase. Keep the Platform and Worker catalog backups and their retained Bundle directories. To select an earlier compatible release, prepare a new plan and a distinct revision. If the desired binaries cannot read the migrated schema, stop the affected services and use their corresponding pre-upgrade catalog backups with the existing maintenance recovery procedure.
+
+## Legacy single-host releases
+
 Build on Linux x86_64 with Go, a C compiler, jq, and a prepared managed Docker-save archive. The Guest template builder is in [guest/templates/managed](../../guest/templates/managed).
 
 ```sh

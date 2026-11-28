@@ -83,7 +83,8 @@ func deploymentObservation(e deployobserve.Observation) (deploy.Observation, err
 		Recorded: recorded,
 		Install: deploy.InstallObservation{
 			State: e.Install.State, Detail: e.Install.Detail, Revision: e.Install.Revision, Release: e.Install.Release,
-			ConfigDigest: e.Install.ConfigDigest, BundleDigest: e.Install.BundleDigest, ReaderID: e.Install.ReaderID,
+			ReleaseDigest: e.Install.ReleaseDigest, ConfigDigest: e.Install.ConfigDigest,
+			BundleDigest: e.Install.BundleDigest, ReaderID: e.Install.ReaderID,
 		},
 		Lock: deploy.LockObservation{
 			State: e.Lock.State, Detail: e.Lock.Detail, Path: e.Lock.Path, Held: e.Lock.Held,
