@@ -302,6 +302,8 @@ class Snapshot(TypedDict, total=False):
     restore_verified_at: str
     capture_mode: Literal["vm", "managed_tasks"]
     capture_summary: CaptureSummary
+    managed_automations: Literal[True]
+    captured_automations: int
     vm_provenance: dict[str, str]
 
 
@@ -355,6 +357,8 @@ class ExecResult(TypedDict, total=False):
     exit_code: int
     output: list[ExecChunk]
     next: int
+    source_device_id: str
+    source_binding: Literal["bound", "unbound"]
     retained_from: int
     end: int
     gap: ExecGap

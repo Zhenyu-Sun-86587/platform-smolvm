@@ -1,4 +1,5 @@
 import type { Client, CreateMachine, Machine, Operation, WriteOptions } from "./index.js";
+import type { EnvironmentRevision } from "./environment.js";
 import type { PageOptions } from "./resources.js";
 export type SpecSize = {
     cpu_count?: number;
@@ -91,7 +92,7 @@ export type MachineSpecObserved = {
         status: string;
     };
     lifecycle?: unknown;
-    environment_revision?: unknown;
+    environment_revision?: EnvironmentRevision;
     operation?: Operation;
 };
 export type MachineSpecView = {

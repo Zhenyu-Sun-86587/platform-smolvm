@@ -61,6 +61,7 @@ export declare class AccountResource {
     private readonly client;
     constructor(client: Client);
     get(signal?: AbortSignal): Promise<PersonalAccount>;
+    usage(signal?: AbortSignal): Promise<import("./index.js").SystemMetrics>;
     config(signal?: AbortSignal): Promise<AccountConfig>;
     sshKey(signal?: AbortSignal): Promise<AccountSSHKey>;
     linkSshKey(publicKey: string, options?: Pick<WriteOptions, "intent" | "signal">): Promise<AccountSSHKey>;

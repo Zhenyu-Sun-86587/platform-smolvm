@@ -27,6 +27,13 @@ export async function controlled(origin, variant) {
     const machines = [...first.items, ...second.items];
     check(machines.map((item) => item.machine_id).join() === "first,second", "pagination lost a machine");
     check(!second.next_cursor, "last page should end pagination");
+    const usage = await client.account.usage();
+    check(usage.availability === "unavailable" && usage.scope === "worker" &&
+      usage.issues.runtime.code === "WORKER_SCOPE_AMBIGUOUS" && usage.platform.active_access_holds === 0,
+      "system usage lost scope or the unavailable reason");
+    const capabilities = await client.credentialAccounts.capabilities("git", "github");
+    check(capabilities.browser_login === "configuration_required" && capabilities.auth_types.join() === "personal_token",
+      "credential capabilities did not preserve the unconfigured provider");
     const partial = await client.waitOperation("partial");
     check(partial.effect === "partial", "legacy wait lost the reported effect");
     await rejects(() => client.operations.waitSuccess("partial"), (error) => {
@@ -101,11 +108,21 @@ async function live(spec) {
     const create = await client.machines.create(spec, { intent: intent("create") });
     const machine = (await complete(create)).machine_id;
     let view = await client.machines.get(machine);
+    const usage = await client.machines.usage(machine);
+    check(usage.scope && usage.source && usage.platform, "machine usage lost its observation scope");
+    const placement = await client.regions.list();
+    check(Array.isArray(placement.route_domains) && "default_zone" in placement, "region placement is incomplete");
+    const trust = await client.environment.hostBoundTrust(machine);
+    check(trust.status === "not_configured", "host-bound trust did not report the fixture state");
+    const ingress = await client.ingress.get(machine);
+    check(ingress.settings.https_mode === "auto" && !ingress.bot_protection_available,
+      "ingress did not report installation capabilities");
     const source = join(directory, "source");
     const target = join(directory, "download");
     await writeFile(source, marker, { mode: 0o600 });
     const upload = await client.uploadFromPath(machine, file, source, options(view, "file"));
     check(upload.state === "uploaded", "missing the file receipt");
+    check((await client.fs.stat(machine, file)).size === marker.length, "file v2 metadata differed");
     await client.downloadToPath(machine, file, target);
     check(await readFile(target, "utf8") === marker, "live file download to path failed");
     const bytes = await client.files.read(machine, file, { offset: 5, length: 2 });

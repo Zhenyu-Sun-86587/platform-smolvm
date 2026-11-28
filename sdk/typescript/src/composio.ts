@@ -21,6 +21,25 @@ export interface ComposioConnection {
   cancellation_pending?: boolean
 }
 
+export interface ComposioProject {
+  api_key_configured: boolean
+  webhook_secret_configured: boolean
+  webhook_url?: string
+  subscription_id?: string
+}
+
+export interface ComposioProjectConfig {
+  api_key?: string
+  webhook_secret?: string
+}
+
+export interface ComposioProjectUsage {
+  from: number
+  to: number
+  entities: Record<string, { unit: string; total_quantity: string; event_count: number }>
+  instant_charge_usd: string
+}
+
 export interface ComposioBinding {
   machine_id: string
   toolkit: string
@@ -119,9 +138,30 @@ export class ComposioResource {
     return this.client.get<ComposioCatalogue>(query(base + "/catalogue", { toolkit, connection }), signal)
   }
 
-  async generateTypes(toolkit: string, connection: string, signal?: AbortSignal) {
-    const response = await this.client.response(query(base + "/catalogue", { toolkit, connection, format: "typescript" }), { signal })
+  generateTypes(toolkit: string, connection: string, signal?: AbortSignal) {
+    return this.catalogueSource(toolkit, connection, "typescript", signal)
+  }
+
+  async catalogueSource(toolkit: string, connection: string, format: "typescript" | "automation-typescript",
+    signal?: AbortSignal) {
+    const response = await this.client.response(query(base + "/catalogue", { toolkit, connection, format }), { signal })
     return response.text()
+  }
+
+  project(signal?: AbortSignal) {
+    return this.client.get<ComposioProject>(base + "/project", signal)
+  }
+
+  projectUsage(signal?: AbortSignal) {
+    return this.client.get<ComposioProjectUsage>(base + "/project/usage", signal)
+  }
+
+  configureProject(config: ComposioProjectConfig, options?: WriteOptions) {
+    return this.client.mutate<ComposioProject>(base + "/project", config, { ...options, method: "PUT" })
+  }
+
+  setWebhook(url: string, options?: WriteOptions) {
+    return this.client.mutate<ComposioProject>(base + "/project/webhook", { url }, { ...options, method: "PUT" })
   }
 
   execution(id: string, signal?: AbortSignal) {
@@ -132,7 +172,8 @@ export class ComposioResource {
     return this.client.get<{ id: string; status: string; timestamp: string }>(executionPath(id) + "/provider-log", signal)
   }
 
-  async invoke<T = unknown>(toolkit: string, slug: string, connection: string, args: object, options: ComposioInvokeOptions = {}) {
+  async execute(toolkit: string, slug: string, connection: string, args: object,
+    options: ComposioInvokeOptions = {}): Promise<ComposioExecution> {
     const { signal } = options
     const intent = options.intent ?? await this.client.intent(signal)
     signal?.throwIfAborted()
@@ -146,13 +187,17 @@ export class ComposioResource {
       },
       body: JSON.stringify({ toolkit, connection, schema_hash: options.schemaHash, arguments: args }),
     }
-    let execution: ComposioExecution
     try {
-      execution = await (await this.client.response(path, request)).json()
+      return await (await this.client.response(path, request)).json()
     } catch (error) {
       if (error instanceof PlatformError && error.status < 500 && error.effect !== "unknown") throw error
       throw new ComposioExecutionUnknown(intent.key, error)
     }
+  }
+
+  async invoke<T = unknown>(toolkit: string, slug: string, connection: string, args: object,
+    options: ComposioInvokeOptions = {}) {
+    const execution = await this.execute(toolkit, slug, connection, args, options)
     if (execution.state === "unknown" || execution.state === "dispatching") {
       throw new ComposioExecutionUnknown(execution.id, new ComposioToolError(execution))
     }

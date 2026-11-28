@@ -85,6 +85,12 @@ def _label_path(machine_id):
     return item("machines", machine_id) + "/labels"
 
 
+def _machine_document(name, spec, **options):
+    if isinstance(spec, MachineSpecBuilder):
+        spec = spec.build()
+    return {"name": name, "spec": spec, **{key: value for key, value in options.items() if value is not None}}
+
+
 def _expected(revision, hash_value, *, required):
     expected = {}
     if revision is not None:
@@ -106,13 +112,9 @@ class MachineSpecsResource:
     def create(
         self, name, spec, *, start=None, placement=None, boot_mode=None, runtime_instance_id=None, network=None, intent=None,
     ):
-        if isinstance(spec, MachineSpecBuilder):
-            spec = spec.build()
-        machine = {
-            "name": name, "spec": spec, "start": start, "placement": placement, "boot_mode": boot_mode,
-            "runtime_instance_id": runtime_instance_id, "network": network,
-        }
-        return self._client.mutate("machines", {key: value for key, value in machine.items() if value is not None}, intent=intent)
+        machine = _machine_document(name, spec, start=start, placement=placement, boot_mode=boot_mode,
+                                    runtime_instance_id=runtime_instance_id, network=network)
+        return self._client.mutate("machines", machine, intent=intent)
 
     def plan(self, machine_id, patch, *, expected_revision=None, expected_hash=None):
         body = {"patch": patch, **_expected(expected_revision, expected_hash, required=False)}
@@ -160,6 +162,20 @@ class MachineSpecsResource:
 
 
 class AsyncMachineSpecsResource(MachineSpecsResource):
+    async def get(self, machine_id):
+        return await self._client.get(_spec_path(machine_id))
+
+    async def create(
+        self, name, spec, *, start=None, placement=None, boot_mode=None, runtime_instance_id=None, network=None, intent=None,
+    ):
+        machine = _machine_document(name, spec, start=start, placement=placement, boot_mode=boot_mode,
+                                    runtime_instance_id=runtime_instance_id, network=network)
+        return await self._client.mutate("machines", machine, intent=intent)
+
+    async def apply(self, machine_id, patch, *, expected_revision=None, expected_hash=None, intent=None):
+        body = {"patch": patch, **_expected(expected_revision, expected_hash, required=True)}
+        return await self._client.mutate(_spec_path(machine_id), body, method="PATCH", intent=intent)
+
     async def plan(self, machine_id, patch, *, expected_revision=None, expected_hash=None):
         body = {"patch": patch, **_expected(expected_revision, expected_hash, required=False)}
         response = await self._client._request("POST", _spec_path(machine_id) + "/plan", json=body)
@@ -185,3 +201,16 @@ class AsyncMachineSpecsResource(MachineSpecsResource):
     async def export_yaml(self, machine_id, *, view="current"):
         response = await self._client._request("GET", _spec_path(machine_id) + "/yaml", params={"view": view})
         return response.text
+
+    async def retry_package(self, machine_id, index, *, intent=None):
+        return await self._client.mutate(_spec_path(machine_id) + "/packages/retry", {"index": index}, intent=intent)
+
+    async def get_labels(self, machine_id):
+        return await self._client.get(_label_path(machine_id))
+
+    async def update_labels(self, machine_id, labels, *, expected_revision=None, expected_hash=None, intent=None):
+        body = {**labels, **_expected(expected_revision, expected_hash, required=True)}
+        return await self._client.mutate(_label_path(machine_id), body, method="PATCH", intent=intent)
+
+    async def list_page_by_labels(self, *selectors, limit=100, cursor=""):
+        return await self._client.get("machines", label=list(selectors), limit=limit, cursor=cursor)

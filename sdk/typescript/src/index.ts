@@ -12,6 +12,14 @@ import { MachineBackupsResource, MachineStorageResource } from "./machine-storag
 import { AgentSessionsResource } from "./agent-sessions.js"
 import { ComposioResource } from "./composio.js"
 import { AccountResource } from "./personal-account.js"
+import { AutomationsResource } from "./automations.js"
+import { CredentialAccountsResource } from "./credential-accounts.js"
+import { DevicesResource, GuestGrantsResource } from "./devices.js"
+import { EnvironmentEntriesResource, EnvironmentResource } from "./environment.js"
+import { DomainsResource, MachineIngressResource, PortsResource } from "./machine-ingress.js"
+import { ApiKeysResource, DisksResource, RegionsResource } from "./management-resources.js"
+import { MigrationsResource } from "./migrations.js"
+import { NetworksResource, ProxiesResource, ServicesResource } from "./networks.js"
 
 export * from "./errors.js"
 export * from "./resources.js"
@@ -24,6 +32,15 @@ export * from "./computer.js"
 export * from "./computer-models.js"
 export * from "./machine-spec.js"
 export * from "./personal-account.js"
+export * from "./automations.js"
+export * from "./credential-accounts.js"
+export * from "./devices.js"
+export * from "./environment.js"
+export * from "./machine-ingress.js"
+export { suggestMachineName } from "./machine-name.js"
+export * from "./management-resources.js"
+export * from "./migrations.js"
+export * from "./networks.js"
 export { GuestSelfDeleteUnknownError } from "./guest-self-delete.js"
 export type { GuestSelfDeleteIntent } from "./guest-self-delete.js"
 export type { ClientOptions, Fetcher } from "./transport.js"
@@ -152,6 +169,7 @@ export interface ErrorDetail {
   operation_id?: string
   request_id?: string
   exec_id?: string
+  run_id?: string
   capability?: string
   reason_code?: string
   stage?: string
@@ -168,6 +186,12 @@ export interface OperationChild {
   error_code?: string
 }
 export interface OperationResult extends Record<string, unknown> {
+  boot_environment_revision?: import("./environment.js").EnvironmentRevision
+  disk_writers?: import("./machine-storage.js").DiskBackupWriter[]
+  managed_automations?: boolean
+  captured_automations?: number
+  paused_automations?: number
+  automation_restore_command?: string
   requested_memory_fork_backend?: MemoryForkBackend
   selected_memory_fork_backend?: Exclude<MemoryForkBackend, "auto">
   memory_fork_profile?: string
@@ -234,6 +258,7 @@ export interface Control {
   installation_id?: string
   control_epoch: string
   default_boot_mode?: BootMode
+  runtime_ready?: boolean
   runtime_version?: string
   build?: string
   maintenance?: boolean
@@ -339,6 +364,8 @@ export interface CreateMachine {
 }
 export interface Machine extends Omit<CreateMachine, "lifecycle_policy" | "network"> {
   web_url?: string
+  delete_at?: string
+  labels?: Record<string, string>
   lifecycle_policy?: LifecycleStatus
   resources?: Resources & ResourcePatch
   network?: Required<NetworkSelection>
@@ -401,6 +428,7 @@ export interface Task {
   signal?: string
   revision?: number
   operation_id?: string
+  environment_revision?: import("./environment.js").EnvironmentRevision
 }
 export interface ServiceSpec {
   name: string
@@ -459,6 +487,8 @@ export interface Snapshot {
   capture_summary?: CaptureSummary
   snapshot_id: string
   capture_mode?: CaptureMode
+  managed_automations?: true
+  captured_automations?: number
   vm_provenance?: {
     operation_id: string
     runtime_instance_id: string
@@ -590,6 +620,26 @@ export class Client {
   readonly composio = new ComposioResource(this)
   readonly computer = new ComputerResource(this)
   readonly account = new AccountResource(this)
+  readonly automations = new AutomationsResource(this)
+  readonly credentialAccounts = new CredentialAccountsResource(this)
+  readonly devices = new DevicesResource(this)
+  readonly guestGrants = new GuestGrantsResource(this)
+  readonly machineTokens = this.guestGrants
+  readonly apiKeys = new ApiKeysResource(this)
+  readonly environment = new EnvironmentResource(this)
+  readonly env = new EnvironmentEntriesResource(this, "env")
+  readonly secrets = new EnvironmentEntriesResource(this, "secret")
+  readonly regions = new RegionsResource(this)
+  readonly ingress = new MachineIngressResource(this)
+  readonly ports = new PortsResource(this)
+  readonly domains = new DomainsResource(this)
+  readonly networks = new NetworksResource(this)
+  readonly services = new ServicesResource(this)
+  readonly proxies = new ProxiesResource(this)
+  readonly migrations = new MigrationsResource(this)
+  readonly disks = new DisksResource(this)
+  readonly volumes = this.disks
+  readonly integrations = this.composio
   readonly operations = new OperationsResource(this)
   readonly tasks = new TasksResource(this)
   readonly execs = new ExecsResource(this)
@@ -696,8 +746,12 @@ export class Client {
   }
 
   async mutate<T = Operation>(path: string, body: unknown = {}, options: WriteOptions = {}): Promise<T> {
-    return this.write(path, options.method ?? "POST", JSON.stringify(body),
-      new Headers({ "Content-Type": "application/json" }), options)
+    return this.mutateJSON<T>(path, body, options)
+  }
+
+  protected mutateJSON<T>(path: string, body: unknown, options: WriteOptions, headers = new Headers()): Promise<T> {
+    headers.set("Content-Type", "application/json")
+    return this.write(path, options.method ?? "POST", JSON.stringify(body), headers, options)
   }
 
   async upload<T = Operation>(path: string, data: Blob | ReadableStream<Uint8Array>,
@@ -867,12 +921,13 @@ export class Client {
       "system/settings", { default_lifecycle_policy: policy }, { ...options, method: "PATCH", revision })
   }
   async updateLifecyclePolicy(id: string, policy: LifecyclePolicyPatch, options: MachineWriteOptions & { policyRevision?: number } = {}) {
-    const current = await this.getMachine(id, options.signal)
-    const policyRevision = options.policyRevision ?? current.lifecycle_policy?.desired_revision
+    const current = options.revision === undefined || options.generation === undefined || options.policyRevision === undefined
+      ? await this.getMachine(id, options.signal) : undefined
+    const policyRevision = options.policyRevision ?? current?.lifecycle_policy?.desired_revision
     if (policyRevision === undefined) throw new Error("Machine has no lifecycle policy revision")
     return this.mutate(machine(id), { lifecycle_policy: policy, expected_policy_revision: policyRevision,
-      expected_generation: options.generation ?? current.binding_generation },
-      { ...options, method: "PATCH", revision: options.revision ?? current.revision })
+      expected_generation: options.generation ?? current?.binding_generation },
+      { ...options, method: "PATCH", revision: options.revision ?? current?.revision })
   }
   applyDefaultLifecyclePolicy(revision: number, machines: { machine_id: string; expected_revision: number }[], options?: WriteOptions) {
     return this.mutate<PolicyApplication>("lifecycle-policy-applications", { default_policy_revision: revision, machines }, options)
@@ -1036,6 +1091,9 @@ export class Client {
   changePower(id: string, action: PowerAction, options?: MachineWriteOptions) {
     return this.machineMutation(id, action, {}, options)
   }
+  renameMachine(id: string, name: string, options?: MachineWriteOptions) {
+    return this.machineMutation(id, "", { name }, { ...options, method: "PATCH" })
+  }
   deleteMachine(id: string, options: MachineWriteOptions = {}) {
     return this.machineMutation(id, "", {}, { ...options, method: "DELETE" })
   }
@@ -1063,11 +1121,11 @@ export class Client {
     }
     return this.mutate(task(id) + "/cancel", { grace_seconds: graceSeconds }, { ...options, revision })
   }
-  capture(id: string, purpose: "clone" | "recovery", label: string, { captureMode, ...options }: MachineWriteOptions & { captureMode?: CaptureMode } = {}) {
-    return this.machineMutation(id, "snapshots", { purpose, label, capture_mode: captureMode }, options)
+  capture(id: string, purpose: "clone" | "recovery", label: string, { captureMode, managedAutomations, ...options }: MachineWriteOptions & { captureMode?: CaptureMode; managedAutomations?: boolean } = {}) {
+    return this.machineMutation(id, "snapshots", { purpose, label, capture_mode: captureMode, managed_automations: managedAutomations }, options)
   }
-  checkpoint(id: string, label = "", options?: MachineWriteOptions) {
-    return this.machineMutation(id, "snapshots", { label, capture_mode: "vm" }, options)
+  checkpoint(id: string, label = "", { managedAutomations, ...options }: MachineWriteOptions & { managedAutomations?: boolean } = {}) {
+    return this.machineMutation(id, "snapshots", { label, capture_mode: "vm", managed_automations: managedAutomations }, options)
   }
   clone(id: string, childName: string, options?: MachineWriteOptions) {
     return this.machineMutation(id, "clones", { child_name: childName, copy_policy: "managed_clean" }, options)
@@ -1079,8 +1137,8 @@ export class Client {
   forkBatch(id: string, request: ForkBatch, options?: MachineWriteOptions) {
     return this.machineMutation(id, "fork-batches", { require_independent: true, ...request }, options)
   }
-  restore(snapshotID: string, name: string, { volumeRestorePolicy, ...options }: WriteOptions & { volumeRestorePolicy?: VolumeRestorePolicy } = {}) {
-    return this.mutate("restores", { snapshot_id: snapshotID, name, volume_restore_policy: volumeRestorePolicy }, options)
+  restore(snapshotID: string, name: string, { volumeRestorePolicy, managedAutomations, ...options }: WriteOptions & { volumeRestorePolicy?: VolumeRestorePolicy; managedAutomations?: boolean } = {}) {
+    return this.mutate("restores", { snapshot_id: snapshotID, name, volume_restore_policy: volumeRestorePolicy, managed_automations: managedAutomations }, options)
   }
   rollbackVM(id: string, snapshotID: string, volumeRestorePolicy: VolumeRestorePolicy = "clone_conflicts", options?: MachineWriteOptions) {
     return this.machineMutation(id, "rollback", { snapshot_id: snapshotID, volume_restore_policy: volumeRestorePolicy }, options)

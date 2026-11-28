@@ -32,10 +32,13 @@ from .types import (
 
 
 class AsyncClient:
-    def __init__(self, url: str, token: str, *, timeout: float = 90, verify=True, connect_timeout=None):
+    def __init__(self, url: str, token: str | None = None, *, timeout: float = 90, verify=True,
+                 connect_timeout=None, cookies=None, csrf_token: str | None = None):
         self._url = origin(url)
         self._token = token
-        self._http = httpx.AsyncClient(**http_options(url, token, timeout, connect_timeout, verify))
+        self._http = httpx.AsyncClient(**http_options(
+            url, token, timeout, connect_timeout, verify, cookies=cookies, csrf_token=csrf_token,
+        ))
         register_resources(self, asynchronous=True)
 
     async def __aenter__(self):
@@ -394,14 +397,19 @@ class AsyncClient:
             revision = (await self.get_machine(task["machine_id"]))["revision"]
         return await self.mutate(_item("tasks", task_id) + "/cancel", {"grace_seconds": grace_seconds}, revision=revision, intent=intent)
 
-    async def capture(self, machine_id, purpose="clone", label="", *, capture_mode=None, **options):
+    async def capture(self, machine_id, purpose="clone", label="", *, capture_mode=None, managed_automations=False, **options):
         body = {"purpose": purpose, "label": label}
         if capture_mode is not None:
             body["capture_mode"] = capture_mode
+        if managed_automations:
+            body["managed_automations"] = True
         return await self._machine_mutation(machine_id, "snapshots", body, **options)
 
-    async def checkpoint(self, machine_id, label="", **options):
-        return await self._machine_mutation(machine_id, "snapshots", {"label": label, "capture_mode": "vm"}, **options)
+    async def checkpoint(self, machine_id, label="", *, managed_automations=False, **options):
+        body = {"label": label, "capture_mode": "vm"}
+        if managed_automations:
+            body["managed_automations"] = True
+        return await self._machine_mutation(machine_id, "snapshots", body, **options)
 
     async def fork(self, machine_id, child_name, *, require_independent=False, memory_fork_backend: MemoryForkBackend | None = None, **options):
         if memory_fork_backend and not require_independent:
@@ -439,8 +447,10 @@ class AsyncClient:
     async def clone(self, machine_id, child_name, **options):
         return await self._machine_mutation(machine_id, "clones", {"child_name": child_name, "copy_policy": "managed_clean"}, **options)
 
-    async def restore(self, snapshot_id, name, *, volume_restore_policy=None, **options):
+    async def restore(self, snapshot_id, name, *, volume_restore_policy=None, managed_automations=False, **options):
         body = {"snapshot_id": snapshot_id, "name": name}
+        if managed_automations:
+            body["managed_automations"] = True
         if volume_restore_policy is not None:
             body["volume_restore_policy"] = volume_restore_policy
         return await self.mutate("restores", body, **options)

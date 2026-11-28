@@ -137,7 +137,7 @@ export class FixtureClient extends Client {
     })
   }
 
-  private services(machine: Machine): Service[] {
+  private fixtureServices(machine: Machine): Service[] {
     const shared = { machine_id: machine.machine_id, revision: 1, enabled: true }
     if (this.scene === "22") return [{
       ...shared, service_id: "fixture-http", name: "Application", protocol: "https", guest_port: 8000,
@@ -218,7 +218,7 @@ export class FixtureClient extends Client {
       const machine = this.machineRows.find(machine => machine.machine_id === decodeURIComponent(id))
       if (!machine) throw new PlatformError(404, { code: "MACHINE_NOT_FOUND", message: "The fixture machine is unavailable." })
       if (!resource) return json(machine)
-      if (resource === "services") return page(this.services(machine))
+      if (resource === "services") return page(this.fixtureServices(machine))
       if (resource === "network" && machine.network) return json(atlasNetwork)
       if (emptyMachinePaths.has(resource)) return page([])
       if (resource === "resources") return json({

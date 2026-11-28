@@ -47,6 +47,8 @@ class AgentSession(TypedDict, total=False):
     fork_operation_id: str
     source_session_id: str
     vm_capture_id: str
+    source_device_id: str
+    source_binding: Literal["bound", "unbound"]
 
 
 class AgentMessage(TypedDict, total=False):
@@ -177,6 +179,11 @@ class AgentSessionsResource:
 
     def start(self, machine_id, spec: AgentStart, **options):
         return self._client._machine_mutation(machine_id, "agents", _request_body(spec, options), **options)
+
+    def branch(self, machine_id, source_session_id, fork_operation_id, *, spec: AgentStart | None = None, **options):
+        """Start from the managed Session boundary carried by a completed Fork."""
+        body = {**(spec or {}), "source_session_id": source_session_id, "fork_operation_id": fork_operation_id}
+        return self.start(machine_id, body, **options)
 
     def send(self, session_id, spec: AgentSend, **options) -> AgentMessage:
         return self._client.mutate(_path(session_id) + "/messages", _request_body(spec, options), **options)
@@ -320,6 +327,11 @@ class AsyncAgentSessionsResource:
 
     async def start(self, machine_id, spec: AgentStart, **options):
         return await self._client._machine_mutation(machine_id, "agents", _request_body(spec, options), **options)
+
+    async def branch(self, machine_id, source_session_id, fork_operation_id, *, spec: AgentStart | None = None, **options):
+        """Start from the managed Session boundary carried by a completed Fork."""
+        body = {**(spec or {}), "source_session_id": source_session_id, "fork_operation_id": fork_operation_id}
+        return await self.start(machine_id, body, **options)
 
     async def send(self, session_id, spec: AgentSend, **options) -> AgentMessage:
         return await self._client.mutate(_path(session_id) + "/messages", _request_body(spec, options), **options)

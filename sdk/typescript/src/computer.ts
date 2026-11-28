@@ -1,5 +1,6 @@
 import { machine } from "./index.js"
 import type { Client, DesktopSession, WriteOptions } from "./index.js"
+import type { EnvironmentRevision } from "./environment.js"
 import { PlatformError, UnknownWriteError } from "./errors.js"
 
 export interface ComputerFence {
@@ -48,6 +49,7 @@ export interface ComputerScreenshot extends ComputerFence {
 
 export interface ComputerReceipt extends ComputerFence {
   action_id: string
+  environment_revision?: EnvironmentRevision
   status: "sent" | "completed" | "failed" | "unknown"
   error?: { code: string; message: string }
   screenshot?: ComputerScreenshot
@@ -128,7 +130,7 @@ export class ComputerResource {
   }
 
   launchViewerApp(id: string, app: string, signal?: AbortSignal) {
-    return this.client.mutate(viewerPath(id) + "/apps", { id: app }, { signal })
+    return this.client.mutate<{ id: string; environment_revision?: EnvironmentRevision }>(viewerPath(id) + "/apps", { id: app }, { signal })
   }
 
   async action(id: string, fence: ComputerFence, action: ComputerAction, options: ComputerActionOptions = {}): Promise<ComputerReceipt> {

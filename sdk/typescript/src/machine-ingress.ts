@@ -72,14 +72,61 @@ export function machineIngress(client: Client, machine: string) {
         client.mutate<Pick<RawIngress, "mapping_id" | "guest_port" | "public_port" | "protocols" | "revision">>(
           raw(port), { protocols }, { ...options, method: "PUT" }),
       remove: (port: number, options: WriteOptions & { revision: number }) =>
-        client.mutate(raw(port), {}, { ...options, method: "DELETE" }),
+        client.mutate<Pick<RawIngress, "mapping_id" | "guest_port" | "public_port" | "protocols" | "revision"> & { deleted: true }>(raw(port), {}, { ...options, method: "DELETE" }),
     },
     domains: {
       plan: (host: string, signal?: AbortSignal) => client.get<DomainPlan>(domain(host) + "/plan", signal),
       confirm: (host: string, options?: WriteOptions) =>
         client.mutate<MachineDomain>(domain(host), { confirm: true }, { ...options, method: "PUT" }),
       remove: (host: string, options: WriteOptions & { revision: number }) =>
-        client.mutate(domain(host), {}, { ...options, method: "DELETE" }),
+        client.mutate<MachineDomain & { deleted: true }>(domain(host), {}, { ...options, method: "DELETE" }),
     },
+  }
+}
+
+export class MachineIngressResource {
+  constructor(private readonly client: Client) {}
+
+  get(id: string, signal?: AbortSignal) { return machineIngress(this.client, id).get(signal) }
+
+  configure(id: string, settings: Partial<Omit<IngressSettings, "revision">>,
+    options: WriteOptions & { revision: number }) {
+    return machineIngress(this.client, id).settings(settings, options)
+  }
+}
+
+export class PortsResource {
+  constructor(private readonly client: Client) {}
+
+  async list(id: string, signal?: AbortSignal) {
+    return (await this.client.ingress.get(id, signal)).raw_ports
+  }
+
+  publish(id: string, port: number, protocols?: RawProtocol[], options?: WriteOptions) {
+    return machineIngress(this.client, id).raw.set(port, protocols, options)
+  }
+
+  remove(id: string, port: number, options: WriteOptions & { revision: number }) {
+    return machineIngress(this.client, id).raw.remove(port, options)
+  }
+}
+
+export class DomainsResource {
+  constructor(private readonly client: Client) {}
+
+  async list(id: string, signal?: AbortSignal) {
+    return (await this.client.ingress.get(id, signal)).domains
+  }
+
+  plan(id: string, host: string, signal?: AbortSignal) {
+    return machineIngress(this.client, id).domains.plan(host, signal)
+  }
+
+  confirm(id: string, host: string, options?: WriteOptions) {
+    return machineIngress(this.client, id).domains.confirm(host, options)
+  }
+
+  remove(id: string, host: string, options: WriteOptions & { revision: number }) {
+    return machineIngress(this.client, id).domains.remove(host, options)
   }
 }

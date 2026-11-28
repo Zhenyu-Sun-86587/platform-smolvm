@@ -2,6 +2,7 @@
 """Run both SDKs and the management MCP against one isolated KVM installation."""
 
 import argparse
+import asyncio
 import base64
 from contextlib import ExitStack
 import json
@@ -12,7 +13,17 @@ import sys
 import tempfile
 
 from managed_system_vsock import Platform, wait_for
-from sandbox_platform import Client, Mutation
+from sandbox_platform import AsyncClient, Client, Mutation, PlatformError
+
+
+async def exercise_async_domain_reads(origin, token, machine):
+    async with AsyncClient(origin, token) as client:
+        usage = await client.machines.usage(machine)
+        assert {"availability", "scope", "source", "platform"} <= usage.keys(), usage
+        trust = await client.environment.get_host_bound_trust(machine)
+        assert trust["status"] == "not_configured", trust
+        config = await client.account.config()
+        assert await client.regions.list() == {**config["placement"], "default_zone": config["default_zone"]}
 
 
 def exercise_python(platform, token, spec):
@@ -28,6 +39,22 @@ def exercise_python(platform, token, spec):
 
         accepted = client.machines.create(spec, intent=intent("create"))
         machine = complete(accepted)["machine_id"]
+        asyncio.run(exercise_async_domain_reads(platform.origin, token, machine))
+        capabilities = client.credential_accounts.capabilities("git", "github")
+        assert capabilities["browser_login"] == "configuration_required", capabilities
+        assert capabilities["auth_types"] == ["personal_token"], capabilities
+        selection = client.credential_accounts.get_selection("git", "github", machine_id=machine)
+        assert selection["effective"] == {"source": "guest"}, selection
+        assert client.machines.suggest_name().count("-") == 2
+        ingress = client.ingress.get(machine)
+        assert not ingress["bot_protection_available"], ingress
+        try:
+            client.ingress.set_bot_protection(machine, "on", revision=ingress["settings"]["revision"],
+                                              intent=intent("bot-unconfigured"))
+        except PlatformError as error:
+            assert error.code == "CAPABILITY_NOT_VERIFIED", error
+        else:
+            raise AssertionError("unconfigured bot protection accepted an activation request")
         file = "/tmp/m04a-python-file"
         marker = b"m04a-python-bytes"
         view = client.machines.get(machine)
@@ -97,6 +124,9 @@ def exercise_mcp(process, spec):
     assert {"get_control", "list_machines", "get_machine", "get_operation", "create_machine",
             "fork_batch", "change_power", "start_task", "exec_guest", "wait_operation", "get_task",
             "read_task_output", "read_exec_output", "list_files", "read_file", "write_file", "delete_machine"} <= tools
+    assert {"get_system_usage", "inspect_machine_configuration", "inspect_files_v2"} <= tools
+    usage = mcp.call("get_system_usage")
+    assert {"availability", "scope", "source", "platform"} <= usage.keys(), usage
     control = mcp.call("get_control")["control_epoch"]
 
     def intent(key):
@@ -113,11 +143,15 @@ def exercise_mcp(process, spec):
     accepted = mcp.call("create_machine", spec=spec, **intent("create"))
     machine = complete(accepted)["machine_id"]
     view = mcp.call("get_machine", machine_id=machine)
+    ingress = mcp.call("inspect_machine_configuration", machine_id=machine, resource="ingress")
+    assert ingress["settings"]["bot_protection"] == "off" and not ingress["bot_protection_available"], ingress
     file = "/tmp/m04a-mcp-file"
     marker = b"m04a-mcp-bytes"
     upload = mcp.call("write_file", machine_id=machine, path=file, data_base64=base64.b64encode(marker).decode(),
                       revision=view["revision"], **intent("file"))
     assert upload["state"] == "uploaded", upload
+    fs = mcp.call("inspect_files_v2", machine_id=machine, method="stat", path=file)
+    assert fs["size"] == len(marker), fs
     listed = mcp.call("list_files", machine_id=machine, path="/tmp")
     assert any(entry["name"] == "m04a-mcp-file" for entry in listed["items"]), listed
     read = mcp.call("read_file", machine_id=machine, path=file, offset=5, length=3)
@@ -210,6 +244,8 @@ def main():
         parser.add_argument("--" + name, required=True, type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument("--node", default="node")
     parser.add_argument("--work-dir", type=Path, default=Path("/var/tmp"))
+    parser.add_argument("--mounted-fixture", action="store_true",
+                        help="Bind the Bundle read-only and keep platform state on a fixture-local tmpfs.")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():
@@ -221,7 +257,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="m04a-kvm-", dir=args.work_dir) as directory, ExitStack() as cleanup:
         root = Path(directory)
         root.chmod(0o755)
-        platform = Platform(args, root, cleanup)
+        platform = Platform(args, root, cleanup, state_tmpfs=args.mounted_fixture,
+                            use_installation=args.mounted_fixture)
         try:
             platform.start()
             exercise(platform, args)

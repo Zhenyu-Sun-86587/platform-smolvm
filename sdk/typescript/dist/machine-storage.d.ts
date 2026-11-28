@@ -42,6 +42,15 @@ export interface MachineBackup {
         message?: string;
     };
 }
+export interface DiskBackupWriter {
+    device_id: string;
+    role: string;
+    volume_id?: string;
+    generation_id: string;
+    read_only: boolean;
+    capacity_bytes: number;
+    writable_head_id?: string;
+}
 export interface BucketStorageStatus {
     backend: "file" | "bucket";
     status: string;

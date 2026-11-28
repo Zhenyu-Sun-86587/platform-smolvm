@@ -8,6 +8,7 @@ import { Client } from "./index.js";
 import { checkedInteger } from "./streaming.js";
 export * from "./index.js";
 export * from "./node-guest.js";
+export * from "./guest-local-bridge.js";
 export class NodeClient extends Client {
     agent;
     constructor(url, token, { connectTimeoutMs = 10000, ...options } = {}) {

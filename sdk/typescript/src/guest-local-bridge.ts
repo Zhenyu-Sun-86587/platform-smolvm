@@ -17,7 +17,7 @@ export interface GuestLocalBridgeDevices {
   devices: GuestLocalBridgeDevice[]
   default_device_id?: string
   source_device_id?: string
-  source_binding?: string
+  source_binding?: "bound" | "unbound"
 }
 
 export interface GuestLocalBridgeRequest {
@@ -36,7 +36,7 @@ export interface GuestLocalBridgeReceipt {
   state: string
   device_id?: string
   source_device_id?: string
-  source_binding?: string
+  source_binding?: "bound" | "unbound"
   grant_id?: string
   expires_at?: string
   last_known_state?: string

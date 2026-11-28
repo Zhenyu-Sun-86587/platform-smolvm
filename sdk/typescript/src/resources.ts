@@ -1,6 +1,6 @@
 import type {
   Client, CreateMachine, ForkBatch, GuestFileEntry, GuestFileUpload, Machine, MachineWriteOptions,
-  MemoryForkBackend, Operation, Page, Task, TaskSpec, WriteOptions,
+  MemoryForkBackend, Operation, Page, ResourcePatch, Task, TaskSpec, WriteOptions,
 } from "./index.js"
 import { machine, task } from "./index.js"
 import { PlatformError } from "./errors.js"
@@ -8,6 +8,8 @@ import { checkedInteger, decodeBytes, observeUntil, query, retryRead } from "./s
 import type { WaitOptions } from "./streaming.js"
 import { pause } from "./transport.js"
 import { MachineSpecsResource } from "./machine-spec.js"
+import { suggestMachineName } from "./machine-name.js"
+import type { SpecDeleteAfter, SpecExpectation } from "./machine-spec.js"
 import { guestSelfDeleteHeaders } from "./guest-self-delete.js"
 import type { GuestSelfDeleteIntent } from "./guest-self-delete.js"
 
@@ -24,6 +26,53 @@ export class MachinesResource {
   get tasks() { return this.client.tasks }
   get execs() { return this.client.execs }
   get agents() { return this.client.agents }
+  get automations() { return this.client.automations }
+  get computer() { return this.client.computer }
+  get ingress() { return this.client.ingress }
+  get ports() { return this.client.ports }
+  get proxies() { return this.client.proxies }
+  get domains() { return this.client.domains }
+  get networks() { return this.client.networks }
+  get migrations() { return this.client.migrations }
+  get checkpoints() { return this.client.snapshots }
+
+  suggestName() { return suggestMachineName() }
+  usage(id: string, signal?: AbortSignal) { return this.client.getMachineMetrics(id, signal) }
+  resources(id: string, signal?: AbortSignal) { return this.client.getMachineResources(id, signal) }
+  resize(id: string, patch: ResourcePatch, options?: MachineWriteOptions) {
+    return this.client.configureResources(id, patch, options)
+  }
+  rename(id: string, name: string, options?: MachineWriteOptions) {
+    return this.client.renameMachine(id, name, options)
+  }
+  clone(id: string, childName: string, options?: MachineWriteOptions) {
+    return this.client.clone(id, childName, options)
+  }
+  waitReady(id: string, options?: WaitOptions<Machine>) {
+    return observeUntil("machine readiness", id, signal => this.get(id, signal),
+      value => value.power_state === "running" && value.guest_management_status === "ready", options)
+  }
+  lifecycle(id: string, signal?: AbortSignal) { return this.client.getLifecycleStatus(id, signal) }
+  setAutoSuspendTimeout(id: string, seconds: number, options?: MachineWriteOptions & { policyRevision?: number }) {
+    checkedInteger(seconds, "seconds", 0, 31536000)
+    return this.client.updateLifecyclePolicy(id, { auto_standby: seconds > 0, standby_after_seconds: seconds }, options)
+  }
+  setAutoHibernateTimeout(id: string, seconds: number, options?: MachineWriteOptions & { policyRevision?: number }) {
+    checkedInteger(seconds, "seconds", 0, 31536000)
+    return this.client.updateLifecyclePolicy(id, { auto_hibernate: seconds > 0, hibernate_after_seconds: seconds }, options)
+  }
+  setIdleIgnoreOutbound(id: string, enabled: boolean, options?: MachineWriteOptions & { policyRevision?: number }) {
+    return this.client.updateLifecyclePolicy(id, { activity: { protect_outbound_connections: !enabled } }, options)
+  }
+  setDeleteAfter(id: string, rule: SpecDeleteAfter, expected: SpecExpectation, options?: WriteOptions) {
+    return this.spec.apply(id, { delete_after: rule }, expected, options)
+  }
+  setSSH(id: string, enabled: boolean, options: WriteOptions & { revision: number }) {
+    return this.ingress.configure(id, { ssh_enabled: enabled }, options)
+  }
+  setBotProtection(id: string, mode: "on" | "sleep_only" | "off", options: WriteOptions & { revision: number }) {
+    return this.ingress.configure(id, { bot_protection: mode }, options)
+  }
   create(spec: CreateMachine, options?: WriteOptions) { return this.client.createMachine(spec, options) }
   get(id: string, signal?: AbortSignal) { return this.client.getMachine(id, signal) }
   list(signal?: AbortSignal) { return this.client.listMachines(signal) }
@@ -56,6 +105,9 @@ export class OperationsResource {
     return this.client.waitOperationSuccess(id, options)
   }
   cancel(id: string, options?: WriteOptions) { return this.client.cancelOperation(id, options) }
+  reconcile(id: string, options?: WriteOptions) {
+    return this.client.mutate<Operation>("operations/" + encodeURIComponent(id) + "/reconcile", {}, { ...options, method: "POST" })
+  }
 }
 
 export interface TaskOutputOptions {
@@ -131,18 +183,20 @@ export interface ExecSpec {
 export interface ExecFrame { stream: "stdout" | "stderr" | "pty"; offset: number; data: string }
 export interface ExecSession {
   exec_id: string
+  environment_revision?: import("./environment.js").EnvironmentRevision
   machine_id: string
   state: string
   error?: string
   exit_code?: number | null
   output: ExecFrame[]
   next: number
+  source_device_id?: string
+  source_binding?: "bound" | "unbound"
   retained_from: number
   end: number
   gap?: { from: number; to: number }
   stdin_seq: number
   done: boolean
-  environment_revision?: unknown
 }
 
 export interface ExecListItem {
@@ -150,7 +204,6 @@ export interface ExecListItem {
   machine_id: string
   state: string
   exit_code?: number | null
-  environment_revision?: unknown
 }
 
 export type ExecOutput = Omit<ExecSession, "output"> & {
@@ -218,6 +271,11 @@ function fileEndpoint(id: string, path: string) { return query(machine(id) + "/f
 
 export class FilesResource {
   constructor(private readonly client: Client) {}
+
+  mkdir: Client["fs"]["mkdir"] = (...args) => this.client.fs.mkdir(...args)
+  rename: Client["fs"]["rename"] = (...args) => this.client.fs.rename(...args)
+  delete: Client["fs"]["remove"] = (...args) => this.client.fs.remove(...args)
+  copy: Client["fs"]["copy"] = (...args) => this.client.fs.copy(...args)
   get v2() { return this.client.fs }
   list(id: string, path?: string, signal?: AbortSignal) { return this.client.listFiles(id, path, signal) }
   listPage(id: string, path?: string, options?: PageOptions) {

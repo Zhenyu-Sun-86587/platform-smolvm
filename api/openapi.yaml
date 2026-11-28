@@ -54,7 +54,7 @@ paths:
     post:
       operationId: issue_automatic_guest_credential
       summary: Issue a short-lived capability for a delegated action or an original Operation
-      description: The relay derives source identity from the live execution. Operation credentials observe the original receipt. Treat the returned token as a secret.
+      description: The relay derives source identity from the live execution. Operation credentials observe the original receipt. git.credentials.use and local_bridge.read act only for the current Guest. Treat the returned token as a secret.
       security: []
       requestBody:
         required: true
@@ -67,16 +67,126 @@ paths:
                 action: {type: string, minLength: 1}
                 target_machine_id: {type: string, minLength: 1}
                 operation_id: {type: string, minLength: 1, maxLength: 128}
+                grant_id: {type: string, description: Exact previously approved local_bridge.read grant used to renew a receipt.}
+              allOf:
+              - if: {required: [grant_id]}
+                then:
+                  required: [action]
+                  properties: {action: {const: local_bridge.read}}
               oneOf:
               - required: [action]
+                not: {required: [operation_id]}
               - required: [operation_id]
-                not: {required: [target_machine_id]}
+                not: {anyOf: [{required: [target_machine_id]}, {required: [grant_id]}]}
       responses:
         '200':
           description: Scoped bearer credential, expiring within five minutes
           content:
             application/json:
               schema: {$ref: '#/components/schemas/GuestCredential'}
+        default: {$ref: '#/components/responses/Error'}
+  /guest/local-bridge/devices:
+    servers:
+    - url: http://guest-relay/v1
+    get:
+      operationId: list_guest_local_bridge_devices
+      summary: List approved bridge devices and the default for this execution
+      security: [{bearer: []}]
+      parameters:
+      - {$ref: '#/components/parameters/GuestBridgeSourceProof'}
+      responses:
+        '200':
+          description: Device presence, approved capabilities and source selection
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [devices]
+                properties:
+                  devices:
+                    type: array
+                    items: {$ref: '#/components/schemas/GuestBridgeDevice'}
+                  default_device_id: {type: string}
+                  source_device_id: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /guest/local-bridge/requests:
+    servers:
+    - url: http://guest-relay/v1
+    post:
+      operationId: post_guest_local_bridge_request
+      summary: Read only a file share or PNG that a device explicitly published
+      description: The scoped Guest grant and execution fence apply to every accepted request. Retry with the original request ID, expiry and body. An explicit device remains the target even when unavailable.
+      security: [{bearer: []}]
+      parameters:
+      - {$ref: '#/components/parameters/GuestBridgeSourceProof'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [request_id, type, expires_at]
+              properties:
+                request_id: {type: string, pattern: '^br_[0-9a-f]{32}$'}
+                type: {type: string, enum: [file_list, file_read, clipboard_png]}
+                device: {type: string, description: Device ID, label or unambiguous prefix.}
+                share: {type: string, description: Approved share name for file_read.}
+                head: {type: integer, minimum: 1}
+                tail: {type: integer, minimum: 1}
+                range: {type: string, description: Inclusive 1-based line range.}
+                expires_at: {type: string, format: date-time, description: Deadline up to two minutes from admission.}
+      responses:
+        '202':
+          description: Original request receipt and selected target
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GuestBridgeReceipt'}
+        default: {$ref: '#/components/responses/Error'}
+  /guest/local-bridge/requests/{request}:
+    servers:
+    - url: http://guest-relay/v1
+    get:
+      operationId: get_guest_local_bridge_result
+      summary: Read bytes from the original Guest bridge request
+      security: [{bearer: []}]
+      parameters:
+      - {$ref: '#/components/parameters/GuestBridgeRequest'}
+      - {$ref: '#/components/parameters/GuestBridgeSourceProof'}
+      responses:
+        '200':
+          description: Bounded result from the original selected device
+          headers:
+            X-Sandbox-Bridge-Device-ID:
+              schema: {type: string}
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+            image/png:
+              schema: {type: string, format: binary}
+        '202':
+          description: Pending original request
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GuestBridgeReceipt'}
+        default: {$ref: '#/components/responses/Error'}
+  /guest/local-bridge/requests/{request}/receipt:
+    servers:
+    - url: http://guest-relay/v1
+    get:
+      operationId: get_guest_local_bridge_receipt
+      summary: Read the original request metadata without repeating a local action
+      description: Use the original execution and source context with a token for the same grant. A durable receipt can survive loss of the temporary result bytes.
+      security: [{bearer: []}]
+      parameters:
+      - {$ref: '#/components/parameters/GuestBridgeRequest'}
+      - {$ref: '#/components/parameters/GuestBridgeSourceProof'}
+      responses:
+        '200':
+          description: Original bridge receipt state
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GuestBridgeReceipt'}
         default: {$ref: '#/components/responses/Error'}
   /guest/operation:
     servers:
@@ -1531,6 +1641,7 @@ paths:
                 expected_alias_revision: {type: integer, minimum: 0}
                 expected_generation: {type: integer, minimum: 1}
                 capture_mode: {type: string, enum: [vm, managed_tasks], default: managed_tasks}
+                managed_automations: {type: boolean, description: Freeze registered Automation tasks and save eligible definitions for paused restore. Requires VM capture.}
               dependentRequired: {expected_alias_revision: [name]}
               allOf:
               - if:
@@ -1538,6 +1649,12 @@ paths:
                   properties: {staged: {const: true}}
                 then:
                   required: [name]
+              - if:
+                  required: [managed_automations]
+                  properties: {managed_automations: {const: true}}
+                then:
+                  required: [capture_mode]
+                  properties: {capture_mode: {const: vm}}
               if:
                 required: [capture_mode]
                 properties:
@@ -1818,6 +1935,7 @@ paths:
                 labels: {$ref: '#/components/schemas/UserLabels'}
                 volume_restore_policy: {$ref: '#/components/schemas/VolumeRestorePolicy'}
                 require_capture_mode: {const: vm, description: Reject managed-task snapshots before accepting the operation.}
+                managed_automations: {type: boolean, description: When true require the selected version to have saved managed Automation. Its stored policy applies automatically.}
                 network_mode: {type: string, enum: [snapshot], description: Applies to VM StatePoints}
               required: [name]
               dependentRequired: {snapshot_version: [snapshot_name]}
@@ -3153,7 +3271,7 @@ paths:
           description: Successful response
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/ComputerAppSelection'}
+              schema: {$ref: '#/components/schemas/ComputerAppLaunchReceipt'}
         default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/services:
     get:
@@ -3435,6 +3553,7 @@ paths:
     get:
       operationId: get_machines_machine_metrics
       summary: Read passive metrics for the current machine execution
+      description: Includes machine-scoped platform counters and the source and availability of the runtime observation. A missing sample can omit runtime readings.
       parameters:
       - name: machine
         in: path
@@ -3451,6 +3570,7 @@ paths:
     get:
       operationId: get_system_metrics
       summary: Read system metrics for the reported runtime scope
+      description: Runtime values describe one observed scope. Ambiguous Worker scopes return unavailable and still include platform-wide control counters.
       responses:
         '200':
           description: Successful response
@@ -3613,7 +3733,7 @@ paths:
   /operations/{operation}/retry:
     post:
       operationId: retry_fork_targets
-      summary: Retry failed fork targets or a retained Snapshot transfer
+      summary: Retry an eligible Fork, Snapshot transfer, or migration from its recorded state
       parameters:
       - name: operation
         in: path
@@ -3634,34 +3754,7 @@ paths:
     post:
       operationId: post_operations_operation_reconcile
       summary: Reconcile a durable operation
-      parameters:
-      - name: operation
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
-      - {$ref: '#/components/parameters/IdempotencyKey'}
-      - {$ref: '#/components/parameters/ControlEpoch'}
-      - {$ref: '#/components/parameters/CSRF'}
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties: {}
-              additionalProperties: false
-      responses:
-        '200':
-          description: Successful response
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-        default: {$ref: '#/components/responses/Error'}
-  /operations/{operation}/cancel:
-    post:
-      operationId: post_operations_operation_cancel
-      summary: Cancel a durable operation
-      description: An active native fork records a cancellation request for its pinned Worker. Poll the operation for its confirmed effect and individual child outcomes. Targets already committed retain their identities.
+      description: For a migration, provide its current Operation revision to fence reconciliation of the original migration.
       parameters:
       - name: operation
         in: path
@@ -3686,6 +3779,76 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Operation'}
         default: {$ref: '#/components/responses/Error'}
+  /operations/{operation}/cancel:
+    post:
+      operationId: post_operations_operation_cancel
+      summary: Cancel a durable operation
+      description: An active native fork records a cancellation request for its pinned Worker. A migration can request cancellation before its owner decision. Poll the original operation for its confirmed effect. Committed targets retain their identities.
+      parameters:
+      - name: operation
+        in: path
+        required: true
+        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/OptionalRevision'}
+      - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: {}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/migrations:
+    parameters:
+    - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+    post:
+      operationId: migrate_machine
+      summary: Queue a migration to a different Worker
+      description: Cold mode starts the machine on the target with its persistent disks. Live mode requires a supported source backend and compatible Workers, preserving frozen Guest state. Networked workloads require a supported, prepared route transfer. Use the original operation and migration journal to reconcile an uncertain response.
+      parameters:
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/CSRF'}
+      - {$ref: '#/components/parameters/Revision'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MachineMigrationRequest'}
+      responses:
+        '202':
+          description: Accepted Operation
+          headers:
+            Location: {schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/migrations/{migration}:
+    parameters:
+    - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+    - {name: migration, in: path, required: true, schema: {type: string, minLength: 1}}
+    get:
+      operationId: get_machine_migration
+      summary: Read a migration journal and its owner decision
+      description: The migration ID is the original Operation ID. A target decision fixes the target as the owner for recovery.
+      responses:
+        '200':
+          description: Persisted migration progress
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MachineMigration'}
+        default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/backups:
     parameters:
     - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
@@ -3705,7 +3868,7 @@ paths:
     post:
       operationId: trigger_machine_backup
       summary: Queue a machine backup
-      description: Full StatePoint backups include RAM and persistent disks. Unsupported disk-only leases return a capability error.
+      description: StatePoint backups include RAM and persistent disks. Disk backups fix the persisted generations of a stopped System machine.
       parameters:
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
@@ -3806,7 +3969,7 @@ paths:
     post:
       operationId: restore_machine_backup
       summary: Restore the original machine with a managed Operation
-      description: This is a destructive restore of a full StatePoint. Confirm the restore and supply the current machine revision and binding generation.
+      description: Confirm in-place restore and supply the current machine revision and binding generation. Disk backup restore requires a stopped System machine with the original writer and tracks its cold start in the same Operation.
       parameters:
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
@@ -3832,7 +3995,7 @@ paths:
       summary: Read storage backend and remote durability
       responses:
         '200':
-          description: Successful response
+          description: Backend, local durability, pending writes and the last verified remote commit
           content:
             application/json:
               schema: {$ref: '#/components/schemas/MachineBucketStorageStatus'}
@@ -4809,6 +4972,770 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/AutomationRun'}
         default: {$ref: '#/components/responses/Error'}
+  /credential-accounts/{kind}/{provider}:
+    get:
+      operationId: list_credential_accounts
+      summary: List credential account metadata
+      parameters:
+        - {$ref: '#/components/parameters/CredentialAccountKind'}
+        - {$ref: '#/components/parameters/CredentialAccountProvider'}
+      responses:
+        '200':
+          description: List credential account metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: {accounts: {type: array, items: {$ref: '#/components/schemas/CredentialAccount'}}}
+                required:
+                  - accounts
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: create_credential_account
+      summary: Save a manually provided account credential
+      description: Returns account metadata. A token is supplied only on write and is stored in the sealed store.
+      parameters:
+        - {$ref: '#/components/parameters/CredentialAccountKind'}
+        - {$ref: '#/components/parameters/CredentialAccountProvider'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/CredentialAccountInput'}}}
+      responses:
+        '201':
+          description: Save a manually provided account credential
+          content: {application/json: {schema: {$ref: '#/components/schemas/CredentialAccount'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /credential-accounts/{kind}/{provider}/capabilities:
+    get:
+      operationId: get_credential_account_capabilities
+      summary: Read supported sign-in and account use for this provider
+      description: An unconfigured GitHub OAuth client reports configuration_required. Manual personal access tokens remain independently
+        supported.
+      parameters:
+        - {$ref: '#/components/parameters/CredentialAccountKind'}
+        - {$ref: '#/components/parameters/CredentialAccountProvider'}
+      responses:
+        '200':
+          description: Read supported sign-in and account use for this provider
+          content: {application/json: {schema: {$ref: '#/components/schemas/CredentialAccountCapabilities'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /credential-accounts/{kind}/{provider}/{account}:
+    get:
+      operationId: get_credential_account
+      summary: Read credential account metadata
+      parameters:
+        - {$ref: '#/components/parameters/CredentialAccountKind'}
+        - {$ref: '#/components/parameters/CredentialAccountProvider'}
+        - {$ref: '#/components/parameters/CredentialAccountID'}
+      responses:
+        '200':
+          description: Read credential account metadata
+          content: {application/json: {schema: {$ref: '#/components/schemas/CredentialAccount'}}}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: update_credential_account
+      summary: Update account metadata or replace its credential
+      parameters:
+        - {$ref: '#/components/parameters/CredentialAccountKind'}
+        - {$ref: '#/components/parameters/CredentialAccountProvider'}
+        - {$ref: '#/components/parameters/CredentialAccountID'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/Revision'}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/CredentialAccountInput'}}}
+      responses:
+        '200':
+          description: Update account metadata or replace its credential
+          content: {application/json: {schema: {$ref: '#/components/schemas/CredentialAccount'}}}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: delete_credential_account
+      summary: Remove a credential account
+      parameters:
+        - {$ref: '#/components/parameters/CredentialAccountKind'}
+        - {$ref: '#/components/parameters/CredentialAccountProvider'}
+        - {$ref: '#/components/parameters/CredentialAccountID'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/Revision'}
+      responses:
+        '204':
+          description: Remove a credential account
+        default: {$ref: '#/components/responses/Error'}
+  /credential-account-selections/{kind}/{provider}:
+    get:
+      operationId: get_default_credential_account_selection
+      summary: Read the default account selection and effective source
+      parameters:
+        - {$ref: '#/components/parameters/CredentialAccountKind'}
+        - {$ref: '#/components/parameters/CredentialAccountProvider'}
+      responses:
+        '200':
+          description: Read the default account selection and effective source
+          content: {application/json: {schema: {$ref: '#/components/schemas/CredentialAccountSelectionView'}}}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: set_default_credential_account_selection
+      summary: Set the default account selection
+      description: The request carries the selection revision, initially zero. Read the selection again to observe effective resolution.
+      parameters:
+        - {$ref: '#/components/parameters/CredentialAccountKind'}
+        - {$ref: '#/components/parameters/CredentialAccountProvider'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/CredentialAccountSelection'}}}
+      responses:
+        '200':
+          description: Set the default account selection
+          content: {application/json: {schema: {$ref: '#/components/schemas/CredentialAccountSelection'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/credential-account-selections/{kind}/{provider}:
+    get:
+      operationId: get_machine_credential_account_selection
+      summary: Read the machine account selection and effective source
+      parameters:
+        - {$ref: '#/components/parameters/ScopedMachineID'}
+        - {$ref: '#/components/parameters/CredentialAccountKind'}
+        - {$ref: '#/components/parameters/CredentialAccountProvider'}
+      responses:
+        '200':
+          description: Read the machine account selection and effective source
+          content: {application/json: {schema: {$ref: '#/components/schemas/CredentialAccountSelectionView'}}}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: set_machine_credential_account_selection
+      summary: Set the machine account selection
+      description: The request carries the selection revision, initially zero. Read the selection again to observe effective resolution.
+      parameters:
+        - {$ref: '#/components/parameters/ScopedMachineID'}
+        - {$ref: '#/components/parameters/CredentialAccountKind'}
+        - {$ref: '#/components/parameters/CredentialAccountProvider'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/CredentialAccountSelection'}}}
+      responses:
+        '200':
+          description: Set the machine account selection
+          content: {application/json: {schema: {$ref: '#/components/schemas/CredentialAccountSelection'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /credential-accounts/git/github/oauth-logins:
+    post:
+      operationId: start_github_oauth_login
+      summary: Start a GitHub account browser authorization
+      description: Requires configured public HTTPS and a GitHub OAuth client. Open the returned authorization URL and poll the same
+        login ID.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/CredentialOAuthLoginInput'}}}
+      responses:
+        '201':
+          description: Start a GitHub account browser authorization
+          content: {application/json: {schema: {$ref: '#/components/schemas/CredentialOAuthLogin'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /credential-accounts/git/github/oauth-logins/{login}:
+    get:
+      operationId: get_github_oauth_login
+      summary: Read the original GitHub OAuth login state
+      parameters:
+        - {$ref: '#/components/parameters/CredentialLoginID'}
+      responses:
+        '200':
+          description: Read the original GitHub OAuth login state
+          content: {application/json: {schema: {$ref: '#/components/schemas/CredentialOAuthLogin'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /credential-accounts/git/github/oauth-callback:
+    get:
+      operationId: complete_github_oauth_login
+      summary: Complete a GitHub OAuth browser redirect
+      description: Requires HTTPS and the original unexpired authorization state.
+      security: []
+      parameters:
+        - name: state
+          in: query
+          required: true
+          schema: {type: string}
+        - name: code
+          in: query
+          required: false
+          schema: {type: string}
+      responses:
+        '303':
+          description: Complete a GitHub OAuth browser redirect
+        default: {$ref: '#/components/responses/Error'}
+  /environment:
+    get:
+      operationId: get_environment_catalog
+      summary: Read shared environment and secret metadata
+      responses:
+        '200':
+          description: Read shared environment and secret metadata
+          headers:
+            ETag:
+              description: Quoted revision for the next conditional write.
+              schema: {type: string}
+          content: {application/json: {schema: {$ref: '#/components/schemas/EnvironmentCatalog'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /environment/{kind}/{scope}/{name}:
+    put:
+      operationId: set_environment_entry
+      summary: Set an environment or secret entry
+      parameters:
+        - {$ref: '#/components/parameters/EnvironmentEntryKind'}
+        - {$ref: '#/components/parameters/EnvironmentEntryScope'}
+        - {$ref: '#/components/parameters/EnvironmentEntryName'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/Revision'}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/EnvironmentSet'}}}
+      responses:
+        '200':
+          description: Set an environment or secret entry
+          content: {application/json: {schema: {$ref: '#/components/schemas/EnvironmentChange'}}}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: remove_environment_entry
+      summary: Remove an environment or secret entry
+      parameters:
+        - {$ref: '#/components/parameters/EnvironmentEntryKind'}
+        - {$ref: '#/components/parameters/EnvironmentEntryScope'}
+        - {$ref: '#/components/parameters/EnvironmentEntryName'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/Revision'}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: {version: {type: integer, minimum: 0}}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Remove an environment or secret entry
+          content: {application/json: {schema: {$ref: '#/components/schemas/EnvironmentChange'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /environment/{kind}/{scope}/{name}/move:
+    post:
+      operationId: move_environment_entry
+      summary: Move an environment or secret entry
+      parameters:
+        - {$ref: '#/components/parameters/EnvironmentEntryKind'}
+        - {$ref: '#/components/parameters/EnvironmentEntryScope'}
+        - {$ref: '#/components/parameters/EnvironmentEntryName'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/Revision'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: {scope: {$ref: '#/components/schemas/EnvironmentScope'}, version: {type: integer, minimum: 0}}
+              required:
+                - scope
+              additionalProperties: false
+      responses:
+        '200':
+          description: Move an environment or secret entry
+          content: {application/json: {schema: {$ref: '#/components/schemas/EnvironmentChange'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/environment:
+    get:
+      operationId: get_machine_environment
+      summary: Read machine environment and effective binding status
+      parameters:
+        - {$ref: '#/components/parameters/ScopedMachineID'}
+      responses:
+        '200':
+          description: Read machine environment and effective binding status
+          headers:
+            ETag:
+              description: Quoted revision for the next conditional write.
+              schema: {type: string}
+          content: {application/json: {schema: {$ref: '#/components/schemas/MachineEnvironment'}}}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: set_machine_environment
+      summary: Replace machine environment and secret bindings
+      parameters:
+        - {$ref: '#/components/parameters/ScopedMachineID'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/Revision'}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/MachineEnvironmentInput'}}}
+      responses:
+        '200':
+          description: Replace machine environment and secret bindings
+          content: {application/json: {schema: {$ref: '#/components/schemas/MachineEnvironment'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/environment/host-bound-trust:
+    get:
+      operationId: get_host_bound_trust
+      summary: Read Worker CA trust for the current machine execution
+      description: Reports not_configured, execution_required, unavailable, trust_required or installed. This read does not wake
+        the Guest.
+      parameters:
+        - {$ref: '#/components/parameters/ScopedMachineID'}
+      responses:
+        '200':
+          description: Read Worker CA trust for the current machine execution
+          content: {application/json: {schema: {$ref: '#/components/schemas/HostBoundTrust'}}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: install_host_bound_trust
+      summary: Install and verify the Worker CA for one running Guest execution
+      description: Requires an existing host-bound Secret plan, current machine revision and exact execution epoch.
+      parameters:
+        - {$ref: '#/components/parameters/ScopedMachineID'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/Revision'}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/HostBoundTrustInstallRequest'}}}
+      responses:
+        '200':
+          description: Install and verify the Worker CA for one running Guest execution
+          content: {application/json: {schema: {$ref: '#/components/schemas/HostBoundTrustInstallReceipt'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /auth/device-authorizations:
+    post:
+      operationId: start_device_authorization
+      summary: Request browser approval for a new or existing device
+      security:
+        - {}
+        - {bearer: []}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/DeviceAuthorizationStartInput'}}}
+      responses:
+        '201':
+          description: Request browser approval for a new or existing device
+          content: {application/json: {schema: {$ref: '#/components/schemas/DeviceAuthorizationStart'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /auth/device-authorizations/{authorization}/status:
+    post:
+      operationId: status_device_authorization
+      summary: Status a device authorization using its original proof
+      security: []
+      parameters:
+        - {$ref: '#/components/parameters/DeviceAuthorizationID'}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/DeviceAuthorizationProof'}}}
+      responses:
+        '200':
+          description: Status a device authorization using its original proof
+          content: {application/json: {schema: {$ref: '#/components/schemas/DeviceAuthorization'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /auth/device-authorizations/{authorization}/cancel:
+    post:
+      operationId: cancel_device_authorization
+      summary: Cancel a device authorization using its original proof
+      security: []
+      parameters:
+        - {$ref: '#/components/parameters/DeviceAuthorizationID'}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/DeviceAuthorizationProof'}}}
+      responses:
+        '200':
+          description: Cancel a device authorization using its original proof
+          content: {application/json: {schema: {$ref: '#/components/schemas/DeviceAuthorization'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /auth/device-authorizations/{authorization}/exchange:
+    post:
+      operationId: exchange_device_authorization
+      summary: Exchange a device authorization using its original proof
+      security: []
+      parameters:
+        - {$ref: '#/components/parameters/DeviceAuthorizationID'}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/DeviceAuthorizationProof'}}}
+      responses:
+        '200':
+          description: Exchange a device authorization using its original proof
+          content: {application/json: {schema: {$ref: '#/components/schemas/DeviceExchange'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /auth/device-authorizations/{authorization}/review:
+    post:
+      operationId: review_device_authorization
+      summary: Review a browser device authorization with its user code
+      security:
+        - {session: []}
+      parameters:
+        - {$ref: '#/components/parameters/DeviceAuthorizationID'}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/DeviceAuthorizationReview'}}}
+      responses:
+        '200':
+          description: Review a browser device authorization with its user code
+          content: {application/json: {schema: {$ref: '#/components/schemas/DeviceAuthorization'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /auth/device-authorizations/{authorization}/decision:
+    post:
+      operationId: decide_device_authorization
+      summary: Approve or deny a device authorization with its user code
+      security:
+        - {session: []}
+      parameters:
+        - {$ref: '#/components/parameters/DeviceAuthorizationID'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/DeviceAuthorizationDecision'}}}
+      responses:
+        '200':
+          description: Approve or deny a device authorization with its user code
+          content: {application/json: {schema: {$ref: '#/components/schemas/DeviceAuthorization'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /devices:
+    get:
+      operationId: list_devices
+      summary: List devices owned by the authenticated user
+      parameters:
+        - {$ref: '#/components/parameters/Cursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: List devices owned by the authenticated user
+          content: {application/json: {schema: {$ref: '#/components/schemas/PersonalDevicePage'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /devices/{device}:
+    get:
+      operationId: get_device
+      summary: Read an owned device and its current availability
+      parameters:
+        - {$ref: '#/components/parameters/PersonalDeviceID'}
+      responses:
+        '200':
+          description: Read an owned device and its current availability
+          content: {application/json: {schema: {$ref: '#/components/schemas/PersonalDevice'}}}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: revoke_device
+      summary: Revoke the current revision of an owned device
+      parameters:
+        - {$ref: '#/components/parameters/PersonalDeviceID'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/Revision'}
+      responses:
+        '200':
+          description: Revoke the current revision of an owned device
+          content: {application/json: {schema: {$ref: '#/components/schemas/PersonalDevice'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /guest-grants:
+    get:
+      operationId: list_guest_grants
+      summary: List the owner’s scoped Guest grants
+      parameters:
+        - {$ref: '#/components/parameters/Cursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: List the owner’s scoped Guest grants
+          content: {application/json: {schema: {$ref: '#/components/schemas/GuestGrantPage'}}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: create_guest_grant
+      summary: Create authority for an attested Guest action
+      description: git.credentials.use is restricted to the current source machine. local_bridge.read requires an automatic self
+        grant. A grant and each short-lived credential are separate resources.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/GuestGrantSpec'}}}
+      responses:
+        '200':
+          description: Create authority for an attested Guest action
+          content: {application/json: {schema: {$ref: '#/components/schemas/GuestGrantReceipt'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /guest-grants/{grant}:
+    delete:
+      operationId: revoke_guest_grant
+      summary: Revoke a Guest grant
+      parameters:
+        - {$ref: '#/components/parameters/GuestGrantID'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/Revision'}
+      responses:
+        '200':
+          description: Revoke a Guest grant
+          content: {application/json: {schema: {$ref: '#/components/schemas/GuestGrantReceipt'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /guest-grants/{grant}/credential:
+    post:
+      operationId: issue_guest_grant_credential
+      summary: Issue an execution-bound Guest credential
+      description: The source must be a running and currently verified Guest. The secret is returned only on first issue. Automatic
+        self actions use the attested relay credential endpoint.
+      parameters:
+        - {$ref: '#/components/parameters/GuestGrantID'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: {ttl_seconds: {type: integer, minimum: 1, maximum: 600}}
+              required:
+                - ttl_seconds
+              additionalProperties: false
+      responses:
+        '200':
+          description: Issue an execution-bound Guest credential
+          content: {application/json: {schema: {$ref: '#/components/schemas/GuestGrantCredentialReceipt'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /git-credentials:
+    servers:
+      - url: http://guest-relay/v1
+        description: Attested Guest vsock relay.
+    post:
+      operationId: get_attested_guest_git_credential
+      summary: Request GitHub authentication or commit identity for the current Guest
+      description: Requires the attested relay and a same-machine git.credentials.use credential. HTTP 204 indicates no matching
+        managed selection or username.
+      security:
+        - {bearer: []}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/GuestGitCredentialRequest'}}}
+      responses:
+        '200':
+          description: Request GitHub authentication or commit identity for the current Guest
+          content: {application/json: {schema: {$ref: '#/components/schemas/GuestGitCredential'}}}
+        default: {$ref: '#/components/responses/Error'}
+        '204':
+          description: No matching managed credential or commit identity.
+  /machines/{machine}/ingress:
+    get:
+      operationId: get_machine_ingress
+      summary: Read ingress settings, capability and passive observations
+      parameters:
+        - {$ref: '#/components/parameters/ScopedMachineID'}
+      responses:
+        '200':
+          description: Read ingress settings, capability and passive observations
+          content: {application/json: {schema: {$ref: '#/components/schemas/MachineIngress'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/ingress/settings:
+    put:
+      operationId: set_machine_ingress
+      summary: Update default HTTPS, SSH or inbound bot protection
+      description: Fields omitted retain their values. SSH disable revokes active SSH traffic and retains the assigned port. on and
+        sleep_only require configured bot verification for default HTTPS.
+      parameters:
+        - {$ref: '#/components/parameters/ScopedMachineID'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/Revision'}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/IngressSettingsUpdate'}}}
+      responses:
+        '200':
+          description: Update default HTTPS, SSH or inbound bot protection
+          content: {application/json: {schema: {$ref: '#/components/schemas/IngressSettings'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/ingress/preview-ticket:
+    post:
+      operationId: issue_machine_ingress_preview_ticket
+      summary: Issue a 30 second single-use browser preview ticket
+      parameters:
+        - {$ref: '#/components/parameters/ScopedMachineID'}
+        - {name: domain, in: query, schema: {type: string, format: hostname}}
+        - name: Origin
+          in: header
+          required: true
+          schema: {type: string, format: uri}
+        - {$ref: '#/components/parameters/CSRF'}
+      responses:
+        '200':
+          description: Issue a 30 second single-use browser preview ticket
+          content: {application/json: {schema: {$ref: '#/components/schemas/IngressPreviewTicket'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/ingress/raw/{port}:
+    put:
+      operationId: publish_machine_raw_port
+      summary: Allocate or update a public TCP or UDP mapping
+      description: Omit If-Match for creation. For an existing mapping supply its quoted revision. The receipt records allocation.
+        Read ingress for listener and upstream state.
+      parameters:
+        - {$ref: '#/components/parameters/ScopedMachineID'}
+        - {$ref: '#/components/parameters/RawGuestPort'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/OptionalRevision'}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: {protocols: {type: array, items: {type: string, enum: [tcp, udp]}, default: [tcp]}}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Allocate or update a public TCP or UDP mapping
+          content: {application/json: {schema: {$ref: '#/components/schemas/RawPortReceipt'}}}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: delete_machine_raw_port
+      summary: Revoke an allocated public raw port mapping
+      parameters:
+        - {$ref: '#/components/parameters/ScopedMachineID'}
+        - {$ref: '#/components/parameters/RawGuestPort'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/Revision'}
+      responses:
+        '200':
+          description: Revoke an allocated public raw port mapping
+          content: {application/json: {schema: {$ref: '#/components/schemas/RawPortReceipt'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/ingress/domains/{host}/plan:
+    get:
+      operationId: plan_machine_domain
+      summary: Read required DNS records and certificate issuer for a custom domain
+      parameters:
+        - {$ref: '#/components/parameters/ScopedMachineID'}
+        - {$ref: '#/components/parameters/IngressDomainHost'}
+      responses:
+        '200':
+          description: Read required DNS records and certificate issuer for a custom domain
+          content: {application/json: {schema: {$ref: '#/components/schemas/IngressDomainPlan'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/ingress/domains/{host}:
+    put:
+      operationId: attach_machine_domain
+      summary: Request a custom domain after confirming its DNS plan
+      description: A newly accepted domain starts in pending_dns. Observe current certificate and DNS readiness via ingress.
+      parameters:
+        - {$ref: '#/components/parameters/ScopedMachineID'}
+        - {$ref: '#/components/parameters/IngressDomainHost'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: {confirm: {const: true}}
+              required:
+                - confirm
+              additionalProperties: false
+      responses:
+        '200':
+          description: Request a custom domain after confirming its DNS plan
+          content: {application/json: {schema: {$ref: '#/components/schemas/IngressDomain'}}}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: remove_machine_domain
+      summary: Remove a custom domain at its current revision
+      parameters:
+        - {$ref: '#/components/parameters/ScopedMachineID'}
+        - {$ref: '#/components/parameters/IngressDomainHost'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/Revision'}
+      responses:
+        '200':
+          description: Remove a custom domain at its current revision
+          content: {application/json: {schema: {$ref: '#/components/schemas/IngressDomain'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/networks:
+    get:
+      operationId: get_machine_network_membership
+      summary: Read desired and applied machine network membership
+      parameters:
+        - {$ref: '#/components/parameters/ScopedMachineID'}
+      responses:
+        '200':
+          description: Read desired and applied machine network membership
+          headers:
+            ETag:
+              description: Quoted revision for the next conditional write.
+              schema: {type: string}
+          content: {application/json: {schema: {$ref: '#/components/schemas/MachineNetworkMembership'}}}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: put_machine_network_membership
+      summary: Replace network memberships on the assigned managed Worker
+      description: An empty list clears memberships. Inspect applied_revision and status to determine whether the Worker applied
+        the accepted policy.
+      parameters:
+        - {$ref: '#/components/parameters/ScopedMachineID'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/Revision'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: {networks: {type: array, items: {type: string, minLength: 1}, uniqueItems: true}}
+              required:
+                - networks
+              additionalProperties: false
+      responses:
+        '200':
+          description: Replace network memberships on the assigned managed Worker
+          headers:
+            ETag:
+              description: Quoted revision for the next conditional write.
+              schema: {type: string}
+          content: {application/json: {schema: {$ref: '#/components/schemas/MachineNetworkMembership'}}}
+        default: {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
     bearer:
@@ -4825,6 +5752,81 @@ components:
       description: HTTPS management session. The loopback HTTP installation uses the host-only sandbox-loopback-session cookie scoped to /v1.
       name: __Host-sandbox-session
   parameters:
+    ScopedMachineID:
+      name: machine
+      in: path
+      required: true
+      schema: {type: string, minLength: 1}
+    CredentialAccountKind:
+      name: kind
+      in: path
+      required: true
+      schema: {type: string, enum: [model, git]}
+    CredentialAccountProvider:
+      name: provider
+      in: path
+      required: true
+      schema: {type: string, enum: [codex, claude, antigravity, github]}
+    CredentialAccountID:
+      name: account
+      in: path
+      required: true
+      schema: {type: string, minLength: 1}
+    CredentialLoginID:
+      name: login
+      in: path
+      required: true
+      schema: {type: string, minLength: 1}
+    PersonalDeviceID:
+      name: device
+      in: path
+      required: true
+      schema: {type: string, minLength: 1}
+    DeviceAuthorizationID:
+      name: authorization
+      in: path
+      required: true
+      schema: {type: string, minLength: 1}
+    GuestGrantID:
+      name: grant
+      in: path
+      required: true
+      schema: {type: string, minLength: 1}
+    EnvironmentEntryScope:
+      name: scope
+      in: path
+      required: true
+      schema: {type: string, enum: [global, unattached]}
+    EnvironmentEntryName:
+      name: name
+      in: path
+      required: true
+      schema: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$'}
+    IngressDomainHost:
+      name: host
+      in: path
+      required: true
+      schema: {type: string, format: hostname}
+    RawGuestPort:
+      name: port
+      in: path
+      required: true
+      schema: {type: integer, minimum: 1, maximum: 65535}
+    EnvironmentEntryKind:
+      name: kind
+      in: path
+      required: true
+      schema: {type: string, enum: [env, secret]}
+    GuestBridgeRequest:
+      name: request
+      in: path
+      required: true
+      schema: {type: string, pattern: '^br_[0-9a-f]{32}$'}
+    GuestBridgeSourceProof:
+      name: X-Sandbox-Bridge-Source-Proof
+      in: header
+      schema: {type: string, maxLength: 160}
+      description: Opaque proof supplied by the admitted Guest launch context. Treat it as a secret.
     AutomationRun: {name: run, in: path, required: true, schema: {type: string}}
     AutomationJob: {name: job, in: path, required: true, schema: {type: string}}
     AutomationStream: {name: stream, in: query, schema: {type: string, enum: [stdout, stderr], default: stdout}}
@@ -4947,6 +5949,646 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/ErrorEnvelope'}
   schemas:
+    CredentialAccount:
+      type: object
+      properties:
+        kind: {type: string, enum: [model, git]}
+        provider: {type: string, enum: [codex, claude, antigravity, github]}
+        account_id: {type: string}
+        auth_type: {type: string, enum: [api_key, personal_token, oauth]}
+        alias: {type: string}
+        identity: {type: string}
+        scopes: {type: array, items: {type: string}}
+        commit_name: {type: string}
+        commit_email: {type: string}
+        secret_ref: {type: string}
+        version: {type: integer, minimum: 1}
+        revision: {type: integer, minimum: 1}
+        status: {type: string}
+        expires_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+      required:
+        - kind
+        - provider
+        - account_id
+        - auth_type
+        - alias
+        - scopes
+        - secret_ref
+        - version
+        - revision
+        - status
+        - updated_at
+    CredentialAccountInput:
+      type: object
+      properties:
+        alias: {type: string}
+        commit_name: {type: string}
+        commit_email: {type: string}
+        expires_at: {type: string, format: date-time}
+        token: {type: string, format: password, writeOnly: true}
+      required:
+        - alias
+      additionalProperties: false
+    CredentialAccountCapabilities:
+      type: object
+      properties:
+        kind: {type: string, enum: [model, git]}
+        provider: {type: string, enum: [codex, claude, antigravity, github]}
+        auth_types: {type: array, items: {type: string, enum: [api_key, personal_token, oauth]}}
+        guest_login: {type: string}
+        browser_login: {type: string, enum: [guest, configuration_required, configured]}
+        refresh: {type: string}
+        managed_use: {type: string}
+        managed_subscription: {type: string}
+        reason_code: {type: string}
+        message: {type: string}
+      required:
+        - kind
+        - provider
+        - auth_types
+        - guest_login
+        - browser_login
+        - refresh
+        - managed_use
+    CredentialAccountSelection:
+      type: object
+      properties: {mode: {type: string, enum: [inherit, guest, account]}, account_id: {type: string}, revision: {type: integer, minimum: 0}}
+      required:
+        - mode
+        - revision
+    CredentialAccountSelectionView:
+      allOf:
+        - {$ref: '#/components/schemas/CredentialAccountSelection'}
+        - type: object
+          properties:
+            effective:
+              type: object
+              properties: {source: {type: string, enum: [guest, default, machine, session]}, account: {$ref: '#/components/schemas/CredentialAccount'}}
+              required:
+                - source
+          required:
+            - effective
+    CredentialOAuthLoginInput:
+      type: object
+      additionalProperties: false
+      properties:
+        alias: {type: string, minLength: 1}
+        commit_name: {type: string}
+        commit_email: {type: string}
+        account_id: {type: string, minLength: 1}
+        revision: {type: integer, minimum: 0}
+      if: {required: [account_id]}
+      then:
+        required: [revision]
+        properties:
+          revision: {type: integer, minimum: 1}
+        dependentRequired: {commit_name: [alias], commit_email: [alias]}
+      else:
+        required: [alias]
+        properties:
+          revision: {const: 0}
+    CredentialOAuthLogin:
+      type: object
+      properties:
+        login_id: {type: string}
+        authorization_url: {type: string, format: uri}
+        status: {type: string, enum: [pending, exchanging, complete, cancelled, failed, reauth_required, expired]}
+        account_id: {type: string}
+        expires_at: {type: string, format: date-time}
+      required:
+        - login_id
+        - status
+        - expires_at
+    EnvironmentRevision:
+      type: object
+      properties: {catalog: {type: integer, minimum: 1}, machine: {type: integer, minimum: 1}}
+      required:
+        - catalog
+        - machine
+    EnvironmentScope: {type: string, enum: [global, unattached]}
+    EnvironmentReference:
+      type: object
+      properties: {kind: {type: string, enum: [env, secret]}, name: {type: string}, scope: {$ref: '#/components/schemas/EnvironmentScope'}}
+      required:
+        - kind
+        - name
+        - scope
+      additionalProperties: false
+    EnvironmentSet:
+      type: object
+      properties:
+        value: {type: string, writeOnly: true}
+        version: {type: integer, minimum: 0}
+        domains: {type: array, items: {type: string, format: hostname}, maxItems: 32}
+        replace_in: {type: array, items: {type: string, enum: [headers, url, body]}, maxItems: 3}
+        preserve_host_bound: {type: boolean}
+      required:
+        - value
+      additionalProperties: false
+    EnvironmentEntry:
+      type: object
+      properties:
+        kind: {type: string, enum: [env, secret]}
+        name: {type: string}
+        scope: {$ref: '#/components/schemas/EnvironmentScope'}
+        value:
+          type: string
+          description: Present only for ordinary environment variables.
+        secret_ref: {type: string}
+        version: {type: integer, minimum: 1}
+        status: {type: string}
+        updated_at: {type: string, format: date-time}
+        domains: {type: array, items: {type: string, format: hostname}, maxItems: 32}
+        replace_in: {type: array, items: {type: string, enum: [headers, url, body]}, maxItems: 3}
+      required:
+        - kind
+        - name
+        - scope
+        - version
+        - status
+        - updated_at
+    EnvironmentCatalog:
+      type: object
+      properties: {revision: {type: integer, minimum: 1}, items: {type: array, items: {$ref: '#/components/schemas/EnvironmentEntry'}}}
+      required:
+        - revision
+        - items
+    EnvironmentChange:
+      type: object
+      properties:
+        kind: {type: string, enum: [env, secret]}
+        name: {type: string}
+        scope: {$ref: '#/components/schemas/EnvironmentScope'}
+        revision: {type: integer, minimum: 1}
+        from_scope: {$ref: '#/components/schemas/EnvironmentScope'}
+        version: {type: integer, minimum: 1}
+        updated_machine_bindings: {type: integer, minimum: 0}
+        status: {type: string}
+        host_bound_delivery: {type: string, enum: [applied, pending]}
+        host_bound_delivery_error: {const: HOST_BOUND_RECONCILIATION_REQUIRED}
+      required:
+        - kind
+        - name
+        - scope
+        - revision
+        - version
+        - status
+    MachineEnvironmentInput:
+      type: object
+      properties: {env: {type: object, additionalProperties: {type: string}}, bindings: {type: object, additionalProperties: {$ref: '#/components/schemas/EnvironmentReference'}}}
+      additionalProperties: false
+    MachineEnvironment:
+      type: object
+      properties:
+        machine_id: {type: string}
+        revision: {$ref: '#/components/schemas/EnvironmentRevision'}
+        configuration:
+          type: object
+          properties: {revision: {type: integer, minimum: 1}, env: {type: object, additionalProperties: {type: string}}, bindings: {
+              type: object, additionalProperties: {$ref: '#/components/schemas/EnvironmentReference'}}}
+          required:
+            - revision
+        effective:
+          type: array
+          items:
+            type: object
+            properties:
+              kind: {type: string, enum: [env, secret]}
+              name: {type: string}
+              scope: {$ref: '#/components/schemas/EnvironmentScope'}
+              variable: {type: string}
+              status: {type: string}
+              version: {type: integer, minimum: 1}
+              delivery: {type: string}
+            required:
+              - kind
+              - name
+              - scope
+              - variable
+              - status
+        applies_to: {type: string}
+        consumers: {type: array, items: {type: string}}
+        host_bound_delivery: {type: string, enum: [applied, pending]}
+        host_bound_delivery_error: {const: HOST_BOUND_RECONCILIATION_REQUIRED}
+      required:
+        - machine_id
+        - revision
+        - configuration
+        - effective
+        - applies_to
+        - consumers
+    HostBoundTrust:
+      type: object
+      properties:
+        status: {type: string, enum: [not_configured, execution_required, unavailable, trust_required, installed]}
+        reason_code: {type: string}
+        machine_revision: {type: integer, minimum: 1}
+        execution_epoch: {type: integer, minimum: 1}
+        ca_sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+      required:
+        - status
+        - machine_revision
+    HostBoundTrustInstallRequest:
+      type: object
+      properties: {install_ca: {const: true}, expected_execution_epoch: {type: integer, minimum: 1}}
+      required:
+        - install_ca
+        - expected_execution_epoch
+      additionalProperties: false
+    HostBoundTrustInstallReceipt:
+      type: object
+      properties: {status: {const: installed}, execution_epoch: {type: integer, minimum: 1}, ca_sha256: {type: string, pattern: '^[a-f0-9]{64}$'}}
+      required:
+        - status
+        - execution_epoch
+        - ca_sha256
+    DeviceAuthorizationStartInput:
+      type: object
+      properties: {label: {type: string, minLength: 1, maxLength: 120}, platform: {type: string, minLength: 1, maxLength: 120}, client_version: {
+          type: string, minLength: 1, maxLength: 120}, exchange_challenge: {type: string, pattern: '^[a-f0-9]{64}$'}}
+      required:
+        - label
+        - platform
+        - client_version
+        - exchange_challenge
+      additionalProperties: false
+    DeviceAuthorization:
+      type: object
+      properties:
+        authorization_id: {type: string}
+        state: {type: string, enum: [pending, approved, denied, cancelled, expired, consumed]}
+        expires_at: {type: string, format: date-time}
+        device_id: {type: string}
+        label: {type: string, minLength: 1, maxLength: 120}
+        platform: {type: string, minLength: 1, maxLength: 120}
+        client_version: {type: string, minLength: 1, maxLength: 120}
+      required:
+        - authorization_id
+        - state
+        - expires_at
+        - label
+        - platform
+        - client_version
+    DeviceAuthorizationStart:
+      allOf:
+        - {$ref: '#/components/schemas/DeviceAuthorization'}
+        - type: object
+          properties: {user_code: {type: string, format: password}, verification_uri: {type: string, format: uri}, poll_interval_seconds: {
+              type: integer, minimum: 1, default: 2}}
+          required:
+            - user_code
+            - verification_uri
+            - poll_interval_seconds
+    DeviceAuthorizationProof:
+      type: object
+      properties: {exchange_proof: {type: string, format: password, writeOnly: true}}
+      required:
+        - exchange_proof
+      additionalProperties: false
+    DeviceAuthorizationReview:
+      type: object
+      properties: {user_code: {type: string, format: password, writeOnly: true}}
+      required:
+        - user_code
+      additionalProperties: false
+    DeviceAuthorizationDecision:
+      type: object
+      properties: {user_code: {type: string, format: password, writeOnly: true}, decision: {type: string, enum: [approved, denied]}}
+      required:
+        - user_code
+        - decision
+      additionalProperties: false
+    PersonalDevice:
+      type: object
+      properties:
+        label: {type: string, minLength: 1, maxLength: 120}
+        platform: {type: string, minLength: 1, maxLength: 120}
+        client_version: {type: string, minLength: 1, maxLength: 120}
+        device_id: {type: string}
+        credential_id: {type: string}
+        revision: {type: integer, minimum: 1}
+        state: {type: string}
+        enabled: {type: boolean}
+        connected: {type: boolean}
+        capabilities: {type: array, items: {type: string}}
+        created_at: {type: string, format: date-time}
+        last_seen_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+        revoked_at: {type: string, format: date-time}
+      required:
+        - label
+        - platform
+        - client_version
+        - device_id
+        - credential_id
+        - revision
+        - state
+        - enabled
+        - connected
+        - capabilities
+        - created_at
+        - last_seen_at
+        - expires_at
+    PersonalDevicePage:
+      type: object
+      properties: {items: {type: array, items: {$ref: '#/components/schemas/PersonalDevice'}}, next_cursor: {type: string}}
+      required:
+        - items
+    DeviceExchange:
+      type: object
+      properties: {device: {$ref: '#/components/schemas/PersonalDevice'}, credential: {type: string, format: password, readOnly: true}}
+      required:
+        - device
+        - credential
+    GuestGrantSpec:
+      type: object
+      properties:
+        source_machine_id: {type: string}
+        action: {type: string, enum: [machine.create, machine.fork, machine.exec, machine.read, machine.list, machine.task, machine.files,
+            machine.delete, credential_proxy.use, git.credentials.use, local_bridge.read]}
+        target_machine_id: {type: string}
+        expires_at: {type: string, format: date-time}
+        maximum_uses: {type: integer, minimum: 1}
+        maximum_concurrent: {type: integer, minimum: 1, maximum: 64, default: 4}
+        proxy_id: {type: string}
+        automatic: {type: boolean}
+        scope: {type: string, enum: [target, self, created, self_and_created], default: target}
+        limits:
+          type: object
+          properties:
+            max_children: {type: integer, minimum: 0}
+            max_total_memory_mib: {type: integer, minimum: 0}
+            child_identity_uses: {type: integer, minimum: 0}
+            max_bridge_result_bytes: {type: integer, minimum: 0}
+            create:
+              type: object
+              properties:
+                template_id: {type: string}
+                runtime_instance_id: {type: string}
+                cpu_count: {type: integer, minimum: 1}
+                memory_mib: {type: integer, minimum: 1}
+                network_id: {type: string}
+              required:
+                - template_id
+                - runtime_instance_id
+                - cpu_count
+                - memory_mib
+      required:
+        - source_machine_id
+        - action
+        - expires_at
+        - maximum_uses
+    GuestGrant:
+      allOf:
+        - {$ref: '#/components/schemas/GuestGrantSpec'}
+        - type: object
+          properties: {grant_id: {type: string}, used_count: {type: integer, minimum: 0}, revision: {type: integer, minimum: 1}, revoked_at: {
+              type: string, format: date-time}}
+          required:
+            - grant_id
+            - used_count
+            - revision
+    GuestGrantPage:
+      type: object
+      properties: {items: {type: array, items: {$ref: '#/components/schemas/GuestGrant'}}, next_cursor: {type: string}}
+      required:
+        - items
+    GuestGrantReceipt:
+      type: object
+      properties: {grant_id: {type: string}, revision: {type: integer, minimum: 1}, status: {const: revoked}}
+      required:
+        - grant_id
+        - revision
+    GuestGrantCredentialReceipt:
+      type: object
+      properties: {grant_id: {type: string}, status: {const: issued}, token: {type: string, format: password, readOnly: true}}
+      required:
+        - grant_id
+        - status
+    GuestGitCredentialRequest:
+      type: object
+      properties:
+        tool: {type: string, enum: [git, gh, identity]}
+        protocol: {const: https}
+        host:
+          type: string
+          description: github.com, case insensitive.
+        path:
+          type: string
+          maxLength: 256
+          description: Owner and repository for tool=git.
+        username:
+          type: string
+          maxLength: 128
+          description: Optional username for tool=git.
+      required:
+        - tool
+        - protocol
+        - host
+      additionalProperties: false
+    GuestGitCredential:
+      type: object
+      properties:
+        username: {type: string}
+        password: {type: string, format: password, readOnly: true}
+        commit_name: {type: string}
+        commit_email: {type: string}
+        managed: {type: boolean}
+    IngressSettings:
+      type: object
+      properties:
+        revision: {type: integer, minimum: 1}
+        https_mode: {type: string, enum: [auto, manual]}
+        https_port: {type: integer, minimum: 0, maximum: 65535}
+        https_protocol: {type: string, enum: ['', http, https]}
+        ssh_enabled: {type: boolean}
+        bot_protection: {type: string, enum: ['off', 'on', sleep_only]}
+      required:
+        - revision
+        - https_mode
+        - https_port
+        - https_protocol
+        - ssh_enabled
+        - bot_protection
+    IngressSettingsUpdate:
+      type: object
+      properties:
+        https_mode: {type: string, enum: [auto, manual]}
+        https_port: {type: integer, minimum: 0, maximum: 65535}
+        https_protocol: {type: string, enum: ['', http, https]}
+        ssh_enabled: {type: boolean}
+        bot_protection: {type: string, enum: ['off', 'on', sleep_only]}
+      additionalProperties: false
+    IngressPreviewTicket:
+      type: object
+      properties: {ticket: {type: string, format: password, readOnly: true}, action: {type: string, format: uri}}
+      required:
+        - ticket
+        - action
+    RawPortReceipt:
+      type: object
+      properties:
+        mapping_id: {type: string}
+        guest_port: {type: integer, minimum: 1, maximum: 65535}
+        public_port: {type: integer, minimum: 1, maximum: 65535}
+        protocols: {type: array, items: {type: string, enum: [tcp, udp]}}
+        revision: {type: integer, minimum: 1}
+        deleted: {type: boolean}
+      required:
+        - mapping_id
+        - guest_port
+        - public_port
+        - protocols
+        - revision
+    RawPortObservation:
+      allOf:
+        - {$ref: '#/components/schemas/RawPortReceipt'}
+        - type: object
+          properties:
+            worker_id: {type: string}
+            execution_epoch: {type: integer, minimum: 0}
+            binding_generation: {type: integer, minimum: 0}
+            state:
+              type: object
+              additionalProperties:
+                type: object
+                properties: {listener: {type: string}, upstream: {type: string}, last_error: {type: string}}
+                required:
+                  - listener
+                  - upstream
+                  - last_error
+            wake_support: {const: none}
+            public_endpoint: {type: string}
+          required:
+            - worker_id
+            - execution_epoch
+            - binding_generation
+            - state
+            - wake_support
+            - public_endpoint
+    IngressDomain:
+      type: object
+      properties:
+        domain_id: {type: string}
+        host: {type: string, format: hostname}
+        revision: {type: integer, minimum: 1}
+        state: {type: string}
+        dns_records:
+          type: array
+          items:
+            type: object
+            properties: {name: {type: string}, type: {type: string}, value: {type: string}}
+            required:
+              - name
+              - type
+              - value
+        checked_at: {type: [string, 'null'], format: date-time}
+        expires_at: {type: [string, 'null'], format: date-time}
+        error_stage: {type: string}
+        reason: {type: string}
+        renewal_status: {type: string}
+        deleted: {type: boolean}
+      required:
+        - domain_id
+        - host
+        - revision
+        - state
+        - dns_records
+    IngressDomainPlan:
+      type: object
+      properties:
+        host: {type: string, format: hostname}
+        issuance: {type: string, enum: [acme, local_ca]}
+        dns_records:
+          type: array
+          items:
+            type: object
+            properties: {name: {type: string}, type: {type: string}, value: {type: string}}
+            required:
+              - name
+              - type
+              - value
+        confirmation_required: {const: true}
+      required:
+        - host
+        - issuance
+        - dns_records
+        - confirmation_required
+    MachineIngress:
+      type: object
+      properties:
+        settings: {$ref: '#/components/schemas/IngressSettings'}
+        default_https:
+          type: object
+          properties:
+            priority_ports: {type: array, items: {type: integer, minimum: 1, maximum: 65535}}
+            fallback_port: {type: integer, minimum: 1, maximum: 65535}
+            upstream_readiness: {type: string}
+            url: {type: string, format: uri}
+            configured_port: {type: integer, minimum: 1, maximum: 65535}
+            selected_service: {type: string}
+            service_observation: {type: object}
+            probe:
+              type: object
+              properties: {observed_port: {type: integer, minimum: 1, maximum: 65535}, observed_protocol: {type: string, enum: [http,
+                    https]}, last_probe: {type: string, format: date-time}, probe_error: {type: string}}
+          required:
+            - priority_ports
+            - fallback_port
+            - upstream_readiness
+        raw_ports: {type: array, items: {$ref: '#/components/schemas/RawPortObservation'}}
+        domains: {type: array, items: {$ref: '#/components/schemas/IngressDomain'}}
+        bot_protection_available: {type: boolean}
+        raw_available: {type: boolean}
+        domains_available: {type: boolean}
+      required:
+        - settings
+        - default_https
+        - raw_ports
+        - domains
+        - bot_protection_available
+        - raw_available
+        - domains_available
+    MachineNetworkMembership:
+      type: object
+      properties:
+        machine_id: {type: string}
+        networks: {type: array, items: {type: string, minLength: 1}, uniqueItems: true}
+        policy_revision: {type: integer, minimum: 1}
+        applied_revision: {type: integer, minimum: 0}
+        status: {type: string, enum: [applied, pending, superseded]}
+      required:
+        - machine_id
+        - networks
+        - policy_revision
+        - applied_revision
+        - status
+    GuestBridgeDevice:
+      type: object
+      required: [device_id, label, capabilities, enabled, connected]
+      properties:
+        device_id: {type: string}
+        label: {type: string}
+        platform: {type: string}
+        client_version: {type: string}
+        capabilities: {type: array, items: {type: string, enum: [files, clipboard_png]}}
+        enabled: {type: boolean}
+        connected: {type: boolean}
+        last_seen_at: {type: string, format: date-time}
+    GuestBridgeReceipt:
+      type: object
+      required: [request_id, device_id, type, expires_at, state, grant_id]
+      properties:
+        request_id: {type: string, pattern: '^br_[0-9a-f]{32}$'}
+        device_id: {type: string}
+        source_device_id: {type: string}
+        type: {type: string, enum: [file_list, file_read, clipboard_png]}
+        expires_at: {type: string, format: date-time}
+        state: {type: string, enum: [queued, delivered, complete, unavailable, expired]}
+        last_known_state: {type: string, enum: [queued, delivered, complete]}
+        error_code: {type: string}
+        grant_id: {type: string}
     AutomationState:
       type: string
       enum: [running, background, blocked, retrying, failed, exited, paused]
@@ -4971,6 +6613,8 @@ components:
         job_id: {type: string}
         task_id: {type: string}
         generation: {type: integer, minimum: 1}
+        source_device_id: {type: string}
+        source_binding: {type: string, enum: [bound, unbound, unverified]}
         exit_code: {type: integer}
         error: {type: string}
         source_hash: {type: string}
@@ -4985,6 +6629,7 @@ components:
         state: {$ref: '#/components/schemas/AutomationState'}
         source_hash: {type: string}
         source_device_id: {type: string}
+        source_binding: {type: string, enum: [bound, unbound, unverified]}
         env_revision: {}
         bindings: {type: [array, 'null'], items: {$ref: '#/components/schemas/AutomationDependency'}}
         registrations: {type: [array, 'null'], items: {$ref: '#/components/schemas/AutomationRegistration'}}
@@ -5149,6 +6794,33 @@ components:
               generation_id: {type: string}
               read_only: {type: boolean}
               capacity_bytes: {type: integer, format: int64, minimum: 0}
+    MachineMigrationRequest:
+      type: object
+      additionalProperties: false
+      required: [target_worker_id, mode]
+      properties:
+        target_worker_id: {type: string, minLength: 1}
+        mode: {type: string, enum: [cold, live]}
+    MachineMigration:
+      type: object
+      required: [migration_id, machine_id, source_worker_id, target_worker_id, mode, phase, state, decision]
+      properties:
+        migration_id: {type: string}
+        machine_id: {type: string}
+        source_worker_id: {type: string}
+        target_worker_id: {type: string}
+        expected_owner_epoch: {type: integer, format: int64, minimum: 1}
+        target_owner_epoch: {type: integer, format: int64, minimum: 1}
+        mode: {type: string, enum: [cold, live]}
+        phase: {type: string}
+        state: {type: string, enum: [queued, dispatching, observing, succeeded, failed, cancelled, recovery_required]}
+        decision: {type: string, enum: [pending, source, target]}
+        cancel_requested: {type: boolean}
+        capture_id: {type: string}
+        manifest_digest: {type: string}
+        pause_ms: {type: integer, format: int64, minimum: 0, description: Control-plane hold-to-activation interval in live mode.}
+        connections: {type: string, enum: [reconnect, isolated]}
+        error: {anyOf: [{$ref: '#/components/schemas/OperationError'}, {type: 'null'}]}
     MachineBackupTrigger:
       type: object
       additionalProperties: false
@@ -5174,6 +6846,14 @@ components:
         attempt_id: {type: string}
         closure_digest: {type: string}
         last_remote_commit: {type: string, format: date-time}
+        remote_ref:
+          type: object
+          required: [closure_digest, bundle_digest, reader_id, disk_generations]
+          properties:
+            closure_digest: {type: string}
+            bundle_digest: {type: string}
+            reader_id: {type: string}
+            disk_generations: {type: array, items: {type: string}}
         unsynced: {type: boolean}
     MachineBucketStorageCommand:
       type: object
@@ -5683,6 +7363,8 @@ components:
         binding_generation: {type: integer}
         execution_epoch: {type: integer}
         task_id: {type: string}
+        source_device_id: {type: string}
+        source_binding: {type: string, enum: [bound, unbound]}
         state: {enum: [starting, idle, running, closed, failed, unknown, not_adopted]}
         harness: {type: string}
         harness_version: {type: string}
@@ -5875,7 +7557,25 @@ components:
         result:
           type: [object, 'null']
           properties:
-            paused_automations: {type: integer, minimum: 0, description: Total paused Job copies across ready children in an explicit managed Automation Fork.}
+            boot_environment_revision: {$ref: '#/components/schemas/EnvironmentRevision'}
+            disk_writers:
+              type: array
+              description: Verified disks in the cold launch of a restored disk backup.
+              items:
+                type: object
+                required: [device_id, role, generation_id, read_only, capacity_bytes]
+                properties:
+                  device_id: {type: string}
+                  role: {type: string}
+                  volume_id: {type: string}
+                  generation_id: {type: string}
+                  read_only: {type: boolean}
+                  capacity_bytes: {type: integer, format: int64, minimum: 0}
+                  writable_head_id: {type: string}
+            managed_automations: {type: boolean, description: The Snapshot capture or restore used the managed Automation policy.}
+            captured_automations: {type: integer, minimum: 0, description: Eligible Job definitions saved in the captured Snapshot version.}
+            paused_automations: {type: integer, minimum: 0, description: Paused Job copies in a managed Automation restore or across ready managed Fork children.}
+            automation_restore_command: {type: string, description: Command for explicitly restarting a paused Automation job.}
       required:
       - operation_id
       - revision
@@ -6321,7 +8021,7 @@ components:
         signal: {type: string}
         stdout: {$ref: '#/components/schemas/TaskLogIndex'}
         stderr: {$ref: '#/components/schemas/TaskLogIndex'}
-        environment_revision: {type: object}
+        environment_revision: {$ref: '#/components/schemas/EnvironmentRevision'}
         origin_machine_id: {type: string, minLength: 1}
         origin_task_id: {type: string, minLength: 1}
       required:
@@ -6362,6 +8062,8 @@ components:
         capture_mode: {type: string, enum: [managed_tasks, vm]}
         capture_summary: {$ref: '#/components/schemas/CaptureSummary'}
         snapshot_version: {$ref: '#/components/schemas/SnapshotVersion'}
+        managed_automations: {const: true, description: This version saved managed Automation for paused restore.}
+        captured_automations: {type: integer, minimum: 0, description: Number of eligible Job definitions saved in this version.}
         residency: {type: string, enum: [local, remote, both]}
         closure_digest: {type: string}
         bundle_digest: {type: string}
@@ -6547,6 +8249,7 @@ components:
           cursor: {$ref: '#/components/schemas/ComputerPoint'}
           screenshot: {$ref: '#/components/schemas/ComputerScreenshot'}
           error: {$ref: '#/components/schemas/ComputerIssue'}
+          environment_revision: {$ref: '#/components/schemas/EnvironmentRevision'}
           screenshot_error: {$ref: '#/components/schemas/ComputerIssue'}
     ComputerIssue:
       type: object
@@ -6573,6 +8276,12 @@ components:
       additionalProperties: false
       properties:
         id: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'}
+    ComputerAppLaunchReceipt:
+      type: object
+      required: [id]
+      properties:
+        id: {type: string}
+        environment_revision: {$ref: '#/components/schemas/EnvironmentRevision'}
     DesktopSession:
       type: object
       required: [desktop_session_id, machine_id, service_id, lease_id, binding_id, binding_generation, execution_epoch, state, revision, expires_at]
@@ -6768,7 +8477,9 @@ components:
         exit_code: {type: [integer, 'null']}
         revision: {type: integer, minimum: 1}
         tty: {type: boolean}
-        environment_revision: {type: object}
+        source_device_id: {type: string}
+        source_binding: {type: string, enum: [bound, unbound]}
+        environment_revision: {$ref: '#/components/schemas/EnvironmentRevision'}
       required:
       - exec_id
     ExecOutput:

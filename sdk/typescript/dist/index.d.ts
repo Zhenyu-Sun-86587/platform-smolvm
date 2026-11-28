@@ -9,6 +9,14 @@ import { MachineBackupsResource, MachineStorageResource } from "./machine-storag
 import { AgentSessionsResource } from "./agent-sessions.js";
 import { ComposioResource } from "./composio.js";
 import { AccountResource } from "./personal-account.js";
+import { AutomationsResource } from "./automations.js";
+import { CredentialAccountsResource } from "./credential-accounts.js";
+import { DevicesResource, GuestGrantsResource } from "./devices.js";
+import { EnvironmentEntriesResource, EnvironmentResource } from "./environment.js";
+import { DomainsResource, MachineIngressResource, PortsResource } from "./machine-ingress.js";
+import { ApiKeysResource, DisksResource, RegionsResource } from "./management-resources.js";
+import { MigrationsResource } from "./migrations.js";
+import { NetworksResource, ProxiesResource, ServicesResource } from "./networks.js";
 export * from "./errors.js";
 export * from "./resources.js";
 export * from "./snapshot-versions.js";
@@ -20,6 +28,15 @@ export * from "./computer.js";
 export * from "./computer-models.js";
 export * from "./machine-spec.js";
 export * from "./personal-account.js";
+export * from "./automations.js";
+export * from "./credential-accounts.js";
+export * from "./devices.js";
+export * from "./environment.js";
+export * from "./machine-ingress.js";
+export { suggestMachineName } from "./machine-name.js";
+export * from "./management-resources.js";
+export * from "./migrations.js";
+export * from "./networks.js";
 export { GuestSelfDeleteUnknownError } from "./guest-self-delete.js";
 export type { GuestSelfDeleteIntent } from "./guest-self-delete.js";
 export type { ClientOptions, Fetcher } from "./transport.js";
@@ -183,6 +200,7 @@ export interface ErrorDetail {
     operation_id?: string;
     request_id?: string;
     exec_id?: string;
+    run_id?: string;
     capability?: string;
     reason_code?: string;
     stage?: string;
@@ -199,6 +217,12 @@ export interface OperationChild {
     error_code?: string;
 }
 export interface OperationResult extends Record<string, unknown> {
+    boot_environment_revision?: import("./environment.js").EnvironmentRevision;
+    disk_writers?: import("./machine-storage.js").DiskBackupWriter[];
+    managed_automations?: boolean;
+    captured_automations?: number;
+    paused_automations?: number;
+    automation_restore_command?: string;
     requested_memory_fork_backend?: MemoryForkBackend;
     selected_memory_fork_backend?: Exclude<MemoryForkBackend, "auto">;
     memory_fork_profile?: string;
@@ -311,6 +335,7 @@ export interface Control {
     installation_id?: string;
     control_epoch: string;
     default_boot_mode?: BootMode;
+    runtime_ready?: boolean;
     runtime_version?: string;
     build?: string;
     maintenance?: boolean;
@@ -535,6 +560,8 @@ export interface CreateMachine {
 }
 export interface Machine extends Omit<CreateMachine, "lifecycle_policy" | "network"> {
     web_url?: string;
+    delete_at?: string;
+    labels?: Record<string, string>;
     lifecycle_policy?: LifecycleStatus;
     resources?: Resources & ResourcePatch;
     network?: Required<NetworkSelection>;
@@ -612,6 +639,7 @@ export interface Task {
     signal?: string;
     revision?: number;
     operation_id?: string;
+    environment_revision?: import("./environment.js").EnvironmentRevision;
 }
 export interface ServiceSpec {
     name: string;
@@ -684,6 +712,8 @@ export interface Snapshot {
     capture_summary?: CaptureSummary;
     snapshot_id: string;
     capture_mode?: CaptureMode;
+    managed_automations?: true;
+    captured_automations?: number;
     vm_provenance?: {
         operation_id: string;
         runtime_instance_id: string;
@@ -848,6 +878,26 @@ export declare class Client {
     readonly composio: ComposioResource;
     readonly computer: ComputerResource;
     readonly account: AccountResource;
+    readonly automations: AutomationsResource;
+    readonly credentialAccounts: CredentialAccountsResource;
+    readonly devices: DevicesResource;
+    readonly guestGrants: GuestGrantsResource;
+    readonly machineTokens: GuestGrantsResource;
+    readonly apiKeys: ApiKeysResource;
+    readonly environment: EnvironmentResource;
+    readonly env: EnvironmentEntriesResource<"env">;
+    readonly secrets: EnvironmentEntriesResource<"secret">;
+    readonly regions: RegionsResource;
+    readonly ingress: MachineIngressResource;
+    readonly ports: PortsResource;
+    readonly domains: DomainsResource;
+    readonly networks: NetworksResource;
+    readonly services: ServicesResource;
+    readonly proxies: ProxiesResource;
+    readonly migrations: MigrationsResource;
+    readonly disks: DisksResource;
+    readonly volumes: DisksResource;
+    readonly integrations: ComposioResource;
     readonly operations: OperationsResource;
     readonly tasks: TasksResource;
     readonly execs: ExecsResource;
@@ -871,6 +921,7 @@ export declare class Client {
     intent(signal?: AbortSignal): Promise<Mutation>;
     private write;
     mutate<T = Operation>(path: string, body?: unknown, options?: WriteOptions): Promise<T>;
+    protected mutateJSON<T>(path: string, body: unknown, options: WriteOptions, headers?: Headers): Promise<T>;
     upload<T = Operation>(path: string, data: Blob | ReadableStream<Uint8Array>, options?: WriteOptions & {
         sha256?: string;
     }): Promise<T>;
@@ -984,6 +1035,7 @@ export declare class Client {
     machineAction(id: string, action: "start" | "stop" | "pause" | "resume" | "wake", generation: number, options: WriteOptions): Promise<Operation>;
     private machineMutation;
     changePower(id: string, action: PowerAction, options?: MachineWriteOptions): Promise<Operation>;
+    renameMachine(id: string, name: string, options?: MachineWriteOptions): Promise<Operation>;
     deleteMachine(id: string, options?: MachineWriteOptions): Promise<Operation>;
     startExec(id: string, spec: ExecSpec, options?: WriteOptions): Promise<ExecSession>;
     terminateExec(id: string, signal?: AbortSignal): Promise<ExecSession>;
@@ -992,18 +1044,22 @@ export declare class Client {
     startTask(id: string, spec: TaskSpec, options?: MachineWriteOptions): Promise<Operation>;
     getTask(id: string, signal?: AbortSignal): Promise<Task>;
     cancelTask(id: string, graceSeconds?: number, options?: WriteOptions): Promise<Operation>;
-    capture(id: string, purpose: "clone" | "recovery", label: string, { captureMode, ...options }?: MachineWriteOptions & {
+    capture(id: string, purpose: "clone" | "recovery", label: string, { captureMode, managedAutomations, ...options }?: MachineWriteOptions & {
         captureMode?: CaptureMode;
+        managedAutomations?: boolean;
     }): Promise<Operation>;
-    checkpoint(id: string, label?: string, options?: MachineWriteOptions): Promise<Operation>;
+    checkpoint(id: string, label?: string, { managedAutomations, ...options }?: MachineWriteOptions & {
+        managedAutomations?: boolean;
+    }): Promise<Operation>;
     clone(id: string, childName: string, options?: MachineWriteOptions): Promise<Operation>;
     fork(id: string, childName: string, { requireIndependent, memoryForkBackend, ...options }?: MachineWriteOptions & {
         requireIndependent?: boolean;
         memoryForkBackend?: MemoryForkBackend;
     }): Promise<Operation>;
     forkBatch(id: string, request: ForkBatch, options?: MachineWriteOptions): Promise<Operation>;
-    restore(snapshotID: string, name: string, { volumeRestorePolicy, ...options }?: WriteOptions & {
+    restore(snapshotID: string, name: string, { volumeRestorePolicy, managedAutomations, ...options }?: WriteOptions & {
         volumeRestorePolicy?: VolumeRestorePolicy;
+        managedAutomations?: boolean;
     }): Promise<Operation>;
     rollbackVM(id: string, snapshotID: string, volumeRestorePolicy?: VolumeRestorePolicy, options?: MachineWriteOptions): Promise<Operation>;
     listTokens(signal?: AbortSignal): AsyncGenerator<Token, any, any>;

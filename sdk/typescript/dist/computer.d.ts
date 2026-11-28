@@ -1,4 +1,5 @@
 import type { Client, DesktopSession, WriteOptions } from "./index.js";
+import type { EnvironmentRevision } from "./environment.js";
 export interface ComputerFence {
     binding_generation: number;
     execution_epoch: number;
@@ -79,6 +80,7 @@ export interface ComputerScreenshot extends ComputerFence {
 }
 export interface ComputerReceipt extends ComputerFence {
     action_id: string;
+    environment_revision?: EnvironmentRevision;
     status: "sent" | "completed" | "failed" | "unknown";
     error?: {
         code: string;
@@ -134,7 +136,10 @@ export declare class ComputerResource {
     viewer(id: string, signal?: AbortSignal): Promise<DesktopSession>;
     renewViewer(id: string, options?: Omit<WriteOptions, "method">): Promise<DesktopSession>;
     resizeViewer(id: string, width: number, height: number, generation: number, signal?: AbortSignal): Promise<ComputerDisplay>;
-    launchViewerApp(id: string, app: string, signal?: AbortSignal): Promise<import("./index.js").Operation>;
+    launchViewerApp(id: string, app: string, signal?: AbortSignal): Promise<{
+        id: string;
+        environment_revision?: EnvironmentRevision;
+    }>;
     action(id: string, fence: ComputerFence, action: ComputerAction, options?: ComputerActionOptions): Promise<ComputerReceipt>;
     receipt(id: string, actionId: string, signal?: AbortSignal): Promise<ComputerReceipt>;
     sequence(id: string, initial: ComputerFence, steps: readonly ComputerStep[], signal?: AbortSignal): Promise<ComputerStepResult[]>;

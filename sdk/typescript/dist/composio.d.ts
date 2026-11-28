@@ -11,6 +11,26 @@ export interface ComposioConnection {
     expires_at?: string;
     cancellation_pending?: boolean;
 }
+export interface ComposioProject {
+    api_key_configured: boolean;
+    webhook_secret_configured: boolean;
+    webhook_url?: string;
+    subscription_id?: string;
+}
+export interface ComposioProjectConfig {
+    api_key?: string;
+    webhook_secret?: string;
+}
+export interface ComposioProjectUsage {
+    from: number;
+    to: number;
+    entities: Record<string, {
+        unit: string;
+        total_quantity: string;
+        event_count: number;
+    }>;
+    instant_charge_usd: string;
+}
 export interface ComposioBinding {
     machine_id: string;
     toolkit: string;
@@ -79,12 +99,18 @@ export declare class ComposioResource {
     bind(machine: string, toolkit: string, connection: string, options?: WriteOptions): Promise<ComposioBinding>;
     catalogue(toolkit: string, connection: string, signal?: AbortSignal): Promise<ComposioCatalogue>;
     generateTypes(toolkit: string, connection: string, signal?: AbortSignal): Promise<string>;
+    catalogueSource(toolkit: string, connection: string, format: "typescript" | "automation-typescript", signal?: AbortSignal): Promise<string>;
+    project(signal?: AbortSignal): Promise<ComposioProject>;
+    projectUsage(signal?: AbortSignal): Promise<ComposioProjectUsage>;
+    configureProject(config: ComposioProjectConfig, options?: WriteOptions): Promise<ComposioProject>;
+    setWebhook(url: string, options?: WriteOptions): Promise<ComposioProject>;
     execution(id: string, signal?: AbortSignal): Promise<ComposioExecution>;
     providerLog(id: string, signal?: AbortSignal): Promise<{
         id: string;
         status: string;
         timestamp: string;
     }>;
+    execute(toolkit: string, slug: string, connection: string, args: object, options?: ComposioInvokeOptions): Promise<ComposioExecution>;
     invoke<T = unknown>(toolkit: string, slug: string, connection: string, args: object, options?: ComposioInvokeOptions): Promise<{
         data: T;
         execution: ComposioExecution;

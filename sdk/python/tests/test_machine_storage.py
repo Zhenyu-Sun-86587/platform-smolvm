@@ -12,6 +12,14 @@ from sandbox_platform.machine_storage import (
 )
 
 
+REMOTE_REF = {
+    "closure_digest": "sha256:fixture",
+    "bundle_digest": "sha256:bundle",
+    "reader_id": "fixture-reader",
+    "disk_generations": ["fixture-root", "fixture-volume"],
+}
+
+
 class MachineStorageContract(unittest.TestCase):
     def handle(self, request):
         path = request.url.path
@@ -35,6 +43,10 @@ class MachineStorageContract(unittest.TestCase):
             self.assertEqual(json.loads(request.content), {"confirm": True, "expected_generation": 3})
             self.assertEqual(request.headers["If-Match"], '"2"')
             return httpx.Response(202, json={"operation_id": "restore"})
+        if path.endswith("/storage") and method == "GET":
+            return httpx.Response(200, json={"backend": "bucket", "bucket_supported": True,
+                "status": "active", "durability": "remote_committed", "unsynced": False,
+                "remote_ref": REMOTE_REF})
         if path.endswith("/storage"):
             self.assertEqual(method, "PUT")
             self.assertEqual(json.loads(request.content), {"sync": True, "expected_generation": 3})
@@ -51,6 +63,7 @@ class MachineStorageContract(unittest.TestCase):
             self.assertTrue(backups.schedule_set("m", retention_seconds=60, cron="* * * * *", intent=intent)["enabled"])
             restore = backups.restore("m", "backup", confirm=True, revision=2, generation=3, intent=intent)
             self.assertEqual(restore["operation_id"], "restore")
+            self.assertEqual(storage.get("m")["remote_ref"], REMOTE_REF)
             sync = storage.configure("m", sync=True, revision=2, generation=3, intent=intent)
             self.assertEqual(sync["operation_id"], "storage")
             view = client.fs.list("m", "/my dir", view="saved", snapshot_name="alias@snap")["view"]
@@ -69,6 +82,7 @@ class MachineStorageContract(unittest.TestCase):
                 self.assertTrue(schedule["enabled"])
                 restore = await backups.restore("m", "backup", confirm=True, revision=2, generation=3, intent=intent)
                 self.assertEqual(restore["operation_id"], "restore")
+                self.assertEqual((await storage.get("m"))["remote_ref"], REMOTE_REF)
                 sync = await storage.configure("m", sync=True, revision=2, generation=3, intent=intent)
                 self.assertEqual(sync["operation_id"], "storage")
                 page = await client.fs.list("m", "/my dir", view="saved", snapshot_name="alias@snap")

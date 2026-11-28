@@ -32,10 +32,13 @@ from .resources import register_resources
 
 
 class Client:
-    def __init__(self, url: str, token: str, *, timeout: float = 90, verify=True, connect_timeout=None):
+    def __init__(self, url: str, token: str | None = None, *, timeout: float = 90, verify=True,
+                 connect_timeout=None, cookies=None, csrf_token: str | None = None):
         self._url = origin(url)
         self._token = token
-        self._http = httpx.Client(**http_options(url, token, timeout, connect_timeout, verify))
+        self._http = httpx.Client(**http_options(
+            url, token, timeout, connect_timeout, verify, cookies=cookies, csrf_token=csrf_token,
+        ))
         register_resources(self)
 
     def __enter__(self):
@@ -552,14 +555,19 @@ class Client:
             revision = self.get_machine(self.get_task(task_id)["machine_id"])["revision"]
         return self.mutate(_item("tasks", task_id) + "/cancel", {"grace_seconds": grace_seconds}, revision=revision, intent=intent)
 
-    def capture(self, machine_id, purpose="clone", label="", *, capture_mode=None, **options):
+    def capture(self, machine_id, purpose="clone", label="", *, capture_mode=None, managed_automations=False, **options):
         body = {"purpose": purpose, "label": label}
         if capture_mode is not None:
             body["capture_mode"] = capture_mode
+        if managed_automations:
+            body["managed_automations"] = True
         return self._machine_mutation(machine_id, "snapshots", body, **options)
 
-    def checkpoint(self, machine_id, label="", **options):
-        return self._machine_mutation(machine_id, "snapshots", {"label": label, "capture_mode": "vm"}, **options)
+    def checkpoint(self, machine_id, label="", *, managed_automations=False, **options):
+        body = {"label": label, "capture_mode": "vm"}
+        if managed_automations:
+            body["managed_automations"] = True
+        return self._machine_mutation(machine_id, "snapshots", body, **options)
 
     def fork(self, machine_id, child_name, *, require_independent=False, memory_fork_backend: MemoryForkBackend | None = None, **options):
         if memory_fork_backend and not require_independent:
@@ -597,8 +605,10 @@ class Client:
     def clone(self, machine_id, child_name, **options):
         return self._machine_mutation(machine_id, "clones", {"child_name": child_name, "copy_policy": "managed_clean"}, **options)
 
-    def restore(self, snapshot_id, name, *, volume_restore_policy=None, **options):
+    def restore(self, snapshot_id, name, *, volume_restore_policy=None, managed_automations=False, **options):
         body = {"snapshot_id": snapshot_id, "name": name}
+        if managed_automations:
+            body["managed_automations"] = True
         if volume_restore_policy is not None:
             body["volume_restore_policy"] = volume_restore_policy
         return self.mutate("restores", body, **options)

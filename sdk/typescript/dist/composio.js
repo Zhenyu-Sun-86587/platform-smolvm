@@ -51,9 +51,24 @@ export class ComposioResource {
     catalogue(toolkit, connection, signal) {
         return this.client.get(query(base + "/catalogue", { toolkit, connection }), signal);
     }
-    async generateTypes(toolkit, connection, signal) {
-        const response = await this.client.response(query(base + "/catalogue", { toolkit, connection, format: "typescript" }), { signal });
+    generateTypes(toolkit, connection, signal) {
+        return this.catalogueSource(toolkit, connection, "typescript", signal);
+    }
+    async catalogueSource(toolkit, connection, format, signal) {
+        const response = await this.client.response(query(base + "/catalogue", { toolkit, connection, format }), { signal });
         return response.text();
+    }
+    project(signal) {
+        return this.client.get(base + "/project", signal);
+    }
+    projectUsage(signal) {
+        return this.client.get(base + "/project/usage", signal);
+    }
+    configureProject(config, options) {
+        return this.client.mutate(base + "/project", config, { ...options, method: "PUT" });
+    }
+    setWebhook(url, options) {
+        return this.client.mutate(base + "/project/webhook", { url }, { ...options, method: "PUT" });
     }
     execution(id, signal) {
         return this.client.get(executionPath(id), signal);
@@ -61,7 +76,7 @@ export class ComposioResource {
     providerLog(id, signal) {
         return this.client.get(executionPath(id) + "/provider-log", signal);
     }
-    async invoke(toolkit, slug, connection, args, options = {}) {
+    async execute(toolkit, slug, connection, args, options = {}) {
         const { signal } = options;
         const intent = options.intent ?? await this.client.intent(signal);
         signal?.throwIfAborted();
@@ -75,15 +90,17 @@ export class ComposioResource {
             },
             body: JSON.stringify({ toolkit, connection, schema_hash: options.schemaHash, arguments: args }),
         };
-        let execution;
         try {
-            execution = await (await this.client.response(path, request)).json();
+            return await (await this.client.response(path, request)).json();
         }
         catch (error) {
             if (error instanceof PlatformError && error.status < 500 && error.effect !== "unknown")
                 throw error;
             throw new ComposioExecutionUnknown(intent.key, error);
         }
+    }
+    async invoke(toolkit, slug, connection, args, options = {}) {
+        const execution = await this.execute(toolkit, slug, connection, args, options);
         if (execution.state === "unknown" || execution.state === "dispatching") {
             throw new ComposioExecutionUnknown(execution.id, new ComposioToolError(execution));
         }
