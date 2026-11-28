@@ -409,9 +409,8 @@ func installRoleBundle(req roleRequest) error {
 		if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
 			return err
 		}
-		if err := os.Link(input, output); err == nil {
-			continue
-		}
+		// The history verifier requires independent regular files. A hard
+		// link to a staged release would make this reader unusable on upgrade.
 		if err := copyRoleFile(input, output, file.Mode); err != nil {
 			return err
 		}
