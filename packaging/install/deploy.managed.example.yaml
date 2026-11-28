@@ -4,7 +4,7 @@ format: 1
 install_revision: replace-with-release-install-revision
 cluster_lock_target: control-a
 platform_schema: 1046
-worker_schema: 39
+worker_schema: 40
 release_manifest:
   path: /replace-with-local-path/release-manifest.json
   digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
