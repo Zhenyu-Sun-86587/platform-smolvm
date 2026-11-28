@@ -32,6 +32,15 @@ func (a *Adapter) MigrationPair(target rt.Adapter) rt.MigrationControl {
 	return MigrationControl{Source: a, Target: remote}
 }
 
+// MigrationStep observes a single endpoint, including committed retries whose
+// original source is no longer reachable. Preparation still uses MigrationPair.
+func (a *Adapter) MigrationStep(ctx context.Context, in rt.MigrationStepRequest) (rt.MigrationReceipt, error) {
+	if in.Step == rt.MigrationPrepareTarget || in.Endpoint().WorkerID != a.client.authority.WorkerID {
+		return rt.MigrationReceipt{}, rt.ErrInvalid
+	}
+	return (MigrationControl{Source: a, Target: a}).MigrationStep(ctx, in)
+}
+
 func migrationWire(in rt.MigrationStepRequest) nodeproto.MigrationStep {
 	return nodeproto.MigrationStep{Request: in, TicketDigest: in.Ticket.Digest()}
 }
@@ -114,7 +123,7 @@ func (m MigrationControl) transfer(ctx context.Context, wire nodeproto.Migration
 		selection.Captures = []wc.BackupCapture{{CaptureID: in.Hold.CaptureID, OperationID: details.CaptureOp, ManifestDigest: in.Hold.ManifestDigest}}
 	}
 	source := migrationSource{Adapter: m.Source, input: nodeproto.MigrationExport{Hold: migrationWire(rt.MigrationStepRequest{
-		Ticket: in.Ticket, Step: rt.MigrationHoldSource, Hold: in.Hold,
+		Ticket: in.Ticket, Step: rt.MigrationHoldSource, Hold: in.Hold, Network: in.Network,
 	})}}
 	pin, err := storage.PinClosure(ctx, source, selection, in.Ticket.Source.BundleDigest)
 	if err != nil {
@@ -212,6 +221,8 @@ func writeMigration(ctx context.Context, writer io.Writer, header []byte, pin *s
 
 func migrationFault(fault *wc.Fault) error {
 	switch fault.Code {
+	case "E_OVERLAY_UNAVAILABLE":
+		return &rt.Error{Code: "MIGRATION_ROUTE_DOMAIN_UNAVAILABLE", Message: fault.Message, Cause: rt.ErrUnsupported}
 	case "E_CAPABILITY_UNSUPPORTED", "E_BUNDLE_UNAVAILABLE":
 		return errors.Join(rt.ErrUnsupported, fault)
 	case "E_INVALID_REQUEST", "E_BACKUP_CLOSURE_INVALID":

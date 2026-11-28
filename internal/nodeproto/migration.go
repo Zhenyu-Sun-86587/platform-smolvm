@@ -36,6 +36,17 @@ func (m MigrationStep) Valid() bool {
 			return false
 		}
 	}
+	if a := m.Request.BootEnvironment; a != nil {
+		if ticket.Mode != rt.MigrationCold || !ValidDigest(a.Commitment) || a.ExpiresMS < 1 ||
+			a.Revision.Catalog < 1 || a.Revision.Machine < 1 {
+			return false
+		}
+		switch m.Request.Step {
+		case rt.MigrationPreflightTarget, rt.MigrationPrepareTarget, rt.MigrationActivateTarget:
+		default:
+			return false
+		}
+	}
 	switch m.Request.Step {
 	case rt.MigrationInspectSource, rt.MigrationPreflightTarget, rt.MigrationHoldSource, rt.MigrationPrepareTarget,
 		rt.MigrationFenceSource, rt.MigrationActivateTarget, rt.MigrationAbortTarget, rt.MigrationResumeSource,

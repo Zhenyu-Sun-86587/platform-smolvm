@@ -12,6 +12,7 @@ import (
 
 	"sandbox-platform/internal/nodeproto"
 	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/sealed"
 )
 
 const (
@@ -34,12 +35,20 @@ type MigrationInput struct {
 type MigrationEvidence struct {
 	Receipts        map[string]rt.MigrationReceipt `json:"receipts,omitempty"`
 	Network         json.RawMessage                `json:"network,omitempty"`
+	BootRevision    *rt.EnvironmentRevision        `json:"boot_revision,omitempty"`
+	BootEnvironment *BootEnvironmentIntent         `json:"boot_environment,omitempty"`
+	BootApplied     *rt.BootEnvironmentProof       `json:"boot_applied,omitempty"`
 	SourcePower     PowerState                     `json:"source_power"`
 	SourceMayBeHeld bool                           `json:"source_may_be_held,omitempty"`
 	TargetMayExist  bool                           `json:"target_may_exist,omitempty"`
 	HoldStarted     int64                          `json:"hold_started_unix_ms,omitempty"`
 	ActivatedAt     int64                          `json:"activated_at_unix_ms,omitempty"`
 	Connection      string                         `json:"connections,omitempty"`
+}
+
+type BootEnvironmentIntent struct {
+	rt.BootEnvironmentAttempt
+	Material sealed.Ref `json:"material"`
 }
 
 type MachineMigration struct {
@@ -51,22 +60,23 @@ type MachineMigration struct {
 }
 
 type MigrationStatus struct {
-	ID                 string          `json:"migration_id"`
-	MachineID          string          `json:"machine_id"`
-	Mode               string          `json:"mode"`
-	SourceWorkerID     string          `json:"source_worker_id"`
-	TargetWorkerID     string          `json:"target_worker_id"`
-	ExpectedOwnerEpoch int64           `json:"expected_owner_epoch"`
-	TargetOwnerEpoch   int64           `json:"target_owner_epoch"`
-	Phase              string          `json:"phase"`
-	State              string          `json:"state"`
-	Decision           string          `json:"decision"`
-	CancelRequested    bool            `json:"cancel_requested"`
-	CaptureID          string          `json:"capture_id,omitempty"`
-	ManifestDigest     string          `json:"manifest_digest,omitempty"`
-	PauseMS            *int64          `json:"pause_ms,omitempty"`
-	Connections        string          `json:"connections"`
-	Error              json.RawMessage `json:"error,omitempty"`
+	ID                 string                   `json:"migration_id"`
+	MachineID          string                   `json:"machine_id"`
+	Mode               string                   `json:"mode"`
+	SourceWorkerID     string                   `json:"source_worker_id"`
+	TargetWorkerID     string                   `json:"target_worker_id"`
+	ExpectedOwnerEpoch int64                    `json:"expected_owner_epoch"`
+	TargetOwnerEpoch   int64                    `json:"target_owner_epoch"`
+	Phase              string                   `json:"phase"`
+	State              string                   `json:"state"`
+	Decision           string                   `json:"decision"`
+	CancelRequested    bool                     `json:"cancel_requested"`
+	CaptureID          string                   `json:"capture_id,omitempty"`
+	ManifestDigest     string                   `json:"manifest_digest,omitempty"`
+	PauseMS            *int64                   `json:"pause_ms,omitempty"`
+	Connections        string                   `json:"connections"`
+	BootEnvironment    *rt.BootEnvironmentProof `json:"boot_environment,omitempty"`
+	Error              json.RawMessage          `json:"error,omitempty"`
 }
 
 func (m MachineMigration) Status(op Operation) MigrationStatus {
@@ -81,7 +91,7 @@ func (m MachineMigration) Status(op Operation) MigrationStatus {
 		SourceWorkerID: m.Ticket.Source.WorkerID, TargetWorkerID: m.Ticket.Target.WorkerID,
 		ExpectedOwnerEpoch: m.Ticket.Source.OwnerEpoch, TargetOwnerEpoch: m.Ticket.Target.OwnerEpoch,
 		Phase: m.Phase, State: op.State, Decision: m.Decision, CancelRequested: m.CancelRequested, CaptureID: hold.CaptureID,
-		ManifestDigest: hold.ManifestDigest, PauseMS: pause, Connections: m.Evidence.Connection, Error: op.Error,
+		ManifestDigest: hold.ManifestDigest, PauseMS: pause, Connections: m.Evidence.Connection, BootEnvironment: m.Evidence.BootApplied, Error: op.Error,
 	}
 }
 
@@ -258,8 +268,7 @@ func (s *Store) SeedMigrationTx(ctx context.Context, tx *sql.Tx, op Operation, i
 	if err != nil {
 		return err
 	}
-	attemptHash := sha256.Sum256([]byte(op.ID))
-	nativeOp := fmt.Sprintf("migration-target-%x", attemptHash[:16])
+	nativeOp := (rt.MigrationTicket{ID: op.ID}).TargetOperationID()
 	incarnation := sha256.Sum256([]byte(nativeOp + "\x00vmm\x000"))
 	target.Execution = rt.ExecutionRef{InstanceID: nodeproto.ManagedInstanceID(target.LocalInstanceID, target.RuntimeName),
 		IncarnationID: fmt.Sprintf("vmm-%x", incarnation[:16]), ExecutionEpoch: 1}
@@ -280,6 +289,29 @@ func (s *Store) SeedMigrationTx(ctx context.Context, tx *sql.Tx, op Operation, i
 		return err
 	}
 	return seedMigrationVolumes(ctx, tx, ticket)
+}
+
+// CheckMigrationSourceOwner guards a pre-commit source reauthorization with
+// the current machine, binding, execution, operation lock and original owner.
+func (s *Store) CheckMigrationSourceOwner(ctx context.Context, ticket rt.MigrationTicket, power PowerState) error {
+	source := ticket.Source
+	var matches bool
+	err := s.reader.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM machines m
+		JOIN runtime_bindings b ON b.id=m.current_binding_id AND b.machine_id=m.id AND b.status='current'
+		JOIN operation_locks l ON l.machine_id=m.id
+		JOIN machine_migrations mm ON mm.operation_id=l.operation_id AND mm.machine_id=m.id
+		WHERE m.id=? AND m.deleted_at IS NULL AND m.worker_id=? AND m.binding_generation=?
+		AND COALESCE(m.migration_owner_epoch,m.binding_generation)=? AND b.id=? AND b.worker_id=m.worker_id
+		AND b.generation=m.binding_generation AND b.runtime_instance_id=? AND b.runtime_bundle_id=?
+		AND b.runtime_instance_object_id=? AND COALESCE(b.incarnation_id,'')=? AND b.execution_epoch=? AND b.power_state=?
+		AND l.operation_id=? AND l.expected_generation=b.generation AND mm.decision='pending' AND mm.phase='aborting')`,
+		ticket.MachineID, source.WorkerID, source.Generation, source.OwnerEpoch, source.BindingID,
+		source.RuntimeInstanceID, source.BundleID, source.Execution.InstanceID, source.BindingIncarnationID,
+		source.Execution.ExecutionEpoch, power, ticket.ID).Scan(&matches)
+	if err == nil && !matches {
+		return ErrStaleObservation
+	}
+	return err
 }
 
 func migrationRequiredOne(result sql.Result, err error) error {
@@ -523,6 +555,19 @@ func (s *Store) CommitMachineMigration(ctx context.Context, op Operation) (Opera
 		!migrationReceiptsValid(m) {
 		return Operation{}, ErrOperationState
 	}
+	if revision := m.Evidence.BootRevision; revision != nil {
+		var current rt.EnvironmentRevision
+		err := tx.QueryRowContext(ctx, `SELECT e.revision, COALESCE(NULLIF(json_extract(m.spec_json,'$.environment.revision'),0),1)
+			FROM environment_catalog e JOIN machines m ON m.id=? WHERE e.singleton=1`, m.Ticket.MachineID).
+			Scan(&current.Catalog, &current.Machine)
+		if err != nil {
+			return Operation{}, err
+		}
+		if current != *revision {
+			return Operation{}, &rt.Error{Code: "BOOT_ENVIRONMENT_MIGRATION_CHANGED",
+				Message: "The boot environment changed before the owner decision", Cause: ErrConflict}
+		}
+	}
 	if err := checkMigrationRouteFence(ctx, tx, m); err != nil {
 		return Operation{}, err
 	}
@@ -618,6 +663,12 @@ func (s *Store) RecordMigrationActivation(ctx context.Context, op Operation, pha
 	if current.State != Observing || m.Decision != "target" || m.Phase != MigrationActivating ||
 		!call.Matches(evidence.Receipts[rt.MigrationActivateTarget]) {
 		return Operation{}, ErrOperationState
+	}
+	if attempt := m.Evidence.BootEnvironment; attempt != nil {
+		if evidence.BootApplied == nil || evidence.BootApplied.Revision != attempt.Revision ||
+			evidence.BootApplied.Execution != target.Execution {
+			return Operation{}, ErrStaleObservation
+		}
 	}
 	if err := activateMigrationVolumes(ctx, tx, m, evidence.Receipts[rt.MigrationActivateTarget]); err != nil {
 		return Operation{}, err

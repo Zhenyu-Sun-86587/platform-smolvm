@@ -22,8 +22,20 @@ func (c *Controller) TransferReady(ctx context.Context, t wc.NetworkTransfer) (b
 	if err != nil {
 		return false, err
 	}
-	source, _ := d.member(t.SourceWorkerID)
-	target, _ := d.member(t.TargetWorkerID)
+	return c.TransferDomainReady(ctx, d.ID, d.NetworkID, t.SourceWorkerID, t.TargetWorkerID)
+}
+
+// TransferDomainReady verifies both configured peers before the source is held.
+func (c *Controller) TransferDomainReady(ctx context.Context, domainID, networkID, sourceID, targetID string) (bool, error) {
+	d := c.domains[domainID]
+	if d == nil || d.NetworkID != networkID || sourceID == targetID {
+		return false, nil
+	}
+	source, sourceConfigured := d.member(sourceID)
+	target, targetConfigured := d.member(targetID)
+	if !sourceConfigured || !targetConfigured {
+		return false, nil
+	}
 	if _, err := d.status(ctx, source); err != nil {
 		return false, err
 	}
@@ -191,6 +203,68 @@ func (c *Controller) RestoreAbortedTransfer(ctx context.Context, t wc.NetworkTra
 		})
 	}
 	return registry.ErrStaleObservation
+}
+
+// ConfirmAbortedSource waits for all members to observe the original owner
+// after rollback when withdrawal had not yet started.
+func (c *Controller) ConfirmAbortedSource(ctx context.Context, ticket rt.MigrationTicket, reopened wc.NetworkAttachment) error {
+	d := c.domains[reopened.Lease.Attachment.RouteDomain]
+	if d == nil || d.NetworkID != reopened.NetworkID {
+		return rt.ErrUnsupported
+	}
+	if err := d.lock(ctx); err != nil {
+		return err
+	}
+	defer d.unlock()
+	return c.publishRoutes(ctx, d, "", func(proofs []routeEvidence) error {
+		for _, proof := range proofs {
+			if proof.route.MachineID == ticket.MachineID && proof.route.WorkerID == ticket.Source.WorkerID &&
+				proof.route.OwnerEpoch == ticket.Source.OwnerEpoch && proof.candidate.BindingID == ticket.Source.BindingID &&
+				proof.attachment == reopened {
+				return nil
+			}
+		}
+		return registry.ErrStaleObservation
+	})
+}
+
+// RestoreInactiveTransfer ends the withdrawal without publishing a route for
+// the original stopped or hibernated execution.
+func (c *Controller) RestoreInactiveTransfer(ctx context.Context, ticket rt.MigrationTicket, t wc.NetworkTransfer, source wc.OverlaySourceFence, aborted wc.NetworkTransferReceipt) error {
+	d, err := c.transferDomain(t)
+	if err != nil {
+		return err
+	}
+	record, err := withdrawalRecord(t, source)
+	if err != nil {
+		return err
+	}
+	ep := ticket.Source
+	if !wc.VerifyNetworkTransferReceipt(aborted, t, wc.AbortTransfer) || aborted.Published ||
+		t.MigrationID != ticket.ID || t.MachineID != ticket.MachineID || ep.Execution.IncarnationID != "" ||
+		ep.WorkerID != source.SourceWorkerID || ep.OwnerEpoch != source.ExpectedOwnerEpoch ||
+		ep.Execution.InstanceID != source.SourceInstanceID || ep.BindingIncarnationID != source.SourceIncarnationID ||
+		ep.Execution.ExecutionEpoch != source.SourceExecutionEpoch {
+		return rt.ErrConflict
+	}
+	if err := d.lock(ctx); err != nil {
+		return err
+	}
+	defer d.unlock()
+	owner := registry.OverlayCandidate{MachineID: ticket.MachineID, WorkerID: ep.WorkerID, OwnerEpoch: ep.OwnerEpoch,
+		BindingID: ep.BindingID, InstanceID: source.SourceInstanceID, IncarnationID: source.SourceIncarnationID,
+		ExecutionEpoch: source.SourceExecutionEpoch}
+	if err := c.db.FinishOverlayWithdrawal(ctx, record, "aborted", owner); err != nil {
+		return err
+	}
+	return c.publishRoutes(ctx, d, "", func(proofs []routeEvidence) error {
+		for _, proof := range proofs {
+			if proof.route.MachineID == t.MachineID || proof.route.PrivateAddress == t.PrivateAddress {
+				return registry.ErrStaleObservation
+			}
+		}
+		return nil
+	})
 }
 
 func provesTarget(proof routeEvidence, t wc.NetworkTransfer) bool {
