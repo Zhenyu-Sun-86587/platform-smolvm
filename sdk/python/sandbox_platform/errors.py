@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import re
+
 import httpx
+
+
+_RECEIPT_LOCATION = re.compile(r"/v1/(operations|execs)/([A-Za-z0-9_-]+)")
 
 
 class PlatformError(Exception):
@@ -43,16 +48,38 @@ class UnknownOutcomeError(httpx.RequestError):
     operation_id = None
     request_id = None
 
-    def __init__(self, error, method, path, intent):
+    def __init__(self, error, method, path, intent, *, response=None, headers=None):
         try:
-            request = error.request
+            request = response.request if response is not None else error.request
         except RuntimeError:
             request = None
         super().__init__(f"{method} {path}: write outcome is unknown", request=request)
         self.method = method
         self.path = path
         self.intent = intent
+        self.revision = (request.headers if request is not None else httpx.Headers(headers)).get("If-Match")
+        self.location = None
+        self.exec_id = None
         self.detail = {"code": self.code, "effect": self.effect, "retry": self.retry, "message": str(self)}
+        if response is None:
+            return
+        self.status = response.status_code
+        self.request_id = response.headers.get("X-Request-ID")
+        if not response.is_success:
+            return
+        location = response.headers.get("Location", "")
+        receipt = _RECEIPT_LOCATION.fullmatch(location)
+        if receipt is None:
+            return
+        self.location = location
+        resource, receipt_id = receipt.groups()
+        if resource == "operations":
+            self.operation_id = receipt_id
+            self.retry = "poll_operation"
+            self.detail.update(operation_id=receipt_id, retry=self.retry)
+        else:
+            self.exec_id = receipt_id
+            self.detail["exec_id"] = receipt_id
 
 
 class WaitTimeout(TimeoutError):

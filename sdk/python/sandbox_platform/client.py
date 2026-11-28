@@ -54,8 +54,15 @@ class Client:
             raise PlatformError(response)
         return response
 
-    def _request(self, method, path, **args):
-        return self._check(self._http.request(method, self._relative(path), **args))
+    def _send_http(self, method, path, *, stream=False, **args):
+        if stream:
+            request = self._http.build_request(method, path, **args)
+            return self._http.send(request, stream=True)
+        return self._http.request(method, path, **args)
+
+    def _request(self, method, path, *, stream=False, **args):
+        response = self._send_http(method, self._relative(path), stream=stream, **args)
+        return response if stream else self._check(response)
 
     def get(self, path, **params):
         return self._request("GET", path, params=params or None).json()
@@ -64,14 +71,20 @@ class Client:
         return Mutation(self.get("control")["control_epoch"], str(uuid4()))
 
     def _mutation_request(self, method, path, intent, **args):
+        response = None
         try:
-            response = self._request(method, path, **args)
+            response = self._request(method, path, stream=True, **args)
+            response.read()
+            self._check(response)
+            return response.json() if response.status_code != 204 else None
         except PlatformError as error:
             error.intent, error.method, error.path = intent, method, path
             raise
         except (httpx.ReadError, httpx.WriteError, httpx.ReadTimeout, httpx.WriteTimeout, httpx.RemoteProtocolError) as error:
-            raise UnknownOutcomeError(error, method, path, intent) from error
-        return response.json() if response.status_code != 204 else None
+            raise UnknownOutcomeError(error, method, path, intent, response=response, headers=args.get("headers")) from error
+        finally:
+            if response is not None:
+                response.close()
 
     def mutate(self, path, body=None, *, method="POST", intent=None, revision=None):
         intent = intent or self.intent()
