@@ -1,0 +1,929 @@
+package platformapi
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"sandbox-platform/internal/agents"
+	"sandbox-platform/internal/agentsindex"
+	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/environment"
+	"sandbox-platform/internal/lifecycle"
+	"sandbox-platform/internal/registry"
+	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/sealed"
+	"sandbox-platform/internal/tasks"
+)
+
+func (s *Server) agentSessionsRoutes() {
+	s.route("POST /v1/machines/{machine}/agents", s.agentStart)
+	s.route("GET /v1/machines/{machine}/agents", s.agentList)
+	s.route("GET /v1/machines/{machine}/agents/by-request/{request}", s.agentStartReceipt)
+	s.route("GET /v1/machines/{machine}/agent-harnesses", s.agentHarnesses)
+	s.route("GET /v1/agents/{session}", s.agentStatus)
+	s.route("GET /v1/agents/{session}/requests/{request}", s.agentMessageReceipt)
+	s.route("GET /v1/agents/{session}/turns/{turn}", s.agentTurn)
+	s.route("GET /v1/agents/{session}/events", s.agentEvents)
+	s.route("POST /v1/agents/{session}/messages", s.agentSend)
+	s.route("POST /v1/agents/{session}/interrupt", s.agentInterrupt)
+	s.route("POST /v1/agents/{session}/close", s.agentClose)
+	s.route("GET /v1/agent-runs", s.agentRuns)
+}
+
+func (s *Server) agentIndex() agentsindex.Store { return agentsindex.Store{DB: s.DB} }
+
+type agentStartInput struct {
+	Harness            string            `json:"harness"`
+	Model              string            `json:"model,omitempty"`
+	Effort             string            `json:"effort,omitempty"`
+	Cwd                string            `json:"cwd,omitempty"`
+	AccountID          string            `json:"account_id,omitempty"`
+	GuestAccount       bool              `json:"guest_account,omitempty"`
+	Instructions       string            `json:"instructions,omitempty"`
+	Env                map[string]string `json:"env,omitempty"`
+	RequestID          string            `json:"request_id,omitempty"`
+	ExpectedGeneration int64             `json:"expected_generation"`
+	ForkOperationID    string            `json:"fork_operation_id,omitempty"`
+	SourceSessionID    string            `json:"source_session_id,omitempty"`
+}
+
+func validAgentRequestID(id string) bool {
+	return id != "" && len(id) <= 256 && strings.TrimSpace(id) == id &&
+		strings.IndexFunc(id, func(r rune) bool { return r < 33 || r == 127 || strings.ContainsRune("/?#", r) }) == -1
+}
+
+func agentSessionID(machine, principal, request string) string {
+	key := sha256.Sum256(lifecycle.JSON([3]string{machine, principal, request}))
+	return "agent_" + hex.EncodeToString(key[:20])
+}
+
+func (s *Server) agentStart(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	machine := r.PathValue("machine")
+	if err := p.Authorize(auth.ActionManage, machine); err != nil {
+		return err
+	}
+	var input agentStartInput
+	if err := decode(r, &input); err != nil {
+		return err
+	}
+	if input.RequestID == "" {
+		input.RequestID = r.Header.Get("Idempotency-Key")
+	}
+	if !validAgentRequestID(input.RequestID) || !validAgentRequestID(r.Header.Get("Idempotency-Key")) ||
+		input.ExpectedGeneration < 1 || (input.ForkOperationID == "") != (input.SourceSessionID == "") ||
+		input.GuestAccount && input.AccountID != "" ||
+		len(input.Model) > 128 || len(input.Effort) > 128 || len(input.AccountID) > 128 {
+		return registry.ErrInvalid
+	}
+	if _, err := revision(r); err != nil {
+		return err
+	}
+	if err := environment.ValidateOverrides(input.Env); err != nil {
+		return environmentError(err)
+	}
+	for key := range input.Env {
+		if strings.HasPrefix(key, "SANDBOX_AGENT_") {
+			return registry.ErrInvalid
+		}
+	}
+	ctx := r.Context()
+	id := agentSessionID(machine, p.ID, input.RequestID)
+	fingerprint, err := sealed.New(s.Config.StateDir).Fingerprint(lifecycle.JSON([2]any{id, input}))
+	if err != nil {
+		return err
+	}
+	control, err := s.DB.Control(ctx)
+	if err != nil {
+		return err
+	}
+	if control.ControlEpoch != r.Header.Get("If-Control-Epoch") {
+		return registry.ErrControlEpoch
+	}
+	replay := func() (bool, error) {
+		prior, err := s.agentIndex().Get(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if prior.Fingerprint != fingerprint {
+			return false, registry.ErrIdempotency
+		}
+		var original sql.NullString
+		err = s.DB.ReadDB().QueryRowContext(ctx, `SELECT operation_id FROM idempotency
+			WHERE control_epoch=? AND principal_id=? AND scope=? AND key=?`, control.ControlEpoch,
+			p.ID, r.Method+" "+r.URL.EscapedPath(), r.Header.Get("Idempotency-Key")).Scan(&original)
+		if err == nil && original.String != prior.OperationID {
+			return false, registry.ErrIdempotency
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+		op, err := s.DB.GetOperation(ctx, prior.OperationID)
+		if err != nil {
+			return false, err
+		}
+		w.Header().Set("Location", "/v1/operations/"+op.ID)
+		return true, write(w, http.StatusAccepted, op)
+	}
+	if found, err := replay(); found || err != nil {
+		return err
+	}
+	m, err := s.DB.GetMachine(ctx, machine)
+	if err != nil {
+		return err
+	}
+	if m.CurrentBinding == nil || m.CurrentBinding.RuntimeInstanceObjectID == "" {
+		return rt.ErrUnsupported
+	}
+	ownerEpoch := "agent_owner_" + fingerprint[:40]
+	cfg := agents.Config{
+		SessionID: id, RequestID: input.RequestID, MachineID: machine, OwnerEpoch: ownerEpoch,
+		Harness: input.Harness, Model: input.Model, Effort: input.Effort, Cwd: input.Cwd,
+		AccountID: input.AccountID, GuestAccount: input.GuestAccount, Instructions: input.Instructions, Env: input.Env,
+	}
+	branch, err := s.agentBranchStart(ctx, p, *m.CurrentBinding, input, &cfg)
+	if err != nil {
+		return err
+	}
+	spec, err := agents.TaskSpec(cfg)
+	if err != nil {
+		return registry.ErrInvalid
+	}
+	if _, err := tasks.HashSpec(spec); err != nil {
+		return registry.ErrInvalid
+	}
+	digest, err := s.storeEnv(spec.Env)
+	if err != nil {
+		return err
+	}
+	spec.Env = nil
+	request := storedTask{
+		taskRequest: taskRequest{Spec: spec, TaskKey: id, ExpectedGeneration: input.ExpectedGeneration},
+		EnvDigest:   digest, ManagedAgent: true,
+	}
+	err = s.accept(w, r, p, request, registry.AcceptRequest{
+		Kind: "task_start", MachineID: machine, ExpectedGeneration: input.ExpectedGeneration,
+		OnAccepted: func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
+			return agentsindex.Insert(ctx, tx, agentsindex.Record{
+				Session: agentsindex.Session{
+					ID: id, RequestID: input.RequestID, MachineID: machine, OperationID: op.ID,
+					BindingGeneration: op.BindingGeneration, TaskID: "task_" + strings.TrimPrefix(op.ID, "op_"),
+					Harness: cfg.Harness, Model: cfg.Model, Effort: cfg.Effort, Cwd: spec.Cwd,
+					AccountID: cfg.AccountID, State: "unknown", CreatedAt: op.CreatedAt, UpdatedAt: op.CreatedAt,
+					ForkOperationID: input.ForkOperationID, SourceSessionID: input.SourceSessionID,
+					SourceMachineID: branch.sourceMachine, VMCaptureID: branch.captureID, VMCapturedAt: branch.capturedAt, Boundary: branch.boundary,
+				},
+				PrincipalID: p.ID, Fingerprint: fingerprint, BindingID: op.BindingID, OwnerEpoch: ownerEpoch,
+			})
+		},
+	})
+	if errors.Is(err, registry.ErrIdempotency) || errors.Is(err, registry.ErrRevision) || errors.Is(err, registry.ErrOperationActive) {
+		if found, lookupErr := replay(); found || lookupErr != nil {
+			return lookupErr
+		}
+	}
+	return err
+}
+
+func (s *Server) agentStartReceipt(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	machine, request := r.PathValue("machine"), r.PathValue("request")
+	if err := p.Authorize(auth.ActionRead, machine); err != nil {
+		return err
+	}
+	row, err := s.agentIndex().Get(r.Context(), agentSessionID(machine, p.ID, request))
+	if err != nil {
+		return err
+	}
+	return s.writeAgentStatus(w, r.Context(), row)
+}
+
+func (s *Server) agentRecord(r *http.Request, p auth.Principal, action string) (agentsindex.Record, error) {
+	row, err := s.agentIndex().Get(r.Context(), r.PathValue("session"))
+	if err == nil {
+		err = p.Authorize(action, row.MachineID)
+	}
+	return row, err
+}
+
+func (s *Server) agentList(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	id := r.PathValue("machine")
+	if err := p.Authorize(auth.ActionRead, id); err != nil {
+		return err
+	}
+	machine, err := s.DB.GetMachine(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	rows, err := s.agentIndex().List(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	items := make([]agentsindex.Session, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, currentAgentIndex(row, machine))
+	}
+	inherited, err := s.agentIndex().RawCopies(r.Context(), id, machine.BindingGeneration)
+	if err != nil {
+		return err
+	}
+	items = append(items, inherited...)
+	return list(w, r, items, func(item agentsindex.Session) string { return item.ID })
+}
+
+func currentAgentIndex(row agentsindex.Record, m registry.Machine) agentsindex.Session {
+	item := row.Session
+	if item.State != "closed" && item.State != "failed" &&
+		(m.DeletedAt != nil || m.CurrentBinding == nil || !sameAgentBinding(row, *m.CurrentBinding)) {
+		item.State, item.ActiveTurnID, item.ErrorCode = "unknown", "", "AGENT_EXECUTION_CHANGED"
+	}
+	return item
+}
+
+func sameAgentBinding(row agentsindex.Record, b registry.Binding) bool {
+	return b.MachineID == row.MachineID && b.ID == row.BindingID && b.Generation == row.BindingGeneration &&
+		(row.ExecutionEpoch == 0 || b.ExecutionEpoch == row.ExecutionEpoch)
+}
+
+func (s *Server) runningAgentBinding(ctx context.Context, row agentsindex.Record) (registry.Binding, error) {
+	m, err := s.DB.GetMachine(ctx, row.MachineID)
+	if err != nil {
+		return registry.Binding{}, err
+	}
+	b := m.CurrentBinding
+	if m.DeletedAt != nil || b == nil || !sameAgentBinding(row, *b) {
+		return registry.Binding{}, agentFailure("AGENT_EXECUTION_CHANGED", "Session belongs to a different machine execution")
+	}
+	if b.PowerState != registry.PowerRunning || b.ExecutionEpoch < 1 {
+		return registry.Binding{}, agentFailure("SERVICE_NOT_READY", "The Agent Session execution is unavailable")
+	}
+	return *b, nil
+}
+
+func agentFailure(code, message string) *lifecycle.Failure {
+	return &lifecycle.Failure{Code: code, Message: message}
+}
+
+func agentRPCFailure(err error) error {
+	var rpc *agents.RPCError
+	if !errors.As(err, &rpc) {
+		return err
+	}
+	switch rpc.Code {
+	case "INVALID_ARGUMENT":
+		return fmt.Errorf("%w: %s", registry.ErrInvalid, rpc.Message)
+	case "NOT_FOUND", "REQUEST_NOT_FOUND", "TURN_NOT_FOUND", "SESSION_NOT_FOUND":
+		return registry.ErrNotFound
+	case "OUTCOME_UNKNOWN":
+		return fmt.Errorf("%w: %s", rt.ErrUncertain, rpc.Message)
+	default:
+		return agentFailure(rpc.Code, rpc.Message)
+	}
+}
+
+func (s *Server) agentRPC(ctx context.Context, b registry.Binding, input agents.Request) (agents.Response, error) {
+	adapter, err := s.ForBinding(b)
+	if err != nil {
+		return agents.Response{}, err
+	}
+	guest, ok := adapter.(rt.NativeGuestControl)
+	if !ok || b.RuntimeInstanceObjectID == "" || b.IncarnationID == "" || b.ExecutionEpoch < 1 {
+		return agents.Response{}, rt.ErrUnsupported
+	}
+	return agents.Call(ctx, func(ctx context.Context, argv []string, stdin []byte) ([]byte, error) {
+		result, err := guest.GuestExec(ctx, b.ExecutionRef(), rt.ExecRequest{
+			Command: argv, Stdin: string(stdin), TimeoutSeconds: 15,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if result.ExitCode != 0 {
+			return nil, agentFailure("SERVICE_NOT_READY", "The Guest Agent Session adapter is unavailable")
+		}
+		return result.Stdout, nil
+	}, input)
+}
+
+func (s *Server) sessionRPC(ctx context.Context, row agentsindex.Record, b registry.Binding, input agents.Request) (agents.Response, error) {
+	if !sameAgentBinding(row, b) {
+		return agents.Response{}, registry.ErrGeneration
+	}
+	input.SessionID, input.OwnerEpoch = row.ID, row.OwnerEpoch
+	res, err := s.agentRPC(ctx, b, input)
+	if err != nil {
+		return res, err
+	}
+	if g := res.Session; g != nil && (g.ID != row.ID || g.MachineID != row.MachineID ||
+		g.OwnerEpoch != row.OwnerEpoch || g.ExecutionEpoch != b.ExecutionEpoch) {
+		return agents.Response{}, registry.ErrStaleObservation
+	}
+	return res, nil
+}
+
+func (s *Server) agentHarnesses(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	id := r.PathValue("machine")
+	if err := p.Authorize(auth.ActionRead, id); err != nil {
+		return err
+	}
+	m, err := s.DB.GetMachine(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	if m.DeletedAt != nil || m.CurrentBinding == nil || m.CurrentBinding.PowerState != registry.PowerRunning {
+		return agentFailure("SERVICE_NOT_READY", "Harness discovery requires a running machine")
+	}
+	res, err := s.agentRPC(r.Context(), *m.CurrentBinding, agents.Request{Method: "discover"})
+	if err != nil {
+		return agentRPCFailure(err)
+	}
+	items := res.Harnesses
+	if items == nil {
+		items = []agents.HarnessDescriptor{}
+	}
+	return write(w, http.StatusOK, map[string]any{"items": items, "rex": res.Rex})
+}
+
+func (s *Server) agentStatus(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	row, err := s.agentRecord(r, p, auth.ActionRead)
+	if err != nil {
+		return err
+	}
+	return s.writeAgentStatus(w, r.Context(), row)
+}
+
+func (s *Server) writeAgentStatus(w http.ResponseWriter, ctx context.Context, row agentsindex.Record) error {
+	if b, err := s.runningAgentBinding(ctx, row); err == nil {
+		row = s.refreshAgentStatus(ctx, row, b)
+	} else {
+		if m, err := s.DB.GetMachine(ctx, row.MachineID); err == nil {
+			row.Session = currentAgentIndex(row, m)
+		}
+	}
+	return write(w, http.StatusOK, row.Session)
+}
+
+func (s *Server) refreshAgentStatus(ctx context.Context, row agentsindex.Record, b registry.Binding) agentsindex.Record {
+	res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "status"})
+	if err == nil && res.Session != nil {
+		g := res.Session
+		row.ExecutionEpoch, row.ProviderSessionID = g.ExecutionEpoch, g.ProviderSessionID
+		row.HarnessVersion, row.Model, row.Effort, row.AccountID = g.HarnessVersion, g.Model, g.Effort, g.AccountID
+		row.State, row.ActiveTurnID, row.Queued = g.State, g.ActiveTurn, g.Queued
+		row.LastSeq, row.BackgroundCount, row.CloseWhenDone = g.LastSeq, g.BackgroundCount, g.CloseWhenDone
+		row.RexSessionID, row.RexBlockID = g.RexSessionID, g.RexBlockID
+		if g.RexError != "" {
+			row.RexError = "REX_UNAVAILABLE"
+		}
+		if g.Error != "" {
+			row.ErrorCode = "AGENT_ADAPTER_ERROR"
+		}
+		row.UpdatedAt = g.UpdatedAt
+		if g.Boundary != nil {
+			row.Boundary = lifecycle.JSON(g.Boundary)
+		}
+		var summaries []agentsindex.Summary
+		if page, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "summaries"}); err == nil {
+			for _, v := range page.Summaries {
+				if v.SessionID != row.ID || v.MachineID != row.MachineID || v.TurnID == "" ||
+					v.FinishedAt.Before(time.Now().Add(-agentsindex.SummaryRetention)) {
+					continue
+				}
+				var usage map[string]uint64
+				if json.Unmarshal(v.Usage, &usage) != nil {
+					usage = nil
+				}
+				summaries = append(summaries, agentsindex.Summary{ID: row.ID + ":" + v.TurnID,
+					SessionID: row.ID, MachineID: row.MachineID, TurnID: v.TurnID, Harness: row.Harness,
+					Model: row.Model, FinishedAt: v.FinishedAt, FinishReason: v.FinishReason,
+					DurationMS: v.DurationMS, Usage: usage, HasError: v.HasError})
+			}
+		} else if row.State == "closed" || row.State == "failed" {
+			// Keep a failed summary sync eligible for passive reconciliation.
+			return row
+		}
+		_ = s.agentIndex().Observe(ctx, row, summaries)
+		return row
+	}
+	if row.OperationID != "" && row.State == "unknown" {
+		op, err := s.DB.GetOperation(ctx, row.OperationID)
+		if err == nil && op.Terminal() && op.State != registry.Succeeded && op.Effect == registry.EffectNone {
+			row.State, row.ErrorCode, row.UpdatedAt = "failed", "AGENT_START_FAILED", op.UpdatedAt
+			_ = s.agentIndex().Observe(ctx, row, nil)
+		}
+	}
+	return row
+}
+
+func (s *Server) agentRuns(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	machine := r.URL.Query().Get("machine_id")
+	if machine == "" {
+		machine = p.Scope.MachineID
+	}
+	if err := p.Authorize(auth.ActionRead, machine); err != nil {
+		return err
+	}
+	out, err := s.agentIndex().Summaries(r.Context(), machine)
+	if err != nil {
+		return err
+	}
+	return list(w, r, out, func(item agentsindex.Summary) string { return item.ID })
+}
+
+type agentTurnView struct {
+	ID string `json:"turn_id"`
+	agents.Turn
+}
+
+func (s *Server) agentTurn(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	row, err := s.agentRecord(r, p, auth.ActionRead)
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	b, err := s.runningAgentBinding(ctx, row)
+	if err != nil {
+		return err
+	}
+	res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "turn", TurnID: r.PathValue("turn")})
+	if err != nil {
+		return agentRPCFailure(err)
+	}
+	if res.Turn == nil || res.Turn.ID != r.PathValue("turn") {
+		return registry.ErrNotFound
+	}
+	if res.Turn.FinishedAt != nil {
+		s.refreshAgentStatus(ctx, row, b)
+	}
+	return write(w, http.StatusOK, agentTurnView{res.Turn.ID, *res.Turn})
+}
+
+func (s *Server) agentEvents(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	row, err := s.agentRecord(r, p, auth.ActionRead)
+	if err != nil {
+		return err
+	}
+	q := r.URL.Query()
+	limit := 100
+	if q.Has("limit") {
+		limit, err = strconv.Atoi(q.Get("limit"))
+		if err != nil || limit < 1 || limit > 100 {
+			return registry.ErrInvalid
+		}
+	}
+	var after uint64
+	if q.Has("after_seq") {
+		after, err = strconv.ParseUint(q.Get("after_seq"), 10, 53)
+		if err != nil {
+			return registry.ErrInvalid
+		}
+	}
+	b, err := s.runningAgentBinding(r.Context(), row)
+	if err != nil {
+		return err
+	}
+	res, err := s.sessionRPC(r.Context(), row, b, agents.Request{Method: "events", AfterSeq: after, Limit: limit})
+	if err != nil {
+		return agentRPCFailure(err)
+	}
+	page := res.EventPage
+	if page == nil {
+		return agentFailure("SERVICE_NOT_READY", "The Guest did not provide an event page")
+	}
+	next := after
+	if page.Gap {
+		next = page.ResumeAfter
+	}
+	items := page.Events
+	if items == nil {
+		items = []agents.Event{}
+	}
+	for _, item := range items {
+		next = max(next, item.Seq)
+	}
+	complete := res.Session != nil && (res.Session.State == "closed" || res.Session.State == "failed") && next >= page.LastSeq
+	return write(w, http.StatusOK, map[string]any{"items": items, "next_after_seq": next, "gap": page.Gap,
+		"resume_after_seq": page.ResumeAfter, "complete": complete})
+}
+
+type agentSendInput struct {
+	RequestID   string `json:"request_id,omitempty"`
+	Input       string `json:"input"`
+	When        string `json:"when,omitempty"`
+	TimeoutSecs int    `json:"timeout_secs,omitempty"`
+	MaxSteps    int    `json:"max_steps,omitempty"`
+}
+
+func (s *Server) agentSend(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	row, err := s.agentRecord(r, p, auth.ActionManage)
+	if err != nil {
+		return err
+	}
+	var input agentSendInput
+	if err := decode(r, &input); err != nil {
+		return err
+	}
+	if input.RequestID == "" {
+		input.RequestID = r.Header.Get("Idempotency-Key")
+	}
+	if input.When == "" {
+		input.When = "next"
+	}
+	if !validAgentRequestID(input.RequestID) || strings.TrimSpace(input.Input) == "" || len(input.Input) > 128<<10 ||
+		input.When != "next" && input.When != "now" || input.TimeoutSecs < 0 || input.MaxSteps < 0 {
+		return registry.ErrInvalid
+	}
+	payload := lifecycle.JSON(input)
+	defer clear(payload)
+	fingerprint, err := sealed.New(s.Config.StateDir).Fingerprint(payload)
+	if err != nil {
+		return err
+	}
+	in := agentsindex.Inbox{
+		Message:   agentsindex.Message{RequestID: input.RequestID, AcceptedAt: time.Now().UTC(), Delivery: "unknown", QueueState: "pending"},
+		SessionID: row.ID, PrincipalID: p.ID, CredentialID: p.CredentialID,
+		ControlEpoch: r.Header.Get("If-Control-Epoch"), Fingerprint: fingerprint,
+	}
+	cipher, err := s.taskEnvCipher(true)
+	if err != nil {
+		return err
+	}
+	nonce := make([]byte, cipher.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return err
+	}
+	in.Ciphertext = cipher.Seal(nonce, nonce, payload, agentInboxAAD(in))
+	_, err = s.applyMutation(r, p, map[string]string{"request_id": input.RequestID, "fingerprint": fingerprint},
+		func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+			message, err := agentsindex.Reserve(ctx, tx, in)
+			return registry.MutationResult{Response: lifecycle.JSON(message)}, err
+		})
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	in, err = s.agentIndex().Inbox(ctx, row.ID, input.RequestID)
+	if err != nil {
+		return err
+	}
+	message := s.reconcileAgentMessage(ctx, row, in, true)
+	status := http.StatusOK
+	if message.QueueState == "pending" || message.QueueState == "sending" {
+		status = http.StatusAccepted
+	}
+	return write(w, status, message)
+}
+
+func agentInboxAAD(in agentsindex.Inbox) []byte {
+	return lifecycle.JSON([4]string{"sandbox-agent-inbox-v1", in.SessionID, in.RequestID, in.Fingerprint})
+}
+
+func (s *Server) agentMessageReceipt(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	row, err := s.agentRecord(r, p, auth.ActionRead)
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	in, err := s.agentIndex().Inbox(ctx, row.ID, r.PathValue("request"))
+	if err != nil {
+		return err
+	}
+	message := s.reconcileAgentMessage(ctx, row, in, false)
+	return write(w, http.StatusOK, message)
+}
+
+func (s *Server) agentInboxPrincipal(ctx context.Context, in agentsindex.Inbox) (auth.Principal, error) {
+	p := auth.Principal{ID: in.PrincipalID, CredentialID: in.CredentialID}
+	var scope []byte
+	err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT p.username,c.scope_json FROM principals p
+		JOIN credentials c ON c.principal_id=p.id JOIN meta m ON m.id=1
+		WHERE p.id=? AND c.id=? AND m.control_epoch=? AND m.maintenance=0 AND p.disabled=0 AND
+			c.kind IN ('api_token','web_session') AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at>?)`,
+		p.ID, p.CredentialID, in.ControlEpoch, time.Now().UnixMilli()).Scan(&p.Username, &scope)
+	if err != nil {
+		return p, err
+	}
+	return p, json.Unmarshal(scope, &p.Scope)
+}
+
+func agentMessage(in agentsindex.Inbox, msg *agents.Message) agentsindex.Message {
+	message := in.Message
+	message.ID, message.Delivery, message.TargetTurnID, message.QueueState = msg.ID, msg.Delivery, msg.TargetTurn, msg.QueueState
+	return message
+}
+
+func (s *Server) reconcileAgentMessage(ctx context.Context, row agentsindex.Record, in agentsindex.Inbox, deliver bool) agentsindex.Message {
+	result := in.Message
+	if in.State == "complete" && (result.TargetTurnID != "" || result.ErrorCode != "" ||
+		result.QueueState == "discarded" || result.QueueState == "cancelled") {
+		return result
+	}
+	finish := func(code string) agentsindex.Message {
+		result.QueueState, result.ErrorCode = "rejected", code
+		_ = s.agentIndex().Complete(ctx, in, result)
+		return result
+	}
+	var b registry.Binding
+	var err error
+	if in.State == "pending" {
+		if !deliver {
+			return result
+		}
+		p, err := s.agentInboxPrincipal(ctx, in)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !p.Allows(auth.ActionManage, row.MachineID) {
+			return finish("AGENT_SENDER_UNAUTHORIZED")
+		}
+		if err != nil {
+			return result
+		}
+		if row.State == "closed" || row.State == "failed" {
+			return finish("AGENT_SESSION_UNAVAILABLE")
+		}
+		m, err := s.DB.GetMachine(ctx, row.MachineID)
+		if err != nil {
+			return result
+		}
+		if m.DeletedAt != nil || m.CurrentBinding == nil || !sameAgentBinding(row, *m.CurrentBinding) {
+			return finish("AGENT_EXECUTION_CHANGED")
+		}
+		var release func()
+		b, release, err = s.Access(ctx, p, row.MachineID)
+		if err != nil {
+			return result
+		}
+		defer release()
+		if !sameAgentBinding(row, b) {
+			return finish("AGENT_EXECUTION_CHANGED")
+		}
+		// Status proves the adapter is ready before claiming the only dispatch.
+		if res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "status"}); err != nil || res.Session == nil {
+			return result
+		} else if res.Session.State == "closed" || res.Session.State == "failed" {
+			return finish("AGENT_SESSION_UNAVAILABLE")
+		}
+		cipher, err := s.taskEnvCipher(false)
+		if err != nil || len(in.Ciphertext) < cipher.NonceSize() {
+			return finish("AGENT_INBOX_UNAVAILABLE")
+		}
+		n := cipher.NonceSize()
+		raw, err := cipher.Open(nil, in.Ciphertext[:n], in.Ciphertext[n:], agentInboxAAD(in))
+		if err != nil {
+			return finish("AGENT_INBOX_UNAVAILABLE")
+		}
+		defer clear(raw)
+		var input agentSendInput
+		if err := json.Unmarshal(raw, &input); err != nil {
+			return finish("AGENT_INBOX_UNAVAILABLE")
+		}
+		claimed, err := s.agentIndex().Claim(ctx, in)
+		if err != nil || !claimed {
+			return result
+		}
+		in.State = "sending"
+		res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "send", RequestID: in.RequestID,
+			Input: input.Input, When: input.When, TimeoutSecs: input.TimeoutSecs, MaxSteps: input.MaxSteps})
+		var rpc *agents.RPCError
+		switch {
+		case err == nil && res.Message != nil && res.Message.RequestID == in.RequestID:
+			result = agentMessage(in, res.Message)
+			if s.agentIndex().Complete(ctx, in, result) == nil {
+				return result
+			}
+		case errors.As(err, &rpc) && rpc.Code != "OUTCOME_UNKNOWN":
+			return finish(rpc.Code)
+		}
+		result.QueueState = "sending"
+		return result
+	}
+	if in.State == "sending" {
+		result.QueueState = "sending"
+	}
+	b, err = s.runningAgentBinding(ctx, row)
+	if err != nil {
+		return result
+	}
+	res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "request", RequestID: in.RequestID})
+	if err != nil || res.Message == nil || res.Message.RequestID != in.RequestID {
+		return result
+	}
+	result = agentMessage(in, res.Message)
+	_ = s.agentIndex().Complete(ctx, in, result)
+	return result
+}
+
+func (s *Server) agentInterrupt(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	row, err := s.agentRecord(r, p, auth.ActionManage)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		TurnID    string `json:"turn_id,omitempty"`
+		MessageID string `json:"message_id,omitempty"`
+	}
+	if err := decode(r, &body); err != nil {
+		return err
+	}
+	if (body.TurnID == "") == (body.MessageID == "") {
+		return registry.ErrInvalid
+	}
+	ctx := r.Context()
+	b, err := s.runningAgentBinding(ctx, row)
+	if err != nil {
+		return err
+	}
+	var in agentsindex.Inbox
+	if body.TurnID != "" {
+		res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "turn", TurnID: body.TurnID})
+		if err != nil {
+			return agentRPCFailure(err)
+		}
+		if res.Turn == nil || res.Turn.ID != body.TurnID || len(res.Turn.MessageIDs) == 0 {
+			return registry.ErrNotFound
+		}
+		in, err = s.agentIndex().MessageByID(ctx, row.ID, res.Turn.MessageIDs[0])
+		if err != nil {
+			return err
+		}
+	} else {
+		in, err = s.agentIndex().MessageByID(ctx, row.ID, body.MessageID)
+		if err != nil {
+			return err
+		}
+	}
+	if in.PrincipalID != p.ID || in.Delivery == "joined" {
+		return auth.ErrForbidden
+	}
+	return s.changeAgent(w, r, p, row, b, agents.Request{Method: "interrupt", TurnID: body.TurnID, MessageID: body.MessageID})
+}
+
+func (s *Server) agentClose(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	row, err := s.agentRecord(r, p, auth.ActionManage)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		WhenDone bool `json:"when_done,omitempty"`
+	}
+	if err := decode(r, &body); err != nil {
+		return err
+	}
+	ctx := r.Context()
+	request := agents.Request{Method: "close", WhenDone: body.WhenDone}
+	if row.State == "closed" {
+		return s.changeAgent(w, r, p, row, registry.Binding{}, request)
+	}
+	b, release, err := s.Access(ctx, p, row.MachineID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if !sameAgentBinding(row, b) {
+		return registry.ErrGeneration
+	}
+	return s.changeAgent(w, r, p, row, b, request)
+}
+
+type agentActionReceipt struct {
+	Session   *agentsindex.Session `json:"session,omitempty"`
+	ErrorCode string               `json:"error_code,omitempty"`
+}
+
+func (s *Server) changeAgent(w http.ResponseWriter, r *http.Request, p auth.Principal, row agentsindex.Record, b registry.Binding, request agents.Request) error {
+	ctx := r.Context()
+	mutation := envelope(r, p, request)
+	reservation := lifecycle.JSON(agentActionReceipt{})
+	start := false
+	raw, _, err := s.DB.Mutate(ctx, mutation, func(context.Context, *sql.Tx) (registry.MutationResult, error) {
+		start = true
+		return registry.MutationResult{Response: reservation}, nil
+	})
+	if err != nil {
+		return err
+	}
+	if !start {
+		var receipt agentActionReceipt
+		if err := json.Unmarshal(raw, &receipt); err != nil {
+			return err
+		}
+		if receipt.Session != nil {
+			return write(w, http.StatusOK, receipt.Session)
+		}
+		if receipt.ErrorCode != "" {
+			return agentFailure(receipt.ErrorCode, "The Guest rejected the original Agent Session change")
+		}
+		if request.Method == "close" {
+			seen := row
+			if row.State != "closed" {
+				seen = s.refreshAgentStatus(ctx, row, b)
+			}
+			if seen.State == "closed" || request.WhenDone && seen.CloseWhenDone {
+				return write(w, http.StatusOK, seen.Session)
+			}
+		}
+		return fmt.Errorf("%w: check the original Session and turn before proceeding", rt.ErrUncertain)
+	}
+	if row.State == "closed" && request.Method == "close" {
+		receipt := agentActionReceipt{Session: &row.Session}
+		if err := s.DB.CompleteMutation(ctx, mutation, reservation, lifecycle.JSON(receipt)); err != nil {
+			return err
+		}
+		return write(w, http.StatusOK, row.Session)
+	}
+	_, err = s.sessionRPC(ctx, row, b, request)
+	if err != nil {
+		var rpc *agents.RPCError
+		if errors.As(err, &rpc) && rpc.Code != "OUTCOME_UNKNOWN" {
+			receipt := agentActionReceipt{ErrorCode: rpc.Code}
+			if save := s.DB.CompleteMutation(ctx, mutation, reservation, lifecycle.JSON(receipt)); save != nil {
+				return save
+			}
+			return agentRPCFailure(err)
+		}
+		return fmt.Errorf("%w: check the original Session and turn before proceeding", rt.ErrUncertain)
+	}
+	row = s.refreshAgentStatus(ctx, row, b)
+	receipt := agentActionReceipt{Session: &row.Session}
+	if err := s.DB.CompleteMutation(ctx, mutation, reservation, lifecycle.JSON(receipt)); err != nil {
+		return err
+	}
+	return write(w, http.StatusOK, row.Session)
+}
+
+// RunAgentSessions projects compact Guest observations and dispatches accepted
+// inbox requests with their original authority. It never wakes for observation.
+func (s *Server) RunAgentSessions(ctx context.Context) {
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	var cursor string
+	var lastPrune time.Time
+	for ctx.Err() == nil {
+		control, err := s.DB.Control(ctx)
+		if err == nil && !control.Maintenance {
+			ids, err := s.agentIndex().ActiveMachines(ctx, cursor)
+			if err == nil {
+				for _, id := range ids {
+					if ctx.Err() != nil {
+						break
+					}
+					s.reconcileAgentMachine(ctx, id)
+				}
+				if len(ids) == 0 {
+					cursor = ""
+				} else {
+					cursor = ids[len(ids)-1]
+				}
+			}
+			if time.Since(lastPrune) >= time.Hour && s.agentIndex().Prune(ctx) == nil {
+				lastPrune = time.Now()
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+func (s *Server) reconcileAgentMachine(parent context.Context, id string) {
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+	defer cancel()
+	rows, err := s.agentIndex().List(ctx, id)
+	if err != nil {
+		return
+	}
+	byID := make(map[string]agentsindex.Record, len(rows))
+	for _, row := range rows {
+		if ctx.Err() != nil {
+			return
+		}
+		if row.State != "closed" && row.State != "failed" {
+			if b, err := s.runningAgentBinding(ctx, row); err == nil {
+				row = s.refreshAgentStatus(ctx, row, b)
+			}
+		}
+		byID[row.ID] = row
+	}
+	pending, err := s.agentIndex().Pending(ctx, id)
+	if err != nil {
+		return
+	}
+	for _, in := range pending {
+		if ctx.Err() != nil {
+			return
+		}
+		if row, found := byID[in.SessionID]; found {
+			s.reconcileAgentMessage(ctx, row, in, true)
+		}
+	}
+}
