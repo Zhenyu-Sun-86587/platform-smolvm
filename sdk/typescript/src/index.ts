@@ -1,3 +1,18 @@
+import { combineSignals, FetchTransport, pause } from "./transport.js"
+import type { ClientOptions } from "./transport.js"
+import { OperationError, PlatformError, UnknownWriteError } from "./errors.js"
+import { checkedInteger, followEvents, observeUntil, query as withQuery } from "./streaming.js"
+import type { FollowEventsOptions, WaitOptions } from "./streaming.js"
+import { ExecsResource, FilesResource, MachinesResource, OperationsResource, TasksResource } from "./resources.js"
+import type { ExecSession, ExecSpec, PageOptions, PowerAction } from "./resources.js"
+import { SnapshotVersionsResource } from "./snapshot-versions.js"
+
+export * from "./errors.js"
+export * from "./resources.js"
+export * from "./snapshot-versions.js"
+export type { ClientOptions, Fetcher } from "./transport.js"
+export type { FollowEventsOptions, WaitOptions } from "./streaming.js"
+
 export type Effect = "none" | "applied" | "partial" | "unknown"
 export type OperationState = "queued" | "dispatching" | "observing" | "succeeded" | "failed" | "cancelled" | "recovery_required"
 export type PowerState = "running" | "standby" | "hibernated" | "stopped" | "unknown"
@@ -114,6 +129,8 @@ export interface ErrorDetail {
   effect?: Effect
   retry?: string
   operation_id?: string
+  request_id?: string
+  exec_id?: string
   capability?: string
   reason_code?: string
   stage?: string
@@ -358,6 +375,9 @@ export interface Task {
   exit_code?: number | null
   origin_machine_id?: string
   origin_task_id?: string
+  binding_generation?: number
+  reason?: string
+  signal?: string
   revision?: number
   operation_id?: string
 }
@@ -529,13 +549,6 @@ export interface PlatformEvent { id: string; type: string; data: {
 export interface StreamTicket { ticket: string; protocol?: string }
 export const terminalStates = new Set<OperationState>(["succeeded", "failed", "cancelled", "recovery_required"])
 
-export class PlatformError extends Error {
-  constructor(readonly status: number, readonly detail: ErrorDetail) {
-    super(detail.message ?? `HTTP ${status}`)
-    this.name = "PlatformError"
-  }
-}
-
 const segment = encodeURIComponent
 export function machine(id: string) { return "machines/" + segment(id) }
 function packetWakeRule(id: string, source: string, transport: "tcp" | "udp", port: number) {
@@ -548,32 +561,23 @@ export function volumeSnapshot(id: string) { return "volume-snapshots/" + segmen
 export function service(id: string) { return "services/" + segment(id) }
 export function operation(id: string) { return "operations/" + segment(id) }
 
-function pause(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    signal?.throwIfAborted()
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", abort)
-      resolve()
-    }, ms)
-    const abort = () => {
-      clearTimeout(timer)
-      reject(signal?.reason)
-    }
-    signal?.addEventListener("abort", abort, { once: true })
-  })
-}
-
-function withQuery(path: string, params: Record<string, string>) {
-  return path + (path.includes("?") ? "&" : "?") + new URLSearchParams(params)
-}
-
 export class Client {
   private readonly base: URL
+  private readonly transport: FetchTransport
   private csrf?: string
+  readonly machines = new MachinesResource(this)
+  readonly operations = new OperationsResource(this)
+  readonly tasks = new TasksResource(this)
+  readonly execs = new ExecsResource(this)
+  readonly files = new FilesResource(this)
+  readonly snapshots = new SnapshotVersionsResource(this)
 
-  constructor(url: string, private readonly token?: string) {
+  constructor(url: string, private readonly token?: string, options: ClientOptions = {}) {
     this.base = new URL(url.replace(/\/$/, "") + "/v1/")
+    this.transport = new FetchTransport(options)
   }
+
+  close() { this.transport.close() }
 
   private url(path: string): URL {
     const pathname = path.split("?")[0]
@@ -594,10 +598,11 @@ export class Client {
     if (this.csrf && !["GET", "HEAD"].includes(init.method ?? "GET")) {
       headers.set("X-CSRF-Token", this.csrf)
     }
-    const response = await fetch(this.url(path), { ...init, headers, redirect: "error", credentials: "same-origin" })
+    const response = await this.transport.fetch(this.url(path), { ...init, credentials: "same-origin", headers })
     if (!response.ok) {
       const doc = await response.json().catch(() => ({}))
-      throw new PlatformError(response.status, doc?.error ?? {})
+      const detail = doc?.error && typeof doc.error === "object" ? doc.error : {}
+      throw new PlatformError(response.status, detail)
     }
     return response
   }
@@ -625,7 +630,8 @@ export class Client {
   }
 
   async logout() {
-    await this.response("auth/logout", { method: "POST" })
+    const response = await this.response("auth/logout", { method: "POST" })
+    await response.body?.cancel()
     this.csrf = undefined
   }
 
@@ -634,55 +640,73 @@ export class Client {
     return { epoch: control.control_epoch, key: crypto.randomUUID() }
   }
 
-  private async writeHeaders(options: WriteOptions): Promise<Headers> {
-    const intent = options.intent ?? await this.intent(options.signal)
-    const headers = new Headers({ "If-Control-Epoch": intent.epoch, "Idempotency-Key": intent.key })
+  private async write<T>(path: string, method: string, body: BodyInit, headers: Headers, options: WriteOptions): Promise<T> {
+    this.url(path)
+    const intent = options.intent ? { ...options.intent } : await this.intent(options.signal)
+    headers.set("If-Control-Epoch", intent.epoch)
+    headers.set("Idempotency-Key", intent.key)
     if (options.revision !== undefined) headers.set("If-Match", `"${options.revision}"`)
-    return headers
-  }
-
-  async mutate<T = Operation>(path: string, body: unknown = {}, options: WriteOptions = {}): Promise<T> {
-    const headers = await this.writeHeaders(options)
-    headers.set("Content-Type", "application/json")
-    return this.json<T>(path, {
-      method: options.method ?? "POST", headers, body: JSON.stringify(body), signal: options.signal
-    })
-  }
-
-  async upload<T = Operation>(path: string, blob: Blob, options: WriteOptions & { sha256?: string } = {}): Promise<T> {
-    const headers = await this.writeHeaders(options)
-    headers.set("Content-Type", "application/octet-stream")
-    if (options.sha256) headers.set("X-Content-SHA256", options.sha256)
-    return this.json<T>(path, { method: options.method ?? "PUT", headers, body: blob, signal: options.signal })
-  }
-
-  async waitOperation(id: string, { timeoutMs = 180000, signal, onUpdate }: {
-    timeoutMs?: number; signal?: AbortSignal; onUpdate?: (op: Operation) => void
-  } = {}): Promise<Operation> {
-    const timeout = AbortSignal.timeout(timeoutMs)
-    const observe = signal ? AbortSignal.any([signal, timeout]) : timeout
+    options.signal?.throwIfAborted()
+    const init: RequestInit & { duplex?: "half" } = { method, headers, body, signal: options.signal }
+    if (body instanceof ReadableStream) init.duplex = "half"
+    const revision = options.revision
+    let response: Response | undefined
     try {
-      for (;;) {
-        const op = await this.get<Operation>(operation(id), observe)
-        onUpdate?.(op)
-        if (terminalStates.has(op.state)) return op
-        await pause(350, observe)
-      }
+      response = await this.response(path, init)
+      if (response.status === 204) return undefined as T
+      return await response.json()
     } catch (error) {
-      if (timeout.aborted && !signal?.aborted) throw new Error(`Timed out observing operation ${id}`)
+      if (!(error instanceof PlatformError) || error.effect === "unknown" || error.code === "OUTCOME_UNKNOWN" ||
+          (!error.code && error.status >= 500)) {
+        const retry = body instanceof ReadableStream ? undefined : (signal?: AbortSignal) =>
+          this.write<T>(path, method, body, new Headers(headers), { intent, revision, signal })
+        throw new UnknownWriteError({ ...intent }, method, path, error, revision,
+          response?.headers.get("Location"), retry)
+      }
       throw error
     }
   }
 
+  async mutate<T = Operation>(path: string, body: unknown = {}, options: WriteOptions = {}): Promise<T> {
+    return this.write(path, options.method ?? "POST", JSON.stringify(body),
+      new Headers({ "Content-Type": "application/json" }), options)
+  }
+
+  async upload<T = Operation>(path: string, data: Blob | ReadableStream<Uint8Array>,
+    options: WriteOptions & { sha256?: string } = {}): Promise<T> {
+    const headers = new Headers({ "Content-Type": "application/octet-stream" })
+    if (options.sha256) headers.set("X-Content-SHA256", options.sha256)
+    return this.write(path, options.method ?? "PUT", data, headers, options)
+  }
+
+  waitOperation(id: string, options: WaitOptions<Operation> = {}): Promise<Operation> {
+    return observeUntil("operation", id, signal => this.get<Operation>(operation(id), signal),
+      op => terminalStates.has(op.state), options)
+  }
+
+  async waitOperationSuccess(id: string, options?: WaitOptions<Operation>): Promise<Operation> {
+    const op = await this.waitOperation(id, options)
+    if (op.state !== "succeeded" || op.effect === "partial" || op.effect === "unknown") {
+      throw new OperationError(op)
+    }
+    return op
+  }
+
   wait(id: string, timeoutMs?: number) { return this.waitOperation(id, { timeoutMs }) }
 
+  page<T>(path: string, { cursor = "", limit = 100, signal }: PageOptions = {}): Promise<Page<T>> {
+    return this.get<Page<T>>(withQuery(path, { limit: String(checkedInteger(limit, "limit", 1, 500)), cursor }), signal)
+  }
+
   async *pages<T>(path: string, limit = 100, signal?: AbortSignal): AsyncGenerator<T> {
+    const seen = new Set<string>()
     let cursor = ""
     do {
-      const page = await this.get<Page<T>>(withQuery(path, { limit: String(limit), cursor }), signal)
+      const page = await this.page<T>(path, { limit, cursor, signal })
       yield* page.items
-      if (page.next_cursor && page.next_cursor === cursor) throw new Error("Server did not advance cursor")
       cursor = page.next_cursor ?? ""
+      if (seen.has(cursor)) throw new Error("Server did not advance cursor")
+      seen.add(cursor)
     } while (cursor)
   }
 
@@ -713,11 +737,13 @@ export class Client {
     let id = lastEventId
     let type = "message"
     let data: string[] = []
+    let dataSize = 0
     try {
       for (;;) {
         const { value, done } = await reader.read()
         if (done) return
         pending += value
+        if (pending.length > (1 << 20)) throw new Error("Platform event line exceeds 1 MiB")
         let newline = pending.indexOf("\n")
         while (newline >= 0) {
           const line = pending.slice(0, newline).replace(/\r$/, "")
@@ -729,13 +755,18 @@ export class Client {
             }
             type = "message"
             data = []
+            dataSize = 0
           } else {
             const colon = line.indexOf(":")
             const field = colon < 0 ? line : line.slice(0, colon)
             const value = colon < 0 ? "" : line.slice(colon + 1).replace(/^ /, "")
             if (field === "id" && !value.includes("\0")) id = value
             if (field === "event") type = value
-            if (field === "data") data.push(value)
+            if (field === "data") {
+              dataSize += value.length + 1
+              if (dataSize > (1 << 20)) throw new Error("Platform event exceeds 1 MiB")
+              data.push(value)
+            }
           }
           newline = pending.indexOf("\n")
         }
@@ -746,12 +777,19 @@ export class Client {
     }
   }
 
+  followEvents(options?: FollowEventsOptions) { return followEvents(this, options) }
+
   async browserSocket(path: string, ticketPath: string, protocol: string, signal?: AbortSignal) {
     const ticket = await this.json<StreamTicket>(ticketPath, { method: "POST", signal })
-    signal?.throwIfAborted()
+    const lifetime = combineSignals(signal, this.transport.signal)
+    lifetime.throwIfAborted()
     const url = this.url(path)
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
-    return new WebSocket(url, [protocol, "ticket." + ticket.ticket])
+    const socket = new WebSocket(url, [protocol, "ticket." + ticket.ticket])
+    const close = () => socket.close()
+    lifetime.addEventListener("abort", close, { once: true })
+    socket.addEventListener("close", () => lifetime.removeEventListener("abort", close), { once: true })
+    return socket
   }
 
   socket<T>(path: string, protocol: string, connect: (url: URL, protocol: string, headers: Headers) => T): T {
@@ -963,9 +1001,21 @@ export class Client {
   private async machineMutation(id: string, suffix: string, body: object, options: MachineWriteOptions = {}) {
     const current = options.revision === undefined || options.generation === undefined
       ? await this.getMachine(id, options.signal) : undefined
-    return this.mutate(machine(id) + "/" + suffix,
+    return this.mutate(machine(id) + (suffix ? "/" + suffix : ""),
       { ...body, expected_generation: options.generation ?? current?.binding_generation },
       { ...options, revision: options.revision ?? current?.revision })
+  }
+  changePower(id: string, action: PowerAction, options?: MachineWriteOptions) {
+    return this.machineMutation(id, action, {}, options)
+  }
+  deleteMachine(id: string, options: MachineWriteOptions = {}) {
+    return this.machineMutation(id, "", {}, { ...options, method: "DELETE" })
+  }
+  startExec(id: string, spec: ExecSpec, options?: WriteOptions) {
+    return this.mutate<ExecSession>(machine(id) + "/execs", spec, options)
+  }
+  async terminateExec(id: string, signal?: AbortSignal): Promise<ExecSession> {
+    return this.json<ExecSession>("execs/" + segment(id), { method: "DELETE", signal })
   }
   standby(id: string, activityPolicy?: ActivityPolicy, options?: MachineWriteOptions) {
     return this.machineMutation(id, "standby", { activity_policy: activityPolicy }, options)
@@ -1019,3 +1069,6 @@ export class Client {
     return this.mutate(machine(id) + "/services", spec, { ...options, revision })
   }
 }
+
+/** A browser client using same-origin cookies or the provided bearer credential. */
+export class BrowserClient extends Client {}

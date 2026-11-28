@@ -1,1 +1,31 @@
-{"name":"@sandbox-platform/client","version":"0.1.0","type":"module","exports":"./dist/index.js","types":"./dist/index.d.ts","scripts":{"build":"tsc"},"devDependencies":{"typescript":"5.7.3"}}
+{
+  "name": "@sandbox-platform/client",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./browser": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "node": "./dist/node.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@types/node": "22.15.3",
+    "typescript": "5.7.3"
+  },
+  "dependencies": {
+    "undici": "6.29.1"
+  }
+}

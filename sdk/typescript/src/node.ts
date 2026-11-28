@@ -1,0 +1,64 @@
+import { createWriteStream, openAsBlob } from "node:fs"
+import { mkdtemp, rename, rm } from "node:fs/promises"
+import { dirname, join } from "node:path"
+import { Readable } from "node:stream"
+import { pipeline } from "node:stream/promises"
+import { Agent } from "undici"
+import { Client } from "./index.js"
+import { checkedInteger } from "./streaming.js"
+import type { FileUploadOptions } from "./resources.js"
+import type { ClientOptions } from "./transport.js"
+
+export * from "./index.js"
+export * from "./node-guest.js"
+
+export interface NodeClientOptions extends ClientOptions {
+  /** DNS, TCP and TLS connection deadline. Defaults to 10 seconds. */
+  connectTimeoutMs?: number
+}
+
+export class NodeClient extends Client {
+  private readonly agent?: Agent
+
+  constructor(url: string, token?: string, { connectTimeoutMs = 10000, ...options }: NodeClientOptions = {}) {
+    checkedInteger(connectTimeoutMs, "connectTimeoutMs", 1, 0x7fffffff)
+    const agent = options.fetch ? undefined : new Agent({ connect: { timeout: connectTimeoutMs } })
+    super(url, token, {
+      ...options,
+      fetch: options.fetch ?? ((url, init) => {
+        const request: RequestInit & { dispatcher?: Agent } = { ...init, dispatcher: agent }
+        return fetch(url, request)
+      }),
+    })
+    this.agent = agent
+  }
+
+  override close() {
+    super.close()
+    void this.agent?.destroy().catch(() => {})
+  }
+
+  async uploadFromPath(id: string, path: string, filename: string, options?: FileUploadOptions) {
+    options?.signal?.throwIfAborted()
+    return this.files.upload(id, path, await openAsBlob(filename), options)
+  }
+
+  async downloadToPath(id: string, path: string, filename: string, signal?: AbortSignal) {
+    const tempDir = await mkdtemp(join(dirname(filename), ".sandbox-download-"))
+    const temp = join(tempDir, "file")
+    try {
+      const response = await this.files.download(id, path, signal)
+      if (response.body) {
+        await pipeline(Readable.fromWeb(response.body as import("node:stream/web").ReadableStream),
+          createWriteStream(temp, { mode: 0o600 }), { signal })
+      } else {
+        const { writeFile } = await import("node:fs/promises")
+        await writeFile(temp, "", { mode: 0o600, signal })
+      }
+      signal?.throwIfAborted()
+      await rename(temp, filename)
+    } finally {
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  }
+}

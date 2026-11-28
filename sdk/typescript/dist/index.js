@@ -1,14 +1,12 @@
+import { combineSignals, FetchTransport, pause } from "./transport.js";
+import { OperationError, PlatformError, UnknownWriteError } from "./errors.js";
+import { checkedInteger, followEvents, observeUntil, query as withQuery } from "./streaming.js";
+import { ExecsResource, FilesResource, MachinesResource, OperationsResource, TasksResource } from "./resources.js";
+import { SnapshotVersionsResource } from "./snapshot-versions.js";
+export * from "./errors.js";
+export * from "./resources.js";
+export * from "./snapshot-versions.js";
 export const terminalStates = new Set(["succeeded", "failed", "cancelled", "recovery_required"]);
-export class PlatformError extends Error {
-    status;
-    detail;
-    constructor(status, detail) {
-        super(detail.message ?? `HTTP ${status}`);
-        this.status = status;
-        this.detail = detail;
-        this.name = "PlatformError";
-    }
-}
 const segment = encodeURIComponent;
 export function machine(id) { return "machines/" + segment(id); }
 function packetWakeRule(id, source, transport, port) {
@@ -20,31 +18,23 @@ export function volume(id) { return "volumes/" + segment(id); }
 export function volumeSnapshot(id) { return "volume-snapshots/" + segment(id); }
 export function service(id) { return "services/" + segment(id); }
 export function operation(id) { return "operations/" + segment(id); }
-function pause(ms, signal) {
-    return new Promise((resolve, reject) => {
-        signal?.throwIfAborted();
-        const timer = setTimeout(() => {
-            signal?.removeEventListener("abort", abort);
-            resolve();
-        }, ms);
-        const abort = () => {
-            clearTimeout(timer);
-            reject(signal?.reason);
-        };
-        signal?.addEventListener("abort", abort, { once: true });
-    });
-}
-function withQuery(path, params) {
-    return path + (path.includes("?") ? "&" : "?") + new URLSearchParams(params);
-}
 export class Client {
     token;
     base;
+    transport;
     csrf;
-    constructor(url, token) {
+    machines = new MachinesResource(this);
+    operations = new OperationsResource(this);
+    tasks = new TasksResource(this);
+    execs = new ExecsResource(this);
+    files = new FilesResource(this);
+    snapshots = new SnapshotVersionsResource(this);
+    constructor(url, token, options = {}) {
         this.token = token;
         this.base = new URL(url.replace(/\/$/, "") + "/v1/");
+        this.transport = new FetchTransport(options);
     }
+    close() { this.transport.close(); }
     url(path) {
         const pathname = path.split("?")[0];
         if (!pathname || pathname.startsWith("/") || /[:\\]/.test(pathname) ||
@@ -64,10 +54,11 @@ export class Client {
         if (this.csrf && !["GET", "HEAD"].includes(init.method ?? "GET")) {
             headers.set("X-CSRF-Token", this.csrf);
         }
-        const response = await fetch(this.url(path), { ...init, headers, redirect: "error", credentials: "same-origin" });
+        const response = await this.transport.fetch(this.url(path), { ...init, credentials: "same-origin", headers });
         if (!response.ok) {
             const doc = await response.json().catch(() => ({}));
-            throw new PlatformError(response.status, doc?.error ?? {});
+            const detail = doc?.error && typeof doc.error === "object" ? doc.error : {};
+            throw new PlatformError(response.status, detail);
         }
         return response;
     }
@@ -91,61 +82,75 @@ export class Client {
         return login;
     }
     async logout() {
-        await this.response("auth/logout", { method: "POST" });
+        const response = await this.response("auth/logout", { method: "POST" });
+        await response.body?.cancel();
         this.csrf = undefined;
     }
     async intent(signal) {
         const control = await this.control(signal);
         return { epoch: control.control_epoch, key: crypto.randomUUID() };
     }
-    async writeHeaders(options) {
-        const intent = options.intent ?? await this.intent(options.signal);
-        const headers = new Headers({ "If-Control-Epoch": intent.epoch, "Idempotency-Key": intent.key });
+    async write(path, method, body, headers, options) {
+        this.url(path);
+        const intent = options.intent ? { ...options.intent } : await this.intent(options.signal);
+        headers.set("If-Control-Epoch", intent.epoch);
+        headers.set("Idempotency-Key", intent.key);
         if (options.revision !== undefined)
             headers.set("If-Match", `"${options.revision}"`);
-        return headers;
-    }
-    async mutate(path, body = {}, options = {}) {
-        const headers = await this.writeHeaders(options);
-        headers.set("Content-Type", "application/json");
-        return this.json(path, {
-            method: options.method ?? "POST", headers, body: JSON.stringify(body), signal: options.signal
-        });
-    }
-    async upload(path, blob, options = {}) {
-        const headers = await this.writeHeaders(options);
-        headers.set("Content-Type", "application/octet-stream");
-        if (options.sha256)
-            headers.set("X-Content-SHA256", options.sha256);
-        return this.json(path, { method: options.method ?? "PUT", headers, body: blob, signal: options.signal });
-    }
-    async waitOperation(id, { timeoutMs = 180000, signal, onUpdate } = {}) {
-        const timeout = AbortSignal.timeout(timeoutMs);
-        const observe = signal ? AbortSignal.any([signal, timeout]) : timeout;
+        options.signal?.throwIfAborted();
+        const init = { method, headers, body, signal: options.signal };
+        if (body instanceof ReadableStream)
+            init.duplex = "half";
+        const revision = options.revision;
+        let response;
         try {
-            for (;;) {
-                const op = await this.get(operation(id), observe);
-                onUpdate?.(op);
-                if (terminalStates.has(op.state))
-                    return op;
-                await pause(350, observe);
-            }
+            response = await this.response(path, init);
+            if (response.status === 204)
+                return undefined;
+            return await response.json();
         }
         catch (error) {
-            if (timeout.aborted && !signal?.aborted)
-                throw new Error(`Timed out observing operation ${id}`);
+            if (!(error instanceof PlatformError) || error.effect === "unknown" || error.code === "OUTCOME_UNKNOWN" ||
+                (!error.code && error.status >= 500)) {
+                const retry = body instanceof ReadableStream ? undefined : (signal) => this.write(path, method, body, new Headers(headers), { intent, revision, signal });
+                throw new UnknownWriteError({ ...intent }, method, path, error, revision, response?.headers.get("Location"), retry);
+            }
             throw error;
         }
     }
+    async mutate(path, body = {}, options = {}) {
+        return this.write(path, options.method ?? "POST", JSON.stringify(body), new Headers({ "Content-Type": "application/json" }), options);
+    }
+    async upload(path, data, options = {}) {
+        const headers = new Headers({ "Content-Type": "application/octet-stream" });
+        if (options.sha256)
+            headers.set("X-Content-SHA256", options.sha256);
+        return this.write(path, options.method ?? "PUT", data, headers, options);
+    }
+    waitOperation(id, options = {}) {
+        return observeUntil("operation", id, signal => this.get(operation(id), signal), op => terminalStates.has(op.state), options);
+    }
+    async waitOperationSuccess(id, options) {
+        const op = await this.waitOperation(id, options);
+        if (op.state !== "succeeded" || op.effect === "partial" || op.effect === "unknown") {
+            throw new OperationError(op);
+        }
+        return op;
+    }
     wait(id, timeoutMs) { return this.waitOperation(id, { timeoutMs }); }
+    page(path, { cursor = "", limit = 100, signal } = {}) {
+        return this.get(withQuery(path, { limit: String(checkedInteger(limit, "limit", 1, 500)), cursor }), signal);
+    }
     async *pages(path, limit = 100, signal) {
+        const seen = new Set();
         let cursor = "";
         do {
-            const page = await this.get(withQuery(path, { limit: String(limit), cursor }), signal);
+            const page = await this.page(path, { limit, cursor, signal });
             yield* page.items;
-            if (page.next_cursor && page.next_cursor === cursor)
-                throw new Error("Server did not advance cursor");
             cursor = page.next_cursor ?? "";
+            if (seen.has(cursor))
+                throw new Error("Server did not advance cursor");
+            seen.add(cursor);
         } while (cursor);
     }
     async *taskOutput(id, stream = "stdout", offset = 0, signal) {
@@ -177,12 +182,15 @@ export class Client {
         let id = lastEventId;
         let type = "message";
         let data = [];
+        let dataSize = 0;
         try {
             for (;;) {
                 const { value, done } = await reader.read();
                 if (done)
                     return;
                 pending += value;
+                if (pending.length > (1 << 20))
+                    throw new Error("Platform event line exceeds 1 MiB");
                 let newline = pending.indexOf("\n");
                 while (newline >= 0) {
                     const line = pending.slice(0, newline).replace(/\r$/, "");
@@ -194,6 +202,7 @@ export class Client {
                         }
                         type = "message";
                         data = [];
+                        dataSize = 0;
                     }
                     else {
                         const colon = line.indexOf(":");
@@ -203,8 +212,12 @@ export class Client {
                             id = value;
                         if (field === "event")
                             type = value;
-                        if (field === "data")
+                        if (field === "data") {
+                            dataSize += value.length + 1;
+                            if (dataSize > (1 << 20))
+                                throw new Error("Platform event exceeds 1 MiB");
                             data.push(value);
+                        }
                     }
                     newline = pending.indexOf("\n");
                 }
@@ -215,12 +228,18 @@ export class Client {
             reader.releaseLock();
         }
     }
+    followEvents(options) { return followEvents(this, options); }
     async browserSocket(path, ticketPath, protocol, signal) {
         const ticket = await this.json(ticketPath, { method: "POST", signal });
-        signal?.throwIfAborted();
+        const lifetime = combineSignals(signal, this.transport.signal);
+        lifetime.throwIfAborted();
         const url = this.url(path);
         url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-        return new WebSocket(url, [protocol, "ticket." + ticket.ticket]);
+        const socket = new WebSocket(url, [protocol, "ticket." + ticket.ticket]);
+        const close = () => socket.close();
+        lifetime.addEventListener("abort", close, { once: true });
+        socket.addEventListener("close", () => lifetime.removeEventListener("abort", close), { once: true });
+        return socket;
     }
     socket(path, protocol, connect) {
         if (!this.token)
@@ -435,7 +454,19 @@ export class Client {
     async machineMutation(id, suffix, body, options = {}) {
         const current = options.revision === undefined || options.generation === undefined
             ? await this.getMachine(id, options.signal) : undefined;
-        return this.mutate(machine(id) + "/" + suffix, { ...body, expected_generation: options.generation ?? current?.binding_generation }, { ...options, revision: options.revision ?? current?.revision });
+        return this.mutate(machine(id) + (suffix ? "/" + suffix : ""), { ...body, expected_generation: options.generation ?? current?.binding_generation }, { ...options, revision: options.revision ?? current?.revision });
+    }
+    changePower(id, action, options) {
+        return this.machineMutation(id, action, {}, options);
+    }
+    deleteMachine(id, options = {}) {
+        return this.machineMutation(id, "", {}, { ...options, method: "DELETE" });
+    }
+    startExec(id, spec, options) {
+        return this.mutate(machine(id) + "/execs", spec, options);
+    }
+    async terminateExec(id, signal) {
+        return this.json("execs/" + segment(id), { method: "DELETE", signal });
     }
     standby(id, activityPolicy, options) {
         return this.machineMutation(id, "standby", { activity_policy: activityPolicy }, options);
@@ -487,4 +518,7 @@ export class Client {
         const revision = options.revision ?? (await this.getMachine(id, options.signal)).revision;
         return this.mutate(machine(id) + "/services", spec, { ...options, revision });
     }
+}
+/** A browser client using same-origin cookies or the provided bearer credential. */
+export class BrowserClient extends Client {
 }

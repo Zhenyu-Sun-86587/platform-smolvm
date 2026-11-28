@@ -1,0 +1,16 @@
+import { Client } from "./index.js";
+import type { FileUploadOptions } from "./resources.js";
+import type { ClientOptions } from "./transport.js";
+export * from "./index.js";
+export * from "./node-guest.js";
+export interface NodeClientOptions extends ClientOptions {
+    /** DNS, TCP and TLS connection deadline. Defaults to 10 seconds. */
+    connectTimeoutMs?: number;
+}
+export declare class NodeClient extends Client {
+    private readonly agent?;
+    constructor(url: string, token?: string, { connectTimeoutMs, ...options }?: NodeClientOptions);
+    close(): void;
+    uploadFromPath(id: string, path: string, filename: string, options?: FileUploadOptions): Promise<import("./index.js").GuestFileUpload>;
+    downloadToPath(id: string, path: string, filename: string, signal?: AbortSignal): Promise<void>;
+}
