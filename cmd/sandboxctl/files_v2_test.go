@@ -75,7 +75,8 @@ func TestFilesV2RecursiveCopyNegotiatesGuestHomeAndPreservesBasename(t *testing.
 		if got := strings.Join(members, ","); got != "tree,tree/binary,tree/empty" {
 			t.Errorf("archive members = %q", got)
 		}
-		_, _ = io.WriteString(w, `{"state":"completed","id":"original-copy"}`)
+		_ = json.NewEncoder(w).Encode(map[string]any{"state": "completed", "id": receiptID,
+			"bytes": len(body), "sha256": hex.EncodeToString(hash[:])})
 	})
 	server := httptest.NewServer(mux)
 	defer server.Close()

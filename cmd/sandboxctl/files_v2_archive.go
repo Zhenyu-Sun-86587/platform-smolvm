@@ -239,15 +239,20 @@ func (c *client) fileV2Read(cmd *cobra.Command, endpoint, output string, replace
 	}
 	defer response.Body.Close()
 	if output == "-" {
-		_, err := io.Copy(cmd.OutOrStdout(), response.Body)
-		return err
+		return fileV2VerifyDownload(response, func(source io.Reader) error {
+			_, err := io.Copy(cmd.OutOrStdout(), source)
+			return err
+		})
 	}
 	f, err := os.CreateTemp(filepath.Dir(output), ".sandboxctl-file-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	_, copyErr := io.Copy(f, response.Body)
+	copyErr := fileV2VerifyDownload(response, func(source io.Reader) error {
+		_, err := io.Copy(f, source)
+		return err
+	})
 	if err := errors.Join(copyErr, f.Close()); err != nil {
 		return err
 	}
@@ -274,11 +279,33 @@ func (c *client) fileV2DownloadArchive(cmd *cobra.Command, endpoint, output, bas
 		return err
 	}
 	defer response.Body.Close()
-	if err := fileV2ExtractTar(response.Body, stage, basename); err != nil {
+	if err := fileV2VerifyDownload(response, func(source io.Reader) error {
+		return fileV2ExtractTar(source, stage, basename)
+	}); err != nil {
 		return err
 	}
 	incoming := filepath.Join(stage, basename)
 	return publishFilesV2Directory(incoming, output, replace)
+}
+
+func fileV2VerifyDownload(response *http.Response, consume func(io.Reader) error) error {
+	hash := sha256.New()
+	source := io.TeeReader(response.Body, hash)
+	if err := consume(source); err != nil {
+		return err
+	}
+	// A tar reader can finish before the HTTP stream publishes its trailer.
+	if _, err := io.Copy(io.Discard, source); err != nil {
+		return err
+	}
+	expected := response.Trailer.Get("X-Content-SHA256")
+	if expected == "" {
+		expected = response.Header.Get("X-Content-SHA256")
+	}
+	if expected == "" || hex.EncodeToString(hash.Sum(nil)) != expected {
+		return errors.New("the download did not match the Guest SHA-256 receipt")
+	}
+	return nil
 }
 
 func fileV2ArchiveMember(root, name string) bool {

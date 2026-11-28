@@ -37,6 +37,8 @@ type fileV2Transfer struct {
 	State   string `json:"state"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	Bytes   *int64 `json:"bytes"`
+	SHA256  string `json:"sha256"`
 }
 
 func filesV2Base(id string) string { return res("machines", id) + "/files/v2" }
@@ -87,7 +89,16 @@ func (caps fileV2Capabilities) target(value string) (string, error) {
 }
 
 func (c *client) filesV2Machine(ctx context.Context, ref string) (machine, fileV2Capabilities, error) {
-	m, err := c.machine(ctx, ref)
+	var m machine
+	var err error
+	if c.http != nil {
+		if _, guest := c.http.Transport.(*guestRelayTransport); guest {
+			m.ID, err = c.machineID(ctx, ref)
+		}
+	}
+	if m.ID == "" && err == nil {
+		m, err = c.machine(ctx, ref)
+	}
 	if err != nil {
 		return m, fileV2Capabilities{}, err
 	}
@@ -131,8 +142,8 @@ func (c *client) addFilesV2(group *cobra.Command) {
 			options := map[string]string{}
 			switch operation {
 			case "list":
-				if limit < 1 || limit > 500 {
-					return errors.New("--limit must be between 1 and 500")
+				if limit < 1 || limit > 200 {
+					return errors.New("--limit must be between 1 and 200")
 				}
 				options["cursor"], options["limit"] = cursor, strconv.Itoa(limit)
 			case "stat", "exists":
@@ -300,16 +311,16 @@ func (c *client) fileV2Mutate(cmd *cobra.Command, m machine, method, target stri
 			endpoint := filesV2Base(m.ID) + "/" + res("transfers", transferID)
 			if reply, cancelErr := c.request(ctx, http.MethodDelete, endpoint, nil, intent); cancelErr == nil {
 				defer reply.Body.Close()
-				return c.fileV2Report(cmd, reply.Body, transferID)
+				return c.fileV2Report(cmd, reply.Body, transferID, headers)
 			}
 		}
 		return fmt.Errorf("file transfer %s outcome requires reconciliation with files status %s %s: %w", transferID, m.ID, transferID, err)
 	}
 	defer resp.Body.Close()
-	return c.fileV2Report(cmd, resp.Body, transferID)
+	return c.fileV2Report(cmd, resp.Body, transferID, headers)
 }
 
-func (c *client) fileV2Report(cmd *cobra.Command, body io.Reader, transferID string) error {
+func (c *client) fileV2Report(cmd *cobra.Command, body io.Reader, transferID string, headers http.Header) error {
 	var raw json.RawMessage
 	if err := json.NewDecoder(body).Decode(&raw); err != nil {
 		return fmt.Errorf("read file transfer %s receipt: %w", transferID, err)
@@ -320,6 +331,12 @@ func (c *client) fileV2Report(cmd *cobra.Command, body io.Reader, transferID str
 	}
 	if transfer.ID != transferID {
 		return fmt.Errorf("file transfer %s returned an unmatched receipt", transferID)
+	}
+	if transfer.State == "completed" && headers.Get("X-Content-SHA256") != "" {
+		size, err := strconv.ParseInt(headers.Get("X-File-Size"), 10, 64)
+		if err != nil || transfer.Bytes == nil || *transfer.Bytes != size || transfer.SHA256 != headers.Get("X-Content-SHA256") {
+			return fmt.Errorf("file transfer %s returned a receipt that does not match the uploaded bytes", transferID)
+		}
 	}
 	if err := c.print(cmd, raw); err != nil {
 		return err
