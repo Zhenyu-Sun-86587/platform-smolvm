@@ -88,6 +88,9 @@ func (s *Server) RegisterGitCredentialRoute(mux *http.ServeMux, service *account
 		if current.Account == nil || current.Account.Ref != resolved.Account.Ref {
 			return registry.ErrConflict
 		}
+		if current.Account.Status == "expired" || current.Account.Status == "reauth_required" {
+			return accountError(accounts.ErrReauth)
+		}
 		return write(w, http.StatusOK, gitcredentials.Response{Username: username, Password: credential.Token})
 	}))
 }

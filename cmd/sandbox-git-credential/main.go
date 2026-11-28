@@ -110,8 +110,10 @@ func runGH(ctx context.Context, client gitcredentials.Client, args []string) err
 	if (host != "" && !strings.EqualFold(host, "github.com")) || os.Getenv("GH_TOKEN") != "" || os.Getenv("GITHUB_TOKEN") != "" {
 		return replace("gh", args, os.Environ())
 	}
-	status := exec.Command("gh", "auth", "status", "--hostname", "github.com", "--active")
-	if status.Run() == nil {
+	// gh can check its local credential store without validating an external
+	// account. With no output streams attached, the probe discards the token.
+	native := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", "github.com")
+	if native.Run() == nil {
 		return replace("gh", args, os.Environ())
 	}
 	// The managed token is for normal github.com commands. Native account

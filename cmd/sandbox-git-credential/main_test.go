@@ -133,7 +133,12 @@ func TestGitCredentialHelperWithLocalRelay(t *testing.T) {
 
 	gh := filepath.Join(dir, "gh")
 	if err := os.WriteFile(gh, []byte(`#!/bin/sh
-if [ "$1 $2" = 'auth status' ]; then exit 1; fi
+if [ "$1 $2" = 'auth token' ]; then
+    test "$FIXTURE_NATIVE_LOGIN" = 1 || exit 1
+    printf '%s
+' 'fixture-native-secret'
+    exit 0
+fi
 test "$GH_TOKEN" = "$EXPECT_GH_TEST_TOKEN" || exit 2
 printf '%s\n' 'scope checked'
 `), 0700); err != nil {
@@ -143,6 +148,11 @@ printf '%s\n' 'scope checked'
 	t.Setenv("EXPECT_GH_TEST_TOKEN", secret)
 	if out := run("", helper, "gh", "repo", "view", "owner/repo"); out != "scope checked\n" || ghCalls.Load() != 1 {
 		t.Fatal("gh did not receive the selected credential in its environment")
+	}
+	t.Setenv("FIXTURE_NATIVE_LOGIN", "1")
+	t.Setenv("EXPECT_GH_TEST_TOKEN", "")
+	if out := run("", helper, "gh", "repo", "view", "owner/repo"); out != "scope checked\n" || ghCalls.Load() != 1 {
+		t.Fatal("managed selection overrode the native gh credential")
 	}
 	t.Setenv("GH_TOKEN", "fixture-independent")
 	t.Setenv("EXPECT_GH_TEST_TOKEN", "fixture-independent")
