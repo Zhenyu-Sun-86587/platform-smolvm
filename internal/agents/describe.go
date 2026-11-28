@@ -52,7 +52,8 @@ func describeAutomation(parent context.Context, out io.Writer) error {
 		"cwd": cwd, "ephemeral": true, "approvalPolicy": "never", "sandbox": "read-only",
 		"developerInstructions": automationdocs.Instructions, "dynamicTools": []any{},
 		"config": map[string]any{
-			"features":    map[string]bool{"shell_tool": false, "unified_exec": false, "apps": false, "multi_agent": false},
+			"features": map[string]bool{"shell_tool": false, "unified_exec": false, "apps": false, "multi_agent": false,
+				"view_image": false, "goals": false, "image_generation": false, "default_mode_request_user_input": false},
 			"mcp_servers": map[string]any{}, "web_search": "disabled",
 		},
 	}

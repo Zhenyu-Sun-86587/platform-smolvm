@@ -106,7 +106,7 @@ func (s *Server) renameAutomationDescription(w http.ResponseWriter, r *http.Requ
 			_, err = tx.ExecContext(ctx, `INSERT INTO automation_display_names (job_id,name) VALUES (?,?)
 				ON CONFLICT(job_id) DO UPDATE SET name=excluded.name`, job.ID, input.Name)
 		}
-		return registry.MutationResult{MachineID: job.MachineID, Response: lifecycle.JSON(input)}, err
+		return registry.MutationResult{Response: lifecycle.JSON(input)}, err
 	})
 	if err != nil {
 		return err

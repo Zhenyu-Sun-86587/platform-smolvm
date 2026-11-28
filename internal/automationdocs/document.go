@@ -66,7 +66,7 @@ var (
 	tokens         = regexp.MustCompile(`\b(?:(?:sk-(?:proj-|svcacct-|ant-api[0-9]+-)?|gh[pousr]_|github_pat_|xox[baprs]-|sbg_|sba_|sbp_|hf_|npm_|AIza)[A-Za-z0-9_-]{8,}|(?:AKIA|ASIA)[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b`)
 	headers        = regexp.MustCompile(`(?i)(\b(?:bearer|basic)\s+)[A-Za-z0-9_=+./-]{8,}`)
 	urlPasswords   = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^\s:/@"']+:)[^\s/@"']+(@)`)
-	assignedString = regexp.MustCompile("(?is)(\\b[\\w.-]*(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|credential|authorization)[\\w.-]*\\s*[\"']?\\s*[:=]\\s*)(?:\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|`(?:\\\\.|[^`\\\\])*`)")
+	assignedString = regexp.MustCompile("(?is)(\\b[\\w.-]*(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|credential|authorization)[\\w.-]*\\s*[\"']?\\s*(?::\\s*[A-Za-z][\\w.<>\\[\\]{}| &?]*\\s*=|[:=])\\s*)(?:\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|`(?:\\\\.|[^`\\\\])*`)")
 	validNode      = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$`)
 	SourceHash     = regexp.MustCompile(`^[a-f0-9]{64}$`)
 )

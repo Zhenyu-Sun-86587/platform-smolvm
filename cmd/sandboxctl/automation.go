@@ -82,7 +82,7 @@ func (c *client) automationCommand() *cobra.Command {
 			return c.show(cmd, res(automationJobsPath, args[0]))
 		}))
 	for _, action := range []struct{ name, help, method, suffix string }{
-		{"stop", "Pause a Job and keep its record", http.MethodPost, "/stop"},
+		{"stop", "Stop a Job and keep its record", http.MethodPost, "/stop"},
 		{"restart", "Restart a Job using the current Guest file", http.MethodPost, "/restart"},
 		{"remove", "Remove a Job and its registrations", http.MethodDelete, ""},
 	} {
@@ -157,7 +157,7 @@ func (c *client) runAutomation(cmd *cobra.Command, which, entry string, args []s
 	raw, headers, err := c.automationMutation(cmd, http.MethodPost, target, input, machine.Revision)
 	if err != nil {
 		var response *apiError
-		if headers != nil && (!errors.As(err, &response) || response.Status >= 500 || response.Detail.Effect == "unknown") {
+		if !c.jsonOutput && headers != nil && (!errors.As(err, &response) || response.Status >= 500 || response.Detail.Effect == "unknown") {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Recover the run with sandboxctl run receipt %s --machine %s\n", input.RequestID, machine.ID)
 		}
 		return err
@@ -192,8 +192,14 @@ func (c *client) runAutomation(cmd *cobra.Command, which, entry string, args []s
 				fmt.Fprintln(cmd.ErrOrStderr(), run.Error)
 			}
 			for _, binding := range run.Bindings {
+				alias := binding.Alias
+				if alias == "" {
+					alias = "default account"
+				}
 				if binding.AuthorizationURL != "" {
-					fmt.Fprintf(cmd.ErrOrStderr(), "Authorize %s (%s) at %s\n", binding.Toolkit, binding.Alias, binding.AuthorizationURL)
+					fmt.Fprintf(cmd.ErrOrStderr(), "Authorize %s (%s) at %s\n", binding.Toolkit, alias, binding.AuthorizationURL)
+				} else if run.State == "blocked" {
+					fmt.Fprintf(cmd.ErrOrStderr(), "Connection required for %s (%s)\n", binding.Toolkit, alias)
 				}
 			}
 			fmt.Fprintln(cmd.ErrOrStderr(), "sandboxctl run logs "+run.JobID+" --follow")
@@ -238,24 +244,40 @@ func (c *client) runAutomation(cmd *cobra.Command, which, entry string, args []s
 func (c *client) automationJobs() *cobra.Command {
 	var machine string
 	cmd := sub("jobs", "List persisted Automation Jobs", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
-		target := automationJobsPath
+		query := url.Values{"limit": {"100"}}
 		if machine != "" {
 			id, err := c.machineID(cmd.Context(), machine)
 			if err != nil {
 				return err
 			}
-			target += "?" + url.Values{"machine_id": {id}}.Encode()
+			query.Set("machine_id", id)
+		}
+		items := []json.RawMessage{}
+		for {
+			var page struct {
+				Items []json.RawMessage `json:"items"`
+				Next  string            `json:"next_cursor"`
+			}
+			if err := c.get(cmd.Context(), automationJobsPath+"?"+query.Encode(), &page); err != nil {
+				return err
+			}
+			items = append(items, page.Items...)
+			if page.Next == "" {
+				break
+			}
+			if page.Next == query.Get("cursor") {
+				return errors.New("the Automation Job listing cursor did not advance")
+			}
+			query.Set("cursor", page.Next)
 		}
 		if c.jsonOutput {
-			return c.show(cmd, target)
+			return c.print(cmd, map[string]any{"items": items})
 		}
-		var list struct {
-			Items []automationCLIRecord `json:"items"`
-		}
-		if err := c.get(cmd.Context(), target, &list); err != nil {
-			return err
-		}
-		for _, job := range list.Items {
+		for _, raw := range items {
+			var job automationCLIRecord
+			if err := json.Unmarshal(raw, &job); err != nil {
+				return err
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\t%d\n", job.ID, job.State, job.MachineID, job.EntryPath, job.Generation)
 		}
 		return nil
