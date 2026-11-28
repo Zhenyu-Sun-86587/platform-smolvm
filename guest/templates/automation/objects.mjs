@@ -62,7 +62,10 @@ export function openObjects(filename = "/var/lib/sandbox-automation/objects.sqli
         }
       }
       return new Proxy(Object.create(null), {
-        get: (_, key) => typeof key === "symbol" ? undefined : snapshot()[key],
+        get: (_, key) => {
+          const body = snapshot()
+          return Object.hasOwn(body, key) ? body[key] : undefined
+        },
         set: (_, key, value) => write(key, value, false),
         deleteProperty: (_, key) => write(key, undefined, true),
         ownKeys: () => Object.keys(snapshot()),

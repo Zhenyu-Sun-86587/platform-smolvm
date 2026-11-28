@@ -453,7 +453,7 @@ func (s *Server) cancelAutomationTask(ctx context.Context, binding registry.Bind
 		return nil
 	}
 	zero := 0
-	reply, err := s.Call(ctx, binding, tasks.Request{Method: "cancel", TaskID: run.TaskID, GraceSeconds: &zero})
+	reply, err := s.Call(ctx, binding, tasks.Request{Method: "cancel", TaskID: run.TaskID, GraceSeconds: &zero, OperationID: "automation_cancel_" + run.ID})
 	var refusal *tasks.RPCError
 	if errors.As(err, &refusal) && refusal.Code == "NOT_FOUND" {
 		return nil

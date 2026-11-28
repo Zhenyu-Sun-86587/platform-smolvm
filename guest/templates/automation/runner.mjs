@@ -41,7 +41,7 @@ function installLoader() {
       const result = ts.transpileModule(Buffer.from(current.source).toString(), { fileName: filename, compilerOptions: {
         module: commonJS ? ts.ModuleKind.CommonJS : ts.ModuleKind.ESNext,
         target: ts.ScriptTarget.ESNext, jsx: ts.JsxEmit.ReactJSX, inlineSourceMap: true, inlineSources: true,
-        isolatedModules: true, verbatimModuleSyntax: !commonJS,
+        isolatedModules: true,
       } })
       return { format: commonJS ? "commonjs" : "module", source: result.outputText, shortCircuit: true }
     },
