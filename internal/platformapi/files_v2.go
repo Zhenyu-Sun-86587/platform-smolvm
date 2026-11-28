@@ -38,10 +38,11 @@ var fileV2Endpoints = []fileV2Route{
 }
 
 type fileV2Authority struct {
-	principal auth.Principal
-	access    func(context.Context) (registry.Binding, func(), error)
-	check     func(context.Context) error
-	admit     func(context.Context, *sql.Tx) error
+	principal  auth.Principal
+	guestGrant string
+	access     func(context.Context) (registry.Binding, func(), error)
+	check      func(context.Context) error
+	admit      func(context.Context, *sql.Tx) error
 }
 
 func (s *Server) fileV2Routes() {
@@ -86,7 +87,7 @@ func (s *Server) serveFileV2(w http.ResponseWriter, r *http.Request, endpoint fi
 		return err
 	}
 	defer release()
-	if endpoint.suffix == "/capabilities" && !nativeFileBinding(binding) {
+	if endpoint.suffix == "/capabilities" && access.guestGrant == "" && !nativeFileBinding(binding) {
 		return write(w, 200, guestfiles.V2Capabilities{
 			Version: 1, Operations: []string{"list", "read", "write"}, MaxUploadBytes: uploadLimit,
 		})

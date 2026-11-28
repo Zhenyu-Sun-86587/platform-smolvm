@@ -66,8 +66,12 @@ type fileV2ActiveTransfer struct {
 	cancelling atomic.Bool
 }
 
-func fileV2Scope(machine string) string {
-	return "POST /v1/machines/" + url.PathEscape(machine) + "/files/v2/transfers"
+func fileV2Scope(machine, guestGrant string) string {
+	scope := "POST /v1/machines/" + url.PathEscape(machine) + "/files/v2/transfers"
+	if guestGrant != "" {
+		scope += "/guest-grants/" + url.PathEscape(guestGrant)
+	}
+	return scope
 }
 
 func (s *Server) fileV2Epoch(r *http.Request) (string, error) {
@@ -103,7 +107,7 @@ func (s *Server) observeFileV2(w http.ResponseWriter, r *http.Request, access fi
 	if err != nil {
 		return err
 	}
-	key := fileV2TransferKey{s, epoch, access.principal.ID, fileV2Scope(r.PathValue("machine")), id}
+	key := fileV2TransferKey{s, epoch, access.principal.ID, fileV2Scope(r.PathValue("machine"), access.guestGrant), id}
 	var raw []byte
 	err = s.DB.ReadDB().QueryRowContext(r.Context(), `SELECT response_json FROM idempotency
 		WHERE control_epoch=? AND principal_id=? AND scope=? AND key=? AND operation_id IS NULL`,
@@ -246,7 +250,7 @@ func (s *Server) mutateFileV2(w http.ResponseWriter, r *http.Request, endpoint f
 	env := envelope(r, access.principal, intent)
 	env.Epoch = epoch
 	machine := r.PathValue("machine")
-	env.Scope = fileV2Scope(machine)
+	env.Scope = fileV2Scope(machine, access.guestGrant)
 	if env.Key == "" {
 		env.Key, err = registry.NewID("file_")
 		if err != nil {
