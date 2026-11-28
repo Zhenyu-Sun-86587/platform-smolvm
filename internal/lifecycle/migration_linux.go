@@ -2,12 +2,10 @@ package lifecycle
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
-	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	wc "sandbox-platform/internal/runtime/workerclient"
@@ -17,7 +15,6 @@ const (
 	migrationSourceHeld     = "source_held"
 	migrationGuestRebind    = "guest_rebind"
 	migrationNetworkReady   = "network_ready"
-	migrationNetworkFence   = "network_fence"
 	migrationNetworkDrain   = "network_withdrawal"
 	migrationNetworkPublish = "network_publish"
 )
@@ -79,8 +76,30 @@ func (e *Engine) driveMigration(ctx context.Context, op registry.Operation) erro
 	if record.Phase == registry.MigrationAborting && !record.Evidence.SourceMayBeHeld && !record.Evidence.TargetMayExist {
 		return d.finishAbort(ctx)
 	}
-	// Replay remote steps against the original Worker pair. Source and target
-	// adapters are resolved by the ticket even after the current owner changes.
+	// After the decision, all activation and repair use the committed target
+	// directly. The retired source is contacted only for final cleanup.
+	if record.Decision == "target" {
+		endpoint := record.Ticket.Target
+		if record.Phase == rt.MigrationFinalizeSource {
+			endpoint = record.Ticket.Source
+		}
+		adapter, err := e.ForBinding(migrationBinding(endpoint))
+		if err != nil {
+			return d.fail(ctx, err)
+		}
+		control, ok := adapter.(rt.MigrationControl)
+		if !ok {
+			return d.fail(ctx, rt.ErrUnsupported)
+		}
+		if endpoint == record.Ticket.Target {
+			d.target = adapter
+		} else {
+			d.source = adapter
+		}
+		d.pair = control
+		return d.advance(ctx)
+	}
+
 	d.source, err = e.ForBinding(migrationBinding(record.Ticket.Source))
 	if err != nil {
 		return d.fail(ctx, err)
@@ -119,10 +138,19 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 		}
 		return d.save(ctx, rt.MigrationPreflightTarget)
 	case rt.MigrationPreflightTarget:
-		if err := d.checkColdBootEnvironment(ctx); err != nil {
+		if frozen, err := d.freezeMigrationBoot(ctx); err != nil {
 			return d.fail(ctx, err)
+		} else if frozen {
+			if err := d.save(ctx, rt.MigrationPreflightTarget); err != nil {
+				d.releaseMigrationBootEnvironment()
+				return err
+			}
+			return nil
 		}
 		if err := d.worker(ctx, rt.MigrationPreflightTarget); err != nil {
+			return d.fail(ctx, err)
+		}
+		if err := d.checkMigrationBootPreflight(); err != nil {
 			return d.fail(ctx, err)
 		}
 		d.record.Evidence.SourceMayBeHeld = true
@@ -148,13 +176,22 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 			return d.save(ctx, migrationNetworkReady)
 		}
 		return d.save(ctx, rt.MigrationFenceSource)
-	case migrationNetworkReady, migrationNetworkFence, migrationNetworkDrain, migrationNetworkPublish:
+	case migrationNetworkReady, migrationNetworkDrain, migrationNetworkPublish:
 		return d.advanceNetwork(ctx)
 	case rt.MigrationFenceSource:
 		if err := d.worker(ctx, rt.MigrationFenceSource); err != nil {
 			return d.fail(ctx, err)
 		}
 		if d.record.Evidence.Network != nil {
+			n, err := d.loadNetwork()
+			if err != nil {
+				return d.fail(ctx, err)
+			}
+			if err := d.acceptSourceNetworkFence(&n); err != nil {
+				delete(d.record.Evidence.Receipts, rt.MigrationFenceSource)
+				return d.fail(ctx, err)
+			}
+			d.saveNetwork(n)
 			return d.save(ctx, migrationNetworkDrain)
 		}
 		return d.save(ctx, registry.MigrationSourceFenced)
@@ -168,21 +205,24 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 		}
 		return nil
 	case registry.MigrationCommitted:
-		next := registry.MigrationActivating
-		if d.record.Evidence.Network != nil {
-			next = migrationNetworkPublish
-		}
-		return d.save(ctx, next)
+		return d.save(ctx, registry.MigrationActivating)
 	case registry.MigrationActivating:
-		if err := d.worker(ctx, rt.MigrationActivateTarget); err != nil {
+		if err := d.activateMigrationTarget(ctx); err != nil {
 			return d.fail(ctx, err)
 		}
 		d.record.Evidence.ActivatedAt = time.Now().UnixMilli()
 		next := migrationGuestRebind
 		if d.record.Evidence.Network != nil {
+			if err := d.recordMigrationNetworkActivation(); err != nil {
+				delete(d.record.Evidence.Receipts, rt.MigrationActivateTarget)
+				return d.fail(ctx, err)
+			}
 			next = migrationNetworkPublish
 		}
 		_, err := d.engine.DB.RecordMigrationActivation(ctx, d.op, next, d.record.Evidence)
+		if err == nil {
+			d.releaseMigrationBootEnvironment()
+		}
 		return err
 	case migrationGuestRebind:
 		if err := d.verifyFreshGuest(ctx); err != nil {
@@ -219,6 +259,12 @@ func (d *migrationDriver) run(ctx context.Context, next string) error {
 func (d *migrationDriver) worker(ctx context.Context, step string) error {
 	m := d.record
 	request := rt.MigrationStepRequest{Ticket: m.Ticket, Step: step, Decision: m.OwnerDecision(), Network: m.Evidence.Network}
+	if boot := m.Evidence.BootEnvironment; boot != nil {
+		switch step {
+		case rt.MigrationPreflightTarget, rt.MigrationPrepareTarget, rt.MigrationActivateTarget:
+			request.BootEnvironment = &boot.BootEnvironmentAttempt
+		}
+	}
 	request.Hold = migrationPrior(m, rt.MigrationHoldSource)
 	if step == rt.MigrationPreflightTarget || step == rt.MigrationHoldSource {
 		request.Hold = migrationPrior(m, rt.MigrationInspectSource)
@@ -264,9 +310,12 @@ func (d *migrationDriver) fail(ctx context.Context, cause error) error {
 	}
 	var code = "MIGRATION_STEP_FAILED"
 	var detail *rt.Error
+	var bootFailure *Failure
 	switch {
 	case errors.As(cause, &detail) && detail.Code != "":
 		code = detail.Code
+	case errors.As(cause, &bootFailure):
+		code = bootFailure.Code
 	case errors.Is(cause, rt.ErrUnsupported):
 		code = "NOT_SUPPORTED"
 	case errors.Is(cause, rt.ErrUnavailable):
@@ -276,6 +325,9 @@ func (d *migrationDriver) fail(ctx context.Context, cause error) error {
 	m := d.record
 	if m.Decision != "target" && !m.Evidence.SourceMayBeHeld && !m.Evidence.TargetMayExist {
 		_, err := d.engine.DB.UpdateMachineMigration(ctx, d.op, registry.MigrationAborted, m.Evidence, registry.Failed, failure)
+		if err == nil {
+			d.releaseMigrationBootEnvironment()
+		}
 		return err
 	}
 	definite := !errors.Is(cause, rt.ErrUncertain) &&
@@ -289,22 +341,37 @@ func (d *migrationDriver) fail(ctx context.Context, cause error) error {
 }
 
 func (d *migrationDriver) abort(ctx context.Context) error {
-	if d.record.Evidence.Network != nil {
-		if progressed, err := d.abortNetworkTarget(ctx); err != nil {
-			return d.fail(ctx, err)
-		} else if progressed {
-			return nil
-		}
-	}
 	if migrationPrior(d.record, rt.MigrationAbortTarget) == nil {
 		// An absent target still returns a durable tombstone preventing a
 		// delayed prepare from ever acquiring target writer rights.
 		if err := d.worker(ctx, rt.MigrationAbortTarget); err != nil {
 			return d.fail(ctx, err)
 		}
+		if d.record.Evidence.Network != nil {
+			if err := d.acceptNetworkTargetAbort(); err != nil {
+				delete(d.record.Evidence.Receipts, rt.MigrationAbortTarget)
+				return d.fail(ctx, err)
+			}
+		}
 		return d.save(ctx, registry.MigrationAborting)
 	}
+	if d.record.Evidence.Network != nil {
+		n, err := d.loadNetwork()
+		if err != nil {
+			return d.fail(ctx, err)
+		}
+		if n.OverlayFence != nil && !n.Withdrawn {
+			if err := d.withdrawMigrationNetwork(ctx, &n); err != nil {
+				return d.fail(ctx, err)
+			}
+			d.saveNetwork(n)
+			return d.save(ctx, registry.MigrationAborting)
+		}
+	}
 	if d.record.Evidence.SourceMayBeHeld && migrationPrior(d.record, rt.MigrationResumeSource) == nil {
+		if err := d.engine.DB.CheckMigrationSourceOwner(ctx, d.record.Ticket, d.record.Evidence.SourcePower); err != nil {
+			return d.fail(ctx, err)
+		}
 		if err := d.worker(ctx, rt.MigrationResumeSource); err != nil {
 			return d.fail(ctx, err)
 		}
@@ -324,6 +391,9 @@ func (d *migrationDriver) finishAbort(ctx context.Context) error {
 		state, fault = registry.Cancelled, nil
 	}
 	_, err := d.engine.DB.UpdateMachineMigration(ctx, d.op, registry.MigrationAborted, d.record.Evidence, state, fault)
+	if err == nil {
+		d.releaseMigrationBootEnvironment()
+	}
 	return err
 }
 
@@ -351,56 +421,4 @@ func (d *migrationDriver) verifyFreshGuest(ctx context.Context) error {
 
 func (d *migrationDriver) checkVolumeRoutes(ctx context.Context) error {
 	return d.engine.DB.CheckMigrationVolumeInspection(ctx, d.op.ID, d.record.Evidence.Receipts[rt.MigrationInspectSource])
-}
-
-func (d *migrationDriver) checkColdBootEnvironment(ctx context.Context) error {
-	if d.record.Ticket.Mode != rt.MigrationCold {
-		return nil
-	}
-	view, err := environment.New(d.engine.DB, d.engine.Config.StateDir).Machine(ctx, d.record.Ticket.MachineID)
-	if err != nil || len(view.Effective) == 0 {
-		return err
-	}
-	return &rt.Error{Code: "BOOT_ENVIRONMENT_MIGRATION_UNAVAILABLE",
-		Message: "The target cold migration path cannot apply the configured boot environment", Cause: rt.ErrUnsupported}
-}
-
-func (d *migrationDriver) inspectNetwork(ctx context.Context) error {
-	reader, ok := d.source.(migrationAttachmentReader)
-	if !ok {
-		if local, ok := d.source.(interface{ WorkerSocket() string }); ok && local.WorkerSocket() != "" {
-			reader = wc.Client{Socket: local.WorkerSocket(), Bundle: d.record.Ticket.Source.BundleDigest}
-		} else {
-			return &rt.Error{Code: "NOT_SUPPORTED", Message: "source route cannot attest to its network attachment"}
-		}
-	}
-	m := d.record
-	var a wc.NetworkAttachment
-	var err error
-	if m.Evidence.SourcePower == registry.PowerRunning {
-		a, err = reader.LookupAttachment(ctx, WorkerExecution(migrationBinding(m.Ticket.Source)))
-	}
-	var fault *wc.Fault
-	noAttachment := errors.Is(err, rt.ErrNotFound) || errors.As(err, &fault) && fault.Code == "E_NOT_FOUND"
-	if m.Evidence.SourcePower != registry.PowerRunning || noAttachment {
-		var spec struct {
-			Network *rt.LaunchNetwork `json:"network"`
-		}
-		machine, loadErr := d.engine.DB.GetMachine(ctx, m.Ticket.MachineID)
-		if loadErr != nil {
-			return loadErr
-		}
-		if loadErr = json.Unmarshal(machine.Spec, &spec); loadErr != nil {
-			return loadErr
-		}
-		if spec.Network != nil {
-			return &rt.Error{Code: "NOT_SUPPORTED", Message: "configured private attachment is unavailable for an exact transfer"}
-		}
-		d.record.Evidence.Connection = "isolated"
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return d.seedMigrationNetwork(ctx, a)
 }
