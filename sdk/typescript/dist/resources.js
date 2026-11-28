@@ -1,0 +1,223 @@
+import { machine, task } from "./index.js";
+import { PlatformError } from "./errors.js";
+import { checkedInteger, decodeBytes, observeUntil, query, retryRead } from "./streaming.js";
+import { pause } from "./transport.js";
+export class MachinesResource {
+    client;
+    constructor(client) {
+        this.client = client;
+    }
+    get files() { return this.client.files; }
+    get tasks() { return this.client.tasks; }
+    get execs() { return this.client.execs; }
+    create(spec, options) { return this.client.createMachine(spec, options); }
+    get(id, signal) { return this.client.getMachine(id, signal); }
+    list(signal) { return this.client.listMachines(signal); }
+    listPage(options) { return this.client.page("machines", options); }
+    power(id, action, options) {
+        return this.client.changePower(id, action, options);
+    }
+    delete(id, options) { return this.client.deleteMachine(id, options); }
+    fork(id, name, options) {
+        return this.client.fork(id, name, options);
+    }
+    forkBatch(id, spec, options) {
+        return this.client.forkBatch(id, spec, options);
+    }
+}
+export class OperationsResource {
+    client;
+    constructor(client) {
+        this.client = client;
+    }
+    get(id, signal) { return this.client.getOperation(id, signal); }
+    list(signal) { return this.client.pages("operations", 100, signal); }
+    listPage(options) { return this.client.page("operations", options); }
+    wait(id, options) { return this.client.waitOperation(id, options); }
+    waitSuccess(id, options) {
+        return this.client.waitOperationSuccess(id, options);
+    }
+    cancel(id, options) { return this.client.cancelOperation(id, options); }
+}
+const taskFinished = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
+export class TasksResource {
+    client;
+    constructor(client) {
+        this.client = client;
+    }
+    start(id, spec, options) { return this.client.startTask(id, spec, options); }
+    get(id, signal) { return this.client.getTask(id, signal); }
+    list(id, signal) { return this.client.pages(machine(id) + "/tasks", 100, signal); }
+    listPage(id, options) { return this.client.page(machine(id) + "/tasks", options); }
+    wait(id, options) {
+        return observeUntil("task", id, signal => this.get(id, signal), value => taskFinished.has(value.state), options);
+    }
+    cancel(id, graceSeconds = 5, options) {
+        return this.client.cancelTask(id, graceSeconds, options);
+    }
+    async readOutput(id, { stream = "stdout", offset = 0, limit = 65536, signal } = {}) {
+        const output = await this.client.get(query(task(id) + "/output", {
+            stream, offset: String(checkedInteger(offset, "offset")), limit: String(checkedInteger(limit, "limit", 1, 65536)),
+        }), signal);
+        const { data_base64, ...metadata } = output;
+        const bytes = decodeBytes(data_base64);
+        if (!Number.isSafeInteger(output.next) || output.next < offset || (bytes.length && output.next === offset)) {
+            throw new Error("Invalid task output cursor");
+        }
+        return { ...metadata, bytes };
+    }
+    async *output(id, options = {}) {
+        let offset = options.offset ?? 0;
+        for (;;) {
+            const page = await retryRead(() => this.readOutput(id, { ...options, offset }), options.signal);
+            if (page.bytes.length || page.gap || page.next !== offset || page.complete)
+                yield page;
+            offset = page.next;
+            if (page.complete)
+                return;
+            if (!page.bytes.length)
+                await pause(400, options.signal);
+        }
+    }
+}
+export class ExecsResource {
+    client;
+    constructor(client) {
+        this.client = client;
+    }
+    start(id, spec, options) { return this.client.startExec(id, spec, options); }
+    get(id, signal) { return this.client.get("execs/" + encodeURIComponent(id), signal); }
+    list(id, signal) { return this.client.pages(machine(id) + "/execs", 100, signal); }
+    listPage(id, options) { return this.client.page(machine(id) + "/execs", options); }
+    wait(id, options) {
+        return observeUntil("exec", id, signal => this.get(id, signal), value => value.done, options);
+    }
+    terminate(id, signal) { return this.client.terminateExec(id, signal); }
+    async readOutput(id, { cursor = 0, limit = 65536, signal } = {}) {
+        const view = await this.client.get(query("execs/" + encodeURIComponent(id) + "/output", {
+            cursor: String(checkedInteger(cursor, "cursor")), limit: String(checkedInteger(limit, "limit", 1, 512 << 10)),
+        }), signal);
+        if (!Number.isSafeInteger(view.next) || view.next < cursor || (view.output.length && view.next === cursor)) {
+            throw new Error("Invalid exec output cursor");
+        }
+        return {
+            ...view,
+            output: view.output.map(({ data, ...frame }) => ({ ...frame, bytes: decodeBytes(data) })),
+        };
+    }
+    async *output(id, options = {}) {
+        let cursor = options.cursor ?? 0;
+        for (;;) {
+            const page = await retryRead(() => this.readOutput(id, { ...options, cursor }), options.signal);
+            const done = page.done && page.next >= page.end;
+            if (page.output.length || page.gap || page.next !== cursor || done)
+                yield page;
+            cursor = page.next;
+            if (done)
+                return;
+            if (!page.output.length)
+                await pause(350, options.signal);
+        }
+    }
+    attach(id, signal) {
+        const path = "execs/" + encodeURIComponent(id);
+        return this.client.browserSocket(path + "/attach", path + "/attach-ticket", "sandbox.terminal.v1", signal);
+    }
+}
+const maxFileSkip = 16 << 20;
+const maxFileRead = 1 << 20;
+export const maxUploadBytes = 64 << 20;
+function fileEndpoint(id, path) { return query(machine(id) + "/files", { path }); }
+export class FilesResource {
+    client;
+    constructor(client) {
+        this.client = client;
+    }
+    list(id, path, signal) { return this.client.listFiles(id, path, signal); }
+    listPage(id, path, options) {
+        const endpoint = machine(id) + "/files/list";
+        return this.client.page(path === undefined ? endpoint : query(endpoint, { path }), options);
+    }
+    download(id, path, signal) { return this.client.downloadFile(id, path, signal); }
+    upload(id, path, data, options) {
+        if (data instanceof Blob && data.size > maxUploadBytes)
+            throw new RangeError("File uploads are limited to 64 MiB");
+        return this.client.upload(fileEndpoint(id, path), data instanceof Blob ? data : limitUpload(data), options);
+    }
+    async read(id, path, { offset = 0, length = 65536, signal } = {}) {
+        checkedInteger(offset, "offset", 0, Number.MAX_SAFE_INTEGER - maxFileRead);
+        checkedInteger(length, "length", 1, maxFileRead);
+        const last = offset + length - 1;
+        const headers = new Headers({ Range: `bytes=${offset}-${last}` });
+        const response = await this.client.response(fileEndpoint(id, path), { headers, signal });
+        const reader = response.body?.getReader();
+        try {
+            let skip = offset;
+            let total;
+            const source = response.status === 206 ? "http-range" : "live-stream";
+            if (source === "http-range") {
+                const range = /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(response.headers.get("Content-Range") ?? "");
+                if (!range || Number(range[1]) !== offset || Number(range[2]) < offset || Number(range[2]) > last) {
+                    throw new Error("Invalid file Content-Range");
+                }
+                total = range[3] === "*" ? undefined : checkedInteger(Number(range[3]), "file size", Number(range[2]) + 1);
+                length = Number(range[2]) - offset + 1;
+                skip = 0;
+            }
+            else if (skip > maxFileSkip) {
+                throw new PlatformError(0, {
+                    code: "CAPABILITY_UNSUPPORTED", capability: "files.range",
+                    message: "The live file endpoint supports local offsets up to 16 MiB",
+                });
+            }
+            const bytes = new Uint8Array(length);
+            let used = 0;
+            let complete = !reader;
+            while (reader && used < length) {
+                const next = await reader.read();
+                if (next.done) {
+                    if (source === "http-range")
+                        throw new Error("File range ended before all declared bytes arrived");
+                    complete = true;
+                    break;
+                }
+                const start = Math.min(skip, next.value.length);
+                skip -= start;
+                const selected = next.value.subarray(start, start + length - used);
+                bytes.set(selected, used);
+                used += selected.length;
+                const hasRemainder = start + selected.length < next.value.length;
+                if (hasRemainder && source === "http-range")
+                    throw new Error("File response exceeded the declared Content-Range");
+                if (hasRemainder) {
+                    return { offset, nextOffset: offset + used, complete: false, bytes, source };
+                }
+            }
+            if (source === "http-range" && used !== length) {
+                throw new Error("File range ended before all declared bytes arrived");
+            }
+            if (source === "live-stream" && reader && used === length && !complete) {
+                complete = (await reader.read()).done;
+            }
+            const nextOffset = offset + used;
+            return { offset, nextOffset, complete: complete || nextOffset === total, bytes: bytes.subarray(0, used), source };
+        }
+        finally {
+            if (reader) {
+                await reader.cancel().catch(() => { });
+                reader.releaseLock();
+            }
+        }
+    }
+}
+function limitUpload(source) {
+    let size = 0;
+    return source.pipeThrough(new TransformStream({
+        transform(chunk, writer) {
+            size += chunk.byteLength;
+            if (size > maxUploadBytes)
+                throw new RangeError("File uploads are limited to 64 MiB");
+            writer.enqueue(chunk);
+        },
+    }));
+}

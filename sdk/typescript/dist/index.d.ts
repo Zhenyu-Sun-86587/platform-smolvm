@@ -1,3 +1,13 @@
+import type { ClientOptions } from "./transport.js";
+import type { FollowEventsOptions, WaitOptions } from "./streaming.js";
+import { ExecsResource, FilesResource, MachinesResource, OperationsResource, TasksResource } from "./resources.js";
+import type { ExecSession, ExecSpec, PageOptions, PowerAction } from "./resources.js";
+import { SnapshotVersionsResource } from "./snapshot-versions.js";
+export * from "./errors.js";
+export * from "./resources.js";
+export * from "./snapshot-versions.js";
+export type { ClientOptions, Fetcher } from "./transport.js";
+export type { FollowEventsOptions, WaitOptions } from "./streaming.js";
 export type Effect = "none" | "applied" | "partial" | "unknown";
 export type OperationState = "queued" | "dispatching" | "observing" | "succeeded" | "failed" | "cancelled" | "recovery_required";
 export type PowerState = "running" | "standby" | "hibernated" | "stopped" | "unknown";
@@ -150,6 +160,8 @@ export interface ErrorDetail {
     effect?: Effect;
     retry?: string;
     operation_id?: string;
+    request_id?: string;
+    exec_id?: string;
     capability?: string;
     reason_code?: string;
     stage?: string;
@@ -574,6 +586,9 @@ export interface Task {
     exit_code?: number | null;
     origin_machine_id?: string;
     origin_task_id?: string;
+    binding_generation?: number;
+    reason?: string;
+    signal?: string;
     revision?: number;
     operation_id?: string;
 }
@@ -796,11 +811,6 @@ export interface StreamTicket {
     protocol?: string;
 }
 export declare const terminalStates: Set<OperationState>;
-export declare class PlatformError extends Error {
-    readonly status: number;
-    readonly detail: ErrorDetail;
-    constructor(status: number, detail: ErrorDetail);
-}
 export declare function machine(id: string): string;
 export declare function task(id: string): string;
 export declare function snapshot(id: string): string;
@@ -811,8 +821,16 @@ export declare function operation(id: string): string;
 export declare class Client {
     private readonly token?;
     private readonly base;
+    private readonly transport;
     private csrf?;
-    constructor(url: string, token?: string | undefined);
+    readonly machines: MachinesResource;
+    readonly operations: OperationsResource;
+    readonly tasks: TasksResource;
+    readonly execs: ExecsResource;
+    readonly files: FilesResource;
+    readonly snapshots: SnapshotVersionsResource;
+    constructor(url: string, token?: string | undefined, options?: ClientOptions);
+    close(): void;
     private url;
     response(path: string, init?: RequestInit): Promise<Response>;
     private json;
@@ -823,20 +841,19 @@ export declare class Client {
     }>;
     logout(): Promise<void>;
     intent(signal?: AbortSignal): Promise<Mutation>;
-    private writeHeaders;
+    private write;
     mutate<T = Operation>(path: string, body?: unknown, options?: WriteOptions): Promise<T>;
-    upload<T = Operation>(path: string, blob: Blob, options?: WriteOptions & {
+    upload<T = Operation>(path: string, data: Blob | ReadableStream<Uint8Array>, options?: WriteOptions & {
         sha256?: string;
     }): Promise<T>;
-    waitOperation(id: string, { timeoutMs, signal, onUpdate }?: {
-        timeoutMs?: number;
-        signal?: AbortSignal;
-        onUpdate?: (op: Operation) => void;
-    }): Promise<Operation>;
+    waitOperation(id: string, options?: WaitOptions<Operation>): Promise<Operation>;
+    waitOperationSuccess(id: string, options?: WaitOptions<Operation>): Promise<Operation>;
     wait(id: string, timeoutMs?: number): Promise<Operation>;
+    page<T>(path: string, { cursor, limit, signal }?: PageOptions): Promise<Page<T>>;
     pages<T>(path: string, limit?: number, signal?: AbortSignal): AsyncGenerator<T>;
     taskOutput(id: string, stream?: string, offset?: number, signal?: AbortSignal): AsyncGenerator<TaskChunk>;
     events(lastEventId?: string, signal?: AbortSignal): AsyncGenerator<PlatformEvent>;
+    followEvents(options?: FollowEventsOptions): AsyncGenerator<PlatformEvent, any, any>;
     browserSocket(path: string, ticketPath: string, protocol: string, signal?: AbortSignal): Promise<WebSocket>;
     socket<T>(path: string, protocol: string, connect: (url: URL, protocol: string, headers: Headers) => T): T;
     createMachine(spec: CreateMachine, options?: WriteOptions): Promise<Operation>;
@@ -938,6 +955,10 @@ export declare class Client {
     listRuntimeProfiles(signal?: AbortSignal): AsyncGenerator<RuntimeProfile, any, any>;
     machineAction(id: string, action: "start" | "stop" | "pause" | "resume" | "wake", generation: number, options: WriteOptions): Promise<Operation>;
     private machineMutation;
+    changePower(id: string, action: PowerAction, options?: MachineWriteOptions): Promise<Operation>;
+    deleteMachine(id: string, options?: MachineWriteOptions): Promise<Operation>;
+    startExec(id: string, spec: ExecSpec, options?: WriteOptions): Promise<ExecSession>;
+    terminateExec(id: string, signal?: AbortSignal): Promise<ExecSession>;
     standby(id: string, activityPolicy?: ActivityPolicy, options?: MachineWriteOptions): Promise<Operation>;
     hibernate(id: string, activityPolicy?: ActivityPolicy, options?: MachineWriteOptions): Promise<Operation>;
     startTask(id: string, spec: TaskSpec, options?: MachineWriteOptions): Promise<Operation>;
@@ -965,4 +986,7 @@ export declare class Client {
         status: "revoked";
     }>;
     expose(id: string, spec: ServiceSpec, options?: WriteOptions): Promise<Operation>;
+}
+/** A browser client using same-origin cookies or the provided bearer credential. */
+export declare class BrowserClient extends Client {
 }
