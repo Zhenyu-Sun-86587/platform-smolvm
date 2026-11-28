@@ -93,7 +93,15 @@ func (s *Service) RevokeTx(ctx context.Context, tx *sql.Tx, p Principal, id, kin
 			return registry.ErrConflict
 		}
 	}
-	res, err := tx.ExecContext(ctx, "UPDATE credentials SET revoked_at=? WHERE id=? AND principal_id=? AND kind=? AND revoked_at IS NULL", time.Now().UnixMilli(), id, p.ID, kind)
+	revoked := time.Now().UnixMilli()
+	if kind == "ssh_public_key" {
+		var err error
+		revoked, err = registry.NextSSHKeyRevision(ctx, tx)
+		if err != nil {
+			return err
+		}
+	}
+	res, err := tx.ExecContext(ctx, "UPDATE credentials SET revoked_at=? WHERE id=? AND principal_id=? AND kind=? AND revoked_at IS NULL", revoked, id, p.ID, kind)
 	if err != nil {
 		return err
 	}

@@ -1,6 +1,8 @@
 import { Client, machine, task } from "./index.js"
 import type { MachineWriteOptions, Mutation, Operation, Task, TaskSpec, WriteOptions } from "./index.js"
 import { PlatformError } from "./errors.js"
+import { GuestSelfDeleteUnknownError, guestSelfDeleteHeaders } from "./guest-self-delete.js"
+import type { GuestSelfDeleteIntent } from "./guest-self-delete.js"
 import { checkedInteger, decodeBytes, query } from "./streaming.js"
 import type { ClientOptions, Fetcher } from "./transport.js"
 import { vsockFetch } from "./vsock.js"
@@ -60,6 +62,9 @@ function selector(url: URL, method: string, headers: Headers): GuestSelector | u
       message: "Use guestTask or guestTaskOutput with the attested task machine ID",
     })
     return { action: "machine.task", target_machine_id: target }
+  }
+  if (resource === "guest" && id === "self-delete" && !suffix && method === "POST") {
+    return { action: "machine.delete", target_machine_id: headers.get(targetHeader) ?? undefined }
   }
   if (resource === "machines") {
     if (!id) return { action: method === "POST" ? "machine.create" : "machine.list" }
@@ -131,6 +136,39 @@ export class GuestClient extends Client {
   }
 
   identity(signal?: AbortSignal) { return this.get<GuestIdentity>("guest/identity", signal) }
+  /** Prepare an intent that management can use even if the Guest exits before its reply. */
+  async prepareSelfDelete({ intent, signal }: Pick<WriteOptions, "intent" | "signal"> = {}): Promise<GuestSelfDeleteIntent> {
+    const identity = await this.identity(signal)
+    const { epoch, key } = intent ?? await this.intent(signal)
+    return { machine_id: identity.machine_id, control_epoch: epoch, idempotency_key: key }
+  }
+
+  /** Submit once and return the accepted Operation without waiting inside the Guest. */
+  async deleteSelf({ confirm, receipt, signal }: {
+    confirm: boolean; receipt: GuestSelfDeleteIntent; signal?: AbortSignal;
+  }): Promise<Operation> {
+    if (confirm !== true) throw new Error("Guest self-delete requires explicit confirmation")
+    const original = { ...receipt }
+    signal?.throwIfAborted()
+    let response: Response | undefined
+    try {
+      response = await this.response("guest/self-delete", {
+        method: "POST", signal, body: JSON.stringify({ confirm: true }),
+        headers: { ...guestSelfDeleteHeaders(original), "Content-Type": "application/json", [targetHeader]: original.machine_id },
+      })
+      const op: Operation = await response.json()
+      if (response.status !== 202 || op.machine_id !== original.machine_id || op.kind !== "delete" ||
+          !op.operation_id || !op.state || response.headers.get("Location") !== `/v1/operations/${op.operation_id}`) {
+        throw new Error("Guest relay returned an invalid self-delete receipt")
+      }
+      return op
+    } catch (error) {
+      if (error instanceof PlatformError && error.effect !== "unknown" && error.code !== "OUTCOME_UNKNOWN" &&
+          (error.status < 500 || error.effect === "none")) throw error
+      throw new GuestSelfDeleteUnknownError(original, error, response?.headers.get("Location"))
+    }
+  }
+
   create(name: string, options?: WriteOptions) { return this.mutate<Operation>("machines", { name }, options) }
   startGuestTask(id: string, spec: TaskSpec, options?: MachineWriteOptions) { return this.startTask(id, spec, options) }
 

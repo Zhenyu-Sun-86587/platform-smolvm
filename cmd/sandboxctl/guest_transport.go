@@ -110,6 +110,10 @@ func guestCredentialFor(req *http.Request) guestCredentialSelector {
 	resource, rest, _ := strings.Cut(strings.TrimPrefix(req.URL.Path, "/v1/"), "/")
 	target, suffix, _ := strings.Cut(rest, "/")
 	switch resource {
+	case "guest":
+		if target == "self-delete" && suffix == "" && req.Method == http.MethodPost {
+			return guestCredentialSelector{Action: "machine.delete", Target: req.Header.Get("X-Guest-Target-Machine")}
+		}
 	case "machines":
 		switch {
 		case target == "" && req.Method == http.MethodPost:

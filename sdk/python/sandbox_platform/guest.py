@@ -13,13 +13,17 @@ from urllib.parse import unquote, urlencode, urlsplit
 import httpx
 
 from ._vsock import AsyncGuestTransport, GuestTransport, RELAY_HOST, relay_port, relay_socket
-from ._wire import TERMINAL_TASKS, http_options, item as _item, mutation_headers
+from ._wire import Mutation, TERMINAL_TASKS, http_options, item as _item, mutation_headers
 from .async_client import AsyncClient
 from .client import Client
 from .errors import PlatformError
 from .files import AsyncFileSystemResource, FileSystemResource
+from .guest_self_delete import (
+    SELF_DELETE_PATH, GuestSelfDeleteIntent, GuestSelfDeleteUnknownError,
+    self_delete_outcome_unknown, self_delete_response,
+)
 from .resources import FILES, TASKS, group
-from .types import GuestIdentity, Task, TaskOutput
+from .types import GuestIdentity, Operation, Task, TaskOutput
 
 
 _RELAY_ORIGIN = f"http://{RELAY_HOST}"
@@ -58,6 +62,8 @@ def _selector(method, path, target_machine=None):
     resource = parts[0]
     target = parts[1] if len(parts) > 1 else ""
     suffix = parts[2] if len(parts) > 2 else ""
+    if resource == "guest" and target == "self-delete" and not suffix and method == "POST":
+        return {"action": "machine.delete", "target_machine_id": target_machine}
     if resource == "machines":
         if not target:
             return {"action": "machine.create" if method == "POST" else "machine.list"}
@@ -236,6 +242,36 @@ class GuestClient(_GuestResources, Client):
     def identity(self) -> GuestIdentity:
         return self.get("guest/identity")
 
+    def prepare_self_delete(self, *, intent: Mutation | None = None) -> GuestSelfDeleteIntent:
+        """Prepare an intent that management can use even if the Guest exits before its reply."""
+        identity = self.identity()
+        original = intent or self.intent()
+        return GuestSelfDeleteIntent(identity["machine_id"], original.epoch, original.key)
+
+    def delete_self(self, *, confirm: bool, receipt: GuestSelfDeleteIntent) -> Operation:
+        """Submit once and return the accepted Operation without waiting inside the Guest."""
+        if confirm is not True:
+            raise ValueError("Guest self-delete requires explicit confirmation")
+        response = None
+        try:
+            response = self._request("POST", SELF_DELETE_PATH, stream=True, target_machine=receipt.machine_id,
+                                     headers=mutation_headers(receipt.mutation, None), json={"confirm": True})
+            response.read()
+            self._check(response)
+            return self_delete_response(response, receipt)
+        except PlatformError as error:
+            if not self_delete_outcome_unknown(error):
+                raise
+            raise GuestSelfDeleteUnknownError(receipt, error, response) from error
+        except (httpx.ReadError, httpx.WriteError, httpx.ReadTimeout, httpx.WriteTimeout,
+                httpx.RemoteProtocolError, ValueError) as error:
+            if isinstance(error, ValueError) and response is None:
+                raise
+            raise GuestSelfDeleteUnknownError(receipt, error, response) from error
+        finally:
+            if response is not None:
+                response.close()
+
     def operation_by_intent(self, method, path, intent):
         """Look up the receipt using the originally submitted method, API path and intent."""
         path = self._relative(path.removeprefix("/v1/"))
@@ -371,6 +407,36 @@ class AsyncGuestClient(_GuestResources, AsyncClient):
 
     async def identity(self) -> GuestIdentity:
         return await self.get("guest/identity")
+
+    async def prepare_self_delete(self, *, intent: Mutation | None = None) -> GuestSelfDeleteIntent:
+        """Prepare an intent that management can use even if the Guest exits before its reply."""
+        identity = await self.identity()
+        original = intent or await self.intent()
+        return GuestSelfDeleteIntent(identity["machine_id"], original.epoch, original.key)
+
+    async def delete_self(self, *, confirm: bool, receipt: GuestSelfDeleteIntent) -> Operation:
+        """Submit once and return the accepted Operation without waiting inside the Guest."""
+        if confirm is not True:
+            raise ValueError("Guest self-delete requires explicit confirmation")
+        response = None
+        try:
+            response = await self._request("POST", SELF_DELETE_PATH, stream=True, target_machine=receipt.machine_id,
+                                     headers=mutation_headers(receipt.mutation, None), json={"confirm": True})
+            await response.aread()
+            self._check(response)
+            return self_delete_response(response, receipt)
+        except PlatformError as error:
+            if not self_delete_outcome_unknown(error):
+                raise
+            raise GuestSelfDeleteUnknownError(receipt, error, response) from error
+        except (httpx.ReadError, httpx.WriteError, httpx.ReadTimeout, httpx.WriteTimeout,
+                httpx.RemoteProtocolError, ValueError) as error:
+            if isinstance(error, ValueError) and response is None:
+                raise
+            raise GuestSelfDeleteUnknownError(receipt, error, response) from error
+        finally:
+            if response is not None:
+                await response.aclose()
 
     async def operation_by_intent(self, method, path, intent):
         path = self._relative(path.removeprefix("/v1/"))

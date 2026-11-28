@@ -401,6 +401,18 @@ func (s *Server) configure(ctx context.Context, j *lifecycle.Job) error {
 		return err
 	}})
 }
+func normalizeSSHPublicKey(value string) (string, string, error) {
+	key, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(value))
+	if err != nil || len(options) != 0 || len(rest) != 0 {
+		return "", "", registry.ErrInvalid
+	}
+	if _, ok := key.(*ssh.Certificate); ok {
+		return "", "", registry.ErrInvalid
+	}
+	digest := sha256.Sum256(key.Marshal())
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), hex.EncodeToString(digest[:]), nil
+}
+
 func (s *Server) publicCredentials() {
 	s.route("POST /v1/ssh-keys", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		if err := p.Authorize("admin", ""); err != nil {
@@ -413,21 +425,20 @@ func (s *Server) publicCredentials() {
 		if err := decode(r, &v); err != nil {
 			return err
 		}
-		key, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(v.Key))
-		if err != nil || len(options) != 0 || len(rest) != 0 || len(v.Label) > 120 {
+		pub, digest, err := normalizeSSHPublicKey(v.Key)
+		if err != nil || len(v.Label) > 120 {
 			return registry.ErrInvalid
 		}
-		if _, ok := key.(*ssh.Certificate); ok {
-			return registry.ErrInvalid
-		}
-		pub := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
-		digest := sha256.Sum256(key.Marshal())
 		return s.mutate(w, r, p, v, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 			id, err := registry.NewID("key_")
 			if err != nil {
 				return registry.MutationResult{}, err
 			}
-			_, err = tx.ExecContext(ctx, `INSERT INTO credentials(id,principal_id,kind,digest,public_material,label,scope_json,created_at) VALUES(?,?,'ssh_public_key',?,?,?,'{}',?)`, id, p.ID, hex.EncodeToString(digest[:]), pub, v.Label, time.Now().UnixMilli())
+			created, err := registry.NextSSHKeyRevision(ctx, tx)
+			if err != nil {
+				return registry.MutationResult{}, err
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO credentials(id,principal_id,kind,digest,public_material,label,scope_json,created_at) VALUES(?,?,'ssh_public_key',?,?,?,'{}',?)`, id, p.ID, digest, pub, v.Label, created)
 			if err == nil {
 				err = registry.AppendEvent(ctx, tx, "auth", "", "", map[string]string{"action": "ssh_key_added", "credential_id": id}, true)
 			}
