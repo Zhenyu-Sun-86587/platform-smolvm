@@ -31,6 +31,7 @@ type fileV2Transfer struct {
 	ID              string       `json:"id"`
 	State           string       `json:"state"`
 	Bytes           int64        `json:"bytes"`
+	Size            *int64       `json:"size,omitempty"`
 	SHA256          string       `json:"sha256,omitempty"`
 	Items           []fileV2Item `json:"items,omitempty"`
 	Code            string       `json:"code,omitempty"`
@@ -118,7 +119,7 @@ func (s *Server) writeFileV2Status(w http.ResponseWriter, key fileV2TransferKey,
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return err
 	}
-	if result.State == "outcome_unknown" {
+	if result.State == "outcome_unknown" && result.Code == "" {
 		if value, ok := fileV2Transfers.Load(key); ok {
 			active := value.(*fileV2ActiveTransfer)
 			if cancel {
@@ -271,6 +272,10 @@ func (s *Server) mutateFileV2(w http.ResponseWriter, r *http.Request, endpoint f
 	defer cancel()
 	active := &fileV2ActiveTransfer{cancel: cancel}
 	defer fileV2Transfers.CompareAndDelete(key, active)
+	if upload, ok := intent.(guestfiles.V2Write); ok {
+		pending.Size = &upload.Size
+		pending.SHA256 = upload.SHA256
+	}
 
 	var expected registry.Binding
 	raw, replay, err := s.DB.Mutate(ctx, env, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
@@ -306,6 +311,9 @@ func (s *Server) mutateFileV2(w http.ResponseWriter, r *http.Request, endpoint f
 	} else {
 		pending.State, pending.Code = fileV2FinalState(effectErr)
 		pending.Message = effectErr.Error()
+		if pending.Code == "FILE_TRANSFER_TIMEOUT" {
+			effectErr = &lifecycle.Failure{Code: pending.Code, Message: pending.Message}
+		}
 	}
 	pending.Items[0].State, pending.Items[0].Code = pending.State, pending.Code
 	final, finish := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

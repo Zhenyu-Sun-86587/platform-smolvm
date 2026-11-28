@@ -225,9 +225,9 @@ func (s *Session) v2Query(req v2Request, out any) error {
 	}
 	reply, err := s.exchange(request{Method: "system_files_v2", V2: &req}, listLimit)
 	if err != nil {
-		return err
+		return s.v2BeforeCommit(err)
 	}
-	if err := s.recheck(); err != nil {
+	if err := s.authorize(); err != nil {
 		return err
 	}
 	return decodeV2(reply, out)
@@ -349,7 +349,9 @@ func (s *Session) WriteV2(in V2Write, src io.Reader, progress func(int64)) (V2Re
 	}
 	stopBody()
 	err = s.v2Commit(v2Request{Operation: "write_commit"}, &result)
-	if err == nil && (result.Bytes != in.Size || result.SHA256 != in.SHA256 || checkFilePath(result.FilePath) != nil) {
+	if err == nil && (result.Bytes != in.Size || result.SHA256 != in.SHA256 || checkFilePath(result.FilePath) != nil ||
+		in.Archive && path.Dir(string(result.PathBytes)) != string(in.Path) ||
+		!in.Archive && !in.Follow && !bytes.Equal(result.PathBytes, in.Path)) {
 		err = v2Uncertain(protocolError("invalid upload receipt"))
 	}
 	return result, err
@@ -385,7 +387,12 @@ func (s *Session) MutateV2(in V2Operation) (V2Receipt, error) {
 	}
 	err := s.v2Commit(v2Request{Operation: in.Operation, Path: in.PathBytes, Destination: in.DestinationBytes,
 		Overwrite: in.Overwrite, Recursive: in.Recursive}, &result)
-	if err == nil && checkFilePath(result.FilePath) != nil {
+	expectedPath := in.PathBytes
+	if in.DestinationBytes != nil {
+		expectedPath = in.DestinationBytes
+	}
+	if err == nil && (checkFilePath(result.FilePath) != nil || !bytes.Equal(result.PathBytes, expectedPath) ||
+		result.Bytes < 0 || result.Bytes > MaxV2Bytes) {
 		err = v2Uncertain(protocolError("invalid filesystem mutation receipt"))
 	}
 	return result, err
@@ -416,6 +423,9 @@ func (s *Session) v2Commit(req v2Request, into *V2Receipt) error {
 		}
 		if reply.Status == "progress" {
 			continue
+		}
+		if err := s.authorize(); err != nil {
+			return v2Uncertain(err)
 		}
 		err = decodeV2(reply, into)
 		if reply.Status == "ok" && err != nil || errors.Is(err, rt.ErrUnavailable) {
