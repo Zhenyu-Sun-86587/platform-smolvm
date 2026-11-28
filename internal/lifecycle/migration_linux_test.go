@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	wc "sandbox-platform/internal/runtime/workerclient"
+	"sandbox-platform/internal/sealed"
 )
 
 type migrationFixture struct {
@@ -27,14 +30,19 @@ type migrationFixture struct {
 
 type migrationTestWorker struct {
 	createRuntime
-	id     string
-	steps  *[]string
-	ticket string
-	fail   map[string]error
-	proof  func(rt.MigrationStepRequest)
+	id         string
+	steps      *[]string
+	ticket     string
+	fail       map[string]error
+	proof      func(rt.MigrationStepRequest)
+	details    func(rt.MigrationStepRequest) json.RawMessage
+	attachment *wc.NetworkAttachment
 }
 
-func (w *migrationTestWorker) LookupAttachment(context.Context, wc.Execution) (wc.NetworkAttachment, error) {
+func (w *migrationTestWorker) LookupAttachment(_ context.Context, expected wc.Execution) (wc.NetworkAttachment, error) {
+	if w.attachment != nil && w.attachment.Lease.Execution == expected {
+		return *w.attachment, nil
+	}
 	return wc.NetworkAttachment{}, &wc.Fault{Code: "E_NOT_FOUND", Message: "execution has no managed network attachment"}
 }
 
@@ -54,11 +62,14 @@ func (w *migrationTestWorker) MigrationStep(_ context.Context, in rt.MigrationSt
 	receipt := rt.MigrationReceipt{
 		MigrationID: in.Ticket.ID, TicketDigest: w.ticket, Step: in.Step, Execution: in.Endpoint().Execution, Proof: "proof-" + in.Step,
 	}
-	if in.Step == rt.MigrationHoldSource || in.Step == rt.MigrationPrepareTarget {
+	if in.Step == rt.MigrationHoldSource || in.Step == rt.MigrationPrepareTarget || in.Step == rt.MigrationFenceSource {
 		receipt.ManifestDigest = "manifest"
 		if in.Ticket.Mode == rt.MigrationLive {
 			receipt.CaptureID = "live-capture"
 		}
+	}
+	if w.details != nil {
+		receipt.Details = w.details(in)
 	}
 	return receipt, nil
 }
@@ -395,5 +406,265 @@ func TestMachineMigrationReplaysWorkerProgress(t *testing.T) {
 	}
 	if holds != 2 {
 		t.Fatalf("source hold replay count = %d", holds)
+	}
+}
+
+func migrationTestAttachment(source rt.MigrationEndpoint) wc.NetworkAttachment {
+	a := wc.NetworkAttachment{NetworkID: "private", DNSName: "synthetic.private", PolicyRevision: 1,
+		RequestDigest: "sha256:" + strings.Repeat("f", 64)}
+	a.Lease.Execution = workerExecutionRef(source.Execution)
+	a.Lease.IncarnationID = source.BindingIncarnationID
+	a.Lease.RouteID, a.Lease.HostBootID = "deep", "boot-test"
+	a.Lease.LeaseID, a.Lease.OperationID, a.Lease.Session = "source-tap", "source-launch", "source-session"
+	a.Lease.Bundle, a.Lease.Revision, a.Lease.State, a.Lease.Gate = source.BundleDigest, 11, "attached", "open"
+	net := &a.Lease.Attachment
+	net.ID, net.Schema, net.Mode, net.RouteDomain, net.DeviceID = "source-network", "NetworkAttachment/1", rt.FixedInternalNetwork, "fixed", "net0"
+	net.Address = netip.MustParseAddr("10.38.0.4")
+	net.GuestAddress = netip.MustParseAddr("192.168.30.2")
+	net.Gateway, net.Prefix, net.MAC = netip.MustParseAddr("192.168.30.1"), 24, [6]uint8{2, 0, 0, 0, 0, 4}
+	return a
+}
+
+func migrationTestTransfer(ticket rt.MigrationTicket, source wc.NetworkAttachment) wc.NetworkTransfer {
+	geometry := source.Lease.Attachment
+	return wc.NetworkTransfer{
+		MigrationID: ticket.ID, MachineID: ticket.MachineID, SourceWorkerID: ticket.Source.WorkerID, TargetWorkerID: ticket.Target.WorkerID,
+		ExpectedOwnerEpoch: ticket.Source.OwnerEpoch, TargetExecutionEpoch: ticket.Target.Execution.ExecutionEpoch,
+		AttachmentID: geometry.ID, AttachmentRevision: source.Lease.Revision, PolicyRevision: source.PolicyRevision,
+		TargetAttachmentID: "target-network", TargetAttachmentRevision: 2, NetworkMode: geometry.Mode,
+		PrivateAddress: geometry.Address, GuestAddress: geometry.GuestAddress, GuestGateway: geometry.Gateway,
+		GuestPrefix: geometry.Prefix, GuestMAC: geometry.MAC, RouteDomainID: geometry.RouteDomain,
+	}
+}
+
+func networkTestReady(ticket rt.MigrationTicket, transfer wc.NetworkTransfer) json.RawMessage {
+	return JSON(map[string]any{"network": migrationNetworkReadyProof{
+		Transfer: transfer, OperationID: ticket.TargetOperationID(), RequestDigest: ticket.Digest(),
+	}, "network_prepared": wc.NetworkTransferReceipt{Transfer: transfer, State: "prepared", ActivationRevision: 1}})
+}
+
+func TestMachineMigrationInactiveSourceUsesExactHistoricalLease(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		name := "exact lease"
+		if stale {
+			name = "wrong retired revision"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newMigrationFixture(t, rt.MigrationCold, "hibernated")
+			m, err := f.engine.DB.GetMachineMigration(f.ctx, f.op.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := migrationTestAttachment(m.Ticket.Source)
+			retired := source.Lease.Revision + 1
+			if stale {
+				retired++
+			}
+			_, err = f.engine.DB.DB().ExecContext(f.ctx, `UPDATE machines
+				SET spec_json='{"network":{"network_id":"private","mode":"fixed_internal"}}' WHERE id='m_machine'`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.source.details = func(in rt.MigrationStepRequest) json.RawMessage {
+				switch in.Step {
+				case rt.MigrationInspectSource:
+					return JSON(map[string]any{"reversible_network": true, "source_attachment": source,
+						"historical_network": historicalMigrationAttachment{PublishedRevision: source.Lease.Revision - 1, RetiredRevision: retired}})
+				case rt.MigrationFenceSource:
+					if in.Ready == nil || in.Hold == nil {
+						t.Fatal("fence did not cite both sides")
+					}
+					return JSON(map[string]string{"writer_gate": "confirmed_stopped", "relay_gate": "exited", "tap_gate": "retired"})
+				}
+				return nil
+			}
+			if !stale {
+				transfer := migrationTestTransfer(m.Ticket, source)
+				f.target.details = func(in rt.MigrationStepRequest) json.RawMessage {
+					switch in.Step {
+					case rt.MigrationPrepareTarget:
+						return networkTestReady(m.Ticket, transfer)
+					case rt.MigrationActivateTarget:
+						if in.Decision == nil {
+							t.Fatal("target activation lacked owner decision")
+						}
+						return JSON(map[string]any{"network_published": wc.NetworkTransferReceipt{
+							Transfer: transfer, State: "committed", ActivationRevision: 2, Published: true}})
+					}
+					return nil
+				}
+			}
+			if stale {
+				f.runTo(t, registry.Failed)
+				if slices.Contains(*f.source.steps, rt.MigrationHoldSource) {
+					t.Fatal("stale historical lease reached source hold")
+				}
+				return
+			}
+			final := f.runTo(t, registry.Succeeded)
+			status, err := f.engine.DB.GetMigrationStatus(f.ctx, final.ID, m.Ticket.MachineID)
+			if err != nil || status.Connections != "reconnect" || status.Decision != "target" {
+				t.Fatalf("unexpected migration status: %+v, %v", status, err)
+			}
+			binding, err := f.engine.DB.GetBinding(f.ctx, m.Ticket.Source.BindingID)
+			if err != nil || binding.Status != "retired" || binding.LastCaptureID != "original-capture" {
+				t.Fatalf("historical capture changed: %+v, %v", binding, err)
+			}
+		})
+	}
+}
+
+func TestMachineMigrationRequiresTargetRelayFenceBeforeNetworkRollback(t *testing.T) {
+	f := newMigrationFixture(t, rt.MigrationLive, "running")
+	m, err := f.engine.DB.GetMachineMigration(f.ctx, f.op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := migrationTestAttachment(m.Ticket.Source)
+	f.source.attachment = &source
+	f.source.details = func(in rt.MigrationStepRequest) json.RawMessage {
+		switch in.Step {
+		case rt.MigrationInspectSource:
+			return JSON(map[string]bool{"reversible_network": true})
+		case rt.MigrationFenceSource:
+			return JSON(map[string]string{"writer_gate": "capture_stop_reserved", "relay_gate": "parked", "tap_gate": "closed"})
+		case rt.MigrationResumeSource:
+			restored := source
+			restored.Lease.Revision++
+			f.source.attachment = &restored
+			return JSON(map[string]wc.NetworkAttachment{"reopened_attachment": restored})
+		}
+		return nil
+	}
+	transfer := migrationTestTransfer(m.Ticket, source)
+	relayClosed := false
+	f.target.details = func(in rt.MigrationStepRequest) json.RawMessage {
+		switch in.Step {
+		case rt.MigrationPrepareTarget:
+			return networkTestReady(m.Ticket, transfer)
+		case rt.MigrationAbortTarget:
+			return JSON(map[string]any{"network_aborted": wc.NetworkTransferReceipt{
+				Transfer: transfer, State: "aborted", ActivationRevision: 2,
+			}, "writer_closed": true, "tap_closed": true, "relay_closed": relayClosed})
+		}
+		return nil
+	}
+	hold := f.runTo(t, registry.MigrationSourceFenced)
+	if err := f.action(t, hold, "cancel"); err != nil {
+		t.Fatal(err)
+	}
+	recovery := f.runTo(t, registry.RecoveryRequired)
+	if slices.Contains(*f.source.steps, rt.MigrationResumeSource) {
+		t.Fatal("source resumed without the target relay fence")
+	}
+	relayClosed = true
+	if err := f.action(t, recovery, "reconcile"); err != nil {
+		t.Fatal(err)
+	}
+	f.runTo(t, registry.Cancelled)
+	binding, err := f.engine.DB.GetBinding(f.ctx, m.Ticket.Source.BindingID)
+	if err != nil || binding.Status != "current" || f.source.attachment.Lease.Revision != source.Lease.Revision+1 {
+		t.Fatalf("original source was not restored: %+v, %v", binding, err)
+	}
+}
+
+type migrationBootTestTarget struct {
+	*migrationTestWorker
+	delivered int
+}
+
+func (*migrationBootTestTarget) CheckMigrationBootEnvironment(context.Context, rt.MigrationTicket) error {
+	return nil
+}
+
+func (w *migrationBootTestTarget) SubmitMigrationBootEnvironment(_ context.Context, ticket rt.MigrationTicket, attempt rt.BootEnvironmentAttempt, nonce string, values map[string]string) (rt.OperationReceipt, error) {
+	if values["MIGRATION_BOOT"] != "synthetic-m13-boot-value" || len(nonce) != 64 || attempt.Revision.Machine != 2 {
+		return rt.OperationReceipt{}, rt.ErrInvalid
+	}
+	w.delivered++
+	slot := ticket.BootDelivery()
+	return rt.OperationReceipt{OperationID: slot.OperationID, RequestDigest: slot.RequestDigest, InstanceID: slot.Expected.InstanceID,
+		RouteID: "deep", BundleDigest: ticket.Target.BundleDigest, ExpectedExecutionEpoch: slot.Expected.ExecutionEpoch,
+		Kind: rt.Launch, Phase: "NEW", Revision: 1}, nil
+}
+
+func TestMachineMigrationColdBootDeliverySurvivesActivationReplyLoss(t *testing.T) {
+	f := newMigrationFixture(t, rt.MigrationCold, "stopped")
+	f.engine.Config.StateDir = t.TempDir()
+	m, err := f.engine.DB.GetMachineMigration(f.ctx, f.op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := &migrationBootTestTarget{migrationTestWorker: f.target}
+	f.engine.runtimes = rt.NewResolver(nil, map[rt.BundleRoute]rt.Adapter{
+		migrationBinding(m.Ticket.Source).BundleRoute(): f.source, migrationBinding(m.Ticket.Target).BundleRoute(): target,
+	})
+	store := environment.New(f.engine.DB, f.engine.Config.StateDir)
+	tx, err := f.engine.DB.DB().BeginTx(f.ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := store.Configure(f.ctx, tx, "m_machine", 1, environment.Configuration{
+		Env: map[string]string{"MIGRATION_BOOT": "synthetic-m13-boot-value"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var frozen rt.BootEnvironmentAttempt
+	activations := 0
+	f.target.proof = func(in rt.MigrationStepRequest) {
+		if in.Step == rt.MigrationPreflightTarget {
+			if in.BootEnvironment == nil {
+				t.Fatal("missing frozen attempt")
+			}
+			frozen = *in.BootEnvironment
+		}
+		if (in.Step == rt.MigrationPrepareTarget || in.Step == rt.MigrationActivateTarget) &&
+			(in.BootEnvironment == nil || *in.BootEnvironment != frozen) {
+			t.Fatal("attempt diverged")
+		}
+		if in.Step == rt.MigrationActivateTarget {
+			activations++
+			switch activations {
+			case 1:
+				f.target.fail[in.Step] = &wc.Fault{Code: "E_OPERATION_IN_PROGRESS", Message: "awaiting boot"}
+			case 2:
+				f.target.fail[in.Step] = rt.ErrUnavailable
+			}
+		}
+	}
+	f.target.details = func(in rt.MigrationStepRequest) json.RawMessage {
+		switch in.Step {
+		case rt.MigrationPreflightTarget:
+			return JSON(map[string]bool{"boot_environment_migration": true})
+		case rt.MigrationActivateTarget:
+			return JSON(map[string]rt.BootEnvironmentProof{"boot_environment": {Revision: frozen.Revision, Execution: m.Ticket.Target.Execution}})
+		}
+		return nil
+	}
+	recovery := f.runTo(t, registry.RecoveryRequired)
+	held, err := f.engine.DB.GetMachineMigration(f.ctx, f.op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held.Evidence.BootEnvironment == nil || held.Decision != "target" || target.delivered != 1 ||
+		strings.Contains(string(JSON(held.Evidence)), "synthetic-m13-boot-value") {
+		t.Fatalf("unexpected boot evidence, decision=%s deliveries=%d", held.Decision, target.delivered)
+	}
+	if err := f.action(t, recovery, "retry"); err != nil {
+		t.Fatal(err)
+	}
+	final := f.runTo(t, registry.Succeeded)
+	status, err := f.engine.DB.GetMigrationStatus(f.ctx, final.ID, "m_machine")
+	if err != nil || status.BootEnvironment == nil || status.BootEnvironment.Revision != frozen.Revision ||
+		status.BootEnvironment.Execution != m.Ticket.Target.Execution || target.delivered != 1 ||
+		slices.Contains(*f.source.steps, rt.MigrationResumeSource) {
+		t.Fatalf("unexpected boot result %+v error=%v deliveries=%d", status, err, target.delivered)
+	}
+	if _, err := sealed.New(f.engine.Config.StateDir).OpenBootEnvironment(held.Evidence.BootEnvironment.Material, time.Now()); err == nil {
+		t.Fatal("completed boot retained sealed delivery")
 	}
 }

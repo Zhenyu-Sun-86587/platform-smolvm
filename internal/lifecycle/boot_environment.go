@@ -21,10 +21,7 @@ import (
 
 const bootEnvironmentTTL = 5 * time.Minute
 
-type bootEnvironmentIntent struct {
-	rt.BootEnvironmentAttempt
-	Material sealed.Ref `json:"material"`
-}
+type bootEnvironmentIntent = registry.BootEnvironmentIntent
 
 type bootEnvironmentMaterial struct {
 	Operation string            `json:"operation_id"`
@@ -53,24 +50,29 @@ func (j *Job) freezeBootEnvironment(ctx context.Context, launcher rt.NativeLaunc
 	if _, ok := launcher.(rt.BootEnvironmentLauncher); !ok {
 		return rt.BootEnvironmentUnavailable()
 	}
+	intent, err := sealBootEnvironment(store.Secrets, launch.OperationID, launch.Expected, resolved)
+	j.Intent.BootEnvironment = intent
+	return err
+}
+
+func sealBootEnvironment(store *sealed.Store, operation string, expected rt.LaunchBinding, resolved environment.Resolved) (*bootEnvironmentIntent, error) {
 	now := time.Now()
 	expires := now.Add(bootEnvironmentTTL)
 	var nonce [32]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
-		return &Failure{Code: "BOOT_ENVIRONMENT_UNAVAILABLE", Message: "The System boot environment could not be sealed"}
+		return nil, &Failure{Code: "BOOT_ENVIRONMENT_UNAVAILABLE", Message: "The System boot environment could not be sealed"}
 	}
 	defer clear(nonce[:])
-	raw := JSON(bootEnvironmentMaterial{Operation: launch.OperationID, Expected: launch.Expected, Values: resolved.Values, Nonce: hex.EncodeToString(nonce[:])})
+	raw := JSON(bootEnvironmentMaterial{Operation: operation, Expected: expected, Values: resolved.Values, Nonce: hex.EncodeToString(nonce[:])})
 	defer clear(raw)
-	ref, err := store.Secrets.PutBootEnvironment(raw, now, expires)
+	ref, err := store.PutBootEnvironment(raw, now, expires)
 	if err != nil {
-		return &Failure{Code: "BOOT_ENVIRONMENT_UNAVAILABLE", Message: "The System boot environment could not be sealed"}
+		return nil, &Failure{Code: "BOOT_ENVIRONMENT_UNAVAILABLE", Message: "The System boot environment could not be sealed"}
 	}
-	j.Intent.BootEnvironment = &bootEnvironmentIntent{
+	return &bootEnvironmentIntent{
 		BootEnvironmentAttempt: rt.BootEnvironmentAttempt{Revision: rt.EnvironmentRevision(resolved.Revision), ExpiresMS: expires.UnixMilli(), Commitment: bootEnvironmentCommitment(nonce[:], resolved.Values)},
 		Material:               ref,
-	}
-	return nil
+	}, nil
 }
 
 // A boot operation's digest includes the frozen reference. Without a boot
@@ -100,24 +102,35 @@ func (j *Job) submitBootEnvironment(ctx context.Context, launcher rt.NativeLaunc
 	if !ok {
 		return rt.OperationReceipt{}, rt.BootEnvironmentUnavailable()
 	}
-	if intent.ExpiresMS != intent.Material.Version {
-		return rt.OperationReceipt{}, bootEnvironmentMissing()
-	}
-	material, err := sealed.New(j.Config.StateDir).OpenBootEnvironment(intent.Material, time.Now())
+	data, err := openBootEnvironment(sealed.New(j.Config.StateDir), launch.OperationID, launch.Expected, intent)
 	if err != nil {
-		return rt.OperationReceipt{}, bootEnvironmentMissing()
+		return rt.OperationReceipt{}, err
+	}
+	defer clear(data.Values)
+	return delivery.SubmitLaunchEnvironment(ctx, launch, intent.BootEnvironmentAttempt, data.Nonce, data.Values)
+}
+
+func openBootEnvironment(store *sealed.Store, operation string, expected rt.LaunchBinding, intent *bootEnvironmentIntent) (bootEnvironmentMaterial, error) {
+	var data bootEnvironmentMaterial
+	if intent.ExpiresMS != intent.Material.Version {
+		return data, bootEnvironmentMissing()
+	}
+	material, err := store.OpenBootEnvironment(intent.Material, time.Now())
+	if err != nil {
+		return data, bootEnvironmentMissing()
 	}
 	defer clear(material)
-	var data bootEnvironmentMaterial
-	if json.Unmarshal(material, &data) != nil || data.Operation != launch.OperationID || data.Expected != launch.Expected || len(data.Values) == 0 {
-		return rt.OperationReceipt{}, bootEnvironmentMissing()
+	if json.Unmarshal(material, &data) != nil || data.Operation != operation || data.Expected != expected || len(data.Values) == 0 {
+		clear(data.Values)
+		return bootEnvironmentMaterial{}, bootEnvironmentMissing()
 	}
 	nonce, err := hex.DecodeString(data.Nonce)
-	if err != nil || len(nonce) != 32 || bootEnvironmentCommitment(nonce, data.Values) != intent.Commitment {
-		return rt.OperationReceipt{}, bootEnvironmentMissing()
-	}
 	defer clear(nonce)
-	return delivery.SubmitLaunchEnvironment(ctx, launch, intent.BootEnvironmentAttempt, data.Nonce, data.Values)
+	if err != nil || len(nonce) != 32 || bootEnvironmentCommitment(nonce, data.Values) != intent.Commitment {
+		clear(data.Values)
+		return bootEnvironmentMaterial{}, bootEnvironmentMissing()
+	}
+	return data, nil
 }
 
 func bootEnvironmentMissing() *Failure {

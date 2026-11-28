@@ -21,6 +21,8 @@ type NetworkAttachment struct {
 
 type NetworkLease struct {
 	Execution
+	RouteID     string `json:"route_id"`
+	HostBootID  string `json:"host_boot_id"`
 	LeaseID     string `json:"lease_id"`
 	OperationID string `json:"operation_id"`
 	Bundle      string `json:"bundle_digest"`
@@ -31,6 +33,7 @@ type NetworkLease struct {
 	Attachment  struct {
 		Schema       string     `json:"schema"`
 		ID           string     `json:"attachment_id"`
+		DeviceID     string     `json:"device_id"`
 		Address      netip.Addr `json:"private_ipv4"`
 		GuestAddress netip.Addr `json:"guest_ipv4"`
 		Mode         string     `json:"mode"`
