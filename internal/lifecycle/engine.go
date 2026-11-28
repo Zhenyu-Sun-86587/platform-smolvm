@@ -329,8 +329,12 @@ type Failure struct{ Code, Message string }
 
 func (e *Failure) Error() string { return e.Message }
 func (e *Engine) drive(parent context.Context, op registry.Operation) error {
-	ctx, cancel := context.WithTimeout(parent, 15*time.Minute)
-	defer cancel()
+	ctx := parent
+	if !registry.IsSnapshotTransfer(op.Kind) {
+		bounded, cancel := context.WithTimeout(parent, 15*time.Minute)
+		defer cancel()
+		ctx = bounded
+	}
 	ctl, err := e.DB.Control(ctx)
 	if err != nil {
 		return err
@@ -371,6 +375,14 @@ func (e *Engine) drive(parent context.Context, op registry.Operation) error {
 				return j.fail(ctx, &Failure{"STATE_CONFLICT", err.Error()})
 			}
 		}
+	}
+	// Archive transfers reconcile their durable storage attempt independently
+	// of a running or even extant source machine.
+	if registry.IsSnapshotTransfer(op.Kind) {
+		if fn := e.Extra[op.Kind]; fn != nil {
+			return fn(ctx, j)
+		}
+		return rt.ErrUnsupported
 	}
 	j.Runtime, err = e.ForBinding(j.Binding)
 	if op.Kind == "delete" && !bindingRuntime(j.Binding).Legacy() {

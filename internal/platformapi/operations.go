@@ -10,6 +10,7 @@ import (
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/snapshots"
 )
 
 func (s *Server) operationsRoutes() {
@@ -30,6 +31,12 @@ func (s *Server) operationsRoutes() {
 			return err
 		}
 		raw, err := s.applyMutation(r, p, body, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+			if registry.IsSnapshotTransfer(op.Kind) {
+				accepted, err := s.DB.RetrySnapshotTransferTx(ctx, tx, op.ID, version, func(ctx context.Context, tx *sql.Tx) error {
+					return snapshots.RetryTransfer(ctx, tx, op.ID)
+				})
+				return registry.MutationResult{Response: lifecycle.JSON(accepted)}, err
+			}
 			accepted, err := s.RetryNativeFork(ctx, tx, op, version)
 			return registry.MutationResult{Response: lifecycle.JSON(accepted)}, err
 		})
@@ -74,6 +81,18 @@ func (s *Server) operationsRoutes() {
 						return registry.MutationResult{}, &lifecycle.Failure{Code: "OPERATION_IN_PROGRESS", Message: "shared wake remains owned by lifecycle worker"}
 					}
 					step = registry.TransitionRequest{State: registry.Cancelled, Stage: "completed", Effect: "none"}
+					if registry.IsSnapshotTransfer(op.Kind) {
+						if op.State == registry.Queued {
+							step.Apply = func(ctx context.Context, tx *sql.Tx) error {
+								return snapshots.FinishTransfer(ctx, tx, op.ID, "cancelled", "")
+							}
+						} else {
+							step.State, step.Stage = registry.Observing, "cancelling_transfer"
+							step.Apply = func(ctx context.Context, tx *sql.Tx) error {
+								return snapshots.MarkTransferForCleanup(ctx, tx, op.ID, "cancelling", "")
+							}
+						}
+					}
 				}
 				step.ExpectedVersion = op.Version
 				updated, err := s.DB.TransitionTx(ctx, tx, id, step)

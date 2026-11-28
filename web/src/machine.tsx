@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react"
-import type { Machine, MachineNetwork, MachineResourceStatus, Page, ResourcePatch, RunningLease, Service, Snapshot, Task } from "../../sdk/typescript/src/index"
+import type { Machine, MachineNetwork, MachineResourceStatus, Page, ResourcePatch, RunningLease, Service, Task } from "../../sdk/typescript/src/index"
+import type { SnapshotRecord } from "../../sdk/typescript/src/snapshot-versions"
 import { machine as machinePath, service, snapshot, task } from "../../sdk/typescript/src/index"
 import type { Actions } from "./main"
 import { api, argv, bundleBound, Callout, Details, download, fullStateBlock, label, machinePowerState, networkModes, num, Section, segment, State, str, time, useRemote } from "./common"
@@ -20,6 +21,7 @@ import { policyFields, policyOverrides } from "./lifecycle-policy"
 import { memoryForkProfileLabel } from "./memory-fork"
 import { hasManagedSSH, hasVerifiedSSHHostKey, powerDialog, WorkspaceActions } from "./workspace-actions"
 import { Branches } from "./branches"
+import { SnapshotTransferStatus } from "./features/catalog/SnapshotTransferStatus"
 const Terminal = lazy(() => import("./Terminal"))
 const Desktop = lazy(() => import("./Desktop"))
 
@@ -573,20 +575,44 @@ function captureMachine(machine: Machine, actions: Actions, vm: boolean) {
 }
 
 export function Snapshots({ machine, machines, actions, revision, directory = false, items }: {
-  machine?: Machine; machines?: Machine[]; actions: Actions; revision: number; directory?: boolean; items?: Snapshot[]
+  machine?: Machine; machines?: Machine[]; actions: Actions; revision: number; directory?: boolean; items?: SnapshotRecord[]
 }) {
   const base = machine ? machinePath(machine.machine_id) : ""
-  const history = useCollection<Snapshot>(items ? "" : base ? base + "/snapshots" : "snapshots", revision)
+  const history = useCollection<SnapshotRecord>(items ? "" : base ? base + "/snapshots" : "snapshots", revision)
   const captures = items ?? history.items
   const cleanBlock = capabilityReason(machine, "clean_checkpoint")
   const recoveryBlock = capabilityReason(machine, "active_recovery")
   const vmBlock = machine && checkpointBlocked(machine)
   const [error, setError] = useState<unknown>()
-  const modal = (mode: string, item: Snapshot) => {
+  const [transfers, setTransfers] = useState<Record<string, string>>({})
+  const modal = (mode: string, item: SnapshotRecord) => {
     const resource = snapshot(item.snapshot_id)
     const vm = (item.capture_mode ?? item.capture_summary?.capture_mode) === "vm"
     if (mode === "Export") {
       api.response(resource + "/export").then(response => download(response, item.snapshot_id + ".tar")).catch(setError)
+      return
+    }
+    if (mode === "Archive" || mode === "Unarchive") {
+      actions.dialog({
+        title: mode + " snapshot",
+        fields: [],
+        act: async () => {
+          const op = await actions.mutate(resource + "/" + mode.toLowerCase(), {}, { revision: item.revision })
+          setTransfers(current => ({ ...current, [item.snapshot_id]: op.operation_id }))
+          return op
+        },
+      })
+      return
+    }
+    if (mode === "Set current" && item.snapshot_version) {
+      const version = item.snapshot_version
+      actions.dialog({
+        title: "Set current snapshot version",
+        description: `New restores of ${version.name} will use ${version.version}.`,
+        fields: [],
+        act: () => actions.mutate(`snapshot-names/${segment(version.name)}/current`,
+          { snapshot_version: version.version }, { revision: version.alias_revision }),
+      })
       return
     }
     if (vm && (mode === "Restore" || (mode === "Rollback" && machine))) {
@@ -628,17 +654,39 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
       }
     })
   }
-  const rows =
-      <div className="rows">{captures?.map(item => <div key={item.snapshot_id}>
-        <div className="row snapshot-row"><span className="machine-icon"><Layers3 size={17}/></span><div><strong>{item.label || item.snapshot_id}</strong><small>{time(item.created_at)}</small></div><State value={item.state}/>
-          <span className="subtle">{(item.capture_mode ?? item.capture_summary?.capture_mode) === "vm" ? "VM checkpoint" : (item.purpose === "clone" ? "Clean checkpoint" : "Recovery checkpoint") + " · " + item.task_content}</span>
-          {!machine && item.source_machine_id && <a href={"#/machines/"+segment(item.source_machine_id)+"/snapshots"}>{machines?.find(m=>m.machine_id===item.source_machine_id)?.name??item.source_machine_id}</a>}
-          <div className="actions"><Button variant="outline" size="sm" disabled={item.state !== "ready" || ((item.capture_mode ?? item.capture_summary?.capture_mode) !== "vm" && item.task_content !== "clean")} onClick={()=>modal("Restore",item)}>Restore</Button>
-          <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={"Snapshot actions for "+(item.label||item.snapshot_id)}><Ellipsis/></Button></DropdownMenuTrigger>
-          <DropdownMenuContent align="end">{((item.capture_mode ?? item.capture_summary?.capture_mode) === "vm" ? (machine ? ["Rollback"] : []) : ["Export","Verify",...(machine?["Rollback"]:[]),"Delete"]).map(mode=><DropdownMenuItem key={mode} onSelect={()=>modal(mode,item)}>{mode}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu></div>
-        </div><details className="disclosure"><summary>Artifact details</summary><Details value={{snapshot_id:item.snapshot_id,bytes:item.size_bytes,sha256:item.sha256,provenance:item.provenance,vm_provenance:item.vm_provenance,closure_verified:item.closure_verified_at,restore_verified:item.restore_verified_at}}/></details>
-        <CaptureDetails item={item} />
-      </div>)}</div>
+  const rows = <div className="rows">{captures?.map(item => {
+    const version = item.snapshot_version
+    const remote = item.residency === "remote"
+    const ready = item.state === "ready"
+    const vm = (item.capture_mode ?? item.capture_summary?.capture_mode) === "vm"
+    const transfer = transfers[item.snapshot_id] ?? item.transfer_attempt_id
+    const choices = remote ? [] : vm ? (machine ? ["Rollback"] : []) : ["Export", "Verify", ...(machine ? ["Rollback"] : [])]
+    if (!vm && !version?.current) choices.push("Delete")
+    if (ready && item.residency) choices.push(remote || item.residency === "both" ? "Unarchive" : "Archive")
+    if (ready && item.residency === "both") choices.push("Archive")
+    if (ready && !remote && version && !version.current) choices.push("Set current")
+    return <div key={item.snapshot_id}>
+      <div className="row snapshot-row"><span className="machine-icon"><Layers3 size={17}/></span>
+        <div><strong>{version?.name || item.label || item.snapshot_id}</strong>
+          <small>{version ? `${version.version} · ${version.current ? "Current" : label(version.publication)} · ` : ""}{time(item.created_at)}</small></div>
+        <State value={remote ? "archived" : item.state}/>
+        <span className="subtle">{vm ? "VM checkpoint" : (item.purpose === "clone" ? "Clean checkpoint" : "Recovery checkpoint") + " · " + item.task_content}</span>
+        {!machine && item.source_machine_id && <a href={"#/machines/"+segment(item.source_machine_id)+"/snapshots"}>{machines?.find(m=>m.machine_id===item.source_machine_id)?.name??item.source_machine_id}</a>}
+        <div className="actions">
+          <Button variant="outline" size="sm" disabled={!ready || remote || (!vm && item.task_content !== "clean")} onClick={() => modal("Restore", item)}>Restore</Button>
+          {choices.length > 0 && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={"Snapshot actions for "+(version?.name || item.label || item.snapshot_id)}><Ellipsis/></Button></DropdownMenuTrigger>
+            <DropdownMenuContent align="end">{choices.map(mode => <DropdownMenuItem key={mode} onSelect={() => modal(mode, item)}>{mode}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>}
+        </div>
+      </div>
+      {transfer && <SnapshotTransferStatus key={transfer} operation={transfer} />}
+      <details className="disclosure"><summary>Artifact details</summary><Details value={{
+        snapshot_id: item.snapshot_id, bytes: item.size_bytes, sha256: item.sha256, provenance: item.provenance, vm_provenance: item.vm_provenance,
+        closure_verified: item.closure_verified_at, restore_verified: item.restore_verified_at, residency: item.residency,
+        closure_digest: item.closure_digest, bundle_digest: item.bundle_digest, reader_id: item.reader_id, remote_committed_at: item.remote_committed_at,
+      }}/></details>
+      <CaptureDetails item={item} />
+    </div>
+  })}</div>
   if (directory) return <><Callout error={error} />{rows}</>
   if (machine && captures && !captures.length && !history.error) {
     const vm = bundleBound(machine)
@@ -674,7 +722,7 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
   </>
 }
 
-function CaptureDetails({ item }: { item: Snapshot }) {
+function CaptureDetails({ item }: { item: SnapshotRecord }) {
   const summary = item.capture_summary
   const config = summary?.configuration
   const spec = config?.status === "verified" ? config.spec : undefined

@@ -23,19 +23,24 @@ import (
 )
 
 type copyRequest struct {
-	CaptureMode         snapshots.CaptureMode  `json:"capture_mode,omitempty"`
-	RequireCaptureMode  snapshots.CaptureMode  `json:"require_capture_mode,omitempty"`
-	SnapshotID          string                 `json:"snapshot_id,omitempty"`
-	Label               string                 `json:"label,omitempty"`
-	Purpose             string                 `json:"purpose,omitempty"`
-	ExpectedGeneration  int64                  `json:"expected_generation,omitempty"`
-	CopyPolicy          string                 `json:"copy_policy,omitempty"`
-	ChildName           string                 `json:"child_name,omitempty"`
-	Name                string                 `json:"name,omitempty"`
-	Disposition         string                 `json:"task_disposition,omitempty"`
-	OldStatePolicy      string                 `json:"old_state_policy,omitempty"`
-	VolumeRestorePolicy rt.VolumeRestorePolicy `json:"volume_restore_policy,omitempty"`
-	NetworkMode         string                 `json:"network_mode,omitempty"`
+	CaptureMode           snapshots.CaptureMode  `json:"capture_mode,omitempty"`
+	RequireCaptureMode    snapshots.CaptureMode  `json:"require_capture_mode,omitempty"`
+	FromSnapshot          string                 `json:"from_snapshot,omitempty"`
+	SnapshotName          string                 `json:"snapshot_name,omitempty"`
+	SnapshotVersion       string                 `json:"snapshot_version,omitempty"`
+	Staged                bool                   `json:"staged,omitempty"`
+	ExpectedAliasRevision int64                  `json:"expected_alias_revision,omitempty"`
+	SnapshotID            string                 `json:"snapshot_id,omitempty"`
+	Label                 string                 `json:"label,omitempty"`
+	Purpose               string                 `json:"purpose,omitempty"`
+	ExpectedGeneration    int64                  `json:"expected_generation,omitempty"`
+	CopyPolicy            string                 `json:"copy_policy,omitempty"`
+	ChildName             string                 `json:"child_name,omitempty"`
+	Name                  string                 `json:"name,omitempty"`
+	Disposition           string                 `json:"task_disposition,omitempty"`
+	OldStatePolicy        string                 `json:"old_state_policy,omitempty"`
+	VolumeRestorePolicy   rt.VolumeRestorePolicy `json:"volume_restore_policy,omitempty"`
+	NetworkMode           string                 `json:"network_mode,omitempty"`
 }
 
 // A historical snapshot can continue using its pinned reader and immutable
@@ -84,6 +89,8 @@ func (s *Server) vmRestoreConfiguration(ctx context.Context, item snapshots.Snap
 }
 
 func (s *Server) snapshotRoutes() {
+	s.snapshotVersionRoutes()
+	s.snapshotArchiveRoutes()
 	for _, k := range []string{"snapshot", "clone", "restore", "rollback"} {
 		s.Extra[k] = s.copyJob
 	}
@@ -113,8 +120,23 @@ func (s *Server) snapshotRoutes() {
 			if v.RequireCaptureMode != "" && v.RequireCaptureMode != snapshots.CaptureVM {
 				return registry.ErrInvalid
 			}
+			hasSelector := v.FromSnapshot != "" || v.SnapshotName != "" || v.SnapshotVersion != ""
+			if hasSelector && kind != "restore" || (v.Staged || v.ExpectedAliasRevision != 0) && (kind != "snapshot" || v.Name == "") {
+				return registry.ErrInvalid
+			}
 			switch kind {
 			case "snapshot":
+				if v.Name != "" {
+					if !snapshots.ValidName(v.Name) || v.ExpectedAliasRevision < 0 {
+						return registry.ErrInvalid
+					}
+					if err := p.Authorize(auth.ActionManage, ""); err != nil {
+						return err
+					}
+					req.OnAccepted = func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
+						return snapshots.ReserveVersion(ctx, tx, op.ID, v.Name, v.Staged, v.ExpectedAliasRevision)
+					}
+				}
 				switch v.CaptureMode {
 				case snapshots.CaptureVM:
 					if v.ExpectedGeneration < 1 || v.Purpose != "" && v.Purpose != "recovery" && v.Purpose != "clone" {
@@ -141,22 +163,67 @@ func (s *Server) snapshotRoutes() {
 					return registry.ErrInvalid
 				}
 				req.Name = v.ChildName
-			case "rollback", "restore":
+			case "restore":
+				if hasSelector && v.SnapshotID != "" || !hasSelector && v.SnapshotID == "" {
+					return registry.ErrInvalid
+				}
+				req.Name = v.Name
+				if hasSelector {
+					alias, version, err := snapshots.SnapshotSelector(v.FromSnapshot, v.SnapshotName, v.SnapshotVersion)
+					if err != nil {
+						return err
+					}
+					req.ResolveSnapshotRestore = func(ctx context.Context, tx *sql.Tx) (registry.SnapshotRestore, error) {
+						item, err := snapshots.ResolveVersion(ctx, tx, alias, version)
+						if err != nil {
+							return registry.SnapshotRestore{}, err
+						}
+						return s.prepareVersionRestore(ctx, p, v, item)
+					}
+				} else {
+					item, err := s.Snapshots.Get(r.Context(), v.SnapshotID)
+					if err != nil {
+						return err
+					}
+					resolved, err := s.prepareVersionRestore(r.Context(), p, v, item)
+					if err != nil {
+						return err
+					}
+					req.Kind, req.TemplateID, req.RuntimeInstanceID = resolved.Kind, resolved.TemplateID, resolved.RuntimeInstanceID
+					req.DesiredPower, req.MachineSpec, req.DefaultIdlePolicy = resolved.DesiredPower, resolved.MachineSpec, resolved.DefaultIdlePolicy
+					if err := json.Unmarshal(resolved.Request, &v); err != nil {
+						return err
+					}
+				}
+				req.OnAccepted = func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
+					var fixed copyRequest
+					if err := json.Unmarshal(op.Request, &fixed); err != nil {
+						return err
+					}
+					return snapshots.PinLocal(ctx, tx, fixed.SnapshotID, op.ID)
+				}
+			case "rollback":
 				item, err := s.Snapshots.Get(r.Context(), v.SnapshotID)
 				if err != nil {
 					return err
 				}
+				if err := item.RequireLocal(); err != nil {
+					return snapshotUseError(err)
+				}
 				if v.RequireCaptureMode == snapshots.CaptureVM && item.VM == nil {
-					if err := p.Authorize(auth.ActionManage, item.MachineID); err != nil {
-						return err
-					}
 					return &lifecycle.Failure{Code: "CAPTURE_MODE_CONFLICT", Message: "this action requires a full VM state point"}
+				}
+				req.OnAccepted = func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
+					return snapshots.PinLocal(ctx, tx, item.ID, op.ID)
 				}
 				if item.VM != nil {
 					if err := p.Authorize(auth.ActionManage, item.MachineID); err != nil {
 						return err
 					}
-					if item.State != "ready" || v.Disposition != "" || v.OldStatePolicy != "" ||
+					if item.MachineID != mid {
+						return registry.ErrConflict
+					}
+					if v.Disposition != "" || v.OldStatePolicy != "" || v.ExpectedGeneration < 1 ||
 						(v.VolumeRestorePolicy != "" && v.VolumeRestorePolicy != rt.RestoreExact &&
 							v.VolumeRestorePolicy != rt.RestoreCloneConflicts) || (v.NetworkMode != "" && v.NetworkMode != "snapshot") {
 						return registry.ErrInvalid
@@ -164,65 +231,32 @@ func (s *Server) snapshotRoutes() {
 					if v.VolumeRestorePolicy == "" {
 						v.VolumeRestorePolicy = rt.RestoreCloneConflicts
 					}
-					if kind == "rollback" {
-						if item.MachineID != mid {
-							return registry.ErrConflict
-						}
-						if v.ExpectedGeneration < 1 {
-							return registry.ErrInvalid
-						}
-						req.Kind = rt.VMRollback
-						if err := s.machineStatePointProfile(r.Context(), mid, req.Kind); err != nil {
-							return err
-						}
-						return s.accept(w, r, p, v, req)
-					}
-					if !validChildName(v.Name) {
-						return registry.ErrInvalid
-					}
-					route := registry.Binding{WorkerID: item.VM.WorkerID, LocalInstanceID: item.VM.LocalInstanceID,
-						RuntimeInstanceID: item.VM.RuntimeInstanceID, RuntimeBundleID: item.VM.RuntimeBundleID}
-					if err := s.requireStatePointProfile(r.Context(), route, rt.VMRestore); err != nil {
+					req.Kind = rt.VMRollback
+					if err := s.machineStatePointProfile(r.Context(), mid, req.Kind); err != nil {
 						return err
 					}
-					tmpl, spec, err := s.vmRestoreConfiguration(r.Context(), item)
-					if err != nil {
-						return err
-					}
-					req.Kind, req.Name, req.TemplateID = rt.VMRestore, v.Name, tmpl
-					req.RuntimeInstanceID, req.MachineSpec = item.VM.RuntimeInstanceID, spec
-					req.DefaultIdlePolicy = lifecycle.JSON(lifecycle.IdlePolicy{Enabled: false})
-					req.DesiredPower = "running"
-					return s.accept(w, r, p, v, req)
+					break
 				}
 				if v.VolumeRestorePolicy != "" || v.NetworkMode != "" {
 					return registry.ErrInvalid
 				}
-				if item.State != "ready" || item.Content == "unknown" {
+				if item.Content == "unknown" {
 					return registry.ErrConflict
 				}
 				var m snapshots.Manifest
 				if err = json.Unmarshal(item.Manifest, &m); err != nil {
 					return err
 				}
-				if kind == "restore" {
-					if item.Content != "clean" {
-						return registry.ErrConflict
-					}
-					req.Name = v.Name
-					req.TemplateID = m.TemplateID
-				} else {
-					if v.Disposition != "" && v.Disposition != "resume_captured" && v.Disposition != "cancel_captured" {
-						return registry.ErrInvalid
-					}
-					if v.OldStatePolicy != "" && v.OldStatePolicy != "export_then_delete_on_paused" {
-						return registry.ErrInvalid
-					}
-					if m.SourceMachineID != mid {
-						return registry.ErrConflict
-					}
-					req.AllocateBinding = true
+				if v.Disposition != "" && v.Disposition != "resume_captured" && v.Disposition != "cancel_captured" {
+					return registry.ErrInvalid
 				}
+				if v.OldStatePolicy != "" && v.OldStatePolicy != "export_then_delete_on_paused" {
+					return registry.ErrInvalid
+				}
+				if m.SourceMachineID != mid {
+					return registry.ErrConflict
+				}
+				req.AllocateBinding = true
 			}
 			return s.accept(w, r, p, v, req)
 		})
@@ -264,6 +298,9 @@ func (s *Server) snapshotRoutes() {
 		}
 		if item.VM != nil {
 			return rt.ErrUnsupported
+		}
+		if err := item.RequireLocal(); err != nil {
+			return snapshotUseError(err)
 		}
 		owner, err := registry.NewID("export_")
 		if err != nil {
@@ -315,7 +352,10 @@ func (s *Server) copyJob(ctx context.Context, j *lifecycle.Job) error {
 		}
 		v.SnapshotID = id
 		if j.Op.Kind == "snapshot" {
-			return j.Done(ctx, registry.TransitionRequest{Effect: "applied", Result: lifecycle.JSON(map[string]string{"snapshot_id": id})})
+			return j.Done(ctx, registry.TransitionRequest{Effect: "applied", Result: lifecycle.JSON(map[string]string{"snapshot_id": id}),
+				Apply: func(ctx context.Context, tx *sql.Tx) error {
+					return snapshots.CompleteVersion(ctx, tx, j.Op.ID, id, j.Op.MachineID)
+				}})
 		}
 	}
 	return s.restore(ctx, j, source, v)

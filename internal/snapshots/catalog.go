@@ -19,11 +19,13 @@ import (
 	"sandbox-platform/internal/config"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/storage"
 	"time"
 )
 
 type Catalog struct {
 	DB                 *registry.Store
+	ArchiveProvider    *storage.Provider
 	Root, Stage, KeyID string
 	Key                ed25519.PrivateKey
 	Trust              map[string]ed25519.PublicKey
@@ -54,6 +56,11 @@ type Snapshot struct {
 	CaptureMode    CaptureMode     `json:"capture_mode"`
 	VM             *VMProvenance   `json:"vm_provenance,omitempty"`
 	CaptureSummary *CaptureSummary `json:"capture_summary,omitempty"`
+	Version        *Version        `json:"snapshot_version,omitempty"`
+	Residency      string          `json:"residency"`
+	storage.Ref
+	RemoteCommittedAt *time.Time `json:"remote_committed_at,omitempty"`
+	TransferAttemptID string     `json:"transfer_attempt_id,omitempty"`
 }
 
 type VMProvenance struct {
@@ -194,23 +201,46 @@ func readTrust(c config.Config, local ed25519.PublicKey) (map[string]ed25519.Pub
 	return trust, nil
 }
 
-const columns = `id,COALESCE(source_machine_id,''),COALESCE(source_generation,0),purpose,task_content,state,COALESCE(sha256,''),COALESCE(size_bytes,0),provenance,revision,label,COALESCE(manifest_json,'null'),created_at,closure_verified_at,restore_verified_at,
+const columns = `id,COALESCE(source_machine_id,''),COALESCE(source_generation,0),purpose,task_content,state,COALESCE(sha256,''),COALESCE(size_bytes,0),provenance,snapshots.revision,label,COALESCE(manifest_json,'null'),created_at,closure_verified_at,restore_verified_at,
 	COALESCE(v.operation_id,''),COALESCE(v.runtime_instance_id,''),COALESCE(v.runtime_bundle_id,''),
 	COALESCE(v.state_reader_id,''),COALESCE(v.runtime_capture_id,''),
 	COALESCE((SELECT i.worker_id FROM runtime_instances i WHERE i.id=v.runtime_instance_id),''),
-	COALESCE((SELECT i.local_instance_id FROM runtime_instances i WHERE i.id=v.runtime_instance_id),'')`
-const fromSnapshots = ` FROM snapshots LEFT JOIN vm_snapshot_provenance v ON v.snapshot_id=snapshots.id`
+	COALESCE((SELECT i.local_instance_id FROM runtime_instances i WHERE i.id=v.runtime_instance_id),''),
+	COALESCE(n.name,''),COALESCE(n.ready_snapshot_id,''),COALESCE(n.revision,0),COALESCE(sv.publication,''),
+	COALESCE(a.residency,'local'),COALESCE(a.closure_digest,''),COALESCE(a.bundle_digest,''),COALESCE(a.reader_id,''),
+	COALESCE(a.disk_generations_json,'[]'),a.remote_committed_at,COALESCE(a.transfer_operation_id,'')`
+const fromSnapshots = ` FROM snapshots LEFT JOIN vm_snapshot_provenance v ON v.snapshot_id=snapshots.id
+	LEFT JOIN snapshot_version_saves sv ON sv.snapshot_id=snapshots.id
+	LEFT JOIN snapshot_names n ON n.name=sv.name
+	LEFT JOIN snapshot_storage a ON a.snapshot_id=snapshots.id`
 
 type scanner interface{ Scan(...any) error }
 
 func scan(row scanner) (Snapshot, error) {
 	var s Snapshot
-	var raw string
+	var raw, currentID, generations string
 	var created int64
-	var closure, restored sql.NullInt64
+	var closure, restored, remote sql.NullInt64
+	var version Version
 	var vm VMProvenance
 	err := row.Scan(&s.ID, &s.MachineID, &s.Generation, &s.Purpose, &s.Content, &s.State, &s.Hash, &s.Size, &s.Provenance, &s.Revision, &s.Label, &raw, &created, &closure, &restored,
-		&vm.OperationID, &vm.RuntimeInstanceID, &vm.RuntimeBundleID, &vm.StateReaderID, &vm.RuntimeCaptureID, &vm.WorkerID, &vm.LocalInstanceID)
+		&vm.OperationID, &vm.RuntimeInstanceID, &vm.RuntimeBundleID, &vm.StateReaderID, &vm.RuntimeCaptureID, &vm.WorkerID, &vm.LocalInstanceID,
+		&version.Name, &currentID, &version.AliasRevision, &version.Publication,
+		&s.Residency, &s.ClosureDigest, &s.BundleDigest, &s.ReaderID, &generations, &remote, &s.TransferAttemptID)
+	if err != nil {
+		return s, err
+	}
+	if err = json.Unmarshal([]byte(generations), &s.DiskGenerations); err != nil {
+		return s, err
+	}
+	if version.Name != "" {
+		version.ID, version.Current = s.ID, currentID == s.ID
+		s.Version = &version
+	}
+	if remote.Valid {
+		t := time.UnixMilli(remote.Int64).UTC()
+		s.RemoteCommittedAt = &t
+	}
 	s.CaptureMode = CaptureManagedTasks
 	if vm.OperationID != "" {
 		s.CaptureMode, s.VM = CaptureVM, &vm
@@ -225,17 +255,17 @@ func scan(row scanner) (Snapshot, error) {
 		t := time.UnixMilli(restored.Int64).UTC()
 		s.Restored = &t
 	}
-	if err == nil && s.VM != nil {
+	if s.VM != nil {
 		summary := SummarizeCapture(s)
 		s.CaptureSummary = &summary
 	}
 	return s, err
 }
 func (c *Catalog) Get(ctx context.Context, id string) (Snapshot, error) {
-	return scan(c.DB.ReadDB().QueryRowContext(ctx, "SELECT "+columns+fromSnapshots+" WHERE id=?", id))
+	return scan(c.DB.ReadDB().QueryRowContext(ctx, "SELECT "+columns+fromSnapshots+" WHERE snapshots.id=?", id))
 }
 func (c *Catalog) List(ctx context.Context, mid string) ([]Snapshot, error) {
-	rows, err := c.DB.ReadDB().QueryContext(ctx, "SELECT "+columns+fromSnapshots+" WHERE (source_machine_id=? OR ?='') AND state!='deleted' ORDER BY created_at DESC,id", mid, mid)
+	rows, err := c.DB.ReadDB().QueryContext(ctx, "SELECT "+columns+fromSnapshots+" WHERE (source_machine_id=? OR ?='') AND state!='deleted' ORDER BY created_at DESC,snapshots.id", mid, mid)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +357,8 @@ func (c *Catalog) PinChecksum(ctx context.Context, id, owner string) error {
 }
 
 func (c *Catalog) pin(ctx context.Context, id, kind, owner string, checksum bool) error {
-	res, err := c.DB.DB().ExecContext(ctx, `INSERT INTO snapshot_pins(snapshot_id,owner_kind,owner_id,created_at) SELECT id,?,?,? FROM snapshots WHERE id=? AND (state='ready' OR (? AND state='quarantined' AND sha256 IS NOT NULL)) ON CONFLICT DO NOTHING`, kind, owner, time.Now().UnixMilli(), id, checksum)
+	res, err := c.DB.DB().ExecContext(ctx, `INSERT INTO snapshot_pins(snapshot_id,owner_kind,owner_id,created_at) SELECT id,?,?,? FROM snapshots WHERE id=? AND (state='ready' OR (? AND state='quarantined' AND sha256 IS NOT NULL))
+		AND NOT EXISTS(SELECT 1 FROM snapshot_storage a WHERE a.snapshot_id=snapshots.id AND a.residency='remote') ON CONFLICT DO NOTHING`, kind, owner, time.Now().UnixMilli(), id, checksum)
 	if err != nil {
 		return err
 	}

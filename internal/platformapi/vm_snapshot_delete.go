@@ -69,6 +69,7 @@ func (s *Server) deleteVMSnapshot(ctx context.Context, j *lifecycle.Job) error {
 		}
 		mark, err := tx.ExecContext(ctx, `UPDATE snapshots SET state='deleting',revision=revision+1
 			WHERE id=? AND revision=? AND state='ready'
+			AND NOT EXISTS(SELECT 1 FROM snapshot_names WHERE ready_snapshot_id=snapshots.id)
 			AND NOT EXISTS(SELECT 1 FROM snapshot_pins WHERE snapshot_id=?)
 			AND NOT EXISTS(SELECT 1 FROM operations WHERE kind IN ('vm_restore','vm_rollback','restore','rollback','snapshot_verify')
 				AND state NOT IN ('succeeded','failed','cancelled') AND json_extract(request_json,'$.snapshot_id')=?)`,
@@ -112,6 +113,11 @@ func (s *Server) deleteVMSnapshot(ctx context.Context, j *lifecycle.Job) error {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM snapshot_pins WHERE snapshot_id=? AND owner_kind='delete' AND owner_id=?`, request.ID, j.Op.ID); err != nil {
 				return err
 			}
+			if state == "deleted" {
+				if err := snapshots.ForgetArchivedClosure(ctx, tx, request.ID); err != nil {
+					return err
+				}
+			}
 			return registry.AppendEvent(ctx, tx, "snapshot", snapshot.MachineID, j.Op.ID, map[string]string{"snapshot_id": request.ID, "state": state}, false)
 		}
 	}
@@ -126,6 +132,9 @@ func (s *Server) deleteVMSnapshot(ctx context.Context, j *lifecycle.Job) error {
 			return j.Failed(ctx, registry.TransitionRequest{Effect: registry.EffectNone, Apply: finish("ready"),
 				Error: lifecycle.JSON(map[string]string{"code": code, "message": fault.Message})})
 		}
+		return err
+	}
+	if err := s.Snapshots.RemoveNativeArchive(snapshot); err != nil {
 		return err
 	}
 	return j.Done(ctx, registry.TransitionRequest{Effect: registry.EffectApplied, Apply: finish("deleted"),

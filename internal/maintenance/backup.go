@@ -176,9 +176,25 @@ func createBackup(ctx context.Context, cfg config.Config, configPath, output str
 	if err != nil {
 		return result, err
 	}
+	archived, err := loadArchivedSnapshots(ctx, db, cfg)
+	if err != nil {
+		return result, err
+	}
 	for _, artifact := range artifacts {
+		source, destination := cfg.StateDir, work
+		if ref, ok := archived.refs[artifact.Path]; ok {
+			if err := archived.copy(ctx, work, artifact, ref); err != nil {
+				return result, err
+			}
+			source, destination = work, ""
+		}
 		for _, name := range artifactFiles {
-			file, err := digestFile(cfg.StateDir, filepath.Join(artifact.Path, name), filepath.Join(work, artifact.Path, name))
+			relative := filepath.Join(artifact.Path, name)
+			var dst string
+			if destination != "" {
+				dst = filepath.Join(destination, relative)
+			}
+			file, err := digestFile(source, relative, dst)
 			if err != nil {
 				return result, err
 			}

@@ -139,6 +139,9 @@ func (s *Server) artifactRoutes() {
 			if err = p.Authorize("manage", snap.MachineID); err != nil {
 				return err
 			}
+			if action == "verify" && snap.Residency == "remote" {
+				return snapshotUseError(snapshots.ErrSnapshotRemote)
+			}
 			kind := "snapshot_" + action
 			job := map[string]any{"snapshot_id": snap.ID}
 			var admitRuntime func(rt.BundleRoute, string) error
@@ -263,6 +266,7 @@ func (s *Server) deleteSnapshot(ctx context.Context, j *lifecycle.Job) error {
 	}
 	res, err := s.DB.DB().ExecContext(ctx, `UPDATE snapshots SET state='deleting',revision=revision+1 WHERE id=? AND revision=? AND state IN ('ready','quarantined')
 		AND NOT EXISTS (SELECT 1 FROM vm_snapshot_provenance WHERE snapshot_id=snapshots.id)
+		AND NOT EXISTS (SELECT 1 FROM snapshot_names WHERE ready_snapshot_id=snapshots.id)
 		AND NOT EXISTS (SELECT 1 FROM snapshot_pins WHERE snapshot_id=?)
 		AND NOT EXISTS (SELECT 1 FROM operations WHERE kind IN ('restore','rollback','snapshot_verify')
 			AND state NOT IN ('succeeded','failed','cancelled') AND json_extract(request_json,'$.snapshot_id')=?)`,
@@ -293,8 +297,10 @@ func (s *Server) deleteSnapshot(ctx context.Context, j *lifecycle.Job) error {
 		}
 	}
 	return j.Done(ctx, registry.TransitionRequest{Effect: "applied", Result: lifecycle.JSON(map[string]string{"snapshot_id": v.ID}), Apply: func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE snapshots SET state='deleted',revision=revision+1 WHERE id=? AND state='deleting'", v.ID)
-		return err
+		if _, err := tx.ExecContext(ctx, "UPDATE snapshots SET state='deleted',revision=revision+1 WHERE id=? AND state='deleting'", v.ID); err != nil {
+			return err
+		}
+		return snapshots.ForgetArchivedClosure(ctx, tx, v.ID)
 	}})
 }
 func (s *Server) verifySnapshot(ctx context.Context, j *lifecycle.Job) error {

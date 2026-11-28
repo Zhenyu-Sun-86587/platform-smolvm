@@ -276,6 +276,11 @@ type AcceptRequest struct {
 	AdmitRuntime func(rt.BundleRoute, string) error
 	// AdmitNative checks the binding's persisted capability and execution evidence.
 	AdmitNative func(Binding, string) error
+	// OnAccepted records related domain data after the operation is inserted.
+	OnAccepted func(context.Context, *sql.Tx, Operation) error
+	// ResolveSnapshotRestore fixes a caller's snapshot selector once. A replay
+	// uses the original operation without resolving a changed alias.
+	ResolveSnapshotRestore func(context.Context, *sql.Tx) (SnapshotRestore, error)
 	// AdmitGuest verifies the attested caller and records its authority in this transaction.
 	AdmitGuest func(context.Context, *sql.Tx, Operation, bool) error
 	// ResolveMachine resolves a machine-backed object in the acceptance transaction.
@@ -285,6 +290,16 @@ type AcceptRequest struct {
 	// requirements that depend on the accepted defaults in this transaction.
 	Placement        *placement.Request
 	ResolvePlacement func(context.Context, *sql.Tx, json.RawMessage) (*placement.Request, error)
+}
+
+type SnapshotRestore struct {
+	Kind              string
+	TemplateID        string
+	RuntimeInstanceID string
+	DesiredPower      string
+	Request           json.RawMessage
+	MachineSpec       json.RawMessage
+	DefaultIdlePolicy json.RawMessage
 }
 
 type TransitionRequest struct {

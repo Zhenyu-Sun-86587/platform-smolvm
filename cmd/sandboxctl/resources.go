@@ -614,6 +614,7 @@ func (c *client) snapshots() *cobra.Command {
 	rollback.Flags().StringVar(&rollbackVolumes, "volume-restore-policy", "", "VM volume policy: exact or clone_conflicts")
 	group.AddCommand(capture, verify, restore, rollback, c.list("restores", "restores", false))
 	group.AddCommand(c.vmSnapshotCommands()...)
+	group.AddCommand(c.snapshotVersionCommands()...)
 	group.AddCommand(sub("export SNAPSHOT OUTPUT", "Download a snapshot archive", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
 		return c.download(cmd, res("snapshots", args[0])+"/export", args[1])
 	}))

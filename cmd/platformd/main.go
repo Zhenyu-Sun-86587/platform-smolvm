@@ -129,6 +129,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	catalog.ArchiveProvider, err = c.SiloArchiveProvider()
+	if err != nil {
+		return fmt.Errorf("configure Snapshot Archive: %w", err)
+	}
 	api := platformapi.New(engine, catalog, web.Handler())
 	if err := api.StartGuestRelays(ctx); err != nil {
 		return err
