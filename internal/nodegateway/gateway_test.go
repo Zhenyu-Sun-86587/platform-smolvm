@@ -606,6 +606,18 @@ func TestJournalRequiresPrivateStateDirectory(t *testing.T) {
 	}
 }
 
+func TestMigrationStagingUsesJournalDirectory(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "node")
+	journal, err := OpenJournal(stateDir, testAuthority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { journal.Close() })
+	if got := filepath.Dir(journal.lock.Name()); got != stateDir {
+		t.Fatalf("migration staging parent = %q, want %q", got, stateDir)
+	}
+}
+
 func TestRestoreVerifiesNativeTargetReceipt(t *testing.T) {
 	expected := rt.LaunchBinding{InstanceID: "pinned-slot", ExecutionEpoch: 3}
 	c := bindingCommand(expected, rt.VMRestore, testDigest)

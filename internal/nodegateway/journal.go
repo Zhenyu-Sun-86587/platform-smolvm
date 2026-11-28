@@ -120,11 +120,12 @@ func openJournal(stateDir string, authority nodeproto.Authority, existing bool) 
 	if !dir.IsDir() || dir.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("journal state directory must be owned and accessible only by the Node account")
 	}
-	fd, err := unix.Open(filepath.Join(stateDir, "node.lock"), unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
+	lockPath := filepath.Join(stateDir, "node.lock")
+	fd, err := unix.Open(lockPath, unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
 	if err != nil {
 		return nil, err
 	}
-	lock := os.NewFile(uintptr(fd), "node.lock")
+	lock := os.NewFile(uintptr(fd), lockPath)
 	j := &Journal{lock: lock}
 	defer func() {
 		if err != nil {
