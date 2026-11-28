@@ -167,8 +167,12 @@ func (c *client) bridgeDevicesCommand(path string) *cobra.Command {
 		if err := output.Flush(); err != nil {
 			return err
 		}
-		if list.SourceBinding != "" {
-			fmt.Fprintln(cmd.OutOrStdout(), "Source", list.SourceBinding, list.SourceDeviceID)
+		if path == guestBridgePath {
+			if list.SourceDeviceID == "" {
+				fmt.Fprintln(cmd.OutOrStdout(), "Source Unbound")
+			} else {
+				fmt.Fprintln(cmd.OutOrStdout(), "Source device", list.SourceDeviceID)
+			}
 		}
 		if list.DefaultDevice != "" {
 			_, err := fmt.Fprintln(cmd.OutOrStdout(), "Default device", list.DefaultDevice)
