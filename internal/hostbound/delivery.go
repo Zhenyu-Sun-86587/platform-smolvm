@@ -33,6 +33,7 @@ import (
 const requestLimit = 16 << 20
 const responseLimit = 64 << 20
 const headerLimit = 128 << 10
+const deliveryValueLimit = 512 << 10
 
 const LeaseDuration = 15 * time.Minute
 
@@ -221,13 +222,19 @@ func checkBindings(bindings []Binding) ([]string, error) {
 	}
 	seen := make(map[string]bool)
 	domains := make(map[string]bool)
+	totalValues := 0
 	for _, binding := range bindings {
 		ref, err := hex.DecodeString(binding.Ref)
 		_, placeholderErr := hex.DecodeString(strings.TrimPrefix(binding.Placeholder, "SMOLVM_SECRET_"))
 		if err != nil || placeholderErr != nil || len(ref) != 32 || binding.Version < 1 || len(binding.Placeholder) != 78 ||
 			!strings.HasPrefix(binding.Placeholder, "SMOLVM_SECRET_") || seen[binding.Placeholder] ||
-			len(binding.Value) == 0 || len(binding.Value) > 32768 || len(binding.Domains) == 0 || len(binding.Parts) == 0 {
+			len(binding.Value) == 0 || len(binding.Value) > 32768 || len(binding.Domains) == 0 || len(binding.Domains) > 32 ||
+			len(binding.Parts) == 0 || len(binding.Parts) > 3 {
 			return nil, errors.New("invalid host-bound sealed binding")
+		}
+		totalValues += len(binding.Value)
+		if totalValues > deliveryValueLimit {
+			return nil, errors.New("combined host-bound values exceed the Worker transport limit")
 		}
 		seen[binding.Placeholder] = true
 		for _, host := range binding.Domains {
