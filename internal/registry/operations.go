@@ -610,7 +610,7 @@ func (s *Store) TransitionTx(ctx context.Context, tx *sql.Tx, id string, r Trans
 	if err != nil {
 		return Operation{}, err
 	}
-	if r.ExpectedVersion != 0 && r.ExpectedVersion != op.Version {
+	if op.Kind == rt.MigrateMachine || r.ExpectedVersion != 0 && r.ExpectedVersion != op.Version {
 		return Operation{}, ErrOperationState
 	}
 	if !allowedTransition(op, r.State) && !verifiedForkCancellation(op, r) && !snapshotTransferCancellation(op, r) {

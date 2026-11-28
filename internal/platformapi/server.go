@@ -555,6 +555,7 @@ func (s *Server) routes() {
 	s.networkRoutes()
 	s.guestGrantRoutes()
 	s.operationsRoutes()
+	s.migrationRoutes()
 	s.eventRoutes()
 }
 func (s *Server) machineRoutes() {

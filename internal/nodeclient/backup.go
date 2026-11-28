@@ -81,7 +81,7 @@ func backupStream[T any](ctx context.Context, a *Adapter, path string, in T) (_ 
 	req.Header.Set("Content-Type", "application/json")
 	r, err := a.client.stream.Do(req)
 	if err != nil {
-		return nil, 0, "", transportError(path == nodeproto.BackupManifestPath && sending.Load())
+		return nil, 0, "", transportError((path == nodeproto.BackupManifestPath || path == nodeproto.MigrationManifestPath) && sending.Load())
 	}
 	if r.TLS == nil || nodeproto.PeerDeadline(r.TLS.VerifiedChains).IsZero() {
 		r.Body.Close()
