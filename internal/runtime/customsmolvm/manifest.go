@@ -21,8 +21,17 @@ func (r Route) LoadManifest() (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := r.VerifyManifest(raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// VerifyManifest validates the exact pinned digest and reader on already-read bytes.
+func (r Route) VerifyManifest(raw json.RawMessage) error {
+	const limit = 16 << 20
 	if len(raw) > limit || !json.Valid(raw) {
-		return nil, fmt.Errorf("invalid RuntimeBundle/1 manifest")
+		return fmt.Errorf("invalid RuntimeBundle/1 manifest")
 	}
 	var manifest struct {
 		Schema       string
@@ -33,17 +42,17 @@ func (r Route) LoadManifest() (json.RawMessage, error) {
 		}
 	}
 	if err := json.Unmarshal(raw, &manifest); err != nil {
-		return nil, err
+		return err
 	}
 	if manifest.Schema != "RuntimeBundle/1" || manifest.Platform != "linux-x86_64" ||
 		manifest.BundleDigest != r.Bundle || manifest.Contracts.StateReader != r.Reader {
-		return nil, fmt.Errorf("RuntimeBundle/1 manifest differs from configured digest and reader")
+		return fmt.Errorf("RuntimeBundle/1 manifest differs from configured digest and reader")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	var payload map[string]any
 	if err := decoder.Decode(&payload); err != nil {
-		return nil, err
+		return err
 	}
 	delete(payload, "bundle_digest")
 	delete(payload, "signature")
@@ -51,11 +60,11 @@ func (r Route) LoadManifest() (json.RawMessage, error) {
 	encoder := json.NewEncoder(&canonical)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(payload); err != nil {
-		return nil, err
+		return err
 	}
 	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(bytes.TrimSuffix(canonical.Bytes(), []byte("\n"))))
 	if digest != r.Bundle {
-		return nil, fmt.Errorf("RuntimeBundle/1 manifest digest mismatch")
+		return fmt.Errorf("RuntimeBundle/1 manifest digest mismatch")
 	}
-	return raw, nil
+	return nil
 }
