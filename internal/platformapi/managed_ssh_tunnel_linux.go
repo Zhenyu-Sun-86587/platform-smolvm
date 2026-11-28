@@ -126,6 +126,20 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 		_ = agent.Close()
 		return err
 	}
+	proof, endSource, err := s.issueLiveBridgeSource(p, b, check)
+	if err != nil {
+		_ = agent.Close()
+		return err
+	}
+	defer endSource()
+	var source bridgeSource
+	if proof != "" {
+		if resolved.Values == nil {
+			resolved.Values = make(map[string]string, 1)
+		}
+		resolved.Values[bridgeSourceEnv] = proof
+		source = principalBridgeSource(p)
+	}
 	stream, err := execbridge.OpenManagedSSHD(admission, agent, userKey, resolved.Values)
 	if errors.Is(err, execbridge.ErrSSHEnvironment) {
 		return &lifecycle.Failure{Code: "ENVIRONMENT_SSH_VALUE_UNSUPPORTED", Message: err.Error()}
@@ -140,6 +154,7 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 	if err := check(admission); err != nil {
 		return err
 	}
+	addBridgeSourceResponse(w.Header(), source)
 	w.Header().Set("X-Sandbox-Environment-Revision", fmt.Sprintf("%d/%d", resolved.Revision.Catalog, resolved.Revision.Machine))
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{managedSSHProtocol}})
 	if err != nil {

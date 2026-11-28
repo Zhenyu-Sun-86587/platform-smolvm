@@ -53,9 +53,11 @@ type bridgeRequest struct {
 
 type bridgeDelivery struct {
 	bridgeRequest
-	DeviceID string `json:"device_id"`
-	Source   string `json:"source_device_id,omitempty"`
-	State    string `json:"state,omitempty"`
+	DeviceID      string `json:"device_id"`
+	Source        string `json:"source_device_id,omitempty"`
+	State         string `json:"state,omitempty"`
+	GrantID       string `json:"grant_id,omitempty"`
+	SourceBinding string `json:"source_binding,omitempty"`
 }
 
 type bridgeDevice struct {
@@ -70,37 +72,15 @@ type bridgeDevice struct {
 }
 
 type bridgeDeviceList struct {
-	Devices       []bridgeDevice `json:"devices"`
-	DefaultDevice string         `json:"default_device_id,omitempty"`
+	Devices        []bridgeDevice `json:"devices"`
+	DefaultDevice  string         `json:"default_device_id,omitempty"`
+	SourceDeviceID string         `json:"source_device_id,omitempty"`
+	SourceBinding  string         `json:"source_binding,omitempty"`
 }
 
 func (c *client) localBridgeCommand() *cobra.Command {
 	command := &cobra.Command{Use: "local", Short: "Read content explicitly shared by an authorized device"}
-	devices := sub("devices", "List owner devices and live local-sharing capabilities", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
-		ctx, cancel := context.WithTimeout(cmd.Context(), 15*time.Second)
-		defer cancel()
-		list := bridgeDeviceList{Devices: []bridgeDevice{}}
-		if err := c.get(ctx, bridgePath+"/devices", &list); err != nil {
-			return err
-		}
-		if c.jsonOutput {
-			return c.print(cmd, list)
-		}
-		output := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-		fmt.Fprintln(output, "DEVICE\tLABEL\tENABLED\tCONNECTED\tSHARING")
-		for _, device := range list.Devices {
-			fmt.Fprintf(output, "%s\t%s\t%t\t%t\t%s\n", device.ID, strings.Join(strings.Fields(device.Label), " "),
-				device.Enabled, device.Connected, strings.Join(device.Capabilities, ", "))
-		}
-		if err := output.Flush(); err != nil {
-			return err
-		}
-		if list.DefaultDevice != "" {
-			_, err := fmt.Fprintln(cmd.OutOrStdout(), "Default device", list.DefaultDevice)
-			return err
-		}
-		return nil
-	})
+	devices := c.bridgeDevicesCommand(bridgePath)
 	device := &cobra.Command{Use: "device", Short: "Manage a browser-authorized device"}
 	device.AddCommand(sub("revoke DEVICE_ID", "Revoke the specified device credential", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		if !validResourceID(args[0]) {
@@ -165,6 +145,41 @@ func (c *client) localBridgeCommand() *cobra.Command {
 	}))
 	command.AddCommand(clipboard)
 	return command
+}
+
+func (c *client) bridgeDevicesCommand(path string) *cobra.Command {
+	return sub("devices", "List owner devices and live local-sharing capabilities", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
+		ctx, cancel := context.WithTimeout(cmd.Context(), 15*time.Second)
+		defer cancel()
+		list := bridgeDeviceList{Devices: []bridgeDevice{}}
+		if err := c.get(ctx, path+"/devices", &list); err != nil {
+			return err
+		}
+		if c.jsonOutput {
+			return c.print(cmd, list)
+		}
+		output := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+		fmt.Fprintln(output, "DEVICE\tLABEL\tENABLED\tCONNECTED\tSHARING")
+		for _, device := range list.Devices {
+			fmt.Fprintf(output, "%s\t%s\t%t\t%t\t%s\n", device.ID, strings.Join(strings.Fields(device.Label), " "),
+				device.Enabled, device.Connected, strings.Join(device.Capabilities, ", "))
+		}
+		if err := output.Flush(); err != nil {
+			return err
+		}
+		if path == guestBridgePath {
+			if list.SourceDeviceID == "" {
+				fmt.Fprintln(cmd.OutOrStdout(), "Source Unbound")
+			} else {
+				fmt.Fprintln(cmd.OutOrStdout(), "Source device", list.SourceDeviceID)
+			}
+		}
+		if list.DefaultDevice != "" {
+			_, err := fmt.Fprintln(cmd.OutOrStdout(), "Default device", list.DefaultDevice)
+			return err
+		}
+		return nil
+	})
 }
 
 func (c *client) setLocalBridge(settings *daemonSettings, enabled bool) error {
@@ -266,6 +281,10 @@ func bridgeShareNames(settings daemonSettings) []string {
 }
 
 func (c *client) bridgeReadCommand(kind string) *cobra.Command {
+	return c.bridgeReadCommandAt(bridgePath, kind)
+}
+
+func (c *client) bridgeReadCommandAt(path, kind string) *cobra.Command {
 	var request bridgeRequest
 	request.Type = kind
 	use, description, args := "ls", "List approved file share names on the selected device", cobra.NoArgs
@@ -291,7 +310,7 @@ func (c *client) bridgeReadCommand(kind string) *cobra.Command {
 		}
 		current.ID = "br_" + hex.EncodeToString(id[:])
 		current.ExpiresAt = time.Now().UTC().Add(time.Minute)
-		return c.readRemoteBridge(cmd, current)
+		return c.readRemoteBridge(cmd, path, current)
 	})
 	command.Flags().StringVar(&request.Device, "device", "", "Select a device by ID, exact label or unique prefix")
 	if kind == bridgeFileRead {
@@ -311,13 +330,16 @@ func bridgeJSONRequest(ctx context.Context, api *client, method, path string, va
 	return api.request(ctx, method, path, bytes.NewReader(payload), http.Header{"Content-Type": {"application/json"}})
 }
 
-func (c *client) readRemoteBridge(cmd *cobra.Command, request bridgeRequest) error {
+func (c *client) readRemoteBridge(cmd *cobra.Command, path string, request bridgeRequest) error {
+	if path == guestBridgePath {
+		reportGuestBridgeReceipt(cmd, request.ID, "")
+	}
 	ctx, cancel := context.WithDeadline(cmd.Context(), request.ExpiresAt)
 	defer cancel()
 	var selection bridgeDelivery
 	for attempt := 0; ; attempt++ {
 		call, cancelCall := context.WithTimeout(ctx, 12*time.Second)
-		resp, err := bridgeJSONRequest(call, c, http.MethodPost, bridgePath+"/requests", request)
+		resp, err := bridgeJSONRequest(call, c, http.MethodPost, path+"/requests", request)
 		if err != nil {
 			cancelCall()
 			var destination *apiError
@@ -338,8 +360,13 @@ func (c *client) readRemoteBridge(cmd *cobra.Command, request bridgeRequest) err
 		break
 	}
 
+	var headers http.Header
+	if path == guestBridgePath && selection.GrantID != "" {
+		reportGuestBridgeReceipt(cmd, request.ID, selection.GrantID)
+		headers = http.Header{guestBridgeGrantHeader: {selection.GrantID}}
+	}
 	for retries := 0; ctx.Err() == nil; {
-		resp, err := c.request(ctx, http.MethodGet, bridgePath+"/requests/"+request.ID, nil, nil)
+		resp, err := c.request(ctx, http.MethodGet, path+"/requests/"+request.ID, nil, headers)
 		if err != nil {
 			var failure *apiError
 			if retries < 2 && (!errors.As(err, &failure) || failure.Status >= 500) && daemonDelay(ctx, 250*time.Millisecond) {

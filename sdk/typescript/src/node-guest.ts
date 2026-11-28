@@ -1,6 +1,7 @@
 import { Client, machine, task } from "./index.js"
 import type { MachineWriteOptions, Mutation, Operation, Task, TaskSpec, WriteOptions } from "./index.js"
 import { PlatformError } from "./errors.js"
+import { GuestLocalBridgeResource } from "./guest-local-bridge.js"
 import { GuestSelfDeleteUnknownError, guestSelfDeleteHeaders } from "./guest-self-delete.js"
 import type { GuestSelfDeleteIntent } from "./guest-self-delete.js"
 import { checkedInteger, decodeBytes, query } from "./streaming.js"
@@ -9,6 +10,9 @@ import { vsockFetch } from "./vsock.js"
 
 const relay = new URL("http://guest-relay")
 const targetHeader = "X-Guest-Target-Machine"
+const bridgeGrantHeader = "X-Guest-Bridge-Grant"
+const bridgeProofHeader = "X-Sandbox-Bridge-Source-Proof"
+const bridgeAction = "local_bridge.read"
 
 export interface GuestClientOptions extends Omit<ClientOptions, "fetch"> {
   port?: number
@@ -48,6 +52,7 @@ interface GuestSelector {
   action?: string
   target_machine_id?: string
   operation_id?: string
+  grant_id?: string
 }
 
 interface GuestCredential { token: string; expires_at: string }
@@ -62,6 +67,9 @@ function selector(url: URL, method: string, headers: Headers): GuestSelector | u
       message: "Use guestTask or guestTaskOutput with the attested task machine ID",
     })
     return { action: "machine.task", target_machine_id: target }
+  }
+  if (resource === "guest" && id === "local-bridge") {
+    return { action: bridgeAction, grant_id: headers.get(bridgeGrantHeader) ?? undefined }
   }
   if (resource === "guest" && id === "self-delete" && !suffix && method === "POST") {
     return { action: "machine.delete", target_machine_id: headers.get(targetHeader) ?? undefined }
@@ -91,6 +99,12 @@ class GuestTransport {
     const method = init.method ?? "GET"
     const scope = selector(url, method, headers)
     headers.delete(targetHeader)
+    headers.delete(bridgeGrantHeader)
+    headers.delete(bridgeProofHeader)
+    if (scope?.action === bridgeAction) {
+      const proof = process.env.SANDBOX_GUEST_BRIDGE_SOURCE_PROOF
+      if (proof) headers.set(bridgeProofHeader, proof)
+    }
     if (!scope) return this.wire(url, { ...init, headers })
     const key = JSON.stringify(scope)
     const cached = this.credentials.get(key)
@@ -128,6 +142,8 @@ class GuestTransport {
 }
 
 export class GuestClient extends Client {
+  readonly localBridge = new GuestLocalBridgeResource(this)
+
   constructor({ port = 6001, connectTimeoutMs = 10000, python = "python3", wire, ...options }: GuestClientOptions = {}) {
     checkedInteger(port, "port", 1, 0xffffffff)
     checkedInteger(connectTimeoutMs, "connectTimeoutMs", 1, 0x7fffffff)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
@@ -18,6 +19,10 @@ from .async_client import AsyncClient
 from .client import Client
 from .errors import PlatformError
 from .files import AsyncFileSystemResource, FileSystemResource
+from .guest_local_bridge import (
+    AsyncGuestLocalBridgeResource, GuestLocalBridgeResource, BRIDGE_ACTION, BRIDGE_GRANT_HEADER,
+    BRIDGE_PATH, BRIDGE_PROOF_ENV, BRIDGE_PROOF_HEADER,
+)
 from .guest_self_delete import (
     SELF_DELETE_PATH, GuestSelfDeleteIntent, GuestSelfDeleteUnknownError,
     self_delete_outcome_unknown, self_delete_response,
@@ -147,6 +152,17 @@ class _GuestResources:
     def _auth_args(self, method, path, args):
         headers = httpx.Headers(args.pop("headers", None))
         target = args.pop("target_machine", None)
+        requested_grant = headers.pop(BRIDGE_GRANT_HEADER, None)
+        headers.pop(BRIDGE_PROOF_HEADER, None)
+        if urlsplit(path).path.startswith(BRIDGE_PATH + "/"):
+            if proof := os.environ.get(BRIDGE_PROOF_ENV):
+                headers[BRIDGE_PROOF_HEADER] = proof
+            if self._token is not None:
+                return headers, {}, self._token
+            scope = {"action": BRIDGE_ACTION}
+            if requested_grant:
+                scope["grant_id"] = requested_grant
+            return headers, scope, None
         if urlsplit(path).path in _ANONYMOUS:
             return headers, {}, None
         if self._token is not None:
@@ -181,6 +197,7 @@ class GuestClient(_GuestResources, Client):
     def __init__(self, token: str | None = None, *, port: int = 6001, timeout: float = 90, connect_timeout=None):
         self._init_guest(token, port)
         self.fs = self.machines.fs = self.files.v2 = FileSystemResource(self)
+        self.local_bridge = GuestLocalBridgeResource(self)
         self._timeout = timeout
         self._credential_lock = Lock()
         self._http = httpx.Client(
@@ -348,6 +365,7 @@ class AsyncGuestClient(_GuestResources, AsyncClient):
     def __init__(self, token: str | None = None, *, port: int = 6001, timeout: float = 90, connect_timeout=None):
         self._init_guest(token, port)
         self.fs = self.machines.fs = self.files.v2 = AsyncFileSystemResource(self)
+        self.local_bridge = AsyncGuestLocalBridgeResource(self)
         self._credential_lock = asyncio.Lock()
         self._http = httpx.AsyncClient(
             **http_options(_RELAY_ORIGIN, None, timeout, connect_timeout, True),

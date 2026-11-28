@@ -365,6 +365,11 @@ func (s *Server) tunnelAuthorized(w http.ResponseWriter, r *http.Request, v serv
 	if guard != nil {
 		protocol, tunnel = "sandbox.rfb.v1", backend.TunnelRFB
 	}
+	if v.Protocol == "ssh" {
+		// The transparent tunnel does not observe the Guest sshd's authenticated
+		// key or whether it identifies a unique device session.
+		addBridgeSourceResponse(w.Header(), bridgeSource{})
+	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{protocol}})
 	if err != nil {
 		return nil

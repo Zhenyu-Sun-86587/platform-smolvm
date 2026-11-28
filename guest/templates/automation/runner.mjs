@@ -110,6 +110,7 @@ async function main() {
 
   const config = process.env.SANDBOX_AUTOMATION_EXECUTION ? JSON.parse(process.env.SANDBOX_AUTOMATION_EXECUTION) : undefined
   delete process.env.SANDBOX_AUTOMATION_EXECUTION
+  if (config?.bridge_proof) process.env.SANDBOX_GUEST_BRIDGE_SOURCE_PROOF = `automation.${config.run_id}.${config.bridge_proof}`
   const api = config ? guestAPI(config) : undefined
   const sdk = new GuestClient()
   if (config) {
@@ -155,8 +156,10 @@ async function main() {
   const runtime = Object.freeze({
     sdk,
     device: api ? Object.freeze({
-      share: async name => new Uint8Array(Buffer.from((await api("device", { type: "file_read", share: name })).data, "base64")),
-      clipboard: async () => new Uint8Array(Buffer.from((await api("device", { type: "clipboard_png" })).data, "base64")),
+      share: async (name, { device, head, tail, range } = {}) => new Uint8Array(Buffer.from(
+        (await api("device", { type: "file_read", share: name, device, head, tail, range })).data, "base64")),
+      clipboard: async ({ device } = {}) => new Uint8Array(Buffer.from(
+        (await api("device", { type: "clipboard_png", device })).data, "base64")),
     }) : undefined,
     object: name => (objects ??= openObjects()).object(name),
     panic(message) {

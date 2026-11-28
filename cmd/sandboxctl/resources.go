@@ -161,6 +161,7 @@ func (c *client) machines() *cobra.Command {
 	group := &cobra.Command{Use: "machines", Aliases: []string{"machine"}, Short: "Manage persistent workspaces"}
 	group.AddCommand(c.machineProductCommands()...)
 	group.AddCommand(c.machineBackupCommands(), c.machineStorageCommands())
+	group.AddCommand(c.machineMigrationCommands()...)
 	group.AddCommand(c.machineSpecCommand(), c.machineLabelsCommand())
 	group.AddCommand(c.list("list", "machines", false), c.showItem("machines"), c.update("patch MACHINE", "machines", "PATCH", true))
 	group.AddCommand(sub("dependencies MACHINE", "List lineage and native dependencies", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
@@ -540,7 +541,7 @@ func (c *client) operations() *cobra.Command {
 			return c.mutation(cmd, "POST", res("operations", args[0])+"/"+act, struct{}{}, 0)
 		}))
 	}
-	group.AddCommand(sub("retry OPERATION", "Retry failed targets from the retained fork cut", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+	group.AddCommand(sub("retry OPERATION", "Retry an eligible operation using its recorded state", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		path := res("operations", args[0])
 		revision := c.revision
 		if revision == 0 {

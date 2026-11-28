@@ -12,13 +12,17 @@ import (
 	"sandbox-platform/internal/registry"
 )
 
-func (s *Server) automationDevice(w http.ResponseWriter, r *http.Request, run automation.RunRecord) error {
+func (s *Server) automationDevice(w http.ResponseWriter, r *http.Request, peer auth.AttestedGuestContext, run automation.RunRecord) error {
 	if s.bridge == nil {
 		return bridgeFailure("BRIDGE_DISABLED", "Local device bridging is unavailable")
 	}
 	var input struct {
-		Type  string `json:"type"`
-		Share string `json:"share"`
+		Type   string `json:"type"`
+		Share  string `json:"share"`
+		Device string `json:"device,omitempty"`
+		Head   int    `json:"head,omitempty"`
+		Tail   int    `json:"tail,omitempty"`
+		Range  string `json:"range,omitempty"`
 	}
 	if err := enrollmentJSON(w, r, &input, 4096); err != nil {
 		return err
@@ -26,7 +30,7 @@ func (s *Server) automationDevice(w http.ResponseWriter, r *http.Request, run au
 	if input.Type != "file_read" && input.Type != "clipboard_png" {
 		return registry.ErrInvalid
 	}
-	p, err := s.automationActor(r.Context(), run.PrincipalID, run.CredentialID, run.SourceDeviceID, run.MachineID)
+	p, err := s.automationActor(r.Context(), run.PrincipalID, run.CredentialID, run.MachineID)
 	if err != nil {
 		return err
 	}
@@ -37,7 +41,8 @@ func (s *Server) automationDevice(w http.ResponseWriter, r *http.Request, run au
 	if err != nil {
 		return err
 	}
-	request := bridgeInput{Type: input.Type, RequestID: id, Share: input.Share, ExpiresAt: time.Now().UTC().Add(20 * time.Second)}
+	request := bridgeInput{Type: input.Type, RequestID: id, Share: input.Share, Device: input.Device,
+		Head: input.Head, Tail: input.Tail, Range: input.Range, ExpiresAt: time.Now().UTC().Add(20 * time.Second)}
 	if err := bridgeValidate(request); err != nil {
 		return err
 	}
@@ -46,7 +51,13 @@ func (s *Server) automationDevice(w http.ResponseWriter, r *http.Request, run au
 		return err
 	}
 	key := bridgeRequestKey{owner: p.ID, id: id}
-	if _, err := s.bridge.queue(key, request, p, devices); err != nil {
+	source := automationBridgeSource(run.SourceDeviceID, run.SourceCredentialID, run.CredentialID)
+	fence := s.automationBridgeFence(peer, run)
+	if err := fence(r.Context()); err != nil {
+		return err
+	}
+	selection, err := s.bridge.queueWithSource(key, request, p, source, devices, fence)
+	if err != nil {
 		return err
 	}
 	ctx, stop := context.WithDeadline(r.Context(), request.ExpiresAt)
@@ -76,10 +87,7 @@ func (s *Server) automationDevice(w http.ResponseWriter, r *http.Request, run au
 			if result.file == nil || !time.Now().Before(item.delivery.ExpiresAt) {
 				return bridgeExpired()
 			}
-			if err := currentAutomationRun(ctx, s.DB.ReadDB(), run); err != nil {
-				return err
-			}
-			if _, err := s.automationActor(ctx, run.PrincipalID, run.CredentialID, run.SourceDeviceID, run.MachineID); err != nil {
+			if err := b.checkRequest(ctx, s, item); err != nil {
 				return err
 			}
 			if result.size > 16<<20 {
@@ -89,7 +97,11 @@ func (s *Server) automationDevice(w http.ResponseWriter, r *http.Request, run au
 			if err != nil {
 				return err
 			}
-			return write(w, http.StatusOK, map[string]string{"data": base64.StdEncoding.EncodeToString(data)})
+			if err := b.checkRequest(ctx, s, item); err != nil {
+				return err
+			}
+			w.Header().Set("X-Sandbox-Bridge-Device-ID", selection.DeviceID)
+			return write(w, http.StatusOK, map[string]string{"data": base64.StdEncoding.EncodeToString(data), "device_id": selection.DeviceID})
 		}
 		changed := b.changed
 		b.mu.Unlock()

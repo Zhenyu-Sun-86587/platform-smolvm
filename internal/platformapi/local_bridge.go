@@ -20,6 +20,7 @@ import (
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
+	rt "sandbox-platform/internal/runtime"
 )
 
 const (
@@ -81,6 +82,14 @@ type bridgeStatus struct {
 	Type           string    `json:"type"`
 	ExpiresAt      time.Time `json:"expires_at"`
 	State          string    `json:"state"`
+	GrantID        string    `json:"grant_id,omitempty"`
+	LastKnownState string    `json:"last_known_state,omitempty"`
+	ErrorCode      string    `json:"error_code,omitempty"`
+}
+
+type bridgeSource struct {
+	DeviceID     string
+	CredentialID string
 }
 
 type bridgeDeviceKey struct{ owner, device string }
@@ -97,8 +106,14 @@ type bridgeRequest struct {
 	input            bridgeInput
 	delivery         bridgeDelivery
 	source           auth.Principal
+	origin           bridgeSource
 	targetCredential string
+	fence            func(context.Context) error
+	receipt          *guestBridgeReceipt
+	maxResultBytes   int64
+	release          func()
 	redeliverAt      time.Time
+	delivering       bool
 	uploading        bool
 	result           *bridgeResult
 }
@@ -111,12 +126,13 @@ type bridgeResult struct {
 }
 
 type localBridge struct {
-	mu       sync.Mutex
-	changed  chan struct{}
-	presence map[bridgeDeviceKey]*bridgePresence
-	requests map[bridgeRequestKey]*bridgeRequest
-	uploads  chan struct{}
-	stored   int64
+	mu           sync.Mutex
+	changed      chan struct{}
+	presence     map[bridgeDeviceKey]*bridgePresence
+	requests     map[bridgeRequestKey]*bridgeRequest
+	uploads      chan struct{}
+	stored       int64
+	sourceProofs sync.Map
 }
 
 func (s *Server) localBridgeRoutes() {
@@ -157,6 +173,71 @@ func bridgeCurrentPrincipal(s *Server, r *http.Request, admitted auth.Principal)
 		return auth.ErrForbidden
 	}
 	return nil
+}
+
+func checkBridgeSource(ctx context.Context, s *Server, owner string, source bridgeSource) error {
+	if source == (bridgeSource{}) {
+		return nil
+	}
+	device, err := registry.ReadDevice(ctx, s.DB.ReadDB(), owner, source.DeviceID, time.Now())
+	if errors.Is(err, registry.ErrNotFound) || err == nil && (!device.Enabled || device.CredentialID != source.CredentialID) {
+		return bridgeFailure("BRIDGE_SOURCE_DEVICE_INACTIVE", "the source device credential is inactive")
+	}
+	return err
+}
+
+func (b *localBridge) checkRequest(ctx context.Context, s *Server, item *bridgeRequest) error {
+	if !time.Now().Before(item.delivery.ExpiresAt) {
+		return bridgeExpired()
+	}
+	if item.receipt == nil {
+		if err := s.CheckAccessPrincipal(ctx, item.source, ""); err != nil {
+			return err
+		}
+	}
+	if item.fence != nil {
+		if err := item.fence(ctx); err != nil {
+			return err
+		}
+	}
+	if err := checkBridgeSource(ctx, s, item.source.ID, item.origin); err != nil {
+		return err
+	}
+	return b.checkTarget(ctx, s, item)
+}
+
+func (b *localBridge) checkTarget(ctx context.Context, s *Server, item *bridgeRequest) error {
+	target, err := registry.ReadDevice(ctx, s.DB.ReadDB(), item.source.ID, item.delivery.DeviceID, time.Now())
+	if errors.Is(err, registry.ErrNotFound) || err == nil && (!target.Enabled || target.CredentialID != item.targetCredential) {
+		return bridgeFailure("BRIDGE_DEVICE_DISABLED", "the selected device credential is inactive")
+	}
+	if err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.checkTargetPresenceLocked(item)
+}
+
+func (b *localBridge) checkTargetPresenceLocked(item *bridgeRequest) error {
+	if !time.Now().Before(item.delivery.ExpiresAt) {
+		return bridgeExpired()
+	}
+	presence := b.presence[bridgeDeviceKey{item.source.ID, item.delivery.DeviceID}]
+	if presence == nil || presence.credential != item.targetCredential || time.Since(presence.seen) > bridgePresenceTime {
+		return bridgeFailure("BRIDGE_DEVICE_OFFLINE", "the selected device is offline")
+	}
+	if !slices.Contains(presence.capabilities, bridgeCapability(item.delivery.Type)) {
+		return bridgeFailure("BRIDGE_CAPABILITY_DISABLED", "the selected device has not enabled this capability")
+	}
+	return nil
+}
+
+func transientBridgeFence(err error) bool {
+	var failure *lifecycle.Failure
+	return errors.Is(err, rt.ErrUnavailable) || !(errors.As(err, &failure) ||
+		errors.Is(err, auth.ErrForbidden) || errors.Is(err, auth.ErrUnauthenticated) ||
+		errors.Is(err, registry.ErrNotFound) || errors.Is(err, registry.ErrStaleObservation))
 }
 
 func (b *localBridge) notifyLocked() {
@@ -220,30 +301,24 @@ func (b *localBridge) connect(s *Server, w http.ResponseWriter, r *http.Request,
 		now := time.Now()
 		var next *bridgeRequest
 		for id, item := range b.requests {
-			if id.owner == p.ID && item.targetCredential == p.CredentialID &&
-				item.result == nil && !item.uploading && now.Before(item.delivery.ExpiresAt) &&
+			if id.owner == p.ID && item.delivery.DeviceID == p.DeviceID && item.targetCredential == p.CredentialID &&
+				item.result == nil && !item.uploading && !item.delivering && now.Before(item.delivery.ExpiresAt) &&
 				!now.Before(item.redeliverAt) && slices.Contains(input.Capabilities, bridgeCapability(item.input.Type)) &&
 				(next == nil || item.delivery.ExpiresAt.Before(next.delivery.ExpiresAt)) {
 				next = item
 			}
 		}
 		if next != nil {
-			next.redeliverAt = now.Add(bridgeLeaseTime)
-			delivery := next.delivery
+			next.delivering = true
 			b.mu.Unlock()
-			if err := s.CheckAccessPrincipal(r.Context(), next.source, ""); err != nil {
-				if errors.Is(err, auth.ErrUnauthenticated) || errors.Is(err, auth.ErrForbidden) {
-					b.mu.Lock()
-					if next.result == nil && !next.uploading {
-						next.result = &bridgeResult{err: auth.ErrForbidden}
-					}
-					b.notifyLocked()
-					b.mu.Unlock()
-					continue
-				}
+			ready, err := b.prepareDelivery(ctx, s, r, p, key, presence, next)
+			if err != nil {
 				return err
 			}
-			return write(w, http.StatusOK, delivery)
+			if !ready {
+				continue
+			}
+			return write(w, http.StatusOK, next.delivery)
 		}
 		changed := b.changed
 		b.mu.Unlock()
@@ -257,6 +332,50 @@ func (b *localBridge) connect(s *Server, w http.ResponseWriter, r *http.Request,
 		case <-tick.C:
 		}
 	}
+}
+
+func (b *localBridge) prepareDelivery(ctx context.Context, s *Server, r *http.Request, p auth.Principal, key bridgeDeviceKey, presence *bridgePresence, item *bridgeRequest) (bool, error) {
+	fenceErr := b.checkRequest(ctx, s, item)
+	deviceErr := bridgeCurrentPrincipal(s, r, p)
+	release := false
+	b.mu.Lock()
+	defer func() {
+		b.mu.Unlock()
+		if release {
+			item.releaseRequest()
+		}
+	}()
+	item.delivering = false
+	if deviceErr != nil {
+		return false, deviceErr
+	}
+	if b.presence[key] != presence || item.result != nil || item.uploading {
+		return false, nil
+	}
+	if fenceErr != nil {
+		if transientBridgeFence(fenceErr) {
+			return false, fenceErr
+		}
+		if item.receipt != nil {
+			if err := item.receipt.complete(ctx, s, fenceErr); err != nil {
+				return false, err
+			}
+		}
+		item.result = &bridgeResult{err: fenceErr}
+		b.notifyLocked()
+		release = true
+		return false, nil
+	}
+	if err := b.checkTargetPresenceLocked(item); err != nil {
+		return false, err
+	}
+	if item.receipt != nil {
+		if err := item.receipt.delivered(ctx, s); err != nil {
+			return false, err
+		}
+	}
+	item.redeliverAt = time.Now().Add(bridgeLeaseTime)
+	return true, nil
 }
 
 func bridgeCapability(kind string) string {
@@ -306,7 +425,11 @@ func bridgeValidate(input bridgeInput) error {
 }
 
 func (b *localBridge) deviceViews(s *Server, r *http.Request, p auth.Principal) ([]registry.Device, error) {
-	devices, err := s.DB.ListDevices(r.Context(), p.ID)
+	return b.devicesForOwner(r.Context(), s, p.ID)
+}
+
+func (b *localBridge) devicesForOwner(ctx context.Context, s *Server, owner string) ([]registry.Device, error) {
+	devices, err := s.DB.ListDevices(ctx, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -318,7 +441,7 @@ func (b *localBridge) deviceViews(s *Server, r *http.Request, p auth.Principal) 
 	defer b.mu.Unlock()
 	for index := range devices {
 		device := &devices[index]
-		presence := b.presence[bridgeDeviceKey{p.ID, device.ID}]
+		presence := b.presence[bridgeDeviceKey{owner, device.ID}]
 		if presence == nil || device.CredentialID != presence.credential {
 			continue
 		}
@@ -404,10 +527,15 @@ func (b *localBridge) devices(s *Server, w http.ResponseWriter, r *http.Request,
 	if defaultDevice == "" {
 		defaultDevice = bridgeDefaultDevice(devices, "")
 	}
+	return bridgeWriteDevices(w, devices, defaultDevice, "")
+}
+
+func bridgeWriteDevices(w http.ResponseWriter, devices []registry.Device, defaultDevice, sourceDevice string) error {
 	return write(w, http.StatusOK, struct {
 		Devices         []registry.Device `json:"devices"`
 		DefaultDeviceID string            `json:"default_device_id,omitempty"`
-	}{Devices: devices, DefaultDeviceID: defaultDevice})
+		SourceDeviceID  string            `json:"source_device_id,omitempty"`
+	}{Devices: devices, DefaultDeviceID: defaultDevice, SourceDeviceID: sourceDevice})
 }
 
 func bridgePending(item *bridgeRequest) bridgeStatus {
@@ -418,11 +546,18 @@ func bridgePending(item *bridgeRequest) bridgeStatus {
 	if item.result != nil {
 		state = "complete"
 	}
-	return bridgeStatus{
-		RequestID: item.delivery.RequestID, DeviceID: item.delivery.DeviceID,
+	status := bridgeStatus{
+		RequestID: item.input.RequestID, DeviceID: item.delivery.DeviceID,
 		SourceDeviceID: item.delivery.SourceDeviceID, Type: item.delivery.Type,
 		ExpiresAt: item.delivery.ExpiresAt, State: state,
 	}
+	if item.receipt != nil {
+		status.GrantID = item.receipt.GrantID
+		if item.result != nil {
+			status.ErrorCode = bridgeResultErrorCode(item.result.err)
+		}
+	}
+	return status
 }
 
 func bridgeExpired() error {
@@ -455,12 +590,24 @@ func (b *localBridge) submit(s *Server, w http.ResponseWriter, r *http.Request, 
 }
 
 func (b *localBridge) queue(key bridgeRequestKey, input bridgeInput, p auth.Principal, devices []registry.Device) (bridgeStatus, error) {
+	var source bridgeSource
+	if p.DeviceID != "" {
+		source = bridgeSource{DeviceID: p.DeviceID, CredentialID: p.CredentialID}
+	}
+	return b.queueWithSource(key, input, p, source, devices, nil)
+}
+
+func (b *localBridge) queueWithSource(key bridgeRequestKey, input bridgeInput, p auth.Principal, source bridgeSource, devices []registry.Device, fence func(context.Context) error) (bridgeStatus, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.queueLocked(key, input, p, source, devices, fence, nil)
+}
+
+func (b *localBridge) queueLocked(key bridgeRequestKey, input bridgeInput, p auth.Principal, source bridgeSource, devices []registry.Device, fence func(context.Context) error, admit func(*bridgeRequest) error) (bridgeStatus, error) {
 	now := time.Now()
 	if item := b.requests[key]; item != nil {
 		switch {
-		case item.source.CredentialID != p.CredentialID, item.input != input:
+		case item.source.CredentialID != p.CredentialID, item.origin != source, item.input != input:
 			return bridgeStatus{}, registry.ErrIdempotency
 		case !now.Before(item.delivery.ExpiresAt):
 			return bridgeStatus{}, bridgeExpired()
@@ -475,7 +622,7 @@ func (b *localBridge) queue(key bridgeRequestKey, input bridgeInput, p auth.Prin
 		return bridgeStatus{}, registry.ErrInvalid
 	}
 	capability := bridgeCapability(input.Type)
-	device, err := bridgeSelectDevice(devices, input.Device, p.DeviceID, capability)
+	device, err := bridgeSelectDevice(devices, input.Device, source.DeviceID, capability)
 	if err != nil {
 		return bridgeStatus{}, err
 	}
@@ -496,17 +643,23 @@ func (b *localBridge) queue(key bridgeRequestKey, input bridgeInput, p auth.Prin
 		return bridgeStatus{}, bridgeFailure("BRIDGE_BUSY", "too many bridge requests; retry after existing requests expire")
 	}
 	item := &bridgeRequest{
-		input: input, source: p, targetCredential: device.CredentialID,
-		delivery: bridgeDelivery{RequestID: input.RequestID, DeviceID: device.ID, SourceDeviceID: p.DeviceID,
+		input: input, source: p, origin: source, targetCredential: device.CredentialID, fence: fence,
+		delivery: bridgeDelivery{RequestID: key.id, DeviceID: device.ID, SourceDeviceID: source.DeviceID,
 			Type: input.Type, Share: input.Share, Head: input.Head, Tail: input.Tail, Range: input.Range,
 			ExpiresAt: input.ExpiresAt},
 	}
+	if admit != nil {
+		if err := admit(item); err != nil {
+			return bridgeStatus{}, err
+		}
+	}
 	b.requests[key] = item
-	time.AfterFunc(input.ExpiresAt.Sub(now), func() {
+	time.AfterFunc(time.Until(input.ExpiresAt), func() {
 		b.mu.Lock()
 		b.expireResultLocked(item.result)
 		b.notifyLocked()
 		b.mu.Unlock()
+		item.releaseRequest()
 	})
 	time.AfterFunc(input.ExpiresAt.Sub(now)+bridgeReplayTime, func() {
 		b.mu.Lock()
@@ -515,6 +668,12 @@ func (b *localBridge) queue(key bridgeRequestKey, input bridgeInput, p auth.Prin
 	})
 	b.notifyLocked()
 	return bridgePending(item), nil
+}
+
+func (item *bridgeRequest) releaseRequest() {
+	if item.release != nil {
+		item.release()
+	}
 }
 
 func (b *localBridge) expireResultLocked(result *bridgeResult) {
@@ -557,7 +716,10 @@ func (b *localBridge) get(s *Server, w http.ResponseWriter, r *http.Request, p a
 			if err := bridgeCurrentPrincipal(s, r, p); err != nil {
 				return err
 			}
-			return bridgeWriteResult(w, item.delivery, result)
+			if err := b.checkRequest(r.Context(), s, item); err != nil {
+				return err
+			}
+			return bridgeWriteResult(r.Context(), w, item.delivery, result)
 		}
 		changed := b.changed
 		status := bridgePending(item)
@@ -573,12 +735,15 @@ func (b *localBridge) get(s *Server, w http.ResponseWriter, r *http.Request, p a
 	}
 }
 
-func bridgeWriteResult(w http.ResponseWriter, delivery bridgeDelivery, result *bridgeResult) error {
+func bridgeWriteResult(ctx context.Context, w http.ResponseWriter, delivery bridgeDelivery, result *bridgeResult) error {
 	if result.err != nil {
 		return result.err
 	}
 	if !time.Now().Before(delivery.ExpiresAt) {
 		return bridgeExpired()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	controller := http.NewResponseController(w)
 	if err := controller.SetWriteDeadline(delivery.ExpiresAt); err == nil {
@@ -593,8 +758,20 @@ func bridgeWriteResult(w http.ResponseWriter, delivery bridgeDelivery, result *b
 	w.Header().Set("Content-Disposition", "attachment")
 	w.Header().Set("Content-Length", strconv.FormatInt(result.size, 10))
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, io.NewSectionReader(result.file, 0, result.size))
+	_, _ = io.Copy(w, bridgeContextReader{ctx, io.NewSectionReader(result.file, 0, result.size)})
 	return nil
+}
+
+type bridgeContextReader struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (r bridgeContextReader) Read(data []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(data)
 }
 
 func (b *localBridge) put(s *Server, w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -617,16 +794,20 @@ func (b *localBridge) put(s *Server, w http.ResponseWriter, r *http.Request, p a
 	case item.redeliverAt.IsZero():
 		b.mu.Unlock()
 		return registry.ErrConflict
-	case item.result != nil:
-		b.mu.Unlock()
-		w.WriteHeader(http.StatusNoContent)
-		return nil
 	case item.uploading:
 		b.mu.Unlock()
 		return bridgeFailure("BRIDGE_BUSY", "the selected device is still uploading the result")
 	}
-	item.uploading = true
+	complete := item.result != nil
+	item.uploading = !complete
 	b.mu.Unlock()
+	if complete {
+		if err := b.checkRequest(r.Context(), s, item); err != nil {
+			return err
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
 	defer func() {
 		b.mu.Lock()
 		item.uploading = false
@@ -640,12 +821,16 @@ func (b *localBridge) put(s *Server, w http.ResponseWriter, r *http.Request, p a
 	default:
 		return bridgeFailure("BRIDGE_BUSY", "too many active result uploads")
 	}
-	if err := s.CheckAccessPrincipal(r.Context(), item.source, ""); err != nil {
+	if err := b.checkRequest(r.Context(), s, item); err != nil {
 		return err
 	}
-	result, err := bridgeReadResult(s.Config.StateDir, w, r, item.delivery)
+	result, err := bridgeReadResult(s.Config.StateDir, w, r, item.delivery, item.maxResultBytes)
 	if err != nil {
-		return err
+		var failure *lifecycle.Failure
+		if item.receipt == nil || !errors.As(err, &failure) || failure.Code != "BRIDGE_RESULT_TOO_LARGE" {
+			return err
+		}
+		result.err = err
 	}
 	defer func() {
 		if result.file != nil {
@@ -655,28 +840,35 @@ func (b *localBridge) put(s *Server, w http.ResponseWriter, r *http.Request, p a
 	if err := bridgeCurrentPrincipal(s, r, p); err != nil {
 		return err
 	}
-	if err := s.CheckAccessPrincipal(r.Context(), item.source, ""); err != nil {
+	if err := b.checkRequest(r.Context(), s, item); err != nil {
 		return err
 	}
 	b.mu.Lock()
-	if !time.Now().Before(item.delivery.ExpiresAt) {
+	if err := b.checkTargetPresenceLocked(item); err != nil {
 		b.mu.Unlock()
-		return bridgeExpired()
+		return err
 	}
 	if b.stored+result.size > bridgeMaxStored {
 		b.mu.Unlock()
 		return bridgeFailure("BRIDGE_BUSY", "temporary bridge result capacity is exhausted")
+	}
+	if item.receipt != nil {
+		if err := item.receipt.complete(r.Context(), s, result.err); err != nil {
+			b.mu.Unlock()
+			return err
+		}
 	}
 	item.result = &bridgeResult{err: result.err, file: result.file, size: result.size}
 	b.stored += result.size
 	result.file = nil
 	b.notifyLocked()
 	b.mu.Unlock()
+	item.releaseRequest()
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
-func bridgeReadResult(stateDir string, w http.ResponseWriter, r *http.Request, delivery bridgeDelivery) (bridgeResult, error) {
+func bridgeReadResult(stateDir string, w http.ResponseWriter, r *http.Request, delivery bridgeDelivery, maximum int64) (bridgeResult, error) {
 	controller := http.NewResponseController(w)
 	if err := controller.SetReadDeadline(delivery.ExpiresAt); err == nil {
 		defer controller.SetReadDeadline(time.Time{})
@@ -697,6 +889,9 @@ func bridgeReadResult(stateDir string, w http.ResponseWriter, r *http.Request, d
 		limit = bridgeMaxClipboard
 	case "file_list":
 		limit = bridgeMaxShareList
+	}
+	if maximum > 0 && maximum < limit {
+		limit = maximum
 	}
 	if r.ContentLength > limit {
 		return bridgeResult{}, bridgeFailure("BRIDGE_RESULT_TOO_LARGE", bridgeClientErrors["BRIDGE_RESULT_TOO_LARGE"])
@@ -731,6 +926,9 @@ func bridgeReadResult(stateDir string, w http.ResponseWriter, r *http.Request, d
 		config, err := png.DecodeConfig(io.NewSectionReader(file, 0, size))
 		if err != nil || config.Height < 1 || config.Width > 16_000_000/config.Height {
 			return bridgeResult{}, fmt.Errorf("%w: clipboard result must be PNG of at most 16 million pixels", registry.ErrInvalid)
+		}
+		if _, err := png.Decode(io.NewSectionReader(file, 0, size)); err != nil {
+			return bridgeResult{}, fmt.Errorf("%w: invalid PNG clipboard result", registry.ErrInvalid)
 		}
 	case "file_list":
 		decoder := json.NewDecoder(io.NewSectionReader(file, 0, size))

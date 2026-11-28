@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+"""Read two real local daemons through one isolated Worker-attested KVM Guest."""
+
+import argparse
+import base64
+from contextlib import ExitStack
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import tempfile
+
+from authorized_services_kvm import tls_setup
+from guest_automatic_identity_kvm import guest_request
+from guest_self_delete_kvm import create_machine, device_login
+from managed_system_vsock import Platform, request, wait_for
+
+
+BRIDGE = "guest/local-bridge"
+ACTION = "local_bridge.read"
+GUEST_CLI = "/usr/local/bin/sandboxctl"
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGM4YywIAALfARHxk3LHAAAAAElFTkSuQmCC")
+SYSTEM_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+def due(seconds):
+    return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat(timespec="milliseconds")
+
+
+class Device:
+    def __init__(self, platform, ca, label):
+        self.id, self.credential = device_login(platform, label)
+        self.home = platform.root / label
+        self.home.mkdir(mode=0o700)
+        self.config = self.home / "c"
+        profile = self.config / "profiles/default"
+        profile.mkdir(parents=True, mode=0o700)
+        for directory in (self.config, profile.parent):
+            directory.chmod(0o700)
+        config_file = profile / "profile.json"
+        config_file.touch(mode=0o600)
+        config_file.write_text(json.dumps(dict(origin=platform.origin, token=self.credential,
+                                               device_id=self.id, ca_file=str(ca))))
+        self.env = dict(PATH=os.defpath, HOME=str(self.home), XDG_CONFIG_HOME=str(self.config),
+                        XDG_CACHE_HOME=str(self.home / "cache"), SSH_ASKPASS_REQUIRE="never",
+                        TMPDIR=str(self.home))
+        self.cli = platform.args.sandboxctl
+        self.body = (label + " line one\n" + label + " line two\n").encode()
+        self.daemon = None
+
+    def run(self, args, code=0):
+        out = subprocess.run(args, env=self.env, stdin=subprocess.DEVNULL, capture_output=True, timeout=35)
+        error = out.stderr.decode(errors="replace").replace(self.credential, "<redacted>")
+        assert out.returncode == code, (args, code, out.returncode, error)
+        return out.stdout
+
+    def ctl(self, *args, code=0):
+        return self.run([self.cli, "--config-dir", self.config, *args], code)
+
+    def start(self, stack):
+        self.ctl("daemon", "settings", "--ssh-sync=false", "--bridge=true")
+        saved = self.home / "shared.txt"
+        saved.write_bytes(self.body)
+        self.ctl("local", "share", "add", "report", saved)
+        image = self.home / "sample.png"
+        image.write_bytes(PNG)
+        self.ctl("local", "clipboard", "publish", image)
+        log = stack.enter_context((self.home / "daemon.log").open("wb"))
+        self.daemon = subprocess.Popen([self.cli, "--config-dir", self.config, "daemon", "run"],
+                                       env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        stack.callback(self.stop)
+
+    def stop(self):
+        if self.daemon is not None and self.daemon.poll() is None:
+            self.daemon.terminate()
+            try:
+                self.daemon.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.daemon.kill()
+                self.daemon.wait(timeout=5)
+
+
+def guest_probe(platform, execution):
+    wait_for(lambda: platform.guest(execution, ["cat", "/proc/1/comm"]) == b"systemd\n",
+             retry=(RuntimeError, OSError), timeout=30)
+    wait_for((platform.relay_dir / (execution["incarnation_id"] + ".sock")).is_socket, timeout=25)
+    return wait_for(lambda: platform.place_probe(execution, platform.args.probe),
+                    timeout=25, retry=(RuntimeError, OSError))
+
+
+def exercise(platform, ca, stack):
+    node = create_machine(platform, "m02-bridge")
+    machine = "machines/" + node
+    _, execution = platform.context(node)
+    probe = guest_probe(platform, execution)
+    alpha, beta = (Device(platform, ca, label) for label in ("alpha", "beta"))
+
+    def call(method, path, *, token=None, body=None, headers=None):
+        return guest_request(platform, execution, probe, method, path, token=token, body=body, headers=headers)
+
+    def checked(method, path, status=200, **kwargs):
+        actual, raw = call(method, path, **kwargs)
+        assert actual == status, (method, path, actual, status, raw)
+        return json.loads(raw)
+
+    denied_status, _ = call("POST", "guest/credential", body={"action": ACTION})
+    assert denied_status in (401, 403), denied_status
+    grant = platform.change("guest-grants", "m02-approve-bridge", {
+        "source_machine_id": node, "action": ACTION, "scope": "self", "automatic": True,
+        "expires_at": due(900), "maximum_uses": 24, "maximum_concurrent": 4,
+        "limits": {"max_bridge_result_bytes": 1 << 20},
+    }, status=200)["grant_id"]
+
+    def mint():
+        return checked("POST", "guest/credential", body={"action": ACTION, "grant_id": grant})["token"]
+
+    token = mint()
+
+    def guest_devices():
+        return checked("GET", BRIDGE + "/devices", token=token)
+
+    def online(device):
+        devices = platform.app("local-bridge/devices")["devices"]
+        return any(item["device_id"] == device.id and item["connected"] for item in devices)
+
+    def payload(kind="file_read", **fields):
+        base = {"request_id": "br_" + secrets.token_hex(16), "type": kind, "expires_at": due(90)}
+        if kind == "file_read":
+            base["share"] = "report"
+        return {**base, **fields}
+
+    def denied(body, code):
+        status, raw = call("POST", BRIDGE + "/requests", token=token, body=body)
+        assert status >= 400 and json.loads(raw)["error"]["code"] == code, (status, raw)
+
+    def result_for(route):
+        status, raw = call("GET", route, token=token)
+        if status == 202:
+            return None
+        assert status == 200, (status, raw)
+        return raw
+
+    alpha.start(stack)
+    wait_for(lambda: online(alpha), timeout=12)
+    denied(payload(device=beta.id), "BRIDGE_DEVICE_OFFLINE")
+    beta.start(stack)
+    wait_for(lambda: online(beta), timeout=12)
+    assert guest_devices()["default_device_id"] == beta.id
+    implicit = payload()
+    selected = checked("POST", BRIDGE + "/requests", 202, token=token, body=implicit)
+    assert selected["device_id"] == beta.id and not selected.get("source_device_id"), selected
+    implicit_route = BRIDGE + "/requests/" + implicit["request_id"]
+    assert wait_for(lambda: result_for(implicit_route), timeout=12) == beta.body
+    print("Two connected daemons, unbound most-recent default and explicit offline selection verified", flush=True)
+
+    explicit = payload("clipboard_png", device="alpha")
+    selected = checked("POST", BRIDGE + "/requests", 202, token=token, body=explicit)
+    assert selected["device_id"] == alpha.id, selected
+    route = BRIDGE + "/requests/" + explicit["request_id"]
+    assert wait_for(lambda: result_for(route), timeout=12) == PNG
+    original = checked("GET", route + "/receipt", token=token)
+    assert original["request_id"] == explicit["request_id"] and original["state"] == "complete", original
+    token = mint()
+    replay = checked("POST", BRIDGE + "/requests", 202, token=token, body=explicit)
+    assert replay["request_id"] == original["request_id"] and replay["device_id"] == alpha.id, replay
+    assert result_for(route) == PNG
+    for body, headers in ((payload(source_device_id=alpha.id), {}),
+                          (payload(), {"X-Sandbox-Bridge-Source-Proof": alpha.id})):
+        status, _ = call("POST", BRIDGE + "/requests", token=token, body=body, headers=headers)
+        assert status in (400, 401, 403), status
+    print("Explicit PNG selection, original receipt after token renewal, and unverified sources rejected", flush=True)
+
+    def terminal(device, *command):
+        def api(method, path, body=None, extra=None):
+            headers = {"Authorization": "Bearer " + device.credential, **(extra or {})}
+            return request(platform.api_connection(), method, "/v1/" + path, body, headers)[0]
+
+        started = api("POST", machine + "/execs", {"argv": command, "tty": True, "timeout_seconds": 25},
+                      {"If-Control-Epoch": platform.epoch, "Idempotency-Key": secrets.token_hex(16)})
+
+        def finished():
+            final = api("GET", "execs/" + started["exec_id"] + "/output")
+            if final.get("state") not in {"starting", "running", "reserved"}:
+                return final
+
+        return wait_for(finished, timeout=25)
+
+    def guest_cli(*command):
+        return [GUEST_CLI, "guest", "local", *command]
+
+    cli_receipt = platform.guest(execution, guest_cli("receipt", explicit["request_id"], "--grant", grant, "--json"))
+    assert json.loads(cli_receipt)["request_id"] == explicit["request_id"], cli_receipt
+
+    def make_beta_default():
+        selected = payload(device=beta.id)
+        checked("POST", BRIDGE + "/requests", 202, token=token, body=selected)
+        selected_route = BRIDGE + "/requests/" + selected["request_id"]
+        assert wait_for(lambda: result_for(selected_route), timeout=12) == beta.body
+        wait_for(lambda: guest_devices().get("default_device_id") == beta.id, timeout=12)
+
+    def terminal_bytes(result):
+        output = b"".join(base64.b64decode(chunk["data"]) for chunk in result["output"])
+        assert result["exit_code"] == 0, output
+        return output
+
+    make_beta_default()
+    pty = terminal(alpha, *guest_cli("devices"), "--json")
+    assert json.loads(terminal_bytes(pty))["source_device_id"] == alpha.id, pty
+    pty = terminal(alpha, *guest_cli("read", "report", "--head", "1"))
+    assert terminal_bytes(pty).endswith(b"alpha line one\r\n"), pty
+    pty = terminal(alpha, *guest_cli("read", "report", "--head", "1", "--device", "beta"))
+    assert terminal_bytes(pty).endswith(b"beta line one\r\n"), pty
+    print("API PTY inherits alpha with beta online and honors an explicit beta selection", flush=True)
+
+    path = alpha.home / "ssh-config"
+    path.write_text("# fixture user config\n")
+    path.chmod(0o600)
+    alpha.ctl("ssh-config", "sync", "--install", "--ssh-config", path)
+    assert "Include " in path.read_text() and "# fixture user config" in path.read_text()
+    alias = "m02-bridge.sandbox"
+    ssh = ["ssh", "-F", path, "-oBatchMode=yes", alias]
+    make_beta_default()
+    observed = json.loads(alpha.run([*ssh, *guest_cli("devices"), "--json"]))
+    assert observed["source_device_id"] == alpha.id, observed
+    assert alpha.run([*ssh, *guest_cli("read", "report")]) == alpha.body
+    alpha.stop()
+    assert alpha.run([*ssh, "exit 24"], code=24) == b""
+    source = alpha.home / "shared.txt"
+    remote = alias + ":/tmp/m02-scp-sample"
+    downloaded = alpha.home / "downloaded.txt"
+    alpha.run(["scp", "-q", "-F", path, "-oBatchMode=yes", source, remote])
+    alpha.run(["scp", "-q", "-F", path, "-oBatchMode=yes", remote, downloaded])
+    assert downloaded.read_bytes() == alpha.body
+    alpha.ctl("local", "device", "revoke", alpha.id)
+    denied(payload(device=alpha.id), "BRIDGE_DEVICE_DISABLED")
+    alpha.run(["ssh", "-F", path, "-oBatchMode=yes", alias, "true"], code=255)
+    assert beta.ctl("ssh", node, "--", *guest_cli("read", "report")) == beta.body
+    print("Stock OpenSSH Include binds its source and retains exit status and scp after stopping the daemon",
+          flush=True)
+
+    identity = beta.home / "native-ssh"
+    beta.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", identity])
+    public_key = identity.with_suffix(".pub")
+    beta.ctl("account", "link-ssh-key", public_key)
+    key_fields = public_key.read_bytes().split()[:2]
+    authorized_keys = "/etc/ssh/sandbox-managed/authorized_keys"
+    wait_for(lambda: key_fields in [line.split()[:2] for line in platform.guest(execution, ["cat", authorized_keys]).splitlines()],
+             timeout=25, retry=(RuntimeError, OSError))
+    native_ssh = r"""umask 077
+directory=$(mktemp -d /tmp/m02-native-ssh.XXXXXXXX)
+trap 'rm -r -- "$directory"' EXIT
+cat > "$directory/id"
+printf '[127.0.0.1]:2222 %s\n' "$(ssh-keygen -y -f /etc/ssh/sandbox-managed/host_ed25519_key)" > "$directory/known"
+ssh -F /dev/null -p 2222 -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
+    -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
+    -o "UserKnownHostsFile=$directory/known" -i "$directory/id" root@127.0.0.1 "$@"
+"""
+    unbound = platform.guest(execution, ["/bin/sh", "-ec", native_ssh, "native-ssh", *guest_cli("devices", "--json")],
+                             identity.read_text())
+    observed = json.loads(unbound)
+    assert not observed.get("source_device_id") and observed["default_device_id"] == beta.id, observed
+    print("Native OpenSSH with a linked key authenticates and reports an unbound bridge source", flush=True)
+
+    old_epoch = execution["execution_epoch"]
+    platform.complete(platform.change(machine + "/stop", "m02-stop", {}, platform.app(machine)))
+    platform.complete(platform.change(machine + "/start", "m02-start", {}, platform.app(machine)))
+    _, execution = platform.context(node)
+    assert execution["execution_epoch"] > old_epoch
+    probe = guest_probe(platform, execution)
+    assert call("GET", implicit_route + "/receipt", token=token)[0] in (401, 403)
+    token = mint()
+    assert call("GET", implicit_route + "/receipt", token=token)[0] in (401, 403, 404)
+    print("Restarted Guest cannot recover a receipt from the previous execution", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("bundle", "platformd", "system-image", "probe", "sandboxctl"):
+        parser.add_argument("--" + name, type=lambda path: Path(path).resolve(strict=True), required=True)
+    parser.add_argument("--work-dir", type=Path, default=Path("/dev/shm"))
+    parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if os.geteuid() != 0 or not Path("/dev/kvm").exists():
+        parser.error("requires KVM and privileges to create isolated mount and network namespaces")
+    if not args.isolated:
+        subprocess.run(["unshare", "--mount", "--propagation", "private", "--net", "--", sys.executable,
+                        "-B", __file__, *sys.argv[1:], "--isolated"], check=True, env={"PATH": SYSTEM_PATH})
+        return
+    with tempfile.TemporaryDirectory(prefix="m02-", dir=args.work_dir) as tmp, ExitStack() as stack:
+        root = Path(tmp)
+        root.chmod(0o755)
+        home = root / "home"
+        home.mkdir(mode=0o700)
+        os.environ.clear()
+        os.environ.update(PATH=SYSTEM_PATH, HOME=str(home), XDG_CONFIG_HOME=str(home), XDG_CACHE_HOME=str(home),
+                          TMPDIR=str(home))
+        image = root / "system.ext4"
+        subprocess.run(["cp", "--reflink=auto", "--sparse=always", args.system_image, image], check=True)
+        batch = root / "guest-cli.debugfs"
+        batch.write_text(f"rm {GUEST_CLI}\nwrite {args.sandboxctl} {GUEST_CLI}\n"
+                         f"set_inode_field {GUEST_CLI} mode 0100755\n")
+        subprocess.run(["debugfs", "-w", "-f", batch, image], check=True, stdout=subprocess.DEVNULL)
+        args.system_image = image
+        keys, tls, gateway = tls_setup(root)
+        platform = Platform(args, root, stack, state_tmpfs=True, use_installation=True, managed_ssh=True,
+                            tls=tls, gateway=gateway)
+        try:
+            platform.start()
+            exercise(platform, keys / "ca.pem", stack)
+            print("Guest bridge KVM passed with bundle", platform.bundle_id, flush=True)
+        except BaseException:
+            for log in ("platform.log", "worker.log", "serve.log", "alpha/daemon.log", "beta/daemon.log"):
+                if (file := root / log).exists():
+                    print(log, file.read_text(errors="replace")[-3500:], file=sys.stderr)
+            raise
+
+
+if __name__ == "__main__":
+    main()

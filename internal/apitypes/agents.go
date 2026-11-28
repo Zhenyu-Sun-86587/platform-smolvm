@@ -21,6 +21,8 @@ type AgentSession struct {
 	Effort            string          `json:"effort,omitempty"`
 	Cwd               string          `json:"cwd,omitempty"`
 	AccountID         string          `json:"account_id,omitempty"`
+	SourceDeviceID    string          `json:"source_device_id,omitempty"`
+	SourceBinding     string          `json:"source_binding,omitempty"`
 	State             string          `json:"state"`
 	ActiveTurnID      string          `json:"active_turn_id,omitempty"`
 	Queued            int             `json:"queued"`

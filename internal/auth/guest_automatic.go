@@ -34,6 +34,7 @@ type GuestCredentialRequest struct {
 	Action      string `json:"action,omitempty"`
 	Target      string `json:"target_machine_id,omitempty"`
 	OperationID string `json:"operation_id,omitempty"`
+	GrantID     string `json:"grant_id,omitempty"`
 }
 
 const liveGuestTarget = ` AND (g.target_machine_id IS NULL OR EXISTS (
@@ -56,7 +57,7 @@ func (s *Service) DiscoverGuestIdentity(ctx context.Context, peer AttestedGuestC
 	now := time.Now()
 	fields := append([]any{now.UnixMilli()}, peer.fields()...)
 	rows, err := s.store.ReadDB().QueryContext(ctx, `SELECT g.action,MAX(g.expires_at)`+automaticGuestGrants+currentAutomaticGuestGrants+liveGuestTarget+
-		` AND g.used_count<g.maximum_uses GROUP BY g.action ORDER BY g.action`, fields...)
+		` AND (g.used_count<g.maximum_uses OR g.action='local_bridge.read') GROUP BY g.action ORDER BY g.action`, fields...)
 	if err != nil {
 		return GuestIdentity{}, err
 	}
@@ -96,7 +97,10 @@ func (s *Service) IssueAutomaticGuestCredential(ctx context.Context, peer Attest
 	if !peer.valid() || peer.Generation < 1 || peer.WorkerID == "" {
 		return GuestCredential{}, ErrUnauthenticated
 	}
-	if request.OperationID == "" && request.Action == GuestGitCredentials {
+	if request.GrantID != "" && (request.Action != GuestLocalBridge || request.OperationID != "" || len(request.GrantID) > 128) {
+		return GuestCredential{}, registry.ErrInvalid
+	}
+	if request.OperationID == "" && (request.Action == GuestGitCredentials || request.Action == GuestLocalBridge) {
 		if request.Target != "" && request.Target != peer.MachineID {
 			return GuestCredential{}, ErrForbidden
 		}
@@ -119,7 +123,7 @@ func (s *Service) IssueAutomaticGuestCredential(ctx context.Context, peer Attest
 		WHERE o.id=? AND a.grant_id=g.id AND o.principal_id=i.principal_id)`
 	fields = append(fields, request.OperationID)
 	if request.OperationID == "" {
-		filter = liveGuestTarget + ` AND g.action=? AND g.used_count<g.maximum_uses AND (
+		filter = liveGuestTarget + ` AND g.action=? AND (g.used_count<g.maximum_uses OR g.action='local_bridge.read') AND (
 			(g.scope='target' AND COALESCE(g.target_machine_id,g.proxy_id,'')=?) OR
 			(g.action='machine.list') OR
 			(g.scope IN ('self','self_and_created') AND m.id=?) OR
@@ -129,10 +133,19 @@ func (s *Service) IssueAutomaticGuestCredential(ctx context.Context, peer Attest
 				AND cm.deleted_at IS NULL)))`
 		fields[len(fields)-1] = request.Action
 		fields = append(fields, request.Target, request.Target, request.Target)
+		if request.GrantID != "" {
+			filter += ` AND g.id=?`
+			fields = append(fields, request.GrantID)
+		} else {
+			// Prefer an available action grant to a fully spent receipt-only grant.
+			filter += ` ORDER BY (g.used_count<g.maximum_uses) DESC,(g.scope='target') DESC,g.expires_at DESC,g.id LIMIT 1`
+		}
+	}
+	if request.OperationID != "" || request.GrantID != "" {
+		filter += ` ORDER BY (g.scope='target') DESC,g.expires_at DESC,g.id LIMIT 1`
 	}
 	var id, owner string
-	err = tx.QueryRowContext(ctx, `SELECT g.id,i.owner_principal_id`+automaticGuestGrants+currentAutomaticGuestGrants+filter+
-		` ORDER BY (g.scope='target') DESC,g.expires_at DESC,g.id LIMIT 1`, fields...).Scan(&id, &owner)
+	err = tx.QueryRowContext(ctx, `SELECT g.id,i.owner_principal_id`+automaticGuestGrants+currentAutomaticGuestGrants+filter, fields...).Scan(&id, &owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return GuestCredential{}, ErrForbidden
 	}

@@ -98,8 +98,8 @@ func (s *Server) automationTick(ctx, runCtx context.Context, now time.Time) erro
 	return nil
 }
 
-func (s *Server) automationActor(ctx context.Context, id, credential, device, machine string) (auth.Principal, error) {
-	p := auth.Principal{ID: id, CredentialID: credential, DeviceID: device}
+func (s *Server) automationActor(ctx context.Context, id, credential, machine string) (auth.Principal, error) {
+	p := auth.Principal{ID: id, CredentialID: credential}
 	var scope []byte
 	err := s.DB.ReadDB().QueryRowContext(ctx, "SELECT scope_json FROM credentials WHERE id=? AND principal_id=?", credential, id).Scan(&scope)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -131,7 +131,7 @@ func (s *Server) scheduleAutomation(parent context.Context, job automation.JobRe
 		defer func() { <-s.automation.slots; s.automation.active.Delete(job.MachineID) }()
 		ctx, stop := context.WithTimeout(parent, 2*time.Minute)
 		defer stop()
-		p, err := s.automationActor(ctx, job.PrincipalID, job.CredentialID, job.SourceDeviceID, job.MachineID)
+		p, err := s.automationActor(ctx, job.PrincipalID, job.CredentialID, job.MachineID)
 		if err != nil {
 			return
 		}
@@ -222,7 +222,7 @@ func (s *Server) reconcileAutomationRun(ctx context.Context, run automation.RunR
 					return
 				}
 			case registry.PowerStandby, registry.PowerHibernated:
-				p, err := s.automationActor(ctx, run.PrincipalID, run.CredentialID, run.SourceDeviceID, run.MachineID)
+				p, err := s.automationActor(ctx, run.PrincipalID, run.CredentialID, run.MachineID)
 				if err != nil {
 					return
 				}

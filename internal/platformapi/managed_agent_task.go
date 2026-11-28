@@ -59,5 +59,19 @@ func (s *Server) prepareManagedAgentTask(ctx context.Context, binding registry.B
 		return nil, registry.ErrInvalid
 	}
 	resolved[agents.ConfigEnv] = spec.Env[agents.ConfigEnv]
+	row, err := s.agentIndex().Get(ctx, cfg.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if row.MachineID != binding.MachineID || row.BindingID != binding.ID || row.BindingGeneration != binding.Generation {
+		return nil, registry.ErrGeneration
+	}
+	if s.bridge != nil && row.SourceDeviceID != "" && row.SourceCredentialID != "" {
+		proof, err := s.agentBridgeSourceProof(row.ID, row.SourceCredentialID, binding)
+		if err != nil {
+			return nil, err
+		}
+		resolved[bridgeSourceEnv] = proof
+	}
 	return &tasks.ManagedPayload{SessionID: cfg.SessionID, OwnerEpoch: cfg.OwnerEpoch}, nil
 }
