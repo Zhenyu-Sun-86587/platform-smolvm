@@ -10,7 +10,7 @@ func TestManagedSSHEnvironmentConfigPreservesOpenSSHValues(t *testing.T) {
 		"Z_LAST":  "spaces # and \"quotes\" and \\slashes",
 		"A_EMPTY": "",
 	})
-	want := "SetEnv \"A_EMPTY=\"\nSetEnv \"Z_LAST=spaces # and \\\"quotes\\\" and \\\\slashes\"\n"
+	want := "SetEnv \"A_EMPTY=\" \"Z_LAST=spaces # and \\\"quotes\\\" and \\\\slashes\"\n"
 	if err != nil || config != want {
 		t.Fatal("OpenSSH configuration did not preserve the supplied value")
 	}

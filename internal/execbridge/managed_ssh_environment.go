@@ -35,14 +35,19 @@ func sshEnvironmentConfig(values map[string]string) (string, error) {
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
+	if len(keys) == 0 {
+		return "", nil
+	}
+	// OpenSSH takes the first SetEnv directive. Put all pairs in that list.
 	var config strings.Builder
+	config.WriteString("SetEnv")
 	for _, key := range keys {
 		value := values[key]
 		if !sshEnvName.MatchString(key) || strings.ContainsAny(value, "\x00\r\n") {
 			return "", fmt.Errorf("%w: %s", ErrSSHEnvironment, key)
 		}
-		// Keep a short directive per variable for OpenSSH config parsing.
-		config.WriteString(`SetEnv "` + key + "=" + sshEnvQuote.Replace(value) + "\"\n")
+		config.WriteString(` "` + key + "=" + sshEnvQuote.Replace(value) + `"`)
 	}
+	config.WriteByte('\n')
 	return config.String(), nil
 }
