@@ -105,16 +105,19 @@ func (a *adapter) persist() error {
 	active := a.state.Session.ActiveTurn != "" || len(a.state.Queue) > 0 || len(a.state.Tools) > 0 || a.state.Session.State == "starting" || a.state.Session.State == "unknown"
 	if err := writeTaskActivity(a.dir, active); err != nil {
 		a.fatal = err
+		a.stop()
 		return err
 	}
 	for _, event := range a.pending {
 		if err := atomicJSON(eventPath(a.dir, event.Seq), event); err != nil {
 			a.fatal = err
+			a.stop()
 			return err
 		}
 	}
 	if err := atomicJSON(filepath.Join(a.dir, "session.json"), &a.state); err != nil {
 		a.fatal = err
+		a.stop()
 		return err
 	}
 	a.pending = a.pending[:0]

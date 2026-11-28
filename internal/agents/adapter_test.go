@@ -57,6 +57,8 @@ func (p *controlledApp) read(t *testing.T, pipe io.Reader, app *appServer) {
 		case "turn/start":
 			p.nextTurn++
 			result = json.RawMessage(fmt.Sprintf(`{"turn":{"id":"provider_%d"}}`, p.nextTurn))
+		case "thread/turns/list":
+			result = json.RawMessage(`{"data":[{"id":"inherited","status":"completed"}]}`)
 		case "turn/steer":
 			var params struct {
 				TurnID string `json:"expectedTurnId"`
@@ -234,5 +236,24 @@ func TestEventGapAndRecoveryPosition(t *testing.T) {
 	if err != nil || !page.EventPage.Gap || page.EventPage.RetainedFrom != 5 ||
 		page.EventPage.ResumeAfter != 6 || len(page.Events) != 2 {
 		t.Fatalf("invalid gap %#v %v", page, err)
+	}
+}
+
+func TestForkChecksAndRetainsInheritedCompletedTurn(t *testing.T) {
+	a, _ := fixtureAdapter(t)
+	now := time.Now().UTC()
+	a.cfg.BranchSourceSessionID = "parent"
+	a.cfg.Boundary = &Boundary{ProviderSessionID: "parent-thread", ProviderTurnID: "inherited", CompletedAt: now, SourceMachineID: "parent-machine"}
+	if err := a.verifyForkBoundary(); err != nil {
+		t.Fatal(err)
+	}
+	origin, boundary := a.state.Session.OriginBoundary, a.state.Session.Boundary
+	if origin == nil || origin.ProviderSessionID != "parent-thread" || boundary == nil || boundary.ProviderSessionID != "codex-thread" ||
+		boundary.ProviderTurnID != "inherited" || !boundary.CompletedAt.Equal(now) || boundary.SourceMachineID != "machine" {
+		t.Fatalf("inherited boundary does not belong to the new Session %#v %#v", origin, boundary)
+	}
+	a.cfg.Boundary = &Boundary{ProviderSessionID: "parent-thread", ProviderTurnID: "different", CompletedAt: now}
+	if err := a.verifyForkBoundary(); err == nil {
+		t.Fatal("a different provider turn was accepted")
 	}
 }
