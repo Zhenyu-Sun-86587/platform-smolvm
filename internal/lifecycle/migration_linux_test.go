@@ -15,6 +15,7 @@ import (
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/config"
 	"sandbox-platform/internal/environment"
+	"sandbox-platform/internal/placement"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	wc "sandbox-platform/internal/runtime/workerclient"
@@ -260,6 +261,48 @@ func TestMachineMigrationReplaysCommittedTargetAfterLostActivation(t *testing.T)
 	if err != nil || result.Phase != registry.MigrationCompleted || result.Decision != "target" || result.Connections != "isolated" {
 		t.Fatalf("unexpected result %+v %v", result, err)
 	}
+}
+
+func TestMigrationReleasesSourcePlacementAfterFinalReceipt(t *testing.T) {
+	f := newMigrationFixture(t, rt.MigrationCold, "hibernated")
+	db := f.engine.DB
+	const launchID = "original-start"
+	if _, err := db.DB().ExecContext(f.ctx, `
+		INSERT INTO operations(id,control_epoch,principal_id,machine_id,binding_id,binding_generation,runtime_name,kind,
+			state,stage,effect,request_json,created_at,updated_at,heavy,worker_id,runtime_instance_id,runtime_bundle_id)
+		SELECT ?,control_epoch,principal_id,machine_id,binding_id,binding_generation,runtime_name,'start',
+			'succeeded','completed','applied','{}',1,1,1,worker_id,runtime_instance_id,runtime_bundle_id FROM operations WHERE id=?;
+		INSERT INTO placement_reservations(operation_id,worker_id,runtime_instance_id,bundle_id,control_epoch,request_digest,
+			vcpus,memory_mib,storage_bytes,heavy_slots,phase,updated_at)
+		SELECT id,worker_id,runtime_instance_id,runtime_bundle_id,control_epoch,'old-request',1,512,0,1,'unknown',1
+			FROM operations WHERE id=?`, launchID, f.op.ID, launchID); err != nil {
+		t.Fatal(err)
+	}
+	f.runTo(t, rt.MigrationFinalizeSource)
+	enrollment := registry.WorkerEnrollment{WorkerID: f.source.id, Generation: 1,
+		Authority: f.op.ControlEpoch, CertificateFingerprint: "migration-test"}
+	if err := db.EnrollWorker(f.ctx, enrollment); err != nil {
+		t.Fatal(err)
+	}
+	sample := placement.Sample{WorkerID: f.source.id, EnrollmentGeneration: 1, ControlEpoch: f.op.ControlEpoch,
+		Session: placement.Session{HostBootID: "worker-boot", BrokerSessionID: "broker", NodeSessionID: "node"},
+		Source:  placement.SourceWorkerBudget, Reconciled: true,
+		Budget: placement.Budget{Capacity: placement.Resources{VCPUs: 4, MemoryMiB: 4096, HeavySlots: 1}}}
+	check := func(sequence int64, nonce, phase string) {
+		t.Helper()
+		sample.Sequence, sample.QueryNonce = sequence, nonce
+		now := time.Now()
+		if err := db.RecordWorkerSample(f.ctx, sample, placement.Query{Nonce: nonce, StartedAt: now, CompletedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := db.GetPlacementReservation(f.ctx, launchID)
+		if err != nil || got.Phase != phase {
+			t.Fatalf("source reservation = %+v, want %s, err=%v", got, phase, err)
+		}
+	}
+	check(1, "before-finalization", placement.Unknown)
+	f.runTo(t, registry.Succeeded)
+	check(2, "after-finalization", placement.Released)
 }
 
 func TestMachineMigrationRejectsNetworkedInactiveColdSourceBeforeHold(t *testing.T) {

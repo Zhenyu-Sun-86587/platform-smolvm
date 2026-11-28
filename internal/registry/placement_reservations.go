@@ -61,25 +61,39 @@ func setReservationPhase(ctx context.Context, tx *sql.Tx, r placement.Reservatio
 	return err
 }
 
-// A completed retirement proves that this binding no longer consumes its
-// create or start reservation, even if a new broker cannot replay the old
-// admission receipt. Fork reservations may cover other machines.
+// Release a retired binding's create or start reservation when deletion or
+// source finalization is durable. Fork reservations may cover other machines.
 func releaseRetiredExecutionReservations(ctx context.Context, tx *sql.Tx, workerID string) error {
 	_, err := tx.ExecContext(ctx, `UPDATE placement_reservations AS r SET phase='released',updated_at=?
 		WHERE r.worker_id=? AND r.phase IN ('dispatch_started','unknown','admitted') AND EXISTS (
 			SELECT 1 FROM operations launch
 			JOIN machines m ON m.id=launch.machine_id
 			JOIN runtime_bindings b ON b.id=launch.binding_id AND b.machine_id=m.id
-			JOIN operations retirement ON retirement.machine_id=m.id AND retirement.binding_id=b.id
 			WHERE launch.id=r.operation_id AND launch.kind IN ('create','start')
 				AND launch.state IN ('succeeded','failed') AND launch.effect='applied'
-				AND m.deleted_at IS NOT NULL AND m.current_binding_id IS NULL AND b.status='retired'
 				AND b.worker_id=r.worker_id AND b.runtime_instance_id=r.runtime_instance_id
-				AND retirement.worker_id=r.worker_id AND retirement.runtime_instance_id=r.runtime_instance_id
-				AND retirement.runtime_bundle_id=r.bundle_id AND retirement.binding_generation=b.generation
-				AND retirement.kind='delete' AND retirement.state='succeeded'
-				AND retirement.effect='applied' AND retirement.source_disposition='EXITED'
-				AND retirement.updated_at>=m.deleted_at
+				AND b.runtime_bundle_id=r.bundle_id AND b.status='retired' AND m.current_binding_id IS NOT b.id
+				AND (EXISTS (
+					SELECT 1 FROM operations retirement
+					WHERE retirement.machine_id=m.id AND retirement.binding_id=b.id
+						AND m.deleted_at IS NOT NULL AND m.current_binding_id IS NULL
+						AND retirement.worker_id=r.worker_id AND retirement.runtime_instance_id=r.runtime_instance_id
+						AND retirement.runtime_bundle_id=r.bundle_id AND retirement.binding_generation=b.generation
+						AND retirement.kind='delete' AND retirement.state='succeeded'
+						AND retirement.effect='applied' AND retirement.source_disposition='EXITED'
+						AND retirement.updated_at>=m.deleted_at
+				) OR EXISTS (
+					SELECT 1 FROM machine_migrations migration
+					JOIN operations movement ON movement.id=migration.operation_id
+					WHERE migration.machine_id=m.id AND migration.source_binding_id=b.id
+						AND migration.source_worker_id=r.worker_id
+						AND movement.runtime_instance_id=r.runtime_instance_id AND movement.runtime_bundle_id=r.bundle_id
+						AND movement.binding_generation=b.generation AND movement.state='succeeded' AND movement.effect='applied'
+						AND migration.decision='target' AND migration.phase='completed'
+						AND json_extract(migration.evidence_json,'$.receipts.finalize_source.migration_id')=movement.id
+						AND json_extract(migration.evidence_json,'$.receipts.finalize_source.step')='finalize_source'
+						AND json_extract(migration.evidence_json,'$.receipts.finalize_source.proof')<>''
+				))
 		)`, time.Now().UnixMilli(), workerID)
 	return err
 }
