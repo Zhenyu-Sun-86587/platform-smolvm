@@ -47,6 +47,14 @@ func readIngress(ctx context.Context, db ingressQuerier, mid string) (ingressSet
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, nil
 	}
+	if err != nil {
+		var installed bool
+		check := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema
+			WHERE type='table' AND name='machine_ingress')`).Scan(&installed)
+		if check == nil && !installed {
+			return v, nil
+		}
+	}
 	return v, err
 }
 
@@ -199,6 +207,7 @@ func (s *Server) machineIngressRoutes() {
 func (s *Server) StartIngress(ctx context.Context) {
 	go s.reconcileRawIngress(ctx)
 	go s.reconcileDomains(ctx)
+	go s.renewHostBoundTrust(ctx)
 }
 
 func ingressTime(ms int64) *time.Time {

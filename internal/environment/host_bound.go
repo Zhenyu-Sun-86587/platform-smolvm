@@ -1,0 +1,112 @@
+package environment
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"slices"
+	"strings"
+
+	"sandbox-platform/internal/hostbound"
+	"sandbox-platform/internal/registry"
+	"sandbox-platform/internal/sealed"
+)
+
+type HostBoundOptions struct {
+	Domains   []string `json:"domains"`
+	ReplaceIn []string `json:"replace_in"`
+}
+
+// HostBoundReference is resolved only by the execution-scoped network
+// delivery path. The regular environment carries its opaque placeholder.
+type HostBoundReference struct {
+	Ref         sealed.Ref
+	Placeholder string
+	HostBoundOptions
+}
+
+func CanonicalHostBoundOptions(domains, parts []string) (HostBoundOptions, error) {
+	if len(domains) > 32 || len(parts) > 3 || len(domains) == 0 && len(parts) != 0 {
+		return HostBoundOptions{}, registry.ErrInvalid
+	}
+	result := HostBoundOptions{Domains: make([]string, 0, len(domains))}
+	for _, input := range domains {
+		for _, c := range input {
+			if c > 127 {
+				return HostBoundOptions{}, registry.ErrInvalid
+			}
+		}
+		host := strings.ToLower(strings.TrimSuffix(input, "."))
+		if !hostbound.ValidHost(host) {
+			return HostBoundOptions{}, registry.ErrInvalid
+		}
+		result.Domains = append(result.Domains, host)
+	}
+	slices.Sort(result.Domains)
+	result.Domains = slices.Compact(result.Domains)
+	if len(result.Domains) == 0 {
+		return result, nil
+	}
+	if len(parts) == 0 {
+		parts = []string{"body", "headers", "url"}
+	}
+	for _, part := range parts {
+		switch part {
+		case "body", "headers", "url":
+			result.ReplaceIn = append(result.ReplaceIn, part)
+		default:
+			return HostBoundOptions{}, registry.ErrInvalid
+		}
+	}
+	slices.Sort(result.ReplaceIn)
+	result.ReplaceIn = slices.Compact(result.ReplaceIn)
+	return result, nil
+}
+
+type hostBoundQuery interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// HostBoundSchemaAvailable lets earlier product schemas continue to resolve
+// ordinary environment entries while Main registers this domain migration.
+func HostBoundSchemaAvailable(ctx context.Context, db hostBoundQuery) (bool, error) {
+	var present bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema
+		WHERE type='table' AND name='host_bound_secret_options')`).Scan(&present)
+	return present, err
+}
+
+func writeHostBound(ctx context.Context, tx *sql.Tx, ref Reference, options *HostBoundOptions) error {
+	present, err := HostBoundSchemaAvailable(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !present {
+		if options != nil && len(options.Domains) != 0 {
+			return ErrHostBoundTransport
+		}
+		return nil
+	}
+	if options == nil || len(options.Domains) == 0 {
+		_, err = tx.ExecContext(ctx, `DELETE FROM host_bound_secret_options WHERE scope=? AND name=?`, ref.Scope, ref.Name)
+		return err
+	}
+	var id [32]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return err
+	}
+	domains, err := json.Marshal(options.Domains)
+	if err != nil {
+		return err
+	}
+	parts, err := json.Marshal(options.ReplaceIn)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO host_bound_secret_options(scope,name,placeholder,domains_json,parts_json)
+		VALUES(?,?,?,?,?) ON CONFLICT(scope,name) DO UPDATE SET domains_json=excluded.domains_json,parts_json=excluded.parts_json`,
+		ref.Scope, ref.Name, "SMOLVM_SECRET_"+hex.EncodeToString(id[:]), string(domains), string(parts))
+	return err
+}

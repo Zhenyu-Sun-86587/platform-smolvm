@@ -114,7 +114,7 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 	if err := check(admission); err != nil {
 		return err
 	}
-	resolved, err := s.resolveEnvironment(admission, mid, nil)
+	resolved, err := s.resolveEnvironment(admission, b, nil)
 	if err != nil {
 		return err
 	}

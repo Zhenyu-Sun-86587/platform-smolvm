@@ -32,6 +32,7 @@ func (s *Server) environmentRoutes() {
 	}
 	s.route("GET /v1/machines/{machine}/environment", s.getMachineEnvironment)
 	s.route("PUT /v1/machines/{machine}/environment", s.putMachineEnvironment)
+	s.hostBoundEnvironmentRoutes()
 }
 
 func (s *Server) getEnvironmentCatalog(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -64,21 +65,36 @@ func (s *Server) changeEnvironment(w http.ResponseWriter, r *http.Request, p aut
 	if err := decode(r, &input); err != nil {
 		return err
 	}
-	if len(input.Domains) != 0 || len(input.ReplaceIn) != 0 {
-		if action != "set" || r.PathValue("kind") != environment.Secret {
-			return registry.ErrInvalid
-		}
-		return &rt.CapabilityError{Capability: "host_bound_secrets", Status: rt.Capability{
-			Status: "unsupported", ReasonCode: "HOST_BOUND_SECRET_TRANSPORT_REQUIRED",
-			Message: "host-bound secrets require the destination-scoped TLS delivery capability",
-		}}
-	}
 	if (input.Value != nil) != (action == "set") || (input.Scope != "") != (action == "move") {
 		return registry.ErrInvalid
 	}
 	change := environment.Change{
 		Reference: environment.Reference{Kind: r.PathValue("kind"), Scope: r.PathValue("scope"), Name: r.PathValue("name")},
 		Action:    action, Target: input.Scope, Version: input.Version,
+	}
+	if len(input.Domains) != 0 || len(input.ReplaceIn) != 0 {
+		if action != "set" || change.Kind != environment.Secret {
+			return registry.ErrInvalid
+		}
+		var domains, parts []string
+		if len(input.Domains) != 0 && json.Unmarshal(input.Domains, &domains) != nil ||
+			len(input.ReplaceIn) != 0 && json.Unmarshal(input.ReplaceIn, &parts) != nil {
+			return registry.ErrInvalid
+		}
+		options, err := environment.CanonicalHostBoundOptions(domains, parts)
+		if err != nil {
+			return err
+		}
+		if len(options.Domains) != 0 {
+			available, err := environment.HostBoundSchemaAvailable(r.Context(), s.DB.ReadDB())
+			if err != nil {
+				return err
+			}
+			if !available {
+				return environmentError(environment.ErrHostBoundTransport)
+			}
+		}
+		change.HostBound = &options
 	}
 	var fingerprintInput any = input
 	if input.Value != nil {
@@ -98,10 +114,14 @@ func (s *Server) changeEnvironment(w http.ResponseWriter, r *http.Request, p aut
 			}{fingerprint}
 		}
 	}
-	return s.mutate(w, r, p, fingerprintInput, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+	raw, err := s.applyMutation(r, p, fingerprintInput, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 		result, err := s.environmentStore().Change(ctx, tx, expected, change)
 		return registry.MutationResult{Response: lifecycle.JSON(result)}, environmentError(err)
 	})
+	if err != nil {
+		return err
+	}
+	return s.writeHostBoundEnvironmentMutation(w, r, raw, "")
 }
 
 func (s *Server) getMachineEnvironment(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -135,15 +155,38 @@ func (s *Server) putMachineEnvironment(w http.ResponseWriter, r *http.Request, p
 		return err
 	}
 	machine := r.PathValue("machine")
-	return s.mutate(w, r, p, input, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+	raw, err := s.applyMutation(r, p, input, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 		result, err := s.environmentStore().Configure(ctx, tx, machine, expected, environment.Configuration{Env: input.Env, Bindings: input.Bindings})
 		return registry.MutationResult{Response: lifecycle.JSON(result)}, environmentError(err)
 	})
+	if err != nil {
+		return err
+	}
+	return s.writeHostBoundEnvironmentMutation(w, r, raw, machine)
 }
 
-func (s *Server) resolveEnvironment(ctx context.Context, machine string, overrides map[string]string) (environment.Resolved, error) {
-	result, err := s.environmentStore().Resolve(ctx, machine, overrides)
-	return result, environmentError(err)
+func (s *Server) resolveEnvironment(ctx context.Context, binding registry.Binding, overrides map[string]string) (environment.Resolved, error) {
+	result, err := s.environmentStore().Resolve(ctx, binding.MachineID, overrides)
+	if err != nil {
+		return environment.Resolved{}, environmentError(err)
+	}
+	if len(result.HostBound) != 0 {
+		digest, err := s.trustedHostBoundCA(ctx, binding)
+		if err != nil {
+			return environment.Resolved{}, err
+		}
+		if digest == "" {
+			return environment.Resolved{}, hostBoundTrustRequired()
+		}
+		receipt, err := s.applyHostBoundEnvironment(ctx, binding, result.Revision, result.HostBound)
+		if err != nil {
+			return environment.Resolved{}, err
+		}
+		if receipt.digest != digest {
+			return environment.Resolved{}, hostBoundTrustRequired()
+		}
+	}
+	return result, nil
 }
 
 func environmentError(err error) error {
@@ -154,6 +197,10 @@ func environmentError(err error) error {
 		return &lifecycle.Failure{Code: "ENVIRONMENT_REFERENCE_MISSING", Message: err.Error()}
 	case errors.Is(err, environment.ErrUnavailable):
 		return &lifecycle.Failure{Code: "ENVIRONMENT_SECRET_UNAVAILABLE", Message: err.Error()}
+	case errors.Is(err, environment.ErrHostBoundTransport):
+		return &rt.CapabilityError{Capability: "host_bound_secrets", Status: rt.Capability{
+			Status: "unsupported", ReasonCode: "HOST_BOUND_SECRET_TRANSPORT_REQUIRED", Message: err.Error(),
+		}}
 	default:
 		return err
 	}
