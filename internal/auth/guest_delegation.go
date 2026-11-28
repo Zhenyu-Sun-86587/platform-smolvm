@@ -72,24 +72,7 @@ func (s *Service) BeginGuestCall(ctx context.Context, peer AttestedGuestContext,
 		return authorized, nil, err
 	}
 	err = s.UseGuestGrant(ctx, peer, secret, action, target, func(tx *sql.Tx, guest GuestPrincipal) error {
-		if err := guestConcurrency(ctx, tx, guest); err != nil {
-			return err
-		}
-		if requestsPerMinute > 0 {
-			window := time.Now().Unix() / 60
-			outcome, err := tx.ExecContext(ctx, `INSERT INTO guest_proxy_rate VALUES(?,?,1)
-				ON CONFLICT(grant_id) DO UPDATE SET window=excluded.window,
-				uses=CASE WHEN window=excluded.window THEN uses+1 ELSE 1 END
-				WHERE window!=excluded.window OR uses<?`, guest.GrantID, window, requestsPerMinute)
-			if err != nil {
-				return err
-			}
-			if n, err := outcome.RowsAffected(); err != nil || n != 1 {
-				return errors.Join(ErrGuestQuota, err)
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO guest_call_leases VALUES(?,?,?)`, id, guest.GrantID,
-			time.Now().Add(ttl).UnixMilli()); err != nil {
+		if err := reserveGuestCall(ctx, tx, guest, id, ttl, requestsPerMinute); err != nil {
 			return err
 		}
 		authorized = guest
@@ -98,11 +81,66 @@ func (s *Service) BeginGuestCall(ctx context.Context, peer AttestedGuestContext,
 	if err != nil {
 		return GuestPrincipal{}, nil, err
 	}
-	return authorized, func() {
+	return authorized, s.releaseGuestCall(id), nil
+}
+
+// ReserveGuestMutationCallTx charges a stream reservation in the same
+// transaction as the caller's idempotency record.
+func (s *Service) ReserveGuestMutationCallTx(ctx context.Context, tx *sql.Tx, peer AttestedGuestContext, secret string,
+	admitted GuestPrincipal, ttl time.Duration) (func(), error) {
+	if ttl <= 0 || ttl > 5*time.Minute {
+		return nil, registry.ErrInvalid
+	}
+	caller, err := verifyGuestGrant(ctx, tx, peer, secret, admitted.Action, admitted.Target)
+	if err != nil {
+		return nil, err
+	}
+	if caller != admitted {
+		return nil, ErrForbidden
+	}
+	id, err := registry.NewID("gcall_")
+	if err != nil {
+		return nil, err
+	}
+	if err := consumeGuestUse(ctx, tx, caller); err != nil {
+		if errors.Is(err, ErrGuestQuota) {
+			return nil, errors.Join(ErrForbidden, err)
+		}
+		return nil, err
+	}
+	if err := reserveGuestCall(ctx, tx, caller, id, ttl, 0); err != nil {
+		return nil, err
+	}
+	return s.releaseGuestCall(id), nil
+}
+
+func reserveGuestCall(ctx context.Context, tx *sql.Tx, guest GuestPrincipal, id string, ttl time.Duration, requestsPerMinute int) error {
+	if err := guestConcurrency(ctx, tx, guest); err != nil {
+		return err
+	}
+	if requestsPerMinute > 0 {
+		window := time.Now().Unix() / 60
+		outcome, err := tx.ExecContext(ctx, `INSERT INTO guest_proxy_rate VALUES(?,?,1)
+			ON CONFLICT(grant_id) DO UPDATE SET window=excluded.window,
+			uses=CASE WHEN window=excluded.window THEN uses+1 ELSE 1 END
+			WHERE window!=excluded.window OR uses<?`, guest.GrantID, window, requestsPerMinute)
+		if err != nil {
+			return err
+		}
+		if n, err := outcome.RowsAffected(); err != nil || n != 1 {
+			return errors.Join(ErrGuestQuota, err)
+		}
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO guest_call_leases VALUES(?,?,?)`, id, guest.GrantID, time.Now().Add(ttl).UnixMilli())
+	return err
+}
+
+func (s *Service) releaseGuestCall(id string) func() {
+	return func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		_, _ = s.store.DB().ExecContext(cleanup, `DELETE FROM guest_call_leases WHERE id=?`, id)
-	}, nil
+	}
 }
 
 func (s *Service) AuthorizeGuestOperation(ctx context.Context, tx *sql.Tx, peer AttestedGuestContext, secret string,
