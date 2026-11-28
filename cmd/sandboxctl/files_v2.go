@@ -355,6 +355,9 @@ func splitFileRemote(value string) (id, target string, remote bool) {
 func (c *client) fileV2Copy(cmd *cobra.Command, source, destination, overwrite string, recursive, follow bool) error {
 	sourceID, sourcePath, fromRemote := splitFileRemote(source)
 	destinationID, destinationPath, toRemote := splitFileRemote(destination)
+	if follow && (fromRemote || !toRemote) {
+		return errors.New("--follow-target applies to local regular file uploads")
+	}
 	switch {
 	case fromRemote && toRemote:
 		m, caps, err := c.filesV2Machine(cmd.Context(), sourceID)

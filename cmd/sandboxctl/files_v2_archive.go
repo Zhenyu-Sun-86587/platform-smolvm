@@ -109,6 +109,8 @@ func (c *client) fileV2Upload(cmd *cobra.Command, m machine, caps fileV2Capabili
 			"X-File-Size": {strconv.FormatInt(size, 10)}, "X-Content-Sha256": {hex.EncodeToString(hasher.Sum(nil))}})
 }
 
+type fileV2Inode struct{ device, number uint64 }
+
 type boundedFileArchive struct {
 	io.Writer
 	remaining int64
@@ -144,6 +146,7 @@ func fileV2BuildTar(ctx context.Context, local string, entryLimit int, byteLimit
 	writer := tar.NewWriter(&boundedFileArchive{Writer: f, remaining: byteLimit})
 	seen := 0
 	links := map[string]string{}
+	hardlinks := map[fileV2Inode]string{}
 	walkErr := filepath.WalkDir(local, func(current string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -182,10 +185,19 @@ func fileV2BuildTar(ctx context.Context, local string, entryLimit int, byteLimit
 			return err
 		}
 		header.Name, header.Format = name, tar.FormatGNU
+		if info.Mode().IsRegular() {
+			if identity, linked := fileV2Hardlink(info); linked {
+				if first, found := hardlinks[identity]; found {
+					header.Typeflag, header.Linkname, header.Size = tar.TypeLink, first, 0
+				} else {
+					hardlinks[identity] = name
+				}
+			}
+		}
 		if err := writer.WriteHeader(header); err != nil {
 			return err
 		}
-		if !info.Mode().IsRegular() {
+		if header.Typeflag != tar.TypeReg {
 			return nil
 		}
 		in, err := os.Open(current)

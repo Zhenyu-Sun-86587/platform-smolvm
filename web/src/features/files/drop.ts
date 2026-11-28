@@ -197,7 +197,7 @@ export async function uploadDrop(fs: FileSystemResource, machine: string, target
   const receipt = node.file
     ? await fs.write(machine, fileChild(directory, node.name), body, request)
     : await fs.uploadArchive(machine, directory, body, request)
-  if (receipt.state === "completed" && node.file && (receipt.sha256 !== sha256 || receipt.bytes !== body.size)) {
+  if (receipt.state === "completed" && (receipt.sha256 !== sha256 || receipt.bytes !== body.size)) {
     throw new Error("The upload receipt did not match the submitted file. Check the saved bytes before writing again.")
   }
   return receipt

@@ -140,6 +140,15 @@ export function FileBrowserV2({ machine, capability, saved }: {
     })
   }
 
+  async function checkLiveExecution(signal: AbortSignal) {
+    if (saved) return
+    const latest = await api.getMachine(id, signal)
+    if (fileExecution(latest) !== execution) throw new PlatformError(409, {
+      code: "GENERATION_CONFLICT", message: "The machine execution changed. Refresh Files before continuing.",
+    })
+    return latest
+  }
+
   function viewOptions(signal: AbortSignal): FileViewOptions {
     return { view: saved ? "saved" : "live", viewId: viewRef.current?.view_id ?? viewRef.current?.capture_id, signal }
   }
@@ -359,8 +368,8 @@ export function FileBrowserV2({ machine, capability, saved }: {
     queue.current = pending
     setExecuting(true)
     try {
-      const latest = await api.getMachine(id, signal)
-      if (fileExecution(latest) !== execution) throw new Error("The machine execution changed. Refresh Files before continuing.")
+      const latest = await checkLiveExecution(signal)
+      if (!latest) return
       for (const [index, job] of jobs.entries()) {
         if (signal.aborted) break
         requireCurrent()
@@ -451,6 +460,7 @@ export function FileBrowserV2({ machine, capability, saved }: {
           setOutcomes([...results])
           setProgress(undefined)
           try {
+            await checkLiveExecution(signal)
             const isDirectory = entry.type === "directory"
             const response = await (isDirectory ? fileSystem.archive(id, entryPath(entry), viewOptions(signal))
               : fileSystem.read(id, entryPath(entry), viewOptions(signal)))
@@ -484,7 +494,9 @@ export function FileBrowserV2({ machine, capability, saved }: {
     load.current = request
     setBusy(true)
     setProblem(undefined)
-    void fileSystem.read(id, entryPath(item), viewOptions(request.signal)).then(res => textContent(res, 1024 ** 2)).then(contents => {
+    void checkLiveExecution(request.signal)
+      .then(() => fileSystem.read(id, entryPath(item), viewOptions(request.signal)))
+      .then(res => textContent(res, 1024 ** 2)).then(contents => {
       request.signal.throwIfAborted()
       setDialog({ kind: "text", item, contents, editable: editable && supports("write") })
     }).catch(error => {

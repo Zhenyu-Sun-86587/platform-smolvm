@@ -29,6 +29,9 @@ func TestFilesV2RecursiveCopyNegotiatesGuestHomeAndPreservesBasename(t *testing.
 	if err := os.WriteFile(filepath.Join(dst, "binary"), []byte{0, 0xff, 1}, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Link(filepath.Join(dst, "binary"), filepath.Join(dst, "linked")); err != nil {
+		t.Fatal(err)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/machines/"+machineID, func(w http.ResponseWriter, _ *http.Request) {
@@ -71,8 +74,11 @@ func TestFilesV2RecursiveCopyNegotiatesGuestHomeAndPreservesBasename(t *testing.
 				return
 			}
 			members = append(members, strings.TrimSuffix(header.Name, "/"))
+			if header.Name == "tree/linked" && (header.Typeflag != tar.TypeLink || header.Linkname != "tree/binary") {
+				t.Errorf("source hardlink did not retain its archive link: %+v", header)
+			}
 		}
-		if got := strings.Join(members, ","); got != "tree,tree/binary,tree/empty" {
+		if got := strings.Join(members, ","); got != "tree,tree/binary,tree/empty,tree/linked" {
 			t.Errorf("archive members = %q", got)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"state": "completed", "id": receiptID,
