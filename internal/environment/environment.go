@@ -88,6 +88,7 @@ type MachineView struct {
 	Configuration Configuration   `json:"configuration"`
 	Effective     []BindingStatus `json:"effective"`
 	AppliesTo     string          `json:"applies_to"`
+	Consumers     []string        `json:"consumers"`
 }
 
 // Resolved is used only at the process boundary. Values are excluded even
@@ -197,21 +198,50 @@ func (s Store) Catalog(ctx context.Context) (Catalog, error) {
 	return readCatalog(ctx, tx)
 }
 
-func readConfiguration(ctx context.Context, tx *sql.Tx, machine string) (Configuration, error) {
-	var raw []byte
+// FromSpec returns the symbolic environment captured in a product Spec.
+func FromSpec(raw json.RawMessage) (*Configuration, error) {
 	var spec struct {
-		Environment Configuration `json:"environment"`
-	}
-	if err := tx.QueryRowContext(ctx, "SELECT spec_json FROM machines WHERE id=? AND deleted_at IS NULL", machine).Scan(&raw); err != nil {
-		return spec.Environment, err
+		Environment *Configuration `json:"environment"`
 	}
 	if err := json.Unmarshal(raw, &spec); err != nil {
-		return spec.Environment, err
+		return nil, err
+	}
+	if spec.Environment == nil {
+		return nil, nil
 	}
 	if spec.Environment.Revision == 0 {
 		spec.Environment.Revision = 1
 	}
 	return spec.Environment, spec.Environment.Validate()
+}
+
+func readConfiguration(ctx context.Context, tx *sql.Tx, machine string) (Configuration, error) {
+	var raw []byte
+	if err := tx.QueryRowContext(ctx, "SELECT spec_json FROM machines WHERE id=? AND deleted_at IS NULL", machine).Scan(&raw); err != nil {
+		return Configuration{}, err
+	}
+	config, err := FromSpec(raw)
+	if err != nil {
+		return Configuration{}, err
+	}
+	if config == nil {
+		return Configuration{Revision: 1}, nil
+	}
+	return *config, nil
+}
+
+// RestoreConfiguration applies captured bindings at binding promotion with a
+// new local revision, allowing the next launch to resolve their current values.
+func RestoreConfiguration(ctx context.Context, tx *sql.Tx, machine string, captured Configuration) error {
+	current, err := readConfiguration(ctx, tx, machine)
+	if err != nil {
+		return err
+	}
+	captured.Revision = current.Revision + 1
+	if err := captured.Validate(); err != nil {
+		return err
+	}
+	return writeConfiguration(ctx, tx, machine, captured)
 }
 
 func writeConfiguration(ctx context.Context, tx *sql.Tx, machine string, config Configuration) error {

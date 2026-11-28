@@ -70,3 +70,16 @@ func TestCaptureConfigurationAndScopeProjection(t *testing.T) {
 		t.Fatalf("historic snapshot: %+v", summary)
 	}
 }
+
+func TestCapturedEnvironmentRestoresSymbolicBindings(t *testing.T) {
+	const raw = `{"environment":{"revision":5,"bindings":{"APP_KEY":{"kind":"secret","scope":"unattached","name":"KEY_REF","value":"must-stay-out"}}}}`
+	config, err := CaptureSpec(json.RawMessage(raw), "template", 1, "capture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, output := range []json.RawMessage{config.Spec, config.RestoreMachineSpec()} {
+		if !strings.Contains(string(output), `"name":"KEY_REF"`) || strings.Contains(string(output), "must-stay-out") {
+			t.Fatal("capture did not preserve the symbolic binding alone")
+		}
+	}
+}

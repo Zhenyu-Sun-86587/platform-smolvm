@@ -15,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"sandbox-platform/internal/environment"
 )
 
 const (
@@ -25,23 +27,24 @@ const (
 )
 
 type Manifest struct {
-	Version          int             `json:"version"`
-	RuntimeVersion   string          `json:"runtime_version"`
-	Architecture     string          `json:"architecture"`
-	TemplateID       string          `json:"template_id"`
-	TemplateDigest   string          `json:"template_digest"`
-	SourceMachineID  string          `json:"source_machine_id"`
-	SourceGeneration int64           `json:"source_generation"`
-	OperationID      string          `json:"operation_id"`
-	Purpose          string          `json:"purpose"`
-	TaskContent      string          `json:"task_content"`
-	GuestStatus      string          `json:"guest_management_status"`
-	CaptureReceipt   json.RawMessage `json:"capture_receipt"`
-	Encoding         string          `json:"encoding"`
-	Dependencies     []string        `json:"external_dependencies"`
-	Digest           string          `json:"sha256"`
-	Size             int64           `json:"size_bytes"`
-	CapturedAt       time.Time       `json:"captured_at"`
+	Version          int                        `json:"version"`
+	RuntimeVersion   string                     `json:"runtime_version"`
+	Architecture     string                     `json:"architecture"`
+	TemplateID       string                     `json:"template_id"`
+	TemplateDigest   string                     `json:"template_digest"`
+	SourceMachineID  string                     `json:"source_machine_id"`
+	SourceGeneration int64                      `json:"source_generation"`
+	OperationID      string                     `json:"operation_id"`
+	Purpose          string                     `json:"purpose"`
+	TaskContent      string                     `json:"task_content"`
+	GuestStatus      string                     `json:"guest_management_status"`
+	CaptureReceipt   json.RawMessage            `json:"capture_receipt"`
+	Encoding         string                     `json:"encoding"`
+	Dependencies     []string                   `json:"external_dependencies"`
+	Digest           string                     `json:"sha256"`
+	Size             int64                      `json:"size_bytes"`
+	CapturedAt       time.Time                  `json:"captured_at"`
+	Environment      *environment.Configuration `json:"environment,omitempty"`
 }
 type Signature struct {
 	Version   int    `json:"version"`
@@ -138,6 +141,11 @@ func writeFile(dir, name string, r io.Reader, max int64) (int64, string, error) 
 }
 
 func (m Manifest) validate() error {
+	if m.Environment != nil {
+		if err := m.Environment.Validate(); err != nil {
+			return err
+		}
+	}
 	if m.Version != 1 || m.Encoding != "standalone" || m.RuntimeVersion != "1.37.1" || m.Architecture != "amd64" || len(m.Dependencies) != 0 {
 		return errors.New("incompatible checkpoint profile or external dependencies")
 	}

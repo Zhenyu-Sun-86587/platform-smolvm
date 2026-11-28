@@ -37,6 +37,7 @@ func machineView(machine string, catalog Catalog, config Configuration) MachineV
 	result := MachineView{
 		MachineID: machine, Revision: Revision{Catalog: catalog.Revision, Machine: config.Revision},
 		Configuration: config, Effective: []BindingStatus{}, AppliesTo: "new_processes",
+		Consumers: []string{"exec", "task", "managed_ssh"},
 	}
 	for key, entry := range resolveReferences(catalog, config) {
 		result.Effective = append(result.Effective, BindingStatus{

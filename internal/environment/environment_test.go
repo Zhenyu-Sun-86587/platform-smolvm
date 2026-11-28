@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,19 @@ func TestResolveEnvironmentAfterRotationForkAndScopeMove(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	var registered bool
+	if err = db.ReadDB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='environment_catalog')").Scan(&registered); err != nil {
+		t.Fatal(err)
+	}
+	if !registered {
+		ddl, err := os.ReadFile(filepath.Join("..", "..", "migrations", "pending", "m03_environment.sql"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.DB().ExecContext(ctx, string(ddl)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err = db.DB().ExecContext(ctx, `
 		INSERT INTO templates(id,name,version,image_digest,spec_json,capabilities_json) VALUES('template','fixture',1,'x','{}','{}');
 		INSERT INTO machines(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running)

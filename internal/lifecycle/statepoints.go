@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/runtime/workerclient"
@@ -501,16 +502,23 @@ func (j *Job) completeStatePointTarget(ctx context.Context, control rt.StatePoin
 					spec = configuration.RestoreMachineSpec()
 				}
 				// A captured environment is a complete config, including removed
-				// keys. Install it with a new local revision, keeping older captures
-				// without environment evidence compatible.
-				if _, err := tx.ExecContext(ctx, `UPDATE machines SET spec_json=CASE
-					WHEN ?3 OR json_type(?1,'$.environment')='object' THEN json_patch(
-						json_remove(spec_json,'$.live_compute_growth','$.network','$.resources','$.environment'),
-						json_set(?1,'$.environment',json_set(coalesce(json_extract(?1,'$.environment'),'{}'),
-							'$.revision',coalesce(json_extract(spec_json,'$.environment.revision'),1)+1)))
-					ELSE json_patch(json_remove(spec_json,'$.live_compute_growth','$.network','$.resources'),?1)
-					END WHERE id=?2`, string(spec), j.Op.MachineID, configuration != nil && configuration.EnvironmentObserved); err != nil {
+				// keys. A historical capture can lack environment evidence.
+				capturedEnvironment, err := environment.FromSpec(spec)
+				if err != nil {
 					return err
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE machines SET spec_json=json_patch(
+					json_remove(spec_json,'$.live_compute_growth','$.network','$.resources'), json_remove(?,'$.environment')) WHERE id=?`,
+					string(spec), j.Op.MachineID); err != nil {
+					return err
+				}
+				if capturedEnvironment == nil && configuration != nil && configuration.EnvironmentObserved {
+					capturedEnvironment = &environment.Configuration{}
+				}
+				if capturedEnvironment != nil {
+					if err := environment.RestoreConfiguration(ctx, tx, j.Op.MachineID, *capturedEnvironment); err != nil {
+						return err
+					}
 				}
 				return j.recordStatePoint(ctx, tx, *rescue, rescue.RescueCaptureID, "rollback_rescue")
 			}
