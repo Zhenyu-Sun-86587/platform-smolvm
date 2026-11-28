@@ -143,7 +143,7 @@ func workerReplyError(method string, err error) error {
 	switch method {
 	case "SubmitNativeResize", "SetManagedCPULimit", "ApplyPrivatePacketWakeRule", "ReleaseStatePoint",
 		"PrepareBackupClosure", "ReleaseBackupClosure",
-		"ApplyMachineNetworkMembership", PrepareTransfer, CommitTransfer, AbortTransfer:
+		"ApplyMachineNetworkMembership", "ApplyHostBoundDelivery", PrepareTransfer, CommitTransfer, AbortTransfer:
 		mutates = true
 	default:
 		mutates = lifecycleMethod(method) && !LifecycleReadOnly(method)
