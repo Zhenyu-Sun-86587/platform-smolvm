@@ -4,9 +4,15 @@ import type { FormEvent } from "react"
 import { createRoot } from "react-dom/client"
 import { PlatformError } from "../../sdk/typescript/src/index"
 import type { Control, Machine, Mutation, Operation } from "../../sdk/typescript/src/index"
+import { pause } from "../../sdk/typescript/src/transport"
 import { api, fixtureHash, fixtureScene, useCollection } from "./api"
+import { AgentsPage } from "./AgentSessions"
+import { AutomationsPage } from "./Automations"
 import { ComposioPage } from "./Composio"
 import { EnvironmentPage } from "./Environment"
+import { ProviderAccounts } from "./ProviderAccounts"
+import { DomainsPage } from "./features/machine/DomainsPage"
+import { operationOutcome } from "./features/operations/OperationResults"
 import { Callout, Dialog, isAuthError, label, segment, State, str, useRemote } from "./common"
 import type { DialogConfig } from "./common"
 import { MachineView } from "./machine"
@@ -16,10 +22,10 @@ import { Brand, Shell, SourceLinks } from "./layout"
 import { Dashboard, MachineList } from "./machines"
 import { Catalog } from "./catalog"
 import { VolumeCatalog } from "./volumes"
-import { machineHref, readRoute } from "./routes"
+import { machineHref, pageHref, readRoute } from "./routes"
 import type { Route } from "./routes"
 import { memoryForkBackendLabel } from "./memory-fork"
-import { DetailDrawer, EmptyState, Skeleton } from "./ui"
+import { DetailDrawer, Skeleton } from "./ui"
 import { DeviceAuthorization } from "./features/settings/DeviceAuthorization"
 import "./style.css"
 
@@ -27,7 +33,6 @@ const Desktop = lazy(() => import("./Desktop"))
 const Terminal = lazy(() => import("./Terminal"))
 const operationStorage = fixtureScene ? "sandbox.fixture.operations" : "sandbox.operations"
 if (fixtureHash && !location.hash) history.replaceState(history.state, "", fixtureHash)
-const fixtureOnly = new Set(["agents", "domains"])
 const machinesRoute = { page: "machines" } as const
 
 type WriteOptions = { revision?: number; method?: string; intent?: Mutation }
@@ -93,6 +98,7 @@ function App() {
   const [control, setControl] = useState<PlatformControl>()
   const [config, setDialog] = useState<DialogConfig>()
   const [notice, setNotice] = useState<Operation>()
+  const [operationReadError, setOperationReadError] = useState<unknown>()
   const [ops, setOps] = useState<string[]>(restoreOperations)
   const [streamError, setStreamError] = useState<unknown>()
   const streamID = useRef("")
@@ -183,6 +189,10 @@ function App() {
   const track = <T,>(result: T) => {
     if (result && typeof result === "object" && "operation_id" in result && typeof result.operation_id === "string") {
       const id = result.operation_id
+      if (latestOperation.current !== id) {
+        setNotice(undefined)
+        setOperationReadError(undefined)
+      }
       latestOperation.current = id
       setOps(previous => {
         const next = [id, ...previous.filter(item => item !== id)].slice(0, 40)
@@ -193,16 +203,31 @@ function App() {
       if (!watching.current.has(id)) {
         const abort = new AbortController()
         watching.current.set(id, abort)
-        void api.waitOperation(id, {
-          signal: abort.signal,
-          onUpdate: operation => {
-            if (!abort.signal.aborted && latestOperation.current === id) setNotice(operation)
-          },
-        }).then(refresh).catch(error => {
-          if (abort.signal.aborted) return
-          if (isAuthError(error)) setAuth("signed_out")
-          else setStreamError(error)
-        }).finally(() => {
+        const observe = async () => {
+          while (!abort.signal.aborted) {
+            try {
+              await api.waitOperation(id, {
+                signal: abort.signal, timeoutMs: 0,
+                onUpdate: operation => {
+                  if (!abort.signal.aborted && latestOperation.current === id) {
+                    setNotice(operation)
+                    setOperationReadError(undefined)
+                  }
+                },
+              })
+              if (!abort.signal.aborted) refresh()
+              return
+            } catch (error) {
+              if (abort.signal.aborted) return
+              if (isAuthError(error)) { setAuth("signed_out"); return }
+              if (latestOperation.current === id) setOperationReadError(error)
+              if (error instanceof PlatformError && error.status > 0 && error.status < 500 &&
+                error.status !== 408 && error.status !== 429) return
+            }
+            await pause(2500, abort.signal).catch(() => {})
+          }
+        }
+        void observe().finally(() => {
           if (watching.current.get(id) === abort) watching.current.delete(id)
         })
       }
@@ -236,6 +261,9 @@ function App() {
     } catch (error) {
       if (!mayHaveEffect(error)) forget()
       if (!startedIn?.signal.aborted && isAuthError(error)) setAuth("signed_out")
+      if (!startedIn?.signal.aborted && error instanceof PlatformError && error.operationId && error.effect === "unknown") {
+        track({ operation_id: error.operationId })
+      }
       throw error
     }
   }
@@ -263,6 +291,7 @@ function App() {
       try { sessionStorage.removeItem(operationStorage) } catch {}
       setOps([])
       setNotice(undefined)
+      setOperationReadError(undefined)
       setDialog(undefined)
       setStreamError(undefined)
       setAuth("signed_out")
@@ -287,7 +316,12 @@ function App() {
   }
 
   const page = background.page
-  const catalog = page === "snapshots" || page === "tasks" || page === "networking" ? page : undefined
+  const catalog = page === "snapshots" || page === "tasks" || page === "networking" ? page :
+    fixtureScene && page === "automations" ? "tasks" : undefined
+  const system = page === "operations" || page === "settings" || page === "diagnostics" || page === "templates" ||
+    page === "backups" || page === "api-keys" ||
+    fixtureScene && (page === "agents" || page === "domains" || page === "environment" || page === "integrations")
+    ? page as SystemTab : undefined
   const machineProps = { rows: machines.items, error: machines.error, actions, revision, defaultBoot: control?.default_boot_mode,
     create: background.action === "new" && at.page !== "machine" }
   return <Shell page={page} machines={machines.items} runtime={control?.runtime_version} ready={control?.runtime_ready}
@@ -295,35 +329,43 @@ function App() {
     {({ onSearch }) => <>
       {control?.maintenance && <div className="callout" role="status"><strong>Maintenance mode</strong></div>}
       <Callout error={streamError} />
+      <Callout error={operationReadError} />
       {notice && <div className={`operation-notice ${notice.error ? "operation-error" : ""}`} role="status">
         <State value={notice.state} />
+        <span>{operationOutcome(notice)}</span>
         <a href={`#/operations/${segment(notice.operation_id)}`}>{label(notice.kind ?? "Operation")} · {notice.stage ?? notice.operation_id}</a>
-        {notice.effect === "partial" && <State value="partial" />}
-        {notice.effect === "unknown" && <span>Effect unknown</span>}
         {notice.error?.message && <span>{notice.error.message}</span>}
         {notice.result?.selected_memory_fork_backend && <span>
           Memory backend · {memoryForkBackendLabel(notice.result.selected_memory_fork_backend)}
         </span>}
+        {typeof notice.result?.paused_automations === "number" && <span>Paused automations · {notice.result.paused_automations}</span>}
         {notice.result?.status === "requires_restart" && <span>Resource changes require restart</span>}
-        <button aria-label="Dismiss operation" onClick={() => { latestOperation.current = ""; setNotice(undefined) }}>×</button>
+        <button aria-label="Dismiss operation" onClick={() => {
+          latestOperation.current = ""; setNotice(undefined); setOperationReadError(undefined)
+        }}>×</button>
       </div>}
       {page === "dashboard" && <Dashboard {...machineProps} onSearch={onSearch} username={control?.principal?.username} />}
       {page === "machines" && <MachineList {...machineProps} />}
       {catalog && <><Callout error={machines.error} /><Catalog key={catalog} page={catalog} machines={machines.items} actions={actions} revision={revision} /></>}
       {page === "volumes" && <VolumeCatalog machines={machines.items} actions={actions} revision={revision} />}
+      {page === "agents" && !fixtureScene && <><Callout error={machines.error} /><AgentsPage machines={machines.items} revision={revision} /></>}
+      {page === "automations" && !fixtureScene && <AutomationsPage machines={machines.items} revision={revision} selectedId={background.id} />}
+      {page === "domains" && !fixtureScene && <DomainsPage machines={machines.items} error={machines.error}
+        machineId={background.id} actions={actions} revision={revision} />}
       {page === "environment" && !fixtureScene && <EnvironmentPage actions={actions} revision={revision} machines={machines.items} />}
-      {page === "integrations" && !fixtureScene && <ComposioPage actions={actions} revision={revision} machines={machines.items} />}
-      {page !== "dashboard" && page !== "machines" && page !== "volumes" && !catalog &&
-        ((page !== "environment" && page !== "integrations") || fixtureScene) &&
-        (fixtureOnly.has(page) && !fixtureScene ? <EmptyState title="Feature unavailable" description="This workspace does not provide this capability." />
-          : <System key={page} tab={page as SystemTab} id={background.id} actions={actions} revision={revision}
-            operationIds={ops} {...{ create: background.action === "new" }} />)}
-      <DetailDrawer open={at.page === "machine"} onOpenChange={open => { if (!open) location.hash = "#/" + page }}
+      {page === "integrations" && !fixtureScene && <>
+        <ComposioPage actions={actions} revision={revision} machines={machines.items} />
+        <ProviderAccounts actions={actions} revision={revision} machines={machines.items} />
+      </>}
+      {system && <System key={system} tab={system} id={background.id} actions={actions} revision={revision}
+        operationIds={ops} create={background.action === "new"} />}
+      <DetailDrawer open={at.page === "machine"} onOpenChange={open => { if (!open) location.hash = pageHref(page, background.id) }}
         title={match.data?.name ?? "Machine details"}>
         <Callout error={match.error} />
         {!match.data && !match.error && <Skeleton className="h-24" />}
         {at.page === "machine" && match.data &&
-          <MachineView key={match.data.machine_id} machine={match.data} tab={at.tab} openWeb={at.openWeb} actions={actions} revision={revision} />}
+          <MachineView key={match.data.machine_id} machine={match.data} tab={at.tab} detailId={at.detailId} openWeb={at.openWeb}
+            savedFiles={at.savedFiles} actions={actions} revision={revision} />}
       </DetailDrawer>
       {dialog}
     </>}

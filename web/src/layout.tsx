@@ -3,7 +3,7 @@ import { Fragment, useEffect, useRef, useState } from "react"
 import type { ReactNode } from "react"
 import {
   Activity, ArrowUpRight, Bot, Box, ChevronRight, ChevronUp, ChevronsLeft, Code2, Globe2, HardDrive, Home,
-  KeyRound, Layers3, Link2, ListChecks, LockKeyhole, LogOut, Menu, Moon, PanelsTopLeft,
+  KeyRound, Layers3, Link2, ListChecks, LockKeyhole, LogOut, Menu, Moon, PanelsTopLeft, Workflow,
   Plus, Search, Server, Settings2, Smartphone, Sun, X,
 } from "lucide-react"
 import type { Machine, Snapshot } from "../../sdk/typescript/src/index"
@@ -19,15 +19,16 @@ const workspace = [
   { page: "machines", name: "Machines", icon: Server, keywords: "vm workspaces environments" },
   { page: "snapshots", name: "Snapshots", icon: Layers3, keywords: "capture restore" },
   { page: "volumes", name: "Volumes", fixtureName: "Disks", icon: HardDrive, keywords: "volume disks storage" },
-  { page: "tasks", name: "Tasks", fixtureName: "Automations", icon: ListChecks, keywords: "tasks automations jobs" },
-  { page: "agents", name: "Agents", icon: Bot, fixtureOnly: true },
+  { page: "tasks", name: "Tasks", fixtureName: "Automations", icon: ListChecks, keywords: "persistent tasks commands output" },
+  { page: "automations", name: "Automations", icon: Workflow, keywords: "schedule events jobs", liveOnly: true },
+  { page: "agents", name: "Agents", icon: Bot },
 ]
 const access = [
   { page: "networking", name: "Networking", icon: Globe2, keywords: "services domains ports", liveOnly: true },
   { page: "integrations", name: "Integrations", icon: Link2 },
   { page: "environment", name: "Environment vars", icon: LockKeyhole },
   { page: "api-keys", name: "API keys", icon: KeyRound, keywords: "tokens credentials" },
-  { page: "domains", name: "Domains", icon: Globe2, fixtureOnly: true },
+  { page: "domains", name: "Domains", icon: Globe2, keywords: "DNS HTTPS certificates" },
 ]
 const platform = [
   { page: "settings", name: "Settings", icon: Settings2 },
@@ -45,8 +46,7 @@ const additional = [
   { page: "backups", name: "Backups", icon: HardDrive },
 ]
 const all = [...workspace, ...access, ...platform, ...additional]
-const searchable = (item: NavigationItem) => Boolean(fixtureScene) || !("fixtureOnly" in item && item.fixtureOnly)
-const inSidebar = (item: NavigationItem) => searchable(item) && !(fixtureScene && "liveOnly" in item && item.liveOnly)
+const inSidebar = (item: NavigationItem) => !(fixtureScene && "liveOnly" in item && item.liveOnly)
 const itemName = (item: NavigationItem) => fixtureScene && "fixtureName" in item && item.fixtureName ? item.fixtureName : item.name
 const searchOnly = new Set(["networking", "templates", "backups"])
 const initiallyOpen = ["14", "20", "35"].includes(fixtureScene ?? "")
@@ -141,7 +141,7 @@ export function Shell({ page, machines, runtime, ready, username, signOut, revis
     save("sandbox.theme", dark ? "light" : "dark")
     setDark(!dark)
   }
-  const pageCommands = all.filter(searchable).map(item => ({
+  const pageCommands = all.filter(item => !fixtureScene || item.page !== "automations").map(item => ({
     id: item.page, name: itemName(item), href: "#/" + item.page,
     keywords: "keywords" in item && typeof item.keywords === "string" ? item.keywords : undefined,
     icon: <item.icon size={16} aria-hidden="true" />,
