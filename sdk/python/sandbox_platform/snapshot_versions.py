@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 if TYPE_CHECKING:
     from . import Client
+    from .async_client import AsyncClient
     from .types import Operation, Snapshot
 
 
@@ -100,3 +101,47 @@ class SnapshotVersionsResource:
 
 def _path(resource: str, ident: str) -> str:
     return f"{resource}/{quote(ident, safe='')}"
+
+
+class AsyncSnapshotVersionsResource:
+    def __init__(self, client: AsyncClient):
+        self._client = client
+
+    async def versions(self, name: str) -> SnapshotVersions:
+        return await self._client.get(_path("snapshot-names", name) + "/versions")
+
+    async def set_current_version(self, name: str, version: str, *, intent=None, revision=None) -> SnapshotPromotion:
+        if revision is None:
+            revision = (await self.versions(name))["alias_revision"]
+        return await self._client.mutate(
+            _path("snapshot-names", name) + "/current", {"snapshot_version": version}, revision=revision, intent=intent,
+        )
+
+    async def create(self, machine_id: str, name: str, *, staged=False, purpose="clone", capture_mode="vm",
+                     label=None, alias_revision=None, **options) -> Operation:
+        body = {"name": name, "staged": staged, "purpose": purpose, "capture_mode": capture_mode}
+        if label is not None:
+            body["label"] = label
+        if alias_revision is not None:
+            body["expected_alias_revision"] = alias_revision
+        return await self._client._machine_mutation(machine_id, "snapshots", body, **options)
+
+    async def restore(self, from_snapshot: str, name: str, *, volume_restore_policy=None, **options) -> Operation:
+        body = {"from_snapshot": from_snapshot, "name": name}
+        if volume_restore_policy is not None:
+            body["volume_restore_policy"] = volume_restore_policy
+        return await self._client.mutate("restores", body, **options)
+
+    async def archive(self, snapshot_id: str, **options) -> Operation:
+        return await self._transfer_snapshot(snapshot_id, "archive", **options)
+
+    async def unarchive(self, snapshot_id: str, **options) -> Operation:
+        return await self._transfer_snapshot(snapshot_id, "unarchive", **options)
+
+    async def _transfer_snapshot(self, snapshot_id: str, direction: str, *, intent=None, revision=None) -> Operation:
+        if revision is None:
+            revision = (await self._client.get_snapshot(snapshot_id))["revision"]
+        return await self._client.mutate(_path("snapshots", snapshot_id) + "/" + direction, revision=revision, intent=intent)
+
+    async def transfer(self, operation_id: str) -> SnapshotTransfer:
+        return await self._client.get(_path("operations", operation_id) + "/snapshot-transfer")
