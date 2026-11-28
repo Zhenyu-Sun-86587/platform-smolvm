@@ -82,6 +82,14 @@ await fetch("/report", {method: "POST", body: JSON.stringify({error})});
         elif path.path == "/v1/machines/first/files":
             assert query == {"path": ["/fixture"]}
             self.respond(BYTES, "application/octet-stream")
+        elif path.path == "/v1/system/metrics":
+            self.json({"availability": "unavailable", "source": "worker", "scope": "worker",
+                       "issues": {"runtime": {"code": "WORKER_SCOPE_AMBIGUOUS", "message": "multiple Workers"}},
+                       "platform": {"active_access_holds": 0, "wake_waiters": 0, "operations_by_state": {}}})
+        elif path.path == "/v1/credential-accounts/git/github/capabilities":
+            self.json({"kind": "git", "provider": "github", "auth_types": ["personal_token"],
+                       "guest_login": "native", "browser_login": "configuration_required", "refresh": "reauthenticate",
+                       "managed_use": "guest_relay_required", "reason_code": "ACCOUNT_CONFIGURATION_REQUIRED"})
         elif path.path == "/v1/operations/pending":
             self.json(operation("pending", "queued", "none"))
         elif path.path == "/v1/operations/partial":

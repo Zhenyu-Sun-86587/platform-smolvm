@@ -1,6 +1,6 @@
 # Phase 3 SDK 和管理 MCP 方法台账
 
-M04a 以当前管理 API、M01 v1 Guest relay 和 M12-base 快照注册为基线。表中的 Python 方法同时适用于 `Client` 和 `AsyncClient`，TypeScript 方法同时适用于 `NodeClient` 和 `BrowserClient`，另有标注时按标注使用。旧平铺方法继续公开。路径均以 `/v1` 为前缀，具体请求体及返回字段见公共定义。[OpenAPI](../../api/openapi.yaml)
+本台账覆盖 M04a 的公共传输与管理入口，以及 M04b 在稳定领域 API 上发布的方法。表中的 Python 方法同时适用于 `Client` 和 `AsyncClient`，TypeScript 方法同时适用于 `NodeClient` 和 `BrowserClient`，另有标注时按标注使用。旧平铺方法继续公开。路径均以 `/v1` 为前缀，具体请求体及返回字段见公共定义。[OpenAPI](../../api/openapi.yaml)
 
 ## 管理入口
 
@@ -17,15 +17,15 @@ M04a 以当前管理 API、M01 v1 Guest relay 和 M12-base 快照注册为基线
 | Clone `POST /machines/{machine}/clones` | Operation，保持原 Clone 模式 | `machines.clone` | `clone` | — | 适用 |
 | 机器资源 `GET /machines/{machine}/resources` | 当前规格、观测和资源能力 | `machines.resources` | `getMachineResources` | — | 适用 |
 | Resize `PATCH /machines/{machine}` | Operation，保留资源约束与 revision/generation | `machines.configure_resources` | `configureResources` | — | 适用 |
-| 指标 `GET /machines/{machine}/metrics`、`GET /system/metrics` | 机器／平台观测和执行标识 | `machines.metrics`、`get_system_metrics` | `getMachineMetrics`、`getSystemMetrics` | — | 适用 |
+| 指标 `GET /machines/{machine}/metrics`、`GET /system/metrics` | 机器执行和单 Worker 或官方 runtime 的被动观测，另有对应范围的平台计数。保留 `source/scope/availability/issues`，Worker 范围歧义时返回 unavailable。 | `machines.usage`、`account.usage`；兼容 `machines.metrics`、`get_system_metrics` | `machines.usage`、`account.usage`；兼容旧 metrics | `get_system_usage` | CLI／Web 指标 |
 | 列表 `GET /operations` | Operation 页，游标复用 | `operations.list` | `operations.list`、`operations.listPage` | — | 适用 |
 | 查询 `GET /operations/{op}` | Operation 保留 `state/effect/error/result/children` | `operations.get` | `operations.get` | `get_operation` | 适用 |
 | 等待终态，轮询 `GET /operations/{op}` | 观察到成功、失败、取消或需恢复时返回原 Operation；本地截止和取消只结束观察 | `operations.wait`、旧 `wait_operation` | `operations.wait`、旧 `waitOperation` | `wait_operation` | 适用 |
 | 等待成功，轮询 `GET /operations/{op}` | 失败、部分、未知效果或取消产生结构化异常，保留 Operation 和子项；默认 180 秒 | `operations.wait_success` | `operations.waitSuccess` | `wait_operation(success=true)` | CLI 有 `--strict-result` |
 | 取消 `POST /operations/{op}/cancel` | 显式远端意图，epoch/key；按状态决定是否受理，已提交子项仍可查询 | `operations.cancel` | `operations.cancel` | `cancel_operation` | 适用 |
-| 重试 `POST /operations/{op}/retry` | epoch/key + Operation revision，沿用原回执，适用于保留切点的 Fork 和可重试的快照传输 | `operations.retry_fork_targets` | `retryForkTargets` | — | 适用 |
+| 重试 `POST /operations/{op}/retry` | epoch/key + Operation revision，沿用原回执，适用于保留切点的 Fork、可重试快照传输和可重试的原迁移 | `operations.retry_fork_targets` | `retryForkTargets` | — | 适用 |
 | 放置 `GET /operations/{op}/placement` | 该 Operation 的 Worker 选择和约束 | `operations.placement` | `getPlacement` | — | 适用 |
-| 对账 `POST /operations/{op}/reconcile` | `recovery_required` 路径，返回原 Operation | HTTP 公开，专用封装待确认 | HTTP 公开，专用封装待确认 | — | 适用 |
+| 对账 `POST /operations/{op}/reconcile` | `recovery_required` 路径，返回原 Operation | `operations.reconcile`／`migrations.reconcile` | 迁移及通用 Operation 对账入口 | — | 适用 |
 | 追踪事件 `GET /events` | SSE，按 Last-Event-ID 续接并去重；410 后重新读取当前状态 | `events`、`event_stream` | `events`、`followEvents` | — | Web 适用 |
 | 提交 Task `POST /machines/{machine}/tasks` | 先得 Operation，再从 `result.task_id` 取 Task ID；epoch/key/revision，Task key 默认沿用意图 key | `tasks.start` | `tasks.start` | `start_task` | 适用 |
 | Task 列表 `GET /machines/{machine}/tasks` | Task 页含绑定代际 | `tasks.list` | `tasks.list`、`tasks.listPage` | `list_tasks` | 适用 |
@@ -47,47 +47,53 @@ M04a 以当前管理 API、M01 v1 Guest relay 和 M12-base 快照注册为基线
 
 同步 Python 支持 context manager 和 `close`，异步入口使用异步 HTTP、async context manager 和异步关闭。Node 入口有连接时限与本机路径 helper，要求 Node 20.3 或以上。Browser 使用平台 fetch 和 Blob，连接阶段由浏览器管理，流式上传取决于浏览器和连接协议。单次请求与累计观察有独立时限。网络断开后的写入保留原 method、path、epoch、key 和已收到的回执 ID，恢复查询沿用原意图。HTTP 栈重传也应使用同一幂等键。PTY 和 Task/Exec 输出各走各自协议，当前活文件流受执行与文件可变性约束。MCP 单次结构化响应上限为 4 MiB，大输出使用游标或偏移分页。
 
-## 已有领域与阶段边界
+## 账户、设备和 Guest 授权
 
-| 领域方法 | Python 同步／异步 | TypeScript Node／Browser | 结果与接入状态 |
+| 方法或协议 | Python 同步／异步 | TypeScript Node／Browser | 参数、返回和适用性 |
 | --- | --- | --- | --- |
-| Snapshot list、get、普通 capture、STP checkpoint、restore、原地 rollback | `snapshots.list/get/capture/checkpoint/restore`、`machines.rollback` | `listSnapshots/getSnapshot/capture/checkpoint/restore/rollbackVM` | 既有，保留 managed_tasks／VM 差异和 reader、generation 约束 |
-| Snapshot delete | 专用封装待 M04b | `snapshots.delete` | Operation，依赖快照 revision、引用和存储状态 |
-| Snapshot 版本列表、分段保存、切 current、固定版本恢复 | `snapshots.versions/create/set_current_version/restore_version` | `snapshots.versions/create/setCurrentVersion/restore` | M12-base，版本列表与 CAS 结果或 Operation；SDK 向服务器传递名称、staged 和固定版本，能力或 revision 拒绝保持可见 |
-| Snapshot archive、unarchive、transfer | `snapshots.archive/unarchive/transfer` | `snapshots.archive/unarchive/transfer` | M12-base，返回原 Operation 或传输状态、attempt、字节进度；仍以服务器的已发布副本和 reader 为准 |
-| Volume list、get、create、grow、delete；Volume snapshot list/create/get/delete/clone；attachment list/attach/detach | `volumes.list/get/create/grow/delete`、`list_snapshots/create_snapshot/get_snapshot/delete_snapshot/clone_snapshot/list_attachments/attach/detach` | `listVolumes/getVolume/createVolume/growVolume/deleteVolume`、`listVolumeSnapshots/createVolumeSnapshot/getVolumeSnapshot/deleteVolumeSnapshot/cloneVolumeSnapshot/listVolumeAttachments/attachVolume/detachVolume` | 既有，返回页／卷／快照／挂载或 Operation，代际和唯一写者条件沿用；CLI、Web 按现有入口 |
-| 备份 list、get、policy list、policy run | `backups.list/get/list_policies/run` | `listBackups/getBackup/listBackupPolicies/runBackup` | 安装级备份，现有只读计划与运行；机器级 schedule_get/set/clear、trigger/list/delete/restore 由 M12 补齐后交 M04b |
-| Worker list/get、maintenance、撤销 enrollment、runtime profiles list | `workers.list/get/set_mode/revoke_enrollment`、`list_runtime_profiles` | `listWorkers/getWorker/setWorkerMode/revokeWorkerEnrollment/listRuntimeProfiles` | 既有，实际节点与可放置性；`regions.list` 的领域组织待 M04b |
-| 运行中 lease list/acquire/renew/release、lifecycle get/update、应用默认策略 | `machines.running_leases/acquire_running_lease/renew_running_lease/release_running_lease/lifecycle/update_lifecycle_policy`、`apply_default_lifecycle_policy` | `listRunningLeases/acquireRunningLease/renewRunningLease/releaseRunningLease/getLifecycleStatus/updateLifecyclePolicy/applyDefaultLifecyclePolicy` | 既有，资源版本及持有证据仍可观察；CLI、Web 适用 |
-| 私网 list、单机 network get、defaults、packet wake rule get/set | `networks.list/get_machine/set_defaults/get_wake_rule/set_wake_rule` | `listPrivateNetworks/getMachineNetwork/setNetworkDefaults/getPrivatePacketWakeRule/setPrivatePacketWakeRule` | 既有，M11 新端口、proxy、domain、policy 由 M04b 接入 |
-| Service list/get/expose；桌面 session list/create/close/connect | `services.list/get/expose`、`desktop.list/create/close/connect` | `listServices/getService/expose`、`listDesktopSessions/createDesktopSession/closeDesktopSession/desktopSocket` | 既有，M09 Computer Use 与 M11 命名代理是后续领域 |
-| 个人 API key list/create/delete | `tokens.list/issue/revoke` | `listTokens/issueToken/revokeToken` | 既有，创建返回一次性明文，列表为元数据；CLI、Web 适用 |
-| Guest identity、credential、original operation lookup | `GuestClient()/AsyncGuestClient()` 的 `identity`、自动凭据、`operations.by_intent` | Node 的 `GuestClient.identity`、自动凭据、`recoverOperation` | M01 使用 Linux AF_VSOCK；Node relay bridge 需要 Python 3.8+；旧 Python 显式 token 继续支持；Browser 和管理 MCP 走管理凭据 |
-| Guest machine read/list/create/fork/stop/delete、Exec、Task、files | Guest 的 `machines`、`execs.run`、`tasks`、`files` | Node Guest 的授权资源入口，relay 专用 `guestExec/guestTask/guestTaskOutput` | Guest 自动 grant 约束目标和执行；M01 CLI 有对应 `guest` 子命令；运行中 self-delete 待后端 |
-| 设备申请、状态、批准、兑换、取消、设备 list/get/revoke；Guest grants list/create/credential/revoke | 专用管理封装待 M04b | 专用管理封装待 M04b | M01 已注册；设备 CLI／Web 和 Guest 中继已可用；认证流程保持各自的证明和 scope |
-| Credential account capabilities/list/get/save/update/delete、默认或单机 selection get/set、GitHub OAuth | 待 M04b | 待 M04b | M03-base 已注册 `/credential-accounts`、`/credential-account-selections`、机器 selection 和 GitHub OAuth；只回元数据，CLI 基础已交付 |
-| Env/Secret catalog、set、remove、move、machine get/put | 待 M04b | 待 M04b | M03-base 已注册 `/environment`、`/machines/{machine}/environment`；秘密值不回读，按实际作用域和环境修订接入 |
+| 个人账户、配置、当前设备 SSH key | `account.get/config/ssh_key/link_ssh_key` | `account.get/config/sshKey/linkSshKey` | 本人、真实模板与 placement。未设置个人默认 template/zone 时为 null。SSH key 写入要求当前设备凭据，可用同一设备幂等绑定或替换。CLI／Web 现有账户与设备流程，MCP `get_account_configuration`。 |
+| 地域与放置 | `regions.list` | `regions.list` | 基于 `GET /account/config` 的 Worker、可用模板、route domain、拒绝原因与可空 default_zone。另保留 Worker 页和 runtime profile 公共查询。 |
+| 个人 API key 与 Guest 凭据 | `tokens.list/issue/revoke`；`guest_grants.list/create/credential/revoke`、`machine_tokens` | `apiKeys.list/listPage/create/delete`；`guestGrants`、`machineTokens` | API key 仅首次返回明文。显式 Guest credential 要求当前运行绑定和 1–600 秒 TTL。自动 Guest 通过独立 relay 证明，自动 bearer 上限五分钟。 |
+| 设备审批及设备目录 | `device_authorizations.start/status/review/decide/exchange/cancel`；`devices.list/get/revoke` | `deviceAuthorizations.start/status/review/decide/exchange/cancel`；`devices` | 首次申请使用 SHA-256 challenge，轮询及兑换用原 proof。默认建议轮询两秒。复核和审批使用 Web session，审批写入携带 CSRF 与原意图。已登录设备续领可用原设备身份。 |
+| 运行中 Guest 自删与原回执 | `GuestClient.delete_self`、`AsyncGuestClient.delete_self`，管理查询 `account.get_guest_self_delete_operation` | `GuestClient.deleteSelf`，管理查询 `account.getGuestSelfDeleteOperation` | Linux 本机 relay，显式确认且目标由 Worker 证明。当前执行连接可随停机中断。以原幂等坐标通过管理路径查询唯一删除 Operation。CLI `guest delete-self`。 |
+| Guest 本地设备发现、提交、读结果、查回执 | `GuestClient.local_bridge`、`AsyncGuestClient.local_bridge` | Node `GuestClient.localBridge`；`./node` 公共导出 | 四条 attested relay 路径，只有自动 `local_bridge.read` self grant。需活跃且明确的设备、权限与限额。原 `request_id/grant_id` 用于续领及查回执。source binding 明确标记 bound、unbound 或 unverified。CLI 适用。 |
+| Guest Git 权限 | Guest `git.credentials.use` | Node Guest grant／relay 接入为基础能力 | `POST /git-credentials` 只由可信 Guest relay 提供；固定当前机器与 GitHub HTTPS。无匹配账户时为 204。管理 SDK 的账户元数据与 Guest helper 的凭据响应各走相应身份。沿用 M03 合成 TLS Git 路径证据。 |
+| Credential account CRUD、真实 capability | `credential_accounts.list/get/save/update/delete/capabilities` | `credentialAccounts.list/get/create/update/delete/capabilities` | 账户写入取 `If-Control-Epoch/Idempotency-Key`，更新／删除取账户 revision。密封版本与 CAS revision 独立。未配置 OAuth 仍可使用手工 PAT；能力读取返回实际 reason。 |
+| Credential account 默认／单机选择与 OAuth | `credential_accounts.get_selection/set_selection/start_github_login/github_login` | `credentialAccounts.getSelection/setSelection/startGitHubLogin/gitHubLogin` | Selection PUT 在 body 带 revision，初始 0，返回保存值。GET 附 `effective.source/account`。浏览器登录用原 login ID 查询，真实授权受安装配置约束。 |
+| Env／Secret 目录和条目 | `environment.catalog`；`env.list/set/remove/move`、`secrets.list/set/remove/move` | `environment.catalog`；`env.list/set/remove/move`、`secrets.list/set/remove/move` | scope 为 global 或 unattached。目录初始 revision 1，更新使用条件写入。环境变量可读，Secret 值只写；host-bound 字段适用于 Secret，返回同步状态和可对账失败码。 |
+| 单机环境与 host-bound trust | `environment.get_machine/put_machine/get_host_bound_trust/install_host_bound_trust` | `environment.machine/configure/hostBoundTrust/installHostBoundTrust` | 环境响应分 catalog/machine revision。安装 CA 要当前机器 revision、执行 epoch 和明确确认。GET 报告未配置／不可用／待执行等状态。Boot、任务、Exec 和 Computer 应用回执保留环境修订。 |
+| Composio 连接、工具和结果 | `composio`／`integrations` | `composio`／`integrations` | 连接采用原 ID 观察，catalogue 和 schema 来自当前连接。工具执行使用稳定 execution ID 和幂等意图，遇未知结果查询原 execution。外部账号、真实 OAuth、模型和发布环境分别验收。 |
 
-## 对标缺口与归属
+## 机器配置、网络、Spec 与桌面
 
-| 具体方法 | M04a 台账与下一入口 |
-| --- | --- |
-| `usage` | 已有机器和系统 metrics。统一 usage 返回和名称待 M04b 对齐实际计量范围。 |
-| `suggest_name` | M04b 接入任务期实际提供的命名接口。 |
-| `delete_self` | M01 当前禁止运行中自删；继续等待可持久推进的停止、删除 Operation。 |
-| `set_auto_suspend_timeout`、`set_auto_hibernate_timeout` | 既有 lifecycle 读写；M10 固定每种空闲行为与 0 的清除语义。 |
-| `set_idle_ignore_outbound` | M10/M11 冻结真实 activity accounting。 |
-| `set_delete_after` | M10 冻结到期秒数或 UTC cron 和删除 Operation。 |
-| `set_ssh`、`set_bot_protection` | M11 冻结入口撤销与入站验证能力。 |
-| `set_rdp`、RDP reset password | 当前 Linux 范围排除 Windows RDP；M09 提供独立桌面能力。 |
-| `machines.files` mkdir/rename/delete/copy、`machines.fs` stat/exists/realpath/byte-path、流式保存视图 | M08 冻结 live/saved、路径和读取器合同，M04a 覆盖当前活文件 list/get/put。 |
-| `machines.computer` screenshot/click/key/resize、适配器 | M09。 |
-| `machines.ports` publish/list/delete，`machines.proxies` default/named，`domains` CRUD | M11。 |
-| `machines.agents` start/send/events/interrupt/close/run/runs、Session Branch | M05 稳定接口后接 M04b，与原始 VM Fork 各用自己的对象和合同。 |
-| Backup `schedule_get/set/clear`、`trigger/list/delete/restore` | 保留安装级接口；M12 后段冻结机器级计划和恢复。 |
-| Snapshot `unarchive` | M12-base 已接；Silo 与新发行 Bundle 按环境单独验证。 |
-| `account.get/config/link_ssh_key`、`machine_tokens.create` | M01/M02 现有个人身份、SSH 和 Grant；M04b 按实际 API 补公共对象和配置。 |
-| `regions.list` | 基于真实 Worker、zone 和可放置能力，M14/M04b 对齐。 |
-| `integrations` connect/list/tools/events | M06 实际 provider 确定后由 M04b 接入。 |
-| Automation、Spec 应用和迁移方法 | 分别跟随 M07、M10、M13 的稳定路由、Operation 和 capability。 |
-| `orgs`、`teams`、计费、egress、sharing；浏览器／移动专项产品 | 按主计划范围排除或暂缓。现有 TS Browser 管理客户端属于 M04a。 |
+| 方法或协议 | Python 同步／异步 | TypeScript Node／Browser | 参数、返回和适用性 |
+| --- | --- | --- | --- |
+| 名称建议与重命名 | `machines.suggest_name/rename` | `machines.suggestName/rename` | 建机建议是同步本地调用，沿用 Web 词表和 base36 后缀，无网络请求。重命名使用当前机器 revision 和 generation，返回 Operation。 |
+| 到期、空闲和出站活动计数 | `machines.set_delete_after/set_auto_suspend_timeout/set_auto_hibernate_timeout/set_idle_ignore_outbound` | `machines.setDeleteAfter/setAutoSuspendTimeout/setAutoHibernateTimeout/setIdleIgnoreOutbound` | 以 Spec 和生命周期策略为准。到期秒数与 UTC cron 二选一，0 清除。Standby 和 Hibernate 采用相应空闲动作，0 关闭对应计时。出站计数参与 idle 观察配置。CLI／Web 走同一设置和计划。 |
+| Spec draft/created/current、plan/apply、YAML 和 Labels | `machine_specs.get/create/plan/apply/update/validate_yaml/export_yaml/retry_package/get_labels/update_labels/list_by_labels/list_page_by_labels` | Spec builder 与 `specs.get/create/plan/apply/update/validateYAML/exportYAML/retryPackage/getLabels/updateLabels/listByLabels/listPageByLabels` | 可比较 expected revision/hash。Plan 无写入，apply 保留 live、重启、拒绝和子项。Label 查询支持相同筛选和分页。MCP `change_machine_spec` 对当前或指定版本条件写入。 |
+| 登录入口和入站保护 | `ingress.get/set_ssh/set_bot_protection` | `ingress.get/configure`、`machines.setSSH/setBotProtection` | 使用 ingress revision。SSH 关闭时撤销流但保留端口。bot protection 仅作用默认入口，off 为默认。未配置验证器时 on／sleep_only 返回能力错误。 |
+| TCP／UDP 公开原始端口 | `ingress.list_ports/publish_port/delete_port` | `ports.list/publish/remove` | 默认 TCP。创建省略 If-Match，修订和删除携带映射 revision。分开观察 listener 和 upstream，raw 连接不唤醒。 |
+| 默认代理、命名 HTTP(S) 服务 | `ingress.get_default_proxy/set_default_proxy/list_named_proxies/create_named_proxy/update_service/delete_service` | `proxies.getDefault/setDefault/list/get/create/update/remove`；`services` | auto 为默认，可用 manual 指定端口与协议。命名走 Service 注册，变更保留 Operation 与真实连接／就绪状态。 |
+| 单机自定义域名 | `ingress.list_domains/plan_domain/confirm_domain/delete_domain` | `domains.list/plan/confirm/remove` | 预览 DNS 计划，显式确认后以同一 DNS／证书状态观察。删除取域名 revision。未配置 issuer 报能力错误。 |
+| 私网、策略和 packet wake | `networks.list/get_machine/set_defaults/get_wake_rule/set_wake_rule`；`ingress.get_network_policy/set_network_policy` | `networks.list/getMachine/setDefaults/membership/replaceMembership`，保留 packet-wake 方法 | 组网和 ACL 配置来自安装。membership 使用独立 policy revision，区分 desired/applied/superseded；空列表清除。迁移时检查 Worker 能力与实际网络准备。 |
+| Desktop／Computer Use | `computer.display/screenshot/apps/drop_target/action/receipt/sequence` 与 viewer `get/renew/resize/launch_app` | `computer.display/screenshot/apps/dropTarget/action/receipt/sequence/viewer/renewViewer/resizeViewer/launchViewerApp` | 动作校验 binding、execution、display 代际。可按动作后截图顺序组合，未知派发查原 action ID。图像适配处理 Claude/OpenAI 数据格式。viewer 应用可返回 environment revision。MCP 使用有界截图响应。 |
+
+## Session、Automation、文件、存储与迁移
+
+| 方法或协议 | Python 同步／异步 | TypeScript Node／Browser | 参数、返回和适用性 |
+| --- | --- | --- | --- |
+| Session 创建、操作和分支 | `agents.list/harnesses/get/by_request/start/branch/send/request/turn/respond/interrupt/close` | `agents.list/harnesses/get/byRequest/start/branch/send/request/turn/respond/interrupt/close` | harness 能力来自当前机，分支引自原受管 Fork Operation、ready child 和捕获 session。被动开关或原始 Fork 无法提供会话边界。 |
+| Session 事件、等待和运行索引 | `agents.event_page/events/wait/run/runs` | `agents.eventPage/events/wait/run/runs` | 默认从 seq 0 开始，按 seq 续读去重。gap 后回到指定边界。便捷运行保留用户消息、回执和 turn；等待取消不会提交远端 interrupt。MCP 读取有界事件页。 |
+| Automation run、查原请求与日志 | `automations.start/by_request/get_run/wait_run/run_logs` | `automations.start/byRequest/getRun/waitRun/runLogs` | 默认以 intent key 作 request ID。接受返回 Operation。日志默认 stdout／offset 0／64 KiB，取 next 并检查 gap，可绑定 generation 与 Task ID。等待取消结束本地观察。 |
+| Automation job、交付、描述与生命周期 | `automations.list/get/deliveries/job_logs/description/descriptions/rename/restart/stop/remove` | `automations.list/listPage/get/deliveries/jobLogs/description/descriptions/rename/restart/stop/remove` | Job 信息包含当前 generation。重启、停止、删除遵循原 Operation。描述由正式路由返回当前生成状态。MCP 可查 job/run、读日志与提交生命周期动作。 |
+| File v2 元数据与目录 | `fs.capabilities/list/stat/exists/realpath/mkdir/remove/copy/rename`；`files.v2` | `fs.capabilities/list/stat/exists/realpath/mkdir/remove/copy/rename`；`files.v2` | 路径支持 UTF-8 或字节路径，同参二选一。默认目录页 100，stat 默认跟随符号链接。递归和覆盖显式选择，响应保留逐项失败和原 transfer。 |
+| File v2 读写、归档、传输 | `fs.read/archive/write/upload_archive/transfer/cancel` | `fs.read/download/archive/write/upload/uploadArchive/transfer/cancel` | 读取流支持 offset/length。写入固定大小、摘要、条件和原 upload/transfer ID；Node/Browser 的 Blob、流或本机文件路径按入口启用。MCP 使用有界读写和 transfer 查询，Browser 无本机文件路径。 |
+| 固定保存视图 | `fs.list/stat/exists/realpath/read/archive` 的 `view="saved"` | 相同 `fs` 方法的 `view: "saved"` | 首次选择固定捕获，分页／跟进使用原 view ID，返回 source/read_only/captured_at/scope。读取不唤醒，写返回 FILE_READ_ONLY。无已发布 reader 返回相应能力错误。 |
+| Snapshot 生命周期、版本与传输 | `snapshots.list/get/capture/checkpoint/restore/delete/verify/versions/create/set_current_version/restore_version/archive/unarchive/transfer` | `snapshots.list/get/create/delete/versions/setCurrentVersion/restore/archive/unarchive/transfer`；原 `capture/checkpoint/restore/rollbackVM` | 版本固定 ID，提升 current 受 revision CAS。Stage 不改 current，归档状态以验证后发布为准。删除校验引用；失败返回真实状态。 |
+| 托管 Automation Snapshot／恢复 | `snapshots.create(..., managed_automations=True)`、`snapshots.restore_version` | `snapshots.create(..., {managedAutomations: true})`、`snapshots.restore` | 仅 VM capture 支持。固定版本可要求该策略，返回 capture/paused job 数量和原 Operation。恢复 Job paused，显式重启打开新 generation。MCP 三项固定版本工具同一合同。 |
+| Volume、盘快照和挂载 | `volumes.list/get/create/grow/delete/list_snapshots/get_snapshot/create_snapshot/delete_snapshot/clone_snapshot/list_attachments/attach/detach` | `disks` 与旧 Volume 方法 | 保留多盘、绑定代际、唯一写者和相应 Operation。现有 CLI／Web 按部署权限。 |
+| 安装级备份和单机备份 | `backups.list/get/list_policies/run`；`machine_backups.list/get/schedule_get/schedule_set/schedule_clear/trigger/delete/restore` | 安装级原方法；`machineBackups.list/get/scheduleGet/scheduleSet/scheduleClear/trigger/delete/restore` | 计划初始关闭， interval 或 UTC cron 恰选一个，带 retention 秒数。触发默认 StatePoint；disk 与 StatePoint 分开，恢复要求 confirm。MCP 可列单机备份，保留 CLI／Web 入口。 |
+| Bucket status 和配置 | `machine_storage.get/configure` | `machineStorage.get/configure` | Status 原样暴露 bucket_supported、backend、durability、unsynced、attempt 及 closure。配置返回 Operation，最终远端状态按真实 Worker 和 reader 报告。 |
+| 跨 Worker 迁移 | `migrations.start/get/cancel/reconcile` | `migrations.start/get` 与原 Operation cancel/reconcile | 默认 cold，live 要求兼容且受支持的源 backend。POST 按原 revision/intent 接受。持久 journal 使用原 Operation ID，区分 owner decision、connections 和失败效果。MCP `migrate_machine/get_machine_migration`。 |
+
+Python Guest 与 Node Guest 的可用性受 grant 动作和实际 Guest relay 约束。浏览器 SDK 走浏览器管理身份；平台 MCP 走 CLI 管理身份。入口写入后遇断线，使用同一意图与原 operation、request、execution 或 transfer ID 对账。安装和生产能力在 M07、M12、M13、M14 的证据中独立记录。Windows RDP，组织、团队、计费、egress 控制与 sharing 不在本轮范围。现有 Browser SDK 管理入口继续提供，浏览器专项产品和移动产品暂缓。
