@@ -110,6 +110,7 @@ async function main() {
 
   const config = process.env.SANDBOX_AUTOMATION_EXECUTION ? JSON.parse(process.env.SANDBOX_AUTOMATION_EXECUTION) : undefined
   delete process.env.SANDBOX_AUTOMATION_EXECUTION
+  if (config?.bridge_proof) process.env.SANDBOX_GUEST_BRIDGE_SOURCE_PROOF = `automation.${config.run_id}.${config.bridge_proof}`
   const api = config ? guestAPI(config) : undefined
   const sdk = new GuestClient()
   if (config) {

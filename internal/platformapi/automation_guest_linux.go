@@ -36,15 +36,21 @@ func (s *Server) guestAutomationRoutes(mux *http.ServeMux, peer auth.AttestedGue
 		if err != nil {
 			return err
 		}
-		err = s.callGuestAutomation(w, r, run)
+		err = s.callGuestAutomation(w, r, peer, run)
 		return composioError(err)
 	}))
 }
 
 func (s *Server) authorizeAutomationGuest(ctx context.Context, peer auth.AttestedGuestContext, id, secret string) (automation.RunRecord, error) {
 	run, err := automation.GetRun(ctx, s.DB.ReadDB(), id)
-	if err != nil || secret == "" || subtle.ConstantTimeCompare([]byte(run.ProofHash), []byte(automation.HashProof(secret))) != 1 ||
-		run.MachineID != peer.MachineID || run.BindingID != peer.BindingID || run.BindingGeneration != peer.Generation {
+	if err != nil || secret == "" || subtle.ConstantTimeCompare([]byte(run.ProofHash), []byte(automation.HashProof(secret))) != 1 {
+		return automation.RunRecord{}, auth.ErrUnauthenticated
+	}
+	return s.currentAutomationGuest(ctx, peer, run)
+}
+
+func (s *Server) currentAutomationGuest(ctx context.Context, peer auth.AttestedGuestContext, run automation.RunRecord) (automation.RunRecord, error) {
+	if run.MachineID != peer.MachineID || run.BindingID != peer.BindingID || run.BindingGeneration != peer.Generation {
 		return automation.RunRecord{}, auth.ErrUnauthenticated
 	}
 	control, err := s.DB.Control(ctx)
@@ -54,7 +60,7 @@ func (s *Server) authorizeAutomationGuest(ctx context.Context, peer auth.Atteste
 	if control.Maintenance || control.ControlEpoch != run.ControlEpoch {
 		return run, auth.ErrForbidden
 	}
-	if _, err := s.automationActor(ctx, run.PrincipalID, run.CredentialID, run.SourceDeviceID, run.MachineID); err != nil {
+	if _, err := s.automationActor(ctx, run.PrincipalID, run.CredentialID, run.MachineID); err != nil {
 		return run, err
 	}
 	if err := currentAutomationRun(ctx, s.DB.ReadDB(), run); err != nil {
@@ -135,7 +141,7 @@ func (s *Server) updateAutomationRun(ctx context.Context, expected automation.Ru
 	return tx.Commit()
 }
 
-func (s *Server) callGuestAutomation(w http.ResponseWriter, r *http.Request, run automation.RunRecord) error {
+func (s *Server) callGuestAutomation(w http.ResponseWriter, r *http.Request, peer auth.AttestedGuestContext, run automation.RunRecord) error {
 	ctx := r.Context()
 	switch r.PathValue("method") {
 	case "preflight":
@@ -201,7 +207,7 @@ func (s *Server) callGuestAutomation(w http.ResponseWriter, r *http.Request, run
 		}
 		return s.finishAutomationDelivery(w, r, run, input.ID, input.Reason)
 	case "device":
-		return s.automationDevice(w, r, run)
+		return s.automationDevice(w, r, peer, run)
 	default:
 		return registry.ErrNotFound
 	}
@@ -420,9 +426,9 @@ func (s *Server) saveAutomationJob(ctx context.Context, tx *sql.Tx, run automati
 	}
 	now := s.automation.now().UTC()
 	job := automation.JobRecord{Job: automation.Job{ID: run.JobKey, MachineID: run.MachineID, EntryPath: run.EntryPath, Generation: run.Generation,
-		State: run.State, SourceHash: run.SourceHash, SourceDeviceID: run.SourceDeviceID, EnvRevision: run.EnvRevision,
+		State: run.State, SourceHash: run.SourceHash, SourceDeviceID: run.SourceDeviceID, SourceBinding: run.SourceBinding, EnvRevision: run.EnvRevision,
 		Bindings: run.Bindings, Registrations: registrations, Attempt: run.Attempt, LastRunAt: &now, TaskID: run.TaskID,
-		Error: message, Name: current.Name}, RunID: run.ID, Args: run.Args, PrincipalID: run.PrincipalID, CredentialID: run.CredentialID}
+		Error: message, Name: current.Name}, RunID: run.ID, Args: run.Args, PrincipalID: run.PrincipalID, CredentialID: run.CredentialID, SourceCredentialID: run.SourceCredentialID}
 	return automation.SaveJob(ctx, tx, job)
 }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ type guestCredentialSelector struct {
 	Action    string `json:"action,omitempty"`
 	Target    string `json:"target_machine_id,omitempty"`
 	Operation string `json:"operation_id,omitempty"`
+	Grant     string `json:"grant_id,omitempty"`
 }
 
 type guestRelayCredential struct {
@@ -43,6 +45,13 @@ func (t *guestRelayTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	copy.Header.Del("Authorization")
 	selector := guestCredentialFor(copy)
 	copy.Header.Del("X-Guest-Target-Machine")
+	copy.Header.Del(guestBridgeGrantHeader)
+	copy.Header.Del(guestBridgeProofHeader)
+	if selector.Action == guestBridgeAction {
+		if proof := os.Getenv(guestBridgeProofEnv); proof != "" {
+			copy.Header.Set(guestBridgeProofHeader, proof)
+		}
+	}
 	if selector == (guestCredentialSelector{}) {
 		return t.wire.RoundTrip(copy)
 	}
@@ -111,6 +120,9 @@ func guestCredentialFor(req *http.Request) guestCredentialSelector {
 	target, suffix, _ := strings.Cut(rest, "/")
 	switch resource {
 	case "guest":
+		if target == "local-bridge" {
+			return guestCredentialSelector{Action: guestBridgeAction, Grant: req.Header.Get(guestBridgeGrantHeader)}
+		}
 		if target == "self-delete" && suffix == "" && req.Method == http.MethodPost {
 			return guestCredentialSelector{Action: "machine.delete", Target: req.Header.Get("X-Guest-Target-Machine")}
 		}
