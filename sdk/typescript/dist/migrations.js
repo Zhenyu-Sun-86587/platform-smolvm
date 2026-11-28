@@ -11,4 +11,10 @@ export class MigrationsResource {
     get(id, migrationId, signal) {
         return this.client.get(machine(id) + "/migrations/" + encodeURIComponent(migrationId), signal);
     }
+    cancel(migrationId, options) {
+        return this.client.operations.cancel(migrationId, options);
+    }
+    reconcile(migrationId, options) {
+        return this.client.operations.reconcile(migrationId, options);
+    }
 }

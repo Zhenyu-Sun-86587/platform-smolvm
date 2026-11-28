@@ -1,4 +1,4 @@
-import type { Client, ErrorDetail, OperationState, WriteOptions } from "./index.js";
+import type { Client, ErrorDetail, Operation, OperationState, WriteOptions } from "./index.js";
 export interface MigrationRequest {
     target_worker_id: string;
     mode?: "cold" | "live";
@@ -13,17 +13,19 @@ export interface MigrationStatus {
     target_owner_epoch: number;
     phase: "preparing" | "source_fenced" | "committed" | "activating" | "completed" | "aborting" | "aborted";
     state: OperationState;
-    decision: string;
+    decision: "pending" | "source" | "target";
     cancel_requested: boolean;
     capture_id?: string;
     manifest_digest?: string;
     pause_ms?: number;
-    connections: string;
+    connections: "reconnect" | "isolated";
     error?: ErrorDetail | null;
 }
 export declare class MigrationsResource {
     private readonly client;
     constructor(client: Client);
-    start(id: string, request: MigrationRequest, options?: WriteOptions): Promise<import("./index.js").Operation>;
+    start(id: string, request: MigrationRequest, options?: WriteOptions): Promise<Operation>;
     get(id: string, migrationId: string, signal?: AbortSignal): Promise<MigrationStatus>;
+    cancel(migrationId: string, options?: WriteOptions): Promise<Operation>;
+    reconcile(migrationId: string, options?: WriteOptions): Promise<Operation>;
 }

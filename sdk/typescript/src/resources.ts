@@ -106,7 +106,7 @@ export class OperationsResource {
   }
   cancel(id: string, options?: WriteOptions) { return this.client.cancelOperation(id, options) }
   reconcile(id: string, options?: WriteOptions) {
-    return this.client.mutate("operations/" + encodeURIComponent(id) + "/reconcile", {}, { ...options, method: "POST" })
+    return this.client.mutate<Operation>("operations/" + encodeURIComponent(id) + "/reconcile", {}, { ...options, method: "POST" })
   }
 }
 

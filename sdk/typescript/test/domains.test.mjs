@@ -36,7 +36,8 @@ for (const Client of [BrowserClient, NodeClient]) {
         { error: { code: "CAPABILITY_NOT_VERIFIED", effect: "none" } }, 4, 409],
       ["POST", "/v1/machines/vm_fixture/migrations", { mode: "cold", target_worker_id: "worker_fixture" },
         { operation_id: "op_migration", state: "queued" }, 4, 202],
-      ["GET", "/v1/machines/vm_fixture/migrations/op_migration", undefined, { phase: "preparing", connections: "" }],
+      ["GET", "/v1/machines/vm_fixture/migrations/op_migration", undefined, { phase: "preparing", connections: "reconnect" }],
+      ["POST", "/v1/operations/op_migration/reconcile", {}, { operation_id: "op_migration", state: "observing" }, 2],
       ["POST", "/v1/machines/vm_fixture/snapshots",
         { name: "snapshot", capture_mode: "vm", purpose: "clone", managed_automations: true, expected_generation: 2 },
         { operation_id: "op_capture", state: "queued" }, 4, 202],
@@ -92,6 +93,8 @@ for (const Client of [BrowserClient, NodeClient]) {
     const options = { intent, revision: 4, generation: 2 }
     const submitted = await client.machines.migrations.start("vm_fixture", { target_worker_id: "worker_fixture" }, options)
     assert.equal((await client.migrations.get("vm_fixture", submitted.operation_id)).phase, "preparing")
+    assert.equal((await client.migrations.reconcile(submitted.operation_id, { intent, revision: 2 })).operation_id,
+      submitted.operation_id)
     await client.snapshots.create("vm_fixture", "snapshot", { ...options, managedAutomations: true })
     await client.snapshots.restore("snapshot@fixed", "child", { intent, managedAutomations: true })
     let runId

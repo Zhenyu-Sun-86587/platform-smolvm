@@ -3754,6 +3754,7 @@ paths:
     post:
       operationId: post_operations_operation_reconcile
       summary: Reconcile a durable operation
+      description: For a migration, provide its current Operation revision to fence reconciliation of the original migration.
       parameters:
       - name: operation
         in: path
@@ -3761,6 +3762,7 @@ paths:
         schema: {type: string, minLength: 1}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/OptionalRevision'}
       - {$ref: '#/components/parameters/CSRF'}
       requestBody:
         required: false
