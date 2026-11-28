@@ -16,6 +16,7 @@ import (
 )
 
 type nativeForkIntent struct {
+	AgentGate              *managedAgentFork          `json:"managed_agent_gate,omitempty"`
 	RequestedMemoryBackend string                     `json:"requested_memory_fork_backend,omitempty"`
 	SelectedMemoryBackend  string                     `json:"selected_memory_fork_backend,omitempty"`
 	MemoryProfile          string                     `json:"memory_fork_profile,omitempty"`
@@ -140,8 +141,9 @@ func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
 	}
 	request := rt.ForkSubmission{OperationID: j.Op.ID, Expected: ref, Kind: j.Op.Kind}
 	var input struct {
-		Admission         string `json:"admission"`
-		MemoryForkBackend string `json:"memory_fork_backend"`
+		Admission            string `json:"admission"`
+		MemoryForkBackend    string `json:"memory_fork_backend"`
+		ManagedAgentSessions bool   `json:"managed_agent_sessions"`
 	}
 	if len(j.Op.Request) != 0 {
 		if err := json.Unmarshal(j.Op.Request, &input); err != nil {
@@ -175,6 +177,16 @@ func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
 		Submission: request, SourceDisks: inventory.ForkDisks(), SourceDisposition: registry.SourceDisposition(inventory.Inventory.SourceDisposition),
 	}
 	j.Intent.SourceTaskBinding = GuestBinding(j.Binding)
+	if input.ManagedAgentSessions {
+		if j.Binding.PowerState != registry.PowerRunning {
+			return j.fail(ctx, &Failure{"STATE_CONFLICT", "managed Agent fork requires a running source"})
+		}
+		j.Intent.Fork.AgentGate = &managedAgentFork{}
+		if err := j.Stage(ctx, "managed_agent_prepare", ""); err != nil {
+			return err
+		}
+		return j.advanceAgentFork(ctx, control)
+	}
 	if err := j.Stage(ctx, "worker_fork", ""); err != nil {
 		return err
 	}
@@ -209,6 +221,9 @@ func (j *Job) submitNativeFork(ctx context.Context, control rt.NativeForkControl
 			if refusal == nil {
 				refusal = capability
 			}
+			if err := j.finishAgentForkSource(ctx); err != nil {
+				return err
+			}
 			j.Written = false
 			return j.fail(ctx, refusal)
 		}
@@ -219,6 +234,12 @@ func (j *Job) submitNativeFork(ctx context.Context, control rt.NativeForkControl
 func (j *Job) reconcileNativeFork(ctx context.Context, control rt.NativeForkControl) error {
 	j.Written = true
 	intent := j.Intent.Fork
+	if intent.AgentGate != nil && !intent.AgentGate.Ready {
+		if j.Intent.Stage != "managed_agent_prepare" {
+			return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "managed Agent gate has no durable preparation stage"})
+		}
+		return j.advanceAgentFork(ctx, control)
+	}
 	request := intent.Submission
 	if request.OperationID != j.Op.ID || request.Kind != j.Op.Kind || request.RequestDigest != nativeForkDigest(request) ||
 		len(request.Parameters.Children) != len(j.Op.Children) || (!j.Op.SourceLockReleased && request.Expected != j.Binding.ExecutionRef()) {
@@ -322,6 +343,21 @@ func (j *Job) confirmNativeFork(ctx context.Context, control rt.NativeForkContro
 		result["selected_memory_fork_backend"] = intent.SelectedMemoryBackend
 		if intent.MemoryProfile != "" {
 			result["memory_fork_profile"] = intent.MemoryProfile
+		}
+	}
+	if gate := intent.AgentGate; gate != nil {
+		if progress.SourceReleased && progress.CaptureID != "" && gate.CaptureObservedAt == nil {
+			observed := time.Now().UTC()
+			gate.CaptureObservedAt = &observed
+		}
+		result["managed_agent_sessions"] = gate.Sessions
+		if gate.CaptureObservedAt != nil {
+			result["vm_capture"] = map[string]any{"capture_id": progress.CaptureID, "observed_at": gate.CaptureObservedAt}
+		}
+		if progress.SourceReleased && !j.Op.SourceLockReleased {
+			if err := j.finishAgentForkSource(ctx); err != nil {
+				return err
+			}
 		}
 	}
 	intent.Receipt = &receipt
@@ -590,6 +626,9 @@ func (j *Job) confirmForkChild(ctx context.Context, control rt.NativeForkControl
 	x.RuntimeIdentity = JSON(rt.Identity{BootID: JSON(vm.HostBootID), PID: JSON(vm.PID), StartTime: JSON(vm.PIDStartTime)})
 	x.Native.ForkCapabilities = observedForkCapabilities(inventory)
 	x.Native.ForkStorage = inventory.ForkStorage()
+	if err := j.completeAgentForkChild(ctx, binding, ref); err != nil {
+		return result, nil, err
+	}
 	result = registry.ForkChildTransition{Ordinal: child.Ordinal, State: "ready", Observation: &x, ResourceProof: disks}
 	if !receipt.HasProductVolumes {
 		return result, nil, nil

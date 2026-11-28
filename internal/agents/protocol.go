@@ -26,20 +26,22 @@ const (
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$`)
 
 type Config struct {
-	SessionID      string            `json:"session_id"`
-	RequestID      string            `json:"request_id"`
-	MachineID      string            `json:"machine_id"`
-	OwnerEpoch     string            `json:"owner_epoch"`
-	ExecutionEpoch int64             `json:"execution_epoch"`
-	BindingNonce   string            `json:"binding_nonce,omitempty"`
-	Harness        string            `json:"harness"`
-	Model          string            `json:"model,omitempty"`
-	Effort         string            `json:"effort,omitempty"`
-	Cwd            string            `json:"cwd,omitempty"`
-	AccountID      string            `json:"account_id,omitempty"`
-	Instructions   string            `json:"instructions,omitempty"`
-	Boundary       *Boundary         `json:"boundary,omitempty"`
-	Env            map[string]string `json:"-"`
+	SessionID             string            `json:"session_id"`
+	RequestID             string            `json:"request_id"`
+	MachineID             string            `json:"machine_id"`
+	OwnerEpoch            string            `json:"owner_epoch"`
+	ExecutionEpoch        int64             `json:"execution_epoch"`
+	BindingNonce          string            `json:"binding_nonce,omitempty"`
+	Harness               string            `json:"harness"`
+	Model                 string            `json:"model,omitempty"`
+	Effort                string            `json:"effort,omitempty"`
+	Cwd                   string            `json:"cwd,omitempty"`
+	AccountID             string            `json:"account_id,omitempty"`
+	GuestAccount          bool              `json:"guest_account,omitempty"`
+	Instructions          string            `json:"instructions,omitempty"`
+	BranchSourceSessionID string            `json:"branch_source_session_id,omitempty"`
+	Boundary              *Boundary         `json:"boundary,omitempty"`
+	Env                   map[string]string `json:"-"`
 }
 
 type Boundary struct {
@@ -220,6 +222,9 @@ func (c *Config) validate() error {
 	case "codex", "claude", "antigravity":
 	default:
 		return errors.New("unsupported harness")
+	}
+	if c.BranchSourceSessionID != "" && !idPattern.MatchString(c.BranchSourceSessionID) {
+		return errors.New("invalid source Agent Session identity")
 	}
 	if c.Boundary != nil && (c.Boundary.ProviderTurnID == "" || c.Boundary.ProviderSessionID == "" || c.Boundary.CompletedAt.IsZero()) {
 		return errors.New("a completed provider turn is required to branch")
