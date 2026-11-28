@@ -57,10 +57,11 @@ func (s *Server) automationTick(ctx, runCtx context.Context, now time.Time) erro
         LEFT JOIN automation_jobs j ON j.id=r.job_key
         LEFT JOIN tasks t ON t.id=json_extract(r.body,'$.task_id')
         JOIN machines m ON m.id=r.machine_id
+        LEFT JOIN runtime_bindings b ON b.id=m.current_binding_id
         WHERE r.state='running' OR (r.state='background' AND
             (j.run_id IS NULL OR j.run_id<>r.id OR j.state<>'background' OR m.deleted_at IS NOT NULL OR
             t.state IS NULL OR t.state IN ('succeeded','failed','cancelled','interrupted') OR
-            (m.observed_state='running' AND json_extract(t.result_json,'$.reason')='absent_from_current_guest_task_index'))) OR
+            (b.power_state='running' AND json_extract(t.result_json,'$.reason')='absent_from_current_guest_task_index'))) OR
             (r.state IN ('exited','failed') AND (j.generation IS NULL OR j.generation<>r.generation OR j.state NOT IN ('retrying','running','background')) AND
             EXISTS(SELECT 1 FROM automation_routes ar WHERE ar.run_id=r.id AND ar.retired=0))
         ORDER BY r.rowid LIMIT 128`)

@@ -285,6 +285,9 @@ func (s *Server) startTask(ctx context.Context, j *lifecycle.Job) error {
 	case req.managedAgent:
 		managed, err = s.prepareManagedAgentTask(ctx, j.Binding, req.Env, resolved.Values)
 	case req.managedAutomation != "":
+		if resolved.Values == nil {
+			resolved.Values = make(map[string]string, 1)
+		}
 		managed, err = s.prepareManagedAutomationTask(ctx, j.Binding, req.managedAutomation, resolved.Values, lifecycle.JSON(resolved.Revision))
 	}
 	if err != nil {
