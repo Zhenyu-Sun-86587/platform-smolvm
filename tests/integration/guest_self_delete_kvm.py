@@ -175,6 +175,10 @@ def exercise(platform):
           flush=True)
 
     db_path = platform.root / "platform" / "platform.db"
+    # The fixture's managed SSH template provisions its key set after boot
+    # through a normal operation. Wait for that operation to release the lock.
+    wait_for(lambda: platform.app(victim_path)["binding"]["guest_management_evidence"].get("ssh_ready") is True,
+             timeout=25)
     # Hold the normal retirement-dispatch transaction after the durable stop checkpoint.
     # This barrier only affects the disposable SQLite fixture.
     with closing(sqlite3.connect(db_path)) as db, db:
@@ -194,16 +198,21 @@ def exercise(platform):
 
     def discard_guest_response():
         # The management client retained the intent. Discard Guest stdout and
-        # stderr and leave the command connected until the VM is stopped.
+        # leave the command connected until the VM is stopped.
         return platform.guest(execution, [
-            "/bin/sh", "-ec", '"$@" >/dev/null 2>&1; exec sleep 45', "delete-self",
+            "/bin/sh", "-ec", '"$@" >/dev/null; exec sleep 45', "delete-self",
             GUEST_CLI, "guest", "delete-self", "--yes", "--json",
             "--control-epoch", epoch, "--idempotency-key", key,
         ])
 
     with ThreadPoolExecutor(max_workers=1) as commands:
         interrupted = commands.submit(discard_guest_response)
-        checkpoint = wait_for(before_retirement, timeout=35)
+        try:
+            checkpoint = wait_for(before_retirement, timeout=35)
+        except TimeoutError:
+            if interrupted.done():
+                interrupted.result()
+            raise
         original = checkpoint["operation_id"]
         assert checkpoint["machine_id"] == victim and checkpoint["kind"] == "delete"
         assert checkpoint["effect"] == "partial" and checkpoint["source_disposition"] == "EXITED", checkpoint
