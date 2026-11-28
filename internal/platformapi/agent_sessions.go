@@ -37,6 +37,7 @@ func (s *Server) agentSessionsRoutes() {
 	s.route("POST /v1/agents/{session}/messages", s.agentSend)
 	s.route("POST /v1/agents/{session}/interrupt", s.agentInterrupt)
 	s.route("POST /v1/agents/{session}/close", s.agentClose)
+	s.route("POST /v1/agents/{session}/respond", s.agentRespond)
 	s.route("GET /v1/agent-runs", s.agentRuns)
 }
 
@@ -281,7 +282,7 @@ func agentRPCFailure(err error) error {
 		return err
 	}
 	switch rpc.Code {
-	case "INVALID_ARGUMENT":
+	case "INVALID_ARGUMENT", "INVALID_REQUEST":
 		return fmt.Errorf("%w: %s", registry.ErrInvalid, rpc.Message)
 	case "NOT_FOUND", "REQUEST_NOT_FOUND", "TURN_NOT_FOUND", "SESSION_NOT_FOUND":
 		return registry.ErrNotFound
@@ -382,6 +383,7 @@ func (s *Server) refreshAgentStatus(ctx context.Context, row agentsindex.Record,
 		row.State, row.ActiveTurnID, row.Queued = g.State, g.ActiveTurn, g.Queued
 		row.LastSeq, row.BackgroundCount, row.CloseWhenDone = g.LastSeq, g.BackgroundCount, g.CloseWhenDone
 		row.RexSessionID, row.RexBlockID = g.RexSessionID, g.RexBlockID
+		row.RexError, row.ErrorCode = "", ""
 		if g.RexError != "" {
 			row.RexError = "REX_UNAVAILABLE"
 		}
@@ -539,8 +541,8 @@ func (s *Server) agentSend(w http.ResponseWriter, r *http.Request, p auth.Princi
 	if input.When == "" {
 		input.When = "next"
 	}
-	if !validAgentRequestID(input.RequestID) || strings.TrimSpace(input.Input) == "" || len(input.Input) > 128<<10 ||
-		input.When != "next" && input.When != "now" || input.TimeoutSecs < 0 || input.MaxSteps < 0 {
+	if !validAgentRequestID(input.RequestID) || strings.TrimSpace(input.Input) == "" || len(input.Input) > 64<<10 ||
+		input.When != "next" && input.When != "now" || input.TimeoutSecs < 0 || input.TimeoutSecs > 86400 || input.MaxSteps < 0 {
 		return registry.ErrInvalid
 	}
 	payload := lifecycle.JSON(input)
@@ -760,7 +762,7 @@ func (s *Server) agentInterrupt(w http.ResponseWriter, r *http.Request, p auth.P
 			return err
 		}
 	}
-	if in.PrincipalID != p.ID || in.Delivery == "joined" {
+	if in.PrincipalID != p.ID || in.CredentialID != p.CredentialID || in.Delivery == "joined" {
 		return auth.ErrForbidden
 	}
 	return s.changeAgent(w, r, p, row, b, agents.Request{Method: "interrupt", TurnID: body.TurnID, MessageID: body.MessageID})
@@ -793,6 +795,31 @@ func (s *Server) agentClose(w http.ResponseWriter, r *http.Request, p auth.Princ
 	return s.changeAgent(w, r, p, row, b, request)
 }
 
+func (s *Server) agentRespond(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	row, err := s.agentRecord(r, p, auth.ActionManage)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		ProviderRequestID string          `json:"provider_request_id"`
+		Response          json.RawMessage `json:"response"`
+	}
+	if err := decode(r, &body); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if !validAgentRequestID(body.ProviderRequestID) || len(body.Response) > 64<<10 ||
+		json.Unmarshal(body.Response, &fields) != nil || fields == nil {
+		return registry.ErrInvalid
+	}
+	b, err := s.runningAgentBinding(r.Context(), row)
+	if err != nil {
+		return err
+	}
+	return s.changeAgent(w, r, p, row, b, agents.Request{Method: "respond",
+		ProviderRequestID: body.ProviderRequestID, ProviderResponse: body.Response})
+}
+
 type agentActionReceipt struct {
 	Session   *agentsindex.Session `json:"session,omitempty"`
 	ErrorCode string               `json:"error_code,omitempty"`
@@ -801,6 +828,14 @@ type agentActionReceipt struct {
 func (s *Server) changeAgent(w http.ResponseWriter, r *http.Request, p auth.Principal, row agentsindex.Record, b registry.Binding, request agents.Request) error {
 	ctx := r.Context()
 	mutation := envelope(r, p, request)
+	if request.Method == "respond" {
+		fingerprint, err := sealed.New(s.Config.StateDir).Fingerprint(mutation.Request)
+		clear(mutation.Request)
+		if err != nil {
+			return err
+		}
+		mutation.Request = lifecycle.JSON(map[string]string{"fingerprint": fingerprint})
+	}
 	reservation := lifecycle.JSON(agentActionReceipt{})
 	start := false
 	raw, _, err := s.DB.Mutate(ctx, mutation, func(context.Context, *sql.Tx) (registry.MutationResult, error) {

@@ -243,6 +243,12 @@ export class AgentSessionsResource {
     return this.client.mutate<AgentSession>(path(sessionId) + "/interrupt", target, options)
   }
 
+  respond(sessionId: string, providerRequestId: string, response: Record<string, unknown>, options?: WriteOptions) {
+    return this.client.mutate<AgentSession>(path(sessionId) + "/respond", {
+      provider_request_id: providerRequestId, response,
+    }, options)
+  }
+
   close(sessionId: string, whenDone = false, options?: WriteOptions) {
     return this.client.mutate<AgentSession>(path(sessionId) + "/close", { when_done: whenDone }, options)
   }

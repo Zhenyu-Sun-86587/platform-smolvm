@@ -143,17 +143,31 @@ func (c *client) agentSessions() *cobra.Command {
 			return errors.New("select exactly one --turn or --message")
 		}
 		body := map[string]string{"turn_id": targetTurn, "message_id": targetMessage}
-		return c.mutation(cmd, http.MethodPost, res("agents", args[0])+"/interrupt", body, 0)
+		return c.agentChange(cmd, args[0], "interrupt", body)
 	})
 	interrupt.Flags().StringVar(&targetTurn, "turn", "", "Interrupt this turn")
 	interrupt.Flags().StringVar(&targetMessage, "message", "", "Withdraw or interrupt this message")
 	group.AddCommand(interrupt)
 	var whenDone bool
 	closeCmd := sub("close SESSION", "Close a managed session", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
-		return c.mutation(cmd, http.MethodPost, res("agents", args[0])+"/close", map[string]bool{"when_done": whenDone}, 0)
+		return c.agentChange(cmd, args[0], "close", map[string]bool{"when_done": whenDone})
 	})
 	closeCmd.Flags().BoolVar(&whenDone, "when-done", false, "Wait for turns, queued messages and background commands")
 	group.AddCommand(closeCmd)
+	group.AddCommand(sub("respond SESSION PROVIDER_REQUEST", "Answer a pending harness request with a JSON object on stdin", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
+		body, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 64<<10+1))
+		if err != nil {
+			return err
+		}
+		if len(body) > 64<<10 {
+			return errors.New("provider response exceeds 64 KiB")
+		}
+		response, err := jsonBody(string(bytes.TrimSpace(body)))
+		if err != nil {
+			return err
+		}
+		return c.agentChange(cmd, args[0], "respond", map[string]any{"provider_request_id": args[1], "response": response})
+	}))
 	var machineRef string
 	runs := sub("runs", "List compact completed turns", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
 		path := "agent-runs"
@@ -193,12 +207,12 @@ func readAgentCLIInput(cmd *cobra.Command, input agentCLIMessage, args []string,
 		return input, errors.New("supply INPUT or --stdin")
 	}
 	if stdin {
-		b, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 128<<10+1))
+		b, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 64<<10+1))
 		if err != nil {
 			return input, err
 		}
-		if len(b) > 128<<10 {
-			return input, errors.New("agent input exceeds 128 KiB")
+		if len(b) > 64<<10 {
+			return input, errors.New("agent input exceeds 64 KiB")
 		}
 		input.Input = string(b)
 	} else {
@@ -231,6 +245,14 @@ func (c *client) agentWrite(cmd *cobra.Command, path string, payload any, revisi
 		return c.mutationError(cmd, http.MethodPost, path, headers, generation, err)
 	}
 	return nil
+}
+
+func (c *client) agentChange(cmd *cobra.Command, session, action string, body any) error {
+	var state agentsindex.Session
+	if err := c.agentWrite(cmd, res("agents", session)+"/"+action, body, 0, 0, &state); err != nil {
+		return err
+	}
+	return c.print(cmd, state)
 }
 
 func (c *client) agentStartForCLI(cmd *cobra.Command, machineRef string, start agentCLIStart, wait bool) (agentsindex.Session, json.RawMessage, error) {
