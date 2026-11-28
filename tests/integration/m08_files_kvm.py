@@ -100,7 +100,7 @@ def test_live(platform, files, execution):
         printf obsolete > "$1/target/source/old"
         ''', "fixture", ROOT])
     raw = base64.b64encode(os.fsencode(ROOT) + b"/source/name\xff").decode()
-    listing = success(*files.json("list", path=ROOT + "/source"))
+    listing = success(*files.json("list", path=ROOT + "/source", cursor=""))
     assert any(item["path_bytes"] == raw for item in listing["items"]), listing
     assert files.download(path_bytes=raw) == (3, hashlib.sha256(b"raw").hexdigest())
     assert files.download(path=ROOT + "/source/link") == (7, hashlib.sha256(b"hello\0\xff").hexdigest())
@@ -173,7 +173,21 @@ def test_live(platform, files, execution):
 
 
 def test_guest_authority(platform, target, execution, probe_binary):
+    target_file = ROOT + "/guest-authority"
+    platform.guest(execution, ["/bin/sh", "-ec", 'mkdir -p "$1"; printf raw > "$2"', "guest-authority", ROOT, target_file])
+
+    def keep_running(machine):
+        path = f"machines/{machine}"
+        policy = platform.app(path + "/lifecycle")
+        assert policy["supported"], policy
+        platform.complete(platform.change(path, "m08-keep-running-" + machine, {
+            "expected_policy_revision": policy["desired_revision"],
+            "lifecycle_policy": {"keep_running": True, "auto_standby": False, "auto_hibernate": False},
+        }, platform.app(path), method="PATCH"))
+
+    keep_running(target)
     source, _, source_execution = network_machine(platform, "m08-file-caller", "native", light=True)
+    keep_running(source)
     probe = platform.place_probe(source_execution, probe_binary)
     target_probe = platform.place_probe(execution, probe_binary)
     for ref in (source_execution, execution):
@@ -188,9 +202,12 @@ def test_guest_authority(platform, target, execution, probe_binary):
     })
     assert status == 200, status
     token = json.loads(body)["token"]
-    route = f"machines/{target}/files/v2/read?" + urlencode({"path": ROOT + "/source/renamed"})
-    assert guest_request(platform, source_execution, probe, "GET", route, token=token) == (200, b"raw")
-    status, _ = guest_request(platform, execution, target_probe, "GET", route, token=token)
+    params = urlencode({"path": target_file})
+    route = f"machines/{target}/files/v2/read?" + params
+    capability_route = f"machines/{target}/files/v2/capabilities"
+    actual = guest_request(platform, source_execution, probe, "GET", capability_route, token=token)
+    assert actual[0] == 200 and json.loads(actual[1])["version"] == 2, actual
+    status, _ = guest_request(platform, execution, target_probe, "GET", capability_route, token=token)
     assert status in (401, 403), status
 
     def replace_networks(machine, labels):
@@ -203,11 +220,18 @@ def test_guest_authority(platform, target, execution, probe_binary):
         assert result["status"] == "applied" and result["applied_revision"] == rev + 1, result
 
     replace_networks(source, ["m08"])
-    status, _ = guest_request(platform, source_execution, probe, "GET", route, token=token)
-    assert status == 403, status
+    for denied_route in (capability_route, route):
+        status, _ = guest_request(platform, source_execution, probe, "GET", denied_route, token=token)
+        assert status == 403, status
     replace_networks(target, ["m08"])
-    assert guest_request(platform, source_execution, probe, "GET", route, token=token) == (200, b"raw")
+    actual = guest_request(platform, source_execution, probe, "GET", capability_route, token=token)
+    assert actual[0] == 200 and json.loads(actual[1])["version"] == 2, actual
     print("M08 KVM: v2 relay rechecks M01 source proof and M11 labels for the issued credential", flush=True)
+    actual = guest_request(platform, source_execution, probe, "GET", route, token=token)
+    if actual != (200, b"raw"):
+        baseline = guest_request(platform, source_execution, probe, "GET", f"machines/{target}/files?" + params, token=token)
+        raise AssertionError(("authorized v2 read", actual, "same proof v1 read", baseline))
+    print("M08 KVM: authorized Guest v2 file data read completed", flush=True)
 
 
 def test_browser(platform, files, machine, execution, browser):
@@ -258,7 +282,11 @@ def main():
     parser.add_argument("--probe", type=lambda value: Path(value).resolve(), help="Guest relay probe for M01/M11 checks")
     parser.add_argument("--browser", nargs=3, metavar=("NODE", "CHROMIUM", "CHROMIUM_LIBS"), help="run the live Chromium Web flow")
     parser.add_argument("--old-guest", action="store_true", help="check v1 compatibility with the retained Agent")
+    parser.add_argument("--check", action="append", choices=("live", "authority", "fence", "browser"),
+                        help="choose one or more independent checks for a focused run")
     args = parser.parse_args()
+    if args.check and (("authority" in args.check and not args.probe) or ("browser" in args.check and not args.browser)):
+        parser.error("the authority and browser checks require --probe and --browser respectively")
     if os.geteuid() or not Path("/dev/kvm").exists() or not Path("/run/smolvm-custom").is_dir():
         parser.error("fixture requires Linux root, KVM and pre-existing /run/smolvm-custom")
     isolated_namespaces(parser)
@@ -275,7 +303,7 @@ def main():
         try:
             platform = Platform(args, root, stack, (NETWORK,) if args.probe else (), use_installation=True)
             platform.start()
-            machine_id, machine, execution = network_machine(platform, "M08 System files", "native" if args.probe else None)
+            machine_id, _, _ = network_machine(platform, "M08 System files", "native" if args.probe else None)
             files = Files(platform, machine_id)
             platform.wait_capability(files.machine_route, "files.read")
             print(f"M08 KVM fixture Bundle {platform.bundle_id}", flush=True)
@@ -290,14 +318,24 @@ def main():
                         assert response.status == 200 and response.read()
                 print("M08 KVM: older Agent reports v2 unsupported and retains the v1 read route", flush=True)
             else:
-                test_live(platform, files, execution)
-                if args.probe:
-                    test_guest_authority(platform, machine_id, execution, args.probe)
-                check_file_fence(platform, files.machine_route, machine, execution, v2=True,
-                                 on_stopped=lambda: test_saved_reader_pending(platform, files))
-                if args.browser:
-                    _, current = platform.context(machine_id)
-                    test_browser(platform, files, machine_id, current, args.browser)
+                checks = args.check or ["live", "authority", "fence", "browser"]
+                failures = []
+                for check in checks:
+                    try:
+                        current_machine, current = platform.context(machine_id)
+                        if check == "live":
+                            test_live(platform, files, current)
+                        elif check == "authority" and args.probe:
+                            test_guest_authority(platform, machine_id, current, args.probe)
+                        elif check == "fence":
+                            check_file_fence(platform, files.machine_route, current_machine, current, v2=True,
+                                             on_stopped=lambda: test_saved_reader_pending(platform, files))
+                        elif check == "browser" and args.browser:
+                            test_browser(platform, files, machine_id, current, args.browser)
+                    except Exception as failure:
+                        failures.append(failure)
+                if failures:
+                    raise ExceptionGroup("M08 KVM checks", failures)
         except BaseException:
             for name in ("platform.log", "worker.log", "serve.log"):
                 log = root / name

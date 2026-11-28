@@ -12,7 +12,7 @@ const { origin, cookie, machine, source, target, dropDirectory, completedFile, c
 const downloads = join(scratch, "downloads")
 const profile = join(scratch, "chromium")
 await mkdir(downloads)
-const chrome = spawn(chromePath, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-background-networking",
+const chrome = spawn(chromePath, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-software-rasterizer", "--disable-background-networking",
   "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank"], {
   env: { ...process.env, LD_LIBRARY_PATH: chromeLibraries }, stdio: ["ignore", "ignore", "inherit"],
 })
@@ -32,7 +32,7 @@ async function until(label, action, timeout = 12000) {
   throw new Error("Timed out waiting for " + label)
 }
 
-let socket
+let socket, evaluate
 try {
   const port = await until("DevTools", async () => (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0])
   const tabs = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json()
@@ -58,7 +58,7 @@ try {
     })
     socket.send(JSON.stringify({ id, method, params }))
   })
-  const evaluate = async expression => {
+  evaluate = async expression => {
     const result = await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })
     if (result.exceptionDetails) throw new EvaluationPending(result.exceptionDetails.text)
     return result.result.value
@@ -68,12 +68,16 @@ try {
   const selected = name => evaluate(fileRow(name) + "?.getAttribute('aria-pressed') === 'true'")
   const button = (name, scope = "document") => "Array.from(" + scope + ".querySelectorAll('button')).find(e => !e.disabled && e.textContent.trim() === " + quote(name) + ")"
   const click = (name, scope) => until(name, () => evaluate("(b => { if (b) { b.click(); return true } })(" + button(name, scope) + ")"))
+  const key = async (value, code, virtualKey, modifiers = 0) => {
+    await call("Input.dispatchKeyEvent", { type: "keyDown", key: value, code, modifiers, windowsVirtualKeyCode: virtualKey })
+    await call("Input.dispatchKeyEvent", { type: "keyUp", key: value, code, modifiers, windowsVirtualKeyCode: virtualKey })
+  }
   const go = async path => {
     await until("file browser address", () => evaluate("(() => { " +
       "const input = document.querySelector('input[aria-label=\"Guest directory\"]'); if (!input) return false; " +
-      "Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input," + quote(path) + "); " +
-      "input.dispatchEvent(new Event('input',{bubbles:true})); return true; })()"))
-    await click("Go")
+      "input.focus(); input.select(); return true; })()"))
+    await call("Input.insertText", { text: path })
+    await key("Enter", "Enter", 13)
     await until(path, () => evaluate("Array.from(document.querySelectorAll('footer code')).some(e => e.textContent === " + quote(path) + ")"))
   }
   const choose = async (name, add = false) => {
@@ -81,10 +85,9 @@ try {
       "{bubbles:true, ctrlKey:" + add + "})); return true; }})(" + fileRow(name) + ")"))
     await until("selection of " + name, () => selected(name))
   }
-  const shortcut = async key => {
-    const code = "Key" + key.toUpperCase()
-    await call("Input.dispatchKeyEvent", { type: "keyDown", key, code, modifiers: 2, windowsVirtualKeyCode: code.charCodeAt(3) })
-    await call("Input.dispatchKeyEvent", { type: "keyUp", key, code, modifiers: 2 })
+  const shortcut = async value => {
+    const code = "Key" + value.toUpperCase()
+    await key(value, code, code.charCodeAt(3), 2)
   }
 
   await call("Page.enable")
@@ -150,6 +153,12 @@ try {
     "li.textContent.includes('accepted.txt') && li.textContent.includes('completed'))"), true)
   console.log(JSON.stringify({ case: "M08 real Chromium files", cancel_transfer_id: activeID,
     verified: ["multi-select", "copy with overwrite", "cut and paste", "drop directory", "download tar", "cancel admitted upload"] }))
+} catch (error) {
+  if (evaluate) {
+    const view = await evaluate("document.querySelector('[aria-labelledby=\"guest-files-title\"]')?.innerText").catch(() => undefined)
+    if (view) console.error(view.slice(0, 2000))
+  }
+  throw error
 } finally {
   socket?.close()
   if (chrome.exitCode === null) chrome.kill()

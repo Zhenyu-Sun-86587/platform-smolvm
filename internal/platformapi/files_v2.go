@@ -190,8 +190,8 @@ func serveFileV2Session(w http.ResponseWriter, r *http.Request, suffix string, s
 			}
 		}
 		var cursor []byte
-		if q.Has("cursor") {
-			cursor, err = base64.StdEncoding.Strict().DecodeString(q.Get("cursor"))
+		if value := q.Get("cursor"); value != "" {
+			cursor, err = base64.StdEncoding.Strict().DecodeString(value)
 			if err != nil {
 				return registry.ErrInvalid
 			}
