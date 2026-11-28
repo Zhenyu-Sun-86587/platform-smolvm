@@ -13,7 +13,7 @@ type Registration = {
   schema_hash?: string; config?: unknown; next_at?: string;
 }
 type Job = {
-  id: string; machine_id: string; entry_path: string; generation: number; source_hash: string; state: string;
+  id: string; machine_id: string; entry_path: string; generation: number; source_hash?: string; state: string;
   source_device_id?: string; attempt?: number; next_attempt_at?: string; last_run_at?: string;
   bindings?: Binding[]; registrations?: Registration[]; task_id?: string; error?: string; error_code?: string;
 }
@@ -58,7 +58,7 @@ function AutomationJobs({ machines, revision, machineId, selectedId }: {
   const [descriptions, setDescriptions] = useState<Record<string, Summary>>({})
   const path = machineId ? "automations?" + new URLSearchParams({ machine_id: machineId }) : "automations"
   const list = useCollection<Job>(path, revision + refresh)
-  const jobKeys = list.items.map(job => job.id).join(",") ?? ""
+  const jobKeys = list.items?.map(job => job.id).join(",") ?? ""
   useEffect(() => setSelected(selectedId ?? ""), [selectedId, machineId])
   useEffect(() => {
     const id = setInterval(() => setRefresh(value => value + 1), 4000)
@@ -85,12 +85,12 @@ function AutomationJobs({ machines, revision, machineId, selectedId }: {
   }, [jobKeys, revision, refresh])
   const machineNames = new Map(machines?.map(machine => [machine.machine_id, machine.name]))
   const query = search.trim().toLocaleLowerCase()
-  const items = list.items.filter(job => {
+  const items = list.items?.filter(job => {
     if (filter === "Active" && !activeStates.has(job.state)) return false
     if (filter === "Needs attention" && !attentionStates.has(job.state)) return false
     return (job.entry_path + " " + (descriptions[job.id]?.name ?? "")).toLocaleLowerCase().includes(query)
   })
-  const item = list.items.find(job => job.id === selected)
+  const item = list.items?.find(job => job.id === selected)
   const refreshJobs = () => setRefresh(value => value + 1)
   return <div className={styles.page}>
     <Section title={machineId ? "Automations" : "Jobs"} actions={<Button onClick={refreshJobs}><RefreshCw size={14} />Refresh</Button>}>
@@ -107,8 +107,8 @@ function AutomationJobs({ machines, revision, machineId, selectedId }: {
       <Callout error={list.error} />
       {!list.items && !list.error && <Skeleton className="h-24" />}
       {items?.length === 0 && <EmptyState icon={<Activity size={20} />}
-        title={list.items.length ? "No matching automations" : "No automations"}
-        description={!list.items.length ? "Register a schedule or event in a TypeScript run to create a job." : undefined} />}
+        title={list.items?.length ? "No matching automations" : "No automations"}
+        description={!list.items?.length ? "Register a schedule or event in a TypeScript run to create a job." : undefined} />}
       <div className={styles.jobs}>
         {items?.map(job => <button className={styles.job} type="button" key={job.id} aria-pressed={selected === job.id}
           onClick={() => setSelected(job.id)}>
@@ -149,7 +149,7 @@ function AutomationDetail({ job, machineId, name, revision, refresh }: {
   const [saving, setSaving] = useState(false)
   const [nameError, setNameError] = useState<unknown>()
   const remote = useRemote<Description>(jobPath(job.id) + "/description", revision)
-  const current = remote.data?.source_hash === job.source_hash ? remote.data : undefined
+  const current = remote.data?.source_hash === (job.source_hash ?? "") ? remote.data : undefined
   const doc = current?.state === "ready" ? current.document : undefined
   const shownName = current?.name || doc?.name || name || entryName(job.entry_path)
   const saveName = async () => {
@@ -206,6 +206,7 @@ function AutomationDetail({ job, machineId, name, revision, refresh }: {
         {doc?.behaviour && <p>{doc.behaviour}</p>}
         {doc?.trigger_explanation && <p>{doc.trigger_explanation}</p>}
         <Manifest registrations={job.registrations} />
+        <AutomationDeliveries id={job.id} revision={revision} />
         {doc?.nodes?.length ? <FlowGraph nodes={doc.nodes} edges={doc.edges ?? []} /> : null}
       </>}
       {tab === "Integrations" && <Bindings bindings={job.bindings} />}
@@ -225,6 +226,28 @@ function Manifest({ registrations }: { registrations?: Registration[] }) {
         {registration.toolkit && <span>{registration.toolkit}{registration.alias && ` · ${registration.alias}`}</span>}
         {registration.next_at && <span>Next {time(registration.next_at)}</span>}
         {registration.config != null && <details><summary>Configuration</summary><pre>{JSON.stringify(registration.config, null, 2)}</pre></details>}
+      </li>)}
+    </ul>
+  </div>
+}
+
+type Delivery = { id: string; event_id?: string; provider_log_id?: string; generation: number; state: string;
+  reason?: string; received_at?: string; updated_at?: string }
+
+function AutomationDeliveries({ id, revision }: { id: string; revision: number }) {
+  const deliveries = useRemote<{ items: Delivery[] }>(jobPath(id) + "/deliveries", revision)
+  return <div className={styles.subsection}>
+    <h3>Event deliveries</h3>
+    <Callout error={deliveries.error} />
+    {deliveries.data?.items.length === 0 && <p className="muted">No event deliveries recorded.</p>}
+    <ul className={styles.list}>
+      {deliveries.data?.items.map(delivery => <li key={delivery.id}>
+        <strong>{delivery.state}</strong>
+        {delivery.reason && <span>{delivery.reason}</span>}
+        <code>{delivery.event_id || delivery.id}</code>
+        <span>Generation {delivery.generation}</span>
+        {delivery.updated_at && <span>{time(delivery.updated_at)}</span>}
+        {delivery.provider_log_id && <span>Provider log <code>{delivery.provider_log_id}</code></span>}
       </li>)}
     </ul>
   </div>
