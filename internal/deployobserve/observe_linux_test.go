@@ -121,6 +121,10 @@ func TestWorkerCatalogReferencesAndJournalNeverModified(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	shmBytesBefore, err := os.ReadFile(shm)
+	if err != nil {
+		t.Fatal(err)
+	}
 	unavailable, err := Observe(t.Context(), target)
 	if err != nil {
 		t.Fatal(err)
@@ -133,8 +137,12 @@ func TestWorkerCatalogReferencesAndJournalNeverModified(t *testing.T) {
 		t.Fatalf("read-only observation modified WAL: %v", err)
 	}
 	shmAfter, err := os.Stat(shm)
-	if err != nil || !os.SameFile(shmBefore, shmAfter) || shmBefore.ModTime() != shmAfter.ModTime() {
-		t.Fatalf("read-only observation modified shared memory: %v", err)
+	if err != nil || !os.SameFile(shmBefore, shmAfter) {
+		t.Fatalf("read-only observation replaced shared memory: %v", err)
+	}
+	shmBytesAfter, err := os.ReadFile(shm)
+	if err != nil || !bytes.Equal(shmBytesBefore, shmBytesAfter) {
+		t.Fatalf("read-only observation changed shared memory bytes: %v", err)
 	}
 }
 
@@ -191,7 +199,11 @@ func TestManagedCatalogReadsCommittedWALWithoutTouchingLiveFiles(t *testing.T) {
 	}
 	for _, file := range live {
 		info, err := os.Stat(file.path)
-		if err != nil || !sameCatalogStamp(file.info, info) {
+		if err != nil || !os.SameFile(file.info, info) {
+			t.Fatalf("observation replaced %s: %v", file.path, err)
+		}
+		// SQLite's live writer can update the SHM mtime lazily through mmap.
+		if file.path != path+"-shm" && !sameCatalogStamp(file.info, info) {
 			t.Fatalf("observation replaced or modified %s: %v", file.path, err)
 		}
 		data, err := os.ReadFile(file.path)
