@@ -93,12 +93,13 @@ def _path_fields(path: FilePath, field="path") -> dict[str, str]:
     return {field: path}
 
 
-def _read_fields(path, *, view=None, view_id=None, **options):
+def _read_target(machine_id, route, path, *, view=None, view_id=None, **options):
     values = {
         **_path_fields(path), "view": view, "view_id": view_id,
         **{key: str(value).lower() if isinstance(value, bool) else value for key, value in options.items()},
     }
-    return {key: value for key, value in values.items() if value is not None}
+    query = urlencode({key: value for key, value in values.items() if value is not None})
+    return _base(machine_id) + "/" + route + "?" + query
 
 
 def _transfer(machine_id, transfer_id):
@@ -136,28 +137,24 @@ class FileSystemResource:
 
     def list(self, machine_id: str, path: FilePath, *, cursor="", limit=100, view=None, view_id=None,
              snapshot_id=None, snapshot_name=None) -> FilePage:
-        return self._client.get(_base(machine_id) + "/list", **_read_fields(
-            path, cursor=cursor, limit=limit, view=view, view_id=view_id, snapshot_id=snapshot_id, snapshot_name=snapshot_name))
+        return self._client.get(_read_target(machine_id, "list", path, cursor=cursor, limit=limit, view=view, view_id=view_id, snapshot_id=snapshot_id, snapshot_name=snapshot_name))
 
     def stat(self, machine_id: str, path: FilePath, *, follow=True, view=None, view_id=None) -> FileEntry:
-        return self._client.get(_base(machine_id) + "/stat", **_read_fields(
-            path, follow=follow, view=view, view_id=view_id))
+        return self._client.get(_read_target(machine_id, "stat", path, follow=follow, view=view, view_id=view_id))
 
     def exists(self, machine_id: str, path: FilePath, *, follow=True, view=None, view_id=None) -> bool:
-        return self._client.get(_base(machine_id) + "/exists", **_read_fields(
-            path, follow=follow, view=view, view_id=view_id))["exists"]
+        return self._client.get(_read_target(machine_id, "exists", path, follow=follow, view=view, view_id=view_id))["exists"]
 
     def realpath(self, machine_id: str, path: FilePath, *, view=None, view_id=None) -> FileLocation:
-        return self._client.get(_base(machine_id) + "/realpath", **_read_fields(path, view=view, view_id=view_id))
+        return self._client.get(_read_target(machine_id, "realpath", path, view=view, view_id=view_id))
 
     def read(self, machine_id: str, path: FilePath, *, offset=None, length=None, view=None, view_id=None) -> Iterator[bytes]:
-        return self._client.download(_base(machine_id) + "/read", **_read_fields(
-            path, offset=offset, length=length, view=view, view_id=view_id))
+        return self._client.download(_read_target(machine_id, "read", path, offset=offset, length=length, view=view, view_id=view_id))
 
     download = read
 
     def archive(self, machine_id: str, path: FilePath, *, view=None, view_id=None) -> Iterator[bytes]:
-        return self._client.download(_base(machine_id) + "/archive", **_read_fields(path, view=view, view_id=view_id))
+        return self._client.download(_read_target(machine_id, "archive", path, view=view, view_id=view_id))
 
     def write(self, machine_id: str, path: FilePath, content: bytes | Iterable[bytes], *, size: int,
               sha256: str, overwrite: FileOverwrite = "reject", follow=False, intent=None, revision=None) -> FileTransfer:
@@ -210,28 +207,24 @@ class AsyncFileSystemResource:
 
     async def list(self, machine_id: str, path: FilePath, *, cursor="", limit=100, view=None, view_id=None,
              snapshot_id=None, snapshot_name=None) -> FilePage:
-        return await self._client.get(_base(machine_id) + "/list", **_read_fields(
-            path, cursor=cursor, limit=limit, view=view, view_id=view_id, snapshot_id=snapshot_id, snapshot_name=snapshot_name))
+        return await self._client.get(_read_target(machine_id, "list", path, cursor=cursor, limit=limit, view=view, view_id=view_id, snapshot_id=snapshot_id, snapshot_name=snapshot_name))
 
     async def stat(self, machine_id: str, path: FilePath, *, follow=True, view=None, view_id=None) -> FileEntry:
-        return await self._client.get(_base(machine_id) + "/stat", **_read_fields(
-            path, follow=follow, view=view, view_id=view_id))
+        return await self._client.get(_read_target(machine_id, "stat", path, follow=follow, view=view, view_id=view_id))
 
     async def exists(self, machine_id: str, path: FilePath, *, follow=True, view=None, view_id=None) -> bool:
-        return (await self._client.get(_base(machine_id) + "/exists", **_read_fields(
-            path, follow=follow, view=view, view_id=view_id)))["exists"]
+        return (await self._client.get(_read_target(machine_id, "exists", path, follow=follow, view=view, view_id=view_id)))["exists"]
 
     async def realpath(self, machine_id: str, path: FilePath, *, view=None, view_id=None) -> FileLocation:
-        return await self._client.get(_base(machine_id) + "/realpath", **_read_fields(path, view=view, view_id=view_id))
+        return await self._client.get(_read_target(machine_id, "realpath", path, view=view, view_id=view_id))
 
     def read(self, machine_id: str, path: FilePath, *, offset=None, length=None, view=None, view_id=None) -> AsyncIterator[bytes]:
-        return self._client.download(_base(machine_id) + "/read", **_read_fields(
-            path, offset=offset, length=length, view=view, view_id=view_id))
+        return self._client.download(_read_target(machine_id, "read", path, offset=offset, length=length, view=view, view_id=view_id))
 
     download = read
 
     def archive(self, machine_id: str, path: FilePath, *, view=None, view_id=None) -> AsyncIterator[bytes]:
-        return self._client.download(_base(machine_id) + "/archive", **_read_fields(path, view=view, view_id=view_id))
+        return self._client.download(_read_target(machine_id, "archive", path, view=view, view_id=view_id))
 
     async def write(self, machine_id: str, path: FilePath, content: bytes | AsyncIterable[bytes], *, size: int,
                     sha256: str, overwrite: FileOverwrite = "reject", follow=False, intent=None, revision=None) -> FileTransfer:
