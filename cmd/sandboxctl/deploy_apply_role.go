@@ -24,6 +24,7 @@ import (
 	"sandbox-platform/internal/maintenance"
 	"sandbox-platform/internal/nodegateway"
 	"sandbox-platform/internal/nodeproto"
+	"sandbox-platform/internal/runtime/customsmolvm"
 )
 
 func roleFileDigest(path string) (string, error) {
@@ -153,11 +154,21 @@ func checkRoleConfig(req roleRequest) error {
 		if err := nodeproto.VerifyCertificateURI(cert.Leaf, nodeproto.WorkerURI(c.Authority)); err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(c.Routes, func(r nodegateway.RouteConfig) bool {
-			return r.Bundle == t.Bundle.Digest && r.Reader == t.Bundle.ReaderID && r.Manifest == t.Bundle.Manifest &&
-				r.Socket == filepath.Join(t.Paths.Data, "serve.sock") && r.WorkerSocket == filepath.Join(t.Paths.Data, "worker.sock")
-		}) {
+		route := findManagedWorkerRoute(t, c.Routes)
+		if route == nil {
 			return errors.New("Node configuration must select the exact Bundle, reader and managed Worker/Serve sockets")
+		}
+		state := filepath.Join(t.Paths.Data, "serve")
+		marker := filepath.Join(state, ".smolvm-deep-state-v1")
+		info, err := os.Lstat(marker)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 128 || info.Mode().Perm()&0o022 != 0 {
+			return errors.New("initialize the private Serve state directory before applying the Node route")
+		}
+		raw, err := os.ReadFile(marker)
+		hash := sha256.Sum256([]byte(state))
+		expected := fmt.Sprintf("smolvm-deep-state/1\n%x\n%s\n", hash[:16], route.InstanceID)
+		if err != nil || string(raw) != expected {
+			return errors.New("the Node route must pin the identity of the managed Serve state directory")
 		}
 	case deploy.Proxy:
 		_, err := loadDeployProxy(t.Paths.Config)
@@ -166,6 +177,20 @@ func checkRoleConfig(req roleRequest) error {
 		return errors.New("invalid managed role")
 	}
 	return nil
+}
+
+func findManagedWorkerRoute(t deploy.Target, routes []nodegateway.RouteConfig) *nodegateway.RouteConfig {
+	if t.Bundle == nil {
+		return nil
+	}
+	index := slices.IndexFunc(routes, func(r nodegateway.RouteConfig) bool {
+		return r.Bundle == t.Bundle.Digest && r.Reader == t.Bundle.ReaderID && r.Manifest == t.Bundle.Manifest &&
+			r.Socket == filepath.Join(t.Paths.Data, "serve.sock") && r.WorkerSocket == filepath.Join(t.Paths.Data, "worker.sock")
+	})
+	if index < 0 {
+		return nil
+	}
+	return &routes[index]
 }
 
 func roleServiceIDs() (int, int, error) {
@@ -538,6 +563,7 @@ func waitRoleReady(ctx context.Context, req roleRequest) error {
 	defer cancel()
 	t := req.Target
 	var address, primary string
+	var workerRoute *nodegateway.RouteConfig
 	switch t.Role {
 	case deploy.Control:
 		c, err := platformconfig.Load(t.Paths.Config)
@@ -551,6 +577,10 @@ func waitRoleReady(ctx context.Context, req roleRequest) error {
 			return err
 		}
 		address, primary = c.Listen, "sandbox-node-managed@"
+		workerRoute = findManagedWorkerRoute(t, c.Routes)
+		if workerRoute == nil {
+			return errors.New("Node config no longer has the reviewed managed Worker route")
+		}
 	case deploy.Proxy:
 		c, err := loadDeployProxy(t.Paths.Config)
 		if err != nil {
@@ -588,8 +618,12 @@ func waitRoleReady(ctx context.Context, req roleRequest) error {
 		if last == nil && (!reachable("tcp", address) || !roleOwnsListener(ctx, unitName, address)) {
 			last = errors.New("role listener is not ready")
 		}
-		if last == nil && t.Role == deploy.Worker && !reachable("unix", filepath.Join(t.Paths.Data, "serve.sock")) {
-			last = errors.New("Worker Serve socket is not ready")
+		if last == nil && workerRoute != nil {
+			handshake, err := customsmolvm.Probe(ctx, workerRoute.Socket, workerRoute.Bundle, workerRoute.Reader)
+			last = err
+			if err == nil && handshake.RuntimeInstanceID != workerRoute.InstanceID {
+				last = errors.New("Worker Serve identity differs from the configured Node route")
+			}
 		}
 		if last == nil && schema != nil {
 			last = maintenance.VerifyDeployCatalog(ctx, schema.Path, schema.Desired)

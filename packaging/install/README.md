@@ -21,6 +21,15 @@ Use the format 2 release manifest and its SHA-256 from your trusted release chan
 
 Stage each service configuration at the target's `paths.config` and pin its SHA-256. Use file references for TLS, SSH and Silo material. The installer uses strict OpenSSH host-key verification and a privileged target session. A non-root SSH user needs `sudo -n`. Provision the `sandbox-platform` service account on the selected VMs. For a fresh control role, put a mode 0600 `owner-password` file beside its configuration. For the Worker, point NodeGateway at `paths.data/serve.sock`, `paths.data/worker.sock` and the exact installed Bundle. The Worker catalog is `paths.data/worker/catalog.sqlite`. A proxy needs `listen`, `upstream` and, for TLS, `tls_cert_file` and `tls_key_file` in its role configuration.
 
+On the Worker, initialize the private Serve state before pinning its identity in the role configuration. Set `worker_data` to the target's `paths.data` and run the verified release's Runtime on that target.
+
+```sh
+sudo ./runtime/smolvm --state-dir "$worker_data/serve" machine ls
+sudo sed -n '3p' "$worker_data/serve/.smolvm-deep-state-v1"
+```
+
+Use the printed identity for the Node route's `instance_id`. Keep that state directory during upgrades. Stop prior service units before adopting a legacy installation that uses other unit names.
+
 For every selected unit, pin the release template's file digest. Derive the instance with `systemd-escape --path "$role_root/.deploy-role.env"`. The managed service templates are `sandbox-control@.service`, `sandbox-worker@.service`, `sandbox-worker-serve@.service`, `sandbox-node-managed@.service` and `sandbox-proxy@.service`. Declare the Worker kernel profile already booted inside the Worker VM and review the actual KVM, kernel, CPU, clock and existing disk probes. A Worker upgrade that requires a restart needs an idle Worker. Drain or migrate its workload before reviewing the plan.
 
 ```sh
