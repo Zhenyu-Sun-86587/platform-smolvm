@@ -3,6 +3,13 @@ import { SessionPreset } from '@composio/core';
 const noRetries = { maxRetries: 0 };
 
 export const connectionOperations = {
+  async 'project.usage'(sdk, { from, to }) {
+    const summary = await sdk.experimental.usage.summary({ from, to }, noRetries);
+    const entities = Object.fromEntries(Object.entries(summary.entities).map(([name, total]) => [name, {
+      unit: total.unit, total_quantity: total.totalQuantity, event_count: total.eventCount,
+    }]));
+    return { entities, instant_charge_usd: summary.instantCharge };
+  },
   async 'connection.authorize'(sdk, input) {
     const session = await sdk.sessions.create(input.userID, {
       toolkits: [input.toolkit],

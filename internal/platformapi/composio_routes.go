@@ -218,6 +218,13 @@ func (s *Server) registerComposioProjectRoutes(service *composio.Service) {
 		}
 		return write(w, http.StatusOK, value)
 	})
+	s.composioRoute("GET "+project+"/usage", auth.ActionAdmin, func(w http.ResponseWriter, r *http.Request, _ auth.Principal) error {
+		value, err := service.Usage(r.Context())
+		if err != nil {
+			return err
+		}
+		return write(w, http.StatusOK, value)
+	})
 	s.composioRoute("PUT "+project, auth.ActionAdmin, func(w http.ResponseWriter, r *http.Request, _ auth.Principal) error {
 		if err := s.composioMutationAllowed(r); err != nil {
 			return err

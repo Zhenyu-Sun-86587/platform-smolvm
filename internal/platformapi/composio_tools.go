@@ -2,11 +2,22 @@ package platformapi
 
 import (
 	"net/http"
+	"os"
+	"strconv"
 
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/composio"
 	"sandbox-platform/internal/registry"
 )
+
+// NewComposioToolService uses the operator's local concurrency limit.
+func (s *Server) NewComposioToolService(service *composio.Service) *composio.ToolService {
+	limit, _ := strconv.Atoi(os.Getenv("SANDBOX_COMPOSIO_TOOL_CONCURRENCY"))
+	if limit < 1 || limit > 8 {
+		limit = 8
+	}
+	return composio.NewToolService(s.DB, service, limit)
+}
 
 // RegisterComposioToolRoutes is called with the connection service shared by
 // the management API and the automation runner.

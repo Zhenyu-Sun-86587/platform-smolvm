@@ -76,6 +76,27 @@ type ProjectStatus struct {
 	SubscriptionID          string `json:"subscription_id,omitempty"`
 }
 
+type UsageTotal struct {
+	Unit          string `json:"unit"`
+	TotalQuantity string `json:"total_quantity"`
+	EventCount    int64  `json:"event_count"`
+}
+
+type ProjectUsage struct {
+	From          int64                 `json:"from"`
+	To            int64                 `json:"to"`
+	Entities      map[string]UsageTotal `json:"entities"`
+	InstantCharge string                `json:"instant_charge_usd"`
+}
+
+// Usage reads Composio's published metering aggregates for a fixed 30-day window.
+func (s *Service) Usage(ctx context.Context) (ProjectUsage, error) {
+	now := s.now()
+	usage := ProjectUsage{From: now.Add(-30 * 24 * time.Hour).UnixMilli(), To: now.UnixMilli()}
+	err := s.Invoke(ctx, "project.usage", map[string]int64{"from": usage.From, "to": usage.To}, &usage)
+	return usage, err
+}
+
 func (s *Service) Project(ctx context.Context) (ProjectStatus, error) {
 	var result ProjectStatus
 	err := s.store.ReadDB().QueryRowContext(ctx, `SELECT
