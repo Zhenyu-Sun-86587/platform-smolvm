@@ -1,0 +1,179 @@
+package platformapi
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/config"
+	"sandbox-platform/internal/lifecycle"
+	"sandbox-platform/internal/registry"
+	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/snapshots"
+)
+
+func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
+	ctx := context.Background()
+	db, err := registry.Open(ctx, filepath.Join(t.TempDir(), "registry.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctl, err := db.Control(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureTemplate(ctx, registry.Template{ID: "fixture", Name: "Fixture", Version: 1,
+		ImageDigest: "sha256:" + strings.Repeat("a", 64), Spec: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"source-a", "source-b", "source-c", "source-d"} {
+		if _, err := db.DB().ExecContext(ctx, `INSERT INTO machines
+			(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running,last_user_activity_at)
+			VALUES(?,?,'fixture',1,0,'stopped','{}','{}',0,0)`, id, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	conf := config.Defaults()
+	conf.API.PublicOrigin = "https://platform.test"
+	catalog := &snapshots.Catalog{DB: db}
+	server := New(lifecycle.New(db, rt.NewResolver(nil, nil), conf), catalog, nil)
+	p, err := server.Auth.Bootstrap(ctx, "owner", "isolated-test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := server.Auth.IssueTokenTx(ctx, tx, p, "snapshot-test", auth.Scope{Access: auth.AccessManage}, nil)
+	if err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	request := func(method, path, body, key string, expected int64, code int, result any) {
+		t.Helper()
+		r := httptest.NewRequest(method, conf.API.PublicOrigin+path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("If-Control-Epoch", ctl.ControlEpoch)
+		r.Header.Set("Idempotency-Key", key)
+		if expected > 0 {
+			r.Header.Set("If-Match", fmt.Sprintf("%q", fmt.Sprint(expected)))
+		}
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, r)
+		if w.Code != code {
+			t.Fatalf("%s %s returned %d, want %d: %s", method, path, w.Code, code, w.Body.String())
+		}
+		if result != nil {
+			if err := json.Unmarshal(w.Body.Bytes(), result); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	save := func(machine string, staged bool) registry.Operation {
+		t.Helper()
+		var op registry.Operation
+		request("POST", "/v1/machines/"+machine+"/snapshots",
+			fmt.Sprintf(`{"name":"base","purpose":"clone","staged":%t}`, staged), "capture-"+machine, 1, http.StatusAccepted, &op)
+		return op
+	}
+	// These catalog writes stand in for the external capture runtime. Admission,
+	// listing, alias promotion and the restore pin all use their HTTP paths.
+	publish := func(op registry.Operation, id, publication string) {
+		t.Helper()
+		_, err := db.Transition(ctx, op.ID, registry.TransitionRequest{State: registry.Dispatching, Stage: "capture", Dispatch: json.RawMessage(`{}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Transition(ctx, op.ID, registry.TransitionRequest{State: registry.Observing, Stage: "verify"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Transition(ctx, op.ID, registry.TransitionRequest{State: registry.Succeeded, Stage: "completed", Effect: registry.EffectApplied,
+			Apply: func(ctx context.Context, tx *sql.Tx) error {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO snapshots
+					(id,source_machine_id,purpose,task_content,state,relative_path,provenance,manifest_json,created_at)
+					VALUES(?,?,'clone','clean','ready',?,'local_record','{"template_id":"fixture"}',1)`, id, op.MachineID, id); err != nil {
+					return err
+				}
+				return snapshots.CompleteVersion(ctx, tx, op.ID, id, op.MachineID)
+			}}); err != nil {
+			t.Fatal(err)
+		}
+		item, err := catalog.Get(ctx, id)
+		if err != nil || item.Version == nil || item.Version.Publication != publication {
+			t.Fatalf("saved %s version = %+v, %v", id, item.Version, err)
+		}
+	}
+	const listPath = "/v1/snapshot-names/base/versions"
+	current := func(id string, count int) snapshots.Versions {
+		t.Helper()
+		var result snapshots.Versions
+		request("GET", listPath, "", "", 0, http.StatusOK, &result)
+		if result.CurrentID != id || len(result.Items) != count {
+			t.Fatalf("versions = %+v, want current %s with %d versions", result, id, count)
+		}
+		return result
+	}
+	publish(save("source-a", false), "snap_v1", "published")
+	staged := save("source-b", true)
+	concurrent := save("source-c", false)
+	canceled := save("source-d", false)
+	request("POST", "/v1/operations/"+canceled.ID+"/cancel", `{}`, "cancel", 0, http.StatusOK, nil)
+	before := current("snap_v1", 1)
+	var resolved registry.Operation
+	const restore = `{"from_snapshot":"base","name":"new-machine"}`
+	request("POST", "/v1/restores", restore, "restore", 0, http.StatusAccepted, &resolved)
+	assertFixed := func(op registry.Operation, id string) {
+		t.Helper()
+		op, err := db.GetOperation(ctx, op.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body copyRequest
+		if err := json.Unmarshal(op.Request, &body); err != nil || body.SnapshotID != id {
+			t.Fatalf("restore request = %s, want snapshot %s (%v)", op.Request, id, err)
+		}
+		var pinned string
+		err = db.ReadDB().QueryRowContext(ctx, `SELECT snapshot_id FROM snapshot_pins
+			WHERE owner_kind='operation' AND owner_id=?`, op.ID).Scan(&pinned)
+		if err != nil || pinned != id {
+			t.Fatalf("restore pin = %s, want %s (%v)", pinned, id, err)
+		}
+	}
+	assertFixed(resolved, "snap_v1")
+	publish(staged, "snap_v2", "staged")
+	current("snap_v1", 2)
+	request("POST", "/v1/snapshot-names/base/current", `{"snapshot_version":"snap_v2"}`, "stale-promote", before.Revision-1, http.StatusConflict, nil)
+	var promote snapshots.Promotion
+	request("POST", "/v1/snapshot-names/base/current", `{"snapshot_version":"snap_v2"}`, "promote", before.Revision, http.StatusOK, &promote)
+	if !promote.Changed || promote.CurrentID != "snap_v2" {
+		t.Fatalf("promotion = %+v", promote)
+	}
+	request("POST", "/v1/snapshot-names/base/current", `{"snapshot_version":"snap_v2"}`, "promote-noop", promote.Revision, http.StatusOK, &promote)
+	if promote.Changed {
+		t.Fatalf("repeat promotion = %+v", promote)
+	}
+	publish(concurrent, "snap_v3", "revision_conflict")
+	current("snap_v2", 3)
+	var replay registry.Operation
+	request("POST", "/v1/restores", restore, "restore", 0, http.StatusAccepted, &replay)
+	if replay.ID != resolved.ID {
+		t.Fatalf("replayed restore %s, want %s", replay.ID, resolved.ID)
+	}
+	assertFixed(replay, "snap_v1")
+	var historical registry.Operation
+	request("POST", "/v1/restores", `{"snapshot_name":"base","snapshot_version":"snap_v1","name":"from-history"}`, "fixed", 0, http.StatusAccepted, &historical)
+	assertFixed(historical, "snap_v1")
+}

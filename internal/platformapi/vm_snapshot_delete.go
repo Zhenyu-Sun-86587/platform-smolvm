@@ -69,6 +69,7 @@ func (s *Server) deleteVMSnapshot(ctx context.Context, j *lifecycle.Job) error {
 		}
 		mark, err := tx.ExecContext(ctx, `UPDATE snapshots SET state='deleting',revision=revision+1
 			WHERE id=? AND revision=? AND state='ready'
+			AND NOT EXISTS(SELECT 1 FROM snapshot_names WHERE ready_snapshot_id=snapshots.id)
 			AND NOT EXISTS(SELECT 1 FROM snapshot_pins WHERE snapshot_id=?)
 			AND NOT EXISTS(SELECT 1 FROM operations WHERE kind IN ('vm_restore','vm_rollback','restore','rollback','snapshot_verify')
 				AND state NOT IN ('succeeded','failed','cancelled') AND json_extract(request_json,'$.snapshot_id')=?)`,

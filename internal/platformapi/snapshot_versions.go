@@ -1,0 +1,103 @@
+package platformapi
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+
+	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/lifecycle"
+	"sandbox-platform/internal/registry"
+	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/snapshots"
+)
+
+func (s *Server) snapshotVersionRoutes() {
+	s.route("GET /v1/snapshot-names/{name}/versions", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		if err := p.Authorize(auth.ActionRead, ""); err != nil {
+			return err
+		}
+		result, err := s.Snapshots.ListVersions(r.Context(), r.PathValue("name"))
+		if err != nil {
+			return err
+		}
+		return write(w, http.StatusOK, result)
+	})
+	s.route("POST /v1/snapshot-names/{name}/current", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		if err := p.Authorize(auth.ActionManage, ""); err != nil {
+			return err
+		}
+		expected, err := revision(r)
+		if err != nil {
+			return err
+		}
+		var req struct {
+			Version string `json:"snapshot_version"`
+		}
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+		return s.mutate(w, r, p, req, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+			result, err := snapshots.Promote(ctx, tx, r.PathValue("name"), req.Version, expected)
+			return registry.MutationResult{Response: lifecycle.JSON(result)}, snapshotUseError(err)
+		})
+	})
+}
+
+func snapshotUseError(err error) error {
+	if err == snapshots.ErrSnapshotRemote {
+		return &lifecycle.Failure{Code: "SNAPSHOT_ARCHIVED", Message: "unarchive this Snapshot version before using it"}
+	}
+	return err
+}
+
+func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v copyRequest, item snapshots.Snapshot) (registry.SnapshotRestore, error) {
+	resolved := registry.SnapshotRestore{Kind: "restore"}
+	if err := p.Authorize(auth.ActionManage, item.MachineID); err != nil {
+		return resolved, err
+	}
+	if err := item.RequireLocal(); err != nil {
+		return resolved, snapshotUseError(err)
+	}
+	if v.RequireCaptureMode == snapshots.CaptureVM && item.VM == nil {
+		return resolved, &lifecycle.Failure{Code: "CAPTURE_MODE_CONFLICT", Message: "this action requires a full VM state point"}
+	}
+	if item.VM == nil {
+		if v.VolumeRestorePolicy != "" || v.NetworkMode != "" {
+			return resolved, registry.ErrInvalid
+		}
+		if item.Content != "clean" {
+			return resolved, registry.ErrConflict
+		}
+		var manifest snapshots.Manifest
+		if err := json.Unmarshal(item.Manifest, &manifest); err != nil {
+			return resolved, err
+		}
+		resolved.TemplateID = manifest.TemplateID
+	} else {
+		if !validChildName(v.Name) || v.Disposition != "" || v.OldStatePolicy != "" ||
+			v.VolumeRestorePolicy != "" && v.VolumeRestorePolicy != rt.RestoreExact && v.VolumeRestorePolicy != rt.RestoreCloneConflicts ||
+			v.NetworkMode != "" && v.NetworkMode != "snapshot" {
+			return resolved, registry.ErrInvalid
+		}
+		if v.VolumeRestorePolicy == "" {
+			v.VolumeRestorePolicy = rt.RestoreCloneConflicts
+		}
+		route := registry.Binding{WorkerID: item.VM.WorkerID, LocalInstanceID: item.VM.LocalInstanceID,
+			RuntimeInstanceID: item.VM.RuntimeInstanceID, RuntimeBundleID: item.VM.RuntimeBundleID}
+		if err := s.requireStatePointProfile(ctx, route, rt.VMRestore); err != nil {
+			return resolved, err
+		}
+		template, spec, err := s.vmRestoreConfiguration(ctx, item)
+		if err != nil {
+			return resolved, err
+		}
+		resolved.Kind, resolved.TemplateID, resolved.MachineSpec = rt.VMRestore, template, spec
+		resolved.RuntimeInstanceID, resolved.DesiredPower = item.VM.RuntimeInstanceID, "running"
+		resolved.DefaultIdlePolicy = lifecycle.JSON(lifecycle.IdlePolicy{Enabled: false})
+	}
+	v.SnapshotID = item.ID
+	resolved.Request = lifecycle.JSON(v)
+	return resolved, nil
+}

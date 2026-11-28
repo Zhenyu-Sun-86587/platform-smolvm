@@ -216,6 +216,25 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 		}
 		return replay, true, nil
 	}
+	if r.ResolveSnapshotRestore != nil {
+		if r.Kind != "restore" || r.MachineID != "" {
+			return Operation{}, false, ErrInvalid
+		}
+		resolved, err := r.ResolveSnapshotRestore(ctx, tx)
+		if err != nil {
+			return Operation{}, false, err
+		}
+		if !oneOf(resolved.Kind, "restore", rt.VMRestore) {
+			return Operation{}, false, ErrInvalid
+		}
+		request, err = ensureJSON(resolved.Request, "{}")
+		if err != nil {
+			return Operation{}, false, err
+		}
+		bindingSpec = request
+		r.Kind, r.TemplateID, r.RuntimeInstanceID = resolved.Kind, resolved.TemplateID, resolved.RuntimeInstanceID
+		r.DesiredPower, r.MachineSpec, r.DefaultIdlePolicy = resolved.DesiredPower, resolved.MachineSpec, resolved.DefaultIdlePolicy
+	}
 	if r.ResolveCreateDefaults != nil {
 		if r.Kind != "create" {
 			return Operation{}, false, ErrInvalid
@@ -480,6 +499,11 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 			return Operation{}, false, err
 		}
 	}
+	if r.OnAccepted != nil {
+		if err := r.OnAccepted(ctx, tx, op); err != nil {
+			return Operation{}, false, err
+		}
+	}
 	machineIDs := make([]string, 0, len(locks))
 	for machineID := range locks {
 		machineIDs = append(machineIDs, machineID)
@@ -581,7 +605,7 @@ func (s *Store) TransitionTx(ctx context.Context, tx *sql.Tx, id string, r Trans
 	if r.ExpectedVersion != 0 && r.ExpectedVersion != op.Version {
 		return Operation{}, ErrOperationState
 	}
-	if !allowedTransition(op, r.State) && !verifiedForkCancellation(op, r) {
+	if !allowedTransition(op, r.State) && !verifiedForkCancellation(op, r) && !snapshotTransferCancellation(op, r) {
 		return Operation{}, fmt.Errorf("%w: %s to %s", ErrOperationState, op.State, r.State)
 	}
 	if r.Stage == "" {

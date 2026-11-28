@@ -4,6 +4,7 @@ package snapshots
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -293,6 +294,22 @@ func Export(dst io.Writer, dir string) error {
 // VerifyDirectory verifies the immutable manifest and checkpoint files in a
 // stored standalone artifact. Its keys must come from local operator trust.
 func VerifyDirectory(dir string, keys map[string]ed25519.PublicKey) (Artifact, error) {
+	return verifyDirectory(context.Background(), dir, keys)
+}
+
+type artifactVerificationReader struct {
+	context.Context
+	io.Reader
+}
+
+func (r artifactVerificationReader) Read(p []byte) (int, error) {
+	if err := r.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
+}
+
+func verifyDirectory(ctx context.Context, dir string, keys map[string]ed25519.PublicKey) (Artifact, error) {
 	var artifact Artifact
 	readMetadata := func(name string) ([]byte, error) {
 		f, err := os.Open(filepath.Join(dir, name))
@@ -338,7 +355,7 @@ func VerifyDirectory(dir string, keys map[string]ed25519.PublicKey) (Artifact, e
 	}
 	defer checkpoint.Close()
 	h := sha256.New()
-	length, err := io.Copy(h, checkpoint)
+	length, err := io.Copy(h, artifactVerificationReader{ctx, checkpoint})
 	if err != nil {
 		return artifact, err
 	}

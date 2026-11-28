@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import * as Dropdown from "@radix-ui/react-dropdown-menu"
-import type { Machine, Service, Snapshot, Task } from "../../sdk/typescript/src/index"
+import type { Machine, Service, Task } from "../../sdk/typescript/src/index"
+import type { SnapshotRecord } from "../../sdk/typescript/src/snapshot-versions"
 import { ArrowUpRight, Check, Globe2, Layers3, MapPin, Plus, Search, Upload, Zap } from "lucide-react"
 import { api, collection, fixtureScene, segment, useCollection } from "./api"
-import { bundleBound, Callout, fullStateBlock, label, time } from "./common"
+import { bundleBound, Callout, fullStateBlock, label, time, useRemote } from "./common"
 import { capabilityReason, fileDigest, Services, ServiceStatus, Snapshots, Tasks } from "./machine"
 import { machineHref } from "./routes"
 import { DocumentationLink } from "./features/catalog/DocumentationLink"
@@ -42,10 +43,10 @@ function SnapshotCatalog({ machines, actions, revision }: CatalogContext) {
   const [query, setQuery] = useState("")
   const [search, setSearch] = useState(false)
   const [region, setRegion] = useState("fra")
-  const snapshots = useCollection<Snapshot>("snapshots", revision)
+  const snapshots = useCollection<SnapshotRecord>("snapshots", revision)
   const current = (snapshots.items ?? []).filter(item =>
-    (state === "all" || item.state === state) &&
-    `${item.label ?? ""} ${item.snapshot_id} ${item.source_machine_id ?? ""}`.toLowerCase().includes(query.trim().toLowerCase())
+    (state === "all" || (item.residency === "remote" ? "archived" : item.state) === state) &&
+    `${item.snapshot_version?.name ?? ""} ${item.label ?? ""} ${item.snapshot_id} ${item.source_machine_id ?? ""}`.toLowerCase().includes(query.trim().toLowerCase())
   )
   function showImport() {
     actions.dialog({
@@ -100,6 +101,10 @@ function NewSnapshot({ machines, actions, close }: { machines: Machine[]; action
   const [source, setSource] = useState("")
   const [name, setName] = useState("")
   const [mode, setMode] = useState("")
+  const [staged, setStaged] = useState(false)
+  const control = useRemote<{ principal?: { scope?: { access?: string; machine_id?: string } } }>("control", 0)
+  const scope = control.data?.principal?.scope
+  const named = scope?.access === "manage" && !scope.machine_id
   const [busy, setBusy] = useState(false)
   const inFlight = useRef(false)
   const [error, setError] = useState<unknown>()
@@ -115,7 +120,8 @@ function NewSnapshot({ machines, actions, close }: { machines: Machine[]; action
     { value: "vm", label: "VM checkpoint", available: can.vm },
   ].filter(option => option.available)
   const selected = options.some(option => option.value === mode) ? mode : options[0]?.value
-  const capture = Boolean(name.trim() && selected && machine && !machine.operation_id)
+  const validName = !named || /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(name)
+  const capture = Boolean(name.trim() && validName && selected && machine && !machine.operation_id)
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -126,6 +132,7 @@ function NewSnapshot({ machines, actions, close }: { machines: Machine[]; action
     try {
       await actions.mutate(`machines/${segment(machine.machine_id)}/snapshots`, {
         label: name.trim(),
+        ...(named ? { name, staged } : {}),
         ...(selected === "vm" ? { capture_mode: "vm" } : { purpose: selected }),
         expected_generation: machine.binding_generation,
       }, { revision: machine.revision })
@@ -147,7 +154,8 @@ function NewSnapshot({ machines, actions, close }: { machines: Machine[]; action
         <option value="">Select a machine…</option>
         {machines.map(item => <option key={item.machine_id} value={item.machine_id}>{item.name}</option>)}
       </select></label>
-      <label>Snapshot name<input value={name} placeholder="e.g. base-image" disabled={busy} onChange={event => setName(event.target.value)} /></label>
+      <label>Snapshot name<input value={name} placeholder="e.g. base-image" disabled={busy} aria-invalid={!validName} onChange={event => setName(event.target.value)} /></label>
+      {named && <label><input type="checkbox" checked={staged} disabled={busy} onChange={event => setStaged(event.target.checked)} /> Keep the current version</label>}
       {options.length > 1 && <label>Capture type<select aria-label="Capture type" value={selected} disabled={busy} onChange={event => setMode(event.target.value)}>
         {options.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
       </select></label>}

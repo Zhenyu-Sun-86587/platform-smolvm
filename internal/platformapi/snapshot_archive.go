@@ -1,0 +1,301 @@
+package platformapi
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/lifecycle"
+	"sandbox-platform/internal/nodeproto"
+	"sandbox-platform/internal/registry"
+	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/runtime/workerclient"
+	"sandbox-platform/internal/snapshots"
+	"sandbox-platform/internal/storage"
+)
+
+func (s *Server) snapshotArchiveRoutes() {
+	for direction, kind := range map[string]string{"archive": registry.SnapshotArchive, "unarchive": registry.SnapshotUnarchive} {
+		s.Extra[kind] = s.transferSnapshot
+		s.route("POST /v1/snapshots/{snap}/"+direction, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+			if err := p.Authorize(auth.ActionManage, ""); err != nil {
+				return err
+			}
+			expected, err := revision(r)
+			if err != nil {
+				return err
+			}
+			var body struct{}
+			if err := decode(r, &body); err != nil {
+				return err
+			}
+			id := r.PathValue("snap")
+			request := struct {
+				ID       string `json:"snapshot_id"`
+				Revision int64  `json:"snapshot_revision"`
+			}{id, expected}
+			req := registry.AcceptRequest{Kind: kind, Heavy: true, OnAccepted: func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
+				if s.Snapshots.ArchiveProvider == nil {
+					return &lifecycle.Failure{Code: "ARCHIVE_NOT_CONFIGURED", Message: "snapshot archive storage is unavailable"}
+				}
+				return snapshots.ReserveTransfer(ctx, tx, op.ID, id, direction, expected)
+			}}
+			return s.accept(w, r, p, request, req)
+		})
+	}
+	s.route("GET /v1/operations/{op}/snapshot-transfer", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		if err := p.Authorize(auth.ActionRead, ""); err != nil {
+			return err
+		}
+		attempt, err := s.Snapshots.Transfer(r.Context(), r.PathValue("op"))
+		if err != nil {
+			return err
+		}
+		return write(w, http.StatusOK, attempt)
+	})
+}
+
+func (s *Server) transferSnapshot(ctx context.Context, j *lifecycle.Job) error {
+	catalog := s.Snapshots
+	attempt, err := catalog.Transfer(ctx, j.Op.ID)
+	if err != nil {
+		return err
+	}
+	item, err := catalog.Get(ctx, attempt.SnapshotID)
+	if err != nil {
+		return err
+	}
+	if attempt.State == "queued" || attempt.State == "running" {
+		if err := j.StageApply(ctx, attempt.Direction+"_transferring", "", func(ctx context.Context, tx *sql.Tx) error {
+			return snapshots.StartTransfer(ctx, tx, attempt)
+		}); err != nil {
+			return err
+		}
+		copyCtx, stop := context.WithCancel(ctx)
+		go s.watchSnapshotTransfer(copyCtx, stop, attempt)
+		commit, err := s.copySnapshotClosure(copyCtx, item, attempt)
+		watchErr := copyCtx.Err()
+		stop()
+		if watchErr != nil || errors.Is(err, registry.ErrOperationState) {
+			return errors.Join(watchErr, err)
+		}
+		if err != nil {
+			code := transferFailure(err)
+			if err := j.StageApply(ctx, "releasing_failed_transfer", "", func(ctx context.Context, tx *sql.Tx) error {
+				return snapshots.MarkTransferForCleanup(ctx, tx, attempt.ID, "aborting", code)
+			}); err != nil {
+				return err
+			}
+			attempt.State, attempt.ErrorCode = "aborting", code
+		} else {
+			if err := j.StageApply(ctx, attempt.Direction+"_committed", "", func(ctx context.Context, tx *sql.Tx) error {
+				return snapshots.CommitTransfer(ctx, tx, item, attempt, commit)
+			}); err != nil {
+				return err
+			}
+			item, err = catalog.Get(ctx, attempt.SnapshotID)
+			if err != nil {
+				return err
+			}
+			attempt.State = "committed"
+		}
+	}
+	if err := s.releaseSnapshotTransferPin(ctx, item, attempt); err != nil {
+		return err
+	}
+	return s.settleSnapshotTransfer(ctx, j, item, attempt)
+}
+
+func (s *Server) watchSnapshotTransfer(ctx context.Context, cancel context.CancelFunc, attempt snapshots.Transfer) {
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			current, err := s.Snapshots.Transfer(ctx, attempt.ID)
+			if err == nil && (current.Attempt != attempt.Attempt || current.State != "running") {
+				cancel()
+				return
+			}
+		}
+	}
+}
+
+func (s *Server) settleSnapshotTransfer(ctx context.Context, j *lifecycle.Job, item snapshots.Snapshot, attempt snapshots.Transfer) error {
+	finish := func(state string) func(context.Context, *sql.Tx) error {
+		return func(ctx context.Context, tx *sql.Tx) error {
+			return snapshots.FinishTransfer(ctx, tx, attempt.ID, state, attempt.ErrorCode)
+		}
+	}
+	switch attempt.State {
+	case "aborting":
+		fault := map[string]string{"code": attempt.ErrorCode, "message": transferMessages[attempt.ErrorCode]}
+		return j.Failed(ctx, registry.TransitionRequest{Effect: registry.EffectNone, Error: lifecycle.JSON(fault), Apply: finish("failed")})
+	case "cancelling":
+		_, err := s.DB.Transition(ctx, j.Op.ID, registry.TransitionRequest{
+			State: registry.Cancelled, Stage: "completed", Effect: registry.EffectNone, ExpectedVersion: j.Op.Version, Apply: finish("cancelled"),
+		})
+		return err
+	case "committed":
+		if err := s.Snapshots.EvictCommittedLocal(item, attempt); err != nil {
+			return err
+		}
+		result := struct {
+			SnapshotID        string     `json:"snapshot_id"`
+			Residency         string     `json:"residency"`
+			RemoteCommittedAt *time.Time `json:"remote_committed_at"`
+			TransferAttemptID string     `json:"transfer_attempt_id"`
+			storage.Ref
+		}{item.ID, item.Residency, item.RemoteCommittedAt, attempt.ID, item.Ref}
+		return j.Done(ctx, registry.TransitionRequest{Effect: registry.EffectApplied, Result: lifecycle.JSON(result), Apply: finish("succeeded")})
+	default:
+		return registry.ErrOperationState
+	}
+}
+
+func (s *Server) copySnapshotClosure(ctx context.Context, item snapshots.Snapshot, attempt snapshots.Transfer) (storage.Commit, error) {
+	catalog := s.Snapshots
+	progress := catalog.TransferProgress(ctx, attempt)
+	if catalog.ArchiveProvider == nil {
+		return storage.Commit{}, errArchiveNotConfigured
+	}
+	if attempt.Direction == "archive" {
+		if item.VM == nil {
+			return catalog.ArchivePortable(ctx, item, progress)
+		}
+		return s.archiveNativeSnapshot(ctx, item, attempt, progress)
+	}
+	if item.RemoteCommittedAt == nil {
+		return storage.Commit{}, storage.ErrMissing
+	}
+	commit := storage.Commit{Ref: item.Ref, RemoteCommittedAt: *item.RemoteCommittedAt}
+	if item.VM == nil {
+		return commit, catalog.EnsurePortableLocal(ctx, item, filepath.Join(catalog.Root, item.ID), progress)
+	}
+	if item.BundleDigest != item.VM.RuntimeBundleID || item.ReaderID != item.VM.StateReaderID {
+		return storage.Commit{}, storage.ErrIncompatible
+	}
+	if _, err := s.vmSnapshotWorker(ctx, item); err != nil {
+		return storage.Commit{}, err
+	}
+	// Native captures remain pinned on their original Worker. This publishes
+	// a checked management copy, preserving that Worker catalog and route.
+	parent := filepath.Join(catalog.Root, "native-archive")
+	if err := os.MkdirAll(parent, 0700); err != nil {
+		return storage.Commit{}, err
+	}
+	_, err := catalog.ArchiveProvider.EnsureLocal(ctx, item.Ref, filepath.Join(parent, item.ID), nil, progress)
+	return commit, err
+}
+
+func (s *Server) nativeSnapshotBackup(ctx context.Context, item snapshots.Snapshot) (workerclient.BackupControl, error) {
+	worker, err := s.vmSnapshotWorker(ctx, item)
+	if err != nil {
+		return nil, err
+	}
+	backup, ok := worker.(workerclient.BackupControl)
+	if !ok {
+		return nil, rt.ErrUnsupported
+	}
+	return backup, nil
+}
+
+func snapshotBackupID(item snapshots.Snapshot, attempt snapshots.Transfer) string {
+	return fmt.Sprintf("archive-%s-%d-%s", attempt.ID, attempt.Attempt,
+		nodeproto.BackupSuffix(item.VM.RuntimeInstanceID, item.VM.RuntimeBundleID))
+}
+
+func (s *Server) archiveNativeSnapshot(ctx context.Context, item snapshots.Snapshot, attempt snapshots.Transfer, progress storage.Progress) (storage.Commit, error) {
+	backup, err := s.nativeSnapshotBackup(ctx, item)
+	if err != nil {
+		return storage.Commit{}, err
+	}
+	vm := item.VM
+	var bundleManifest string
+	if err := s.DB.ReadDB().QueryRowContext(ctx, "SELECT manifest_json FROM runtime_bundles WHERE id=?", vm.RuntimeBundleID).Scan(&bundleManifest); err != nil {
+		return storage.Commit{}, err
+	}
+	selection := workerclient.BackupSelection{
+		ID: snapshotBackupID(item, attempt), Reader: vm.StateReaderID,
+		Captures:       []workerclient.BackupCapture{{CaptureID: vm.RuntimeCaptureID, OperationID: vm.OperationID, ManifestDigest: item.Hash}},
+		BundleManifest: json.RawMessage(bundleManifest),
+	}
+	pin, err := storage.PinClosure(ctx, backup, selection, vm.RuntimeBundleID)
+	if err != nil {
+		return storage.Commit{}, err
+	}
+	return s.Snapshots.ArchiveProvider.UploadClosure(ctx, pin.Manifest, pin, progress)
+}
+
+func (s *Server) releaseSnapshotTransferPin(ctx context.Context, item snapshots.Snapshot, attempt snapshots.Transfer) error {
+	if item.VM == nil || attempt.Direction != "archive" {
+		return nil
+	}
+	backup, err := s.nativeSnapshotBackup(ctx, item)
+	if err != nil {
+		if attempt.State != "committed" && (errors.Is(err, sql.ErrNoRows) || errors.Is(err, registry.ErrNotFound) || errors.Is(err, rt.ErrUnsupported)) {
+			return nil
+		}
+		return err
+	}
+	release, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	err = backup.ReleaseBackup(release, snapshotBackupID(item, attempt))
+	var fault *workerclient.Fault
+	if errors.Is(err, rt.ErrNotFound) || errors.As(err, &fault) && fault.Code == "E_NOT_FOUND" {
+		return nil
+	}
+	return err
+}
+
+var errArchiveNotConfigured = errors.New("snapshot archive storage is unavailable")
+
+var transferMessages = map[string]string{
+	"ARCHIVE_NOT_CONFIGURED":      "snapshot archive storage is unavailable",
+	"CLOSURE_MISSING":             "a required closure member is missing",
+	"CLOSURE_DIGEST_MISMATCH":     "a closure member differs from its required length or digest",
+	"CLOSURE_CONFLICT":            "a verified copy conflicts with the requested closure",
+	"CLOSURE_READER_INCOMPATIBLE": "the original Snapshot reader or Bundle is unavailable",
+	"CLOSURE_INVALID":             "the closure manifest is invalid",
+	"ARCHIVE_TRANSFER_FAILED":     "the closure transfer could not be completed",
+}
+
+func transferFailure(err error) string {
+	switch {
+	case errors.Is(err, errArchiveNotConfigured):
+		return "ARCHIVE_NOT_CONFIGURED"
+	case errors.Is(err, storage.ErrMissing), errors.Is(err, os.ErrNotExist), errors.Is(err, rt.ErrNotFound):
+		return "CLOSURE_MISSING"
+	case errors.Is(err, storage.ErrDigest):
+		return "CLOSURE_DIGEST_MISMATCH"
+	case errors.Is(err, storage.ErrConflict):
+		return "CLOSURE_CONFLICT"
+	case errors.Is(err, storage.ErrIncompatible), errors.Is(err, rt.ErrUnsupported):
+		return "CLOSURE_READER_INCOMPATIBLE"
+	case errors.Is(err, storage.ErrInvalid):
+		return "CLOSURE_INVALID"
+	}
+	var fault *workerclient.Fault
+	if errors.As(err, &fault) {
+		switch fault.Code {
+		case "E_NOT_FOUND":
+			return "CLOSURE_MISSING"
+		case "E_STATEPOINT_CORRUPT":
+			return "CLOSURE_DIGEST_MISMATCH"
+		case "E_IDEMPOTENCY_CONFLICT":
+			return "CLOSURE_CONFLICT"
+		case "E_CAPABILITY_UNSUPPORTED", "E_BUNDLE_UNAVAILABLE":
+			return "CLOSURE_READER_INCOMPATIBLE"
+		}
+	}
+	return "ARCHIVE_TRANSFER_FAILED"
+}

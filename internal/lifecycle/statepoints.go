@@ -374,6 +374,9 @@ func (j *Job) completeCheckpoint(ctx context.Context, point rt.StatePointProgres
 			if err != nil {
 				return err
 			}
+			if err := snapshots.CompleteVersion(ctx, tx, j.Op.ID, id, j.Binding.MachineID); err != nil {
+				return err
+			}
 			return registry.AppendEvent(ctx, tx, "snapshot", j.Binding.MachineID, j.Op.ID, map[string]string{"snapshot_id": id, "state": "ready"}, false)
 		}})
 }
@@ -485,8 +488,15 @@ func (j *Job) completeStatePointTarget(ctx context.Context, control rt.StatePoin
 			result["capture_configuration_status"] = configuration.Status
 		}
 	}
-	if rescue != nil || len(products) != 0 {
+	if rescue != nil || len(products) != 0 || j.Op.Kind == rt.VMRestore {
 		transition.Apply = func(ctx context.Context, tx *sql.Tx) error {
+			if j.Op.Kind == rt.VMRestore || j.Op.Kind == rt.VMRollback {
+				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO snapshot_pins(snapshot_id,owner_kind,owner_id,created_at)
+					SELECT snapshot_id,'binding',?,? FROM snapshot_pins WHERE owner_kind='operation' AND owner_id=?`,
+					j.Binding.ID, time.Now().UnixMilli(), j.Op.ID); err != nil {
+					return err
+				}
+			}
 			for _, product := range products {
 				if err := volumes.Apply(ctx, tx, product.VolumeRoute, product.Name, j.Op.MachineID, j.Binding.ID,
 					point.ProductAttachments[product.ID], "attach", product.VolumeObservation); err != nil {

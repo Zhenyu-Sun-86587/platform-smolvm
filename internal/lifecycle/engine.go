@@ -370,6 +370,14 @@ func (e *Engine) drive(parent context.Context, op registry.Operation) error {
 			}
 		}
 	}
+	// Archive transfers reconcile their durable storage attempt independently
+	// of a running or even extant source machine.
+	if registry.IsSnapshotTransfer(op.Kind) {
+		if fn := e.Extra[op.Kind]; fn != nil {
+			return fn(ctx, j)
+		}
+		return rt.ErrUnsupported
+	}
 	j.Runtime, err = e.ForBinding(j.Binding)
 	if op.Kind == "delete" && !bindingRuntime(j.Binding).Legacy() {
 		return j.driveSystemDelete(ctx, err)
