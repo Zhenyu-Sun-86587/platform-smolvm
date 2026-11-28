@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+
+account=sandbox-desktop
+export DISPLAY=:54
+export XAUTHORITY=/run/sandbox-desktop/Xauthority
+export XDG_RUNTIME_DIR=/run/sandbox-desktop/session
+if [ "$#" -ne 1 ] || [ "$(id -u)" -ne 0 ]; then
+    exit 2
+fi
+systemctl start sandbox-desktop.service
+for attempt in $(seq 1 120); do
+    if [ -s "$XDG_RUNTIME_DIR/bus-address" ] && xrandr --current >/dev/null 2>&1 &&
+        ss -H -ltn 'sport = :5900' | read -r listener; then
+        exec runuser -u "$account" -- env SHELL=/bin/sh /usr/bin/python3 /usr/local/libexec/sandbox-desktop.py "$1"
+    fi
+    sleep 0.1
+done
+exit 1

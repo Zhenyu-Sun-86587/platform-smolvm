@@ -25,6 +25,8 @@ type desktopSession struct {
 	Generation int64     `json:"binding_generation"`
 	Epoch      int64     `json:"execution_epoch"`
 	State      string    `json:"state"`
+	Profile    string    `json:"desktop_profile,omitempty"`
+	EndReason  string    `json:"end_reason,omitempty"`
 	Revision   int64     `json:"revision"`
 	Expires    time.Time `json:"expires_at"`
 	leaseOwner string
@@ -34,15 +36,17 @@ type desktopSession struct {
 }
 
 const desktopSessions = `SELECT d.id,l.machine_id,d.service_id,d.lease_id,d.binding_id,l.binding_generation,
-	d.execution_epoch,l.state,l.revision,l.expires_at,l.principal_id,d.credential_id,d.service_revision,l.worker_revision
-	FROM desktop_sessions d JOIN leases l ON l.id=d.lease_id`
+	d.execution_epoch,l.state,l.revision,l.expires_at,l.principal_id,d.credential_id,d.service_revision,l.worker_revision,
+	COALESCE(json_extract(t.spec_json,'$.desktop_profile'),''),d.end_reason
+	FROM desktop_sessions d JOIN leases l ON l.id=d.lease_id
+	JOIN machines m ON m.id=l.machine_id JOIN templates t ON t.id=m.template_id`
 
 func readDesktopSession(row row) (desktopSession, error) {
 	var session desktopSession
 	var expires int64
 	err := row.Scan(&session.ID, &session.MachineID, &session.ServiceID, &session.LeaseID, &session.BindingID,
 		&session.Generation, &session.Epoch, &session.State, &session.Revision, &expires,
-		&session.leaseOwner, &session.credential, &session.serviceRev, &session.workerRev)
+		&session.leaseOwner, &session.credential, &session.serviceRev, &session.workerRev, &session.Profile, &session.EndReason)
 	session.Expires = time.UnixMilli(expires).UTC()
 	return session, err
 }
@@ -114,8 +118,8 @@ func (s *Server) createDesktopSession(w http.ResponseWriter, r *http.Request, p 
 				&binding.RuntimeInstanceID, &binding.RuntimeBundleID, &binding.RuntimeInstanceObjectID, &binding.IncarnationID, &binding.PowerState, &active); err != nil {
 			return registry.MutationResult{}, err
 		}
-		if desktopProfile != templates.DesktopSoftwareVNC {
-			return registry.MutationResult{}, &lifecycle.Failure{Code: "CAPABILITY_UNSUPPORTED", Message: "desktop sessions require the System software VNC profile"}
+		if !templates.HasDesktop(desktopProfile) {
+			return registry.MutationResult{}, &lifecycle.Failure{Code: "CAPABILITY_UNSUPPORTED", Message: "Desktop sessions require a System desktop profile"}
 		}
 		if machineRev != rev {
 			return registry.MutationResult{}, registry.ErrRevision
@@ -131,9 +135,13 @@ func (s *Server) createDesktopSession(w http.ResponseWriter, r *http.Request, p 
 		if err != nil {
 			return registry.MutationResult{}, err
 		}
-		if err := tx.QueryRowContext(ctx, `SELECT revision FROM services WHERE id=? AND machine_id=? AND enabled=1
-			AND kind='vnc' AND public_host IS NULL AND public_port IS NULL`, request.ServiceID, mid).Scan(&session.serviceRev); err != nil {
+		var guestPort int
+		if err := tx.QueryRowContext(ctx, `SELECT revision,guest_port FROM services WHERE id=? AND machine_id=? AND enabled=1
+			AND kind='vnc' AND public_host IS NULL AND public_port IS NULL`, request.ServiceID, mid).Scan(&session.serviceRev, &guestPort); err != nil {
 			return registry.MutationResult{}, err
+		}
+		if desktopProfile == templates.DesktopComputerUse && (guestPort != computerVNCGuestPort || binding.PowerState == registry.PowerStopped) {
+			return registry.MutationResult{}, &lifecycle.Failure{Code: "DESKTOP_NOT_READY", Message: "Start the machine and select its private VNC service on port 5900"}
 		}
 		if session.ID, err = registry.NewID("desk_"); err != nil {
 			return registry.MutationResult{}, err
@@ -142,12 +150,15 @@ func (s *Server) createDesktopSession(w http.ResponseWriter, r *http.Request, p 
 			return registry.MutationResult{}, err
 		}
 		now := time.Now().UTC()
-		session.MachineID, session.ServiceID = mid, request.ServiceID
+		session.MachineID, session.ServiceID, session.Profile = mid, request.ServiceID, desktopProfile
 		session.leaseOwner, session.credential = p.ID, p.CredentialID
 		session.State, session.Revision, session.Expires = "active", 1, now.Add(time.Duration(request.TTL)*time.Second)
 		if managed {
 			err := s.createDesktopIntent(ctx, tx, session, binding, controlEpoch, request.TTL, false)
 			return registry.MutationResult{Response: lifecycle.JSON(map[string]string{"desktop_session_id": session.ID})}, err
+		}
+		if session.Profile == templates.DesktopComputerUse {
+			return registry.MutationResult{}, &lifecycle.Failure{Code: "CAPABILITY_UNSUPPORTED", Message: "Computer Use requires an execution-scoped Worker"}
 		}
 		if session.Epoch < 1 {
 			return registry.MutationResult{}, &lifecycle.Failure{Code: "CAPABILITY_UNSUPPORTED", Message: "the historical desktop contract requires an execution"}
@@ -161,7 +172,7 @@ func (s *Server) createDesktopSession(w http.ResponseWriter, r *http.Request, p 
 			fmt.Sprintf("%x", sha256.Sum256([]byte(secret))), session.Expires.UnixMilli(), session.State, 1); err != nil {
 			return registry.MutationResult{}, err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO desktop_sessions VALUES (?,?,?,?,?,?,?,?,?)`, session.ID, session.LeaseID,
+		if _, err := tx.ExecContext(ctx, `INSERT INTO desktop_sessions (id,lease_id,service_id,service_revision,binding_id,execution_epoch,credential_id,control_epoch,created_at) VALUES (?,?,?,?,?,?,?,?,?)`, session.ID, session.LeaseID,
 			session.ServiceID, session.serviceRev, session.BindingID, session.Epoch, p.CredentialID, controlEpoch, now.UnixMilli()); err != nil {
 			return registry.MutationResult{}, err
 		}
@@ -187,13 +198,18 @@ func (s *Server) createDesktopSession(w http.ResponseWriter, r *http.Request, p 
 }
 
 func (s *Server) requiresDesktopSession(ctx context.Context, v service) (bool, error) {
-	if v.Protocol != "vnc" {
+	if v.Protocol != "vnc" && v.GuestPort != computerVNCGuestPort {
 		return false, nil
 	}
-	var enabled bool
-	err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM machines m JOIN templates t ON t.id=m.template_id
-		WHERE m.id=? AND m.deleted_at IS NULL AND json_extract(t.spec_json,'$.desktop_profile')=?)`, v.MachineID, templates.DesktopSoftwareVNC).Scan(&enabled)
-	return enabled, err
+	profile, err := s.desktopProfile(ctx, v.MachineID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return v.Protocol == "vnc" && templates.HasDesktop(profile) ||
+		v.GuestPort == computerVNCGuestPort && profile == templates.DesktopComputerUse, nil
 }
 
 func (s *Server) desktopFor(ctx context.Context, id string, p auth.Principal) (desktopSession, error) {
@@ -260,6 +276,7 @@ func (s *Server) closeDesktopSession(w http.ResponseWriter, r *http.Request, p a
 	if err != nil {
 		return err
 	}
+	s.cancelDesktopTunnel(session.ID)
 	if err := s.releaseDesktopProtection(r.Context(), session.ID); err != nil {
 		return err
 	}
@@ -319,5 +336,29 @@ func (s *Server) desktopTunnel(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if session.Profile == templates.DesktopComputerUse {
+		ctx, cancel := context.WithCancel(r.Context())
+		stream := &desktopTunnelCancellation{cancel: cancel}
+		key := "desktop-tunnel:" + id
+		if _, exists := s.leaseDeliveries.LoadOrStore(key, stream); exists {
+			cancel()
+			return &lifecycle.Failure{Code: "DESKTOP_VIEWER_ACTIVE", Message: "This desktop session already has a viewer"}
+		}
+		defer func() {
+			cancel()
+			s.leaseDeliveries.CompareAndDelete(key, stream)
+		}()
+		r = r.WithContext(ctx)
+	}
 	return s.tunnelAuthorized(w, r, v, p, func(ctx context.Context) error { return s.verifyDesktop(ctx, id, p) })
+}
+
+type desktopTunnelCancellation struct {
+	cancel context.CancelFunc
+}
+
+func (s *Server) cancelDesktopTunnel(id string) {
+	if stream, found := s.leaseDeliveries.LoadAndDelete("desktop-tunnel:" + id); found {
+		stream.(*desktopTunnelCancellation).cancel()
+	}
 }

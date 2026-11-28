@@ -2394,6 +2394,7 @@ paths:
       - {$ref: '#/components/parameters/FileV2ControlEpoch'}
       - {$ref: '#/components/parameters/OptionalRevision'}
       - {$ref: '#/components/parameters/CSRF'}
+      - {$ref: '#/components/parameters/DesktopDropSession'}
       - {name: X-File-Size, in: header, schema: {type: integer, format: int64, minimum: 0}}
       - {name: X-Content-SHA256, in: header, required: true, schema: {type: string, pattern: '^[0-9a-f]{64}$'}}
       requestBody:
@@ -2449,6 +2450,7 @@ paths:
       - {$ref: '#/components/parameters/FileV2ControlEpoch'}
       - {$ref: '#/components/parameters/OptionalRevision'}
       - {$ref: '#/components/parameters/CSRF'}
+      - {$ref: '#/components/parameters/DesktopDropSession'}
       - {name: X-File-Size, in: header, schema: {type: integer, format: int64, minimum: 0}}
       - {name: X-Content-SHA256, in: header, required: true, schema: {type: string, pattern: '^[0-9a-f]{64}$'}}
       requestBody:
@@ -2802,6 +2804,7 @@ paths:
     post:
       operationId: create_desktop_session
       summary: Create an execution-scoped desktop session and activity lease
+      description: For computer-use-v1, a fresh session takes over from the active viewer on the same execution.
       parameters:
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
@@ -2884,6 +2887,160 @@ paths:
       - {name: session, in: path, required: true, schema: {type: string}}
       responses:
         '101': {description: WebSocket upgrade using the sandbox.rfb.v1 subprotocol}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/computer/display:
+    get:
+      operationId: get_computer_display
+      summary: Read the current execution, display generation and size
+      parameters:
+      - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ComputerDisplay'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/computer/apps:
+    get:
+      operationId: list_computer_apps
+      summary: List the Guest desktop applications
+      parameters:
+      - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ComputerApps'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/computer/drop-target:
+    get:
+      operationId: get_computer_drop_target
+      summary: Read the current file manager directory and desktop home
+      parameters:
+      - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ComputerDropTarget'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/computer/screenshot:
+    post:
+      operationId: capture_computer_screenshot
+      summary: Capture the active Guest framebuffer
+      parameters:
+      - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+      - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ComputerScreenshotOptions'}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ComputerScreenshot'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/computer/actions:
+    post:
+      operationId: send_computer_action
+      summary: Deliver one execution-scoped input and retain its original receipt
+      description: Reuse the action ID to read the existing receipt. After an unknown outcome, inspect the display before issuing another input.
+      parameters:
+      - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+      - {$ref: '#/components/parameters/FileV2ControlEpoch'}
+      - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ComputerActionRequest'}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ComputerActionReceipt'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/computer/actions/{action}:
+    get:
+      operationId: get_computer_action
+      summary: Read the original Computer action receipt
+      parameters:
+      - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+      - {name: action, in: path, required: true, schema: {type: string, minLength: 1}}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ComputerActionReceipt'}
+        default: {$ref: '#/components/responses/Error'}
+  /desktop-sessions/{session}/renew:
+    post:
+      operationId: renew_desktop_session
+      summary: Extend the active viewer lease
+      parameters:
+      - {name: session, in: path, required: true, schema: {type: string, minLength: 1}}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DesktopViewerRenewal'}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DesktopSession'}
+        default: {$ref: '#/components/responses/Error'}
+  /desktop-sessions/{session}/display:
+    post:
+      operationId: resize_desktop_viewer
+      summary: Resize as the active viewer when the display is unheld
+      parameters:
+      - {name: session, in: path, required: true, schema: {type: string, minLength: 1}}
+      - {$ref: '#/components/parameters/FileV2ControlEpoch'}
+      - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ComputerViewerResize'}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ComputerDisplay'}
+        default: {$ref: '#/components/responses/Error'}
+  /desktop-sessions/{session}/apps:
+    post:
+      operationId: launch_desktop_viewer_app
+      summary: Launch a Guest app as the active viewer
+      parameters:
+      - {name: session, in: path, required: true, schema: {type: string, minLength: 1}}
+      - {$ref: '#/components/parameters/FileV2ControlEpoch'}
+      - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ComputerAppSelection'}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ComputerAppSelection'}
         default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/services:
     get:
@@ -4609,6 +4766,11 @@ components:
       in: header
       schema: {type: string}
       description: When present, the epoch must match the current control epoch.
+    DesktopDropSession:
+      name: X-Desktop-Session
+      in: header
+      schema: {type: string, minLength: 1, maxLength: 128}
+      description: Active computer-use-v1 viewer for the current credential, machine and execution. The upload must target the current file manager directory or desktop home fallback. Requires the desktop_owner Guest capability and a directory owned by the desktop account. Desktop tar input accepts only directories and regular files.
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -5971,7 +6133,7 @@ components:
         boot_mode: {$ref: '#/components/schemas/BootMode'}
         memory_fork_profile: {type: string, enum: [kernel_cow_anon_v1], description: Requested RAM layout for a cold System launch.}
         live_compute_growth: {type: boolean}
-        desktop_profile: {const: software-vnc-v1}
+        desktop_profile: {type: string, enum: [software-vnc-v1, computer-use-v1]}
         task_metadata_status: {type: string, enum: [complete, unavailable, stale]}
         network: {$ref: '#/components/schemas/MachineNetwork'}
         resources: {$ref: '#/components/schemas/ResourcePatch'}
@@ -6155,6 +6317,149 @@ components:
         bytes_transferred: {type: integer, minimum: 0}
         error_code: {type: string}
         updated_at: {type: string, format: date-time}
+    ComputerIdentity:
+      type: object
+      required: [binding_generation, execution_epoch, display_generation]
+      properties:
+        binding_generation: {type: integer, format: int64, minimum: 1}
+        execution_epoch: {type: integer, format: int64, minimum: 1}
+        display_generation: {type: integer, format: int64, minimum: 1}
+    ComputerDisplay:
+      allOf:
+      - {$ref: '#/components/schemas/ComputerIdentity'}
+      - type: object
+        required: [width, height, held]
+        properties:
+          width: {type: integer, minimum: 1, maximum: 5120}
+          height: {type: integer, minimum: 1, maximum: 2880}
+          held: {type: boolean}
+    ComputerApps:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: {type: string}
+              name: {type: string}
+              icon: {type: string}
+    ComputerDropTarget:
+      type: object
+      required: [home]
+      properties:
+        directory: {type: string, description: Current directory of the visible Guest file manager when available.}
+        home: {type: string, description: Fallback home of the desktop account.}
+    ComputerScreenshotOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        format: {type: string, enum: [png, jpeg, webp], default: png}
+        scale: {type: number, minimum: 0.01, maximum: 2}
+        crop: {$ref: '#/components/schemas/ComputerRectangle'}
+    ComputerRectangle:
+      type: object
+      required: [x, y, width, height]
+      properties:
+        x: {type: integer, minimum: 0}
+        y: {type: integer, minimum: 0}
+        width: {type: integer, minimum: 1}
+        height: {type: integer, minimum: 1}
+    ComputerPoint:
+      type: object
+      required: [x, y]
+      properties:
+        x: {type: integer}
+        y: {type: integer}
+    ComputerScreenshot:
+      allOf:
+      - {$ref: '#/components/schemas/ComputerIdentity'}
+      - type: object
+        required: [data, format, width, height, transform]
+        properties:
+          data: {type: string, contentEncoding: base64}
+          format: {type: string, enum: [png, jpeg, webp]}
+          width: {type: integer, minimum: 1}
+          height: {type: integer, minimum: 1}
+          transform:
+            allOf:
+            - {$ref: '#/components/schemas/ComputerRectangle'}
+            - type: object
+              required: [source_width, source_height]
+              properties:
+                source_width: {type: integer, minimum: 1}
+                source_height: {type: integer, minimum: 1}
+    ComputerActionRequest:
+      allOf:
+      - {$ref: '#/components/schemas/ComputerIdentity'}
+      - type: object
+        required: [action_id, action]
+        properties:
+          action_id: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'}
+          action:
+            type: object
+            required: [type]
+            additionalProperties: false
+            properties:
+              type: {type: string, enum: [click, move, down, up, drag, scroll, type, key, wait, cursor, hold, release, launch]}
+              x: {type: integer}
+              y: {type: integer}
+              to_x: {type: integer}
+              to_y: {type: integer}
+              path: {type: array, maxItems: 128, items: {$ref: '#/components/schemas/ComputerPoint'}}
+              button: {type: string, enum: [left, middle, right]}
+              count: {type: integer, minimum: 1, maximum: 3}
+              direction: {type: string, enum: [up, down, left, right]}
+              amount: {type: integer, minimum: 1, maximum: 100}
+              text: {type: string}
+              key: {type: string, maxLength: 128}
+              modifiers: {type: array, maxItems: 4, items: {type: string}}
+              duration_ms: {type: integer, minimum: 0, maximum: 10000}
+              width: {type: integer, minimum: 320, maximum: 5120, default: 1280}
+              height: {type: integer, minimum: 200, maximum: 2880, default: 800}
+              id: {type: string, description: Application ID from the Guest launcher.}
+          screenshot: {$ref: '#/components/schemas/ComputerScreenshotOptions'}
+          delay_ms: {type: integer, minimum: 0, maximum: 10000}
+    ComputerActionReceipt:
+      allOf:
+      - {$ref: '#/components/schemas/ComputerIdentity'}
+      - type: object
+        required: [action_id, status]
+        properties:
+          action_id: {type: string}
+          status: {type: string, enum: [sent, completed, failed, unknown]}
+          display: {$ref: '#/components/schemas/ComputerDisplay'}
+          cursor: {$ref: '#/components/schemas/ComputerPoint'}
+          screenshot: {$ref: '#/components/schemas/ComputerScreenshot'}
+          error: {$ref: '#/components/schemas/ComputerIssue'}
+          screenshot_error: {$ref: '#/components/schemas/ComputerIssue'}
+    ComputerIssue:
+      type: object
+      required: [code, message]
+      properties:
+        code: {type: string}
+        message: {type: string}
+    DesktopViewerRenewal:
+      type: object
+      additionalProperties: false
+      properties:
+        ttl_seconds: {type: integer, minimum: 1, maximum: 86400}
+    ComputerViewerResize:
+      type: object
+      required: [width, height, display_generation]
+      additionalProperties: false
+      properties:
+        width: {type: integer, minimum: 320, maximum: 5120}
+        height: {type: integer, minimum: 200, maximum: 2880}
+        display_generation: {type: integer, format: int64, minimum: 1}
+    ComputerAppSelection:
+      type: object
+      required: [id]
+      additionalProperties: false
+      properties:
+        id: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'}
     DesktopSession:
       type: object
       required: [desktop_session_id, machine_id, service_id, lease_id, binding_id, binding_generation, execution_epoch, state, revision, expires_at]
@@ -6167,6 +6472,8 @@ components:
         binding_generation: {type: integer, minimum: 1}
         execution_epoch: {type: integer, minimum: 1}
         state: {type: string, enum: [active, suspect, released]}
+        desktop_profile: {type: string, enum: [software-vnc-v1, computer-use-v1]}
+        end_reason: {type: string, enum: [taken_over]}
         revision: {type: integer, minimum: 1}
         expires_at: {type: string, format: date-time}
     Service:
@@ -6371,6 +6678,7 @@ components:
         max_upload_bytes: {type: integer, format: int64, minimum: 0}
         max_download_bytes: {type: integer, format: int64, minimum: 0}
         max_archive_entries: {type: integer, minimum: 0}
+        desktop_owner: {const: true, description: The Guest supports verified desktop-owned staging for viewer uploads.}
         home: {type: string}
         home_bytes: {type: string, contentEncoding: base64}
     FileV2Operation:

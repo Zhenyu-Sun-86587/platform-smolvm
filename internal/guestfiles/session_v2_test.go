@@ -56,6 +56,24 @@ func TestSystemFileV2RequiresAdvertisedCapability(t *testing.T) {
 	}
 }
 
+func TestSystemFileV2DesktopDropDoesNotFallBackToRootWrite(t *testing.T) {
+	session := fakeAgentV2(t, allow, func(conn net.Conn) {
+		var unexpected [1]byte
+		if _, err := conn.Read(unexpected[:]); !errors.Is(err, io.EOF) {
+			t.Errorf("unadvertised desktop upload sent a request: %v", err)
+		}
+	})
+	sum := sha256.Sum256(nil)
+	_, err := session.WriteV2(V2Write{
+		Path: []byte("/home/sandbox-desktop/file"), SHA256: hex.EncodeToString(sum[:]),
+		Overwrite: "reject", DesktopOwner: true,
+	}, bytes.NewReader(nil), nil)
+	var capability *rt.CapabilityError
+	if !errors.As(err, &capability) || capability.Capability != CapabilityDesktopDrop {
+		t.Fatalf("desktop drop on an older agent = %v", err)
+	}
+}
+
 func TestSystemFileV2ZeroByteWriteVerifiesReceipt(t *testing.T) {
 	sum := sha256.Sum256(nil)
 	digest := hex.EncodeToString(sum[:])

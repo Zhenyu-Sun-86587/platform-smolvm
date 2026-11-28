@@ -99,7 +99,7 @@ func platformCatalog(ctx context.Context, db *sql.DB, out *catalogObservation) e
 		return err
 	}
 	if meta != version || (version != 1 && version != 2 && version != 1001 && version != 1002 &&
-		(version < 1005 || version > 1042)) {
+		(version < 1005 || version > 1043)) {
 		return errors.New("unexpected platform catalog schema")
 	}
 	if version <= 2 {

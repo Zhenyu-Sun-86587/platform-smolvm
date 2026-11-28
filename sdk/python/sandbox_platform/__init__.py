@@ -7,6 +7,17 @@ from .agent_sessions import (
 from ._wire import Event, Mutation, TERMINAL_OPERATIONS, item as _item
 from .async_client import AsyncClient
 from .client import Client
+from .computer import (
+    AsyncComputerResource, ComputerAction, ComputerActionOptions, ComputerApp, ComputerDisplay,
+    ComputerDropTarget, ComputerError, ComputerFence, ComputerPoint, ComputerReceipt, ComputerRect,
+    ComputerResource, ComputerScreenshot, ComputerScreenshotOptions, ComputerStep, ComputerStepResult,
+    ComputerTransform, screenshot_point,
+)
+from .computer_models import (
+    ClaudeComputerCall, ComputerSafetyCheck, OpenAIComputerCall, from_claude_computer_call,
+    from_openai_computer_call, to_claude_computer_result, to_claude_cursor_position,
+    to_openai_computer_screenshot,
+)
 from .errors import (
     OperationCancelledError, OperationError, OperationPartialError, OperationUnknownError, PlatformError,
     ProcessError, UnknownOutcomeError, WaitCancelled, WaitTimeout,

@@ -534,6 +534,7 @@ func (s *Server) routes() {
 	s.previewRoutes()
 	s.leaseRoutes()
 	s.desktopRoutes()
+	s.computerRoutes()
 	s.serviceRoutes()
 	s.machineIngressRoutes()
 	s.registerMachineNetworkPolicyRoutes()

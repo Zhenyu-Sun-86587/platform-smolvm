@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+umask 077
+# Helper processes join this same desktop session bus.
+printf '%s\n' "$DBUS_SESSION_BUS_ADDRESS" > "$XDG_RUNTIME_DIR/bus-address.new"
+mv "$XDG_RUNTIME_DIR/bus-address.new" "$XDG_RUNTIME_DIR/bus-address"
+# Debian Bullseye uses the boolean setting, newer Thunar uses the enum.
+xfconf-query -c thunar -p /misc-full-path-in-title -n -t bool -s true
+xfconf-query -c thunar -p /misc-window-title-style -n -t string -s THUNAR_WINDOW_TITLE_STYLE_FULL_PATH_WITH_THUNAR_SUFFIX
+xrdb -merge <<'XRESOURCES'
+*VT100.Translations: #override \n\
+    Ctrl <Key>v: insert-selection(CLIPBOARD)
+XRESOURCES
+exec openbox

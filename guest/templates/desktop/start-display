@@ -1,0 +1,40 @@
+#!/bin/bash
+set -euo pipefail
+
+account=sandbox-desktop
+export DISPLAY=:54
+export XAUTHORITY=/run/sandbox-desktop/Xauthority
+export XDG_RUNTIME_DIR=/run/sandbox-desktop/session
+export SHELL=/bin/sh
+install -d -m 0700 -o "$account" -g "$account" "$XDG_RUNTIME_DIR"
+touch "$XAUTHORITY"
+chmod 0600 "$XAUTHORITY"
+cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+xauth -f "$XAUTHORITY" add "$DISPLAY" MIT-MAGIC-COOKIE-1 "$cookie"
+# The restored Guest may get a different hostname while this X server is
+# still running. Let local X clients select the same private cookie by display.
+authority=$(xauth -f "$XAUTHORITY" nlist "$DISPLAY")
+test -n "$authority"
+printf '%s\n' "$authority" | sed 's/^..../ffff/' | xauth -f "$XAUTHORITY" nmerge -
+chown "$account:$account" "$XAUTHORITY"
+
+runuser -u "$account" -- /usr/bin/Xtigervnc "$DISPLAY" -geometry 1280x800 -depth 24 \
+    -auth "$XAUTHORITY" -nolisten tcp -noreset -rfbunixpath "$XDG_RUNTIME_DIR/geometry.sock" \
+    -rfbunixmode 0600 -SecurityTypes None -AlwaysShared &
+for ((tries=0; tries<100; tries++)); do
+    if xrandr --current >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.1
+done
+xrandr --current >/dev/null
+xset s off -dpms || true
+runuser -u "$account" -- env SHELL=/bin/sh dbus-run-session -- /usr/local/libexec/sandbox-desktop-session &
+gateway=$(ip -4 -o route show default | awk '$1 == "default" && $2 == "via" {print $3; exit}')
+test -n "$gateway"
+runuser -u "$account" -- x11vnc -norc -display "$DISPLAY" -auth "$XAUTHORITY" \
+    -rfbport 5900 -allow "$gateway" -forever -nevershared -clear_all -nopw -xrandr resize -noxrecord -noxfixes \
+    -desktop "Sandbox Desktop" &
+wait -n
+# No child should exit while the display service is active.
+exit 1

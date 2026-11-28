@@ -19,9 +19,10 @@ import (
 )
 
 const (
-	CapabilityV2 = "system-file-transfer-v2"
-	MaxV2Bytes   = 4 << 30
-	MaxV2Page    = 200
+	CapabilityV2          = "system-file-transfer-v2"
+	CapabilityDesktopDrop = "system-file-desktop-drop-v1"
+	MaxV2Bytes            = 4 << 30
+	MaxV2Page             = 200
 )
 
 type FilePath struct {
@@ -63,6 +64,7 @@ type V2Capabilities struct {
 	MaxUploadBytes    int64    `json:"max_upload_bytes"`
 	MaxDownloadBytes  int64    `json:"max_download_bytes"`
 	MaxArchiveEntries int      `json:"max_archive_entries"`
+	DesktopOwner      bool     `json:"desktop_owner,omitempty"`
 }
 
 type V2Receipt struct {
@@ -83,12 +85,13 @@ type V2Operation struct {
 }
 
 type V2Write struct {
-	Path      []byte `json:"path_bytes"`
-	Size      int64  `json:"size"`
-	SHA256    string `json:"sha256"`
-	Overwrite string `json:"overwrite"`
-	Follow    bool   `json:"follow"`
-	Archive   bool   `json:"archive"`
+	Path         []byte `json:"path_bytes"`
+	Size         int64  `json:"size"`
+	SHA256       string `json:"sha256"`
+	Overwrite    string `json:"overwrite"`
+	Follow       bool   `json:"follow"`
+	Archive      bool   `json:"archive"`
+	DesktopOwner bool   `json:"-"`
 }
 
 type v2Request struct {
@@ -136,6 +139,7 @@ func (s *Session) CapabilitiesV2() (V2Capabilities, error) {
 	}
 	out.Version = 2
 	out.Operations = []string{"list", "stat", "exists", "realpath", "read", "write", "archive", "mkdir", "remove", "copy", "rename", "cancel"}
+	out.DesktopOwner = out.DesktopOwner && s.desktopDrop
 	return out, nil
 }
 
@@ -304,7 +308,7 @@ func (s *Session) ReadV2(target []byte, offset int64, length *int64, archive boo
 func (s *Session) WriteV2(in V2Write, src io.Reader, progress func(int64)) (V2Receipt, error) {
 	var result V2Receipt
 	if ValidateV2Path(in.Path, in.Archive) != nil || in.Size < 0 || !ValidV2SHA256(in.SHA256) ||
-		!v2Overwrite(in.Overwrite) || in.Archive && in.Follow {
+		!v2Overwrite(in.Overwrite) || in.Follow && (in.Archive || in.DesktopOwner) {
 		return result, rt.ErrInvalid
 	}
 	if in.Size > MaxV2Bytes {
@@ -313,7 +317,17 @@ func (s *Session) WriteV2(in V2Write, src io.Reader, progress func(int64)) (V2Re
 	if err := s.startV2(); err != nil {
 		return result, s.v2BeforeCommit(err)
 	}
-	begin := v2Request{Operation: "write_begin", Path: in.Path, Size: in.Size, SHA256: in.SHA256,
+	operation := "write_begin"
+	if in.DesktopOwner {
+		if !s.desktopDrop {
+			return result, &rt.CapabilityError{Capability: CapabilityDesktopDrop, Status: rt.Capability{
+				Status: "unsupported", ReasonCode: "GUEST_DESKTOP_DROP_UNSUPPORTED",
+				Message: "This Guest Agent does not support desktop-owned uploads.",
+			}}
+		}
+		operation = "desktop_write_begin"
+	}
+	begin := v2Request{Operation: operation, Path: in.Path, Size: in.Size, SHA256: in.SHA256,
 		Overwrite: in.Overwrite, Follow: in.Follow, Archive: in.Archive}
 	reply, err := s.exchange(request{Method: "system_files_v2", V2: &begin}, frameLimit)
 	if err != nil {

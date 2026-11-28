@@ -1,27 +1,67 @@
 import { useEffect, useRef, useState } from "react"
-import { FolderClosed, Globe2, SquareTerminal } from "lucide-react"
+import { AppWindow, FolderClosed, Globe2, SquareTerminal } from "lucide-react"
 import * as Dialog from "@radix-ui/react-dialog"
+import type { ComputerApp } from "../../../../sdk/typescript/src/computer"
+import { Callout } from "../../common"
 import { Skeleton } from "../../ui"
 import styles from "./console.module.css"
 
-const apps = [
-  { name: "Browser", icon: Globe2 },
-  { name: "Terminal", icon: SquareTerminal },
-  { name: "Files", icon: FolderClosed },
+const fixtureApps = [
+  { id: "browser", name: "Browser" },
+  { id: "terminal", name: "Terminal" },
+  { id: "files", name: "Files" },
 ]
 
-export function DesktopLauncher({ open, onOpenChange, scene }: {
-  open: boolean; onOpenChange: (open: boolean) => void; scene: string
-}) {
+type LauncherProps = { open: boolean; onOpenChange: (open: boolean) => void } & (
+  { scene: string } |
+  { loadApps: (signal: AbortSignal) => Promise<ComputerApp[]>; startApp: (id: string, signal: AbortSignal) => Promise<unknown> }
+)
+
+function appIcon(app: ComputerApp) {
+  const name = (app.id + " " + app.name + " " + (app.icon ?? "")).toLowerCase()
+  if (/terminal|xterm/.test(name)) return SquareTerminal
+  if (/filemanager|file.manager|thunar|pcmanfm|\bfiles\b/.test(name)) return FolderClosed
+  if (/browser|firefox|chromium|chrome/.test(name)) return Globe2
+  return AppWindow
+}
+
+export function DesktopLauncher(props: LauncherProps) {
+  const { open, onOpenChange } = props
+  const scene = "scene" in props ? props.scene : undefined
+  const loadApps = "loadApps" in props ? props.loadApps : undefined
+  const startApp = "startApp" in props ? props.startApp : undefined
   const [search, setSearch] = useState(scene === "40" ? "no-match" : "")
   const [highlight, setHighlight] = useState(0)
   const [starting, setStarting] = useState("")
+  const [remote, setRemote] = useState<ComputerApp[]>()
+  const [error, setError] = useState<unknown>()
   const lastFocus = useRef<HTMLElement | null>(null)
-  const loading = scene === "34"
-  const matches = loading ? [] : apps.filter(app => app.name.toLowerCase().includes(search.toLowerCase().trim()))
+  const startRequest = useRef<AbortController | undefined>(undefined)
+  const loading = scene === "34" || Boolean(loadApps && !remote && !error)
+  const matches = loading ? [] : (scene ? fixtureApps : remote ?? []).filter(app => app.name.toLowerCase().includes(search.toLowerCase().trim()))
 
   useEffect(() => {
-    if (!starting) return
+    if (!open || !loadApps) return
+    const request = new AbortController()
+    setRemote(undefined)
+    setError(undefined)
+    setSearch("")
+    setHighlight(0)
+    void loadApps(request.signal).then(items => {
+      if (!request.signal.aborted) setRemote(items)
+    }, problem => {
+      if (!request.signal.aborted) setError(problem)
+    })
+    return () => {
+      request.abort()
+      startRequest.current?.abort()
+      startRequest.current = undefined
+      setStarting("")
+    }
+  }, [open, loadApps])
+
+  useEffect(() => {
+    if (!scene || !starting) return
     const timer = setTimeout(() => {
       setStarting("")
       if (scene !== "launcher-failed") onOpenChange(false)
@@ -29,20 +69,41 @@ export function DesktopLauncher({ open, onOpenChange, scene }: {
     return () => clearTimeout(timer)
   }, [starting, scene, onOpenChange])
 
+  async function start(app: ComputerApp) {
+    if (starting || startRequest.current) return
+    setStarting(app.id)
+    if (!startApp) return
+    setError(undefined)
+    const request = new AbortController()
+    startRequest.current = request
+    try {
+      await startApp(app.id, request.signal)
+      if (!request.signal.aborted) onOpenChange(false)
+    } catch (problem) {
+      if (!request.signal.aborted) setError(problem)
+    } finally {
+      if (startRequest.current === request) {
+        startRequest.current = undefined
+        setStarting("")
+      }
+    }
+  }
+
   return <Dialog.Root open={open} onOpenChange={onOpenChange}>
     <Dialog.Portal><Dialog.Overlay className={styles.launcherOverlay} />
-    <Dialog.Content className={styles.launcherModal} aria-describedby={undefined}
+    <Dialog.Content className={styles.launcherModal} data-live={Boolean(loadApps)} aria-describedby={undefined}
       onOpenAutoFocus={() => { lastFocus.current = document.activeElement as HTMLElement | null }}
       onCloseAutoFocus={event => { event.preventDefault(); lastFocus.current?.focus() }} onKeyDown={event => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "b") {
         event.preventDefault()
         event.stopPropagation()
         onOpenChange(false)
+        return
       }
       if (!matches.length || starting || event.target instanceof HTMLButtonElement && event.key === "Enter") return
       if (event.key === "ArrowRight" || event.key === "ArrowDown") setHighlight((highlight + 1) % matches.length)
       else if (event.key === "ArrowLeft" || event.key === "ArrowUp") setHighlight((highlight + matches.length - 1) % matches.length)
-      else if (event.key === "Enter") setStarting(matches[highlight % matches.length].name)
+      else if (event.key === "Enter") void start(matches[highlight % matches.length])
       else return
       event.preventDefault()
     }}>
@@ -51,11 +112,14 @@ export function DesktopLauncher({ open, onOpenChange, scene }: {
         onChange={event => { setSearch(event.target.value); setHighlight(0) }} />
       {loading ? <div className={styles.appGrid} role="status" aria-label="Loading apps">
         {[0, 1, 2, 3].map(index => <div className={styles.appPlaceholder} key={index}><Skeleton /><Skeleton /></div>)}
-      </div> : matches.length ? <div className={styles.appGrid}>{matches.map(({ name, icon: Icon }, index) =>
-        <button type="button" key={name} className={styles.appTile} data-highlighted={index === highlight} disabled={Boolean(starting)}
-          onMouseEnter={() => setHighlight(index)} onFocus={() => setHighlight(index)} onClick={() => setStarting(name)}>
-          <span className={styles.appIcon}><Icon size={20}/></span><span>{starting === name ? "Starting…" : name}</span>
-        </button>)}</div> : <p role="status">No matching apps.</p>}
+      </div> : matches.length ? <div className={styles.appGrid}>{matches.map((app, index) => {
+        const Icon = appIcon(app)
+        return <button type="button" key={app.id} className={styles.appTile} data-highlighted={index === highlight} disabled={Boolean(starting)}
+          onMouseEnter={() => setHighlight(index)} onFocus={() => setHighlight(index)} onClick={() => void start(app)}>
+          <span className={styles.appIcon}><Icon size={20}/></span><span>{starting === app.id ? "Starting…" : app.name}</span>
+        </button>
+      })}</div> : !error ? <p role="status">{remote?.length === 0 ? "No apps are available." : "No matching apps."}</p> : null}
+      <Callout error={error}/>
       {scene === "launcher-failed" && !starting && <p role="alert">The guest did not start the requested app.</p>}
     </Dialog.Content></Dialog.Portal>
   </Dialog.Root>

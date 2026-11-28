@@ -174,6 +174,7 @@ export interface FileDropOptions {
   overwrite?: FileOverwrite
   maxBytes?: number
   maxEntries?: number
+  desktopSession?: string
   revision?: number
   signal: AbortSignal
   intent: Mutation

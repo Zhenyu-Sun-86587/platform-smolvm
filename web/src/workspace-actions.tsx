@@ -234,7 +234,7 @@ export function ConnectDialog({ machine, actions, open, onOpenChange }: {
   machine: Machine; actions: Actions; open: boolean; onOpenChange: (open: boolean) => void
 }) {
   const { opening, error, openTerminal } = useTerminalLaunch(machine, actions, () => onOpenChange(false))
-  const desktop = machine.desktop_profile === "software-vnc-v1"
+  const desktop = (machine.desktop_profile === "software-vnc-v1" || machine.desktop_profile === "computer-use-v1")
   return <Modal open={open} onOpenChange={onOpenChange} busy={opening} size="md" className={consoleStyles.connectDialog}
     title={`Open ${machine.name}`} description="Pick how you want to get into this machine.">
     <div className={consoleStyles.connectBody}>
@@ -350,7 +350,7 @@ export function WorkspaceActions({
         <Button variant="outline" onClick={() => void quickTerminal.openTerminal()} disabled={quickTerminal.opening}>
           <SquareTerminal />{quickTerminal.opening ? "Opening…" : "Web terminal"}
         </Button>
-        {m.desktop_profile === "software-vnc-v1" && <Button variant="outline" asChild><a href={desktopHref(m.machine_id)}><Monitor />Desktop</a></Button>}
+        {(m.desktop_profile === "software-vnc-v1" || m.desktop_profile === "computer-use-v1") && <Button variant="outline" asChild><a href={desktopHref(m.machine_id)}><Monitor />Desktop</a></Button>}
         <Callout error={quickTerminal.error} />
       </div>}
       <ConnectDialog machine={m} actions={actions} open={connect} onOpenChange={changeConnect} />

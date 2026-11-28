@@ -90,7 +90,7 @@ export function MachineView({ tab, openWeb, ...context }: Context & { tab: strin
     </nav>
     {machine.blocked_reasons?.length ? <div className="blockers">{machine.blocked_reasons.map(reason => <span key={reason}>{label(reason)}</span>)}</div> : null}
     <div className={styles.content} key={machine.machine_id}>
-      {selected === "desktop" && machine.desktop_profile === "software-vnc-v1" ? <Suspense fallback={<p role="status">Loading desktop…</p>}><Desktop machine={machine} revision={context.revision} embedded /></Suspense>
+      {selected === "desktop" && (machine.desktop_profile === "software-vnc-v1" || machine.desktop_profile === "computer-use-v1") ? <Suspense fallback={<p role="status">Loading desktop…</p>}><Desktop machine={machine} revision={context.revision} embedded /></Suspense>
         : selected === "terminal" ? <Execs {...context} />
         : selected === "automations" ? <><Tasks {...context} initialTask={location.hash.split("/")[4]} /><details className={styles.more}><summary>Automatic machine lifecycle</summary><Activity {...context} policyOnly /></details></>
         : selected === "files" ? <Files {...context} />

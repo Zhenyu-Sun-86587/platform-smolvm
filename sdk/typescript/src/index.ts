@@ -6,6 +6,7 @@ import type { FollowEventsOptions, WaitOptions } from "./streaming.js"
 import { ExecsResource, FilesResource, MachinesResource, OperationsResource, TasksResource } from "./resources.js"
 import type { ExecSession, ExecSpec, PageOptions, PowerAction } from "./resources.js"
 import { FileSystemResource } from "./files.js"
+import { ComputerResource } from "./computer.js"
 import { SnapshotVersionsResource } from "./snapshot-versions.js"
 import { MachineBackupsResource, MachineStorageResource } from "./machine-storage.js"
 import { AgentSessionsResource } from "./agent-sessions.js"
@@ -18,6 +19,8 @@ export * from "./machine-storage.js"
 export * from "./files.js"
 export * from "./agent-sessions.js"
 export * from "./composio.js"
+export * from "./computer.js"
+export * from "./computer-models.js"
 export * from "./machine-spec.js"
 export type { ClientOptions, Fetcher } from "./transport.js"
 export type { FollowEventsOptions, WaitOptions } from "./streaming.js"
@@ -104,6 +107,7 @@ export interface RuntimeProfile {
   capabilities: Record<string, Capability>
 }
 export interface ActivityPolicy { allow_active_tasks?: boolean }
+export type DesktopProfile = "software-vnc-v1" | "computer-use-v1"
 export interface DesktopSession {
   desktop_session_id: string
   machine_id: string
@@ -115,6 +119,8 @@ export interface DesktopSession {
   state: "active" | "released" | "suspect"
   revision: number
   expires_at: string
+  desktop_profile?: DesktopProfile
+  end_reason?: string
 }
 export type MemoryForkBackend = "native" | "kernel_cow" | "auto"
 export type MemoryForkProfile = "kernel_cow_anon_v1"
@@ -334,7 +340,7 @@ export interface Machine extends Omit<CreateMachine, "lifecycle_policy" | "netwo
   network?: Required<NetworkSelection>
   machine_id: string
   worker_id?: string
-  desktop_profile?: "software-vnc-v1"
+  desktop_profile?: DesktopProfile
   spec?: { resources?: Resources }
   revision: number
   binding_generation: number
@@ -578,6 +584,7 @@ export class Client {
   private csrf?: string
   readonly machines = new MachinesResource(this)
   readonly composio = new ComposioResource(this)
+  readonly computer = new ComputerResource(this)
   readonly operations = new OperationsResource(this)
   readonly tasks = new TasksResource(this)
   readonly execs = new ExecsResource(this)
