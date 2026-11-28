@@ -196,7 +196,7 @@ func (s *diskState) view(dir string, r Request) (Response, error) {
 // event journals. Run summaries publish a turn delta when both boundaries
 // are available.
 func (s *diskState) summaryUsage(turn *Turn) json.RawMessage {
-	if s.Session.Harness != "codex" {
+	if s.Session.Harness == "claude" || s.Session.Harness == "antigravity" {
 		var values map[string]json.RawMessage
 		_ = json.Unmarshal(turn.Usage, &values)
 		counters := make(map[string]uint64)
