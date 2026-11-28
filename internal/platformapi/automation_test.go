@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -242,5 +243,99 @@ func TestAutomationSchedulerQueriesCurrentBindingPower(t *testing.T) {
 	ctx := context.Background()
 	if err := s.automationTick(ctx, ctx, *clock); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type automationProviderFunc func(context.Context, []byte, string, any, any) error
+
+func (fn automationProviderFunc) Invoke(ctx context.Context, key []byte, op string, input, output any) error {
+	return fn(ctx, key, op, input, output)
+}
+
+func TestAutomationScopedAuthorizationAndUnchangedTriggerReuse(t *testing.T) {
+	s, base, _ := automationFixture(t)
+	ctx := context.Background()
+	source := strings.Repeat("a", 64)
+	authorizations, upserts := 0, 0
+	remoteStatus := "INITIATED"
+	provider := automationProviderFunc(func(_ context.Context, key []byte, op string, input, output any) error {
+		if string(key) != "fixture-key" {
+			return fmt.Errorf("missing fixture project key")
+		}
+		switch op {
+		case "connection.authorize":
+			args := input.(map[string]string)
+			if args["alias"] != "second" || args["toolkit"] != "github" {
+				return fmt.Errorf("wrong authorization selector: %v", args)
+			}
+			authorizations++
+			return json.Unmarshal([]byte(`{"id":"ca_second","redirectURL":"https://oauth.example.invalid/github/second"}`), output)
+		case "connection.get":
+			value := map[string]string{"id": "ca_second", "toolkit": "github", "authConfigId": "ac_fixture", "status": remoteStatus}
+			return json.Unmarshal(lifecycle.JSON(value), output)
+		case "trigger_schema":
+			*output.(*composio.TriggerSchema) = composio.TriggerSchema{Slug: "GITHUB_EVENT", Toolkit: "github", Config: json.RawMessage(`{"type":"object"}`)}
+		case "trigger.upsert":
+			var spec map[string]any
+			if err := json.Unmarshal(lifecycle.JSON(input), &spec); err != nil {
+				return err
+			}
+			if spec["connectedAccountID"] != "ca_second" {
+				return fmt.Errorf("wrong trigger account: %v", spec["connectedAccountID"])
+			}
+			upserts++
+			*output.(*composio.ProviderTrigger) = composio.ProviderTrigger{ID: "tr_shared", Type: "webhook"}
+		default:
+			return fmt.Errorf("unexpected provider action %s", op)
+		}
+		return nil
+	})
+	s.automation.accounts = composio.New(s.DB, sealed.New(s.Config.StateDir), provider)
+	if _, err := s.automation.accounts.ConfigureProject(ctx, composio.ProjectConfig{APIKey: "fixture-key"}); err != nil {
+		t.Fatal(err)
+	}
+	run := base
+	run.EntryPath = "/workspace/nested.run.ts"
+	run.ID, run.JobKey, run.JobID = "arun_scoped", automation.JobID(run.MachineID, run.EntryPath), ""
+	run.State, run.SourceHash, run.Settled = "running", "", false
+	writeAutomationFixture(t, s, run, nil)
+	request := httptest.NewRequest(http.MethodPost, "/v1/guest/automation/fixture/preflight", nil)
+	preflight := automation.Preflight{SourceHash: source, Bindings: []automation.Dependency{{Toolkit: "github", Alias: "second"}}}
+	if err := s.preflightAutomation(httptest.NewRecorder(), request, run, preflight); err != nil {
+		t.Fatal(err)
+	}
+	job, err := automation.GetJob(ctx, s.DB.ReadDB(), run.JobKey)
+	if err != nil || job.State != "blocked" || len(job.Bindings) != 1 || job.Bindings[0].Alias != "second" ||
+		job.Bindings[0].AuthorizationURL != "https://oauth.example.invalid/github/second" {
+		t.Fatalf("wrong blocked job: %+v, %v", job.Job, err)
+	}
+	remoteStatus = "ACTIVE"
+	schema, err := s.automation.accounts.ResolveTriggerSchema(ctx, "github", "GITHUB_EVENT", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := automation.Registration{ID: "reg_1", Kind: "trigger", Toolkit: "github", Alias: "second", Slug: "GITHUB_EVENT", SchemaHash: schema.Hash, Config: json.RawMessage(`{}`)}
+	for generation := int64(1); generation <= 2; generation++ {
+		start := run
+		start.ID = fmt.Sprintf("arun_scoped_gen_%d", generation)
+		start.JobID, start.Generation, start.SourceHash = run.JobKey, generation, source
+		writeAutomationFixture(t, s, start, nil)
+		if err := s.preflightAutomation(httptest.NewRecorder(), request, start, preflight); err != nil {
+			t.Fatal(err)
+		}
+		start, err = automation.GetRun(ctx, s.DB.ReadDB(), start.ID)
+		if err != nil || len(start.Bindings) != 1 || start.Bindings[0].ConnectionID == "" {
+			t.Fatalf("unbound: %+v %v", start, err)
+		}
+		if err := s.settleAutomation(httptest.NewRecorder(), request, start, []automation.Registration{reg}, automation.SourceBundle{}); err != nil {
+			t.Fatal(err)
+		}
+		job, err = automation.GetJob(ctx, s.DB.ReadDB(), run.JobKey)
+		if err != nil || job.State != "background" || job.Generation != generation || len(job.Registrations) != 1 || job.Registrations[0].ProviderID != "tr_shared" {
+			t.Fatalf("wrong settled job: %+v, %v", job.Job, err)
+		}
+	}
+	if authorizations != 1 || upserts != 1 {
+		t.Fatalf("provider operations: %d authorizations, %d trigger creates", authorizations, upserts)
 	}
 }
