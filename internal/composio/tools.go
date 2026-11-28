@@ -119,13 +119,9 @@ func (c *Catalogue) version() error {
 		if !strings.EqualFold(trigger.Toolkit, c.Toolkit) || !catalogueSlug.MatchString(trigger.Slug) {
 			continue
 		}
-		trigger.Toolkit = c.Toolkit
-		trigger.Config, trigger.Payload = presentSchema(trigger.Config), presentSchema(trigger.Payload)
-		hash, err := schemaHash(trigger.Slug, trigger.Version, trigger.Config, trigger.Payload)
-		if err != nil {
+		if err := trigger.version(); err != nil {
 			return err
 		}
-		trigger.Hash = hash
 		triggers = append(triggers, trigger)
 	}
 	c.Triggers = triggers
@@ -159,6 +155,57 @@ func (tool *ToolSchema) version() error {
 	}
 	tool.Hash = hash
 	return nil
+}
+
+func (trigger *TriggerSchema) version() error {
+	trigger.Toolkit = strings.ToLower(trigger.Toolkit)
+	trigger.Config, trigger.Payload = presentSchema(trigger.Config), presentSchema(trigger.Payload)
+	hash, err := schemaHash(trigger.Slug, trigger.Version, trigger.Config, trigger.Payload)
+	if err != nil {
+		return err
+	}
+	trigger.Hash = hash
+	return nil
+}
+
+// ValidateTriggerConfig checks the current provider schema for a trusted job
+// registration. A stale generated manifest is rejected before provider writes.
+func (s *Service) ValidateTriggerConfig(ctx context.Context, toolkit, slug, expectedHash string, config json.RawMessage) error {
+	if !toolkitSlug.MatchString(toolkit) || !catalogueSlug.MatchString(slug) ||
+		(expectedHash != "" && !hexHash.MatchString(expectedHash)) {
+		return registry.ErrInvalid
+	}
+	var trigger TriggerSchema
+	if err := s.Invoke(ctx, "trigger_schema", map[string]string{"slug": slug}, &trigger); err != nil {
+		return err
+	}
+	if trigger.Slug != slug || !strings.EqualFold(trigger.Toolkit, toolkit) {
+		return registry.ErrNotFound
+	}
+	if err := trigger.version(); err != nil {
+		return err
+	}
+	if expectedHash != "" && trigger.Hash != expectedHash {
+		return ErrToolSchemaChanged
+	}
+	return validateTriggerJSON(trigger.Config, config)
+}
+
+// ValidatePayload checks a delivery against a pinned catalogue entry. A
+// missing payload schema leaves the payload unknown to the typed caller.
+func (trigger TriggerSchema) ValidatePayload(payload json.RawMessage) error {
+	return validateTriggerJSON(trigger.Payload, payload)
+}
+
+func validateTriggerJSON(schema, raw json.RawMessage) error {
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return registry.ErrInvalid
+	}
+	if len(schema) == 0 {
+		return nil
+	}
+	return validateSchema(schema, value)
 }
 
 func presentSchema(raw json.RawMessage) json.RawMessage {

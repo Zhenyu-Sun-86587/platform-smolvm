@@ -2,6 +2,7 @@ package composio
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -75,7 +76,10 @@ func writeTriggerFunctions(out *strings.Builder, c Catalogue, names []string) {
 	for i, trigger := range c.Triggers {
 		name := names[i]
 		fields, required := schemaFields(trigger.Config)
-		hasConfig := len(trigger.Config) > 0 && (len(fields) > 0 || mayHaveConfig(trigger.Config))
+		if !required && len(trigger.Config) > 0 {
+			required = errors.Is(validateSchema(trigger.Config, map[string]any{}), ErrInvalidToolInput)
+		}
+		hasConfig := len(trigger.Config) > 0 && (required || len(fields) > 0 || mayHaveConfig(trigger.Config))
 		base := fmt.Sprintf("    return register(%s, %s, ", quote(trigger.Slug), quote(trigger.Hash))
 		switch {
 		case !hasConfig:

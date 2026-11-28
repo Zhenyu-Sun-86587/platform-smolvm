@@ -100,6 +100,7 @@ test("pinned SDK pages GitHub schemas and executes exactly once on the selected 
   assert.deepEqual(catalogue.tools[0].output_schema, output);
   assert.deepEqual(catalogue.triggers[0].config_schema, commitEvent.config);
   assert.deepEqual(catalogue.triggers[0].payload_schema, commitEvent.payload);
+  assert.deepEqual(await toolOperations.trigger_schema(composio, { slug: commitEvent.slug }), catalogue.triggers[0]);
   assert.equal(seen[1].cursor, "second-page");
   assert.equal((await toolOperations.tool_schema(composio, { slug: listPullRequests.slug })).version, "20261116_01");
 
