@@ -1,7 +1,7 @@
 [Unit]
 Description=Sandbox software desktop
 After=systemd-user-sessions.service
-ConditionPathExists=/etc/X11/sandbox-desktop-xorg.conf
+ConditionPathExists=/usr/bin/Xtigervnc
 
 [Service]
 Type=simple

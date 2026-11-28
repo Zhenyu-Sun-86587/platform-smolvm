@@ -7,6 +7,8 @@ import math
 import os
 from pathlib import Path
 import re
+import socket
+import struct
 import subprocess
 import sys
 import time
@@ -82,33 +84,49 @@ def integer(value, low, high, name):
     return value
 
 
+def resize_framebuffer(width, height):
+    # Xtigervnc leaves its own RFB server on this private Unix socket.
+    # The Worker-facing x11vnc process only mirrors the X framebuffer.
+    version = b"RFB 003.008\n"
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(3)
+        connection.connect(str(RUNTIME / "geometry.sock"))
+        with connection.makefile("rb") as reply:
+            if reply.read(len(version)) != version:
+                raise Rejected("DISPLAY_SIZE_UNAVAILABLE", "Unsupported desktop geometry protocol")
+            connection.sendall(version)
+            security_count = reply.read(1)
+            if not security_count or 1 not in reply.read(security_count[0]):
+                raise Rejected("DISPLAY_SIZE_UNAVAILABLE", "The desktop geometry socket refused access")
+            connection.sendall(b"\x01")
+            if reply.read(4) != b"\x00" * 4:
+                raise Rejected("DISPLAY_SIZE_UNAVAILABLE", "The desktop geometry socket refused access")
+            connection.sendall(b"\x01")  # ClientInit with a shared session.
+            initial = reply.read(24)
+            if len(initial) != 24:
+                raise Rejected("DISPLAY_SIZE_UNAVAILABLE", "The desktop geometry response was incomplete")
+            name_size = int.from_bytes(initial[20:24], "big")
+            if name_size > 4096 or len(reply.read(name_size)) != name_size:
+                raise Rejected("DISPLAY_SIZE_UNAVAILABLE", "The desktop geometry response was invalid")
+            connection.sendall(struct.pack(">BxHi", 2, 1, -308))  # ExtendedDesktopSize.
+            connection.sendall(struct.pack(">BxHHBxIHHHHI", 251, width, height, 1,
+                                           0, 0, 0, width, height, 0))
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                if dimensions() == (width, height):
+                    return
+                time.sleep(0.05)
+    raise Rejected("DISPLAY_SIZE_UNAVAILABLE", "X11 refused the requested display dimensions")
+
+
 def set_display(display, width, height, held):
     if (width, height, held) == (display["width"], display["height"], display["held"]):
         return display
     if (width, height) != (display["width"], display["height"]):
-        mode = f"sandbox-{width}x{height}"
-        output = command("xrandr", "--current").decode("utf-8")
-        monitor = re.search(r"^(\S+) connected(?:\s|$)", output, re.MULTILINE)
-        if monitor is None:
-            raise Rejected("DISPLAY_SIZE_UNAVAILABLE", "X11 reported no connected display output")
-        connector = monitor[1]
-        if not re.search(rf"^\s+{mode}\s", output, re.MULTILINE):
-            htotal, vtotal = width + 160, height + 28
-            clock = f"{min(280, htotal * vtotal * 45 / 1000000):.3f}"
-            command("xrandr", "--newmode", mode, clock, str(width), str(width + 32),
-                    str(width + 64), str(htotal), str(height), str(height + 3),
-                    str(height + 9), str(vtotal), "+HSync", "-VSync")
-            command("xrandr", "--addmode", connector, mode)
-        command("xrandr", "--output", connector, "--mode", mode)
-        if dimensions() != (width, height):
-            raise Rejected("DISPLAY_SIZE_UNAVAILABLE", "X11 refused the requested display dimensions")
-        previous = f"sandbox-{display['width']}x{display['height']}"
-        if previous in output:
-            try:
-                command("xrandr", "--delmode", connector, previous)
-                command("xrandr", "--rmmode", previous)
-            except subprocess.SubprocessError:
-                pass
+        try:
+            resize_framebuffer(width, height)
+        except OSError as error:
+            raise Rejected("DISPLAY_SIZE_UNAVAILABLE", "The desktop geometry socket is unavailable") from error
     return save_display(dict(display, width=width, height=height, held=held,
                              generation=display["generation"] + 1))
 

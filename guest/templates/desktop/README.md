@@ -4,7 +4,7 @@ Prepare the Debian System image with the normal identity and Guest Agent compone
 Install the desktop packages in that root filesystem:
 
 ```sh
-apt-get install --no-install-recommends xserver-xorg-core xserver-xorg-video-dummy \
+apt-get install --no-install-recommends tigervnc-standalone-server \
     openbox x11vnc thunar xdotool xterm python3 python3-gi x11-xserver-utils \
     x11-utils xauth dbus-x11 libgtk-3-bin imagemagick fonts-dejavu-core xclip xfconf iproute2
 guest/templates/desktop/install.sh "$rootfs"
@@ -16,9 +16,10 @@ Import the resulting root image and register a System template with
 opening Desktop or using Computer Use. To inspect it from a provisioned Guest,
 run `printf '{}' | /usr/local/libexec/sandbox-desktop display`.
 
-The first managed request starts `sandbox-desktop.service`. The dummy Xorg
-server uses its X authentication cookie on display :54. Openbox, Thunar,
-XTerm, and x11vnc run as the non-login account `sandbox-desktop`.
+The first managed request starts `sandbox-desktop.service`. Xtigervnc uses
+an X authentication cookie on display :54 and a private Unix socket for
+framebuffer geometry. Xtigervnc, Openbox, Thunar, XTerm, and x11vnc all run
+as the non-login account `sandbox-desktop`.
 The VNC listener accepts the Worker router's IPv4 gateway address, and the
 platform checks the Desktop session and credential for the private tunnel.
 Guest managed execution continues to use root. The graphical user's home is

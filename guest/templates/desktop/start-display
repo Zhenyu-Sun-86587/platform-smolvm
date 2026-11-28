@@ -13,18 +13,16 @@ cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 xauth -f "$XAUTHORITY" add "$DISPLAY" MIT-MAGIC-COOKIE-1 "$cookie"
 chown "$account:$account" "$XAUTHORITY"
 
-/usr/lib/xorg/Xorg "$DISPLAY" -config /etc/X11/sandbox-desktop-xorg.conf \
-    -auth "$XAUTHORITY" -nolisten tcp -noreset -novtswitch -sharevts &
+runuser -u "$account" -- /usr/bin/Xtigervnc "$DISPLAY" -geometry 1280x800 -depth 24 \
+    -auth "$XAUTHORITY" -nolisten tcp -noreset -rfbunixpath "$XDG_RUNTIME_DIR/geometry.sock" \
+    -rfbunixmode 0600 -SecurityTypes None -AlwaysShared &
 for ((tries=0; tries<100; tries++)); do
     if xrandr --current >/dev/null 2>&1; then
         break
     fi
     sleep 0.1
 done
-monitor=$(xrandr --current | awk '$2 == "connected" {print $1; exit}')
-if [ -n "$monitor" ]; then
-    xrandr --output "$monitor" --mode 1280x800
-fi
+xrandr --current >/dev/null
 xset s off -dpms || true
 runuser -u "$account" -- env SHELL=/bin/sh dbus-run-session -- /usr/local/libexec/sandbox-desktop-session &
 gateway=$(ip -4 -o route show default | awk '$1 == "default" && $2 == "via" {print $3; exit}')
