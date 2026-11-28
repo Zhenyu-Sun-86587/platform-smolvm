@@ -3,6 +3,7 @@ import { PlatformError } from "./errors.js";
 import { checkedInteger, decodeBytes, observeUntil, query, retryRead } from "./streaming.js";
 import { pause } from "./transport.js";
 import { MachineSpecsResource } from "./machine-spec.js";
+import { suggestMachineName } from "./machine-name.js";
 import { guestSelfDeleteHeaders } from "./guest-self-delete.js";
 export class MachinesResource {
     client;
@@ -18,6 +19,51 @@ export class MachinesResource {
     get tasks() { return this.client.tasks; }
     get execs() { return this.client.execs; }
     get agents() { return this.client.agents; }
+    get automations() { return this.client.automations; }
+    get computer() { return this.client.computer; }
+    get ingress() { return this.client.ingress; }
+    get ports() { return this.client.ports; }
+    get proxies() { return this.client.proxies; }
+    get domains() { return this.client.domains; }
+    get networks() { return this.client.networks; }
+    get migrations() { return this.client.migrations; }
+    get checkpoints() { return this.client.snapshots; }
+    suggestName() { return suggestMachineName(); }
+    usage(id, signal) { return this.client.getMachineMetrics(id, signal); }
+    resources(id, signal) { return this.client.getMachineResources(id, signal); }
+    resize(id, patch, options) {
+        return this.client.configureResources(id, patch, options);
+    }
+    rename(id, name, options) {
+        return this.client.renameMachine(id, name, options);
+    }
+    clone(id, childName, options) {
+        return this.client.clone(id, childName, options);
+    }
+    waitReady(id, options) {
+        return observeUntil("machine readiness", id, signal => this.get(id, signal), value => value.power_state === "running" && value.guest_management_status === "ready", options);
+    }
+    lifecycle(id, signal) { return this.client.getLifecycleStatus(id, signal); }
+    setAutoSuspendTimeout(id, seconds, options) {
+        checkedInteger(seconds, "seconds", 0, 31536000);
+        return this.client.updateLifecyclePolicy(id, { auto_standby: seconds > 0, standby_after_seconds: seconds }, options);
+    }
+    setAutoHibernateTimeout(id, seconds, options) {
+        checkedInteger(seconds, "seconds", 0, 31536000);
+        return this.client.updateLifecyclePolicy(id, { auto_hibernate: seconds > 0, hibernate_after_seconds: seconds }, options);
+    }
+    setIdleIgnoreOutbound(id, enabled, options) {
+        return this.client.updateLifecyclePolicy(id, { activity: { protect_outbound_connections: !enabled } }, options);
+    }
+    setDeleteAfter(id, rule, expected, options) {
+        return this.spec.apply(id, { delete_after: rule }, expected, options);
+    }
+    setSSH(id, enabled, options) {
+        return this.ingress.configure(id, { ssh_enabled: enabled }, options);
+    }
+    setBotProtection(id, mode, options) {
+        return this.ingress.configure(id, { bot_protection: mode }, options);
+    }
     create(spec, options) { return this.client.createMachine(spec, options); }
     get(id, signal) { return this.client.getMachine(id, signal); }
     list(signal) { return this.client.listMachines(signal); }
@@ -52,6 +98,9 @@ export class OperationsResource {
         return this.client.waitOperationSuccess(id, options);
     }
     cancel(id, options) { return this.client.cancelOperation(id, options); }
+    reconcile(id, options) {
+        return this.client.mutate("operations/" + encodeURIComponent(id) + "/reconcile", {}, { ...options, method: "POST" });
+    }
 }
 const taskFinished = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 export class TasksResource {
@@ -147,6 +196,10 @@ export class FilesResource {
     constructor(client) {
         this.client = client;
     }
+    mkdir = (...args) => this.client.fs.mkdir(...args);
+    rename = (...args) => this.client.fs.rename(...args);
+    delete = (...args) => this.client.fs.remove(...args);
+    copy = (...args) => this.client.fs.copy(...args);
     get v2() { return this.client.fs; }
     list(id, path, signal) { return this.client.listFiles(id, path, signal); }
     listPage(id, path, options) {

@@ -18,7 +18,7 @@ export interface GuestClientOptions extends Omit<ClientOptions, "fetch"> {
   port?: number
   connectTimeoutMs?: number
   python?: string
-  /** Trusted attested relay transport. Default uses Linux AF_VSOCK through Python 3.8+. */
+  /** Trusted attested relay transport. Default uses Linux AF_VSOCK through Python 3.10+. */
   wire?: Fetcher
 }
 
@@ -60,11 +60,11 @@ interface GuestCredential { token: string; expires_at: string }
 function selector(url: URL, method: string, headers: Headers): GuestSelector | undefined {
   const [resource, id, suffix] = url.pathname.slice("/v1/".length).split("/").map(decodeURIComponent)
   if (resource === "operations" && id && method === "GET" && !suffix) return { operation_id: id }
-  if (resource === "tasks" && id && method === "GET") {
+  if (resource === "tasks" && id && (method === "GET" || suffix === "cancel" && method === "POST")) {
     const target = headers.get(targetHeader)
     if (!target) throw new PlatformError(0, {
       code: "CAPABILITY_UNSUPPORTED", capability: "guest.task",
-      message: "Use guestTask or guestTaskOutput with the attested task machine ID",
+      message: "Use guestTask, guestTaskOutput or cancelGuestTask with the attested task machine ID",
     })
     return { action: "machine.task", target_machine_id: target }
   }
@@ -75,7 +75,8 @@ function selector(url: URL, method: string, headers: Headers): GuestSelector | u
     return { action: "machine.delete", target_machine_id: headers.get(targetHeader) ?? undefined }
   }
   if (resource === "machines") {
-    if (!id) return { action: method === "POST" ? "machine.create" : "machine.list" }
+    if (!id && method === "POST") return { action: "machine.create" }
+    if (!id && method === "GET") return { action: "machine.list" }
     let action
     if ((!suffix && method === "DELETE") || (suffix === "stop" && method === "POST")) action = "delete"
     else if (!suffix && method === "GET") action = "read"
@@ -83,7 +84,7 @@ function selector(url: URL, method: string, headers: Headers): GuestSelector | u
     else if (suffix === "exec") action = "exec"
     else if (suffix === "tasks") action = "task"
     else if (suffix === "files") action = "files"
-    if (action) return { action: "machine." + action, target_machine_id: id }
+    if (action && id) return { action: "machine." + action, target_machine_id: id }
   }
   return undefined
 }
@@ -209,6 +210,13 @@ export class GuestClient extends Client {
     const output = await response.json() as { data_base64?: string; start: number; next: number; complete: boolean; gap: boolean }
     const { data_base64, ...metadata } = output
     return { ...metadata, bytes: decodeBytes(data_base64) }
+  }
+
+  async cancelGuestTask(machineId: string, taskId: string, graceSeconds = 5, options: WriteOptions = {}) {
+    checkedInteger(graceSeconds, "graceSeconds", 0, 300)
+    const revision = options.revision ?? (await this.getMachine(machineId, options.signal)).revision
+    return this.mutateJSON<Operation>(task(taskId) + "/cancel", { grace_seconds: graceSeconds },
+      { ...options, method: "POST", revision }, new Headers({ [targetHeader]: machineId }))
   }
 
   async recoverOperation(method: string, path: string, intent: Mutation, signal?: AbortSignal): Promise<Operation> {

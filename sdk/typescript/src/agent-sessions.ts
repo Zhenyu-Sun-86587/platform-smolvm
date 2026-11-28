@@ -30,6 +30,8 @@ export interface AgentSession {
   binding_generation: number
   execution_epoch?: number
   task_id?: string
+  source_device_id?: string
+  source_binding?: "bound" | "unbound"
   harness: string
   harness_version?: string
   provider_session_id?: string
@@ -181,6 +183,11 @@ export class AgentSessionsResource {
       ...spec, request_id: spec.request_id ?? options.intent?.key ?? crypto.randomUUID(),
       expected_generation: options.generation ?? current?.binding_generation,
     }, { ...options, revision: options.revision ?? current?.revision })
+  }
+
+  branch(machineId: string, forkOperationId: string, sourceSessionId: string,
+    spec: Omit<AgentStart, "fork_operation_id" | "source_session_id">, options?: MachineWriteOptions) {
+    return this.start(machineId, { ...spec, fork_operation_id: forkOperationId, source_session_id: sourceSessionId }, options)
   }
 
   request(sessionId: string, requestId: string, signal?: AbortSignal) {

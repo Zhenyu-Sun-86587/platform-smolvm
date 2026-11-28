@@ -24,6 +24,8 @@ export interface AgentSession {
     binding_generation: number;
     execution_epoch?: number;
     task_id?: string;
+    source_device_id?: string;
+    source_binding?: "bound" | "unbound";
     harness: string;
     harness_version?: string;
     provider_session_id?: string;
@@ -149,6 +151,7 @@ export declare class AgentSessionsResource {
     get(sessionId: string, signal?: AbortSignal): Promise<AgentSession>;
     byRequest(machineId: string, requestId: string, signal?: AbortSignal): Promise<AgentSession>;
     start(machineId: string, spec: AgentStart, options?: MachineWriteOptions): Promise<Operation>;
+    branch(machineId: string, forkOperationId: string, sourceSessionId: string, spec: Omit<AgentStart, "fork_operation_id" | "source_session_id">, options?: MachineWriteOptions): Promise<Operation>;
     request(sessionId: string, requestId: string, signal?: AbortSignal): Promise<AgentMessage>;
     send(sessionId: string, input: AgentSend, options?: WriteOptions): Promise<AgentMessage>;
     turn(sessionId: string, turnId: string, signal?: AbortSignal): Promise<AgentTurn>;

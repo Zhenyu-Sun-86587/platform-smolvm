@@ -55,6 +55,7 @@ export interface AccountSSHKey {
 export class AccountResource {
   constructor(private readonly client: Client) {}
   get(signal?: AbortSignal) { return this.client.get<PersonalAccount>("account", signal) }
+  usage(signal?: AbortSignal) { return this.client.getSystemMetrics(signal) }
   config(signal?: AbortSignal) { return this.client.get<AccountConfig>("account/config", signal) }
   sshKey(signal?: AbortSignal) { return this.client.get<AccountSSHKey>("account/ssh-key", signal) }
   linkSshKey(publicKey: string, options: Pick<WriteOptions, "intent" | "signal"> = {}) {

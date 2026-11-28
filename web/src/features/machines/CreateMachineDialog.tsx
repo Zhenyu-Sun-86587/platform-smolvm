@@ -3,6 +3,7 @@ import type { FormEvent } from "react"
 import { CircleHelp, RefreshCw } from "lucide-react"
 import { operation, PlatformError } from "../../../../sdk/typescript/src/index"
 import type { BootMode, Control, CreateMachine, Machine, MemoryForkProfile, Operation, PrivateNetwork, RuntimeProfile } from "../../../../sdk/typescript/src/index"
+import { suggestMachineName } from "../../../../sdk/typescript/src/machine-name"
 import { api, fixtureScene, useCollection } from "../../api"
 import { Callout, label, machinePowerState, networkModes, segment, useRemote } from "../../common"
 import type { Actions } from "../../main"
@@ -18,12 +19,6 @@ type Template = {
   spec?: { boot_mode?: BootMode }
 }
 const presetCPUs = [1, 2, 4, 8]
-const adjectives = ["amber", "bright", "calm", "clear", "quiet", "silver"]
-const nouns = ["cedar", "cloud", "field", "lake", "pine", "river"]
-const suggestName = () => {
-  const suffix = crypto.getRandomValues(new Uint16Array(3))
-  return `${adjectives[suffix[0] % adjectives.length]}-${nouns[suffix[1] % nouns.length]}-${suffix[2].toString(36)}`
-}
 const encoder = new TextEncoder()
 const positiveInteger = (value: number) => Number.isSafeInteger(value) && value > 0
 const supports = (profile: RuntimeProfile | undefined, key: string) =>
@@ -78,7 +73,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, cl
     matchingNetworks.findIndex(item => item.network_id === network.network_id) === index)
 
   const [name, setName] = useState(() =>
-    fixtureScene === "36" ? "invalid name " + "x".repeat(250) : fixtureScene === "03" ? "amber-cedar" : preview ? "" : suggestName()
+    fixtureScene === "36" ? "invalid name " + "x".repeat(250) : fixtureScene === "03" ? "amber-cedar" : preview ? "" : suggestMachineName()
   )
   const [suggesting, setSuggesting] = useState(fixtureScene === "create-suggesting")
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -129,7 +124,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, cl
   function suggest() {
     setSuggesting(true)
     clearTimeout(timer.current)
-    timer.current = setTimeout(() => { setName(suggestName()); setSuggesting(false) }, 180)
+    timer.current = setTimeout(() => { setName(suggestMachineName()); setSuggesting(false) }, 180)
   }
 
   function request(): CreateMachine | undefined {

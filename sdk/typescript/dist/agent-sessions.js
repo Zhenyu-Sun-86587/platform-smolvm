@@ -41,6 +41,9 @@ export class AgentSessionsResource {
             expected_generation: options.generation ?? current?.binding_generation,
         }, { ...options, revision: options.revision ?? current?.revision });
     }
+    branch(machineId, forkOperationId, sourceSessionId, spec, options) {
+        return this.start(machineId, { ...spec, fork_operation_id: forkOperationId, source_session_id: sourceSessionId }, options);
+    }
     request(sessionId, requestId, signal) {
         return this.client.get(path(sessionId) + "/requests/" + encodeURIComponent(requestId), signal);
     }

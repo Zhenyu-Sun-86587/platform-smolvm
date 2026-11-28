@@ -1,29 +1,38 @@
 import { Client, machine, task } from "./index.js";
 import { PlatformError } from "./errors.js";
+import { GuestLocalBridgeResource } from "./guest-local-bridge.js";
 import { GuestSelfDeleteUnknownError, guestSelfDeleteHeaders } from "./guest-self-delete.js";
 import { checkedInteger, decodeBytes, query } from "./streaming.js";
 import { vsockFetch } from "./vsock.js";
 const relay = new URL("http://guest-relay");
 const targetHeader = "X-Guest-Target-Machine";
+const bridgeGrantHeader = "X-Guest-Bridge-Grant";
+const bridgeProofHeader = "X-Sandbox-Bridge-Source-Proof";
+const bridgeAction = "local_bridge.read";
 function selector(url, method, headers) {
     const [resource, id, suffix] = url.pathname.slice("/v1/".length).split("/").map(decodeURIComponent);
     if (resource === "operations" && id && method === "GET" && !suffix)
         return { operation_id: id };
-    if (resource === "tasks" && id && method === "GET") {
+    if (resource === "tasks" && id && (method === "GET" || suffix === "cancel" && method === "POST")) {
         const target = headers.get(targetHeader);
         if (!target)
             throw new PlatformError(0, {
                 code: "CAPABILITY_UNSUPPORTED", capability: "guest.task",
-                message: "Use guestTask or guestTaskOutput with the attested task machine ID",
+                message: "Use guestTask, guestTaskOutput or cancelGuestTask with the attested task machine ID",
             });
         return { action: "machine.task", target_machine_id: target };
+    }
+    if (resource === "guest" && id === "local-bridge") {
+        return { action: bridgeAction, grant_id: headers.get(bridgeGrantHeader) ?? undefined };
     }
     if (resource === "guest" && id === "self-delete" && !suffix && method === "POST") {
         return { action: "machine.delete", target_machine_id: headers.get(targetHeader) ?? undefined };
     }
     if (resource === "machines") {
-        if (!id)
-            return { action: method === "POST" ? "machine.create" : "machine.list" };
+        if (!id && method === "POST")
+            return { action: "machine.create" };
+        if (!id && method === "GET")
+            return { action: "machine.list" };
         let action;
         if ((!suffix && method === "DELETE") || (suffix === "stop" && method === "POST"))
             action = "delete";
@@ -37,7 +46,7 @@ function selector(url, method, headers) {
             action = "task";
         else if (suffix === "files")
             action = "files";
-        if (action)
+        if (action && id)
             return { action: "machine." + action, target_machine_id: id };
     }
     return undefined;
@@ -56,6 +65,13 @@ class GuestTransport {
         const method = init.method ?? "GET";
         const scope = selector(url, method, headers);
         headers.delete(targetHeader);
+        headers.delete(bridgeGrantHeader);
+        headers.delete(bridgeProofHeader);
+        if (scope?.action === bridgeAction) {
+            const proof = process.env.SANDBOX_GUEST_BRIDGE_SOURCE_PROOF;
+            if (proof)
+                headers.set(bridgeProofHeader, proof);
+        }
         if (!scope)
             return this.wire(url, { ...init, headers });
         const key = JSON.stringify(scope);
@@ -99,6 +115,7 @@ class GuestTransport {
     }
 }
 export class GuestClient extends Client {
+    localBridge = new GuestLocalBridgeResource(this);
     constructor({ port = 6001, connectTimeoutMs = 10000, python = "python3", wire, ...options } = {}) {
         checkedInteger(port, "port", 1, 0xffffffff);
         checkedInteger(connectTimeoutMs, "connectTimeoutMs", 1, 0x7fffffff);
@@ -159,6 +176,11 @@ export class GuestClient extends Client {
         const output = await response.json();
         const { data_base64, ...metadata } = output;
         return { ...metadata, bytes: decodeBytes(data_base64) };
+    }
+    async cancelGuestTask(machineId, taskId, graceSeconds = 5, options = {}) {
+        checkedInteger(graceSeconds, "graceSeconds", 0, 300);
+        const revision = options.revision ?? (await this.getMachine(machineId, options.signal)).revision;
+        return this.mutateJSON(task(taskId) + "/cancel", { grace_seconds: graceSeconds }, { ...options, method: "POST", revision }, new Headers({ [targetHeader]: machineId }));
     }
     async recoverOperation(method, path, intent, signal) {
         const original = path.startsWith("/v1/") ? path : "/v1/" + path.replace(/^\//, "");

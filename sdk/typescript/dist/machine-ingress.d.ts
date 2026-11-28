@@ -77,16 +77,51 @@ export declare function machineIngress(client: Client, machine: string): {
         revision: number;
     }) => Promise<IngressSettings>;
     raw: {
-        set: (port: number, protocols?: RawProtocol[], options?: WriteOptions) => Promise<Pick<RawIngress, "revision" | "public_port" | "guest_port" | "mapping_id" | "protocols">>;
+        set: (port: number, protocols?: RawProtocol[], options?: WriteOptions) => Promise<Pick<RawIngress, "revision" | "mapping_id" | "guest_port" | "public_port" | "protocols">>;
         remove: (port: number, options: WriteOptions & {
             revision: number;
-        }) => Promise<import("./index.js").Operation>;
+        }) => Promise<Pick<RawIngress, "revision" | "mapping_id" | "guest_port" | "public_port" | "protocols"> & {
+            deleted: true;
+        }>;
     };
     domains: {
         plan: (host: string, signal?: AbortSignal) => Promise<DomainPlan>;
         confirm: (host: string, options?: WriteOptions) => Promise<MachineDomain>;
         remove: (host: string, options: WriteOptions & {
             revision: number;
-        }) => Promise<import("./index.js").Operation>;
+        }) => Promise<MachineDomain & {
+            deleted: true;
+        }>;
     };
 };
+export declare class MachineIngressResource {
+    private readonly client;
+    constructor(client: Client);
+    get(id: string, signal?: AbortSignal): Promise<MachineIngress>;
+    configure(id: string, settings: Partial<Omit<IngressSettings, "revision">>, options: WriteOptions & {
+        revision: number;
+    }): Promise<IngressSettings>;
+}
+export declare class PortsResource {
+    private readonly client;
+    constructor(client: Client);
+    list(id: string, signal?: AbortSignal): Promise<RawIngress[]>;
+    publish(id: string, port: number, protocols?: RawProtocol[], options?: WriteOptions): Promise<Pick<RawIngress, "revision" | "mapping_id" | "guest_port" | "public_port" | "protocols">>;
+    remove(id: string, port: number, options: WriteOptions & {
+        revision: number;
+    }): Promise<Pick<RawIngress, "revision" | "mapping_id" | "guest_port" | "public_port" | "protocols"> & {
+        deleted: true;
+    }>;
+}
+export declare class DomainsResource {
+    private readonly client;
+    constructor(client: Client);
+    list(id: string, signal?: AbortSignal): Promise<MachineDomain[]>;
+    plan(id: string, host: string, signal?: AbortSignal): Promise<DomainPlan>;
+    confirm(id: string, host: string, options?: WriteOptions): Promise<MachineDomain>;
+    remove(id: string, host: string, options: WriteOptions & {
+        revision: number;
+    }): Promise<MachineDomain & {
+        deleted: true;
+    }>;
+}

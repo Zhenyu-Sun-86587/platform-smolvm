@@ -20,17 +20,20 @@ export class SnapshotVersionsResource {
         const revision = options.revision ?? (await this.versions(name, options.signal)).alias_revision;
         return this.client.mutate("snapshot-names/" + encodeURIComponent(name) + "/current", { snapshot_version: version }, { ...options, revision });
     }
-    async create(id, name, { staged, captureMode = "vm", purpose = "clone", label, aliasRevision, ...options } = {}) {
+    async create(id, name, { staged, captureMode = "vm", purpose = "clone", label, aliasRevision, managedAutomations, ...options } = {}) {
         const machine = options.revision === undefined || options.generation === undefined
             ? await this.client.getMachine(id, options.signal) : undefined;
         return this.client.mutate("machines/" + encodeURIComponent(id) + "/snapshots", {
             name, staged, capture_mode: captureMode, purpose, label, expected_alias_revision: aliasRevision,
+            managed_automations: managedAutomations,
             expected_generation: options.generation ?? machine?.binding_generation,
         }, { ...options, revision: options.revision ?? machine?.revision });
     }
-    restore(from, name, { volumeRestorePolicy, ...options } = {}) {
-        return this.client.mutate("restores", { from_snapshot: from, name, volume_restore_policy: volumeRestorePolicy }, options);
+    restore(from, name, { volumeRestorePolicy, managedAutomations, ...options } = {}) {
+        return this.client.mutate("restores", { from_snapshot: from, name, volume_restore_policy: volumeRestorePolicy, managed_automations: managedAutomations }, options);
     }
+    capture = (...args) => this.client.capture(...args);
+    checkpoint = (...args) => this.client.checkpoint(...args);
     archive(id, options) { return this.transferSnapshot(id, "archive", options); }
     unarchive(id, options) { return this.transferSnapshot(id, "unarchive", options); }
     async transferSnapshot(id, direction, options = {}) {

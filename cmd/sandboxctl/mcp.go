@@ -89,6 +89,10 @@ func (c *client) mcpServer() *mcp.Server {
 	c.registerMCPProcessTools(server)
 	c.registerMCPFileTools(server)
 	c.registerMCPFileV2Tools(server)
+	c.registerMCPSessionTools(server)
+	c.registerMCPAutomationTools(server)
+	c.registerMCPComputerTools(server)
+	c.registerMCPMachineDomainTools(server)
 	return server
 }
 
@@ -112,6 +116,15 @@ func (c *client) registerMCPReadTools(server *mcp.Server) {
 			MachineID string `json:"machine_id"`
 		}) (*mcp.CallToolResult, mcpResult, error) {
 			return c.mcpRequest(ctx, http.MethodGet, res("machines", input.MachineID), nil, mcpWriteIntent{}, 0)
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "get_snapshot_version", Description: "Read a fixed snapshot ID and its saved Automation policy and job count."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
+			SnapshotID string `json:"snapshot_id"`
+		}) (*mcp.CallToolResult, mcpResult, error) {
+			if input.SnapshotID == "" {
+				return nil, nil, errors.New("provide the fixed snapshot ID")
+			}
+			return c.mcpGet(ctx, res("snapshots", input.SnapshotID))
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "get_operation", Description: "Read a durable operation including its ready or failed children."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
@@ -139,6 +152,51 @@ func (c *client) registerMCPWriteTools(server *mcp.Server) {
 			return c.mcpMachineRequest(ctx, input.mcpMachineIntent, "fork-batches", map[string]any{
 				"children": input.Children, "require_independent": true,
 			})
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "save_snapshot", Description: "Save a named VM snapshot and return its operation ID. Select managed_automations to restore eligible Automation jobs paused."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
+			mcpMachineIntent
+			Name               string `json:"name"`
+			ManagedAutomations bool   `json:"managed_automations,omitempty"`
+		}) (*mcp.CallToolResult, mcpResult, error) {
+			if input.Name == "" {
+				return nil, nil, errors.New("provide the snapshot name")
+			}
+			body := map[string]any{"name": input.Name, "capture_mode": "vm"}
+			if input.ManagedAutomations {
+				body["managed_automations"] = true
+			}
+			return c.mcpMachineRequest(ctx, input.mcpMachineIntent, "snapshots", body)
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "restore_snapshot_version", Description: "Restore a fixed snapshot ID or named version into a new machine. The saved Automation policy applies automatically."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
+			mcpWriteIntent
+			SnapshotID          string `json:"snapshot_id,omitempty"`
+			SnapshotName        string `json:"snapshot_name,omitempty"`
+			SnapshotVersion     string `json:"snapshot_version,omitempty"`
+			Name                string `json:"name"`
+			ManagedAutomations  *bool  `json:"managed_automations,omitempty"`
+			VolumeRestorePolicy string `json:"volume_restore_policy,omitempty"`
+		}) (*mcp.CallToolResult, mcpResult, error) {
+			if input.Name == "" {
+				return nil, nil, errors.New("provide the new machine name")
+			}
+			body := mcpResult{"name": input.Name}
+			switch {
+			case input.SnapshotID != "" && input.SnapshotName == "" && input.SnapshotVersion == "":
+				body["snapshot_id"] = input.SnapshotID
+			case input.SnapshotID == "" && input.SnapshotName != "" && input.SnapshotVersion != "":
+				body["snapshot_name"], body["snapshot_version"] = input.SnapshotName, input.SnapshotVersion
+			default:
+				return nil, nil, errors.New("provide one fixed snapshot ID or both snapshot_name and snapshot_version")
+			}
+			if input.ManagedAutomations != nil {
+				body["managed_automations"] = *input.ManagedAutomations
+			}
+			if input.VolumeRestorePolicy != "" {
+				body["volume_restore_policy"] = input.VolumeRestorePolicy
+			}
+			return c.mcpRequest(ctx, http.MethodPost, "restores", body, input.mcpWriteIntent, 0)
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "change_power", Description: "Submit a start, stop, standby, wake or hibernate request and return the operation ID."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
@@ -486,6 +544,19 @@ func (c *client) mcpRequestBody(ctx context.Context, method, path string, body i
 			headers.Set("If-Match", fmt.Sprintf(`"%d"`, revision))
 		}
 	}
+	return c.mcpHTTPResult(ctx, method, path, body, headers, intent, revision)
+}
+
+func (c *client) mcpReadJSONPost(ctx context.Context, path string, payload mcpResult) (*mcp.CallToolResult, mcpResult, error) {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return nil, nil, err
+	}
+	return c.mcpHTTPResult(ctx, http.MethodPost, path, bytes.NewReader(data),
+		http.Header{"Content-Type": {"application/json"}}, mcpWriteIntent{}, 0)
+}
+
+func (c *client) mcpHTTPResult(ctx context.Context, method, path string, body io.Reader, headers http.Header, intent mcpWriteIntent, revision int64) (*mcp.CallToolResult, mcpResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -538,6 +609,9 @@ func mcpRequestError(err error, method, path string, intent mcpWriteIntent, revi
 		}
 		if id, ok := strings.CutPrefix(location, "/v1/execs/"); ok && validResourceID(id) {
 			result["exec_id"] = id
+		}
+		if id, ok := strings.CutPrefix(location, "/v1/automation-runs/"); ok && validResourceID(id) {
+			result["run_id"] = id
 		}
 		return mcpErrorResult(result)
 	}
