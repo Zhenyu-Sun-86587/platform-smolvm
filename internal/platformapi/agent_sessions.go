@@ -396,25 +396,11 @@ func (s *Server) refreshAgentStatus(ctx context.Context, row agentsindex.Record,
 		if row.SourceSessionID == "" && g.Boundary != nil {
 			row.Boundary = lifecycle.JSON(g.Boundary)
 		}
-		var summaries []agentsindex.Summary
-		if page, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "summaries"}); err == nil {
-			for _, v := range page.Summaries {
-				if v.SessionID != row.ID || v.MachineID != row.MachineID || v.TurnID == "" ||
-					v.FinishedAt.Before(time.Now().Add(-agentsindex.SummaryRetention)) {
-					continue
-				}
-				var usage map[string]uint64
-				if json.Unmarshal(v.Usage, &usage) != nil {
-					usage = nil
-				}
-				summaries = append(summaries, agentsindex.Summary{ID: row.ID + ":" + v.TurnID,
-					SessionID: row.ID, MachineID: row.MachineID, TurnID: v.TurnID, Harness: row.Harness,
-					Model: row.Model, FinishedAt: v.FinishedAt, FinishReason: v.FinishReason,
-					DurationMS: v.DurationMS, Usage: usage, HasError: v.HasError})
-			}
-		} else if row.State == "closed" || row.State == "failed" {
-			// Keep a failed summary sync eligible for passive reconciliation.
-			return row
+		summaries, cursor, pending, summaryErr := s.readAgentSummaries(ctx, row, b)
+		if summaryErr == nil {
+			row.SummaryOrdinal, row.SummaryPending = cursor, pending
+		} else {
+			row.SummaryPending = true
 		}
 		_ = s.agentIndex().Observe(ctx, row, summaries)
 		return row
@@ -427,6 +413,40 @@ func (s *Server) refreshAgentStatus(ctx context.Context, row agentsindex.Record,
 		}
 	}
 	return row
+}
+
+func (s *Server) readAgentSummaries(ctx context.Context, row agentsindex.Record, b registry.Binding) ([]agentsindex.Summary, uint64, bool, error) {
+	const limit = 128
+	page, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "summaries", AfterSeq: row.SummaryOrdinal, Limit: limit})
+	if err != nil {
+		return nil, 0, false, err
+	}
+	cursor := row.SummaryOrdinal
+	oldest := time.Now().Add(-agentsindex.SummaryRetention)
+	summaries := make([]agentsindex.Summary, 0, len(page.Summaries))
+	for _, v := range page.Summaries {
+		ordinal := v.Ordinal
+		if ordinal == 0 {
+			// Preview adapters used the turn ordinal in their generated ID.
+			ordinal, _ = strconv.ParseUint(strings.TrimPrefix(v.TurnID, "turn_"), 10, 64)
+		}
+		if ordinal <= cursor || v.TurnID == "" || v.SessionID != row.ID || v.MachineID != row.MachineID {
+			return nil, 0, false, registry.ErrStaleObservation
+		}
+		cursor = ordinal
+		if v.FinishedAt.Before(oldest) {
+			continue
+		}
+		var usage map[string]uint64
+		if json.Unmarshal(v.Usage, &usage) != nil {
+			usage = nil
+		}
+		summaries = append(summaries, agentsindex.Summary{ID: row.ID + ":" + v.TurnID,
+			SessionID: row.ID, MachineID: row.MachineID, TurnID: v.TurnID, Harness: row.Harness,
+			Model: row.Model, FinishedAt: v.FinishedAt, FinishReason: v.FinishReason,
+			DurationMS: v.DurationMS, Usage: usage, HasError: v.HasError})
+	}
+	return summaries, cursor, len(page.Summaries) >= limit, nil
 }
 
 func (s *Server) agentRuns(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -966,7 +986,7 @@ func (s *Server) reconcileAgentMachine(parent context.Context, id string) {
 		if ctx.Err() != nil {
 			return
 		}
-		if row.State != "closed" && row.State != "failed" {
+		if row.State != "closed" && row.State != "failed" || row.SummaryPending {
 			if b, err := s.runningAgentBinding(ctx, row); err == nil {
 				row = s.refreshAgentStatus(ctx, row, b)
 			}
