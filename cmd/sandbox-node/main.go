@@ -22,11 +22,19 @@ func main() {
 	configPath := flag.String("config", "/etc/sandbox-node/config.yaml", "Node gateway configuration")
 	from := flag.String("rebind-from", "", "offline authority rebind or certificate rotation using the previous configuration")
 	showJournal := flag.Bool("print-journal-id", false, "read the persistent identity of an existing, stopped Node journal")
+	bucketRef := flag.String("recover-bucket-ref", "", "restore the immutable disk closure in a saved Bucket remote_ref JSON file")
+	bucketAttempt := flag.String("recover-bucket-attempt", "", "stable attempt ID for the recovered Worker disk pin")
 	flag.Parse()
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	var err error
-	if *showJournal {
+	if *bucketRef != "" || *bucketAttempt != "" {
+		if *showJournal || *from != "" {
+			err = errors.New("Bucket recovery requires its own Node command")
+		} else {
+			err = recoverBucketDisks(ctx, *configPath, *bucketRef, *bucketAttempt)
+		}
+	} else if *showJournal {
 		err = printJournalID(*configPath, *from)
 	} else {
 		err = run(ctx, *configPath, *from)
