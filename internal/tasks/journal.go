@@ -25,14 +25,15 @@ var identifier = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 var envName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
 type taskRequest struct {
-	ID         string    `json:"id"`
-	RunID      string    `json:"run_id"`
-	Binding    Binding   `json:"binding"`
-	StartToken string    `json:"start_token"`
-	SpecHash   string    `json:"spec_hash"`
-	Spec       Spec      `json:"spec"`
-	CreatedAt  time.Time `json:"created_at"`
-	BootID     string    `json:"boot_id"`
+	ManagedPayload *ManagedPayload `json:"managed_payload,omitempty"`
+	ID             string          `json:"id"`
+	RunID          string          `json:"run_id"`
+	Binding        Binding         `json:"binding"`
+	StartToken     string          `json:"start_token"`
+	SpecHash       string          `json:"spec_hash"`
+	Spec           Spec            `json:"spec"`
+	CreatedAt      time.Time       `json:"created_at"`
+	BootID         string          `json:"boot_id"`
 }
 
 type taskIndex struct {

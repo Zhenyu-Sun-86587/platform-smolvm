@@ -25,7 +25,8 @@ func (s *Server) storeEnv(env map[string]string) (string, error) {
 
 type storedTask struct {
 	taskRequest
-	EnvDigest string `json:"env_digest,omitempty"`
+	EnvDigest    string `json:"env_digest,omitempty"`
+	ManagedAgent bool   `json:"managed_agent,omitempty"`
 }
 
 func (s *Server) loadTask(raw json.RawMessage) (taskRequest, error) {
@@ -33,6 +34,7 @@ func (s *Server) loadTask(raw json.RawMessage) (taskRequest, error) {
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return req.taskRequest, err
 	}
+	req.taskRequest.managedAgent = req.ManagedAgent
 	if req.EnvDigest == "" {
 		return req.taskRequest, nil
 	}

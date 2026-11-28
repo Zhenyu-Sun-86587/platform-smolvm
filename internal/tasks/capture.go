@@ -17,6 +17,9 @@ func (m *manager) prepareCapture(r Request) (Response, error) {
 		return Response{}, rpcError("INVALID_REQUEST", "capture requires an operation ID")
 	}
 	purpose := "recovery"
+	if r.Method == "prepare_managed_fork" {
+		purpose = "managed_agent_fork"
+	}
 	if r.Method == "prepare_copy" {
 		purpose = "clone"
 		if r.Policy != "managed_clean" && r.Policy != "" {
@@ -59,11 +62,17 @@ func (m *manager) prepareCapture(r Request) (Response, error) {
 	}
 	if !m.barrier.Ready {
 		capture := *m.barrier
-		processes, err := m.captureProcesses(capture.Frozen)
-		if err != nil {
-			return Response{}, err
+		if purpose != "managed_agent_fork" {
+			processes, err := m.captureProcesses(capture.Frozen)
+			if err != nil {
+				return Response{}, err
+			}
+			capture.Processes = processes
 		}
-		capture.Processes = processes
+		if purpose == "managed_agent_fork" {
+			now := time.Now().UTC()
+			capture.ReadyAt = &now
+		}
 		capture.Ready = true
 		if err := writeJSON(m.barrierPath(), &capture); err != nil {
 			return Response{}, err
@@ -86,13 +95,26 @@ func (m *manager) planCapture(operationID, purpose string) (*Capture, error) {
 		if task.Terminal() {
 			continue
 		}
+		var payload *ManagedPayload
+		if purpose == "managed_agent_fork" {
+			if task.OriginTaskID != "" {
+				continue
+			}
+			payload, err = m.managedPayload(task)
+			if err != nil {
+				return nil, err
+			}
+			if payload == nil {
+				continue
+			}
+		}
 		if purpose == "clone" {
 			return nil, rpcError("TASK_CAPTURE_NOT_CLEAN", "guest has an unfinished task")
 		}
 		if task.State != "running" || task.Runner == nil {
 			return nil, rpcError("OUTCOME_UNKNOWN", "guest has an unfinished task without a verifiable running payload")
 		}
-		frozen := FrozenTask{ID: task.ID, RunID: task.RunID, Identity: *task.Runner}
+		frozen := FrozenTask{ID: task.ID, RunID: task.RunID, Identity: *task.Runner, ManagedPayload: payload}
 		state, err := m.frozenState(frozen)
 		if err != nil {
 			return nil, err
@@ -103,8 +125,10 @@ func (m *manager) planCapture(operationID, purpose string) (*Capture, error) {
 		capture.Content = "active"
 		capture.Frozen = append(capture.Frozen, frozen)
 	}
-	if _, err := m.captureProcesses(capture.Frozen); err != nil {
-		return nil, err
+	if purpose != "managed_agent_fork" {
+		if _, err := m.captureProcesses(capture.Frozen); err != nil {
+			return nil, err
+		}
 	}
 	return capture, nil
 }

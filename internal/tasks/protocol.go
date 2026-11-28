@@ -37,22 +37,29 @@ type Spec struct {
 	OutputLimit  int64             `json:"output_limit,omitempty"`
 }
 
+// ManagedPayload is supplied only by the platform's managed Session launch.
+type ManagedPayload struct {
+	SessionID  string `json:"session_id"`
+	OwnerEpoch string `json:"owner_epoch"`
+}
+
 type Request struct {
-	Method       string   `json:"method"`
-	Protocol     int      `json:"protocol,omitempty"`
-	Binding      *Binding `json:"binding,omitempty"`
-	Source       *Binding `json:"source,omitempty"`
-	Spec         *Spec    `json:"spec,omitempty"`
-	TaskID       string   `json:"task_id,omitempty"`
-	StartToken   string   `json:"start_token,omitempty"`
-	SpecHash     string   `json:"spec_hash,omitempty"`
-	Stream       string   `json:"stream,omitempty"`
-	OperationID  string   `json:"operation_id,omitempty"`
-	Policy       string   `json:"policy,omitempty"`
-	StopEvidence string   `json:"stop_evidence,omitempty"`
-	Offset       int64    `json:"offset,omitempty"`
-	Limit        int      `json:"limit,omitempty"`
-	GraceSeconds *int     `json:"grace_seconds,omitempty"`
+	ManagedPayload *ManagedPayload `json:"managed_payload,omitempty"`
+	Method         string          `json:"method"`
+	Protocol       int             `json:"protocol,omitempty"`
+	Binding        *Binding        `json:"binding,omitempty"`
+	Source         *Binding        `json:"source,omitempty"`
+	Spec           *Spec           `json:"spec,omitempty"`
+	TaskID         string          `json:"task_id,omitempty"`
+	StartToken     string          `json:"start_token,omitempty"`
+	SpecHash       string          `json:"spec_hash,omitempty"`
+	Stream         string          `json:"stream,omitempty"`
+	OperationID    string          `json:"operation_id,omitempty"`
+	Policy         string          `json:"policy,omitempty"`
+	StopEvidence   string          `json:"stop_evidence,omitempty"`
+	Offset         int64           `json:"offset,omitempty"`
+	Limit          int             `json:"limit,omitempty"`
+	GraceSeconds   *int            `json:"grace_seconds,omitempty"`
 }
 
 type Task struct {
@@ -127,12 +134,14 @@ type Hello struct {
 }
 
 type FrozenTask struct {
-	ID       string   `json:"id"`
-	RunID    string   `json:"run_id"`
-	Identity Identity `json:"identity"`
+	ManagedPayload *ManagedPayload `json:"managed_payload,omitempty"`
+	ID             string          `json:"id"`
+	RunID          string          `json:"run_id"`
+	Identity       Identity        `json:"identity"`
 }
 
 type Capture struct {
+	ReadyAt     *time.Time       `json:"ready_at,omitempty"`
 	OperationID string           `json:"operation_id"`
 	Purpose     string           `json:"purpose"`
 	Content     string           `json:"task_content"`

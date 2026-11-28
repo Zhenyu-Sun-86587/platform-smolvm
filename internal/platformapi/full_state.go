@@ -20,12 +20,13 @@ type fullStateAction struct {
 }
 
 type forkBatchRequest struct {
-	MemoryForkBackend  string          `json:"memory_fork_backend,omitempty"`
-	LifecyclePolicy    json.RawMessage `json:"lifecycle_policy,omitempty"`
-	ExpectedGeneration int64           `json:"expected_generation"`
-	RequireIndependent bool            `json:"require_independent"`
-	Admission          string          `json:"admission,omitempty"`
-	Children           []struct {
+	ManagedAgentSessions bool            `json:"managed_agent_sessions,omitempty"`
+	MemoryForkBackend    string          `json:"memory_fork_backend,omitempty"`
+	LifecyclePolicy      json.RawMessage `json:"lifecycle_policy,omitempty"`
+	ExpectedGeneration   int64           `json:"expected_generation"`
+	RequireIndependent   bool            `json:"require_independent"`
+	Admission            string          `json:"admission,omitempty"`
+	Children             []struct {
 		Name string `json:"name"`
 	} `json:"children"`
 	VolumePolicy *struct {

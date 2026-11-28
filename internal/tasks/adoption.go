@@ -102,6 +102,13 @@ func (m *manager) adopt(r Request) (Response, error) {
 				return Response{}, err
 			}
 		}
+		if pending.Method == "complete_managed_fork" {
+			for _, frozen := range m.barrier.Frozen {
+				if err := m.disposeFrozen(frozen, pending.OperationID, "cancel_captured"); err != nil {
+					return Response{}, err
+				}
+			}
+		}
 		if err := m.installAliases(pending); err != nil {
 			return Response{}, err
 		}
@@ -162,7 +169,16 @@ func (m *manager) planTransition(t *bindingTransition) error {
 	if err != nil {
 		return err
 	}
+	preserved := map[string]bool{}
+	if t.Method == "complete_managed_fork" {
+		for _, frozen := range m.barrier.Frozen {
+			preserved[frozen.RunID] = true
+		}
+	}
 	for _, index := range indices {
+		if preserved[index.RunID] {
+			continue
+		}
 		task, err := m.inspect(t.Source, index)
 		if err != nil {
 			return err
@@ -186,7 +202,19 @@ func (m *manager) verifyCapture(t *bindingTransition) error {
 		m.barrier.Purpose != "clone" && m.barrier.Purpose != "recovery") {
 		return rpcError("TASK_CAPTURE_NOT_CLEAN", "guest was not captured as a clean independent copy")
 	}
+	if t.Method == "complete_managed_fork" &&
+		(m.barrier.Purpose != "managed_agent_fork" || m.barrier.OperationID != t.OperationID) {
+		return rpcError("OUTCOME_UNKNOWN", "guest lacks the expected managed Session capture barrier")
+	}
 	for _, frozen := range m.barrier.Frozen {
+		if t.Method == "complete_managed_fork" {
+			if frozen.ManagedPayload == nil {
+				return rpcError("OUTCOME_UNKNOWN", "capture barrier includes an unregistered payload")
+			}
+			if m.dispositionCancelled(frozen, t.OperationID) {
+				continue
+			}
+		}
 		state, err := m.frozenState(frozen)
 		if err != nil {
 			return err
