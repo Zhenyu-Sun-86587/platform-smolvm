@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/url"
 	"path/filepath"
+	"regexp"
 
 	"sandbox-platform/internal/nodeproto"
 )
@@ -32,6 +33,10 @@ type NodeRoute struct {
 	// the immutable content and the committed import on this route.
 	Artifacts map[string]string `yaml:"artifacts"`
 }
+
+// This matches the state_reader_id grammar in the Runtime Bundle packer.
+// Reader IDs are kept verbatim for the manifest and Serve handshake.
+var stateReaderID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:+/-]*$`)
 
 func validateNodes(nodes []Node, instances map[string]bool) error {
 	ids, pins := map[string]bool{}, map[string]bool{}
@@ -68,7 +73,7 @@ func validateNodes(nodes []Node, instances map[string]bool) error {
 		}
 		locals := map[string]bool{}
 		for _, route := range n.Routes {
-			if !route.Valid() || !nodeproto.ValidID(route.Reader) || instances[route.RuntimeInstanceID] || locals[route.LocalInstanceID] || !filepath.IsAbs(route.Manifest) || filepath.Clean(route.Manifest) != route.Manifest || len(route.Artifacts) > 128 {
+			if !route.Valid() || !stateReaderID.MatchString(route.Reader) || instances[route.RuntimeInstanceID] || locals[route.LocalInstanceID] || !filepath.IsAbs(route.Manifest) || filepath.Clean(route.Manifest) != route.Manifest || len(route.Artifacts) > 128 {
 				return errors.New("invalid or conflicting Worker runtime route, manifest or reader")
 			}
 			for digest, generation := range route.Artifacts {

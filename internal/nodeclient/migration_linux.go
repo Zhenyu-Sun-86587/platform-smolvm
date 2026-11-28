@@ -1,0 +1,222 @@
+package nodeclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"sync/atomic"
+	"time"
+
+	"sandbox-platform/internal/nodeproto"
+	rt "sandbox-platform/internal/runtime"
+	wc "sandbox-platform/internal/runtime/workerclient"
+	"sandbox-platform/internal/storage"
+)
+
+// MigrationControl uses independent authenticated source and target sessions.
+type MigrationControl struct {
+	Source, Target *Adapter
+}
+
+func (a *Adapter) MigrationPair(target rt.Adapter) rt.MigrationControl {
+	remote, ok := target.(*Adapter)
+	if !ok {
+		return nil
+	}
+	return MigrationControl{Source: a, Target: remote}
+}
+
+func migrationWire(in rt.MigrationStepRequest) nodeproto.MigrationStep {
+	return nodeproto.MigrationStep{Request: in, TicketDigest: in.Ticket.Digest()}
+}
+
+func (m MigrationControl) MigrationStep(ctx context.Context, in rt.MigrationStepRequest) (rt.MigrationReceipt, error) {
+	if m.Source == nil || m.Target == nil {
+		return rt.MigrationReceipt{}, rt.ErrUnsupported
+	}
+	wire := migrationWire(in)
+	if !wire.Valid() {
+		return rt.MigrationReceipt{}, rt.ErrInvalid
+	}
+	if in.Step == rt.MigrationPrepareTarget {
+		ready, err := call[nodeproto.MigrationStep, nodeproto.WorkerResult[rt.MigrationReceipt]](ctx, m.Target, nodeproto.MigrationStepPath, wire)
+		if err == nil && ready.Fault == nil && in.Matches(ready.Value) {
+			return ready.Value, nil
+		}
+		if err != nil {
+			return rt.MigrationReceipt{}, err
+		}
+		if ready.Fault == nil || ready.Fault.Code != "E_MIGRATION_TRANSFER_REQUIRED" {
+			if ready.Fault != nil {
+				return rt.MigrationReceipt{}, migrationFault(ready.Fault)
+			}
+			return rt.MigrationReceipt{}, rt.ErrConflict
+		}
+		return m.transfer(ctx, wire)
+	}
+	side := m.Source
+	if in.Endpoint() == in.Ticket.Target {
+		side = m.Target
+	}
+	out, err := call[nodeproto.MigrationStep, nodeproto.WorkerResult[rt.MigrationReceipt]](ctx, side, nodeproto.MigrationStepPath, wire)
+	if err != nil {
+		return rt.MigrationReceipt{}, err
+	}
+	if out.Fault != nil {
+		return rt.MigrationReceipt{}, migrationFault(out.Fault)
+	}
+	if !in.Matches(out.Value) {
+		return rt.MigrationReceipt{}, rt.ErrConflict
+	}
+	if in.Step == rt.MigrationFinalizeSource || in.Step == rt.MigrationResumeSource {
+		if err := m.Source.ReleaseBackup(ctx, nodeproto.MigrationBackupID(in.Ticket)); err != nil {
+			var fault *wc.Fault
+			if !errors.As(err, &fault) || fault.Code != "E_NOT_FOUND" {
+				return rt.MigrationReceipt{}, err
+			}
+		}
+	}
+	return out.Value, nil
+}
+
+type migrationSource struct {
+	*Adapter
+	input nodeproto.MigrationExport
+}
+
+func (s migrationSource) BackupManifest(ctx context.Context, _ wc.BackupSelection) (io.ReadCloser, string, error) {
+	body, count, digest, err := backupStream(ctx, s.Adapter, nodeproto.MigrationManifestPath, s.input)
+	if err == nil && (count > 16<<20 || !nodeproto.ValidDigest(digest)) {
+		body.Close()
+		return nil, "", rt.ErrConflict
+	}
+	return body, digest, err
+}
+
+func (m MigrationControl) transfer(ctx context.Context, wire nodeproto.MigrationStep) (rt.MigrationReceipt, error) {
+	in := wire.Request
+	if in.Hold == nil {
+		return rt.MigrationReceipt{}, rt.ErrInvalid
+	}
+	var details nodeproto.MigrationSourceDetails
+	if err := json.Unmarshal(in.Hold.Details, &details); err != nil {
+		return rt.MigrationReceipt{}, rt.ErrInvalid
+	}
+	selection := wc.BackupSelection{ID: nodeproto.MigrationBackupID(in.Ticket), Reader: in.Ticket.Source.ReaderID,
+		Generations: details.GenerationIDs}
+	if in.Ticket.Mode == rt.MigrationLive {
+		selection.Captures = []wc.BackupCapture{{CaptureID: in.Hold.CaptureID, OperationID: details.CaptureOp, ManifestDigest: in.Hold.ManifestDigest}}
+	}
+	source := migrationSource{Adapter: m.Source, input: nodeproto.MigrationExport{Hold: migrationWire(rt.MigrationStepRequest{
+		Ticket: in.Ticket, Step: rt.MigrationHoldSource, Hold: in.Hold,
+	})}}
+	pin, err := storage.PinClosure(ctx, source, selection, in.Ticket.Source.BundleDigest)
+	if err != nil {
+		return rt.MigrationReceipt{}, err
+	}
+	return m.Target.receiveMigration(ctx, wire, pin)
+}
+
+func (a *Adapter) receiveMigration(ctx context.Context, wire nodeproto.MigrationStep, pin *storage.PinnedClosure) (rt.MigrationReceipt, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Hour)
+	defer cancel()
+	node, check, err := a.client.requestIdentity(ctx, nodeproto.MigrationReceivePath, wire)
+	if err != nil {
+		return rt.MigrationReceipt{}, err
+	}
+	header := nodeproto.MigrationReceive[storage.Manifest]{Step: wire, Manifest: pin.Manifest, WorkerManifestDigest: pin.WorkerManifestDigest}
+	raw, err := json.Marshal(nodeproto.Envelope[nodeproto.MigrationReceive[storage.Manifest]]{
+		Protocol: nodeproto.Version, Authority: a.client.authority, Node: node, Route: a.scope, Request: header,
+	})
+	if err != nil || len(raw) > nodeproto.MigrationHeaderLimit {
+		return rt.MigrationReceipt{}, rt.ErrInvalid
+	}
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	go func() {
+		err := writeMigration(ctx, writer, raw, pin)
+		writer.CloseWithError(err)
+	}()
+	var sending atomic.Bool
+	req, err := http.NewRequestWithContext(tracePeer(ctx, cancel, &sending), http.MethodPost,
+		a.client.endpoint+nodeproto.MigrationReceivePath, reader)
+	if err != nil {
+		return rt.MigrationReceipt{}, err
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	go watchAuthority(ctx.Done(), time.Time{}, cancel, check)
+	response, err := a.client.stream.Do(req)
+	if err != nil {
+		return rt.MigrationReceipt{}, transportError(sending.Load())
+	}
+	defer response.Body.Close()
+	if response.TLS == nil || nodeproto.PeerDeadline(response.TLS.VerifiedChains).IsZero() {
+		return rt.MigrationReceipt{}, &nodeproto.Failure{Code: nodeproto.CodeAuthority}
+	}
+	decoder := json.NewDecoder(io.LimitReader(response.Body, nodeproto.ControlReplyLimit))
+	if response.StatusCode != http.StatusOK {
+		var failure nodeproto.Failure
+		if decoder.Decode(&failure) == nil && failure.Code != "" {
+			return rt.MigrationReceipt{}, &failure
+		}
+		return rt.MigrationReceipt{}, transportError(true)
+	}
+	var result nodeproto.WorkerResult[rt.MigrationReceipt]
+	if err := decoder.Decode(&result); err != nil {
+		return rt.MigrationReceipt{}, transportError(true)
+	}
+	if result.Fault != nil {
+		return rt.MigrationReceipt{}, migrationFault(result.Fault)
+	}
+	if !wire.Request.Matches(result.Value) {
+		return rt.MigrationReceipt{}, rt.ErrConflict
+	}
+	return result.Value, nil
+}
+
+func writeMigration(ctx context.Context, writer io.Writer, header []byte, pin *storage.PinnedClosure) error {
+	prefix := binary.BigEndian.AppendUint32(nil, uint32(len(header)))
+	if _, err := io.Copy(writer, io.MultiReader(bytes.NewReader(prefix), bytes.NewReader(header))); err != nil {
+		return err
+	}
+	names := make([]string, 0, len(pin.Manifest.Members))
+	for name := range pin.Manifest.Members {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		file, err := pin.OpenMember(ctx, name)
+		if err != nil {
+			return err
+		}
+		n, err := io.Copy(writer, file)
+		closeErr := file.Close()
+		if err != nil {
+			return err
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if n != pin.Manifest.Members[name].Bytes {
+			return fmt.Errorf("%w: %s", storage.ErrDigest, name)
+		}
+	}
+	return nil
+}
+
+func migrationFault(fault *wc.Fault) error {
+	switch fault.Code {
+	case "E_CAPABILITY_UNSUPPORTED", "E_BUNDLE_UNAVAILABLE":
+		return errors.Join(rt.ErrUnsupported, fault)
+	case "E_INVALID_REQUEST", "E_BACKUP_CLOSURE_INVALID":
+		return errors.Join(rt.ErrInvalid, fault)
+	default:
+		return fault
+	}
+}

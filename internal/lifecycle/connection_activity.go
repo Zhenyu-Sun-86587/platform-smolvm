@@ -24,8 +24,7 @@ func (e *Engine) registerConnection(ctx context.Context, b registry.Binding, id,
 	if session == "" {
 		return connection, errors.New("unable to identify platform activity session")
 	}
-	_, err := e.DB.DB().ExecContext(ctx, "INSERT INTO connection_activity(id,binding_id,principal,execution_json,owner_session) VALUES(?,?,?,?,?)",
-		id, b.ID, principal, string(JSON(scope)), session)
+	err := e.DB.RegisterConnectionActivity(ctx, b, id, principal, string(JSON(scope)), session)
 	return connection, err
 }
 

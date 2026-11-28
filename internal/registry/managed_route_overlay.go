@@ -25,11 +25,10 @@ type OverlayCandidate struct {
 }
 
 // OverlayCandidates reads registry ownership and policy in one SQLite view.
-// The binding generation is the current owner epoch until the migration
-// journal introduces an independent owner epoch.
+// Legacy rows derive the owner epoch from their original binding generation.
 func (s *Store) OverlayCandidates(ctx context.Context) ([]OverlayCandidate, error) {
 	rows, err := s.reader.QueryContext(ctx, `SELECT m.id,m.worker_id,b.runtime_instance_id,r.local_instance_id,
-		b.runtime_bundle_id,b.id,m.binding_generation,b.runtime_instance_object_id,b.incarnation_id,b.execution_epoch,
+		b.runtime_bundle_id,b.id,COALESCE(m.migration_owner_epoch,m.binding_generation),b.runtime_instance_object_id,b.incarnation_id,b.execution_epoch,
 		COALESCE(n.policy_revision,1),COALESCE(n.networks_json,'[]')
 		FROM machines m
 		JOIN runtime_bindings b ON b.id=m.current_binding_id AND b.machine_id=m.id AND b.status='current'
@@ -123,7 +122,7 @@ func (s *Store) RecordOverlayWithdrawal(ctx context.Context, withdrawal OverlayW
 	var matches bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM machines m
 		JOIN runtime_bindings b ON b.id=m.current_binding_id AND b.worker_id=m.worker_id AND b.status='current'
-		WHERE m.id=? AND m.deleted_at IS NULL AND m.worker_id=? AND m.binding_generation=? AND b.runtime_instance_object_id=? AND b.incarnation_id=? AND b.execution_epoch=?)`, withdrawal.MachineID, source, epoch, instance, incarnation, executionEpoch).Scan(&matches); err != nil {
+		WHERE m.id=? AND m.deleted_at IS NULL AND m.worker_id=? AND COALESCE(m.migration_owner_epoch,m.binding_generation)=? AND b.generation=m.binding_generation AND b.runtime_instance_object_id=? AND b.incarnation_id=? AND b.execution_epoch=?)`, withdrawal.MachineID, source, epoch, instance, incarnation, executionEpoch).Scan(&matches); err != nil {
 		return err
 	}
 	if !matches {
@@ -146,7 +145,7 @@ func (s *Store) FinishOverlayWithdrawal(ctx context.Context, withdrawal OverlayW
 		WHERE migration_id=? AND route_domain_id=? AND transfer_json=? AND source_fence_json=? AND phase IN ('withdrawn',?)
 		AND EXISTS(SELECT 1 FROM machines m JOIN runtime_bindings b ON b.id=m.current_binding_id
 			WHERE m.id=managed_route_overlay_withdrawals.machine_id AND m.deleted_at IS NULL
-				AND m.worker_id=? AND m.binding_generation=? AND b.worker_id=m.worker_id AND b.status='current'
+				AND m.worker_id=? AND COALESCE(m.migration_owner_epoch,m.binding_generation)=? AND b.generation=m.binding_generation AND b.worker_id=m.worker_id AND b.status='current'
 				AND b.id=? AND b.runtime_instance_object_id=? AND b.incarnation_id=? AND b.execution_epoch=?)`, phase, withdrawal.MigrationID,
 		withdrawal.RouteDomainID, withdrawal.TransferJSON, withdrawal.SourceJSON, phase, owner.WorkerID, owner.OwnerEpoch, owner.BindingID,
 		owner.InstanceID, owner.IncarnationID, owner.ExecutionEpoch)

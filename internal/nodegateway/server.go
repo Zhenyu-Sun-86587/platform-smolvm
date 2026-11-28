@@ -137,6 +137,7 @@ func (s *Server) Handler(controllerPin string) http.Handler {
 	rootRPC(s, mux, nodeproto.SetGatePath, s.journal.setGate)
 	s.registerWorkerRPC(mux)
 	s.registerBackups(mux)
+	s.registerMigration(mux)
 	s.registerSavedFiles(mux)
 	s.registerRuntimeRPC(mux)
 	s.registerVolumeRPC(mux)

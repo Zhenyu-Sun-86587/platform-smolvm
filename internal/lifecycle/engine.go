@@ -339,7 +339,7 @@ type Failure struct{ Code, Message string }
 func (e *Failure) Error() string { return e.Message }
 func (e *Engine) drive(parent context.Context, op registry.Operation) error {
 	ctx := parent
-	if !registry.IsSnapshotTransfer(op.Kind) {
+	if !registry.IsSnapshotTransfer(op.Kind) && op.Kind != rt.MigrateMachine {
 		bounded, cancel := context.WithTimeout(parent, 15*time.Minute)
 		defer cancel()
 		ctx = bounded
@@ -353,6 +353,9 @@ func (e *Engine) drive(parent context.Context, op registry.Operation) error {
 	}
 	if ctl.ControlEpoch != op.ControlEpoch {
 		return registry.ErrControlEpoch
+	}
+	if op.Kind == rt.MigrateMachine {
+		return e.driveMigration(ctx, op)
 	}
 	j := &Job{Engine: e, Op: op, Intent: Intent{Name: op.RuntimeName, BindingID: op.BindingID}}
 	if op.BindingID != "" {
