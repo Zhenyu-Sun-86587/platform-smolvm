@@ -158,7 +158,7 @@ func platformCatalog(ctx context.Context, db *sql.DB, out *catalogObservation) e
 
 func workerCatalog(ctx context.Context, db *sql.DB, out *catalogObservation) error {
 	version := out.Version
-	if version < 1 || version > 36 {
+	if version < 1 || version > 37 {
 		return errors.New("unexpected Worker catalog schema")
 	}
 	var active bool

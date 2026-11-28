@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,7 +15,14 @@ import (
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "sandbox-git-credential: GitHub credential delivery unavailable")
+		message := gitcredentials.ErrUnavailable
+		switch {
+		case errors.Is(err, gitcredentials.ErrReauth):
+			message = gitcredentials.ErrReauth
+		case errors.Is(err, gitcredentials.ErrConfiguration):
+			message = gitcredentials.ErrConfiguration
+		}
+		fmt.Fprintln(os.Stderr, "sandbox-git-credential:", message)
 		os.Exit(1)
 	}
 }
@@ -64,8 +72,8 @@ func runGit(ctx context.Context, client gitcredentials.Client, args []string) er
 	}
 	env := os.Environ()
 	env = setenv(env, "GIT_TRACE_REDACT", "1")
-	env = setenv(env, "GIT_TRACE_CURL", "")
-	env = setenv(env, "GIT_CURL_VERBOSE", "")
+	env = unsetenv(env, "GIT_TRACE_CURL")
+	env = unsetenv(env, "GIT_CURL_VERBOSE")
 	keys := [][2]string{
 		{"credential.https://github.com.helper", ""},
 		{"credential.https://github.com.helper", "!" + shellQuote(self)},
@@ -117,12 +125,6 @@ func runGH(ctx context.Context, client gitcredentials.Client, args []string) err
 	if (host != "" && !strings.EqualFold(host, "github.com")) || os.Getenv("GH_TOKEN") != "" || os.Getenv("GITHUB_TOKEN") != "" {
 		return replace("gh", args, os.Environ())
 	}
-	// gh can check its local credential store without validating an external
-	// account. With no output streams attached, the probe discards the token.
-	native := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", "github.com")
-	if native.Run() == nil {
-		return replace("gh", args, os.Environ())
-	}
 	// The managed token is for normal github.com commands. Native account
 	// management, explicit host overrides and print-token commands stay local.
 	for i, arg := range args {
@@ -134,6 +136,12 @@ func runGH(ctx context.Context, client gitcredentials.Client, args []string) err
 	if repo := os.Getenv("GH_REPO"); strings.Count(repo, "/") > 1 && !strings.HasPrefix(repo, "github.com/") {
 		return replace("gh", args, os.Environ())
 	}
+	// gh can check its local credential store without validating an external
+	// account. With no output streams attached, the probe discards the token.
+	native := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", "github.com")
+	if native.Run() == nil {
+		return replace("gh", args, os.Environ())
+	}
 	value, err := client.Get(ctx, gitcredentials.Request{Tool: gitcredentials.GH, Protocol: "https", Host: "github.com"})
 	if err != nil {
 		return err
@@ -143,7 +151,7 @@ func runGH(ctx context.Context, client gitcredentials.Client, args []string) err
 	}
 	env := setenv(os.Environ(), "GH_HOST", "github.com")
 	env = setenv(env, "GH_TOKEN", value.Password)
-	env = setenv(env, "GH_DEBUG", "")
+	env = unsetenv(env, "GH_DEBUG")
 	return replace("gh", args, env)
 }
 
@@ -156,6 +164,10 @@ func replace(program string, args, env []string) error {
 }
 
 func setenv(env []string, name, value string) []string {
+	return append(unsetenv(env, name), name+"="+value)
+}
+
+func unsetenv(env []string, name string) []string {
 	prefix := name + "="
 	out := env[:0]
 	for _, item := range env {
@@ -163,5 +175,5 @@ func setenv(env []string, name, value string) []string {
 			out = append(out, item)
 		}
 	}
-	return append(out, prefix+value)
+	return out
 }

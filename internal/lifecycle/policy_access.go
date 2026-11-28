@@ -169,6 +169,9 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 			args := map[string]any{"reason": entry.Trigger, "trigger": entry.Trigger,
 				"expected_binding_revision": st.Revision, "authorization_revision": 1, "endpoint_revision": entry.Revision}
 			if st.Power == "STOPPED" {
+				if err := e.checkColdWakeBootEnvironment(ctx, b); err != nil {
+					return none, nil, err
+				}
 				if !enteredStopped {
 					return none, nil, &Failure{Code: "STATE_CONFLICT", Message: "execution stopped while access was pending"}
 				}

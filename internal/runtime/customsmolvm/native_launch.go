@@ -99,6 +99,14 @@ func (a *Adapter) DiscoverLaunchBinding(ctx context.Context, name string) (rt.La
 }
 
 func (a *Adapter) SubmitLaunch(ctx context.Context, request rt.LaunchSubmission) (OperationReceipt, error) {
+	payload, err := json.Marshal(request)
+	if err != nil {
+		return OperationReceipt{}, err
+	}
+	return a.submitLaunch(ctx, request, extensionPath+"/operations", payload)
+}
+
+func (a *Adapter) submitLaunch(ctx context.Context, request rt.LaunchSubmission, path string, payload []byte) (OperationReceipt, error) {
 	if err := smolvm.ValidateName(request.Parameters.Name); err != nil {
 		return OperationReceipt{}, err
 	}
@@ -113,10 +121,6 @@ func (a *Adapter) SubmitLaunch(ctx context.Context, request rt.LaunchSubmission)
 	}
 	if !system {
 		return OperationReceipt{}, rt.SystemBootUnavailable(false)
-	}
-	payload, err := json.Marshal(request)
-	if err != nil {
-		return OperationReceipt{}, err
 	}
 	endpoint, handshake, err := a.connect(ctx)
 	if err != nil {
@@ -135,8 +139,16 @@ func (a *Adapter) SubmitLaunch(ctx context.Context, request rt.LaunchSubmission)
 			return OperationReceipt{}, &rt.CapabilityError{Capability: rt.KernelCowLaunchCapability, Status: c}
 		}
 	}
+	if path == bootEnvironmentPath {
+		if err := verifyBootEnvironment(ctx, endpoint); err != nil {
+			return OperationReceipt{}, err
+		}
+	}
 	var receipt OperationReceipt
-	if err := exchange(ctx, endpoint, http.MethodPost, extensionPath+"/operations", payload, &receipt); err != nil {
+	if err := exchange(ctx, endpoint, http.MethodPost, path, payload, &receipt); err != nil {
+		if path == bootEnvironmentPath {
+			err = bootEnvironmentSubmitError(err)
+		}
 		return OperationReceipt{}, err
 	}
 	if err := validateReceipt(receipt, a.route.Bundle, request.OperationID); err != nil {

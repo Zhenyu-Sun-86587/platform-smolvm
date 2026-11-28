@@ -107,6 +107,7 @@ type Action struct {
 	CancelTasks        bool                `json:"cancel_tasks,omitempty"`
 }
 type Intent struct {
+	BootEnvironment   *bootEnvironmentIntent          `json:"boot_environment,omitempty"`
 	SelfStopped       bool                            `json:"guest_self_stop_confirmed,omitempty"`
 	SourceTaskBinding *tasks.Binding                  `json:"source_task_binding,omitempty"`
 	TaskCredentialID  string                          `json:"task_credential_id,omitempty"`
@@ -290,7 +291,11 @@ func (j *Job) finish(ctx context.Context, state string, r registry.TransitionReq
 	if r.Result == nil {
 		r.Result = JSON(map[string]string{"machine_id": j.Op.MachineID})
 	}
-	return j.transition(ctx, r)
+	err := j.transition(ctx, r)
+	if err == nil && j.Intent.BootEnvironment != nil {
+		j.releaseBootEnvironment()
+	}
+	return err
 }
 func (j *Job) fail(ctx context.Context, err error) error {
 	code := "PRECONDITION_FAILED"
@@ -331,7 +336,11 @@ func (j *Job) fail(ctx context.Context, err error) error {
 			return er
 		}
 	}
-	return j.transition(ctx, registry.TransitionRequest{State: registry.Failed, Stage: "completed", Effect: effect, Error: detail})
+	err = j.transition(ctx, registry.TransitionRequest{State: registry.Failed, Stage: "completed", Effect: effect, Error: detail})
+	if err == nil && j.Intent.BootEnvironment != nil {
+		j.releaseBootEnvironment()
+	}
+	return err
 }
 
 type Failure struct{ Code, Message string }

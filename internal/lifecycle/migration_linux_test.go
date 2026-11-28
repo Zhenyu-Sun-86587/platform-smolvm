@@ -12,6 +12,7 @@ import (
 
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/config"
+	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	wc "sandbox-platform/internal/runtime/workerclient"
@@ -163,6 +164,46 @@ func (f migrationFixture) action(t *testing.T, op registry.Operation, action str
 		return err
 	}
 	return tx.Commit()
+}
+
+func TestMachineMigrationPreservesSourceWhenColdBootEnvironmentCannotBeApplied(t *testing.T) {
+	for _, phase := range []string{rt.MigrationPreflightTarget, registry.MigrationSourceFenced} {
+		t.Run(phase, func(t *testing.T) {
+			f := newMigrationFixture(t, rt.MigrationCold, string(registry.PowerStopped))
+			f.runTo(t, phase)
+			store := environment.New(f.engine.DB, t.TempDir())
+			view, err := store.Machine(f.ctx, "m_machine")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tx, err := f.engine.DB.DB().BeginTx(f.ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := store.Configure(f.ctx, tx, "m_machine", view.Revision.Machine, environment.Configuration{
+				Env: map[string]string{"BOOT_REQUIRED": "synthetic"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			op := f.runTo(t, registry.Failed)
+			var fault struct{ Code string }
+			if err := json.Unmarshal(op.Error, &fault); err != nil || fault.Code != "BOOT_ENVIRONMENT_MIGRATION_UNAVAILABLE" {
+				t.Fatalf("unexpected failure %s: %v", op.Error, err)
+			}
+			machine, err := f.engine.DB.GetMachine(f.ctx, "m_machine")
+			if err != nil || machine.WorkerID != f.source.id || machine.BindingGeneration != 1 ||
+				slices.Contains(*f.target.steps, rt.MigrationActivateTarget) {
+				t.Fatalf("cold migration changed owner or activated the target: %v", err)
+			}
+			if phase == registry.MigrationSourceFenced && !slices.Contains(*f.source.steps, rt.MigrationResumeSource) {
+				t.Fatal("fenced source was not released")
+			}
+		})
+	}
 }
 
 func TestMachineMigrationReplaysCommittedTargetAfterLostActivation(t *testing.T) {

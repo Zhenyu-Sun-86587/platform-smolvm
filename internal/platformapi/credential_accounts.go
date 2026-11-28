@@ -149,7 +149,7 @@ func (s *Server) RegisterAccountRoutes(service *accounts.Service) {
 		"/v1/machines/{machine}/credential-account-selections/{kind}/{provider}",
 	} {
 		s.accountRoute("GET "+route, func(w http.ResponseWriter, r *http.Request, _ auth.Principal) error {
-			value, err := service.Selection(r.Context(), accountChoice(r))
+			value, err := service.SelectionView(r.Context(), accountChoice(r))
 			if err != nil {
 				return err
 			}

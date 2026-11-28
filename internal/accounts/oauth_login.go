@@ -46,7 +46,7 @@ func (s *Service) BeginGitHubLogin(ctx context.Context, owner LoginOwner, accoun
 	if s.github == nil {
 		return Login{}, ErrPrerequisite
 	}
-	if in.Token != "" || in.ExpiresAt != nil || in.validate(Git, false) != nil {
+	if in.Token != "" || in.ExpiresAt != nil {
 		return Login{}, registry.ErrInvalid
 	}
 	if account != "" {
@@ -60,8 +60,17 @@ func (s *Service) BeginGitHubLogin(ctx context.Context, owner LoginOwner, accoun
 		if m.Revision != expected {
 			return Login{}, registry.ErrRevision
 		}
+		if in.Alias == "" {
+			if in.CommitName != "" || in.CommitEmail != "" {
+				return Login{}, registry.ErrInvalid
+			}
+			in.Alias, in.CommitName, in.CommitEmail = m.Alias, m.CommitName, m.CommitEmail
+		}
 	} else if expected != 0 {
 		return Login{}, registry.ErrRevision
+	}
+	if err := in.validate(Git, false); err != nil {
+		return Login{}, err
 	}
 	state, err := loginRandom()
 	if err != nil {
@@ -108,7 +117,11 @@ func (s *Service) GitHubLogin(id string, owner LoginOwner) (Login, error) {
 	if !log.ExpiresAt.After(time.Now()) {
 		return Login{ID: id, Status: "expired", ExpiresAt: log.ExpiresAt}, nil
 	}
-	return log.Login, nil
+	result := log.Login
+	if owner != log.owner {
+		result.URL = ""
+	}
+	return result, nil
 }
 
 func (s *Service) CompleteGitHubLogin(ctx context.Context, state, code string, authorize func(context.Context, *sql.Tx, LoginOwner) error) error {

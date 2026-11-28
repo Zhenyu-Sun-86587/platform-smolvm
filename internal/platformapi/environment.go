@@ -56,11 +56,12 @@ func (s *Server) changeEnvironment(w http.ResponseWriter, r *http.Request, p aut
 		return err
 	}
 	var input struct {
-		Value     *string         `json:"value,omitempty"`
-		Scope     string          `json:"scope,omitempty"`
-		Version   int64           `json:"version,omitempty"`
-		Domains   json.RawMessage `json:"domains,omitempty"`
-		ReplaceIn json.RawMessage `json:"replace_in,omitempty"`
+		Value             *string         `json:"value,omitempty"`
+		Scope             string          `json:"scope,omitempty"`
+		Version           int64           `json:"version,omitempty"`
+		Domains           json.RawMessage `json:"domains,omitempty"`
+		ReplaceIn         json.RawMessage `json:"replace_in,omitempty"`
+		PreserveHostBound bool            `json:"preserve_host_bound,omitempty"`
 	}
 	if err := decode(r, &input); err != nil {
 		return err
@@ -72,29 +73,16 @@ func (s *Server) changeEnvironment(w http.ResponseWriter, r *http.Request, p aut
 		Reference: environment.Reference{Kind: r.PathValue("kind"), Scope: r.PathValue("scope"), Name: r.PathValue("name")},
 		Action:    action, Target: input.Scope, Version: input.Version,
 	}
-	if len(input.Domains) != 0 || len(input.ReplaceIn) != 0 {
+	if len(input.Domains) != 0 || len(input.ReplaceIn) != 0 || input.PreserveHostBound {
 		if action != "set" || change.Kind != environment.Secret {
 			return registry.ErrInvalid
 		}
-		var domains, parts []string
-		if len(input.Domains) != 0 && json.Unmarshal(input.Domains, &domains) != nil ||
-			len(input.ReplaceIn) != 0 && json.Unmarshal(input.ReplaceIn, &parts) != nil {
+		var options environment.HostBoundOptions
+		if len(input.Domains) != 0 && json.Unmarshal(input.Domains, &options.Domains) != nil ||
+			len(input.ReplaceIn) != 0 && json.Unmarshal(input.ReplaceIn, &options.ReplaceIn) != nil {
 			return registry.ErrInvalid
 		}
-		options, err := environment.CanonicalHostBoundOptions(domains, parts)
-		if err != nil {
-			return err
-		}
-		if len(options.Domains) != 0 {
-			available, err := environment.HostBoundSchemaAvailable(r.Context(), s.DB.ReadDB())
-			if err != nil {
-				return err
-			}
-			if !available {
-				return environmentError(environment.ErrHostBoundTransport)
-			}
-		}
-		change.HostBound = &options
+		change.HostBound, change.PreserveHostBound = &options, input.PreserveHostBound
 	}
 	var fingerprintInput any = input
 	if input.Value != nil {

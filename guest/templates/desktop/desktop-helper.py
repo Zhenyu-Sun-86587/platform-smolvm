@@ -14,7 +14,7 @@ import sys
 import time
 import uuid
 
-from gi.repository import Gio
+from gi.repository import Gio, GLib
 
 RUNTIME = Path(os.environ["XDG_RUNTIME_DIR"])
 HOME = Path.home()
@@ -209,13 +209,33 @@ def applications():
     return dict(items=sorted(items, key=lambda item: (item["name"].casefold(), item["id"])))
 
 
-def launch(identifier):
+def launch(identifier, environment=None):
     app = application_entries().get(identifier)
     if app is None:
         raise Rejected("DESKTOP_APP_NOT_FOUND", "The desktop application is unavailable")
-    if not app.launch([], None):
+    context = None
+    result = dict(id=identifier)
+    if environment is not None:
+        context = Gio.AppLaunchContext()
+        boot_names = Path("/run/sandbox-boot-environment/names")
+        if boot_names.is_file():
+            for name in boot_names.read_text(encoding="ascii").splitlines():
+                context.unsetenv(name)
+        # A D-Bus-activated application otherwise inherits the long-running
+        # D-Bus daemon's environment instead of this start's resolution.
+        if app.get_boolean("DBusActivatable"):
+            desktop = GLib.KeyFile()
+            desktop.load_from_file(app.get_filename(), GLib.KeyFileFlags.NONE)
+            desktop.set_boolean("Desktop Entry", "DBusActivatable", False)
+            app = Gio.DesktopAppInfo.new_from_keyfile(desktop)
+            if app is None:
+                raise Rejected("DESKTOP_APP_START_FAILED", "The desktop application has no executable start command")
+        for name, value in (environment["values"] or {}).items():
+            context.setenv(name, value)
+        result["environment_revision"] = environment["revision"]
+    if not app.launch([], context):
         raise Rejected("DESKTOP_APP_START_FAILED", "The desktop application did not start")
-    return dict(id=identifier)
+    return result
 
 
 def drop_target():
@@ -245,15 +265,14 @@ def key_name(key):
     return "+".join(MODIFIERS.get(part.lower(), part) for part in key.split("+"))
 
 
-def input_action(display, action):
+def input_action(display, action, environment=None):
     kind = action["type"]
     if kind == "wait":
         duration = integer(action.get("duration_ms"), 0, 10000, "wait duration")
         time.sleep(duration / 1000)
         return {}
     if kind == "launch":
-        launch(action["id"])
-        return {}
+        return launch(action["id"], environment)
     if kind == "cursor":
         matches = re.search(rb"x:(\d+) y:(\d+)", xdotool("getmouselocation"))
         if matches is None:
@@ -338,11 +357,11 @@ def execute(method, request):
         return screenshot_chunk(request)
     display = current_display()
     if method == "display":
-        return dict(display=display)
+        return dict(display=display, environment_launch=True)
     if method == "apps":
         return applications()
     if method == "launch":
-        return launch(request["id"])
+        return launch(request["id"], request.get("environment"))
     if method == "drop-target":
         return drop_target()
     if method == "screenshot":
@@ -356,7 +375,7 @@ def execute(method, request):
         return dict(display=set_display(display, width, height, False))
     if method != "action":
         invalid("Unknown desktop method")
-    result = input_action(display, request["action"])
+    result = input_action(display, request["action"], request.get("environment"))
     delay = request.get("delay_ms", 0)
     if delay:
         time.sleep(delay / 1000)
@@ -373,7 +392,8 @@ def execute(method, request):
 def main():
     os.environ["DBUS_SESSION_BUS_ADDRESS"] = (RUNTIME / "bus-address").read_text().strip()
     os.environ["XDG_CURRENT_DESKTOP"] = "Openbox"
-    request = json.loads(sys.stdin.read(65537))
+    # A resolver can supply up to 256 KiB before JSON escaping.
+    request = json.loads(sys.stdin.read((2 << 20) + 1))
     # Framebuffer changes and input share the same lock inside the operating
     # system. Delayed old commands cannot start against a new display.
     with (RUNTIME / "commands.lock").open("a") as lock:
@@ -382,7 +402,7 @@ def main():
             result = execute(sys.argv[1], request)
         except Rejected as error:
             result = dict(error=dict(code=error.code, message=error.message))
-        except subprocess.SubprocessError:
+        except (GLib.Error, subprocess.SubprocessError):
             result = dict(error=dict(code="DESKTOP_COMMAND_UNCERTAIN",
                                      message="A graphical command could not be confirmed"))
     print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))

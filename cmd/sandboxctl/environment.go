@@ -83,24 +83,40 @@ func (c *client) environmentCommand(use, kind, summary string) *cobra.Command {
 		setArgs = cobra.ExactArgs(1)
 		setUsage = "set NAME"
 	}
+	var hosts, parts []string
+	var plain bool
 	set := sub(setUsage, "Set or rotate an entry", setArgs, func(cmd *cobra.Command, args []string) error {
+		if plain && (cmd.Flags().Changed("host") || cmd.Flags().Changed("replace-in")) {
+			return fmt.Errorf("--plain cannot be combined with --host or --replace-in")
+		}
 		rev, err := revision(cmd)
 		if err != nil {
 			return err
 		}
-		var value string
-		if kind == environmentKindSecret {
-			value, err = readEnvironmentSecret(cmd)
-			if err != nil {
-				return err
-			}
-		} else {
-			value = args[1]
+		if kind != environmentKindSecret {
+			return c.mutation(cmd, http.MethodPut, entryPath(args[0]), map[string]string{"value": args[1]}, rev)
 		}
-		return c.mutation(cmd, http.MethodPut, entryPath(args[0]), map[string]string{"value": value}, rev)
+		value, err := readEnvironmentSecret(cmd)
+		if err != nil {
+			return err
+		}
+		input := secretSetInput{Value: value, PreserveHostBound: !plain}
+		if cmd.Flags().Changed("host") {
+			domains := append([]string{}, hosts...)
+			input.Domains = &domains
+		}
+		if cmd.Flags().Changed("replace-in") {
+			replacements := append([]string{}, parts...)
+			input.ReplaceIn = &replacements
+		}
+		return c.mutation(cmd, http.MethodPut, entryPath(args[0]), input, rev)
 	})
 	if kind == environmentKindSecret {
-		set.Long = "Set or rotate a secret using hidden terminal input or UTF-8 text from standard input."
+		set.Long = "Set or rotate a secret using hidden terminal input or UTF-8 text from standard input. Rotation preserves omitted host-bound settings."
+		set.Flags().StringSliceVar(&hosts, "host", nil, "HTTPS destination for host-bound delivery (repeatable)")
+		set.Flags().StringSliceVar(&parts, "replace-in", nil, "Replacement parts: url, headers, body (empty selects all parts)")
+		set.Flags().BoolVar(&plain, "plain", false, "Use ordinary Guest delivery and clear host-bound settings")
+		root.AddCommand(c.hostBoundTrustCommands())
 	}
 	root.AddCommand(set,
 		sub("remove NAME", "Remove an entry", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {

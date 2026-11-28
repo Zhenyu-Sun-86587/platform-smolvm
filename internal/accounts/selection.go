@@ -72,18 +72,45 @@ func (s *Service) SetSelectionTx(ctx context.Context, tx *sql.Tx, choice Choice,
 	return next, nil
 }
 
+type SelectionView struct {
+	Selection
+	Effective Resolved `json:"effective"`
+}
+
+func (s *Service) SelectionView(ctx context.Context, c Choice) (SelectionView, error) {
+	return withSelection(ctx, s.db, c, func(tx *sql.Tx) (SelectionView, error) {
+		saved, err := readSelection(ctx, tx, c.Kind, c.Provider, c.MachineID)
+		if err != nil {
+			return SelectionView{}, err
+		}
+		effective, err := resolveSelection(ctx, tx, c)
+		return SelectionView{Selection: saved, Effective: effective}, err
+	})
+}
+
 func (s *Service) Resolve(ctx context.Context, c Choice) (Resolved, error) {
+	return withSelection(ctx, s.db, c, func(tx *sql.Tx) (Resolved, error) {
+		return resolveSelection(ctx, tx, c)
+	})
+}
+
+func withSelection[T any](ctx context.Context, db *registry.Store, c Choice, read func(*sql.Tx) (T, error)) (T, error) {
+	var zero T
 	if !ValidProvider(c.Kind, c.Provider) || (c.Guest && c.AccountID != "") {
-		return Resolved{}, registry.ErrInvalid
+		return zero, registry.ErrInvalid
 	}
-	tx, err := s.db.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := db.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return Resolved{}, err
+		return zero, err
 	}
 	defer tx.Rollback()
 	if err := machineExists(ctx, tx, c.MachineID); err != nil {
-		return Resolved{}, err
+		return zero, err
 	}
+	return read(tx)
+}
+
+func resolveSelection(ctx context.Context, tx *sql.Tx, c Choice) (Resolved, error) {
 	if c.Guest {
 		return Resolved{Source: "guest"}, nil
 	}

@@ -13,11 +13,12 @@ import (
 
 type Change struct {
 	Reference
-	Action    string
-	Target    string
-	Value     string
-	Version   int64
-	HostBound *HostBoundOptions
+	Action            string
+	Target            string
+	Value             string
+	Version           int64
+	HostBound         *HostBoundOptions
+	PreserveHostBound bool
 }
 
 type ChangeResult struct {
@@ -42,6 +43,25 @@ func (s Store) Change(ctx context.Context, tx *sql.Tx, expected int64, change Ch
 	if !ValidName(change.Name) || !ValidKind(change.Kind) || !ValidScope(change.Scope) || change.Version < 0 {
 		return ChangeResult{}, registry.ErrInvalid
 	}
+	oldKind, oldVersion, err := readEntryIdentity(ctx, tx, change.Scope, change.Name)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	if oldKind != "" && oldKind != change.Kind {
+		return ChangeResult{}, registry.ErrConflict
+	}
+	if change.Version != 0 && change.Version != oldVersion {
+		return ChangeResult{}, registry.ErrRevision
+	}
+	if change.PreserveHostBound {
+		if change.Kind != Secret || change.Action != "set" {
+			return ChangeResult{}, registry.ErrInvalid
+		}
+		change.HostBound, err = inheritHostBound(ctx, tx, change.Reference, change.HostBound)
+		if err != nil {
+			return ChangeResult{}, err
+		}
+	}
 	if change.HostBound != nil {
 		if change.Kind != Secret || change.Action != "set" {
 			return ChangeResult{}, registry.ErrInvalid
@@ -63,16 +83,6 @@ func (s Store) Change(ctx context.Context, tx *sql.Tx, expected int64, change Ch
 			}
 		}
 		change.HostBound = &options
-	}
-	oldKind, oldVersion, err := readEntryIdentity(ctx, tx, change.Scope, change.Name)
-	if err != nil {
-		return ChangeResult{}, err
-	}
-	if oldKind != "" && oldKind != change.Kind {
-		return ChangeResult{}, registry.ErrConflict
-	}
-	if change.Version != 0 && change.Version != oldVersion {
-		return ChangeResult{}, registry.ErrRevision
 	}
 	next := current + 1
 	result := ChangeResult{Revision: next, Kind: change.Kind, Name: change.Name, Scope: change.Scope, Version: oldVersion, Status: "active"}

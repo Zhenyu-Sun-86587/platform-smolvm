@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -169,9 +170,13 @@ func (j *Job) driveSystemLaunch(ctx context.Context, request Create, routeError 
 		return j.fail(ctx, err)
 	}
 	intent := rt.LaunchSubmission{OperationID: j.Op.ID, Expected: binding, Kind: rt.Launch, Parameters: parameters}
-	intent.RequestDigest = launchDigest(intent)
+	if err := j.freezeBootEnvironment(ctx, launcher, &intent); err != nil {
+		return j.fail(ctx, err)
+	}
+	intent.RequestDigest = j.systemLaunchDigest(intent)
 	j.Intent.Launch = &intent
 	if err := j.Stage(ctx, "worker_launch", "running"); err != nil {
+		j.releaseBootEnvironment()
 		return err
 	}
 	return j.submitSystemLaunch(ctx, launcher)
@@ -195,7 +200,7 @@ func (j *Job) submitSystemLaunch(ctx context.Context, launcher rt.NativeLauncher
 	if prior != nil {
 		return j.confirmSystemLaunch(ctx, launcher, *prior)
 	}
-	receipt, err := launcher.SubmitLaunch(ctx, *j.Intent.Launch)
+	receipt, err := j.submitBootEnvironment(ctx, launcher)
 	if err == nil {
 		return j.confirmSystemLaunch(ctx, launcher, receipt)
 	}
@@ -203,14 +208,15 @@ func (j *Job) submitSystemLaunch(ctx context.Context, launcher rt.NativeLauncher
 	// can be terminal only when the durable operation is absent as well.
 	refusal := nativeRefusal(err)
 	var capability *rt.CapabilityError
-	if refusal != nil || errors.As(err, &capability) {
+	var expired *Failure
+	if refusal != nil || errors.As(err, &capability) || errors.As(err, &expired) {
 		known, queryErr := launcher.QueryOperation(ctx, j.Op.ID)
 		if queryErr == nil {
 			return j.confirmSystemLaunch(ctx, launcher, known)
 		}
 		if launchReceiptMissing(queryErr) {
 			if refusal == nil {
-				refusal = capability
+				refusal = err
 			}
 			j.Written = false
 			return j.fail(ctx, refusal)
@@ -223,7 +229,7 @@ func (j *Job) reconcileSystemLaunch(ctx context.Context, launcher rt.NativeLaunc
 	j.Written = true
 	request := j.Intent.Launch
 	if request.OperationID != j.Op.ID || request.Kind != rt.Launch || request.Parameters.Name != j.Binding.RuntimeName ||
-		request.Expected.ExecutionEpoch != j.Binding.ExecutionEpoch || request.Expected.IncarnationID != nil || request.RequestDigest != launchDigest(*request) {
+		request.Expected.ExecutionEpoch != j.Binding.ExecutionEpoch || request.Expected.IncarnationID != nil || request.RequestDigest != j.systemLaunchDigest(*request) {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "System launch intent does not match the accepted operation"})
 	}
 	receipt, err := launcher.QueryOperation(ctx, j.Op.ID)
@@ -237,6 +243,11 @@ func (j *Job) reconcileSystemLaunch(ctx context.Context, launcher rt.NativeLaunc
 	}
 	if err != nil {
 		return j.fail(ctx, err)
+	}
+	if receipt.Phase == "NEW" && j.Intent.BootEnvironment != nil && time.Now().UnixMilli() < j.Intent.BootEnvironment.ExpiresMS {
+		// The original launch may have survived a Serve restart while the
+		// delivery cache did not. Refill it using exactly the original attempt.
+		return j.submitSystemLaunch(ctx, launcher)
 	}
 	return j.confirmSystemLaunch(ctx, launcher, receipt)
 }
@@ -263,8 +274,12 @@ func (j *Job) confirmSystemLaunch(ctx context.Context, launcher rt.NativeLaunche
 		if receipt.Decision != "ABORT" || receipt.Execution != nil {
 			return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker launch abort has no confirmed final disposition"})
 		}
+		code, message := "NATIVE_OPERATION_ABORTED", "Worker aborted the System launch"
+		if j.Intent.BootEnvironment != nil {
+			code, message = "BOOT_ENVIRONMENT_LAUNCH_ABORTED", "Worker aborted the launch before confirming a running System with its boot environment"
+		}
 		return j.finish(ctx, registry.Failed, registry.TransitionRequest{
-			Effect: registry.EffectNone, Error: JSON(map[string]string{"code": "NATIVE_OPERATION_ABORTED", "message": "Worker aborted the System launch"}),
+			Effect: registry.EffectNone, Error: JSON(map[string]string{"code": code, "message": message}),
 		})
 	case "COMPLETED":
 		return j.promoteSystemExecution(ctx, launcher, receipt)
@@ -278,6 +293,13 @@ func (j *Job) promoteSystemExecution(ctx context.Context, launcher rt.NativeLaun
 	if receipt.Decision != "NONE" || receipt.Execution == nil || receipt.Execution.InstanceID != expected.InstanceID ||
 		receipt.Execution.ExecutionEpoch != expected.ExecutionEpoch+1 || receipt.Execution.IncarnationID == "" {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker launch completion has no confirmed next execution"})
+	}
+	result := map[string]any{"machine_id": j.Op.MachineID, "boot_mode": rt.BootSystem, "execution_epoch": receipt.Execution.ExecutionEpoch}
+	if attempt := j.Intent.BootEnvironment; attempt != nil {
+		if proof := receipt.BootEnvironment; proof == nil || proof.Revision != attempt.Revision || proof.Execution != *receipt.Execution {
+			return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker launch completion has no matching boot environment proof"})
+		}
+		result["boot_environment_revision"] = attempt.Revision
 	}
 	ref, err := launcher.DiscoverExecution(ctx, j.Binding.RuntimeName)
 	if errors.Is(err, rt.ErrUnavailable) {
@@ -316,6 +338,6 @@ func (j *Job) promoteSystemExecution(ctx context.Context, launcher rt.NativeLaun
 	observation.RuntimeIdentity = JSON(rt.Identity{BootID: JSON(vm.HostBootID), PID: JSON(vm.PID), StartTime: JSON(vm.PIDStartTime)})
 	return j.Done(ctx, registry.TransitionRequest{
 		Observation: &observation, Effect: registry.EffectApplied, PromoteBinding: j.Op.Kind == "create", DesiredPower: "running",
-		Result: JSON(map[string]any{"machine_id": j.Op.MachineID, "boot_mode": rt.BootSystem, "execution_epoch": ref.ExecutionEpoch}),
+		Result: JSON(result),
 	})
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	wc "sandbox-platform/internal/runtime/workerclient"
@@ -118,6 +119,9 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 		}
 		return d.save(ctx, rt.MigrationPreflightTarget)
 	case rt.MigrationPreflightTarget:
+		if err := d.checkColdBootEnvironment(ctx); err != nil {
+			return d.fail(ctx, err)
+		}
 		if err := d.worker(ctx, rt.MigrationPreflightTarget); err != nil {
 			return d.fail(ctx, err)
 		}
@@ -155,6 +159,9 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 		}
 		return d.save(ctx, registry.MigrationSourceFenced)
 	case registry.MigrationSourceFenced:
+		if err := d.checkColdBootEnvironment(ctx); err != nil {
+			return d.fail(ctx, err)
+		}
 		_, err := d.engine.DB.CommitMachineMigration(ctx, d.op)
 		if err != nil {
 			return d.fail(ctx, err)
@@ -344,6 +351,18 @@ func (d *migrationDriver) verifyFreshGuest(ctx context.Context) error {
 
 func (d *migrationDriver) checkVolumeRoutes(ctx context.Context) error {
 	return d.engine.DB.CheckMigrationVolumeInspection(ctx, d.op.ID, d.record.Evidence.Receipts[rt.MigrationInspectSource])
+}
+
+func (d *migrationDriver) checkColdBootEnvironment(ctx context.Context) error {
+	if d.record.Ticket.Mode != rt.MigrationCold {
+		return nil
+	}
+	view, err := environment.New(d.engine.DB, d.engine.Config.StateDir).Machine(ctx, d.record.Ticket.MachineID)
+	if err != nil || len(view.Effective) == 0 {
+		return err
+	}
+	return &rt.Error{Code: "BOOT_ENVIRONMENT_MIGRATION_UNAVAILABLE",
+		Message: "The target cold migration path cannot apply the configured boot environment", Cause: rt.ErrUnsupported}
 }
 
 func (d *migrationDriver) inspectNetwork(ctx context.Context) error {

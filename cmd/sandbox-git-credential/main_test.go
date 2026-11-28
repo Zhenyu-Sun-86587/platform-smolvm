@@ -46,6 +46,7 @@ func TestGitCredentialHelperWithLocalRelay(t *testing.T) {
 	const secret = "fixture-central-token"
 	var calls atomic.Int64
 	var ghCalls atomic.Int64
+	var expired atomic.Bool
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in gitcredentials.Request
 		if r.Method != "POST" || r.URL.Path != gitcredentials.Path ||
@@ -54,6 +55,11 @@ func TestGitCredentialHelperWithLocalRelay(t *testing.T) {
 			return
 		}
 		calls.Add(1)
+		if expired.Load() {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":{"code":"ACCOUNT_REAUTH_REQUIRED","message":"fixture-central-token"}}`))
+			return
+		}
 		out := gitcredentials.Response{Username: "selected-account", Password: secret}
 		switch in.Tool {
 		case gitcredentials.Identity:
@@ -76,6 +82,7 @@ func TestGitCredentialHelperWithLocalRelay(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	t.Setenv("GIT_TERMINAL_PROMPT", "0")
 	t.Setenv("GIT_CONFIG_COUNT", "0")
+	t.Setenv("GH_CONFIG_DIR", dir)
 	t.Setenv("GH_HOST", "")
 	t.Setenv("GH_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "")
@@ -158,5 +165,13 @@ printf '%s\n' 'scope checked'
 	t.Setenv("EXPECT_GH_TEST_TOKEN", "fixture-independent")
 	if out := run("", helper, "gh", "repo", "view", "owner/repo"); out != "scope checked\n" || ghCalls.Load() != 1 {
 		t.Fatal("managed selection overrode the explicit gh environment")
+	}
+
+	expired.Store(true)
+	command := exec.CommandContext(t.Context(), helper, "get")
+	command.Stdin = strings.NewReader(in)
+	outBytes, err := command.CombinedOutput()
+	if err == nil || !strings.Contains(string(outBytes), "requires reauthorization") || strings.Contains(string(outBytes), secret) {
+		t.Fatal("Git helper did not report a redacted reauthorization error")
 	}
 }
