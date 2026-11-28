@@ -144,7 +144,7 @@ func workerReplyError(method string, err error) error {
 	}
 	mutates := false
 	switch method {
-	case "SubmitNativeResize", "SetManagedCPULimit", "ApplyPrivatePacketWakeRule", "ReleaseStatePoint",
+	case "MachineMigrationStep", "SubmitNativeResize", "SetManagedCPULimit", "ApplyPrivatePacketWakeRule", "ReleaseStatePoint",
 		"PrepareBackupClosure", "ReleaseBackupClosure", "ImportImmutableClosure", "ReleaseImmutableClosure", "RegisterBucketBase",
 		"ApplyMachineNetworkMembership", "ApplyHostBoundDelivery", "ReserveNetworkAttachment", ApplyOverlayRoutes, FenceOverlayTransfer, PrepareTransfer, CommitTransfer, AbortTransfer:
 		mutates = true
