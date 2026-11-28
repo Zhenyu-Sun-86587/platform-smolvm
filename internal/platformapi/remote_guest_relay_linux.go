@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"net/http"
-	"strings"
 	"time"
 
 	"sandbox-platform/internal/auth"
@@ -52,24 +51,13 @@ func (s *Server) startRemoteGuestRelay(ctx context.Context, binding registry.Bin
 	listenerCtx, cancel := context.WithCancel(ctx)
 	scope := rt.GuestRelayScope{BindingID: binding.ID, Name: binding.RuntimeName, Execution: binding.ExecutionRef()}
 	listener := &remoteGuestRelayListener{ctx: listenerCtx, cancel: cancel, scope: scope, bridge: bridge}
-	verify := func(r *http.Request) (string, error) {
-		ctx := r.Context()
-		secret, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	verify := s.verifiedGuestRelay(binding, func(ctx context.Context) error {
 		proof, _ := ctx.Value(remoteGuestRelayKey{}).(rt.GuestRelayScope)
-		if !ok || proof != scope || bridge.AuthorizeGuestRelay(ctx) != nil {
-			return "", auth.ErrUnauthenticated
+		if proof != scope {
+			return auth.ErrUnauthenticated
 		}
-		machine, err := s.DB.GetMachine(ctx, binding.MachineID)
-		if err != nil || machine.DeletedAt != nil || machine.WorkerID != binding.WorkerID {
-			return "", auth.ErrUnauthenticated
-		}
-		current := machine.CurrentBinding
-		if current == nil || current.ID != scope.BindingID || current.BundleRoute() != binding.BundleRoute() ||
-			current.ExecutionRef() != scope.Execution || current.PowerState != registry.PowerRunning {
-			return "", auth.ErrUnauthenticated
-		}
-		return secret, nil
-	}
+		return bridge.AuthorizeGuestRelay(ctx)
+	})
 	server := &http.Server{
 		Handler: s.guestRelayHandler(guestContext(binding), verify), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second,
 		MaxHeaderBytes: 32 * 1024,

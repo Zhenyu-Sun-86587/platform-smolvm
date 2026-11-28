@@ -24,8 +24,20 @@ func (s *Store) CheckGuestDispatch(ctx context.Context, operation string) error 
 		AND m.deleted_at IS NULL AND b.status='current' AND b.power_state='running'
 		AND c.binding_id=b.id AND c.runtime_instance_id=b.runtime_instance_id AND c.runtime_bundle_id=b.runtime_bundle_id
 		AND c.runtime_object_id=b.runtime_instance_object_id AND c.incarnation_id=b.incarnation_id
-		AND c.execution_epoch=b.execution_epoch
-		AND (o.kind='create' AND g.action='machine.create' OR o.kind='independent_fork' AND g.action='machine.fork' AND g.target_machine_id=o.machine_id)
+		AND c.execution_epoch=b.execution_epoch AND c.receipt_operation_id IS NULL
+		AND (c.binding_generation=0 OR c.binding_generation=b.generation) AND (c.worker_id='' OR c.worker_id=b.worker_id AND c.worker_id=m.worker_id)
+		AND (o.kind='create' AND g.action='machine.create'
+			OR o.kind IN ('independent_fork','fork_batch','fork') AND g.action='machine.fork'
+			OR o.kind IN ('task_start','task_cancel') AND g.action='machine.task'
+			OR o.kind='delete' AND g.action='machine.delete')
+		AND (g.action='machine.create' OR
+			(g.scope='target' AND g.target_machine_id=CASE o.kind WHEN 'fork' THEN o.source_machine_id ELSE o.machine_id END) OR
+			(g.scope IN ('self','self_and_created') AND m.id=CASE o.kind WHEN 'fork' THEN o.source_machine_id ELSE o.machine_id END) OR
+			(g.scope IN ('created','self_and_created') AND EXISTS (SELECT 1 FROM guest_created_machines child
+				WHERE child.machine_id=CASE o.kind WHEN 'fork' THEN o.source_machine_id ELSE o.machine_id END
+				AND child.creator_principal_id=i.principal_id AND child.owner_principal_id=i.owner_principal_id)))
+		AND EXISTS (SELECT 1 FROM installation_owner owner JOIN principals principal ON principal.id=owner.principal_id
+			WHERE owner.singleton=1 AND owner.principal_id=i.owner_principal_id AND principal.disabled=0)
 		AND i.principal_id=o.principal_id
 	) FROM guest_operation_authority a JOIN operations o ON o.id=a.operation_id WHERE o.id=?`, now, now, operation).Scan(&authorized)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -56,4 +68,16 @@ func (s *Store) GuestOperation(ctx context.Context, operation, principal, grant 
 		return Operation{}, ErrNotFound
 	}
 	return readOperation(ctx, tx, operation)
+}
+
+// GuestOperationCredential identifies a Guest-authorized native Task's
+// recorded credential. Other Task callers follow normal API authorization.
+func (s *Store) GuestOperationCredential(ctx context.Context, operation string) (string, error) {
+	var credential string
+	err := s.reader.QueryRowContext(ctx, `SELECT credential_id FROM guest_operation_authority
+		WHERE operation_id=?`, operation).Scan(&credential)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return credential, err
 }

@@ -32,49 +32,14 @@ func (s *Server) taskRoutes() {
 		if err := p.Authorize("manage", id); err != nil {
 			return err
 		}
-		var v taskRequest
-		if err := decode(r, &v); err != nil {
-			return err
-		}
-		if _, err := tasks.HashSpec(v.Spec); err != nil || len(v.TaskKey) > 512 {
-			return registry.ErrInvalid
-		}
-		if v.TaskKey == "" {
-			v.TaskKey = r.Header.Get("Idempotency-Key")
-		}
-		digest, err := s.storeEnv(v.Env)
-		if err != nil {
-			return err
-		}
-		v.Env = nil
-		return s.accept(w, r, p, storedTask{v, digest}, registry.AcceptRequest{Kind: "task_start", MachineID: id, ExpectedGeneration: v.ExpectedGeneration})
+		return s.acceptTask(w, r, p, id, nil)
 	})
 	s.route("GET /v1/machines/{machine}/tasks", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		id := r.PathValue("machine")
 		if err := p.Authorize("read", id); err != nil {
 			return err
 		}
-		rows, err := s.DB.ReadDB().QueryContext(r.Context(), "SELECT result_json FROM tasks WHERE machine_id=? ORDER BY id", id)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		out := []tasks.Task{}
-		for rows.Next() {
-			var raw []byte
-			var t tasks.Task
-			if err = rows.Scan(&raw); err != nil {
-				return err
-			}
-			if err = json.Unmarshal(raw, &t); err != nil {
-				return err
-			}
-			out = append(out, t)
-		}
-		if err = rows.Err(); err != nil {
-			return err
-		}
-		return list(w, r, out, func(t tasks.Task) string { return t.ID })
+		return s.listMachineTasks(w, r, id)
 	})
 	for _, suffix := range []string{"", "/output", "/cancel"} {
 		method := "GET "
@@ -106,73 +71,125 @@ func (s *Server) taskRoutes() {
 				}
 				return s.accept(w, r, p, tasks.Request{Method: "cancel", TaskID: id, GraceSeconds: body.Grace}, registry.AcceptRequest{Kind: "task_cancel", MachineID: mid, ExpectedGeneration: gen})
 			}
-			m, err := s.DB.GetMachine(r.Context(), mid)
-			if err != nil {
-				return err
-			}
-			readable := m.CurrentBinding != nil && m.BindingGeneration == gen && m.ObservedState == "running"
-			if readable && m.ActiveOperationID != "" {
-				active, err := s.DB.GetOperation(r.Context(), m.ActiveOperationID)
-				if err != nil {
-					return err
-				}
-				// Task mutations keep the same execution. A native read is still
-				// fenced by the exact incarnation, epoch and Guest task namespace.
-				readable = m.CurrentBinding.RuntimeInstanceObjectID != "" && active.BindingID == m.CurrentBinding.ID &&
-					active.BindingGeneration == gen && (active.Kind == "task_start" || active.Kind == "task_cancel")
-			}
-			if !readable {
-				if suffix == "" {
-					return write(w, 200, json.RawMessage(raw))
-				}
-				return &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "task output currently unavailable"}
-			}
-			req := tasks.Request{Method: "status", TaskID: id}
-			if suffix == "/output" {
-				req.Method = "output"
-				req.Stream = r.URL.Query().Get("stream")
-				if req.Stream == "" {
-					req.Stream = "stdout"
-				}
-				req.Limit = 65536
-				if t := r.URL.Query().Get("limit"); t != "" {
-					req.Limit, err = strconv.Atoi(t)
-					if err != nil || req.Limit < 1 || req.Limit > 65536 {
-						return registry.ErrInvalid
-					}
-				}
-				if t := r.URL.Query().Get("offset"); t != "" {
-					req.Offset, err = strconv.ParseInt(t, 10, 64)
-					if err != nil || req.Offset < 0 {
-						return registry.ErrInvalid
-					}
-				}
-			}
-			res, err := s.Call(r.Context(), *m.CurrentBinding, req)
-			if err != nil {
-				if suffix == "" {
-					return write(w, 200, json.RawMessage(raw))
-				}
-				return err
-			}
-			if suffix == "" {
-				if res.Task == nil || res.Task.ID != id || res.Task.MachineID != mid ||
-					res.Task.Namespace != m.CurrentBinding.TaskNamespace || res.Task.Generation != gen {
-					return errors.New("guest task receipt differs from the requested binding")
-				}
-				if err = s.observeTask(r.Context(), m.CurrentBinding.ID, *res.Task); err != nil {
-					return err
-				}
-				return write(w, 200, res.Task)
-			}
-			o := res.Output
-			if o == nil {
-				return errors.New("missing guest output record")
-			}
-			return write(w, 200, map[string]any{"data_base64": o.Data, "start": o.Start, "end": o.End, "next": o.Next, "gap": o.Gap, "complete": o.Complete, "dropped": o.Dropped})
+			return s.readMachineTask(w, r, id, mid, gen, raw, suffix)
 		})
 	}
 }
+func (s *Server) acceptTask(w http.ResponseWriter, r *http.Request, p auth.Principal, id string,
+	admit func(context.Context, *sql.Tx, registry.Operation, bool) error) error {
+	var v taskRequest
+	if err := decode(r, &v); err != nil {
+		return err
+	}
+	if _, err := tasks.HashSpec(v.Spec); err != nil || len(v.TaskKey) > 512 {
+		return registry.ErrInvalid
+	}
+	if v.TaskKey == "" {
+		v.TaskKey = r.Header.Get("Idempotency-Key")
+	}
+	if admit != nil && v.ExpectedGeneration < 1 {
+		return registry.ErrInvalid
+	}
+	digest, err := s.storeEnv(v.Env)
+	if err != nil {
+		return err
+	}
+	v.Env = nil
+	return s.accept(w, r, p, storedTask{v, digest}, registry.AcceptRequest{Kind: "task_start", MachineID: id,
+		ExpectedGeneration: v.ExpectedGeneration, AdmitGuest: admit})
+}
+
+func (s *Server) listMachineTasks(w http.ResponseWriter, r *http.Request, id string) error {
+	rows, err := s.DB.ReadDB().QueryContext(r.Context(), "SELECT result_json FROM tasks WHERE machine_id=? ORDER BY id", id)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	out := []tasks.Task{}
+	for rows.Next() {
+		var raw []byte
+		var t tasks.Task
+		if err = rows.Scan(&raw); err != nil {
+			return err
+		}
+		if err = json.Unmarshal(raw, &t); err != nil {
+			return err
+		}
+		out = append(out, t)
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	return list(w, r, out, func(t tasks.Task) string { return t.ID })
+}
+
+func (s *Server) readMachineTask(w http.ResponseWriter, r *http.Request, id, mid string, gen int64, raw []byte, suffix string) error {
+	m, err := s.DB.GetMachine(r.Context(), mid)
+	if err != nil {
+		return err
+	}
+	readable := m.CurrentBinding != nil && m.BindingGeneration == gen && m.ObservedState == "running"
+	if readable && m.ActiveOperationID != "" {
+		active, err := s.DB.GetOperation(r.Context(), m.ActiveOperationID)
+		if err != nil {
+			return err
+		}
+		// Task mutations keep the same execution. A native read is still
+		// fenced by the exact incarnation, epoch and Guest task namespace.
+		readable = m.CurrentBinding.RuntimeInstanceObjectID != "" && active.BindingID == m.CurrentBinding.ID &&
+			active.BindingGeneration == gen && (active.Kind == "task_start" || active.Kind == "task_cancel")
+	}
+	if !readable {
+		if suffix == "" {
+			return write(w, 200, json.RawMessage(raw))
+		}
+		return &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "task output currently unavailable"}
+	}
+	req := tasks.Request{Method: "status", TaskID: id}
+	if suffix == "/output" {
+		req.Method = "output"
+		req.Stream = r.URL.Query().Get("stream")
+		if req.Stream == "" {
+			req.Stream = "stdout"
+		}
+		req.Limit = 65536
+		if t := r.URL.Query().Get("limit"); t != "" {
+			req.Limit, err = strconv.Atoi(t)
+			if err != nil || req.Limit < 1 || req.Limit > 65536 {
+				return registry.ErrInvalid
+			}
+		}
+		if t := r.URL.Query().Get("offset"); t != "" {
+			req.Offset, err = strconv.ParseInt(t, 10, 64)
+			if err != nil || req.Offset < 0 {
+				return registry.ErrInvalid
+			}
+		}
+	}
+	res, err := s.Call(r.Context(), *m.CurrentBinding, req)
+	if err != nil {
+		if suffix == "" {
+			return write(w, 200, json.RawMessage(raw))
+		}
+		return err
+	}
+	if suffix == "" {
+		if res.Task == nil || res.Task.ID != id || res.Task.MachineID != mid ||
+			res.Task.Namespace != m.CurrentBinding.TaskNamespace || res.Task.Generation != gen {
+			return errors.New("guest task receipt differs from the requested binding")
+		}
+		if err = s.observeTask(r.Context(), m.CurrentBinding.ID, *res.Task); err != nil {
+			return err
+		}
+		return write(w, 200, res.Task)
+	}
+	o := res.Output
+	if o == nil {
+		return errors.New("missing guest output record")
+	}
+	return write(w, 200, map[string]any{"data_base64": o.Data, "start": o.Start, "end": o.End, "next": o.Next, "gap": o.Gap, "complete": o.Complete, "dropped": o.Dropped})
+}
+
 func (s *Server) startTask(ctx context.Context, j *lifecycle.Job) error {
 	req, err := s.loadTask(j.Op.Request)
 	if err != nil {

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "transport": "vsock",
+  "host_cid": 2,
+  "port": 6001,
+  "identity_path": "/v1/guest/identity",
+  "credential_path": "/v1/guest/credential"
+}

@@ -446,7 +446,7 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 	}
 
 	if !route.Legacy() && oneOf(op.Kind, "task_start", "task_cancel") {
-		if r.CredentialID == "" || prior.CurrentBinding == nil {
+		if (r.CredentialID == "" && r.AdmitGuest == nil) || prior.CurrentBinding == nil {
 			return Operation{}, false, fmt.Errorf("%w: native task mutation requires a current binding and credential", ErrInvalid)
 		}
 		op.Dispatch, err = json.Marshal(map[string]string{"task_credential_id": r.CredentialID,

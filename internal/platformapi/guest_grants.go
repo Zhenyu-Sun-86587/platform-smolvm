@@ -18,6 +18,7 @@ func guestContext(binding registry.Binding) auth.AttestedGuestContext {
 		MachineID: binding.MachineID, BindingID: binding.ID, RuntimeInstanceID: binding.RuntimeInstanceID,
 		RuntimeBundleID: binding.RuntimeBundleID, RuntimeObjectID: binding.RuntimeInstanceObjectID,
 		IncarnationID: binding.IncarnationID, ExecutionEpoch: binding.ExecutionEpoch,
+		WorkerID: binding.BundleRoute().Owner(), Generation: binding.Generation,
 	}
 }
 
@@ -43,7 +44,7 @@ func (s *Server) guestGrantRoutes() {
 			return err
 		}
 		rows, err := s.DB.ReadDB().QueryContext(r.Context(), `SELECT g.id,g.source_machine_id,g.action,COALESCE(g.target_machine_id,''),g.expires_at,g.maximum_uses,g.used_count,g.revision,g.revoked_at,
-			COALESCE(g.proxy_id,''),g.maximum_concurrent,g.limits_json
+			COALESCE(g.proxy_id,''),g.maximum_concurrent,g.limits_json,g.automatic,g.scope
 			FROM guest_grants g JOIN guest_identities i ON i.machine_id=g.source_machine_id WHERE i.owner_principal_id=? ORDER BY g.id`, p.ID)
 		if err != nil {
 			return err
@@ -63,7 +64,7 @@ func (s *Server) guestGrantRoutes() {
 			var revoked sql.NullInt64
 			var limits string
 			if err := rows.Scan(&v.ID, &v.SourceMachineID, &v.Action, &v.TargetMachineID, &expires, &v.MaximumUses, &v.Uses, &v.Revision, &revoked,
-				&v.ProxyID, &v.MaximumConcurrent, &limits); err != nil {
+				&v.ProxyID, &v.MaximumConcurrent, &limits, &v.Automatic, &v.Scope); err != nil {
 				return err
 			}
 			if err := json.Unmarshal([]byte(limits), &v.Limits); err != nil {
