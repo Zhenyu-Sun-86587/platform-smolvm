@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/runtime/workerclient"
@@ -500,10 +501,24 @@ func (j *Job) completeStatePointTarget(ctx context.Context, control rt.StatePoin
 				if configuration != nil {
 					spec = configuration.RestoreMachineSpec()
 				}
+				// A captured environment is a complete config, including removed
+				// keys. A historical capture can lack environment evidence.
+				capturedEnvironment, err := environment.FromSpec(spec)
+				if err != nil {
+					return err
+				}
 				if _, err := tx.ExecContext(ctx, `UPDATE machines SET spec_json=json_patch(
-					json_remove(spec_json,'$.live_compute_growth','$.network','$.resources'), ?) WHERE id=?`,
+					json_remove(spec_json,'$.live_compute_growth','$.network','$.resources'), json_remove(?,'$.environment')) WHERE id=?`,
 					string(spec), j.Op.MachineID); err != nil {
 					return err
+				}
+				if capturedEnvironment == nil && configuration != nil && configuration.EnvironmentObserved {
+					capturedEnvironment = &environment.Configuration{}
+				}
+				if capturedEnvironment != nil {
+					if err := environment.RestoreConfiguration(ctx, tx, j.Op.MachineID, *capturedEnvironment); err != nil {
+						return err
+					}
 				}
 				return j.recordStatePoint(ctx, tx, *rescue, rescue.RescueCaptureID, "rollback_rescue")
 			}

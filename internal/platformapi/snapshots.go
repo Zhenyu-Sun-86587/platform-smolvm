@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -328,6 +329,10 @@ func (s *Server) capture(ctx context.Context, j *lifecycle.Job, b registry.Bindi
 	if err != nil {
 		return "", err
 	}
+	capturedEnvironment, err := environment.FromSpec(m.Spec)
+	if err != nil {
+		return "", err
+	}
 	tpl, err := s.DB.GetTemplate(ctx, m.TemplateID)
 	if err != nil {
 		return "", err
@@ -399,7 +404,7 @@ func (s *Server) capture(ctx context.Context, j *lifecycle.Job, b registry.Bindi
 		}
 		pw.CloseWithError(err)
 	}()
-	manifest := snapshots.Manifest{TemplateID: m.TemplateID, TemplateDigest: tpl.ImageDigest, SourceMachineID: m.ID, SourceGeneration: b.Generation, OperationID: j.Op.ID, Purpose: purpose, TaskContent: content, GuestStatus: guest, CaptureReceipt: evidence, Dependencies: []string{}}
+	manifest := snapshots.Manifest{TemplateID: m.TemplateID, TemplateDigest: tpl.ImageDigest, SourceMachineID: m.ID, SourceGeneration: b.Generation, OperationID: j.Op.ID, Purpose: purpose, TaskContent: content, GuestStatus: guest, CaptureReceipt: evidence, Dependencies: []string{}, Environment: capturedEnvironment}
 	artifact, err := snapshots.Capture(dir, pr, 1<<40, manifest, s.Snapshots.KeyID, s.Snapshots.Key)
 	pr.CloseWithError(err)
 	if err != nil {
@@ -626,6 +631,11 @@ func (s *Server) restore(ctx context.Context, j *lifecycle.Job, old *registry.Bi
 				json_set(result_json,'$.state','interrupted','$.reason','binding_retired_after_fence','$.observed_at',?)
 				WHERE machine_id=? AND binding_generation=? AND state NOT IN ('succeeded','failed','cancelled','interrupted')`,
 				now.UnixMilli(), now.Format(time.RFC3339Nano), fence.binding.MachineID, fence.binding.Generation); err != nil {
+				return err
+			}
+		}
+		if manifest.Environment != nil {
+			if err := environment.RestoreConfiguration(ctx, tx, m.ID, *manifest.Environment); err != nil {
 				return err
 			}
 		}

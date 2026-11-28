@@ -23,7 +23,7 @@ const managedSSHReapWait = 2 * time.Second
 // OpenManagedSSHD runs one inetd-mode OpenSSH process on an already scoped
 // System Agent connection. The context limits startup. The caller closes the
 // returned stream when the authorized tunnel ends.
-func OpenManagedSSHD(ctx context.Context, socket net.Conn, publicKey ssh.PublicKey) (net.Conn, error) {
+func OpenManagedSSHD(ctx context.Context, socket net.Conn, publicKey ssh.PublicKey, environment map[string]string) (net.Conn, error) {
 	if publicKey == nil || publicKey.Type() != ssh.KeyAlgoED25519 {
 		_ = socket.Close()
 		return nil, rt.ErrInvalid
@@ -43,7 +43,7 @@ func OpenManagedSSHD(ctx context.Context, socket net.Conn, publicKey ssh.PublicK
 	keyCommand := "AuthorizedKeysCommand=/bin/echo restrict,pty,port-forwarding ssh-ed25519 " +
 		base64.StdEncoding.EncodeToString(key.Marshal())
 	command := []string{
-		"/usr/sbin/sshd", "-i", "-e", "-f", "/dev/null", "-h", "/etc/ssh/sandbox-managed/host_ed25519_key",
+		"/usr/sbin/sshd", "-i", "-e", "-h", "/etc/ssh/sandbox-managed/host_ed25519_key",
 		"-o", "AllowUsers=root",
 		"-o", "PermitRootLogin=prohibit-password",
 		"-o", "AuthenticationMethods=publickey",
@@ -61,8 +61,25 @@ func OpenManagedSSHD(ctx context.Context, socket net.Conn, publicKey ssh.PublicK
 		"-o", "PermitUserRC=no",
 		"-o", "Subsystem=sftp internal-sftp",
 	}
+	var transportEnvironment map[string]string
+	if len(environment) == 0 {
+		command = append(command, "-f", "/dev/null")
+	} else {
+		config, err := sshEnvironmentConfig(environment)
+		if err != nil {
+			_ = socket.Close()
+			return nil, err
+		}
+		// Linux limits each exec environment entry independently.
+		if len(config) > 120<<10 {
+			_ = socket.Close()
+			return nil, ErrSSHEnvironment
+		}
+		command = append([]string{"/bin/sh", "-c", sshEnvironmentLauncher, "sandbox-ssh-environment"}, command...)
+		transportEnvironment = map[string]string{"SANDBOX_GUEST_SSH_CONFIG": config}
+	}
 	if err := startGuestCommand(ctx, socket, rt.ExecSessionRequest{
-		ID: hex.EncodeToString(random[:]), ExecRequest: rt.ExecRequest{Command: command, Cwd: "/"}, Interactive: true,
+		ID: hex.EncodeToString(random[:]), ExecRequest: rt.ExecRequest{Command: command, Env: transportEnvironment, Cwd: "/"}, Interactive: true,
 	}); err != nil {
 		return nil, err
 	}

@@ -66,6 +66,17 @@ func (s *Server) createDefaults(input lifecycle.Create, boot templates.Spec, use
 			return nil, nil, errors.Join(registry.ErrInvalid, errors.New("the selected template cannot use the default boot mode"))
 		}
 		resolved := input
+		if input.Environment != nil {
+			config := *input.Environment
+			if config.Revision != 0 {
+				return nil, nil, registry.ErrInvalid
+			}
+			config.Revision = 1
+			if err := config.Validate(); err != nil {
+				return nil, nil, environmentError(err)
+			}
+			resolved.Environment = &config
+		}
 		resolved.BootMode = boot.BootMode
 		idle := lifecycle.IdlePolicy{}
 		if boot.BootMode == rt.BootSystem {

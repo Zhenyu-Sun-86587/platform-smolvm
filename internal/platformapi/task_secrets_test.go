@@ -22,7 +22,10 @@ func TestTaskEnvironmentSecretSurvivesLegacyReplayAndDetectsTampering(t *testing
 	legacy := []byte(`{"TOKEN":"historical-fixture-value"}`)
 	legacySum := sha256.Sum256(legacy)
 	legacyID := hex.EncodeToString(legacySum[:])
-	if err := persistSecret(filepath.Join(secrets, "task-env"), legacyID, legacy); err != nil {
+	if err := os.MkdirAll(filepath.Join(secrets, "task-env"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secrets, "task-env", legacyID), legacy, 0600); err != nil {
 		t.Fatal(err)
 	}
 	request := json.RawMessage(`{"env_digest":"` + legacyID + `"}`)

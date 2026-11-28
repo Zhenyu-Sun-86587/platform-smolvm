@@ -173,6 +173,8 @@ func rootCommand() (*cobra.Command, *client) {
 	root.AddCommand(api.mcpCommand())
 	root.AddCommand(api.backups())
 	root.AddCommand(api.guestCommand())
+	root.AddCommand(api.providerAccounts())
+	root.AddCommand(api.environmentCommands()...)
 	registerLocalCommands(root)
 	root.AddCommand(api.profileStatus(), api.menuBarCommand())
 	api.addInteractiveShell(root)

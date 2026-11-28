@@ -25,7 +25,7 @@ const workspace = [
 const access = [
   { page: "networking", name: "Networking", icon: Globe2, keywords: "services domains ports", liveOnly: true },
   { page: "integrations", name: "Integrations", icon: Link2, fixtureOnly: true },
-  { page: "environment", name: "Environment vars", icon: LockKeyhole, fixtureOnly: true },
+  { page: "environment", name: "Environment vars", icon: LockKeyhole },
   { page: "api-keys", name: "API keys", icon: KeyRound, keywords: "tokens credentials" },
   { page: "domains", name: "Domains", icon: Globe2, fixtureOnly: true },
 ]

@@ -149,8 +149,9 @@ func (s *Server) guestTask(w http.ResponseWriter, r *http.Request, peer auth.Att
 	var target string
 	var generation int64
 	var raw []byte
-	if err := s.DB.ReadDB().QueryRowContext(ctx, "SELECT machine_id,binding_generation,result_json FROM tasks WHERE id=?", id).
-		Scan(&target, &generation, &raw); err != nil {
+	var revision sql.NullString
+	if err := s.DB.ReadDB().QueryRowContext(ctx, "SELECT machine_id,binding_generation,result_json,environment_revision FROM tasks WHERE id=?", id).
+		Scan(&target, &generation, &raw, &revision); err != nil {
 		return err
 	}
 	if suffix == "/cancel" {
@@ -194,7 +195,7 @@ func (s *Server) guestTask(w http.ResponseWriter, r *http.Request, peer auth.Att
 	if err := check(call); err != nil {
 		return err
 	}
-	return s.readMachineTask(w, r.WithContext(call), id, target, generation, raw, suffix)
+	return s.readMachineTask(w, r.WithContext(call), id, target, generation, raw, revision.String, suffix)
 }
 
 func (s *Server) guestFileSession(ctx context.Context, binding registry.Binding, check func(context.Context) error, capability string) (*guestfiles.Session, error) {

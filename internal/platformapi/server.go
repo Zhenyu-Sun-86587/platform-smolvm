@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"sandbox-platform/internal/accounts"
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/buildinfo"
 	"sandbox-platform/internal/gateway"
@@ -36,6 +37,7 @@ type Server struct {
 	*lifecycle.Engine
 	Snapshots       *snapshots.Catalog
 	Auth            *auth.Service
+	accounts        *accounts.Service
 	Web             http.Handler
 	mux             *http.ServeMux
 	loginSlots      chan struct{}
@@ -49,6 +51,7 @@ type Server struct {
 
 func New(e *lifecycle.Engine, catalog *snapshots.Catalog, web http.Handler) *Server {
 	s := &Server{Engine: e, Snapshots: catalog, Auth: auth.New(e.DB), Web: web, mux: http.NewServeMux(), loginSlots: make(chan struct{}, 4), uploadSlots: make(chan struct{}, 8)}
+	s.accounts = s.NewAccountService()
 	s.ReconcileWorkerLeases = s.recoverWorkerLeases
 	s.ReleaseDesktopLeases = s.recoverDesktopLeases
 	s.routes()
@@ -367,6 +370,8 @@ func list[T any](w http.ResponseWriter, r *http.Request, items []T, id func(T) s
 }
 func (s *Server) routes() {
 	s.deviceAuthorizationRoutes()
+	s.RegisterAccountRoutes(s.accounts)
+	s.environmentRoutes()
 	s.workerRoutes()
 	s.backupRoutes()
 	s.mux.HandleFunc("POST /v1/auth/login", func(w http.ResponseWriter, r *http.Request) {

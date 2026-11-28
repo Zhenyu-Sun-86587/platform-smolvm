@@ -17,6 +17,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/execbridge"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
@@ -39,22 +40,23 @@ type execRequest struct {
 }
 
 type execRecord struct {
-	ID        string      `json:"exec_id"`
-	Machine   string      `json:"machine_id"`
-	State     string      `json:"state"`
-	ExitCode  *int        `json:"exit_code,omitempty"`
-	Binding   string      `json:"-"`
-	Owner     string      `json:"-"`
-	Upstream  string      `json:"-"`
-	Runtime   string      `json:"-"`
-	Current   string      `json:"-"`
-	Bundle    string      `json:"-"`
-	BootMode  rt.BootMode `json:"-"`
-	OutputEnd uint64      `json:"-"`
+	ID                  string          `json:"exec_id"`
+	Machine             string          `json:"machine_id"`
+	State               string          `json:"state"`
+	ExitCode            *int            `json:"exit_code,omitempty"`
+	Binding             string          `json:"-"`
+	Owner               string          `json:"-"`
+	Upstream            string          `json:"-"`
+	Runtime             string          `json:"-"`
+	Current             string          `json:"-"`
+	Bundle              string          `json:"-"`
+	BootMode            rt.BootMode     `json:"-"`
+	OutputEnd           uint64          `json:"-"`
+	EnvironmentRevision json.RawMessage `json:"environment_revision,omitempty"`
 }
 
 const execColumns = `x.id,x.machine_id,x.state,x.exit_code,x.binding_id,x.principal_id,x.upstream_exec_id,b.runtime_name,
-	coalesce(m.current_binding_id,''),coalesce(b.runtime_bundle_id,''),coalesce(json_extract(m.spec_json,'$.boot_mode'),''),x.output_end`
+	coalesce(m.current_binding_id,''),coalesce(b.runtime_bundle_id,''),coalesce(json_extract(m.spec_json,'$.boot_mode'),''),x.output_end,x.environment_revision`
 const execTables = " FROM exec_sessions x JOIN machines m ON x.machine_id=m.id JOIN runtime_bindings b ON b.id=x.binding_id"
 
 type execScanner interface {
@@ -63,8 +65,12 @@ type execScanner interface {
 
 func scanExec(row execScanner) (execRecord, error) {
 	var x execRecord
+	var revision sql.NullString
 	err := row.Scan(&x.ID, &x.Machine, &x.State, &x.ExitCode, &x.Binding, &x.Owner, &x.Upstream, &x.Runtime,
-		&x.Current, &x.Bundle, &x.BootMode, &x.OutputEnd)
+		&x.Current, &x.Bundle, &x.BootMode, &x.OutputEnd, &revision)
+	if revision.Valid {
+		x.EnvironmentRevision = json.RawMessage(revision.String)
+	}
 	return x, err
 }
 
@@ -165,6 +171,9 @@ func (s *Server) startExec(w http.ResponseWriter, r *http.Request, p auth.Princi
 	if err := decode(r, &spec); err != nil {
 		return err
 	}
+	if err := environment.ValidateOverrides(spec.Env); err != nil {
+		return environmentError(err)
+	}
 	if len(spec.Argv) == 0 || spec.Argv[0] == "" || len(spec.Argv) > 1024 || spec.Wait > 30 || spec.Timeout > 86400 {
 		return registry.ErrInvalid
 	}
@@ -264,9 +273,16 @@ func (s *Server) dispatchExec(ctx context.Context, p auth.Principal, x execRecor
 		s.saveExec(x.ID, execbridge.Snapshot{State: "failed"})
 		return x, err
 	}
+	resolved, err := s.resolveEnvironment(ctx, x.Machine, spec.Env)
+	if err != nil {
+		release()
+		s.saveExec(x.ID, execbridge.Snapshot{State: "failed"})
+		return x, err
+	}
+	x.EnvironmentRevision = lifecycle.JSON(resolved.Revision)
 	stream := execbridge.New(0, "starting")
 	s.execStreams.Store(x.ID, stream)
-	updated, err := s.DB.DB().ExecContext(ctx, "UPDATE exec_sessions SET state='starting' WHERE id=? AND state='reserved'", x.ID)
+	updated, err := s.DB.DB().ExecContext(ctx, "UPDATE exec_sessions SET state='starting',environment_revision=? WHERE id=? AND state='reserved'", string(x.EnvironmentRevision), x.ID)
 	if err == nil {
 		var count int64
 		count, err = updated.RowsAffected()
@@ -280,7 +296,7 @@ func (s *Server) dispatchExec(ctx context.Context, p auth.Principal, x execRecor
 		return x, err
 	}
 	request := rt.ExecSessionRequest{
-		ExecRequest: rt.ExecRequest{Command: spec.Argv, Cwd: spec.Cwd, User: spec.User, Env: spec.Env, TimeoutSeconds: spec.Timeout},
+		ExecRequest: rt.ExecRequest{Command: spec.Argv, Cwd: spec.Cwd, User: spec.User, Env: resolved.Values, TimeoutSeconds: spec.Timeout},
 		ID:          x.Upstream, TTY: spec.TTY, Interactive: spec.Interactive, Cols: spec.Cols, Rows: spec.Rows,
 		WaitSeconds: spec.Wait, MaxBytes: 64 << 10,
 	}
@@ -436,14 +452,15 @@ func (s *Server) execOutput(w http.ResponseWriter, r *http.Request, p auth.Princ
 }
 
 type execResponse struct {
-	ID      string `json:"exec_id"`
-	Machine string `json:"machine_id"`
+	ID                  string          `json:"exec_id"`
+	Machine             string          `json:"machine_id"`
+	EnvironmentRevision json.RawMessage `json:"environment_revision,omitempty"`
 	execbridge.Snapshot
 }
 
 func (s *Server) execView(w http.ResponseWriter, x execRecord, cursor uint64, limit int) error {
 	view, _ := s.streamFor(x).Read(cursor, limit)
-	return write(w, 200, execResponse{ID: x.ID, Machine: x.Machine, Snapshot: view})
+	return write(w, 200, execResponse{ID: x.ID, Machine: x.Machine, EnvironmentRevision: x.EnvironmentRevision, Snapshot: view})
 }
 
 type terminalInput struct {

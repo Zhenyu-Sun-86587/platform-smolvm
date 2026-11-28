@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client"
 import { PlatformError } from "../../sdk/typescript/src/index"
 import type { Control, Machine, Mutation, Operation } from "../../sdk/typescript/src/index"
 import { api, fixtureHash, fixtureScene, useCollection } from "./api"
+import { EnvironmentPage } from "./Environment"
 import { Callout, Dialog, isAuthError, label, segment, State, str, useRemote } from "./common"
 import type { DialogConfig } from "./common"
 import { MachineView } from "./machine"
@@ -25,7 +26,7 @@ const Desktop = lazy(() => import("./Desktop"))
 const Terminal = lazy(() => import("./Terminal"))
 const operationStorage = fixtureScene ? "sandbox.fixture.operations" : "sandbox.operations"
 if (fixtureHash && !location.hash) history.replaceState(history.state, "", fixtureHash)
-const fixtureOnly = new Set(["agents", "domains", "integrations", "environment"])
+const fixtureOnly = new Set(["agents", "domains", "integrations"])
 const machinesRoute = { page: "machines" } as const
 
 type WriteOptions = { revision?: number; method?: string; intent?: Mutation }
@@ -309,7 +310,8 @@ function App() {
       {page === "machines" && <MachineList {...machineProps} />}
       {catalog && <><Callout error={machines.error} /><Catalog key={catalog} page={catalog} machines={machines.items} actions={actions} revision={revision} /></>}
       {page === "volumes" && <VolumeCatalog machines={machines.items} actions={actions} revision={revision} />}
-      {page !== "dashboard" && page !== "machines" && page !== "volumes" && !catalog &&
+      {page === "environment" && !fixtureScene && <EnvironmentPage actions={actions} revision={revision} machines={machines.items} />}
+      {page !== "dashboard" && page !== "machines" && page !== "volumes" && !catalog && (page !== "environment" || fixtureScene) &&
         (fixtureOnly.has(page) && !fixtureScene ? <EmptyState title="Feature unavailable" description="This workspace does not provide this capability." />
           : <System key={page} tab={page as SystemTab} id={background.id} actions={actions} revision={revision}
             operationIds={ops} {...{ create: background.action === "new" }} />)}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"sandbox-platform/internal/environment"
 	rt "sandbox-platform/internal/runtime"
 )
 
@@ -23,6 +24,7 @@ type CaptureConfiguration struct {
 	ManifestDigest        string          `json:"manifest_digest,omitempty"`
 	SpecDigest            string          `json:"spec_digest,omitempty"`
 	Spec                  json.RawMessage `json:"spec,omitempty"`
+	EnvironmentObserved   bool            `json:"environment_observed,omitempty"`
 	ReasonCode            string          `json:"reason_code,omitempty"`
 }
 
@@ -59,12 +61,13 @@ type captureMetadata struct {
 }
 
 type machineCaptureSpec struct {
-	TemplateID        string             `json:"template_id"`
-	BootMode          rt.BootMode        `json:"boot_mode,omitempty"`
-	MemoryForkProfile string             `json:"memory_fork_profile,omitempty"`
-	LiveComputeGrowth bool               `json:"live_compute_growth,omitempty"`
-	Network           *rt.LaunchNetwork  `json:"network,omitempty"`
-	Resources         *capturedResources `json:"resources,omitempty"`
+	TemplateID        string                     `json:"template_id"`
+	BootMode          rt.BootMode                `json:"boot_mode,omitempty"`
+	MemoryForkProfile string                     `json:"memory_fork_profile,omitempty"`
+	LiveComputeGrowth bool                       `json:"live_compute_growth,omitempty"`
+	Environment       *environment.Configuration `json:"environment,omitempty"`
+	Network           *rt.LaunchNetwork          `json:"network,omitempty"`
+	Resources         *capturedResources         `json:"resources,omitempty"`
 }
 
 type capturedResources struct {
@@ -83,6 +86,11 @@ func CaptureSpec(raw json.RawMessage, templateID string, revision int64, capture
 	if err := json.Unmarshal(raw, &spec); err != nil {
 		return nil, err
 	}
+	if spec.Environment != nil {
+		if err := spec.Environment.Validate(); err != nil {
+			return nil, err
+		}
+	}
 	spec.TemplateID = templateID
 	encoded, err := json.Marshal(spec)
 	if err != nil {
@@ -90,7 +98,7 @@ func CaptureSpec(raw json.RawMessage, templateID string, revision int64, capture
 	}
 	return &CaptureConfiguration{Status: "verified", Source: "machine_spec", SchemaVersion: captureConfigurationVersion,
 		SourceMachineRevision: revision, TemplateID: templateID, CaptureID: captureID, Spec: encoded,
-		SpecDigest: captureSpecDigest(encoded)}, nil
+		SpecDigest: captureSpecDigest(encoded), EnvironmentObserved: true}, nil
 }
 
 // RestoreMachineSpec projects the captured machine settings used by the
