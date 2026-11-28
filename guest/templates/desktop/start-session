@@ -8,7 +8,7 @@ mv "$XDG_RUNTIME_DIR/bus-address.new" "$XDG_RUNTIME_DIR/bus-address"
 xfconf-query -c thunar -p /misc-full-path-in-title -n -t bool -s true
 xfconf-query -c thunar -p /misc-window-title-style -n -t string -s THUNAR_WINDOW_TITLE_STYLE_FULL_PATH_WITH_THUNAR_SUFFIX
 xrdb -merge <<'XRESOURCES'
-XTerm*VT100.Translations: #override \n\
-    Ctrl <Key>V: insert-selection(CLIPBOARD)
+*VT100.Translations: #override \n\
+    Ctrl <Key>v: insert-selection(CLIPBOARD)
 XRESOURCES
 exec openbox
