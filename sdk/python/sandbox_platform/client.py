@@ -564,11 +564,13 @@ class Client:
             body["memory_fork_backend"] = memory_fork_backend
         return self._machine_mutation(machine_id, "forks", body, **options)
 
-    def fork_batch(self, machine_id, children, *, require_independent=True, managed_agent_sessions=False, volume_policy=None, admission=None, memory_fork_backend: MemoryForkBackend | None = None, **options):
+    def fork_batch(self, machine_id, children, *, require_independent=True, managed_agent_sessions=False, managed_automations=False, volume_policy=None, admission=None, memory_fork_backend: MemoryForkBackend | None = None, **options):
         """Submit a single capture and keep the ordered child IDs through partial completion."""
         body = {"children": children, "require_independent": require_independent}
         if managed_agent_sessions:
             body["managed_agent_sessions"] = True
+        if managed_automations:
+            body["managed_automations"] = True
         if memory_fork_backend is not None:
             body["memory_fork_backend"] = memory_fork_backend
         if volume_policy is not None:

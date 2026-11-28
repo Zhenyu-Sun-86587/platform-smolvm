@@ -37,10 +37,11 @@ type Spec struct {
 	OutputLimit  int64             `json:"output_limit,omitempty"`
 }
 
-// ManagedPayload is supplied only by the platform's managed Session launch.
+// ManagedPayload is supplied only by a verified platform-managed launch.
 type ManagedPayload struct {
-	SessionID  string `json:"session_id"`
-	OwnerEpoch string `json:"owner_epoch"`
+	SessionID       string `json:"session_id,omitempty"`
+	AutomationRunID string `json:"automation_run_id,omitempty"`
+	OwnerEpoch      string `json:"owner_epoch,omitempty"`
 }
 
 type Request struct {
@@ -122,15 +123,16 @@ type Output struct {
 }
 
 type Hello struct {
-	Protocol   int      `json:"protocol"`
-	BootID     string   `json:"boot_id"`
-	ManagerPID int      `json:"manager_pid"`
-	Cgroup     bool     `json:"cgroup_v2_usable"`
-	Reason     string   `json:"reason,omitempty"`
-	Barrier    *Capture `json:"barrier,omitempty"`
-	Transition string   `json:"pending_transition,omitempty"`
-	Active     int      `json:"active"`
-	Unknown    int      `json:"unknown"`
+	Protocol            int      `json:"protocol"`
+	BootID              string   `json:"boot_id"`
+	ManagerPID          int      `json:"manager_pid"`
+	Cgroup              bool     `json:"cgroup_v2_usable"`
+	Reason              string   `json:"reason,omitempty"`
+	Barrier             *Capture `json:"barrier,omitempty"`
+	Transition          string   `json:"pending_transition,omitempty"`
+	Active              int      `json:"active"`
+	Unknown             int      `json:"unknown"`
+	IdleAutomationTasks []string `json:"idle_automation_tasks,omitempty"`
 }
 
 type FrozenTask struct {
@@ -144,6 +146,7 @@ type Capture struct {
 	ReadyAt     *time.Time       `json:"ready_at,omitempty"`
 	OperationID string           `json:"operation_id"`
 	Purpose     string           `json:"purpose"`
+	Policy      string           `json:"policy,omitempty"`
 	Content     string           `json:"task_content"`
 	Source      Binding          `json:"source"`
 	Frozen      []FrozenTask     `json:"frozen,omitempty"`

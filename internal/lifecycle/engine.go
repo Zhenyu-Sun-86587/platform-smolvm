@@ -38,6 +38,8 @@ type Engine struct {
 	workers               sync.WaitGroup
 	Recover               map[string]func(context.Context, *Job) error
 	Extra                 map[string]func(context.Context, *Job) error
+
+	CopyAutomationDescription func(context.Context, *sql.Tx, string, string, string) error
 }
 
 func New(db *registry.Store, r *rt.Resolver, c config.Config) *Engine {

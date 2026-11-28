@@ -182,8 +182,14 @@ func (m *manager) handle(request Request) (Response, error) {
 			if task.State == "unknown" {
 				summary.Unknown++
 			}
-			if !task.Terminal() && !m.idleManagedPayload(task) {
+			if task.Terminal() {
+				continue
+			}
+			idle := m.idleManagedPayload(task)
+			if idle == nil {
 				summary.Active++
+			} else if idle.AutomationRunID != "" {
+				summary.IdleAutomationTasks = append(summary.IdleAutomationTasks, task.ID)
 			}
 		}
 		return Response{Hello: &summary, Binding: m.binding}, nil

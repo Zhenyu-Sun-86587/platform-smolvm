@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"sandbox-platform/internal/automationdocs"
 )
 
 const appRequestLimit = 12 * time.Second
@@ -158,7 +160,7 @@ func childEnvironment() []string {
 	for _, pair := range os.Environ() {
 		name, _, _ := strings.Cut(pair, "=")
 		switch name {
-		case ConfigEnv, ModelKeyEnv, rexServerEnv:
+		case ConfigEnv, ModelKeyEnv, rexServerEnv, automationdocs.InputEnv:
 			continue
 		case "OPENAI_API_KEY":
 			if os.Getenv(ModelKeyEnv) != "" {

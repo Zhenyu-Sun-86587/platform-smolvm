@@ -22,6 +22,7 @@ import (
 
 	"sandbox-platform/internal/accounts"
 	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/automation"
 	"sandbox-platform/internal/buildinfo"
 	"sandbox-platform/internal/gateway"
 	"sandbox-platform/internal/lifecycle"
@@ -35,6 +36,9 @@ import (
 )
 
 type Server struct {
+	automation            *automationRuntime
+	bridge                *localBridge
+	AutomationDescription func(context.Context, string, string, int64, string, automation.SourceBundle)
 	*lifecycle.Engine
 	Snapshots       *snapshots.Catalog
 	Auth            *auth.Service
@@ -377,7 +381,10 @@ func (s *Server) routes() {
 	s.RegisterAccountRoutes(s.accounts)
 	composioService := s.NewComposioService()
 	s.RegisterComposioRoutes(composioService)
-	s.RegisterComposioToolRoutes(s.NewComposioToolService(composioService))
+	composioTools := s.NewComposioToolService(composioService)
+	s.RegisterComposioToolRoutes(composioTools)
+	s.RegisterAutomationRoutes(composioService, composioTools)
+	s.RegisterAutomationDescriptionRoutes()
 	s.environmentRoutes()
 	s.workerRoutes()
 	s.backupRoutes()

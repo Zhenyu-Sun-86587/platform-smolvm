@@ -322,7 +322,7 @@ func (c *client) machines() *cobra.Command {
 		group.AddCommand(c.machineFork(name))
 	}
 	var admission, volumePolicy, memoryBackend string
-	var managedAgentSessions bool
+	var managedAgentSessions, managedAutomations bool
 	batch := sub("fork-batch MACHINE CHILD_NAME [CHILD_NAME...]", "Create independent children from one source capture", cobra.MinimumNArgs(2), func(cmd *cobra.Command, args []string) error {
 		m, err := c.machine(cmd.Context(), args[0])
 		if err != nil {
@@ -337,6 +337,9 @@ func (c *client) machines() *cobra.Command {
 		}
 		if managedAgentSessions {
 			body["managed_agent_sessions"] = true
+		}
+		if managedAutomations {
+			body["managed_automations"] = true
 		}
 		if err := setMemoryForkBackend(body, memoryBackend); err != nil {
 			return err
@@ -357,6 +360,7 @@ func (c *client) machines() *cobra.Command {
 	})
 	batch.Flags().StringVar(&memoryBackend, "memory-fork-backend", "", memoryForkHelp)
 	batch.Flags().BoolVar(&managedAgentSessions, "managed-agent-sessions", false, "Freeze managed Agent payloads and record their completed conversation boundaries")
+	batch.Flags().BoolVar(&managedAutomations, "managed-automations", false, "Copy managed Automation definitions to the children in the paused state")
 	batch.Flags().StringVar(&admission, "admission", "", "Worker budget policy (all_or_reject by default, or best_effort)")
 	batch.Flags().StringVar(&volumePolicy, "volume-policy", "", "Explicit default volume policy (clone)")
 	group.AddCommand(batch)

@@ -147,6 +147,7 @@ export interface MemoryForkObservation {
 }
 export interface ForkBatch {
     managed_agent_sessions?: boolean;
+    managed_automations?: boolean;
     memory_fork_backend?: MemoryForkBackend;
     children: {
         name: string;

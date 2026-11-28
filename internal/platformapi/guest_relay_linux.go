@@ -82,6 +82,7 @@ func (s *Server) guestRelayHandler(peer auth.AttestedGuestContext, verify guestV
 	mux := http.NewServeMux()
 	s.guestDelegationRoutes(mux, peer, verify)
 	s.guestResourceRoutes(mux, peer, verify)
+	s.guestAutomationRoutes(mux, peer, verify)
 	s.guestGitCredentialRoutes(mux, peer, verify)
 	mux.HandleFunc("/v1/credential-proxies/{proxy}/{route...}", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
 		return s.serveCredentialProxy(w, r, peer, secret, verify)

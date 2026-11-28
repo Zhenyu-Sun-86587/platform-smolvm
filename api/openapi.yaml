@@ -3829,6 +3829,7 @@ paths:
           type: string
           enum:
           - typescript
+          - automation-typescript
       - name: If-None-Match
         in: header
         required: false
@@ -4112,6 +4113,232 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/AgentSession'}
         default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/automations/run:
+    parameters: [{$ref: '#/components/parameters/AgentMachine'}]
+    post:
+      operationId: start_automation_run
+      summary: Run a TypeScript script on the Guest
+      description: The Operation tracks dispatch, and the run receipt tracks the process and any created Job.
+      parameters:
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AutomationRunInput'}
+      responses:
+        '202':
+          description: Successful response
+          headers:
+            Location: {schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationRun'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/automation-runs/by-request/{request}:
+    parameters: [{$ref: '#/components/parameters/AgentMachine'}, {$ref: '#/components/parameters/AgentRequest'}]
+    get:
+      operationId: find_automation_run
+      summary: Recover the original Automation run by request ID
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationRun'}
+        default: {$ref: '#/components/responses/Error'}
+  /automation-runs/{run}:
+    parameters: [{$ref: '#/components/parameters/AutomationRun'}]
+    get:
+      operationId: get_automation_run
+      summary: Read the original Automation run receipt
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationRun'}
+        default: {$ref: '#/components/responses/Error'}
+  /automation-runs/{run}/logs:
+    parameters: [{$ref: '#/components/parameters/AutomationRun'}]
+    get:
+      operationId: get_automation_run_logs
+      summary: Read one stream from a specific Automation run
+      parameters:
+      - {$ref: '#/components/parameters/AutomationStream'}
+      - {$ref: '#/components/parameters/AutomationLogOffset'}
+      - {$ref: '#/components/parameters/AutomationLogLimit'}
+      - {$ref: '#/components/parameters/AutomationLogGeneration'}
+      - {$ref: '#/components/parameters/AutomationLogTask'}
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Automation-Generation: {schema: {type: integer}}
+            X-Automation-Task-ID: {schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskOutput'}
+        default: {$ref: '#/components/responses/Error'}
+  /automations:
+    get:
+      operationId: list_automations
+      summary: List persisted Automation Jobs
+      parameters:
+      - {name: machine_id, in: query, schema: {type: string}}
+      - {$ref: '#/components/parameters/Limit'}
+      - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationJobPage'}
+        default: {$ref: '#/components/responses/Error'}
+  /automations/{job}:
+    parameters: [{$ref: '#/components/parameters/AutomationJob'}]
+    get:
+      operationId: get_automation
+      summary: Read the Job state and current manifest
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationJob'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: remove_automation
+      summary: Remove a Job and retire its registrations
+      parameters:
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/CSRF'}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationJob'}
+        default: {$ref: '#/components/responses/Error'}
+  /automations/{job}/logs:
+    parameters: [{$ref: '#/components/parameters/AutomationJob'}]
+    get:
+      operationId: get_automation_logs
+      summary: Read one stream from the current Job generation
+      description: Resume at next with the returned generation and task ID.
+      parameters:
+      - {$ref: '#/components/parameters/AutomationStream'}
+      - {$ref: '#/components/parameters/AutomationLogOffset'}
+      - {$ref: '#/components/parameters/AutomationLogLimit'}
+      - {$ref: '#/components/parameters/AutomationLogGeneration'}
+      - {$ref: '#/components/parameters/AutomationLogTask'}
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Automation-Generation: {schema: {type: integer}}
+            X-Automation-Task-ID: {schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskOutput'}
+        default: {$ref: '#/components/responses/Error'}
+  /automations/{job}/deliveries:
+    parameters: [{$ref: '#/components/parameters/AutomationJob'}]
+    get:
+      operationId: list_automation_deliveries
+      summary: Read Automation delivery outcomes
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationDeliveries'}
+        default: {$ref: '#/components/responses/Error'}
+  /automations/{job}/description:
+    parameters: [{$ref: '#/components/parameters/AutomationJob'}]
+    get:
+      operationId: get_automation_description
+      summary: Read description for the current source hash
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationDescription'}
+        default: {$ref: '#/components/responses/Error'}
+  /automations/{job}/description/name:
+    parameters: [{$ref: '#/components/parameters/AutomationJob'}]
+    put:
+      operationId: set_automation_description_name
+      summary: Set or clear the custom Job display name
+      parameters:
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AutomationDescriptionName'}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationDescriptionName'}
+        default: {$ref: '#/components/responses/Error'}
+  /automation-descriptions:
+    get:
+      operationId: list_automation_description_summaries
+      summary: Read display names and summaries for visible Jobs
+      parameters:
+      - {name: job, in: query, style: form, explode: true, schema: {type: array, maxItems: 24, items: {type: string}}}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationDescriptionSummaries'}
+        default: {$ref: '#/components/responses/Error'}
+  /automations/{job}/stop:
+    parameters: [{$ref: '#/components/parameters/AutomationJob'}]
+    post:
+      operationId: stop_automation
+      summary: Stop the Job and retire its active registrations
+      parameters:
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/CSRF'}
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationJob'}
+        default: {$ref: '#/components/responses/Error'}
+  /automations/{job}/restart:
+    parameters: [{$ref: '#/components/parameters/AutomationJob'}]
+    post:
+      operationId: restart_automation
+      summary: Restart the Job from its current Guest entry file
+      parameters:
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/CSRF'}
+      responses:
+        '202':
+          description: Successful response
+          headers:
+            Location: {schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationRun'}
+        default: {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
     bearer:
@@ -4128,6 +4355,13 @@ components:
       description: HTTPS management session. The loopback HTTP installation uses the host-only sandbox-loopback-session cookie scoped to /v1.
       name: __Host-sandbox-session
   parameters:
+    AutomationRun: {name: run, in: path, required: true, schema: {type: string}}
+    AutomationJob: {name: job, in: path, required: true, schema: {type: string}}
+    AutomationStream: {name: stream, in: query, schema: {type: string, enum: [stdout, stderr], default: stdout}}
+    AutomationLogOffset: {name: offset, in: query, schema: {type: integer, format: int64, minimum: 0, default: 0}}
+    AutomationLogLimit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 65536, default: 65536}}
+    AutomationLogGeneration: {name: generation, in: query, schema: {type: integer, minimum: 0}}
+    AutomationLogTask: {name: task_id, in: query, schema: {type: string}}
     AgentMachine: {name: machine, in: path, required: true, schema: {type: string}}
     AgentSession: {name: session, in: path, required: true, schema: {type: string}}
     AgentRequest: {name: request, in: path, required: true, schema: {type: string}}
@@ -4218,6 +4452,153 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/ErrorEnvelope'}
   schemas:
+    AutomationState:
+      type: string
+      enum: [running, background, blocked, retrying, failed, exited, paused]
+    AutomationRunInput:
+      type: object
+      required: [entry_path]
+      additionalProperties: false
+      properties:
+        entry_path: {type: string, maxLength: 4096, pattern: '^/.*\.run\.ts$'}
+        args: {type: array, maxItems: 128, items: {type: string}}
+        expected_generation: {type: integer, minimum: 1}
+        request_id: {type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,191}$'}
+    AutomationRun:
+      type: object
+      required: [id, machine_id, entry_path, state, operation_id]
+      properties:
+        id: {type: string}
+        machine_id: {type: string}
+        entry_path: {type: string}
+        state: {$ref: '#/components/schemas/AutomationState'}
+        operation_id: {type: string}
+        job_id: {type: string}
+        task_id: {type: string}
+        generation: {type: integer, minimum: 1}
+        exit_code: {type: integer}
+        error: {type: string}
+        source_hash: {type: string}
+    AutomationJob:
+      type: object
+      required: [id, machine_id, entry_path, generation, state, bindings, registrations, attempt]
+      properties:
+        id: {type: string}
+        machine_id: {type: string}
+        entry_path: {type: string}
+        generation: {type: integer, minimum: 1}
+        state: {$ref: '#/components/schemas/AutomationState'}
+        source_hash: {type: string}
+        source_device_id: {type: string}
+        env_revision: {}
+        bindings: {type: [array, 'null'], items: {$ref: '#/components/schemas/AutomationDependency'}}
+        registrations: {type: [array, 'null'], items: {$ref: '#/components/schemas/AutomationRegistration'}}
+        attempt: {type: integer, minimum: 0, maximum: 5}
+        next_attempt_at: {type: string, format: date-time}
+        last_run_at: {type: string, format: date-time}
+        task_id: {type: string}
+        error: {type: string}
+        name: {type: string}
+    AutomationDependency:
+      type: object
+      required: [toolkit]
+      properties:
+        toolkit: {type: string}
+        alias: {type: string}
+        connection_id: {type: string}
+        authorization_url: {type: string, format: uri}
+    AutomationRegistration:
+      type: object
+      required: [id, kind]
+      properties:
+        id: {type: string}
+        kind: {type: string, enum: [schedule, trigger]}
+        spec: {type: string}
+        toolkit: {type: string}
+        alias: {type: string}
+        slug: {type: string}
+        schema_hash: {type: string}
+        config: {}
+        provider_id: {type: string}
+        next_at: {type: string, format: date-time}
+    AutomationDeliveries:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [id, event_id, generation, state, reason, received_at, updated_at]
+            properties:
+              id: {type: string}
+              event_id: {type: string}
+              provider_log_id: {type: string}
+              generation: {type: integer}
+              state: {type: string}
+              reason: {type: string}
+              received_at: {type: string, format: date-time}
+              updated_at: {type: string, format: date-time}
+    AutomationDescription:
+      type: object
+      required: [state, source_hash]
+      properties:
+        source_hash: {type: string}
+        state: {type: string, enum: [missing, pending, ready, failed]}
+        truncated: {type: boolean}
+        reason: {type: string}
+        name: {type: string}
+        document:
+          type: object
+          required: [name, summary, trigger_explanation, overview, behaviour, notes, nodes, edges]
+          properties:
+            name: {type: string}
+            summary: {type: string}
+            trigger_explanation: {type: string}
+            overview: {type: string}
+            behaviour: {type: string}
+            notes: {type: string}
+            nodes:
+              type: array
+              items:
+                type: object
+                required: [id, label, description]
+                properties:
+                  id: {type: string}
+                  label: {type: string}
+                  description: {type: string}
+            edges:
+              type: array
+              items:
+                type: object
+                required: [from, to]
+                properties:
+                  from: {type: string}
+                  to: {type: string}
+    AutomationDescriptionName:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name: {type: string, maxLength: 100}
+    AutomationDescriptionSummaries:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              name: {type: string}
+              summary: {type: string}
+    AutomationJobPage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/AutomationJob'}}
+        next_cursor: {type: string}
     ComposioConnection:
       type: object
       properties:
@@ -4846,6 +5227,7 @@ components:
         expected_generation: {type: integer, minimum: 1}
         require_independent: {type: boolean}
         managed_agent_sessions: {type: boolean, description: Freeze and dispose registered managed Agent payloads on the child and record conversation boundaries.}
+        managed_automations: {type: boolean, description: Freeze managed Automation payloads and publish paused child Jobs.}
         admission: {type: string, enum: [all_or_reject, best_effort]}
         memory_fork_backend: {$ref: '#/components/schemas/MemoryForkBackend'}
         children:
@@ -4903,7 +5285,10 @@ components:
           type: array
           items: {$ref: '#/components/schemas/OperationChild'}
         error: {anyOf: [{$ref: '#/components/schemas/OperationError'}, {type: 'null'}]}
-        result: {type: [object, 'null']}
+        result:
+          type: [object, 'null']
+          properties:
+            paused_automations: {type: integer, minimum: 0, description: Total paused Job copies across ready children in an explicit managed Automation Fork.}
       required:
       - operation_id
       - revision

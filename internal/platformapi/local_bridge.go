@@ -126,6 +126,7 @@ func (s *Server) localBridgeRoutes() {
 		requests: make(map[bridgeRequestKey]*bridgeRequest),
 		uploads:  make(chan struct{}, 4),
 	}
+	s.bridge = b
 	s.route("POST "+localBridgePath+"/connect", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		return b.connect(s, w, r, p)
 	})

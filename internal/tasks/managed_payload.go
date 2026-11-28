@@ -6,14 +6,26 @@ import (
 
 const managedAgentExecutable = "/usr/local/bin/sandbox-agent-session"
 const managedAgentStateDir = "/var/lib/sandbox-agents"
+const ManagedAutomationExecutable = "/usr/local/bin/sandbox-automation"
+const managedAutomationActivityDir = "/run/sandbox-automation"
 
 func validateManagedPayload(payload *ManagedPayload, spec Spec) error {
 	if payload == nil {
 		return nil
 	}
+	if spec.User != "" && spec.User != "root" && spec.User != "0" {
+		return rpcError("INVALID_REQUEST", "managed payload requires the verified root adapter")
+	}
+	if payload.AutomationRunID != "" {
+		if !identifier.MatchString(payload.AutomationRunID) || payload.SessionID != "" || payload.OwnerEpoch != "" ||
+			len(spec.Argv) < 4 || spec.Argv[0] != ManagedAutomationExecutable || spec.Argv[1] != "run" ||
+			spec.Argv[2] != "--" || !filepath.IsAbs(spec.Argv[3]) {
+			return rpcError("INVALID_REQUEST", "managed payload must be a verified Automation runner")
+		}
+		return nil
+	}
 	if !identifier.MatchString(payload.SessionID) || !identifier.MatchString(payload.OwnerEpoch) ||
-		len(spec.Argv) != 2 || spec.Argv[0] != managedAgentExecutable || spec.Argv[1] != "serve" ||
-		(spec.User != "" && spec.User != "root" && spec.User != "0") {
+		len(spec.Argv) != 2 || spec.Argv[0] != managedAgentExecutable || spec.Argv[1] != "serve" {
 		return rpcError("INVALID_REQUEST", "managed payload must be a verified Agent Session adapter")
 	}
 	return nil
@@ -31,24 +43,31 @@ func (m *manager) managedPayload(task Task) (*ManagedPayload, error) {
 	return request.ManagedPayload, nil
 }
 
-func (m *manager) idleManagedPayload(task Task) bool {
+func (m *manager) idleManagedPayload(task Task) *ManagedPayload {
 	if task.State != "running" || task.Runner == nil || task.OriginTaskID != "" {
-		return false
+		return nil
 	}
 	payload, err := m.managedPayload(task)
 	if err != nil || payload == nil {
-		return false
+		return nil
 	}
 	var activity struct {
 		PID  int  `json:"pid"`
 		Busy bool `json:"busy"`
 	}
-	err = readJSON(filepath.Join(managedAgentStateDir, payload.SessionID, "activity.json"), &activity)
+	path := filepath.Join(managedAgentStateDir, payload.SessionID, "activity.json")
+	if payload.AutomationRunID != "" {
+		path = filepath.Join(managedAutomationActivityDir, payload.AutomationRunID+".json")
+	}
+	err = readJSON(path, &activity)
 	if err != nil || activity.Busy || activity.PID != task.Runner.ChildPID {
-		return false
+		return nil
 	}
 	start, err := processStart(activity.PID)
-	return err == nil && start == task.Runner.ChildTime
+	if err != nil || start != task.Runner.ChildTime {
+		return nil
+	}
+	return payload
 }
 
 func (m *manager) dispositionCancelled(frozen FrozenTask, operationID string) bool {

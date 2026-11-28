@@ -217,6 +217,8 @@ func (s *Store) migrate(ctx context.Context, marker string, hasMarker bool) (Con
 		{1036, "1036_composio_tool_calls.sql"},
 		{1037, "1037_agent_sessions.sql"},
 		{1038, "1038_machine_specs.sql"},
+		{1039, "1039_automation.sql"},
+		{1040, "1040_automation_descriptions.sql"},
 	}
 	latest := files[len(files)-1].version
 	known := current == 0
