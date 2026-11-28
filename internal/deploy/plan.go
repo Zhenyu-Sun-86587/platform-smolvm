@@ -80,7 +80,7 @@ func BuildPlan(ctx context.Context, config Config, selection Selection, observer
 	result := Plan{Format: Format, ConfigDigest: inventory.ConfigDigest, EvidenceDigest: evidenceDigest,
 		InstallRevision: config.InstallRevision, ClusterLock: inventory.ClusterLock, Findings: inventory.Findings}
 	for _, item := range inventory.Targets {
-		t, findings := planTarget(config, inventory.Targets, item)
+		t, findings := planTarget(config, inventory.Targets, inventory.RestrictedBundles, item)
 		result.Targets = append(result.Targets, t)
 		result.Findings = append(result.Findings, findings...)
 	}
@@ -90,7 +90,7 @@ func BuildPlan(ctx context.Context, config Config, selection Selection, observer
 	return result, err
 }
 
-func planTarget(config Config, targets []InventoryTarget, item InventoryTarget) (TargetPlan, []Finding) {
+func planTarget(config Config, targets []InventoryTarget, restrictedBundles []string, item InventoryTarget) (TargetPlan, []Finding) {
 	t, o := item.Desired, item.Observed
 	plan := TargetPlan{Desired: t, ObservedRevision: o.Install.Revision, RetainReaders: []ReaderRetention{}, Restart: "none"}
 	var findings []Finding
@@ -140,7 +140,7 @@ func planTarget(config Config, targets []InventoryTarget, item InventoryTarget) 
 			findings = append(findings, Finding{"pinned_runtime_bundle_unavailable", SeverityBlocker, t.ID, b.Path,
 				"Stage and verify the configured RuntimeBundle and exact reader before proceeding."})
 		}
-		if restrictedBundle(targets, t.Bundle.Digest) {
+		if slices.Contains(restrictedBundles, t.Bundle.Digest) {
 			action = ActionBlocked
 			findings = append(findings, Finding{"runtime_bundle_restricted", SeverityBlocker, t.ID, b.Path,
 				"Review the Bundle's registered security policy before selecting it."})
@@ -154,7 +154,7 @@ func planTarget(config Config, targets []InventoryTarget, item InventoryTarget) 
 		plan.WorkerSchema, findings = planSchema(t, o.WorkerSchema, t.Paths.WorkerDB, config.WorkerSchema, o.Install.State, "worker_schema", findings)
 	}
 	for _, ref := range o.ReaderReferences {
-		retention := retainReader(targets, t, ref)
+		retention := retainReader(targets, restrictedBundles, t, ref)
 		plan.RetainReaders = append(plan.RetainReaders, retention)
 		if retention.State != "retain" {
 			findings = append(findings, Finding{"referenced_reader_" + retention.State, SeverityBlocker, t.ID, ref.Kind + "/" + ref.ID,
@@ -262,13 +262,13 @@ func planSchema(t Target, s *SchemaObservation, path string, desired int, instal
 	return schema, findings
 }
 
-func retainReader(targets []InventoryTarget, owner Target, ref ReaderReference) ReaderRetention {
+func retainReader(targets []InventoryTarget, restrictedBundles []string, owner Target, ref ReaderReference) ReaderRetention {
 	result := ReaderRetention{ReaderReference: ref, State: "missing"}
 	if ref.ReaderID == "" || ref.BundleDigest == "" {
 		result.State = "unknown"
 		return result
 	}
-	if restrictedBundle(targets, ref.BundleDigest) {
+	if slices.Contains(restrictedBundles, ref.BundleDigest) {
 		result.State = "restricted"
 		return result
 	}
@@ -303,20 +303,4 @@ func retainReader(targets []InventoryTarget, owner Target, ref ReaderReference) 
 		}
 	}
 	return result
-}
-
-func restrictedBundle(targets []InventoryTarget, digest string) bool {
-	for _, target := range targets {
-		for _, reader := range target.Observed.Readers {
-			if reader.Digest != digest {
-				continue
-			}
-			switch reader.Security {
-			case "", "unregistered", "unknown", "ready", "active", "legacy-allowed":
-			default:
-				return true
-			}
-		}
-	}
-	return false
 }

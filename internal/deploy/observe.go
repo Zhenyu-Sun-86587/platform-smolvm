@@ -24,21 +24,23 @@ func (f ObserverFunc) Observe(ctx context.Context, config Config, target Target)
 }
 
 type Observation struct {
-	Recorded              json.RawMessage         `json:"recorded,omitempty"`
-	Install               InstallObservation      `json:"install"`
-	Lock                  LockObservation         `json:"lock"`
-	Paths                 []PathObservation       `json:"paths,omitempty"`
-	Units                 []UnitObservation       `json:"units,omitempty"`
-	PlatformSchema        *SchemaObservation      `json:"platform_schema,omitempty"`
-	WorkerSchema          *SchemaObservation      `json:"worker_schema,omitempty"`
-	Bundle                BundleObservation       `json:"runtime_bundle"`
-	ReaderHistory         string                  `json:"reader_history,omitempty"`
-	ReaderReferencesState string                  `json:"reader_references_state,omitempty"`
-	Readers               []ReaderObservation     `json:"readers,omitempty"`
-	ReaderReferences      []ReaderReference       `json:"reader_references,omitempty"`
-	Capabilities          []CapabilityObservation `json:"capabilities,omitempty"`
-	WorkerActivity        string                  `json:"worker_activity,omitempty"`
-	Findings              []Finding               `json:"findings,omitempty"`
+	Recorded               json.RawMessage         `json:"recorded,omitempty"`
+	Install                InstallObservation      `json:"install"`
+	Lock                   LockObservation         `json:"lock"`
+	Paths                  []PathObservation       `json:"paths,omitempty"`
+	Units                  []UnitObservation       `json:"units,omitempty"`
+	PlatformSchema         *SchemaObservation      `json:"platform_schema,omitempty"`
+	WorkerSchema           *SchemaObservation      `json:"worker_schema,omitempty"`
+	Bundle                 BundleObservation       `json:"runtime_bundle"`
+	ReaderHistory          string                  `json:"reader_history,omitempty"`
+	ReaderHistoryDetail    string                  `json:"reader_history_detail,omitempty"`
+	ReaderReferencesState  string                  `json:"reader_references_state,omitempty"`
+	ReaderReferencesDetail string                  `json:"reader_references_detail,omitempty"`
+	Readers                []ReaderObservation     `json:"readers,omitempty"`
+	ReaderReferences       []ReaderReference       `json:"reader_references,omitempty"`
+	Capabilities           []CapabilityObservation `json:"capabilities,omitempty"`
+	WorkerActivity         string                  `json:"worker_activity,omitempty"`
+	Findings               []Finding               `json:"findings,omitempty"`
 }
 
 type InstallObservation struct {

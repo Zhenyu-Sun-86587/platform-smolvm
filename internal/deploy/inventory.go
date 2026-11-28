@@ -19,13 +19,14 @@ type Selection struct {
 }
 
 type Inventory struct {
-	Format          int               `json:"format"`
-	ConfigDigest    string            `json:"config_digest"`
-	InstallRevision string            `json:"install_revision"`
-	Complete        bool              `json:"complete"`
-	ClusterLock     ClusterLock       `json:"cluster_lock"`
-	Targets         []InventoryTarget `json:"targets"`
-	Findings        []Finding         `json:"findings"`
+	Format            int               `json:"format"`
+	ConfigDigest      string            `json:"config_digest"`
+	InstallRevision   string            `json:"install_revision"`
+	Complete          bool              `json:"complete"`
+	ClusterLock       ClusterLock       `json:"cluster_lock"`
+	RestrictedBundles []string          `json:"restricted_bundles,omitempty"`
+	Targets           []InventoryTarget `json:"targets"`
+	Findings          []Finding         `json:"findings"`
 }
 
 type ClusterLock struct {
@@ -92,6 +93,7 @@ func buildInventory(ctx context.Context, config Config, selection Selection, obs
 		}
 		result.Targets = append(result.Targets, InventoryTarget{Desired: target, Observed: item})
 		result.Findings = append(result.Findings, item.Findings...)
+		result.addBundleRestrictions(item.Readers)
 		if target.ID == config.LockTarget {
 			result.ClusterLock = ClusterLock{TargetID: target.ID, LockObservation: item.Lock}
 		}
@@ -104,6 +106,7 @@ func buildInventory(ctx context.Context, config Config, selection Selection, obs
 			return Inventory{}, err
 		}
 		result.ClusterLock = ClusterLock{TargetID: target.ID, LockObservation: item.Lock}
+		result.addBundleRestrictions(item.Readers)
 	}
 	if result.ClusterLock.State == Unknown {
 		result.Findings = append(result.Findings, Finding{"cluster_lock_unknown", SeverityUnknown, config.LockTarget,
@@ -118,8 +121,23 @@ func buildInventory(ctx context.Context, config Config, selection Selection, obs
 			result.ClusterLock.Path, "The cluster installation lock path has unexpected contents or type."})
 	}
 	result.Findings = sortFindings(result.Findings)
+	slices.Sort(result.RestrictedBundles)
+	result.RestrictedBundles = slices.Compact(result.RestrictedBundles)
 	result.Complete = !slices.ContainsFunc(result.Findings, func(f Finding) bool { return f.Severity == SeverityUnknown })
 	return result, nil
+}
+
+func (i *Inventory) addBundleRestrictions(readers []ReaderObservation) {
+	for _, reader := range readers {
+		if !nodeproto.ValidDigest(reader.Digest) {
+			continue
+		}
+		switch reader.Security {
+		case "", "unregistered", "unknown", "ready", "active", "legacy-allowed":
+		default:
+			i.RestrictedBundles = append(i.RestrictedBundles, reader.Digest)
+		}
+	}
 }
 
 func collect(ctx context.Context, config Config, target Target, observer Observer) (Observation, error) {
@@ -204,8 +222,8 @@ func (o *Observation) normalize(t Target) {
 		o.ReaderReferencesState = observationState(o.ReaderReferencesState)
 		// A newly provisioned role has no prior installation to retire.
 		if o.Install.State != Missing || len(o.ReaderReferences) != 0 {
-			o.assess(t, "reader_history", t.Paths.BundleHistory, o.ReaderHistory, "")
-			o.assess(t, "reader_references", "", o.ReaderReferencesState, "")
+			o.assess(t, "reader_history", t.Paths.BundleHistory, o.ReaderHistory, o.ReaderHistoryDetail)
+			o.assess(t, "reader_references", "", o.ReaderReferencesState, o.ReaderReferencesDetail)
 			if o.ReaderReferencesState == Missing && o.Install.State == Present {
 				o.assess(t, "reader_references", "", Unknown, "Reader references could not be established for the existing installation.")
 			}
