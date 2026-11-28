@@ -155,6 +155,9 @@ func request[In, Out any](ctx context.Context, c *Client, scope nodeproto.Route,
 	if err != nil || len(raw) > nodeproto.ControlRequestLimit {
 		return out, &nodeproto.Failure{Code: nodeproto.CodeInvalid}
 	}
+	if path == nodeproto.SubmitBootEnvironmentPath {
+		defer clear(raw)
+	}
 	var sending atomic.Bool
 	req, err := http.NewRequestWithContext(tracePeer(ctx, cancel, &sending), http.MethodPost, c.endpoint+path, bytes.NewReader(raw))
 	if err != nil {
@@ -241,7 +244,7 @@ func requestMutates(path string, in any) bool {
 		return !workerclient.LifecycleReadOnly(method)
 	}
 	switch path {
-	case nodeproto.SubmitPowerPath, nodeproto.SubmitLaunchPath, nodeproto.SubmitForkPath, nodeproto.SubmitStatePointPath,
+	case nodeproto.SubmitPowerPath, nodeproto.SubmitLaunchPath, nodeproto.SubmitBootEnvironmentPath, nodeproto.SubmitForkPath, nodeproto.SubmitStatePointPath,
 		nodeproto.RetryForkPath, nodeproto.CancelForkPath, nodeproto.GuestExecPath, nodeproto.GuestUploadPath,
 		nodeproto.VolumeApplyPath, nodeproto.SetGatePath, nodeproto.BackupReleasePath,
 		nodeproto.WorkerPath + "resize", nodeproto.WorkerPath + "set-cpu-limit", nodeproto.WorkerPath + "release-statepoint",

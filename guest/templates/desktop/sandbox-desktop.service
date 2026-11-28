@@ -1,12 +1,13 @@
 [Unit]
 Description=Sandbox software desktop
-After=systemd-user-sessions.service
+After=systemd-user-sessions.service sandbox-boot-environment.service
 ConditionPathExists=/usr/bin/Xtigervnc
 
 [Service]
 Type=simple
 RuntimeDirectory=sandbox-desktop
 RuntimeDirectoryMode=0755
+EnvironmentFile=-/run/sandbox-boot-environment/environment
 ExecStart=/usr/local/libexec/sandbox-desktop-start
 Restart=on-failure
 RestartSec=2s

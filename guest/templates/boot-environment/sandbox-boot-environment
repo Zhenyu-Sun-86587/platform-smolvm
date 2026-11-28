@@ -1,0 +1,93 @@
+#!/usr/bin/python3
+"""Import this System execution's one-time startup environment."""
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import struct
+import sys
+
+PORT = 610
+MARKER = "SMOLVM_BOOT_ENVIRONMENT=1"
+REVISION = "SANDBOX_GUEST_BOOT_ENVIRONMENT_REVISION"
+VALID_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
+MAX_WIRE = 2 << 20
+MAX_ENV = 256 << 10
+
+
+def receive(connection, amount):
+    data = bytearray()
+    while len(data) < amount:
+        chunk = connection.recv(amount - len(data))
+        if not chunk:
+            raise EOFError()
+        data.extend(chunk)
+    return data
+
+
+def install(connection):
+    connection.settimeout(15)
+    connection.sendall(b"SMOLBOOT1\n")
+    (size,) = struct.unpack("!I", receive(connection, 4))
+    if not 0 < size <= MAX_WIRE:
+        raise ValueError()
+    payload = json.loads(receive(connection, size))
+    values = payload["values"]
+    revision = payload["revision"]
+    catalog, machine = revision["catalog"], revision["machine"]
+    if type(catalog) is not int or type(machine) is not int or catalog < 0 or machine < 1:
+        raise ValueError()
+    if not isinstance(values, dict) or not values:
+        raise ValueError()
+    total = 0
+    for name, value in values.items():
+        if not VALID_NAME.fullmatch(name) or name.startswith("SANDBOX_GUEST_") or not isinstance(value, str) or "\0" in value:
+            raise ValueError()
+        total += len(name) + len(value.encode()) + 2
+    if total > MAX_ENV:
+        raise ValueError()
+    values[REVISION] = f"{catalog}:{machine}"
+    # A system manager's global environment is exposed over D-Bus. Give
+    # the selected boot units their environment through a root-only tmpfs file.
+    base = Path("/run/sandbox-boot-environment")
+    target = base / "environment"
+    temporary = base / ".environment"
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        for name, value in sorted(values.items()):
+            escaped = re.sub(r'[\\"$`]', lambda match: "\\" + match[0], value)
+            stream.write(f'{name}="{escaped}"\n')
+    temporary.replace(target)
+    # New desktop launches replace these keys using the current resolver. Store
+    # only the names so that deleted bindings cannot fall back to the boot copy.
+    names = base / "names"
+    names.write_text("\n".join(sorted(values)) + "\n", encoding="ascii")
+    names.chmod(0o644)
+    connection.sendall(b"OK")
+
+
+def main():
+    cmdline = Path("/proc/cmdline").read_text(encoding="utf-8")
+    if MARKER not in [word.strip('"') for word in cmdline.split()]:
+        return 0
+    os.umask(0o077)
+    # Only the Host CID on this dedicated transport may provision startup.
+    with socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM) as listener:
+        listener.settimeout(70)
+        listener.bind((socket.VMADDR_CID_ANY, PORT))
+        listener.listen(1)
+        connection, peer = listener.accept()
+        with connection:
+            if peer[0] != socket.VMADDR_CID_HOST:
+                raise PermissionError()
+            install(connection)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (EOFError, KeyError, TypeError, ValueError, OSError):
+        print("System boot environment could not be applied", file=sys.stderr)
+        sys.exit(1)

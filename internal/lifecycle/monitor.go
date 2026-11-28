@@ -16,7 +16,12 @@ func (e *Engine) monitor(ctx context.Context) {
 	bootID := hostBootID()
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
+	var nextBootEnvironmentSweep time.Time
 	for {
+		if now := time.Now(); !now.Before(nextBootEnvironmentSweep) {
+			e.reapBootEnvironments(now)
+			nextBootEnvironmentSweep = now.Add(time.Minute)
+		}
 		e.sample(ctx, started, bootID)
 		if e.ReconcileSpecs != nil {
 			e.ReconcileSpecs(ctx, time.Now().UTC())

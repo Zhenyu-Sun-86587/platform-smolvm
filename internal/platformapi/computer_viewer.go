@@ -37,14 +37,35 @@ func (s *Server) computerViewerRequest(w http.ResponseWriter, r *http.Request, p
 	}
 	defer release()
 	if method == "launch" {
-		reply, err := s.callDesktopGuest(ctx, binding, method, map[string]string{"id": app})
+		profile, err := s.callDesktopGuest(ctx, binding, "display", struct{}{})
+		if err != nil {
+			return err
+		}
+		if profile.Error != nil {
+			return desktopGuestError(profile.Error)
+		}
+		prepared, err := s.desktopLaunchEnvironment(ctx, binding, profile.EnvironmentLaunch)
+		if err != nil {
+			return err
+		}
+		reply, err := s.callDesktopGuest(ctx, binding, method, struct {
+			ID          string              `json:"id"`
+			Environment *desktopEnvironment `json:"environment,omitempty"`
+		}{app, prepared})
 		if err != nil {
 			return err
 		}
 		if reply.Error != nil {
 			return desktopGuestError(reply.Error)
 		}
-		return write(w, http.StatusOK, map[string]string{"id": app})
+		if !desktopEnvironmentConfirmed(prepared, reply.EnvironmentRevision) {
+			return &lifecycle.Failure{Code: "DESKTOP_COMMAND_UNCERTAIN", Message: "The desktop launch did not confirm its environment revision"}
+		}
+		result := map[string]any{"id": app}
+		if prepared != nil {
+			result["environment_revision"] = prepared.Revision
+		}
+		return write(w, http.StatusOK, result)
 	}
 	initial, err := s.callDesktopGuest(ctx, binding, "display", struct{}{})
 	if err != nil {

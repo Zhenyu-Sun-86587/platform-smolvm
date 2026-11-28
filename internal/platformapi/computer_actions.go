@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 )
@@ -78,13 +79,14 @@ type computerActionRequest struct {
 
 type computerReceipt struct {
 	computerIdentity
-	ID              string              `json:"action_id"`
-	Status          string              `json:"status"`
-	Error           *computerError      `json:"error,omitempty"`
-	Screenshot      *computerScreenshot `json:"screenshot,omitempty"`
-	ScreenshotError *computerError      `json:"screenshot_error,omitempty"`
-	Cursor          *computerPoint      `json:"cursor,omitempty"`
-	Display         *computerDisplay    `json:"display,omitempty"`
+	EnvironmentRevision *environment.Revision `json:"environment_revision,omitempty"`
+	ID                  string                `json:"action_id"`
+	Status              string                `json:"status"`
+	Error               *computerError        `json:"error,omitempty"`
+	Screenshot          *computerScreenshot   `json:"screenshot,omitempty"`
+	ScreenshotError     *computerError        `json:"screenshot_error,omitempty"`
+	Cursor              *computerPoint        `json:"cursor,omitempty"`
+	Display             *computerDisplay      `json:"display,omitempty"`
 }
 
 func (rec *computerReceipt) failed(code, message string) {
@@ -199,6 +201,13 @@ func (s *Server) dispatchComputerAction(w http.ResponseWriter, r *http.Request, 
 	case viewer != "" && req.Action.Type != "cursor" && req.Action.Type != "wait":
 		receipt.failed("DESKTOP_VIEWER_ACTIVE", "The active viewer has control of this display.")
 	}
+	var prepared *desktopEnvironment
+	if req.Action.Type == "launch" && receipt.Status == "sent" {
+		prepared, err = s.desktopLaunchEnvironment(ctx, binding, initial.EnvironmentLaunch)
+		if err != nil {
+			return err
+		}
+	}
 	if err := s.checkComputerCredential(ctx, p, machine); err != nil {
 		return err
 	}
@@ -219,11 +228,12 @@ func (s *Server) dispatchComputerAction(w http.ResponseWriter, r *http.Request, 
 	delivery, cancel := context.WithTimeout(context.WithoutCancel(ctx), maxComputerActionDuration)
 	defer cancel()
 	outcome, err := s.callDesktopGuest(delivery, binding, "action", struct {
-		Expected   guestDisplay               `json:"expected"`
-		Action     computerAction             `json:"action"`
-		Screenshot *computerScreenshotOptions `json:"screenshot,omitempty"`
-		DelayMS    int                        `json:"delay_ms,omitempty"`
-	}{initial.Display, req.Action, req.Screenshot, req.DelayMS})
+		Expected    guestDisplay               `json:"expected"`
+		Action      computerAction             `json:"action"`
+		Screenshot  *computerScreenshotOptions `json:"screenshot,omitempty"`
+		DelayMS     int                        `json:"delay_ms,omitempty"`
+		Environment *desktopEnvironment        `json:"environment,omitempty"`
+	}{initial.Display, req.Action, req.Screenshot, req.DelayMS, prepared})
 	switch {
 	case err != nil:
 		receipt.unknown()
@@ -233,8 +243,13 @@ func (s *Server) dispatchComputerAction(w http.ResponseWriter, r *http.Request, 
 		} else {
 			receipt.failed(outcome.Error.Code, outcome.Error.Message)
 		}
+	case !desktopEnvironmentConfirmed(prepared, outcome.EnvironmentRevision):
+		receipt.unknown()
 	default:
 		receipt.Status = "completed"
+		if prepared != nil {
+			receipt.EnvironmentRevision = outcome.EnvironmentRevision
+		}
 		receipt.Cursor = outcome.Cursor
 		receipt.ScreenshotError = outcome.ScreenshotError
 		observed, _, err := s.publishComputerDisplay(delivery, binding, outcome.Display)

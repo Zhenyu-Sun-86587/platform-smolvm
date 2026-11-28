@@ -1,0 +1,17 @@
+[Unit]
+Description=Sandbox System boot environment
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=sandbox-boot-environment
+RuntimeDirectoryMode=0755
+ExecStart=/usr/local/libexec/sandbox-boot-environment
+TimeoutStartSec=85s
+
+[Install]
+WantedBy=sysinit.target

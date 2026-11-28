@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -112,6 +113,8 @@ type guestDisplay struct {
 }
 
 type desktopGuestReply struct {
+	EnvironmentLaunch   bool                  `json:"environment_launch,omitempty"`
+	EnvironmentRevision *environment.Revision `json:"environment_revision,omitempty"`
 	computerDropTarget
 	Display         guestDisplay        `json:"display"`
 	Screenshot      *computerScreenshot `json:"screenshot,omitempty"`

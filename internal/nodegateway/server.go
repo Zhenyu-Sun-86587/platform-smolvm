@@ -139,6 +139,7 @@ func (s *Server) Handler(controllerPin string) http.Handler {
 	s.registerBackups(mux)
 	s.registerSavedFiles(mux)
 	s.registerRuntimeRPC(mux)
+	s.registerBootEnvironment(mux)
 	s.registerVolumeRPC(mux)
 	s.registerStreams(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -163,6 +164,7 @@ func (s *Server) handshake() nodeproto.Handshake {
 	routes := make([]nodeproto.RouteInfo, 0, len(s.routes))
 	for id, route := range s.routes {
 		info := nodeproto.RouteInfo{Route: id, ServiceDial: route.Worker.Socket != "", GuestRelay: route.GuestRelayDir != ""}
+		_, info.BootEnvironment = route.Adapter.(rt.BootEnvironmentLauncher)
 		if a, ok := route.Adapter.(interface{ NativeStopContract() bool }); ok {
 			info.NativeStop = a.NativeStopContract()
 		}
