@@ -282,8 +282,16 @@ func advanceRole(ctx context.Context, req roleRequest, tx roleTransaction, journ
 	}
 	if tx.Phase == "stopping" {
 		if req.Plan.ObservedRevision != "" && req.Plan.Restart == "required" {
-			if err := roleSystemctl(ctx, "stop", roleUnitArgs(t)...); err != nil {
-				return err
+			args := []string{"--"}
+			for _, unit := range req.Plan.Units {
+				if unit.Activity == "active" && slices.Contains(t.UnitNames(), unit.Name) {
+					args = append(args, unit.Name)
+				}
+			}
+			if len(args) > 1 {
+				if err := roleSystemctl(ctx, "stop", args...); err != nil {
+					return err
+				}
 			}
 		}
 		if err := save("stopped"); err != nil {
