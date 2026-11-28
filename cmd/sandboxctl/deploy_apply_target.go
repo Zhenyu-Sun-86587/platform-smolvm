@@ -38,6 +38,12 @@ type installMarker struct {
 	ReleaseDigest string `json:"release_digest"`
 }
 
+func observeManagedRole(ctx context.Context, t deploy.Target) (deployobserve.Observation, error) {
+	target := deploymentObservationTarget(t)
+	target.CatalogWAL = true
+	return deployobserve.Observe(ctx, target)
+}
+
 func runRoleRequest(ctx context.Context, in io.Reader, out io.Writer, req roleRequest) error {
 	if os.Geteuid() != 0 {
 		return errors.New("managed roles require a privileged SSH session")
@@ -70,7 +76,7 @@ func runRoleRequest(ctx context.Context, in io.Reader, out io.Writer, req roleRe
 		}
 		defer lock.Close()
 	}
-	observed, err := deployobserve.Observe(ctx, deploymentObservationTarget(t))
+	observed, err := observeManagedRole(ctx, t)
 	if err != nil {
 		return err
 	}

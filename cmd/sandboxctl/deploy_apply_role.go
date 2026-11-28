@@ -249,7 +249,7 @@ func advanceRole(ctx context.Context, req roleRequest, tx roleTransaction, journ
 			if err := installRoleBundle(req); err != nil {
 				return err
 			}
-			observed, err := deployobserve.Observe(ctx, deploymentObservationTarget(t))
+			observed, err := observeManagedRole(ctx, t)
 			if err != nil {
 				return err
 			}
@@ -268,7 +268,7 @@ func advanceRole(ctx context.Context, req roleRequest, tx roleTransaction, journ
 	}
 	if tx.Phase == "staged" {
 		if t.Role == deploy.Worker && req.Plan.Restart == "required" {
-			observed, err := deployobserve.Observe(ctx, deploymentObservationTarget(t))
+			observed, err := observeManagedRole(ctx, t)
 			if err != nil {
 				return err
 			}
