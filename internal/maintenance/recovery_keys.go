@@ -1,7 +1,6 @@
 package maintenance
 
 import (
-	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -18,6 +17,7 @@ import (
 	"strings"
 
 	"sandbox-platform/internal/config"
+	"sandbox-platform/internal/sealed"
 )
 
 const recoveryFile = "recovery.sealed"
@@ -92,21 +92,23 @@ func recoveryPaths(cfg config.Config) map[string]string {
 	secrets := filepath.Join(cfg.StateDir, "secrets")
 	return map[string]string{
 		"signer":       cfg.Storage.KeyFile,
-		"task-env-key": filepath.Join(secrets, "task-env-key-v1"),
-		"task-env":     filepath.Join(secrets, "task-env"),
-		"task-env-v1":  filepath.Join(secrets, "task-env-v1"),
+		"task-env-key": filepath.Join(secrets, sealed.TaskKeyName),
+		"task-env":     filepath.Join(secrets, sealed.LegacyTaskDir),
+		"task-env-v1":  filepath.Join(secrets, sealed.TaskBlobDir),
 		"ssh":          filepath.Join(secrets, "ssh"),
+		sealed.KeyName: filepath.Join(secrets, sealed.KeyName),
+		sealed.BlobDir: filepath.Join(secrets, sealed.BlobDir),
 	}
 }
 
 func recoveryDestination(paths map[string]string, member string) string {
 	dir, name, hasName := strings.Cut(member, "/")
 	switch dir {
-	case "signer", "task-env-key":
+	case "signer", "task-env-key", sealed.KeyName:
 		if !hasName {
 			return paths[dir]
 		}
-	case "task-env", "task-env-v1", "ssh":
+	case "task-env", "task-env-v1", "ssh", sealed.BlobDir:
 		if hasName && name != "." && !strings.HasPrefix(name, ".") && filepath.IsLocal(name) && filepath.Base(name) == name {
 			return filepath.Join(paths[dir], name)
 		}
@@ -141,7 +143,11 @@ func exportRecovery(ctx context.Context, db *sql.DB, cfg config.Config, output s
 		recovery[key] = data
 		return nil
 	}
-	for name, path := range recoveryPaths(cfg) {
+	paths := recoveryPaths(cfg)
+	for name, path := range paths {
+		if name == sealed.KeyName || name == sealed.BlobDir {
+			continue
+		}
 		if name == "signer" || name == "task-env-key" {
 			if err := read(path, name); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return nil, err
@@ -160,6 +166,23 @@ func exportRecovery(ctx context.Context, db *sql.DB, cfg config.Config, output s
 				continue
 			}
 			if err := read(filepath.Join(path, entry.Name()), name+"/"+entry.Name()); err != nil {
+				return nil, err
+			}
+		}
+	}
+	refs, err := sealedRecoveryRefs(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	if len(refs) != 0 {
+		if err := read(paths[sealed.KeyName], sealed.KeyName); err != nil {
+			return nil, err
+		}
+	}
+	for _, ref := range refs {
+		member := sealed.BlobDir + "/" + ref.SecretRef
+		if _, loaded := recovery[member]; !loaded {
+			if err := read(filepath.Join(paths[sealed.BlobDir], ref.SecretRef), member); err != nil {
 				return nil, err
 			}
 		}
@@ -233,27 +256,79 @@ func verifyTaskRecovery(ctx context.Context, db *sql.DB, recovery map[string][]b
 		if err := rows.Scan(&digest); err != nil {
 			return err
 		}
-		raw := recovery["task-env/"+digest]
-		if sealed := recovery["task-env-v1/"+digest]; len(sealed) != 0 {
-			block, err := aes.NewCipher(key)
-			if err != nil {
-				return errors.New("backup task environment key is unavailable")
-			}
-			aead, err := cipher.NewGCM(block)
-			if err != nil || len(sealed) < 4+aead.NonceSize()+aead.Overhead() || !bytes.HasPrefix(sealed, []byte("SAE1")) {
-				return errors.New("invalid encrypted task environment in backup")
-			}
-			raw, err = aead.Open(nil, sealed[4:4+aead.NonceSize()], sealed[4+aead.NonceSize():], []byte(digest))
+		if body, present := recovery["task-env-v1/"+digest]; present {
+			raw, err := sealed.OpenTaskEnvBlob(key, digest, body)
 			if err != nil {
 				return errors.New("backup task environment integrity check failed")
 			}
-		}
-		hash := sha256.Sum256(raw)
-		if len(raw) == 0 || hex.EncodeToString(hash[:]) != digest {
+			clear(raw)
+		} else if _, err := sealed.CheckTaskEnv(digest, recovery["task-env/"+digest]); err != nil {
 			return errors.New("backup is missing a referenced task environment")
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	refs, err := sealedRecoveryRefs(ctx, db)
+	if err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		raw, err := sealed.OpenBlob(recovery[sealed.KeyName], ref, recovery[sealed.BlobDir+"/"+ref.SecretRef])
+		if err != nil {
+			return errors.New("backup is missing authenticated sealed credential material")
+		}
+		clear(raw)
+	}
+	return nil
+}
+
+// The schema of an older backup may predate one or both sealed consumers.
+func sealedRecoveryRefs(ctx context.Context, db *sql.DB) ([]sealed.Ref, error) {
+	var refs []sealed.Ref
+	for _, source := range []struct {
+		table string
+		query string
+	}{
+		{"credential_accounts", `SELECT secret_ref, version FROM credential_accounts`},
+		{"environment_entries", `SELECT secret_ref, version FROM environment_entries WHERE kind='secret'`},
+	} {
+		var present bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)`, source.table).Scan(&present)
+		if err != nil {
+			return nil, err
+		}
+		if !present {
+			continue
+		}
+		rows, err := db.QueryContext(ctx, source.query)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var ref sealed.Ref
+			if err := rows.Scan(&ref.SecretRef, &ref.Version); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if !ref.Valid() {
+				rows.Close()
+				return nil, sealed.ErrInvalidRef
+			}
+			refs = append(refs, ref)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return refs, nil
 }
 
 func restoreRecovery(cfg config.Config, recovery map[string][]byte, uid, gid int) error {
