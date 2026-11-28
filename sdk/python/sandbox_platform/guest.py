@@ -192,23 +192,24 @@ class GuestClient(_GuestResources, Client):
                 raise GuestCredentialTransportError("Guest relay credential request failed") from error
             return self._remember(key, response)
 
-    def _request(self, method, path, **args):
+    def _request(self, method, path, *, stream=False, **args):
         path = self._relative(path)
         headers, selector, token = self._auth_args(method, path, args)
         if selector:
             token = self._scope_token(selector)
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        response = self._http.request(method, path, headers=headers, **args)
+        response = self._send_http(method, path, stream=stream, headers=headers, **args)
         if selector and response.status_code == 401:
             if method == "GET":
+                response.close()
                 token = self._scope_token(selector, rejected=token)
                 headers["Authorization"] = f"Bearer {token}"
-                response = self._http.request(method, path, headers=headers, **args)
+                response = self._send_http(method, path, stream=stream, headers=headers, **args)
             else:
                 with self._credential_lock:
                     self._forget(selector, token)
-        return self._check(response)
+        return response if stream else self._check(response)
 
     @contextmanager
     def _stream(self, path, **args):
@@ -326,23 +327,24 @@ class AsyncGuestClient(_GuestResources, AsyncClient):
                 raise GuestCredentialTransportError("Guest relay credential request failed") from error
             return self._remember(key, response)
 
-    async def _request(self, method, path, **args):
+    async def _request(self, method, path, *, stream=False, **args):
         path = self._relative(path)
         headers, selector, token = self._auth_args(method, path, args)
         if selector:
             token = await self._scope_token(selector)
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        response = await self._http.request(method, path, headers=headers, **args)
+        response = await self._send_http(method, path, stream=stream, headers=headers, **args)
         if selector and response.status_code == 401:
             if method == "GET":
+                await response.aclose()
                 token = await self._scope_token(selector, rejected=token)
                 headers["Authorization"] = f"Bearer {token}"
-                response = await self._http.request(method, path, headers=headers, **args)
+                response = await self._send_http(method, path, stream=stream, headers=headers, **args)
             else:
                 async with self._credential_lock:
                     self._forget(selector, token)
-        return self._check(response)
+        return response if stream else self._check(response)
 
     @asynccontextmanager
     async def _stream(self, path, **args):

@@ -50,6 +50,15 @@ class API(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def truncated_response(self, location, status=202):
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", "100")
+        self.send_header("Location", location)
+        self.end_headers()
+        self.wfile.write(b'{"receipt":')
+        self.close_connection = True
+
     def dispatch(self):
         route = urlsplit(self.path)
         path = route.path
@@ -66,9 +75,14 @@ class API(BaseHTTPRequestHandler):
                 "next_cursor": "after-machine" if cursor == "" else "",
             })
         if path == "/v1/machines" and self.command == "POST":
-            if json.loads(body)["name"] == "lost":
+            name = json.loads(body)["name"]
+            if name == "lost":
                 self.close_connection = True
                 return
+            if name == "accepted":
+                return self.truncated_response("/v1/operations/op-accepted")
+            if name == "untrusted":
+                return self.truncated_response("https://different.example/v1/operations/op-other")
             return self.respond(_OP, status=202)
         if path == "/v1/machines/machine":
             return self.respond(_OP if self.command == "DELETE" else _MACHINE, status=202 if self.command == "DELETE" else 200)
@@ -96,6 +110,8 @@ class API(BaseHTTPRequestHandler):
         if path == "/v1/tasks/task/cancel":
             return self.respond(_OP, status=202)
         if path == "/v1/machines/machine/execs" or path == "/v1/execs/exec":
+            if self.command == "POST" and json.loads(body)["argv"] == ["/bin/accepted"]:
+                return self.truncated_response("/v1/execs/exec-accepted", status=200)
             return self.respond({
                 "exec_id": "exec", "machine_id": "machine", "state": "exited", "exit_code": 7,
                 "output": [], "done": True, "next": 0, "end": 3,
@@ -295,6 +311,23 @@ class ManagementContract(unittest.TestCase):
         self.assertEqual(unknown.exception.method, "POST")
         self.assertEqual(unknown.exception.path, "machines")
         self.assertEqual(sum(body == b'{"name":"lost"}' for _, _, _, _, body in server.requests), 1)
+        with self.assertRaises(UnknownOutcomeError) as accepted:
+            await invoke(client.machines.create, {"name": "accepted"}, intent=_INTENT, revision=7)
+        error = accepted.exception
+        self.assertEqual((error.operation_id, error.retry, error.intent, error.revision),
+                         ("op-accepted", "poll_operation", _INTENT, '"7"'))
+        self.assertEqual(error.location, "/v1/operations/op-accepted")
+        self.assertEqual(sum(body == b'{"name":"accepted"}' for _, _, _, _, body in server.requests), 1)
+        with self.assertRaises(UnknownOutcomeError) as accepted_exec:
+            await invoke(client.execs.start, "machine", {"argv": ["/bin/accepted"]}, intent=_INTENT, revision=7)
+        self.assertEqual(accepted_exec.exception.exec_id, "exec-accepted")
+        self.assertEqual(accepted_exec.exception.revision, '"7"')
+        self.assertEqual(accepted_exec.exception.location, "/v1/execs/exec-accepted")
+        with self.assertRaises(UnknownOutcomeError) as untrusted:
+            await invoke(client.machines.create, {"name": "untrusted"}, intent=_INTENT)
+        self.assertIsNone(untrusted.exception.operation_id)
+        self.assertIsNone(untrusted.exception.location)
+        self.assertEqual(untrusted.exception.retry, "verify_original_intent")
         events = await invoke(client.event_stream, reconnects=1, retry_delay=0)
         self.assertEqual([(event.id, event.data["state"]) for event in events], [
             ("epoch:1", "queued"), ("epoch:2", "succeeded"),
@@ -361,6 +394,11 @@ class GuestContract(unittest.TestCase):
         self.assertEqual(rejected.exception.intent, _INTENT)
         self.assertEqual(rejected.exception.code, "UNAUTHENTICATED")
         self.assertEqual(sum(method == "POST" and path == "/v1/machines" for method, path, *_ in server.requests), 1)
+        with self.assertRaises(UnknownOutcomeError) as accepted:
+            await invoke(automatic.create, "accepted", intent=_INTENT)
+        self.assertEqual(accepted.exception.operation_id, "op-accepted")
+        self.assertEqual(accepted.exception.intent, _INTENT)
+        self.assertEqual(sum(method == "POST" and path == "/v1/machines" for method, path, *_ in server.requests), 2)
         self.assertEqual((await invoke(automatic.operations.by_intent, "POST", "/v1/machines", _INTENT))["operation_id"], "op")
         self.assertEqual((await invoke(automatic.operations.get, "op"))["operation_id"], "op")
         self.assertEqual(server.minted[-1], {"operation_id": "op"})

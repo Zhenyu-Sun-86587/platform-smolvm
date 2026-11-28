@@ -57,8 +57,15 @@ class AsyncClient:
             raise PlatformError(response)
         return response
 
-    async def _request(self, method, path, **args):
-        return self._check(await self._http.request(method, self._relative(path), **args))
+    async def _send_http(self, method, path, *, stream=False, **args):
+        if stream:
+            request = self._http.build_request(method, path, **args)
+            return await self._http.send(request, stream=True)
+        return await self._http.request(method, path, **args)
+
+    async def _request(self, method, path, *, stream=False, **args):
+        response = await self._send_http(method, self._relative(path), stream=stream, **args)
+        return response if stream else self._check(response)
 
     async def get(self, path, **params):
         return (await self._request("GET", path, params=params or None)).json()
@@ -67,14 +74,20 @@ class AsyncClient:
         return Mutation((await self.get("control"))["control_epoch"], str(uuid4()))
 
     async def _mutation_request(self, method, path, intent, **args):
+        response = None
         try:
-            response = await self._request(method, path, **args)
+            response = await self._request(method, path, stream=True, **args)
+            await response.aread()
+            self._check(response)
+            return response.json() if response.status_code != 204 else None
         except PlatformError as error:
             error.intent, error.method, error.path = intent, method, path
             raise
         except (httpx.ReadError, httpx.WriteError, httpx.ReadTimeout, httpx.WriteTimeout, httpx.RemoteProtocolError) as error:
-            raise UnknownOutcomeError(error, method, path, intent) from error
-        return response.json() if response.status_code != 204 else None
+            raise UnknownOutcomeError(error, method, path, intent, response=response, headers=args.get("headers")) from error
+        finally:
+            if response is not None:
+                await response.aclose()
 
     async def mutate(self, path, body=None, *, method="POST", intent=None, revision=None):
         intent = intent or await self.intent()
