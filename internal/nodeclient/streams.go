@@ -18,11 +18,15 @@ func (a *Adapter) DialService(ctx context.Context, expected rt.ExecutionRef, por
 }
 
 func (a *Adapter) DialAttachment(ctx context.Context, attachment workerclient.NetworkAttachment, port uint16, transport string) (net.Conn, error) {
-	if transport != "tcp" {
+	if transport != "tcp" && transport != "udp" {
 		return nil, rt.ErrUnsupported
 	}
+	// Keep the TCP request compatible with older Node instances.
+	if transport == "tcp" {
+		transport = ""
+	}
 	return openStream(ctx, a, nodeproto.ServiceStreamPath, nodeproto.ServiceStream{
-		Expected: runtimeExecution(attachment.Lease.Execution), Port: port, Attachment: &attachment,
+		Expected: runtimeExecution(attachment.Lease.Execution), Port: port, Attachment: &attachment, Transport: transport,
 	})
 }
 
@@ -82,7 +86,15 @@ func openStream[In any](ctx context.Context, a *Adapter, path string, in In) (_ 
 	if reply.Code != "" {
 		return nil, &nodeproto.Failure{Code: reply.Code}
 	}
-	conn := nodeproto.NewFramedConn(context.Background(), ws, a.client.authority.ControllerID, a.client.authority.WorkerID)
+	var conn interface {
+		net.Conn
+		Done() <-chan struct{}
+	}
+	if service, ok := any(in).(nodeproto.ServiceStream); ok && service.Transport == "udp" {
+		conn = nodeproto.NewDatagramConn(context.Background(), ws, a.client.authority.ControllerID, a.client.authority.WorkerID)
+	} else {
+		conn = nodeproto.NewFramedConn(context.Background(), ws, a.client.authority.ControllerID, a.client.authority.WorkerID)
+	}
 	go watchAuthority(conn.Done(), expiry, func() { _ = conn.Close() }, check)
 	return conn, nil
 }

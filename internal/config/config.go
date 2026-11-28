@@ -48,15 +48,20 @@ type Config struct {
 		Heavy        int  `yaml:"max_heavy_operations"`
 	}
 	Gateway struct {
-		AppsDomain     string `yaml:"apps_domain"`
-		MaxWaiters     int    `yaml:"max_waiters_per_machine"`
-		MaxConnections int    `yaml:"max_connections"`
-		WaitSeconds    int    `yaml:"wake_wait_seconds"`
-		PrefixBytes    int    `yaml:"queued_prefix_bytes"`
-		BackendRange   []int  `yaml:"backend_port_range"`
-		TCPRange       []int  `yaml:"tcp_mtls_port_range"`
-		ClientCA       string `yaml:"client_ca_file"`
-		ClientCAKey    string `yaml:"client_ca_key_file"`
+		AppsDomain     string        `yaml:"apps_domain"`
+		MaxWaiters     int           `yaml:"max_waiters_per_machine"`
+		MaxConnections int           `yaml:"max_connections"`
+		WaitSeconds    int           `yaml:"wake_wait_seconds"`
+		PrefixBytes    int           `yaml:"queued_prefix_bytes"`
+		BackendRange   []int         `yaml:"backend_port_range"`
+		TCPRange       []int         `yaml:"tcp_mtls_port_range"`
+		ClientCA       string        `yaml:"client_ca_file"`
+		ClientCAKey    string        `yaml:"client_ca_key_file"`
+		RawPublicHost  string        `yaml:"raw_public_host"`
+		RawPortRange   []int         `yaml:"raw_port_range"`
+		RawLimit       int           `yaml:"raw_limit_per_machine"`
+		Domains        DomainIngress `yaml:"custom_domains"`
+		Bot            BotIngress    `yaml:"bot_protection"`
 	}
 	Storage struct {
 		MinBytes   uint64            `yaml:"minimum_free_bytes"`
@@ -121,6 +126,8 @@ func Defaults() Config {
 	c.Gateway.PrefixBytes = 65536
 	c.Gateway.BackendRange = []int{30000, 39999}
 	c.Gateway.TCPRange = []int{20000, 20999}
+	c.Gateway.RawPortRange = []int{40000, 60000}
+	c.Gateway.RawLimit = 3
 	c.Storage.MinBytes = 2 << 30
 	c.Storage.MinPercent = 15
 	c.Storage.Encoding = "standalone"
@@ -238,10 +245,13 @@ func Load(path string) (Config, error) {
 	if c.Gateway.AppsDomain != "" && (u.Hostname() == c.Gateway.AppsDomain || strings.HasSuffix(u.Hostname(), "."+c.Gateway.AppsDomain)) {
 		return c, errors.New("management origin must be separate from service domain")
 	}
-	for _, r := range [][]int{c.Gateway.BackendRange, c.Gateway.TCPRange} {
+	for _, r := range [][]int{c.Gateway.BackendRange, c.Gateway.TCPRange, c.Gateway.RawPortRange} {
 		if len(r) != 2 || r[0] < 1 || r[0] > r[1] || r[1] > 65535 {
 			return c, errors.New("invalid port range")
 		}
+	}
+	if err := c.validateIngress(); err != nil {
+		return c, err
 	}
 	return c, nil
 }
