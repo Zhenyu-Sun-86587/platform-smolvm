@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+var errCapturedCancellationPending = errors.New("captured runner did not confirm cancellation")
+
 func (m *manager) barrierPath() string {
 	return filepath.Join(m.j.root, "barrier.json")
 }
@@ -21,6 +23,12 @@ func (m *manager) prepareCapture(r Request) (Response, error) {
 		purpose, policy = "managed_agent_fork", r.Policy
 		if policy != "" && policy != "automations" && policy != "agents_and_automations" {
 			return Response{}, rpcError("INVALID_REQUEST", "unknown managed capture selection")
+		}
+	}
+	if r.Method == "prepare_managed_snapshot" {
+		purpose, policy = ManagedSnapshotCapturePurpose, "automations"
+		if r.CaptureDigest != "" && (m.barrier == nil || m.barrier.Digest() != r.CaptureDigest) {
+			return Response{}, rpcError("OUTCOME_UNKNOWN", "source no longer has the prepared Automation capture barrier")
 		}
 	}
 	if r.Method == "prepare_copy" {
@@ -65,14 +73,14 @@ func (m *manager) prepareCapture(r Request) (Response, error) {
 	}
 	if !m.barrier.Ready {
 		capture := *m.barrier
-		if purpose != "managed_agent_fork" {
+		if !selectiveManagedCapture(purpose) {
 			processes, err := m.captureProcesses(capture.Frozen)
 			if err != nil {
 				return Response{}, err
 			}
 			capture.Processes = processes
 		}
-		if purpose == "managed_agent_fork" {
+		if selectiveManagedCapture(purpose) {
 			now := time.Now().UTC()
 			capture.ReadyAt = &now
 		}
@@ -83,6 +91,10 @@ func (m *manager) prepareCapture(r Request) (Response, error) {
 		m.barrier = &capture
 	}
 	return Response{Capture: m.barrier, Binding: m.binding}, nil
+}
+
+func selectiveManagedCapture(purpose string) bool {
+	return purpose == "managed_agent_fork" || purpose == ManagedSnapshotCapturePurpose
 }
 
 func (m *manager) planCapture(operationID, purpose, policy string) (*Capture, error) {
@@ -99,8 +111,8 @@ func (m *manager) planCapture(operationID, purpose, policy string) (*Capture, er
 			continue
 		}
 		var payload *ManagedPayload
-		if purpose == "managed_agent_fork" {
-			if task.OriginTaskID != "" {
+		if selectiveManagedCapture(purpose) {
+			if purpose == "managed_agent_fork" && task.OriginTaskID != "" {
 				continue
 			}
 			payload, err = m.managedPayload(task)
@@ -110,6 +122,9 @@ func (m *manager) planCapture(operationID, purpose, policy string) (*Capture, er
 			if payload == nil || (policy == "" && payload.AutomationRunID != "") ||
 				(policy == "automations" && payload.AutomationRunID == "") {
 				continue
+			}
+			if task.OriginTaskID != "" {
+				return nil, rpcError("CAPABILITY_NOT_VERIFIED", "inherited Automation has no accepted execution on this machine")
 			}
 		}
 		if purpose == "clone" {
@@ -129,7 +144,7 @@ func (m *manager) planCapture(operationID, purpose, policy string) (*Capture, er
 		capture.Content = "active"
 		capture.Frozen = append(capture.Frozen, frozen)
 	}
-	if purpose != "managed_agent_fork" {
+	if !selectiveManagedCapture(purpose) {
 		if _, err := m.captureProcesses(capture.Frozen); err != nil {
 			return nil, err
 		}
@@ -238,7 +253,7 @@ func (m *manager) disposeFrozen(frozen FrozenTask, operationID, policy string) e
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return errors.New("captured runner did not confirm cancellation")
+			return errCapturedCancellationPending
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

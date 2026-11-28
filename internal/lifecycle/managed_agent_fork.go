@@ -219,7 +219,7 @@ func (j *Job) prepareAgentForkSource(ctx context.Context) error {
 	}
 	if gate.CaptureAutomation {
 		var err error
-		gate.Automations, err = j.captureAutomationDefinitions(ctx, seen)
+		gate.Automations, err = j.captureAutomationDefinitions(ctx, j.DB.ReadDB(), seen)
 		if err != nil {
 			return err
 		}

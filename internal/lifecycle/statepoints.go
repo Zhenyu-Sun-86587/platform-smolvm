@@ -25,6 +25,7 @@ type statePointRequest struct {
 	Label               string                 `json:"label"`
 	Purpose             string                 `json:"purpose"`
 	VolumeRestorePolicy rt.VolumeRestorePolicy `json:"volume_restore_policy"`
+	ManagedAutomations  bool                   `json:"managed_automations,omitempty"`
 }
 
 func (e *Engine) StatePointCapability(ctx context.Context, b registry.Binding, kind string) (rt.Capability, error) {
@@ -56,6 +57,9 @@ func (j *Job) driveStatePoint(ctx context.Context, routeError error) error {
 		kind = rt.VMRestore
 	}
 	if routeError != nil || !ok {
+		if registry.IsManagedAutomationSnapshot(j.Op) && j.Intent.ManagedSnapshot != nil && !j.Intent.SnapshotSourceThawed {
+			return errors.Join(rt.ErrUnavailable, routeError)
+		}
 		if j.Op.State == registry.Queued {
 			if err := j.Stage(ctx, "preflight", ""); err != nil {
 				return err
@@ -63,6 +67,9 @@ func (j *Job) driveStatePoint(ctx context.Context, routeError error) error {
 		}
 		j.Written = j.Intent.StatePoint != nil
 		return j.fail(ctx, rt.FullStateUnavailable(kind, bindingRuntime(j.Binding).Legacy()))
+	}
+	if registry.IsManagedAutomationSnapshot(j.Op) {
+		return j.driveManagedAutomationCheckpoint(ctx, control)
 	}
 	if j.Intent.StatePoint == nil {
 		if err := j.prepareDispatch(ctx); err != nil || j.Op.Terminal() {
@@ -166,11 +173,14 @@ func (j *Job) prepareStatePoint(ctx context.Context, control rt.StatePointContro
 		request.Parameters.Mode = v.VolumeRestorePolicy
 		var instance, bundle, machine, manifest, manifestDigest string
 		var bindingID, raw sql.NullString
+		var captured capturedSnapshotOperation
 		err := j.DB.ReadDB().QueryRowContext(ctx, `SELECT v.runtime_capture_id,v.runtime_instance_id,v.runtime_bundle_id,s.source_machine_id,
-			o.binding_id,json_extract(o.dispatch_json,'$.source_task_binding'),COALESCE(s.manifest_json,'{}'),COALESCE(s.sha256,'') FROM vm_snapshot_provenance v
+			o.binding_id,json_extract(o.dispatch_json,'$.source_task_binding'),COALESCE(s.manifest_json,'{}'),COALESCE(s.sha256,''),
+			v.operation_id,o.kind,o.state,o.request_json,o.dispatch_json,o.result_json FROM vm_snapshot_provenance v
 			JOIN snapshots s ON s.id=v.snapshot_id LEFT JOIN operations o ON o.id=v.operation_id
 			WHERE v.snapshot_id=? AND s.state='ready'`, v.SnapshotID).
-			Scan(&request.Parameters.CaptureID, &instance, &bundle, &machine, &bindingID, &raw, &manifest, &manifestDigest)
+			Scan(&request.Parameters.CaptureID, &instance, &bundle, &machine, &bindingID, &raw, &manifest, &manifestDigest,
+				&captured.ID, &captured.Kind, &captured.State, &captured.Request, &captured.Dispatch, &captured.Result)
 		if err != nil {
 			return request, err
 		}
@@ -189,6 +199,9 @@ func (j *Job) prepareStatePoint(ctx context.Context, control rt.StatePointContro
 			} else if binding, err := j.DB.GetBinding(ctx, bindingID.String); err == nil && binding.MachineID == machine {
 				j.Intent.SourceTaskBinding = GuestBinding(binding)
 			}
+		}
+		if err := j.resolveManagedSnapshot(v, captured, machine, request.Parameters.CaptureID, manifest, manifestDigest); err != nil {
+			return request, err
 		}
 	default:
 		request.Parameters.CaptureID = "point-" + strings.TrimPrefix(j.Op.ID, "op_")
@@ -238,6 +251,12 @@ func (j *Job) confirmStatePoint(ctx context.Context, control rt.StatePointContro
 	}
 	if !knownActivationDecision(point.ActivationDecision) {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker StatePoint activation decision is unrecognized"})
+	}
+	if request.Kind == rt.VMSnapshot && j.Intent.ManagedSnapshot != nil {
+		done, err := j.observeManagedCheckpointSource(ctx, control, receipt)
+		if done || err != nil {
+			return err
+		}
 	}
 	if receipt.Phase == "NEW" || (request.Kind == rt.VMRollback && receipt.Phase == "COMPLETED" && point.TargetOperationID == "") {
 		stage := point.Stage
@@ -356,12 +375,23 @@ func (j *Job) completeCheckpoint(ctx context.Context, point rt.StatePointProgres
 	}
 	manifest := struct {
 		rt.StatePointProgress
+		managedSnapshotMetadata
 		TaskMetadataStatus string                          `json:"task_metadata_status"`
 		Configuration      *snapshots.CaptureConfiguration `json:"captured_configuration,omitempty"`
 		Scope              *snapshots.CapturedScope        `json:"captured_scope,omitempty"`
-	}{point, taskStatus, config, j.observeCapturedScope(ctx, point)}
+	}{StatePointProgress: point, TaskMetadataStatus: taskStatus, Configuration: config, Scope: j.observeCapturedScope(ctx, point)}
+	result := map[string]any{"snapshot_id": id, "capture_id": point.CaptureID, "statepoint": point, "task_metadata_status": taskStatus}
+	if v.ManagedAutomations {
+		gate := j.Intent.ManagedSnapshot
+		if gate == nil || !j.Intent.SnapshotSourceThawed || gate.CaptureID != point.CaptureID || !statePointDigestValid(gate.BarrierDigest) {
+			return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "managed snapshot has no saved gate and source release"})
+		}
+		count := len(gate.Jobs)
+		manifest.managedSnapshotMetadata = managedSnapshotMetadata{ManagedAutomations: true, CapturedAutomations: &count}
+		result["managed_automations"], result["captured_automations"] = true, count
+	}
 	return j.Done(ctx, registry.TransitionRequest{Effect: registry.EffectApplied, SourceDisposition: registry.SourceDisposition(point.OriginalSourceDisposition),
-		Result: JSON(map[string]any{"snapshot_id": id, "capture_id": point.CaptureID, "statepoint": point, "task_metadata_status": taskStatus}),
+		Result: JSON(result),
 		Apply: func(ctx context.Context, tx *sql.Tx) error {
 			if err := j.recordStatePoint(ctx, tx, point, point.CaptureID, "checkpoint"); err != nil {
 				return err
@@ -486,6 +516,22 @@ func (j *Job) completeStatePointTarget(ctx context.Context, control rt.StatePoin
 	if configuration != nil && configuration.ManifestDigest != point.ManifestDigest {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "restore target manifest differs from the captured configuration"})
 	}
+	var adopted []tasks.Task
+	if gate := j.Intent.ManagedSnapshot; gate != nil {
+		if j.Op.Kind != rt.VMRestore || point.CaptureID != gate.CaptureID || point.ManifestDigest != gate.ManifestDigest {
+			return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "restore target differs from its fixed managed Automation snapshot"})
+		}
+		adopted, err = j.disposeManagedSnapshot(ctx, current, gate)
+		if err != nil {
+			var failure *Failure
+			if errors.As(err, &failure) {
+				return j.fail(ctx, failure)
+			}
+			return err
+		}
+		result["managed_automations"], result["paused_automations"] = true, len(gate.Jobs)
+		result["automation_restore_command"] = "sandboxctl run restart JOB"
+	}
 	if j.Op.Kind == rt.VMRestore || j.Op.Kind == rt.VMRollback {
 		if configuration == nil {
 			result["capture_configuration_status"] = "unknown"
@@ -505,6 +551,14 @@ func (j *Job) completeStatePointTarget(ctx context.Context, control rt.StatePoin
 			for _, product := range products {
 				if err := volumes.Apply(ctx, tx, product.VolumeRoute, product.Name, j.Op.MachineID, j.Binding.ID,
 					point.ProductAttachments[product.ID], "attach", product.VolumeObservation); err != nil {
+					return err
+				}
+			}
+			if gate := j.Intent.ManagedSnapshot; gate != nil {
+				if err := SaveAdopted(ctx, tx, j.Binding, adopted); err != nil {
+					return err
+				}
+				if err := j.savePausedSnapshotAutomations(ctx, tx, gate.Jobs); err != nil {
 					return err
 				}
 			}
