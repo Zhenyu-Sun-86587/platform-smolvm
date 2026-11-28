@@ -1,0 +1,21 @@
+[Unit]
+Description=Sandbox Platform managed control plane
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=sandbox-platform
+Group=sandbox-platform
+EnvironmentFile=%f
+LoadCredential=owner-password:%f.credential
+ExecStart=/bin/sh -ec 'export SANDBOX_OWNER_PASSWORD_FILE="$$CREDENTIALS_DIRECTORY/owner-password"; exec "$${SANDBOX_INSTALL_ROOT}/current/bin/platformd" -config "$${SANDBOX_ROLE_CONFIG}"'
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

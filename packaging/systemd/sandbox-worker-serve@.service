@@ -1,0 +1,18 @@
+[Unit]
+Description=Sandbox Platform managed Worker Serve API
+After=sandbox-worker@%i.service
+Requires=sandbox-worker@%i.service
+
+[Service]
+Type=exec
+EnvironmentFile=%f
+ExecStart=/bin/sh -ec 'exec "$${SANDBOX_BUNDLE_ROOT}/smolvm" --state-dir "$${SANDBOX_ROLE_DATA}/serve" serve start --listen "unix://$${SANDBOX_ROLE_DATA}/serve.sock" --worker-resource-socket "$${SANDBOX_ROLE_DATA}/worker.sock" --shutdown-grace 20'
+ExecStartPost=/bin/sh -ec 'for i in $$(seq 1 60); do if test -S "$${SANDBOX_ROLE_DATA}/serve.sock"; then chgrp sandbox-platform "$${SANDBOX_ROLE_DATA}/serve.sock"; chmod 0660 "$${SANDBOX_ROLE_DATA}/serve.sock"; exit; fi; sleep 0.5; done; exit 1'
+UMask=0077
+Slice=smolvmdeep.slice
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=40s
+
+[Install]
+WantedBy=multi-user.target

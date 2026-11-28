@@ -1,0 +1,20 @@
+[Unit]
+Description=Sandbox Platform managed Worker NodeGateway
+After=sandbox-worker-serve@%i.service
+Requires=sandbox-worker-serve@%i.service
+
+[Service]
+Type=exec
+User=sandbox-platform
+Group=sandbox-platform
+EnvironmentFile=%f
+ExecStart=/bin/sh -ec 'exec "$${SANDBOX_INSTALL_ROOT}/current/bin/sandbox-node" -config "$${SANDBOX_ROLE_CONFIG}"'
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

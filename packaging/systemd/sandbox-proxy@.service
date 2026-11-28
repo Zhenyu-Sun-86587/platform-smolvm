@@ -1,0 +1,22 @@
+[Unit]
+Description=Sandbox Platform managed HTTP ingress proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=sandbox-platform
+Group=sandbox-platform
+EnvironmentFile=%f
+ExecStart=/bin/sh -ec 'exec "$${SANDBOX_INSTALL_ROOT}/current/bin/sandboxctl" deploy serve-proxy --config "$${SANDBOX_ROLE_CONFIG}"'
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

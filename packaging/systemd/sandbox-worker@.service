@@ -1,0 +1,18 @@
+[Unit]
+Description=Sandbox Platform managed Worker resource service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+EnvironmentFile=%f
+ExecStart=/bin/sh -ec 'set --; if test -n "$${SANDBOX_WORKER_OVERLAY:-}"; then set -- --private-network-overlay-config "$${SANDBOX_WORKER_OVERLAY}"; fi; exec "$${SANDBOX_BUNDLE_ROOT}/smolvm-resourced" serve --state-dir "$${SANDBOX_ROLE_DATA}/worker" --socket "$${SANDBOX_ROLE_DATA}/worker.sock" --socket-gid "$$(id -g sandbox-platform)" --admin-uid "$$(id -u sandbox-platform)" "$$@"'
+UMask=0077
+PrivateMounts=yes
+Slice=smolvmdeep.slice
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=60s
+
+[Install]
+WantedBy=multi-user.target

@@ -3,6 +3,16 @@ set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
 
+if [[ ${1:-} == --managed ]]; then
+    shift
+    case "${1:-}" in
+        plan|status|apply) ;;
+        *) echo "Usage: $0 --managed {plan|status|apply} [OPTIONS]" >&2; exit 2 ;;
+    esac
+    release_root=$(dirname -- "$(realpath -e -- "${BASH_SOURCE[0]}")")
+    exec "$release_root/bin/sandboxctl" deploy "$@"
+fi
+
 base=/opt/sandbox-platform
 etc=/etc/sandbox-platform
 data=/var/lib/sandbox-platform
