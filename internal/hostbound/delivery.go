@@ -2,9 +2,11 @@
 package hostbound
 
 import (
+	"bufio"
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -30,6 +32,9 @@ import (
 
 const requestLimit = 16 << 20
 const responseLimit = 64 << 20
+const headerLimit = 128 << 10
+
+const LeaseDuration = 15 * time.Minute
 
 type Binding struct {
 	Ref         string   `json:"secret_ref"`
@@ -48,13 +53,16 @@ type Endpoint struct {
 
 type Delivery struct {
 	Endpoint
-	CA      string
-	tls     *http.Server
-	http    *http.Server
-	hosts   []string
-	client  *http.Client
-	mu      sync.RWMutex
-	current []Binding
+	CA       string
+	tls      *http.Server
+	http     *http.Server
+	hosts    []string
+	client   *http.Client
+	mu       sync.RWMutex
+	current  []Binding
+	deadline time.Time
+	timer    *time.Timer
+	closed   bool
 }
 
 func Open(bindings []Binding, upstream *http.Transport) (*Delivery, error) {
@@ -94,9 +102,11 @@ func Open(bindings []Binding, upstream *http.Transport) (*Delivery, error) {
 		client: &http.Client{Transport: upstream, Timeout: 90 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
+	d.deadline = time.Now().Add(LeaseDuration)
+	d.timer = time.AfterFunc(LeaseDuration, d.expire)
 	server := func(handler http.HandlerFunc) *http.Server {
 		return &http.Server{Handler: handler, ReadHeaderTimeout: 8 * time.Second, ReadTimeout: 25 * time.Second,
-			WriteTimeout: 95 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 128 << 10}
+			WriteTimeout: 95 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: headerLimit}
 	}
 	d.http, d.tls = server(d.forward), server(d.forward)
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"},
@@ -125,9 +135,28 @@ func (d *Delivery) Update(bindings []Binding) (bool, error) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.closed {
+		return false, errors.New("host-bound delivery was closed")
+	}
+	d.deadline = time.Now().Add(LeaseDuration)
+	d.timer.Reset(LeaseDuration)
 	erase(d.current)
 	d.current = copyBindings(bindings)
 	return true, nil
+}
+
+func (d *Delivery) expire() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return
+	}
+	if remaining := time.Until(d.deadline); remaining > 0 {
+		d.timer.Reset(remaining)
+		return
+	}
+	erase(d.current)
+	d.current = nil
 }
 
 func (d *Delivery) Close() {
@@ -136,6 +165,8 @@ func (d *Delivery) Close() {
 	d.client.CloseIdleConnections()
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.closed = true
+	d.timer.Stop()
 	erase(d.current)
 	d.current = nil
 }
@@ -267,7 +298,8 @@ func publicDial(ctx context.Context, network, address string) (net.Conn, error) 
 
 func nonPublic(address netip.Addr) bool {
 	for _, cidr := range []netip.Prefix{
-		netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("198.18.0.0/15"),
 		netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("240.0.0.0/4"),
 	} {
 		if cidr.Contains(address) {
@@ -318,6 +350,17 @@ func issuer(hosts []string) (map[string]*tls.Certificate, string, error) {
 
 func (d *Delivery) forward(w http.ResponseWriter, r *http.Request) {
 	host := strings.ToLower(r.Host)
+	if explicit, port, err := net.SplitHostPort(host); err == nil {
+		expected := "80"
+		if r.TLS != nil {
+			expected = "443"
+		}
+		if port != expected {
+			http.Error(w, "host-bound request authority refused", http.StatusForbidden)
+			return
+		}
+		host = explicit
+	}
 	if !slices.Contains(d.hosts, host) || r.URL.IsAbs() || r.URL.Host != "" ||
 		r.Method == http.MethodConnect || r.Header.Get("Upgrade") != "" ||
 		(r.TLS != nil && !strings.EqualFold(r.TLS.ServerName, host)) {
@@ -337,6 +380,11 @@ func (d *Delivery) forward(w http.ResponseWriter, r *http.Request) {
 
 	out.URL.Scheme = "https"
 	d.mu.RLock()
+	if d.closed || !time.Now().Before(d.deadline) {
+		d.mu.RUnlock()
+		http.Error(w, "the Worker host-bound delivery lease expired", http.StatusServiceUnavailable)
+		return
+	}
 	var bindings []Binding
 	for _, binding := range d.current {
 		if slices.Contains(binding.Domains, host) {
@@ -348,18 +396,25 @@ func (d *Delivery) forward(w http.ResponseWriter, r *http.Request) {
 	defer erase(bindings)
 
 	target := r.URL.RequestURI()
+	var overLimit bool
 	for _, binding := range bindings {
 		if slices.Contains(binding.Parts, "url") {
-			target = strings.ReplaceAll(target, binding.Placeholder, strings.ReplaceAll(url.QueryEscape(string(binding.Value)), "+", "%20"))
-		}
-		if slices.Contains(binding.Parts, "headers") {
-			for key, values := range out.Header {
-				for idx, value := range values {
-					values[idx] = strings.ReplaceAll(value, binding.Placeholder, string(binding.Value))
-				}
-				out.Header[key] = values
+			encoded := strings.ReplaceAll(url.QueryEscape(string(binding.Value)), "+", "%20")
+			if !replacementFits(len(target), strings.Count(target, binding.Placeholder), len(binding.Placeholder), len(encoded), headerLimit) {
+				overLimit = true
+				break
 			}
+			target = strings.ReplaceAll(target, binding.Placeholder, encoded)
 		}
+		if slices.Contains(binding.Parts, "headers") &&
+			!replaceHeaders(out.Header, binding.Placeholder, string(binding.Value)) {
+			overLimit = true
+			break
+		}
+	}
+	if overLimit {
+		http.Error(w, "host-bound substituted request metadata exceeds the limit", http.StatusRequestHeaderFieldsTooLarge)
+		return
 	}
 	targetURL, err := url.ParseRequestURI(target)
 	if err != nil || targetURL.IsAbs() || targetURL.Host != "" || strings.HasPrefix(target, "//") {
@@ -384,10 +439,16 @@ func (d *Delivery) forward(w http.ResponseWriter, r *http.Request) {
 		defer clear(body)
 		for _, binding := range bindings {
 			if slices.Contains(binding.Parts, "body") {
-				body = bytes.ReplaceAll(body, []byte(binding.Placeholder), binding.Value)
-				if len(body) > requestLimit {
+				placeholder := []byte(binding.Placeholder)
+				count := bytes.Count(body, placeholder)
+				if !replacementFits(len(body), count, len(placeholder), len(binding.Value), requestLimit) {
 					http.Error(w, "host-bound substituted body limit exceeded", http.StatusRequestEntityTooLarge)
 					return
+				}
+				if count != 0 {
+					replaced := bytes.ReplaceAll(body, placeholder, binding.Value)
+					clear(body)
+					body = replaced
 				}
 			}
 		}
@@ -419,14 +480,19 @@ func (d *Delivery) exchange(w http.ResponseWriter, out *http.Request, bindings [
 	}
 	defer clear(body)
 	for _, binding := range bindings {
-		body = bytes.ReplaceAll(body, binding.Value, []byte(binding.Placeholder))
-		for key, values := range upstream.Header {
-			for i, value := range values {
-				values[i] = strings.ReplaceAll(value, string(binding.Value), binding.Placeholder)
-			}
-			upstream.Header[key] = values
+		count := bytes.Count(body, binding.Value)
+		if !replacementFits(len(body), count, len(binding.Value), len(binding.Placeholder), responseLimit) ||
+			!replaceHeaders(upstream.Header, string(binding.Value), binding.Placeholder) {
+			http.Error(w, "host-bound scrubbed response exceeds the limit", http.StatusBadGateway)
+			return
+		}
+		if count != 0 {
+			replaced := bytes.ReplaceAll(body, binding.Value, []byte(binding.Placeholder))
+			clear(body)
+			body = replaced
 		}
 	}
+	defer clear(body)
 	upstream.Header.Del("Content-Length")
 	copyHeaders(w.Header(), upstream.Header)
 	w.WriteHeader(upstream.StatusCode)
@@ -442,7 +508,13 @@ func safeResponse(response *http.Response) ([]byte, error) {
 	case "gzip":
 		decoder, err = gzip.NewReader(reader)
 	case "deflate":
-		decoder = flate.NewReader(reader)
+		buffered := bufio.NewReader(reader)
+		header, readErr := buffered.Peek(2)
+		if readErr == nil && header[0]&15 == 8 && (int(header[0])*256+int(header[1]))%31 == 0 {
+			decoder, err = zlib.NewReader(buffered)
+		} else {
+			decoder = flate.NewReader(buffered)
+		}
 	default:
 		return nil, errors.New("response encoding unsupported")
 	}
@@ -460,6 +532,37 @@ func safeResponse(response *http.Response) ([]byte, error) {
 		return nil, errors.New("upstream response limit exceeded")
 	}
 	return body, nil
+}
+
+func replacementFits(original, count, before, after, limit int) bool {
+	difference := after - before
+	if difference <= 0 {
+		return original+count*difference <= limit
+	}
+	return original <= limit && count <= (limit-original)/difference
+}
+
+func replaceHeaders(headers http.Header, before, after string) bool {
+	total := 0
+	for key, values := range headers {
+		for _, value := range values {
+			total += len(key) + len(value) + 4
+		}
+	}
+	for key, values := range headers {
+		for i, value := range values {
+			count := strings.Count(value, before)
+			if !replacementFits(total, count, len(before), len(after), headerLimit) {
+				return false
+			}
+			if count != 0 {
+				total += count * (len(after) - len(before))
+				values[i] = strings.ReplaceAll(value, before, after)
+			}
+		}
+		headers[key] = values
+	}
+	return true
 }
 
 func stripHop(headers http.Header) {
