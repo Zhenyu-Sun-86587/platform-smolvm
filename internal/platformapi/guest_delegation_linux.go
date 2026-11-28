@@ -262,6 +262,15 @@ func (s *Server) guestCleanup(w http.ResponseWriter, r *http.Request, peer auth.
 func (s *Server) guestOperationAdmission(peer auth.AttestedGuestContext, secret string, caller auth.GuestPrincipal,
 	memoryMiB int64) func(context.Context, *sql.Tx, registry.Operation, bool) error {
 	return func(ctx context.Context, tx *sql.Tx, op registry.Operation, replay bool) error {
+		if caller.Action == auth.GuestTask && !replay {
+			allowed, err := registry.GuestDataNetworkAllowedTx(ctx, tx, peer.MachineID, op.MachineID)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return auth.ErrForbidden
+			}
+		}
 		return s.Auth.AuthorizeGuestOperation(ctx, tx, peer, secret, caller, op, replay, memoryMiB)
 	}
 }

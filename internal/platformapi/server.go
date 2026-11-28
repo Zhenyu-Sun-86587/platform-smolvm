@@ -47,6 +47,7 @@ type Server struct {
 	leaseDeliveries sync.Map
 	uploadSlots     chan struct{}
 	serviceHealth   servicehealth.Tracker
+	ingress         ingressRuntime
 }
 
 func New(e *lifecycle.Engine, catalog *snapshots.Catalog, web http.Handler) *Server {
@@ -64,7 +65,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "TLS connection belongs to another host", http.StatusMisdirectedRequest)
 		return
 	}
-	if s.Config.Gateway.AppsDomain != "" && strings.HasSuffix(host, "."+s.Config.Gateway.AppsDomain) {
+	if (s.Config.Gateway.AppsDomain != "" && strings.HasSuffix(host, "."+s.Config.Gateway.AppsDomain)) || s.customHTTPSRequest(r, host) {
 		s.serviceHTTP(w, r, host)
 		return
 	}
@@ -520,6 +521,8 @@ func (s *Server) routes() {
 	s.leaseRoutes()
 	s.desktopRoutes()
 	s.serviceRoutes()
+	s.machineIngressRoutes()
+	s.registerMachineNetworkPolicyRoutes()
 	s.snapshotRoutes()
 	s.volumeRoutes()
 	s.fullStateRoutes()

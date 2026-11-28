@@ -273,7 +273,7 @@ func (s *Server) dispatchExec(ctx context.Context, p auth.Principal, x execRecor
 		s.saveExec(x.ID, execbridge.Snapshot{State: "failed"})
 		return x, err
 	}
-	resolved, err := s.resolveEnvironment(ctx, x.Machine, spec.Env)
+	resolved, err := s.resolveEnvironment(ctx, b, spec.Env)
 	if err != nil {
 		release()
 		s.saveExec(x.ID, execbridge.Snapshot{State: "failed"})

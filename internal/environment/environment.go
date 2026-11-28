@@ -25,10 +25,11 @@ const (
 )
 
 var (
-	namePattern    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
-	ErrReserved    = errors.New("reserved environment variable")
-	ErrMissing     = errors.New("environment binding reference is missing")
-	ErrUnavailable = errors.New("sealed environment value is unavailable")
+	namePattern           = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+	ErrReserved           = errors.New("reserved environment variable")
+	ErrMissing            = errors.New("environment binding reference is missing")
+	ErrUnavailable        = errors.New("sealed environment value is unavailable")
+	ErrHostBoundTransport = errors.New("the host-bound secret delivery capability is unavailable")
 )
 
 type Store struct {
@@ -48,14 +49,16 @@ type Revision struct {
 }
 
 type Entry struct {
-	Kind      string    `json:"kind"`
-	Name      string    `json:"name"`
-	Scope     string    `json:"scope"`
-	Value     *string   `json:"value,omitempty"`
-	SecretRef string    `json:"secret_ref,omitempty"`
-	Version   int64     `json:"version"`
-	Status    string    `json:"status"`
-	UpdatedAt time.Time `json:"updated_at"`
+	*HostBoundOptions
+	Kind        string    `json:"kind"`
+	Name        string    `json:"name"`
+	Scope       string    `json:"scope"`
+	Value       *string   `json:"value,omitempty"`
+	SecretRef   string    `json:"secret_ref,omitempty"`
+	Version     int64     `json:"version"`
+	Status      string    `json:"status"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	placeholder string
 }
 
 type Catalog struct {
@@ -80,6 +83,7 @@ type BindingStatus struct {
 	Variable string `json:"variable"`
 	Status   string `json:"status"`
 	Version  int64  `json:"version,omitempty"`
+	Delivery string `json:"delivery,omitempty"`
 }
 
 type MachineView struct {
@@ -94,8 +98,9 @@ type MachineView struct {
 // Resolved is used only at the process boundary. Values are excluded even
 // when the result is marshalled for diagnostics.
 type Resolved struct {
-	Revision Revision          `json:"revision"`
-	Values   map[string]string `json:"-"`
+	Revision  Revision             `json:"revision"`
+	Values    map[string]string    `json:"-"`
+	HostBound []HostBoundReference `json:"-"`
 }
 
 func ValidKind(kind string) bool   { return kind == Env || kind == Secret }
@@ -171,7 +176,18 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (Catalog, error) {
 	if err := tx.QueryRowContext(ctx, "SELECT revision FROM environment_catalog WHERE singleton=1").Scan(&result.Revision); err != nil {
 		return result, err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT kind,name,scope,value,coalesce(secret_ref,''),version,updated_at FROM environment_entries ORDER BY scope,name")
+	hasHostBound, err := HostBoundSchemaAvailable(ctx, tx)
+	if err != nil {
+		return result, err
+	}
+	query := "SELECT e.kind,e.name,e.scope,e.value,coalesce(e.secret_ref,''),e.version,e.updated_at"
+	if hasHostBound {
+		query += `,h.placeholder,h.domains_json,h.parts_json FROM environment_entries e
+			LEFT JOIN host_bound_secret_options h ON e.scope=h.scope AND e.name=h.name`
+	} else {
+		query += " FROM environment_entries e"
+	}
+	rows, err := tx.QueryContext(ctx, query+" ORDER BY e.scope,e.name")
 	if err != nil {
 		return result, err
 	}
@@ -179,8 +195,23 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (Catalog, error) {
 	for rows.Next() {
 		var entry Entry
 		var updatedAt int64
-		if err := rows.Scan(&entry.Kind, &entry.Name, &entry.Scope, &entry.Value, &entry.SecretRef, &entry.Version, &updatedAt); err != nil {
+		var placeholder, domains, parts sql.NullString
+		fields := []any{&entry.Kind, &entry.Name, &entry.Scope, &entry.Value, &entry.SecretRef, &entry.Version, &updatedAt}
+		if hasHostBound {
+			fields = append(fields, &placeholder, &domains, &parts)
+		}
+		if err := rows.Scan(fields...); err != nil {
 			return result, err
+		}
+		if placeholder.Valid {
+			var options HostBoundOptions
+			if err := json.Unmarshal([]byte(domains.String), &options.Domains); err != nil {
+				return result, err
+			}
+			if err := json.Unmarshal([]byte(parts.String), &options.ReplaceIn); err != nil {
+				return result, err
+			}
+			entry.HostBoundOptions, entry.placeholder = &options, placeholder.String
 		}
 		entry.UpdatedAt = time.UnixMilli(updatedAt).UTC()
 		entry.Status = "active"

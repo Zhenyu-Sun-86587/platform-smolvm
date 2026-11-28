@@ -234,6 +234,9 @@ func watchAuthority(done <-chan struct{}, expiry time.Time, revoke func(), check
 }
 
 func requestMutates(path string, in any) bool {
+	if method, ok := strings.CutPrefix(path, nodeproto.WorkerPath+"network-transfer/"); ok {
+		return workerclient.NetworkTransferMethod(method) && method != workerclient.CheckReady
+	}
 	if method, ok := strings.CutPrefix(path, nodeproto.WorkerPath+"policy/"); ok {
 		return !workerclient.LifecycleReadOnly(method)
 	}
@@ -241,7 +244,8 @@ func requestMutates(path string, in any) bool {
 	case nodeproto.SubmitPowerPath, nodeproto.SubmitLaunchPath, nodeproto.SubmitForkPath, nodeproto.SubmitStatePointPath,
 		nodeproto.RetryForkPath, nodeproto.CancelForkPath, nodeproto.GuestExecPath, nodeproto.GuestUploadPath,
 		nodeproto.VolumeApplyPath, nodeproto.SetGatePath, nodeproto.BackupReleasePath,
-		nodeproto.WorkerPath + "resize", nodeproto.WorkerPath + "set-cpu-limit", nodeproto.WorkerPath + "release-statepoint":
+		nodeproto.WorkerPath + "resize", nodeproto.WorkerPath + "set-cpu-limit", nodeproto.WorkerPath + "release-statepoint",
+		nodeproto.WorkerPath + "network-memberships", nodeproto.WorkerPath + "network-transfer-reserve", nodeproto.WorkerPath + "host-bound-delivery":
 		return true
 	case nodeproto.WorkerPath + "packet-rule":
 		rule, ok := in.(nodeproto.PacketRule)

@@ -198,6 +198,7 @@ type GuestUpload struct {
 type ServiceStream struct {
 	Expected   rt.ExecutionRef                 `json:"expected"`
 	Port       uint16                          `json:"port"`
+	Transport  string                          `json:"transport,omitempty"`
 	Attachment *workerclient.NetworkAttachment `json:"attachment,omitempty"`
 }
 

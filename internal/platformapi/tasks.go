@@ -265,7 +265,7 @@ func (s *Server) startTask(ctx context.Context, j *lifecycle.Job) error {
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	resolved, err := s.resolveEnvironment(ctx, j.Op.MachineID, req.Env)
+	resolved, err := s.resolveEnvironment(ctx, j.Binding, req.Env)
 	if err != nil {
 		return err
 	}

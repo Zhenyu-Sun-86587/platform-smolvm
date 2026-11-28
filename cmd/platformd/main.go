@@ -137,7 +137,12 @@ func run() error {
 	if err := api.StartGuestRelays(ctx); err != nil {
 		return err
 	}
-	httpServer := &http.Server{Addr: c.API.Listen, Handler: api, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 64 << 10}
+	ingressTLS, err := api.IngressTLS()
+	if err != nil {
+		return fmt.Errorf("configure platform ingress: %w", err)
+	}
+	api.StartIngress(ctx)
+	httpServer := &http.Server{Addr: c.API.Listen, Handler: api, TLSConfig: ingressTLS, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 64 << 10}
 	go api.StartTCP(ctx)
 	nodesDone := make(chan struct{})
 	go func() { defer close(nodesDone); nodes.Run(ctx, workers, engine) }()

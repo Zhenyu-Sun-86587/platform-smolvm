@@ -39,7 +39,7 @@ func managedSSHUserKey(h http.Header) (ssh.PublicKey, error) {
 
 // Managed SSH is an intrinsic System management path. The manage permission
 // already authorizes root Guest exec. Publication permissions and settings
-// continue to govern the unflagged SSH tunnel.
+// govern the unflagged tunnel. The machine SSH ingress switch gates both paths.
 func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid string) error {
 	if r.Header.Get("Authorization") == "" {
 		return auth.ErrUnauthenticated
@@ -49,6 +49,10 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 		return err
 	}
 	if err = p.Authorize(auth.ActionManage, mid); err != nil {
+		return err
+	}
+	sshRevision, err := s.sshIngressRevision(r.Context(), mid)
+	if err != nil {
 		return err
 	}
 	protocols := strings.Split(strings.Join(r.Header.Values("Sec-WebSocket-Protocol"), ","), ",")
@@ -81,6 +85,9 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 	// Wake may promote the execution epoch, while replacing the binding or its
 	// runtime slot requires a fresh request.
 	reauthorize := func(ctx context.Context) error {
+		if err := s.checkSSHIngress(ctx, mid, sshRevision); err != nil {
+			return err
+		}
 		_, err := s.currentManagedSSHBinding(ctx, before)
 		return err
 	}
@@ -99,12 +106,15 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 		return err
 	}
 	check := func(ctx context.Context) error {
+		if err := s.checkSSHIngress(ctx, mid, sshRevision); err != nil {
+			return err
+		}
 		return s.checkManagedSSHExecution(ctx, p, b, key)
 	}
 	if err := check(admission); err != nil {
 		return err
 	}
-	resolved, err := s.resolveEnvironment(admission, mid, nil)
+	resolved, err := s.resolveEnvironment(admission, b, nil)
 	if err != nil {
 		return err
 	}

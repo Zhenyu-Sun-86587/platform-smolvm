@@ -22,12 +22,21 @@ const matchingGuestDataNetwork = ` AND target.deleted_at IS NULL AND (
 		COALESCE(json_extract(m.spec_json,'$.network.network_id'),'')=
 			COALESCE(json_extract(target.spec_json,'$.network.network_id'),'')
 		AND (COALESCE(json_extract(m.spec_json,'$.network.network_id'),'')='' OR (
-			m.worker_id=target.worker_id AND source_binding.runtime_instance_id=target_binding.runtime_instance_id))))
+			m.worker_id=target.worker_id AND source_binding.runtime_instance_id=target_binding.runtime_instance_id))
+		AND (` + matchingMachineNetworkMembership + `)))
 `
 
 func (s *Store) GuestDataNetworkAllowed(ctx context.Context, source, target string) (bool, error) {
+	return guestDataNetworkAllowed(ctx, s.reader, source, target)
+}
+
+func GuestDataNetworkAllowedTx(ctx context.Context, tx *sql.Tx, source, target string) (bool, error) {
+	return guestDataNetworkAllowed(ctx, tx, source, target)
+}
+
+func guestDataNetworkAllowed(ctx context.Context, db queryer, source, target string) (bool, error) {
 	var allowed bool
-	err := s.reader.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM machines m WHERE m.id=?
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM machines m WHERE m.id=?
 		AND m.deleted_at IS NULL AND EXISTS(`+guestDataNetwork+`?`+matchingGuestDataNetwork+`))`,
 		source, target).Scan(&allowed)
 	return allowed, err

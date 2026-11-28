@@ -117,7 +117,7 @@ function delay(signal?: AbortSignal | null) {
 }
 
 export class FixtureClient extends Client {
-  private machines: Machine[]
+  private machineRows: Machine[]
   private creates = new Map<string, { operation: Operation; request: CreateMachine; reads: number }>()
 
   constructor(private readonly scene: string) {
@@ -128,7 +128,7 @@ export class FixtureClient extends Client {
         : scene === "46" ? [atlas, fork]
           : scene === "01" || desktopRegionalScenes.has(scene) ? [atlas, cedar]
             : [atlas]
-    this.machines = ids.map(id => {
+    this.machineRows = ids.map(id => {
       const machine = fixtureMachine(id, state, undefined, scene === "guest-unavailable" || scene === "files-unavailable")
       if (scene === "22" && id === atlas) {
         machine.network = { network_id: atlasNetwork.network_id, mode: atlasNetwork.mode }
@@ -178,7 +178,7 @@ export class FixtureClient extends Client {
         error: { code: "RESOURCE_EXHAUSTED", message: "The fixture worker is out of capacity." },
       }
     } else {
-      this.machines.push(fixtureMachine(machineId, "running", receipt.request.name))
+      this.machineRows.push(fixtureMachine(machineId, "running", receipt.request.name))
       receipt.operation = { ...receipt.operation, state: "succeeded", stage: "complete", revision: 2, effect: "applied", machine_id: machineId }
     }
     return receipt.operation
@@ -200,7 +200,7 @@ export class FixtureClient extends Client {
     if (key === "machines") {
       if (this.scene === "loading") return delay(init.signal)
       if (this.scene === "error") throw new PlatformError(503, { code: "RUNTIME_UNAVAILABLE", message: "The worker is unavailable." })
-      return page(this.machines)
+      return page(this.machineRows)
     }
     if (key === "templates") return page([fixtureTemplate])
     if (key === "runtime-profiles") return page([profile])
@@ -215,7 +215,7 @@ export class FixtureClient extends Client {
     if (emptyPaths.has(key)) return page([])
     const [collection, id, resource, subresource] = key.split("/")
     if (collection === "machines" && id) {
-      const machine = this.machines.find(machine => machine.machine_id === decodeURIComponent(id))
+      const machine = this.machineRows.find(machine => machine.machine_id === decodeURIComponent(id))
       if (!machine) throw new PlatformError(404, { code: "MACHINE_NOT_FOUND", message: "The fixture machine is unavailable." })
       if (!resource) return json(machine)
       if (resource === "services") return page(this.services(machine))

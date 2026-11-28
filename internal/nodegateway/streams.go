@@ -49,7 +49,7 @@ func (s *Server) registerStreams(mux *http.ServeMux) {
 	stream(s, mux, nodeproto.ServiceStreamPath,
 		func(in nodeproto.ServiceStream) rt.ExecutionRef { return in.Expected },
 		func(ctx context.Context, route Route, in nodeproto.ServiceStream) (net.Conn, error) {
-			if in.Port == 0 {
+			if in.Port == 0 || in.Transport != "" && (in.Transport != "udp" || in.Attachment == nil) {
 				return nil, rt.ErrInvalid
 			}
 			if route.Worker.Socket == "" {
@@ -68,7 +68,11 @@ func (s *Server) registerStreams(mux *http.ServeMux) {
 			if in.Attachment != nil && a != *in.Attachment {
 				return nil, rt.ErrConflict
 			}
-			return route.Worker.DialAttachment(ctx, a, in.Port, "tcp")
+			transport := in.Transport
+			if transport == "" {
+				transport = "tcp"
+			}
+			return route.Worker.DialAttachment(ctx, a, in.Port, transport)
 		})
 	stream(s, mux, nodeproto.GuestAgentStreamPath,
 		func(in rt.ExecutionRef) rt.ExecutionRef { return in },
@@ -153,6 +157,13 @@ func stream[In any](s *Server, mux *http.ServeMux, path string, execution func(I
 			return
 		}
 		defer local.Close()
+		if service, ok := any(request.Request).(nodeproto.ServiceStream); ok && service.Transport == "udp" {
+			if reply("") == nil {
+				cancel()
+				relayDatagrams(r.Context(), ws, local)
+			}
+			return
+		}
 		half, ok := local.(interface{ CloseWrite() error })
 		if !ok {
 			_ = reply(nodeproto.CodeUnsupported)
@@ -263,4 +274,44 @@ func closeRelay(local, remote net.Conn, done <-chan error, finished int) int {
 		<-done
 	}
 	return finished
+}
+
+// relayDatagrams sends one complete connected UDP read as one WebSocket frame.
+func relayDatagrams(parent context.Context, ws *websocket.Conn, local net.Conn) {
+	ctx, cancel := context.WithTimeout(parent, streamMaxAge)
+	defer cancel()
+	remote := nodeproto.NewDatagramConn(ctx, ws, "worker", "controller")
+	defer remote.Close()
+	done := make(chan struct{}, 2)
+	copyPackets := func(dst, src net.Conn) {
+		defer func() { done <- struct{}{} }()
+		b := make([]byte, nodeproto.MaxDatagramSize)
+		for {
+			n, err := src.Read(b)
+			if err != nil {
+				return
+			}
+			deadline := time.Now().Add(streamIdleTimeout)
+			if _, err := dst.Write(b[:n]); err != nil {
+				return
+			}
+			_ = src.SetReadDeadline(deadline)
+			_ = dst.SetReadDeadline(deadline)
+		}
+	}
+	deadline := time.Now().Add(streamIdleTimeout)
+	_ = local.SetDeadline(deadline)
+	_ = remote.SetDeadline(deadline)
+	go copyPackets(remote, local)
+	go copyPackets(local, remote)
+	select {
+	case <-ctx.Done():
+	case <-done:
+		// Return the consumed completion before draining both copy loops.
+		done <- struct{}{}
+	}
+	_ = remote.Close()
+	_ = local.Close()
+	<-done
+	<-done
 }

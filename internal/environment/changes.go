@@ -13,10 +13,11 @@ import (
 
 type Change struct {
 	Reference
-	Action  string
-	Target  string
-	Value   string
-	Version int64
+	Action    string
+	Target    string
+	Value     string
+	Version   int64
+	HostBound *HostBoundOptions
 }
 
 type ChangeResult struct {
@@ -40,6 +41,28 @@ func (s Store) Change(ctx context.Context, tx *sql.Tx, expected int64, change Ch
 	}
 	if !ValidName(change.Name) || !ValidKind(change.Kind) || !ValidScope(change.Scope) || change.Version < 0 {
 		return ChangeResult{}, registry.ErrInvalid
+	}
+	if change.HostBound != nil {
+		if change.Kind != Secret || change.Action != "set" {
+			return ChangeResult{}, registry.ErrInvalid
+		}
+		options, err := CanonicalHostBoundOptions(change.HostBound.Domains, change.HostBound.ReplaceIn)
+		if err != nil {
+			return ChangeResult{}, err
+		}
+		if len(options.Domains) != 0 {
+			if change.Value == "" {
+				return ChangeResult{}, registry.ErrInvalid
+			}
+			available, err := HostBoundSchemaAvailable(ctx, tx)
+			if err != nil {
+				return ChangeResult{}, err
+			}
+			if !available {
+				return ChangeResult{}, ErrHostBoundTransport
+			}
+		}
+		change.HostBound = &options
 	}
 	oldKind, oldVersion, err := readEntryIdentity(ctx, tx, change.Scope, change.Name)
 	if err != nil {
@@ -74,6 +97,9 @@ func (s Store) Change(ctx context.Context, tx *sql.Tx, expected int64, change Ch
 			VALUES(?,?,?,?,?,?,?) ON CONFLICT(scope,name) DO UPDATE SET value=excluded.value,
 			secret_ref=excluded.secret_ref,version=excluded.version,updated_at=excluded.updated_at`,
 			change.Scope, change.Name, change.Kind, value, ref, next, time.Now().UTC().UnixMilli())
+		if err == nil && change.Kind == Secret {
+			err = writeHostBound(ctx, tx, change.Reference, change.HostBound)
+		}
 		result.Version = next
 	case "remove":
 		if oldKind == "" {
