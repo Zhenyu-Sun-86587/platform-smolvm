@@ -436,7 +436,13 @@ func selectRoleRelease(req roleRequest) error {
 		env["SMOLVM_GUEST_ROLLOUT_HOST_PORT"] = strconv.Itoa(30000 + (int(rolloutHash[0])<<8|int(rolloutHash[1]))%20000)
 		env["SANDBOX_BUNDLE_ROOT"] = bundle
 		env["SMOLVM_AGENT_ROOTFS_TAR"] = filepath.Join(bundle, "guest", "oci-rootfs.tar.gz")
-		env["XDG_CACHE_HOME"] = filepath.Join(t.Paths.Data, "cache", filepath.Base(bundle))
+		env["XDG_CACHE_HOME"] = filepath.Join(t.Paths.Data, "serve", "cache", filepath.Base(bundle))
+		// Deep Serve requires its socket parent to be the state directory
+		// or an unused dedicated directory. Keep the Node-facing path stable.
+		serveSocket := filepath.Join(t.Paths.Data, "serve.sock")
+		if err := linkRolePath(serveSocket, filepath.Join("serve", "serve.sock")); err != nil {
+			return err
+		}
 		env["SMOLVM_LIB_DIR"] = filepath.Join(bundle, "lib")
 		env["LD_LIBRARY_PATH"] = filepath.Join(bundle, "lib")
 		if overlay := t.Worker.OverlayConfig; len(t.EnabledRouteDomains()) != 0 && overlay != "" {
