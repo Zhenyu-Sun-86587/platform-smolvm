@@ -1,0 +1,133 @@
+# Copy this file and replace placeholder targets, revisions, hashes and references.
+# Keep using the individual service configuration files declared under paths.config.
+format: 1
+install_revision: replace-with-release-install-revision
+cluster_lock_target: control-a
+platform_schema: 1046
+worker_schema: 39
+release_manifest:
+  path: /replace-with-local-path/release-manifest.json
+  digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+targets:
+  - id: control-a
+    role: control
+    ssh:
+      host: control-vm.example.test
+      user: replace-with-ssh-user
+      known_hosts_file: /replace-with-local-path/known_hosts
+    paths:
+      root: /opt/sandbox-platform
+      config: /etc/sandbox-platform/config.yaml
+      data: /var/lib/sandbox-platform
+      unit_dir: /etc/systemd/system
+      lock: /opt/sandbox-platform/.release.lock
+      install_state: /opt/sandbox-platform/.installed
+      platform_db: /var/lib/sandbox-platform/platform.db
+      bundle_history: /opt/sandbox-platform/runtime-bundles
+      backups: /var/lib/sandbox-platform/backups
+    config_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    units:
+      - name: 'sandbox-control@opt-sandbox\x2dplatform-.deploy\x2drole.env.service'
+        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    tls:
+      certificate_file: /etc/sandbox-platform/tls/replace-with-certificate.pem
+      key_file: /etc/sandbox-platform/tls/replace-with-key.pem
+    silo:
+      endpoint: https://silo.example.test
+      bucket: replace-with-silo-bucket
+      ca_file: /etc/sandbox-platform/tls/replace-with-silo-ca.pem
+      credential_ref: file:/etc/sandbox-platform/credentials/replace-with-silo-credentials
+    artifacts:
+      - id: composio-control-worker
+        path: /opt/sandbox-platform/current/composio/worker.mjs
+        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+  - id: worker-a
+    role: worker
+    ssh:
+      host: worker-vm.example.test
+      user: replace-with-ssh-user
+      known_hosts_file: /replace-with-local-path/known_hosts
+    paths:
+      root: /opt/sandbox-platform
+      config: /etc/sandbox-node/config.yaml
+      data: /var/lib/smolvm-deep
+      unit_dir: /etc/systemd/system
+      lock: /opt/sandbox-platform/.release.lock
+      install_state: /opt/sandbox-platform/.installed
+      worker_db: /var/lib/smolvm-deep/worker/catalog.sqlite
+      bundle_history: /opt/sandbox-platform/runtime-bundles
+      backups: /var/lib/smolvm-deep/backups
+    config_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    units:
+      - name: 'sandbox-node-managed@opt-sandbox\x2dplatform-.deploy\x2drole.env.service'
+        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      - name: 'sandbox-worker@opt-sandbox\x2dplatform-.deploy\x2drole.env.service'
+        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      - name: 'sandbox-worker-serve@opt-sandbox\x2dplatform-.deploy\x2drole.env.service'
+        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    runtime_bundle:
+      digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      state_reader_id: replace-with-exact-installed-reader
+      manifest: /opt/sandbox-platform/runtime-bundles/replace-with-bundle-digest/runtime-bundle.json
+    worker:
+      kernel_profile: stock
+      kernel_release: replace-with-running-kernel-release
+      required_cpu_flags: [replace_with_cpu_flag]
+      required_clocksource: replace-with-clocksource
+      disk:
+        path: /dev/disk/by-id/replace-with-existing-data-disk
+        identity: by-id:wwn-replace-with-disk-wwn
+        minimum_bytes: 1073741824
+      # For an enabled route domain, declare both existing files below.
+      # network_namespace: /run/netns/replace-with-authorized-worker-namespace
+      # private_network_overlay_config: /etc/sandbox-node/replace-with-overlay.json
+      # Optional saved-file and Bucket requirements use Worker schema 35 or later.
+      # saved_files_unit: 'sandbox-worker@opt-sandbox\x2dplatform-.deploy\x2drole.env.service'
+      # bucket_storage:
+      #   broker_socket: /run/replace-with-private-broker-dir/range.sock
+      #   cache_dir: /var/lib/smolvm-deep/replace-with-rebuildable-bucket-cache
+    managed_route_domains:
+      - route_domain_id: replace-with-configured-route-domain
+        enabled: false
+    artifacts:
+      - id: guest-agent-session
+        path: /opt/sandbox-platform/current/guest/bin/sandbox-agent-session
+        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      - id: guest-task-daemon
+        path: /opt/sandbox-platform/current/guest/bin/taskd
+        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      - id: guest-automation-package
+        path: /opt/sandbox-platform/current/guest/packages/automation.tgz
+        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      - id: guest-client-package
+        path: /opt/sandbox-platform/current/guest/packages/client.tgz
+        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      - id: guest-agent
+        path: /opt/sandbox-platform/current/runtime/guest/agent
+        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      - id: system-guest-template
+        path: /opt/sandbox-platform/current/runtime/guest/system-debian.tar.gz
+        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+  - id: proxy-a
+    role: proxy
+    ssh:
+      host: proxy-vm.example.test
+      user: replace-with-ssh-user
+      known_hosts_file: /replace-with-local-path/known_hosts
+    paths:
+      root: /opt/sandbox-proxy
+      config: /etc/sandbox-proxy/config.yaml
+      data: /var/lib/sandbox-proxy
+      unit_dir: /etc/systemd/system
+      lock: /opt/sandbox-proxy/.release.lock
+      install_state: /opt/sandbox-proxy/.installed
+    config_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    units:
+      - name: 'sandbox-proxy@opt-sandbox\x2dproxy-.deploy\x2drole.env.service'
+        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    dns:
+      zone: applications.example.test
+      credential_ref: env:REPLACE_WITH_DNS_CREDENTIAL

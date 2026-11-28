@@ -3,11 +3,8 @@
 format: 1
 install_revision: replace-with-release-install-revision
 cluster_lock_target: control-a
-platform_schema: 1046
-worker_schema: 39
-release_manifest:
-  path: /replace-with-local-path/release-manifest.json
-  digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+platform_schema: 1041
+worker_schema: 34
 
 targets:
   - id: control-a
@@ -28,8 +25,7 @@ targets:
       backups: /var/lib/sandbox-platform/backups
     config_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
     units:
-      - name: 'sandbox-control@opt-sandbox\x2dplatform-.deploy\x2drole.env.service'
-        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      - name: platformd-deep.service
     tls:
       certificate_file: /etc/sandbox-platform/tls/replace-with-certificate.pem
       key_file: /etc/sandbox-platform/tls/replace-with-key.pem
@@ -58,15 +54,11 @@ targets:
       install_state: /opt/sandbox-platform/.installed
       worker_db: /var/lib/smolvm-deep/worker/catalog.sqlite
       bundle_history: /opt/sandbox-platform/runtime-bundles
-      backups: /var/lib/smolvm-deep/backups
     config_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
     units:
-      - name: 'sandbox-node-managed@opt-sandbox\x2dplatform-.deploy\x2drole.env.service'
-        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-      - name: 'sandbox-worker@opt-sandbox\x2dplatform-.deploy\x2drole.env.service'
-        digest: "sha256:0000000000000000000000000000000000000000000000000000000000"
-      - name: 'sandbox-worker-serve@opt-sandbox\x2dplatform-.deploy\x2drole.env.service'
-        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      - name: sandbox-node.service
+      - name: smolvm-deep-resourced.service
+      - name: smolvm-deep-serve@.service
     runtime_bundle:
       digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
       state_reader_id: replace-with-exact-installed-reader
@@ -84,7 +76,7 @@ targets:
       # network_namespace: /run/netns/replace-with-authorized-worker-namespace
       # private_network_overlay_config: /etc/sandbox-node/replace-with-overlay.json
       # Optional saved-file and Bucket requirements use Worker schema 35 or later.
-      # saved_files_unit: 'sandbox-worker@opt-sandbox\x2dplatform-.deploy\x2drole.env.service'
+      # saved_files_unit: smolvm-deep-resourced.service
       # bucket_storage:
       #   broker_socket: /run/replace-with-private-broker-dir/range.sock
       #   cache_dir: /var/lib/smolvm-deep/replace-with-rebuildable-bucket-cache
@@ -93,22 +85,22 @@ targets:
         enabled: false
     artifacts:
       - id: guest-agent-session
-        path: /opt/sandbox-platform/current/guest/bin/sandbox-agent-session
+        path: /opt/sandbox-platform/guest/replace-with-sandbox-agent-session
         digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-      - id: guest-task-daemon
-        path: /opt/sandbox-platform/current/guest/bin/taskd
+      - id: guest-task-runtime
+        path: /opt/sandbox-platform/guest/replace-with-task-runtime.tar
         digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
       - id: guest-automation-package
-        path: /opt/sandbox-platform/current/guest/packages/automation.tgz
+        path: /opt/sandbox-platform/guest/replace-with-automation-package.tgz
         digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
       - id: guest-client-package
-        path: /opt/sandbox-platform/current/guest/packages/client.tgz
+        path: /opt/sandbox-platform/guest/replace-with-client-package.tgz
         digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
       - id: guest-agent
-        path: /opt/sandbox-platform/current/runtime/guest/agent
+        path: /opt/sandbox-platform/guest/replace-with-guest-agent
         digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
       - id: system-guest-template
-        path: /opt/sandbox-platform/current/runtime/guest/system-debian.tar.gz
+        path: /opt/sandbox-platform/templates/replace-with-system-guest-image.ext4
         digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 
   - id: proxy-a
@@ -126,8 +118,7 @@ targets:
       install_state: /opt/sandbox-proxy/.installed
     config_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
     units:
-      - name: 'sandbox-proxy@opt-sandbox\x2dproxy-.deploy\x2drole.env.service'
-        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      - name: replace-with-managed-proxy.service
     dns:
       zone: applications.example.test
       credential_ref: env:REPLACE_WITH_DNS_CREDENTIAL

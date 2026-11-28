@@ -172,7 +172,7 @@ def package():
         copy(repo / "packaging/systemd" / unit, f"systemd/{unit}")
     copy(repo / "packaging/install/install.sh", "install.sh")
     copy(repo / "packaging/install/README.md", "MAINTENANCE.md")
-    copy(repo / "packaging/install/deploy.example.yaml", "deploy.example.yaml")
+    copy(repo / "packaging/install/deploy.managed.example.yaml", "deploy.example.yaml")
     copy(repo / "packaging/install/config.example.yaml", "config.example.yaml")
     for name in ("console-source.tar.gz", "console-notices.txt"):
         copy(repo / "web/dist/assets" / name, f"client/web/{name}")
