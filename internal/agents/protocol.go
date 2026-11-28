@@ -45,7 +45,9 @@ type Config struct {
 }
 
 type Boundary struct {
-	ProviderSessionID    string    `json:"provider_session_id"`
+	ProviderSessionID string `json:"provider_session_id"`
+	// ProviderTurnID carries the official fork point. Claude uses a committed
+	// message UUID in this field while a Codex fork point is a turn ID.
 	ProviderTurnID       string    `json:"provider_turn_id"`
 	Seq                  uint64    `json:"seq"`
 	CompletedAt          time.Time `json:"completed_at"`
@@ -88,6 +90,7 @@ type Session struct {
 	Effort            string    `json:"effort,omitempty"`
 	Cwd               string    `json:"cwd"`
 	AccountID         string    `json:"account_id,omitempty"`
+	GuestAccount      bool      `json:"guest_account,omitempty"`
 	State             string    `json:"state"`
 	ActiveTurn        string    `json:"active_turn,omitempty"`
 	Queued            int       `json:"queued"`

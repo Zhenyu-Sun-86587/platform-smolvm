@@ -53,13 +53,14 @@ func (s *Server) agentBranchStart(ctx context.Context, p auth.Principal, child r
 			ObservedAt *time.Time `json:"observed_at"`
 		} `json:"vm_capture"`
 		Sessions []struct {
-			SessionID string           `json:"session_id"`
-			Harness   string           `json:"harness"`
-			Model     string           `json:"model"`
-			Effort    string           `json:"effort"`
-			Cwd       string           `json:"cwd"`
-			AccountID string           `json:"account_id"`
-			Boundary  *agents.Boundary `json:"boundary"`
+			SessionID    string           `json:"session_id"`
+			Harness      string           `json:"harness"`
+			Model        string           `json:"model"`
+			Effort       string           `json:"effort"`
+			Cwd          string           `json:"cwd"`
+			AccountID    string           `json:"account_id"`
+			GuestAccount bool             `json:"guest_account,omitempty"`
+			Boundary     *agents.Boundary `json:"boundary"`
 		} `json:"managed_agent_sessions"`
 	}
 	if json.Unmarshal(op.Result, &result) != nil || result.CaptureID == "" {
@@ -78,6 +79,9 @@ func (s *Server) agentBranchStart(ctx context.Context, p auth.Principal, child r
 			return branch, registry.ErrStaleObservation
 		}
 		cfg.Harness, cfg.Model, cfg.Effort, cfg.Cwd, cfg.AccountID = source.Harness, source.Model, source.Effort, source.Cwd, source.AccountID
+		if source.GuestAccount {
+			cfg.GuestAccount = true
+		}
 		cfg.BranchSourceSessionID, cfg.Boundary = source.SessionID, source.Boundary
 		branch = agentBranch{sourceMachine: op.MachineID, captureID: result.CaptureID, capturedAt: result.Capture.ObservedAt}
 		if source.Boundary != nil {

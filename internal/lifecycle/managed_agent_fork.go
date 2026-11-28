@@ -23,14 +23,15 @@ type managedAgentFork struct {
 }
 
 type capturedAgent struct {
-	SessionID string           `json:"session_id"`
-	RequestID string           `json:"request_id"`
-	Harness   string           `json:"harness"`
-	Model     string           `json:"model"`
-	Effort    string           `json:"effort"`
-	Cwd       string           `json:"cwd"`
-	AccountID string           `json:"account_id,omitempty"`
-	Boundary  *agents.Boundary `json:"boundary"`
+	SessionID    string           `json:"session_id"`
+	RequestID    string           `json:"request_id"`
+	Harness      string           `json:"harness"`
+	Model        string           `json:"model"`
+	Effort       string           `json:"effort"`
+	Cwd          string           `json:"cwd"`
+	AccountID    string           `json:"account_id,omitempty"`
+	GuestAccount bool             `json:"guest_account,omitempty"`
+	Boundary     *agents.Boundary `json:"boundary"`
 }
 
 func (j *Job) advanceAgentFork(ctx context.Context, control rt.NativeForkControl) error {
@@ -196,6 +197,10 @@ func (j *Job) prepareAgentForkSource(ctx context.Context) error {
 		seen[payload.SessionID] = true
 		snapshot, err := agents.Call(ctx, run, agents.Request{Method: "snapshot", SessionID: payload.SessionID, OwnerEpoch: payload.OwnerEpoch})
 		if err != nil {
+			var refusal *agents.RPCError
+			if errors.As(err, &refusal) && refusal.Code == "CAPABILITY_NOT_VERIFIED" {
+				return &Failure{refusal.Code, refusal.Message}
+			}
 			return err
 		}
 		session := snapshot.Session
@@ -209,7 +214,8 @@ func (j *Job) prepareAgentForkSource(ctx context.Context) error {
 			return &Failure{"CAPABILITY_NOT_VERIFIED", "frozen payload conversation boundary is inconsistent"}
 		}
 		sessions = append(sessions, capturedAgent{SessionID: session.ID, RequestID: session.RequestID, Harness: session.Harness,
-			Model: session.Model, Effort: session.Effort, Cwd: session.Cwd, AccountID: session.AccountID, Boundary: session.Boundary})
+			Model: session.Model, Effort: session.Effort, Cwd: session.Cwd, AccountID: session.AccountID,
+			GuestAccount: session.GuestAccount, Boundary: session.Boundary})
 	}
 	if gate.CaptureAutomation {
 		var err error

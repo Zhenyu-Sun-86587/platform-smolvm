@@ -19,6 +19,7 @@ func (s *Server) prepareManagedAgentTask(ctx context.Context, binding registry.B
 	cfg.ExecutionEpoch = binding.ExecutionEpoch
 	cfg.BindingNonce = binding.ID
 	delete(resolved, agents.ModelKeyEnv)
+	delete(resolved, agents.ACPProfileEnv)
 	if s.accounts != nil && accounts.ValidProvider(accounts.Model, cfg.Harness) {
 		profileSession := cfg.SessionID
 		if cfg.BranchSourceSessionID != "" {
@@ -35,6 +36,16 @@ func (s *Server) prepareManagedAgentTask(ctx context.Context, binding registry.B
 		}
 		if launch.Account != nil {
 			cfg.AccountID = launch.Account.ID
+			// Account-scoped directories retain the transcript across provider
+			// restarts and successive VM branches.
+			profile := filepath.Join(agents.StateDir, "model-accounts", cfg.AccountID, cfg.Harness)
+			switch cfg.Harness {
+			case "claude":
+				resolved["CLAUDE_CONFIG_DIR"] = profile
+			case "antigravity":
+				resolved["HOME"] = profile
+				resolved[agents.ACPProfileEnv] = profile
+			}
 		}
 		if cfg.Harness == "codex" && launch.RPCParams["apiKey"] != "" {
 			resolved[agents.ModelKeyEnv] = launch.RPCParams["apiKey"]

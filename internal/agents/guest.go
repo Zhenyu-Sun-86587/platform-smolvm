@@ -104,15 +104,16 @@ func serve(ctx context.Context, cfg Config) error {
 		}
 		a.record("session.failed", "", map[string]string{"message": a.state.Session.Error})
 		_ = a.persist()
-		if a.app != nil {
-			a.app.close()
-		}
+		a.closeProvider()
 		return err
 	}
 	var workers sync.WaitGroup
 	defer func() {
+		if a.harness == nil {
+			stopOwner()
+		}
+		a.closeProvider()
 		stopOwner()
-		a.app.close()
 		workers.Wait()
 		// Any in-flight RPC that crossed cancellation finishes before
 		// releasing this Session's persistent owner lock.
@@ -145,7 +146,11 @@ func serve(ctx context.Context, cfg Config) error {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(withError(reply, err))
 	})
-	workers.Go(a.observe)
+	if a.harness != nil {
+		workers.Go(a.observeHarness)
+	} else {
+		workers.Go(a.observe)
+	}
 	workers.Go(a.openRex)
 	ended := make(chan error, 1)
 	go func() { ended <- server.Serve(listener) }()

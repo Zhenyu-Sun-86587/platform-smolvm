@@ -17,19 +17,22 @@ import (
 const appRequestLimit = 12 * time.Second
 
 type adapter struct {
-	mu        sync.Mutex
-	ctx       context.Context
-	dir       string
-	cfg       Config
-	state     diskState
-	app       *appServer
-	midTurn   bool
-	pending   []Event
-	approvals map[string]json.RawMessage
-	fatal     error
-	done      chan struct{}
-	stopOnce  sync.Once
-	timer     *time.Timer
+	mu           sync.Mutex
+	ctx          context.Context
+	dir          string
+	cfg          Config
+	state        diskState
+	app          *appServer
+	harness      managedHarness
+	midTurn      bool
+	maxSteps     bool
+	forkBoundary bool
+	pending      []Event
+	approvals    map[string]json.RawMessage
+	fatal        error
+	done         chan struct{}
+	stopOnce     sync.Once
+	timer        *time.Timer
 }
 
 func (a *adapter) stop() { a.stopOnce.Do(func() { close(a.done) }) }
@@ -40,10 +43,7 @@ func (a *adapter) rpc(method string, args any, result any) error {
 	return a.app.rpc(ctx, method, args, result)
 }
 
-func (a *adapter) initialize() error {
-	if a.cfg.Harness != "codex" {
-		return failure("CAPABILITY_UNSUPPORTED", "managed Harness is unavailable in this Guest")
-	}
+func (a *adapter) initializeCodex() error {
 	env := childEnvironment()
 	ctx, cancel := context.WithTimeout(a.ctx, appRequestLimit)
 	defer cancel()
@@ -155,21 +155,28 @@ func (a *adapter) verifyForkBoundary() error {
 	return nil
 }
 
-func childEnvironment() []string {
-	env := []string{}
+func harnessEnvironment() []string {
+	var env []string
 	for _, pair := range os.Environ() {
 		name, _, _ := strings.Cut(pair, "=")
 		switch name {
 		case ConfigEnv, ModelKeyEnv, rexServerEnv, automationdocs.InputEnv:
 			continue
-		case "OPENAI_API_KEY":
-			if os.Getenv(ModelKeyEnv) != "" {
-				continue
-			}
 		}
 		env = append(env, pair)
 	}
+	return env
+}
+
+func childEnvironment() []string {
+	env := harnessEnvironment()
 	if key := os.Getenv(ModelKeyEnv); key != "" {
+		for i, pair := range env {
+			if strings.HasPrefix(pair, "OPENAI_API_KEY=") {
+				env[i] = "OPENAI_API_KEY=" + key
+				return env
+			}
+		}
 		env = append(env, "OPENAI_API_KEY="+key)
 	}
 	return env
@@ -301,8 +308,8 @@ func (a *adapter) send(r Request) (Response, error) {
 	if a.state.Session.State != "idle" && a.state.Session.State != "running" {
 		return Response{}, failure("SESSION_UNAVAILABLE", "Agent Session cannot accept a new message")
 	}
-	if r.MaxSteps > 0 {
-		return Response{}, failure("CAPABILITY_UNSUPPORTED", "Codex app-server has no per-turn max steps limit")
+	if r.MaxSteps > 0 && !a.maxSteps {
+		return Response{}, failure("CAPABILITY_UNSUPPORTED", a.harnessName()+" has no per-turn max steps limit")
 	}
 	active := a.state.Turns[a.state.Session.ActiveTurn]
 	if r.TimeoutSecs > 0 && r.When == "now" && active != nil && a.midTurn {
@@ -397,43 +404,65 @@ func (a *adapter) advance() {
 		if a.persist() != nil {
 			return
 		}
-		var reply struct {
-			Turn providerTurn `json:"turn"`
-		}
-		params := map[string]any{"threadId": s.ProviderSessionID, "clientUserMessageId": msg.ID, "input": textInput(msg.Input)}
-		if s.Effort != "" {
-			params["effort"] = s.Effort
-		}
-		err := a.rpc("turn/start", params, &reply)
-		if err != nil || reply.Turn.ID == "" {
-			if knownRejection(err) {
+		providerTurnID, err := a.startTurn(t, msg)
+		if err != nil || providerTurnID == "" {
+			if knownRejection(err) || a.harness != nil && isHarnessRejection(err) {
 				msg.QueueState = "failed"
-				a.finish(t, "failed", "Codex rejected turn start")
+				a.finish(t, "failed", a.harnessName()+" rejected turn start")
 			} else {
-				s.State, s.Error = "unknown", "Codex turn start receipt is unknown"
+				s.State, s.Error = "unknown", a.harnessName()+" turn start receipt is unknown"
 				a.record("message.delivery", t.ID, messageReceipt(msg).Message)
 			}
 			_ = a.persist()
 			continue
 		}
-		t.ProviderTurnID = reply.Turn.ID
-		a.confirmMessage(t, msg, "started")
-		a.record("turn.started", t.ID, map[string]any{"ordinal": t.Ordinal, "provider_turn_id": t.ProviderTurnID, "message_ids": t.MessageIDs})
-		a.record("message.delivery", t.ID, messageReceipt(msg).Message)
+		a.confirmTurnStart(t, msg, providerTurnID)
 		if a.persist() != nil {
 			return
 		}
-		if msg.TimeoutSecs > 0 {
-			a.timer = time.AfterFunc(time.Duration(msg.TimeoutSecs)*time.Second, func() {
-				a.mu.Lock()
-				defer a.mu.Unlock()
-				if a.state.Session.ActiveTurn == t.ID {
-					_ = a.interruptActive(t, "timeout")
-				}
-			})
-		}
 	}
 	a.checkClose()
+}
+
+func (a *adapter) confirmTurnStart(t *Turn, msg *Message, providerTurnID string) {
+	t.ProviderTurnID = providerTurnID
+	a.state.Session.State, a.state.Session.Error = "running", ""
+	a.confirmMessage(t, msg, "started")
+	a.record("turn.started", t.ID, map[string]any{"ordinal": t.Ordinal, "provider_turn_id": t.ProviderTurnID, "message_ids": t.MessageIDs})
+	a.record("message.delivery", t.ID, messageReceipt(msg).Message)
+	if msg.TimeoutSecs > 0 {
+		deadline := t.StartedAt.Add(time.Duration(msg.TimeoutSecs) * time.Second)
+		a.timer = time.AfterFunc(time.Until(deadline), func() {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if a.state.Session.ActiveTurn == t.ID {
+				_ = a.interruptActive(t, "timeout")
+			}
+		})
+	}
+}
+
+func (a *adapter) harnessName() string {
+	if a.harness == nil {
+		return "Codex app-server"
+	}
+	return "Harness"
+}
+
+func (a *adapter) startTurn(t *Turn, msg *Message) (string, error) {
+	if a.harness != nil {
+		return a.startHarnessTurn(t, msg)
+	}
+	s := &a.state.Session
+	var reply struct {
+		Turn providerTurn `json:"turn"`
+	}
+	params := map[string]any{"threadId": s.ProviderSessionID, "clientUserMessageId": msg.ID, "input": textInput(msg.Input)}
+	if s.Effort != "" {
+		params["effort"] = s.Effort
+	}
+	err := a.rpc("turn/start", params, &reply)
+	return reply.Turn.ID, err
 }
 
 func (a *adapter) interrupt(r Request) error {
@@ -475,16 +504,25 @@ func (a *adapter) interruptActive(t *Turn, reason string) error {
 	if err := a.persist(); err != nil {
 		return err
 	}
-	err := a.rpc("turn/interrupt", map[string]string{"threadId": a.state.Session.ProviderSessionID, "turnId": t.ProviderTurnID}, nil)
+	err := a.interruptTurn(t)
 	if err != nil {
-		if knownRejection(err) {
+		if knownRejection(err) || a.harness != nil && isHarnessRejection(err) {
 			a.state.InterruptReason = ""
 			_ = a.persist()
-			return failure("TURN_NOT_INTERRUPTED", "Codex rejected the targeted interruption")
+			return failure("TURN_NOT_INTERRUPTED", a.harnessName()+" rejected the targeted interruption")
 		}
-		return failure("OUTCOME_UNKNOWN", "Codex interrupt receipt is unknown")
+		return failure("OUTCOME_UNKNOWN", a.harnessName()+" interrupt receipt is unknown")
 	}
 	return nil
+}
+
+func (a *adapter) interruptTurn(t *Turn) error {
+	if a.harness != nil {
+		ctx, cancel := context.WithTimeout(a.ctx, appRequestLimit)
+		defer cancel()
+		return a.harness.Interrupt(ctx, t.ProviderTurnID)
+	}
+	return a.rpc("turn/interrupt", map[string]string{"threadId": a.state.Session.ProviderSessionID, "turnId": t.ProviderTurnID}, nil)
 }
 
 func (a *adapter) closeSession(whenDone bool) error {
@@ -530,6 +568,10 @@ func (a *adapter) markClosed() error {
 }
 
 func (a *adapter) finish(t *Turn, reason, message string) {
+	a.finishWithBoundary(t, reason, message, t.ProviderTurnID)
+}
+
+func (a *adapter) finishWithBoundary(t *Turn, reason, message, boundaryID string) {
 	if t.FinishedAt != nil {
 		return
 	}
@@ -544,10 +586,15 @@ func (a *adapter) finish(t *Turn, reason, message string) {
 	s.State, s.ActiveTurn, s.Error = "idle", "", ""
 	a.state.InterruptReason = ""
 	a.record("turn.finished", t.ID, map[string]any{"turn_id": t.ID, "finish_reason": reason, "usage": t.Usage})
-	if reason == "done" && t.ProviderTurnID != "" {
-		s.Boundary = &Boundary{ProviderSessionID: s.ProviderSessionID, ProviderTurnID: t.ProviderTurnID,
-			Seq: s.LastSeq, CompletedAt: now, SourceMachineID: s.MachineID, SourceExecutionEpoch: s.ExecutionEpoch}
+	if reason == "done" && boundaryID != "" {
+		a.saveBoundary(boundaryID, now)
 	}
+}
+
+func (a *adapter) saveBoundary(boundaryID string, completed time.Time) {
+	s := &a.state.Session
+	s.Boundary = &Boundary{ProviderSessionID: s.ProviderSessionID, ProviderTurnID: boundaryID,
+		Seq: s.LastSeq, CompletedAt: completed, SourceMachineID: s.MachineID, SourceExecutionEpoch: s.ExecutionEpoch}
 }
 
 func (a *adapter) reconcile(t *Turn) error {

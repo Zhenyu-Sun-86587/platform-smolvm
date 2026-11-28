@@ -129,6 +129,9 @@ async def run(args):
         else:
             for child in children:
                 machine_id = child["machine_id"]
+                stopped = await accepted_operation(client, lambda: client.machines.action(machine_id, "stop"))
+                log(machine_id=machine_id, stop_operation_id=stopped["operation_id"])
+                await client.operations.wait_success(stopped["operation_id"])
                 deleted = await accepted_operation(client, lambda: client.machines.delete(machine_id))
                 log(machine_id=machine_id, delete_operation_id=deleted["operation_id"])
                 await client.operations.wait_success(deleted["operation_id"])

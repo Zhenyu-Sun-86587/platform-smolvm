@@ -1,0 +1,186 @@
+package agents
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+)
+
+type fixtureHarness struct {
+	initial     harnessSession
+	resumed     string
+	started     []harnessPrompt
+	interrupted string
+	responded   string
+	dispatchErr error
+}
+
+func (p *fixtureHarness) Initialize(_ context.Context, resume string) (harnessSession, error) {
+	p.resumed = resume
+	return p.initial, nil
+}
+
+func (p *fixtureHarness) Start(_ context.Context, prompt harnessPrompt) (string, error) {
+	p.started = append(p.started, prompt)
+	return prompt.ID, p.dispatchErr
+}
+
+func (p *fixtureHarness) Interrupt(_ context.Context, turn string) error {
+	p.interrupted = turn
+	return nil
+}
+
+func (p *fixtureHarness) Respond(_ context.Context, request string, _ json.RawMessage) error {
+	p.responded = request
+	return nil
+}
+
+func (p *fixtureHarness) Events() <-chan harnessEvent { return nil }
+func (p *fixtureHarness) Close()                      {}
+
+func newHarnessFixture(t *testing.T, harness string, fork bool) (*adapter, *fixtureHarness) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "events"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{SessionID: "session", RequestID: "start", MachineID: "machine", OwnerEpoch: "owner",
+		Harness: harness, Cwd: dir, GuestAccount: true, ExecutionEpoch: 1}
+	a, err := newAdapter(t.Context(), dir, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &fixtureHarness{
+		initial: harnessSession{Descriptor: HarnessDescriptor{Harness: harness, Available: true,
+			InstalledVersion: "fixture", ForkBoundaryCapability: fork}, ProviderSessionID: "provider", Model: "discovered"},
+	}
+	a.harness = p
+	if err := a.initializeHarness(); err != nil {
+		t.Fatal(err)
+	}
+	return a, p
+}
+
+func TestManagedHarnessQueueEventsAndBackgroundClose(t *testing.T) {
+	a, p := newHarnessFixture(t, "claude", true)
+	send := func(id, when string) *Message {
+		t.Helper()
+		response, err := a.send(Request{RequestID: id, Input: id, When: when})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response.Message
+	}
+	first := send("one", "next")
+	fallback := send("two", "now")
+	if first.Delivery != "started" || fallback.Delivery != "queued_fallback" || send("one", "next").ID != first.ID || len(p.started) != 1 {
+		t.Fatalf("unexpected prompt dispatch or duplicate receipt: %+v %+v %+v", first, fallback, p.started)
+	}
+	notify := a.harnessNotification
+	notify(harnessEvent{TurnID: first.TargetTurn, Type: "provider.blocked", RequestID: "decision", Payload: json.RawMessage(`{"kind":"permission"}`)})
+	if err := a.respond(Request{ProviderRequestID: "decision", ProviderResponse: json.RawMessage(`{"decision":"deny"}`)}); err != nil || p.responded != "decision" {
+		t.Fatalf("provider response = %s, %v", p.responded, err)
+	}
+	notify(harnessEvent{TurnID: first.TargetTurn, Type: "tool.started", ItemID: "background", Background: true})
+	notify(harnessEvent{TurnID: first.TargetTurn, Type: "tool.started", ItemID: "foreground"})
+	notify(harnessEvent{TurnID: first.TargetTurn, Type: "message.completed", Text: "finished first"})
+	notify(harnessEvent{TurnID: first.TargetTurn, Type: "usage", TurnUsage: true, Payload: json.RawMessage(`{"input_tokens":5,"output_tokens":2,"provider":{"input":5}}`)})
+	notify(harnessEvent{TurnID: first.TargetTurn, Type: "turn.finished", FinishReason: "done", BoundaryID: "committed-message"})
+	if a.state.Session.BackgroundCount != 1 || a.state.Session.ActiveTurn != "turn_2" || len(p.started) != 2 ||
+		a.state.Session.Boundary.ProviderTurnID != "committed-message" || a.state.Turns[first.TargetTurn].LastReply != "finished first" {
+		t.Fatalf("turn completion produced unexpected state: %+v", a.state.Session)
+	}
+	if err := a.closeSession(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.interrupt(Request{TurnID: "turn_2"}); err != nil || p.interrupted != "turn_2" {
+		t.Fatalf("interrupt targeted %s: %v", p.interrupted, err)
+	}
+	notify(harnessEvent{TurnID: "turn_2", Type: "turn.finished", FinishReason: "interrupted"})
+	if a.state.Session.State != "idle" || !a.state.Session.CloseWhenDone {
+		t.Fatal("pending close did not wait for the inherited background task")
+	}
+	notify(harnessEvent{TurnID: first.TargetTurn, Type: "task.completed", Payload: json.RawMessage(`{"task_id":"background"}`)})
+	notify(harnessEvent{TurnID: first.TargetTurn, Type: "tool.finished", ItemID: "background", Background: true})
+	if a.state.Session.State != "closed" || a.state.Session.BackgroundCount != 0 {
+		t.Fatalf("background completion did not close the session: %+v", a.state.Session)
+	}
+	events, err := a.state.view(a.dir, Request{Method: "events", AfterSeq: a.state.Session.LastSeq - 3})
+	if err != nil || len(events.Events) != 3 || events.Events[0].Type != "task.completed" ||
+		events.Events[0].TurnID != first.TargetTurn || events.Events[2].Type != "session.closed" {
+		t.Fatalf("event replay = %+v, %v", events.Events, err)
+	}
+	summaries, err := a.state.view(a.dir, Request{Method: "summaries"})
+	var usage map[string]int
+	if err != nil || len(summaries.Summaries) != 2 ||
+		json.Unmarshal(summaries.Summaries[0].Usage, &usage) != nil ||
+		!reflect.DeepEqual(usage, map[string]int{"input_tokens": 5, "output_tokens": 2}) {
+		t.Fatalf("run usage = %v, summaries=%+v err=%v", usage, summaries.Summaries, err)
+	}
+}
+
+func TestManagedHarnessResumeDoesNotReplayAndFencesUnknownBranch(t *testing.T) {
+	a, p := newHarnessFixture(t, "antigravity", false)
+	p.dispatchErr = errors.New("dispatch receipt timed out")
+	first, err := a.send(Request{RequestID: "first", Input: "first"})
+	if err != nil || first.Message.Delivery != "unknown" {
+		t.Fatalf("dispatch should be ambiguous: %+v, %v", first, err)
+	}
+	a.harnessNotification(harnessEvent{TurnID: "another", Type: "turn.finished", FinishReason: "done"})
+	a.harnessNotification(harnessEvent{TurnID: "turn_1", Type: "turn.finished", FinishReason: "done"})
+	snapshot, err := a.state.view(a.dir, Request{Method: "snapshot"})
+	var refusal *RPCError
+	if !errors.As(err, &refusal) || refusal.Code != "CAPABILITY_NOT_VERIFIED" || snapshot.Session != nil ||
+		a.state.Messages["first"].Delivery != "started" {
+		t.Fatalf("unforkable history not preserved: %+v %v", snapshot, err)
+	}
+	p.dispatchErr = nil
+	_, err = a.send(Request{RequestID: "second", Input: "second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := newAdapter(t.Context(), a.dir, a.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded.harness = &fixtureHarness{initial: p.initial}
+	if err := reloaded.initializeHarness(); err != nil {
+		t.Fatal(err)
+	}
+	next := reloaded.harness.(*fixtureHarness)
+	if next.resumed != "provider" || len(next.started) != 0 || reloaded.state.Turns["turn_2"].FinishReason != "unknown" ||
+		!reloaded.state.UnverifiedBranch || reloaded.state.Session.State != "idle" {
+		t.Fatalf("restart did not preserve receipt without replay: %+v %+v", next, reloaded.state)
+	}
+}
+
+func TestManagedHarnessRequiresVerifiedChildBoundary(t *testing.T) {
+	for _, result := range []struct {
+		id, boundary string
+		ok           bool
+	}{{"parent", "same", false}, {"child", "", false}, {"child", "remapped", true}} {
+		t.Run(result.id+result.boundary, func(t *testing.T) {
+			a, p := newHarnessFixture(t, "claude", true)
+			a.state.Session.ProviderSessionID = ""
+			completed := time.Now().UTC()
+			a.cfg.BranchSourceSessionID = "source"
+			a.cfg.Boundary = &Boundary{ProviderSessionID: "parent", ProviderTurnID: "committed", CompletedAt: completed}
+			p.initial.ProviderSessionID, p.initial.BoundaryID = result.id, result.boundary
+			err := a.initializeHarness()
+			if !result.ok {
+				var rpc *RPCError
+				if !errors.As(err, &rpc) || rpc.Code != "BRANCH_BOUNDARY_MISMATCH" {
+					t.Fatalf("unverified child accepted: %v", err)
+				}
+			} else if err != nil || a.state.Session.OriginBoundary != a.cfg.Boundary ||
+				a.state.Session.Boundary.ProviderTurnID != "remapped" || !a.state.Session.Boundary.CompletedAt.Equal(completed) {
+				t.Fatalf("verified branch state = %+v, %v", a.state.Session, err)
+			}
+		})
+	}
+}
