@@ -116,6 +116,7 @@ type Intent struct {
 	Retirement        *systemRetirement               `json:"retirement,omitempty"`
 	Native            *rt.NativeSubmission            `json:"native,omitempty"`
 	Launch            *rt.LaunchSubmission            `json:"launch,omitempty"`
+	DiskBackup        *rt.DiskBackupReceipt           `json:"disk_backup,omitempty"`
 	Volume            *rt.VolumeMutation              `json:"volume,omitempty"`
 	Fork              *nativeForkIntent               `json:"fork,omitempty"`
 	StatePoint        *rt.StatePointSubmission        `json:"statepoint,omitempty"`
@@ -320,7 +321,7 @@ func (j *Job) fail(ctx context.Context, err error) error {
 	}
 	unknown := errors.Is(err, rt.ErrUncertain) || j.Written
 	effect := registry.EffectNone
-	if j.Intent.SelfStopped {
+	if j.Intent.SelfStopped || j.Intent.DiskBackup != nil {
 		effect = registry.EffectPartial
 	}
 	fault := map[string]string{"code": code, "message": err.Error()}
@@ -405,7 +406,7 @@ func (e *Engine) drive(parent context.Context, op registry.Operation) error {
 		}
 		return rt.ErrUnsupported
 	}
-	if op.Kind == rt.BucketStorageOperation {
+	if op.Kind == rt.BucketStorageOperation || op.Kind == rt.DiskBackupOperation {
 		if run := e.Extra[op.Kind]; run != nil {
 			return run(ctx, j)
 		}
