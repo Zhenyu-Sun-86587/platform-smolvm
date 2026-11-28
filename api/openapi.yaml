@@ -32,6 +32,78 @@ paths:
                 required:
                 - control_epoch
         default: {$ref: '#/components/responses/Error'}
+  /guest/identity:
+    servers:
+    - url: http://guest-relay/v1
+      description: HTTP authority over the attested v1 Guest vsock relay. This host is available through the relay transport.
+    get:
+      operationId: get_guest_identity
+      summary: Discover the identity and delegated actions of the current Guest execution
+      description: The Worker attests the source, including its execution epoch and binding generation. Rediscover after expiry and after execution changes.
+      security: []
+      responses:
+        '200':
+          description: Attested source and currently delegated actions
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GuestIdentity'}
+        default: {$ref: '#/components/responses/Error'}
+  /guest/credential:
+    servers:
+    - url: http://guest-relay/v1
+    post:
+      operationId: issue_automatic_guest_credential
+      summary: Issue a short-lived capability for a delegated action or an original Operation
+      description: The relay derives source identity from the live execution. Operation credentials observe the original receipt. Treat the returned token as a secret.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                action: {type: string, minLength: 1}
+                target_machine_id: {type: string, minLength: 1}
+                operation_id: {type: string, minLength: 1, maxLength: 128}
+              oneOf:
+              - required: [action]
+              - required: [operation_id]
+                not: {required: [target_machine_id]}
+      responses:
+        '200':
+          description: Scoped bearer credential, expiring within five minutes
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GuestCredential'}
+        default: {$ref: '#/components/responses/Error'}
+  /guest/operation:
+    servers:
+    - url: http://guest-relay/v1
+    get:
+      operationId: get_guest_original_operation
+      summary: Recover an original Guest Operation by its mutation intent
+      description: Use the original HTTP method, escaped path, control epoch and idempotency key. This lookup observes existing effects.
+      security: []
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - name: method
+        in: query
+        required: true
+        schema: {type: string}
+      - name: path
+        in: query
+        required: true
+        schema: {type: string, description: Original escaped request path including /v1.}
+      responses:
+        '200':
+          description: Recorded Operation belonging to the attested Guest
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        default: {$ref: '#/components/responses/Error'}
   /workers:
     get:
       operationId: list_workers
@@ -1196,8 +1268,18 @@ paths:
               properties:
                 purpose: {type: string, enum: [clone, recovery]}
                 label: {type: string}
+                name: {type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$'}
+                staged: {type: boolean, default: false}
+                expected_alias_revision: {type: integer, minimum: 0}
                 expected_generation: {type: integer, minimum: 1}
                 capture_mode: {type: string, enum: [vm, managed_tasks], default: managed_tasks}
+              dependentRequired: {expected_alias_revision: [name]}
+              allOf:
+              - if:
+                  required: [staged]
+                  properties: {staged: {const: true}}
+                then:
+                  required: [name]
               if:
                 required: [capture_mode]
                 properties:
@@ -1246,6 +1328,110 @@ paths:
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
       - {$ref: '#/components/parameters/CSRF'}
+      responses:
+        '202':
+          description: Durably accepted
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+          headers:
+            Location:
+              description: Path of the accepted operation
+              schema: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /snapshot-names/{name}/versions:
+    get:
+      operationId: list_snapshot_versions
+      summary: List fixed Snapshot versions
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: Snapshot name, revision and versions
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SnapshotVersions'}
+        default: {$ref: '#/components/responses/Error'}
+  /snapshot-names/{name}/current:
+    post:
+      operationId: set_current_snapshot_version
+      summary: Promote a ready local Snapshot version
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [snapshot_version]
+              properties:
+                snapshot_version: {type: string, minLength: 1}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Current Snapshot version and alias revision
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SnapshotPromotion'}
+        default: {$ref: '#/components/responses/Error'}
+  /snapshots/{snapshot}/archive:
+    post:
+      operationId: archive_snapshot
+      summary: Archive a verified Snapshot closure
+      parameters:
+      - name: snapshot
+        in: path
+        required: true
+        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '202':
+          description: Durably accepted
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+          headers:
+            Location:
+              description: Path of the accepted operation
+              schema: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /snapshots/{snapshot}/unarchive:
+    post:
+      operationId: unarchive_snapshot
+      summary: Unarchive a verified Snapshot closure
+      parameters:
+      - name: snapshot
+        in: path
+        required: true
+        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
       responses:
         '202':
           description: Durably accepted
@@ -1367,13 +1553,19 @@ paths:
               type: object
               properties:
                 snapshot_id: {type: string, minLength: 1}
+                from_snapshot: {type: string, minLength: 1, description: Snapshot name or name@fixed-snapshot-id}
+                snapshot_name: {type: string, minLength: 1}
+                snapshot_version: {type: string, minLength: 1, description: Fixed Snapshot ID used with snapshot_name}
                 name: {type: string, minLength: 1}
                 volume_restore_policy: {$ref: '#/components/schemas/VolumeRestorePolicy'}
                 require_capture_mode: {const: vm, description: Reject managed-task snapshots before accepting the operation.}
                 network_mode: {type: string, enum: [snapshot], description: Applies to VM StatePoints}
-              required:
-              - snapshot_id
-              - name
+              required: [name]
+              dependentRequired: {snapshot_version: [snapshot_name]}
+              oneOf:
+              - required: [snapshot_id]
+              - required: [from_snapshot]
+              - required: [snapshot_name]
               additionalProperties: false
       responses:
         '202':
@@ -1431,6 +1623,7 @@ paths:
     post:
       operationId: post_machines_machine_exec
       summary: Run a native command
+      description: Returns an Exec handle and the output currently available. Inspect done and exit_code, or continue reading the handle by cursor.
       parameters:
       - name: machine
         in: path
@@ -1438,7 +1631,7 @@ paths:
         schema: {type: string, minLength: 1}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
-      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/OptionalRevision'}
       - {$ref: '#/components/parameters/CSRF'}
       requestBody:
         required: true
@@ -1447,21 +1640,24 @@ paths:
             schema:
               type: object
               properties:
-                argv: {type: array, items: {type: string}}
+                argv: {type: array, minItems: 1, maxItems: 1024, items: {type: string}}
                 cwd: {type: string}
                 env: {type: object, additionalProperties: {type: string}}
                 user: {type: string, default: root}
-                timeout_seconds: {type: integer, minimum: 0}
-                wait_seconds: {type: integer, minimum: 0}
+                timeout_seconds: {type: integer, minimum: 0, maximum: 86400}
+                wait_seconds: {type: integer, minimum: 0, maximum: 30}
               required:
               - argv
               additionalProperties: false
       responses:
         '200':
-          description: Successful response
+          description: Exec handle and available output
+          headers:
+            Location:
+              schema: {type: string}
           content:
             application/json:
-              schema: {type: object, additionalProperties: true}
+              schema: {$ref: '#/components/schemas/ExecOutput'}
         default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/execs:
     get:
@@ -1484,6 +1680,7 @@ paths:
     post:
       operationId: post_machines_machine_execs
       summary: Start a native execution session
+      description: A durable idempotency record binds the original intent to one Exec ID. Use the original intent to recover a lost submission response.
       parameters:
       - name: machine
         in: path
@@ -1491,7 +1688,7 @@ paths:
         schema: {type: string, minLength: 1}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
-      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/OptionalRevision'}
       - {$ref: '#/components/parameters/CSRF'}
       requestBody:
         required: true
@@ -1500,11 +1697,12 @@ paths:
             schema:
               type: object
               properties:
-                argv: {type: array, items: {type: string}}
+                argv: {type: array, minItems: 1, maxItems: 1024, items: {type: string}}
                 cwd: {type: string}
                 env: {type: object, additionalProperties: {type: string}}
                 user: {type: string, default: root}
-                timeout_seconds: {type: integer, minimum: 0}
+                timeout_seconds: {type: integer, minimum: 0, maximum: 86400}
+                wait_seconds: {type: integer, minimum: 0, maximum: 30}
                 tty: {type: boolean}
                 interactive: {type: boolean}
                 cols: {type: integer, minimum: 1}
@@ -1514,10 +1712,13 @@ paths:
               additionalProperties: false
       responses:
         '200':
-          description: Successful response
+          description: Exec handle and available output
+          headers:
+            Location:
+              schema: {type: string}
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/Exec'}
+              schema: {$ref: '#/components/schemas/ExecOutput'}
         default: {$ref: '#/components/responses/Error'}
   /execs/{exec}:
     get:
@@ -1533,30 +1734,30 @@ paths:
           description: Successful response
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/Exec'}
+              schema: {$ref: '#/components/schemas/ExecOutput'}
         default: {$ref: '#/components/responses/Error'}
     delete:
       operationId: delete_execs_exec
       summary: Terminate a native exec session
+      description: The server authorizes the session owner and checks the current binding. Query the same Exec ID to observe the resulting terminal state.
       parameters:
       - name: exec
         in: path
         required: true
         schema: {type: string, minLength: 1}
-      - {$ref: '#/components/parameters/IdempotencyKey'}
-      - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/CSRF'}
       responses:
         '200':
           description: Successful response
           content:
             application/json:
-              schema: {type: object, additionalProperties: true}
+              schema: {$ref: '#/components/schemas/ExecOutput'}
         default: {$ref: '#/components/responses/Error'}
   /execs/{exec}/output:
     get:
       operationId: get_execs_exec_output
       summary: Read native session output
+      description: Continue at next. A gap identifies discarded bytes. Once done is true and next reaches end, no output remains unread.
       parameters:
       - name: exec
         in: path
@@ -1565,17 +1766,17 @@ paths:
       - name: cursor
         in: query
         required: false
-        schema: {type: integer, minimum: 0}
+        schema: {type: integer, format: int64, minimum: 0, default: 0}
       - name: limit
         in: query
         required: false
-        schema: {type: integer, minimum: 1}
+        schema: {type: integer, minimum: 1, maximum: 524288, default: 65536}
       responses:
         '200':
           description: Successful response
           content:
             application/json:
-              schema: {type: object, additionalProperties: true}
+              schema: {$ref: '#/components/schemas/ExecOutput'}
         default: {$ref: '#/components/responses/Error'}
   /execs/{exec}/stdin:
     post:
@@ -1705,6 +1906,7 @@ paths:
     post:
       operationId: post_machines_machine_tasks
       summary: Accept a persistent Guest task
+      description: Follow the returned operation to obtain result.task_id and then read the Task for its own process outcome.
       parameters:
       - name: machine
         in: path
@@ -1725,7 +1927,7 @@ paths:
                 cwd: {type: string}
                 env: {type: object, additionalProperties: {type: string}}
                 user: {type: string, default: root}
-                task_key: {type: string, minLength: 1}
+                task_key: {type: string, minLength: 1, maxLength: 512, description: Defaults to the Idempotency-Key header.}
                 expected_generation: {type: integer, minimum: 1}
                 output_policy: {type: string}
                 output_limit: {type: integer, minimum: 1}
@@ -1763,6 +1965,7 @@ paths:
     get:
       operationId: get_tasks_task_output
       summary: Read persistent output by byte offset
+      description: Continue at next for the selected stream. A gap reports retention loss. The binding must still permit access to this output.
       parameters:
       - name: task
         in: path
@@ -1771,15 +1974,15 @@ paths:
       - name: stream
         in: query
         required: false
-        schema: {type: string, enum: [stdout, stderr]}
+        schema: {type: string, enum: [stdout, stderr], default: stdout}
       - name: offset
         in: query
         required: false
-        schema: {type: integer, minimum: 0}
+        schema: {type: integer, format: int64, minimum: 0, default: 0}
       - name: limit
         in: query
         required: false
-        schema: {type: integer, minimum: 1, maximum: 65536}
+        schema: {type: integer, minimum: 1, maximum: 65536, default: 65536}
       responses:
         '200':
           description: Successful response
@@ -1791,6 +1994,7 @@ paths:
     post:
       operationId: post_tasks_task_cancel
       summary: Request persistent task cancellation
+      description: Supply the machine revision. The server fences the mutation with the Task's stored binding generation.
       parameters:
       - name: task
         in: path
@@ -1807,7 +2011,7 @@ paths:
             schema:
               type: object
               properties:
-                grace_seconds: {type: integer, minimum: 0}
+                grace_seconds: {type: integer, minimum: 0, maximum: 300, default: 10}
               additionalProperties: false
       responses:
         '202':
@@ -1824,7 +2028,7 @@ paths:
     get:
       operationId: get_machines_machine_files
       summary: Download bytes from a Guest file
-      description: Explicit Guest access may wake the machine. Native transfers are scoped to the current execution and have a 4 GiB download ceiling.
+      description: Explicit Guest access may wake the machine. Native transfers are scoped to the current execution and have a 4 GiB download ceiling. This endpoint streams from byte zero with HTTP 200. Client-side windows discard the prefix of each stream. Reopening a changed file can return different bytes. A failed transfer after headers closes the stream.
       parameters:
       - name: machine
         in: path
@@ -1836,7 +2040,10 @@ paths:
         schema: {type: string}
       responses:
         '200':
-          description: Successful response
+          description: Raw Guest bytes
+          headers:
+            Content-Disposition:
+              schema: {type: string, const: attachment}
           content:
             application/octet-stream:
               schema: {type: string, format: binary}
@@ -1844,7 +2051,7 @@ paths:
     put:
       operationId: put_machines_machine_files
       summary: Upload bytes to a Guest file
-      description: Uploads are limited to 64 MiB and may wake the machine. A missing commit receipt returns OUTCOME_UNKNOWN. Reuse the same control epoch, idempotency key and body to check the original intent.
+      description: Uploads are limited to 64 MiB and may wake the machine. OUTCOME_UNKNOWN requires checking the original path and digest. The original epoch, key, revision, path and bytes can be reused to query the recorded intent.
       parameters:
       - name: machine
         in: path
@@ -1852,7 +2059,7 @@ paths:
         schema: {type: string, minLength: 1}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
-      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/OptionalRevision'}
       - {$ref: '#/components/parameters/CSRF'}
       - name: path
         in: query
@@ -2678,6 +2885,7 @@ paths:
     get:
       operationId: get_operations_operation
       summary: Read a durable operation
+      description: Acceptance is separate from completion. Inspect state, effect, result and children before treating the intent as successful. recovery_required needs reconciliation.
       parameters:
       - name: operation
         in: path
@@ -2690,10 +2898,26 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Operation'}
         default: {$ref: '#/components/responses/Error'}
+  /operations/{operation}/snapshot-transfer:
+    get:
+      operationId: get_snapshot_transfer
+      summary: Inspect the original Snapshot transfer and its progress
+      parameters:
+      - name: operation
+        in: path
+        required: true
+        schema: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: Snapshot transfer attempt
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SnapshotTransfer'}
+        default: {$ref: '#/components/responses/Error'}
   /operations/{operation}/retry:
     post:
       operationId: retry_fork_targets
-      summary: Retry failed targets from a retained fork cut
+      summary: Retry failed fork targets or a retained Snapshot transfer
       parameters:
       - name: operation
         in: path
@@ -2705,7 +2929,7 @@ paths:
       - {$ref: '#/components/parameters/CSRF'}
       responses:
         '202':
-          description: Retry accepted for the original durable fork operation
+          description: Retry accepted for the original durable operation
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Operation'}
@@ -2749,6 +2973,7 @@ paths:
         schema: {type: string, minLength: 1}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/OptionalRevision'}
       - {$ref: '#/components/parameters/CSRF'}
       requestBody:
         required: false
@@ -2837,7 +3062,7 @@ paths:
     get:
       operationId: get_events
       summary: Replay and follow durable events
-      description: Send the last processed event ID when reconnecting. HTTP 410 requires fetching current state before resubscribing. JSON data includes event_name, resource_kind, resource_id, schema_version and the scoped payload.
+      description: Send the last processed event ID when reconnecting. Event IDs contain the control epoch and sequence. HTTP 410 requires fetching current state before resubscribing. JSON data may include event_name, resource_kind, resource_id, schema_version and the scoped payload.
       parameters:
       - name: Last-Event-ID
         in: header
@@ -2880,6 +3105,12 @@ components:
       in: header
       required: true
       schema: {type: string, pattern: '^"[1-9][0-9]*"$'}
+    OptionalRevision:
+      name: If-Match
+      in: header
+      required: false
+      schema: {type: string, pattern: '^"[1-9][0-9]*"$'}
+      description: Fence the request with the quoted revision previously observed by the caller.
     CSRF:
       name: X-CSRF-Token
       in: header
@@ -2894,6 +3125,7 @@ components:
       name: cursor
       in: query
       schema: {type: string}
+      description: Pass the previous page's next_cursor unchanged. An empty next_cursor ends the listing.
   responses:
     PrivatePacketWakeRule:
       description: Current peer authorization and the last reconciled wake
@@ -2911,6 +3143,26 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/ErrorEnvelope'}
   schemas:
+    GuestIdentity:
+      type: object
+      required: [version, machine_id, worker_id, binding_id, binding_generation, incarnation_id, execution_epoch, expires_at, actions]
+      properties:
+        version: {const: 1}
+        machine_id: {type: string}
+        worker_id: {type: string}
+        binding_id: {type: string}
+        binding_generation: {type: integer, format: int64, minimum: 1}
+        incarnation_id: {type: string}
+        execution_epoch: {type: integer, format: int64, minimum: 1}
+        expires_at: {type: string, format: date-time}
+        actions: {type: array, items: {type: string}}
+    GuestCredential:
+      type: object
+      required: [grant_id, token, expires_at]
+      properties:
+        grant_id: {type: string}
+        token: {type: string, format: password}
+        expires_at: {type: string, format: date-time}
     BackupScope:
       type: string
       enum: [platform_snapshots, durable_runtime]
@@ -3049,6 +3301,14 @@ components:
       required:
       - error
       additionalProperties: false
+    OperationError:
+      type: object
+      description: Error stored with the durable result. The enclosing Operation carries the recorded effect.
+      properties:
+        code: {type: string}
+        message: {type: string}
+        request_id: {type: string}
+        retry: {type: string}
     WorkerMode:
       type: string
       enum: [active, cordoned, draining, drained, decommissioned]
@@ -3156,6 +3416,7 @@ components:
       properties:
         ordinal: {type: integer, minimum: 0}
         attempt: {type: integer, minimum: 0}
+        worker_id: {type: string}
         machine_id: {type: string}
         binding_id: {type: string}
         state: {type: string}
@@ -3165,6 +3426,8 @@ components:
       type: object
       properties:
         worker_id: {type: string}
+        runtime_instance_id: {type: string}
+        runtime_bundle_id: {type: string}
         operation_id: {type: string, minLength: 1}
         revision: {type: integer, minimum: 1}
         machine_id: {type: string, minLength: 1}
@@ -3184,7 +3447,7 @@ components:
         children:
           type: array
           items: {$ref: '#/components/schemas/OperationChild'}
-        error: {anyOf: [{$ref: '#/components/schemas/Error'}, {type: 'null'}]}
+        error: {anyOf: [{$ref: '#/components/schemas/OperationError'}, {type: 'null'}]}
         result: {type: [object, 'null']}
       required:
       - operation_id
@@ -3495,15 +3758,30 @@ components:
         id: {type: string, minLength: 1}
         task_id: {type: string, minLength: 1}
         machine_id: {type: string, minLength: 1}
+        run_id: {type: string}
+        task_namespace: {type: string}
         binding_generation: {type: integer, minimum: 1}
         state: {type: string, enum: [accepted, starting, running, cancelling, succeeded, failed, cancelled, unknown, interrupted]}
         observed_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+        reason: {type: string}
         exit_code: {type: [integer, 'null']}
+        signal: {type: string}
+        stdout: {$ref: '#/components/schemas/TaskLogIndex'}
+        stderr: {$ref: '#/components/schemas/TaskLogIndex'}
+        environment_revision: {type: object}
         origin_machine_id: {type: string, minLength: 1}
         origin_task_id: {type: string, minLength: 1}
       required:
       - machine_id
       - state
+    TaskLogIndex:
+      type: object
+      required: [committed_to, dropped]
+      properties:
+        committed_to: {type: integer, format: int64, minimum: 0}
+        dropped: {type: integer, format: int64, minimum: 0}
+        retained_from: {type: integer, format: int64, minimum: 0}
     TaskOutput:
       type: object
       properties:
@@ -3517,9 +3795,11 @@ components:
       required:
       - data_base64
       - start
+      - end
       - next
       - gap
       - complete
+      - dropped
       additionalProperties: false
     Snapshot:
       type: object
@@ -3529,6 +3809,14 @@ components:
         source_machine_id: {type: string, minLength: 1}
         capture_mode: {type: string, enum: [managed_tasks, vm]}
         capture_summary: {$ref: '#/components/schemas/CaptureSummary'}
+        snapshot_version: {$ref: '#/components/schemas/SnapshotVersion'}
+        residency: {type: string, enum: [local, remote, both]}
+        closure_digest: {type: string}
+        bundle_digest: {type: string}
+        reader_id: {type: string}
+        disk_generations: {type: array, items: {type: string}}
+        remote_committed_at: {type: string, format: date-time}
+        transfer_attempt_id: {type: string}
         vm_provenance:
           type: object
           required: [operation_id, runtime_instance_id, runtime_bundle_id, state_reader_id, runtime_capture_id]
@@ -3550,6 +3838,46 @@ components:
       - snapshot_id
       - purpose
       - state
+    SnapshotVersion:
+      type: object
+      required: [name, version, current, alias_revision, publication]
+      properties:
+        name: {type: string}
+        version: {type: string}
+        current: {type: boolean}
+        alias_revision: {type: integer, minimum: 1}
+        publication: {type: string, enum: [published, staged, revision_conflict]}
+    SnapshotVersions:
+      type: object
+      required: [name, alias_revision, items]
+      properties:
+        name: {type: string}
+        current_snapshot_id: {type: string}
+        alias_revision: {type: integer, minimum: 1}
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Snapshot'}
+    SnapshotPromotion:
+      type: object
+      required: [name, current_snapshot_id, alias_revision, changed]
+      properties:
+        name: {type: string}
+        current_snapshot_id: {type: string}
+        alias_revision: {type: integer, minimum: 1}
+        changed: {type: boolean}
+    SnapshotTransfer:
+      type: object
+      required: [transfer_attempt_id, snapshot_id, snapshot_revision, direction, state, attempt, bytes_transferred, updated_at]
+      properties:
+        transfer_attempt_id: {type: string}
+        snapshot_id: {type: string}
+        snapshot_revision: {type: integer, minimum: 1}
+        direction: {type: string, enum: [archive, unarchive]}
+        state: {type: string, enum: [queued, running, cancelling, aborting, committed, succeeded, failed, cancelled]}
+        attempt: {type: integer, minimum: 1}
+        bytes_transferred: {type: integer, minimum: 0}
+        error_code: {type: string}
+        updated_at: {type: string, format: date-time}
     DesktopSession:
       type: object
       required: [desktop_session_id, machine_id, service_id, lease_id, binding_id, binding_generation, execution_epoch, state, revision, expires_at]
@@ -3653,12 +3981,41 @@ components:
       type: object
       properties:
         exec_id: {type: string, minLength: 1}
+        machine_id: {type: string, minLength: 1}
         state: {type: string}
         exit_code: {type: [integer, 'null']}
         revision: {type: integer, minimum: 1}
         tty: {type: boolean}
+        environment_revision: {type: object}
       required:
       - exec_id
+    ExecOutput:
+      allOf:
+      - {$ref: '#/components/schemas/Exec'}
+      - type: object
+        required: [machine_id, state, done, output, next, retained_from, end, stdin_seq]
+        properties:
+          done: {type: boolean}
+          error: {type: string}
+          next: {type: integer, format: int64, minimum: 0}
+          retained_from: {type: integer, format: int64, minimum: 0}
+          end: {type: integer, format: int64, minimum: 0}
+          stdin_seq: {type: integer, format: int64, minimum: 0}
+          gap:
+            type: object
+            required: [from, to]
+            properties:
+              from: {type: integer, format: int64, minimum: 0}
+              to: {type: integer, format: int64, minimum: 0}
+          output:
+            type: array
+            items:
+              type: object
+              required: [stream, offset, data]
+              properties:
+                stream: {type: string, description: Output channel such as stdout or stderr. With a PTY the terminal stream may combine them.}
+                offset: {type: integer, format: int64, minimum: 0}
+                data: {type: string, contentEncoding: base64}
     Ticket:
       type: object
       properties:
