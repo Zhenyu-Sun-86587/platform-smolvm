@@ -2,6 +2,7 @@ package nodegateway
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"sandbox-platform/internal/nodeproto"
@@ -22,6 +23,10 @@ func (s *Server) registerSavedFiles(mux *http.ServeMux) {
 			return backupSource{}, err
 		}
 		file, size, err := route.Worker.OpenSavedFiles(ctx, in)
+		var fault *rt.Error
+		if errors.As(err, &fault) && nodeproto.SavedFileFault(fault.Code) {
+			return backupSource{}, &nodeproto.Failure{Code: fault.Code}
+		}
 		return backupSource{file: file, size: size}, err
 	})
 }
