@@ -72,8 +72,8 @@ func runGit(ctx context.Context, client gitcredentials.Client, args []string) er
 	}
 	env := os.Environ()
 	env = setenv(env, "GIT_TRACE_REDACT", "1")
-	env = setenv(env, "GIT_TRACE_CURL", "")
-	env = setenv(env, "GIT_CURL_VERBOSE", "")
+	env = unsetenv(env, "GIT_TRACE_CURL")
+	env = unsetenv(env, "GIT_CURL_VERBOSE")
 	keys := [][2]string{
 		{"credential.https://github.com.helper", ""},
 		{"credential.https://github.com.helper", "!" + shellQuote(self)},
@@ -151,7 +151,7 @@ func runGH(ctx context.Context, client gitcredentials.Client, args []string) err
 	}
 	env := setenv(os.Environ(), "GH_HOST", "github.com")
 	env = setenv(env, "GH_TOKEN", value.Password)
-	env = setenv(env, "GH_DEBUG", "")
+	env = unsetenv(env, "GH_DEBUG")
 	return replace("gh", args, env)
 }
 
@@ -164,6 +164,10 @@ func replace(program string, args, env []string) error {
 }
 
 func setenv(env []string, name, value string) []string {
+	return append(unsetenv(env, name), name+"="+value)
+}
+
+func unsetenv(env []string, name string) []string {
 	prefix := name + "="
 	out := env[:0]
 	for _, item := range env {
@@ -171,5 +175,5 @@ func setenv(env []string, name, value string) []string {
 			out = append(out, item)
 		}
 	}
-	return append(out, prefix+value)
+	return out
 }
