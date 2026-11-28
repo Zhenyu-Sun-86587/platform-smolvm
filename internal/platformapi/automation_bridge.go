@@ -27,7 +27,7 @@ func (s *Server) automationDevice(w http.ResponseWriter, r *http.Request, peer a
 	if err := enrollmentJSON(w, r, &input, 4096); err != nil {
 		return err
 	}
-	if input.Type != "file_read" && input.Type != "clipboard_png" && input.Type != "file_list" {
+	if input.Type != "file_read" && input.Type != "clipboard_png" {
 		return registry.ErrInvalid
 	}
 	p, err := s.automationActor(r.Context(), run.PrincipalID, run.CredentialID, run.MachineID)
