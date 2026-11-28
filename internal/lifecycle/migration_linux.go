@@ -141,11 +141,9 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 		if frozen, err := d.freezeMigrationBoot(ctx); err != nil {
 			return d.fail(ctx, err)
 		} else if frozen {
-			if err := d.save(ctx, rt.MigrationPreflightTarget); err != nil {
-				d.releaseMigrationBootEnvironment()
-				return err
-			}
-			return nil
+			// Leave the sealed reference to its TTL if the journal write
+			// returns an error after the commit outcome becomes uncertain.
+			return d.save(ctx, rt.MigrationPreflightTarget)
 		}
 		if err := d.worker(ctx, rt.MigrationPreflightTarget); err != nil {
 			return d.fail(ctx, err)

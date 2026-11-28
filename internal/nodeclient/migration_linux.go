@@ -123,7 +123,7 @@ func (m MigrationControl) transfer(ctx context.Context, wire nodeproto.Migration
 		selection.Captures = []wc.BackupCapture{{CaptureID: in.Hold.CaptureID, OperationID: details.CaptureOp, ManifestDigest: in.Hold.ManifestDigest}}
 	}
 	source := migrationSource{Adapter: m.Source, input: nodeproto.MigrationExport{Hold: migrationWire(rt.MigrationStepRequest{
-		Ticket: in.Ticket, Step: rt.MigrationHoldSource, Hold: in.Hold,
+		Ticket: in.Ticket, Step: rt.MigrationHoldSource, Hold: in.Hold, Network: in.Network,
 	})}}
 	pin, err := storage.PinClosure(ctx, source, selection, in.Ticket.Source.BundleDigest)
 	if err != nil {
