@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -75,6 +76,17 @@ func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v 
 			return resolved, err
 		}
 		resolved.TemplateID = manifest.TemplateID
+		if err := s.validateCapturedSpecEnvironment(ctx, manifest.Environment); err != nil {
+			return resolved, err
+		}
+		if manifest.Product != nil {
+			if err := manifest.Product.Validate(); err != nil {
+				return resolved, machineSpecError(err)
+			}
+			resolved.MachineSpec = lifecycle.JSON(struct {
+				Product *registry.MachineSpecCapture `json:"product_spec_capture"`
+			}{manifest.Product})
+		}
 	} else {
 		if !validChildName(v.Name) || v.Disposition != "" || v.OldStatePolicy != "" ||
 			v.VolumeRestorePolicy != "" && v.VolumeRestorePolicy != rt.RestoreExact && v.VolumeRestorePolicy != rt.RestoreCloneConflicts ||
@@ -91,6 +103,13 @@ func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v 
 		}
 		template, spec, err := s.vmRestoreConfiguration(ctx, item)
 		if err != nil {
+			return resolved, err
+		}
+		capturedEnvironment, err := environment.FromSpec(spec)
+		if err != nil {
+			return resolved, err
+		}
+		if err := s.validateCapturedSpecEnvironment(ctx, capturedEnvironment); err != nil {
 			return resolved, err
 		}
 		resolved.Kind, resolved.TemplateID, resolved.MachineSpec = rt.VMRestore, template, spec

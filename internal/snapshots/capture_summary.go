@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"sandbox-platform/internal/environment"
+	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 )
 
@@ -61,13 +62,14 @@ type captureMetadata struct {
 }
 
 type machineCaptureSpec struct {
-	TemplateID        string                     `json:"template_id"`
-	BootMode          rt.BootMode                `json:"boot_mode,omitempty"`
-	MemoryForkProfile string                     `json:"memory_fork_profile,omitempty"`
-	LiveComputeGrowth bool                       `json:"live_compute_growth,omitempty"`
-	Environment       *environment.Configuration `json:"environment,omitempty"`
-	Network           *rt.LaunchNetwork          `json:"network,omitempty"`
-	Resources         *capturedResources         `json:"resources,omitempty"`
+	TemplateID        string                       `json:"template_id"`
+	BootMode          rt.BootMode                  `json:"boot_mode,omitempty"`
+	MemoryForkProfile string                       `json:"memory_fork_profile,omitempty"`
+	LiveComputeGrowth bool                         `json:"live_compute_growth,omitempty"`
+	Environment       *environment.Configuration   `json:"environment,omitempty"`
+	Network           *rt.LaunchNetwork            `json:"network,omitempty"`
+	Resources         *capturedResources           `json:"resources,omitempty"`
+	Product           *registry.MachineSpecCapture `json:"product_spec_capture,omitempty"`
 }
 
 type capturedResources struct {
@@ -88,6 +90,11 @@ func CaptureSpec(raw json.RawMessage, templateID string, revision int64, capture
 	}
 	if spec.Environment != nil {
 		if err := spec.Environment.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if spec.Product != nil {
+		if err := spec.Product.Validate(); err != nil {
 			return nil, err
 		}
 	}
