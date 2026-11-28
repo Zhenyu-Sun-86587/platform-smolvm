@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"sandbox-platform/internal/config"
+	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/runtime/workerclient"
@@ -70,15 +71,16 @@ type Placement struct {
 }
 
 type Create struct {
-	Placement         *Placement        `json:"placement,omitempty"`
-	LifecyclePolicy   json.RawMessage   `json:"lifecycle_policy,omitempty"`
-	Name              string            `json:"name"`
-	TemplateID        string            `json:"template_id"`
-	RuntimeInstanceID string            `json:"runtime_instance_id,omitempty"`
-	BootMode          rt.BootMode       `json:"boot_mode,omitempty"`
-	MemoryForkProfile string            `json:"memory_fork_profile,omitempty"`
-	LiveComputeGrowth bool              `json:"live_compute_growth,omitempty"`
-	Network           *rt.LaunchNetwork `json:"network,omitempty"`
+	Placement         *Placement                 `json:"placement,omitempty"`
+	LifecyclePolicy   json.RawMessage            `json:"lifecycle_policy,omitempty"`
+	Environment       *environment.Configuration `json:"environment,omitempty"`
+	Name              string                     `json:"name"`
+	TemplateID        string                     `json:"template_id"`
+	RuntimeInstanceID string                     `json:"runtime_instance_id,omitempty"`
+	BootMode          rt.BootMode                `json:"boot_mode,omitempty"`
+	MemoryForkProfile string                     `json:"memory_fork_profile,omitempty"`
+	LiveComputeGrowth bool                       `json:"live_compute_growth,omitempty"`
+	Network           *rt.LaunchNetwork          `json:"network,omitempty"`
 	Resources         struct {
 		CPUs    uint8  `json:"cpu_count"`
 		Memory  uint32 `json:"memory_mib"`
@@ -954,9 +956,9 @@ func SaveAdopted(ctx context.Context, tx *sql.Tx, b registry.Binding, ts []tasks
 		if t.OriginTaskID == "" {
 			token = "observed:" + t.ID
 		}
-		inserted, err := tx.ExecContext(ctx, `INSERT INTO tasks(id,machine_id,binding_generation,task_namespace,guest_task_id,start_token,spec_hash,spec_json,state,exit_code,origin_machine_id,origin_task_id,observed_at,result_json)
-			VALUES(?,?,?,?,?,?,'','{}',?,?,NULLIF(?,''),NULLIF(?,''),?,?) ON CONFLICT(id) DO NOTHING`,
-			t.ID, b.MachineID, b.Generation, t.Namespace, t.ID, token, t.State, t.ExitCode, t.OriginMachineID, t.OriginTaskID, t.ObservedAt.UnixMilli(), string(JSON(t)))
+		inserted, err := tx.ExecContext(ctx, `INSERT INTO tasks(id,machine_id,binding_generation,task_namespace,guest_task_id,start_token,spec_hash,spec_json,state,exit_code,origin_machine_id,origin_task_id,observed_at,result_json,environment_revision)
+			VALUES(?,?,?,?,?,?,'','{}',?,?,NULLIF(?,''),NULLIF(?,''),?,?, (SELECT environment_revision FROM tasks WHERE machine_id=? AND id=?)) ON CONFLICT(id) DO NOTHING`,
+			t.ID, b.MachineID, b.Generation, t.Namespace, t.ID, token, t.State, t.ExitCode, t.OriginMachineID, t.OriginTaskID, t.ObservedAt.UnixMilli(), string(JSON(t)), t.OriginMachineID, t.OriginTaskID)
 		if err != nil {
 			return err
 		}

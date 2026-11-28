@@ -500,9 +500,16 @@ func (j *Job) completeStatePointTarget(ctx context.Context, control rt.StatePoin
 				if configuration != nil {
 					spec = configuration.RestoreMachineSpec()
 				}
-				if _, err := tx.ExecContext(ctx, `UPDATE machines SET spec_json=json_patch(
-					json_remove(spec_json,'$.live_compute_growth','$.network','$.resources'), ?) WHERE id=?`,
-					string(spec), j.Op.MachineID); err != nil {
+				// A captured environment is a complete config, including removed
+				// keys. Install it with a new local revision, keeping older captures
+				// without environment evidence compatible.
+				if _, err := tx.ExecContext(ctx, `UPDATE machines SET spec_json=CASE
+					WHEN ?3 OR json_type(?1,'$.environment')='object' THEN json_patch(
+						json_remove(spec_json,'$.live_compute_growth','$.network','$.resources','$.environment'),
+						json_set(?1,'$.environment',json_set(coalesce(json_extract(?1,'$.environment'),'{}'),
+							'$.revision',coalesce(json_extract(spec_json,'$.environment.revision'),1)+1)))
+					ELSE json_patch(json_remove(spec_json,'$.live_compute_growth','$.network','$.resources'),?1)
+					END WHERE id=?2`, string(spec), j.Op.MachineID, configuration != nil && configuration.EnvironmentObserved); err != nil {
 					return err
 				}
 				return j.recordStatePoint(ctx, tx, *rescue, rescue.RescueCaptureID, "rollback_rescue")

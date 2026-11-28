@@ -3,6 +3,7 @@ package platformapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -103,6 +104,10 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 	if err := check(admission); err != nil {
 		return err
 	}
+	resolved, err := s.resolveEnvironment(admission, mid, nil)
+	if err != nil {
+		return err
+	}
 	agent, err := worker.OpenScopedGuest(admission, lifecycle.WorkerExecution(b))
 	if err != nil {
 		return &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "the Worker could not open the current Guest Agent"}
@@ -111,7 +116,10 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 		_ = agent.Close()
 		return err
 	}
-	stream, err := execbridge.OpenManagedSSHD(admission, agent, userKey)
+	stream, err := execbridge.OpenManagedSSHD(admission, agent, userKey, resolved.Values)
+	if errors.Is(err, execbridge.ErrSSHEnvironment) {
+		return &lifecycle.Failure{Code: "ENVIRONMENT_SSH_VALUE_UNSUPPORTED", Message: err.Error()}
+	}
 	if errors.Is(err, rt.ErrUnsupported) {
 		return managedSSHCapability("MANAGED_SSH_AGENT_REQUIRED", "managed SSH requires a System Agent with bidirectional exec")
 	}
@@ -122,6 +130,7 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 	if err := check(admission); err != nil {
 		return err
 	}
+	w.Header().Set("X-Sandbox-Environment-Revision", fmt.Sprintf("%d/%d", resolved.Revision.Catalog, resolved.Revision.Machine))
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{managedSSHProtocol}})
 	if err != nil {
 		return nil

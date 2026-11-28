@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -20,6 +21,26 @@ type taskRequest struct {
 	tasks.Spec
 	TaskKey            string `json:"task_key,omitempty"`
 	ExpectedGeneration int64  `json:"expected_generation,omitempty"`
+}
+
+type taskView struct {
+	tasks.Task
+	EnvironmentRevision json.RawMessage `json:"environment_revision,omitempty"`
+}
+
+func writeStoredTask(w http.ResponseWriter, raw json.RawMessage, revision string) error {
+	if revision == "" {
+		return write(w, http.StatusOK, raw)
+	}
+	var receipt map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &receipt); err != nil {
+		return err
+	}
+	if receipt == nil {
+		return write(w, http.StatusOK, raw)
+	}
+	receipt["environment_revision"] = json.RawMessage(revision)
+	return write(w, http.StatusOK, receipt)
 }
 
 func (s *Server) taskRoutes() {
@@ -35,6 +56,9 @@ func (s *Server) taskRoutes() {
 		var v taskRequest
 		if err := decode(r, &v); err != nil {
 			return err
+		}
+		if err := environment.ValidateOverrides(v.Env); err != nil {
+			return environmentError(err)
 		}
 		if _, err := tasks.HashSpec(v.Spec); err != nil || len(v.TaskKey) > 512 {
 			return registry.ErrInvalid
@@ -54,27 +78,29 @@ func (s *Server) taskRoutes() {
 		if err := p.Authorize("read", id); err != nil {
 			return err
 		}
-		rows, err := s.DB.ReadDB().QueryContext(r.Context(), "SELECT result_json FROM tasks WHERE machine_id=? ORDER BY id", id)
+		rows, err := s.DB.ReadDB().QueryContext(r.Context(), "SELECT result_json,environment_revision FROM tasks WHERE machine_id=? ORDER BY id", id)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
-		out := []tasks.Task{}
+		out := []taskView{}
 		for rows.Next() {
 			var raw []byte
-			var t tasks.Task
-			if err = rows.Scan(&raw); err != nil {
+			var t taskView
+			var revision sql.NullString
+			if err = rows.Scan(&raw, &revision); err != nil {
 				return err
 			}
 			if err = json.Unmarshal(raw, &t); err != nil {
 				return err
 			}
+			t.EnvironmentRevision = json.RawMessage(revision.String)
 			out = append(out, t)
 		}
 		if err = rows.Err(); err != nil {
 			return err
 		}
-		return list(w, r, out, func(t tasks.Task) string { return t.ID })
+		return list(w, r, out, func(t taskView) string { return t.ID })
 	})
 	for _, suffix := range []string{"", "/output", "/cancel"} {
 		method := "GET "
@@ -86,7 +112,8 @@ func (s *Server) taskRoutes() {
 			var mid string
 			var gen int64
 			var raw []byte
-			err := s.DB.ReadDB().QueryRowContext(r.Context(), "SELECT machine_id,binding_generation,result_json FROM tasks WHERE id=?", id).Scan(&mid, &gen, &raw)
+			var revision sql.NullString
+			err := s.DB.ReadDB().QueryRowContext(r.Context(), "SELECT machine_id,binding_generation,result_json,environment_revision FROM tasks WHERE id=?", id).Scan(&mid, &gen, &raw, &revision)
 			if err != nil {
 				return err
 			}
@@ -123,7 +150,7 @@ func (s *Server) taskRoutes() {
 			}
 			if !readable {
 				if suffix == "" {
-					return write(w, 200, json.RawMessage(raw))
+					return writeStoredTask(w, raw, revision.String)
 				}
 				return &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "task output currently unavailable"}
 			}
@@ -151,7 +178,7 @@ func (s *Server) taskRoutes() {
 			res, err := s.Call(r.Context(), *m.CurrentBinding, req)
 			if err != nil {
 				if suffix == "" {
-					return write(w, 200, json.RawMessage(raw))
+					return writeStoredTask(w, raw, revision.String)
 				}
 				return err
 			}
@@ -163,7 +190,7 @@ func (s *Server) taskRoutes() {
 				if err = s.observeTask(r.Context(), m.CurrentBinding.ID, *res.Task); err != nil {
 					return err
 				}
-				return write(w, 200, res.Task)
+				return write(w, 200, taskView{Task: *res.Task, EnvironmentRevision: json.RawMessage(revision.String)})
 			}
 			o := res.Output
 			if o == nil {
@@ -203,14 +230,14 @@ func (s *Server) startTask(ctx context.Context, j *lifecycle.Job) error {
 		return err
 	}
 	id := "task_" + j.Op.ID[3:]
-	specHash, err := tasks.HashSpec(req.Spec)
+	requestSpecHash, err := tasks.HashSpec(req.Spec)
 	if err != nil {
 		return err
 	}
 	var priorID, priorHash string
 	err = s.DB.ReadDB().QueryRowContext(ctx, "SELECT id,spec_hash FROM tasks WHERE task_namespace=? AND start_token=?", j.Binding.TaskNamespace, req.TaskKey).Scan(&priorID, &priorHash)
 	if err == nil {
-		if priorHash != specHash {
+		if priorHash != requestSpecHash {
 			return registry.ErrIdempotency
 		}
 		if err := j.Stage(ctx, "guest_start", priorID); err != nil {
@@ -221,11 +248,21 @@ func (s *Server) startTask(ctx context.Context, j *lifecycle.Job) error {
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	resolved, err := s.resolveEnvironment(ctx, j.Op.MachineID, req.Env)
+	if err != nil {
+		return err
+	}
+	req.Env = resolved.Values
+	// Only the guest needs the hash of the process spec with resolved secrets.
+	specHash, err := tasks.HashSpec(req.Spec)
+	if err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	intent := tasks.Task{ID: id, MachineID: j.Op.MachineID, Generation: j.Binding.Generation, Namespace: j.Binding.TaskNamespace, State: "unknown", Reason: "awaiting_guest_receipt", CreatedAt: now, ObservedAt: now}
 	if err = j.StageApply(ctx, "guest_start", id, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO tasks(id,machine_id,binding_generation,task_namespace,guest_task_id,start_token,spec_hash,spec_json,state,observed_at,result_json)
-			VALUES(?,?,?,?,?,?,?,'{}','unknown',?,?)`, id, j.Op.MachineID, j.Binding.Generation, j.Binding.TaskNamespace, id, req.TaskKey, specHash, now.UnixMilli(), string(lifecycle.JSON(intent)))
+		_, err := tx.ExecContext(ctx, `INSERT INTO tasks(id,machine_id,binding_generation,task_namespace,guest_task_id,start_token,spec_hash,spec_json,state,observed_at,result_json,environment_revision)
+			VALUES(?,?,?,?,?,?,?,'{}','unknown',?,?,?)`, id, j.Op.MachineID, j.Binding.Generation, j.Binding.TaskNamespace, id, req.TaskKey, requestSpecHash, now.UnixMilli(), string(lifecycle.JSON(intent)), string(lifecycle.JSON(resolved.Revision)))
 		return err
 	}); err != nil {
 		return err
@@ -245,7 +282,7 @@ func (s *Server) startTask(ctx context.Context, j *lifecycle.Job) error {
 	if res.Task == nil || res.Task.ID != id || res.Task.Namespace != j.Binding.TaskNamespace || res.Task.MachineID != j.Op.MachineID || res.Task.Generation != j.Binding.Generation {
 		return errors.New("guest task identity mismatch")
 	}
-	return s.taskReceipt(ctx, j, req, specHash, *res.Task)
+	return s.taskReceipt(ctx, j, req, requestSpecHash, lifecycle.JSON(resolved.Revision), *res.Task)
 }
 func (s *Server) recoverTask(ctx context.Context, j *lifecycle.Job) error {
 	if j.Intent.Stage == "task_wake" && j.Op.State == registry.Dispatching {
@@ -267,7 +304,8 @@ func (s *Server) recoverTask(ctx context.Context, j *lifecycle.Job) error {
 	}
 	id := "task_" + j.Op.ID[3:]
 	var prior string
-	if err := s.DB.ReadDB().QueryRowContext(ctx, "SELECT id FROM tasks WHERE task_namespace=? AND start_token=? AND spec_hash=?", j.Binding.TaskNamespace, req.TaskKey, h).Scan(&prior); err == nil {
+	var revision sql.NullString
+	if err := s.DB.ReadDB().QueryRowContext(ctx, "SELECT id,environment_revision FROM tasks WHERE task_namespace=? AND start_token=? AND spec_hash=?", j.Binding.TaskNamespace, req.TaskKey, h).Scan(&prior, &revision); err == nil {
 		id = prior
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -279,10 +317,14 @@ func (s *Server) recoverTask(ctx context.Context, j *lifecycle.Job) error {
 	if res.Task == nil || res.Task.ID != id || res.Task.Namespace != j.Binding.TaskNamespace || res.Task.MachineID != j.Op.MachineID || res.Task.Generation != j.Binding.Generation {
 		return errors.New("guest task receipt not verified")
 	}
-	return s.taskReceipt(ctx, j, req, h, *res.Task)
+	return s.taskReceipt(ctx, j, req, h, json.RawMessage(revision.String), *res.Task)
 }
-func (s *Server) taskReceipt(ctx context.Context, j *lifecycle.Job, req taskRequest, specHash string, t tasks.Task) error {
-	return j.Done(ctx, registry.TransitionRequest{Effect: "applied", Result: lifecycle.JSON(map[string]string{"task_id": t.ID}), Apply: func(ctx context.Context, tx *sql.Tx) error {
+func (s *Server) taskReceipt(ctx context.Context, j *lifecycle.Job, req taskRequest, specHash string, revision json.RawMessage, t tasks.Task) error {
+	result := struct {
+		ID                  string          `json:"task_id"`
+		EnvironmentRevision json.RawMessage `json:"environment_revision,omitempty"`
+	}{t.ID, revision}
+	return j.Done(ctx, registry.TransitionRequest{Effect: "applied", Result: lifecycle.JSON(result), Apply: func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO tasks(id,machine_id,binding_generation,task_namespace,guest_task_id,start_token,spec_hash,spec_json,state,exit_code,observed_at,result_json)
  VALUES(?,?,?,?,?,?,?,'{}',?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,result_json=excluded.result_json,exit_code=excluded.exit_code,observed_at=excluded.observed_at WHERE tasks.task_namespace=excluded.task_namespace AND tasks.start_token=excluded.start_token AND tasks.spec_hash=excluded.spec_hash`, t.ID, j.Op.MachineID, j.Binding.Generation, t.Namespace, t.ID, req.TaskKey, specHash, t.State, t.ExitCode, t.ObservedAt.UnixMilli(), string(lifecycle.JSON(t)))
 		if err != nil {
