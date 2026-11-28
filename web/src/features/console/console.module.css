@@ -123,3 +123,44 @@
   .appGrid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) { .console > .toolbar { transition: none; } }
+
+.remoteDesktop.console > .toolbar {
+  position: relative;
+  inset: auto;
+  max-width: none;
+  border-radius: 0;
+  opacity: 1;
+}
+
+.desktopNotice {
+  position: absolute;
+  inset: auto 12px 12px 12px;
+  padding: 6px 10px;
+  width: fit-content;
+  max-width: calc(100% - 24px);
+  border: 1px solid #3f3f46;
+  border-radius: 6px;
+  background: #18171b;
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.dropPanel {
+  position: absolute;
+  z-index: 3;
+  inset: 12px 12px auto auto;
+  width: min(370px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid #3f3f46;
+  border-radius: 8px;
+  background: #18171b;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.dropTitle { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dropPanel ul { display: grid; gap: 8px; padding-inline-start: 18px; }
+.dropPanel small { display: block; color: #aaaab1; }
+.launcherModal[data-live="true"] .appGrid { grid-template-columns: repeat(auto-fit, minmax(86px, 1fr)); max-height: 55dvh; overflow: auto; }

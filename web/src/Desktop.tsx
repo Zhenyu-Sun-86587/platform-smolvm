@@ -1,192 +1,362 @@
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { ArrowLeft, Grid2X2, Monitor } from "lucide-react"
-import type { DesktopSession, Machine, Mutation, Service } from "../../sdk/typescript/src/index"
+import type { Mutation, Machine, Service } from "../../sdk/typescript/src/index"
+import { PlatformError, UnknownWriteError } from "../../sdk/typescript/src/errors"
 import type RFB from "@novnc/novnc"
 import { Callout, machinePowerState, str, time } from "./common"
 import { api, fixtureScene, segment, useCollection } from "./api"
 import { machineHref } from "./routes"
 import { Button } from "./ui"
 import { DesktopLauncher } from "./features/console/DesktopLauncher"
+import { bindViewerKeys, computer, releaseViewerOnExit } from "./features/console/desktop-connection"
+import type { ViewerSession } from "./features/console/desktop-connection"
+import { useDesktopDisplay } from "./features/console/useDesktopDisplay"
+import { useDesktopDrop } from "./features/console/useDesktopDrop"
 import styles from "./features/console/console.module.css"
 
 export default function Desktop(props: { machine: Machine; revision: number; embedded?: boolean }) {
   return fixtureScene ? <DesktopFixture machine={props.machine} scene={fixtureScene} /> : <RemoteDesktop {...props} />
 }
 
+function currentViewer(session: ViewerSession) {
+  return session.state === "active" && Date.parse(session.expires_at) > Date.now()
+}
+
 function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machine; revision: number; embedded?: boolean }) {
-  const base = "machines/" + segment(machine.machine_id)
+  const id = machine.machine_id
+  const base = "machines/" + segment(id)
+  const managed = String(machine.desktop_profile) === "computer-use-v1"
   const services = useCollection<Service>(base + "/services", revision)
-  const sessions = useCollection<DesktopSession>(base + "/desktop-sessions", revision)
-  const targets = services.items?.filter(item => item.protocol === "vnc" && item.enabled !== false && !item.public_host && !item.public_port) ?? []
+  const sessions = useCollection<ViewerSession>(base + "/desktop-sessions", revision)
+  const targets = services.items?.filter(item => item.protocol === "vnc" && item.enabled !== false && !item.public_host && !item.public_port &&
+    (!managed || item.guest_port === 5900)) ?? []
   const [selection, setSelection] = useState("")
   const target = targets.find(item => item.service_id === selection) ?? targets[0]
-  const [session, setSession] = useState<DesktopSession>()
+  const [session, setSession] = useState<ViewerSession>()
   const [connection, setConnection] = useState(0)
   const [state, setState] = useState("Disconnected")
   const [busy, setBusy] = useState(false)
-  const held = useRef(false)
-  const [closedSession, setClosedSession] = useState("")
-  const createIntent = useRef<{ key: string; intent: Mutation } | undefined>(undefined)
-  const [revoked, setRevoked] = useState(false)
   const [error, setError] = useState<unknown>()
   const [fields, setFields] = useState<string[]>([])
+  const [launcher, setLauncher] = useState(false)
+  const [guestClipboard, setGuestClipboard] = useState<string>()
+  const [clipboardNotice, setClipboardNotice] = useState("")
+  const [renewalNotice, setRenewalNotice] = useState("")
   const surface = useRef<HTMLDivElement>(null)
   const viewer = useRef<RFB | null>(null)
+  const lease = useRef<{ session: ViewerSession; epoch: string } | undefined>(undefined)
+  const createIntent = useRef<{ key: string; intent: Mutation } | undefined>(undefined)
+  const mounted = useRef(false)
+  const mutating = useRef(false)
+  const leaseId = session?.desktop_session_id
+  const connecting = state === "Connecting"
+  const connected = state === "Connected"
+  const otherViewer = managed && sessions.items?.some(item => item.desktop_session_id !== leaseId &&
+    item.service_id === target?.service_id && item.binding_generation === machine.binding_generation && currentViewer(item))
+  const canReconnect = Boolean(session && session.service_id === target?.service_id && currentViewer(session))
+  const { display, resizeError } = useDesktopDisplay(id, connected && managed ? session : undefined, surface)
+  const { drop, dragOver, panel } = useDesktopDrop(id, connected && managed ? session : undefined)
 
-  const reusable = sessions.items?.find(item => item.service_id === target?.service_id && item.state === "active" &&
-    item.desktop_session_id !== closedSession && item.binding_id === machine.binding?.binding_id &&
-    item.binding_generation === machine.binding_generation && item.execution_epoch === machine.binding?.execution_epoch &&
-    Date.parse(item.expires_at) > Date.now())
-  const sessionMatches = session && session.service_id === target?.service_id &&
-    session.binding_id === machine.binding?.binding_id && session.binding_generation === machine.binding_generation &&
-    session.state === "active" && !revoked && Date.parse(session.expires_at) > Date.now()
+  const disconnect = useCallback((reason: string) => {
+    setConnection(0)
+    setState(reason)
+    setFields([])
+    setLauncher(false)
+    setGuestClipboard(undefined)
+    setClipboardNotice("")
+    setRenewalNotice("")
+  }, [])
+
+  function openSession(next: ViewerSession, epoch: string) {
+    lease.current = { session: next, epoch }
+    setSession(next)
+    setConnection(value => value + 1)
+    setState("Connecting")
+  }
 
   async function connect() {
-    if (!target || held.current) return
-    held.current = true
+    if (!target || mutating.current) return
+    mutating.current = true
     setBusy(true)
     setError(undefined)
     try {
-      let next = sessionMatches && session.execution_epoch === machine.binding?.execution_epoch ? session : reusable
-      if (!next) {
-        const key = JSON.stringify([machine.machine_id, machine.binding_generation, machine.revision, target.service_id, target.revision])
-        const intent = createIntent.current?.key === key ? createIntent.current.intent : await api.intent()
-        createIntent.current = { key, intent }
-        next = await api.createDesktopSession(machine.machine_id, target.service_id, undefined, {
-          revision: machine.revision, generation: machine.binding_generation, intent,
-        })
-        createIntent.current = undefined
+      if (canReconnect && lease.current) {
+        openSession(lease.current.session, lease.current.epoch)
+        return
       }
-      setSession(next)
-      setRevoked(false)
-      setConnection(value => value + 1)
-    } catch (err) {
-      setError(err)
+      const latest = await api.getMachine(id)
+      if (!mounted.current) return
+      const key = JSON.stringify([id, latest.binding_generation, latest.revision, target.service_id, target.revision])
+      const intent = createIntent.current?.key === key ? createIntent.current.intent : await api.intent()
+      createIntent.current = { key, intent }
+      const next = await api.createDesktopSession(id, target.service_id, undefined, {
+        revision: latest.revision, generation: latest.binding_generation, intent,
+      })
+      createIntent.current = undefined
+      if (!mounted.current) {
+        void releaseViewerOnExit(next.desktop_session_id, intent.epoch)
+        return
+      }
+      if (lease.current && lease.current.session.desktop_session_id !== next.desktop_session_id) {
+        void releaseViewerOnExit(lease.current.session.desktop_session_id, lease.current.epoch)
+      }
+      openSession(next, intent.epoch)
+    } catch (problem) {
+      if (!(problem instanceof UnknownWriteError)) createIntent.current = undefined
+      if (mounted.current) setError(problem)
     } finally {
-      held.current = false
-      setBusy(false)
+      mutating.current = false
+      if (mounted.current) setBusy(false)
     }
   }
 
   async function close() {
-    const current = session ?? reusable
-    if (!current || held.current) return
-    held.current = true
+    if (!leaseId || mutating.current) return
+    mutating.current = true
     setBusy(true)
+    setError(undefined)
+    disconnect("Session closed")
     try {
-      await api.closeDesktopSession(current.desktop_session_id)
-      setClosedSession(current.desktop_session_id)
+      await api.closeDesktopSession(leaseId)
+      lease.current = undefined
       setSession(undefined)
-      setConnection(0)
-      setFields([])
-      setError(undefined)
-      setState("Session closed")
-    } catch (err) {
-      setError(err)
+    } catch (problem) {
+      setError(problem)
     } finally {
-      held.current = false
+      mutating.current = false
       setBusy(false)
     }
   }
 
   useEffect(() => {
-    if (!session || revoked) return
-    const expires = Date.parse(session.expires_at)
-    const expire = () => {
-      setConnection(0)
-      setFields([])
-      setState("Session expired")
-      setRevoked(true)
+    mounted.current = true
+    function exit() {
+      mounted.current = false
+      viewer.current?.disconnect()
+      const active = lease.current
+      lease.current = undefined
+      if (active) void releaseViewerOnExit(active.session.desktop_session_id, active.epoch)
     }
-    const timer = window.setTimeout(expire, Math.max(0, expires - Date.now()))
-    return () => clearTimeout(timer)
-  }, [session, revoked])
+    function restore() {
+      mounted.current = true
+      if (!lease.current) {
+        setSession(undefined)
+        disconnect("Disconnected")
+      }
+    }
+    window.addEventListener("pagehide", exit)
+    window.addEventListener("pageshow", restore)
+    return () => {
+      exit()
+      window.removeEventListener("pagehide", exit)
+      window.removeEventListener("pageshow", restore)
+    }
+  }, [disconnect])
 
   useEffect(() => {
-    if (!session || !connection || revoked) return
-    const listed = sessions.items?.find(item => item.desktop_session_id === session.desktop_session_id)
-    const laterEpoch = (machine.binding?.execution_epoch ?? 0) > session.execution_epoch
-    if (!sessionMatches || laterEpoch || listed && listed.state !== "active") {
-      setConnection(0)
-      setFields([])
-      setState("Session no longer current")
-      setRevoked(true)
+    if (!leaseId) return
+    const request = new AbortController()
+    let timer: number | undefined
+    let renewal: Mutation | undefined
+    let retryRenewAt = 0
+    let nextRenewAt = Date.now() + 300_000
+    let knownExpiry = Date.parse(lease.current?.session.expires_at ?? "")
+    const observe = (remote: ViewerSession) => {
+      const active = lease.current
+      if (!active || active.session.desktop_session_id !== leaseId || request.signal.aborted) return false
+      if (!currentViewer(remote)) {
+        const reason = remote.end_reason === "taken_over" ? "Another viewer took over"
+          : Date.parse(remote.expires_at) <= Date.now() ? "Session expired" : "Session ended"
+        lease.current = undefined
+        setSession(undefined)
+        disconnect(reason)
+        return false
+      }
+      if (remote.revision !== active.session.revision || remote.expires_at !== active.session.expires_at) {
+        lease.current = { session: remote, epoch: active.epoch }
+        setSession(remote)
+      }
+      const expiry = Date.parse(remote.expires_at)
+      if (expiry > knownExpiry) {
+        renewal = undefined
+        nextRenewAt = Date.now() + Math.min(300_000, Math.max(1000, (expiry - Date.now()) / 2))
+        setRenewalNotice("")
+      }
+      knownExpiry = expiry
+      return true
     }
-  }, [session, connection, revoked, sessionMatches, machine.binding?.execution_epoch, sessions.items])
+    async function watch() {
+      if (request.signal.aborted || !lease.current) return
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(6000)])
+      try {
+        const remote = await computer.viewer(leaseId!, signal)
+        if (!observe(remote)) return
+        const due = Math.min(knownExpiry - 60_000, nextRenewAt)
+        if (connected && Date.now() >= due && Date.now() >= retryRenewAt) {
+          try {
+            renewal ??= await api.intent(signal)
+            const renewed = await computer.renewViewer(leaseId!, { intent: renewal, signal })
+            if (!observe(renewed)) return
+            renewal = undefined
+            nextRenewAt = Date.now() + Math.min(300_000, Math.max(1000, (knownExpiry - Date.now()) / 2))
+            setRenewalNotice("")
+          } catch (problem) {
+            if (request.signal.aborted) return
+            if (!(problem instanceof UnknownWriteError)) renewal = undefined
+            retryRenewAt = Date.now() + 5000
+            setRenewalNotice("Could not renew the viewer. Retrying.")
+          }
+        }
+      } catch (problem) {
+        if (request.signal.aborted) return
+        if (knownExpiry <= Date.now() || problem instanceof PlatformError && [403, 404].includes(problem.status)) {
+          lease.current = undefined
+          setSession(undefined)
+          disconnect(knownExpiry <= Date.now() ? "Session expired" : "Session ended")
+          return
+        }
+      }
+      if (!request.signal.aborted) timer = window.setTimeout(watch, 2500)
+    }
+    void watch()
+    return () => { request.abort(); clearTimeout(timer) }
+  }, [leaseId, connected, disconnect])
 
   useEffect(() => {
-    if (!session || connection === 0 || !surface.current) return
+    if (!session || !leaseId) return
+    const later = machine.binding_generation > session.binding_generation ||
+      machine.binding_generation === session.binding_generation && (machine.binding?.execution_epoch ?? 0) > session.execution_epoch
+    if (later) {
+      if (lease.current) void releaseViewerOnExit(leaseId, lease.current.epoch)
+      lease.current = undefined
+      setSession(undefined)
+      disconnect("Machine execution changed")
+    }
+  }, [session, leaseId, machine.binding_generation, machine.binding?.execution_epoch, disconnect])
+
+  useEffect(() => {
+    if (!leaseId || !connection || !surface.current) return
     const target = surface.current
-    const cancel = new AbortController()
+    const request = new AbortController()
+    let closing = false
     let socket: WebSocket | undefined
     let rfb: RFB | undefined
-    setFields([])
-    setState("Connecting")
+    let unbind: (() => void) | undefined
     void (async () => {
       try {
-        const {default: Viewer} = await import("@novnc/novnc")
-        socket = await api.desktopSocket(session.desktop_session_id, cancel.signal)
-        if (cancel.signal.aborted) { socket.close(); return }
+        const { default: Viewer } = await import("@novnc/novnc")
+        socket = await api.desktopSocket(leaseId, request.signal)
+        if (request.signal.aborted) { socket.close(); return }
         rfb = new Viewer(target, socket)
         viewer.current = rfb
         rfb.scaleViewport = true
-        rfb.addEventListener("connect", () => { if (!cancel.signal.aborted) setState("Connected") })
-        rfb.addEventListener("disconnect", event => {
-          if (cancel.signal.aborted) return
-          setState("Disconnected")
-          if (!(event as CustomEvent<{ clean?: boolean }>).detail?.clean) {
-            setError((previous: unknown) => previous ?? new Error("The desktop connection closed before it could continue."))
-          }
+        rfb.resizeSession = false
+        unbind = bindViewerKeys(target, rfb, managed ? () => setLauncher(true) : undefined)
+        rfb.addEventListener("connect", () => {
+          if (request.signal.aborted) return
+          setState("Connected")
+          rfb?.focus()
+        })
+        rfb.addEventListener("disconnect", () => {
+          if (!request.signal.aborted && !closing) disconnect("Disconnected")
         })
         rfb.addEventListener("securityfailure", () => {
-          if (!cancel.signal.aborted) setError(new Error("The VNC server rejected authentication."))
+          if (!request.signal.aborted) setError(new Error("The VNC server rejected authentication."))
         })
         rfb.addEventListener("credentialsrequired", event => {
-          if (cancel.signal.aborted) return
-          const kinds = (event as CustomEvent<{types: string[]}>).detail.types
+          if (request.signal.aborted) return
+          const kinds = (event as CustomEvent<{ types: string[] }>).detail.types
           setFields(kinds.filter(kind => ["username", "password", "target"].includes(kind)))
         })
-      } catch (err) {
-        if (!cancel.signal.aborted) { setError(err); setState("Disconnected") }
+        rfb.addEventListener("clipboard", event => {
+          if (request.signal.aborted) return
+          const text = (event as CustomEvent<{ text: string }>).detail.text
+          setGuestClipboard(text)
+          setClipboardNotice("Guest clipboard available")
+        })
+      } catch (problem) {
+        if (!request.signal.aborted) { setError(problem); disconnect("Disconnected") }
       }
     })()
     return () => {
-      cancel.abort()
+      closing = true
+      unbind?.()
       rfb?.disconnect()
+      request.abort()
       if (socket && socket.readyState < WebSocket.CLOSING) socket.close()
       viewer.current = null
     }
-  }, [session, connection])
+  }, [leaseId, connection, managed, disconnect])
 
-  const connecting = state === "Connecting"
-  const connected = state === "Connected"
-  return <div className={embedded ? styles.desktopEmbed : styles.console}>
-    <div className={styles.toolbar} data-visible={!connected && !connecting}>
+  const loadApps = useCallback((signal: AbortSignal) => computer.apps(id, signal), [id])
+  const startApp = useCallback((app: string, signal: AbortSignal) => {
+    if (!leaseId) throw new Error("Connect a desktop viewer before launching an app.")
+    return computer.launchViewerApp(leaseId, app, signal)
+  }, [leaseId])
+
+  useEffect(() => {
+    if (!connected || !managed || launcher) return
+    function shortcut(event: KeyboardEvent) {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "b") return
+      event.preventDefault()
+      setLauncher(true)
+    }
+    window.addEventListener("keydown", shortcut)
+    return () => window.removeEventListener("keydown", shortcut)
+  }, [connected, managed, launcher])
+
+  async function clipboard(direction: "guest" | "host") {
+    const current = viewer.current
+    try {
+      if (direction === "guest") {
+        const text = await navigator.clipboard.readText()
+        if (current && current === viewer.current) {
+          current.clipboardPasteFrom(text)
+          setClipboardNotice("Host clipboard sent to Guest")
+        }
+      } else if (guestClipboard !== undefined) {
+        await navigator.clipboard.writeText(guestClipboard)
+        setClipboardNotice("Guest clipboard copied to host")
+      }
+      current?.focus()
+    } catch {
+      setClipboardNotice("The browser did not grant clipboard access.")
+    }
+  }
+
+  return <div className={embedded ? styles.desktopEmbed : `${styles.console} ${styles.remoteDesktop}`}>
+    <div className={styles.toolbar} data-visible="true">
       <DesktopHeading machine={machine} embedded={embedded}/>
       <div className={styles.toolbarActions}>
         <span role="status">{state}</span>
-        {(session || reusable) && <Button onClick={() => void close()} disabled={busy} size="sm">End session</Button>}
+        {display && <span title={display.held ? "Guest resolution is fixed. The viewer scales to fit." : undefined}>
+          {display.width} × {display.height}{display.held && " · Held"}
+        </span>}
+        {connected && managed && <Button onClick={() => setLauncher(true)} size="sm"><Grid2X2 size={14}/> Launch apps</Button>}
+        {connected && <><Button size="sm" onClick={() => void clipboard("guest")}>Send host clipboard</Button>
+          <Button size="sm" disabled={guestClipboard === undefined} onClick={() => void clipboard("host")}>Copy Guest clipboard</Button></>}
+        {leaseId && <Button onClick={() => void close()} disabled={busy} size="sm">End session</Button>}
       </div>
     </div>
-    <div className={styles.surface}>
+    <div className={styles.surface} onDragOver={dragOver} onDrop={drop}>
       <div ref={surface} className={styles.desktopView} aria-label="Remote desktop" />
       {connecting && fields.length === 0 && error == null && <div className={styles.overlay}>
         <p className={styles.desktopStatus}>Starting desktop… (a sleeping machine may take a few seconds to wake)</p>
       </div>}
       {(!connecting && !connected || fields.length > 0 || error != null) && <div className={styles.overlay}><div className={styles.statusCard}>
-        <Callout error={error || services.error || sessions.error} />
+        <Callout error={error || services.error || sessions.error}/>
         <h2>{connecting ? "Connecting to desktop" : connected ? "Desktop connection" : "Connect to desktop"}</h2>
         <p>{services.items ? target ? `Machine ${machinePowerState(machine)}` : "No private VNC service is configured."
           : services.error ? "Could not load the machine services." : "Checking published services…"}</p>
-        {services.items && !target && <a href={machineHref(machine.machine_id, "networking")}>View networking</a>}
+        {services.items && !target && <a href={machineHref(id, "networking")}>View networking</a>}
         {targets.length > 1 && <label className="field"><span>VNC service</span>
           <select value={target?.service_id} disabled={busy || connecting || connected} onChange={event => setSelection(event.target.value)}>
             {targets.map(item => <option key={item.service_id} value={item.service_id}>{item.name}</option>)}
           </select>
         </label>}
-        {(session || reusable) && !revoked && <p>Expires {time((session ?? reusable)?.expires_at)}</p>}
-        {target && !connecting && !connected && <Button variant="primary" onClick={() => void connect()} disabled={busy || !sessions.items}>
-          {busy ? "Opening…" : sessionMatches || reusable ? "Reconnect" : "Connect"}
+        {session && <p>Expires {time(session.expires_at)}</p>}
+        {target && !connecting && !connected && <Button variant="primary" onClick={() => void connect()} disabled={busy}>
+          {busy ? "Opening…" : canReconnect ? "Reconnect" : otherViewer || state === "Another viewer took over" ? "Take over" : "Connect"}
         </Button>}
         {fields.length > 0 && <form onSubmit={event => {
           event.preventDefault()
@@ -200,7 +370,13 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
           <Button type="submit">Authenticate</Button>
         </form>}
       </div></div>}
+      {connected && (clipboardNotice || renewalNotice || resizeError != null) && <div className={styles.desktopNotice} role="status">
+        {[renewalNotice, resizeError != null ? "Guest resize failed. The viewer is scaling the current display." : "", clipboardNotice]
+          .filter(Boolean).join(" ")}
+      </div>}
+      {panel}
     </div>
+    {connected && managed && <DesktopLauncher open={launcher} onOpenChange={setLauncher} loadApps={loadApps} startApp={startApp}/>}
   </div>
 }
 
