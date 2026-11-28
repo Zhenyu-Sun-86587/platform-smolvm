@@ -7,8 +7,9 @@ import re
 import socket
 import struct
 import sys
+import time
 
-PORT = 610
+PORT = 6000
 MARKER = "SMOLVM_BOOT_ENVIRONMENT=1"
 REVISION = "SANDBOX_GUEST_BOOT_ENVIRONMENT_REVISION"
 VALID_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
@@ -28,7 +29,6 @@ def receive(connection, amount):
 
 def install(connection):
     connection.settimeout(15)
-    connection.sendall(b"SMOLBOOT1\n")
     (size,) = struct.unpack("!I", receive(connection, 4))
     if not 0 < size <= MAX_WIRE:
         raise ValueError()
@@ -72,16 +72,30 @@ def main():
     if MARKER not in [word.strip('"') for word in cmdline.split()]:
         return 0
     os.umask(0o077)
-    # Only the Host CID on this dedicated transport may provision startup.
+    # The regular System Agent starts after sysinit and then binds this same
+    # port. During provisioning, only Boot frames from the Host CID are accepted.
+    deadline = time.monotonic() + 70
     with socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM) as listener:
-        listener.settimeout(70)
         listener.bind((socket.VMADDR_CID_ANY, PORT))
         listener.listen(1)
-        connection, peer = listener.accept()
-        with connection:
-            if peer[0] != socket.VMADDR_CID_HOST:
-                raise PermissionError()
-            install(connection)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError()
+            listener.settimeout(remaining)
+            connection, peer = listener.accept()
+            with connection:
+                if peer[0] != socket.VMADDR_CID_HOST:
+                    continue
+                connection.settimeout(min(2, remaining))
+                try:
+                    connection.sendall(b"SMOLBOOT1\n")
+                    if receive(connection, 4) != b"ENV1":
+                        continue
+                except (EOFError, OSError):
+                    continue
+                install(connection)
+                break
     return 0
 
 
