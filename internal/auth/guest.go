@@ -20,6 +20,15 @@ const (
 	GuestExec   = "machine.exec"
 	GuestRead   = "machine.read"
 	GuestProxy  = "credential_proxy.use"
+	GuestList   = "machine.list"
+	GuestTask   = "machine.task"
+	GuestFiles  = "machine.files"
+	GuestDelete = "machine.delete"
+
+	GuestScopeTarget  = "target"
+	GuestScopeSelf    = "self"
+	GuestScopeCreated = "created"
+	GuestScopeBoth    = "self_and_created"
 )
 
 // AttestedGuestContext is supplied by the host side of the verified transport.
@@ -32,6 +41,8 @@ type AttestedGuestContext struct {
 	RuntimeObjectID   string `json:"-"`
 	IncarnationID     string `json:"-"`
 	ExecutionEpoch    int64  `json:"-"`
+	WorkerID          string `json:"-"`
+	Generation        int64  `json:"-"`
 }
 
 type GuestGrantSpec struct {
@@ -43,12 +54,15 @@ type GuestGrantSpec struct {
 	MaximumConcurrent int64       `json:"maximum_concurrent,omitempty"`
 	ProxyID           string      `json:"proxy_id,omitempty"`
 	Limits            GuestLimits `json:"limits,omitempty"`
+	Automatic         bool        `json:"automatic,omitempty"`
+	Scope             string      `json:"scope,omitempty"`
 }
 
 type GuestLimits struct {
-	MaximumChildren  int64               `json:"max_children,omitempty"`
-	MaximumMemoryMiB int64               `json:"max_total_memory_mib,omitempty"`
-	Create           *GuestCreateProfile `json:"create,omitempty"`
+	MaximumChildren   int64               `json:"max_children,omitempty"`
+	MaximumMemoryMiB  int64               `json:"max_total_memory_mib,omitempty"`
+	Create            *GuestCreateProfile `json:"create,omitempty"`
+	ChildIdentityUses int64               `json:"child_identity_uses,omitempty"`
 }
 
 type GuestCreateProfile struct {
@@ -62,14 +76,16 @@ type GuestCreateProfile struct {
 type GuestPrincipal struct {
 	ID, OwnerID, GrantID, CredentialID string
 	Action, Target, LimitsJSON         string
+	Scope, ReceiptOperation            string
+	Automatic                          bool
 	Revision, MaximumConcurrent        int64
 }
 
 func guestTarget(action, target string) bool {
 	switch action {
-	case GuestCreate:
+	case GuestCreate, GuestList:
 		return target == ""
-	case GuestFork, GuestExec, GuestRead:
+	case GuestFork, GuestExec, GuestRead, GuestTask, GuestFiles, GuestDelete:
 		return validMachineID(target)
 	case GuestProxy:
 		return config.ValidCredentialProxyID(target)
@@ -117,10 +133,22 @@ func (s *Service) CreateGuestGrantTx(ctx context.Context, tx *sql.Tx, owner Prin
 	if grant.Action == GuestProxy {
 		targetID = grant.ProxyID
 	}
+	if grant.Scope == "" {
+		grant.Scope = GuestScopeTarget
+	}
+	validTarget := guestTarget(grant.Action, targetID)
+	if grant.Scope != GuestScopeTarget {
+		validTarget = grant.Automatic && targetID == "" &&
+			(grant.Scope == GuestScopeSelf || grant.Scope == GuestScopeCreated || grant.Scope == GuestScopeBoth) &&
+			(guestTarget(grant.Action, grant.SourceMachineID) || grant.Action == GuestList)
+	}
+	if grant.Action == GuestList && (!grant.Automatic || grant.Scope == GuestScopeTarget) {
+		validTarget = false
+	}
 	if grant.MaximumConcurrent == 0 {
 		grant.MaximumConcurrent = 4
 	}
-	if !validMachineID(grant.SourceMachineID) || !guestTarget(grant.Action, targetID) ||
+	if !validMachineID(grant.SourceMachineID) || !validTarget ||
 		(grant.Action == GuestProxy && grant.TargetMachineID != "") || (grant.Action != GuestProxy && grant.ProxyID != "") ||
 		grant.MaximumUses < 1 || grant.MaximumConcurrent < 1 || grant.MaximumConcurrent > 64 || !grant.ExpiresAt.After(time.Now()) {
 		return "", registry.ErrInvalid
@@ -182,9 +210,9 @@ func (s *Service) CreateGuestGrantTx(ctx context.Context, tx *sql.Tx, owner Prin
 		proxy = grant.ProxyID
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO guest_grants
-		(id,source_machine_id,action,target_machine_id,expires_at,maximum_uses,revision,proxy_id,maximum_concurrent,limits_json)
-		VALUES(?,?,?,?,?,?,1,?,?,?)`, id, source, grant.Action, target, grant.ExpiresAt.UnixMilli(), grant.MaximumUses,
-		proxy, grant.MaximumConcurrent, string(limits)); err != nil {
+		(id,source_machine_id,action,target_machine_id,expires_at,maximum_uses,revision,proxy_id,maximum_concurrent,limits_json,automatic,scope)
+		VALUES(?,?,?,?,?,?,1,?,?,?,?,?)`, id, source, grant.Action, target, grant.ExpiresAt.UnixMilli(), grant.MaximumUses,
+		proxy, grant.MaximumConcurrent, string(limits), grant.Automatic, grant.Scope); err != nil {
 		return "", err
 	}
 	if err = registry.AppendEvent(ctx, tx, "auth", source, "", map[string]string{"action": "guest_grant_created", "grant_id": id}, true); err != nil {
@@ -195,11 +223,12 @@ func (s *Service) CreateGuestGrantTx(ctx context.Context, tx *sql.Tx, owner Prin
 
 const currentGuest = `m.id=? AND b.id=? AND b.runtime_instance_id=? AND b.runtime_bundle_id=?
 	AND b.runtime_instance_object_id=? AND b.incarnation_id=? AND b.execution_epoch=?
-	AND m.deleted_at IS NULL AND b.status='current' AND b.power_state='running'`
+	AND m.deleted_at IS NULL AND b.status='current' AND b.power_state='running' AND b.generation=m.binding_generation
+	AND (?=0 OR b.generation=?) AND (?='' OR (b.worker_id=? AND m.worker_id=?))`
 
 func (peer AttestedGuestContext) fields() []any {
 	return []any{peer.MachineID, peer.BindingID, peer.RuntimeInstanceID, peer.RuntimeBundleID,
-		peer.RuntimeObjectID, peer.IncarnationID, peer.ExecutionEpoch}
+		peer.RuntimeObjectID, peer.IncarnationID, peer.ExecutionEpoch, peer.Generation, peer.Generation, peer.WorkerID, peer.WorkerID, peer.WorkerID}
 }
 
 func (peer AttestedGuestContext) valid() bool {
@@ -230,36 +259,45 @@ func (s *Service) IssueGuestCredentialTx(ctx context.Context, tx *sql.Tx, owner 
 	if err := requireGrantOwner(ctx, tx, owner); err != nil {
 		return "", err
 	}
+	result, err := mintGuestCredential(ctx, tx, peer, grantID, owner.ID, "", ttl)
+	return result.Token, err
+}
+
+func mintGuestCredential(ctx context.Context, tx *sql.Tx, peer AttestedGuestContext, grantID, ownerID, operation string, ttl time.Duration) (GuestCredential, error) {
+	var result GuestCredential
 	var random [32]byte
 	if _, err := rand.Read(random[:]); err != nil {
-		return "", err
+		return result, err
 	}
 	secret := "sbg_" + base64.RawURLEncoding.EncodeToString(random[:])
 	id, err := registry.NewID("gc_")
 	if err != nil {
-		return "", err
+		return result, err
 	}
 	now := time.Now()
-	fields := append([]any{id, credentialDigest(secret), now.Add(ttl).UnixMilli(), grantID, owner.ID, now.UnixMilli()}, peer.fields()...)
-	result, err := tx.ExecContext(ctx, `INSERT INTO guest_credentials
-		(id,digest,grant_id,binding_id,runtime_instance_id,runtime_bundle_id,runtime_object_id,incarnation_id,execution_epoch,expires_at)
+	var expires int64
+	fields := append([]any{id, credentialDigest(secret), operation, now.Add(ttl).UnixMilli(), grantID, ownerID, now.UnixMilli(), operation}, peer.fields()...)
+	err = tx.QueryRowContext(ctx, `INSERT INTO guest_credentials
+		(id,digest,grant_id,binding_id,runtime_instance_id,runtime_bundle_id,runtime_object_id,incarnation_id,execution_epoch,
+			binding_generation,worker_id,receipt_operation_id,expires_at)
 		SELECT ?,?,g.id,b.id,b.runtime_instance_id,b.runtime_bundle_id,b.runtime_instance_object_id,
-			b.incarnation_id,b.execution_epoch,MIN(?,g.expires_at)
+			b.incarnation_id,b.execution_epoch,b.generation,b.worker_id,NULLIF(?,''),MIN(?,g.expires_at)
 		FROM guest_grants g JOIN guest_identities i ON i.machine_id=g.source_machine_id
 		JOIN principals p ON p.id=i.principal_id JOIN machines m ON m.id=i.machine_id
 		JOIN runtime_bindings b ON b.id=m.current_binding_id AND b.machine_id=m.id
 		WHERE g.id=? AND i.owner_principal_id=? AND g.expires_at>? AND g.revoked_at IS NULL
-			AND p.disabled=0 AND g.used_count<g.maximum_uses AND `+currentGuest, fields...)
-	if err != nil {
-		return "", err
+			AND p.disabled=0 AND (g.used_count<g.maximum_uses OR ?<>'') AND `+currentGuest+`
+		RETURNING expires_at`, fields...).Scan(&expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return result, ErrForbidden
 	}
-	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		return "", errors.Join(ErrForbidden, err)
+	if err != nil {
+		return result, err
 	}
 	if err := registry.AppendEvent(ctx, tx, "auth", peer.MachineID, "", map[string]string{"action": "guest_credential_issued", "grant_id": grantID, "credential_id": id}, true); err != nil {
-		return "", err
+		return result, err
 	}
-	return secret, nil
+	return GuestCredential{GrantID: grantID, Token: secret, ExpiresAt: time.UnixMilli(expires).UTC()}, nil
 }
 
 func (s *Service) RevokeGuestGrant(ctx context.Context, owner Principal, id string, revision int64) error {
@@ -341,9 +379,13 @@ func verifyGuestGrant(ctx context.Context, db interface {
 	if err != nil {
 		return p, err
 	}
-	if p.Action != action || p.Target != target {
-		return p, ErrForbidden
+	if p.Action != action || p.ReceiptOperation != "" {
+		return GuestPrincipal{}, ErrForbidden
 	}
+	if err := guestScopeAllows(ctx, db, peer, p, target); err != nil {
+		return GuestPrincipal{}, err
+	}
+	p.Target = target
 	return p, nil
 }
 
@@ -357,19 +399,21 @@ func verifyGuestCredential(ctx context.Context, db interface {
 	now := time.Now().UnixMilli()
 	fields := append([]any{credentialDigest(secret), now, now}, peer.fields()...)
 	err := db.QueryRowContext(ctx, `SELECT i.principal_id,i.owner_principal_id,g.id,c.id,g.action,
-		COALESCE(g.target_machine_id,g.proxy_id,''),g.revision,g.maximum_concurrent,g.limits_json
+		COALESCE(g.target_machine_id,g.proxy_id,''),g.revision,g.maximum_concurrent,g.limits_json,g.scope,g.automatic,COALESCE(c.receipt_operation_id,'')
 		FROM guest_credentials c JOIN guest_grants g ON g.id=c.grant_id
 		JOIN guest_identities i ON i.machine_id=g.source_machine_id
 		JOIN principals p ON p.id=i.principal_id JOIN machines m ON m.id=i.machine_id
 		JOIN runtime_bindings b ON b.id=m.current_binding_id AND b.machine_id=m.id
 		WHERE c.digest=? AND c.expires_at>? AND g.expires_at>? AND g.revoked_at IS NULL AND p.disabled=0
-			AND (g.target_machine_id IS NULL OR EXISTS (SELECT 1 FROM machines target
-				WHERE target.id=g.target_machine_id AND target.deleted_at IS NULL))
+			AND EXISTS (SELECT 1 FROM installation_owner owner JOIN principals op ON op.id=owner.principal_id
+				WHERE owner.singleton=1 AND owner.principal_id=i.owner_principal_id AND op.disabled=0)
 			AND c.binding_id=b.id AND c.runtime_instance_id=b.runtime_instance_id
 			AND c.runtime_bundle_id=b.runtime_bundle_id AND c.runtime_object_id=b.runtime_instance_object_id
-			AND c.incarnation_id=b.incarnation_id AND c.execution_epoch=b.execution_epoch AND `+currentGuest,
+			AND c.incarnation_id=b.incarnation_id AND c.execution_epoch=b.execution_epoch
+			AND (c.binding_generation=0 OR c.binding_generation=b.generation)
+			AND (c.worker_id='' OR c.worker_id=b.worker_id) AND `+currentGuest,
 		fields...).Scan(&p.ID, &p.OwnerID, &p.GrantID, &p.CredentialID, &p.Action, &p.Target,
-		&p.Revision, &p.MaximumConcurrent, &p.LimitsJSON)
+		&p.Revision, &p.MaximumConcurrent, &p.LimitsJSON, &p.Scope, &p.Automatic, &p.ReceiptOperation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrUnauthenticated
 	}
@@ -381,6 +425,10 @@ func verifyGuestCredential(ctx context.Context, db interface {
 
 func (grant GuestGrantSpec) validateLimits() error {
 	limits := grant.Limits
+	if limits.ChildIdentityUses < 0 || (limits.ChildIdentityUses > 0 &&
+		(!grant.Automatic || grant.Action != GuestCreate && grant.Action != GuestFork)) {
+		return registry.ErrInvalid
+	}
 	if grant.Action == GuestCreate || grant.Action == GuestFork {
 		if limits.MaximumChildren < 1 || limits.MaximumMemoryMiB < 1 {
 			return registry.ErrInvalid

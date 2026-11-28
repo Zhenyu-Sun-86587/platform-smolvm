@@ -72,24 +72,7 @@ func (s *Service) BeginGuestCall(ctx context.Context, peer AttestedGuestContext,
 		return authorized, nil, err
 	}
 	err = s.UseGuestGrant(ctx, peer, secret, action, target, func(tx *sql.Tx, guest GuestPrincipal) error {
-		if err := guestConcurrency(ctx, tx, guest); err != nil {
-			return err
-		}
-		if requestsPerMinute > 0 {
-			window := time.Now().Unix() / 60
-			outcome, err := tx.ExecContext(ctx, `INSERT INTO guest_proxy_rate VALUES(?,?,1)
-				ON CONFLICT(grant_id) DO UPDATE SET window=excluded.window,
-				uses=CASE WHEN window=excluded.window THEN uses+1 ELSE 1 END
-				WHERE window!=excluded.window OR uses<?`, guest.GrantID, window, requestsPerMinute)
-			if err != nil {
-				return err
-			}
-			if n, err := outcome.RowsAffected(); err != nil || n != 1 {
-				return errors.Join(ErrGuestQuota, err)
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO guest_call_leases VALUES(?,?,?)`, id, guest.GrantID,
-			time.Now().Add(ttl).UnixMilli()); err != nil {
+		if err := reserveGuestCall(ctx, tx, guest, id, ttl, requestsPerMinute); err != nil {
 			return err
 		}
 		authorized = guest
@@ -98,11 +81,66 @@ func (s *Service) BeginGuestCall(ctx context.Context, peer AttestedGuestContext,
 	if err != nil {
 		return GuestPrincipal{}, nil, err
 	}
-	return authorized, func() {
+	return authorized, s.releaseGuestCall(id), nil
+}
+
+// ReserveGuestMutationCallTx charges a stream reservation in the same
+// transaction as the caller's idempotency record.
+func (s *Service) ReserveGuestMutationCallTx(ctx context.Context, tx *sql.Tx, peer AttestedGuestContext, secret string,
+	admitted GuestPrincipal, ttl time.Duration) (func(), error) {
+	if ttl <= 0 || ttl > 5*time.Minute {
+		return nil, registry.ErrInvalid
+	}
+	caller, err := verifyGuestGrant(ctx, tx, peer, secret, admitted.Action, admitted.Target)
+	if err != nil {
+		return nil, err
+	}
+	if caller != admitted {
+		return nil, ErrForbidden
+	}
+	id, err := registry.NewID("gcall_")
+	if err != nil {
+		return nil, err
+	}
+	if err := consumeGuestUse(ctx, tx, caller); err != nil {
+		if errors.Is(err, ErrGuestQuota) {
+			return nil, errors.Join(ErrForbidden, err)
+		}
+		return nil, err
+	}
+	if err := reserveGuestCall(ctx, tx, caller, id, ttl, 0); err != nil {
+		return nil, err
+	}
+	return s.releaseGuestCall(id), nil
+}
+
+func reserveGuestCall(ctx context.Context, tx *sql.Tx, guest GuestPrincipal, id string, ttl time.Duration, requestsPerMinute int) error {
+	if err := guestConcurrency(ctx, tx, guest); err != nil {
+		return err
+	}
+	if requestsPerMinute > 0 {
+		window := time.Now().Unix() / 60
+		outcome, err := tx.ExecContext(ctx, `INSERT INTO guest_proxy_rate VALUES(?,?,1)
+			ON CONFLICT(grant_id) DO UPDATE SET window=excluded.window,
+			uses=CASE WHEN window=excluded.window THEN uses+1 ELSE 1 END
+			WHERE window!=excluded.window OR uses<?`, guest.GrantID, window, requestsPerMinute)
+		if err != nil {
+			return err
+		}
+		if n, err := outcome.RowsAffected(); err != nil || n != 1 {
+			return errors.Join(ErrGuestQuota, err)
+		}
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO guest_call_leases VALUES(?,?,?)`, id, guest.GrantID, time.Now().Add(ttl).UnixMilli())
+	return err
+}
+
+func (s *Service) releaseGuestCall(id string) func() {
+	return func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		_, _ = s.store.DB().ExecContext(cleanup, `DELETE FROM guest_call_leases WHERE id=?`, id)
-	}, nil
+	}
 }
 
 func (s *Service) AuthorizeGuestOperation(ctx context.Context, tx *sql.Tx, peer AttestedGuestContext, secret string,
@@ -121,18 +159,19 @@ func (s *Service) AuthorizeGuestOperation(ctx context.Context, tx *sql.Tx, peer 
 		}
 		return nil
 	}
-	var machineID string
-	switch op.Kind {
-	case "create":
-		if p.Action == GuestCreate {
-			machineID = op.MachineID
+	var children []string
+	switch {
+	case op.Kind == "create" && p.Action == GuestCreate:
+		children = []string{op.MachineID}
+	case op.Kind == "fork" && p.Action == GuestFork && p.Target == op.SourceMachineID && p.Automatic:
+		children = []string{op.MachineID}
+	case rt.IsNativeFork(op.Kind) && p.Action == GuestFork && p.Target == op.MachineID && (p.Automatic || len(op.Children) == 1):
+		for _, child := range op.Children {
+			children = append(children, child.MachineID)
 		}
-	case rt.IndependentFork:
-		if p.Action == GuestFork && p.Target == op.MachineID && len(op.Children) == 1 {
-			machineID = op.Children[0].MachineID
-		}
-	}
-	if machineID == "" || memoryMiB < 1 {
+	case (op.Kind == "delete" || op.Kind == "stop") && p.Action == GuestDelete && p.Target == op.MachineID:
+	case (op.Kind == "task_start" || op.Kind == "task_cancel") && p.Action == GuestTask && p.Target == op.MachineID:
+	default:
 		return ErrForbidden
 	}
 	if err := guestConcurrency(ctx, tx, p); err != nil {
@@ -141,24 +180,45 @@ func (s *Service) AuthorizeGuestOperation(ctx context.Context, tx *sql.Tx, peer 
 	if err := consumeGuestUse(ctx, tx, p); err != nil {
 		return err
 	}
-	limits, err := p.Limits()
-	if err != nil {
+	if p.Action == GuestCreate || p.Action == GuestFork {
+		limits, err := p.Limits()
+		if err != nil {
+			return err
+		}
+		var count, reserved int64
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(c.reserved_memory_mib),0)
+			FROM guest_created_machines c JOIN machines m ON m.id=c.machine_id WHERE c.owner_principal_id=?
+			AND c.creator_principal_id=? AND m.deleted_at IS NULL`, p.OwnerID, p.ID).Scan(&count, &reserved); err != nil {
+			return err
+		}
+		size := int64(len(children))
+		if size == 0 || memoryMiB < 1 || size > limits.MaximumChildren-count ||
+			reserved > limits.MaximumMemoryMiB || memoryMiB > (limits.MaximumMemoryMiB-reserved)/size {
+			return ErrGuestQuota
+		}
+		var expiry int64
+		if limits.ChildIdentityUses > 0 {
+			if err := tx.QueryRowContext(ctx, "SELECT expires_at FROM guest_grants WHERE id=?", p.GrantID).Scan(&expiry); err != nil {
+				return err
+			}
+		}
+		for _, machineID := range children {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO guest_created_machines VALUES(?,?,?,?)`, machineID, p.OwnerID, p.ID, memoryMiB); err != nil {
+				return err
+			}
+			if limits.ChildIdentityUses > 0 {
+				owner := Principal{ID: p.OwnerID, Scope: Scope{Access: AccessManage}}
+				if _, err := s.CreateGuestGrantTx(ctx, tx, owner, GuestGrantSpec{SourceMachineID: machineID,
+					Action: GuestRead, Scope: GuestScopeSelf, Automatic: true, MaximumUses: limits.ChildIdentityUses,
+					MaximumConcurrent: p.MaximumConcurrent, ExpiresAt: time.UnixMilli(expiry)}); err != nil {
+					return err
+				}
+			}
+
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO guest_operation_authority VALUES(?,?,?,?)`, op.ID, p.CredentialID, p.GrantID, p.Revision); err != nil {
 		return err
 	}
-	var children, memory int64
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(c.reserved_memory_mib),0)
-		FROM guest_created_machines c JOIN machines m ON m.id=c.machine_id WHERE c.owner_principal_id=?
-		AND c.creator_principal_id=? AND m.deleted_at IS NULL`, p.OwnerID, p.ID).Scan(&children, &memory); err != nil {
-		return err
-	}
-	if children >= limits.MaximumChildren || memoryMiB > limits.MaximumMemoryMiB || memory > limits.MaximumMemoryMiB-memoryMiB {
-		return ErrGuestQuota
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO guest_created_machines VALUES(?,?,?,?)`, machineID, p.OwnerID, p.ID, memoryMiB); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO guest_operation_authority VALUES(?,?,?,?)`, op.ID, p.CredentialID, p.GrantID, p.Revision); err != nil {
-		return err
-	}
-	return registry.AppendEvent(ctx, tx, "auth", machineID, op.ID, map[string]string{"action": p.Action, "grant_id": p.GrantID}, true)
+	return registry.AppendEvent(ctx, tx, "auth", op.MachineID, op.ID, map[string]string{"action": p.Action, "grant_id": p.GrantID}, true)
 }

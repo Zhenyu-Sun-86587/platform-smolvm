@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -165,7 +163,7 @@ func rootCommand() (*cobra.Command, *client) {
 	root.AddCommand(api.workers(), api.machines(), api.tasks(), api.operations(), api.snapshots(), api.volumes(), api.services(),
 		api.files(), api.leases(), api.desktops(), api.credentials(), api.templates(), api.settings(), api.lifecyclePolicy(), api.events(),
 		api.exec(), api.execs(), api.ssh(), api.sshConfig(), api.sshHostKey(), api.sshProxy(), api.portForward(),
-		api.login(), api.managedSSHProxy(), api.managedSSHHostKey(), missingSSHAlias())
+		api.login(), api.deviceLogout(), api.managedSSHProxy(), api.managedSSHHostKey(), missingSSHAlias())
 	profiles := api.list("runtime-profiles", "runtime-profiles", false)
 	profiles.Short = "List registered runtime profiles and bundle references"
 	networks := api.networks()
@@ -174,6 +172,7 @@ func rootCommand() (*cobra.Command, *client) {
 	}))
 	root.AddCommand(api.mcpCommand())
 	root.AddCommand(api.backups())
+	root.AddCommand(api.guestCommand())
 	registerLocalCommands(root)
 	root.AddCommand(api.profileStatus(), api.menuBarCommand())
 	api.addInteractiveShell(root)
@@ -200,26 +199,11 @@ func (c *client) setup() error {
 	if c.epoch != "" && c.key == "" || c.epoch == "" && c.key != "" {
 		return errors.New("provide --control-epoch and --idempotency-key together")
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if c.caFile != "" {
-		b, err := os.ReadFile(c.caFile)
-		if err != nil {
-			return err
-		}
-		roots, err := x509.SystemCertPool()
-		if err != nil {
-			return err
-		}
-		if !roots.AppendCertsFromPEM(b) {
-			return errors.New("CA file does not contain any certificates")
-		}
-		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	httpClient, err := platformHTTPClient(c.caFile)
+	if err != nil {
+		return err
 	}
-	c.base = base
-	c.http = &http.Client{
-		Transport:     transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	c.base, c.http = base, httpClient
 	return nil
 }
 

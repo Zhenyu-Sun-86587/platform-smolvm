@@ -18,6 +18,7 @@ import { machineHref, readRoute } from "./routes"
 import type { Route } from "./routes"
 import { memoryForkBackendLabel } from "./memory-fork"
 import { DetailDrawer, EmptyState, Skeleton } from "./ui"
+import { DeviceAuthorization } from "./features/settings/DeviceAuthorization"
 import "./style.css"
 
 const Desktop = lazy(() => import("./Desktop"))
@@ -40,7 +41,7 @@ type PlatformControl = Control & { runtime_ready?: boolean; principal?: { userna
 type GlobalRoute = Extract<Route, { action?: "new" }>
 type View = { at: Route; background: GlobalRoute }
 const isGlobal = (route: Route): route is GlobalRoute =>
-  route.page !== "machine" && route.page !== "terminal" && route.page !== "desktop"
+  route.page !== "machine" && route.page !== "terminal" && route.page !== "desktop" && route.page !== "authorize-device"
 const initialView = (): View => {
   const at = readRoute(location.hash || fixtureHash || "")
   return { at, background: isGlobal(at) ? at : machinesRoute }
@@ -251,6 +252,8 @@ function App() {
     {sessionError ? <button onClick={() => location.reload()}>Try again</button> : null}
   </section></main>
   if (auth === "signed_out") return <Login ready={() => { streamID.current = ""; setAuth("checking") }} />
+
+  if (at.page === "authorize-device") return <DeviceAuthorization key={at.id + at.code} id={at.id} code={at.code} />
 
   const signOut = () => {
     api.logout().then(() => {

@@ -366,6 +366,7 @@ func list[T any](w http.ResponseWriter, r *http.Request, items []T, id func(T) s
 	return write(w, 200, map[string]any{"items": items[pos:end], "next_cursor": next})
 }
 func (s *Server) routes() {
+	s.deviceAuthorizationRoutes()
 	s.workerRoutes()
 	s.backupRoutes()
 	s.mux.HandleFunc("POST /v1/auth/login", func(w http.ResponseWriter, r *http.Request) {

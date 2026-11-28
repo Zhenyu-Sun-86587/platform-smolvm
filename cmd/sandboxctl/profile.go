@@ -21,6 +21,7 @@ import (
 var profileNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
 type localProfile struct {
+	deviceProfile
 	Origin string `json:"origin"`
 	Token  string `json:"token"`
 	CAFile string `json:"ca_file,omitempty"`
@@ -136,9 +137,9 @@ func validPlatformToken(value string) bool {
 }
 
 func (c *client) login() *cobra.Command {
-	var stdin, noSSH, installSSH bool
+	var stdin, noSSH, installSSH, browser, noOpen bool
 	var sshConfig string
-	cmd := sub("login", "Save a local Platform profile and configure its SSH aliases", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
+	cmd := sub("login", "Authorize this device and save its Platform profile", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
 		if noSSH && cmd.Flags().Changed("install-ssh-config") && installSSH {
 			return errors.New("--no-ssh-config and --install-ssh-config are mutually exclusive")
 		}
@@ -148,6 +149,9 @@ func (c *client) login() *cobra.Command {
 		if cmd.Flags().Changed("token") {
 			return errors.New("read the token with --token-stdin or SANDBOX_TOKEN")
 		}
+		if browser && (stdin || c.token != "") {
+			return errors.New("--browser requires signing in without an API token")
+		}
 		if stdin {
 			raw, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 8194))
 			if err != nil {
@@ -155,33 +159,37 @@ func (c *client) login() *cobra.Command {
 			}
 			c.token = strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
 		}
-		if !stdin && c.token == "" && !c.jsonOutput {
-			if input, output, ok := commandTerminal(cmd); ok {
-				if err := c.promptLogin(cmd, newLineEditor(cmd.Context(), input, output), output); err != nil {
-					return err
-				}
-			}
-		}
-		if !validPlatformToken(c.token) {
-			return errors.New("provide one Platform API token via --token-stdin or SANDBOX_TOKEN")
+		_, _, interactive := commandTerminal(cmd)
+		useBrowser := !stdin && c.token == "" && (browser || interactive && !c.jsonOutput)
+		if !useBrowser && !validPlatformToken(c.token) {
+			return errors.New("use --browser for device authorization or provide one Platform API token via --token-stdin or SANDBOX_TOKEN")
 		}
 		dir, err := c.profileDirectory()
 		if err != nil {
 			return err
 		}
-		if existing, err := c.readProfile(); err == nil {
-			base, err := platformOrigin(c.origin)
-			if err != nil {
+		existing, err := c.readProfile()
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if useBrowser {
+			if existing.Origin != "" && !c.explicitOrigin {
+				c.origin = existing.Origin
+			}
+			if err := c.promptDeviceLoginOrigin(cmd); err != nil {
 				return err
 			}
-			if base.String() != existing.Origin {
-				return errors.New("this profile is bound to a different origin; choose a new profile name")
-			}
-			if c.caFile == "" {
-				c.caFile = existing.CAFile
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
+		}
+		base, err := platformOrigin(c.origin)
+		if err != nil {
 			return err
+		}
+		c.origin = base.String()
+		if existing.Origin != "" && c.origin != existing.Origin {
+			return errors.New("this profile is bound to a different origin; choose a new profile name")
+		}
+		if c.caFile == "" {
+			c.caFile = existing.CAFile
 		}
 		if c.caFile != "" {
 			c.caFile, err = filepath.Abs(c.caFile)
@@ -189,22 +197,38 @@ func (c *client) login() *cobra.Command {
 				return err
 			}
 		}
+		c.useProfiles = false
+		var device deviceProfile
+		if useBrowser {
+			if err := ensurePrivateDirectory(dir); err != nil {
+				return err
+			}
+			var previous string
+			if existing.DeviceID != "" {
+				previous = existing.Token
+			}
+			device, err = c.browserLogin(cmd, interactive && !noOpen, previous)
+			if err != nil {
+				return err
+			}
+		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), 15*time.Second)
 		defer cancel()
-		c.useProfiles = false
-		var control struct {
-			Epoch string `json:"control_epoch"`
+		if !useBrowser {
+			var control struct {
+				Epoch string `json:"control_epoch"`
+			}
+			if err := c.get(ctx, "control", &control); err != nil {
+				return err
+			}
+			if control.Epoch == "" {
+				return errors.New("Platform login response did not contain a control epoch")
+			}
+			if err := ensurePrivateDirectory(dir); err != nil {
+				return err
+			}
 		}
-		if err := c.get(ctx, "control", &control); err != nil {
-			return err
-		}
-		if control.Epoch == "" {
-			return errors.New("Platform login response did not contain a control epoch")
-		}
-		if err := ensurePrivateDirectory(dir); err != nil {
-			return err
-		}
-		profile := localProfile{Origin: c.origin, Token: c.token, CAFile: c.caFile}
+		profile := localProfile{deviceProfile: device, Origin: c.origin, Token: c.token, CAFile: c.caFile}
 		raw, err := json.Marshal(profile)
 		if err != nil {
 			return err
@@ -213,6 +237,11 @@ func (c *client) login() *cobra.Command {
 			return err
 		}
 		result := map[string]any{"profile": c.profileName, "origin": c.origin}
+		if device.DeviceID != "" {
+			result["device_id"] = device.DeviceID
+			result["credential_id"] = device.CredentialID
+			result["credential_expires_at"] = device.CredentialExpiresAt
+		}
 		if installSSH && !noSSH {
 			path, count, err := c.syncSSHAliases(ctx, true, sshConfig)
 			if err != nil {
@@ -223,6 +252,8 @@ func (c *client) login() *cobra.Command {
 		return c.print(cmd, result)
 	})
 	cmd.Flags().BoolVar(&stdin, "token-stdin", false, "Read one Platform API token from stdin")
+	cmd.Flags().BoolVar(&browser, "browser", false, "Wait for device approval even without an interactive terminal")
+	cmd.Flags().BoolVar(&noOpen, "no-open", false, "Print the approval URL without opening a browser")
 	cmd.Flags().BoolVar(&noSSH, "no-ssh-config", false, "Save the profile without installing OpenSSH aliases")
 	cmd.Flags().BoolVar(&installSSH, "install-ssh-config", true, "Install NAME.sandbox aliases in your OpenSSH configuration")
 	cmd.Flags().StringVar(&sshConfig, "ssh-config", "", "Override the OpenSSH configuration file")

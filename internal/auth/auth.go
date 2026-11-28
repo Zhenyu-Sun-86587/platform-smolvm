@@ -45,6 +45,7 @@ type Scope struct {
 type Principal struct {
 	ID           string `json:"principal_id"`
 	Username     string `json:"username"`
+	DeviceID     string `json:"device_id,omitempty"`
 	CredentialID string `json:"-"`
 	Scope        Scope  `json:"scope"`
 }
@@ -234,11 +235,12 @@ func (s *Service) authenticate(ctx context.Context, secret, kind string) (Princi
 	}
 	var p Principal
 	var scope string
-	err := s.store.ReadDB().QueryRowContext(ctx, `SELECT p.id, p.username, c.id, c.scope_json
+	err := s.store.ReadDB().QueryRowContext(ctx, `SELECT p.id, p.username, c.id, c.scope_json, COALESCE(d.id, '')
 		FROM credentials c JOIN principals p ON p.id = c.principal_id
+		LEFT JOIN devices d ON d.credential_id = c.id AND d.principal_id = p.id
 		WHERE c.kind = ? AND c.digest = ? AND p.disabled = 0 AND c.revoked_at IS NULL
 		AND (c.expires_at IS NULL OR c.expires_at > ?)`, kind, credentialDigest(secret), time.Now().UnixMilli()).
-		Scan(&p.ID, &p.Username, &p.CredentialID, &scope)
+		Scan(&p.ID, &p.Username, &p.CredentialID, &scope, &p.DeviceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, ErrUnauthenticated
 	}

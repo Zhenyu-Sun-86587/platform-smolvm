@@ -50,10 +50,11 @@ func (c *client) profileStatus() *cobra.Command {
 			return err
 		}
 		return c.print(cmd, struct {
+			deviceProfile
 			Name   string `json:"profile"`
 			Saved  bool   `json:"saved"`
 			Origin string `json:"origin,omitempty"`
-		}{c.profileName, err == nil, profile.Origin})
+		}{profile.deviceProfile, c.profileName, err == nil, profile.Origin})
 	}))
 	return profiles
 }

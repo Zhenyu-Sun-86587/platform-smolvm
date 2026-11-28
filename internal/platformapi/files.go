@@ -47,8 +47,14 @@ func nativeFileBinding(b registry.Binding) bool {
 }
 
 func (s *Server) openNativeFiles(ctx context.Context, p auth.Principal, b registry.Binding, adapter rt.Adapter, capability string) (*guestfiles.Session, error) {
+	return s.openNativeFilesWithAuthority(ctx, b, adapter, capability, func(ctx context.Context) error {
+		return s.CheckAccessPrincipal(ctx, p, b.MachineID)
+	})
+}
+
+func (s *Server) openNativeFilesWithAuthority(ctx context.Context, b registry.Binding, adapter rt.Adapter, capability string, check func(context.Context) error) (*guestfiles.Session, error) {
 	authorize := func(ctx context.Context) error {
-		if err := s.CheckAccessPrincipal(ctx, p, b.MachineID); err != nil {
+		if err := check(ctx); err != nil {
 			return err
 		}
 		m, err := s.DB.GetMachine(ctx, b.MachineID)
@@ -151,15 +157,20 @@ func (s *Server) downloadFile(w http.ResponseWriter, r *http.Request, p auth.Pri
 		}
 		defer session.Close()
 	}
+	return downloadFileResponse(w, func(dst *fileResponse) error {
+		if session != nil {
+			return session.Download(target, dst)
+		}
+		return adapter.DownloadFile(r.Context(), b.RuntimeName, target, dst)
+	})
+}
+
+func downloadFileResponse(w http.ResponseWriter, download func(*fileResponse) error) error {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", "attachment")
 	w.Header().Set("Content-Security-Policy", "sandbox")
 	dst := &fileResponse{w: w}
-	if session != nil {
-		err = session.Download(target, dst)
-	} else {
-		err = adapter.DownloadFile(r.Context(), b.RuntimeName, target, dst)
-	}
+	err := download(dst)
 	if err != nil && !dst.started {
 		w.Header().Del("Content-Disposition")
 	}
@@ -195,6 +206,18 @@ func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request, p auth.Princ
 	if err := p.Authorize(auth.ActionManage, machine); err != nil {
 		return err
 	}
+	return s.uploadFileWithAccess(w, r, p,
+		func(ctx context.Context) (registry.Binding, func(), error) { return s.Access(ctx, p, machine) },
+		func(ctx context.Context, b registry.Binding, adapter rt.Adapter) (*guestfiles.Session, error) {
+			return s.openNativeFiles(ctx, p, b, adapter, rt.FileWriteCapability)
+		}, nil)
+}
+
+func (s *Server) uploadFileWithAccess(w http.ResponseWriter, r *http.Request, p auth.Principal,
+	access func(context.Context) (registry.Binding, func(), error),
+	open func(context.Context, registry.Binding, rt.Adapter) (*guestfiles.Session, error),
+	admit func(context.Context, *sql.Tx) error) error {
+	machine := r.PathValue("machine")
 	target, err := guestPath(r, false)
 	if err != nil {
 		return err
@@ -242,6 +265,9 @@ func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request, p auth.Princ
 	var binding string
 	raw, replay, err := s.DB.Mutate(ctx, env, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 		binding, err = checkAccessRevision(ctx, tx, machine, env.ExpectedRevision, "")
+		if err == nil && admit != nil {
+			err = admit(ctx, tx)
+		}
 		return registry.MutationResult{Response: lifecycle.JSON(reservation)}, err
 	})
 	if err != nil {
@@ -273,7 +299,7 @@ func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request, p auth.Princ
 		_, _ = complete("failed_before_commit")
 		return err
 	}
-	b, release, err := s.Access(ctx, p, machine)
+	b, release, err := access(ctx)
 	if err != nil {
 		return failed(err)
 	}
@@ -286,7 +312,7 @@ func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request, p auth.Princ
 		return failed(err)
 	}
 	if nativeFileBinding(b) {
-		session, err := s.openNativeFiles(ctx, p, b, adapter, rt.FileWriteCapability)
+		session, err := open(ctx, b, adapter)
 		if err != nil {
 			return failed(err)
 		}

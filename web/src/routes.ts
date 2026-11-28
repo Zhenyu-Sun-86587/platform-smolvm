@@ -10,6 +10,7 @@ export type Route =
   | { page: "machine"; id: string; tab: string; openWeb?: boolean }
   | { page: "desktop"; id: string }
   | { page: "terminal"; id: string; execId?: string }
+  | { page: "authorize-device"; id: string; code: string }
 
 export const machineHref = (id: string, tab?: string) =>
   "#/machines/" + encodeURIComponent(id) + (tab ? "/" + encodeURIComponent(tab) : "")
@@ -26,6 +27,10 @@ export function readRoute(hash: string): Route {
       openWeb: tab === "networking" && new URLSearchParams(hash.split("?")[1]).get("open") === "web" }
     if (head === "terminal" && id) return { page: "terminal", id, execId: tab }
     if (head === "desktop" && id) return { page: "desktop", id }
+    if (head === "authorize-device" && id) {
+      const code = new URLSearchParams(hash.split("?")[1]).get("code")
+      if (code) return { page: "authorize-device", id, code }
+    }
     const action = new URLSearchParams(hash.split("?")[1]).get("action") === "new" ? "new" : undefined
     const page = pages.find(page => page === head)
     if (page) return { page, id, action }
