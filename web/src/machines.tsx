@@ -6,7 +6,8 @@ import {
   GitFork, Layers3, MapPin, MemoryStick, Plus, Search, Server, Smartphone, Terminal, Users, X,
 } from "lucide-react"
 import type { BootMode, Machine, MachineMetrics, Operation, Page, SystemMetrics } from "../../sdk/typescript/src/index"
-import { fixtureScene, metricAvailability, metricNumber } from "./api"
+import { fixtureScene, metricAvailability, metricNumber, useCollection } from "./api"
+import { MachineLabelFilter, machineLabelQuery } from "./features/machine-spec/MachineLabelFilter"
 import { Callout, label, machinePowerState, segment, time, useRemote } from "./common"
 import { terminalHref } from "./routes"
 import { ConnectDialog, hasManagedSSH, WorkspaceActions } from "./workspace-actions"
@@ -123,7 +124,7 @@ function useCreate(create: boolean | undefined, showFixture = false) {
   }
 }
 
-export function MachineList({ rows, error, actions, revision, defaultBoot, create }: Props) {
+export function MachineList({ rows: allRows, error: listError, actions, revision, defaultBoot, create }: Props) {
   const demo = Boolean(fixtureScene)
   const filteredRegions = ["02", "03", "04", "15", "19", "36", "41", "42", "43", "44"].includes(fixtureScene ?? "")
   const dialog = useCreate(create, true)
@@ -134,6 +135,10 @@ export function MachineList({ rows, error, actions, revision, defaultBoot, creat
   const [ownership, setOwnership] = useState("all")
   const [filter, setFilter] = useState<Filter | null>(fixtureScene === "15" ? "region" : fixtureScene === "19" ? "status" : null)
   const [page, setPage] = useState(0)
+  const [selectors, setSelectors] = useState<string[]>([])
+  const labels = useCollection<Machine>(selectors.length ? machineLabelQuery(selectors) : "", revision)
+  const rows = selectors.length ? labels.items : allRows
+  const error = selectors.length ? labels.error : listError
   const data = rows ?? []
   const allStates = ["running", "standby", "hibernated", "stopped", "unknown"]
   const states = Array.from(new Set([...allStates, ...data.map(machinePowerState)]))
@@ -150,7 +155,10 @@ export function MachineList({ rows, error, actions, revision, defaultBoot, creat
   const current = Math.min(lastPage, page)
   const selectFilter = (key: Filter) => (open: boolean) => setFilter(previous => open ? key : previous === key ? null : previous)
   const apply = (change: (value: string) => void) => (value: string) => { change(value); setPage(0) }
-  const clear = () => { setSearch(""); setStatus("all"); setRuntime("all"); setRegion("all"); setOwnership("all"); setPage(0) }
+  const clear = () => {
+    setSearch(""); setStatus("all"); setRuntime("all"); setRegion("all"); setOwnership("all"); setSelectors([]); setPage(0)
+  }
+  const filtered = data.length > 0 || selectors.length > 0
   const otherRegion = data.filter(machine => referenceRegion(machine) !== region).length
 
   return <>
@@ -178,6 +186,7 @@ export function MachineList({ rows, error, actions, revision, defaultBoot, creat
           onClick={() => selectFilter("search")(filter !== "search")}><Search size={15} /></button>
       </div>
     </div>
+    {!demo && <MachineLabelFilter selectors={selectors} onChange={values => { setSelectors(values); setPage(0) }} />}
     {filter === "search" && <form className={styles.search} onSubmit={event => { event.preventDefault(); setFilter(null) }}>
       <Search size={15} /><input value={search} placeholder="Search by name, ID, or template"
         aria-label="Search by name, ID, or template" autoFocus onChange={event => apply(setSearch)(event.target.value)}
@@ -189,9 +198,9 @@ export function MachineList({ rows, error, actions, revision, defaultBoot, creat
     <div className={styles.machineList}>
       {matching.slice(current * 10, current * 10 + 10).map(machine => <MachineCard key={machine.machine_id} machine={machine} actions={actions} revision={revision} />)}
       {!rows && !error && <div className={styles.skeleton} role="status" aria-label="Loading machines" />}
-      {rows && !matching.length && <EmptyState icon={<Server />} title={data.length ? "No matching machines" : "No machines yet"}
-        description={data.length ? "Change the filters to find machines." : "Create a machine from a local template to open your first workspace."}
-        action={<Button variant="secondary" onClick={data.length ? clear : dialog.show}>{data.length ? "Clear filters" : "New machine"}</Button>} />}
+      {rows && !matching.length && <EmptyState icon={<Server />} title={filtered ? "No matching machines" : "No machines yet"}
+        description={filtered ? "Change the filters to find machines." : "Create a machine from a local template to open your first workspace."}
+        action={<Button variant="secondary" onClick={filtered ? clear : dialog.show}>{filtered ? "Clear filters" : "New machine"}</Button>} />}
     </div>
     {lastPage > 0 && <div className={styles.pagination}>
       <span>{matching.length} machines</span><span>

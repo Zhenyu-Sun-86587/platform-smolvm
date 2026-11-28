@@ -3,9 +3,13 @@ import type { Machine, MachineNetwork, MachineResourceStatus, Page, ResourcePatc
 import type { SnapshotRecord } from "../../sdk/typescript/src/snapshot-versions"
 import { machine as machinePath, service, snapshot, task } from "../../sdk/typescript/src/index"
 import type { Actions } from "./main"
+import { MachineAgentSessions } from "./AgentSessions"
+import { AutomationsPage } from "./Automations"
 import { api, argv, bundleBound, Callout, Details, download, fullStateBlock, label, machinePowerState, networkModes, num, Section, segment, State, str, time, useRemote } from "./common"
 import { Cpu, HardDrive, MemoryStick, Moon, Layers3, Ellipsis, Globe2, Pencil } from "lucide-react"
 import styles from "./features/machine/detail.module.css"
+import { MachineBackups, MachineStorage } from "./features/machine/MachineBackups"
+import { MachineMigration } from "./features/machine/MachineMigration"
 import { MachineWebAddress, PreviewButton } from "./features/machine/MachineWebAddress"
 import { ResourceUsage } from "./features/machine/ResourceUsage"
 import { WorkspaceGuide } from "./features/machine/WorkspaceGuide"
@@ -22,12 +26,16 @@ import { memoryForkProfileLabel } from "./memory-fork"
 import { hasManagedSSH, hasVerifiedSSHHostKey, powerDialog, WorkspaceActions } from "./workspace-actions"
 import { Branches } from "./branches"
 import { SnapshotTransferStatus } from "./features/catalog/SnapshotTransferStatus"
+import { MachineSpecPanel } from "./features/machine-spec/MachineSpecPanel"
+import { rememberManagedSnapshot } from "./features/operations/OperationResults"
 const Terminal = lazy(() => import("./Terminal"))
 const Desktop = lazy(() => import("./Desktop"))
 
 type Context = { machine: Machine; actions: Actions; revision: number }
-const tabs = ["overview", "networking", "checkpoints", "backups", "forks", "automations", "files", "agents", "settings"]
-const aliases: Record<string, string> = { services: "networking", snapshots: "checkpoints", branches: "forks", tasks: "automations", activity: "settings" }
+const fixtureTabs = ["overview", "networking", "checkpoints", "backups", "forks", "automations", "files", "agents", "settings"]
+const liveTabs = ["overview", "files", "terminal", "networking", "agents", "automations", "tasks",
+  "spec", "checkpoints", "backups", "forks", "migration", "settings"]
+const aliases: Record<string, string> = { services: "networking", snapshots: "checkpoints", branches: "forks", activity: "settings" }
 const featureKeys = ["live_fork", "independent_clone", "clean_checkpoint", "active_recovery", "persistent_task", "automatic_idle"]
 const commandFields = [
   { name: "argv", label: "Command arguments (JSON array)", type: "textarea" as const, value: '["/bin/sh"]', required: true },
@@ -47,10 +55,15 @@ function FeatureStatus({ reason }: { reason?: string }) {
   return reason ? <p className="feature-status" role="status">{reason}</p> : null
 }
 
-export function MachineView({ tab, openWeb, ...context }: Context & { tab: string; openWeb?: boolean }) {
+export function MachineView({ tab, detailId, openWeb, savedFiles, ...context }: Context & {
+  tab: string; detailId?: string; openWeb?: boolean; savedFiles?: boolean
+}) {
   const { machine, actions } = context
   const base = machineHref(machine.machine_id)
-  const current = aliases[tab] ?? tab
+  const tabs = fixtureScene ? fixtureTabs : liveTabs
+  const legacyTask = tab === "automations" && detailId && !detailId.startsWith("job_")
+  const current = fixtureScene && tab === "tasks" ? "automations" :
+    !fixtureScene && legacyTask ? "tasks" : aliases[tab] ?? tab
   const selected = [...tabs, "desktop", "terminal"].includes(current) ? current : "overview"
   const navigation = useRef<HTMLElement>(null)
   useEffect(() => {
@@ -85,19 +98,37 @@ export function MachineView({ tab, openWeb, ...context }: Context & { tab: strin
         captureBlock={bundleBound(machine) ? checkpointBlocked(machine) :
           capabilityReason(machine, "clean_checkpoint") && capabilityReason(machine, "active_recovery")} />
     </header>
-    <nav ref={navigation} className={styles.tabs} aria-label="Machine sections">
+    <nav ref={navigation} className={styles.tabs} data-live={fixtureScene ? undefined : ""} aria-label="Machine sections">
       {tabs.map(item => <a aria-current={selected === item ? "page" : undefined} href={base + "/" + item} key={item}>{label(item)}</a>)}
     </nav>
     {machine.blocked_reasons?.length ? <div className="blockers">{machine.blocked_reasons.map(reason => <span key={reason}>{label(reason)}</span>)}</div> : null}
     <div className={styles.content} key={machine.machine_id}>
       {selected === "desktop" && (machine.desktop_profile === "software-vnc-v1" || machine.desktop_profile === "computer-use-v1") ? <Suspense fallback={<p role="status">Loading desktop…</p>}><Desktop machine={machine} revision={context.revision} embedded /></Suspense>
-        : selected === "terminal" ? <Execs {...context} />
-        : selected === "automations" ? <><Tasks {...context} initialTask={location.hash.split("/")[4]} /><details className={styles.more}><summary>Automatic machine lifecycle</summary><Activity {...context} policyOnly /></details></>
-        : selected === "files" ? <Files {...context} />
+        : selected === "terminal" ? <Execs {...context} initialExec={detailId} />
+        : selected === "automations" && !fixtureScene ? <>
+          <AutomationsPage machineId={machine.machine_id} revision={context.revision} selectedId={detailId} />
+          <a href={machineHref(machine.machine_id, "tasks")}>View persistent tasks</a>
+        </>
+        : selected === "tasks" || selected === "automations" ? <>
+          <Tasks key={detailId ?? ""} {...context} initialTask={detailId} />
+          <details className={styles.more}><summary>Automatic machine lifecycle</summary><Activity {...context} policyOnly /></details>
+        </>
+        : selected === "files" ? <Files key={savedFiles ? "saved" : "default"} {...context} initialSaved={savedFiles} />
+        : selected === "spec" ? <MachineSpecPanel {...context} />
         : selected === "networking" ? <Services {...context} openWeb={openWeb} />
         : selected === "forks" ? <Branches {...context} />
         : selected === "checkpoints" ? <Snapshots {...context} />
+        : selected === "backups" && !fixtureScene ? <>
+          <MachineBackups {...context} />
+          <MachineStorage {...context} />
+          <div className="actions">
+            <a href={machineHref(machine.machine_id, "files") + "?view=saved"}>Browse saved files</a>
+            <a href="#/backups">Platform backup policies</a>
+          </div>
+        </>
         : selected === "backups" ? <Backups />
+        : selected === "migration" ? <MachineMigration {...context} />
+        : selected === "agents" && !fixtureScene ? <MachineAgentSessions machineId={machine.machine_id} revision={context.revision} />
         : selected === "agents" ? <WorkspaceGuide label="Coding agents" title="Agent sessions"
           description="Agent session history is unavailable. Run a command in the guest and follow its output with persistent tasks."
           actions={<a className={styles.documentButton} href={base + "/automations"}>View persistent tasks</a>}
@@ -315,16 +346,16 @@ function MachineConfiguration({ machine, actions }: Context) {
   </>
 }
 
-type Exec = { exec_id: string; state?: string; revision?: number; exit_code?: number | null; tty?: boolean }
+type Exec = { exec_id: string; state?: string; revision?: number; exit_code?: number | null; tty?: boolean
+  source_device_id?: string; source_binding?: "bound" | "unbound" }
 type ExecResult = Exec & { output?: { stream: string; data: string }[]; next?: number; gap?: unknown; error?: string }
-function Execs({ machine, actions, revision }: Context) {
+function Execs({ machine, actions, revision, initialExec }: Context & { initialExec?: string }) {
   const path = machinePath(machine.machine_id) + "/execs"
   const execFields = commandFields.map(field => field.name === "cwd" && machine.boot_mode === "system" && bundleBound(machine)
     ? { ...field, value: "/" } : field)
   const sessions = useRemote<Page<Exec>>(path, revision)
-  const deepLink = location.hash.split("/")[4]
-  const [current, setCurrent] = useState<string | undefined>(deepLink)
-  useEffect(()=>setCurrent(deepLink),[deepLink])
+  const [current, setCurrent] = useState(initialExec)
+  useEffect(() => setCurrent(initialExec), [initialExec])
   const [result, setResult] = useState<ExecResult>()
   const open = () => actions.dialog({
     title: "Open terminal", fields: execFields,
@@ -347,6 +378,8 @@ function Execs({ machine, actions, revision }: Context) {
       {(sessions.data?.items ?? []).length === 0 ? <p className="empty">{sessions.error ? "" : sessions.data ? "No sessions yet." : "Loading sessions…"}</p> : <div className="rows">
         {sessions.data?.items.map(exec => <div className="row" key={exec.exec_id}>
           <code>{exec.exec_id}</code><State value={exec.state} /><span>{exec.exit_code == null ? "" : `Exit ${exec.exit_code}`}</span>
+          <span>Local bridge source {exec.source_device_id ? <code>{exec.source_device_id}</code> :
+            exec.source_binding === "unbound" ? "Unbound" : "Unknown"}</span>
           <a href={terminalHref(machine.machine_id, exec.exec_id)}>Attach</a>
           <button className="quiet-danger" onClick={() => actions.dialog({
             title: "Terminate session", destructive: true,
@@ -355,9 +388,12 @@ function Execs({ machine, actions, revision }: Context) {
         </div>)}
       </div>}
     </Section>
-    {current && <Section title="Terminal" actions={<button onClick={() => {setCurrent(undefined);location.hash="#/"+machinePath(machine.machine_id)+"/terminal"}}>Disconnect</button>}><Suspense fallback={<p className="empty">Loading terminal…</p>}><Terminal key={current} execId={current} machine={machine} embedded /></Suspense></Section>}
+    {current && <Section title="Terminal" actions={<button onClick={() => {
+      setCurrent(undefined)
+      location.hash = machineHref(machine.machine_id, "terminal")
+    }}>Disconnect</button>}><Suspense fallback={<p className="empty">Loading terminal…</p>}><Terminal key={current} execId={current} machine={machine} embedded /></Suspense></Section>}
     {result && <Section title="Command response">
-      <Details value={{ exec: result.exec_id, state: result.state, exit_code: result.exit_code, output_cursor: result.next, output_gap: result.gap, error: result.error }} />
+      <Details value={{ exec: result.exec_id, state: result.state, exit_code: result.exit_code, local_bridge_source: result.source_device_id ?? result.source_binding ?? "unknown", output_cursor: result.next, output_gap: result.gap, error: result.error }} />
       <pre className="record">{result.output?.map(entry => {
         const bytes = Uint8Array.from(atob(entry.data), char => char.charCodeAt(0))
         return new TextDecoder().decode(bytes)
@@ -505,12 +541,12 @@ export function Services({ machine, actions, revision, openWeb }: Context & { op
       {hasManagedSSH(machine) ? <p>Connect through the Guest Agent with <code>sandboxctl ssh {machine.machine_id}</code>.</p>
         : ssh && <p>Connect using your enrolled Guest SSH key.</p>}
     </section>
-    <MachineWebAddress machine={machine} services={list.items} openWeb={openWeb} servicesError={list.error} />
-    <section className={styles.networkGroup}>
+    <MachineWebAddress machine={machine} services={list.items} openWeb={openWeb} servicesError={list.error} actions={actions} revision={revision} />
+    {fixtureScene && <section className={styles.networkGroup}>
       <header><h2 className={styles.sectionTitle}>Custom domains</h2><a href="#/domains">View service domains →</a></header>
       <p>{hosts?.length ? "Platform-managed hostnames are listed under Ports." :
         list.items ? "No public service hostnames are assigned." : "Service hostnames are unavailable."}</p>
-    </section>
+    </section>}
     <section className={styles.networkGroup}><h2 className={styles.sectionTitle}>Ports</h2>
     <Callout error={list.error} /><Callout error={error} />
     {!list.items?.length && !list.error && <p className={styles.note} role="status">{list.items ? "No services published." : "Loading services…"}</p>}
@@ -559,18 +595,25 @@ function checkpointBlocked(machine: Machine) {
 function captureMachine(machine: Machine, actions: Actions, vm: boolean) {
   const clean = capabilityReason(machine, "clean_checkpoint")
   const recovery = capabilityReason(machine, "active_recovery")
+  const managedAvailable = !fixtureScene && vm && machinePowerState(machine) === "running"
   actions.dialog({
     title: vm ? "Capture VM checkpoint" : "Capture snapshot", submit: "Capture",
-    fields: [{ name: "label", label: "Label" }, ...(!vm ? [{
+    fields: [{ name: "label", label: "Label" }, ...(managedAvailable ? [{
+      name: "managed_automations", label: "Restore Automation jobs paused", type: "checkbox" as const,
+    }] : []), ...(!vm ? [{
       name: "purpose", label: "Purpose", value: clean ? "recovery" : "clone", options: [
         { value: "clone", label: "Clean clone", disabled: Boolean(clean) },
         { value: "recovery", label: "Recovery", disabled: Boolean(recovery) },
       ],
     }] : [])],
-    act: form => actions.mutate(machinePath(machine.machine_id) + "/snapshots", {
-      label: str(form, "label"), expected_generation: machine.binding_generation,
-      ...(vm ? { capture_mode: "vm" } : { purpose: str(form, "purpose") }),
-    }, { revision: machine.revision }),
+    act: async form => {
+      const managed = managedAvailable && form.has("managed_automations")
+      const operation = await actions.mutate(machinePath(machine.machine_id) + "/snapshots", {
+        label: str(form, "label"), expected_generation: machine.binding_generation,
+        ...(vm ? { capture_mode: "vm", ...(managed ? { managed_automations: true } : {}) } : { purpose: str(form, "purpose") }),
+      }, { revision: machine.revision })
+      return managed ? rememberManagedSnapshot(operation) : operation
+    },
   })
 }
 
@@ -620,7 +663,8 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
       const preferred = policies.includes("clone_conflicts") ? "clone_conflicts" : policies[0]
       actions.dialog({
         title: mode + " VM checkpoint", destructive: mode === "Rollback",
-        description: mode === "Rollback" ? "The Worker saves a rescue StatePoint before replacing this execution." : undefined,
+        description: mode === "Rollback" ? "The Worker saves a rescue StatePoint before replacing this execution."
+          : item.managed_automations ? `Restore ${item.captured_automations} paused Automation jobs. Restart a job to run it on the new machine.` : undefined,
         fields: [
           ...(mode === "Restore" ? [{ name: "name", label: "New machine name", required: true }] : []),
           ...(policies.length ? [{ name: "volume_policy", label: "Volume restore policy", value: preferred, options: policies.map(value => ({
@@ -628,10 +672,15 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
           })) }] : []),
         ],
         act: form => {
-          const body = { snapshot_id: item.snapshot_id, ...(preferred ? { volume_restore_policy: str(form, "volume_policy") } : {}) }
+          const body = preferred ? { volume_restore_policy: str(form, "volume_policy") } : {}
           if (mode === "Rollback" && machine) return actions.mutate(base + "/rollback",
-            { ...body, expected_generation: machine.binding_generation }, { revision: machine.revision })
-          return actions.mutate("restores", { ...body, name: str(form, "name") })
+            { snapshot_id: item.snapshot_id, ...body, expected_generation: machine.binding_generation }, { revision: machine.revision })
+          const version = item.snapshot_version
+          const reference = item.managed_automations && version
+            ? { from_snapshot: version.name + "@" + version.version }
+            : { snapshot_id: item.snapshot_id }
+          return actions.mutate("restores", { ...reference, ...body,
+            ...(item.managed_automations ? { managed_automations: true } : {}), name: str(form, "name") })
         },
       })
       return
@@ -658,9 +707,10 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
     const version = item.snapshot_version
     const remote = item.residency === "remote"
     const ready = item.state === "ready"
+    const managedVerified = !item.managed_automations || typeof item.captured_automations === "number"
     const vm = (item.capture_mode ?? item.capture_summary?.capture_mode) === "vm"
     const transfer = transfers[item.snapshot_id] ?? item.transfer_attempt_id
-    const choices = remote ? [] : vm ? (machine ? ["Rollback"] : []) : ["Export", "Verify", ...(machine ? ["Rollback"] : [])]
+    const choices = remote ? [] : vm ? (machine && !item.managed_automations ? ["Rollback"] : []) : ["Export", "Verify", ...(machine ? ["Rollback"] : [])]
     if (!vm && !version?.current) choices.push("Delete")
     if (ready && item.residency) choices.push(remote || item.residency === "both" ? "Unarchive" : "Archive")
     if (ready && item.residency === "both") choices.push("Archive")
@@ -670,15 +720,16 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
         <div><strong>{version?.name || item.label || item.snapshot_id}</strong>
           <small>{version ? `${version.version} · ${version.current ? "Current" : label(version.publication)} · ` : ""}{time(item.created_at)}</small></div>
         <State value={remote ? "archived" : item.state}/>
-        <span className="subtle">{vm ? "VM checkpoint" : (item.purpose === "clone" ? "Clean checkpoint" : "Recovery checkpoint") + " · " + item.task_content}</span>
+        <span className="subtle">{vm ? "VM checkpoint" : (item.purpose === "clone" ? "Clean checkpoint" : "Recovery checkpoint") + " · " + item.task_content}
+          {item.managed_automations && <small>Managed Automation · {managedVerified ? `${item.captured_automations} saved jobs` : "Saved job count unavailable"}</small>}</span>
         {!machine && item.source_machine_id && <a href={"#/machines/"+segment(item.source_machine_id)+"/snapshots"}>{machines?.find(m=>m.machine_id===item.source_machine_id)?.name??item.source_machine_id}</a>}
         <div className="actions">
-          <Button variant="outline" size="sm" disabled={!ready || remote || (!vm && item.task_content !== "clean")} onClick={() => modal("Restore", item)}>Restore</Button>
+          <Button variant="outline" size="sm" disabled={!ready || remote || !managedVerified || (!vm && item.task_content !== "clean")} onClick={() => modal("Restore", item)}>Restore</Button>
           {choices.length > 0 && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={"Snapshot actions for "+(version?.name || item.label || item.snapshot_id)}><Ellipsis/></Button></DropdownMenuTrigger>
             <DropdownMenuContent align="end">{choices.map(mode => <DropdownMenuItem key={mode} onSelect={() => modal(mode, item)}>{mode}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>}
         </div>
       </div>
-      {transfer && <SnapshotTransferStatus key={transfer} operation={transfer} />}
+      {transfer && <SnapshotTransferStatus key={transfer} operation={transfer} revision={revision} />}
       <details className="disclosure"><summary>Artifact details</summary><Details value={{
         snapshot_id: item.snapshot_id, bytes: item.size_bytes, sha256: item.sha256, provenance: item.provenance, vm_provenance: item.vm_provenance,
         closure_verified: item.closure_verified_at, restore_verified: item.restore_verified_at, residency: item.residency,

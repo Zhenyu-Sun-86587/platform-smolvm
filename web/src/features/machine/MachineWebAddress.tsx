@@ -3,6 +3,8 @@ import type { Machine, Service } from "../../../../sdk/typescript/src/index"
 import { service } from "../../../../sdk/typescript/src/index"
 import { api, Callout, useRemote } from "../../common"
 import { machineIngressPath, type MachineIngress } from "../../../../sdk/typescript/src/machine-ingress"
+import { fixtureScene } from "../../api"
+import type { Actions } from "../../main"
 import { IngressControls } from "./IngressControls"
 import { machineHref } from "../../routes"
 import { Button } from "../../daytona/button"
@@ -63,6 +65,12 @@ async function openPreview(path: string, origin: string, target: "_self" | "_bla
   try { form.submit() } finally { form.remove() }
 }
 
+export async function openMachineDomain(machineId: string, host: string) {
+  const origin = httpsOrigin("https://" + host)
+  if (!origin) throw new Error("The domain does not identify a valid HTTPS address.")
+  return openPreview(machineIngressPath(machineId) + "/preview-ticket?domain=" + encodeURIComponent(host), origin, "_blank")
+}
+
 export function PreviewButton({ item }: { item: Service }) {
   const origin = httpsOrigin(item.public_host ? "https://" + item.public_host : undefined)
   const preview = usePreview(item.machine_id, origin, item.enabled === false ? undefined : service(item.service_id) + "/preview-ticket")
@@ -71,12 +79,12 @@ export function PreviewButton({ item }: { item: Service }) {
     <Callout error={preview.error} /></>
 }
 
-export function MachineWebAddress({ machine, services, openWeb, servicesError }: {
-  machine: Machine; services?: Service[]; openWeb?: boolean; servicesError?: unknown
+export function MachineWebAddress({ machine, services, openWeb, servicesError, actions, revision = 0 }: {
+  machine: Machine; services?: Service[]; openWeb?: boolean; servicesError?: unknown; actions: Actions; revision?: number
 }) {
   const path = machineIngressPath(machine.machine_id)
-  const [revision, setRevision] = useState(0)
-  const ingress = useRemote<MachineIngress>(path, revision)
+  const [refreshCount, setRefreshCount] = useState(0)
+  const ingress = useRemote<MachineIngress>(path, revision + refreshCount)
   const origin = httpsOrigin(ingress.data?.default_https.url ?? machine.web_url)
   const [error, setError] = useState<unknown>()
   const [copied, setCopied] = useState("")
@@ -96,9 +104,9 @@ export function MachineWebAddress({ machine, services, openWeb, servicesError }:
     history.replaceState(history.state, "", path + (params.size ? "?" + params : ""))
     if (ready) void preview.open("_self")
   }, [openWeb, origin, services, servicesError, machine.machine_id, ingress.data, ingress.error, ready, preview.open])
-  const controls = ingress.data && <IngressControls key={machine.machine_id} machineID={machine.machine_id} state={ingress.data}
-    refresh={() => setRevision(value => value + 1)} openDomain={host =>
-      openPreview(path + "/preview-ticket?domain=" + encodeURIComponent(host), "https://" + host, "_blank")} />
+  const controls = ingress.data ? <IngressControls key={machine.machine_id} machineID={machine.machine_id} state={ingress.data}
+    actions={actions} refresh={() => setRefreshCount(value => value + 1)}
+    openDomain={host => openMachineDomain(machine.machine_id, host)} /> : !fixtureScene && <Callout error={ingress.error} />
   if (!origin) return <>{openWeb && <p className="subtle">This machine has no published web address.</p>}{controls}</>
   return <section aria-label="Machine web address">
     <h3>Machine web address</h3><p><code style={{overflowWrap:"anywhere"}}>{origin}</code></p>
