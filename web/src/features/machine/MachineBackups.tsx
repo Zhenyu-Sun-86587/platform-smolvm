@@ -39,7 +39,7 @@ export function MachineBackups({ machine, revision, actions }: Props) {
   function restore(backup: MachineBackup) {
     actions.dialog({
       title: "Restore backup on this machine",
-      description: backup.includes_ram ? "Replace the current machine state with its saved disks and RAM." :
+      description: backup.includes_ram ? "Replace the current machine state with its saved disks and RAM. Conflicting writable disks may be replaced with restored copies." :
         "Replace the current disks and cold-start the machine.",
       submit: "Restore", destructive: true,
       act: () => actions.mutate(root + "/" + encodeURIComponent(backup.backup_id) + "/restore", {

@@ -257,6 +257,16 @@ func TestM12MachineBackupScheduleAndPins(t *testing.T) {
 	if restore.Kind != rt.VMRollback || restore.MachineID != m12TestMachine || restore.BindingID != "m12-binding" {
 		t.Fatalf("restore did not reuse the original managed binding: %+v", restore)
 	}
+	var restoreRequest struct {
+		VolumeRestorePolicy rt.VolumeRestorePolicy `json:"volume_restore_policy"`
+	}
+	accepted, err := f.DB.GetOperation(ctx, restore.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(accepted.Request, &restoreRequest); err != nil || restoreRequest.VolumeRestorePolicy != rt.RestoreCloneConflicts {
+		t.Fatalf("restore must provision writers for the backed-up generations: %s (%v)", accepted.Request, err)
+	}
 	if _, err := f.DB.Cancel(ctx, restore.ID); err != nil {
 		t.Fatal(err)
 	}

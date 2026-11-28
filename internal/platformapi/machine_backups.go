@@ -251,7 +251,7 @@ func (s *Server) restoreMachineBackup(w http.ResponseWriter, r *http.Request, p 
 		VolumeRestorePolicy rt.VolumeRestorePolicy `json:"volume_restore_policy"`
 		MachineBackupID     string                 `json:"machine_backup_id"`
 		Confirm             bool                   `json:"confirm"`
-	}{item.SnapshotID, body.ExpectedGeneration, rt.RestoreExact, id, body.Confirm}
+	}{item.SnapshotID, body.ExpectedGeneration, rt.RestoreCloneConflicts, id, body.Confirm}
 	if err := s.backupOperationAdmission(r.Context(), envelope(r, p, request), machine, rt.VMRollback); err != nil {
 		return err
 	}
