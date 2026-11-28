@@ -31,6 +31,9 @@ func (s *Server) operationsRoutes() {
 			return err
 		}
 		raw, err := s.applyMutation(r, p, body, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+			if op.Kind == rt.MigrateMachine {
+				return s.migrationAction(ctx, tx, op, "retry", version)
+			}
 			if registry.IsSnapshotTransfer(op.Kind) {
 				accepted, err := s.DB.RetrySnapshotTransferTx(ctx, tx, op.ID, version, func(ctx context.Context, tx *sql.Tx) error {
 					return snapshots.RetryTransfer(ctx, tx, op.ID)
@@ -61,6 +64,17 @@ func (s *Server) operationsRoutes() {
 				return err
 			}
 			return s.mutate(w, r, p, body, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+				if op.Kind == rt.MigrateMachine {
+					var version int64
+					if r.Header.Get("If-Match") != "" {
+						var err error
+						version, err = revision(r)
+						if err != nil {
+							return registry.MutationResult{}, err
+						}
+					}
+					return s.migrationAction(ctx, tx, op, act, version)
+				}
 				step := registry.TransitionRequest{State: registry.Observing, Stage: "reconciling"}
 				if act == "reconcile" && op.State != registry.RecoveryRequired {
 					return registry.MutationResult{}, registry.ErrOperationState

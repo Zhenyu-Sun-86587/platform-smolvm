@@ -52,6 +52,9 @@ func (s *Store) BeginAccessWake(ctx context.Context, demand string, b Binding, e
 	if err := checkWorkerEntrance(ctx, tx, worker, "access"); err != nil {
 		return false, err
 	}
+	if err := checkMigrationAccess(ctx, tx, b.MachineID); err != nil {
+		return false, err
+	}
 	managed, err := placementWorkerManaged(ctx, tx, worker)
 	if err != nil || !managed {
 		return false, err
