@@ -267,7 +267,7 @@ func TestManagedAutomationSnapshotUsesFixedGateAndDefinitions(t *testing.T) {
 	child = drive(child.ID, nil)
 	job, err := automation.GetJob(ctx, db.ReadDB(), childJobID)
 	if err != nil || child.State != registry.Succeeded || !strings.Contains(string(child.Result), `"paused_automations":5`) ||
-		job.State != "paused" || job.Generation != 1 || job.RunID != "" || job.TaskID != "" || job.CredentialID != "" ||
+		job.State != "paused" || job.Generation != 1 || job.RunID != "" || job.TaskID != "" || job.CredentialID != background.CredentialID ||
 		job.Registrations[0].ProviderID != "" || job.Bindings[0].ConnectionID != "" || job.SourceDeviceID != background.SourceDeviceID {
 		t.Fatal("restored Job owns stale resources or has a different definition", child, job, err)
 	}

@@ -124,8 +124,8 @@ func (j *Job) disposeManagedSnapshot(ctx context.Context, ref rt.ExecutionRef, g
 
 func (j *Job) savePausedSnapshotAutomations(ctx context.Context, tx *sql.Tx, saved []capturedSnapshotAutomation) error {
 	for _, item := range saved {
+		// The opaque actor reference also supports verification of legacy source bindings.
 		job := pausedAutomation(j.Op.MachineID, item.Definition)
-		job.CredentialID = ""
 		for i := range job.Bindings {
 			job.Bindings[i].ConnectionID = ""
 		}
