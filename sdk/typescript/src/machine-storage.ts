@@ -37,6 +37,16 @@ export interface MachineBackup {
   failure?: { code?: string; message?: string }
 }
 
+export interface DiskBackupWriter {
+  device_id: string
+  role: string
+  volume_id?: string
+  generation_id: string
+  read_only: boolean
+  capacity_bytes: number
+  writable_head_id?: string
+}
+
 export interface BucketStorageStatus {
   backend: "file" | "bucket"
   status: string
@@ -45,6 +55,12 @@ export interface BucketStorageStatus {
   closure_digest?: string
   durability: string
   last_remote_commit?: string
+  remote_ref?: {
+    closure_digest: string
+    bundle_digest: string
+    reader_id: string
+    disk_generations: string[]
+  }
   unsynced: boolean
 }
 

@@ -49,6 +49,10 @@ for (const Client of [BrowserClient, NodeClient]) {
       ["GET", "/v1/automation-runs/arun_fixture", undefined, { id: "arun_fixture", state: "exited" }],
       ["GET", "/v1/automation-runs/arun_fixture/logs?stream=stderr&offset=4&limit=3&generation=2&task_id=task_fixture",
         undefined, { data_base64: "b2s=", start: 4, end: 6, next: 6, complete: true, gap: false, generation: 2, task_id: "task_fixture" }],
+      ["GET", "/v1/machines/vm_fixture/storage", undefined, {
+        backend: "bucket", bucket_supported: true, status: "active", durability: "remote_committed", unsynced: false,
+        remote_ref: { closure_digest: "digest", bundle_digest: "bundle", reader_id: "reader", disk_generations: ["root", "data"] },
+      }],
       ["GET", "/v1/machines/vm_fixture/files/v2/read?path_bytes=L2Qv%2Fw%3D%3D&view=saved&view_id=view_fixture&offset=4&length=2",
         undefined, new Response("ok")],
     ]
@@ -108,6 +112,7 @@ for (const Client of [BrowserClient, NodeClient]) {
     assert.equal((await client.automations.getRun(runId)).state, "exited")
     const log = await client.automations.runLogs(runId, { stream: "stderr", offset: 4, limit: 3, generation: 2, taskId: "task_fixture" })
     assert.equal(new TextDecoder().decode(log.bytes), "ok")
+    assert.deepEqual((await client.machineStorage.get("vm_fixture")).remote_ref.disk_generations, ["root", "data"])
     const captured = await client.fs.read("vm_fixture", Uint8Array.of(47, 100, 47, 255), {
       view: "saved", viewId: "view_fixture", offset: 4, length: 2,
     })

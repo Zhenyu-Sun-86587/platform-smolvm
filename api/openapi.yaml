@@ -3868,7 +3868,7 @@ paths:
     post:
       operationId: trigger_machine_backup
       summary: Queue a machine backup
-      description: Full StatePoint backups include RAM and persistent disks. Unsupported disk-only leases return a capability error.
+      description: StatePoint backups include RAM and persistent disks. Disk backups fix the persisted generations of a stopped System machine.
       parameters:
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
@@ -3969,7 +3969,7 @@ paths:
     post:
       operationId: restore_machine_backup
       summary: Restore the original machine with a managed Operation
-      description: This is a destructive restore of a full StatePoint. Confirm the restore and supply the current machine revision and binding generation.
+      description: Confirm in-place restore and supply the current machine revision and binding generation. Disk backup restore requires a stopped System machine with the original writer and tracks its cold start in the same Operation.
       parameters:
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
@@ -3995,7 +3995,7 @@ paths:
       summary: Read storage backend and remote durability
       responses:
         '200':
-          description: Successful response
+          description: Backend, local durability, pending writes and the last verified remote commit
           content:
             application/json:
               schema: {$ref: '#/components/schemas/MachineBucketStorageStatus'}
@@ -6846,6 +6846,14 @@ components:
         attempt_id: {type: string}
         closure_digest: {type: string}
         last_remote_commit: {type: string, format: date-time}
+        remote_ref:
+          type: object
+          required: [closure_digest, bundle_digest, reader_id, disk_generations]
+          properties:
+            closure_digest: {type: string}
+            bundle_digest: {type: string}
+            reader_id: {type: string}
+            disk_generations: {type: array, items: {type: string}}
         unsynced: {type: boolean}
     MachineBucketStorageCommand:
       type: object
@@ -7550,6 +7558,20 @@ components:
           type: [object, 'null']
           properties:
             boot_environment_revision: {$ref: '#/components/schemas/EnvironmentRevision'}
+            disk_writers:
+              type: array
+              description: Verified disks in the cold launch of a restored disk backup.
+              items:
+                type: object
+                required: [device_id, role, generation_id, read_only, capacity_bytes]
+                properties:
+                  device_id: {type: string}
+                  role: {type: string}
+                  volume_id: {type: string}
+                  generation_id: {type: string}
+                  read_only: {type: boolean}
+                  capacity_bytes: {type: integer, format: int64, minimum: 0}
+                  writable_head_id: {type: string}
             managed_automations: {type: boolean, description: The Snapshot capture or restore used the managed Automation policy.}
             captured_automations: {type: integer, minimum: 0, description: Eligible Job definitions saved in the captured Snapshot version.}
             paused_automations: {type: integer, minimum: 0, description: Paused Job copies in a managed Automation restore or across ready managed Fork children.}

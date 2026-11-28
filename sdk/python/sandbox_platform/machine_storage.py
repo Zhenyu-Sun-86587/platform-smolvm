@@ -42,6 +42,13 @@ class MachineBackup(TypedDict, total=False):
     failure: dict[str, str]
 
 
+class BucketRemoteRef(TypedDict):
+    closure_digest: str
+    bundle_digest: str
+    reader_id: str
+    disk_generations: list[str]
+
+
 class BucketStorageStatus(TypedDict, total=False):
     backend: Literal["file", "bucket"]
     status: str
@@ -50,6 +57,7 @@ class BucketStorageStatus(TypedDict, total=False):
     closure_digest: str
     durability: str
     last_remote_commit: str
+    remote_ref: BucketRemoteRef
     unsynced: bool
 
 

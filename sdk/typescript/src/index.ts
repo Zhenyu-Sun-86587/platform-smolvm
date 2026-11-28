@@ -186,6 +186,8 @@ export interface OperationChild {
   error_code?: string
 }
 export interface OperationResult extends Record<string, unknown> {
+  boot_environment_revision?: import("./environment.js").EnvironmentRevision
+  disk_writers?: import("./machine-storage.js").DiskBackupWriter[]
   managed_automations?: boolean
   captured_automations?: number
   paused_automations?: number

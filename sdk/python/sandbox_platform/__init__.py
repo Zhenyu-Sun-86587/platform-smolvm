@@ -47,7 +47,7 @@ from .machine_products import (
     MachineIngressResource,
 )
 from .machine_storage import (
-    AsyncMachineBackupsResource, AsyncMachineStorageResource, BucketStorageStatus,
+    AsyncMachineBackupsResource, AsyncMachineStorageResource, BucketRemoteRef, BucketStorageStatus,
     MachineBackup, MachineBackupSchedule, MachineBackupsResource, MachineStorageResource,
 )
 from .migrations import AsyncMigrationsResource, MigrationMode, MigrationsResource, MigrationStatus
