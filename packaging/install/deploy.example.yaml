@@ -75,6 +75,11 @@ targets:
       # For an enabled route domain, declare both existing files below.
       # network_namespace: /run/netns/replace-with-authorized-worker-namespace
       # private_network_overlay_config: /etc/sandbox-node/replace-with-overlay.json
+      # Optional saved-file and Bucket requirements use Worker schema 35 or later.
+      # saved_files_unit: smolvm-deep-resourced.service
+      # bucket_storage:
+      #   broker_socket: /run/replace-with-private-broker-dir/range.sock
+      #   cache_dir: /var/lib/smolvm-deep/replace-with-rebuildable-bucket-cache
     managed_route_domains:
       - route_domain_id: replace-with-configured-route-domain
         enabled: false

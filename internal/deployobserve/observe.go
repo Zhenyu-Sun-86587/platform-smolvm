@@ -56,6 +56,11 @@ type WorkerProfile struct {
 	Disk                                                 *Disk
 	NetworkNamespace, OverlayConfig                      string
 	OverlayDomains                                       []string
+	SavedFilesUnit                                       string         `json:",omitempty"`
+	BucketStorage                                        *BucketStorage `json:",omitempty"`
+}
+type BucketStorage struct {
+	BrokerSocket, CacheDir string
 }
 
 type Disk struct {
@@ -122,10 +127,11 @@ type Schema struct {
 
 type Bundle struct {
 	Evidence
-	requiredKVM []string
-	Path        string `json:"path,omitempty"`
-	Digest      string `json:"digest,omitempty"`
-	ReaderID    string `json:"reader_id,omitempty"`
+	requiredKVM       []string
+	blockRangeLibrary string
+	Path              string `json:"path,omitempty"`
+	Digest            string `json:"digest,omitempty"`
+	ReaderID          string `json:"reader_id,omitempty"`
 }
 
 type Reader struct {
@@ -138,6 +144,7 @@ type Reference struct {
 	ID           string `json:"id"`
 	BundleDigest string `json:"bundle_digest"`
 	ReaderID     string `json:"reader_id,omitempty"`
+	TargetID     string `json:"target_id,omitempty"`
 }
 
 type Capability struct {
@@ -355,6 +362,7 @@ func Observe(ctx context.Context, target Target) (Observation, error) {
 			o.Paths = append(o.Paths, observePath("overlay_config", target.Worker.OverlayConfig, false))
 		}
 		o.Capabilities = append(o.Capabilities, observeWorker(ctx, target.ID, target.Worker, o.Bundle.requiredKVM)...)
+		o.Capabilities = append(o.Capabilities, observeWorkerFeatures(ctx, target.Worker, o.Bundle)...)
 	}
 	o.observeReaders(ctx, target)
 	if err := ctx.Err(); err != nil {

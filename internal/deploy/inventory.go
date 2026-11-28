@@ -363,6 +363,12 @@ func expectedCapabilities(t Target) []CapabilityObservation {
 		if t.Worker.KernelABI != "" {
 			ids = append(ids, "kernel-abi")
 		}
+		if t.Worker.SavedFilesUnit != "" {
+			ids = append(ids, "saved-files-mount-namespace", "saved-files-loop", "saved-files-tools")
+		}
+		if t.Worker.BucketStorage != nil {
+			ids = append(ids, "bucket-broker-socket", "bucket-cache", "bucket-block-range")
+		}
 	}
 	capabilities := make([]CapabilityObservation, 0, len(ids))
 	for _, id := range ids {

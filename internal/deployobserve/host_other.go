@@ -26,6 +26,8 @@ func observeWorker(context.Context, string, *WorkerProfile, []string) []Capabili
 	return []Capability{{Evidence: Evidence{Unknown, "local Worker observation requires Linux"}, ID: "worker-host"}}
 }
 
+func observeWorkerFeatures(context.Context, *WorkerProfile, Bundle) []Capability { return nil }
+
 func linkCount(os.FileInfo) uint64 { return 0 }
 
 func regularStamp(path string) (os.FileInfo, error) {

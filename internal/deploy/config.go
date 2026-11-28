@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -87,14 +88,21 @@ type RuntimeBundle struct {
 }
 
 type WorkerProfile struct {
-	KernelProfile       string      `yaml:"kernel_profile" json:"kernel_profile"`
-	KernelABI           string      `yaml:"kernel_abi,omitempty" json:"kernel_abi,omitempty"`
-	KernelRelease       string      `yaml:"kernel_release" json:"kernel_release"`
-	RequiredCPUFlags    []string    `yaml:"required_cpu_flags" json:"required_cpu_flags"`
-	RequiredClocksource string      `yaml:"required_clocksource" json:"required_clocksource"`
-	Disk                *WorkerDisk `yaml:"disk" json:"disk"`
-	NetworkNamespace    string      `yaml:"network_namespace,omitempty" json:"network_namespace,omitempty"`
-	OverlayConfig       string      `yaml:"private_network_overlay_config,omitempty" json:"private_network_overlay_config,omitempty"`
+	KernelProfile       string                `yaml:"kernel_profile" json:"kernel_profile"`
+	KernelABI           string                `yaml:"kernel_abi,omitempty" json:"kernel_abi,omitempty"`
+	KernelRelease       string                `yaml:"kernel_release" json:"kernel_release"`
+	RequiredCPUFlags    []string              `yaml:"required_cpu_flags" json:"required_cpu_flags"`
+	RequiredClocksource string                `yaml:"required_clocksource" json:"required_clocksource"`
+	Disk                *WorkerDisk           `yaml:"disk" json:"disk"`
+	NetworkNamespace    string                `yaml:"network_namespace,omitempty" json:"network_namespace,omitempty"`
+	OverlayConfig       string                `yaml:"private_network_overlay_config,omitempty" json:"private_network_overlay_config,omitempty"`
+	SavedFilesUnit      string                `yaml:"saved_files_unit,omitempty" json:"saved_files_unit,omitempty"`
+	BucketStorage       *BucketStorageProfile `yaml:"bucket_storage,omitempty" json:"bucket_storage,omitempty"`
+}
+
+type BucketStorageProfile struct {
+	BrokerSocket string `yaml:"broker_socket" json:"broker_socket"`
+	CacheDir     string `yaml:"cache_dir" json:"cache_dir"`
 }
 
 type WorkerDisk struct {
@@ -261,6 +269,17 @@ func normalizeTarget(t *Target, config Config) error {
 	}
 	if err := t.validateManagedFiles(); err != nil {
 		return err
+	}
+	if t.Worker != nil {
+		if unit := t.Worker.SavedFilesUnit; unit != "" && (!strings.HasSuffix(unit, ".service") ||
+			strings.Contains(unit, "@.") || !slices.Contains(t.UnitNames(), unit)) {
+			return errors.New("saved_files_unit must name a concrete managed Worker service")
+		}
+		if bucket := t.Worker.BucketStorage; bucket != nil && (!validPath(bucket.BrokerSocket) ||
+			len(bucket.BrokerSocket) > 107 || !within(t.Paths.Data, bucket.CacheDir) ||
+			bucket.BrokerSocket == bucket.CacheDir || within(bucket.CacheDir, bucket.BrokerSocket)) {
+			return errors.New("bucket_storage requires an absolute Unix socket path and a separate cache directory below Worker data")
+		}
 	}
 	if err := t.validateReferences(); err != nil {
 		return err

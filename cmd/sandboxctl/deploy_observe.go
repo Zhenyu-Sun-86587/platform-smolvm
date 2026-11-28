@@ -62,9 +62,13 @@ func deploymentObservationTarget(target deploy.Target) deployobserve.Target {
 			KernelProfile: worker.KernelProfile, KernelRelease: worker.KernelRelease, KernelABI: worker.KernelABI,
 			Clocksource: worker.RequiredClocksource, CPUFlags: worker.RequiredCPUFlags,
 			NetworkNamespace: worker.NetworkNamespace, OverlayConfig: worker.OverlayConfig, OverlayDomains: target.EnabledRouteDomains(),
+			SavedFilesUnit: worker.SavedFilesUnit,
 		}
 		if disk := worker.Disk; disk != nil {
 			out.Worker.Disk = &deployobserve.Disk{Path: disk.Path, Identity: disk.Identity, MinimumBytes: disk.MinimumBytes}
+		}
+		if bucket := worker.BucketStorage; bucket != nil {
+			out.Worker.BucketStorage = &deployobserve.BucketStorage{BrokerSocket: bucket.BrokerSocket, CacheDir: bucket.CacheDir}
 		}
 	}
 	return out
@@ -110,7 +114,7 @@ func deploymentObservation(e deployobserve.Observation) (deploy.Observation, err
 	}
 	for _, reference := range e.ReaderReferences {
 		out.ReaderReferences = append(out.ReaderReferences, deploy.ReaderReference{
-			Kind: reference.Kind, ID: reference.ID, BundleDigest: reference.BundleDigest, ReaderID: reference.ReaderID,
+			Kind: reference.Kind, ID: reference.ID, BundleDigest: reference.BundleDigest, ReaderID: reference.ReaderID, TargetID: reference.TargetID,
 		})
 	}
 	for _, capability := range e.Capabilities {

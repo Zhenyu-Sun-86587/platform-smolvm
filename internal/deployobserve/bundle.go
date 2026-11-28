@@ -65,6 +65,12 @@ func observeBundle(ctx context.Context, path string, pin *BundlePin, installed b
 	out.Evidence = verifyArtifacts(ctx, filepath.Dir(path), filepath.Base(path), input.Artifacts, installed)
 	if out.State == Present {
 		out.requiredKVM = sorted(input.HostRequirements.RequiredKVM)
+		for _, artifact := range input.Artifacts {
+			if artifact.Path == "lib/libkrun.so" {
+				out.blockRangeLibrary = filepath.Join(filepath.Dir(path), artifact.Path)
+				break
+			}
+		}
 	}
 	return out
 }

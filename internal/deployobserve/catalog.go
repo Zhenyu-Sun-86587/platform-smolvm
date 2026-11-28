@@ -99,7 +99,7 @@ func platformCatalog(ctx context.Context, db *sql.DB, out *catalogObservation) e
 		return err
 	}
 	if meta != version || (version != 1 && version != 2 && version != 1001 && version != 1002 &&
-		(version < 1005 || version > 1041)) {
+		(version < 1005 || version > 1042)) {
 		return errors.New("unexpected platform catalog schema")
 	}
 	if version <= 2 {
@@ -148,12 +148,17 @@ func platformCatalog(ctx context.Context, db *sql.DB, out *catalogObservation) e
 	if version >= 1030 {
 		queries = append(queries, `SELECT 'archived-snapshot', snapshot_id, bundle_digest, reader_id FROM snapshot_storage`)
 	}
+	if version >= 1042 {
+		queries = append(queries, `SELECT 'saved-file-view', v.id, v.runtime_bundle_id,
+		  COALESCE(json_extract(b.manifest_json,'$.contracts.state_reader_id'),''), v.worker_id
+		  FROM saved_file_views v JOIN runtime_bundles b ON b.id=v.runtime_bundle_id`)
+	}
 	return out.readReferences(ctx, db, queries)
 }
 
 func workerCatalog(ctx context.Context, db *sql.DB, out *catalogObservation) error {
 	version := out.Version
-	if version < 1 || version > 34 {
+	if version < 1 || version > 35 {
 		return errors.New("unexpected Worker catalog schema")
 	}
 	var active bool
@@ -195,6 +200,9 @@ func workerCatalog(ctx context.Context, db *sql.DB, out *catalogObservation) err
 		  COALESCE(json_extract(manifest_json,'$.state_reader_id'),json_extract(selection_json,'$.state_reader_id'),'')
 		  FROM native_backup_exports WHERE phase='pinned'`)
 	}
+	if version >= 35 {
+		queries = append(queries, `SELECT 'worker-bucket-base', resource_id, bundle_digest, '' FROM bucket_block_bases`)
+	}
 	return out.readReferences(ctx, db, queries)
 }
 
@@ -204,9 +212,18 @@ func (out *catalogObservation) readReferences(ctx context.Context, db *sql.DB, q
 		if err != nil {
 			return err
 		}
+		columns, err := rows.Columns()
+		if err != nil || (len(columns) != 4 && len(columns) != 5) {
+			rows.Close()
+			return errors.New("unexpected reader reference columns")
+		}
 		for rows.Next() {
 			var ref Reference
-			if err := rows.Scan(&ref.Kind, &ref.ID, &ref.BundleDigest, &ref.ReaderID); err != nil {
+			args := []any{&ref.Kind, &ref.ID, &ref.BundleDigest, &ref.ReaderID}
+			if len(columns) == 5 {
+				args = append(args, &ref.TargetID)
+			}
+			if err := rows.Scan(args...); err != nil {
 				rows.Close()
 				return err
 			}
@@ -277,8 +294,8 @@ func (o *Observation) observeReaders(ctx context.Context, target Target) {
 		}
 	}
 	slices.SortFunc(o.ReaderReferences, func(a, b Reference) int {
-		return strings.Compare(a.Kind+"\x00"+a.ID+"\x00"+a.BundleDigest+"\x00"+a.ReaderID,
-			b.Kind+"\x00"+b.ID+"\x00"+b.BundleDigest+"\x00"+b.ReaderID)
+		return strings.Compare(a.Kind+"\x00"+a.ID+"\x00"+a.BundleDigest+"\x00"+a.ReaderID+"\x00"+a.TargetID,
+			b.Kind+"\x00"+b.ID+"\x00"+b.BundleDigest+"\x00"+b.ReaderID+"\x00"+b.TargetID)
 	})
 	o.ReaderReferences = slices.Compact(o.ReaderReferences)
 }

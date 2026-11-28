@@ -152,6 +152,14 @@ func planTarget(config Config, targets []InventoryTarget, restrictedBundles []st
 	}
 	if t.Role == Worker {
 		plan.WorkerSchema, findings = planSchema(t, o.WorkerSchema, t.Paths.WorkerDB, config.WorkerSchema, o.Install.State, "worker_schema", findings)
+		if (t.Worker.SavedFilesUnit != "" || t.Worker.BucketStorage != nil) && config.WorkerSchema < 35 {
+			findings = append(findings, Finding{"worker_feature_schema", SeverityBlocker, t.ID, t.Paths.WorkerDB,
+				"Selected saved-file and Bucket features require Worker schema 35 or later."})
+		}
+		if t.Worker.BucketStorage != nil {
+			findings = append(findings, Finding{"bucket_storage_production_unverified", SeverityBlocker, t.ID, "",
+				"Production Bucket broker lifecycle, conversion and remote commit remain to be verified for this release."})
+		}
 	}
 	for _, ref := range o.ReaderReferences {
 		retention := retainReader(targets, restrictedBundles, t, ref)
