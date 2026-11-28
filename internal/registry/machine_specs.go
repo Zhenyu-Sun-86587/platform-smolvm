@@ -241,6 +241,8 @@ func (s *Store) WriteMachineSpecTx(ctx context.Context, tx *sql.Tx, current Mach
 type MachineSpecCapture struct {
 	Spec      machinespec.Spec     `json:"spec"`
 	Completed []MachineSpecPackage `json:"completed_packages,omitempty"`
+	Running   *MachineSpecPackage  `json:"running_package,omitempty"`
+	SourceID  string               `json:"source_machine_id,omitempty"`
 }
 
 // SeedMachineSpec records immutable creation and starts the child's expiration
@@ -266,6 +268,8 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 	}
 	var spec *machinespec.Spec
 	var completed []MachineSpecPackage
+	var running *MachineSpecPackage
+	var sourceID string
 	if len(captured) != 0 {
 		var raw struct {
 			Product *MachineSpecCapture `json:"product_spec_capture"`
@@ -278,6 +282,7 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 				return errors.Join(ErrInvalid, err)
 			}
 			spec, completed = &raw.Product.Spec, raw.Product.Completed
+			running, sourceID = raw.Product.Running, raw.Product.SourceID
 		}
 	}
 	if spec == nil && parent != "" && !oneOf(kind, "restore", rt.VMRestore) {
@@ -340,6 +345,15 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 	if err := restoreCompletedSpecPackages(ctx, tx, machine, completed); err != nil {
 		return err
 	}
+	if kind == rt.VMRestore && running != nil {
+		evidence := mustSpecJSON(map[string]string{"origin_machine_id": sourceID, "origin_task_id": running.TaskID})
+		_, err := tx.ExecContext(ctx, `UPDATE machine_spec_packages SET state='running',attempts=?,task_id=?,execution_json=?,
+			error='waiting_for_snapshot_task_adoption' WHERE machine_id=? AND command=? AND selected=1 AND state='pending'`,
+			running.Attempts, running.TaskID, evidence, machine, running.Command)
+		if err != nil {
+			return err
+		}
+	}
 	if oneOf(kind, "fork", "branch") || rt.IsNativeFork(kind) {
 		_, err = tx.ExecContext(ctx, `UPDATE machine_spec_packages SET state='skipped',error='inherited_live_execution'
 			WHERE machine_id=? AND state='pending'`, machine)
@@ -363,6 +377,10 @@ func mustSpecJSON(value any) string {
 }
 
 func (s *Store) CaptureMachineSpec(ctx context.Context, machine string) (*MachineSpecCapture, error) {
+	return s.captureMachineSpec(ctx, machine, false)
+}
+
+func (s *Store) captureMachineSpec(ctx context.Context, machine string, includeRunning bool) (*MachineSpecCapture, error) {
 	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
@@ -376,6 +394,20 @@ func (s *Store) CaptureMachineSpec(ctx context.Context, machine string) (*Machin
 	captured.Completed, err = capturedSpecPackages(ctx, tx, machine)
 	if err != nil {
 		return nil, err
+	}
+	if includeRunning {
+		running, err := capturedRunningSpecPackage(ctx, tx, machine)
+		if err != nil {
+			return nil, err
+		}
+		if running != nil {
+			switch running.State {
+			case "done":
+				captured.Completed = append(captured.Completed, *running)
+			case "running":
+				captured.Running, captured.SourceID = running, machine
+			}
+		}
 	}
 	return &captured, tx.Commit()
 }
@@ -391,6 +423,13 @@ func (c MachineSpecCapture) Validate() error {
 	if len(c.Completed) > 256 {
 		return ErrInvalid
 	}
+	if c.Running != nil && (c.SourceID == "" || c.Running.State != "running" ||
+		c.Running.Attempts < 0 || !slices.Contains(c.Spec.Packages, c.Running.Command)) {
+		return ErrInvalid
+	}
+	if c.Running == nil && c.SourceID != "" {
+		return ErrInvalid
+	}
 	for _, item := range c.Completed {
 		if item.State != "done" || item.Index < 0 || item.Attempts < 0 || item.Command == "" || len(item.Command) > 8192 {
 			return ErrInvalid
@@ -400,7 +439,7 @@ func (c MachineSpecCapture) Validate() error {
 }
 
 func (s *Store) WithMachineSpecCapture(ctx context.Context, machine string, launch json.RawMessage) (json.RawMessage, error) {
-	captured, err := s.CaptureMachineSpec(ctx, machine)
+	captured, err := s.captureMachineSpec(ctx, machine, true)
 	if err != nil || captured == nil {
 		return launch, err
 	}
