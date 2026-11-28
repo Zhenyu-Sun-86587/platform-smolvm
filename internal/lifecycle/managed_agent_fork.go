@@ -34,11 +34,29 @@ func (j *Job) advanceAgentFork(ctx context.Context, control rt.NativeForkControl
 		*j.Intent.SourceTaskBinding != *GuestBinding(j.Binding) {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "managed Agent fork source execution changed"})
 	}
+	// The prepared gate is committed before SubmitFork. A Worker receipt
+	// in this earlier stage therefore cannot prove a protected cut.
+	prior, err := control.QueryOperation(ctx, j.Op.ID)
+	if err == nil {
+		j.Written = true
+		if prior.Fork != nil && prior.Fork.SourceReleased && j.checkForkReceipt(prior) == nil {
+			if err := j.cleanupAgentForkSource(ctx); err != nil {
+				return err
+			}
+		}
+		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker has a fork receipt without durable managed Agent gate evidence"})
+	}
+	if !launchReceiptMissing(err) {
+		return err
+	}
+	if j.Intent.Fork.CancelRequested {
+		return j.cancelUnsubmittedAgentFork(ctx)
+	}
 	if err := j.prepareAgentForkSource(ctx); err != nil {
 		if errors.Is(err, rt.ErrUnavailable) || ctx.Err() != nil {
 			return err
 		}
-		if cleanupErr := j.finishAgentForkSource(ctx); cleanupErr != nil {
+		if cleanupErr := j.cleanupAgentForkSource(ctx); cleanupErr != nil {
 			return cleanupErr
 		}
 		j.Written = false
@@ -48,6 +66,65 @@ func (j *Job) advanceAgentFork(ctx context.Context, control rt.NativeForkControl
 		return err
 	}
 	return j.submitNativeFork(ctx, control)
+}
+
+func (j *Job) checkForkSubmission(ctx context.Context, control rt.NativeForkControl) (*rt.OperationReceipt, error) {
+	if j.Intent.Fork.AgentGate == nil {
+		return j.checkGuestSubmission(ctx, control.QueryOperation)
+	}
+	current, err := j.DB.GetOperation(ctx, j.Op.ID)
+	if err != nil {
+		return nil, err
+	}
+	if current.Version != j.Op.Version {
+		return nil, registry.ErrOperationState
+	}
+	if j.Intent.Fork.CancelRequested {
+		return nil, j.cancelUnsubmittedAgentFork(ctx)
+	}
+	err = j.DB.CheckGuestDispatch(ctx, j.Op.ID)
+	if !errors.Is(err, registry.ErrGuestAuthorityRevoked) {
+		return nil, err
+	}
+	prior, queryErr := control.QueryOperation(ctx, j.Op.ID)
+	if queryErr == nil {
+		return &prior, nil
+	}
+	if !launchReceiptMissing(queryErr) {
+		return nil, queryErr
+	}
+	if cleanupErr := j.cleanupAgentForkSource(ctx); cleanupErr != nil {
+		return nil, cleanupErr
+	}
+	j.Written = false
+	return nil, j.fail(ctx, &Failure{"PERMISSION_DENIED", err.Error()})
+}
+
+func (j *Job) cancelUnsubmittedAgentFork(ctx context.Context) error {
+	if err := j.cleanupAgentForkSource(ctx); err != nil {
+		return err
+	}
+	j.Written = false
+	step := registry.TransitionRequest{Effect: registry.EffectNone, SourceDisposition: registry.SourceRunning, ReleaseSourceLock: true,
+		Error: JSON(map[string]string{"code": "FORK_CANCELLED", "message": "managed Agent fork cancelled before Worker submission"})}
+	for _, child := range j.Op.Children {
+		step.ForkChildren = append(step.ForkChildren, registry.ForkChildTransition{Ordinal: child.Ordinal, State: "quarantined", ErrorCode: "FORK_CANCELLED"})
+	}
+	return j.finish(ctx, registry.Cancelled, step)
+}
+
+func (j *Job) cleanupAgentForkSource(ctx context.Context) error {
+	status, err := j.Call(ctx, j.Binding, tasks.Request{Method: "hello"})
+	if err != nil {
+		return err
+	}
+	if status.Hello == nil {
+		return &Failure{"CAPABILITY_NOT_VERIFIED", "source Task capture status is unavailable"}
+	}
+	if status.Hello.Barrier == nil || status.Hello.Barrier.OperationID != j.Op.ID {
+		return nil
+	}
+	return j.finishAgentForkSource(ctx)
 }
 
 func (j *Job) prepareAgentForkSource(ctx context.Context) error {

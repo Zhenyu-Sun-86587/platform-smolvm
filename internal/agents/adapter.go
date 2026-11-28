@@ -49,6 +49,9 @@ func (a *adapter) initialize() error {
 	if err != nil {
 		return failure("CAPABILITY_UNSUPPORTED", "Codex CLI is unavailable")
 	}
+	if version != codexRelease {
+		return failure("CAPABILITY_UNSUPPORTED", "installed Codex release has no verified managed app-server schema")
+	}
 	app, err := openAppServer(a.ctx, "codex", a.cfg.Cwd, env)
 	if err != nil {
 		return err
@@ -319,12 +322,16 @@ func (a *adapter) steer(turn *Turn, msg *Message) error {
 	if err == nil && reply.TurnID == turn.ProviderTurnID {
 		a.confirmMessage(turn, msg, "joined")
 	} else if knownRejection(err) {
-		msg.Delivery, msg.QueueState = "queued_fallback", "queued"
-		msg.TargetTurn = ""
-		a.state.Queue = append(a.state.Queue, msg.RequestID)
+		msg.QueueState = "failed"
 	}
 	a.record("message.delivery", msg.TargetTurn, messageReceipt(msg).Message)
-	return a.persist()
+	if err := a.persist(); err != nil {
+		return err
+	}
+	if msg.QueueState == "failed" {
+		return failure("DELIVERY_REJECTED", "Codex rejected steering for the specified active turn")
+	}
+	return nil
 }
 
 func knownRejection(err error) bool { var rpcErr *wireError; return errors.As(err, &rpcErr) }

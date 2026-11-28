@@ -285,7 +285,14 @@ func terminal(ctx context.Context, id string, in io.Reader, out io.Writer) error
 						_, _ = fmt.Fprint(out, safeTerminalText(payload.Delta))
 					}
 				case "provider.blocked":
-					_, _ = fmt.Fprintln(out, "This turn is waiting for a provider response.")
+					var pending struct {
+						Kind string `json:"kind"`
+						ID   string `json:"provider_request_id"`
+					}
+					if json.Unmarshal(event.Payload, &pending) == nil {
+						_, _ = fmt.Fprintf(out, "\n%s request. Use /respond %s followed by the provider response JSON.\n",
+							safeTerminalText(pending.Kind), safeTerminalText(pending.ID))
+					}
 				case "session.closed":
 					_, _ = fmt.Fprintln(out, "Agent Session closed.")
 					return nil
@@ -301,6 +308,13 @@ func terminal(ctx context.Context, id string, in io.Reader, out io.Writer) error
 			req := Request{SessionID: id, OwnerEpoch: owner, Method: "send", RequestID: rand.Text(), Input: line, When: "now"}
 			if line == "/interrupt" {
 				req = Request{SessionID: id, OwnerEpoch: owner, Method: "interrupt", TurnID: turn}
+			} else if input, ok := strings.CutPrefix(line, "/respond "); ok {
+				pending, body, found := strings.Cut(strings.TrimSpace(input), " ")
+				if !found || !json.Valid([]byte(body)) {
+					_, _ = fmt.Fprintln(out, "Use /respond ID JSON.")
+					continue
+				}
+				req = Request{SessionID: id, OwnerEpoch: owner, Method: "respond", ProviderRequestID: pending, ProviderResponse: json.RawMessage(body)}
 			}
 			reply, err := guestRPC(ctx, req)
 			if err != nil {

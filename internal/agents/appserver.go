@@ -15,7 +15,10 @@ import (
 	"time"
 )
 
-const codexProtocol = "app-server-v2"
+const (
+	codexProtocol = "app-server-v2"
+	codexRelease  = "0.172.0"
+)
 
 type wirePacket struct {
 	ID     json.RawMessage `json:"id,omitempty"`
@@ -84,7 +87,10 @@ func (c *appServer) read(out io.Reader) {
 			state := c.pending[string(frame.ID)]
 			c.mu.Unlock()
 			if state != nil {
-				state <- frame
+				select {
+				case state <- frame:
+				default:
+				}
 			}
 			continue
 		}
@@ -265,6 +271,11 @@ func discover(ctx context.Context) Response {
 		reply.Rex = &rex
 	}
 	version, err := codexVersion(ctx, "codex", os.Environ())
+	reply.Harnesses[0].InstalledVersion = version
+	if err == nil && version != codexRelease {
+		reply.Harnesses[0].Reason = "installed Codex release has no verified managed app-server schema"
+		return reply
+	}
 	if err == nil {
 		var app *appServer
 		app, err = openAppServer(ctx, "codex", "", os.Environ())
