@@ -62,15 +62,33 @@ func TestM02DaemonSSHEventAndReconnect(t *testing.T) {
 	if _, err := exec.LookPath("ssh-keygen"); err != nil {
 		t.Skip("ssh-keygen unavailable")
 	}
+	const creatorToken = "sandboxctl-m02-other-device"
 	var revision atomic.Int32
 	streams := make(chan chan string, 4)
+	created := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+m02ControlToken {
+		auth := r.Header.Get("Authorization")
+		if auth != "Bearer "+m02ControlToken && auth != "Bearer "+creatorToken {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 		switch r.URL.Path {
+		case "/v1/control":
+			fmt.Fprint(w, `{"control_epoch":"m02-test-epoch"}`)
+		case "/v1/operations/op_m02":
+			fmt.Fprint(w, `{"kind":"create","operation_id":"op_m02","state":"succeeded","effect":"applied"}`)
 		case "/v1/machines":
+			if r.Method == http.MethodPost {
+				if auth != "Bearer "+creatorToken {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				revision.Store(1)
+				created <- struct{}{}
+				w.WriteHeader(http.StatusAccepted)
+				fmt.Fprint(w, `{"kind":"create","operation_id":"op_m02","state":"succeeded","effect":"applied"}`)
+				return
+			}
 			var name string
 			switch revision.Load() {
 			case 0:
@@ -94,6 +112,9 @@ func TestM02DaemonSSHEventAndReconnect(t *testing.T) {
 			}
 			for {
 				select {
+				case <-created:
+					fmt.Fprint(w, "event: machine\ndata: {}\n\n")
+					flusher.Flush()
 				case event := <-events:
 					if event == "" {
 						return
@@ -153,9 +174,14 @@ func TestM02DaemonSSHEventAndReconnect(t *testing.T) {
 			}
 		}
 	}
-	revision.Store(1)
-	stream <- "machine"
+	other := &client{configDir: t.TempDir(), profileName: "creator"}
+	out, _, err := m02Command(t, other, "--token", creatorToken, "--url", server.URL,
+		"machines", "create", "other-client", "--template", "system")
+	if err != nil || !strings.Contains(out, "op_m02") {
+		t.Fatalf("the second client's create was not accepted: %v %s", err, out)
+	}
 	check("other-client")
+	t.Log("a second CLI's machine creation refreshed the subscribing profile")
 	revision.Store(2)
 	stream <- ""
 	select {

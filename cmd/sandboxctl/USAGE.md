@@ -56,7 +56,9 @@ OpenSSH config. `--no-ssh-config` saves only the profile.
 Use `--ssh-config PATH` to choose a separate OpenSSH configuration file
 and point ssh, scp or VS Code Remote SSH at that file. The default profile
 is named `default`. Select another using `--profile NAME` or `SANDBOX_PROFILE`.
-The generated aliases use the selected saved origin and credential.
+The generated aliases pin the selected saved origin and use that profile's
+credential. Use `sandboxctl ssh-config sync --install` to switch the Include
+to a different saved profile or origin.
 
 Use `ssh myapp.sandbox`, `scp file myapp.sandbox:/tmp/`, or select
 `myapp.sandbox` in VS Code Remote SSH. Managed SSH uses a qualified
@@ -72,9 +74,10 @@ Aliases come from unique visible workspaces whose names are ASCII DNS
 labels. With the OpenSSH Include installed, successful local machine
 creation, fork, restore, rename, and deletion refresh aliases. After
 `--no-wait`, use `sandboxctl operations wait OPERATION` or
-`sandboxctl machines list` to refresh once changes are visible. Use
-`sandboxctl ssh-config sync` to refresh aliases after changes from other
-clients. An older mapping rejects a changed, deleted or ambiguous target.
+`sandboxctl machines list` to refresh once changes are visible. The daemon
+refreshes aliases after machine changes from other clients. Use
+`sandboxctl ssh-config sync` for a manual refresh. An older mapping rejects a
+changed, deleted or ambiguous target.
 The sync command prints the generated config path for use with
 `ssh -F PATH` or an OpenSSH Include.
 
