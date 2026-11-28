@@ -1,0 +1,152 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"sandbox-platform/internal/gitcredentials"
+)
+
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "get", "store", "erase", "git", "gh":
+			main()
+			os.Exit(0)
+		}
+	}
+	os.Exit(m.Run())
+}
+
+func TestGitCredentialHelperWithLocalRelay(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("local git is unavailable")
+	}
+	helper, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	grant := filepath.Join(dir, "grant")
+	if err := os.WriteFile(grant, []byte("fixture-grant"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", filepath.Join(dir, "relay.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secret = "fixture-central-token"
+	var calls atomic.Int64
+	var ghCalls atomic.Int64
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in gitcredentials.Request
+		if r.Method != "POST" || r.URL.Path != gitcredentials.Path ||
+			r.Header.Get("Authorization") != "Bearer fixture-grant" || json.NewDecoder(r.Body).Decode(&in) != nil || !in.Valid() {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		calls.Add(1)
+		out := gitcredentials.Response{Username: "selected-account", Password: secret}
+		switch in.Tool {
+		case gitcredentials.Identity:
+			out = gitcredentials.Response{Managed: true, CommitName: "Selected Committer", CommitEmail: "commits@example.test"}
+		case gitcredentials.Git:
+			if in.Path != "owner/repo.git" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		case gitcredentials.GH:
+			ghCalls.Add(1)
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	t.Setenv("SANDBOX_GIT_RELAY_SOCKET", listener.Addr().String())
+	t.Setenv("SANDBOX_GIT_RELAY_TOKEN_FILE", grant)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_TERMINAL_PROMPT", "0")
+	t.Setenv("GIT_CONFIG_COUNT", "0")
+	t.Setenv("GH_HOST", "")
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_REPO", "")
+
+	run := func(input, program string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), program, args...)
+		cmd.Dir = dir
+		env := os.Environ()
+		for _, value := range env {
+			if !strings.HasPrefix(value, "GIT_AUTHOR_NAME=") && !strings.HasPrefix(value, "GIT_AUTHOR_EMAIL=") {
+				cmd.Env = append(cmd.Env, value)
+			}
+		}
+		cmd.Stdin = strings.NewReader(input)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal("local command failed", err)
+		}
+		if strings.Contains(stderr.String(), secret) {
+			t.Fatal("credential leaked to stderr")
+		}
+		return string(out)
+	}
+	if name := run("", helper, "git", "var", "GIT_AUTHOR_IDENT"); !strings.HasPrefix(name, "Selected Committer <commits@example.test>") {
+		t.Fatal("Git did not apply the selected commit identity")
+	}
+	if url := run("", helper, "git", "ls-remote", "--get-url", "git@github.com:owner/repo.git"); url != "https://github.com/owner/repo.git\n" {
+		t.Fatal("GitHub SSH remote was not rewritten")
+	}
+	if url := run("", helper, "git", "ls-remote", "--get-url", "git@unrelated.invalid:owner/repo.git"); url != "git@unrelated.invalid:owner/repo.git\n" {
+		t.Fatal("unrelated SSH remote was rewritten")
+	}
+	in := "protocol=https\nhost=github.com\npath=owner/repo.git\n\n"
+	out := run(in, "git", "-c", "credential.https://github.com.helper=!"+shellQuote(helper),
+		"-c", "credential.https://github.com.useHttpPath=true", "credential", "fill")
+	if !strings.Contains(out, "username=selected-account\n") || !strings.Contains(out, "password="+secret+"\n") {
+		t.Fatal("Git did not obtain the matching credential through the helper protocol")
+	}
+	before := calls.Load()
+	if out := run("protocol=https\nhost=unrelated.invalid\npath=owner/repo.git\n\n", helper, "get"); out != "" {
+		t.Fatal("credential response for an unsupported host")
+	}
+	for _, method := range []string{"store", "erase"} {
+		if out := run(in, helper, method); out != "" {
+			t.Fatal("credential response for a non-get action")
+		}
+	}
+	if calls.Load() != before {
+		t.Fatal("an unscoped request reached the relay")
+	}
+
+	gh := filepath.Join(dir, "gh")
+	if err := os.WriteFile(gh, []byte(`#!/bin/sh
+if [ "$1 $2" = 'auth status' ]; then exit 1; fi
+test "$GH_TOKEN" = "$EXPECT_GH_TEST_TOKEN" || exit 2
+printf '%s\n' 'scope checked'
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("EXPECT_GH_TEST_TOKEN", secret)
+	if out := run("", helper, "gh", "repo", "view", "owner/repo"); out != "scope checked\n" || ghCalls.Load() != 1 {
+		t.Fatal("gh did not receive the selected credential in its environment")
+	}
+	t.Setenv("GH_TOKEN", "fixture-independent")
+	t.Setenv("EXPECT_GH_TEST_TOKEN", "fixture-independent")
+	if out := run("", helper, "gh", "repo", "view", "owner/repo"); out != "scope checked\n" || ghCalls.Load() != 1 {
+		t.Fatal("managed selection overrode the explicit gh environment")
+	}
+}

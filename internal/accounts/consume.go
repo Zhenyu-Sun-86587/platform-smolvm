@@ -33,6 +33,9 @@ func (s *Service) Open(ctx context.Context, c Choice) (Resolved, Credential, err
 		if err != nil {
 			return resolved, Credential{}, err
 		}
+		if m.Status == "expired" || m.Status == "reauth_required" {
+			return resolved, Credential{}, ErrReauth
+		}
 	}
 	credential, err := s.openCredential(m)
 	return resolved, Credential{Token: credential.Token}, err

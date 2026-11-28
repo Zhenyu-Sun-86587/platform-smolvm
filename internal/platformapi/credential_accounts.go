@@ -70,6 +70,14 @@ func (s *Server) RegisterAccountRoutes(service *accounts.Service) {
 		}
 		return write(w, http.StatusOK, map[string]any{"accounts": values})
 	})
+	s.accountRoute("GET "+collection+"/capabilities", func(w http.ResponseWriter, r *http.Request, _ auth.Principal) error {
+		choice := accountChoice(r)
+		value, err := service.Capabilities(choice.Kind, choice.Provider)
+		if err != nil {
+			return err
+		}
+		return write(w, http.StatusOK, value)
+	})
 	s.accountRoute("GET "+item, func(w http.ResponseWriter, r *http.Request, _ auth.Principal) error {
 		choice := accountChoice(r)
 		value, err := service.Get(r.Context(), choice.Kind, choice.Provider, r.PathValue("account"))
