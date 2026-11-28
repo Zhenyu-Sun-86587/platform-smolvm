@@ -174,6 +174,7 @@ func (s *Server) agentStart(w http.ResponseWriter, r *http.Request, p auth.Princ
 		taskRequest: taskRequest{Spec: spec, TaskKey: id, ExpectedGeneration: input.ExpectedGeneration},
 		EnvDigest:   digest, ManagedAgent: true,
 	}
+	source := principalBridgeSource(p)
 	err = s.accept(w, r, p, request, registry.AcceptRequest{
 		Kind: "task_start", MachineID: machine, ExpectedGeneration: input.ExpectedGeneration,
 		OnAccepted: func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
@@ -183,10 +184,12 @@ func (s *Server) agentStart(w http.ResponseWriter, r *http.Request, p auth.Princ
 					BindingGeneration: op.BindingGeneration, TaskID: "task_" + strings.TrimPrefix(op.ID, "op_"),
 					Harness: cfg.Harness, Model: cfg.Model, Effort: cfg.Effort, Cwd: spec.Cwd,
 					AccountID: cfg.AccountID, State: "unknown", CreatedAt: op.CreatedAt, UpdatedAt: op.CreatedAt,
+					SourceDeviceID: source.DeviceID, SourceBinding: bridgeSourceBinding(source),
 					ForkOperationID: input.ForkOperationID, SourceSessionID: input.SourceSessionID,
 					SourceMachineID: branch.sourceMachine, VMCaptureID: branch.captureID, VMCapturedAt: branch.capturedAt, Boundary: branch.boundary,
 				},
 				PrincipalID: p.ID, Fingerprint: fingerprint, BindingID: op.BindingID, OwnerEpoch: ownerEpoch,
+				SourceCredentialID: source.CredentialID,
 			})
 		},
 	})

@@ -455,12 +455,19 @@ type execResponse struct {
 	ID                  string          `json:"exec_id"`
 	Machine             string          `json:"machine_id"`
 	EnvironmentRevision json.RawMessage `json:"environment_revision,omitempty"`
+	SourceBinding       string          `json:"source_binding"`
+	SourceDeviceID      string          `json:"source_device_id,omitempty"`
 	execbridge.Snapshot
 }
 
 func (s *Server) execView(w http.ResponseWriter, x execRecord, cursor uint64, limit int) error {
 	view, _ := s.streamFor(x).Read(cursor, limit)
-	return write(w, 200, execResponse{ID: x.ID, Machine: x.Machine, EnvironmentRevision: x.EnvironmentRevision, Snapshot: view})
+	var source bridgeSource
+	if active, ok := s.guestExecs.Load(x.ID); ok && !view.Done && x.Binding == x.Current {
+		source = active.(*guestExec).source
+	}
+	return write(w, 200, execResponse{ID: x.ID, Machine: x.Machine, EnvironmentRevision: x.EnvironmentRevision,
+		SourceBinding: bridgeSourceBinding(source), SourceDeviceID: source.DeviceID, Snapshot: view})
 }
 
 type terminalInput struct {

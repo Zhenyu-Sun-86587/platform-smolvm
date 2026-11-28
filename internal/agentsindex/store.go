@@ -18,22 +18,24 @@ type Session = apitypes.AgentSession
 
 type Record struct {
 	Session
-	PrincipalID    string
-	Fingerprint    string
-	BindingID      string
-	OwnerEpoch     string
-	SummaryOrdinal uint64
-	SummaryPending bool
+	PrincipalID        string
+	Fingerprint        string
+	BindingID          string
+	OwnerEpoch         string
+	SourceCredentialID string
+	SummaryOrdinal     uint64
+	SummaryPending     bool
 }
 
 type storedSession struct {
 	Session
-	SummaryOrdinal uint64 `json:"_summary_ordinal,omitempty"`
-	SummaryPending bool   `json:"_summary_pending,omitempty"`
+	SummaryOrdinal     uint64 `json:"_summary_ordinal,omitempty"`
+	SummaryPending     bool   `json:"_summary_pending,omitempty"`
+	SourceCredentialID string `json:"_source_credential_id,omitempty"`
 }
 
 func sessionDocument(r Record) ([]byte, error) {
-	return json.Marshal(storedSession{r.Session, r.SummaryOrdinal, r.SummaryPending})
+	return json.Marshal(storedSession{r.Session, r.SummaryOrdinal, r.SummaryPending, r.SourceCredentialID})
 }
 
 type Summary struct {
@@ -102,6 +104,10 @@ func scanRecord(row scanner) (r Record, err error) {
 		var document storedSession
 		err = json.Unmarshal(raw, &document)
 		r.Session, r.SummaryOrdinal, r.SummaryPending = document.Session, document.SummaryOrdinal, document.SummaryPending
+		r.SourceCredentialID = document.SourceCredentialID
+		if r.SourceBinding == "" {
+			r.SourceBinding = "unbound"
+		}
 	}
 	return r, err
 }

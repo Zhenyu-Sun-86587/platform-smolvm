@@ -54,6 +54,7 @@ type Job struct {
 	State          string          `json:"state"`
 	SourceHash     string          `json:"source_hash,omitempty"`
 	SourceDeviceID string          `json:"source_device_id,omitempty"`
+	SourceBinding  string          `json:"source_binding,omitempty"`
 	EnvRevision    json.RawMessage `json:"env_revision,omitempty"`
 	Bindings       []Dependency    `json:"bindings"`
 	Registrations  []Registration  `json:"registrations"`
@@ -67,43 +68,47 @@ type Job struct {
 
 type JobRecord struct {
 	Job
-	RunID        string   `json:"run_id"`
-	Args         []string `json:"args,omitempty"`
-	PrincipalID  string   `json:"principal_id"`
-	CredentialID string   `json:"credential_id"`
+	RunID              string   `json:"run_id"`
+	Args               []string `json:"args,omitempty"`
+	PrincipalID        string   `json:"principal_id"`
+	CredentialID       string   `json:"credential_id"`
+	SourceCredentialID string   `json:"source_credential_id,omitempty"`
 }
 
 type Run struct {
-	ID          string `json:"id"`
-	MachineID   string `json:"machine_id"`
-	EntryPath   string `json:"entry_path"`
-	State       string `json:"state"`
-	JobID       string `json:"job_id,omitempty"`
-	TaskID      string `json:"task_id,omitempty"`
-	OperationID string `json:"operation_id"`
-	ExitCode    *int   `json:"exit_code,omitempty"`
-	Error       string `json:"error,omitempty"`
-	Generation  int64  `json:"generation,omitempty"`
-	SourceHash  string `json:"source_hash,omitempty"`
+	ID             string `json:"id"`
+	MachineID      string `json:"machine_id"`
+	EntryPath      string `json:"entry_path"`
+	State          string `json:"state"`
+	JobID          string `json:"job_id,omitempty"`
+	TaskID         string `json:"task_id,omitempty"`
+	OperationID    string `json:"operation_id"`
+	ExitCode       *int   `json:"exit_code,omitempty"`
+	Error          string `json:"error,omitempty"`
+	Generation     int64  `json:"generation,omitempty"`
+	SourceHash     string `json:"source_hash,omitempty"`
+	SourceDeviceID string `json:"source_device_id,omitempty"`
+	SourceBinding  string `json:"source_binding,omitempty"`
 }
 
 type RunRecord struct {
 	Run
-	JobKey            string          `json:"job_key"`
-	Args              []string        `json:"args,omitempty"`
-	PrincipalID       string          `json:"principal_id"`
-	CredentialID      string          `json:"credential_id"`
-	SourceDeviceID    string          `json:"source_device_id,omitempty"`
-	BindingID         string          `json:"binding_id"`
-	BindingGeneration int64           `json:"binding_generation"`
-	ExecutionEpoch    int64           `json:"execution_epoch,omitempty"`
-	IncarnationID     string          `json:"incarnation_id,omitempty"`
-	ControlEpoch      string          `json:"control_epoch,omitempty"`
-	ProofHash         string          `json:"proof_hash,omitempty"`
-	Attempt           int             `json:"attempt"`
-	Bindings          []Dependency    `json:"bindings,omitempty"`
-	EnvRevision       json.RawMessage `json:"env_revision,omitempty"`
-	Settled           bool            `json:"settled,omitempty"`
+	JobKey             string          `json:"job_key"`
+	Args               []string        `json:"args,omitempty"`
+	PrincipalID        string          `json:"principal_id"`
+	CredentialID       string          `json:"credential_id"`
+	SourceCredentialID string          `json:"source_credential_id,omitempty"`
+	BindingID          string          `json:"binding_id"`
+	BindingGeneration  int64           `json:"binding_generation"`
+	ExecutionEpoch     int64           `json:"execution_epoch,omitempty"`
+	IncarnationID      string          `json:"incarnation_id,omitempty"`
+	ControlEpoch       string          `json:"control_epoch,omitempty"`
+	ProofHash          string          `json:"proof_hash,omitempty"`
+	BridgeProofHash    string          `json:"bridge_proof_hash,omitempty"`
+	Attempt            int             `json:"attempt"`
+	Bindings           []Dependency    `json:"bindings,omitempty"`
+	EnvRevision        json.RawMessage `json:"env_revision,omitempty"`
+	Settled            bool            `json:"settled,omitempty"`
 }
 
 type GuestConfig struct {
@@ -115,6 +120,7 @@ type GuestConfig struct {
 	ExecutionEpoch    int64  `json:"execution_epoch"`
 	SourceDeviceID    string `json:"source_device_id,omitempty"`
 	Proof             string `json:"proof"`
+	BridgeProof       string `json:"bridge_proof,omitempty"`
 }
 
 type Preflight struct {

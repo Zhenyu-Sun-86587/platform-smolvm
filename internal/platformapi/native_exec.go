@@ -17,6 +17,7 @@ import (
 
 type guestExec struct {
 	execution rt.ExecutionRef
+	source    bridgeSource
 	session   *execbridge.GuestSession
 }
 
@@ -64,6 +65,28 @@ func (s *Server) dispatchGuestExec(ctx context.Context, p auth.Principal, x exec
 		conn.Close()
 		return err
 	}
+	proof, endSource, err := s.issueLiveBridgeSource(p, b, func(check context.Context) error {
+		if err := s.CheckAccessPrincipal(check, p, x.Machine); err != nil {
+			return err
+		}
+		_, err := s.currentBridgeExecution(check, guestContext(b))
+		return err
+	})
+	if err != nil {
+		_ = conn.Close()
+		return err
+	}
+	if proof != "" {
+		if request.Env == nil {
+			request.Env = make(map[string]string, 1)
+		}
+		request.Env[bridgeSourceEnv] = proof
+	}
+	defer func() {
+		if err != nil {
+			endSource()
+		}
+	}()
 	// After admission the command belongs to this public session. Losing the
 	// HTTP reply must not terminate a successfully started command.
 	startup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
@@ -73,6 +96,9 @@ func (s *Server) dispatchGuestExec(ctx context.Context, p auth.Principal, x exec
 		return guestExecError(err)
 	}
 	active := &guestExec{execution: b.ExecutionRef(), session: session}
+	if proof != "" {
+		active.source = principalBridgeSource(p)
+	}
 	s.guestExecs.Store(x.ID, active)
 	if err := s.markGuestExecRunning(startup, x, b); err != nil {
 		s.guestExecs.CompareAndDelete(x.ID, active)
@@ -83,6 +109,7 @@ func (s *Server) dispatchGuestExec(ctx context.Context, p auth.Principal, x exec
 		defer release()
 		defer time.AfterFunc(5*time.Minute, func() { s.execStreams.CompareAndDelete(x.ID, stream) })
 		defer s.guestExecs.CompareAndDelete(x.ID, active)
+		defer endSource()
 		session.Run()
 		view, _ := stream.Read(0, 0)
 		s.saveExec(x.ID, view)
