@@ -43,6 +43,7 @@ type VerifiedBucketBase struct {
 
 func (b *VerifiedBucketBase) Ref() BucketBaseRef { return b.ref }
 func (b *VerifiedBucketBase) Size() int64        { return b.object.Bytes }
+func (b *VerifiedBucketBase) Member() Member     { return b.object }
 
 // PublishBucketBase indexes one immutable block member of an already
 // committed closure. It authenticates the full content before publishing the

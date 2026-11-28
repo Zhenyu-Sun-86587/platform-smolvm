@@ -8,36 +8,53 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
 
 const bucketReadMagic = "SMOLBR1\x00"
 
-// OpenBucketRangeFD starts a read-only block range broker bound to the
-// verified base. The context controls the lifetime of the broker and should
-// outlive the provisioning request. The caller owns the returned descriptor.
-func (p *Provider) OpenBucketRangeFD(ctx context.Context, base *VerifiedBucketBase, cacheDir string) (*os.File, error) {
-	if base == nil {
+// ListenBucketBase starts a read-only broker bound to one verified base. Each
+// Worker attachment opens a fresh connection. The caller supplies a private
+// local socket directory and a context that outlives provisioning.
+func (p *Provider) ListenBucketBase(ctx context.Context, base *VerifiedBucketBase, socketPath, cacheDir string) (*net.UnixListener, error) {
+	if base == nil || !filepath.IsAbs(socketPath) || filepath.Clean(socketPath) != socketPath {
 		return nil, ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	parent, err := os.Lstat(filepath.Dir(socketPath))
 	if err != nil {
 		return nil, err
 	}
-	server := os.NewFile(uintptr(fds[0]), "bucket-range-broker")
-	client := os.NewFile(uintptr(fds[1]), "bucket-range-client")
-	conn, err := net.FileConn(server)
-	_ = server.Close()
+	owner, ok := parent.Sys().(*syscall.Stat_t)
+	if !ok || !parent.IsDir() || parent.Mode().Perm()&0077 != 0 || owner.Uid != uint32(os.Geteuid()) {
+		return nil, ErrInvalid
+	}
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socketPath, Net: "unix"})
 	if err != nil {
-		_ = client.Close()
 		return nil, err
 	}
-	go p.serveBucketRange(ctx, conn, base, cacheDir)
-	return client, nil
+	if err := os.Chmod(socketPath, 0600); err != nil {
+		_ = listener.Close()
+		return nil, err
+	}
+	go func() {
+		defer listener.Close()
+		stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
+		defer stop()
+		for {
+			stream, err := listener.AcceptUnix()
+			if err != nil {
+				return
+			}
+			go p.serveBucketRange(ctx, stream, base, cacheDir)
+		}
+	}()
+	return listener, nil
 }
 
 func (p *Provider) serveBucketRange(ctx context.Context, stream net.Conn, base *VerifiedBucketBase, cacheDir string) {

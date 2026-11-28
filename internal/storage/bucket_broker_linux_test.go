@@ -68,12 +68,17 @@ func TestBucketBaseRangeCacheAndSiloOutage(t *testing.T) {
 	setRangeState(false, false)
 
 	cache := t.TempDir()
-	fd, err := provider.OpenBucketRangeFD(ctx, base, cache)
+	socketDir := t.TempDir()
+	if err := os.Chmod(socketDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	socketPath := filepath.Join(socketDir, "base.sock")
+	listener, err := provider.ListenBucketBase(ctx, base, socketPath, cache)
 	if err != nil {
 		t.Fatal(err)
 	}
-	connection, err := net.FileConn(fd)
-	_ = fd.Close()
+	defer listener.Close()
+	connection, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: socketPath, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
