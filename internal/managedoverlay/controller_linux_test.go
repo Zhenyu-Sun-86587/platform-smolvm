@@ -32,6 +32,7 @@ func (e *overlayEndpoint) OverlayStatus(context.Context, wc.OverlayStatusRequest
 func (e *overlayEndpoint) ApplyOverlaySnapshot(_ context.Context, snapshot wc.OverlaySnapshot) (wc.OverlayReceipt, error) {
 	e.last = snapshot
 	e.status.Revision = snapshot.Revision
+	e.status.AcceptedRevision = snapshot.Revision
 	return wc.OverlayReceipt{RouteDomainID: snapshot.RouteDomainID, Revision: snapshot.Revision}, nil
 }
 
@@ -134,11 +135,14 @@ func TestWithdrawalSurvivesRestartAndWaitsForExactTarget(t *testing.T) {
 		t.Fatal("withdrawn source remains announced on reachable member")
 	}
 	endpoints["worker-b"].statusErr = nil
+	// A restarted Worker retains its accepted revision without any active route.
+	endpoints["worker-b"].status.Revision = 0
+	endpoints["worker-b"].status.AcceptedRevision = before + 100
 	c = newController()
 	publish(c)
 	checkPublishedRoutes(t, endpoints, "vm-b")
-	if revision := endpoints["worker-a"].last.Revision; revision <= before {
-		t.Fatalf("snapshot revision reset across controller restart: %d <= %d", revision, before)
+	if revision := endpoints["worker-a"].last.Revision; revision <= before+100 {
+		t.Fatalf("snapshot revision ignored the restarted Worker high water mark: %d <= %d", revision, before+100)
 	}
 	if err := c.WithdrawTransfer(ctx, tun, fence); err != nil {
 		t.Fatalf("retry original withdrawal: %v", err)

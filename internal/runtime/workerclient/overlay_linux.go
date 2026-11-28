@@ -22,15 +22,16 @@ type OverlayStatusRequest struct {
 }
 
 type OverlayStatus struct {
-	Configured     bool         `json:"configured"`
-	WorkerID       string       `json:"worker_id"`
-	RouteDomainID  string       `json:"route_domain_id"`
-	NetworkID      string       `json:"network_id"`
-	CIDR           netip.Prefix `json:"cidr"`
-	AllocationCIDR netip.Prefix `json:"allocation_cidr"`
-	PeerWorkerIDs  []string     `json:"peer_worker_ids"`
-	Ready          bool         `json:"ready"`
-	Revision       int64        `json:"revision"`
+	Configured       bool         `json:"configured"`
+	WorkerID         string       `json:"worker_id"`
+	RouteDomainID    string       `json:"route_domain_id"`
+	NetworkID        string       `json:"network_id"`
+	CIDR             netip.Prefix `json:"cidr"`
+	AllocationCIDR   netip.Prefix `json:"allocation_cidr"`
+	PeerWorkerIDs    []string     `json:"peer_worker_ids"`
+	Ready            bool         `json:"ready"`
+	Revision         int64        `json:"revision"`
+	AcceptedRevision int64        `json:"accepted_revision"`
 }
 
 type OverlayRoute struct {

@@ -143,7 +143,7 @@ func (d *domain) status(ctx context.Context, member Member) (wc.OverlayStatus, e
 	slices.Sort(observedPeers)
 	if !status.Configured || !status.Ready || status.WorkerID != member.Config.WorkerID ||
 		status.RouteDomainID != d.ID || status.NetworkID != d.NetworkID || status.CIDR != d.CIDR ||
-		status.AllocationCIDR != member.Config.AllocationCIDR || !slices.Equal(peerIDs, observedPeers) || status.Revision < 0 {
+		status.AllocationCIDR != member.Config.AllocationCIDR || !slices.Equal(peerIDs, observedPeers) || status.Revision < 0 || status.AcceptedRevision < 0 {
 		return wc.OverlayStatus{}, fmt.Errorf("%w: Worker overlay capability or peer membership differs", rt.ErrUnsupported)
 	}
 	return status, nil
@@ -242,7 +242,7 @@ func (c *Controller) publishRoutes(ctx context.Context, d *domain, heldMigration
 			continue
 		}
 		ready[id] = observation.member
-		observedRevision = max(observedRevision, observation.status.Revision)
+		observedRevision = max(observedRevision, observation.status.Revision, observation.status.AcceptedRevision)
 	}
 	if len(ready) == 0 {
 		if failures != nil {
