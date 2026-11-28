@@ -216,6 +216,11 @@ class AgentSessionsResource:
     def interrupt(self, session_id, *, turn_id=None, message_id=None, **options) -> AgentSession:
         return self._client.mutate(_path(session_id) + "/interrupt", _interrupt_target(turn_id, message_id), **options)
 
+    def respond(self, session_id, provider_request_id, response, **options) -> AgentSession:
+        return self._client.mutate(_path(session_id) + "/respond", {
+            "provider_request_id": provider_request_id, "response": response,
+        }, **options)
+
     def close(self, session_id, *, when_done=False, **options) -> AgentSession:
         return self._client.mutate(_path(session_id) + "/close", {"when_done": when_done}, **options)
 
@@ -353,6 +358,11 @@ class AsyncAgentSessionsResource:
 
     async def interrupt(self, session_id, *, turn_id=None, message_id=None, **options) -> AgentSession:
         return await self._client.mutate(_path(session_id) + "/interrupt", _interrupt_target(turn_id, message_id), **options)
+
+    async def respond(self, session_id, provider_request_id, response, **options) -> AgentSession:
+        return await self._client.mutate(_path(session_id) + "/respond", {
+            "provider_request_id": provider_request_id, "response": response,
+        }, **options)
 
     async def close(self, session_id, *, when_done=False, **options) -> AgentSession:
         return await self._client.mutate(_path(session_id) + "/close", {"when_done": when_done}, **options)

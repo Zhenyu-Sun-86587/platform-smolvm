@@ -5,7 +5,7 @@ import { AgentSessionsResource } from "../../sdk/typescript/src/agent-sessions"
 import type { AgentEvent, AgentRunSummary, AgentSession } from "../../sdk/typescript/src/agent-sessions"
 import { api, useCollection } from "./api"
 import { Callout, label, Section, State, useRemote } from "./common"
-import { machineHref, terminalHref } from "./routes"
+import { machineHref } from "./routes"
 import { Button, PageHeader, Skeleton } from "./ui"
 
 const agents = new AgentSessionsResource(api)
@@ -112,12 +112,12 @@ function AgentObservation({ session }: { session: AgentSession }) {
       <span>Updated {date(item.updated_at)}</span>
       {item.error_code && <strong>{label(item.error_code)}</strong>}
     </div>
-    {item.vm_capture_id && <div className="row"><span>VM capture</span><code>{item.vm_capture_id}{item.vm_captured_at && ` · ${date(item.vm_captured_at)}`}</code></div>}
+    {item.vm_capture_id && <div className="row"><span>VM capture observed by</span><code>{item.vm_capture_id}{item.vm_captured_at && ` · ${date(item.vm_captured_at)}`}</code></div>}
     {item.source_session_id && <div className="row"><span>Conversation boundary</span>
       {item.boundary ? <code>{item.boundary.provider_turn_id} · {date(item.boundary.completed_at)}</code> : <span>Empty conversation</span>}
     </div>}
     {item.rex_session_id && <div className="row">
-      <a href={terminalHref(item.machine_id)}>Open Guest terminal</a>
+      <a href={machineHref(item.machine_id, "terminal")}>Guest terminal sessions</a>
       <code>rex --autostart=false api call --session {item.rex_session_id} session.view</code>
     </div>}
     {item.rex_error && <p className="muted">Rex attachment is unavailable.</p>}
