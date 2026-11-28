@@ -3,6 +3,7 @@
 from typing import Literal, TypedDict
 
 from ._wire import Mutation
+from .types import SystemMetrics
 
 
 BootMode = Literal["oci", "system"]
@@ -72,6 +73,10 @@ class AccountPlacement(TypedDict):
     route_domains: list[AccountRouteDomain]
 
 
+class RegionInventory(AccountPlacement):
+    default_zone: str | None
+
+
 class AccountConfig(TypedDict):
     default_template_id: str | None
     default_zone: str | None
@@ -102,6 +107,9 @@ class AccountResource:
     def config(self) -> AccountConfig:
         return self._client.get("account/config")
 
+    def usage(self) -> SystemMetrics:
+        return self._client.get_system_metrics()
+
     def ssh_key(self) -> AccountSSHKey:
         return self._client.get("account/ssh-key")
 
@@ -118,6 +126,9 @@ class AsyncAccountResource:
 
     async def config(self) -> AccountConfig:
         return await self._client.get("account/config")
+
+    async def usage(self) -> SystemMetrics:
+        return await self._client.get_system_metrics()
 
     async def ssh_key(self) -> AccountSSHKey:
         return await self._client.get("account/ssh-key")

@@ -7,7 +7,16 @@ import re
 import httpx
 
 
-_RECEIPT_LOCATION = re.compile(r"/v1/(operations|execs)/([A-Za-z0-9_-]+)")
+_RECEIPT_LOCATION = re.compile(
+    r"/v1/(operations|execs|automation-runs|integrations/composio/(?:connections|executions))/([A-Za-z0-9_-]+)"
+)
+_RECEIPT_FIELDS = {
+    "operations": "operation_id",
+    "execs": "exec_id",
+    "automation-runs": "run_id",
+    "integrations/composio/connections": "connection_id",
+    "integrations/composio/executions": "execution_id",
+}
 
 
 class PlatformError(Exception):
@@ -60,6 +69,9 @@ class UnknownOutcomeError(httpx.RequestError):
         self.revision = (request.headers if request is not None else httpx.Headers(headers)).get("If-Match")
         self.location = None
         self.exec_id = None
+        self.run_id = None
+        self.connection_id = None
+        self.execution_id = None
         self.detail = {"code": self.code, "effect": self.effect, "retry": self.retry, "message": str(self)}
         if response is None:
             return
@@ -73,13 +85,12 @@ class UnknownOutcomeError(httpx.RequestError):
             return
         self.location = location
         resource, receipt_id = receipt.groups()
+        field = _RECEIPT_FIELDS[resource]
+        setattr(self, field, receipt_id)
+        self.detail[field] = receipt_id
         if resource == "operations":
-            self.operation_id = receipt_id
             self.retry = "poll_operation"
-            self.detail.update(operation_id=receipt_id, retry=self.retry)
-        else:
-            self.exec_id = receipt_id
-            self.detail["exec_id"] = receipt_id
+            self.detail["retry"] = self.retry
 
 
 class WaitTimeout(TimeoutError):

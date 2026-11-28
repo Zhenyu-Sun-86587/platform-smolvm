@@ -53,12 +53,16 @@ def relative(path):
     return path
 
 
-def http_options(url, token, timeout, connect_timeout, verify):
+def http_options(url, token, timeout, connect_timeout, verify, *, cookies=None, csrf_token=None):
     if connect_timeout is not None:
         timeout = httpx.Timeout(timeout, connect=connect_timeout)
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    if csrf_token is not None:
+        headers.update({"Origin": url.rstrip("/"), "X-CSRF-Token": csrf_token})
     return {
         "base_url": url.rstrip("/") + "/v1/",
-        "headers": {"Authorization": f"Bearer {token}"} if token else {},
+        "cookies": cookies,
+        "headers": headers,
         "follow_redirects": False,
         "timeout": timeout,
         "verify": verify,

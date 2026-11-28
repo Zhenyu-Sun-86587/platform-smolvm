@@ -6,6 +6,19 @@ from .agent_sessions import (
 )
 from ._wire import Event, Mutation, TERMINAL_OPERATIONS, item as _item
 from .async_client import AsyncClient
+from .automations import AsyncAutomationsResource, AutomationLog, AutomationRun, AutomationsResource
+from .credential_accounts import AsyncCredentialAccountsResource, CredentialAccountsResource
+from .devices import (
+    AsyncDeviceAuthorizationsResource, AsyncDevicesResource, AsyncGuestGrantsResource,
+    DeviceAuthorizationsResource, DeviceExchangeProof, DevicesResource, GuestGrantsResource,
+)
+from .environment import (
+    AsyncEnvironmentEntriesResource, AsyncEnvironmentResource, EnvironmentEntriesResource, EnvironmentResource,
+    EnvironmentRevision, HostBoundTrustReceipt, HostBoundTrustStatus,
+)
+from .integrations import (
+    AsyncComposioResource, ComposioExecution, ComposioExecutionUnknown, ComposioResource, ComposioToolError,
+)
 from .client import Client
 from .computer import (
     AsyncComputerResource, ComputerAction, ComputerActionOptions, ComputerApp, ComputerDisplay,
@@ -27,8 +40,20 @@ from .files import (
     FileSystemResource, FileTransfer, FileTransferItem, FileView,
 )
 from .guest import AsyncGuestClient, GuestClient, GuestCredentialTransportError, GuestError
+from .guest_local_bridge import AsyncGuestLocalBridgeResource, GuestLocalBridgeResource
 from .guest_self_delete import GuestSelfDeleteIntent, GuestSelfDeleteUnknownError
-from .personal_account import AccountConfig, AccountResource, AccountSSHKey, AsyncAccountResource, PersonalAccount
+from .machine_products import (
+    AsyncDesktopSessionsResource, AsyncMachineIngressResource, DesktopAppLaunch, DesktopSessionsResource,
+    MachineIngressResource,
+)
+from .machine_storage import (
+    AsyncMachineBackupsResource, AsyncMachineStorageResource, BucketStorageStatus,
+    MachineBackup, MachineBackupSchedule, MachineBackupsResource, MachineStorageResource,
+)
+from .migrations import AsyncMigrationsResource, MigrationMode, MigrationsResource, MigrationStatus
+from .personal_account import (
+    AccountConfig, AccountPlacement, AccountResource, AccountSSHKey, AsyncAccountResource, PersonalAccount, RegionInventory,
+)
 from .snapshot_versions import AsyncSnapshotVersionsResource, SnapshotVersionsResource
 from .machine_spec import AsyncMachineSpecsResource, MachineSpecBuilder, MachineSpecsResource
 from .types import (
