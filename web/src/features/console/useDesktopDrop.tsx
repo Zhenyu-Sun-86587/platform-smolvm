@@ -86,7 +86,9 @@ export function useDesktopDrop(machine: string, session?: DesktopSession) {
     setError(undefined)
     try {
       const [capabilities, latest] = await Promise.all([api.fs.capabilities(machine, signal), api.getMachine(machine, signal)])
-      if (capabilities.version !== 2) throw new Error("This Guest does not advertise Files v2 uploads.")
+      if (capabilities.version !== 2 || !capabilities.desktop_owner) {
+        throw new Error("This Guest does not advertise desktop file drop.")
+      }
       function checkExecution(current: typeof latest) {
         if (current.binding_generation !== viewer.binding_generation || current.binding?.execution_epoch !== viewer.execution_epoch ||
             current.binding.binding_id !== viewer.binding_id) {
@@ -99,7 +101,7 @@ export function useDesktopDrop(machine: string, session?: DesktopSession) {
       const location = await computer.dropTarget(machine, signal)
       const directory = location.directory || location.directory_bytes
         ? entryPath({ path: location.directory ?? "", path_bytes: location.directory_bytes }) : undefined
-      const home = location.home ?? (capabilities.home || capabilities.home_bytes
+      const home = location.home || (capabilities.home || capabilities.home_bytes
         ? entryPath({ path: capabilities.home ?? "", path_bytes: capabilities.home_bytes }) : undefined)
       const target = directory === undefined ? home : directory
       if (target === undefined) throw new Error("The Guest file manager directory and home are unavailable.")

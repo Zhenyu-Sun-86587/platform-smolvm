@@ -10,6 +10,7 @@ export type FileCapability = FileOperation | "list" | "stat" | "exists" | "realp
 
 export interface FileCapabilities {
   version: 1 | 2
+  desktop_owner?: true
   operations: FileCapability[]
   max_upload_bytes?: number
   max_download_bytes?: number

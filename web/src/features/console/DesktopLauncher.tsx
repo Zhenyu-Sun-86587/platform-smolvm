@@ -38,7 +38,7 @@ export function DesktopLauncher(props: LauncherProps) {
   const lastFocus = useRef<HTMLElement | null>(null)
   const startRequest = useRef<AbortController | undefined>(undefined)
   const loading = scene === "34" || Boolean(loadApps && !remote && !error)
-  const matches = (scene ? fixtureApps : remote ?? []).filter(app => app.name.toLowerCase().includes(search.toLowerCase().trim()))
+  const matches = loading ? [] : (scene ? fixtureApps : remote ?? []).filter(app => app.name.toLowerCase().includes(search.toLowerCase().trim()))
 
   useEffect(() => {
     if (!open || !loadApps) return

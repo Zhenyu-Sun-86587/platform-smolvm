@@ -15,6 +15,7 @@ FileOperation = Literal["mkdir", "remove", "copy", "rename"]
 
 class FileCapabilities(TypedDict, total=False):
     version: Literal[1, 2]
+    desktop_owner: Literal[True]
     operations: list[str]
     max_upload_bytes: int
     max_download_bytes: int

@@ -115,9 +115,10 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
     mutating.current = true
     setBusy(true)
     setError(undefined)
-    disconnect("Session closed")
+    disconnect("Disconnected")
     try {
       await api.closeDesktopSession(leaseId)
+      setState("Session closed")
       lease.current = undefined
       setSession(undefined)
     } catch (problem) {
