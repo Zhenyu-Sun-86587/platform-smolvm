@@ -10,12 +10,13 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
 
-from managed_system_vsock import Platform, digest, request, wait_for
+from managed_system_vsock import Platform, digest, request, wait_for, worker
 from m05_agents_guest_kvm import assert_raw_fork
 from m05_rex_guest_kvm import copy_image
 
@@ -326,17 +327,6 @@ every("1h", () => {{}});
         remove_job(platform, job)
 
 
-def change_idle_policy(platform, machine, key, policy):
-    path = f"machines/{machine}"
-    view = platform.app(path)
-    operation = platform.change(path, key, {
-        "lifecycle_policy": policy,
-        "expected_policy_revision": view["lifecycle_policy"]["desired_revision"],
-    }, view, method="PATCH")
-    platform.complete(operation)
-    return operation["operation_id"]
-
-
 def verify_schedule(platform, machine, ref, device_id, credential, *, suspend):
     write_guest(platform, ref, "scheduled.run.ts", SCHEDULED_SCRIPT)
     run = start_automation(platform, machine, credential, "scheduled")
@@ -350,18 +340,23 @@ def verify_schedule(platform, machine, ref, device_id, credential, *, suspend):
                 "schedule": registration["next_at"]}
     if suspend:
         path = f"machines/{machine}"
-        observed["policy_operation"] = change_idle_policy(platform, machine, "m07-auto-standby", {
-            "auto_standby": True, "auto_hibernate": False, "standby_after_seconds": 2,
-            "min_running_after_wake_seconds": 20, "pressure_reclaim": "disabled",
-        })
-        wait_for(lambda: platform.app(path)["power_state"] == "standby", timeout=24)
+        activity = "/run/sandbox-automation/" + active["id"] + ".json"
+        wait_for(lambda: not json.loads(platform.guest(ref, ["/bin/cat", activity]))["busy"],
+                 timeout=10, retry=(RuntimeError, OSError))
+        standby = platform.change(path + "/standby", "m07-standby", {}, platform.app(path))
+        platform.complete(standby)
+        observed["standby_operation"] = standby["operation_id"]
+        def power():
+            return worker(platform.worker, "GetLifecycleStatus", route_id="deep",
+                          bundle_digest=platform.bundle_id, expected=ref)["power"]
+        wait_for(lambda: power() == "STANDBY", timeout=12, retry=(OSError, RuntimeError))
         observed["standby_observed"] = datetime.now(timezone.utc).isoformat()
-        wait_for(lambda: platform.app(path)["power_state"] == "running", timeout=45)
+        print("Observed physical standby before scheduled wake", json.dumps(observed), flush=True)
+        wait_for(lambda: power() == "RUNNING", timeout=50, retry=(OSError, RuntimeError))
         _, awakened = platform.context(machine)
         observed["wake_observed"] = datetime.now(timezone.utc).isoformat()
         observed["observed_execution_epoch"] = awakened["execution_epoch"]
         assert awakened["execution_epoch"] == ref["execution_epoch"], (ref, awakened)
-        change_idle_policy(platform, machine, "m07-disable-auto-standby", {"auto_standby": False})
     wait_for(lambda: b"m07-tick 1 " in log_bytes(platform, job_resource, "stdout"), timeout=40)
     wait_for(lambda: b"m07-handler-error" in log_bytes(platform, job_resource, "stderr"), timeout=10)
     after = platform.app(job_resource)
@@ -419,6 +414,10 @@ def restart_job(platform, job, key):
 def remove_machine(platform, machine):
     path = f"machines/{machine}"
     before = platform.wait_capability(path, "lifecycle.stop", timeout=40)
+    if before["power_state"] in ("standby", "hibernated"):
+        action = "wake" if before["power_state"] == "standby" else "start"
+        platform.complete(platform.change(path + "/" + action, "m07-cleanup-wake-" + machine, {}, before))
+        before = platform.app(path)
     platform.complete(platform.change(path + "/stop", "m07-stop-" + machine, {}, before))
     after = platform.app(path)
     removed = platform.change(path, "m07-delete-" + machine, {}, after, method="DELETE")
@@ -429,6 +428,17 @@ def remove_machine(platform, machine):
 def verify_managed_fork(platform, source, ref, job):
     path = f"machines/{source}"
     platform.guest(ref, ["/bin/sync"])
+    if platform.args.trace_worker:
+        tracer = subprocess.Popen(["strace", "-f", "-tt", "-e", "trace=%file", "-e", "status=failed",
+                                   "-o", platform.args.trace_worker, "-p", str(platform.broker.pid)],
+                                  stdout=subprocess.DEVNULL)
+
+        def detach():
+            if tracer.poll() is None:
+                tracer.send_signal(signal.SIGINT)
+                tracer.wait(timeout=10)
+
+        platform.stack.callback(detach)
     fork = platform.change(path + "/fork-batches", "m07-managed-fork", {
         "children": [{"name": "M07 managed child"}], "require_independent": True,
         "managed_automations": True,
@@ -441,6 +451,11 @@ def verify_managed_fork(platform, source, ref, job):
             print("Managed Fork Worker receipt", fork["operation_id"], db.execute(
                 "SELECT stage,error,source_released FROM managed_fork_batches WHERE operation_id=?",
                 (fork["operation_id"],)).fetchall(), flush=True)
+            children = db.execute("SELECT ordinal,instance_id,operation_id,attempt,cancelled "
+                                  "FROM managed_fork_children WHERE batch_id=?", (fork["operation_id"],)).fetchall()
+            print("Managed Fork Worker child attempts", json.dumps(children), flush=True)
+        print("Managed Fork native operation", json.dumps(platform.native("/operations/" + fork["operation_id"])),
+              flush=True)
         raise
     child, = completed["children"]
     assert child["state"] == "ready" and completed["source_lock_released"], completed
@@ -520,6 +535,7 @@ def main():
     parser.add_argument("--sandboxctl", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--browser", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--codex", type=lambda value: Path(value).resolve(strict=True))
+    parser.add_argument("--trace-worker", type=Path)
     parser.add_argument("--node", default="node")
     parser.add_argument("--work-dir", default=Path("/var/tmp"), type=Path)
     parser.add_argument("--scenario", choices=("sdk", "one-shot", "wake", "fork", "raw", "descriptions"), default="wake")
