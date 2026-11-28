@@ -177,7 +177,7 @@ def exercise(platform):
     db_path = platform.root / "platform" / "platform.db"
     # Hold the normal retirement-dispatch transaction after the durable stop checkpoint.
     # This barrier only affects the disposable SQLite fixture.
-    with sqlite3.connect(db_path) as db:
+    with closing(sqlite3.connect(db_path)) as db, db:
         db.execute("""CREATE TRIGGER kvm_hold_guest_retirement BEFORE UPDATE ON operations
             WHEN OLD.stage='guest_self_stopped' AND NEW.stage='worker_retirement'
             BEGIN SELECT RAISE(ABORT, 'KVM fixture holding retirement'); END""")
@@ -224,7 +224,7 @@ def exercise(platform):
 
     platform.platform.kill()
     platform.platform.wait(timeout=10)
-    with sqlite3.connect(db_path) as db:
+    with closing(sqlite3.connect(db_path)) as db, db:
         db.execute("DROP TRIGGER kvm_hold_guest_retirement")
     platform.platform = platform.spawn(platform.platform_command, "platform.log")
     wait_for(lambda: platform.app("control"), timeout=15)
@@ -240,7 +240,7 @@ def exercise(platform):
     assert platform.guest(neighbor_execution, ["id", "-u"]) == b"0\n"
     retirement = platform.native("/operations/" + original)
     assert retirement["kind"] == "retire_instance" and retirement["phase"] == "COMPLETED", retirement
-    with sqlite3.connect(db_path) as db:
+    with closing(sqlite3.connect(db_path)) as db:
         ids = db.execute("SELECT id FROM operations WHERE machine_id=? AND kind='delete'", (victim,)).fetchall()
         assert ids == [(original,)], ids
         intents = db.execute("SELECT operation_id FROM idempotency WHERE key=? AND scope=?",
