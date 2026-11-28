@@ -1,0 +1,39 @@
+name: macOS menu build
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/macos-menu.yml'
+      - 'packaging/macos/**'
+      - 'cmd/sandboxctl/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Compile and verify the ad hoc signed app
+        run: packaging/macos/build.sh "$RUNNER_TEMP/sandbox-menu-build"
+      - name: Archive the development bundle
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$RUNNER_TEMP/sandbox-menu-build/Sandbox Menu.app" "$RUNNER_TEMP/Sandbox-Menu.zip"
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: sandbox-menu-macos-arm64-development
+          path: ${{ runner.temp }}/Sandbox-Menu.zip
+          if-no-files-found: error

@@ -5,9 +5,52 @@ struct CLIError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-struct Profile: Decodable {
+struct Profile: Decodable, Equatable {
+    let profile: String
     let saved: Bool
     let origin: URL?
+    let deviceId: String?
+}
+
+struct DaemonStatus: Decodable {
+    let ipcVersion: Int
+    let profile: String
+    let saved: Bool
+    let origin: URL?
+    let deviceId: String?
+    let running: Bool
+    let sshSyncEnabled: Bool
+    let bridgeEnabled: Bool
+    let platformConnected: Bool
+    let bridgeConnected: Bool
+    let lastSshSyncAt: String?
+    let sshAliasCount: Int?
+    let sshSyncError: String?
+    let platformError: String?
+    let bridgeError: String?
+
+    var identity: Profile {
+        Profile(profile: profile, saved: saved, origin: origin, deviceId: deviceId)
+    }
+
+    var description: String {
+        guard running else { return "Daemon stopped" }
+        return platformConnected ? "Daemon connected" : "Daemon running · platform offline"
+    }
+}
+
+struct DeviceList: Decodable {
+    struct Device: Decodable {
+        let deviceId: String
+        let label: String
+        let connected: Bool
+        let enabled: Bool
+        let platform: String?
+        let lastSeenAt: String?
+    }
+
+    let devices: [Device]?
+    let defaultDeviceId: String?
 }
 
 struct Page<Item: Decodable>: Decodable {
@@ -15,10 +58,26 @@ struct Page<Item: Decodable>: Decodable {
     let nextCursor: String?
 }
 
-struct Machine: Decodable {
-    struct Capability: Decodable {
+struct Machine: Decodable, Equatable {
+    struct Capability: Decodable, Equatable {
         let supported: Bool
         let status: String?
+    }
+
+    struct Resources: Decodable, Equatable {
+        let cpuCount: Int?
+        let memoryMib: Int?
+        let storageGib: Int?
+
+        var description: String {
+            var fields: [String] = []
+            if let cpuCount, cpuCount > 0 { fields.append("\(cpuCount) vCPU") }
+            if let memoryMib, memoryMib > 0 {
+                fields.append(memoryMib.isMultiple(of: 1024) ? "\(memoryMib / 1024) GiB RAM" : "\(memoryMib) MiB RAM")
+            }
+            if let storageGib, storageGib > 0 { fields.append("\(storageGib) GiB disk") }
+            return fields.joined(separator: " · ")
+        }
     }
 
     let machineId: String
@@ -27,6 +86,7 @@ struct Machine: Decodable {
     let revision: Int64
     let bindingGeneration: Int64
     let webUrl: URL?
+    let resources: Resources?
     let capabilities: [String: Capability]?
     let blockedReasons: [String]?
 
@@ -40,6 +100,11 @@ struct Machine: Decodable {
 
     var terminalArguments: [String] {
         ["ssh", "--", machineId]
+    }
+
+    var canConnect: Bool {
+        !operationInProgress && ["running", "standby", "hibernated"].contains(powerState)
+            && capabilities?["access.managed_ssh"]?.status != "unsupported"
     }
 
     var website: URL? {
@@ -78,10 +143,20 @@ struct CLI {
     }
 
     func terminalCommand(_ command: [String], at origin: URL? = nil) -> String {
-        let words = ([executable.path] + arguments(command, at: origin)).map {
-            "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        let invocation = ([executable.path] + arguments(command, at: origin)).map(Self.shellWord)
+        return "unset " + Self.profileEnvironment.joined(separator: " ") + "\nexec " + invocation.joined(separator: " ")
+    }
+
+    static func shellWord(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    func daemon(_ command: [String]) throws -> DaemonStatus {
+        let status: DaemonStatus = try read(["daemon"] + command)
+        guard status.ipcVersion == 1 else {
+            throw CLIError(message: "The daemon reported an unsupported IPC version (\(status.ipcVersion)).")
         }
-        return "unset " + Self.profileEnvironment.joined(separator: " ") + "\n" + words.joined(separator: " ")
+        return status
     }
 
     func read<Value: Decodable>(_ command: [String], at origin: URL? = nil) throws -> Value {
