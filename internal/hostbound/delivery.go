@@ -2,11 +2,7 @@
 package hostbound
 
 import (
-	"bufio"
 	"bytes"
-	"compress/flate"
-	"compress/gzip"
-	"compress/zlib"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -59,6 +55,8 @@ type Delivery struct {
 	http     *http.Server
 	hosts    []string
 	client   *http.Client
+	policy   context.Context
+	revoke   context.CancelFunc
 	mu       sync.RWMutex
 	current  []Binding
 	deadline time.Time
@@ -100,14 +98,15 @@ func Open(bindings []Binding, upstream *http.Transport) (*Delivery, error) {
 		Endpoint: Endpoint{Token: hex.EncodeToString(token[:]),
 			HTTPPort: uint16(httpListener.Addr().(*net.TCPAddr).Port), HTTPSPort: uint16(tlsListener.Addr().(*net.TCPAddr).Port)},
 		CA: ca, hosts: hosts, current: copyBindings(bindings),
-		client: &http.Client{Transport: upstream, Timeout: 90 * time.Second,
+		client: &http.Client{Transport: upstream,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
+	d.policy, d.revoke = context.WithCancel(context.Background())
 	d.deadline = time.Now().Add(LeaseDuration)
 	d.timer = time.AfterFunc(LeaseDuration, d.expire)
 	server := func(handler http.HandlerFunc) *http.Server {
 		return &http.Server{Handler: handler, ReadHeaderTimeout: 8 * time.Second, ReadTimeout: 25 * time.Second,
-			WriteTimeout: 95 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: headerLimit}
+			IdleTimeout: 15 * time.Second, MaxHeaderBytes: headerLimit}
 	}
 	d.http, d.tls = server(d.forward), server(d.forward)
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"},
@@ -141,8 +140,15 @@ func (d *Delivery) Update(bindings []Binding) (bool, error) {
 	}
 	d.deadline = time.Now().Add(LeaseDuration)
 	d.timer.Reset(LeaseDuration)
-	erase(d.current)
-	d.current = copyBindings(bindings)
+	if !slices.EqualFunc(d.current, bindings, func(a, b Binding) bool {
+		return a.Ref == b.Ref && a.Version == b.Version && a.Placeholder == b.Placeholder &&
+			slices.Equal(a.Domains, b.Domains) && slices.Equal(a.Parts, b.Parts) && bytes.Equal(a.Value, b.Value)
+	}) {
+		d.revoke()
+		d.policy, d.revoke = context.WithCancel(context.Background())
+		erase(d.current)
+		d.current = copyBindings(bindings)
+	}
 	return true, nil
 }
 
@@ -156,6 +162,7 @@ func (d *Delivery) expire() {
 		d.timer.Reset(remaining)
 		return
 	}
+	d.revoke()
 	erase(d.current)
 	d.current = nil
 }
@@ -168,6 +175,7 @@ func (d *Delivery) Close() {
 	defer d.mu.Unlock()
 	d.closed = true
 	d.timer.Stop()
+	d.revoke()
 	erase(d.current)
 	d.current = nil
 }
@@ -399,8 +407,14 @@ func (d *Delivery) forward(w http.ResponseWriter, r *http.Request) {
 			bindings = append(bindings, binding)
 		}
 	}
+	policy := d.policy
 	d.mu.RUnlock()
 	defer erase(bindings)
+	requestCtx, cancel := context.WithCancel(out.Context())
+	defer cancel()
+	stopRevocation := context.AfterFunc(policy, cancel)
+	defer stopRevocation()
+	out = out.WithContext(requestCtx)
 
 	target := r.URL.RequestURI()
 	var overLimit bool
@@ -467,78 +481,54 @@ func (d *Delivery) forward(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Delivery) exchange(w http.ResponseWriter, out *http.Request, bindings []Binding) {
-	upstream, err := d.client.Do(out)
+	duration := LeaseDuration
+	if len(bindings) == 0 {
+		duration = 90 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(out.Context(), duration)
+	defer cancel()
+	upstream, err := d.client.Do(out.WithContext(ctx))
 	if err != nil {
 		http.Error(w, "host-bound upstream connection or TLS verification failed", http.StatusBadGateway)
 		return
 	}
 	defer upstream.Body.Close()
 	stripHop(upstream.Header)
+	controller := http.NewResponseController(w)
 	if len(bindings) == 0 {
+		_ = controller.SetWriteDeadline(time.Now().Add(duration))
 		copyHeaders(w.Header(), upstream.Header)
 		w.WriteHeader(upstream.StatusCode)
 		_, _ = io.Copy(w, upstream.Body)
 		return
 	}
-	body, err := safeResponse(upstream)
+	timer := time.AfterFunc(responseIdle, cancel)
+	defer timer.Stop()
+	source := io.LimitReader(idleResponseReader{source: upstream.Body, timer: timer}, responseLimit+1)
+	body, decoder, err := decodeResponse(upstream, source)
 	if err != nil {
-		http.Error(w, "host-bound upstream response could not be verified", http.StatusBadGateway)
+		http.Error(w, "host-bound response encoding could not be verified", http.StatusBadGateway)
 		return
-	}
-	defer clear(body)
-	for _, binding := range bindings {
-		count := bytes.Count(body, binding.Value)
-		if !replacementFits(len(body), count, len(binding.Value), len(binding.Placeholder), responseLimit) ||
-			!replaceHeaders(upstream.Header, string(binding.Value), binding.Placeholder) {
-			http.Error(w, "host-bound scrubbed response exceeds the limit", http.StatusBadGateway)
-			return
-		}
-		if count != 0 {
-			replaced := bytes.ReplaceAll(body, binding.Value, []byte(binding.Placeholder))
-			clear(body)
-			body = replaced
-		}
-	}
-	defer clear(body)
-	upstream.Header.Del("Content-Length")
-	copyHeaders(w.Header(), upstream.Header)
-	w.WriteHeader(upstream.StatusCode)
-	_, _ = w.Write(body)
-}
-
-func safeResponse(response *http.Response) ([]byte, error) {
-	var reader io.Reader = io.LimitReader(response.Body, responseLimit+1)
-	var decoder io.ReadCloser
-	var err error
-	switch strings.ToLower(response.Header.Get("Content-Encoding")) {
-	case "", "identity":
-	case "gzip":
-		decoder, err = gzip.NewReader(reader)
-	case "deflate":
-		buffered := bufio.NewReader(reader)
-		header, readErr := buffered.Peek(2)
-		if readErr == nil && header[0]&15 == 8 && (int(header[0])*256+int(header[1]))%31 == 0 {
-			decoder, err = zlib.NewReader(buffered)
-		} else {
-			decoder = flate.NewReader(buffered)
-		}
-	default:
-		return nil, errors.New("response encoding unsupported")
-	}
-	if err != nil {
-		return nil, err
 	}
 	if decoder != nil {
 		defer decoder.Close()
-		reader = decoder
-		response.Header.Del("Content-Encoding")
 	}
-	body, err := io.ReadAll(io.LimitReader(reader, responseLimit+1))
-	if err != nil || len(body) > responseLimit {
-		clear(body)
-		return nil, errors.New("upstream response limit exceeded")
+	for _, binding := range bindings {
+		if !replaceHeaders(upstream.Header, string(binding.Value), binding.Placeholder) {
+			http.Error(w, "host-bound scrubbed response headers exceed the limit", http.StatusBadGateway)
+			return
+		}
 	}
-	return body, nil
+	upstream.Header.Del("Content-Length")
+	copyHeaders(w.Header(), upstream.Header)
+	_ = controller.SetWriteDeadline(time.Now().Add(responseIdle))
+	w.WriteHeader(upstream.StatusCode)
+	_ = controller.Flush()
+	if err := streamResponse(ctx, w, body, bindings); err != nil {
+		// Some downstream bytes may already have been delivered. Terminate the
+		// response so a truncated stream cannot look like a clean EOF.
+		panic(http.ErrAbortHandler)
+	}
 }
 
 func replacementFits(original, count, before, after, limit int) bool {
