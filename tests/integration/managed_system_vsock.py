@@ -29,7 +29,7 @@ import time
 EXT = "/api/v1/runtime-ext/v1"
 COW_BOOT_CASES = {"cow-prepare-reboot", "cow-restore-reboot"}
 COW_CASES = COW_BOOT_CASES | {"cow-legacy", "cow-kernel", "cow-native", "cow-auto", "cow-lifecycle", "cow-lease", "cow-early-anchor-loss"}
-INSTALLED_CASES = COW_CASES | {"fork-lost-reply", "task-fork-cancel-retry", "grant-rollback", "saved-wake-exact", "polish-files", "polish-capture", "polish-lease-fork", "polish-metrics", "polish-history", "polish-old-agent", "polish-metrics-epoch"}
+INSTALLED_CASES = COW_CASES | {"fork-lost-reply", "fork-repeat-standby", "task-fork-cancel-retry", "grant-rollback", "saved-wake-exact", "polish-files", "polish-capture", "polish-lease-fork", "polish-metrics", "polish-history", "polish-old-agent", "polish-metrics-epoch"}
 
 
 class UnixHTTPConnection(HTTPConnection):
@@ -277,14 +277,14 @@ class Platform:
             body = {**body, "expected_generation": machine["binding_generation"]}
         return self.app(path, method, body, headers, status)
 
-    def complete(self, accepted):
+    def complete(self, accepted, *, timeout=175):
         def finished():
             result = self.app("operations/" + accepted["operation_id"])
             if result["state"] in ("failed", "cancelled", "recovery_required"):
                 raise RuntimeError(result)
             return result if result["state"] == "succeeded" else None
 
-        return wait_for(finished, timeout=175)
+        return wait_for(finished, timeout=timeout)
 
     def restart(self):
         self.platform.kill()
@@ -417,6 +417,38 @@ def fork_case(platform, source, ref, probe, seen_cids):
         inherited_agent(platform, child_ref, probe, seen_cids)
     print("System fork closed the old source stream and rebound two independent Agent sockets and CIDs.")
     return completed["children"]
+
+
+def fork_repeat_standby(platform, source, ref):
+    memory = "/run/fork-standby-state"
+    disk = "/var/tmp/fork-standby-state"
+    platform.guest(ref, ["/bin/sh", "-ec", 'printf RAM > "$1"; printf disk > "$2"; sync', "mark", memory, disk])
+    standby = platform.wait_capability(source, "lifecycle.standby")
+    platform.complete(platform.change(source + "/standby", "park-fork-source", {}, standby))
+    captures, incarnations = set(), {ref["incarnation_id"]}
+    for ordinal in range(2):
+        view = platform.wait_capability(source, "state.fork_batch")
+        accepted = platform.change(source + "/fork-batches", f"standby-fork-{ordinal}", {
+            "children": [{"name": f"Child of the same Standby {ordinal}"}],
+            "require_independent": True,
+        }, view)
+        complete = platform.complete(accepted, timeout=30)
+        assert complete["source_lock_released"] and complete["source_disposition"] == "STANDBY", complete
+        cut = complete["result"]["capture_id"]
+        assert cut not in captures
+        captures.add(cut)
+        child, = complete["children"]
+        assert child["state"] == "ready" and child["resource_independence"] == "verified", child
+        _, child_ref = platform.context(child["machine_id"])
+        assert child_ref["incarnation_id"] not in incarnations
+        incarnations.add(child_ref["incarnation_id"])
+        assert platform.guest(child_ref, ["/bin/cat", memory, disk]) == b"RAMdisk"
+        assert platform.app(source)["power_state"] == "standby"
+    platform.complete(platform.change(source + "/wake", "wake-fork-source", {}, platform.app(source)))
+    _, resumed = platform.context(source.removeprefix("machines/"))
+    assert all(resumed[key] == ref[key] for key in ("instance_id", "incarnation_id", "execution_epoch"))
+    assert platform.guest(ref, ["/bin/cat", memory, disk]) == b"RAMdisk"
+    print("Two independent Native Forks used the same Standby. Both children and the original read RAM and disk state.")
 
 
 def agent_unavailable(platform, execution):
@@ -1657,7 +1689,7 @@ def test(args, root, stack, case):
         name="System vsock fixture", template_id="t_system", boot_mode="system",
         runtime_instance_id=platform.serve_id, start=True, resources=dict(cpu_count=2, memory_mib=768),
     )
-    if case in ("task-fork-cancel-retry", "fork-lost-reply", "grant-rollback"):
+    if case in ("task-fork-cancel-retry", "fork-lost-reply", "grant-rollback", "fork-repeat-standby"):
         intent["resources"] = dict(cpu_count=1, memory_mib=512)
     if epoch_check:
         intent.update(resources=dict(cpu_count=1, memory_mib=512), network=dict(network_id="idle-net", mode="native"),
@@ -1719,6 +1751,9 @@ def test(args, root, stack, case):
     if case == "fork-cancel":
         cancel_partial_fork(platform, source, ref)
         return
+    if case == "fork-repeat-standby":
+        fork_repeat_standby(platform, source, ref)
+        return
     if case == "fork-lost-reply":
         fork_after_lost_reply(platform, source, ref)
         return
@@ -1778,7 +1813,7 @@ def main():
     parser.add_argument("--case", choices=(*cases, *sorted(COW_CASES), "packet-native", "packet-fixed", "packet-cut-native", "packet-cut-fixed", "packet-activity",
                         "policy", "protected-fork", "grant-rollback", "connection-recovery", "cpu-limit", "cpu-limit-historical",
                         "live-resources", "live-resources-hot", "gate-without-agent", "task-adoption", "task-adoption-delete",
-                        "task-restore", "task-wake", "fork-cancel", "fork-lost-reply", "task-fork-cancel-retry", "saved-wake-failure", "saved-wake-exact", "polish-files", "polish-capture", "polish-lease-fork", "polish-metrics", "polish-history", "polish-old-agent", "polish-metrics-epoch"), action="append")
+                        "task-restore", "task-wake", "fork-cancel", "fork-lost-reply", "fork-repeat-standby", "task-fork-cancel-retry", "saved-wake-failure", "saved-wake-exact", "polish-files", "polish-capture", "polish-lease-fork", "polish-metrics", "polish-history", "polish-old-agent", "polish-metrics-epoch"), action="append")
     parser.add_argument("--cc", default="cc", help="Linux compiler and static C runtime for the probe")
     parser.add_argument("--probe", type=lambda p: Path(p).resolve(), help="prebuilt tests/fixtures/vsock-probe.c")
     parser.add_argument("--work-dir", type=Path, default=Path("/var/tmp"))
