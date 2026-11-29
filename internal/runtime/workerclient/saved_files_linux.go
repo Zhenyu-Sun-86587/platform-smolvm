@@ -25,6 +25,16 @@ func (c Client) OpenSavedFiles(ctx context.Context, in rt.SavedFileRequest) (*os
 		rt.SavedFileRequest
 		JobID string `json:"job_id"`
 	}{in, job}
+	finished := false
+	defer func() {
+		if finished {
+			return
+		}
+		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer stop()
+		_, _, _ = c.call(cleanup, request{Method: "CancelSavedFiles",
+			Payload: map[string]string{"job_id": job, "capture_id": in.CaptureID}}, nil, nil)
+	}()
 	if _, _, err := c.call(ctx, request{Method: "PrepareSavedFiles", Payload: input}, nil, nil); err != nil {
 		return nil, 0, savedFilesFault(err)
 	}
@@ -37,6 +47,7 @@ func (c Client) OpenSavedFiles(ctx context.Context, in rt.SavedFileRequest) (*os
 		raw, file, err = c.call(ctx, request{Method: "ReadSavedFiles", Payload: map[string]string{"job_id": job}},
 			nil, &descriptor{ResourceID: in.CaptureID, Role: "saved_files"})
 		if err == nil {
+			finished = true
 			break
 		}
 		var fault *Fault
@@ -79,7 +90,11 @@ func savedFilesFault(err error) error {
 		return rt.ErrInvalid
 	case "E_PERMISSION_DENIED", "E_STATE_CONFLICT":
 		return rt.ErrConflict
-	case "E_SAVED_FILE_UNAVAILABLE", "E_FILE_TYPE", "E_FILE_TOO_LARGE", "E_FILE_RANGE":
+	case "E_SAVED_FILE_CANCELLED":
+		return context.Canceled
+	case "E_SAVED_FILE_TIMEOUT":
+		return context.DeadlineExceeded
+	case "E_SAVED_FILE_UNAVAILABLE", "E_RESOURCE_LIMIT", "E_FILE_TYPE", "E_FILE_TOO_LARGE", "E_FILE_RANGE":
 		return &rt.Error{Code: fault.Code[2:], Message: fault.Message}
 	default:
 		return err

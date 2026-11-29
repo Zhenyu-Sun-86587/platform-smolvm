@@ -60,7 +60,7 @@ func (f *Fault) Error() string { return f.Code + ": " + f.Message }
 
 func (c Client) call(ctx context.Context, q request, pass *os.File, expect *descriptor) (json.RawMessage, *os.File, error) {
 	storage := q.Method == "PrepareBackupClosure" || q.Method == "ReadBackupMember" || q.Method == "ReleaseBackupClosure" ||
-		q.Method == "PrepareSavedFiles" || q.Method == "ReadSavedFiles" || q.Method == "RegisterBucketBase" ||
+		q.Method == "PrepareSavedFiles" || q.Method == "ReadSavedFiles" || q.Method == "CancelSavedFiles" || q.Method == "RegisterBucketBase" ||
 		q.Method == "ImportImmutableClosure" || q.Method == "ReleaseImmutableClosure" || q.Method == "MachineMigrationStep"
 	statePointRelease := q.Method == "ReleaseStatePoint"
 	overlay := q.Method == QueryOverlayStatus || q.Method == ApplyOverlayRoutes
