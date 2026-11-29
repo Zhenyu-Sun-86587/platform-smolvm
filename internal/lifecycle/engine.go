@@ -357,13 +357,7 @@ func (j *Job) fail(ctx context.Context, err error) error {
 type Failure struct{ Code, Message string }
 
 func (e *Failure) Error() string { return e.Message }
-func (e *Engine) drive(parent context.Context, op registry.Operation) error {
-	ctx := parent
-	if !registry.IsSnapshotTransfer(op.Kind) && op.Kind != rt.MigrateMachine {
-		bounded, cancel := context.WithTimeout(parent, 15*time.Minute)
-		defer cancel()
-		ctx = bounded
-	}
+func (e *Engine) checkOperationControl(ctx context.Context, op registry.Operation) error {
 	ctl, err := e.DB.Control(ctx)
 	if err != nil {
 		return err
@@ -374,9 +368,23 @@ func (e *Engine) drive(parent context.Context, op registry.Operation) error {
 	if ctl.ControlEpoch != op.ControlEpoch {
 		return registry.ErrControlEpoch
 	}
+	return nil
+}
+
+func (e *Engine) drive(parent context.Context, op registry.Operation) error {
+	ctx := parent
+	if !registry.IsSnapshotTransfer(op.Kind) && op.Kind != rt.MigrateMachine {
+		bounded, cancel := context.WithTimeout(parent, 15*time.Minute)
+		defer cancel()
+		ctx = bounded
+	}
 	if op.Kind == rt.MigrateMachine {
 		return e.driveMigration(ctx, op)
 	}
+	if err := e.checkOperationControl(ctx, op); err != nil {
+		return err
+	}
+	var err error
 	j := &Job{Engine: e, Op: op, Intent: Intent{Name: op.RuntimeName, BindingID: op.BindingID}}
 	if op.BindingID != "" {
 		j.Binding, err = e.DB.GetBinding(ctx, op.BindingID)

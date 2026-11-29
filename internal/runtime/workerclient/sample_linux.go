@@ -11,9 +11,10 @@ import (
 )
 
 type Health struct {
-	State           string `json:"state"`
-	HostBootID      string `json:"host_boot_id"`
-	BrokerSessionID string `json:"broker_session_id"`
+	State                      string `json:"state"`
+	HostBootID                 string `json:"host_boot_id"`
+	BrokerSessionID            string `json:"broker_session_id"`
+	MigrationTemplateRootReuse bool   `json:"migration_template_root_reuse,omitempty"`
 }
 
 func (c Client) Health(ctx context.Context) (Health, error) {

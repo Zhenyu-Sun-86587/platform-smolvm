@@ -59,6 +59,30 @@ type migrationDriver struct {
 }
 
 func (e *Engine) driveMigration(ctx context.Context, op registry.Operation) error {
+	// Successful phases have already committed the receipts needed by their
+	// successor. Wait for the scheduler only when the durable record has not
+	// advanced, for example while a Worker is still exporting.
+	const maxImmediatePhases = 16
+	for range maxImmediatePhases {
+		if err := e.checkOperationControl(ctx, op); err != nil {
+			return err
+		}
+		if err := e.driveMigrationStep(ctx, op); err != nil {
+			return err
+		}
+		next, err := e.DB.GetOperation(ctx, op.ID)
+		if err != nil {
+			return err
+		}
+		if next.Version <= op.Version || next.Terminal() || next.State == registry.RecoveryRequired {
+			return nil
+		}
+		op = next
+	}
+	return nil
+}
+
+func (e *Engine) driveMigrationStep(ctx context.Context, op registry.Operation) error {
 	record, err := e.DB.GetMachineMigration(ctx, op.ID)
 	if err != nil {
 		return err

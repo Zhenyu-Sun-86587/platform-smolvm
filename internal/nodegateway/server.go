@@ -201,7 +201,7 @@ func writeRPCFailure(w http.ResponseWriter, failure *nodeproto.Failure) {
 		status = http.StatusForbidden
 	case nodeproto.CodeRoute, nodeproto.CodeNotFound:
 		status = http.StatusNotFound
-	case nodeproto.CodeConflict, nodeproto.CodeGateClosed, nodeproto.CodeNativeRefused:
+	case nodeproto.CodeConflict, nodeproto.CodeGateClosed, nodeproto.CodeNativeRefused, nodeproto.CodeMigrationRootUnavailable:
 		status = http.StatusConflict
 	case nodeproto.CodeUnsupported:
 		status = http.StatusNotImplemented

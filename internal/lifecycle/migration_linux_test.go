@@ -157,7 +157,7 @@ func (f migrationFixture) runTo(t *testing.T, stage string) registry.Operation {
 		if op.Terminal() || op.State == registry.RecoveryRequired {
 			t.Fatalf("before %s, got operation %s/%s (%s)", stage, op.State, op.Stage, op.Error)
 		}
-		if err := f.engine.drive(f.ctx, op); err != nil {
+		if err := f.engine.driveMigrationStep(f.ctx, op); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -449,6 +449,43 @@ func TestMachineMigrationReplaysWorkerProgress(t *testing.T) {
 	}
 	if holds != 2 {
 		t.Fatalf("source hold replay count = %d", holds)
+	}
+}
+
+func TestMigrationDrainsDurableStepsAndYieldsOnPendingWorker(t *testing.T) {
+	f := newMigrationFixture(t, rt.MigrationCold, "running")
+	f.source.fail[rt.MigrationHoldSource] = &wc.Fault{Code: "E_OPERATION_IN_PROGRESS"}
+	if err := f.engine.drive(f.ctx, f.op); err != nil {
+		t.Fatal(err)
+	}
+	op, err := f.engine.DB.GetOperation(f.ctx, f.op.ID)
+	if err != nil || op.Stage != rt.MigrationHoldSource {
+		t.Fatalf("operation did not yield at the pending source hold: %+v, %v", op, err)
+	}
+	if !slices.Equal(*f.source.steps, []string{rt.MigrationInspectSource, rt.MigrationPreflightTarget, rt.MigrationHoldSource}) {
+		t.Fatalf("source was polled again without new durable progress: %v", *f.source.steps)
+	}
+	if err := f.engine.drive(f.ctx, op); err != nil {
+		t.Fatal(err)
+	}
+	op, err = f.engine.DB.GetOperation(f.ctx, f.op.ID)
+	if err != nil || op.State != registry.Succeeded {
+		t.Fatalf("remaining committed stages did not drain: %+v, %v", op, err)
+	}
+}
+
+func TestMigrationDoesNotDispatchTheNextPhaseInMaintenance(t *testing.T) {
+	f := newMigrationFixture(t, rt.MigrationCold, "running")
+	op := f.runTo(t, rt.MigrationPrepareTarget)
+	dispatched := len(*f.source.steps)
+	if _, err := f.engine.DB.SetMaintenance(f.ctx, true, "test maintenance"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.engine.driveMigration(f.ctx, op); !errors.Is(err, registry.ErrMaintenance) {
+		t.Fatalf("migration during maintenance returned %v", err)
+	}
+	if len(*f.source.steps) != dispatched {
+		t.Fatalf("maintenance dispatched the next phase: %v", *f.source.steps)
 	}
 }
 

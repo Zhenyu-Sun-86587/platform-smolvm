@@ -5,9 +5,11 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"sandbox-platform/internal/nodeproto"
@@ -52,11 +54,27 @@ func runMigration(ctx context.Context, route Route, in nodeproto.MigrationStep, 
 }
 
 func (s *Server) registerMigration(mux *http.ServeMux) {
-	scopedRPC(s, mux, nodeproto.MigrationStepPath, func(ctx context.Context, scope nodeproto.Route, route Route, in nodeproto.MigrationStep) (nodeproto.WorkerResult[rt.MigrationReceipt], error) {
+	scopedRPC(s, mux, nodeproto.MigrationStepPath, func(ctx context.Context, scope nodeproto.Route, route Route, in nodeproto.MigrationStep) (nodeproto.MigrationStepResult, error) {
 		if err := s.migrationScope(scope, route, in); err != nil {
-			return workerResult(rt.MigrationReceipt{}, err)
+			return nodeproto.MigrationStepResult{}, err
 		}
-		return workerResult(runMigration(ctx, route, in, nil, nil))
+		result, err := workerResult(runMigration(ctx, route, in, nil, nil))
+		reply := nodeproto.MigrationStepResult{WorkerResult: result}
+		if err == nil && result.Fault != nil && result.Fault.Code == "E_MIGRATION_TRANSFER_REQUIRED" &&
+			in.Request.Step == rt.MigrationPrepareTarget && in.Request.Ticket.Mode == rt.MigrationLive &&
+			len(route.RootGenerations) > 0 &&
+			len(route.RootGenerations) <= nodeproto.MigrationRootLimit {
+			probe, cancel := context.WithTimeout(ctx, time.Second)
+			health, probeErr := route.Worker.Health(probe)
+			cancel()
+			if probeErr == nil && health.MigrationTemplateRootReuse {
+				roots := slices.Sorted(maps.Keys(route.RootGenerations))
+				reply.Reuse = &nodeproto.MigrationReuseOffer{
+					Node: nodeproto.NodeIdentity{JournalID: s.journal.ID(), NodeSession: s.session}, Roots: roots,
+				}
+			}
+		}
+		return reply, err
 	})
 	slots := make(chan struct{}, 2)
 	backupRPC(s, mux, slots, nodeproto.MigrationManifestPath, func(ctx context.Context, scope nodeproto.Route, route Route, in nodeproto.MigrationExport) (backupSource, error) {
@@ -126,6 +144,36 @@ func (r migrationDeadlineReader) Read(buf []byte) (int, error) {
 	return r.body.Read(buf)
 }
 
+// Select the bytes that must arrive over the stream. The original manifest
+// and its reference still go to Worker, which pins and hashes the reused
+// objects while validating the complete import.
+func migrationStreamManifest(ctx context.Context, route Route, full storage.Manifest, reused []string) (storage.Manifest, string) {
+	if len(reused) == 0 {
+		return full, ""
+	}
+	if len(reused) > nodeproto.MigrationRootLimit || !slices.IsSorted(reused) {
+		return storage.Manifest{}, nodeproto.CodeInvalid
+	}
+	stream := full
+	stream.Members = maps.Clone(full.Members)
+	for _, generation := range reused {
+		name := nodeproto.MigrationRootMember(generation)
+		member, found := stream.Members[name]
+		if !found || !nodeproto.ValidID(generation) {
+			return storage.Manifest{}, nodeproto.CodeInvalid
+		}
+		if !route.RootGenerations[generation] {
+			return storage.Manifest{}, nodeproto.CodeMigrationRootUnavailable
+		}
+		bytes, err := route.Worker.VerifyRoot(ctx, generation, member.Digest)
+		if err != nil || bytes != member.Bytes {
+			return storage.Manifest{}, nodeproto.CodeMigrationRootUnavailable
+		}
+		delete(stream.Members, name)
+	}
+	return stream, ""
+}
+
 func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
 	if r.URL.RawQuery != "" || r.Header.Get("Content-Type") != "application/octet-stream" {
 		writeFailure(w, nodeproto.CodeInvalid)
@@ -169,9 +217,25 @@ func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
 	ref, err := in.Manifest.Ref()
 	rawMember := in.Manifest.Members[storage.WorkerManifestFile]
 	if request.Step != rt.MigrationPrepareTarget || request.Hold == nil || err != nil ||
+		len(in.ReusedRoots) > 0 && request.Ticket.Mode != rt.MigrationLive ||
 		ref.BundleDigest != env.Route.BundleDigest || ref.ReaderID != route.Reader ||
 		!nodeproto.ValidDigest(in.WorkerManifestDigest) || rawMember.Digest != in.WorkerManifestDigest {
 		writeFailure(w, nodeproto.CodeInvalid)
+		return
+	}
+	probe, stopProbe := context.WithTimeout(ctx, time.Second)
+	if len(in.ReusedRoots) > 0 {
+		health, err := route.Worker.Health(probe)
+		if err != nil || !health.MigrationTemplateRootReuse {
+			stopProbe()
+			writeFailure(w, nodeproto.CodeMigrationRootUnavailable)
+			return
+		}
+	}
+	stream, fault := migrationStreamManifest(probe, route, in.Manifest, in.ReusedRoots)
+	stopProbe()
+	if fault != "" {
+		writeFailure(w, fault)
 		return
 	}
 	stage, err := os.MkdirTemp(filepath.Dir(s.journal.lock.Name()), ".migration-")
@@ -188,8 +252,8 @@ func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	}
-	source := migrationBody{reader: body, members: in.Manifest.Members}
-	if err := storage.MaterializeClosure(ctx, in.Manifest, source, destination, verify, nil); err != nil {
+	source := migrationBody{reader: body, members: stream.Members}
+	if err := storage.MaterializeClosure(ctx, stream, source, destination, verify, nil); err != nil {
 		writeFailure(w, nodeproto.CodeInvalid)
 		return
 	}
@@ -209,6 +273,10 @@ func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
 	value, err := workerResult(runMigration(ctx, route, in.Step, &spec, directory))
 	if err != nil {
 		writeFailure(w, nodeproto.FailureCode(err))
+		return
+	}
+	if len(in.ReusedRoots) > 0 && value.Fault != nil && value.Fault.Code == "E_MIGRATION_TEMPLATE_ROOT_UNAVAILABLE" {
+		writeFailure(w, nodeproto.CodeMigrationRootUnavailable)
 		return
 	}
 	if ctx.Err() != nil {

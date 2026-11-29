@@ -54,7 +54,7 @@ func (m MigrationControl) MigrationStep(ctx context.Context, in rt.MigrationStep
 		return rt.MigrationReceipt{}, rt.ErrInvalid
 	}
 	if in.Step == rt.MigrationPrepareTarget {
-		ready, err := call[nodeproto.MigrationStep, nodeproto.WorkerResult[rt.MigrationReceipt]](ctx, m.Target, nodeproto.MigrationStepPath, wire)
+		ready, err := call[nodeproto.MigrationStep, nodeproto.MigrationStepResult](ctx, m.Target, nodeproto.MigrationStepPath, wire)
 		if err == nil && ready.Fault == nil && in.Matches(ready.Value) {
 			return ready.Value, nil
 		}
@@ -67,7 +67,7 @@ func (m MigrationControl) MigrationStep(ctx context.Context, in rt.MigrationStep
 			}
 			return rt.MigrationReceipt{}, rt.ErrConflict
 		}
-		return m.transfer(ctx, wire)
+		return m.transfer(ctx, wire, ready.Reuse)
 	}
 	side := m.Source
 	if in.Endpoint() == in.Ticket.Target {
@@ -108,7 +108,7 @@ func (s migrationSource) BackupManifest(ctx context.Context, _ wc.BackupSelectio
 	return body, digest, err
 }
 
-func (m MigrationControl) transfer(ctx context.Context, wire nodeproto.MigrationStep) (rt.MigrationReceipt, error) {
+func (m MigrationControl) transfer(ctx context.Context, wire nodeproto.MigrationStep, reuse *nodeproto.MigrationReuseOffer) (rt.MigrationReceipt, error) {
 	in := wire.Request
 	if in.Hold == nil {
 		return rt.MigrationReceipt{}, rt.ErrInvalid
@@ -129,17 +129,27 @@ func (m MigrationControl) transfer(ctx context.Context, wire nodeproto.Migration
 	if err != nil {
 		return rt.MigrationReceipt{}, err
 	}
-	return m.Target.receiveMigration(ctx, wire, pin)
+	receipt, err := m.Target.receiveMigration(ctx, wire, pin, reuse)
+	var failure *nodeproto.Failure
+	if reuse != nil && errors.As(err, &failure) && failure.Code == nodeproto.CodeMigrationRootUnavailable {
+		// The target has not imported the closure. Keep the original
+		// identity and send its complete body.
+		return m.Target.receiveMigration(ctx, wire, pin, nil)
+	}
+	return receipt, err
 }
 
-func (a *Adapter) receiveMigration(ctx context.Context, wire nodeproto.MigrationStep, pin *storage.PinnedClosure) (rt.MigrationReceipt, error) {
+func (a *Adapter) receiveMigration(ctx context.Context, wire nodeproto.MigrationStep, pin *storage.PinnedClosure, reuse *nodeproto.MigrationReuseOffer) (rt.MigrationReceipt, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Hour)
 	defer cancel()
 	node, check, err := a.client.requestIdentity(ctx, nodeproto.MigrationReceivePath, wire)
 	if err != nil {
 		return rt.MigrationReceipt{}, err
 	}
-	header := nodeproto.MigrationReceive[storage.Manifest]{Step: wire, Manifest: pin.Manifest, WorkerManifestDigest: pin.WorkerManifestDigest}
+	header := nodeproto.MigrationReceive[storage.Manifest]{
+		Step: wire, Manifest: pin.Manifest, WorkerManifestDigest: pin.WorkerManifestDigest,
+		ReusedRoots: migrationRoots(node, reuse, pin.Manifest),
+	}
 	raw, err := json.Marshal(nodeproto.Envelope[nodeproto.MigrationReceive[storage.Manifest]]{
 		Protocol: nodeproto.Version, Authority: a.client.authority, Node: node, Route: a.scope, Request: header,
 	})
@@ -149,7 +159,7 @@ func (a *Adapter) receiveMigration(ctx context.Context, wire nodeproto.Migration
 	reader, writer := io.Pipe()
 	defer reader.Close()
 	go func() {
-		err := writeMigration(ctx, writer, raw, pin)
+		err := writeMigration(ctx, writer, raw, pin, header.ReusedRoots)
 		writer.CloseWithError(err)
 	}()
 	var sending atomic.Bool
@@ -189,14 +199,34 @@ func (a *Adapter) receiveMigration(ctx context.Context, wire nodeproto.Migration
 	return result.Value, nil
 }
 
-func writeMigration(ctx context.Context, writer io.Writer, header []byte, pin *storage.PinnedClosure) error {
+func migrationRoots(node nodeproto.NodeIdentity, offer *nodeproto.MigrationReuseOffer, manifest storage.Manifest) []string {
+	if offer == nil || offer.Node != node || len(offer.Roots) > nodeproto.MigrationRootLimit {
+		return nil
+	}
+	var reused []string
+	for _, root := range offer.Roots {
+		if _, found := manifest.Members[nodeproto.MigrationRootMember(root)]; found && nodeproto.ValidID(root) {
+			reused = append(reused, root)
+		}
+	}
+	slices.Sort(reused)
+	return slices.Compact(reused)
+}
+
+func writeMigration(ctx context.Context, writer io.Writer, header []byte, pin *storage.PinnedClosure, reused []string) error {
 	prefix := binary.BigEndian.AppendUint32(nil, uint32(len(header)))
 	if _, err := io.Copy(writer, io.MultiReader(bytes.NewReader(prefix), bytes.NewReader(header))); err != nil {
 		return err
 	}
+	omitted := make(map[string]bool, len(reused))
+	for _, generation := range reused {
+		omitted[nodeproto.MigrationRootMember(generation)] = true
+	}
 	names := make([]string, 0, len(pin.Manifest.Members))
 	for name := range pin.Manifest.Members {
-		names = append(names, name)
+		if !omitted[name] {
+			names = append(names, name)
+		}
 	}
 	slices.Sort(names)
 	for _, name := range names {

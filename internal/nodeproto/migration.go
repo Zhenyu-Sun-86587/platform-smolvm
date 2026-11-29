@@ -74,9 +74,26 @@ type MigrationSourceDetails struct {
 }
 
 const MigrationHeaderLimit = 32 << 20
+const MigrationRootLimit = 128
+const CodeMigrationRootUnavailable = "MIGRATION_TEMPLATE_ROOT_UNAVAILABLE"
+
+func MigrationRootMember(generation string) string {
+	return "blocks/" + generation + "/data"
+}
+
+type MigrationReuseOffer struct {
+	Node  NodeIdentity `json:"node"`
+	Roots []string     `json:"roots"`
+}
+
+type MigrationStepResult struct {
+	WorkerResult[rt.MigrationReceipt]
+	Reuse *MigrationReuseOffer `json:"reuse_template_roots,omitempty"`
+}
 
 type MigrationReceive[Manifest any] struct {
 	Step                 MigrationStep `json:"step"`
 	Manifest             Manifest      `json:"manifest"`
 	WorkerManifestDigest string        `json:"worker_manifest_digest"`
+	ReusedRoots          []string      `json:"reused_template_roots,omitempty"`
 }
