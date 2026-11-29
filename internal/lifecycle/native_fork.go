@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"sandbox-platform/internal/registry"
@@ -493,20 +494,29 @@ func (j *Job) recordForkProgress(ctx context.Context, step registry.TransitionRe
 }
 
 func (j *Job) confirmForkChildren(ctx context.Context, control rt.NativeForkControl, receipt rt.OperationReceipt, step registry.TransitionRequest, result map[string]any) error {
+	evidence := j.readForkChildren(ctx, control, receipt.Fork.Children)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	proof := append([]rt.ForkDiskEvidence(nil), j.Intent.Fork.SourceDisks...)
+	incarnations := make(map[string]bool, len(j.Op.Children))
 	var projections []forkVolumeProjection
 	var pausedChildren []registry.OperationChild
 	gate := j.Intent.Fork.AgentGate
 	ready, failed := 0, 0
-	for _, child := range j.Op.Children {
+	for ordinal, child := range j.Op.Children {
 		if child.State == "ready" {
 			proof = append(proof, child.ResourceProof...)
+			if id := receipt.Fork.Children[ordinal].IncarnationID; id != nil {
+				incarnations[*id] = true
+			}
 			ready++
 		} else if child.State == "quarantined" {
 			failed++
 		}
 	}
 	var conflict error
+	managedRevisionChecked := false
 	for ordinal, child := range j.Op.Children {
 		if child.State != "pending" {
 			continue
@@ -529,22 +539,48 @@ func (j *Job) confirmForkChildren(ctx context.Context, control rt.NativeForkCont
 			step.ForkChildren = append(step.ForkChildren, registry.ForkChildTransition{Ordinal: ordinal, State: "quarantined", ErrorCode: code})
 			failed++
 		case "COMPLETED":
-			change, projection, err := j.confirmForkChild(ctx, control, child, workerChild, proof)
-			if errors.Is(err, rt.ErrUnavailable) {
+			verified := evidence[ordinal]
+			if errors.Is(verified.err, rt.ErrUnavailable) {
 				continue
 			}
-			if err != nil {
-				conflict = err
+			if verified.err != nil {
+				conflict = verified.err
 				continue
 			}
-			step.ForkChildren = append(step.ForkChildren, change)
+			ref := verified.change.Observation.Native.Execution
+			// Use the growing proof set, including children published on earlier
+			// passes. No probe can certify independence from its siblings alone.
+			if incarnations[ref.IncarnationID] || !independentForkDisks(j.Intent.Fork.SourceDisks, proof, verified.change.ResourceProof) {
+				conflict = &Failure{"RECOVERY_REQUIRED", "child has no verified live inventory with independent incarnation and block writers"}
+				continue
+			}
+			if gate != nil {
+				if !managedRevisionChecked {
+					current, err := j.DB.GetOperation(ctx, j.Op.ID)
+					if err != nil {
+						return err
+					}
+					if current.Version != j.Op.Version {
+						return registry.ErrRevision
+					}
+					managedRevisionChecked = true
+				}
+				if err := j.completeAgentForkChild(ctx, verified.binding, ref); err != nil {
+					if !errors.Is(err, rt.ErrUnavailable) {
+						conflict = err
+					}
+					continue
+				}
+			}
+			step.ForkChildren = append(step.ForkChildren, verified.change)
 			if gate != nil && gate.CaptureAutomation {
 				pausedChildren = append(pausedChildren, child)
 			}
-			if projection != nil {
-				projections = append(projections, *projection)
+			if verified.projection != nil {
+				projections = append(projections, *verified.projection)
 			}
-			proof = append(proof, change.ResourceProof...)
+			incarnations[ref.IncarnationID] = true
+			proof = append(proof, verified.change.ResourceProof...)
 			ready++
 		default:
 			conflict = &Failure{"RECOVERY_REQUIRED", "Worker returned an unrecognized child phase"}
@@ -612,33 +648,66 @@ type forkVolumeProjection struct {
 	volumes     []volumes.Volume
 }
 
-func (j *Job) confirmForkChild(ctx context.Context, control rt.NativeForkControl, child registry.OperationChild, receipt rt.ForkChildReceipt, priorDisks []rt.ForkDiskEvidence) (registry.ForkChildTransition, *forkVolumeProjection, error) {
-	var result registry.ForkChildTransition
+type forkChildEvidence struct {
+	binding    registry.Binding
+	change     registry.ForkChildTransition
+	projection *forkVolumeProjection
+	err        error
+}
+
+func (j *Job) readForkChildren(ctx context.Context, control rt.NativeForkControl, receipts []rt.ForkChildReceipt) []forkChildEvidence {
+	const maxConcurrentReads = 4
+	pending := make(chan int, len(j.Op.Children))
+	for ordinal, child := range j.Op.Children {
+		if child.State == "pending" && receipts[ordinal].Phase == "COMPLETED" {
+			pending <- ordinal
+		}
+	}
+	close(pending)
+	if len(pending) == 0 {
+		return nil
+	}
+	results := make([]forkChildEvidence, len(j.Op.Children))
+	var workers sync.WaitGroup
+	for range min(maxConcurrentReads, len(pending)) {
+		workers.Go(func() {
+			for ordinal := range pending {
+				if ctx.Err() != nil {
+					return
+				}
+				results[ordinal] = j.readForkChild(ctx, control, j.Op.Children[ordinal], receipts[ordinal])
+			}
+		})
+	}
+	workers.Wait()
+	return results
+}
+
+func (j *Job) readForkChild(ctx context.Context, control rt.NativeForkControl, child registry.OperationChild, receipt rt.ForkChildReceipt) forkChildEvidence {
 	if receipt.IncarnationID == nil || *receipt.IncarnationID == "" || *receipt.IncarnationID == j.Intent.Fork.Submission.Expected.IncarnationID {
-		return result, nil, &Failure{"RECOVERY_REQUIRED", "Worker child has no independent incarnation"}
+		return forkChildEvidence{err: &Failure{"RECOVERY_REQUIRED", "Worker child has no independent incarnation"}}
 	}
 	binding, err := j.DB.GetBinding(ctx, child.BindingID)
 	if err != nil {
-		return result, nil, err
+		return forkChildEvidence{err: err}
 	}
 	ref, err := control.DiscoverExecution(ctx, binding.RuntimeName)
 	if err != nil {
-		return result, nil, err
+		return forkChildEvidence{err: err}
 	}
 	want := rt.ExecutionRef{InstanceID: receipt.InstanceID, IncarnationID: *receipt.IncarnationID, ExecutionEpoch: receipt.ExecutionEpoch}
 	if ref != want || binding.RuntimeName != receipt.Name {
-		return result, nil, &Failure{"RECOVERY_REQUIRED", "registered child differs from its Worker receipt"}
+		return forkChildEvidence{err: &Failure{"RECOVERY_REQUIRED", "registered child differs from its Worker receipt"}}
 	}
 	inventory, err := control.NativeInventory(ctx, ref)
 	if err != nil {
-		return result, nil, err
+		return forkChildEvidence{err: err}
 	}
 	vm := inventory.Execution
 	disks := inventory.ForkDisks()
 	if vm.ExecutionRef != ref || vm.BundleDigest != binding.RuntimeBundleID || vm.Phase != "registered" ||
-		vm.PID < 1 || vm.PIDStartTime < 1 || vm.HostBootID == "" || inventory.Inventory.SourceDisposition != "RUNNING" ||
-		!independentForkDisks(j.Intent.Fork.SourceDisks, priorDisks, disks) {
-		return result, nil, &Failure{"RECOVERY_REQUIRED", "child has no verified live inventory with independent block writers"}
+		vm.PID < 1 || vm.PIDStartTime < 1 || vm.HostBootID == "" || inventory.Inventory.SourceDisposition != "RUNNING" || disks == nil {
+		return forkChildEvidence{err: &Failure{"RECOVERY_REQUIRED", "child has no verified live inventory with independent block writers"}}
 	}
 	profile := ""
 	if inventory.ManagedStandby() {
@@ -648,29 +717,30 @@ func (j *Job) confirmForkChild(ctx context.Context, control rt.NativeForkControl
 	x.RuntimeIdentity = JSON(rt.Identity{BootID: JSON(vm.HostBootID), PID: JSON(vm.PID), StartTime: JSON(vm.PIDStartTime)})
 	x.Native.ForkCapabilities = observedForkCapabilities(inventory)
 	x.Native.ForkStorage = inventory.ForkStorage()
-	if err := j.completeAgentForkChild(ctx, binding, ref); err != nil {
-		return result, nil, err
+	result := forkChildEvidence{
+		binding: binding,
+		change:  registry.ForkChildTransition{Ordinal: child.Ordinal, State: "ready", Observation: &x, ResourceProof: disks},
 	}
-	result = registry.ForkChildTransition{Ordinal: child.Ordinal, State: "ready", Observation: &x, ResourceProof: disks}
 	if !receipt.HasProductVolumes {
-		return result, nil, nil
+		return result
 	}
 	operation, err := control.QueryOperation(ctx, receipt.OperationID)
 	if err != nil {
-		return result, nil, err
+		return forkChildEvidence{err: err}
 	}
 	volumesReceipt := operation.Fork
 	if operation.OperationID != receipt.OperationID || operation.Kind != "restore_target" || operation.Phase != "COMPLETED" ||
 		operation.RouteID != "deep" || operation.BundleDigest != binding.RuntimeBundleID ||
 		operation.InstanceID != ref.InstanceID || operation.Execution == nil || *operation.Execution != ref ||
 		volumesReceipt == nil || len(volumesReceipt.ProductAttachments) == 0 {
-		return result, nil, &Failure{"RECOVERY_REQUIRED", "child product volumes have no matching Worker receipt"}
+		return forkChildEvidence{err: &Failure{"RECOVERY_REQUIRED", "child product volumes have no matching Worker receipt"}}
 	}
 	products, err := j.observeRestoredVolumes(ctx, inventory, volumesReceipt.VolumeMap, volumesReceipt.ProductAttachments)
 	if err != nil {
-		return result, nil, err
+		return forkChildEvidence{err: err}
 	}
-	return result, &forkVolumeProjection{child: child, attachments: volumesReceipt.ProductAttachments, volumes: products}, nil
+	result.projection = &forkVolumeProjection{child: child, attachments: volumesReceipt.ProductAttachments, volumes: products}
+	return result
 }
 
 func independentForkDisks(source, previous, child []rt.ForkDiskEvidence) bool {

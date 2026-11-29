@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -164,6 +165,95 @@ func TestNativeForkKeepsPartialChildrenAfterSourceRemoval(t *testing.T) {
 		t.Run(workerID, func(t *testing.T) {
 			t.Run("original_capture_available", func(t *testing.T) { testPartialAfterSourceRemoval(t, workerID, false) })
 			t.Run("original_capture_lost", func(t *testing.T) { testPartialAfterSourceRemoval(t, workerID, true) })
+		})
+	}
+}
+
+type forkEvidenceRuntime struct {
+	*forkRuntime
+	started chan string
+	release chan struct{}
+}
+
+func (r *forkEvidenceRuntime) NativeInventory(ctx context.Context, ref rt.ExecutionRef) (rt.NativeInventory, error) {
+	inv, err := r.forkRuntime.NativeInventory(ctx, ref)
+	if ref.InstanceID != "child-0" && ref.InstanceID != "child-1" || err != nil {
+		return inv, err
+	}
+	r.started <- ref.InstanceID
+	select {
+	case <-r.release:
+		inv.Inventory.Devices[0].Block.ManagedAttachment.WritableHeadID = "duplicate-head"
+		return inv, nil
+	case <-ctx.Done():
+		return rt.NativeInventory{}, ctx.Err()
+	}
+}
+
+func TestNativeForkParallelEvidencePreservesPublicationFences(t *testing.T) {
+	for _, scenario := range []string{"duplicate_writer", "cancel_read"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := context.Background()
+			engine, worker, request := nativeForkWorkerFixture(t, ctx, rt.LocalWorkerID)
+			read := func(id string) registry.Operation {
+				t.Helper()
+				op, err := engine.DB.GetOperation(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return op
+			}
+			op, _, err := engine.DB.Accept(ctx, request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := engine.drive(ctx, op); err != nil {
+				t.Fatal(err)
+			}
+			if err := engine.drive(ctx, read(op.ID)); err != nil {
+				t.Fatal(err)
+			}
+			op = read(op.ID)
+			if !op.SourceLockReleased {
+				t.Fatal("source lock has not been released")
+			}
+			worker.forkReceipt.Phase = "COMPLETED"
+			worker.forkReceipt.Revision++
+			worker.forkReceipt.Fork.Stage = "complete"
+			worker.forkReceipt.Fork.Children[1].Phase = "COMPLETED"
+			probes := &forkEvidenceRuntime{worker, make(chan string, 2), make(chan struct{})}
+			engine.runtimes = rt.NewResolver(engine.OfficialRuntime(), map[rt.BundleRoute]rt.Adapter{worker.route: probes})
+			verify, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- engine.drive(verify, op) }()
+			started := map[string]bool{}
+			for range 2 {
+				select {
+				case child := <-probes.started:
+					started[child] = true
+				case <-verify.Done():
+					<-done
+					t.Fatal("child probes did not overlap")
+				}
+			}
+			if scenario == "cancel_read" {
+				cancel()
+				err := <-done
+				current := read(op.ID)
+				if !errors.Is(err, context.Canceled) || current.Version != op.Version ||
+					current.Children[0].State != "pending" || current.Children[1].State != "pending" {
+					t.Fatal(current, err)
+				}
+				return
+			}
+			close(probes.release)
+			err = <-done
+			current := read(op.ID)
+			if err != nil || len(started) != 2 || current.State != registry.RecoveryRequired ||
+				current.Children[0].State != "ready" || current.Children[1].State != "pending" {
+				t.Fatal(current, err)
+			}
 		})
 	}
 }
