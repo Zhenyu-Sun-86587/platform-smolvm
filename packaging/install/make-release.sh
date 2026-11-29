@@ -32,6 +32,7 @@ repo, stage = Path(repo), Path(stage)
 sys.path.insert(0, str(repo / "packaging/deep"))
 from bundle import verify_bundle
 from bundle_inputs import BundleError, fields, file_digest, read_json, require, unique_object
+from catalog_readers import supports_schema
 from managed_evidence import EVIDENCE, SYSTEM_TEMPLATE
 
 role_units = {
@@ -148,6 +149,8 @@ def package():
             runtime_version, = re.findall(r'^version = "([0-9.]+)"$', cargo.read().decode(), re.M)
             worker_schema = max(map(int, re.findall(r'tx\.pragma_update\(None, "user_version", ([0-9]+)\)\?', catalog.read().decode())))
     schema = max(int(p.name.split("_", 1)[0]) for p in (repo / "migrations").glob("[0-9]*_*.sql"))
+    require(supports_schema("platform", schema) and supports_schema("worker", worker_schema),
+            "deploy observer and historical Bundle tools must support the release catalog schemas")
     components = inputs["components"]
     require(isinstance(components, dict) and required_components <= components.keys(), "required managed release components are missing")
     for name, source in sorted(components.items()):

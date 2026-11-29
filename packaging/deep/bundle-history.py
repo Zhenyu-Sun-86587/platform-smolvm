@@ -6,6 +6,7 @@ from contextlib import ExitStack, closing, contextmanager
 import fcntl
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -14,10 +15,9 @@ import time
 
 from bundle import MANIFEST, sync_path, verify_installed_bundle
 from bundle_inputs import BundleError, digest, read_json, require
+from catalog_readers import catalog_contract, supports_schema
 
 
-PLATFORM_SCHEMAS = {1, 2, 1001, 1002, *range(1005, 1020)}
-WORKER_SCHEMAS = range(1, 30)
 SECURITY = ("active", "legacy-allowed", "quarantined", "revoked")
 
 
@@ -31,7 +31,7 @@ def connect(path, *, writing=False):
 def platform_schema(db):
     version, = db.execute("PRAGMA user_version").fetchone()
     control = db.execute("SELECT schema_version FROM meta WHERE id=1").fetchone()
-    require(version in PLATFORM_SCHEMAS and control == (version,), f"unknown platform schema {version}")
+    require(supports_schema("platform", version) and control == (version,), f"unknown platform schema {version}")
     return version
 
 
@@ -50,43 +50,34 @@ def platform_writer(path):
             yield db
 
 
-def count(db, query, bundle):
-    return db.execute(query, (bundle,)).fetchone()[0]
+def catalog_references(db, role, version, bundle):
+    refs = {}
+    for query in catalog_contract()[role]["references"]:
+        if not query["since"] <= version <= query.get("through", version):
+            continue
+        key = query["key"]
+        grouped = query.get("group_by_kind", False)
+        if not grouped:
+            refs[key] = 0
+        for kind, reference_id, pinned_bundle, reader, *_ in db.execute("\n".join(query["sql"])):
+            require(isinstance(reference_id, str) and reference_id and isinstance(reader, str)
+                    and (not reader or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:+/-]{0,511}", reader)),
+                    f"invalid {role} reader reference")
+            digest(pinned_bundle, f"{role} reader reference Bundle digest")
+            if pinned_bundle == bundle:
+                result_key = kind.replace("-", "_", 1) if grouped else key
+                refs[result_key] = refs.get(result_key, 0) + 1
+    return refs
 
 
 def platform_references(db, bundle):
-    version = platform_schema(db)
-    if version <= 2:
-        return {}
-    refs = {"registered_routes": count(db, "SELECT COUNT(*) FROM runtime_instances WHERE runtime_bundle_id=?", bundle),
-            "binding_records": count(db, "SELECT COUNT(*) FROM runtime_bindings WHERE runtime_bundle_id=?", bundle)}
-    refs.update({f"root_{owner}": number for owner, number in db.execute(
-        "SELECT owner_kind,COUNT(*) FROM runtime_bundle_refs WHERE bundle_id=? GROUP BY owner_kind", (bundle,))})
-    if version >= 1009:
-        refs["statepoint_receipts"] = count(db, "SELECT COUNT(*) FROM managed_statepoint_receipts WHERE runtime_bundle_id=?", bundle)
-    return refs
+    return catalog_references(db, "platform", platform_schema(db), bundle)
 
 
 def worker_references(db, bundle):
     version, = db.execute("PRAGMA user_version").fetchone()
-    require(version in WORKER_SCHEMAS, f"unknown Worker schema {version}")
-    refs = {
-        "active_or_unknown_executions": count(db, "SELECT COUNT(*) FROM executions WHERE bundle_digest=? AND phase!='exited'", bundle),
-        "pending_operations": count(db, "SELECT COUNT(*) FROM operations WHERE bundle_digest=? AND phase='NEW'", bundle),
-        "rooted_resources": count(db, """WITH RECURSIVE closure(id) AS (
-            SELECT resource_id FROM root_refs WHERE state='active'
-            UNION SELECT child_resource_id FROM resource_edges JOIN closure ON closure.id=owner_resource_id
-        ) SELECT COUNT(*) FROM closure JOIN resources r ON r.resource_id=closure.id
-           JOIN operations o ON o.operation_id=r.created_by_operation WHERE o.bundle_digest=?""", bundle),
-    }
-    if version >= 10:
-        refs["durable_or_exporting_statepoints"] = count(db, """SELECT COUNT(*) FROM statepoints s
-            JOIN operations o ON o.operation_id=s.operation_id WHERE o.bundle_digest=? AND s.phase!='aborted'""", bundle)
-    if version >= 17:
-        refs["lifecycle_policies"] = count(db, "SELECT COUNT(*) FROM lifecycle_policies WHERE bundle_digest=?", bundle)
-    if version >= 18:
-        refs["pinned_backup_exports"] = count(db, "SELECT COUNT(*) FROM native_backup_exports WHERE bundle_digest=? AND phase='pinned'", bundle)
-    return refs
+    require(supports_schema("worker", version), f"unknown Worker schema {version}")
+    return catalog_references(db, "worker", version, bundle)
 
 
 def references(platform, worker, bundle):

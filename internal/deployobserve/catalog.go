@@ -3,6 +3,7 @@ package deployobserve
 import (
 	"context"
 	"database/sql"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,44 @@ type catalogObservation struct {
 }
 
 type catalogReader func(context.Context, *sql.DB, *catalogObservation) error
+
+// Both deploy observation and bundle-history.py use these versioned pins.
+//
+//go:embed catalog_readers.json
+var catalogReaderJSON []byte
+
+var catalogReaderContracts, catalogReaderContractError = loadCatalogReaderContracts()
+
+func loadCatalogReaderContracts() (map[string]catalogReaderContract, error) {
+	var contracts map[string]catalogReaderContract
+	err := json.Unmarshal(catalogReaderJSON, &contracts)
+	return contracts, err
+}
+
+type catalogReaderContract struct {
+	ExtraVersions []int `json:"extra_versions"`
+	First         int   `json:"first"`
+	Last          int   `json:"last"`
+	References    []struct {
+		Since   int      `json:"since"`
+		Through int      `json:"through"`
+		SQL     []string `json:"sql"`
+	} `json:"references"`
+}
+
+func (c catalogReaderContract) supports(version int) bool {
+	return version > 0 && (slices.Contains(c.ExtraVersions, version) || c.First <= version && version <= c.Last)
+}
+
+func (c catalogReaderContract) queries(version int) []string {
+	var queries []string
+	for _, ref := range c.References {
+		if ref.Since <= version && (ref.Through == 0 || version <= ref.Through) {
+			queries = append(queries, strings.Join(ref.SQL, "\n"))
+		}
+	}
+	return queries
+}
 
 func observeCatalog(ctx context.Context, path string, query catalogReader, includeWAL bool) catalogObservation {
 	unavailable := func(detail string) catalogObservation {
@@ -201,8 +240,8 @@ func platformCatalog(ctx context.Context, db *sql.DB, out *catalogObservation) e
 	if err := db.QueryRowContext(ctx, "SELECT schema_version FROM meta WHERE id=1").Scan(&meta); err != nil {
 		return err
 	}
-	if meta != version || (version != 1 && version != 2 && version != 1001 && version != 1002 &&
-		(version < 1005 || version > 1046)) {
+	contract := catalogReaderContracts["platform"]
+	if catalogReaderContractError != nil || meta != version || !contract.supports(version) {
 		return errors.New("unexpected platform catalog schema")
 	}
 	if version <= 2 {
@@ -227,104 +266,26 @@ func platformCatalog(ctx context.Context, db *sql.DB, out *catalogObservation) e
 		return err
 	}
 
-	queries := []string{
-		`SELECT 'registered-route', i.id, i.runtime_bundle_id, COALESCE(json_extract(b.manifest_json,'$.contracts.state_reader_id'),'')
-		   FROM runtime_instances i JOIN runtime_bundles b ON b.id=i.runtime_bundle_id`,
-		`SELECT 'binding', i.id, i.runtime_bundle_id, COALESCE(json_extract(b.manifest_json,'$.contracts.state_reader_id'),'')
-		   FROM runtime_bindings i JOIN runtime_bundles b ON b.id=i.runtime_bundle_id`,
-		`SELECT 'root-' || r.owner_kind, r.owner_id, r.bundle_id, COALESCE(json_extract(b.manifest_json,'$.contracts.state_reader_id'),'')
-		   FROM runtime_bundle_refs r JOIN runtime_bundles b ON b.id=r.bundle_id`,
-	}
-	if version >= 1002 {
-		queries = append(queries, `SELECT 'snapshot', snapshot_id, runtime_bundle_id, state_reader_id FROM vm_snapshot_provenance`)
-	}
-	if version >= 1009 {
-		queries = append(queries, `SELECT c.purpose, c.capture_id, c.runtime_bundle_id, COALESCE(json_extract(b.manifest_json,'$.contracts.state_reader_id'),'')
-		  FROM managed_statepoint_receipts c JOIN runtime_bundles b ON b.id=c.runtime_bundle_id`)
-	}
-	if version >= 1018 {
-		queries = append(queries, `SELECT 'backup', b.backup_id || ':' || s.key,
-		  json_extract(s.value,'$.bundle_digest'), json_extract(s.value,'$.state_reader_id')
-		  FROM native_backup_selections b JOIN backup_runs r ON r.id=b.backup_id, json_each(b.worker_routes_json) s
-		  WHERE r.state IN ('running','verified','retiring')`)
-	}
-	if version >= 1030 {
-		queries = append(queries, `SELECT 'archived-snapshot', snapshot_id, bundle_digest, reader_id FROM snapshot_storage`)
-	}
-	if version >= 1042 {
-		queries = append(queries, `SELECT 'saved-file-view', v.id, v.runtime_bundle_id,
-		  COALESCE(json_extract(b.manifest_json,'$.contracts.state_reader_id'),''), v.worker_id
-		  FROM saved_file_views v JOIN runtime_bundles b ON b.id=v.runtime_bundle_id`)
-	}
-	if version >= 1044 {
-		queries = append(queries, `SELECT 'migration-source', operation_id,
-		   json_extract(ticket_json,'$.source.bundle_digest'), json_extract(ticket_json,'$.source.reader_id'), source_worker_id
-		   FROM machine_migrations WHERE phase NOT IN ('aborted','completed')
-		   UNION ALL
-		   SELECT 'migration-target', operation_id,
-		   json_extract(ticket_json,'$.target.bundle_digest'), json_extract(ticket_json,'$.target.reader_id'), target_worker_id
-		   FROM machine_migrations WHERE phase NOT IN ('aborted','completed')`)
-	}
-	return out.readReferences(ctx, db, queries)
+	return out.readReferences(ctx, db, contract.queries(version))
 }
 
 func workerCatalog(ctx context.Context, db *sql.DB, out *catalogObservation) error {
-	version := out.Version
-	if version < 1 || version > 39 {
+	contract := catalogReaderContracts["worker"]
+	if catalogReaderContractError != nil || !contract.supports(out.Version) {
 		return errors.New("unexpected Worker catalog schema")
 	}
-	var active bool
-	activity := `SELECT EXISTS(SELECT 1 FROM executions WHERE phase!='exited'
-		   UNION ALL SELECT 1 FROM operations WHERE phase='NEW'`
-	if version >= 38 {
-		activity += ` UNION ALL SELECT 1 FROM machine_migrations WHERE state NOT IN ('aborted','resumed','complete')`
-	}
-	err := db.QueryRowContext(ctx, activity+`)`).Scan(&active)
-	if err != nil {
+	if err := out.readReferences(ctx, db, contract.queries(out.Version)); err != nil {
 		return err
 	}
 	out.activity = "idle"
-	if active {
-		out.activity = "active"
-	}
-	queries := []string{
-		`SELECT 'worker-execution', incarnation_id, bundle_digest, '' FROM executions WHERE phase!='exited'`,
-		`SELECT 'worker-operation', operation_id, bundle_digest, '' FROM operations WHERE phase='NEW'`,
-		`WITH RECURSIVE closure(id) AS (
-			SELECT resource_id FROM root_refs WHERE state='active'
-			UNION SELECT child_resource_id FROM resource_edges JOIN closure ON closure.id=owner_resource_id
-		) SELECT 'worker-resource', r.resource_id, o.bundle_digest, '' FROM closure JOIN resources r ON r.resource_id=closure.id
-		   JOIN operations o ON o.operation_id=r.created_by_operation`,
-	}
-	if version >= 10 {
-		reader := "''"
-		importJoin := ""
-		if version >= 22 {
-			// Imported closures keep their original reader explicitly. For
-			// locally captured points the identity is the exact Bundle pin.
-			reader = "COALESCE(i.state_reader_id,'')"
-			importJoin = "LEFT JOIN native_backup_imports i USING(capture_id)"
+	for _, ref := range out.refs {
+		switch ref.Kind {
+		case "worker-execution", "worker-operation", "worker-migration-source", "worker-migration-target":
+			out.activity = "active"
+			return nil
 		}
-		queries = append(queries, `SELECT 'worker-statepoint', s.capture_id, o.bundle_digest, `+reader+
-			` FROM statepoints s JOIN operations o USING(operation_id) `+importJoin+` WHERE s.phase!='aborted'`)
 	}
-	if version >= 17 {
-		queries = append(queries, `SELECT 'worker-lifecycle', instance_id, bundle_digest, '' FROM lifecycle_policies`)
-	}
-	if version >= 18 {
-		queries = append(queries, `SELECT 'worker-backup', backup_id, bundle_digest,
-		  COALESCE(json_extract(manifest_json,'$.state_reader_id'),json_extract(selection_json,'$.state_reader_id'),'')
-		  FROM native_backup_exports WHERE phase='pinned'`)
-	}
-	if version >= 35 {
-		queries = append(queries, `SELECT 'worker-bucket-base', resource_id, bundle_digest, '' FROM bucket_block_bases`)
-	}
-	if version >= 38 {
-		queries = append(queries, `SELECT 'worker-migration-' || side, migration_id,
-		   json_extract(ticket_json,'$.' || side || '.bundle_digest'), json_extract(ticket_json,'$.' || side || '.reader_id')
-		   FROM machine_migrations WHERE state NOT IN ('aborted','resumed','complete')`)
-	}
-	return out.readReferences(ctx, db, queries)
+	return nil
 }
 
 func (out *catalogObservation) readReferences(ctx context.Context, db *sql.DB, queries []string) error {

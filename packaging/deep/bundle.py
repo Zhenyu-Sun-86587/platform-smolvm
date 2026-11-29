@@ -168,10 +168,13 @@ def verify_provenance(root, lock, artifacts, required):
 
 
 def elf(path, kind, *, static=False):
-    result = subprocess.run(
-        ["readelf", "-W", "-h", "-l", "-d", "--dyn-syms", "--version-info", str(path)],
-        capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"},
-    )
+    try:
+        result = subprocess.run(
+            ["readelf", "-W", "-h", "-l", "-d", "--dyn-syms", "--version-info", str(path)],
+            capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"},
+        )
+    except FileNotFoundError as error:
+        raise BundleError("Bundle ELF verification requires readelf from binutils on PATH") from error
     require(result.returncode == 0 and not result.stderr, f"readelf failed for {path}: {result.stderr.strip()}")
     data = result.stdout
     require(re.search(r"^\s*Class:\s+ELF64\s*$", data, re.M) and

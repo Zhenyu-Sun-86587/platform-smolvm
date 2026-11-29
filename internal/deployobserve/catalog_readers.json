@@ -1,0 +1,230 @@
+{
+  "platform": {
+    "extra_versions": [
+      1,
+      2,
+      1001,
+      1002
+    ],
+    "first": 1005,
+    "last": 1046,
+    "references": [
+      {
+        "key": "registered_routes",
+        "since": 1001,
+        "sql": [
+          "SELECT 'registered-route', i.id, i.runtime_bundle_id, COALESCE(json_extract(b.manifest_json,'$.contracts.state_reader_id'),'')",
+          "FROM runtime_instances i JOIN runtime_bundles b ON b.id=i.runtime_bundle_id"
+        ]
+      },
+      {
+        "key": "binding_records",
+        "since": 1001,
+        "sql": [
+          "SELECT 'binding', i.id, i.runtime_bundle_id, COALESCE(json_extract(b.manifest_json,'$.contracts.state_reader_id'),'')",
+          "FROM runtime_bindings i JOIN runtime_bundles b ON b.id=i.runtime_bundle_id"
+        ]
+      },
+      {
+        "key": "root",
+        "since": 1001,
+        "group_by_kind": true,
+        "sql": [
+          "SELECT 'root-' || r.owner_kind, r.owner_id, r.bundle_id, COALESCE(json_extract(b.manifest_json,'$.contracts.state_reader_id'),'')",
+          "FROM runtime_bundle_refs r JOIN runtime_bundles b ON b.id=r.bundle_id"
+        ]
+      },
+      {
+        "key": "snapshots",
+        "since": 1002,
+        "sql": [
+          "SELECT 'snapshot', snapshot_id, runtime_bundle_id, state_reader_id FROM vm_snapshot_provenance"
+        ]
+      },
+      {
+        "key": "volumes",
+        "since": 1007,
+        "sql": [
+          "SELECT 'volume', id, runtime_bundle_id, '' FROM volumes WHERE state='available'"
+        ]
+      },
+      {
+        "key": "statepoint_receipts",
+        "since": 1009,
+        "sql": [
+          "SELECT c.purpose, c.capture_id, c.runtime_bundle_id, COALESCE(json_extract(b.manifest_json,'$.contracts.state_reader_id'),'')",
+          "FROM managed_statepoint_receipts c JOIN runtime_bundles b ON b.id=c.runtime_bundle_id"
+        ]
+      },
+      {
+        "key": "pinned_backup_selections",
+        "since": 1018,
+        "sql": [
+          "SELECT 'backup', b.backup_id || ':' || s.key, json_extract(s.value,'$.bundle_digest'), json_extract(s.value,'$.state_reader_id')",
+          "FROM native_backup_selections b JOIN backup_runs r ON r.id=b.backup_id, json_each(b.worker_routes_json) s",
+          "WHERE r.state IN ('running','verified','retiring')"
+        ]
+      },
+      {
+        "key": "pending_operations",
+        "since": 1020,
+        "sql": [
+          "SELECT 'platform-operation', id, runtime_bundle_id, '' FROM operations",
+          "WHERE runtime_bundle_id IS NOT NULL AND state NOT IN ('succeeded','failed','cancelled')"
+        ]
+      },
+      {
+        "key": "archived_snapshots",
+        "since": 1030,
+        "sql": [
+          "SELECT 'archived-snapshot', snapshot_id, bundle_digest, reader_id FROM snapshot_storage"
+        ]
+      },
+      {
+        "key": "saved_file_views",
+        "since": 1042,
+        "sql": [
+          "SELECT 'saved-file-view', v.id, v.runtime_bundle_id, COALESCE(json_extract(b.manifest_json,'$.contracts.state_reader_id'),''), v.worker_id",
+          "FROM saved_file_views v JOIN runtime_bundles b ON b.id=v.runtime_bundle_id"
+        ]
+      },
+      {
+        "key": "migration_sources",
+        "since": 1044,
+        "sql": [
+          "SELECT 'migration-source', operation_id, json_extract(ticket_json,'$.source.bundle_digest'),",
+          "       json_extract(ticket_json,'$.source.reader_id'), source_worker_id",
+          "FROM machine_migrations WHERE phase NOT IN ('aborted','completed')"
+        ]
+      },
+      {
+        "key": "migration_targets",
+        "since": 1044,
+        "sql": [
+          "SELECT 'migration-target', operation_id, json_extract(ticket_json,'$.target.bundle_digest'),",
+          "       json_extract(ticket_json,'$.target.reader_id'), target_worker_id",
+          "FROM machine_migrations WHERE phase NOT IN ('aborted','completed')"
+        ]
+      }
+    ]
+  },
+  "worker": {
+    "first": 1,
+    "last": 40,
+    "references": [
+      {
+        "key": "active_or_unknown_executions",
+        "since": 1,
+        "sql": [
+          "SELECT 'worker-execution', incarnation_id, bundle_digest, '' FROM executions WHERE phase!='exited'"
+        ]
+      },
+      {
+        "key": "pending_operations",
+        "since": 1,
+        "sql": [
+          "SELECT 'worker-operation', operation_id, bundle_digest, '' FROM operations WHERE phase='NEW'"
+        ]
+      },
+      {
+        "key": "rooted_resources",
+        "since": 1,
+        "sql": [
+          "WITH RECURSIVE closure(id) AS (",
+          "    SELECT resource_id FROM root_refs WHERE state='active'",
+          "    UNION SELECT child_resource_id FROM resource_edges JOIN closure ON closure.id=owner_resource_id",
+          ")",
+          "SELECT 'worker-resource', r.resource_id, o.bundle_digest, '' FROM closure JOIN resources r ON r.resource_id=closure.id",
+          "JOIN operations o ON o.operation_id=r.created_by_operation"
+        ]
+      },
+      {
+        "key": "durable_or_exporting_statepoints",
+        "since": 10,
+        "through": 21,
+        "sql": [
+          "SELECT 'worker-statepoint', s.capture_id, o.bundle_digest, '' FROM statepoints s JOIN operations o USING(operation_id)",
+          "WHERE s.phase!='aborted'"
+        ]
+      },
+      {
+        "key": "durable_or_exporting_statepoints",
+        "since": 22,
+        "sql": [
+          "SELECT 'worker-statepoint', s.capture_id, o.bundle_digest, COALESCE(i.state_reader_id,'')",
+          "FROM statepoints s JOIN operations o USING(operation_id) LEFT JOIN native_backup_imports i USING(capture_id)",
+          "WHERE s.phase!='aborted'"
+        ]
+      },
+      {
+        "key": "lifecycle_policies",
+        "since": 17,
+        "sql": [
+          "SELECT 'worker-lifecycle', instance_id, bundle_digest, '' FROM lifecycle_policies"
+        ]
+      },
+      {
+        "key": "pinned_backup_exports",
+        "since": 18,
+        "sql": [
+          "SELECT 'worker-backup', backup_id, bundle_digest,",
+          "       COALESCE(json_extract(manifest_json,'$.state_reader_id'),json_extract(selection_json,'$.state_reader_id'),'')",
+          "FROM native_backup_exports WHERE phase='pinned'"
+        ]
+      },
+      {
+        "key": "bucket_block_bases",
+        "since": 35,
+        "sql": [
+          "SELECT 'worker-bucket-base', resource_id, bundle_digest, '' FROM bucket_block_bases"
+        ]
+      },
+      {
+        "key": "active_migrations",
+        "since": 36,
+        "sql": [
+          "SELECT 'worker-migration-' || side, migration_id, json_extract(ticket_json,'$.' || side || '.bundle_digest'),",
+          "       json_extract(ticket_json,'$.' || side || '.reader_id')",
+          "FROM machine_migrations WHERE state NOT IN ('aborted','resumed','complete')"
+        ]
+      },
+      {
+        "key": "disk_backups",
+        "since": 38,
+        "sql": [
+          "SELECT 'worker-disk-backup', backup_id, bundle_digest, '' FROM disk_backups WHERE deleted=0"
+        ]
+      },
+      {
+        "key": "bucket_machine_storage",
+        "since": 38,
+        "sql": [
+          "SELECT 'worker-bucket-storage', instance_id, bundle_digest, '' FROM bucket_machine_storage WHERE backend='bucket'"
+        ]
+      },
+      {
+        "key": "bucket_storage_attempts",
+        "since": 38,
+        "sql": [
+          "SELECT 'worker-bucket-attempt', attempt_id, bundle_digest, '' FROM bucket_storage_attempts WHERE phase NOT IN ('ready','failed')"
+        ]
+      },
+      {
+        "key": "bucket_online_bases",
+        "since": 38,
+        "sql": [
+          "SELECT 'worker-bucket-online-base', resource_id, bundle_digest, '' FROM bucket_online_bases"
+        ]
+      },
+      {
+        "key": "migration_return_heads",
+        "since": 40,
+        "sql": [
+          "SELECT 'worker-migration-return-head', v.migration_id || ':' || v.volume_id, o.bundle_digest, ''",
+          "FROM migration_volume_returns v JOIN resources r ON r.resource_id=v.prior_head",
+          "JOIN operations o ON o.operation_id=r.created_by_operation"
+        ]
+      }
+    ]
+  }
+}

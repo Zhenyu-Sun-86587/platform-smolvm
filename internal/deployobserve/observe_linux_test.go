@@ -159,8 +159,7 @@ func TestManagedCatalogReadsCommittedWALWithoutTouchingLiveFiles(t *testing.T) {
 	execTestSQL(t, db, `PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
 		BEGIN;
 		UPDATE executions SET phase='exited';
-		CREATE TABLE bucket_block_bases(resource_id,bundle_digest);
-		CREATE TABLE machine_migrations(migration_id,ticket_json,side,state);
+		`+workerSchema38ReaderTables+`
 		PRAGMA user_version=39;
 		COMMIT`)
 	ticket, err := json.Marshal(map[string]map[string]string{
@@ -251,7 +250,7 @@ func TestPlatformCurrentSchemaAndStandaloneReaderSecurity(t *testing.T) {
 	}
 }
 
-func TestWorkerSchema39UnresolvedMigrationRetainsItsReader(t *testing.T) {
+func TestWorkerSchema40RetainsMigrationAndHistoricalDiskReaders(t *testing.T) {
 	root := t.TempDir()
 	dbPath := filepath.Join(root, "worker.sqlite")
 	history := filepath.Join(root, "bundles")
@@ -260,9 +259,7 @@ func TestWorkerSchema39UnresolvedMigrationRetainsItsReader(t *testing.T) {
 	db := openTestDB(t, dbPath)
 	defer db.Close()
 	execTestSQL(t, db, `PRAGMA user_version=39;
-		UPDATE executions SET phase='exited';
-		CREATE TABLE bucket_block_bases(resource_id,bundle_digest);
-		CREATE TABLE machine_migrations(migration_id,ticket_json,side,state)`)
+		UPDATE executions SET phase='exited';`+workerSchema38ReaderTables)
 	ticket, err := json.Marshal(map[string]map[string]string{
 		"target": {"bundle_digest": old.Digest, "reader_id": old.ReaderID},
 	})
@@ -271,19 +268,41 @@ func TestWorkerSchema39UnresolvedMigrationRetainsItsReader(t *testing.T) {
 	}
 	execTestSQL(t, db, "INSERT INTO machine_migrations VALUES ('held-target',?,'target','ready')", string(ticket))
 	target := Target{ID: "worker-fixture", Role: "worker", Paths: Paths{WorkerDB: dbPath, BundleHistory: history}}
-	observed, err := Observe(t.Context(), target)
-	if err != nil || observed.WorkerSchema == nil || observed.WorkerSchema.State != Present || observed.WorkerSchema.Version != 39 ||
-		observed.WorkerActivity != "active" || !slices.ContainsFunc(observed.ReaderReferences, func(ref Reference) bool {
-		return ref.Kind == "worker-migration-target" && ref.ID == "held-target" && ref.BundleDigest == old.Digest && ref.ReaderID == old.ReaderID
-	}) {
-		t.Fatalf("pending migration did not pin its reader: %v, %+v", err, observed)
+	for _, version := range []int{39, 40} {
+		if version == 40 {
+			execTestSQL(t, db, `PRAGMA user_version=40;
+				CREATE TABLE migration_volume_returns(migration_id,volume_id,prior_head);
+				INSERT INTO resources VALUES ('old-head','an-operation');
+				INSERT INTO migration_volume_returns VALUES ('held-target','disk','old-head')`)
+			execTestSQL(t, db, "INSERT INTO disk_backups VALUES ('retained-backup',?,0)", old.Digest)
+		}
+		observed, err := Observe(t.Context(), target)
+		if err != nil || observed.WorkerSchema == nil || observed.WorkerSchema.State != Present || observed.WorkerSchema.Version != version ||
+			observed.WorkerActivity != "active" || !slices.ContainsFunc(observed.ReaderReferences, func(ref Reference) bool {
+			return ref.Kind == "worker-migration-target" && ref.ID == "held-target" && ref.BundleDigest == old.Digest && ref.ReaderID == old.ReaderID
+		}) {
+			t.Fatalf("schema %d pending migration did not pin its reader: %v, %+v", version, err, observed)
+		}
+		if version == 40 && !slices.ContainsFunc(observed.ReaderReferences, func(ref Reference) bool {
+			return ref.Kind == "worker-migration-return-head" && ref.ID == "held-target:disk" && ref.BundleDigest == old.Digest
+		}) {
+			t.Fatalf("pending volume return did not retain its old reader: %+v", observed)
+		}
 	}
-	execTestSQL(t, db, "UPDATE machine_migrations SET state='complete'")
-	observed, err = Observe(t.Context(), target)
+	execTestSQL(t, db, "UPDATE machine_migrations SET state='complete'; DELETE FROM migration_volume_returns")
+	observed, err := Observe(t.Context(), target)
 	if err != nil || observed.WorkerActivity != "idle" || slices.ContainsFunc(observed.ReaderReferences, func(ref Reference) bool {
-		return ref.Kind == "worker-migration-target"
+		return ref.Kind == "worker-migration-target" || ref.Kind == "worker-migration-return-head"
+	}) || !slices.ContainsFunc(observed.ReaderReferences, func(ref Reference) bool {
+		return ref.Kind == "worker-disk-backup" && ref.ID == "retained-backup" && ref.BundleDigest == old.Digest
 	}) {
-		t.Fatalf("terminal migration kept Worker active: %v, %+v", err, observed)
+		t.Fatalf("terminal migration or retained disk backup misreported: %v, %+v", err, observed)
+	}
+	execTestSQL(t, db, "PRAGMA user_version=41")
+	future, err := Observe(t.Context(), target)
+	if err != nil || future.WorkerSchema == nil || future.WorkerSchema.State != Unknown ||
+		future.ReaderReferencesState.State != Unknown {
+		t.Fatalf("future Worker schema was accepted: %v, %+v", err, future)
 	}
 }
 
@@ -432,6 +451,15 @@ func execTestSQL(t *testing.T, db *sql.DB, sql string, args ...any) {
 		t.Fatal(err)
 	}
 }
+
+const workerSchema38ReaderTables = `
+	CREATE TABLE bucket_block_bases(resource_id,bundle_digest);
+	CREATE TABLE machine_migrations(migration_id,ticket_json,side,state);
+	CREATE TABLE disk_backups(backup_id,bundle_digest,deleted);
+	CREATE TABLE bucket_machine_storage(instance_id,bundle_digest,backend);
+	CREATE TABLE bucket_storage_attempts(attempt_id,bundle_digest,phase);
+	CREATE TABLE bucket_online_bases(resource_id,bundle_digest);
+`
 
 func createWorkerCatalog(t *testing.T, path, digest string) {
 	t.Helper()

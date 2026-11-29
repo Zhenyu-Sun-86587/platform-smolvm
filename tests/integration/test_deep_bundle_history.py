@@ -42,13 +42,13 @@ class BundleHistoryTests(unittest.TestCase):
             db.commit()
         with closing(sqlite3.connect(self.catalog)) as db:
             db.executescript("""PRAGMA user_version=17;
-                CREATE TABLE executions(bundle_digest,phase);
+                CREATE TABLE executions(incarnation_id,phase,bundle_digest);
                 CREATE TABLE operations(operation_id,bundle_digest,phase);
                 CREATE TABLE resources(resource_id,created_by_operation);
                 CREATE TABLE root_refs(resource_id,state);
                 CREATE TABLE resource_edges(owner_resource_id,child_resource_id);
-                CREATE TABLE statepoints(operation_id,phase);
-                CREATE TABLE lifecycle_policies(bundle_digest);
+                CREATE TABLE statepoints(capture_id,operation_id,phase);
+                CREATE TABLE lifecycle_policies(instance_id,bundle_digest);
                 """)
 
     def references(self):
@@ -64,7 +64,7 @@ class BundleHistoryTests(unittest.TestCase):
         with sqlite3.connect(self.registry) as registry, sqlite3.connect(self.catalog) as catalog:
             registry.execute("INSERT INTO runtime_bundle_refs VALUES (?,'statepoint','history')", (BUNDLE,))
             catalog.executemany("INSERT INTO operations VALUES (?,?,'COMPLETED')", (("old", BUNDLE), ("new", OTHER)))
-            catalog.execute("INSERT INTO statepoints VALUES ('old','durable')")
+            catalog.execute("INSERT INTO statepoints VALUES ('old-statepoint','old','durable')")
             catalog.executemany("INSERT INTO resources VALUES (?,?)", (("target", "new"), ("ancestor", "old")))
             catalog.execute("INSERT INTO resource_edges VALUES ('target','ancestor')")
             catalog.execute("INSERT INTO root_refs VALUES ('target','active')")
@@ -95,8 +95,9 @@ class BundleHistoryTests(unittest.TestCase):
             db.execute("PRAGMA user_version=1019")
             db.execute("UPDATE meta SET schema_version=1019")
         with sqlite3.connect(self.catalog) as db:
-            db.execute("CREATE TABLE native_backup_exports(bundle_digest,phase)")
-            db.execute("INSERT INTO native_backup_exports VALUES (?,'pinned')", (BUNDLE,))
+            db.execute("CREATE TABLE native_backup_exports(backup_id,bundle_digest,phase,manifest_json,selection_json)")
+            db.execute("CREATE TABLE native_backup_imports(capture_id,state_reader_id)")
+            db.execute("INSERT INTO native_backup_exports VALUES ('old-backup',?,'pinned','{}','{}')", (BUNDLE,))
         for version in (22, 25, 26, 27, 28, 29):
             with self.subTest(worker_schema=version):
                 with sqlite3.connect(self.catalog) as db:
@@ -106,6 +107,37 @@ class BundleHistoryTests(unittest.TestCase):
             self.retire()
         with sqlite3.connect(self.catalog) as db:
             db.execute("UPDATE native_backup_exports SET phase='released'")
+        self.assertTrue(Path(self.retire()["retired_path"]).is_dir())
+
+    def test_current_catalogs_protect_archived_snapshots_and_disk_backups(self):
+        with sqlite3.connect(self.registry) as registry, sqlite3.connect(self.catalog) as catalog:
+            registry.execute("PRAGMA user_version=1046")
+            registry.execute("UPDATE meta SET schema_version=1046")
+            registry.execute("""INSERT INTO snapshot_storage
+                (snapshot_id, residency, closure_digest, bundle_digest, reader_id, disk_generations_json,
+                 remote_committed_at, transfer_operation_id)
+                VALUES ('old-archive', 'remote', ?, ?, 'archived-reader', '[]', 1, 'archive-operation')""",
+                             (OTHER, BUNDLE))
+            catalog.executescript("""PRAGMA user_version=40;
+                CREATE TABLE native_backup_imports(capture_id,state_reader_id);
+                CREATE TABLE native_backup_exports(backup_id,bundle_digest,phase,manifest_json,selection_json);
+                CREATE TABLE bucket_block_bases(resource_id,bundle_digest);
+                CREATE TABLE machine_migrations(migration_id,ticket_json,side,state);
+                CREATE TABLE disk_backups(backup_id,bundle_digest,deleted);
+                CREATE TABLE bucket_machine_storage(instance_id,bundle_digest,backend);
+                CREATE TABLE bucket_storage_attempts(attempt_id,bundle_digest,phase);
+                CREATE TABLE bucket_online_bases(resource_id,bundle_digest);
+                CREATE TABLE migration_volume_returns(migration_id,volume_id,prior_head);
+                """)
+            catalog.execute("INSERT INTO disk_backups VALUES ('old-disk',?,0)", (BUNDLE,))
+        state = self.references()
+        self.assertEqual(state["platform"]["archived_snapshots"], 1)
+        self.assertEqual(state["worker"]["disk_backups"], 1)
+        with self.assertRaisesRegex(BundleError, "still referenced"):
+            self.retire()
+        with sqlite3.connect(self.registry) as registry, sqlite3.connect(self.catalog) as catalog:
+            registry.execute("DELETE FROM snapshot_storage")
+            catalog.execute("UPDATE disk_backups SET deleted=1")
         self.assertTrue(Path(self.retire()["retired_path"]).is_dir())
 
     def test_platform_writer_lock_and_quarantined_reader(self):
