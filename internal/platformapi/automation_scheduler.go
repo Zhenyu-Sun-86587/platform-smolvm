@@ -53,30 +53,11 @@ func (s *Server) automationTick(ctx, runCtx context.Context, now time.Time) erro
 		return err
 	}
 
-	rows, err := s.DB.ReadDB().QueryContext(ctx, `SELECT r.body FROM automation_runs r
-        LEFT JOIN automation_jobs j ON j.id=r.job_key
-        LEFT JOIN tasks t ON t.id=json_extract(r.body,'$.task_id')
-        JOIN machines m ON m.id=r.machine_id
-        LEFT JOIN runtime_bindings b ON b.id=m.current_binding_id
-        WHERE r.state='running' OR (r.state='background' AND
-            (j.run_id IS NULL OR j.run_id<>r.id OR j.state<>'background' OR m.deleted_at IS NOT NULL OR
-            t.state IS NULL OR t.state IN ('succeeded','failed','cancelled','interrupted') OR
-            (b.power_state='running' AND json_extract(t.result_json,'$.reason')='absent_from_current_guest_task_index'))) OR
-            (r.state IN ('exited','failed') AND (j.generation IS NULL OR j.generation<>r.generation OR j.state NOT IN ('retrying','running','background')) AND
-            EXISTS(SELECT 1 FROM automation_routes ar WHERE ar.run_id=r.id AND ar.retired=0))
-        ORDER BY r.rowid LIMIT 128`)
-	if err != nil {
+	if err := s.reconcileAutomationRuns(ctx, now); err != nil {
 		return err
-	}
-	runs, err := automation.ReadRuns(rows)
-	if err != nil {
-		return err
-	}
-	for _, run := range runs {
-		s.reconcileAutomationRun(ctx, run, now)
 	}
 
-	rows, err = s.DB.ReadDB().QueryContext(ctx, `SELECT j.body FROM automation_jobs j JOIN machines m
+	rows, err := s.DB.ReadDB().QueryContext(ctx, `SELECT j.body FROM automation_jobs j JOIN machines m
         ON m.id=j.machine_id JOIN runtime_bindings b ON b.id=m.current_binding_id
         WHERE m.deleted_at IS NULL AND (
             ((j.state='blocked' OR j.state='retrying') AND (j.next_attempt_at IS NULL OR j.next_attempt_at<=?) AND
@@ -94,6 +75,52 @@ func (s *Server) automationTick(ctx, runCtx context.Context, now time.Time) erro
 	}
 	for _, job := range jobs {
 		s.scheduleAutomation(runCtx, job)
+	}
+	return nil
+}
+
+func (s *Server) reconcileAutomationRuns(ctx context.Context, now time.Time) error {
+	const limit = 128
+	state := s.automation
+	state.reconcileMu.Lock()
+	defer state.reconcileMu.Unlock()
+
+	db := s.DB.ReadDB()
+	// The sweep's high-water mark keeps new arrivals from postponing a wrap.
+	if state.reconcileThrough == 0 {
+		if err := db.QueryRowContext(ctx, "SELECT COALESCE(MAX(rowid),0) FROM automation_runs").Scan(&state.reconcileThrough); err != nil {
+			return err
+		}
+	}
+
+	rows, err := db.QueryContext(ctx, `SELECT r.body FROM automation_runs r
+        LEFT JOIN automation_jobs j ON j.id=r.job_key
+        LEFT JOIN tasks t ON t.id=json_extract(r.body,'$.task_id')
+        JOIN machines m ON m.id=r.machine_id
+        LEFT JOIN runtime_bindings b ON b.id=m.current_binding_id
+        WHERE r.id>? AND r.rowid<=? AND (r.state='running' OR (r.state='background' AND
+            (j.run_id IS NULL OR j.run_id<>r.id OR j.state<>'background' OR m.deleted_at IS NOT NULL OR
+            t.state IS NULL OR t.state IN ('succeeded','failed','cancelled','interrupted') OR
+            (b.power_state='running' AND json_extract(t.result_json,'$.reason')='absent_from_current_guest_task_index'))) OR
+            (r.state IN ('exited','failed') AND (j.generation IS NULL OR j.generation<>r.generation OR j.state NOT IN ('retrying','running','background')) AND
+            EXISTS(SELECT 1 FROM automation_routes ar WHERE ar.run_id=r.id AND ar.retired=0)))
+        ORDER BY r.id LIMIT ?`, state.reconcileAfter, state.reconcileThrough, limit)
+	if err != nil {
+		return err
+	}
+	runs, err := automation.ReadRuns(rows)
+	if err != nil {
+		return err
+	}
+	for _, run := range runs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		s.reconcileAutomationRun(ctx, run, now)
+		state.reconcileAfter = run.ID
+	}
+	if len(runs) < limit {
+		state.reconcileAfter, state.reconcileThrough = "", 0
 	}
 	return nil
 }

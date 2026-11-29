@@ -97,6 +97,54 @@ func writeAutomationFixture(t *testing.T, s *Server, run automation.RunRecord, r
 	}
 }
 
+func TestAutomationReconciliationReachesRunsBeyondItsBatchLimit(t *testing.T) {
+	s, tail, now := automationFixture(t)
+	ctx := t.Context()
+	tx, err := s.DB.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM automation_jobs WHERE id = ?;
+		DELETE FROM automation_runs WHERE id = ?;
+		UPDATE operations SET state='observing' WHERE id='op_fixture';
+		INSERT INTO runtime_bindings(id,machine_id,generation,runtime_name,status,task_namespace,spec_hash)
+		  VALUES('bind_scan','fixture',1,'runtime-scan','current','scan-tasks','test-spec');
+		UPDATE machines SET current_binding_id='bind_scan',binding_generation=1 WHERE id='fixture'
+	`, tail.JobID, tail.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 128 {
+		active := tail
+		active.ID = fmt.Sprintf("arun_active_%03d", i)
+		active.JobID = ""
+		active.JobKey = active.ID
+		active.BindingID = "bind_scan"
+		active.State = "running"
+		if err := automation.SaveRun(ctx, tx, active); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	writeAutomationFixture(t, s, tail, nil)
+	for _, want := range []string{"background", "exited"} {
+		if err := s.reconcileAutomationRuns(ctx, *now); err != nil {
+			t.Fatal(err)
+		}
+		got, err := automation.GetRun(ctx, s.DB.ReadDB(), tail.ID)
+		if err != nil || got.State != want {
+			t.Fatalf("tail run after reconciliation: got %q, want %q: %v", got.State, want, err)
+		}
+	}
+	var active int
+	if err := s.DB.ReadDB().QueryRowContext(ctx, "SELECT count(*) FROM automation_runs WHERE state='running'").Scan(&active); err != nil || active != 128 {
+		t.Fatalf("long-running runs changed: %d, %v", active, err)
+	}
+}
+
 func TestAutomationRetriesOnlyRegisteredJobsWithControlledClock(t *testing.T) {
 	s, run, clock := automationFixture(t)
 	ctx := context.Background()

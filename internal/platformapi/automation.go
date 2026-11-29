@@ -29,6 +29,10 @@ type automationRuntime struct {
 	active   sync.Map
 	wakes    sync.WaitGroup
 	slots    chan struct{}
+
+	reconcileMu      sync.Mutex
+	reconcileAfter   string
+	reconcileThrough int64
 }
 
 type automationInput struct {
