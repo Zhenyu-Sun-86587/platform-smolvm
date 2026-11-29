@@ -37,6 +37,7 @@ import (
 
 type Server struct {
 	automation            *automationRuntime
+	hostBoundLocks        [32]sync.Mutex
 	bridge                *localBridge
 	AutomationDescription func(context.Context, string, string, int64, string, automation.SourceBundle)
 	*lifecycle.Engine

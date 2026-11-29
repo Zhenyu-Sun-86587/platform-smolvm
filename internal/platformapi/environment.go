@@ -159,19 +159,8 @@ func (s *Server) resolveEnvironment(ctx context.Context, binding registry.Bindin
 		return environment.Resolved{}, environmentError(err)
 	}
 	if len(result.HostBound) != 0 {
-		digest, err := s.trustedHostBoundCA(ctx, binding)
-		if err != nil {
+		if _, err := s.reconcileHostBoundEnvironment(ctx, binding, result.Revision, result.HostBound, false, false); err != nil {
 			return environment.Resolved{}, err
-		}
-		if digest == "" {
-			return environment.Resolved{}, hostBoundTrustRequired()
-		}
-		receipt, err := s.applyHostBoundEnvironment(ctx, binding, result.Revision, result.HostBound)
-		if err != nil {
-			return environment.Resolved{}, err
-		}
-		if receipt.digest != digest {
-			return environment.Resolved{}, hostBoundTrustRequired()
 		}
 	}
 	return result, nil

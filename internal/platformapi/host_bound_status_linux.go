@@ -3,6 +3,7 @@ package platformapi
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/registry"
@@ -65,9 +66,15 @@ func (s *Server) hostBoundTrustStatus(ctx context.Context, m registry.Machine) (
 		return out, nil
 	}
 	out.Status = "trust_required"
-	out.CASHA256, err = s.trustedHostBoundCA(ctx, binding)
-	if err == nil && out.CASHA256 != "" {
-		out.Status = "installed"
+	trust, err := s.readHostBoundTrust(ctx, binding)
+	if err == nil && slices.Equal(trust.domains, hostBoundDomains(plan)) && trust.digest != "" {
+		if trust.workerConfirmed {
+			out.CASHA256 = trust.digest
+			out.Status = "installed"
+		} else {
+			out.Status = "unavailable"
+			out.ReasonCode = "HOST_BOUND_RECONCILIATION_REQUIRED"
+		}
 	}
 	return out, err
 }

@@ -14,7 +14,11 @@ func (a *Adapter) ApplyHostBoundDelivery(ctx context.Context, in wc.HostBoundDel
 			return wc.HostBoundDeliveryReceipt{}, &wc.Fault{Code: "E_HOST_BOUND_UNAVAILABLE", Message: err.Error()}
 		}
 	}
-	receipt, err := workerCall[wc.HostBoundDeliveryRequest, wc.HostBoundDeliveryReceipt](ctx, a, "host-bound-delivery", in)
+	method := "host-bound-delivery"
+	if in.Phase != "" {
+		method = "host-bound-delivery-staged"
+	}
+	receipt, err := workerCall[wc.HostBoundDeliveryRequest, wc.HostBoundDeliveryReceipt](ctx, a, method, in)
 	if err == nil && !wc.VerifyHostBoundReceipt(in, receipt) {
 		return wc.HostBoundDeliveryReceipt{}, transportError(true)
 	}

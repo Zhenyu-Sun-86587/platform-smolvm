@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -32,18 +33,49 @@ type hostBoundCA struct {
 	digest string
 }
 
-func (s *Server) trustedHostBoundCA(ctx context.Context, b registry.Binding) (string, error) {
-	var digest string
-	err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT ca_digest FROM machine_host_bound_trust
-		WHERE machine_id=? AND binding_id=? AND incarnation_id=? AND execution_epoch=?`,
-		b.MachineID, b.ID, b.IncarnationID, b.ExecutionEpoch).Scan(&digest)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return digest, err
+type hostBoundTrust struct {
+	digest          string
+	domains         []string
+	workerConfirmed bool
 }
 
-func (s *Server) applyHostBoundEnvironment(ctx context.Context, b registry.Binding, revision environment.Revision, refs []environment.HostBoundReference) (hostBoundCA, error) {
+func (s *Server) readHostBoundTrust(ctx context.Context, b registry.Binding) (hostBoundTrust, error) {
+	var trust hostBoundTrust
+	var domains sql.NullString
+	err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT ca_digest,approved_domains_json,worker_confirmed FROM machine_host_bound_trust
+		WHERE machine_id=? AND binding_id=? AND incarnation_id=? AND execution_epoch=?`,
+		b.MachineID, b.ID, b.IncarnationID, b.ExecutionEpoch).Scan(&trust.digest, &domains, &trust.workerConfirmed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return hostBoundTrust{}, nil
+	}
+	if err == nil && domains.Valid {
+		err = json.Unmarshal([]byte(domains.String), &trust.domains)
+	}
+	return trust, err
+}
+
+func hostBoundDomains(refs []environment.HostBoundReference) []string {
+	var domains []string
+	for _, ref := range refs {
+		domains = append(domains, ref.Domains...)
+	}
+	slices.Sort(domains)
+	return slices.Compact(domains)
+}
+
+func (trust hostBoundTrust) allows(domains []string) bool {
+	if trust.digest == "" || len(trust.domains) == 0 {
+		return false
+	}
+	for _, domain := range domains {
+		if !slices.Contains(trust.domains, domain) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) applyHostBoundEnvironment(ctx context.Context, b registry.Binding, revision environment.Revision, refs []environment.HostBoundReference, phase, trustedCA string) (hostBoundCA, error) {
 	if err := s.currentIngressBinding(ctx, b); err != nil {
 		return hostBoundCA{}, err
 	}
@@ -57,7 +89,7 @@ func (s *Server) applyHostBoundEnvironment(ctx context.Context, b registry.Bindi
 	}
 	in := workerclient.HostBoundDeliveryRequest{
 		Expected: lifecycle.WorkerExecution(b), CatalogRevision: revision.Catalog, MachineRevision: revision.Machine,
-		Bindings: make([]hostbound.Binding, 0, len(refs)),
+		Bindings: make([]hostbound.Binding, 0, len(refs)), Phase: phase, TrustedCA: trustedCA,
 	}
 	defer func() {
 		for _, binding := range in.Bindings {
@@ -87,15 +119,10 @@ func (s *Server) applyHostBoundEnvironment(ctx context.Context, b registry.Bindi
 	if len(in.Bindings) == 0 {
 		return hostBoundCA{}, nil
 	}
-	if !receipt.ExpiresAt.After(time.Now()) {
+	if receipt.ExpiresAt != nil && !receipt.ExpiresAt.After(time.Now()) {
 		return hostBoundCA{}, rt.ErrUncertain
 	}
-	var domains []string
-	for _, binding := range in.Bindings {
-		domains = append(domains, binding.Domains...)
-	}
-	slices.Sort(domains)
-	return validateHostBoundCA(receipt.CAPEM, slices.Compact(domains))
+	return validateHostBoundCA(receipt.CAPEM, hostBoundDomains(refs))
 }
 
 func validateHostBoundCA(certificate string, domains []string) (hostBoundCA, error) {
@@ -123,11 +150,158 @@ tmp=$(mktemp "$dir/.smolvm-host-bound.XXXXXX")
 trap 'test ! -e "$tmp" || unlink "$tmp"' EXIT
 cat >"$tmp"
 chmod 0644 "$tmp"
-target="$dir/smolvm-host-bound.crt"
+target="$dir/smolvm-host-bound-$1.crt"
 mv -fT "$tmp" "$target"
 update-ca-certificates >/dev/null
 openssl verify -CAfile /etc/ssl/certs/ca-certificates.crt "$target" >/dev/null
 `
+
+const guestPruneHostBoundCAs = `
+dir=/usr/local/share/ca-certificates
+test -d "$dir"
+test ! -L "$dir"
+keep="$dir/smolvm-host-bound-$1.crt"
+pending="$dir/.smolvm-host-bound-refresh"
+for item in "$dir"/smolvm-host-bound-*.crt "$dir"/smolvm-host-bound.crt; do
+    if [ -f "$item" ] && [ "$item" != "$keep" ]; then
+        : >"$pending"
+        unlink "$item"
+    fi
+done
+if [ -f "$pending" ]; then
+    update-ca-certificates --fresh >/dev/null
+    unlink "$pending"
+fi
+`
+
+func (s *Server) updateGuestHostBoundCA(ctx context.Context, b registry.Binding, command, digest, certificate string) error {
+	adapter, err := s.ForBinding(b)
+	if err != nil {
+		return err
+	}
+	guest, ok := adapter.(rt.NativeGuestControl)
+	if !ok {
+		return environmentError(environment.ErrHostBoundTransport)
+	}
+	result, err := guest.GuestExec(ctx, b.ExecutionRef(), rt.ExecRequest{
+		Command: []string{"/bin/sh", "-ceu", command, "host-bound-ca", digest}, Stdin: certificate, TimeoutSeconds: 30,
+	})
+	if err != nil || result.ExitCode != 0 {
+		return &lifecycle.Failure{Code: "HOST_BOUND_GUEST_TRUST_FAILED", Message: "the Guest could not update the destination-scoped CA in its system trust store"}
+	}
+	return nil
+}
+
+func (s *Server) recordGuestHostBoundCA(ctx context.Context, b registry.Binding, ca hostBoundCA, domains []string) error {
+	approved, err := json.Marshal(domains)
+	if err != nil {
+		return err
+	}
+	result, err := s.DB.DB().ExecContext(ctx, `INSERT INTO machine_host_bound_trust
+		(machine_id,binding_id,incarnation_id,execution_epoch,ca_digest,approved_domains_json,worker_confirmed)
+		SELECT m.id,b.id,b.incarnation_id,b.execution_epoch,?,?,0 FROM machines m
+		JOIN runtime_bindings b ON b.id=m.current_binding_id
+		WHERE m.id=? AND m.deleted_at IS NULL AND b.id=? AND b.incarnation_id=? AND b.execution_epoch=?
+		ON CONFLICT(machine_id) DO UPDATE SET binding_id=excluded.binding_id,incarnation_id=excluded.incarnation_id,
+		execution_epoch=excluded.execution_epoch,ca_digest=excluded.ca_digest,approved_domains_json=excluded.approved_domains_json,
+		worker_confirmed=0`, ca.digest, string(approved), b.MachineID, b.ID, b.IncarnationID, b.ExecutionEpoch)
+	if err != nil {
+		return err
+	}
+	if rows, err := result.RowsAffected(); err != nil || rows != 1 {
+		return registry.ErrGeneration
+	}
+	return nil
+}
+
+// Prepare does not touch the Worker data plane. Keep the previous trust root
+// until the Guest installs the proposed root and the Worker acknowledges it.
+func (s *Server) reconcileHostBoundEnvironment(ctx context.Context, b registry.Binding, rev environment.Revision,
+	refs []environment.HostBoundReference, approve, prune bool) (hostBoundCA, error) {
+	hash := sha256.Sum256([]byte(b.MachineID))
+	lock := &s.hostBoundLocks[int(hash[0])%len(s.hostBoundLocks)]
+	lock.Lock()
+	defer lock.Unlock()
+
+	trust, err := s.readHostBoundTrust(ctx, b)
+	if err != nil {
+		return hostBoundCA{}, err
+	}
+	current, _, err := s.environmentStore().HostBoundPlan(ctx, b.MachineID)
+	if err != nil {
+		return hostBoundCA{}, err
+	}
+	if current != rev {
+		return hostBoundCA{}, registry.ErrRevision
+	}
+
+	domains := hostBoundDomains(refs)
+	if len(domains) == 0 || !approve && !trust.allows(domains) {
+		if trust.digest != "" {
+			if _, err := s.applyHostBoundEnvironment(ctx, b, rev, nil, workerclient.HostBoundCommit, ""); err != nil {
+				return hostBoundCA{}, err
+			}
+		}
+		if len(domains) != 0 {
+			return hostBoundCA{}, hostBoundTrustRequired()
+		}
+		if trust.digest != "" {
+			if err := s.updateGuestHostBoundCA(ctx, b, guestPruneHostBoundCAs, "", ""); err != nil {
+				return hostBoundCA{}, err
+			}
+			_, err = s.DB.DB().ExecContext(ctx, `DELETE FROM machine_host_bound_trust WHERE machine_id=?
+				AND binding_id=? AND incarnation_id=? AND execution_epoch=? AND ca_digest=?`,
+				b.MachineID, b.ID, b.IncarnationID, b.ExecutionEpoch, trust.digest)
+		}
+		return hostBoundCA{}, err
+	}
+
+	proposed, err := s.applyHostBoundEnvironment(ctx, b, rev, refs, workerclient.HostBoundPrepare, "")
+	if err != nil {
+		return hostBoundCA{}, err
+	}
+	replace := approve || trust.digest != proposed.digest || !slices.Equal(trust.domains, domains)
+	if replace {
+		if err := s.updateGuestHostBoundCA(ctx, b, guestInstallHostBoundCA, proposed.digest, proposed.pem); err != nil {
+			return hostBoundCA{}, err
+		}
+	}
+	current, _, err = s.environmentStore().HostBoundPlan(ctx, b.MachineID)
+	if err != nil {
+		return hostBoundCA{}, err
+	}
+	if current != rev {
+		return hostBoundCA{}, registry.ErrRevision
+	}
+	if replace {
+		// Record the Guest's verified trust before publication so a lost
+		// Worker receipt leaves a durable, retryable approval.
+		if err := s.recordGuestHostBoundCA(ctx, b, proposed, domains); err != nil {
+			return hostBoundCA{}, err
+		}
+	}
+	ca, err := s.applyHostBoundEnvironment(ctx, b, rev, refs, workerclient.HostBoundCommit, proposed.digest)
+	if err != nil {
+		return hostBoundCA{}, err
+	}
+	if replace || !trust.workerConfirmed {
+		result, err := s.DB.DB().ExecContext(ctx, `UPDATE machine_host_bound_trust SET worker_confirmed=1
+			WHERE machine_id=? AND binding_id=? AND incarnation_id=? AND execution_epoch=? AND ca_digest=?`,
+			b.MachineID, b.ID, b.IncarnationID, b.ExecutionEpoch, ca.digest)
+		if err != nil {
+			return hostBoundCA{}, err
+		}
+		if rows, err := result.RowsAffected(); err != nil || rows != 1 {
+			return hostBoundCA{}, registry.ErrGeneration
+		}
+	}
+	if replace || prune {
+		if err := s.updateGuestHostBoundCA(ctx, b, guestPruneHostBoundCAs, ca.digest, ""); err != nil {
+			slog.Warn("host-bound Guest trust cleanup pending", "machine", b.MachineID, "error", err)
+		}
+	}
+	return ca, nil
+}
 
 func (s *Server) hostBoundEnvironmentRoutes() {
 	const path = "/v1/machines/{machine}/environment/host-bound-trust"
@@ -192,14 +366,6 @@ func (s *Server) installHostBoundCA(w http.ResponseWriter, r *http.Request, p au
 	if len(plan) == 0 {
 		return &lifecycle.Failure{Code: "HOST_BOUND_CONFIGURATION_REQUIRED", Message: "configure a host-bound Secret for this machine first"}
 	}
-	adapter, err := s.ForBinding(b)
-	if err != nil {
-		return err
-	}
-	guest, supported := adapter.(rt.NativeGuestControl)
-	if !supported {
-		return environmentError(environment.ErrHostBoundTransport)
-	}
 	_, err = s.applyMutation(r, p, input, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 		var current bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM machines
@@ -212,33 +378,9 @@ func (s *Server) installHostBoundCA(w http.ResponseWriter, r *http.Request, p au
 	if err != nil {
 		return err
 	}
-	ca, err := s.applyHostBoundEnvironment(ctx, b, rev, plan)
+	ca, err := s.reconcileHostBoundEnvironment(ctx, b, rev, plan, true, false)
 	if err != nil {
 		return err
-	}
-	result, err := guest.GuestExec(ctx, b.ExecutionRef(), rt.ExecRequest{
-		Command: []string{"/bin/sh", "-ceu", guestInstallHostBoundCA}, Stdin: ca.pem, TimeoutSeconds: 30,
-	})
-	if err != nil || result.ExitCode != 0 {
-		return &lifecycle.Failure{Code: "HOST_BOUND_GUEST_TRUST_FAILED", Message: "the Guest could not install and verify the Worker CA in its system trust store"}
-	}
-	if current, _, err := s.environmentStore().HostBoundPlan(ctx, id); err != nil || current != rev {
-		return registry.ErrRevision
-	}
-	if err := s.currentIngressBinding(ctx, b); err != nil {
-		return err
-	}
-	changed, err := s.DB.DB().ExecContext(ctx, `INSERT INTO machine_host_bound_trust
-		SELECT m.id,b.id,b.incarnation_id,b.execution_epoch,? FROM machines m
-		JOIN runtime_bindings b ON b.id=m.current_binding_id
-		WHERE m.id=? AND m.deleted_at IS NULL AND b.id=? AND b.incarnation_id=? AND b.execution_epoch=?
-		ON CONFLICT(machine_id) DO UPDATE SET binding_id=excluded.binding_id,incarnation_id=excluded.incarnation_id,
-		execution_epoch=excluded.execution_epoch,ca_digest=excluded.ca_digest`, ca.digest, id, b.ID, b.IncarnationID, b.ExecutionEpoch)
-	if err != nil {
-		return err
-	}
-	if rows, err := changed.RowsAffected(); err != nil || rows != 1 {
-		return registry.ErrGeneration
 	}
 	return write(w, http.StatusOK, map[string]any{"status": "installed", "execution_epoch": b.ExecutionEpoch, "ca_sha256": ca.digest})
 }
@@ -301,29 +443,12 @@ func (s *Server) refreshMachineHostBoundTrust(ctx context.Context, id string) er
 		return err
 	}
 	b := *m.CurrentBinding
-	digest, err := s.trustedHostBoundCA(ctx, b)
-	if err != nil || digest == "" {
-		return err
-	}
 	rev, refs, err := s.environmentStore().HostBoundPlan(ctx, id)
 	if err != nil {
 		return err
 	}
-	ca, err := s.applyHostBoundEnvironment(ctx, b, rev, refs)
-	if err != nil {
-		return err
-	}
-	if len(refs) == 0 || ca.digest != digest {
-		_, err = s.DB.DB().ExecContext(ctx, `DELETE FROM machine_host_bound_trust WHERE machine_id=?
-			AND binding_id=? AND incarnation_id=? AND execution_epoch=? AND ca_digest=?`, id, b.ID, b.IncarnationID, b.ExecutionEpoch, digest)
-		if err != nil {
-			return err
-		}
-		if len(refs) != 0 {
-			return hostBoundTrustRequired()
-		}
-	}
-	return nil
+	_, err = s.reconcileHostBoundEnvironment(ctx, b, rev, refs, false, true)
+	return err
 }
 
 func (s *Server) renewHostBoundTrust(ctx context.Context) {
@@ -331,8 +456,11 @@ func (s *Server) renewHostBoundTrust(ctx context.Context) {
 	defer tick.Stop()
 	for {
 		request, cancel := context.WithTimeout(ctx, time.Minute)
-		_, _ = s.refreshHostBoundTrust(request, "")
+		_, err := s.refreshHostBoundTrust(request, "")
 		cancel()
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("host-bound delivery reconciliation", "error", err)
+		}
 		select {
 		case <-ctx.Done():
 			return

@@ -3,7 +3,9 @@ package workerclient
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"slices"
 	"sync"
@@ -13,11 +15,18 @@ import (
 	rt "sandbox-platform/internal/runtime"
 )
 
+const (
+	HostBoundPrepare = "prepare"
+	HostBoundCommit  = "commit"
+)
+
 type HostBoundDeliveryRequest struct {
 	Expected        Execution           `json:"expected"`
 	CatalogRevision int64               `json:"catalog_revision"`
 	MachineRevision int64               `json:"machine_revision"`
 	Bindings        []hostbound.Binding `json:"bindings"`
+	Phase           string              `json:"phase,omitempty"`
+	TrustedCA       string              `json:"trusted_ca,omitempty"`
 }
 
 type HostBoundDeliveryReceipt struct {
@@ -57,12 +66,44 @@ type deliveryRecord struct {
 var activeDeliveries = struct {
 	sync.Mutex
 	byInstance map[deliveryKey]deliveryRecord
-}{byInstance: make(map[deliveryKey]deliveryRecord)}
+	prepared   map[deliveryKey]deliveryRecord
+}{
+	byInstance: make(map[deliveryKey]deliveryRecord),
+	prepared:   make(map[deliveryKey]deliveryRecord),
+}
 
 func VerifyHostBoundReceipt(in HostBoundDeliveryRequest, out HostBoundDeliveryReceipt) bool {
+	leaseActive := len(in.Bindings) != 0 && in.Phase != HostBoundPrepare
 	return in.Expected == out.Expected && in.CatalogRevision == out.CatalogRevision &&
-		in.MachineRevision == out.MachineRevision && (len(in.Bindings) == 0) == (out.CAPEM == "") &&
-		(len(in.Bindings) == 0) == (out.ExpiresAt == nil)
+		in.MachineRevision == out.MachineRevision && (len(in.Bindings) != 0) == (out.CAPEM != "") &&
+		leaseActive == (out.ExpiresAt != nil) &&
+		(in.TrustedCA == "" || in.TrustedCA == hostBoundCADigest(out.CAPEM))
+}
+
+func hostBoundCADigest(certificate string) string {
+	block, _ := pem.Decode([]byte(certificate))
+	if block == nil {
+		return ""
+	}
+	sum := sha256.Sum256(block.Bytes)
+	return hex.EncodeToString(sum[:])
+}
+
+func (record deliveryRecord) accepts(in HostBoundDeliveryRequest, fingerprint [32]byte) error {
+	if record.receipt.Expected.Epoch > in.Expected.Epoch {
+		return &Fault{Code: "E_STALE_REVISION", Message: "host-bound execution changed"}
+	}
+	if record.receipt.Expected != in.Expected {
+		return nil
+	}
+	if record.receipt.CatalogRevision > in.CatalogRevision || record.receipt.MachineRevision > in.MachineRevision {
+		return &Fault{Code: "E_STALE_REVISION", Message: "host-bound delivery revision changed"}
+	}
+	if record.receipt.CatalogRevision == in.CatalogRevision && record.receipt.MachineRevision == in.MachineRevision &&
+		record.fingerprint != fingerprint && (in.Phase == "" || record.proxy != nil && len(in.Bindings) != 0) {
+		return &Fault{Code: "E_IDEMPOTENCY_CONFLICT", Message: "host-bound delivery references differ within one revision"}
+	}
+	return nil
 }
 
 func (c Client) ApplyHostBoundDelivery(ctx context.Context, in HostBoundDeliveryRequest) (HostBoundDeliveryReceipt, error) {
@@ -71,6 +112,23 @@ func (c Client) ApplyHostBoundDelivery(ctx context.Context, in HostBoundDelivery
 		in.CatalogRevision < 1 || in.MachineRevision < 1 {
 		return HostBoundDeliveryReceipt{}, rt.ErrInvalid
 	}
+	switch in.Phase {
+	case "":
+		if in.TrustedCA != "" {
+			return HostBoundDeliveryReceipt{}, rt.ErrInvalid
+		}
+	case HostBoundPrepare:
+		if len(in.Bindings) == 0 || in.TrustedCA != "" {
+			return HostBoundDeliveryReceipt{}, rt.ErrInvalid
+		}
+	case HostBoundCommit:
+		if (in.TrustedCA != "") != (len(in.Bindings) != 0) {
+			return HostBoundDeliveryReceipt{}, rt.ErrInvalid
+		}
+	default:
+		return HostBoundDeliveryReceipt{}, rt.ErrInvalid
+	}
+
 	type Relay struct {
 		CatalogRevision int64    `json:"catalog_revision"`
 		MachineRevision int64    `json:"machine_revision"`
@@ -91,60 +149,94 @@ func (c Client) ApplyHostBoundDelivery(ctx context.Context, in HostBoundDelivery
 			delete(activeDeliveries.byInstance, candidate)
 		}
 	}
-	prior, present := activeDeliveries.byInstance[key]
-	sameExecution := present && prior.receipt.Expected == in.Expected
-	if present && prior.receipt.Expected.Epoch > in.Expected.Epoch ||
-		sameExecution && (prior.receipt.CatalogRevision > in.CatalogRevision || prior.receipt.MachineRevision > in.MachineRevision) {
-		return HostBoundDeliveryReceipt{}, &Fault{Code: "E_STALE_REVISION", Message: "host-bound delivery revision changed"}
+	for candidate, known := range activeDeliveries.prepared {
+		if now.Sub(known.updated) > 2*hostbound.LeaseDuration {
+			known.proxy.Close()
+			delete(activeDeliveries.prepared, candidate)
+		}
 	}
-	if !present && len(activeDeliveries.byInstance) >= 256 {
+
+	prior, present := activeDeliveries.byInstance[key]
+	pending, prepared := activeDeliveries.prepared[key]
+	if !present && !prepared && len(activeDeliveries.byInstance)+len(activeDeliveries.prepared) >= 256 {
 		return HostBoundDeliveryReceipt{}, &Fault{Code: "E_HOST_BOUND_UNAVAILABLE", Message: "Worker host-bound delivery capacity is reached"}
 	}
 	fingerprint, err := deliveryFingerprint(in.Bindings)
 	if err != nil {
 		return HostBoundDeliveryReceipt{}, rt.ErrInvalid
 	}
-	if sameExecution && prior.receipt.CatalogRevision == in.CatalogRevision && prior.receipt.MachineRevision == in.MachineRevision &&
-		prior.fingerprint != fingerprint {
-		return HostBoundDeliveryReceipt{}, &Fault{Code: "E_IDEMPOTENCY_CONFLICT", Message: "host-bound delivery references differ within one revision"}
+	for _, record := range []deliveryRecord{prior, pending} {
+		if err := record.accepts(in, fingerprint); err != nil {
+			return HostBoundDeliveryReceipt{}, err
+		}
 	}
 	var proxy *hostbound.Delivery
+	renew := now.Add(6 * 24 * time.Hour)
 	if len(in.Bindings) != 0 {
+		if err := hostbound.Validate(in.Bindings); err != nil {
+			return HostBoundDeliveryReceipt{}, hostBoundFault(err)
+		}
 		for _, binding := range in.Bindings {
 			payload.Hosts = append(payload.Hosts, binding.Domains...)
 		}
 		slices.Sort(payload.Hosts)
 		payload.Hosts = slices.Compact(payload.Hosts)
-		if sameExecution && prior.proxy != nil && now.Before(prior.renew) && prior.proxy.HasHosts(payload.Hosts) {
-			proxy = prior.proxy
-			if err := hostbound.Validate(in.Bindings); err != nil {
-				return HostBoundDeliveryReceipt{}, hostBoundFault(err)
+		for _, record := range []deliveryRecord{prior, pending} {
+			if record.proxy == nil || record.receipt.Expected != in.Expected || !record.proxy.HasHosts(payload.Hosts) {
+				continue
 			}
+			if in.Phase == HostBoundCommit && hostBoundCADigest(record.proxy.CA) != in.TrustedCA ||
+				in.Phase != HostBoundCommit && !now.Before(record.renew) ||
+				in.Phase == "" && record.proxy != prior.proxy {
+				continue
+			}
+			proxy, renew = record.proxy, record.renew
+			break
 		}
 		if proxy == nil {
+			if in.Phase == HostBoundCommit {
+				return HostBoundDeliveryReceipt{}, &Fault{Code: "E_HOST_BOUND_PREPARATION_CHANGED", Message: "prepare the current CA before publishing the delivery"}
+			}
 			proxy, err = hostbound.Open(in.Bindings, nil)
 			if err != nil {
 				return HostBoundDeliveryReceipt{}, hostBoundFault(err)
 			}
 		}
 		result.CAPEM = proxy.CA
+		if in.Phase == HostBoundPrepare {
+			if proxy != prior.proxy {
+				if prepared && pending.proxy != proxy {
+					pending.proxy.Close()
+				}
+				activeDeliveries.prepared[key] = deliveryRecord{receipt: result, fingerprint: fingerprint, proxy: proxy, updated: now, renew: renew}
+			}
+			return result, nil
+		}
 		leaseExpiry := now.Add(hostbound.LeaseDuration)
 		result.ExpiresAt = &leaseExpiry
 		payload.LeaseSeconds = int64(hostbound.LeaseDuration / time.Second)
 		payload.Endpoint = proxy.Endpoint
 	}
+
 	raw, _, err := c.call(ctx, request{Method: "ApplyHostBoundDelivery", Expected: &in.Expected, Payload: payload}, nil, nil)
 	var execution Execution
 	if err == nil && (json.Unmarshal(raw, &execution) != nil || execution != in.Expected) {
 		err = rt.ErrUncertain
 	}
 	if err != nil {
-		if proxy != nil && prior.proxy != proxy {
+		switch {
+		case proxy == nil || proxy == prior.proxy:
+		case proxy == pending.proxy:
+			// A lost commit reply may already have published this trusted
+			// proxy. Keep it available through the Worker lease and retry.
+			pending.updated = now
+			activeDeliveries.prepared[key] = pending
+		default:
 			proxy.Close()
 		}
 		return HostBoundDeliveryReceipt{}, err
 	}
-	if proxy != nil && proxy == prior.proxy {
+	if proxy != nil {
 		if updated, err := proxy.Update(in.Bindings); !updated || err != nil {
 			return HostBoundDeliveryReceipt{}, hostBoundFault(errors.New("host-bound delivery changed during update"))
 		}
@@ -152,10 +244,10 @@ func (c Client) ApplyHostBoundDelivery(ctx context.Context, in HostBoundDelivery
 	if prior.proxy != nil && prior.proxy != proxy {
 		prior.proxy.Close()
 	}
-	renew := now.Add(6 * 24 * time.Hour)
-	if proxy != nil && proxy == prior.proxy {
-		renew = prior.renew
+	if prepared && pending.proxy != proxy {
+		pending.proxy.Close()
 	}
+	delete(activeDeliveries.prepared, key)
 	activeDeliveries.byInstance[key] = deliveryRecord{receipt: result, fingerprint: fingerprint, proxy: proxy, updated: now, renew: renew}
 	return result, nil
 }
