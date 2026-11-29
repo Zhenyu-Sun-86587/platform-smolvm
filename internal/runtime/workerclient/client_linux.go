@@ -79,6 +79,9 @@ func (c Client) call(ctx context.Context, q request, pass *os.File, expect *desc
 	if q.Method == "PrepareBackupClosure" || q.Method == "ImportImmutableClosure" || q.Method == "RegisterBucketBase" || q.Method == "MachineMigrationStep" || q.Method == diskBackupMethod {
 		timeout = 120 * time.Second
 	}
+	if q.Method == "MachineMigrationStep" && len(q.Descriptors) == 1 && q.Descriptors[0].Role == migrationClosureStream {
+		timeout = time.Hour
+	}
 	if q.Method == "QueryNativeResources" || q.Method == "SubmitNativeResize" {
 		// The Worker also samples the current Guest Agent and VMM for these calls.
 		timeout = 20 * time.Second

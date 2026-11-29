@@ -183,7 +183,7 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 		}
 		return d.beginHold(ctx)
 	case rt.MigrationPrewarmTarget:
-		if err := d.prewarmTarget(ctx); err != nil {
+		if err := d.transferToTarget(ctx, rt.MigrationPrewarmTarget); err != nil {
 			if errors.Is(err, registry.ErrRevision) {
 				return err
 			}
@@ -203,7 +203,10 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 		d.record.Evidence.TargetMayExist = true
 		return d.save(ctx, rt.MigrationPrepareTarget)
 	case rt.MigrationPrepareTarget:
-		if err := d.worker(ctx, rt.MigrationPrepareTarget); err != nil {
+		if err := d.transferToTarget(ctx, rt.MigrationPrepareTarget); err != nil {
+			if errors.Is(err, registry.ErrRevision) {
+				return err
+			}
 			return d.fail(ctx, err)
 		}
 		if d.record.Evidence.Network != nil {
@@ -305,7 +308,7 @@ func (d *migrationDriver) canPrewarm() bool {
 	return json.Unmarshal(receipt.Details, &preflight) == nil && preflight.Supported
 }
 
-func (d *migrationDriver) prewarmTarget(ctx context.Context) error {
+func (d *migrationDriver) transferToTarget(ctx context.Context, step string) error {
 	stream, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	// Cancel a long transfer when the durable operation changes. The
@@ -326,7 +329,7 @@ func (d *migrationDriver) prewarmTarget(ctx context.Context) error {
 			}
 		}
 	}(d.op)
-	err := d.worker(stream, rt.MigrationPrewarmTarget)
+	err := d.worker(stream, step)
 	if cause := context.Cause(stream); cause != nil {
 		return cause
 	}

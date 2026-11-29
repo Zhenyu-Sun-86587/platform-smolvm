@@ -38,6 +38,10 @@ type migrationWorkerRequest struct {
 }
 
 func runMigration(ctx context.Context, route Route, in nodeproto.MigrationStep, spec *wc.DiskClosureImport, directory *os.File) (rt.MigrationReceipt, error) {
+	return runMigrationWithClosure(ctx, route, in, spec, directory, false)
+}
+
+func runMigrationWithClosure(ctx context.Context, route Route, in nodeproto.MigrationStep, spec *wc.DiskClosureImport, closure *os.File, streaming bool) (rt.MigrationReceipt, error) {
 	bundle, err := route.LoadManifest()
 	if err != nil {
 		return rt.MigrationReceipt{}, err
@@ -46,7 +50,7 @@ func runMigration(ctx context.Context, route Route, in nodeproto.MigrationStep, 
 	if spec != nil {
 		id = spec.ID
 	}
-	raw, err := route.Worker.MigrationStep(ctx, migrationWorkerRequest{MigrationStep: in, BundleManifest: bundle, Import: spec}, directory, id)
+	raw, err := route.Worker.MigrationStep(ctx, migrationWorkerRequest{MigrationStep: in, BundleManifest: bundle, Import: spec}, closure, id, streaming)
 	if err != nil {
 		return rt.MigrationReceipt{}, err
 	}
@@ -175,12 +179,19 @@ func (b migrationBody) OpenMember(_ context.Context, name string) (io.ReadCloser
 }
 
 type migrationDeadlineReader struct {
+	ctx        context.Context
 	controller *http.ResponseController
 	body       io.Reader
 }
 
 func (r migrationDeadlineReader) Read(buf []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
 	if err := r.controller.SetReadDeadline(time.Now().Add(45 * time.Second)); err != nil {
+		return 0, err
+	}
+	if err := r.ctx.Err(); err != nil {
 		return 0, err
 	}
 	return r.body.Read(buf)
@@ -229,7 +240,7 @@ func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), time.Hour)
 	defer cancel()
 	controller := http.NewResponseController(w)
-	body := migrationDeadlineReader{controller: controller, body: r.Body}
+	body := migrationDeadlineReader{ctx: ctx, controller: controller, body: r.Body}
 	var prefix [4]byte
 	if _, err := io.ReadFull(body, prefix[:]); err != nil {
 		writeFailure(w, nodeproto.CodeInvalid)
@@ -288,13 +299,15 @@ func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
 		spec.GenerationIDs = details.GenerationIDs
 	}
 	probe, stopProbe := context.WithTimeout(ctx, time.Second)
-	if len(in.ReusedRoots) > 0 {
-		health, err := route.Worker.Health(probe)
-		if err != nil || !health.MigrationTemplateRootReuse {
-			stopProbe()
-			writeFailure(w, nodeproto.CodeMigrationRootUnavailable)
-			return
-		}
+	var health wc.Health
+	var healthErr error
+	if !warm {
+		health, healthErr = route.Worker.Health(probe)
+	}
+	if len(in.ReusedRoots) > 0 && (healthErr != nil || !health.MigrationTemplateRootReuse) {
+		stopProbe()
+		writeFailure(w, nodeproto.CodeMigrationRootUnavailable)
+		return
 	}
 	stream, fault := migrationStreamManifest(probe, route, in.Manifest, in.ReusedRoots)
 	stopProbe()
@@ -302,32 +315,18 @@ func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, fault)
 		return
 	}
-	stage, err := os.MkdirTemp(filepath.Dir(s.journal.lock.Name()), ".migration-")
-	if err != nil {
-		writeFailure(w, nodeproto.CodeUnavailable)
-		return
+	var receipt rt.MigrationReceipt
+	var header []byte
+	var total int64
+	if healthErr == nil && health.MigrationClosureStream {
+		header, total = migrationStreamHeader(stream)
 	}
-	defer os.RemoveAll(stage)
-	destination := filepath.Join(stage, "closure")
-	verify := func(string) error {
-		var extra [1]byte
-		if n, err := body.Read(extra[:]); n != 0 || err != io.EOF {
-			return storage.ErrInvalid
-		}
-		return nil
+	if header != nil {
+		receipt, err = receiveMigrationStream(ctx, route, in.Step, &spec, body, header, total)
+	} else {
+		receipt, err = receiveMigrationDirectory(ctx, route, in.Step, &spec, body, stream, filepath.Dir(s.journal.lock.Name()))
 	}
-	source := migrationBody{reader: body, members: stream.Members}
-	if err := storage.MaterializeClosure(ctx, stream, source, destination, verify, nil); err != nil {
-		writeFailure(w, nodeproto.CodeInvalid)
-		return
-	}
-	directory, err := os.Open(destination)
-	if err != nil {
-		writeFailure(w, nodeproto.CodeUnavailable)
-		return
-	}
-	defer directory.Close()
-	value, err := workerResult(runMigration(ctx, route, in.Step, &spec, directory))
+	value, err := workerResult(receipt, err)
 	if err != nil {
 		writeFailure(w, nodeproto.FailureCode(err))
 		return
@@ -342,4 +341,23 @@ func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
 	_ = controller.SetWriteDeadline(time.Now().Add(15 * time.Second))
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+func receiveMigrationDirectory(ctx context.Context, route Route, in nodeproto.MigrationStep, spec *wc.DiskClosureImport, body io.Reader, manifest storage.Manifest, parent string) (rt.MigrationReceipt, error) {
+	stage, err := os.MkdirTemp(parent, ".migration-")
+	if err != nil {
+		return rt.MigrationReceipt{}, err
+	}
+	defer os.RemoveAll(stage)
+	destination := filepath.Join(stage, "closure")
+	source := migrationBody{reader: body, members: manifest.Members}
+	if err := storage.MaterializeClosure(ctx, manifest, source, destination, func(string) error { return migrationBodyEOF(body) }, nil); err != nil {
+		return rt.MigrationReceipt{}, rt.ErrInvalid
+	}
+	directory, err := os.Open(destination)
+	if err != nil {
+		return rt.MigrationReceipt{}, err
+	}
+	defer directory.Close()
+	return runMigration(ctx, route, in, spec, directory)
 }
