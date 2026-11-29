@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const responseIdle = 45 * time.Second
+const responseIdle = 90 * time.Second
 
 var errResponseLimit = errors.New("host-bound upstream response exceeds the limit")
 
