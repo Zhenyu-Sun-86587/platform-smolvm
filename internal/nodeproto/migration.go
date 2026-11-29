@@ -3,14 +3,16 @@ package nodeproto
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 
 	rt "sandbox-platform/internal/runtime"
 )
 
 const (
-	MigrationStepPath     = Prefix + "/worker/migration/step"
-	MigrationReceivePath  = Prefix + "/worker/migration/receive"
-	MigrationManifestPath = Prefix + "/worker/migration/manifest"
+	MigrationStepPath         = Prefix + "/worker/migration/step"
+	MigrationReceivePath      = Prefix + "/worker/migration/receive"
+	MigrationManifestPath     = Prefix + "/worker/migration/manifest"
+	MigrationTemplateRootPath = Prefix + "/worker/migration/template-root"
 )
 
 type MigrationStep struct {
@@ -47,8 +49,13 @@ func (m MigrationStep) Valid() bool {
 			return false
 		}
 	}
+	if m.Request.Step == rt.MigrationPrewarmTarget {
+		if _, ok := InspectedTemplateRoot(ticket, m.Request.Hold); !ok || m.Request.Decision != nil {
+			return false
+		}
+	}
 	switch m.Request.Step {
-	case rt.MigrationInspectSource, rt.MigrationPreflightTarget, rt.MigrationHoldSource, rt.MigrationPrepareTarget,
+	case rt.MigrationInspectSource, rt.MigrationPreflightTarget, rt.MigrationPrewarmTarget, rt.MigrationHoldSource, rt.MigrationPrepareTarget,
 		rt.MigrationFenceSource, rt.MigrationActivateTarget, rt.MigrationAbortTarget, rt.MigrationResumeSource,
 		rt.MigrationFinalizeSource, rt.MigrationFinalizeTarget:
 		return ValidExecution(ticket.Target.Execution) &&
@@ -64,6 +71,11 @@ func MigrationBackupID(ticket rt.MigrationTicket) string {
 		BackupSuffix(ticket.Source.RuntimeInstanceID, ticket.Source.BundleDigest)
 }
 
+func MigrationWarmImportID(ticket rt.MigrationTicket) string {
+	digest := sha256.Sum256([]byte(ticket.ID))
+	return "migration-warm-" + hex.EncodeToString(digest[:16])
+}
+
 type MigrationExport struct {
 	Hold MigrationStep `json:"hold"`
 }
@@ -71,6 +83,28 @@ type MigrationExport struct {
 type MigrationSourceDetails struct {
 	GenerationIDs []string `json:"generation_ids"`
 	CaptureOp     string   `json:"capture_operation_id,omitempty"`
+}
+
+type MigrationTemplateRoot struct {
+	ID     string `json:"id"`
+	Digest string `json:"digest"`
+	Bytes  int64  `json:"bytes"`
+	Sealed bool   `json:"sealed,omitempty"`
+}
+
+func InspectedTemplateRoot(ticket rt.MigrationTicket, inspection *rt.MigrationReceipt) (MigrationTemplateRoot, bool) {
+	step := rt.MigrationStepRequest{Ticket: ticket, Step: rt.MigrationInspectSource}
+	if ticket.Mode != rt.MigrationLive || inspection == nil || !step.Matches(*inspection) {
+		return MigrationTemplateRoot{}, false
+	}
+	var details struct {
+		Root MigrationTemplateRoot `json:"prewarm_template_root"`
+	}
+	if err := json.Unmarshal(inspection.Details, &details); err != nil {
+		return MigrationTemplateRoot{}, false
+	}
+	root := details.Root
+	return root, ValidID(root.ID) && ValidDigest(root.Digest) && root.Bytes > 0 && root.Bytes%512 == 0
 }
 
 const MigrationHeaderLimit = 32 << 20

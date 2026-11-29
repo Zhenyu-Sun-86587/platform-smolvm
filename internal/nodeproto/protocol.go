@@ -111,12 +111,13 @@ const KnownOnly = "known_only"
 
 type RouteInfo struct {
 	Route
-	BootEnvironment bool     `json:"boot_environment,omitempty"`
-	NativeStop      bool     `json:"native_stop"`
-	NativeStandby   bool     `json:"native_standby"`
-	ServiceDial     bool     `json:"service_dial"`
-	AdmittedActions []string `json:"admitted_actions,omitempty"`
-	GuestRelay      bool     `json:"guest_relay,omitempty"`
+	BootEnvironment       bool     `json:"boot_environment,omitempty"`
+	NativeStop            bool     `json:"native_stop"`
+	NativeStandby         bool     `json:"native_standby"`
+	ServiceDial           bool     `json:"service_dial"`
+	AdmittedActions       []string `json:"admitted_actions,omitempty"`
+	GuestRelay            bool     `json:"guest_relay,omitempty"`
+	MigrationPrewarmRoots []string `json:"migration_prewarm_roots,omitempty"`
 }
 
 type Empty struct{}

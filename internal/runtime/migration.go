@@ -14,6 +14,7 @@ const (
 
 	MigrationInspectSource   = "inspect_source"
 	MigrationPreflightTarget = "preflight_target"
+	MigrationPrewarmTarget   = "prewarm_target"
 	MigrationHoldSource      = "hold_source"
 	MigrationPrepareTarget   = "prepare_target"
 	MigrationFenceSource     = "fence_source"
@@ -97,7 +98,7 @@ type MigrationStepRequest struct {
 
 func (r MigrationStepRequest) Endpoint() MigrationEndpoint {
 	switch r.Step {
-	case MigrationPreflightTarget, MigrationPrepareTarget, MigrationActivateTarget, MigrationAbortTarget, MigrationFinalizeTarget:
+	case MigrationPreflightTarget, MigrationPrewarmTarget, MigrationPrepareTarget, MigrationActivateTarget, MigrationAbortTarget, MigrationFinalizeTarget:
 		return r.Ticket.Target
 	default:
 		return r.Ticket.Source

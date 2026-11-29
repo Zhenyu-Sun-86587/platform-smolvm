@@ -2,10 +2,12 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
+	"sandbox-platform/internal/nodeproto"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	wc "sandbox-platform/internal/runtime/workerclient"
@@ -175,9 +177,19 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 		if err := d.checkMigrationBootPreflight(); err != nil {
 			return d.fail(ctx, err)
 		}
-		d.record.Evidence.SourceMayBeHeld = true
-		d.record.Evidence.HoldStarted = time.Now().UnixMilli()
-		return d.save(ctx, rt.MigrationHoldSource)
+		if d.canPrewarm() {
+			d.record.Evidence.TargetMayExist = true
+			return d.save(ctx, rt.MigrationPrewarmTarget)
+		}
+		return d.beginHold(ctx)
+	case rt.MigrationPrewarmTarget:
+		if err := d.prewarmTarget(ctx); err != nil {
+			if errors.Is(err, registry.ErrRevision) {
+				return err
+			}
+			return d.fail(ctx, err)
+		}
+		return d.beginHold(ctx)
 	case rt.MigrationHoldSource:
 		if err := d.worker(ctx, rt.MigrationHoldSource); err != nil {
 			return d.fail(ctx, err)
@@ -271,6 +283,56 @@ func (d *migrationDriver) save(ctx context.Context, phase string) error {
 	return err
 }
 
+func (d *migrationDriver) beginHold(ctx context.Context) error {
+	d.record.Evidence.SourceMayBeHeld = true
+	d.record.Evidence.HoldStarted = time.Now().UnixMilli()
+	return d.save(ctx, rt.MigrationHoldSource)
+}
+
+func (d *migrationDriver) canPrewarm() bool {
+	root, ok := nodeproto.InspectedTemplateRoot(d.record.Ticket, migrationPrior(d.record, rt.MigrationInspectSource))
+	if !ok {
+		return false
+	}
+	control, ok := d.pair.(interface{ CanPrewarmMigration(string) bool })
+	if !ok || !control.CanPrewarmMigration(root.ID) {
+		return false
+	}
+	var preflight struct {
+		Supported bool `json:"prewarm_template_root_v1"`
+	}
+	receipt := d.record.Evidence.Receipts[rt.MigrationPreflightTarget]
+	return json.Unmarshal(receipt.Details, &preflight) == nil && preflight.Supported
+}
+
+func (d *migrationDriver) prewarmTarget(ctx context.Context) error {
+	stream, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	// Cancel a long transfer when the durable operation changes. The
+	// subsequent drive can then release the target within its normal fence.
+	go func(op registry.Operation) {
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stream.Done():
+				return
+			case <-ticker.C:
+				next, err := d.engine.DB.GetOperation(stream, op.ID)
+				if err == nil && next.Version != op.Version {
+					cancel(registry.ErrRevision)
+					return
+				}
+			}
+		}
+	}(d.op)
+	err := d.worker(stream, rt.MigrationPrewarmTarget)
+	if cause := context.Cause(stream); cause != nil {
+		return cause
+	}
+	return err
+}
+
 func (d *migrationDriver) run(ctx context.Context, next string) error {
 	if err := d.worker(ctx, d.record.Phase); err != nil {
 		return d.fail(ctx, err)
@@ -288,7 +350,7 @@ func (d *migrationDriver) worker(ctx context.Context, step string) error {
 		}
 	}
 	request.Hold = migrationPrior(m, rt.MigrationHoldSource)
-	if step == rt.MigrationPreflightTarget || step == rt.MigrationHoldSource {
+	if step == rt.MigrationPreflightTarget || step == rt.MigrationPrewarmTarget || step == rt.MigrationHoldSource {
 		request.Hold = migrationPrior(m, rt.MigrationInspectSource)
 	}
 	request.Ready = migrationPrior(m, rt.MigrationPrepareTarget)
@@ -325,7 +387,8 @@ func (d *migrationDriver) fail(ctx context.Context, cause error) error {
 		return ctx.Err()
 	}
 	var fault *wc.Fault
-	if errors.As(cause, &fault) && fault.Code == "E_OPERATION_IN_PROGRESS" {
+	bulkBusy := d.record.Phase == rt.MigrationPrewarmTarget && nodeproto.FailureCode(cause) == nodeproto.CodeBusy
+	if bulkBusy || errors.As(cause, &fault) && fault.Code == "E_OPERATION_IN_PROGRESS" {
 		// The Worker has the original stage. Its durable step will be
 		// observed again by the regular lifecycle scheduler.
 		return nil
@@ -354,6 +417,15 @@ func (d *migrationDriver) fail(ctx context.Context, cause error) error {
 	}
 	definite := !errors.Is(cause, rt.ErrUncertain) &&
 		(errors.Is(cause, rt.ErrUnsupported) || errors.Is(cause, rt.ErrInvalid) || errors.Is(cause, registry.ErrConflict))
+	if m.Phase == rt.MigrationPrewarmTarget {
+		definite = definite || errors.Is(cause, rt.ErrConflict)
+		if fault != nil {
+			switch fault.Code {
+			case "E_RESOURCE_LIMIT", "E_IDEMPOTENCY_CONFLICT", "E_FENCE_UNPROVEN":
+				definite = true
+			}
+		}
+	}
 	if m.Decision == "pending" && m.Phase != registry.MigrationAborting && definite {
 		_, err := d.engine.DB.UpdateMachineMigration(ctx, d.op, registry.MigrationAborting, m.Evidence, registry.Observing, failure)
 		return err
@@ -399,7 +471,7 @@ func (d *migrationDriver) abort(ctx context.Context) error {
 		}
 		return d.save(ctx, registry.MigrationAborting)
 	}
-	if d.record.Evidence.Network != nil {
+	if d.record.Evidence.SourceMayBeHeld && d.record.Evidence.Network != nil {
 		if err := d.restoreAbortedNetwork(ctx); err != nil {
 			return d.fail(ctx, err)
 		}

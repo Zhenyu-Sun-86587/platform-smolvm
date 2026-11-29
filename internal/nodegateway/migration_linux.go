@@ -42,7 +42,11 @@ func runMigration(ctx context.Context, route Route, in nodeproto.MigrationStep, 
 	if err != nil {
 		return rt.MigrationReceipt{}, err
 	}
-	raw, err := route.Worker.MigrationStep(ctx, migrationWorkerRequest{MigrationStep: in, BundleManifest: bundle, Import: spec}, directory, in.Request.Ticket.ID)
+	id := in.Request.Ticket.ID
+	if spec != nil {
+		id = spec.ID
+	}
+	raw, err := route.Worker.MigrationStep(ctx, migrationWorkerRequest{MigrationStep: in, BundleManifest: bundle, Import: spec}, directory, id)
 	if err != nil {
 		return rt.MigrationReceipt{}, err
 	}
@@ -57,6 +61,11 @@ func (s *Server) registerMigration(mux *http.ServeMux) {
 	scopedRPC(s, mux, nodeproto.MigrationStepPath, func(ctx context.Context, scope nodeproto.Route, route Route, in nodeproto.MigrationStep) (nodeproto.MigrationStepResult, error) {
 		if err := s.migrationScope(scope, route, in); err != nil {
 			return nodeproto.MigrationStepResult{}, err
+		}
+		if in.Request.Step == rt.MigrationPrewarmTarget {
+			if _, err := migrationTemplateRoot(route, in.Request); err != nil {
+				return nodeproto.MigrationStepResult{}, err
+			}
 		}
 		result, err := workerResult(runMigration(ctx, route, in, nil, nil))
 		reply := nodeproto.MigrationStepResult{WorkerResult: result}
@@ -116,7 +125,40 @@ func (s *Server) registerMigration(mux *http.ServeMux) {
 		}
 		return backupSource{file: file, size: stat.Size(), manifest: digest}, nil
 	})
+	backupRPC(s, mux, slots, nodeproto.MigrationTemplateRootPath, func(ctx context.Context, scope nodeproto.Route, route Route, in nodeproto.MigrationStep) (backupSource, error) {
+		if err := s.migrationScope(scope, route, in); err != nil {
+			return backupSource{}, err
+		}
+		if in.Request.Step != rt.MigrationInspectSource || in.Request.Decision != nil {
+			return backupSource{}, rt.ErrInvalid
+		}
+		root, err := migrationTemplateRoot(route, in.Request)
+		if err != nil {
+			return backupSource{}, err
+		}
+		bundle, err := route.LoadManifest()
+		if err != nil {
+			return backupSource{}, err
+		}
+		file, count, err := route.Worker.OpenMigrationTemplateRoot(ctx, migrationWorkerRequest{MigrationStep: in, BundleManifest: bundle}, root.ID)
+		if err != nil {
+			return backupSource{}, err
+		}
+		if count != root.Bytes {
+			file.Close()
+			return backupSource{}, rt.ErrConflict
+		}
+		return backupSource{file: file, size: count}, nil
+	})
 	mux.HandleFunc("POST "+nodeproto.MigrationReceivePath, s.receiveMigration)
+}
+
+func migrationTemplateRoot(route Route, request rt.MigrationStepRequest) (nodeproto.MigrationTemplateRoot, error) {
+	root, ok := nodeproto.InspectedTemplateRoot(request.Ticket, request.Hold)
+	if !ok || !route.RootGenerations[root.ID] || len(route.RootGenerations) > nodeproto.MigrationRootLimit {
+		return nodeproto.MigrationTemplateRoot{}, rt.ErrInvalid
+	}
+	return root, nil
 }
 
 type migrationBody struct {
@@ -216,12 +258,34 @@ func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
 	request := in.Step.Request
 	ref, err := in.Manifest.Ref()
 	rawMember := in.Manifest.Members[storage.WorkerManifestFile]
-	if request.Step != rt.MigrationPrepareTarget || request.Hold == nil || err != nil ||
+	warm := request.Step == rt.MigrationPrewarmTarget
+	if (!warm && request.Step != rt.MigrationPrepareTarget) || request.Hold == nil || err != nil ||
 		len(in.ReusedRoots) > 0 && request.Ticket.Mode != rt.MigrationLive ||
 		ref.BundleDigest != env.Route.BundleDigest || ref.ReaderID != route.Reader ||
 		!nodeproto.ValidDigest(in.WorkerManifestDigest) || rawMember.Digest != in.WorkerManifestDigest {
 		writeFailure(w, nodeproto.CodeInvalid)
 		return
+	}
+	spec := wc.DiskClosureImport{ID: request.Ticket.ID, ClosureDigest: ref.ClosureDigest,
+		WorkerManifestDigest: in.WorkerManifestDigest, ReaderID: route.Reader}
+	if warm {
+		root, err := migrationTemplateRoot(route, request)
+		member := in.Manifest.Members[nodeproto.MigrationRootMember(root.ID)]
+		if err != nil || len(in.ReusedRoots) != 0 || len(in.Manifest.Members) != 2 ||
+			!slices.Equal(ref.DiskGenerations, []string{root.ID}) ||
+			member != (storage.Member{Bytes: root.Bytes, Digest: root.Digest}) {
+			writeFailure(w, nodeproto.CodeInvalid)
+			return
+		}
+		spec.ID = nodeproto.MigrationWarmImportID(request.Ticket)
+		spec.GenerationIDs = ref.DiskGenerations
+	} else {
+		var details nodeproto.MigrationSourceDetails
+		if err := json.Unmarshal(request.Hold.Details, &details); err != nil || len(details.GenerationIDs) == 0 {
+			writeFailure(w, nodeproto.CodeInvalid)
+			return
+		}
+		spec.GenerationIDs = details.GenerationIDs
 	}
 	probe, stopProbe := context.WithTimeout(ctx, time.Second)
 	if len(in.ReusedRoots) > 0 {
@@ -263,13 +327,6 @@ func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer directory.Close()
-	var details nodeproto.MigrationSourceDetails
-	if err := json.Unmarshal(request.Hold.Details, &details); err != nil || len(details.GenerationIDs) == 0 {
-		writeFailure(w, nodeproto.CodeInvalid)
-		return
-	}
-	spec := wc.DiskClosureImport{ID: request.Ticket.ID, ClosureDigest: ref.ClosureDigest,
-		WorkerManifestDigest: in.WorkerManifestDigest, ReaderID: route.Reader, GenerationIDs: details.GenerationIDs}
 	value, err := workerResult(runMigration(ctx, route, in.Step, &spec, directory))
 	if err != nil {
 		writeFailure(w, nodeproto.FailureCode(err))

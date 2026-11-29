@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -165,6 +166,9 @@ func (s *Server) handshake() nodeproto.Handshake {
 	routes := make([]nodeproto.RouteInfo, 0, len(s.routes))
 	for id, route := range s.routes {
 		info := nodeproto.RouteInfo{Route: id, ServiceDial: route.Worker.Socket != "", GuestRelay: route.GuestRelayDir != ""}
+		if route.Worker.Socket != "" && len(route.RootGenerations) <= nodeproto.MigrationRootLimit {
+			info.MigrationPrewarmRoots = slices.Sorted(maps.Keys(route.RootGenerations))
+		}
 		_, info.BootEnvironment = route.Adapter.(rt.BootEnvironmentLauncher)
 		if a, ok := route.Adapter.(interface{ NativeStopContract() bool }); ok {
 			info.NativeStop = a.NativeStopContract()

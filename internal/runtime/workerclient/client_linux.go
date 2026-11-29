@@ -61,7 +61,8 @@ func (f *Fault) Error() string { return f.Code + ": " + f.Message }
 func (c Client) call(ctx context.Context, q request, pass *os.File, expect *descriptor) (json.RawMessage, *os.File, error) {
 	storage := q.Method == "PrepareBackupClosure" || q.Method == "ReadBackupMember" || q.Method == "ReleaseBackupClosure" ||
 		q.Method == "PrepareSavedFiles" || q.Method == "ReadSavedFiles" || q.Method == "CancelSavedFiles" || q.Method == "RegisterBucketBase" ||
-		q.Method == "ImportImmutableClosure" || q.Method == "ReleaseImmutableClosure" || q.Method == "MachineMigrationStep"
+		q.Method == "ImportImmutableClosure" || q.Method == "ReleaseImmutableClosure" ||
+		q.Method == "MachineMigrationStep" || q.Method == "OpenMigrationTemplateRoot"
 	statePointRelease := q.Method == "ReleaseStatePoint"
 	overlay := q.Method == QueryOverlayStatus || q.Method == ApplyOverlayRoutes
 	privateWake := q.Method == "QueryPrivatePacketWakeEndpoint" || q.Method == "QueryPrivatePacketWakeRule" || q.Method == "ApplyPrivatePacketWakeRule"
