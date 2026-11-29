@@ -287,6 +287,9 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 	route := rt.BundleRoute{WorkerID: prior.WorkerID}
 	if prior.CurrentBinding != nil {
 		route = prior.CurrentBinding.BundleRoute()
+		if r.Kind == "start" && prior.CurrentBinding.PowerState == PowerStandby {
+			return Operation{}, false, fmt.Errorf("%w: use wake to resume a standby machine", ErrPowerState)
+		}
 		if !route.Legacy() && rt.CapturesLiveState(r.Kind) {
 			var spec struct {
 				LiveComputeGrowth bool `json:"live_compute_growth"`

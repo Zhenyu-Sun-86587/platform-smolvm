@@ -78,3 +78,45 @@ func TestAcceptedCreateSurvivesLostResponse(t *testing.T) {
 		t.Fatalf("machines=%d err=%v", len(ms), err)
 	}
 }
+
+func TestStartRejectsStandbyBeforeCreatingOperation(t *testing.T) {
+	ctx := t.Context()
+	store, err := registry.Open(ctx, filepath.Join(t.TempDir(), "platform.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	owner, err := auth.New(store).Bootstrap(ctx, "owner", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureTemplate(ctx, registry.Template{
+		ID: "standby-template", Name: "standby", Version: 1, ImageDigest: "sha256:fixture",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	control, err := store.Control(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `
+		INSERT INTO machines(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running)
+		  VALUES('standby-machine','standby','standby-template',1,1,'running','{}','{}',0);
+		INSERT INTO runtime_bindings(id,machine_id,generation,runtime_name,status,task_namespace,spec_hash,power_state)
+		  VALUES('standby-binding','standby-machine',1,'runtime-standby','current','standby-tasks','test-spec','standby');
+		UPDATE machines SET current_binding_id='standby-binding' WHERE id='standby-machine'
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.Accept(ctx, registry.AcceptRequest{
+		PrincipalID: owner.ID, PrincipalScope: []byte(`{"access":"manage"}`),
+		Kind: "start", MachineID: "standby-machine", Epoch: control.ControlEpoch,
+		Key: "bad-start", Scope: "POST /v1/machines/standby-machine/start",
+	}); !errors.Is(err, registry.ErrPowerState) {
+		t.Fatalf("start with standby binding: %v", err)
+	}
+	var count int
+	if err := store.DB().QueryRowContext(ctx, "SELECT count(*) FROM operations").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("rejected start created an operation: count=%d, %v", count, err)
+	}
+}

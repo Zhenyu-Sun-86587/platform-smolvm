@@ -1033,6 +1033,7 @@ paths:
     post:
       operationId: post_machines_machine_start
       summary: Start the machine
+      description: Use the wake endpoint to resume a machine in standby. A new start request in that state returns 409 STATE_CONFLICT.
       parameters:
       - name: machine
         in: path
