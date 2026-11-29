@@ -165,7 +165,7 @@ func (s *Server) Handler(controllerPin string) http.Handler {
 func (s *Server) handshake() nodeproto.Handshake {
 	routes := make([]nodeproto.RouteInfo, 0, len(s.routes))
 	for id, route := range s.routes {
-		info := nodeproto.RouteInfo{Route: id, ServiceDial: route.Worker.Socket != "", GuestRelay: route.GuestRelayDir != ""}
+		info := nodeproto.RouteInfo{Route: id, ServiceDial: route.Worker.Socket != "", GuestRelay: route.GuestRelayDir != "", MigrationRamPrecopy: route.Worker.Socket != ""}
 		if route.Worker.Socket != "" && len(route.RootGenerations) <= nodeproto.MigrationRootLimit {
 			info.MigrationPrewarmRoots = slices.Sorted(maps.Keys(route.RootGenerations))
 		}
@@ -205,7 +205,7 @@ func writeRPCFailure(w http.ResponseWriter, failure *nodeproto.Failure) {
 		status = http.StatusForbidden
 	case nodeproto.CodeRoute, nodeproto.CodeNotFound:
 		status = http.StatusNotFound
-	case nodeproto.CodeConflict, nodeproto.CodeGateClosed, nodeproto.CodeNativeRefused, nodeproto.CodeMigrationRootUnavailable:
+	case nodeproto.CodeConflict, nodeproto.CodeGateClosed, nodeproto.CodeNativeRefused, nodeproto.CodeMigrationRootUnavailable, nodeproto.CodeMigrationPrecopyUnavailable:
 		status = http.StatusConflict
 	case nodeproto.CodeUnsupported:
 		status = http.StatusNotImplemented

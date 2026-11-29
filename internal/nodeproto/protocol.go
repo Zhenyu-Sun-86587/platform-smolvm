@@ -118,6 +118,7 @@ type RouteInfo struct {
 	AdmittedActions       []string `json:"admitted_actions,omitempty"`
 	GuestRelay            bool     `json:"guest_relay,omitempty"`
 	MigrationPrewarmRoots []string `json:"migration_prewarm_roots,omitempty"`
+	MigrationRamPrecopy   bool     `json:"migration_ram_precopy,omitempty"`
 }
 
 type Empty struct{}

@@ -16,6 +16,7 @@ type Health struct {
 	BrokerSessionID            string `json:"broker_session_id"`
 	MigrationTemplateRootReuse bool   `json:"migration_template_root_reuse,omitempty"`
 	MigrationClosureStream     bool   `json:"migration_closure_stream,omitempty"`
+	MigrationRamPrecopy        bool   `json:"migration_ram_precopy,omitempty"`
 }
 
 func (c Client) Health(ctx context.Context) (Health, error) {

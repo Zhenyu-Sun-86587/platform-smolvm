@@ -4,15 +4,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"strings"
 
 	rt "sandbox-platform/internal/runtime"
 )
 
 const (
-	MigrationStepPath         = Prefix + "/worker/migration/step"
-	MigrationReceivePath      = Prefix + "/worker/migration/receive"
-	MigrationManifestPath     = Prefix + "/worker/migration/manifest"
-	MigrationTemplateRootPath = Prefix + "/worker/migration/template-root"
+	MigrationStepPath           = Prefix + "/worker/migration/step"
+	MigrationReceivePath        = Prefix + "/worker/migration/receive"
+	MigrationManifestPath       = Prefix + "/worker/migration/manifest"
+	MigrationTemplateRootPath   = Prefix + "/worker/migration/template-root"
+	MigrationPrecopyRoundPath   = Prefix + "/worker/migration/precopy-round"
+	MigrationPrecopyReceivePath = Prefix + "/worker/migration/precopy-receive"
+	MigrationPrecopyAbortPath   = Prefix + "/worker/migration/precopy-abort"
 )
 
 type MigrationStep struct {
@@ -54,8 +58,13 @@ func (m MigrationStep) Valid() bool {
 			return false
 		}
 	}
+	if m.Request.Step == rt.MigrationPrecopyTarget {
+		if ticket.Mode != rt.MigrationLive || m.Request.Decision != nil {
+			return false
+		}
+	}
 	switch m.Request.Step {
-	case rt.MigrationInspectSource, rt.MigrationPreflightTarget, rt.MigrationPrewarmTarget, rt.MigrationHoldSource, rt.MigrationPrepareTarget,
+	case rt.MigrationInspectSource, rt.MigrationPreflightTarget, rt.MigrationPrewarmTarget, rt.MigrationPrecopyTarget, rt.MigrationHoldSource, rt.MigrationPrepareTarget,
 		rt.MigrationFenceSource, rt.MigrationActivateTarget, rt.MigrationAbortTarget, rt.MigrationResumeSource,
 		rt.MigrationFinalizeSource, rt.MigrationFinalizeTarget:
 		return ValidExecution(ticket.Target.Execution) &&
@@ -109,15 +118,102 @@ func InspectedTemplateRoot(ticket rt.MigrationTicket, inspection *rt.MigrationRe
 
 const MigrationHeaderLimit = 32 << 20
 const MigrationRootLimit = 128
+const MigrationPrecopyChunkLimit = 65536
 const CodeMigrationRootUnavailable = "MIGRATION_TEMPLATE_ROOT_UNAVAILABLE"
+const CodeMigrationPrecopyUnavailable = "MIGRATION_PRECOPY_UNAVAILABLE"
 
 func MigrationRootMember(generation string) string {
 	return "blocks/" + generation + "/data"
 }
 
+func ValidPrecopyChunkHash(hash string) bool {
+	if len(hash) != 64 {
+		return false
+	}
+	for i := 0; i < len(hash); i++ {
+		c := hash[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func MigrationStatePointChunkHash(member string) (string, bool) {
+	if !strings.HasPrefix(member, "statepoints/") {
+		return "", false
+	}
+	rest := strings.TrimPrefix(member, "statepoints/")
+	id, hash, ok := strings.Cut(rest, "/objects/")
+	if !ok || !ValidID(id) || !ValidPrecopyChunkHash(hash) {
+		return "", false
+	}
+	return hash, true
+}
+
+type MigrationPrecopyCap struct {
+	Supported     bool   `json:"supported"`
+	ManualProtect bool   `json:"manual_protect,omitempty"`
+	PageSize      uint64 `json:"page_size,omitempty"`
+	ChunkSize     uint64 `json:"chunk_size,omitempty"`
+	TotalRamBytes uint64 `json:"total_ram_bytes,omitempty"`
+	Blocker       string `json:"blocker,omitempty"`
+}
+
+func InspectedPrecopyCap(ticket rt.MigrationTicket, inspection *rt.MigrationReceipt) (MigrationPrecopyCap, bool) {
+	step := rt.MigrationStepRequest{Ticket: ticket, Step: rt.MigrationInspectSource}
+	if ticket.Mode != rt.MigrationLive || inspection == nil || !step.Matches(*inspection) {
+		return MigrationPrecopyCap{}, false
+	}
+	var details struct {
+		Precopy *MigrationPrecopyCap `json:"precopy_ram_v1"`
+	}
+	if err := json.Unmarshal(inspection.Details, &details); err != nil || details.Precopy == nil {
+		return MigrationPrecopyCap{}, false
+	}
+	cap := *details.Precopy
+	return cap, cap.Supported && cap.TotalRamBytes > 0 && cap.ChunkSize > 0
+}
+
+type MigrationPrecopyRoundRequest struct {
+	Step     MigrationStep `json:"step"`
+	Round    uint32        `json:"round"`
+	MaxBytes uint64        `json:"max_bytes,omitempty"`
+}
+
+type MigrationPrecopyAbortRequest struct {
+	Step MigrationStep `json:"step"`
+	Side string        `json:"side"`
+}
+
+type MigrationPrecopyRoundSummary struct {
+	Round                  uint32  `json:"round"`
+	ManualProtect          bool    `json:"manual_protect"`
+	Tainted                bool    `json:"tainted"`
+	TaintReason            *string `json:"taint_reason,omitempty"`
+	TotalRamBytes          uint64  `json:"total_ram_bytes"`
+	TotalChunks            int     `json:"total_chunks"`
+	KvmDirtyPages          uint64  `json:"kvm_dirty_pages"`
+	UserspaceDirtyPages    uint64  `json:"userspace_dirty_pages"`
+	CombinedDirtyPages     uint64  `json:"combined_dirty_pages"`
+	RepeatedDirtyPages     uint64  `json:"repeated_dirty_pages"`
+	DirtyChunksThisRound   int     `json:"dirty_chunks_this_round"`
+	RemainingPendingChunks int     `json:"remaining_pending_chunks"`
+	ZeroChunksCount        int     `json:"zero_chunks_count"`
+	WireChunks             int     `json:"wire_chunks"`
+	WireBytes              uint64  `json:"wire_bytes"`
+	ChunksStored           int     `json:"chunks_stored"`
+	BytesStored            uint64  `json:"bytes_stored"`
+	HarvestUS              uint64  `json:"harvest_us"`
+	ReadUS                 uint64  `json:"read_us"`
+	CompressUS             uint64  `json:"compress_us"`
+	VerifyUS               uint64  `json:"verify_us"`
+}
+
 type MigrationReuseOffer struct {
-	Node  NodeIdentity `json:"node"`
-	Roots []string     `json:"roots"`
+	Node          NodeIdentity      `json:"node"`
+	Roots         []string          `json:"roots,omitempty"`
+	PrecopyChunks map[string]string `json:"precopy_chunks,omitempty"`
 }
 
 type MigrationStepResult struct {
@@ -130,4 +226,5 @@ type MigrationReceive[Manifest any] struct {
 	Manifest             Manifest      `json:"manifest"`
 	WorkerManifestDigest string        `json:"worker_manifest_digest"`
 	ReusedRoots          []string      `json:"reused_template_roots,omitempty"`
+	ReusedPrecopyChunks  []string      `json:"reused_precopy_chunks,omitempty"`
 }

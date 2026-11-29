@@ -25,6 +25,12 @@ type migrationPairer interface {
 	MigrationPair(rt.Adapter) rt.MigrationControl
 }
 
+type migrationPrecopier interface {
+	CanPrecopyMigration() bool
+	PrecopyMigration(context.Context, rt.MigrationTicket, *rt.MigrationReceipt) (json.RawMessage, error)
+	AbortPrecopy(context.Context, rt.MigrationTicket, *rt.MigrationReceipt)
+}
+
 type migrationAttachmentReader interface {
 	LookupAttachment(context.Context, wc.Execution) (wc.NetworkAttachment, error)
 }
@@ -181,10 +187,25 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 			d.record.Evidence.TargetMayExist = true
 			return d.save(ctx, rt.MigrationPrewarmTarget)
 		}
+		if d.canPrecopy() {
+			d.record.Evidence.TargetMayExist = true
+			return d.save(ctx, rt.MigrationPrecopyTarget)
+		}
 		return d.beginHold(ctx)
 	case rt.MigrationPrewarmTarget:
 		if err := d.transferToTarget(ctx, rt.MigrationPrewarmTarget); err != nil {
 			if errors.Is(err, registry.ErrRevision) {
+				return err
+			}
+			return d.fail(ctx, err)
+		}
+		if d.canPrecopy() {
+			return d.save(ctx, rt.MigrationPrecopyTarget)
+		}
+		return d.beginHold(ctx)
+	case rt.MigrationPrecopyTarget:
+		if err := d.precopyToTarget(ctx); err != nil {
+			if errors.Is(err, registry.ErrRevision) || ctx.Err() != nil {
 				return err
 			}
 			return d.fail(ctx, err)
@@ -306,6 +327,58 @@ func (d *migrationDriver) canPrewarm() bool {
 	}
 	receipt := d.record.Evidence.Receipts[rt.MigrationPreflightTarget]
 	return json.Unmarshal(receipt.Details, &preflight) == nil && preflight.Supported
+}
+
+func (d *migrationDriver) canPrecopy() bool {
+	if _, ok := nodeproto.InspectedPrecopyCap(d.record.Ticket, migrationPrior(d.record, rt.MigrationInspectSource)); !ok {
+		return false
+	}
+	control, ok := d.pair.(migrationPrecopier)
+	if !ok || !control.CanPrecopyMigration() {
+		return false
+	}
+	var preflight struct {
+		Supported bool `json:"precopy_ram_v1"`
+	}
+	receipt := d.record.Evidence.Receipts[rt.MigrationPreflightTarget]
+	return json.Unmarshal(receipt.Details, &preflight) == nil && preflight.Supported
+}
+
+func (d *migrationDriver) precopyToTarget(ctx context.Context) error {
+	control, ok := d.pair.(migrationPrecopier)
+	if !ok || !control.CanPrecopyMigration() {
+		return nil
+	}
+	inspect := migrationPrior(d.record, rt.MigrationInspectSource)
+	stream, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	go func(op registry.Operation) {
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stream.Done():
+				return
+			case <-ticker.C:
+				next, err := d.engine.DB.GetOperation(stream, op.ID)
+				if err == nil && next.Version != op.Version {
+					cancel(registry.ErrRevision)
+					return
+				}
+			}
+		}
+	}(d.op)
+	summary, err := control.PrecopyMigration(stream, d.record.Ticket, inspect)
+	if cause := context.Cause(stream); cause != nil {
+		control.AbortPrecopy(context.Background(), d.record.Ticket, inspect)
+		return cause
+	}
+	if err != nil {
+		control.AbortPrecopy(context.Background(), d.record.Ticket, inspect)
+		return err
+	}
+	d.record.Evidence.Precopy = summary
+	return nil
 }
 
 func (d *migrationDriver) transferToTarget(ctx context.Context, step string) error {
@@ -438,6 +511,10 @@ func (d *migrationDriver) fail(ctx context.Context, cause error) error {
 }
 
 func (d *migrationDriver) abort(ctx context.Context) error {
+	if control, ok := d.pair.(migrationPrecopier); ok && d.record.Ticket.Mode == rt.MigrationLive &&
+		(len(d.record.Evidence.Precopy) > 0 || d.canPrecopy()) {
+		control.AbortPrecopy(ctx, d.record.Ticket, migrationPrior(d.record, rt.MigrationInspectSource))
+	}
 	if migrationPrior(d.record, rt.MigrationAbortTarget) == nil {
 		// An absent target still returns a durable tombstone preventing a
 		// delayed prepare from ever acquiring target writer rights.

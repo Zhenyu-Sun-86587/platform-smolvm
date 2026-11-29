@@ -28,16 +28,20 @@ func migrationBodyEOF(body io.Reader) error {
 
 // The Controller already sends members in name order; the local frame
 // carries the same lengths and digests without changing the remote protocol.
-func migrationStreamHeader(manifest storage.Manifest) ([]byte, int64) {
+func migrationStreamHeader(manifest storage.Manifest, precopy map[string]string) ([]byte, int64) {
 	type member struct {
-		Name string `json:"name"`
+		Name        string `json:"name"`
 		storage.Member
+		PrecopyHash string `json:"precopy_hash,omitempty"`
 	}
 	members := make([]member, 0, len(manifest.Members))
 	var total int64
 	for name, item := range manifest.Members {
-		members = append(members, member{name, item})
-		total += item.Bytes
+		precopyHash := precopy[name]
+		members = append(members, member{Name: name, Member: item, PrecopyHash: precopyHash})
+		if precopyHash == "" {
+			total += item.Bytes
+		}
 	}
 	slices.SortFunc(members, func(a, b member) int {
 		return strings.Compare(a.Name, b.Name)

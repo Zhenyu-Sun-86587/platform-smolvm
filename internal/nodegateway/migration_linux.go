@@ -74,16 +74,26 @@ func (s *Server) registerMigration(mux *http.ServeMux) {
 		result, err := workerResult(runMigration(ctx, route, in, nil, nil))
 		reply := nodeproto.MigrationStepResult{WorkerResult: result}
 		if err == nil && result.Fault != nil && result.Fault.Code == "E_MIGRATION_TRANSFER_REQUIRED" &&
-			in.Request.Step == rt.MigrationPrepareTarget && in.Request.Ticket.Mode == rt.MigrationLive &&
-			len(route.RootGenerations) > 0 &&
-			len(route.RootGenerations) <= nodeproto.MigrationRootLimit {
+			in.Request.Step == rt.MigrationPrepareTarget && in.Request.Ticket.Mode == rt.MigrationLive {
 			probe, cancel := context.WithTimeout(ctx, time.Second)
 			health, probeErr := route.Worker.Health(probe)
+			var roots []string
+			if probeErr == nil && health.MigrationTemplateRootReuse &&
+				len(route.RootGenerations) > 0 && len(route.RootGenerations) <= nodeproto.MigrationRootLimit {
+				roots = slices.Sorted(maps.Keys(route.RootGenerations))
+			}
+			var precopyChunks map[string]string
+			if probeErr == nil && health.MigrationRamPrecopy && health.MigrationClosureStream {
+				if chunks, qErr := route.Worker.QueryMigrationPrecopy(probe, in.Request.Ticket.ID); qErr == nil && len(chunks) > 0 {
+					precopyChunks = chunks
+				}
+			}
 			cancel()
-			if probeErr == nil && health.MigrationTemplateRootReuse {
-				roots := slices.Sorted(maps.Keys(route.RootGenerations))
+			if len(roots) > 0 || len(precopyChunks) > 0 {
 				reply.Reuse = &nodeproto.MigrationReuseOffer{
-					Node: nodeproto.NodeIdentity{JournalID: s.journal.ID(), NodeSession: s.session}, Roots: roots,
+					Node:          nodeproto.NodeIdentity{JournalID: s.journal.ID(), NodeSession: s.session},
+					Roots:         roots,
+					PrecopyChunks: precopyChunks,
 				}
 			}
 		}
@@ -155,6 +165,7 @@ func (s *Server) registerMigration(mux *http.ServeMux) {
 		return backupSource{file: file, size: count}, nil
 	})
 	mux.HandleFunc("POST "+nodeproto.MigrationReceivePath, s.receiveMigration)
+	s.registerMigrationPrecopy(mux)
 }
 
 func migrationTemplateRoot(route Route, request rt.MigrationStepRequest) (nodeproto.MigrationTemplateRoot, error) {
@@ -271,7 +282,8 @@ func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
 	rawMember := in.Manifest.Members[storage.WorkerManifestFile]
 	warm := request.Step == rt.MigrationPrewarmTarget
 	if (!warm && request.Step != rt.MigrationPrepareTarget) || request.Hold == nil || err != nil ||
-		len(in.ReusedRoots) > 0 && request.Ticket.Mode != rt.MigrationLive ||
+		(len(in.ReusedRoots) > 0 || len(in.ReusedPrecopyChunks) > 0) && request.Ticket.Mode != rt.MigrationLive ||
+		warm && len(in.ReusedPrecopyChunks) > 0 ||
 		ref.BundleDigest != env.Route.BundleDigest || ref.ReaderID != route.Reader ||
 		!nodeproto.ValidDigest(in.WorkerManifestDigest) || rawMember.Digest != in.WorkerManifestDigest {
 		writeFailure(w, nodeproto.CodeInvalid)
@@ -309,17 +321,36 @@ func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, nodeproto.CodeMigrationRootUnavailable)
 		return
 	}
+	if len(in.ReusedPrecopyChunks) > 0 && (healthErr != nil || !health.MigrationRamPrecopy || !health.MigrationClosureStream) {
+		stopProbe()
+		writeFailure(w, nodeproto.CodeMigrationPrecopyUnavailable)
+		return
+	}
 	stream, fault := migrationStreamManifest(probe, route, in.Manifest, in.ReusedRoots)
-	stopProbe()
 	if fault != "" {
+		stopProbe()
 		writeFailure(w, fault)
 		return
 	}
+	var precopyMembers map[string]string
+	if len(in.ReusedPrecopyChunks) > 0 {
+		precopyMembers, fault = migrationStreamPrecopy(probe, route, request.Ticket.ID, stream, in.ReusedPrecopyChunks)
+		if fault != "" {
+			stopProbe()
+			writeFailure(w, fault)
+			return
+		}
+	}
+	stopProbe()
 	var receipt rt.MigrationReceipt
 	var header []byte
 	var total int64
 	if healthErr == nil && health.MigrationClosureStream {
-		header, total = migrationStreamHeader(stream)
+		header, total = migrationStreamHeader(stream, precopyMembers)
+	}
+	if len(in.ReusedPrecopyChunks) > 0 && header == nil {
+		writeFailure(w, nodeproto.CodeMigrationPrecopyUnavailable)
+		return
 	}
 	if header != nil {
 		receipt, err = receiveMigrationStream(ctx, route, in.Step, &spec, body, header, total)
@@ -333,6 +364,10 @@ func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(in.ReusedRoots) > 0 && value.Fault != nil && value.Fault.Code == "E_MIGRATION_TEMPLATE_ROOT_UNAVAILABLE" {
 		writeFailure(w, nodeproto.CodeMigrationRootUnavailable)
+		return
+	}
+	if len(in.ReusedPrecopyChunks) > 0 && value.Fault != nil && value.Fault.Code == "E_MIGRATION_PRECOPY_UNAVAILABLE" {
+		writeFailure(w, nodeproto.CodeMigrationPrecopyUnavailable)
 		return
 	}
 	if ctx.Err() != nil {

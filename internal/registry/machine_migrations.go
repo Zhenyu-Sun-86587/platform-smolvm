@@ -44,6 +44,7 @@ type MigrationEvidence struct {
 	HoldStarted     int64                          `json:"hold_started_unix_ms,omitempty"`
 	ActivatedAt     int64                          `json:"activated_at_unix_ms,omitempty"`
 	Connection      string                         `json:"connections,omitempty"`
+	Precopy         json.RawMessage                `json:"precopy,omitempty"`
 }
 
 type BootEnvironmentIntent struct {
@@ -76,6 +77,7 @@ type MigrationStatus struct {
 	PauseMS            *int64                   `json:"pause_ms,omitempty"`
 	Connections        string                   `json:"connections"`
 	BootEnvironment    *rt.BootEnvironmentProof `json:"boot_environment,omitempty"`
+	Precopy            json.RawMessage          `json:"precopy,omitempty"`
 	Error              json.RawMessage          `json:"error,omitempty"`
 }
 
@@ -91,7 +93,8 @@ func (m MachineMigration) Status(op Operation) MigrationStatus {
 		SourceWorkerID: m.Ticket.Source.WorkerID, TargetWorkerID: m.Ticket.Target.WorkerID,
 		ExpectedOwnerEpoch: m.Ticket.Source.OwnerEpoch, TargetOwnerEpoch: m.Ticket.Target.OwnerEpoch,
 		Phase: m.Phase, State: op.State, Decision: m.Decision, CancelRequested: m.CancelRequested, CaptureID: hold.CaptureID,
-		ManifestDigest: hold.ManifestDigest, PauseMS: pause, Connections: m.Evidence.Connection, BootEnvironment: m.Evidence.BootApplied, Error: op.Error,
+		ManifestDigest: hold.ManifestDigest, PauseMS: pause, Connections: m.Evidence.Connection, BootEnvironment: m.Evidence.BootApplied,
+		Precopy: m.Evidence.Precopy, Error: op.Error,
 	}
 }
 

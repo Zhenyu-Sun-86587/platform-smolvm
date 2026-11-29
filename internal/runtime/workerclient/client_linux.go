@@ -62,7 +62,9 @@ func (c Client) call(ctx context.Context, q request, pass *os.File, expect *desc
 	storage := q.Method == "PrepareBackupClosure" || q.Method == "ReadBackupMember" || q.Method == "ReleaseBackupClosure" ||
 		q.Method == "PrepareSavedFiles" || q.Method == "ReadSavedFiles" || q.Method == "CancelSavedFiles" || q.Method == "RegisterBucketBase" ||
 		q.Method == "ImportImmutableClosure" || q.Method == "ReleaseImmutableClosure" ||
-		q.Method == "MachineMigrationStep" || q.Method == "OpenMigrationTemplateRoot"
+		q.Method == "MachineMigrationStep" || q.Method == "OpenMigrationTemplateRoot" ||
+		q.Method == "MigrationPrecopyRound" || q.Method == "ReceiveMigrationPrecopy" ||
+		q.Method == "MigrationPrecopyAbort" || q.Method == "QueryMigrationPrecopy"
 	statePointRelease := q.Method == "ReleaseStatePoint"
 	overlay := q.Method == QueryOverlayStatus || q.Method == ApplyOverlayRoutes
 	privateWake := q.Method == "QueryPrivatePacketWakeEndpoint" || q.Method == "QueryPrivatePacketWakeRule" || q.Method == "ApplyPrivatePacketWakeRule"
@@ -76,7 +78,8 @@ func (c Client) call(ctx context.Context, q request, pass *os.File, expect *desc
 		return nil, nil, errors.New("invalid local Worker execution scope")
 	}
 	timeout := callTimeout
-	if q.Method == "PrepareBackupClosure" || q.Method == "ImportImmutableClosure" || q.Method == "RegisterBucketBase" || q.Method == "MachineMigrationStep" || q.Method == diskBackupMethod {
+	if q.Method == "PrepareBackupClosure" || q.Method == "ImportImmutableClosure" || q.Method == "RegisterBucketBase" || q.Method == "MachineMigrationStep" ||
+		q.Method == "MigrationPrecopyRound" || q.Method == "ReceiveMigrationPrecopy" || q.Method == "MigrationPrecopyAbort" || q.Method == diskBackupMethod {
 		timeout = 120 * time.Second
 	}
 	if q.Method == "MachineMigrationStep" && len(q.Descriptors) == 1 && q.Descriptors[0].Role == migrationClosureStream {
