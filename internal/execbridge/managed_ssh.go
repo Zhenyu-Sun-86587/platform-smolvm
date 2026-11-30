@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,12 +20,29 @@ import (
 
 const managedSSHChunkSize = 64 << 10
 const managedSSHReapWait = 2 * time.Second
+const managedSSHHostKeyPath = "/run/sandbox-ssh-inetd/host_ed25519_key"
+
+// Read the private host key before consuming any SSH transport bytes.
+const managedSSHLauncher = `set -eu
+mask=$(umask)
+umask 077
+dir=/run/sandbox-ssh-inetd
+mkdir -p "$dir"
+key=$(mktemp "$dir/.host-key.XXXXXX")
+trap 'rm -f -- "$key"' EXIT
+head -c "$1" >"$key"
+test "$(wc -c <"$key")" -eq "$1"
+mv -T -- "$key" "$dir/host_ed25519_key"
+shift
+umask "$mask"
+printf '\001'
+exec "$@"`
 
 // OpenManagedSSHD runs one inetd-mode OpenSSH process on an already scoped
 // System Agent connection. The context limits startup. The caller closes the
 // returned stream when the authorized tunnel ends.
-func OpenManagedSSHD(ctx context.Context, socket net.Conn, publicKey ssh.PublicKey, environment map[string]string) (net.Conn, error) {
-	if publicKey == nil || publicKey.Type() != ssh.KeyAlgoED25519 {
+func OpenManagedSSHD(ctx context.Context, socket net.Conn, publicKey ssh.PublicKey, hostKey []byte, environment map[string]string) (net.Conn, error) {
+	if publicKey == nil || publicKey.Type() != ssh.KeyAlgoED25519 || len(hostKey) == 0 || len(hostKey) > 4096 {
 		_ = socket.Close()
 		return nil, rt.ErrInvalid
 	}
@@ -43,7 +61,7 @@ func OpenManagedSSHD(ctx context.Context, socket net.Conn, publicKey ssh.PublicK
 	keyCommand := "AuthorizedKeysCommand=/bin/echo restrict,pty,port-forwarding ssh-ed25519 " +
 		base64.StdEncoding.EncodeToString(key.Marshal())
 	command := []string{
-		"/usr/sbin/sshd", "-i", "-e", "-h", "/etc/ssh/sandbox-managed/host_ed25519_key",
+		"/usr/sbin/sshd", "-i", "-e", "-h", managedSSHHostKeyPath,
 		"-o", "AllowUsers=root",
 		"-o", "PermitRootLogin=prohibit-password",
 		"-o", "AuthenticationMethods=publickey",
@@ -79,11 +97,44 @@ func OpenManagedSSHD(ctx context.Context, socket net.Conn, publicKey ssh.PublicK
 		transportEnvironment = map[string]string{"SANDBOX_GUEST_SSH_CONFIG": config}
 	}
 	if err := startGuestCommand(ctx, socket, rt.ExecSessionRequest{
-		ID: hex.EncodeToString(random[:]), ExecRequest: rt.ExecRequest{Command: command, Env: transportEnvironment, Cwd: "/"}, Interactive: true,
+		ID: hex.EncodeToString(random[:]), ExecRequest: rt.ExecRequest{
+			Command: append([]string{"/bin/sh", "-c", managedSSHLauncher, "sandbox-ssh-inetd", strconv.Itoa(len(hostKey))}, command...),
+			Env:     transportEnvironment, Cwd: "/",
+		}, Interactive: true,
 	}); err != nil {
 		return nil, err
 	}
-	return &managedSSHConn{Conn: socket}, nil
+	stream := &managedSSHConn{Conn: socket}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	stop := context.AfterFunc(ctx, func() { _ = socket.Close() })
+	defer stop()
+	closeWithError := func(err error) (net.Conn, error) {
+		_ = socket.Close()
+		return nil, err
+	}
+	if err := socket.SetDeadline(deadline); err != nil {
+		return closeWithError(err)
+	}
+	if err := guestStdin(socket, hostKey); err != nil {
+		return closeWithError(err)
+	}
+	var installed [1]byte
+	if _, err := io.ReadFull(stream, installed[:]); err != nil {
+		return closeWithError(err)
+	}
+	if installed[0] != 1 {
+		return closeWithError(errors.New("managed sshd did not confirm its host identity"))
+	}
+	stop()
+	if err := ctx.Err(); err != nil {
+		return closeWithError(err)
+	}
+	if err := socket.SetDeadline(time.Time{}); err != nil {
+		return closeWithError(err)
+	}
+	return stream, nil
 }
 
 type managedSSHConn struct {

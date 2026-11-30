@@ -63,6 +63,22 @@ func (e *Engine) VerifiedNativeSSHKey(ctx context.Context, b registry.Binding, p
 	return evidence.Key, nil
 }
 
+// ObservedSystemSSHKey reports the most recent listener identity for this
+// execution. Published ingress separately verifies its current enrolled keys.
+func ObservedSystemSSHKey(b registry.Binding) (string, error) {
+	if b.ExecutionEpoch == 0 || b.Status != "current" || len(b.GuestManagementEvidence) == 0 {
+		return "", nil
+	}
+	var evidence nativeSSHEvidence
+	if err := json.Unmarshal(b.GuestManagementEvidence, &evidence); err != nil {
+		return "", err
+	}
+	if !evidence.Ready || evidence.Execution != b.ExecutionRef() {
+		return "", nil
+	}
+	return evidence.Key, nil
+}
+
 func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Binding, adapter rt.Adapter, x *registry.Observation) string {
 	guest, ok := adapter.(rt.NativeGuestControl)
 	if !ok || binding.ExecutionEpoch == 0 || x.Native.Execution != binding.ExecutionRef() || x.Native.PowerState != registry.PowerRunning {
@@ -102,6 +118,13 @@ func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Bindin
 	if !profile.ManagedSSH {
 		return ""
 	}
+	var published bool
+	err = e.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM services WHERE machine_id=? AND kind='ssh' AND guest_port=? AND enabled=1
+	)`, binding.MachineID, SystemSSHPort).Scan(&published)
+	if err != nil || !published {
+		return ""
+	}
 	keys, err := e.authorizedSSHKeys(ctx)
 	if err != nil {
 		return ""
@@ -119,8 +142,8 @@ func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Bindin
 	return ""
 }
 
-// RequestNativeSSH asks the existing sync job to publish the identity for an
-// execution already held by an authorized access request.
+// RequestNativeSSH asks the published-listener sync job to update its identity
+// and enrolled keys for an execution already held by an access request.
 func (e *Engine) RequestNativeSSH(ctx context.Context, binding registry.Binding) error {
 	if binding.Status != "current" || binding.ExecutionEpoch == 0 {
 		return registry.ErrStaleObservation

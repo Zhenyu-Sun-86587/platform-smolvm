@@ -24,9 +24,10 @@ import (
 // Journal fences duplicate sends across process restarts. Local execution state
 // is still owned by Serve and resourced.
 type Journal struct {
-	db   *sql.DB
-	lock *os.File
-	id   string
+	db    *sql.DB
+	memos *sql.DB
+	lock  *os.File
+	id    string
 }
 
 const journalSchema = `
@@ -177,6 +178,12 @@ func openJournal(stateDir string, authority nodeproto.Authority, existing bool) 
 	if err = j.loadIdentity(); err != nil {
 		return nil, err
 	}
+	dsn.RawQuery = strings.Replace(dsn.RawQuery, "_synchronous=FULL", "_synchronous=NORMAL", 1)
+	j.memos, err = sql.Open("sqlite3", dsn.String())
+	if err != nil {
+		return nil, err
+	}
+	j.memos.SetMaxOpenConns(1)
 	return j, nil
 }
 
@@ -212,11 +219,14 @@ func (j *Journal) loadIdentity() error {
 }
 
 func (j *Journal) Close() error {
-	var err error
+	var err, memoErr error
+	if j.memos != nil {
+		memoErr = j.memos.Close()
+	}
 	if j.db != nil {
 		err = j.db.Close()
 	}
-	return errors.Join(err, j.lock.Close())
+	return errors.Join(memoErr, err, j.lock.Close())
 }
 
 type commandScope struct {
@@ -245,10 +255,11 @@ func (s commandScope) verifies(id string, receipt rt.OperationReceipt) bool {
 }
 
 type journalEntry struct {
-	Scope   commandScope
-	Digest  string
-	Receipt *rt.OperationReceipt
-	Refusal string
+	Scope    commandScope
+	Digest   string
+	Receipt  *rt.OperationReceipt
+	Refusal  string
+	Revision int64
 }
 
 type queryer interface {
@@ -258,8 +269,8 @@ type queryer interface {
 func journalLookup(ctx context.Context, q queryer, id, step string) (entry journalEntry, err error) {
 	var scope string
 	var receipt, refusal sql.NullString
-	err = q.QueryRowContext(ctx, "SELECT scope,digest,COALESCE(initial_receipt,receipt),refusal FROM commands WHERE operation_id=? AND step=?",
-		id, step).Scan(&scope, &entry.Digest, &receipt, &refusal)
+	err = q.QueryRowContext(ctx, "SELECT scope,digest,COALESCE(initial_receipt,receipt),refusal,revision FROM commands WHERE operation_id=? AND step=?",
+		id, step).Scan(&scope, &entry.Digest, &receipt, &refusal, &entry.Revision)
 	entry.Refusal = refusal.String
 	if err != nil {
 		return entry, err
@@ -328,11 +339,24 @@ func (j *Journal) begin(ctx context.Context, id, step string, scope commandScope
 }
 
 func (j *Journal) remember(ctx context.Context, id, step string, receipt rt.OperationReceipt) error {
+	receipt.LaunchObservation = nil
+	if receipt.Fork != nil {
+		fork := *receipt.Fork
+		fork.Children = append([]rt.ForkChildReceipt(nil), fork.Children...)
+		for index := range fork.Children {
+			fork.Children[index].LaunchObservation = nil
+		}
+		receipt.Fork = &fork
+	}
 	raw, err := json.Marshal(receipt)
 	if err != nil {
 		return err
 	}
-	_, err = j.db.ExecContext(ctx, `UPDATE commands SET initial_receipt=COALESCE(initial_receipt,?),
+	db := j.db
+	if step == submitStep {
+		db = j.memos
+	}
+	_, err = db.ExecContext(ctx, `UPDATE commands SET initial_receipt=COALESCE(initial_receipt,?),
 		receipt=?,revision=?,refusal=NULL WHERE operation_id=? AND step=? AND revision < ?`, string(raw), string(raw), receipt.Revision, id, step, receipt.Revision)
 	return err
 }

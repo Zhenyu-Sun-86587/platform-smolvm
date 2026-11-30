@@ -3,6 +3,7 @@ package platformapi
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"sandbox-platform/internal/auth"
@@ -33,7 +34,14 @@ type sshIdentityView struct {
 }
 
 type sshBindingView struct {
-	Identity sshIdentityView `json:"guest_management_evidence"`
+	Identity   sshIdentityView `json:"guest_management_evidence"`
+	ManagedPin *sshManagedPin  `json:"managed_ssh_pin,omitempty"`
+}
+
+type sshManagedPin struct {
+	Key       string          `json:"host_key"`
+	Execution rt.ExecutionRef `json:"execution"`
+	bindingID string
 }
 
 type machineSSHView struct {
@@ -80,13 +88,29 @@ func (s *Server) sshMachineView(ctx context.Context, m registry.Machine, p auth.
 				identity.Key = ""
 			}
 		case managed:
-			key, err := s.VerifiedNativeSSHKey(ctx, *b, lifecycle.SystemSSHPort)
+			key, err := lifecycle.ObservedSystemSSHKey(*b)
 			if err != nil {
 				return machineSSHView{}, err
 			}
 			identity = sshIdentityView{Ready: key != "", Key: key}
 		}
 		out.Binding = &sshBindingView{Identity: identity}
+		if managed && b.Status == "current" && b.RuntimeBundleID != "" && b.RuntimeInstanceObjectID != "" && p.Allows(auth.ActionManage, m.ID) {
+			private, public, err := s.SSHHostKey(m.ID)
+			clear(private)
+			if err != nil {
+				return machineSSHView{}, err
+			}
+			out.Binding.ManagedPin = &sshManagedPin{Key: strings.TrimSpace(string(public)), Execution: b.ExecutionRef()}
+			if pin, found := s.managedSSHPins.Load(m.ID); found {
+				observed := pin.(sshManagedPin)
+				if observed.bindingID == b.ID && observed.Execution == b.ExecutionRef() && observed.Key == out.Binding.ManagedPin.Key && b.PowerState == registry.PowerRunning {
+					out.Binding.Identity = sshIdentityView{Ready: true, Key: observed.Key}
+				} else if observed.Execution.ExecutionEpoch < b.ExecutionEpoch {
+					s.managedSSHPins.CompareAndDelete(m.ID, observed)
+				}
+			}
+		}
 	}
 	verified := out.Binding != nil && out.Binding.Identity.Ready
 	v.managedSSH = s.managedSSHView(&v, managed, verified)

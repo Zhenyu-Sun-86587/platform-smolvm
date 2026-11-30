@@ -46,6 +46,21 @@ type NativeDevice struct {
 	ParkedVSockRebind bool             `json:"parked_vsock_rebind"`
 }
 
+// LaunchObservation is scoped live evidence returned alongside a native
+// operation. After a Worker restart the same operation may omit it.
+type LaunchObservation struct {
+	NativeInventory
+	RuntimeCapabilities map[string]Capability `json:"runtime_capabilities,omitempty"`
+	VolumeMap           map[string]string     `json:"volume_map,omitempty"`
+	ProductAttachments  map[string]string     `json:"product_attachments,omitempty"`
+}
+
+func (o LaunchObservation) VerifiedInventory() NativeInventory {
+	inventory := o.NativeInventory
+	inventory.Capabilities = o.RuntimeCapabilities
+	return inventory
+}
+
 func (i NativeInventory) ManagedStandby() bool {
 	if !i.Inventory.MeasuredHelper || i.Inventory.Protocol != ManagedStandbyContract ||
 		string(i.Inventory.StandbyBlocker) != "null" || i.Inventory.Devices == nil {
@@ -89,6 +104,7 @@ type OperationReceipt struct {
 	ExpectedExecutionEpoch int64                 `json:"expected_execution_epoch"`
 	ExpectedIncarnationID  *string               `json:"expected_incarnation_id"`
 	Execution              *ExecutionRef         `json:"execution,omitempty"`
+	LaunchObservation      *LaunchObservation    `json:"launch_observation,omitempty"`
 	Native                 *NativeProgress       `json:"native,omitempty"`
 	Fork                   *ForkProgress         `json:"fork,omitempty"`
 	StatePoint             *StatePointProgress   `json:"statepoint,omitempty"`

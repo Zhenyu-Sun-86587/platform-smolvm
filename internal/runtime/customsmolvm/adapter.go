@@ -194,10 +194,21 @@ func (a *Adapter) QueryOperation(ctx context.Context, id string) (OperationRecei
 	if !identifier.MatchString(id) {
 		return OperationReceipt{}, fmt.Errorf("%w: invalid operation ID", rt.ErrInvalid)
 	}
-	endpoint, _, err := a.connect(ctx)
+	endpoint, handshake, err := a.connect(ctx)
 	if err != nil {
 		return OperationReceipt{}, err
 	}
 	defer endpoint.CloseIdleConnections()
-	return queryOperation(ctx, endpoint, a.route.Bundle, id)
+	receipt, err := queryOperation(ctx, endpoint, a.route.Bundle, id)
+	if proof := receipt.LaunchObservation; proof != nil {
+		proof.RuntimeCapabilities = handshake.Capabilities
+	}
+	if receipt.Fork != nil {
+		for _, child := range receipt.Fork.Children {
+			if proof := child.LaunchObservation; proof != nil {
+				proof.RuntimeCapabilities = handshake.Capabilities
+			}
+		}
+	}
+	return receipt, err
 }

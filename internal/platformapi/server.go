@@ -50,6 +50,7 @@ type Server struct {
 	tickets         sync.Map
 	execStreams     sync.Map
 	guestExecs      sync.Map
+	managedSSHPins  sync.Map
 	leaseDeliveries sync.Map
 	uploadSlots     chan struct{}
 	serviceHealth   servicehealth.Tracker

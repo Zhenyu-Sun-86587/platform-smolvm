@@ -21,9 +21,10 @@ import (
 )
 
 type Store struct {
-	writer *sql.DB
-	reader *sql.DB
-	lock   *os.File
+	writer       *sql.DB
+	observations *sql.DB
+	reader       *sql.DB
+	lock         *os.File
 
 	operationMu      sync.Mutex
 	operationChanged chan struct{}
@@ -146,7 +147,7 @@ func Open(ctx context.Context, path string) (_ *Store, err error) {
 		}
 	}
 
-	s.writer, err = sql.Open("sqlite3", sqliteDSN(path, false))
+	s.writer, err = sql.Open("sqlite3", sqliteDSN(path, false, "FULL"))
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +166,13 @@ func Open(ctx context.Context, path string) (_ *Store, err error) {
 		}
 	}
 
-	s.reader, err = sql.Open("sqlite3", sqliteDSN(path, true))
+	s.observations, err = sql.Open("sqlite3", sqliteDSN(path, false, "NORMAL"))
+	if err != nil {
+		return nil, err
+	}
+	s.observations.SetMaxOpenConns(1)
+	s.observations.SetMaxIdleConns(1)
+	s.reader, err = sql.Open("sqlite3", sqliteDSN(path, true, "FULL"))
 	if err != nil {
 		return nil, err
 	}
@@ -177,9 +184,9 @@ func Open(ctx context.Context, path string) (_ *Store, err error) {
 	return s, nil
 }
 
-func sqliteDSN(path string, readOnly bool) string {
+func sqliteDSN(path string, readOnly bool, synchronous string) string {
 	u := url.URL{Scheme: "file", Path: path}
-	q := url.Values{"_busy_timeout": {"5000"}, "_foreign_keys": {"on"}, "_synchronous": {"FULL"}}
+	q := url.Values{"_busy_timeout": {"5000"}, "_foreign_keys": {"on"}, "_synchronous": {synchronous}}
 	if readOnly {
 		q.Set("mode", "ro")
 		q.Set("_query_only", "on")
@@ -205,6 +212,9 @@ func (s *Store) Close() error {
 	}
 	if s.writer != nil {
 		all = append(all, s.writer.Close())
+	}
+	if s.observations != nil {
+		all = append(all, s.observations.Close())
 	}
 	if s.lock != nil {
 		all = append(all, s.lock.Close())

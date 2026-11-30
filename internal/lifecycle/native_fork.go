@@ -701,15 +701,12 @@ func (j *Job) readForkChild(ctx context.Context, control rt.NativeForkControl, c
 	if err != nil {
 		return forkChildEvidence{err: err}
 	}
-	ref, err := control.DiscoverExecution(ctx, binding.RuntimeName)
-	if err != nil {
-		return forkChildEvidence{err: err}
-	}
-	want := rt.ExecutionRef{InstanceID: receipt.InstanceID, IncarnationID: *receipt.IncarnationID, ExecutionEpoch: receipt.ExecutionEpoch}
-	if ref != want || binding.RuntimeName != receipt.Name || binding.BundleRoute().Key() != j.Op.BundleRoute().Key() {
+	ref := rt.ExecutionRef{InstanceID: receipt.InstanceID, IncarnationID: *receipt.IncarnationID, ExecutionEpoch: receipt.ExecutionEpoch}
+	if binding.RuntimeName != receipt.Name || binding.BundleRoute().Key() != j.Op.BundleRoute().Key() {
 		return forkChildEvidence{err: &Failure{"RECOVERY_REQUIRED", "registered child differs from its Worker receipt"}}
 	}
-	inventory, err := control.NativeInventory(ctx, ref)
+	inventory, err := completedLaunchInventory(ctx, control, binding.RuntimeName,
+		rt.OperationReceipt{OperationID: receipt.OperationID, LaunchObservation: receipt.LaunchObservation}, ref)
 	if err != nil {
 		return forkChildEvidence{err: err}
 	}
@@ -732,6 +729,14 @@ func (j *Job) readForkChild(ctx context.Context, control rt.NativeForkControl, c
 		change:  registry.ForkChildTransition{Ordinal: child.Ordinal, State: "ready", Observation: &x, ResourceProof: disks},
 	}
 	if !receipt.HasProductVolumes {
+		return result
+	}
+	if proof := receipt.LaunchObservation; proof != nil && len(proof.ProductAttachments) != 0 {
+		products, err := j.observeRestoredVolumes(ctx, inventory, proof.VolumeMap, proof.ProductAttachments)
+		result.err = err
+		if err == nil {
+			result.projection = &forkVolumeProjection{child: child, attachments: proof.ProductAttachments, volumes: products}
+		}
 		return result
 	}
 	operation, err := control.QueryOperation(ctx, receipt.OperationID)

@@ -164,8 +164,6 @@ func (e *Engine) warmGolden(ctx context.Context, profile config.WarmPoolProfile)
 		proof.Execution == nil || *proof.Execution != ref || proof.RouteID != "deep" || proof.BundleDigest != route.BundleID {
 		return registry.ErrStaleObservation
 	}
-	// The golden has an empty authorized_keys file. Its private listener
-	// identity exists only to initialize the service before captures.
 	if ready != ref.IncarnationID {
 		inv, err := launcher.NativeInventory(ctx, ref)
 		if err != nil {
@@ -173,14 +171,6 @@ func (e *Engine) warmGolden(ctx context.Context, profile config.WarmPoolProfile)
 		}
 		if inv.Inventory.SourceDisposition == "RUNNING" {
 			if err := guest.GuestPing(ctx, ref); err != nil {
-				return err
-			}
-			private, public, err := e.SSHHostKey(name)
-			if err != nil {
-				return err
-			}
-			defer clear(private)
-			if _, err := installSystemSSH(ctx, ref, guest, private, public, nil); err != nil {
 				return err
 			}
 			id, err := guest.GuestExec(ctx, ref, rt.ExecRequest{Command: []string{"/bin/cat", "/etc/machine-id"}, TimeoutSeconds: 5})
@@ -415,16 +405,13 @@ func (j *Job) driveWarmCreate(ctx context.Context, launcher rt.NativeLauncher) e
 		child.HasProductVolumes {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "warm Create lacks an independent completed child"})
 	}
-	ref, err := control.DiscoverExecution(ctx, child.Name)
+	ref := rt.ExecutionRef{InstanceID: child.InstanceID, IncarnationID: *child.IncarnationID, ExecutionEpoch: child.ExecutionEpoch}
+	inv, err := completedLaunchInventory(ctx, control, child.Name,
+		rt.OperationReceipt{OperationID: child.OperationID, LaunchObservation: child.LaunchObservation}, ref)
 	if err != nil {
 		return err
 	}
-	inv, err := control.NativeInventory(ctx, ref)
-	if err != nil {
-		return err
-	}
-	if ref != (rt.ExecutionRef{InstanceID: child.InstanceID, IncarnationID: *child.IncarnationID, ExecutionEpoch: child.ExecutionEpoch}) ||
-		inv.Execution.ExecutionRef != ref || inv.Execution.BundleDigest != j.Binding.RuntimeBundleID ||
+	if inv.Execution.ExecutionRef != ref || inv.Execution.BundleDigest != j.Binding.RuntimeBundleID ||
 		inv.Execution.Phase != "registered" || inv.Inventory.SourceDisposition != "RUNNING" {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "warm Create child is not the exact registered execution"})
 	}
@@ -480,20 +467,6 @@ printf '%s\n' "$id"`, "sandbox-warm-identity", intent.GoldenIdentity}, TimeoutSe
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "warm Create could not verify fresh Guest identity"})
 	}
 	identityElapsed := time.Since(identityStarted)
-	sshStarted := time.Now()
-	keys, err := j.authorizedSSHKeys(ctx)
-	if err != nil {
-		return err
-	}
-	private, public, err := j.SSHHostKey(j.Op.MachineID)
-	if err != nil {
-		return err
-	}
-	defer clear(private)
-	key, err := installSystemSSH(ctx, ref, guest, private, public, keys)
-	if err != nil {
-		return err
-	}
 	observation := nativeObservation(j.Binding, ref, registry.PowerRunning, j.Binding.RuntimeBundleID+"/"+inv.Inventory.Protocol)
 	observation.Native.VerifiedLaunch = true
 	observation.Native.StopBarrier = &inv.Inventory.StopBarrier
@@ -501,7 +474,6 @@ printf '%s\n' "$id"`, "sandbox-warm-identity", intent.GoldenIdentity}, TimeoutSe
 	observation.Native.ForkStorage = inv.ForkStorage()
 	observation.RuntimeIdentity = JSON(rt.Identity{BootID: JSON(inv.Execution.HostBootID), PID: JSON(inv.Execution.PID), StartTime: JSON(inv.Execution.PIDStartTime)})
 	observation.GuestManagementStatus = "ready"
-	observation.GuestManagementEvidence = JSON(nativeSSHEvidence{Ready: true, Key: key, KeysetDigest: keysetDigest(keys), Execution: ref})
 	return j.Done(ctx, registry.TransitionRequest{Observation: &observation, Effect: registry.EffectApplied, PromoteBinding: true,
 		Apply: func(ctx context.Context, tx *sql.Tx) error {
 			_, err := tx.ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation='' WHERE name=? AND claimed_operation=?`, intent.Name, j.Op.ID)
@@ -510,8 +482,7 @@ printf '%s\n' "$id"`, "sandbox-warm-identity", intent.GoldenIdentity}, TimeoutSe
 		DesiredPower: "running", Result: JSON(map[string]any{"machine_id": j.Op.MachineID, "boot_mode": rt.BootSystem,
 			"execution_epoch": ref.ExecutionEpoch, "launch_path": "warm_pool",
 			"selected_memory_fork_backend": receipt.Fork.SelectedMemoryForkBackend,
-			"warm_guest_identity_ms":       float64(identityElapsed.Microseconds()) / 1000,
-			"warm_ssh_sync_ms":             float64(time.Since(sshStarted).Microseconds()) / 1000})})
+			"warm_guest_identity_ms":       float64(identityElapsed.Microseconds()) / 1000})})
 }
 
 func (j *Job) fallbackWarmCreate(ctx context.Context, launcher rt.NativeLauncher) error {

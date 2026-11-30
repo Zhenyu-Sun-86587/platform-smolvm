@@ -17,7 +17,8 @@ func (s *Server) registerOperationWait(mux *http.ServeMux) {
 			if !nodeproto.ValidID(in.OperationID) || !nodeproto.ValidID(in.InstanceID) ||
 				(in.MigrationCursor == "" && in.Revision < 1) ||
 				(in.MigrationCursor != "" && (in.Revision != 0 || in.Fork != nil || !nodeproto.ValidDigest(in.MigrationCursor))) ||
-				(in.Fork != nil && (in.Fork.SettledChildren < 0 || in.Fork.SettledChildren > 32)) {
+				(in.Fork != nil && (in.Fork.SettledChildren < 0 || in.Fork.SettledChildren > 32)) ||
+				(in.Access != nil && (!nodeproto.ValidID(in.Access.Principal) || len(in.Access.WakeStage) > 32 || in.Fork != nil || in.MigrationCursor != "")) {
 				return nodeproto.OperationChanged{}, rt.ErrInvalid
 			}
 			if !nodeproto.OwnsManagedInstance(scope.LocalInstanceID, in.InstanceID) {

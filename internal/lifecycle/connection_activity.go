@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"sandbox-platform/internal/registry"
@@ -12,20 +13,20 @@ import (
 )
 
 type connectionActivity struct {
-	id, binding, principal string
-	execution              workerclient.Execution
+	id, binding, principal, machine string
+	execution                       workerclient.Execution
 }
 
 // The registry holds an exclusive process lock. A connection from an older
 // collector session cannot still be forwarding on behalf of this installation.
-func (e *Engine) registerConnection(ctx context.Context, b registry.Binding, id, principal string, scope workerclient.Execution) (connectionActivity, error) {
-	connection := connectionActivity{id: id, binding: b.ID, principal: principal, execution: scope}
+func (e *Engine) registerConnection(ctx context.Context, b registry.Binding, id, principal string, scope workerclient.Execution, wakeKind string) (connectionActivity, bool, error) {
+	connection := connectionActivity{id: id, binding: b.ID, principal: principal, machine: b.MachineID, execution: scope}
 	session := e.activitySession()
 	if session == "" {
-		return connection, errors.New("unable to identify platform activity session")
+		return connection, false, errors.New("unable to identify platform activity session")
 	}
-	err := e.DB.RegisterConnectionActivity(ctx, b, id, principal, string(JSON(scope)), session)
-	return connection, err
+	held, err := e.DB.AdmitConnectionActivity(ctx, b, id, principal, string(JSON(scope)), session, wakeKind, scope.Epoch)
+	return connection, held, err
 }
 
 func (a connectionActivity) end(ctx context.Context, client workerclient.LifecycleControl) (protectionReceipt, error) {
@@ -82,14 +83,57 @@ func (e *Engine) closeConnection(ctx context.Context, a connectionActivity, clie
 	}
 	if err == nil {
 		_, _ = e.DB.DB().ExecContext(ctx, "DELETE FROM connection_activity WHERE id=? AND closing=1", a.id)
+		if a.machine != "" && proof.Reason != "connection closed before admission" {
+			e.recordConnectionActivity(a.machine)
+		}
 	}
 }
 
 func (e *Engine) connectionRelease(a connectionActivity, client workerclient.LifecycleControl) func() {
-	return func() {
+	closeConnection := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		e.closeConnection(ctx, a, client)
+	}
+	return sync.OnceFunc(func() {
+		select {
+		case e.connectionClosers <- struct{}{}:
+			go func() {
+				defer func() { <-e.connectionClosers }()
+				closeConnection()
+			}()
+		default:
+			// Backpressure bounds closures while preserving the durable cleanup.
+			closeConnection()
+		}
+	})
+}
+
+func (e *Engine) recordConnectionActivity(machine string) {
+	e.activityMu.Lock()
+	defer e.activityMu.Unlock()
+	if e.connectionActivity == nil {
+		e.connectionActivity = make(map[string]int64)
+	}
+	e.connectionActivity[machine] = time.Now().UnixMilli()
+}
+
+func (e *Engine) flushConnectionActivity(ctx context.Context) {
+	e.activityMu.Lock()
+	pending := e.connectionActivity
+	e.connectionActivity = nil
+	e.activityMu.Unlock()
+	if len(pending) == 0 || e.DB.ObserveUserActivity(ctx, pending) == nil {
+		return
+	}
+	e.activityMu.Lock()
+	defer e.activityMu.Unlock()
+	if e.connectionActivity == nil {
+		e.connectionActivity = pending
+		return
+	}
+	for machine, last := range pending {
+		e.connectionActivity[machine] = max(last, e.connectionActivity[machine])
 	}
 }
 
@@ -100,7 +144,7 @@ func (e *Engine) HoldConnectionActivity(ctx context.Context, b registry.Binding,
 	if err != nil {
 		return nil, err
 	}
-	a, err := e.registerConnection(ctx, b, id, principal, WorkerExecution(b))
+	a, _, err := e.registerConnection(ctx, b, id, principal, WorkerExecution(b), "")
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +162,7 @@ func (e *Engine) recoverConnections(ctx context.Context) {
 	defer tick.Stop()
 	for {
 		e.retryClosedConnections(ctx)
+		e.flushConnectionActivity(ctx)
 		if e.DB.ExpireDesktopLeases(ctx, time.Now()) == nil && e.ReleaseDesktopLeases != nil {
 			e.ReleaseDesktopLeases(ctx)
 		}

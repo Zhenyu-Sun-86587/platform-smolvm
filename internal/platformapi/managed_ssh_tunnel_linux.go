@@ -98,21 +98,17 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 		return err
 	}
 	defer release()
-	if err = reauthorize(admission); err != nil {
-		return err
-	}
-	key, err := s.awaitNativeSSHKey(admission, p, b, reauthorize)
+	hostKey, public, err := s.SSHHostKey(b.MachineID)
 	if err != nil {
 		return err
 	}
+	defer clear(hostKey)
+	key := strings.TrimSpace(string(public))
 	check := func(ctx context.Context) error {
 		if err := s.checkSSHIngress(ctx, mid, sshRevision); err != nil {
 			return err
 		}
 		return s.checkManagedSSHExecution(ctx, p, b, key)
-	}
-	if err := check(admission); err != nil {
-		return err
 	}
 	resolved, err := s.resolveEnvironment(admission, b, nil)
 	if err != nil {
@@ -121,10 +117,6 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 	agent, err := worker.OpenScopedGuest(admission, lifecycle.WorkerExecution(b))
 	if err != nil {
 		return &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "the Worker could not open the current Guest Agent"}
-	}
-	if err := check(admission); err != nil {
-		_ = agent.Close()
-		return err
 	}
 	proof, endSource, err := s.issueLiveBridgeSource(p, b, check)
 	if err != nil {
@@ -140,7 +132,8 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 		resolved.Values[bridgeSourceEnv] = proof
 		source = principalBridgeSource(p)
 	}
-	stream, err := execbridge.OpenManagedSSHD(admission, agent, userKey, resolved.Values)
+	stream, err := execbridge.OpenManagedSSHD(admission, agent, userKey, hostKey, resolved.Values)
+	clear(hostKey)
 	if errors.Is(err, execbridge.ErrSSHEnvironment) {
 		return &lifecycle.Failure{Code: "ENVIRONMENT_SSH_VALUE_UNSUPPORTED", Message: err.Error()}
 	}
@@ -154,7 +147,10 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 	if err := check(admission); err != nil {
 		return err
 	}
+	s.managedSSHPins.Store(mid, sshManagedPin{Key: key, Execution: b.ExecutionRef(), bindingID: b.ID})
 	addBridgeSourceResponse(w.Header(), source)
+	w.Header().Set("X-Sandbox-SSH-Host-Key", key)
+	w.Header().Set("X-Sandbox-SSH-Execution-Epoch", fmt.Sprint(b.ExecutionEpoch))
 	w.Header().Set("X-Sandbox-Environment-Revision", fmt.Sprintf("%d/%d", resolved.Revision.Catalog, resolved.Revision.Machine))
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{managedSSHProtocol}})
 	if err != nil {
@@ -189,11 +185,12 @@ func (s *Server) checkManagedSSHExecution(ctx context.Context, p auth.Principal,
 	if current.ExecutionRef() != admitted.ExecutionRef() || current.PowerState != registry.PowerRunning {
 		return registry.ErrGeneration
 	}
-	verified, err := s.VerifiedNativeSSHKey(ctx, current, lifecycle.SystemSSHPort)
+	private, public, err := s.SSHHostKey(current.MachineID)
+	clear(private)
 	if err != nil {
 		return err
 	}
-	if key == "" || verified != key {
+	if key == "" || strings.TrimSpace(string(public)) != key {
 		return registry.ErrGeneration
 	}
 	return nil

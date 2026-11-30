@@ -38,6 +38,9 @@ type Engine struct {
 	waiters               map[string]int
 	activeAccess          int
 	workers               sync.WaitGroup
+	connectionClosers     chan struct{}
+	activityMu            sync.Mutex
+	connectionActivity    map[string]int64
 	Recover               map[string]func(context.Context, *Job) error
 	Extra                 map[string]func(context.Context, *Job) error
 
@@ -45,7 +48,7 @@ type Engine struct {
 }
 
 func New(db *registry.Store, r *rt.Resolver, c config.Config) *Engine {
-	return &Engine{DB: db, runtimes: r, Config: c, running: map[string]bool{}, holds: map[string]int{}, waiters: map[string]int{}, Recover: map[string]func(context.Context, *Job) error{}, Extra: map[string]func(context.Context, *Job) error{}}
+	return &Engine{DB: db, runtimes: r, Config: c, running: map[string]bool{}, holds: map[string]int{}, waiters: map[string]int{}, connectionClosers: make(chan struct{}, 32), Recover: map[string]func(context.Context, *Job) error{}, Extra: map[string]func(context.Context, *Job) error{}}
 }
 
 func (e *Engine) OfficialRuntime() rt.Adapter { return e.runtimes.Official() }
@@ -194,10 +197,6 @@ func (e *Engine) Call(ctx context.Context, b registry.Binding, req tasks.Request
 	}, req)
 }
 func readyRuntime(ctx context.Context, adapter rt.Adapter) error {
-	_, err := adapter.Health(ctx)
-	if err != nil {
-		return err
-	}
 	return adapter.Ready(ctx)
 }
 
@@ -539,9 +538,22 @@ func (j *Job) prepareDispatch(ctx context.Context) error {
 	if err := j.Stage(ctx, "preflight", ""); err != nil {
 		return err
 	}
+	return j.checkDispatchPreconditions(ctx)
+}
+
+func (j *Job) failBeforeDispatch(ctx context.Context, failure error) error {
+	if j.Op.State == registry.Queued {
+		if err := j.Stage(ctx, "preflight", ""); err != nil {
+			return err
+		}
+	}
+	return j.fail(ctx, failure)
+}
+
+func (j *Job) checkDispatchPreconditions(ctx context.Context) error {
 	if err := j.DB.CheckGuestDispatch(ctx, j.Op.ID); err != nil {
 		if errors.Is(err, registry.ErrGuestAuthorityRevoked) {
-			return j.fail(ctx, &Failure{"PERMISSION_DENIED", err.Error()})
+			return j.failBeforeDispatch(ctx, &Failure{"PERMISSION_DENIED", err.Error()})
 		}
 		return err
 	}
@@ -550,10 +562,10 @@ func (j *Job) prepareDispatch(ctx context.Context) error {
 	}
 	var s syscall.Statfs_t
 	if err := syscall.Statfs(j.Config.StateDir, &s); err != nil {
-		return j.fail(ctx, err)
+		return j.failBeforeDispatch(ctx, err)
 	}
 	if s.Bavail*uint64(s.Bsize) < j.Config.Storage.MinBytes || s.Blocks > 0 && 100*s.Bavail/s.Blocks < uint64(j.Config.Storage.MinPercent) {
-		return j.fail(ctx, &Failure{"DISK_LOW", "insufficient free space for heavy operation"})
+		return j.failBeforeDispatch(ctx, &Failure{"DISK_LOW", "insufficient free space for heavy operation"})
 	}
 	return nil
 }

@@ -134,6 +134,7 @@ type NativeObservation struct {
 	ForkStorage            *rt.ForkStorageEvidence
 	VerifiedRestore        bool
 	VerifiedStop           bool
+	StoppedAfterRollback   bool
 	PressureEvicted        bool
 	StopBarrier            *bool
 	HibernatedCapture      string

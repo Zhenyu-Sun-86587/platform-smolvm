@@ -32,15 +32,23 @@ type AccessWakeCheck struct {
 // BeginAccessWake records a possible write before RequestWake. Concurrent
 // demands for the same hibernated execution share one compute reservation.
 func (s *Store) BeginAccessWake(ctx context.Context, demand string, b Binding, expectedEpoch int64, kind string) (bool, error) {
-	if demand == "" || expectedEpoch < 0 || b.RuntimeInstanceObjectID == "" ||
-		!oneOf(kind, "launch", rt.VMRestore) {
-		return false, ErrInvalid
-	}
 	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
+	held, err := beginAccessWake(ctx, tx, demand, b, expectedEpoch, kind)
+	if err != nil {
+		return false, err
+	}
+	return held, tx.Commit()
+}
+
+func beginAccessWake(ctx context.Context, tx *sql.Tx, demand string, b Binding, expectedEpoch int64, kind string) (bool, error) {
+	if demand == "" || expectedEpoch < 0 || b.RuntimeInstanceObjectID == "" ||
+		!oneOf(kind, "launch", rt.VMRestore) {
+		return false, ErrInvalid
+	}
 	worker := b.BundleRoute().Owner()
 	control, err := readControl(ctx, tx)
 	if err != nil {
@@ -122,7 +130,7 @@ func (s *Store) BeginAccessWake(ctx context.Context, demand string, b Binding, e
 	if _, err := tx.ExecContext(ctx, `INSERT INTO worker_access_wake_demands(demand_id,hold_id) VALUES(?,?)`, demand, found); err != nil {
 		return false, err
 	}
-	return true, tx.Commit()
+	return true, nil
 }
 
 // ObserveAccessWakeDecision links only the original demand to the broker's
@@ -131,7 +139,7 @@ func (s *Store) ObserveAccessWakeDecision(ctx context.Context, demand, operation
 	if demand == "" || operation == "" {
 		return ErrInvalid
 	}
-	_, err := s.writer.ExecContext(ctx, `INSERT OR IGNORE INTO worker_access_wake_candidates(demand_id,native_operation_id)
+	_, err := s.observations.ExecContext(ctx, `INSERT OR IGNORE INTO worker_access_wake_candidates(demand_id,native_operation_id)
 		SELECT demand_id,? FROM worker_access_wake_demands WHERE demand_id=? AND closed_before_admission=0`, operation, demand)
 	return err
 }

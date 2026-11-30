@@ -88,17 +88,18 @@ type ForkProgress struct {
 }
 
 type ForkChildReceipt struct {
-	Name               string  `json:"name"`
-	InstanceID         string  `json:"instance_id"`
-	OperationID        string  `json:"operation_id"`
-	Phase              string  `json:"phase"`
-	IncarnationID      *string `json:"incarnation_id"`
-	ExecutionEpoch     int64   `json:"execution_epoch"`
-	Attempt            int64   `json:"attempt"`
-	Cancelled          bool    `json:"cancelled"`
-	AdmissionError     string  `json:"admission_error,omitempty"`
-	HasProductVolumes  bool    `json:"has_product_volumes,omitempty"`
-	ActivationDecision string  `json:"activation_decision,omitempty"`
+	Name               string             `json:"name"`
+	InstanceID         string             `json:"instance_id"`
+	OperationID        string             `json:"operation_id"`
+	Phase              string             `json:"phase"`
+	IncarnationID      *string            `json:"incarnation_id"`
+	ExecutionEpoch     int64              `json:"execution_epoch"`
+	Attempt            int64              `json:"attempt"`
+	Cancelled          bool               `json:"cancelled"`
+	AdmissionError     string             `json:"admission_error,omitempty"`
+	HasProductVolumes  bool               `json:"has_product_volumes,omitempty"`
+	ActivationDecision string             `json:"activation_decision,omitempty"`
+	LaunchObservation  *LaunchObservation `json:"launch_observation,omitempty"`
 }
 
 type ForkControl struct {

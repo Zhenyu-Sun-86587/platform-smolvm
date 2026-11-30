@@ -635,7 +635,7 @@ func (s *Store) CommitMachineMigration(ctx context.Context, op Operation) (Opera
 	}
 
 	// The owner trigger permits a candidate only while this exact decision is
-	// owned by the lock. The phase changes again before the transaction exits.
+	// owned by the lock. The activating phase is published with that decision.
 	m.Decision, m.Phase = "target", MigrationActivating
 	if err := writeMachineMigration(ctx, tx, m); err != nil {
 		return Operation{}, err
@@ -686,10 +686,6 @@ func (s *Store) CommitMachineMigration(ctx context.Context, op Operation) (Opera
 	}
 	// Historical Guest credentials remain available as operation evidence.
 	// Moving current_binding_id immediately removes their dispatch authority.
-	m.Phase = MigrationCommitted
-	if err := writeMachineMigration(ctx, tx, m); err != nil {
-		return Operation{}, err
-	}
 	if err := appendMachineEvent(ctx, tx, op.MachineID, op.ID, false); err != nil {
 		return Operation{}, err
 	}
@@ -776,18 +772,30 @@ func (s *Store) CheckMigrationBindingAccess(ctx context.Context, binding Binding
 }
 
 func (s *Store) RegisterConnectionActivity(ctx context.Context, binding Binding, id, principal, execution, session string) error {
+	_, err := s.AdmitConnectionActivity(ctx, binding, id, principal, execution, session, "", 0)
+	return err
+}
+
+func (s *Store) AdmitConnectionActivity(ctx context.Context, binding Binding, id, principal, execution, session string, wakeKind string, epoch int64) (bool, error) {
 	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	if err := checkMigrationAccess(ctx, tx, binding.MachineID, binding.ID); err != nil {
-		return err
+		return false, err
 	}
 	if err := migrationRequiredOne(tx.ExecContext(ctx, `INSERT INTO connection_activity(id,binding_id,principal,execution_json,owner_session)
 		SELECT ?,?,?,?,? FROM machines WHERE id=? AND current_binding_id=? AND binding_generation=? AND deleted_at IS NULL`,
 		id, binding.ID, principal, execution, session, binding.MachineID, binding.ID, binding.Generation)); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit()
+	var held bool
+	if wakeKind != "" {
+		held, err = beginAccessWake(ctx, tx, id, binding, epoch, wakeKind)
+		if err != nil {
+			return false, err
+		}
+	}
+	return held, tx.Commit()
 }

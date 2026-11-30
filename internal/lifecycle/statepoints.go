@@ -266,6 +266,9 @@ func (j *Job) confirmStatePoint(ctx context.Context, control rt.StatePointContro
 		return j.awaitNativeRevision(ctx, receipt, j.awaitStatePoint(ctx, stage, ""))
 	}
 	if receipt.Phase == "ABORTED" {
+		if request.Kind == rt.VMRollback && point.Phase == "stopped" {
+			return j.failStoppedRollback(ctx, control, *point)
+		}
 		if request.Kind == rt.VMRollback && point.Phase == "hibernated" {
 			return j.completeStatePointStop(ctx, control, *point, true)
 		}
@@ -306,13 +309,16 @@ func (j *Job) confirmStatePoint(ctx context.Context, control rt.StatePointContro
 			target.ExpectedExecutionEpoch != receipt.ExpectedExecutionEpoch || target.StatePoint == nil ||
 			target.StatePoint.CaptureID != point.CaptureID || target.StatePoint.RescueCaptureID != point.RescueCaptureID ||
 			!knownActivationDecision(target.StatePoint.ActivationDecision) {
-			return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "rollback target differs from its saved rescue capture"})
+			return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "rollback target differs from the pinned checkpoint"})
 		}
 		switch target.Phase {
 		case "NEW":
 			return j.awaitNativeRevision(ctx, target, j.awaitStatePoint(ctx, target.StatePoint.Stage, registry.SourceExited))
 		case "ABORTED":
 			point.Error = target.StatePoint.Error
+			if point.Phase == "stopped" {
+				return j.failStoppedRollback(ctx, control, *point)
+			}
 			return j.completeStatePointStop(ctx, control, *point, true)
 		case "COMPLETED":
 			return j.completeStatePointTarget(ctx, control, target, point)
@@ -466,21 +472,41 @@ func (j *Job) completeStatePointStop(ctx context.Context, control rt.StatePointC
 	return j.Done(ctx, transition)
 }
 
-func (j *Job) completeStatePointTarget(ctx context.Context, control rt.StatePointControl, receipt rt.OperationReceipt, rescue *rt.StatePointProgress) error {
+func (j *Job) failStoppedRollback(ctx context.Context, control rt.StatePointControl, point rt.StatePointProgress) error {
+	current, err := control.DiscoverLaunchBinding(ctx, j.Binding.RuntimeName)
+	if err != nil {
+		return err
+	}
+	ref := point.StoppedExecution
+	if !point.SourceReleased || ref == nil || ref.InstanceID != current.InstanceID ||
+		ref.InstanceID != j.Binding.RuntimeInstanceObjectID || ref.ExecutionEpoch != current.ExecutionEpoch ||
+		ref.IncarnationID == "" || current.IncarnationID != nil {
+		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "rollback failure has no exact stopped writer fence"})
+	}
+	observation := nativeObservation(j.Binding, *ref, registry.PowerStopped, "")
+	observation.Native.StoppedAfterRollback = true
+	observation.RuntimeIdentity = nil
+	observation.Ports = JSON([]rt.Port{})
+	observation.GuestManagementEvidence = JSON(map[string]any{})
+	return j.Failed(ctx, registry.TransitionRequest{
+		Observation: &observation, Effect: registry.EffectPartial, DesiredPower: "stopped", SourceDisposition: registry.SourceExited,
+		Result: JSON(map[string]any{"capture_id": point.CaptureID, "power_state": "stopped", "execution_epoch": ref.ExecutionEpoch}),
+		Error:  JSON(map[string]string{"code": "ROLLBACK_TARGET_ABORTED", "message": point.Error, "retry": "after_precondition"}),
+		Apply: func(ctx context.Context, tx *sql.Tx) error {
+			return registry.ClearStoppedExecutionActivity(ctx, tx, j.Binding, "execution_stopped_after_worker_fence", "rollback stopped")
+		},
+	})
+}
+
+func (j *Job) completeStatePointTarget(ctx context.Context, control rt.StatePointControl, receipt rt.OperationReceipt, rollback *rt.StatePointProgress) error {
 	point, ref := receipt.StatePoint, receipt.Execution
 	if point == nil || ref == nil || ref.InstanceID != receipt.InstanceID || ref.IncarnationID == "" ||
 		ref.ExecutionEpoch != receipt.ExpectedExecutionEpoch+1 || point.Stage != "released" || point.ActivationDecision != "commit" ||
 		!statePointDigestValid(point.ManifestDigest) || point.RepresentationID == "" {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "restore lacks confirmed epoch and identity activation"})
 	}
-	current, err := control.DiscoverExecution(ctx, j.Binding.RuntimeName)
-	if err != nil {
-		return err
-	}
-	if current != *ref {
-		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "the live replacement differs from the committed Worker execution"})
-	}
-	inventory, err := control.NativeInventory(ctx, current)
+	current := *ref
+	inventory, err := completedLaunchInventory(ctx, control, j.Binding.RuntimeName, receipt, current)
 	if err != nil {
 		return err
 	}
@@ -508,9 +534,11 @@ func (j *Job) completeStatePointTarget(ctx context.Context, control rt.StatePoin
 	if err != nil {
 		return err
 	}
-	if rescue != nil {
+	if rollback != nil {
 		transition.SourceDisposition = registry.SourceExited
-		result["rescue_capture_id"] = rescue.RescueCaptureID
+		if rollback.RescueCaptureID != "" {
+			result["rescue_capture_id"] = rollback.RescueCaptureID
+		}
 	}
 	configuration := j.Intent.CaptureConfig
 	if configuration != nil && configuration.ManifestDigest != point.ManifestDigest {
@@ -539,7 +567,7 @@ func (j *Job) completeStatePointTarget(ctx context.Context, control rt.StatePoin
 			result["capture_configuration_status"] = configuration.Status
 		}
 	}
-	if rescue != nil || len(products) != 0 || j.Op.Kind == rt.VMRestore {
+	if rollback != nil || len(products) != 0 || j.Op.Kind == rt.VMRestore {
 		transition.Apply = func(ctx context.Context, tx *sql.Tx) error {
 			if j.Op.Kind == rt.VMRestore || j.Op.Kind == rt.VMRollback {
 				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO snapshot_pins(snapshot_id,owner_kind,owner_id,created_at)
@@ -562,7 +590,7 @@ func (j *Job) completeStatePointTarget(ctx context.Context, control rt.StatePoin
 					return err
 				}
 			}
-			if rescue != nil {
+			if rollback != nil {
 				// Preserve identity, boot selector, and current authorization. A
 				// historical rollback has no proof of its mutable VM settings.
 				spec := json.RawMessage(`{}`)
@@ -588,7 +616,9 @@ func (j *Job) completeStatePointTarget(ctx context.Context, control rt.StatePoin
 						return err
 					}
 				}
-				return j.recordStatePoint(ctx, tx, *rescue, rescue.RescueCaptureID, "rollback_rescue")
+				if rollback.RescueCaptureID != "" {
+					return j.recordStatePoint(ctx, tx, *rollback, rollback.RescueCaptureID, "rollback_rescue")
+				}
 			}
 			return nil
 		}

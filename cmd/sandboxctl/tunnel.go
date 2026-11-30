@@ -77,6 +77,9 @@ type sshMachineDetails struct {
 			Ready bool   `json:"ssh_ready"`
 			Key   string `json:"ssh_host_key"`
 		} `json:"guest_management_evidence"`
+		ManagedPin *struct {
+			Key string `json:"host_key"`
+		} `json:"managed_ssh_pin"`
 	} `json:"binding"`
 }
 

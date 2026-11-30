@@ -159,6 +159,10 @@ func (c *client) machineManagedSSH(ctx context.Context, id string) (bool, string
 	}
 	switch capability.Status {
 	case "supported":
+		if pin := current.Binding.ManagedPin; pin != nil {
+			line, _, err := sshKnownHost(id, pin.Key)
+			return true, line, err
+		}
 		identity := current.Binding.Identity
 		if !identity.Ready || identity.Key == "" {
 			return true, "", nil

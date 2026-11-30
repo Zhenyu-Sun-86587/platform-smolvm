@@ -35,6 +35,7 @@ func managedSSHTunnelFixture(t *testing.T) (*Server, auth.Principal) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	conf := config.Defaults()
+	conf.StateDir = t.TempDir()
 	conf.API.PublicOrigin = "https://sandbox.test"
 	route := rt.BundleRoute{InstanceID: "serve", BundleID: "bundle"}
 	runtimes := rt.NewResolver(nil, map[rt.BundleRoute]rt.Adapter{route: managedSSHTunnelRuntime{}})
@@ -151,6 +152,14 @@ func TestManagedSSHStreamRejectsChangedExecutionAndRevokedCredential(t *testing.
 	}
 	if err = s.checkManagedSSHExecution(ctx, p, before, "unverified host key"); !errors.Is(err, registry.ErrGeneration) {
 		t.Fatalf("unverified SSH evidence admitted: %v", err)
+	}
+	private, public, err := s.SSHHostKey(before.MachineID)
+	clear(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.checkManagedSSHExecution(ctx, p, before, strings.TrimSpace(string(public))); err != nil {
+		t.Fatalf("managed pin required published listener evidence: %v", err)
 	}
 	if _, err = s.DB.DB().ExecContext(ctx, "UPDATE runtime_bindings SET execution_epoch=5,incarnation_id='vmm-5' WHERE id='binding'"); err != nil {
 		t.Fatal(err)

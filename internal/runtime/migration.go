@@ -65,15 +65,23 @@ func (t MigrationTicket) Digest() string {
 // MigrationReceipt records a Worker response for a single immutable attempt
 // and endpoint. Details are internal to the authenticated transfer path.
 type MigrationReceipt struct {
-	MigrationID    string          `json:"migration_id"`
-	TicketDigest   string          `json:"ticket_digest"`
-	Step           string          `json:"step"`
-	Execution      ExecutionRef    `json:"execution"`
-	Proof          string          `json:"proof"`
-	CaptureID      string          `json:"capture_id,omitempty"`
-	ManifestDigest string          `json:"manifest_digest,omitempty"`
-	PausedAtUnixMS int64           `json:"paused_at_unix_ms,omitempty"`
-	Details        json.RawMessage `json:"details,omitempty"`
+	MigrationID    string               `json:"migration_id"`
+	TicketDigest   string               `json:"ticket_digest"`
+	Step           string               `json:"step"`
+	Execution      ExecutionRef         `json:"execution"`
+	Proof          string               `json:"proof"`
+	ProofScope     *MigrationProofScope `json:"proof_scope,omitempty"`
+	CaptureID      string               `json:"capture_id,omitempty"`
+	ManifestDigest string               `json:"manifest_digest,omitempty"`
+	PausedAtUnixMS int64                `json:"paused_at_unix_ms,omitempty"`
+	Details        json.RawMessage      `json:"details,omitempty"`
+}
+
+type MigrationProofScope struct {
+	Side            string `json:"side"`
+	OwnerEpoch      int64  `json:"owner_epoch"`
+	BindingRevision int64  `json:"binding_revision"`
+	ManifestDigest  string `json:"manifest_digest,omitempty"`
 }
 
 type MigrationOwnerDecision struct {
@@ -107,8 +115,19 @@ func (r MigrationStepRequest) Endpoint() MigrationEndpoint {
 }
 
 func (r MigrationStepRequest) Matches(out MigrationReceipt) bool {
+	endpoint := r.Endpoint()
+	if scope := out.ProofScope; scope != nil {
+		side := "source"
+		if endpoint.WorkerID == r.Ticket.Target.WorkerID {
+			side = "target"
+		}
+		if scope.Side != side || scope.OwnerEpoch != endpoint.OwnerEpoch ||
+			scope.BindingRevision != endpoint.Generation || scope.ManifestDigest != out.ManifestDigest {
+			return false
+		}
+	}
 	return out.MigrationID == r.Ticket.ID && out.TicketDigest == r.Ticket.Digest() &&
-		out.Step == r.Step && out.Execution == r.Endpoint().Execution && out.Proof != ""
+		out.Step == r.Step && out.Execution == endpoint.Execution && out.Proof != ""
 }
 
 // MigrationControl is an authenticated route to the Worker for the selected

@@ -303,9 +303,30 @@ func (s *Store) ObserveMachine(ctx context.Context, bindingID string, observatio
 	return s.ObserveOwnedMachine(ctx, bindingID, "", observation)
 }
 
+func (s *Store) ObserveUserActivity(ctx context.Context, latest map[string]int64) error {
+	tx, err := s.observations.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for machine, at := range latest {
+		if _, err := tx.ExecContext(ctx, `UPDATE machines SET last_user_activity_at=?
+			WHERE id=? AND deleted_at IS NULL AND COALESCE(last_user_activity_at,0)<?`, at, machine, at); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // An operation can project its verified wake while it holds the machine lock.
 func (s *Store) ObserveOwnedMachine(ctx context.Context, bindingID, operationID string, observation Observation) error {
-	tx, err := s.writer.BeginTx(ctx, nil)
+	writer := s.writer
+	native := observation.Native
+	if operationID == "" && (native == nil || !native.VerifiedRestore && !native.VerifiedLaunch &&
+		!native.VerifiedStop && !native.StoppedAfterRollback && !native.PressureEvicted && native.HibernatedCapture == "") {
+		writer = s.observations
+	}
+	tx, err := writer.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -413,16 +434,21 @@ func persistObservation(ctx context.Context, tx *sql.Tx, old Binding, o Observat
 			stopped := native.VerifiedStop && native.PowerState == PowerStopped &&
 				(old.PowerState == PowerRunning || native.PressureEvicted && old.PowerState == PowerStandby) &&
 				old.IncarnationID != "" && old.ExecutionRef() == ref
+			rollbackStopped := native.StoppedAfterRollback && native.PowerState == PowerStopped &&
+				(old.PowerState == PowerRunning || old.PowerState == PowerStandby) &&
+				(ref == old.ExecutionRef() || ref.ExecutionEpoch == old.ExecutionEpoch+1 && ref.IncarnationID != old.IncarnationID)
 			if o.ExpectedExecutionEpoch == nil || old.RuntimeBundleID == "" || ref.InstanceID == "" ||
 				(old.RuntimeInstanceObjectID != "" && old.RuntimeInstanceObjectID != ref.InstanceID) ||
 				(!initialStopped && (ref.IncarnationID == "" || ref.ExecutionEpoch < 1)) ||
 				(native.VerifiedLaunch && !initialStopped && !nextLaunch) ||
 				(native.VerifiedRestore && !nextRestore) ||
 				(native.VerifiedStop && !stopped) ||
+				(native.StoppedAfterRollback && !rollbackStopped) ||
 				(native.PressureEvicted && !stopped) ||
-				(!nextLaunch && !nextRestore && old.ExecutionEpoch > 0 && old.ExecutionRef() != ref) {
+				(!nextLaunch && !nextRestore && !rollbackStopped && old.ExecutionEpoch > 0 && old.ExecutionRef() != ref) {
 				return false, ErrStaleObservation
 			}
+			stopped = stopped || rollbackStopped
 			if !initialStopped && !hibernated && !stopped && native.PowerState != PowerRunning && native.PowerState != PowerStandby {
 				return false, fmt.Errorf("%w: invalid native power evidence", ErrInvalid)
 			}

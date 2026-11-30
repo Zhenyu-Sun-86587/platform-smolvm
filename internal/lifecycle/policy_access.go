@@ -29,6 +29,7 @@ type protectionReceipt struct {
 	State       string `json:"state"`
 	Revision    int64  `json:"revision"`
 	Wake        string `json:"wake_operation"`
+	WakeStage   string `json:"wake_stage"`
 	Incarnation string `json:"incarnation_id"`
 	Reason      string `json:"reason"`
 }
@@ -122,6 +123,35 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 	enteredStopped := b.PowerState == registry.PowerStopped
 	assigned := false
 	var wakeHeld bool
+	var linkedWake string
+	var observedStatus bool
+	waiter, _ := client.(rt.OperationWaiter)
+	wait := func() error {
+		if waiter != nil && ack.Revision > 0 {
+			_, err := waiter.WaitOperationChange(ctx, rt.OperationChange{
+				OperationID: id, InstanceID: scope.InstanceID, Revision: ack.Revision,
+				Access: &rt.AccessChange{Principal: p.ID, WakeStage: ack.WakeStage},
+			})
+			if err == nil {
+				return nil
+			}
+			var fault *workerclient.Fault
+			if errors.Is(err, rt.ErrUnsupported) || errors.As(err, &fault) && fault.Code == "E_INVALID_REQUEST" {
+				waiter = nil
+			}
+		}
+		change := e.DB.OperationChanges()
+		timer := time.NewTimer(250 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-change:
+			return nil
+		case <-timer.C:
+			return nil
+		}
+	}
 	reauthorize := func() error {
 		if !entry.guest {
 			if err := e.checkAccessPrincipal(ctx, p, b.MachineID, entry.ServiceID); err != nil {
@@ -164,10 +194,18 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 		if pressureEvictedBinding(b) {
 			return none, nil, pressureEvictedFailure()
 		}
-		st, err := e.ObservePolicy(ctx, b, control)
-		if err != nil {
-			return none, nil, err
+		var st WorkerLifecycleStatus
+		if !observedStatus && ack.ID == "" && b.PowerState == registry.PowerRunning && b.ExecutionEpoch > 0 {
+			execution := WorkerExecution(b)
+			st = WorkerLifecycleStatus{Instance: execution.InstanceID, Incarnation: execution.IncarnationID,
+				Epoch: execution.Epoch, Revision: execution.Epoch*2 - 1, Power: "RUNNING"}
+		} else {
+			st, err = e.ObservePolicy(ctx, b, control)
+			if err != nil {
+				return none, nil, err
+			}
 		}
+		observedStatus = true
 		if st.Power == "STOPPED" && st.StopReason == registry.ReasonOOMPressureEvicted {
 			return none, nil, pressureEvictedFailure()
 		}
@@ -220,19 +258,21 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 			}
 			// A stable wake demand also covers an observed Running source that may
 			// cross a hibernate decision between status and admission.
+			wakeKind := ""
+			if st.Power == "HIBERNATED" {
+				wakeKind = rt.VMRestore
+			} else if st.Power == "STOPPED" {
+				wakeKind = rt.Launch
+			}
 			if release == nil {
-				a, err := e.registerConnection(ctx, b, id, p.ID, scope)
+				a, held, err := e.registerConnection(ctx, b, id, p.ID, scope, wakeKind)
 				if err != nil {
 					return none, nil, err
 				}
+				wakeHeld = held
 				release = e.connectionRelease(a, client)
-			}
-			if st.Power == "HIBERNATED" || st.Power == "STOPPED" {
-				kind := rt.VMRestore
-				if st.Power == "STOPPED" {
-					kind = "launch"
-				}
-				wakeHeld, err = e.DB.BeginAccessWake(ctx, id, b, st.Epoch, kind)
+			} else if wakeKind != "" && !wakeHeld {
+				wakeHeld, err = e.DB.BeginAccessWake(ctx, id, b, st.Epoch, wakeKind)
 				if err != nil {
 					return none, nil, err
 				}
@@ -245,15 +285,17 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 				}
 				return none, nil, err
 			}
+		} else {
+			ack, err = read(ctx)
+			if err != nil {
+				return none, nil, err
+			}
 		}
-		ack, err = read(ctx)
-		if err != nil {
-			return none, nil, err
-		}
-		if wakeHeld && ack.ID == id && ack.Wake != "" {
+		if wakeHeld && ack.ID == id && ack.Wake != "" && ack.Wake != linkedWake {
 			if err := e.DB.ObserveAccessWakeDecision(ctx, id, ack.Wake); err != nil {
 				return none, nil, err
 			}
+			linkedWake = ack.Wake
 		}
 		if ack.State == "released" {
 			switch ack.Reason {
@@ -302,12 +344,10 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 					return none, nil, registry.ErrGeneration
 				}
 				if WorkerExecution(*fresh.CurrentBinding) != scope || fresh.CurrentBinding.PowerState != registry.PowerRunning {
-					select {
-					case <-ctx.Done():
-						return none, nil, ctx.Err()
-					case <-time.After(100 * time.Millisecond):
-						continue
+					if err := wait(); err != nil {
+						return none, nil, err
 					}
+					continue
 				}
 				b = *fresh.CurrentBinding
 			}
@@ -317,10 +357,8 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 			assigned = true
 			return b, release, nil
 		}
-		select {
-		case <-ctx.Done():
-			return none, nil, ctx.Err()
-		case <-time.After(150 * time.Millisecond):
+		if err := wait(); err != nil {
+			return none, nil, err
 		}
 	}
 }

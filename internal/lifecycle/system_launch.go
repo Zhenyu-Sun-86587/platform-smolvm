@@ -139,29 +139,29 @@ func (j *Job) driveSystemLaunch(ctx context.Context, request Create, routeError 
 	if j.Intent.WarmFork != nil {
 		return j.driveWarmCreate(ctx, launcher)
 	}
-	if err := readyRuntime(ctx, j.Runtime); err != nil {
-		return err
-	}
-	if err := j.prepareDispatch(ctx); err != nil || j.Op.Terminal() {
+	if err := j.checkDispatchPreconditions(ctx); err != nil || j.Op.Terminal() {
 		return err
 	}
 	spec, err := j.systemLaunchSpec(ctx, request)
 	if err != nil {
-		return j.fail(ctx, err)
+		return j.failBeforeDispatch(ctx, err)
 	}
 	binding, err := launcher.DiscoverLaunchBinding(ctx, j.Binding.RuntimeName)
 	if errors.Is(err, rt.ErrUnavailable) {
 		return err
 	}
 	if err != nil {
-		return j.fail(ctx, err)
+		return j.failBeforeDispatch(ctx, err)
 	}
 	if binding.IncarnationID != nil || binding.ExecutionEpoch != j.Binding.ExecutionEpoch ||
 		(j.Binding.RuntimeInstanceObjectID != "" && j.Binding.RuntimeInstanceObjectID != binding.InstanceID) ||
 		j.Binding.PowerState == registry.PowerHibernated {
-		return j.fail(ctx, &Failure{"STATE_CONFLICT", "System cold launch requires the exact stopped Worker binding"})
+		return j.failBeforeDispatch(ctx, &Failure{"STATE_CONFLICT", "System cold launch requires the exact stopped Worker binding"})
 	}
 	if j.Op.Kind == "create" && !request.Start {
+		if err := j.Stage(ctx, "stopped_binding", "stopped"); err != nil {
+			return err
+		}
 		ref := rt.ExecutionRef{InstanceID: binding.InstanceID}
 		observation := nativeObservation(j.Binding, ref, registry.PowerStopped, "")
 		observation.Native.VerifiedLaunch = true
@@ -170,11 +170,11 @@ func (j *Job) driveSystemLaunch(ctx context.Context, request Create, routeError 
 	}
 	parameters, err := j.systemLaunchParameters(ctx, j.Binding, binding.InstanceID, request, spec.RootGenerationID)
 	if err != nil {
-		return j.fail(ctx, err)
+		return j.failBeforeDispatch(ctx, err)
 	}
 	intent := rt.LaunchSubmission{OperationID: j.Op.ID, Expected: binding, Kind: rt.Launch, Parameters: parameters}
 	if err := j.freezeBootEnvironment(ctx, launcher, &intent); err != nil {
-		return j.fail(ctx, err)
+		return j.failBeforeDispatch(ctx, err)
 	}
 	if len(j.Config.WarmPool) != 0 {
 		if handled, err := j.startWarmCreate(ctx, request, binding, parameters); handled || err != nil {
@@ -319,17 +319,8 @@ func (j *Job) promoteSystemExecution(ctx context.Context, launcher rt.NativeLaun
 		}
 		result["boot_environment_revision"] = attempt.Revision
 	}
-	ref, err := launcher.DiscoverExecution(ctx, j.Binding.RuntimeName)
-	if errors.Is(err, rt.ErrUnavailable) {
-		return err
-	}
-	if err != nil {
-		return j.fail(ctx, err)
-	}
-	if ref != *receipt.Execution {
-		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "registered execution differs from the Worker launch completion"})
-	}
-	inventory, err := launcher.NativeInventory(ctx, ref)
+	ref := *receipt.Execution
+	inventory, err := completedLaunchInventory(ctx, launcher, j.Binding.RuntimeName, receipt, ref)
 	if errors.Is(err, rt.ErrUnavailable) {
 		return err
 	}
@@ -366,4 +357,21 @@ func (j *Job) promoteSystemExecution(ctx context.Context, launcher rt.NativeLaun
 		Observation: &observation, Effect: registry.EffectApplied, PromoteBinding: j.Op.Kind == "create", DesiredPower: "running",
 		Result: JSON(result),
 	})
+}
+
+func completedLaunchInventory(ctx context.Context, launcher rt.NativeControl, name string, receipt rt.OperationReceipt, ref rt.ExecutionRef) (rt.NativeInventory, error) {
+	if proof := receipt.LaunchObservation; proof != nil {
+		if proof.Execution.LastOperationID != receipt.OperationID || proof.Execution.RouteID != "deep" {
+			return rt.NativeInventory{}, &Failure{"RECOVERY_REQUIRED", "Worker launch evidence belongs to another operation"}
+		}
+		return proof.VerifiedInventory(), nil
+	}
+	registered, err := launcher.DiscoverExecution(ctx, name)
+	if err != nil {
+		return rt.NativeInventory{}, err
+	}
+	if registered != ref {
+		return rt.NativeInventory{}, &Failure{"RECOVERY_REQUIRED", "registered execution differs from the Worker launch completion"}
+	}
+	return launcher.NativeInventory(ctx, ref)
 }

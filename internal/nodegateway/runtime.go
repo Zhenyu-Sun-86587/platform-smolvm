@@ -417,8 +417,10 @@ func (s *Server) queryOperation(ctx context.Context, scope nodeproto.Route, rout
 		if err != nil || !entry.Scope.verifies(id, receipt) {
 			return rt.OperationReceipt{}, uncertain()
 		}
-		if err := s.journal.remember(ctx, id, submitStep, receipt); err != nil {
-			return rt.OperationReceipt{}, uncertain()
+		if receipt.Revision > entry.Revision {
+			if err := s.journal.remember(ctx, id, submitStep, receipt); err != nil {
+				return rt.OperationReceipt{}, uncertain()
+			}
 		}
 	}
 	if !retained && errors.Is(err, rt.ErrNotFound) && !nativeNotFound(err) {
