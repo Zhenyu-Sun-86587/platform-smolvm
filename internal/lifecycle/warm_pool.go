@@ -2,14 +2,14 @@ package lifecycle
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
+	"strings"
 	"time"
 
 	"sandbox-platform/internal/config"
@@ -19,13 +19,23 @@ import (
 )
 
 type warmForkIntent struct {
-	Name   string                `json:"golden_name"`
-	Target rt.LaunchBinding      `json:"target"`
-	Fork   rt.ForkSubmission     `json:"fork"`
-	Disks  []rt.ForkDiskEvidence `json:"golden_disks"`
+	Name           string                `json:"golden_name"`
+	GoldenIdentity string                `json:"golden_machine_id"`
+	Target         rt.LaunchBinding      `json:"target"`
+	Fork           rt.ForkSubmission     `json:"fork"`
+	Disks          []rt.ForkDiskEvidence `json:"golden_disks"`
 }
 
 var errWarmSlotClaimed = errors.New("warm pool slot is unavailable")
+var guestMachineID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+func verifiedWarmIdentity(result rt.ExecResult) string {
+	identity := strings.TrimSpace(string(result.Stdout))
+	if result.ExitCode != 0 || !guestMachineID.MatchString(identity) || identity == strings.Repeat("0", 32) {
+		return ""
+	}
+	return identity
+}
 
 func warmName(installation string, profile config.WarmPoolProfile, route rt.BundleRoute, image string) string {
 	key := JSON(struct {
@@ -107,9 +117,9 @@ func (e *Engine) warmGolden(ctx context.Context, profile config.WarmPoolProfile)
 	if err != nil {
 		return err
 	}
-	var launchJSON, ready, claimed string
-	err = e.DB.ReadDB().QueryRowContext(ctx, `SELECT launch_json,ready_incarnation,claimed_operation FROM warm_pool_slots WHERE name=?`, name).
-		Scan(&launchJSON, &ready, &claimed)
+	var launchJSON, ready, claimed, goldenIdentity string
+	err = e.DB.ReadDB().QueryRowContext(ctx, `SELECT launch_json,ready_incarnation,claimed_operation,guest_machine_id FROM warm_pool_slots WHERE name=?`, name).
+		Scan(&launchJSON, &ready, &claimed, &goldenIdentity)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -156,6 +166,18 @@ func (e *Engine) warmGolden(ctx context.Context, profile config.WarmPoolProfile)
 			if _, err := installSystemSSH(ctx, ref, guest, private, public, nil); err != nil {
 				return err
 			}
+			id, err := guest.GuestExec(ctx, ref, rt.ExecRequest{Command: []string{"/bin/cat", "/etc/machine-id"}, TimeoutSeconds: 5})
+			if err != nil {
+				return err
+			}
+			goldenIdentity = verifiedWarmIdentity(id)
+			if goldenIdentity == "" {
+				return registry.ErrStaleObservation
+			}
+			if _, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET guest_machine_id=? WHERE name=? AND launch_json=?`,
+				goldenIdentity, name, launchJSON); err != nil {
+				return err
+			}
 			b.RuntimeInstanceObjectID, b.IncarnationID, b.ExecutionEpoch = ref.InstanceID, ref.IncarnationID, ref.ExecutionEpoch
 			client, ok := PolicyClient(adapter, b)
 			if !ok {
@@ -173,7 +195,7 @@ func (e *Engine) warmGolden(ctx context.Context, profile config.WarmPoolProfile)
 			_, err = launcher.SubmitNative(ctx, request)
 			return err
 		}
-		if inv.Inventory.SourceDisposition != "STANDBY" || !inv.ForkEligible(rt.IndependentFork) {
+		if goldenIdentity == "" || inv.Inventory.SourceDisposition != "STANDBY" || !inv.ForkEligible(rt.IndependentFork) {
 			return nil
 		}
 		standby, err := launcher.QueryOperation(ctx, launch.OperationID+"-standby")
@@ -224,7 +246,7 @@ func (e *Engine) launchGolden(ctx context.Context, profile config.WarmPoolProfil
 	}
 	launch.RequestDigest = launchDigest(launch)
 	_, err = e.DB.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json) VALUES(?,?,?)
-		ON CONFLICT(name) DO UPDATE SET launch_json=excluded.launch_json,ready_incarnation=''
+		ON CONFLICT(name) DO UPDATE SET launch_json=excluded.launch_json,ready_incarnation='',guest_machine_id=''
 		WHERE warm_pool_slots.claimed_operation=''`, name, string(JSON(route)), string(JSON(launch)))
 	if err != nil {
 		return err
@@ -257,9 +279,9 @@ func (j *Job) startWarmCreate(ctx context.Context, request Create, binding rt.La
 			continue
 		}
 		name := warmName(ctl.InstallationID, p, route, template.ImageDigest)
-		var ready string
-		err = j.DB.ReadDB().QueryRowContext(ctx, `SELECT ready_incarnation FROM warm_pool_slots
-			WHERE name=? AND ready_incarnation<>'' AND claimed_operation=''`, name).Scan(&ready)
+		var ready, goldenIdentity string
+		err = j.DB.ReadDB().QueryRowContext(ctx, `SELECT ready_incarnation,guest_machine_id FROM warm_pool_slots
+			WHERE name=? AND ready_incarnation<>'' AND guest_machine_id<>'' AND claimed_operation=''`, name).Scan(&ready, &goldenIdentity)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}
@@ -288,7 +310,7 @@ func (j *Job) startWarmCreate(ctx context.Context, request Create, binding rt.La
 			return false, nil
 		}
 		fork.RequestDigest = nativeForkDigest(fork)
-		j.Intent.WarmFork = &warmForkIntent{Name: name, Target: binding, Fork: fork, Disks: disks}
+		j.Intent.WarmFork = &warmForkIntent{Name: name, GoldenIdentity: goldenIdentity, Target: binding, Fork: fork, Disks: disks}
 		err = j.StageApply(ctx, "worker_warm_fork", "running", func(ctx context.Context, tx *sql.Tx) error {
 			res, err := tx.ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation=? WHERE name=? AND ready_incarnation=? AND claimed_operation=''`,
 				j.Op.ID, name, ready)
@@ -377,35 +399,52 @@ func (j *Job) driveWarmCreate(ctx context.Context, launcher rt.NativeLauncher) e
 		disks[0].VolumeID == intent.Disks[0].VolumeID || disks[0].WritableHeadID == intent.Disks[0].WritableHeadID {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "warm Create child lacks an independent root writer"})
 	}
-	var entropy [16]byte
-	if _, err := rand.Read(entropy[:]); err != nil {
-		return err
-	}
+	// The Worker has already installed the fresh ID, hostname and entropy
+	// under the native activation gate. Reuse that identity across retries.
+	identityStarted := time.Now()
 	identity, err := guest.GuestExec(ctx, ref, rt.ExecRequest{Command: []string{"/bin/sh", "-eu", "-c",
-		`umask 022
-printf '%s\n' "$1" >/etc/.sandbox-machine-id
-mv -f /etc/.sandbox-machine-id /etc/machine-id
-if [ -f /var/lib/dbus/machine-id ] && [ ! -L /var/lib/dbus/machine-id ]; then
-    printf '%s\n' "$1" >/var/lib/dbus/machine-id
+		`id=$(cat /etc/machine-id)
+test -n "$id"
+test "$id" != "$1"
+umask 077
+state=/run/sandbox-warm-identity
+exec 9>"$state.lock"
+flock -x 9
+if [ "$(cat "$state" 2>/dev/null || true)" != "$id" ]; then
+    if [ -f /var/lib/dbus/machine-id ] && [ ! -L /var/lib/dbus/machine-id ]; then
+        printf '%s\n' "$id" >/var/lib/dbus/machine-id
+    fi
+    cat /proc/sys/kernel/hostname >/etc/hostname
+    pids=
+    for key in /etc/ssh/ssh_host_*_key; do
+        [ -f "$key" ] || continue
+        (
+            type=${key##*/ssh_host_}
+            type=${type%_key}
+            rm -f "$key.sandbox-new" "$key.sandbox-new.pub"
+            ssh-keygen -q -t "$type" -N '' -f "$key.sandbox-new"
+            mv -f "$key.sandbox-new" "$key"
+            mv -f "$key.sandbox-new.pub" "$key.pub"
+        ) &
+        pids="$pids $!"
+    done
+    status=0
+    for pid in $pids; do
+        wait "$pid" || status=1
+    done
+    test "$status" = 0
+    systemctl try-reload-or-restart ssh.service
+    printf '%s\n' "$id" >"$state"
 fi
-printf '%s\n' "$2" >/etc/hostname
-hostname "$2"
-for key in /etc/ssh/ssh_host_*_key; do
-    [ -f "$key" ] || continue
-    type=${key##*/ssh_host_}
-    type=${type%_key}
-    rm -f "$key.sandbox-new" "$key.sandbox-new.pub"
-    ssh-keygen -q -t "$type" -N '' -f "$key.sandbox-new"
-    mv -f "$key.sandbox-new" "$key"
-    mv -f "$key.sandbox-new.pub" "$key.pub"
-done
-cat /etc/machine-id`, "sandbox-warm-identity", hex.EncodeToString(entropy[:]), "sandbox-" + hex.EncodeToString(entropy[:6])}, TimeoutSeconds: 5})
+printf '%s\n' "$id"`, "sandbox-warm-identity", intent.GoldenIdentity}, TimeoutSeconds: 10})
 	if err != nil {
 		return err
 	}
-	if identity.ExitCode != 0 || string(identity.Stdout) != hex.EncodeToString(entropy[:])+"\n" {
+	if guestID := verifiedWarmIdentity(identity); guestID == "" || guestID == intent.GoldenIdentity || intent.GoldenIdentity == "" {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "warm Create could not verify fresh Guest identity"})
 	}
+	identityElapsed := time.Since(identityStarted)
+	sshStarted := time.Now()
 	keys, err := j.authorizedSSHKeys(ctx)
 	if err != nil {
 		return err
@@ -429,7 +468,9 @@ cat /etc/machine-id`, "sandbox-warm-identity", hex.EncodeToString(entropy[:]), "
 	observation.GuestManagementEvidence = JSON(nativeSSHEvidence{Ready: true, Key: key, KeysetDigest: keysetDigest(keys), Execution: ref})
 	return j.Done(ctx, registry.TransitionRequest{Observation: &observation, Effect: registry.EffectApplied, PromoteBinding: true,
 		DesiredPower: "running", Result: JSON(map[string]any{"machine_id": j.Op.MachineID, "boot_mode": rt.BootSystem,
-			"execution_epoch": ref.ExecutionEpoch, "launch_path": "warm_pool"})})
+			"execution_epoch": ref.ExecutionEpoch, "launch_path": "warm_pool",
+			"warm_guest_identity_ms": float64(identityElapsed.Microseconds()) / 1000,
+			"warm_ssh_sync_ms":       float64(time.Since(sshStarted).Microseconds()) / 1000})})
 }
 
 func (j *Job) fallbackWarmCreate(ctx context.Context, launcher rt.NativeLauncher) error {
