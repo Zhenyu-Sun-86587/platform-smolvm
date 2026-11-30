@@ -196,6 +196,11 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 		}
 		var st WorkerLifecycleStatus
 		if !observedStatus && ack.ID == "" && b.PowerState == registry.PowerRunning && b.ExecutionEpoch > 0 {
+			// A newly published launch (including a warm Fork) can serve
+			// Guest Exec before its per-binding lifecycle policy is installed.
+			if _, err := e.ApplyMachinePolicy(ctx, b, control); err != nil {
+				return none, nil, err
+			}
 			execution := WorkerExecution(b)
 			st = WorkerLifecycleStatus{Instance: execution.InstanceID, Incarnation: execution.IncarnationID,
 				Epoch: execution.Epoch, Revision: execution.Epoch*2 - 1, Power: "RUNNING"}
