@@ -80,7 +80,7 @@ func (c *client) machineSpecCommand() *cobra.Command {
 	validate.Flags().BoolVar(&validatePatch, "patch", false, "Validate a merge patch")
 	validate.Long = "Validate a Spec YAML file locally. Use - to read standard input."
 
-	var start, autoPlacement bool
+	var start, coldStart, autoPlacement bool
 	var worker, bootMode, runtimeInstance, networkID, networkMode string
 	create := sub("create NAME FILE", "Create a machine from a full Spec YAML file", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
 		raw, err := readMachineSpecYAML(cmd, args[1], false)
@@ -88,6 +88,9 @@ func (c *client) machineSpecCommand() *cobra.Command {
 			return err
 		}
 		machine := map[string]any{"name": args[0], "spec": raw, "start": start}
+		if coldStart {
+			machine["cold_start"] = true
+		}
 		if worker != "" {
 			machine["placement"] = map[string]string{"mode": "pinned", "worker_id": worker}
 		} else if autoPlacement {
@@ -108,6 +111,7 @@ func (c *client) machineSpecCommand() *cobra.Command {
 		return c.mutation(cmd, http.MethodPost, "machines", machine, 0)
 	})
 	create.Flags().BoolVar(&start, "start", true, "Start the machine after creation")
+	create.Flags().BoolVar(&coldStart, "cold-start", false, "Boot a fresh System guest even if a template pool is ready")
 	create.Flags().StringVar(&bootMode, "boot-mode", "", "Template boot mode (oci or system)")
 	create.Flags().StringVar(&worker, "worker", "", "Pin a System machine to an enrolled Worker")
 	create.Flags().BoolVar(&autoPlacement, "auto-placement", false, "Select an eligible Worker for a System machine")

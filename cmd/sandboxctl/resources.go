@@ -179,13 +179,16 @@ func (c *client) machines() *cobra.Command {
 
 	var template, bootMode, runtimeInstance, networkID, networkMode, workerID, lifecycleJSON, memoryProfile string
 	var autoPlacement bool
-	var start, idle, liveGrowth bool
+	var start, coldStart, idle, liveGrowth bool
 	var cpu, memory, storage, overlay, idleSeconds int
 	create := sub("create NAME", "Create a workspace", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		resources := map[string]int{"cpu_count": cpu, "memory_mib": memory}
 		body := map[string]any{
 			"name": args[0], "template_id": template, "start": start,
 			"resources": resources,
+		}
+		if coldStart {
+			body["cold_start"] = true
 		}
 		if memoryProfile != "" {
 			if memoryProfile != rt.KernelCowProfile || (bootMode != "" && bootMode != "system") || liveGrowth {
@@ -259,6 +262,7 @@ func (c *client) machines() *cobra.Command {
 	create.Flags().IntVar(&storage, "storage-gib", 20, "Guest disk space in GiB")
 	create.Flags().IntVar(&overlay, "overlay-gib", 10, "Overlay size in GiB")
 	create.Flags().BoolVar(&start, "start", true, "Start the workspace after creating it")
+	create.Flags().BoolVar(&coldStart, "cold-start", false, "Boot a fresh System guest even if a template pool is ready")
 	create.Flags().BoolVar(&idle, "idle", true, "Automatically pause on idle")
 	create.Flags().IntVar(&idleSeconds, "idle-seconds", 1800, "Automatic pause timeout")
 	create.Flags().StringVar(&lifecycleJSON, "lifecycle-policy", "", "Worker lifecycle policy JSON override")

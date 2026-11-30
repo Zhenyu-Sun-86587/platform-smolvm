@@ -7941,6 +7941,7 @@ components:
         resources: {$ref: '#/components/schemas/Resources'}
         idle_policy: {$ref: '#/components/schemas/IdlePolicy'}
         start: {type: boolean, description: Start after creation. Leave false to attach volumes to a stopped System machine before first boot.}
+        cold_start: {type: boolean, description: Boot a fresh System guest even when a matching template pool is available.}
       required: [name]
       anyOf: [{required: [template_id]}, {required: [spec]}]
       additionalProperties: false

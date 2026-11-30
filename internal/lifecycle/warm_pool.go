@@ -40,13 +40,19 @@ func warmName(installation string, profile config.WarmPoolProfile, route rt.Bund
 func (e *Engine) runWarmPool(ctx context.Context) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
+	lastError := make(map[config.WarmPoolProfile]string)
 	for {
 		for _, profile := range e.Config.WarmPool {
 			probe, cancel := context.WithTimeout(ctx, 12*time.Second)
 			err := e.warmGolden(probe, profile)
 			cancel()
 			if err != nil && ctx.Err() == nil {
-				slog.Debug("warm pool awaiting preparation", "template", profile.TemplateID, "error", err)
+				if lastError[profile] != err.Error() {
+					slog.Info("warm pool awaiting preparation", "template", profile.TemplateID, "error", err)
+					lastError[profile] = err.Error()
+				}
+			} else {
+				delete(lastError, profile)
 			}
 		}
 		select {
@@ -388,11 +394,12 @@ for key in /etc/ssh/ssh_host_*_key; do
     [ -f "$key" ] || continue
     type=${key##*/ssh_host_}
     type=${type%_key}
+    rm -f "$key.sandbox-new" "$key.sandbox-new.pub"
     ssh-keygen -q -t "$type" -N '' -f "$key.sandbox-new"
     mv -f "$key.sandbox-new" "$key"
     mv -f "$key.sandbox-new.pub" "$key.pub"
 done
-cat /etc/machine-id`, "sandbox-warm-identity", hex.EncodeToString(entropy[:]), j.Op.MachineID}, TimeoutSeconds: 5})
+cat /etc/machine-id`, "sandbox-warm-identity", hex.EncodeToString(entropy[:]), "sandbox-" + hex.EncodeToString(entropy[:6])}, TimeoutSeconds: 5})
 	if err != nil {
 		return err
 	}
