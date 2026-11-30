@@ -18,6 +18,7 @@ import (
 )
 
 type Config struct {
+	WarmPool            []WarmPoolProfile    `yaml:"warm_pool,omitempty"`
 	ManagedRouteDomains []ManagedRouteDomain `yaml:"managed_route_domains,omitempty"`
 	Nodes               []Node               `yaml:"nodes,omitempty"`
 	Version             int
@@ -90,6 +91,14 @@ type Config struct {
 	}
 	Backups           []BackupPolicy    `yaml:"backups"`
 	CredentialProxies []CredentialProxy `yaml:"credential_proxies"`
+}
+
+type WarmPoolProfile struct {
+	TemplateID        string `yaml:"template_id"`
+	RuntimeInstanceID string `yaml:"runtime_instance_id"`
+	CPUCount          uint8  `yaml:"cpu_count"`
+	MemoryMiB         uint32 `yaml:"memory_mib"`
+	MemoryForkProfile string `yaml:"memory_fork_profile,omitempty"`
 }
 
 const BackupPortable = "platform_snapshots"
@@ -211,6 +220,17 @@ func Load(path string) (Config, error) {
 	}
 	if err := validateNodes(c.Nodes, instances); err != nil {
 		return c, err
+	}
+	if len(c.WarmPool) > 16 {
+		return c, errors.New("warm_pool supports at most 16 profiles")
+	}
+	profiles := make(map[WarmPoolProfile]bool, len(c.WarmPool))
+	for _, p := range c.WarmPool {
+		if p.TemplateID == "" || p.RuntimeInstanceID == "" || p.CPUCount < 1 || p.MemoryMiB < 128 ||
+			p.MemoryForkProfile != "" && p.MemoryForkProfile != "kernel_cow_anon_v1" || profiles[p] {
+			return c, errors.New("warm_pool profiles require distinct template and runtime resource selections")
+		}
+		profiles[p] = true
 	}
 	if err := validateManagedRouteDomains(c.ManagedRouteDomains, c.Nodes); err != nil {
 		return c, err

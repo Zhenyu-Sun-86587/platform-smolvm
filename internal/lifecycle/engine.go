@@ -76,6 +76,7 @@ type Placement struct {
 }
 
 type Create struct {
+	ColdStart         bool                       `json:"cold_start,omitempty"`
 	Placement         *Placement                 `json:"placement,omitempty"`
 	LifecyclePolicy   json.RawMessage            `json:"lifecycle_policy,omitempty"`
 	Environment       *environment.Configuration `json:"environment,omitempty"`
@@ -107,6 +108,8 @@ type Action struct {
 	CancelTasks        bool                `json:"cancel_tasks,omitempty"`
 }
 type Intent struct {
+	WarmFork          *warmForkIntent                 `json:"warm_fork,omitempty"`
+	WarmBypassed      bool                            `json:"warm_bypassed,omitempty"`
 	BootEnvironment   *bootEnvironmentIntent          `json:"boot_environment,omitempty"`
 	SelfStopped       bool                            `json:"guest_self_stop_confirmed,omitempty"`
 	SourceTaskBinding *tasks.Binding                  `json:"source_task_binding,omitempty"`
@@ -207,6 +210,10 @@ func (e *Engine) Run(ctx context.Context) {
 	e.workers.Add(2)
 	go func() { defer e.workers.Done(); e.monitor(ctx) }()
 	go func() { defer e.workers.Done(); e.recoverConnections(ctx) }()
+	if len(e.Config.WarmPool) != 0 {
+		e.workers.Add(1)
+		go func() { defer e.workers.Done(); e.runWarmPool(ctx) }()
+	}
 	for {
 		if ctx.Err() != nil {
 			return

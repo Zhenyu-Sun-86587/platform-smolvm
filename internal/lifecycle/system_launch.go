@@ -136,6 +136,9 @@ func (j *Job) driveSystemLaunch(ctx context.Context, request Create, routeError 
 	if j.Intent.Launch != nil {
 		return j.reconcileSystemLaunch(ctx, launcher)
 	}
+	if j.Intent.WarmFork != nil {
+		return j.driveWarmCreate(ctx, launcher)
+	}
 	if err := readyRuntime(ctx, j.Runtime); err != nil {
 		return err
 	}
@@ -172,6 +175,14 @@ func (j *Job) driveSystemLaunch(ctx context.Context, request Create, routeError 
 	intent := rt.LaunchSubmission{OperationID: j.Op.ID, Expected: binding, Kind: rt.Launch, Parameters: parameters}
 	if err := j.freezeBootEnvironment(ctx, launcher, &intent); err != nil {
 		return j.fail(ctx, err)
+	}
+	if len(j.Config.WarmPool) != 0 {
+		if handled, err := j.startWarmCreate(ctx, request, binding, parameters); handled || err != nil {
+			if err != nil {
+				return err
+			}
+			return j.driveWarmCreate(ctx, launcher)
+		}
 	}
 	intent.RequestDigest = j.systemLaunchDigest(intent)
 	j.Intent.Launch = &intent
@@ -300,7 +311,8 @@ func (j *Job) promoteSystemExecution(ctx context.Context, launcher rt.NativeLaun
 		receipt.Execution.ExecutionEpoch != expected.ExecutionEpoch+1 || receipt.Execution.IncarnationID == "" {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker launch completion has no confirmed next execution"})
 	}
-	result := map[string]any{"machine_id": j.Op.MachineID, "boot_mode": rt.BootSystem, "execution_epoch": receipt.Execution.ExecutionEpoch}
+	result := map[string]any{"machine_id": j.Op.MachineID, "boot_mode": rt.BootSystem,
+		"execution_epoch": receipt.Execution.ExecutionEpoch, "launch_path": "cold"}
 	if attempt := j.Intent.BootEnvironment; attempt != nil {
 		if proof := receipt.BootEnvironment; proof == nil || proof.Revision != attempt.Revision || proof.Execution != *receipt.Execution {
 			return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker launch completion has no matching boot environment proof"})
