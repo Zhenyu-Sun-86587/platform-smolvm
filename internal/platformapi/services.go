@@ -561,8 +561,8 @@ func (s *Server) resolveGuarded(ctx context.Context, p auth.Principal, v service
 	return backend, check, end, nil
 }
 
-// Keep the Wake hold while the System observer verifies the new execution's
-// host key. The gateway has not opened a Guest stream during this wait.
+// Keep the Wake hold while the System SSH job verifies the new execution's
+// host key, before the gateway opens a Guest stream.
 func (s *Server) awaitSSHKey(ctx context.Context, p auth.Principal, b registry.Binding, v service, reauthorize func(context.Context) error) (string, error) {
 	notReady := &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "binding SSH identity not yet verified"}
 	if b.RuntimeBundleID == "" {
@@ -580,7 +580,9 @@ func (s *Server) awaitSSHKey(ctx context.Context, p auth.Principal, b registry.B
 func (s *Server) awaitNativeSSHKey(ctx context.Context, p auth.Principal, b registry.Binding, reauthorize func(context.Context) error) (string, error) {
 	poll := time.NewTicker(250 * time.Millisecond)
 	defer poll.Stop()
+	var nextRequest time.Time
 	for {
+		changed := s.DB.OperationChanges()
 		if err := s.CheckAccessPrincipal(ctx, p, b.MachineID); err != nil {
 			return "", err
 		}
@@ -599,10 +601,19 @@ func (s *Server) awaitNativeSSHKey(ctx context.Context, p auth.Principal, b regi
 		if err != nil || key != "" {
 			return key, err
 		}
+		now := time.Now()
+		if m.ActiveOperationID == "" && !now.Before(nextRequest) {
+			nextRequest = now.Add(250 * time.Millisecond)
+			if err := s.RequestNativeSSH(ctx, *m.CurrentBinding); err == nil {
+				// Retry after the current idempotent receipt can be replaced.
+				nextRequest = now.Truncate(time.Minute).Add(time.Minute)
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return "", &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "binding SSH identity not yet verified"}
 		case <-poll.C:
+		case <-changed:
 		}
 	}
 }

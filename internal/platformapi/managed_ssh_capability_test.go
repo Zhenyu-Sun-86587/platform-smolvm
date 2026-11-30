@@ -2,7 +2,9 @@ package platformapi
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -18,7 +20,7 @@ func TestManagedSSHCapabilityUsesCurrentRequesterAndIgnoresTemplateClaims(t *tes
 	ctx := context.Background()
 	manage := managedSSHTunnelToken(t, s, owner, "ssh-capability-manage", auth.AccessManage)
 	read := managedSSHTunnelToken(t, s, owner, "ssh-capability-read", auth.AccessRead)
-	for _, path := range []string{"/v1/machines", "/v1/machines/m_managed_ssh"} {
+	for _, path := range []string{"/v1/machines", "/v1/machines/m_managed_ssh", "/v1/machines/m_managed_ssh?view=ssh"} {
 		for _, tc := range []struct {
 			token   string
 			allowed bool
@@ -121,5 +123,40 @@ func TestManagedSSHCapabilityRequiresExactFreshAgentEvidence(t *testing.T) {
 				t.Fatalf("unexpected capability: %+v", result)
 			}
 		})
+	}
+}
+
+func TestSSHMachineViewUsesOnlyVerifiedExecutionKey(t *testing.T) {
+	s, owner := managedSSHTunnelFixture(t)
+	ctx := context.Background()
+	m, err := s.DB.GetMachine(ctx, "m_managed_ssh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := *m.CurrentBinding
+	m.CurrentBinding = &b
+	for _, stale := range []bool{false, true} {
+		ref := b.ExecutionRef()
+		if stale {
+			ref.ExecutionEpoch--
+		}
+		b.GuestManagementEvidence, err = json.Marshal(map[string]any{
+			"ssh_ready": true, "ssh_host_key": "fixture-host-key", "ssh_execution": ref,
+			"ssh_keyset_digest": fmt.Sprintf("sha256:%x", sha256.Sum256(nil)),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		view, err := s.sshMachineView(ctx, m, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := sshIdentityView{Ready: true, Key: "fixture-host-key"}
+		if stale {
+			want = sshIdentityView{}
+		}
+		if view.Binding == nil || view.Binding.Identity != want {
+			t.Fatalf("stale=%v: unexpected SSH projection %+v", stale, view.Binding)
+		}
 	}
 }

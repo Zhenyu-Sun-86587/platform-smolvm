@@ -69,26 +69,37 @@ func (c *client) sshHostKey() *cobra.Command {
 	return hostKey
 }
 
-func (c *client) printSSHHostKey(cmd *cobra.Command, id string, ifReady bool) error {
+type sshMachineDetails struct {
+	ID           string                          `json:"machine_id"`
+	Capabilities map[string]managedSSHCapability `json:"capabilities"`
+	Binding      struct {
+		Identity struct {
+			Ready bool   `json:"ssh_ready"`
+			Key   string `json:"ssh_host_key"`
+		} `json:"guest_management_evidence"`
+	} `json:"binding"`
+}
+
+func (c *client) readSSHMachine(ctx context.Context, id string) (sshMachineDetails, error) {
+	var details sshMachineDetails
 	if !safeMachineID.MatchString(id) {
-		return errors.New("invalid machine ID")
+		return details, errors.New("invalid machine ID")
 	}
-	var details struct {
-		ID      string `json:"machine_id"`
-		Binding struct {
-			Identity struct {
-				Ready bool   `json:"ssh_ready"`
-				Key   string `json:"ssh_host_key"`
-			} `json:"guest_management_evidence"`
-		} `json:"binding"`
-	}
-	ctx, cancel := context.WithTimeout(cmd.Context(), 15*time.Second)
-	defer cancel()
-	if err := c.get(ctx, res("machines", id), &details); err != nil {
-		return err
+	if err := c.get(ctx, res("machines", id)+"?view=ssh", &details); err != nil {
+		return details, err
 	}
 	if details.ID != id {
-		return errors.New("platform returned a different machine ID")
+		return details, errors.New("platform returned a different machine ID")
+	}
+	return details, nil
+}
+
+func (c *client) printSSHHostKey(cmd *cobra.Command, id string, ifReady bool) error {
+	ctx, cancel := context.WithTimeout(cmd.Context(), 15*time.Second)
+	defer cancel()
+	details, err := c.readSSHMachine(ctx, id)
+	if err != nil {
+		return err
 	}
 	host := details.Binding.Identity
 	if !host.Ready || host.Key == "" {
@@ -97,16 +108,24 @@ func (c *client) printSSHHostKey(cmd *cobra.Command, id string, ifReady bool) er
 		}
 		return errors.New("Guest SSH host key is not verified")
 	}
-	key, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(host.Key))
-	if err != nil || len(options) != 0 || len(rest) != 0 {
-		return errors.New("platform returned an invalid Guest SSH host key")
+	line, key, err := sshKnownHost(id, host.Key)
+	if err != nil {
+		return err
 	}
-	line := "sandbox-" + id + " " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
 	if c.jsonOutput {
 		return c.print(cmd, map[string]string{"known_hosts": line, "fingerprint": ssh.FingerprintSHA256(key)})
 	}
 	_, err = fmt.Fprintln(cmd.OutOrStdout(), line)
 	return err
+}
+
+func sshKnownHost(id, raw string) (string, ssh.PublicKey, error) {
+	key, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(raw))
+	if err != nil || len(options) != 0 || len(rest) != 0 {
+		return "", nil, errors.New("platform returned an invalid Guest SSH host key")
+	}
+	line := "sandbox-" + id + " " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+	return line, key, nil
 }
 
 func (c *client) sshProxy() *cobra.Command {

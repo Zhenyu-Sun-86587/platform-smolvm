@@ -470,7 +470,7 @@ func TestManagedSSHSelectionRequiresDefiniteEvidence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/v1/machines/m_exact" || r.Header.Get("Authorization") != "Bearer fixture" {
+				if r.Method != http.MethodGet || r.URL.Path != "/v1/machines/m_exact" || r.URL.Query().Get("view") != "ssh" || r.Header.Get("Authorization") != "Bearer fixture" {
 					t.Errorf("unexpected machine read: %s %s", r.Method, r.URL.Path)
 				}
 				w.WriteHeader(tc.status)
@@ -478,9 +478,9 @@ func TestManagedSSHSelectionRequiresDefiniteEvidence(t *testing.T) {
 			}))
 			defer server.Close()
 			c := &client{origin: server.URL, token: "fixture"}
-			managed, err := c.machineManagedSSH(context.Background(), "m_exact")
-			if managed != tc.managed || (err != nil) != tc.failure {
-				t.Fatalf("managed=%v, error=%v", managed, err)
+			managed, knownHost, err := c.machineManagedSSH(context.Background(), "m_exact")
+			if managed != tc.managed || knownHost != "" || (err != nil) != tc.failure {
+				t.Fatalf("managed=%v, known host=%q, error=%v", managed, knownHost, err)
 			}
 		})
 	}

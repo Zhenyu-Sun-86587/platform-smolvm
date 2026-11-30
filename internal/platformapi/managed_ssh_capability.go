@@ -1,6 +1,7 @@
 package platformapi
 
 import (
+	"context"
 	"encoding/json"
 	"time"
 
@@ -8,6 +9,7 @@ import (
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/templates"
 )
 
 const managedSSHAccessCapability = "access.managed_ssh"
@@ -23,6 +25,73 @@ type managedSSHConstraints struct {
 type managedSSHView struct {
 	capability  rt.Capability
 	constraints managedSSHConstraints
+}
+
+type sshIdentityView struct {
+	Ready bool   `json:"ssh_ready"`
+	Key   string `json:"ssh_host_key,omitempty"`
+}
+
+type sshBindingView struct {
+	Identity sshIdentityView `json:"guest_management_evidence"`
+}
+
+type machineSSHView struct {
+	ID           string                   `json:"machine_id"`
+	Capabilities map[string]rt.Capability `json:"capabilities"`
+	Binding      *sshBindingView          `json:"binding,omitempty"`
+}
+
+// sshMachineView serves connection discovery from the registry without
+// refreshing unrelated lifecycle policy from the Worker.
+func (s *Server) sshMachineView(ctx context.Context, m registry.Machine, p auth.Principal) (machineSSHView, error) {
+	template, err := s.DB.GetTemplate(ctx, m.TemplateID)
+	if err != nil {
+		return machineSSHView{}, err
+	}
+	spec, err := templates.ReadSpec(template)
+	if err != nil {
+		return machineSSHView{}, err
+	}
+	managed := spec.BootMode == rt.BootSystem && spec.ManagedSSH
+	b := m.CurrentBinding
+	v := machineView{Machine: m, Binding: b, PowerState: registry.PowerUnknown, Capabilities: map[string]rt.Capability{}}
+	out := machineSSHView{ID: m.ID, Capabilities: v.Capabilities}
+	if b != nil && m.DeletedAt == nil {
+		if m.ObservedAt != nil && time.Since(*m.ObservedAt) <= time.Duration(s.Config.Lifecycle.StatusStale)*time.Second {
+			v.PowerState = b.PowerState
+			if b.WorkerID != "" && b.WorkerID != registry.LocalWorkerID {
+				owner, err := s.DB.GetWorker(ctx, b.WorkerID)
+				if err != nil {
+					return machineSSHView{}, err
+				}
+				if owner.ObservedStatus != "ready" {
+					v.PowerState = registry.PowerUnknown
+				}
+			}
+		}
+		var identity sshIdentityView
+		switch {
+		case b.RuntimeBundleID == "" && len(b.GuestManagementEvidence) > 0:
+			if err := json.Unmarshal(b.GuestManagementEvidence, &identity); err != nil {
+				return machineSSHView{}, err
+			}
+			if !identity.Ready {
+				identity.Key = ""
+			}
+		case managed:
+			key, err := s.VerifiedNativeSSHKey(ctx, *b, lifecycle.SystemSSHPort)
+			if err != nil {
+				return machineSSHView{}, err
+			}
+			identity = sshIdentityView{Ready: key != "", Key: key}
+		}
+		out.Binding = &sshBindingView{Identity: identity}
+	}
+	verified := out.Binding != nil && out.Binding.Identity.Ready
+	v.managedSSH = s.managedSSHView(&v, managed, verified)
+	v.projectManagedSSHPrincipal(p)
+	return out, nil
 }
 
 func (v *machineView) projectManagedSSHPrincipal(p auth.Principal) {

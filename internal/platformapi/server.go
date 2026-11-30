@@ -605,6 +605,13 @@ func (s *Server) machineRoutes() {
 		if err != nil {
 			return err
 		}
+		if r.URL.Query().Get("view") == "ssh" {
+			v, err := s.sshMachineView(r.Context(), m, p)
+			if err != nil {
+				return err
+			}
+			return write(w, 200, v)
+		}
 		v, err := s.viewMachine(r.Context(), m, true)
 		if err != nil {
 			return err

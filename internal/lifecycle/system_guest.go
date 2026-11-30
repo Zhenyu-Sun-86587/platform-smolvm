@@ -119,18 +119,51 @@ func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Bindin
 	return ""
 }
 
-func (e *Engine) queueNativeSSH(ctx context.Context, binding registry.Binding, digest string) {
+// RequestNativeSSH asks the existing sync job to publish the identity for an
+// execution already held by an authorized access request.
+func (e *Engine) RequestNativeSSH(ctx context.Context, binding registry.Binding) error {
+	if binding.Status != "current" || binding.ExecutionEpoch == 0 {
+		return registry.ErrStaleObservation
+	}
+	profile, err := e.systemGuestProfile(ctx, binding)
+	if err != nil {
+		return err
+	}
+	if profile.BootMode != rt.BootSystem || !profile.ManagedSSH {
+		return rt.ErrUnsupported
+	}
+	adapter, err := e.ForBinding(binding)
+	if err != nil {
+		return err
+	}
+	guest, ok := adapter.(rt.NativeGuestControl)
+	if !ok {
+		return rt.ErrUnsupported
+	}
+	probe, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	if err := guest.GuestPing(probe, binding.ExecutionRef()); err != nil {
+		return err
+	}
+	keys, err := e.authorizedSSHKeys(ctx)
+	if err != nil {
+		return err
+	}
+	return e.queueNativeSSH(ctx, binding, keysetDigest(keys))
+}
+
+func (e *Engine) queueNativeSSH(ctx context.Context, binding registry.Binding, digest string) error {
 	ctl, err := e.DB.Control(ctx)
 	if err != nil {
-		return
+		return err
 	}
 	owner, err := e.DB.OwnerID(ctx)
 	if err != nil {
-		return
+		return err
 	}
 	request := JSON(nativeSSHRequest{KeysetDigest: digest, Execution: binding.ExecutionRef()})
 	key := fmt.Sprintf("ssh-%s-%x-%d", binding.ID, sha256.Sum256(request), time.Now().Unix()/60)
-	_, _, _ = e.DB.Accept(ctx, registry.AcceptRequest{
+	_, _, err = e.DB.Accept(ctx, registry.AcceptRequest{
 		PrincipalID: owner, Epoch: ctl.ControlEpoch, Key: key, Scope: "POST /internal/ssh/" + binding.MachineID,
 		MachineID: binding.MachineID, ExpectedGeneration: binding.Generation, Kind: "sync_keys",
 		Request: request,
@@ -141,6 +174,7 @@ func (e *Engine) queueNativeSSH(ctx context.Context, binding registry.Binding, d
 			return nil
 		},
 	})
+	return err
 }
 
 func (j *Job) driveNativeSSH(ctx context.Context, routeError error) error {

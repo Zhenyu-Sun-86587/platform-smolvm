@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,10 +45,10 @@ func (c *client) ssh() *cobra.Command {
 		}
 		proxy := base + " ssh-proxy --machine " + id
 		managed := identity == "" && !legacy && user == "root"
-		var managedKey string
+		var managedKey, knownHost string
 		if managed {
 			ctx, cancel := context.WithTimeout(cmd.Context(), 15*time.Second)
-			managed, err = c.machineManagedSSH(ctx, id)
+			managed, knownHost, err = c.machineManagedSSH(ctx, id)
 			cancel()
 			if err != nil {
 				return err
@@ -71,19 +72,33 @@ func (c *client) ssh() *cobra.Command {
 			}
 			proxy += " --managed --managed-key-file " + openSSHCommandWord(managedKey)
 		}
+		knownHosts := os.DevNull
+		if knownHost != "" {
+			dir, err := os.MkdirTemp("", "sandboxctl-known-hosts-")
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(dir)
+			knownHosts = filepath.Join(dir, "hosts")
+			if err := os.WriteFile(knownHosts, []byte(knownHost+"\n"), 0o600); err != nil {
+				return err
+			}
+		}
 		options := []string{
 			"-F", os.DevNull,
 			"-o", "StrictHostKeyChecking=yes",
 			"-o", "CheckHostIP=no",
 			"-o", "UpdateHostKeys=no",
 			"-o", "GlobalKnownHostsFile=" + os.DevNull,
-			"-o", "UserKnownHostsFile=" + os.DevNull,
+			"-o", "UserKnownHostsFile=" + strconv.Quote(strings.ReplaceAll(knownHosts, "%", "%%")),
 			"-o", "HostKeyAlias=sandbox-" + id,
 			"-o", "ProxyCommand=" + proxy,
+			"-l", user,
+		}
+		if knownHost == "" {
 			// OpenSSH first queries key ordering and queries the host again
 			// during verification. The proxy may wake the Guest between them.
-			"-o", "KnownHostsCommand=" + base + " ssh-host-key --if-ready " + id,
-			"-l", user,
+			options = append(options, "-o", "KnownHostsCommand="+base+" ssh-host-key --if-ready "+id)
 		}
 		if managed {
 			options = append(options, "-i", strings.ReplaceAll(managedKey, "%", "%%"),
@@ -126,35 +141,34 @@ type managedSSHCapability struct {
 	} `json:"constraints"`
 }
 
-func (c *client) machineManagedSSH(ctx context.Context, id string) (bool, error) {
-	var current struct {
-		ID           string                          `json:"machine_id"`
-		Capabilities map[string]managedSSHCapability `json:"capabilities"`
-	}
-	if err := c.get(ctx, res("machines", id), &current); err != nil {
-		return false, err
-	}
-	if current.ID != id {
-		return false, errors.New("platform returned a different machine ID")
+func (c *client) machineManagedSSH(ctx context.Context, id string) (bool, string, error) {
+	current, err := c.readSSHMachine(ctx, id)
+	if err != nil {
+		return false, "", err
 	}
 	capability, present := current.Capabilities[managedSSHCapabilityName]
 	if !present {
 		// Older servers omit this capability from the authenticated machine view.
-		return false, nil
+		return false, "", nil
 	}
 	if capability.Constraints.ManageAllowed == nil {
-		return false, errors.New("platform did not confirm manage permission for SSH")
+		return false, "", errors.New("platform did not confirm manage permission for SSH")
 	}
 	if !*capability.Constraints.ManageAllowed {
-		return false, errors.New("managed SSH requires manage permission for this machine")
+		return false, "", errors.New("managed SSH requires manage permission for this machine")
 	}
 	switch capability.Status {
 	case "supported":
-		return true, nil
+		identity := current.Binding.Identity
+		if !identity.Ready || identity.Key == "" {
+			return true, "", nil
+		}
+		line, _, err := sshKnownHost(id, identity.Key)
+		return true, line, err
 	case "unsupported":
-		return false, nil
+		return false, "", nil
 	default:
-		return false, fmt.Errorf("managed SSH support is unverified for %s; use --legacy to select a published SSH service", id)
+		return false, "", fmt.Errorf("managed SSH support is unverified for %s; use --legacy to select a published SSH service", id)
 	}
 }
 
