@@ -169,7 +169,7 @@ func (s *Store) Mutate(ctx context.Context, r MutationRequest, apply func(contex
 		return nil, false, err
 	}
 	if result.OperationChanged {
-		s.signalOperationChange()
+		s.signalOperationChange(true)
 	}
 	return json.RawMessage(response), false, nil
 }

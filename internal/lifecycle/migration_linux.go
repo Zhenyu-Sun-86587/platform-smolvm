@@ -352,22 +352,7 @@ func (d *migrationDriver) precopyToTarget(ctx context.Context) error {
 	inspect := migrationPrior(d.record, rt.MigrationInspectSource)
 	stream, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	go func(op registry.Operation) {
-		ticker := time.NewTicker(250 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stream.Done():
-				return
-			case <-ticker.C:
-				next, err := d.engine.DB.GetOperation(stream, op.ID)
-				if err == nil && next.Version != op.Version {
-					cancel(registry.ErrRevision)
-					return
-				}
-			}
-		}
-	}(d.op)
+	go d.engine.watchOperationRevision(stream, d.op, cancel)
 	summary, err := control.PrecopyMigration(stream, d.record.Ticket, inspect)
 	if cause := context.Cause(stream); cause != nil {
 		control.AbortPrecopy(context.Background(), d.record.Ticket, inspect)
@@ -386,22 +371,7 @@ func (d *migrationDriver) transferToTarget(ctx context.Context, step string) err
 	defer cancel(nil)
 	// Cancel a long transfer when the durable operation changes. The
 	// subsequent drive can then release the target within its normal fence.
-	go func(op registry.Operation) {
-		ticker := time.NewTicker(500 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stream.Done():
-				return
-			case <-ticker.C:
-				next, err := d.engine.DB.GetOperation(stream, op.ID)
-				if err == nil && next.Version != op.Version {
-					cancel(registry.ErrRevision)
-					return
-				}
-			}
-		}
-	}(d.op)
+	go d.engine.watchOperationRevision(stream, d.op, cancel)
 	err := d.worker(stream, step)
 	if cause := context.Cause(stream); cause != nil {
 		return cause
@@ -432,16 +402,21 @@ func (d *migrationDriver) worker(ctx context.Context, step string) error {
 	request.Ready = migrationPrior(m, rt.MigrationPrepareTarget)
 	request.Fence = migrationPrior(m, rt.MigrationFenceSource)
 	request.Abort = migrationPrior(m, rt.MigrationAbortTarget)
+	endpoint := d.source
+	if request.Endpoint().WorkerID == m.Ticket.Target.WorkerID {
+		endpoint = d.target
+	}
 	control := d.pair
 	if control == nil {
-		endpoint := d.source
-		if request.Endpoint().WorkerID == m.Ticket.Target.WorkerID {
-			endpoint = d.target
-		}
 		control = endpoint.(rt.MigrationControl)
 	}
 	out, err := control.MigrationStep(ctx, request)
 	if err != nil {
+		var fault *wc.Fault
+		if errors.As(err, &fault) && fault.Code == "E_OPERATION_IN_PROGRESS" && fault.OperationChange != nil &&
+			fault.OperationChange.InstanceID == request.Endpoint().Execution.InstanceID && fault.OperationChange.MigrationCursor != "" {
+			noteOperationWait(ctx, d.op, endpoint, *fault.OperationChange)
+		}
 		return err
 	}
 	if !request.Matches(out) {

@@ -22,6 +22,7 @@ const (
 	DiscoverBindingPath   = Prefix + "/binding/discover"
 	InventoryPath         = Prefix + "/execution/inventory"
 	QueryOperationPath    = Prefix + "/operations/query"
+	WaitOperationPath     = Prefix + "/operations/wait"
 	SubmitLaunchPath      = Prefix + "/operations/launch"
 	SubmitPowerPath       = Prefix + "/operations/power"
 	SubmitStatePointPath  = Prefix + "/operations/statepoint"
@@ -117,6 +118,7 @@ type RouteInfo struct {
 	ServiceDial           bool     `json:"service_dial"`
 	AdmittedActions       []string `json:"admitted_actions,omitempty"`
 	GuestRelay            bool     `json:"guest_relay,omitempty"`
+	WaitOperation         bool     `json:"wait_operation,omitempty"`
 	MigrationPrewarmRoots []string `json:"migration_prewarm_roots,omitempty"`
 	MigrationRamPrecopy   bool     `json:"migration_ram_precopy,omitempty"`
 }
@@ -135,6 +137,10 @@ type Name struct {
 
 type Operation struct {
 	OperationID string `json:"operation_id"`
+}
+
+type OperationChanged struct {
+	Changed bool `json:"changed"`
 }
 
 type Kind struct {

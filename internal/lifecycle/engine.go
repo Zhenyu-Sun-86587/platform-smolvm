@@ -211,6 +211,7 @@ func (e *Engine) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		change := e.DB.PendingOperationsChanged()
 		e.wakeSuccessors(ctx)
 		ops, err := e.DB.ListPending(ctx)
 		if err != nil {
@@ -233,7 +234,7 @@ func (e *Engine) Run(ctx context.Context) {
 				go func(op registry.Operation) {
 					defer e.workers.Done()
 					defer func() { e.mu.Lock(); delete(e.running, op.ID); e.mu.Unlock() }()
-					if err := e.drive(ctx, op); err != nil && ctx.Err() == nil && !errors.Is(err, registry.ErrHeavyBusy) && !errors.Is(err, registry.ErrOperationState) {
+					if err := e.drivePending(ctx, op); err != nil && ctx.Err() == nil && !errors.Is(err, registry.ErrHeavyBusy) && !errors.Is(err, registry.ErrOperationState) {
 						slog.Debug("operation awaiting reconciliation", "operation_id", op.ID, "error", err)
 					}
 				}(op)
@@ -242,6 +243,7 @@ func (e *Engine) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-change:
 		case <-tick.C:
 		}
 	}

@@ -312,8 +312,13 @@ func (j *Job) checkForkAttempts(receipt rt.OperationReceipt) error {
 		return &Failure{"RECOVERY_REQUIRED", "Worker fork receipt revision regressed"}
 	}
 	for ordinal, child := range progress.Children {
-		if j.Op.Children[ordinal].State == "ready" && (child.Phase != "COMPLETED" || child.Cancelled) {
-			return &Failure{"RECOVERY_REQUIRED", "Worker fork changed a previously published child"}
+		if j.Op.Children[ordinal].State == "ready" {
+			// The receipt in the dispatch journal committed with publication.
+			// A published child's current binding may have since stopped or changed.
+			if child.Phase != "COMPLETED" || child.Cancelled || intent.Receipt == nil ||
+				intent.Receipt.Fork.Children[ordinal].IncarnationID == nil || child.IncarnationID == nil {
+				return &Failure{"RECOVERY_REQUIRED", "Worker fork changed a previously published child"}
+			}
 		}
 		if child.Attempt != j.Op.Children[ordinal].Attempt || (intent.Receipt == nil && child.ExecutionEpoch != 1) ||
 			(intent.Receipt != nil && !sameForkAttempt(child, intent.Receipt.Fork.Children[ordinal])) {
@@ -378,7 +383,7 @@ func (j *Job) confirmNativeFork(ctx context.Context, control rt.NativeForkContro
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker fork phase has an unrecognized disposition"})
 	}
 	if !progress.SourceReleased {
-		return j.recordForkProgress(ctx, step)
+		return j.awaitNativeRevision(ctx, receipt, j.recordForkProgress(ctx, step))
 	}
 	step.SourceDisposition = intent.SourceDisposition
 	if !j.Op.SourceLockReleased {
@@ -509,18 +514,13 @@ func (j *Job) confirmForkChildren(ctx context.Context, control rt.NativeForkCont
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	proof := append([]rt.ForkDiskEvidence(nil), j.Intent.Fork.SourceDisks...)
-	incarnations := make(map[string]bool, len(j.Op.Children))
+	allWritersObserved := j.verifyForkSiblingEvidence(receipt.Fork.Children, evidence)
 	var projections []forkVolumeProjection
 	var pausedChildren []registry.OperationChild
 	gate := j.Intent.Fork.AgentGate
 	ready, failed := 0, 0
-	for ordinal, child := range j.Op.Children {
+	for _, child := range j.Op.Children {
 		if child.State == "ready" {
-			proof = append(proof, child.ResourceProof...)
-			if id := receipt.Fork.Children[ordinal].IncarnationID; id != nil {
-				incarnations[*id] = true
-			}
 			ready++
 		} else if child.State == "quarantined" {
 			failed++
@@ -558,13 +558,10 @@ func (j *Job) confirmForkChildren(ctx context.Context, control rt.NativeForkCont
 				conflict = verified.err
 				continue
 			}
-			ref := verified.change.Observation.Native.Execution
-			// Use the growing proof set, including children published on earlier
-			// passes. No probe can certify independence from its siblings alone.
-			if incarnations[ref.IncarnationID] || !independentForkDisks(j.Intent.Fork.SourceDisks, proof, verified.change.ResourceProof) {
-				conflict = &Failure{"RECOVERY_REQUIRED", "child has no verified live inventory with independent incarnation and block writers"}
+			if !allWritersObserved {
 				continue
 			}
+			ref := verified.change.Observation.Native.Execution
 			if gate != nil {
 				if !managedRevisionChecked {
 					current, err := j.DB.GetOperation(ctx, j.Op.ID)
@@ -590,8 +587,6 @@ func (j *Job) confirmForkChildren(ctx context.Context, control rt.NativeForkCont
 			if verified.projection != nil {
 				projections = append(projections, *verified.projection)
 			}
-			incarnations[ref.IncarnationID] = true
-			proof = append(proof, verified.change.ResourceProof...)
 			ready++
 		default:
 			conflict = &Failure{"RECOVERY_REQUIRED", "Worker returned an unrecognized child phase"}
@@ -636,7 +631,11 @@ func (j *Job) confirmForkChildren(ctx context.Context, control rt.NativeForkCont
 		return j.fail(ctx, conflict)
 	}
 	if receipt.Phase != "COMPLETED" || ready+failed != len(j.Op.Children) {
-		return j.recordForkProgress(ctx, step)
+		err := j.recordForkProgress(ctx, step)
+		if receipt.Phase == "NEW" {
+			return j.awaitNativeRevision(ctx, receipt, err)
+		}
+		return err
 	}
 	if ready == 0 {
 		j.Intent.Fork.setUnpublishedEffect(&step)
@@ -707,7 +706,7 @@ func (j *Job) readForkChild(ctx context.Context, control rt.NativeForkControl, c
 		return forkChildEvidence{err: err}
 	}
 	want := rt.ExecutionRef{InstanceID: receipt.InstanceID, IncarnationID: *receipt.IncarnationID, ExecutionEpoch: receipt.ExecutionEpoch}
-	if ref != want || binding.RuntimeName != receipt.Name {
+	if ref != want || binding.RuntimeName != receipt.Name || binding.BundleRoute().Key() != j.Op.BundleRoute().Key() {
 		return forkChildEvidence{err: &Failure{"RECOVERY_REQUIRED", "registered child differs from its Worker receipt"}}
 	}
 	inventory, err := control.NativeInventory(ctx, ref)
@@ -716,7 +715,7 @@ func (j *Job) readForkChild(ctx context.Context, control rt.NativeForkControl, c
 	}
 	vm := inventory.Execution
 	disks := inventory.ForkDisks()
-	if vm.ExecutionRef != ref || vm.BundleDigest != binding.RuntimeBundleID || vm.Phase != "registered" ||
+	if vm.ExecutionRef != ref || vm.RouteID != "deep" || vm.BundleDigest != binding.RuntimeBundleID || vm.Phase != "registered" ||
 		vm.PID < 1 || vm.PIDStartTime < 1 || vm.HostBootID == "" || inventory.Inventory.SourceDisposition != "RUNNING" || disks == nil {
 		return forkChildEvidence{err: &Failure{"RECOVERY_REQUIRED", "child has no verified live inventory with independent block writers"}}
 	}
@@ -737,48 +736,92 @@ func (j *Job) readForkChild(ctx context.Context, control rt.NativeForkControl, c
 	}
 	operation, err := control.QueryOperation(ctx, receipt.OperationID)
 	if err != nil {
-		return forkChildEvidence{err: err}
+		result.err = err
+		return result
 	}
 	volumesReceipt := operation.Fork
 	if operation.OperationID != receipt.OperationID || operation.Kind != "restore_target" || operation.Phase != "COMPLETED" ||
 		operation.RouteID != "deep" || operation.BundleDigest != binding.RuntimeBundleID ||
 		operation.InstanceID != ref.InstanceID || operation.Execution == nil || *operation.Execution != ref ||
 		volumesReceipt == nil || len(volumesReceipt.ProductAttachments) == 0 {
-		return forkChildEvidence{err: &Failure{"RECOVERY_REQUIRED", "child product volumes have no matching Worker receipt"}}
+		result.err = &Failure{"RECOVERY_REQUIRED", "child product volumes have no matching Worker receipt"}
+		return result
 	}
 	products, err := j.observeRestoredVolumes(ctx, inventory, volumesReceipt.VolumeMap, volumesReceipt.ProductAttachments)
 	if err != nil {
-		return forkChildEvidence{err: err}
+		result.err = err
+		return result
 	}
 	result.projection = &forkVolumeProjection{child: child, attachments: volumesReceipt.ProductAttachments, volumes: products}
 	return result
 }
 
-func independentForkDisks(source, previous, child []rt.ForkDiskEvidence) bool {
-	if len(source) == 0 || len(source) != len(child) {
-		return false
+// Verify all available evidence before any managed child disposition or
+// publication. A collision between unpublished children disqualifies both;
+// a published child's durable proof remains in force for future attempts.
+func (j *Job) verifyForkSiblingEvidence(receipts []rt.ForkChildReceipt, evidence []forkChildEvidence) bool {
+	const established = -1
+	incarnations := map[string]int{j.Intent.Fork.Submission.Expected.IncarnationID: established}
+	volumes, heads := map[string]int{}, map[string]int{}
+	conflicts := make(map[int]bool)
+	claim := func(owners map[string]int, id string, owner int) {
+		if prior, exists := owners[id]; exists {
+			conflicts[owner] = true
+			conflicts[prior] = true
+		} else {
+			owners[id] = owner
+		}
 	}
+	claimWriters := func(disks []rt.ForkDiskEvidence, owner int) {
+		for _, disk := range disks {
+			if !disk.ReadOnly {
+				claim(volumes, disk.VolumeID, owner)
+				claim(heads, disk.WritableHeadID, owner)
+			}
+		}
+	}
+	source := j.Intent.Fork.SourceDisks
+	claimWriters(source, established)
+	for ordinal, child := range j.Op.Children {
+		if child.State == "ready" {
+			if id := receipts[ordinal].IncarnationID; id != nil {
+				claim(incarnations, *id, established)
+			}
+			claimWriters(child.ResourceProof, established)
+		}
+	}
+
 	devices := make(map[string]rt.ForkDiskEvidence, len(source))
 	for _, disk := range source {
 		devices[disk.DeviceID] = disk
 	}
-	volumes, heads := map[string]bool{}, map[string]bool{}
-	for _, disk := range previous {
-		if !disk.ReadOnly {
-			volumes[disk.VolumeID], heads[disk.WritableHeadID] = true, true
+	allWritersObserved := true
+	for ordinal, child := range j.Op.Children {
+		if child.State != "pending" || receipts[ordinal].Phase != "COMPLETED" {
+			continue
 		}
-	}
-	for _, disk := range child {
-		original, ok := devices[disk.DeviceID]
-		if !ok || original.ReadOnly != disk.ReadOnly || original.Role != disk.Role {
-			return false
+		verified := evidence[ordinal]
+		if verified.change.Observation == nil {
+			allWritersObserved = false
+			continue
 		}
-		if !disk.ReadOnly {
-			if volumes[disk.VolumeID] || heads[disk.WritableHeadID] {
-				return false
+		claim(incarnations, verified.change.Observation.Native.Execution.IncarnationID, ordinal)
+		disks := verified.change.ResourceProof
+		claimWriters(disks, ordinal)
+		if len(devices) == 0 || len(disks) != len(devices) {
+			conflicts[ordinal] = true
+		}
+		for _, disk := range disks {
+			original, ok := devices[disk.DeviceID]
+			if !ok || original.ReadOnly != disk.ReadOnly || original.Role != disk.Role {
+				conflicts[ordinal] = true
 			}
-			volumes[disk.VolumeID], heads[disk.WritableHeadID] = true, true
 		}
 	}
-	return true
+	for ordinal := range conflicts {
+		if ordinal != established {
+			evidence[ordinal].err = &Failure{"RECOVERY_REQUIRED", "child has no verified live inventory with independent incarnation and block writers"}
+		}
+	}
+	return allWritersObserved
 }

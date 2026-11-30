@@ -269,7 +269,7 @@ func (j *Job) confirmSystemLaunch(ctx context.Context, launcher rt.NativeLaunche
 	}
 	switch receipt.Phase {
 	case "NEW":
-		return j.awaitSystemLaunch(ctx)
+		return j.awaitNativeRevision(ctx, receipt, j.awaitSystemLaunch(ctx))
 	case "ABORTED":
 		if receipt.Decision != "ABORT" || receipt.Execution != nil {
 			return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker launch abort has no confirmed final disposition"})

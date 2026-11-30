@@ -542,7 +542,7 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 	if err := appendOperationEvent(ctx, tx, op); err != nil {
 		return Operation{}, false, err
 	}
-	return op, false, s.commitOperation(tx)
+	return op, false, s.commitOperation(tx, true)
 }
 
 func checkMachineExpected(m Machine, revision, generation int64) error {
@@ -605,7 +605,7 @@ func (s *Store) Transition(ctx context.Context, id string, r TransitionRequest) 
 	if err != nil {
 		return Operation{}, err
 	}
-	return op, s.commitOperation(tx)
+	return op, s.commitOperation(tx, op.Terminal())
 }
 
 func (s *Store) TransitionTx(ctx context.Context, tx *sql.Tx, id string, r TransitionRequest) (Operation, error) {

@@ -420,7 +420,7 @@ func (s *Store) UpdateMachineMigration(ctx context.Context, op Operation, phase 
 	if err != nil {
 		return Operation{}, err
 	}
-	return updated, s.commitOperation(tx)
+	return updated, s.commitOperation(tx, updated.Terminal())
 }
 
 func checkMachineMigration(ctx context.Context, tx *sql.Tx, id string, version int64) (Operation, MachineMigration, error) {
@@ -648,7 +648,7 @@ func (s *Store) CommitMachineMigration(ctx context.Context, op Operation) (Opera
 	if err != nil {
 		return Operation{}, err
 	}
-	return updated, s.commitOperation(tx)
+	return updated, s.commitOperation(tx, updated.Terminal())
 }
 
 func (s *Store) RecordMigrationActivation(ctx context.Context, op Operation, phase string, evidence MigrationEvidence) (Operation, error) {
@@ -695,7 +695,7 @@ func (s *Store) RecordMigrationActivation(ctx context.Context, op Operation, pha
 	if err != nil {
 		return Operation{}, err
 	}
-	return updated, s.commitOperation(tx)
+	return updated, s.commitOperation(tx, updated.Terminal())
 }
 
 func checkMigrationAccess(ctx context.Context, db queryer, machine string) error {

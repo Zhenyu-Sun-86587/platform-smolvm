@@ -91,6 +91,14 @@ func (a *Adapter) QueryOperation(ctx context.Context, id string) (rt.OperationRe
 	return call[nodeproto.Operation, rt.OperationReceipt](ctx, a, nodeproto.QueryOperationPath, nodeproto.Operation{OperationID: id})
 }
 
+func (a *Adapter) WaitOperationChange(ctx context.Context, change rt.OperationChange) (bool, error) {
+	if !a.routeInfo().WaitOperation {
+		return false, rt.ErrUnsupported
+	}
+	out, err := call[rt.OperationChange, nodeproto.OperationChanged](ctx, a, nodeproto.WaitOperationPath, change)
+	return out.Changed, err
+}
+
 func (a *Adapter) ReconcileKnown(ctx context.Context, in nodeproto.ReconcileRequest) (nodeproto.ReconcileResult, error) {
 	return call[nodeproto.ReconcileRequest, nodeproto.ReconcileResult](ctx, a, nodeproto.ReconcileKnownPath, in)
 }

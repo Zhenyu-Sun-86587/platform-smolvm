@@ -300,10 +300,10 @@ func (j *Job) recordNativeReceipt(ctx context.Context, receipt rt.OperationRecei
 	switch receipt.Phase {
 	case "NEW":
 		if j.Op.State == registry.Observing && j.Op.Stage == progress.Stage && j.Op.SourceDisposition == disposition {
-			return nil
+			return j.awaitNativeRevision(ctx, receipt, nil)
 		}
 		result.State, result.Stage = registry.Observing, progress.Stage
-		return j.transition(ctx, result)
+		return j.awaitNativeRevision(ctx, receipt, j.transition(ctx, result))
 	case "COMPLETED":
 		if request.Kind == "stop" {
 			return j.confirmNativeStop(ctx, receipt)

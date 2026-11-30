@@ -251,7 +251,7 @@ func TestNativeForkParallelEvidencePreservesPublicationFences(t *testing.T) {
 			err = <-done
 			current := read(op.ID)
 			if err != nil || len(started) != 2 || current.State != registry.RecoveryRequired ||
-				current.Children[0].State != "ready" || current.Children[1].State != "pending" {
+				current.Children[0].State != "pending" || current.Children[1].State != "pending" {
 				t.Fatal(current, err)
 			}
 		})

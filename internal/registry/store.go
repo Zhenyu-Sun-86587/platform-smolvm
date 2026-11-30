@@ -27,6 +27,7 @@ type Store struct {
 
 	operationMu      sync.Mutex
 	operationChanged chan struct{}
+	pendingChanged   chan struct{}
 }
 
 // OperationChanges returns a one-shot hint that an operation committed. Take
@@ -41,20 +42,35 @@ func (s *Store) OperationChanges() <-chan struct{} {
 	return s.operationChanged
 }
 
-func (s *Store) signalOperationChange() {
+// PendingOperationsChanged hints that a committed acceptance or user action
+// may have made a new operation runnable.
+func (s *Store) PendingOperationsChanged() <-chan struct{} {
+	s.operationMu.Lock()
+	defer s.operationMu.Unlock()
+	if s.pendingChanged == nil {
+		s.pendingChanged = make(chan struct{})
+	}
+	return s.pendingChanged
+}
+
+func (s *Store) signalOperationChange(enqueue bool) {
 	s.operationMu.Lock()
 	defer s.operationMu.Unlock()
 	if s.operationChanged != nil {
 		close(s.operationChanged)
 		s.operationChanged = nil
 	}
+	if enqueue && s.pendingChanged != nil {
+		close(s.pendingChanged)
+		s.pendingChanged = nil
+	}
 }
 
-func (s *Store) commitOperation(tx *sql.Tx) error {
+func (s *Store) commitOperation(tx *sql.Tx, enqueue bool) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.signalOperationChange()
+	s.signalOperationChange(enqueue)
 	return nil
 }
 

@@ -263,7 +263,7 @@ func (j *Job) confirmStatePoint(ctx context.Context, control rt.StatePointContro
 		if stage == "" {
 			stage = "statepoint_pending"
 		}
-		return j.awaitStatePoint(ctx, stage, "")
+		return j.awaitNativeRevision(ctx, receipt, j.awaitStatePoint(ctx, stage, ""))
 	}
 	if receipt.Phase == "ABORTED" {
 		if request.Kind == rt.VMRollback && point.Phase == "hibernated" {
@@ -310,7 +310,7 @@ func (j *Job) confirmStatePoint(ctx context.Context, control rt.StatePointContro
 		}
 		switch target.Phase {
 		case "NEW":
-			return j.awaitStatePoint(ctx, target.StatePoint.Stage, registry.SourceExited)
+			return j.awaitNativeRevision(ctx, target, j.awaitStatePoint(ctx, target.StatePoint.Stage, registry.SourceExited))
 		case "ABORTED":
 			point.Error = target.StatePoint.Error
 			return j.completeStatePointStop(ctx, control, *point, true)

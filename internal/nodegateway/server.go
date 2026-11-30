@@ -141,6 +141,7 @@ func (s *Server) Handler(controllerPin string) http.Handler {
 	s.registerMigration(mux)
 	s.registerSavedFiles(mux)
 	s.registerRuntimeRPC(mux)
+	s.registerOperationWait(mux)
 	s.registerBootEnvironment(mux)
 	s.registerVolumeRPC(mux)
 	s.registerStreams(mux)
@@ -165,7 +166,7 @@ func (s *Server) Handler(controllerPin string) http.Handler {
 func (s *Server) handshake() nodeproto.Handshake {
 	routes := make([]nodeproto.RouteInfo, 0, len(s.routes))
 	for id, route := range s.routes {
-		info := nodeproto.RouteInfo{Route: id, ServiceDial: route.Worker.Socket != "", GuestRelay: route.GuestRelayDir != "", MigrationRamPrecopy: route.Worker.Socket != ""}
+		info := nodeproto.RouteInfo{Route: id, ServiceDial: route.Worker.Socket != "", GuestRelay: route.GuestRelayDir != "", MigrationRamPrecopy: route.Worker.Socket != "", WaitOperation: route.Worker.Socket != ""}
 		if route.Worker.Socket != "" && len(route.RootGenerations) <= nodeproto.MigrationRootLimit {
 			info.MigrationPrewarmRoots = slices.Sorted(maps.Keys(route.RootGenerations))
 		}
