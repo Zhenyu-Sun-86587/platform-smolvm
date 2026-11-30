@@ -268,13 +268,43 @@ func TestWorkerSchema40RetainsMigrationAndHistoricalDiskReaders(t *testing.T) {
 	}
 	execTestSQL(t, db, "INSERT INTO machine_migrations VALUES ('held-target',?,'target','ready')", string(ticket))
 	target := Target{ID: "worker-fixture", Role: "worker", Paths: Paths{WorkerDB: dbPath, BundleHistory: history}}
-	for _, version := range []int{39, 40} {
-		if version == 40 {
+	for _, version := range []int{39, 40, 41, 42} {
+		switch version {
+		case 40:
 			execTestSQL(t, db, `PRAGMA user_version=40;
 				CREATE TABLE migration_volume_returns(migration_id,volume_id,prior_head);
 				INSERT INTO resources VALUES ('old-head','an-operation');
 				INSERT INTO migration_volume_returns VALUES ('held-target','disk','old-head')`)
 			execTestSQL(t, db, "INSERT INTO disk_backups VALUES ('retained-backup',?,0)", old.Digest)
+		case 41:
+			execTestSQL(t, db, `PRAGMA user_version=41;
+				CREATE TABLE machine_migration_prewarms(
+					migration_id TEXT PRIMARY KEY,
+					source_proof TEXT NOT NULL,
+					vcpus INTEGER NOT NULL,
+					memory_mib INTEGER NOT NULL,
+					storage_bytes INTEGER NOT NULL,
+					reserved_until INTEGER NOT NULL,
+					import_json TEXT
+				);
+				INSERT INTO machine_migration_prewarms VALUES ('held-target','proof-1',1,512,2147483648,9999999999,NULL)`)
+		case 42:
+			execTestSQL(t, db, `PRAGMA user_version=42;
+				CREATE TABLE verified_block_digests(
+					resource_id TEXT PRIMARY KEY,
+					bundle_digest TEXT NOT NULL,
+					spec_digest TEXT NOT NULL,
+					descriptor_digest TEXT NOT NULL,
+					capacity_bytes INTEGER NOT NULL,
+					file_bytes INTEGER NOT NULL,
+					content_sha256 TEXT NOT NULL,
+					durable_identity TEXT NOT NULL,
+					ctime_sec INTEGER NOT NULL,
+					ctime_nsec INTEGER NOT NULL,
+					mtime_sec INTEGER NOT NULL,
+					mtime_nsec INTEGER NOT NULL
+				);
+				INSERT INTO verified_block_digests VALUES ('old-head',?,'sha256:aa','sha256:bb',4096,4096,'sha256:cc','handle-v1:1:2:3:4',1,0,1,0)`, old.Digest)
 		}
 		observed, err := Observe(t.Context(), target)
 		if err != nil || observed.WorkerSchema == nil || observed.WorkerSchema.State != Present || observed.WorkerSchema.Version != version ||
@@ -283,10 +313,10 @@ func TestWorkerSchema40RetainsMigrationAndHistoricalDiskReaders(t *testing.T) {
 		}) {
 			t.Fatalf("schema %d pending migration did not pin its reader: %v, %+v", version, err, observed)
 		}
-		if version == 40 && !slices.ContainsFunc(observed.ReaderReferences, func(ref Reference) bool {
+		if version >= 40 && !slices.ContainsFunc(observed.ReaderReferences, func(ref Reference) bool {
 			return ref.Kind == "worker-migration-return-head" && ref.ID == "held-target:disk" && ref.BundleDigest == old.Digest
 		}) {
-			t.Fatalf("pending volume return did not retain its old reader: %+v", observed)
+			t.Fatalf("schema %d pending volume return did not retain its old reader: %+v", version, observed)
 		}
 	}
 	execTestSQL(t, db, "UPDATE machine_migrations SET state='complete'; DELETE FROM migration_volume_returns")
@@ -298,7 +328,7 @@ func TestWorkerSchema40RetainsMigrationAndHistoricalDiskReaders(t *testing.T) {
 	}) {
 		t.Fatalf("terminal migration or retained disk backup misreported: %v, %+v", err, observed)
 	}
-	execTestSQL(t, db, "PRAGMA user_version=41")
+	execTestSQL(t, db, "PRAGMA user_version=43")
 	future, err := Observe(t.Context(), target)
 	if err != nil || future.WorkerSchema == nil || future.WorkerSchema.State != Unknown ||
 		future.ReaderReferencesState.State != Unknown {

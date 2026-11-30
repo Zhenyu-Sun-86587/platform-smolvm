@@ -110,7 +110,7 @@
   },
   "worker": {
     "first": 1,
-    "last": 40,
+    "last": 42,
     "references": [
       {
         "key": "active_or_unknown_executions",

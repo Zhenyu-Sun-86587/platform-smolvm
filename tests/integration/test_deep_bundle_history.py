@@ -84,11 +84,13 @@ class BundleHistoryTests(unittest.TestCase):
         self.assertTrue(Path(retired["retired_path"]).is_dir())
 
     def test_unknown_worker_schema_refuses_retirement(self):
-        with sqlite3.connect(self.catalog) as catalog:
-            catalog.execute("PRAGMA user_version=999")
-        with self.assertRaisesRegex(BundleError, "unknown Worker schema"):
-            self.retire()
-        self.assertTrue(self.installation.exists())
+        for unknown in (43, 999):
+            with self.subTest(worker_schema=unknown):
+                with sqlite3.connect(self.catalog) as catalog:
+                    catalog.execute(f"PRAGMA user_version={unknown}")
+                with self.assertRaisesRegex(BundleError, "unknown Worker schema"):
+                    self.retire()
+                self.assertTrue(self.installation.exists())
 
     def test_current_worker_keeps_reader_for_retained_backup(self):
         with sqlite3.connect(self.registry) as db:
@@ -118,7 +120,7 @@ class BundleHistoryTests(unittest.TestCase):
                  remote_committed_at, transfer_operation_id)
                 VALUES ('old-archive', 'remote', ?, ?, 'archived-reader', '[]', 1, 'archive-operation')""",
                              (OTHER, BUNDLE))
-            catalog.executescript("""PRAGMA user_version=40;
+            catalog.executescript("""PRAGMA user_version=42;
                 CREATE TABLE native_backup_imports(capture_id,state_reader_id);
                 CREATE TABLE native_backup_exports(backup_id,bundle_digest,phase,manifest_json,selection_json);
                 CREATE TABLE bucket_block_bases(resource_id,bundle_digest);
@@ -128,11 +130,17 @@ class BundleHistoryTests(unittest.TestCase):
                 CREATE TABLE bucket_storage_attempts(attempt_id,bundle_digest,phase);
                 CREATE TABLE bucket_online_bases(resource_id,bundle_digest);
                 CREATE TABLE migration_volume_returns(migration_id,volume_id,prior_head);
+                CREATE TABLE machine_migration_prewarms(migration_id,source_proof,vcpus,memory_mib,storage_bytes,reserved_until,import_json);
+                CREATE TABLE verified_block_digests(resource_id,bundle_digest,spec_digest,descriptor_digest,capacity_bytes,file_bytes,content_sha256,durable_identity,ctime_sec,ctime_nsec,mtime_sec,mtime_nsec);
                 """)
             catalog.execute("INSERT INTO disk_backups VALUES ('old-disk',?,0)", (BUNDLE,))
-        state = self.references()
-        self.assertEqual(state["platform"]["archived_snapshots"], 1)
-        self.assertEqual(state["worker"]["disk_backups"], 1)
+        for version in (40, 41, 42):
+            with self.subTest(worker_schema=version):
+                with sqlite3.connect(self.catalog) as catalog:
+                    catalog.execute(f"PRAGMA user_version={version}")
+                state = self.references()
+                self.assertEqual(state["platform"]["archived_snapshots"], 1)
+                self.assertEqual(state["worker"]["disk_backups"], 1)
         with self.assertRaisesRegex(BundleError, "still referenced"):
             self.retire()
         with sqlite3.connect(self.registry) as registry, sqlite3.connect(self.catalog) as catalog:
