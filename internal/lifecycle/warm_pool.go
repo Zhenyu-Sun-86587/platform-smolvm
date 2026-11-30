@@ -51,7 +51,17 @@ func (e *Engine) runWarmPool(ctx context.Context) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	lastError := make(map[config.WarmPoolProfile]string)
+	lastDrainError := ""
 	for {
+		drain, cancel := context.WithTimeout(ctx, 6*time.Second)
+		err := e.drainWarmPool(drain)
+		cancel()
+		if err == nil {
+			lastDrainError = ""
+		} else if ctx.Err() == nil && err.Error() != lastDrainError {
+			slog.Info("warm pool awaiting retirement", "error", err)
+			lastDrainError = err.Error()
+		}
 		for _, profile := range e.Config.WarmPool {
 			probe, cancel := context.WithTimeout(ctx, 12*time.Second)
 			err := e.warmGolden(probe, profile)
@@ -108,18 +118,22 @@ func (e *Engine) warmGolden(ctx context.Context, profile config.WarmPoolProfile)
 	if _, forks := adapter.(rt.NativeForkControl); !forks {
 		return rt.ErrUnsupported
 	}
-	name := warmName(ctl.InstallationID, profile, route, template.ImageDigest)
+	name, err := e.warmGoldenSlotName(ctx, warmName(ctl.InstallationID, profile, route, template.ImageDigest))
+	if err != nil {
+		return err
+	}
 	if _, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation=''
-		WHERE name=? AND claimed_operation IN (SELECT id FROM operations WHERE state IN ('succeeded','failed','cancelled'))`, name); err != nil {
+		WHERE name=? AND claimed_operation IN (SELECT id FROM operations
+			WHERE kind='create' AND state IN ('succeeded','failed','cancelled') AND effect IN ('none','applied'))`, name); err != nil {
 		return err
 	}
 	binding, err := launcher.DiscoverLaunchBinding(ctx, name)
 	if err != nil {
 		return err
 	}
-	var launchJSON, ready, claimed, goldenIdentity string
-	err = e.DB.ReadDB().QueryRowContext(ctx, `SELECT launch_json,ready_incarnation,claimed_operation,guest_machine_id FROM warm_pool_slots WHERE name=?`, name).
-		Scan(&launchJSON, &ready, &claimed, &goldenIdentity)
+	var launchJSON, routeJSON, ready, claimed, goldenIdentity string
+	err = e.DB.ReadDB().QueryRowContext(ctx, `SELECT launch_json,route_json,ready_incarnation,claimed_operation,guest_machine_id
+		FROM warm_pool_slots WHERE name=?`, name).Scan(&launchJSON, &routeJSON, &ready, &claimed, &goldenIdentity)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -133,6 +147,9 @@ func (e *Engine) warmGolden(ctx context.Context, profile config.WarmPoolProfile)
 		}
 	}
 	if binding.IncarnationID == nil {
+		if launch.OperationID != "" && launch.Expected != binding {
+			return e.drainWarmSlot(ctx, warmDrainSlot{name: name, routeJSON: routeJSON, launchJSON: launchJSON})
+		}
 		return e.launchGolden(ctx, profile, template.ImageDigest, spec.RootGenerationID, route, b, launcher, name, binding, launch)
 	}
 	ref := rt.ExecutionRef{InstanceID: binding.InstanceID, IncarnationID: *binding.IncarnationID, ExecutionEpoch: binding.ExecutionEpoch}
@@ -245,10 +262,15 @@ func (e *Engine) launchGolden(ctx context.Context, profile config.WarmPoolProfil
 			Disks: []rt.LaunchDisk{{AttachmentID: name + "-root", DeviceID: "root", Role: "root", GenerationID: root}}},
 	}
 	launch.RequestDigest = launchDigest(launch)
-	_, err = e.DB.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json) VALUES(?,?,?)
+	write, err := e.DB.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json) VALUES(?,?,?)
 		ON CONFLICT(name) DO UPDATE SET launch_json=excluded.launch_json,ready_incarnation='',guest_machine_id=''
-		WHERE warm_pool_slots.claimed_operation=''`, name, string(JSON(route)), string(JSON(launch)))
+		WHERE warm_pool_slots.claimed_operation='' AND warm_pool_slots.launch_json=?`,
+		name, string(JSON(route)), string(JSON(launch)), string(JSON(prior)))
 	if err != nil {
+		return err
+	}
+	changed, err := write.RowsAffected()
+	if err != nil || changed != 1 {
 		return err
 	}
 	_, err = launcher.SubmitLaunch(ctx, launch)
@@ -278,22 +300,33 @@ func (j *Job) startWarmCreate(ctx context.Context, request Create, binding rt.La
 			p.MemoryMiB != parameters.MemoryMiB || p.MemoryForkProfile != parameters.MemoryForkProfile {
 			continue
 		}
-		name := warmName(ctl.InstallationID, p, route, template.ImageDigest)
+		name, err := j.warmGoldenSlotName(ctx, warmName(ctl.InstallationID, p, route, template.ImageDigest))
+		if err != nil {
+			return true, err
+		}
+		slot := warmDrainSlot{name: name}
 		var ready, goldenIdentity string
-		err = j.DB.ReadDB().QueryRowContext(ctx, `SELECT ready_incarnation,guest_machine_id FROM warm_pool_slots
-			WHERE name=? AND ready_incarnation<>'' AND guest_machine_id<>'' AND claimed_operation=''`, name).Scan(&ready, &goldenIdentity)
+		err = j.DB.ReadDB().QueryRowContext(ctx, `SELECT ready_incarnation,guest_machine_id,route_json,launch_json FROM warm_pool_slots
+			WHERE name=? AND ready_incarnation<>'' AND guest_machine_id<>'' AND claimed_operation=''`, name).
+			Scan(&ready, &goldenIdentity, &slot.routeJSON, &slot.launchJSON)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}
 		if err != nil {
 			return true, err
 		}
+		goldenRoute, goldenLaunch, err := slot.originalLaunch()
+		if err != nil || goldenRoute != route || goldenLaunch.Parameters.Disks[0].GenerationID != parameters.Disks[0].GenerationID {
+			return false, nil
+		}
 		ref, err := control.DiscoverExecution(ctx, name)
-		if err != nil || ref.IncarnationID != ready {
+		if err != nil || ref.IncarnationID != ready || ref.InstanceID != goldenLaunch.Expected.InstanceID ||
+			ref.ExecutionEpoch != goldenLaunch.Expected.ExecutionEpoch+1 {
 			return false, nil
 		}
 		inv, err := control.NativeInventory(ctx, ref)
 		if err != nil || inv.Execution.ExecutionRef != ref || inv.Execution.BundleDigest != route.BundleID ||
+			inv.Execution.LastOperationID != goldenLaunch.OperationID ||
 			inv.Inventory.SourceDisposition != "STANDBY" || !inv.ForkEligible(rt.IndependentFork) {
 			return false, nil
 		}
@@ -312,8 +345,9 @@ func (j *Job) startWarmCreate(ctx context.Context, request Create, binding rt.La
 		fork.RequestDigest = nativeForkDigest(fork)
 		j.Intent.WarmFork = &warmForkIntent{Name: name, GoldenIdentity: goldenIdentity, Target: binding, Fork: fork, Disks: disks}
 		err = j.StageApply(ctx, "worker_warm_fork", "running", func(ctx context.Context, tx *sql.Tx) error {
-			res, err := tx.ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation=? WHERE name=? AND ready_incarnation=? AND claimed_operation=''`,
-				j.Op.ID, name, ready)
+			res, err := tx.ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation=?
+				WHERE name=? AND ready_incarnation=? AND guest_machine_id=? AND launch_json=? AND claimed_operation=''`,
+				j.Op.ID, name, ready, goldenIdentity, slot.launchJSON)
 			if err != nil {
 				return err
 			}
@@ -433,7 +467,9 @@ if [ "$(cat "$state" 2>/dev/null || true)" != "$id" ]; then
         wait "$pid" || status=1
     done
     test "$status" = 0
-    systemctl try-reload-or-restart ssh.service
+    if systemctl is-active --quiet ssh.service; then
+        systemctl reload-or-restart ssh.service
+    fi
     printf '%s\n' "$id" >"$state"
 fi
 printf '%s\n' "$id"`, "sandbox-warm-identity", intent.GoldenIdentity}, TimeoutSeconds: 10})
@@ -467,6 +503,10 @@ printf '%s\n' "$id"`, "sandbox-warm-identity", intent.GoldenIdentity}, TimeoutSe
 	observation.GuestManagementStatus = "ready"
 	observation.GuestManagementEvidence = JSON(nativeSSHEvidence{Ready: true, Key: key, KeysetDigest: keysetDigest(keys), Execution: ref})
 	return j.Done(ctx, registry.TransitionRequest{Observation: &observation, Effect: registry.EffectApplied, PromoteBinding: true,
+		Apply: func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation='' WHERE name=? AND claimed_operation=?`, intent.Name, j.Op.ID)
+			return err
+		},
 		DesiredPower: "running", Result: JSON(map[string]any{"machine_id": j.Op.MachineID, "boot_mode": rt.BootSystem,
 			"execution_epoch": ref.ExecutionEpoch, "launch_path": "warm_pool",
 			"warm_guest_identity_ms": float64(identityElapsed.Microseconds()) / 1000,

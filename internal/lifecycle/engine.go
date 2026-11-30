@@ -210,7 +210,11 @@ func (e *Engine) Run(ctx context.Context) {
 	e.workers.Add(2)
 	go func() { defer e.workers.Done(); e.monitor(ctx) }()
 	go func() { defer e.workers.Done(); e.recoverConnections(ctx) }()
-	if len(e.Config.WarmPool) != 0 {
+	var warmSlots bool
+	warmErr := e.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM warm_pool_slots WHERE claimed_operation<>?
+	)`, warmSlotRetired).Scan(&warmSlots)
+	if len(e.Config.WarmPool) != 0 || warmSlots || warmErr != nil {
 		e.workers.Add(1)
 		go func() { defer e.workers.Done(); e.runWarmPool(ctx) }()
 	}
