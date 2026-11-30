@@ -337,7 +337,7 @@ func (j *Job) confirmNativeFork(ctx context.Context, control rt.NativeForkContro
 	intent, progress := j.Intent.Fork, receipt.Fork
 	admitted := make([]string, 0, len(progress.Children))
 	for ordinal, child := range progress.Children {
-		if child.AdmissionError != "E_RESOURCE_LIMIT" {
+		if forkAdmissionFailure(child.AdmissionError) == "" {
 			admitted = append(admitted, j.Op.Children[ordinal].MachineID)
 		}
 	}
@@ -404,8 +404,8 @@ func (j *Job) confirmForkAbort(ctx context.Context, control rt.NativeForkControl
 				return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "aborted fork still has a dispatched child"})
 			}
 			childCode := code
-			if child.AdmissionError != "" {
-				childCode = "RESOURCE_LIMIT"
+			if refusal := forkAdmissionFailure(child.AdmissionError); refusal != "" {
+				childCode = refusal
 			}
 			step.ForkChildren = append(step.ForkChildren, registry.ForkChildTransition{Ordinal: ordinal, State: "quarantined", ErrorCode: childCode})
 		}
@@ -423,7 +423,7 @@ func (j *Job) confirmForkAbort(ctx context.Context, control rt.NativeForkControl
 		if cancelled {
 			state, code = registry.Cancelled, "FORK_CANCELLED"
 			for i := range step.ForkChildren {
-				if step.ForkChildren[i].ErrorCode != "RESOURCE_LIMIT" {
+				if step.ForkChildren[i].ErrorCode != "RESOURCE_LIMIT" && step.ForkChildren[i].ErrorCode != "RESOURCE_PRESSURE" {
 					step.ForkChildren[i].ErrorCode = code
 				}
 			}
@@ -443,7 +443,7 @@ func verifyForkReceiptChildren(request rt.ForkSubmission, progress *rt.ForkProgr
 		}
 		if child.AdmissionError != "" {
 			unlaunched := child.Phase == "ABORTED" && child.IncarnationID == nil && !child.Cancelled && !child.HasProductVolumes
-			budgetRefusal := child.AdmissionError == "E_RESOURCE_LIMIT" && request.Parameters.Admission == rt.ForkBestEffort &&
+			budgetRefusal := forkAdmissionFailure(child.AdmissionError) != "" && request.Parameters.Admission == rt.ForkBestEffort &&
 				child.ExecutionEpoch == 1 && child.Attempt == 0
 			lostCapture := child.AdmissionError == "E_CAPTURE_LOST" && progress.SelectedMemoryForkBackend == "kernel_cow" &&
 				progress.SourceReleased && (progress.Stage == "children" || progress.Stage == "complete")
@@ -472,12 +472,23 @@ func forkActivationRegressed(current, prior rt.ForkChildReceipt) bool {
 	return prior.ActivationDecision == "commit" && current.ActivationDecision != "commit"
 }
 
+func forkAdmissionFailure(code string) string {
+	switch code {
+	case "E_RESOURCE_LIMIT":
+		return "RESOURCE_LIMIT"
+	case "E_RESOURCE_PRESSURE":
+		return "RESOURCE_PRESSURE"
+	default:
+		return ""
+	}
+}
+
 func allAdmittedTargetsCancelled(children []rt.ForkChildReceipt) bool {
 	cancelled := false
 	for _, child := range children {
 		if child.Cancelled {
 			cancelled = true
-		} else if child.AdmissionError != "E_RESOURCE_LIMIT" {
+		} else if forkAdmissionFailure(child.AdmissionError) == "" {
 			return false
 		}
 	}
@@ -531,8 +542,8 @@ func (j *Job) confirmForkChildren(ctx context.Context, control rt.NativeForkCont
 			code := "NATIVE_CHILD_ABORTED"
 			if workerChild.AdmissionError == "E_CAPTURE_LOST" {
 				code = "CAPTURE_LOST"
-			} else if workerChild.AdmissionError == "E_RESOURCE_LIMIT" {
-				code = "RESOURCE_LIMIT"
+			} else if refusal := forkAdmissionFailure(workerChild.AdmissionError); refusal != "" {
+				code = refusal
 			} else if workerChild.Cancelled {
 				code = "FORK_CHILD_CANCELLED"
 			}

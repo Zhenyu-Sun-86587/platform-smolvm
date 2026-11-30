@@ -58,6 +58,10 @@ type Fault struct {
 
 func (f *Fault) Error() string { return f.Code + ": " + f.Message }
 
+func (f *Fault) Is(target error) bool {
+	return target == rt.ErrResourcePressure && f.Code == "E_RESOURCE_PRESSURE"
+}
+
 func (c Client) call(ctx context.Context, q request, pass *os.File, expect *descriptor) (json.RawMessage, *os.File, error) {
 	storage := q.Method == "PrepareBackupClosure" || q.Method == "ReadBackupMember" || q.Method == "ReleaseBackupClosure" ||
 		q.Method == "PrepareSavedFiles" || q.Method == "ReadSavedFiles" || q.Method == "CancelSavedFiles" || q.Method == "RegisterBucketBase" ||

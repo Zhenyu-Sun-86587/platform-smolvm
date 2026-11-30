@@ -123,6 +123,9 @@ func (e *Engine) waitForRunning(parent context.Context, p auth.Principal, ctl re
 		if b == nil || m.DeletedAt != nil {
 			return zero, registry.ErrNotFound
 		}
+		if pressureEvictedBinding(*b) {
+			return zero, pressureEvictedFailure()
+		}
 		adapter, err := e.ForBinding(*b)
 		if err != nil {
 			return zero, err

@@ -316,6 +316,19 @@ func (s *Server) submit(ctx context.Context, route nodeproto.Route, id, step str
 	dispatch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
 	defer cancel()
 	receipt, err = send(dispatch)
+	if retry, ok := in.(nodeproto.ForkControl); ok && strings.HasPrefix(step, "retry:") && errors.Is(err, rt.ErrResourcePressure) {
+		// A retry refusal is conclusive only when the identical, settled
+		// original revision is still present at the Worker.
+		current, queryErr := backend.QueryOperation(dispatch, id)
+		if queryErr == nil && scope.verifies(id, current) && current.Revision == retry.Control.ExpectedRevision &&
+			current.Phase == "COMPLETED" && current.Fork != nil && current.Fork.SourceReleased && current.Fork.Stage == "complete" {
+			persist, finish := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer finish()
+			if err := s.journal.refuse(persist, id, step, "E_RESOURCE_PRESSURE"); err == nil {
+				return rt.OperationReceipt{}, nativeRefused("E_RESOURCE_PRESSURE")
+			}
+		}
+	}
 	if (err != nil || !scope.verifies(id, receipt)) && step == submitStep {
 		var fault *rt.Error
 		confirmedRefusal := errors.As(err, &fault) && nodeproto.NativeRefusal(fault.NativeCode)

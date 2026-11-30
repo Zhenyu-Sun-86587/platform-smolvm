@@ -21,6 +21,7 @@ import (
 const managedReleaseFormat = 2
 const releaseManifestName = "release-manifest.json"
 const runtimeManifestPath = "runtime/runtime-bundle.json"
+const workerVMSlice = "smolvmdeep.slice"
 
 type ReleasePin struct {
 	Path   string `yaml:"path" json:"path"`
@@ -173,6 +174,9 @@ func (m ReleaseManifest) verifyRoles(files map[string]string) error {
 			required = append(required, "bin/sandbox-node", runtimeManifestPath, "runtime/guest/agent", "runtime/guest/system-debian.tar.gz",
 				"guest/bin/sandboxctl", "guest/bin/sandbox-git-credential", "guest/bin/sandbox-agent-session", "guest/bin/taskd",
 				"guest/bin/taskctl", "guest/bin/task-runner", "guest/packages/automation.tgz", "guest/packages/client.tgz")
+			if slice := ReleaseUnitPath(workerVMSlice); files[slice] != "" {
+				required = append(required, slice)
+			}
 		}
 		for _, unit := range units {
 			required = append(required, path.Join("systemd", unit))

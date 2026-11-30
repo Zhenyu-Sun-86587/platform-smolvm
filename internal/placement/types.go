@@ -3,6 +3,7 @@ package placement
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 )
@@ -44,10 +45,60 @@ func (r Resources) Fits(available Resources) bool {
 }
 
 type Budget struct {
-	Capacity  Resources `json:"capacity"`
-	Allocated Resources `json:"allocated"`
+	Capacity              Resources       `json:"capacity"`
+	Allocated             Resources       `json:"allocated"`
+	Physical              *Resources      `json:"physical,omitempty"`
+	StorageAvailableBytes *int64          `json:"storage_available_bytes,omitempty"`
+	StorageMinFreeBytes   *int64          `json:"storage_min_free_bytes,omitempty"`
+	Pressure              *WorkerPressure `json:"pressure,omitempty"`
+	MemoryOversubscribed  *bool           `json:"memory_oversubscribed,omitempty"`
 }
 
+const (
+	PressureNormal   = "normal"
+	PressureSoft     = "soft"
+	PressureHigh     = "high"
+	PressureCritical = "critical"
+)
+
+// WorkerPressure is sampled by the broker, including the VM slice limits.
+// PSI is expressed as a percentage and is absent when unavailable.
+type WorkerPressure struct {
+	Level              string   `json:"level"`
+	HeadroomBytes      *int64   `json:"headroom_bytes"`
+	MemoryPSISomeAvg10 *float64 `json:"memory_psi_some_avg10,omitempty"`
+	MemoryPSIFullAvg10 *float64 `json:"memory_psi_full_avg10,omitempty"`
+	CPUPSISomeAvg10    *float64 `json:"cpu_psi_some_avg10,omitempty"`
+}
+
+func (b Budget) Validate() error {
+	if !b.Capacity.Valid() || !b.Allocated.Valid() || b.Capacity.VCPUs == 0 || b.Capacity.MemoryMiB == 0 {
+		return errors.New("invalid Worker budget")
+	}
+	if b.Physical == nil && b.StorageAvailableBytes == nil && b.StorageMinFreeBytes == nil && b.Pressure == nil &&
+		b.MemoryOversubscribed == nil {
+		return nil // Historical Worker.
+	}
+	if b.Physical == nil || b.StorageAvailableBytes == nil || b.StorageMinFreeBytes == nil || b.Pressure == nil ||
+		!b.Physical.Valid() || b.Physical.VCPUs == 0 || b.Physical.MemoryMiB == 0 || b.Physical.StorageBytes == 0 ||
+		*b.StorageAvailableBytes < 0 || *b.StorageAvailableBytes > b.Physical.StorageBytes || *b.StorageMinFreeBytes < 0 ||
+		b.Pressure.HeadroomBytes == nil || *b.Pressure.HeadroomBytes < 0 {
+		return errors.New("invalid or incomplete Worker physical budget")
+	}
+	switch b.Pressure.Level {
+	case PressureNormal, PressureSoft, PressureHigh, PressureCritical:
+	default:
+		return errors.New("invalid Worker pressure level")
+	}
+	for _, psi := range []*float64{b.Pressure.MemoryPSISomeAvg10, b.Pressure.MemoryPSIFullAvg10, b.Pressure.CPUPSISomeAvg10} {
+		if psi != nil && (math.IsNaN(*psi) || *psi < 0 || *psi > 100) {
+			return errors.New("invalid Worker PSI average")
+		}
+	}
+	return nil
+}
+
+// Pressure is the legacy Node pressure view retained for older controllers.
 type Pressure struct {
 	AvailableMemoryMiB int64 `json:"available_memory_mib"`
 	DiskFreeBytes      int64 `json:"disk_free_bytes"`
@@ -116,9 +167,11 @@ func (s Sample) Validate(q Query, now time.Time) error {
 		return errors.New("missing or stale Worker budget query evidence")
 	}
 	if s.WorkerID == "" || s.ControlEpoch == "" || !s.Session.Valid() || s.Sequence <= 0 ||
-		s.Source != SourceWorkerBudget || !s.Budget.Capacity.Valid() || !s.Budget.Allocated.Valid() ||
-		s.Budget.Capacity.VCPUs == 0 || s.Budget.Capacity.MemoryMiB == 0 {
+		s.Source != SourceWorkerBudget {
 		return errors.New("invalid Worker budget sample")
+	}
+	if err := s.Budget.Validate(); err != nil {
+		return err
 	}
 	if s.Pressure != nil && (s.Pressure.AvailableMemoryMiB < 0 || s.Pressure.DiskFreeBytes < 0) {
 		return errors.New("invalid Worker pressure sample")
@@ -206,9 +259,11 @@ type Reservation struct {
 }
 
 type Rejection struct {
-	WorkerID          string `json:"worker_id"`
-	RuntimeInstanceID string `json:"runtime_instance_id,omitempty"`
-	Reason            string `json:"reason"`
+	WorkerID          string   `json:"worker_id"`
+	RuntimeInstanceID string   `json:"runtime_instance_id,omitempty"`
+	Reason            string   `json:"reason"`
+	Dimensions        []string `json:"dimensions,omitempty"`
+	PressureLevel     string   `json:"pressure_level,omitempty"`
 }
 
 var ErrNoCandidate = errors.New("no eligible Worker for placement")
@@ -221,6 +276,12 @@ func (r *Rejections) Error() string {
 	return fmt.Sprintf("%s (%d candidate exclusions)", ErrNoCandidate, len(r.Candidates))
 }
 func (r *Rejections) Unwrap() error { return ErrNoCandidate }
+
+func (r *Rejections) Throttled() bool {
+	return slices.ContainsFunc(r.Candidates, func(c Rejection) bool {
+		return c.Reason == "pressure_throttled" || c.Reason == "physical_memory_headroom"
+	})
+}
 
 // Score is the sum of the fractions of local budget left after placement,
 // including headroom and holds. Lower values consolidate where capacity permits.

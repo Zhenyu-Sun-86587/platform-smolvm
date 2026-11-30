@@ -251,6 +251,9 @@ func verifiedResourceChange(change workerclient.ResourceChange, observed json.Ra
 }
 
 func preflightResourceError(err error) error {
+	if errors.Is(err, rt.ErrResourcePressure) {
+		return err
+	}
 	if failure := resourceFault(err); failure != nil && !workerclient.RetryDelivery(err) {
 		return failure
 	}

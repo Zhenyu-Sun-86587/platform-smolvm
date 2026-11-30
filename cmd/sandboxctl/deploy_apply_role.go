@@ -483,6 +483,11 @@ func selectRoleRelease(req roleRequest) error {
 			env["SMOLVM_WORKER_BUCKET_SOCKET"] = bucket.BrokerSocket
 			env["SMOLVM_WORKER_BUCKET_CACHE"] = bucket.CacheDir
 		}
+		if admission := t.Worker.Admission; admission != nil {
+			for key, value := range admission.Environment() {
+				env[key] = value
+			}
+		}
 	}
 	var keys []string
 	for key := range env {
@@ -625,6 +630,14 @@ func waitRoleReady(ctx context.Context, req roleRequest) error {
 			broker := workerclient.Client{Socket: workerRoute.WorkerSocket, Bundle: workerRoute.Bundle}
 			if _, err := broker.Health(ctx); err != nil {
 				last = fmt.Errorf("Worker broker is not ready: %w", err)
+			} else if admission := t.Worker.Admission; admission != nil {
+				budget, err := broker.Budget(ctx)
+				if err != nil {
+					last = fmt.Errorf("Worker admission budget is unavailable: %w", err)
+				} else if budget.MemoryOversubscribed == nil || admission.MemoryOversubRatio != nil &&
+					*budget.MemoryOversubscribed != (*admission.MemoryOversubRatio > 1) {
+					last = errors.New("Worker admission budget does not confirm the configured Runtime settings")
+				}
 			}
 		}
 		if last == nil && schema != nil {

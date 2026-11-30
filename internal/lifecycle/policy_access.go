@@ -33,7 +33,10 @@ type protectionReceipt struct {
 	Reason      string `json:"reason"`
 }
 
-const StatePointWakeFailed = "STATEPOINT_RESTORE_FAILED"
+const (
+	StatePointWakeFailed         = "STATEPOINT_RESTORE_FAILED"
+	PressureEvictedStartRequired = "OOM_PRESSURE_EVICTED"
+)
 
 // CheckAccessPrincipal revalidates a live credential before continuing machine access.
 func (e *Engine) CheckAccessPrincipal(ctx context.Context, p auth.Principal, machine string) error {
@@ -87,15 +90,20 @@ func (e *Engine) checkAccessPrincipal(ctx context.Context, p auth.Principal, mac
 type accessPolicyWorker struct{ policyWorker }
 
 func (w accessPolicyWorker) Lifecycle(ctx context.Context, method, key string, expected workerclient.Execution, payload, into any) error {
+	pressureRetried := false
 	for {
 		err := w.policyWorker.Lifecycle(ctx, method, key, expected, payload, into)
-		if !workerclient.RetryDelivery(err) && !errors.Is(err, io.EOF) {
+		delay := 100 * time.Millisecond
+		if method == "RequestWake" && errors.Is(err, rt.ErrResourcePressure) && !pressureRetried {
+			pressureRetried = true
+			delay = 250 * time.Millisecond
+		} else if !workerclient.RetryDelivery(err) && !errors.Is(err, io.EOF) {
 			return err
 		}
 		select {
 		case <-ctx.Done():
 			return errors.Join(ctx.Err(), fmt.Errorf("waiting for Worker %s: %w", method, err))
-		case <-time.After(100 * time.Millisecond):
+		case <-time.After(delay):
 		}
 	}
 }
@@ -153,13 +161,30 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 			return none, nil, err
 		}
 		b = *m.CurrentBinding
+		if pressureEvictedBinding(b) {
+			return none, nil, pressureEvictedFailure()
+		}
 		st, err := e.ObservePolicy(ctx, b, control)
 		if err != nil {
 			return none, nil, err
 		}
+		if st.Power == "STOPPED" && st.StopReason == registry.ReasonOOMPressureEvicted {
+			return none, nil, pressureEvictedFailure()
+		}
 		if b.PowerState == registry.PowerHibernated && (st.Power == "STOPPED" ||
 			st.Power == "HIBERNATED" && st.StatePoint != b.LastCaptureID) {
 			return none, nil, &Failure{StatePointWakeFailed, "Worker cannot confirm the binding's saved execution"}
+		}
+		if st.Power == "HIBERNATED" && b.PowerState != registry.PowerHibernated &&
+			st.Decision != nil && st.Decision.ID != "" && st.Decision.Stage == "completed" {
+			adapter, err := e.ForBinding(b)
+			if err != nil {
+				return none, nil, err
+			}
+			if err = e.projectAutoPower(ctx, b, adapter, st, st.Decision.ID, entry.operationID); err != nil {
+				return none, nil, err
+			}
+			continue
 		}
 		scope = st.Execution()
 		if ack.ID == "" {
@@ -231,8 +256,13 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 			}
 		}
 		if ack.State == "released" {
-			if ack.Reason == "statepoint_restore_failed" {
+			switch ack.Reason {
+			case "statepoint_restore_failed":
 				return none, nil, &Failure{StatePointWakeFailed, "Worker could not restore the saved execution"}
+			case "resource_pressure":
+				return none, nil, rt.ErrResourcePressure
+			case registry.ReasonOOMPressureEvicted:
+				return none, nil, pressureEvictedFailure()
 			}
 			return none, nil, auth.ErrForbidden
 		}
@@ -298,6 +328,9 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 // Confirm a Worker automatic transition with the same native receipt and live
 // inventory used by explicit platform operations before updating the binding.
 func (e *Engine) projectAutoPower(ctx context.Context, b registry.Binding, adapter rt.Adapter, st WorkerLifecycleStatus, operation, owner string) error {
+	if st.Power == "STOPPED" && st.StopReason == registry.ReasonOOMPressureEvicted {
+		return e.projectPressureStop(ctx, b, adapter, st, operation, owner)
+	}
 	control, ok := adapter.(rt.StatePointControl)
 	if !ok {
 		return rt.ErrUnsupported
@@ -320,7 +353,15 @@ func (e *Engine) projectAutoPower(ctx context.Context, b registry.Binding, adapt
 			return registry.ErrStaleObservation
 		}
 		x := nativeObservation(b, b.ExecutionRef(), registry.PowerHibernated, "")
+		x.ExpectedPowerState = b.PowerState
 		x.Native.HibernatedCapture = st.StatePoint
+		if st.Decision != nil && st.Decision.ID == operation && st.Decision.Origin == "pressure" && st.Decision.Kind == "hibernate" {
+			if st.Decision.Stage != "completed" || op.OperationID != operation || op.RouteID != "deep" ||
+				op.ExpectedIncarnationID == nil || *op.ExpectedIncarnationID != b.IncarnationID {
+				return registry.ErrStaleObservation
+			}
+			x.StateReason = JSON(registry.ReasonPressureHibernate)
+		}
 		x.RuntimeIdentity = nil
 		return e.DB.ObserveOwnedMachine(ctx, b.ID, owner, x)
 	}
@@ -382,4 +423,54 @@ func (e *Engine) projectAutoPower(ctx context.Context, b registry.Binding, adapt
 		return e.DB.ObserveOwnedMachine(ctx, b.ID, owner, x)
 	}
 	return nil
+}
+
+func pressureEvictedBinding(b registry.Binding) bool {
+	var reason string
+	return b.PowerState == registry.PowerStopped && json.Unmarshal(b.StateReason, &reason) == nil && reason == registry.ReasonOOMPressureEvicted
+}
+
+func pressureEvictedFailure() error {
+	return &Failure{PressureEvictedStartRequired, "Worker stopped this execution under memory pressure. Start the machine explicitly to run it again."}
+}
+
+func (e *Engine) projectPressureStop(ctx context.Context, b registry.Binding, adapter rt.Adapter, st WorkerLifecycleStatus, operation, owner string) error {
+	control, ok := adapter.(rt.NativeStopControl)
+	if !ok {
+		return rt.ErrUnsupported
+	}
+	source := b.ExecutionRef()
+	if st.Decision == nil || st.Decision.ID != operation || operation == "" ||
+		st.Decision.Kind != "stop" || st.Decision.Origin != "pressure" || st.Decision.Stage != "completed" ||
+		st.Instance != source.InstanceID || st.Epoch != source.ExecutionEpoch || st.Incarnation != "" ||
+		(b.PowerState != registry.PowerRunning && b.PowerState != registry.PowerStandby) {
+		return registry.ErrStaleObservation
+	}
+	op, err := control.QueryOperation(ctx, operation)
+	if err != nil {
+		return err
+	}
+	if op.OperationID != operation || op.InstanceID != source.InstanceID || op.RouteID != "deep" ||
+		op.BundleDigest != b.RuntimeBundleID || op.ExpectedExecutionEpoch != source.ExecutionEpoch ||
+		op.ExpectedIncarnationID == nil || *op.ExpectedIncarnationID != source.IncarnationID || op.Revision < 1 ||
+		op.Kind != "stop" || op.Phase != "COMPLETED" || op.Decision != "NONE" || op.Execution != nil ||
+		op.Native == nil || op.Native.Stage != "complete" || op.Native.Mode != "managed" ||
+		op.Native.SourceDisposition != string(registry.SourceExited) {
+		return registry.ErrStaleObservation
+	}
+	target, err := control.DiscoverLaunchBinding(ctx, b.RuntimeName)
+	if err != nil {
+		return err
+	}
+	if target.IncarnationID != nil || target.InstanceID != source.InstanceID || target.ExecutionEpoch != source.ExecutionEpoch {
+		return registry.ErrStaleObservation
+	}
+	x := nativeObservation(b, source, registry.PowerStopped, "")
+	x.ExpectedPowerState = b.PowerState
+	x.Native.VerifiedStop, x.Native.PressureEvicted = true, true
+	x.RuntimeIdentity = nil
+	x.Ports = JSON([]rt.Port{})
+	x.GuestManagementEvidence = JSON(map[string]any{})
+	x.StateReason = JSON(registry.ReasonOOMPressureEvicted)
+	return e.DB.ObserveOwnedMachine(ctx, b.ID, owner, x)
 }

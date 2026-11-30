@@ -10,7 +10,8 @@ ExecStartPre=:/bin/sh -ec 'exec "$SANDBOX_INSTALL_ROOT/current/bin/sandboxctl" d
 ExecStart=:/bin/sh -ec 'set -- "$SANDBOX_BUNDLE_ROOT/smolvm" --state-dir "$SANDBOX_ROLE_DATA/serve" serve start --listen "unix://$SANDBOX_ROLE_DATA/serve/serve.sock" --worker-resource-socket "$SANDBOX_ROLE_DATA/worker.sock" --shutdown-grace 20; if test -n "$SANDBOX_WORKER_OVERLAY"; then set -- /usr/bin/nsenter --net="$SANDBOX_WORKER_NETWORK_NAMESPACE" -- "$@"; fi; exec "$@"'
 ExecStartPost=:/bin/sh -ec 'for i in $(seq 1 60); do if test -S "$SANDBOX_ROLE_DATA/serve/serve.sock"; then chgrp sandbox-platform "$SANDBOX_ROLE_DATA/serve/serve.sock"; chmod 0660 "$SANDBOX_ROLE_DATA/serve/serve.sock"; exit; fi; sleep 0.5; done; exit 1'
 UMask=0077
-Slice=smolvmdeep.slice
+Slice=system.slice
+OOMScoreAdjust=-900
 Restart=on-failure
 RestartSec=2s
 TimeoutStopSec=40s

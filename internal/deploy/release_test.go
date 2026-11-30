@@ -96,6 +96,30 @@ func TestManagedReleasePlanStagingAndImmutableRevision(t *testing.T) {
 	}
 }
 
+func TestWorkerVMIsolationUnitAndAdmissionFollowPinnedRelease(t *testing.T) {
+	config := exampleConfig(t)
+	worker := config.Targets[slices.IndexFunc(config.Targets, func(t Target) bool { return t.Role == Worker })]
+	_, release := writeManagedRelease(t)
+	ratio := 2.5
+	worker.Worker.Admission = &WorkerAdmission{MemoryOversubRatio: &ratio}
+	check := func(want string, expected bool) {
+		t.Helper()
+		findings := checkReleaseTarget(config, &release, worker)
+		found := slices.ContainsFunc(findings, func(f Finding) bool {
+			return f.Code == want && f.Subject == workerVMSlice
+		})
+		if found != expected {
+			t.Fatalf("finding %s=%t, want %t: %+v", want, found, expected, findings)
+		}
+	}
+	check("worker_admission_not_supported", true)
+	release.Roles[Worker] = append(release.Roles[Worker], ReleaseUnitPath(workerVMSlice))
+	check("worker_admission_not_supported", false)
+	check("release_unit_instance_required", true)
+	worker.Units = append(worker.Units, ManagedUnit{Name: workerVMSlice})
+	check("release_unit_instance_required", false)
+}
+
 func writeManagedRelease(t *testing.T) (ReleasePin, ReleaseManifest) {
 	t.Helper()
 	root := t.TempDir()

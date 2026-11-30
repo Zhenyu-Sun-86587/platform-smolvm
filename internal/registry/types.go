@@ -90,6 +90,11 @@ const (
 	PowerUnknown    PowerState = "unknown"
 )
 
+const (
+	ReasonPressureHibernate  = "pressure_hibernate"
+	ReasonOOMPressureEvicted = "oom_pressure_evicted"
+)
+
 type Binding struct {
 	WorkerID                string          `json:"worker_id"`
 	LocalInstanceID         string          `json:"-"`
@@ -129,6 +134,7 @@ type NativeObservation struct {
 	ForkStorage            *rt.ForkStorageEvidence
 	VerifiedRestore        bool
 	VerifiedStop           bool
+	PressureEvicted        bool
 	StopBarrier            *bool
 	HibernatedCapture      string
 }

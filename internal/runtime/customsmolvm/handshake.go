@@ -136,6 +136,9 @@ func exchange(ctx context.Context, client *http.Client, method, path string, pay
 		case http.StatusConflict:
 			code = "CONFLICT"
 		}
+		if detail.Code == "E_RESOURCE_PRESSURE" {
+			code = "RESOURCE_PRESSURE"
+		}
 		return &rt.Error{Code: code, Status: res.StatusCode, NativeCode: detail.Code, Message: fmt.Sprintf("Serve returned %s: %s", res.Status, detail.Error)}
 	}
 	if target == nil {

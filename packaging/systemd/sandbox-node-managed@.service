@@ -5,6 +5,7 @@ Requires=sandbox-worker-serve@%i.service
 
 [Service]
 Type=exec
+OOMScoreAdjust=-900
 User=sandbox-platform
 Group=sandbox-platform
 SupplementaryGroups=kvm

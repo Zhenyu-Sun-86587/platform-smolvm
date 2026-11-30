@@ -236,6 +236,39 @@ func request(id string) rt.NativeSubmission {
 	return rt.NativeSubmission{OperationID: id, Kind: rt.Wake, RequestDigest: testDigest, Expected: testRef}
 }
 
+type pressureRuntime struct {
+	*fakeRuntime
+}
+
+func (f pressureRuntime) SubmitNative(context.Context, rt.NativeSubmission) (rt.OperationReceipt, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sends++
+	return rt.OperationReceipt{}, &rt.Error{Code: "RESOURCE_PRESSURE", NativeCode: "E_RESOURCE_PRESSURE"}
+}
+
+func TestNodePressureRefusalIsProvenAbsentAndStableAcrossReplay(t *testing.T) {
+	ca := newTestCA(t)
+	controller, pin := ca.leaf(t, nodeproto.ControllerURI(testAuthority), x509.ExtKeyUsageClientAuth)
+	worker := pressureRuntime{fake("pressure-worker")}
+	node := testNode(t, ca, testAuthority, testRoute, worker, testJournal(t, filepath.Join(t.TempDir(), "journal"), testAuthority), controller, pin, nil)
+	adapter := node.client.Adapter(testRoute)
+	req := request("worker-pressure")
+	for range 2 {
+		if _, err := adapter.SubmitNative(t.Context(), req); !errors.Is(err, rt.ErrResourcePressure) || errors.Is(err, rt.ErrUncertain) {
+			t.Fatalf("expected definitive transient pressure through the authenticated Node: %v", err)
+		}
+	}
+	if _, err := adapter.QueryOperation(t.Context(), req.OperationID); !errors.Is(err, rt.ErrNotFound) {
+		t.Fatalf("refused request unexpectedly obtained a Worker operation: %v", err)
+	}
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	if worker.sends != 1 || worker.queries < 1 {
+		t.Fatalf("sent or verified wrong number of requests: sends=%d queries=%d", worker.sends, worker.queries)
+	}
+}
+
 func TestNodeReportsVerifiedKernelCowLaunchCapability(t *testing.T) {
 	ca := newTestCA(t)
 	controller, pin := ca.leaf(t, nodeproto.ControllerURI(testAuthority), x509.ExtKeyUsageClientAuth)

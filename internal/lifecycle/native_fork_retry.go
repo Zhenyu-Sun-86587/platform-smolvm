@@ -169,7 +169,9 @@ func (j *Job) rejectForkRetry(ctx context.Context, reason error) error {
 	intent.Receipt, intent.RetryRequested, intent.RetryFrom = intent.RetryFrom, false, nil
 	code := "NATIVE_FORK_RETRY_REFUSED"
 	var refusal *Failure
-	if errors.As(reason, &refusal) && refusal.Code == "CAPTURE_LOST" {
+	if errors.Is(reason, rt.ErrResourcePressure) {
+		code = "RESOURCE_PRESSURE"
+	} else if errors.As(reason, &refusal) && refusal.Code == "CAPTURE_LOST" {
 		code = refusal.Code
 	}
 	step := registry.TransitionRequest{Effect: j.Op.Effect, Result: j.Op.Result, Dispatch: JSON(j.Intent),

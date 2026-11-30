@@ -305,6 +305,9 @@ func (j *Job) finish(ctx context.Context, state string, r registry.TransitionReq
 	return err
 }
 func operationFailureCode(err error) string {
+	if errors.Is(err, rt.ErrResourcePressure) {
+		return "RESOURCE_PRESSURE"
+	}
 	code := "PRECONDITION_FAILED"
 	var re *rt.Error
 	if errors.As(err, &re) {
@@ -335,6 +338,9 @@ func (j *Job) fail(ctx context.Context, err error) error {
 		effect = registry.EffectPartial
 	}
 	fault := map[string]string{"code": operationFailureCode(err), "message": err.Error()}
+	if !unknown && errors.Is(err, rt.ErrResourcePressure) {
+		fault["retry"] = "after_precondition"
+	}
 	if errors.Is(err, rt.ErrVolumeRequiresStopped) {
 		fault["reason_code"] = "REQUIRES_STOPPED"
 	}

@@ -85,8 +85,12 @@ func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
 						})
 						continue
 					}
-					if status.Decision != nil && status.Decision.Stage == "completed" && (status.Power == "HIBERNATED" || status.Epoch > b.ExecutionEpoch) {
-						_ = e.projectAutoPower(ctx, b, adapter, status, status.Decision.ID, "")
+					if status.Decision != nil && status.Decision.ID != "" && status.Decision.Stage == "completed" &&
+						(status.Power == "HIBERNATED" || status.Power == "STOPPED" && status.StopReason == registry.ReasonOOMPressureEvicted ||
+							status.Power == "RUNNING" && status.Epoch > b.ExecutionEpoch) {
+						if err := e.projectAutoPower(ctx, b, adapter, status, status.Decision.ID, ""); err == nil {
+							continue
+						}
 					}
 					e.reportActivity(ctx, m, b, adapter, client, status, manager)
 				}

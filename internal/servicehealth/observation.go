@@ -14,6 +14,7 @@ import (
 
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/lifecycle"
+	"sandbox-platform/internal/placement"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/runtime/workerclient"
@@ -175,6 +176,7 @@ func Diagnose(stage string, err error) Observation {
 	var active *registry.ActiveOperationError
 	var failure *lifecycle.Failure
 	var fault *workerclient.Fault
+	var rejected *placement.Rejections
 	switch {
 	case errors.Is(err, auth.ErrUnauthenticated), errors.Is(err, auth.ErrForbidden), errors.Is(err, registry.ErrUnauthorized):
 		return Unavailable(stage, "AUTHORIZATION_REQUIRED")
@@ -188,7 +190,9 @@ func Diagnose(stage string, err error) Observation {
 		return obs
 	case errors.Is(err, registry.ErrMaintenance):
 		return Unavailable(stage, "MAINTENANCE")
-	case errors.As(err, &failure) && failure.Code == lifecycle.StatePointWakeFailed:
+	case errors.Is(err, rt.ErrResourcePressure), errors.As(err, &rejected) && rejected.Throttled():
+		return Unavailable(stage, "RESOURCE_PRESSURE")
+	case errors.As(err, &failure) && (failure.Code == lifecycle.StatePointWakeFailed || failure.Code == lifecycle.PressureEvictedStartRequired):
 		return Unavailable(stage, failure.Code)
 	case stage == StageWorkerUpstream:
 		return Unavailable(stage, upstreamReason(err))

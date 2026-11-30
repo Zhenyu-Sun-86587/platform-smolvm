@@ -325,6 +325,11 @@ func (s *Store) ObserveOwnedMachine(ctx context.Context, bindingID, operationID 
 	if err != nil {
 		return err
 	}
+	if observation.Native != nil && observation.Native.PressureEvicted {
+		if err := retirePressureExecution(ctx, tx, binding); err != nil {
+			return err
+		}
+	}
 	if changed {
 		if err := appendMachineEvent(ctx, tx, binding.MachineID, "", false); err != nil {
 			return err
@@ -406,13 +411,15 @@ func persistObservation(ctx context.Context, tx *sql.Tx, old Binding, o Observat
 			hibernated := native.PowerState == PowerHibernated && native.HibernatedCapture != "" &&
 				old.ExecutionEpoch > 0 && old.ExecutionRef() == ref
 			stopped := native.VerifiedStop && native.PowerState == PowerStopped &&
-				old.PowerState == PowerRunning && old.IncarnationID != "" && old.ExecutionRef() == ref
+				(old.PowerState == PowerRunning || native.PressureEvicted && old.PowerState == PowerStandby) &&
+				old.IncarnationID != "" && old.ExecutionRef() == ref
 			if o.ExpectedExecutionEpoch == nil || old.RuntimeBundleID == "" || ref.InstanceID == "" ||
 				(old.RuntimeInstanceObjectID != "" && old.RuntimeInstanceObjectID != ref.InstanceID) ||
 				(!initialStopped && (ref.IncarnationID == "" || ref.ExecutionEpoch < 1)) ||
 				(native.VerifiedLaunch && !initialStopped && !nextLaunch) ||
 				(native.VerifiedRestore && !nextRestore) ||
 				(native.VerifiedStop && !stopped) ||
+				(native.PressureEvicted && !stopped) ||
 				(!nextLaunch && !nextRestore && old.ExecutionEpoch > 0 && old.ExecutionRef() != ref) {
 				return false, ErrStaleObservation
 			}

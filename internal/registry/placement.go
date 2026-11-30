@@ -95,6 +95,18 @@ func workerPlacementRejection(ctx context.Context, tx *sql.Tx, worker workerPlac
 		now.Before(sample.oldestAt) || now.Sub(sample.oldestAt) > maxAge {
 		return workerSample{}, "budget_stale", nil
 	}
+	if err := sample.Budget.Validate(); err != nil {
+		return workerSample{}, "budget_invalid", nil
+	}
+	if p := sample.Budget.Pressure; p != nil {
+		if *sample.Budget.StorageAvailableBytes < *sample.Budget.StorageMinFreeBytes {
+			return sample, "physical_storage_floor", nil
+		}
+		if p.Level == placement.PressureHigh || p.Level == placement.PressureCritical {
+			return sample, "pressure_throttled", nil
+		}
+		return sample, "", nil
+	}
 	if sample.Pressure == nil {
 		return workerSample{}, "pressure_unknown", nil
 	}
@@ -135,10 +147,10 @@ func candidateRejection(req placement.Request, candidate placementCandidate, sam
 
 func placementAvailability(ctx context.Context, tx *sql.Tx, worker string, sample workerSample) (placement.Resources, error) {
 	available := sample.Budget.Capacity.Subtract(sample.Budget.Allocated)
-	// Physical pressure limits are independent of the admission budget, so a
-	// host reporting free physical resources cannot enlarge that budget.
-	available.MemoryMiB = min(available.MemoryMiB, sample.Pressure.AvailableMemoryMiB)
-	available.StorageBytes = min(available.StorageBytes, sample.Pressure.DiskFreeBytes)
+	if sample.Budget.Pressure == nil {
+		available.MemoryMiB = min(available.MemoryMiB, sample.Pressure.AvailableMemoryMiB)
+		available.StorageBytes = min(available.StorageBytes, sample.Pressure.DiskFreeBytes)
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT vcpus,memory_mib,storage_bytes,heavy_slots
 		FROM placement_reservations WHERE worker_id=? AND phase IN ('reserved_not_sent','dispatch_started','unknown','admitted')
 		UNION ALL SELECT vcpus,memory_mib,storage_bytes,0 FROM worker_access_wake_holds WHERE worker_id=? AND phase='unknown'`, worker, worker)
@@ -173,6 +185,88 @@ func afterPlacement(available, resources, headroom placement.Resources) (placeme
 	return available.Subtract(resources), ""
 }
 
+func overBudgetDimensions(want, available placement.Resources) []string {
+	var dimensions []string
+	if want.VCPUs > available.VCPUs {
+		dimensions = append(dimensions, "vcpu")
+	}
+	if want.MemoryMiB > available.MemoryMiB {
+		dimensions = append(dimensions, "memory")
+	}
+	if want.StorageBytes > available.StorageBytes {
+		dimensions = append(dimensions, "storage")
+	}
+	if want.HeavySlots > available.HeavySlots {
+		dimensions = append(dimensions, "heavy_slots")
+	}
+	return dimensions
+}
+
+func physicalPlacementRejection(b placement.Budget, available, resources, headroom placement.Resources) (string, []string) {
+	if b.Pressure == nil {
+		return "", nil
+	}
+	if headroom.StorageBytes > *b.StorageAvailableBytes-*b.StorageMinFreeBytes {
+		return "physical_storage_floor", []string{"storage"}
+	}
+	memory := *b.Pressure.HeadroomBytes / (1 << 20)
+	memoryOversubscribed := b.Capacity.MemoryMiB > b.Physical.MemoryMiB
+	if b.MemoryOversubscribed != nil {
+		memoryOversubscribed = *b.MemoryOversubscribed
+	}
+	if !memoryOversubscribed {
+		// Preserve full-request physical admission at 1:1. The logical delta
+		// represents local reservations outstanding after the Worker sample.
+		uncovered := b.Capacity.Subtract(b.Allocated).MemoryMiB - available.MemoryMiB
+		memory = max(0, memory-uncovered)
+		if resources.MemoryMiB > max(0, memory-headroom.MemoryMiB) {
+			return "physical_memory_headroom", []string{"memory"}
+		}
+	}
+	if headroom.MemoryMiB > memory {
+		return "physical_memory_headroom", []string{"memory"}
+	}
+	return "", nil
+}
+
+type placementRank struct {
+	measured, soft, cached bool
+	memory, disk           int64
+	score                  float64
+}
+
+func rankPlacement(sample workerSample, remaining placement.Resources, cached bool) placementRank {
+	b := sample.Budget
+	r := placementRank{score: placement.Score(b.Capacity, remaining), cached: cached}
+	if p := b.Pressure; p != nil {
+		r.measured, r.soft = true, p.Level == placement.PressureSoft
+		r.memory = *p.HeadroomBytes / (1 << 20)
+		r.disk = *b.StorageAvailableBytes - *b.StorageMinFreeBytes
+	} else {
+		r.memory, r.disk = sample.Pressure.AvailableMemoryMiB, sample.Pressure.DiskFreeBytes
+		free := b.Capacity.Subtract(b.Allocated)
+		r.score += 2 * placement.Score(b.Capacity, placement.Resources{
+			MemoryMiB: max(0, free.MemoryMiB-r.memory), StorageBytes: max(0, free.StorageBytes-r.disk),
+		})
+	}
+	return r
+}
+
+func (r placementRank) betterThan(other placementRank) bool {
+	switch {
+	case r.soft != other.soft:
+		return !r.soft
+	case r.measured != other.measured:
+		return r.measured
+	case r.measured && r.memory != other.memory:
+		return r.memory > other.memory
+	case r.measured && other.measured && r.disk != other.disk:
+		return r.disk > other.disk
+	default:
+		return r.score < other.score || r.score == other.score && r.cached && !other.cached
+	}
+}
+
 func selectPlacement(ctx context.Context, tx *sql.Tx, controlEpoch, kind string, req placement.Request, now time.Time) (rt.BundleRoute, error) {
 	if err := req.Validate(); err != nil {
 		return rt.BundleRoute{}, fmt.Errorf("%w: %s", ErrInvalid, err)
@@ -183,14 +277,26 @@ func selectPlacement(ctx context.Context, tx *sql.Tx, controlEpoch, kind string,
 	}
 	rejected := &placement.Rejections{}
 	var chosen rt.BundleRoute
-	var chosenScore float64
-	var chosenCached bool
+	var chosenRank placementRank
 	for _, worker := range workers {
 		sample, reason, err := workerPlacementRejection(ctx, tx, worker, controlEpoch, kind, req, now)
 		if err != nil {
 			return rt.BundleRoute{}, err
 		}
 		if reason != "" || len(worker.routes) == 0 {
+			if reason == "pressure_throttled" || reason == "physical_storage_floor" {
+				for _, candidate := range worker.routes {
+					r := placement.Rejection{WorkerID: worker.id, RuntimeInstanceID: candidate.route.InstanceID}
+					if _, r.Reason = candidateRejection(req, candidate, sample); r.Reason == "" {
+						r.Reason, r.PressureLevel = reason, sample.Budget.Pressure.Level
+						if reason == "physical_storage_floor" {
+							r.Dimensions = []string{"storage"}
+						}
+					}
+					rejected.Candidates = append(rejected.Candidates, r)
+				}
+				continue
+			}
 			if reason == "" {
 				reason = "runtime_missing"
 			}
@@ -202,6 +308,7 @@ func selectPlacement(ctx context.Context, tx *sql.Tx, controlEpoch, kind string,
 		for _, candidate := range worker.routes {
 			profile, reason := candidateRejection(req, candidate, sample)
 			var remaining placement.Resources
+			var dimensions []string
 			if reason == "" {
 				if !readAvailable {
 					available, err = placementAvailability(ctx, tx, worker.id, sample)
@@ -210,24 +317,29 @@ func selectPlacement(ctx context.Context, tx *sql.Tx, controlEpoch, kind string,
 					}
 					readAvailable = true
 				}
-				remaining, reason = afterPlacement(available, req.ResourcesFor(candidate.route.InstanceID), req.Headroom)
+				resources := req.ResourcesFor(candidate.route.InstanceID)
+				remaining, reason = afterPlacement(available, resources, req.Headroom)
+				switch reason {
+				case "":
+					reason, dimensions = physicalPlacementRejection(sample.Budget, available, resources, req.Headroom)
+				case "budget_headroom":
+					dimensions = overBudgetDimensions(req.Headroom, remaining)
+				case "budget_insufficient":
+					dimensions = overBudgetDimensions(resources, remaining)
+				case "heavy_slots_busy":
+					dimensions = []string{"heavy_slots"}
+				}
 			}
 			if reason != "" {
 				rejected.Candidates = append(rejected.Candidates, placement.Rejection{
-					WorkerID: worker.id, RuntimeInstanceID: candidate.route.InstanceID, Reason: reason,
+					WorkerID: worker.id, RuntimeInstanceID: candidate.route.InstanceID, Reason: reason, Dimensions: dimensions,
 				})
 				continue
 			}
-			capacity := sample.Budget.Capacity
-			budgetFree := capacity.Subtract(sample.Budget.Allocated)
-			pressurePenalty := placement.Score(capacity, placement.Resources{
-				MemoryMiB:    max(0, budgetFree.MemoryMiB-sample.Pressure.AvailableMemoryMiB),
-				StorageBytes: max(0, budgetFree.StorageBytes-sample.Pressure.DiskFreeBytes),
-			})
-			score := placement.Score(capacity, remaining) + 2*pressurePenalty
 			cached := req.ArtifactDigest != "" && slices.Contains(profile.CachedArtifacts, req.ArtifactDigest)
-			if chosen.InstanceID == "" || score < chosenScore || score == chosenScore && cached && !chosenCached {
-				chosen, chosenScore, chosenCached = candidate.route, score, cached
+			rank := rankPlacement(sample, remaining, cached)
+			if chosen.InstanceID == "" || rank.betterThan(chosenRank) {
+				chosen, chosenRank = candidate.route, rank
 			}
 		}
 	}

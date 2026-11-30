@@ -99,6 +99,7 @@ type WorkerProfile struct {
 	OverlayConfig       string                `yaml:"private_network_overlay_config,omitempty" json:"private_network_overlay_config,omitempty"`
 	SavedFilesUnit      string                `yaml:"saved_files_unit,omitempty" json:"saved_files_unit,omitempty"`
 	BucketStorage       *BucketStorageProfile `yaml:"bucket_storage,omitempty" json:"bucket_storage,omitempty"`
+	Admission           *WorkerAdmission      `yaml:"admission,omitempty" json:"admission,omitempty"`
 }
 
 type BucketStorageProfile struct {
@@ -266,6 +267,11 @@ func normalizeTarget(t *Target, config Config) error {
 		t.Worker = &worker
 		if err := validateWorker(worker); err != nil {
 			return err
+		}
+		if worker.Admission != nil {
+			if err := worker.Admission.validate(); err != nil {
+				return err
+			}
 		}
 	}
 	if err := t.validateRouteDomains(); err != nil {

@@ -67,6 +67,8 @@ targets:
         digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
       - name: 'sandbox-worker-serve@opt-sandbox\x2dplatform-.deploy\x2drole.env.service'
         digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      - name: smolvmdeep.slice
+        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
     runtime_bundle:
       digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
       state_reader_id: replace-with-exact-installed-reader
@@ -80,6 +82,18 @@ targets:
         path: /dev/disk/by-id/replace-with-existing-data-disk
         identity: by-id:wwn-replace-with-disk-wwn
         minimum_bytes: 1073741824
+      # Optional on a Worker Runtime that supports oversubscription. Omitted
+      # ratios are 1.0. Review and apply a new install_revision to change them.
+      # admission:
+      #   vcpu_oversub_ratio: 4.0
+      #   memory_oversub_ratio: 2.5
+      #   storage_oversub_ratio: 8.0
+      #   storage_min_free_bytes: 2147483648
+      #   storage_min_free_percent: 15
+      #   startup_ram_per_vm_mib: 64
+      #   control_reserve_mib: 64
+      #   tiered_pressure: true
+      #   pressure_wait_ms: 1500
       # For an enabled route domain, declare both existing files below.
       # network_namespace: /run/netns/replace-with-authorized-worker-namespace
       # private_network_overlay_config: /etc/sandbox-node/replace-with-overlay.json

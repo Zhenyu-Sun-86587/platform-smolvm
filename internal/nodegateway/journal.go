@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	_ "github.com/mattn/go-sqlite3"
 	"golang.org/x/sys/unix"
@@ -300,6 +301,17 @@ func (j *Journal) begin(ctx context.Context, id, step string, scope commandScope
 		}
 		if string(currentScope) != string(raw) || current.Digest != digest {
 			return entry, false, &nodeproto.Failure{Code: nodeproto.CodeConflict}
+		}
+		if current.Refusal == "E_RESOURCE_PRESSURE" && strings.HasPrefix(step, "retry:") {
+			if err := gateAllows(ctx, tx, requiredActive, blockedByDrain); err != nil {
+				return entry, false, err
+			}
+			// This refusal was proved against the original native revision.
+			// The same expected revision fences the next explicit attempt.
+			if _, err := tx.ExecContext(ctx, "UPDATE commands SET refusal=NULL WHERE operation_id=? AND step=?", id, step); err != nil {
+				return entry, false, err
+			}
+			return journalEntry{Scope: scope, Digest: digest}, true, tx.Commit()
 		}
 		return current, false, nil
 	}

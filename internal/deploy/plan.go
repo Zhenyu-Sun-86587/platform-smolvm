@@ -318,6 +318,15 @@ func checkReleaseTarget(config Config, release *ReleaseManifest, t Target) []Fin
 			add("release_unit_instance_required", required, "Configure the managed role unit instance for this target root.")
 		}
 	}
+	if t.Role == Worker {
+		hasSlice := slices.Contains(release.Roles[Worker], ReleaseUnitPath(workerVMSlice))
+		if hasSlice && !slices.Contains(t.UnitNames(), workerVMSlice) {
+			add("release_unit_instance_required", workerVMSlice, "Configure the managed VM slice from the pinned release.")
+		}
+		if !hasSlice && t.Worker.Admission != nil {
+			add("worker_admission_not_supported", workerVMSlice, "Worker admission settings require a pinned release with the managed VM slice.")
+		}
+	}
 	for _, unit := range t.Units {
 		template := path.Base(ReleaseUnitPath(unit.Name))
 		if strings.Contains(template, "@") && unit.Name != roleUnitName(template, t.Paths.Root) {

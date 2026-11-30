@@ -1,7 +1,8 @@
 [Unit]
 Description=Sandbox Platform managed Worker resource service
-After=network-online.target
+After=network-online.target smolvmdeep.slice
 Wants=network-online.target
+Requires=smolvmdeep.slice
 
 [Service]
 Type=exec
@@ -10,7 +11,8 @@ ExecStart=:/bin/sh -ec 'kvm_gid=$(getent group kvm | cut -d: -f3); test -n "$kvm
 ExecStartPost=:/bin/sh -ec 'for i in $(seq 1 60); do if test -S "$SANDBOX_ROLE_DATA/worker.sock" && test "$(stat -c %%U "$SANDBOX_ROLE_DATA/worker.sock")" = sandbox-platform; then chown root:kvm "$SANDBOX_ROLE_DATA/worker.sock"; exit; fi; sleep 0.5; done; exit 1'
 UMask=0077
 PrivateMounts=yes
-Slice=smolvmdeep.slice
+Slice=system.slice
+OOMScoreAdjust=-900
 Restart=on-failure
 RestartSec=2s
 TimeoutStopSec=60s

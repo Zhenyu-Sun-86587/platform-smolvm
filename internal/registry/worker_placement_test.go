@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -131,6 +132,70 @@ func TestPlacementSerializesAcceptAndHolds(t *testing.T) {
 	var spec map[string]any
 	if err := json.Unmarshal(machine.Spec, &spec); err != nil || spec["runtime_instance_id"] != "global-b" {
 		t.Fatalf("resolved create spec = %v, %v", spec, err)
+	}
+}
+
+func TestPlacementUsesBrokerPressureAndSeparatesPhysicalFromLogicalCapacity(t *testing.T) {
+	f := placementDB(t)
+	a, b := f.worker(t, "a"), f.worker(t, "b")
+	physical := placement.Resources{VCPUs: 4, MemoryMiB: 8192, StorageBytes: 1 << 30}
+	storageFloor, storageAvailable := int64(64<<20), int64(128<<20)
+	headroomA, headroomB := int64(1<<30), int64(512<<20)
+	enabled := true // The configured effective memory cap may be below physical.
+	for _, sample := range []*placement.Sample{&a, &b} {
+		sample.Budget.Physical = &physical
+		sample.Budget.StorageMinFreeBytes = &storageFloor
+		sample.Budget.StorageAvailableBytes = &storageAvailable
+		sample.Budget.MemoryOversubscribed = &enabled
+		sample.Pressure = nil
+	}
+	a.Budget.Pressure = &placement.WorkerPressure{Level: placement.PressureSoft, HeadroomBytes: &headroomA}
+	b.Budget.Pressure = &placement.WorkerPressure{Level: placement.PressureNormal, HeadroomBytes: &headroomB}
+	savePlacementSample(t, f.db, a)
+	savePlacementSample(t, f.db, b)
+	req := f.request("thin-disks")
+	req.Placement.Resources.StorageBytes = 2 << 30
+	op, _, err := f.db.Accept(t.Context(), req)
+	if err != nil || op.WorkerID != "b" {
+		t.Fatalf("normal Worker with thin storage and enough startup headroom = %s, %v", op.WorkerID, err)
+	}
+
+	a.Sequence, a.QueryNonce = 2, "query-2"
+	a.Budget.Pressure.Level = placement.PressureCritical
+	b.Sequence, b.QueryNonce = 2, "query-2"
+	diskFull := int64(32 << 20)
+	b.Budget.StorageAvailableBytes = &diskFull
+	savePlacementSample(t, f.db, a)
+	savePlacementSample(t, f.db, b)
+	_, _, err = f.db.Accept(t.Context(), f.request("blocked-resource"))
+	var rejected *placement.Rejections
+	if !errors.As(err, &rejected) || !rejected.Throttled() {
+		t.Fatalf("physical refusal: %v", err)
+	}
+	rejection := func(worker string) placement.Rejection {
+		t.Helper()
+		i := slices.IndexFunc(rejected.Candidates, func(r placement.Rejection) bool { return r.WorkerID == worker })
+		if i < 0 {
+			t.Fatalf("missing %s from %+v", worker, rejected.Candidates)
+		}
+		return rejected.Candidates[i]
+	}
+	if a, b := rejection("a"), rejection("b"); a.Reason != "pressure_throttled" || a.PressureLevel != placement.PressureCritical ||
+		b.Reason != "physical_storage_floor" || !slices.Equal(b.Dimensions, []string{"storage"}) {
+		t.Fatalf("physical refusal diagnostics: %+v", rejected.Candidates)
+	}
+
+	a.Sequence, a.QueryNonce = 3, "query-3"
+	a.Budget.Pressure.Level = placement.PressureNormal
+	savePlacementSample(t, f.db, a)
+	req = f.request("logical-cpu")
+	req.Placement.Resources.VCPUs = 9
+	_, _, err = f.db.Accept(t.Context(), req)
+	if !errors.As(err, &rejected) || rejected.Throttled() {
+		t.Fatalf("logical refusal diagnostics: %+v, %v", rejected, err)
+	}
+	if r := rejection("a"); r.Reason != "budget_insufficient" || !slices.Equal(r.Dimensions, []string{"vcpu"}) {
+		t.Fatalf("logical refusal diagnostics: %+v", r)
 	}
 }
 

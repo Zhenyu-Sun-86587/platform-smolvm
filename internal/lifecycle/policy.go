@@ -23,6 +23,7 @@ type WorkerLifecycleStatus struct {
 	Revision             int64           `json:"binding_revision"`
 	Applied              int64           `json:"applied_revision"`
 	Power                string          `json:"power"`
+	StopReason           string          `json:"stop_reason"`
 	Suspended            bool            `json:"controlled_suspended"`
 	Blockers             []string        `json:"blockers"`
 	Collectors           map[string]struct {
@@ -34,6 +35,7 @@ type WorkerLifecycleStatus struct {
 		Origin string `json:"origin"`
 		Kind   string `json:"kind"`
 		Stage  string `json:"stage"`
+		Reason string `json:"reason"`
 	} `json:"last_decision"`
 }
 
@@ -232,6 +234,7 @@ func (e *Engine) ObservePolicy(ctx context.Context, b registry.Binding, client p
 		Stage  string  `json:"stage"`
 		At     int64   `json:"occurred_at_ms"`
 		Error  *string `json:"error"`
+		Reason string  `json:"reason,omitempty"`
 	}
 	var page struct {
 		Events []event `json:"events"`

@@ -32,6 +32,10 @@ Use the printed identity for the Node route's `instance_id`. Keep that state dir
 
 For every selected unit, pin the release template's file digest. Derive the instance with `systemd-escape --path "$role_root/.deploy-role.env"`. The managed service templates are `sandbox-control@.service`, `sandbox-worker@.service`, `sandbox-worker-serve@.service`, `sandbox-node-managed@.service` and `sandbox-proxy@.service`. Declare the Worker kernel profile already booted inside the Worker VM and review the actual KVM, kernel, CPU, clock and existing disk probes. A Worker upgrade that requires a restart needs an idle Worker. Drain or migrate its workload before reviewing the plan.
 
+A Worker Runtime with oversubscription support accepts optional `worker.admission` settings in the managed configuration. The three ratios default to `1.0`. Ratio changes require a new installation revision and Worker restart. Logical allocation is tracked independently of physical disk free space and VM memory headroom. Set the disk floor for the catalog filesystem. With storage oversubscribed, the implicit floor is 15% of the filesystem. The original 1:1 behavior applies when the ratio is `1.0` and no floor is configured. The Worker pauses admission above normal pressure and can hibernate an eligible execution. An execution stopped under emergency pressure requires an explicit Start.
+
+Pin the release's `smolvmdeep.slice` on the Worker. The slice starts before the broker and limits transient Guest scopes to 75% of Worker VM memory using `MemoryMax`. The top-level `MemoryHigh` is unlimited. Broker and Serve run in `system.slice` so the Guest slice cap leaves memory for the control services.
+
 ```sh
 ./install.sh --managed plan --config deploy.yaml --observations observations.json --json > plan.json
 plan_digest=$(jq -er .plan_digest plan.json)

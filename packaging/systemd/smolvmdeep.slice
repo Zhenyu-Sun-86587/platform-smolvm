@@ -1,0 +1,10 @@
+[Unit]
+Description=Sandbox Platform managed virtual machines
+
+[Slice]
+MemoryAccounting=yes
+MemoryHigh=infinity
+MemoryMax=75%
+
+[Install]
+WantedBy=slices.target

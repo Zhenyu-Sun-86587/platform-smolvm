@@ -132,12 +132,13 @@ type Receipt struct {
 }
 
 var (
-	ErrNotFound    = errors.New("runtime object not found")
-	ErrUnavailable = errors.New("runtime unavailable")
-	ErrConflict    = errors.New("runtime conflict")
-	ErrInvalid     = errors.New("invalid runtime input")
-	ErrUnsupported = errors.New("unsupported runtime capability")
-	ErrUncertain   = errors.New("runtime effect unknown")
+	ErrNotFound         = errors.New("runtime object not found")
+	ErrUnavailable      = errors.New("runtime unavailable")
+	ErrConflict         = errors.New("runtime conflict")
+	ErrInvalid          = errors.New("invalid runtime input")
+	ErrUnsupported      = errors.New("unsupported runtime capability")
+	ErrUncertain        = errors.New("runtime effect unknown")
+	ErrResourcePressure = errors.New("Worker admission is temporarily throttled by resource pressure")
 )
 
 type Error struct {
@@ -173,6 +174,8 @@ func (err *Error) Is(target error) bool {
 		return err.Code == "NOT_SUPPORTED" || err.Code == "RUNTIME_VERSION_MISMATCH"
 	case ErrUncertain:
 		return err.Unknown
+	case ErrResourcePressure:
+		return err.Code == "RESOURCE_PRESSURE" || err.NativeCode == "E_RESOURCE_PRESSURE"
 	default:
 		return false
 	}

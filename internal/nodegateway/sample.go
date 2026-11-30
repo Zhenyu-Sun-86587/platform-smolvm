@@ -68,6 +68,20 @@ func hostPressure(diskFree int64) (*placement.Pressure, error) {
 	return &p, nil
 }
 
+func samplePressure(b placement.Budget) (*placement.Pressure, error) {
+	if b.Pressure == nil {
+		// Preserve the historical admission estimate for Workers that did not
+		// report real disk availability or VM slice memory headroom.
+		return hostPressure(b.Capacity.StorageBytes)
+	}
+	return &placement.Pressure{
+		AvailableMemoryMiB: *b.Pressure.HeadroomBytes / (1 << 20),
+		DiskFreeBytes:      *b.StorageAvailableBytes,
+		MemoryStalled:      b.Pressure.Level == placement.PressureHigh || b.Pressure.Level == placement.PressureCritical,
+		DiskStalled:        *b.StorageAvailableBytes < *b.StorageMinFreeBytes,
+	}, nil
+}
+
 func kvmReady() bool {
 	f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
 	if err != nil {
@@ -260,7 +274,7 @@ func (s *Server) collectSample(ctx context.Context, req nodeproto.SampleRequest,
 	if err = s.journal.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM commands WHERE refusal IS NULL AND (receipt IS NULL OR json_extract(receipt,'$.phase') NOT IN ('COMPLETED','ABORTED')))`).Scan(&sample.Budget.Allocated.HeavySlots); err != nil {
 		return reply, err
 	}
-	sample.Pressure, err = hostPressure(sample.Budget.Capacity.StorageBytes)
+	sample.Pressure, err = samplePressure(sample.Budget)
 	if err != nil {
 		return reply, err
 	}

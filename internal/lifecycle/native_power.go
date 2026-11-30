@@ -244,6 +244,8 @@ func nativeRefusal(err error) error {
 		code = "OPERATION_IN_PROGRESS"
 	case "E_RESOURCE_LIMIT":
 		code = "RESOURCE_LIMIT"
+	case "E_RESOURCE_PRESSURE":
+		return rt.ErrResourcePressure
 	case "E_PERMISSION_DENIED":
 		code = "PERMISSION_DENIED"
 	case "E_INVALID_REQUEST":

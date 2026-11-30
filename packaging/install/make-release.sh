@@ -37,7 +37,7 @@ from managed_evidence import EVIDENCE, SYSTEM_TEMPLATE
 
 role_units = {
     "control": ["sandbox-control@.service"],
-    "worker": ["sandbox-worker@.service", "sandbox-worker-serve@.service", "sandbox-node-managed@.service"],
+    "worker": ["sandbox-worker@.service", "sandbox-worker-serve@.service", "sandbox-node-managed@.service", "smolvmdeep.slice"],
     "proxy": ["sandbox-proxy@.service"],
 }
 compiled_commands = {

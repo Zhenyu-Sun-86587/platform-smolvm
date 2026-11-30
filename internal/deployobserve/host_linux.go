@@ -112,6 +112,9 @@ func observeUnit(ctx context.Context, dir, name string) Unit {
 		managedInfo, managedErr := os.Stat(path.Path)
 		fragmentInfo, fragmentErr := os.Stat(fragment)
 		switch {
+		// Older units referenced an implicit slice, which has no fragment.
+		// Its absence on disk is a normal create action in the managed upgrade.
+		case name == "smolvmdeep.slice" && unit.State == Missing && fragment == "" && dropIns == "":
 		case unit.State == Missing || (managedErr == nil && fragmentErr == nil && !os.SameFile(managedInfo, fragmentInfo)):
 			unit.Evidence = Evidence{Mismatch, "systemd loaded this unit from outside the managed unit path"}
 		case dropIns != "":

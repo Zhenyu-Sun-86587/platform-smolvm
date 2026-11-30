@@ -46,3 +46,16 @@ func TestWarmingRootsLeaveTimeForBudgetAndRotate(t *testing.T) {
 		t.Fatalf("only the ready root should be schedulable: %v, probe order %v", got, order)
 	}
 }
+
+func TestPhysicalWorkerPressureProjectsRealAvailabilityForLegacyController(t *testing.T) {
+	storage, floor, memory := int64(32<<20), int64(50<<20), int64(409<<20)
+	budget := placement.Budget{
+		Capacity:              placement.Resources{StorageBytes: 8 << 30},
+		StorageAvailableBytes: &storage, StorageMinFreeBytes: &floor,
+		Pressure: &placement.WorkerPressure{Level: placement.PressureHigh, HeadroomBytes: &memory},
+	}
+	got, err := samplePressure(budget)
+	if err != nil || got.DiskFreeBytes != storage || got.AvailableMemoryMiB != 409 || !got.MemoryStalled || !got.DiskStalled {
+		t.Fatalf("legacy pressure view %+v, %v", got, err)
+	}
+}

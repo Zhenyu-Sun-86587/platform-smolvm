@@ -151,6 +151,7 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	code, status := "INTERNAL", 500
 	var capability *rt.CapabilityError
 	var upstream *rt.Error
+	var rejected *placement.Rejections
 	switch {
 	case errors.As(err, &capability):
 		code, status = "CAPABILITY_UNKNOWN", 409
@@ -159,8 +160,13 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		}
 	case errors.Is(err, rt.ErrUncertain):
 		code, status = "OUTCOME_UNKNOWN", 409
+	case errors.Is(err, rt.ErrResourcePressure):
+		code, status = "RESOURCE_PRESSURE", http.StatusTooManyRequests
 	case errors.Is(err, placement.ErrNoCandidate):
 		code, status = "NO_ELIGIBLE_WORKER", 409
+		if errors.As(err, &rejected) && rejected.Throttled() {
+			code, status = "RESOURCE_PRESSURE", http.StatusTooManyRequests
+		}
 	case errors.Is(err, registry.ErrWorkerMaintenance):
 		code, status = "WORKER_MAINTENANCE", 409
 	case errors.Is(err, auth.ErrUnauthenticated), errors.Is(err, registry.ErrUnauthorized):
@@ -213,9 +219,12 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	id, _ := registry.NewID("req_")
 	detail := map[string]any{"request_id": id, "code": code, "message": msg, "effect": "none", "retry": "after_precondition"}
-	var rejected *placement.Rejections
 	if errors.As(err, &rejected) {
 		detail["candidates"] = rejected.Candidates
+	}
+	if code == "RESOURCE_PRESSURE" {
+		w.Header().Set("Retry-After", "1")
+		detail["retry"] = "same_key"
 	}
 	if capability != nil {
 		detail["capability"] = capability.Capability

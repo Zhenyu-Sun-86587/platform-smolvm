@@ -49,33 +49,52 @@ func (c Client) RecoverCatalog(ctx context.Context) error {
 }
 
 func (c Client) Budget(ctx context.Context) (placement.Budget, error) {
+	raw, _, err := c.call(ctx, request{Method: "QueryWorkerBudget"}, nil, nil)
+	if err != nil {
+		return placement.Budget{}, err
+	}
+	return decodeBudget(raw)
+}
+
+func decodeBudget(raw json.RawMessage) (placement.Budget, error) {
 	type vector struct {
 		VCPU    *int64 `json:"vcpus"`
 		Memory  *int64 `json:"memory_mib"`
 		Storage *int64 `json:"storage_bytes"`
 	}
-	var fields struct{ Capacity, Allocated vector }
+	var fields struct {
+		Capacity              vector                    `json:"capacity"`
+		Allocated             vector                    `json:"allocated"`
+		Physical              *vector                   `json:"physical"`
+		StorageAvailableBytes *int64                    `json:"storage_available_bytes"`
+		StorageMinFreeBytes   *int64                    `json:"storage_min_free_bytes"`
+		Pressure              *placement.WorkerPressure `json:"pressure"`
+		MemoryOversubscribed  *bool                     `json:"memory_oversubscribed"`
+	}
 	var b placement.Budget
-	raw, _, err := c.call(ctx, request{Method: "QueryWorkerBudget"}, nil, nil)
-	if err != nil {
+	if err := json.Unmarshal(raw, &fields); err != nil {
 		return b, err
 	}
-	if err = json.Unmarshal(raw, &fields); err != nil {
-		return b, err
-	}
-	for _, p := range []struct {
+	vectors := []struct {
 		v   vector
 		dst *placement.Resources
-	}{{fields.Capacity, &b.Capacity}, {fields.Allocated, &b.Allocated}} {
+	}{{fields.Capacity, &b.Capacity}, {fields.Allocated, &b.Allocated}}
+	if fields.Physical != nil {
+		b.Physical = &placement.Resources{}
+		vectors = append(vectors, struct {
+			v   vector
+			dst *placement.Resources
+		}{*fields.Physical, b.Physical})
+	}
+	for _, p := range vectors {
 		if p.v.VCPU == nil || p.v.Memory == nil || p.v.Storage == nil {
 			return b, errors.New("Worker budget is incomplete")
 		}
 		p.dst.VCPUs, p.dst.MemoryMiB, p.dst.StorageBytes = *p.v.VCPU, *p.v.Memory, *p.v.Storage
-		if !p.dst.Valid() {
-			return b, errors.New("invalid Worker budget")
-		}
 	}
-	return b, nil
+	b.StorageAvailableBytes, b.StorageMinFreeBytes, b.Pressure = fields.StorageAvailableBytes, fields.StorageMinFreeBytes, fields.Pressure
+	b.MemoryOversubscribed = fields.MemoryOversubscribed
+	return b, b.Validate()
 }
 
 type immutableBlock struct {

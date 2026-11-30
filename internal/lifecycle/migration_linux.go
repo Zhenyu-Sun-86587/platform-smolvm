@@ -473,6 +473,8 @@ func (d *migrationDriver) fail(ctx context.Context, cause error) error {
 	var detail *rt.Error
 	var bootFailure *Failure
 	switch {
+	case errors.Is(cause, rt.ErrResourcePressure):
+		code = "RESOURCE_PRESSURE"
 	case errors.As(cause, &detail) && detail.Code != "":
 		code = detail.Code
 	case errors.As(cause, &bootFailure):
@@ -497,7 +499,7 @@ func (d *migrationDriver) fail(ctx context.Context, cause error) error {
 		definite = definite || errors.Is(cause, rt.ErrConflict)
 		if fault != nil {
 			switch fault.Code {
-			case "E_RESOURCE_LIMIT", "E_IDEMPOTENCY_CONFLICT", "E_FENCE_UNPROVEN":
+			case "E_RESOURCE_LIMIT", "E_RESOURCE_PRESSURE", "E_IDEMPOTENCY_CONFLICT", "E_FENCE_UNPROVEN":
 				definite = true
 			}
 		}

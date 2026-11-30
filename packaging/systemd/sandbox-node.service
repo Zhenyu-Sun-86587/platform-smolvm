@@ -5,6 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=exec
+OOMScoreAdjust=-900
 User=sandbox-platform
 Group=sandbox-platform
 SupplementaryGroups=sandbox-control kvm
