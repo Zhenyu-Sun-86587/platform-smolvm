@@ -199,6 +199,56 @@ func TestPlacementUsesBrokerPressureAndSeparatesPhysicalFromLogicalCapacity(t *t
 	}
 }
 
+func TestPlacementMixedNodePressureCompatibility(t *testing.T) {
+	for _, legacyPressure := range []*placement.Pressure{
+		{AvailableMemoryMiB: 8 * 1024, DiskFreeBytes: 1 << 38, MemoryStalled: true, DiskStalled: true},
+		nil,
+	} {
+		name := "legacy_host_psi"
+		if legacyPressure == nil {
+			name = "no_legacy_telemetry"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := placementDB(t)
+			legacy, modern := f.worker(t, "legacy"), f.worker(t, "modern")
+			legacy.Pressure = legacyPressure
+			modern.Budget.Physical = &modern.Budget.Capacity
+			storage, floor, headroom := int64(1<<38), int64(64<<20), int64(8<<30)
+			modern.Budget.StorageAvailableBytes, modern.Budget.StorageMinFreeBytes = &storage, &floor
+			modern.Budget.Pressure = &placement.WorkerPressure{Level: placement.PressureHigh, HeadroomBytes: &headroom}
+			savePlacementSample(t, f.db, legacy)
+			savePlacementSample(t, f.db, modern)
+
+			op, _, err := f.db.Accept(t.Context(), f.request("legacy-fallback"))
+			if err != nil || op.WorkerID != legacy.WorkerID {
+				t.Fatalf("legacy Worker should supply its available logical capacity: %+v, %v", op, err)
+			}
+			req := f.request("modern-throttled")
+			req.Placement.Mode, req.Placement.WorkerID = placement.Pinned, modern.WorkerID
+			_, _, err = f.db.Accept(t.Context(), req)
+			var reasons *placement.Rejections
+			if !errors.As(err, &reasons) || !reasons.Throttled() || !slices.ContainsFunc(reasons.Candidates, func(r placement.Rejection) bool {
+				return r.WorkerID == modern.WorkerID && r.Reason == "pressure_throttled" && r.PressureLevel == placement.PressureHigh
+			}) {
+				t.Fatalf("current Worker pressure must throttle: %v", err)
+			}
+
+			modern.Sequence, modern.QueryNonce = 2, "query-2"
+			modern.Budget.Pressure.Level = placement.PressureNormal
+			savePlacementSample(t, f.db, modern)
+			op, _, err = f.db.Accept(t.Context(), f.request("modern-normal"))
+			if err != nil || op.WorkerID != modern.WorkerID {
+				t.Fatalf("normal measured Worker should be eligible: %+v, %v", op, err)
+			}
+
+			_, _, err = f.db.Accept(t.Context(), f.request("held-budget"))
+			if !errors.Is(err, placement.ErrNoCandidate) {
+				t.Fatalf("an accepted hold must still debit legacy and current budgets: %v", err)
+			}
+		})
+	}
+}
+
 func TestPlacementUnknownRechecksOriginalAndRequiresCausalBudget(t *testing.T) {
 	f := placementDB(t)
 	ctx := context.Background()

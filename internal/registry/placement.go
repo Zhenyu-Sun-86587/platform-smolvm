@@ -107,12 +107,9 @@ func workerPlacementRejection(ctx context.Context, tx *sql.Tx, worker workerPlac
 		}
 		return sample, "", nil
 	}
-	if sample.Pressure == nil {
-		return workerSample{}, "pressure_unknown", nil
-	}
-	if sample.Pressure.MemoryStalled || sample.Pressure.DiskStalled {
-		return workerSample{}, "worker_pressure", nil
-	}
+	// Historical Nodes report host-wide PSI, which includes workloads outside
+	// the Worker and cannot describe pressure in its VM slice. Their budget
+	// still limits admission, and their reported availability may reduce it.
 	return sample, "", nil
 }
 
@@ -147,7 +144,7 @@ func candidateRejection(req placement.Request, candidate placementCandidate, sam
 
 func placementAvailability(ctx context.Context, tx *sql.Tx, worker string, sample workerSample) (placement.Resources, error) {
 	available := sample.Budget.Capacity.Subtract(sample.Budget.Allocated)
-	if sample.Budget.Pressure == nil {
+	if sample.Budget.Pressure == nil && sample.Pressure != nil {
 		available.MemoryMiB = min(available.MemoryMiB, sample.Pressure.AvailableMemoryMiB)
 		available.StorageBytes = min(available.StorageBytes, sample.Pressure.DiskFreeBytes)
 	}
@@ -230,9 +227,9 @@ func physicalPlacementRejection(b placement.Budget, available, resources, headro
 }
 
 type placementRank struct {
-	measured, soft, cached bool
-	memory, disk           int64
-	score                  float64
+	measured, soft, stalled, cached bool
+	memory, disk                    int64
+	score                           float64
 }
 
 func rankPlacement(sample workerSample, remaining placement.Resources, cached bool) placementRank {
@@ -242,8 +239,9 @@ func rankPlacement(sample workerSample, remaining placement.Resources, cached bo
 		r.measured, r.soft = true, p.Level == placement.PressureSoft
 		r.memory = *p.HeadroomBytes / (1 << 20)
 		r.disk = *b.StorageAvailableBytes - *b.StorageMinFreeBytes
-	} else {
-		r.memory, r.disk = sample.Pressure.AvailableMemoryMiB, sample.Pressure.DiskFreeBytes
+	} else if p := sample.Pressure; p != nil {
+		r.stalled = p.MemoryStalled || p.DiskStalled
+		r.memory, r.disk = p.AvailableMemoryMiB, p.DiskFreeBytes
 		free := b.Capacity.Subtract(b.Allocated)
 		r.score += 2 * placement.Score(b.Capacity, placement.Resources{
 			MemoryMiB: max(0, free.MemoryMiB-r.memory), StorageBytes: max(0, free.StorageBytes-r.disk),
@@ -258,6 +256,8 @@ func (r placementRank) betterThan(other placementRank) bool {
 		return !r.soft
 	case r.measured != other.measured:
 		return r.measured
+	case r.stalled != other.stalled:
+		return !r.stalled
 	case r.measured && r.memory != other.memory:
 		return r.memory > other.memory
 	case r.measured && other.measured && r.disk != other.disk:
