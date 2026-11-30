@@ -509,8 +509,9 @@ printf '%s\n' "$id"`, "sandbox-warm-identity", intent.GoldenIdentity}, TimeoutSe
 		},
 		DesiredPower: "running", Result: JSON(map[string]any{"machine_id": j.Op.MachineID, "boot_mode": rt.BootSystem,
 			"execution_epoch": ref.ExecutionEpoch, "launch_path": "warm_pool",
-			"warm_guest_identity_ms": float64(identityElapsed.Microseconds()) / 1000,
-			"warm_ssh_sync_ms":       float64(time.Since(sshStarted).Microseconds()) / 1000})})
+			"selected_memory_fork_backend": receipt.Fork.SelectedMemoryForkBackend,
+			"warm_guest_identity_ms":       float64(identityElapsed.Microseconds()) / 1000,
+			"warm_ssh_sync_ms":             float64(time.Since(sshStarted).Microseconds()) / 1000})})
 }
 
 func (j *Job) fallbackWarmCreate(ctx context.Context, launcher rt.NativeLauncher) error {
