@@ -374,6 +374,7 @@ type MutationRequest struct {
 }
 
 type MutationResult struct {
-	Response      json.RawMessage
-	RetryResponse json.RawMessage
+	OperationChanged bool
+	Response         json.RawMessage
+	RetryResponse    json.RawMessage
 }

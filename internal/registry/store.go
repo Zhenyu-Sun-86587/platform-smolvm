@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -23,6 +24,38 @@ type Store struct {
 	writer *sql.DB
 	reader *sql.DB
 	lock   *os.File
+
+	operationMu      sync.Mutex
+	operationChanged chan struct{}
+}
+
+// OperationChanges returns a one-shot hint that an operation committed. Take
+// the channel before reading the durable operation or machine to avoid missing
+// a commit between the read and the wait. Unrelated operations can wake it.
+func (s *Store) OperationChanges() <-chan struct{} {
+	s.operationMu.Lock()
+	defer s.operationMu.Unlock()
+	if s.operationChanged == nil {
+		s.operationChanged = make(chan struct{})
+	}
+	return s.operationChanged
+}
+
+func (s *Store) signalOperationChange() {
+	s.operationMu.Lock()
+	defer s.operationMu.Unlock()
+	if s.operationChanged != nil {
+		close(s.operationChanged)
+		s.operationChanged = nil
+	}
+}
+
+func (s *Store) commitOperation(tx *sql.Tx) error {
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.signalOperationChange()
+	return nil
 }
 
 // Open takes the installation's process-wide writer lock before migrating or

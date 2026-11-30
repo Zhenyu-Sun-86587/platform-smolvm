@@ -38,10 +38,10 @@ func (s *Server) operationsRoutes() {
 				accepted, err := s.DB.RetrySnapshotTransferTx(ctx, tx, op.ID, version, func(ctx context.Context, tx *sql.Tx) error {
 					return snapshots.RetryTransfer(ctx, tx, op.ID)
 				})
-				return registry.MutationResult{Response: lifecycle.JSON(accepted)}, err
+				return registry.MutationResult{OperationChanged: true, Response: lifecycle.JSON(accepted)}, err
 			}
 			accepted, err := s.RetryNativeFork(ctx, tx, op, version)
-			return registry.MutationResult{Response: lifecycle.JSON(accepted)}, err
+			return registry.MutationResult{OperationChanged: true, Response: lifecycle.JSON(accepted)}, err
 		})
 		if err != nil {
 			return err
@@ -89,7 +89,7 @@ func (s *Server) operationsRoutes() {
 							}
 						}
 						updated, err := s.CancelNativeForkTx(ctx, tx, id, version)
-						return registry.MutationResult{Response: lifecycle.JSON(updated)}, err
+						return registry.MutationResult{OperationChanged: true, Response: lifecycle.JSON(updated)}, err
 					}
 					if registry.IsManagedAutomationSnapshot(op) {
 						var version int64
@@ -100,7 +100,7 @@ func (s *Server) operationsRoutes() {
 							}
 						}
 						updated, err := s.CancelManagedAutomationSnapshotTx(ctx, tx, id, version)
-						return registry.MutationResult{Response: lifecycle.JSON(updated)}, err
+						return registry.MutationResult{OperationChanged: true, Response: lifecycle.JSON(updated)}, err
 					}
 					if op.Kind == "wake" {
 						return registry.MutationResult{}, &lifecycle.Failure{Code: "OPERATION_IN_PROGRESS", Message: "shared wake remains owned by lifecycle worker"}
@@ -124,7 +124,7 @@ func (s *Server) operationsRoutes() {
 				if err != nil {
 					return registry.MutationResult{}, err
 				}
-				return registry.MutationResult{Response: lifecycle.JSON(updated)}, nil
+				return registry.MutationResult{OperationChanged: true, Response: lifecycle.JSON(updated)}, nil
 			})
 		})
 	}
