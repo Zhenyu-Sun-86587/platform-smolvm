@@ -31,6 +31,11 @@ type migrationPrecopier interface {
 	AbortPrecopy(context.Context, rt.MigrationTicket, *rt.MigrationReceipt)
 }
 
+type migrationSourceCleanup interface {
+	FinalizeMigrationSource(context.Context, rt.MigrationStepRequest) (rt.MigrationReceipt, error)
+	ReleaseMigrationBackup(context.Context, rt.MigrationTicket) error
+}
+
 type migrationAttachmentReader interface {
 	LookupAttachment(context.Context, wc.Execution) (wc.NetworkAttachment, error)
 }
@@ -85,6 +90,11 @@ func (e *Engine) driveMigration(ctx context.Context, op registry.Operation) erro
 		if next.Version <= op.Version || next.Terminal() || next.State == registry.RecoveryRequired {
 			return nil
 		}
+		// Yield after publishing availability. The reconciler can drive
+		// cleanup independently of the target-ready transition.
+		if next.Stage == registry.MigrationCleanupPending && op.Stage != next.Stage {
+			return nil
+		}
 		op = next
 	}
 	return nil
@@ -111,8 +121,15 @@ func (e *Engine) driveMigrationStep(ctx context.Context, op registry.Operation) 
 	// After the decision, all activation and repair use the committed target
 	// directly. The retired source is contacted only for final cleanup.
 	if record.Decision == "target" {
-		endpoint := record.Ticket.Target
+		// A persisted legacy finalize_source phase is already target-ready.
 		if record.Phase == rt.MigrationFinalizeSource {
+			return d.beginCleanup(ctx)
+		}
+		endpoint := record.Ticket.Target
+		if record.Phase == registry.MigrationCleanupPending {
+			if record.Evidence.CleanupRetryAt > time.Now().UnixMilli() {
+				return nil
+			}
 			endpoint = record.Ticket.Source
 		}
 		adapter, err := e.ForBinding(migrationBinding(endpoint))
@@ -175,6 +192,12 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 		} else if frozen {
 			// Leave the sealed reference to its TTL if the journal write
 			// returns an error after the commit outcome becomes uncertain.
+			return d.save(ctx, rt.MigrationPreflightTarget)
+		}
+		if d.record.Ticket.Mode == rt.MigrationLive && !d.record.Evidence.TargetMayExist {
+			// Preflight may leave fenced target resources. Register the
+			// abort obligation before the first call, even on old Workers.
+			d.record.Evidence.TargetMayExist = true
 			return d.save(ctx, rt.MigrationPreflightTarget)
 		}
 		if err := d.worker(ctx, rt.MigrationPreflightTarget); err != nil {
@@ -276,6 +299,8 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 				return d.fail(ctx, err)
 			}
 			next = migrationNetworkPublish
+		} else {
+			d.record.Evidence.Milestones.NetworkReady = d.record.Evidence.ActivatedAt
 		}
 		_, err := d.engine.DB.RecordMigrationActivation(ctx, d.op, next, d.record.Evidence)
 		if err == nil {
@@ -286,15 +311,15 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 		if err := d.verifyFreshGuest(ctx); err != nil {
 			return d.fail(ctx, err)
 		}
+		d.record.Evidence.Milestones.GuestReady = time.Now().UnixMilli()
 		return d.save(ctx, rt.MigrationFinalizeTarget)
 	case rt.MigrationFinalizeTarget:
-		return d.run(ctx, rt.MigrationFinalizeSource)
-	case rt.MigrationFinalizeSource:
-		if err := d.worker(ctx, rt.MigrationFinalizeSource); err != nil {
+		if err := d.worker(ctx, rt.MigrationFinalizeTarget); err != nil {
 			return d.fail(ctx, err)
 		}
-		_, err := d.engine.DB.UpdateMachineMigration(ctx, d.op, registry.MigrationCompleted, d.record.Evidence, registry.Succeeded, nil)
-		return err
+		return d.beginCleanup(ctx)
+	case registry.MigrationCleanupPending:
+		return d.cleanupSource(ctx)
 	case registry.MigrationAborting:
 		return d.abort(ctx)
 	default:
@@ -379,11 +404,42 @@ func (d *migrationDriver) transferToTarget(ctx context.Context, step string) err
 	return err
 }
 
-func (d *migrationDriver) run(ctx context.Context, next string) error {
-	if err := d.worker(ctx, d.record.Phase); err != nil {
-		return d.fail(ctx, err)
+func (d *migrationDriver) beginCleanup(ctx context.Context) error {
+	d.record.Evidence.Milestones.CleanupPending = time.Now().UnixMilli()
+	return d.save(ctx, registry.MigrationCleanupPending)
+}
+
+func (d *migrationDriver) cleanupSource(ctx context.Context) error {
+	evidence := &d.record.Evidence
+	cleanup, split := d.source.(migrationSourceCleanup)
+	if evidence.Milestones.SourceFinalized == 0 {
+		if err := d.worker(ctx, rt.MigrationFinalizeSource); err != nil {
+			return d.fail(ctx, err)
+		}
+		evidence.Milestones.SourceFinalized = time.Now().UnixMilli()
+		if !split {
+			// The legacy control call combines Worker finalization and
+			// successful backup release in a single receipt.
+			evidence.Milestones.BackupReleased = evidence.Milestones.SourceFinalized
+		}
+		if split {
+			evidence.CleanupError, evidence.CleanupRetryAt, evidence.CleanupAttempts = nil, 0, 0
+			return d.save(ctx, registry.MigrationCleanupPending)
+		}
 	}
-	return d.save(ctx, next)
+	if evidence.Milestones.BackupReleased == 0 {
+		if !split {
+			return d.fail(ctx, rt.ErrUnsupported)
+		}
+		if err := cleanup.ReleaseMigrationBackup(ctx, d.record.Ticket); err != nil {
+			return d.fail(ctx, err)
+		}
+		evidence.Milestones.BackupReleased = time.Now().UnixMilli()
+	}
+	evidence.Milestones.Completed = time.Now().UnixMilli()
+	evidence.CleanupError, evidence.CleanupRetryAt, evidence.CleanupAttempts = nil, 0, 0
+	_, err := d.engine.DB.UpdateMachineMigration(ctx, d.op, registry.MigrationCompleted, *evidence, registry.Succeeded, nil)
+	return err
 }
 
 func (d *migrationDriver) worker(ctx context.Context, step string) error {
@@ -410,7 +466,11 @@ func (d *migrationDriver) worker(ctx context.Context, step string) error {
 	if control == nil {
 		control = endpoint.(rt.MigrationControl)
 	}
-	out, err := control.MigrationStep(ctx, request)
+	execute := control.MigrationStep
+	if cleanup, ok := endpoint.(migrationSourceCleanup); ok && step == rt.MigrationFinalizeSource {
+		execute = cleanup.FinalizeMigrationSource
+	}
+	out, err := execute(ctx, request)
 	if err != nil {
 		var fault *wc.Fault
 		if errors.As(err, &fault) && fault.Code == "E_OPERATION_IN_PROGRESS" && fault.OperationChange != nil &&
@@ -460,6 +520,14 @@ func (d *migrationDriver) fail(ctx context.Context, cause error) error {
 		code = "RUNTIME_UNAVAILABLE"
 	}
 	failure := JSON(map[string]string{"code": code, "message": cause.Error()})
+	if d.record.Phase == registry.MigrationCleanupPending {
+		evidence := &d.record.Evidence
+		evidence.CleanupAttempts = min(evidence.CleanupAttempts+1, 7)
+		delay := min(time.Duration(1<<(evidence.CleanupAttempts-1))*time.Second, time.Minute)
+		evidence.CleanupRetryAt = time.Now().Add(delay).UnixMilli()
+		evidence.CleanupError = failure
+		return d.save(ctx, registry.MigrationCleanupPending)
+	}
 	m := d.record
 	if m.Decision != "target" && !m.Evidence.SourceMayBeHeld && !m.Evidence.TargetMayExist {
 		_, err := d.engine.DB.UpdateMachineMigration(ctx, d.op, registry.MigrationAborted, m.Evidence, registry.Failed, failure)
@@ -470,8 +538,8 @@ func (d *migrationDriver) fail(ctx context.Context, cause error) error {
 	}
 	definite := !errors.Is(cause, rt.ErrUncertain) &&
 		(errors.Is(cause, rt.ErrUnsupported) || errors.Is(cause, rt.ErrInvalid) || errors.Is(cause, registry.ErrConflict))
-	if m.Phase == rt.MigrationPrewarmTarget {
-		definite = definite || errors.Is(cause, rt.ErrConflict)
+	if m.Phase == rt.MigrationPrewarmTarget || m.Phase == rt.MigrationPreflightTarget {
+		definite = definite || errors.Is(cause, rt.ErrConflict) || errors.Is(cause, rt.ErrResourcePressure)
 		if fault != nil {
 			switch fault.Code {
 			case "E_RESOURCE_LIMIT", "E_RESOURCE_PRESSURE", "E_IDEMPOTENCY_CONFLICT", "E_FENCE_UNPROVEN":

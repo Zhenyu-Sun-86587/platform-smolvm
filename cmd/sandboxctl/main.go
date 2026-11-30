@@ -369,6 +369,10 @@ func (c *client) intent(ctx context.Context, rev int64) (http.Header, error) {
 }
 
 func (c *client) mutation(cmd *cobra.Command, method, path string, payload any, rev int64) error {
+	return c.mutationUntil(cmd, method, path, payload, rev, nil)
+}
+
+func (c *client) mutationUntil(cmd *cobra.Command, method, path string, payload any, rev int64, ready func(operation) bool) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -382,10 +386,14 @@ func (c *client) mutation(cmd *cobra.Command, method, path string, payload any, 
 		ExpectedGeneration int64 `json:"expected_generation"`
 	}
 	_ = json.Unmarshal(raw, &request)
-	return c.write(cmd, method, path, bytes.NewReader(raw), headers, request.ExpectedGeneration)
+	return c.writeUntil(cmd, method, path, bytes.NewReader(raw), headers, request.ExpectedGeneration, ready)
 }
 
 func (c *client) write(cmd *cobra.Command, method, path string, body io.Reader, headers http.Header, generation int64) error {
+	return c.writeUntil(cmd, method, path, body, headers, generation, nil)
+}
+
+func (c *client) writeUntil(cmd *cobra.Command, method, path string, body io.Reader, headers http.Header, generation int64, ready func(operation) bool) error {
 	resp, err := c.request(cmd.Context(), method, path, body, headers)
 	if err != nil {
 		return c.mutationError(cmd, method, path, headers, generation, err)
@@ -410,11 +418,11 @@ func (c *client) write(cmd *cobra.Command, method, path string, body io.Reader, 
 			c.refreshAliasesAfterOperation(cmd, op)
 			return nil
 		}
-		if !c.noWait {
+		if !c.noWait && (ready == nil || !ready(op)) {
 			if !c.jsonOutput {
 				fmt.Fprintf(cmd.ErrOrStderr(), "Observing operation %s\n", op.ID)
 			}
-			return c.waitOperation(cmd, op.ID, op.Effect)
+			return c.waitOperationUntil(cmd, op.ID, op.Effect, ready)
 		}
 	}
 	return c.print(cmd, raw)
@@ -496,6 +504,10 @@ func (c *client) wait(cmd *cobra.Command, id string) error {
 }
 
 func (c *client) waitOperation(cmd *cobra.Command, id, effect string) error {
+	return c.waitOperationUntil(cmd, id, effect, nil)
+}
+
+func (c *client) waitOperationUntil(cmd *cobra.Command, id, effect string, ready func(operation) bool) error {
 	ctx, cancel := context.WithTimeout(cmd.Context(), c.waitTimeout)
 	defer cancel()
 	ticker := time.NewTicker(350 * time.Millisecond)
@@ -515,6 +527,9 @@ func (c *client) waitOperation(cmd *cobra.Command, id, effect string) error {
 		effect = op.Effect
 		if op.terminal() {
 			return c.operationResult(cmd, raw, op)
+		}
+		if ready != nil && ready(op) {
+			return c.print(cmd, raw)
 		}
 		select {
 		case <-ctx.Done():

@@ -157,7 +157,7 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 		if m.CurrentBinding == nil || m.CurrentBinding.ID != b.ID || m.DeletedAt != nil {
 			return none, nil, registry.ErrGeneration
 		}
-		if err := e.DB.CheckMigrationAccess(ctx, m.ID); err != nil {
+		if err := e.DB.CheckMigrationBindingAccess(ctx, *m.CurrentBinding); err != nil {
 			return none, nil, err
 		}
 		b = *m.CurrentBinding

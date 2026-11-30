@@ -16,13 +16,14 @@ import (
 )
 
 const (
-	MigrationPreparing    = "preparing"
-	MigrationSourceFenced = "source_fenced"
-	MigrationCommitted    = "committed"
-	MigrationActivating   = "activating"
-	MigrationCompleted    = "completed"
-	MigrationAborting     = "aborting"
-	MigrationAborted      = "aborted"
+	MigrationPreparing      = "preparing"
+	MigrationSourceFenced   = "source_fenced"
+	MigrationCommitted      = "committed"
+	MigrationActivating     = "activating"
+	MigrationCleanupPending = "cleanup_pending"
+	MigrationCompleted      = "completed"
+	MigrationAborting       = "aborting"
+	MigrationAborted        = "aborted"
 )
 
 type MigrationInput struct {
@@ -43,6 +44,10 @@ type MigrationEvidence struct {
 	TargetMayExist  bool                           `json:"target_may_exist,omitempty"`
 	HoldStarted     int64                          `json:"hold_started_unix_ms,omitempty"`
 	ActivatedAt     int64                          `json:"activated_at_unix_ms,omitempty"`
+	Milestones      MigrationMilestones            `json:"milestones,omitzero"`
+	CleanupAttempts int                            `json:"cleanup_attempts,omitempty"`
+	CleanupRetryAt  int64                          `json:"cleanup_retry_at_unix_ms,omitempty"`
+	CleanupError    json.RawMessage                `json:"cleanup_error,omitempty"`
 	Connection      string                         `json:"connections,omitempty"`
 	Precopy         json.RawMessage                `json:"precopy,omitempty"`
 }
@@ -60,6 +65,18 @@ type MachineMigration struct {
 	Evidence        MigrationEvidence
 }
 
+// MigrationMilestones records Unix milliseconds at which Platform observed
+// each durable boundary. Unobserved milestones are omitted.
+type MigrationMilestones struct {
+	Activated       int64 `json:"activated,omitempty"`
+	GuestReady      int64 `json:"guest_ready,omitempty"`
+	NetworkReady    int64 `json:"network_ready,omitempty"`
+	CleanupPending  int64 `json:"cleanup_pending,omitempty"`
+	SourceFinalized int64 `json:"source_finalized,omitempty"`
+	BackupReleased  int64 `json:"backup_released,omitempty"`
+	Completed       int64 `json:"completed,omitempty"`
+}
+
 type MigrationStatus struct {
 	ID                 string                   `json:"migration_id"`
 	MachineID          string                   `json:"machine_id"`
@@ -75,6 +92,11 @@ type MigrationStatus struct {
 	CaptureID          string                   `json:"capture_id,omitempty"`
 	ManifestDigest     string                   `json:"manifest_digest,omitempty"`
 	PauseMS            *int64                   `json:"pause_ms,omitempty"`
+	TargetAvailable    bool                     `json:"target_available"`
+	Milestones         MigrationMilestones      `json:"milestones,omitzero"`
+	TargetAvailableMS  *int64                   `json:"target_available_ms,omitempty"`
+	CleanupCompletedMS *int64                   `json:"cleanup_completed_ms,omitempty"`
+	CleanupError       json.RawMessage          `json:"cleanup_error,omitempty"`
 	Connections        string                   `json:"connections"`
 	BootEnvironment    *rt.BootEnvironmentProof `json:"boot_environment,omitempty"`
 	Precopy            json.RawMessage          `json:"precopy,omitempty"`
@@ -88,12 +110,24 @@ func (m MachineMigration) Status(op Operation) MigrationStatus {
 		value := m.Evidence.ActivatedAt - m.Evidence.HoldStarted
 		pause = &value
 	}
+	milestones := m.Evidence.Milestones
+	milestones.Activated = m.Evidence.ActivatedAt
+	elapsed := func(at int64) *int64 {
+		if op.CreatedAt.IsZero() || at < op.CreatedAt.UnixMilli() || at == 0 {
+			return nil
+		}
+		ms := at - op.CreatedAt.UnixMilli()
+		return &ms
+	}
 	return MigrationStatus{
 		ID: m.Ticket.ID, MachineID: m.Ticket.MachineID, Mode: m.Ticket.Mode,
 		SourceWorkerID: m.Ticket.Source.WorkerID, TargetWorkerID: m.Ticket.Target.WorkerID,
 		ExpectedOwnerEpoch: m.Ticket.Source.OwnerEpoch, TargetOwnerEpoch: m.Ticket.Target.OwnerEpoch,
 		Phase: m.Phase, State: op.State, Decision: m.Decision, CancelRequested: m.CancelRequested, CaptureID: hold.CaptureID,
 		ManifestDigest: hold.ManifestDigest, PauseMS: pause, Connections: m.Evidence.Connection, BootEnvironment: m.Evidence.BootApplied,
+		TargetAvailable: m.Decision == "target" && oneOf(m.Phase, MigrationCleanupPending, MigrationCompleted),
+		Milestones:      milestones, TargetAvailableMS: elapsed(milestones.CleanupPending),
+		CleanupCompletedMS: elapsed(milestones.Completed), CleanupError: m.Evidence.CleanupError,
 		Precopy: m.Evidence.Precopy, Error: op.Error,
 	}
 }
@@ -353,7 +387,7 @@ func checkMigrationOperator(ctx context.Context, tx *sql.Tx, op Operation, m Mac
 func writeMigrationOperation(ctx context.Context, tx *sql.Tx, op Operation, m MachineMigration, state, effect string, fault json.RawMessage) (Operation, error) {
 	op.State, op.Stage, op.Effect, op.Error = state, m.Phase, effect, fault
 	op.UpdatedAt = time.Now().UTC()
-	if op.Terminal() {
+	if op.Terminal() || m.Evidence.ActivatedAt > 0 {
 		op.Result, _ = json.Marshal(m.Status(op))
 	}
 	op.Dispatch, _ = json.Marshal(map[string]string{"migration_id": m.Ticket.ID, "ticket_digest": m.Ticket.Digest(), "stage": m.Phase})
@@ -394,6 +428,21 @@ func (s *Store) UpdateMachineMigration(ctx context.Context, op Operation, phase 
 		(oneOf(state, Failed, Cancelled) && (m.Decision == "target" || phase != MigrationAborted)) ||
 		(state == Cancelled && !m.CancelRequested) {
 		return Operation{}, ErrOperationState
+	}
+	if phase == MigrationCleanupPending || phase == MigrationCompleted {
+		activation := rt.MigrationStepRequest{Ticket: m.Ticket, Step: rt.MigrationActivateTarget}
+		targetFinalized := rt.MigrationStepRequest{Ticket: m.Ticket, Step: rt.MigrationFinalizeTarget}
+		sourceFinalized := rt.MigrationStepRequest{Ticket: m.Ticket, Step: rt.MigrationFinalizeSource}
+		if m.Decision != "target" || !activation.Matches(evidence.Receipts[activation.Step]) ||
+			!targetFinalized.Matches(evidence.Receipts[targetFinalized.Step]) ||
+			phase == MigrationCleanupPending && (!oneOf(m.Phase, rt.MigrationFinalizeTarget, rt.MigrationFinalizeSource, MigrationCleanupPending) ||
+				state != Observing || evidence.Milestones.CleanupPending == 0) ||
+			phase == MigrationCompleted && (m.Phase != MigrationCleanupPending ||
+				!sourceFinalized.Matches(evidence.Receipts[sourceFinalized.Step]) ||
+				evidence.Milestones.SourceFinalized == 0 || evidence.Milestones.BackupReleased == 0 ||
+				evidence.Milestones.Completed == 0) {
+			return Operation{}, ErrOperationState
+		}
 	}
 	m.Phase, m.Evidence = phase, evidence
 	if phase == MigrationAborted {
@@ -698,10 +747,15 @@ func (s *Store) RecordMigrationActivation(ctx context.Context, op Operation, pha
 	return updated, s.commitOperation(tx, updated.Terminal())
 }
 
-func checkMigrationAccess(ctx context.Context, db queryer, machine string) error {
+func checkMigrationAccess(ctx context.Context, db queryer, machine, binding string) error {
 	var active string
 	err := db.QueryRowContext(ctx, `SELECT o.id FROM operation_locks l JOIN operations o ON o.id=l.operation_id
-		WHERE l.machine_id=? AND o.kind=?`, machine, rt.MigrateMachine).Scan(&active)
+		LEFT JOIN machine_migrations j ON j.operation_id=o.id JOIN machines m ON m.id=l.machine_id
+		WHERE l.machine_id=? AND o.kind=?
+			AND NOT COALESCE((j.phase=? AND j.decision='target' AND m.current_binding_id IS j.target_binding_id AND m.worker_id=j.target_worker_id
+				AND m.binding_generation=j.target_generation AND m.migration_owner_epoch IS j.target_owner_epoch
+				AND (?='' OR j.target_binding_id=?)), 0)`,
+		machine, rt.MigrateMachine, MigrationCleanupPending, binding, binding).Scan(&active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -711,10 +765,14 @@ func checkMigrationAccess(ctx context.Context, db queryer, machine string) error
 	return &ActiveOperationError{MachineID: machine, OperationID: active}
 }
 
-// CheckMigrationAccess excludes new gateway wake demands from a migration's
-// binding lock before the Worker can receive any wake or connection authority.
+// CheckMigrationAccess holds new gateway wakes until the exact committed
+// target is usable. The lifecycle lock remains until retired-source cleanup.
 func (s *Store) CheckMigrationAccess(ctx context.Context, machine string) error {
-	return checkMigrationAccess(ctx, s.reader, machine)
+	return checkMigrationAccess(ctx, s.reader, machine, "")
+}
+
+func (s *Store) CheckMigrationBindingAccess(ctx context.Context, binding Binding) error {
+	return checkMigrationAccess(ctx, s.reader, binding.MachineID, binding.ID)
 }
 
 func (s *Store) RegisterConnectionActivity(ctx context.Context, binding Binding, id, principal, execution, session string) error {
@@ -723,11 +781,12 @@ func (s *Store) RegisterConnectionActivity(ctx context.Context, binding Binding,
 		return err
 	}
 	defer tx.Rollback()
-	if err := checkMigrationAccess(ctx, tx, binding.MachineID); err != nil {
+	if err := checkMigrationAccess(ctx, tx, binding.MachineID, binding.ID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO connection_activity(id,binding_id,principal,execution_json,owner_session)
-		VALUES(?,?,?,?,?)`, id, binding.ID, principal, execution, session); err != nil {
+	if err := migrationRequiredOne(tx.ExecContext(ctx, `INSERT INTO connection_activity(id,binding_id,principal,execution_json,owner_session)
+		SELECT ?,?,?,?,? FROM machines WHERE id=? AND current_binding_id=? AND binding_generation=? AND deleted_at IS NULL`,
+		id, binding.ID, principal, execution, session, binding.MachineID, binding.ID, binding.Generation)); err != nil {
 		return err
 	}
 	return tx.Commit()

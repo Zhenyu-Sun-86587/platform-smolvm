@@ -27,6 +27,7 @@ type migrationFixture struct {
 	source, target *migrationTestWorker
 	op             registry.Operation
 	ctx            context.Context
+	dbFile         string
 }
 
 type migrationTestWorker struct {
@@ -78,7 +79,8 @@ func (w *migrationTestWorker) MigrationStep(_ context.Context, in rt.MigrationSt
 func newMigrationFixture(t *testing.T, mode, power string) migrationFixture {
 	t.Helper()
 	ctx := context.Background()
-	db, err := registry.Open(ctx, filepath.Join(t.TempDir(), "migration.db"))
+	dbFile := filepath.Join(t.TempDir(), "migration.db")
+	db, err := registry.Open(ctx, dbFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +143,7 @@ func newMigrationFixture(t *testing.T, mode, power string) migrationFixture {
 	if err == nil {
 		t.Fatal("direct Worker owner change bypassed the migration journal")
 	}
-	return migrationFixture{engine: engine, source: src, target: dst, op: op, ctx: ctx}
+	return migrationFixture{engine: engine, source: src, target: dst, op: op, ctx: ctx, dbFile: dbFile}
 }
 
 func (f migrationFixture) runTo(t *testing.T, stage string) registry.Operation {
@@ -278,7 +280,7 @@ func TestMigrationReleasesSourcePlacementAfterFinalReceipt(t *testing.T) {
 			FROM operations WHERE id=?`, launchID, f.op.ID, launchID); err != nil {
 		t.Fatal(err)
 	}
-	f.runTo(t, rt.MigrationFinalizeSource)
+	f.runTo(t, registry.MigrationCleanupPending)
 	enrollment := registry.WorkerEnrollment{WorkerID: f.source.id, Generation: 1,
 		Authority: f.op.ControlEpoch, CertificateFingerprint: "migration-test"}
 	if err := db.EnrollWorker(f.ctx, enrollment); err != nil {
@@ -469,9 +471,13 @@ func TestMigrationDrainsDurableStepsAndYieldsOnPendingWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	op, err = f.engine.DB.GetOperation(f.ctx, f.op.ID)
-	if err != nil || op.State != registry.Succeeded {
-		t.Fatalf("remaining committed stages did not drain: %+v, %v", op, err)
+	if err != nil || op.Stage != registry.MigrationCleanupPending || !slices.Contains(*f.source.steps, rt.MigrationFinalizeTarget) {
+		t.Fatalf("committed stages did not yield at target availability: %s/%s, %v", op.State, op.Stage, err)
 	}
+	if slices.Contains(*f.source.steps, rt.MigrationFinalizeSource) {
+		t.Fatal("source finalizer ran in the target-ready scheduling turn")
+	}
+	f.runTo(t, registry.Succeeded)
 }
 
 func TestMigrationDoesNotDispatchTheNextPhaseInMaintenance(t *testing.T) {
@@ -803,5 +809,175 @@ func TestMachineMigrationColdBootDeliverySurvivesActivationReplyLoss(t *testing.
 	}
 	if _, err := sealed.New(f.engine.Config.StateDir).OpenBootEnvironment(held.Evidence.BootEnvironment.Material, time.Now()); err == nil {
 		t.Fatal("completed boot retained sealed delivery")
+	}
+}
+
+type splitCleanupWorker struct {
+	*migrationTestWorker
+	release func(context.Context, rt.MigrationTicket) error
+}
+
+func (w *splitCleanupWorker) FinalizeMigrationSource(ctx context.Context, in rt.MigrationStepRequest) (rt.MigrationReceipt, error) {
+	return w.MigrationStep(ctx, in)
+}
+
+func (w *splitCleanupWorker) ReleaseMigrationBackup(ctx context.Context, ticket rt.MigrationTicket) error {
+	return w.release(ctx, ticket)
+}
+
+func TestMigrationTargetAvailableWhileSourceCleanupReplays(t *testing.T) {
+	f := newMigrationFixture(t, rt.MigrationLive, "running")
+	db := f.engine.DB
+	var backupAttempts int
+	source := &splitCleanupWorker{migrationTestWorker: f.source, release: func(_ context.Context, ticket rt.MigrationTicket) error {
+		backupAttempts++
+		if ticket.ID != f.op.ID || ticket.Digest() != f.source.ticket {
+			t.Fatalf("cleanup used a different migration ticket: %+v", ticket)
+		}
+		if backupAttempts == 1 {
+			return rt.ErrUnavailable
+		}
+		return nil
+	}}
+	route := func(worker string) rt.BundleRoute {
+		return rt.BundleRoute{WorkerID: worker, InstanceID: worker + "-route", LocalInstanceID: "local", BundleID: "bundle"}
+	}
+	resolver := rt.NewResolver(source, map[rt.BundleRoute]rt.Adapter{route(f.source.id): source, route(f.target.id): f.target})
+	f.engine = New(db, resolver, config.Config{})
+	ready := f.runTo(t, registry.MigrationCleanupPending)
+	var status registry.MigrationStatus
+	if err := json.Unmarshal(ready.Result, &status); err != nil {
+		t.Fatal(err)
+	}
+	milestones := status.Milestones
+	if !status.TargetAvailable || status.TargetAvailableMS == nil || status.CleanupCompletedMS != nil || status.PauseMS == nil ||
+		milestones.Activated == 0 || milestones.GuestReady < milestones.Activated ||
+		milestones.NetworkReady < milestones.Activated || milestones.CleanupPending < milestones.GuestReady ||
+		milestones.SourceFinalized != 0 || milestones.BackupReleased != 0 || milestones.Completed != 0 {
+		t.Fatalf("premature or missing readiness milestone: %+v", status)
+	}
+	if err := db.CheckMigrationAccess(f.ctx, status.MachineID); err != nil {
+		t.Fatalf("committed target denied gateway access: %v", err)
+	}
+	migration, err := db.GetMachineMigration(f.ctx, f.op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retiredBinding := migrationBindingForTest(migration.Ticket.Source, status.MachineID)
+	var unavailable *registry.ActiveOperationError
+	if err := db.CheckMigrationBindingAccess(f.ctx, retiredBinding); !errors.As(err, &unavailable) {
+		t.Fatalf("retired source admitted gateway access: %v", err)
+	}
+	if err := db.RegisterConnectionActivity(f.ctx, retiredBinding, "retired-conn", "owner", "{}", "session"); !errors.As(err, &unavailable) {
+		t.Fatalf("retired source obtained connection authority: %v", err)
+	}
+	if err := db.RegisterConnectionActivity(f.ctx, migrationBindingForTest(migration.Ticket.Target, status.MachineID), "target-conn", "owner", "{}", "session"); err != nil {
+		t.Fatalf("ready target could not obtain connection authority: %v", err)
+	}
+	if err := f.action(t, ready, "cancel"); !errors.Is(err, registry.ErrOperationState) {
+		t.Fatalf("cancellation after CAS: %v", err)
+	}
+
+	if err := f.engine.driveMigrationStep(f.ctx, ready); err != nil {
+		t.Fatal(err)
+	}
+	finalized, err := db.GetMachineMigration(f.ctx, ready.ID)
+	if err != nil || finalized.Evidence.Milestones.SourceFinalized == 0 ||
+		finalized.Evidence.Milestones.BackupReleased != 0 || backupAttempts != 0 {
+		t.Fatalf("source finalization was not persisted separately: %+v, %v", finalized.Evidence.Milestones, err)
+	}
+	if err := f.engine.driveMigration(f.ctx, mustMigrationOperation(t, db, ready.ID)); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := db.GetMigrationStatus(f.ctx, ready.ID, status.MachineID)
+	if err != nil || pending.Phase != registry.MigrationCleanupPending || !pending.TargetAvailable ||
+		len(pending.CleanupError) == 0 || backupAttempts != 1 {
+		t.Fatalf("failed cleanup changed target availability: %+v, %v", pending, err)
+	}
+	// Reopen the same registry and reconstruct the engine with no in-memory
+	// lifecycle state, then let the persisted cleanup attempt settle.
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = registry.Open(f.ctx, f.dbFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	f.engine = New(db, resolver, config.Config{})
+	engineCtx, stop := context.WithCancel(f.ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.engine.Run(engineCtx)
+	}()
+	defer func() { stop(); <-done }()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for {
+		changed := db.OperationChanges()
+		if mustMigrationOperation(t, db, ready.ID).State == registry.Succeeded {
+			break
+		}
+		select {
+		case <-deadline.C:
+			t.Fatal("restarted scheduler did not finish source cleanup")
+		case <-changed:
+		}
+	}
+	stop()
+	<-done
+	settled, err := db.GetMigrationStatus(f.ctx, ready.ID, status.MachineID)
+	if err != nil || settled.Phase != registry.MigrationCompleted || !settled.TargetAvailable || settled.CleanupCompletedMS == nil ||
+		settled.PauseMS == nil || *settled.PauseMS != *status.PauseMS || settled.Milestones.BackupReleased < finalized.Evidence.Milestones.SourceFinalized ||
+		settled.Milestones.Completed < settled.Milestones.BackupReleased || len(settled.CleanupError) != 0 || backupAttempts != 2 {
+		t.Fatalf("cleanup replay changed readiness or pause: %+v, %v", settled, err)
+	}
+	var finalizers int
+	for _, step := range *f.source.steps {
+		if step == rt.MigrationFinalizeSource {
+			finalizers++
+		}
+		if step == rt.MigrationResumeSource {
+			t.Fatal("source resumed after committed activation")
+		}
+	}
+	retired, err := db.GetBinding(f.ctx, migration.Ticket.Source.BindingID)
+	if err != nil || retired.Status != "retired" || finalizers != 1 {
+		t.Fatalf("retired source or finalizer replay mismatch: %s calls=%d err=%v", retired.Status, finalizers, err)
+	}
+}
+
+func migrationBindingForTest(endpoint rt.MigrationEndpoint, machine string) registry.Binding {
+	binding := migrationBinding(endpoint)
+	binding.MachineID = machine
+	return binding
+}
+
+func mustMigrationOperation(t *testing.T, db *registry.Store, id string) registry.Operation {
+	t.Helper()
+	op, err := db.GetOperation(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return op
+}
+
+func TestLiveMigrationPreflightPreparationAbortsBeforeHold(t *testing.T) {
+	f := newMigrationFixture(t, rt.MigrationLive, "running")
+	f.target.fail[rt.MigrationPreflightTarget] = &wc.Fault{Code: "E_RESOURCE_LIMIT"}
+	f.target.proof = func(in rt.MigrationStepRequest) {
+		if in.Step != rt.MigrationPreflightTarget {
+			return
+		}
+		journal, err := f.engine.DB.GetMachineMigration(f.ctx, f.op.ID)
+		if err != nil || !journal.Evidence.TargetMayExist || journal.Evidence.SourceMayBeHeld {
+			t.Fatalf("target preparation was not durably registered before the call: %+v, %v", journal.Evidence, err)
+		}
+	}
+	failed := f.runTo(t, registry.Failed)
+	if failed.Stage != registry.MigrationAborted || !slices.Contains(*f.source.steps, rt.MigrationAbortTarget) ||
+		slices.Contains(*f.source.steps, rt.MigrationHoldSource) || slices.Contains(*f.source.steps, rt.MigrationResumeSource) {
+		t.Fatalf("unexpected source or target effects: %s %v", failed.Stage, *f.source.steps)
 	}
 }

@@ -47,6 +47,37 @@ func migrationWire(in rt.MigrationStepRequest) nodeproto.MigrationStep {
 }
 
 func (m MigrationControl) MigrationStep(ctx context.Context, in rt.MigrationStepRequest) (rt.MigrationReceipt, error) {
+	return m.migrationStep(ctx, in, true)
+}
+
+// FinalizeMigrationSource observes only the source Worker finalization. The
+// lifecycle journal persists that receipt before it releases the backup pin.
+func (a *Adapter) FinalizeMigrationSource(ctx context.Context, in rt.MigrationStepRequest) (rt.MigrationReceipt, error) {
+	if in.Step != rt.MigrationFinalizeSource || !a.ownsMigrationSource(in.Ticket) {
+		return rt.MigrationReceipt{}, rt.ErrInvalid
+	}
+	return (MigrationControl{Source: a, Target: a}).migrationStep(ctx, in, false)
+}
+
+func (a *Adapter) ReleaseMigrationBackup(ctx context.Context, ticket rt.MigrationTicket) error {
+	if !a.ownsMigrationSource(ticket) || !nodeproto.ValidID(ticket.ID) {
+		return rt.ErrInvalid
+	}
+	err := a.ReleaseBackup(ctx, nodeproto.MigrationBackupID(ticket))
+	var fault *wc.Fault
+	if errors.As(err, &fault) && fault.Code == "E_NOT_FOUND" {
+		return nil
+	}
+	return err
+}
+
+func (a *Adapter) ownsMigrationSource(ticket rt.MigrationTicket) bool {
+	source := ticket.Source
+	return source.WorkerID == a.client.authority.WorkerID && source.RuntimeInstanceID == a.scope.RuntimeInstanceID &&
+		source.LocalInstanceID == a.scope.LocalInstanceID && source.BundleDigest == a.scope.BundleDigest
+}
+
+func (m MigrationControl) migrationStep(ctx context.Context, in rt.MigrationStepRequest, releaseFinalizedBackup bool) (rt.MigrationReceipt, error) {
 	if m.Source == nil || m.Target == nil {
 		return rt.MigrationReceipt{}, rt.ErrUnsupported
 	}
@@ -87,12 +118,9 @@ func (m MigrationControl) MigrationStep(ctx context.Context, in rt.MigrationStep
 	if !in.Matches(out.Value) {
 		return rt.MigrationReceipt{}, rt.ErrConflict
 	}
-	if in.Step == rt.MigrationFinalizeSource || in.Step == rt.MigrationResumeSource {
-		if err := m.Source.ReleaseBackup(ctx, nodeproto.MigrationBackupID(in.Ticket)); err != nil {
-			var fault *wc.Fault
-			if !errors.As(err, &fault) || fault.Code != "E_NOT_FOUND" {
-				return rt.MigrationReceipt{}, err
-			}
+	if in.Step == rt.MigrationResumeSource || in.Step == rt.MigrationFinalizeSource && releaseFinalizedBackup {
+		if err := m.Source.ReleaseMigrationBackup(ctx, in.Ticket); err != nil {
+			return rt.MigrationReceipt{}, err
 		}
 	}
 	return out.Value, nil

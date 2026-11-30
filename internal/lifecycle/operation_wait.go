@@ -72,7 +72,8 @@ func (e *Engine) drivePending(ctx context.Context, op registry.Operation) error 
 		if readErr != nil {
 			return readErr
 		}
-		if next.Terminal() || next.State == registry.RecoveryRequired {
+		if next.Terminal() || next.State == registry.RecoveryRequired ||
+			next.Kind == rt.MigrateMachine && next.Stage == registry.MigrationCleanupPending && op.Stage != next.Stage {
 			return err
 		}
 		if pending.wait != nil && pending.version == next.Version {

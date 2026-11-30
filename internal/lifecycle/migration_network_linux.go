@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	"sandbox-platform/internal/nodeproto"
 	"sandbox-platform/internal/registry"
@@ -317,6 +318,7 @@ func (d *migrationDriver) advanceNetwork(ctx context.Context) error {
 				return d.fail(ctx, err)
 			}
 		}
+		d.record.Evidence.Milestones.NetworkReady = time.Now().UnixMilli()
 		return d.save(ctx, migrationGuestRebind)
 	default:
 		return registry.ErrOperationState

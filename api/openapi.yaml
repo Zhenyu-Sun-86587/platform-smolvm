@@ -3842,7 +3842,7 @@ paths:
     get:
       operationId: get_machine_migration
       summary: Read a migration journal and its owner decision
-      description: The migration ID is the original Operation ID. A target decision fixes the target as the owner for recovery.
+      description: The migration ID is the original Operation ID. A target decision fixes the target as the owner for recovery. The target can become available while the operation is observing durable source cleanup. The same milestones are available in the Operation result after activation.
       responses:
         '200':
           description: Persisted migration progress
@@ -6820,6 +6820,21 @@ components:
         capture_id: {type: string}
         manifest_digest: {type: string}
         pause_ms: {type: integer, format: int64, minimum: 0, description: Control-plane hold-to-activation interval in live mode.}
+        target_available: {type: boolean, description: The committed target reached Guest availability.}
+        target_available_ms: {type: integer, format: int64, minimum: 0, description: Time from operation acceptance to target availability.}
+        cleanup_completed_ms: {type: integer, format: int64, minimum: 0, description: Time from operation acceptance to source cleanup completion.}
+        cleanup_error: {$ref: '#/components/schemas/OperationError'}
+        milestones:
+          type: object
+          description: Unix milliseconds for observed migration milestones.
+          properties:
+            activated: {type: integer, format: int64}
+            guest_ready: {type: integer, format: int64}
+            network_ready: {type: integer, format: int64}
+            cleanup_pending: {type: integer, format: int64}
+            source_finalized: {type: integer, format: int64}
+            backup_released: {type: integer, format: int64}
+            completed: {type: integer, format: int64}
         connections: {type: string, enum: [reconnect, isolated]}
         boot_environment:
           type: object
