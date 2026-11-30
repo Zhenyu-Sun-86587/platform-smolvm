@@ -2,13 +2,17 @@ package managedoverlay
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"sandbox-platform/internal/config"
 	"sandbox-platform/internal/registry"
@@ -19,6 +23,8 @@ import (
 const bundle = "bundle"
 
 type overlayEndpoint struct {
+	mu          sync.Mutex
+	lookups     int
 	status      wc.OverlayStatus
 	attachments map[wc.Execution]wc.NetworkAttachment
 	last        wc.OverlaySnapshot
@@ -26,10 +32,14 @@ type overlayEndpoint struct {
 }
 
 func (e *overlayEndpoint) OverlayStatus(context.Context, wc.OverlayStatusRequest) (wc.OverlayStatus, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	return e.status, e.statusErr
 }
 
 func (e *overlayEndpoint) ApplyOverlaySnapshot(_ context.Context, snapshot wc.OverlaySnapshot) (wc.OverlayReceipt, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	e.last = snapshot
 	e.status.Revision = snapshot.Revision
 	e.status.AcceptedRevision = snapshot.Revision
@@ -37,6 +47,9 @@ func (e *overlayEndpoint) ApplyOverlaySnapshot(_ context.Context, snapshot wc.Ov
 }
 
 func (e *overlayEndpoint) LookupAttachment(_ context.Context, expected wc.Execution) (wc.NetworkAttachment, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.lookups++
 	attachment, ok := e.attachments[expected]
 	if !ok {
 		return wc.NetworkAttachment{}, rt.ErrNotFound
@@ -93,7 +106,7 @@ func TestWithdrawalSurvivesRestartAndWaitsForExactTarget(t *testing.T) {
 	}
 	publish := func(c *Controller) {
 		t.Helper()
-		if err := c.publishRoutes(ctx, c.domains[definition.ID], "", nil); err != nil {
+		if err := c.publishRoutes(ctx, c.domains[definition.ID], false, "", nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -198,7 +211,7 @@ func checkPublishedRoutes(t *testing.T, endpoints map[string]*overlayEndpoint, w
 	}
 }
 
-func openOverlayTestRegistry(t *testing.T) *registry.Store {
+func openOverlayTestRegistry(t testing.TB) *registry.Store {
 	t.Helper()
 	ctx := context.Background()
 	db, err := registry.Open(ctx, filepath.Join(t.TempDir(), "registry.db"))
@@ -232,7 +245,7 @@ func openOverlayTestRegistry(t *testing.T) *registry.Store {
 	return db
 }
 
-func execSQL(t *testing.T, db *registry.Store, sql string) {
+func execSQL(t testing.TB, db *registry.Store, sql string) {
 	t.Helper()
 	if _, err := db.DB().Exec(sql); err != nil {
 		t.Fatal(err)
@@ -248,4 +261,226 @@ func overlayAttachment(execution wc.Execution, id, address, dns string, revision
 	a.Lease.Attachment.GuestAddress = a.Lease.Attachment.Address
 	a.Lease.Attachment.Gateway, a.Lease.Attachment.Prefix, a.Lease.Attachment.MAC = netip.MustParseAddr("10.38.0.1"), 24, [6]uint8{2, 0, 0, 0, 0, 4}
 	return a
+}
+
+func proofFixture(t testing.TB, size int) (*registry.Store, config.ManagedRouteDomain, map[string]*overlayEndpoint) {
+	t.Helper()
+	db := openOverlayTestRegistry(t)
+	cidr := netip.MustParsePrefix("10.38.0.0/24")
+	definition := config.ManagedRouteDomain{ID: "room", NetworkID: "private-room", CIDR: cidr}
+	endpoints := make(map[string]*overlayEndpoint)
+	for i, id := range []string{"a", "b"} {
+		other := []string{"b", "a"}[i]
+		member := config.ManagedRouteMember{WorkerID: "worker-" + id, RuntimeInstanceID: "runtime-" + id,
+			AllocationCIDR: netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 38, 0, uint8(i * 128)}), 25)}
+		definition.Members = append(definition.Members, member)
+		endpoints[member.WorkerID] = &overlayEndpoint{
+			status: wc.OverlayStatus{Configured: true, Ready: true, WorkerID: member.WorkerID, CIDR: cidr,
+				RouteDomainID: definition.ID, NetworkID: definition.NetworkID, AllocationCIDR: member.AllocationCIDR,
+				PeerWorkerIDs: []string{"worker-" + other}, AttachmentStateDigest: proofDigest(id + "-session")},
+			attachments: make(map[wc.Execution]wc.NetworkAttachment),
+		}
+	}
+	for i := range size {
+		id := fmt.Sprintf("vm-%03d", i)
+		worker := definition.Members[i%2]
+		binding, execution := "binding-"+id, wc.Execution{InstanceID: "instance-" + id, IncarnationID: "incarnation-" + id, Epoch: 7}
+		execSQL(t, db, fmt.Sprintf(`INSERT INTO machines(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running,worker_id)
+			VALUES('%[1]s','%[1]s','tpl',1,1,'running','{}','{}',0,'%[2]s');
+			INSERT INTO runtime_bindings(id,machine_id,generation,runtime_name,status,task_namespace,spec_hash,worker_id,runtime_instance_id,
+				runtime_bundle_id,runtime_instance_object_id,incarnation_id,execution_epoch)
+			VALUES('%[3]s','%[1]s',1,'%[1]s','current','ns-%[1]s','spec','%[2]s','%[4]s','bundle','%[5]s','%[6]s',7);
+			UPDATE machines SET current_binding_id='%[3]s' WHERE id='%[1]s';`,
+			id, worker.WorkerID, binding, worker.RuntimeInstanceID, execution.InstanceID, execution.IncarnationID))
+		address := netip.AddrFrom4([4]byte{10, 38, 0, uint8(i/2 + 4 + i%2*128)}).String()
+		endpoints[worker.WorkerID].attachments[execution] = overlayAttachment(execution, "attach-"+id,
+			address, id+".private", 7, 1, rt.NativeNetwork, "open")
+	}
+	return db, definition, endpoints
+}
+
+func proofDigest(state string) string {
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(state)))
+}
+
+func proofController(t testing.TB, db *registry.Store, definition config.ManagedRouteDomain, endpoints map[string]*overlayEndpoint) *Controller {
+	t.Helper()
+	controller, err := New(db, []config.ManagedRouteDomain{definition}, func(member config.ManagedRouteMember) Endpoint {
+		return endpoints[member.WorkerID]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return controller
+}
+
+func TestOverlayProofCacheRequiresExactWorkerAndRegistryScope(t *testing.T) {
+	ctx := t.Context()
+	db, definition, endpoints := proofFixture(t, 2)
+	a, b := endpoints["worker-a"], endpoints["worker-b"]
+	c := proofController(t, db, definition, endpoints)
+	d := c.domains[definition.ID]
+	publish := func(wantA, wantB int, want ...string) {
+		t.Helper()
+		if err := c.publishRoutes(ctx, d, false, "", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		checkPublishedRoutes(t, endpoints, want...)
+		if a.lookups != wantA || b.lookups != wantB {
+			t.Fatalf("proof lookups: got %d,%d want %d,%d", a.lookups, b.lookups, wantA, wantB)
+		}
+	}
+	publish(1, 1, "vm-000", "vm-001")
+	publish(1, 1, "vm-000", "vm-001")
+	for execution, attachment := range a.attachments {
+		attachment.Lease.Revision++
+		a.attachments[execution] = attachment
+	}
+	a.status.AttachmentStateDigest = proofDigest("a-new-lease")
+	publish(2, 1, "vm-000", "vm-001")
+	if a.last.Routes[0].AttachmentRevision != 8 {
+		t.Fatalf("old attachment revision republished: %+v", a.last.Routes[0])
+	}
+	for execution, attachment := range a.attachments {
+		attachment.Lease.Gate = "closed"
+		a.attachments[execution] = attachment
+	}
+	a.status.AttachmentStateDigest = proofDigest("a-fenced")
+	publish(3, 1, "vm-001")
+	// Empty proof state from an old Worker always re-reads attachments.
+	b.status.AttachmentStateDigest = ""
+	publish(4, 2, "vm-001")
+	publish(5, 3, "vm-001")
+	b.status.AttachmentStateDigest = proofDigest("new-b-broker")
+	publish(6, 4, "vm-001")
+	// A Platform restart has no proof cache, despite identical Worker state.
+	c = proofController(t, db, definition, endpoints)
+	d = c.domains[definition.ID]
+	publish(7, 5, "vm-001")
+}
+
+func TestOverlayStaleOutOfLockPlanCannotReplaceNewerPublication(t *testing.T) {
+	ctx := t.Context()
+	db, definition, endpoints := proofFixture(t, 2)
+	c := proofController(t, db, definition, endpoints)
+	d := c.domains[definition.ID]
+	old, err := c.preparePublication(ctx, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, db, `INSERT INTO machine_network_memberships VALUES('vm-000',2,'["blue"]',1,'binding-vm-000')`)
+	if err := c.submitPublication(ctx, d, old, "", nil, nil); !errors.Is(err, errPublicationChanged) {
+		t.Fatalf("candidate registry change did not block stale submission: %v", err)
+	}
+	if endpoints["worker-a"].last.Revision != 0 {
+		t.Fatal("stale plan sent a snapshot")
+	}
+	beforeNewer, err := c.preparePublication(ctx, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.publishRoutes(ctx, d, true, "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.submitPublication(ctx, d, beforeNewer, "", nil, nil); !errors.Is(err, errPublicationChanged) {
+		t.Fatalf("a delayed probe can overwrite a newer publication: %v", err)
+	}
+	checkPublishedRoutes(t, endpoints, "vm-001")
+}
+
+func TestOverlayPriorityDoesNotStarveRefreshOrKeepCancelledWaiters(t *testing.T) {
+	var scheduler publicationScheduler
+	ctx := t.Context()
+	if err := scheduler.lock(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	type acquisition struct {
+		name    string
+		release chan struct{}
+	}
+	granted := make(chan acquisition, 8)
+	errorsCh := make(chan error, 8)
+	var waiters sync.WaitGroup
+	enqueue := func(ctx context.Context, transfer bool, name string, expected int) {
+		t.Helper()
+		waiters.Go(func() {
+			if err := scheduler.lock(ctx, transfer); err != nil {
+				errorsCh <- err
+				return
+			}
+			release := make(chan struct{})
+			granted <- acquisition{name, release}
+			<-release
+			scheduler.unlock()
+		})
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			scheduler.mu.Lock()
+			queued := len(scheduler.waiters)
+			scheduler.mu.Unlock()
+			if queued == expected {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatalf("waiter %s was not queued", name)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	enqueue(ctx, false, "refresh", 1)
+	enqueue(cancelled, true, "cancelled-transfer", 2)
+	enqueue(ctx, true, "first", 3)
+	enqueue(ctx, true, "second", 4)
+	enqueue(ctx, true, "third", 5)
+	enqueue(ctx, true, "fourth", 6)
+	cancel()
+	select {
+	case err := <-errorsCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelled waiter retained the queue")
+	}
+	scheduler.unlock()
+	for _, want := range []string{"first", "second", "third", "refresh", "fourth"} {
+		select {
+		case next := <-granted:
+			close(next.release)
+			if next.name != want {
+				t.Errorf("scheduled %s before %s", next.name, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("waiter %s starved", want)
+		}
+	}
+	waiters.Wait()
+}
+
+func BenchmarkOverlayProofCache(b *testing.B) {
+	for _, count := range []int{1, 32, 96} {
+		for _, cached := range []bool{false, true} {
+			b.Run(fmt.Sprintf("routes=%d/cached=%t", count, cached), func(b *testing.B) {
+				db, definition, endpoints := proofFixture(b, count)
+				if !cached {
+					for _, endpoint := range endpoints {
+						endpoint.status.AttachmentStateDigest = ""
+					}
+				}
+				c := proofController(b, db, definition, endpoints)
+				d := c.domains[definition.ID]
+				if err := c.publishRoutes(b.Context(), d, false, "", nil, nil); err != nil {
+					b.Fatal(err)
+				}
+				lookups := func() int { return endpoints["worker-a"].lookups + endpoints["worker-b"].lookups }
+				before := lookups()
+				for b.Loop() {
+					if err := c.publishRoutes(b.Context(), d, false, "", nil, nil); err != nil {
+						b.Fatal(err)
+					}
+				}
+				b.ReportMetric(float64(lookups()-before)/float64(b.N), "lookups/op")
+			})
+		}
+	}
 }

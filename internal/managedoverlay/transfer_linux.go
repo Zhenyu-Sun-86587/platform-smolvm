@@ -69,7 +69,7 @@ func (c *Controller) FenceTransferSource(ctx context.Context, in wc.OverlayFence
 	if err != nil {
 		return wc.OverlaySourceFence{}, err
 	}
-	candidates, err := c.db.OverlayCandidates(ctx)
+	candidates, err := c.db.OverlayCandidates(ctx, d.runtimeIDs)
 	if err != nil {
 		return wc.OverlaySourceFence{}, err
 	}
@@ -118,14 +118,10 @@ func (c *Controller) WithdrawTransfer(ctx context.Context, t wc.NetworkTransfer,
 	if err != nil {
 		return err
 	}
-	if err := d.lock(ctx); err != nil {
-		return err
-	}
-	defer d.unlock()
-	if err := c.db.RecordOverlayWithdrawal(ctx, record, t.SourceWorkerID, t.ExpectedOwnerEpoch, source.SourceInstanceID, source.SourceIncarnationID, source.SourceExecutionEpoch); err != nil {
-		return err
-	}
-	return c.publishRoutes(ctx, d, t.MigrationID, nil)
+	return c.publishRoutes(ctx, d, true, t.MigrationID, func(ctx context.Context, _ []routeEvidence) error {
+		return c.db.RecordOverlayWithdrawal(ctx, record, t.SourceWorkerID, t.ExpectedOwnerEpoch,
+			source.SourceInstanceID, source.SourceIncarnationID, source.SourceExecutionEpoch)
+	}, nil)
 }
 
 // PublishTransfer waits for fresh, exact target publication through all
@@ -138,11 +134,7 @@ func (c *Controller) PublishTransfer(ctx context.Context, t wc.NetworkTransfer, 
 	if !wc.VerifyNetworkTransferReceipt(receipt, t, wc.CommitTransfer) || !receipt.Published {
 		return rt.ErrConflict
 	}
-	if err := d.lock(ctx); err != nil {
-		return err
-	}
-	defer d.unlock()
-	return c.publishRoutes(ctx, d, "", func(proofs []routeEvidence) error {
+	return c.publishRoutes(ctx, d, true, "", nil, func(proofs []routeEvidence) error {
 		for _, proof := range proofs {
 			if provesTarget(proof, t) {
 				return nil
@@ -170,10 +162,6 @@ func (c *Controller) RestoreAbortedTransfer(ctx context.Context, t wc.NetworkTra
 			reopened.Lease.Revision <= t.AttachmentRevision {
 		return rt.ErrConflict
 	}
-	if err := d.lock(ctx); err != nil {
-		return err
-	}
-	defer d.unlock()
 	proveSource := func(proof routeEvidence) bool {
 		route := proof.route
 		a := proof.attachment.Lease.Attachment
@@ -181,28 +169,22 @@ func (c *Controller) RestoreAbortedTransfer(ctx context.Context, t wc.NetworkTra
 			proof.attachment == reopened && route.PolicyRevision == t.PolicyRevision && route.PrivateAddress == t.PrivateAddress &&
 			a.GuestAddress == t.GuestAddress && a.Gateway == t.GuestGateway && a.Prefix == t.GuestPrefix && a.MAC == t.GuestMAC
 	}
-	member, _ := d.member(t.SourceWorkerID)
-	evidence, err := c.eligibleEvidence(ctx, d, map[string]Member{t.SourceWorkerID: member})
-	if err != nil {
-		return err
-	}
-	for _, proof := range evidence {
-		if !proveSource(proof) {
-			continue
-		}
-		if err := c.db.FinishOverlayWithdrawal(ctx, record, "aborted", proof.candidate); err != nil {
-			return err
-		}
-		return c.publishRoutes(ctx, d, "", func(proofs []routeEvidence) error {
-			for _, current := range proofs {
-				if proveSource(current) {
-					return nil
-				}
+	require := func(proofs []routeEvidence) error {
+		for _, proof := range proofs {
+			if proveSource(proof) {
+				return nil
 			}
-			return registry.ErrStaleObservation
-		})
+		}
+		return registry.ErrStaleObservation
 	}
-	return registry.ErrStaleObservation
+	return c.publishRoutes(ctx, d, true, "", func(ctx context.Context, proofs []routeEvidence) error {
+		for _, proof := range proofs {
+			if proveSource(proof) {
+				return c.db.FinishOverlayWithdrawal(ctx, record, "aborted", proof.candidate)
+			}
+		}
+		return registry.ErrStaleObservation
+	}, require)
 }
 
 // ConfirmAbortedSource waits for all members to observe the original owner
@@ -212,11 +194,7 @@ func (c *Controller) ConfirmAbortedSource(ctx context.Context, ticket rt.Migrati
 	if d == nil || d.NetworkID != reopened.NetworkID {
 		return rt.ErrUnsupported
 	}
-	if err := d.lock(ctx); err != nil {
-		return err
-	}
-	defer d.unlock()
-	return c.publishRoutes(ctx, d, "", func(proofs []routeEvidence) error {
+	return c.publishRoutes(ctx, d, true, "", nil, func(proofs []routeEvidence) error {
 		for _, proof := range proofs {
 			if proof.route.MachineID == ticket.MachineID && proof.route.WorkerID == ticket.Source.WorkerID &&
 				proof.route.OwnerEpoch == ticket.Source.OwnerEpoch && proof.candidate.BindingID == ticket.Source.BindingID &&
@@ -247,17 +225,12 @@ func (c *Controller) RestoreInactiveTransfer(ctx context.Context, ticket rt.Migr
 		ep.Execution.ExecutionEpoch != source.SourceExecutionEpoch {
 		return rt.ErrConflict
 	}
-	if err := d.lock(ctx); err != nil {
-		return err
-	}
-	defer d.unlock()
 	owner := registry.OverlayCandidate{MachineID: ticket.MachineID, WorkerID: ep.WorkerID, OwnerEpoch: ep.OwnerEpoch,
 		BindingID: ep.BindingID, InstanceID: source.SourceInstanceID, IncarnationID: source.SourceIncarnationID,
 		ExecutionEpoch: source.SourceExecutionEpoch}
-	if err := c.db.FinishOverlayWithdrawal(ctx, record, "aborted", owner); err != nil {
-		return err
-	}
-	return c.publishRoutes(ctx, d, "", func(proofs []routeEvidence) error {
+	return c.publishRoutes(ctx, d, true, "", func(ctx context.Context, _ []routeEvidence) error {
+		return c.db.FinishOverlayWithdrawal(ctx, record, "aborted", owner)
+	}, func(proofs []routeEvidence) error {
 		for _, proof := range proofs {
 			if proof.route.MachineID == t.MachineID || proof.route.PrivateAddress == t.PrivateAddress {
 				return registry.ErrStaleObservation

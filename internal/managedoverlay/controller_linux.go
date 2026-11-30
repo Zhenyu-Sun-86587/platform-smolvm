@@ -12,10 +12,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"sandbox-platform/internal/config"
 	"sandbox-platform/internal/networklabels"
+	"sandbox-platform/internal/nodeproto"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	wc "sandbox-platform/internal/runtime/workerclient"
@@ -44,21 +46,28 @@ type Controller struct {
 
 type domain struct {
 	config.ManagedRouteDomain
-	members []Member
-	// Background publication and migration withdrawal never run concurrently.
-	publish chan struct{}
+	members     []Member
+	runtimeIDs  []string
+	probeSlots  chan struct{}
+	publication publicationScheduler
+	probeOrder  atomic.Uint64
+	// The scheduler lock protects the last submitted probe order.
+	lastPublication uint64
+	cacheMu         sync.RWMutex
+	cache           map[string]cachedEvidence
 }
 
 func New(db *registry.Store, definitions []config.ManagedRouteDomain, resolve func(config.ManagedRouteMember) Endpoint) (*Controller, error) {
 	c := &Controller{db: db, domains: make(map[string]*domain, len(definitions))}
 	for _, definition := range definitions {
-		d := &domain{ManagedRouteDomain: definition, publish: make(chan struct{}, 1)}
+		d := &domain{ManagedRouteDomain: definition, probeSlots: make(chan struct{}, 8)}
 		for _, member := range definition.Members {
 			endpoint := resolve(member)
 			if endpoint == nil {
 				return nil, fmt.Errorf("managed route domain %s has no admitted Node route %s on %s", definition.ID, member.RuntimeInstanceID, member.WorkerID)
 			}
 			d.members = append(d.members, Member{Config: member, Endpoint: endpoint})
+			d.runtimeIDs = append(d.runtimeIDs, member.RuntimeInstanceID)
 		}
 		c.domains[definition.ID] = d
 	}
@@ -72,13 +81,7 @@ func (c *Controller) Run(ctx context.Context) {
 			ticker := time.NewTicker(refreshInterval)
 			defer ticker.Stop()
 			for {
-				call, cancel := context.WithTimeout(ctx, publishTimeout)
-				err := d.lock(call)
-				if err == nil {
-					err = c.publishRoutes(call, d, "", nil)
-					d.unlock()
-				}
-				cancel()
+				err := c.publishRoutes(ctx, d, false, "", nil, nil)
 				if err != nil && ctx.Err() == nil {
 					slog.Debug("reconcile managed route domain", "domain", d.ID, "error", err)
 				}
@@ -93,23 +96,28 @@ func (c *Controller) Run(ctx context.Context) {
 	group.Wait()
 }
 
-func (d *domain) lock(ctx context.Context) error {
-	select {
-	case d.publish <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (d *domain) unlock() {
-	<-d.publish
-}
-
 type routeEvidence struct {
 	candidate  registry.OverlayCandidate
 	route      wc.OverlayRoute
 	attachment wc.NetworkAttachment
+}
+
+type cachedEvidence struct {
+	proof      routeEvidence
+	state      string
+	verifiedAt time.Time
+}
+
+type publicationPlan struct {
+	started       time.Time
+	order         uint64
+	candidates    []registry.OverlayCandidate
+	observations  []publicationMember
+	proofs        []routeEvidence
+	cache         map[string]cachedEvidence
+	cacheHits     int
+	memberProbe   time.Duration
+	evidenceProbe time.Duration
 }
 
 type publicationMember struct {
@@ -151,7 +159,7 @@ func (d *domain) status(ctx context.Context, member Member) (wc.OverlayStatus, e
 
 func (d *domain) publicationMembers(ctx context.Context) []publicationMember {
 	proofs := make([]publicationMember, len(d.members))
-	probeEach(ctx, len(d.members), func(i int) {
+	d.probe(ctx, len(d.members), func(i int) {
 		member := d.members[i]
 		status, err := d.status(ctx, member)
 		proofs[i] = publicationMember{member: member, status: status, err: err}
@@ -192,48 +200,159 @@ func (d *domain) lookup(ctx context.Context, member Member, candidate registry.O
 	}}, true
 }
 
-func (c *Controller) eligibleEvidence(ctx context.Context, d *domain, members map[string]Member) ([]routeEvidence, error) {
-	candidates, err := c.db.OverlayCandidates(ctx)
+func (c *Controller) preparePublication(ctx context.Context, d *domain) (publicationPlan, error) {
+	plan := publicationPlan{started: time.Now(), order: d.probeOrder.Add(1)}
+	candidates, err := c.db.OverlayCandidates(ctx, d.runtimeIDs)
 	if err != nil {
-		return nil, err
+		return publicationPlan{}, err
 	}
-	proofs := make([]routeEvidence, len(candidates))
-	probeEach(ctx, len(candidates), func(i int) {
-		candidate := candidates[i]
-		if member, ok := members[candidate.WorkerID]; ok {
-			proofs[i], _ = d.lookup(ctx, member, candidate)
-		}
-	})
-	current, err := c.db.OverlayCandidates(ctx)
-	if err != nil {
-		return nil, err
+	plan.candidates = candidates
+	probeStarted := time.Now()
+	plan.observations = d.publicationMembers(ctx)
+	plan.memberProbe = time.Since(probeStarted)
+	probeStarted = time.Now()
+	if err := d.gatherEvidence(ctx, &plan); err != nil {
+		return publicationPlan{}, err
 	}
-	currentByMachine := make(map[string]registry.OverlayCandidate, len(current))
-	for _, candidate := range current {
-		currentByMachine[candidate.MachineID] = candidate
+	plan.evidenceProbe = time.Since(probeStarted)
+	if err := ctx.Err(); err != nil {
+		return publicationPlan{}, err
 	}
-	// Omit all conflicting claims for an address or DNS name. Choosing a winner
-	// would let an ambiguous attachment inherit another Guest's traffic.
-	addresses := make(map[netip.Addr]int)
-	names := make(map[string]int)
-	proofs = slices.DeleteFunc(proofs, func(p routeEvidence) bool {
-		if p.route.MachineID == "" || currentByMachine[p.route.MachineID] != p.candidate {
-			return true
-		}
-		addresses[p.route.PrivateAddress]++
-		names[p.route.DNSName]++
-		return false
-	})
-	return slices.DeleteFunc(proofs, func(p routeEvidence) bool {
-		return addresses[p.route.PrivateAddress] != 1 || names[p.route.DNSName] != 1
-	}), nil
+	return plan, nil
 }
 
-func (c *Controller) publishRoutes(ctx context.Context, d *domain, heldMigration string, require func([]routeEvidence) error) error {
-	expires := time.Now().Add(wc.OverlayLeaseSeconds * time.Second)
-	observations := d.publicationMembers(ctx)
-	ready := make(map[string]Member, len(observations))
+func (d *domain) gatherEvidence(ctx context.Context, plan *publicationPlan) error {
+	memberIndex := make(map[string]int, len(plan.observations))
+	for i, observation := range plan.observations {
+		if observation.err == nil {
+			memberIndex[observation.member.Config.WorkerID] = i
+		}
+	}
+	evidence := make([]cachedEvidence, len(plan.candidates))
+	misses := make([]int, 0)
+	d.cacheMu.RLock()
+	for i, candidate := range plan.candidates {
+		idx, ready := memberIndex[candidate.WorkerID]
+		if !ready {
+			continue
+		}
+		state := plan.observations[idx].status.AttachmentStateDigest
+		cached := d.cache[candidate.MachineID]
+		if nodeproto.ValidDigest(state) && cached.state == state && cached.proof.candidate == candidate &&
+			plan.started.Sub(cached.verifiedAt) < wc.OverlayLeaseSeconds*time.Second {
+			evidence[i] = cached
+			plan.cacheHits++
+		} else {
+			misses = append(misses, i)
+		}
+	}
+	d.cacheMu.RUnlock()
+
+	d.probe(ctx, len(misses), func(i int) {
+		index := misses[i]
+		candidate := plan.candidates[index]
+		observation := plan.observations[memberIndex[candidate.WorkerID]]
+		if proof, ok := d.lookup(ctx, observation.member, candidate); ok {
+			evidence[index] = cachedEvidence{proof: proof, state: observation.status.AttachmentStateDigest}
+		}
+	})
+	// Confirm each freshly obtained reusable proof against the same Worker
+	// state that preceded the lookup. A legacy Worker never seeds the cache.
+	recheck := make([]bool, len(plan.observations))
+	for _, i := range misses {
+		item := evidence[i]
+		if item.proof.route.MachineID != "" && nodeproto.ValidDigest(item.state) {
+			recheck[memberIndex[item.proof.route.WorkerID]] = true
+		}
+	}
+	changed := make([]bool, len(plan.observations))
+	d.probe(ctx, len(recheck), func(i int) {
+		if !recheck[i] {
+			return
+		}
+		observation := &plan.observations[i]
+		fresh, err := d.status(ctx, observation.member)
+		changed[i] = err == nil && fresh.AttachmentStateDigest != observation.status.AttachmentStateDigest
+		observation.err = err
+		if err == nil {
+			observation.status = fresh
+		}
+	})
+	if slices.Contains(changed, true) {
+		return errPublicationChanged
+	}
+
+	plan.cache = make(map[string]cachedEvidence, len(evidence))
+	proofs := make([]routeEvidence, 0, len(evidence))
+	for _, item := range evidence {
+		machine := item.proof.route.MachineID
+		if machine == "" || plan.observations[memberIndex[item.proof.route.WorkerID]].err != nil {
+			continue
+		}
+		proofs = append(proofs, item.proof)
+		if nodeproto.ValidDigest(item.state) {
+			if item.verifiedAt.IsZero() {
+				item.verifiedAt = plan.started
+			}
+			plan.cache[machine] = item
+		}
+	}
+	plan.proofs = excludeAmbiguousRoutes(proofs)
+	return nil
+}
+
+func excludeAmbiguousRoutes(proofs []routeEvidence) []routeEvidence {
+	// A duplicate address or name cannot be attributed to either Guest.
+	addresses := make(map[netip.Addr]int)
+	names := make(map[string]int)
+	for _, p := range proofs {
+		addresses[p.route.PrivateAddress]++
+		names[p.route.DNSName]++
+	}
+	return slices.DeleteFunc(proofs, func(p routeEvidence) bool {
+		return addresses[p.route.PrivateAddress] != 1 || names[p.route.DNSName] != 1
+	})
+}
+
+var errPublicationChanged = errors.New("managed route publication view changed")
+
+// Probe outside the domain lock. The bounded scheduler protects final
+// withdrawal changes, registry revalidation, and the all-member snapshot.
+func (c *Controller) publishRoutes(ctx context.Context, d *domain, transfer bool, heldMigration string,
+	before func(context.Context, []routeEvidence) error, require func([]routeEvidence) error) error {
+	ctx, cancel := context.WithTimeout(ctx, publishTimeout)
+	defer cancel()
+	for attempt := range 3 {
+		plan, err := c.preparePublication(ctx, d)
+		if err == nil {
+			lockStarted := time.Now()
+			if err = d.publication.lock(ctx, transfer); err != nil {
+				return err
+			}
+			lockWait := time.Since(lockStarted)
+			applyStarted := time.Now()
+			err = c.submitPublication(ctx, d, plan, heldMigration, before, require)
+			d.publication.unlock()
+			slog.Debug("managed overlay publication", "domain", d.ID, "transfer", transfer, "attempt", attempt+1,
+				"lock_wait_ms", float64(lockWait.Microseconds())/1000, "member_probe_ms", float64(plan.memberProbe.Microseconds())/1000,
+				"evidence_probe_ms", float64(plan.evidenceProbe.Microseconds())/1000, "snapshot_submit_ms", float64(time.Since(applyStarted).Microseconds())/1000,
+				"cache_hits", plan.cacheHits, "candidate_count", len(plan.candidates), "error", err)
+		}
+		if !errors.Is(err, errPublicationChanged) {
+			return err
+		}
+	}
+	return fmt.Errorf("%w: %s", registry.ErrStaleObservation, errPublicationChanged)
+}
+
+func (c *Controller) submitPublication(ctx context.Context, d *domain, plan publicationPlan, heldMigration string,
+	before func(context.Context, []routeEvidence) error, require func([]routeEvidence) error) error {
+	if plan.order < d.lastPublication {
+		return errPublicationChanged
+	}
+	observations := plan.observations
 	var observedRevision int64
+	var ready bool
 	var failures error
 	for _, observation := range observations {
 		id := observation.member.Config.WorkerID
@@ -241,20 +360,21 @@ func (c *Controller) publishRoutes(ctx context.Context, d *domain, heldMigration
 			failures = errors.Join(failures, fmt.Errorf("Worker %s capability: %w", id, observation.err))
 			continue
 		}
-		ready[id] = observation.member
+		ready = true
 		observedRevision = max(observedRevision, observation.status.Revision, observation.status.AcceptedRevision)
 	}
-	if len(ready) == 0 {
+	if before != nil {
+		if err := before(ctx, plan.proofs); err != nil {
+			return err
+		}
+	}
+	if !ready {
 		if failures != nil {
 			return failures
 		}
 		return rt.ErrUnavailable
 	}
-	proofs, err := c.eligibleEvidence(ctx, d, ready)
-	if err != nil {
-		return err
-	}
-	proofs, err = c.applyWithdrawals(ctx, d, heldMigration, proofs)
+	proofs, err := c.applyWithdrawals(ctx, d, heldMigration, plan.proofs)
 	if err != nil {
 		return err
 	}
@@ -268,10 +388,14 @@ func (c *Controller) publishRoutes(ctx context.Context, d *domain, heldMigration
 		routes = append(routes, proof.route)
 	}
 	slices.SortFunc(routes, func(a, b wc.OverlayRoute) int { return strings.Compare(a.MachineID, b.MachineID) })
-	revision, err := c.db.NextOverlayRevision(ctx, d.ID, observedRevision)
+	revision, err := c.db.ReserveOverlayRevision(ctx, d.ID, d.runtimeIDs, plan.candidates, observedRevision)
+	if errors.Is(err, registry.ErrStaleObservation) {
+		return errPublicationChanged
+	}
 	if err != nil {
 		return err
 	}
+	expires := plan.started.Add(wc.OverlayLeaseSeconds * time.Second)
 	snapshot := wc.OverlaySnapshot{RouteDomainID: d.ID, Revision: revision, LeaseSeconds: wc.OverlayLeaseSeconds,
 		ExpiresAtUnixMS: expires.UnixMilli(), Routes: routes}
 	raw, err := json.Marshal(snapshot)
@@ -281,6 +405,10 @@ func (c *Controller) publishRoutes(ctx context.Context, d *domain, heldMigration
 	if len(raw) > wc.MaxOverlaySnapshotBytes {
 		return fmt.Errorf("%w: managed route domain %s exceeds Worker snapshot capacity", rt.ErrUnavailable, d.ID)
 	}
+	d.lastPublication = plan.order
+	d.cacheMu.Lock()
+	d.cache = plan.cache
+	d.cacheMu.Unlock()
 	probeEach(ctx, len(observations), func(i int) {
 		observation := &observations[i]
 		if observation.err != nil {
@@ -304,6 +432,17 @@ func (c *Controller) publishRoutes(ctx context.Context, d *domain, heldMigration
 		failures = errors.Join(failures, rt.ErrUnavailable)
 	}
 	return failures
+}
+
+func (d *domain) probe(ctx context.Context, count int, probe func(int)) {
+	probeEach(ctx, count, func(i int) {
+		select {
+		case d.probeSlots <- struct{}{}:
+			defer func() { <-d.probeSlots }()
+			probe(i)
+		case <-ctx.Done():
+		}
+	})
 }
 
 func probeEach(ctx context.Context, count int, probe func(int)) {

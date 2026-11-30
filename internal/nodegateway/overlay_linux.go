@@ -43,12 +43,16 @@ func configuredOverlayNetworks(spec RouteConfig) (map[string]overlayNetwork, err
 	return networks, nil
 }
 
-func (s *Server) overlayStatus(ctx context.Context, route Route, in wc.OverlayStatusRequest) (wc.OverlayStatus, error) {
+func (s *Server) overlayStatus(ctx context.Context, route Route, in wc.OverlayStatusRequest, withProof bool) (wc.OverlayStatus, error) {
 	config, ok := route.overlayNetworks[in.RouteDomainID]
 	if !ok || route.Worker.Socket == "" {
 		return wc.OverlayStatus{}, rt.ErrUnsupported
 	}
-	out, err := route.Worker.OverlayStatus(ctx, in)
+	query := route.Worker.OverlayStatus
+	if withProof {
+		query = route.Worker.OverlayProofStatus
+	}
+	out, err := query(ctx, in)
 	if err == nil && out.Configured &&
 		(out.WorkerID != s.authority.WorkerID || out.NetworkID != config.network || out.CIDR != config.cidr) {
 		return wc.OverlayStatus{}, rt.ErrConflict
@@ -59,7 +63,7 @@ func (s *Server) overlayStatus(ctx context.Context, route Route, in wc.OverlaySt
 func (s *Server) registerOverlayWorkerRPC(mux *http.ServeMux) {
 	scopedRPC(s, mux, nodeproto.OverlayStatusPath,
 		func(ctx context.Context, _ nodeproto.Route, route Route, in wc.OverlayStatusRequest) (nodeproto.WorkerResult[wc.OverlayStatus], error) {
-			return workerResult(s.overlayStatus(ctx, route, in))
+			return workerResult(s.overlayStatus(ctx, route, in, true))
 		})
 	scopedRPC(s, mux, nodeproto.OverlayRoutesPath,
 		func(ctx context.Context, scope nodeproto.Route, route Route, in wc.OverlaySnapshot) (nodeproto.WorkerResult[wc.OverlayReceipt], error) {
@@ -81,7 +85,7 @@ func (s *Server) registerOverlayWorkerRPC(mux *http.ServeMux) {
 }
 
 func (s *Server) applyOverlaySnapshot(ctx context.Context, scope nodeproto.Route, route Route, in wc.OverlaySnapshot) (wc.OverlayReceipt, error) {
-	status, err := s.overlayStatus(ctx, route, wc.OverlayStatusRequest{RouteDomainID: in.RouteDomainID})
+	status, err := s.overlayStatus(ctx, route, wc.OverlayStatusRequest{RouteDomainID: in.RouteDomainID}, false)
 	if err != nil {
 		return wc.OverlayReceipt{}, err
 	}

@@ -3,14 +3,16 @@ package workerclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/netip"
 
 	rt "sandbox-platform/internal/runtime"
 )
 
 const (
-	QueryOverlayStatus = "QueryOverlayStatus"
-	ApplyOverlayRoutes = "ApplyOverlayRoutes"
+	QueryOverlayStatus      = "QueryOverlayStatus"
+	QueryOverlayProofStatus = "QueryOverlayProofStatus"
+	ApplyOverlayRoutes      = "ApplyOverlayRoutes"
 
 	// Leave room for the WorkerResource IPC envelope within its 64 KiB packet.
 	MaxOverlaySnapshotBytes = 60 << 10
@@ -22,16 +24,17 @@ type OverlayStatusRequest struct {
 }
 
 type OverlayStatus struct {
-	Configured       bool         `json:"configured"`
-	WorkerID         string       `json:"worker_id"`
-	RouteDomainID    string       `json:"route_domain_id"`
-	NetworkID        string       `json:"network_id"`
-	CIDR             netip.Prefix `json:"cidr"`
-	AllocationCIDR   netip.Prefix `json:"allocation_cidr"`
-	PeerWorkerIDs    []string     `json:"peer_worker_ids"`
-	Ready            bool         `json:"ready"`
-	Revision         int64        `json:"revision"`
-	AcceptedRevision int64        `json:"accepted_revision"`
+	Configured            bool         `json:"configured"`
+	WorkerID              string       `json:"worker_id"`
+	RouteDomainID         string       `json:"route_domain_id"`
+	NetworkID             string       `json:"network_id"`
+	CIDR                  netip.Prefix `json:"cidr"`
+	AllocationCIDR        netip.Prefix `json:"allocation_cidr"`
+	PeerWorkerIDs         []string     `json:"peer_worker_ids"`
+	Ready                 bool         `json:"ready"`
+	Revision              int64        `json:"revision"`
+	AcceptedRevision      int64        `json:"accepted_revision"`
+	AttachmentStateDigest string       `json:"attachment_state_digest,omitempty"`
 }
 
 type OverlayRoute struct {
@@ -70,8 +73,23 @@ type OverlayControl interface {
 }
 
 func (c Client) OverlayStatus(ctx context.Context, in OverlayStatusRequest) (OverlayStatus, error) {
+	return c.overlayStatus(ctx, in, QueryOverlayStatus)
+}
+
+// OverlayProofStatus includes an attachment evidence digest when supported.
+// Older Workers return a standard status and the caller must reprobe every VM.
+func (c Client) OverlayProofStatus(ctx context.Context, in OverlayStatusRequest) (OverlayStatus, error) {
+	out, err := c.overlayStatus(ctx, in, QueryOverlayProofStatus)
+	var fault *Fault
+	if errors.As(err, &fault) && fault.Code == "E_CAPABILITY_UNSUPPORTED" {
+		return c.OverlayStatus(ctx, in)
+	}
+	return out, err
+}
+
+func (c Client) overlayStatus(ctx context.Context, in OverlayStatusRequest, method string) (OverlayStatus, error) {
 	var out OverlayStatus
-	raw, _, err := c.call(ctx, request{Method: QueryOverlayStatus, Payload: in}, nil, nil)
+	raw, _, err := c.call(ctx, request{Method: method, Payload: in}, nil, nil)
 	if err != nil {
 		return out, err
 	}

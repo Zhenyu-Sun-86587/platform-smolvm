@@ -3,8 +3,10 @@ package registry
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 )
 
 // OverlayCandidate binds a route to the currently authorized owner, execution
@@ -26,8 +28,16 @@ type OverlayCandidate struct {
 
 // OverlayCandidates reads registry ownership and policy in one SQLite view.
 // Legacy rows derive the owner epoch from their original binding generation.
-func (s *Store) OverlayCandidates(ctx context.Context) ([]OverlayCandidate, error) {
-	rows, err := s.reader.QueryContext(ctx, `SELECT m.id,m.worker_id,b.runtime_instance_id,r.local_instance_id,
+func (s *Store) OverlayCandidates(ctx context.Context, runtimeIDs []string) ([]OverlayCandidate, error) {
+	return overlayCandidates(ctx, s.reader, runtimeIDs)
+}
+
+func overlayCandidates(ctx context.Context, db queryer, runtimeIDs []string) ([]OverlayCandidate, error) {
+	runtimes, err := json.Marshal(runtimeIDs)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT m.id,m.worker_id,b.runtime_instance_id,r.local_instance_id,
 		b.runtime_bundle_id,b.id,COALESCE(m.migration_owner_epoch,m.binding_generation),b.runtime_instance_object_id,b.incarnation_id,b.execution_epoch,
 		COALESCE(n.policy_revision,1),COALESCE(n.networks_json,'[]')
 		FROM machines m
@@ -35,10 +45,11 @@ func (s *Store) OverlayCandidates(ctx context.Context) ([]OverlayCandidate, erro
 			AND b.worker_id=m.worker_id AND b.generation=m.binding_generation
 		JOIN runtime_instances r ON r.id=b.runtime_instance_id AND r.worker_id=b.worker_id
 		LEFT JOIN machine_network_memberships n ON n.machine_id=m.id
-		WHERE m.deleted_at IS NULL AND b.execution_epoch>0 AND b.incarnation_id IS NOT NULL
+		WHERE b.runtime_instance_id IN (SELECT value FROM json_each(?))
+			AND m.deleted_at IS NULL AND b.execution_epoch>0 AND b.incarnation_id IS NOT NULL
 			AND b.runtime_instance_object_id IS NOT NULL AND b.runtime_bundle_id IS NOT NULL
 			AND (n.machine_id IS NULL OR (n.applied_revision=n.policy_revision AND n.applied_binding_id=b.id))
-		ORDER BY m.id`)
+		ORDER BY m.id`, string(runtimes))
 	if err != nil {
 		return nil, err
 	}
@@ -56,16 +67,34 @@ func (s *Store) OverlayCandidates(ctx context.Context) ([]OverlayCandidate, erro
 	return candidates, rows.Err()
 }
 
-func (s *Store) NextOverlayRevision(ctx context.Context, domain string, observed int64) (int64, error) {
+// ReserveOverlayRevision compares the complete domain view and increments the
+// publication revision in one writer transaction. Any changed owner, binding,
+// execution, or policy invalidates the out-of-lock probes.
+func (s *Store) ReserveOverlayRevision(ctx context.Context, domain string, runtimeIDs []string, expected []OverlayCandidate, observed int64) (int64, error) {
 	var revision int64
 	if observed < 0 || observed == math.MaxInt64 {
 		return 0, ErrInvalid
 	}
-	err := s.writer.QueryRowContext(ctx, `INSERT INTO managed_route_overlay_revisions(route_domain_id,revision)
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	current, err := overlayCandidates(ctx, tx, runtimeIDs)
+	if err != nil {
+		return 0, err
+	}
+	if !slices.Equal(current, expected) {
+		return 0, ErrStaleObservation
+	}
+	err = tx.QueryRowContext(ctx, `INSERT INTO managed_route_overlay_revisions(route_domain_id,revision)
 		VALUES(?,?+1) ON CONFLICT(route_domain_id) DO UPDATE SET
 		revision=max(managed_route_overlay_revisions.revision,excluded.revision-1)+1
 		RETURNING revision`, domain, observed).Scan(&revision)
-	return revision, err
+	if err != nil {
+		return 0, err
+	}
+	return revision, tx.Commit()
 }
 
 type OverlayWithdrawal struct {
