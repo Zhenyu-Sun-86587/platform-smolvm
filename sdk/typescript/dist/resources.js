@@ -42,8 +42,7 @@ export class MachinesResource {
     }
     waitReady(id, options) {
         return observeUntil("machine readiness", id, (signal, previous) => this.client.get(query(machine(id) + "/wait", options?.onUpdate
-            ? { until: "change", after_revision: previous ? String(previous.readiness_revision) : "0" } : { until: "ready" }), signal), value => !options?.onUpdate || (value.power_state === "running" && value.guest_management_status === "ready" &&
-            value.binding?.status === "current" && !value.deleted_at && value.binding.binding_generation === value.binding_generation), options, true);
+            ? { until: "change", after_revision: previous ? String(previous.readiness_revision) : "0" } : { until: "ready" }), signal), value => value.ready, options, true);
     }
     lifecycle(id, signal) { return this.client.getLifecycleStatus(id, signal); }
     setAutoSuspendTimeout(id, seconds, options) {
@@ -105,6 +104,17 @@ export class OperationsResource {
     }
 }
 const taskFinished = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
+async function* outputPages(cursor, read, complete, stop) {
+    for (;;) {
+        const page = await read(cursor);
+        const done = complete(page);
+        if (page.next !== cursor || page.gap || done)
+            yield page;
+        if (done || stop(page, cursor))
+            return;
+        cursor = page.next;
+    }
+}
 export class TasksResource {
     client;
     constructor(client) {
@@ -131,16 +141,8 @@ export class TasksResource {
         }
         return { ...metadata, bytes };
     }
-    async *output(id, options = {}) {
-        let offset = options.offset ?? 0;
-        for (;;) {
-            const page = await this.readOutput(id, { wait: true, ...options, offset });
-            if (page.bytes.length || page.gap || page.next !== offset || page.complete)
-                yield page;
-            offset = page.next;
-            if (page.complete || options.wait === false && !page.bytes.length)
-                return;
-        }
+    output(id, options = {}) {
+        return outputPages(options.offset ?? 0, offset => this.readOutput(id, { wait: true, ...options, offset }), page => page.complete, page => options.wait === false && !page.bytes.length);
     }
 }
 export class ExecsResource {
@@ -169,17 +171,8 @@ export class ExecsResource {
             output: view.output.map(({ data, ...frame }) => ({ ...frame, bytes: decodeBytes(data) })),
         };
     }
-    async *output(id, options = {}) {
-        let cursor = options.cursor ?? 0;
-        for (;;) {
-            const page = await this.readOutput(id, { wait: true, ...options, cursor });
-            const done = page.done && page.next >= page.end;
-            if (page.output.length || page.gap || page.next !== cursor || done)
-                yield page;
-            if (done || options.wait === false && page.next === cursor)
-                return;
-            cursor = page.next;
-        }
+    output(id, options = {}) {
+        return outputPages(options.cursor ?? 0, cursor => this.readOutput(id, { wait: true, ...options, cursor }), page => page.done && page.next >= page.end, (page, cursor) => options.wait === false && page.next === cursor);
     }
     attach(id, signal) {
         const path = "execs/" + encodeURIComponent(id);

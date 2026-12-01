@@ -52,8 +52,7 @@ export class MachinesResource {
     return observeUntil("machine readiness", id, (signal, previous?: Machine) => this.client.get<Machine>(
       query(machine(id) + "/wait", options?.onUpdate
         ? { until: "change", after_revision: previous ? String(previous.readiness_revision) : "0" } : { until: "ready" }), signal),
-      value => !options?.onUpdate || (value.power_state === "running" && value.guest_management_status === "ready" &&
-        value.binding?.status === "current" && !value.deleted_at && value.binding.binding_generation === value.binding_generation), options, true)
+      value => value.ready, options, true)
   }
   lifecycle(id: string, signal?: AbortSignal) { return this.client.getLifecycleStatus(id, signal) }
   setAutoSuspendTimeout(id: string, seconds: number, options?: MachineWriteOptions & { policyRevision?: number }) {
@@ -134,6 +133,19 @@ export interface TaskOutput {
 
 const taskFinished = new Set<Task["state"]>(["succeeded", "failed", "cancelled", "interrupted"])
 
+async function* outputPages<T extends { next: number; gap?: unknown }>(
+  cursor: number, read: (cursor: number) => Promise<T>, complete: (page: T) => boolean,
+  stop: (page: T, cursor: number) => boolean,
+): AsyncGenerator<T> {
+  for (;;) {
+    const page = await read(cursor)
+    const done = complete(page)
+    if (page.next !== cursor || page.gap || done) yield page
+    if (done || stop(page, cursor)) return
+    cursor = page.next
+  }
+}
+
 export class TasksResource {
   constructor(private readonly client: Client) {}
   start(id: string, spec: TaskSpec, options?: MachineWriteOptions) { return this.client.startTask(id, spec, options) }
@@ -162,14 +174,9 @@ export class TasksResource {
     return { ...metadata, bytes }
   }
 
-  async *output(id: string, options: TaskOutputOptions = {}): AsyncGenerator<TaskOutput> {
-    let offset = options.offset ?? 0
-    for (;;) {
-      const page = await this.readOutput(id, { wait: true, ...options, offset })
-      if (page.bytes.length || page.gap || page.next !== offset || page.complete) yield page
-      offset = page.next
-      if (page.complete || options.wait === false && !page.bytes.length) return
-    }
+  output(id: string, options: TaskOutputOptions = {}): AsyncGenerator<TaskOutput> {
+    return outputPages(options.offset ?? 0, offset => this.readOutput(id, { wait: true, ...options, offset }),
+      page => page.complete, page => options.wait === false && !page.bytes.length)
   }
 }
 
@@ -243,15 +250,9 @@ export class ExecsResource {
     }
   }
 
-  async *output(id: string, options: ExecOutputOptions = {}): AsyncGenerator<ExecOutput> {
-    let cursor = options.cursor ?? 0
-    for (;;) {
-      const page = await this.readOutput(id, { wait: true, ...options, cursor })
-      const done = page.done && page.next >= page.end
-      if (page.output.length || page.gap || page.next !== cursor || done) yield page
-      if (done || options.wait === false && page.next === cursor) return
-      cursor = page.next
-    }
+  output(id: string, options: ExecOutputOptions = {}): AsyncGenerator<ExecOutput> {
+    return outputPages(options.cursor ?? 0, cursor => this.readOutput(id, { wait: true, ...options, cursor }),
+      page => page.done && page.next >= page.end, (page, cursor) => options.wait === false && page.next === cursor)
   }
 
   attach(id: string, signal?: AbortSignal) {

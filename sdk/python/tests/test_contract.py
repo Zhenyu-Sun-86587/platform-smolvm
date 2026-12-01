@@ -93,11 +93,17 @@ class API(BaseHTTPRequestHandler):
         if path == "/v1/operations/op":
             return self.respond(_OP)
         if path == "/v1/machines/machine/wait":
+            identity = {"instance_id": "vm-instance", "incarnation_id": "incarnation"}
+            binding = {"status": "current", "binding_generation": 4, "runtime_bundle_id": "bundle",
+                       "runtime_instance_object_id": identity["instance_id"], "incarnation_id": identity["incarnation_id"],
+                       "execution_epoch": 5}
+            machine = {**_MACHINE, "power_state": "running", "guest_management_status": "ready"}
             if query == {"until": ["change"], "after_revision": ["0"]}:
-                return self.respond({**_MACHINE, "power_state": "stopped", "readiness_revision": 6})
+                binding["guest_management_evidence"] = {"ssh_execution": {**identity, "execution_epoch": 4}}
+                return self.respond({**machine, "binding": binding, "ready": False, "readiness_revision": 6})
             if query in ({"until": ["change"], "after_revision": ["6"]}, {"until": ["ready"]}):
-                return self.respond({**_MACHINE, "power_state": "running", "guest_management_status": "ready",
-                                     "binding": {"status": "current", "binding_generation": 4}, "readiness_revision": 9})
+                binding["guest_management_evidence"] = {"ssh_execution": {**identity, "execution_epoch": 5}}
+                return self.respond({**machine, "binding": binding, "ready": True, "readiness_revision": 9})
             return self.respond({}, 400)
         if path.startswith("/v1/operations/") and path.endswith("/wait"):
             ident = path.split("/")[-2]
@@ -244,8 +250,20 @@ async def invoke(method, *args, **kwargs):
 
 async def check_held_cancel(self, client, server):
     server.held, server.released = Event(), Event()
-    stop = Event()
-    canceller = Thread(target=lambda: server.held.wait(2) and stop.set())
+    if isinstance(client, AsyncClient):
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def pulse():
+            stop.set()
+            stop.clear()  # A registered asyncio waiter still receives this edge.
+
+        def notify():
+            loop.call_soon_threadsafe(pulse)
+    else:
+        stop = Event()
+        notify = stop.set
+    canceller = Thread(target=lambda: server.held.wait(2) and notify())
     canceller.start()
     try:
         with self.assertRaises(WaitCancelled):
@@ -253,6 +271,9 @@ async def check_held_cancel(self, client, server):
         self.assertTrue(server.released.wait(1))
     finally:
         canceller.join()
+    stop.set()
+    with self.assertRaises(WaitCancelled):
+        await invoke(client.operations.wait, "held", cancel_event=stop)
     self.assertEqual(sum(path == "/v1/operations/held/wait" for _, path, *_ in server.requests), 1)
 
 
@@ -454,6 +475,10 @@ class GuestContract(unittest.TestCase):
         self.assertEqual(sum(method == "POST" and path == "/v1/machines" for method, path, *_ in server.requests), 2)
         self.assertEqual((await invoke(automatic.operations.by_intent, "POST", "/v1/machines", _INTENT))["operation_id"], "op")
         self.assertEqual((await invoke(automatic.operations.get, "op"))["operation_id"], "op")
+        self.assertTrue((await invoke(automatic.machines.wait_ready, "machine"))["ready"])
+        readiness = []
+        await invoke(automatic.machines.wait_ready, "machine", on_update=lambda value: readiness.append(value["ready"]))
+        self.assertEqual(readiness, [False, True])
         await invoke(automatic.operations.wait, "op")
         self.assertEqual(server.minted[-1], {"operation_id": "op"})
         self.assertEqual((await invoke(automatic.tasks.get, "task", machine_id="machine"))["id"], "task")

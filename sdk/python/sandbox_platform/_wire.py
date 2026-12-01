@@ -46,18 +46,25 @@ def state_wait(previous):
 async def cancellable(read, event, resource, ident):
     if event is None:
         return await read
-    pending = asyncio.ensure_future(read)
-    try:
+
+    async def wait_thread_event():
+        # A threading.Event has no cancellable subscription. Sample the local flag
+        # without creating a thread that could outlive a completed HTTP request.
         while not event.is_set():
-            if pending.done():
+            await asyncio.sleep(0.05)
+
+    pending = asyncio.ensure_future(read)
+    stop = asyncio.create_task(event.wait() if isinstance(event, asyncio.Event) else wait_thread_event())
+    try:
+        if not event.is_set():
+            done, _ = await asyncio.wait((pending, stop), return_when=asyncio.FIRST_COMPLETED)
+            if stop not in done and not event.is_set():
                 return pending.result()
-            # threading.Event and asyncio.Event can both cancel an in-flight read.
-            # Only the local flag is sampled; the original HTTP request stays open.
-            await asyncio.wait({pending}, timeout=0.05)
         raise WaitCancelled(resource, ident)
     finally:
+        stop.cancel()
         pending.cancel()
-        await asyncio.gather(pending, return_exceptions=True)
+        await asyncio.gather(stop, pending, return_exceptions=True)
 
 
 def item(collection, ident):

@@ -63,7 +63,7 @@ class Observations(Generic[OperationResult, MachineResult]):
 
     def wait_ready(self, machine_id, timeout=180, *, on_update=None, cancel_event=None) -> MachineResult:
         return self._wait_for(item("machines", machine_id) + "/wait", "machine readiness", machine_id,
-                              lambda m: on_update is None or machine_ready(m), timeout, on_update, cancel_event,
+                              lambda m: m["ready"], timeout, on_update, cancel_event,
                               change=revision_wait("ready", on_update, "readiness_revision"))
 
     def wait_task(self, task_id, timeout=180, *, on_update=None, cancel_event=None, **scope):
@@ -128,13 +128,6 @@ class Observations(Generic[OperationResult, MachineResult]):
 
     def list_execs(self, machine_id, *, limit=100):
         return self.pages(item("machines", machine_id) + "/execs", limit=limit)
-
-
-def machine_ready(machine):
-    binding = machine.get("binding") or {}
-    return (machine.get("power_state") == "running" and machine.get("guest_management_status") == "ready"
-            and binding.get("status") == "current" and binding["binding_generation"] == machine["binding_generation"]
-            and not machine.get("deleted_at"))
 
 
 MACHINES = {

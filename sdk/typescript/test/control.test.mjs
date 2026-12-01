@@ -182,16 +182,23 @@ test("Guest identity refreshes safe observations once and leaves writes for rece
 })
 
 test("waits advance the snapshot revision, readiness revision and process state", async t => {
+  const identity = { instance_id: "vm-instance", incarnation_id: "incarnation" }
   const pending = { power_state: "running", guest_management_status: "ready", binding_generation: 4,
-    binding: { status: "current", binding_generation: 3 }, revision: 30, readiness_revision: 7 }
+    binding: { status: "current", binding_generation: 4, runtime_bundle_id: "bundle", runtime_instance_object_id: identity.instance_id,
+      incarnation_id: identity.incarnation_id, execution_epoch: 5,
+      guest_management_evidence: { ssh_execution: { ...identity, execution_epoch: 4 } } }, revision: 30, readiness_revision: 7, ready: false }
   const steps = [
     ["/operations/op/wait?until=change&after_revision=0", receipt("op", "observing", "none", { revision: 12 })],
     ["/operations/op/wait?until=change&after_revision=12", receipt("op", "succeeded", "applied", { revision: 15 })],
     ["/machines/vm/wait?until=change&after_revision=0", pending],
-    ["/machines/vm/wait?until=change&after_revision=7", { ...pending, binding: { status: "current", binding_generation: 4 }, readiness_revision: 11 }],
+    ["/machines/vm/wait?until=change&after_revision=7", { ...pending, binding: { ...pending.binding,
+      guest_management_evidence: { ssh_execution: { ...identity, execution_epoch: 5 } } }, readiness_revision: 11, ready: true }],
     ["/execs/ex", { state: "running", done: false }],
     ["/execs/ex?after_state=running", { state: "exited", done: true }],
     ["/execs/ex/output?wait=true&cursor=4&limit=65536", { done: true, end: 6, next: 6, output: [{ stream: "stderr", offset: 4, data: "b2s=" }] }],
+    ["/tasks/gap/output?stream=stdout&offset=4&limit=65536", { gap: true, start: 6, next: 6, complete: false }],
+    ["/execs/gap/output?cursor=4&limit=65536", { gap: { from: 4, to: 6 }, end: 8, next: 6, done: true, output: [] }],
+    ["/execs/gap/output?cursor=6&limit=65536", { end: 8, next: 8, done: true, output: [{ stream: "stdout", offset: 6, data: "b2s=" }] }],
     ["/operations/missing/wait?until=terminal", new Response(null, { status: 404 })],
   ]
   const client = new BrowserClient(origin, "token", { fetch: async (url) => {
@@ -207,6 +214,10 @@ test("waits advance the snapshot revision, readiness revision and process state"
   assert.equal((await client.execs.wait("ex")).state, "exited")
   const [page] = await collect(client.execs.output("ex", { cursor: 4 }))
   assert.equal(decode.decode(page.output[0].bytes), "ok")
+  const taskGap = await collect(client.tasks.output("gap", { wait: false, offset: 4 }))
+  assert.deepEqual(taskGap.map(page => page.next), [6])
+  const execGap = await collect(client.execs.output("gap", { wait: false, cursor: 4 }))
+  assert.deepEqual(execGap.map(page => page.next), [6, 8])
   await assert.rejects(client.waitOperation("missing"), error => error.status === 404)
   assert.equal(steps.length, 0)
 })
@@ -215,7 +226,9 @@ test("Guest wait and output use operation or attested machine credentials", asyn
   const minted = []
   const expected = [
     ["/operations/op/wait?until=terminal", receipt("op", "succeeded", "applied")],
-    ["/machines/vm/wait?until=ready", { machine_id: "vm" }],
+    ["/machines/vm/wait?until=ready", { machine_id: "vm", ready: true }],
+    ["/machines/vm/wait?until=change&after_revision=0", { machine_id: "vm", ready: false, readiness_revision: 3 }],
+    ["/machines/vm/wait?until=change&after_revision=3", { machine_id: "vm", ready: true, readiness_revision: 4 }],
     ["/tasks/task", { state: "running" }], ["/tasks/task?after_state=running", { state: "succeeded" }],
     ["/tasks/task/output?wait=true&stream=stdout&offset=3&limit=65536", { next: 3, complete: true }],
   ]
@@ -232,6 +245,9 @@ test("Guest wait and output use operation or attested machine credentials", asyn
   t.after(() => client.close())
   await client.operations.wait("op")
   await client.machines.waitReady("vm")
+  const readiness = []
+  await client.machines.waitReady("vm", { onUpdate: vm => readiness.push(vm.ready) })
+  assert.deepEqual(readiness, [false, true])
   await client.tasks.wait("task", { machineId: "vm" })
   await collect(client.tasks.output("task", { machineId: "vm", offset: 3 }))
   assert.equal(expected.length, 0)

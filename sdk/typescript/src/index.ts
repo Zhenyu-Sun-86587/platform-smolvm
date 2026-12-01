@@ -375,8 +375,8 @@ export interface Machine extends Omit<CreateMachine, "lifecycle_policy" | "netwo
   spec?: { resources?: Resources }
   revision: number
   binding_generation: number
+  ready: boolean
   readiness_revision?: number
-  deleted_at?: string
   owner_status?: string
   last_confirmed_power_state?: PowerState
   power_state?: PowerState
@@ -395,8 +395,6 @@ export interface Machine extends Omit<CreateMachine, "lifecycle_policy" | "netwo
   task_metadata_status?: "complete" | "unavailable" | "stale"
   state_reason?: unknown
   binding?: {
-    status?: string
-    binding_generation?: number
     binding_id?: string
     worker_id?: string
     runtime_instance_id?: string
