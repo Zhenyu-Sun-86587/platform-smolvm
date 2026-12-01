@@ -85,9 +85,7 @@ func (c Client) QueryOperation(ctx context.Context, id string) (rt.OperationRece
 }
 
 func (c Client) WaitOperationChange(ctx context.Context, in rt.OperationChange) (bool, error) {
-	out, err := callJSON[struct {
-		Changed bool `json:"changed"`
-	}](c, ctx, request{Method: "WaitOperationChange", Payload: in})
+	out, err := callJSON[struct{ Changed bool `json:"changed"` }](c, ctx, request{Method: "WaitOperationChange", Payload: in})
 	if err != nil {
 		var fault *Fault
 		if errors.As(err, &fault) && fault.Code == "E_CAPABILITY_UNSUPPORTED" {
@@ -105,9 +103,7 @@ type WorkerAllocations struct {
 }
 
 func (c Client) WorkerAllocations(ctx context.Context) (WorkerAllocations, error) {
-	reply, err := callJSON[struct {
-		Allocated WorkerAllocations `json:"allocated"`
-	}](c, ctx, request{Method: "QueryWorkerBudget"})
+	reply, err := callJSON[struct{ Allocated WorkerAllocations `json:"allocated"` }](c, ctx, request{Method: "QueryWorkerBudget"})
 	if err != nil {
 		return WorkerAllocations{}, err
 	}
@@ -332,9 +328,7 @@ type OverlayFenceControl interface {
 func (c Client) FenceTransferSource(ctx context.Context, in OverlayFenceRequest) (OverlaySourceFence, error) {
 	raw, _, err := c.call(ctx, request{
 		Method: FenceOverlayTransfer, Expected: &in.Expected,
-		Payload: struct {
-			Transfer NetworkTransfer `json:"transfer"`
-		}{in.Transfer},
+		Payload: struct{ Transfer NetworkTransfer `json:"transfer"` }{in.Transfer},
 	}, nil, nil)
 	if err != nil {
 		return OverlaySourceFence{}, err
@@ -394,9 +388,7 @@ func (c Client) StatePointCapture(ctx context.Context, ref Execution, operation,
 	}
 	result, _, err := c.call(ctx, request{
 		Method: "QueryStatePoint", Expected: &ref, OperationID: operation, RequestDigest: digest,
-		Payload: struct {
-			CaptureID string `json:"capture_id"`
-		}{capture},
+		Payload: struct{ CaptureID string `json:"capture_id"` }{capture},
 	}, nil, nil)
 	return result, err
 }
