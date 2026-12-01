@@ -35,16 +35,16 @@ type MigrationPermit struct {
 }
 
 type MigrationSend struct {
-	Step       MigrationStep        `json:"step"`
-	Target     Authority            `json:"target"`
-	TargetPin  string               `json:"target_pin"`
-	Origin     string               `json:"origin"`
-	ServerName string               `json:"server_name,omitempty"`
-	Socket     string               `json:"socket,omitempty"`
-	Permit     MigrationPermit      `json:"permit"`
-	Round      uint32               `json:"round,omitempty"`
-	MaxBytes   uint64               `json:"max_bytes,omitempty"`
-	Reuse      *MigrationReuseOffer `json:"reuse,omitempty"`
+	Step       MigrationStep   `json:"step"`
+	Target     Authority       `json:"target"`
+	TargetPin  string          `json:"target_pin"`
+	Origin     string          `json:"origin"`
+	ServerName string          `json:"server_name,omitempty"`
+	Socket     string          `json:"socket,omitempty"`
+	Permit     MigrationPermit `json:"permit"`
+	Round      uint32          `json:"round,omitempty"`
+	MaxBytes   uint64          `json:"max_bytes,omitempty"`
+	Roots      []string        `json:"roots,omitempty"`
 }
 
 type MigrationStep struct {
@@ -114,8 +114,10 @@ func MigrationWarmImportID(ticket rt.MigrationTicket) string {
 }
 
 type MigrationSourceDetails struct {
-	GenerationIDs []string `json:"generation_ids"`
-	CaptureOp     string   `json:"capture_operation_id,omitempty"`
+	CutClosureDigest  string   `json:"cut_closure_digest,omitempty"`
+	CutManifestDigest string   `json:"cut_manifest_digest,omitempty"`
+	GenerationIDs     []string `json:"generation_ids"`
+	CaptureOp         string   `json:"capture_operation_id,omitempty"`
 }
 
 type MigrationTemplateRoot struct {
@@ -142,7 +144,6 @@ func InspectedTemplateRoot(ticket rt.MigrationTicket, inspection *rt.MigrationRe
 
 const MigrationHeaderLimit = 32 << 20
 const MigrationRootLimit = 128
-const MigrationPrecopyChunkLimit = 65536
 const CodeMigrationRootUnavailable = "MIGRATION_TEMPLATE_ROOT_UNAVAILABLE"
 const CodeMigrationPrecopyUnavailable = "MIGRATION_PRECOPY_UNAVAILABLE"
 
@@ -233,16 +234,10 @@ type MigrationPrecopyRoundSummary struct {
 	VerifyUS               uint64  `json:"verify_us"`
 }
 
-type MigrationReuseOffer struct {
-	Session       string            `json:"session"`
-	Roots         []string          `json:"roots,omitempty"`
-	PrecopyChunks map[string]string `json:"precopy_chunks,omitempty"`
-}
-
 type MigrationAdmission[Out any] struct {
-	Result *WorkerResult[Out]   `json:"result,omitempty"`
-	Permit *MigrationPermit     `json:"permit,omitempty"`
-	Reuse  *MigrationReuseOffer `json:"reuse,omitempty"`
+	Result *WorkerResult[Out] `json:"result,omitempty"`
+	Permit *MigrationPermit   `json:"permit,omitempty"`
+	Roots  []string           `json:"roots,omitempty"`
 }
 
 type MigrationReceive struct {

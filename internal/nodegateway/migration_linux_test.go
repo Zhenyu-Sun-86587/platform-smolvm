@@ -36,7 +36,7 @@ func TestMigrationStreamFramesOnlySelectedBytes(t *testing.T) {
 		m1:                         {Bytes: 4, Digest: "sha256:" + h1},
 		m2:                         {Bytes: 4, Digest: "sha256:" + h2},
 	}}
-	members := migrationMembers(manifest, []string{"base"}, []string{h1})
+	members := migrationMembers("operation", []string{"base"}, []string{h1}, manifest)
 	source := migrationTestSource{storage.WorkerManifestFile: "manifest", m2: "wire"}
 	var wire bytes.Buffer
 	if err := writeMigration(context.Background(), &wire, source, members); err != nil {

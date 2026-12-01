@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io"
+	"log"
 	"net"
 	"os"
 	"slices"
@@ -24,21 +25,38 @@ type migrationMember struct {
 	PrecopyHash string `json:"precopy_hash,omitempty"`
 }
 
-func migrationMembers(manifest storage.Manifest, reusedRoots, reusedChunks []string) []migrationMember {
-	members := make([]migrationMember, 0, len(manifest.Members))
-	for name, value := range manifest.Members {
-		if root, ok := strings.CutPrefix(name, "blocks/"); ok {
-			if id, ok := strings.CutSuffix(root, "/data"); ok && slices.Contains(reusedRoots, id) {
-				continue
+func migrationMembers(operation string, rootsOffered, precopied []string, manifest storage.Manifest) []migrationMember {
+	roots := make(map[string]bool)
+	if len(rootsOffered) <= nodeproto.MigrationRootLimit {
+		for _, id := range rootsOffered {
+			if nodeproto.ValidID(id) {
+				roots[nodeproto.MigrationRootMember(id)] = true
 			}
+		}
+	}
+	cached := make(map[string]bool, len(precopied))
+	for _, hash := range precopied {
+		cached[hash] = true
+	}
+
+	members := make([]migrationMember, 0, len(manifest.Members))
+	var omitted, chunks int
+	var saved int64
+	for name, value := range manifest.Members {
+		if roots[name] {
+			omitted++
+			continue
 		}
 		item := migrationMember{Name: name, Member: value}
-		if hash, ok := nodeproto.MigrationStatePointChunkHash(name); ok {
-			if _, reused := slices.BinarySearch(reusedChunks, hash); reused {
-				item.PrecopyHash = hash
-			}
+		if hash, ok := nodeproto.MigrationStatePointChunkHash(name); ok && cached[hash] {
+			item.PrecopyHash = hash
+			chunks++
+			saved += value.Bytes
 		}
 		members = append(members, item)
+	}
+	if chunks > 0 {
+		log.Printf("migration %s final transfer: reused_precopy_chunks=%d saved_wire_bytes=%d reused_roots=%d", operation, chunks, saved, omitted)
 	}
 	slices.SortFunc(members, func(a, b migrationMember) int { return strings.Compare(a.Name, b.Name) })
 	return members

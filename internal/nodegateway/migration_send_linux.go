@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"slices"
 	"strings"
 
 	"sandbox-platform/internal/nodeproto"
@@ -85,37 +84,32 @@ func (s *Server) sendMigration(ctx context.Context, scope nodeproto.Route, route
 	if err != nil {
 		return nil, err
 	}
-	send := func(offer *nodeproto.MigrationReuseOffer) (json.RawMessage, error) {
-		reusedRoots := migrationRoots(plan.Permit.Session, offer, archive.manifest)
-		reusedPrecopy, saved := migrationPrecopyChunks(plan.Permit.Session, offer, archive.manifest)
-		if len(reusedPrecopy) > 0 {
-			log.Printf("migration %s final transfer: reused_precopy_chunks=%d saved_wire_bytes=%d reused_roots=%d",
-				ticket.ID, len(reusedPrecopy), saved, len(reusedRoots))
-		}
+	send := func(roots, precopied []string) (json.RawMessage, error) {
 		header := nodeproto.MigrationReceive{Step: plan.Step, ClosureDigest: ref.ClosureDigest, WorkerManifestDigest: archive.workerDigest}
-		members := migrationMembers(archive.manifest, reusedRoots, reusedPrecopy)
+		members := migrationMembers(ticket.ID, roots, precopied, archive.manifest)
 		reader, writer := io.Pipe()
 		defer reader.Close()
 		go func() {
-			writer.CloseWithError(writeMigration(ctx, writer, archive.source, members))
+			err := writeMigration(ctx, writer, archive.source, members)
+			if err != nil && !errors.Is(err, io.ErrClosedPipe) {
+				log.Printf("migration %s source stream: %v", ticket.ID, err)
+			}
+			writer.CloseWithError(err)
 		}()
 		return sendMigrationData(ctx, peer, plan, nodeproto.MigrationReceivePath, header, reader)
 	}
-	var offered nodeproto.MigrationReuseOffer
-	if plan.Reuse != nil {
-		offered = *plan.Reuse
-	}
+	roots, precopied := plan.Roots, archive.precopied
 	for {
-		received, err := send(&offered)
+		received, err := send(roots, precopied)
 		var failure *nodeproto.Failure
 		if !errors.As(err, &failure) {
 			return received, err
 		}
 		switch {
-		case failure.Code == nodeproto.CodeMigrationRootUnavailable && len(offered.Roots) != 0:
-			offered.Roots = nil
-		case failure.Code == nodeproto.CodeMigrationPrecopyUnavailable && len(offered.PrecopyChunks) != 0:
-			offered.PrecopyChunks = nil
+		case failure.Code == nodeproto.CodeMigrationRootUnavailable && len(roots) != 0:
+			roots = nil
+		case failure.Code == nodeproto.CodeMigrationPrecopyUnavailable && len(precopied) != 0:
+			precopied = nil
 		default:
 			return received, err
 		}
@@ -123,13 +117,7 @@ func (s *Server) sendMigration(ctx context.Context, scope nodeproto.Route, route
 }
 
 func pinMigration(ctx context.Context, route Route, source nodeproto.MigrationStep) (migrationArchive, error) {
-	hold, err := runMigration(ctx, route, source, nil, nil)
-	if err != nil {
-		return migrationArchive{}, err
-	}
-	if hold.Proof != source.Request.Hold.Proof {
-		return migrationArchive{}, rt.ErrConflict
-	}
+	hold := source.Request.Hold
 	bundle, err := route.LoadManifest()
 	if err != nil {
 		return migrationArchive{}, err
@@ -143,12 +131,49 @@ func pinMigration(ctx context.Context, route Route, source nodeproto.MigrationSt
 		Generations: details.GenerationIDs, BundleManifest: bundle}
 	if ticket.Mode == rt.MigrationLive {
 		selection.Captures = []wc.BackupCapture{{CaptureID: hold.CaptureID, OperationID: details.CaptureOp, ManifestDigest: hold.ManifestDigest}}
+
+		if !nodeproto.ValidDigest(details.CutManifestDigest) || !nodeproto.ValidDigest(details.CutClosureDigest) {
+			return migrationArchive{}, rt.ErrConflict
+		}
+		selection.ID = ticket.ID
+		input := migrationWorkerRequest{MigrationStep: source, BundleManifest: bundle}
+		f, sha, _, err := route.Worker.LiveCutFile(ctx, input, ticket.ID, "")
+		if err != nil {
+			return migrationArchive{}, err
+		}
+		if sha != details.CutManifestDigest {
+			f.Close()
+			return migrationArchive{}, rt.ErrConflict
+		}
+		cut, err := storage.ReadWorkerClosure(ctx, f, sha, selection, ticket.Source.BundleDigest, "LiveMigrationCut/1",
+			func(ctx context.Context, member string) (io.ReadCloser, int64, error) {
+				input := struct {
+					migrationWorkerRequest
+					Member string `json:"member"`
+				}{input, member}
+				f, _, size, err := route.Worker.LiveCutFile(ctx, input, ticket.ID, member)
+				return f, size, err
+			})
+		if err != nil {
+			return migrationArchive{}, err
+		}
+		if cut.WorkerManifestDigest != details.CutClosureDigest {
+			return migrationArchive{}, rt.ErrConflict
+		}
+		return migrationArchive{cut.Manifest, cut.WorkerManifestDigest, cut, cut.Precopied}, nil
+	}
+	prior, err := runMigration(ctx, route, source, nil, nil)
+	if err != nil {
+		return migrationArchive{}, err
+	}
+	if prior.Proof != hold.Proof || !bytes.Equal(prior.Details, hold.Details) {
+		return migrationArchive{}, rt.ErrConflict
 	}
 	pin, err := storage.PinClosure(ctx, route.Worker, selection, ticket.Source.BundleDigest)
 	if err != nil {
 		return migrationArchive{}, err
 	}
-	return migrationArchive{pin.Manifest, pin.WorkerManifestDigest, pin}, nil
+	return migrationArchive{pin.Manifest, pin.WorkerManifestDigest, pin, nil}, nil
 }
 
 func openMigrationTemplate(ctx context.Context, route Route, source nodeproto.MigrationStep) (migrationArchive, error) {
@@ -182,50 +207,14 @@ func openMigrationTemplate(ctx context.Context, route Route, source nodeproto.Mi
 		file.Close()
 		return migrationArchive{}, rt.ErrConflict
 	}
-	return migrationArchive{manifest, digest, templateSource{member, file, closure}}, nil
+	return migrationArchive{manifest, digest, templateSource{member, file, closure}, nil}, nil
 }
 
 type migrationArchive struct {
 	manifest     storage.Manifest
 	workerDigest string
 	source       storage.Source
-}
-
-func migrationRoots(session string, offer *nodeproto.MigrationReuseOffer, manifest storage.Manifest) []string {
-	if offer == nil || offer.Session != session || len(offer.Roots) > nodeproto.MigrationRootLimit {
-		return nil
-	}
-	var reused []string
-	for _, root := range offer.Roots {
-		if _, found := manifest.Members[nodeproto.MigrationRootMember(root)]; found && nodeproto.ValidID(root) {
-			reused = append(reused, root)
-		}
-	}
-	slices.Sort(reused)
-	return slices.Compact(reused)
-}
-
-func migrationPrecopyChunks(session string, offer *nodeproto.MigrationReuseOffer, manifest storage.Manifest) ([]string, int64) {
-	if offer == nil || offer.Session != session || len(offer.PrecopyChunks) == 0 || len(offer.PrecopyChunks) > nodeproto.MigrationPrecopyChunkLimit {
-		return nil, 0
-	}
-	var reused []string
-	var saved int64
-	for name, member := range manifest.Members {
-		hash, ok := nodeproto.MigrationStatePointChunkHash(name)
-		if !ok {
-			continue
-		}
-		if digest, present := offer.PrecopyChunks[hash]; present && digest == member.Digest {
-			reused = append(reused, hash)
-			saved += member.Bytes
-		}
-	}
-	if len(reused) == 0 {
-		return nil, 0
-	}
-	slices.Sort(reused)
-	return slices.Compact(reused), saved
+	precopied    []string
 }
 
 func writeMigration(ctx context.Context, writer io.Writer, source storage.Source, members []migrationMember) error {
@@ -242,7 +231,7 @@ func writeMigration(ctx context.Context, writer io.Writer, source storage.Source
 		}
 		file, err := source.OpenMember(ctx, member.Name)
 		if err != nil {
-			return err
+			return fmt.Errorf("%s: %w", member.Name, err)
 		}
 		copyMember := io.Copy
 		if strings.HasPrefix(member.Name, "blocks/") {

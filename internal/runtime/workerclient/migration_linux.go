@@ -46,37 +46,6 @@ func (c Client) MigrationPrecopyAbort(ctx context.Context, input any) error {
 	return err
 }
 
-func (c Client) QueryMigrationPrecopy(ctx context.Context, migrationID string) (map[string]string, error) {
-	all := make(map[string]string)
-	var after string
-	for page := 0; page < 512; page++ {
-		payload := map[string]any{"migration_id": migrationID, "limit": 256}
-		if after != "" {
-			payload["after"] = after
-		}
-		raw, _, err := c.call(ctx, request{Method: "QueryMigrationPrecopy", Payload: payload}, nil, nil)
-		if err != nil {
-			return nil, err
-		}
-		var reply struct {
-			MigrationID string            `json:"migration_id"`
-			Chunks      map[string]string `json:"chunks"`
-			NextAfter   string            `json:"next_after"`
-		}
-		if err := json.Unmarshal(raw, &reply); err != nil || reply.MigrationID != migrationID {
-			return nil, errors.New("Worker precopy query response is invalid")
-		}
-		for k, v := range reply.Chunks {
-			all[k] = v
-		}
-		if reply.NextAfter == "" || reply.NextAfter == after {
-			break
-		}
-		after = reply.NextAfter
-	}
-	return all, nil
-}
-
 func (c Client) OpenMigrationTemplateRoot(ctx context.Context, input any, id string) (*os.File, int64, error) {
 	raw, file, err := c.call(ctx, request{Method: "OpenMigrationTemplateRoot", Payload: input}, nil,
 		&descriptor{ResourceID: id, Role: "migration_template_root"})
@@ -92,4 +61,26 @@ func (c Client) OpenMigrationTemplateRoot(ctx context.Context, input any, id str
 		return nil, 0, errors.New("Worker migration template descriptor or scope differs")
 	}
 	return file, receipt.Bytes, nil
+}
+
+func (c Client) LiveCutFile(ctx context.Context, input any, id, member string) (*os.File, string, int64, error) {
+	method, role := "OpenLiveMigrationCut", "migration_cut_manifest"
+	if member != "" {
+		method, role = "ReadLiveMigrationCutMember", "migration_cut_member"
+	}
+	data, f, err := c.call(ctx, request{Method: method, Payload: input}, nil, &descriptor{ResourceID: id, Role: role})
+	if err != nil {
+		return nil, "", 0, err
+	}
+	var r struct {
+		ID     string `json:"migration_id"`
+		Name   string `json:"member"`
+		Digest string `json:"manifest_digest"`
+		Size   int64  `json:"bytes"`
+	}
+	if json.Unmarshal(data, &r) != nil || r.ID != id || r.Name != member || r.Size < 0 || !readOnlyFile(f) {
+		f.Close()
+		return nil, "", 0, errors.New("Worker live cut descriptor differs from the requested migration or member")
+	}
+	return f, r.Digest, r.Size, nil
 }

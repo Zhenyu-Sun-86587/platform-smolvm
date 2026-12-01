@@ -106,7 +106,7 @@ func migrationSend[Out any](ctx context.Context, m MigrationControl, step nodepr
 	permit := *admission.Permit
 	in := nodeproto.MigrationSend{Step: step, Target: target.authority, TargetPin: target.pin,
 		Origin: target.endpoint, ServerName: target.serverName, Permit: permit,
-		Round: round, MaxBytes: maxBytes, Reuse: admission.Reuse}
+		Round: round, MaxBytes: maxBytes, Roots: admission.Roots}
 	if boot := source.migrationBootID(); boot != "" && boot == target.migrationBootID() {
 		in.Socket = permit.Socket
 	}

@@ -91,8 +91,9 @@ func (c Client) call(ctx context.Context, q request, pass *os.File, expect *desc
 		q.Method == "PrepareSavedFiles" || q.Method == "ReadSavedFiles" || q.Method == "CancelSavedFiles" || q.Method == "RegisterBucketBase" ||
 		q.Method == "ImportImmutableClosure" || q.Method == "ReleaseImmutableClosure" ||
 		q.Method == "MachineMigrationStep" || q.Method == "OpenMigrationTemplateRoot" ||
+		q.Method == "OpenLiveMigrationCut" || q.Method == "ReadLiveMigrationCutMember" ||
 		q.Method == "MigrationPrecopyRound" || q.Method == "ReceiveMigrationPrecopy" ||
-		q.Method == "MigrationPrecopyAbort" || q.Method == "QueryMigrationPrecopy"
+		q.Method == "MigrationPrecopyAbort"
 	statePointRelease := q.Method == "ReleaseStatePoint"
 	overlay := q.Method == QueryOverlayStatus || q.Method == ApplyOverlayRoutes
 	privateWake := q.Method == "QueryPrivatePacketWakeEndpoint" || q.Method == "QueryPrivatePacketWakeRule" || q.Method == "ApplyPrivatePacketWakeRule"

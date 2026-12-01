@@ -62,17 +62,8 @@ func (s *Server) issueMigrationPermit(ctx context.Context, scope nodeproto.Route
 			out.Result = &result
 			return out, err
 		}
-		if step.Step == rt.MigrationPrepareTarget && step.Ticket.Mode == rt.MigrationLive {
-			probe, cancel := context.WithTimeout(ctx, time.Second)
-			chunks, _ := route.Worker.QueryMigrationPrecopy(probe, step.Ticket.ID)
-			cancel()
-			var roots []string
-			if len(route.RootGenerations) <= nodeproto.MigrationRootLimit {
-				roots = slices.Sorted(maps.Keys(route.RootGenerations))
-			}
-			if len(roots) > 0 || len(chunks) > 0 {
-				out.Reuse = &nodeproto.MigrationReuseOffer{Session: s.session, Roots: roots, PrecopyChunks: chunks}
-			}
+		if step.Step == rt.MigrationPrepareTarget && step.Ticket.Mode == rt.MigrationLive && len(route.RootGenerations) <= nodeproto.MigrationRootLimit {
+			out.Roots = slices.Sorted(maps.Keys(route.RootGenerations))
 		}
 	}
 	grant := migrationGrant{migrationStepDigest(in.Step), in.Source, in.SourcePin, in.Round, time.Now().Add(90 * time.Second).Unix()}

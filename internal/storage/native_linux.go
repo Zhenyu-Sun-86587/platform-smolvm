@@ -21,9 +21,10 @@ const (
 )
 
 type transferManifest struct {
-	Schema  string            `json:"schema"`
-	Closure string            `json:"closure"`
-	Digests map[string]string `json:"member_digests"`
+	Precopied []string          `json:"precopied,omitempty"`
+	Schema    string            `json:"schema"`
+	Closure   string            `json:"closure"`
+	Digests   map[string]string `json:"member_digests"`
 }
 
 type workerManifest struct {
@@ -44,13 +45,19 @@ type workerManifest struct {
 	} `json:"captures"`
 }
 
-type PinnedClosure struct {
+type WorkerClosure struct {
+	Precopied            []string
 	Manifest             Manifest
 	WorkerManifestDigest string
 
+	raw  []byte
+	open func(context.Context, string) (io.ReadCloser, int64, error)
+}
+
+type PinnedClosure struct {
+	*WorkerClosure
 	backupID string
 	client   workerclient.BackupControl
-	raw      []byte
 }
 
 // PinClosure fixes the selected captures and generations using the existing
@@ -69,6 +76,20 @@ func PinClosure(ctx context.Context, client workerclient.BackupControl, selectio
 		}
 		return nil, err
 	}
+	closure, err := ReadWorkerClosure(ctx, in, expected, selection, bundle, "NativeBackupClosure/1",
+		func(ctx context.Context, name string) (io.ReadCloser, int64, error) {
+			return client.BackupMember(ctx, selection.ID, name)
+		})
+	if err != nil {
+		return nil, err
+	}
+	return &PinnedClosure{closure, selection.ID, client}, nil
+}
+
+// ReadWorkerClosure verifies the descriptor against its receipt, the chosen
+// transfer kind and the precise source selection before any member is opened.
+func ReadWorkerClosure(ctx context.Context, in io.ReadCloser, expected string, selection workerclient.BackupSelection, bundle, schema string,
+	open func(context.Context, string) (io.ReadCloser, int64, error)) (*WorkerClosure, error) {
 	raw, err := io.ReadAll(io.LimitReader(contextReader{ctx, in}, workerManifestLimit+1))
 	if err := errors.Join(err, in.Close()); err != nil {
 		return nil, err
@@ -84,19 +105,19 @@ func PinClosure(ctx context.Context, client workerclient.BackupControl, selectio
 		return nil, fmt.Errorf("%w: Worker lacks a pinned member digest set", ErrIncompatible)
 	}
 	closure := []byte(transfer.Closure)
-	manifest, err := verifyWorkerManifest(closure, transfer.Digests, selection, bundle)
+	manifest, err := verifyWorkerManifest(closure, transfer.Digests, selection, bundle, schema)
 	if err != nil {
 		return nil, err
 	}
-	return &PinnedClosure{Manifest: manifest, WorkerManifestDigest: digest(closure), backupID: selection.ID, client: client, raw: closure}, nil
+	return &WorkerClosure{Precopied: transfer.Precopied, Manifest: manifest, WorkerManifestDigest: digest(closure), raw: closure, open: open}, nil
 }
 
-func verifyWorkerManifest(raw []byte, digests map[string]string, selection workerclient.BackupSelection, bundle string) (Manifest, error) {
+func verifyWorkerManifest(raw []byte, digests map[string]string, selection workerclient.BackupSelection, bundle, schema string) (Manifest, error) {
 	var worker workerManifest
 	if err := json.Unmarshal(raw, &worker); err != nil {
 		return Manifest{}, errors.Join(ErrInvalid, err)
 	}
-	if worker.Schema != "NativeBackupClosure/1" || worker.Bundle != bundle || worker.Reader != selection.Reader {
+	if worker.Schema != schema || worker.Bundle != bundle || worker.Reader != selection.Reader {
 		return Manifest{}, ErrIncompatible
 	}
 	if worker.ID != selection.ID || len(worker.Captures) != len(selection.Captures) ||
@@ -147,7 +168,7 @@ func verifyWorkerManifest(raw []byte, digests map[string]string, selection worke
 	return NewManifest(worker.Bundle, worker.Reader, generations, members)
 }
 
-func (p *PinnedClosure) OpenMember(ctx context.Context, name string) (io.ReadCloser, error) {
+func (p *WorkerClosure) OpenMember(ctx context.Context, name string) (io.ReadCloser, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -158,7 +179,7 @@ func (p *PinnedClosure) OpenMember(ctx context.Context, name string) (io.ReadClo
 	if !exists {
 		return nil, ErrMissing
 	}
-	in, size, err := p.client.BackupMember(ctx, p.backupID, name)
+	in, size, err := p.open(ctx, name)
 	if err != nil {
 		return nil, err
 	}
