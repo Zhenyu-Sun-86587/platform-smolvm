@@ -76,7 +76,8 @@ func (c Client) call(ctx context.Context, q request, pass *os.File, expect *desc
 	stoppedMutation := q.Method == diskBackupMethod || (q.Method == "ApplyMachineNetworkMembership" || q.Method == "ReserveNetworkAttachment") && q.Expected != nil && q.Expected.IncarnationID == ""
 	bucket := q.Method == "BucketStatus" || q.Method == "BucketConfigure"
 	unscoped := q.Method == "Health" || q.Method == "CompleteRecovery" || q.Method == "QueryWorkerBudget" ||
-		q.Method == "QueryResource" || q.Method == "QueryOperation" || q.Method == "WaitOperationChange" || q.Method == "QueryInstanceBinding"
+		q.Method == "QueryResource" || q.Method == "QueryOperation" || q.Method == "QueryForkEvidence" ||
+		q.Method == "WaitOperationChange" || q.Method == "QueryInstanceBinding"
 	if !filepath.IsAbs(c.Socket) || c.Bundle == "" || (!storage && !statePointRelease && !overlay && !unscoped && q.Expected == nil) ||
 		(q.Expected != nil && (q.Expected.InstanceID == "" || q.Expected.Epoch < 0 ||
 			(!lifecycleMethod(q.Method) && !stoppedMutation && !bucket && (q.Expected.Epoch < 1 || q.Expected.IncarnationID == "" && !privateWake)))) {

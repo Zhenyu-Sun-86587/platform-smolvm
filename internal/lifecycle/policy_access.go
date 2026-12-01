@@ -234,6 +234,11 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 			}
 		}
 		a, _, err := e.registerConnection(ctx, b, id, p.ID, scope, wakeKind)
+		if errors.Is(err, registry.ErrGeneration) {
+			// The other access may have projected the same restore first.
+			// Recheck the original binding and admit against its latest epoch.
+			continue
+		}
 		if err != nil {
 			return none, nil, err
 		}
