@@ -75,11 +75,7 @@ func (e *Engine) operationStep(ctx context.Context, id string, retry *time.Durat
 	}
 	if op.Terminal() {
 		if op.Stage == warmCreateStage {
-			binding, err := e.DB.GetBinding(ctx, op.BindingID)
-			if err == nil {
-				e.observePublishedGuest(ctx, op.MachineID, binding.ExecutionRef())
-			}
-			return false, err
+			e.observePublishedGuest(ctx, op.MachineID, op.BindingID, rt.ExecutionRef{})
 		}
 		if op.State == registry.Succeeded && op.WakePending {
 			err = e.wakeSuccessor(ctx, op)
@@ -87,7 +83,7 @@ func (e *Engine) operationStep(ctx context.Context, id string, retry *time.Durat
 		return false, err
 	}
 	p := pendingOperation{publish: func(machine string, ref rt.ExecutionRef) {
-		e.workers.Go(func() { e.observePublishedGuest(ctx, machine, ref) })
+		e.workers.Go(func() { e.observePublishedGuest(ctx, machine, "", ref) })
 	}}
 	err = e.DB.Until(ctx, "capacity", func() (bool, error) {
 		err := e.drive(context.WithValue(ctx, operationWaitKey{}, &p), op)

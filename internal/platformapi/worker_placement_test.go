@@ -283,7 +283,7 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 		}
 		grant, err := server.Auth.CreateGuestGrant(ctx, p, auth.GuestGrantSpec{SourceMachineID: delegatedPeer.MachineID,
 			Action: auth.GuestCreate, MaximumUses: 1, ExpiresAt: time.Now().Add(time.Minute),
-			Limits: auth.GuestLimits{MaximumChildren: 1, MaximumMemoryMiB: 512, Create: &auth.GuestCreateProfile{
+			Limits: auth.GuestLimits{MaximumChildren: 2, MaximumMemoryMiB: 1024, Create: &auth.GuestCreateProfile{
 				TemplateID: "template", RuntimeInstanceID: warmRoute.InstanceID, CPUs: 1, MemoryMiB: 512}}})
 		if err != nil {
 			t.Fatal(err)

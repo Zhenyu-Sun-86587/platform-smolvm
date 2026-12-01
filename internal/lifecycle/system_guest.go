@@ -145,11 +145,12 @@ func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Bindin
 
 // The publication of a running execution starts its first Guest handshake
 // independently of HTTP readers. A replaced binding cannot accept the reply.
-func (e *Engine) observePublishedGuest(ctx context.Context, machine string, ref rt.ExecutionRef) {
+func (e *Engine) observePublishedGuest(ctx context.Context, machine, binding string, ref rt.ExecutionRef) {
 	_ = e.DB.Until(ctx, machine, func() (bool, error) {
 		m, err := e.DB.GetMachine(ctx, machine)
 		b := m.CurrentBinding
-		if err != nil || b == nil || b.ExecutionRef() != ref || b.PowerState != registry.PowerRunning {
+		if err != nil || b == nil || b.PowerState != registry.PowerRunning ||
+			binding != "" && b.ID != binding || ref.InstanceID != "" && b.ExecutionRef() != ref {
 			return true, err
 		}
 		if m.ActiveOperationID != "" {
@@ -159,7 +160,7 @@ func (e *Engine) observePublishedGuest(ctx context.Context, machine string, ref 
 		if err != nil {
 			return true, err
 		}
-		x := nativeObservation(*b, ref, b.PowerState, b.CapabilityProfileID)
+		x := nativeObservation(*b, b.ExecutionRef(), b.PowerState, b.CapabilityProfileID)
 		x.ExpectedPowerState = b.PowerState
 		digest := e.observeSystemGuest(ctx, *b, adapter, &x, 30*time.Second)
 		if x.GuestManagementStatus == "ready" {
