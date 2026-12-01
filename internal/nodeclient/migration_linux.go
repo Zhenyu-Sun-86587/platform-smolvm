@@ -85,6 +85,18 @@ func (m MigrationControl) migrationStep(ctx context.Context, in rt.MigrationStep
 	if !wire.Valid() {
 		return rt.MigrationReceipt{}, rt.ErrInvalid
 	}
+	if in.Step == rt.MigrationInspectSource {
+		for _, peer := range []*Adapter{m.Source, m.Target} {
+			hello, err := peer.client.Handshake(ctx)
+			if err != nil {
+				return rt.MigrationReceipt{}, err
+			}
+			if !hello.ScopedMigration {
+				return rt.MigrationReceipt{}, &rt.Error{Code: "NOT_SUPPORTED",
+					Message: "Node does not support scoped migration receipts", Cause: rt.ErrUnsupported}
+			}
+		}
+	}
 	if in.Step == rt.MigrationPrepareTarget || in.Step == rt.MigrationPrewarmTarget {
 		ready, err := call[nodeproto.MigrationStep, nodeproto.MigrationStepResult](ctx, m.Target, nodeproto.MigrationStepPath, wire)
 		if err == nil && ready.Fault == nil && in.Matches(ready.Value) {

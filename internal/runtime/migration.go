@@ -70,7 +70,7 @@ type MigrationReceipt struct {
 	Step           string               `json:"step"`
 	Execution      ExecutionRef         `json:"execution"`
 	Proof          string               `json:"proof"`
-	ProofScope     *MigrationProofScope `json:"proof_scope,omitempty"`
+	ProofScope     *MigrationProofScope `json:"proof_scope"`
 	CaptureID      string               `json:"capture_id,omitempty"`
 	ManifestDigest string               `json:"manifest_digest,omitempty"`
 	PausedAtUnixMS int64                `json:"paused_at_unix_ms,omitempty"`
@@ -116,18 +116,14 @@ func (r MigrationStepRequest) Endpoint() MigrationEndpoint {
 
 func (r MigrationStepRequest) Matches(out MigrationReceipt) bool {
 	endpoint := r.Endpoint()
-	if scope := out.ProofScope; scope != nil {
-		side := "source"
-		if endpoint.WorkerID == r.Ticket.Target.WorkerID {
-			side = "target"
-		}
-		if scope.Side != side || scope.OwnerEpoch != endpoint.OwnerEpoch ||
-			scope.BindingRevision != endpoint.Generation || scope.ManifestDigest != out.ManifestDigest {
-			return false
-		}
+	side := "source"
+	if endpoint == r.Ticket.Target {
+		side = "target"
 	}
+	scope := out.ProofScope
 	return out.MigrationID == r.Ticket.ID && out.TicketDigest == r.Ticket.Digest() &&
-		out.Step == r.Step && out.Execution == endpoint.Execution && out.Proof != ""
+		out.Step == r.Step && out.Execution == endpoint.Execution && out.Proof != "" &&
+		scope != nil && *scope == (MigrationProofScope{side, endpoint.OwnerEpoch, endpoint.Generation, out.ManifestDigest})
 }
 
 // MigrationControl is an authenticated route to the Worker for the selected

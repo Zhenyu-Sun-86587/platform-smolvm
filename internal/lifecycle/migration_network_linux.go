@@ -269,60 +269,52 @@ func (d *migrationDriver) recordMigrationNetworkActivation() error {
 	return nil
 }
 
-func (d *migrationDriver) advanceNetwork(ctx context.Context) error {
+func (d *migrationDriver) prepareMigrationNetwork(ctx context.Context) error {
 	n, err := d.loadNetwork()
 	if err != nil {
-		return d.fail(ctx, err)
+		return err
 	}
-	switch d.record.Phase {
-	case migrationNetworkReady:
-		if err := d.loadReadyNetwork(&n); err != nil {
-			return d.fail(ctx, err)
-		}
-		if n.Ready.Transfer.NetworkMode == rt.NativeNetwork {
-			if d.engine.ManagedOverlay == nil {
-				return d.fail(ctx, migrationRouteDomainUnavailable())
-			}
-			ready, err := d.engine.ManagedOverlay.TransferReady(ctx, n.Ready.Transfer)
-			if err != nil {
-				return d.fail(ctx, err)
-			}
-			if !ready {
-				return d.fail(ctx, migrationRouteDomainUnavailable())
-			}
-		}
-		d.saveNetwork(n)
-		return d.save(ctx, rt.MigrationFenceSource)
-	case migrationNetworkDrain:
-		if err := d.withdrawMigrationNetwork(ctx, &n); err != nil {
-			return d.fail(ctx, err)
-		}
-		d.saveNetwork(n)
-		return d.save(ctx, registry.MigrationSourceFenced)
-	case migrationNetworkPublish:
-		if n.Ready == nil || n.Committed == nil {
-			return d.fail(ctx, rt.ErrUncertain)
-		}
-		target := migrationBinding(d.record.Ticket.Target)
-		target.MachineID = d.record.Ticket.MachineID
-		if n.Membership.PolicyRevision > 1 {
-			if err := d.engine.DB.RecordMachineNetworkPolicy(ctx, target, n.Membership.PolicyRevision); err != nil {
-				return d.fail(ctx, err)
-			}
-		}
-		if n.Ready.Transfer.NetworkMode == rt.NativeNetwork {
-			if d.engine.ManagedOverlay == nil {
-				return d.fail(ctx, migrationRouteDomainUnavailable())
-			}
-			if err := d.engine.ManagedOverlay.PublishTransfer(ctx, n.Ready.Transfer, *n.Committed); err != nil {
-				return d.fail(ctx, err)
-			}
-		}
-		d.record.Evidence.Milestones.NetworkReady = time.Now().UnixMilli()
-		return d.save(ctx, migrationGuestRebind)
-	default:
-		return registry.ErrOperationState
+	if err := d.loadReadyNetwork(&n); err != nil {
+		return err
 	}
+	if n.Ready.Transfer.NetworkMode == rt.NativeNetwork {
+		if d.engine.ManagedOverlay == nil {
+			return migrationRouteDomainUnavailable()
+		}
+		ready, err := d.engine.ManagedOverlay.TransferReady(ctx, n.Ready.Transfer)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			return migrationRouteDomainUnavailable()
+		}
+	}
+	d.saveNetwork(n)
+	return nil
+}
+
+func (d *migrationDriver) publishMigrationNetwork(ctx context.Context) error {
+	n, err := d.loadNetwork()
+	if err != nil || n.Ready == nil || n.Committed == nil {
+		return rt.ErrUncertain
+	}
+	target := migrationBinding(d.record.Ticket.Target)
+	target.MachineID = d.record.Ticket.MachineID
+	if n.Membership.PolicyRevision > 1 {
+		if err := d.engine.DB.RecordMachineNetworkPolicy(ctx, target, n.Membership.PolicyRevision); err != nil {
+			return err
+		}
+	}
+	if n.Ready.Transfer.NetworkMode == rt.NativeNetwork {
+		if d.engine.ManagedOverlay == nil {
+			return migrationRouteDomainUnavailable()
+		}
+		if err := d.engine.ManagedOverlay.PublishTransfer(ctx, n.Ready.Transfer, *n.Committed); err != nil {
+			return err
+		}
+	}
+	d.record.Evidence.Milestones.NetworkReady = time.Now().UnixMilli()
+	return nil
 }
 
 func (d *migrationDriver) acceptNetworkTargetAbort() error {

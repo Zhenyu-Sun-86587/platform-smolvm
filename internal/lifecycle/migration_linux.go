@@ -14,10 +14,7 @@ import (
 )
 
 const (
-	migrationSourceHeld     = "source_held"
 	migrationGuestRebind    = "guest_rebind"
-	migrationNetworkReady   = "network_ready"
-	migrationNetworkDrain   = "network_withdrawal"
 	migrationNetworkPublish = "network_publish"
 )
 
@@ -121,10 +118,6 @@ func (e *Engine) driveMigrationStep(ctx context.Context, op registry.Operation) 
 	// After the decision, all activation and repair use the committed target
 	// directly. The retired source is contacted only for final cleanup.
 	if record.Decision == "target" {
-		// A persisted legacy finalize_source phase is already target-ready.
-		if record.Phase == rt.MigrationFinalizeSource {
-			return d.beginCleanup(ctx)
-		}
 		endpoint := record.Ticket.Target
 		if record.Phase == registry.MigrationCleanupPending {
 			if record.Evidence.CleanupRetryAt > time.Now().UnixMilli() {
@@ -242,8 +235,6 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 		if hold.ManifestDigest == "" || d.record.Ticket.Mode == rt.MigrationLive && hold.CaptureID == "" {
 			return d.fail(ctx, rt.ErrUncertain)
 		}
-		return d.save(ctx, migrationSourceHeld)
-	case migrationSourceHeld:
 		d.record.Evidence.TargetMayExist = true
 		return d.save(ctx, rt.MigrationPrepareTarget)
 	case rt.MigrationPrepareTarget:
@@ -254,11 +245,11 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 			return d.fail(ctx, err)
 		}
 		if d.record.Evidence.Network != nil {
-			return d.save(ctx, migrationNetworkReady)
+			if err := d.prepareMigrationNetwork(ctx); err != nil {
+				return d.fail(ctx, err)
+			}
 		}
 		return d.save(ctx, rt.MigrationFenceSource)
-	case migrationNetworkReady, migrationNetworkDrain, migrationNetworkPublish:
-		return d.advanceNetwork(ctx)
 	case rt.MigrationFenceSource:
 		if err := d.worker(ctx, rt.MigrationFenceSource); err != nil {
 			return d.fail(ctx, err)
@@ -273,10 +264,22 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 				return d.fail(ctx, err)
 			}
 			d.saveNetwork(n)
-			return d.save(ctx, migrationNetworkDrain)
 		}
 		return d.save(ctx, registry.MigrationSourceFenced)
 	case registry.MigrationSourceFenced:
+		if d.record.Evidence.Network != nil {
+			n, err := d.loadNetwork()
+			if err != nil {
+				return d.fail(ctx, err)
+			}
+			if n.OverlayFence != nil && !n.Withdrawn {
+				if err := d.withdrawMigrationNetwork(ctx, &n); err != nil {
+					return d.fail(ctx, err)
+				}
+				d.saveNetwork(n)
+				return d.save(ctx, registry.MigrationSourceFenced)
+			}
+		}
 		if err := d.checkColdBootEnvironment(ctx); err != nil {
 			return d.fail(ctx, err)
 		}
@@ -285,8 +288,6 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 			return d.fail(ctx, err)
 		}
 		return nil
-	case registry.MigrationCommitted:
-		return d.save(ctx, registry.MigrationActivating)
 	case registry.MigrationActivating:
 		if err := d.activateMigrationTarget(ctx); err != nil {
 			return d.fail(ctx, err)
@@ -307,6 +308,11 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 			d.releaseMigrationBootEnvironment()
 		}
 		return err
+	case migrationNetworkPublish:
+		if err := d.publishMigrationNetwork(ctx); err != nil {
+			return d.fail(ctx, err)
+		}
+		return d.save(ctx, migrationGuestRebind)
 	case migrationGuestRebind:
 		if err := d.verifyFreshGuest(ctx); err != nil {
 			return d.fail(ctx, err)

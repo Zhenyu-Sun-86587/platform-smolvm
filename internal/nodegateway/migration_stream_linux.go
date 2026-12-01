@@ -30,7 +30,7 @@ func migrationBodyEOF(body io.Reader) error {
 // carries the same lengths and digests without changing the remote protocol.
 func migrationStreamHeader(manifest storage.Manifest, precopy map[string]string) ([]byte, int64) {
 	type member struct {
-		Name        string `json:"name"`
+		Name string `json:"name"`
 		storage.Member
 		PrecopyHash string `json:"precopy_hash,omitempty"`
 	}
@@ -88,7 +88,7 @@ func receiveMigrationStream(ctx context.Context, route Route, in nodeproto.Migra
 	}
 	completed := make(chan result, 1)
 	go func() {
-		receipt, err := runMigrationWithClosure(ctx, route, in, spec, sink, true)
+		receipt, err := runMigration(ctx, route, in, spec, sink)
 		stopPump()
 		completed <- result{receipt, err}
 	}()

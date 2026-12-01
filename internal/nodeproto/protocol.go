@@ -99,13 +99,14 @@ type Envelope[T any] struct {
 }
 
 type Handshake struct {
-	Protocol    string      `json:"protocol"`
-	Authority   Authority   `json:"authority"`
-	NodeSession string      `json:"node_session"`
-	JournalID   string      `json:"journal_id"`
-	HostBootID  string      `json:"host_boot_id"`
-	Routes      []RouteInfo `json:"routes"`
-	Coverage    string      `json:"coverage"`
+	Protocol        string      `json:"protocol"`
+	Authority       Authority   `json:"authority"`
+	NodeSession     string      `json:"node_session"`
+	JournalID       string      `json:"journal_id"`
+	HostBootID      string      `json:"host_boot_id"`
+	Routes          []RouteInfo `json:"routes"`
+	Coverage        string      `json:"coverage"`
+	ScopedMigration bool        `json:"scoped_migration,omitempty"`
 }
 
 const KnownOnly = "known_only"

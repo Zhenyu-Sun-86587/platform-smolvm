@@ -43,7 +43,7 @@ func warmName(installation string, profile config.WarmPoolProfile, route rt.Bund
 		Profile             config.WarmPoolProfile
 		Route               rt.BundleRoute
 	}{installation, image, profile, route})
-	digest := sha256.Sum256(key)
+	digest := sha256.Sum256(append([]byte("keyless-golden-v1\x00"), key...))
 	return fmt.Sprintf("dfwarm-%x", digest[:12])
 }
 
@@ -170,10 +170,18 @@ func (e *Engine) warmGolden(ctx context.Context, profile config.WarmPoolProfile)
 			return err
 		}
 		if inv.Inventory.SourceDisposition == "RUNNING" {
-			if err := guest.GuestPing(ctx, ref); err != nil {
-				return err
-			}
-			id, err := guest.GuestExec(ctx, ref, rt.ExecRequest{Command: []string{"/bin/cat", "/etc/machine-id"}, TimeoutSeconds: 5})
+			id, err := guest.GuestExec(ctx, ref, rt.ExecRequest{Command: []string{"/bin/sh", "-eu", "-c", `
+for unit in ssh.socket ssh.service sandbox-managed-sshd.service; do
+    if systemctl is-active --quiet "$unit"; then systemctl stop "$unit"; fi
+done
+rm -f -- /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub \
+    /etc/ssh/sandbox-managed/host_ed25519_key /run/sandbox-ssh-inetd/host_ed25519_key
+# Standard Guest SSH can generate its own keys on a subsequent explicit start.
+install -d -m 0755 /etc/systemd/system/ssh.service.d
+printf '[Service]\nExecStartPre=\nExecStartPre=/usr/bin/ssh-keygen -A\nExecStartPre=/usr/sbin/sshd -t\n' \
+    >/etc/systemd/system/ssh.service.d/20-sandbox-machine-keys.conf
+systemctl daemon-reload
+cat /etc/machine-id`}, TimeoutSeconds: 10})
 			if err != nil {
 				return err
 			}
@@ -309,11 +317,8 @@ func (j *Job) startWarmCreate(ctx context.Context, request Create, binding rt.La
 		if err != nil || goldenRoute != route || goldenLaunch.Parameters.Disks[0].GenerationID != parameters.Disks[0].GenerationID {
 			return false, nil
 		}
-		ref, err := control.DiscoverExecution(ctx, name)
-		if err != nil || ref.IncarnationID != ready || ref.InstanceID != goldenLaunch.Expected.InstanceID ||
-			ref.ExecutionEpoch != goldenLaunch.Expected.ExecutionEpoch+1 {
-			return false, nil
-		}
+		ref := rt.ExecutionRef{InstanceID: goldenLaunch.Expected.InstanceID, IncarnationID: ready,
+			ExecutionEpoch: goldenLaunch.Expected.ExecutionEpoch + 1}
 		inv, err := control.NativeInventory(ctx, ref)
 		if err != nil || inv.Execution.ExecutionRef != ref || inv.Execution.BundleDigest != route.BundleID ||
 			inv.Execution.LastOperationID != goldenLaunch.OperationID ||
@@ -428,37 +433,10 @@ func (j *Job) driveWarmCreate(ctx context.Context, launcher rt.NativeLauncher) e
 test -n "$id"
 test "$id" != "$1"
 umask 077
-state=/run/sandbox-warm-identity
-exec 9>"$state.lock"
-flock -x 9
-if [ "$(cat "$state" 2>/dev/null || true)" != "$id" ]; then
-    if [ -f /var/lib/dbus/machine-id ] && [ ! -L /var/lib/dbus/machine-id ]; then
-        printf '%s\n' "$id" >/var/lib/dbus/machine-id
-    fi
-    cat /proc/sys/kernel/hostname >/etc/hostname
-    pids=
-    for key in /etc/ssh/ssh_host_*_key; do
-        [ -f "$key" ] || continue
-        (
-            type=${key##*/ssh_host_}
-            type=${type%_key}
-            rm -f "$key.sandbox-new" "$key.sandbox-new.pub"
-            ssh-keygen -q -t "$type" -N '' -f "$key.sandbox-new"
-            mv -f "$key.sandbox-new" "$key"
-            mv -f "$key.sandbox-new.pub" "$key.pub"
-        ) &
-        pids="$pids $!"
-    done
-    status=0
-    for pid in $pids; do
-        wait "$pid" || status=1
-    done
-    test "$status" = 0
-    if systemctl is-active --quiet ssh.service; then
-        systemctl reload-or-restart ssh.service
-    fi
-    printf '%s\n' "$id" >"$state"
+if [ -f /var/lib/dbus/machine-id ] && [ ! -L /var/lib/dbus/machine-id ]; then
+    printf '%s\n' "$id" >/var/lib/dbus/machine-id
 fi
+cat /proc/sys/kernel/hostname >/etc/hostname
 printf '%s\n' "$id"`, "sandbox-warm-identity", intent.GoldenIdentity}, TimeoutSeconds: 10})
 	if err != nil {
 		return err

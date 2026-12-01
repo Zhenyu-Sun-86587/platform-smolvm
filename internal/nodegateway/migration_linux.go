@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -37,11 +36,7 @@ type migrationWorkerRequest struct {
 	Import         *wc.DiskClosureImport `json:"import,omitempty"`
 }
 
-func runMigration(ctx context.Context, route Route, in nodeproto.MigrationStep, spec *wc.DiskClosureImport, directory *os.File) (rt.MigrationReceipt, error) {
-	return runMigrationWithClosure(ctx, route, in, spec, directory, false)
-}
-
-func runMigrationWithClosure(ctx context.Context, route Route, in nodeproto.MigrationStep, spec *wc.DiskClosureImport, closure *os.File, streaming bool) (rt.MigrationReceipt, error) {
+func runMigration(ctx context.Context, route Route, in nodeproto.MigrationStep, spec *wc.DiskClosureImport, stream *os.File) (rt.MigrationReceipt, error) {
 	bundle, err := route.LoadManifest()
 	if err != nil {
 		return rt.MigrationReceipt{}, err
@@ -50,7 +45,7 @@ func runMigrationWithClosure(ctx context.Context, route Route, in nodeproto.Migr
 	if spec != nil {
 		id = spec.ID
 	}
-	raw, err := route.Worker.MigrationStep(ctx, migrationWorkerRequest{MigrationStep: in, BundleManifest: bundle, Import: spec}, closure, id, streaming)
+	raw, err := route.Worker.MigrationStep(ctx, migrationWorkerRequest{MigrationStep: in, BundleManifest: bundle, Import: spec}, stream, id)
 	if err != nil {
 		return rt.MigrationReceipt{}, err
 	}
@@ -76,18 +71,11 @@ func (s *Server) registerMigration(mux *http.ServeMux) {
 		if err == nil && result.Fault != nil && result.Fault.Code == "E_MIGRATION_TRANSFER_REQUIRED" &&
 			in.Request.Step == rt.MigrationPrepareTarget && in.Request.Ticket.Mode == rt.MigrationLive {
 			probe, cancel := context.WithTimeout(ctx, time.Second)
-			health, probeErr := route.Worker.Health(probe)
 			var roots []string
-			if probeErr == nil && health.MigrationTemplateRootReuse &&
-				len(route.RootGenerations) > 0 && len(route.RootGenerations) <= nodeproto.MigrationRootLimit {
+			if len(route.RootGenerations) > 0 && len(route.RootGenerations) <= nodeproto.MigrationRootLimit {
 				roots = slices.Sorted(maps.Keys(route.RootGenerations))
 			}
-			var precopyChunks map[string]string
-			if probeErr == nil && health.MigrationRamPrecopy && health.MigrationClosureStream {
-				if chunks, qErr := route.Worker.QueryMigrationPrecopy(probe, in.Request.Ticket.ID); qErr == nil && len(chunks) > 0 {
-					precopyChunks = chunks
-				}
-			}
+			precopyChunks, _ := route.Worker.QueryMigrationPrecopy(probe, in.Request.Ticket.ID)
 			cancel()
 			if len(roots) > 0 || len(precopyChunks) > 0 {
 				reply.Reuse = &nodeproto.MigrationReuseOffer{
@@ -174,19 +162,6 @@ func migrationTemplateRoot(route Route, request rt.MigrationStepRequest) (nodepr
 		return nodeproto.MigrationTemplateRoot{}, rt.ErrInvalid
 	}
 	return root, nil
-}
-
-type migrationBody struct {
-	reader  io.Reader
-	members map[string]storage.Member
-}
-
-func (b migrationBody) OpenMember(_ context.Context, name string) (io.ReadCloser, error) {
-	member, found := b.members[name]
-	if !found {
-		return nil, storage.ErrMissing
-	}
-	return io.NopCloser(io.LimitReader(b.reader, member.Bytes)), nil
 }
 
 type migrationDeadlineReader struct {
@@ -311,21 +286,6 @@ func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
 		spec.GenerationIDs = details.GenerationIDs
 	}
 	probe, stopProbe := context.WithTimeout(ctx, time.Second)
-	var health wc.Health
-	var healthErr error
-	if !warm {
-		health, healthErr = route.Worker.Health(probe)
-	}
-	if len(in.ReusedRoots) > 0 && (healthErr != nil || !health.MigrationTemplateRootReuse) {
-		stopProbe()
-		writeFailure(w, nodeproto.CodeMigrationRootUnavailable)
-		return
-	}
-	if len(in.ReusedPrecopyChunks) > 0 && (healthErr != nil || !health.MigrationRamPrecopy || !health.MigrationClosureStream) {
-		stopProbe()
-		writeFailure(w, nodeproto.CodeMigrationPrecopyUnavailable)
-		return
-	}
 	stream, fault := migrationStreamManifest(probe, route, in.Manifest, in.ReusedRoots)
 	if fault != "" {
 		stopProbe()
@@ -342,21 +302,12 @@ func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	stopProbe()
-	var receipt rt.MigrationReceipt
-	var header []byte
-	var total int64
-	if healthErr == nil && health.MigrationClosureStream {
-		header, total = migrationStreamHeader(stream, precopyMembers)
-	}
-	if len(in.ReusedPrecopyChunks) > 0 && header == nil {
-		writeFailure(w, nodeproto.CodeMigrationPrecopyUnavailable)
+	header, total := migrationStreamHeader(stream, precopyMembers)
+	if header == nil {
+		writeFailure(w, nodeproto.CodeInvalid)
 		return
 	}
-	if header != nil {
-		receipt, err = receiveMigrationStream(ctx, route, in.Step, &spec, body, header, total)
-	} else {
-		receipt, err = receiveMigrationDirectory(ctx, route, in.Step, &spec, body, stream, filepath.Dir(s.journal.lock.Name()))
-	}
+	receipt, err := receiveMigrationStream(ctx, route, in.Step, &spec, body, header, total)
 	value, err := workerResult(receipt, err)
 	if err != nil {
 		writeFailure(w, nodeproto.FailureCode(err))
@@ -376,23 +327,4 @@ func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
 	_ = controller.SetWriteDeadline(time.Now().Add(15 * time.Second))
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(value)
-}
-
-func receiveMigrationDirectory(ctx context.Context, route Route, in nodeproto.MigrationStep, spec *wc.DiskClosureImport, body io.Reader, manifest storage.Manifest, parent string) (rt.MigrationReceipt, error) {
-	stage, err := os.MkdirTemp(parent, ".migration-")
-	if err != nil {
-		return rt.MigrationReceipt{}, err
-	}
-	defer os.RemoveAll(stage)
-	destination := filepath.Join(stage, "closure")
-	source := migrationBody{reader: body, members: manifest.Members}
-	if err := storage.MaterializeClosure(ctx, manifest, source, destination, func(string) error { return migrationBodyEOF(body) }, nil); err != nil {
-		return rt.MigrationReceipt{}, rt.ErrInvalid
-	}
-	directory, err := os.Open(destination)
-	if err != nil {
-		return rt.MigrationReceipt{}, err
-	}
-	defer directory.Close()
-	return runMigration(ctx, route, in, spec, directory)
 }

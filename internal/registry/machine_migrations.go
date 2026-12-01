@@ -18,7 +18,6 @@ import (
 const (
 	MigrationPreparing      = "preparing"
 	MigrationSourceFenced   = "source_fenced"
-	MigrationCommitted      = "committed"
 	MigrationActivating     = "activating"
 	MigrationCleanupPending = "cleanup_pending"
 	MigrationCompleted      = "completed"

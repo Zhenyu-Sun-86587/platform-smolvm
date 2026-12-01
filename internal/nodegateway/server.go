@@ -190,7 +190,7 @@ func (s *Server) handshake() nodeproto.Handshake {
 		return strings.Compare(a.RuntimeInstanceID, b.RuntimeInstanceID)
 	})
 	return nodeproto.Handshake{Protocol: nodeproto.Version, Authority: s.authority, NodeSession: s.session, JournalID: s.journal.ID(),
-		HostBootID: s.bootID, Routes: routes, Coverage: nodeproto.KnownOnly}
+		HostBootID: s.bootID, Routes: routes, Coverage: nodeproto.KnownOnly, ScopedMigration: true}
 }
 
 func writeFailure(w http.ResponseWriter, code string) {

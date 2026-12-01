@@ -9,16 +9,12 @@ import (
 
 // MigrationStep is reserved for the Node's Worker administrator. The ticket
 // remains opaque here because runtime owns its wire schema and imports us.
-func (c Client) MigrationStep(ctx context.Context, input any, closure *os.File, id string, streaming bool) (json.RawMessage, error) {
+func (c Client) MigrationStep(ctx context.Context, input any, stream *os.File, id string) (json.RawMessage, error) {
 	request := request{Method: "MachineMigrationStep", Payload: input}
-	if closure != nil {
-		role := "closure_directory"
-		if streaming {
-			role = migrationClosureStream
-		}
-		request.Descriptors = []descriptor{{ResourceID: id, Role: role}}
+	if stream != nil {
+		request.Descriptors = []descriptor{{ResourceID: id, Role: migrationClosureStream}}
 	}
-	result, _, err := c.call(ctx, request, closure, nil)
+	result, _, err := c.call(ctx, request, stream, nil)
 	return result, err
 }
 

@@ -73,6 +73,13 @@ func (w *migrationTestWorker) MigrationStep(_ context.Context, in rt.MigrationSt
 	if w.details != nil {
 		receipt.Details = w.details(in)
 	}
+	side := "source"
+	endpoint := in.Endpoint()
+	if endpoint == in.Ticket.Target {
+		side = "target"
+	}
+	receipt.ProofScope = &rt.MigrationProofScope{Side: side, OwnerEpoch: endpoint.OwnerEpoch,
+		BindingRevision: endpoint.Generation, ManifestDigest: receipt.ManifestDigest}
 	return receipt, nil
 }
 
@@ -702,6 +709,7 @@ func TestMachineMigrationReopenAfterWorkerTAPRecovery(t *testing.T) {
 			d.record.Evidence.Receipts[rt.MigrationResumeSource] = rt.MigrationReceipt{
 				MigrationID: m.Ticket.ID, TicketDigest: m.Ticket.Digest(), Step: rt.MigrationResumeSource,
 				Execution: m.Ticket.Source.Execution, Proof: "resume-proof", Details: JSON(details),
+				ProofScope: &rt.MigrationProofScope{Side: "source", OwnerEpoch: m.Ticket.Source.OwnerEpoch, BindingRevision: m.Ticket.Source.Generation},
 			}
 			err := d.restoreAbortedNetwork(f.ctx)
 			if test.wantErr && !errors.Is(err, rt.ErrUncertain) || !test.wantErr && err != nil {
