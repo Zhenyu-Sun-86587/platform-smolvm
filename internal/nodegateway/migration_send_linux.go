@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"slices"
+	"strings"
 
 	"sandbox-platform/internal/nodeproto"
 	rt "sandbox-platform/internal/runtime"
@@ -243,7 +244,11 @@ func writeMigration(ctx context.Context, writer io.Writer, source storage.Source
 		if err != nil {
 			return err
 		}
-		n, err := io.Copy(writer, file)
+		copyMember := io.Copy
+		if strings.HasPrefix(member.Name, "blocks/") {
+			copyMember = writeSparseMigrationBlock
+		}
+		n, err := copyMember(writer, file)
 		closeErr := file.Close()
 		if err != nil {
 			return err
@@ -256,6 +261,34 @@ func writeMigration(ctx context.Context, writer io.Writer, source storage.Source
 		}
 	}
 	return nil
+}
+
+// A disk frame carries a hole marker or the next 64 KiB of the logical file.
+func writeSparseMigrationBlock(dst io.Writer, src io.Reader) (int64, error) {
+	const frameBytes = 64 << 10
+	var block [1 + frameBytes]byte
+	var bytesRead int64
+	for {
+		n, err := io.ReadFull(src, block[1:])
+		if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
+			return bytesRead, err
+		}
+		if n == 0 {
+			return bytesRead, nil
+		}
+		end := n + 1
+		block[0] = 1
+		if bytes.Count(block[1:end], []byte{0}) == n {
+			block[0], end = 0, 1
+		}
+		if _, writeErr := dst.Write(block[:end]); writeErr != nil {
+			return bytesRead, writeErr
+		}
+		bytesRead += int64(n)
+		if err != nil {
+			return bytesRead, nil
+		}
+	}
 }
 
 type templateSource struct {

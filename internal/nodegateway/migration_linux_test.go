@@ -56,3 +56,13 @@ func TestMigrationStreamFramesOnlySelectedBytes(t *testing.T) {
 		t.Fatalf("unexpected stream: members=%+v payload=%q", got, wire.String())
 	}
 }
+
+func TestMigrationDiskHoleFrame(t *testing.T) {
+	const length = 64 << 10
+	original := append(make([]byte, length), []byte("disk tail")...)
+	var encoded bytes.Buffer
+	n, err := writeSparseMigrationBlock(&encoded, bytes.NewReader(original))
+	if err != nil || n != int64(len(original)) || encoded.String() != "\x00\x01disk tail" {
+		t.Fatalf("disk frame length=%d payload=%q error=%v", n, encoded.Bytes(), err)
+	}
+}
