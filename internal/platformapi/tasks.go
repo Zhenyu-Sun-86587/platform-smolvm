@@ -1,6 +1,7 @@
 package platformapi
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -30,19 +31,16 @@ type taskView struct {
 	EnvironmentRevision json.RawMessage `json:"environment_revision,omitempty"`
 }
 
-func writeStoredTask(w http.ResponseWriter, raw json.RawMessage, revision string) error {
+func storedTaskView(raw json.RawMessage, revision string) (any, error) {
 	if revision == "" {
-		return write(w, http.StatusOK, raw)
+		return raw, nil
 	}
 	var receipt map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &receipt); err != nil {
-		return err
-	}
-	if receipt == nil {
-		return write(w, http.StatusOK, raw)
+	if err := json.Unmarshal(raw, &receipt); err != nil || receipt == nil {
+		return raw, err
 	}
 	receipt["environment_revision"] = json.RawMessage(revision)
-	return write(w, http.StatusOK, receipt)
+	return receipt, nil
 }
 
 func (s *Server) taskRoutes() {
@@ -95,7 +93,7 @@ func (s *Server) taskRoutes() {
 				}
 				return s.accept(w, r, p, tasks.Request{Method: "cancel", TaskID: id, GraceSeconds: body.Grace}, registry.AcceptRequest{Kind: "task_cancel", MachineID: mid, ExpectedGeneration: gen})
 			}
-			return s.readMachineTask(w, r, id, mid, gen, raw, revision.String, suffix)
+			return s.readMachineTaskWithOutput(w, r, id, mid, gen, raw, revision.String, suffix, nil)
 		})
 	}
 }
@@ -152,80 +150,108 @@ func (s *Server) listMachineTasks(w http.ResponseWriter, r *http.Request, id str
 	return list(w, r, out, func(t taskView) string { return t.ID })
 }
 
-func (s *Server) readMachineTask(w http.ResponseWriter, r *http.Request, id, mid string, gen int64, raw []byte, revision, suffix string) error {
-	return s.readMachineTaskWithOutput(w, r, id, mid, gen, raw, revision, suffix, nil)
+// Exec cursors and Task offsets use the same byte range. Task's original
+// endpoint treats an empty parameter as omitted.
+func outputRange(r *http.Request, key string, maximum int) (int64, int, error) {
+	q := r.URL.Query()
+	var cursor int64
+	limit := 64 << 10
+	var err error
+	if raw := q.Get(key); raw != "" || key == "cursor" && q.Has(key) {
+		cursor, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || cursor < 0 || key == "cursor" && (raw[0] < '0' || raw[0] > '9') {
+			return 0, 0, registry.ErrInvalid
+		}
+	}
+	if raw := q.Get("limit"); raw != "" || key == "cursor" && q.Has("limit") {
+		limit, err = strconv.Atoi(raw)
+		if err != nil || limit < 1 || limit > maximum {
+			return 0, 0, registry.ErrInvalid
+		}
+	}
+	return cursor, limit, nil
 }
 
 func (s *Server) readMachineTaskWithOutput(w http.ResponseWriter, r *http.Request, id, mid string, gen int64, raw []byte, revision, suffix string, output map[string]any) error {
-	m, err := s.DB.GetMachine(r.Context(), mid)
+	page, err := s.machineTask(r, id, mid, gen, raw, revision, suffix, output)
 	if err != nil {
 		return err
 	}
-	readable := m.CurrentBinding != nil && m.BindingGeneration == gen && m.ObservedState == "running"
-	if readable && m.ActiveOperationID != "" {
-		active, err := s.DB.GetOperation(r.Context(), m.ActiveOperationID)
+	return write(w, http.StatusOK, page)
+}
+
+func (s *Server) machineTask(r *http.Request, id, mid string, gen int64, raw []byte, revision, suffix string, output map[string]any) (any, error) {
+	ctx := r.Context()
+	after := r.URL.Query().Get("after_state")
+	var binding *registry.Binding
+	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	err := s.DB.Until(wait, mid, func() (bool, error) {
+		m, err := s.DB.GetMachine(ctx, mid)
 		if err != nil {
-			return err
+			return false, err
 		}
-		// Task mutations keep the same execution. A native read is still
-		// fenced by the exact incarnation, epoch and Guest task namespace.
-		readable = m.CurrentBinding.RuntimeInstanceObjectID != "" && active.BindingID == m.CurrentBinding.ID &&
-			active.BindingGeneration == gen && (active.Kind == "task_start" || active.Kind == "task_cancel")
-	}
-	if !readable {
-		if suffix == "" {
-			return writeStoredTask(w, raw, revision)
+		var state string
+		var allowed bool
+		var current string
+		if m.CurrentBinding != nil {
+			current = m.CurrentBinding.ID
 		}
-		return &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "task output currently unavailable"}
+		err = s.DB.ReadDB().QueryRowContext(ctx, `SELECT state,result_json, ?='' OR EXISTS (
+			SELECT 1 FROM operations o JOIN runtime_bindings b ON b.id=o.binding_id
+			WHERE o.id=? AND b.id=?
+			AND b.runtime_instance_object_id<>'' AND o.binding_generation=? AND o.kind IN ('task_start','task_cancel'))
+			FROM tasks WHERE id=?`, m.ActiveOperationID, m.ActiveOperationID, current, gen, id).Scan(&state, &raw, &allowed)
+		if allowed && m.BindingGeneration == gen && m.ObservedState == "running" {
+			binding = m.CurrentBinding
+		}
+		return binding != nil || suffix != "" || state != after || (tasks.Task{State: state}).Terminal(), err
+	})
+	if err != nil && !(errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil) {
+		return nil, err
 	}
-	req := tasks.Request{Method: "status", TaskID: id}
+	if binding == nil {
+		if suffix == "/output" {
+			return nil, &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "task output currently unavailable"}
+		}
+		return storedTaskView(raw, revision)
+	}
+	req := tasks.Request{Method: "status", TaskID: id, AfterState: after}
 	if suffix == "/output" {
-		req.Method = "output"
-		req.Stream = r.URL.Query().Get("stream")
-		if req.Stream == "" {
-			req.Stream = "stdout"
-		}
-		req.Limit = 65536
-		if t := r.URL.Query().Get("limit"); t != "" {
-			req.Limit, err = strconv.Atoi(t)
-			if err != nil || req.Limit < 1 || req.Limit > 65536 {
-				return registry.ErrInvalid
-			}
-		}
-		if t := r.URL.Query().Get("offset"); t != "" {
-			req.Offset, err = strconv.ParseInt(t, 10, 64)
-			if err != nil || req.Offset < 0 {
-				return registry.ErrInvalid
-			}
+		req.Method, req.Wait = "output", r.URL.Query().Get("wait") == "true"
+		req.Stream = cmp.Or(r.URL.Query().Get("stream"), "stdout")
+		req.Offset, req.Limit, err = outputRange(r, "offset", 65536)
+		if err != nil {
+			return nil, err
 		}
 	}
-	res, err := s.Call(r.Context(), *m.CurrentBinding, req)
+	res, err := s.Call(ctx, *binding, req)
 	if err != nil {
-		if suffix == "" {
-			return writeStoredTask(w, raw, revision)
+		if suffix == "" && after == "" {
+			return storedTaskView(raw, revision)
 		}
-		return err
+		return nil, err
 	}
 	if suffix == "" {
 		if res.Task == nil || res.Task.ID != id || res.Task.MachineID != mid ||
-			res.Task.Namespace != m.CurrentBinding.TaskNamespace || res.Task.Generation != gen {
-			return errors.New("guest task receipt differs from the requested binding")
+			res.Task.Namespace != binding.TaskNamespace || res.Task.Generation != gen {
+			return nil, errors.New("guest task receipt differs from the requested binding")
 		}
-		if err = s.observeTask(r.Context(), m.CurrentBinding.ID, *res.Task); err != nil {
-			return err
+		if err = s.observeTask(ctx, binding.ID, *res.Task); err != nil {
+			return nil, err
 		}
-		return write(w, http.StatusOK, taskView{Task: *res.Task, EnvironmentRevision: json.RawMessage(revision)})
+		return taskView{Task: *res.Task, EnvironmentRevision: json.RawMessage(revision)}, nil
 	}
 	o := res.Output
 	if o == nil {
-		return errors.New("missing guest output record")
+		return nil, errors.New("missing guest output record")
 	}
 	if output == nil {
 		output = make(map[string]any, 7)
 	}
 	output["data_base64"], output["start"], output["end"], output["next"] = o.Data, o.Start, o.End, o.Next
 	output["gap"], output["complete"], output["dropped"] = o.Gap, o.Complete, o.Dropped
-	return write(w, 200, output)
+	return output, nil
 }
 
 func (s *Server) startTask(ctx context.Context, j *lifecycle.Job) error {

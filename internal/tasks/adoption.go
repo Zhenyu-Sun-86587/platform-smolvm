@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -270,35 +271,35 @@ func (m *manager) installAliases(t *bindingTransition) error {
 }
 
 func (m *manager) waitForOwners(t *bindingTransition) error {
-	deadline := time.Now().Add(time.Second)
-	for {
-		waiting := false
+	var paths []string
+	for _, alias := range t.Aliases {
+		paths = append(paths, m.j.run(alias.RunID))
+	}
+	err := waitJournal(context.Background(), time.Second, nil, paths, func() (bool, error) {
+		ready := true
 		for _, alias := range t.Aliases {
 			task, err := m.inspect(t.Target, alias)
 			if err != nil {
-				return err
+				return false, err
 			}
-			if !task.Terminal() && task.Reason == "runner_ownership_unconfirmed" {
-				waiting = true
+			if task.Terminal() {
+				continue
 			}
-			if t.Method == "complete_recovery" && !task.Terminal() && task.State != "running" &&
-				task.State != "cancelling" && task.Reason != "runner_ownership_unconfirmed" {
-				return rpcError("OUTCOME_UNKNOWN", "captured runner identity cannot be verified")
+			if task.Reason == "runner_ownership_unconfirmed" {
+				ready = false
+			} else if t.Method == "complete_recovery" && task.State != "running" && task.State != "cancelling" {
+				return false, rpcError("OUTCOME_UNKNOWN", "captured runner identity cannot be verified")
 			}
 		}
-		if !waiting {
+		return ready, nil
+	})
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		if t.Method == "adopt_live_fork" {
 			return nil
 		}
-		if time.Now().After(deadline) {
-			if t.Method == "adopt_live_fork" {
-				// Its native VM is already executing. Publish the logical
-				// binding and expose every unacknowledged alias as unknown.
-				return nil
-			}
-			return rpcError("OUTCOME_UNKNOWN", "captured runner did not acknowledge the recovery binding")
-		}
-		time.Sleep(20 * time.Millisecond)
+		return rpcError("OUTCOME_UNKNOWN", "captured runner did not acknowledge the recovery binding")
 	}
+	return err
 }
 
 func (m *manager) adoptionResult() (Response, error) {

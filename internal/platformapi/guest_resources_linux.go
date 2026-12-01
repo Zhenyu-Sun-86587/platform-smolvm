@@ -196,7 +196,14 @@ func (s *Server) guestTask(w http.ResponseWriter, r *http.Request, peer auth.Att
 	if err := check(call); err != nil {
 		return err
 	}
-	return s.readMachineTask(w, r.WithContext(call), id, target, generation, raw, revision.String, suffix)
+	page, err := s.machineTask(r.WithContext(call), id, target, generation, raw, revision.String, suffix, nil)
+	if err != nil {
+		return err
+	}
+	if err := check(call); err != nil {
+		return err
+	}
+	return write(w, http.StatusOK, page)
 }
 
 func (s *Server) guestFileSession(ctx context.Context, binding registry.Binding, check func(context.Context) error, capability string) (*guestfiles.Session, error) {

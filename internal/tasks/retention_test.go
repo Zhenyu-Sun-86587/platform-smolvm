@@ -23,7 +23,8 @@ func TestReclaimedOutputPreservesReceiptAndCursor(t *testing.T) {
 	if err := writeJSON(j.run(id, "request.json"), taskRequest{BootID: "current", CreatedAt: finished}); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendOutput(j, id, "stdout", &receipt.Stdout, []byte("expired")); err != nil {
+	var err error
+	if receipt.Stdout.CommittedTo, err = j.transfer(id, "stdout", 0, []byte("expired"), true); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeJSON(j.run(id, "result.json"), receipt); err != nil {

@@ -82,18 +82,21 @@ func (s *Server) execRoutes() {
 	s.route("GET "+machine+"/execs", s.listExecs)
 	s.route("POST "+machine+"/execs", s.startExec)
 	s.route("POST "+machine+"/exec", s.startExec)
-	s.route("GET "+session, s.getExec)
-	s.route("GET "+session+"/output", s.execOutput)
-	s.route("POST "+session+"/stdin", s.execInput)
-	s.route("POST "+session+"/resize", s.execResize)
-	s.route("DELETE "+session, s.deleteExec)
-	s.route("POST "+session+"/attach-ticket", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		x, err := s.authorizedExec(r.Context(), p, r.PathValue("exec"), false)
-		if err != nil {
-			return err
-		}
-		return s.issueTicket(w, r, x.ID)
-	})
+	register := func(method, suffix string, control bool, handle func(http.ResponseWriter, *http.Request, execRecord) error) {
+		s.route(method+" "+session+suffix, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+			x, err := s.authorizedExec(r.Context(), p, r.PathValue("exec"), control)
+			if err != nil {
+				return err
+			}
+			return handle(w, r, x)
+		})
+	}
+	register("GET", "", false, s.getExec)
+	register("GET", "/output", false, s.getExec)
+	register("POST", "/stdin", true, s.execControl)
+	register("POST", "/resize", true, s.execControl)
+	register("DELETE", "", true, s.deleteExec)
+	register("POST", "/attach-ticket", false, func(w http.ResponseWriter, r *http.Request, x execRecord) error { return s.issueTicket(w, r, x.ID) })
 	s.mux.HandleFunc("GET "+session+"/attach", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.attachExec(w, r); err != nil {
 			fail(w, r, err)
@@ -216,6 +219,7 @@ func (s *Server) startExec(w http.ResponseWriter, r *http.Request, p auth.Princi
 	if err != nil {
 		return err
 	}
+	stream := execbridge.New(0, "starting")
 	hash := sha256.Sum256(env.Request)
 	raw, replay, err := s.DB.Mutate(ctx, env, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 		binding, err := checkAccessRevision(ctx, tx, machine, env.ExpectedRevision, "")
@@ -231,61 +235,65 @@ func (s *Server) startExec(w http.ResponseWriter, r *http.Request, p auth.Princi
 		}
 		_, err = tx.ExecContext(ctx, "INSERT INTO exec_sessions(id,machine_id,binding_id,upstream_exec_id,principal_id,spec_hash,state) VALUES (?,?,?,?,?,?,?)",
 			id, machine, binding, id, p.ID, hex.EncodeToString(hash[:]), "reserved")
+		if err == nil {
+			s.execStreams.Store(id, stream) // Observable as soon as the reservation commits.
+		}
 		return registry.MutationResult{Response: lifecycle.JSON(map[string]string{"exec_id": id})}, err
 	})
 	if err != nil {
+		s.execStreams.CompareAndDelete(id, stream)
 		return err
 	}
-	var ref struct {
-		ID string `json:"exec_id"`
-	}
+	var ref execRecord
 	if err := json.Unmarshal(raw, &ref); err != nil {
 		return err
 	}
 	x, err := s.authorizedExec(ctx, p, ref.ID, true)
 	if err != nil {
+		if !replay {
+			s.failExec(id, stream, err)
+		}
 		return err
 	}
 	if !replay {
-		x, err = s.dispatchExec(ctx, p, x, spec)
+		x, err = s.dispatchExec(ctx, p, x, spec, stream)
 		if err != nil {
 			return err
 		}
 	}
 	w.Header().Set("Location", "/v1/execs/"+x.ID)
-	return s.execView(w, x, 0, 64<<10)
+	return s.execView(w, r, x, 0, 64<<10)
 }
 
-func (s *Server) dispatchExec(ctx context.Context, p auth.Principal, x execRecord, spec execRequest) (execRecord, error) {
+func (s *Server) dispatchExec(ctx context.Context, p auth.Principal, x execRecord, spec execRequest, stream *execbridge.Stream) (_ execRecord, err error) {
+	var release func()
+	defer func() {
+		if err != nil && stream != nil {
+			if release != nil {
+				release()
+			}
+			s.failExec(x.ID, stream, err)
+		}
+	}()
 	if x.Bundle != "" && (x.BootMode != rt.BootSystem || spec.User != "0:0") {
-		s.saveExec(x.ID, execbridge.Snapshot{State: "failed"})
 		return x, rt.ErrUnsupported
 	}
 	b, release, err := s.Access(ctx, p, x.Machine)
 	if err != nil {
-		s.saveExec(x.ID, execbridge.Snapshot{State: "failed"})
 		return x, err
 	}
 	if b.ID != x.Binding {
-		release()
-		s.saveExec(x.ID, execbridge.Snapshot{State: "failed"})
 		return x, registry.ErrGeneration
 	}
 	adapter, err := s.ForBinding(b)
 	if err != nil {
-		release()
-		s.saveExec(x.ID, execbridge.Snapshot{State: "failed"})
 		return x, err
 	}
 	resolved, err := s.resolveEnvironment(ctx, b, spec.Env)
 	if err != nil {
-		release()
-		s.saveExec(x.ID, execbridge.Snapshot{State: "failed"})
 		return x, err
 	}
 	x.EnvironmentRevision = lifecycle.JSON(resolved.Revision)
-	stream := execbridge.New(0, "starting")
-	s.execStreams.Store(x.ID, stream)
 	updated, err := s.DB.DB().ExecContext(ctx, "UPDATE exec_sessions SET state='starting',environment_revision=? WHERE id=? AND state='reserved'", string(x.EnvironmentRevision), x.ID)
 	if err == nil {
 		var count int64
@@ -295,8 +303,6 @@ func (s *Server) dispatchExec(ctx context.Context, p auth.Principal, x execRecor
 		}
 	}
 	if err != nil {
-		s.execStreams.CompareAndDelete(x.ID, stream)
-		release()
 		return x, err
 	}
 	request := rt.ExecSessionRequest{
@@ -310,14 +316,12 @@ func (s *Server) dispatchExec(ctx context.Context, p auth.Principal, x execRecor
 	native, err := adapter.StartExec(ctx, x.Runtime, request)
 	if err != nil {
 		if !errors.Is(err, rt.ErrUncertain) {
-			release()
-			s.saveExec(x.ID, execbridge.Snapshot{State: "failed"})
-			s.execStreams.CompareAndDelete(x.ID, stream)
 			return x, err
 		}
 		// The native ID was already recorded. Query that ID once the
 		// connection is restored even when StartExec lost its response.
 		s.runExec(x, stream, nil, release)
+		stream = nil // Observation owns the uncertain dispatch and its release.
 		return x, &lifecycle.Failure{Code: "OUTCOME_UNKNOWN", Message: "inspect native exec " + x.ID + " before starting another command"}
 	}
 	s.runExec(x, stream, &native, release)
@@ -325,13 +329,16 @@ func (s *Server) dispatchExec(ctx context.Context, p auth.Principal, x execRecor
 	return x, nil
 }
 
+func (s *Server) failExec(id string, stream *execbridge.Stream, err error) {
+	message := err.Error()
+	stream.Observe(rt.ExecSession{State: "failed", Done: true, Error: &message})
+	view, _ := stream.Read(0, 0)
+	s.saveExec(id, view)
+	s.execStreams.CompareAndDelete(id, stream)
+}
+
 func execTerminal(state string) bool {
-	switch state {
-	case "failed", "exited", "done", "lost", "session_lost":
-		return true
-	default:
-		return false
-	}
+	return state == "failed" || state == "exited" || state == "done" || state == "lost" || state == "session_lost"
 }
 
 func (s *Server) saveExec(id string, o execbridge.Snapshot) {
@@ -345,43 +352,32 @@ func (s *Server) saveExec(id string, o execbridge.Snapshot) {
 		state, o.ExitCode, o.RetainedFrom, o.End, time.Now().UnixMilli(), id)
 }
 
-func (s *Server) watchExec(x execRecord, initial *rt.ExecSession, release func()) *execbridge.Stream {
-	stream := execbridge.New(x.OutputEnd, x.State)
-	existing, loaded := s.execStreams.LoadOrStore(x.ID, stream)
-	if loaded {
-		release()
-		return existing.(*execbridge.Stream)
-	}
-	s.runExec(x, stream, initial, release)
-	return stream
-}
-
 func (s *Server) runExec(x execRecord, stream *execbridge.Stream, initial *rt.ExecSession, release func()) {
 	if initial != nil {
 		stream.Observe(*initial)
 		view, _ := stream.Read(0, 0)
 		s.saveExec(x.ID, view)
 	}
-	go func() {
-		defer func() {
-			time.AfterFunc(5*time.Minute, func() { s.execStreams.CompareAndDelete(x.ID, stream) })
-		}()
+	go s.followExec(x, stream, release, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		adapter, err := s.execRuntime(ctx, x)
 		cancel()
 		if err != nil {
 			stream.Lost("native exec session is unavailable")
-			view, _ := stream.Read(0, 0)
-			s.saveExec(x.ID, view)
-			release()
 			return
 		}
 		stream.Run(context.Background(), func(ctx context.Context, read rt.ExecRead) (rt.ExecSession, error) {
 			return adapter.ReadExec(ctx, x.Runtime, x.Upstream, read)
-		}, func(view execbridge.Snapshot) {
-			s.saveExec(x.ID, view)
-		}, release)
-	}()
+		})
+	})
+}
+
+func (s *Server) followExec(x execRecord, stream *execbridge.Stream, release func(), run func()) {
+	defer release()
+	run()
+	view, _ := stream.Read(0, 0)
+	s.saveExec(x.ID, view)
+	time.AfterFunc(5*time.Minute, func() { s.execStreams.CompareAndDelete(x.ID, stream) })
 }
 
 func (s *Server) execRuntime(ctx context.Context, x execRecord) (rt.Adapter, error) {
@@ -406,11 +402,8 @@ func (s *Server) streamFor(x execRecord) *execbridge.Stream {
 		}
 		return stream
 	}
-	if x.State == "reserved" && x.Binding == x.Current {
-		return execbridge.New(0, "starting")
-	}
+	stream := execbridge.New(x.OutputEnd, x.State)
 	if x.Binding != x.Current || x.State == "lost" || x.Bundle != "" && !execTerminal(x.State) {
-		stream := execbridge.New(x.OutputEnd, "session_lost")
 		stream.Lost("native exec session is unavailable")
 		if !execTerminal(x.State) {
 			s.saveExec(x.ID, execbridge.Snapshot{State: "session_lost", End: x.OutputEnd})
@@ -418,41 +411,25 @@ func (s *Server) streamFor(x execRecord) *execbridge.Stream {
 		return stream
 	}
 	if execTerminal(x.State) {
-		stream := execbridge.New(x.OutputEnd, x.State)
 		stream.Observe(rt.ExecSession{State: x.State, Done: true, ExitCode: x.ExitCode})
 		return stream
 	}
-	return s.watchExec(x, nil, func() {})
+	if existing, loaded := s.execStreams.LoadOrStore(x.ID, stream); loaded {
+		return existing.(*execbridge.Stream)
+	}
+	s.runExec(x, stream, nil, func() {})
+	return stream
 }
 
-func (s *Server) getExec(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-	x, err := s.authorizedExec(r.Context(), p, r.PathValue("exec"), false)
+func (s *Server) getExec(w http.ResponseWriter, r *http.Request, x execRecord) error {
+	if !strings.HasSuffix(r.URL.Path, "/output") {
+		return s.execView(w, r, x, 0, 0)
+	}
+	cursor, limit, err := outputRange(r, "cursor", 512<<10)
 	if err != nil {
 		return err
 	}
-	return s.execView(w, x, 0, 0)
-}
-
-func (s *Server) execOutput(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-	x, err := s.authorizedExec(r.Context(), p, r.PathValue("exec"), false)
-	if err != nil {
-		return err
-	}
-	q := r.URL.Query()
-	cursor, limit := uint64(0), 64<<10
-	if q.Has("cursor") {
-		cursor, err = strconv.ParseUint(q.Get("cursor"), 10, 63)
-		if err != nil {
-			return registry.ErrInvalid
-		}
-	}
-	if q.Has("limit") {
-		limit, err = strconv.Atoi(q.Get("limit"))
-		if err != nil || limit < 1 || limit > 512<<10 {
-			return registry.ErrInvalid
-		}
-	}
-	return s.execView(w, x, cursor, limit)
+	return s.execView(w, r, x, uint64(cursor), limit)
 }
 
 type execResponse struct {
@@ -464,8 +441,22 @@ type execResponse struct {
 	execbridge.Snapshot
 }
 
-func (s *Server) execView(w http.ResponseWriter, x execRecord, cursor uint64, limit int) error {
-	view, _ := s.streamFor(x).Read(cursor, limit)
+func (s *Server) execView(w http.ResponseWriter, r *http.Request, x execRecord, cursor uint64, limit int) error {
+	stream := s.streamFor(x)
+	var view execbridge.Snapshot
+	q := r.URL.Query()
+	waitOutput := limit > 0 && q.Get("wait") == "true"
+	afterState := q.Get("after_state")
+	if r.Method == http.MethodGet && (waitOutput || limit == 0 && afterState != "") {
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		view = stream.Wait(ctx, cursor, limit, afterState, nil)
+		if err := r.Context().Err(); err != nil {
+			return err
+		}
+	} else {
+		view, _ = stream.Read(cursor, limit)
+	}
 	source := s.execBridgeSource(x, view.Done)
 	return write(w, 200, execResponse{ID: x.ID, Machine: x.Machine, EnvironmentRevision: x.EnvironmentRevision,
 		SourceBinding: bridgeSourceBinding(source), SourceDeviceID: source.DeviceID, Snapshot: view})
@@ -487,83 +478,55 @@ type terminalInput struct {
 	Rows uint16 `json:"rows,omitempty"`
 }
 
-func (s *Server) execInput(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-	x, err := s.authorizedExec(r.Context(), p, r.PathValue("exec"), true)
-	if err != nil {
-		return err
-	}
+func (s *Server) execControl(w http.ResponseWriter, r *http.Request, x execRecord) error {
 	var in terminalInput
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	seq, err := s.applyExecInput(r.Context(), x, in)
+	in.Type = path.Base(r.URL.Path)
+	receipt, err := s.applyExecFrame(r.Context(), x, in)
 	if err != nil {
 		return err
 	}
-	return write(w, 200, map[string]uint64{"stdin_seq": seq})
+	return write(w, 200, receipt)
 }
 
-func (s *Server) applyExecInput(ctx context.Context, x execRecord, in terminalInput) (uint64, error) {
+func (s *Server) applyExecFrame(ctx context.Context, x execRecord, in terminalInput) (any, error) {
+	if in.Type != "stdin" && in.Type != "resize" {
+		return nil, registry.ErrInvalid
+	}
 	if x.Binding != x.Current || execTerminal(x.State) {
-		return 0, execLost()
+		return nil, execLost()
 	}
+	var seq uint64
+	var err error
 	if x.Bundle != "" {
-		session, err := s.currentGuestExec(ctx, x)
-		if err != nil {
-			return 0, err
+		session, e := s.currentGuestExec(ctx, x)
+		if e != nil {
+			return nil, e
 		}
-		seq, err := session.Input(ctx, in.Seq, in.Data, in.EOF)
-		return seq, guestExecError(err)
-	}
-	adapter, err := s.execRuntime(ctx, x)
-	if err != nil {
-		return 0, err
-	}
-	seq, err := adapter.WriteExec(ctx, x.Runtime, x.Upstream, in.Seq, in.Data, in.EOF)
-	if err == nil {
-		s.streamFor(x).Applied(seq)
-	}
-	return seq, err
-}
-
-func (s *Server) execResize(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-	x, err := s.authorizedExec(r.Context(), p, r.PathValue("exec"), true)
-	if err != nil {
-		return err
-	}
-	var in terminalInput
-	if err := decode(r, &in); err != nil {
-		return err
-	}
-	if err := s.resizeExec(r.Context(), x, in); err != nil {
-		return err
-	}
-	return write(w, 200, map[string]bool{"resized": true})
-}
-
-func (s *Server) resizeExec(ctx context.Context, x execRecord, in terminalInput) error {
-	if x.Binding != x.Current || execTerminal(x.State) {
-		return execLost()
-	}
-	if x.Bundle != "" {
-		session, err := s.currentGuestExec(ctx, x)
-		if err != nil {
-			return err
+		if in.Type == "resize" {
+			return map[string]bool{"resized": true}, guestExecError(session.Resize(ctx, in.Cols, in.Rows))
 		}
-		return guestExecError(session.Resize(ctx, in.Cols, in.Rows))
+		seq, err = session.Input(ctx, in.Seq, in.Data, in.EOF)
+		err = guestExecError(err)
+	} else {
+		adapter, e := s.execRuntime(ctx, x)
+		if e != nil {
+			return nil, e
+		}
+		if in.Type == "resize" {
+			return map[string]bool{"resized": true}, adapter.ResizeExec(ctx, x.Runtime, x.Upstream, in.Cols, in.Rows)
+		}
+		seq, err = adapter.WriteExec(ctx, x.Runtime, x.Upstream, in.Seq, in.Data, in.EOF)
+		if err == nil {
+			s.streamFor(x).Applied(seq)
+		}
 	}
-	adapter, err := s.execRuntime(ctx, x)
-	if err != nil {
-		return err
-	}
-	return adapter.ResizeExec(ctx, x.Runtime, x.Upstream, in.Cols, in.Rows)
+	return map[string]uint64{"stdin_seq": seq}, err
 }
 
-func (s *Server) deleteExec(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-	x, err := s.authorizedExec(r.Context(), p, r.PathValue("exec"), true)
-	if err != nil {
-		return err
-	}
+func (s *Server) deleteExec(w http.ResponseWriter, r *http.Request, x execRecord) error {
 	if x.Binding == x.Current && !execTerminal(x.State) {
 		if x.Bundle != "" {
 			if value, ok := s.guestExecs.Load(x.ID); ok {
@@ -571,7 +534,7 @@ func (s *Server) deleteExec(w http.ResponseWriter, r *http.Request, p auth.Princ
 			} else if x.State == "reserved" || x.State == "starting" {
 				return registry.ErrOperationActive
 			}
-			return s.execView(w, x, 0, 0)
+			return s.execView(w, r, x, 0, 0)
 		}
 		adapter, err := s.execRuntime(r.Context(), x)
 		if err != nil {
@@ -584,7 +547,7 @@ func (s *Server) deleteExec(w http.ResponseWriter, r *http.Request, p auth.Princ
 		stream := s.streamFor(x)
 		stream.Lost("native exec session terminated")
 	}
-	return s.execView(w, x, 0, 0)
+	return s.execView(w, r, x, 0, 0)
 }
 
 func (s *Server) attachExec(w http.ResponseWriter, r *http.Request) error {
@@ -635,14 +598,7 @@ func (s *Server) attachExec(w http.ResponseWriter, r *http.Request) error {
 			}
 			live, err := s.authorizedExec(ctx, p, id, true)
 			if err == nil {
-				switch frame.Type {
-				case "stdin":
-					_, err = s.applyExecInput(ctx, live, frame)
-				case "resize":
-					err = s.resizeExec(ctx, live, frame)
-				default:
-					err = registry.ErrInvalid
-				}
+				_, err = s.applyExecFrame(ctx, live, frame)
 			}
 			if err != nil {
 				if err := wsjson.Write(ctx, conn, map[string]any{"type": "error", "message": err.Error()}); err != nil {
@@ -652,10 +608,10 @@ func (s *Server) attachExec(w http.ResponseWriter, r *http.Request) error {
 		}
 	}()
 	for {
-		if x.Bundle != "" && s.CheckAccessPrincipal(ctx, p, x.Machine) != nil {
+		view := stream.Wait(ctx, cursor, 64<<10, "", recheck)
+		if ctx.Err() != nil || x.Bundle != "" && s.CheckAccessPrincipal(ctx, p, x.Machine) != nil {
 			return nil
 		}
-		view, changed := stream.Read(cursor, 64<<10)
 		if view.Gap != nil {
 			if err := wsjson.Write(ctx, conn, map[string]any{"type": "gap", "from": view.Gap.From, "to": view.Gap.To}); err != nil {
 				return nil
@@ -680,12 +636,6 @@ func (s *Server) attachExec(w http.ResponseWriter, r *http.Request) error {
 			_ = wsjson.Write(ctx, conn, map[string]any{"type": "exit", "exit_code": view.ExitCode, "state": view.State})
 			_ = conn.Close(websocket.StatusNormalClosure, "")
 			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-changed:
-		case <-recheck:
 		}
 	}
 }

@@ -45,10 +45,13 @@ func (s *Stream) Observe(session rt.ExecSession) {
 	}
 	state := session.State
 	done := session.Done && session.Next >= session.End
-	if done && state != "failed" {
+	if done && state != "failed" && state != "session_lost" {
 		state = "exited"
 	}
-	s.state.State, s.state.Done, s.state.ExitCode = state, done, session.ExitCode
+	s.state.State, s.state.Done = state, done
+	if state != "session_lost" {
+		s.state.ExitCode = session.ExitCode
+	}
 	s.state.Error = ""
 	if session.Error != nil {
 		s.state.Error = *session.Error
@@ -77,7 +80,8 @@ func (s *Stream) Observe(session rt.ExecSession) {
 			s.chunks = s.chunks[1:]
 		}
 	}
-	s.notify()
+	close(s.changed)
+	s.changed = make(chan struct{})
 }
 
 func (s *Stream) Applied(seq uint64) {
@@ -87,18 +91,7 @@ func (s *Stream) Applied(seq uint64) {
 }
 
 func (s *Stream) Lost(message string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.state.Done {
-		return
-	}
-	s.state.State, s.state.Error, s.state.Done = "session_lost", message, true
-	s.notify()
-}
-
-func (s *Stream) notify() {
-	close(s.changed)
-	s.changed = make(chan struct{})
+	s.Observe(rt.ExecSession{State: "session_lost", Done: true, Error: &message})
 }
 
 func (s *Stream) Read(cursor uint64, limit int) (Snapshot, <-chan struct{}) {
@@ -113,7 +106,10 @@ func (s *Stream) Read(cursor uint64, limit int) (Snapshot, <-chan struct{}) {
 	}
 	for _, chunk := range s.chunks {
 		end := chunk.Offset + uint64(len(chunk.Data))
-		if end <= view.Next || limit == 0 {
+		if limit == 0 {
+			break
+		}
+		if end <= view.Next {
 			continue
 		}
 		offset := max(chunk.Offset, view.Next)
@@ -126,14 +122,31 @@ func (s *Stream) Read(cursor uint64, limit int) (Snapshot, <-chan struct{}) {
 	return view, s.changed
 }
 
-func (s *Stream) Run(ctx context.Context, read Reader, observed func(Snapshot), release func()) {
-	defer release()
+// Wait reads the snapshot and its notification under the same lock. A status
+// reader waits for a state transition; an output reader waits at a byte cursor.
+func (s *Stream) Wait(ctx context.Context, cursor uint64, limit int, afterState string, recheck <-chan time.Time) Snapshot {
+	for {
+		view, changed := s.Read(cursor, limit)
+		if view.Done || (afterState != "" && view.State != afterState) ||
+			(afterState == "" && (view.End != cursor || view.Gap != nil)) {
+			return view
+		}
+		select {
+		case <-ctx.Done():
+			return view
+		case <-recheck:
+			return view
+		case <-changed:
+		}
+	}
+}
+
+func (s *Stream) Run(ctx context.Context, read Reader) Snapshot {
 	failures := 0
 	for {
 		current, _ := s.Read(0, 0)
 		if current.Done {
-			observed(current)
-			return
+			return current
 		}
 		session, err := read(ctx, rt.ExecRead{After: current.End, Wait: 1, Max: 64 << 10})
 		if err == nil {

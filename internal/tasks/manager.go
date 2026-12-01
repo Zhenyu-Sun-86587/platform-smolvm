@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -141,7 +142,7 @@ func (m *manager) serveRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.mu.Lock()
-	reply, err := m.handle(request)
+	reply, err := m.handle(r.Context(), request)
 	m.mu.Unlock()
 	if err != nil {
 		var failure *RPCError
@@ -158,7 +159,7 @@ func rpcError(code, message string) error {
 	return &RPCError{Code: code, Message: message}
 }
 
-func (m *manager) handle(request Request) (Response, error) {
+func (m *manager) handle(ctx context.Context, request Request) (Response, error) {
 	if request.Protocol != 0 && request.Protocol != ProtocolVersion {
 		return Response{}, rpcError("INVALID_REQUEST", "task protocol version does not match")
 	}
@@ -213,12 +214,12 @@ func (m *manager) handle(request Request) (Response, error) {
 	}
 	switch request.Method {
 	case "start":
-		return m.start(request)
+		return m.start(ctx, request)
 	case "list":
 		tasks, err := m.list()
 		return Response{Tasks: tasks}, err
 	case "status", "output", "cancel":
-		return m.taskRPC(request)
+		return m.taskRPC(ctx, request, 10*time.Second, &m.mu)
 	case "prepare_copy", "prepare_recovery_capture", "prepare_managed_fork", "prepare_managed_snapshot":
 		return m.prepareCapture(request)
 	case "finish_capture":
@@ -260,7 +261,7 @@ func (m *manager) setBinding(binding Binding) error {
 	return nil
 }
 
-func (m *manager) start(r Request) (Response, error) {
+func (m *manager) start(ctx context.Context, r Request) (Response, error) {
 	if r.Spec == nil || !identifier.MatchString(r.TaskID) || r.StartToken == "" || len(r.StartToken) > 512 {
 		return Response{}, rpcError("INVALID_REQUEST", "start requires a task ID, token, and spec")
 	}
@@ -357,22 +358,12 @@ func (m *manager) start(r Request) (Response, error) {
 				slog.Warn("task runner exited without success", "run_id", runID, "error", err)
 			}
 		}()
-		until := time.Now().Add(2 * time.Second)
-		for time.Now().Before(until) {
-			t, err := m.inspect(*m.binding, index)
-			if err != nil {
-				return Response{}, err
-			}
-			if t.State != "starting" {
-				return Response{Task: &t}, nil
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+		r.AfterState = "starting"
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Response{}, err
 	}
-	t, err := m.inspect(*m.binding, index)
-	return Response{Task: &t}, err
+	r.Method, r.TaskID = "status", index.ID
+	return m.taskRPC(ctx, r, 2*time.Second, nil)
 }
 
 func (m *manager) startGate() error {
@@ -404,7 +395,7 @@ func (m *manager) list() ([]Task, error) {
 	return tasks, nil
 }
 
-func (m *manager) taskRPC(request Request) (Response, error) {
+func (m *manager) taskRPC(ctx context.Context, request Request, timeout time.Duration, readLock *sync.Mutex) (Response, error) {
 	if !identifier.MatchString(request.TaskID) {
 		return Response{}, rpcError("INVALID_REQUEST", "invalid task ID")
 	}
@@ -416,26 +407,39 @@ func (m *manager) taskRPC(request Request) (Response, error) {
 	if err != nil || index.ID != request.TaskID || !identifier.MatchString(index.RunID) {
 		return Response{}, errors.Join(err, errors.New("invalid task index"))
 	}
-	t, err := m.inspect(*m.binding, index)
-	if err != nil {
-		return Response{}, err
-	}
-	switch request.Method {
-	case "status":
-		return Response{Task: &t}, nil
-	case "output":
-		if request.Stream == "" {
-			request.Stream = "stdout"
-		}
-		if request.Limit == 0 {
-			request.Limit = 64 << 10
-		}
+	paths := []string{m.j.root, m.j.run(index.RunID)}
+	if request.Method == "output" {
+		request.Stream = cmp.Or(request.Stream, "stdout")
+		request.Limit = cmp.Or(request.Limit, 64<<10)
 		if (request.Stream != "stdout" && request.Stream != "stderr") || request.Offset < 0 || request.Limit < 1 || request.Limit > 512<<10 {
 			return Response{}, rpcError("INVALID_REQUEST", "invalid output stream, offset, or limit")
 		}
-		output, err := m.j.readOutput(t, request.Stream, request.Offset, request.Limit)
-		return Response{Output: &output}, err
-	default:
-		return m.cancel(request, index, t)
+		paths = append(paths, m.j.run(index.RunID, request.Stream))
 	}
+	var reply Response
+	err = waitJournal(ctx, timeout, readLock, paths, func() (bool, error) {
+		if *m.binding != *request.Binding {
+			return false, rpcError("BINDING_MISMATCH", "guest binding changed during read")
+		}
+		t, err := m.inspect(*m.binding, index)
+		if err != nil {
+			return false, err
+		}
+		switch request.Method {
+		case "status":
+			reply.Task = &t
+			return t.Terminal() || t.State != request.AfterState, nil
+		case "output":
+			o, err := m.j.readOutput(t, request.Stream, request.Offset, request.Limit)
+			reply.Output = &o
+			return !request.Wait || o.Complete || o.Next != request.Offset, err
+		default:
+			reply, err = m.cancel(request, index, t)
+			return true, err
+		}
+	})
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		err = nil
+	}
+	return reply, err
 }

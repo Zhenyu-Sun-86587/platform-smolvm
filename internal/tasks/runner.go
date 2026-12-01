@@ -219,19 +219,11 @@ func runPayload(j journal, request taskRequest, root string) (result, error) {
 			})
 		}
 	}
-	type collected struct {
-		index LogIndex
-		err   error
-	}
-	stdout, stderr := make(chan collected, 1), make(chan collected, 1)
-	go func() {
-		index, err := collect(j, runID, "stdout", stdoutReader, budget, onDrop)
-		stdout <- collected{index, err}
-	}()
-	go func() {
-		index, err := collect(j, runID, "stderr", stderrReader, budget, onDrop)
-		stderr <- collected{index, err}
-	}()
+	var streams sync.WaitGroup
+	var stdout, stderr LogIndex
+	var outErr, errErr error
+	streams.Go(func() { stdout, outErr = collect(j, runID, "stdout", stdoutReader, budget, onDrop) })
+	streams.Go(func() { stderr, errErr = collect(j, runID, "stderr", stderrReader, budget, onDrop) })
 	waitErr := cmd.Wait()
 	state, groupErr := readCgroup(path)
 	if groupErr == nil && state.populated {
@@ -244,11 +236,11 @@ func runPayload(j journal, request taskRequest, root string) (result, error) {
 	// Bound the wait and surface incomplete evidence as unknown.
 	_ = stdoutReader.SetReadDeadline(time.Now().Add(3 * time.Second))
 	_ = stderrReader.SetReadDeadline(time.Now().Add(3 * time.Second))
-	out, errOut := <-stdout, <-stderr
-	if err := errors.Join(groupErr, out.err, errOut.err); err != nil {
+	streams.Wait()
+	if err := errors.Join(groupErr, outErr, errErr); err != nil {
 		return result{}, err
 	}
-	terminal := result{State: "succeeded", Stdout: out.index, Stderr: errOut.index}
+	terminal := result{State: "succeeded", Stdout: stdout, Stderr: stderr}
 	if len(launchErr) > 0 {
 		terminal.State = "failed"
 		terminal.Reason = "launch_failed: " + string(launchErr)

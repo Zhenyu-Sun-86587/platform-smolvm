@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -238,23 +239,15 @@ func (m *manager) disposeFrozen(frozen FrozenTask, operationID, policy string) e
 			return err
 		}
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		// The runner only publishes this receipt after confirming that
-		// the cgroup is empty and both output streams are durable.
+	err = waitJournal(context.Background(), 3*time.Second, nil, []string{m.j.run(frozen.RunID)}, func() (bool, error) {
 		receipt, err := m.readResult(taskIndex{RunID: frozen.RunID})
-		if err != nil {
-			return err
+		if receipt != nil && receipt.Reason != intent.Reason {
+			return false, errors.New("captured runner produced a different disposition")
 		}
-		if receipt != nil {
-			if receipt.Reason != intent.Reason {
-				return errors.New("captured runner produced a different disposition")
-			}
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return errCapturedCancellationPending
-		}
-		time.Sleep(20 * time.Millisecond)
+		return receipt != nil, err
+	})
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return errCapturedCancellationPending
 	}
+	return err
 }

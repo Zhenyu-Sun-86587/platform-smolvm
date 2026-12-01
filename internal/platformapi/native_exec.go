@@ -43,16 +43,6 @@ func (s *Server) defaultExecDirectory(ctx context.Context, machine string, spec 
 
 func (s *Server) dispatchGuestExec(ctx context.Context, p auth.Principal, x execRecord, b registry.Binding, adapter rt.Adapter,
 	request rt.ExecSessionRequest, stream *execbridge.Stream, release func()) (err error) {
-	defer func() {
-		if err != nil {
-			message := err.Error()
-			stream.Observe(rt.ExecSession{State: "failed", Done: true, Error: &message})
-			view, _ := stream.Read(0, 0)
-			s.saveExec(x.ID, view)
-			s.execStreams.CompareAndDelete(x.ID, stream)
-			release()
-		}
-	}()
 	client, ok := lifecycle.PolicyClient(adapter, b)
 	if !ok || b.PowerState != registry.PowerRunning {
 		return rt.ErrUnsupported
@@ -105,29 +95,15 @@ func (s *Server) dispatchGuestExec(ctx context.Context, p auth.Principal, x exec
 		session.Close("Guest exec execution is no longer current")
 		return err
 	}
-	go func() {
-		defer release()
-		defer time.AfterFunc(5*time.Minute, func() { s.execStreams.CompareAndDelete(x.ID, stream) })
+	go s.followExec(x, stream, release, func() {
 		defer s.guestExecs.CompareAndDelete(x.ID, active)
 		defer endSource()
 		session.Run()
-		view, _ := stream.Read(0, 0)
-		s.saveExec(x.ID, view)
-	}()
+	})
 	if request.WaitSeconds > 0 {
 		wait, stop := context.WithTimeout(ctx, time.Duration(request.WaitSeconds)*time.Second)
 		defer stop()
-		for {
-			view, changed := stream.Read(0, 0)
-			if view.Done || view.End != 0 {
-				break
-			}
-			select {
-			case <-wait.Done():
-				return nil
-			case <-changed:
-			}
-		}
+		stream.Wait(wait, 0, 0, "", nil)
 	}
 	return nil
 }

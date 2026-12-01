@@ -29,86 +29,81 @@ func (m *manager) inspect(binding Binding, index taskIndex) (Task, error) {
 			return Task{}, err
 		}
 	}
-	terminal, err := m.readResult(index)
-	if err != nil {
-		return Task{}, err
-	}
-	if terminal != nil {
-		t.State, t.Reason, t.ExitCode, t.Signal = terminal.State, terminal.Reason, terminal.ExitCode, terminal.Signal
-		t.Stdout, t.Stderr = terminal.Stdout, terminal.Stderr
-		return m.j.retainedOutput(t)
-	}
-	if request.BootID != m.boot {
-		t.State, t.Reason = "interrupted", "guest_cold_boot"
-		return m.j.retainedOutput(t)
-	}
+	// Recheck the terminal receipt once after observing a live runner.
+	for {
+		terminal, err := m.readResult(index)
+		if err != nil {
+			return Task{}, err
+		}
+		if terminal != nil {
+			t.State, t.Reason, t.ExitCode, t.Signal = terminal.State, terminal.Reason, terminal.ExitCode, terminal.Signal
+			t.Stdout, t.Stderr = terminal.Stdout, terminal.Stderr
+			return m.j.retainedOutput(t)
+		}
+		if t.State != "" {
+			return t, nil
+		}
+		if request.BootID != m.boot {
+			t.State, t.Reason = "interrupted", "guest_cold_boot"
+			return m.j.retainedOutput(t)
+		}
 
-	var identity Identity
-	err = readJSON(m.j.run(index.RunID, "runner.json"), &identity)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		var dispatch taskRequest
-		err := readJSON(m.j.run(index.RunID, "dispatch.json"), &dispatch)
+		var identity Identity
+		err = readJSON(m.j.run(index.RunID, "runner.json"), &identity)
 		switch {
 		case errors.Is(err, os.ErrNotExist):
-			t.State = "accepted"
+			var dispatch taskRequest
+			err := readJSON(m.j.run(index.RunID, "dispatch.json"), &dispatch)
+			switch {
+			case errors.Is(err, os.ErrNotExist):
+				t.State = "accepted"
+			case err != nil:
+				return Task{}, err
+			case time.Since(dispatch.CreatedAt) < 3*time.Second:
+				t.State = "starting"
+			default:
+				t.State, t.Reason = "unknown", "dispatch_without_runner"
+			}
 		case err != nil:
 			return Task{}, err
-		case time.Since(dispatch.CreatedAt) < 3*time.Second:
-			t.State = "starting"
 		default:
-			t.State, t.Reason = "unknown", "dispatch_without_runner"
-		}
-	case err != nil:
-		return Task{}, err
-	default:
-		t.Runner = &identity
-		observed, err := processStart(identity.PID)
-		switch {
-		case err != nil || observed != identity.StartTime:
-			t.State, t.Reason = "unknown", "runner_identity_lost"
-		case verifyCgroup(m.root, t.RunID, m.boot, identity) != nil:
-			t.State, t.Reason = "unknown", "payload_cgroup_identity_lost"
-		case identity.Released:
-			t.State = "running"
-		default:
-			t.State = "starting"
-		}
-		if t.State == "running" && index.OriginTaskID != "" {
-			var ack ownerAck
-			err := readJSON(m.j.run(t.RunID, "owner-ack.json"), &ack)
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return Task{}, err
+			t.Runner = &identity
+			observed, err := processStart(identity.PID)
+			switch {
+			case err != nil || observed != identity.StartTime:
+				t.State, t.Reason = "unknown", "runner_identity_lost"
+			case verifyCgroup(m.root, t.RunID, m.boot, identity) != nil:
+				t.State, t.Reason = "unknown", "payload_cgroup_identity_lost"
+			case identity.Released:
+				t.State = "running"
+			default:
+				t.State = "starting"
 			}
-			if err != nil || ack.Owner.Binding != binding || ack.Owner.TaskID != index.ID || ack.Identity != identity {
-				t.State, t.Reason = "unknown", "runner_ownership_unconfirmed"
-			}
-		}
-		if t.State != "unknown" {
-			for _, marker := range []string{"cancel.json", "output-limit.json"} {
-				var cancellation cancelIntent
-				err := readJSON(m.j.run(t.RunID, marker), &cancellation)
-				if err == nil {
-					t.State, t.Reason = "cancelling", cancellation.Reason
-					break
-				}
-				if !errors.Is(err, os.ErrNotExist) {
+			if t.State == "running" && index.OriginTaskID != "" {
+				var ack ownerAck
+				err := readJSON(m.j.run(t.RunID, "owner-ack.json"), &ack)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
 					return Task{}, err
 				}
+				if err != nil || ack.Owner.Binding != binding || ack.Owner.TaskID != index.ID || ack.Identity != identity {
+					t.State, t.Reason = "unknown", "runner_ownership_unconfirmed"
+				}
+			}
+			if t.State != "unknown" {
+				for _, marker := range []string{"cancel.json", "output-limit.json"} {
+					var cancellation cancelIntent
+					err := readJSON(m.j.run(t.RunID, marker), &cancellation)
+					if err == nil {
+						t.State, t.Reason = "cancelling", cancellation.Reason
+						break
+					}
+					if !errors.Is(err, os.ErrNotExist) {
+						return Task{}, err
+					}
+				}
 			}
 		}
 	}
-	// A result may land between the initial receipt read and identity check.
-	terminal, err = m.readResult(index)
-	if err != nil {
-		return Task{}, err
-	}
-	if terminal != nil {
-		t.State, t.Reason, t.ExitCode, t.Signal = terminal.State, terminal.Reason, terminal.ExitCode, terminal.Signal
-		t.Stdout, t.Stderr = terminal.Stdout, terminal.Stderr
-		return m.j.retainedOutput(t)
-	}
-	return t, nil
 }
 
 func (m *manager) readResult(index taskIndex) (*result, error) {

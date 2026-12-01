@@ -1,10 +1,12 @@
 package tasks
 
 import (
-	"fmt"
+	"context"
+	"errors"
 	"io"
 	"os"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -42,7 +44,7 @@ func collect(j journal, runID, stream string, reader io.Reader, budget *logBudge
 			writable := int64(0)
 			if logErr == nil {
 				writable = budget.take(int64(n))
-				logErr = appendOutput(j, runID, stream, &log, buf[:writable])
+				log.CommittedTo, logErr = j.transfer(runID, stream, log.CommittedTo, buf[:writable], true)
 			}
 			if int64(n) > writable {
 				log.Dropped += int64(n) - writable
@@ -61,27 +63,33 @@ func collect(j journal, runID, stream string, reader io.Reader, budget *logBudge
 	}
 }
 
-func appendOutput(j journal, runID, stream string, log *LogIndex, data []byte) error {
-	for len(data) > 0 {
-		segment, offset := log.CommittedTo/segmentSize, log.CommittedTo%segmentSize
-		length := min(int64(len(data)), segmentSize-offset)
-		path := j.run(runID, stream, segmentName(segment))
-		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0600)
-		if err != nil {
-			return err
-		}
-		_, writeErr := file.WriteAt(data[:length], offset)
-		if writeErr == nil {
-			writeErr = file.Sync()
-		}
-		file.Close()
-		if writeErr != nil {
-			return writeErr
-		}
-		log.CommittedTo += length
-		data = data[length:]
+func (j journal) transfer(run, stream string, pos int64, data []byte, writing bool) (int64, error) {
+	flags := os.O_RDONLY
+	if writing {
+		flags = os.O_WRONLY | os.O_CREATE
 	}
-	return nil
+	for len(data) > 0 {
+		skip := pos % segmentSize
+		n := min(int64(len(data)), segmentSize-skip)
+		file, err := os.OpenFile(j.run(run, stream, segmentName(pos/segmentSize)), flags, 0600)
+		if err != nil {
+			return pos, err
+		}
+		if writing {
+			_, err = file.WriteAt(data[:n], skip)
+			if err == nil {
+				err = file.Sync()
+			}
+		} else {
+			_, err = file.ReadAt(data[:n], skip)
+		}
+		if err = errors.Join(err, file.Close()); err != nil {
+			return pos, err
+		}
+		pos += n
+		data = data[n:]
+	}
+	return pos, nil
 }
 
 func (j journal) readOutput(t Task, stream string, offset int64, limit int) (Output, error) {
@@ -92,19 +100,8 @@ func (j journal) readOutput(t Task, stream string, offset int64, limit int) (Out
 	start := min(max(offset, index.RetainedFrom), index.CommittedTo)
 	end := start + min(int64(limit), index.CommittedTo-start)
 	data := make([]byte, end-start)
-	for pos := start; pos < end; {
-		segment, skip := pos/segmentSize, pos%segmentSize
-		length := min(end-pos, segmentSize-skip)
-		file, err := os.Open(j.run(t.RunID, stream, segmentName(segment)))
-		if err != nil {
-			return Output{}, err
-		}
-		_, err = file.ReadAt(data[pos-start:pos-start+length], skip)
-		file.Close()
-		if err != nil {
-			return Output{}, fmt.Errorf("read committed segment: %w", err)
-		}
-		pos += length
+	if _, err := j.transfer(t.RunID, stream, start, data, false); err != nil {
+		return Output{}, err
 	}
 	return Output{
 		Stream: stream, Data: data, Start: start, End: end, Next: end,
@@ -112,4 +109,50 @@ func (j journal) readOutput(t Task, stream string, offset int64, limit int) (Out
 		Gap:      offset < index.RetainedFrom || offset > index.CommittedTo || (end == index.CommittedTo && index.Dropped > 0),
 		Complete: t.Terminal() && end == index.CommittedTo,
 	}, nil
+}
+
+// waitJournal rechecks after subscribing to atomic journal renames. Readers
+// compute the current state under the manager lock on each read.
+func waitJournal(ctx context.Context, timeout time.Duration, lock *sync.Mutex, paths []string, read func() (bool, error)) error {
+	var file *os.File
+	for {
+		if ready, err := read(); ready || err != nil {
+			return err
+		}
+		if file == nil {
+			fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+			if err != nil {
+				return err
+			}
+			file = os.NewFile(uintptr(fd), "task-journal")
+			defer file.Close()
+			for _, path := range paths {
+				if _, err := unix.InotifyAddWatch(fd, path, unix.IN_MOVED_TO|unix.IN_DELETE_SELF); err != nil {
+					return err
+				}
+			}
+			if err := file.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+				return err
+			}
+			stop := context.AfterFunc(ctx, func() { file.Close() })
+			defer stop()
+			continue
+		}
+		var events [4096]byte
+		if lock != nil {
+			lock.Unlock()
+		}
+		_, err := file.Read(events[:])
+		if lock != nil {
+			lock.Lock()
+		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			if ready, readErr := read(); ready || readErr != nil {
+				return readErr
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
 }

@@ -67,6 +67,8 @@ type Request struct {
 	StopEvidence       string          `json:"stop_evidence,omitempty"`
 	Offset             int64           `json:"offset,omitempty"`
 	Limit              int             `json:"limit,omitempty"`
+	Wait               bool            `json:"wait,omitempty"`
+	AfterState         string          `json:"after_state,omitempty"`
 	GraceSeconds       *int            `json:"grace_seconds,omitempty"`
 }
 
@@ -90,12 +92,7 @@ type Task struct {
 }
 
 func (t Task) Terminal() bool {
-	switch t.State {
-	case "succeeded", "failed", "cancelled", "interrupted":
-		return true
-	default:
-		return false
-	}
+	return t.State == "succeeded" || t.State == "failed" || t.State == "cancelled" || t.State == "interrupted"
 }
 
 type Identity struct {
