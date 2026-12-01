@@ -239,9 +239,10 @@ type MigrationReuseOffer struct {
 	PrecopyChunks map[string]string `json:"precopy_chunks,omitempty"`
 }
 
-type MigrationStepResult struct {
-	WorkerResult[rt.MigrationReceipt]
-	Reuse *MigrationReuseOffer `json:"reuse_template_roots,omitempty"`
+type MigrationAdmission[Out any] struct {
+	WorkerResult[Out]
+	Permit *MigrationPermit     `json:"permit,omitempty"`
+	Reuse  *MigrationReuseOffer `json:"reuse,omitempty"`
 }
 
 type MigrationReceive struct {

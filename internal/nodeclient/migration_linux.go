@@ -57,20 +57,7 @@ func (m MigrationControl) MigrationStep(ctx context.Context, in rt.MigrationStep
 		}
 	}
 	if in.Step == rt.MigrationPrepareTarget || in.Step == rt.MigrationPrewarmTarget {
-		ready, err := call[nodeproto.MigrationStep, nodeproto.MigrationStepResult](ctx, m.Target, nodeproto.MigrationStepPath, wire)
-		if err == nil && ready.Fault == nil && in.Matches(ready.Value) {
-			return ready.Value, nil
-		}
-		if err != nil {
-			return rt.MigrationReceipt{}, err
-		}
-		if ready.Fault == nil || ready.Fault.Code != "E_MIGRATION_TRANSFER_REQUIRED" {
-			if ready.Fault != nil {
-				return rt.MigrationReceipt{}, migrationFault(ready.Fault)
-			}
-			return rt.MigrationReceipt{}, rt.ErrConflict
-		}
-		receipt, err := migrationSend[rt.MigrationReceipt](ctx, m, wire, 0, 0, ready.Reuse)
+		receipt, err := migrationSend[rt.MigrationReceipt](ctx, m, wire, 0, 0)
 		if err == nil && !in.Matches(receipt) {
 			err = rt.ErrConflict
 		}
@@ -99,17 +86,24 @@ func (m MigrationControl) CanPrewarmMigration(root string) bool {
 }
 
 func migrationSend[Out any](ctx context.Context, m MigrationControl, step nodeproto.MigrationStep,
-	round uint32, maxBytes uint64, reuse *nodeproto.MigrationReuseOffer) (Out, error) {
+	round uint32, maxBytes uint64) (Out, error) {
 	var zero Out
 	source, target := m.Source.client, m.Target.client
-	permit, err := call[nodeproto.MigrationPermitRequest, nodeproto.MigrationPermit](ctx, m.Target, nodeproto.MigrationPermitPath,
+	admission, err := call[nodeproto.MigrationPermitRequest, nodeproto.MigrationAdmission[Out]](ctx, m.Target, nodeproto.MigrationPermitPath,
 		nodeproto.MigrationPermitRequest{Step: step, Source: source.authority, SourcePin: source.pin, Round: round})
 	if err != nil {
 		return zero, err
 	}
+	if admission.Fault != nil {
+		return zero, migrationFault(admission.Fault)
+	}
+	if admission.Permit == nil {
+		return admission.Value, nil
+	}
+	permit := *admission.Permit
 	in := nodeproto.MigrationSend{Step: step, Target: target.authority, TargetPin: target.pin,
 		Origin: target.endpoint, ServerName: target.serverName, Permit: permit,
-		Round: round, MaxBytes: maxBytes, Reuse: reuse}
+		Round: round, MaxBytes: maxBytes, Reuse: admission.Reuse}
 	if boot := source.migrationBootID(); boot != "" && boot == target.migrationBootID() {
 		in.Socket = permit.Socket
 	}

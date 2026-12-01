@@ -6,10 +6,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io"
-	"maps"
 	"net/http"
 	"os"
-	"slices"
 	"time"
 
 	"sandbox-platform/internal/nodeproto"
@@ -57,35 +55,14 @@ func runMigration(ctx context.Context, route Route, in nodeproto.MigrationStep, 
 }
 
 func (s *Server) registerMigration(mux *http.ServeMux) {
-	scopedRPC(s, mux, nodeproto.MigrationStepPath, func(ctx context.Context, scope nodeproto.Route, route Route, in nodeproto.MigrationStep) (nodeproto.MigrationStepResult, error) {
+	scopedRPC(s, mux, nodeproto.MigrationStepPath, func(ctx context.Context, scope nodeproto.Route, route Route, in nodeproto.MigrationStep) (nodeproto.WorkerResult[rt.MigrationReceipt], error) {
 		if err := s.migrationScope(scope, route, in); err != nil {
-			return nodeproto.MigrationStepResult{}, err
+			return nodeproto.WorkerResult[rt.MigrationReceipt]{}, err
 		}
-		if in.Request.Step == rt.MigrationPrewarmTarget {
-			if _, err := migrationTemplateRoot(route, in.Request); err != nil {
-				return nodeproto.MigrationStepResult{}, err
-			}
+		if in.Request.Step == rt.MigrationPrepareTarget || in.Request.Step == rt.MigrationPrewarmTarget {
+			return nodeproto.WorkerResult[rt.MigrationReceipt]{}, rt.ErrInvalid
 		}
-		result, err := workerResult(runMigration(ctx, route, in, nil, nil))
-		reply := nodeproto.MigrationStepResult{WorkerResult: result}
-		if err == nil && result.Fault != nil && result.Fault.Code == "E_MIGRATION_TRANSFER_REQUIRED" &&
-			in.Request.Step == rt.MigrationPrepareTarget && in.Request.Ticket.Mode == rt.MigrationLive {
-			probe, cancel := context.WithTimeout(ctx, time.Second)
-			var roots []string
-			if len(route.RootGenerations) > 0 && len(route.RootGenerations) <= nodeproto.MigrationRootLimit {
-				roots = slices.Sorted(maps.Keys(route.RootGenerations))
-			}
-			precopyChunks, _ := route.Worker.QueryMigrationPrecopy(probe, in.Request.Ticket.ID)
-			cancel()
-			if len(roots) > 0 || len(precopyChunks) > 0 {
-				reply.Reuse = &nodeproto.MigrationReuseOffer{
-					Session:       s.session,
-					Roots:         roots,
-					PrecopyChunks: precopyChunks,
-				}
-			}
-		}
-		return reply, err
+		return workerResult(runMigration(ctx, route, in, nil, nil))
 	})
 	scopedRPC(s, mux, nodeproto.MigrationPermitPath, s.issueMigrationPermit)
 	serverRPC(s, mux, nodeproto.MigrationSendPath, s.streams, time.Hour, true, s.sendMigration)

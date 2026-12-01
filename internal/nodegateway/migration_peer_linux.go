@@ -11,9 +11,11 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,8 +36,8 @@ func migrationStepDigest(step nodeproto.MigrationStep) [32]byte {
 	return sha256.Sum256(raw)
 }
 
-func (s *Server) issueMigrationPermit(_ context.Context, scope nodeproto.Route, route Route, in nodeproto.MigrationPermitRequest) (nodeproto.MigrationPermit, error) {
-	var out nodeproto.MigrationPermit
+func (s *Server) issueMigrationPermit(ctx context.Context, scope nodeproto.Route, route Route, in nodeproto.MigrationPermitRequest) (nodeproto.MigrationAdmission[rt.MigrationReceipt], error) {
+	var out nodeproto.MigrationAdmission[rt.MigrationReceipt]
 	if err := s.migrationScope(scope, route, in.Step); err != nil {
 		return out, err
 	}
@@ -49,16 +51,41 @@ func (s *Server) issueMigrationPermit(_ context.Context, scope nodeproto.Route, 
 		!nodeproto.ValidDigest(in.SourcePin) || s.migrationTLS.Leaf == nil {
 		return out, rt.ErrInvalid
 	}
+	if in.Round == 0 {
+		if step.Step == rt.MigrationPrewarmTarget {
+			if _, err := migrationTemplateRoot(route, step); err != nil {
+				return out, err
+			}
+		}
+		result, err := workerResult(runMigration(ctx, route, in.Step, nil, nil))
+		if err != nil || result.Fault == nil || result.Fault.Code != "E_MIGRATION_TRANSFER_REQUIRED" {
+			out.WorkerResult = result
+			return out, err
+		}
+		if step.Step == rt.MigrationPrepareTarget && step.Ticket.Mode == rt.MigrationLive {
+			probe, cancel := context.WithTimeout(ctx, time.Second)
+			chunks, _ := route.Worker.QueryMigrationPrecopy(probe, step.Ticket.ID)
+			cancel()
+			var roots []string
+			if len(route.RootGenerations) <= nodeproto.MigrationRootLimit {
+				roots = slices.Sorted(maps.Keys(route.RootGenerations))
+			}
+			if len(roots) > 0 || len(chunks) > 0 {
+				out.Reuse = &nodeproto.MigrationReuseOffer{Session: s.session, Roots: roots, PrecopyChunks: chunks}
+			}
+		}
+	}
 	grant := migrationGrant{migrationStepDigest(in.Step), in.Source, in.SourcePin, in.Round, time.Now().Add(90 * time.Second).Unix()}
 	raw, _ := json.Marshal(grant)
 	mac := hmac.New(sha256.New, s.migrationKey[:])
 	mac.Write(raw)
-	return nodeproto.MigrationPermit{
+	out.Permit = &nodeproto.MigrationPermit{
 		Authorization: base64.RawURLEncoding.EncodeToString(append(raw, mac.Sum(nil)...)),
 		Certificate:   s.migrationTLS.Leaf.Raw,
 		Session:       s.session,
 		Socket:        s.migrationSocket,
-	}, nil
+	}
+	return out, nil
 }
 
 func (s *Server) migrationPeer(r *http.Request) (migrationGrant, time.Time, error) {

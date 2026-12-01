@@ -49,13 +49,13 @@ func TestMigrationPeerGrantCannotChangeRoundOrKey(t *testing.T) {
 	server.TLS = tlsConfig
 	server.StartTLS()
 	t.Cleanup(server.Close)
-	permit, err := gateway.issueMigrationPermit(context.Background(), testRoute, route,
+	admission, err := gateway.issueMigrationPermit(context.Background(), testRoute, route,
 		nodeproto.MigrationPermitRequest{Step: step, Source: source, SourcePin: sourcePin, Round: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	plan := nodeproto.MigrationSend{Step: step, Target: testAuthority, TargetPin: destPin,
-		Origin: server.URL, Permit: permit, Round: 1}
+		Origin: server.URL, Permit: *admission.Permit, Round: 1}
 	for _, row := range []struct {
 		name  string
 		cert  tls.Certificate

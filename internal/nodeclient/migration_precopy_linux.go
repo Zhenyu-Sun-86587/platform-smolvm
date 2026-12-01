@@ -124,7 +124,7 @@ func (m MigrationControl) PrecopyMigration(ctx context.Context, ticket rt.Migrat
 		roundMax = max(roundMax, 1<<20)
 
 		roundStart := time.Now()
-		roundOut, err := migrationSend[nodeproto.MigrationPrecopyRoundSummary](ctx, m, dstStep, round, roundMax, nil)
+		roundOut, err := migrationSend[nodeproto.MigrationPrecopyRoundSummary](ctx, m, dstStep, round, roundMax)
 		roundMS := time.Since(roundStart).Milliseconds()
 		if err != nil {
 			if ctx.Err() != nil {
