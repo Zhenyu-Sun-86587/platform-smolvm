@@ -21,19 +21,20 @@ const (
 )
 
 type transferManifest struct {
-	Precopied []string          `json:"precopied,omitempty"`
-	Schema    string            `json:"schema"`
-	Closure   string            `json:"closure"`
-	Digests   map[string]string `json:"member_digests"`
+	Schema  string            `json:"schema"`
+	Closure string            `json:"closure"`
+	Digests map[string]string `json:"member_digests"`
 }
 
 type workerManifest struct {
-	Schema      string           `json:"schema"`
-	ID          string           `json:"backup_id"`
-	Bundle      string           `json:"bundle_digest"`
-	Reader      string           `json:"state_reader_id"`
-	Generations []string         `json:"generations"`
-	Members     map[string]int64 `json:"members"`
+	Precopied   []string          `json:"precopied,omitempty"`
+	Digests     map[string]string `json:"member_digests,omitempty"`
+	Schema      string            `json:"schema"`
+	ID          string            `json:"backup_id"`
+	Bundle      string            `json:"bundle_digest"`
+	Reader      string            `json:"state_reader_id"`
+	Generations []string          `json:"generations"`
+	Members     map[string]int64  `json:"members"`
 	Captures    []struct {
 		Point struct {
 			CaptureID      string   `json:"capture_id"`
@@ -97,26 +98,36 @@ func ReadWorkerClosure(ctx context.Context, in io.ReadCloser, expected string, s
 	if len(raw) > workerManifestLimit || digest(raw) != expected {
 		return nil, fmt.Errorf("%w: Worker closure receipt", ErrDigest)
 	}
-	var transfer transferManifest
-	if err := json.Unmarshal(raw, &transfer); err != nil {
+	var digests map[string]string
+	if schema == "NativeBackupClosure/1" {
+		var transfer transferManifest
+		if err := json.Unmarshal(raw, &transfer); err != nil {
+			return nil, errors.Join(ErrInvalid, err)
+		}
+		if transfer.Schema != "NativeBackupTransfer/1" {
+			return nil, ErrIncompatible
+		}
+		raw, digests = []byte(transfer.Closure), transfer.Digests
+		expected = digest(raw)
+	}
+	var worker workerManifest
+	if err := json.Unmarshal(raw, &worker); err != nil {
 		return nil, errors.Join(ErrInvalid, err)
 	}
-	if transfer.Schema != "NativeBackupTransfer/1" || len(transfer.Digests) == 0 {
-		return nil, fmt.Errorf("%w: Worker lacks a pinned member digest set", ErrIncompatible)
+	if schema == "LiveMigrationCut/1" {
+		digests = worker.Digests
 	}
-	closure := []byte(transfer.Closure)
-	manifest, err := verifyWorkerManifest(closure, transfer.Digests, selection, bundle, schema)
+	if len(digests) == 0 {
+		return nil, ErrIncompatible
+	}
+	manifest, err := worker.verify(digests, selection, bundle, schema, Member{Bytes: int64(len(raw)), Digest: expected})
 	if err != nil {
 		return nil, err
 	}
-	return &WorkerClosure{Precopied: transfer.Precopied, Manifest: manifest, WorkerManifestDigest: digest(closure), raw: closure, open: open}, nil
+	return &WorkerClosure{Precopied: worker.Precopied, Manifest: manifest, WorkerManifestDigest: expected, raw: raw, open: open}, nil
 }
 
-func verifyWorkerManifest(raw []byte, digests map[string]string, selection workerclient.BackupSelection, bundle, schema string) (Manifest, error) {
-	var worker workerManifest
-	if err := json.Unmarshal(raw, &worker); err != nil {
-		return Manifest{}, errors.Join(ErrInvalid, err)
-	}
+func (worker *workerManifest) verify(digests map[string]string, selection workerclient.BackupSelection, bundle, schema string, receipt Member) (Manifest, error) {
 	if worker.Schema != schema || worker.Bundle != bundle || worker.Reader != selection.Reader {
 		return Manifest{}, ErrIncompatible
 	}
@@ -128,7 +139,7 @@ func verifyWorkerManifest(raw []byte, digests map[string]string, selection worke
 		return Manifest{}, fmt.Errorf("%w: incomplete Worker member digest set", ErrInvalid)
 	}
 	members := make(map[string]Member, len(worker.Members)+1)
-	members[WorkerManifestFile] = Member{Bytes: int64(len(raw)), Digest: digest(raw)}
+	members[WorkerManifestFile] = receipt
 	representations := make(map[string]bool)
 	for name, size := range worker.Members {
 		if !nodeproto.ValidMember(name) {

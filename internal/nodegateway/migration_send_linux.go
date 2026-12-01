@@ -84,9 +84,9 @@ func (s *Server) sendMigration(ctx context.Context, scope nodeproto.Route, route
 	if err != nil {
 		return nil, err
 	}
-	send := func(roots, precopied []string) (json.RawMessage, error) {
+	send := func(roots []string) (json.RawMessage, error) {
 		header := nodeproto.MigrationReceive{Step: plan.Step, ClosureDigest: ref.ClosureDigest, WorkerManifestDigest: archive.workerDigest}
-		members := migrationMembers(ticket.ID, roots, precopied, archive.manifest)
+		members := migrationMembers(ticket.ID, roots, archive.precopied, archive.manifest)
 		reader, writer := io.Pipe()
 		defer reader.Close()
 		go func() {
@@ -98,22 +98,12 @@ func (s *Server) sendMigration(ctx context.Context, scope nodeproto.Route, route
 		}()
 		return sendMigrationData(ctx, peer, plan, nodeproto.MigrationReceivePath, header, reader)
 	}
-	roots, precopied := plan.Roots, archive.precopied
-	for {
-		received, err := send(roots, precopied)
-		var failure *nodeproto.Failure
-		if !errors.As(err, &failure) {
-			return received, err
-		}
-		switch {
-		case failure.Code == nodeproto.CodeMigrationRootUnavailable && len(roots) != 0:
-			roots = nil
-		case failure.Code == nodeproto.CodeMigrationPrecopyUnavailable && len(precopied) != 0:
-			precopied = nil
-		default:
-			return received, err
-		}
+	received, err := send(plan.Roots)
+	var failure *nodeproto.Failure
+	if len(plan.Roots) > 0 && errors.As(err, &failure) && failure.Code == nodeproto.CodeMigrationRootUnavailable {
+		return send(nil)
 	}
+	return received, err
 }
 
 func pinMigration(ctx context.Context, route Route, source nodeproto.MigrationStep) (migrationArchive, error) {
@@ -122,17 +112,27 @@ func pinMigration(ctx context.Context, route Route, source nodeproto.MigrationSt
 	if err != nil {
 		return migrationArchive{}, err
 	}
+	ticket := source.Request.Ticket
+	if ticket.Mode == rt.MigrationCold {
+		prior, err := runMigration(ctx, route, source, nil, nil)
+		if err != nil {
+			return migrationArchive{}, err
+		}
+		if prior.Proof != hold.Proof {
+			return migrationArchive{}, rt.ErrConflict
+		}
+		hold = &prior
+	}
 	var details nodeproto.MigrationSourceDetails
 	if err := json.Unmarshal(hold.Details, &details); err != nil || len(details.GenerationIDs) == 0 {
 		return migrationArchive{}, rt.ErrConflict
 	}
-	ticket := source.Request.Ticket
 	selection := wc.BackupSelection{ID: nodeproto.MigrationBackupID(ticket), Reader: route.Reader,
 		Generations: details.GenerationIDs, BundleManifest: bundle}
 	if ticket.Mode == rt.MigrationLive {
 		selection.Captures = []wc.BackupCapture{{CaptureID: hold.CaptureID, OperationID: details.CaptureOp, ManifestDigest: hold.ManifestDigest}}
 
-		if !nodeproto.ValidDigest(details.CutManifestDigest) || !nodeproto.ValidDigest(details.CutClosureDigest) {
+		if !nodeproto.ValidDigest(details.CutManifestDigest) {
 			return migrationArchive{}, rt.ErrConflict
 		}
 		selection.ID = ticket.ID
@@ -157,17 +157,7 @@ func pinMigration(ctx context.Context, route Route, source nodeproto.MigrationSt
 		if err != nil {
 			return migrationArchive{}, err
 		}
-		if cut.WorkerManifestDigest != details.CutClosureDigest {
-			return migrationArchive{}, rt.ErrConflict
-		}
 		return migrationArchive{cut.Manifest, cut.WorkerManifestDigest, cut, cut.Precopied}, nil
-	}
-	prior, err := runMigration(ctx, route, source, nil, nil)
-	if err != nil {
-		return migrationArchive{}, err
-	}
-	if prior.Proof != hold.Proof || !bytes.Equal(prior.Details, hold.Details) {
-		return migrationArchive{}, rt.ErrConflict
 	}
 	pin, err := storage.PinClosure(ctx, route.Worker, selection, ticket.Source.BundleDigest)
 	if err != nil {

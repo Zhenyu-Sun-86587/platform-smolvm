@@ -101,6 +101,28 @@ func TestPinClosureUsesVerifiedWorkerReceipt(t *testing.T) {
 	if _, err := PinClosure(ctx, worker, changed, bundle); !errors.Is(err, ErrIncompatible) {
 		t.Fatalf("Worker reader mismatch = %v", err)
 	}
+	// A held cut has one authenticated document, and the backup and Live
+	// readers must each reject the other document even when its SHA is valid.
+	backup := worker.manifest
+	receipt["schema"] = "LiveMigrationCut/1"
+	receipt["member_digests"] = digests
+	cut, _ := json.Marshal(receipt)
+	openCut := func(data []byte, sha string) (*WorkerClosure, error) {
+		return ReadWorkerClosure(ctx, io.NopCloser(bytes.NewReader(data)), sha, selection, bundle, "LiveMigrationCut/1", nil)
+	}
+	if got, err := openCut(cut, digest(cut)); err != nil || got.WorkerManifestDigest != digest(cut) {
+		t.Fatalf("held cut = %v, %v", got, err)
+	}
+	if _, err := openCut(backup, digest(backup)); err == nil {
+		t.Fatal("held cut accepted backup envelope")
+	}
+	if _, err := openCut(cut, digest(backup)); !errors.Is(err, ErrDigest) {
+		t.Fatalf("held cut accepted wrong SHA: %v", err)
+	}
+	worker.manifest = cut
+	if _, err := PinClosure(ctx, worker, selection, bundle); !errors.Is(err, ErrIncompatible) {
+		t.Fatalf("backup accepted held Live cut: %v", err)
+	}
 	worker.manifest = closure
 	if _, err := PinClosure(ctx, worker, selection, bundle); !errors.Is(err, ErrIncompatible) {
 		t.Fatalf("legacy Worker without digest set = %v", err)

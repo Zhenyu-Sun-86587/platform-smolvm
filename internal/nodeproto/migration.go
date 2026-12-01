@@ -114,7 +114,6 @@ func MigrationWarmImportID(ticket rt.MigrationTicket) string {
 }
 
 type MigrationSourceDetails struct {
-	CutClosureDigest  string   `json:"cut_closure_digest,omitempty"`
 	CutManifestDigest string   `json:"cut_manifest_digest,omitempty"`
 	GenerationIDs     []string `json:"generation_ids"`
 	CaptureOp         string   `json:"capture_operation_id,omitempty"`
