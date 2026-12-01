@@ -55,14 +55,13 @@ func TestBackupCapturesRequireOriginalServeAndSourceOperation(t *testing.T) {
 		t.Fatalf("wrong StatePoint digest was accepted: %v", err)
 	}
 	receipt.Kind = rt.VMRollback
-	receipt.StatePoint = &rt.StatePointProgress{CaptureID: capture.CaptureID, ManifestDigest: capture.ManifestDigest,
-		RescueCaptureID: "actual-rescue", RescueManifestDigest: capture.ManifestDigest}
+	receipt.StatePoint = &rt.StatePointProgress{CaptureID: capture.CaptureID, ManifestDigest: capture.ManifestDigest}
 	if err := validate(); !errors.Is(err, rt.ErrConflict) {
 		t.Fatalf("rollback target was mistaken for a capture created by rollback: %v", err)
 	}
-	capture.CaptureID = "actual-rescue"
+	receipt.Kind = rt.Hibernate
 	if err := validate(); err != nil {
-		t.Fatal(err)
+		t.Fatalf("durable Hibernate capture was not accepted: %v", err)
 	}
 }
 

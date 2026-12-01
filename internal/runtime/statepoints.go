@@ -41,8 +41,6 @@ type StatePointProgress struct {
 	RepresentationID          string            `json:"representation_id,omitempty"`
 	ManifestDigest            string            `json:"manifest_digest,omitempty"`
 	TargetOperationID         string            `json:"target_operation_id,omitempty"`
-	RescueCaptureID           string            `json:"rescue_capture_id,omitempty"`
-	RescueManifestDigest      string            `json:"rescue_manifest_digest,omitempty"`
 	StoppedExecution          *ExecutionRef     `json:"stopped_execution,omitempty"`
 	OriginalSourceDisposition string            `json:"original_source_disposition,omitempty"`
 	SourceReleased            bool              `json:"source_released,omitempty"`

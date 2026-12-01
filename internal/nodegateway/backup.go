@@ -189,12 +189,6 @@ func verifyBackupCaptures(ctx context.Context, scope nodeproto.Route, captures [
 			if receipt.Phase != "COMPLETED" || point.CaptureID != capture.CaptureID || point.ManifestDigest != capture.ManifestDigest {
 				return rt.ErrConflict
 			}
-		case rt.VMRollback:
-			// The rollback receipt also names its target StatePoint. Only the
-			// rescue point was created by this operation and belongs to it.
-			if point.RescueCaptureID != capture.CaptureID || point.RescueManifestDigest != capture.ManifestDigest {
-				return rt.ErrConflict
-			}
 		default:
 			return rt.ErrConflict
 		}

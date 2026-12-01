@@ -84,6 +84,16 @@ type MigrationProofScope struct {
 	ManifestDigest  string `json:"manifest_digest,omitempty"`
 }
 
+func (r MigrationReceipt) StoppedSource() *ExecutionRef {
+	var details struct {
+		Execution *ExecutionRef `json:"stopped_execution"`
+	}
+	if r.Step != MigrationResumeSource || json.Unmarshal(r.Details, &details) != nil {
+		return nil
+	}
+	return details.Execution
+}
+
 type MigrationOwnerDecision struct {
 	MigrationID      string            `json:"migration_id"`
 	TicketDigest     string            `json:"ticket_digest"`

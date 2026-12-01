@@ -544,6 +544,9 @@ func (d *migrationDriver) fail(ctx context.Context, cause error) error {
 	}
 	definite := !errors.Is(cause, rt.ErrUncertain) &&
 		(errors.Is(cause, rt.ErrUnsupported) || errors.Is(cause, rt.ErrInvalid) || errors.Is(cause, registry.ErrConflict))
+	if fault != nil && fault.Code == "E_MIGRATION_COLD_SOURCE_EXITED" {
+		definite = true
+	}
 	if m.Phase == rt.MigrationPrewarmTarget || m.Phase == rt.MigrationPreflightTarget {
 		definite = definite || errors.Is(cause, rt.ErrConflict) || errors.Is(cause, rt.ErrResourcePressure)
 		if fault != nil {
@@ -602,7 +605,8 @@ func (d *migrationDriver) abort(ctx context.Context) error {
 		}
 		return d.save(ctx, registry.MigrationAborting)
 	}
-	if d.record.Evidence.SourceMayBeHeld && d.record.Evidence.Network != nil {
+	if d.record.Evidence.SourceMayBeHeld && d.record.Evidence.Network != nil &&
+		d.record.Evidence.Receipts[rt.MigrationResumeSource].StoppedSource() == nil {
 		if err := d.restoreAbortedNetwork(ctx); err != nil {
 			return d.fail(ctx, err)
 		}
@@ -614,6 +618,11 @@ func (d *migrationDriver) finishAbort(ctx context.Context) error {
 	state, fault := registry.Failed, d.op.Error
 	if d.record.CancelRequested {
 		state, fault = registry.Cancelled, nil
+	}
+	if d.record.Evidence.Receipts[rt.MigrationResumeSource].StoppedSource() != nil {
+		state = registry.Failed
+		fault = JSON(map[string]string{"code": "MIGRATION_COLD_SOURCE_EXITED",
+			"message": "The exact source stopped before the owner decision", "retry": "after_precondition"})
 	}
 	_, err := d.engine.DB.UpdateMachineMigration(ctx, d.op, registry.MigrationAborted, d.record.Evidence, state, fault)
 	if err == nil {

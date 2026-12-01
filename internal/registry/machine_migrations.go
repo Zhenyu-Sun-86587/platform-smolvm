@@ -434,7 +434,7 @@ func (s *Store) UpdateMachineMigration(ctx context.Context, op Operation, phase 
 		sourceFinalized := rt.MigrationStepRequest{Ticket: m.Ticket, Step: rt.MigrationFinalizeSource}
 		if m.Decision != "target" || !activation.Matches(evidence.Receipts[activation.Step]) ||
 			!targetFinalized.Matches(evidence.Receipts[targetFinalized.Step]) ||
-			phase == MigrationCleanupPending && (!oneOf(m.Phase, rt.MigrationFinalizeTarget, rt.MigrationFinalizeSource, MigrationCleanupPending) ||
+			phase == MigrationCleanupPending && (!oneOf(m.Phase, rt.MigrationFinalizeTarget, MigrationCleanupPending) ||
 				state != Observing || evidence.Milestones.CleanupPending == 0) ||
 			phase == MigrationCompleted && (m.Phase != MigrationCleanupPending ||
 				!sourceFinalized.Matches(evidence.Receipts[sourceFinalized.Step]) ||
@@ -444,6 +444,7 @@ func (s *Store) UpdateMachineMigration(ctx context.Context, op Operation, phase 
 		}
 	}
 	m.Phase, m.Evidence = phase, evidence
+	stopped := evidence.Receipts[rt.MigrationResumeSource].StoppedSource()
 	if phase == MigrationAborted {
 		abort := rt.MigrationStepRequest{Ticket: m.Ticket, Step: rt.MigrationAbortTarget}
 		resume := rt.MigrationStepRequest{Ticket: m.Ticket, Step: rt.MigrationResumeSource}
@@ -452,12 +453,24 @@ func (s *Store) UpdateMachineMigration(ctx context.Context, op Operation, phase 
 			m.Evidence.SourceMayBeHeld && !resume.Matches(evidence.Receipts[rt.MigrationResumeSource]) {
 			return Operation{}, ErrOperationState
 		}
+		if stopped != nil {
+			if state != Failed || m.Ticket.Mode != rt.MigrationCold || *stopped != m.Ticket.Source.Execution ||
+				m.Evidence.SourcePower != PowerRunning || !m.Evidence.SourceMayBeHeld {
+				return Operation{}, ErrStaleObservation
+			}
+			if err := projectMigrationSourceExit(ctx, tx, m); err != nil {
+				return Operation{}, err
+			}
+		}
 		m.Decision = "source"
 	}
 	if err := writeMachineMigration(ctx, tx, m); err != nil {
 		return Operation{}, err
 	}
 	effect := EffectNone
+	if phase == MigrationAborted && stopped != nil {
+		effect = EffectPartial
+	}
 	if m.Decision == "target" {
 		effect = EffectApplied
 	}
@@ -469,6 +482,37 @@ func (s *Store) UpdateMachineMigration(ctx context.Context, op Operation, phase 
 		return Operation{}, err
 	}
 	return updated, s.commitOperation(tx, updated.Terminal())
+}
+
+func projectMigrationSourceExit(ctx context.Context, tx *sql.Tx, m MachineMigration) error {
+	ticket := m.Ticket
+	source := ticket.Source
+	machine, err := readMachine(ctx, tx, ticket.MachineID)
+	if err != nil {
+		return err
+	}
+	binding := machine.CurrentBinding
+	if binding == nil || binding.ID != source.BindingID || binding.Generation != source.Generation ||
+		binding.WorkerID != source.WorkerID || binding.RuntimeInstanceID != source.RuntimeInstanceID ||
+		binding.RuntimeBundleID != source.BundleID || binding.ExecutionRef() != source.Execution ||
+		binding.PowerState != PowerRunning {
+		return ErrStaleObservation
+	}
+	if err := migrationRequiredOne(tx.ExecContext(ctx, `UPDATE machines SET desired_power='stopped'
+		WHERE id=? AND deleted_at IS NULL AND worker_id=? AND current_binding_id=? AND binding_generation=?
+		AND COALESCE(migration_owner_epoch,binding_generation)=?`,
+		ticket.MachineID, source.WorkerID, source.BindingID, source.Generation, source.OwnerEpoch)); err != nil {
+		return err
+	}
+	execution := binding.ExecutionRef()
+	if _, err := persistObservation(ctx, tx, *binding, Observation{
+		ExpectedExecutionEpoch: &execution.ExecutionEpoch, ObservedState: "stopped", NativeState: "exited",
+		Ports: json.RawMessage("[]"), GuestManagementStatus: "unknown",
+		Native: &NativeObservation{Execution: execution, PowerState: PowerStopped, VerifiedStop: true},
+	}); err != nil {
+		return err
+	}
+	return ClearStoppedExecutionActivity(ctx, tx, *binding, "execution_stopped_after_worker_fence", "cold migration source exited")
 }
 
 func checkMachineMigration(ctx context.Context, tx *sql.Tx, id string, version int64) (Operation, MachineMigration, error) {
