@@ -108,7 +108,7 @@ func (s *Store) EnrollWorker(ctx context.Context, enrollment WorkerEnrollment) e
 		(enrollment.Status != "" && enrollment.Status != "active") || enrollment.RevokedAt != nil {
 		return fmt.Errorf("%w: invalid Worker enrollment", ErrInvalid)
 	}
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
 		control, err := readControl(ctx, tx)
 		if err != nil {
 			return err

@@ -23,19 +23,21 @@ type machineHealth struct {
 }
 
 type machineView struct {
-	Labels             map[string]string           `json:"labels,omitempty"`
-	DeleteAt           *time.Time                  `json:"delete_at,omitempty"`
-	WebURL             string                      `json:"web_url,omitempty"`
-	OwnerStatus        string                      `json:"owner_status,omitempty"`
-	LastConfirmedPower registry.PowerState         `json:"last_confirmed_power_state,omitempty"`
-	PowerState         registry.PowerState         `json:"power_state"`
-	Health             machineHealth               `json:"health"`
-	BootMode           rt.BootMode                 `json:"boot_mode"`
-	MemoryForkProfile  string                      `json:"memory_fork_profile,omitempty"`
-	LiveComputeGrowth  bool                        `json:"live_compute_growth,omitempty"`
-	DesktopProfile     string                      `json:"desktop_profile,omitempty"`
-	Network            *rt.LaunchNetwork           `json:"network,omitempty"`
-	Lifecycle          *registry.LifecycleSettings `json:"lifecycle_policy,omitempty"`
+	Ready               bool `json:"ready"`
+	execReady, sshReady bool
+	Labels              map[string]string           `json:"labels,omitempty"`
+	DeleteAt            *time.Time                  `json:"delete_at,omitempty"`
+	WebURL              string                      `json:"web_url,omitempty"`
+	OwnerStatus         string                      `json:"owner_status,omitempty"`
+	LastConfirmedPower  registry.PowerState         `json:"last_confirmed_power_state,omitempty"`
+	PowerState          registry.PowerState         `json:"power_state"`
+	Health              machineHealth               `json:"health"`
+	BootMode            rt.BootMode                 `json:"boot_mode"`
+	MemoryForkProfile   string                      `json:"memory_fork_profile,omitempty"`
+	LiveComputeGrowth   bool                        `json:"live_compute_growth,omitempty"`
+	DesktopProfile      string                      `json:"desktop_profile,omitempty"`
+	Network             *rt.LaunchNetwork           `json:"network,omitempty"`
+	Lifecycle           *registry.LifecycleSettings `json:"lifecycle_policy,omitempty"`
 	registry.Machine
 	Binding      *registry.Binding        `json:"binding,omitempty"`
 	RuntimeName  string                   `json:"runtime_name,omitempty"`
@@ -213,8 +215,26 @@ func (s *Server) viewMachine(ctx context.Context, m registry.Machine, refreshPol
 			v.Capabilities[rt.FullStateOperationCapability(kind)] = rt.LiveGrowthCaptureStatus()
 		}
 	}
+	v.projectReadiness()
 	v.managedSSH = s.managedSSHView(&v, boot.BootMode == rt.BootSystem && boot.ManagedSSH, verifiedSSHKey)
 	return v, nil
+}
+
+func (v *machineView) projectReadiness() {
+	b := v.Binding
+	if b == nil || b.Status != "current" || b.Generation != v.BindingGeneration || v.DeletedAt != nil || v.PowerState != registry.PowerRunning || v.GuestStatus != "ready" {
+		return
+	}
+	var proof struct {
+		SSHReady  bool                        `json:"ssh_ready"`
+		Execution rt.ExecutionRef             `json:"ssh_execution"`
+		Exec      *rt.GuestExecStreamEvidence `json:"exec_stream"`
+	}
+	_ = json.Unmarshal(b.GuestManagementEvidence, &proof)
+	bound := b.ExecutionEpoch > 0 && proof.Execution == b.ExecutionRef()
+	v.Ready = b.RuntimeBundleID == "" || bound || b.ExecutionEpoch > 0 && v.TaskMetadata == "complete"
+	v.sshReady = proof.SSHReady && (b.RuntimeBundleID == "" || bound)
+	v.execReady = b.ExecutionEpoch > 0 && proof.Exec != nil && proof.Exec.Supported && proof.Exec.Execution == b.ExecutionRef()
 }
 
 func officialPowerState(b registry.Binding) registry.PowerState {

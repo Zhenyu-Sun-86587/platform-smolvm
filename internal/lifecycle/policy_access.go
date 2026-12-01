@@ -316,28 +316,12 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 			}
 		}
 
-		waited := false
-		if waiter != nil {
-			_, err := waiter.WaitOperationChange(ctx, rt.OperationChange{
-				OperationID: id, InstanceID: scope.InstanceID, Revision: ack.Revision,
-				Access: &rt.AccessChange{Principal: p.ID, WakeStage: ack.WakeStage},
-			})
-			waited = err == nil
-			var fault *workerclient.Fault
-			if errors.Is(err, rt.ErrUnsupported) || errors.As(err, &fault) && fault.Code == "E_INVALID_REQUEST" {
-				waiter = nil
-			}
+		if waiter == nil {
+			return none, nil, rt.ErrUnsupported
 		}
-		if !waited {
-			timer := time.NewTimer(250 * time.Millisecond)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return none, nil, ctx.Err()
-			case <-e.DB.OperationChanges():
-			case <-timer.C:
-			}
-			timer.Stop()
+		_, err := waiter.WaitOperationChange(ctx, rt.OperationChange{OperationID: id, InstanceID: scope.InstanceID, Revision: ack.Revision, Access: &rt.AccessChange{Principal: p.ID, WakeStage: ack.WakeStage}})
+		if err != nil {
+			return none, nil, err
 		}
 		if err := call("QueryProtection", "", scope, map[string]any{}, &ack); err != nil {
 			return none, nil, err
@@ -406,26 +390,27 @@ func (e *Engine) projectAutoPower(ctx context.Context, b registry.Binding, adapt
 			if !inv.ManagedStandby() {
 				return registry.ErrStaleObservation
 			}
-			return e.DB.ObserveOwnedMachine(ctx, b.ID, owner, x)
+		} else {
+			if inv.Execution.LastOperationID != "" {
+				operation = inv.Execution.LastOperationID
+			}
+			if operation == "" {
+				return registry.ErrStaleObservation
+			}
+			op, err := control.QueryOperation(ctx, operation)
+			if err != nil {
+				return err
+			}
+			if op.Phase != "COMPLETED" || op.InstanceID != st.Instance || op.BundleDigest != b.RuntimeBundleID ||
+				op.Execution == nil || *op.Execution != current ||
+				(op.Kind != "launch" && (op.StatePoint == nil || op.StatePoint.ActivationDecision != "commit" || op.StatePoint.Stage != "released")) {
+				return registry.ErrStaleObservation
+			}
+			x.Native.VerifiedLaunch = op.Kind == "launch"
+			x.Native.VerifiedRestore = !x.Native.VerifiedLaunch
+			x.Native.StopBarrier = &inv.Inventory.StopBarrier
 		}
-		if inv.Execution.LastOperationID != "" {
-			operation = inv.Execution.LastOperationID
-		}
-		if operation == "" {
-			return registry.ErrStaleObservation
-		}
-		op, err := control.QueryOperation(ctx, operation)
-		if err != nil {
-			return err
-		}
-		if op.Phase != "COMPLETED" || op.InstanceID != st.Instance || op.BundleDigest != b.RuntimeBundleID ||
-			op.Execution == nil || *op.Execution != current ||
-			(op.Kind != "launch" && (op.StatePoint == nil || op.StatePoint.ActivationDecision != "commit" || op.StatePoint.Stage != "released")) {
-			return registry.ErrStaleObservation
-		}
-		x.Native.VerifiedLaunch = op.Kind == "launch"
-		x.Native.VerifiedRestore = !x.Native.VerifiedLaunch
-		x.Native.StopBarrier = &inv.Inventory.StopBarrier
+		e.observeSystemGuest(ctx, b, adapter, &x, 30*time.Second)
 		return e.DB.ObserveOwnedMachine(ctx, b.ID, owner, x)
 	}
 	return nil

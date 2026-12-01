@@ -578,44 +578,34 @@ func (s *Server) awaitSSHKey(ctx context.Context, p auth.Principal, b registry.B
 }
 
 func (s *Server) awaitNativeSSHKey(ctx context.Context, p auth.Principal, b registry.Binding, reauthorize func(context.Context) error) (string, error) {
-	poll := time.NewTicker(250 * time.Millisecond)
-	defer poll.Stop()
-	var nextRequest time.Time
-	for {
-		changed := s.DB.OperationChanges()
+	var key string
+	err := s.DB.Until(ctx, b.MachineID, func() (bool, error) {
 		if err := s.CheckAccessPrincipal(ctx, p, b.MachineID); err != nil {
-			return "", err
+			return false, err
 		}
 		if err := reauthorize(ctx); err != nil {
-			return "", err
+			return false, err
 		}
 		m, err := s.DB.GetMachine(ctx, b.MachineID)
 		if err != nil {
-			return "", err
+			return false, err
 		}
-		if m.DeletedAt != nil || m.CurrentBinding == nil || m.CurrentBinding.ID != b.ID ||
-			m.CurrentBinding.ExecutionRef() != b.ExecutionRef() {
-			return "", registry.ErrGeneration
+		if m.DeletedAt != nil || m.CurrentBinding == nil || m.CurrentBinding.ID != b.ID || m.CurrentBinding.ExecutionRef() != b.ExecutionRef() {
+			return false, registry.ErrGeneration
 		}
-		key, err := s.VerifiedNativeSSHKey(ctx, *m.CurrentBinding, lifecycle.SystemSSHPort)
-		if err != nil || key != "" {
-			return key, err
-		}
-		now := time.Now()
-		if m.ActiveOperationID == "" && !now.Before(nextRequest) {
-			nextRequest = now.Add(250 * time.Millisecond)
-			if err := s.RequestNativeSSH(ctx, *m.CurrentBinding); err == nil {
-				// Retry after the current idempotent receipt can be replaced.
-				nextRequest = now.Truncate(time.Minute).Add(time.Minute)
+		key, err = s.VerifiedNativeSSHKey(ctx, *m.CurrentBinding, lifecycle.SystemSSHPort)
+		if err == nil && key == "" && m.ActiveOperationID == "" {
+			err = s.RequestNativeSSH(ctx, *m.CurrentBinding)
+			if errors.Is(err, registry.ErrOperationActive) {
+				err = nil
 			}
 		}
-		select {
-		case <-ctx.Done():
-			return "", &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "binding SSH identity not yet verified"}
-		case <-poll.C:
-		case <-changed:
-		}
+		return key != "", err
+	})
+	if ctx.Err() != nil {
+		return "", &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "binding SSH identity not yet verified"}
 	}
+	return key, err
 }
 
 func (s *Server) serviceHTTP(w http.ResponseWriter, r *http.Request, host string) {
@@ -778,42 +768,20 @@ func (s *Server) editService(ctx context.Context, j *lifecycle.Job) error {
 				return errors.New("guest port already published")
 			}
 		}
-		tx, err := s.DB.DB().BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		if err := s.insertService(ctx, tx, svc, false); err != nil {
-			return err
-		}
-		rng := s.Config.Gateway.BackendRange
-		for n := rng[0]; n <= rng[1]; n++ {
-			var count int
-			if err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM port_allocations WHERE protocol='tcp' AND host_port=? AND state!='released'", n).Scan(&count); err != nil {
-				return err
+		host, err = registry.WriteResult(ctx, s.DB, func(tx *sql.Tx) (uint16, error) {
+			if err := s.insertService(ctx, tx, svc, false); err != nil {
+				return 0, err
 			}
-			if count != 0 {
-				continue
+			host, err := j.AllocateServicePort(ctx, tx, "port_"+j.Op.ID, svc.ID, svc.GuestPort, s.Config.Gateway.BackendRange[0])
+			if host == 0 && err == nil {
+				err = errors.New("backend port range exhausted")
 			}
-			l, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(n)))
-			if err != nil {
-				continue
-			}
-			l.Close()
-			host = uint16(n)
-			break
-		}
-		if host == 0 {
-			return errors.New("backend port range exhausted")
-		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO port_allocations(id,binding_id,service_id,protocol,host_port,guest_port,state) VALUES(?,?,?,'tcp',?,?,'allocated')", "port_"+j.Op.ID, j.Binding.ID, svc.ID, host, svc.GuestPort)
+			return host, err
+		})
 		if err != nil {
 			return err
 		}
 		desired = append(desired, rt.Port{Guest: svc.GuestPort, Host: host, Protocol: "tcp"})
-		if err = tx.Commit(); err != nil {
-			return err
-		}
 		j.Written = true
 	} else {
 		var v struct {

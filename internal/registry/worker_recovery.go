@@ -75,7 +75,7 @@ func (s *Store) ConfirmWorkerAuthority(ctx context.Context, proof WorkerAuthorit
 		!oneOf(proof.Coverage, InventoryKnownOnly, InventoryWorkerFull) || proof.BudgetSequence < 1 {
 		return ErrInvalid
 	}
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
 		control, err := readControl(ctx, tx)
 		if err != nil {
 			return err

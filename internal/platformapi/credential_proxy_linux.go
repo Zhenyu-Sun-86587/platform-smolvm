@@ -197,15 +197,11 @@ func (s *Server) serveCredentialProxy(w http.ResponseWriter, r *http.Request, pe
 	defer func() {
 		audit, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		tx, err := s.DB.DB().BeginTx(audit, nil)
-		if err == nil {
-			defer tx.Rollback()
-			if registry.AppendEvent(audit, tx, "auth", peer.MachineID, "", map[string]any{
+		_ = s.DB.Write(audit, func(tx *sql.Tx) error {
+			return registry.AppendEvent(audit, tx, "auth", peer.MachineID, "", map[string]any{
 				"action": auth.GuestProxy, "proxy_id": policyID, "method": r.Method, "status": status, "response_bytes": transferred,
-			}, true) == nil {
-				_ = tx.Commit()
-			}
-		}
+			}, true)
+		})
 	}()
 	response, err := client.Do(request)
 	if err != nil {

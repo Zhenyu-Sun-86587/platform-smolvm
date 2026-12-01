@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -23,7 +24,8 @@ func TestForkRevisionHintRereadsReceipt(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			engine, worker, request := nativeForkWorkerFixture(t, ctx, rt.LocalWorkerID)
-			accepted := engine.DB.OperationChanges()
+			accepted, release := engine.DB.Watch(request.MachineID)
+			defer release()
 			op, _, err := engine.DB.Accept(ctx, request)
 			if err != nil {
 				t.Fatal(err)
@@ -62,7 +64,7 @@ func TestForkRevisionHintRereadsReceipt(t *testing.T) {
 				return true, nil
 			}}
 			engine.runtimes = rt.NewResolver(engine.OfficialRuntime(), map[rt.BundleRoute]rt.Adapter{worker.route: waiter})
-			if err := engine.drivePending(ctx, op); err != nil {
+			if err := engine.followOperation(ctx, op.ID); err != nil && !(name == "legacy" && errors.Is(err, rt.ErrUnsupported)) {
 				t.Fatal(err)
 			}
 			current, err := engine.DB.GetOperation(ctx, op.ID)
@@ -80,5 +82,25 @@ func TestForkRevisionHintRereadsReceipt(t *testing.T) {
 				t.Fatalf("unverified receipt escaped or valid completion was lost: %+v", current)
 			}
 		})
+	}
+}
+
+// Advance an isolated scheduler turn until its Worker receipt and durable revision
+// both stop changing. Engine.Run receives these same revisions in its callback.
+func (e *Engine) followOperation(ctx context.Context, id string) error {
+	var retry time.Duration
+	for {
+		before, err := e.DB.GetOperation(ctx, id)
+		if err != nil {
+			return err
+		}
+		more, err := e.operationStep(ctx, id, &retry)
+		if err != nil && !errors.Is(err, registry.ErrRevision) {
+			return err
+		}
+		after, err := e.DB.GetOperation(ctx, id)
+		if err != nil || !more && before.Version == after.Version {
+			return err
+		}
 	}
 }

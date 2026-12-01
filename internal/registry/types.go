@@ -61,6 +61,7 @@ type Template struct {
 }
 
 type Machine struct {
+	ReadinessRevision  int64           `json:"readiness_revision"`
 	ID                 string          `json:"machine_id"`
 	WorkerID           string          `json:"worker_id"`
 	Name               string          `json:"name"`
@@ -144,6 +145,7 @@ type NativeObservation struct {
 // update preserve existing pause and guest evidence except where explicitly
 // replaced. A sampled identity belongs to the observed execution only.
 type Observation struct {
+	FreshFor                time.Duration   `json:"-"`
 	ObservedState           string          `json:"observed_state"`
 	NativeState             string          `json:"native_state,omitempty"`
 	Availability            string          `json:"availability"`
@@ -375,7 +377,6 @@ type MutationRequest struct {
 }
 
 type MutationResult struct {
-	OperationChanged bool
-	Response         json.RawMessage
-	RetryResponse    json.RawMessage
+	Response      json.RawMessage
+	RetryResponse json.RawMessage
 }

@@ -17,7 +17,7 @@ func (s *Store) RegisterRuntime(ctx context.Context, route rt.BundleRoute, endpo
 		route.BundleID == "" || endpoint == "" || !json.Valid(manifest) {
 		return fmt.Errorf("%w: runtime instance, bundle, endpoint and manifest are required", ErrInvalid)
 	}
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
 		var mode string
 		if err := tx.QueryRowContext(ctx, `SELECT desired_mode FROM workers WHERE id=?`, route.Owner()).Scan(&mode); err != nil {
 			return notFound(err)

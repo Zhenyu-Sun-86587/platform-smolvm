@@ -64,7 +64,7 @@ func (s *Store) RecordWorkerPolicyOverlay(ctx context.Context, plan WorkerPolicy
 	if workerRevision <= 0 {
 		return LifecycleSettings{}, ErrInvalid
 	}
-	err = s.withTx(ctx, func(tx *sql.Tx) error {
+	err = s.Write(ctx, func(tx *sql.Tx) error {
 		binding, err := readBinding(ctx, tx, plan.BindingID)
 		if err != nil {
 			return err

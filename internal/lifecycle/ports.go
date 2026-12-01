@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"database/sql"
 	"net"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -36,40 +37,21 @@ func (j *Job) RepublishServices(ctx context.Context) error {
 	if err = j.Stage(ctx, "prepare_service_routes", ""); err != nil {
 		return err
 	}
-	tx, err := j.DB.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	rng := j.Config.Gateway.BackendRange
-	candidate := rng[0]
-	for i, id := range ids {
-		for ; candidate <= rng[1]; candidate++ {
-			var used int
-			if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM port_allocations WHERE protocol='tcp' AND host_port=? AND state!='released'", candidate).Scan(&used); err != nil {
+	err = j.DB.Write(ctx, func(tx *sql.Tx) error {
+		next := j.Config.Gateway.BackendRange[0]
+		for i, id := range ids {
+			host, err := j.AllocateServicePort(ctx, tx, "port_"+j.Op.ID+id, id, ports[i].Guest, next)
+			if err != nil {
 				return err
 			}
-			if used != 0 {
-				continue
+			if host == 0 {
+				return &Failure{"RESOURCE_EXHAUSTED", "no free service port"}
 			}
-			l, e := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(candidate)))
-			if e != nil {
-				continue
-			}
-			l.Close()
-			ports[i].Host = uint16(candidate)
-			candidate++
-			break
+			ports[i].Host, next = host, int(host)+1
 		}
-		if ports[i].Host == 0 {
-			return &Failure{"RESOURCE_EXHAUSTED", "no free service port"}
-		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO port_allocations(id,binding_id,service_id,protocol,host_port,guest_port,state) VALUES(?,?,?,'tcp',?,?,'allocated')", "port_"+j.Op.ID+id, j.Binding.ID, id, ports[i].Host, ports[i].Guest)
-		if err != nil {
-			return err
-		}
-	}
-	if err = tx.Commit(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	if _, err = j.Runtime.SetPorts(ctx, j.Binding.RuntimeName, ports); err != nil {
@@ -93,4 +75,25 @@ func (j *Job) RepublishServices(ctx context.Context) error {
 	}
 	_, err = j.DB.DB().ExecContext(ctx, "UPDATE port_allocations SET state='bound' WHERE binding_id=? AND state='allocated'", j.Binding.ID)
 	return err
+}
+
+// AllocateServicePort reserves a loopback port in the service writer transaction.
+func (j *Job) AllocateServicePort(ctx context.Context, tx *sql.Tx, allocation, service string, guest uint16, start int) (uint16, error) {
+	for n := start; n <= j.Config.Gateway.BackendRange[1]; n++ {
+		var used bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM port_allocations WHERE protocol='tcp' AND host_port=? AND state!='released')", n).Scan(&used); err != nil {
+			return 0, err
+		}
+		if used {
+			continue
+		}
+		l, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(n)))
+		if err != nil {
+			continue
+		}
+		l.Close()
+		_, err = tx.ExecContext(ctx, "INSERT INTO port_allocations(id,binding_id,service_id,protocol,host_port,guest_port,state) VALUES(?,?,?,'tcp',?,?,'allocated')", allocation, j.Binding.ID, service, n, guest)
+		return uint16(n), err
+	}
+	return 0, nil
 }

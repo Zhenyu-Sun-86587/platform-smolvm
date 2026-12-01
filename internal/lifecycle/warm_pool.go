@@ -221,8 +221,13 @@ cat /etc/machine-id`}, TimeoutSeconds: 10})
 			*standby.ExpectedIncarnationID != ref.IncarnationID || standby.ExpectedExecutionEpoch != ref.ExecutionEpoch {
 			return registry.ErrStaleObservation
 		}
-		_, err = e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET ready_incarnation=? WHERE name=? AND launch_json=?`,
+		res, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET ready_incarnation=? WHERE name=? AND launch_json=?`,
 			ref.IncarnationID, name, launchJSON)
+		if err == nil {
+			if n, _ := res.RowsAffected(); n == 1 {
+				slog.Info("warm pool ready", "slot", name)
+			}
+		}
 		return err
 	}
 	return nil
@@ -453,7 +458,7 @@ printf '%s\n' "$id"`, "sandbox-warm-identity", intent.GoldenIdentity}, TimeoutSe
 	observation.Native.StopBarrier = &inv.Inventory.StopBarrier
 	observation.Native.ForkCapabilities = observedForkCapabilities(inv)
 	observation.Native.ForkStorage = inv.ForkStorage()
-	observation.GuestManagementStatus = "ready"
+	j.observeSystemGuest(ctx, j.Binding, j.Runtime, &observation, 5*time.Second)
 	return j.Done(ctx, registry.TransitionRequest{Observation: &observation, Effect: registry.EffectApplied, PromoteBinding: true,
 		Apply: j.releaseWarmSlot(intent.Name), DesiredPower: "running", Result: JSON(map[string]any{"machine_id": j.Op.MachineID,
 			"boot_mode": rt.BootSystem, "execution_epoch": ref.ExecutionEpoch, "launch_path": "warm_pool",

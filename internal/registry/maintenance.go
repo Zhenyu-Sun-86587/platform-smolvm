@@ -14,7 +14,7 @@ func (s *Store) SetMaintenance(ctx context.Context, enabled bool, reason string)
 		return Control{}, fmt.Errorf("%w: maintenance reason is required", ErrInvalid)
 	}
 	var c Control
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err := s.Write(ctx, func(tx *sql.Tx) error {
 		if !enabled {
 			if err := checkWorkerAuthorityRecovery(ctx, tx); err != nil {
 				return err
@@ -35,7 +35,7 @@ func (s *Store) SetMaintenance(ctx context.Context, enabled bool, reason string)
 
 // MarkRestoredHistory prevents automatic dispatch of work recorded in an earlier backup.
 func (s *Store) MarkRestoredHistory(ctx context.Context) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
 		control, err := readControl(ctx, tx)
 		if err != nil {
 			return err

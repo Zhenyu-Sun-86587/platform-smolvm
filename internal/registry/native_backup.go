@@ -46,7 +46,7 @@ func (s *Store) NativeBackupSelection(ctx context.Context, id string) (NativeBac
 // roots together. prepare reads the source and seal durably publishes its
 // staging marker after conflicts are checked. Neither callback calls a Worker.
 func (s *Store) PinNativeBackupSelection(ctx context.Context, run BackupRun, prepare func() (NativeBackupSelection, error), seal func() error) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
 		control, err := readControl(ctx, tx)
 		if err != nil {
 			return err
@@ -106,7 +106,7 @@ func (s *Store) PinNativeBackupSelection(ctx context.Context, run BackupRun, pre
 }
 
 func (s *Store) ConfirmNativeBackupPins(ctx context.Context, id, digest string) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE native_backup_selections SET worker_pinned=1 WHERE backup_id=? AND catalog_sha256=?
 			AND EXISTS(SELECT 1 FROM backup_runs r JOIN meta m ON m.id=1 WHERE r.id=? AND r.state='running'
 				AND r.control_epoch=m.control_epoch AND m.maintenance=0)`, id, digest, id)

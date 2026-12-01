@@ -83,7 +83,7 @@ func (s *Store) IssueWorkerEnrollmentTicket(ctx context.Context, scope WorkerEnr
 		(mode != "initial" && mode != "rotate") {
 		return time.Time{}, ErrInvalid
 	}
-	err = s.withTx(ctx, func(tx *sql.Tx) error {
+	err = s.Write(ctx, func(tx *sql.Tx) error {
 		control, latest, err := enrollmentTicketGate(ctx, tx, scope)
 		if err != nil {
 			return err
@@ -177,7 +177,7 @@ func (s *Store) WorkerEnrollmentTicketCertificate(ctx context.Context, scope Wor
 
 func (s *Store) ConsumeWorkerEnrollmentTicket(ctx context.Context, scope WorkerEnrollmentScope, hash, csr [32]byte,
 	sign func() ([]byte, error)) (certificate []byte, err error) {
-	err = s.withTx(ctx, func(tx *sql.Tx) error {
+	err = s.Write(ctx, func(tx *sql.Tx) error {
 		certificate, err = lookupWorkerEnrollmentTicket(ctx, tx, scope, hash, &csr)
 		if err != nil || len(certificate) != 0 {
 			return err

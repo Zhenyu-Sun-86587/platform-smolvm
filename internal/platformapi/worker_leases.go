@@ -329,45 +329,43 @@ func (s *Server) driveWorkerLease(ctx context.Context, client workerclient.Lifec
 		if expires == 0 {
 			expires = time.Now().Add(time.Duration(task.TTL) * time.Second).UnixMilli()
 		}
-		tx, err := s.DB.DB().BeginTx(ctx, nil)
-		if err != nil {
-			return l, err
-		}
-		defer tx.Rollback()
-		res, err := tx.ExecContext(ctx, "UPDATE lifecycle_lease_intents SET state='applied',receipt_json=? WHERE id=? AND state='pending'", string(lifecycle.JSON(ack)), id)
-		if err != nil {
-			return l, err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return l, err
-		}
-		if n > 0 {
-			if task.Method == "AcquireRunningLease" {
-				digest := sha256.Sum256(token)
-				_, err = tx.ExecContext(ctx, `INSERT INTO leases(id,machine_id,binding_generation,principal_id,token_hash,reason,expires_at,state,semantics_version,
+		err = s.DB.Write(ctx, func(tx *sql.Tx) error {
+			res, err := tx.ExecContext(ctx, "UPDATE lifecycle_lease_intents SET state='applied',receipt_json=? WHERE id=? AND state='pending'", string(lifecycle.JSON(ack)), id)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				if task.Method == "AcquireRunningLease" {
+					digest := sha256.Sum256(token)
+					_, err = tx.ExecContext(ctx, `INSERT INTO leases(id,machine_id,binding_generation,principal_id,token_hash,reason,expires_at,state,semantics_version,
                     execution_epoch,incarnation_id,worker_revision)VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, task.Lease, machine, task.BindingGeneration, principal, hex.EncodeToString(digest[:]),
-					task.Reason, expires, ack.State, task.Semantics, scope.Epoch, scope.IncarnationID, ack.Revision)
-			} else {
-				var result sql.Result
-				result, err = tx.ExecContext(ctx, `UPDATE leases SET state=?,expires_at=CASE WHEN ?='released' THEN expires_at ELSE ? END,revision=revision+1,
+						task.Reason, expires, ack.State, task.Semantics, scope.Epoch, scope.IncarnationID, ack.Revision)
+				} else {
+					var result sql.Result
+					result, err = tx.ExecContext(ctx, `UPDATE leases SET state=?,expires_at=CASE WHEN ?='released' THEN expires_at ELSE ? END,revision=revision+1,
                     worker_revision=?,execution_epoch=?,incarnation_id=? WHERE id=? AND revision=?`, ack.State, ack.State, expires, ack.Revision, scope.Epoch, scope.IncarnationID, task.Lease, task.ExpectedRevision)
-				if err == nil {
-					var count int64
-					count, err = result.RowsAffected()
-					if err == nil && count != 1 {
-						return l, registry.ErrRevision
+					if err == nil {
+						var count int64
+						count, err = result.RowsAffected()
+						if err == nil && count != 1 {
+							return registry.ErrRevision
+						}
 					}
 				}
+				if err != nil {
+					return err
+				}
+				if err = registry.AppendEvent(ctx, tx, "lease", machine, "", map[string]string{"lease_id": task.Lease, "state": ack.State}, false); err != nil {
+					return err
+				}
 			}
-			if err != nil {
-				return l, err
-			}
-			if err = registry.AppendEvent(ctx, tx, "lease", machine, "", map[string]string{"lease_id": task.Lease, "state": ack.State}, false); err != nil {
-				return l, err
-			}
-		}
-		if err = tx.Commit(); err != nil {
+			return nil
+		})
+		if err != nil {
 			return l, err
 		}
 	}

@@ -87,21 +87,8 @@ func (s *Store) CheckGuestDispatch(ctx context.Context, operation string) error 
 }
 
 func (s *Store) GuestOperation(ctx context.Context, operation, principal, grant string) (Operation, error) {
-	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return Operation{}, err
-	}
-	defer tx.Rollback()
-	var allowed bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM guest_operation_authority a
-		JOIN operations o ON o.id=a.operation_id WHERE o.id=? AND o.principal_id=? AND a.grant_id=?)`,
-		operation, principal, grant).Scan(&allowed); err != nil {
-		return Operation{}, err
-	}
-	if !allowed {
-		return Operation{}, ErrNotFound
-	}
-	return readOperation(ctx, tx, operation)
+	return s.selectedOperation(ctx, `SELECT o.id FROM guest_operation_authority a
+		JOIN operations o ON o.id=a.operation_id WHERE o.id=? AND o.principal_id=? AND a.grant_id=?`, operation, principal, grant)
 }
 
 // GuestOperationCredential identifies a Guest-authorized native Task's

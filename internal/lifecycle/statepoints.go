@@ -107,7 +107,7 @@ func (j *Job) driveStatePoint(ctx context.Context, routeError error) error {
 					return j.fail(ctx, refusal)
 				}
 			}
-			return j.awaitStage(ctx, "statepoint_dispatch", "")
+			return j.awaitSubmission(ctx, "statepoint_dispatch", err)
 		}
 	}
 	if errors.Is(err, rt.ErrUnavailable) {

@@ -165,11 +165,8 @@ func (s *Store) Mutate(ctx context.Context, r MutationRequest, apply func(contex
 		r.Epoch, r.PrincipalID, r.Scope, r.Key, fingerprint, retry); err != nil {
 		return nil, false, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.Commit(ctx, tx); err != nil {
 		return nil, false, err
-	}
-	if result.OperationChanged {
-		s.signalOperationChange(true)
 	}
 	return json.RawMessage(response), false, nil
 }

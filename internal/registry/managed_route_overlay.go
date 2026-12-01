@@ -65,7 +65,7 @@ func (s *Store) ReserveOverlayRevision(ctx context.Context, domain string, runti
 	if observed < 0 || observed == math.MaxInt64 {
 		return 0, ErrInvalid
 	}
-	err = s.withTx(ctx, func(tx *sql.Tx) error {
+	err = s.Write(ctx, func(tx *sql.Tx) error {
 		current, err := overlayCandidates(ctx, tx, runtimeIDs)
 		if err != nil {
 			return err
@@ -104,7 +104,7 @@ func (s *Store) OverlayWithdrawals(ctx context.Context, domain string) ([]Overla
 // RecordOverlayWithdrawal records route intent only. M13 still owns the
 // compare-and-swap of machines.worker_id and the associated binding.
 func (s *Store) RecordOverlayWithdrawal(ctx context.Context, withdrawal OverlayWithdrawal, source string, epoch int64, instance, incarnation string, executionEpoch int64) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
 		recorded := OverlayWithdrawal{MigrationID: withdrawal.MigrationID}
 		err := tx.QueryRowContext(ctx, `SELECT route_domain_id,machine_id,private_ipv4,transfer_json,source_fence_json,phase
 			FROM managed_route_overlay_withdrawals WHERE migration_id=?`, withdrawal.MigrationID).Scan(&recorded.RouteDomainID,

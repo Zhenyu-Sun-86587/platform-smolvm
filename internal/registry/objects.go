@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -51,7 +52,7 @@ func (s *Store) EnsureTemplate(ctx context.Context, t Template) error {
 	if err != nil {
 		return err
 	}
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO templates
 			(id, name, version, image_digest, guest_release, spec_json, capabilities_json, verified_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`, t.ID, t.Name, t.Version, t.ImageDigest,
@@ -99,14 +100,14 @@ func (s *Store) ListTemplates(ctx context.Context) ([]Template, error) {
 
 const machineColumns = `m.id, m.name, m.template_id, m.revision, m.binding_generation,
 	m.desired_power, m.spec_json, m.idle_policy_json, m.keep_running, m.last_user_activity_at,
-	m.deleted_at, COALESCE(m.current_binding_id, ''), COALESCE(l.operation_id, ''), m.worker_id`
+	m.deleted_at, COALESCE(m.current_binding_id, ''), COALESCE(l.operation_id, ''), m.worker_id, (SELECT COALESCE(MAX(seq),0) FROM events WHERE machine_id=m.id)`
 
 func scanMachine(row scanner) (Machine, string, error) {
 	var m Machine
 	var bindingID, spec, idle string
 	var lastActivity, deleted sql.NullInt64
 	err := row.Scan(&m.ID, &m.Name, &m.TemplateID, &m.Revision, &m.BindingGeneration,
-		&m.DesiredPower, &spec, &idle, &m.KeepRunning, &lastActivity, &deleted, &bindingID, &m.ActiveOperationID, &m.WorkerID)
+		&m.DesiredPower, &spec, &idle, &m.KeepRunning, &lastActivity, &deleted, &bindingID, &m.ActiveOperationID, &m.WorkerID, &m.ReadinessRevision)
 	m.Spec = json.RawMessage(spec)
 	m.IdlePolicy = json.RawMessage(idle)
 	m.LastUserActivityAt = timePtr(lastActivity)
@@ -261,7 +262,7 @@ func (s *Store) ObserveMachine(ctx context.Context, bindingID string, observatio
 }
 
 func (s *Store) ObserveUserActivity(ctx context.Context, latest map[string]int64) error {
-	return withDBTx(ctx, s.observations, nil, func(tx *sql.Tx) error {
+	return s.withDBTx(ctx, s.observations, nil, func(tx *sql.Tx) error {
 		for machine, at := range latest {
 			if _, err := tx.ExecContext(ctx, `UPDATE machines SET last_user_activity_at=?
 				WHERE id=? AND deleted_at IS NULL AND COALESCE(last_user_activity_at,0)<?`, at, machine, at); err != nil {
@@ -280,7 +281,7 @@ func (s *Store) ObserveOwnedMachine(ctx context.Context, bindingID, operationID 
 		!native.VerifiedStop && !native.StoppedAfterRollback && !native.PressureEvicted && native.HibernatedCapture == "") {
 		writer = s.observations
 	}
-	return withDBTx(ctx, writer, nil, func(tx *sql.Tx) error {
+	return s.withDBTx(ctx, writer, nil, func(tx *sql.Tx) error {
 		binding, err := readBinding(ctx, tx, bindingID)
 		if err != nil {
 			return err
@@ -470,7 +471,8 @@ func persistObservation(ctx context.Context, tx *sql.Tx, old Binding, o Observat
 	if err != nil {
 		return false, err
 	}
-	changed := nativeChanged || o.ObservedState != old.ObservedState || o.NativeState != old.NativeState || o.Availability != old.Availability ||
+	renewed := o.FreshFor > 0 && old.ObservedAt != nil && observedAt.Sub(*old.ObservedAt) > o.FreshFor
+	changed := renewed || nativeChanged || o.ObservedState != old.ObservedState || o.NativeState != old.NativeState || o.Availability != old.Availability ||
 		o.RuntimePauseID != old.RuntimePauseID || o.PauseStatus != old.PauseStatus ||
 		o.GuestManagementStatus != old.GuestManagementStatus || !sameJSON(o.RuntimeIdentity, old.RuntimeIdentity) ||
 		!sameJSON(o.Ports, old.Ports) || !sameJSON(o.GuestManagementEvidence, old.GuestManagementEvidence) ||
@@ -479,12 +481,7 @@ func persistObservation(ctx context.Context, tx *sql.Tx, old Binding, o Observat
 }
 
 func oneOf(s string, values ...string) bool {
-	for _, value := range values {
-		if s == value {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(values, s)
 }
 
 func validateLabel(label string, limit int) bool {

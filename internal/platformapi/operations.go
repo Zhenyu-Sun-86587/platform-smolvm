@@ -14,42 +14,7 @@ import (
 )
 
 func (s *Server) operationsRoutes() {
-	s.route("POST /v1/operations/{op}/retry", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		op, err := s.DB.GetOperation(r.Context(), r.PathValue("op"))
-		if err != nil {
-			return err
-		}
-		if err = p.Authorize("manage", op.MachineID); err != nil {
-			return err
-		}
-		version, err := revision(r)
-		if err != nil {
-			return err
-		}
-		var body struct{}
-		if err = decode(r, &body); err != nil {
-			return err
-		}
-		raw, err := s.applyMutation(r, p, body, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
-			if op.Kind == rt.MigrateMachine {
-				return s.migrationAction(ctx, tx, op, "retry", version)
-			}
-			if registry.IsSnapshotTransfer(op.Kind) {
-				accepted, err := s.DB.RetrySnapshotTransferTx(ctx, tx, op.ID, version, func(ctx context.Context, tx *sql.Tx) error {
-					return snapshots.RetryTransfer(ctx, tx, op.ID)
-				})
-				return registry.MutationResult{OperationChanged: true, Response: lifecycle.JSON(accepted)}, err
-			}
-			accepted, err := s.RetryNativeFork(ctx, tx, op, version)
-			return registry.MutationResult{OperationChanged: true, Response: lifecycle.JSON(accepted)}, err
-		})
-		if err != nil {
-			return err
-		}
-		w.Header().Set("Location", "/v1/operations/"+op.ID)
-		return write(w, 202, raw)
-	})
-	for _, act := range []string{"reconcile", "cancel"} {
+	for _, act := range []string{"retry", "reconcile", "cancel"} {
 		s.route("POST /v1/operations/{op}/"+act, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 			id := r.PathValue("op")
 			op, err := s.DB.GetOperation(r.Context(), id)
@@ -59,104 +24,40 @@ func (s *Server) operationsRoutes() {
 			if err = p.Authorize("manage", op.MachineID); err != nil {
 				return err
 			}
+			var version int64
+			conditional := op.Kind == rt.MigrateMachine || act == "cancel" && (rt.IsNativeFork(op.Kind) || registry.IsManagedAutomationSnapshot(op))
+			if act == "retry" || conditional && r.Header.Get("If-Match") != "" {
+				version, err = revision(r)
+				if err != nil {
+					return err
+				}
+			}
 			var body struct{}
 			if err = decode(r, &body); err != nil {
 				return err
 			}
-			return s.mutate(w, r, p, body, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+			raw, err := s.applyMutation(r, p, body, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 				if op.Kind == rt.MigrateMachine {
-					var version int64
-					if r.Header.Get("If-Match") != "" {
-						var err error
-						version, err = revision(r)
-						if err != nil {
-							return registry.MutationResult{}, err
-						}
-					}
 					return s.migrationAction(ctx, tx, op, act, version)
 				}
-				step := registry.TransitionRequest{State: registry.Observing, Stage: "reconciling"}
-				if act == "reconcile" && op.State != registry.RecoveryRequired {
-					return registry.MutationResult{}, registry.ErrOperationState
-				}
-				if act == "cancel" {
-					if rt.IsNativeFork(op.Kind) {
-						var version int64
-						if r.Header.Get("If-Match") != "" {
-							version, err = revision(r)
-							if err != nil {
-								return registry.MutationResult{}, err
-							}
-						}
-						updated, err := s.CancelNativeForkTx(ctx, tx, id, version)
-						return registry.MutationResult{OperationChanged: true, Response: lifecycle.JSON(updated)}, err
-					}
-					if registry.IsManagedAutomationSnapshot(op) {
-						var version int64
-						if r.Header.Get("If-Match") != "" {
-							version, err = revision(r)
-							if err != nil {
-								return registry.MutationResult{}, err
-							}
-						}
-						updated, err := s.CancelManagedAutomationSnapshotTx(ctx, tx, id, version)
-						return registry.MutationResult{OperationChanged: true, Response: lifecycle.JSON(updated)}, err
-					}
-					if op.Kind == "wake" {
-						return registry.MutationResult{}, &lifecycle.Failure{Code: "OPERATION_IN_PROGRESS", Message: "shared wake remains owned by lifecycle worker"}
-					}
-					step = registry.TransitionRequest{State: registry.Cancelled, Stage: "completed", Effect: "none"}
-					if registry.IsSnapshotTransfer(op.Kind) {
-						if op.State == registry.Queued {
-							step.Apply = func(ctx context.Context, tx *sql.Tx) error {
-								return snapshots.FinishTransfer(ctx, tx, op.ID, "cancelled", "")
-							}
-						} else {
-							step.State, step.Stage = registry.Observing, "cancelling_transfer"
-							step.Apply = func(ctx context.Context, tx *sql.Tx) error {
-								return snapshots.MarkTransferForCleanup(ctx, tx, op.ID, "cancelling", "")
-							}
-						}
-					}
-				}
-				step.ExpectedVersion = op.Version
-				updated, err := s.DB.TransitionTx(ctx, tx, id, step)
-				if err != nil {
-					return registry.MutationResult{}, err
-				}
-				return registry.MutationResult{OperationChanged: true, Response: lifecycle.JSON(updated)}, nil
+				updated, err := s.operationAction(ctx, tx, op, act, version)
+				return registry.MutationResult{Response: lifecycle.JSON(updated)}, err
 			})
+			if err != nil {
+				return err
+			}
+			if act == "retry" {
+				w.Header().Set("Location", "/v1/operations/"+id)
+				return write(w, 202, raw)
+			}
+			return write(w, 200, raw)
 		})
 	}
 	for route, kind := range map[string]string{"GET /v1/operations": "", "GET /v1/restores": "restore"} {
 		s.route(route, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-			rows, err := s.DB.ReadDB().QueryContext(r.Context(), "SELECT id,COALESCE(machine_id,'') FROM operations WHERE (?='' OR kind IN (?,?)) ORDER BY created_at DESC,id", kind, kind, rt.VMRestore)
+			items, err := s.DB.ListOperations(r.Context(), kind, func(id string) bool { return p.Allows("read", id) })
 			if err != nil {
 				return err
-			}
-			var ids []string
-			for rows.Next() {
-				var id, mid string
-				if err = rows.Scan(&id, &mid); err != nil {
-					rows.Close()
-					return err
-				}
-				if p.Allows("read", mid) {
-					ids = append(ids, id)
-				}
-			}
-			err = rows.Err()
-			rows.Close()
-			if err != nil {
-				return err
-			}
-			items := make([]registry.Operation, 0, len(ids))
-			for _, id := range ids {
-				op, err := s.DB.GetOperation(r.Context(), id)
-				if err != nil {
-					return err
-				}
-				items = append(items, op)
 			}
 			return list(w, r, items, func(op registry.Operation) string { return op.ID })
 		})
@@ -192,4 +93,44 @@ func (s *Server) operationsRoutes() {
 		}
 		return write(w, 200, map[string]any{"items": out})
 	})
+}
+
+func (s *Server) operationAction(ctx context.Context, tx *sql.Tx, op registry.Operation, act string, version int64) (registry.Operation, error) {
+	step := registry.TransitionRequest{State: registry.Observing, Stage: "reconciling"}
+	switch act {
+	case "retry":
+		if registry.IsSnapshotTransfer(op.Kind) {
+			return s.DB.RetrySnapshotTransferTx(ctx, tx, op.ID, version, func(ctx context.Context, tx *sql.Tx) error { return snapshots.RetryTransfer(ctx, tx, op.ID) })
+		}
+		return s.RetryNativeFork(ctx, tx, op, version)
+	case "reconcile":
+		if op.State != registry.RecoveryRequired {
+			return registry.Operation{}, registry.ErrOperationState
+		}
+	case "cancel":
+		if rt.IsNativeFork(op.Kind) {
+			return s.CancelNativeForkTx(ctx, tx, op.ID, version)
+		}
+		if registry.IsManagedAutomationSnapshot(op) {
+			return s.CancelManagedAutomationSnapshotTx(ctx, tx, op.ID, version)
+		}
+		if op.Kind == "wake" {
+			return registry.Operation{}, &lifecycle.Failure{Code: "OPERATION_IN_PROGRESS", Message: "shared wake remains owned by lifecycle worker"}
+		}
+		step = registry.TransitionRequest{State: registry.Cancelled, Stage: "completed", Effect: "none"}
+		if registry.IsSnapshotTransfer(op.Kind) {
+			if op.State == registry.Queued {
+				step.Apply = func(ctx context.Context, tx *sql.Tx) error {
+					return snapshots.FinishTransfer(ctx, tx, op.ID, "cancelled", "")
+				}
+			} else {
+				step.State, step.Stage = registry.Observing, "cancelling_transfer"
+				step.Apply = func(ctx context.Context, tx *sql.Tx) error {
+					return snapshots.MarkTransferForCleanup(ctx, tx, op.ID, "cancelling", "")
+				}
+			}
+		}
+	}
+	step.ExpectedVersion = op.Version
+	return s.DB.TransitionTx(ctx, tx, op.ID, step)
 }

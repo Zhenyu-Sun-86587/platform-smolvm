@@ -78,7 +78,7 @@ func (s *Store) RecordWorkerSample(ctx context.Context, sample placement.Sample,
 	if err := sample.Validate(query, time.Now()); err != nil {
 		return fmt.Errorf("%w: %s", ErrInvalid, err)
 	}
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
 		generation, err := validateWorkerSampleAuthority(ctx, tx, sample)
 		if err != nil {
 			return err
@@ -133,7 +133,7 @@ func (s *Store) RecordWorkerSample(ctx context.Context, sample placement.Sample,
 				return err
 			}
 			if count != 1 {
-				return rejectRetiredWorkerSample(ctx, tx, sample, query, prior)
+				return s.rejectRetiredWorkerSample(ctx, tx, sample, query, prior)
 			}
 			if !sample.Reconciled {
 				return fmt.Errorf("%w: new Worker session requires reconciliation", ErrStaleObservation)
@@ -185,7 +185,7 @@ func (s *Store) CheckWorkerSampleSession(ctx context.Context, sample placement.S
 	if err := sample.Validate(query, time.Now()); err != nil {
 		return fmt.Errorf("%w: %s", ErrInvalid, err)
 	}
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
 		generation, err := validateWorkerSampleAuthority(ctx, tx, sample)
 		if err != nil {
 			return err
@@ -214,11 +214,11 @@ func (s *Store) CheckWorkerSampleSession(ctx context.Context, sample placement.S
 		if !retired {
 			return nil
 		}
-		return rejectRetiredWorkerSample(ctx, tx, sample, query, prior)
+		return s.rejectRetiredWorkerSample(ctx, tx, sample, query, prior)
 	})
 }
 
-func rejectRetiredWorkerSample(ctx context.Context, tx *sql.Tx, sample placement.Sample, query placement.Query, prior workerSample) error {
+func (s *Store) rejectRetiredWorkerSample(ctx context.Context, tx *sql.Tx, sample placement.Sample, query placement.Query, prior workerSample) error {
 	// An overlapping query may have reached a Worker before its restart. A
 	// fresh challenge sent after observing the successor proves that a retired
 	// authority is still answering.
@@ -234,7 +234,7 @@ func rejectRetiredWorkerSample(ctx context.Context, tx *sql.Tx, sample placement
 	}, true); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.Commit(ctx, tx); err != nil {
 		return err
 	}
 	return fmt.Errorf("%w: retired session answered a fresh budget query", ErrWorkerIdentityConflict)

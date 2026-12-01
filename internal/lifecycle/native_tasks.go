@@ -238,7 +238,7 @@ func (e *Engine) recordNativeTaskIndex(ctx context.Context, b registry.Binding, 
 			return err
 		}
 	}
-	return tx.Commit()
+	return e.DB.Commit(ctx, tx)
 }
 
 func (e *Engine) sampleNativeTasks(ctx context.Context, b registry.Binding) *tasks.Hello {

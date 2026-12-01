@@ -81,19 +81,22 @@ func ObservedSystemSSHKey(b registry.Binding) (string, error) {
 	return evidence.Key, err
 }
 
-func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Binding, adapter rt.Adapter, x *registry.Observation) string {
+func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Binding, adapter rt.Adapter, x *registry.Observation, timeout time.Duration) string {
+	ref := x.Native.Execution
+	if x.Native.VerifiedLaunch || x.Native.VerifiedRestore {
+		binding.RuntimeInstanceObjectID, binding.IncarnationID, binding.ExecutionEpoch = ref.InstanceID, ref.IncarnationID, ref.ExecutionEpoch
+	}
 	guest, ok := adapter.(rt.NativeGuestControl)
-	if !ok || binding.ExecutionEpoch == 0 || x.Native.Execution != binding.ExecutionRef() || x.Native.PowerState != registry.PowerRunning {
+	if !ok || binding.ExecutionEpoch == 0 || ref != binding.ExecutionRef() || x.Native.PowerState != registry.PowerRunning {
 		return ""
 	}
 	profile, err := e.systemGuestProfile(ctx, binding)
 	if err != nil || profile.BootMode != rt.BootSystem {
 		return ""
 	}
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	probe, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	x.GuestManagementStatus = "degraded"
-	ref := binding.ExecutionRef()
 	var capabilities []string
 	if inspection, ok := adapter.(interface {
 		GuestCapabilities(context.Context, rt.ExecutionRef) ([]string, error)
@@ -138,6 +141,36 @@ func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Bindin
 	evidence.Ready = false
 	x.GuestManagementEvidence = JSON(evidence)
 	return digest
+}
+
+// The publication of a running execution starts its first Guest handshake
+// independently of HTTP readers. A replaced binding cannot accept the reply.
+func (e *Engine) observePublishedGuest(ctx context.Context, machine string, ref rt.ExecutionRef) {
+	_ = e.DB.Until(ctx, machine, func() (bool, error) {
+		m, err := e.DB.GetMachine(ctx, machine)
+		b := m.CurrentBinding
+		if err != nil || b == nil || b.ExecutionRef() != ref || b.PowerState != registry.PowerRunning {
+			return true, err
+		}
+		if m.ActiveOperationID != "" {
+			return false, nil
+		}
+		adapter, err := e.ForBinding(*b)
+		if err != nil {
+			return true, err
+		}
+		x := nativeObservation(*b, ref, b.PowerState, b.CapabilityProfileID)
+		x.ExpectedPowerState = b.PowerState
+		digest := e.observeSystemGuest(ctx, *b, adapter, &x, 30*time.Second)
+		if x.GuestManagementStatus == "ready" {
+			if err := e.DB.ObserveMachine(ctx, b.ID, x); errors.Is(err, registry.ErrStaleObservation) {
+				return false, nil
+			} else if err == nil && digest != "" {
+				return true, e.queueNativeSSH(ctx, *b, digest)
+			}
+		}
+		return true, nil
+	})
 }
 
 // RequestNativeSSH asks the published-listener sync job to update its identity

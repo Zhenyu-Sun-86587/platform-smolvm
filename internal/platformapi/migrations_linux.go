@@ -45,5 +45,5 @@ func (s *Server) migrationAction(ctx context.Context, tx *sql.Tx, op registry.Op
 	if err != nil {
 		return registry.MutationResult{}, err
 	}
-	return registry.MutationResult{OperationChanged: true, Response: lifecycle.JSON(updated)}, nil
+	return registry.MutationResult{Response: lifecycle.JSON(updated)}, nil
 }

@@ -464,7 +464,7 @@ func TestMachineMigrationReplaysWorkerProgress(t *testing.T) {
 func TestMigrationDrainsDurableStepsAndYieldsOnPendingWorker(t *testing.T) {
 	f := newMigrationFixture(t, rt.MigrationCold, "running")
 	f.source.fail[rt.MigrationHoldSource] = &wc.Fault{Code: "E_OPERATION_IN_PROGRESS"}
-	if err := f.engine.drive(f.ctx, f.op); err != nil {
+	if err := f.engine.followOperation(f.ctx, f.op.ID); err != nil {
 		t.Fatal(err)
 	}
 	op, err := f.engine.DB.GetOperation(f.ctx, f.op.ID)
@@ -474,12 +474,9 @@ func TestMigrationDrainsDurableStepsAndYieldsOnPendingWorker(t *testing.T) {
 	if !slices.Equal(*f.source.steps, []string{rt.MigrationInspectSource, rt.MigrationPreflightTarget, rt.MigrationHoldSource}) {
 		t.Fatalf("source was polled again without new durable progress: %v", *f.source.steps)
 	}
-	if err := f.engine.drive(f.ctx, op); err != nil {
-		t.Fatal(err)
-	}
-	op, err = f.engine.DB.GetOperation(f.ctx, f.op.ID)
-	if err != nil || op.Stage != registry.MigrationCleanupPending || !slices.Contains(*f.source.steps, rt.MigrationFinalizeTarget) {
-		t.Fatalf("committed stages did not yield at target availability: %s/%s, %v", op.State, op.Stage, err)
+	op = f.runTo(t, registry.MigrationCleanupPending)
+	if !slices.Contains(*f.source.steps, rt.MigrationFinalizeTarget) {
+		t.Fatal("target availability precedes finalization")
 	}
 	if slices.Contains(*f.source.steps, rt.MigrationFinalizeSource) {
 		t.Fatal("source finalizer ran in the target-ready scheduling turn")
@@ -494,7 +491,7 @@ func TestMigrationDoesNotDispatchTheNextPhaseInMaintenance(t *testing.T) {
 	if _, err := f.engine.DB.SetMaintenance(f.ctx, true, "test maintenance"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.engine.driveMigration(f.ctx, op); !errors.Is(err, registry.ErrMaintenance) {
+	if err := f.engine.drive(f.ctx, op); !errors.Is(err, registry.ErrMaintenance) {
 		t.Fatalf("migration during maintenance returned %v", err)
 	}
 	if len(*f.source.steps) != dispatched {
@@ -898,7 +895,7 @@ func TestMigrationTargetAvailableWhileSourceCleanupReplays(t *testing.T) {
 		finalized.Evidence.Milestones.BackupReleased != 0 || backupAttempts != 0 {
 		t.Fatalf("source finalization was not persisted separately: %+v, %v", finalized.Evidence.Milestones, err)
 	}
-	if err := f.engine.driveMigration(f.ctx, mustMigrationOperation(t, db, ready.ID)); err != nil {
+	if err := f.engine.drive(f.ctx, mustMigrationOperation(t, db, ready.ID)); err != nil {
 		t.Fatal(err)
 	}
 	pending, err := db.GetMigrationStatus(f.ctx, ready.ID, status.MachineID)
@@ -927,7 +924,8 @@ func TestMigrationTargetAvailableWhileSourceCleanupReplays(t *testing.T) {
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
 	for {
-		changed := db.OperationChanges()
+		changed, release := db.Watch(ready.ID)
+		t.Cleanup(release)
 		if mustMigrationOperation(t, db, ready.ID).State == registry.Succeeded {
 			break
 		}

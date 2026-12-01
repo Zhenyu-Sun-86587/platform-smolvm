@@ -354,27 +354,20 @@ func (m MachineMigration) receiptsMatch(ev MigrationEvidence, steps ...string) b
 
 func (s *Store) mutateMigration(ctx context.Context, op Operation,
 	fn func(tx *sql.Tx, current Operation, m *MachineMigration) (state, effect string, fault json.RawMessage, err error)) (Operation, error) {
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return Operation{}, err
-	}
-	defer tx.Rollback()
-	current, m, err := checkMachineMigration(ctx, tx, op.ID, op.Version)
-	if err != nil {
-		return Operation{}, err
-	}
-	state, effect, fault, err := fn(tx, current, &m)
-	if err != nil {
-		return Operation{}, err
-	}
-	if err := writeMachineMigration(ctx, tx, m); err != nil {
-		return Operation{}, err
-	}
-	updated, err := writeMigrationOperation(ctx, tx, current, m, state, effect, fault)
-	if err != nil {
-		return Operation{}, err
-	}
-	return updated, s.commitOperation(tx, updated.Terminal())
+	return WriteResult(ctx, s, func(tx *sql.Tx) (Operation, error) {
+		current, m, err := checkMachineMigration(ctx, tx, op.ID, op.Version)
+		if err != nil {
+			return Operation{}, err
+		}
+		state, effect, fault, err := fn(tx, current, &m)
+		if err != nil {
+			return Operation{}, err
+		}
+		if err := writeMachineMigration(ctx, tx, m); err != nil {
+			return Operation{}, err
+		}
+		return writeMigrationOperation(ctx, tx, current, m, state, effect, fault)
+	})
 }
 
 func checkMigrationOperator(ctx context.Context, tx *sql.Tx, op Operation, m MachineMigration, version int64) error {
@@ -780,7 +773,7 @@ func (s *Store) RegisterConnectionActivity(ctx context.Context, binding Binding,
 
 func (s *Store) AdmitConnectionActivity(ctx context.Context, binding Binding, id, principal, execution, session string, wakeKind string, epoch int64) (bool, error) {
 	var held bool
-	return held, s.withTx(ctx, func(tx *sql.Tx) error {
+	return held, s.Write(ctx, func(tx *sql.Tx) error {
 		if err := checkMigrationAccess(ctx, tx, binding.MachineID, binding.ID); err != nil {
 			return err
 		}

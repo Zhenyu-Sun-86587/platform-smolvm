@@ -26,7 +26,7 @@ func (s *Store) TrackWorkerPacketWakeRule(ctx context.Context, rule WorkerPacket
 		rule.SourceAttachmentID == rule.TargetAttachmentID || !oneOf(rule.Transport, "tcp", "udp") || rule.Port == 0 {
 		return ErrInvalid
 	}
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
 		b, err := readBinding(ctx, tx, rule.BindingID)
 		if err != nil {
 			return err

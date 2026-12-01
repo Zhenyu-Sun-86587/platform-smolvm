@@ -68,35 +68,6 @@ type migrationDriver struct {
 	pair   rt.MigrationControl
 }
 
-func (e *Engine) driveMigration(ctx context.Context, op registry.Operation) error {
-	// Successful phases have already committed the receipts needed by their
-	// successor. Wait for the scheduler only when the durable record has not
-	// advanced, for example while a Worker is still exporting.
-	const maxImmediatePhases = 16
-	for range maxImmediatePhases {
-		if err := e.checkOperationControl(ctx, op); err != nil {
-			return err
-		}
-		if err := e.driveMigrationStep(ctx, op); err != nil {
-			return err
-		}
-		next, err := e.DB.GetOperation(ctx, op.ID)
-		if err != nil {
-			return err
-		}
-		if next.Version <= op.Version || next.Terminal() || next.State == registry.RecoveryRequired {
-			return nil
-		}
-		// Yield after publishing availability. The reconciler can drive
-		// cleanup independently of the target-ready transition.
-		if next.Stage == registry.MigrationCleanupPending && op.Stage != next.Stage {
-			return nil
-		}
-		op = next
-	}
-	return nil
-}
-
 func (e *Engine) driveMigrationStep(ctx context.Context, op registry.Operation) error {
 	record, err := e.DB.GetMachineMigration(ctx, op.ID)
 	if err != nil {
@@ -132,6 +103,10 @@ func (e *Engine) driveMigrationStep(ctx context.Context, op registry.Operation) 
 		endpoint := record.Ticket.Target
 		if record.Phase == registry.MigrationCleanupPending {
 			if record.Evidence.CleanupRetryAt > time.Now().UnixMilli() {
+				if p, ok := ctx.Value(operationWaitKey{}).(*pendingOperation); ok {
+					p.version = op.Version
+					p.wait = after(time.UnixMilli(record.Evidence.CleanupRetryAt))
+				}
 				return nil
 			}
 			endpoint = record.Ticket.Source
@@ -370,17 +345,6 @@ func (d *migrationDriver) canPrecopy() bool {
 	return ok && has && control.CanPrecopyMigration() && d.preflightFlag("precopy_ram_v1")
 }
 
-func (d *migrationDriver) runWatched(ctx context.Context, fn func(context.Context) error) error {
-	stream, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	go d.engine.watchOperationRevision(stream, d.op, cancel)
-	err := fn(stream)
-	if cause := context.Cause(stream); cause != nil {
-		return cause
-	}
-	return err
-}
-
 func (d *migrationDriver) precopyToTarget(ctx context.Context) error {
 	control, ok := d.pair.(migrationPrecopier)
 	if !ok || !control.CanPrecopyMigration() {
@@ -388,7 +352,7 @@ func (d *migrationDriver) precopyToTarget(ctx context.Context) error {
 	}
 	inspect := migrationPrior(d.record, rt.MigrationInspectSource)
 	var summary json.RawMessage
-	err := d.runWatched(ctx, func(stream context.Context) error {
+	err := d.engine.WithOperationRevision(ctx, d.op.ID, d.op.Version, func(stream context.Context) error {
 		var runErr error
 		summary, runErr = control.PrecopyMigration(stream, d.record.Ticket, inspect)
 		return runErr
@@ -402,7 +366,7 @@ func (d *migrationDriver) precopyToTarget(ctx context.Context) error {
 }
 
 func (d *migrationDriver) transferToTarget(ctx context.Context, step string) error {
-	return d.runWatched(ctx, func(stream context.Context) error { return d.worker(stream, step) })
+	return d.engine.WithOperationRevision(ctx, d.op.ID, d.op.Version, func(stream context.Context) error { return d.worker(stream, step) })
 }
 
 func (d *migrationDriver) cleanupSource(ctx context.Context) error {

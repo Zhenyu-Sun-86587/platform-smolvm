@@ -45,7 +45,7 @@ func (s *Store) GetBackup(ctx context.Context, id string) (BackupRun, error) {
 }
 
 func (s *Store) ClaimScheduledBackup(ctx context.Context, policy, scope string, since time.Time) (run BackupRun, err error) {
-	err = s.withTx(ctx, func(tx *sql.Tx) error {
+	err = s.Write(ctx, func(tx *sql.Tx) error {
 		if err := checkWritable(ctx, tx); errors.Is(err, ErrMaintenance) {
 			return nil
 		} else if err != nil {
@@ -89,7 +89,7 @@ func (s *Store) AcceptBackupTx(ctx context.Context, tx *sql.Tx, policy, scope st
 // snapshot and artifact export. The reader sees the same committed catalog
 // while the writer transaction holds off snapshot deletion.
 func (s *Store) PinBackupCopy(ctx context.Context, run BackupRun, copyCatalog func() error) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
 		control, err := readControl(ctx, tx)
 		if err != nil {
 			return err
@@ -110,7 +110,7 @@ func (s *Store) FinishBackup(ctx context.Context, run BackupRun, state, code str
 		(run.State != "verified" || state != "retiring") && (run.State != "retiring" || state != "retired") {
 		return ErrInvalid
 	}
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM snapshot_pins WHERE owner_kind='backup' AND owner_id=?`, run.ID); err != nil {
 			return err
 		}

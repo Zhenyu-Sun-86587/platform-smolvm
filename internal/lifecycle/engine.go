@@ -33,7 +33,6 @@ type Engine struct {
 	runtimes              *rt.Resolver
 	Config                config.Config
 	mu                    sync.Mutex
-	running               map[string]bool
 	holds                 map[string]int
 	waiters               map[string]int
 	activeAccess          int
@@ -49,7 +48,7 @@ type Engine struct {
 }
 
 func New(db *registry.Store, r *rt.Resolver, c config.Config) *Engine {
-	return &Engine{DB: db, runtimes: r, Config: c, running: map[string]bool{}, holds: map[string]int{}, waiters: map[string]int{}, connectionClosers: make(chan struct{}, 32), Recover: map[string]func(context.Context, *Job) error{}, Extra: map[string]func(context.Context, *Job) error{}}
+	return &Engine{DB: db, runtimes: r, Config: c, holds: map[string]int{}, waiters: map[string]int{}, connectionClosers: make(chan struct{}, 32), Recover: map[string]func(context.Context, *Job) error{}, Extra: map[string]func(context.Context, *Job) error{}}
 }
 
 func (e *Engine) OfficialRuntime() rt.Adapter { return e.runtimes.Official() }
@@ -204,60 +203,61 @@ func readyRuntime(ctx context.Context, adapter rt.Adapter) error {
 // Run keeps work independent of request lifetimes. Freshly dispatched calls are
 // observed after a crash; a dispatch intent is never used as permission to retry.
 func (e *Engine) Run(ctx context.Context) {
-	tick := time.NewTicker(400 * time.Millisecond)
-	defer tick.Stop()
 	defer e.workers.Wait()
-	e.workers.Add(2)
-	go func() { defer e.workers.Done(); e.monitor(ctx) }()
-	go func() { defer e.workers.Done(); e.recoverConnections(ctx) }()
+	e.workers.Go(func() { e.monitor(ctx) })
+	e.workers.Go(func() { e.recoverConnections(ctx) })
 	var warmSlots bool
 	warmErr := e.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(
 		SELECT 1 FROM warm_pool_slots WHERE claimed_operation<>?
 	)`, warmSlotRetired).Scan(&warmSlots)
 	if len(e.Config.WarmPool) != 0 || warmSlots || warmErr != nil {
-		e.workers.Add(1)
-		go func() { defer e.workers.Done(); e.runWarmPool(ctx) }()
+		e.workers.Go(func() { e.runWarmPool(ctx) })
 	}
-	for {
-		if ctx.Err() != nil {
+	// A dirty bit hands a commit racing a worker's last read back to that worker.
+	var lock sync.Mutex
+	active := map[string]bool{}
+	run := func(id string) {
+		lock.Lock()
+		defer lock.Unlock()
+		if _, exists := active[id]; exists {
+			active[id] = true
 			return
 		}
-		change := e.DB.PendingOperationsChanged()
-		e.wakeSuccessors(ctx)
-		ops, err := e.DB.ListPending(ctx)
-		if err != nil {
-			slog.Error("read pending operations", "error", err)
-		} else {
-			for _, op := range ops {
-				if op.State == registry.RecoveryRequired {
-					continue
+		active[id] = false
+		e.workers.Go(func() {
+			var retry time.Duration
+			for {
+				more, err := e.operationStep(ctx, id, &retry)
+				if err != nil && ctx.Err() == nil {
+					slog.Debug("operation suspended", "operation_id", id, "error", err)
 				}
-				e.mu.Lock()
-				active := e.running[op.ID]
-				if !active {
-					e.running[op.ID] = true
+				lock.Lock()
+				dirty := (more || active[id]) && ctx.Err() == nil
+				if dirty {
+					active[id] = false
+				} else {
+					delete(active, id)
 				}
-				e.mu.Unlock()
-				if active {
-					continue
+				lock.Unlock()
+				if !dirty {
+					return
 				}
-				e.workers.Add(1)
-				go func(op registry.Operation) {
-					defer e.workers.Done()
-					defer func() { e.mu.Lock(); delete(e.running, op.ID); e.mu.Unlock() }()
-					if err := e.drivePending(ctx, op); err != nil && ctx.Err() == nil && !errors.Is(err, registry.ErrHeavyBusy) && !errors.Is(err, registry.ErrOperationState) {
-						slog.Debug("operation awaiting reconciliation", "operation_id", op.ID, "error", err)
-					}
-				}(op)
 			}
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-change:
-		case <-tick.C:
+		})
+	}
+	e.DB.OnOperationCommitted(run)
+	defer e.DB.OnOperationCommitted(nil)
+	ops, err := e.DB.ListPending(ctx)
+	if err != nil {
+		slog.Error("replay pending operations", "error", err)
+		return
+	}
+	for _, op := range ops {
+		if op.State != registry.RecoveryRequired {
+			run(op.ID)
 		}
 	}
+	<-ctx.Done()
 }
 
 type Job struct {
@@ -272,10 +272,22 @@ type Job struct {
 func (j *Job) transition(ctx context.Context, r registry.TransitionRequest) error {
 	r.ExpectedVersion = j.Op.Version
 	op, err := j.DB.Transition(ctx, j.Op.ID, r)
-	if err == nil {
-		j.Op = op
+	if err != nil {
+		return err
 	}
-	return err
+	j.Op = op
+	if p, ok := ctx.Value(operationWaitKey{}).(*pendingOperation); ok && p.publish != nil {
+		probe := func(machine string, x *registry.Observation) {
+			if x != nil && x.Native != nil && x.Native.PowerState == registry.PowerRunning && x.GuestManagementStatus != "ready" {
+				p.publish(machine, x.Native.Execution)
+			}
+		}
+		probe(op.MachineID, r.Observation)
+		for _, child := range r.ForkChildren {
+			probe(op.Children[child.Ordinal].MachineID, child.Observation)
+		}
+	}
+	return nil
 }
 func (j *Job) Stage(ctx context.Context, stage, target string) error {
 	return j.StageApply(ctx, stage, target, nil)
@@ -397,11 +409,11 @@ func (e *Engine) drive(parent context.Context, op registry.Operation) error {
 		defer cancel()
 		ctx = bounded
 	}
-	if op.Kind == rt.MigrateMachine {
-		return e.driveMigration(ctx, op)
-	}
 	if err := e.checkOperationControl(ctx, op); err != nil {
 		return err
+	}
+	if op.Kind == rt.MigrateMachine {
+		return e.driveMigrationStep(ctx, op)
 	}
 	var err error
 	j := &Job{Engine: e, Op: op, Intent: Intent{Name: op.RuntimeName, BindingID: op.BindingID}}
@@ -1103,22 +1115,18 @@ func (j *Job) TaskRunning(ctx context.Context, recovering bool) error {
 		// Acquire the node heavy permit in the same transaction that upgrades this
 		// light task operation. Never queue a second resume under another owner.
 		if !j.Op.Heavy {
-			tx, err := j.DB.DB().BeginTx(ctx, nil)
+			err := j.DB.Write(ctx, func(tx *sql.Tx) error {
+				var n int
+				if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM operations WHERE heavy=1 AND state IN ('dispatching','observing','recovery_required') AND id!=?", j.Op.ID).Scan(&n); err != nil {
+					return err
+				}
+				if n >= j.Config.Lifecycle.Heavy {
+					return &Failure{"RESOURCE_EXHAUSTED", "heavy operation already in flight"}
+				}
+				_, err := tx.ExecContext(ctx, "UPDATE operations SET heavy=1 WHERE id=? AND state='dispatching'", j.Op.ID)
+				return err
+			})
 			if err != nil {
-				return err
-			}
-			defer tx.Rollback()
-			var n int
-			if err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM operations WHERE heavy=1 AND state IN ('dispatching','observing','recovery_required') AND id!=?", j.Op.ID).Scan(&n); err != nil {
-				return err
-			}
-			if n >= j.Config.Lifecycle.Heavy {
-				return &Failure{"RESOURCE_EXHAUSTED", "heavy operation already in flight"}
-			}
-			if _, err = tx.ExecContext(ctx, "UPDATE operations SET heavy=1 WHERE id=? AND state='dispatching'", j.Op.ID); err != nil {
-				return err
-			}
-			if err = tx.Commit(); err != nil {
 				return err
 			}
 			j.Op.Heavy = true

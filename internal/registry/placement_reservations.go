@@ -126,7 +126,7 @@ func (s *Store) RecordPlacementAdmission(ctx context.Context, proof placement.Ad
 		proof.Attempt < 1 || proof.ConfirmedThroughSequence < 0 {
 		return fmt.Errorf("%w: incomplete local admission evidence", ErrInvalid)
 	}
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
 		r, err := scanPlacementReservation(tx.QueryRowContext(ctx, `SELECT `+reservationFields+
 			` FROM placement_reservations WHERE operation_id=? AND attempt=?`, proof.OperationID, proof.Attempt))
 		if err != nil {

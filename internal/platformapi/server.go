@@ -138,17 +138,6 @@ func (s *Server) authenticate(r *http.Request) (auth.Principal, string, error) {
 	p, err := s.Auth.AuthenticateSession(r.Context(), c.Value)
 	return p, c.Value, err
 }
-func (s *Server) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
-	tx, err := s.DB.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := fn(tx); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
 
 func write(w http.ResponseWriter, status int, v any) error {
 	raw, e := json.Marshal(v)
@@ -451,15 +440,8 @@ func (s *Server) routes() {
 		_ = write(w, 200, map[string]any{"principal": p, "csrf_token": csrf(secret)})
 	})
 	s.route("POST /v1/auth/logout", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		tx, err := s.DB.DB().BeginTx(r.Context(), nil)
+		err := s.DB.Write(r.Context(), func(tx *sql.Tx) error { return s.Auth.RevokeTx(r.Context(), tx, p, p.CredentialID, "web_session", 0) })
 		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		if err = s.Auth.RevokeTx(r.Context(), tx, p, p.CredentialID, "web_session", 0); err != nil {
-			return err
-		}
-		if err = tx.Commit(); err != nil {
 			return err
 		}
 		c := s.sessionCookie()
@@ -609,37 +591,7 @@ func (s *Server) machineRoutes() {
 		}
 		return list(w, r, visible, func(m machineView) string { return m.ID })
 	})
-	s.route("GET /v1/machines/{machine}", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		id := r.PathValue("machine")
-		if err := p.Authorize("read", id); err != nil {
-			return err
-		}
-		m, err := s.DB.GetMachine(r.Context(), id)
-		if err != nil {
-			return err
-		}
-		if r.URL.Query().Get("view") == "ssh" {
-			v, err := s.sshMachineView(r.Context(), m, p)
-			if err != nil {
-				return err
-			}
-			return write(w, 200, v)
-		}
-		v, err := s.viewMachine(r.Context(), m, true)
-		if err != nil {
-			return err
-		}
-		v.projectManagedSSHPrincipal(p)
-		if m.DeletedAt == nil {
-			product, err := s.DB.GetMachineSpec(r.Context(), id)
-			if err == nil {
-				v.Labels, v.DeleteAt = product.Current.Labels, product.DeleteAt
-			} else if !errors.Is(err, registry.ErrNotFound) {
-				return err
-			}
-		}
-		return write(w, 200, v)
-	})
+	s.waitRoutes("machines", "machine", "ready", s.machineSnapshot)
 	s.route("POST /v1/machines", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		if err := p.Authorize("manage", ""); err != nil {
 			return err
@@ -799,15 +751,16 @@ func (s *Server) machineRoutes() {
 		}
 		return list(w, r, ts, func(t registry.Template) string { return t.ID })
 	})
-	s.route("GET /v1/operations/{op}", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	s.waitRoutes("operations", "op", "terminal", func(r *http.Request, p auth.Principal, until string, after int64) (any, bool, error) {
 		op, err := s.DB.GetOperation(r.Context(), r.PathValue("op"))
-		if err != nil {
-			return err
+		if err == nil {
+			err = p.Authorize("read", op.MachineID)
 		}
-		if err = p.Authorize("read", op.MachineID); err != nil {
-			return err
+		if err != nil || until == "" {
+			return op, true, err
 		}
-		return write(w, 200, op)
+		ok, err := operationReady(op, until, after)
+		return op, ok, err
 	})
 	s.metricsRoutes()
 }
@@ -817,43 +770,45 @@ func (s *Server) eventRoutes() {
 			return auth.ErrForbidden
 		}
 		cursor := r.Header.Get("Last-Event-ID")
-		tick := time.NewTicker(time.Second)
-		defer tick.Stop()
 		started := false
-		for {
-			events, next, err := s.DB.Events(r.Context(), cursor, 200)
-			if err != nil {
+		err := s.DB.Until(r.Context(), "events", func() (bool, error) {
+			for {
 				if started {
-					return nil
+					current, _, err := s.authenticate(r)
+					if err != nil {
+						return true, err
+					}
+					p = current
 				}
-				return err
-			}
-			if !started {
-				w.Header().Set("Content-Type", "text/event-stream")
-				w.WriteHeader(200)
-				started = true
-			}
-			for _, ev := range events {
-				if permitsEvent(p, ev) {
-					if _, err = fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", ev.ID, ev.Type, lifecycle.JSON(ev)); err != nil {
-						return nil
+				events, next, err := s.DB.Events(r.Context(), cursor, 200)
+				if err != nil {
+					return true, err
+				}
+				if !started {
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprint(w, ": connected\n\n")
+					started = true
+				}
+				for _, ev := range events {
+					if permitsEvent(p, ev) {
+						if _, err = fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", ev.ID, ev.Type, lifecycle.JSON(ev)); err != nil {
+							return true, err
+						}
 					}
 				}
+				if err = http.NewResponseController(w).Flush(); err != nil {
+					return true, err
+				}
+				cursor = next
+				if len(events) < 200 {
+					return false, nil
+				}
 			}
-			cursor = next
-			fmt.Fprint(w, ": heartbeat\n\n")
-			if err = http.NewResponseController(w).Flush(); err != nil {
-				return nil
-			}
-			select {
-			case <-r.Context().Done():
-				return nil
-			case <-tick.C:
-			}
-			if p, _, err = s.authenticate(r); err != nil {
-				return nil
-			}
+		})
+		if started {
+			return nil
 		}
+		return err
 	})
 }
 

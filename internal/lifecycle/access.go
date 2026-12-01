@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 
@@ -51,7 +52,11 @@ func (e *Engine) AccessAt(ctx context.Context, p auth.Principal, id string, entr
 	e.waiters[id]++
 	e.activeAccess++
 	e.mu.Unlock()
+	var hostRelease func()
 	release := func() {
+		if hostRelease != nil {
+			hostRelease()
+		}
 		e.mu.Lock()
 		e.activeAccess--
 		if e.holds[id] <= 1 {
@@ -62,7 +67,6 @@ func (e *Engine) AccessAt(ctx context.Context, p auth.Principal, id string, entr
 		e.mu.Unlock()
 	}
 	var b registry.Binding
-	var hostRelease func()
 	m, err := e.DB.GetMachine(ctx, id)
 	if err == nil && m.CurrentBinding != nil {
 		adapter, routeErr := e.ForBinding(*m.CurrentBinding)
@@ -87,24 +91,14 @@ func (e *Engine) AccessAt(ctx context.Context, p auth.Principal, id string, entr
 		delete(e.waiters, id)
 	}
 	e.mu.Unlock()
+	if err == nil {
+		_, err = e.DB.DB().ExecContext(ctx, "UPDATE machines SET last_user_activity_at=? WHERE id=? AND current_binding_id=?", time.Now().UnixMilli(), id, b.ID)
+	}
 	if err != nil {
 		release()
 		return zero, nil, err
 	}
-	_, err = e.DB.DB().ExecContext(ctx, "UPDATE machines SET last_user_activity_at=? WHERE id=? AND current_binding_id=?", time.Now().UnixMilli(), id, b.ID)
-	if err != nil {
-		if hostRelease != nil {
-			hostRelease()
-		}
-		release()
-		return zero, nil, err
-	}
-	return b, func() {
-		if hostRelease != nil {
-			hostRelease()
-		}
-		release()
-	}, nil
+	return b, release, nil
 }
 func (e *Engine) waitForRunning(parent context.Context, p auth.Principal, ctl registry.Control, id string) (registry.Binding, error) {
 	var zero registry.Binding
@@ -114,21 +108,21 @@ func (e *Engine) waitForRunning(parent context.Context, p auth.Principal, ctl re
 	if err != nil {
 		return zero, err
 	}
-	for {
+	err = e.DB.Until(ctx, id, func() (bool, error) {
 		m, err := e.DB.GetMachine(ctx, id)
 		if err != nil {
-			return zero, err
+			return false, err
 		}
 		b := m.CurrentBinding
 		if b == nil || m.DeletedAt != nil {
-			return zero, registry.ErrNotFound
+			return false, registry.ErrNotFound
 		}
 		if pressureEvictedBinding(*b) {
-			return zero, pressureEvictedFailure()
+			return false, pressureEvictedFailure()
 		}
 		adapter, err := e.ForBinding(*b)
 		if err != nil {
-			return zero, err
+			return false, err
 		}
 		native, _ := adapter.(rt.NativeControl)
 		if bindingRuntime(*b).Legacy() || b.ExecutionEpoch == 0 {
@@ -136,46 +130,47 @@ func (e *Engine) waitForRunning(parent context.Context, p auth.Principal, ctl re
 		}
 		if native == nil {
 			if err := e.AdmitRuntime(bindingRuntime(*b).BundleRoute, "access"); err != nil {
-				return zero, err
+				return false, err
 			}
 		}
 		if m.ActiveOperationID != "" {
 			op, err := e.DB.GetOperation(ctx, m.ActiveOperationID)
 			if err != nil {
-				return zero, err
+				return false, err
 			}
 			if op.Kind == "idle_pause" {
 				if e := e.rememberWake(ctx, op); e != nil {
-					return zero, e
+					return false, e
 				}
 			}
 			switch op.Kind {
 			case rt.Wake, rt.Standby, "resume", "idle_pause", "start", "sync_keys":
 				if op.State == registry.RecoveryRequired {
-					return zero, &Failure{"RECOVERY_REQUIRED", "pending machine operation requires observation"}
+					return false, &Failure{"RECOVERY_REQUIRED", "pending machine operation requires observation"}
 				}
 			default:
-				return zero, &registry.ActiveOperationError{MachineID: id, OperationID: op.ID}
+				return false, &registry.ActiveOperationError{MachineID: id, OperationID: op.ID}
 			}
 		} else {
 			state, err := verifyAccessState(ctx, *b, adapter, native)
 			if err != nil {
-				return zero, err
+				return false, err
 			}
 			switch state {
 			case rt.StateRunning:
 				// Mutations accepted after this point see the hold at preflight.
 				latest, err := e.DB.GetMachine(ctx, id)
 				if err != nil {
-					return zero, err
+					return false, err
 				}
 				if latest.ActiveOperationID == "" && latest.CurrentBinding != nil && latest.CurrentBinding.ID == b.ID &&
 					latest.CurrentBinding.ExecutionRef() == b.ExecutionRef() {
-					return *b, nil
+					zero = *b
+					return true, nil
 				}
 			case rt.StatePaused, rt.StateStopped, rt.StateCreated:
 				if state != rt.StatePaused && !e.Config.Lifecycle.WakeStopped {
-					return zero, &Failure{"SERVICE_NOT_READY", "cold wake is disabled"}
+					return false, &Failure{"SERVICE_NOT_READY", "cold wake is disabled"}
 				}
 				op, _, err := e.DB.Accept(ctx, registry.AcceptRequest{
 					PrincipalID: p.ID, CredentialID: p.CredentialID, Epoch: ctl.ControlEpoch, Kind: rt.Wake,
@@ -183,21 +178,18 @@ func (e *Engine) waitForRunning(parent context.Context, p auth.Principal, ctl re
 					Request: JSON(map[string]string{"reason": "user_access"}), AdmitRuntime: e.AdmitRuntime, AdmitNative: e.AdmitNativePower,
 				})
 				if err != nil && !errors.Is(err, registry.ErrOperationActive) {
-					return zero, err
+					return false, err
 				}
 				if op.Terminal() || op.State == registry.RecoveryRequired {
-					return zero, &Failure{"SERVICE_NOT_READY", "wake ended without a usable execution"}
+					return false, &Failure{"SERVICE_NOT_READY", "wake ended without a usable execution"}
 				}
 			default:
-				return zero, &Failure{"RECOVERY_REQUIRED", "current state cannot be woken"}
+				return false, &Failure{"RECOVERY_REQUIRED", "current state cannot be woken"}
 			}
 		}
-		select {
-		case <-ctx.Done():
-			return zero, ctx.Err()
-		case <-time.After(80 * time.Millisecond):
-		}
-	}
+		return false, nil
+	})
+	return zero, err
 }
 
 func verifyAccessState(ctx context.Context, b registry.Binding, adapter rt.Adapter, control rt.NativeControl) (rt.State, error) {
@@ -237,65 +229,49 @@ func (e *Engine) rememberWake(ctx context.Context, op registry.Operation) error 
 	if op.WakePending {
 		return nil
 	}
-	tx, err := e.DB.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	var state string
-	if err = tx.QueryRowContext(ctx, "SELECT state FROM operations WHERE id=?", op.ID).Scan(&state); err != nil {
-		return err
-	}
-	if state == registry.Queued {
-		_, err = e.DB.TransitionTx(ctx, tx, op.ID, registry.TransitionRequest{State: registry.Cancelled, Stage: "completed", Effect: registry.EffectNone})
-	} else if state == registry.Dispatching || state == registry.Observing || state == registry.Succeeded {
-		_, err = tx.ExecContext(ctx, "UPDATE operations SET wake_pending=1 WHERE id=?", op.ID)
-	}
+	err := e.DB.Write(ctx, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, "SELECT state FROM operations WHERE id=?", op.ID).Scan(&state); err != nil {
+			return err
+		}
+		switch state {
+		case registry.Queued:
+			_, err := e.DB.TransitionTx(ctx, tx, op.ID, registry.TransitionRequest{State: registry.Cancelled, Stage: "completed", Effect: registry.EffectNone})
+			return err
+		case registry.Dispatching, registry.Observing, registry.Succeeded:
+			_, err := tx.ExecContext(ctx, "UPDATE operations SET wake_pending=1 WHERE id=?", op.ID)
+			return err
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if state == registry.Succeeded {
+		return e.wakeSuccessor(ctx, op)
+	}
+	return nil
 }
-func (e *Engine) wakeSuccessors(ctx context.Context) {
-	rows, err := e.DB.ReadDB().QueryContext(ctx, `SELECT o.id,o.machine_id,o.binding_generation,o.control_epoch,o.principal_id FROM operations o JOIN machines m ON m.id=o.machine_id JOIN meta ON meta.id=1 WHERE o.kind='idle_pause' AND o.wake_pending AND o.state='succeeded' AND o.control_epoch=meta.control_epoch AND meta.maintenance=0 AND m.deleted_at IS NULL AND m.binding_generation=o.binding_generation`)
+func (e *Engine) wakeSuccessor(ctx context.Context, op registry.Operation) error {
+	var newer bool
+	err := e.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM operations WHERE machine_id=? AND created_at>? AND kind IN ('pause','stop','delete','rollback','start','resume','wake'))`, op.MachineID, op.CreatedAt.UnixMilli()).Scan(&newer)
 	if err != nil {
-		return
+		return err
 	}
-	var pending []registry.AcceptRequest
-	for rows.Next() {
-		var r registry.AcceptRequest
-		var id string
-		if err = rows.Scan(&id, &r.MachineID, &r.ExpectedGeneration, &r.Epoch, &r.PrincipalID); err != nil {
-			break
+	if !newer {
+		m, err := e.DB.GetMachine(ctx, op.MachineID)
+		if err != nil || m.ObservedState != "paused" || m.DeletedAt != nil {
+			return err
 		}
-		r.Kind = "wake"
-		r.Heavy = true
-		r.Key = id
-		r.Scope = "POST /internal/wake-pending/" + r.MachineID
-		r.Request = JSON(map[string]string{"reason": "activity_during_idle", "pause_operation_id": id})
-		pending = append(pending, r)
-	}
-	rows.Close()
-	for _, r := range pending {
-		m, err := e.DB.GetMachine(ctx, r.MachineID)
+		_, _, err = e.DB.Accept(ctx, registry.AcceptRequest{PrincipalID: op.PrincipalID, Epoch: op.ControlEpoch, Kind: rt.Wake,
+			MachineID: op.MachineID, ExpectedGeneration: op.BindingGeneration, Heavy: true, Key: op.ID,
+			Scope: "POST /internal/wake-pending/" + op.MachineID, Request: JSON(map[string]string{"reason": "activity_during_idle", "pause_operation_id": op.ID})})
 		if err != nil {
-			continue
+			return err
 		}
-		var newer int
-		err = e.DB.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM operations WHERE machine_id=? AND created_at>(SELECT created_at FROM operations WHERE id=?) AND kind IN ('pause','stop','delete','rollback','start','resume','wake')`, r.MachineID, r.Key).Scan(&newer)
-		if err != nil {
-			continue
-		}
-		if newer == 0 && m.ObservedState == "paused" {
-			_, _, err = e.DB.Accept(ctx, r)
-			if err != nil {
-				continue
-			}
-		} else if newer == 0 {
-			continue
-		}
-		_, _ = e.DB.DB().ExecContext(ctx, "UPDATE operations SET wake_pending=0 WHERE id=?", r.Key)
 	}
+	_, err = e.DB.DB().ExecContext(ctx, "UPDATE operations SET wake_pending=0 WHERE id=?", op.ID)
+	return err
 }
 
 // AccessCounts samples established access holds and callers still waiting for an execution.

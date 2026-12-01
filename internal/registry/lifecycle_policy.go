@@ -161,36 +161,33 @@ func SeedLifecycle(ctx context.Context, tx *sql.Tx, machine, parent string, requ
 	return err
 }
 func (s *Store) SetLifecycleDesired(ctx context.Context, machine, op, source string, revision, defaultRev int64, patch json.RawMessage) (LifecycleSettings, error) {
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return LifecycleSettings{}, err
-	}
-	defer tx.Rollback()
-	p, err := readPolicy(ctx, tx, machine)
-	if err != nil {
-		return p, err
-	}
-	if p.LastOperation == op {
-		return p, nil
-	}
-	if revision != p.DesiredRevision || p.AppliedRevision != p.DesiredRevision {
-		return p, ErrRevision
-	}
-	policy, err := p.Desired.WithPatch(patch)
-	if err != nil {
-		return p, ErrInvalid
-	}
-	raw, err := json.Marshal(policy)
-	if err != nil {
-		return p, err
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE machine_lifecycle_policies SET desired_revision=desired_revision+1,desired_json=?,overrides_json=json_patch(overrides_json,?),last_operation=?,source=?,default_revision=?,last_error=NULL WHERE machine_id=?`,
-		string(raw), string(patch), op, source, defaultRev, machine); err != nil {
-		return p, err
-	}
-	p, err = readPolicy(ctx, tx, machine)
-	if err != nil {
-		return p, err
-	}
-	return p, tx.Commit()
+	var p LifecycleSettings
+	err := s.Write(ctx, func(tx *sql.Tx) error {
+		var err error
+		p, err = readPolicy(ctx, tx, machine)
+		if err != nil {
+			return err
+		}
+		if p.LastOperation == op {
+			return nil
+		}
+		if revision != p.DesiredRevision || p.AppliedRevision != p.DesiredRevision {
+			return ErrRevision
+		}
+		policy, err := p.Desired.WithPatch(patch)
+		if err != nil {
+			return ErrInvalid
+		}
+		raw, err := json.Marshal(policy)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE machine_lifecycle_policies SET desired_revision=desired_revision+1,desired_json=?,overrides_json=json_patch(overrides_json,?),last_operation=?,source=?,default_revision=?,last_error=NULL WHERE machine_id=?`,
+			string(raw), string(patch), op, source, defaultRev, machine); err != nil {
+			return err
+		}
+		p, err = readPolicy(ctx, tx, machine)
+		return err
+	})
+	return p, err
 }

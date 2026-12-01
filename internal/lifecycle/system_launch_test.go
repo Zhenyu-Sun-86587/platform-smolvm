@@ -9,6 +9,19 @@ import (
 	rt "sandbox-platform/internal/runtime"
 )
 
+type publishedGuestRuntime struct {
+	*systemLaunchRuntime
+	rt.NativeGuestControl
+	probed chan rt.ExecutionRef
+}
+
+func (w *publishedGuestRuntime) GuestCapabilities(_ context.Context, ref rt.ExecutionRef) ([]string, error) {
+	w.probed <- ref
+	return []string{rt.SystemExecStreamCapability}, nil
+}
+
+func (*publishedGuestRuntime) LifecycleWorkerSocket() string { return "/test-worker" }
+
 type systemLaunchRuntime struct {
 	nativePowerRuntime
 	acceptFirst bool
@@ -109,7 +122,26 @@ func TestSystemCreateReconcilesLostLaunchResponse(t *testing.T) {
 				t.Fatalf("invalid submitted System launch: %+v", sent)
 			}
 			engine = New(engine.DB, engine.runtimes, engine.Config)
-			if err := engine.drive(ctx, dispatched); err != nil {
+			status := "unknown"
+			if tc.name == "accepted" {
+				// A committed launch drives the first exact-epoch Guest handshake
+				// with no HTTP waiter and no periodic monitor running.
+				guest := &publishedGuestRuntime{systemLaunchRuntime: worker, probed: make(chan rt.ExecutionRef, 1)}
+				engine.runtimes = rt.NewResolver(official, map[rt.BundleRoute]rt.Adapter{route: guest})
+				if err := engine.followOperation(ctx, dispatched.ID); err != nil {
+					t.Fatal(err)
+				}
+				engine.workers.Wait()
+				select {
+				case ref := <-guest.probed:
+					if ref != worker.execution {
+						t.Fatalf("probed wrong execution: %+v", ref)
+					}
+				default:
+					t.Fatal("launch publication did not start a Guest handshake")
+				}
+				status = "ready"
+			} else if err := engine.drive(ctx, dispatched); err != nil {
 				t.Fatal(err)
 			}
 			finished, err := engine.DB.GetOperation(ctx, accepted.ID)
@@ -134,8 +166,15 @@ func TestSystemCreateReconcilesLostLaunchResponse(t *testing.T) {
 			binding := machine.CurrentBinding
 			if finished.State != registry.Succeeded || finished.Effect != registry.EffectApplied || binding == nil ||
 				binding.ExecutionRef() != worker.execution || binding.PowerState != registry.PowerRunning ||
-				binding.GuestManagementStatus != "unknown" || binding.Availability == "ready" {
+				binding.GuestManagementStatus != status || binding.Availability == "ready" {
 				t.Fatal(finished, binding)
+			}
+			if status == "ready" {
+				var proof nativeSSHEvidence
+				if err := json.Unmarshal(binding.GuestManagementEvidence, &proof); err != nil || proof.ExecStream == nil ||
+					!proof.ExecStream.Supported || proof.ExecStream.Execution != worker.execution {
+					t.Fatal(proof, err)
+				}
 			}
 		})
 	}

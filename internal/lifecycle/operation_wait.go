@@ -12,8 +12,10 @@ import (
 type operationWaitKey struct{}
 
 type pendingOperation struct {
-	version int64
-	wait    func(context.Context) (bool, error)
+	publish       func(string, rt.ExecutionRef)
+	deliveryError error
+	version       int64
+	wait          func(context.Context) error
 }
 
 func noteOperationWait(ctx context.Context, op registry.Operation, adapter rt.Adapter, change rt.OperationChange) {
@@ -26,7 +28,23 @@ func noteOperationWait(ctx context.Context, op registry.Operation, adapter rt.Ad
 		return
 	}
 	pending.version = op.Version
-	pending.wait = func(ctx context.Context) (bool, error) { return waiter.WaitOperationChange(ctx, change) }
+	pending.wait = func(ctx context.Context) error {
+		for ctx.Err() == nil {
+			if changed, err := waiter.WaitOperationChange(ctx, change); changed || err != nil {
+				return err
+			}
+		}
+		return ctx.Err()
+	}
+}
+
+// The durable intent survives a lost submission reply. Retry delivery against
+// the same ID only after observing that the original dispatch is still pending.
+func (j *Job) awaitSubmission(ctx context.Context, stage string, cause error) error {
+	if p, ok := ctx.Value(operationWaitKey{}).(*pendingOperation); ok {
+		p.deliveryError = cause
+	}
+	return j.awaitStage(ctx, stage, "")
 }
 
 func (j *Job) awaitNativeRevision(ctx context.Context, receipt rt.OperationReceipt, err error) error {
@@ -49,94 +67,85 @@ func (j *Job) awaitNativeRevision(ctx context.Context, receipt rt.OperationRecei
 	return err
 }
 
-func eventDrivenOperation(kind string) bool {
-	return kind == "create" || kind == "start" || kind == rt.Wake || kind == rt.MigrateMachine || rt.IsNativeFork(kind)
+func (e *Engine) operationStep(ctx context.Context, id string, retry *time.Duration) (bool, error) {
+	op, err := e.DB.GetOperation(ctx, id)
+	if err != nil || op.State == registry.RecoveryRequired {
+		return false, err
+	}
+	if op.Terminal() {
+		if op.State == registry.Succeeded && op.WakePending {
+			err = e.wakeSuccessor(ctx, op)
+		}
+		return false, err
+	}
+	p := pendingOperation{publish: func(machine string, ref rt.ExecutionRef) {
+		e.workers.Go(func() { e.observePublishedGuest(ctx, machine, ref) })
+	}}
+	err = e.DB.Until(ctx, "capacity", func() (bool, error) {
+		err := e.drive(context.WithValue(ctx, operationWaitKey{}, &p), op)
+		if errors.Is(err, registry.ErrHeavyBusy) || errors.Is(err, registry.ErrMaintenance) {
+			return false, nil
+		}
+		return true, err
+	})
+	if err == nil {
+		err = p.deliveryError
+	}
+	if p.wait != nil && err == nil {
+		err = e.WithOperationRevision(ctx, id, p.version, p.wait)
+		if err == nil {
+			*retry = 0
+			return true, nil
+		}
+	}
+	if err == nil || errors.Is(err, registry.ErrRevision) || errors.Is(err, registry.ErrOperationState) {
+		*retry = 0
+		return false, nil
+	}
+	if errors.Is(err, rt.ErrUnsupported) || errors.Is(err, registry.ErrControlEpoch) || ctx.Err() != nil {
+		return false, err
+	}
+	*retry = min(max(time.Second, *retry*2), time.Minute)
+	err = e.WithOperationRevision(ctx, id, op.Version, after(time.Now().Add(*retry)))
+	return ctx.Err() == nil, err
 }
 
-func (e *Engine) drivePending(ctx context.Context, op registry.Operation) error {
-	if !eventDrivenOperation(op.Kind) {
-		return e.drive(ctx, op)
+func after(at time.Time) func(context.Context) error {
+	return func(ctx context.Context) error {
+		t := time.NewTimer(time.Until(at))
+		defer t.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+			return nil
+		}
 	}
-
-	// Bound consecutive drives per scheduling turn. Local transitions and
-	// Worker revision notices lead back to the same durable entry point.
-	const maxImmediate = 8
-	for range maxImmediate {
-		pending := pendingOperation{}
-		err := e.drive(context.WithValue(ctx, operationWaitKey{}, &pending), op)
-		if err != nil && !errors.Is(err, registry.ErrRevision) && !errors.Is(err, registry.ErrOperationState) {
-			return err
-		}
-		change := e.DB.OperationChanges()
-		next, readErr := e.DB.GetOperation(ctx, op.ID)
-		if readErr != nil {
-			return readErr
-		}
-		if next.Terminal() || next.State == registry.RecoveryRequired ||
-			next.Kind == rt.MigrateMachine && next.Stage == registry.MigrationCleanupPending && op.Stage != next.Stage {
-			return err
-		}
-		if pending.wait != nil && pending.version == next.Version {
-			if !e.waitForOperation(ctx, change, next, pending.wait) {
-				return err
-			}
-			next, readErr = e.DB.GetOperation(ctx, op.ID)
-			if readErr != nil {
-				return readErr
-			}
-			if next.Terminal() || next.State == registry.RecoveryRequired {
-				return err
-			}
-		} else if next.Version == op.Version {
-			return err
-		}
-		op = next
-	}
-	return nil
 }
 
-func (e *Engine) waitForOperation(ctx context.Context, change <-chan struct{}, op registry.Operation, wait func(context.Context) (bool, error)) bool {
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	woken := make(chan bool, 1)
+// A committed operator action cancels a blocking Worker call at the exact revision.
+func (e *Engine) WithOperationRevision(ctx context.Context, id string, version int64, fn func(context.Context) error) error {
+	changed, release := e.DB.Watch(id)
+	defer release()
+	op, err := e.DB.GetOperation(ctx, id)
+	if err != nil {
+		return err
+	}
+	if op.Version != version {
+		return registry.ErrRevision
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	go func() {
-		// A clean timeout is the supported Worker's bounded fallback.
-		_, err := wait(ctx)
-		woken <- err == nil
-	}()
-	for {
 		select {
 		case <-ctx.Done():
-			return false
-		case changed := <-woken:
-			return changed
-		case <-change:
-			change = e.DB.OperationChanges()
-			next, err := e.DB.GetOperation(ctx, op.ID)
-			if err != nil || next.Version != op.Version {
-				return err == nil
-			}
-		}
-	}
-}
-
-// Long transfers observe operator actions promptly and retain a periodic
-// revision check for activity committed outside the in-process notifier.
-func (e *Engine) watchOperationRevision(ctx context.Context, op registry.Operation, cancel context.CancelCauseFunc) {
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		changed := e.DB.OperationChanges()
-		next, err := e.DB.GetOperation(ctx, op.ID)
-		if err == nil && next.Version != op.Version {
-			cancel(registry.ErrRevision)
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
 		case <-changed:
-		case <-ticker.C:
+			cancel(registry.ErrRevision)
 		}
+	}()
+	err = fn(ctx)
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
 	}
+	return err
 }

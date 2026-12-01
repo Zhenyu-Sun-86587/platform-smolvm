@@ -226,7 +226,7 @@ func (j *Job) submitSystemLaunch(ctx context.Context, launcher rt.NativeLauncher
 			return j.fail(ctx, refusal)
 		}
 	}
-	return j.awaitStage(ctx, "worker_launch", "")
+	return j.awaitSubmission(ctx, "worker_launch", err)
 }
 
 func (j *Job) reconcileSystemLaunch(ctx context.Context, launcher rt.NativeLauncher) error {

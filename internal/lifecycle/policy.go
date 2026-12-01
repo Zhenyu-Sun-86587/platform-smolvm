@@ -173,34 +173,30 @@ func (e *Engine) ApplyMachinePolicy(ctx context.Context, b registry.Binding, cli
 			AND EXISTS(SELECT 1 FROM machines WHERE id=? AND current_binding_id=?)`, err.Error(), b.MachineID, p.DesiredRevision, b.MachineID, b.ID)
 		return p, err
 	}
-	tx, err := e.DB.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return p, err
-	}
-	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE machine_lifecycle_policies SET applied_revision=?,applied_json=?,last_error=NULL WHERE machine_id=? AND desired_revision=?
+	err = e.DB.Write(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE machine_lifecycle_policies SET applied_revision=?,applied_json=?,last_error=NULL WHERE machine_id=? AND desired_revision=?
         AND EXISTS(SELECT 1 FROM machines WHERE id=? AND current_binding_id=?)`, p.DesiredRevision, raw, b.MachineID, p.DesiredRevision, b.MachineID, b.ID)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return registry.ErrRevision
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE machines SET keep_running=?,idle_policy_json=json_object('enabled',json(?),'timeout_seconds',?) WHERE id=?`,
+			p.Desired.KeepRunning, fmt.Sprint(p.Desired.AutoHibernate), p.Desired.HibernateAfter, b.MachineID); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE lifecycle_policy_application_targets SET state='applied' WHERE state='pending' AND machine_id=? AND binding_id=? AND policy_revision=?", b.MachineID, b.ID, p.DesiredRevision); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE lifecycle_deliveries SET delivered_at=? WHERE id=?", time.Now().UnixMilli(), key)
+		return err
+	})
 	if err != nil {
-		return p, err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return p, err
-	}
-	if n != 1 {
-		return p, registry.ErrRevision
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE machines SET keep_running=?,idle_policy_json=json_object('enabled',json(?),'timeout_seconds',?) WHERE id=?`,
-		p.Desired.KeepRunning, fmt.Sprint(p.Desired.AutoHibernate), p.Desired.HibernateAfter, b.MachineID); err != nil {
-		return p, err
-	}
-	if _, err = tx.ExecContext(ctx, "UPDATE lifecycle_policy_application_targets SET state='applied' WHERE state='pending' AND machine_id=? AND binding_id=? AND policy_revision=?", b.MachineID, b.ID, p.DesiredRevision); err != nil {
-		return p, err
-	}
-	if _, err = tx.ExecContext(ctx, "UPDATE lifecycle_deliveries SET delivered_at=? WHERE id=?", time.Now().UnixMilli(), key); err != nil {
-		return p, err
-	}
-	if err = tx.Commit(); err != nil {
 		return p, err
 	}
 	return e.DB.LifecyclePolicy(ctx, b.MachineID)
@@ -242,41 +238,39 @@ func (e *Engine) ObservePolicy(ctx context.Context, b registry.Binding, client p
 	if err = client.Lifecycle(ctx, "QueryLifecycleEvents", "", WorkerExecution(b), map[string]int64{"after": cursor}, &page); err != nil {
 		return st, err
 	}
-	tx, err := e.DB.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return st, err
-	}
-	defer tx.Rollback()
-	var binding string
-	if err = tx.QueryRowContext(ctx, "SELECT coalesce(current_binding_id,'') FROM machines WHERE id=?", b.MachineID).Scan(&binding); err != nil {
-		return st, err
-	}
-	if binding != b.ID {
-		return st, registry.ErrGeneration
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE machine_lifecycle_policies SET worker_status=? WHERE machine_id=? AND
+	err = e.DB.Write(ctx, func(tx *sql.Tx) error {
+		var binding string
+		if err = tx.QueryRowContext(ctx, "SELECT coalesce(current_binding_id,'') FROM machines WHERE id=?", b.MachineID).Scan(&binding); err != nil {
+			return err
+		}
+		if binding != b.ID {
+			return registry.ErrGeneration
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE machine_lifecycle_policies SET worker_status=? WHERE machine_id=? AND
 		COALESCE((SELECT worker_revision FROM worker_policy_overlays WHERE binding_id=?),applied_revision)=?`,
-		string(raw), b.MachineID, b.ID, st.Applied); err != nil {
-		return st, err
-	}
-	var latest int64
-	if err = tx.QueryRowContext(ctx, "SELECT coalesce((SELECT seq FROM lifecycle_outbox_cursors WHERE machine_id=?),0)", b.MachineID).Scan(&latest); err != nil {
-		return st, err
-	}
-	for _, event := range page.Events {
-		if event.Seq <= latest {
-			continue
+			string(raw), b.MachineID, b.ID, st.Applied); err != nil {
+			return err
 		}
-		resource := registry.ResourceEvent{Kind: "machine", ID: b.MachineID, Name: "lifecycle." + event.Kind + "." + event.Stage, Audience: "read"}
-		if err = registry.AppendResourceEvent(ctx, tx, "machine", b.MachineID, "", resource, JSON(event), false); err != nil {
-			return st, err
+		var latest int64
+		if err = tx.QueryRowContext(ctx, "SELECT coalesce((SELECT seq FROM lifecycle_outbox_cursors WHERE machine_id=?),0)", b.MachineID).Scan(&latest); err != nil {
+			return err
 		}
-		latest = event.Seq
-	}
-	if latest > cursor {
-		if _, err = tx.ExecContext(ctx, "INSERT INTO lifecycle_outbox_cursors(machine_id,seq)VALUES(?,?) ON CONFLICT(machine_id) DO UPDATE SET seq=max(seq,excluded.seq)", b.MachineID, latest); err != nil {
-			return st, err
+		for _, event := range page.Events {
+			if event.Seq <= latest {
+				continue
+			}
+			resource := registry.ResourceEvent{Kind: "machine", ID: b.MachineID, Name: "lifecycle." + event.Kind + "." + event.Stage, Audience: "read"}
+			if err = registry.AppendResourceEvent(ctx, tx, "machine", b.MachineID, "", resource, JSON(event), false); err != nil {
+				return err
+			}
+			latest = event.Seq
 		}
-	}
-	return st, tx.Commit()
+		if latest > cursor {
+			if _, err = tx.ExecContext(ctx, "INSERT INTO lifecycle_outbox_cursors(machine_id,seq)VALUES(?,?) ON CONFLICT(machine_id) DO UPDATE SET seq=max(seq,excluded.seq)", b.MachineID, latest); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return st, err
 }

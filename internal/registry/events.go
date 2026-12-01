@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	rt "sandbox-platform/internal/runtime"
 )
@@ -91,7 +94,7 @@ func appendMachineEvent(ctx context.Context, tx *sql.Tx, machineID, operationID 
 func appendOperationEvent(ctx context.Context, tx *sql.Tx, op Operation) error {
 	payload := map[string]any{
 		"operation_id": op.ID, "kind": op.Kind, "state": op.State,
-		"stage": op.Stage, "effect": op.Effect, "binding_generation": op.BindingGeneration, "revision": op.Version,
+		"stage": op.Stage, "effect": op.Effect, "binding_generation": op.BindingGeneration, "revision": op.Version, "source_lock_released": op.SourceLockReleased,
 	}
 	if op.Kind == rt.VolumeOperation && op.MachineID == "" && op.PrincipalID != "" {
 		raw, err := json.Marshal(payload)
@@ -145,22 +148,16 @@ func (s *Store) Events(ctx context.Context, cursor string, limit int) ([]Event, 
 		}
 	}
 
-	rows, err := tx.QueryContext(ctx, `SELECT seq, type, COALESCE(machine_id, ''), COALESCE(operation_id, ''),
+	events, err := queryRows(ctx, tx, `SELECT seq, type, COALESCE(machine_id, ''), COALESCE(operation_id, ''),
 		payload_json,created_at,resource_kind,resource_id,event_name,schema_version,audience,COALESCE(audience_owner,'')
 		FROM events WHERE control_epoch = ? AND seq > ? AND created_at >= ?
-		ORDER BY seq LIMIT ?`, control.ControlEpoch, seq, threshold, limit)
-	if err != nil {
-		return nil, "", err
-	}
-	defer rows.Close()
-	events := []Event{}
-	for rows.Next() {
+		ORDER BY seq LIMIT ?`, func(row scanner) (Event, error) {
 		var event Event
 		var payload string
 		var created int64
-		if err := rows.Scan(&event.Seq, &event.Type, &event.MachineID, &event.OperationID, &payload, &created,
+		if err := row.Scan(&event.Seq, &event.Type, &event.MachineID, &event.OperationID, &payload, &created,
 			&event.ResourceKind, &event.ResourceID, &event.Name, &event.SchemaVersion, &event.Audience, &event.AudienceOwner); err != nil {
-			return nil, "", err
+			return event, err
 		}
 		if event.Audience == "legacy" {
 			event.ResourceKind, event.Name = event.Type, event.Type+".updated"
@@ -175,11 +172,63 @@ func (s *Store) Events(ctx context.Context, cursor string, limit int) ([]Event, 
 		event.ID = eventID(event.ControlEpoch, event.Seq)
 		event.Payload = json.RawMessage(payload)
 		event.CreatedAt = time.UnixMilli(created).UTC()
-		events = append(events, event)
 		seq = event.Seq
-	}
-	if err := rows.Err(); err != nil {
+		return event, nil
+	}, control.ControlEpoch, seq, threshold, limit)
+	if err != nil {
 		return nil, "", err
 	}
+	if events == nil {
+		events = []Event{}
+	}
 	return events, eventID(control.ControlEpoch, seq), tx.Commit()
+}
+
+// Commit publishes the existing event rows appended by this IMMEDIATE writer.
+// The cursor advances only after SQLite accepts the transaction.
+func (s *Store) Commit(ctx context.Context, tx *sql.Tx) error {
+	s.commitMu.Lock()
+	defer s.commitMu.Unlock()
+	last := s.eventSeq
+	events, err := queryRows(ctx, tx, `SELECT seq,type,COALESCE(machine_id,''),CASE WHEN event_name='operation.stage_changed' THEN CAST(payload_json AS blob) ELSE X'' END FROM events WHERE seq>? ORDER BY seq`, func(row scanner) (Event, error) {
+		var ev Event
+		err := row.Scan(&last, &ev.Type, &ev.MachineID, &ev.Payload)
+		return ev, err
+	}, last)
+	if err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	var stamp unix.Timespec
+	clockErr := unix.ClockGettime(unix.CLOCK_MONOTONIC, &stamp)
+	if len(events) == 0 {
+		return nil
+	}
+	s.eventSeq = last
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.signal("events")
+	for _, ev := range events {
+		s.signal(ev.MachineID)
+		if ev.Type == "maintenance" {
+			s.signal("capacity")
+		}
+		var op Operation
+		if len(ev.Payload) == 0 || json.Unmarshal(ev.Payload, &op) != nil || op.ID == "" {
+			continue
+		}
+		s.signal(op.ID)
+		if op.Terminal() || op.SourceLockReleased {
+			s.signal("capacity")
+		}
+		if op.Terminal() && clockErr == nil {
+			slog.Info("operation committed", "operation_id", op.ID, "revision", op.Version, "monotonic_ns", stamp.Nano())
+		}
+		if s.onOperation != nil {
+			s.onOperation(op.ID)
+		}
+	}
+	return nil
 }

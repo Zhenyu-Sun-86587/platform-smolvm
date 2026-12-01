@@ -45,7 +45,7 @@ func (s *Store) PinWorkerJournal(ctx context.Context, a nodeproto.Authority, nod
 		}, true); err != nil {
 			return err
 		}
-		if err := tx.Commit(); err != nil {
+		if err := s.Commit(ctx, tx); err != nil {
 			return err
 		}
 		return fmt.Errorf("%w: Worker journal differs from its pinned identity", ErrWorkerIdentityConflict)
@@ -82,7 +82,7 @@ func (s *Store) PinWorkerJournal(ctx context.Context, a nodeproto.Authority, nod
 		a.WorkerID, a.WorkerID, node.NodeSession); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.Commit(ctx, tx)
 }
 
 // WorkerNodeIdentity reads the last reconciled identity for ordinary requests,

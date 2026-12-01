@@ -57,7 +57,7 @@ func (a *Adapter) GuestCapabilities(ctx context.Context, ref rt.ExecutionRef) ([
 		Protocol     int      `json:"protocol"`
 		Capabilities []string `json:"capabilities"`
 	}
-	if err := a.guestRequest(ctx, ref, "ping", struct{}{}, &reply, 5*time.Second); err != nil {
+	if err := a.guestRequest(ctx, ref, "ping", struct{}{}, &reply, 30*time.Second); err != nil {
 		return nil, err
 	}
 	if reply.Protocol != 1 {

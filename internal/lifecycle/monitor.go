@@ -34,6 +34,11 @@ func (e *Engine) monitor(ctx context.Context) {
 	}
 }
 func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
+	observe := func(binding string, o registry.Observation) error {
+		o.FreshFor = time.Duration(e.Config.Lifecycle.StatusStale) * time.Second
+		return e.DB.ObserveMachine(ctx, binding, o)
+	}
+
 	ctl, err := e.DB.Control(ctx)
 	if err != nil || ctl.Maintenance {
 		return
@@ -79,7 +84,7 @@ func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
 						status.Instance == b.RuntimeInstanceObjectID && status.Epoch == b.ExecutionEpoch &&
 						status.Incarnation == "" && b.LastCaptureID != "" && status.StatePoint == b.LastCaptureID
 					if stopped || saved {
-						_ = e.DB.ObserveMachine(ctx, b.ID, registry.Observation{
+						_ = observe(b.ID, registry.Observation{
 							ExpectedExecutionEpoch: &b.ExecutionEpoch, ExpectedPowerState: b.PowerState,
 							ExpectedCaptureID: b.LastCaptureID,
 						})
@@ -101,11 +106,11 @@ func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
 		}
 		o, err := adapter.Observe(ctx, b.RuntimeName)
 		if err != nil {
-			_ = e.DB.ObserveMachine(ctx, b.ID, registry.Observation{ObservedState: "unknown", Availability: "blocked", GuestManagementStatus: "unknown", ExpectedExecutionEpoch: expectedEpoch})
+			_ = observe(b.ID, registry.Observation{ObservedState: "unknown", Availability: "blocked", GuestManagementStatus: "unknown", ExpectedExecutionEpoch: expectedEpoch})
 			continue
 		}
 		if o.Labels["platform.binding"] != b.ID {
-			_ = e.DB.ObserveMachine(ctx, b.ID, registry.Observation{ObservedState: "unknown", Availability: "blocked", ExpectedExecutionEpoch: expectedEpoch})
+			_ = observe(b.ID, registry.Observation{ObservedState: "unknown", Availability: "blocked", ExpectedExecutionEpoch: expectedEpoch})
 			continue
 		}
 		if custom {
@@ -120,7 +125,7 @@ func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
 			if o.Identity.Complete() {
 				x.WorkloadError = o.WorkloadError
 			}
-			_ = e.DB.ObserveMachine(ctx, b.ID, x)
+			_ = observe(b.ID, x)
 			continue
 		}
 		var uncertainty string
@@ -169,7 +174,7 @@ func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
 		if x.GuestManagementStatus == "ready" {
 			e.refreshSSH(ctx, m, &x)
 		}
-		if err = e.DB.ObserveMachine(ctx, b.ID, x); err != nil {
+		if err = observe(b.ID, x); err != nil {
 			continue
 		}
 		if time.Since(started) < time.Duration(e.Config.Lifecycle.StartupGuard)*time.Second || !idleAllowed || m.KeepRunning || m.LastUserActivityAt == nil || strings.Contains(strings.ToLower(o.StateReason), "pressure") {

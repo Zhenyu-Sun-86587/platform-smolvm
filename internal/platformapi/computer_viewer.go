@@ -274,28 +274,22 @@ func (s *Server) deliverDesktopRenewal(ctx context.Context, renew desktopRenewal
 		return desktopEnded()
 	}
 	intent.plan.ExpiresAt = ack.Expires
-	tx, err := s.DB.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := desktopValid(ctx, tx, intent.id); err != nil {
-		return err
-	}
-	update, err := tx.ExecContext(ctx, `UPDATE leases SET expires_at=?,worker_revision=?,revision=revision+1
+	return s.DB.Write(ctx, func(tx *sql.Tx) error {
+		if err := desktopValid(ctx, tx, intent.id); err != nil {
+			return err
+		}
+		update, err := tx.ExecContext(ctx, `UPDATE leases SET expires_at=?,worker_revision=?,revision=revision+1
 		WHERE id=? AND worker_revision=? AND state='active'`, ack.Expires, ack.Revision, intent.lease, renew.WorkerRevision)
-	if err != nil {
-		return err
-	}
-	if rows, err := update.RowsAffected(); err != nil || rows != 1 {
-		return fmt.Errorf("%w: desktop lease revision changed", registry.ErrRevision)
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE lifecycle_lease_intents SET request_json=?,receipt_json=? WHERE id=?",
-		string(lifecycle.JSON(intent.plan)), string(lifecycle.JSON(ack)), intent.id); err != nil {
-		return err
-	}
-	if err := registry.AppendEvent(ctx, tx, "lease", intent.machine, "", map[string]string{"lease_id": intent.lease, "state": "active"}, false); err != nil {
-		return err
-	}
-	return tx.Commit()
+		if err != nil {
+			return err
+		}
+		if rows, err := update.RowsAffected(); err != nil || rows != 1 {
+			return fmt.Errorf("%w: desktop lease revision changed", registry.ErrRevision)
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE lifecycle_lease_intents SET request_json=?,receipt_json=? WHERE id=?",
+			string(lifecycle.JSON(intent.plan)), string(lifecycle.JSON(ack)), intent.id); err != nil {
+			return err
+		}
+		return registry.AppendEvent(ctx, tx, "lease", intent.machine, "", map[string]string{"lease_id": intent.lease, "state": "active"}, false)
+	})
 }

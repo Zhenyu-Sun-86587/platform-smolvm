@@ -174,7 +174,7 @@ func (s *Server) upgradeDesktop(ctx context.Context, id string, binding registry
 	if binding.PowerState == registry.PowerHibernated || binding.PowerState == registry.PowerStopped {
 		return desktopEnded()
 	}
-	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+	if err := s.DB.Write(ctx, func(tx *sql.Tx) error {
 		if err := desktopValid(ctx, tx, id); err != nil {
 			return err
 		}
@@ -362,7 +362,7 @@ func (s *Server) driveDesktopIntent(ctx context.Context, id string, p auth.Princ
 }
 
 func (s *Server) markDesktopSent(ctx context.Context, intent *desktopLeaseIntent, scope workerclient.Execution) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.DB.Write(ctx, func(tx *sql.Tx) error {
 		binding, err := intent.target(ctx, tx)
 		if err != nil {
 			return err
@@ -383,7 +383,7 @@ func (s *Server) markDesktopSent(ctx context.Context, intent *desktopLeaseIntent
 
 func (s *Server) publishDesktopProtection(ctx context.Context, intent desktopLeaseIntent, ack desktopProtection, token []byte) error {
 	var replaced []string
-	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+	if err := s.DB.Write(ctx, func(tx *sql.Tx) error {
 		if _, err := intent.target(ctx, tx); err != nil {
 			return err
 		}

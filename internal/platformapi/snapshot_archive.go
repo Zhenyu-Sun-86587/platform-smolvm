@@ -78,13 +78,14 @@ func (s *Server) transferSnapshot(ctx context.Context, j *lifecycle.Job) error {
 		}); err != nil {
 			return err
 		}
-		copyCtx, stop := context.WithCancel(ctx)
-		go s.watchSnapshotTransfer(copyCtx, stop, attempt)
-		commit, err := s.copySnapshotClosure(copyCtx, item, attempt)
-		watchErr := copyCtx.Err()
-		stop()
-		if watchErr != nil || errors.Is(err, registry.ErrOperationState) {
-			return errors.Join(watchErr, err)
+		var commit storage.Commit
+		err = s.WithOperationRevision(ctx, j.Op.ID, j.Op.Version, func(call context.Context) error {
+			var err error
+			commit, err = s.copySnapshotClosure(call, item, attempt)
+			return err
+		})
+		if ctx.Err() != nil || errors.Is(err, registry.ErrRevision) || errors.Is(err, registry.ErrOperationState) {
+			return err
 		}
 		if err != nil {
 			code := transferFailure(err)
@@ -111,23 +112,6 @@ func (s *Server) transferSnapshot(ctx context.Context, j *lifecycle.Job) error {
 		return err
 	}
 	return s.settleSnapshotTransfer(ctx, j, item, attempt)
-}
-
-func (s *Server) watchSnapshotTransfer(ctx context.Context, cancel context.CancelFunc, attempt snapshots.Transfer) {
-	tick := time.NewTicker(250 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-			current, err := s.Snapshots.Transfer(ctx, attempt.ID)
-			if err == nil && (current.Attempt != attempt.Attempt || current.State != "running") {
-				cancel()
-				return
-			}
-		}
-	}
 }
 
 func (s *Server) settleSnapshotTransfer(ctx context.Context, j *lifecycle.Job, item snapshots.Snapshot, attempt snapshots.Transfer) error {

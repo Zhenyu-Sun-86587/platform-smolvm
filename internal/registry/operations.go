@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -45,9 +44,20 @@ func scanOperation(row scanner) (Operation, error) {
 }
 
 func readOperation(ctx context.Context, q queryer, id string) (Operation, error) {
-	op, err := scanOperation(q.QueryRowContext(ctx, "SELECT "+operationColumns+" FROM operations WHERE id = ?", id))
-	if err != nil || !rt.IsNativeFork(op.Kind) {
+	return readSelectedOperation(ctx, q, "?", id)
+}
+
+func readSelectedOperation(ctx context.Context, q queryer, selector string, args ...any) (Operation, error) {
+	op, err := scanOperation(q.QueryRowContext(ctx, "SELECT "+operationColumns+" FROM operations WHERE id=("+selector+")", args...))
+	if err != nil {
 		return op, err
+	}
+	return loadChildren(ctx, q, op)
+}
+
+func loadChildren(ctx context.Context, q queryer, op Operation) (Operation, error) {
+	if !rt.IsNativeFork(op.Kind) {
+		return op, nil
 	}
 	children, err := queryRows(ctx, q, `SELECT c.ordinal, b.machine_id, c.binding_id, c.state,
 		COALESCE(c.resource_independence, ''), COALESCE(c.error_code, ''), c.resource_proof_json, c.attempt, b.worker_id
@@ -69,21 +79,35 @@ func readOperation(ctx context.Context, q queryer, id string) (Operation, error)
 	return op, nil
 }
 
-func (s *Store) GetOperation(ctx context.Context, id string) (op Operation, err error) {
-	err = s.withReadTx(ctx, func(tx *sql.Tx) error {
-		op, err = readOperation(ctx, tx, id)
-		return err
-	})
-	return op, err
+func (s *Store) GetOperation(ctx context.Context, id string) (Operation, error) {
+	return s.selectedOperation(ctx, "?", id)
 }
 
 func (s *Store) GetOperationTx(ctx context.Context, tx *sql.Tx, id string) (Operation, error) {
 	return readOperation(ctx, tx, id)
 }
 
+func (s *Store) ListOperations(ctx context.Context, kind string, visible func(string) bool) ([]Operation, error) {
+	var items []Operation
+	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		all, err := queryRows(ctx, tx, "SELECT "+operationColumns+" FROM operations WHERE (?='' OR kind IN (?,?)) ORDER BY created_at DESC,id", scanOperation, kind, kind, rt.VMRestore)
+		for _, op := range all {
+			if visible(op.MachineID) {
+				value, err := loadChildren(ctx, tx, op)
+				if err != nil {
+					return err
+				}
+				items = append(items, value)
+			}
+		}
+		return err
+	})
+	return items, err
+}
+
 func (s *Store) ListPending(ctx context.Context) ([]Operation, error) {
 	return queryRows(ctx, s.reader, "SELECT "+operationColumns+
-		" FROM operations WHERE state IN ('queued', 'dispatching', 'observing', 'recovery_required') ORDER BY created_at, id",
+		" FROM operations WHERE state IN ('queued','dispatching','observing','recovery_required') OR (wake_pending=1 AND state='succeeded') ORDER BY created_at,id",
 		scanOperation)
 }
 
@@ -523,7 +547,7 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 	if err := appendOperationEvent(ctx, tx, op); err != nil {
 		return Operation{}, false, err
 	}
-	return op, false, s.commitOperation(tx, true)
+	return op, false, s.Commit(ctx, tx)
 }
 
 func checkMachineExpected(m Machine, revision, generation int64) error {
@@ -577,16 +601,7 @@ func allocateBinding(ctx context.Context, tx *sql.Tx, op *Operation, request str
 }
 
 func (s *Store) Transition(ctx context.Context, id string, r TransitionRequest) (Operation, error) {
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return Operation{}, err
-	}
-	defer tx.Rollback()
-	op, err := s.TransitionTx(ctx, tx, id, r)
-	if err != nil {
-		return Operation{}, err
-	}
-	return op, s.commitOperation(tx, op.Terminal())
+	return WriteResult(ctx, s, func(tx *sql.Tx) (Operation, error) { return s.TransitionTx(ctx, tx, id, r) })
 }
 
 func (s *Store) TransitionTx(ctx context.Context, tx *sql.Tx, id string, r TransitionRequest) (Operation, error) {
@@ -794,7 +809,8 @@ func checkDispatch(ctx context.Context, tx *sql.Tx, op Operation, request Transi
 	}
 	var count int
 	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM operations
-		WHERE heavy = 1 AND source_lock_released = 0 AND state IN ('dispatching', 'observing', 'recovery_required')`).Scan(&count)
+		WHERE heavy=1 AND source_lock_released=0 AND (state IN ('dispatching','observing','recovery_required') OR
+            (state='queued' AND (created_at,id)<(?,?)))`, op.CreatedAt.UnixMilli(), op.ID).Scan(&count)
 	if err != nil {
 		return err
 	}
@@ -805,25 +821,17 @@ func checkDispatch(ctx context.Context, tx *sql.Tx, op Operation, request Transi
 }
 
 func verifyOperationLocks(ctx context.Context, tx *sql.Tx, op Operation) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT l.machine_id, l.expected_generation, m.binding_generation
-		FROM operation_locks l JOIN machines m ON m.id = l.machine_id WHERE l.operation_id = ? ORDER BY l.machine_id`, op.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var machines []string
-	for rows.Next() {
-		var machineID string
+	machines, err := queryRows(ctx, tx, `SELECT l.machine_id, l.expected_generation, m.binding_generation
+		FROM operation_locks l JOIN machines m ON m.id = l.machine_id WHERE l.operation_id = ? ORDER BY l.machine_id`, func(row scanner) (string, error) {
+		var id string
 		var expected, actual int64
-		if err := rows.Scan(&machineID, &expected, &actual); err != nil {
-			return nil, err
+		err := row.Scan(&id, &expected, &actual)
+		if err == nil && expected != actual {
+			err = ErrGeneration
 		}
-		if expected != actual {
-			return nil, ErrGeneration
-		}
-		machines = append(machines, machineID)
-	}
-	if err := rows.Err(); err != nil {
+		return id, err
+	}, op.ID)
+	if err != nil {
 		return nil, err
 	}
 	if (op.MachineID != "" && !op.SourceLockReleased && !slices.Contains(machines, op.MachineID)) ||
@@ -865,14 +873,17 @@ func (s *Store) Cancel(ctx context.Context, id string) (Operation, error) {
 	return s.Transition(ctx, id, TransitionRequest{State: Cancelled, Stage: "completed", Effect: EffectNone})
 }
 
-// ActiveOperation reads the durable owner of a machine mutation lock.
+// selectedOperation resolves the visible ID and its child receipts in one snapshot.
+func (s *Store) selectedOperation(ctx context.Context, query string, args ...any) (op Operation, err error) {
+	err = s.withReadTx(ctx, func(tx *sql.Tx) error {
+		op, err = readSelectedOperation(ctx, tx, query, args...)
+		return err
+	})
+	return
+}
+
 func (s *Store) ActiveOperation(ctx context.Context, machineID string) (Operation, error) {
-	var id string
-	err := s.reader.QueryRowContext(ctx, "SELECT operation_id FROM operation_locks WHERE machine_id = ?", machineID).Scan(&id)
-	if err != nil {
-		return Operation{}, notFound(err)
-	}
-	return readOperation(ctx, s.reader, id)
+	return s.selectedOperation(ctx, "SELECT operation_id FROM operation_locks WHERE machine_id=?", machineID)
 }
 
 // HeavyInFlight reports dispatched heavy operations whose effects remain in
@@ -883,5 +894,3 @@ func (s *Store) HeavyInFlight(ctx context.Context) (int, error) {
 		WHERE heavy = 1 AND source_lock_released = 0 AND state IN ('dispatching', 'observing', 'recovery_required')`).Scan(&count)
 	return count, err
 }
-
-var _ = errors.Is

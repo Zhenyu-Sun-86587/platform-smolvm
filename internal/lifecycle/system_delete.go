@@ -130,10 +130,7 @@ func (j *Job) driveSystemRetirement(ctx context.Context, routeError error) error
 	}
 	switch receipt.Phase {
 	case "NEW":
-		if j.Op.State == registry.Observing && j.Op.Stage == "worker_retirement" && j.Op.Effect == registry.EffectUnknown {
-			return nil
-		}
-		return j.transition(ctx, registry.TransitionRequest{State: registry.Observing, Stage: "worker_retirement", Effect: registry.EffectUnknown})
+		return j.awaitNativeRevision(ctx, receipt, j.awaitStage(ctx, "worker_retirement", ""))
 	case "COMPLETED":
 		return j.finishDelete(ctx, &receipt)
 	default:

@@ -3,6 +3,7 @@ package platformapi
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -79,7 +80,7 @@ func newTestAPIServer(t *testing.T) (*Server, *registry.Store, auth.Principal, s
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := tx.Commit(); err != nil {
+	if err := db.Commit(context.Background(), tx); err != nil {
 		t.Fatal(err)
 	}
 	return s, db, p, token
@@ -96,7 +97,7 @@ func issueScopedToken(t *testing.T, s *Server, db *registry.Store, p auth.Princi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := tx.Commit(); err != nil {
+	if err := db.Commit(context.Background(), tx); err != nil {
 		t.Fatal(err)
 	}
 	return tok
@@ -112,7 +113,7 @@ func appendTestEvent(t *testing.T, db *registry.Store, kind, machineID, opID str
 	if err := registry.AppendEvent(context.Background(), tx, kind, machineID, opID, payload, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := tx.Commit(); err != nil {
+	if err := db.Commit(context.Background(), tx); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -207,6 +208,34 @@ func TestEventsSSEStreamsLiveAndReplaysLastEventID(t *testing.T) {
 	_ = resp2.Body.Close()
 	if len(replayed) != 1 || replayed[0].id != liveFrame.id {
 		t.Fatalf("Last-Event-ID replay got %+v, want only frame id %s", replayed, liveFrame.id)
+	}
+
+	// A disconnected reader drains more than a full page from its durable cursor
+	// without requiring another writer to wake the last partial page.
+	if err := db.Write(t.Context(), func(tx *sql.Tx) error {
+		for n := range 205 {
+			if err := registry.AppendEvent(t.Context(), tx, "machine", "m_222222222222", "", map[string]int{"replay_item": n}, false); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	replayCtx, closeReplay := context.WithTimeout(t.Context(), 5*time.Second)
+	defer closeReplay()
+	reconnect, _ := http.NewRequestWithContext(replayCtx, http.MethodGet, ts.URL+"/v1/events", nil)
+	reconnect.Header.Set("Authorization", "Bearer "+manageToken)
+	reconnect.Header.Set("Last-Event-ID", liveFrame.id)
+	long, err := ts.Client().Do(reconnect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backlog := readSSEUntil(t, long.Body, func(f sseFrame) bool { return strings.Contains(f.data, `"replay_item":204`) })
+	closeReplay()
+	long.Body.Close()
+	if len(backlog) != 205 {
+		t.Fatalf("cursor replay drained %d of 205 rows", len(backlog))
 	}
 
 	// 4. Machine-scoped read token sees only its machine's events (never m2 or admin auth).

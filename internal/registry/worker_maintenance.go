@@ -183,7 +183,7 @@ func (s *Store) GetWorkerMaintenance(ctx context.Context, worker string) (state 
 }
 
 func (s *Store) SetWorkerMaintenance(ctx context.Context, worker string, expectedRevision int64, mode, reason string) (state WorkerMaintenance, err error) {
-	err = s.withTx(ctx, func(tx *sql.Tx) error {
+	err = s.Write(ctx, func(tx *sql.Tx) error {
 		state, err = s.SetWorkerMaintenanceTx(ctx, tx, worker, expectedRevision, mode, reason)
 		return err
 	})
@@ -283,60 +283,60 @@ func (s *Store) RecordWorkerMaintenanceEvidence(ctx context.Context, worker stri
 			return WorkerMaintenance{}, ErrInvalid
 		}
 	}
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return WorkerMaintenance{}, err
-	}
-	defer tx.Rollback()
-	state, _, err := readWorkerMaintenance(ctx, tx, worker)
-	if err != nil {
-		return state, err
-	}
-	if state.Revision != expectedRevision || proof.GateMode != state.Mode {
-		return state, ErrRevision
-	}
-	if state.Phase == state.Mode && !oneOf(state.Mode, "cordoned", "draining") {
-		return state, ErrOperationState
-	}
-	control, err := readControl(ctx, tx)
-	if err != nil {
-		return state, err
-	}
-	sample, err := readWorkerSample(ctx, tx, worker)
-	if err != nil {
-		return state, err
-	}
-	if proof.ControlEpoch != control.ControlEpoch || proof.ControlEpoch != sample.ControlEpoch || sample.Session != proof.Session ||
-		sample.Sequence != proof.BudgetSequence || time.Since(sample.oldestAt) > placement.DefaultSampleAge {
-		return state, ErrStaleObservation
-	}
-	if state.Evidence != nil && state.Evidence.Session == proof.Session &&
-		(proof.GateRevision < state.Evidence.GateRevision || proof.BudgetSequence < state.Evidence.BudgetSequence) {
-		return state, ErrStaleObservation
-	}
-	state.Evidence = &proof
-	state.Blockers, err = workerMaintenanceBlockers(ctx, tx, state)
-	if err != nil {
-		return state, err
-	}
-	switch {
-	case state.Mode == "cordoned":
-		state.Phase = "cordoned"
-	case state.Mode == "draining" && len(state.Blockers) == 0:
-		state.Phase = "draining"
-	case state.Mode == "draining":
-		state.Phase = "draining_blocked"
-	case state.Mode == "active" && len(state.Blockers) == 0:
-		state.Phase = "active"
-	}
-	raw, err := json.Marshal(proof)
-	if err != nil {
-		return state, err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE worker_maintenance SET phase=?,evidence_json=?,revision=? WHERE worker_id=?`,
-		state.Phase, string(raw), expectedRevision, worker); err != nil {
-		return state, err
-	}
-	state.Coverage = proof.Coverage
-	return state, tx.Commit()
+	var state WorkerMaintenance
+	err := s.Write(ctx, func(tx *sql.Tx) error {
+		var err error
+		state, _, err = readWorkerMaintenance(ctx, tx, worker)
+		if err != nil {
+			return err
+		}
+		if state.Revision != expectedRevision || proof.GateMode != state.Mode {
+			return ErrRevision
+		}
+		if state.Phase == state.Mode && !oneOf(state.Mode, "cordoned", "draining") {
+			return ErrOperationState
+		}
+		control, err := readControl(ctx, tx)
+		if err != nil {
+			return err
+		}
+		sample, err := readWorkerSample(ctx, tx, worker)
+		if err != nil {
+			return err
+		}
+		if proof.ControlEpoch != control.ControlEpoch || proof.ControlEpoch != sample.ControlEpoch || sample.Session != proof.Session ||
+			sample.Sequence != proof.BudgetSequence || time.Since(sample.oldestAt) > placement.DefaultSampleAge {
+			return ErrStaleObservation
+		}
+		if state.Evidence != nil && state.Evidence.Session == proof.Session &&
+			(proof.GateRevision < state.Evidence.GateRevision || proof.BudgetSequence < state.Evidence.BudgetSequence) {
+			return ErrStaleObservation
+		}
+		state.Evidence = &proof
+		state.Blockers, err = workerMaintenanceBlockers(ctx, tx, state)
+		if err != nil {
+			return err
+		}
+		switch {
+		case state.Mode == "cordoned":
+			state.Phase = "cordoned"
+		case state.Mode == "draining" && len(state.Blockers) == 0:
+			state.Phase = "draining"
+		case state.Mode == "draining":
+			state.Phase = "draining_blocked"
+		case state.Mode == "active" && len(state.Blockers) == 0:
+			state.Phase = "active"
+		}
+		raw, err := json.Marshal(proof)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE worker_maintenance SET phase=?,evidence_json=?,revision=? WHERE worker_id=?`,
+			state.Phase, string(raw), expectedRevision, worker); err != nil {
+			return err
+		}
+		state.Coverage = proof.Coverage
+		return nil
+	})
+	return state, err
 }

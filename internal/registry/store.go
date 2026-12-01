@@ -26,53 +26,11 @@ type Store struct {
 	reader       *sql.DB
 	lock         *os.File
 
-	operationMu      sync.Mutex
-	operationChanged chan struct{}
-	pendingChanged   chan struct{}
-}
-
-// OperationChanges returns a one-shot hint that an operation committed. Take
-// the channel before reading the durable operation or machine to avoid missing
-// a commit between the read and the wait. Unrelated operations can wake it.
-func (s *Store) OperationChanges() <-chan struct{} {
-	s.operationMu.Lock()
-	defer s.operationMu.Unlock()
-	if s.operationChanged == nil {
-		s.operationChanged = make(chan struct{})
-	}
-	return s.operationChanged
-}
-
-// PendingOperationsChanged hints that a committed acceptance or user action
-// may have made a new operation runnable.
-func (s *Store) PendingOperationsChanged() <-chan struct{} {
-	s.operationMu.Lock()
-	defer s.operationMu.Unlock()
-	if s.pendingChanged == nil {
-		s.pendingChanged = make(chan struct{})
-	}
-	return s.pendingChanged
-}
-
-func (s *Store) signalOperationChange(enqueue bool) {
-	s.operationMu.Lock()
-	defer s.operationMu.Unlock()
-	if s.operationChanged != nil {
-		close(s.operationChanged)
-		s.operationChanged = nil
-	}
-	if enqueue && s.pendingChanged != nil {
-		close(s.pendingChanged)
-		s.pendingChanged = nil
-	}
-}
-
-func (s *Store) commitOperation(tx *sql.Tx, enqueue bool) error {
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	s.signalOperationChange(enqueue)
-	return nil
+	mu          sync.Mutex
+	topics      map[string]*topic
+	onOperation func(string)
+	commitMu    sync.Mutex
+	eventSeq    int64
 }
 
 // Open takes the installation's process-wide writer lock before migrating or
@@ -103,7 +61,7 @@ func Open(ctx context.Context, path string) (_ *Store, err error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{lock: lock}
+	s := &Store{lock: lock, topics: make(map[string]*topic)}
 	defer func() {
 		if err != nil {
 			_ = s.Close()
@@ -179,6 +137,9 @@ func Open(ctx context.Context, path string) (_ *Store, err error) {
 	s.reader.SetMaxOpenConns(4)
 	s.reader.SetMaxIdleConns(4)
 	if err = s.reader.PingContext(ctx); err != nil {
+		return nil, err
+	}
+	if err = s.reader.QueryRowContext(ctx, "SELECT COALESCE(MAX(seq),0) FROM events").Scan(&s.eventSeq); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -288,6 +249,7 @@ func (s *Store) migrate(ctx context.Context, marker string, hasMarker bool) (Con
 		{1048, "1048_warm_pool.sql"},
 		{1049, "1049_migration_stage_normalization.sql"},
 		{1050, "1050_access_wake_receipts.sql"},
+		{1051, "1051_machine_event_cursor.sql"},
 	}
 	latest := files[len(files)-1].version
 	known := current == 0
@@ -416,25 +378,21 @@ func (s *Store) BeginRecovery(ctx context.Context, reason string) (Control, erro
 	if err != nil {
 		return Control{}, err
 	}
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return Control{}, err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, "UPDATE meta SET control_epoch = ?, maintenance = 1, recovery_reason = ? WHERE id = 1", epoch, reason); err != nil {
-		return Control{}, err
-	}
-	if err := beginWorkerAuthorityRecovery(ctx, tx, epoch); err != nil {
-		return Control{}, err
-	}
-	if err := AppendEvent(ctx, tx, "maintenance", "", "", map[string]any{"maintenance": true, "recovery_reason": reason}, true); err != nil {
-		return Control{}, err
-	}
-	c, err := readControl(ctx, tx)
-	if err != nil {
-		return Control{}, err
-	}
-	return c, tx.Commit()
+	var c Control
+	err = s.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "UPDATE meta SET control_epoch = ?, maintenance = 1, recovery_reason = ? WHERE id = 1", epoch, reason); err != nil {
+			return err
+		}
+		if err := beginWorkerAuthorityRecovery(ctx, tx, epoch); err != nil {
+			return err
+		}
+		if err := AppendEvent(ctx, tx, "maintenance", "", "", map[string]any{"maintenance": true, "recovery_reason": reason}, true); err != nil {
+			return err
+		}
+		c, err = readControl(ctx, tx)
+		return err
+	})
+	return c, err
 }
 
 func newUUID() (string, error) {
@@ -478,7 +436,7 @@ func nullable(s string) any {
 	return s
 }
 
-func withDBTx(ctx context.Context, db *sql.DB, opts *sql.TxOptions, fn func(*sql.Tx) error) error {
+func (s *Store) withDBTx(ctx context.Context, db *sql.DB, opts *sql.TxOptions, fn func(*sql.Tx) error) error {
 	tx, err := db.BeginTx(ctx, opts)
 	if err != nil {
 		return err
@@ -487,15 +445,18 @@ func withDBTx(ctx context.Context, db *sql.DB, opts *sql.TxOptions, fn func(*sql
 	if err := fn(tx); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if opts != nil && opts.ReadOnly {
+		return tx.Commit()
+	}
+	return s.Commit(ctx, tx)
 }
 
-func (s *Store) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
-	return withDBTx(ctx, s.writer, nil, fn)
+func (s *Store) Write(ctx context.Context, fn func(*sql.Tx) error) error {
+	return s.withDBTx(ctx, s.writer, nil, fn)
 }
 
 func (s *Store) withReadTx(ctx context.Context, fn func(*sql.Tx) error) error {
-	return withDBTx(ctx, s.reader, &sql.TxOptions{ReadOnly: true}, fn)
+	return s.withDBTx(ctx, s.reader, &sql.TxOptions{ReadOnly: true}, fn)
 }
 
 func queryRows[T any](ctx context.Context, db queryer, query string, scan func(scanner) (T, error), args ...any) ([]T, error) {

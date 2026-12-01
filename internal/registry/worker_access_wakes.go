@@ -165,7 +165,7 @@ func (s *Store) RecordAccessWakeAdmission(ctx context.Context, check AccessWakeC
 	if !validAccessWakeReceipt(check, receipt) || confirmedThrough < 0 || sample.Sequence <= confirmedThrough {
 		return fmt.Errorf("%w: wake proof lacks matching admitted Restore or launch", ErrInvalid)
 	}
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
 		stored, err := scanAccessWakeCheck(tx.QueryRowContext(ctx, accessWakeCheckQuery(`h.id=? AND d.demand_id=? AND d.native_operation_id=?`),
 			check.HoldID, check.DemandID, check.OperationID))
 		if err != nil {
@@ -199,7 +199,7 @@ func (s *Store) RecordAccessWakeAdmission(ctx context.Context, check AccessWakeC
 // CloseAccessProtection tombstone receipt, which fences any delayed RequestWake
 // for this protection ID. One closed demand cannot release another's hold.
 func (s *Store) RecordAccessWakeClosedBeforeAdmission(ctx context.Context, demand, binding string) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE worker_access_wake_demands SET closed_before_admission=1
 			WHERE demand_id=? AND EXISTS(SELECT 1 FROM worker_access_wake_holds h
 				WHERE h.id=hold_id AND h.binding_id=? AND h.phase='unknown')
