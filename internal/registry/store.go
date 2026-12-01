@@ -251,6 +251,7 @@ func (s *Store) migrate(ctx context.Context, marker string, hasMarker bool) (Con
 		{1050, "1050_access_wake_receipts.sql"},
 		{1051, "1051_machine_event_cursor.sql"},
 		{1052, "1052_warm_pool_ready_proof.sql"},
+		{1053, "1053_warm_pool_children.sql"},
 	}
 	latest := files[len(files)-1].version
 	known := current == 0

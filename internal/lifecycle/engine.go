@@ -111,8 +111,7 @@ type Action struct {
 	CancelTasks        bool                `json:"cancel_tasks,omitempty"`
 }
 type Intent struct {
-	WarmFork          *warmForkIntent                 `json:"warm_fork,omitempty"`
-	WarmBypassed      bool                            `json:"warm_bypassed,omitempty"`
+	WarmFork          *warmChild                      `json:"warm_fork,omitempty"`
 	BootEnvironment   *bootEnvironmentIntent          `json:"boot_environment,omitempty"`
 	SelfStopped       bool                            `json:"guest_self_stop_confirmed,omitempty"`
 	SourceTaskBinding *tasks.Binding                  `json:"source_task_binding,omitempty"`
@@ -276,19 +275,19 @@ func (j *Job) transition(ctx context.Context, r registry.TransitionRequest) erro
 		return err
 	}
 	j.Op = op
-	if p, ok := ctx.Value(operationWaitKey{}).(*pendingOperation); ok && p.publish != nil {
-		probe := func(machine string, x *registry.Observation) {
-			if x != nil && x.Native != nil && x.Native.PowerState == registry.PowerRunning && x.GuestManagementStatus != "ready" {
-				p.publish(machine, x.Native.Execution)
-			}
-		}
-		probe(op.MachineID, r.Observation)
-		for _, child := range r.ForkChildren {
-			probe(op.Children[child.Ordinal].MachineID, child.Observation)
-		}
+	notifyPublished(ctx, op.MachineID, r.Observation)
+	for _, child := range r.ForkChildren {
+		notifyPublished(ctx, op.Children[child.Ordinal].MachineID, child.Observation)
 	}
 	return nil
 }
+func notifyPublished(ctx context.Context, machine string, x *registry.Observation) {
+	if p, ok := ctx.Value(operationWaitKey{}).(*pendingOperation); ok && p.publish != nil &&
+		x != nil && x.Native != nil && x.Native.PowerState == registry.PowerRunning && x.GuestManagementStatus != "ready" {
+		p.publish(machine, x.Native.Execution)
+	}
+}
+
 func (j *Job) Stage(ctx context.Context, stage, target string) error {
 	return j.StageApply(ctx, stage, target, nil)
 }

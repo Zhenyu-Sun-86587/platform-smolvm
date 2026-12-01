@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"strings"
@@ -75,10 +76,7 @@ func TestWarmClaimRecoveryDoesNotPublishOrReforkAnUnprovenChild(t *testing.T) {
 			fork := rt.ForkSubmission{OperationID: accepted.ID + "-warm", Kind: rt.IndependentFork, Expected: source.references["source"]}
 			fork.Parameters.Children = []string{b.RuntimeName}
 			fork.RequestDigest = nativeForkDigest(fork)
-			intent := warmForkIntent{Name: "private", Target: rt.LaunchBinding{InstanceID: "child-slot"}, Fork: fork}
-			if !strings.HasPrefix(tc, "legacy") {
-				intent.SourceVolumeID, intent.GoldenIdentity = "golden-root", strings.Repeat("1", 32)
-			}
+			intent := warmChild{Target: rt.LaunchBinding{InstanceID: "child-slot"}, Fork: fork}
 			if tc != "legacy_absent" {
 				r := worker.receipt(fork.OperationID, fork.Kind, fork.RequestDigest, fork.Expected.ExecutionEpoch, &fork.Expected.IncarnationID)
 				r.InstanceID = fork.Expected.InstanceID
@@ -99,7 +97,7 @@ func TestWarmClaimRecoveryDoesNotPublishOrReforkAnUnprovenChild(t *testing.T) {
 				if err := json.Unmarshal(j.Op.Dispatch, &j.Intent); err != nil {
 					t.Fatal(err)
 				}
-				if err := j.driveWarmCreate(ctx, worker); err != nil {
+				if err := j.reconcileLegacyWarmCreate(ctx, worker); err != nil {
 					t.Fatal(err)
 				}
 				j.Op, err = engine.DB.GetOperation(ctx, accepted.ID)
@@ -125,18 +123,22 @@ func TestWarmClaimRecoveryDoesNotPublishOrReforkAnUnprovenChild(t *testing.T) {
 	}
 }
 
-func TestWarmClaimRequiresCurrentTemplateInstallationAndSourceEpoch(t *testing.T) {
+func TestWarmClaimTransfersOnlyOneExactPrivateExecution(t *testing.T) {
 	ctx := t.Context()
 	engine, source, owner := nativeForkFixture(t, ctx)
-	op, _, err := engine.DB.Accept(ctx, registry.AcceptRequest{Kind: "create", PrincipalID: owner.PrincipalID, Epoch: owner.Epoch,
-		Key: "verified", Scope: "POST /v1/machines", Name: "verified", TemplateID: "t1", RuntimeInstanceID: source.route.InstanceID,
-		Request: JSON(Create{Name: "verified", TemplateID: "t1", Start: true}), AdmitRuntime: func(rt.BundleRoute, string) error { return nil }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := engine.DB.GetBinding(ctx, op.BindingID)
-	if err != nil {
-		t.Fatal(err)
+	var jobs []*Job
+	for _, name := range []string{"first", "second", "cancelled", "stale"} {
+		op, _, err := engine.DB.Accept(ctx, registry.AcceptRequest{Kind: "create", PrincipalID: owner.PrincipalID, Epoch: owner.Epoch,
+			Key: name, Scope: "POST /v1/machines", Name: name, TemplateID: "t1", RuntimeInstanceID: source.route.InstanceID,
+			Request: JSON(Create{Name: name, TemplateID: "t1", Start: true}), AdmitRuntime: func(rt.BundleRoute, string) error { return nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := engine.DB.GetBinding(ctx, op.BindingID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jobs = append(jobs, &Job{Engine: engine, Runtime: source, Op: op, Binding: b})
 	}
 	ctl, err := engine.DB.Control(ctx)
 	if err != nil {
@@ -146,43 +148,80 @@ func TestWarmClaimRequiresCurrentTemplateInstallationAndSourceEpoch(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := config.WarmPoolProfile{TemplateID: "t1", RuntimeInstanceID: source.route.InstanceID, CPUCount: 1, MemoryMiB: 512}
-	engine.Config.WarmPool = []config.WarmPoolProfile{p}
-	ready := warmReadyProof{ExecutionRef: source.references["source"], Profile: p, Image: tpl.ImageDigest,
+	b := jobs[0].Binding
+	profile := config.WarmPoolProfile{TemplateID: "t1", RuntimeInstanceID: source.route.InstanceID, CPUCount: 1, MemoryMiB: 512}
+	engine.Config.WarmPool = []config.WarmPoolProfile{profile}
+	golden := warmReadyProof{ExecutionRef: source.references["source"], Profile: profile, Image: tpl.ImageDigest,
 		Installation: ctl.InstallationID, RootVolumeID: "golden-volume", RootGeneration: "generation"}
-	launch := rt.LaunchSubmission{Expected: rt.LaunchBinding{InstanceID: ready.InstanceID, ExecutionEpoch: ready.ExecutionEpoch - 1}}
-	if _, err := engine.DB.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json,ready_incarnation,guest_machine_id)
-		VALUES('private',?,?,?,'11111111111111111111111111111111')`, string(JSON(b.BundleRoute())), string(JSON(launch)), ready.IncarnationID); err != nil {
+
+	privateName := "dfwchild-private"
+	ref := rt.ExecutionRef{InstanceID: "private-object", IncarnationID: "private-incarnation", ExecutionEpoch: 1}
+	child := warmChild{Target: rt.LaunchBinding{InstanceID: ref.InstanceID}, Fork: rt.ForkSubmission{OperationID: "warm_private"}}
+	child.Fork.Parameters.Children = []string{privateName}
+	observation := nativeObservation(b, ref, registry.PowerRunning, "")
+	observation.Native.VerifiedLaunch = true
+	child.Ready = &warmChildProof{OperationID: "private-child-op", Observation: observation, Native: *observation.Native, Identity: rt.GuestIdentity{MachineID: strings.Repeat("2", 32)}}
+	if _, err := engine.DB.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json,ready_incarnation,guest_machine_id,ready_proof,child_fork)
+		VALUES('private',?,'{}',?,'11111111111111111111111111111111',?,?)`,
+		string(JSON(b.BundleRoute())), ref.IncarnationID, string(JSON(golden)), string(JSON(child))); err != nil {
 		t.Fatal(err)
 	}
-	j := Job{Engine: engine, Runtime: source, Op: op, Binding: b}
 	request := Create{TemplateID: "t1", Start: true}
-	target := rt.LaunchBinding{InstanceID: "fresh-child"}
-	params := rt.LaunchParameters{CPUs: 1, MemoryMiB: 512, Disks: []rt.LaunchDisk{{GenerationID: "generation"}}}
-	for _, tc := range []string{"legacy_ready", "wrong_image", "old_installation", "replayed_epoch", "wrong_root", "current"} {
-		proof := ready
-		switch tc {
-		case "wrong_image":
-			proof.Image = "old-image"
-		case "old_installation":
-			proof.Installation = "old-installation"
-		case "replayed_epoch":
-			proof.ExecutionEpoch++
-		case "wrong_root":
-			proof.RootGeneration = "old-generation"
+	request.Resources.CPUs, request.Resources.Memory = 1, 512
+	if _, err := engine.DB.Cancel(ctx, jobs[2].Op.ID); err != nil {
+		t.Fatal(err)
+	}
+	if hit, err := jobs[2].claimWarmChild(ctx, request, "generation"); hit || !errors.Is(err, registry.ErrOperationState) {
+		t.Fatalf("cancelled claim hit=%t err=%v", hit, err)
+	}
+	if hit, err := jobs[3].claimWarmChild(ctx, request, "old-generation"); hit || err != nil {
+		t.Fatalf("stale claim hit=%t err=%v", hit, err)
+	}
+
+	type result struct {
+		hit bool
+		err error
+	}
+	results := make(chan result, 2)
+	// A new Engine reads the durable prepared child after a restart.
+	recovered := New(engine.DB, engine.runtimes, engine.Config)
+	for _, j := range jobs[:2] {
+		j.Engine = recovered
+		go func() {
+			hit, err := j.claimWarmChild(ctx, request, "generation")
+			results <- result{hit, err}
+		}()
+	}
+	hits := 0
+	for range 2 {
+		got := <-results
+		if got.err != nil {
+			t.Fatal(got.err)
 		}
-		if tc != "legacy_ready" {
-			if _, err := engine.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET ready_proof=? WHERE name='private'`, string(JSON(proof))); err != nil {
-				t.Fatal(err)
-			}
-		}
-		used, err := j.startWarmCreate(ctx, request, target, params)
-		if err != nil || used != (tc == "current") {
-			t.Fatalf("%s used=%t err=%v", tc, used, err)
+		if got.hit {
+			hits++
 		}
 	}
-	if j.Intent.WarmFork.Fork.Expected != ready.ExecutionRef || j.Intent.WarmFork.SourceVolumeID != ready.RootVolumeID {
-		t.Fatalf("source changed at admission: %#v", j.Intent.WarmFork)
+	if hits != 1 {
+		t.Fatalf("claimed %d times", hits)
+	}
+	for _, j := range jobs[:2] {
+		op, err := engine.DB.GetOperation(ctx, j.Op.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if op.State == registry.Succeeded {
+			binding, err := engine.DB.GetBinding(ctx, op.BindingID)
+			if err != nil || binding.RuntimeName != privateName || binding.ExecutionRef() != ref || binding.Status != "current" ||
+				op.RuntimeName != privateName || !strings.Contains(string(op.Result), child.Ready.OperationID) {
+				t.Fatalf("published a different execution: %+v %+v %v", op, binding, err)
+			}
+		} else if op.State != registry.Queued {
+			t.Fatalf("claim miss changed operation state: %+v", op)
+		}
+	}
+	if hit, err := jobs[3].claimWarmChild(ctx, request, "generation"); hit || err != nil {
+		t.Fatalf("restart replay hit=%t err=%v", hit, err)
 	}
 }
 
@@ -215,19 +254,27 @@ func TestGoldenPreparationUsesRootWorkdirOnTheScopedGuestStream(t *testing.T) {
 	read := func(want string) struct {
 		Command []string
 		Workdir string
-	} { t.Helper(); var frame struct {
-		Method  string
-		Session struct {
-			Command []string
-			Workdir string
+	} {
+		t.Helper()
+		var frame struct {
+			Method  string
+			Session struct {
+				Command []string
+				Workdir string
+			}
 		}
-	}; var n uint32; if err := binary.Read(agent, binary.BigEndian, &n); err != nil {
-		t.Fatal(err)
-	}; if err := json.NewDecoder(io.LimitReader(agent, int64(n))).Decode(&frame); err != nil {
-		t.Fatal(err)
-	}; if frame.Method != want {
-		t.Fatalf("method %q, want %q", frame.Method, want)
-	}; return frame.Session }
+		var n uint32
+		if err := binary.Read(agent, binary.BigEndian, &n); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.NewDecoder(io.LimitReader(agent, int64(n))).Decode(&frame); err != nil {
+			t.Fatal(err)
+		}
+		if frame.Method != want {
+			t.Fatalf("method %q, want %q", frame.Method, want)
+		}
+		return frame.Session
+	}
 	write := func(frame any) {
 		t.Helper()
 		body, err := json.Marshal(frame)
