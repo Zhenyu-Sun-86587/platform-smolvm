@@ -268,12 +268,8 @@ func (s *Server) collectSample(ctx context.Context, req nodeproto.SampleRequest,
 	if err != nil {
 		return reply, err
 	}
-	// The Node admits one placement-heavy operation at a time. The journal also
-	// charges unknown or in-flight command receipts until the native query settles.
+	// Platform charges the durable placement reservation against this slot.
 	sample.Budget.Capacity.HeavySlots = 1
-	if err = s.journal.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM commands WHERE refusal IS NULL AND (receipt IS NULL OR json_extract(receipt,'$.phase') NOT IN ('COMPLETED','ABORTED')))`).Scan(&sample.Budget.Allocated.HeavySlots); err != nil {
-		return reply, err
-	}
 	sample.Pressure, err = samplePressure(sample.Budget)
 	if err != nil {
 		return reply, err

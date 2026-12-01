@@ -2,10 +2,8 @@ package nodegateway
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -97,12 +95,11 @@ func (s *Server) applyVolume(ctx context.Context, scope nodeproto.Route, route R
 	if err != nil {
 		return noReceipt, err
 	}
-	backend, err := require[rt.NativeControl](route)
-	if err != nil {
-		return noReceipt, err
+	if in.Command.InstanceID != "" && !nodeproto.OwnsManagedInstance(scope.LocalInstanceID, in.Command.InstanceID) {
+		return noReceipt, rt.ErrInvalid
 	}
-	raw, err := json.Marshal(in)
-	if err != nil {
+	action := in.Command.Action
+	if err := s.state.allows(action == "create", action == "attach" || action == "grow"); err != nil {
 		return noReceipt, err
 	}
 	command, err := json.Marshal(in.Command)
@@ -110,52 +107,18 @@ func (s *Server) applyVolume(ctx context.Context, scope nodeproto.Route, route R
 		return noReceipt, err
 	}
 	id := in.OperationID
-	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
-	entry, send, err := s.journal.beginVolume(ctx, scope, in, digest)
-	if err != nil {
-		return noReceipt, err
-	}
-	if entry.Receipt != nil {
-		return *entry.Receipt, nil
-	}
-	if entry.Refusal != "" {
-		return noReceipt, nativeRefused(entry.Refusal)
-	}
-	if !send {
-		// Query the pinned native operation. Its catalog phase does not
-		// contain the original product volume receipt, which may be older
-		// than today's volume revision. Preserve Unknown without Apply.
-		_, _ = backend.QueryOperation(ctx, id)
-		return noReceipt, uncertain()
-	}
 	dispatch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 128*time.Second)
 	defer cancel()
 	out, err := control.ApplyVolume(dispatch, rt.VolumeMutation{
 		OperationID: id, RequestDigest: in.RequestDigest, VolumeID: in.VolumeID, OwnerID: in.OwnerID,
 		ExpectedRevision: in.ExpectedRevision, Command: command,
 	})
-	if err != nil {
-		var fault *rt.Error
-		proved := errors.As(err, &fault) && nodeproto.NativeRefusal(fault.NativeCode)
-		observed, queryErr := backend.QueryOperation(dispatch, id)
-		abortedStorage := proved && fault.NativeCode == "E_VOLUME_STORAGE_NOT_APPLIED" &&
-			queryErr == nil && volumeOperationMatches(scope, in, observed) && observed.Phase == "ABORTED"
-		if proved && (nativeNotFound(queryErr) || abortedStorage) {
-			if persistJournal(ctx, func(p context.Context) error { return s.journal.finishVolume(p, id, nil, fault.NativeCode) }) == nil {
-				return noReceipt, nativeRefused(fault.NativeCode)
-			}
-		}
-		return noReceipt, uncertain()
+	if code := refusalCode(err); code != "" {
+		return noReceipt, nativeRefused(code)
 	}
 	target := nodeproto.VolumeLookup{VolumeID: in.VolumeID, OwnerID: in.OwnerID}
-	if out.Schema != "VolumeOperation/1" || out.OperationID != id || !nodeproto.VolumeMatches(scope, target, out.Volume) ||
-		persistJournal(ctx, func(p context.Context) error { return s.journal.finishVolume(p, id, &out, "") }) != nil {
+	if err != nil || out.Schema != "VolumeOperation/1" || out.OperationID != id || !nodeproto.VolumeMatches(scope, target, out.Volume) {
 		return noReceipt, uncertain()
 	}
 	return out, nil
-}
-
-func volumeOperationMatches(scope nodeproto.Route, in nodeproto.VolumeMutation, r rt.OperationReceipt) bool {
-	return r.OperationID == in.OperationID && r.RouteID == "deep" && r.BundleDigest == scope.BundleDigest &&
-		r.InstanceID == in.VolumeID && r.RequestDigest == in.RequestDigest && r.ExpectedIncarnationID == nil && r.ExpectedExecutionEpoch == 0
 }

@@ -76,7 +76,7 @@ func TestRemoteBackupDigestAndIncompleteMembers(t *testing.T) {
 	if err := os.WriteFile(name, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	node := testNode(t, ca, testAuthority, testRoute, fake("worker-a"), testJournal(t, filepath.Join(dir, "journal"), testAuthority), controller, pin,
+	node := testNode(t, ca, testAuthority, testRoute, fake("worker-a"), testState(t, filepath.Join(dir, "journal"), testAuthority), controller, pin,
 		func(s *Server, mux *http.ServeMux) {
 			backupRPC(s, mux, make(chan struct{}, 2), nodeproto.BackupMemberPath,
 				func(_ context.Context, _ nodeproto.Route, _ Route, in nodeproto.BackupMember) (backupSource, error) {
@@ -133,7 +133,7 @@ func TestRemoteBackupLimitsLeaveControlAvailable(t *testing.T) {
 	ca := newTestCA(t)
 	controller, pin := ca.leaf(t, nodeproto.ControllerURI(testAuthority), x509.ExtKeyUsageClientAuth)
 	dir := filepath.Join(t.TempDir(), "journal")
-	j := testJournal(t, dir, testAuthority)
+	j := testState(t, dir, testAuthority)
 	const blocked = 2
 	readers := make(map[string]*os.File, blocked)
 	writers := make([]*os.File, blocked)
@@ -194,7 +194,7 @@ func TestRemoteBackupRejectsPathsAndRouteAlias(t *testing.T) {
 	ca := newTestCA(t)
 	controller, pin := ca.leaf(t, nodeproto.ControllerURI(testAuthority), x509.ExtKeyUsageClientAuth)
 	node := testNode(t, ca, testAuthority, testRoute, fake("worker-a"),
-		testJournal(t, filepath.Join(t.TempDir(), "journal"), testAuthority), controller, pin, nil)
+		testState(t, filepath.Join(t.TempDir(), "journal"), testAuthority), controller, pin, nil)
 	other := testRoute
 	other.RuntimeInstanceID = "another-runtime"
 	for _, bad := range []nodeproto.BackupMember{

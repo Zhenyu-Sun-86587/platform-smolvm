@@ -24,7 +24,7 @@ func TestWorkerRPCRejectsOtherServeOnSameWorkerAndBundle(t *testing.T) {
 	gateway, err := New(testAuthority, map[nodeproto.Route]Route{
 		testRoute:  {Adapter: fake("a"), Worker: worker},
 		otherRoute: {Adapter: fake("b"), Worker: worker},
-	}, testJournal(t, filepath.Join(t.TempDir(), "journal"), testAuthority))
+	}, testState(t, filepath.Join(t.TempDir(), "journal"), testAuthority))
 	if err != nil {
 		t.Fatal(err)
 	}

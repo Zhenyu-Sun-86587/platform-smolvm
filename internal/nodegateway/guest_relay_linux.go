@@ -104,7 +104,7 @@ func (s *Server) openGuestRelay(ctx context.Context, route Route, in rt.GuestRel
 	if !nodeproto.ValidID(in.BindingID) || !nodeproto.ValidID(in.Name) || !guesttransport.ValidIncarnation(in.Execution.IncarnationID) {
 		return nil, rt.ErrInvalid
 	}
-	if err := gateAllows(ctx, s.journal.db, false, true); err != nil {
+	if err := s.state.allows(false, true); err != nil {
 		return nil, err
 	}
 	control, ok := route.Adapter.(rt.NativeControl)
@@ -139,7 +139,7 @@ func (s *Server) openGuestRelay(ctx context.Context, route Route, in rt.GuestRel
 			return nil, err
 		}
 		check := func(ctx context.Context) error {
-			if err := gateAllows(ctx, s.journal.db, false, true); err != nil {
+			if err := s.state.allows(false, true); err != nil {
 				return err
 			}
 			return verify(ctx, workerExecution(in.Execution), conn)

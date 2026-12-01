@@ -3,14 +3,9 @@ package nodegateway
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"database/sql"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -51,12 +46,6 @@ func typedGuestRPC[In, Out any](s *Server, mux *http.ServeMux, path string, refO
 		}
 		return f(ctx, a, in)
 	})
-}
-
-func persistJournal(ctx context.Context, fn func(context.Context) error) error {
-	persist, finish := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	defer finish()
-	return fn(persist)
 }
 
 func (s *Server) registerRuntimeRPC(mux *http.ServeMux) {
@@ -154,7 +143,7 @@ func (s *Server) registerMutations(mux *http.ServeMux) {
 			return rt.OperationReceipt{}, err
 		}
 		command := nativeCommand(in.Expected, in.Kind, in.RequestDigest)
-		return s.submit(ctx, scope, in.OperationID, submitStep, command, in, a, func(ctx context.Context) (rt.OperationReceipt, error) {
+		return s.submit(ctx, scope, in.OperationID, command, a, func(ctx context.Context) (rt.OperationReceipt, error) {
 			return a.SubmitNative(ctx, in)
 		}, false, in.Kind == rt.Wake)
 	})
@@ -167,7 +156,7 @@ func (s *Server) registerMutations(mux *http.ServeMux) {
 			return rt.OperationReceipt{}, err
 		}
 		command := bindingCommand(in.Expected, in.Kind, in.RequestDigest)
-		return s.submit(ctx, scope, in.OperationID, submitStep, command, in, a, func(ctx context.Context) (rt.OperationReceipt, error) {
+		return s.submit(ctx, scope, in.OperationID, command, a, func(ctx context.Context) (rt.OperationReceipt, error) {
 			return a.SubmitLaunch(ctx, in)
 		}, in.Expected.ExecutionEpoch == 0, true)
 	})
@@ -181,7 +170,7 @@ func (s *Server) registerMutations(mux *http.ServeMux) {
 			return rt.OperationReceipt{}, err
 		}
 		command := bindingCommand(in.Expected, in.Kind, in.RequestDigest)
-		return s.submit(ctx, scope, in.OperationID, submitStep, command, in, a, func(ctx context.Context) (rt.OperationReceipt, error) {
+		return s.submit(ctx, scope, in.OperationID, command, a, func(ctx context.Context) (rt.OperationReceipt, error) {
 			return a.SubmitStatePoint(ctx, in)
 		}, false, in.Kind == rt.VMRestore || in.Kind == rt.VMRollback)
 	})
@@ -202,7 +191,7 @@ func (s *Server) registerMutations(mux *http.ServeMux) {
 			return rt.OperationReceipt{}, err
 		}
 		command := nativeCommand(in.Expected, in.Kind, in.RequestDigest)
-		return s.submit(ctx, scope, in.OperationID, submitStep, command, in, a, func(ctx context.Context) (rt.OperationReceipt, error) {
+		return s.submit(ctx, scope, in.OperationID, command, a, func(ctx context.Context) (rt.OperationReceipt, error) {
 			return a.SubmitFork(ctx, in)
 		}, true, true)
 	})
@@ -276,99 +265,80 @@ func nativeCommand(ref rt.ExecutionRef, kind, digest string) commandScope {
 
 func uncertain() error { return &nodeproto.Failure{Code: nodeproto.CodeUnknown} }
 
-func (s *Server) submit(ctx context.Context, route nodeproto.Route, id, step string, scope commandScope, in any, backend rt.NativeControl,
-	send func(context.Context) (rt.OperationReceipt, error), activeOnly, blockedByDrain bool) (receipt rt.OperationReceipt, err error) {
-	if !nodeproto.ValidID(id) || !nodeproto.ValidDigest(scope.Native) {
-		return receipt, rt.ErrInvalid
-	}
-	scope.Route = route
-	raw, err := json.Marshal(in)
-	if err != nil {
-		return receipt, err
-	}
-	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
-	entry, first, err := s.journal.begin(ctx, id, step, scope, digest, activeOnly, blockedByDrain)
-	if err != nil {
-		return receipt, err
-	}
-	if entry.Receipt != nil {
-		return *entry.Receipt, nil
-	}
-	if entry.Refusal != "" {
-		return receipt, nativeRefused(entry.Refusal)
-	}
-	if !first {
-		if step != submitStep {
-			// Native QueryOperation exposes the current fork result but does not
-			// identify the individual control request that advanced its revision.
-			return receipt, uncertain()
-		}
-		receipt, err = backend.QueryOperation(ctx, id)
-		if err != nil || !scope.verifies(id, receipt) {
-			return rt.OperationReceipt{}, uncertain()
-		}
-		if err := s.journal.remember(ctx, id, step, receipt); err != nil {
-			return rt.OperationReceipt{}, uncertain()
-		}
-		return receipt, nil
-	}
+type commandScope struct {
+	Route       nodeproto.Route
+	InstanceID  string
+	Incarnation *string
+	Epoch       int64
+	Kind        string
+	Native      string
+}
 
-	// The durable record is the send fence. A client disconnect cannot stop
-	// an accepted operation or allow either side to send it a second time.
+func (s commandScope) verifies(id string, receipt rt.OperationReceipt) bool {
+	kind := s.Kind
+	if kind == rt.VMRestore {
+		kind = "restore_target"
+	}
+	if receipt.OperationID != id || receipt.InstanceID != s.InstanceID || receipt.ExpectedExecutionEpoch != s.Epoch ||
+		receipt.Kind != kind || receipt.RequestDigest != s.Native ||
+		receipt.BundleDigest != s.Route.BundleDigest || receipt.RouteID != "deep" || receipt.Revision < 1 {
+		return false
+	}
+	if s.Incarnation == nil || receipt.ExpectedIncarnationID == nil {
+		return s.Incarnation == nil && receipt.ExpectedIncarnationID == nil
+	}
+	return *s.Incarnation == *receipt.ExpectedIncarnationID
+}
+
+func (s *Server) submit(ctx context.Context, scope nodeproto.Route, id string, command commandScope, backend rt.NativeControl,
+	send func(context.Context) (rt.OperationReceipt, error), activeOnly, blockedByDrain bool) (rt.OperationReceipt, error) {
+	if !nodeproto.ValidID(id) || !nodeproto.ValidDigest(command.Native) ||
+		!nodeproto.OwnsManagedInstance(scope.LocalInstanceID, command.InstanceID) {
+		return rt.OperationReceipt{}, rt.ErrInvalid
+	}
+	if err := s.state.allows(activeOnly, blockedByDrain); err != nil {
+		return rt.OperationReceipt{}, err
+	}
+	command.Route = scope
 	dispatch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
 	defer cancel()
-	receipt, err = send(dispatch)
-	if retry, ok := in.(nodeproto.ForkControl); ok && strings.HasPrefix(step, "retry:") && errors.Is(err, rt.ErrResourcePressure) {
-		// A retry refusal is conclusive only when the identical, settled
-		// original revision is still present at the Worker.
-		current, queryErr := backend.QueryOperation(dispatch, id)
-		if queryErr == nil && scope.verifies(id, current) && current.Revision == retry.Control.ExpectedRevision &&
-			current.Phase == "COMPLETED" && current.Fork != nil && current.Fork.SourceReleased && current.Fork.Stage == "complete" {
-			if persistJournal(ctx, func(p context.Context) error { return s.journal.refuse(p, id, step, "E_RESOURCE_PRESSURE") }) == nil {
-				return rt.OperationReceipt{}, nativeRefused("E_RESOURCE_PRESSURE")
-			}
-		}
+	receipt, err := send(dispatch)
+	if err == nil && command.verifies(id, receipt) {
+		return receipt, nil
 	}
-	if (err != nil || !scope.verifies(id, receipt)) && step == submitStep {
-		var fault *rt.Error
-		confirmedRefusal := errors.As(err, &fault) && nodeproto.NativeRefusal(fault.NativeCode)
-		receipt, err = backend.QueryOperation(dispatch, id)
-		if confirmedRefusal && nativeNotFound(err) {
-			if persistJournal(ctx, func(p context.Context) error { return s.journal.refuse(p, id, step, fault.NativeCode) }) != nil {
-				return rt.OperationReceipt{}, uncertain()
-			}
-			return rt.OperationReceipt{}, nativeRefused(fault.NativeCode)
-		}
+	if code := refusalCode(err); code != "" {
+		return rt.OperationReceipt{}, nativeRefused(code)
 	}
-	if err != nil || !scope.verifies(id, receipt) ||
-		persistJournal(ctx, func(p context.Context) error { return s.journal.remember(p, id, step, receipt) }) != nil {
-		return rt.OperationReceipt{}, uncertain()
+	// A transport loss may hide a committed Worker operation. Its exact
+	// scoped receipt is sufficient to recover an ordinary submission.
+	receipt, err = backend.QueryOperation(dispatch, id)
+	if err == nil && command.verifies(id, receipt) {
+		return receipt, nil
 	}
-	return receipt, nil
+	return rt.OperationReceipt{}, uncertain()
 }
 
 func (s *Server) controlFork(ctx context.Context, scope nodeproto.Route, route Route, in nodeproto.ForkControl, action string,
 	send func(context.Context, string, rt.ForkControl) (rt.OperationReceipt, error)) (rt.OperationReceipt, error) {
-	if !nodeproto.ValidID(in.OperationID) || !nodeproto.ValidExecution(in.Control.Expected) || in.Control.ExpectedRevision < 1 {
+	if !nodeproto.ValidID(in.OperationID) || !nodeproto.ValidExecution(in.Control.Expected) || in.Control.ExpectedRevision < 1 ||
+		!nodeproto.ValidDigest(in.Control.RequestDigest) || !nodeproto.OwnsManagedInstance(scope.LocalInstanceID, in.Control.Expected.InstanceID) {
 		return rt.OperationReceipt{}, rt.ErrInvalid
 	}
-	a, err := require[rt.NativeControl](route)
-	if err != nil {
+	if err := s.state.allows(action == "retry", action == "retry"); err != nil {
 		return rt.OperationReceipt{}, err
 	}
-	original, err := s.queryOperation(ctx, scope, route, in.OperationID)
-	if err != nil {
-		return rt.OperationReceipt{}, err
+	dispatch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
+	defer cancel()
+	receipt, err := send(dispatch, in.OperationID, in.Control)
+	if code := refusalCode(err); code != "" {
+		return rt.OperationReceipt{}, nativeRefused(code)
 	}
-	command := nativeCommand(in.Control.Expected, original.Kind, in.Control.RequestDigest)
+	command := nativeCommand(in.Control.Expected, receipt.Kind, in.Control.RequestDigest)
 	command.Route = scope
-	if !rt.IsNativeFork(original.Kind) || !command.verifies(in.OperationID, original) {
-		return rt.OperationReceipt{}, rt.ErrConflict
+	if err != nil || !rt.IsNativeFork(receipt.Kind) || !command.verifies(in.OperationID, receipt) {
+		return rt.OperationReceipt{}, uncertain()
 	}
-	return s.submit(ctx, scope, in.OperationID, action+":"+strconv.FormatInt(in.Control.ExpectedRevision, 10),
-		command, in, a, func(ctx context.Context) (rt.OperationReceipt, error) {
-			return send(ctx, in.OperationID, in.Control)
-		}, action == "retry", action == "retry")
+	return receipt, nil
 }
 
 func (s *Server) queryOperation(ctx context.Context, scope nodeproto.Route, route Route, id string) (rt.OperationReceipt, error) {
@@ -379,48 +349,30 @@ func (s *Server) queryOperation(ctx context.Context, scope nodeproto.Route, rout
 	if err != nil {
 		return rt.OperationReceipt{}, err
 	}
-	entry, err := journalLookup(ctx, s.journal.db, id, submitStep)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return rt.OperationReceipt{}, err
+	receipt, err := a.QueryOperation(ctx, id)
+	if nativeNotFound(err) {
+		return rt.OperationReceipt{}, &nodeproto.Failure{Code: nodeproto.CodeNotFound}
 	}
-	retained := err == nil
-	if retained && entry.Scope.Route != scope {
+	if errors.Is(err, rt.ErrNotFound) {
+		return rt.OperationReceipt{}, uncertain()
+	}
+	if err == nil && (receipt.OperationID != id || receipt.RouteID != "deep" || receipt.BundleDigest != scope.BundleDigest ||
+		!nodeproto.OwnsManagedInstance(scope.LocalInstanceID, receipt.InstanceID)) {
 		return rt.OperationReceipt{}, &nodeproto.Failure{Code: nodeproto.CodeRoute}
 	}
-	var volumeUncertain bool
-	if !retained {
-		volume, err := lookupVolume(ctx, s.journal.db, id)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return rt.OperationReceipt{}, err
-		}
-		if err == nil {
-			if volume.Scope != scope {
-				return rt.OperationReceipt{}, &nodeproto.Failure{Code: nodeproto.CodeRoute}
-			}
-			volumeUncertain = volume.Receipt == nil && volume.Refusal == ""
-		}
-	}
-	receipt, err := a.QueryOperation(ctx, id)
-	if volumeUncertain {
-		return rt.OperationReceipt{}, uncertain()
-	}
-	if retained {
-		if entry.Refusal != "" && nativeNotFound(err) {
-			return rt.OperationReceipt{}, &nodeproto.Failure{Code: nodeproto.CodeNotFound}
-		}
-		if err != nil || !entry.Scope.verifies(id, receipt) {
-			return rt.OperationReceipt{}, uncertain()
-		}
-		if receipt.Revision > entry.Revision {
-			if err := s.journal.remember(ctx, id, submitStep, receipt); err != nil {
-				return rt.OperationReceipt{}, uncertain()
-			}
-		}
-	}
-	if !retained && errors.Is(err, rt.ErrNotFound) && !nativeNotFound(err) {
-		return rt.OperationReceipt{}, uncertain()
-	}
 	return receipt, err
+}
+
+func refusalCode(err error) string {
+	var capability *rt.CapabilityError
+	var fault *rt.Error
+	switch {
+	case errors.As(err, &capability):
+		return "E_CAPABILITY_UNSUPPORTED"
+	case errors.As(err, &fault) && nodeproto.NativeRefusal(fault.NativeCode):
+		return fault.NativeCode
+	}
+	return ""
 }
 
 func nativeNotFound(err error) bool {
@@ -437,27 +389,9 @@ func (s *Server) reconcileKnown(ctx context.Context, scope nodeproto.Route, rout
 		return nodeproto.ReconcileResult{}, rt.ErrInvalid
 	}
 	out := nodeproto.ReconcileResult{Coverage: nodeproto.KnownOnly, Operations: []nodeproto.KnownOperation{}, Bindings: []nodeproto.KnownBinding{}}
-	limit := nodeproto.ReconcileLimit - len(in.Bindings)
-	var ids []string
-	if !in.KnownIDsOnly {
-		if in.JournalAfter != "" && !nodeproto.ValidID(in.JournalAfter) {
-			return out, rt.ErrInvalid
-		}
-		room := limit - len(in.Operations)
-		found, err := s.journal.operationIDs(ctx, scope, in.JournalAfter, room+1)
-		if err != nil {
-			return out, err
-		}
-		out.JournalLimited = len(found) > room
-		ids = found[:min(room, len(found))]
-		if out.JournalLimited && len(ids) > 0 {
-			out.NextJournalAfter = ids[len(ids)-1]
-		}
-	}
-	// Central-supplied IDs take priority over journal discoveries.
-	seen := make(map[string]bool, limit)
-	for _, id := range append(append([]string{}, in.Operations...), ids...) {
-		if seen[id] || len(out.Operations) == limit {
+	seen := make(map[string]bool, len(in.Operations))
+	for _, id := range in.Operations {
+		if seen[id] {
 			continue
 		}
 		if ctx.Err() != nil {

@@ -21,9 +21,9 @@
 2. 登记可使用管理员签发的五分钟一次性凭证。Worker 在本地生成密钥和 CSR，经管理 HTTPS 端点领取新的公钥证书。平台只为配置中的 Worker、代际、公钥 pin 与主机名签发，精确重试同一 CSR 可取回原证书。也可使用带外预签发证书。 [登记与换证命令](WORKER-ENROLLMENT.md)
 
    配置双向 TLS。Node 证书的 SAN 包含端点 DNS/IP 以及 `spiffe://sandbox-platform/node/<worker_id>/<generation>`。控制端证书包含 `spiffe://sandbox-platform/controller/<installation_id>`。两端分别配置对方 CA 和公钥 SPKI 的 SHA-256 pin。Node 的私有状态目录、Serve socket、Worker socket 和可选 Guest relay 目录位于 Worker 上。发布包内附独立 Node 服务单元和样例。在 Worker 上将已校验的 `bin/sandbox-node` 安装到 `/usr/local/libexec/sandbox-node`，将 `systemd/sandbox-node.service` 安装到系统单元目录，然后填写 `/etc/sandbox-node/config.yaml`。该单元只启动 Node。其进程 UID 必须匹配 resourced 的 `admin_uid`，还须具有私有 socket 和 KVM 的访问权限；Worker 客户端会校验 resourced 对端 UID 为 0。
-3. 启动配置好的 Node 后，平台校验握手、路由、会话和已知对象，取得新鲜预算才开放调度。首次登记会固定 journal 的持久 ID。已有受管对象或历史预算的 Worker 升级时，先停止原 Node，执行 `sandbox-node -config /etc/sandbox-node/config.yaml -print-journal-id`，将确认值写入平台的 `nodes[].journal_id`。新 Node 进程完成只读对账后才接收新写。相同证书连接到不同 journal 会隔离该 Worker。恢复旧 DB 会更换 control epoch 并进入 maintenance。普通重启保留 epoch。
+3. 启动配置好的 Node 后，平台校验握手、路由、会话和已知对象，取得新鲜预算才开放调度。首次登记会固定 Node 的持久身份 ID。已有受管对象或历史预算的 Worker 升级时，先停止原 Node，执行 `sandbox-node -config /etc/sandbox-node/config.yaml -print-journal-id`，将确认值写入平台的 `nodes[].journal_id`。新 Node 进程完成只读对账后才接收新写。相同证书连接到不同 Node 身份 会隔离该 Worker。恢复旧 DB 会更换 control epoch 并进入 maintenance。普通重启保留 epoch。升级时，Node 从旧状态库读取一次身份和维护闸门并写入 node.json。生命周期和卷操作由 Worker 保留回执。
 4. `sandboxctl workers set-mode WORKER cordoned --revision N --reason REASON` 关闭新 Create/Fork。转入 `draining` 后，控制端和 Node 执行入口门禁、有效策略 overlay、逐项停用已登记 packet-wake 规则，并收敛 WakeDemand。collector 保留运行。恢复 `active` 时重新读取当前用户 desired revision。
-5. 同一控制端换证时，停 Node，用旧配置和下一代证书执行下面的离线命令。相同安装 ID 和 epoch 的 generation 须恰好加一，保留原 gate。跨控制端或恢复后的 epoch 要求更高 generation。先关闭旧控制端，再离线重绑原 journal；Node 随后进入 Drain，并从本地拒绝旧 authority。随后同步控制面 pin、generation 及 Node 配置，启动 Node，并核对已知对象、恢复阻塞和预算。撤销某一代可使用 `sandboxctl workers revoke-enrollment`。
+5. 同一控制端换证时，停 Node，用旧配置和下一代证书执行下面的离线命令。相同安装 ID 和 epoch 的 generation 须恰好加一，保留原 gate。跨控制端或恢复后的 epoch 要求更高 generation。先关闭旧控制端，再离线重绑原 Node 身份；Node 随后进入 Drain，并从本地拒绝旧 authority。随后同步控制面 pin、generation 及 Node 配置，启动 Node，并核对已知对象、恢复阻塞和预算。撤销某一代可使用 `sandboxctl workers revoke-enrollment`。
 
 ```sh
 /usr/local/libexec/sandbox-node -config /etc/sandbox-node/config.next.yaml \
@@ -41,7 +41,7 @@
 | N01 | 从 schema 1019 迁移后核对原 ID、外键、epoch 和重复本地 endpoint。不同 Worker 可登记同名 Serve。 `TestWorkerMigrationPreservesPinnedIdentity` |
 | N02 | 两个 6 GiB 请求竞争 8 GiB 模拟预算时仅一个获准；第二个合格 Worker 加入后可接新请求。HTTP 指定/自动创建与 Guest grant 创建核对持久 owner、容量和私网。 `TestPlacementSerializesAcceptAndHolds`、`TestHTTPPlacementAndWorkerMaintenance`、`TestPlacementUsesEachRuntimeExactStorageCapacity` |
 | N03 | Worker 已受理后丢回包。只查原操作，保留 Unknown 和 hold，另一 Worker 的提交计数为零。 `TestLostResponseQueriesOnlyOriginalWorker`、`TestPlacementUnknownRechecksOriginalAndRequiresCausalBudget` |
-| N04 | 重开真实 SQLite Node journal，覆盖发送窗、同 ID 重投、冲突 digest 和原生终态回执。 `TestCrashWindowRebindAndKnownOnly`、`TestJournalLeavesUncertainSendFencedAndTerminalHistoryDoesNotFillReconcile` |
+| N04 | 重启 Node，按相同 operation ID 从 Worker 重放，并验证冲突 digest 和已知 ID 对账。 `TestCrashWindowRebindAndKnownOnly`、`TestReconcileReadsOnlyIDsOwnedByPlatform` |
 | N05 | WakeDemand ack、真正的 Restore 决策和预算水位分别注入；核对原生 `restore_target`、原 owner 和执行身份。 `TestIngressWakeDemandOnlyFoldsAfterPinnedRestoreAndNewBudget`、`TestRestoreVerifiesNativeTargetReceipt` |
 | N06 | 本地/远程 owner fixture 上运行部分成功的批量 Fork、源解绑、取消和原生 retry。核对逻辑 child、capture、attempt 和已成功项，按每个可写设备及有效 child 数计费。 `TestForkBatchAndRetryChargeOriginalWritableCapacity`、`TestNativeForkKeepsPartialChildrenAfterSourceRemoval`、`TestNativeForkCancellationOwnsOnlyUncommittedTargets` |
 | N07 | 两路 Node 的相同本地对象名、服务及卷按各自 route 校验；经真实 Unix socket 和 TLS 的 Guest relay 验证 grant、凭据过滤及撤销。 `TestIdentityScopeAndTypedRequests`、`TestVolumeScopeReplayAndAdmittedActions`、`TestRemoteGuestRelayAttestsAndCancelsCredentialProxy` |
@@ -50,7 +50,7 @@
 | N10 | 维护期间修改用户策略，解除 overlay 使用新 desired revision。 `TestWorkerPolicyOverlayUsesCurrentDesiredRevisionOnReactivation` |
 | N11 | 注入逐规则禁用回执丢失和已派发 wake，验证规则再次观测、collector、恢复顺序与阻塞项。 `TestDrainPacketRuleLostReceiptAndReactivation` |
 | N12 | 仅已知对象和聚合证据时保持 blocked，拒绝空节点证明和退役。 `TestKnownOnlyDrainBlocksAndRecoveryRequiresRebind` |
-| N13 | 生产注册/轮询路径接两套回环 TLS Node，分别跟踪 host、broker、Node 和 Serve 身份。注入旧会话与重启后的原操作回执，并用同一证书重建空 journal，确认旧身份被隔离。 `TestJournalRestartAndLossFenceWorkerSessions`、`TestControllerEnrollsAndSamplesTwoLoopbackNodes`、`TestFreshRetiredWorkerQuarantinesButOverlappingQueryDoesNot`、`TestNativePowerReconcilesOriginalWorkerOperationAfterRestart` |
+| N13 | 生产注册/轮询路径接两套回环 TLS Node，分别跟踪 host、broker、Node 和 Serve 身份。注入旧会话与重启后的原操作回执，并用同一证书重建空 Node 状态，确认旧身份被隔离。 `TestJournalRestartAndLossFenceWorkerSessions`、`TestControllerEnrollsAndSamplesTwoLoopbackNodes`、`TestFreshRetiredWorkerQuarantinesButOverlappingQueryDoesNot`、`TestNativePowerReconcilesOriginalWorkerOperationAfterRestart` |
 | N14 | 模拟重启后的 Hibernate：对账要求原实例、epoch、HIBERNATED 和原 capture 均相符；STOPPED 或错误 capture 保持阻塞。 `TestRebootRequiresOriginalHibernateCapture` |
 | N15 | 数据库恢复轮换 epoch。离线换代与恢复重绑校验旧 authority；已建立的长连接也会重查授权。 `TestBackupRestoreChangesEpochWithoutReplayingOldWork`、`TestOfflineEnrollmentRotationKeepsGateAndRecoverRebindDrains`、`TestLongNodeStreamsRenewAuthority` |
 | N16 | 卷、StatePoint、备份 capture 校验 owner/Bundle/reader 与原生来源；手工 Restore 依据捕获时的 CPU、内存和可写容量向原 reader 准入。 `TestManualRestoreUsesCapturedResourcesOnOriginalReader`、`TestWorkerPinsRejectCrossNodeResources`、`TestPinnedPlacementCannotOverrideOwnerOrReader`、`TestBackupCapturesRequireOriginalServeAndSourceOperation` |

@@ -2,12 +2,8 @@ package nodegateway
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
-	"time"
 
 	"sandbox-platform/internal/nodeproto"
 	rt "sandbox-platform/internal/runtime"
@@ -46,59 +42,14 @@ func (s *Server) submitBootEnvironment(ctx context.Context, scope nodeproto.Rout
 	if !ok {
 		return rt.OperationReceipt{}, rt.ErrUnsupported
 	}
-	metadata, err := json.Marshal(struct {
-		Launch      rt.LaunchSubmission       `json:"launch"`
-		Environment rt.BootEnvironmentAttempt `json:"environment"`
-	}{launch, in.Environment})
-	if err != nil {
-		return rt.OperationReceipt{}, err
-	}
-	command := bindingCommand(launch.Expected, launch.Kind, launch.RequestDigest)
-	command.Route = scope
-	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(metadata))
-	entry, _, err := s.journal.begin(ctx, id, submitStep, command, digest, launch.Expected.ExecutionEpoch == 0, true)
-	if err != nil {
-		return rt.OperationReceipt{}, err
-	}
-	if entry.Refusal != "" {
-		return rt.OperationReceipt{}, nativeRefused(entry.Refusal)
-	}
-	if entry.Receipt != nil && entry.Receipt.Phase != "NEW" {
-		return *entry.Receipt, nil
-	}
-
 	values := make(map[string]string, len(in.Values))
 	for key, value := range in.Values {
 		values[key] = string(value)
 	}
-	// Worker admission binds this one body commitment to the same operation.
-	// Replays may refill a restarted Serve while the original receipt is NEW.
-	dispatch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
-	defer cancel()
-	receipt, err := delivery.SubmitLaunchEnvironment(dispatch, launch, in.Environment, in.Nonce, values)
-	if err != nil || !command.verifies(id, receipt) {
-		var capability *rt.CapabilityError
-		var fault *rt.Error
-		var refusal string
-		switch {
-		case errors.As(err, &capability):
-			refusal = "E_CAPABILITY_UNSUPPORTED"
-		case errors.As(err, &fault) && nodeproto.NativeRefusal(fault.NativeCode):
-			refusal = fault.NativeCode
-		}
-		receipt, err = launcher.QueryOperation(dispatch, id)
-		if refusal != "" && nativeNotFound(err) {
-			if err := s.journal.refuse(dispatch, id, submitStep, refusal); err != nil {
-				return rt.OperationReceipt{}, uncertain()
-			}
-			return rt.OperationReceipt{}, nativeRefused(refusal)
-		}
-	}
-	if err != nil || !command.verifies(id, receipt) ||
-		persistJournal(ctx, func(p context.Context) error { return s.journal.remember(p, id, submitStep, receipt) }) != nil {
-		return rt.OperationReceipt{}, uncertain()
-	}
-	return receipt, nil
+	return s.submit(ctx, scope, id, bindingCommand(launch.Expected, launch.Kind, launch.RequestDigest), launcher,
+		func(dispatch context.Context) (rt.OperationReceipt, error) {
+			return delivery.SubmitLaunchEnvironment(dispatch, launch, in.Environment, in.Nonce, values)
+		}, launch.Expected.ExecutionEpoch == 0, true)
 }
 
 func (s *Server) submitMigrationBootEnvironment(ctx context.Context, scope nodeproto.Route, route Route, in nodeproto.BootEnvironment) (rt.OperationReceipt, error) {

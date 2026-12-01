@@ -54,7 +54,7 @@ func TestRemoteHTTPPostBodyIsForwardedOnceAfterLostResponse(t *testing.T) {
 		received <- err
 	}()
 	node := testNode(t, ca, testAuthority, testRoute, fake("worker-a"),
-		testJournal(t, filepath.Join(t.TempDir(), "journal"), testAuthority), controller, pin,
+		testState(t, filepath.Join(t.TempDir(), "journal"), testAuthority), controller, pin,
 		func(s *Server, mux *http.ServeMux) {
 			stream(s, mux, nodeproto.ServiceStreamPath, func(in nodeproto.ServiceStream) rt.ExecutionRef { return in.Expected },
 				func(ctx context.Context, _ Route, _ nodeproto.ServiceStream) (net.Conn, error) {

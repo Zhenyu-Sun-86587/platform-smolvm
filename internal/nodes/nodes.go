@@ -334,8 +334,7 @@ func pageChecks[T any](rows []T, offset *int, limit int) []T {
 	return append(out, rows[:end-len(rows)]...)
 }
 
-// Reconcile only IDs retained by platform or the enrolled Node. A missing
-// Hibernate generation or a foreign journal entry holds the Worker in recovery.
+// Reconcile persisted Platform bindings and operation IDs against the enrolled Worker.
 func (n *Worker) reconcile(ctx context.Context, pending []placement.Reservation) error {
 	for _, r := range n.routes {
 		rows, err := n.DB.ReadDB().QueryContext(ctx, `SELECT runtime_name,runtime_instance_object_id,COALESCE(execution_epoch,0),COALESCE(incarnation_id,''),power_state,COALESCE(last_capture_id,'') FROM runtime_bindings
@@ -413,33 +412,6 @@ func (n *Worker) reconcile(ctx context.Context, pending []placement.Reservation)
 				}
 			}
 			names, ids = names[bn:], ids[on:]
-		}
-		var after string
-		for {
-			got, err := a.ReconcileKnown(ctx, nodeproto.ReconcileRequest{JournalAfter: after})
-			if err != nil {
-				return err
-			}
-			if got.Coverage != nodeproto.KnownOnly {
-				return errors.New("invalid Worker reconciliation coverage")
-			}
-			for _, op := range got.Operations {
-				var belongs bool
-				err := n.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM operations WHERE id=? AND worker_id=? AND runtime_instance_id=?)`, op.OperationID, n.config.ID, r.RuntimeInstanceID).Scan(&belongs)
-				if err != nil {
-					return err
-				}
-				if !belongs {
-					return fmt.Errorf("unresolved journal operation %s on Worker %s", op.OperationID, n.config.ID)
-				}
-			}
-			if !got.JournalLimited {
-				break
-			}
-			if got.NextJournalAfter <= after {
-				return errors.New("Worker journal page did not advance")
-			}
-			after = got.NextJournalAfter
 		}
 	}
 	return nil

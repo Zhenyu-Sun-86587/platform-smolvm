@@ -22,14 +22,14 @@ func TestOfflineEnrollmentRotationKeepsGateAndRecoverRebindDrains(t *testing.T) 
 	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "journal")
 	initial := testAuthority
-	j := testJournal(t, dir, initial)
+	j := testState(t, dir, initial)
 	gate, err := j.setGate(ctx, nodeproto.SetGate{Mode: nodeproto.GateCordoned, ExpectedRevision: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	next := initial
 	next.EnrollmentGeneration++
-	if err := RebindJournal(dir, initial, next); err == nil {
+	if err := RebindState(dir, initial, next); err == nil {
 		t.Fatal("a running Node did not hold exclusive authority")
 	}
 	if err := j.Close(); err != nil {
@@ -37,42 +37,42 @@ func TestOfflineEnrollmentRotationKeepsGateAndRecoverRebindDrains(t *testing.T) 
 	}
 	skip := next
 	skip.EnrollmentGeneration++
-	if err := RebindJournal(dir, initial, skip); err == nil {
+	if err := RebindState(dir, initial, skip); err == nil {
 		t.Fatal("ordinary certificate rotation skipped a generation")
 	}
 	wrong := next
 	wrong.WorkerID = "worker-b"
-	if err := RebindJournal(dir, initial, wrong); err == nil {
+	if err := RebindState(dir, initial, wrong); err == nil {
 		t.Fatal("another Worker could take the same journal")
 	}
-	if err := RebindJournal(dir, initial, next); err != nil {
+	if err := RebindState(dir, initial, next); err != nil {
 		t.Fatal(err)
 	}
-	if old, err := OpenJournal(dir, initial); err == nil {
+	if old, err := OpenState(dir, initial); err == nil {
 		old.Close()
 		t.Fatal("journal still allows the prior enrollment")
 	}
-	j = testJournal(t, dir, next)
-	actual, err := readGate(ctx, j.db)
-	if err != nil || actual != gate {
-		t.Fatalf("ordinary rotation changed the gate: %+v / %v", actual, err)
+	j = testState(t, dir, next)
+	actual := j.gate()
+	if actual != gate {
+		t.Fatalf("ordinary rotation changed the gate: %+v", actual)
 	}
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
 	recovering := next
 	recovering.ControllerID = "recovered-installation"
-	if err := RebindJournal(dir, next, recovering); err == nil {
+	if err := RebindState(dir, next, recovering); err == nil {
 		t.Fatal("controller installation changed without a new enrollment")
 	}
 	recovering.EnrollmentGeneration += 2
-	if err := RebindJournal(dir, next, recovering); err != nil {
+	if err := RebindState(dir, next, recovering); err != nil {
 		t.Fatal(err)
 	}
-	j = testJournal(t, dir, recovering)
-	actual, err = readGate(ctx, j.db)
-	if err != nil || actual.Mode != nodeproto.GateDraining || actual.Revision != gate.Revision+1 {
-		t.Fatalf("recovered installation did not enter Drain: %+v / %v", actual, err)
+	j = testState(t, dir, recovering)
+	actual = j.gate()
+	if actual.Mode != nodeproto.GateDraining || actual.Revision != gate.Revision+1 {
+		t.Fatalf("recovered installation did not enter Drain: %+v", actual)
 	}
 }
 
@@ -94,7 +94,7 @@ func TestLongNodeStreamsRenewAuthority(t *testing.T) {
 	defer feedBackup.Close()
 	controlReceived := make(chan struct{})
 	node := testNode(t, ca, testAuthority, testRoute, fake("worker-a"),
-		testJournal(t, filepath.Join(t.TempDir(), "journal"), testAuthority), controller, pin,
+		testState(t, filepath.Join(t.TempDir(), "journal"), testAuthority), controller, pin,
 		func(s *Server, mux *http.ServeMux) {
 			stream(s, mux, nodeproto.ServiceStreamPath,
 				func(in nodeproto.ServiceStream) rt.ExecutionRef { return in.Expected },
@@ -183,7 +183,7 @@ func TestLostWorkerRPCReplyDistinguishesWritesAndReads(t *testing.T) {
 		_ = transport.Close()
 	}
 	node := testNode(t, ca, testAuthority, testRoute, fake("worker-a"),
-		testJournal(t, filepath.Join(t.TempDir(), "journal"), testAuthority), controller, pin,
+		testState(t, filepath.Join(t.TempDir(), "journal"), testAuthority), controller, pin,
 		func(_ *Server, mux *http.ServeMux) {
 			for _, name := range []string{"policy/ApplyLifecyclePolicy", "policy/GetLifecycleStatus", "resize", "packet-rule"} {
 				mux.HandleFunc("POST "+nodeproto.WorkerPath+name, lost)

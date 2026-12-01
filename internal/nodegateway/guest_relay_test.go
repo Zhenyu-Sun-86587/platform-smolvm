@@ -88,7 +88,7 @@ func TestRemoteGuestRelayAttestsAndCancelsCredentialProxy(t *testing.T) {
 			}
 			return nil
 		},
-	}}, testJournal(t, filepath.Join(t.TempDir(), "journal"), authority))
+	}}, testState(t, filepath.Join(t.TempDir(), "journal"), authority))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -67,7 +67,7 @@ func TestControllerEnrollsAndSamplesTwoLoopbackNodes(t *testing.T) {
 		identity := authority
 		identity.WorkerID = id
 		route := nodeproto.Route{RuntimeInstanceID: "global-" + id, LocalInstanceID: "same-serve", BundleDigest: bundle}
-		j := testJournal(t, filepath.Join(dir, id), identity)
+		j := testState(t, filepath.Join(dir, id), identity)
 		node := testNode(t, ca, identity, route, fake(id), j, cert, pin, func(s *Server, mux *http.ServeMux) {
 			rootRPC(s, mux, nodeproto.SamplePath, func(ctx context.Context, q nodeproto.SampleRequest) (nodeproto.SampleReply, error) {
 				return nodeproto.SampleReply{Sample: placement.Sample{WorkerID: id, ControlEpoch: cp.ControlEpoch, EnrollmentGeneration: 1, QueryNonce: q.Nonce,

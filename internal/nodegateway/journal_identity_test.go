@@ -50,9 +50,9 @@ func TestJournalRestartAndLossFenceWorkerSessions(t *testing.T) {
 	controller, controllerPin := ca.leaf(t, nodeproto.ControllerURI(authority), x509.ExtKeyUsageClientAuth)
 	node, nodePin := ca.leaf(t, nodeproto.WorkerURI(authority), x509.ExtKeyUsageServerAuth)
 	directory := filepath.Join(t.TempDir(), "original")
-	newGateway := func(dir string) (*Server, *Journal, *fakeRuntime) {
+	newGateway := func(dir string) (*Server, *NodeState, *fakeRuntime) {
 		t.Helper()
-		j, err := OpenJournal(dir, authority)
+		j, err := OpenState(dir, authority)
 		if err != nil {
 			t.Fatal(err)
 		}

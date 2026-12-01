@@ -36,7 +36,7 @@ func TestMigrationPeerGrantCannotChangeRoundOrKey(t *testing.T) {
 	step := nodeproto.MigrationStep{Request: rt.MigrationStepRequest{Ticket: ticket, Step: rt.MigrationPreflightTarget}, TicketDigest: ticket.Digest()}
 	route := Route{Adapter: &fakeRuntime{}, Reader: ep.ReaderID, Worker: wc.Client{Socket: "/missing-worker.sock", Bundle: ep.BundleDigest}}
 	route.LoadManifest = func() (json.RawMessage, error) { return nil, rt.ErrConflict }
-	journal := testJournal(t, filepath.Join(t.TempDir(), "node"), testAuthority)
+	journal := testState(t, filepath.Join(t.TempDir(), "node"), testAuthority)
 	gateway, err := New(testAuthority, map[nodeproto.Route]Route{testRoute: route}, journal)
 	if err != nil {
 		t.Fatal(err)

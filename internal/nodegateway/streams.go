@@ -55,7 +55,7 @@ func (s *Server) registerStreams(mux *http.ServeMux) {
 			if route.Worker.Socket == "" {
 				return nil, rt.ErrUnsupported
 			}
-			if err := gateAllows(ctx, s.journal.db, false, true); err != nil {
+			if err := s.state.allows(false, true); err != nil {
 				return nil, err
 			}
 			if err := verifyScopedExecution(ctx, route, in.Expected); err != nil {

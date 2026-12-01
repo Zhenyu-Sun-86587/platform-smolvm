@@ -33,7 +33,7 @@ var (
 	testAuthority = nodeproto.Authority{WorkerID: "worker-a", EnrollmentGeneration: 1, ControllerID: "platformd", ControlEpoch: "epoch-1"}
 	testDigest    = "sha256:" + strings.Repeat("a", 64)
 	testRoute     = nodeproto.Route{RuntimeInstanceID: "runtime-a", LocalInstanceID: "identical-serve", BundleDigest: testDigest}
-	testRef       = rt.ExecutionRef{InstanceID: "same-vm-id", IncarnationID: "same-incarnation", ExecutionEpoch: 11}
+	testRef       = rt.ExecutionRef{InstanceID: nodeproto.ManagedInstanceID(testRoute.LocalInstanceID, "same-vm"), IncarnationID: "same-incarnation", ExecutionEpoch: 11}
 )
 
 type fakeRuntime struct {
@@ -43,6 +43,7 @@ type fakeRuntime struct {
 	sends       int
 	queries     int
 	receipts    map[string]rt.OperationReceipt
+	submissions map[string]rt.NativeSubmission
 	submitReady chan struct{}
 	release     chan struct{}
 }
@@ -50,8 +51,17 @@ type fakeRuntime struct {
 func (f *fakeRuntime) SubmitNative(ctx context.Context, request rt.NativeSubmission) (rt.OperationReceipt, error) {
 	r := testReceipt(request)
 	f.mu.Lock()
+	if prior, ok := f.receipts[request.OperationID]; ok {
+		saved, replay := f.submissions[request.OperationID]
+		f.mu.Unlock()
+		if !replay || saved != request {
+			return rt.OperationReceipt{}, &rt.Error{Code: "CONFLICT", NativeCode: "E_IDEMPOTENCY_CONFLICT"}
+		}
+		return prior, nil
+	}
 	f.sends++
 	f.receipts[request.OperationID] = r
+	f.submissions[request.OperationID] = request
 	f.mu.Unlock()
 	if f.submitReady != nil {
 		close(f.submitReady)
@@ -108,7 +118,7 @@ func (f *fakeRuntime) GuestUpload(context.Context, rt.ExecutionRef, string, io.R
 }
 
 func fake(name string) *fakeRuntime {
-	return &fakeRuntime{name: name, receipts: make(map[string]rt.OperationReceipt)}
+	return &fakeRuntime{name: name, receipts: make(map[string]rt.OperationReceipt), submissions: make(map[string]rt.NativeSubmission)}
 }
 
 type launchProfileRuntime struct {
@@ -178,9 +188,9 @@ func (c testCA) leaf(t *testing.T, identity string, usage x509.ExtKeyUsage) (tls
 		fmt.Sprintf("sha256:%x", sha256.Sum256(leaf.RawSubjectPublicKeyInfo))
 }
 
-func testJournal(t *testing.T, path string, authority nodeproto.Authority) *Journal {
+func testState(t *testing.T, path string, authority nodeproto.Authority) *NodeState {
 	t.Helper()
-	j, err := OpenJournal(path, authority)
+	j, err := OpenState(path, authority)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +204,7 @@ type pair struct {
 	config nodeclient.Config
 }
 
-func testNode(t *testing.T, ca testCA, authority nodeproto.Authority, route nodeproto.Route, backend rt.Adapter, journal *Journal,
+func testNode(t *testing.T, ca testCA, authority nodeproto.Authority, route nodeproto.Route, backend rt.Adapter, journal *NodeState,
 	controller tls.Certificate, controllerPin string, extend func(*Server, *http.ServeMux)) pair {
 	t.Helper()
 	gateway, err := New(authority, map[nodeproto.Route]Route{route: {Adapter: backend}}, journal)
@@ -247,11 +257,11 @@ func (f pressureRuntime) SubmitNative(context.Context, rt.NativeSubmission) (rt.
 	return rt.OperationReceipt{}, &rt.Error{Code: "RESOURCE_PRESSURE", NativeCode: "E_RESOURCE_PRESSURE"}
 }
 
-func TestNodePressureRefusalIsProvenAbsentAndStableAcrossReplay(t *testing.T) {
+func TestWorkerRefusalCanBeRetriedWithoutNodeMemo(t *testing.T) {
 	ca := newTestCA(t)
 	controller, pin := ca.leaf(t, nodeproto.ControllerURI(testAuthority), x509.ExtKeyUsageClientAuth)
 	worker := pressureRuntime{fake("pressure-worker")}
-	node := testNode(t, ca, testAuthority, testRoute, worker, testJournal(t, filepath.Join(t.TempDir(), "journal"), testAuthority), controller, pin, nil)
+	node := testNode(t, ca, testAuthority, testRoute, worker, testState(t, filepath.Join(t.TempDir(), "journal"), testAuthority), controller, pin, nil)
 	adapter := node.client.Adapter(testRoute)
 	req := request("worker-pressure")
 	for range 2 {
@@ -264,7 +274,7 @@ func TestNodePressureRefusalIsProvenAbsentAndStableAcrossReplay(t *testing.T) {
 	}
 	worker.mu.Lock()
 	defer worker.mu.Unlock()
-	if worker.sends != 1 || worker.queries < 1 {
+	if worker.sends != 2 || worker.queries != 1 {
 		t.Fatalf("sent or verified wrong number of requests: sends=%d queries=%d", worker.sends, worker.queries)
 	}
 }
@@ -278,7 +288,7 @@ func TestNodeReportsVerifiedKernelCowLaunchCapability(t *testing.T) {
 			VerifiedProfile: rt.KernelCowProfile},
 	}
 	node := testNode(t, ca, testAuthority, testRoute, launchProfileRuntime{fake("worker-a"), want},
-		testJournal(t, filepath.Join(t.TempDir(), "journal"), testAuthority), controller, pin, func(s *Server, _ *http.ServeMux) {
+		testState(t, filepath.Join(t.TempDir(), "journal"), testAuthority), controller, pin, func(s *Server, _ *http.ServeMux) {
 			route := s.routes[testRoute]
 			route.RootGenerations = map[string]bool{"system-root": true}
 			s.routes[testRoute] = route
@@ -297,10 +307,10 @@ func TestLostResponseQueriesOnlyOriginalWorker(t *testing.T) {
 	workerA.submitReady, workerA.release = make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(workerA.release) })
 	defer release()
-	a := testNode(t, ca, testAuthority, testRoute, workerA, testJournal(t, filepath.Join(t.TempDir(), "a"), testAuthority), controller, pin, nil)
+	a := testNode(t, ca, testAuthority, testRoute, workerA, testState(t, filepath.Join(t.TempDir(), "a"), testAuthority), controller, pin, nil)
 	authorityB, routeB := testAuthority, testRoute
 	authorityB.WorkerID, routeB.RuntimeInstanceID = "worker-b", "runtime-b"
-	b := testNode(t, ca, authorityB, routeB, workerB, testJournal(t, filepath.Join(t.TempDir(), "b"), authorityB), controller, pin, nil)
+	b := testNode(t, ca, authorityB, routeB, workerB, testState(t, filepath.Join(t.TempDir(), "b"), authorityB), controller, pin, nil)
 
 	adapter := a.client.Adapter(testRoute)
 	wake := request("lost-reply")
@@ -344,7 +354,7 @@ func TestLostResponseQueriesOnlyOriginalWorker(t *testing.T) {
 func TestCrashWindowRebindAndKnownOnly(t *testing.T) {
 	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "node")
-	j := testJournal(t, dir, testAuthority)
+	j := testState(t, dir, testAuthority)
 	ca := newTestCA(t)
 	controller, pin := ca.leaf(t, nodeproto.ControllerURI(testAuthority), x509.ExtKeyUsageClientAuth)
 	backend := fake("worker-a")
@@ -354,15 +364,6 @@ func TestCrashWindowRebindAndKnownOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	crashed := request("crash-window")
-	scope := nativeCommand(crashed.Expected, crashed.Kind, crashed.RequestDigest)
-	scope.Route = testRoute
-	raw, err := json.Marshal(crashed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, send, err := j.begin(ctx, crashed.OperationID, submitStep, scope, fmt.Sprintf("sha256:%x", sha256.Sum256(raw)), false, true); err != nil || !send {
-		t.Fatalf("could not set crash fence: %v / %v", send, err)
-	}
 	if _, err := backend.SubmitNative(ctx, crashed); err != nil {
 		t.Fatal(err)
 	}
@@ -371,16 +372,16 @@ func TestCrashWindowRebindAndKnownOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	j = testJournal(t, dir, testAuthority)
+	j = testState(t, dir, testAuthority)
 	next := testNode(t, ca, testAuthority, testRoute, backend, j, controller, pin, nil)
 	restarted, err := next.client.Handshake(ctx)
 	if err != nil || restarted.HostBootID != original.HostBootID || restarted.NodeSession == original.NodeSession {
 		t.Fatalf("Node restart should keep boot ID and change only session: %+v / %v", restarted, err)
 	}
 	if _, err := next.client.Adapter(testRoute).SubmitNative(ctx, crashed); err != nil || backend.sends != 1 {
-		t.Fatalf("duplicate after restart re-sent native request: %d / %v", backend.sends, err)
+		t.Fatalf("duplicate after restart re-executed native operation: %d / %v", backend.sends, err)
 	}
-	state, err := next.client.Adapter(testRoute).ReconcileKnown(ctx, nodeproto.ReconcileRequest{Bindings: []string{"same-vm"}})
+	state, err := next.client.Adapter(testRoute).ReconcileKnown(ctx, nodeproto.ReconcileRequest{Bindings: []string{"same-vm"}, Operations: []string{crashed.OperationID}})
 	if err != nil || state.Coverage != nodeproto.KnownOnly || len(state.Operations) != 1 || state.Operations[0].Receipt == nil ||
 		len(state.Bindings) != 1 || state.Bindings[0].Binding == nil {
 		t.Fatalf("unexpected known-only reconciliation: %+v / %v", state, err)
@@ -393,14 +394,14 @@ func TestCrashWindowRebindAndKnownOnly(t *testing.T) {
 	newAuthority := testAuthority
 	newAuthority.ControlEpoch = "recovered-epoch"
 	newAuthority.EnrollmentGeneration++
-	if err := RebindJournal(dir, testAuthority, newAuthority); err != nil {
+	if err := RebindState(dir, testAuthority, newAuthority); err != nil {
 		t.Fatal(err)
 	}
-	if old, err := OpenJournal(dir, testAuthority); err == nil {
+	if old, err := OpenState(dir, testAuthority); err == nil {
 		old.Close()
 		t.Fatal("stale authority was able to open re-bound Node journal")
 	}
-	j = testJournal(t, dir, newAuthority)
+	j = testState(t, dir, newAuthority)
 	rebound := testNode(t, ca, newAuthority, testRoute, backend, j, controller, pin, nil)
 	stale := rebound.config
 	stale.Authority.ControlEpoch = testAuthority.ControlEpoch
@@ -431,9 +432,9 @@ func TestIdentityScopeAndTypedRequests(t *testing.T) {
 	ca := newTestCA(t)
 	controller, pin := ca.leaf(t, nodeproto.ControllerURI(testAuthority), x509.ExtKeyUsageClientAuth)
 	dir := filepath.Join(t.TempDir(), "node")
-	j := testJournal(t, dir, testAuthority)
+	j := testState(t, dir, testAuthority)
 	a := testNode(t, ca, testAuthority, testRoute, fake("worker-a"), j, controller, pin, nil)
-	if parallel, err := OpenJournal(dir, testAuthority); err == nil {
+	if parallel, err := OpenState(dir, testAuthority); err == nil {
 		parallel.Close()
 		t.Fatal("two Node processes can open one enrollment")
 	}
@@ -482,7 +483,7 @@ func TestIdentityScopeAndTypedRequests(t *testing.T) {
 	authorityB, routeB := testAuthority, testRoute
 	authorityB.WorkerID, routeB.RuntimeInstanceID = "worker-b", "runtime-b"
 	b := testNode(t, ca, authorityB, routeB, fake("worker-b"),
-		testJournal(t, filepath.Join(t.TempDir(), "node"), authorityB), controller, pin, nil)
+		testState(t, filepath.Join(t.TempDir(), "node"), authorityB), controller, pin, nil)
 	for client, want := range map[*nodeclient.Adapter]string{a.client.Adapter(testRoute): "worker-a", b.client.Adapter(routeB): "worker-b"} {
 		res, err := client.GuestExec(ctx, testRef, rt.ExecRequest{Command: []string{"hostname"}})
 		if err != nil || string(res.Stdout) != want {
@@ -491,43 +492,25 @@ func TestIdentityScopeAndTypedRequests(t *testing.T) {
 	}
 }
 
-func TestJournalLeavesUncertainSendFencedAndTerminalHistoryDoesNotFillReconcile(t *testing.T) {
+func TestReconcileReadsOnlyIDsOwnedByPlatform(t *testing.T) {
 	ctx := context.Background()
-	j := testJournal(t, filepath.Join(t.TempDir(), "node"), testAuthority)
 	ca := newTestCA(t)
 	controller, pin := ca.leaf(t, nodeproto.ControllerURI(testAuthority), x509.ExtKeyUsageClientAuth)
 	backend := fake("worker-a")
-	node := testNode(t, ca, testAuthority, testRoute, backend, j, controller, pin, nil)
-	for i := range nodeproto.ReconcileLimit + 1 {
-		wake := request(fmt.Sprintf("operation-%03d", i))
-		scope := nativeCommand(wake.Expected, wake.Kind, wake.RequestDigest)
-		scope.Route = testRoute
-		if _, _, err := j.begin(ctx, wake.OperationID, submitStep, scope, testDigest, false, false); err != nil {
-			t.Fatal(err)
-		}
-		receipt := testReceipt(wake)
-		receipt.Phase = "COMPLETED"
-		if err := j.remember(ctx, wake.OperationID, submitStep, receipt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	wake := request("unseen-after-fence")
-	scope := nativeCommand(wake.Expected, wake.Kind, wake.RequestDigest)
-	scope.Route = testRoute
-	raw, err := json.Marshal(wake)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := j.begin(ctx, wake.OperationID, submitStep, scope, fmt.Sprintf("sha256:%x", sha256.Sum256(raw)), false, false); err != nil {
+	node := testNode(t, ca, testAuthority, testRoute, backend,
+		testState(t, filepath.Join(t.TempDir(), "node"), testAuthority), controller, pin, nil)
+	observed := request("worker-only")
+	if _, err := backend.SubmitNative(ctx, observed); err != nil {
 		t.Fatal(err)
 	}
 	a := node.client.Adapter(testRoute)
-	if _, err := a.SubmitNative(ctx, wake); !errors.Is(err, rt.ErrUncertain) || backend.sends != 0 {
-		t.Fatalf("unobserved native result allowed a second send: %d / %v", backend.sends, err)
+	result, err := a.ReconcileKnown(ctx, nodeproto.ReconcileRequest{Operations: []string{"absent"}})
+	if err != nil || len(result.Operations) != 1 || result.Operations[0].Issue != nodeproto.CodeNotFound {
+		t.Fatalf("reconcile returned operations beyond the supplied IDs: %+v / %v", result, err)
 	}
-	result, err := a.ReconcileKnown(ctx, nodeproto.ReconcileRequest{})
-	if err != nil || result.JournalLimited || len(result.Operations) != 1 || result.Operations[0].Issue != nodeproto.CodeUnknown {
-		t.Fatalf("journal could not distinguish terminal history and unresolved send: %+v / %v", result, err)
+	result, err = a.ReconcileKnown(ctx, nodeproto.ReconcileRequest{Operations: []string{observed.OperationID}})
+	if err != nil || len(result.Operations) != 1 || result.Operations[0].Receipt == nil {
+		t.Fatalf("reconcile did not return Worker receipt: %+v / %v", result, err)
 	}
 }
 
@@ -548,7 +531,7 @@ func TestStreamHalfCloseAndControlUnderBackpressure(t *testing.T) {
 	}
 	defer pending.Close()
 	node := testNode(t, ca, testAuthority, testRoute, backend,
-		testJournal(t, filepath.Join(t.TempDir(), "node"), testAuthority), controller, pin,
+		testState(t, filepath.Join(t.TempDir(), "node"), testAuthority), controller, pin,
 		func(s *Server, mux *http.ServeMux) {
 			stream(s, mux, nodeproto.ServiceStreamPath,
 				func(in nodeproto.ServiceStream) rt.ExecutionRef { return in.Expected },
@@ -633,7 +616,7 @@ func TestJournalRequiresPrivateStateDirectory(t *testing.T) {
 	if err := os.Mkdir(d, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if j, err := OpenJournal(d, testAuthority); err == nil {
+	if j, err := OpenState(d, testAuthority); err == nil {
 		j.Close()
 		t.Fatal("Node opened publicly shared state directory")
 	}
@@ -641,7 +624,7 @@ func TestJournalRequiresPrivateStateDirectory(t *testing.T) {
 
 func TestMigrationStagingUsesJournalDirectory(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "node")
-	journal, err := OpenJournal(stateDir, testAuthority)
+	journal, err := OpenState(stateDir, testAuthority)
 	if err != nil {
 		t.Fatal(err)
 	}

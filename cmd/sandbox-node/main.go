@@ -21,7 +21,7 @@ import (
 func main() {
 	configPath := flag.String("config", "/etc/sandbox-node/config.yaml", "Node gateway configuration")
 	from := flag.String("rebind-from", "", "offline authority rebind or certificate rotation using the previous configuration")
-	showJournal := flag.Bool("print-journal-id", false, "read the persistent identity of an existing, stopped Node journal")
+	showJournal := flag.Bool("print-journal-id", false, "read the persistent identity of an existing, stopped Node")
 	bucketRef := flag.String("recover-bucket-ref", "", "restore the immutable disk closure in a saved Bucket remote_ref JSON file")
 	bucketAttempt := flag.String("recover-bucket-attempt", "", "stable attempt ID for the recovered Worker disk pin")
 	flag.Parse()
@@ -47,13 +47,13 @@ func main() {
 
 func printJournalID(configPath, rebindFrom string) error {
 	if rebindFrom != "" {
-		return errors.New("journal identity inspection requires the current journal configuration")
+		return errors.New("identity inspection requires the current Node configuration")
 	}
 	c, err := nodegateway.LoadConfig(configPath)
 	if err != nil {
 		return err
 	}
-	id, err := nodegateway.ReadJournalID(c.StateDir, c.Authority)
+	id, err := nodegateway.ReadStateID(c.StateDir, c.Authority)
 	if err != nil {
 		return err
 	}
@@ -81,7 +81,7 @@ func run(ctx context.Context, configPath, rebindFrom string) error {
 		if err := nodeproto.VerifyCertificateURI(certificate.Leaf, nodeproto.WorkerURI(c.Authority)); err != nil {
 			return err
 		}
-		return nodegateway.RebindJournal(c.StateDir, previous.Authority, c.Authority)
+		return nodegateway.RebindState(c.StateDir, previous.Authority, c.Authority)
 	}
 	routes, err := c.RuntimeRoutes()
 	if err != nil {
@@ -91,12 +91,12 @@ func run(ctx context.Context, configPath, rebindFrom string) error {
 	if err != nil {
 		return err
 	}
-	journal, err := nodegateway.OpenJournal(c.StateDir, c.Authority)
+	state, err := nodegateway.OpenState(c.StateDir, c.Authority)
 	if err != nil {
 		return err
 	}
-	defer journal.Close()
-	gateway, err := nodegateway.New(c.Authority, routes, journal)
+	defer state.Close()
+	gateway, err := nodegateway.New(c.Authority, routes, state)
 	if err != nil {
 		return err
 	}
@@ -130,7 +130,7 @@ func run(ctx context.Context, configPath, rebindFrom string) error {
 	serve := make(chan error, 2)
 	go func() { serve <- server.ServeTLS(bounded, "", "") }()
 	go func() { serve <- server.ServeTLS(peerListener, "", "") }()
-	slog.Info("NodeGateway/1 listening", "worker_id", c.Authority.WorkerID, "enrollment_generation", c.Authority.EnrollmentGeneration, "journal_id", journal.ID())
+	slog.Info("NodeGateway/1 listening", "worker_id", c.Authority.WorkerID, "enrollment_generation", c.Authority.EnrollmentGeneration, "journal_id", state.ID())
 	select {
 	case err := <-serve:
 		return err

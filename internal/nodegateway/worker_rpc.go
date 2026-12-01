@@ -53,7 +53,9 @@ func workerExecutionRPC[In, Out any](s *Server, mux *http.ServeMux, path string,
 
 func execPassthrough[Out any](s *Server, mux *http.ServeMux, path string, call func(context.Context, Route, wc.Execution) (Out, error)) {
 	workerExecutionRPC(s, mux, path, func(in wc.Execution) wc.Execution { return in },
-		func(ctx context.Context, _ nodeproto.Route, r Route, in wc.Execution) (Out, error) { return call(ctx, r, in) })
+		func(ctx context.Context, _ nodeproto.Route, r Route, in wc.Execution) (Out, error) {
+			return call(ctx, r, in)
+		})
 }
 
 func (s *Server) registerWorkerRPC(mux *http.ServeMux) {
@@ -84,7 +86,7 @@ func (s *Server) registerWorkerRPC(mux *http.ServeMux) {
 					return nil, rt.ErrInvalid
 				}
 				if method == "RequestWake" || method == "AuthorizeWakeActivation" || method == "AcquireRunningLease" {
-					if err := gateAllows(ctx, s.journal.db, false, true); err != nil {
+					if err := s.state.allows(false, true); err != nil {
 						return nil, err
 					}
 				}
@@ -103,7 +105,7 @@ func (s *Server) registerWorkerRPC(mux *http.ServeMux) {
 				if in.Rule.SourceExecution == nil {
 					return nil, rt.ErrInvalid
 				}
-				if err := gateAllows(ctx, s.journal.db, false, true); err != nil {
+				if err := s.state.allows(false, true); err != nil {
 					return nil, err
 				}
 			}

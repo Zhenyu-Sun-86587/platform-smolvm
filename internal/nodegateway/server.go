@@ -39,7 +39,7 @@ type Route struct {
 type Server struct {
 	authority       nodeproto.Authority
 	routes          map[nodeproto.Route]Route
-	journal         *Journal
+	state           *NodeState
 	session         string
 	bootID          string
 	migrationKey    [32]byte
@@ -55,20 +55,9 @@ type Server struct {
 	perVM           map[string]int
 }
 
-func New(authority nodeproto.Authority, routes map[nodeproto.Route]Route, journal *Journal) (*Server, error) {
-	if !authority.Valid() || journal == nil || len(routes) == 0 {
-		return nil, errors.New("Node requires authority, journal and at least one registered runtime route")
-	}
-	var journalAuthority string
-	expected, err := json.Marshal(authority)
-	if err != nil {
-		return nil, err
-	}
-	if err := journal.db.QueryRow("SELECT value FROM authority WHERE id=1").Scan(&journalAuthority); err != nil {
-		return nil, err
-	}
-	if journalAuthority != string(expected) {
-		return nil, errors.New("Node authority does not match the journal")
+func New(authority nodeproto.Authority, routes map[nodeproto.Route]Route, state *NodeState) (*Server, error) {
+	if !authority.Valid() || state == nil || state.saved.Authority != authority || len(routes) == 0 {
+		return nil, errors.New("Node requires matching enrollment state and at least one registered runtime route")
 	}
 	rawBootID, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {
@@ -107,7 +96,7 @@ func New(authority nodeproto.Authority, routes map[nodeproto.Route]Route, journa
 		return nil, err
 	}
 	return &Server{
-		authority: authority, routes: copyRoutes, journal: journal, session: hex.EncodeToString(id[:]), bootID: bootID,
+		authority: authority, routes: copyRoutes, state: state, session: hex.EncodeToString(id[:]), bootID: bootID,
 		migrationKey: migrationKey,
 		control:      make(chan struct{}, nodeproto.ControlSlots), guest: make(chan struct{}, nodeproto.GuestSlots),
 		storage: make(chan struct{}, nodeproto.StorageSlots), streams: make(chan struct{}, nodeproto.StreamSlots), relayStreams: make(chan struct{}, nodeproto.StreamSlots), perVM: make(map[string]int),
@@ -162,9 +151,9 @@ func (s *Server) Handler(controllerPin string) http.Handler {
 		return s.handshake(), nil
 	})
 	rootRPC(s, mux, nodeproto.GatePath, func(ctx context.Context, _ nodeproto.Empty) (nodeproto.Gate, error) {
-		return readGate(ctx, s.journal.db)
+		return s.state.gate(), nil
 	})
-	rootRPC(s, mux, nodeproto.SetGatePath, s.journal.setGate)
+	rootRPC(s, mux, nodeproto.SetGatePath, s.state.setGate)
 	s.registerWorkerRPC(mux)
 	s.registerBackups(mux)
 	s.registerMigration(mux)
@@ -222,7 +211,7 @@ func (s *Server) handshake() nodeproto.Handshake {
 	slices.SortFunc(routes, func(a, b nodeproto.RouteInfo) int {
 		return strings.Compare(a.RuntimeInstanceID, b.RuntimeInstanceID)
 	})
-	return nodeproto.Handshake{Protocol: nodeproto.Version, Authority: s.authority, NodeSession: s.session, JournalID: s.journal.ID(),
+	return nodeproto.Handshake{Protocol: nodeproto.Version, Authority: s.authority, NodeSession: s.session, JournalID: s.state.ID(),
 		HostBootID: s.bootID, Routes: routes, Coverage: nodeproto.KnownOnly, ScopedMigration: true,
 		DirectMigration: s.migrationTLS.Leaf != nil}
 }
@@ -269,7 +258,7 @@ func (s *Server) checkScope(path, protocol string, authority nodeproto.Authority
 	if protocol != nodeproto.Version {
 		return Route{}, &nodeproto.Failure{Code: nodeproto.CodeUnsupported}
 	}
-	expected := nodeproto.NodeIdentity{JournalID: s.journal.ID(), NodeSession: s.session}
+	expected := nodeproto.NodeIdentity{JournalID: s.state.ID(), NodeSession: s.session}
 	if path == nodeproto.HandshakePath {
 		expected = nodeproto.NodeIdentity{}
 	}

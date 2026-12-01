@@ -1,12 +1,11 @@
 package nodegateway
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,8 +16,10 @@ import (
 
 type fakeVolumes struct {
 	*fakeRuntime
-	bundle  string
-	applied int
+	bundle   string
+	applied  int
+	commands map[string]rt.VolumeMutation
+	results  map[string]rt.VolumeReceipt
 }
 
 func (f *fakeVolumes) DiscoverVolumeConsumer(context.Context, string) (rt.ExecutionRef, error) {
@@ -31,12 +32,28 @@ func (f *fakeVolumes) ObserveVolume(_ context.Context, volume, owner string) (rt
 }
 
 func (f *fakeVolumes) ApplyVolume(ctx context.Context, in rt.VolumeMutation) (rt.VolumeReceipt, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if prior, ok := f.commands[in.OperationID]; ok {
+		if in.RequestDigest != prior.RequestDigest || in.VolumeID != prior.VolumeID || in.OwnerID != prior.OwnerID ||
+			in.ExpectedRevision != prior.ExpectedRevision || !bytes.Equal(in.Command, prior.Command) {
+			return rt.VolumeReceipt{}, &rt.Error{Code: "CONFLICT", NativeCode: "E_IDEMPOTENCY_CONFLICT"}
+		}
+		return f.results[in.OperationID], nil
+	}
 	f.applied++
 	if in.OwnerID == "wrong-owner" {
 		return rt.VolumeReceipt{}, &rt.Error{Code: "NOT_FOUND", NativeCode: "E_NOT_FOUND"}
 	}
 	v, err := f.ObserveVolume(ctx, in.VolumeID, in.OwnerID)
-	return rt.VolumeReceipt{Schema: "VolumeOperation/1", OperationID: in.OperationID, Volume: v}, err
+	out := rt.VolumeReceipt{Schema: "VolumeOperation/1", OperationID: in.OperationID, Volume: v}
+	f.commands[in.OperationID] = in
+	f.results[in.OperationID] = out
+	f.receipts[in.OperationID] = rt.OperationReceipt{OperationID: in.OperationID, InstanceID: in.VolumeID, Kind: "catalog"}
+	if in.OperationID == "volume-lost-reply" {
+		return rt.VolumeReceipt{}, rt.ErrUnavailable
+	}
+	return out, err
 }
 
 func (f *fakeVolumes) Admit(kind string) error {
@@ -50,14 +67,14 @@ func TestVolumeScopeReplayAndAdmittedActions(t *testing.T) {
 	ctx := context.Background()
 	ca := newTestCA(t)
 	controller, pin := ca.leaf(t, nodeproto.ControllerURI(testAuthority), x509.ExtKeyUsageClientAuth)
-	volA := &fakeVolumes{fakeRuntime: fake("worker-a-head"), bundle: testDigest}
-	volB := &fakeVolumes{fakeRuntime: fake("worker-b-head"), bundle: testDigest}
-	j := testJournal(t, filepath.Join(t.TempDir(), "node"), testAuthority)
+	volA := &fakeVolumes{fakeRuntime: fake("worker-a-head"), bundle: testDigest, commands: make(map[string]rt.VolumeMutation), results: make(map[string]rt.VolumeReceipt)}
+	volB := &fakeVolumes{fakeRuntime: fake("worker-b-head"), bundle: testDigest, commands: make(map[string]rt.VolumeMutation), results: make(map[string]rt.VolumeReceipt)}
+	j := testState(t, filepath.Join(t.TempDir(), "node"), testAuthority)
 	a := testNode(t, ca, testAuthority, testRoute, volA, j, controller, pin, nil)
 	authorityB, routeB := testAuthority, testRoute
 	authorityB.WorkerID, routeB.RuntimeInstanceID = "worker-b", "runtime-b"
 	b := testNode(t, ca, authorityB, routeB, volB,
-		testJournal(t, filepath.Join(t.TempDir(), "node"), authorityB), controller, pin, nil)
+		testState(t, filepath.Join(t.TempDir(), "node"), authorityB), controller, pin, nil)
 	aAdapter, bAdapter := a.client.Adapter(testRoute), b.client.Adapter(routeB)
 	if err := aAdapter.Admit("configure"); !errors.Is(err, rt.ErrUnsupported) {
 		t.Fatalf("missing handshake should not advertise write capabilities: %v", err)
@@ -113,26 +130,15 @@ func TestVolumeScopeReplayAndAdmittedActions(t *testing.T) {
 			t.Fatalf("definitive native owner refusal failed: %v", err)
 		}
 	}
-	if volA.applied != 2 {
-		t.Fatalf("same explicit refusal re-executed: %d", volA.applied)
+	if volA.applied != 3 {
+		t.Fatalf("expected both denied attempts at the Worker: %d", volA.applied)
 	}
 
-	missing := nodeproto.VolumeMutation{OperationID: "volume-crash", RequestDigest: testDigest, VolumeID: volume.VolumeID,
-		OwnerID: volume.OwnerID, Command: nodeproto.VolumeCommand{Action: "create", Lifecycle: "persistent", CapacityBytes: 512}}
-	raw, err := json.Marshal(missing)
-	if err != nil {
-		t.Fatal(err)
+	volume.OperationID = "volume-lost-reply"
+	if _, err := aAdapter.ApplyVolume(ctx, volume); !errors.Is(err, rt.ErrUncertain) {
+		t.Fatalf("lost volume receipt was treated as definitive: %v", err)
 	}
-	if _, send, err := j.beginVolume(ctx, testRoute, missing, fmt.Sprintf("sha256:%x", sha256.Sum256(raw))); err != nil || !send {
-		t.Fatalf("could not set volume crash fence: %v / %v", send, err)
-	}
-	volume.OperationID = missing.OperationID
-	if _, err := aAdapter.ApplyVolume(ctx, volume); !errors.Is(err, rt.ErrUncertain) || volA.applied != 2 {
-		t.Fatalf("crash-window volume request was replayed: %d / %v", volA.applied, err)
-	}
-	out, err := aAdapter.ReconcileKnown(ctx, nodeproto.ReconcileRequest{})
-	if err != nil || len(out.Operations) != 1 || out.Operations[0].OperationID != missing.OperationID ||
-		out.Operations[0].Issue != nodeproto.CodeUnknown {
-		t.Fatalf("unresolved volume overlooked in reconciliation: %+v / %v", out, err)
+	if out, err := aAdapter.ApplyVolume(ctx, volume); err != nil || out.OperationID != volume.OperationID || volA.applied != 4 {
+		t.Fatalf("Worker did not replay the original volume receipt: %+v / %v / %d", out, err, volA.applied)
 	}
 }
