@@ -122,13 +122,15 @@ func (w *delayedForkRuntime) SubmitFork(ctx context.Context, request rt.ForkSubm
 	return rt.OperationReceipt{}, err
 }
 
-func (w *delayedForkRuntime) ForkEvidence(ctx context.Context, query rt.ForkEvidenceQuery) (rt.ForkEvidencePage, error) {
-	page, err := w.forkRuntime.ForkEvidence(ctx, query)
-	w.evidenceReads++
-	if w.evidenceReads < 3 {
-		page.Children = page.Children[:1]
+func (w *delayedForkRuntime) QueryOperation(ctx context.Context, id string) (rt.OperationReceipt, error) {
+	receipt, err := w.forkRuntime.QueryOperation(ctx, id)
+	if err == nil && len(receipt.ChildReady) > 1 {
+		w.evidenceReads++
+		if w.evidenceReads < 3 {
+			receipt.ChildReady = receipt.ChildReady[:1]
+		}
 	}
-	return page, err
+	return receipt, err
 }
 
 func TestForkRetriesDeliveryAndEvidenceWithoutAnotherRevision(t *testing.T) {

@@ -10,6 +10,7 @@ uses the public settings and hibernate APIs.
 
 import argparse
 from contextlib import ExitStack, suppress
+import fcntl
 import grp
 import hashlib
 import json
@@ -250,10 +251,74 @@ def durable_reader_restart(platform, machine_id, old_execution, replacement, exp
     }, sort_keys=True), flush=True)
 
 
+def native_fork_restart(platform, machine_id, source, replacement):
+    marker = "/run/native-capture-restart"
+    platform.guest(source, ["/bin/sh", "-ec", f"printf source > {marker}"])
+    database = (platform.root / "catalog/catalog.sqlite").as_uri() + "?mode=ro"
+
+    def fork(parent, key):
+        machine = "machines/" + parent
+        result = platform.complete(platform.change(machine + "/fork-batches", key,
+            {"children": [{"name": key}], "require_independent": True},
+            platform.wait_capability(parent, "state.fork_batch")))
+        child, = result["children"]
+        assert child["state"] == "ready", result
+        return child["machine_id"], platform.context(child["machine_id"])[1], result["result"]["capture_id"]
+
+    def capture(resource, execution):
+        with sqlite3.connect(database, uri=True) as db:
+            state, = db.execute("SELECT state FROM fd_transfers WHERE resource_id=?", (resource,)).fetchone()
+            assert state == "committed"
+            entries = db.execute("""
+                SELECT b.identities_json FROM fd_transfers t JOIN fd_transfer_batches b USING(transfer_id)
+                WHERE t.resource_id=? ORDER BY b.batch_index""", (resource,)).fetchall()
+            lease, = db.execute("""
+                SELECT state,revision,lease_id FROM fd_leases WHERE resource_id=? AND incarnation_id=?""",
+                (resource, execution["incarnation_id"])).fetchall()
+        expected = {tuple(entry[1:]) for row, in entries for entry in json.loads(row)}
+        assert expected and lease[0] == "attached", (resource, lease)
+        pid = vmm_pid(platform, execution)
+        observed = set()
+        seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK
+        maps = [row.split(maxsplit=5) for row in Path(f"/proc/{pid}/maps").read_text().splitlines()]
+        for path in Path(f"/proc/{pid}/fd").iterdir():
+            with suppress(FileNotFoundError):
+                st = path.stat()
+                identity = (st.st_dev, st.st_ino, st.st_size)
+                if identity in expected:
+                    with path.open("rb") as file:
+                        assert fcntl.fcntl(file, fcntl.F_GET_SEALS) & seals == seals
+                    assert any(row[1].endswith("p") and row[4] == str(st.st_ino) for row in maps)
+                    observed.add(identity)
+        assert observed == expected, (observed, expected)
+        return pid, expected, lease
+
+    child_id, child, resource = fork(machine_id, "native-restart-child")
+    assert platform.guest(child, ["/bin/cat", marker]) == b"source"
+    platform.guest(child, ["/bin/sh", "-ec", f"printf child > {marker}"])
+    assert platform.guest(source, ["/bin/cat", marker]) == b"source"
+    pid, inodes, before = capture(resource, child)
+    previous = worker(platform.worker, "Health")
+    restart_worker(platform, replacement)
+    ready_worker(platform, replacement, previous)
+    after_pid, after_inodes, after = capture(resource, child)
+    assert (after_pid, after_inodes) == (pid, inodes)
+    assert after == ("attached", before[1] + 2, before[2]), (before, after)
+    assert platform.guest(child, ["/bin/cat", marker]) == b"child"
+
+    _, grandchild, grandchild_resource = fork(child_id, "native-restart-grandchild")
+    assert platform.guest(grandchild, ["/bin/cat", marker]) == b"child"
+    _, grandchild_inodes, _ = capture(grandchild_resource, grandchild)
+    assert inodes < grandchild_inodes, (inodes, grandchild_inodes)
+    print(json.dumps({"case": "native-fork-restart", "bundle": platform.bundle_id, "pid": pid,
+        "sealed_inodes": sorted(inodes), "grandchild_inodes": sorted(grandchild_inodes),
+        "lease_before": before, "lease_after": after}, sort_keys=True), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", required=True,
-                        choices=("cpu-limit-restart", "durable-reader", "legacy-reader-no-reexport"))
+                        choices=("cpu-limit-restart", "durable-reader", "legacy-reader-no-reexport", "native-fork-restart"))
     for name in ("bundle", "platformd", "system-image"):
         parser.add_argument("--" + name, required=True, type=lambda p: Path(p).resolve(strict=True))
     parser.add_argument("--replacement-worker", type=lambda p: Path(p).resolve(strict=True))
@@ -261,7 +326,7 @@ def main():
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("requires root with a live systemd manager and /dev/kvm")
-    if args.case != "cpu-limit-restart" and args.replacement_worker is None:
+    if args.case not in ("cpu-limit-restart", "native-fork-restart") and args.replacement_worker is None:
         parser.error("--replacement-worker is required for a durable reader case")
     if os.environ.get("SMOLVM_WORKER_RESTART_KVM_NAMESPACE") != "1":
         os.execvpe("unshare", ["unshare", "--mount", "--propagation", "private", "--net", "--",
@@ -276,6 +341,9 @@ def main():
             machine_id, execution = launch_system(platform)
             if args.case == "cpu-limit-restart":
                 cpu_restart(platform, machine_id, execution)
+            elif args.case == "native-fork-restart":
+                native_fork_restart(platform, machine_id, execution,
+                                    args.replacement_worker or platform.bundle / "smolvm-resourced")
             else:
                 durable_reader_restart(platform, machine_id, execution, args.replacement_worker,
                                        args.case == "legacy-reader-no-reexport")

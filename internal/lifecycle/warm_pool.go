@@ -16,7 +16,6 @@ import (
 	"sandbox-platform/internal/config"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
-	"sandbox-platform/internal/runtime/workerclient"
 	"sandbox-platform/internal/templates"
 )
 
@@ -236,9 +235,8 @@ func (e *Engine) reconcileWarmChild(ctx context.Context, slot warmSlot, b regist
 	}
 	target := receipt.Fork.Children[0]
 	b.RuntimeName = target.Name
-	proofs, err := forkWitnesses(ctx, adapter.(rt.NativeForkControl), receipt, true)
-	var fault *workerclient.Fault
-	if err != nil && (!errors.As(err, &fault) || fault.Code != "E_FENCE_UNPROVEN") {
+	proofs, err := forkChildWitnesses(receipt)
+	if err != nil {
 		return err
 	}
 	proof := proofs[0]

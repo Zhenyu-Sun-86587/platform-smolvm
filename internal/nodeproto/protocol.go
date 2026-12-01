@@ -28,7 +28,6 @@ const (
 	DiscoverBindingPath   = Prefix + "/binding/discover"
 	InventoryPath         = Prefix + "/execution/inventory"
 	QueryOperationPath    = Prefix + "/operations/query"
-	ForkEvidencePath      = Prefix + "/operations/fork-evidence"
 	WaitOperationPath     = Prefix + "/operations/wait"
 	SubmitLaunchPath      = Prefix + "/operations/launch"
 	SubmitPowerPath       = Prefix + "/operations/power"

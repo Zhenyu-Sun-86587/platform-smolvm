@@ -229,6 +229,16 @@ func (s *Store) GetBinding(ctx context.Context, id string) (Binding, error) {
 	return readBinding(ctx, s.reader, id)
 }
 
+func (s *Store) ForkBindings(ctx context.Context, operationID string) (map[string]Binding, error) {
+	bindings, err := readBindings(ctx, s.reader,
+		"WHERE id IN (SELECT binding_id FROM operation_children WHERE operation_id=?)", operationID)
+	result := make(map[string]Binding, len(bindings))
+	for _, binding := range bindings {
+		result[binding.ID] = binding
+	}
+	return result, err
+}
+
 func sameJSON(a, b json.RawMessage) bool {
 	if bytes.Equal(a, b) {
 		return true

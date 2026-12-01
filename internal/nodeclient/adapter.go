@@ -21,19 +21,19 @@ type Adapter struct {
 }
 
 var (
-	_ rt.Adapter                        = (*Adapter)(nil)
-	_ rt.NativeStopControl              = (*Adapter)(nil)
-	_ rt.NativeLauncher                 = (*Adapter)(nil)
-	_ rt.NativeForkControl              = (*Adapter)(nil)
-	_ rt.ForkRetryControl               = (*Adapter)(nil)
-	_ rt.ForkCancelControl              = (*Adapter)(nil)
-	_ rt.StatePointControl              = (*Adapter)(nil)
-	_ rt.NativeGuestControl             = (*Adapter)(nil)
-	_ rt.BootEnvironmentLauncher        = (*Adapter)(nil)
+	_ rt.Adapter                          = (*Adapter)(nil)
+	_ rt.NativeStopControl                = (*Adapter)(nil)
+	_ rt.NativeLauncher                   = (*Adapter)(nil)
+	_ rt.NativeForkControl                = (*Adapter)(nil)
+	_ rt.ForkRetryControl                 = (*Adapter)(nil)
+	_ rt.ForkCancelControl                = (*Adapter)(nil)
+	_ rt.StatePointControl                = (*Adapter)(nil)
+	_ rt.NativeGuestControl               = (*Adapter)(nil)
+	_ rt.BootEnvironmentLauncher          = (*Adapter)(nil)
 	_ rt.MigrationBootEnvironmentLauncher = (*Adapter)(nil)
-	_ rt.GuestRelayBridge               = (*Adapter)(nil)
-	_ rt.VolumeControl                  = (*Adapter)(nil)
-	_ rt.VolumeConsumerResolver         = (*Adapter)(nil)
+	_ rt.GuestRelayBridge                 = (*Adapter)(nil)
+	_ rt.VolumeControl                    = (*Adapter)(nil)
+	_ rt.VolumeConsumerResolver           = (*Adapter)(nil)
 )
 
 func (c *Client) Adapter(route nodeproto.Route) *Adapter {
@@ -58,7 +58,9 @@ func (a *Adapter) AcceptGuestRelay(ctx context.Context, in rt.GuestRelayScope) (
 	return openStream(ctx, a, nodeproto.GuestRelayStreamPath, in)
 }
 
-func (a *Adapter) AuthorizeGuestRelay(ctx context.Context) error { return a.client.authorizeRequest(ctx) }
+func (a *Adapter) AuthorizeGuestRelay(ctx context.Context) error {
+	return a.client.authorizeRequest(ctx)
+}
 
 func (c *Client) Sample(ctx context.Context, in nodeproto.SampleRequest) (nodeproto.SampleReply, error) {
 	return request[nodeproto.SampleRequest, nodeproto.SampleReply](ctx, c, nodeproto.Route{}, nodeproto.SamplePath, in)
@@ -112,10 +114,6 @@ func (a *Adapter) NativeInventory(ctx context.Context, expected rt.ExecutionRef)
 
 func (a *Adapter) QueryOperation(ctx context.Context, id string) (rt.OperationReceipt, error) {
 	return call[nodeproto.Operation, rt.OperationReceipt](ctx, a, nodeproto.QueryOperationPath, nodeproto.Operation{OperationID: id})
-}
-
-func (a *Adapter) ForkEvidence(ctx context.Context, query rt.ForkEvidenceQuery) (rt.ForkEvidencePage, error) {
-	return call[rt.ForkEvidenceQuery, rt.ForkEvidencePage](ctx, a, nodeproto.ForkEvidencePath, query)
 }
 
 func (a *Adapter) WaitOperationChange(ctx context.Context, change rt.OperationChange) (bool, error) {

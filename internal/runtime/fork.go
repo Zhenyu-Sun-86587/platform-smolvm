@@ -101,31 +101,10 @@ type ForkChildReceipt struct {
 	ActivationDecision string  `json:"activation_decision,omitempty"`
 }
 
-type ForkEvidenceQuery struct {
-	GuestIdentity bool   `json:"guest_identity,omitempty"`
-	OperationID   string `json:"operation_id"`
-	Revision      int64  `json:"revision"`
-	After         int    `json:"after"`
-}
-
 type ForkChildWitness struct {
 	Ordinal     int               `json:"ordinal"`
 	OperationID string            `json:"operation_id"`
 	Observation LaunchObservation `json:"observation"`
-}
-
-type ForkEvidencePage struct {
-	OperationID   string             `json:"operation_id"`
-	RequestDigest string             `json:"request_digest"`
-	InstanceID    string             `json:"instance_id"`
-	BundleDigest  string             `json:"bundle_digest"`
-	Revision      int64              `json:"revision"`
-	Next          int                `json:"next"`
-	Children      []ForkChildWitness `json:"children"`
-}
-
-type ForkEvidenceControl interface {
-	ForkEvidence(context.Context, ForkEvidenceQuery) (ForkEvidencePage, error)
 }
 
 type ForkControl struct {

@@ -116,6 +116,7 @@ type OperationReceipt struct {
 	LaunchObservation      *LaunchObservation    `json:"launch_observation,omitempty"`
 	Native                 *NativeProgress       `json:"native,omitempty"`
 	Fork                   *ForkProgress         `json:"fork,omitempty"`
+	ChildReady             []ForkChildWitness    `json:"child_ready,omitempty"`
 	StatePoint             *StatePointProgress   `json:"statepoint,omitempty"`
 	Phase                  string                `json:"phase"`
 	Decision               string                `json:"decision"`

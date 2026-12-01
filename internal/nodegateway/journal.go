@@ -339,7 +339,7 @@ func (j *Journal) begin(ctx context.Context, id, step string, scope commandScope
 }
 
 func (j *Journal) remember(ctx context.Context, id, step string, receipt rt.OperationReceipt) error {
-	receipt.LaunchObservation = nil
+	receipt.LaunchObservation, receipt.ChildReady = nil, nil
 
 	raw, err := json.Marshal(receipt)
 	if err != nil {

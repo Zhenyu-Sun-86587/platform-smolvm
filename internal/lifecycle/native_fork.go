@@ -10,7 +10,6 @@ import (
 
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
-	"sandbox-platform/internal/runtime/workerclient"
 	"sandbox-platform/internal/volumes"
 )
 
@@ -61,10 +60,6 @@ func (e *Engine) NativeForkCapability(b registry.Binding, kind string) rt.Capabi
 		return evidence.Capabilities[name]
 	}
 	return unknown
-}
-
-func (e *Engine) AdmitNativeFork(b registry.Binding, kind string) error {
-	return e.AdmitNativeForkMemory(b, kind, "")
 }
 
 func (e *Engine) AdmitNativeForkMemory(b registry.Binding, kind, requested string) error {
@@ -142,10 +137,14 @@ func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
 	if requested == "" {
 		requested = "native"
 	}
+	bindings, err := j.DB.ForkBindings(ctx, j.Op.ID)
+	if err != nil {
+		return j.fail(ctx, err)
+	}
 	for _, child := range j.Op.Children {
-		binding, err := j.DB.GetBinding(ctx, child.BindingID)
-		if err != nil {
-			return j.fail(ctx, err)
+		binding := bindings[child.BindingID]
+		if binding.ID == "" {
+			return j.fail(ctx, registry.ErrStaleObservation)
 		}
 		request.Parameters.Children = append(request.Parameters.Children, binding.RuntimeName)
 	}
@@ -287,25 +286,6 @@ func (j *Job) checkForkAttempts(receipt rt.OperationReceipt) error {
 }
 
 func (j *Job) confirmNativeFork(ctx context.Context, control rt.NativeForkControl, receipt rt.OperationReceipt) error {
-	for {
-		err := j.projectNativeFork(ctx, control, receipt)
-		if !errors.Is(err, errForkEvidenceAdvanced) {
-			return err
-		}
-		// The page was rejected before publication. Reread the pinned operation
-		// and validate a fresh receipt before fetching evidence from page zero.
-		next, queryErr := control.QueryOperation(ctx, j.Op.ID)
-		if queryErr != nil {
-			return j.workerFailure(ctx, queryErr)
-		}
-		if next.Revision <= receipt.Revision {
-			return err
-		}
-		receipt = next
-	}
-}
-
-func (j *Job) projectNativeFork(ctx context.Context, control rt.NativeForkControl, receipt rt.OperationReceipt) error {
 	j.Written = true
 	if err := j.checkForkReceipt(receipt); err != nil {
 		return j.fail(ctx, err)
@@ -346,7 +326,9 @@ func (j *Job) projectNativeFork(ctx context.Context, control rt.NativeForkContro
 			}
 		}
 	}
-	intent.Receipt = &receipt
+	durable := receipt
+	durable.ChildReady = nil
+	intent.Receipt = &durable
 	intent.rememberAbortedActivation(receipt)
 	step := registry.TransitionRequest{State: registry.Observing, Stage: progress.Stage, Effect: registry.EffectUnknown, Result: JSON(result), Dispatch: JSON(j.Intent)}
 	if receipt.Phase == "ABORTED" && receipt.Decision == "ABORT" && !j.Op.SourceLockReleased {
@@ -364,7 +346,7 @@ func (j *Job) projectNativeFork(ctx context.Context, control rt.NativeForkContro
 		step.ReleaseSourceLock = true
 		return j.recordForkProgress(ctx, step)
 	}
-	return j.confirmForkChildren(ctx, control, receipt, step, result)
+	return j.confirmForkChildren(ctx, receipt, step, result)
 }
 
 func (j *Job) confirmForkAbort(ctx context.Context, control rt.NativeForkControl, receipt rt.OperationReceipt, step registry.TransitionRequest) error {
@@ -476,15 +458,22 @@ func (j *Job) recordForkProgress(ctx context.Context, step registry.TransitionRe
 	return j.transition(ctx, step)
 }
 
-func (j *Job) confirmForkChildren(ctx context.Context, control rt.NativeForkControl, receipt rt.OperationReceipt, step registry.TransitionRequest, result map[string]any) error {
-	evidence, err := j.readForkChildren(ctx, control, receipt)
+func (j *Job) confirmForkChildren(ctx context.Context, receipt rt.OperationReceipt, step registry.TransitionRequest, result map[string]any) error {
+	proofs, err := forkChildWitnesses(receipt)
 	if err != nil {
-		var local *workerclient.Fault
-		var remote *rt.Error
-		if errors.As(err, &local) && local.Code == "E_STALE_REVISION" ||
-			errors.As(err, &remote) && remote.NativeCode == "E_STALE_REVISION" {
-			return errors.Join(errForkEvidenceAdvanced, err)
+		return err
+	}
+	bindings, err := j.DB.ForkBindings(ctx, j.Op.ID)
+	if err != nil {
+		return err
+	}
+	evidence := make([]forkChildEvidence, len(j.Op.Children))
+	for ordinal, child := range j.Op.Children {
+		if child.State == "pending" && receipt.Fork.Children[ordinal].Phase == "COMPLETED" {
+			evidence[ordinal] = j.readForkChild(ctx, bindings[child.BindingID], child, receipt.Fork.Children[ordinal], proofs[ordinal])
 		}
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	allWritersObserved := j.verifyForkSiblingEvidence(receipt.Fork.Children, evidence)
@@ -644,83 +633,28 @@ type forkChildEvidence struct {
 	err        error
 }
 
-var errForkEvidenceAdvanced = errors.New("fork evidence journal advanced")
-
-func forkWitnesses(ctx context.Context, control rt.NativeForkControl, receipt rt.OperationReceipt, guestIdentity bool) (map[int]*rt.LaunchObservation, error) {
-	driver, ok := control.(rt.ForkEvidenceControl)
-	if !ok {
-		return nil, rt.ErrUnsupported
-	}
+func forkChildWitnesses(receipt rt.OperationReceipt) ([]*rt.LaunchObservation, error) {
 	children := receipt.Fork.Children
-	result := make(map[int]*rt.LaunchObservation)
-	for after := 0; ; {
-		page, err := driver.ForkEvidence(ctx, rt.ForkEvidenceQuery{
-			OperationID: receipt.OperationID, Revision: receipt.Revision, After: after, GuestIdentity: guestIdentity,
-		})
-		if err != nil {
-			return nil, err
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if page.OperationID != receipt.OperationID || page.RequestDigest != receipt.RequestDigest ||
-			page.InstanceID != receipt.InstanceID || page.BundleDigest != receipt.BundleDigest ||
-			page.Revision != receipt.Revision || page.Next != 0 && (page.Next <= after || page.Next >= len(children)) {
+	proofs := make([]*rt.LaunchObservation, len(children))
+	for i := range receipt.ChildReady {
+		proof := &receipt.ChildReady[i]
+		ordinal := proof.Ordinal
+		if ordinal < 0 || ordinal >= len(children) || proofs[ordinal] != nil {
 			return nil, rt.ErrUncertain
 		}
-		limit := len(children)
-		if page.Next != 0 {
-			limit = page.Next
+		child := children[ordinal]
+		if child.Phase != "COMPLETED" || proof.OperationID != child.OperationID || child.IncarnationID == nil ||
+			proof.Observation.Execution.ExecutionRef != (rt.ExecutionRef{InstanceID: child.InstanceID,
+				IncarnationID: *child.IncarnationID, ExecutionEpoch: child.ExecutionEpoch}) {
+			return nil, rt.ErrUncertain
 		}
-		for _, proof := range page.Children {
-			if proof.Ordinal < after || proof.Ordinal >= limit || result[proof.Ordinal] != nil {
-				return nil, rt.ErrUncertain
-			}
-			child := children[proof.Ordinal]
-			if child.Phase != "COMPLETED" {
-				// A previously pending child can finish between status and evidence.
-				continue
-			}
-			if proof.OperationID != child.OperationID || child.IncarnationID == nil ||
-				proof.Observation.Execution.ExecutionRef != (rt.ExecutionRef{
-					InstanceID: child.InstanceID, IncarnationID: *child.IncarnationID, ExecutionEpoch: child.ExecutionEpoch,
-				}) {
-				return nil, rt.ErrUncertain
-			}
-			result[proof.Ordinal] = &proof.Observation
-		}
-		if page.Next == 0 {
-			return result, nil
-		}
-		after = page.Next
+		proofs[ordinal] = &proof.Observation
 	}
+	return proofs, nil
 }
 
-func (j *Job) readForkChildren(ctx context.Context, control rt.NativeForkControl, receipt rt.OperationReceipt) ([]forkChildEvidence, error) {
-	results := make([]forkChildEvidence, len(j.Op.Children))
-	var evidence map[int]*rt.LaunchObservation
-	for ordinal, child := range j.Op.Children {
-		if child.State != "pending" || receipt.Fork.Children[ordinal].Phase != "COMPLETED" {
-			continue
-		}
-		if evidence == nil {
-			var err error
-			evidence, err = forkWitnesses(ctx, control, receipt, false)
-			if err != nil {
-				return nil, err
-			}
-		}
-		results[ordinal] = j.readForkChild(ctx, child, receipt.Fork.Children[ordinal], evidence[ordinal])
-	}
-	return results, ctx.Err()
-}
-
-func (j *Job) readForkChild(ctx context.Context, child registry.OperationChild, receipt rt.ForkChildReceipt, proof *rt.LaunchObservation) forkChildEvidence {
-	binding, err := j.DB.GetBinding(ctx, child.BindingID)
-	if err != nil {
-		return forkChildEvidence{err: err}
-	}
-	if binding.BundleRoute().Key() != j.Op.BundleRoute().Key() {
+func (j *Job) readForkChild(ctx context.Context, binding registry.Binding, child registry.OperationChild, receipt rt.ForkChildReceipt, proof *rt.LaunchObservation) forkChildEvidence {
+	if binding.ID == "" || binding.BundleRoute().Key() != j.Op.BundleRoute().Key() {
 		return forkChildEvidence{err: registry.ErrStaleObservation}
 	}
 	x, disks, err := forkChildObservation(binding, j.Intent.Fork.Submission.Expected, receipt, proof)

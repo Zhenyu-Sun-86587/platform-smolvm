@@ -99,7 +99,7 @@ func (c Client) call(ctx context.Context, q request, pass *os.File, expect *desc
 	stoppedMutation := q.Method == diskBackupMethod || (q.Method == "ApplyMachineNetworkMembership" || q.Method == "ReserveNetworkAttachment") && q.Expected != nil && q.Expected.IncarnationID == ""
 	bucket := q.Method == "BucketStatus" || q.Method == "BucketConfigure"
 	unscoped := q.Method == "Health" || q.Method == "CompleteRecovery" || q.Method == "QueryWorkerBudget" ||
-		q.Method == "QueryResource" || q.Method == "QueryOperation" || q.Method == "QueryForkEvidence" ||
+		q.Method == "QueryResource" || q.Method == "QueryOperation" ||
 		q.Method == "WaitOperationChange" || q.Method == "QueryInstanceBinding"
 	if !filepath.IsAbs(c.Socket) || c.Bundle == "" || (!storage && !statePointRelease && !overlay && !unscoped && q.Expected == nil) ||
 		(q.Expected != nil && (q.Expected.InstanceID == "" || q.Expected.Epoch < 0 ||
@@ -253,7 +253,7 @@ func readReply(raw syscall.RawConn, requestID string, expect *descriptor) (json.
 	if len(reply.Result) == 0 {
 		return nil, nil, errors.New("missing Worker result")
 	}
-	if expect == nil && len(descriptors) == 0 && len(reply.Descriptors) == 0 {
+	if (expect == nil || expect.Role == "document") && len(descriptors) == 0 && len(reply.Descriptors) == 0 {
 		return reply.Result, nil, nil
 	}
 	if expect == nil || len(descriptors) != 1 || len(reply.Descriptors) != 1 || reply.Descriptors[0] != *expect {

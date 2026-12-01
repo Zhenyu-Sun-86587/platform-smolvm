@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -56,8 +57,25 @@ func (c Client) QueryInstanceBinding(ctx context.Context, instanceID string) (rt
 
 // QueryOperation reads a scoped receipt from resourced without invoking Serve.
 func (c Client) QueryOperation(ctx context.Context, id string) (rt.OperationReceipt, error) {
-	receipt, err := callJSON[rt.OperationReceipt](c, ctx, request{Method: "QueryOperation", OperationID: id})
+	var receipt rt.OperationReceipt
+	raw, file, err := c.call(ctx, request{Method: "QueryOperation", OperationID: id}, nil, &descriptor{ResourceID: id, Role: "document"})
 	if err != nil {
+		return receipt, err
+	}
+	if file != nil {
+		defer file.Close()
+		var document struct{ Bytes int64 }
+		const seals = unix.F_SEAL_WRITE | unix.F_SEAL_GROW | unix.F_SEAL_SHRINK | unix.F_SEAL_SEAL
+		sealed, sealErr := unix.FcntlInt(file.Fd(), unix.F_GET_SEALS, 0)
+		if json.Unmarshal(raw, &document) != nil || document.Bytes < 1 || document.Bytes > 8<<20 || sealErr != nil || sealed&seals != seals {
+			return receipt, errors.New("invalid Worker operation document")
+		}
+		raw, err = io.ReadAll(io.LimitReader(file, document.Bytes+1))
+		if err != nil || int64(len(raw)) != document.Bytes {
+			return receipt, errors.New("incomplete Worker operation document")
+		}
+	}
+	if err := json.Unmarshal(raw, &receipt); err != nil {
 		return receipt, err
 	}
 	if id == "" || receipt.OperationID != id || receipt.RouteID != "deep" || receipt.BundleDigest != c.Bundle || receipt.Revision < 1 {
@@ -66,12 +84,10 @@ func (c Client) QueryOperation(ctx context.Context, id string) (rt.OperationRece
 	return receipt, nil
 }
 
-func (c Client) ForkEvidence(ctx context.Context, query rt.ForkEvidenceQuery) (rt.ForkEvidencePage, error) {
-	return callJSON[rt.ForkEvidencePage](c, ctx, request{Method: "QueryForkEvidence", OperationID: query.OperationID, Payload: query})
-}
-
 func (c Client) WaitOperationChange(ctx context.Context, in rt.OperationChange) (bool, error) {
-	out, err := callJSON[struct{ Changed bool `json:"changed"` }](c, ctx, request{Method: "WaitOperationChange", Payload: in})
+	out, err := callJSON[struct {
+		Changed bool `json:"changed"`
+	}](c, ctx, request{Method: "WaitOperationChange", Payload: in})
 	if err != nil {
 		var fault *Fault
 		if errors.As(err, &fault) && fault.Code == "E_CAPABILITY_UNSUPPORTED" {
@@ -89,7 +105,9 @@ type WorkerAllocations struct {
 }
 
 func (c Client) WorkerAllocations(ctx context.Context) (WorkerAllocations, error) {
-	reply, err := callJSON[struct{ Allocated WorkerAllocations `json:"allocated"` }](c, ctx, request{Method: "QueryWorkerBudget"})
+	reply, err := callJSON[struct {
+		Allocated WorkerAllocations `json:"allocated"`
+	}](c, ctx, request{Method: "QueryWorkerBudget"})
 	if err != nil {
 		return WorkerAllocations{}, err
 	}
@@ -314,7 +332,9 @@ type OverlayFenceControl interface {
 func (c Client) FenceTransferSource(ctx context.Context, in OverlayFenceRequest) (OverlaySourceFence, error) {
 	raw, _, err := c.call(ctx, request{
 		Method: FenceOverlayTransfer, Expected: &in.Expected,
-		Payload: struct{ Transfer NetworkTransfer `json:"transfer"` }{in.Transfer},
+		Payload: struct {
+			Transfer NetworkTransfer `json:"transfer"`
+		}{in.Transfer},
 	}, nil, nil)
 	if err != nil {
 		return OverlaySourceFence{}, err
@@ -374,7 +394,9 @@ func (c Client) StatePointCapture(ctx context.Context, ref Execution, operation,
 	}
 	result, _, err := c.call(ctx, request{
 		Method: "QueryStatePoint", Expected: &ref, OperationID: operation, RequestDigest: digest,
-		Payload: struct{ CaptureID string `json:"capture_id"` }{capture},
+		Payload: struct {
+			CaptureID string `json:"capture_id"`
+		}{capture},
 	}, nil, nil)
 	return result, err
 }

@@ -30,7 +30,9 @@ func (j *Job) reconcileForkRetry(ctx context.Context, query rt.NativeForkControl
 		if !j.settledRetrySource(receipt) || (intent.Receipt != nil && !sameSettledFork(receipt, *intent.Receipt)) {
 			return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker fork differs from the previously verified terminal result"})
 		}
-		intent.RetryFrom = &receipt
+		durable := receipt
+		durable.ChildReady = nil
+		intent.RetryFrom = &durable
 		intent.rememberAbortedActivation(receipt)
 		if err := j.Stage(ctx, "worker_fork_retry", ""); err != nil {
 			return err
@@ -155,6 +157,7 @@ func (j *Job) confirmForkRetry(ctx context.Context, receipt rt.OperationReceipt)
 	if len(step.ForkRetryOrdinals) == 0 {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker retry has no new child attempt"})
 	}
+	receipt.ChildReady = nil
 	intent.Receipt, intent.RetryRequested, intent.RetryFrom = &receipt, false, nil
 	intent.rememberAbortedActivation(receipt)
 	step.Dispatch = JSON(j.Intent)
