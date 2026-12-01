@@ -547,6 +547,13 @@ func (d *migrationDriver) fail(ctx context.Context, cause error) error {
 	if fault != nil && fault.Code == "E_MIGRATION_COLD_SOURCE_EXITED" {
 		definite = true
 	}
+	if m.Ticket.Mode == rt.MigrationCold && m.Evidence.SourcePower == registry.PowerRunning &&
+		errors.Is(cause, rt.ErrUnavailable) && migrationPrior(m, rt.MigrationHoldSource) != nil &&
+		(m.Phase == rt.MigrationPrepareTarget || m.Phase == rt.MigrationFenceSource) {
+		// A transport break can be the first sign of a stopped source.
+		// Abort must still obtain the exact target tombstone and re-prove the source.
+		definite = true
+	}
 	if m.Phase == rt.MigrationPrewarmTarget || m.Phase == rt.MigrationPreflightTarget {
 		definite = definite || errors.Is(cause, rt.ErrConflict) || errors.Is(cause, rt.ErrResourcePressure)
 		if fault != nil {

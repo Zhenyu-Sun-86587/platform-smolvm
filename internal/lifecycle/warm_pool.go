@@ -433,14 +433,15 @@ func (j *Job) driveWarmCreate(ctx context.Context, launcher rt.NativeLauncher) e
 	// under the native activation gate. Reuse that identity across retries.
 	identityStarted := time.Now()
 	identity, err := guest.GuestExec(ctx, ref, rt.ExecRequest{Command: []string{"/bin/sh", "-eu", "-c",
-		`id=$(cat /etc/machine-id)
+		`IFS= read -r id </etc/machine-id
 test -n "$id"
 test "$id" != "$1"
 umask 077
 if [ -f /var/lib/dbus/machine-id ] && [ ! -L /var/lib/dbus/machine-id ]; then
     printf '%s\n' "$id" >/var/lib/dbus/machine-id
 fi
-cat /proc/sys/kernel/hostname >/etc/hostname
+IFS= read -r hostname </proc/sys/kernel/hostname
+printf '%s\n' "$hostname" >/etc/hostname
 printf '%s\n' "$id"`, "sandbox-warm-identity", intent.GoldenIdentity}, TimeoutSeconds: 10})
 	if err != nil {
 		return err
