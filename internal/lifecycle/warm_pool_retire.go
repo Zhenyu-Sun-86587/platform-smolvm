@@ -23,6 +23,7 @@ const (
 	// occur in the private warm slot table.
 	warmSlotDraining = "@draining"
 	warmSlotRetired  = "@retired"
+	warmCreateStage  = "warm_claim"
 )
 
 type warmSlot struct {

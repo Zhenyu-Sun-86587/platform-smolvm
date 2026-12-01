@@ -18,6 +18,9 @@ func (s *Server) prepareSystemCreate(ctx context.Context, input *lifecycle.Creat
 	if err := s.preparePlacement(input, accept, digest); err != nil {
 		return err
 	}
+	if len(s.Config.WarmPool) != 0 {
+		accept.ClaimWarm = s.ClaimWarmCreate
+	}
 	if accept.Placement != nil {
 		return nil
 	}

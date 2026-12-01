@@ -267,7 +267,7 @@ func (r placementRank) betterThan(other placementRank) bool {
 	}
 }
 
-func selectPlacement(ctx context.Context, tx *sql.Tx, controlEpoch, kind string, req placement.Request, now time.Time) (rt.BundleRoute, error) {
+func selectPlacement(ctx context.Context, tx *sql.Tx, controlEpoch, kind string, req placement.Request, now time.Time, tryWarm func(rt.BundleRoute, string) (bool, error)) (rt.BundleRoute, error) {
 	if err := req.Validate(); err != nil {
 		return rt.BundleRoute{}, fmt.Errorf("%w: %s", ErrInvalid, err)
 	}
@@ -307,6 +307,11 @@ func selectPlacement(ctx context.Context, tx *sql.Tx, controlEpoch, kind string,
 		var readAvailable bool
 		for _, candidate := range worker.routes {
 			profile, reason := candidateRejection(req, candidate, sample)
+			if reason == "" && profile.DefaultNetwork == "" && tryWarm != nil {
+				if hit, err := tryWarm(candidate.route, sample.Session.HostBootID); hit || err != nil {
+					return candidate.route, err
+				}
+			}
 			var remaining placement.Resources
 			var dimensions []string
 			if reason == "" {
@@ -551,7 +556,7 @@ func reserveForkRetry(ctx context.Context, tx *sql.Tx, op Operation) error {
 			MemoryMiB: first.Resources.MemoryMiB / total * count, StorageBytes: first.Resources.StorageBytes / total * count,
 			HeavySlots: first.Resources.HeavySlots}}
 
-	route, err = selectPlacement(ctx, tx, op.ControlEpoch, "fork_retry", req, time.Now())
+	route, err = selectPlacement(ctx, tx, op.ControlEpoch, "fork_retry", req, time.Now(), nil)
 	if err != nil {
 		return err
 	}

@@ -299,6 +299,7 @@ type AcceptRequest struct {
 	// requirements that depend on the accepted defaults in this transaction.
 	Placement        *placement.Request
 	ResolvePlacement func(context.Context, *sql.Tx, json.RawMessage) (*placement.Request, error)
+	ClaimWarm        func(context.Context, *sql.Tx, Operation, rt.BundleRoute, string) (TransitionRequest, error)
 }
 
 type SnapshotRestore struct {
@@ -323,6 +324,7 @@ type TransitionRequest struct {
 	Observation       *Observation
 	PromoteBinding    bool
 	WarmRuntimeName   string
+	warmClaim         bool
 	MarkDeleted       bool
 	DesiredPower      string
 	WakePending       *bool

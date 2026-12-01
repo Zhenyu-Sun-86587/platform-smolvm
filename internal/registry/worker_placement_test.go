@@ -787,7 +787,7 @@ func TestPlacementUsesEachRuntimeExactStorageCapacity(t *testing.T) {
 	}
 }
 
-func TestPlacementWarmStockAtSaturatedWorker(t *testing.T) {
+func TestColdPlacementCannotSpendWarmStock(t *testing.T) {
 	ctx := t.Context()
 	fixture := placementDB(t)
 	sample := fixture.worker(t, "warm-owner")

@@ -2,7 +2,9 @@ package platformapi
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -46,6 +48,8 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 
 	conf := config.Defaults()
 	adapters := map[rt.BundleRoute]rt.Adapter{}
+	var warmRoute rt.BundleRoute
+	var warmSample placement.Sample
 	for _, id := range []string{"worker-a", "worker-b"} {
 		route := rt.BundleRoute{WorkerID: id, InstanceID: "global-" + id, LocalInstanceID: "same-serve", BundleID: bundle}
 		localRoot := "root-" + id
@@ -72,6 +76,7 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 			sample.Budget.Capacity.HeavySlots = 2
 			sample.Profiles[0].Networks = []placement.Network{{ID: "remote-only", CIDR: "10.24.0.0/24"}}
 			sample.Profiles[0].Capabilities = append(sample.Profiles[0].Capabilities, rt.KernelCowLaunchCapability)
+			warmRoute, warmSample = route, sample
 		}
 		if err = db.RecordWorkerSample(ctx, sample, placement.Query{Nonce: sample.QueryNonce, StartedAt: time.Now(), CompletedAt: time.Now()}); err != nil {
 			t.Fatal(err)
@@ -180,6 +185,7 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 	if err = json.Unmarshal(call("POST", "/v1/machines", `{"name":"automatic","template_id":"template","start":true,"network":{"mode":"native","network_id":"remote-only"},"placement":{"mode":"auto"}}`, "auto", "", 202), &other); err != nil || other.WorkerID != "worker-b" {
 		t.Fatalf("automatic %+v: %v", other, err)
 	}
+	var delegatedPeer auth.AttestedGuestContext
 	t.Run("delegated create reserves the granted runtime", func(t *testing.T) {
 		_, err := db.DB().ExecContext(ctx, `INSERT INTO machines(id,name,template_id,worker_id,revision,binding_generation,desired_power,
 			spec_json,idle_policy_json,keep_running) VALUES('m_source','guest','template','worker-a',1,1,'running','{}','{}',0);
@@ -192,6 +198,7 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 		}
 		peer := auth.AttestedGuestContext{MachineID: "m_source", BindingID: "g-bind", RuntimeInstanceID: "global-worker-a",
 			RuntimeBundleID: bundle, RuntimeObjectID: "g-vm", IncarnationID: "g-inc", ExecutionEpoch: 1}
+		delegatedPeer = peer
 		grant, err := server.Auth.CreateGuestGrant(ctx, p, auth.GuestGrantSpec{SourceMachineID: peer.MachineID,
 			Action: auth.GuestCreate, MaximumUses: 1, ExpiresAt: time.Now().Add(time.Minute),
 			Limits: auth.GuestLimits{MaximumChildren: 1, MaximumMemoryMiB: 512, Create: &auth.GuestCreateProfile{
@@ -217,6 +224,87 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 		hold, err := db.GetPlacementReservation(ctx, op.ID)
 		if err != nil || hold.WorkerID != op.WorkerID || hold.Phase != placement.Reserved || hold.Resources.MemoryMiB != 512 {
 			t.Fatalf("delegated Worker reservation %+v: %v", hold, err)
+		}
+	})
+	t.Run("warm Create transfers one precharged execution at full Worker capacity", func(t *testing.T) {
+		profile := config.WarmPoolProfile{TemplateID: "template", RuntimeInstanceID: warmRoute.InstanceID, CPUCount: 1, MemoryMiB: 512}
+		server.Config.WarmPool = []config.WarmPoolProfile{profile}
+		warmSample.Sequence, warmSample.QueryNonce = 2, "warm-full"
+		warmSample.Budget.Allocated = warmSample.Budget.Capacity
+		warmSample.Budget.Allocated.HeavySlots = 0
+		query := placement.Query{Nonce: warmSample.QueryNonce, StartedAt: time.Now(), CompletedAt: time.Now()}
+		if err := db.RecordWorkerSample(ctx, warmSample, query); err != nil {
+			t.Fatal(err)
+		}
+		key := lifecycle.JSON(struct {
+			Installation, Image string
+			Profile             config.WarmPoolProfile
+			Route               rt.BundleRoute
+		}{control.InstallationID, digest, profile, warmRoute})
+		hash := sha256.Sum256(append([]byte("keyless-golden-v1\x00"), key...))
+		slot := fmt.Sprintf("dfwarm-%x", hash[:12])
+		child := `{"fork":{"operation_id":"warm_stock","parameters":{"children":["dfwchild-stock"]}},"target":{"instance_id":"stock-vm"},
+			"ready":{"operation_id":"stock-op","observation":{"execution":{"instance_id":"stock-vm","incarnation_id":"stock-inc",
+				"execution_epoch":1,"host_boot_id":"retired-host"},"guest_identity":{"machine_id":"0123456789abcdef0123456789abcdef","hostname":"stock"}}}}`
+		_, err := db.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json,ready_incarnation,child_fork)
+			VALUES(?,?,'{"parameters":{"disks":[{"generation_id":"root-worker-b"}]}}','stock-inc',?)`, slot, string(lifecycle.JSON(warmRoute)), child)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := `{"name":"warm-placed","template_id":"template","start":true,"placement":{"mode":"pinned","worker_id":"worker-b"}}`
+		call("POST", "/v1/machines", body, "stale-boot", "", 409)
+		_, err = db.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET child_fork=json_set(child_fork,'$.ready.observation.execution.host_boot_id',?) WHERE name=?`,
+			warmSample.Session.HostBootID, slot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var actual registry.Operation
+		if err := json.Unmarshal(call("POST", "/v1/machines", body, "warm-accept", "", 202), &actual); err != nil ||
+			actual.State != registry.Succeeded || actual.RuntimeName != "dfwchild-stock" || actual.WorkerID != warmRoute.WorkerID {
+			t.Fatalf("warm admission %+v: %v", actual, err)
+		}
+		binding, err := db.GetBinding(ctx, actual.BindingID)
+		if err != nil || binding.Status != "current" || binding.IncarnationID != "stock-inc" || binding.RuntimeInstanceObjectID != "stock-vm" {
+			t.Fatalf("different warm binding %+v: %v", binding, err)
+		}
+		if _, err := db.GetPlacementReservation(ctx, actual.ID); !errors.Is(err, registry.ErrNotFound) {
+			t.Fatalf("already charged warm child gained a second reservation: %v", err)
+		}
+		var replayed registry.Operation
+		if err := json.Unmarshal(call("POST", "/v1/machines", body, "warm-accept", "", 202), &replayed); err != nil || replayed.ID != actual.ID {
+			t.Fatalf("warm replay %+v: %v", replayed, err)
+		}
+		call("POST", "/v1/machines", body, "warm-miss", "", 409)
+		// Delegated Create uses the same stock and admission transaction.
+		delegated := strings.NewReplacer("dfwchild-stock", "dfwchild-delegated", "stock-vm", "delegated-vm",
+			"stock-inc", "delegated-inc", "retired-host", warmSample.Session.HostBootID).Replace(child)
+		if _, err := db.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET child_fork=?,ready_incarnation='delegated-inc' WHERE name=?`, delegated, slot); err != nil {
+			t.Fatal(err)
+		}
+		grant, err := server.Auth.CreateGuestGrant(ctx, p, auth.GuestGrantSpec{SourceMachineID: delegatedPeer.MachineID,
+			Action: auth.GuestCreate, MaximumUses: 1, ExpiresAt: time.Now().Add(time.Minute),
+			Limits: auth.GuestLimits{MaximumChildren: 1, MaximumMemoryMiB: 512, Create: &auth.GuestCreateProfile{
+				TemplateID: "template", RuntimeInstanceID: warmRoute.InstanceID, CPUs: 1, MemoryMiB: 512}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		secret, err := server.Auth.IssueGuestCredential(ctx, p, delegatedPeer, grant, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("POST", "/v1/machines", strings.NewReader(`{"name":"delegated-warm"}`))
+		r.Header.Set("If-Control-Epoch", control.ControlEpoch)
+		r.Header.Set("Idempotency-Key", "delegated-warm")
+		out := httptest.NewRecorder()
+		if err := server.guestCreate(out, r, delegatedPeer, secret); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(out.Body.Bytes(), &actual); err != nil || actual.State != registry.Succeeded ||
+			actual.RuntimeName != "dfwchild-delegated" || actual.WorkerID != warmRoute.WorkerID {
+			t.Fatalf("delegated warm acceptance %+v: %v", actual, err)
+		}
+		if _, err := db.GetPlacementReservation(ctx, actual.ID); !errors.Is(err, registry.ErrNotFound) {
+			t.Fatalf("delegated warm acceptance gained a second reservation: %v", err)
 		}
 	})
 	var cordoned workerView

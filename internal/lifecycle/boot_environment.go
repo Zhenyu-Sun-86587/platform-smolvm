@@ -41,14 +41,16 @@ func bootEnvironmentFailure(err error) error {
 	}
 }
 
-func (j *Job) freezeBootEnvironment(launcher rt.NativeLauncher, launch *rt.LaunchSubmission, resolved environment.Resolved) error {
-	if len(resolved.Values) == 0 {
-		return nil
+func (j *Job) freezeBootEnvironment(ctx context.Context, launcher rt.NativeLauncher, launch *rt.LaunchSubmission) error {
+	store := environment.New(j.DB, j.Config.StateDir)
+	resolved, err := store.Resolve(ctx, j.Binding.MachineID, nil)
+	if err != nil || len(resolved.Values) == 0 {
+		return bootEnvironmentFailure(err)
 	}
 	if _, ok := launcher.(rt.BootEnvironmentLauncher); !ok {
 		return rt.BootEnvironmentUnavailable()
 	}
-	intent, err := sealBootEnvironment(sealed.New(j.Config.StateDir), launch.OperationID, launch.Expected, resolved)
+	intent, err := sealBootEnvironment(store.Secrets, launch.OperationID, launch.Expected, resolved)
 	j.Intent.BootEnvironment = intent
 	return err
 }

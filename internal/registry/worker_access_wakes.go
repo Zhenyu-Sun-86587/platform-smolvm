@@ -85,7 +85,7 @@ func beginAccessWake(ctx context.Context, tx *sql.Tx, demand string, m Machine, 
 			req.ArtifactDigest, req.Resources.StorageBytes = digest, bytes
 			req.Headroom = placement.Resources{MemoryMiB: 128, StorageBytes: 64 << 20}
 		}
-		route, err := selectPlacement(ctx, tx, control.ControlEpoch, rt.Wake, *req, time.Now())
+		route, err := selectPlacement(ctx, tx, control.ControlEpoch, rt.Wake, *req, time.Now(), nil)
 		if err != nil {
 			return false, err
 		}

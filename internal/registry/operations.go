@@ -289,6 +289,12 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 			}
 		}
 	}
+	if creates {
+		op.MachineID, err = NewID("m_")
+		if err != nil {
+			return Operation{}, false, err
+		}
+	}
 	route := rt.BundleRoute{WorkerID: prior.WorkerID}
 	if prior.CurrentBinding != nil {
 		route = prior.CurrentBinding.BundleRoute()
@@ -328,8 +334,17 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 	if err != nil {
 		return Operation{}, false, err
 	}
+	var warm TransitionRequest
+	tryWarm := func(route rt.BundleRoute, hostBoot string) (bool, error) {
+		if r.ClaimWarm == nil || r.Kind != "create" || hostBoot == "" && route.Owner() != LocalWorkerID {
+			return false, nil
+		}
+		var err error
+		warm, err = r.ClaimWarm(ctx, tx, op, route, hostBoot)
+		return warm.WarmRuntimeName != "", err
+	}
 	if reservation != nil {
-		route, err = selectPlacement(ctx, tx, op.ControlEpoch, op.Kind, *reservation, now)
+		route, err = selectPlacement(ctx, tx, op.ControlEpoch, op.Kind, *reservation, now, tryWarm)
 		if err != nil {
 			return Operation{}, false, err
 		}
@@ -346,7 +361,10 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 			request = string(op.Request)
 			bindingSpec = request
 		}
+	} else if _, err := tryWarm(route, ""); err != nil {
+		return Operation{}, false, err
 	}
+	op.RuntimeName = warm.WarmRuntimeName
 	if r.WorkerID != "" && r.WorkerID != route.Owner() || prior.ID != "" && prior.WorkerID != route.Owner() {
 		return Operation{}, false, fmt.Errorf("%w: requested Worker differs from the pinned runtime owner", ErrConflict)
 	}
@@ -393,10 +411,6 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 			}
 		}
 		if _, err := readTemplate(ctx, tx, r.TemplateID); err != nil {
-			return Operation{}, false, err
-		}
-		op.MachineID, err = NewID("m_")
-		if err != nil {
 			return Operation{}, false, err
 		}
 		desired := r.DesiredPower
@@ -495,7 +509,7 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 	if err != nil {
 		return Operation{}, false, err
 	}
-	if reservation != nil {
+	if reservation != nil && warm.WarmRuntimeName == "" {
 		if err := insertPlacementReservation(ctx, tx, op, route, *reservation, 1, 0); err != nil {
 			return Operation{}, false, err
 		}
@@ -536,15 +550,23 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 				return Operation{}, false, err
 			}
 		}
-		if err := appendMachineEvent(ctx, tx, machineID, op.ID, op.Kind == "delete"); err != nil {
-			return Operation{}, false, err
+		if warm.WarmRuntimeName == "" {
+			if err := appendMachineEvent(ctx, tx, machineID, op.ID, op.Kind == "delete"); err != nil {
+				return Operation{}, false, err
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO idempotency (control_epoch, principal_id, scope, key, request_hash, operation_id)
 		VALUES (?, ?, ?, ?, ?, ?)`, r.Epoch, r.PrincipalID, r.Scope, r.Key, fingerprint, op.ID); err != nil {
 		return Operation{}, false, err
 	}
-	if err := appendOperationEvent(ctx, tx, op); err != nil {
+	if warm.WarmRuntimeName != "" {
+		warm.warmClaim = true
+		op, err = s.TransitionTx(ctx, tx, op.ID, warm)
+	} else {
+		err = appendOperationEvent(ctx, tx, op)
+	}
+	if err != nil {
 		return Operation{}, false, err
 	}
 	return op, false, s.Commit(ctx, tx)
@@ -576,9 +598,11 @@ func allocateBinding(ctx context.Context, tx *sql.Tx, op *Operation, request str
 	if err != nil {
 		return err
 	}
-	op.RuntimeName, err = NewID("sbox_")
-	if err != nil {
-		return err
+	if op.RuntimeName == "" {
+		op.RuntimeName, err = NewID("sbox_")
+		if err != nil {
+			return err
+		}
 	}
 	namespace, err := NewID("ns_")
 	if err != nil {
@@ -612,10 +636,8 @@ func (s *Store) TransitionTx(ctx context.Context, tx *sql.Tx, id string, r Trans
 	if op.Kind == rt.MigrateMachine || r.ExpectedVersion != 0 && r.ExpectedVersion != op.Version {
 		return Operation{}, ErrOperationState
 	}
-	warmClaim := r.WarmRuntimeName != "" && op.Kind == "create" && op.State == Queued && r.State == Succeeded &&
-		r.PromoteBinding && r.Effect == EffectApplied && r.Observation != nil && r.Observation.Native != nil && r.Observation.Native.VerifiedLaunch
-	if !warmClaim && (r.WarmRuntimeName != "" || !allowedTransition(op, r.State) && !verifiedForkCancellation(op, r) &&
-		!snapshotTransferCancellation(op, r) && !verifiedManagedAutomationSnapshotCancellation(op, r)) {
+	if !r.warmClaim && !allowedTransition(op, r.State) && !verifiedForkCancellation(op, r) &&
+		!snapshotTransferCancellation(op, r) && !verifiedManagedAutomationSnapshotCancellation(op, r) {
 		return Operation{}, fmt.Errorf("%w: %s to %s", ErrOperationState, op.State, r.State)
 	}
 	if r.Stage == "" {
@@ -640,15 +662,6 @@ func (s *Store) TransitionTx(ctx context.Context, tx *sql.Tx, id string, r Trans
 			(binding.Status == "retired" && !op.SourceLockReleased) {
 			return Operation{}, ErrGeneration
 		}
-	}
-	if warmClaim {
-		if err := checkWritable(ctx, tx); err != nil {
-			return Operation{}, err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE runtime_bindings SET runtime_name=? WHERE id=?`, r.WarmRuntimeName, binding.ID); err != nil {
-			return Operation{}, err
-		}
-		binding.RuntimeName, op.RuntimeName = r.WarmRuntimeName, r.WarmRuntimeName
 	}
 	if r.Observation != nil {
 		if binding.ID == "" {
@@ -742,9 +755,9 @@ func (s *Store) TransitionTx(ctx context.Context, tx *sql.Tx, id string, r Trans
 	op.Version++
 
 	_, err = tx.ExecContext(ctx, `UPDATE operations SET state = ?, stage = ?, effect = ?, dispatch_json = ?,
-		result_json = ?, error_json = ?, updated_at = ?, version = ?, wake_pending = ?, source_disposition = ?, source_lock_released = ?,
-		runtime_name = ? WHERE id = ?`, op.State, op.Stage, op.Effect, rawValue(op.Dispatch), rawValue(op.Result), rawValue(op.Error),
-		op.UpdatedAt.UnixMilli(), op.Version, op.WakePending, nullable(string(op.SourceDisposition)), op.SourceLockReleased, op.RuntimeName, op.ID)
+		result_json = ?, error_json = ?, updated_at = ?, version = ?, wake_pending = ?, source_disposition = ?, source_lock_released = ? WHERE id = ?`,
+		op.State, op.Stage, op.Effect, rawValue(op.Dispatch), rawValue(op.Result), rawValue(op.Error),
+		op.UpdatedAt.UnixMilli(), op.Version, op.WakePending, nullable(string(op.SourceDisposition)), op.SourceLockReleased, op.ID)
 	if err != nil {
 		return Operation{}, err
 	}

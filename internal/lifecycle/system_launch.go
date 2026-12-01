@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/templates"
@@ -140,18 +139,6 @@ func (j *Job) driveSystemLaunch(ctx context.Context, request Create, routeError 
 	if err != nil {
 		return j.failBeforeDispatch(ctx, err)
 	}
-	var resolved environment.Resolved
-	if j.Op.Kind != "create" || request.Start {
-		resolved, err = environment.New(j.DB, j.Config.StateDir).Resolve(ctx, j.Op.MachineID, nil)
-		if err != nil {
-			return j.failBeforeDispatch(ctx, bootEnvironmentFailure(err))
-		}
-		if len(resolved.Values) == 0 {
-			if claimed, err := j.claimWarmChild(ctx, request, spec.RootGenerationID); claimed || err != nil {
-				return err
-			}
-		}
-	}
 	binding, err := launcher.DiscoverLaunchBinding(ctx, j.Binding.RuntimeName)
 	if errors.Is(err, rt.ErrUnavailable) {
 		return err
@@ -179,7 +166,7 @@ func (j *Job) driveSystemLaunch(ctx context.Context, request Create, routeError 
 		return j.failBeforeDispatch(ctx, err)
 	}
 	intent := rt.LaunchSubmission{OperationID: j.Op.ID, Expected: binding, Kind: rt.Launch, Parameters: parameters}
-	if err := j.freezeBootEnvironment(launcher, &intent, resolved); err != nil {
+	if err := j.freezeBootEnvironment(ctx, launcher, &intent); err != nil {
 		return j.failBeforeDispatch(ctx, err)
 	}
 	intent.RequestDigest = j.systemLaunchDigest(intent)

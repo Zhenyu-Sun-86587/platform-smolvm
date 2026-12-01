@@ -125,37 +125,22 @@ func TestWarmClaimRecoveryDoesNotPublishOrReforkAnUnprovenChild(t *testing.T) {
 	}
 }
 
-func TestWarmClaimTransfersOnlyOneExactPrivateExecution(t *testing.T) {
+func TestWarmAcceptTransfersOnlyOneExactPrivateExecution(t *testing.T) {
 	ctx := t.Context()
 	engine, source, owner := nativeForkFixture(t, ctx)
-	var jobs []*Job
-	for _, name := range []string{"first", "second", "cancelled", "stale"} {
-		op, _, err := engine.DB.Accept(ctx, registry.AcceptRequest{Kind: "create", PrincipalID: owner.PrincipalID, Epoch: owner.Epoch,
-			Key: name, Scope: "POST /v1/machines", Name: name, TemplateID: "t1", RuntimeInstanceID: source.route.InstanceID,
-			Request: JSON(Create{Name: name, TemplateID: "t1", Start: true}), AdmitRuntime: func(rt.BundleRoute, string) error { return nil }})
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, err := engine.DB.GetBinding(ctx, op.BindingID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		jobs = append(jobs, &Job{Engine: engine, Runtime: source, Op: op, Binding: b})
-	}
 	ctl, err := engine.DB.Control(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tpl, err := engine.DB.GetTemplate(ctx, "t1")
-	if err != nil {
+	tpl := registry.Template{ID: "warm-system", Name: "System", Version: 1, ImageDigest: "image",
+		Spec: JSON(map[string]string{"boot_mode": "system", "root_generation_id": "generation"})}
+	if err := engine.DB.EnsureTemplate(ctx, tpl); err != nil {
 		t.Fatal(err)
 	}
-	b := jobs[0].Binding
-	profile := config.WarmPoolProfile{TemplateID: "t1", RuntimeInstanceID: source.route.InstanceID, CPUCount: 1, MemoryMiB: 512}
+	profile := config.WarmPoolProfile{TemplateID: tpl.ID, RuntimeInstanceID: source.route.InstanceID, CPUCount: 1, MemoryMiB: 512}
 	engine.Config.WarmPool = []config.WarmPoolProfile{profile}
-	slotName := warmName(ctl.InstallationID, profile, b.BundleRoute(), tpl.ImageDigest)
+	slotName := warmName(ctl.InstallationID, profile, source.route, tpl.ImageDigest)
 	launch := rt.LaunchSubmission{Parameters: rt.LaunchParameters{Disks: []rt.LaunchDisk{{GenerationID: "generation"}}}}
-
 	privateName := "dfwchild-private"
 	ref := rt.ExecutionRef{InstanceID: "private-object", IncarnationID: "private-incarnation", ExecutionEpoch: 1}
 	child := warmChild{Target: rt.LaunchBinding{InstanceID: ref.InstanceID}, Fork: rt.ForkSubmission{OperationID: "warm_private"}}
@@ -165,65 +150,79 @@ func TestWarmClaimTransfersOnlyOneExactPrivateExecution(t *testing.T) {
 	child.Ready.Observation.GuestIdentity = &rt.GuestIdentity{MachineID: strings.Repeat("2", 32)}
 	if _, err := engine.DB.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json,ready_incarnation,guest_machine_id,ready_proof,child_fork)
 		VALUES(?,?,?,?,'11111111111111111111111111111111','{}',?)`,
-		slotName, string(JSON(b.BundleRoute())), string(JSON(launch)), ref.IncarnationID, string(JSON(child))); err != nil {
+		slotName, string(JSON(source.route)), string(JSON(launch)), ref.IncarnationID, string(JSON(child))); err != nil {
 		t.Fatal(err)
 	}
-	request := Create{TemplateID: "t1", Start: true}
-	request.Resources.CPUs, request.Resources.Memory = 1, 512
-	if _, err := engine.DB.Cancel(ctx, jobs[2].Op.ID); err != nil {
+
+	recovered := New(engine.DB, engine.runtimes, engine.Config)
+	request := func(name string, cold bool) registry.AcceptRequest {
+		input := Create{Name: name, TemplateID: tpl.ID, BootMode: rt.BootSystem, Start: true, ColdStart: cold}
+		input.Resources.CPUs, input.Resources.Memory = 1, 512
+		return registry.AcceptRequest{Kind: "create", PrincipalID: owner.PrincipalID, Epoch: owner.Epoch,
+			Key: name, Scope: "POST /v1/machines", Name: name, TemplateID: tpl.ID, DesiredPower: "running",
+			RuntimeInstanceID: source.route.InstanceID, Request: JSON(input), ClaimWarm: recovered.ClaimWarmCreate,
+			AdmitRuntime: func(rt.BundleRoute, string) error { return nil }}
+	}
+	revoked := request("revoked", false)
+	revoked.AdmitGuest = func(context.Context, *sql.Tx, registry.Operation, bool) error {
+		return registry.ErrGuestAuthorityRevoked
+	}
+	if _, _, err := engine.DB.Accept(ctx, revoked); !errors.Is(err, registry.ErrGuestAuthorityRevoked) {
+		t.Fatalf("revoked claim returned %v", err)
+	}
+	if cold, _, err := engine.DB.Accept(ctx, request("explicit-cold", true)); err != nil || cold.State != registry.Queued {
+		t.Fatalf("explicit cold consumed stock: %+v %v", cold, err)
+	}
+	if _, err := engine.DB.DB().ExecContext(ctx, `INSERT INTO environment_entries VALUES('global','BOOT_ENV','env','required',NULL,1,0)`); err != nil {
 		t.Fatal(err)
 	}
-	if hit, err := jobs[2].claimWarmChild(ctx, request, "generation"); hit || !errors.Is(err, registry.ErrOperationState) {
-		t.Fatalf("cancelled claim hit=%t err=%v", hit, err)
+	if cold, _, err := engine.DB.Accept(ctx, request("inherited-env", false)); err != nil || cold.State != registry.Queued {
+		t.Fatalf("boot environment consumed stock: %+v %v", cold, err)
 	}
-	if hit, err := jobs[3].claimWarmChild(ctx, request, "old-generation"); hit || err != nil {
-		t.Fatalf("stale claim hit=%t err=%v", hit, err)
+	if _, err := engine.DB.DB().ExecContext(ctx, `DELETE FROM environment_entries`); err != nil {
+		t.Fatal(err)
 	}
 
 	type result struct {
-		hit bool
+		op  registry.Operation
 		err error
 	}
 	results := make(chan result, 2)
-	// A new Engine reads the durable prepared child after a restart.
-	recovered := New(engine.DB, engine.runtimes, engine.Config)
-	for _, j := range jobs[:2] {
-		j.Engine = recovered
+	for _, name := range []string{"first", "second"} {
 		go func() {
-			hit, err := j.claimWarmChild(ctx, request, "generation")
-			results <- result{hit, err}
+			op, _, err := engine.DB.Accept(ctx, request(name, false))
+			results <- result{op, err}
 		}()
 	}
-	hits := 0
+	var hit registry.Operation
 	for range 2 {
 		got := <-results
 		if got.err != nil {
 			t.Fatal(got.err)
 		}
-		if got.hit {
-			hits++
+		if got.op.State == registry.Succeeded && hit.ID == "" {
+			hit = got.op
+		} else if got.op.State != registry.Queued {
+			t.Fatalf("two successful claims or failed cold fallback: %+v", got.op)
 		}
 	}
-	if hits != 1 {
-		t.Fatalf("claimed %d times", hits)
+	if hit.ID == "" || hit.Stage != warmCreateStage || hit.RuntimeName != privateName || !strings.Contains(string(hit.Result), child.Ready.OperationID) {
+		t.Fatalf("no exact stock published: %+v", hit)
 	}
-	for _, j := range jobs[:2] {
-		op, err := engine.DB.GetOperation(ctx, j.Op.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if op.State == registry.Succeeded {
-			binding, err := engine.DB.GetBinding(ctx, op.BindingID)
-			if err != nil || binding.RuntimeName != privateName || binding.ExecutionRef() != ref || binding.Status != "current" ||
-				op.RuntimeName != privateName || !strings.Contains(string(op.Result), child.Ready.OperationID) {
-				t.Fatalf("published a different execution: %+v %+v %v", op, binding, err)
-			}
-		} else if op.State != registry.Queued {
-			t.Fatalf("claim miss changed operation state: %+v", op)
-		}
+	binding, err := engine.DB.GetBinding(ctx, hit.BindingID)
+	if err != nil || binding.RuntimeName != privateName || binding.ExecutionRef() != ref || binding.Status != "current" {
+		t.Fatalf("published a different execution: %+v %v", binding, err)
 	}
-	if hit, err := jobs[3].claimWarmChild(ctx, request, "generation"); hit || err != nil {
-		t.Fatalf("restart replay hit=%t err=%v", hit, err)
+	machine, err := engine.DB.GetMachine(ctx, hit.MachineID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, replay, err := engine.DB.Accept(ctx, request(machine.Name, false))
+	if !replay || err != nil || replayed.ID != hit.ID || replayed.RuntimeName != privateName {
+		t.Fatalf("idempotent Create replay: %+v %t %v", replayed, replay, err)
+	}
+	if _, err := engine.DB.Cancel(ctx, hit.ID); !errors.Is(err, registry.ErrOperationState) {
+		t.Fatalf("cancelled committed warm ownership: %v", err)
 	}
 }
 

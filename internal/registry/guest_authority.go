@@ -45,13 +45,9 @@ func guestDataNetworkAllowed(ctx context.Context, db queryer, source, target str
 // CheckGuestDispatch revalidates the exact credential recorded at acceptance.
 // Owner and internal operations use the existing authorization path.
 func (s *Store) CheckGuestDispatch(ctx context.Context, operation string) error {
-	return CheckGuestDispatch(ctx, s.reader, operation)
-}
-
-func CheckGuestDispatch(ctx context.Context, db queryer, operation string) error {
 	var authorized bool
 	now := time.Now().UnixMilli()
-	err := db.QueryRowContext(ctx, `SELECT EXISTS (
+	err := s.reader.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM guest_credentials c JOIN guest_grants g ON g.id=c.grant_id
 		JOIN guest_identities i ON i.machine_id=g.source_machine_id
 		JOIN machines m ON m.id=i.machine_id JOIN principals p ON p.id=i.principal_id

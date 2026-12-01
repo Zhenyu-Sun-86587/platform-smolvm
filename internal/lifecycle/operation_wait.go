@@ -74,6 +74,13 @@ func (e *Engine) operationStep(ctx context.Context, id string, retry *time.Durat
 		return false, err
 	}
 	if op.Terminal() {
+		if op.Stage == warmCreateStage {
+			binding, err := e.DB.GetBinding(ctx, op.BindingID)
+			if err == nil {
+				e.observePublishedGuest(ctx, op.MachineID, binding.ExecutionRef())
+			}
+			return false, err
+		}
 		if op.State == registry.Succeeded && op.WakePending {
 			err = e.wakeSuccessor(ctx, op)
 		}
