@@ -6,12 +6,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 func (c *client) ssh() *cobra.Command {
@@ -35,6 +34,21 @@ func (c *client) ssh() *cobra.Command {
 		if err := c.setup(); err != nil {
 			return err
 		}
+		if identity == "" && !legacy && user == "root" {
+			managed, pin, err := c.machineManagedSSH(cmd.Context(), id)
+			if err != nil {
+				return err
+			}
+			if managed {
+				input, ok := cmd.InOrStdin().(*os.File)
+				tty := len(args) == 1 && ok && term.IsTerminal(int(input.Fd()))
+				cols, rows := terminalSize(cmd.InOrStdin())
+				request := commandArgs(args[1:], "", "root")
+				request["tty"], request["cols"], request["rows"] = tty, cols, rows
+				request["ssh_host_key"] = pin
+				return c.openTerminal(cmd, res("machines", id)+"/ssh-tunnel?managed=1", execOutput{ID: id}, request, tty)
+			}
+		}
 		binary, err := os.Executable()
 		if err != nil {
 			return err
@@ -44,71 +58,22 @@ func (c *client) ssh() *cobra.Command {
 			base += " --ca-file " + openSSHCommandWord(c.caFile)
 		}
 		proxy := base + " ssh-proxy --machine " + id
-		managed := identity == "" && !legacy && user == "root"
-		var managedKey, knownHost string
-		if managed {
-			ctx, cancel := context.WithTimeout(cmd.Context(), 15*time.Second)
-			managed, knownHost, err = c.machineManagedSSH(ctx, id)
-			cancel()
-			if err != nil {
-				return err
-			}
-		}
-		if managed {
-			dir, err := c.persistentSSHKeyDirectory()
-			if err != nil {
-				return err
-			}
-			if dir == "" {
-				dir, err = os.MkdirTemp("", "sandboxctl-managed-ssh-")
-				if err != nil {
-					return err
-				}
-				defer os.RemoveAll(dir)
-			}
-			managedKey, err = ensureManagedSSHIdentity(cmd.Context(), dir)
-			if err != nil {
-				return err
-			}
-			proxy += " --managed --managed-key-file " + openSSHCommandWord(managedKey)
-		}
-		knownHosts := os.DevNull
-		if knownHost != "" {
-			dir, err := os.MkdirTemp("", "sandboxctl-known-hosts-")
-			if err != nil {
-				return err
-			}
-			defer os.RemoveAll(dir)
-			knownHosts = filepath.Join(dir, "hosts")
-			if err := os.WriteFile(knownHosts, []byte(knownHost+"\n"), 0o600); err != nil {
-				return err
-			}
-		}
 		options := []string{
 			"-F", os.DevNull,
 			"-o", "StrictHostKeyChecking=yes",
 			"-o", "CheckHostIP=no",
 			"-o", "UpdateHostKeys=no",
 			"-o", "GlobalKnownHostsFile=" + os.DevNull,
-			"-o", "UserKnownHostsFile=" + strconv.Quote(strings.ReplaceAll(knownHosts, "%", "%%")),
+			"-o", "UserKnownHostsFile=" + os.DevNull,
 			"-o", "HostKeyAlias=sandbox-" + id,
 			"-o", "ProxyCommand=" + proxy,
 			"-l", user,
 		}
-		if knownHost == "" {
-			// OpenSSH first queries key ordering and queries the host again
-			// during verification. The proxy may wake the Guest between them.
-			options = append(options, "-o", "KnownHostsCommand="+base+" ssh-host-key --if-ready "+id)
-		}
-		if managed {
-			options = append(options, "-i", strings.ReplaceAll(managedKey, "%", "%%"),
-				"-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
-				"-o", "ConnectTimeout=90", "-o", "PreferredAuthentications=publickey")
-		}
+		options = append(options, "-o", "KnownHostsCommand="+base+" ssh-host-key --if-ready "+id)
 		if identity != "" {
 			options = append(options, "-i", identity, "-o", "IdentitiesOnly=yes")
 		}
-		if batch || managed {
+		if batch {
 			options = append(options, "-o", "BatchMode=yes")
 		}
 		options = append(options, "--", id)
@@ -142,56 +107,38 @@ type managedSSHCapability struct {
 }
 
 func (c *client) machineManagedSSH(ctx context.Context, id string) (bool, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	current, err := c.readSSHMachine(ctx, id)
 	if err != nil {
 		return false, "", err
 	}
 	capability, present := current.Capabilities[managedSSHCapabilityName]
 	if !present {
-		// Older servers omit this capability from the authenticated machine view.
 		return false, "", nil
 	}
-	if capability.Constraints.ManageAllowed == nil {
+	if allowed := capability.Constraints.ManageAllowed; allowed == nil || !*allowed {
 		return false, "", errors.New("platform did not confirm manage permission for SSH")
-	}
-	if !*capability.Constraints.ManageAllowed {
-		return false, "", errors.New("managed SSH requires manage permission for this machine")
 	}
 	switch capability.Status {
 	case "supported":
-		if pin := current.Binding.ManagedPin; pin != nil {
-			line, _, err := sshKnownHost(id, pin.Key)
-			return true, line, err
+		pin := current.Binding.Identity.Key
+		if current.Binding.ManagedPin != nil {
+			pin = current.Binding.ManagedPin.Key
+		} else if !current.Binding.Identity.Ready {
+			pin = ""
 		}
-		identity := current.Binding.Identity
-		if !identity.Ready || identity.Key == "" {
-			return true, "", nil
+		if pin != "" {
+			if _, _, err := sshKnownHost(id, pin); err != nil {
+				return false, "", err
+			}
 		}
-		line, _, err := sshKnownHost(id, identity.Key)
-		return true, line, err
+		return true, strings.TrimSpace(pin), nil
 	case "unsupported":
 		return false, "", nil
 	default:
 		return false, "", fmt.Errorf("managed SSH support is unverified for %s; use --legacy to select a published SSH service", id)
 	}
-}
-
-func (c *client) persistentSSHKeyDirectory() (string, error) {
-	profile, err := c.readProfile()
-	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	if profile.Origin != c.origin {
-		return "", nil
-	}
-	dir, err := c.profileDirectory()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "ssh"), nil
 }
 
 func openSSHCommandWord(value string) string {

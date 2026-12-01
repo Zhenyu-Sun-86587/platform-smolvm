@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/coder/websocket/wsjson"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -56,14 +58,24 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 		return err
 	}
 	protocols := strings.Split(strings.Join(r.Header.Values("Sec-WebSocket-Protocol"), ","), ",")
-	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || !slices.ContainsFunc(protocols, func(proto string) bool {
-		return strings.TrimSpace(proto) == managedSSHProtocol
-	}) {
+	for i := range protocols {
+		protocols[i] = strings.TrimSpace(protocols[i])
+	}
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		return registry.ErrInvalid
 	}
-	userKey, err := managedSSHUserKey(r.Header)
-	if err != nil {
-		return err
+	var userKey ssh.PublicKey
+	direct := slices.Contains(protocols, terminalProtocol)
+	switch {
+	case direct:
+		// This authenticated client speaks the existing exec/PTY protocol.
+	case slices.Contains(protocols, managedSSHProtocol):
+		userKey, err = managedSSHUserKey(r.Header)
+		if err != nil {
+			return err
+		}
+	default:
+		return registry.ErrInvalid
 	}
 	admission, cancel := context.WithTimeout(r.Context(), time.Duration(s.Config.Gateway.WaitSeconds)*time.Second)
 	defer cancel()
@@ -103,6 +115,9 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 		return err
 	}
 	defer clear(hostKey)
+	if direct {
+		clear(hostKey)
+	}
 	key := strings.TrimSpace(string(public))
 	check := func(ctx context.Context) error {
 		if err := s.checkSSHIngress(ctx, mid, sshRevision); err != nil {
@@ -118,9 +133,9 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 	if err != nil {
 		return &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "the Worker could not open the current Guest Agent"}
 	}
+	defer agent.Close()
 	proof, endSource, err := s.issueLiveBridgeSource(p, b, check)
 	if err != nil {
-		_ = agent.Close()
 		return err
 	}
 	defer endSource()
@@ -131,6 +146,21 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 		}
 		resolved.Values[bridgeSourceEnv] = proof
 		source = principalBridgeSource(p)
+	}
+	addBridgeSourceResponse(w.Header(), source)
+	w.Header().Set("X-Sandbox-SSH-Host-Key", key)
+	w.Header().Set("X-Sandbox-SSH-Execution-Epoch", fmt.Sprint(b.ExecutionEpoch))
+	w.Header().Set("X-Sandbox-Environment-Revision", fmt.Sprintf("%d/%d", resolved.Revision.Catalog, resolved.Revision.Machine))
+	if direct {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{terminalProtocol}})
+		if err != nil {
+			return nil
+		}
+		defer conn.CloseNow()
+		if err := serveSSHTerminal(r.Context(), conn, agent, resolved.Values, key, check); err != nil {
+			_ = wsjson.Write(r.Context(), conn, map[string]any{"type": "error", "message": err.Error()})
+		}
+		return nil
 	}
 	stream, err := execbridge.OpenManagedSSHD(admission, agent, userKey, hostKey, resolved.Values)
 	clear(hostKey)
@@ -148,16 +178,92 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 		return err
 	}
 	s.managedSSHPins.Store(mid, sshManagedPin{Key: key, Execution: b.ExecutionRef(), bindingID: b.ID})
-	addBridgeSourceResponse(w.Header(), source)
-	w.Header().Set("X-Sandbox-SSH-Host-Key", key)
-	w.Header().Set("X-Sandbox-SSH-Execution-Epoch", fmt.Sprint(b.ExecutionEpoch))
-	w.Header().Set("X-Sandbox-Environment-Revision", fmt.Sprintf("%d/%d", resolved.Revision.Catalog, resolved.Revision.Machine))
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{managedSSHProtocol}})
 	if err != nil {
 		return nil
 	}
-	_ = gateway.TunnelConn(r.Context(), conn, stream, check)
+	_ = gateway.TunnelStream(r.Context(), conn, check, true, stream.Send, stream, stream.CloseWrite)
 	return nil
+}
+
+// OpenSSH joins its command arguments with spaces for the account shell's -c.
+// Login shells start in the home directory recorded by NSS.
+const rootSSHLogin = `record=$(getent passwd 0) || exit 1
+SHELL=${record##*:}; record=${record%:*}; HOME=${record##*:}
+export HOME SHELL USER=root LOGNAME=root
+cd "$HOME" || exit 1
+exec "$SHELL" "$@"`
+
+func serveSSHTerminal(parent context.Context, conn *websocket.Conn, agent net.Conn, env map[string]string, key string, check func(context.Context) error) error {
+	ctx, stop := context.WithCancel(parent)
+	defer stop()
+	conn.SetReadLimit(1 << 20)
+	admission, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var spec struct {
+		execRequest
+		HostKey string `json:"ssh_host_key"`
+	}
+	if err := wsjson.Read(admission, conn, &spec); err != nil {
+		return err
+	}
+	if spec.HostKey != "" && spec.HostKey != key {
+		return registry.ErrGeneration
+	}
+	if spec.User != "root" || len(spec.Argv) > 1024 {
+		return registry.ErrInvalid
+	}
+	if err := check(admission); err != nil {
+		return err
+	}
+	args := []string{"/bin/sh", "-c", rootSSHLogin, "sandbox-ssh"}
+	if len(spec.Argv) == 0 {
+		args = append(args, "-l")
+	} else {
+		args = append(args, "-c", strings.Join(spec.Argv, " "))
+	}
+	id, err := registry.NewID("exec_")
+	if err != nil {
+		return err
+	}
+	output := execbridge.New(0, "starting")
+	session, err := execbridge.StartGuest(admission, agent, output, rt.ExecSessionRequest{
+		ID: id, TTY: spec.TTY, Interactive: true, Cols: spec.Cols, Rows: spec.Rows,
+		ExecRequest: rt.ExecRequest{Command: args, Cwd: "/", Env: env},
+	})
+	if err != nil {
+		return guestExecError(err)
+	}
+	cancel()
+	onCancel := context.AfterFunc(ctx, func() { agent.Close() })
+	defer onCancel()
+	if err := terminalReader(ctx, stop, conn, 0, check, func(f terminalInput) error {
+		switch f.Type {
+		case "stdin":
+			_, err := session.Input(ctx, f.Seq, f.Data, f.EOF)
+			return err
+		case "resize":
+			return session.Resize(ctx, f.Cols, f.Rows)
+		default:
+			return registry.ErrInvalid
+		}
+	}); err != nil {
+		return err
+	}
+	go gateway.RecheckWhileActive(ctx, check, func(error) { stop() })
+	code, reason, err := session.Relay(func(stream string, data []byte, _ *string) error {
+		if stream == "stderr" {
+			return wsjson.Write(ctx, conn, map[string]any{"type": "stderr", "data_base64": data})
+		}
+		return conn.Write(ctx, websocket.MessageBinary, data)
+	})
+	if err != nil {
+		return err
+	}
+	if reason != nil {
+		return errors.New(*reason)
+	}
+	return wsjson.Write(ctx, conn, map[string]any{"type": "exit", "exit_code": code})
 }
 
 func (s *Server) currentManagedSSHBinding(ctx context.Context, before registry.Binding) (registry.Binding, error) {

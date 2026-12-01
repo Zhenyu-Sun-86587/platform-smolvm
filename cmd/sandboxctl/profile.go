@@ -290,6 +290,10 @@ func ensurePrivateDirectory(path string) error {
 }
 
 func readPrivate(path string, limit int64) ([]byte, error) {
+	return readProtected(path, limit, 0o077, false)
+}
+
+func readProtected(path string, limit int64, forbidden os.FileMode, requireOwner bool) ([]byte, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
@@ -300,8 +304,8 @@ func readPrivate(path string, limit int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() > limit {
-		return nil, fmt.Errorf("%s must be a bounded private regular file", path)
+	if !info.Mode().IsRegular() || info.Mode().Perm()&forbidden != 0 || info.Size() > limit || requireOwner && !ownsSSHConfig(info) {
+		return nil, fmt.Errorf("%s must be a bounded regular file with protected permissions", path)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {

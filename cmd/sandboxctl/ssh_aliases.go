@@ -6,18 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/sys/unix"
 )
 
 const aliasSuffix = ".sandbox"
@@ -32,59 +30,36 @@ func (c *client) visibleSSHAliases(ctx context.Context) ([]sshAlias, []string, e
 	aliases := map[string]string{}
 	machines := map[string]string{}
 	ambiguous := map[string]bool{}
-	cursors := map[string]bool{}
-	for cursor := ""; ; {
-		var page struct {
-			Items []struct {
-				ID           string                          `json:"machine_id"`
-				Name         string                          `json:"name"`
-				BootMode     string                          `json:"boot_mode"`
-				Capabilities map[string]managedSSHCapability `json:"capabilities"`
-			} `json:"items"`
-			Next string `json:"next_cursor"`
-		}
-		query := url.Values{"cursor": {cursor}, "limit": {"100"}}
-		if err := c.get(ctx, "machines?"+query.Encode(), &page); err != nil {
+	for item, err := range c.machineInventory(ctx) {
+		if err != nil {
 			return nil, nil, err
 		}
-		for _, item := range page.Items {
-			label := strings.ToLower(item.Name)
-			if !sshAliasLabel.MatchString(label) || !safeMachineID.MatchString(item.ID) {
-				continue
-			}
-			host := label + aliasSuffix
-			// Reserve collisions even if one entry is not a System machine.
-			if previous, exists := machines[host]; exists && previous != item.ID {
-				ambiguous[host] = true
-			}
-			machines[host] = item.ID
-			managed := item.Capabilities[managedSSHCapabilityName]
-			if item.BootMode == "system" && managed.Status == "supported" && managed.Constraints.ManageAllowed != nil && *managed.Constraints.ManageAllowed {
-				aliases[host] = item.ID
-			}
+		label := strings.ToLower(item.Name)
+		if !sshAliasLabel.MatchString(label) || !safeMachineID.MatchString(item.ID) {
+			continue
 		}
-		if page.Next == "" {
-			break
+		host := label + aliasSuffix
+		// Reserve collisions even if one entry is not a System machine.
+		if previous, exists := machines[host]; exists && previous != item.ID {
+			ambiguous[host] = true
 		}
-		if cursors[page.Next] {
-			return nil, nil, errors.New("platform repeated a machine inventory cursor")
+		machines[host] = item.ID
+		managed := item.Capabilities[managedSSHCapabilityName]
+		if item.BootMode == "system" && managed.Status == "supported" && managed.Constraints.ManageAllowed != nil && *managed.Constraints.ManageAllowed {
+			aliases[host] = item.ID
 		}
-		cursors[page.Next] = true
-		cursor = page.Next
 	}
+
 	result := make([]sshAlias, 0, len(aliases))
+	var conflicts []string
 	for host, machine := range aliases {
-		if machine != "" && !ambiguous[host] {
+		if ambiguous[host] {
+			conflicts = append(conflicts, host)
+		} else {
 			result = append(result, sshAlias{host, machine})
 		}
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].name < result[j].name })
-	var conflicts []string
-	for host := range ambiguous {
-		if aliases[host] != "" {
-			conflicts = append(conflicts, host)
-		}
-	}
 	sort.Strings(conflicts)
 	return result, conflicts, nil
 }
@@ -98,15 +73,11 @@ func (c *client) requireSSHAlias(ctx context.Context, alias, machine string) err
 	if err != nil {
 		return err
 	}
-	for _, current := range aliases {
-		if current.name == alias && current.machine == machine {
-			return nil
-		}
+	if slices.Contains(aliases, sshAlias{alias, machine}) {
+		return nil
 	}
-	for _, host := range conflicts {
-		if host == alias {
-			return fmt.Errorf("SSH alias %s is ambiguous; use a machine ID with sandboxctl ssh", alias)
-		}
+	if slices.Contains(conflicts, alias) {
+		return fmt.Errorf("SSH alias %s is ambiguous; use a machine ID with sandboxctl ssh", alias)
 	}
 	return fmt.Errorf("SSH alias %s no longer identifies its configured machine; run sandboxctl ssh-config sync", alias)
 }
@@ -262,7 +233,7 @@ func (c *client) refreshSSHAliases(cmd *cobra.Command) {
 	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Second)
 	defer cancel()
-	if err := c.refreshInstalledSSH(ctx); err != nil {
+	if _, err := c.refreshInstalledSSHState(ctx, c.origin, ""); err != nil {
 		warning := "could not refresh managed SSH aliases; run sandboxctl ssh-config sync: " + err.Error()
 		if c.jsonOutput {
 			_ = json.NewEncoder(cmd.ErrOrStderr()).Encode(map[string]string{"warning": warning})
@@ -270,11 +241,6 @@ func (c *client) refreshSSHAliases(cmd *cobra.Command) {
 			fmt.Fprintln(cmd.ErrOrStderr(), warning)
 		}
 	}
-}
-
-func (c *client) refreshInstalledSSH(ctx context.Context) error {
-	_, err := c.refreshInstalledSSHState(ctx, c.origin, "")
-	return err
 }
 
 func (c *client) refreshInstalledSSHState(ctx context.Context, origin, token string) (*sshSyncResult, error) {
@@ -437,24 +403,7 @@ func ownsSSHConfig(info os.FileInfo) bool {
 }
 
 func readSSHConfig(path string) ([]byte, error) {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
-	}
-	file := os.NewFile(uintptr(fd), path)
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 || info.Size() > 1<<20 || !ownsSSHConfig(info) {
-		return nil, errors.New("OpenSSH config must be a regular file owned by the current user without group or other write permission")
-	}
-	raw, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
-	if len(raw) > 1<<20 {
-		return nil, errors.New("OpenSSH config exceeds 1 MiB")
-	}
-	return raw, err
+	return readProtected(path, 1<<20, 0o022, true)
 }
 
 func (c *client) managedSSHProxy() *cobra.Command {

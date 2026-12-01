@@ -2,12 +2,18 @@ package platformapi
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -196,5 +202,150 @@ func TestManagedSSHAcceptsExactlyOnePlainCanonicalPublicKey(t *testing.T) {
 		if (err == nil) != want {
 			t.Fatalf("%q: %v", candidates, err)
 		}
+	}
+}
+
+func TestManagedSSHTerminalAgentStream(t *testing.T) {
+	for _, mode := range []string{"pipe", "pty", "revoke", "disconnect", "stale-pin"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			agent, peer := net.Pipe()
+			defer peer.Close()
+			var revoked atomic.Bool
+			finished := make(chan error, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer agent.Close()
+				conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{terminalProtocol}})
+				if err != nil {
+					finished <- err
+					return
+				}
+				defer conn.CloseNow()
+				finished <- serveSSHTerminal(r.Context(), conn, agent, map[string]string{bridgeSourceEnv: "opaque-device-proof"}, "pin", func(context.Context) error {
+					if revoked.Load() {
+						return auth.ErrUnauthenticated
+					}
+					return nil
+				})
+			}))
+			defer srv.Close()
+			ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), &websocket.DialOptions{Subprotocols: []string{terminalProtocol}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ws.CloseNow()
+			pin := "pin"
+			if mode == "stale-pin" {
+				pin = "old-key"
+			}
+			isTTY := mode == "pty"
+			if err := wsjson.Write(ctx, ws, map[string]any{"user": "root", "argv": []string{"echo", "$HOME"}, "tty": isTTY, "cols": 101, "rows": 50, "ssh_host_key": pin}); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "stale-pin" {
+				if err := <-finished; !errors.Is(err, registry.ErrGeneration) {
+					t.Fatal(err)
+				}
+				return
+			}
+			read := func() map[string]any {
+				t.Helper()
+				var size uint32
+				if err := binary.Read(peer, binary.BigEndian, &size); err != nil || size > 1<<20 {
+					t.Fatalf("Agent size %d %v", size, err)
+				}
+				data := make([]byte, size)
+				if _, err := io.ReadFull(peer, data); err != nil {
+					t.Fatal(err)
+				}
+				var frame map[string]any
+				if err := json.Unmarshal(data, &frame); err != nil {
+					t.Fatal(err)
+				}
+				return frame
+			}
+			reply := func(v any) {
+				t.Helper()
+				data, err := json.Marshal(v)
+				if err != nil {
+					t.Fatal(err)
+				}
+				buf := binary.BigEndian.AppendUint32(nil, uint32(len(data)))
+				if _, err := peer.Write(append(buf, data...)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if read()["method"] != "ping" {
+				t.Fatal("expected scoped Agent ping")
+			}
+			reply(map[string]any{"status": "pong", "version": 1, "capabilities": []string{rt.SystemExecStreamCapability}})
+			admit := read()
+			session := admit["session"].(map[string]any)
+			command := session["command"].([]any)
+			if admit["method"] != "vm_exec_controlled" || command[len(command)-1] != "echo $HOME" || (session["terminal"] != nil) != isTTY {
+				t.Fatal(admit)
+			}
+			if !strings.Contains(string(lifecycle.JSON(session["env"])), "opaque-device-proof") {
+				t.Fatal("missing device delegation")
+			}
+			reply(map[string]any{"status": "started"})
+			var control map[string]any
+			if err := wsjson.Read(ctx, ws, &control); err != nil || control["type"] != "ready" {
+				t.Fatalf("ready %+v %v", control, err)
+			}
+			if mode == "revoke" || mode == "disconnect" {
+				if mode == "disconnect" {
+					ws.CloseNow()
+				} else {
+					revoked.Store(true)
+				}
+				peer.SetReadDeadline(time.Now().Add(3 * time.Second))
+				var one [1]byte
+				if _, err := peer.Read(one[:]); err != io.EOF {
+					t.Fatalf("owned Agent connection: %v", err)
+				}
+				if err := <-finished; err == nil {
+					t.Fatal("missing disconnect error")
+				}
+				return
+			}
+			if isTTY {
+				if err := wsjson.Write(ctx, ws, terminalInput{Type: "resize", Rows: 35, Cols: 119}); err != nil {
+					t.Fatal(err)
+				}
+				if f := read(); f["method"] != "resize" || f["cols"] != float64(119) {
+					t.Fatal(f)
+				}
+			}
+			data := []byte("pipe input")
+			if isTTY {
+				data = []byte{3}
+			} // The Guest PTY line discipline handles VINTR.
+			if err := wsjson.Write(ctx, ws, terminalInput{Type: "stdin", Seq: 1, Data: data, EOF: true}); err != nil {
+				t.Fatal(err)
+			}
+			if f := read(); f["method"] != "stdin" || f["data"] == "" {
+				t.Fatal(f)
+			}
+			if f := read(); f["method"] != "stdin" || f["data"] != "" {
+				t.Fatal(f)
+			}
+			reply(map[string]any{"status": "stdout", "data": []byte("1")})
+			if kind, raw, err := ws.Read(ctx); kind != websocket.MessageBinary || string(raw) != "1" || err != nil {
+				t.Fatalf("stdout %q %v", raw, err)
+			}
+			reply(map[string]any{"status": "stderr", "data": []byte("2")})
+			if err := wsjson.Read(ctx, ws, &control); err != nil || control["type"] != "stderr" || control["data_base64"] != "Mg==" {
+				t.Fatalf("stderr %v %v", control, err)
+			}
+			reply(map[string]any{"status": "exited", "exit_code": 17})
+			if err := wsjson.Read(ctx, ws, &control); err != nil || control["type"] != "exit" || control["exit_code"] != float64(17) {
+				t.Fatalf("exit %v %v", control, err)
+			}
+			if err := <-finished; err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

@@ -97,7 +97,8 @@ func closeWrite(conn net.Conn) error {
 	return half.CloseWrite()
 }
 
-func recheckWhileActive(ctx context.Context, check func(context.Context) error, denied func(error)) {
+// RecheckWhileActive closes a live access path when its authorization expires.
+func RecheckWhileActive(ctx context.Context, check func(context.Context) error, denied func(error)) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
@@ -118,7 +119,7 @@ func recheckWhileActive(ctx context.Context, check func(context.Context) error, 
 func (b Backend) HTTP(w http.ResponseWriter, r *http.Request, check func(context.Context) error) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	go recheckWhileActive(ctx, check, func(error) { cancel() })
+	go RecheckWhileActive(ctx, check, func(error) { cancel() })
 	r = r.WithContext(ctx)
 	var dialed, admitted, started atomic.Bool
 	transport := &http.Transport{Proxy: nil, ForceAttemptHTTP2: false, DisableKeepAlives: true, ResponseHeaderTimeout: 2 * time.Minute, TLSHandshakeTimeout: 8 * time.Second, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: b.ServerName}}
@@ -208,101 +209,137 @@ func TunnelConn(ctx context.Context, ws *websocket.Conn, conn net.Conn, check fu
 
 func tunnelConn(ctx context.Context, ws *websocket.Conn, conn net.Conn, check func(context.Context) error, controlFrames bool) error {
 	defer conn.Close()
+	closeWrite := func() error {
+		if w, ok := conn.(interface{ CloseWrite() error }); ok {
+			return w.CloseWrite()
+		}
+		return errors.New("tunnel backend does not support closing its write side")
+	}
+	return TunnelStream(ctx, ws, check, controlFrames, ReaderSource(conn), conn, closeWrite)
+}
+
+// ReaderSource sends a byte stream in bounded WebSocket messages.
+func ReaderSource(r io.Reader) func(func([]byte) error) error {
+	return func(send func([]byte) error) error {
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := r.Read(buf)
+			if n > 0 {
+				if err := send(buf[:n]); err != nil {
+					return err
+				}
+			}
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+}
+
+type tunnelControl struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+	Error   struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func readControl(kind websocket.MessageType, msg []byte, want string) error {
+	var frame tunnelControl
+	if kind == websocket.MessageText && json.Unmarshal(msg, &frame) == nil {
+		switch {
+		case frame.Type == want:
+			return nil
+		case frame.Message != "":
+			return errors.New(frame.Message)
+		case frame.Error.Message != "":
+			return errors.New(frame.Error.Message)
+		}
+	}
+	return errors.New("invalid tunnel control frame")
+}
+
+// TunnelStream serves an authorized backend or consumes the same tunnel as a client.
+// On the server check is required before and throughout forwarding.
+func TunnelStream(ctx context.Context, ws *websocket.Conn, check func(context.Context) error, controls bool,
+	source func(func([]byte) error) error, sink io.Writer, closeWrite func() error) error {
 	defer ws.CloseNow()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ws.SetReadLimit(1 << 20)
-	if controlFrames {
-		if err := ws.Write(ctx, websocket.MessageText, []byte(`{"type":"ready"}`)); err != nil {
-			return err
+	if controls {
+		if check != nil {
+			if err := ws.Write(ctx, websocket.MessageText, []byte(`{"type":"ready"}`)); err != nil {
+				return err
+			}
+		} else {
+			ready, stop := context.WithTimeout(ctx, 2*time.Minute)
+			kind, msg, err := ws.Read(ready)
+			stop()
+			if err != nil {
+				return err
+			}
+			if err := readControl(kind, msg, "ready"); err != nil {
+				return err
+			}
 		}
 	}
-	result := make(chan error, 1)
-	report := func(err error) {
-		select {
-		case result <- err:
-		case <-ctx.Done():
-		}
+	results := make(chan error, 3)
+	if check != nil {
+		go RecheckWhileActive(ctx, check, func(err error) { results <- err })
 	}
-	go recheckWhileActive(ctx, check, report)
-	clientHalf, backendHalf := make(chan struct{}), make(chan struct{})
+	go func() {
+		err := source(func(data []byte) error { return ws.Write(ctx, websocket.MessageBinary, data) })
+		if err == nil && controls {
+			err = ws.Write(ctx, websocket.MessageText, []byte(`{"type":"close_write"}`))
+		}
+		results <- err
+	}()
 	go func() {
 		half := false
 		for {
-			kind, msg, e := ws.Read(ctx)
-			if e != nil {
-				report(e)
-				return
-			}
-			if kind == websocket.MessageBinary && !half {
-				if _, e = conn.Write(msg); e != nil {
-					report(e)
-					return
+			kind, msg, err := ws.Read(ctx)
+			switch {
+			case err != nil:
+				if check == nil && websocket.CloseStatus(err) == websocket.StatusNormalClosure && !half {
+					err = closeWrite()
 				}
-				continue
+			case kind == websocket.MessageBinary && !half:
+				_, err = sink.Write(msg)
+				if err == nil {
+					continue
+				}
+			case controls && !half:
+				err = readControl(kind, msg, "close_write")
+				if err == nil {
+					err = closeWrite()
+				}
+				if err == nil && check != nil {
+					results <- nil
+					half = true
+					continue // A peer FIN still permits disconnect, but no further input.
+				}
+			default:
+				err = errors.New("invalid tunnel frame")
 			}
-			var control struct {
-				Type string `json:"type"`
-			}
-			if !controlFrames || kind != websocket.MessageText || json.Unmarshal(msg, &control) != nil || control.Type != "close_write" || half {
-				report(errors.New("invalid tunnel frame"))
-				return
-			}
-			writer, ok := conn.(interface{ CloseWrite() error })
-			if !ok {
-				report(errors.New("tunnel backend does not support closing its write side"))
-				return
-			}
-			if e = writer.CloseWrite(); e != nil {
-				report(e)
-				return
-			}
-			half = true
-			close(clientHalf)
+			results <- err
+			return
 		}
 	}()
-	go func() {
-		buf := make([]byte, 32<<10)
-		for {
-			n, e := conn.Read(buf)
-			if n > 0 {
-				if we := ws.Write(ctx, websocket.MessageBinary, buf[:n]); we != nil {
-					report(we)
-					return
-				}
-			}
-			if e != nil {
-				if e == io.EOF {
-					if !controlFrames {
-						report(nil)
-						return
-					}
-					e = ws.Write(ctx, websocket.MessageText, []byte(`{"type":"close_write"}`))
-					if e == nil {
-						close(backendHalf)
-						return
-					}
-				}
-				report(e)
-				return
-			}
-		}
-	}()
-	select {
-	case err := <-result:
-		return err
-	case <-backendHalf:
+	for i := 0; i < 2; i++ {
 		select {
-		case <-clientHalf:
-			return nil
-		case err := <-result:
-			return err
+		case err := <-results:
+			if err != nil || !controls {
+				return err
+			}
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-	case <-ctx.Done():
-		return ctx.Err()
 	}
+	return nil
 }
 
 func (b Backend) URL() string {

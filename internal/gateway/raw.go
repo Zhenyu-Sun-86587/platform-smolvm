@@ -17,7 +17,7 @@ func RawTCP(ctx context.Context, client, backend net.Conn, check func(context.Co
 	defer cancel()
 	closeBoth := func() { _ = client.Close(); _ = backend.Close() }
 	defer closeBoth()
-	go recheckWhileActive(ctx, check, func(error) { closeBoth() })
+	go RecheckWhileActive(ctx, check, func(error) { closeBoth() })
 	stop := context.AfterFunc(ctx, closeBoth)
 	defer stop()
 	var group sync.WaitGroup

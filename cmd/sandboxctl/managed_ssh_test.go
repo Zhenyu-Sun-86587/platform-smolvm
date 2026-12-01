@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"golang.org/x/crypto/ssh"
 
 	"sandbox-platform/internal/gateway"
@@ -247,6 +248,36 @@ func TestManagedOpenSSHAliasAfterCreate(t *testing.T) {
 				}},
 			})
 		case "GET /v1/machines/m_exact/ssh-tunnel":
+			if r.Header.Get("Sec-WebSocket-Protocol") == terminalProtocol {
+				if r.URL.Query().Get("managed") != "1" || r.Header.Get("Authorization") != "Bearer "+token {
+					t.Error("missing managed admission")
+				}
+				ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{terminalProtocol}})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer ws.CloseNow()
+				var request struct {
+					Argv []string
+					TTY  bool
+				}
+				if err := wsjson.Read(r.Context(), ws, &request); err != nil || len(request.Argv) != 1 || request.Argv[0] != "test" || request.TTY {
+					t.Errorf("managed command: %+v, %v", request, err)
+					return
+				}
+				_ = wsjson.Write(r.Context(), ws, terminalFrame{Type: "ready"})
+				var data terminalInput
+				if err := wsjson.Read(r.Context(), ws, &data); err != nil || !data.EOF {
+					t.Errorf("stdin EOF: %+v, %v", data, err)
+					return
+				}
+				_ = ws.Write(r.Context(), websocket.MessageBinary, []byte("managed\n"))
+				code := 17
+				_ = wsjson.Write(r.Context(), ws, terminalFrame{Type: "exit", ExitCode: &code})
+				return
+			}
+
 			values := r.Header.Values(managedSSHKeyHeader)
 			if r.URL.Query().Get("managed") != "1" || len(values) != 1 {
 				t.Error("managed flag or public key header missing")
@@ -344,7 +375,7 @@ func TestManagedOpenSSHAliasAfterCreate(t *testing.T) {
 	reassigned.Store(true)
 	cmd = exec.CommandContext(ctx, stockSSH, "-F", sshConfig, "myapp.sandbox", "test")
 	rejected, err := cmd.CombinedOutput()
-	if !errors.As(err, &remote) || remote.ExitCode() != 255 || !strings.Contains(string(rejected), "no longer identifies its configured machine") || tunneled.Load() != 2 {
+	if !errors.As(err, &remote) || remote.ExitCode() != 255 || !strings.Contains(string(rejected), "no longer identifies its configured machine") || tunneled.Load() != 1 {
 		t.Fatalf("stale alias was accepted: err=%v out=%q tunneled=%d", err, rejected, tunneled.Load())
 	}
 	reassigned.Store(false)
@@ -478,9 +509,9 @@ func TestManagedSSHSelectionRequiresDefiniteEvidence(t *testing.T) {
 			}))
 			defer server.Close()
 			c := &client{origin: server.URL, token: "fixture"}
-			managed, knownHost, err := c.machineManagedSSH(context.Background(), "m_exact")
-			if managed != tc.managed || knownHost != "" || (err != nil) != tc.failure {
-				t.Fatalf("managed=%v, known host=%q, error=%v", managed, knownHost, err)
+			managed, pin, err := c.machineManagedSSH(context.Background(), "m_exact")
+			if managed != tc.managed || pin != "" || (err != nil) != tc.failure {
+				t.Fatalf("managed=%v, error=%v", managed, err)
 			}
 		})
 	}

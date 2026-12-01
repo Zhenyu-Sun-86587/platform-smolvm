@@ -582,30 +582,21 @@ func (s *Server) attachExec(w http.ResponseWriter, r *http.Request) error {
 		defer ticker.Stop()
 		recheck = ticker.C
 	}
-	if err := wsjson.Write(ctx, conn, map[string]any{"type": "ready", "stdin_seq": initial.StdinApplied}); err != nil {
+	check := func(ctx context.Context) error {
+		if x.Bundle != "" {
+			return s.CheckAccessPrincipal(ctx, p, x.Machine)
+		}
 		return nil
 	}
-	go func() {
-		defer stop()
-		for {
-			var frame terminalInput
-			if err := wsjson.Read(ctx, conn, &frame); err != nil {
-				return
-			}
-			if x.Bundle != "" && s.CheckAccessPrincipal(ctx, p, x.Machine) != nil {
-				return
-			}
-			live, err := s.authorizedExec(ctx, p, id, true)
-			if err == nil {
-				_, err = s.applyExecFrame(ctx, live, frame)
-			}
-			if err != nil {
-				if err := wsjson.Write(ctx, conn, map[string]any{"type": "error", "message": err.Error()}); err != nil {
-					return
-				}
-			}
+	if err := terminalReader(ctx, stop, conn, initial.StdinApplied, check, func(frame terminalInput) error {
+		live, err := s.authorizedExec(ctx, p, id, true)
+		if err == nil {
+			_, err = s.applyExecFrame(ctx, live, frame)
 		}
-	}()
+		return err
+	}); err != nil {
+		return nil
+	}
 	for {
 		view := stream.Wait(ctx, cursor, 64<<10, "", recheck)
 		if ctx.Err() != nil || x.Bundle != "" && s.CheckAccessPrincipal(ctx, p, x.Machine) != nil {
@@ -637,6 +628,28 @@ func (s *Server) attachExec(w http.ResponseWriter, r *http.Request) error {
 			return nil
 		}
 	}
+}
+
+// The terminal reader keeps stdin half-close independent of the output receipt.
+func terminalReader(ctx context.Context, stop context.CancelFunc, conn *websocket.Conn, seq uint64, check func(context.Context) error, input func(terminalInput) error) error {
+	if err := wsjson.Write(ctx, conn, map[string]any{"type": "ready", "stdin_seq": seq}); err != nil {
+		return err
+	}
+	go func() {
+		defer stop()
+		for {
+			var frame terminalInput
+			if err := wsjson.Read(ctx, conn, &frame); err != nil || check(ctx) != nil {
+				return
+			}
+			if err := input(frame); err != nil {
+				if err := wsjson.Write(ctx, conn, map[string]any{"type": "error", "message": err.Error()}); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	return nil
 }
 
 func checkAccessRevision(ctx context.Context, tx *sql.Tx, machine string, revision int64, expectedBinding string) (string, error) {

@@ -156,33 +156,40 @@ func startGuestCommand(ctx context.Context, socket net.Conn, req rt.ExecSessionR
 func (s *GuestSession) Run() {
 	defer s.socket.Close()
 	var offset uint64
+	code, reason, err := s.Relay(func(stream string, data []byte, reason *string) error {
+		s.output.Observe(rt.ExecSession{State: "running", Error: reason, Output: []rt.OutputChunk{{Stream: stream, Offset: offset, Data: data}}})
+		offset += uint64(len(data))
+		return nil
+	})
+	if err != nil {
+		s.output.Lost(err.Error())
+		return
+	}
+	s.output.Observe(rt.ExecSession{State: "exited", Done: true, ExitCode: code, Error: reason, Next: offset, End: offset})
+}
+
+// Relay preserves Agent ordering and applies the consumer's backpressure.
+func (s *GuestSession) Relay(output func(string, []byte, *string) error) (*int, *string, error) {
 	var reason *string
 	for {
 		response, err := readGuestFrame(s.socket)
 		if err != nil {
-			s.output.Lost("Guest exec connection ended before an exit status was received")
-			return
+			return nil, reason, errors.New("Guest exec connection ended before an exit status was received")
 		}
 		switch response.Status {
 		case "stdout", "stderr":
-			s.output.Observe(rt.ExecSession{State: "running", Error: reason,
-				Output: []rt.OutputChunk{{Stream: response.Status, Offset: offset, Data: response.Data}}})
-			offset += uint64(len(response.Data))
+			if err := output(response.Status, response.Data, reason); err != nil {
+				return nil, reason, err
+			}
 		case "error":
-			// The Agent sends a timeout explanation before the final exit code.
-			message := response.Message
-			reason = &message
+			reason = &response.Message
 		case "exited":
 			if response.ExitCode == nil {
-				s.output.Lost("Guest Agent exited without a command status")
-				return
+				return nil, reason, errors.New("Guest Agent exited without a command status")
 			}
-			s.output.Observe(rt.ExecSession{State: "exited", Done: true, ExitCode: response.ExitCode,
-				Error: reason, Next: offset, End: offset})
-			return
+			return response.ExitCode, reason, nil
 		default:
-			s.output.Lost("Guest Agent returned an unexpected exec response")
-			return
+			return nil, reason, errors.New("Guest Agent returned an unexpected exec response")
 		}
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -27,6 +26,7 @@ type terminalFrame struct {
 	From     uint64 `json:"from,omitempty"`
 	To       uint64 `json:"to,omitempty"`
 	ExitCode *int   `json:"exit_code,omitempty"`
+	Data     []byte `json:"data_base64,omitempty"`
 	Message  string `json:"message,omitempty"`
 }
 
@@ -52,38 +52,34 @@ func terminalSize(input io.Reader) (uint16, uint16) {
 func (c *client) attachTerminal(cmd *cobra.Command, output execOutput) error {
 	id := output.ID
 	path := res("execs", id) + "/attach?cursor=" + strconv.FormatUint(output.Next, 10)
-	endpoint, err := c.endpoint(path)
-	if err != nil {
-		return err
+	return c.openTerminal(cmd, path, output, nil, true)
+}
+
+func (c *client) openTerminal(cmd *cobra.Command, path string, output execOutput, request any, tty bool) error {
+	id := output.ID
+	budget := 15 * time.Second
+	if request != nil {
+		budget = 75 * time.Second // The SSH admission owns any wake.
 	}
-	if endpoint.Scheme == "https" {
-		endpoint.Scheme = "wss"
-	} else {
-		endpoint.Scheme = "ws"
-	}
-	connect, cancelConnect := context.WithTimeout(cmd.Context(), 15*time.Second)
-	ws, reply, err := websocket.Dial(connect, endpoint.String(), &websocket.DialOptions{
-		HTTPClient: c.http, HTTPHeader: http.Header{"Authorization": {"Bearer " + c.token}},
-		Subprotocols: []string{terminalProtocol}, CompressionMode: websocket.CompressionDisabled,
-	})
-	cancelConnect()
+	ws, err := c.dialStream(cmd.Context(), path, terminalProtocol, nil, budget)
 	if err != nil {
-		if reply != nil && reply.Body != nil {
-			_ = reply.Body.Close()
-		}
 		return fmt.Errorf("attach terminal %s: %w", id, err)
 	}
 	defer ws.CloseNow()
-	ws.SetReadLimit(1 << 20)
-	if ws.Subprotocol() != terminalProtocol {
-		return fmt.Errorf("wrong terminal protocol for native exec %s", id)
-	}
 	ctx, cancel := context.WithCancel(cmd.Context())
 	defer cancel()
 	ready, cancelReady := context.WithTimeout(ctx, 15*time.Second)
 	var initial terminalFrame
-	err = wsjson.Read(ready, ws, &initial)
+	if request != nil {
+		err = wsjson.Write(ready, ws, request)
+	}
+	if err == nil {
+		err = wsjson.Read(ready, ws, &initial)
+	}
 	cancelReady()
+	if initial.Type == "error" {
+		return errors.New(initial.Message)
+	}
 	if err != nil || initial.Type != "ready" {
 		return fmt.Errorf("native exec %s did not establish a terminal", id)
 	}
@@ -91,7 +87,7 @@ func (c *client) attachTerminal(cmd *cobra.Command, output execOutput) error {
 		return err
 	}
 	input := cmd.InOrStdin()
-	if file, ok := input.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
+	if file, ok := input.(*os.File); tty && ok && term.IsTerminal(int(file.Fd())) {
 		fd := int(file.Fd())
 		state, err := term.MakeRaw(fd)
 		if err != nil {
@@ -151,6 +147,10 @@ func (c *client) attachTerminal(cmd *cobra.Command, output execOutput) error {
 				return fmt.Errorf("terminal %s ended without a Guest exit status", id)
 			}
 			return execExit(execOutput{Exit: frame.ExitCode})
+		case "stderr":
+			if _, err := cmd.ErrOrStderr().Write(frame.Data); err != nil {
+				return err
+			}
 		case "gap":
 			if !c.jsonOutput {
 				fmt.Fprintf(cmd.ErrOrStderr(), "Native output gap from byte %d to %d\n", frame.From, frame.To)

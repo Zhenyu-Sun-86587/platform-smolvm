@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sandbox-platform/internal/gateway"
 	"strconv"
 	"strings"
 	"time"
@@ -35,18 +35,14 @@ func (c *client) sshConfig() *cobra.Command {
 		if !safeMachineID.MatchString(id) || !safeSSHUser.MatchString(user) {
 			return errors.New("invalid machine ID or SSH user")
 		}
-		quote := func(v string) string {
-			v = strings.ReplaceAll(v, "%", "%%")
-			return "'" + strings.ReplaceAll(v, "'", "'\\''") + "'"
-		}
 		binary := "sandboxctl"
 		if name, err := os.Executable(); err == nil {
-			binary = quote(name)
+			binary = openSSHCommandWord(name)
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "Host sandbox-%s\n  HostName %s\n  User %s\n  HostKeyAlias sandbox-%s\n  UserKnownHostsFile ~/.ssh/sandbox_known_hosts\n  ProxyCommand %s --url %s",
-			id, id, user, id, binary, quote(c.origin))
+			id, id, user, id, binary, openSSHCommandWord(c.origin))
 		if c.caFile != "" {
-			fmt.Fprintf(cmd.OutOrStdout(), " --ca-file %s", quote(c.caFile))
+			fmt.Fprintf(cmd.OutOrStdout(), " --ca-file %s", openSSHCommandWord(c.caFile))
 		}
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), " ssh-proxy --machine %s\n", id)
 		return err
@@ -219,22 +215,14 @@ func (c *client) portForward() *cobra.Command {
 	return cmd
 }
 
-type tunnelControl struct {
-	Type    string `json:"type"`
-	Message string `json:"message"`
-	Error   struct {
-		Message string `json:"message"`
-	} `json:"error"`
-}
-
 func (c *client) tunnel(ctx context.Context, path string, source io.Reader, sink io.Writer, closeWrite func() error) error {
 	return c.tunnelWithDialBudget(ctx, path, nil, source, sink, closeWrite, 15*time.Second)
 }
 
-func (c *client) tunnelWithDialBudget(ctx context.Context, path string, extraHeaders http.Header, source io.Reader, sink io.Writer, closeWrite func() error, dialBudget time.Duration) error {
+func (c *client) dialStream(ctx context.Context, path, protocol string, extraHeaders http.Header, dialBudget time.Duration) (*websocket.Conn, error) {
 	endpoint, err := c.endpoint(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if endpoint.Scheme == "https" {
 		endpoint.Scheme = "wss"
@@ -248,104 +236,27 @@ func (c *client) tunnelWithDialBudget(ctx context.Context, path string, extraHea
 	headers.Set("Authorization", "Bearer "+c.token)
 	connect, cancelConnect := context.WithTimeout(ctx, dialBudget)
 	ws, response, err := websocket.Dial(connect, endpoint.String(), &websocket.DialOptions{
-		HTTPClient: c.http, HTTPHeader: headers, Subprotocols: []string{tunnelProtocol}, CompressionMode: websocket.CompressionDisabled,
+		HTTPClient: c.http, HTTPHeader: headers, Subprotocols: []string{protocol}, CompressionMode: websocket.CompressionDisabled,
 	})
 	cancelConnect()
 	if err != nil {
 		if response != nil && response.Body != nil {
 			defer response.Body.Close()
 		}
-		return err
+		return nil, err
 	}
-	defer ws.CloseNow()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	ws.SetReadLimit(1 << 20)
-	if ws.Subprotocol() != tunnelProtocol {
-		return errors.New("server did not negotiate the tunnel protocol")
+	if ws.Subprotocol() != protocol {
+		ws.CloseNow()
+		return nil, errors.New("server did not negotiate " + protocol)
 	}
-	ready, cancelReady := context.WithTimeout(ctx, 2*time.Minute)
-	kind, payload, err := ws.Read(ready)
-	cancelReady()
+	return ws, nil
+}
+
+func (c *client) tunnelWithDialBudget(ctx context.Context, path string, extraHeaders http.Header, source io.Reader, sink io.Writer, closeWrite func() error, dialBudget time.Duration) error {
+	ws, err := c.dialStream(ctx, path, tunnelProtocol, extraHeaders, dialBudget)
 	if err != nil {
 		return err
 	}
-	var control tunnelControl
-	if kind != websocket.MessageText || json.Unmarshal(payload, &control) != nil {
-		return errors.New("tunnel did not return a ready frame")
-	}
-	if control.Type != "ready" {
-		return control.failure()
-	}
-
-	done := make(chan error, 2)
-	go func() {
-		buf := make([]byte, 32<<10)
-		for {
-			n, err := source.Read(buf)
-			if n > 0 {
-				if writeErr := ws.Write(ctx, websocket.MessageBinary, buf[:n]); writeErr != nil {
-					done <- writeErr
-					return
-				}
-			}
-			if err == io.EOF {
-				done <- ws.Write(ctx, websocket.MessageText, []byte(`{"type":"close_write"}`))
-				return
-			}
-			if err != nil {
-				done <- err
-				return
-			}
-		}
-	}()
-	go func() {
-		for {
-			kind, payload, err := ws.Read(ctx)
-			if err != nil {
-				if websocket.CloseStatus(err) == websocket.StatusNormalClosure {
-					done <- closeWrite()
-				} else {
-					done <- err
-				}
-				return
-			}
-			if kind == websocket.MessageBinary {
-				_, err = sink.Write(payload)
-				if err != nil {
-					done <- err
-					return
-				}
-				continue
-			}
-			var control tunnelControl
-			if json.Unmarshal(payload, &control) == nil && control.Type == "close_write" {
-				done <- closeWrite()
-			} else {
-				done <- control.failure()
-			}
-			return
-		}
-	}()
-	for i := 0; i < 2; i++ {
-		select {
-		case err := <-done:
-			if err != nil {
-				return err
-			}
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	return nil
-}
-
-func (c tunnelControl) failure() error {
-	if c.Message != "" {
-		return errors.New(c.Message)
-	}
-	if c.Error.Message != "" {
-		return errors.New(c.Error.Message)
-	}
-	return errors.New("invalid tunnel control frame")
+	return gateway.TunnelStream(ctx, ws, nil, true, gateway.ReaderSource(source), sink, closeWrite)
 }

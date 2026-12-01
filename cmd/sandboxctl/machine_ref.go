@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"net/url"
 	"strings"
 
@@ -12,6 +13,41 @@ import (
 
 func validResourceID(value string) bool {
 	return value != "" && value != "." && value != ".." && !strings.ContainsAny(value, "/\\\x00\r\n")
+}
+
+type inventoryMachine struct {
+	ID           string                          `json:"machine_id"`
+	Name         string                          `json:"name"`
+	BootMode     string                          `json:"boot_mode"`
+	Capabilities map[string]managedSSHCapability `json:"capabilities"`
+}
+
+func (c *client) machineInventory(ctx context.Context) iter.Seq2[inventoryMachine, error] {
+	return func(yield func(inventoryMachine, error) bool) {
+		seen := map[string]bool{}
+		for cursor := ""; ; {
+			var page resourcePage[inventoryMachine]
+			query := url.Values{"cursor": {cursor}, "limit": {"100"}}
+			if err := c.get(ctx, "machines?"+query.Encode(), &page); err != nil {
+				yield(inventoryMachine{}, err)
+				return
+			}
+			for _, item := range page.Items {
+				if !yield(item, nil) {
+					return
+				}
+			}
+			if page.Next == "" {
+				return
+			}
+			if seen[page.Next] {
+				yield(inventoryMachine{}, errors.New("platform repeated a machine inventory cursor"))
+				return
+			}
+			cursor = page.Next
+			seen[cursor] = true
+		}
+	}
 }
 
 func (c *client) machineID(ctx context.Context, ref string) (string, error) {
@@ -29,40 +65,22 @@ func (c *client) machineID(ctx context.Context, ref string) (string, error) {
 		return "", errors.New("missing or invalid machine display name")
 	}
 	var match string
-	cursors := map[string]bool{}
-	for cursor := ""; ; {
-		query := url.Values{"cursor": {cursor}, "limit": {"100"}}
-		var page struct {
-			Items []struct {
-				ID   string `json:"machine_id"`
-				Name string `json:"name"`
-			} `json:"items"`
-			Next string `json:"next_cursor"`
-		}
-		if err := c.get(ctx, "machines?"+query.Encode(), &page); err != nil {
+	for item, err := range c.machineInventory(ctx) {
+		if err != nil {
 			return "", err
 		}
-		for _, item := range page.Items {
-			if item.Name != name {
-				continue
-			}
-			if !validResourceID(item.ID) {
-				return "", errors.New("platform returned an invalid machine ID")
-			}
-			if match != "" && match != item.ID {
-				return "", fmt.Errorf("machine name %q is ambiguous; use a machine ID", name)
-			}
-			match = item.ID
+		if item.Name != name {
+			continue
 		}
-		if page.Next == "" {
-			break
+		if !validResourceID(item.ID) {
+			return "", errors.New("platform returned an invalid machine ID")
 		}
-		if cursors[page.Next] {
-			return "", errors.New("platform repeated a machine inventory cursor")
+		if match != "" && match != item.ID {
+			return "", fmt.Errorf("machine name %q is ambiguous; use a machine ID", name)
 		}
-		cursors[page.Next] = true
-		cursor = page.Next
+		match = item.ID
 	}
+
 	if match == "" {
 		return "", fmt.Errorf("machine name %q was not found", name)
 	}
