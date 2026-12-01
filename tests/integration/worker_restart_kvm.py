@@ -260,7 +260,7 @@ def native_fork_restart(platform, machine_id, source, replacement):
         machine = "machines/" + parent
         result = platform.complete(platform.change(machine + "/fork-batches", key,
             {"children": [{"name": key}], "require_independent": True},
-            platform.wait_capability(parent, "state.fork_batch")))
+            platform.wait_capability(machine, "state.fork_batch")))
         child, = result["children"]
         assert child["state"] == "ready", result
         return child["machine_id"], platform.context(child["machine_id"])[1], result["result"]["capture_id"]
