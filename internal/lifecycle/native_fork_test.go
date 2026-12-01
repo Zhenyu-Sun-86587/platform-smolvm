@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"sandbox-platform/internal/nodeproto"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/runtime/workerclient"
 )
 
 type forkRuntime struct {
@@ -277,6 +279,127 @@ func TestNativeForkBatchEvidencePreservesPublicationFences(t *testing.T) {
 			if err != nil || current.State != registry.RecoveryRequired ||
 				current.Children[0].State != "pending" || current.Children[1].State != "pending" {
 				t.Fatal(current, err)
+			}
+		})
+	}
+}
+
+type advancingForkEvidenceRuntime struct {
+	*forkRuntime
+	oldRevision int64
+	refusal     error
+	waiting     chan struct{}
+	advanced    chan rt.OperationReceipt
+	queries     []rt.ForkEvidenceQuery
+}
+
+func (r *advancingForkEvidenceRuntime) ForkEvidence(ctx context.Context, query rt.ForkEvidenceQuery) (rt.ForkEvidencePage, error) {
+	r.queries = append(r.queries, query)
+	if query.Revision == r.oldRevision && query.After == 1 {
+		close(r.waiting)
+		select {
+		case newer := <-r.advanced:
+			r.forkReceipt = newer
+			return rt.ForkEvidencePage{}, r.refusal
+		case <-ctx.Done():
+			return rt.ForkEvidencePage{}, ctx.Err()
+		}
+	}
+	page, err := r.forkRuntime.ForkEvidence(ctx, query)
+	if query.Revision == r.oldRevision {
+		page.Next = 1
+	}
+	return page, err
+}
+
+func TestNativeForkRefreshesAnAdvancedEvidenceJournal(t *testing.T) {
+	localStale := &workerclient.Fault{Code: "E_STALE_REVISION", Message: "fork evidence journal advanced"}
+	denied := &workerclient.Fault{Code: "E_PERMISSION_DENIED"}
+	for _, scenario := range []struct {
+		name, wantState  string
+		refusal, wantErr error
+		corrupt          func(*rt.OperationReceipt)
+	}{
+		{"local", registry.Succeeded, localStale, nil, nil},
+		{"node", registry.Succeeded, &nodeproto.Failure{Code: nodeproto.CodeNativeRefused, NativeCode: "E_STALE_REVISION"}, nil, nil},
+		{"different_digest", registry.RecoveryRequired, localStale, nil, func(r *rt.OperationReceipt) { r.RequestDigest = "foreign" }},
+		{"changed_epoch", registry.RecoveryRequired, localStale, nil, func(r *rt.OperationReceipt) { r.Fork.Children[2].ExecutionEpoch++ }},
+		{"unproven_advance", registry.Observing, localStale, localStale, func(r *rt.OperationReceipt) { r.Revision -= 2 }},
+		{"denied", registry.Observing, denied, denied, nil},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			ctx := t.Context()
+			engine, worker, request := nativeForkFixture(t, ctx)
+			request.ForkChildren = append(request.ForkChildren, "third")
+			request.Request = json.RawMessage(`{"children":[{"name":"first"},{"name":"second"},{"name":"third"}]}`)
+			op, _, err := engine.DB.Accept(ctx, request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := engine.drive(ctx, op); err != nil {
+					t.Fatal(err)
+				}
+				op, err = engine.DB.GetOperation(ctx, op.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !op.SourceLockReleased || op.Children[0].State != "pending" {
+				t.Fatalf("unexpected publication before journal race: %+v", op)
+			}
+
+			probes := &advancingForkEvidenceRuntime{forkRuntime: worker, oldRevision: worker.forkReceipt.Revision,
+				refusal: scenario.refusal, waiting: make(chan struct{}), advanced: make(chan rt.OperationReceipt, 1)}
+			engine.runtimes = rt.NewResolver(engine.OfficialRuntime(), map[rt.BundleRoute]rt.Adapter{worker.route: probes})
+			verify, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- engine.drive(verify, op) }()
+			select {
+			case <-probes.waiting:
+			case err := <-done:
+				t.Fatalf("stopped before the second evidence page: %v", err)
+			case <-verify.Done():
+				t.Fatal("second evidence page was not queried")
+			}
+			current, err := engine.DB.GetOperation(ctx, op.ID)
+			if err != nil || current.Children[0].State != "pending" {
+				t.Fatalf("first page was published prematurely: %+v, %v", current, err)
+			}
+			fresh := worker.forkReceipt
+			progress := *fresh.Fork
+			progress.Children = append([]rt.ForkChildReceipt(nil), progress.Children...)
+			for i := 1; i < len(progress.Children); i++ {
+				progress.Children[i].Phase = "COMPLETED"
+				fresh.Revision++
+			}
+			fresh.Phase, progress.Stage, fresh.Fork = "COMPLETED", "complete", &progress
+			if scenario.corrupt != nil {
+				scenario.corrupt(&fresh)
+			}
+			probes.advanced <- fresh
+			if err := <-done; !errors.Is(err, scenario.wantErr) {
+				t.Fatalf("drive fork: %v", err)
+			}
+			current, err = engine.DB.GetOperation(ctx, op.ID)
+			if err != nil || current.State != scenario.wantState {
+				t.Fatalf("fork state=%s, want %s, %v", current.State, scenario.wantState, err)
+			}
+			wantChild := "pending"
+			wantQueries := 2
+			if scenario.wantState == registry.Succeeded {
+				wantChild, wantQueries = "ready", 3
+			}
+			for _, child := range current.Children {
+				if child.State != wantChild {
+					t.Fatalf("child state=%s, want %s", child.State, wantChild)
+				}
+			}
+			if len(probes.queries) != wantQueries || probes.queries[0].OperationID != op.ID ||
+				probes.queries[0].After != 0 || probes.queries[1].After != 1 ||
+				wantQueries == 3 && (probes.queries[2].OperationID != op.ID || probes.queries[2].After != 0 || probes.queries[2].Revision != fresh.Revision) {
+				t.Fatalf("evidence queries: %+v", probes.queries)
 			}
 		})
 	}

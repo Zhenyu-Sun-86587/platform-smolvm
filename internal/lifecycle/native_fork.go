@@ -10,6 +10,7 @@ import (
 
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/runtime/workerclient"
 	"sandbox-platform/internal/volumes"
 )
 
@@ -286,6 +287,25 @@ func (j *Job) checkForkAttempts(receipt rt.OperationReceipt) error {
 }
 
 func (j *Job) confirmNativeFork(ctx context.Context, control rt.NativeForkControl, receipt rt.OperationReceipt) error {
+	for {
+		err := j.projectNativeFork(ctx, control, receipt)
+		if !errors.Is(err, errForkEvidenceAdvanced) {
+			return err
+		}
+		// The page was rejected before publication. Reread the pinned operation
+		// and validate a fresh receipt before fetching evidence from page zero.
+		next, queryErr := control.QueryOperation(ctx, j.Op.ID)
+		if queryErr != nil {
+			return j.workerFailure(ctx, queryErr)
+		}
+		if next.Revision <= receipt.Revision {
+			return err
+		}
+		receipt = next
+	}
+}
+
+func (j *Job) projectNativeFork(ctx context.Context, control rt.NativeForkControl, receipt rt.OperationReceipt) error {
 	j.Written = true
 	if err := j.checkForkReceipt(receipt); err != nil {
 		return j.fail(ctx, err)
@@ -459,6 +479,12 @@ func (j *Job) recordForkProgress(ctx context.Context, step registry.TransitionRe
 func (j *Job) confirmForkChildren(ctx context.Context, control rt.NativeForkControl, receipt rt.OperationReceipt, step registry.TransitionRequest, result map[string]any) error {
 	evidence, err := j.readForkChildren(ctx, control, receipt)
 	if err != nil {
+		var local *workerclient.Fault
+		var remote *rt.Error
+		if errors.As(err, &local) && local.Code == "E_STALE_REVISION" ||
+			errors.As(err, &remote) && remote.NativeCode == "E_STALE_REVISION" {
+			return errors.Join(errForkEvidenceAdvanced, err)
+		}
 		return err
 	}
 	allWritersObserved := j.verifyForkSiblingEvidence(receipt.Fork.Children, evidence)
@@ -617,6 +643,8 @@ type forkChildEvidence struct {
 	projection *forkVolumeProjection
 	err        error
 }
+
+var errForkEvidenceAdvanced = errors.New("fork evidence journal advanced")
 
 func forkWitnesses(ctx context.Context, control rt.NativeForkControl, receipt rt.OperationReceipt, guestIdentity bool) (map[int]*rt.LaunchObservation, error) {
 	driver, ok := control.(rt.ForkEvidenceControl)

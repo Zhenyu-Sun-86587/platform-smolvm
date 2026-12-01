@@ -17,6 +17,7 @@ import (
 	"sandbox-platform/internal/nodeproto"
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/runtime/smolvm"
+	"sandbox-platform/internal/runtime/workerclient"
 )
 
 func require[T any](route Route) (T, error) {
@@ -113,6 +114,23 @@ func (s *Server) registerRuntimeRPC(mux *http.ServeMux) {
 			return rt.ForkEvidencePage{}, err
 		}
 		page, err := control.ForkEvidence(ctx, in)
+		var fault *workerclient.Fault
+		if errors.As(err, &fault) && fault.Code == "E_STALE_REVISION" {
+			// A rejected page has no source namespace to check. Prove it
+			// from the scoped operation before forwarding a native refusal.
+			receipt, queryErr := s.queryOperation(ctx, scope, route, in.OperationID)
+			if queryErr != nil {
+				return rt.ForkEvidencePage{}, queryErr
+			}
+			if receipt.OperationID != in.OperationID || receipt.BundleDigest != scope.BundleDigest ||
+				!nodeproto.OwnsManagedInstance(scope.LocalInstanceID, receipt.InstanceID) {
+				return rt.ForkEvidencePage{}, &nodeproto.Failure{Code: nodeproto.CodeRoute}
+			}
+			if !rt.IsNativeFork(receipt.Kind) || receipt.Revision <= in.Revision {
+				return rt.ForkEvidencePage{}, err
+			}
+			return rt.ForkEvidencePage{}, nativeRefused(fault.Code)
+		}
 		if err == nil && (page.BundleDigest != scope.BundleDigest || !nodeproto.OwnsManagedInstance(scope.LocalInstanceID, page.InstanceID)) {
 			return rt.ForkEvidencePage{}, &nodeproto.Failure{Code: nodeproto.CodeRoute}
 		}
