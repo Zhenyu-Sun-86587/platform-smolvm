@@ -25,30 +25,50 @@ const (
 	warmSlotRetired  = "@retired"
 )
 
-type warmDrainSlot struct {
-	name, routeJSON, launchJSON, claim string
+type warmSlot struct {
+	name, routeJSON, launchJSON, claim, ready, guestID string
+	childJSON                                          sql.NullString
 }
 
-// A completed Worker retirement permanently seals the old instance name.
-// Walk the retired names so re-enabling the same profile gets a new slot.
-func (e *Engine) warmGoldenSlotName(ctx context.Context, base string) (string, error) {
-	var name string
-	err := e.DB.ReadDB().QueryRowContext(ctx, `WITH RECURSIVE slots(n,name) AS (
-		VALUES(0,?1) UNION ALL SELECT n+1,?1||'-'||(n+1) FROM slots
-		WHERE EXISTS (SELECT 1 FROM warm_pool_slots WHERE name=slots.name AND claimed_operation=?2))
-		SELECT name FROM slots ORDER BY n DESC LIMIT 1`, base, warmSlotRetired).Scan(&name)
-	return name, err
+func (e *Engine) warmSlots(ctx context.Context) (map[string]warmSlot, error) {
+	rows, err := e.DB.ReadDB().QueryContext(ctx, `SELECT name,route_json,launch_json,claimed_operation,guest_machine_id,
+		CASE WHEN json_extract(child_fork,'$.ready.observation.execution.incarnation_id')=ready_incarnation THEN ready_incarnation ELSE '' END,
+		child_fork FROM warm_pool_slots`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	slots := make(map[string]warmSlot)
+	for rows.Next() {
+		var slot warmSlot
+		if err := rows.Scan(&slot.name, &slot.routeJSON, &slot.launchJSON, &slot.claim, &slot.guestID,
+			&slot.ready, &slot.childJSON); err != nil {
+			return nil, err
+		}
+		slots[slot.name] = slot
+	}
+	return slots, rows.Err()
 }
 
-// maintainWarmPool has no dependency on a public machine, binding, or operation
-// row. If any active profile cannot be classified, preserve all private slots.
+// A retired instance name is tombstoned by the Worker.
+func warmGoldenSlotName(slots map[string]warmSlot, base string) string {
+	name := base
+	for generation := 1; slots[name].claim == warmSlotRetired; generation++ {
+		name = base + "-" + strconv.Itoa(generation)
+	}
+	return name
+}
+
 func (e *Engine) maintainWarmPool(ctx context.Context) error {
 	ctl, err := e.DB.Control(ctx)
 	if err != nil || ctl.Maintenance {
 		return err
 	}
-	// Resolve every desired profile before retiring anything. Drain obsolete
-	// inventory first so it cannot compete with replacements for admission.
+	slots, err := e.warmSlots(ctx)
+	if err != nil {
+		return err
+	}
+	// Resolve every desired profile before retiring anything.
 	active := make(map[string]func(context.Context) error)
 	for _, profile := range e.Config.WarmPool {
 		template, err := e.DB.GetTemplate(ctx, profile.TemplateID)
@@ -59,32 +79,12 @@ func (e *Engine) maintainWarmPool(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		name, err := e.warmGoldenSlotName(ctx, warmName(ctl.InstallationID, profile, route, template.ImageDigest))
-		if err != nil {
-			return err
-		}
+		name := warmGoldenSlotName(slots, warmName(ctl.InstallationID, profile, route, template.ImageDigest))
+		slot := slots[name]
+		slot.name = name
 		active[name] = func(ctx context.Context) error {
-			return e.warmGolden(ctx, ctl.InstallationID, name, profile, template, route)
+			return e.warmGolden(ctx, slot, profile, template, route)
 		}
-	}
-	rows, err := e.DB.ReadDB().QueryContext(ctx, `SELECT name,route_json,launch_json,claimed_operation FROM warm_pool_slots WHERE claimed_operation<>?`, warmSlotRetired)
-	if err != nil {
-		return err
-	}
-	var drains []warmDrainSlot
-	defer rows.Close()
-	for rows.Next() {
-		var slot warmDrainSlot
-		if err := rows.Scan(&slot.name, &slot.routeJSON, &slot.launchJSON, &slot.claim); err != nil {
-			return err
-		}
-		if active[slot.name] == nil || slot.claim == warmSlotDraining {
-			drains = append(drains, slot)
-			delete(active, slot.name)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
 	}
 	var failures error
 	run := func(timeout time.Duration, action func(context.Context) error) {
@@ -96,8 +96,11 @@ func (e *Engine) maintainWarmPool(ctx context.Context) error {
 		}
 		failures = errors.Join(failures, err)
 	}
-	for _, slot := range drains {
-		run(3*time.Second, func(ctx context.Context) error { return e.drainWarmSlot(ctx, slot) })
+	for _, slot := range slots {
+		if slot.claim != warmSlotRetired && (active[slot.name] == nil || slot.claim == warmSlotDraining) {
+			run(3*time.Second, func(ctx context.Context) error { return e.drainWarmSlot(ctx, slot) })
+			delete(active, slot.name)
+		}
 	}
 	for _, prepare := range active {
 		run(90*time.Second, prepare)
@@ -105,13 +108,10 @@ func (e *Engine) maintainWarmPool(ctx context.Context) error {
 	return failures
 }
 
-func (slot warmDrainSlot) originalLaunch() (rt.BundleRoute, rt.LaunchSubmission, error) {
+func (slot warmSlot) originalLaunch() (rt.BundleRoute, rt.LaunchSubmission, error) {
 	var route rt.BundleRoute
 	var launch rt.LaunchSubmission
-	if err := json.Unmarshal([]byte(slot.routeJSON), &route); err != nil {
-		return route, launch, err
-	}
-	if err := json.Unmarshal([]byte(slot.launchJSON), &launch); err != nil {
+	if err := errors.Join(json.Unmarshal([]byte(slot.routeJSON), &route), json.Unmarshal([]byte(slot.launchJSON), &launch)); err != nil {
 		return route, launch, err
 	}
 	if !goldenSlotName.MatchString(slot.name) || !strings.HasPrefix(launch.OperationID, "warm_") ||
@@ -125,7 +125,7 @@ func (slot warmDrainSlot) originalLaunch() (rt.BundleRoute, rt.LaunchSubmission,
 
 var goldenSlotName = regexp.MustCompile(`^dfwarm-[0-9a-f]{24}(-[1-9][0-9]*)?$`)
 
-func (e *Engine) drainWarmSlot(ctx context.Context, slot warmDrainSlot) error {
+func (e *Engine) drainWarmSlot(ctx context.Context, slot warmSlot) error {
 	route, launch, err := slot.originalLaunch()
 	if err != nil {
 		return err
@@ -135,13 +135,11 @@ func (e *Engine) drainWarmSlot(ctx context.Context, slot warmDrainSlot) error {
 	// including one retained only for history.
 	var childJSON sql.NullString
 	err = e.DB.DB().QueryRowContext(ctx, `UPDATE warm_pool_slots SET claimed_operation=?,ready_incarnation=''
-		WHERE name=? AND route_json=? AND launch_json=? AND (claimed_operation IN ('',?) OR EXISTS(
-			SELECT 1 FROM operations o WHERE o.id=warm_pool_slots.claimed_operation
-				AND o.kind='create' AND o.state IN ('succeeded','failed','cancelled') AND o.effect IN ('none','applied')))
+		WHERE name=? AND claimed_operation IN ('',?)
 		AND NOT EXISTS(SELECT 1 FROM runtime_bindings b
 			WHERE (b.runtime_instance_id=? AND b.runtime_name=warm_pool_slots.name)
 				OR (b.worker_id=? AND b.runtime_instance_object_id=?)) RETURNING child_fork`,
-		warmSlotDraining, slot.name, slot.routeJSON, slot.launchJSON, warmSlotDraining,
+		warmSlotDraining, slot.name, warmSlotDraining,
 		route.InstanceID, route.Owner(), launch.Expected.InstanceID).Scan(&childJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -172,7 +170,11 @@ func (e *Engine) drainWarmSlot(ctx context.Context, slot warmDrainSlot) error {
 		if err := json.Unmarshal([]byte(childJSON.String), &child); err != nil {
 			return err
 		}
-		_, finalized, err := child.drain(ctx, binding, launcher, adapter)
+		receipt, err := child.reconcile(ctx, adapter, binding.RuntimeBundleID, false)
+		if err != nil || receipt.Phase == "NEW" {
+			return err
+		}
+		finalized, err := child.retire(ctx, binding, launcher, adapter, receipt)
 		if err != nil || !finalized {
 			return err
 		}
@@ -185,8 +187,8 @@ func (e *Engine) drainWarmSlot(ctx context.Context, slot warmDrainSlot) error {
 			return err
 		}
 	}
-	_, err = e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation=?,child_fork=NULL WHERE name=? AND route_json=?
-		AND launch_json=? AND claimed_operation=?`, warmSlotRetired, slot.name, slot.routeJSON, slot.launchJSON, warmSlotDraining)
+	_, err = e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation=?,child_fork=NULL
+		WHERE name=? AND claimed_operation=?`, warmSlotRetired, slot.name, warmSlotDraining)
 	return err
 }
 
@@ -211,27 +213,17 @@ func warmLaunchReceipt(ctx context.Context, launcher rt.NativeLauncher, bundle s
 	return none, r.Phase != "NEW", nil
 }
 
-func (child warmChild) drain(ctx context.Context, b registry.Binding, launcher rt.NativeLauncher, adapter rt.Adapter) (rt.OperationReceipt, bool, error) {
-	control, ok := adapter.(rt.NativeForkControl)
-	if !ok {
-		return rt.OperationReceipt{}, false, rt.ErrUnsupported
-	}
-	receipt, target, ref, err := warmChildExecution(ctx, control, b.RuntimeBundleID, child, false)
-	if err != nil || receipt.Phase == "NEW" {
-		return receipt, false, err
-	}
-	finalized, err := child.retire(ctx, b, launcher, adapter, target, ref)
-	return receipt, finalized, err
-}
-
-func (child warmChild) retire(ctx context.Context, b registry.Binding, launcher rt.NativeLauncher, adapter rt.Adapter,
-	target rt.ForkChildReceipt, ref rt.ExecutionRef,
-) (bool, error) {
-	if target.OperationID == "" {
+func (child warmChild) retire(ctx context.Context, b registry.Binding, launcher rt.NativeLauncher, adapter rt.Adapter, receipt rt.OperationReceipt) (bool, error) {
+	if receipt.Phase == "" {
 		return true, nil
 	}
+	target := receipt.Fork.Children[0]
 	b.RuntimeName = target.Name
-	return retireWarmBinding(ctx, b, launcher, adapter, target.OperationID, child.Target, ref)
+	var live rt.ExecutionRef
+	if target.Phase == "COMPLETED" {
+		live = rt.ExecutionRef{InstanceID: target.InstanceID, IncarnationID: *target.IncarnationID, ExecutionEpoch: target.ExecutionEpoch}
+	}
+	return retireWarmBinding(ctx, b, launcher, adapter, target.OperationID, child.Target, live)
 }
 
 func retireWarmBinding(ctx context.Context, binding registry.Binding, launcher rt.NativeLauncher, adapter rt.Adapter,
@@ -242,7 +234,6 @@ func retireWarmBinding(ctx context.Context, binding registry.Binding, launcher r
 	binding.RuntimeInstanceObjectID = empty.InstanceID
 	id := original + "-drain-retire"
 	expected := workerclient.Execution{InstanceID: empty.InstanceID, Epoch: empty.ExecutionEpoch}
-	args := map[string]string{"name": binding.RuntimeName}
 	intent, err := retirementIntent(id, expected, binding.RuntimeName)
 	if err != nil {
 		return false, err
@@ -266,10 +257,7 @@ func retireWarmBinding(ctx context.Context, binding registry.Binding, launcher r
 		if !ok {
 			return false, rt.ErrUnsupported
 		}
-		// The Worker requires an unrestorable empty binding at this epoch and
-		// checks the original System launch, native Stop, and resource fences.
-		// For an unused slot it creates a tombstone before a delayed launch.
-		err = client.Lifecycle(ctx, retireInstanceMethod, id, expected, args, &receipt)
+		receipt, err = intent.submit(ctx, client, id, binding.RuntimeName)
 	}
 	if err != nil {
 		return false, err
@@ -302,15 +290,9 @@ func drainWarmLive(ctx context.Context, launcher rt.NativeLauncher, original, bu
 		id := original + "-drain-" + kind + "-" + strconv.Itoa(attempt)
 		in := rt.NativeSubmission{OperationID: id, Kind: kind, Expected: live}
 		in.RequestDigest = sha256JSON(in)
-		receipt, err := launcher.QueryOperation(ctx, id)
-		if launchReceiptMissing(err) {
-			receipt, err = launcher.SubmitNative(ctx, in)
-		}
+		receipt, err := reconcilePrivatePower(ctx, launcher, in, bundle)
 		if err != nil {
 			return err
-		}
-		if checkedPowerReceipt(receipt, in, bundle) != nil || receipt.Native.Mode != "managed" {
-			return registry.ErrStaleObservation
 		}
 		if receipt.Phase != "ABORTED" {
 			return nil

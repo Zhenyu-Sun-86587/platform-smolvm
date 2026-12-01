@@ -29,6 +29,12 @@ func (r systemRetirement) accepts(receipt rt.OperationReceipt, id, bundle string
 		receipt.Execution == nil && receipt.Decision == "NONE" && (receipt.Phase == "NEW" || receipt.Phase == "COMPLETED")
 }
 
+func (r systemRetirement) submit(ctx context.Context, client workerclient.LifecycleControl, id, name string) (rt.OperationReceipt, error) {
+	var receipt rt.OperationReceipt
+	err := client.Lifecycle(ctx, retireInstanceMethod, id, r.Execution, map[string]string{"name": name}, &receipt)
+	return receipt, err
+}
+
 func (e *Engine) AdmitNativeDelete(b registry.Binding, _ string) error {
 	if b.PowerState != registry.PowerStopped {
 		return &Failure{"STATE_CONFLICT", "stop the System machine before deleting it"}
@@ -65,9 +71,6 @@ func (j *Job) driveSystemRetirement(ctx context.Context, routeError error) error
 		}
 		return j.failRouteError(ctx, j.Intent.Retirement != nil, routeError)
 	}
-	if err := readyRuntime(ctx, j.Runtime); err != nil {
-		return err
-	}
 	expected, err := retirementIntent(j.Op.ID, WorkerExecution(j.Binding), j.Binding.RuntimeName)
 	if err != nil {
 		return err
@@ -78,7 +81,14 @@ func (j *Job) driveSystemRetirement(ctx context.Context, routeError error) error
 				return err
 			}
 		}
-		if err := j.preflightSystemDelete(ctx, launcher); err != nil {
+		if j.Binding.PowerState != registry.PowerStopped {
+			return j.fail(ctx, &Failure{"STATE_CONFLICT", "stop the System machine before deleting it"})
+		}
+		if err := j.checkSystemDeleteEligibility(ctx); err != nil {
+			return j.workerFailure(ctx, err)
+		}
+		stopped := rt.LaunchBinding{InstanceID: expected.Execution.InstanceID, ExecutionEpoch: expected.Execution.Epoch}
+		if err := verifyStoppedBinding(ctx, launcher.DiscoverLaunchBinding, j.Binding.RuntimeName, stopped); err != nil {
 			return j.workerFailure(ctx, err)
 		}
 		j.Intent.Retirement = &expected
@@ -104,7 +114,7 @@ func (j *Job) driveSystemRetirement(ctx context.Context, routeError error) error
 		if prior != nil {
 			receipt, err = *prior, nil
 		} else {
-			err = client.Lifecycle(ctx, retireInstanceMethod, j.Op.ID, intent.Execution, map[string]string{"name": j.Binding.RuntimeName}, &receipt)
+			receipt, err = intent.submit(ctx, client, j.Op.ID, j.Binding.RuntimeName)
 			if refusal := retirementRefusal(err); refusal != nil {
 				j.Written = false
 				return j.fail(ctx, refusal)
@@ -134,16 +144,6 @@ func retirementRefusal(err error) error {
 		return nil
 	}
 	return nativeRefusal(&rt.Error{NativeCode: fault.Code, Message: fault.Message})
-}
-
-func (j *Job) preflightSystemDelete(ctx context.Context, launcher rt.NativeLauncher) error {
-	if err := j.AdmitNativeDelete(j.Binding, "delete"); err != nil {
-		return err
-	}
-	if err := j.checkSystemDeleteEligibility(ctx); err != nil {
-		return err
-	}
-	return verifyStoppedBinding(ctx, launcher.DiscoverLaunchBinding, j.Binding.RuntimeName, rt.LaunchBinding{InstanceID: j.Binding.RuntimeInstanceObjectID, ExecutionEpoch: j.Binding.ExecutionEpoch})
 }
 
 func (j *Job) checkSystemDeleteEligibility(ctx context.Context) error {

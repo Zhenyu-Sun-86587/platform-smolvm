@@ -786,3 +786,32 @@ func TestPlacementUsesEachRuntimeExactStorageCapacity(t *testing.T) {
 		t.Fatalf("stored selected route capacity = %+v, %v", reserve, err)
 	}
 }
+
+func TestPlacementWarmStockAtSaturatedWorker(t *testing.T) {
+	ctx := t.Context()
+	fixture := placementDB(t)
+	sample := fixture.worker(t, "warm-owner")
+	sample.Budget.Allocated = sample.Budget.Capacity
+	sample.Budget.Allocated.HeavySlots = 0
+	savePlacementSample(t, fixture.db, sample)
+	route := rt.BundleRoute{WorkerID: "warm-owner", InstanceID: "global-warm-owner", LocalInstanceID: "serve", BundleID: "bundle"}
+	encodedRoute, err := json.Marshal(route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.db.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json,ready_incarnation,child_fork)
+		VALUES('dfwarm-000000000000000000000000',?,'{}','private-incarnation',
+			'{"ready":{"operation_id":"private-child","observation":{"execution":{"instance_id":"warm-private","incarnation_id":"private-incarnation","execution_epoch":1}}}}')`,
+		string(encodedRoute)); err != nil {
+		t.Fatal(err)
+	}
+	request := fixture.request("warm-owner-full")
+	request.Placement.Mode, request.Placement.WorkerID = placement.Pinned, route.WorkerID
+	if _, _, err := fixture.db.Accept(ctx, request); !errors.Is(err, placement.ErrNoCandidate) {
+		t.Fatalf("saturated placement passed before a warm claim could transfer stock: %v", err)
+	}
+	var available string
+	if err := fixture.db.ReadDB().QueryRowContext(ctx, `SELECT ready_incarnation FROM warm_pool_slots`).Scan(&available); err != nil || available != "private-incarnation" {
+		t.Fatalf("rejected placement consumed the already charged warm stock: %q %v", available, err)
+	}
+}

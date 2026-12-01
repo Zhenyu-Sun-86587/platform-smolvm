@@ -3,11 +3,8 @@ package lifecycle
 import (
 	"context"
 	"database/sql"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"io"
-	"net"
 	"strings"
 	"testing"
 
@@ -156,19 +153,19 @@ func TestWarmClaimTransfersOnlyOneExactPrivateExecution(t *testing.T) {
 	b := jobs[0].Binding
 	profile := config.WarmPoolProfile{TemplateID: "t1", RuntimeInstanceID: source.route.InstanceID, CPUCount: 1, MemoryMiB: 512}
 	engine.Config.WarmPool = []config.WarmPoolProfile{profile}
-	golden := warmReadyProof{ExecutionRef: source.references["source"], Profile: profile, Image: tpl.ImageDigest,
-		Installation: ctl.InstallationID, RootGeneration: "generation"}
+	slotName := warmName(ctl.InstallationID, profile, b.BundleRoute(), tpl.ImageDigest)
+	launch := rt.LaunchSubmission{Parameters: rt.LaunchParameters{Disks: []rt.LaunchDisk{{GenerationID: "generation"}}}}
 
 	privateName := "dfwchild-private"
 	ref := rt.ExecutionRef{InstanceID: "private-object", IncarnationID: "private-incarnation", ExecutionEpoch: 1}
 	child := warmChild{Target: rt.LaunchBinding{InstanceID: ref.InstanceID}, Fork: rt.ForkSubmission{OperationID: "warm_private"}}
 	child.Fork.Parameters.Children = []string{privateName}
-	observation := nativeObservation(b, ref, registry.PowerRunning, "")
-	observation.Native.VerifiedLaunch = true
-	child.Ready = &warmChildProof{OperationID: "private-child-op", Observation: observation, Native: *observation.Native, Identity: rt.GuestIdentity{MachineID: strings.Repeat("2", 32)}}
+	child.Ready = &rt.ForkChildWitness{OperationID: "private-child-op"}
+	child.Ready.Observation.Execution.ExecutionRef = ref
+	child.Ready.Observation.GuestIdentity = &rt.GuestIdentity{MachineID: strings.Repeat("2", 32)}
 	if _, err := engine.DB.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json,ready_incarnation,guest_machine_id,ready_proof,child_fork)
-		VALUES('private',?,'{}',?,'11111111111111111111111111111111',?,?)`,
-		string(JSON(b.BundleRoute())), ref.IncarnationID, string(JSON(golden)), string(JSON(child))); err != nil {
+		VALUES(?,?,?,?,'11111111111111111111111111111111','{}',?)`,
+		slotName, string(JSON(b.BundleRoute())), string(JSON(launch)), ref.IncarnationID, string(JSON(child))); err != nil {
 		t.Fatal(err)
 	}
 	request := Create{TemplateID: "t1", Start: true}
@@ -252,16 +249,17 @@ func (w *warmPreparationWorker) SubmitFork(_ context.Context, fork rt.ForkSubmis
 func TestWarmPoolRecoversOnePrivateForkAfterLostReply(t *testing.T) {
 	ctx := t.Context()
 	engine, source, _ := nativeForkFixture(t, ctx)
-	golden := warmReadyProof{ExecutionRef: source.references["source"], RootGeneration: "generation"}
+	golden := source.references["source"]
+	launch := rt.LaunchBinding{InstanceID: golden.InstanceID, ExecutionEpoch: golden.ExecutionEpoch - 1}
 	binding := warmBinding(source.route, "golden")
 	worker := &warmPreparationWorker{unpublishedWarmWorker: &unpublishedWarmWorker{evidenceMode: "valid",
 		warmDrainTestWorker: &warmDrainTestWorker{bundle: source.route.BundleID, disposition: "RUNNING",
 			binding: rt.LaunchBinding{InstanceID: "private-child-slot"}, receipts: map[string]rt.OperationReceipt{}}}}
 	if _, err := engine.DB.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json,ready_proof)
-		VALUES('golden',?,'{}',?)`, string(JSON(source.route)), string(JSON(golden))); err != nil {
+		VALUES('golden',?,'{}','{}')`, string(JSON(source.route))); err != nil {
 		t.Fatal(err)
 	}
-	slot := warmDrainSlot{name: "golden"}
+	slot := warmSlot{name: "golden", guestID: strings.Repeat("1", 32)}
 	read := func() (stored sql.NullString, ready string) {
 		t.Helper()
 		if err := engine.DB.ReadDB().QueryRowContext(ctx, `SELECT child_fork,ready_incarnation FROM warm_pool_slots WHERE name='golden'`).Scan(&stored, &ready); err != nil {
@@ -270,9 +268,10 @@ func TestWarmPoolRecoversOnePrivateForkAfterLostReply(t *testing.T) {
 		return
 	}
 	prepare := func(e *Engine, stored sql.NullString) error {
-		return e.prepareWarmChild(ctx, slot, binding, worker, worker, stored, golden, strings.Repeat("1", 32))
+		slot.childJSON = stored
+		return e.reconcileWarmChild(ctx, slot, binding, worker, worker, launch)
 	}
-	if err := prepare(engine, sql.NullString{}); err != nil || worker.submitted != 0 {
+	if err := engine.reserveWarmChild(ctx, slot.name, worker, golden); err != nil || worker.submitted != 0 {
 		t.Fatalf("failed to persist the intent before submission: %v", err)
 	}
 	stored, ready := read()
@@ -288,8 +287,8 @@ func TestWarmPoolRecoversOnePrivateForkAfterLostReply(t *testing.T) {
 	persisted, ready := read()
 	var child warmChild
 	if err := json.Unmarshal([]byte(persisted.String), &child); err != nil || ready != "private-incarnation" ||
-		child.Ready == nil || child.Ready.OperationID != worker.launch.OperationID || child.Ready.Backend != "kernel_cow" ||
-		child.Ready.Root.VolumeID != "child-root" || child.Ready.Native.Execution.IncarnationID != ready {
+		child.Ready == nil || child.Ready.OperationID != worker.launch.OperationID || child.Backend != "kernel_cow" ||
+		child.Ready.Observation.ForkEvidence().Disks[0].VolumeID != "child-root" || child.Ready.Observation.Execution.IncarnationID != ready {
 		t.Fatalf("unproven private child %s, %q: %v", persisted.String, ready, err)
 	}
 	var public int
@@ -297,82 +296,41 @@ func TestWarmPoolRecoversOnePrivateForkAfterLostReply(t *testing.T) {
 		child.Fork.Parameters.Children[0], child.Target.InstanceID).Scan(&public); err != nil || public != 0 {
 		t.Fatalf("prepared child has public binding: %d %v", public, err)
 	}
+	slot.ready, slot.childJSON = ready, persisted
+	worker.binding.IncarnationID = nil
+	if err := engine.reconcileWarmChild(ctx, slot, binding, worker, worker, launch); err != nil {
+		t.Fatal(err)
+	}
+	if _, ready := read(); ready != "" {
+		t.Fatalf("retained a ready receipt for the exited Worker execution: %q", ready)
+	}
 }
 
 type goldenGuest struct {
-	workerclient.LifecycleControl
-	execution workerclient.Execution
-	socket    net.Conn
+	rt.NativeGuestControl
+	execution rt.ExecutionRef
+	request   rt.ExecRequest
 }
 
-func (g goldenGuest) OpenScopedGuest(_ context.Context, execution workerclient.Execution) (net.Conn, error) {
-	if execution != g.execution {
-		return nil, registry.ErrStaleObservation
+func (g *goldenGuest) GuestExec(_ context.Context, ref rt.ExecutionRef, request rt.ExecRequest) (rt.ExecResult, error) {
+	if ref != g.execution {
+		return rt.ExecResult{}, registry.ErrStaleObservation
 	}
-	return g.socket, nil
+	g.request = request
+	return rt.ExecResult{Stdout: []byte("123456789abcdef0123456789abcdef0\n")}, nil
 }
 
-func TestGoldenPreparationUsesRootWorkdirOnTheScopedGuestStream(t *testing.T) {
-	client, agent := net.Pipe()
-	defer agent.Close()
-	ref := workerclient.Execution{InstanceID: "golden", IncarnationID: "live", Epoch: 8}
-	const identity = "123456789abcdef0123456789abcdef0"
-	result := make(chan error, 1)
-	go func() {
-		id, err := prepareGolden(t.Context(), goldenGuest{execution: ref, socket: client}, ref, "warm_prepare")
-		if err == nil && id != identity {
-			err = registry.ErrStaleObservation
-		}
-		result <- err
-	}()
-	read := func(want string) struct {
-		Command []string
-		Workdir string
-	} {
-		t.Helper()
-		var frame struct {
-			Method  string
-			Session struct {
-				Command []string
-				Workdir string
-			}
-		}
-		var n uint32
-		if err := binary.Read(agent, binary.BigEndian, &n); err != nil {
-			t.Fatal(err)
-		}
-		if err := json.NewDecoder(io.LimitReader(agent, int64(n))).Decode(&frame); err != nil {
-			t.Fatal(err)
-		}
-		if frame.Method != want {
-			t.Fatalf("method %q, want %q", frame.Method, want)
-		}
-		return frame.Session
+func TestGoldenPreparationUsesRootWorkdirOnTheExactGuest(t *testing.T) {
+	ref := rt.ExecutionRef{InstanceID: "golden", IncarnationID: "live", ExecutionEpoch: 8}
+	guest := &goldenGuest{execution: ref}
+	id, err := prepareGolden(t.Context(), guest, ref)
+	if err != nil || id != "123456789abcdef0123456789abcdef0" {
+		t.Fatalf("wrong golden identity: %q %v", id, err)
 	}
-	write := func(frame any) {
-		t.Helper()
-		body, err := json.Marshal(frame)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := binary.Write(agent, binary.BigEndian, uint32(len(body))); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := agent.Write(body); err != nil {
-			t.Fatal(err)
-		}
-	}
-	read("ping")
-	write(map[string]any{"status": "pong", "version": 1, "capabilities": []string{rt.SystemExecStreamCapability}})
-	req := read("vm_exec_controlled")
-	if req.Workdir != "/" || len(req.Command) != 4 || strings.Join(req.Command[:3], " ") != "/bin/sh -eu -c" || !strings.HasSuffix(req.Command[3], "exec /usr/sbin/smolvm-identity-helper --prepare-warm") {
-		t.Fatalf("invalid golden exec: %+v", req)
-	}
-	write(map[string]string{"status": "started"})
-	read("stdin")
-	write(map[string]any{"status": "stdout", "data": []byte(identity + "\n")})
-	write(map[string]any{"status": "exited", "exit_code": 0})
-	if err := <-result; err != nil {
-		t.Fatal(err)
+	request := guest.request
+	if request.Cwd != "/" || len(request.Command) != 4 || strings.Join(request.Command[:3], " ") != "/bin/sh -eu -c" ||
+		strings.Count(request.Command[3], "systemctl is-system-running --wait") != 1 ||
+		!strings.HasSuffix(request.Command[3], "exec /usr/sbin/smolvm-identity-helper --prepare-warm") {
+		t.Fatalf("invalid golden exec: %+v", request)
 	}
 }

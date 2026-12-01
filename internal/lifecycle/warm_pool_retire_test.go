@@ -201,7 +201,8 @@ func TestWarmDrainReplaysExactPrivateRetirement(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(keyDir, "m_user_key")); err != nil {
 		t.Fatalf("drain removed a user's key: %v", err)
 	}
-	if next, err := engine.warmGoldenSlotName(t.Context(), name); err != nil || next != name+"-1" {
+	slots, err := engine.warmSlots(t.Context())
+	if next := warmGoldenSlotName(slots, name); err != nil || next != name+"-1" {
 		t.Fatalf("retired name reused: %s, %v", next, err)
 	}
 	var machines int
