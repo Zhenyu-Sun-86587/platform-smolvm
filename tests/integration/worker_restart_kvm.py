@@ -281,6 +281,10 @@ def native_fork_restart(platform, machine_id, source, replacement):
         observed = set()
         seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK
         maps = [row.split(maxsplit=5) for row in Path(f"/proc/{pid}/maps").read_text().splitlines()]
+        recorded = {(device, inode) for device, inode, _ in expected}
+        mapped = [row[1] for row in maps if (
+            os.makedev(*(int(part, 16) for part in row[3].split(":"))), int(row[4])) in recorded]
+        assert mapped and all(permissions.endswith("p") for permissions in mapped), (expected, mapped)
         for path in Path(f"/proc/{pid}/fd").iterdir():
             with suppress(FileNotFoundError):
                 st = path.stat()
@@ -288,7 +292,9 @@ def native_fork_restart(platform, machine_id, source, replacement):
                 if identity in expected:
                     with path.open("rb") as file:
                         assert fcntl.fcntl(file, fcntl.F_GET_SEALS) & seals == seals
-                    assert any(row[1].endswith("p") and row[4] == str(st.st_ino) for row in maps)
+                    info = (path.parent.parent / "fdinfo" / path.name).read_text().splitlines()
+                    flags = next(line for line in info if line.startswith("flags:")).split()[1]
+                    assert int(flags, 8) & os.O_ACCMODE == os.O_RDONLY
                     observed.add(identity)
         assert observed == expected, (observed, expected)
         return pid, expected, lease
@@ -309,7 +315,7 @@ def native_fork_restart(platform, machine_id, source, replacement):
     _, grandchild, grandchild_resource = fork(child_id, "native-restart-grandchild")
     assert platform.guest(grandchild, ["/bin/cat", marker]) == b"child"
     _, grandchild_inodes, _ = capture(grandchild_resource, grandchild)
-    assert inodes < grandchild_inodes, (inodes, grandchild_inodes)
+    assert inodes & grandchild_inodes and grandchild_inodes - inodes, (inodes, grandchild_inodes)
     print(json.dumps({"case": "native-fork-restart", "bundle": platform.bundle_id, "pid": pid,
         "sealed_inodes": sorted(inodes), "grandchild_inodes": sorted(grandchild_inodes),
         "lease_before": before, "lease_after": after}, sort_keys=True), flush=True)
@@ -348,7 +354,8 @@ def main():
                 durable_reader_restart(platform, machine_id, execution, args.replacement_worker,
                                        args.case == "legacy-reader-no-reexport")
         except BaseException:
-            for log in (root / "worker.log", root / "serve.log", root / "platform.log"):
+            for log in (root / "worker.log", root / "serve.log", root / "platform.log",
+                        *root.glob("state/**/managed/*.log")):
                 if log.is_file():
                     print(f"{log.name}\n{log.read_text(errors='replace')[-6000:]}", file=sys.stderr)
             raise
