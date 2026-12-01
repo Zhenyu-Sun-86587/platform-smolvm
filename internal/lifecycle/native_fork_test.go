@@ -38,6 +38,7 @@ func (n *forkRuntime) NativeInventory(_ context.Context, ref rt.ExecutionRef) (r
 	}
 	result.Inventory.Protocol, result.Inventory.SourceDisposition, result.Inventory.MeasuredHelper = rt.ManagedStandbyContract, "RUNNING", true
 	result.Inventory.StandbyBlocker = json.RawMessage("null")
+	result.MemoryFork = &rt.MemoryForkObservation{Profile: "native", NativeSupported: true}
 	var device rt.NativeDevice
 	err := json.Unmarshal([]byte(fmt.Sprintf(`{"virtio_type":2,"block":{"read_only":false,"managed_attachment":{
 		"attachment_id":%q,"device_id":"root","role":"root","volume_id":%q,"generation_id":"base",
@@ -49,7 +50,11 @@ func (n *forkRuntime) NativeInventory(_ context.Context, ref rt.ExecutionRef) (r
 
 func (n *forkRuntime) SubmitFork(_ context.Context, input rt.ForkSubmission) (rt.OperationReceipt, error) {
 	n.submissions++
-	progress := &rt.ForkProgress{Stage: "children", CaptureID: "one-source-cut", SourceReleased: true, OriginalSourceDisposition: "RUNNING"}
+	progress := &rt.ForkProgress{Stage: "children", CaptureID: "one-source-cut", SourceReleased: true, OriginalSourceDisposition: "RUNNING",
+		RequestedMemoryForkBackend: input.Parameters.MemoryForkBackend, SelectedMemoryForkBackend: "native", MemoryForkProfile: "native"}
+	if progress.RequestedMemoryForkBackend == "" {
+		progress.RequestedMemoryForkBackend = "native"
+	}
 	for i, name := range input.Parameters.Children {
 		ref := rt.ExecutionRef{InstanceID: fmt.Sprintf("child-%d", i), IncarnationID: fmt.Sprintf("child-vmm-%d", i), ExecutionEpoch: 1}
 		n.references[name] = ref
@@ -68,6 +73,24 @@ func (n *forkRuntime) QueryOperation(_ context.Context, id string) (rt.Operation
 		return rt.OperationReceipt{}, &rt.Error{Code: "NOT_FOUND", NativeCode: "E_NOT_FOUND"}
 	}
 	return n.forkReceipt, nil
+}
+
+func (n *forkRuntime) ForkEvidence(ctx context.Context, query rt.ForkEvidenceQuery) (rt.ForkEvidencePage, error) {
+	r := n.forkReceipt
+	page := rt.ForkEvidencePage{OperationID: r.OperationID, RequestDigest: r.RequestDigest, InstanceID: r.InstanceID,
+		BundleDigest: r.BundleDigest, Revision: r.Revision}
+	for ordinal, child := range r.Fork.Children {
+		if child.Phase != "COMPLETED" {
+			continue
+		}
+		inv, err := n.NativeInventory(ctx, n.references[child.Name])
+		if err != nil {
+			return page, err
+		}
+		page.Children = append(page.Children, rt.ForkChildWitness{Ordinal: ordinal, OperationID: child.OperationID,
+			Observation: rt.LaunchObservation{NativeInventory: inv, RuntimeCapabilities: inv.Capabilities}})
+	}
+	return page, nil
 }
 
 func (n *forkRuntime) RetryFork(_ context.Context, id string, control rt.ForkControl) (rt.OperationReceipt, error) {
@@ -175,22 +198,24 @@ type forkEvidenceRuntime struct {
 	release chan struct{}
 }
 
-func (r *forkEvidenceRuntime) NativeInventory(ctx context.Context, ref rt.ExecutionRef) (rt.NativeInventory, error) {
-	inv, err := r.forkRuntime.NativeInventory(ctx, ref)
-	if ref.InstanceID != "child-0" && ref.InstanceID != "child-1" || err != nil {
-		return inv, err
+func (r *forkEvidenceRuntime) ForkEvidence(ctx context.Context, query rt.ForkEvidenceQuery) (rt.ForkEvidencePage, error) {
+	page, err := r.forkRuntime.ForkEvidence(ctx, query)
+	if err != nil {
+		return page, err
 	}
-	r.started <- ref.InstanceID
+	r.started <- query.OperationID
 	select {
 	case <-r.release:
-		inv.Inventory.Devices[0].Block.ManagedAttachment.WritableHeadID = "duplicate-head"
-		return inv, nil
+		for _, proof := range page.Children {
+			proof.Observation.Inventory.Devices[0].Block.ManagedAttachment.WritableHeadID = "duplicate-head"
+		}
+		return page, nil
 	case <-ctx.Done():
-		return rt.NativeInventory{}, ctx.Err()
+		return rt.ForkEvidencePage{}, ctx.Err()
 	}
 }
 
-func TestNativeForkParallelEvidencePreservesPublicationFences(t *testing.T) {
+func TestNativeForkBatchEvidencePreservesPublicationFences(t *testing.T) {
 	for _, scenario := range []string{"duplicate_writer", "cancel_read"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()
@@ -227,15 +252,14 @@ func TestNativeForkParallelEvidencePreservesPublicationFences(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 1)
 			go func() { done <- engine.drive(verify, op) }()
-			started := map[string]bool{}
-			for range 2 {
-				select {
-				case child := <-probes.started:
-					started[child] = true
-				case <-verify.Done():
-					<-done
-					t.Fatal("child probes did not overlap")
+			select {
+			case seen := <-probes.started:
+				if seen != worker.forkReceipt.OperationID {
+					t.Fatal(seen)
 				}
+			case <-verify.Done():
+				<-done
+				t.Fatal("Worker batch evidence was not queried")
 			}
 			if scenario == "cancel_read" {
 				cancel()
@@ -250,7 +274,7 @@ func TestNativeForkParallelEvidencePreservesPublicationFences(t *testing.T) {
 			close(probes.release)
 			err = <-done
 			current := read(op.ID)
-			if err != nil || len(started) != 2 || current.State != registry.RecoveryRequired ||
+			if err != nil || current.State != registry.RecoveryRequired ||
 				current.Children[0].State != "pending" || current.Children[1].State != "pending" {
 				t.Fatal(current, err)
 			}

@@ -29,22 +29,7 @@ type AccessWakeCheck struct {
 	CaptureID         string
 }
 
-// BeginAccessWake records a possible write before RequestWake. Concurrent
-// demands for the same hibernated execution share one compute reservation.
-func (s *Store) BeginAccessWake(ctx context.Context, demand string, b Binding, expectedEpoch int64, kind string) (bool, error) {
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
-	held, err := beginAccessWake(ctx, tx, demand, b, expectedEpoch, kind)
-	if err != nil {
-		return false, err
-	}
-	return held, tx.Commit()
-}
-
-func beginAccessWake(ctx context.Context, tx *sql.Tx, demand string, b Binding, expectedEpoch int64, kind string) (bool, error) {
+func beginAccessWake(ctx context.Context, tx *sql.Tx, demand string, m Machine, b Binding, expectedEpoch int64, kind string) (bool, error) {
 	if demand == "" || expectedEpoch < 0 || b.RuntimeInstanceObjectID == "" ||
 		!oneOf(kind, "launch", rt.VMRestore) {
 		return false, ErrInvalid
@@ -60,9 +45,6 @@ func beginAccessWake(ctx context.Context, tx *sql.Tx, demand string, b Binding, 
 	if err := checkWorkerEntrance(ctx, tx, worker, "access"); err != nil {
 		return false, err
 	}
-	if err := checkMigrationAccess(ctx, tx, b.MachineID, b.ID); err != nil {
-		return false, err
-	}
 	managed, err := placementWorkerManaged(ctx, tx, worker)
 	if err != nil || !managed {
 		return false, err
@@ -76,15 +58,6 @@ func beginAccessWake(ctx context.Context, tx *sql.Tx, demand string, b Binding, 
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return false, err
-	}
-	m, err := readMachine(ctx, tx, b.MachineID)
-	if err != nil {
-		return false, err
-	}
-	current := m.CurrentBinding
-	if m.DeletedAt != nil || current == nil || current.ID != b.ID || current.ExecutionEpoch != expectedEpoch ||
-		current.RuntimeInstanceObjectID != b.RuntimeInstanceObjectID || current.LastCaptureID != b.LastCaptureID {
-		return false, ErrGeneration
 	}
 	capture := ""
 	if kind == rt.VMRestore {
@@ -135,22 +108,22 @@ func beginAccessWake(ctx context.Context, tx *sql.Tx, demand string, b Binding, 
 
 // ObserveAccessWakeDecision links only the original demand to the broker's
 // decision ID. It commits no admission and never releases compute.
-func (s *Store) ObserveAccessWakeDecision(ctx context.Context, demand, operation string) error {
-	if demand == "" || operation == "" {
+func (s *Store) ObserveAccessWakeDecision(ctx context.Context, demand, operation string, revision int64) error {
+	if demand == "" || revision < 1 {
 		return ErrInvalid
 	}
-	_, err := s.observations.ExecContext(ctx, `INSERT OR IGNORE INTO worker_access_wake_candidates(demand_id,native_operation_id)
-		SELECT demand_id,? FROM worker_access_wake_demands WHERE demand_id=? AND closed_before_admission=0`, operation, demand)
+	_, err := s.observations.ExecContext(ctx, `UPDATE worker_access_wake_demands
+		SET native_operation_id=NULLIF(?,''),receipt_revision=?
+		WHERE demand_id=? AND closed_before_admission=0 AND receipt_revision<?`, operation, revision, demand, revision)
 	return err
 }
 
-const accessWakeCheckColumns = `h.worker_id,h.runtime_instance_id,h.bundle_id,h.id,d.demand_id,c.native_operation_id,
+const accessWakeCheckColumns = `h.worker_id,h.runtime_instance_id,h.bundle_id,h.id,d.demand_id,d.native_operation_id,
 	h.control_epoch,h.instance_id,h.execution_epoch,h.native_kind,h.capture_id`
 
 func accessWakeCheckQuery(where string) string {
 	return `SELECT ` + accessWakeCheckColumns + ` FROM worker_access_wake_holds h
-	JOIN worker_access_wake_demands d ON d.hold_id=h.id
-	JOIN worker_access_wake_candidates c ON c.demand_id=d.demand_id WHERE ` + where
+	JOIN worker_access_wake_demands d ON d.hold_id=h.id WHERE ` + where
 }
 
 func scanAccessWakeCheck(row scanner) (AccessWakeCheck, error) {
@@ -161,9 +134,9 @@ func scanAccessWakeCheck(row scanner) (AccessWakeCheck, error) {
 }
 
 func (s *Store) ListAccessWakeChecks(ctx context.Context, worker string) ([]AccessWakeCheck, error) {
-	rows, err := s.reader.QueryContext(ctx, accessWakeCheckQuery(`h.worker_id=? AND h.phase='unknown'
-		AND (h.native_operation_id IS NULL OR h.native_operation_id=c.native_operation_id)
-		ORDER BY h.id,d.demand_id,c.native_operation_id`), worker)
+	rows, err := s.reader.QueryContext(ctx, accessWakeCheckQuery(`h.worker_id=? AND h.phase='unknown' AND d.native_operation_id IS NOT NULL
+		AND (h.native_operation_id IS NULL OR h.native_operation_id=d.native_operation_id)
+		ORDER BY h.id,d.demand_id,d.native_operation_id`), worker)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +185,7 @@ func (s *Store) RecordAccessWakeAdmission(ctx context.Context, check AccessWakeC
 		return err
 	}
 	defer tx.Rollback()
-	stored, err := scanAccessWakeCheck(tx.QueryRowContext(ctx, accessWakeCheckQuery(`h.id=? AND d.demand_id=? AND c.native_operation_id=?`),
+	stored, err := scanAccessWakeCheck(tx.QueryRowContext(ctx, accessWakeCheckQuery(`h.id=? AND d.demand_id=? AND d.native_operation_id=?`),
 		check.HoldID, check.DemandID, check.OperationID))
 	if err != nil {
 		return err
@@ -266,7 +239,7 @@ func (s *Store) RecordAccessWakeClosedBeforeAdmission(ctx context.Context, deman
 	if _, err := tx.ExecContext(ctx, `UPDATE worker_access_wake_demands SET closed_before_admission=1
 		WHERE demand_id=? AND EXISTS(SELECT 1 FROM worker_access_wake_holds h
 			WHERE h.id=hold_id AND h.binding_id=? AND h.phase='unknown')
-		AND NOT EXISTS(SELECT 1 FROM worker_access_wake_candidates c WHERE c.demand_id=?)`, demand, binding, demand); err != nil {
+		AND native_operation_id IS NULL`, demand, binding); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE worker_access_wake_holds SET phase='released'

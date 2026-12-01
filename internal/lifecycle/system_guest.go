@@ -45,16 +45,28 @@ func (e *Engine) systemGuestProfile(ctx context.Context, binding registry.Bindin
 	return templates.ReadSpec(template)
 }
 
-func (e *Engine) VerifiedNativeSSHKey(ctx context.Context, b registry.Binding, port uint16) (string, error) {
-	if port != SystemSSHPort || b.ExecutionEpoch == 0 || b.Status != "current" || len(b.GuestManagementEvidence) == 0 {
-		return "", nil
+func systemSSHEvidence(b registry.Binding) (nativeSSHEvidence, error) {
+	var none nativeSSHEvidence
+	if b.ExecutionEpoch == 0 || b.Status != "current" || len(b.GuestManagementEvidence) == 0 {
+		return none, nil
 	}
 	var evidence nativeSSHEvidence
 	if err := json.Unmarshal(b.GuestManagementEvidence, &evidence); err != nil {
-		return "", err
+		return none, err
 	}
-	if !evidence.Ready || evidence.Key == "" || evidence.Execution != b.ExecutionRef() {
+	if !evidence.Ready || evidence.Execution != b.ExecutionRef() {
+		return none, nil
+	}
+	return evidence, nil
+}
+
+func (e *Engine) VerifiedNativeSSHKey(ctx context.Context, b registry.Binding, port uint16) (string, error) {
+	if port != SystemSSHPort {
 		return "", nil
+	}
+	evidence, err := systemSSHEvidence(b)
+	if err != nil || evidence.Key == "" {
+		return "", err
 	}
 	keys, err := e.authorizedSSHKeys(ctx)
 	if err != nil || evidence.KeysetDigest != keysetDigest(keys) {
@@ -63,20 +75,10 @@ func (e *Engine) VerifiedNativeSSHKey(ctx context.Context, b registry.Binding, p
 	return evidence.Key, nil
 }
 
-// ObservedSystemSSHKey reports the most recent listener identity for this
-// execution. Published ingress separately verifies its current enrolled keys.
+// ObservedSystemSSHKey reports the listener identity for this execution.
 func ObservedSystemSSHKey(b registry.Binding) (string, error) {
-	if b.ExecutionEpoch == 0 || b.Status != "current" || len(b.GuestManagementEvidence) == 0 {
-		return "", nil
-	}
-	var evidence nativeSSHEvidence
-	if err := json.Unmarshal(b.GuestManagementEvidence, &evidence); err != nil {
-		return "", err
-	}
-	if !evidence.Ready || evidence.Execution != b.ExecutionRef() {
-		return "", nil
-	}
-	return evidence.Key, nil
+	evidence, err := systemSSHEvidence(b)
+	return evidence.Key, err
 }
 
 func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Binding, adapter rt.Adapter, x *registry.Observation) string {
@@ -130,16 +132,12 @@ func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Bindin
 		return ""
 	}
 	digest := keysetDigest(keys)
-	if evidence.KeysetDigest != digest {
-		evidence.Ready = false
-		x.GuestManagementEvidence = JSON(evidence)
-		return digest
+	if evidence.Ready && evidence.KeysetDigest == digest {
+		return ""
 	}
-	response, err := guest.GuestExec(probe, binding.ExecutionRef(), rt.ExecRequest{Command: []string{systemSSHCommand, "--check"}, TimeoutSeconds: 2})
-	_, err = verifySSHHostKey(response, []byte(evidence.Key), err)
-	evidence.Ready = err == nil
+	evidence.Ready = false
 	x.GuestManagementEvidence = JSON(evidence)
-	return ""
+	return digest
 }
 
 // RequestNativeSSH asks the published-listener sync job to update its identity
@@ -159,14 +157,8 @@ func (e *Engine) RequestNativeSSH(ctx context.Context, binding registry.Binding)
 	if err != nil {
 		return err
 	}
-	guest, ok := adapter.(rt.NativeGuestControl)
-	if !ok {
+	if _, ok := adapter.(rt.NativeGuestControl); !ok {
 		return rt.ErrUnsupported
-	}
-	probe, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
-	defer cancel()
-	if err := guest.GuestPing(probe, binding.ExecutionRef()); err != nil {
-		return err
 	}
 	keys, err := e.authorizedSSHKeys(ctx)
 	if err != nil {

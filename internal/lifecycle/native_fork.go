@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"sandbox-platform/internal/registry"
@@ -153,15 +152,14 @@ func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
 		}
 		request.Parameters.Admission = input.Admission
 	}
+	if inventory.MemoryFork == nil {
+		return j.fail(ctx, rt.FullStateUnavailable(j.Op.Kind, inventory.ManagedStandby()))
+	}
 	selected, err := inventory.MemoryFork.Select(input.MemoryForkBackend)
 	if err != nil {
 		return j.fail(ctx, err)
 	}
-	profile := ""
-	if inventory.MemoryFork != nil {
-		profile = inventory.MemoryFork.Profile
-		request.Parameters.MemoryForkBackend = input.MemoryForkBackend
-	}
+	request.Parameters.MemoryForkBackend = input.MemoryForkBackend
 	requested := input.MemoryForkBackend
 	if requested == "" {
 		requested = "native"
@@ -175,7 +173,7 @@ func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
 	}
 	request.RequestDigest = nativeForkDigest(request)
 	j.Intent.Fork = &nativeForkIntent{
-		RequestedMemoryBackend: requested, SelectedMemoryBackend: selected, MemoryProfile: profile,
+		RequestedMemoryBackend: requested, SelectedMemoryBackend: selected, MemoryProfile: inventory.MemoryFork.Profile,
 		Submission: request, SourceDisks: inventory.ForkDisks(), SourceDisposition: registry.SourceDisposition(inventory.Inventory.SourceDisposition),
 	}
 	j.Intent.SourceTaskBinding = GuestBinding(j.Binding)
@@ -295,13 +293,6 @@ func (j *Job) checkForkReceipt(receipt rt.OperationReceipt) error {
 }
 
 func (i *nativeForkIntent) memoryReceiptMatches(p *rt.ForkProgress) bool {
-	// Pre-upgrade intents and older Workers can only have used the Native provider.
-	if i.MemoryProfile == "" {
-		return (i.SelectedMemoryBackend == "" || i.SelectedMemoryBackend == "native") &&
-			(p.SelectedMemoryForkBackend == "" || p.SelectedMemoryForkBackend == "native") &&
-			(p.RequestedMemoryForkBackend == "" || p.RequestedMemoryForkBackend == "native") &&
-			(p.MemoryForkProfile == "" || p.MemoryForkProfile == "native")
-	}
 	return i.RequestedMemoryBackend == p.RequestedMemoryForkBackend &&
 		i.SelectedMemoryBackend == p.SelectedMemoryForkBackend && p.MemoryForkProfile == i.MemoryProfile
 }
@@ -510,8 +501,8 @@ func (j *Job) recordForkProgress(ctx context.Context, step registry.TransitionRe
 }
 
 func (j *Job) confirmForkChildren(ctx context.Context, control rt.NativeForkControl, receipt rt.OperationReceipt, step registry.TransitionRequest, result map[string]any) error {
-	evidence := j.readForkChildren(ctx, control, receipt.Fork.Children)
-	if err := ctx.Err(); err != nil {
+	evidence, err := j.readForkChildren(ctx, control, receipt)
+	if err != nil {
 		return err
 	}
 	allWritersObserved := j.verifyForkSiblingEvidence(receipt.Fork.Children, evidence)
@@ -665,35 +656,76 @@ type forkChildEvidence struct {
 	err        error
 }
 
-func (j *Job) readForkChildren(ctx context.Context, control rt.NativeForkControl, receipts []rt.ForkChildReceipt) []forkChildEvidence {
-	const maxConcurrentReads = 4
-	pending := make(chan int, len(j.Op.Children))
-	for ordinal, child := range j.Op.Children {
-		if child.State == "pending" && receipts[ordinal].Phase == "COMPLETED" {
-			pending <- ordinal
-		}
+func forkWitnesses(ctx context.Context, control rt.NativeForkControl, receipt rt.OperationReceipt) (map[int]*rt.LaunchObservation, error) {
+	driver, ok := control.(rt.ForkEvidenceControl)
+	if !ok {
+		return nil, rt.ErrUnsupported
 	}
-	close(pending)
-	if len(pending) == 0 {
-		return nil
-	}
-	results := make([]forkChildEvidence, len(j.Op.Children))
-	var workers sync.WaitGroup
-	for range min(maxConcurrentReads, len(pending)) {
-		workers.Go(func() {
-			for ordinal := range pending {
-				if ctx.Err() != nil {
-					return
-				}
-				results[ordinal] = j.readForkChild(ctx, control, j.Op.Children[ordinal], receipts[ordinal])
-			}
+	children := receipt.Fork.Children
+	result := make(map[int]*rt.LaunchObservation)
+	for after := 0; ; {
+		page, err := driver.ForkEvidence(ctx, rt.ForkEvidenceQuery{
+			OperationID: receipt.OperationID, Revision: receipt.Revision, After: after,
 		})
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if page.OperationID != receipt.OperationID || page.RequestDigest != receipt.RequestDigest ||
+			page.InstanceID != receipt.InstanceID || page.BundleDigest != receipt.BundleDigest ||
+			page.Revision != receipt.Revision || page.Next != 0 && (page.Next <= after || page.Next >= len(children)) {
+			return nil, rt.ErrUncertain
+		}
+		limit := len(children)
+		if page.Next != 0 {
+			limit = page.Next
+		}
+		for _, proof := range page.Children {
+			if proof.Ordinal < after || proof.Ordinal >= limit || result[proof.Ordinal] != nil {
+				return nil, rt.ErrUncertain
+			}
+			child := children[proof.Ordinal]
+			if child.Phase != "COMPLETED" {
+				// A previously pending child can finish between status and evidence.
+				continue
+			}
+			if proof.OperationID != child.OperationID || child.IncarnationID == nil ||
+				proof.Observation.Execution.ExecutionRef != (rt.ExecutionRef{
+					InstanceID: child.InstanceID, IncarnationID: *child.IncarnationID, ExecutionEpoch: child.ExecutionEpoch,
+				}) {
+				return nil, rt.ErrUncertain
+			}
+			result[proof.Ordinal] = &proof.Observation
+		}
+		if page.Next == 0 {
+			return result, nil
+		}
+		after = page.Next
 	}
-	workers.Wait()
-	return results
 }
 
-func (j *Job) readForkChild(ctx context.Context, control rt.NativeForkControl, child registry.OperationChild, receipt rt.ForkChildReceipt) forkChildEvidence {
+func (j *Job) readForkChildren(ctx context.Context, control rt.NativeForkControl, receipt rt.OperationReceipt) ([]forkChildEvidence, error) {
+	results := make([]forkChildEvidence, len(j.Op.Children))
+	var evidence map[int]*rt.LaunchObservation
+	for ordinal, child := range j.Op.Children {
+		if child.State != "pending" || receipt.Fork.Children[ordinal].Phase != "COMPLETED" {
+			continue
+		}
+		if evidence == nil {
+			var err error
+			evidence, err = forkWitnesses(ctx, control, receipt)
+			if err != nil {
+				return nil, err
+			}
+		}
+		results[ordinal] = j.readForkChild(ctx, child, receipt.Fork.Children[ordinal], evidence[ordinal])
+	}
+	return results, ctx.Err()
+}
+
+func (j *Job) readForkChild(ctx context.Context, child registry.OperationChild, receipt rt.ForkChildReceipt, proof *rt.LaunchObservation) forkChildEvidence {
 	if receipt.IncarnationID == nil || *receipt.IncarnationID == "" || *receipt.IncarnationID == j.Intent.Fork.Submission.Expected.IncarnationID {
 		return forkChildEvidence{err: &Failure{"RECOVERY_REQUIRED", "Worker child has no independent incarnation"}}
 	}
@@ -705,11 +737,10 @@ func (j *Job) readForkChild(ctx context.Context, control rt.NativeForkControl, c
 	if binding.RuntimeName != receipt.Name || binding.BundleRoute().Key() != j.Op.BundleRoute().Key() {
 		return forkChildEvidence{err: &Failure{"RECOVERY_REQUIRED", "registered child differs from its Worker receipt"}}
 	}
-	inventory, err := completedLaunchInventory(ctx, control, binding.RuntimeName,
-		rt.OperationReceipt{OperationID: receipt.OperationID, LaunchObservation: receipt.LaunchObservation}, ref)
-	if err != nil {
-		return forkChildEvidence{err: err}
+	if proof == nil {
+		return forkChildEvidence{err: rt.ErrUnavailable}
 	}
+	inventory := proof.VerifiedInventory()
 	vm := inventory.Execution
 	disks := inventory.ForkDisks()
 	if vm.ExecutionRef != ref || vm.RouteID != "deep" || vm.BundleDigest != binding.RuntimeBundleID || vm.Phase != "registered" ||
@@ -731,33 +762,15 @@ func (j *Job) readForkChild(ctx context.Context, control rt.NativeForkControl, c
 	if !receipt.HasProductVolumes {
 		return result
 	}
-	if proof := receipt.LaunchObservation; proof != nil && len(proof.ProductAttachments) != 0 {
-		products, err := j.observeRestoredVolumes(ctx, inventory, proof.VolumeMap, proof.ProductAttachments)
-		result.err = err
-		if err == nil {
-			result.projection = &forkVolumeProjection{child: child, attachments: proof.ProductAttachments, volumes: products}
-		}
-		return result
-	}
-	operation, err := control.QueryOperation(ctx, receipt.OperationID)
-	if err != nil {
-		result.err = err
-		return result
-	}
-	volumesReceipt := operation.Fork
-	if operation.OperationID != receipt.OperationID || operation.Kind != "restore_target" || operation.Phase != "COMPLETED" ||
-		operation.RouteID != "deep" || operation.BundleDigest != binding.RuntimeBundleID ||
-		operation.InstanceID != ref.InstanceID || operation.Execution == nil || *operation.Execution != ref ||
-		volumesReceipt == nil || len(volumesReceipt.ProductAttachments) == 0 {
+	if len(proof.ProductAttachments) == 0 {
 		result.err = &Failure{"RECOVERY_REQUIRED", "child product volumes have no matching Worker receipt"}
 		return result
 	}
-	products, err := j.observeRestoredVolumes(ctx, inventory, volumesReceipt.VolumeMap, volumesReceipt.ProductAttachments)
-	if err != nil {
-		result.err = err
-		return result
+	products, err := j.observeRestoredVolumes(ctx, inventory, proof.VolumeMap, proof.ProductAttachments)
+	result.err = err
+	if err == nil {
+		result.projection = &forkVolumeProjection{child: child, attachments: proof.ProductAttachments, volumes: products}
 	}
-	result.projection = &forkVolumeProjection{child: child, attachments: volumesReceipt.ProductAttachments, volumes: products}
 	return result
 }
 

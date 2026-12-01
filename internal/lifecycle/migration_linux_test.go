@@ -879,7 +879,11 @@ func TestMigrationTargetAvailableWhileSourceCleanupReplays(t *testing.T) {
 	if err := db.RegisterConnectionActivity(f.ctx, retiredBinding, "retired-conn", "owner", "{}", "session"); !errors.As(err, &unavailable) {
 		t.Fatalf("retired source obtained connection authority: %v", err)
 	}
-	if err := db.RegisterConnectionActivity(f.ctx, migrationBindingForTest(migration.Ticket.Target, status.MachineID), "target-conn", "owner", "{}", "session"); err != nil {
+	targetMachine, err := db.GetMachine(f.ctx, status.MachineID)
+	if err != nil || targetMachine.CurrentBinding == nil || targetMachine.CurrentBinding.ID != migration.Ticket.Target.BindingID {
+		t.Fatalf("read published target: %v", err)
+	}
+	if err := db.RegisterConnectionActivity(f.ctx, *targetMachine.CurrentBinding, "target-conn", "owner", "{}", "session"); err != nil {
 		t.Fatalf("ready target could not obtain connection authority: %v", err)
 	}
 	if err := f.action(t, ready, "cancel"); !errors.Is(err, registry.ErrOperationState) {

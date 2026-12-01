@@ -341,7 +341,7 @@ func (e *Engine) cancelManagedPendingWakes(ctx context.Context, worker string, r
 		}
 		if ack.Wake != "" {
 			observed.PendingWakeOperations = append(observed.PendingWakeOperations, ack.Wake)
-			if err := e.DB.ObserveAccessWakeDecision(ctx, c.id, ack.Wake); err != nil {
+			if err := e.DB.ObserveAccessWakeDecision(ctx, c.id, ack.Wake, ack.Revision); err != nil {
 				return err
 			}
 		}

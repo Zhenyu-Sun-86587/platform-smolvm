@@ -328,7 +328,7 @@ func TestWorkerSchema40RetainsMigrationAndHistoricalDiskReaders(t *testing.T) {
 	}) {
 		t.Fatalf("terminal migration or retained disk backup misreported: %v, %+v", err, observed)
 	}
-	execTestSQL(t, db, "PRAGMA user_version=43")
+	execTestSQL(t, db, "PRAGMA user_version=44")
 	future, err := Observe(t.Context(), target)
 	if err != nil || future.WorkerSchema == nil || future.WorkerSchema.State != Unknown ||
 		future.ReaderReferencesState.State != Unknown {

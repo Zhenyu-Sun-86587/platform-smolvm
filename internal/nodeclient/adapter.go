@@ -91,6 +91,10 @@ func (a *Adapter) QueryOperation(ctx context.Context, id string) (rt.OperationRe
 	return call[nodeproto.Operation, rt.OperationReceipt](ctx, a, nodeproto.QueryOperationPath, nodeproto.Operation{OperationID: id})
 }
 
+func (a *Adapter) ForkEvidence(ctx context.Context, query rt.ForkEvidenceQuery) (rt.ForkEvidencePage, error) {
+	return call[rt.ForkEvidenceQuery, rt.ForkEvidencePage](ctx, a, nodeproto.ForkEvidencePath, query)
+}
+
 func (a *Adapter) WaitOperationChange(ctx context.Context, change rt.OperationChange) (bool, error) {
 	if !a.routeInfo().WaitOperation {
 		return false, rt.ErrUnsupported

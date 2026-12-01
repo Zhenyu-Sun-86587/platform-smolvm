@@ -10,6 +10,7 @@ import (
 
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/runtime/smolvm"
+	"sandbox-platform/internal/runtime/workerclient"
 )
 
 // Route pins a particular Serve installation and its installed bundle.
@@ -203,12 +204,22 @@ func (a *Adapter) QueryOperation(ctx context.Context, id string) (OperationRecei
 	if proof := receipt.LaunchObservation; proof != nil {
 		proof.RuntimeCapabilities = handshake.Capabilities
 	}
-	if receipt.Fork != nil {
-		for _, child := range receipt.Fork.Children {
-			if proof := child.LaunchObservation; proof != nil {
-				proof.RuntimeCapabilities = handshake.Capabilities
-			}
-		}
-	}
 	return receipt, err
+}
+
+func (a *Adapter) ForkEvidence(ctx context.Context, query rt.ForkEvidenceQuery) (rt.ForkEvidencePage, error) {
+	if a.route.WorkerSocket == "" || !identifier.MatchString(query.OperationID) || query.After < 0 || query.Revision < 1 {
+		return rt.ForkEvidencePage{}, rt.ErrUnsupported
+	}
+	endpoint, handshake, err := a.connect(ctx)
+	if err != nil {
+		return rt.ForkEvidencePage{}, err
+	}
+	defer endpoint.CloseIdleConnections()
+	client := workerclient.Client{Socket: a.route.WorkerSocket, Bundle: a.route.Bundle}
+	page, err := client.ForkEvidence(ctx, query)
+	for index := range page.Children {
+		page.Children[index].Observation.RuntimeCapabilities = handshake.Capabilities
+	}
+	return page, err
 }

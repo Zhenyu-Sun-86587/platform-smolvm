@@ -206,6 +206,10 @@ type MigrationPrecopyRoundSummary struct {
 	BytesStored            uint64  `json:"bytes_stored"`
 	HarvestUS              uint64  `json:"harvest_us"`
 	ReadUS                 uint64  `json:"read_us"`
+	ArmIoctlUS             uint64  `json:"arm_ioctl_us,omitempty"`
+	ExtentScanUS           uint64  `json:"extent_scan_us,omitempty"`
+	RAMCopyUS              uint64  `json:"ram_copy_us,omitempty"`
+	ArmingSlots            uint64  `json:"arming_slots,omitempty"`
 	CompressUS             uint64  `json:"compress_us"`
 	VerifyUS               uint64  `json:"verify_us"`
 }

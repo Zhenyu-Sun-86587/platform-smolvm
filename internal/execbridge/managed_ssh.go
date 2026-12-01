@@ -28,6 +28,8 @@ mask=$(umask)
 umask 077
 dir=/run/sandbox-ssh-inetd
 mkdir -p "$dir"
+# Golden templates have stopped the stock unit that normally creates this.
+install -d -m 0755 -o root -g root /run/sshd
 key=$(mktemp "$dir/.host-key.XXXXXX")
 trap 'rm -f -- "$key"' EXIT
 head -c "$1" >"$key"

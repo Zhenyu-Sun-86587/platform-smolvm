@@ -340,14 +340,7 @@ func (j *Journal) begin(ctx context.Context, id, step string, scope commandScope
 
 func (j *Journal) remember(ctx context.Context, id, step string, receipt rt.OperationReceipt) error {
 	receipt.LaunchObservation = nil
-	if receipt.Fork != nil {
-		fork := *receipt.Fork
-		fork.Children = append([]rt.ForkChildReceipt(nil), fork.Children...)
-		for index := range fork.Children {
-			fork.Children[index].LaunchObservation = nil
-		}
-		receipt.Fork = &fork
-	}
+
 	raw, err := json.Marshal(receipt)
 	if err != nil {
 		return err

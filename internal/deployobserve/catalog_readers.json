@@ -7,7 +7,7 @@
       1002
     ],
     "first": 1005,
-    "last": 1048,
+    "last": 1050,
     "references": [
       {
         "key": "registered_routes",
@@ -110,7 +110,7 @@
   },
   "worker": {
     "first": 1,
-    "last": 42,
+    "last": 43,
     "references": [
       {
         "key": "active_or_unknown_executions",

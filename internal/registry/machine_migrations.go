@@ -67,6 +67,7 @@ type MachineMigration struct {
 // MigrationMilestones records Unix milliseconds at which Platform observed
 // each durable boundary. Unobserved milestones are omitted.
 type MigrationMilestones struct {
+	OwnerCommitted  int64 `json:"owner_committed,omitempty"`
 	Activated       int64 `json:"activated,omitempty"`
 	GuestReady      int64 `json:"guest_ready,omitempty"`
 	NetworkReady    int64 `json:"network_ready,omitempty"`
@@ -680,6 +681,7 @@ func (s *Store) CommitMachineMigration(ctx context.Context, op Operation) (Opera
 	// The owner trigger permits a candidate only while this exact decision is
 	// owned by the lock. The activating phase is published with that decision.
 	m.Decision, m.Phase = "target", MigrationActivating
+	m.Evidence.Milestones.OwnerCommitted = time.Now().UnixMilli()
 	if err := writeMachineMigration(ctx, tx, m); err != nil {
 		return Operation{}, err
 	}
@@ -828,14 +830,27 @@ func (s *Store) AdmitConnectionActivity(ctx context.Context, binding Binding, id
 	if err := checkMigrationAccess(ctx, tx, binding.MachineID, binding.ID); err != nil {
 		return false, err
 	}
+	machine, err := readMachine(ctx, tx, binding.MachineID)
+	if err != nil {
+		return false, err
+	}
+	current := machine.CurrentBinding
+	if machine.DeletedAt != nil || current == nil || current.ID != binding.ID ||
+		current.ExecutionRef() != binding.ExecutionRef() || current.Generation != binding.Generation ||
+		current.LastCaptureID != binding.LastCaptureID || current.PowerState != binding.PowerState ||
+		wakeKind != "" && current.ExecutionEpoch != epoch {
+		return false, ErrGeneration
+	}
 	if err := migrationRequiredOne(tx.ExecContext(ctx, `INSERT INTO connection_activity(id,binding_id,principal,execution_json,owner_session)
-		SELECT ?,?,?,?,? FROM machines WHERE id=? AND current_binding_id=? AND binding_generation=? AND deleted_at IS NULL`,
-		id, binding.ID, principal, execution, session, binding.MachineID, binding.ID, binding.Generation)); err != nil {
+		VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET execution_json=excluded.execution_json
+		WHERE connection_activity.closing=0 AND connection_activity.binding_id=excluded.binding_id
+		  AND connection_activity.principal=excluded.principal AND connection_activity.owner_session=excluded.owner_session`,
+		id, binding.ID, principal, execution, session)); err != nil {
 		return false, err
 	}
 	var held bool
 	if wakeKind != "" {
-		held, err = beginAccessWake(ctx, tx, id, binding, epoch, wakeKind)
+		held, err = beginAccessWake(ctx, tx, id, machine, binding, epoch, wakeKind)
 		if err != nil {
 			return false, err
 		}

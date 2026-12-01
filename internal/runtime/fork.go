@@ -88,18 +88,43 @@ type ForkProgress struct {
 }
 
 type ForkChildReceipt struct {
-	Name               string             `json:"name"`
-	InstanceID         string             `json:"instance_id"`
-	OperationID        string             `json:"operation_id"`
-	Phase              string             `json:"phase"`
-	IncarnationID      *string            `json:"incarnation_id"`
-	ExecutionEpoch     int64              `json:"execution_epoch"`
-	Attempt            int64              `json:"attempt"`
-	Cancelled          bool               `json:"cancelled"`
-	AdmissionError     string             `json:"admission_error,omitempty"`
-	HasProductVolumes  bool               `json:"has_product_volumes,omitempty"`
-	ActivationDecision string             `json:"activation_decision,omitempty"`
-	LaunchObservation  *LaunchObservation `json:"launch_observation,omitempty"`
+	Name               string  `json:"name"`
+	InstanceID         string  `json:"instance_id"`
+	OperationID        string  `json:"operation_id"`
+	Phase              string  `json:"phase"`
+	IncarnationID      *string `json:"incarnation_id"`
+	ExecutionEpoch     int64   `json:"execution_epoch"`
+	Attempt            int64   `json:"attempt"`
+	Cancelled          bool    `json:"cancelled"`
+	AdmissionError     string  `json:"admission_error,omitempty"`
+	HasProductVolumes  bool    `json:"has_product_volumes,omitempty"`
+	ActivationDecision string  `json:"activation_decision,omitempty"`
+}
+
+type ForkEvidenceQuery struct {
+	OperationID string `json:"operation_id"`
+	Revision    int64  `json:"revision"`
+	After       int    `json:"after"`
+}
+
+type ForkChildWitness struct {
+	Ordinal     int               `json:"ordinal"`
+	OperationID string            `json:"operation_id"`
+	Observation LaunchObservation `json:"observation"`
+}
+
+type ForkEvidencePage struct {
+	OperationID   string             `json:"operation_id"`
+	RequestDigest string             `json:"request_digest"`
+	InstanceID    string             `json:"instance_id"`
+	BundleDigest  string             `json:"bundle_digest"`
+	Revision      int64              `json:"revision"`
+	Next          int                `json:"next"`
+	Children      []ForkChildWitness `json:"children"`
+}
+
+type ForkEvidenceControl interface {
+	ForkEvidence(context.Context, ForkEvidenceQuery) (ForkEvidencePage, error)
 }
 
 type ForkControl struct {

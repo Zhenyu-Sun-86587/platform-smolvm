@@ -46,3 +46,13 @@ func (c Client) QueryOperation(ctx context.Context, id string) (rt.OperationRece
 	}
 	return receipt, nil
 }
+
+func (c Client) ForkEvidence(ctx context.Context, query rt.ForkEvidenceQuery) (rt.ForkEvidencePage, error) {
+	var page rt.ForkEvidencePage
+	raw, _, err := c.call(ctx, request{Method: "QueryForkEvidence", OperationID: query.OperationID, Payload: query}, nil, nil)
+	if err != nil {
+		return page, err
+	}
+	err = json.Unmarshal(raw, &page)
+	return page, err
+}

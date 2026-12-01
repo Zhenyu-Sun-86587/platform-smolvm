@@ -93,6 +93,17 @@ func (s *Server) registerRuntimeRPC(mux *http.ServeMux) {
 	scopedRPC(s, mux, nodeproto.QueryOperationPath, func(ctx context.Context, scope nodeproto.Route, route Route, in nodeproto.Operation) (rt.OperationReceipt, error) {
 		return s.queryOperation(ctx, scope, route, in.OperationID)
 	})
+	scopedRPC(s, mux, nodeproto.ForkEvidencePath, func(ctx context.Context, scope nodeproto.Route, route Route, in rt.ForkEvidenceQuery) (rt.ForkEvidencePage, error) {
+		control, err := require[rt.ForkEvidenceControl](route)
+		if err != nil {
+			return rt.ForkEvidencePage{}, err
+		}
+		page, err := control.ForkEvidence(ctx, in)
+		if err == nil && (page.BundleDigest != scope.BundleDigest || !nodeproto.OwnsManagedInstance(scope.LocalInstanceID, page.InstanceID)) {
+			return rt.ForkEvidencePage{}, &nodeproto.Failure{Code: nodeproto.CodeRoute}
+		}
+		return page, err
+	})
 	scopedRPC(s, mux, nodeproto.ReconcileKnownPath, s.reconcileKnown)
 	guestRPC(s, mux, nodeproto.GuestPingPath, func(ctx context.Context, route Route, in rt.ExecutionRef) (nodeproto.Empty, error) {
 		if !nodeproto.ValidExecution(in) {

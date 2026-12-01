@@ -185,12 +185,11 @@ func (s *Server) checkManagedSSHExecution(ctx context.Context, p auth.Principal,
 	if current.ExecutionRef() != admitted.ExecutionRef() || current.PowerState != registry.PowerRunning {
 		return registry.ErrGeneration
 	}
-	private, public, err := s.SSHHostKey(current.MachineID)
-	clear(private)
+	public, err := s.SSHHostPublicKey(current.MachineID)
 	if err != nil {
 		return err
 	}
-	if key == "" || strings.TrimSpace(string(public)) != key {
+	if key == "" || public != key {
 		return registry.ErrGeneration
 	}
 	return nil

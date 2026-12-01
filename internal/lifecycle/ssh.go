@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,64 +22,105 @@ import (
 	"sandbox-platform/internal/templates"
 )
 
-// Keys belong to a logical machine. Its current and replacement binding share
-// an identity only after the lifecycle operation has fenced the old execution.
+type sshPublicIdentity struct {
+	meta os.FileInfo
+	key  string
+}
+
+func (e *Engine) sshHostKeyPath(mid string) string {
+	return filepath.Join(e.Config.StateDir, "secrets", "ssh", mid)
+}
+
+func (e *Engine) SSHHostPublicKey(mid string) (string, error) {
+	path := e.sshHostKeyPath(mid)
+	if cached, ok := e.sshPublicKeys.Load(mid); ok {
+		identity := cached.(sshPublicIdentity)
+		if current, err := os.Stat(path); err == nil && os.SameFile(identity.meta, current) &&
+			identity.meta.Size() == current.Size() && identity.meta.ModTime().Equal(current.ModTime()) &&
+			identity.meta.Mode() == current.Mode() {
+			return identity.key, nil
+		}
+	}
+	private, public, err := e.SSHHostKey(mid)
+	clear(private)
+	return strings.TrimSpace(string(public)), err
+}
+
+// The logical machine retains its key across fenced execution replacements.
 func (e *Engine) SSHHostKey(mid string) ([]byte, []byte, error) {
-	dir := filepath.Join(e.Config.StateDir, "secrets", "ssh")
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	path := e.sshHostKeyPath(mid)
+	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if err = provisionSSHHostKey(path, mid); err != nil {
+			return nil, nil, err
+		}
+		file, err = os.Open(path)
+	}
+	if err != nil {
 		return nil, nil, err
 	}
-	path := filepath.Join(dir, mid)
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		_, priv, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			return nil, nil, err
-		}
-		block, err := ssh.MarshalPrivateKey(priv, mid)
-		if err != nil {
-			return nil, nil, err
-		}
-		raw = pem.EncodeToMemory(block)
-		f, err := os.CreateTemp(dir, ".new-")
-		if err != nil {
-			return nil, nil, err
-		}
-		defer os.Remove(f.Name())
-		if _, err = f.Write(raw); err == nil {
-			err = f.Sync()
-		}
-		closeErr := f.Close()
-		if err != nil {
-			return nil, nil, err
-		}
-		if closeErr != nil {
-			return nil, nil, closeErr
-		}
-		err = os.Link(f.Name(), path)
-		if errors.Is(err, os.ErrExist) {
-			raw, err = os.ReadFile(path)
-		}
-		if err != nil {
-			return nil, nil, err
-		}
-		d, err := os.Open(dir)
-		if err != nil {
-			return nil, nil, err
-		}
-		err = d.Sync()
-		d.Close()
-		if err != nil {
-			return nil, nil, err
-		}
-	} else if err != nil {
+	defer file.Close()
+	before, err := file.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, 64<<10))
+	if err != nil {
+		clear(raw)
 		return nil, nil, err
 	}
 	signer, err := ssh.ParsePrivateKey(raw)
 	if err != nil {
+		clear(raw)
 		return nil, nil, err
 	}
-	return raw, ssh.MarshalAuthorizedKey(signer.PublicKey()), nil
+	after, err := file.Stat()
+	if err != nil || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) || before.Mode() != after.Mode() {
+		clear(raw)
+		return nil, nil, errors.Join(err, registry.ErrStaleObservation)
+	}
+	public := ssh.MarshalAuthorizedKey(signer.PublicKey())
+	e.sshPublicKeys.Store(mid, sshPublicIdentity{after, strings.TrimSpace(string(public))})
+	return raw, public, nil
+}
+
+func provisionSSHHostKey(path, name string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return err
+	}
+	defer clear(private)
+	block, err := ssh.MarshalPrivateKey(private, name)
+	if err != nil {
+		return err
+	}
+	raw := pem.EncodeToMemory(block)
+	defer clear(raw)
+	file, err := os.CreateTemp(dir, ".new-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, err = file.Write(raw)
+	if err == nil {
+		err = file.Sync()
+	}
+	if err := errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	if err := os.Link(file.Name(), path); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	directory, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	return directory.Sync()
 }
 func (e *Engine) InstallSSH(ctx context.Context, b registry.Binding) (string, error) {
 	adapter, err := e.ForBinding(b)

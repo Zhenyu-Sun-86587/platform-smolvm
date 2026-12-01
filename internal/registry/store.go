@@ -286,6 +286,8 @@ func (s *Store) migrate(ctx context.Context, marker string, hasMarker bool) (Con
 		{1046, "1046_m12_disk_backup_attempts.sql"},
 		{1047, "1047_host_bound_approved_domains.sql"},
 		{1048, "1048_warm_pool.sql"},
+		{1049, "1049_migration_stage_normalization.sql"},
+		{1050, "1050_access_wake_receipts.sql"},
 	}
 	latest := files[len(files)-1].version
 	known := current == 0

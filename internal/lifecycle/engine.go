@@ -40,6 +40,7 @@ type Engine struct {
 	workers               sync.WaitGroup
 	connectionClosers     chan struct{}
 	activityMu            sync.Mutex
+	sshPublicKeys         sync.Map
 	connectionActivity    map[string]int64
 	Recover               map[string]func(context.Context, *Job) error
 	Extra                 map[string]func(context.Context, *Job) error

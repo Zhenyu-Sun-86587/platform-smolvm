@@ -545,10 +545,10 @@ func TestIngressWakeDemandOnlyFoldsAfterPinnedRestoreAndNewBudget(t *testing.T) 
 	savePlacementSample(t, f.db, a)
 	b := f.hibernatedBinding(t, "a")
 	for _, id := range []string{"demand-a", "demand-b"} {
-		if held, err := f.db.BeginAccessWake(ctx, id, b, 1, rt.VMRestore); !held || err != nil {
+		if held, err := f.db.AdmitConnectionActivity(ctx, b, id, "test-principal", "{}", "test-session", rt.VMRestore, 1); !held || err != nil {
 			t.Fatalf("wake ingress held=%t err=%v", held, err)
 		}
-		if err := f.db.ObserveAccessWakeDecision(ctx, id, "actual-restore"); err != nil {
+		if err := f.db.ObserveAccessWakeDecision(ctx, id, "actual-restore", 1); err != nil {
 			t.Fatal(err)
 		}
 	}

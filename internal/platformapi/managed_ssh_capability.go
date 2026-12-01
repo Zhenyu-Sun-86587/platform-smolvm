@@ -3,7 +3,6 @@ package platformapi
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"time"
 
 	"sandbox-platform/internal/auth"
@@ -96,12 +95,11 @@ func (s *Server) sshMachineView(ctx context.Context, m registry.Machine, p auth.
 		}
 		out.Binding = &sshBindingView{Identity: identity}
 		if managed && b.Status == "current" && b.RuntimeBundleID != "" && b.RuntimeInstanceObjectID != "" && p.Allows(auth.ActionManage, m.ID) {
-			private, public, err := s.SSHHostKey(m.ID)
-			clear(private)
+			key, err := s.SSHHostPublicKey(m.ID)
 			if err != nil {
 				return machineSSHView{}, err
 			}
-			out.Binding.ManagedPin = &sshManagedPin{Key: strings.TrimSpace(string(public)), Execution: b.ExecutionRef()}
+			out.Binding.ManagedPin = &sshManagedPin{Key: key, Execution: b.ExecutionRef()}
 			if pin, found := s.managedSSHPins.Load(m.ID); found {
 				observed := pin.(sshManagedPin)
 				if observed.bindingID == b.ID && observed.Execution == b.ExecutionRef() && observed.Key == out.Binding.ManagedPin.Key && b.PowerState == registry.PowerRunning {

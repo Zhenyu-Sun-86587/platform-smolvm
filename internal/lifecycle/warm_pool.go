@@ -411,11 +411,15 @@ func (j *Job) driveWarmCreate(ctx context.Context, launcher rt.NativeLauncher) e
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "warm Create lacks an independent completed child"})
 	}
 	ref := rt.ExecutionRef{InstanceID: child.InstanceID, IncarnationID: *child.IncarnationID, ExecutionEpoch: child.ExecutionEpoch}
-	inv, err := completedLaunchInventory(ctx, control, child.Name,
-		rt.OperationReceipt{OperationID: child.OperationID, LaunchObservation: child.LaunchObservation}, ref)
+	proofs, err := forkWitnesses(ctx, control, receipt)
 	if err != nil {
 		return err
 	}
+	proof := proofs[0]
+	if proof == nil {
+		return rt.ErrUnavailable
+	}
+	inv := proof.VerifiedInventory()
 	if inv.Execution.ExecutionRef != ref || inv.Execution.BundleDigest != j.Binding.RuntimeBundleID ||
 		inv.Execution.Phase != "registered" || inv.Inventory.SourceDisposition != "RUNNING" {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "warm Create child is not the exact registered execution"})

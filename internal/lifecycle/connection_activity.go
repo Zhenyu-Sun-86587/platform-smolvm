@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sync"
 	"time"
 
@@ -33,32 +32,7 @@ func (a connectionActivity) end(ctx context.Context, client workerclient.Lifecyc
 	args := map[string]any{"protection_id": a.id, "principal": a.principal}
 	var ack protectionReceipt
 	err := client.Lifecycle(ctx, "CloseAccessProtection", a.id+"-end", a.execution, args, &ack)
-	var fault *workerclient.Fault
-	if errors.As(err, &fault) && fault.Code == "E_CAPABILITY_UNSUPPORTED" {
-		// A historical Worker supports revision-checked release. An unknown
-		// receipt stays in the journal until the original request is resolved.
-		if err = client.Lifecycle(ctx, "QueryProtection", "", a.execution, args, &ack); err != nil {
-			return ack, err
-		}
-		if ack.State != "released" {
-			method := "ReleaseActivityHold"
-			if ack.Kind == "wake" {
-				method = "CancelWakeDemand"
-			} else if ack.Kind != "hold" {
-				return ack, registry.ErrConflict
-			}
-			var current WorkerLifecycleStatus
-			if err = client.Lifecycle(ctx, "GetLifecycleStatus", "", a.execution, map[string]any{}, &current); err != nil {
-				return ack, err
-			}
-			if current.Instance != a.execution.InstanceID {
-				return ack, registry.ErrGeneration
-			}
-			args["expected_revision"] = ack.Revision
-			err = client.Lifecycle(ctx, method, fmt.Sprintf("%s-end-%d", a.id, ack.Revision), current.Execution(), args, &ack)
-		}
-	}
-	if err == nil && (ack.ID != a.id || ack.State != "released") {
+	if err == nil && (ack.ID != a.id || ack.Instance != a.execution.InstanceID || ack.State != "released" || ack.Revision < 1) {
 		return ack, registry.ErrConflict
 	}
 	return ack, err
@@ -77,7 +51,7 @@ func (e *Engine) closeConnection(ctx context.Context, a connectionActivity, clie
 	}
 	switch {
 	case proof.Wake != "":
-		err = e.DB.ObserveAccessWakeDecision(ctx, a.id, proof.Wake)
+		err = e.DB.ObserveAccessWakeDecision(ctx, a.id, proof.Wake, proof.Revision)
 	case proof.Reason == "connection closed before admission":
 		err = e.DB.RecordAccessWakeClosedBeforeAdmission(ctx, a.id, a.binding)
 	}

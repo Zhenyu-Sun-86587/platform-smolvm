@@ -31,6 +31,8 @@ type protectionReceipt struct {
 	Wake        string `json:"wake_operation"`
 	WakeStage   string `json:"wake_stage"`
 	Incarnation string `json:"incarnation_id"`
+	Epoch       int64  `json:"execution_epoch"`
+	Instance    string `json:"instance_id"`
 	Reason      string `json:"reason"`
 }
 
@@ -118,40 +120,6 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 	if err != nil {
 		return none, nil, err
 	}
-	ack := protectionReceipt{}
-	scope := WorkerExecution(b)
-	enteredStopped := b.PowerState == registry.PowerStopped
-	assigned := false
-	var wakeHeld bool
-	var linkedWake string
-	var observedStatus bool
-	waiter, _ := client.(rt.OperationWaiter)
-	wait := func() error {
-		if waiter != nil && ack.Revision > 0 {
-			_, err := waiter.WaitOperationChange(ctx, rt.OperationChange{
-				OperationID: id, InstanceID: scope.InstanceID, Revision: ack.Revision,
-				Access: &rt.AccessChange{Principal: p.ID, WakeStage: ack.WakeStage},
-			})
-			if err == nil {
-				return nil
-			}
-			var fault *workerclient.Fault
-			if errors.Is(err, rt.ErrUnsupported) || errors.As(err, &fault) && fault.Code == "E_INVALID_REQUEST" {
-				waiter = nil
-			}
-		}
-		change := e.DB.OperationChanges()
-		timer := time.NewTimer(250 * time.Millisecond)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-change:
-			return nil
-		case <-timer.C:
-			return nil
-		}
-	}
 	reauthorize := func() error {
 		if !entry.guest {
 			if err := e.checkAccessPrincipal(ctx, p, b.MachineID, entry.ServiceID); err != nil {
@@ -163,54 +131,54 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 		}
 		return nil
 	}
-	request := func(ctx context.Context, method, key string, args map[string]any, out *protectionReceipt) error {
-		args["principal"] = p.ID
-		args["protection_id"] = id
-		return control.Lifecycle(ctx, method, key, scope, args, out)
-	}
-	read := func(ctx context.Context) (protectionReceipt, error) {
-		var current protectionReceipt
-		err := request(ctx, "QueryProtection", "", map[string]any{}, &current)
-		return current, err
-	}
-	var release func()
-	defer func() {
-		if !assigned && release != nil {
-			release()
-		}
-	}()
-	for {
+	current := func() (registry.Machine, error) {
 		m, err := e.DB.GetMachine(ctx, b.MachineID)
 		if err != nil {
-			return none, nil, err
+			return m, err
 		}
 		if m.CurrentBinding == nil || m.CurrentBinding.ID != b.ID || m.DeletedAt != nil {
-			return none, nil, registry.ErrGeneration
-		}
-		if err := e.DB.CheckMigrationBindingAccess(ctx, *m.CurrentBinding); err != nil {
-			return none, nil, err
+			return m, registry.ErrGeneration
 		}
 		b = *m.CurrentBinding
 		if pressureEvictedBinding(b) {
-			return none, nil, pressureEvictedFailure()
+			return m, pressureEvictedFailure()
 		}
-		var st WorkerLifecycleStatus
-		if !observedStatus && ack.ID == "" && b.PowerState == registry.PowerRunning && b.ExecutionEpoch > 0 {
-			// A newly published launch (including a warm Fork) can serve
-			// Guest Exec before its per-binding lifecycle policy is installed.
-			if _, err := e.ApplyMachinePolicy(ctx, b, control); err != nil {
-				return none, nil, err
-			}
-			execution := WorkerExecution(b)
-			st = WorkerLifecycleStatus{Instance: execution.InstanceID, Incarnation: execution.IncarnationID,
-				Epoch: execution.Epoch, Revision: execution.Epoch*2 - 1, Power: "RUNNING"}
+		return m, e.DB.CheckMigrationBindingAccess(ctx, b)
+	}
+	var release func()
+	accepted := false
+	defer func() {
+		if !accepted && release != nil {
+			release()
+		}
+	}()
+	call := func(method, key string, scope workerclient.Execution, args map[string]any, out *protectionReceipt) error {
+		args["principal"], args["protection_id"] = p.ID, id
+		err := control.Lifecycle(ctx, method, key, scope, args, out)
+		if err == nil && (out.ID != id || out.Instance != scope.InstanceID || out.Revision < 1) {
+			return registry.ErrConflict
+		}
+		return err
+	}
+	enteredStopped := b.PowerState == registry.PowerStopped
+	var ack protectionReceipt
+	var scope workerclient.Execution
+	for retry := false; ack.ID == ""; retry = true {
+		m, err := current()
+		if err != nil {
+			return none, nil, err
+		}
+		ref := WorkerExecution(b)
+		st := WorkerLifecycleStatus{Instance: ref.InstanceID, Incarnation: ref.IncarnationID,
+			Epoch: ref.Epoch, Revision: ref.Epoch*2 - 1, Power: "RUNNING"}
+		if !retry && b.PowerState == registry.PowerRunning && ref.Epoch > 0 {
+			_, err = e.ApplyMachinePolicy(ctx, b, control)
 		} else {
 			st, err = e.ObservePolicy(ctx, b, control)
-			if err != nil {
-				return none, nil, err
-			}
 		}
-		observedStatus = true
+		if err != nil {
+			return none, nil, err
+		}
 		if st.Power == "STOPPED" && st.StopReason == registry.ReasonOOMPressureEvicted {
 			return none, nil, pressureEvictedFailure()
 		}
@@ -230,78 +198,61 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 			continue
 		}
 		scope = st.Execution()
-		if ack.ID == "" {
-			if err = reauthorize(); err != nil {
+		if err = reauthorize(); err != nil {
+			return none, nil, err
+		}
+		args := map[string]any{"reason": entry.Trigger, "trigger": entry.Trigger,
+			"expected_binding_revision": st.Revision, "authorization_revision": 1, "endpoint_revision": entry.Revision}
+		var wakeKind string
+		switch st.Power {
+		case "HIBERNATED":
+			wakeKind = rt.VMRestore
+		case "STOPPED":
+			wakeKind = rt.Launch
+			if !enteredStopped {
+				return none, nil, &Failure{Code: "STATE_CONFLICT", Message: "execution stopped while access was pending"}
+			}
+			if err := e.checkColdWakeBootEnvironment(ctx, b); err != nil {
 				return none, nil, err
 			}
-			args := map[string]any{"reason": entry.Trigger, "trigger": entry.Trigger,
-				"expected_binding_revision": st.Revision, "authorization_revision": 1, "endpoint_revision": entry.Revision}
-			if st.Power == "STOPPED" {
-				if err := e.checkColdWakeBootEnvironment(ctx, b); err != nil {
-					return none, nil, err
-				}
-				if !enteredStopped {
-					return none, nil, &Failure{Code: "STATE_CONFLICT", Message: "execution stopped while access was pending"}
-				}
-				policy, err := e.DB.LifecyclePolicy(ctx, m.ID)
-				if err != nil {
-					return none, nil, err
-				}
-				if !policy.Desired.Wake.ColdStart {
-					return none, nil, &Failure{Code: "SERVICE_NOT_READY", Message: "cold wake is disabled"}
-				}
-				if st.Epoch == 0 {
-					if !st.FirstLaunchSupported {
-						return none, nil, &Failure{Code: "SERVICE_NOT_READY", Message: "this Worker requires an explicit first start"}
-					}
-					plan, err := e.FirstSystemLaunch(ctx, m, b)
-					if err != nil {
-						return none, nil, err
-					}
-					args["first_launch"] = plan
-				}
-			}
-			// A stable wake demand also covers an observed Running source that may
-			// cross a hibernate decision between status and admission.
-			wakeKind := ""
-			if st.Power == "HIBERNATED" {
-				wakeKind = rt.VMRestore
-			} else if st.Power == "STOPPED" {
-				wakeKind = rt.Launch
-			}
-			if release == nil {
-				a, held, err := e.registerConnection(ctx, b, id, p.ID, scope, wakeKind)
-				if err != nil {
-					return none, nil, err
-				}
-				wakeHeld = held
-				release = e.connectionRelease(a, client)
-			} else if wakeKind != "" && !wakeHeld {
-				wakeHeld, err = e.DB.BeginAccessWake(ctx, id, b, st.Epoch, wakeKind)
-				if err != nil {
-					return none, nil, err
-				}
-			}
-			err = request(ctx, "RequestWake", id+"-admit", args, &ack)
-			if err != nil {
-				var fault *workerclient.Fault
-				if errors.As(err, &fault) && (fault.Code == "E_STALE_EXECUTION" || fault.Code == "E_STALE_REVISION") {
-					continue
-				}
-				return none, nil, err
-			}
-		} else {
-			ack, err = read(ctx)
+			policy, err := e.DB.LifecyclePolicy(ctx, m.ID)
 			if err != nil {
 				return none, nil, err
 			}
-		}
-		if wakeHeld && ack.ID == id && ack.Wake != "" && ack.Wake != linkedWake {
-			if err := e.DB.ObserveAccessWakeDecision(ctx, id, ack.Wake); err != nil {
-				return none, nil, err
+			if !policy.Desired.Wake.ColdStart {
+				return none, nil, &Failure{Code: "SERVICE_NOT_READY", Message: "cold wake is disabled"}
 			}
-			linkedWake = ack.Wake
+			if st.Epoch == 0 {
+				if !st.FirstLaunchSupported {
+					return none, nil, &Failure{Code: "SERVICE_NOT_READY", Message: "this Worker requires an explicit first start"}
+				}
+				plan, err := e.FirstSystemLaunch(ctx, m, b)
+				if err != nil {
+					return none, nil, err
+				}
+				args["first_launch"] = plan
+			}
 		}
+		a, _, err := e.registerConnection(ctx, b, id, p.ID, scope, wakeKind)
+		if err != nil {
+			return none, nil, err
+		}
+		if release == nil {
+			release = e.connectionRelease(a, client)
+		}
+		if err := call("RequestWake", id+"-admit", scope, args, &ack); err != nil {
+			var fault *workerclient.Fault
+			if errors.As(err, &fault) && (fault.Code == "E_STALE_EXECUTION" || fault.Code == "E_STALE_REVISION") {
+				ack = protectionReceipt{}
+				continue
+			}
+			return none, nil, err
+		}
+	}
+
+	waiter, _ := client.(rt.OperationWaiter)
+	var linkedRevision int64
+	for {
 		if ack.State == "released" {
 			switch ack.Reason {
 			case "statepoint_restore_failed":
@@ -310,59 +261,80 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 				return none, nil, rt.ErrResourcePressure
 			case registry.ReasonOOMPressureEvicted:
 				return none, nil, pressureEvictedFailure()
+			default:
+				return none, nil, auth.ErrForbidden
 			}
-			return none, nil, auth.ErrForbidden
 		}
-		if ack.Kind == "wake" && st.Power != "RUNNING" {
-			if err = reauthorize(); err != nil {
+		if ack.Revision > linkedRevision && (ack.Wake != "" || linkedRevision > 0) {
+			if err := e.DB.ObserveAccessWakeDecision(ctx, id, ack.Wake, ack.Revision); err != nil {
 				return none, nil, err
 			}
+			linkedRevision = ack.Revision
 		}
-		if ack.Wake != "" && ack.Kind == "wake" && st.Power == "RUNNING" {
-			allowed := reauthorize()
-			err = request(ctx, "AuthorizeWakeActivation", fmt.Sprintf("%s-confirm-%d", id, ack.Revision), map[string]any{"expected_revision": ack.Revision,
-				"wake_operation": ack.Wake, "authorized": allowed == nil, "authorization_revision": 1, "endpoint_revision": entry.Revision}, &ack)
-			if allowed != nil {
-				return none, nil, allowed
+		if err := reauthorize(); err != nil {
+			return none, nil, err
+		}
+		if ack.Kind == "hold" && ack.State == "active" {
+			execution := workerclient.Execution{InstanceID: ack.Instance, IncarnationID: ack.Incarnation, Epoch: ack.Epoch}
+			if ack.Incarnation == "" || ack.Epoch < scope.Epoch {
+				return none, nil, registry.ErrConflict
 			}
-			if err != nil {
-				var fault *workerclient.Fault
-				if !errors.As(err, &fault) || (fault.Code != "E_STATE_CONFLICT" && fault.Code != "E_STALE_REVISION") {
+			if _, err := current(); err != nil {
+				return none, nil, err
+			}
+			if WorkerExecution(b) != execution || b.PowerState != registry.PowerRunning {
+				st, err := e.ObservePolicy(ctx, b, control)
+				if err != nil {
 					return none, nil, err
 				}
-			}
-		}
-		if ack.Kind == "hold" && ack.State == "active" && ack.Incarnation == scope.IncarnationID && st.Power == "RUNNING" {
-			if b.ExecutionEpoch != scope.Epoch || b.IncarnationID != scope.IncarnationID || b.PowerState != registry.PowerRunning {
+				if st.Execution() != execution || st.Power != "RUNNING" || ack.Wake == "" {
+					return none, nil, registry.ErrStaleObservation
+				}
 				adapter, err := e.ForBinding(b)
 				if err != nil {
 					return none, nil, err
 				}
-				if err = e.projectAutoPower(ctx, b, adapter, st, ack.Wake, entry.operationID); err != nil && !errors.Is(err, registry.ErrStaleObservation) {
+				if err := e.projectAutoPower(ctx, b, adapter, st, ack.Wake, entry.operationID); err != nil &&
+					!errors.Is(err, registry.ErrStaleObservation) {
 					return none, nil, err
 				}
-				fresh, err := e.DB.GetMachine(ctx, m.ID)
-				if err != nil {
+				if _, err := current(); err != nil {
 					return none, nil, err
 				}
-				if fresh.CurrentBinding == nil || fresh.CurrentBinding.ID != b.ID || fresh.DeletedAt != nil {
-					return none, nil, registry.ErrGeneration
-				}
-				if WorkerExecution(*fresh.CurrentBinding) != scope || fresh.CurrentBinding.PowerState != registry.PowerRunning {
-					if err := wait(); err != nil {
-						return none, nil, err
-					}
-					continue
-				}
-				b = *fresh.CurrentBinding
 			}
-			if err = reauthorize(); err != nil {
-				return none, nil, err
+			if WorkerExecution(b) == execution && b.PowerState == registry.PowerRunning {
+				if err := reauthorize(); err != nil {
+					return none, nil, err
+				}
+				accepted = true
+				return b, release, nil
 			}
-			assigned = true
-			return b, release, nil
 		}
-		if err := wait(); err != nil {
+
+		waited := false
+		if waiter != nil {
+			_, err := waiter.WaitOperationChange(ctx, rt.OperationChange{
+				OperationID: id, InstanceID: scope.InstanceID, Revision: ack.Revision,
+				Access: &rt.AccessChange{Principal: p.ID, WakeStage: ack.WakeStage},
+			})
+			waited = err == nil
+			var fault *workerclient.Fault
+			if errors.Is(err, rt.ErrUnsupported) || errors.As(err, &fault) && fault.Code == "E_INVALID_REQUEST" {
+				waiter = nil
+			}
+		}
+		if !waited {
+			timer := time.NewTimer(250 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return none, nil, ctx.Err()
+			case <-e.DB.OperationChanges():
+			case <-timer.C:
+			}
+			timer.Stop()
+		}
+		if err := call("QueryProtection", "", scope, map[string]any{}, &ack); err != nil {
 			return none, nil, err
 		}
 	}
