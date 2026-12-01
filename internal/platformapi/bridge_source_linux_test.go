@@ -27,12 +27,14 @@ func TestGuestBridgeStreamSourceRequiresLiveOpaqueProof(t *testing.T) {
 	}
 
 	var revoked bool
-	proof, end, err := server.issueLiveBridgeSource(p, binding, func(context.Context) error {
+	var env map[string]string
+	_, end, err := server.issueLiveBridgeSource(p, binding, &env, func(context.Context) error {
 		if revoked {
 			return auth.ErrUnauthenticated
 		}
 		return nil
 	})
+	proof := env[bridgeSourceEnv]
 	if err != nil || proof == "" {
 		t.Fatal("could not issue stream proof", err)
 	}

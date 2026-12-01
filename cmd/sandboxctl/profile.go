@@ -72,13 +72,9 @@ func (c *client) readProfile() (localProfile, error) {
 	if err != nil {
 		return localProfile{}, err
 	}
-	raw, err := readPrivate(filepath.Join(dir, "profile.json"), 64<<10)
-	if err != nil {
-		return localProfile{}, err
-	}
 	var profile localProfile
-	if err := json.Unmarshal(raw, &profile); err != nil {
-		return localProfile{}, errors.New("invalid saved Platform profile")
+	if err := readPrivateJSON(filepath.Join(dir, "profile.json"), 64<<10, &profile); err != nil {
+		return localProfile{}, err
 	}
 	base, err := platformOrigin(profile.Origin)
 	if err != nil || !validPlatformToken(profile.Token) {
@@ -110,9 +106,7 @@ func (c *client) applyProfile() error {
 		return err
 	}
 	if base.String() == profile.Origin {
-		if c.token == "" {
-			c.token = profile.Token
-		}
+		c.token = profile.Token
 		if c.caFile == "" {
 			c.caFile = profile.CAFile
 		}
@@ -234,11 +228,7 @@ func (c *client) login() *cobra.Command {
 			}
 		}
 		profile := localProfile{deviceProfile: device, Origin: c.origin, Token: c.token, CAFile: c.caFile}
-		raw, err := json.Marshal(profile)
-		if err != nil {
-			return err
-		}
-		if err := writePrivate(filepath.Join(dir, "profile.json"), raw); err != nil {
+		if err := writePrivateJSON(filepath.Join(dir, "profile.json"), profile); err != nil {
 			return err
 		}
 		result := map[string]any{"profile": c.profileName, "origin": c.origin}
@@ -279,14 +269,15 @@ func ensurePrivateDirectory(path string) error {
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		return err
 	}
+	return protectedLocalPath(path, os.ModeDir, 0077)
+}
+
+func protectedLocalPath(path string, kind, forbidden os.FileMode) error {
 	info, err := os.Lstat(path)
-	if err != nil {
-		return err
+	if err == nil && (info.Mode().Type() != kind || info.Mode().Perm()&forbidden != 0 || !ownsSSHConfig(info)) {
+		return fmt.Errorf("%s has an unexpected file type, owner or permissions", path)
 	}
-	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 || !ownsSSHConfig(info) {
-		return fmt.Errorf("directory %s must be private (0700)", path)
-	}
-	return nil
+	return err
 }
 
 func readPrivate(path string, limit int64) ([]byte, error) {
@@ -317,6 +308,25 @@ func readProtected(path string, limit int64, forbidden os.FileMode, requireOwner
 	return data, nil
 }
 
+func readPrivateJSON(path string, limit int64, value any) error {
+	raw, err := readPrivate(path, limit)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, value); err != nil {
+		return fmt.Errorf("invalid saved %s: %w", filepath.Base(path), err)
+	}
+	return nil
+}
+
+func writePrivateJSON(path string, value any) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return writePrivate(path, raw)
+}
+
 func writePrivate(path string, data []byte) error {
 	return writePrivateChecked(path, data, nil)
 }
@@ -329,15 +339,10 @@ func writePrivateChecked(path string, data []byte, beforeRename func() error) er
 	}
 	name := f.Name()
 	defer os.Remove(name)
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
 	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
+	if err = errors.Join(err, f.Close()); err != nil {
 		return err
 	}
 	if beforeRename != nil {

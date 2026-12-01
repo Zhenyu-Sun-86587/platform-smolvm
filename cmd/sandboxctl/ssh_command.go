@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -49,15 +48,10 @@ func (c *client) ssh() *cobra.Command {
 				return c.openTerminal(cmd, res("machines", id)+"/ssh-tunnel?managed=1", execOutput{ID: id}, request, tty)
 			}
 		}
-		binary, err := os.Executable()
+		base, err := c.sshHelperCommand()
 		if err != nil {
 			return err
 		}
-		base := openSSHCommandWord(binary) + " --url " + openSSHCommandWord(c.origin)
-		if c.caFile != "" {
-			base += " --ca-file " + openSSHCommandWord(c.caFile)
-		}
-		proxy := base + " ssh-proxy --machine " + id
 		options := []string{
 			"-F", os.DevNull,
 			"-o", "StrictHostKeyChecking=yes",
@@ -66,10 +60,10 @@ func (c *client) ssh() *cobra.Command {
 			"-o", "GlobalKnownHostsFile=" + os.DevNull,
 			"-o", "UserKnownHostsFile=" + os.DevNull,
 			"-o", "HostKeyAlias=sandbox-" + id,
-			"-o", "ProxyCommand=" + proxy,
+			"-o", "ProxyCommand=" + base + " ssh-proxy --machine " + id,
+			"-o", "KnownHostsCommand=" + base + " ssh-host-key --if-ready " + id,
 			"-l", user,
 		}
-		options = append(options, "-o", "KnownHostsCommand="+base+" ssh-host-key --if-ready "+id)
 		if identity != "" {
 			options = append(options, "-i", identity, "-o", "IdentitiesOnly=yes")
 		}
@@ -107,8 +101,6 @@ type managedSSHCapability struct {
 }
 
 func (c *client) machineManagedSSH(ctx context.Context, id string) (bool, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
 	current, err := c.readSSHMachine(ctx, id)
 	if err != nil {
 		return false, "", err

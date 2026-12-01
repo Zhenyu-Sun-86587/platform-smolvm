@@ -186,56 +186,29 @@ func (b Backend) HTTP(w http.ResponseWriter, r *http.Request, check func(context
 		}}
 	proxy.ServeHTTP(w, r)
 }
-func (b Backend) Tunnel(ctx context.Context, ws *websocket.Conn, check func(context.Context) error) error {
-	return b.tunnel(ctx, ws, check, true)
-}
-
-func (b Backend) TunnelRFB(ctx context.Context, ws *websocket.Conn, check func(context.Context) error) error {
-	return b.tunnel(ctx, ws, check, false)
-}
-
-func (b Backend) tunnel(ctx context.Context, ws *websocket.Conn, check func(context.Context) error, controlFrames bool) error {
+func (b Backend) Tunnel(ctx context.Context, ws *websocket.Conn, check func(context.Context) error, controlFrames bool) error {
 	conn, err := b.Dial(ctx, check)
 	if err != nil {
 		return err
 	}
-	return tunnelConn(ctx, ws, conn, check, controlFrames)
-}
-
-// TunnelConn serves the tunnel protocol on an already admitted stream and owns it.
-func TunnelConn(ctx context.Context, ws *websocket.Conn, conn net.Conn, check func(context.Context) error) error {
-	return tunnelConn(ctx, ws, conn, check, true)
-}
-
-func tunnelConn(ctx context.Context, ws *websocket.Conn, conn net.Conn, check func(context.Context) error, controlFrames bool) error {
 	defer conn.Close()
-	closeWrite := func() error {
-		if w, ok := conn.(interface{ CloseWrite() error }); ok {
-			return w.CloseWrite()
-		}
-		return errors.New("tunnel backend does not support closing its write side")
+	return TunnelStream(ctx, ws, check, controlFrames, ReaderSource(conn), conn, func() error { return closeWrite(conn) })
+}
+
+type messageWriter func([]byte) error
+
+func (w messageWriter) Write(data []byte) (int, error) {
+	if err := w(data); err != nil {
+		return 0, err
 	}
-	return TunnelStream(ctx, ws, check, controlFrames, ReaderSource(conn), conn, closeWrite)
+	return len(data), nil
 }
 
 // ReaderSource sends a byte stream in bounded WebSocket messages.
 func ReaderSource(r io.Reader) func(func([]byte) error) error {
 	return func(send func([]byte) error) error {
-		buf := make([]byte, 32<<10)
-		for {
-			n, err := r.Read(buf)
-			if n > 0 {
-				if err := send(buf[:n]); err != nil {
-					return err
-				}
-			}
-			if err == io.EOF {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-		}
+		_, err := io.Copy(messageWriter(send), struct{ io.Reader }{r})
+		return err
 	}
 }
 
@@ -308,7 +281,11 @@ func TunnelStream(ctx context.Context, ws *websocket.Conn, check func(context.Co
 					err = closeWrite()
 				}
 			case kind == websocket.MessageBinary && !half:
-				_, err = sink.Write(msg)
+				var n int
+				n, err = sink.Write(msg)
+				if err == nil && n != len(msg) {
+					err = io.ErrShortWrite
+				}
 				if err == nil {
 					continue
 				}

@@ -34,17 +34,21 @@ type liveBridgeSource struct {
 // The Guest receives an opaque delegation, never the platform credential. The
 // delegation is usable only against the same attested Guest execution while
 // the originating stream and principal are still current.
-func (s *Server) issueLiveBridgeSource(p auth.Principal, b registry.Binding, check func(context.Context) error) (string, func(), error) {
+func (s *Server) issueLiveBridgeSource(p auth.Principal, b registry.Binding, env *map[string]string, check func(context.Context) error) (bridgeSource, func(), error) {
 	source := principalBridgeSource(p)
 	if s.bridge == nil || source.DeviceID == "" {
-		return "", func() {}, nil
+		return bridgeSource{}, func() {}, nil
 	}
 	proof, err := registry.NewID("stream.")
 	if err != nil {
-		return "", nil, err
+		return bridgeSource{}, nil, err
 	}
 	s.bridge.sourceProofs.Store(proof, liveBridgeSource{source: source, peer: guestContext(b), check: check})
-	return proof, func() { s.bridge.sourceProofs.Delete(proof) }, nil
+	if *env == nil {
+		*env = make(map[string]string, 1)
+	}
+	(*env)[bridgeSourceEnv] = proof
+	return source, func() { s.bridge.sourceProofs.Delete(proof) }, nil
 }
 
 func addBridgeSourceResponse(headers http.Header, source bridgeSource) {

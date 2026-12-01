@@ -34,8 +34,9 @@ type lineEditor struct {
 // The editor reads through the Enter key. Leaving later bytes in the TTY
 // keeps pasted/type-ahead input available to a nested login or Guest shell.
 type terminalInputReader struct {
-	ctx  context.Context
-	file *os.File
+	ctx        context.Context
+	file       *os.File
+	singleByte bool
 }
 
 func (r terminalInputReader) Read(buf []byte) (int, error) {
@@ -51,8 +52,11 @@ func (r terminalInputReader) Read(buf []byte) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if n > 0 {
-			return r.file.Read(buf[:1])
+		if n > 0 && r.ctx.Err() == nil {
+			if r.singleByte {
+				buf = buf[:1]
+			}
+			return r.file.Read(buf)
 		}
 	}
 	return 0, r.ctx.Err()
@@ -62,7 +66,7 @@ func newLineEditor(ctx context.Context, input, output *os.File) *lineEditor {
 	stream := struct {
 		io.Reader
 		io.Writer
-	}{terminalInputReader{ctx, input}, output}
+	}{terminalInputReader{ctx: ctx, file: input, singleByte: true}, output}
 	return &lineEditor{input, output, term.NewTerminal(stream, "")}
 }
 

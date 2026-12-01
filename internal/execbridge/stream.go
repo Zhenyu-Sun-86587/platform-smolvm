@@ -124,7 +124,7 @@ func (s *Stream) Read(cursor uint64, limit int) (Snapshot, <-chan struct{}) {
 
 // Wait reads the snapshot and its notification under the same lock. A status
 // reader waits for a state transition; an output reader waits at a byte cursor.
-func (s *Stream) Wait(ctx context.Context, cursor uint64, limit int, afterState string, recheck <-chan time.Time) Snapshot {
+func (s *Stream) Wait(ctx context.Context, cursor uint64, limit int, afterState string) Snapshot {
 	for {
 		view, changed := s.Read(cursor, limit)
 		if view.Done || (afterState != "" && view.State != afterState) ||
@@ -133,8 +133,6 @@ func (s *Stream) Wait(ctx context.Context, cursor uint64, limit int, afterState 
 		}
 		select {
 		case <-ctx.Done():
-			return view
-		case <-recheck:
 			return view
 		case <-changed:
 		}

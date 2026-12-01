@@ -9,6 +9,7 @@ import (
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/runtime/workerclient"
 	"sandbox-platform/internal/templates"
 )
 
@@ -49,18 +50,22 @@ type machineSSHView struct {
 	Binding      *sshBindingView          `json:"binding,omitempty"`
 }
 
+func (s *Server) managedSSHProfile(ctx context.Context, templateID string) (bool, error) {
+	template, err := s.DB.GetTemplate(ctx, templateID)
+	if err != nil {
+		return false, err
+	}
+	spec, err := templates.ReadSpec(template)
+	return spec.BootMode == rt.BootSystem && spec.ManagedSSH, err
+}
+
 // sshMachineView serves connection discovery from the registry without
 // refreshing unrelated lifecycle policy from the Worker.
 func (s *Server) sshMachineView(ctx context.Context, m registry.Machine, p auth.Principal) (machineSSHView, error) {
-	template, err := s.DB.GetTemplate(ctx, m.TemplateID)
+	managed, err := s.managedSSHProfile(ctx, m.TemplateID)
 	if err != nil {
 		return machineSSHView{}, err
 	}
-	spec, err := templates.ReadSpec(template)
-	if err != nil {
-		return machineSSHView{}, err
-	}
-	managed := spec.BootMode == rt.BootSystem && spec.ManagedSSH
 	b := m.CurrentBinding
 	v := machineView{Machine: m, Binding: b, PowerState: registry.PowerUnknown, Capabilities: map[string]rt.Capability{}}
 	out := machineSSHView{ID: m.ID, Capabilities: v.Capabilities}
@@ -124,7 +129,7 @@ func (v *machineView) projectManagedSSHPrincipal(p auth.Principal) {
 }
 
 func (s *Server) managedSSHView(v *machineView, profile bool, verifiedKey bool) managedSSHView {
-	capability := s.managedSSHSupport(v, profile)
+	_, capability, _ := s.managedSSHWorker(v, profile)
 	constraints := managedSSHConstraints{Path: "unknown", HostKeyStatus: "unknown", Reachability: "unknown", AgentExec: "unknown"}
 	if capability.Supported {
 		constraints.Path = "configured"
@@ -159,23 +164,45 @@ func (s *Server) managedSSHView(v *machineView, profile bool, verifiedKey bool) 
 	return managedSSHView{capability: capability, constraints: constraints}
 }
 
-func (s *Server) managedSSHSupport(v *machineView, profile bool) rt.Capability {
+func (s *Server) managedSSHWorker(v *machineView, profile bool) (workerclient.LifecycleControl, rt.Capability, error) {
 	b := v.Binding
 	if !profile || v.DeletedAt != nil || b != nil && b.RuntimeInstanceID == "" && b.RuntimeBundleID == "" {
-		return rt.Capability{Status: "unsupported", ReasonCode: "MANAGED_SSH_PROFILE_REQUIRED"}
+		return nil, rt.Capability{Status: "unsupported", ReasonCode: "MANAGED_SSH_PROFILE_REQUIRED"}, managedSSHCapability("MANAGED_SSH_PROFILE_REQUIRED", "managed SSH requires a qualified native System template")
 	}
-	if b == nil || b.Status != "current" || b.Generation != v.BindingGeneration ||
-		b.RuntimeInstanceID == "" || b.RuntimeBundleID == "" || b.RuntimeInstanceObjectID == "" {
-		return rt.Capability{Status: "unknown", ReasonCode: "MANAGED_SSH_BINDING_UNVERIFIED"}
+	if b == nil || b.Status != "current" || b.Generation != v.BindingGeneration || b.RuntimeInstanceID == "" || b.RuntimeBundleID == "" || b.RuntimeInstanceObjectID == "" {
+		return nil, rt.Capability{Status: "unknown", ReasonCode: "MANAGED_SSH_BINDING_UNVERIFIED"}, registry.ErrPowerState
 	}
 	adapter, err := s.ForBinding(*b)
 	if err != nil {
-		return rt.Capability{Status: "unknown", ReasonCode: "MANAGED_SSH_WORKER_UNVERIFIED"}
+		return nil, rt.Capability{Status: "unknown", ReasonCode: "MANAGED_SSH_WORKER_UNVERIFIED"}, err
 	}
 	_, native := adapter.(rt.NativeGuestControl)
-	_, supported := lifecycle.PolicyClient(adapter, *b)
+	worker, supported := lifecycle.PolicyClient(adapter, *b)
 	if !native || !supported {
-		return rt.Capability{Status: "unsupported", ReasonCode: "MANAGED_SSH_WORKER_REQUIRED"}
+		reason := managedSSHCapability("MANAGED_SSH_WORKER_REQUIRED", "managed SSH requires the native Worker access controller")
+		if !native {
+			reason = managedSSHCapability("MANAGED_SSH_PROFILE_REQUIRED", "managed SSH requires a qualified native System template")
+		}
+		return nil, rt.Capability{Status: "unsupported", ReasonCode: "MANAGED_SSH_WORKER_REQUIRED"}, reason
 	}
-	return rt.Capability{Status: "supported", Supported: true, ContractVersion: 1}
+	return worker, rt.Capability{Status: "supported", Supported: true, ContractVersion: 1}, nil
+}
+
+func (s *Server) managedSSHBinding(ctx context.Context, mid string) (registry.Binding, workerclient.LifecycleControl, error) {
+	m, err := s.DB.GetMachine(ctx, mid)
+	if err != nil {
+		return registry.Binding{}, nil, err
+	}
+	if m.DeletedAt != nil {
+		return registry.Binding{}, nil, registry.ErrNotFound
+	}
+	profile, err := s.managedSSHProfile(ctx, m.TemplateID)
+	if err != nil {
+		return registry.Binding{}, nil, err
+	}
+	worker, _, err := s.managedSSHWorker(&machineView{Machine: m, Binding: m.CurrentBinding}, profile)
+	if err != nil {
+		return registry.Binding{}, nil, err
+	}
+	return *m.CurrentBinding, worker, nil
 }

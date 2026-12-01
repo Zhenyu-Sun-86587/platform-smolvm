@@ -361,9 +361,9 @@ func (s *Server) tunnelAuthorized(w http.ResponseWriter, r *http.Request, v serv
 			return checkBackend(ctx)
 		}
 	}
-	protocol, tunnel := "sandbox.tunnel.v1", backend.Tunnel
+	protocol := "sandbox.tunnel.v1"
 	if guard != nil {
-		protocol, tunnel = "sandbox.rfb.v1", backend.TunnelRFB
+		protocol = "sandbox.rfb.v1"
 	}
 	if v.Protocol == "ssh" {
 		// The transparent tunnel does not observe the Guest sshd's authenticated
@@ -375,7 +375,7 @@ func (s *Server) tunnelAuthorized(w http.ResponseWriter, r *http.Request, v serv
 		return nil
 	}
 	defer conn.CloseNow()
-	if err = tunnel(r.Context(), conn, check); err != nil {
+	if err = backend.Tunnel(r.Context(), conn, check, guard == nil); err != nil {
 		_ = conn.Close(websocket.StatusInternalError, "backend closed")
 	}
 	return nil

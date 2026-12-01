@@ -5,8 +5,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 	"io"
 	"net"
 	"net/http"
@@ -16,6 +14,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/config"
@@ -152,7 +153,7 @@ func TestManagedSSHStreamRejectsChangedExecutionAndRevokedCredential(t *testing.
 	if _, err = s.DB.DB().ExecContext(ctx, "UPDATE runtime_bindings SET power_state='running' WHERE id='binding'"); err != nil {
 		t.Fatal(err)
 	}
-	before, err := s.ManagedSystemSSHBinding(ctx, "m_managed_ssh")
+	before, _, err := s.managedSSHBinding(ctx, "m_managed_ssh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +207,7 @@ func TestManagedSSHAcceptsExactlyOnePlainCanonicalPublicKey(t *testing.T) {
 }
 
 func TestManagedSSHTerminalAgentStream(t *testing.T) {
-	for _, mode := range []string{"pipe", "pty", "revoke", "disconnect", "stale-pin"} {
+	for _, mode := range []string{"pipe", "pty", "revoke", "disconnect", "stale-pin", "revoke-during-handshake"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -279,7 +280,20 @@ func TestManagedSSHTerminalAgentStream(t *testing.T) {
 			if read()["method"] != "ping" {
 				t.Fatal("expected scoped Agent ping")
 			}
+			if mode == "revoke-during-handshake" {
+				revoked.Store(true)
+			}
 			reply(map[string]any{"status": "pong", "version": 1, "capabilities": []string{rt.SystemExecStreamCapability}})
+			if mode == "revoke-during-handshake" {
+				if err := <-finished; !errors.Is(err, auth.ErrUnauthenticated) {
+					t.Fatal(err)
+				}
+				var b [1]byte
+				if _, err := peer.Read(b[:]); err != io.EOF {
+					t.Fatalf("command after revocation: %v", err)
+				}
+				return
+			}
 			admit := read()
 			session := admit["session"].(map[string]any)
 			command := session["command"].([]any)

@@ -26,7 +26,16 @@ func RawTCP(ctx context.Context, client, backend net.Conn, check func(context.Co
 		go func() {
 			defer group.Done()
 			dst, src := pair[0], pair[1]
-			writer := checkedRawWriter{ctx: ctx, dst: dst, check: check}
+			writer := messageWriter(func(data []byte) error {
+				if err := check(ctx); err != nil {
+					return err
+				}
+				n, err := dst.Write(data)
+				if err == nil && n != len(data) {
+					return io.ErrShortWrite
+				}
+				return err
+			})
 			if _, err := io.CopyBuffer(writer, src, make([]byte, 32<<10)); err != nil {
 				closeBoth()
 			} else if err := closeWrite(dst); err != nil {
@@ -35,19 +44,6 @@ func RawTCP(ctx context.Context, client, backend net.Conn, check func(context.Co
 		}()
 	}
 	group.Wait()
-}
-
-type checkedRawWriter struct {
-	ctx   context.Context
-	dst   net.Conn
-	check func(context.Context) error
-}
-
-func (w checkedRawWriter) Write(p []byte) (int, error) {
-	if err := w.check(w.ctx); err != nil {
-		return 0, err
-	}
-	return w.dst.Write(p)
 }
 
 type RawDatagramDial func(context.Context) (net.Conn, func(context.Context) error, func(), error)

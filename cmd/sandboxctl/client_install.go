@@ -298,23 +298,8 @@ func installClientShell(ctx context.Context, home, config string, options client
 	if err := os.MkdirAll(filepath.Dir(startup), 0o700); err != nil {
 		return err
 	}
-	raw, err := readSSHConfig(startup)
-	existing := err == nil
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
 	line := "# sandboxctl client integration\n" + statement + "\n"
-	if bytes.Contains(raw, []byte(line)) {
-		return nil
-	}
-	updated := append(append(append([]byte{}, raw...), '\n'), line...)
-	return writePrivateChecked(startup, updated, func() error {
-		current, err := readSSHConfig(startup)
-		if !existing && errors.Is(err, os.ErrNotExist) || existing && err == nil && bytes.Equal(current, raw) {
-			return nil
-		}
-		return errors.New("shell configuration changed during installation; rerun the install")
-	})
+	return installConfigLines(startup, line, false)
 }
 
 func installClientSkill(ctx context.Context, config string, options clientInstallChoices) error {

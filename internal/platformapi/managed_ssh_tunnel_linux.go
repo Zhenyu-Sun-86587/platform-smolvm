@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/coder/websocket/wsjson"
 	"net"
 	"net/http"
 	"slices"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"golang.org/x/crypto/ssh"
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/execbridge"
@@ -61,38 +61,22 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 	for i := range protocols {
 		protocols[i] = strings.TrimSpace(protocols[i])
 	}
-	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+	direct := slices.Contains(protocols, terminalProtocol)
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || !direct && !slices.Contains(protocols, managedSSHProtocol) {
 		return registry.ErrInvalid
 	}
 	var userKey ssh.PublicKey
-	direct := slices.Contains(protocols, terminalProtocol)
-	switch {
-	case direct:
-		// This authenticated client speaks the existing exec/PTY protocol.
-	case slices.Contains(protocols, managedSSHProtocol):
+	if !direct {
 		userKey, err = managedSSHUserKey(r.Header)
 		if err != nil {
 			return err
 		}
-	default:
-		return registry.ErrInvalid
 	}
 	admission, cancel := context.WithTimeout(r.Context(), time.Duration(s.Config.Gateway.WaitSeconds)*time.Second)
 	defer cancel()
-	before, err := s.ManagedSystemSSHBinding(admission, mid)
-	if errors.Is(err, rt.ErrUnsupported) {
-		return managedSSHCapability("MANAGED_SSH_PROFILE_REQUIRED", "managed SSH requires a qualified native System template")
-	}
+	before, worker, err := s.managedSSHBinding(admission, mid)
 	if err != nil {
 		return err
-	}
-	adapter, err := s.ForBinding(before)
-	if err != nil {
-		return err
-	}
-	worker, ok := lifecycle.PolicyClient(adapter, before)
-	if !ok {
-		return managedSSHCapability("MANAGED_SSH_WORKER_REQUIRED", "managed SSH requires the native Worker access controller")
 	}
 	// Wake may promote the execution epoch, while replacing the binding or its
 	// runtime slot requires a fresh request.
@@ -110,15 +94,19 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 		return err
 	}
 	defer release()
-	hostKey, public, err := s.SSHHostKey(b.MachineID)
+	var key string
+	var hostKey []byte
+	if direct {
+		key, err = s.SSHHostPublicKey(mid)
+	} else {
+		var public []byte
+		hostKey, public, err = s.SSHHostKey(mid)
+		defer clear(hostKey)
+		key = strings.TrimSpace(string(public))
+	}
 	if err != nil {
 		return err
 	}
-	defer clear(hostKey)
-	if direct {
-		clear(hostKey)
-	}
-	key := strings.TrimSpace(string(public))
 	check := func(ctx context.Context) error {
 		if err := s.checkSSHIngress(ctx, mid, sshRevision); err != nil {
 			return err
@@ -134,55 +122,49 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 		return &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "the Worker could not open the current Guest Agent"}
 	}
 	defer agent.Close()
-	proof, endSource, err := s.issueLiveBridgeSource(p, b, check)
+	source, endSource, err := s.issueLiveBridgeSource(p, b, &resolved.Values, check)
 	if err != nil {
 		return err
 	}
 	defer endSource()
-	var source bridgeSource
-	if proof != "" {
-		if resolved.Values == nil {
-			resolved.Values = make(map[string]string, 1)
+	var stream *execbridge.SSHDStream
+	protocol := terminalProtocol
+	if !direct {
+		protocol = managedSSHProtocol
+		stream, err = execbridge.OpenManagedSSHD(admission, agent, userKey, hostKey, resolved.Values, check)
+		clear(hostKey)
+		if errors.Is(err, execbridge.ErrSSHEnvironment) {
+			return &lifecycle.Failure{Code: "ENVIRONMENT_SSH_VALUE_UNSUPPORTED", Message: err.Error()}
 		}
-		resolved.Values[bridgeSourceEnv] = proof
-		source = principalBridgeSource(p)
+		if errors.Is(err, rt.ErrUnsupported) {
+			return managedSSHCapability("MANAGED_SSH_AGENT_REQUIRED", "managed SSH requires a System Agent with bidirectional exec")
+		}
+		if err != nil {
+			if fenced := check(admission); fenced != nil {
+				return fenced
+			}
+			return &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "the Guest Agent could not start managed SSH"}
+		}
+		defer stream.Close()
+		if err := check(admission); err != nil {
+			return err
+		}
+		s.managedSSHPins.Store(mid, sshManagedPin{Key: key, Execution: b.ExecutionRef(), bindingID: b.ID})
 	}
 	addBridgeSourceResponse(w.Header(), source)
 	w.Header().Set("X-Sandbox-SSH-Host-Key", key)
 	w.Header().Set("X-Sandbox-SSH-Execution-Epoch", fmt.Sprint(b.ExecutionEpoch))
 	w.Header().Set("X-Sandbox-Environment-Revision", fmt.Sprintf("%d/%d", resolved.Revision.Catalog, resolved.Revision.Machine))
-	if direct {
-		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{terminalProtocol}})
-		if err != nil {
-			return nil
-		}
-		defer conn.CloseNow()
-		if err := serveSSHTerminal(r.Context(), conn, agent, resolved.Values, key, check); err != nil {
-			_ = wsjson.Write(r.Context(), conn, map[string]any{"type": "error", "message": err.Error()})
-		}
-		return nil
-	}
-	stream, err := execbridge.OpenManagedSSHD(admission, agent, userKey, hostKey, resolved.Values)
-	clear(hostKey)
-	if errors.Is(err, execbridge.ErrSSHEnvironment) {
-		return &lifecycle.Failure{Code: "ENVIRONMENT_SSH_VALUE_UNSUPPORTED", Message: err.Error()}
-	}
-	if errors.Is(err, rt.ErrUnsupported) {
-		return managedSSHCapability("MANAGED_SSH_AGENT_REQUIRED", "managed SSH requires a System Agent with bidirectional exec")
-	}
-	if err != nil {
-		return &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "the Guest Agent could not start managed SSH"}
-	}
-	defer stream.Close()
-	if err := check(admission); err != nil {
-		return err
-	}
-	s.managedSSHPins.Store(mid, sshManagedPin{Key: key, Execution: b.ExecutionRef(), bindingID: b.ID})
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{managedSSHProtocol}})
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{protocol}})
 	if err != nil {
 		return nil
 	}
-	_ = gateway.TunnelStream(r.Context(), conn, check, true, stream.Send, stream, stream.CloseWrite)
+	defer conn.CloseNow()
+	if stream != nil {
+		_ = gateway.TunnelStream(r.Context(), conn, check, true, stream.Send, stream, stream.CloseWrite)
+	} else if err := serveSSHTerminal(r.Context(), conn, agent, resolved.Values, key, check); err != nil {
+		_ = wsjson.Write(r.Context(), conn, map[string]any{"type": "error", "message": err.Error()})
+	}
 	return nil
 }
 
@@ -213,24 +195,17 @@ func serveSSHTerminal(parent context.Context, conn *websocket.Conn, agent net.Co
 	if spec.User != "root" || len(spec.Argv) > 1024 {
 		return registry.ErrInvalid
 	}
-	if err := check(admission); err != nil {
-		return err
-	}
 	args := []string{"/bin/sh", "-c", rootSSHLogin, "sandbox-ssh"}
 	if len(spec.Argv) == 0 {
 		args = append(args, "-l")
 	} else {
 		args = append(args, "-c", strings.Join(spec.Argv, " "))
 	}
-	id, err := registry.NewID("exec_")
-	if err != nil {
-		return err
-	}
 	output := execbridge.New(0, "starting")
 	session, err := execbridge.StartGuest(admission, agent, output, rt.ExecSessionRequest{
-		ID: id, TTY: spec.TTY, Interactive: true, Cols: spec.Cols, Rows: spec.Rows,
+		TTY: spec.TTY, Interactive: true, Cols: spec.Cols, Rows: spec.Rows,
 		ExecRequest: rt.ExecRequest{Command: args, Cwd: "/", Env: env},
-	})
+	}, check)
 	if err != nil {
 		return guestExecError(err)
 	}
@@ -238,19 +213,11 @@ func serveSSHTerminal(parent context.Context, conn *websocket.Conn, agent net.Co
 	onCancel := context.AfterFunc(ctx, func() { agent.Close() })
 	defer onCancel()
 	if err := terminalReader(ctx, stop, conn, 0, check, func(f terminalInput) error {
-		switch f.Type {
-		case "stdin":
-			_, err := session.Input(ctx, f.Seq, f.Data, f.EOF)
-			return err
-		case "resize":
-			return session.Resize(ctx, f.Cols, f.Rows)
-		default:
-			return registry.ErrInvalid
-		}
+		_, err := session.Apply(ctx, f)
+		return err
 	}); err != nil {
 		return err
 	}
-	go gateway.RecheckWhileActive(ctx, check, func(error) { stop() })
 	code, reason, err := session.Relay(func(stream string, data []byte, _ *string) error {
 		if stream == "stderr" {
 			return wsjson.Write(ctx, conn, map[string]any{"type": "stderr", "data_base64": data})

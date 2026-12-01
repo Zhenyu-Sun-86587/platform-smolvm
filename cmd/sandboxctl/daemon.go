@@ -57,28 +57,15 @@ func (c *client) readDaemonSettings() (daemonSettings, error) {
 	if err != nil {
 		return settings, err
 	}
-	raw, err := readPrivate(filepath.Join(dir, "daemon.json"), 64<<10)
+	err = readPrivateJSON(filepath.Join(dir, "daemon.json"), 64<<10, &settings)
 	if errors.Is(err, os.ErrNotExist) {
-		return settings, nil
+		err = nil
 	}
-	if err != nil {
-		return settings, err
-	}
-	if json.Unmarshal(raw, &settings) != nil {
-		return settings, errors.New("invalid saved daemon settings")
-	}
-	return settings, nil
+	return settings, err
 }
 
 func (c *client) editDaemonSettings(ctx context.Context, edit func(*daemonSettings) error) error {
-	dir, err := c.profileDirectory()
-	if err != nil {
-		return err
-	}
-	if err := ensurePrivateDirectory(dir); err != nil {
-		return err
-	}
-	lock, err := sshFileLock(ctx, filepath.Join(dir, ".daemon-settings.lock"))
+	lock, err := c.lockProfile(ctx, ".daemon-settings.lock")
 	if err != nil {
 		return err
 	}
@@ -90,11 +77,7 @@ func (c *client) editDaemonSettings(ctx context.Context, edit func(*daemonSettin
 	if err = edit(&settings); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(settings)
-	if err != nil {
-		return err
-	}
-	return writePrivate(filepath.Join(dir, "daemon.json"), raw)
+	return writePrivateJSON(filepath.Join(filepath.Dir(lock.Name()), "daemon.json"), settings)
 }
 
 func (c *client) daemonLocalStatus() (daemonStatus, localProfile, daemonSettings, error) {
@@ -158,25 +141,15 @@ func (c *client) daemonCall(ctx context.Context, action string) (daemonStatus, e
 	if err != nil {
 		return daemonStatus{}, err
 	}
-	directory, err := os.Lstat(filepath.Dir(path))
+	err = protectedLocalPath(filepath.Dir(path), os.ModeDir, 0077)
+	if err == nil {
+		err = protectedLocalPath(path, os.ModeSocket, 0077)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return daemonStatus{}, errDaemonStopped
 	}
 	if err != nil {
 		return daemonStatus{}, err
-	}
-	if !directory.IsDir() || directory.Mode().Perm()&0o077 != 0 || !ownsSSHConfig(directory) {
-		return daemonStatus{}, errors.New("daemon socket directory must be private and owned by the current user")
-	}
-	socket, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return daemonStatus{}, errDaemonStopped
-	}
-	if err != nil {
-		return daemonStatus{}, err
-	}
-	if socket.Mode().Type() != os.ModeSocket || socket.Mode().Perm()&0o077 != 0 || !ownsSSHConfig(socket) {
-		return daemonStatus{}, errors.New("daemon socket must be private and owned by the current user")
 	}
 	dialer := net.Dialer{Timeout: time.Second}
 	conn, err := dialer.DialContext(ctx, "unix", path)
@@ -216,37 +189,13 @@ func (c *client) daemonStop(ctx context.Context) (daemonStatus, error) {
 	}
 	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	tick := time.NewTicker(50 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		status, err := c.daemonObservedStatus(wait)
-		if err == nil && !status.Running {
-			return status, nil
-		}
-		// The listener can close between an accepted stop and the status
-		// probe, before the Unix socket is unlinked.
-		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) && !errors.Is(err, syscall.EPIPE) {
-			return status, err
-		}
-		select {
-		case <-wait.Done():
-			return daemonStatus{}, wait.Err()
-		case <-tick.C:
-		}
-	}
+	return c.waitDaemon(wait, nil)
 }
 
 func (c *client) daemonStart(ctx context.Context) (daemonStatus, error) {
-	dir, err := c.profileDirectory()
-	if err != nil {
-		return daemonStatus{}, err
-	}
-	if err := ensurePrivateDirectory(dir); err != nil {
-		return daemonStatus{}, err
-	}
 	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	lock, err := sshFileLock(wait, filepath.Join(dir, ".daemon-start.lock"))
+	lock, err := c.lockProfile(wait, ".daemon-start.lock")
 	if err != nil {
 		return daemonStatus{}, err
 	}
@@ -271,18 +220,25 @@ func (c *client) daemonStart(ctx context.Context) (daemonStatus, error) {
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- process.Wait() }()
+	return c.waitDaemon(wait, exited)
+}
+
+func (c *client) waitDaemon(ctx context.Context, exited <-chan error) (daemonStatus, error) {
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		status, err := c.daemonObservedStatus(wait)
-		if err != nil || status.Running {
+		status, err := c.daemonObservedStatus(ctx)
+		if err == nil && status.Running == (exited != nil) {
+			return status, nil
+		}
+		if err != nil && (exited != nil || !(errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE))) {
 			return status, err
 		}
 		select {
 		case err := <-exited:
 			return daemonStatus{}, fmt.Errorf("daemon exited during startup: %v; try sandboxctl daemon run", err)
-		case <-wait.Done():
-			return daemonStatus{}, wait.Err()
+		case <-ctx.Done():
+			return daemonStatus{}, ctx.Err()
 		case <-tick.C:
 		}
 	}
@@ -321,11 +277,7 @@ func (c *client) daemonCommand() *cobra.Command {
 				return err
 			}
 		}
-		status, err := c.daemonObservedStatus(cmd.Context())
-		if err != nil {
-			return err
-		}
-		return c.print(cmd, status)
+		return c.daemonStatusCommand(c.daemonObservedStatus)(cmd, nil)
 	})
 	settings.Flags().BoolVar(&sshSync, "ssh-sync", true, "Set background OpenSSH Include synchronization")
 	settings.Flags().BoolVar(&bridge, "bridge", false, "Set owner-device local sharing")
@@ -375,24 +327,17 @@ func (d *daemonRuntime) update(change func(*daemonStatus)) {
 }
 
 func (c *client) runDaemon(parent context.Context) error {
-	dir, err := c.profileDirectory()
-	if err != nil {
-		return err
-	}
-	if err := ensurePrivateDirectory(dir); err != nil {
-		return err
-	}
-	status, _, _, err := c.daemonLocalStatus()
-	if err != nil {
-		return err
-	}
 	lockCtx, unlock := context.WithTimeout(parent, time.Second)
-	lock, err := sshFileLock(lockCtx, filepath.Join(dir, ".daemon-run.lock"))
+	lock, err := c.lockProfile(lockCtx, ".daemon-run.lock")
 	unlock()
 	if err != nil {
 		return fmt.Errorf("acquire local daemon lock: %w", err)
 	}
 	defer lock.Close()
+	status, _, _, err := c.daemonLocalStatus()
+	if err != nil {
+		return err
+	}
 	path, err := c.daemonSocket(true)
 	if err != nil {
 		return err
@@ -420,24 +365,11 @@ func (c *client) runDaemon(parent context.Context) error {
 	defer stop()
 	status.Running = true
 	runtime := &daemonRuntime{status: status}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		c.superviseDaemon(ctx, runtime)
-	}()
-	defer func() {
-		stop()
-		<-done
-	}()
-	acceptDone := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = listener.Close()
-		case <-acceptDone:
-		}
-	}()
-	defer close(acceptDone)
+	var supervisor daemonWorker
+	supervisor.start(ctx, func(work context.Context) { c.superviseDaemon(work, runtime) })
+	defer supervisor.stop()
+	onStop := context.AfterFunc(ctx, func() { listener.Close() })
+	defer onStop()
 	for {
 		conn, err := listener.AcceptUnix()
 		if ctx.Err() != nil {
@@ -478,24 +410,20 @@ func (c *client) runDaemon(parent context.Context) error {
 
 type daemonWorker struct {
 	cancel context.CancelFunc
-	done   chan struct{}
+	group  sync.WaitGroup
 }
 
 func (worker *daemonWorker) start(parent context.Context, run func(context.Context)) {
 	ctx, cancel := context.WithCancel(parent)
-	worker.cancel, worker.done = cancel, make(chan struct{})
-	done := worker.done
-	go func() {
-		defer close(done)
-		run(ctx)
-	}()
+	worker.cancel = cancel
+	worker.group.Go(func() { run(ctx) })
 }
 
 func (worker *daemonWorker) stop() {
 	if worker.cancel != nil {
 		worker.cancel()
-		<-worker.done
-		worker.cancel, worker.done = nil, nil
+		worker.group.Wait()
+		worker.cancel = nil
 	}
 }
 
@@ -560,9 +488,8 @@ func (c *client) watchDaemonSSH(ctx context.Context, runtime *daemonRuntime, pro
 		default:
 		}
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
+	var subscription daemonWorker
+	subscription.start(ctx, func(ctx context.Context) {
 		api := &client{origin: profile.Origin, token: profile.Token, caFile: profile.CAFile}
 		defer func() {
 			if api.http != nil {
@@ -585,8 +512,8 @@ func (c *client) watchDaemonSSH(ctx context.Context, runtime *daemonRuntime, pro
 				break
 			}
 		}
-	}()
-	defer func() { <-done }()
+	})
+	defer subscription.stop()
 	// Also reconcile periodically if a revision changes without a visible
 	// event, or if a stream returns no machine events while reconnecting.
 	tick := time.NewTicker(time.Minute)
@@ -624,12 +551,10 @@ func (c *client) watchDaemonSSH(ctx context.Context, runtime *daemonRuntime, pro
 }
 
 func daemonDelay(ctx context.Context, duration time.Duration) bool {
-	timer := time.NewTimer(duration)
-	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return false
-	case <-timer.C:
+	case <-time.After(duration):
 		return true
 	}
 }

@@ -2,7 +2,9 @@ package execbridge
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +25,17 @@ const guestFrameLimit = 1 << 20
 var ErrGuestStart = errors.New("Guest Agent could not start the command")
 var ErrGuestCapacity = errors.New("too many active System Agent exec sessions")
 var ErrStdinSequence = errors.New("stdin must follow the last acknowledged sequence")
+
+const TerminalProtocol = "sandbox.terminal.v1"
+
+type TerminalInput struct {
+	Type string `json:"type"`
+	Seq  uint64 `json:"seq,omitempty"`
+	Data []byte `json:"data_base64,omitempty"`
+	EOF  bool   `json:"eof,omitempty"`
+	Cols uint16 `json:"cols,omitempty"`
+	Rows uint16 `json:"rows,omitempty"`
+}
 
 type guestTerminal struct {
 	Cols uint16 `json:"cols"`
@@ -60,40 +73,31 @@ type GuestSession struct {
 	inputEOF    bool
 }
 
-func StartGuest(ctx context.Context, socket net.Conn, output *Stream, req rt.ExecSessionRequest) (*GuestSession, error) {
-	if err := startGuestCommand(ctx, socket, req); err != nil {
+func StartGuest(ctx context.Context, socket net.Conn, output *Stream, req rt.ExecSessionRequest, authorize func(context.Context) error) (*GuestSession, error) {
+	if err := startGuestCommand(ctx, socket, req, authorize); err != nil {
 		return nil, err
 	}
 	output.Observe(rt.ExecSession{State: "running"})
 	return &GuestSession{socket: socket, output: output, interactive: req.Interactive || req.TTY, tty: req.TTY}, nil
 }
 
-// Both Guest handshakes own the socket until they remove the startup deadline.
-func guestHandshake(ctx context.Context, socket net.Conn, exchange func() error) (err error) {
+// Cancellation closes the owned socket and interrupts a blocked exchange.
+func guestHandshake(ctx context.Context, socket net.Conn, exchange func() error) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { socket.Close() })
-	defer func() {
-		stop()
-		if err != nil {
-			socket.Close()
-		}
-	}()
-	deadline, _ := ctx.Deadline()
-	if err := socket.SetDeadline(deadline); err != nil {
-		return err
-	}
-	if err := exchange(); err != nil {
-		return err
-	}
+	err := exchange()
 	stop()
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		err = ctx.Err()
 	}
-	return socket.SetDeadline(time.Time{})
+	if err != nil {
+		socket.Close()
+	}
+	return err
 }
 
-func startGuestCommand(ctx context.Context, socket net.Conn, req rt.ExecSessionRequest) error {
+func startGuestCommand(ctx context.Context, socket net.Conn, req rt.ExecSessionRequest, authorize func(context.Context) error) error {
 	return guestHandshake(ctx, socket, func() error {
 		if err := writeGuestFrame(socket, struct {
 			Method string `json:"method"`
@@ -106,6 +110,14 @@ func startGuestCommand(ctx context.Context, socket net.Conn, req rt.ExecSessionR
 		}
 		if pong.Status != "pong" || pong.Version != 1 || !slices.Contains(pong.Capabilities, rt.SystemExecStreamCapability) {
 			return fmt.Errorf("%w: the System Guest Agent does not advertise %s", rt.ErrUnsupported, rt.SystemExecStreamCapability)
+		}
+		if err := authorize(ctx); err != nil {
+			return err
+		}
+		if req.ID == "" {
+			var random [16]byte
+			rand.Read(random[:])
+			req.ID = hex.EncodeToString(random[:])
 		}
 		command := guestCommand{
 			ID: strings.TrimPrefix(req.ID, "exec_"), Command: req.Command,
@@ -191,6 +203,18 @@ func (s *GuestSession) Relay(output func(string, []byte, *string) error) (*int, 
 		default:
 			return nil, reason, errors.New("Guest Agent returned an unexpected exec response")
 		}
+	}
+}
+
+func (s *GuestSession) Apply(ctx context.Context, frame TerminalInput) (any, error) {
+	switch frame.Type {
+	case "resize":
+		return map[string]bool{"resized": true}, s.Resize(ctx, frame.Cols, frame.Rows)
+	case "stdin":
+		seq, err := s.Input(ctx, frame.Seq, frame.Data, frame.EOF)
+		return map[string]uint64{"stdin_seq": seq}, err
+	default:
+		return nil, rt.ErrInvalid
 	}
 }
 

@@ -19,12 +19,13 @@ import (
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/execbridge"
+	"sandbox-platform/internal/gateway"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 )
 
-const terminalProtocol = "sandbox.terminal.v1"
+const terminalProtocol = execbridge.TerminalProtocol
 
 type execRequest struct {
 	Argv        []string          `json:"argv"`
@@ -449,7 +450,7 @@ func (s *Server) execView(w http.ResponseWriter, r *http.Request, x execRecord, 
 	if r.Method == http.MethodGet && (waitOutput || limit == 0 && afterState != "") {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		view = stream.Wait(ctx, cursor, limit, afterState, nil)
+		view = stream.Wait(ctx, cursor, limit, afterState)
 		if err := r.Context().Err(); err != nil {
 			return err
 		}
@@ -468,14 +469,7 @@ func (s *Server) execBridgeSource(x execRecord, done bool) bridgeSource {
 	return bridgeSource{}
 }
 
-type terminalInput struct {
-	Type string `json:"type,omitempty"`
-	Seq  uint64 `json:"seq,omitempty"`
-	Data []byte `json:"data_base64,omitempty"`
-	EOF  bool   `json:"eof,omitempty"`
-	Cols uint16 `json:"cols,omitempty"`
-	Rows uint16 `json:"rows,omitempty"`
-}
+type terminalInput = execbridge.TerminalInput
 
 func (s *Server) execControl(w http.ResponseWriter, r *http.Request, x execRecord) error {
 	var in terminalInput
@@ -497,30 +491,24 @@ func (s *Server) applyExecFrame(ctx context.Context, x execRecord, in terminalIn
 	if x.Binding != x.Current || execTerminal(x.State) {
 		return nil, execLost()
 	}
-	var seq uint64
-	var err error
 	if x.Bundle != "" {
-		session, e := s.currentGuestExec(ctx, x)
-		if e != nil {
-			return nil, e
+		session, err := s.currentGuestExec(ctx, x)
+		if err != nil {
+			return nil, err
 		}
-		if in.Type == "resize" {
-			return map[string]bool{"resized": true}, guestExecError(session.Resize(ctx, in.Cols, in.Rows))
-		}
-		seq, err = session.Input(ctx, in.Seq, in.Data, in.EOF)
-		err = guestExecError(err)
-	} else {
-		adapter, e := s.execRuntime(ctx, x)
-		if e != nil {
-			return nil, e
-		}
-		if in.Type == "resize" {
-			return map[string]bool{"resized": true}, adapter.ResizeExec(ctx, x.Runtime, x.Upstream, in.Cols, in.Rows)
-		}
-		seq, err = adapter.WriteExec(ctx, x.Runtime, x.Upstream, in.Seq, in.Data, in.EOF)
-		if err == nil {
-			s.streamFor(x).Applied(seq)
-		}
+		reply, err := session.Apply(ctx, in)
+		return reply, guestExecError(err)
+	}
+	adapter, err := s.execRuntime(ctx, x)
+	if err != nil {
+		return nil, err
+	}
+	if in.Type == "resize" {
+		return map[string]bool{"resized": true}, adapter.ResizeExec(ctx, x.Runtime, x.Upstream, in.Cols, in.Rows)
+	}
+	seq, err := adapter.WriteExec(ctx, x.Runtime, x.Upstream, in.Seq, in.Data, in.EOF)
+	if err == nil {
+		s.streamFor(x).Applied(seq)
 	}
 	return map[string]uint64{"stdin_seq": seq}, err
 }
@@ -576,17 +564,9 @@ func (s *Server) attachExec(w http.ResponseWriter, r *http.Request) error {
 	conn.SetReadLimit(96 << 10)
 	ctx, stop := context.WithCancel(r.Context())
 	defer stop()
-	var recheck <-chan time.Time
+	var check func(context.Context) error
 	if x.Bundle != "" {
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		recheck = ticker.C
-	}
-	check := func(ctx context.Context) error {
-		if x.Bundle != "" {
-			return s.CheckAccessPrincipal(ctx, p, x.Machine)
-		}
-		return nil
+		check = func(ctx context.Context) error { return s.CheckAccessPrincipal(ctx, p, x.Machine) }
 	}
 	if err := terminalReader(ctx, stop, conn, initial.StdinApplied, check, func(frame terminalInput) error {
 		live, err := s.authorizedExec(ctx, p, id, true)
@@ -598,8 +578,8 @@ func (s *Server) attachExec(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	for {
-		view := stream.Wait(ctx, cursor, 64<<10, "", recheck)
-		if ctx.Err() != nil || x.Bundle != "" && s.CheckAccessPrincipal(ctx, p, x.Machine) != nil {
+		view := stream.Wait(ctx, cursor, 64<<10, "")
+		if ctx.Err() != nil || check != nil && check(ctx) != nil {
 			return nil
 		}
 		if view.Gap != nil {
@@ -635,11 +615,14 @@ func terminalReader(ctx context.Context, stop context.CancelFunc, conn *websocke
 	if err := wsjson.Write(ctx, conn, map[string]any{"type": "ready", "stdin_seq": seq}); err != nil {
 		return err
 	}
+	if check != nil {
+		go gateway.RecheckWhileActive(ctx, check, func(error) { stop() })
+	}
 	go func() {
 		defer stop()
 		for {
 			var frame terminalInput
-			if err := wsjson.Read(ctx, conn, &frame); err != nil || check(ctx) != nil {
+			if err := wsjson.Read(ctx, conn, &frame); err != nil || check != nil && check(ctx) != nil {
 				return
 			}
 			if err := input(frame); err != nil {

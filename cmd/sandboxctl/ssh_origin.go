@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"path/filepath"
 )
@@ -67,13 +66,5 @@ func (c *client) protectLegacySSHInstall(ctx context.Context) error {
 	// A logged-out profile supplies no previous origin for a legacy Include.
 	// Keep that Include inactive until the user explicitly installs it again.
 	state.OriginPin = "unbound"
-	return writeInstalledSSH(marker, state)
-}
-
-func writeInstalledSSH(marker string, state installedSSH) error {
-	raw, err := json.Marshal(state)
-	if err != nil {
-		return err
-	}
-	return writePrivate(marker, raw)
+	return writePrivateJSON(marker, state)
 }

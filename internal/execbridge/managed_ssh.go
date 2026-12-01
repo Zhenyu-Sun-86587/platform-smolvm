@@ -2,9 +2,6 @@ package execbridge
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -18,7 +15,6 @@ import (
 
 const managedSSHChunkSize = 64 << 10
 const managedSSHReapWait = 2 * time.Second
-const managedSSHHostKeyPath = "/run/sandbox-ssh-inetd/host_ed25519_key"
 
 // Read the private host key before consuming any SSH transport bytes.
 const managedSSHLauncher = `set -eu
@@ -32,7 +28,6 @@ trap 'rm -f -- "$key"' EXIT
 head -c "$1" >"$key"
 test "$(wc -c <"$key")" -eq "$1"
 mv -T -- "$key" "$dir/host_ed25519_key"
-shift
 file=$(mktemp "$dir/.config.XXXXXX")
 trap 'rm -f -- "$file"' EXIT
 printf '%s' "$SANDBOX_GUEST_SSH_CONFIG" >"$file"
@@ -42,48 +37,34 @@ rm -f -- "$file"
 trap - EXIT
 umask "$mask"
 printf '\001'
-"$@" -f "/proc/$$/fd/3"
+/usr/sbin/sshd -i -e -h "$dir/host_ed25519_key" -f "/proc/$$/fd/3"
 exit $?`
 
 // OpenManagedSSHD runs one inetd-mode OpenSSH process on an already scoped
 // System Agent connection. The context limits startup. The caller closes the
 // returned stream when the authorized tunnel ends.
-func OpenManagedSSHD(ctx context.Context, socket net.Conn, publicKey ssh.PublicKey, hostKey []byte, environment map[string]string) (_ *SSHDStream, err error) {
-	defer func() {
-		if err != nil {
-			socket.Close()
-		}
-	}()
+func OpenManagedSSHD(ctx context.Context, socket net.Conn, publicKey ssh.PublicKey, hostKey []byte, environment map[string]string, authorize func(context.Context) error) (*SSHDStream, error) {
 	if publicKey == nil || publicKey.Type() != ssh.KeyAlgoED25519 || len(hostKey) == 0 || len(hostKey) > 4096 {
 		return nil, rt.ErrInvalid
 	}
-	var random [16]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		return nil, err
-	}
 	// Both parts of the key are fixed-format tokens. No shell, client
 	// comment, authorization file, or user-controlled option is involved.
-	keyCommand := "AuthorizedKeysCommand=/bin/echo restrict,pty,port-forwarding ssh-ed25519 " +
-		base64.StdEncoding.EncodeToString(publicKey.Marshal())
-	command := []string{
-		"/usr/sbin/sshd", "-i", "-e", "-h", managedSSHHostKeyPath,
-		"-o", "AllowUsers=root",
-		"-o", "PermitRootLogin=prohibit-password",
-		"-o", "AuthenticationMethods=publickey",
-		"-o", "PasswordAuthentication=no",
-		"-o", "KbdInteractiveAuthentication=no",
-		"-o", "AuthorizedKeysFile=none",
-		"-o", "AuthorizedKeysCommandUser=root",
-		"-o", keyCommand,
-		"-o", "LoginGraceTime=30",
-		"-o", "UsePAM=yes",
-		"-o", "PermitTTY=yes",
-		"-o", "AllowTcpForwarding=yes",
-		"-o", "AllowAgentForwarding=no",
-		"-o", "X11Forwarding=no",
-		"-o", "PermitUserRC=no",
-		"-o", "Subsystem=sftp internal-sftp",
-	}
+	const configBase = `AllowUsers root
+PermitRootLogin prohibit-password
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthorizedKeysFile none
+AuthorizedKeysCommandUser root
+LoginGraceTime 30
+UsePAM yes
+PermitTTY yes
+AllowTcpForwarding yes
+AllowAgentForwarding no
+X11Forwarding no
+PermitUserRC no
+Subsystem sftp internal-sftp
+AuthorizedKeysCommand /bin/echo restrict,pty,port-forwarding `
 	config, err := sshEnvironmentConfig(environment)
 	if err != nil {
 		return nil, err
@@ -91,12 +72,13 @@ func OpenManagedSSHD(ctx context.Context, socket net.Conn, publicKey ssh.PublicK
 	if len(config) > 120<<10 {
 		return nil, ErrSSHEnvironment
 	}
+	config = configBase + string(ssh.MarshalAuthorizedKey(publicKey)) + config
 	if err := startGuestCommand(ctx, socket, rt.ExecSessionRequest{
-		ID: hex.EncodeToString(random[:]), ExecRequest: rt.ExecRequest{
-			Command: append([]string{"/bin/sh", "-c", managedSSHLauncher, "sandbox-ssh-inetd", strconv.Itoa(len(hostKey))}, command...),
+		ExecRequest: rt.ExecRequest{
+			Command: []string{"/bin/sh", "-c", managedSSHLauncher, "sandbox-ssh-inetd", strconv.Itoa(len(hostKey))},
 			Env:     map[string]string{"SANDBOX_GUEST_SSH_CONFIG": config}, Cwd: "/",
 		}, Interactive: true,
-	}); err != nil {
+	}, authorize); err != nil {
 		return nil, err
 	}
 	stream := &SSHDStream{GuestSession: &GuestSession{socket: socket}}

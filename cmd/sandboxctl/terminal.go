@@ -16,9 +16,10 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
+	"sandbox-platform/internal/execbridge"
 )
 
-const terminalProtocol = "sandbox.terminal.v1"
+const terminalProtocol = execbridge.TerminalProtocol
 
 type terminalFrame struct {
 	Type     string `json:"type"`
@@ -30,14 +31,7 @@ type terminalFrame struct {
 	Message  string `json:"message,omitempty"`
 }
 
-type terminalInput struct {
-	Type string `json:"type"`
-	Seq  uint64 `json:"seq,omitempty"`
-	Data []byte `json:"data_base64,omitempty"`
-	EOF  bool   `json:"eof,omitempty"`
-	Cols uint16 `json:"cols,omitempty"`
-	Rows uint16 `json:"rows,omitempty"`
-}
+type terminalInput = execbridge.TerminalInput
 
 func terminalSize(input io.Reader) (uint16, uint16) {
 	if file, ok := input.(*os.File); ok {
@@ -66,8 +60,8 @@ func (c *client) openTerminal(cmd *cobra.Command, path string, output execOutput
 		return fmt.Errorf("attach terminal %s: %w", id, err)
 	}
 	defer ws.CloseNow()
-	ctx, cancel := context.WithCancel(cmd.Context())
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(cmd.Context())
+	defer cancel(nil)
 	ready, cancelReady := context.WithTimeout(ctx, 15*time.Second)
 	var initial terminalFrame
 	if request != nil {
@@ -111,23 +105,20 @@ func (c *client) openTerminal(cmd *cobra.Command, path string, output execOutput
 			}
 		}()
 	}
-	inputResult := make(chan error, 1)
 	go func() {
-		err := sendTerminalInput(ctx, ws, input, initial.StdinSeq)
-		inputResult <- err
-		if err != nil {
-			cancel()
+		reader := input
+		if file, ok := input.(*os.File); ok {
+			reader = terminalInputReader{ctx: ctx, file: file}
+		}
+		if err := sendTerminalInput(ctx, ws, reader, initial.StdinSeq); err != nil {
+			cancel(err)
 		}
 	}()
 	for {
 		kind, data, err := ws.Read(ctx)
 		if err != nil {
-			select {
-			case inputErr := <-inputResult:
-				if inputErr != nil && !errors.Is(inputErr, context.Canceled) {
-					err = inputErr
-				}
-			default:
+			if cause := context.Cause(ctx); cause != nil {
+				err = cause
 			}
 			return fmt.Errorf("terminal %s ended without a Guest exit receipt: %w", id, err)
 		}

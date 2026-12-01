@@ -51,26 +51,17 @@ func (s *Server) dispatchGuestExec(ctx context.Context, p auth.Principal, x exec
 	if err != nil {
 		return guestExecError(err)
 	}
-	if err = s.CheckAccessPrincipal(ctx, p, x.Machine); err != nil {
-		conn.Close()
-		return err
-	}
-	proof, endSource, err := s.issueLiveBridgeSource(p, b, func(check context.Context) error {
+	check := func(check context.Context) error {
 		if err := s.CheckAccessPrincipal(check, p, x.Machine); err != nil {
 			return err
 		}
 		_, err := s.currentBridgeExecution(check, guestContext(b))
 		return err
-	})
+	}
+	source, endSource, err := s.issueLiveBridgeSource(p, b, &request.Env, check)
 	if err != nil {
 		_ = conn.Close()
 		return err
-	}
-	if proof != "" {
-		if request.Env == nil {
-			request.Env = make(map[string]string, 1)
-		}
-		request.Env[bridgeSourceEnv] = proof
 	}
 	defer func() {
 		if err != nil {
@@ -81,14 +72,11 @@ func (s *Server) dispatchGuestExec(ctx context.Context, p auth.Principal, x exec
 	// HTTP reply must not terminate a successfully started command.
 	startup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
 	defer cancel()
-	session, err := execbridge.StartGuest(startup, conn, stream, request)
+	session, err := execbridge.StartGuest(startup, conn, stream, request, check)
 	if err != nil {
 		return guestExecError(err)
 	}
-	active := &guestExec{execution: b.ExecutionRef(), session: session}
-	if proof != "" {
-		active.source = principalBridgeSource(p)
-	}
+	active := &guestExec{execution: b.ExecutionRef(), session: session, source: source}
 	s.guestExecs.Store(x.ID, active)
 	if err := s.markGuestExecRunning(startup, x, b); err != nil {
 		s.guestExecs.CompareAndDelete(x.ID, active)
@@ -103,7 +91,7 @@ func (s *Server) dispatchGuestExec(ctx context.Context, p auth.Principal, x exec
 	if request.WaitSeconds > 0 {
 		wait, stop := context.WithTimeout(ctx, time.Duration(request.WaitSeconds)*time.Second)
 		defer stop()
-		stream.Wait(wait, 0, 0, "", nil)
+		stream.Wait(wait, 0, 0, "")
 	}
 	return nil
 }
@@ -140,8 +128,11 @@ func execLost() error {
 
 func guestExecError(err error) error {
 	var fault *workerclient.Fault
+	var failure *lifecycle.Failure
 	switch {
-	case err == nil, errors.Is(err, rt.ErrInvalid), errors.Is(err, rt.ErrUnsupported):
+	case err == nil, errors.Is(err, rt.ErrInvalid), errors.Is(err, rt.ErrUnsupported),
+		errors.Is(err, auth.ErrUnauthenticated), errors.Is(err, auth.ErrForbidden),
+		errors.Is(err, registry.ErrGeneration), errors.Is(err, registry.ErrRevision), errors.As(err, &failure):
 		return err
 	case errors.Is(err, execbridge.ErrGuestStart):
 		return &lifecycle.Failure{Code: "EXEC_START_FAILED", Message: err.Error()}

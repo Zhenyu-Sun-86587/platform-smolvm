@@ -74,7 +74,7 @@ func serveManagedFixtureSSH(w http.ResponseWriter, r *http.Request, config *ssh.
 		finished <- serveManagedFixtureSSHPeer(peer, config, transferDir)
 	}()
 	// Use the production tunnel framing for both halves of the SSH stream.
-	_ = gateway.TunnelConn(r.Context(), ws, conn, func(context.Context) error { return nil })
+	_ = gateway.TunnelStream(r.Context(), ws, func(context.Context) error { return nil }, true, gateway.ReaderSource(conn), conn, conn.CloseWrite)
 	return <-finished
 }
 
@@ -428,7 +428,7 @@ func TestManagedSSHOriginPinRejectsLegacyIncludeAfterFreshLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	marker := filepath.Join(config, "installed-ssh.json")
-	if err := writeInstalledSSH(marker, installedSSH{Profile: "default", Target: filepath.Join(config, "ssh.conf")}); err != nil {
+	if err := writePrivateJSON(marker, installedSSH{Profile: "default", Target: filepath.Join(config, "ssh.conf")}); err != nil {
 		t.Fatal(err)
 	}
 	file := filepath.Join(dir, "profile.json")

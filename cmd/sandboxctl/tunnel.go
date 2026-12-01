@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sandbox-platform/internal/gateway"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +17,8 @@ import (
 	"github.com/coder/websocket"
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh"
+
+	"sandbox-platform/internal/gateway"
 )
 
 const tunnelProtocol = "sandbox.tunnel.v1"
@@ -35,21 +36,29 @@ func (c *client) sshConfig() *cobra.Command {
 		if !safeMachineID.MatchString(id) || !safeSSHUser.MatchString(user) {
 			return errors.New("invalid machine ID or SSH user")
 		}
-		binary := "sandboxctl"
-		if name, err := os.Executable(); err == nil {
-			binary = openSSHCommandWord(name)
+		base, err := c.sshHelperCommand()
+		if err != nil {
+			return err
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "Host sandbox-%s\n  HostName %s\n  User %s\n  HostKeyAlias sandbox-%s\n  UserKnownHostsFile ~/.ssh/sandbox_known_hosts\n  ProxyCommand %s --url %s",
-			id, id, user, id, binary, openSSHCommandWord(c.origin))
-		if c.caFile != "" {
-			fmt.Fprintf(cmd.OutOrStdout(), " --ca-file %s", openSSHCommandWord(c.caFile))
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), " ssh-proxy --machine %s\n", id)
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Host sandbox-%s\n  HostName %s\n  User %s\n  HostKeyAlias sandbox-%s\n  UserKnownHostsFile ~/.ssh/sandbox_known_hosts\n  ProxyCommand %s ssh-proxy --machine %s\n",
+			id, id, user, id, base, id)
 		return err
 	})
 	cmd.Flags().StringVar(&user, "user", "root", "Guest SSH user")
 	cmd.AddCommand(c.sshConfigSync())
 	return cmd
+}
+
+func (c *client) sshHelperCommand() (string, error) {
+	binary, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	command := openSSHCommandWord(binary) + " --url " + openSSHCommandWord(c.origin)
+	if c.caFile != "" {
+		command += " --ca-file " + openSSHCommandWord(c.caFile)
+	}
+	return command, nil
 }
 
 func (c *client) sshHostKey() *cobra.Command {
@@ -80,6 +89,8 @@ type sshMachineDetails struct {
 }
 
 func (c *client) readSSHMachine(ctx context.Context, id string) (sshMachineDetails, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	var details sshMachineDetails
 	if !safeMachineID.MatchString(id) {
 		return details, errors.New("invalid machine ID")
@@ -94,9 +105,7 @@ func (c *client) readSSHMachine(ctx context.Context, id string) (sshMachineDetai
 }
 
 func (c *client) printSSHHostKey(cmd *cobra.Command, id string, ifReady bool) error {
-	ctx, cancel := context.WithTimeout(cmd.Context(), 15*time.Second)
-	defer cancel()
-	details, err := c.readSSHMachine(ctx, id)
+	details, err := c.readSSHMachine(cmd.Context(), id)
 	if err != nil {
 		return err
 	}

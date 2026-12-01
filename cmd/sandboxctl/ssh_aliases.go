@@ -112,36 +112,70 @@ type sshSyncResult struct {
 }
 
 func (c *client) syncSSHAliases(ctx context.Context, install bool, target string) (string, *sshSyncResult, error) {
-	pinned, err := c.pinnedClient()
-	if err != nil {
-		return "", nil, err
+	return c.updateSSHAliases(ctx, install, target, nil)
+}
+
+func (c *client) refreshInstalledSSHState(ctx context.Context, origin, token string) (*sshSyncResult, error) {
+	if _, err := c.localDirectory(); err != nil {
+		return nil, nil
 	}
+	settings, err := c.readDaemonSettings()
+	if err != nil || !settings.SSHSync {
+		return nil, err
+	}
+	_, result, err := c.updateSSHAliases(ctx, false, "", &localProfile{Origin: origin, Token: token})
+	return result, err
+}
+
+// An explicit installation may change the owning profile. Background refresh
+// follows only an existing Include and the credential that started the watcher.
+func (c *client) updateSSHAliases(ctx context.Context, install bool, target string, active *localProfile) (string, *sshSyncResult, error) {
 	dir, err := c.localDirectory()
 	if err != nil {
 		return "", nil, err
 	}
-	if err := ensurePrivateDirectory(dir); err != nil {
-		return "", nil, err
-	}
-	lock, err := sshFileLock(ctx, filepath.Join(dir, ".ssh-config.lock"))
+	lock, err := lockPrivateDirectory(ctx, dir, ".ssh-config.lock")
 	if err != nil {
 		return "", nil, err
 	}
 	defer lock.Close()
-
 	marker := filepath.Join(dir, "installed-ssh.json")
 	generated := filepath.Join(dir, "managed-ssh.conf")
-	if install && target == "" {
-		ownerDir, err := os.UserHomeDir()
+	pinned, err := c.pinnedClient()
+	if active != nil && errors.Is(err, os.ErrNotExist) {
+		return "", nil, nil
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	if active != nil && (active.Origin != pinned.origin || active.Token != "" && active.Token != pinned.token) {
+		return "", nil, nil
+	}
+	var state installedSSH
+	if install {
+		if target == "" {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return "", nil, err
+			}
+			target = filepath.Join(home, ".ssh", "config")
+		}
+	} else {
+		state, err = readInstalledSSH(marker)
 		if err != nil {
 			return "", nil, err
 		}
-		target = filepath.Join(ownerDir, ".ssh", "config")
-	}
-	if !install {
-		state, err := readInstalledSSH(marker)
-		if err != nil {
-			return "", nil, err
+		if active != nil {
+			if state.Profile != c.profileName {
+				return "", nil, nil
+			}
+			body, err := readSSHConfig(state.Target)
+			if errors.Is(err, os.ErrNotExist) {
+				return "", nil, nil
+			}
+			if err != nil || !bytes.Contains(body, []byte(sshInclude(generated))) {
+				return "", nil, err
+			}
 		}
 		if state.Profile != "" && state.Profile != c.profileName {
 			return "", nil, fmt.Errorf("OpenSSH Include belongs to profile %q; use ssh-config sync --install to switch profiles", state.Profile)
@@ -152,21 +186,13 @@ func (c *client) syncSSHAliases(ctx context.Context, install bool, target string
 		target = state.Target
 	}
 	result, err := c.writeSSHAliases(ctx, pinned, dir, generated)
-	if err != nil {
-		return "", nil, err
+	if err == nil && install {
+		err = installSSHInclude(ctx, target, generated)
 	}
-	if install {
-		if err := installSSHInclude(ctx, target, generated); err != nil {
-			return "", nil, err
-		}
+	if err == nil && target != "" && (install || state.OriginPin == "") {
+		err = writePrivateJSON(marker, installedSSH{Profile: c.profileName, Target: target, OriginPin: managedSSHOriginPin(pinned.origin)})
 	}
-	if target != "" {
-		state := installedSSH{Profile: c.profileName, Target: target, OriginPin: managedSSHOriginPin(pinned.origin)}
-		if err := writeInstalledSSH(marker, state); err != nil {
-			return "", nil, err
-		}
-	}
-	return generated, result, nil
+	return generated, result, err
 }
 
 type installedSSH struct {
@@ -177,14 +203,14 @@ type installedSSH struct {
 
 func readInstalledSSH(marker string) (installedSSH, error) {
 	var state installedSSH
-	raw, err := readPrivate(marker, 16<<10)
+	err := readPrivateJSON(marker, 16<<10, &state)
 	if errors.Is(err, os.ErrNotExist) {
 		return state, nil
 	}
 	if err != nil {
 		return state, err
 	}
-	if json.Unmarshal(raw, &state) != nil || !profileNamePattern.MatchString(state.Profile) || !filepath.IsAbs(state.Target) {
+	if !profileNamePattern.MatchString(state.Profile) || !filepath.IsAbs(state.Target) {
 		return installedSSH{}, errors.New("invalid installed SSH configuration record")
 	}
 	return state, nil
@@ -243,67 +269,11 @@ func (c *client) refreshSSHAliases(cmd *cobra.Command) {
 	}
 }
 
-func (c *client) refreshInstalledSSHState(ctx context.Context, origin, token string) (*sshSyncResult, error) {
-	dir, err := c.localDirectory()
-	if err != nil {
-		// An explicit URL/token can be used without any local configuration.
-		return nil, nil
-	}
-	settings, err := c.readDaemonSettings()
-	if err != nil || !settings.SSHSync {
-		return nil, err
-	}
-	marker := filepath.Join(dir, "installed-ssh.json")
-	state, err := readInstalledSSH(marker)
-	if err != nil || state.Profile != c.profileName {
-		return nil, err
-	}
-	lock, err := sshFileLock(ctx, filepath.Join(dir, ".ssh-config.lock"))
-	if err != nil {
-		return nil, err
-	}
-	defer lock.Close()
-	state, err = readInstalledSSH(marker)
-	if err != nil || state.Profile != c.profileName {
-		return nil, err
-	}
-	generated := filepath.Join(dir, "managed-ssh.conf")
-	target, err := readSSHConfig(state.Target)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil || !strings.Contains(string(target), sshInclude(generated)) {
-		return nil, err
-	}
-	pinned, err := c.pinnedClient()
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if pinned.origin != origin || token != "" && pinned.token != token {
-		return nil, nil
-	}
-	if !state.matchesOrigin(pinned.origin) {
-		return nil, errManagedSSHOrigin
-	}
-	result, err := c.writeSSHAliases(ctx, pinned, dir, generated)
-	if err != nil || state.OriginPin != "" {
-		return result, err
-	}
-	state.OriginPin = managedSSHOriginPin(pinned.origin)
-	return result, writeInstalledSSH(marker, state)
-}
-
 func managedSSHConfig(binary, dir, profile, origin, identity string, aliases []sshAlias) (string, error) {
 	for _, value := range []string{binary, dir, identity} {
 		if !filepath.IsAbs(value) || strings.ContainsAny(value, "\r\n\x00") || strings.Contains(value, "${") {
 			return "", errors.New("OpenSSH integration requires absolute paths without newlines or environment substitutions")
 		}
-	}
-	if !profileNamePattern.MatchString(profile) {
-		return "", errors.New("invalid profile name")
 	}
 	exec := openSSHCommandWord(binary) + " --config-dir " + openSSHCommandWord(dir) + " --profile " + profile
 	originFlag := " --origin-sha256 " + managedSSHOriginPin(origin)
@@ -360,36 +330,40 @@ func installSSHInclude(ctx context.Context, target, include string) error {
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return err
 	}
-	info, err := os.Lstat(parent)
-	if err != nil {
+	if err := protectedLocalPath(parent, os.ModeDir, 0022); err != nil {
 		return err
-	}
-	if !info.IsDir() || info.Mode().Perm()&0o022 != 0 || !ownsSSHConfig(info) {
-		return errors.New("OpenSSH config directory must be owned by the current user and protected from other writers")
 	}
 	lock, err := sshFileLock(ctx, target+".sandboxctl.lock")
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	raw, err := readSSHConfig(target)
-	existed := err == nil
+	return installConfigLines(target, sshInclude(include), true)
+}
+
+// An SSH Include must precede the user's Host entries. Shell startup hooks
+// follow the user's existing initialization.
+func installConfigLines(path, lines string, prepend bool) error {
+	raw, err := readSSHConfig(path)
+	exists := err == nil
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	prefix := sshInclude(include)
-	if strings.Contains(string(raw), prefix) {
+	if bytes.Contains(raw, []byte(lines)) {
 		return nil
 	}
-	return writePrivateChecked(target, append([]byte(prefix), raw...), func() error {
-		current, err := readSSHConfig(target)
-		if !existed && errors.Is(err, os.ErrNotExist) {
+	var updated []byte
+	if prepend {
+		updated = append([]byte(lines), raw...)
+	} else {
+		updated = append(append(raw, '\n'), lines...)
+	}
+	return writePrivateChecked(path, updated, func() error {
+		current, err := readSSHConfig(path)
+		if !exists && errors.Is(err, os.ErrNotExist) || exists && err == nil && bytes.Equal(current, raw) {
 			return nil
 		}
-		if err != nil || !existed || !bytes.Equal(current, raw) {
-			return errors.New("OpenSSH config changed while installing aliases; rerun sandboxctl ssh-config sync --install")
-		}
-		return nil
+		return fmt.Errorf("%s changed during installation; rerun the configuration command", path)
 	})
 }
 
@@ -406,12 +380,19 @@ func readSSHConfig(path string) ([]byte, error) {
 	return readProtected(path, 1<<20, 0o022, true)
 }
 
-func (c *client) managedSSHProxy() *cobra.Command {
+func (c *client) managedAliasCommand(proxy bool) *cobra.Command {
+	use, help, count := "managed-ssh-host-key MACHINE", "Read a host pin for an installed OpenSSH alias", 1
+	if proxy {
+		use, help, count = "managed-ssh-proxy MACHINE ALIAS", "Proxy an installed OpenSSH alias", 2
+	}
 	var expectedOrigin string
-	cmd := sub("managed-ssh-proxy MACHINE ALIAS", "Proxy an installed OpenSSH alias", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
+	cmd := sub(use, help, cobra.ExactArgs(count), func(cmd *cobra.Command, args []string) error {
 		pinned, err := c.pinnedManagedSSHClient(expectedOrigin)
 		if err != nil {
 			return err
+		}
+		if !proxy {
+			return pinned.printSSHHostKey(cmd, args[0], true)
 		}
 		verify, cancel := context.WithTimeout(cmd.Context(), 15*time.Second)
 		defer cancel()
@@ -423,23 +404,6 @@ func (c *client) managedSSHProxy() *cobra.Command {
 			return err
 		}
 		return pinned.proxySSH(cmd, args[0], managedSSHIdentity(filepath.Join(profile, "ssh")))
-	})
-	cmd.Flags().StringVar(&expectedOrigin, "origin-sha256", "", "Saved Platform origin fingerprint")
-	cmd.Hidden = true
-	return cmd
-}
-
-func (c *client) managedSSHHostKey() *cobra.Command {
-	var expectedOrigin string
-	cmd := sub("managed-ssh-host-key MACHINE", "Read a host pin for an installed OpenSSH alias", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
-		pinned, err := c.pinnedManagedSSHClient(expectedOrigin)
-		if err != nil {
-			return err
-		}
-		if !safeMachineID.MatchString(args[0]) {
-			return errors.New("invalid machine ID")
-		}
-		return pinned.printSSHHostKey(cmd, args[0], true)
 	})
 	cmd.Flags().StringVar(&expectedOrigin, "origin-sha256", "", "Saved Platform origin fingerprint")
 	cmd.Hidden = true
