@@ -104,3 +104,54 @@ func (e *Engine) followOperation(ctx context.Context, id string) error {
 		}
 	}
 }
+
+type delayedForkRuntime struct {
+	*forkRuntime
+	dispatches    []rt.ForkSubmission
+	evidenceReads int
+}
+
+func (w *delayedForkRuntime) SubmitFork(ctx context.Context, request rt.ForkSubmission) (rt.OperationReceipt, error) {
+	w.dispatches = append(w.dispatches, request)
+	if len(w.dispatches) < 3 {
+		return rt.OperationReceipt{}, rt.ErrUnavailable
+	}
+	_, err := w.forkRuntime.SubmitFork(ctx, request)
+	w.forkReceipt.Phase, w.forkReceipt.Fork.Stage = "COMPLETED", "complete"
+	w.forkReceipt.Fork.Children[1].Phase = "COMPLETED"
+	return rt.OperationReceipt{}, err
+}
+
+func (w *delayedForkRuntime) ForkEvidence(ctx context.Context, query rt.ForkEvidenceQuery) (rt.ForkEvidencePage, error) {
+	page, err := w.forkRuntime.ForkEvidence(ctx, query)
+	w.evidenceReads++
+	if w.evidenceReads < 3 {
+		page.Children = page.Children[:1]
+	}
+	return page, err
+}
+
+func TestForkRetriesDeliveryAndEvidenceWithoutAnotherRevision(t *testing.T) {
+	ctx := t.Context()
+	engine, original, request := nativeForkFixture(t, ctx)
+	worker := &delayedForkRuntime{forkRuntime: original}
+	engine.runtimes = rt.NewResolver(engine.OfficialRuntime(), map[rt.BundleRoute]rt.Adapter{worker.route: worker})
+	op, _, err := engine.DB.Accept(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.followOperation(ctx, op.ID); err != nil {
+		t.Fatal(err)
+	}
+	engine.workers.Wait()
+	op, err = engine.DB.GetOperation(ctx, op.ID)
+	if err != nil || op.State != registry.Succeeded || !op.SourceLockReleased || len(worker.dispatches) != 3 ||
+		worker.evidenceReads != 3 || worker.forkReceipt.Revision != 1 || op.Children[0].State != "ready" || op.Children[1].State != "ready" {
+		t.Fatalf("state=%s, dispatches=%d, evidence reads=%d, receipt revision=%d, err=%v", op.State, len(worker.dispatches), worker.evidenceReads, worker.forkReceipt.Revision, err)
+	}
+	for _, attempt := range worker.dispatches {
+		if attempt.OperationID != op.ID || string(JSON(attempt)) != string(JSON(worker.dispatches[0])) {
+			t.Fatalf("changed durable submission: %+v", attempt)
+		}
+	}
+}

@@ -220,7 +220,7 @@ func (j *Job) submitNativeFork(ctx context.Context, control rt.NativeForkControl
 			return j.fail(ctx, refusal)
 		}
 	}
-	return j.recordForkProgress(ctx, registry.TransitionRequest{State: registry.Observing, Stage: "worker_fork", Effect: registry.EffectUnknown})
+	return j.awaitSubmission(ctx, "worker_fork", err)
 }
 
 func (j *Job) reconcileNativeFork(ctx context.Context, control rt.NativeForkControl) error {
@@ -501,7 +501,7 @@ func (j *Job) confirmForkChildren(ctx context.Context, control rt.NativeForkCont
 			failed++
 		}
 	}
-	var conflict error
+	var conflict, proofUnavailable error
 	managedRevisionChecked := false
 	for ordinal, child := range j.Op.Children {
 		if child.State != "pending" {
@@ -527,6 +527,7 @@ func (j *Job) confirmForkChildren(ctx context.Context, control rt.NativeForkCont
 		case "COMPLETED":
 			verified := evidence[ordinal]
 			if errors.Is(verified.err, rt.ErrUnavailable) {
+				proofUnavailable = verified.err
 				continue
 			}
 			if verified.err != nil {
@@ -549,7 +550,9 @@ func (j *Job) confirmForkChildren(ctx context.Context, control rt.NativeForkCont
 					managedRevisionChecked = true
 				}
 				if err := j.completeAgentForkChild(ctx, verified.binding, ref); err != nil {
-					if !errors.Is(err, rt.ErrUnavailable) {
+					if errors.Is(err, rt.ErrUnavailable) {
+						proofUnavailable = err
+					} else {
 						conflict = err
 					}
 					continue
@@ -606,11 +609,14 @@ func (j *Job) confirmForkChildren(ctx context.Context, control rt.NativeForkCont
 		return j.fail(ctx, conflict)
 	}
 	if receipt.Phase != "COMPLETED" || ready+failed != len(j.Op.Children) {
-		err := j.recordForkProgress(ctx, step)
-		if receipt.Phase == "NEW" {
-			return j.awaitNativeRevision(ctx, receipt, err)
+		if err := j.recordForkProgress(ctx, step); err != nil {
+			return err
 		}
-		return err
+		if receipt.Phase == "NEW" {
+			return j.awaitNativeRevision(ctx, receipt, nil)
+		}
+		// A completed receipt has no later revision to wake a missing child proof.
+		return proofUnavailable
 	}
 	if ready == 0 {
 		j.Intent.Fork.setUnpublishedEffect(&step)
