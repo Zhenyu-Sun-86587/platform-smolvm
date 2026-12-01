@@ -155,11 +155,8 @@ func (j *Job) driveManagedAutomationCheckpoint(ctx context.Context, control rt.S
 			return j.fail(ctx, &Failure{"STATE_CONFLICT", "managed Automation capture requires a running source"})
 		}
 		request, err := j.prepareStatePoint(ctx, control, rt.VMSnapshot)
-		if errors.Is(err, rt.ErrUnavailable) {
-			return err
-		}
 		if err != nil {
-			return j.fail(ctx, err)
+			return j.workerFailure(ctx, err)
 		}
 		j.Intent.ManagedSnapshot = &managedAutomationCapture{OperationID: j.Op.ID, CaptureID: request.Parameters.CaptureID,
 			Source: *j.Intent.SourceTaskBinding, Execution: j.Binding.ExecutionRef()}
@@ -235,28 +232,17 @@ func (j *Job) driveManagedAutomationCheckpoint(ctx context.Context, control rt.S
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "managed StatePoint dispatch intent changed"})
 	}
 	receipt, err = control.SubmitStatePoint(ctx, *request)
-	if err == nil {
-		return j.confirmManagedCheckpoint(ctx, control, receipt)
+	receipt, refused, err := submittedReceipt(ctx, control, j.Op.ID, receipt, err, capabilityRefusal(err, statePointRefusal(err)))
+	if refused {
+		if j.Intent.SnapshotCancelRequested {
+			return j.cancelManagedCheckpoint(ctx)
+		}
+		return j.failUnsubmittedManagedCheckpoint(ctx, err)
 	}
-	var capability *rt.CapabilityError
-	refusal := statePointRefusal(err)
-	if refusal == nil && errors.As(err, &capability) {
-		refusal = capability
-	}
-	if refusal == nil {
+	if err != nil {
 		return err
 	}
-	prior, queryErr := control.QueryOperation(ctx, j.Op.ID)
-	if queryErr == nil {
-		return j.confirmManagedCheckpoint(ctx, control, prior)
-	}
-	if !launchReceiptMissing(queryErr) {
-		return queryErr
-	}
-	if j.Intent.SnapshotCancelRequested {
-		return j.cancelManagedCheckpoint(ctx)
-	}
-	return j.failUnsubmittedManagedCheckpoint(ctx, refusal)
+	return j.confirmManagedCheckpoint(ctx, control, receipt)
 }
 
 func validManagedCheckpointRequest(gate *managedAutomationCapture, request *rt.StatePointSubmission) bool {

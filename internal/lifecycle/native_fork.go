@@ -45,19 +45,6 @@ func (intent *nativeForkIntent) setUnpublishedEffect(step *registry.TransitionRe
 	}
 }
 
-func observedForkCapabilities(inventory rt.NativeInventory) map[string]rt.Capability {
-	result := map[string]rt.Capability{}
-	for _, kind := range []string{rt.IndependentFork, rt.ForkBatch} {
-		if inventory.ForkEligible(kind) {
-			capability := rt.FullStateOperationCapability(kind)
-			c := inventory.Capabilities[capability]
-			c.MemoryFork = inventory.MemoryFork
-			result[capability] = c
-		}
-	}
-	return result
-}
-
 func (e *Engine) NativeForkCapability(b registry.Binding, kind string) rt.Capability {
 	name := rt.FullStateOperationCapability(kind)
 	unknown := rt.FullStateCapabilities(false)[name]
@@ -119,16 +106,14 @@ func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
 	}
 	ref := j.Binding.ExecutionRef()
 	inventory, err := control.NativeInventory(ctx, ref)
-	if errors.Is(err, rt.ErrUnavailable) {
-		return err
-	}
 	if err != nil {
-		return j.fail(ctx, err)
+		return j.workerFailure(ctx, err)
 	}
-	if inventory.Execution.ExecutionRef != ref || !inventory.ForkEligible(j.Op.Kind) {
+	evidence := inventory.ForkEvidence()
+	if inventory.Execution.ExecutionRef != ref || !evidence.Capabilities[rt.FullStateOperationCapability(j.Op.Kind)].Supported {
 		return j.fail(ctx, rt.FullStateUnavailable(j.Op.Kind, false))
 	}
-	if err := j.DB.VerifyForkPlacementStorage(ctx, j.Op.ID, len(j.Op.Children), inventory.ForkStorage()); err != nil {
+	if err := j.DB.VerifyForkPlacementStorage(ctx, j.Op.ID, len(j.Op.Children), evidence.Storage); err != nil {
 		return j.fail(ctx, err)
 	}
 	request := rt.ForkSubmission{OperationID: j.Op.ID, Expected: ref, Kind: j.Op.Kind}
@@ -166,7 +151,7 @@ func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
 	request.RequestDigest = nativeForkDigest(request)
 	j.Intent.Fork = &nativeForkIntent{
 		RequestedMemoryBackend: requested, SelectedMemoryBackend: selected, MemoryProfile: inventory.MemoryFork.Profile,
-		Submission: request, SourceDisks: inventory.ForkDisks(), SourceDisposition: registry.SourceDisposition(inventory.Inventory.SourceDisposition),
+		Submission: request, SourceDisks: evidence.Disks, SourceDisposition: registry.SourceDisposition(inventory.Inventory.SourceDisposition),
 	}
 	j.Intent.SourceTaskBinding = GuestBinding(j.Binding)
 	if input.ManagedAgentSessions || input.ManagedAutomations {
@@ -199,28 +184,18 @@ func (j *Job) submitNativeFork(ctx context.Context, control rt.NativeForkControl
 		return j.confirmNativeFork(ctx, control, *prior)
 	}
 	receipt, err := control.SubmitFork(ctx, j.Intent.Fork.Submission)
-	if err == nil {
-		return j.confirmNativeFork(ctx, control, receipt)
-	}
-	refusal := nativeRefusal(err)
-	var capability *rt.CapabilityError
-	if refusal != nil || errors.As(err, &capability) {
-		observed, queryErr := control.QueryOperation(ctx, j.Op.ID)
-		if queryErr == nil {
-			return j.confirmNativeFork(ctx, control, observed)
+	receipt, refused, reconciled := submittedReceipt(ctx, control, j.Op.ID, receipt, err, capabilityRefusal(err, nativeRefusal(err)))
+	if refused {
+		if cleanup := j.finishAgentForkSource(ctx); cleanup != nil {
+			return cleanup
 		}
-		if launchReceiptMissing(queryErr) {
-			if refusal == nil {
-				refusal = capability
-			}
-			if err := j.finishAgentForkSource(ctx); err != nil {
-				return err
-			}
-			j.Written = false
-			return j.fail(ctx, refusal)
-		}
+		j.Written = false
+		return j.fail(ctx, reconciled)
 	}
-	return j.awaitSubmission(ctx, "worker_fork", err)
+	if reconciled != nil {
+		return j.awaitSubmission(ctx, "worker_fork", err)
+	}
+	return j.confirmNativeFork(ctx, control, receipt)
 }
 
 func (j *Job) reconcileNativeFork(ctx context.Context, control rt.NativeForkControl) error {
@@ -244,11 +219,8 @@ func (j *Job) reconcileNativeFork(ctx context.Context, control rt.NativeForkCont
 		}
 		return j.submitNativeFork(ctx, control)
 	}
-	if errors.Is(err, rt.ErrUnavailable) {
-		return err
-	}
 	if err != nil {
-		return j.fail(ctx, err)
+		return j.workerFailure(ctx, err)
 	}
 	if intent.RetryRequested {
 		return j.reconcileForkRetry(ctx, control, receipt)
@@ -716,28 +688,17 @@ func (j *Job) readForkChildren(ctx context.Context, control rt.NativeForkControl
 }
 
 func (j *Job) readForkChild(ctx context.Context, child registry.OperationChild, receipt rt.ForkChildReceipt, proof *rt.LaunchObservation) forkChildEvidence {
-	if receipt.IncarnationID == nil || *receipt.IncarnationID == "" || *receipt.IncarnationID == j.Intent.Fork.Submission.Expected.IncarnationID {
-		return forkChildEvidence{err: &Failure{"RECOVERY_REQUIRED", "Worker child has no independent incarnation"}}
-	}
 	binding, err := j.DB.GetBinding(ctx, child.BindingID)
 	if err != nil {
 		return forkChildEvidence{err: err}
 	}
-	ref := rt.ExecutionRef{InstanceID: receipt.InstanceID, IncarnationID: *receipt.IncarnationID, ExecutionEpoch: receipt.ExecutionEpoch}
-	if binding.RuntimeName != receipt.Name || binding.BundleRoute().Key() != j.Op.BundleRoute().Key() {
-		return forkChildEvidence{err: &Failure{"RECOVERY_REQUIRED", "registered child differs from its Worker receipt"}}
+	if binding.BundleRoute().Key() != j.Op.BundleRoute().Key() {
+		return forkChildEvidence{err: registry.ErrStaleObservation}
 	}
-	if proof == nil {
-		return forkChildEvidence{err: rt.ErrUnavailable}
+	x, disks, err := forkChildObservation(binding, j.Intent.Fork.Submission.Expected, receipt, proof)
+	if err != nil {
+		return forkChildEvidence{err: err}
 	}
-	inventory := proof.VerifiedInventory()
-	disks := inventory.ForkDisks()
-	if inventory.Execution.RouteID != "deep" || !validRunningInventory(inventory, ref, binding.RuntimeBundleID) || disks == nil {
-		return forkChildEvidence{err: &Failure{"RECOVERY_REQUIRED", "child has no verified live inventory with independent block writers"}}
-	}
-	x := runningNativeObservation(binding, ref, inventory)
-	x.Native.ForkCapabilities = observedForkCapabilities(inventory)
-	x.Native.ForkStorage = inventory.ForkStorage()
 	result := forkChildEvidence{
 		binding: binding,
 		change:  registry.ForkChildTransition{Ordinal: child.Ordinal, State: "ready", Observation: &x, ResourceProof: disks},
@@ -749,12 +710,33 @@ func (j *Job) readForkChild(ctx context.Context, child registry.OperationChild, 
 		result.err = &Failure{"RECOVERY_REQUIRED", "child product volumes have no matching Worker receipt"}
 		return result
 	}
-	products, err := j.observeRestoredVolumes(ctx, inventory, proof.VolumeMap, proof.ProductAttachments)
+	products, err := j.observeRestoredVolumes(ctx, proof.VerifiedInventory(), proof.VolumeMap, proof.ProductAttachments)
 	result.err = err
 	if err == nil {
 		result.projection = &forkVolumeProjection{child: child, attachments: proof.ProductAttachments, volumes: products}
 	}
 	return result
+}
+
+// Only the Worker can attest a live child. All publication paths consume the
+// same incarnation, block writers, native capabilities and process identity.
+func forkChildObservation(binding registry.Binding, source rt.ExecutionRef, child rt.ForkChildReceipt, proof *rt.LaunchObservation) (registry.Observation, []rt.ForkDiskEvidence, error) {
+	var none registry.Observation
+	if child.Name != binding.RuntimeName || child.IncarnationID == nil || *child.IncarnationID == "" || *child.IncarnationID == source.IncarnationID {
+		return none, nil, &Failure{"RECOVERY_REQUIRED", "Worker child differs from the independent execution intent"}
+	}
+	if proof == nil {
+		return none, nil, rt.ErrUnavailable
+	}
+	ref := rt.ExecutionRef{InstanceID: child.InstanceID, IncarnationID: *child.IncarnationID, ExecutionEpoch: child.ExecutionEpoch}
+	inv := proof.VerifiedInventory()
+	evidence := inv.ForkEvidence()
+	disks := evidence.Disks
+	if inv.Execution.RouteID != "deep" || !validRunningInventory(inv, ref, binding.RuntimeBundleID) || disks == nil {
+		return none, nil, &Failure{"RECOVERY_REQUIRED", "child has no verified live inventory with independent block writers"}
+	}
+	x := runningForkObservation(binding, ref, inv, evidence)
+	return x, disks, nil
 }
 
 // Verify all available evidence before any managed child disposition or

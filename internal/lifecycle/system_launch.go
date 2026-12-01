@@ -205,28 +205,20 @@ func (j *Job) submitSystemLaunch(ctx context.Context, launcher rt.NativeLauncher
 		return j.confirmSystemLaunch(ctx, launcher, *prior)
 	}
 	receipt, err := j.submitBootEnvironment(ctx, launcher)
-	if err == nil {
-		return j.confirmSystemLaunch(ctx, launcher, receipt)
-	}
-	// A local capability check never sends the mutation. A Worker refusal
-	// can be terminal only when the durable operation is absent as well.
-	refusal := nativeRefusal(err)
-	var capability *rt.CapabilityError
+	refusal := capabilityRefusal(err, nativeRefusal(err))
 	var expired *Failure
-	if refusal != nil || errors.As(err, &capability) || errors.As(err, &expired) {
-		known, queryErr := launcher.QueryOperation(ctx, j.Op.ID)
-		if queryErr == nil {
-			return j.confirmSystemLaunch(ctx, launcher, known)
-		}
-		if launchReceiptMissing(queryErr) {
-			if refusal == nil {
-				refusal = err
-			}
-			j.Written = false
-			return j.fail(ctx, refusal)
-		}
+	if errors.As(err, &expired) {
+		refusal = err
 	}
-	return j.awaitSubmission(ctx, "worker_launch", err)
+	receipt, refused, reconciled := submittedReceipt(ctx, launcher, j.Op.ID, receipt, err, refusal)
+	if refused {
+		j.Written = false
+		return j.fail(ctx, reconciled)
+	}
+	if reconciled != nil {
+		return j.awaitSubmission(ctx, "worker_launch", err)
+	}
+	return j.confirmSystemLaunch(ctx, launcher, receipt)
 }
 
 func (j *Job) reconcileSystemLaunch(ctx context.Context, launcher rt.NativeLauncher) error {
@@ -242,11 +234,8 @@ func (j *Job) reconcileSystemLaunch(ctx context.Context, launcher rt.NativeLaunc
 		// to finish while this retry reaches the Worker.
 		return j.submitSystemLaunch(ctx, launcher)
 	}
-	if errors.Is(err, rt.ErrUnavailable) {
-		return err
-	}
 	if err != nil {
-		return j.fail(ctx, err)
+		return j.workerFailure(ctx, err)
 	}
 	if receipt.Phase == "NEW" && j.Intent.BootEnvironment != nil && time.Now().UnixMilli() < j.Intent.BootEnvironment.ExpiresMS {
 		// The original launch may have survived a Serve restart while the
@@ -305,12 +294,9 @@ func (j *Job) promoteSystemExecution(ctx context.Context, launcher rt.NativeLaun
 		result["boot_environment_revision"] = attempt.Revision
 	}
 	ref := *receipt.Execution
-	inventory, err := completedLaunchInventory(ctx, launcher, j.Binding.RuntimeName, receipt, ref)
-	if errors.Is(err, rt.ErrUnavailable) {
-		return err
-	}
+	inventory, err := completedLaunchInventory(ctx, launcher, receipt, ref)
 	if err != nil {
-		return j.fail(ctx, err)
+		return j.workerFailure(ctx, err)
 	}
 	if !validRunningInventory(inventory, ref, j.Binding.RuntimeBundleID) ||
 		!slices.ContainsFunc(inventory.Inventory.Devices, func(device rt.NativeDevice) bool { return device.VirtioType == 2 }) {
@@ -333,19 +319,12 @@ func (j *Job) promoteSystemExecution(ctx context.Context, launcher rt.NativeLaun
 	})
 }
 
-func completedLaunchInventory(ctx context.Context, launcher rt.NativeControl, name string, receipt rt.OperationReceipt, ref rt.ExecutionRef) (rt.NativeInventory, error) {
+func completedLaunchInventory(ctx context.Context, launcher rt.NativeControl, receipt rt.OperationReceipt, ref rt.ExecutionRef) (rt.NativeInventory, error) {
 	if proof := receipt.LaunchObservation; proof != nil {
 		if proof.Execution.LastOperationID != receipt.OperationID || proof.Execution.RouteID != "deep" {
 			return rt.NativeInventory{}, &Failure{"RECOVERY_REQUIRED", "Worker launch evidence belongs to another operation"}
 		}
 		return proof.VerifiedInventory(), nil
-	}
-	registered, err := launcher.DiscoverExecution(ctx, name)
-	if err != nil {
-		return rt.NativeInventory{}, err
-	}
-	if registered != ref {
-		return rt.NativeInventory{}, &Failure{"RECOVERY_REQUIRED", "registered execution differs from the Worker launch completion"}
 	}
 	return launcher.NativeInventory(ctx, ref)
 }

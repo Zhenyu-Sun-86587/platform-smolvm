@@ -15,12 +15,21 @@ func TestForkStorageUsesCompleteWritableInventory(t *testing.T) {
 	if err := json.Unmarshal(raw, &inventory); err != nil {
 		t.Fatal(err)
 	}
-	proof := inventory.ForkStorage()
+	proof := inventory.ForkEvidence().Storage
 	if proof == nil || proof.WritableBytes != 1024 || proof.HostBootID != "boot" || proof.Execution != inventory.Execution.ExecutionRef {
 		t.Fatalf("writable capacity proof = %+v", proof)
 	}
 	inventory.Inventory.Devices[1].Block.CapacityBytes = 0
-	if got := inventory.ForkStorage(); got != nil {
+	if got := inventory.ForkEvidence().Storage; got != nil {
 		t.Fatalf("incomplete inventory proved capacity: %+v", got)
+	}
+}
+
+func TestMalformedForkWritersRevokePreviouslyPublishedCapabilities(t *testing.T) {
+	var inv NativeInventory
+	inv.Inventory.Devices = []NativeDevice{{VirtioType: 2}}
+	evidence := inv.ForkEvidence()
+	if evidence.Capabilities == nil || len(evidence.Capabilities) != 0 || evidence.Disks != nil || evidence.Storage != nil {
+		t.Fatalf("malformed writer set did not explicitly revoke fork evidence: %+v", evidence)
 	}
 }

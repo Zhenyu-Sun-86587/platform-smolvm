@@ -30,6 +30,14 @@ func validRunningInventory(inv rt.NativeInventory, ref rt.ExecutionRef, bundle s
 }
 
 func runningNativeObservation(b registry.Binding, ref rt.ExecutionRef, inv rt.NativeInventory) registry.Observation {
+	evidence := inv.ForkEvidence()
+	if evidence.Storage == nil {
+		evidence.Capabilities = nil
+	}
+	return runningForkObservation(b, ref, inv, evidence)
+}
+
+func runningForkObservation(b registry.Binding, ref rt.ExecutionRef, inv rt.NativeInventory, evidence rt.ForkInventory) registry.Observation {
 	profile := ""
 	if inv.ManagedStandby() {
 		profile = b.RuntimeBundleID + "/" + inv.Inventory.Protocol
@@ -37,10 +45,7 @@ func runningNativeObservation(b registry.Binding, ref rt.ExecutionRef, inv rt.Na
 	vm := inv.Execution
 	obs := nativeObservation(b, ref, registry.PowerRunning, profile)
 	obs.RuntimeIdentity = JSON(rt.Identity{BootID: JSON(vm.HostBootID), PID: JSON(vm.PID), StartTime: JSON(vm.PIDStartTime)})
-	if storage := inv.ForkStorage(); storage != nil {
-		obs.Native.ForkCapabilities = observedForkCapabilities(inv)
-		obs.Native.ForkStorage = storage
-	}
+	obs.Native.ForkCapabilities, obs.Native.ForkStorage = evidence.Capabilities, evidence.Storage
 	return obs
 }
 
@@ -53,12 +58,16 @@ func stoppedNativeObservation(b registry.Binding, ref rt.ExecutionRef) registry.
 }
 
 func (j *Job) failRouteError(ctx context.Context, written bool, err error) error {
-	if j.Op.State == registry.Queued {
-		if stageErr := j.Stage(ctx, "preflight", ""); stageErr != nil {
-			return stageErr
-		}
-	}
 	j.Written = written
+	return j.failBeforeDispatch(ctx, err)
+}
+
+// A disconnected Worker can still own its accepted operation. Leave it
+// resumable until the same route can return a definitive receipt.
+func (j *Job) workerFailure(ctx context.Context, err error) error {
+	if errors.Is(err, rt.ErrUnavailable) {
+		return err
+	}
 	return j.fail(ctx, err)
 }
 
@@ -152,8 +161,8 @@ func (e *Engine) observeNativePower(ctx context.Context, binding registry.Bindin
 	}
 	observation := nativeObservation(binding, ref, power, profile)
 	observation.Native.StopBarrier = &inventory.Inventory.StopBarrier
-	observation.Native.ForkCapabilities = observedForkCapabilities(inventory)
-	observation.Native.ForkStorage = inventory.ForkStorage()
+	evidence := inventory.ForkEvidence()
+	observation.Native.ForkCapabilities, observation.Native.ForkStorage = evidence.Capabilities, evidence.Storage
 	at := time.Now()
 	observation.ObservedAt = &at
 	observation.FreshFor = time.Duration(e.Config.Lifecycle.StatusStale) * time.Second
@@ -212,29 +221,41 @@ func (j *Job) nativePowerRequest(ctx context.Context, control rt.NativeControl, 
 	return request, nil
 }
 
+// A Worker refusal settles a submission only when its exact journal entry is
+// absent. If the reply was lost, the journal owns the result.
+func submittedReceipt(ctx context.Context, control rt.NativeControl, id string, receipt rt.OperationReceipt, sendErr, refusal error) (rt.OperationReceipt, bool, error) {
+	if sendErr == nil || refusal == nil {
+		return receipt, false, sendErr
+	}
+	known, err := control.QueryOperation(ctx, id)
+	if launchReceiptMissing(err) {
+		return receipt, true, refusal
+	}
+	return known, false, err
+}
+
+func capabilityRefusal(err, refusal error) error {
+	var capability *rt.CapabilityError
+	if refusal == nil && errors.As(err, &capability) {
+		return capability
+	}
+	return refusal
+}
+
 func (j *Job) submitNative(ctx context.Context, control rt.NativeControl, workerOperation string) error {
 	request := *j.Intent.Native
 	receipt, err := control.SubmitNative(ctx, request)
+	refusal := nativeRefusal(err)
+	if request.Kind != "stop" && refusal != nil {
+		return refusal
+	}
+	receipt, refused, err := submittedReceipt(ctx, control, request.OperationID, receipt, err, refusal)
+	if refused {
+		j.Written = false
+		return err
+	}
 	if err != nil {
-		if refusal := nativeRefusal(err); refusal != nil {
-			if request.Kind != "stop" {
-				return refusal
-			}
-			known, queryErr := control.QueryOperation(ctx, request.OperationID)
-			if queryErr == nil {
-				j.Written = true
-				return j.recordNativeReceipt(ctx, known, workerOperation)
-			}
-			if launchReceiptMissing(queryErr) {
-				j.Written = false
-				return refusal
-			}
-		}
-		// Observe the original operation after a lost response. The Worker owns
-		// an accepted transition independently of the Submit connection.
-		return j.transition(ctx, registry.TransitionRequest{
-			State: registry.Observing, Stage: j.Intent.Stage, Effect: registry.EffectUnknown,
-		})
+		return j.transition(ctx, registry.TransitionRequest{State: registry.Observing, Stage: j.Intent.Stage, Effect: registry.EffectUnknown})
 	}
 	j.Written = true
 	return j.recordNativeReceipt(ctx, receipt, workerOperation)
@@ -323,36 +344,76 @@ func statePointRefusal(err error) error {
 
 func (j *Job) reconcileNative(ctx context.Context, control rt.NativeControl) error {
 	j.Written = true
-	receipt, err := control.QueryOperation(ctx, j.Op.ID)
-	if j.Op.Kind == "stop" && launchReceiptMissing(err) {
+	id := j.Op.ID
+	selfDelete := j.Op.Kind == "delete"
+	if selfDelete {
+		id += "-stop"
+	}
+	stop := selfDelete || j.Op.Kind == "stop"
+	receipt, err := control.QueryOperation(ctx, id)
+	if stop && launchReceiptMissing(err) {
 		if j.Intent.Native == nil || j.Intent.Native.Expected != j.Binding.ExecutionRef() {
 			return j.fail(ctx, registry.ErrStaleObservation)
 		}
-		err = j.submitNative(ctx, control, j.Op.ID)
-		if err != nil && !errors.Is(err, registry.ErrOperationState) && !errors.Is(err, rt.ErrUnavailable) {
-			return j.fail(ctx, err)
+		// A Guest can revoke its delete grant while its original Stop reply is in flight.
+		var prior *rt.OperationReceipt
+		if selfDelete {
+			prior, err = j.checkGuestSubmissionFor(ctx, id, control.QueryOperation)
+			if err != nil || j.Op.Terminal() {
+				return err
+			}
 		}
+		if prior == nil {
+			err = j.submitNative(ctx, control, id)
+		} else {
+			err = j.recordNativeReceipt(ctx, *prior, id)
+		}
+	} else if err == nil {
+		err = j.recordNativeReceipt(ctx, receipt, id)
+	} else if errors.Is(err, rt.ErrUnavailable) {
 		return err
 	}
-	if err != nil {
-		if errors.Is(err, rt.ErrUnavailable) {
-			return err
+	if err == nil || errors.Is(err, registry.ErrOperationState) || stop && errors.Is(err, rt.ErrUnavailable) || selfDelete && ctx.Err() != nil {
+		return err
+	}
+	return j.fail(ctx, err)
+}
+
+func checkedPowerReceipt(r rt.OperationReceipt, request rt.NativeSubmission, bundle string) error {
+	ref, progress := request.Expected, r.Native
+	if progress == nil || !receiptMatches(r, request.OperationID, request.Kind, request.RequestDigest, bundle, ref.InstanceID, ref.ExecutionEpoch, &ref.IncarnationID) {
+		return &Failure{"RECOVERY_REQUIRED", "Worker receipt is outside the accepted execution or intent"}
+	}
+	from, to := "RUNNING", "STANDBY"
+	switch request.Kind {
+	case rt.Wake:
+		from, to = to, from
+	case "stop":
+		to = "EXITED"
+	}
+	switch r.Phase {
+	case "NEW":
+		return nil
+	case "COMPLETED":
+		mode := progress.Mode == "managed" || (request.Kind == rt.Wake && progress.Mode == "raw")
+		if mode && progress.Stage == "complete" && progress.SourceDisposition == to && r.Decision == "NONE" && (request.Kind != "stop" || r.Execution == nil) {
+			return nil
 		}
-		return j.fail(ctx, err)
+	case "ABORTED":
+		if progress.Stage == "aborted" && progress.SourceDisposition == from && r.Decision == "ABORT" {
+			return nil
+		}
 	}
-	err = j.recordNativeReceipt(ctx, receipt, j.Op.ID)
-	if err != nil && !errors.Is(err, registry.ErrOperationState) && (j.Op.Kind != "stop" || !errors.Is(err, rt.ErrUnavailable)) {
-		return j.fail(ctx, err)
-	}
-	return err
+	return &Failure{"RECOVERY_REQUIRED", "Worker did not prove the expected power disposition"}
 }
 
 func (j *Job) recordNativeReceipt(ctx context.Context, receipt rt.OperationReceipt, workerOperation string) error {
 	request := j.Intent.Native
-	if request == nil || request.Expected != j.Binding.ExecutionRef() || receipt.Native == nil ||
-		!receiptMatches(receipt, workerOperation, request.Kind, request.RequestDigest, j.Binding.RuntimeBundleID,
-			request.Expected.InstanceID, request.Expected.ExecutionEpoch, &request.Expected.IncarnationID) {
+	if request == nil || request.Expected != j.Binding.ExecutionRef() || request.OperationID != workerOperation {
 		return &Failure{"RECOVERY_REQUIRED", "Worker receipt is outside the accepted execution or intent"}
+	}
+	if err := checkedPowerReceipt(receipt, *request, j.Binding.RuntimeBundleID); err != nil {
+		return err
 	}
 	progress := receipt.Native
 	disposition := registry.SourceDisposition(progress.SourceDisposition)
@@ -371,32 +432,16 @@ func (j *Job) recordNativeReceipt(ctx context.Context, receipt rt.OperationRecei
 		if request.Kind == "stop" {
 			return j.confirmNativeStop(ctx, receipt)
 		}
-		want, power := registry.SourceStandby, registry.PowerStandby
-		if request.Kind == rt.Wake {
-			want, power = registry.SourceRunning, registry.PowerRunning
-		}
-		knownMode := progress.Mode == "managed" || (request.Kind == rt.Wake && progress.Mode == "raw")
-		if disposition != want || progress.Stage != "complete" || receipt.Decision != "NONE" || !knownMode {
-			return &Failure{"RECOVERY_REQUIRED", "Worker completion differs from the accepted power transition"}
-		}
+		power := registry.PowerState(strings.ToLower(progress.SourceDisposition))
 		observation := nativeObservation(j.Binding, request.Expected, power, j.Binding.CapabilityProfileID)
 		result.Effect, result.Observation = registry.EffectApplied, &observation
 		result.Result = JSON(map[string]any{
 			"machine_id": j.Op.MachineID, "mode": progress.Mode, "execution_epoch": request.Expected.ExecutionEpoch,
 		})
 		return j.Done(ctx, result)
-	case "ABORTED":
-		want := registry.SourceRunning
-		if request.Kind == rt.Wake {
-			want = registry.SourceStandby
-		}
-		if progress.Stage != "aborted" || receipt.Decision != "ABORT" || disposition != want {
-			return &Failure{"RECOVERY_REQUIRED", "Worker abort has no confirmed stable disposition"}
-		}
+	default: // checkedPowerReceipt verified the abort and original disposition.
 		result.Effect = registry.EffectNone
 		result.Error = JSON(map[string]string{"code": "NATIVE_OPERATION_ABORTED", "message": "Worker aborted the transition"})
 		return j.finish(ctx, registry.Failed, result)
-	default:
-		return &Failure{"RECOVERY_REQUIRED", "Worker returned an unrecognized native operation phase"}
 	}
 }

@@ -349,12 +349,8 @@ func (e *Engine) projectAutoPower(ctx context.Context, b registry.Binding, adapt
 			op.ExpectedExecutionEpoch != b.ExecutionEpoch || op.StatePoint.CaptureID != st.StatePoint || !statePointDigestValid(op.StatePoint.ManifestDigest) {
 			return registry.ErrStaleObservation
 		}
-		target, err := control.DiscoverLaunchBinding(ctx, b.RuntimeName)
-		if err != nil {
+		if err := verifyStoppedBinding(ctx, control.DiscoverLaunchBinding, b.RuntimeName, rt.LaunchBinding{InstanceID: st.Instance, ExecutionEpoch: st.Epoch}); err != nil {
 			return err
-		}
-		if target.IncarnationID != nil || target.InstanceID != st.Instance || target.ExecutionEpoch != st.Epoch {
-			return registry.ErrStaleObservation
 		}
 		x := nativeObservation(b, b.ExecutionRef(), registry.PowerHibernated, "")
 		x.ExpectedPowerState = b.PowerState
@@ -450,12 +446,8 @@ func (e *Engine) projectPressureStop(ctx context.Context, b registry.Binding, ad
 		op.Native.SourceDisposition != string(registry.SourceExited) {
 		return registry.ErrStaleObservation
 	}
-	target, err := control.DiscoverLaunchBinding(ctx, b.RuntimeName)
-	if err != nil {
+	if err := verifyStoppedBinding(ctx, control.DiscoverLaunchBinding, b.RuntimeName, rt.LaunchBinding{InstanceID: source.InstanceID, ExecutionEpoch: source.ExecutionEpoch}); err != nil {
 		return err
-	}
-	if target.IncarnationID != nil || target.InstanceID != source.InstanceID || target.ExecutionEpoch != source.ExecutionEpoch {
-		return registry.ErrStaleObservation
 	}
 	x := stoppedNativeObservation(b, source)
 	x.ExpectedPowerState = b.PowerState

@@ -73,11 +73,8 @@ func (j *Job) driveStatePoint(ctx context.Context, routeError error) error {
 			}
 		}
 		intent, err := j.prepareStatePoint(ctx, control, kind)
-		if errors.Is(err, rt.ErrUnavailable) {
-			return err
-		}
 		if err != nil {
-			return j.fail(ctx, err)
+			return j.workerFailure(ctx, err)
 		}
 		j.Intent.StatePoint = &intent
 		if err := j.Stage(ctx, "statepoint_dispatch", ""); err != nil {
@@ -92,22 +89,14 @@ func (j *Job) driveStatePoint(ctx context.Context, routeError error) error {
 	receipt, err := control.QueryOperation(ctx, j.Op.ID)
 	if launchReceiptMissing(err) {
 		receipt, err = control.SubmitStatePoint(ctx, *request)
+		var refused bool
+		sendErr := err
+		receipt, refused, err = submittedReceipt(ctx, control, j.Op.ID, receipt, err, capabilityRefusal(err, statePointRefusal(err)))
+		if refused {
+			return j.fail(ctx, err)
+		}
 		if err != nil {
-			var capability *rt.CapabilityError
-			refusal := statePointRefusal(err)
-			if refusal != nil || errors.As(err, &capability) {
-				known, queryErr := control.QueryOperation(ctx, j.Op.ID)
-				if queryErr == nil {
-					return j.confirmStatePoint(ctx, control, known)
-				}
-				if launchReceiptMissing(queryErr) {
-					if refusal == nil {
-						refusal = capability
-					}
-					return j.fail(ctx, refusal)
-				}
-			}
-			return j.awaitSubmission(ctx, "statepoint_dispatch", err)
+			return j.awaitSubmission(ctx, "statepoint_dispatch", sendErr)
 		}
 	}
 	if errors.Is(err, rt.ErrUnavailable) {
@@ -268,11 +257,8 @@ func (j *Job) confirmStatePoint(ctx context.Context, control rt.StatePointContro
 		return j.completeStatePointStop(ctx, control, *point)
 	case rt.VMRollback:
 		target, err := control.QueryOperation(ctx, point.TargetOperationID)
-		if errors.Is(err, rt.ErrUnavailable) {
-			return err
-		}
 		if err != nil {
-			return j.fail(ctx, err)
+			return j.workerFailure(ctx, err)
 		}
 		if target.Kind != "restore_target" || target.InstanceID != receipt.InstanceID || target.BundleDigest != receipt.BundleDigest ||
 			target.ExpectedExecutionEpoch != receipt.ExpectedExecutionEpoch || target.StatePoint == nil ||
@@ -446,7 +432,7 @@ func (j *Job) completeStatePointTarget(ctx context.Context, control rt.StatePoin
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "restore lacks confirmed epoch and identity activation"})
 	}
 	current := *ref
-	inventory, err := completedLaunchInventory(ctx, control, j.Binding.RuntimeName, receipt, current)
+	inventory, err := completedLaunchInventory(ctx, control, receipt, current)
 	if err != nil {
 		return err
 	}

@@ -85,7 +85,7 @@ type diskBackupWriter struct {
 
 func verifyDiskBackupLaunch(receipt *rt.DiskBackupReceipt, inventory rt.NativeInventory) ([]diskBackupWriter, error) {
 	invalid := &Failure{"RECOVERY_REQUIRED", "The verified System launch does not use every restored disk writer."}
-	if len(inventory.ForkDisks()) != len(receipt.Disks) {
+	if len(inventory.ForkEvidence().Disks) != len(receipt.Disks) {
 		return nil, invalid
 	}
 	byDevice := map[string]*rt.NativeBlock{}

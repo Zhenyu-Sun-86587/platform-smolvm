@@ -2,7 +2,6 @@ package lifecycle
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"sandbox-platform/internal/config"
 	"sandbox-platform/internal/nodeproto"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -54,15 +52,14 @@ func (e *Engine) maintainWarmPool(ctx context.Context) error {
 		AND state IN ('succeeded','failed','cancelled') AND effect IN ('none','applied'))`); err != nil {
 		return err
 	}
-	var failures error
-	type slotPlan struct {
-		name     string
-		profile  config.WarmPoolProfile
-		template registry.Template
-		route    rt.BundleRoute
+	// Plan the whole pass before touching a private execution. An undecodable
+	// active profile must never turn its golden into an apparent orphan.
+	type action struct {
+		timeout time.Duration
+		run     func(context.Context) error
 	}
-	active := make(map[string]bool, len(e.Config.WarmPool))
-	var plans []slotPlan
+	actions := make(map[string]action)
+	var order []string
 	for _, profile := range e.Config.WarmPool {
 		template, err := e.DB.GetTemplate(ctx, profile.TemplateID)
 		if err != nil {
@@ -76,52 +73,47 @@ func (e *Engine) maintainWarmPool(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		active[name] = true
-		plans = append(plans, slotPlan{name, profile, template, route})
+		order = append(order, name)
+		actions[name] = action{90 * time.Second, func(probe context.Context) error {
+			return e.warmGolden(probe, ctl.InstallationID, name, profile, template, route)
+		}}
 	}
-	for _, p := range plans {
-		probe, cancel := context.WithTimeout(ctx, 90*time.Second)
-		if err := e.warmGolden(probe, ctl.InstallationID, p.name, p.profile, p.template, p.route); err != nil {
-			failures = errors.Join(failures, fmt.Errorf("prepare warm slot %s: %w", p.name, err))
-		}
-		cancel()
-	}
-	rows, err := e.DB.ReadDB().QueryContext(ctx,
-		`SELECT name,route_json,launch_json,claimed_operation FROM warm_pool_slots WHERE claimed_operation<>? ORDER BY name`, warmSlotRetired)
+	rows, err := e.DB.ReadDB().QueryContext(ctx, `SELECT name,route_json,launch_json,claimed_operation FROM warm_pool_slots WHERE claimed_operation<>? ORDER BY name`, warmSlotRetired)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	var slots []warmDrainSlot
 	for rows.Next() {
 		var slot warmDrainSlot
 		if err := rows.Scan(&slot.name, &slot.routeJSON, &slot.launchJSON, &slot.claim); err != nil {
 			return err
 		}
-		if !active[slot.name] || slot.claim == warmSlotDraining {
-			slots = append(slots, slot)
+		_, active := actions[slot.name]
+		if !active {
+			order = append(order, slot.name)
+		}
+		if !active || slot.claim == warmSlotDraining {
+			actions[slot.name] = action{3 * time.Second, func(probe context.Context) error { return e.drainWarmSlot(probe, slot) }}
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	_ = rows.Close()
-	for _, slot := range slots {
-		if ctx.Err() != nil {
-			return errors.Join(failures, ctx.Err())
+	var failures error
+	for _, name := range order {
+		current, err := e.DB.Control(ctx)
+		if err != nil {
+			return errors.Join(failures, err)
 		}
-		call, cancel := context.WithTimeout(ctx, 3*time.Second)
-		current, err := e.DB.Control(call)
-		if err == nil && (current.Maintenance || current.ControlEpoch != ctl.ControlEpoch) {
-			cancel()
-			return failures
+		if current.Maintenance || current.ControlEpoch != ctl.ControlEpoch {
+			break
 		}
-		if err == nil {
-			err = e.drainWarmSlot(call, slot)
-		}
+		next := actions[name]
+		call, cancel := context.WithTimeout(ctx, next.timeout)
+		err = next.run(call)
 		cancel()
 		if err != nil {
-			failures = errors.Join(failures, fmt.Errorf("drain warm slot %s: %w", slot.name, err))
+			failures = errors.Join(failures, fmt.Errorf("warm slot %s: %w", name, err))
 		}
 	}
 	return failures
@@ -264,7 +256,7 @@ func retireWarmBinding(ctx context.Context, binding registry.Binding, launcher r
 	id := original + "-drain-retire"
 	expected := workerclient.Execution{InstanceID: empty.InstanceID, Epoch: empty.ExecutionEpoch}
 	args := map[string]string{"name": binding.RuntimeName}
-	digest, err := workerclient.LifecycleDigest(retireInstanceMethod, id, expected, args)
+	intent, err := retirementIntent(id, expected, binding.RuntimeName)
 	if err != nil {
 		return false, err
 	}
@@ -295,9 +287,7 @@ func retireWarmBinding(ctx context.Context, binding registry.Binding, launcher r
 	if err != nil {
 		return false, err
 	}
-	if receipt.Revision <= 0 || !receiptMatches(receipt, id, "retire_instance", digest, binding.RuntimeBundleID,
-		expected.InstanceID, expected.Epoch, nil) || receipt.Execution != nil || receipt.Decision != "NONE" ||
-		(receipt.Phase != "NEW" && receipt.Phase != "COMPLETED") {
+	if receipt.Revision <= 0 || !intent.accepts(receipt, id, binding.RuntimeBundleID) {
 		return false, registry.ErrStaleObservation
 	}
 	return receipt.Phase == "COMPLETED", nil
@@ -314,11 +304,10 @@ func drainWarmLive(ctx context.Context, launcher rt.NativeLauncher, original, bu
 		return registry.ErrStaleObservation
 	}
 	kind := "stop"
-	disposition := "EXITED"
 	if inventory.Inventory.SourceDisposition == "STANDBY" {
 		// The manual Worker Stop contract requires RUNNING. Only an exact
 		// private standby may be woken as part of this drain.
-		kind, disposition = rt.Wake, "RUNNING"
+		kind = rt.Wake
 	} else if inventory.Inventory.SourceDisposition != "RUNNING" || !inventory.Inventory.StopBarrier {
 		return rt.ErrUnsupported
 	}
@@ -327,7 +316,7 @@ func drainWarmLive(ctx context.Context, launcher rt.NativeLauncher, original, bu
 	for attempt := 0; attempt < 4; attempt++ {
 		id := original + "-drain-" + kind + "-" + strconv.Itoa(attempt)
 		in := rt.NativeSubmission{OperationID: id, Kind: kind, Expected: live}
-		in.RequestDigest = fmt.Sprintf("sha256:%x", sha256.Sum256(JSON(in)))
+		in.RequestDigest = sha256JSON(in)
 		receipt, err := launcher.QueryOperation(ctx, id)
 		if launchReceiptMissing(err) {
 			receipt, err = launcher.SubmitNative(ctx, in)
@@ -335,27 +324,13 @@ func drainWarmLive(ctx context.Context, launcher rt.NativeLauncher, original, bu
 		if err != nil {
 			return err
 		}
-		if receipt.Revision <= 0 || !receiptMatches(receipt, id, kind, in.RequestDigest, bundle,
-			live.InstanceID, live.ExecutionEpoch, &live.IncarnationID) || receipt.Native == nil ||
-			receipt.Native.Mode != "managed" {
+		if checkedPowerReceipt(receipt, in, bundle) != nil || receipt.Revision <= 0 || receipt.Native.Mode != "managed" ||
+			(receipt.Phase == "NEW" && receipt.Decision != "NONE") {
 			return registry.ErrStaleObservation
 		}
-		switch receipt.Phase {
-		case "NEW":
-			if receipt.Decision == "NONE" {
-				return nil
-			}
-		case "COMPLETED":
-			if receipt.Decision == "NONE" && receipt.Native.Stage == "complete" && receipt.Native.SourceDisposition == disposition {
-				return nil
-			}
-		case "ABORTED":
-			if receipt.Decision == "ABORT" && receipt.Native.Stage == "aborted" &&
-				receipt.Native.SourceDisposition == inventory.Inventory.SourceDisposition {
-				continue
-			}
+		if receipt.Phase != "ABORTED" {
+			return nil
 		}
-		return registry.ErrStaleObservation
 	}
 	return fmt.Errorf("%w: private golden drain %s exhausted its confirmed attempts", rt.ErrUnavailable, kind)
 }

@@ -3,17 +3,22 @@ package lifecycle
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
+	"io"
+	"net"
 	"strings"
 	"testing"
 
 	"sandbox-platform/internal/config"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/runtime/workerclient"
 )
 
 type unpublishedWarmWorker struct {
 	*warmDrainTestWorker
+	evidenceMode string
 }
 
 func (*unpublishedWarmWorker) SubmitFork(context.Context, rt.ForkSubmission) (rt.OperationReceipt, error) {
@@ -25,15 +30,30 @@ func (w *unpublishedWarmWorker) ForkEvidence(ctx context.Context, q rt.ForkEvide
 	if !q.GuestIdentity || q.Revision != r.Revision {
 		panic("unscoped evidence request")
 	}
+	page := rt.ForkEvidencePage{OperationID: r.OperationID, InstanceID: r.InstanceID, RequestDigest: r.RequestDigest, BundleDigest: r.BundleDigest, Revision: r.Revision}
+	switch w.evidenceMode {
+	case "empty_page":
+		return page, nil
+	case "tampered_identity":
+		return page, &workerclient.Fault{Code: "E_FENCE_UNPROVEN"}
+	}
 	ref := rt.ExecutionRef{InstanceID: w.binding.InstanceID, IncarnationID: *w.binding.IncarnationID, ExecutionEpoch: w.binding.ExecutionEpoch}
 	inv, err := w.NativeInventory(ctx, ref)
 	inv.Execution.PID, inv.Execution.PIDStartTime, inv.Execution.HostBootID = 41, 7, "boot"
-	return rt.ForkEvidencePage{OperationID: r.OperationID, InstanceID: r.InstanceID, RequestDigest: r.RequestDigest, BundleDigest: r.BundleDigest, Revision: r.Revision,
-		Children: []rt.ForkChildWitness{{OperationID: w.launch.OperationID, Observation: rt.LaunchObservation{NativeInventory: inv}}}}, err
+	if err != nil {
+		return page, err
+	}
+	if err := json.Unmarshal([]byte(`[{"virtio_type":2,"block":{"capacity_bytes":4096,"managed_attachment":{
+		"attachment_id":"a","device_id":"root","role":"root","volume_id":"child-root","generation_id":"g",
+		"writable_head_id":"head","grant_id":"writer","execution_epoch":1}}}]`), &inv.Inventory.Devices); err != nil {
+		return page, err
+	}
+	page.Children = []rt.ForkChildWitness{{OperationID: w.launch.OperationID, Observation: rt.LaunchObservation{NativeInventory: inv}}}
+	return page, nil
 }
 
 func TestWarmClaimRecoveryDoesNotPublishOrReforkAnUnprovenChild(t *testing.T) {
-	for _, tc := range []string{"legacy_absent", "legacy_completed", "missing_identity"} {
+	for _, tc := range []string{"legacy_absent", "legacy_completed", "missing_identity", "empty_page", "tampered_identity"} {
 		t.Run(tc, func(t *testing.T) {
 			ctx := t.Context()
 			engine, source, owner := nativeForkFixture(t, ctx)
@@ -50,14 +70,14 @@ func TestWarmClaimRecoveryDoesNotPublishOrReforkAnUnprovenChild(t *testing.T) {
 				t.Fatal(err)
 			}
 			inc := "unpublished-incarnation"
-			worker := &unpublishedWarmWorker{&warmDrainTestWorker{bundle: b.RuntimeBundleID, disposition: "RUNNING", launch: rt.LaunchSubmission{OperationID: "child-op"},
+			worker := &unpublishedWarmWorker{evidenceMode: tc, warmDrainTestWorker: &warmDrainTestWorker{bundle: b.RuntimeBundleID, disposition: "RUNNING", launch: rt.LaunchSubmission{OperationID: "child-op"},
 				binding: rt.LaunchBinding{InstanceID: "child-slot", IncarnationID: &inc, ExecutionEpoch: 1}, receipts: map[string]rt.OperationReceipt{}}}
 			fork := rt.ForkSubmission{OperationID: accepted.ID + "-warm", Kind: rt.IndependentFork, Expected: source.references["source"]}
 			fork.Parameters.Children = []string{b.RuntimeName}
 			fork.RequestDigest = nativeForkDigest(fork)
 			intent := warmForkIntent{Name: "private", Target: rt.LaunchBinding{InstanceID: "child-slot"}, Fork: fork}
-			if tc == "missing_identity" {
-				intent.SourceVolumeID = "golden-root"
+			if !strings.HasPrefix(tc, "legacy") {
+				intent.SourceVolumeID, intent.GoldenIdentity = "golden-root", strings.Repeat("1", 32)
 			}
 			if tc != "legacy_absent" {
 				r := worker.receipt(fork.OperationID, fork.Kind, fork.RequestDigest, fork.Expected.ExecutionEpoch, &fork.Expected.IncarnationID)
@@ -163,5 +183,75 @@ func TestWarmClaimRequiresCurrentTemplateInstallationAndSourceEpoch(t *testing.T
 	}
 	if j.Intent.WarmFork.Fork.Expected != ready.ExecutionRef || j.Intent.WarmFork.SourceVolumeID != ready.RootVolumeID {
 		t.Fatalf("source changed at admission: %#v", j.Intent.WarmFork)
+	}
+}
+
+type goldenGuest struct {
+	workerclient.LifecycleControl
+	execution workerclient.Execution
+	socket    net.Conn
+}
+
+func (g goldenGuest) OpenScopedGuest(_ context.Context, execution workerclient.Execution) (net.Conn, error) {
+	if execution != g.execution {
+		return nil, registry.ErrStaleObservation
+	}
+	return g.socket, nil
+}
+
+func TestGoldenPreparationUsesRootWorkdirOnTheScopedGuestStream(t *testing.T) {
+	client, agent := net.Pipe()
+	defer agent.Close()
+	ref := workerclient.Execution{InstanceID: "golden", IncarnationID: "live", Epoch: 8}
+	const identity = "123456789abcdef0123456789abcdef0"
+	result := make(chan error, 1)
+	go func() {
+		id, err := prepareGolden(t.Context(), goldenGuest{execution: ref, socket: client}, ref, "warm_prepare")
+		if err == nil && id != identity {
+			err = registry.ErrStaleObservation
+		}
+		result <- err
+	}()
+	read := func(want string) struct {
+		Command []string
+		Workdir string
+	} { t.Helper(); var frame struct {
+		Method  string
+		Session struct {
+			Command []string
+			Workdir string
+		}
+	}; var n uint32; if err := binary.Read(agent, binary.BigEndian, &n); err != nil {
+		t.Fatal(err)
+	}; if err := json.NewDecoder(io.LimitReader(agent, int64(n))).Decode(&frame); err != nil {
+		t.Fatal(err)
+	}; if frame.Method != want {
+		t.Fatalf("method %q, want %q", frame.Method, want)
+	}; return frame.Session }
+	write := func(frame any) {
+		t.Helper()
+		body, err := json.Marshal(frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := binary.Write(agent, binary.BigEndian, uint32(len(body))); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := agent.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read("ping")
+	write(map[string]any{"status": "pong", "version": 1, "capabilities": []string{rt.SystemExecStreamCapability}})
+	req := read("vm_exec_controlled")
+	if req.Workdir != "/" || len(req.Command) != 4 || strings.Join(req.Command[:3], " ") != "/bin/sh -eu -c" || !strings.HasSuffix(req.Command[3], "exec /usr/sbin/smolvm-identity-helper --prepare-warm") {
+		t.Fatalf("invalid golden exec: %+v", req)
+	}
+	write(map[string]string{"status": "started"})
+	read("stdin")
+	write(map[string]any{"status": "stdout", "data": []byte(identity + "\n")})
+	write(map[string]any{"status": "exited", "exit_code": 0})
+	if err := <-result; err != nil {
+		t.Fatal(err)
 	}
 }

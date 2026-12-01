@@ -167,18 +167,18 @@ func (e *Engine) warmGolden(ctx context.Context, installation, name string, prof
 	if err != nil || standby.Phase == "NEW" {
 		return err
 	}
-	if standby.Phase != "COMPLETED" || !receiptMatches(standby, request.OperationID, request.Kind, request.RequestDigest,
-		route.BundleID, ref.InstanceID, ref.ExecutionEpoch, &ref.IncarnationID) {
+	if standby.Phase != "COMPLETED" || checkedPowerReceipt(standby, request, route.BundleID) != nil {
 		return registry.ErrStaleObservation
 	}
 	inv, err := launcher.NativeInventory(ctx, ref)
 	if err != nil {
 		return err
 	}
-	if inv.Execution.ExecutionRef != ref || inv.Inventory.SourceDisposition != "STANDBY" || !inv.ForkEligible(rt.IndependentFork) {
+	evidence := inv.ForkEvidence()
+	if inv.Execution.ExecutionRef != ref || inv.Inventory.SourceDisposition != "STANDBY" || !evidence.Capabilities[rt.FullStateOperationCapability(rt.IndependentFork)].Supported {
 		return registry.ErrStaleObservation
 	}
-	disks := inv.ForkDisks()
+	disks := evidence.Disks
 	if len(disks) != 1 || disks[0].ReadOnly || disks[0].Role != "root" {
 		return registry.ErrStaleObservation
 	}
@@ -212,7 +212,7 @@ func prepareGolden(ctx context.Context, client workerclient.LifecycleControl, ex
 	stop := context.AfterFunc(ctx, func() { socket.Close() })
 	defer stop()
 	session, err := execbridge.StartGuest(ctx, socket, execbridge.New(0, "starting"), rt.ExecSessionRequest{
-		ID: strings.TrimPrefix(id, "warm_"), ExecRequest: rt.ExecRequest{Command: []string{"/bin/sh", "-eu", "-c", `
+		ID: strings.TrimPrefix(id, "warm_"), ExecRequest: rt.ExecRequest{Cwd: "/", Command: []string{"/bin/sh", "-eu", "-c", `
 case "$(systemctl is-system-running --wait || :)" in running|degraded) ;; *) exit 1;; esac
 for unit in ssh.socket ssh.service sandbox-managed-sshd.service; do
     if systemctl is-active --quiet "$unit"; then systemctl stop "$unit"; fi
@@ -227,7 +227,7 @@ systemctl daemon-reload
 if [ -f /var/lib/dbus/machine-id ] && [ ! -L /var/lib/dbus/machine-id ]; then
     ln -sf /etc/machine-id /var/lib/dbus/machine-id
 fi
-exec /sbin/smolvm-identity-helper --prepare-warm`}, TimeoutSeconds: 80},
+exec /usr/sbin/smolvm-identity-helper --prepare-warm`}, TimeoutSeconds: 80},
 	}, func(ctx context.Context) error { return ctx.Err() })
 	if err != nil {
 		return "", err
@@ -363,12 +363,13 @@ func (j *Job) driveWarmCreate(ctx context.Context, launcher rt.NativeLauncher) e
 			return j.fail(ctx, err)
 		}
 		receipt, err = control.SubmitFork(ctx, fork)
-		if refusal := nativeRefusal(err); refusal != nil {
-			if _, query := control.QueryOperation(ctx, fork.OperationID); launchReceiptMissing(query) {
-				var fault *rt.Error
-				changed := errors.As(err, &fault) && (fault.NativeCode == "E_STALE_EXECUTION" || fault.NativeCode == "E_NATIVE_UNBOUND" || fault.NativeCode == "E_STATE_CONFLICT" || fault.NativeCode == "E_VOLUME_CONFLICT")
-				return j.fallbackWarmCreate(ctx, launcher, changed)
-			}
+		sendErr := err
+		var refused bool
+		receipt, refused, err = submittedReceipt(ctx, control, fork.OperationID, receipt, sendErr, nativeRefusal(sendErr))
+		if refused {
+			var fault *rt.Error
+			changed := errors.As(sendErr, &fault) && slices.Contains([]string{"E_STALE_EXECUTION", "E_NATIVE_UNBOUND", "E_STATE_CONFLICT", "E_VOLUME_CONFLICT"}, fault.NativeCode)
+			return j.fallbackWarmCreate(ctx, launcher, changed)
 		}
 	}
 	if err != nil {
@@ -405,17 +406,17 @@ func (j *Job) driveWarmCreate(ctx context.Context, launcher rt.NativeLauncher) e
 	}
 	proofs, err := forkWitnesses(ctx, control, receipt, true)
 	if err != nil {
+		var fault *workerclient.Fault
+		if errors.As(err, &fault) && fault.Code == "E_FENCE_UNPROVEN" {
+			return j.discardWarmChild(ctx, launcher, child.OperationID, ref)
+		}
 		return err
 	}
 	proof := proofs[0]
-	if proof == nil {
-		return rt.ErrUnavailable
+	observation, disks, err := forkChildObservation(j.Binding, fork.Expected, child, proof)
+	if err != nil {
+		return j.discardWarmChild(ctx, launcher, child.OperationID, ref)
 	}
-	inv := proof.VerifiedInventory()
-	if !validRunningInventory(inv, ref, j.Binding.RuntimeBundleID) {
-		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "warm Create child is not the exact registered execution"})
-	}
-	disks := inv.ForkDisks()
 	identity := proof.GuestIdentity
 	if identity == nil || identity.Hostname == "" || !guestMachineID.MatchString(identity.MachineID) || identity.MachineID == intent.GoldenIdentity ||
 		intent.GoldenIdentity == "" || len(disks) != 1 || disks[0].Role != "root" || disks[0].ReadOnly ||
@@ -423,9 +424,8 @@ func (j *Job) driveWarmCreate(ctx context.Context, launcher rt.NativeLauncher) e
 		identity.SourceHead == "" || identity.NextSourceHead == "" || disks[0].WritableHeadID == identity.SourceHead || disks[0].WritableHeadID == identity.NextSourceHead {
 		return j.discardWarmChild(ctx, launcher, child.OperationID, ref)
 	}
-	observation := runningNativeObservation(j.Binding, ref, inv)
 	observation.Native.VerifiedLaunch = true
-	observation.Native.StopBarrier = &inv.Inventory.StopBarrier
+	observation.Native.StopBarrier = &proof.Inventory.StopBarrier
 	return j.Done(ctx, registry.TransitionRequest{Observation: &observation, Effect: registry.EffectApplied, PromoteBinding: true,
 		Apply: j.releaseWarmSlot(intent.Name, false), DesiredPower: "running", Result: JSON(map[string]any{"machine_id": j.Op.MachineID,
 			"boot_mode": rt.BootSystem, "execution_epoch": ref.ExecutionEpoch, "launch_path": "warm_pool",

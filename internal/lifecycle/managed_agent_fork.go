@@ -87,22 +87,7 @@ func (j *Job) checkForkSubmission(ctx context.Context, control rt.NativeForkCont
 	if j.Intent.Fork.CancelRequested {
 		return nil, j.cancelUnsubmittedAgentFork(ctx)
 	}
-	err = j.DB.CheckGuestDispatch(ctx, j.Op.ID)
-	if !errors.Is(err, registry.ErrGuestAuthorityRevoked) {
-		return nil, err
-	}
-	prior, queryErr := control.QueryOperation(ctx, j.Op.ID)
-	if queryErr == nil {
-		return &prior, nil
-	}
-	if !launchReceiptMissing(queryErr) {
-		return nil, queryErr
-	}
-	if cleanupErr := j.cleanupAgentForkSource(ctx); cleanupErr != nil {
-		return nil, cleanupErr
-	}
-	j.Written = false
-	return nil, j.fail(ctx, &Failure{"PERMISSION_DENIED", err.Error()})
+	return j.checkGuestSubmission(ctx, control.QueryOperation)
 }
 
 func (j *Job) cancelUnsubmittedAgentFork(ctx context.Context) error {

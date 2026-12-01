@@ -171,29 +171,6 @@ type ForkDiskEvidence struct {
 	ReadOnly       bool   `json:"read_only"`
 }
 
-func (i NativeInventory) ForkDisks() []ForkDiskEvidence {
-	var disks []ForkDiskEvidence
-	devices := map[string]bool{}
-	for _, device := range i.Inventory.Devices {
-		if device.VirtioType != 2 {
-			continue
-		}
-		block := device.Block
-		if block == nil || block.ManagedAttachment == nil {
-			return nil
-		}
-		a := block.ManagedAttachment
-		if a.AttachmentID == "" || a.DeviceID == "" || devices[a.DeviceID] || a.Role == "" || a.VolumeID == "" || a.GenerationID == "" ||
-			a.ExecutionEpoch != i.Execution.ExecutionEpoch || block.ReadOnly != (a.WritableHeadID == "" && a.GrantID == "") ||
-			(!block.ReadOnly && (a.WritableHeadID == "" || a.GrantID == "")) {
-			return nil
-		}
-		devices[a.DeviceID] = true
-		disks = append(disks, ForkDiskEvidence{a.DeviceID, a.Role, a.VolumeID, a.WritableHeadID, block.ReadOnly})
-	}
-	return disks
-}
-
 // ForkStorageEvidence records the nominal writable device capacity of one
 // exact live managed execution. Read-only backing is shared by native Fork.
 type ForkStorageEvidence struct {
@@ -202,42 +179,61 @@ type ForkStorageEvidence struct {
 	WritableBytes int64        `json:"writable_bytes"`
 }
 
-func (i NativeInventory) ForkStorage() *ForkStorageEvidence {
-	if i.Execution.HostBootID == "" || len(i.ForkDisks()) == 0 {
-		return nil
-	}
+// ForkInventory is the validated writer set, placement capacity and supported
+// Fork operations for one Worker inventory sample.
+type ForkInventory struct {
+	Disks        []ForkDiskEvidence
+	Storage      *ForkStorageEvidence
+	Capabilities map[string]Capability
+}
+
+func (i NativeInventory) ForkEvidence() ForkInventory {
+	empty := ForkInventory{Capabilities: map[string]Capability{}}
+	proof := empty
+	devices := map[string]bool{}
+	parkable := i.ManagedStandby() && (i.Inventory.SourceDisposition == "RUNNING" || i.Inventory.SourceDisposition == "STANDBY")
+	capacityKnown := i.Execution.HostBootID != ""
 	var writable uint64
-	for _, dev := range i.Inventory.Devices {
-		if dev.VirtioType != 2 {
+	for _, device := range i.Inventory.Devices {
+		if device.VirtioType == 19 && !device.ParkedVSockRebind {
+			parkable = false
+		}
+		if device.VirtioType != 2 {
 			continue
 		}
-		block := dev.Block
-		if block.CapacityBytes == 0 {
-			return nil
+		block := device.Block
+		if block == nil || block.ManagedAttachment == nil {
+			return empty
 		}
-		if !block.ReadOnly {
-			if block.CapacityBytes > math.MaxInt64-writable {
-				return nil
-			}
+		a := block.ManagedAttachment
+		if a.AttachmentID == "" || a.DeviceID == "" || devices[a.DeviceID] || a.Role == "" || a.VolumeID == "" || a.GenerationID == "" ||
+			a.ExecutionEpoch != i.Execution.ExecutionEpoch || block.ReadOnly != (a.WritableHeadID == "" && a.GrantID == "") ||
+			(!block.ReadOnly && (a.WritableHeadID == "" || a.GrantID == "")) {
+			return empty
+		}
+		devices[a.DeviceID] = true
+		proof.Disks = append(proof.Disks, ForkDiskEvidence{a.DeviceID, a.Role, a.VolumeID, a.WritableHeadID, block.ReadOnly})
+		if block.CapacityBytes == 0 || (!block.ReadOnly && block.CapacityBytes > math.MaxInt64-writable) {
+			capacityKnown = false
+		} else if !block.ReadOnly {
 			writable += block.CapacityBytes
 		}
 	}
-	if writable == 0 {
-		return nil
+	if capacityKnown && writable > 0 {
+		proof.Storage = &ForkStorageEvidence{Execution: i.Execution.ExecutionRef, HostBootID: i.Execution.HostBootID, WritableBytes: int64(writable)}
 	}
-	return &ForkStorageEvidence{Execution: i.Execution.ExecutionRef, HostBootID: i.Execution.HostBootID, WritableBytes: int64(writable)}
+	if parkable && len(proof.Disks) > 0 {
+		for _, kind := range []string{IndependentFork, ForkBatch} {
+			key := FullStateOperationCapability(kind)
+			if c := i.Capabilities[key]; VerifiedForkProfile(c) {
+				c.MemoryFork = i.MemoryFork
+				proof.Capabilities[key] = c
+			}
+		}
+	}
+	return proof
 }
 
 func VerifiedForkProfile(c Capability) bool {
 	return c.Status == "supported" && c.Supported && c.ContractVersion == 1 && c.VerifiedProfile == NativeForkProfile
-}
-
-func (i NativeInventory) ForkEligible(kind string) bool {
-	for _, device := range i.Inventory.Devices {
-		if device.VirtioType == 19 && !device.ParkedVSockRebind {
-			return false
-		}
-	}
-	return VerifiedForkProfile(i.Capabilities[FullStateOperationCapability(kind)]) && i.ManagedStandby() &&
-		(i.Inventory.SourceDisposition == "RUNNING" || i.Inventory.SourceDisposition == "STANDBY") && len(i.ForkDisks()) > 0
 }

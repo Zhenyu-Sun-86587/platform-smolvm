@@ -26,6 +26,11 @@ func (j *Job) checkGuestSubmissionFor(ctx context.Context, workerOperation strin
 	if !launchReceiptMissing(queryErr) {
 		return nil, queryErr
 	}
+	if j.Intent.Fork != nil && j.Intent.Fork.AgentGate != nil {
+		if err := j.cleanupAgentForkSource(ctx); err != nil {
+			return nil, err
+		}
+	}
 	j.Written = false
 	return nil, j.fail(ctx, &Failure{"PERMISSION_DENIED", err.Error()})
 }

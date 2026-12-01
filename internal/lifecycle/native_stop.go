@@ -8,25 +8,25 @@ import (
 	rt "sandbox-platform/internal/runtime"
 )
 
+func verifyStoppedBinding(ctx context.Context, lookup func(context.Context, string) (rt.LaunchBinding, error), name string, expected rt.LaunchBinding) error {
+	observed, err := lookup(ctx, name)
+	if err == nil && (expected.IncarnationID != nil || observed != expected) {
+		return registry.ErrStaleObservation
+	}
+	return err
+}
+
 func (j *Job) confirmNativeStop(ctx context.Context, receipt rt.OperationReceipt) error {
 	control, ok := j.Runtime.(rt.NativeStopControl)
-	progress := receipt.Native
-	if !ok || progress.Stage != "complete" || progress.SourceDisposition != string(registry.SourceExited) ||
-		progress.Mode != "managed" || receipt.Decision != "NONE" || receipt.Execution != nil {
+	if !ok {
 		return &Failure{"RECOVERY_REQUIRED", "Worker did not confirm the stopped execution and writer fence"}
 	}
 	source := j.Intent.Native.Expected
-	current, err := control.DiscoverLaunchBinding(ctx, j.Binding.RuntimeName)
-	if err != nil {
+	if err := verifyStoppedBinding(ctx, control.DiscoverLaunchBinding, j.Binding.RuntimeName, rt.LaunchBinding{InstanceID: source.InstanceID, ExecutionEpoch: source.ExecutionEpoch}); err != nil {
 		return err
 	}
-	if current.InstanceID != source.InstanceID || current.ExecutionEpoch != source.ExecutionEpoch || current.IncarnationID != nil {
-		return registry.ErrStaleObservation
-	}
-	observation := nativeObservation(j.Binding, source, registry.PowerStopped, "")
+	observation := stoppedNativeObservation(j.Binding, source)
 	observation.Native.VerifiedStop = true
-	observation.RuntimeIdentity = nil
-	observation.Ports = JSON([]rt.Port{})
 	observation.GuestManagementEvidence = JSON(map[string]any{})
 	step := registry.TransitionRequest{
 		Observation: &observation, Effect: registry.EffectApplied, SourceDisposition: registry.SourceExited, DesiredPower: "stopped",

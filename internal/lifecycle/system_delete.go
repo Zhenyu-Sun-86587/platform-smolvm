@@ -19,6 +19,16 @@ type systemRetirement struct {
 	Digest    string                 `json:"request_digest"`
 }
 
+func retirementIntent(id string, expected workerclient.Execution, name string) (systemRetirement, error) {
+	digest, err := workerclient.LifecycleDigest(retireInstanceMethod, id, expected, map[string]string{"name": name})
+	return systemRetirement{Execution: expected, Digest: digest}, err
+}
+
+func (r systemRetirement) accepts(receipt rt.OperationReceipt, id, bundle string) bool {
+	return receiptMatches(receipt, id, "retire_instance", r.Digest, bundle, r.Execution.InstanceID, r.Execution.Epoch, nil) &&
+		receipt.Execution == nil && receipt.Decision == "NONE" && (receipt.Phase == "NEW" || receipt.Phase == "COMPLETED")
+}
+
 func (e *Engine) AdmitNativeDelete(b registry.Binding, _ string) error {
 	if b.PowerState != registry.PowerStopped {
 		return &Failure{"STATE_CONFLICT", "stop the System machine before deleting it"}
@@ -50,21 +60,18 @@ func (j *Job) driveSystemRetirement(ctx context.Context, routeError error) error
 	launcher, supported := j.Runtime.(rt.NativeLauncher)
 	client, managed := PolicyClient(j.Runtime, j.Binding)
 	if routeError != nil || !supported || !managed {
-		if j.Op.State == registry.Queued {
-			if err := j.Stage(ctx, "preflight", ""); err != nil {
-				return err
-			}
-		}
-		j.Written = j.Intent.Retirement != nil
 		if routeError == nil {
 			routeError = rt.ErrUnsupported
 		}
-		return j.fail(ctx, routeError)
+		return j.failRouteError(ctx, j.Intent.Retirement != nil, routeError)
 	}
 	if err := readyRuntime(ctx, j.Runtime); err != nil {
 		return err
 	}
-	args := map[string]string{"name": j.Binding.RuntimeName}
+	expected, err := retirementIntent(j.Op.ID, WorkerExecution(j.Binding), j.Binding.RuntimeName)
+	if err != nil {
+		return err
+	}
 	if j.Intent.Retirement == nil {
 		if !j.Intent.SelfStopped {
 			if err := j.prepareDispatch(ctx); err != nil || j.Op.Terminal() {
@@ -72,27 +79,16 @@ func (j *Job) driveSystemRetirement(ctx context.Context, routeError error) error
 			}
 		}
 		if err := j.preflightSystemDelete(ctx, launcher); err != nil {
-			if errors.Is(err, rt.ErrUnavailable) {
-				return err
-			}
-			return j.fail(ctx, err)
+			return j.workerFailure(ctx, err)
 		}
-		intent := systemRetirement{Execution: WorkerExecution(j.Binding)}
-		var err error
-		intent.Digest, err = workerclient.LifecycleDigest(retireInstanceMethod, j.Op.ID, intent.Execution, args)
-		if err != nil {
-			return err
-		}
-		j.Intent.Retirement = &intent
+		j.Intent.Retirement = &expected
 		if err := j.Stage(ctx, "worker_retirement", "absent"); err != nil {
 			return err
 		}
 	}
 	j.Written = true
 	intent := j.Intent.Retirement
-	digest, err := workerclient.LifecycleDigest(retireInstanceMethod, j.Op.ID, intent.Execution, args)
-	if err != nil || intent.Digest != digest || intent.Execution.IncarnationID != "" ||
-		intent.Execution.InstanceID != j.Binding.RuntimeInstanceObjectID || intent.Execution.Epoch != j.Binding.ExecutionEpoch {
+	if *intent != expected || expected.Execution.IncarnationID != "" {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "retirement intent differs from the pinned System binding"})
 	}
 	receipt, err := launcher.QueryOperation(ctx, j.Op.ID)
@@ -108,7 +104,7 @@ func (j *Job) driveSystemRetirement(ctx context.Context, routeError error) error
 		if prior != nil {
 			receipt, err = *prior, nil
 		} else {
-			err = client.Lifecycle(ctx, retireInstanceMethod, j.Op.ID, intent.Execution, args, &receipt)
+			err = client.Lifecycle(ctx, retireInstanceMethod, j.Op.ID, intent.Execution, map[string]string{"name": j.Binding.RuntimeName}, &receipt)
 			if refusal := retirementRefusal(err); refusal != nil {
 				j.Written = false
 				return j.fail(ctx, refusal)
@@ -123,19 +119,13 @@ func (j *Job) driveSystemRetirement(ctx context.Context, routeError error) error
 	if err != nil {
 		return err
 	}
-	if receipt.OperationID != j.Op.ID || receipt.Kind != "retire_instance" || receipt.RequestDigest != intent.Digest ||
-		receipt.RouteID != "deep" || receipt.BundleDigest != j.Binding.RuntimeBundleID || receipt.InstanceID != intent.Execution.InstanceID ||
-		receipt.ExpectedExecutionEpoch != intent.Execution.Epoch || receipt.ExpectedIncarnationID != nil || receipt.Execution != nil || receipt.Decision != "NONE" {
+	if !intent.accepts(receipt, j.Op.ID, j.Binding.RuntimeBundleID) {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker retirement receipt differs from the accepted intent"})
 	}
-	switch receipt.Phase {
-	case "NEW":
+	if receipt.Phase == "NEW" {
 		return j.awaitNativeRevision(ctx, receipt, j.awaitStage(ctx, "worker_retirement", ""))
-	case "COMPLETED":
-		return j.finishDelete(ctx, &receipt)
-	default:
-		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker retirement phase is unknown"})
 	}
+	return j.finishDelete(ctx, &receipt)
 }
 
 func retirementRefusal(err error) error {
@@ -153,14 +143,7 @@ func (j *Job) preflightSystemDelete(ctx context.Context, launcher rt.NativeLaunc
 	if err := j.checkSystemDeleteEligibility(ctx); err != nil {
 		return err
 	}
-	actual, err := launcher.DiscoverLaunchBinding(ctx, j.Binding.RuntimeName)
-	if err != nil {
-		return err
-	}
-	if actual.InstanceID != j.Binding.RuntimeInstanceObjectID || actual.ExecutionEpoch != j.Binding.ExecutionEpoch || actual.IncarnationID != nil {
-		return registry.ErrStaleObservation
-	}
-	return nil
+	return verifyStoppedBinding(ctx, launcher.DiscoverLaunchBinding, j.Binding.RuntimeName, rt.LaunchBinding{InstanceID: j.Binding.RuntimeInstanceObjectID, ExecutionEpoch: j.Binding.ExecutionEpoch})
 }
 
 func (j *Job) checkSystemDeleteEligibility(ctx context.Context) error {
