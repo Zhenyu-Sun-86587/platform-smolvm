@@ -244,10 +244,8 @@ type MigrationStepResult struct {
 	Reuse *MigrationReuseOffer `json:"reuse_template_roots,omitempty"`
 }
 
-type MigrationReceive[Manifest any] struct {
+type MigrationReceive struct {
 	Step                 MigrationStep `json:"step"`
-	Manifest             Manifest      `json:"manifest"`
+	ClosureDigest        string        `json:"closure_digest"`
 	WorkerManifestDigest string        `json:"worker_manifest_digest"`
-	ReusedRoots          []string      `json:"reused_template_roots,omitempty"`
-	ReusedPrecopyChunks  []string      `json:"reused_precopy_chunks,omitempty"`
 }

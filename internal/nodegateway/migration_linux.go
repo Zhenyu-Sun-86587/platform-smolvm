@@ -15,7 +15,6 @@ import (
 	"sandbox-platform/internal/nodeproto"
 	rt "sandbox-platform/internal/runtime"
 	wc "sandbox-platform/internal/runtime/workerclient"
-	"sandbox-platform/internal/storage"
 )
 
 func (s *Server) migrationScope(scope nodeproto.Route, route Route, in nodeproto.MigrationStep) error {
@@ -188,92 +187,43 @@ func handleMigrationStream[In, Out any](s *Server, w http.ResponseWriter, r *htt
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-// Select the bytes that must arrive over the stream. The original manifest
-// and its reference still go to Worker, which pins and hashes the reused
-// objects while validating the complete import.
-func migrationStreamManifest(route Route, full storage.Manifest, reused []string) (storage.Manifest, string) {
-	if len(reused) == 0 {
-		return full, ""
-	}
-	if len(reused) > nodeproto.MigrationRootLimit || !slices.IsSorted(reused) {
-		return storage.Manifest{}, nodeproto.CodeInvalid
-	}
-	stream := full
-	stream.Members = maps.Clone(full.Members)
-	for _, generation := range reused {
-		name := nodeproto.MigrationRootMember(generation)
-		_, found := stream.Members[name]
-		if !found || !nodeproto.ValidID(generation) {
-			return storage.Manifest{}, nodeproto.CodeInvalid
-		}
-		if !route.RootGenerations[generation] {
-			return storage.Manifest{}, nodeproto.CodeMigrationRootUnavailable
-		}
-		delete(stream.Members, name)
-	}
-	return stream, ""
-}
-
 func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
-	handleMigrationStream(s, w, r, time.Hour, nodeproto.MigrationHeaderLimit,
-		func(in nodeproto.MigrationReceive[storage.Manifest]) (nodeproto.MigrationStep, uint32) {
-			return in.Step, 0
-		},
-		func(ctx context.Context, scope nodeproto.Route, route Route, in nodeproto.MigrationReceive[storage.Manifest], body migrationDeadlineReader) (nodeproto.WorkerResult[rt.MigrationReceipt], string, error) {
+	handleMigrationStream(s, w, r, time.Hour, nodeproto.ControlRequestLimit,
+		func(in nodeproto.MigrationReceive) (nodeproto.MigrationStep, uint32) { return in.Step, 0 },
+		func(ctx context.Context, _ nodeproto.Route, route Route, in nodeproto.MigrationReceive, body migrationDeadlineReader) (nodeproto.WorkerResult[rt.MigrationReceipt], string, error) {
 			var none nodeproto.WorkerResult[rt.MigrationReceipt]
 			request := in.Step.Request
-			ref, err := in.Manifest.Ref()
-			rawMember := in.Manifest.Members[storage.WorkerManifestFile]
-			warm := request.Step == rt.MigrationPrewarmTarget
-			if (!warm && request.Step != rt.MigrationPrepareTarget) || request.Hold == nil || err != nil ||
-				(len(in.ReusedRoots) > 0 || len(in.ReusedPrecopyChunks) > 0) && request.Ticket.Mode != rt.MigrationLive ||
-				warm && len(in.ReusedPrecopyChunks) > 0 ||
-				ref.BundleDigest != scope.BundleDigest || ref.ReaderID != route.Reader ||
-				!nodeproto.ValidDigest(in.WorkerManifestDigest) || rawMember.Digest != in.WorkerManifestDigest {
+			if request.Hold == nil || !nodeproto.ValidDigest(in.ClosureDigest) || !nodeproto.ValidDigest(in.WorkerManifestDigest) {
 				return none, nodeproto.CodeInvalid, nil
 			}
-			spec := wc.DiskClosureImport{ID: request.Ticket.ID, ClosureDigest: ref.ClosureDigest,
+			spec := wc.DiskClosureImport{ID: request.Ticket.ID, ClosureDigest: in.ClosureDigest,
 				WorkerManifestDigest: in.WorkerManifestDigest, ReaderID: route.Reader}
-			if warm {
+			switch request.Step {
+			case rt.MigrationPrewarmTarget:
 				root, err := migrationTemplateRoot(route, request)
-				member := in.Manifest.Members[nodeproto.MigrationRootMember(root.ID)]
-				if err != nil || len(in.ReusedRoots) != 0 || len(in.Manifest.Members) != 2 ||
-					!slices.Equal(ref.DiskGenerations, []string{root.ID}) ||
-					member != (storage.Member{Bytes: root.Bytes, Digest: root.Digest}) {
+				if err != nil {
 					return none, nodeproto.CodeInvalid, nil
 				}
-				spec.ID = nodeproto.MigrationWarmImportID(request.Ticket)
-				spec.GenerationIDs = ref.DiskGenerations
-			} else {
+				spec.ID, spec.GenerationIDs = nodeproto.MigrationWarmImportID(request.Ticket), []string{root.ID}
+			case rt.MigrationPrepareTarget:
 				var details nodeproto.MigrationSourceDetails
 				if err := json.Unmarshal(request.Hold.Details, &details); err != nil || len(details.GenerationIDs) == 0 {
 					return none, nodeproto.CodeInvalid, nil
 				}
 				spec.GenerationIDs = details.GenerationIDs
-			}
-			stream, fault := migrationStreamManifest(route, in.Manifest, in.ReusedRoots)
-			var precopyMembers map[string]string
-			if fault == "" && len(in.ReusedPrecopyChunks) > 0 {
-				precopyMembers, fault = migrationStreamPrecopy(stream, in.ReusedPrecopyChunks)
-			}
-			if fault != "" {
-				return none, fault, nil
-			}
-			header, total := migrationStreamHeader(stream, precopyMembers)
-			if header == nil {
+			default:
 				return none, nodeproto.CodeInvalid, nil
 			}
-			receipt, err := receiveMigrationStream(ctx, route, in.Step, &spec, body, header, total)
+			receipt, err := receiveMigrationStream(ctx, route, in.Step, &spec, body)
 			value, err := workerResult(receipt, err)
-			if err != nil {
-				return none, "", err
+			if err == nil && value.Fault != nil {
+				switch value.Fault.Code {
+				case "E_MIGRATION_TEMPLATE_ROOT_UNAVAILABLE":
+					return none, nodeproto.CodeMigrationRootUnavailable, nil
+				case "E_MIGRATION_PRECOPY_UNAVAILABLE":
+					return none, nodeproto.CodeMigrationPrecopyUnavailable, nil
+				}
 			}
-			if len(in.ReusedRoots) > 0 && value.Fault != nil && value.Fault.Code == "E_MIGRATION_TEMPLATE_ROOT_UNAVAILABLE" {
-				return none, nodeproto.CodeMigrationRootUnavailable, nil
-			}
-			if len(in.ReusedPrecopyChunks) > 0 && value.Fault != nil && value.Fault.Code == "E_MIGRATION_PRECOPY_UNAVAILABLE" {
-				return none, nodeproto.CodeMigrationPrecopyUnavailable, nil
-			}
-			return value, "", nil
+			return value, "", err
 		})
 }

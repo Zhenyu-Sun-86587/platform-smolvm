@@ -10,7 +10,6 @@ import (
 
 	"sandbox-platform/internal/nodeproto"
 	rt "sandbox-platform/internal/runtime"
-	"sandbox-platform/internal/storage"
 )
 
 type sourcePrecopyRoundPayload struct {
@@ -36,33 +35,6 @@ func (s *Server) registerMigrationPrecopy(mux *http.ServeMux) {
 		return workerResult(nodeproto.Empty{}, route.Worker.MigrationPrecopyAbort(ctx,
 			migrationWorkerRequest{MigrationStep: step, BundleManifest: bundle}))
 	})
-}
-
-func migrationStreamPrecopy(manifest storage.Manifest, reused []string) (map[string]string, string) {
-	if len(reused) > nodeproto.MigrationPrecopyChunkLimit {
-		return nil, nodeproto.CodeInvalid
-	}
-	want := make(map[string]bool, len(reused))
-	for i, hash := range reused {
-		if !nodeproto.ValidPrecopyChunkHash(hash) || (i > 0 && reused[i-1] >= hash) {
-			return nil, nodeproto.CodeInvalid
-		}
-		want[hash] = true
-	}
-	matched := make(map[string]bool, len(reused))
-	members := make(map[string]string, len(reused))
-	for name := range manifest.Members {
-		hash, ok := nodeproto.MigrationStatePointChunkHash(name)
-		if !ok || !want[hash] {
-			continue
-		}
-		members[name] = hash
-		matched[hash] = true
-	}
-	if len(matched) != len(want) {
-		return nil, nodeproto.CodeInvalid
-	}
-	return members, ""
 }
 
 func openMigrationPrecopyRound(ctx context.Context, route Route, in nodeproto.MigrationPrecopyRoundRequest) (io.ReadCloser, error) {

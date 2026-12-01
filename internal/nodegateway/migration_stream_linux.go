@@ -18,39 +18,38 @@ import (
 	"sandbox-platform/internal/storage"
 )
 
-func migrationBodyEOF(body io.Reader) error {
-	var extra [1]byte
-	if n, err := body.Read(extra[:]); n != 0 || err != io.EOF {
-		return storage.ErrInvalid
-	}
-	return nil
+type migrationMember struct {
+	Name string `json:"name"`
+	storage.Member
+	PrecopyHash string `json:"precopy_hash,omitempty"`
 }
 
-// The Controller already sends members in name order; the local frame
-// carries the same lengths and digests without changing the remote protocol.
-func migrationStreamHeader(manifest storage.Manifest, precopy map[string]string) ([]byte, int64) {
-	type member struct {
-		Name string `json:"name"`
-		storage.Member
-		PrecopyHash string `json:"precopy_hash,omitempty"`
-	}
-	members := make([]member, 0, len(manifest.Members))
-	var total int64
-	for name, item := range manifest.Members {
-		precopyHash := precopy[name]
-		members = append(members, member{Name: name, Member: item, PrecopyHash: precopyHash})
-		if precopyHash == "" {
-			total += item.Bytes
+func migrationMembers(manifest storage.Manifest, reusedRoots, reusedChunks []string) []migrationMember {
+	members := make([]migrationMember, 0, len(manifest.Members))
+	for name, value := range manifest.Members {
+		if root, ok := strings.CutPrefix(name, "blocks/"); ok {
+			if id, ok := strings.CutSuffix(root, "/data"); ok && slices.Contains(reusedRoots, id) {
+				continue
+			}
 		}
+		item := migrationMember{Name: name, Member: value}
+		if hash, ok := nodeproto.MigrationStatePointChunkHash(name); ok {
+			if _, reused := slices.BinarySearch(reusedChunks, hash); reused {
+				item.PrecopyHash = hash
+			}
+		}
+		members = append(members, item)
 	}
-	slices.SortFunc(members, func(a, b member) int {
-		return strings.Compare(a.Name, b.Name)
-	})
+	slices.SortFunc(members, func(a, b migrationMember) int { return strings.Compare(a.Name, b.Name) })
+	return members
+}
+
+func migrationStreamHeader(members []migrationMember) []byte {
 	header, err := json.Marshal(members)
 	if err != nil || len(header) > nodeproto.MigrationHeaderLimit {
-		return nil, 0
+		return nil
 	}
-	return append(binary.BigEndian.AppendUint32(nil, uint32(len(header))), header...), total
+	return append(binary.BigEndian.AppendUint32(nil, uint32(len(header))), header...)
 }
 
 func migrationPipe() (*os.File, net.Conn, error) {
@@ -111,18 +110,13 @@ func receiveMigrationPipe[T any](ctx context.Context, body migrationDeadlineRead
 	return value.value, value.err
 }
 
-func receiveMigrationStream(ctx context.Context, route Route, in nodeproto.MigrationStep, spec *wc.DiskClosureImport, body migrationDeadlineReader, header []byte, total int64) (rt.MigrationReceipt, error) {
+func receiveMigrationStream(ctx context.Context, route Route, in nodeproto.MigrationStep, spec *wc.DiskClosureImport, body migrationDeadlineReader) (rt.MigrationReceipt, error) {
 	return receiveMigrationPipe(ctx, body, func(sink *os.File) (rt.MigrationReceipt, error) {
 		return runMigration(ctx, route, in, spec, sink)
 	}, func(local io.Writer, body io.Reader) {
-		if _, err := local.Write(header); err != nil {
-			return
+		// The Worker requires an end marker after a clean HTTP body EOF.
+		if _, err := io.Copy(local, body); err == nil {
+			_, _ = local.Write([]byte{0xa5})
 		}
-		if _, err := io.CopyN(local, body, total); err != nil || migrationBodyEOF(body) != nil {
-			return
-		}
-		// A clean remote EOF is distinct from a disconnect after the last
-		// member. The Worker requires this local end marker and socket EOF.
-		_, _ = local.Write([]byte{0xa5})
 	})
 }

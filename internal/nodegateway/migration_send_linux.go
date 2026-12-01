@@ -80,6 +80,10 @@ func (s *Server) sendMigration(ctx context.Context, scope nodeproto.Route, route
 	if warm, ok := archive.source.(templateSource); ok {
 		defer warm.body.Close()
 	}
+	ref, err := archive.manifest.Ref()
+	if err != nil {
+		return nil, err
+	}
 	send := func(offer *nodeproto.MigrationReuseOffer) (json.RawMessage, error) {
 		reusedRoots := migrationRoots(plan.Permit.Session, offer, archive.manifest)
 		reusedPrecopy, saved := migrationPrecopyChunks(plan.Permit.Session, offer, archive.manifest)
@@ -87,12 +91,12 @@ func (s *Server) sendMigration(ctx context.Context, scope nodeproto.Route, route
 			log.Printf("migration %s final transfer: reused_precopy_chunks=%d saved_wire_bytes=%d reused_roots=%d",
 				ticket.ID, len(reusedPrecopy), saved, len(reusedRoots))
 		}
-		header := nodeproto.MigrationReceive[storage.Manifest]{Step: plan.Step, Manifest: archive.manifest,
-			WorkerManifestDigest: archive.workerDigest, ReusedRoots: reusedRoots, ReusedPrecopyChunks: reusedPrecopy}
+		header := nodeproto.MigrationReceive{Step: plan.Step, ClosureDigest: ref.ClosureDigest, WorkerManifestDigest: archive.workerDigest}
+		members := migrationMembers(archive.manifest, reusedRoots, reusedPrecopy)
 		reader, writer := io.Pipe()
 		defer reader.Close()
 		go func() {
-			writer.CloseWithError(writeMigration(ctx, writer, archive, reusedRoots, reusedPrecopy))
+			writer.CloseWithError(writeMigration(ctx, writer, archive.source, members))
 		}()
 		return sendMigrationData(ctx, peer, plan, nodeproto.MigrationReceivePath, header, reader)
 	}
@@ -211,28 +215,19 @@ func migrationPrecopyChunks(session string, offer *nodeproto.MigrationReuseOffer
 	return slices.Compact(reused), saved
 }
 
-func writeMigration(ctx context.Context, writer io.Writer, archive migrationArchive, reused []string, reusedPrecopy []string) error {
-	omitted := make(map[string]bool, len(reused))
-	for _, generation := range reused {
-		omitted[nodeproto.MigrationRootMember(generation)] = true
+func writeMigration(ctx context.Context, writer io.Writer, source storage.Source, members []migrationMember) error {
+	header := migrationStreamHeader(members)
+	if header == nil {
+		return rt.ErrInvalid
 	}
-	omittedPrecopy := make(map[string]bool, len(reusedPrecopy))
-	for _, hash := range reusedPrecopy {
-		omittedPrecopy[hash] = true
+	if _, err := writer.Write(header); err != nil {
+		return err
 	}
-	names := make([]string, 0, len(archive.manifest.Members))
-	for name := range archive.manifest.Members {
-		if omitted[name] {
+	for _, member := range members {
+		if member.PrecopyHash != "" {
 			continue
 		}
-		if hash, ok := nodeproto.MigrationStatePointChunkHash(name); ok && omittedPrecopy[hash] {
-			continue
-		}
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		file, err := archive.source.OpenMember(ctx, name)
+		file, err := source.OpenMember(ctx, member.Name)
 		if err != nil {
 			return err
 		}
@@ -244,8 +239,8 @@ func writeMigration(ctx context.Context, writer io.Writer, archive migrationArch
 		if closeErr != nil {
 			return closeErr
 		}
-		if n != archive.manifest.Members[name].Bytes {
-			return fmt.Errorf("%w: %s", storage.ErrDigest, name)
+		if n != member.Bytes {
+			return fmt.Errorf("%w: %s", storage.ErrDigest, member.Name)
 		}
 	}
 	return nil
