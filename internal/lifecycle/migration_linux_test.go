@@ -817,33 +817,20 @@ func TestMachineMigrationColdBootDeliverySurvivesActivationReplyLoss(t *testing.
 	}
 }
 
-type splitCleanupWorker struct {
-	*migrationTestWorker
-	release func(context.Context, rt.MigrationTicket) error
-}
-
-func (w *splitCleanupWorker) FinalizeMigrationSource(ctx context.Context, in rt.MigrationStepRequest) (rt.MigrationReceipt, error) {
-	return w.MigrationStep(ctx, in)
-}
-
-func (w *splitCleanupWorker) ReleaseMigrationBackup(ctx context.Context, ticket rt.MigrationTicket) error {
-	return w.release(ctx, ticket)
-}
-
 func TestMigrationTargetAvailableWhileSourceCleanupReplays(t *testing.T) {
 	f := newMigrationFixture(t, rt.MigrationLive, "running")
 	db := f.engine.DB
 	var backupAttempts int
-	source := &splitCleanupWorker{migrationTestWorker: f.source, release: func(_ context.Context, ticket rt.MigrationTicket) error {
-		backupAttempts++
-		if ticket.ID != f.op.ID || ticket.Digest() != f.source.ticket {
-			t.Fatalf("cleanup used a different migration ticket: %+v", ticket)
+	f.source.fail[rt.MigrationFinalizeSource] = rt.ErrUnavailable
+	f.source.proof = func(in rt.MigrationStepRequest) {
+		if in.Step == rt.MigrationFinalizeSource {
+			backupAttempts++
+			if in.Ticket.ID != f.op.ID || in.Ticket.Digest() != f.source.ticket || in.Decision == nil {
+				t.Fatalf("cleanup used a different migration decision: %+v", in)
+			}
 		}
-		if backupAttempts == 1 {
-			return rt.ErrUnavailable
-		}
-		return nil
-	}}
+	}
+	source := f.source
 	route := func(worker string) rt.BundleRoute {
 		return rt.BundleRoute{WorkerID: worker, InstanceID: worker + "-route", LocalInstanceID: "local", BundleID: "bundle"}
 	}
@@ -890,14 +877,6 @@ func TestMigrationTargetAvailableWhileSourceCleanupReplays(t *testing.T) {
 	if err := f.engine.driveMigrationStep(f.ctx, ready); err != nil {
 		t.Fatal(err)
 	}
-	finalized, err := db.GetMachineMigration(f.ctx, ready.ID)
-	if err != nil || finalized.Evidence.Milestones.SourceFinalized == 0 ||
-		finalized.Evidence.Milestones.BackupReleased != 0 || backupAttempts != 0 {
-		t.Fatalf("source finalization was not persisted separately: %+v, %v", finalized.Evidence.Milestones, err)
-	}
-	if err := f.engine.drive(f.ctx, mustMigrationOperation(t, db, ready.ID)); err != nil {
-		t.Fatal(err)
-	}
 	pending, err := db.GetMigrationStatus(f.ctx, ready.ID, status.MachineID)
 	if err != nil || pending.Phase != registry.MigrationCleanupPending || !pending.TargetAvailable ||
 		len(pending.CleanupError) == 0 || backupAttempts != 1 {
@@ -939,7 +918,7 @@ func TestMigrationTargetAvailableWhileSourceCleanupReplays(t *testing.T) {
 	<-done
 	settled, err := db.GetMigrationStatus(f.ctx, ready.ID, status.MachineID)
 	if err != nil || settled.Phase != registry.MigrationCompleted || !settled.TargetAvailable || settled.CleanupCompletedMS == nil ||
-		settled.PauseMS == nil || *settled.PauseMS != *status.PauseMS || settled.Milestones.BackupReleased < finalized.Evidence.Milestones.SourceFinalized ||
+		settled.PauseMS == nil || *settled.PauseMS != *status.PauseMS || settled.Milestones.SourceFinalized == 0 || settled.Milestones.BackupReleased < settled.Milestones.SourceFinalized ||
 		settled.Milestones.Completed < settled.Milestones.BackupReleased || len(settled.CleanupError) != 0 || backupAttempts != 2 {
 		t.Fatalf("cleanup replay changed readiness or pause: %+v, %v", settled, err)
 	}
@@ -953,7 +932,7 @@ func TestMigrationTargetAvailableWhileSourceCleanupReplays(t *testing.T) {
 		}
 	}
 	retired, err := db.GetBinding(f.ctx, migration.Ticket.Source.BindingID)
-	if err != nil || retired.Status != "retired" || finalizers != 1 {
+	if err != nil || retired.Status != "retired" || finalizers != 2 {
 		t.Fatalf("retired source or finalizer replay mismatch: %s calls=%d err=%v", retired.Status, finalizers, err)
 	}
 }

@@ -1,6 +1,7 @@
 package nodegateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -79,7 +80,7 @@ func (s *Server) registerMigration(mux *http.ServeMux) {
 			cancel()
 			if len(roots) > 0 || len(precopyChunks) > 0 {
 				reply.Reuse = &nodeproto.MigrationReuseOffer{
-					Node:          nodeproto.NodeIdentity{JournalID: s.journal.ID(), NodeSession: s.session},
+					Session:       s.session,
 					Roots:         roots,
 					PrecopyChunks: precopyChunks,
 				}
@@ -87,71 +88,8 @@ func (s *Server) registerMigration(mux *http.ServeMux) {
 		}
 		return reply, err
 	})
-	slots := make(chan struct{}, 2)
-	backupRPC(s, mux, slots, nodeproto.MigrationManifestPath, func(ctx context.Context, scope nodeproto.Route, route Route, in nodeproto.MigrationExport) (backupSource, error) {
-		step := in.Hold
-		if err := s.migrationScope(scope, route, step); err != nil {
-			return backupSource{}, err
-		}
-		if step.Request.Step != rt.MigrationHoldSource || step.Request.Hold == nil {
-			return backupSource{}, rt.ErrInvalid
-		}
-		hold, err := runMigration(ctx, route, step, nil, nil)
-		if err != nil || hold.Proof != step.Request.Hold.Proof {
-			if err != nil {
-				return backupSource{}, err
-			}
-			return backupSource{}, rt.ErrConflict
-		}
-		manifest, err := route.LoadManifest()
-		if err != nil {
-			return backupSource{}, err
-		}
-		var details nodeproto.MigrationSourceDetails
-		if err := json.Unmarshal(hold.Details, &details); err != nil || len(details.GenerationIDs) == 0 {
-			return backupSource{}, rt.ErrConflict
-		}
-		selection := wc.BackupSelection{ID: nodeproto.MigrationBackupID(step.Request.Ticket), Reader: route.Reader,
-			Generations: details.GenerationIDs, BundleManifest: manifest, RequireMemberDigests: true}
-		if step.Request.Ticket.Mode == rt.MigrationLive {
-			selection.Captures = []wc.BackupCapture{{CaptureID: hold.CaptureID, OperationID: details.CaptureOp, ManifestDigest: hold.ManifestDigest}}
-		}
-		file, digest, err := route.Worker.PrepareBackup(ctx, selection)
-		if err != nil {
-			return backupSource{}, err
-		}
-		stat, err := file.Stat()
-		if err != nil || stat.Size() > 16<<20 || !nodeproto.ValidDigest(digest) {
-			file.Close()
-			return backupSource{}, rt.ErrConflict
-		}
-		return backupSource{file: file, size: stat.Size(), manifest: digest}, nil
-	})
-	backupRPC(s, mux, slots, nodeproto.MigrationTemplateRootPath, func(ctx context.Context, scope nodeproto.Route, route Route, in nodeproto.MigrationStep) (backupSource, error) {
-		if err := s.migrationScope(scope, route, in); err != nil {
-			return backupSource{}, err
-		}
-		if in.Request.Step != rt.MigrationInspectSource || in.Request.Decision != nil {
-			return backupSource{}, rt.ErrInvalid
-		}
-		root, err := migrationTemplateRoot(route, in.Request)
-		if err != nil {
-			return backupSource{}, err
-		}
-		bundle, err := route.LoadManifest()
-		if err != nil {
-			return backupSource{}, err
-		}
-		file, count, err := route.Worker.OpenMigrationTemplateRoot(ctx, migrationWorkerRequest{MigrationStep: in, BundleManifest: bundle}, root.ID)
-		if err != nil {
-			return backupSource{}, err
-		}
-		if count != root.Bytes {
-			file.Close()
-			return backupSource{}, rt.ErrConflict
-		}
-		return backupSource{file: file, size: count}, nil
-	})
+	scopedRPC(s, mux, nodeproto.MigrationPermitPath, s.issueMigrationPermit)
+	serverRPC(s, mux, nodeproto.MigrationSendPath, s.streams, time.Hour, true, s.sendMigration)
 	mux.HandleFunc("POST "+nodeproto.MigrationReceivePath, s.receiveMigration)
 	s.registerMigrationPrecopy(mux)
 }
@@ -180,11 +118,16 @@ func (r migrationDeadlineReader) Read(buf []byte) (int, error) {
 	return r.body.Read(buf)
 }
 
-func handleMigrationStream[In, Out any](s *Server, w http.ResponseWriter, r *http.Request, path string, timeout time.Duration,
-	headerLimit uint32, stepOf func(In) nodeproto.MigrationStep,
+func handleMigrationStream[In, Out any](s *Server, w http.ResponseWriter, r *http.Request, timeout time.Duration,
+	headerLimit uint32, scopeOf func(In) (nodeproto.MigrationStep, uint32),
 	run func(context.Context, nodeproto.Route, Route, In, migrationDeadlineReader) (nodeproto.WorkerResult[Out], string, error)) {
 	if r.URL.RawQuery != "" || r.Header.Get("Content-Type") != "application/octet-stream" {
 		writeFailure(w, nodeproto.CodeInvalid)
+		return
+	}
+	grant, expiry, err := s.migrationPeer(r)
+	if err != nil {
+		writeFailure(w, nodeproto.CodeAuthority)
 		return
 	}
 	if !takeSlot(s.storage) {
@@ -192,7 +135,11 @@ func handleMigrationStream[In, Out any](s *Server, w http.ResponseWriter, r *htt
 		return
 	}
 	defer func() { <-s.storage }()
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	deadline := time.Now().Add(timeout)
+	if expiry.Before(deadline) {
+		deadline = expiry
+	}
+	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
 	controller := http.NewResponseController(w)
 	body := migrationDeadlineReader{ctx: ctx, controller: controller, body: r.Body}
@@ -202,25 +149,29 @@ func handleMigrationStream[In, Out any](s *Server, w http.ResponseWriter, r *htt
 		return
 	}
 	n := binary.BigEndian.Uint32(prefix[:])
-	var env nodeproto.Envelope[In]
+	var input In
 	if n == 0 || n > headerLimit {
 		writeFailure(w, nodeproto.CodeInvalid)
 		return
 	}
 	raw := make([]byte, n)
-	if _, err := io.ReadFull(body, raw); err != nil || json.Unmarshal(raw, &env) != nil {
+	if _, err := io.ReadFull(body, raw); err != nil || decodeJSON(bytes.NewReader(raw), &input) != nil {
 		writeFailure(w, nodeproto.CodeInvalid)
 		return
 	}
-	route, err := s.checkScope(path, env.Protocol, env.Authority, env.Node, env.Route, true)
-	if err == nil {
-		err = s.migrationScope(env.Route, route, stepOf(env.Request))
+	step, round := scopeOf(input)
+	if grant.Round != round || grant.Step != migrationStepDigest(step) {
+		writeFailure(w, nodeproto.CodeAuthority)
+		return
 	}
-	if err != nil {
+	endpoint := step.Request.Endpoint()
+	scope := nodeproto.Route{RuntimeInstanceID: endpoint.RuntimeInstanceID, LocalInstanceID: endpoint.LocalInstanceID, BundleDigest: endpoint.BundleDigest}
+	route := s.routes[scope]
+	if err := s.migrationScope(scope, route, step); err != nil {
 		writeFailure(w, nodeproto.FailureCode(err))
 		return
 	}
-	value, code, err := run(ctx, env.Route, route, env.Request, body)
+	value, code, err := run(ctx, scope, route, input, body)
 	if code != "" {
 		writeFailure(w, code)
 		return
@@ -240,7 +191,7 @@ func handleMigrationStream[In, Out any](s *Server, w http.ResponseWriter, r *htt
 // Select the bytes that must arrive over the stream. The original manifest
 // and its reference still go to Worker, which pins and hashes the reused
 // objects while validating the complete import.
-func migrationStreamManifest(ctx context.Context, route Route, full storage.Manifest, reused []string) (storage.Manifest, string) {
+func migrationStreamManifest(route Route, full storage.Manifest, reused []string) (storage.Manifest, string) {
 	if len(reused) == 0 {
 		return full, ""
 	}
@@ -251,15 +202,11 @@ func migrationStreamManifest(ctx context.Context, route Route, full storage.Mani
 	stream.Members = maps.Clone(full.Members)
 	for _, generation := range reused {
 		name := nodeproto.MigrationRootMember(generation)
-		member, found := stream.Members[name]
+		_, found := stream.Members[name]
 		if !found || !nodeproto.ValidID(generation) {
 			return storage.Manifest{}, nodeproto.CodeInvalid
 		}
 		if !route.RootGenerations[generation] {
-			return storage.Manifest{}, nodeproto.CodeMigrationRootUnavailable
-		}
-		bytes, err := route.Worker.VerifyRoot(ctx, generation, member.Digest)
-		if err != nil || bytes != member.Bytes {
 			return storage.Manifest{}, nodeproto.CodeMigrationRootUnavailable
 		}
 		delete(stream.Members, name)
@@ -268,8 +215,10 @@ func migrationStreamManifest(ctx context.Context, route Route, full storage.Mani
 }
 
 func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
-	handleMigrationStream(s, w, r, nodeproto.MigrationReceivePath, time.Hour, nodeproto.MigrationHeaderLimit,
-		func(in nodeproto.MigrationReceive[storage.Manifest]) nodeproto.MigrationStep { return in.Step },
+	handleMigrationStream(s, w, r, time.Hour, nodeproto.MigrationHeaderLimit,
+		func(in nodeproto.MigrationReceive[storage.Manifest]) (nodeproto.MigrationStep, uint32) {
+			return in.Step, 0
+		},
 		func(ctx context.Context, scope nodeproto.Route, route Route, in nodeproto.MigrationReceive[storage.Manifest], body migrationDeadlineReader) (nodeproto.WorkerResult[rt.MigrationReceipt], string, error) {
 			var none nodeproto.WorkerResult[rt.MigrationReceipt]
 			request := in.Step.Request
@@ -302,13 +251,11 @@ func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
 				}
 				spec.GenerationIDs = details.GenerationIDs
 			}
-			probe, stopProbe := context.WithTimeout(ctx, time.Second)
-			stream, fault := migrationStreamManifest(probe, route, in.Manifest, in.ReusedRoots)
+			stream, fault := migrationStreamManifest(route, in.Manifest, in.ReusedRoots)
 			var precopyMembers map[string]string
 			if fault == "" && len(in.ReusedPrecopyChunks) > 0 {
-				precopyMembers, fault = migrationStreamPrecopy(probe, route, request.Ticket.ID, stream, in.ReusedPrecopyChunks)
+				precopyMembers, fault = migrationStreamPrecopy(stream, in.ReusedPrecopyChunks)
 			}
-			stopProbe()
 			if fault != "" {
 				return none, fault, nil
 			}

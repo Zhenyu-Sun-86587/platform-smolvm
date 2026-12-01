@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"time"
@@ -20,37 +19,26 @@ type sourcePrecopyRoundPayload struct {
 	MaxBytes uint64 `json:"max_bytes,omitempty"`
 }
 
-type precopyAbortPayload struct {
-	migrationWorkerRequest
-	Side string `json:"side"`
-}
-
 func (s *Server) registerMigrationPrecopy(mux *http.ServeMux) {
-	mux.HandleFunc("POST "+nodeproto.MigrationPrecopyRoundPath, s.migrationPrecopyRound)
 	mux.HandleFunc("POST "+nodeproto.MigrationPrecopyReceivePath, s.migrationPrecopyReceive)
-	scopedRPC(s, mux, nodeproto.MigrationPrecopyAbortPath, func(ctx context.Context, scope nodeproto.Route, route Route, in nodeproto.MigrationPrecopyAbortRequest) (nodeproto.WorkerResult[nodeproto.Empty], error) {
-		if err := s.migrationScope(scope, route, in.Step); err != nil {
-			return nodeproto.WorkerResult[nodeproto.Empty]{}, err
+	scopedRPC(s, mux, nodeproto.MigrationPrecopyAbortPath, func(ctx context.Context, scope nodeproto.Route, route Route, step nodeproto.MigrationStep) (nodeproto.WorkerResult[nodeproto.Empty], error) {
+		var none nodeproto.WorkerResult[nodeproto.Empty]
+		if err := s.migrationScope(scope, route, step); err != nil {
+			return none, err
 		}
-		if in.Step.Request.Ticket.Mode != rt.MigrationLive ||
-			(in.Side == "source" && in.Step.Request.Step != rt.MigrationInspectSource) ||
-			(in.Side == "target" && in.Step.Request.Step != rt.MigrationPreflightTarget) ||
-			(in.Side != "source" && in.Side != "target") {
-			return nodeproto.WorkerResult[nodeproto.Empty]{}, rt.ErrInvalid
+		if step.Request.Ticket.Mode != rt.MigrationLive || step.Request.Step != rt.MigrationInspectSource {
+			return none, rt.ErrInvalid
 		}
 		bundle, err := route.LoadManifest()
 		if err != nil {
-			return nodeproto.WorkerResult[nodeproto.Empty]{}, err
+			return none, err
 		}
-		err = route.Worker.MigrationPrecopyAbort(ctx, precopyAbortPayload{
-			migrationWorkerRequest: migrationWorkerRequest{MigrationStep: in.Step, BundleManifest: bundle},
-			Side:                   in.Side,
-		})
-		return workerResult(nodeproto.Empty{}, err)
+		return workerResult(nodeproto.Empty{}, route.Worker.MigrationPrecopyAbort(ctx,
+			migrationWorkerRequest{MigrationStep: step, BundleManifest: bundle}))
 	})
 }
 
-func migrationStreamPrecopy(ctx context.Context, route Route, migrationID string, manifest storage.Manifest, reused []string) (map[string]string, string) {
+func migrationStreamPrecopy(manifest storage.Manifest, reused []string) (map[string]string, string) {
 	if len(reused) > nodeproto.MigrationPrecopyChunkLimit {
 		return nil, nodeproto.CodeInvalid
 	}
@@ -61,20 +49,12 @@ func migrationStreamPrecopy(ctx context.Context, route Route, migrationID string
 		}
 		want[hash] = true
 	}
-	available, err := route.Worker.QueryMigrationPrecopy(ctx, migrationID)
-	if err != nil {
-		return nil, nodeproto.CodeMigrationPrecopyUnavailable
-	}
 	matched := make(map[string]bool, len(reused))
 	members := make(map[string]string, len(reused))
-	for name, item := range manifest.Members {
+	for name := range manifest.Members {
 		hash, ok := nodeproto.MigrationStatePointChunkHash(name)
 		if !ok || !want[hash] {
 			continue
-		}
-		digest, present := available[hash]
-		if !present || digest != item.Digest {
-			return nil, nodeproto.CodeMigrationPrecopyUnavailable
 		}
 		members[name] = hash
 		matched[hash] = true
@@ -85,98 +65,36 @@ func migrationStreamPrecopy(ctx context.Context, route Route, migrationID string
 	return members, ""
 }
 
-func (s *Server) migrationPrecopyRound(w http.ResponseWriter, r *http.Request) {
-	if r.URL.RawQuery != "" {
-		writeFailure(w, nodeproto.CodeInvalid)
-		return
-	}
-	if !takeSlot(s.storage) {
-		writeFailure(w, nodeproto.CodeBusy)
-		return
-	}
-	defer func() { <-s.storage }()
-
-	var env nodeproto.Envelope[nodeproto.MigrationPrecopyRoundRequest]
-	if err := decodeJSON(http.MaxBytesReader(w, r.Body, nodeproto.ControlRequestLimit), &env); err != nil {
-		writeFailure(w, nodeproto.CodeInvalid)
-		return
-	}
-	route, err := s.checkScope(nodeproto.MigrationPrecopyRoundPath, env.Protocol, env.Authority, env.Node, env.Route, true)
-	if err == nil {
-		err = s.migrationScope(env.Route, route, env.Request.Step)
-	}
-	if err != nil {
-		writeFailure(w, nodeproto.FailureCode(err))
-		return
-	}
-	in := env.Request
-	if in.Step.Request.Step != rt.MigrationInspectSource ||
-		in.Step.Request.Ticket.Mode != rt.MigrationLive ||
-		in.Step.Request.Decision != nil || in.Round == 0 {
-		writeFailure(w, nodeproto.CodeInvalid)
-		return
-	}
+func openMigrationPrecopyRound(ctx context.Context, route Route, in nodeproto.MigrationPrecopyRoundRequest) (io.ReadCloser, error) {
 	bundle, err := route.LoadManifest()
 	if err != nil {
-		writeFailure(w, nodeproto.FailureCode(err))
-		return
+		return nil, err
 	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
-	defer cancel()
-
-	writerFile, readerConn, err := migrationPipe()
+	writer, reader, err := migrationPipe()
 	if err != nil {
-		writeFailure(w, nodeproto.CodeUnavailable)
-		return
+		return nil, err
 	}
-	defer readerConn.Close()
-
-	_, workerErr := route.Worker.MigrationPrecopyRound(ctx, sourcePrecopyRoundPayload{
+	_, err = route.Worker.MigrationPrecopyRound(ctx, sourcePrecopyRoundPayload{
 		migrationWorkerRequest: migrationWorkerRequest{MigrationStep: in.Step, BundleManifest: bundle},
-		Round:                  in.Round,
-		MaxBytes:               in.MaxBytes,
-	}, writerFile, in.Step.Request.Ticket.ID)
-	_ = writerFile.Close()
-	if workerErr != nil {
-		log.Printf("precopy source round=%d migration=%s worker error: %v", in.Round, in.Step.Request.Ticket.ID, workerErr)
-		writeFailure(w, nodeproto.FailureCode(workerErr))
-		return
+		Round:                  in.Round, MaxBytes: in.MaxBytes,
+	}, writer, in.Step.Request.Ticket.ID)
+	writer.Close()
+	if err != nil {
+		reader.Close()
+		return nil, err
 	}
-
-	stop := context.AfterFunc(ctx, func() {
-		_ = readerConn.SetReadDeadline(time.Now())
-		_ = readerConn.Close()
-	})
-	defer stop()
-
-	controller := http.NewResponseController(w)
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.WriteHeader(http.StatusOK)
-	_ = controller.Flush()
-
-	buf := make([]byte, 128<<10)
-	for ctx.Err() == nil {
-		_ = readerConn.SetReadDeadline(time.Now().Add(45 * time.Second))
-		n, readErr := readerConn.Read(buf)
-		if n > 0 {
-			_ = controller.SetWriteDeadline(time.Now().Add(45 * time.Second))
-			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
-				return
-			}
-		}
-		if readErr != nil {
-			return
-		}
-	}
+	return reader, nil
 }
 
 func (s *Server) migrationPrecopyReceive(w http.ResponseWriter, r *http.Request) {
-	handleMigrationStream(s, w, r, nodeproto.MigrationPrecopyReceivePath, 2*time.Minute, nodeproto.ControlRequestLimit,
-		func(in nodeproto.MigrationStep) nodeproto.MigrationStep { return in },
-		func(ctx context.Context, _ nodeproto.Route, route Route, in nodeproto.MigrationStep, body migrationDeadlineReader) (nodeproto.WorkerResult[nodeproto.MigrationPrecopyRoundSummary], string, error) {
+	handleMigrationStream(s, w, r, 2*time.Minute, nodeproto.ControlRequestLimit,
+		func(in nodeproto.MigrationPrecopyRoundRequest) (nodeproto.MigrationStep, uint32) {
+			return in.Step, in.Round
+		},
+		func(ctx context.Context, _ nodeproto.Route, route Route, request nodeproto.MigrationPrecopyRoundRequest, body migrationDeadlineReader) (nodeproto.WorkerResult[nodeproto.MigrationPrecopyRoundSummary], string, error) {
 			var none nodeproto.WorkerResult[nodeproto.MigrationPrecopyRoundSummary]
-			if in.Request.Step != rt.MigrationPreflightTarget || in.Request.Ticket.Mode != rt.MigrationLive || in.Request.Decision != nil {
+			in := request.Step
+			if request.Round == 0 || in.Request.Step != rt.MigrationPreflightTarget || in.Request.Ticket.Mode != rt.MigrationLive || in.Request.Decision != nil {
 				return none, nodeproto.CodeInvalid, nil
 			}
 			bundle, err := route.LoadManifest()
@@ -184,8 +102,9 @@ func (s *Server) migrationPrecopyReceive(w http.ResponseWriter, r *http.Request)
 				return none, "", err
 			}
 			summary, err := receiveMigrationPipe(ctx, body, func(sink *os.File) (nodeproto.MigrationPrecopyRoundSummary, error) {
-				rawOut, err := route.Worker.ReceiveMigrationPrecopy(ctx, migrationWorkerRequest{
-					MigrationStep: in, BundleManifest: bundle,
+				rawOut, err := route.Worker.ReceiveMigrationPrecopy(ctx, sourcePrecopyRoundPayload{
+					migrationWorkerRequest: migrationWorkerRequest{MigrationStep: in, BundleManifest: bundle},
+					Round:                  request.Round,
 				}, sink, in.Request.Ticket.ID)
 				var summary nodeproto.MigrationPrecopyRoundSummary
 				if err == nil && json.Unmarshal(rawOut, &summary) != nil {

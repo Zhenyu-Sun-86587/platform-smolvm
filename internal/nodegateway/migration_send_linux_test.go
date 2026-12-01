@@ -1,4 +1,4 @@
-package nodeclient
+package nodegateway
 
 import (
 	"slices"
@@ -9,8 +9,8 @@ import (
 )
 
 func TestMigrationRootsUseCurrentNodeOffer(t *testing.T) {
-	current := nodeproto.NodeIdentity{JournalID: "journal", NodeSession: "current"}
-	offer := &nodeproto.MigrationReuseOffer{Node: current, Roots: []string{"other", "base", "base", "../untrusted"}}
+	current := "current"
+	offer := &nodeproto.MigrationReuseOffer{Session: current, Roots: []string{"other", "base", "base", "../untrusted"}}
 	manifest := storage.Manifest{Members: map[string]storage.Member{
 		"blocks/base/data":         {},
 		"blocks/../untrusted/data": {},
@@ -19,7 +19,7 @@ func TestMigrationRootsUseCurrentNodeOffer(t *testing.T) {
 	if got := migrationRoots(current, offer, manifest); !slices.Equal(got, []string{"base"}) {
 		t.Fatalf("reuse roots = %v", got)
 	}
-	if got := migrationRoots(nodeproto.NodeIdentity{JournalID: "journal", NodeSession: "previous"}, offer, manifest); len(got) != 0 {
+	if got := migrationRoots("previous", offer, manifest); len(got) != 0 {
 		t.Fatalf("previous Node session enabled omission: %v", got)
 	}
 	if got := migrationRoots(current, nil, manifest); len(got) != 0 {
@@ -28,13 +28,13 @@ func TestMigrationRootsUseCurrentNodeOffer(t *testing.T) {
 }
 
 func TestMigrationPrecopyChunksRequireSessionAndDigestMatch(t *testing.T) {
-	current := nodeproto.NodeIdentity{JournalID: "journal", NodeSession: "current"}
+	current := "current"
 	h1 := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	h2 := "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 	d1 := "sha256:" + h1
 	d2 := "sha256:" + h2
 	offer := &nodeproto.MigrationReuseOffer{
-		Node: current,
+		Session: current,
 		PrecopyChunks: map[string]string{
 			h1: d1,
 			h2: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
@@ -50,7 +50,7 @@ func TestMigrationPrecopyChunksRequireSessionAndDigestMatch(t *testing.T) {
 	if !slices.Equal(got, []string{h1}) || saved != 1234 {
 		t.Fatalf("reused precopy = %v saved=%d, want [%s] 1234", got, saved, h1)
 	}
-	if got, _ := migrationPrecopyChunks(nodeproto.NodeIdentity{JournalID: "journal", NodeSession: "old"}, offer, manifest); len(got) != 0 {
+	if got, _ := migrationPrecopyChunks("old", offer, manifest); len(got) != 0 {
 		t.Fatalf("stale node session reused precopy: %v", got)
 	}
 	if got, _ := migrationPrecopyChunks(current, nil, manifest); len(got) != 0 {

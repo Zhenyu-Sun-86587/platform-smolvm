@@ -28,11 +28,6 @@ type migrationPrecopier interface {
 	AbortPrecopy(context.Context, rt.MigrationTicket, *rt.MigrationReceipt)
 }
 
-type migrationSourceCleanup interface {
-	FinalizeMigrationSource(context.Context, rt.MigrationStepRequest) (rt.MigrationReceipt, error)
-	ReleaseMigrationBackup(context.Context, rt.MigrationTicket) error
-}
-
 type migrationAttachmentReader interface {
 	LookupAttachment(context.Context, wc.Execution) (wc.NetworkAttachment, error)
 }
@@ -358,7 +353,9 @@ func (d *migrationDriver) precopyToTarget(ctx context.Context) error {
 		return runErr
 	})
 	if err != nil {
-		control.AbortPrecopy(context.Background(), d.record.Ticket, inspect)
+		if !errors.Is(err, registry.ErrRevision) {
+			control.AbortPrecopy(context.Background(), d.record.Ticket, inspect)
+		}
 		return err
 	}
 	d.record.Evidence.Precopy = summary
@@ -370,28 +367,15 @@ func (d *migrationDriver) transferToTarget(ctx context.Context, step string) err
 }
 
 func (d *migrationDriver) cleanupSource(ctx context.Context) error {
+	if err := d.worker(ctx, rt.MigrationFinalizeSource); err != nil {
+		return d.fail(ctx, err)
+	}
 	evidence := &d.record.Evidence
-	cleanup, split := d.source.(migrationSourceCleanup)
+	now := time.Now().UnixMilli()
 	if evidence.Milestones.SourceFinalized == 0 {
-		if err := d.worker(ctx, rt.MigrationFinalizeSource); err != nil {
-			return d.fail(ctx, err)
-		}
-		evidence.Milestones.SourceFinalized = time.Now().UnixMilli()
-		if split {
-			evidence.CleanupError, evidence.CleanupRetryAt, evidence.CleanupAttempts = nil, 0, 0
-			return d.save(ctx, registry.MigrationCleanupPending)
-		}
-		evidence.Milestones.BackupReleased = evidence.Milestones.SourceFinalized
+		evidence.Milestones.SourceFinalized = now
 	}
-	if evidence.Milestones.BackupReleased == 0 {
-		if !split {
-			return d.fail(ctx, rt.ErrUnsupported)
-		}
-		if err := cleanup.ReleaseMigrationBackup(ctx, d.record.Ticket); err != nil {
-			return d.fail(ctx, err)
-		}
-		evidence.Milestones.BackupReleased = time.Now().UnixMilli()
-	}
+	evidence.Milestones.BackupReleased = now
 	evidence.Milestones.Completed = time.Now().UnixMilli()
 	evidence.CleanupError, evidence.CleanupRetryAt, evidence.CleanupAttempts = nil, 0, 0
 	_, err := d.engine.DB.UpdateMachineMigration(ctx, d.op, registry.MigrationCompleted, *evidence, registry.Succeeded, nil)
@@ -422,11 +406,7 @@ func (d *migrationDriver) worker(ctx context.Context, step string) error {
 	if control == nil {
 		control = endpoint.(rt.MigrationControl)
 	}
-	execute := control.MigrationStep
-	if cleanup, ok := endpoint.(migrationSourceCleanup); ok && step == rt.MigrationFinalizeSource {
-		execute = cleanup.FinalizeMigrationSource
-	}
-	out, err := execute(ctx, request)
+	out, err := control.MigrationStep(ctx, request)
 	if err != nil {
 		var fault *wc.Fault
 		if errors.As(err, &fault) && fault.Code == "E_OPERATION_IN_PROGRESS" && fault.OperationChange != nil &&
@@ -522,11 +502,11 @@ func (d *migrationDriver) fail(ctx context.Context, cause error) error {
 }
 
 func (d *migrationDriver) abort(ctx context.Context) error {
-	if control, ok := d.pair.(migrationPrecopier); ok && d.record.Ticket.Mode == rt.MigrationLive &&
-		(len(d.record.Evidence.Precopy) > 0 || d.canPrecopy()) {
-		control.AbortPrecopy(ctx, d.record.Ticket, migrationPrior(d.record, rt.MigrationInspectSource))
-	}
 	if migrationPrior(d.record, rt.MigrationAbortTarget) == nil {
+		if control, ok := d.pair.(migrationPrecopier); ok && d.record.Ticket.Mode == rt.MigrationLive &&
+			(len(d.record.Evidence.Precopy) > 0 || d.canPrecopy()) {
+			control.AbortPrecopy(ctx, d.record.Ticket, migrationPrior(d.record, rt.MigrationInspectSource))
+		}
 		// An absent target still returns a durable tombstone preventing a
 		// delayed prepare from ever acquiring target writer rights.
 		if err := d.worker(ctx, rt.MigrationAbortTarget); err != nil {

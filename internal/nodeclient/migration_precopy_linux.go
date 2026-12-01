@@ -1,12 +1,9 @@
 package nodeclient
 
 import (
-	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"strconv"
@@ -67,26 +64,19 @@ func (m MigrationControl) CanPrecopyMigration() bool {
 }
 
 func (m MigrationControl) AbortPrecopy(ctx context.Context, ticket rt.MigrationTicket, inspect *rt.MigrationReceipt) {
-	if m.Source == nil || m.Target == nil {
+	if m.Source == nil {
 		return
 	}
-	abortCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	srcStep := migrationWire(rt.MigrationStepRequest{Ticket: ticket, Step: rt.MigrationInspectSource, Hold: inspect})
-	dstStep := migrationWire(rt.MigrationStepRequest{Ticket: ticket, Step: rt.MigrationPreflightTarget, Hold: inspect})
-	_, _ = call[nodeproto.MigrationPrecopyAbortRequest, nodeproto.WorkerResult[nodeproto.Empty]](
-		abortCtx, m.Source, nodeproto.MigrationPrecopyAbortPath, nodeproto.MigrationPrecopyAbortRequest{Step: srcStep, Side: "source"},
-	)
-	_, _ = call[nodeproto.MigrationPrecopyAbortRequest, nodeproto.WorkerResult[nodeproto.Empty]](
-		abortCtx, m.Target, nodeproto.MigrationPrecopyAbortPath, nodeproto.MigrationPrecopyAbortRequest{Step: dstStep, Side: "target"},
-	)
+	step := migrationWire(rt.MigrationStepRequest{Ticket: ticket, Step: rt.MigrationInspectSource, Hold: inspect})
+	_, _ = call[nodeproto.MigrationStep, nodeproto.WorkerResult[nodeproto.Empty]](ctx, m.Source, nodeproto.MigrationPrecopyAbortPath, step)
 }
 
 func (m MigrationControl) PrecopyMigration(ctx context.Context, ticket rt.MigrationTicket, inspect *rt.MigrationReceipt) (json.RawMessage, error) {
 	cfg := loadPrecopyConfig()
 	started := time.Now()
 	summary := PrecopySummary{Attempted: true}
-	srcStep := migrationWire(rt.MigrationStepRequest{Ticket: ticket, Step: rt.MigrationInspectSource, Hold: inspect})
 	dstStep := migrationWire(rt.MigrationStepRequest{Ticket: ticket, Step: rt.MigrationPreflightTarget, Hold: inspect})
 
 	abortAndFallback := func(reason string) (json.RawMessage, error) {
@@ -108,7 +98,6 @@ func (m MigrationControl) PrecopyMigration(ctx context.Context, ticket rt.Migrat
 
 	for round := uint32(1); round <= cfg.maxRounds; round++ {
 		if ctx.Err() != nil {
-			m.AbortPrecopy(context.Background(), ticket, inspect)
 			return nil, ctx.Err()
 		}
 		if round > 1 {
@@ -135,11 +124,10 @@ func (m MigrationControl) PrecopyMigration(ctx context.Context, ticket rt.Migrat
 		roundMax = max(roundMax, 1<<20)
 
 		roundStart := time.Now()
-		roundOut, err := m.runPrecopyRound(ctx, srcStep, dstStep, round, roundMax)
+		roundOut, err := migrationSend[nodeproto.MigrationPrecopyRoundSummary](ctx, m, dstStep, round, roundMax, nil)
 		roundMS := time.Since(roundStart).Milliseconds()
 		if err != nil {
 			if ctx.Err() != nil {
-				m.AbortPrecopy(context.Background(), ticket, inspect)
 				return nil, ctx.Err()
 			}
 			return abortAndFallback("round_error: " + err.Error())
@@ -202,50 +190,4 @@ func (m MigrationControl) PrecopyMigration(ctx context.Context, ticket rt.Migrat
 	log.Printf("migration %s precopy done: stop=%s rounds=%d wire_bytes=%d total_ms=%d",
 		ticket.ID, summary.StopReason, len(summary.Rounds), summary.TotalWireBytes, summary.TotalMS)
 	return json.Marshal(summary)
-}
-
-func (m MigrationControl) runPrecopyRound(ctx context.Context, srcStep, dstStep nodeproto.MigrationStep, round uint32, maxBytes uint64) (nodeproto.MigrationPrecopyRoundSummary, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-
-	srcIn := nodeproto.MigrationPrecopyRoundRequest{Step: srcStep, Round: round, MaxBytes: maxBytes}
-	srcNode, srcCheck, err := m.Source.client.requestIdentity(ctx, nodeproto.MigrationPrecopyRoundPath, srcIn)
-	if err != nil {
-		return nodeproto.MigrationPrecopyRoundSummary{}, err
-	}
-	dstNode, dstCheck, err := m.Target.client.requestIdentity(ctx, nodeproto.MigrationPrecopyReceivePath, dstStep)
-	if err != nil {
-		return nodeproto.MigrationPrecopyRoundSummary{}, err
-	}
-	srcRaw, err := marshalEnvelope(m.Source.client, srcNode, m.Source.scope, srcIn, 0)
-	if err != nil {
-		return nodeproto.MigrationPrecopyRoundSummary{}, rt.ErrInvalid
-	}
-	dstRaw, err := marshalEnvelope(m.Target.client, dstNode, m.Target.scope, dstStep, nodeproto.ControlRequestLimit)
-	if err != nil {
-		return nodeproto.MigrationPrecopyRoundSummary{}, rt.ErrInvalid
-	}
-	srcResp, err := m.Source.client.postStream(ctx, cancel, nodeproto.MigrationPrecopyRoundPath, "application/json", bytes.NewReader(srcRaw), srcCheck, false, true)
-	if err != nil {
-		return nodeproto.MigrationPrecopyRoundSummary{}, err
-	}
-	defer srcResp.Body.Close()
-	if srcResp.Header.Get("Content-Type") != "application/octet-stream" {
-		return nodeproto.MigrationPrecopyRoundSummary{}, &nodeproto.Failure{Code: nodeproto.CodeUnavailable}
-	}
-	prefix := binary.BigEndian.AppendUint32(nil, uint32(len(dstRaw)))
-	piped := io.MultiReader(bytes.NewReader(prefix), bytes.NewReader(dstRaw), srcResp.Body)
-	dstResp, err := m.Target.client.postStream(ctx, cancel, nodeproto.MigrationPrecopyReceivePath, "application/octet-stream", piped, dstCheck, false, true)
-	if err != nil {
-		return nodeproto.MigrationPrecopyRoundSummary{}, err
-	}
-	defer dstResp.Body.Close()
-	result, err := decodeWorkerResult[nodeproto.MigrationPrecopyRoundSummary](dstResp.Body, false)
-	if err != nil {
-		return nodeproto.MigrationPrecopyRoundSummary{}, err
-	}
-	if result.Fault != nil {
-		return nodeproto.MigrationPrecopyRoundSummary{}, migrationFault(result.Fault)
-	}
-	return result.Value, nil
 }

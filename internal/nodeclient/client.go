@@ -32,6 +32,8 @@ type Config struct {
 type Client struct {
 	endpoint   string
 	authority  nodeproto.Authority
+	pin        string
+	serverName string
 	control    *http.Client
 	stream     *http.Client
 	authorize  func(context.Context) error
@@ -40,6 +42,7 @@ type Client struct {
 	mu            sync.RWMutex
 	routeInfo     map[nodeproto.Route]nodeproto.RouteInfo
 	lastHandshake nodeproto.NodeIdentity
+	hostBootID    string
 }
 
 func New(config Config) (*Client, error) {
@@ -82,8 +85,9 @@ func New(config Config) (*Client, error) {
 		}
 	}
 	u.Path = ""
-	return &Client{endpoint: u.String(), authority: config.Authority, control: newHTTPClient(nodeproto.ControlSlots + nodeproto.GuestSlots + nodeproto.StorageSlots),
-		stream: newHTTPClient(nodeproto.StreamSlots), authorize: config.Authorize, selectNode: config.SelectNode, routeInfo: make(map[nodeproto.Route]nodeproto.RouteInfo)}, nil
+	return &Client{endpoint: u.String(), authority: config.Authority, pin: config.NodeSPKIPin, serverName: tlsConfig.ServerName,
+		control: newHTTPClient(nodeproto.ControlSlots + nodeproto.GuestSlots + nodeproto.StorageSlots),
+		stream:  newHTTPClient(nodeproto.StreamSlots), authorize: config.Authorize, selectNode: config.SelectNode, routeInfo: make(map[nodeproto.Route]nodeproto.RouteInfo)}, nil
 }
 
 func (c *Client) authorizeRequest(ctx context.Context) error {
@@ -117,8 +121,15 @@ func (c *Client) Handshake(ctx context.Context) (nodeproto.Handshake, error) {
 	c.mu.Lock()
 	c.routeInfo = routes
 	c.lastHandshake = out.Identity()
+	c.hostBootID = out.HostBootID
 	c.mu.Unlock()
 	return out, nil
+}
+
+func (c *Client) migrationBootID() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.hostBootID
 }
 
 func (c *Client) Gate(ctx context.Context) (nodeproto.Gate, error) {
@@ -138,7 +149,7 @@ func request[In, Out any](ctx context.Context, c *Client, scope nodeproto.Route,
 	switch path {
 	case nodeproto.WorkerPath + "resources", nodeproto.WorkerPath + "resize":
 		timeout = 35 * time.Second
-	case nodeproto.GuestPingPath, nodeproto.GuestExecPath, nodeproto.GuestUploadPath, nodeproto.VolumeApplyPath, nodeproto.WorkerPath + "disk-backup":
+	case nodeproto.GuestPingPath, nodeproto.GuestExecPath, nodeproto.GuestUploadPath, nodeproto.VolumeApplyPath, nodeproto.WorkerPath + "disk-backup", nodeproto.MigrationSendPath:
 		timeout = 135 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -152,7 +163,11 @@ func request[In, Out any](ctx context.Context, c *Client, scope nodeproto.Route,
 	}
 	envelope := nodeproto.Envelope[In]{Protocol: nodeproto.Version, Authority: c.authority, Node: node, Route: scope, Request: in}
 	raw, err := json.Marshal(envelope)
-	if err != nil || len(raw) > nodeproto.ControlRequestLimit {
+	limit := nodeproto.ControlRequestLimit
+	if path == nodeproto.MigrationSendPath {
+		limit = nodeproto.MigrationHeaderLimit
+	}
+	if err != nil || len(raw) > limit {
 		return out, &nodeproto.Failure{Code: nodeproto.CodeInvalid}
 	}
 	if path == nodeproto.SubmitBootEnvironmentPath {
@@ -244,7 +259,7 @@ func requestMutates(path string, in any) bool {
 		return !workerclient.LifecycleReadOnly(method)
 	}
 	switch path {
-	case nodeproto.MigrationStepPath, nodeproto.SubmitPowerPath, nodeproto.SubmitLaunchPath, nodeproto.SubmitBootEnvironmentPath,
+	case nodeproto.MigrationStepPath, nodeproto.MigrationSendPath, nodeproto.SubmitPowerPath, nodeproto.SubmitLaunchPath, nodeproto.SubmitBootEnvironmentPath,
 		nodeproto.SubmitForkPath, nodeproto.SubmitStatePointPath,
 		nodeproto.RetryForkPath, nodeproto.CancelForkPath, nodeproto.GuestExecPath, nodeproto.GuestUploadPath,
 		nodeproto.VolumeApplyPath, nodeproto.SetGatePath, nodeproto.BackupReleasePath,

@@ -113,6 +113,7 @@ type Handshake struct {
 	Routes          []RouteInfo `json:"routes"`
 	Coverage        string      `json:"coverage"`
 	ScopedMigration bool        `json:"scoped_migration,omitempty"`
+	DirectMigration bool        `json:"direct_migration,omitempty"`
 }
 
 const KnownOnly = "known_only"

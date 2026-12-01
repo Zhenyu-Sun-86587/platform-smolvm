@@ -70,7 +70,7 @@ func backupStream[T any](ctx context.Context, a *Adapter, path string, in T) (_ 
 	if err != nil {
 		return nil, 0, "", err
 	}
-	uncertain := path == nodeproto.BackupManifestPath || path == nodeproto.MigrationManifestPath
+	uncertain := path == nodeproto.BackupManifestPath
 	r, err := a.client.postStream(ctx, cancel, path, "application/json", bytes.NewReader(raw), check, uncertain, false)
 	if err != nil {
 		return nil, 0, "", err

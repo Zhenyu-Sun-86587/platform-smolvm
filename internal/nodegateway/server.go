@@ -37,19 +37,22 @@ type Route struct {
 }
 
 type Server struct {
-	authority    nodeproto.Authority
-	routes       map[nodeproto.Route]Route
-	journal      *Journal
-	session      string
-	bootID       string
-	control      chan struct{}
-	guest        chan struct{}
-	streams      chan struct{}
-	storage      chan struct{}
-	relayStreams chan struct{}
-	relays       guestRelays
-	streamMu     sync.Mutex
-	perVM        map[string]int
+	authority       nodeproto.Authority
+	routes          map[nodeproto.Route]Route
+	journal         *Journal
+	session         string
+	bootID          string
+	migrationKey    [32]byte
+	migrationTLS    tls.Certificate
+	migrationSocket string
+	control         chan struct{}
+	guest           chan struct{}
+	streams         chan struct{}
+	storage         chan struct{}
+	relayStreams    chan struct{}
+	relays          guestRelays
+	streamMu        sync.Mutex
+	perVM           map[string]int
 }
 
 func New(authority nodeproto.Authority, routes map[nodeproto.Route]Route, journal *Journal) (*Server, error) {
@@ -99,9 +102,14 @@ func New(authority nodeproto.Authority, routes map[nodeproto.Route]Route, journa
 	if _, err := rand.Read(id[:]); err != nil {
 		return nil, err
 	}
+	var migrationKey [32]byte
+	if _, err := rand.Read(migrationKey[:]); err != nil {
+		return nil, err
+	}
 	return &Server{
 		authority: authority, routes: copyRoutes, journal: journal, session: hex.EncodeToString(id[:]), bootID: bootID,
-		control: make(chan struct{}, nodeproto.ControlSlots), guest: make(chan struct{}, nodeproto.GuestSlots),
+		migrationKey: migrationKey,
+		control:      make(chan struct{}, nodeproto.ControlSlots), guest: make(chan struct{}, nodeproto.GuestSlots),
 		storage: make(chan struct{}, nodeproto.StorageSlots), streams: make(chan struct{}, nodeproto.StreamSlots), relayStreams: make(chan struct{}, nodeproto.StreamSlots), perVM: make(map[string]int),
 	}, nil
 }
@@ -113,7 +121,8 @@ func (s *Server) TLSConfig(certificate tls.Certificate, roots *x509.CertPool, co
 	if err := nodeproto.VerifyCertificateURI(certificate.Leaf, nodeproto.WorkerURI(s.authority)); err != nil {
 		return nil, err
 	}
-	return &tls.Config{
+	s.migrationTLS = certificate
+	config := &tls.Config{
 		MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots,
 		Certificates: []tls.Certificate{certificate},
 		VerifyConnection: func(cs tls.ConnectionState) error {
@@ -124,7 +133,27 @@ func (s *Server) TLSConfig(certificate tls.Certificate, roots *x509.CertPool, co
 		},
 		// The framed streams upgrade on HTTP/1.1.
 		NextProtos: []string{"http/1.1"},
-	}, nil
+	}
+	peer := config.Clone()
+	peer.ClientAuth = tls.RequireAnyClientCert
+	peer.VerifyConnection = nil
+	peer.SessionTicketsDisabled = true
+	config.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		if slices.Contains(hello.SupportedProtos, nodeproto.MigrationPeerALPN) {
+			return peer, nil
+		}
+		return nil, nil
+	}
+	return config, nil
+}
+
+func (s *Server) ListenMigration() (net.Listener, error) {
+	socket := "@smolvm-migration-" + s.session
+	listener, err := net.Listen("unix", socket)
+	if err == nil {
+		s.migrationSocket = socket
+	}
+	return listener, err
 }
 
 func (s *Server) Handler(controllerPin string) http.Handler {
@@ -146,6 +175,10 @@ func (s *Server) Handler(controllerPin string) http.Handler {
 	s.registerVolumeRPC(mux)
 	s.registerStreams(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == nodeproto.MigrationReceivePath || r.URL.Path == nodeproto.MigrationPrecopyReceivePath {
+			mux.ServeHTTP(w, r)
+			return
+		}
 		if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 ||
 			nodeproto.VerifyPeer(r.TLS.PeerCertificates[0], controllerPin, nodeproto.ControllerURI(s.authority)) != nil {
 			writeFailure(w, nodeproto.CodeAuthority)
@@ -190,7 +223,8 @@ func (s *Server) handshake() nodeproto.Handshake {
 		return strings.Compare(a.RuntimeInstanceID, b.RuntimeInstanceID)
 	})
 	return nodeproto.Handshake{Protocol: nodeproto.Version, Authority: s.authority, NodeSession: s.session, JournalID: s.journal.ID(),
-		HostBootID: s.bootID, Routes: routes, Coverage: nodeproto.KnownOnly, ScopedMigration: true}
+		HostBootID: s.bootID, Routes: routes, Coverage: nodeproto.KnownOnly, ScopedMigration: true,
+		DirectMigration: s.migrationTLS.Leaf != nil}
 }
 
 func writeFailure(w http.ResponseWriter, code string) {
@@ -272,7 +306,11 @@ func serverRPC[In, Out any](s *Server, mux *http.ServeMux, path string, slots ch
 		}
 		defer func() { <-slots }()
 		var in nodeproto.Envelope[In]
-		body := http.MaxBytesReader(w, r.Body, nodeproto.ControlRequestLimit)
+		limit := int64(nodeproto.ControlRequestLimit)
+		if path == nodeproto.MigrationSendPath {
+			limit = nodeproto.MigrationHeaderLimit
+		}
+		body := http.MaxBytesReader(w, r.Body, limit)
 		if err := decodeJSON(body, &in); err != nil {
 			writeFailure(w, nodeproto.CodeInvalid)
 			return

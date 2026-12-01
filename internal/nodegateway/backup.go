@@ -35,7 +35,7 @@ func backupRPC[T any](s *Server, mux *http.ServeMux, slots chan struct{}, path s
 		defer func() { <-slots }()
 		var envelope nodeproto.Envelope[T]
 		limit := int64(nodeproto.ControlRequestLimit)
-		if path == nodeproto.BackupManifestPath || path == nodeproto.MigrationManifestPath || path == nodeproto.MigrationTemplateRootPath {
+		if path == nodeproto.BackupManifestPath {
 			limit = nodeproto.BackupSelectionLimit
 		}
 		if r.URL.RawQuery != "" || decodeJSON(http.MaxBytesReader(w, r.Body, limit), &envelope) != nil {

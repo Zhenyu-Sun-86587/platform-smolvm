@@ -11,13 +11,41 @@ import (
 
 const (
 	MigrationStepPath           = Prefix + "/worker/migration/step"
+	MigrationPermitPath         = Prefix + "/worker/migration/permit"
+	MigrationSendPath           = Prefix + "/worker/migration/send"
 	MigrationReceivePath        = Prefix + "/worker/migration/receive"
-	MigrationManifestPath       = Prefix + "/worker/migration/manifest"
-	MigrationTemplateRootPath   = Prefix + "/worker/migration/template-root"
-	MigrationPrecopyRoundPath   = Prefix + "/worker/migration/precopy-round"
 	MigrationPrecopyReceivePath = Prefix + "/worker/migration/precopy-receive"
 	MigrationPrecopyAbortPath   = Prefix + "/worker/migration/precopy-abort"
 )
+
+const MigrationPeerALPN = "smolvm-migration/1"
+
+type MigrationPermitRequest struct {
+	Step      MigrationStep `json:"step"`
+	Source    Authority     `json:"source"`
+	SourcePin string        `json:"source_pin"`
+	Round     uint32        `json:"round,omitempty"`
+}
+
+type MigrationPermit struct {
+	Authorization string `json:"authorization"`
+	Certificate   []byte `json:"certificate"`
+	Session       string `json:"session"`
+	Socket        string `json:"socket,omitempty"`
+}
+
+type MigrationSend struct {
+	Step       MigrationStep        `json:"step"`
+	Target     Authority            `json:"target"`
+	TargetPin  string               `json:"target_pin"`
+	Origin     string               `json:"origin"`
+	ServerName string               `json:"server_name,omitempty"`
+	Socket     string               `json:"socket,omitempty"`
+	Permit     MigrationPermit      `json:"permit"`
+	Round      uint32               `json:"round,omitempty"`
+	MaxBytes   uint64               `json:"max_bytes,omitempty"`
+	Reuse      *MigrationReuseOffer `json:"reuse,omitempty"`
+}
 
 type MigrationStep struct {
 	Request      rt.MigrationStepRequest `json:"request"`
@@ -83,10 +111,6 @@ func MigrationBackupID(ticket rt.MigrationTicket) string {
 func MigrationWarmImportID(ticket rt.MigrationTicket) string {
 	digest := sha256.Sum256([]byte(ticket.ID))
 	return "migration-warm-" + hex.EncodeToString(digest[:16])
-}
-
-type MigrationExport struct {
-	Hold MigrationStep `json:"hold"`
 }
 
 type MigrationSourceDetails struct {
@@ -181,11 +205,6 @@ type MigrationPrecopyRoundRequest struct {
 	MaxBytes uint64        `json:"max_bytes,omitempty"`
 }
 
-type MigrationPrecopyAbortRequest struct {
-	Step MigrationStep `json:"step"`
-	Side string        `json:"side"`
-}
-
 type MigrationPrecopyRoundSummary struct {
 	Round                  uint32  `json:"round"`
 	ManualProtect          bool    `json:"manual_protect"`
@@ -215,7 +234,7 @@ type MigrationPrecopyRoundSummary struct {
 }
 
 type MigrationReuseOffer struct {
-	Node          NodeIdentity      `json:"node"`
+	Session       string            `json:"session"`
 	Roots         []string          `json:"roots,omitempty"`
 	PrecopyChunks map[string]string `json:"precopy_chunks,omitempty"`
 }

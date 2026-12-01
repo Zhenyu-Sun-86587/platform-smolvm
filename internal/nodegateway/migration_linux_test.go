@@ -1,7 +1,6 @@
 package nodegateway
 
 import (
-	"context"
 	"encoding/binary"
 	"encoding/json"
 	"testing"
@@ -26,7 +25,7 @@ func TestMigrationStreamRejectsUnknownOrUndeclaredRoots(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			stream, code := migrationStreamManifest(context.Background(), Route{}, manifest, test.roots)
+			stream, code := migrationStreamManifest(Route{}, manifest, test.roots)
 			if code != test.code || len(manifest.Members) != 2 {
 				t.Fatalf("stream fault = %q, original manifest = %+v", code, manifest)
 			}
@@ -81,10 +80,10 @@ func TestMigrationStreamHeaderOmitsPrecopyBytesAndValidatesHashes(t *testing.T) 
 	if !sawPrecopy || !sawWire {
 		t.Fatalf("missing expected members: %+v", members)
 	}
-	if _, code := migrationStreamPrecopy(context.Background(), Route{}, "mig-1", manifest, []string{"not-a-hash"}); code != nodeproto.CodeInvalid {
+	if _, code := migrationStreamPrecopy(manifest, []string{"not-a-hash"}); code != nodeproto.CodeInvalid {
 		t.Fatalf("bad hash code = %q, want %q", code, nodeproto.CodeInvalid)
 	}
-	if _, code := migrationStreamPrecopy(context.Background(), Route{}, "mig-1", manifest, []string{h2, h1}); code != nodeproto.CodeInvalid {
+	if _, code := migrationStreamPrecopy(manifest, []string{h2, h1}); code != nodeproto.CodeInvalid {
 		t.Fatalf("unsorted hash code = %q, want %q", code, nodeproto.CodeInvalid)
 	}
 }

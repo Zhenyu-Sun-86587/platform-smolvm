@@ -121,8 +121,15 @@ func run(ctx context.Context, configPath, rebindFrom string) error {
 	}
 	bounded := &limitedListener{Listener: listener, slots: make(chan struct{}, 128), closed: make(chan struct{})}
 	defer bounded.Close()
-	serve := make(chan error, 1)
+	peer, err := gateway.ListenMigration()
+	if err != nil {
+		return err
+	}
+	peerListener := &limitedListener{Listener: peer, slots: make(chan struct{}, 32), closed: make(chan struct{})}
+	defer peerListener.Close()
+	serve := make(chan error, 2)
 	go func() { serve <- server.ServeTLS(bounded, "", "") }()
+	go func() { serve <- server.ServeTLS(peerListener, "", "") }()
 	slog.Info("NodeGateway/1 listening", "worker_id", c.Authority.WorkerID, "enrollment_generation", c.Authority.EnrollmentGeneration, "journal_id", journal.ID())
 	select {
 	case err := <-serve:
