@@ -134,7 +134,7 @@ func guestCredentialFor(req *http.Request) guestCredentialSelector {
 			return guestCredentialSelector{Action: "machine.list"}
 		case suffix == "" && req.Method == http.MethodDelete || suffix == "stop" && req.Method == http.MethodPost:
 			return guestCredentialSelector{Action: "machine.delete", Target: target}
-		case suffix == "":
+		case suffix == "" || suffix == "wait" && req.Method == http.MethodGet:
 			return guestCredentialSelector{Action: "machine.read", Target: target}
 		case suffix == "forks" || suffix == "fork-batches":
 			return guestCredentialSelector{Action: "machine.fork", Target: target}

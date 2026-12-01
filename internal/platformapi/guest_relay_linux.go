@@ -3,6 +3,7 @@ package platformapi
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net"
 	"net/http"
 	"strings"
@@ -89,42 +90,40 @@ func (s *Server) guestRelayHandler(peer auth.AttestedGuestContext, verify guestV
 	mux.HandleFunc("/v1/credential-proxies/{proxy}/{route...}", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
 		return s.serveCredentialProxy(w, r, peer, secret, verify)
 	}))
-	mux.HandleFunc("GET /v1/machines/{machine}", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		secret, err := verify(r)
-		if err != nil {
-			fail(w, r, err)
-			return
-		}
-		var view machineView
-		target := r.PathValue("machine")
-		err = s.Auth.UseGuestGrant(r.Context(), peer, secret, auth.GuestRead, target, func(_ *sql.Tx, _ auth.GuestPrincipal) error {
-			machine, err := s.DB.GetMachine(r.Context(), target)
-			if err != nil {
-				return err
-			}
-			if machine.DeletedAt != nil {
-				return registry.ErrNotFound
-			}
-			view, err = s.viewMachine(r.Context(), machine, false)
-			return err
-		})
-		if err != nil {
-			fail(w, r, err)
-			return
-		}
-		_ = write(w, http.StatusOK, view)
-	})
-	mux.HandleFunc("POST /v1/machines/{machine}/exec", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		secret, err := verify(r)
-		if err == nil {
-			err = s.guestRelayExec(w, r, peer, secret, verify)
-		}
-		if err != nil {
-			fail(w, r, err)
-		}
-	})
+	for suffix, condition := range map[string]string{"": "", "/wait": "ready"} {
+		mux.HandleFunc("GET /v1/machines/{machine}"+suffix, guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
+			id := r.PathValue("machine")
+			pending := errors.New("machine readiness pending")
+			return waitSnapshot(w, r, s.DB, id, condition, func(until string, after int64) (any, bool, error) {
+				var view machineView
+				err := s.Auth.UseGuestGrant(r.Context(), peer, secret, auth.GuestRead, id, func(_ *sql.Tx, _ auth.GuestPrincipal) error {
+					m, err := s.DB.GetMachine(r.Context(), id)
+					if err != nil {
+						return err
+					}
+					if m.DeletedAt != nil {
+						return registry.ErrNotFound
+					}
+					view, err = s.viewMachine(r.Context(), m, false)
+					if err != nil || until == "" {
+						return err
+					}
+					ready, err := machineReady(view, until, r.URL.Query().Get("capability"), after)
+					if err == nil && !ready {
+						return pending
+					}
+					return err
+				})
+				if err == pending {
+					return nil, false, nil
+				}
+				return view, true, err
+			})
+		}))
+	}
+	mux.HandleFunc("POST /v1/machines/{machine}/exec", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
+		return s.guestRelayExec(w, r, peer, secret, verify)
+	}))
 	return mux
 }
 

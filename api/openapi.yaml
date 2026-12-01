@@ -937,11 +937,8 @@ paths:
       operationId: get_machines_machine
       summary: Read a machine
       parameters:
-      - name: machine
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
-      responses:
+      - {$ref: '#/components/parameters/MachinePath'}
+      responses: &wait_machine_response
         '200':
           description: Successful response
           content:
@@ -952,10 +949,7 @@ paths:
       operationId: patch_machines_machine
       summary: Update machine configuration
       parameters:
-      - name: machine
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/MachinePath'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -981,10 +975,7 @@ paths:
       summary: Delete the machine
       description: A managed System machine must be stopped. The Worker retains detached persistent volumes and independent fork descendants.
       parameters:
-      - name: machine
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/MachinePath'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -1009,6 +1000,19 @@ paths:
               description: Path of the accepted operation
               schema: {type: string}
         default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/wait:
+    get:
+      operationId: wait_machine
+      summary: Wait for a committed machine snapshot matching the condition
+      parameters:
+      - {$ref: '#/components/parameters/MachinePath'}
+      - name: until
+        in: query
+        schema: {type: string, enum: [ready, change, running, standby, hibernated, stopped, ssh, exec, capability], default: ready}
+      - {name: after_revision, in: query, schema: {type: integer, format: int64, minimum: 0}}
+      - {name: capability, in: query, description: Capability name for until=capability., schema: {type: string}}
+      responses: *wait_machine_response
+
   /machines/{machine}/guest-self-delete-operation:
     get:
       operationId: get_guest_self_delete_operation
@@ -1035,10 +1039,7 @@ paths:
       summary: Start the machine
       description: Use the wake endpoint to resume a machine in standby. A new start request in that state returns 409 STATE_CONFLICT.
       parameters:
-      - name: machine
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/MachinePath'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -1072,10 +1073,7 @@ paths:
       operationId: post_machines_machine_stop
       summary: Stop the machine
       parameters:
-      - name: machine
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/MachinePath'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -1180,10 +1178,7 @@ paths:
       operationId: post_machines_machine_wake
       summary: Wake the machine
       parameters:
-      - name: machine
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/MachinePath'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -1217,10 +1212,7 @@ paths:
       operationId: get_machines_machine_dependencies
       summary: Get logical lineage and native resource dependencies
       parameters:
-      - name: machine
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/MachinePath'}
       responses:
         '200':
           description: Successful response
@@ -1233,10 +1225,7 @@ paths:
       operationId: standby_machine
       summary: Hold a running VM in standby
       parameters: &full_state_parameters
-      - name: machine
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/MachinePath'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -1277,10 +1266,7 @@ paths:
       operationId: post_machines_machine_forks
       summary: Create a Live Fork
       parameters:
-      - name: machine
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/MachinePath'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -1603,10 +1589,7 @@ paths:
       operationId: get_machines_machine_snapshots
       summary: List the machine's snapshots
       parameters:
-      - name: machine
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/MachinePath'}
       - {$ref: '#/components/parameters/Cursor'}
       - {$ref: '#/components/parameters/Limit'}
       responses:
@@ -1620,10 +1603,7 @@ paths:
       operationId: post_machines_machine_snapshots
       summary: Capture a machine snapshot
       parameters:
-      - name: machine
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/MachinePath'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -1962,10 +1942,7 @@ paths:
       summary: Replace the current machine binding from a snapshot
       description: A VM rollback retains a durable rescue StatePoint before fencing the old execution. The managed-task path retains a paused runtime archive.
       parameters:
-      - name: machine
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/MachinePath'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -2003,10 +1980,7 @@ paths:
       summary: Run a native command
       description: Returns an Exec handle and the output currently available. Inspect done and exit_code, or continue reading the handle by cursor.
       parameters:
-      - name: machine
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/MachinePath'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/OptionalRevision'}
@@ -2042,10 +2016,7 @@ paths:
       operationId: get_machines_machine_execs
       summary: List native exec sessions
       parameters:
-      - name: machine
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/MachinePath'}
       - {$ref: '#/components/parameters/Cursor'}
       - {$ref: '#/components/parameters/Limit'}
       responses:
@@ -2060,10 +2031,7 @@ paths:
       summary: Start a native execution session
       description: A durable idempotency record binds the original intent to one Exec ID. Use the original intent to recover a lost submission response.
       parameters:
-      - name: machine
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/MachinePath'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/OptionalRevision'}
@@ -2103,10 +2071,8 @@ paths:
       operationId: get_execs_exec
       summary: Get native exec session state
       parameters:
-      - name: exec
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/ExecPath'}
+      - {name: after_state, in: query, description: Hold while the session remains in this state., schema: {type: string}}
       responses:
         '200':
           description: Successful response
@@ -2119,10 +2085,7 @@ paths:
       summary: Terminate a native exec session
       description: The server authorizes the session owner and checks the current binding. Query the same Exec ID to observe the resulting terminal state.
       parameters:
-      - name: exec
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/ExecPath'}
       - {$ref: '#/components/parameters/CSRF'}
       responses:
         '200':
@@ -2137,10 +2100,7 @@ paths:
       summary: Read native session output
       description: Continue at next. A gap identifies discarded bytes. Once done is true and next reaches end, no output remains unread.
       parameters:
-      - name: exec
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/ExecPath'}
       - name: cursor
         in: query
         required: false
@@ -2149,6 +2109,7 @@ paths:
         in: query
         required: false
         schema: {type: integer, minimum: 1, maximum: 524288, default: 65536}
+      - {name: wait, in: query, description: Wait for bytes or completion at the supplied cursor., schema: {type: boolean}}
       responses:
         '200':
           description: Successful response
@@ -2161,10 +2122,7 @@ paths:
       operationId: post_execs_exec_stdin
       summary: Write sequenced native session input
       parameters:
-      - name: exec
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/ExecPath'}
       - {$ref: '#/components/parameters/CSRF'}
       requestBody:
         required: true
@@ -2191,10 +2149,7 @@ paths:
       operationId: post_execs_exec_resize
       summary: Resize the native PTY
       parameters:
-      - name: exec
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/ExecPath'}
       - {$ref: '#/components/parameters/CSRF'}
       requestBody:
         required: true
@@ -2221,10 +2176,7 @@ paths:
       operationId: post_execs_exec_attach_ticket
       summary: Issue a single-use native session stream ticket
       parameters:
-      - name: exec
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/ExecPath'}
       - {$ref: '#/components/parameters/CSRF'}
       requestBody:
         required: false
@@ -2251,10 +2203,7 @@ paths:
       - bearer: []
       - {}
       parameters:
-      - name: exec
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/ExecPath'}
       - name: cursor
         in: query
         required: false
@@ -2268,10 +2217,7 @@ paths:
       operationId: get_machines_machine_tasks
       summary: List persistent Guest tasks
       parameters:
-      - name: machine
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/MachinePath'}
       - {$ref: '#/components/parameters/Cursor'}
       - {$ref: '#/components/parameters/Limit'}
       responses:
@@ -2286,10 +2232,7 @@ paths:
       summary: Accept a persistent Guest task
       description: Follow the returned operation to obtain result.task_id and then read the Task for its own process outcome.
       parameters:
-      - name: machine
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/MachinePath'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -2328,10 +2271,8 @@ paths:
       operationId: get_tasks_task
       summary: Get persistent task state
       parameters:
-      - name: task
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/TaskPath'}
+      - {name: after_state, in: query, description: Hold while the task remains in this state., schema: {type: string}}
       responses:
         '200':
           description: Successful response
@@ -2345,10 +2286,7 @@ paths:
       summary: Read persistent output by byte offset
       description: Continue at next for the selected stream. A gap reports retention loss. The binding must still permit access to this output.
       parameters:
-      - name: task
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/TaskPath'}
       - name: stream
         in: query
         required: false
@@ -2361,6 +2299,7 @@ paths:
         in: query
         required: false
         schema: {type: integer, minimum: 1, maximum: 65536, default: 65536}
+      - {name: wait, in: query, description: Wait for bytes or completion at the supplied offset., schema: {type: boolean}}
       responses:
         '200':
           description: Successful response
@@ -2374,10 +2313,7 @@ paths:
       summary: Request persistent task cancellation
       description: Supply the machine revision. The server fences the mutation with the Task's stored binding generation.
       parameters:
-      - name: task
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/TaskPath'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -3704,26 +3640,32 @@ paths:
       summary: Read a durable operation
       description: Acceptance is separate from completion. Inspect state, effect, result and children before treating the intent as successful. recovery_required needs reconciliation.
       parameters:
-      - name: operation
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
-      responses:
+      - {$ref: '#/components/parameters/OperationPath'}
+      responses: &wait_operation_response
         '200':
           description: Successful response
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Operation'}
         default: {$ref: '#/components/responses/Error'}
+  /operations/{operation}/wait:
+    get:
+      operationId: wait_operation
+      summary: Wait for a committed operation snapshot matching the condition
+      parameters:
+      - {$ref: '#/components/parameters/OperationPath'}
+      - name: until
+        in: query
+        schema: {type: string, enum: [terminal, change, target_available], default: terminal}
+      - {name: after_revision, in: query, schema: {type: integer, format: int64, minimum: 0}}
+      responses: *wait_operation_response
+
   /operations/{operation}/snapshot-transfer:
     get:
       operationId: get_snapshot_transfer
       summary: Inspect the original Snapshot transfer and its progress
       parameters:
-      - name: operation
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/OperationPath'}
       responses:
         '200':
           description: Snapshot transfer attempt
@@ -3736,10 +3678,7 @@ paths:
       operationId: retry_fork_targets
       summary: Retry an eligible Fork, Snapshot transfer, or migration from its recorded state
       parameters:
-      - name: operation
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/OperationPath'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -3757,10 +3696,7 @@ paths:
       summary: Reconcile a durable operation
       description: For a migration, provide its current Operation revision to fence reconciliation of the original migration.
       parameters:
-      - name: operation
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/OperationPath'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/OptionalRevision'}
@@ -3786,10 +3722,7 @@ paths:
       summary: Cancel a durable operation
       description: An active native fork records a cancellation request for its pinned Worker. A migration can request cancellation before its owner decision. Poll the original operation for its confirmed effect. Committed targets retain their identities.
       parameters:
-      - name: operation
-        in: path
-        required: true
-        schema: {type: string, minLength: 1}
+      - {$ref: '#/components/parameters/OperationPath'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/OptionalRevision'}
@@ -5753,6 +5686,10 @@ components:
       description: HTTPS management session. The loopback HTTP installation uses the host-only sandbox-loopback-session cookie scoped to /v1.
       name: __Host-sandbox-session
   parameters:
+    MachinePath: {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
+    OperationPath: {name: operation, in: path, required: true, schema: {type: string, minLength: 1}}
+    ExecPath: {name: exec, in: path, required: true, schema: {type: string, minLength: 1}}
+    TaskPath: {name: task, in: path, required: true, schema: {type: string, minLength: 1}}
     ScopedMachineID:
       name: machine
       in: path
@@ -7969,6 +7906,8 @@ components:
     Machine:
       type: object
       properties:
+        readiness_revision: {type: integer, format: int64, minimum: 0}
+        ready: {type: boolean, description: Readiness confirmed for the current execution.}
         labels: {$ref: '#/components/schemas/UserLabels'}
         delete_at: {type: string, format: date-time}
         web_url: {type: string, format: uri, description: Canonical HTTPS endpoint when the installation has an apps domain. Availability depends on the enabled HTTP service.}

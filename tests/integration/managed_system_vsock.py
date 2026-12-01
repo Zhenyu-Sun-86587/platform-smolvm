@@ -14,6 +14,7 @@ import io
 import json
 import os
 from pathlib import Path
+from urllib.parse import urlencode
 import select
 import shutil
 import signal
@@ -245,6 +246,12 @@ class Platform:
                 process.kill()
             process.wait()
 
+        if log == "platform.log" and os.environ.get("BENCH_STORAGE"):
+            def report_commits():
+                for line in (self.root / log).read_text(errors="replace").splitlines():
+                    if "operation committed" in line:
+                        print(line, flush=True)
+            self.stack.callback(report_commits)
         self.stack.callback(stop)
         return process
 
@@ -277,14 +284,21 @@ class Platform:
             body = {**body, "expected_generation": machine["binding_generation"]}
         return self.app(path, method, body, headers, status)
 
-    def complete(self, accepted, *, timeout=175):
-        def finished():
-            result = self.app("operations/" + accepted["operation_id"])
-            if result["state"] in ("failed", "cancelled", "recovery_required"):
-                raise RuntimeError(result)
-            return result if result["state"] == "succeeded" else None
+    def wait_operation(self, accepted, *, timeout=175):
+        ident = accepted["operation_id"]
+        started = time.monotonic_ns()
+        op = self.app(f"operations/{ident}/wait?until=terminal", timeout=timeout)
+        received = time.monotonic_ns()
+        if os.environ.get("BENCH_STORAGE"):
+            print(json.dumps(dict(bench_event="operation_observed", operation_id=ident, revision=op["revision"],
+                                  started_ns=started, received_ns=received)), flush=True)
+        return op
 
-        return wait_for(finished, timeout=timeout)
+    def complete(self, accepted, *, timeout=175):
+        op = self.wait_operation(accepted, timeout=timeout)
+        if op["state"] != "succeeded":
+            raise RuntimeError(op)
+        return op
 
     def restart(self):
         self.platform.kill()
@@ -298,10 +312,8 @@ class Platform:
         return view, ref
 
     def wait_capability(self, machine_path, capability, timeout=35):
-        def supported():
-            view = self.app(machine_path)
-            return view if view["capabilities"][capability]["supported"] else None
-        return wait_for(supported, timeout=timeout)
+        query = urlencode({"until": "capability", "capability": capability})
+        return self.app(f"{machine_path}/wait?{query}", timeout=timeout)
 
     def guest(self, ref, command, stdin=None, expected=0):
         command = dict(command=command, timeout_seconds=45)

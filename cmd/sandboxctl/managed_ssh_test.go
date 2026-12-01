@@ -234,7 +234,7 @@ func TestManagedOpenSSHAliasAfterCreate(t *testing.T) {
 			writes.Add(1)
 			created.Store(true)
 			_, _ = io.WriteString(w, `{"kind":"create","operation_id":"op_create","state":"succeeded","effect":"applied"}`)
-		case "GET /v1/operations/op_create":
+		case "GET /v1/operations/op_create/wait":
 			_, _ = io.WriteString(w, `{"kind":"create","operation_id":"op_create","state":"succeeded","effect":"applied"}`)
 		case "GET /v1/machines/m_exact":
 			_ = json.NewEncoder(w).Encode(map[string]any{

@@ -61,9 +61,9 @@ func TestMachineMigrationCanWaitOnlyForTarget(t *testing.T) {
 			case r.Method == http.MethodPost && r.URL.Path == "/v1/machines/m_target/migrations":
 				w.WriteHeader(http.StatusAccepted)
 				_, _ = io.WriteString(w, `{"operation_id":"op_migration","state":"queued","effect":"none"}`)
-			case r.Method == http.MethodGet && r.URL.Path == "/v1/operations/op_migration":
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/operations/op_migration/wait":
 				observations++
-				if observations == 1 {
+				if r.URL.Query().Get("until") == "target_available" {
 					_, _ = io.WriteString(w, `{"operation_id":"op_migration","state":"observing","stage":"cleanup_pending","effect":"applied","result":{"target_available":true}}`)
 					return
 				}
@@ -81,7 +81,7 @@ func TestMachineMigrationCanWaitOnlyForTarget(t *testing.T) {
 			want = "cleanup_pending"
 		}
 		out, stderr, code := runCLI(t, handler, args, nil)
-		if code != 0 || stderr != "" || !strings.Contains(out, want) {
+		if observations != 1 || code != 0 || stderr != "" || !strings.Contains(out, want) {
 			t.Fatalf("target only %v: exit=%d stdout=%q stderr=%q", targetOnly, code, out, stderr)
 		}
 	}

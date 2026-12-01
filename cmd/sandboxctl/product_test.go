@@ -85,7 +85,7 @@ func TestOperationPartialCompatibilityAndStrictResult(t *testing.T) {
 	example := cliExamples(t)["partial_fork"]
 	receipt := string(example.Stdout)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/operations/op_fork" {
+		if r.URL.Path != "/v1/operations/op_fork/wait" {
 			t.Errorf("unexpected request: %s", r.URL)
 		}
 		_, _ = io.WriteString(w, receipt)
@@ -106,10 +106,10 @@ func TestOperationPartialCompatibilityAndStrictResult(t *testing.T) {
 
 func TestOperationTimeoutKeepsAcceptedID(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/operations/op_original" {
+		if r.URL.Path != "/v1/operations/op_original/wait" {
 			t.Errorf("unexpected request: %s", r.URL)
 		}
-		_, _ = io.WriteString(w, `{"operation_id":"op_original","state":"observing","effect":"none"}`)
+		<-r.Context().Done()
 	})
 	out, stderr, code := runCLI(t, handler, []string{"--json", "--wait-timeout", "100ms", "operations", "wait", "op_original"}, nil)
 	example := cliExamples(t)["operation_wait_timeout"]
@@ -219,7 +219,7 @@ func TestMemoryForkResultAndCapabilityReason(t *testing.T) {
 			_, _ = io.WriteString(w, `{"items":[{"runtime_instance_id":"worker","capabilities":{"boot.kernel_cow_ram":{"status":"supported","supported":true,"contract_version":1,"verified_profile":"kernel_cow_anon_v1"}}}]}`)
 		case "GET /v1/machines/m_source":
 			_, _ = io.WriteString(w, `{"machine_id":"m_source","capabilities":{"state.independent_fork":{"status":"supported","supported":true,"memory_fork":{"profile":"kernel_cow_anon_v1","kernel_cow_supported":true,"native_supported":false}}}}`)
-		case "GET /v1/operations/op_fork":
+		case "GET /v1/operations/op_fork/wait":
 			_, _ = io.WriteString(w, forkResult)
 		case "POST /v1/machines/m_source/forks":
 			w.WriteHeader(http.StatusConflict)

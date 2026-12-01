@@ -13,7 +13,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -482,10 +481,11 @@ func (c *client) taskLogs() *cobra.Command {
 		if stream != "stdout" && stream != "stderr" {
 			return errors.New("stream must be stdout or stderr")
 		}
-		ticker := time.NewTicker(400 * time.Millisecond)
-		defer ticker.Stop()
 		for {
 			query := url.Values{"stream": {stream}, "offset": {strconv.FormatInt(offset, 10)}, "limit": {"65536"}}
+			if follow {
+				query.Set("wait", "true")
+			}
 			var chunk struct {
 				Data     []byte `json:"data_base64"`
 				Start    int64  `json:"start"`
@@ -515,13 +515,7 @@ func (c *client) taskLogs() *cobra.Command {
 				return nil
 			}
 			offset = chunk.Next
-			if len(chunk.Data) == 0 {
-				select {
-				case <-cmd.Context().Done():
-					return nil
-				case <-ticker.C:
-				}
-			}
+
 		}
 	})
 	logs.Flags().StringVar(&stream, "stream", "stdout", "stdout or stderr")

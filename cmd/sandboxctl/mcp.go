@@ -397,62 +397,40 @@ func (c *client) mcpWaitOperation(ctx context.Context, id string, timeoutMS int6
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMS)*time.Millisecond)
 	defer cancel()
-	ticker := time.NewTicker(350 * time.Millisecond)
-	defer ticker.Stop()
-	var last mcpResult
-	for {
-		toolError, receipt, err := c.mcpGet(ctx, res("operations", id))
-		if ctx.Err() != nil {
-			break
+	toolError, receipt, err := c.mcpGet(ctx, res("operations", id)+"/wait?until=terminal")
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return mcpErrorResult(mcpResult{"operation": receipt, "error": mcpResult{
+			"code": "OPERATION_WAIT_TIMEOUT", "operation_id": id, "effect": "unknown",
+			"message": "Wait deadline exceeded. Use wait_operation to resume observing.", "retry": "poll_operation",
+		}})
+	}
+	if toolError != nil || err != nil {
+		return toolError, receipt, err
+	}
+	state, _ := receipt["state"].(string)
+	effect, _ := receipt["effect"].(string)
+	if receipt["operation_id"] != id || !(operation{State: state}).terminal() {
+		return nil, nil, errors.New("invalid operation observation")
+	}
+	if success && (state != "succeeded" || effect == "partial" || effect == "unknown") {
+		detail := mcpResult{
+			"code":    "OPERATION_" + strings.ToUpper(state),
+			"message": "Operation did not complete successfully with a known effect",
 		}
-		if toolError != nil || err != nil {
-			return toolError, receipt, err
+		if effect == "unknown" {
+			detail["code"] = "OUTCOME_UNKNOWN"
+		} else if effect == "partial" {
+			detail["code"] = "OPERATION_PARTIAL"
 		}
-		state, _ := receipt["state"].(string)
-		effect, _ := receipt["effect"].(string)
-		if receipt["operation_id"] != id || state == "" {
-			return nil, nil, errors.New("invalid operation observation")
-		}
-		last = receipt
-		if (operation{State: state}).terminal() {
-			if success && (state != "succeeded" || effect == "partial" || effect == "unknown") {
-				detail := mcpResult{
-					"code":    "OPERATION_" + strings.ToUpper(state),
-					"message": "Operation did not complete successfully with a known effect",
-				}
-				if effect == "unknown" {
-					detail["code"] = "OUTCOME_UNKNOWN"
-				} else if effect == "partial" {
-					detail["code"] = "OPERATION_PARTIAL"
-				}
-				if stored, ok := receipt["error"].(map[string]any); ok {
-					for key, value := range stored {
-						detail[key] = value
-					}
-				}
-				detail["operation_id"], detail["effect"] = id, effect
-				return mcpErrorResult(mcpResult{"operation": receipt, "error": detail})
+		if stored, ok := receipt["error"].(map[string]any); ok {
+			for key, value := range stored {
+				detail[key] = value
 			}
-			return nil, receipt, nil
 		}
-		select {
-		case <-ctx.Done():
-		case <-ticker.C:
-			continue
-		}
-		break
+		detail["operation_id"], detail["effect"] = id, effect
+		return mcpErrorResult(mcpResult{"operation": receipt, "error": detail})
 	}
-	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return nil, nil, ctx.Err()
-	}
-	effect, _ := last["effect"].(string)
-	if effect == "" || effect == "none" {
-		effect = "unknown"
-	}
-	return mcpErrorResult(mcpResult{"operation": last, "error": mcpResult{
-		"code": "OPERATION_WAIT_TIMEOUT", "operation_id": id, "effect": effect,
-		"message": "Wait deadline exceeded. Use wait_operation to resume observing.", "retry": "poll_operation",
-	}})
+	return nil, receipt, nil
 }
 
 func (c *client) mcpReadFile(ctx context.Context, id, path string, offset int64, length int) (*mcp.CallToolResult, mcpResult, error) {

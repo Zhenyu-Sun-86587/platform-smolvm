@@ -78,13 +78,14 @@ func TestMCPWorkspaceProtocol(t *testing.T) {
 		}
 		writeJSON(w, reply{"operation_id": "op_restore"})
 	})
-	mux.HandleFunc("GET /v1/operations/{op}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /v1/operations/{op}/wait", func(w http.ResponseWriter, r *http.Request) {
 		state, effect := "succeeded", "applied"
 		switch r.PathValue("op") {
 		case "op_partial":
 			effect = "partial"
 		case "op_running":
-			state, effect = "observing", "none"
+			<-r.Context().Done()
+			return
 		}
 		writeJSON(w, reply{"operation_id": r.PathValue("op"), "state": state, "effect": effect, "machine_id": "vm_fixture"})
 	})

@@ -32,7 +32,7 @@ func TestGuestAutomaticIdentityRequiresCurrentRelayProof(t *testing.T) {
 	if err := db.RegisterRuntime(ctx, route, "/run/smoke", []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
-	template := registry.Template{ID: "t_system", Name: "system", Version: 1, ImageDigest: "image",
+	template := registry.Template{ID: "t_system", Name: "system", Version: 1, ImageDigest: "sha256:" + strings.Repeat("a", 64),
 		Spec: json.RawMessage(`{"boot_mode":"system","root_generation_id":"os"}`)}
 	if err := db.EnsureTemplate(ctx, template); err != nil {
 		t.Fatal(err)
@@ -214,6 +214,8 @@ func TestGuestAutomaticIdentityRequiresCurrentRelayProof(t *testing.T) {
 	call(relay, "POST", "/v1/guest/credential", create, "", http.StatusForbidden)
 	receipt := mint(relay, `{"operation_id":"`+op.ID+`"}`)
 	call(relay, "GET", "/v1/operations/"+op.ID, "", receipt.Token, http.StatusOK)
+	call(relay, "GET", "/v1/operations/"+op.ID+"/wait?until=change&after_revision=0", "", receipt.Token, http.StatusOK)
+	call(relay, "GET", "/v1/operations/op_other/wait?until=change", "", receipt.Token, http.StatusForbidden)
 	call(relay, "GET", "/v1/operations/op_other", "", receipt.Token, http.StatusForbidden)
 	call(relay, "POST", "/v1/machines", `{"name":"wrong"}`, receipt.Token, http.StatusForbidden)
 
@@ -240,7 +242,29 @@ func TestGuestAutomaticIdentityRequiresCurrentRelayProof(t *testing.T) {
 	if childIdentity.MachineID != op.MachineID || childIdentity.BindingID == source.ID || len(childIdentity.Actions) != 1 || childIdentity.Actions[0] != auth.GuestRead {
 		t.Fatalf("wrong child identity %+v", childIdentity)
 	}
-	mint(childRelay, `{"action":"machine.read","target_machine_id":"`+op.MachineID+`"}`)
+	read := mint(childRelay, `{"action":"machine.read","target_machine_id":"`+op.MachineID+`"}`)
+	used := func() int {
+		var count int
+		if err := db.ReadDB().QueryRowContext(ctx, "SELECT used_count FROM guest_grants WHERE id=?", read.GrantID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	before := used()
+	machinePath := "/v1/machines/" + op.MachineID + "/wait"
+	pending, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer stop()
+	r := httptest.NewRequestWithContext(pending, "GET", cfg.API.PublicOrigin+machinePath+"?until=stopped", nil)
+	r.Header.Set("Authorization", "Bearer "+read.Token)
+	pendingResponse := httptest.NewRecorder()
+	childRelay.ServeHTTP(pendingResponse, r)
+	if pending.Err() == nil || used() != before {
+		t.Fatalf("pending wait returned %d %s, deadline=%v uses=%d→%d", pendingResponse.Code, pendingResponse.Body.String(), pending.Err(), before, used())
+	}
+	call(childRelay, "GET", machinePath+"?until=change&after_revision=0", "", read.Token, http.StatusOK)
+	if used() != before+1 {
+		t.Fatal("a delivered machine snapshot must spend exactly one use")
+	}
 
 	if _, err := db.DB().ExecContext(ctx, "UPDATE runtime_bindings SET execution_epoch=2 WHERE id=?", source.ID); err != nil {
 		t.Fatal(err)

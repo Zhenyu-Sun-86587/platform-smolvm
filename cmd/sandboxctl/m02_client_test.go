@@ -75,7 +75,7 @@ func TestM02DaemonSSHEventAndReconnect(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/control":
 			fmt.Fprint(w, `{"control_epoch":"m02-test-epoch"}`)
-		case "/v1/operations/op_m02":
+		case "/v1/operations/op_m02/wait":
 			fmt.Fprint(w, `{"kind":"create","operation_id":"op_m02","state":"succeeded","effect":"applied"}`)
 		case "/v1/machines":
 			if r.Method == http.MethodPost {

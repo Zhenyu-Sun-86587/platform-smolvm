@@ -123,41 +123,38 @@ func (s *Service) Bootstrap(ctx context.Context, username, password string) (Pri
 	if err != nil {
 		return Principal{}, err
 	}
-	tx, err := s.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return Principal{}, err
-	}
-	defer tx.Rollback()
-	err = tx.QueryRowContext(ctx, selectOwner).Scan(&id, &existing.Username)
-	switch {
-	case err == nil:
-		if existing.Username != username {
-			return Principal{}, fmt.Errorf("%w: installation owner %q already exists", registry.ErrConflict, existing.Username)
-		}
-	case errors.Is(err, sql.ErrNoRows):
-		var historicalOwner bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM principals WHERE password_hash IS NOT NULL)
+	return registry.WriteResult(ctx, s.store, func(tx *sql.Tx) (Principal, error) {
+		err := tx.QueryRowContext(ctx, selectOwner).Scan(&id, &existing.Username)
+		switch {
+		case err == nil:
+			if existing.Username != username {
+				return Principal{}, fmt.Errorf("%w: installation owner %q already exists", registry.ErrConflict, existing.Username)
+			}
+		case errors.Is(err, sql.ErrNoRows):
+			var historicalOwner bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM principals WHERE password_hash IS NOT NULL)
 			OR EXISTS (SELECT 1 FROM events WHERE type = 'auth' AND audit = 1
 				AND json_extract(payload_json, '$.action') = 'owner_created')`).Scan(&historicalOwner); err != nil {
-			return Principal{}, err
-		}
-		if historicalOwner {
-			return Principal{}, registry.ErrOwnerUnverified
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO principals (id, username, password_hash, created_at)
+				return Principal{}, err
+			}
+			if historicalOwner {
+				return Principal{}, registry.ErrOwnerUnverified
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO principals (id, username, password_hash, created_at)
 			VALUES (?, ?, ?, ?)`, id, username, passwordHash, time.Now().UnixMilli()); err != nil {
+				return Principal{}, err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO installation_owner VALUES (1, ?)`, id); err != nil {
+				return Principal{}, err
+			}
+			if err := registry.AppendEvent(ctx, tx, "auth", "", "", map[string]string{"action": "owner_created", "principal_id": id}, true); err != nil {
+				return Principal{}, err
+			}
+		default:
 			return Principal{}, err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO installation_owner VALUES (1, ?)`, id); err != nil {
-			return Principal{}, err
-		}
-		if err := registry.AppendEvent(ctx, tx, "auth", "", "", map[string]string{"action": "owner_created", "principal_id": id}, true); err != nil {
-			return Principal{}, err
-		}
-	default:
-		return Principal{}, err
-	}
-	return Principal{ID: id, Username: username, Scope: Scope{Access: AccessManage}}, tx.Commit()
+		return Principal{ID: id, Username: username, Scope: Scope{Access: AccessManage}}, nil
+	})
 }
 
 const passwordTime, passwordMemory, passwordParallelism, passwordKeyLength = 3, 64 * 1024, 1, 32

@@ -30,7 +30,7 @@ func (c *client) machineMigrationCommands() []*cobra.Command {
 		}{TargetWorkerID: to, Mode: mode}
 		path := res("machines", machine.ID) + "/migrations"
 		if waitForTarget {
-			return c.mutationUntil(cmd, http.MethodPost, path, request, machine.Revision, migrationTargetAvailable)
+			return c.mutationUntil(cmd, http.MethodPost, path, request, machine.Revision, "target_available")
 		}
 		return c.mutation(cmd, http.MethodPost, path, request, machine.Revision)
 	})

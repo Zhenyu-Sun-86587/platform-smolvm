@@ -153,7 +153,7 @@ func rootCommand() (*cobra.Command, *client) {
 		api.explicitProfile = api.explicitProfile || cmd.Flags().Changed("profile")
 	}
 	root.PersistentFlags().BoolVar(&api.jsonOutput, "json", false, "Write compact JSON where applicable")
-	root.PersistentFlags().BoolVar(&api.noWait, "no-wait", false, "Print accepted operations without polling")
+	root.PersistentFlags().BoolVar(&api.noWait, "no-wait", false, "Print operations as soon as they are accepted")
 	root.PersistentFlags().BoolVar(&api.strictResult, "strict-result", false, "Return nonzero for partial or unknown operation effects")
 	root.PersistentFlags().DurationVar(&api.waitTimeout, "wait-timeout", 3*time.Minute, "Maximum time to observe an operation")
 	root.PersistentFlags().StringVar(&api.epoch, "control-epoch", "", "Original control epoch for replaying a mutation")
@@ -368,11 +368,32 @@ func (c *client) intent(ctx context.Context, rev int64) (http.Header, error) {
 	return h, nil
 }
 
-func (c *client) mutation(cmd *cobra.Command, method, path string, payload any, rev int64) error {
-	return c.mutationUntil(cmd, method, path, payload, rev, nil)
+func (c *client) postReceipt(cmd *cobra.Command, path string, payload any, revision, generation int64, output any) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	headers, err := c.intent(cmd.Context(), revision)
+	if err != nil {
+		return err
+	}
+	headers.Set("Content-Type", "application/json")
+	resp, err := c.request(cmd.Context(), http.MethodPost, path, bytes.NewReader(body), headers)
+	if err != nil {
+		return c.mutationError(cmd, http.MethodPost, path, headers, generation, err)
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(output); err != nil {
+		return c.mutationError(cmd, http.MethodPost, path, headers, generation, err)
+	}
+	return nil
 }
 
-func (c *client) mutationUntil(cmd *cobra.Command, method, path string, payload any, rev int64, ready func(operation) bool) error {
+func (c *client) mutation(cmd *cobra.Command, method, path string, payload any, rev int64) error {
+	return c.mutationUntil(cmd, method, path, payload, rev, "terminal")
+}
+
+func (c *client) mutationUntil(cmd *cobra.Command, method, path string, payload any, rev int64, until string) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -386,14 +407,14 @@ func (c *client) mutationUntil(cmd *cobra.Command, method, path string, payload 
 		ExpectedGeneration int64 `json:"expected_generation"`
 	}
 	_ = json.Unmarshal(raw, &request)
-	return c.writeUntil(cmd, method, path, bytes.NewReader(raw), headers, request.ExpectedGeneration, ready)
+	return c.writeUntil(cmd, method, path, bytes.NewReader(raw), headers, request.ExpectedGeneration, until)
 }
 
 func (c *client) write(cmd *cobra.Command, method, path string, body io.Reader, headers http.Header, generation int64) error {
-	return c.writeUntil(cmd, method, path, body, headers, generation, nil)
+	return c.writeUntil(cmd, method, path, body, headers, generation, "terminal")
 }
 
-func (c *client) writeUntil(cmd *cobra.Command, method, path string, body io.Reader, headers http.Header, generation int64, ready func(operation) bool) error {
+func (c *client) writeUntil(cmd *cobra.Command, method, path string, body io.Reader, headers http.Header, generation int64, until string) error {
 	resp, err := c.request(cmd.Context(), method, path, body, headers)
 	if err != nil {
 		return c.mutationError(cmd, method, path, headers, generation, err)
@@ -408,21 +429,14 @@ func (c *client) writeUntil(cmd *cobra.Command, method, path string, body io.Rea
 	}
 	var op operation
 	if json.Unmarshal(raw, &op) == nil && op.ID != "" && op.State != "" {
-		if op.terminal() && (!c.noWait || c.strictResult) {
-			return c.operationResult(cmd, raw, op)
-		}
 		if op.terminal() {
-			if err := c.print(cmd, raw); err != nil {
-				return err
-			}
-			c.refreshAliasesAfterOperation(cmd, op)
-			return nil
+			return c.operationResult(cmd, raw, op, !c.noWait || c.strictResult)
 		}
-		if !c.noWait && (ready == nil || !ready(op)) {
+		if !c.noWait {
 			if !c.jsonOutput {
 				fmt.Fprintf(cmd.ErrOrStderr(), "Observing operation %s\n", op.ID)
 			}
-			return c.waitOperationUntil(cmd, op.ID, op.Effect, ready)
+			return c.waitOperation(cmd, op.ID, op.Effect, until)
 		}
 	}
 	return c.print(cmd, raw)
@@ -478,12 +492,12 @@ func shellWord(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
-func (c *client) operationResult(cmd *cobra.Command, raw json.RawMessage, op operation) error {
+func (c *client) operationResult(cmd *cobra.Command, raw json.RawMessage, op operation, check bool) error {
 	if err := c.print(cmd, raw); err != nil {
 		return err
 	}
 	c.refreshAliasesAfterOperation(cmd, op)
-	if op.State != "succeeded" || c.strictResult && (op.Effect == "partial" || op.Effect == "unknown") {
+	if check && (op.State != "succeeded" || c.strictResult && (op.Effect == "partial" || op.Effect == "unknown")) {
 		return exitStatus(1)
 	}
 	return nil
@@ -500,43 +514,29 @@ func (c *client) refreshAliasesAfterOperation(cmd *cobra.Command, op operation) 
 }
 
 func (c *client) wait(cmd *cobra.Command, id string) error {
-	return c.waitOperation(cmd, id, "")
+	return c.waitOperation(cmd, id, "", "terminal")
 }
 
-func (c *client) waitOperation(cmd *cobra.Command, id, effect string) error {
-	return c.waitOperationUntil(cmd, id, effect, nil)
-}
-
-func (c *client) waitOperationUntil(cmd *cobra.Command, id, effect string, ready func(operation) bool) error {
+func (c *client) waitOperation(cmd *cobra.Command, id, effect, until string) error {
 	ctx, cancel := context.WithTimeout(cmd.Context(), c.waitTimeout)
 	defer cancel()
-	ticker := time.NewTicker(350 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		var raw json.RawMessage
-		if err := c.get(ctx, res("operations", id), &raw); err != nil {
-			return operationObservationError(ctx, id, effect, err)
-		}
-		var op operation
-		if err := json.Unmarshal(raw, &op); err != nil {
-			return operationObservationError(ctx, id, effect, err)
-		}
-		if op.ID != id || op.State == "" {
-			return operationObservationError(ctx, id, effect, errors.New("invalid operation observation"))
-		}
-		effect = op.Effect
+	var raw json.RawMessage
+	if err := c.get(ctx, res("operations", id)+"/wait?until="+until, &raw); err != nil {
+		return operationObservationError(ctx, id, effect, err)
+	}
+	var op operation
+	if err := json.Unmarshal(raw, &op); err != nil {
+		return operationObservationError(ctx, id, effect, err)
+	}
+	if op.ID == id {
 		if op.terminal() {
-			return c.operationResult(cmd, raw, op)
+			return c.operationResult(cmd, raw, op, true)
 		}
-		if ready != nil && ready(op) {
+		if until == "target_available" && migrationTargetAvailable(op) {
 			return c.print(cmd, raw)
 		}
-		select {
-		case <-ctx.Done():
-			return operationObservationError(ctx, id, effect, ctx.Err())
-		case <-ticker.C:
-		}
 	}
+	return operationObservationError(ctx, id, effect, errors.New("invalid operation observation"))
 }
 
 func operationObservationError(ctx context.Context, id, effect string, err error) error {
@@ -555,7 +555,7 @@ func operationObservationError(ctx context.Context, id, effect string, err error
 	}
 	var upstream *apiError
 	if errors.As(err, &upstream) {
-		// Polling an existing operation can fail independently of its effect.
+		// Observation can fail independently of the operation.
 		failure.Status = upstream.Status
 		failure.Detail.Code = upstream.Detail.Code
 		failure.Detail.Message = upstream.Detail.Message

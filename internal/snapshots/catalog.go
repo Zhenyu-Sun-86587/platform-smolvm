@@ -306,47 +306,41 @@ func (c *Catalog) Publish(ctx context.Context, id string, a Artifact, local bool
 	if err := syncDir(c.Stage); err != nil {
 		return err
 	}
-	tx, err := c.DB.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	state, source, content := "quarantined", "untrusted", "unknown"
-	if !a.Trusted {
-		var n int
-		err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM snapshots WHERE sha256=? AND manifest_json=? AND provenance='local_record' AND state='ready'", a.Manifest.Digest, string(a.Raw)).Scan(&n)
+	return c.DB.Write(ctx, func(tx *sql.Tx) error {
+		state, source, content := "quarantined", "untrusted", "unknown"
+		if !a.Trusted {
+			var n int
+			err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM snapshots WHERE sha256=? AND manifest_json=? AND provenance='local_record' AND state='ready'", a.Manifest.Digest, string(a.Raw)).Scan(&n)
+			if err != nil {
+				return err
+			}
+			a.Trusted = n > 0
+			if a.Trusted {
+				source = "local_record"
+			}
+		}
+		if a.Trusted {
+			state, content = "ready", a.Manifest.TaskContent
+			if local {
+				source = "local_record"
+			} else if source != "local_record" {
+				source = "trusted_signature"
+			}
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE snapshots SET purpose=?,task_content=?,state=?,sha256=?,size_bytes=?,manifest_json=?,provenance=?,signer_key_id=?,capture_receipt_json=?,closure_verified_at=?,revision=revision+1 WHERE id=? AND state='staging'`, a.Manifest.Purpose, content, state, a.Manifest.Digest, a.Manifest.Size, string(a.Raw), source, a.KeyID, string(a.Manifest.CaptureReceipt), time.Now().UnixMilli(), id)
 		if err != nil {
 			return err
 		}
-		a.Trusted = n > 0
-		if a.Trusted {
-			source = "local_record"
+		n, err := res.RowsAffected()
+		if err != nil || n != 1 {
+			return registry.ErrConflict
 		}
-	}
-	if a.Trusted {
-		state, content = "ready", a.Manifest.TaskContent
-		if local {
-			source = "local_record"
-		} else if source != "local_record" {
-			source = "trusted_signature"
+		var sourceMachineID string
+		if err = tx.QueryRowContext(ctx, "SELECT COALESCE(source_machine_id,'') FROM snapshots WHERE id=?", id).Scan(&sourceMachineID); err != nil {
+			return err
 		}
-	}
-	res, err := tx.ExecContext(ctx, `UPDATE snapshots SET purpose=?,task_content=?,state=?,sha256=?,size_bytes=?,manifest_json=?,provenance=?,signer_key_id=?,capture_receipt_json=?,closure_verified_at=?,revision=revision+1 WHERE id=? AND state='staging'`, a.Manifest.Purpose, content, state, a.Manifest.Digest, a.Manifest.Size, string(a.Raw), source, a.KeyID, string(a.Manifest.CaptureReceipt), time.Now().UnixMilli(), id)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil || n != 1 {
-		return registry.ErrConflict
-	}
-	var sourceMachineID string
-	if err = tx.QueryRowContext(ctx, "SELECT COALESCE(source_machine_id,'') FROM snapshots WHERE id=?", id).Scan(&sourceMachineID); err != nil {
-		return err
-	}
-	if err = registry.AppendEvent(ctx, tx, "snapshot", sourceMachineID, "", map[string]string{"snapshot_id": id, "state": state}, true); err != nil {
-		return err
-	}
-	return tx.Commit()
+		return registry.AppendEvent(ctx, tx, "snapshot", sourceMachineID, "", map[string]string{"snapshot_id": id, "state": state}, true)
+	})
 }
 func (c *Catalog) Quarantine(ctx context.Context, id string) error {
 	_, err := c.DB.DB().ExecContext(ctx, "UPDATE snapshots SET state='quarantined',revision=revision+1 WHERE id=? AND state='staging'", id)

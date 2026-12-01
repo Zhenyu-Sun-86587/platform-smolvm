@@ -57,17 +57,11 @@ func issue(ctx context.Context, tx *sql.Tx, p Principal, label string, scope Sco
 	return t, secret, err
 }
 func (s *Service) Session(ctx context.Context, p Principal) (string, error) {
-	tx, err := s.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
-	exp := time.Now().Add(12 * time.Hour)
-	_, secret, err := issue(ctx, tx, p, "browser", p.Scope, &exp, kindWebSession)
-	if err != nil {
-		return "", err
-	}
-	return secret, tx.Commit()
+	return registry.WriteResult(ctx, s.store, func(tx *sql.Tx) (string, error) {
+		exp := time.Now().Add(12 * time.Hour)
+		_, secret, err := issue(ctx, tx, p, "browser", p.Scope, &exp, kindWebSession)
+		return secret, err
+	})
 }
 func (s *Service) RevokeTx(ctx context.Context, tx *sql.Tx, p Principal, id, kind string, expectedRevision int64) error {
 	if kind == kindWebSession {

@@ -52,33 +52,27 @@ func (s *Service) StartDeviceAuthorization(ctx context.Context, metadata registr
 	rawCode := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(random[:])
 	code := rawCode[:5] + "-" + rawCode[5:]
 
-	tx, err := s.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return DeviceAuthorizationStart{}, err
-	}
-	defer tx.Rollback()
-	now := time.Now().UTC().Truncate(time.Millisecond)
-	a := registry.DeviceAuthorization{
-		ID: id, DeviceMetadata: metadata, State: registry.DevicePending, ExpiresAt: now.Add(deviceAuthorizationTTL),
-		UserCodeDigest: credentialDigest(code), ExchangeChallenge: challenge,
-	}
-	if current.CredentialID != "" {
-		device, err := registry.ReadDeviceByCredential(ctx, tx, current.ID, current.CredentialID, now)
-		if errors.Is(err, registry.ErrNotFound) || err == nil && !device.Enabled {
-			return DeviceAuthorizationStart{}, ErrUnauthenticated
+	return registry.WriteResult(ctx, s.store, func(tx *sql.Tx) (DeviceAuthorizationStart, error) {
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		a := registry.DeviceAuthorization{
+			ID: id, DeviceMetadata: metadata, State: registry.DevicePending, ExpiresAt: now.Add(deviceAuthorizationTTL),
+			UserCodeDigest: credentialDigest(code), ExchangeChallenge: challenge,
 		}
-		if err != nil {
+		if current.CredentialID != "" {
+			device, err := registry.ReadDeviceByCredential(ctx, tx, current.ID, current.CredentialID, now)
+			if errors.Is(err, registry.ErrNotFound) || err == nil && !device.Enabled {
+				return DeviceAuthorizationStart{}, ErrUnauthenticated
+			}
+			if err != nil {
+				return DeviceAuthorizationStart{}, err
+			}
+			a.ExistingCredentialID = device.CredentialID
+		}
+		if err := registry.CreateDeviceAuthorizationTx(ctx, tx, a, now); err != nil {
 			return DeviceAuthorizationStart{}, err
 		}
-		a.ExistingCredentialID = device.CredentialID
-	}
-	if err := registry.CreateDeviceAuthorizationTx(ctx, tx, a, now); err != nil {
-		return DeviceAuthorizationStart{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return DeviceAuthorizationStart{}, err
-	}
-	return DeviceAuthorizationStart{DeviceAuthorization: a, UserCode: code}, nil
+		return DeviceAuthorizationStart{DeviceAuthorization: a, UserCode: code}, nil
+	})
 }
 
 type deviceQueryer interface {
@@ -168,23 +162,20 @@ func (s *Service) DeviceAuthorizationStatus(ctx context.Context, id, proof strin
 }
 
 func (s *Service) CancelDeviceAuthorization(ctx context.Context, id, proof string) (registry.DeviceAuthorization, error) {
-	tx, err := s.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return registry.DeviceAuthorization{}, err
-	}
-	defer tx.Rollback()
-	a, err := readClientDeviceAuthorization(ctx, tx, id, proof, time.Now())
-	if err != nil {
-		return registry.DeviceAuthorization{}, err
-	}
-	if a.State != registry.DevicePending && a.State != registry.DeviceApproved {
+	return registry.WriteResult(ctx, s.store, func(tx *sql.Tx) (registry.DeviceAuthorization, error) {
+		a, err := readClientDeviceAuthorization(ctx, tx, id, proof, time.Now())
+		if err != nil {
+			return registry.DeviceAuthorization{}, err
+		}
+		if a.State != registry.DevicePending && a.State != registry.DeviceApproved {
+			return a, nil
+		}
+		if err := registry.CancelDeviceAuthorizationTx(ctx, tx, id); err != nil {
+			return registry.DeviceAuthorization{}, err
+		}
+		a.State = registry.DeviceCancelled
 		return a, nil
-	}
-	if err := registry.CancelDeviceAuthorizationTx(ctx, tx, id); err != nil {
-		return registry.DeviceAuthorization{}, err
-	}
-	a.State = registry.DeviceCancelled
-	return a, tx.Commit()
+	})
 }
 
 func deviceAuthorizationConflict(a registry.DeviceAuthorization) error {
@@ -192,70 +183,64 @@ func deviceAuthorizationConflict(a registry.DeviceAuthorization) error {
 }
 
 func (s *Service) ExchangeDeviceAuthorization(ctx context.Context, id, proof string) (DeviceExchange, error) {
-	tx, err := s.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return DeviceExchange{}, err
-	}
-	defer tx.Rollback()
-	now := time.Now().UTC().Truncate(time.Millisecond)
-	a, err := readClientDeviceAuthorization(ctx, tx, id, proof, now)
-	if err != nil {
-		return DeviceExchange{}, err
-	}
-	if a.State != registry.DeviceApproved {
-		return DeviceExchange{}, deviceAuthorizationConflict(a)
-	}
-	var owner Principal
-	err = tx.QueryRowContext(ctx, selectOwner+` AND p.disabled = 0`).Scan(&owner.ID, &owner.Username)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && owner.ID != a.ApproverID {
-		return DeviceExchange{}, ErrForbidden
-	}
-	if err != nil {
-		return DeviceExchange{}, err
-	}
-	var maintenance bool
-	if err := tx.QueryRowContext(ctx, `SELECT maintenance FROM meta WHERE id = 1`).Scan(&maintenance); err != nil {
-		return DeviceExchange{}, err
-	}
-	if maintenance {
-		return DeviceExchange{}, registry.ErrMaintenance
-	}
-	owner.Scope = Scope{Access: AccessManage}
-	var deviceID string
-	if a.ExistingCredentialID == "" {
-		deviceID, err = registry.NewID("dev_")
+	return registry.WriteResult(ctx, s.store, func(tx *sql.Tx) (DeviceExchange, error) {
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		a, err := readClientDeviceAuthorization(ctx, tx, id, proof, now)
 		if err != nil {
 			return DeviceExchange{}, err
 		}
-	} else {
-		previous, err := registry.ReadDeviceByCredential(ctx, tx, owner.ID, a.ExistingCredentialID, now)
-		if errors.Is(err, registry.ErrNotFound) || err == nil && !previous.Enabled {
-			return DeviceExchange{}, fmt.Errorf("%w: device credential changed during reauthorization", registry.ErrConflict)
+		if a.State != registry.DeviceApproved {
+			return DeviceExchange{}, deviceAuthorizationConflict(a)
+		}
+		var owner Principal
+		err = tx.QueryRowContext(ctx, selectOwner+` AND p.disabled = 0`).Scan(&owner.ID, &owner.Username)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && owner.ID != a.ApproverID {
+			return DeviceExchange{}, ErrForbidden
 		}
 		if err != nil {
 			return DeviceExchange{}, err
 		}
-		if err := s.RevokeTx(ctx, tx, owner, previous.CredentialID, kindAPIToken, 1); err != nil {
+		var maintenance bool
+		if err := tx.QueryRowContext(ctx, `SELECT maintenance FROM meta WHERE id = 1`).Scan(&maintenance); err != nil {
 			return DeviceExchange{}, err
 		}
-		deviceID = previous.ID
-	}
-	expires := now.Add(deviceCredentialTTL)
-	token, secret, err := s.IssueTokenTx(ctx, tx, owner, a.Label, owner.Scope, &expires)
-	if err != nil {
-		return DeviceExchange{}, err
-	}
-	if err := registry.AttachDeviceCredentialTx(ctx, tx, a, deviceID, token.ID, now); err != nil {
-		return DeviceExchange{}, err
-	}
-	device, err := registry.ReadDevice(ctx, tx, owner.ID, deviceID, now)
-	if err != nil {
-		return DeviceExchange{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return DeviceExchange{}, err
-	}
-	return DeviceExchange{Device: device, Credential: secret}, nil
+		if maintenance {
+			return DeviceExchange{}, registry.ErrMaintenance
+		}
+		owner.Scope = Scope{Access: AccessManage}
+		var deviceID string
+		if a.ExistingCredentialID == "" {
+			deviceID, err = registry.NewID("dev_")
+			if err != nil {
+				return DeviceExchange{}, err
+			}
+		} else {
+			previous, err := registry.ReadDeviceByCredential(ctx, tx, owner.ID, a.ExistingCredentialID, now)
+			if errors.Is(err, registry.ErrNotFound) || err == nil && !previous.Enabled {
+				return DeviceExchange{}, fmt.Errorf("%w: device credential changed during reauthorization", registry.ErrConflict)
+			}
+			if err != nil {
+				return DeviceExchange{}, err
+			}
+			if err := s.RevokeTx(ctx, tx, owner, previous.CredentialID, kindAPIToken, 1); err != nil {
+				return DeviceExchange{}, err
+			}
+			deviceID = previous.ID
+		}
+		expires := now.Add(deviceCredentialTTL)
+		token, secret, err := s.IssueTokenTx(ctx, tx, owner, a.Label, owner.Scope, &expires)
+		if err != nil {
+			return DeviceExchange{}, err
+		}
+		if err := registry.AttachDeviceCredentialTx(ctx, tx, a, deviceID, token.ID, now); err != nil {
+			return DeviceExchange{}, err
+		}
+		device, err := registry.ReadDevice(ctx, tx, owner.ID, deviceID, now)
+		if err != nil {
+			return DeviceExchange{}, err
+		}
+		return DeviceExchange{Device: device, Credential: secret}, nil
+	})
 }
 
 func (s *Service) RevokeDeviceTx(ctx context.Context, tx *sql.Tx, p Principal, id string, revision int64) (registry.Device, error) {

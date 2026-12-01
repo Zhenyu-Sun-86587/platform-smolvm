@@ -55,6 +55,8 @@ def verify(args, root, stack):
     cursor = max((event["seq"] for event in events), default=0)
     accepted = platform.change(path + "/hibernate", "cut-hibernate", {}, platform.app(path))
 
+    observed = stack.enter_context(ThreadPoolExecutor(1)).submit(platform.wait_operation, accepted, timeout=105)
+
     def cut():
         row = one("""SELECT b.operation_id,b.original,b.stage,p.phase,b.capture_id
                      FROM managed_fork_batches b JOIN operations o USING(operation_id)
@@ -71,7 +73,7 @@ def verify(args, root, stack):
     if args.pause_worker:
         # A fully saved source isolates a slow control reply from the stop decision.
         wait_for(lambda: platform.native("/operations/" + operation)["phase"] == "COMPLETED")
-        wait_for(lambda: platform.app(path)["power_state"] == "hibernated")
+        platform.app(path + "/wait?until=hibernated", timeout=30)
         platform.broker.send_signal(signal.SIGSTOP)
         timer = Timer(6.5, platform.broker.send_signal, args=(signal.SIGCONT,))
         timer.start()
@@ -111,8 +113,10 @@ def verify(args, root, stack):
         assert status in (401, 403), (status, reply)
     else:
         assert (status, reply) == (200, (business + "\n").encode()), (status, reply)
-    finished = wait_for(lambda: row if (row := platform.app("execs/" + result["exec_id"]))["state"] == "exited" else None)
-    assert finished["exit_code"] == 0, finished
+    finished = result
+    while not finished.get("done"):
+        finished = platform.app(f"execs/{result['exec_id']}?after_state={finished['state']}", timeout=30)
+    assert finished["state"] == "exited" and finished["exit_code"] == 0, finished
     active = platform.context(mid)[1]
     assert active["instance_id"] == source["instance_id"]
     assert active["execution_epoch"] == source["execution_epoch"] + int(args.side == "after")
@@ -128,11 +132,7 @@ def verify(args, root, stack):
 
     native = wait_for(terminal)
     assert native["phase"] == ("ABORTED" if args.side == "before" else "COMPLETED"), native
-    def settled_public():
-        row = platform.app("operations/" + accepted["operation_id"])
-        return row if row["state"] in ("failed", "cancelled", "succeeded") else None
-
-    final = wait_for(settled_public)
+    final = observed.result()
     assert (final["state"] == "succeeded") == (args.side == "after"), final
     events = worker_get(platform, "QueryLifecycleEvents", active, {"after": cursor})["events"]
     restorations = {e["operation_id"] for e in events if e["kind"] == "vm_restore" and e["origin"] == "wake"}

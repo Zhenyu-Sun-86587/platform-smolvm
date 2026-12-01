@@ -113,17 +113,13 @@ func (s *Service) IssueAutomaticGuestCredential(ctx context.Context, peer Attest
 	} else if !guestTarget(request.Action, request.Target) {
 		return GuestCredential{}, registry.ErrInvalid
 	}
-	tx, err := s.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return GuestCredential{}, err
-	}
-	defer tx.Rollback()
-	fields := append([]any{time.Now().UnixMilli()}, peer.fields()...)
-	filter := ` AND EXISTS(SELECT 1 FROM guest_operation_authority a JOIN operations o ON o.id=a.operation_id
+	return registry.WriteResult(ctx, s.store, func(tx *sql.Tx) (GuestCredential, error) {
+		fields := append([]any{time.Now().UnixMilli()}, peer.fields()...)
+		filter := ` AND EXISTS(SELECT 1 FROM guest_operation_authority a JOIN operations o ON o.id=a.operation_id
 		WHERE o.id=? AND a.grant_id=g.id AND o.principal_id=i.principal_id)`
-	fields = append(fields, request.OperationID)
-	if request.OperationID == "" {
-		filter = liveGuestTarget + ` AND g.action=? AND (g.used_count<g.maximum_uses OR g.action='local_bridge.read') AND (
+		fields = append(fields, request.OperationID)
+		if request.OperationID == "" {
+			filter = liveGuestTarget + ` AND g.action=? AND (g.used_count<g.maximum_uses OR g.action='local_bridge.read') AND (
 			(g.scope='target' AND COALESCE(g.target_machine_id,g.proxy_id,'')=?) OR
 			(g.action='machine.list') OR
 			(g.scope IN ('self','self_and_created') AND m.id=?) OR
@@ -131,35 +127,29 @@ func (s *Service) IssueAutomaticGuestCredential(ctx context.Context, peer Attest
 				SELECT 1 FROM guest_created_machines c JOIN machines cm ON cm.id=c.machine_id
 				WHERE c.machine_id=? AND c.creator_principal_id=i.principal_id AND c.owner_principal_id=i.owner_principal_id
 				AND cm.deleted_at IS NULL)))`
-		fields[len(fields)-1] = request.Action
-		fields = append(fields, request.Target, request.Target, request.Target)
-		if request.GrantID != "" {
-			filter += ` AND g.id=?`
-			fields = append(fields, request.GrantID)
-		} else {
-			// Prefer an available action grant to a fully spent receipt-only grant.
-			filter += ` ORDER BY (g.used_count<g.maximum_uses) DESC,(g.scope='target') DESC,g.expires_at DESC,g.id LIMIT 1`
+			fields[len(fields)-1] = request.Action
+			fields = append(fields, request.Target, request.Target, request.Target)
+			if request.GrantID != "" {
+				filter += ` AND g.id=?`
+				fields = append(fields, request.GrantID)
+			} else {
+				// Prefer an available action grant to a fully spent receipt-only grant.
+				filter += ` ORDER BY (g.used_count<g.maximum_uses) DESC,(g.scope='target') DESC,g.expires_at DESC,g.id LIMIT 1`
+			}
 		}
-	}
-	if request.OperationID != "" || request.GrantID != "" {
-		filter += ` ORDER BY (g.scope='target') DESC,g.expires_at DESC,g.id LIMIT 1`
-	}
-	var id, owner string
-	err = tx.QueryRowContext(ctx, `SELECT g.id,i.owner_principal_id`+automaticGuestGrants+currentAutomaticGuestGrants+filter, fields...).Scan(&id, &owner)
-	if errors.Is(err, sql.ErrNoRows) {
-		return GuestCredential{}, ErrForbidden
-	}
-	if err != nil {
-		return GuestCredential{}, err
-	}
-	result, err := mintGuestCredential(ctx, tx, peer, id, owner, request.OperationID, automaticGuestCredentialTTL)
-	if err != nil {
-		return GuestCredential{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return GuestCredential{}, err
-	}
-	return result, nil
+		if request.OperationID != "" || request.GrantID != "" {
+			filter += ` ORDER BY (g.scope='target') DESC,g.expires_at DESC,g.id LIMIT 1`
+		}
+		var id, owner string
+		err := tx.QueryRowContext(ctx, `SELECT g.id,i.owner_principal_id`+automaticGuestGrants+currentAutomaticGuestGrants+filter, fields...).Scan(&id, &owner)
+		if errors.Is(err, sql.ErrNoRows) {
+			return GuestCredential{}, ErrForbidden
+		}
+		if err != nil {
+			return GuestCredential{}, err
+		}
+		return mintGuestCredential(ctx, tx, peer, id, owner, request.OperationID, automaticGuestCredentialTTL)
+	})
 }
 
 func guestScopeAllows(ctx context.Context, db interface {

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"strconv"
 	"time"
@@ -114,7 +113,7 @@ func (c *client) agentSessions() *cobra.Command {
 				return err
 			}
 		}
-		if err := c.agentWrite(cmd, path, input, 0, 0, &out); err != nil {
+		if err := c.postReceipt(cmd, path, input, 0, 0, &out); err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Agent message request %s\n", input.RequestID)
 			return err
 		}
@@ -226,30 +225,9 @@ func (c *client) agentRequestID(cmd *cobra.Command, revision int64) (string, err
 	return h.Get("Idempotency-Key"), err
 }
 
-func (c *client) agentWrite(cmd *cobra.Command, path string, payload any, revision, generation int64, output any) error {
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	headers, err := c.intent(cmd.Context(), revision)
-	if err != nil {
-		return err
-	}
-	headers.Set("Content-Type", "application/json")
-	resp, err := c.request(cmd.Context(), http.MethodPost, path, bytes.NewReader(body), headers)
-	if err != nil {
-		return c.mutationError(cmd, http.MethodPost, path, headers, generation, err)
-	}
-	defer resp.Body.Close()
-	if err := json.NewDecoder(resp.Body).Decode(output); err != nil {
-		return c.mutationError(cmd, http.MethodPost, path, headers, generation, err)
-	}
-	return nil
-}
-
 func (c *client) agentChange(cmd *cobra.Command, session, action string, body any) error {
 	var state apitypes.AgentSession
-	if err := c.agentWrite(cmd, res("agents", session)+"/"+action, body, 0, 0, &state); err != nil {
+	if err := c.postReceipt(cmd, res("agents", session)+"/"+action, body, 0, 0, &state); err != nil {
 		return err
 	}
 	return c.print(cmd, state)
@@ -272,7 +250,7 @@ func (c *client) agentStartForCLI(cmd *cobra.Command, machineRef string, start a
 	path := res("machines", m.ID) + "/agents"
 	receipt := path + "/by-request/" + url.PathEscape(start.RequestID)
 	var original operation
-	if err := c.agentWrite(cmd, path, start, m.Revision, m.Generation, &raw); err != nil {
+	if err := c.postReceipt(cmd, path, start, m.Revision, m.Generation, &raw); err != nil {
 		var failure *apiError
 		if !wait || !errors.As(err, &failure) || failure.Detail.Effect != "unknown" ||
 			c.get(cmd.Context(), receipt, &session) != nil || session.OperationID == "" {
@@ -288,19 +266,15 @@ func (c *client) agentStartForCLI(cmd *cobra.Command, machineRef string, start a
 	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), c.waitTimeout)
 	defer cancel()
-	if err := c.observeAgentCLI(ctx, func() (bool, error) {
-		var op operation
-		if err := c.get(ctx, res("operations", original.ID), &op); err != nil {
-			return false, err
-		}
-		if op.ID != original.ID {
-			return false, errors.New("invalid Agent start Operation observation")
-		}
-		if op.terminal() && (op.State != "succeeded" || op.Effect != "applied") {
-			return false, fmt.Errorf("Agent start Operation %s ended in %s with effect %s", op.ID, op.State, op.Effect)
-		}
-		return op.terminal(), nil
-	}); err != nil {
+	var op operation
+	err = c.get(ctx, res("operations", original.ID)+"/wait?until=terminal", &op)
+	if err == nil && (op.ID != original.ID || !op.terminal()) {
+		err = errors.New("invalid Agent start Operation observation")
+	}
+	if err == nil && (op.State != "succeeded" || op.Effect != "applied") {
+		err = fmt.Errorf("Agent start Operation %s ended in %s with effect %s", op.ID, op.State, op.Effect)
+	}
+	if err != nil {
 		return session, raw, operationObservationError(ctx, original.ID, original.Effect, err)
 	}
 	err = c.get(cmd.Context(), receipt, &session)
@@ -450,10 +424,10 @@ func (c *client) runAgentCLI(cmd *cobra.Command, machineRef, reuse string, keep 
 			command.SetContext(ctx)
 			command.SetErr(cmd.ErrOrStderr())
 		}
-		return c.agentWrite(command, path+"/close", map[string]bool{"when_done": whenDone}, 0, 0, &target)
+		return c.postReceipt(command, path+"/close", map[string]bool{"when_done": whenDone}, 0, 0, &target)
 	}
 	var message apitypes.AgentMessage
-	err = c.agentWrite(cmd, path+"/messages", input, 0, 0, &message)
+	err = c.postReceipt(cmd, path+"/messages", input, 0, 0, &message)
 	if err != nil {
 		var failure *apiError
 		if errors.As(err, &failure) && failure.Detail.Effect == "unknown" && c.get(cmd.Context(), requestPath, &message) == nil {
@@ -475,7 +449,7 @@ func (c *client) runAgentCLI(cmd *cobra.Command, machineRef, reuse string, keep 
 				command := &cobra.Command{}
 				command.SetContext(ctx)
 				command.SetErr(cmd.ErrOrStderr())
-				_ = c.agentWrite(command, path+"/interrupt", map[string]string{"message_id": message.ID}, 0, 0, &target)
+				_ = c.postReceipt(command, path+"/interrupt", map[string]string{"message_id": message.ID}, 0, 0, &target)
 			}
 		}
 		fmt.Fprintf(cmd.ErrOrStderr(), "Agent message request %s\n", input.RequestID)

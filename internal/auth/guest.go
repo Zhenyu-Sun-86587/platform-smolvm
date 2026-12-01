@@ -119,16 +119,9 @@ func requireGrantOwner(ctx context.Context, tx *sql.Tx, owner Principal) error {
 }
 
 func (s *Service) CreateGuestGrant(ctx context.Context, owner Principal, grant GuestGrantSpec) (string, error) {
-	tx, err := s.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
-	id, err := s.CreateGuestGrantTx(ctx, tx, owner, grant)
-	if err != nil {
-		return "", err
-	}
-	return id, tx.Commit()
+	return registry.WriteResult(ctx, s.store, func(tx *sql.Tx) (string, error) {
+		return s.CreateGuestGrantTx(ctx, tx, owner, grant)
+	})
 }
 
 func (s *Service) CreateGuestGrantTx(ctx context.Context, tx *sql.Tx, owner Principal, grant GuestGrantSpec) (string, error) {
@@ -248,19 +241,9 @@ func (peer AttestedGuestContext) valid() bool {
 }
 
 func (s *Service) IssueGuestCredential(ctx context.Context, owner Principal, peer AttestedGuestContext, grantID string, ttl time.Duration) (string, error) {
-	tx, err := s.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
-	secret, err := s.IssueGuestCredentialTx(ctx, tx, owner, peer, grantID, ttl)
-	if err != nil {
-		return "", err
-	}
-	if err := tx.Commit(); err != nil {
-		return "", err
-	}
-	return secret, nil
+	return registry.WriteResult(ctx, s.store, func(tx *sql.Tx) (string, error) {
+		return s.IssueGuestCredentialTx(ctx, tx, owner, peer, grantID, ttl)
+	})
 }
 
 func (s *Service) IssueGuestCredentialTx(ctx context.Context, tx *sql.Tx, owner Principal, peer AttestedGuestContext, grantID string, ttl time.Duration) (string, error) {
@@ -312,15 +295,9 @@ func mintGuestCredential(ctx context.Context, tx *sql.Tx, peer AttestedGuestCont
 }
 
 func (s *Service) RevokeGuestGrant(ctx context.Context, owner Principal, id string, revision int64) error {
-	tx, err := s.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := s.RevokeGuestGrantTx(ctx, tx, owner, id, revision); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.store.Write(ctx, func(tx *sql.Tx) error {
+		return s.RevokeGuestGrantTx(ctx, tx, owner, id, revision)
+	})
 }
 
 func (s *Service) RevokeGuestGrantTx(ctx context.Context, tx *sql.Tx, owner Principal, id string, revision int64) error {
@@ -347,25 +324,19 @@ func (s *Service) UseGuestGrant(ctx context.Context, peer AttestedGuestContext, 
 	if accept == nil {
 		return ErrForbidden
 	}
-	tx, err := s.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	p, err := verifyGuestGrant(ctx, tx, peer, secret, action, target)
-	if err != nil {
-		return err
-	}
-	if err := consumeGuestUse(ctx, tx, p); err != nil {
-		if errors.Is(err, ErrGuestQuota) {
-			return errors.Join(ErrForbidden, err)
+	return s.store.Write(ctx, func(tx *sql.Tx) error {
+		p, err := verifyGuestGrant(ctx, tx, peer, secret, action, target)
+		if err != nil {
+			return err
 		}
-		return err
-	}
-	if err := accept(tx, p); err != nil {
-		return err
-	}
-	return tx.Commit()
+		if err := consumeGuestUse(ctx, tx, p); err != nil {
+			if errors.Is(err, ErrGuestQuota) {
+				return errors.Join(ErrForbidden, err)
+			}
+			return err
+		}
+		return accept(tx, p)
+	})
 }
 
 // CheckGuestGrant rechecks a previously admitted use without acquiring a second use.

@@ -1,14 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -43,8 +40,8 @@ func (c *client) exec() *cobra.Command {
 			body["tty"], body["interactive"], body["cols"], body["rows"] = true, true, width, height
 		}
 		path := res("machines", m.ID) + "/exec"
-		raw, err := c.startExec(cmd, path, body, m.Revision)
-		if err != nil {
+		var raw json.RawMessage
+		if err := c.postReceipt(cmd, path, body, m.Revision, 0, &raw); err != nil {
 			return err
 		}
 		var output execOutput
@@ -79,28 +76,6 @@ func (c *client) exec() *cobra.Command {
 	return command
 }
 
-func (c *client) startExec(cmd *cobra.Command, path string, body map[string]any, revision int64) (json.RawMessage, error) {
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	headers, err := c.intent(cmd.Context(), revision)
-	if err != nil {
-		return nil, err
-	}
-	headers.Set("Content-Type", "application/json")
-	resp, err := c.request(cmd.Context(), http.MethodPost, path, bytes.NewReader(raw), headers)
-	if err != nil {
-		return nil, c.mutationError(cmd, http.MethodPost, path, headers, 0, err)
-	}
-	defer resp.Body.Close()
-	var result json.RawMessage
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, c.mutationError(cmd, http.MethodPost, path, headers, 0, err)
-	}
-	return result, nil
-}
-
 func (c *client) observeExec(cmd *cobra.Command, raw json.RawMessage, output execOutput, follow bool) error {
 	ctx, cancel := context.WithTimeout(cmd.Context(), c.waitTimeout)
 	defer cancel()
@@ -120,17 +95,8 @@ func (c *client) observeExec(cmd *cobra.Command, raw json.RawMessage, output exe
 			fmt.Fprintf(cmd.ErrOrStderr(), "Native exec %s at byte %d\n", id, output.Next)
 			return nil
 		}
-		if output.Next >= output.End {
-			timer := time.NewTimer(200 * time.Millisecond)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				return execObserveError(id, ctx.Err())
-			}
-		}
 		cursor := output.Next
-		path := res("execs", id) + "/output?cursor=" + strconv.FormatUint(cursor, 10)
+		path := res("execs", id) + "/output?wait=true&cursor=" + strconv.FormatUint(cursor, 10)
 		if err := c.get(ctx, path, &raw); err != nil {
 			if ctx.Err() != nil {
 				return execObserveError(id, ctx.Err())

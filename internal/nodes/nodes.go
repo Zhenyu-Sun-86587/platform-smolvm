@@ -4,6 +4,7 @@ package nodes
 import (
 	"context"
 	"crypto/tls"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -33,6 +34,13 @@ type Worker struct {
 	lastProcesses             map[string]string
 	pendingOffset, wakeOffset int
 	engine                    *lifecycle.Engine
+}
+
+func writeReachability(ctx context.Context, db *registry.Store, statement string, args ...any) error {
+	return db.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, statement, args...)
+		return err
+	})
 }
 
 func NewClient(n config.Node, control registry.Control, db *registry.Store) (*nodeclient.Client, nodeproto.Authority, error) {
@@ -80,7 +88,7 @@ func Register(ctx context.Context, db *registry.Store, configNodes []config.Node
 		if worker.ID == registry.LocalWorkerID || slices.ContainsFunc(configNodes, func(n config.Node) bool { return n.ID == worker.ID }) {
 			continue
 		}
-		if _, err := db.DB().ExecContext(ctx, `UPDATE workers SET observed_status='unreachable' WHERE id=?
+		if err := writeReachability(ctx, db, `UPDATE workers SET observed_status='unreachable' WHERE id=?
 			AND observed_status IN ('recovering','ready','degraded')`, worker.ID); err != nil {
 			return nil, err
 		}
@@ -94,7 +102,7 @@ func Register(ctx context.Context, db *registry.Store, configNodes []config.Node
 		if err := db.RegisterWorker(ctx, registry.Worker{ID: n.ID, Name: name, Endpoint: n.Endpoint}); err != nil {
 			return nil, err
 		}
-		if _, err = db.DB().ExecContext(ctx, `UPDATE workers SET observed_status='recovering' WHERE id=? AND observed_status IN ('ready','degraded')`, n.ID); err != nil {
+		if err = writeReachability(ctx, db, `UPDATE workers SET observed_status='recovering' WHERE id=? AND observed_status IN ('ready','degraded')`, n.ID); err != nil {
 			return nil, err
 		}
 		client, authority, err := NewClient(n, control, db)
@@ -146,7 +154,7 @@ func Run(ctx context.Context, nodes []*Worker, engine *lifecycle.Engine) {
 					if n.reached {
 						status = "degraded"
 					}
-					_, dbErr := n.DB.DB().ExecContext(ctx, `UPDATE workers SET observed_status=? WHERE id=? AND observed_status NOT IN ('identity_conflict',?)`, status, n.Authority.WorkerID, status)
+					dbErr := writeReachability(ctx, n.DB, `UPDATE workers SET observed_status=? WHERE id=? AND observed_status NOT IN ('identity_conflict',?)`, status, n.Authority.WorkerID, status)
 					if dbErr != nil {
 						slog.Warn("record Worker reachability", "worker", n.Authority.WorkerID, "error", dbErr)
 					}

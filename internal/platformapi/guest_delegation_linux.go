@@ -101,24 +101,31 @@ func (s *Server) guestDelegationRoutes(mux *http.ServeMux, peer auth.AttestedGue
 	mux.HandleFunc("POST /v1/machines/{machine}/stop", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
 		return s.guestCleanup(w, r, peer, secret, "stop")
 	}))
-	mux.HandleFunc("GET /v1/operations/{operation}", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
-		caller, err := s.Auth.AuthenticateGuestCredential(r.Context(), peer, secret)
-		if err != nil {
-			return err
-		}
-		operationID := r.PathValue("operation")
-		if caller.ReceiptOperation != "" && caller.ReceiptOperation != operationID {
-			return auth.ErrForbidden
-		}
-		if caller.Action != auth.GuestCreate && caller.Action != auth.GuestFork && caller.Action != auth.GuestTask && caller.Action != auth.GuestDelete {
-			return auth.ErrForbidden
-		}
-		result, err := s.DB.GuestOperation(r.Context(), operationID, caller.ID, caller.GrantID)
-		if err != nil {
-			return err
-		}
-		return write(w, http.StatusOK, result)
-	}))
+	for suffix, condition := range map[string]string{"": "", "/wait": "terminal"} {
+		mux.HandleFunc("GET /v1/operations/{operation}"+suffix, guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
+			id := r.PathValue("operation")
+			return waitSnapshot(w, r, s.DB, id, condition, func(until string, after int64) (any, bool, error) {
+				caller, err := s.Auth.AuthenticateGuestCredential(r.Context(), peer, secret)
+				if err != nil {
+					return nil, false, err
+				}
+				if caller.ReceiptOperation != "" && caller.ReceiptOperation != id {
+					return nil, false, auth.ErrForbidden
+				}
+				switch caller.Action {
+				case auth.GuestCreate, auth.GuestFork, auth.GuestTask, auth.GuestDelete:
+				default:
+					return nil, false, auth.ErrForbidden
+				}
+				op, err := s.DB.GuestOperation(r.Context(), id, caller.ID, caller.GrantID)
+				if err != nil || until == "" {
+					return op, true, err
+				}
+				ready, err := operationReady(op, until, after)
+				return op, ready, err
+			})
+		}))
+	}
 }
 
 func (s *Server) guestCreate(w http.ResponseWriter, r *http.Request, peer auth.AttestedGuestContext, secret string) error {
