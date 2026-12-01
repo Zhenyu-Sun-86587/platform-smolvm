@@ -612,8 +612,10 @@ func (s *Store) TransitionTx(ctx context.Context, tx *sql.Tx, id string, r Trans
 	if op.Kind == rt.MigrateMachine || r.ExpectedVersion != 0 && r.ExpectedVersion != op.Version {
 		return Operation{}, ErrOperationState
 	}
-	if !allowedTransition(op, r.State) && !verifiedForkCancellation(op, r) && !snapshotTransferCancellation(op, r) &&
-		!verifiedManagedAutomationSnapshotCancellation(op, r) {
+	warmClaim := r.WarmRuntimeName != "" && op.Kind == "create" && op.State == Queued && r.State == Succeeded &&
+		r.PromoteBinding && r.Effect == EffectApplied && r.Observation != nil && r.Observation.Native != nil && r.Observation.Native.VerifiedLaunch
+	if !warmClaim && (r.WarmRuntimeName != "" || !allowedTransition(op, r.State) && !verifiedForkCancellation(op, r) &&
+		!snapshotTransferCancellation(op, r) && !verifiedManagedAutomationSnapshotCancellation(op, r)) {
 		return Operation{}, fmt.Errorf("%w: %s to %s", ErrOperationState, op.State, r.State)
 	}
 	if r.Stage == "" {
@@ -638,6 +640,15 @@ func (s *Store) TransitionTx(ctx context.Context, tx *sql.Tx, id string, r Trans
 			(binding.Status == "retired" && !op.SourceLockReleased) {
 			return Operation{}, ErrGeneration
 		}
+	}
+	if warmClaim {
+		if err := checkWritable(ctx, tx); err != nil {
+			return Operation{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE runtime_bindings SET runtime_name=? WHERE id=?`, r.WarmRuntimeName, binding.ID); err != nil {
+			return Operation{}, err
+		}
+		binding.RuntimeName, op.RuntimeName = r.WarmRuntimeName, r.WarmRuntimeName
 	}
 	if r.Observation != nil {
 		if binding.ID == "" {
@@ -731,9 +742,9 @@ func (s *Store) TransitionTx(ctx context.Context, tx *sql.Tx, id string, r Trans
 	op.Version++
 
 	_, err = tx.ExecContext(ctx, `UPDATE operations SET state = ?, stage = ?, effect = ?, dispatch_json = ?,
-		result_json = ?, error_json = ?, updated_at = ?, version = ?, wake_pending = ?, source_disposition = ?, source_lock_released = ? WHERE id = ?`,
-		op.State, op.Stage, op.Effect, rawValue(op.Dispatch), rawValue(op.Result), rawValue(op.Error),
-		op.UpdatedAt.UnixMilli(), op.Version, op.WakePending, nullable(string(op.SourceDisposition)), op.SourceLockReleased, op.ID)
+		result_json = ?, error_json = ?, updated_at = ?, version = ?, wake_pending = ?, source_disposition = ?, source_lock_released = ?,
+		runtime_name = ? WHERE id = ?`, op.State, op.Stage, op.Effect, rawValue(op.Dispatch), rawValue(op.Result), rawValue(op.Error),
+		op.UpdatedAt.UnixMilli(), op.Version, op.WakePending, nullable(string(op.SourceDisposition)), op.SourceLockReleased, op.RuntimeName, op.ID)
 	if err != nil {
 		return Operation{}, err
 	}

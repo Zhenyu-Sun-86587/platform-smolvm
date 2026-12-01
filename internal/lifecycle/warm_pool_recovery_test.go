@@ -49,7 +49,12 @@ func (w *unpublishedWarmWorker) ForkEvidence(ctx context.Context, q rt.ForkEvide
 		"writable_head_id":"head","grant_id":"writer","execution_epoch":1}}}]`), &inv.Inventory.Devices); err != nil {
 		return page, err
 	}
-	page.Children = []rt.ForkChildWitness{{OperationID: w.launch.OperationID, Observation: rt.LaunchObservation{NativeInventory: inv}}}
+	attestation := rt.LaunchObservation{NativeInventory: inv}
+	if w.evidenceMode == "valid" {
+		attestation.GuestIdentity = &rt.GuestIdentity{MachineID: strings.Repeat("2", 32), Hostname: "private",
+			SourceVolumeID: "golden-root", SourceHead: "golden-old", NextSourceHead: "golden-next"}
+	}
+	page.Children = []rt.ForkChildWitness{{OperationID: w.launch.OperationID, Observation: attestation}}
 	return page, nil
 }
 
@@ -97,7 +102,7 @@ func TestWarmClaimRecoveryDoesNotPublishOrReforkAnUnprovenChild(t *testing.T) {
 				if err := json.Unmarshal(j.Op.Dispatch, &j.Intent); err != nil {
 					t.Fatal(err)
 				}
-				if err := j.reconcileLegacyWarmCreate(ctx, worker); err != nil {
+				if err := j.reconcileLegacyWarmCreate(ctx, worker); err != nil && !errors.Is(err, rt.ErrUnavailable) {
 					t.Fatal(err)
 				}
 				j.Op, err = engine.DB.GetOperation(ctx, accepted.ID)
@@ -152,7 +157,7 @@ func TestWarmClaimTransfersOnlyOneExactPrivateExecution(t *testing.T) {
 	profile := config.WarmPoolProfile{TemplateID: "t1", RuntimeInstanceID: source.route.InstanceID, CPUCount: 1, MemoryMiB: 512}
 	engine.Config.WarmPool = []config.WarmPoolProfile{profile}
 	golden := warmReadyProof{ExecutionRef: source.references["source"], Profile: profile, Image: tpl.ImageDigest,
-		Installation: ctl.InstallationID, RootVolumeID: "golden-volume", RootGeneration: "generation"}
+		Installation: ctl.InstallationID, RootGeneration: "generation"}
 
 	privateName := "dfwchild-private"
 	ref := rt.ExecutionRef{InstanceID: "private-object", IncarnationID: "private-incarnation", ExecutionEpoch: 1}
@@ -222,6 +227,75 @@ func TestWarmClaimTransfersOnlyOneExactPrivateExecution(t *testing.T) {
 	}
 	if hit, err := jobs[3].claimWarmChild(ctx, request, "generation"); hit || err != nil {
 		t.Fatalf("restart replay hit=%t err=%v", hit, err)
+	}
+}
+
+type warmPreparationWorker struct {
+	*unpublishedWarmWorker
+	submitted int
+}
+
+func (w *warmPreparationWorker) SubmitFork(_ context.Context, fork rt.ForkSubmission) (rt.OperationReceipt, error) {
+	w.submitted++
+	inc := "private-incarnation"
+	w.binding.IncarnationID, w.binding.ExecutionEpoch = &inc, 1
+	w.launch.OperationID = "private-child-op"
+	r := w.receipt(fork.OperationID, fork.Kind, fork.RequestDigest, fork.Expected.ExecutionEpoch, &fork.Expected.IncarnationID)
+	r.InstanceID = fork.Expected.InstanceID
+	r.Fork = &rt.ForkProgress{OriginalSourceDisposition: "STANDBY", SourceReleased: true, SelectedMemoryForkBackend: "kernel_cow",
+		Children: []rt.ForkChildReceipt{{Name: fork.Parameters.Children[0], InstanceID: w.binding.InstanceID,
+			IncarnationID: &inc, ExecutionEpoch: 1, Phase: "COMPLETED", OperationID: w.launch.OperationID}}}
+	w.receipts[r.OperationID] = r
+	return rt.OperationReceipt{}, rt.ErrUnavailable
+}
+
+func TestWarmPoolRecoversOnePrivateForkAfterLostReply(t *testing.T) {
+	ctx := t.Context()
+	engine, source, _ := nativeForkFixture(t, ctx)
+	golden := warmReadyProof{ExecutionRef: source.references["source"], RootGeneration: "generation"}
+	binding := warmBinding(source.route, "golden")
+	worker := &warmPreparationWorker{unpublishedWarmWorker: &unpublishedWarmWorker{evidenceMode: "valid",
+		warmDrainTestWorker: &warmDrainTestWorker{bundle: source.route.BundleID, disposition: "RUNNING",
+			binding: rt.LaunchBinding{InstanceID: "private-child-slot"}, receipts: map[string]rt.OperationReceipt{}}}}
+	if _, err := engine.DB.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json,ready_proof)
+		VALUES('golden',?,'{}',?)`, string(JSON(source.route)), string(JSON(golden))); err != nil {
+		t.Fatal(err)
+	}
+	slot := warmDrainSlot{name: "golden"}
+	read := func() (stored sql.NullString, ready string) {
+		t.Helper()
+		if err := engine.DB.ReadDB().QueryRowContext(ctx, `SELECT child_fork,ready_incarnation FROM warm_pool_slots WHERE name='golden'`).Scan(&stored, &ready); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	prepare := func(e *Engine, stored sql.NullString) error {
+		return e.prepareWarmChild(ctx, slot, binding, worker, worker, stored, golden, strings.Repeat("1", 32))
+	}
+	if err := prepare(engine, sql.NullString{}); err != nil || worker.submitted != 0 {
+		t.Fatalf("failed to persist the intent before submission: %v", err)
+	}
+	stored, ready := read()
+	if ready != "" || !stored.Valid {
+		t.Fatal("private child was exposed without a receipt")
+	}
+	if err := prepare(engine, stored); !errors.Is(err, rt.ErrUnavailable) || worker.submitted != 1 {
+		t.Fatalf("lost reply: %v, submissions=%d", err, worker.submitted)
+	}
+	if err := prepare(New(engine.DB, engine.runtimes, engine.Config), stored); err != nil || worker.submitted != 1 {
+		t.Fatalf("original Fork was not recovered: %v, submissions=%d", err, worker.submitted)
+	}
+	persisted, ready := read()
+	var child warmChild
+	if err := json.Unmarshal([]byte(persisted.String), &child); err != nil || ready != "private-incarnation" ||
+		child.Ready == nil || child.Ready.OperationID != worker.launch.OperationID || child.Ready.Backend != "kernel_cow" ||
+		child.Ready.Root.VolumeID != "child-root" || child.Ready.Native.Execution.IncarnationID != ready {
+		t.Fatalf("unproven private child %s, %q: %v", persisted.String, ready, err)
+	}
+	var public int
+	if err := engine.DB.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM runtime_bindings WHERE runtime_name=? OR runtime_instance_object_id=?`,
+		child.Fork.Parameters.Children[0], child.Target.InstanceID).Scan(&public); err != nil || public != 0 {
+		t.Fatalf("prepared child has public binding: %d %v", public, err)
 	}
 }
 

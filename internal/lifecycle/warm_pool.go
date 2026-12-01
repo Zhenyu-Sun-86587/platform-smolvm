@@ -41,9 +41,7 @@ var guestMachineID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 type warmReadyProof struct {
 	rt.ExecutionRef
-	RootVolumeID   string                 `json:"root_volume_id"`
 	RootGeneration string                 `json:"root_generation"`
-	MemoryBackend  string                 `json:"memory_backend,omitempty"`
 	Profile        config.WarmPoolProfile `json:"profile"`
 	Image          string                 `json:"image"`
 	Installation   string                 `json:"installation"`
@@ -62,14 +60,9 @@ func warmName(installation string, profile config.WarmPoolProfile, route rt.Bund
 func (e *Engine) runWarmPool(ctx context.Context) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	var lastError string
 	for {
-		err := e.maintainWarmPool(ctx)
-		if err == nil {
-			lastError = ""
-		} else if ctx.Err() == nil && err.Error() != lastError {
-			slog.Info("warm pool awaiting reconciliation", "error", err)
-			lastError = err.Error()
+		if err := e.maintainWarmPool(ctx); err != nil && ctx.Err() == nil {
+			slog.Debug("warm pool awaiting reconciliation", "error", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -123,15 +116,8 @@ func (e *Engine) warmGolden(ctx context.Context, installation, name string, prof
 			return err
 		}
 	} else {
-		receipt, err := launcher.QueryOperation(ctx, launch.OperationID)
-		if launchReceiptMissing(err) {
-			receipt, err = launcher.SubmitLaunch(ctx, launch)
-		}
-		if err != nil {
-			return err
-		}
-		live, err := warmLaunchExecution(receipt, route.BundleID, launch)
-		if err != nil || receipt.Phase == "NEW" {
+		live, settled, err := warmLaunchReceipt(ctx, launcher, route.BundleID, launch, true)
+		if err != nil || !settled {
 			return err
 		}
 		if live.IncarnationID == "" {
@@ -143,15 +129,15 @@ func (e *Engine) warmGolden(ctx context.Context, installation, name string, prof
 	if ref.IncarnationID == "" || ref.InstanceID != launch.Expected.InstanceID || ref.ExecutionEpoch != launch.Expected.ExecutionEpoch+1 {
 		return registry.ErrStaleObservation
 	}
-	if prepared.RootVolumeID != "" {
+	if prepared.RootGeneration != "" {
 		return e.prepareWarmChild(ctx, slot, b, launcher, adapter, child, prepared, goldenIdentity)
 	}
 	b.RuntimeInstanceObjectID, b.IncarnationID, b.ExecutionEpoch = ref.InstanceID, ref.IncarnationID, ref.ExecutionEpoch
-	client, ok := PolicyClient(adapter, b)
-	if !ok {
-		return rt.ErrUnsupported
-	}
 	if !stored.Valid {
+		client, ok := PolicyClient(adapter, b)
+		if !ok {
+			return rt.ErrUnsupported
+		}
 		goldenIdentity, err = prepareGolden(ctx, client, WorkerExecution(b), launch.OperationID)
 		if err != nil {
 			return err
@@ -166,39 +152,19 @@ func (e *Engine) warmGolden(ctx context.Context, installation, name string, prof
 	request.RequestDigest = sha256JSON(request)
 	standby, err := launcher.QueryOperation(ctx, request.OperationID)
 	if launchReceiptMissing(err) {
-		policy := rt.DefaultLifecyclePolicy()
-		policy.ReclaimPriority, policy.MinRunning, policy.Wake = 0, 0, rt.WakeConditions{}
-		if err := deliverPolicy(ctx, client, launch.OperationID+"-policy", WorkerExecution(b), 0, 1, JSON(policy)); err != nil {
-			return err
-		}
 		standby, err = launcher.SubmitNative(ctx, request)
 	}
 	if err != nil || standby.Phase == "NEW" {
 		return err
 	}
-	if standby.Phase != "COMPLETED" || checkedPowerReceipt(standby, request, route.BundleID) != nil {
-		return registry.ErrStaleObservation
-	}
-	inv, err := launcher.NativeInventory(ctx, ref)
-	if err != nil {
+	if err := checkedPowerReceipt(standby, request, route.BundleID); err != nil {
 		return err
 	}
-	evidence := inv.ForkEvidence()
-	if inv.Execution.ExecutionRef != ref || inv.Inventory.SourceDisposition != "STANDBY" || !evidence.Capabilities[rt.FullStateOperationCapability(rt.IndependentFork)].Supported {
-		return registry.ErrStaleObservation
-	}
-	disks := evidence.Disks
-	if len(disks) != 1 || disks[0].ReadOnly || disks[0].Role != "root" {
-		return registry.ErrStaleObservation
+	if standby.Phase == "ABORTED" {
+		return e.drainWarmSlot(ctx, slot)
 	}
 	prepared.Profile, prepared.Image, prepared.Installation = profile, template.ImageDigest, installation
-	prepared.RootVolumeID, prepared.RootGeneration = disks[0].VolumeID, launch.Parameters.Disks[0].GenerationID
-	if inv.MemoryFork != nil {
-		prepared.MemoryBackend = "auto"
-	}
-	if _, err := inv.MemoryFork.Select(prepared.MemoryBackend); err != nil {
-		return err
-	}
+	prepared.RootGeneration = launch.Parameters.Disks[0].GenerationID
 	if _, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET ready_proof=? WHERE name=? AND claimed_operation=''`,
 		string(JSON(prepared)), name); err != nil {
 		return err
@@ -314,7 +280,7 @@ func (e *Engine) prepareWarmChild(ctx context.Context, slot warmDrainSlot, b reg
 		}
 		child.Fork = rt.ForkSubmission{OperationID: id, Kind: rt.IndependentFork, Expected: golden.ExecutionRef}
 		child.Fork.Parameters.Children = []string{name}
-		child.Fork.Parameters.MemoryForkBackend = golden.MemoryBackend
+		child.Fork.Parameters.MemoryForkBackend = "auto"
 		child.Fork.RequestDigest = nativeForkDigest(child.Fork)
 		_, err = e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET child_fork=?,preparation_started_ms=unixepoch('subsec')*1000
 			WHERE name=? AND claimed_operation='' AND child_fork IS NULL`, string(JSON(child)), slot.name)
@@ -327,15 +293,15 @@ func (e *Engine) prepareWarmChild(ctx context.Context, slot warmDrainSlot, b reg
 	if err != nil || receipt.Phase == "NEW" {
 		return err
 	}
-	b.RuntimeName = child.Fork.Parameters.Children[0]
 	if child.Discard || ref.IncarnationID == "" {
-		finalized, err := retireWarmBinding(ctx, b, launcher, adapter, target.OperationID, child.Target, ref)
+		finalized, err := child.retire(ctx, b, launcher, adapter, target, ref)
 		if err != nil || !finalized {
 			return err
 		}
 		_, err = e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET child_fork=NULL WHERE name=? AND child_fork=?`, slot.name, stored.String)
 		return err
 	}
+	b.RuntimeName = target.Name
 	proofs, err := forkWitnesses(ctx, control, receipt, true)
 	var fault *workerclient.Fault
 	if err != nil && (!errors.As(err, &fault) || fault.Code != "E_FENCE_UNPROVEN") {
@@ -343,7 +309,7 @@ func (e *Engine) prepareWarmChild(ctx context.Context, slot warmDrainSlot, b reg
 	}
 	proof := proofs[0]
 	observation, disks, proofErr := forkChildObservation(b, child.Fork.Expected, target, proof)
-	if proofErr == nil && validWarmIdentity(proof.GuestIdentity, goldenIdentity, golden.RootVolumeID, disks) {
+	if proofErr == nil && validWarmIdentity(proof.GuestIdentity, goldenIdentity, disks) {
 		observation.Native.VerifiedLaunch, observation.Native.StopBarrier = true, &proof.Inventory.StopBarrier
 		child.Ready = &warmChildProof{target.OperationID, observation, *observation.Native, *proof.GuestIdentity, disks[0], receipt.Fork.SelectedMemoryForkBackend}
 	} else {
@@ -364,11 +330,11 @@ func (e *Engine) prepareWarmChild(ctx context.Context, slot warmDrainSlot, b reg
 	return err
 }
 
-func validWarmIdentity(identity *rt.GuestIdentity, goldenIdentity, sourceVolume string, disks []rt.ForkDiskEvidence) bool {
+func validWarmIdentity(identity *rt.GuestIdentity, goldenIdentity string, disks []rt.ForkDiskEvidence) bool {
 	return identity != nil && identity.Hostname != "" && guestMachineID.MatchString(identity.MachineID) &&
 		identity.MachineID != goldenIdentity && identity.MachineID != strings.Repeat("0", 32) && goldenIdentity != "" &&
-		len(disks) == 1 && disks[0].Role == "root" && !disks[0].ReadOnly && identity.SourceVolumeID == sourceVolume &&
-		disks[0].VolumeID != sourceVolume && identity.SourceHead != "" && identity.NextSourceHead != "" &&
+		len(disks) == 1 && disks[0].Role == "root" && !disks[0].ReadOnly && identity.SourceVolumeID != "" &&
+		disks[0].VolumeID != identity.SourceVolumeID && identity.SourceHead != "" && identity.NextSourceHead != "" &&
 		disks[0].WritableHeadID != identity.SourceHead && disks[0].WritableHeadID != identity.NextSourceHead
 }
 
@@ -401,7 +367,7 @@ func warmChildExecution(ctx context.Context, control rt.NativeForkControl, bundl
 	if target.Name != fork.Parameters.Children[0] || target.InstanceID != child.Target.InstanceID || target.OperationID == "" {
 		return receipt, target, ref, registry.ErrStaleObservation
 	}
-	if receipt.Phase == "NEW" || target.Phase == "ABORTED" && target.IncarnationID == nil {
+	if receipt.Phase == "NEW" || target.Phase == "ABORTED" && (receipt.Phase == "ABORTED" || receipt.Fork.SourceReleased) {
 		return receipt, target, ref, nil
 	}
 	if receipt.Phase != "COMPLETED" || !receipt.Fork.SourceReleased || target.Phase != "COMPLETED" ||
@@ -450,32 +416,12 @@ func (j *Job) claimWarmChild(ctx context.Context, request Create, root string) (
 		if child.Ready == nil || child.Ready.Native.Execution.IncarnationID == "" || len(child.Fork.Parameters.Children) != 1 {
 			return registry.ErrStaleObservation
 		}
-		name = child.Fork.Parameters.Children[0]
 		proof := child.Ready
 		proof.Observation.Native, proof.Observation.ExpectedExecutionEpoch = &proof.Native, &j.Binding.ExecutionEpoch
-		if _, err := tx.ExecContext(ctx, `UPDATE runtime_bindings SET runtime_name=? WHERE id=? AND status='candidate'`, name, j.Binding.ID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE operations SET runtime_name=? WHERE id=?`, name, j.Op.ID); err != nil {
-			return err
-		}
-		// The Worker already charged this execution to its real budget.
-		if _, err := tx.ExecContext(ctx, `UPDATE placement_reservations SET phase='released',updated_at=unixepoch('subsec')*1000
-			WHERE operation_id=? AND phase='reserved'`, j.Op.ID); err != nil {
-			return err
-		}
-		op, err = j.DB.TransitionTx(ctx, tx, j.Op.ID, registry.TransitionRequest{State: registry.Dispatching, Stage: "warm_claim",
-			ExpectedVersion: j.Op.Version, Dispatch: JSON(j.Intent), MaxHeavy: j.Config.Lifecycle.Heavy})
-		if err != nil {
-			return err
-		}
-		op, err = j.DB.TransitionTx(ctx, tx, j.Op.ID, registry.TransitionRequest{State: registry.Observing, Stage: "warm_claim", ExpectedVersion: op.Version})
-		if err != nil {
-			return err
-		}
 		op, err = j.DB.TransitionTx(ctx, tx, j.Op.ID, registry.TransitionRequest{State: registry.Succeeded, Stage: "completed",
-			ExpectedVersion: op.Version, Observation: &proof.Observation, Effect: registry.EffectApplied, PromoteBinding: true,
-			DesiredPower: "running", Result: JSON(map[string]any{
+			ExpectedVersion: j.Op.Version, Observation: &proof.Observation, Effect: registry.EffectApplied, PromoteBinding: true,
+			WarmRuntimeName: child.Fork.Parameters.Children[0],
+			DesiredPower:    "running", Result: JSON(map[string]any{
 				"machine_id": j.Op.MachineID, "boot_mode": rt.BootSystem, "execution_epoch": proof.Observation.Native.Execution.ExecutionEpoch,
 				"launch_path": "warm_pool", "selected_memory_fork_backend": proof.Backend,
 				"guest_machine_id": proof.Identity.MachineID, "hostname": proof.Identity.Hostname,
@@ -501,27 +447,20 @@ func (j *Job) claimWarmChild(ctx context.Context, request Create, root string) (
 // warm execution or submit a replacement Fork after this upgrade.
 func (j *Job) reconcileLegacyWarmCreate(ctx context.Context, launcher rt.NativeLauncher) error {
 	child := *j.Intent.WarmFork
-	control, ok := j.Runtime.(rt.NativeForkControl)
-	if !ok || child.Fork.OperationID != j.Op.ID+"-warm" || !slices.Equal(child.Fork.Parameters.Children, []string{j.Binding.RuntimeName}) ||
+	if child.Fork.OperationID != j.Op.ID+"-warm" || !slices.Equal(child.Fork.Parameters.Children, []string{j.Binding.RuntimeName}) ||
 		j.Binding.Status != "candidate" && j.Binding.Status != "unknown" || j.Binding.RuntimeInstanceObjectID != "" {
 		j.Written = true
 		return j.fail(ctx, registry.ErrStaleObservation)
 	}
-	receipt, target, ref, err := warmChildExecution(ctx, control, j.Binding.RuntimeBundleID, child, false)
+	receipt, done, err := child.drain(ctx, j.Binding, launcher, j.Runtime)
 	if err != nil {
 		return err
 	}
 	if receipt.Phase == "NEW" {
 		return j.awaitNativeRevision(ctx, receipt, nil)
 	}
-	if receipt.Phase != "" {
-		done, err := retireWarmBinding(ctx, j.Binding, launcher, j.Runtime, target.OperationID, child.Target, ref)
-		if err != nil {
-			return err
-		}
-		if !done {
-			return rt.ErrUnavailable
-		}
+	if !done {
+		return rt.ErrUnavailable
 	}
 	return j.Failed(ctx, registry.TransitionRequest{Effect: registry.EffectNone,
 		Error: JSON(map[string]string{"code": "WARM_IDENTITY_UNPROVEN", "message": "unpublished warm Create retired during upgrade", "retry": "after_precondition"}),

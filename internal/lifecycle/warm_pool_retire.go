@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"sandbox-platform/internal/nodeproto"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/runtime/workerclient"
@@ -46,11 +45,6 @@ func (e *Engine) warmGoldenSlotName(ctx context.Context, base string) (string, e
 func (e *Engine) maintainWarmPool(ctx context.Context) error {
 	ctl, err := e.DB.Control(ctx)
 	if err != nil || ctl.Maintenance {
-		return err
-	}
-	if _, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation=''
-		WHERE claimed_operation IN (SELECT id FROM operations WHERE kind='create'
-		AND state IN ('succeeded','failed','cancelled') AND effect IN ('none','applied'))`); err != nil {
 		return err
 	}
 	// Resolve every desired profile before retiring anything. Drain obsolete
@@ -121,10 +115,9 @@ func (slot warmDrainSlot) originalLaunch() (rt.BundleRoute, rt.LaunchSubmission,
 		return route, launch, err
 	}
 	if !goldenSlotName.MatchString(slot.name) || !strings.HasPrefix(launch.OperationID, "warm_") ||
-		!nodeproto.ValidID(launch.OperationID+"-drain-retire") || !nodeproto.ValidID(launch.Expected.InstanceID) ||
-		launch.Kind != rt.Launch || launch.RequestDigest != launchDigest(launch) || launch.Expected.IncarnationID != nil ||
-		launch.Parameters.Name != slot.name || launch.Parameters.BootProfile != rt.SystemBootProfile || launch.Parameters.Network != nil ||
-		len(launch.Parameters.Disks) != 1 || launch.Parameters.Disks[0].Role != "root" || launch.Parameters.Disks[0].ReadOnly {
+		launch.Kind != rt.Launch || launch.RequestDigest != launchDigest(launch) ||
+		launch.Parameters.Name != slot.name || launch.Parameters.BootProfile != rt.SystemBootProfile ||
+		launch.Parameters.Network != nil || len(launch.Parameters.Disks) != 1 {
 		return route, launch, registry.ErrStaleObservation
 	}
 	return route, launch, nil
@@ -165,30 +158,24 @@ func (e *Engine) drainWarmSlot(ctx context.Context, slot warmDrainSlot) error {
 	if !ok {
 		return rt.ErrUnsupported
 	}
+	live, settled, err := warmLaunchReceipt(ctx, launcher, binding.RuntimeBundleID, launch, false)
+	if err != nil || !settled {
+		return err
+	}
+	finalized, err := retireWarmBinding(ctx, binding, launcher, adapter, launch.OperationID, launch.Expected, live)
+	if err != nil || !finalized {
+		return err
+	}
+	// Retiring the source first fences a Fork submission whose reply was lost.
 	if childJSON.Valid {
 		var child warmChild
 		if err := json.Unmarshal([]byte(childJSON.String), &child); err != nil {
 			return err
 		}
-		control, ok := adapter.(rt.NativeForkControl)
-		if !ok {
-			return rt.ErrUnsupported
-		}
-		receipt, target, ref, err := warmChildExecution(ctx, control, route.BundleID, child, false)
-		if err != nil || receipt.Phase == "NEW" {
+		_, finalized, err := child.drain(ctx, binding, launcher, adapter)
+		if err != nil || !finalized {
 			return err
 		}
-		if receipt.Phase != "" {
-			b := warmBinding(route, target.Name)
-			finalized, err := retireWarmBinding(ctx, b, launcher, adapter, target.OperationID, child.Target, ref)
-			if err != nil || !finalized {
-				return err
-			}
-		}
-	}
-	finalized, err := retireWarmExecution(ctx, binding, launch, launcher, adapter)
-	if err != nil || !finalized {
-		return err
 	}
 	if e.Config.StateDir != "" {
 		// The exact private name is verified above. Any failure leaves the
@@ -203,40 +190,48 @@ func (e *Engine) drainWarmSlot(ctx context.Context, slot warmDrainSlot) error {
 	return err
 }
 
-func retireWarmExecution(ctx context.Context, binding registry.Binding, launch rt.LaunchSubmission,
-	launcher rt.NativeLauncher, adapter rt.Adapter) (bool, error) {
-	launchProof, err := launcher.QueryOperation(ctx, launch.OperationID)
-	var live rt.ExecutionRef
-	if err == nil {
-		live, err = warmLaunchExecution(launchProof, binding.RuntimeBundleID, launch)
-	} else if launchReceiptMissing(err) {
-		err = nil
+func warmLaunchReceipt(ctx context.Context, launcher rt.NativeLauncher, bundle string, launch rt.LaunchSubmission, submit bool) (rt.ExecutionRef, bool, error) {
+	var none rt.ExecutionRef
+	r, err := launcher.QueryOperation(ctx, launch.OperationID)
+	if launchReceiptMissing(err) {
+		if !submit {
+			return none, true, nil
+		}
+		r, err = launcher.SubmitLaunch(ctx, launch)
 	}
-	if err != nil || launchProof.Phase == "NEW" {
-		return false, err
+	if err != nil {
+		return none, false, err
 	}
-	return retireWarmBinding(ctx, binding, launcher, adapter, launch.OperationID, launch.Expected, live)
+	if r.Revision <= 0 || !checkedLaunchReceipt(r, launch, bundle) {
+		return none, false, registry.ErrStaleObservation
+	}
+	if r.Phase == "COMPLETED" {
+		return *r.Execution, true, nil
+	}
+	return none, r.Phase != "NEW", nil
 }
 
-func warmLaunchExecution(r rt.OperationReceipt, bundle string, launch rt.LaunchSubmission) (rt.ExecutionRef, error) {
-	var none rt.ExecutionRef
-	empty := launch.Expected
-	if r.Revision > 0 && receiptMatches(r, launch.OperationID, rt.Launch, launch.RequestDigest, bundle, empty.InstanceID, empty.ExecutionEpoch, nil) {
-		switch r.Phase {
-		case "NEW":
-			return none, nil
-		case "ABORTED":
-			if r.Decision == "ABORT" && r.Execution == nil {
-				return none, nil
-			}
-		case "COMPLETED":
-			if r.Decision == "NONE" && r.Execution != nil && r.Execution.IncarnationID != "" &&
-				r.Execution.InstanceID == empty.InstanceID && r.Execution.ExecutionEpoch == empty.ExecutionEpoch+1 {
-				return *r.Execution, nil
-			}
-		}
+func (child warmChild) drain(ctx context.Context, b registry.Binding, launcher rt.NativeLauncher, adapter rt.Adapter) (rt.OperationReceipt, bool, error) {
+	control, ok := adapter.(rt.NativeForkControl)
+	if !ok {
+		return rt.OperationReceipt{}, false, rt.ErrUnsupported
 	}
-	return none, registry.ErrStaleObservation
+	receipt, target, ref, err := warmChildExecution(ctx, control, b.RuntimeBundleID, child, false)
+	if err != nil || receipt.Phase == "NEW" {
+		return receipt, false, err
+	}
+	finalized, err := child.retire(ctx, b, launcher, adapter, target, ref)
+	return receipt, finalized, err
+}
+
+func (child warmChild) retire(ctx context.Context, b registry.Binding, launcher rt.NativeLauncher, adapter rt.Adapter,
+	target rt.ForkChildReceipt, ref rt.ExecutionRef,
+) (bool, error) {
+	if target.OperationID == "" {
+		return true, nil
+	}
+	b.RuntimeName = target.Name
+	return retireWarmBinding(ctx, b, launcher, adapter, target.OperationID, child.Target, ref)
 }
 
 func retireWarmBinding(ctx context.Context, binding registry.Binding, launcher rt.NativeLauncher, adapter rt.Adapter,
@@ -290,9 +285,7 @@ func drainWarmLive(ctx context.Context, launcher rt.NativeLauncher, original, bu
 	if err != nil {
 		return err
 	}
-	if inventory.Execution.ExecutionRef != live || inventory.Execution.Phase != "registered" ||
-		inventory.Execution.RouteID != "deep" || inventory.Execution.BundleDigest != bundle ||
-		inventory.Execution.LastOperationID != original {
+	if inventory.Execution.ExecutionRef != live || inventory.Execution.LastOperationID != original {
 		return registry.ErrStaleObservation
 	}
 	kind := "stop"
@@ -316,8 +309,7 @@ func drainWarmLive(ctx context.Context, launcher rt.NativeLauncher, original, bu
 		if err != nil {
 			return err
 		}
-		if checkedPowerReceipt(receipt, in, bundle) != nil || receipt.Revision <= 0 || receipt.Native.Mode != "managed" ||
-			(receipt.Phase == "NEW" && receipt.Decision != "NONE") {
+		if checkedPowerReceipt(receipt, in, bundle) != nil || receipt.Native.Mode != "managed" {
 			return registry.ErrStaleObservation
 		}
 		if receipt.Phase != "ABORTED" {

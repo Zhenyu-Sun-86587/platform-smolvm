@@ -322,6 +322,7 @@ type TransitionRequest struct {
 	ExpectedVersion   int64
 	Observation       *Observation
 	PromoteBinding    bool
+	WarmRuntimeName   string
 	MarkDeleted       bool
 	DesiredPower      string
 	WakePending       *bool

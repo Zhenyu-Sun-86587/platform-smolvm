@@ -228,7 +228,8 @@ func transitionPlacement(ctx context.Context, tx *sql.Tx, op Operation, change T
 			// The native restore target is durably aborted and fenced even
 			// though its former guest-side effects were unknowable.
 			return setReservationPhase(ctx, tx, r, placement.Rejected)
-		case op.Effect == EffectNone && r.Phase == placement.Reserved:
+		// A warm claim transfers an execution the Worker has already admitted.
+		case (op.Effect == EffectNone || change.WarmRuntimeName != "") && r.Phase == placement.Reserved:
 			return setReservationPhase(ctx, tx, r, placement.Released)
 		case op.Effect == EffectNone && oneOf(r.Phase, placement.DispatchStarted, placement.Unknown):
 			// The lifecycle transition must already prove a definite no-effect

@@ -250,20 +250,33 @@ func (j *Job) reconcileSystemLaunch(ctx context.Context, launcher rt.NativeLaunc
 	return j.confirmSystemLaunch(ctx, launcher, receipt)
 }
 
+func checkedLaunchReceipt(r rt.OperationReceipt, request rt.LaunchSubmission, bundle string) bool {
+	expected := request.Expected
+	if !receiptMatches(r, request.OperationID, rt.Launch, request.RequestDigest, bundle,
+		expected.InstanceID, expected.ExecutionEpoch, nil) {
+		return false
+	}
+	switch r.Phase {
+	case "NEW":
+		return true
+	case "ABORTED":
+		return r.Decision == "ABORT" && r.Execution == nil
+	case "COMPLETED":
+		return r.Decision == "NONE" && r.Execution != nil && r.Execution.IncarnationID != "" &&
+			r.Execution.InstanceID == expected.InstanceID && r.Execution.ExecutionEpoch == expected.ExecutionEpoch+1
+	}
+	return false
+}
+
 func (j *Job) confirmSystemLaunch(ctx context.Context, launcher rt.NativeLauncher, receipt rt.OperationReceipt) error {
 	j.Written = true
-	request := j.Intent.Launch
-	if !receiptMatches(receipt, request.OperationID, rt.Launch, request.RequestDigest, j.Binding.RuntimeBundleID,
-		request.Expected.InstanceID, request.Expected.ExecutionEpoch, nil) {
+	if !checkedLaunchReceipt(receipt, *j.Intent.Launch, j.Binding.RuntimeBundleID) {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker launch receipt does not match the accepted binding or intent"})
 	}
 	switch receipt.Phase {
 	case "NEW":
 		return j.awaitNativeRevision(ctx, receipt, j.awaitStage(ctx, "worker_launch", ""))
 	case "ABORTED":
-		if receipt.Decision != "ABORT" || receipt.Execution != nil {
-			return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker launch abort has no confirmed final disposition"})
-		}
 		code, message := "NATIVE_OPERATION_ABORTED", "Worker aborted the System launch"
 		if j.Intent.BootEnvironment != nil {
 			code, message = "BOOT_ENVIRONMENT_LAUNCH_ABORTED", "Worker aborted the launch before confirming a running System with its boot environment"
@@ -277,19 +290,11 @@ func (j *Job) confirmSystemLaunch(ctx context.Context, launcher rt.NativeLaunche
 		return j.finish(ctx, registry.Failed, registry.TransitionRequest{
 			Effect: effect, Result: result, Error: JSON(map[string]string{"code": code, "message": message}),
 		})
-	case "COMPLETED":
-		return j.promoteSystemExecution(ctx, launcher, receipt)
-	default:
-		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker returned an unrecognized System launch phase"})
 	}
+	return j.promoteSystemExecution(ctx, launcher, receipt)
 }
 
 func (j *Job) promoteSystemExecution(ctx context.Context, launcher rt.NativeLauncher, receipt rt.OperationReceipt) error {
-	expected := j.Intent.Launch.Expected
-	if receipt.Decision != "NONE" || receipt.Execution == nil || receipt.Execution.InstanceID != expected.InstanceID ||
-		receipt.Execution.ExecutionEpoch != expected.ExecutionEpoch+1 || receipt.Execution.IncarnationID == "" {
-		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker launch completion has no confirmed next execution"})
-	}
 	result := map[string]any{"machine_id": j.Op.MachineID, "boot_mode": rt.BootSystem,
 		"execution_epoch": receipt.Execution.ExecutionEpoch, "launch_path": "cold"}
 	if attempt := j.Intent.BootEnvironment; attempt != nil {
