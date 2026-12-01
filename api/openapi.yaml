@@ -784,15 +784,7 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/CreateMachine'}
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/spec:
     parameters: &machine_spec_machine
@@ -937,7 +929,7 @@ paths:
       operationId: get_machines_machine
       summary: Read a machine
       parameters:
-      - {$ref: '#/components/parameters/MachinePath'}
+      - {$ref: '#/components/parameters/ScopedMachineID'}
       responses: &wait_machine_response
         '200':
           description: Successful response
@@ -949,7 +941,7 @@ paths:
       operationId: patch_machines_machine
       summary: Update machine configuration
       parameters:
-      - {$ref: '#/components/parameters/MachinePath'}
+      - {$ref: '#/components/parameters/ScopedMachineID'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -960,22 +952,14 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/MachinePatch'}
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
     delete:
       operationId: delete_machines_machine
       summary: Delete the machine
       description: A managed System machine must be stopped. The Worker retains detached persistent volumes and independent fork descendants.
       parameters:
-      - {$ref: '#/components/parameters/MachinePath'}
+      - {$ref: '#/components/parameters/ScopedMachineID'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -990,22 +974,14 @@ paths:
                 expected_generation: {type: integer, minimum: 1}
               additionalProperties: false
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/wait:
     get:
       operationId: wait_machine
       summary: Wait for a committed machine snapshot matching the condition
       parameters:
-      - {$ref: '#/components/parameters/MachinePath'}
+      - {$ref: '#/components/parameters/ScopedMachineID'}
       - name: until
         in: query
         schema: {type: string, enum: [ready, change, running, standby, hibernated, stopped, ssh, exec, capability], default: ready}
@@ -1039,7 +1015,7 @@ paths:
       summary: Start the machine
       description: Use the wake endpoint to resume a machine in standby. A new start request in that state returns 409 STATE_CONFLICT.
       parameters:
-      - {$ref: '#/components/parameters/MachinePath'}
+      - {$ref: '#/components/parameters/ScopedMachineID'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -1058,22 +1034,14 @@ paths:
                 cancel_tasks: {type: boolean}
               additionalProperties: false
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/stop:
     post:
       operationId: post_machines_machine_stop
       summary: Stop the machine
       parameters:
-      - {$ref: '#/components/parameters/MachinePath'}
+      - {$ref: '#/components/parameters/ScopedMachineID'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -1091,15 +1059,7 @@ paths:
                 cancel_tasks: {type: boolean}
               additionalProperties: false
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/pause:
     post:
@@ -1127,15 +1087,7 @@ paths:
                 cancel_tasks: {type: boolean}
               additionalProperties: false
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/resume:
     post:
@@ -1163,22 +1115,14 @@ paths:
                 cancel_tasks: {type: boolean}
               additionalProperties: false
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/wake:
     post:
       operationId: post_machines_machine_wake
       summary: Wake the machine
       parameters:
-      - {$ref: '#/components/parameters/MachinePath'}
+      - {$ref: '#/components/parameters/ScopedMachineID'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -1197,22 +1141,14 @@ paths:
                 cancel_tasks: {type: boolean}
               additionalProperties: false
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/dependencies:
     get:
       operationId: get_machines_machine_dependencies
       summary: Get logical lineage and native resource dependencies
       parameters:
-      - {$ref: '#/components/parameters/MachinePath'}
+      - {$ref: '#/components/parameters/ScopedMachineID'}
       responses:
         '200':
           description: Successful response
@@ -1225,7 +1161,7 @@ paths:
       operationId: standby_machine
       summary: Hold a running VM in standby
       parameters: &full_state_parameters
-      - {$ref: '#/components/parameters/MachinePath'}
+      - {$ref: '#/components/parameters/ScopedMachineID'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -1266,7 +1202,7 @@ paths:
       operationId: post_machines_machine_forks
       summary: Create a Live Fork
       parameters:
-      - {$ref: '#/components/parameters/MachinePath'}
+      - {$ref: '#/components/parameters/ScopedMachineID'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -1298,15 +1234,7 @@ paths:
                 required: [expected_generation]
               additionalProperties: false
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/clones:
     post:
@@ -1335,15 +1263,7 @@ paths:
               - child_name
               additionalProperties: false
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /volumes:
     get:
@@ -1589,7 +1509,7 @@ paths:
       operationId: get_machines_machine_snapshots
       summary: List the machine's snapshots
       parameters:
-      - {$ref: '#/components/parameters/MachinePath'}
+      - {$ref: '#/components/parameters/ScopedMachineID'}
       - {$ref: '#/components/parameters/Cursor'}
       - {$ref: '#/components/parameters/Limit'}
       responses:
@@ -1603,7 +1523,7 @@ paths:
       operationId: post_machines_machine_snapshots
       summary: Capture a machine snapshot
       parameters:
-      - {$ref: '#/components/parameters/MachinePath'}
+      - {$ref: '#/components/parameters/ScopedMachineID'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -1646,15 +1566,7 @@ paths:
                 required: [purpose]
               additionalProperties: false
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /snapshots/{snapshot}:
     get:
@@ -1685,15 +1597,7 @@ paths:
       - {$ref: '#/components/parameters/Revision'}
       - {$ref: '#/components/parameters/CSRF'}
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /snapshot-names/{name}/versions:
     get:
@@ -1760,15 +1664,7 @@ paths:
           application/json:
             schema: {type: object, additionalProperties: false}
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /snapshots/{snapshot}/unarchive:
     post:
@@ -1789,15 +1685,7 @@ paths:
           application/json:
             schema: {type: object, additionalProperties: false}
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /snapshots/{snapshot}/export:
     get:
@@ -1837,15 +1725,7 @@ paths:
           application/octet-stream:
             schema: {type: string, format: binary}
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /snapshots/{snapshot}/verify:
     post:
@@ -1870,15 +1750,7 @@ paths:
                 verification: {type: string, enum: [checksum, restore]}
               additionalProperties: false
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /restores:
     get:
@@ -1926,15 +1798,7 @@ paths:
               - required: [snapshot_name]
               additionalProperties: false
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/rollback:
     post:
@@ -1942,7 +1806,7 @@ paths:
       summary: Replace the current machine binding from a snapshot
       description: A VM rollback retains a durable rescue StatePoint before fencing the old execution. The managed-task path retains a paused runtime archive.
       parameters:
-      - {$ref: '#/components/parameters/MachinePath'}
+      - {$ref: '#/components/parameters/ScopedMachineID'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -1964,15 +1828,7 @@ paths:
               - snapshot_id
               additionalProperties: false
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/exec:
     post:
@@ -1980,7 +1836,7 @@ paths:
       summary: Run a native command
       description: Returns an Exec handle and the output currently available. Inspect done and exit_code, or continue reading the handle by cursor.
       parameters:
-      - {$ref: '#/components/parameters/MachinePath'}
+      - {$ref: '#/components/parameters/ScopedMachineID'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/OptionalRevision'}
@@ -2016,7 +1872,7 @@ paths:
       operationId: get_machines_machine_execs
       summary: List native exec sessions
       parameters:
-      - {$ref: '#/components/parameters/MachinePath'}
+      - {$ref: '#/components/parameters/ScopedMachineID'}
       - {$ref: '#/components/parameters/Cursor'}
       - {$ref: '#/components/parameters/Limit'}
       responses:
@@ -2031,7 +1887,7 @@ paths:
       summary: Start a native execution session
       description: A durable idempotency record binds the original intent to one Exec ID. Use the original intent to recover a lost submission response.
       parameters:
-      - {$ref: '#/components/parameters/MachinePath'}
+      - {$ref: '#/components/parameters/ScopedMachineID'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/OptionalRevision'}
@@ -2217,7 +2073,7 @@ paths:
       operationId: get_machines_machine_tasks
       summary: List persistent Guest tasks
       parameters:
-      - {$ref: '#/components/parameters/MachinePath'}
+      - {$ref: '#/components/parameters/ScopedMachineID'}
       - {$ref: '#/components/parameters/Cursor'}
       - {$ref: '#/components/parameters/Limit'}
       responses:
@@ -2232,7 +2088,7 @@ paths:
       summary: Accept a persistent Guest task
       description: Follow the returned operation to obtain result.task_id and then read the Task for its own process outcome.
       parameters:
-      - {$ref: '#/components/parameters/MachinePath'}
+      - {$ref: '#/components/parameters/ScopedMachineID'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
       - {$ref: '#/components/parameters/Revision'}
@@ -2256,15 +2112,7 @@ paths:
               - argv
               additionalProperties: false
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /tasks/{task}:
     get:
@@ -2328,15 +2176,7 @@ paths:
                 grace_seconds: {type: integer, minimum: 0, maximum: 300, default: 10}
               additionalProperties: false
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/files:
     get:
@@ -3271,15 +3111,7 @@ paths:
               - guest_port
               additionalProperties: false
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /services/{service}:
     get:
@@ -3335,15 +3167,7 @@ paths:
                   additionalProperties: false
               additionalProperties: false
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
     delete:
       operationId: delete_services_service
@@ -3358,15 +3182,7 @@ paths:
       - {$ref: '#/components/parameters/Revision'}
       - {$ref: '#/components/parameters/CSRF'}
       responses:
-        '202':
-          description: Durably accepted
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Operation'}
-          headers:
-            Location:
-              description: Path of the accepted operation
-              schema: {type: string}
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /services/{service}/preview-ticket:
     post:
@@ -3720,7 +3536,7 @@ paths:
     post:
       operationId: post_operations_operation_cancel
       summary: Cancel a durable operation
-      description: An active native fork records a cancellation request for its pinned Worker. A migration can request cancellation before its owner decision. Poll the original operation for its confirmed effect. Committed targets retain their identities.
+      description: An active native fork records a cancellation request for its pinned Worker. A migration can request cancellation before its owner decision. Use the operation wait endpoint to receive its confirmed effect. Committed targets retain their identities.
       parameters:
       - {$ref: '#/components/parameters/OperationPath'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
@@ -5686,7 +5502,6 @@ components:
       description: HTTPS management session. The loopback HTTP installation uses the host-only sandbox-loopback-session cookie scoped to /v1.
       name: __Host-sandbox-session
   parameters:
-    MachinePath: {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
     OperationPath: {name: operation, in: path, required: true, schema: {type: string, minLength: 1}}
     ExecPath: {name: exec, in: path, required: true, schema: {type: string, minLength: 1}}
     TaskPath: {name: task, in: path, required: true, schema: {type: string, minLength: 1}}
@@ -5861,6 +5676,15 @@ components:
       schema: {type: string}
       description: Pass the previous page's next_cursor unchanged. An empty next_cursor ends the listing.
   responses:
+    AcceptedOperation:
+      description: Durably accepted
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Operation'}
+      headers:
+        Location:
+          description: Path of the accepted operation
+          schema: {type: string}
     AgentSession:
       description: Indexed Agent Session observation
       content:
