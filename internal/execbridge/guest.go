@@ -68,84 +68,89 @@ func StartGuest(ctx context.Context, socket net.Conn, output *Stream, req rt.Exe
 	return &GuestSession{socket: socket, output: output, interactive: req.Interactive || req.TTY, tty: req.TTY}, nil
 }
 
-func startGuestCommand(ctx context.Context, socket net.Conn, req rt.ExecSessionRequest) error {
-	ready := false
+// Both Guest handshakes own the socket until they remove the startup deadline.
+func guestHandshake(ctx context.Context, socket net.Conn, exchange func() error) (err error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { socket.Close() })
 	defer func() {
-		if !ready {
+		stop()
+		if err != nil {
 			socket.Close()
 		}
 	}()
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
 	deadline, _ := ctx.Deadline()
 	if err := socket.SetDeadline(deadline); err != nil {
 		return err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = socket.Close() })
-	defer stop()
-	if err := writeGuestFrame(socket, struct {
-		Method string `json:"method"`
-	}{"ping"}); err != nil {
+	if err := exchange(); err != nil {
 		return err
-	}
-	pong, err := readGuestFrame(socket)
-	if err != nil {
-		return err
-	}
-	if pong.Status != "pong" || pong.Version != 1 || !slices.Contains(pong.Capabilities, rt.SystemExecStreamCapability) {
-		return fmt.Errorf("%w: the System Guest Agent does not advertise %s", rt.ErrUnsupported, rt.SystemExecStreamCapability)
-	}
-	command := guestCommand{
-		ID: strings.TrimPrefix(req.ID, "exec_"), Command: req.Command,
-		Workdir: req.Cwd, Timeout: req.TimeoutSeconds * 1000,
-		Env: make([][2]string, 0, len(req.Env)+1),
-	}
-	for k, v := range req.Env {
-		command.Env = append(command.Env, [2]string{k, v})
-	}
-	if req.TTY {
-		command.Terminal = &guestTerminal{Cols: req.Cols, Rows: req.Rows}
-		if _, exists := req.Env["TERM"]; !exists {
-			command.Env = append(command.Env, [2]string{"TERM", "xterm-256color"})
-		}
-	}
-	sort.Slice(command.Env, func(i, j int) bool { return command.Env[i][0] < command.Env[j][0] })
-	if err := writeGuestFrame(socket, struct {
-		Method  string       `json:"method"`
-		Session guestCommand `json:"session"`
-	}{"vm_exec_controlled", command}); err != nil {
-		return err
-	}
-	response, err := readGuestFrame(socket)
-	if err != nil {
-		return err
-	}
-	if response.Status == "error" {
-		if response.Code == "RESOURCE_LIMIT" {
-			return ErrGuestCapacity
-		}
-		return fmt.Errorf("%w: %s", ErrGuestStart, response.Message)
-	}
-	if response.Status != "started" {
-		return fmt.Errorf("%w: Guest Agent did not acknowledge the command", rt.ErrUnsupported)
-	}
-	interactive := req.Interactive || req.TTY
-	if !interactive {
-		// The Agent streams output in either mode. For a non-interactive
-		// command the stdin pipe should see EOF without a client attached.
-		if err := guestStdin(socket, []byte{}); err != nil && !errors.Is(err, syscall.EPIPE) {
-			return err
-		}
 	}
 	stop()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := socket.SetDeadline(time.Time{}); err != nil {
-		return err
-	}
-	ready = true
-	return nil
+	return socket.SetDeadline(time.Time{})
+}
+
+func startGuestCommand(ctx context.Context, socket net.Conn, req rt.ExecSessionRequest) error {
+	return guestHandshake(ctx, socket, func() error {
+		if err := writeGuestFrame(socket, struct {
+			Method string `json:"method"`
+		}{"ping"}); err != nil {
+			return err
+		}
+		pong, err := readGuestFrame(socket)
+		if err != nil {
+			return err
+		}
+		if pong.Status != "pong" || pong.Version != 1 || !slices.Contains(pong.Capabilities, rt.SystemExecStreamCapability) {
+			return fmt.Errorf("%w: the System Guest Agent does not advertise %s", rt.ErrUnsupported, rt.SystemExecStreamCapability)
+		}
+		command := guestCommand{
+			ID: strings.TrimPrefix(req.ID, "exec_"), Command: req.Command,
+			Workdir: req.Cwd, Timeout: req.TimeoutSeconds * 1000,
+			Env: make([][2]string, 0, len(req.Env)+1),
+		}
+		for k, v := range req.Env {
+			command.Env = append(command.Env, [2]string{k, v})
+		}
+		if req.TTY {
+			command.Terminal = &guestTerminal{Cols: req.Cols, Rows: req.Rows}
+			if _, exists := req.Env["TERM"]; !exists {
+				command.Env = append(command.Env, [2]string{"TERM", "xterm-256color"})
+			}
+		}
+		sort.Slice(command.Env, func(i, j int) bool { return command.Env[i][0] < command.Env[j][0] })
+		if err := writeGuestFrame(socket, struct {
+			Method  string       `json:"method"`
+			Session guestCommand `json:"session"`
+		}{"vm_exec_controlled", command}); err != nil {
+			return err
+		}
+		response, err := readGuestFrame(socket)
+		if err != nil {
+			return err
+		}
+		if response.Status == "error" {
+			if response.Code == "RESOURCE_LIMIT" {
+				return ErrGuestCapacity
+			}
+			return fmt.Errorf("%w: %s", ErrGuestStart, response.Message)
+		}
+		if response.Status != "started" {
+			return fmt.Errorf("%w: Guest Agent did not acknowledge the command", rt.ErrUnsupported)
+		}
+		interactive := req.Interactive || req.TTY
+		if !interactive {
+			// The Agent streams output in either mode. For a non-interactive
+			// command the stdin pipe should see EOF without a client attached.
+			if err := guestStdin(socket, []byte{}); err != nil && !errors.Is(err, syscall.EPIPE) {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (s *GuestSession) Run() {

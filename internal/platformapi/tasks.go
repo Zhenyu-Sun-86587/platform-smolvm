@@ -43,6 +43,34 @@ func storedTaskView(raw json.RawMessage, revision string) (any, error) {
 	return receipt, nil
 }
 
+type taskTarget struct {
+	id, machine string
+	generation  int64
+}
+
+func (s *Server) taskTarget(ctx context.Context, id string) (taskTarget, error) {
+	t := taskTarget{id: id}
+	err := s.DB.ReadDB().QueryRowContext(ctx, "SELECT machine_id,binding_generation FROM tasks WHERE id=?", id).Scan(&t.machine, &t.generation)
+	return t, err
+}
+
+func (s *Server) acceptTaskCancel(w http.ResponseWriter, r *http.Request, p auth.Principal, t taskTarget, admit func(context.Context, *sql.Tx, registry.Operation, bool) error) error {
+	var body struct {
+		Grace *int `json:"grace_seconds"`
+	}
+	if err := decode(r, &body); err != nil {
+		return err
+	}
+	return s.accept(w, r, p, tasks.Request{Method: "cancel", TaskID: t.id, GraceSeconds: body.Grace},
+		registry.AcceptRequest{Kind: "task_cancel", MachineID: t.machine, ExpectedGeneration: t.generation, AdmitGuest: admit})
+}
+
+var taskEndpoints = map[string]string{
+	"GET /v1/tasks/{task}":         "status",
+	"GET /v1/tasks/{task}/output":  "output",
+	"POST /v1/tasks/{task}/cancel": "cancel",
+}
+
 func (s *Server) taskRoutes() {
 	s.Extra["task_start"] = s.startTask
 	s.Extra["task_cancel"] = s.cancelTask
@@ -62,38 +90,23 @@ func (s *Server) taskRoutes() {
 		}
 		return s.listMachineTasks(w, r, id)
 	})
-	for _, suffix := range []string{"", "/output", "/cancel"} {
-		method := "GET "
-		if suffix == "/cancel" {
-			method = "POST "
-		}
-		s.route(method+"/v1/tasks/{task}"+suffix, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-			id := r.PathValue("task")
-			var mid string
-			var gen int64
-			var raw []byte
-			var revision sql.NullString
-			err := s.DB.ReadDB().QueryRowContext(r.Context(), "SELECT machine_id,binding_generation,result_json,environment_revision FROM tasks WHERE id=?", id).Scan(&mid, &gen, &raw, &revision)
+	for route, method := range taskEndpoints {
+		s.route(route, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+			t, err := s.taskTarget(r.Context(), r.PathValue("task"))
 			if err != nil {
 				return err
 			}
-			action := "read"
-			if suffix == "/cancel" {
-				action = "manage"
+			action := auth.ActionRead
+			if method == "cancel" {
+				action = auth.ActionManage
 			}
-			if err = p.Authorize(action, mid); err != nil {
+			if err := p.Authorize(action, t.machine); err != nil {
 				return err
 			}
-			if suffix == "/cancel" {
-				var body struct {
-					Grace *int `json:"grace_seconds"`
-				}
-				if err := decode(r, &body); err != nil {
-					return err
-				}
-				return s.accept(w, r, p, tasks.Request{Method: "cancel", TaskID: id, GraceSeconds: body.Grace}, registry.AcceptRequest{Kind: "task_cancel", MachineID: mid, ExpectedGeneration: gen})
+			if method == "cancel" {
+				return s.acceptTaskCancel(w, r, p, t, nil)
 			}
-			return s.readMachineTaskWithOutput(w, r, id, mid, gen, raw, revision.String, suffix, nil)
+			return s.readMachineTask(w, r, t, method, nil, nil)
 		})
 	}
 }
@@ -172,69 +185,72 @@ func outputRange(r *http.Request, key string, maximum int) (int64, int, error) {
 	return cursor, limit, nil
 }
 
-func (s *Server) readMachineTaskWithOutput(w http.ResponseWriter, r *http.Request, id, mid string, gen int64, raw []byte, revision, suffix string, output map[string]any) error {
-	page, err := s.machineTask(r, id, mid, gen, raw, revision, suffix, output)
+func (s *Server) readMachineTask(w http.ResponseWriter, r *http.Request, t taskTarget, method string, output map[string]any, check func(context.Context) error) error {
+	page, err := s.machineTask(r, t, method, output)
 	if err != nil {
 		return err
+	}
+	if check != nil {
+		if err := check(r.Context()); err != nil {
+			return err
+		}
 	}
 	return write(w, http.StatusOK, page)
 }
 
-func (s *Server) machineTask(r *http.Request, id, mid string, gen int64, raw []byte, revision, suffix string, output map[string]any) (any, error) {
+func (s *Server) machineTask(r *http.Request, t taskTarget, method string, output map[string]any) (any, error) {
+	var raw []byte
+	var revision string
 	ctx := r.Context()
 	after := r.URL.Query().Get("after_state")
-	var binding *registry.Binding
+	var current string
 	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	err := s.DB.Until(wait, mid, func() (bool, error) {
-		m, err := s.DB.GetMachine(ctx, mid)
-		if err != nil {
-			return false, err
-		}
+	err := s.DB.Until(wait, t.machine, func() (bool, error) {
 		var state string
-		var allowed bool
-		var current string
-		if m.CurrentBinding != nil {
-			current = m.CurrentBinding.ID
-		}
-		err = s.DB.ReadDB().QueryRowContext(ctx, `SELECT state,result_json, ?='' OR EXISTS (
-			SELECT 1 FROM operations o JOIN runtime_bindings b ON b.id=o.binding_id
-			WHERE o.id=? AND b.id=?
-			AND b.runtime_instance_object_id<>'' AND o.binding_generation=? AND o.kind IN ('task_start','task_cancel'))
-			FROM tasks WHERE id=?`, m.ActiveOperationID, m.ActiveOperationID, current, gen, id).Scan(&state, &raw, &allowed)
-		if allowed && m.BindingGeneration == gen && m.ObservedState == "running" {
-			binding = m.CurrentBinding
-		}
-		return binding != nil || suffix != "" || state != after || (tasks.Task{State: state}).Terminal(), err
+		err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT t.state,t.result_json,coalesce(t.environment_revision,''),
+			CASE WHEN m.deleted_at IS NULL AND m.binding_generation=t.binding_generation AND b.observed_state='running'
+			AND (l.operation_id IS NULL OR (o.kind IN ('task_start','task_cancel') AND o.binding_id=b.id
+				AND o.binding_generation=t.binding_generation AND b.runtime_instance_object_id<>''))
+			THEN b.id ELSE '' END
+			FROM tasks t JOIN machines m ON m.id=t.machine_id LEFT JOIN runtime_bindings b ON b.id=m.current_binding_id
+			LEFT JOIN operation_locks l ON l.machine_id=m.id LEFT JOIN operations o ON o.id=l.operation_id
+			WHERE t.id=? AND m.id=? AND t.binding_generation=?`, t.id, t.machine, t.generation).Scan(&state, &raw, &revision, &current)
+		return current != "" || method != "status" || state != after || (tasks.Task{State: state}).Terminal(), err
 	})
 	if err != nil && !(errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil) {
 		return nil, err
 	}
-	if binding == nil {
-		if suffix == "/output" {
+	if current == "" {
+		if method == "output" {
 			return nil, &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "task output currently unavailable"}
 		}
 		return storedTaskView(raw, revision)
 	}
-	req := tasks.Request{Method: "status", TaskID: id, AfterState: after}
-	if suffix == "/output" {
-		req.Method, req.Wait = "output", r.URL.Query().Get("wait") == "true"
+	req := tasks.Request{Method: method, TaskID: t.id}
+	if method == "output" {
+		req.Wait = r.URL.Query().Get("wait") == "true"
 		req.Stream = cmp.Or(r.URL.Query().Get("stream"), "stdout")
 		req.Offset, req.Limit, err = outputRange(r, "offset", 65536)
 		if err != nil {
 			return nil, err
 		}
+	} else {
+		req.AfterState = after
 	}
-	res, err := s.Call(ctx, *binding, req)
+	binding, err := s.DB.GetBinding(ctx, current)
 	if err != nil {
-		if suffix == "" && after == "" {
+		return nil, err
+	}
+	res, err := s.Call(ctx, binding, req)
+	if err != nil {
+		if method == "status" && after == "" {
 			return storedTaskView(raw, revision)
 		}
 		return nil, err
 	}
-	if suffix == "" {
-		if res.Task == nil || res.Task.ID != id || res.Task.MachineID != mid ||
-			res.Task.Namespace != binding.TaskNamespace || res.Task.Generation != gen {
+	if method == "status" {
+		if !taskMatches(res.Task, t.id, binding) {
 			return nil, errors.New("guest task receipt differs from the requested binding")
 		}
 		if err = s.observeTask(ctx, binding.ID, *res.Task); err != nil {
@@ -346,10 +362,7 @@ func (s *Server) startTask(ctx context.Context, j *lifecycle.Job) error {
 		return err
 	}
 	j.Written = true
-	if res.Task == nil || res.Task.ID != id || res.Task.Namespace != j.Binding.TaskNamespace || res.Task.MachineID != j.Op.MachineID || res.Task.Generation != j.Binding.Generation {
-		return errors.New("guest task identity mismatch")
-	}
-	return s.taskReceipt(ctx, j, req, requestSpecHash, lifecycle.JSON(resolved.Revision), *res.Task)
+	return s.taskReceipt(ctx, j, id, req, requestSpecHash, lifecycle.JSON(resolved.Revision), res.Task)
 }
 func (s *Server) recoverTask(ctx context.Context, j *lifecycle.Job) error {
 	if j.Intent.Stage == "task_wake" && j.Op.State == registry.Dispatching {
@@ -381,12 +394,16 @@ func (s *Server) recoverTask(ctx context.Context, j *lifecycle.Job) error {
 	if err != nil {
 		return err
 	}
-	if res.Task == nil || res.Task.ID != id || res.Task.Namespace != j.Binding.TaskNamespace || res.Task.MachineID != j.Op.MachineID || res.Task.Generation != j.Binding.Generation {
+	return s.taskReceipt(ctx, j, id, req, h, json.RawMessage(revision.String), res.Task)
+}
+func taskMatches(t *tasks.Task, id string, b registry.Binding) bool {
+	return t != nil && t.ID == id && t.MachineID == b.MachineID && t.Namespace == b.TaskNamespace && t.Generation == b.Generation
+}
+
+func (s *Server) taskReceipt(ctx context.Context, j *lifecycle.Job, id string, req taskRequest, specHash string, revision json.RawMessage, t *tasks.Task) error {
+	if !taskMatches(t, id, j.Binding) || j.Op.MachineID != j.Binding.MachineID {
 		return errors.New("guest task receipt not verified")
 	}
-	return s.taskReceipt(ctx, j, req, h, json.RawMessage(revision.String), *res.Task)
-}
-func (s *Server) taskReceipt(ctx context.Context, j *lifecycle.Job, req taskRequest, specHash string, revision json.RawMessage, t tasks.Task) error {
 	result := struct {
 		ID                  string          `json:"task_id"`
 		EnvironmentRevision json.RawMessage `json:"environment_revision,omitempty"`
@@ -429,8 +446,7 @@ func (s *Server) recoverTaskCancel(ctx context.Context, j *lifecycle.Job) error 
 		return err
 	}
 	t := response.Task
-	if t == nil || t.MachineID != j.Binding.MachineID || t.Generation != j.Binding.Generation ||
-		t.Namespace != j.Binding.TaskNamespace || t.ID != j.Intent.Target {
+	if !taskMatches(t, j.Intent.Target, j.Binding) {
 		return registry.ErrGeneration
 	}
 	if !t.Terminal() {

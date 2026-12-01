@@ -23,12 +23,8 @@ type retainedRun struct {
 }
 
 func (j journal) retainedOutput(task Task) (Task, error) {
-	var record retentionRecord
-	err := readJSON(j.run(task.RunID, "output-retention.json"), &record)
-	if errors.Is(err, os.ErrNotExist) {
-		return task, nil
-	}
-	if err != nil {
+	marker, err := optionalRecord[retentionRecord](j.run(task.RunID, "output-retention.json"))
+	if marker == nil {
 		return task, err
 	}
 	// Readers stop seeing segments before reclamation starts. The original
@@ -98,13 +94,12 @@ func (j journal) outputInventory(boot string) ([]retainedRun, int64, error) {
 		} else if err != nil {
 			return nil, 0, err
 		}
-		var record retentionRecord
-		err := readJSON(j.run(id, "output-retention.json"), &record)
-		if err == nil && record.Purged {
-			continue
-		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		record, err := optionalRecord[retentionRecord](j.run(id, "output-retention.json"))
+		if err != nil {
 			return nil, 0, err
+		}
+		if record != nil && record.Purged {
+			continue
 		}
 		bytes := terminal.Stdout.CommittedTo + terminal.Stderr.CommittedTo
 		allocated += bytes
@@ -112,7 +107,7 @@ func (j journal) outputInventory(boot string) ([]retainedRun, int64, error) {
 			continue
 		}
 		finished := terminal.Finished
-		if err == nil {
+		if record != nil {
 			// An interrupted purge must finish even if the budget recovered.
 			finished = time.Time{}
 		}

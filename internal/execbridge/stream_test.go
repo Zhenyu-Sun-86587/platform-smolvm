@@ -2,6 +2,8 @@ package execbridge
 
 import (
 	"context"
+	"io"
+	"net"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -94,5 +96,49 @@ func TestStreamRunStreamsBytesPropagatesExitAndCancelsCleanly(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("canceled Stream.Run hung instead of exiting promptly")
+	}
+}
+
+func TestGuestHandshakeTransfersSocketAndClosesCancelledStartup(t *testing.T) {
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	defer peer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := guestHandshake(ctx, conn, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	// The startup context no longer owns the admitted command's socket.
+	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = conn.Write([]byte("a")) }()
+	var b [1]byte
+	if _, err := io.ReadFull(peer, b[:]); err != nil || b[0] != 'a' {
+		t.Fatalf("admitted stream %q, %v", b, err)
+	}
+
+	pending, other := net.Pipe()
+	defer pending.Close()
+	defer other.Close()
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	entered, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- guestHandshake(ctx, pending, func() error {
+			close(entered)
+			_, err := io.ReadFull(pending, b[:])
+			return err
+		})
+	}()
+	<-entered
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled startup kept its socket")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("startup blocked after cancellation")
 	}
 }

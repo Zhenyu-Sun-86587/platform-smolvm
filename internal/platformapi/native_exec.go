@@ -109,21 +109,10 @@ func (s *Server) dispatchGuestExec(ctx context.Context, p auth.Principal, x exec
 }
 
 func (s *Server) markGuestExecRunning(ctx context.Context, x execRecord, b registry.Binding) error {
-	result, err := s.DB.DB().ExecContext(ctx, `UPDATE exec_sessions SET state='running',last_observed_at=?
+	return execTransition(s.DB.DB().QueryRowContext(ctx, `UPDATE exec_sessions SET state='running',last_observed_at=?
 		WHERE id=? AND state='starting' AND EXISTS (SELECT 1 FROM machines m JOIN runtime_bindings b ON b.id=m.current_binding_id
-		WHERE m.id=? AND m.deleted_at IS NULL AND b.id=? AND b.incarnation_id=? AND b.execution_epoch=? AND b.power_state='running')`,
-		time.Now().UnixMilli(), x.ID, x.Machine, b.ID, b.IncarnationID, b.ExecutionEpoch)
-	if err != nil {
-		return err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if count != 1 {
-		return registry.ErrGeneration
-	}
-	return nil
+		WHERE m.id=? AND m.deleted_at IS NULL AND b.id=? AND b.incarnation_id=? AND b.execution_epoch=? AND b.power_state='running') RETURNING 1`,
+		time.Now().UnixMilli(), x.ID, x.Machine, b.ID, b.IncarnationID, b.ExecutionEpoch))
 }
 
 func (s *Server) currentGuestExec(ctx context.Context, x execRecord) (*execbridge.GuestSession, error) {

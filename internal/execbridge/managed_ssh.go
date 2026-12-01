@@ -43,19 +43,21 @@ exec "$@"`
 // OpenManagedSSHD runs one inetd-mode OpenSSH process on an already scoped
 // System Agent connection. The context limits startup. The caller closes the
 // returned stream when the authorized tunnel ends.
-func OpenManagedSSHD(ctx context.Context, socket net.Conn, publicKey ssh.PublicKey, hostKey []byte, environment map[string]string) (net.Conn, error) {
+func OpenManagedSSHD(ctx context.Context, socket net.Conn, publicKey ssh.PublicKey, hostKey []byte, environment map[string]string) (_ net.Conn, err error) {
+	defer func() {
+		if err != nil {
+			socket.Close()
+		}
+	}()
 	if publicKey == nil || publicKey.Type() != ssh.KeyAlgoED25519 || len(hostKey) == 0 || len(hostKey) > 4096 {
-		_ = socket.Close()
 		return nil, rt.ErrInvalid
 	}
 	key, err := ssh.ParsePublicKey(publicKey.Marshal())
 	if err != nil || key.Type() != ssh.KeyAlgoED25519 {
-		_ = socket.Close()
 		return nil, rt.ErrInvalid
 	}
 	var random [16]byte
 	if _, err := rand.Read(random[:]); err != nil {
-		_ = socket.Close()
 		return nil, err
 	}
 	// Both parts of the key are fixed-format tokens. No shell, client
@@ -87,12 +89,10 @@ func OpenManagedSSHD(ctx context.Context, socket net.Conn, publicKey ssh.PublicK
 	} else {
 		config, err := sshEnvironmentConfig(environment)
 		if err != nil {
-			_ = socket.Close()
 			return nil, err
 		}
 		// Linux limits each exec environment entry independently.
 		if len(config) > 120<<10 {
-			_ = socket.Close()
 			return nil, ErrSSHEnvironment
 		}
 		command = append([]string{"/bin/sh", "-c", sshEnvironmentLauncher, "sandbox-ssh-environment"}, command...)
@@ -107,34 +107,21 @@ func OpenManagedSSHD(ctx context.Context, socket net.Conn, publicKey ssh.PublicK
 		return nil, err
 	}
 	stream := &managedSSHConn{Conn: socket}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	deadline, _ := ctx.Deadline()
-	stop := context.AfterFunc(ctx, func() { _ = socket.Close() })
-	defer stop()
-	closeWithError := func(err error) (net.Conn, error) {
-		_ = socket.Close()
+	err = guestHandshake(ctx, socket, func() error {
+		if err := guestStdin(socket, hostKey); err != nil {
+			return err
+		}
+		var installed [1]byte
+		if _, err := io.ReadFull(stream, installed[:]); err != nil {
+			return err
+		}
+		if installed[0] != 1 {
+			return errors.New("managed sshd did not confirm its host identity")
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
-	}
-	if err := socket.SetDeadline(deadline); err != nil {
-		return closeWithError(err)
-	}
-	if err := guestStdin(socket, hostKey); err != nil {
-		return closeWithError(err)
-	}
-	var installed [1]byte
-	if _, err := io.ReadFull(stream, installed[:]); err != nil {
-		return closeWithError(err)
-	}
-	if installed[0] != 1 {
-		return closeWithError(errors.New("managed sshd did not confirm its host identity"))
-	}
-	stop()
-	if err := ctx.Err(); err != nil {
-		return closeWithError(err)
-	}
-	if err := socket.SetDeadline(time.Time{}); err != nil {
-		return closeWithError(err)
 	}
 	return stream, nil
 }

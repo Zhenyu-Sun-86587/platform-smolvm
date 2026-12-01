@@ -165,12 +165,8 @@ func (s *Server) automationLogs(w http.ResponseWriter, r *http.Request, run auto
 	w.Header().Set("X-Automation-Task-ID", run.TaskID)
 	// A run has a Task ID as soon as its Operation is accepted. During
 	// dispatch the output cursor has no committed data yet.
-	var gen int64
-	var raw []byte
-	var env sql.NullString
-	err := s.DB.ReadDB().QueryRowContext(r.Context(), `SELECT binding_generation,result_json,environment_revision
-        FROM tasks WHERE id=? AND machine_id=?`, run.TaskID, run.MachineID).Scan(&gen, &raw, &env)
-	if errors.Is(err, sql.ErrNoRows) {
+	t, err := s.taskTarget(r.Context(), run.TaskID)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && t.machine != run.MachineID {
 		return write(w, http.StatusOK, map[string]any{"data_base64": "", "start": 0, "end": 0, "next": 0,
 			"complete": run.State == "failed" || run.State == "exited" || run.State == "paused", "gap": false,
 			"generation": run.Generation, "task_id": run.TaskID})
@@ -178,8 +174,8 @@ func (s *Server) automationLogs(w http.ResponseWriter, r *http.Request, run auto
 	if err != nil {
 		return err
 	}
-	return s.readMachineTaskWithOutput(w, r, run.TaskID, run.MachineID, gen, raw, env.String, "/output",
-		map[string]any{"generation": run.Generation, "task_id": run.TaskID})
+	return s.readMachineTask(w, r, t, "output",
+		map[string]any{"generation": run.Generation, "task_id": run.TaskID}, nil)
 }
 
 func (s *Server) runAutomation(w http.ResponseWriter, r *http.Request, p auth.Principal) error {

@@ -71,16 +71,10 @@ func Serve(ctx context.Context, config DaemonConfig) error {
 		return err
 	}
 	m := &manager{j: journal{config.StateDir}, root: filepath.Clean(config.CgroupRoot), runner: config.Runner, boot: boot, retention: config.LogRetention}
-	var binding Binding
-	if err := readJSON(filepath.Join(config.StateDir, "binding.json"), &binding); err == nil {
-		m.binding = &binding
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if m.binding, err = optionalRecord[Binding](filepath.Join(config.StateDir, "binding.json")); err != nil {
 		return err
 	}
-	var barrier Capture
-	if err := readJSON(filepath.Join(config.StateDir, "barrier.json"), &barrier); err == nil {
-		m.barrier = &barrier
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if m.barrier, err = optionalRecord[Capture](m.barrierPath()); err != nil {
 		return err
 	}
 	m.probe = probeCgroup(m.root)
@@ -399,13 +393,12 @@ func (m *manager) taskRPC(ctx context.Context, request Request, timeout time.Dur
 	if !identifier.MatchString(request.TaskID) {
 		return Response{}, rpcError("INVALID_REQUEST", "invalid task ID")
 	}
-	var index taskIndex
-	err := readJSON(m.j.index(m.binding.Namespace, request.TaskID), &index)
+	index, err := m.j.readIndex(m.binding.Namespace, request.TaskID)
 	if errors.Is(err, os.ErrNotExist) {
 		return Response{}, rpcError("NOT_FOUND", "task is not in the current namespace")
 	}
-	if err != nil || index.ID != request.TaskID || !identifier.MatchString(index.RunID) {
-		return Response{}, errors.Join(err, errors.New("invalid task index"))
+	if err != nil {
+		return Response{}, err
 	}
 	paths := []string{m.j.root, m.j.run(index.RunID)}
 	if request.Method == "output" {

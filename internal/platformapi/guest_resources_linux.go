@@ -10,7 +10,6 @@ import (
 	"sandbox-platform/internal/guestfiles"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
-	"sandbox-platform/internal/tasks"
 )
 
 func (s *Server) guestResourceRoutes(mux *http.ServeMux, peer auth.AttestedGuestContext, verify guestVerifier) {
@@ -41,13 +40,9 @@ func (s *Server) guestResourceRoutes(mux *http.ServeMux, peer auth.AttestedGuest
 		}
 		return s.listMachineTasks(w, r, target)
 	}))
-	for _, suffix := range []string{"", "/output", "/cancel"} {
-		method := http.MethodGet
-		if suffix == "/cancel" {
-			method = http.MethodPost
-		}
-		mux.HandleFunc(method+" /v1/tasks/{task}"+suffix, guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
-			return s.guestTask(w, r, peer, secret, verify, suffix)
+	for route, method := range taskEndpoints {
+		mux.HandleFunc(route, guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
+			return s.guestTask(w, r, peer, secret, verify, method)
 		}))
 	}
 	for _, suffix := range []string{"", "/list"} {
@@ -141,52 +136,39 @@ func (s *Server) guestResourceCheck(r *http.Request, peer auth.AttestedGuestCont
 	}
 }
 
-func (s *Server) guestTask(w http.ResponseWriter, r *http.Request, peer auth.AttestedGuestContext, secret string, verify guestVerifier, suffix string) error {
+func (s *Server) guestTask(w http.ResponseWriter, r *http.Request, peer auth.AttestedGuestContext, secret string, verify guestVerifier, method string) error {
 	ctx := r.Context()
 	if _, err := s.Auth.AuthenticateGuestCredential(ctx, peer, secret); err != nil {
 		return err
 	}
-	id := r.PathValue("task")
-	var target string
-	var generation int64
-	var raw []byte
-	var revision sql.NullString
-	if err := s.DB.ReadDB().QueryRowContext(ctx, "SELECT machine_id,binding_generation,result_json,environment_revision FROM tasks WHERE id=?", id).
-		Scan(&target, &generation, &raw, &revision); err != nil {
+	t, err := s.taskTarget(ctx, r.PathValue("task"))
+	if err != nil {
 		return err
 	}
-	if suffix == "/cancel" {
-		caller, err := s.Auth.AuthenticateGuest(ctx, peer, secret, auth.GuestTask, target)
+	if method == "cancel" {
+		caller, err := s.Auth.AuthenticateGuest(ctx, peer, secret, auth.GuestTask, t.machine)
 		if err != nil {
 			return err
 		}
-		if err := s.checkGuestNetwork(ctx, peer, target); err != nil {
+		if err := s.checkGuestNetwork(ctx, peer, t.machine); err != nil {
 			return err
 		}
-		var body struct {
-			Grace *int `json:"grace_seconds"`
-		}
-		if err := decode(r, &body); err != nil {
-			return err
-		}
-		return s.accept(w, r, auth.Principal{ID: caller.ID}, tasks.Request{Method: "cancel", TaskID: id, GraceSeconds: body.Grace},
-			registry.AcceptRequest{Kind: "task_cancel", MachineID: target, ExpectedGeneration: generation,
-				AdmitGuest: s.guestOperationAdmission(peer, secret, caller, 0)})
+		return s.acceptTaskCancel(w, r, auth.Principal{ID: caller.ID}, t, s.guestOperationAdmission(peer, secret, caller, 0))
 	}
-	caller, check, release, err := s.beginGuestResourceCall(r, peer, secret, verify, auth.GuestTask, target, 45*time.Second)
+	caller, check, release, err := s.beginGuestResourceCall(r, peer, secret, verify, auth.GuestTask, t.machine, 45*time.Second)
 	if err != nil {
 		return err
 	}
 	defer release()
 	call, cancel := watchGuestAuthority(ctx, check)
 	defer cancel(nil)
-	if suffix == "/output" {
-		machine, err := s.DB.GetMachine(ctx, target)
+	if method == "output" {
+		machine, err := s.DB.GetMachine(ctx, t.machine)
 		if err != nil {
 			return err
 		}
-		if binding := machine.CurrentBinding; binding != nil && binding.Generation == generation && binding.PowerState != registry.PowerRunning {
-			_, release, err := s.AccessGuest(call, caller, target, check)
+		if binding := machine.CurrentBinding; binding != nil && binding.Generation == t.generation && binding.PowerState != registry.PowerRunning {
+			_, release, err := s.AccessGuest(call, caller, t.machine, check)
 			if err != nil {
 				return err
 			}
@@ -196,14 +178,7 @@ func (s *Server) guestTask(w http.ResponseWriter, r *http.Request, peer auth.Att
 	if err := check(call); err != nil {
 		return err
 	}
-	page, err := s.machineTask(r.WithContext(call), id, target, generation, raw, revision.String, suffix, nil)
-	if err != nil {
-		return err
-	}
-	if err := check(call); err != nil {
-		return err
-	}
-	return write(w, http.StatusOK, page)
+	return s.readMachineTask(w, r.WithContext(call), t, method, nil, check)
 }
 
 func (s *Server) guestFileSession(ctx context.Context, binding registry.Binding, check func(context.Context) error, capability string) (*guestfiles.Session, error) {

@@ -97,16 +97,22 @@ func (j journal) taskIndices(namespace string) ([]taskIndex, error) {
 		if !ok || !identifier.MatchString(id) {
 			continue
 		}
-		var index taskIndex
-		if err := readJSON(j.index(namespace, id), &index); err != nil {
+		index, err := j.readIndex(namespace, id)
+		if err != nil {
 			return nil, err
-		}
-		if index.ID != id || !identifier.MatchString(index.RunID) {
-			return nil, errors.New("invalid task index")
 		}
 		indexes = append(indexes, index)
 	}
 	return indexes, nil
+}
+
+func (j journal) readIndex(namespace, id string) (taskIndex, error) {
+	var index taskIndex
+	err := readJSON(j.index(namespace, id), &index)
+	if err == nil && (index.ID != id || !identifier.MatchString(index.RunID)) {
+		err = errors.New("invalid task index")
+	}
+	return index, err
 }
 
 func readJSON(path string, value any) error {
@@ -116,6 +122,17 @@ func readJSON(path string, value any) error {
 	}
 	defer file.Close()
 	return decode(file, value)
+}
+
+func optionalRecord[T any](path string) (*T, error) {
+	var record T
+	if err := readJSON(path, &record); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &record, nil
 }
 
 func mkdir(path string) error {

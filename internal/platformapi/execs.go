@@ -294,15 +294,8 @@ func (s *Server) dispatchExec(ctx context.Context, p auth.Principal, x execRecor
 		return x, err
 	}
 	x.EnvironmentRevision = lifecycle.JSON(resolved.Revision)
-	updated, err := s.DB.DB().ExecContext(ctx, "UPDATE exec_sessions SET state='starting',environment_revision=? WHERE id=? AND state='reserved'", string(x.EnvironmentRevision), x.ID)
-	if err == nil {
-		var count int64
-		count, err = updated.RowsAffected()
-		if err == nil && count != 1 {
-			err = registry.ErrGeneration
-		}
-	}
-	if err != nil {
+	if err := execTransition(s.DB.DB().QueryRowContext(ctx, `UPDATE exec_sessions SET state='starting',environment_revision=?
+		WHERE id=? AND state='reserved' RETURNING 1`, string(x.EnvironmentRevision), x.ID)); err != nil {
 		return x, err
 	}
 	request := rt.ExecSessionRequest{
@@ -332,8 +325,7 @@ func (s *Server) dispatchExec(ctx context.Context, p auth.Principal, x execRecor
 func (s *Server) failExec(id string, stream *execbridge.Stream, err error) {
 	message := err.Error()
 	stream.Observe(rt.ExecSession{State: "failed", Done: true, Error: &message})
-	view, _ := stream.Read(0, 0)
-	s.saveExec(id, view)
+	s.saveExec(id, stream)
 	s.execStreams.CompareAndDelete(id, stream)
 }
 
@@ -341,7 +333,16 @@ func execTerminal(state string) bool {
 	return state == "failed" || state == "exited" || state == "done" || state == "lost" || state == "session_lost"
 }
 
-func (s *Server) saveExec(id string, o execbridge.Snapshot) {
+func execTransition(row *sql.Row) error {
+	err := row.Scan(new(int))
+	if errors.Is(err, sql.ErrNoRows) {
+		return registry.ErrGeneration
+	}
+	return err
+}
+
+func (s *Server) saveExec(id string, stream *execbridge.Stream) {
+	o, _ := stream.Read(0, 0)
 	state := o.State
 	if state == "session_lost" {
 		state = "lost"
@@ -355,8 +356,7 @@ func (s *Server) saveExec(id string, o execbridge.Snapshot) {
 func (s *Server) runExec(x execRecord, stream *execbridge.Stream, initial *rt.ExecSession, release func()) {
 	if initial != nil {
 		stream.Observe(*initial)
-		view, _ := stream.Read(0, 0)
-		s.saveExec(x.ID, view)
+		s.saveExec(x.ID, stream)
 	}
 	go s.followExec(x, stream, release, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -375,8 +375,7 @@ func (s *Server) runExec(x execRecord, stream *execbridge.Stream, initial *rt.Ex
 func (s *Server) followExec(x execRecord, stream *execbridge.Stream, release func(), run func()) {
 	defer release()
 	run()
-	view, _ := stream.Read(0, 0)
-	s.saveExec(x.ID, view)
+	s.saveExec(x.ID, stream)
 	time.AfterFunc(5*time.Minute, func() { s.execStreams.CompareAndDelete(x.ID, stream) })
 }
 
@@ -406,7 +405,7 @@ func (s *Server) streamFor(x execRecord) *execbridge.Stream {
 	if x.Binding != x.Current || x.State == "lost" || x.Bundle != "" && !execTerminal(x.State) {
 		stream.Lost("native exec session is unavailable")
 		if !execTerminal(x.State) {
-			s.saveExec(x.ID, execbridge.Snapshot{State: "session_lost", End: x.OutputEnd})
+			s.saveExec(x.ID, stream)
 		}
 		return stream
 	}

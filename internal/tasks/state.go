@@ -107,18 +107,11 @@ func (m *manager) inspect(binding Binding, index taskIndex) (Task, error) {
 }
 
 func (m *manager) readResult(index taskIndex) (*result, error) {
-	var terminal result
-	err := readJSON(m.j.run(index.RunID, "result.json"), &terminal)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !(Task{State: terminal.State}).Terminal() {
+	terminal, err := optionalRecord[result](m.j.run(index.RunID, "result.json"))
+	if terminal != nil && !(Task{State: terminal.State}).Terminal() {
 		return nil, errors.New("invalid runner terminal state")
 	}
-	return &terminal, nil
+	return terminal, err
 }
 
 func (m *manager) cancel(r Request, index taskIndex, t Task) (Response, error) {

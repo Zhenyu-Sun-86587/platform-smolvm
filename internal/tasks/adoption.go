@@ -26,12 +26,7 @@ func (m *manager) transitionPath() string {
 }
 
 func (m *manager) readTransition() (*bindingTransition, error) {
-	var transition bindingTransition
-	err := readJSON(m.transitionPath(), &transition)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	return &transition, err
+	return optionalRecord[bindingTransition](m.transitionPath())
 }
 
 func (m *manager) adopt(r Request) (Response, error) {
