@@ -63,9 +63,9 @@ func (d *migrationDriver) inspectNetwork(ctx context.Context) error {
 		a, err := d.lookupMigrationAttachment(ctx, workerExecutionRef(m.Ticket.Source.Execution))
 		var fault *wc.Fault
 		if err == nil {
-			a.PolicyRevision = defaultMigrationPolicyRevision(a.PolicyRevision)
+			a.PolicyRevision = max(a.PolicyRevision, 1)
 			if details.Source != nil {
-				details.Source.PolicyRevision = defaultMigrationPolicyRevision(details.Source.PolicyRevision)
+				details.Source.PolicyRevision = max(details.Source.PolicyRevision, 1)
 			}
 			if details.Source != nil && *details.Source != a || details.Historical != nil {
 				return rt.ErrUncertain
@@ -86,7 +86,7 @@ func (d *migrationDriver) inspectNetwork(ctx context.Context) error {
 	}
 
 	source := *details.Source
-	source.PolicyRevision = defaultMigrationPolicyRevision(source.PolicyRevision)
+	source.PolicyRevision = max(source.PolicyRevision, 1)
 	expected := workerExecutionRef(m.Ticket.Source.Execution)
 	if m.Evidence.SourcePower != registry.PowerRunning {
 		history := details.Historical
@@ -108,17 +108,10 @@ func (d *migrationDriver) inspectNetwork(ctx context.Context) error {
 	if !details.Supported || attachment.Mode != rt.FixedInternalNetwork && attachment.Mode != rt.NativeNetwork {
 		return &rt.Error{Code: "NOT_SUPPORTED", Message: "attached network requires a held target and a reversible source TAP", Cause: rt.ErrUnsupported}
 	}
-	if attachment.Mode == rt.NativeNetwork {
-		if d.engine.ManagedOverlay == nil {
-			return migrationRouteDomainUnavailable()
-		}
-		ready, err := d.engine.ManagedOverlay.TransferDomainReady(ctx, attachment.RouteDomain, source.NetworkID, m.Ticket.Source.WorkerID, m.Ticket.Target.WorkerID)
-		if err != nil {
-			return err
-		}
-		if !ready {
-			return migrationRouteDomainUnavailable()
-		}
+	if err := d.requireOverlayReady(attachment.Mode, func() (bool, error) {
+		return d.engine.ManagedOverlay.TransferDomainReady(ctx, attachment.RouteDomain, source.NetworkID, m.Ticket.Source.WorkerID, m.Ticket.Target.WorkerID)
+	}); err != nil {
+		return err
 	}
 	policy, err := d.engine.DB.MachineNetworkPolicy(ctx, m.Ticket.MachineID)
 	if err != nil {
@@ -132,11 +125,30 @@ func (d *migrationDriver) inspectNetwork(ctx context.Context) error {
 	return nil
 }
 
-func defaultMigrationPolicyRevision(revision int64) int64 {
-	if revision == 0 {
-		return 1
+func (d *migrationDriver) requireOverlayReady(mode string, check func() (bool, error)) error {
+	if mode != rt.NativeNetwork {
+		return nil
 	}
-	return revision
+	if d.engine.ManagedOverlay == nil {
+		return migrationRouteDomainUnavailable()
+	}
+	ready, err := check()
+	if err == nil && !ready {
+		return migrationRouteDomainUnavailable()
+	}
+	return err
+}
+
+func (d *migrationDriver) mutateNetwork(fn func(*migrationNetwork) error) error {
+	n, err := d.loadNetwork()
+	if err != nil {
+		return err
+	}
+	if err := fn(&n); err != nil {
+		return err
+	}
+	d.saveNetwork(n)
+	return nil
 }
 
 func migrationRouteDomainUnavailable() error {
@@ -251,46 +263,32 @@ func (d *migrationDriver) withdrawMigrationNetwork(ctx context.Context, n *migra
 }
 
 func (d *migrationDriver) recordMigrationNetworkActivation() error {
-	n, err := d.loadNetwork()
-	if err != nil || n.Ready == nil || n.Prepared == nil {
-		return rt.ErrUncertain
-	}
-	var details struct {
-		Published *wc.NetworkTransferReceipt `json:"network_published"`
-	}
-	activation := d.record.Evidence.Receipts[rt.MigrationActivateTarget]
-	if json.Unmarshal(activation.Details, &details) != nil || details.Published == nil ||
-		!wc.VerifyNetworkTransferReceipt(*details.Published, n.Ready.Transfer, wc.CommitTransfer) ||
-		!details.Published.Published || details.Published.ActivationRevision < n.Prepared.ActivationRevision {
-		return rt.ErrUncertain
-	}
-	n.Committed = details.Published
-	d.saveNetwork(n)
-	return nil
+	return d.mutateNetwork(func(n *migrationNetwork) error {
+		if n.Ready == nil || n.Prepared == nil {
+			return rt.ErrUncertain
+		}
+		details, err := receiptDetails[struct {
+			Published *wc.NetworkTransferReceipt `json:"network_published"`
+		}](d.record.Evidence.Receipts[rt.MigrationActivateTarget])
+		if err != nil || details.Published == nil ||
+			!wc.VerifyNetworkTransferReceipt(*details.Published, n.Ready.Transfer, wc.CommitTransfer) ||
+			!details.Published.Published || details.Published.ActivationRevision < n.Prepared.ActivationRevision {
+			return rt.ErrUncertain
+		}
+		n.Committed = details.Published
+		return nil
+	})
 }
 
 func (d *migrationDriver) prepareMigrationNetwork(ctx context.Context) error {
-	n, err := d.loadNetwork()
-	if err != nil {
-		return err
-	}
-	if err := d.loadReadyNetwork(&n); err != nil {
-		return err
-	}
-	if n.Ready.Transfer.NetworkMode == rt.NativeNetwork {
-		if d.engine.ManagedOverlay == nil {
-			return migrationRouteDomainUnavailable()
-		}
-		ready, err := d.engine.ManagedOverlay.TransferReady(ctx, n.Ready.Transfer)
-		if err != nil {
+	return d.mutateNetwork(func(n *migrationNetwork) error {
+		if err := d.loadReadyNetwork(n); err != nil {
 			return err
 		}
-		if !ready {
-			return migrationRouteDomainUnavailable()
-		}
-	}
-	d.saveNetwork(n)
-	return nil
+		return d.requireOverlayReady(n.Ready.Transfer.NetworkMode, func() (bool, error) {
+			return d.engine.ManagedOverlay.TransferReady(ctx, n.Ready.Transfer)
+		})
+	})
 }
 
 func (d *migrationDriver) publishMigrationNetwork(ctx context.Context) error {
@@ -318,34 +316,30 @@ func (d *migrationDriver) publishMigrationNetwork(ctx context.Context) error {
 }
 
 func (d *migrationDriver) acceptNetworkTargetAbort() error {
-	n, err := d.loadNetwork()
-	if err != nil {
-		return err
-	}
-	var details struct {
-		Aborted *wc.NetworkTransferReceipt `json:"network_aborted"`
-		Writer  bool                       `json:"writer_closed"`
-		TAP     bool                       `json:"tap_closed"`
-		Relay   bool                       `json:"relay_closed"`
-	}
-	abort := d.record.Evidence.Receipts[rt.MigrationAbortTarget]
-	if json.Unmarshal(abort.Details, &details) != nil || !details.Writer || !details.TAP || !details.Relay {
-		return rt.ErrUncertain
-	}
-	if n.Ready == nil && migrationPrior(d.record, rt.MigrationPrepareTarget) != nil {
-		if err := d.loadReadyNetwork(&n); err != nil {
-			return err
-		}
-	}
-	if n.Ready != nil {
-		if details.Aborted == nil || !wc.VerifyNetworkTransferReceipt(*details.Aborted, n.Ready.Transfer, wc.AbortTransfer) ||
-			details.Aborted.Published || n.Prepared == nil || details.Aborted.ActivationRevision < n.Prepared.ActivationRevision {
+	return d.mutateNetwork(func(n *migrationNetwork) error {
+		details, err := receiptDetails[struct {
+			Aborted *wc.NetworkTransferReceipt `json:"network_aborted"`
+			Writer  bool                       `json:"writer_closed"`
+			TAP     bool                       `json:"tap_closed"`
+			Relay   bool                       `json:"relay_closed"`
+		}](d.record.Evidence.Receipts[rt.MigrationAbortTarget])
+		if err != nil || !details.Writer || !details.TAP || !details.Relay {
 			return rt.ErrUncertain
 		}
-		n.TargetAbort = details.Aborted
-	}
-	d.saveNetwork(n)
-	return nil
+		if n.Ready == nil && migrationPrior(d.record, rt.MigrationPrepareTarget) != nil {
+			if err := d.loadReadyNetwork(n); err != nil {
+				return err
+			}
+		}
+		if n.Ready != nil {
+			if details.Aborted == nil || !wc.VerifyNetworkTransferReceipt(*details.Aborted, n.Ready.Transfer, wc.AbortTransfer) ||
+				details.Aborted.Published || n.Prepared == nil || details.Aborted.ActivationRevision < n.Prepared.ActivationRevision {
+				return rt.ErrUncertain
+			}
+			n.TargetAbort = details.Aborted
+		}
+		return nil
+	})
 }
 
 // A restarted broker can adopt the same TAP while its forwarding is closed.
@@ -392,7 +386,7 @@ func (d *migrationDriver) restoreAbortedNetwork(ctx context.Context) error {
 		return rt.ErrUncertain
 	}
 	reopened := *details.Reopened
-	reopened.PolicyRevision = defaultMigrationPolicyRevision(reopened.PolicyRevision)
+	reopened.PolicyRevision = max(reopened.PolicyRevision, 1)
 	original := n.Source.Lease
 	if reopened.Lease.Attachment != original.Attachment || reopened.NetworkID != n.Source.NetworkID ||
 		reopened.DNSName != n.Source.DNSName || reopened.PolicyRevision != n.Source.PolicyRevision ||
@@ -412,7 +406,7 @@ func (d *migrationDriver) restoreAbortedNetwork(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	observed.PolicyRevision = defaultMigrationPolicyRevision(observed.PolicyRevision)
+	observed.PolicyRevision = max(observed.PolicyRevision, 1)
 	if observed != reopened {
 		return rt.ErrUncertain
 	}

@@ -3,11 +3,9 @@ package lifecycle
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 
 	"sandbox-platform/internal/registry"
@@ -96,13 +94,7 @@ func (e *Engine) AdmitNativeForkMemory(b registry.Binding, kind, requested strin
 func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
 	control, ok := j.Runtime.(rt.NativeForkControl)
 	if routeError != nil || !ok || bindingRuntime(j.Binding).Legacy() {
-		if j.Op.State == registry.Queued {
-			if err := j.Stage(ctx, "preflight", ""); err != nil {
-				return err
-			}
-		}
-		j.Written = j.Intent.Fork != nil
-		return j.fail(ctx, rt.FullStateUnavailable(j.Op.Kind, bindingRuntime(j.Binding).Legacy()))
+		return j.failRouteError(ctx, j.Intent.Fork != nil, rt.FullStateUnavailable(j.Op.Kind, bindingRuntime(j.Binding).Legacy()))
 	}
 	op, err := j.DB.GetOperation(ctx, j.Op.ID)
 	if err != nil {
@@ -195,7 +187,7 @@ func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
 
 func nativeForkDigest(request rt.ForkSubmission) string {
 	request.RequestDigest = ""
-	return fmt.Sprintf("sha256:%x", sha256.Sum256(JSON(request)))
+	return sha256JSON(request)
 }
 
 func (j *Job) submitNativeFork(ctx context.Context, control rt.NativeForkControl) error {
@@ -271,10 +263,9 @@ func (j *Job) checkForkReceipt(receipt rt.OperationReceipt) error {
 	intent := j.Intent.Fork
 	request := intent.Submission
 	progress := receipt.Fork
-	if progress == nil || receipt.OperationID != j.Op.ID || receipt.Kind != request.Kind || receipt.RequestDigest != request.RequestDigest ||
-		receipt.RouteID != "deep" || receipt.BundleDigest != j.Binding.RuntimeBundleID || receipt.InstanceID != request.Expected.InstanceID ||
-		receipt.ExpectedExecutionEpoch != request.Expected.ExecutionEpoch || receipt.ExpectedIncarnationID == nil ||
-		*receipt.ExpectedIncarnationID != request.Expected.IncarnationID || progress.CaptureID == "" || progress.Stage == "" ||
+	if progress == nil || !receiptMatches(receipt, j.Op.ID, request.Kind, request.RequestDigest, j.Binding.RuntimeBundleID,
+		request.Expected.InstanceID, request.Expected.ExecutionEpoch, &request.Expected.IncarnationID) ||
+		progress.CaptureID == "" || progress.Stage == "" ||
 		len(progress.Children) != len(j.Op.Children) || rt.ForkAdmission(progress.Admission) != rt.ForkAdmission(request.Parameters.Admission) ||
 		progress.OriginalSourceDisposition != string(intent.SourceDisposition) ||
 		(j.Op.SourceLockReleased && !progress.SourceReleased) {
@@ -469,14 +460,7 @@ func forkActivationRegressed(current, prior rt.ForkChildReceipt) bool {
 }
 
 func forkAdmissionFailure(code string) string {
-	switch code {
-	case "E_RESOURCE_LIMIT":
-		return "RESOURCE_LIMIT"
-	case "E_RESOURCE_PRESSURE":
-		return "RESOURCE_PRESSURE"
-	default:
-		return ""
-	}
+	return map[string]string{"E_RESOURCE_LIMIT": "RESOURCE_LIMIT", "E_RESOURCE_PRESSURE": "RESOURCE_PRESSURE"}[code]
 }
 
 func allAdmittedTargetsCancelled(children []rt.ForkChildReceipt) bool {
@@ -741,18 +725,11 @@ func (j *Job) readForkChild(ctx context.Context, child registry.OperationChild, 
 		return forkChildEvidence{err: rt.ErrUnavailable}
 	}
 	inventory := proof.VerifiedInventory()
-	vm := inventory.Execution
 	disks := inventory.ForkDisks()
-	if vm.ExecutionRef != ref || vm.RouteID != "deep" || vm.BundleDigest != binding.RuntimeBundleID || vm.Phase != "registered" ||
-		vm.PID < 1 || vm.PIDStartTime < 1 || vm.HostBootID == "" || inventory.Inventory.SourceDisposition != "RUNNING" || disks == nil {
+	if inventory.Execution.RouteID != "deep" || !validRunningInventory(inventory, ref, binding.RuntimeBundleID) || disks == nil {
 		return forkChildEvidence{err: &Failure{"RECOVERY_REQUIRED", "child has no verified live inventory with independent block writers"}}
 	}
-	profile := ""
-	if inventory.ManagedStandby() {
-		profile = binding.RuntimeBundleID + "/" + inventory.Inventory.Protocol
-	}
-	x := nativeObservation(binding, ref, registry.PowerRunning, profile)
-	x.RuntimeIdentity = JSON(rt.Identity{BootID: JSON(vm.HostBootID), PID: JSON(vm.PID), StartTime: JSON(vm.PIDStartTime)})
+	x := runningNativeObservation(binding, ref, inventory)
 	x.Native.ForkCapabilities = observedForkCapabilities(inventory)
 	x.Native.ForkStorage = inventory.ForkStorage()
 	result := forkChildEvidence{

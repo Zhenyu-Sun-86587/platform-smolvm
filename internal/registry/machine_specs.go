@@ -103,16 +103,13 @@ func legacyMachineSpec(ctx context.Context, q queryer, machine string) (MachineS
 }
 
 func (s *Store) GetMachineSpec(ctx context.Context, id string) (MachineSpec, error) {
-	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return MachineSpec{}, err
-	}
-	defer tx.Rollback()
-	value, err := readMachineSpec(ctx, tx, id)
-	if err != nil {
-		return MachineSpec{}, err
-	}
-	return value, tx.Commit()
+	var value MachineSpec
+	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		value, err = readMachineSpec(ctx, tx, id)
+		return err
+	})
+	return value, err
 }
 
 func (s *Store) GetMachineSpecTx(ctx context.Context, tx *sql.Tx, id string) (MachineSpec, error) {
@@ -393,39 +390,39 @@ func (s *Store) CaptureMachineSpec(ctx context.Context, machine string) (*Machin
 }
 
 func (s *Store) captureMachineSpec(ctx context.Context, machine string, includeRunning bool) (*MachineSpecCapture, error) {
-	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	available, err := machineSpecSchemaAvailable(ctx, tx)
-	if err != nil || !available {
-		return nil, err
-	}
-	value, err := readMachineSpec(ctx, tx, machine)
-	if err != nil || value.Revision == 0 {
-		return nil, err
-	}
-	captured := MachineSpecCapture{Spec: value.Current}
-	captured.Completed, err = capturedSpecPackages(ctx, tx, machine)
-	if err != nil {
-		return nil, err
-	}
-	if includeRunning {
-		running, err := capturedRunningSpecPackage(ctx, tx, machine)
-		if err != nil {
-			return nil, err
+	var out *MachineSpecCapture
+	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		available, err := machineSpecSchemaAvailable(ctx, tx)
+		if err != nil || !available {
+			return err
 		}
-		if running != nil {
-			switch running.State {
-			case "done":
-				captured.Completed = append(captured.Completed, *running)
-			case "running":
-				captured.Running, captured.SourceID = running, machine
+		value, err := readMachineSpec(ctx, tx, machine)
+		if err != nil || value.Revision == 0 {
+			return err
+		}
+		captured := MachineSpecCapture{Spec: value.Current}
+		captured.Completed, err = capturedSpecPackages(ctx, tx, machine)
+		if err != nil {
+			return err
+		}
+		if includeRunning {
+			running, err := capturedRunningSpecPackage(ctx, tx, machine)
+			if err != nil {
+				return err
+			}
+			if running != nil {
+				switch running.State {
+				case "done":
+					captured.Completed = append(captured.Completed, *running)
+				case "running":
+					captured.Running, captured.SourceID = running, machine
+				}
 			}
 		}
-	}
-	return &captured, tx.Commit()
+		out = &captured
+		return nil
+	})
+	return out, err
 }
 
 func (c MachineSpecCapture) Validate() error {

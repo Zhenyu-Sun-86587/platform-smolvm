@@ -266,3 +266,50 @@ func transportError(uncertain bool) error {
 	}
 	return &nodeproto.Failure{Code: nodeproto.CodeUnavailable}
 }
+
+func marshalEnvelope[T any](c *Client, node nodeproto.NodeIdentity, scope nodeproto.Route, in T, limit int) ([]byte, error) {
+	raw, err := json.Marshal(nodeproto.Envelope[T]{Protocol: nodeproto.Version, Authority: c.authority, Node: node, Route: scope, Request: in})
+	if err != nil || (limit > 0 && len(raw) > limit) {
+		return nil, &nodeproto.Failure{Code: nodeproto.CodeInvalid}
+	}
+	return raw, nil
+}
+
+func (c *Client) postStream(ctx context.Context, cancel context.CancelFunc, path, contentType string, body io.Reader,
+	check func(context.Context) error, uncertainOnErr, watchEarly bool) (*http.Response, error) {
+	var sending atomic.Bool
+	req, err := http.NewRequestWithContext(tracePeer(ctx, cancel, &sending), http.MethodPost, c.endpoint+path, body)
+	if err != nil {
+		return nil, err
+	}
+	req.GetBody = nil
+	req.Header.Set("Content-Type", contentType)
+	if watchEarly && check != nil {
+		go watchAuthority(ctx.Done(), time.Time{}, cancel, check)
+	}
+	res, err := c.stream.Do(req)
+	if err != nil {
+		return nil, transportError(uncertainOnErr && sending.Load())
+	}
+	if res.TLS == nil || nodeproto.PeerDeadline(res.TLS.VerifiedChains).IsZero() {
+		res.Body.Close()
+		return nil, &nodeproto.Failure{Code: nodeproto.CodeAuthority}
+	}
+	if res.StatusCode != http.StatusOK {
+		defer res.Body.Close()
+		var failure nodeproto.Failure
+		if json.NewDecoder(io.LimitReader(res.Body, nodeproto.ControlReplyLimit)).Decode(&failure) == nil && failure.Code != "" {
+			return nil, &failure
+		}
+		return nil, transportError(uncertainOnErr)
+	}
+	return res, nil
+}
+
+func decodeWorkerResult[T any](body io.Reader, uncertainOnErr bool) (nodeproto.WorkerResult[T], error) {
+	var result nodeproto.WorkerResult[T]
+	if err := json.NewDecoder(io.LimitReader(body, nodeproto.ControlReplyLimit)).Decode(&result); err != nil {
+		return result, transportError(uncertainOnErr)
+	}
+	return result, nil
+}

@@ -46,94 +46,80 @@ func (s *Store) NativeBackupSelection(ctx context.Context, id string) (NativeBac
 // roots together. prepare reads the source and seal durably publishes its
 // staging marker after conflicts are checked. Neither callback calls a Worker.
 func (s *Store) PinNativeBackupSelection(ctx context.Context, run BackupRun, prepare func() (NativeBackupSelection, error), seal func() error) error {
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	control, err := readControl(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if control.ControlEpoch != run.ControlEpoch {
-		return ErrControlEpoch
-	}
-	if control.Maintenance {
-		return ErrMaintenance
-	}
-	var active bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM backup_runs
-		WHERE id=? AND control_epoch=? AND scope='durable_runtime' AND state='running')`, run.ID, run.ControlEpoch).Scan(&active); err != nil {
-		return err
-	}
-	if !active {
-		return ErrOperationState
-	}
-	selection, err := prepare()
-	if err != nil {
-		return err
-	}
-	for _, id := range selection.VolumeSnapshots {
-		var deleting bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM operations WHERE kind='volume'
-			AND state NOT IN ('succeeded','failed','cancelled') AND json_extract(dispatch_json,'$.volume') IS NOT NULL
-			AND json_extract(request_json,'$.command.action')='drop_snapshot'
-			AND json_extract(request_json,'$.command.snapshot_id')=?)`, id).Scan(&deleting); err != nil {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		control, err := readControl(ctx, tx)
+		if err != nil {
 			return err
 		}
-		if deleting {
-			return ErrNativeBackupBusy
+		if control.ControlEpoch != run.ControlEpoch {
+			return ErrControlEpoch
 		}
-	}
-	routes, err := json.Marshal(selection.Routes)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO native_backup_selections (backup_id,catalog_sha256,worker_routes_json) VALUES(?,?,?)`,
-		run.ID, selection.CatalogSHA256, string(routes)); err != nil {
-		return err
-	}
-	now := time.Now().UnixMilli()
-	for _, id := range selection.Snapshots {
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO snapshot_pins(snapshot_id,owner_kind,owner_id,created_at)
-			SELECT id,'backup',?,? FROM snapshots WHERE id=? AND state='ready'`, run.ID, now, id); err != nil {
+		if control.Maintenance {
+			return ErrMaintenance
+		}
+		var active bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM backup_runs
+			WHERE id=? AND control_epoch=? AND scope='durable_runtime' AND state='running')`, run.ID, run.ControlEpoch).Scan(&active); err != nil {
 			return err
 		}
-	}
-	for _, id := range selection.VolumeSnapshots {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO native_backup_volume_pins VALUES(?,?)`, run.ID, id); err != nil {
+		if !active {
+			return ErrOperationState
+		}
+		selection, err := prepare()
+		if err != nil {
 			return err
 		}
-	}
-	if err := seal(); err != nil {
-		return err
-	}
-	return tx.Commit()
+		for _, id := range selection.VolumeSnapshots {
+			var deleting bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM operations WHERE kind='volume'
+				AND state NOT IN ('succeeded','failed','cancelled') AND json_extract(dispatch_json,'$.volume') IS NOT NULL
+				AND json_extract(request_json,'$.command.action')='drop_snapshot'
+				AND json_extract(request_json,'$.command.snapshot_id')=?)`, id).Scan(&deleting); err != nil {
+				return err
+			}
+			if deleting {
+				return ErrNativeBackupBusy
+			}
+		}
+		routes, err := json.Marshal(selection.Routes)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO native_backup_selections (backup_id,catalog_sha256,worker_routes_json) VALUES(?,?,?)`,
+			run.ID, selection.CatalogSHA256, string(routes)); err != nil {
+			return err
+		}
+		now := time.Now().UnixMilli()
+		for _, id := range selection.Snapshots {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO snapshot_pins(snapshot_id,owner_kind,owner_id,created_at)
+				SELECT id,'backup',?,? FROM snapshots WHERE id=? AND state='ready'`, run.ID, now, id); err != nil {
+				return err
+			}
+		}
+		for _, id := range selection.VolumeSnapshots {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO native_backup_volume_pins VALUES(?,?)`, run.ID, id); err != nil {
+				return err
+			}
+		}
+		return seal()
+	})
 }
 
 func (s *Store) ConfirmNativeBackupPins(ctx context.Context, id, digest string) error {
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE native_backup_selections SET worker_pinned=1 WHERE backup_id=? AND catalog_sha256=?
+			AND EXISTS(SELECT 1 FROM backup_runs r JOIN meta m ON m.id=1 WHERE r.id=? AND r.state='running'
+				AND r.control_epoch=m.control_epoch AND m.maintenance=0)`, id, digest, id)
+		if err := requireOneRow(res, err, ErrOperationState); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM native_backup_volume_pins WHERE backup_id=?`, id); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM snapshot_pins WHERE owner_kind='backup' AND owner_id=?
+			AND snapshot_id IN (SELECT snapshot_id FROM vm_snapshot_provenance)`, id)
 		return err
-	}
-	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE native_backup_selections SET worker_pinned=1 WHERE backup_id=? AND catalog_sha256=?
-		AND EXISTS(SELECT 1 FROM backup_runs r JOIN meta m ON m.id=1 WHERE r.id=? AND r.state='running'
-			AND r.control_epoch=m.control_epoch AND m.maintenance=0)`, id, digest, id)
-	if err != nil {
-		return err
-	}
-	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
-		return ErrOperationState
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM native_backup_volume_pins WHERE backup_id=?`, id); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM snapshot_pins WHERE owner_kind='backup' AND owner_id=?
-		AND snapshot_id IN (SELECT snapshot_id FROM vm_snapshot_provenance)`, id); err != nil {
-		return err
-	}
-	return tx.Commit()
+	})
 }
 
 func CheckVolumeBackupPin(ctx context.Context, tx *sql.Tx, snapshot string) error {

@@ -1,8 +1,12 @@
 package nodeclient
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"slices"
 
 	"sandbox-platform/internal/nodeproto"
@@ -17,14 +21,19 @@ type Adapter struct {
 }
 
 var (
-	_ rt.Adapter            = (*Adapter)(nil)
-	_ rt.NativeStopControl  = (*Adapter)(nil)
-	_ rt.NativeLauncher     = (*Adapter)(nil)
-	_ rt.NativeForkControl  = (*Adapter)(nil)
-	_ rt.ForkRetryControl   = (*Adapter)(nil)
-	_ rt.ForkCancelControl  = (*Adapter)(nil)
-	_ rt.StatePointControl  = (*Adapter)(nil)
-	_ rt.NativeGuestControl = (*Adapter)(nil)
+	_ rt.Adapter                        = (*Adapter)(nil)
+	_ rt.NativeStopControl              = (*Adapter)(nil)
+	_ rt.NativeLauncher                 = (*Adapter)(nil)
+	_ rt.NativeForkControl              = (*Adapter)(nil)
+	_ rt.ForkRetryControl               = (*Adapter)(nil)
+	_ rt.ForkCancelControl              = (*Adapter)(nil)
+	_ rt.StatePointControl              = (*Adapter)(nil)
+	_ rt.NativeGuestControl             = (*Adapter)(nil)
+	_ rt.BootEnvironmentLauncher        = (*Adapter)(nil)
+	_ rt.MigrationBootEnvironmentLauncher = (*Adapter)(nil)
+	_ rt.GuestRelayBridge               = (*Adapter)(nil)
+	_ rt.VolumeControl                  = (*Adapter)(nil)
+	_ rt.VolumeConsumerResolver         = (*Adapter)(nil)
 )
 
 func (c *Client) Adapter(route nodeproto.Route) *Adapter {
@@ -43,7 +52,21 @@ func (a *Adapter) NativeStopContract() bool { return a.routeInfo().NativeStop }
 
 func (a *Adapter) NativeStandbyContract() bool { return a.routeInfo().NativeStandby }
 
-func (a *Adapter) LifecyclePolicyContract() bool { return a.routeInfo().NativeStop }
+func (a *Adapter) GuestRelaySupported() bool { return a.routeInfo().GuestRelay }
+
+func (a *Adapter) AcceptGuestRelay(ctx context.Context, in rt.GuestRelayScope) (net.Conn, error) {
+	return openStream(ctx, a, nodeproto.GuestRelayStreamPath, in)
+}
+
+func (a *Adapter) AuthorizeGuestRelay(ctx context.Context) error { return a.client.authorizeRequest(ctx) }
+
+func (c *Client) Sample(ctx context.Context, in nodeproto.SampleRequest) (nodeproto.SampleReply, error) {
+	return request[nodeproto.SampleRequest, nodeproto.SampleReply](ctx, c, nodeproto.Route{}, nodeproto.SamplePath, in)
+}
+
+func (a *Adapter) ResolveLaunchNetwork(ctx context.Context, selection *rt.LaunchNetwork) (*rt.LaunchNetwork, error) {
+	return call[*rt.LaunchNetwork, *rt.LaunchNetwork](ctx, a, nodeproto.WorkerPath+"resolve-network", selection)
+}
 
 func (a *Adapter) Admit(action string) error {
 	if slices.Contains(a.routeInfo().AdmittedActions, action) {
@@ -175,4 +198,68 @@ func (a *Adapter) GuestUpload(ctx context.Context, ref rt.ExecutionRef, path str
 	_, err = call[nodeproto.GuestUpload, nodeproto.Empty](ctx, a, nodeproto.GuestUploadPath,
 		nodeproto.GuestUpload{Expected: ref, Path: path, Options: options, Contents: data})
 	return err
+}
+
+func (a *Adapter) SubmitLaunchEnvironment(ctx context.Context, launch rt.LaunchSubmission, attempt rt.BootEnvironmentAttempt, nonce string, values map[string]string) (rt.OperationReceipt, error) {
+	return a.submitBootEnvironment(ctx, nodeproto.BootEnvironment{Launch: &launch, Environment: attempt, Nonce: nonce}, values)
+}
+
+func (a *Adapter) CheckMigrationBootEnvironment(ctx context.Context, ticket rt.MigrationTicket) error {
+	_, err := a.submitBootEnvironment(ctx, nodeproto.BootEnvironment{Migration: &nodeproto.MigrationBootEnvironment{Ticket: ticket, Probe: true}}, nil)
+	return err
+}
+
+func (a *Adapter) SubmitMigrationBootEnvironment(ctx context.Context, ticket rt.MigrationTicket, attempt rt.BootEnvironmentAttempt, nonce string, values map[string]string) (rt.OperationReceipt, error) {
+	return a.submitBootEnvironment(ctx, nodeproto.BootEnvironment{Migration: &nodeproto.MigrationBootEnvironment{Ticket: ticket}, Environment: attempt, Nonce: nonce}, values)
+}
+
+func (a *Adapter) submitBootEnvironment(ctx context.Context, in nodeproto.BootEnvironment, values map[string]string) (rt.OperationReceipt, error) {
+	if !a.routeInfo().BootEnvironment {
+		return rt.OperationReceipt{}, rt.BootEnvironmentUnavailable()
+	}
+	in.Values = make(map[string][]byte, len(values))
+	defer func() {
+		for _, data := range in.Values {
+			clear(data)
+		}
+	}()
+	for key, value := range values {
+		in.Values[key] = []byte(value)
+	}
+	out, err := call[nodeproto.BootEnvironment, rt.OperationReceipt](ctx, a, nodeproto.SubmitBootEnvironmentPath, in)
+	var refusal *rt.Error
+	if errors.As(err, &refusal) && refusal.NativeCode == "E_CAPABILITY_UNSUPPORTED" {
+		return rt.OperationReceipt{}, rt.BootEnvironmentUnavailable()
+	}
+	return out, err
+}
+
+func (a *Adapter) DiscoverVolumeConsumer(ctx context.Context, name string) (rt.ExecutionRef, error) {
+	return call[nodeproto.Name, rt.ExecutionRef](ctx, a, nodeproto.VolumeConsumerPath, nodeproto.Name{Name: name})
+}
+
+func (a *Adapter) ObserveVolume(ctx context.Context, volume, owner string) (rt.VolumeObservation, error) {
+	in := nodeproto.VolumeLookup{VolumeID: volume, OwnerID: owner}
+	out, err := call[nodeproto.VolumeLookup, rt.VolumeObservation](ctx, a, nodeproto.VolumeObservePath, in)
+	if err == nil && !nodeproto.VolumeMatches(a.scope, in, out) {
+		return rt.VolumeObservation{}, rt.ErrUnsupported
+	}
+	return out, err
+}
+
+func (a *Adapter) ApplyVolume(ctx context.Context, input rt.VolumeMutation) (rt.VolumeReceipt, error) {
+	in := nodeproto.VolumeMutation{OperationID: input.OperationID, RequestDigest: input.RequestDigest, VolumeID: input.VolumeID,
+		OwnerID: input.OwnerID, ExpectedRevision: input.ExpectedRevision}
+	d := json.NewDecoder(bytes.NewReader(input.Command))
+	d.DisallowUnknownFields()
+	var extra any
+	if d.Decode(&in.Command) != nil || d.Decode(&extra) != io.EOF {
+		return rt.VolumeReceipt{}, rt.ErrInvalid
+	}
+	out, err := call[nodeproto.VolumeMutation, rt.VolumeReceipt](ctx, a, nodeproto.VolumeApplyPath, in)
+	if err == nil && (out.Schema != "VolumeOperation/1" || out.OperationID != input.OperationID ||
+		!nodeproto.VolumeMatches(a.scope, nodeproto.VolumeLookup{VolumeID: input.VolumeID, OwnerID: input.OwnerID}, out.Volume)) {
+		return rt.VolumeReceipt{}, &nodeproto.Failure{Code: nodeproto.CodeUnknown}
+	}
+	return out, err
 }

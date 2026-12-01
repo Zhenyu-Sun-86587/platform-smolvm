@@ -19,6 +19,17 @@ type WorkerMaintenanceObservations struct {
 	UnresolvedResources   []string
 }
 
+func (e *Engine) checkMaintenanceState(ctx context.Context, worker string, revision int64, mode, phase string) error {
+	state, err := e.DB.GetWorkerMaintenance(ctx, worker)
+	if err != nil {
+		return err
+	}
+	if state.Revision != revision || (mode != "" && state.Mode != mode) || (phase != "" && state.Phase != phase) {
+		return registry.ErrRevision
+	}
+	return nil
+}
+
 // ReconcileWorkerMaintenance leaves activity collection running and applies
 // the overlay to known bindings. In Drain it disables each registered rule
 // with the current rule revision and cancels only known pending wake demands.
@@ -44,19 +55,13 @@ func (e *Engine) ReconcileWorkerMaintenance(ctx context.Context, worker string, 
 		if b == nil || b.WorkerID != worker {
 			continue
 		}
-		if b.RuntimeInstanceObjectID == "" {
-			observed.UnresolvedResources = append(observed.UnresolvedResources, b.ID)
-			observed.CollectorsActive = false
-			continue
+		client, ok := e.bindingPolicyClient(*b)
+		var status WorkerLifecycleStatus
+		if b.RuntimeInstanceObjectID == "" || !ok {
+			err = registry.ErrNotFound
+		} else {
+			status, err = e.ObservePolicy(ctx, *b, client)
 		}
-		adapter, err := e.ForBinding(*b)
-		client, ok := PolicyClient(adapter, *b)
-		if err != nil || !ok {
-			observed.UnresolvedResources = append(observed.UnresolvedResources, b.ID)
-			observed.CollectorsActive = false
-			continue
-		}
-		status, err := e.ObservePolicy(ctx, *b, client)
 		if err != nil {
 			observed.UnresolvedResources = append(observed.UnresolvedResources, b.ID)
 			observed.CollectorsActive = false
@@ -86,10 +91,7 @@ func (e *Engine) ReconcileWorkerMaintenance(ctx context.Context, worker string, 
 		}
 		observed.Rules = append(observed.Rules, proof)
 	}
-	if err := e.cancelManagedPendingWakes(ctx, worker, revision, &observed); err != nil {
-		return observed, err
-	}
-	return observed, nil
+	return observed, e.cancelManagedPendingWakes(ctx, worker, revision, &observed)
 }
 
 type packetRuleReceipt struct {
@@ -155,6 +157,19 @@ func (e *Engine) packetRuleControl(ctx context.Context, r registry.WorkerPacketW
 	return c, WorkerExecution(b), req, nil
 }
 
+func applyPacketRuleState(ctx context.Context, client workerclient.BindingControl, scope workerclient.Execution,
+	req workerclient.PacketWakeRule, ruleID string, expectedRev int64, enabled bool, src *workerclient.Execution, key string) (packetRuleReceipt, error) {
+	req.Enabled, req.ExpectedRevision, req.SourceExecution = &enabled, &expectedRev, src
+	ack, err := checkedPacketRule(ctx, client, scope, req, key)
+	if err != nil {
+		return ack, err
+	}
+	if ack.ID != ruleID || ack.Revision != expectedRev+1 || *ack.Enabled != enabled {
+		return ack, registry.ErrRevision
+	}
+	return ack, nil
+}
+
 func (e *Engine) disableManagedPacketWakeRule(ctx context.Context, r registry.WorkerPacketWakeRule, revision int64) (registry.PacketWakeRuleEvidence, error) {
 	var proof registry.PacketWakeRuleEvidence
 	client, scope, req, err := e.packetRuleControl(ctx, r)
@@ -172,8 +187,6 @@ func (e *Engine) disableManagedPacketWakeRule(ctx context.Context, r registry.Wo
 			return proof, err
 		}
 	}
-	// A crash after sending Disable must recover its own idempotent receipt.
-	// An independent revision on the Worker is never a restoration authority.
 	if !proof.Enabled && (overlay.ID == "" || overlay.Confirmed || current.Revision != overlay.Before+1) {
 		return proof, nil
 	}
@@ -194,21 +207,12 @@ func (e *Engine) disableManagedPacketWakeRule(ctx context.Context, r registry.Wo
 			}
 		}
 	}
-	state, err := e.DB.GetWorkerMaintenance(ctx, r.WorkerID)
-	if err != nil {
+	if err := e.checkMaintenanceState(ctx, r.WorkerID, revision, "draining", ""); err != nil {
 		return proof, err
 	}
-	if state.Mode != "draining" || state.Revision != revision {
-		return proof, registry.ErrRevision
-	}
-	disabled := false
-	req.Enabled, req.ExpectedRevision = &disabled, &overlay.Before
-	ack, err := checkedPacketRule(ctx, client, overlay.Target, req, overlay.Key)
+	ack, err := applyPacketRuleState(ctx, client, overlay.Target, req, overlay.ID, overlay.Before, false, nil, overlay.Key)
 	if err != nil {
 		return proof, err
-	}
-	if ack.ID != overlay.ID || ack.Revision != overlay.Before+1 || *ack.Enabled {
-		return proof, registry.ErrRevision
 	}
 	proof.Revision, proof.Enabled = ack.Revision, false
 	if overlay.Source.InstanceID != "" {
@@ -257,7 +261,6 @@ func (e *Engine) restorePacketRule(ctx context.Context, r registry.WorkerPacketW
 		return registry.ErrGeneration
 	}
 	if current.Revision > saved.Before+1 {
-		// A completed restore or a newer local edit supersedes the overlay.
 		return e.DB.SetPacketWakeOverlay(ctx, r, revision, nil)
 	}
 	if current.Revision != saved.Before+1 || *current.Enabled {
@@ -270,60 +273,25 @@ func (e *Engine) restorePacketRule(ctx context.Context, r registry.WorkerPacketW
 	if src.Status != "current" || WorkerExecution(src) != saved.Source || src.WorkerID != r.WorkerID {
 		return registry.ErrGeneration
 	}
-	state, err := e.DB.GetWorkerMaintenance(ctx, r.WorkerID)
-	if err != nil {
+	if err := e.checkMaintenanceState(ctx, r.WorkerID, revision, "active", "activating"); err != nil {
 		return err
 	}
-	if state.Mode != "active" || state.Phase != "activating" || state.Revision != revision {
-		return registry.ErrRevision
-	}
-	enabled := true
-	req.Enabled, req.ExpectedRevision, req.SourceExecution = &enabled, &current.Revision, &saved.Source
-	ack, err := checkedPacketRule(ctx, client, scope, req, saved.Key+"-restore")
-	if err != nil {
+	if _, err := applyPacketRuleState(ctx, client, scope, req, saved.ID, current.Revision, true, &saved.Source, saved.Key+"-restore"); err != nil {
 		return err
-	}
-	if ack.ID != saved.ID || !*ack.Enabled || ack.Revision != current.Revision+1 {
-		return registry.ErrRevision
 	}
 	return e.DB.SetPacketWakeOverlay(ctx, r, revision, nil)
 }
 
 func (e *Engine) cancelManagedPendingWakes(ctx context.Context, worker string, revision int64, observed *WorkerMaintenanceObservations) error {
-	rows, err := e.DB.ReadDB().QueryContext(ctx, `SELECT a.id,a.binding_id,a.principal,a.execution_json FROM connection_activity a
+	connections, err := e.queryConnections(ctx, `SELECT a.id,a.binding_id,a.principal,a.execution_json FROM connection_activity a
 		JOIN runtime_bindings b ON b.id=a.binding_id WHERE b.worker_id=? ORDER BY a.id`, worker)
 	if err != nil {
 		return err
 	}
-	var connections []connectionActivity
-	for rows.Next() {
-		var c connectionActivity
-		var scope string
-		if err := rows.Scan(&c.id, &c.binding, &c.principal, &scope); err != nil {
-			rows.Close()
-			return err
-		}
-		if err := json.Unmarshal([]byte(scope), &c.execution); err != nil {
-			rows.Close()
-			return err
-		}
-		connections = append(connections, c)
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
 	for _, c := range connections {
 		b, err := e.DB.GetBinding(ctx, c.binding)
-		if err != nil || b.WorkerID != worker || b.Status != "current" {
-			observed.UnresolvedResources = append(observed.UnresolvedResources, c.id)
-			continue
-		}
-		adapter, err := e.ForBinding(b)
-		client, ok := PolicyClient(adapter, b)
-		if err != nil || !ok {
+		client, ok := e.bindingPolicyClient(b)
+		if err != nil || b.WorkerID != worker || b.Status != "current" || !ok {
 			observed.UnresolvedResources = append(observed.UnresolvedResources, c.id)
 			continue
 		}
@@ -345,12 +313,8 @@ func (e *Engine) cancelManagedPendingWakes(ctx context.Context, worker string, r
 				return err
 			}
 		}
-		state, err := e.DB.GetWorkerMaintenance(ctx, worker)
-		if err != nil || state.Mode != "draining" || state.Revision != revision {
-			if err != nil {
-				return err
-			}
-			return registry.ErrRevision
+		if err := e.checkMaintenanceState(ctx, worker, revision, "draining", ""); err != nil {
+			return err
 		}
 		args["expected_revision"] = ack.Revision
 		key := fmt.Sprintf("%s-maintenance-%d-%d", c.id, revision, ack.Revision)

@@ -153,6 +153,37 @@ func (a *Adapter) connect(ctx context.Context) (*http.Client, Handshake, error) 
 	return endpoint, h, nil
 }
 
+func (a *Adapter) postOperation(ctx context.Context, path string, body any, opID string, check func(*http.Client, Handshake) error, mapErr func(error) error, uncertainReceipt bool) (OperationReceipt, error) {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return OperationReceipt{}, err
+	}
+	endpoint, handshake, err := a.connect(ctx)
+	if err != nil {
+		return OperationReceipt{}, err
+	}
+	defer endpoint.CloseIdleConnections()
+	if check != nil {
+		if err := check(endpoint, handshake); err != nil {
+			return OperationReceipt{}, err
+		}
+	}
+	var receipt OperationReceipt
+	if err := exchange(ctx, endpoint, http.MethodPost, path, payload, &receipt); err != nil {
+		if mapErr != nil {
+			err = mapErr(err)
+		}
+		return OperationReceipt{}, err
+	}
+	if err := validateReceipt(receipt, a.route.Bundle, opID); err != nil {
+		if uncertainReceipt {
+			return OperationReceipt{}, fmt.Errorf("%w: %v", rt.ErrUncertain, err)
+		}
+		return OperationReceipt{}, err
+	}
+	return receipt, nil
+}
+
 func (a *Adapter) Health(ctx context.Context) (rt.Health, error) {
 	endpoint, _, err := a.connect(ctx)
 	if err != nil {

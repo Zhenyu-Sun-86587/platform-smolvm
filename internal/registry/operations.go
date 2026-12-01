@@ -49,39 +49,32 @@ func readOperation(ctx context.Context, q queryer, id string) (Operation, error)
 	if err != nil || !rt.IsNativeFork(op.Kind) {
 		return op, err
 	}
-	rows, err := q.QueryContext(ctx, `SELECT c.ordinal, b.machine_id, c.binding_id, c.state,
+	children, err := queryRows(ctx, q, `SELECT c.ordinal, b.machine_id, c.binding_id, c.state,
 		COALESCE(c.resource_independence, ''), COALESCE(c.error_code, ''), c.resource_proof_json, c.attempt, b.worker_id
 		FROM operation_children c JOIN runtime_bindings b ON b.id = c.binding_id
-		WHERE c.operation_id = ? ORDER BY c.ordinal`, op.ID)
-	if err != nil {
-		return Operation{}, err
-	}
-	defer rows.Close()
-	for rows.Next() {
+		WHERE c.operation_id = ? ORDER BY c.ordinal`, func(row scanner) (OperationChild, error) {
 		var child OperationChild
 		var proof string
-		if err := rows.Scan(&child.Ordinal, &child.MachineID, &child.BindingID, &child.State, &child.ResourceIndependence, &child.ErrorCode, &proof, &child.Attempt, &child.WorkerID); err != nil {
-			return Operation{}, err
+		if err := row.Scan(&child.Ordinal, &child.MachineID, &child.BindingID, &child.State, &child.ResourceIndependence, &child.ErrorCode, &proof, &child.Attempt, &child.WorkerID); err != nil {
+			return child, err
 		}
-		if err := json.Unmarshal([]byte(proof), &child.ResourceProof); err != nil {
-			return Operation{}, err
-		}
-		op.Children = append(op.Children, child)
+		return child, json.Unmarshal([]byte(proof), &child.ResourceProof)
+	}, op.ID)
+	if err != nil {
+		return Operation{}, err
 	}
-	return op, rows.Err()
+	if len(children) > 0 {
+		op.Children = children
+	}
+	return op, nil
 }
 
-func (s *Store) GetOperation(ctx context.Context, id string) (Operation, error) {
-	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return Operation{}, err
-	}
-	defer tx.Rollback()
-	op, err := readOperation(ctx, tx, id)
-	if err != nil {
-		return Operation{}, err
-	}
-	return op, tx.Commit()
+func (s *Store) GetOperation(ctx context.Context, id string) (op Operation, err error) {
+	err = s.withReadTx(ctx, func(tx *sql.Tx) error {
+		op, err = readOperation(ctx, tx, id)
+		return err
+	})
+	return op, err
 }
 
 func (s *Store) GetOperationTx(ctx context.Context, tx *sql.Tx, id string) (Operation, error) {
@@ -89,21 +82,9 @@ func (s *Store) GetOperationTx(ctx context.Context, tx *sql.Tx, id string) (Oper
 }
 
 func (s *Store) ListPending(ctx context.Context) ([]Operation, error) {
-	rows, err := s.reader.QueryContext(ctx, "SELECT "+operationColumns+
-		" FROM operations WHERE state IN ('queued', 'dispatching', 'observing', 'recovery_required') ORDER BY created_at, id")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	ops := []Operation{}
-	for rows.Next() {
-		op, err := scanOperation(rows)
-		if err != nil {
-			return nil, err
-		}
-		ops = append(ops, op)
-	}
-	return ops, rows.Err()
+	return queryRows(ctx, s.reader, "SELECT "+operationColumns+
+		" FROM operations WHERE state IN ('queued', 'dispatching', 'observing', 'recovery_required') ORDER BY created_at, id",
+		scanOperation)
 }
 
 func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, error) {

@@ -27,6 +27,38 @@ func require[T any](route Route) (T, error) {
 	return a, nil
 }
 
+func typedRPC[A, In, Out any](s *Server, mux *http.ServeMux, path string, f func(context.Context, A, Route, In) (Out, error)) {
+	rpc(s, mux, path, func(ctx context.Context, route Route, in In) (Out, error) {
+		a, err := require[A](route)
+		if err != nil {
+			var zero Out
+			return zero, err
+		}
+		return f(ctx, a, route, in)
+	})
+}
+
+func typedGuestRPC[In, Out any](s *Server, mux *http.ServeMux, path string, refOf func(In) rt.ExecutionRef,
+	f func(context.Context, rt.NativeGuestControl, In) (Out, error)) {
+	guestRPC(s, mux, path, func(ctx context.Context, route Route, in In) (Out, error) {
+		var zero Out
+		if !nodeproto.ValidExecution(refOf(in)) {
+			return zero, rt.ErrInvalid
+		}
+		a, err := require[rt.NativeGuestControl](route)
+		if err != nil {
+			return zero, err
+		}
+		return f(ctx, a, in)
+	})
+}
+
+func persistJournal(ctx context.Context, fn func(context.Context) error) error {
+	persist, finish := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer finish()
+	return fn(persist)
+}
+
 func (s *Server) registerRuntimeRPC(mux *http.ServeMux) {
 	rpc(s, mux, nodeproto.HealthPath, func(ctx context.Context, route Route, _ nodeproto.Empty) (rt.Health, error) {
 		return route.Adapter.Health(ctx)
@@ -37,57 +69,39 @@ func (s *Server) registerRuntimeRPC(mux *http.ServeMux) {
 	rpc(s, mux, nodeproto.ObservePath, func(ctx context.Context, route Route, in nodeproto.Name) (rt.Observation, error) {
 		return route.Adapter.Observe(ctx, in.Name)
 	})
-	rpc(s, mux, nodeproto.MachineMetricsPath, func(ctx context.Context, route Route, in nodeproto.MachineMetrics) (rt.Metrics, error) {
+	typedRPC(s, mux, nodeproto.MachineMetricsPath, func(ctx context.Context, a interface {
+		MachineMetrics(context.Context, string, rt.ExecutionRef) (rt.Metrics, error)
+	}, _ Route, in nodeproto.MachineMetrics) (rt.Metrics, error) {
 		if err := smolvm.ValidateName(in.Name); err != nil || !nodeproto.ValidExecution(in.Execution) {
 			return rt.Metrics{}, rt.ErrInvalid
-		}
-		a, err := require[interface {
-			MachineMetrics(context.Context, string, rt.ExecutionRef) (rt.Metrics, error)
-		}](route)
-		if err != nil {
-			return rt.Metrics{}, err
 		}
 		return a.MachineMetrics(ctx, in.Name, in.Execution)
 	})
 	rpc(s, mux, nodeproto.CapacityPath, func(ctx context.Context, route Route, _ nodeproto.Empty) (rt.Capacity, error) {
 		return route.Adapter.Capacity(ctx)
 	})
-	rpc(s, mux, nodeproto.DiscoverExecutionPath, func(ctx context.Context, route Route, in nodeproto.Name) (rt.ExecutionRef, error) {
-		if a, err := require[rt.NativeControl](route); err == nil {
-			return a.DiscoverExecution(ctx, in.Name)
-		}
-		return rt.ExecutionRef{}, rt.ErrUnsupported
+	typedRPC(s, mux, nodeproto.DiscoverExecutionPath, func(ctx context.Context, a rt.NativeControl, _ Route, in nodeproto.Name) (rt.ExecutionRef, error) {
+		return a.DiscoverExecution(ctx, in.Name)
 	})
 	rpc(s, mux, nodeproto.DiscoverBindingPath, func(ctx context.Context, route Route, in nodeproto.Name) (rt.LaunchBinding, error) {
 		return discoverBinding(ctx, route, in.Name)
 	})
-	rpc(s, mux, nodeproto.InventoryPath, func(ctx context.Context, route Route, in rt.ExecutionRef) (nodeproto.Inventory, error) {
-		a, err := require[rt.NativeControl](route)
-		if err != nil {
-			return nodeproto.Inventory{}, err
-		}
+	typedRPC(s, mux, nodeproto.InventoryPath, func(ctx context.Context, a rt.NativeControl, _ Route, in rt.ExecutionRef) (nodeproto.Inventory, error) {
 		inventory, err := a.NativeInventory(ctx, in)
 		return nodeproto.Inventory{Native: inventory, Capabilities: inventory.Capabilities}, err
 	})
-	rpc(s, mux, nodeproto.BootCapabilityPath, func(ctx context.Context, route Route, _ nodeproto.Empty) (nodeproto.SystemLaunchCapabilities, error) {
-		a, err := require[interface {
-			SystemLaunchCapabilities(context.Context) (rt.SystemLaunchProfiles, error)
-		}](route)
-		if err != nil {
-			return nodeproto.SystemLaunchCapabilities{}, err
-		}
+	typedRPC(s, mux, nodeproto.BootCapabilityPath, func(ctx context.Context, a interface {
+		SystemLaunchCapabilities(context.Context) (rt.SystemLaunchProfiles, error)
+	}, route Route, _ nodeproto.Empty) (nodeproto.SystemLaunchCapabilities, error) {
 		if len(route.RootGenerations) == 0 {
-			unsupported := rt.Capability{Status: "unsupported", ReasonCode: "NODE_ROOT_GENERATION_UNAVAILABLE"}
-			return nodeproto.SystemLaunchCapabilities{Boot: unsupported, Growth: unsupported, KernelCow: unsupported}, nil
+			u := rt.Capability{Status: "unsupported", ReasonCode: "NODE_ROOT_GENERATION_UNAVAILABLE"}
+			return nodeproto.SystemLaunchCapabilities{Boot: u, Growth: u, KernelCow: u}, nil
 		}
-		profiles, err := a.SystemLaunchCapabilities(ctx)
-		return nodeproto.SystemLaunchCapabilities{Boot: profiles.Boot, Growth: profiles.Growth, KernelCow: profiles.KernelCow}, err
+		p, err := a.SystemLaunchCapabilities(ctx)
+		return nodeproto.SystemLaunchCapabilities{Boot: p.Boot, Growth: p.Growth, KernelCow: p.KernelCow}, err
 	})
-	rpc(s, mux, nodeproto.StatePointCapPath, func(ctx context.Context, route Route, in nodeproto.Kind) (rt.Capability, error) {
-		if a, err := require[rt.StatePointControl](route); err == nil {
-			return a.StatePointCapability(ctx, in.Kind)
-		}
-		return rt.Capability{}, rt.ErrUnsupported
+	typedRPC(s, mux, nodeproto.StatePointCapPath, func(ctx context.Context, a rt.StatePointControl, _ Route, in nodeproto.Kind) (rt.Capability, error) {
+		return a.StatePointCapability(ctx, in.Kind)
 	})
 	s.registerMutations(mux)
 	scopedRPC(s, mux, nodeproto.QueryOperationPath, func(ctx context.Context, scope nodeproto.Route, route Route, in nodeproto.Operation) (rt.OperationReceipt, error) {
@@ -105,33 +119,21 @@ func (s *Server) registerRuntimeRPC(mux *http.ServeMux) {
 		return page, err
 	})
 	scopedRPC(s, mux, nodeproto.ReconcileKnownPath, s.reconcileKnown)
-	guestRPC(s, mux, nodeproto.GuestPingPath, func(ctx context.Context, route Route, in rt.ExecutionRef) (nodeproto.Empty, error) {
-		if !nodeproto.ValidExecution(in) {
-			return nodeproto.Empty{}, rt.ErrInvalid
-		}
-		if a, err := require[rt.NativeGuestControl](route); err == nil {
+	typedGuestRPC(s, mux, nodeproto.GuestPingPath, func(in rt.ExecutionRef) rt.ExecutionRef { return in },
+		func(ctx context.Context, a rt.NativeGuestControl, in rt.ExecutionRef) (nodeproto.Empty, error) {
 			return nodeproto.Empty{}, a.GuestPing(ctx, in)
-		}
-		return nodeproto.Empty{}, rt.ErrUnsupported
-	})
-	guestRPC(s, mux, nodeproto.GuestExecPath, func(ctx context.Context, route Route, in nodeproto.GuestExec) (rt.ExecResult, error) {
-		if !nodeproto.ValidExecution(in.Expected) {
-			return rt.ExecResult{}, rt.ErrInvalid
-		}
-		if a, err := require[rt.NativeGuestControl](route); err == nil {
+		})
+	typedGuestRPC(s, mux, nodeproto.GuestExecPath, func(in nodeproto.GuestExec) rt.ExecutionRef { return in.Expected },
+		func(ctx context.Context, a rt.NativeGuestControl, in nodeproto.GuestExec) (rt.ExecResult, error) {
 			return a.GuestExec(ctx, in.Expected, in.Exec)
-		}
-		return rt.ExecResult{}, rt.ErrUnsupported
-	})
-	guestRPC(s, mux, nodeproto.GuestUploadPath, func(ctx context.Context, route Route, in nodeproto.GuestUpload) (nodeproto.Empty, error) {
-		if !nodeproto.ValidExecution(in.Expected) || len(in.Contents) > rt.PrivateGuestUploadLimit {
-			return nodeproto.Empty{}, rt.ErrInvalid
-		}
-		if a, err := require[rt.NativeGuestControl](route); err == nil {
+		})
+	typedGuestRPC(s, mux, nodeproto.GuestUploadPath, func(in nodeproto.GuestUpload) rt.ExecutionRef { return in.Expected },
+		func(ctx context.Context, a rt.NativeGuestControl, in nodeproto.GuestUpload) (nodeproto.Empty, error) {
+			if len(in.Contents) > rt.PrivateGuestUploadLimit {
+				return nodeproto.Empty{}, rt.ErrInvalid
+			}
 			return nodeproto.Empty{}, a.GuestUpload(ctx, in.Expected, in.Path, bytes.NewReader(in.Contents), in.Options)
-		}
-		return nodeproto.Empty{}, rt.ErrUnsupported
-	})
+		})
 }
 
 func scopedRPC[In, Out any](s *Server, mux *http.ServeMux, path string, f func(context.Context, nodeproto.Route, Route, In) (Out, error)) {
@@ -333,9 +335,7 @@ func (s *Server) submit(ctx context.Context, route nodeproto.Route, id, step str
 		current, queryErr := backend.QueryOperation(dispatch, id)
 		if queryErr == nil && scope.verifies(id, current) && current.Revision == retry.Control.ExpectedRevision &&
 			current.Phase == "COMPLETED" && current.Fork != nil && current.Fork.SourceReleased && current.Fork.Stage == "complete" {
-			persist, finish := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-			defer finish()
-			if err := s.journal.refuse(persist, id, step, "E_RESOURCE_PRESSURE"); err == nil {
+			if persistJournal(ctx, func(p context.Context) error { return s.journal.refuse(p, id, step, "E_RESOURCE_PRESSURE") }) == nil {
 				return rt.OperationReceipt{}, nativeRefused("E_RESOURCE_PRESSURE")
 			}
 		}
@@ -345,20 +345,14 @@ func (s *Server) submit(ctx context.Context, route nodeproto.Route, id, step str
 		confirmedRefusal := errors.As(err, &fault) && nodeproto.NativeRefusal(fault.NativeCode)
 		receipt, err = backend.QueryOperation(dispatch, id)
 		if confirmedRefusal && nativeNotFound(err) {
-			persist, finish := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-			defer finish()
-			if err := s.journal.refuse(persist, id, step, fault.NativeCode); err != nil {
+			if persistJournal(ctx, func(p context.Context) error { return s.journal.refuse(p, id, step, fault.NativeCode) }) != nil {
 				return rt.OperationReceipt{}, uncertain()
 			}
 			return rt.OperationReceipt{}, nativeRefused(fault.NativeCode)
 		}
 	}
-	if err != nil || !scope.verifies(id, receipt) {
-		return rt.OperationReceipt{}, uncertain()
-	}
-	persist, finish := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	defer finish()
-	if err := s.journal.remember(persist, id, step, receipt); err != nil {
+	if err != nil || !scope.verifies(id, receipt) ||
+		persistJournal(ctx, func(p context.Context) error { return s.journal.remember(p, id, step, receipt) }) != nil {
 		return rt.OperationReceipt{}, uncertain()
 	}
 	return receipt, nil

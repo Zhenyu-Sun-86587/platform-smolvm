@@ -51,14 +51,15 @@ func workerExecutionRPC[In, Out any](s *Server, mux *http.ServeMux, path string,
 	})
 }
 
+func execPassthrough[Out any](s *Server, mux *http.ServeMux, path string, call func(context.Context, Route, wc.Execution) (Out, error)) {
+	workerExecutionRPC(s, mux, path, func(in wc.Execution) wc.Execution { return in },
+		func(ctx context.Context, _ nodeproto.Route, r Route, in wc.Execution) (Out, error) { return call(ctx, r, in) })
+}
+
 func (s *Server) registerWorkerRPC(mux *http.ServeMux) {
-	s.registerBucketWorkerRPC(mux)
 	s.registerSample(mux)
-	s.registerDiskBackupWorkerRPC(mux)
-	s.registerMachineNetworkWorkerRPC(mux)
-	s.registerNetworkTransferWorkerRPC(mux)
 	s.registerOverlayWorkerRPC(mux)
-	s.registerHostBoundWorkerRPC(mux)
+	s.registerExtraWorkerRPC(mux)
 	rpc(s, mux, nodeproto.WorkerPath+"resolve-network", func(ctx context.Context, r Route, in *rt.LaunchNetwork) (*rt.LaunchNetwork, error) {
 		if in != nil && (in.RouteDomainID != "" || in.CIDR != "") {
 			return nil, rt.ErrInvalid
@@ -79,8 +80,7 @@ func (s *Server) registerWorkerRPC(mux *http.ServeMux) {
 				if !ok || local.LifecycleWorkerSocket() == "" || local.LifecycleWorkerSocket() != r.Worker.Socket {
 					return nil, rt.ErrUnsupported
 				}
-				read := wc.LifecycleReadOnly(method)
-				if !read && !nodeproto.ValidID(in.OperationID) || len(in.Payload) == 0 || in.Payload[0] != '{' {
+				if !wc.LifecycleReadOnly(method) && !nodeproto.ValidID(in.OperationID) || len(in.Payload) == 0 || in.Payload[0] != '{' {
 					return nil, rt.ErrInvalid
 				}
 				if method == "RequestWake" || method == "AuthorizeWakeActivation" || method == "AcquireRunningLease" {
@@ -88,18 +88,15 @@ func (s *Server) registerWorkerRPC(mux *http.ServeMux) {
 						return nil, err
 					}
 				}
-				err := r.Worker.Lifecycle(ctx, method, in.OperationID, in.Expected, in.Payload, &out)
-				return out, err
+				return out, r.Worker.Lifecycle(ctx, method, in.OperationID, in.Expected, in.Payload, &out)
 			})
 	}
-	workerExecutionRPC(s, mux, "attachment", func(in wc.Execution) wc.Execution { return in },
-		func(ctx context.Context, _ nodeproto.Route, r Route, in wc.Execution) (wc.NetworkAttachment, error) {
-			return r.Worker.LookupAttachment(ctx, in)
-		})
-	workerExecutionRPC(s, mux, "packet-endpoint", func(in wc.Execution) wc.Execution { return in },
-		func(ctx context.Context, _ nodeproto.Route, r Route, in wc.Execution) (wc.PacketWakeEndpoint, error) {
-			return r.Worker.LookupPacketWakeEndpoint(ctx, in)
-		})
+	execPassthrough(s, mux, "attachment", func(ctx context.Context, r Route, in wc.Execution) (wc.NetworkAttachment, error) {
+		return r.Worker.LookupAttachment(ctx, in)
+	})
+	execPassthrough(s, mux, "packet-endpoint", func(ctx context.Context, r Route, in wc.Execution) (wc.PacketWakeEndpoint, error) {
+		return r.Worker.LookupPacketWakeEndpoint(ctx, in)
+	})
 	workerExecutionRPC(s, mux, "packet-rule", func(in nodeproto.PacketRule) wc.Execution { return in.Expected },
 		func(ctx context.Context, scope nodeproto.Route, r Route, in nodeproto.PacketRule) (json.RawMessage, error) {
 			if in.Rule.Enabled != nil && *in.Rule.Enabled {
@@ -117,14 +114,12 @@ func (s *Server) registerWorkerRPC(mux *http.ServeMux) {
 			}
 			return r.Worker.PacketWakeRule(ctx, in.Expected, in.Rule, in.OperationID, in.Digest)
 		})
-	workerExecutionRPC(s, mux, "resources", func(in wc.Execution) wc.Execution { return in },
-		func(ctx context.Context, _ nodeproto.Route, r Route, in wc.Execution) (wc.ComputeResources, error) {
-			return r.Worker.ComputeResources(ctx, in)
-		})
-	workerExecutionRPC(s, mux, "cpu-limit", func(in wc.Execution) wc.Execution { return in },
-		func(ctx context.Context, _ nodeproto.Route, r Route, in wc.Execution) (wc.CPULimitReceipt, error) {
-			return r.Worker.ManagedCPULimit(ctx, in)
-		})
+	execPassthrough(s, mux, "resources", func(ctx context.Context, r Route, in wc.Execution) (wc.ComputeResources, error) {
+		return r.Worker.ComputeResources(ctx, in)
+	})
+	execPassthrough(s, mux, "cpu-limit", func(ctx context.Context, r Route, in wc.Execution) (wc.CPULimitReceipt, error) {
+		return r.Worker.ManagedCPULimit(ctx, in)
+	})
 	workerExecutionRPC(s, mux, "resize", func(in nodeproto.ResourceChange) wc.Execution { return in.Expected },
 		func(ctx context.Context, _ nodeproto.Route, r Route, in nodeproto.ResourceChange) (wc.ResizeReceipt, error) {
 			if !nodeproto.ValidID(in.OperationID) {

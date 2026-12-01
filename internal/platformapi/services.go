@@ -881,3 +881,30 @@ func (s *Server) editService(ctx context.Context, j *lifecycle.Job) error {
 		return registry.AppendEvent(ctx, tx, "service", j.Op.MachineID, j.Op.ID, map[string]string{"service_id": svc.ID}, false)
 	}})
 }
+
+func serviceObservationIdentity(v service, b *registry.Binding) servicehealth.Identity {
+	key := servicehealth.Identity{ServiceRevision: v.Revision}
+	if b != nil {
+		key.BindingID, key.BindingGeneration, key.IncarnationID, key.ExecutionEpoch = b.ID, b.Generation, b.IncarnationID, b.ExecutionEpoch
+		if b.RuntimeBundleID == "" && b.RuntimeInstanceID == "" {
+			key.IncarnationID = string(b.RuntimeIdentity)
+		}
+	}
+	return key
+}
+
+func servicePower(b *registry.Binding) registry.PowerState {
+	if b == nil {
+		return registry.PowerUnknown
+	}
+	if b.RuntimeBundleID == "" && b.RuntimeInstanceID == "" {
+		return officialPowerState(*b)
+	}
+	return b.PowerState
+}
+
+func (s *Server) projectServiceObservation(v *service, m registry.Machine) {
+	running := m.DeletedAt == nil && servicePower(m.CurrentBinding) == registry.PowerRunning
+	observation := s.serviceHealth.View(v.ID, serviceObservationIdentity(*v, m.CurrentBinding), v.Enabled, running)
+	v.Observation = &observation
+}

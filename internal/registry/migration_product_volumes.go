@@ -92,24 +92,15 @@ func seedMigrationVolumes(ctx context.Context, tx *sql.Tx, ticket rt.MigrationTi
 }
 
 func migrationVolumes(ctx context.Context, db queryer, operation string) ([]migrationProductVolume, error) {
-	rows, err := db.QueryContext(ctx, `SELECT selection_json FROM machine_migration_volumes WHERE operation_id=? ORDER BY volume_id`, operation)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var selected []migrationProductVolume
-	for rows.Next() {
-		var item migrationProductVolume
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal([]byte(raw), &item); err != nil {
-			return nil, err
-		}
-		selected = append(selected, item)
-	}
-	return selected, rows.Err()
+	return queryRows(ctx, db, `SELECT selection_json FROM machine_migration_volumes WHERE operation_id=? ORDER BY volume_id`,
+		func(row scanner) (migrationProductVolume, error) {
+			var item migrationProductVolume
+			var raw string
+			if err := row.Scan(&raw); err != nil {
+				return item, err
+			}
+			return item, json.Unmarshal([]byte(raw), &item)
+		}, operation)
 }
 
 func migrationSourceVolumes(selected []migrationProductVolume, details json.RawMessage) error {

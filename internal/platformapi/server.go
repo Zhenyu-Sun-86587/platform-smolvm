@@ -138,6 +138,18 @@ func (s *Server) authenticate(r *http.Request) (auth.Principal, string, error) {
 	p, err := s.Auth.AuthenticateSession(r.Context(), c.Value)
 	return p, c.Value, err
 }
+func (s *Server) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	tx, err := s.DB.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func write(w http.ResponseWriter, status int, v any) error {
 	raw, e := json.Marshal(v)
 	if e != nil {

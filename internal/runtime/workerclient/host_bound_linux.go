@@ -42,13 +42,7 @@ type HostBoundControl interface {
 }
 
 func HostBoundForAdapter(adapter rt.Adapter, bundle string) HostBoundControl {
-	if remote, ok := adapter.(HostBoundControl); ok {
-		return remote
-	}
-	if local, ok := adapter.(interface{ WorkerSocket() string }); ok && local.WorkerSocket() != "" && bundle != "" {
-		return Client{Socket: local.WorkerSocket(), Bundle: bundle}
-	}
-	return nil
+	return adapterAs[HostBoundControl](adapter, bundle)
 }
 
 type deliveryKey struct {

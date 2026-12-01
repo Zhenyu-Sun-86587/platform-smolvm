@@ -29,29 +29,26 @@ const specPackageColumns = `ordinal,command,state,attempts,selected,started_at,
 	stdout,stderr,COALESCE(error,'')`
 
 func readSpecPackages(ctx context.Context, q queryer, machine, condition string) ([]MachineSpecPackage, error) {
-	rows, err := q.QueryContext(ctx, "SELECT "+specPackageColumns+" FROM machine_spec_packages WHERE machine_id=? "+condition+
-		" ORDER BY selected DESC,ordinal,command", machine)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	result := []MachineSpecPackage{}
-	for rows.Next() {
+	result, err := queryRows(ctx, q, "SELECT "+specPackageColumns+" FROM machine_spec_packages WHERE machine_id=? "+condition+
+		" ORDER BY selected DESC,ordinal,command", func(row scanner) (MachineSpecPackage, error) {
 		var item MachineSpecPackage
 		var started sql.NullInt64
 		var execution string
-		if err := rows.Scan(&item.Index, &item.Command, &item.State, &item.Attempts, &item.Selected,
+		if err := row.Scan(&item.Index, &item.Command, &item.State, &item.Attempts, &item.Selected,
 			&started, &item.OperationID, &item.TaskID, &execution, &item.Stdout, &item.Stderr, &item.Error); err != nil {
-			return nil, err
+			return item, err
 		}
 		if started.Valid {
 			t := time.UnixMilli(started.Int64).UTC()
 			item.StartedAt = &t
 		}
 		item.Execution = json.RawMessage(execution)
-		result = append(result, item)
+		return item, nil
+	}, machine)
+	if result == nil && err == nil {
+		result = []MachineSpecPackage{}
 	}
-	return result, rows.Err()
+	return result, err
 }
 
 func (s *Store) MachineSpecPackages(ctx context.Context, machine string) ([]MachineSpecPackage, error) {
@@ -204,25 +201,19 @@ func (s *Store) CheckMachineSpecWorkTx(ctx context.Context, tx *sql.Tx, machine 
 }
 
 func (s *Store) MachineSpecJobs(ctx context.Context, now time.Time) ([]string, error) {
-	rows, err := s.reader.QueryContext(ctx, `SELECT m.id FROM machine_specs s JOIN machines m ON m.id=s.machine_id
+	result, err := queryRows(ctx, s.reader, `SELECT m.id FROM machine_specs s JOIN machines m ON m.id=s.machine_id
 		WHERE m.deleted_at IS NULL AND (
 			s.delete_at IS NOT NULL AND s.delete_at <= ? OR
 			EXISTS(SELECT 1 FROM machine_spec_packages p WHERE p.machine_id=m.id AND p.state IN ('pending','running')) OR
 			EXISTS(SELECT 1 FROM machine_spec_applications a WHERE a.machine_id=m.id AND a.operation_id IS NULL) OR
 			EXISTS(SELECT 1 FROM machine_network_memberships n WHERE n.machine_id=m.id
 				AND (n.applied_revision<>n.policy_revision OR n.applied_binding_id IS NOT m.current_binding_id)))
-		ORDER BY m.id`, now.UnixMilli())
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	result := []string{}
-	for rows.Next() {
+		ORDER BY m.id`, func(row scanner) (string, error) {
 		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		result = append(result, id)
+		return id, row.Scan(&id)
+	}, now.UnixMilli())
+	if result == nil && err == nil {
+		result = []string{}
 	}
-	return result, rows.Err()
+	return result, err
 }

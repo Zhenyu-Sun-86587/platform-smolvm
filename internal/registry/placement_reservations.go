@@ -118,49 +118,6 @@ func dispatchPlacementTx(ctx context.Context, tx *sql.Tx, r placement.Reservatio
 	return err
 }
 
-func (s *Store) BeginPlacementDispatch(ctx context.Context, operationID, nativeDigest string) error {
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := checkWritable(ctx, tx); err != nil {
-		return err
-	}
-	r, err := readPlacementReservation(ctx, tx, operationID)
-	if err != nil {
-		return err
-	}
-	if err := dispatchPlacementTx(ctx, tx, r, nativeDigest); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func (s *Store) RecordPlacementUnknown(ctx context.Context, operationID, nativeDigest string) error {
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	r, err := readPlacementReservation(ctx, tx, operationID)
-	if err != nil {
-		return err
-	}
-	if r.NativeDigest != nativeDigest || nativeDigest == "" ||
-		!oneOf(r.Phase, placement.DispatchStarted, placement.Unknown, placement.Admitted, placement.Covered) {
-		return ErrOperationState
-	}
-	// Observation can be lost after admission, while the already-established
-	// budget coverage remains valid and need not be double counted.
-	if r.Phase == placement.DispatchStarted {
-		if err := setReservationPhase(ctx, tx, r, placement.Unknown); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
-}
-
 // RecordPlacementAdmission links a verified, durable broker admission to its
 // exact intent. A subsequent on-demand sample must carry a strictly higher
 // same-session sequence. WakeDemand acknowledgement is never admission.
@@ -169,102 +126,61 @@ func (s *Store) RecordPlacementAdmission(ctx context.Context, proof placement.Ad
 		proof.Attempt < 1 || proof.ConfirmedThroughSequence < 0 {
 		return fmt.Errorf("%w: incomplete local admission evidence", ErrInvalid)
 	}
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	r, err := scanPlacementReservation(tx.QueryRowContext(ctx, `SELECT `+reservationFields+
-		` FROM placement_reservations WHERE operation_id=? AND attempt=?`, proof.OperationID, proof.Attempt))
-	if err != nil {
-		return err
-	}
-	if r.WorkerID != proof.WorkerID || r.RuntimeInstanceID != proof.RuntimeInstanceID || r.BundleID != proof.BundleID ||
-		r.NativeDigest != proof.NativeDigest {
-		return fmt.Errorf("%w: proof refers to a different placement", ErrConflict)
-	}
-	var kind, nativeStatePointKind string
-	if err := tx.QueryRowContext(ctx, `SELECT kind, COALESCE(json_extract(dispatch_json,'$.statepoint.kind'),'')
-		FROM operations WHERE id=?`, r.OperationID).Scan(&kind, &nativeStatePointKind); err != nil {
-		return err
-	}
-	want := placement.AdmissionOperation
-	if kind == rt.VMRestore || nativeStatePointKind == rt.VMRestore || kind == rt.Wake && (r.Resources.VCPUs != 0 || r.Resources.MemoryMiB != 0 || r.Resources.StorageBytes != 0) {
-		want = placement.AdmissionRestore
-	}
-	if proof.Kind != want {
-		return fmt.Errorf("%w: local admission evidence lacks required receipt kind", ErrInvalid)
-	}
-	if err := checkWorkerEntrance(ctx, tx, r.WorkerID, "admission"); err != nil {
-		return err
-	}
-	sample, err := readWorkerSample(ctx, tx, r.WorkerID)
-	if err != nil {
-		return err
-	}
-	control, err := readControl(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if proof.ControlEpoch != control.ControlEpoch || sample.ControlEpoch != proof.ControlEpoch ||
-		sample.EnrollmentGeneration != proof.EnrollmentGeneration || sample.Session != proof.Session {
-		return fmt.Errorf("%w: admission evidence has an obsolete session", ErrStaleObservation)
-	}
-	if r.ControlEpoch != proof.ControlEpoch {
-		var rebound bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_authority_recovery
-			WHERE worker_id=? AND control_epoch=? AND rebound_enrollment_generation=?)`,
-			r.WorkerID, proof.ControlEpoch, proof.EnrollmentGeneration).Scan(&rebound); err != nil {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		r, err := scanPlacementReservation(tx.QueryRowContext(ctx, `SELECT `+reservationFields+
+			` FROM placement_reservations WHERE operation_id=? AND attempt=?`, proof.OperationID, proof.Attempt))
+		if err != nil {
 			return err
 		}
-		if !rebound {
-			return ErrControlEpoch
+		if r.WorkerID != proof.WorkerID || r.RuntimeInstanceID != proof.RuntimeInstanceID || r.BundleID != proof.BundleID ||
+			r.NativeDigest != proof.NativeDigest {
+			return fmt.Errorf("%w: proof refers to a different placement", ErrConflict)
 		}
-	}
-	if r.Phase == placement.Covered {
-		return nil
-	}
-	if !oneOf(r.Phase, placement.DispatchStarted, placement.Unknown, placement.Admitted) {
-		return ErrOperationState
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE placement_reservations SET phase='admitted',admitted_generation=?,
-		admitted_host_boot_id=?,admitted_broker_session_id=?,admitted_node_session_id=?,
-		admitted_through_sequence=?,admitted_receipt_id=?,updated_at=? WHERE operation_id=? AND attempt=?`,
-		proof.EnrollmentGeneration, proof.Session.HostBootID, proof.Session.BrokerSessionID, proof.Session.NodeSessionID,
-		proof.ConfirmedThroughSequence, proof.ReceiptID, time.Now().UnixMilli(), r.OperationID, r.Attempt); err != nil {
-		return err
-	}
-	if err := coverReservations(ctx, tx, sample.Sample); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func (s *Store) ReleasePlacement(ctx context.Context, operationID string) error {
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	r, err := readPlacementReservation(ctx, tx, operationID)
-	if err != nil {
-		return err
-	}
-	if r.Phase != placement.Reserved && r.Phase != placement.Released {
-		return ErrOperationState
-	}
-	var active bool
-	if err := tx.QueryRowContext(ctx, `SELECT state NOT IN ('failed','cancelled','succeeded') FROM operations WHERE id=?`,
-		operationID).Scan(&active); err != nil {
-		return err
-	}
-	if active {
-		return ErrOperationState
-	}
-	if err := setReservationPhase(ctx, tx, r, placement.Released); err != nil {
-		return err
-	}
-	return tx.Commit()
+		var kind, nativeStatePointKind string
+		if err := tx.QueryRowContext(ctx, `SELECT kind, COALESCE(json_extract(dispatch_json,'$.statepoint.kind'),'')
+			FROM operations WHERE id=?`, r.OperationID).Scan(&kind, &nativeStatePointKind); err != nil {
+			return err
+		}
+		want := placement.AdmissionOperation
+		if kind == rt.VMRestore || nativeStatePointKind == rt.VMRestore || kind == rt.Wake && (r.Resources.VCPUs != 0 || r.Resources.MemoryMiB != 0 || r.Resources.StorageBytes != 0) {
+			want = placement.AdmissionRestore
+		}
+		if proof.Kind != want {
+			return fmt.Errorf("%w: local admission evidence lacks required receipt kind", ErrInvalid)
+		}
+		if err := checkWorkerEntrance(ctx, tx, r.WorkerID, "admission"); err != nil {
+			return err
+		}
+		sample, err := readWorkerSample(ctx, tx, r.WorkerID)
+		if err != nil {
+			return err
+		}
+		control, err := readControl(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if proof.ControlEpoch != control.ControlEpoch || sample.ControlEpoch != proof.ControlEpoch ||
+			sample.EnrollmentGeneration != proof.EnrollmentGeneration || sample.Session != proof.Session {
+			return fmt.Errorf("%w: admission evidence has an obsolete session", ErrStaleObservation)
+		}
+		if err := checkWorkerControlEpoch(ctx, tx, r.WorkerID, r.ControlEpoch, proof.ControlEpoch, proof.EnrollmentGeneration); err != nil {
+			return err
+		}
+		if r.Phase == placement.Covered {
+			return nil
+		}
+		if !oneOf(r.Phase, placement.DispatchStarted, placement.Unknown, placement.Admitted) {
+			return ErrOperationState
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE placement_reservations SET phase='admitted',admitted_generation=?,
+			admitted_host_boot_id=?,admitted_broker_session_id=?,admitted_node_session_id=?,
+			admitted_through_sequence=?,admitted_receipt_id=?,updated_at=? WHERE operation_id=? AND attempt=?`,
+			proof.EnrollmentGeneration, proof.Session.HostBootID, proof.Session.BrokerSessionID, proof.Session.NodeSessionID,
+			proof.ConfirmedThroughSequence, proof.ReceiptID, time.Now().UnixMilli(), r.OperationID, r.Attempt); err != nil {
+			return err
+		}
+		return coverReservations(ctx, tx, sample.Sample)
+	})
 }
 
 func placementDispatchDigest(raw json.RawMessage) (string, error) {

@@ -63,6 +63,29 @@ func (f *Fault) Is(target error) bool {
 	return target == rt.ErrResourcePressure && f.Code == "E_RESOURCE_PRESSURE"
 }
 
+func callJSON[T any](c Client, ctx context.Context, q request) (T, error) {
+	var out T
+	raw, _, err := c.call(ctx, q, nil, nil)
+	if err != nil {
+		return out, err
+	}
+	err = json.Unmarshal(raw, &out)
+	return out, err
+}
+
+func adapterAs[T any](adapter rt.Adapter, bundle string) T {
+	if remote, ok := adapter.(T); ok {
+		return remote
+	}
+	if local, ok := adapter.(interface{ WorkerSocket() string }); ok && local.WorkerSocket() != "" && bundle != "" {
+		if client, ok := any(Client{Socket: local.WorkerSocket(), Bundle: bundle}).(T); ok {
+			return client
+		}
+	}
+	var zero T
+	return zero
+}
+
 func (c Client) call(ctx context.Context, q request, pass *os.File, expect *descriptor) (json.RawMessage, *os.File, error) {
 	storage := q.Method == "PrepareBackupClosure" || q.Method == "ReadBackupMember" || q.Method == "ReleaseBackupClosure" ||
 		q.Method == "PrepareSavedFiles" || q.Method == "ReadSavedFiles" || q.Method == "CancelSavedFiles" || q.Method == "RegisterBucketBase" ||

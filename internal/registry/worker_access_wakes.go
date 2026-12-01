@@ -3,12 +3,11 @@ package registry
 import (
 	"context"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
+	"sandbox-platform/internal/nodeproto"
 	"sandbox-platform/internal/placement"
 	rt "sandbox-platform/internal/runtime"
 )
@@ -134,22 +133,9 @@ func scanAccessWakeCheck(row scanner) (AccessWakeCheck, error) {
 }
 
 func (s *Store) ListAccessWakeChecks(ctx context.Context, worker string) ([]AccessWakeCheck, error) {
-	rows, err := s.reader.QueryContext(ctx, accessWakeCheckQuery(`h.worker_id=? AND h.phase='unknown' AND d.native_operation_id IS NOT NULL
+	return queryRows(ctx, s.reader, accessWakeCheckQuery(`h.worker_id=? AND h.phase='unknown' AND d.native_operation_id IS NOT NULL
 		AND (h.native_operation_id IS NULL OR h.native_operation_id=d.native_operation_id)
-		ORDER BY h.id,d.demand_id,d.native_operation_id`), worker)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []AccessWakeCheck
-	for rows.Next() {
-		r, err := scanAccessWakeCheck(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+		ORDER BY h.id,d.demand_id,d.native_operation_id`), scanAccessWakeCheck, worker)
 }
 
 func validAccessWakeReceipt(check AccessWakeCheck, r rt.OperationReceipt) bool {
@@ -157,8 +143,7 @@ func validAccessWakeReceipt(check AccessWakeCheck, r rt.OperationReceipt) bool {
 	if wantKind == rt.VMRestore {
 		wantKind = "restore_target"
 	}
-	digest, err := hex.DecodeString(strings.TrimPrefix(r.RequestDigest, "sha256:"))
-	if err != nil || len(digest) != 32 || !strings.HasPrefix(r.RequestDigest, "sha256:") ||
+	if !nodeproto.ValidDigest(r.RequestDigest) ||
 		r.OperationID != check.OperationID || r.Kind != wantKind || r.InstanceID != check.InstanceID || r.RouteID != "deep" ||
 		r.BundleDigest != check.BundleID || r.ExpectedExecutionEpoch != check.ExecutionEpoch || r.Revision <= 0 ||
 		r.Phase != "COMPLETED" || r.Execution == nil || r.Execution.InstanceID != check.InstanceID ||
@@ -180,74 +165,52 @@ func (s *Store) RecordAccessWakeAdmission(ctx context.Context, check AccessWakeC
 	if !validAccessWakeReceipt(check, receipt) || confirmedThrough < 0 || sample.Sequence <= confirmedThrough {
 		return fmt.Errorf("%w: wake proof lacks matching admitted Restore or launch", ErrInvalid)
 	}
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	stored, err := scanAccessWakeCheck(tx.QueryRowContext(ctx, accessWakeCheckQuery(`h.id=? AND d.demand_id=? AND d.native_operation_id=?`),
-		check.HoldID, check.DemandID, check.OperationID))
-	if err != nil {
-		return err
-	}
-	if check != stored || sample.WorkerID != check.WorkerID {
-		return ErrConflict
-	}
-	if err := checkWorkerEntrance(ctx, tx, check.WorkerID, "admission"); err != nil {
-		return err
-	}
-	latest, err := readWorkerSample(ctx, tx, check.WorkerID)
-	if err != nil {
-		return err
-	}
-	if latest.ControlEpoch != sample.ControlEpoch || latest.EnrollmentGeneration != sample.EnrollmentGeneration ||
-		latest.Session != sample.Session || latest.Sequence < sample.Sequence || time.Since(latest.oldestAt) > placement.DefaultSampleAge {
-		return ErrStaleObservation
-	}
-	if check.ControlEpoch != sample.ControlEpoch {
-		var rebound bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_authority_recovery
-			WHERE worker_id=? AND control_epoch=? AND rebound_enrollment_generation=?)`,
-			check.WorkerID, sample.ControlEpoch, sample.EnrollmentGeneration).Scan(&rebound); err != nil {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		stored, err := scanAccessWakeCheck(tx.QueryRowContext(ctx, accessWakeCheckQuery(`h.id=? AND d.demand_id=? AND d.native_operation_id=?`),
+			check.HoldID, check.DemandID, check.OperationID))
+		if err != nil {
 			return err
 		}
-		if !rebound {
-			return ErrControlEpoch
+		if check != stored || sample.WorkerID != check.WorkerID {
+			return ErrConflict
 		}
-	}
-	changed, err := tx.ExecContext(ctx, `UPDATE worker_access_wake_holds SET phase='covered',native_operation_id=?,native_digest=?,covered_sequence=?
-		WHERE id=? AND (native_operation_id IS NULL OR native_operation_id=?) AND (native_digest IS NULL OR native_digest=?)`,
-		receipt.OperationID, receipt.RequestDigest, sample.Sequence, check.HoldID, receipt.OperationID, receipt.RequestDigest)
-	if err != nil {
-		return err
-	}
-	if count, err := changed.RowsAffected(); err != nil || count != 1 {
-		return ErrOperationState
-	}
-	return tx.Commit()
+		if err := checkWorkerEntrance(ctx, tx, check.WorkerID, "admission"); err != nil {
+			return err
+		}
+		latest, err := readWorkerSample(ctx, tx, check.WorkerID)
+		if err != nil {
+			return err
+		}
+		if latest.ControlEpoch != sample.ControlEpoch || latest.EnrollmentGeneration != sample.EnrollmentGeneration ||
+			latest.Session != sample.Session || latest.Sequence < sample.Sequence || time.Since(latest.oldestAt) > placement.DefaultSampleAge {
+			return ErrStaleObservation
+		}
+		if err := checkWorkerControlEpoch(ctx, tx, check.WorkerID, check.ControlEpoch, sample.ControlEpoch, sample.EnrollmentGeneration); err != nil {
+			return err
+		}
+		changed, err := tx.ExecContext(ctx, `UPDATE worker_access_wake_holds SET phase='covered',native_operation_id=?,native_digest=?,covered_sequence=?
+			WHERE id=? AND (native_operation_id IS NULL OR native_operation_id=?) AND (native_digest IS NULL OR native_digest=?)`,
+			receipt.OperationID, receipt.RequestDigest, sample.Sequence, check.HoldID, receipt.OperationID, receipt.RequestDigest)
+		return requireOneRow(changed, err, ErrOperationState)
+	})
 }
 
 // RecordAccessWakeClosedBeforeAdmission requires the broker's exact
 // CloseAccessProtection tombstone receipt, which fences any delayed RequestWake
 // for this protection ID. One closed demand cannot release another's hold.
 func (s *Store) RecordAccessWakeClosedBeforeAdmission(ctx context.Context, demand, binding string) error {
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE worker_access_wake_demands SET closed_before_admission=1
+			WHERE demand_id=? AND EXISTS(SELECT 1 FROM worker_access_wake_holds h
+				WHERE h.id=hold_id AND h.binding_id=? AND h.phase='unknown')
+			AND native_operation_id IS NULL`, demand, binding); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE worker_access_wake_holds SET phase='released'
+			WHERE binding_id=? AND phase='unknown' AND native_operation_id IS NULL
+			AND id=(SELECT hold_id FROM worker_access_wake_demands WHERE demand_id=? AND closed_before_admission=1)
+			AND NOT EXISTS(SELECT 1 FROM worker_access_wake_demands d WHERE d.hold_id=worker_access_wake_holds.id AND d.closed_before_admission=0)`,
+			binding, demand)
 		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE worker_access_wake_demands SET closed_before_admission=1
-		WHERE demand_id=? AND EXISTS(SELECT 1 FROM worker_access_wake_holds h
-			WHERE h.id=hold_id AND h.binding_id=? AND h.phase='unknown')
-		AND native_operation_id IS NULL`, demand, binding); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE worker_access_wake_holds SET phase='released'
-		WHERE binding_id=? AND phase='unknown' AND native_operation_id IS NULL
-		AND id=(SELECT hold_id FROM worker_access_wake_demands WHERE demand_id=? AND closed_before_admission=1)
-		AND NOT EXISTS(SELECT 1 FROM worker_access_wake_demands d WHERE d.hold_id=worker_access_wake_holds.id AND d.closed_before_admission=0)`,
-		binding, demand); err != nil {
-		return err
-	}
-	return tx.Commit()
+	})
 }

@@ -51,27 +51,24 @@ func (s *Store) EnsureTemplate(ctx context.Context, t Template) error {
 	if err != nil {
 		return err
 	}
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO templates
-		(id, name, version, image_digest, guest_release, spec_json, capabilities_json, verified_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`, t.ID, t.Name, t.Version, t.ImageDigest,
-		nullable(t.GuestRelease), spec, capabilities, timeValue(t.VerifiedAt)); err != nil {
-		return uniqueConflict(err)
-	}
-	existing, err := readTemplate(ctx, tx, t.ID)
-	if err != nil {
-		return err
-	}
-	if existing.Name != t.Name || existing.Version != t.Version || existing.ImageDigest != t.ImageDigest ||
-		existing.GuestRelease != t.GuestRelease || !sameJSON(existing.Spec, []byte(spec)) ||
-		!sameJSON(existing.Capabilities, []byte(capabilities)) {
-		return fmt.Errorf("%w: template %s differs from its immutable definition", ErrConflict, t.ID)
-	}
-	return tx.Commit()
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO templates
+			(id, name, version, image_digest, guest_release, spec_json, capabilities_json, verified_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`, t.ID, t.Name, t.Version, t.ImageDigest,
+			nullable(t.GuestRelease), spec, capabilities, timeValue(t.VerifiedAt)); err != nil {
+			return uniqueConflict(err)
+		}
+		existing, err := readTemplate(ctx, tx, t.ID)
+		if err != nil {
+			return err
+		}
+		if existing.Name != t.Name || existing.Version != t.Version || existing.ImageDigest != t.ImageDigest ||
+			existing.GuestRelease != t.GuestRelease || !sameJSON(existing.Spec, []byte(spec)) ||
+			!sameJSON(existing.Capabilities, []byte(capabilities)) {
+			return fmt.Errorf("%w: template %s differs from its immutable definition", ErrConflict, t.ID)
+		}
+		return nil
+	})
 }
 
 const templateColumns = `id, name, version, image_digest, COALESCE(guest_release, ''), spec_json, capabilities_json, verified_at`
@@ -97,20 +94,7 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (Template, error) {
 }
 
 func (s *Store) ListTemplates(ctx context.Context) ([]Template, error) {
-	rows, err := s.reader.QueryContext(ctx, "SELECT "+templateColumns+" FROM templates ORDER BY name, version")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	templates := []Template{}
-	for rows.Next() {
-		t, err := scanTemplate(rows)
-		if err != nil {
-			return nil, err
-		}
-		templates = append(templates, t)
-	}
-	return templates, rows.Err()
+	return queryRows(ctx, s.reader, "SELECT "+templateColumns+" FROM templates ORDER BY name, version", scanTemplate)
 }
 
 const machineColumns = `m.id, m.name, m.template_id, m.revision, m.binding_generation,
@@ -159,57 +143,50 @@ func readMachine(ctx context.Context, q queryer, id string) (Machine, error) {
 }
 
 // GetMachine returns tombstone records as well as active machines.
-func (s *Store) GetMachine(ctx context.Context, id string) (Machine, error) {
-	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return Machine{}, err
-	}
-	defer tx.Rollback()
-	m, err := readMachine(ctx, tx, id)
-	if err != nil {
-		return Machine{}, err
-	}
-	return m, tx.Commit()
+func (s *Store) GetMachine(ctx context.Context, id string) (m Machine, err error) {
+	err = s.withReadTx(ctx, func(tx *sql.Tx) error {
+		m, err = readMachine(ctx, tx, id)
+		return err
+	})
+	return m, err
 }
 
 func (s *Store) ListMachines(ctx context.Context) ([]Machine, error) {
-	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, "SELECT "+machineColumns+`
-		FROM machines m LEFT JOIN operation_locks l ON l.machine_id = m.id
-		WHERE m.deleted_at IS NULL ORDER BY m.name, m.id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	machines := []Machine{}
-	byBinding := make(map[string]int)
-	for rows.Next() {
-		m, bindingID, err := scanMachine(rows)
+	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		byBinding := make(map[string]int)
+		rows, err := tx.QueryContext(ctx, "SELECT "+machineColumns+`
+			FROM machines m LEFT JOIN operation_locks l ON l.machine_id = m.id
+			WHERE m.deleted_at IS NULL ORDER BY m.name, m.id`)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if bindingID != "" {
-			byBinding[bindingID] = len(machines)
+		defer rows.Close()
+		for rows.Next() {
+			m, bindingID, err := scanMachine(rows)
+			if err != nil {
+				return err
+			}
+			if bindingID != "" {
+				byBinding[bindingID] = len(machines)
+			}
+			machines = append(machines, m)
 		}
-		machines = append(machines, m)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	bindings, err := readBindings(ctx, tx, "WHERE status = 'current'")
-	if err != nil {
-		return nil, err
-	}
-	for _, b := range bindings {
-		if i, ok := byBinding[b.ID]; ok {
-			attachBinding(&machines[i], b)
+		if err := rows.Err(); err != nil {
+			return err
 		}
-	}
-	return machines, tx.Commit()
+		bindings, err := readBindings(ctx, tx, "WHERE status = 'current'")
+		if err != nil {
+			return err
+		}
+		for _, b := range bindings {
+			if i, ok := byBinding[b.ID]; ok {
+				attachBinding(&machines[i], b)
+			}
+		}
+		return nil
+	})
+	return machines, err
 }
 
 const bindingColumns = `id, machine_id, generation, runtime_name, status, task_namespace, spec_hash,
@@ -244,31 +221,11 @@ func readBinding(ctx context.Context, q queryer, id string) (Binding, error) {
 }
 
 func readBindings(ctx context.Context, q queryer, clause string, args ...any) ([]Binding, error) {
-	rows, err := q.QueryContext(ctx, "SELECT "+bindingColumns+" FROM runtime_bindings "+clause+" ORDER BY machine_id, generation", args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	bindings := []Binding{}
-	for rows.Next() {
-		b, err := scanBinding(rows)
-		if err != nil {
-			return nil, err
-		}
-		bindings = append(bindings, b)
-	}
-	return bindings, rows.Err()
+	return queryRows(ctx, q, "SELECT "+bindingColumns+" FROM runtime_bindings "+clause+" ORDER BY machine_id, generation", scanBinding, args...)
 }
 
 func (s *Store) GetBinding(ctx context.Context, id string) (Binding, error) {
 	return readBinding(ctx, s.reader, id)
-}
-
-func (s *Store) ListBindings(ctx context.Context, machineID string) ([]Binding, error) {
-	if machineID == "" {
-		return readBindings(ctx, s.reader, "")
-	}
-	return readBindings(ctx, s.reader, "WHERE machine_id = ?", machineID)
 }
 
 func sameJSON(a, b json.RawMessage) bool {
@@ -304,18 +261,15 @@ func (s *Store) ObserveMachine(ctx context.Context, bindingID string, observatio
 }
 
 func (s *Store) ObserveUserActivity(ctx context.Context, latest map[string]int64) error {
-	tx, err := s.observations.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for machine, at := range latest {
-		if _, err := tx.ExecContext(ctx, `UPDATE machines SET last_user_activity_at=?
-			WHERE id=? AND deleted_at IS NULL AND COALESCE(last_user_activity_at,0)<?`, at, machine, at); err != nil {
-			return err
+	return withDBTx(ctx, s.observations, nil, func(tx *sql.Tx) error {
+		for machine, at := range latest {
+			if _, err := tx.ExecContext(ctx, `UPDATE machines SET last_user_activity_at=?
+				WHERE id=? AND deleted_at IS NULL AND COALESCE(last_user_activity_at,0)<?`, at, machine, at); err != nil {
+				return err
+			}
 		}
-	}
-	return tx.Commit()
+		return nil
+	})
 }
 
 // An operation can project its verified wake while it holds the machine lock.
@@ -326,37 +280,32 @@ func (s *Store) ObserveOwnedMachine(ctx context.Context, bindingID, operationID 
 		!native.VerifiedStop && !native.StoppedAfterRollback && !native.PressureEvicted && native.HibernatedCapture == "") {
 		writer = s.observations
 	}
-	tx, err := writer.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	binding, err := readBinding(ctx, tx, bindingID)
-	if err != nil {
-		return err
-	}
-	m, err := readMachine(ctx, tx, binding.MachineID)
-	if err != nil {
-		return err
-	}
-	if m.DeletedAt != nil || m.CurrentBinding == nil || m.CurrentBinding.ID != bindingID || m.ActiveOperationID != operationID {
-		return ErrStaleObservation
-	}
-	changed, err := persistObservation(ctx, tx, binding, observation)
-	if err != nil {
-		return err
-	}
-	if observation.Native != nil && observation.Native.PressureEvicted {
-		if err := retirePressureExecution(ctx, tx, binding); err != nil {
+	return withDBTx(ctx, writer, nil, func(tx *sql.Tx) error {
+		binding, err := readBinding(ctx, tx, bindingID)
+		if err != nil {
 			return err
 		}
-	}
-	if changed {
-		if err := appendMachineEvent(ctx, tx, binding.MachineID, "", false); err != nil {
+		m, err := readMachine(ctx, tx, binding.MachineID)
+		if err != nil {
 			return err
 		}
-	}
-	return tx.Commit()
+		if m.DeletedAt != nil || m.CurrentBinding == nil || m.CurrentBinding.ID != bindingID || m.ActiveOperationID != operationID {
+			return ErrStaleObservation
+		}
+		changed, err := persistObservation(ctx, tx, binding, observation)
+		if err != nil {
+			return err
+		}
+		if observation.Native != nil && observation.Native.PressureEvicted {
+			if err := retirePressureExecution(ctx, tx, binding); err != nil {
+				return err
+			}
+		}
+		if changed {
+			return appendMachineEvent(ctx, tx, binding.MachineID, "", false)
+		}
+		return nil
+	})
 }
 
 func persistObservation(ctx context.Context, tx *sql.Tx, old Binding, o Observation) (bool, error) {

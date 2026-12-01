@@ -177,10 +177,64 @@ func (r migrationDeadlineReader) Read(buf []byte) (int, error) {
 	if err := r.controller.SetReadDeadline(time.Now().Add(45 * time.Second)); err != nil {
 		return 0, err
 	}
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
-	}
 	return r.body.Read(buf)
+}
+
+func handleMigrationStream[In, Out any](s *Server, w http.ResponseWriter, r *http.Request, path string, timeout time.Duration,
+	headerLimit uint32, stepOf func(In) nodeproto.MigrationStep,
+	run func(context.Context, nodeproto.Route, Route, In, migrationDeadlineReader) (nodeproto.WorkerResult[Out], string, error)) {
+	if r.URL.RawQuery != "" || r.Header.Get("Content-Type") != "application/octet-stream" {
+		writeFailure(w, nodeproto.CodeInvalid)
+		return
+	}
+	if !takeSlot(s.storage) {
+		writeFailure(w, nodeproto.CodeBusy)
+		return
+	}
+	defer func() { <-s.storage }()
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	controller := http.NewResponseController(w)
+	body := migrationDeadlineReader{ctx: ctx, controller: controller, body: r.Body}
+	var prefix [4]byte
+	if _, err := io.ReadFull(body, prefix[:]); err != nil {
+		writeFailure(w, nodeproto.CodeInvalid)
+		return
+	}
+	n := binary.BigEndian.Uint32(prefix[:])
+	var env nodeproto.Envelope[In]
+	if n == 0 || n > headerLimit {
+		writeFailure(w, nodeproto.CodeInvalid)
+		return
+	}
+	raw := make([]byte, n)
+	if _, err := io.ReadFull(body, raw); err != nil || json.Unmarshal(raw, &env) != nil {
+		writeFailure(w, nodeproto.CodeInvalid)
+		return
+	}
+	route, err := s.checkScope(path, env.Protocol, env.Authority, env.Node, env.Route, true)
+	if err == nil {
+		err = s.migrationScope(env.Route, route, stepOf(env.Request))
+	}
+	if err != nil {
+		writeFailure(w, nodeproto.FailureCode(err))
+		return
+	}
+	value, code, err := run(ctx, env.Route, route, env.Request, body)
+	if code != "" {
+		writeFailure(w, code)
+		return
+	}
+	if err != nil {
+		writeFailure(w, nodeproto.FailureCode(err))
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	_ = controller.SetWriteDeadline(time.Now().Add(15 * time.Second))
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(value)
 }
 
 // Select the bytes that must arrive over the stream. The original manifest
@@ -214,117 +268,65 @@ func migrationStreamManifest(ctx context.Context, route Route, full storage.Mani
 }
 
 func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
-	if r.URL.RawQuery != "" || r.Header.Get("Content-Type") != "application/octet-stream" {
-		writeFailure(w, nodeproto.CodeInvalid)
-		return
-	}
-	if !takeSlot(s.storage) {
-		writeFailure(w, nodeproto.CodeBusy)
-		return
-	}
-	defer func() { <-s.storage }()
-	ctx, cancel := context.WithTimeout(r.Context(), time.Hour)
-	defer cancel()
-	controller := http.NewResponseController(w)
-	body := migrationDeadlineReader{ctx: ctx, controller: controller, body: r.Body}
-	var prefix [4]byte
-	if _, err := io.ReadFull(body, prefix[:]); err != nil {
-		writeFailure(w, nodeproto.CodeInvalid)
-		return
-	}
-	n := binary.BigEndian.Uint32(prefix[:])
-	var env nodeproto.Envelope[nodeproto.MigrationReceive[storage.Manifest]]
-	if n == 0 || n > nodeproto.MigrationHeaderLimit {
-		writeFailure(w, nodeproto.CodeInvalid)
-		return
-	}
-	raw := make([]byte, n)
-	if _, err := io.ReadFull(body, raw); err != nil || json.Unmarshal(raw, &env) != nil {
-		writeFailure(w, nodeproto.CodeInvalid)
-		return
-	}
-	in := env.Request
-	route, err := s.checkScope(nodeproto.MigrationReceivePath, env.Protocol, env.Authority, env.Node, env.Route, true)
-	if err == nil {
-		err = s.migrationScope(env.Route, route, in.Step)
-	}
-	if err != nil {
-		writeFailure(w, nodeproto.FailureCode(err))
-		return
-	}
-	request := in.Step.Request
-	ref, err := in.Manifest.Ref()
-	rawMember := in.Manifest.Members[storage.WorkerManifestFile]
-	warm := request.Step == rt.MigrationPrewarmTarget
-	if (!warm && request.Step != rt.MigrationPrepareTarget) || request.Hold == nil || err != nil ||
-		(len(in.ReusedRoots) > 0 || len(in.ReusedPrecopyChunks) > 0) && request.Ticket.Mode != rt.MigrationLive ||
-		warm && len(in.ReusedPrecopyChunks) > 0 ||
-		ref.BundleDigest != env.Route.BundleDigest || ref.ReaderID != route.Reader ||
-		!nodeproto.ValidDigest(in.WorkerManifestDigest) || rawMember.Digest != in.WorkerManifestDigest {
-		writeFailure(w, nodeproto.CodeInvalid)
-		return
-	}
-	spec := wc.DiskClosureImport{ID: request.Ticket.ID, ClosureDigest: ref.ClosureDigest,
-		WorkerManifestDigest: in.WorkerManifestDigest, ReaderID: route.Reader}
-	if warm {
-		root, err := migrationTemplateRoot(route, request)
-		member := in.Manifest.Members[nodeproto.MigrationRootMember(root.ID)]
-		if err != nil || len(in.ReusedRoots) != 0 || len(in.Manifest.Members) != 2 ||
-			!slices.Equal(ref.DiskGenerations, []string{root.ID}) ||
-			member != (storage.Member{Bytes: root.Bytes, Digest: root.Digest}) {
-			writeFailure(w, nodeproto.CodeInvalid)
-			return
-		}
-		spec.ID = nodeproto.MigrationWarmImportID(request.Ticket)
-		spec.GenerationIDs = ref.DiskGenerations
-	} else {
-		var details nodeproto.MigrationSourceDetails
-		if err := json.Unmarshal(request.Hold.Details, &details); err != nil || len(details.GenerationIDs) == 0 {
-			writeFailure(w, nodeproto.CodeInvalid)
-			return
-		}
-		spec.GenerationIDs = details.GenerationIDs
-	}
-	probe, stopProbe := context.WithTimeout(ctx, time.Second)
-	stream, fault := migrationStreamManifest(probe, route, in.Manifest, in.ReusedRoots)
-	if fault != "" {
-		stopProbe()
-		writeFailure(w, fault)
-		return
-	}
-	var precopyMembers map[string]string
-	if len(in.ReusedPrecopyChunks) > 0 {
-		precopyMembers, fault = migrationStreamPrecopy(probe, route, request.Ticket.ID, stream, in.ReusedPrecopyChunks)
-		if fault != "" {
+	handleMigrationStream(s, w, r, nodeproto.MigrationReceivePath, time.Hour, nodeproto.MigrationHeaderLimit,
+		func(in nodeproto.MigrationReceive[storage.Manifest]) nodeproto.MigrationStep { return in.Step },
+		func(ctx context.Context, scope nodeproto.Route, route Route, in nodeproto.MigrationReceive[storage.Manifest], body migrationDeadlineReader) (nodeproto.WorkerResult[rt.MigrationReceipt], string, error) {
+			var none nodeproto.WorkerResult[rt.MigrationReceipt]
+			request := in.Step.Request
+			ref, err := in.Manifest.Ref()
+			rawMember := in.Manifest.Members[storage.WorkerManifestFile]
+			warm := request.Step == rt.MigrationPrewarmTarget
+			if (!warm && request.Step != rt.MigrationPrepareTarget) || request.Hold == nil || err != nil ||
+				(len(in.ReusedRoots) > 0 || len(in.ReusedPrecopyChunks) > 0) && request.Ticket.Mode != rt.MigrationLive ||
+				warm && len(in.ReusedPrecopyChunks) > 0 ||
+				ref.BundleDigest != scope.BundleDigest || ref.ReaderID != route.Reader ||
+				!nodeproto.ValidDigest(in.WorkerManifestDigest) || rawMember.Digest != in.WorkerManifestDigest {
+				return none, nodeproto.CodeInvalid, nil
+			}
+			spec := wc.DiskClosureImport{ID: request.Ticket.ID, ClosureDigest: ref.ClosureDigest,
+				WorkerManifestDigest: in.WorkerManifestDigest, ReaderID: route.Reader}
+			if warm {
+				root, err := migrationTemplateRoot(route, request)
+				member := in.Manifest.Members[nodeproto.MigrationRootMember(root.ID)]
+				if err != nil || len(in.ReusedRoots) != 0 || len(in.Manifest.Members) != 2 ||
+					!slices.Equal(ref.DiskGenerations, []string{root.ID}) ||
+					member != (storage.Member{Bytes: root.Bytes, Digest: root.Digest}) {
+					return none, nodeproto.CodeInvalid, nil
+				}
+				spec.ID = nodeproto.MigrationWarmImportID(request.Ticket)
+				spec.GenerationIDs = ref.DiskGenerations
+			} else {
+				var details nodeproto.MigrationSourceDetails
+				if err := json.Unmarshal(request.Hold.Details, &details); err != nil || len(details.GenerationIDs) == 0 {
+					return none, nodeproto.CodeInvalid, nil
+				}
+				spec.GenerationIDs = details.GenerationIDs
+			}
+			probe, stopProbe := context.WithTimeout(ctx, time.Second)
+			stream, fault := migrationStreamManifest(probe, route, in.Manifest, in.ReusedRoots)
+			var precopyMembers map[string]string
+			if fault == "" && len(in.ReusedPrecopyChunks) > 0 {
+				precopyMembers, fault = migrationStreamPrecopy(probe, route, request.Ticket.ID, stream, in.ReusedPrecopyChunks)
+			}
 			stopProbe()
-			writeFailure(w, fault)
-			return
-		}
-	}
-	stopProbe()
-	header, total := migrationStreamHeader(stream, precopyMembers)
-	if header == nil {
-		writeFailure(w, nodeproto.CodeInvalid)
-		return
-	}
-	receipt, err := receiveMigrationStream(ctx, route, in.Step, &spec, body, header, total)
-	value, err := workerResult(receipt, err)
-	if err != nil {
-		writeFailure(w, nodeproto.FailureCode(err))
-		return
-	}
-	if len(in.ReusedRoots) > 0 && value.Fault != nil && value.Fault.Code == "E_MIGRATION_TEMPLATE_ROOT_UNAVAILABLE" {
-		writeFailure(w, nodeproto.CodeMigrationRootUnavailable)
-		return
-	}
-	if len(in.ReusedPrecopyChunks) > 0 && value.Fault != nil && value.Fault.Code == "E_MIGRATION_PRECOPY_UNAVAILABLE" {
-		writeFailure(w, nodeproto.CodeMigrationPrecopyUnavailable)
-		return
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	_ = controller.SetWriteDeadline(time.Now().Add(15 * time.Second))
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(value)
+			if fault != "" {
+				return none, fault, nil
+			}
+			header, total := migrationStreamHeader(stream, precopyMembers)
+			if header == nil {
+				return none, nodeproto.CodeInvalid, nil
+			}
+			receipt, err := receiveMigrationStream(ctx, route, in.Step, &spec, body, header, total)
+			value, err := workerResult(receipt, err)
+			if err != nil {
+				return none, "", err
+			}
+			if len(in.ReusedRoots) > 0 && value.Fault != nil && value.Fault.Code == "E_MIGRATION_TEMPLATE_ROOT_UNAVAILABLE" {
+				return none, nodeproto.CodeMigrationRootUnavailable, nil
+			}
+			if len(in.ReusedPrecopyChunks) > 0 && value.Fault != nil && value.Fault.Code == "E_MIGRATION_PRECOPY_UNAVAILABLE" {
+				return none, nodeproto.CodeMigrationPrecopyUnavailable, nil
+			}
+			return value, "", nil
+		})
 }

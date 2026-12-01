@@ -17,39 +17,36 @@ func (s *Store) RegisterRuntime(ctx context.Context, route rt.BundleRoute, endpo
 		route.BundleID == "" || endpoint == "" || !json.Valid(manifest) {
 		return fmt.Errorf("%w: runtime instance, bundle, endpoint and manifest are required", ErrInvalid)
 	}
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var mode string
-	if err := tx.QueryRowContext(ctx, `SELECT desired_mode FROM workers WHERE id=?`, route.Owner()).Scan(&mode); err != nil {
-		return notFound(err)
-	}
-	if mode == "decommissioned" {
-		return ErrMaintenance
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO runtime_bundles(id, manifest_digest, manifest_json, verification_status, security_status, created_at)
-		VALUES (?, ?, ?, 'manifest_pinned', 'unknown', ?) ON CONFLICT (id) DO NOTHING`,
-		route.BundleID, route.BundleID, string(manifest), time.Now().UnixMilli()); err != nil {
-		return uniqueConflict(err)
-	}
-	endpointKey := "worker/" + route.Owner() + "/runtime/" + route.InstanceID
-	if _, err := tx.ExecContext(ctx, `INSERT INTO runtime_instances
-		(id,lane,runtime_bundle_id,endpoint_key,status,revision,worker_id,local_instance_id,worker_endpoint_key)
-		VALUES (?, 'deep', ?, ?, 'registered', 1, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
-		route.InstanceID, route.BundleID, endpointKey, route.Owner(), route.LocalID(), endpoint); err != nil {
-		return uniqueConflict(err)
-	}
-	var bundle, existingEndpoint, owner, localID string
-	if err := tx.QueryRowContext(ctx, `SELECT runtime_bundle_id,worker_endpoint_key,worker_id,local_instance_id FROM runtime_instances WHERE id = ?`, route.InstanceID).
-		Scan(&bundle, &existingEndpoint, &owner, &localID); err != nil {
-		return err
-	}
-	if bundle != route.BundleID || existingEndpoint != endpoint || owner != route.Owner() || localID != route.LocalID() {
-		return fmt.Errorf("%w: runtime instance %q already has another Worker, Serve identity, endpoint or bundle", ErrConflict, route.InstanceID)
-	}
-	return tx.Commit()
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		var mode string
+		if err := tx.QueryRowContext(ctx, `SELECT desired_mode FROM workers WHERE id=?`, route.Owner()).Scan(&mode); err != nil {
+			return notFound(err)
+		}
+		if mode == "decommissioned" {
+			return ErrMaintenance
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO runtime_bundles(id, manifest_digest, manifest_json, verification_status, security_status, created_at)
+			VALUES (?, ?, ?, 'manifest_pinned', 'unknown', ?) ON CONFLICT (id) DO NOTHING`,
+			route.BundleID, route.BundleID, string(manifest), time.Now().UnixMilli()); err != nil {
+			return uniqueConflict(err)
+		}
+		endpointKey := "worker/" + route.Owner() + "/runtime/" + route.InstanceID
+		if _, err := tx.ExecContext(ctx, `INSERT INTO runtime_instances
+			(id,lane,runtime_bundle_id,endpoint_key,status,revision,worker_id,local_instance_id,worker_endpoint_key)
+			VALUES (?, 'deep', ?, ?, 'registered', 1, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+			route.InstanceID, route.BundleID, endpointKey, route.Owner(), route.LocalID(), endpoint); err != nil {
+			return uniqueConflict(err)
+		}
+		var bundle, existingEndpoint, owner, localID string
+		if err := tx.QueryRowContext(ctx, `SELECT runtime_bundle_id,worker_endpoint_key,worker_id,local_instance_id FROM runtime_instances WHERE id = ?`, route.InstanceID).
+			Scan(&bundle, &existingEndpoint, &owner, &localID); err != nil {
+			return err
+		}
+		if bundle != route.BundleID || existingEndpoint != endpoint || owner != route.Owner() || localID != route.LocalID() {
+			return fmt.Errorf("%w: runtime instance %q already has another Worker, Serve identity, endpoint or bundle", ErrConflict, route.InstanceID)
+		}
+		return nil
+	})
 }
 
 func (s *Store) GetRuntimeRoute(ctx context.Context, instanceID string) (rt.BundleRoute, error) {
@@ -139,7 +136,7 @@ type RuntimeProfile struct {
 }
 
 func (s *Store) ListRuntimeProfiles(ctx context.Context) ([]RuntimeProfile, error) {
-	rows, err := s.reader.QueryContext(ctx, `
+	profiles, err := queryRows(ctx, s.reader, `
 	WITH current_bindings AS (
 		SELECT b.runtime_instance_id,
 			COUNT(*) FILTER (WHERE b.power_state='running') AS running,
@@ -163,26 +160,23 @@ func (s *Store) ListRuntimeProfiles(ctx context.Context) ([]RuntimeProfile, erro
 	LEFT JOIN current_bindings c ON c.runtime_instance_id = i.id
 	LEFT JOIN bundle_refs r ON r.bundle_id = b.id
 	LEFT JOIN runtime_bundle_security s ON s.bundle_id = b.id
-	ORDER BY i.id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	profiles := []RuntimeProfile{}
-	for rows.Next() {
+	ORDER BY i.id`, func(row scanner) (RuntimeProfile, error) {
 		var profile RuntimeProfile
 		var bootProfiles string
-		if err = rows.Scan(&profile.RuntimeInstanceID, &profile.WorkerID, &profile.LocalInstanceID, &profile.RuntimeBundleID, &profile.StateReaderID,
+		if err := row.Scan(&profile.RuntimeInstanceID, &profile.WorkerID, &profile.LocalInstanceID, &profile.RuntimeBundleID, &profile.StateReaderID,
 			&profile.Status, &profile.VerificationStatus, &profile.SecurityStatus, &profile.SecurityReason, &bootProfiles,
 			&profile.RunningBindings, &profile.StandbyBindings, &profile.HibernatedBindings,
 			&profile.BundleBindingRefs, &profile.BundleSnapshotRefs, &profile.BundleStatePointRefs); err != nil {
-			return nil, err
+			return profile, err
 		}
-		if err = json.Unmarshal([]byte(bootProfiles), &profile.BootProfiles); err != nil {
-			return nil, fmt.Errorf("decode runtime bundle %s boot profiles: %w", profile.RuntimeBundleID, err)
+		if err := json.Unmarshal([]byte(bootProfiles), &profile.BootProfiles); err != nil {
+			return profile, fmt.Errorf("decode runtime bundle %s boot profiles: %w", profile.RuntimeBundleID, err)
 		}
 		profile.Capabilities = rt.FullStateCapabilities(false)
-		profiles = append(profiles, profile)
+		return profile, nil
+	})
+	if profiles == nil && err == nil {
+		profiles = []RuntimeProfile{}
 	}
-	return profiles, rows.Err()
+	return profiles, err
 }

@@ -122,37 +122,26 @@ func (a *Adapter) submitLaunch(ctx context.Context, request rt.LaunchSubmission,
 	if !system {
 		return OperationReceipt{}, rt.SystemBootUnavailable(false)
 	}
-	endpoint, handshake, err := a.connect(ctx)
-	if err != nil {
-		return OperationReceipt{}, err
-	}
-	defer endpoint.CloseIdleConnections()
-	if capability := systemBootCapability(handshake); !capability.Supported {
-		return OperationReceipt{}, &rt.CapabilityError{Capability: rt.SystemBootCapability, Status: capability}
-	}
-	if profile := request.Parameters.MemoryForkProfile; profile != "" {
-		c := kernelCowLaunch(systemBootCapability(handshake), handshake.Capabilities[rt.KernelCowLaunchCapability])
-		if profile != rt.KernelCowProfile || request.Parameters.LiveComputeGrowth {
-			return OperationReceipt{}, rt.ErrInvalid
-		}
-		if !c.Supported {
-			return OperationReceipt{}, &rt.CapabilityError{Capability: rt.KernelCowLaunchCapability, Status: c}
-		}
-	}
+	var mapErr func(error) error
 	if path == bootEnvironmentPath {
-		if err := verifyBootEnvironment(ctx, endpoint); err != nil {
-			return OperationReceipt{}, err
-		}
+		mapErr = bootEnvironmentSubmitError
 	}
-	var receipt OperationReceipt
-	if err := exchange(ctx, endpoint, http.MethodPost, path, payload, &receipt); err != nil {
+	return a.postOperation(ctx, path, json.RawMessage(payload), request.OperationID, func(endpoint *http.Client, handshake Handshake) error {
+		if capability := systemBootCapability(handshake); !capability.Supported {
+			return &rt.CapabilityError{Capability: rt.SystemBootCapability, Status: capability}
+		}
+		if profile := request.Parameters.MemoryForkProfile; profile != "" {
+			c := kernelCowLaunch(systemBootCapability(handshake), handshake.Capabilities[rt.KernelCowLaunchCapability])
+			if profile != rt.KernelCowProfile || request.Parameters.LiveComputeGrowth {
+				return rt.ErrInvalid
+			}
+			if !c.Supported {
+				return &rt.CapabilityError{Capability: rt.KernelCowLaunchCapability, Status: c}
+			}
+		}
 		if path == bootEnvironmentPath {
-			err = bootEnvironmentSubmitError(err)
+			return verifyBootEnvironment(ctx, endpoint)
 		}
-		return OperationReceipt{}, err
-	}
-	if err := validateReceipt(receipt, a.route.Bundle, request.OperationID); err != nil {
-		return OperationReceipt{}, err
-	}
-	return receipt, nil
+		return nil
+	}, mapErr, false)
 }

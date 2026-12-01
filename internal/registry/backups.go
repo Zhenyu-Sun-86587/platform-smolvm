@@ -35,21 +35,8 @@ func scanBackupRun(row scanner) (BackupRun, error) {
 }
 
 func (s *Store) Backups(ctx context.Context, policy string) ([]BackupRun, error) {
-	rows, err := s.reader.QueryContext(ctx, `SELECT `+backupRunColumns+` FROM backup_runs WHERE (?='' OR policy_id=?)
-		ORDER BY started_at DESC,id DESC`, policy, policy)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	values := []BackupRun{}
-	for rows.Next() {
-		run, err := scanBackupRun(rows)
-		if err != nil {
-			return nil, err
-		}
-		values = append(values, run)
-	}
-	return values, rows.Err()
+	return queryRows(ctx, s.reader, `SELECT `+backupRunColumns+` FROM backup_runs WHERE (?='' OR policy_id=?)
+		ORDER BY started_at DESC,id DESC`, scanBackupRun, policy, policy)
 }
 
 func (s *Store) GetBackup(ctx context.Context, id string) (BackupRun, error) {
@@ -57,34 +44,28 @@ func (s *Store) GetBackup(ctx context.Context, id string) (BackupRun, error) {
 	return run, notFound(err)
 }
 
-func (s *Store) ClaimScheduledBackup(ctx context.Context, policy, scope string, since time.Time) (BackupRun, error) {
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return BackupRun{}, err
-	}
-	defer tx.Rollback()
-	if err := checkWritable(ctx, tx); errors.Is(err, ErrMaintenance) {
-		return BackupRun{}, nil
-	} else if err != nil {
-		return BackupRun{}, err
-	}
-	run, err := scanBackupRun(tx.QueryRowContext(ctx, `SELECT `+backupRunColumns+` FROM backup_runs WHERE policy_id=? AND state='running'`, policy))
-	if err == nil {
-		return run, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return BackupRun{}, err
-	}
-	var recent bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM backup_runs b JOIN meta m ON m.id=1 AND b.control_epoch=m.control_epoch
-		WHERE b.policy_id=? AND b.started_at>?)`, policy, since.UnixMilli()).Scan(&recent); err != nil || recent {
-		return BackupRun{}, err
-	}
-	run, err = s.AcceptBackupTx(ctx, tx, policy, scope)
-	if err != nil {
-		return BackupRun{}, err
-	}
-	return run, tx.Commit()
+func (s *Store) ClaimScheduledBackup(ctx context.Context, policy, scope string, since time.Time) (run BackupRun, err error) {
+	err = s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := checkWritable(ctx, tx); errors.Is(err, ErrMaintenance) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if existing, err := scanBackupRun(tx.QueryRowContext(ctx, `SELECT `+backupRunColumns+` FROM backup_runs WHERE policy_id=? AND state='running'`, policy)); err == nil {
+			run = existing
+			return nil
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		var recent bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM backup_runs b JOIN meta m ON m.id=1 AND b.control_epoch=m.control_epoch
+			WHERE b.policy_id=? AND b.started_at>?)`, policy, since.UnixMilli()).Scan(&recent); err != nil || recent {
+			return err
+		}
+		run, err = s.AcceptBackupTx(ctx, tx, policy, scope)
+		return err
+	})
+	return run, err
 }
 
 func (s *Store) AcceptBackupTx(ctx context.Context, tx *sql.Tx, policy, scope string) (BackupRun, error) {
@@ -108,26 +89,20 @@ func (s *Store) AcceptBackupTx(ctx context.Context, tx *sql.Tx, policy, scope st
 // snapshot and artifact export. The reader sees the same committed catalog
 // while the writer transaction holds off snapshot deletion.
 func (s *Store) PinBackupCopy(ctx context.Context, run BackupRun, copyCatalog func() error) error {
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	control, err := readControl(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if control.ControlEpoch != run.ControlEpoch {
-		return ErrControlEpoch
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO snapshot_pins (snapshot_id,owner_kind,owner_id,created_at)
-		SELECT id,'backup',?,? FROM snapshots WHERE state='ready'`, run.ID, time.Now().UnixMilli()); err != nil {
-		return err
-	}
-	if err := copyCatalog(); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		control, err := readControl(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if control.ControlEpoch != run.ControlEpoch {
+			return ErrControlEpoch
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO snapshot_pins (snapshot_id,owner_kind,owner_id,created_at)
+			SELECT id,'backup',?,? FROM snapshots WHERE state='ready'`, run.ID, time.Now().UnixMilli()); err != nil {
+			return err
+		}
+		return copyCatalog()
+	})
 }
 
 func (s *Store) FinishBackup(ctx context.Context, run BackupRun, state, code string) error {
@@ -135,34 +110,25 @@ func (s *Store) FinishBackup(ctx context.Context, run BackupRun, state, code str
 		(run.State != "verified" || state != "retiring") && (run.State != "retiring" || state != "retired") {
 		return ErrInvalid
 	}
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM snapshot_pins WHERE owner_kind='backup' AND owner_id=?`, run.ID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM native_backup_selections WHERE backup_id=?`, run.ID); err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	result, err := tx.ExecContext(ctx, `UPDATE backup_runs SET state=?,failure_code=?,finished_at=COALESCE(finished_at,?) WHERE id=? AND state=?`,
-		state, nullable(code), now.UnixMilli(), run.ID, run.State)
-	if err != nil {
-		return err
-	}
-	if count, err := result.RowsAffected(); err != nil || count != 1 {
-		return ErrOperationState
-	}
-	run.State, run.FailureCode = state, code
-	if run.FinishedAt == nil {
-		run.FinishedAt = &now
-	}
-	if err := appendBackupEvent(ctx, tx, run); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM snapshot_pins WHERE owner_kind='backup' AND owner_id=?`, run.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM native_backup_selections WHERE backup_id=?`, run.ID); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		result, err := tx.ExecContext(ctx, `UPDATE backup_runs SET state=?,failure_code=?,finished_at=COALESCE(finished_at,?) WHERE id=? AND state=?`,
+			state, nullable(code), now.UnixMilli(), run.ID, run.State)
+		if err := requireOneRow(result, err, ErrOperationState); err != nil {
+			return err
+		}
+		run.State, run.FailureCode = state, code
+		if run.FinishedAt == nil {
+			run.FinishedAt = &now
+		}
+		return appendBackupEvent(ctx, tx, run)
+	})
 }
 
 func appendBackupEvent(ctx context.Context, tx *sql.Tx, run BackupRun) error {

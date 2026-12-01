@@ -108,18 +108,6 @@ func eventID(epoch string, seq int64) string {
 	return fmt.Sprintf("%s:%d", epoch, seq)
 }
 
-func (s *Store) EventWatermark(ctx context.Context) (string, error) {
-	var epoch string
-	var seq int64
-	err := s.reader.QueryRowContext(ctx, `SELECT control_epoch,
-		COALESCE((SELECT MAX(seq) FROM events WHERE control_epoch = meta.control_epoch), 0)
-		FROM meta WHERE id = 1`).Scan(&epoch, &seq)
-	if err != nil {
-		return "", err
-	}
-	return eventID(epoch, seq), nil
-}
-
 func (s *Store) Events(ctx context.Context, cursor string, limit int) ([]Event, string, error) {
 	if limit <= 0 || limit > 1000 {
 		return nil, "", fmt.Errorf("%w: event limit out of range", ErrInvalid)
@@ -194,12 +182,4 @@ func (s *Store) Events(ctx context.Context, cursor string, limit int) ([]Event, 
 		return nil, "", err
 	}
 	return events, eventID(control.ControlEpoch, seq), tx.Commit()
-}
-
-func (s *Store) PruneEvents(ctx context.Context) error {
-	now := time.Now()
-	_, err := s.writer.ExecContext(ctx, `DELETE FROM events
-		WHERE (audit = 0 AND created_at < ?) OR (audit = 1 AND created_at < ?)`,
-		now.Add(-eventRetention).UnixMilli(), now.Add(-auditRetention).UnixMilli())
-	return err
 }

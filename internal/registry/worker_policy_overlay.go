@@ -47,68 +47,58 @@ func readWorkerPolicyPlan(ctx context.Context, q queryer, binding Binding) (Work
 	return plan, true, err
 }
 
-func (s *Store) WorkerPolicyPlan(ctx context.Context, binding Binding) (WorkerPolicyOverlay, bool, error) {
+func (s *Store) WorkerPolicyPlan(ctx context.Context, binding Binding) (plan WorkerPolicyOverlay, managed bool, err error) {
 	if binding.WorkerID == "" {
 		binding.WorkerID = LocalWorkerID
 	}
-	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return WorkerPolicyOverlay{}, false, err
-	}
-	defer tx.Rollback()
-	plan, managed, err := readWorkerPolicyPlan(ctx, tx, binding)
-	if err != nil {
-		return plan, managed, err
-	}
-	return plan, managed, tx.Commit()
+	err = s.withReadTx(ctx, func(tx *sql.Tx) error {
+		plan, managed, err = readWorkerPolicyPlan(ctx, tx, binding)
+		return err
+	})
+	return plan, managed, err
 }
 
 // RecordWorkerPolicyOverlay projects the Worker's wire revision onto the
 // logical policy revision after rechecking both CAS preconditions.
-func (s *Store) RecordWorkerPolicyOverlay(ctx context.Context, plan WorkerPolicyOverlay, workerRevision int64) (LifecycleSettings, error) {
+func (s *Store) RecordWorkerPolicyOverlay(ctx context.Context, plan WorkerPolicyOverlay, workerRevision int64) (policy LifecycleSettings, err error) {
 	if workerRevision <= 0 {
 		return LifecycleSettings{}, ErrInvalid
 	}
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return LifecycleSettings{}, err
-	}
-	defer tx.Rollback()
-	binding, err := readBinding(ctx, tx, plan.BindingID)
-	if err != nil {
-		return LifecycleSettings{}, err
-	}
-	now, managed, err := readWorkerPolicyPlan(ctx, tx, binding)
-	if err != nil {
-		return LifecycleSettings{}, err
-	}
-	if !managed || now.WorkerID != plan.WorkerID || now.MachineID != plan.MachineID ||
-		now.MaintenanceRevision != plan.MaintenanceRevision || now.DesiredRevision != plan.DesiredRevision ||
-		now.Effective != plan.Effective || now.RecordedWorkerRevision > workerRevision {
-		return LifecycleSettings{}, ErrRevision
-	}
-	raw, err := json.Marshal(plan.Effective)
-	if err != nil {
-		return LifecycleSettings{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO worker_policy_overlays VALUES(?,?,?,?,?,?)
-		ON CONFLICT(binding_id) DO UPDATE SET maintenance_revision=excluded.maintenance_revision,
-		desired_revision=excluded.desired_revision,worker_revision=excluded.worker_revision,effective_json=excluded.effective_json`,
-		plan.BindingID, plan.WorkerID, plan.MaintenanceRevision, plan.DesiredRevision, workerRevision, string(raw)); err != nil {
-		return LifecycleSettings{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE machine_lifecycle_policies SET applied_revision=?,applied_json=?,last_error=NULL WHERE machine_id=?`,
-		plan.DesiredRevision, string(raw), plan.MachineID); err != nil {
-		return LifecycleSettings{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE lifecycle_policy_application_targets SET state='applied'
-		WHERE state='pending' AND machine_id=? AND binding_id=? AND policy_revision=?`,
-		plan.MachineID, plan.BindingID, plan.DesiredRevision); err != nil {
-		return LifecycleSettings{}, err
-	}
-	policy, err := readPolicy(ctx, tx, plan.MachineID)
-	if err != nil {
-		return LifecycleSettings{}, err
-	}
-	return policy, tx.Commit()
+	err = s.withTx(ctx, func(tx *sql.Tx) error {
+		binding, err := readBinding(ctx, tx, plan.BindingID)
+		if err != nil {
+			return err
+		}
+		now, managed, err := readWorkerPolicyPlan(ctx, tx, binding)
+		if err != nil {
+			return err
+		}
+		if !managed || now.WorkerID != plan.WorkerID || now.MachineID != plan.MachineID ||
+			now.MaintenanceRevision != plan.MaintenanceRevision || now.DesiredRevision != plan.DesiredRevision ||
+			now.Effective != plan.Effective || now.RecordedWorkerRevision > workerRevision {
+			return ErrRevision
+		}
+		raw, err := json.Marshal(plan.Effective)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO worker_policy_overlays VALUES(?,?,?,?,?,?)
+			ON CONFLICT(binding_id) DO UPDATE SET maintenance_revision=excluded.maintenance_revision,
+			desired_revision=excluded.desired_revision,worker_revision=excluded.worker_revision,effective_json=excluded.effective_json`,
+			plan.BindingID, plan.WorkerID, plan.MaintenanceRevision, plan.DesiredRevision, workerRevision, string(raw)); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE machine_lifecycle_policies SET applied_revision=?,applied_json=?,last_error=NULL WHERE machine_id=?`,
+			plan.DesiredRevision, string(raw), plan.MachineID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE lifecycle_policy_application_targets SET state='applied'
+			WHERE state='pending' AND machine_id=? AND binding_id=? AND policy_revision=?`,
+			plan.MachineID, plan.BindingID, plan.DesiredRevision); err != nil {
+			return err
+		}
+		policy, err = readPolicy(ctx, tx, plan.MachineID)
+		return err
+	})
+	return policy, err
 }

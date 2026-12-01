@@ -4,14 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
 	"io"
 	"net/http"
 	"strconv"
-	"sync/atomic"
 	"time"
 
 	"sandbox-platform/internal/nodeproto"
@@ -68,34 +66,16 @@ func backupStream[T any](ctx context.Context, a *Adapter, path string, in T) (_ 
 	if err != nil {
 		return nil, 0, "", err
 	}
-	raw, err := json.Marshal(nodeproto.Envelope[T]{Protocol: nodeproto.Version, Authority: a.client.authority, Node: node, Route: a.scope, Request: in})
+	raw, err := marshalEnvelope(a.client, node, a.scope, in, 0)
 	if err != nil {
 		return nil, 0, "", err
 	}
-	var sending atomic.Bool
-	req, err := http.NewRequestWithContext(tracePeer(ctx, cancel, &sending), http.MethodPost, a.client.endpoint+path, bytes.NewReader(raw))
+	uncertain := path == nodeproto.BackupManifestPath || path == nodeproto.MigrationManifestPath
+	r, err := a.client.postStream(ctx, cancel, path, "application/json", bytes.NewReader(raw), check, uncertain, false)
 	if err != nil {
 		return nil, 0, "", err
-	}
-	req.GetBody = nil
-	req.Header.Set("Content-Type", "application/json")
-	r, err := a.client.stream.Do(req)
-	if err != nil {
-		return nil, 0, "", transportError((path == nodeproto.BackupManifestPath || path == nodeproto.MigrationManifestPath) && sending.Load())
-	}
-	if r.TLS == nil || nodeproto.PeerDeadline(r.TLS.VerifiedChains).IsZero() {
-		r.Body.Close()
-		return nil, 0, "", &nodeproto.Failure{Code: nodeproto.CodeAuthority}
 	}
 	expiry := nodeproto.PeerDeadline(r.TLS.VerifiedChains)
-	if r.StatusCode != http.StatusOK {
-		defer r.Body.Close()
-		var failure nodeproto.Failure
-		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&failure) == nil && failure.Code != "" {
-			return nil, 0, "", &failure
-		}
-		return nil, 0, "", &nodeproto.Failure{Code: nodeproto.CodeUnavailable}
-	}
 	size, err := strconv.ParseInt(r.Header.Get(nodeproto.BackupSizeHeader), 10, 64)
 	if r.Header.Get("Content-Type") != "application/octet-stream" || err != nil || size < 0 {
 		r.Body.Close()

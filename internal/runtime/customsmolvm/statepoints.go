@@ -2,8 +2,6 @@ package customsmolvm
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"net/http"
 
 	rt "sandbox-platform/internal/runtime"
@@ -31,30 +29,16 @@ func (a *Adapter) StatePointCapability(ctx context.Context, kind string) (rt.Cap
 }
 
 func (a *Adapter) SubmitStatePoint(ctx context.Context, request rt.StatePointSubmission) (rt.OperationReceipt, error) {
-	var result rt.OperationReceipt
 	if !rt.ManagedStatePoint(request.Kind) || !identifier.MatchString(request.OperationID) ||
 		!validDigest(request.RequestDigest) || !identifier.MatchString(request.Parameters.CaptureID) ||
 		!identifier.MatchString(request.Expected.InstanceID) || request.Expected.ExecutionEpoch < 0 ||
 		(request.Kind == rt.VMRestore) != (request.Expected.IncarnationID == nil) {
-		return result, rt.ErrInvalid
+		return rt.OperationReceipt{}, rt.ErrInvalid
 	}
-	data, err := json.Marshal(request)
-	if err != nil {
-		return result, err
-	}
-	endpoint, handshake, err := a.connect(ctx)
-	if err != nil {
-		return result, err
-	}
-	defer endpoint.CloseIdleConnections()
-	if capability := statePointCapability(handshake, request.Kind); !capability.Supported {
-		return result, &rt.CapabilityError{Capability: rt.FullStateOperationCapability(request.Kind), Status: capability}
-	}
-	if err := exchange(ctx, endpoint, http.MethodPost, extensionPath+"/operations", data, &result); err != nil {
-		return result, err
-	}
-	if err := validateReceipt(result, a.route.Bundle, request.OperationID); err != nil {
-		return result, fmt.Errorf("%w: %v", rt.ErrUncertain, err)
-	}
-	return result, nil
+	return a.postOperation(ctx, extensionPath+"/operations", request, request.OperationID, func(_ *http.Client, h Handshake) error {
+		if capability := statePointCapability(h, request.Kind); !capability.Supported {
+			return &rt.CapabilityError{Capability: rt.FullStateOperationCapability(request.Kind), Status: capability}
+		}
+		return nil
+	}, nil, true)
 }

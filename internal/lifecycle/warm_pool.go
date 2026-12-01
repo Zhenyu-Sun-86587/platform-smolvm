@@ -206,7 +206,7 @@ cat /etc/machine-id`}, TimeoutSeconds: 10})
 			}
 			request := rt.NativeSubmission{OperationID: launch.OperationID + "-standby", Expected: ref,
 				Kind: rt.Standby, Parameters: rt.NativeParameters{Mode: "managed"}}
-			request.RequestDigest = fmt.Sprintf("sha256:%x", sha256.Sum256(JSON(request)))
+			request.RequestDigest = sha256JSON(request)
 			_, err = launcher.SubmitNative(ctx, request)
 			return err
 		}
@@ -386,10 +386,8 @@ func (j *Job) driveWarmCreate(ctx context.Context, launcher rt.NativeLauncher) e
 	if err != nil {
 		return err
 	}
-	if receipt.OperationID != fork.OperationID || receipt.Kind != fork.Kind || receipt.RequestDigest != fork.RequestDigest ||
-		receipt.RouteID != "deep" || receipt.BundleDigest != j.Binding.RuntimeBundleID || receipt.InstanceID != fork.Expected.InstanceID ||
-		receipt.ExpectedExecutionEpoch != fork.Expected.ExecutionEpoch || receipt.ExpectedIncarnationID == nil ||
-		*receipt.ExpectedIncarnationID != fork.Expected.IncarnationID || receipt.Fork == nil {
+	if !receiptMatches(receipt, fork.OperationID, fork.Kind, fork.RequestDigest, j.Binding.RuntimeBundleID,
+		fork.Expected.InstanceID, fork.Expected.ExecutionEpoch, &fork.Expected.IncarnationID) || receipt.Fork == nil {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "warm Create Fork receipt differs from its intent"})
 	}
 	if receipt.Phase == "NEW" {
@@ -450,22 +448,24 @@ printf '%s\n' "$id"`, "sandbox-warm-identity", intent.GoldenIdentity}, TimeoutSe
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "warm Create could not verify fresh Guest identity"})
 	}
 	identityElapsed := time.Since(identityStarted)
-	observation := nativeObservation(j.Binding, ref, registry.PowerRunning, j.Binding.RuntimeBundleID+"/"+inv.Inventory.Protocol)
+	observation := runningNativeObservation(j.Binding, ref, inv)
 	observation.Native.VerifiedLaunch = true
 	observation.Native.StopBarrier = &inv.Inventory.StopBarrier
 	observation.Native.ForkCapabilities = observedForkCapabilities(inv)
 	observation.Native.ForkStorage = inv.ForkStorage()
-	observation.RuntimeIdentity = JSON(rt.Identity{BootID: JSON(inv.Execution.HostBootID), PID: JSON(inv.Execution.PID), StartTime: JSON(inv.Execution.PIDStartTime)})
 	observation.GuestManagementStatus = "ready"
 	return j.Done(ctx, registry.TransitionRequest{Observation: &observation, Effect: registry.EffectApplied, PromoteBinding: true,
-		Apply: func(ctx context.Context, tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation='' WHERE name=? AND claimed_operation=?`, intent.Name, j.Op.ID)
-			return err
-		},
-		DesiredPower: "running", Result: JSON(map[string]any{"machine_id": j.Op.MachineID, "boot_mode": rt.BootSystem,
-			"execution_epoch": ref.ExecutionEpoch, "launch_path": "warm_pool",
+		Apply: j.releaseWarmSlot(intent.Name), DesiredPower: "running", Result: JSON(map[string]any{"machine_id": j.Op.MachineID,
+			"boot_mode": rt.BootSystem, "execution_epoch": ref.ExecutionEpoch, "launch_path": "warm_pool",
 			"selected_memory_fork_backend": receipt.Fork.SelectedMemoryForkBackend,
 			"warm_guest_identity_ms":       float64(identityElapsed.Microseconds()) / 1000})})
+}
+
+func (j *Job) releaseWarmSlot(name string) func(context.Context, *sql.Tx) error {
+	return func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation='' WHERE name=? AND claimed_operation=?`, name, j.Op.ID)
+		return err
+	}
 }
 
 func (j *Job) fallbackWarmCreate(ctx context.Context, launcher rt.NativeLauncher) error {
@@ -477,11 +477,6 @@ func (j *Job) fallbackWarmCreate(ctx context.Context, launcher rt.NativeLauncher
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "warm Create target is no longer the original empty slot"})
 	}
 	name := j.Intent.WarmFork.Name
-	j.Intent.WarmFork = nil
-	j.Intent.WarmBypassed = true
-	j.Written = false
-	return j.StageApply(ctx, "warm_fallback", "running", func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation='' WHERE name=? AND claimed_operation=?`, name, j.Op.ID)
-		return err
-	})
+	j.Intent.WarmFork, j.Intent.WarmBypassed, j.Written = nil, true, false
+	return j.StageApply(ctx, "warm_fallback", "running", j.releaseWarmSlot(name))
 }

@@ -233,7 +233,7 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 				args["first_launch"] = plan
 			}
 		}
-		a, _, err := e.registerConnection(ctx, b, id, p.ID, scope, wakeKind)
+		a, err := e.registerConnection(ctx, b, id, p.ID, scope, wakeKind)
 		if errors.Is(err, registry.ErrGeneration) {
 			// The other access may have projected the same restore first.
 			// Recheck the original binding and admit against its latest epoch.
@@ -398,24 +398,18 @@ func (e *Engine) projectAutoPower(ctx context.Context, b registry.Binding, adapt
 		if err != nil {
 			return err
 		}
-		vm := inv.Execution
-		if vm.ExecutionRef != current || vm.BundleDigest != b.RuntimeBundleID || vm.Phase != "registered" || vm.PIDStartTime <= 0 || vm.PID <= 0 || vm.HostBootID == "" || inv.Inventory.SourceDisposition != "RUNNING" {
+		if !validRunningInventory(inv, current, b.RuntimeBundleID) {
 			return registry.ErrStaleObservation
 		}
+		x := runningNativeObservation(b, current, inv)
 		if current == b.ExecutionRef() {
 			if !inv.ManagedStandby() {
 				return registry.ErrStaleObservation
 			}
-			x := nativeObservation(b, current, registry.PowerRunning, b.RuntimeBundleID+"/"+inv.Inventory.Protocol)
-			x.RuntimeIdentity = JSON(rt.Identity{BootID: JSON(vm.HostBootID), PID: JSON(vm.PID), StartTime: JSON(vm.PIDStartTime)})
-			x.Native.ForkCapabilities = observedForkCapabilities(inv)
-			x.Native.ForkStorage = inv.ForkStorage()
 			return e.DB.ObserveOwnedMachine(ctx, b.ID, owner, x)
 		}
-		// A concurrent access can journal a newer authorization decision.
-		// The registered VMM identifies the actual launch or restore receipt.
-		if vm.LastOperationID != "" {
-			operation = vm.LastOperationID
+		if inv.Execution.LastOperationID != "" {
+			operation = inv.Execution.LastOperationID
 		}
 		if operation == "" {
 			return registry.ErrStaleObservation
@@ -429,17 +423,9 @@ func (e *Engine) projectAutoPower(ctx context.Context, b registry.Binding, adapt
 			(op.Kind != "launch" && (op.StatePoint == nil || op.StatePoint.ActivationDecision != "commit" || op.StatePoint.Stage != "released")) {
 			return registry.ErrStaleObservation
 		}
-		profile := ""
-		if inv.ManagedStandby() {
-			profile = b.RuntimeBundleID + "/" + inv.Inventory.Protocol
-		}
-		x := nativeObservation(b, current, registry.PowerRunning, profile)
 		x.Native.VerifiedLaunch = op.Kind == "launch"
 		x.Native.VerifiedRestore = !x.Native.VerifiedLaunch
 		x.Native.StopBarrier = &inv.Inventory.StopBarrier
-		x.Native.ForkCapabilities = observedForkCapabilities(inv)
-		x.Native.ForkStorage = inv.ForkStorage()
-		x.RuntimeIdentity = JSON(rt.Identity{BootID: JSON(vm.HostBootID), PID: JSON(vm.PID), StartTime: JSON(vm.PIDStartTime)})
 		return e.DB.ObserveOwnedMachine(ctx, b.ID, owner, x)
 	}
 	return nil
@@ -485,12 +471,9 @@ func (e *Engine) projectPressureStop(ctx context.Context, b registry.Binding, ad
 	if target.IncarnationID != nil || target.InstanceID != source.InstanceID || target.ExecutionEpoch != source.ExecutionEpoch {
 		return registry.ErrStaleObservation
 	}
-	x := nativeObservation(b, source, registry.PowerStopped, "")
+	x := stoppedNativeObservation(b, source)
 	x.ExpectedPowerState = b.PowerState
 	x.Native.VerifiedStop, x.Native.PressureEvicted = true, true
-	x.RuntimeIdentity = nil
-	x.Ports = JSON([]rt.Port{})
-	x.GuestManagementEvidence = JSON(map[string]any{})
 	x.StateReason = JSON(registry.ReasonOOMPressureEvicted)
 	return e.DB.ObserveOwnedMachine(ctx, b.ID, owner, x)
 }

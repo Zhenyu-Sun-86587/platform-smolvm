@@ -2,7 +2,6 @@ package nodegateway
 
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"io"
 	"log"
@@ -173,87 +172,28 @@ func (s *Server) migrationPrecopyRound(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) migrationPrecopyReceive(w http.ResponseWriter, r *http.Request) {
-	if r.URL.RawQuery != "" || r.Header.Get("Content-Type") != "application/octet-stream" {
-		writeFailure(w, nodeproto.CodeInvalid)
-		return
-	}
-	if !takeSlot(s.storage) {
-		writeFailure(w, nodeproto.CodeBusy)
-		return
-	}
-	defer func() { <-s.storage }()
-
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
-	defer cancel()
-	controller := http.NewResponseController(w)
-	body := migrationDeadlineReader{ctx: ctx, controller: controller, body: r.Body}
-
-	var prefix [4]byte
-	if _, err := io.ReadFull(body, prefix[:]); err != nil {
-		writeFailure(w, nodeproto.CodeInvalid)
-		return
-	}
-	n := binary.BigEndian.Uint32(prefix[:])
-	if n == 0 || n > nodeproto.ControlRequestLimit {
-		writeFailure(w, nodeproto.CodeInvalid)
-		return
-	}
-	raw := make([]byte, n)
-	if _, err := io.ReadFull(body, raw); err != nil {
-		writeFailure(w, nodeproto.CodeInvalid)
-		return
-	}
-	var env nodeproto.Envelope[nodeproto.MigrationStep]
-	if err := json.Unmarshal(raw, &env); err != nil {
-		writeFailure(w, nodeproto.CodeInvalid)
-		return
-	}
-	in := env.Request
-	route, err := s.checkScope(nodeproto.MigrationPrecopyReceivePath, env.Protocol, env.Authority, env.Node, env.Route, true)
-	if err == nil {
-		err = s.migrationScope(env.Route, route, in)
-	}
-	if err != nil {
-		writeFailure(w, nodeproto.FailureCode(err))
-		return
-	}
-	if in.Request.Step != rt.MigrationPreflightTarget ||
-		in.Request.Ticket.Mode != rt.MigrationLive ||
-		in.Request.Decision != nil {
-		writeFailure(w, nodeproto.CodeInvalid)
-		return
-	}
-	bundle, err := route.LoadManifest()
-	if err != nil {
-		writeFailure(w, nodeproto.FailureCode(err))
-		return
-	}
-
-	summary, err := receiveMigrationPipe(ctx, body, func(sink *os.File) (nodeproto.MigrationPrecopyRoundSummary, error) {
-		rawOut, err := route.Worker.ReceiveMigrationPrecopy(ctx, migrationWorkerRequest{
-			MigrationStep:  in,
-			BundleManifest: bundle,
-		}, sink, in.Request.Ticket.ID)
-		var summary nodeproto.MigrationPrecopyRoundSummary
-		if err == nil {
-			if uErr := json.Unmarshal(rawOut, &summary); uErr != nil {
-				err = rt.ErrConflict
+	handleMigrationStream(s, w, r, nodeproto.MigrationPrecopyReceivePath, 2*time.Minute, nodeproto.ControlRequestLimit,
+		func(in nodeproto.MigrationStep) nodeproto.MigrationStep { return in },
+		func(ctx context.Context, _ nodeproto.Route, route Route, in nodeproto.MigrationStep, body migrationDeadlineReader) (nodeproto.WorkerResult[nodeproto.MigrationPrecopyRoundSummary], string, error) {
+			var none nodeproto.WorkerResult[nodeproto.MigrationPrecopyRoundSummary]
+			if in.Request.Step != rt.MigrationPreflightTarget || in.Request.Ticket.Mode != rt.MigrationLive || in.Request.Decision != nil {
+				return none, nodeproto.CodeInvalid, nil
 			}
-		}
-		return summary, err
-	}, func(local io.Writer, body io.Reader) {
-		_, _ = io.Copy(local, body)
-	})
-
-	value, err := workerResult(summary, err)
-	if err != nil {
-		writeFailure(w, nodeproto.FailureCode(err))
-		return
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	_ = controller.SetWriteDeadline(time.Now().Add(15 * time.Second))
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(value)
+			bundle, err := route.LoadManifest()
+			if err != nil {
+				return none, "", err
+			}
+			summary, err := receiveMigrationPipe(ctx, body, func(sink *os.File) (nodeproto.MigrationPrecopyRoundSummary, error) {
+				rawOut, err := route.Worker.ReceiveMigrationPrecopy(ctx, migrationWorkerRequest{
+					MigrationStep: in, BundleManifest: bundle,
+				}, sink, in.Request.Ticket.ID)
+				var summary nodeproto.MigrationPrecopyRoundSummary
+				if err == nil && json.Unmarshal(rawOut, &summary) != nil {
+					err = rt.ErrConflict
+				}
+				return summary, err
+			}, func(local io.Writer, body io.Reader) { _, _ = io.Copy(local, body) })
+			value, err := workerResult(summary, err)
+			return value, "", err
+		})
 }

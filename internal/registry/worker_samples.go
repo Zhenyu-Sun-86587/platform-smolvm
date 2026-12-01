@@ -56,6 +56,21 @@ func workerGeneration(ctx context.Context, q queryer, worker, epoch string) (uin
 	return generation, notFound(err)
 }
 
+func validateWorkerSampleAuthority(ctx context.Context, tx *sql.Tx, sample placement.Sample) (uint64, error) {
+	control, err := readControl(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	generation, err := workerGeneration(ctx, tx, sample.WorkerID, control.ControlEpoch)
+	if err != nil {
+		return 0, err
+	}
+	if sample.ControlEpoch != control.ControlEpoch || sample.EnrollmentGeneration != generation {
+		return 0, fmt.Errorf("%w: budget authority is stale", ErrConflict)
+	}
+	return generation, nil
+}
+
 // RecordWorkerSample stores one authenticated on-demand resource budget.
 // An obsolete session may not replace the latest reconciled one, and a new
 // host, broker, or gateway session invalidates prior admission watermarks.
@@ -63,118 +78,104 @@ func (s *Store) RecordWorkerSample(ctx context.Context, sample placement.Sample,
 	if err := sample.Validate(query, time.Now()); err != nil {
 		return fmt.Errorf("%w: %s", ErrInvalid, err)
 	}
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	control, err := readControl(ctx, tx)
-	if err != nil {
-		return err
-	}
-	generation, err := workerGeneration(ctx, tx, sample.WorkerID, control.ControlEpoch)
-	if err != nil {
-		return err
-	}
-	if sample.ControlEpoch != control.ControlEpoch || sample.EnrollmentGeneration != generation {
-		return fmt.Errorf("%w: budget authority is stale", ErrConflict)
-	}
-	var observedSession string
-	err = tx.QueryRowContext(ctx, `SELECT observed_node_session FROM worker_node_journals WHERE worker_id=?`, sample.WorkerID).
-		Scan(&observedSession)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if observedSession != "" && observedSession != sample.Session.NodeSessionID {
-		return fmt.Errorf("%w: Worker sample does not match the last authenticated handshake", ErrStaleObservation)
-	}
-	var mode, observed string
-	if err := tx.QueryRowContext(ctx, `SELECT desired_mode, observed_status FROM workers WHERE id=?`, sample.WorkerID).
-		Scan(&mode, &observed); err != nil {
-		return notFound(err)
-	}
-	if observed == "identity_conflict" {
-		return ErrWorkerIdentityConflict
-	}
-	if mode == "decommissioned" {
-		return fmt.Errorf("%w: Worker is outside the current authority", ErrConflict)
-	}
-	prior, err := readWorkerSample(ctx, tx, sample.WorkerID)
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return err
-	}
-	same := err == nil && prior.ControlEpoch == sample.ControlEpoch &&
-		prior.EnrollmentGeneration == generation && prior.Session == sample.Session
-	if err == nil && (!query.StartedAt.After(prior.queryStartedAt) || sample.QueryNonce == prior.QueryNonce) {
-		return fmt.Errorf("%w: older or replayed Worker budget query", ErrStaleObservation)
-	}
-	key := []any{sample.WorkerID, sample.ControlEpoch, generation, sample.Session.HostBootID, sample.Session.BrokerSessionID, sample.Session.NodeSessionID}
-	if same {
-		if sample.Sequence <= prior.Sequence {
-			return fmt.Errorf("%w: replayed Worker budget", ErrStaleObservation)
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE worker_sample_sessions SET latest_sequence=?
-			WHERE worker_id=? AND control_epoch=? AND enrollment_generation=? AND host_boot_id=? AND broker_session_id=? AND node_session_id=?`,
-			append([]any{sample.Sequence}, key...)...); err != nil {
-			return err
-		}
-	} else {
-		result, err := tx.ExecContext(ctx, `INSERT INTO worker_sample_sessions VALUES (?,?,?,?,?,?,?)
-			ON CONFLICT DO NOTHING`, append(key, sample.Sequence)...)
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		generation, err := validateWorkerSampleAuthority(ctx, tx, sample)
 		if err != nil {
 			return err
 		}
-		count, err := result.RowsAffected()
+		var observedSession string
+		err = tx.QueryRowContext(ctx, `SELECT observed_node_session FROM worker_node_journals WHERE worker_id=?`, sample.WorkerID).
+			Scan(&observedSession)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if observedSession != "" && observedSession != sample.Session.NodeSessionID {
+			return fmt.Errorf("%w: Worker sample does not match the last authenticated handshake", ErrStaleObservation)
+		}
+		var mode, observed string
+		if err := tx.QueryRowContext(ctx, `SELECT desired_mode, observed_status FROM workers WHERE id=?`, sample.WorkerID).
+			Scan(&mode, &observed); err != nil {
+			return notFound(err)
+		}
+		if observed == "identity_conflict" {
+			return ErrWorkerIdentityConflict
+		}
+		if mode == "decommissioned" {
+			return fmt.Errorf("%w: Worker is outside the current authority", ErrConflict)
+		}
+		prior, err := readWorkerSample(ctx, tx, sample.WorkerID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		same := err == nil && prior.ControlEpoch == sample.ControlEpoch &&
+			prior.EnrollmentGeneration == generation && prior.Session == sample.Session
+		if err == nil && (!query.StartedAt.After(prior.queryStartedAt) || sample.QueryNonce == prior.QueryNonce) {
+			return fmt.Errorf("%w: older or replayed Worker budget query", ErrStaleObservation)
+		}
+		key := []any{sample.WorkerID, sample.ControlEpoch, generation, sample.Session.HostBootID, sample.Session.BrokerSessionID, sample.Session.NodeSessionID}
+		if same {
+			if sample.Sequence <= prior.Sequence {
+				return fmt.Errorf("%w: replayed Worker budget", ErrStaleObservation)
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE worker_sample_sessions SET latest_sequence=?
+				WHERE worker_id=? AND control_epoch=? AND enrollment_generation=? AND host_boot_id=? AND broker_session_id=? AND node_session_id=?`,
+				append([]any{sample.Sequence}, key...)...); err != nil {
+				return err
+			}
+		} else {
+			result, err := tx.ExecContext(ctx, `INSERT INTO worker_sample_sessions VALUES (?,?,?,?,?,?,?)
+				ON CONFLICT DO NOTHING`, append(key, sample.Sequence)...)
+			if err != nil {
+				return err
+			}
+			count, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if count != 1 {
+				return rejectRetiredWorkerSample(ctx, tx, sample, query, prior)
+			}
+			if !sample.Reconciled {
+				return fmt.Errorf("%w: new Worker session requires reconciliation", ErrStaleObservation)
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE worker_access_wake_holds SET phase='unknown',covered_sequence=NULL
+				WHERE worker_id=? AND phase='covered'`, sample.WorkerID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE placement_reservations SET phase='unknown', covered_sequence=NULL,
+				admitted_generation=NULL, admitted_host_boot_id=NULL, admitted_broker_session_id=NULL,
+				admitted_node_session_id=NULL, admitted_through_sequence=NULL, admitted_receipt_id=NULL, updated_at=?
+				WHERE worker_id=? AND phase IN ('dispatch_started','admitted','covered')`, time.Now().UnixMilli(), sample.WorkerID); err != nil {
+				return err
+			}
+		}
+		if !sample.Reconciled && !oneOf(observed, "ready", "degraded") {
+			return fmt.Errorf("%w: Worker must reconcile before becoming ready", ErrStaleObservation)
+		}
+
+		raw, err := json.Marshal(sample)
 		if err != nil {
 			return err
 		}
-		if count != 1 {
-			return rejectRetiredWorkerSample(ctx, tx, sample, query, prior)
-		}
-		if !sample.Reconciled {
-			return fmt.Errorf("%w: new Worker session requires reconciliation", ErrStaleObservation)
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE worker_access_wake_holds SET phase='unknown',covered_sequence=NULL
-			WHERE worker_id=? AND phase='covered'`, sample.WorkerID); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO worker_samples VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+			ON CONFLICT(worker_id) DO UPDATE SET control_epoch=excluded.control_epoch,
+			enrollment_generation=excluded.enrollment_generation, host_boot_id=excluded.host_boot_id,
+			broker_session_id=excluded.broker_session_id, node_session_id=excluded.node_session_id,
+			sequence=excluded.sequence, query_nonce=excluded.query_nonce, query_started_at=excluded.query_started_at,
+			received_at=excluded.received_at, oldest_sample_at=excluded.oldest_sample_at, report_json=excluded.report_json`,
+			sample.WorkerID, sample.ControlEpoch, generation, sample.Session.HostBootID, sample.Session.BrokerSessionID,
+			sample.Session.NodeSessionID, sample.Sequence, sample.QueryNonce, query.StartedAt.UnixNano(),
+			query.CompletedAt.UnixMilli(), query.StartedAt.Add(-sample.SampleAge).UnixMilli(), string(raw)); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE placement_reservations SET phase='unknown', covered_sequence=NULL,
-			admitted_generation=NULL, admitted_host_boot_id=NULL, admitted_broker_session_id=NULL,
-			admitted_node_session_id=NULL, admitted_through_sequence=NULL, admitted_receipt_id=NULL, updated_at=?
-			WHERE worker_id=? AND phase IN ('dispatch_started','admitted','covered')`, time.Now().UnixMilli(), sample.WorkerID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE workers SET observed_status='ready' WHERE id=?`, sample.WorkerID); err != nil {
 			return err
 		}
-	}
-	if !sample.Reconciled && !oneOf(observed, "ready", "degraded") {
-		return fmt.Errorf("%w: Worker must reconcile before becoming ready", ErrStaleObservation)
-	}
-
-	raw, err := json.Marshal(sample)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO worker_samples VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(worker_id) DO UPDATE SET control_epoch=excluded.control_epoch,
-		enrollment_generation=excluded.enrollment_generation, host_boot_id=excluded.host_boot_id,
-		broker_session_id=excluded.broker_session_id, node_session_id=excluded.node_session_id,
-		sequence=excluded.sequence, query_nonce=excluded.query_nonce, query_started_at=excluded.query_started_at,
-		received_at=excluded.received_at, oldest_sample_at=excluded.oldest_sample_at, report_json=excluded.report_json`,
-		sample.WorkerID, sample.ControlEpoch, generation, sample.Session.HostBootID, sample.Session.BrokerSessionID,
-		sample.Session.NodeSessionID, sample.Sequence, sample.QueryNonce, query.StartedAt.UnixNano(),
-		query.CompletedAt.UnixMilli(), query.StartedAt.Add(-sample.SampleAge).UnixMilli(), string(raw)); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE workers SET observed_status='ready' WHERE id=?`, sample.WorkerID); err != nil {
-		return err
-	}
-	if err := releaseRetiredExecutionReservations(ctx, tx, sample.WorkerID); err != nil {
-		return err
-	}
-	if err := coverReservations(ctx, tx, sample); err != nil {
-		return err
-	}
-	return tx.Commit()
+		if err := releaseRetiredExecutionReservations(ctx, tx, sample.WorkerID); err != nil {
+			return err
+		}
+		return coverReservations(ctx, tx, sample)
+	})
 }
 
 // CheckWorkerSampleSession can fence a retired, responding Node before
@@ -184,47 +185,37 @@ func (s *Store) CheckWorkerSampleSession(ctx context.Context, sample placement.S
 	if err := sample.Validate(query, time.Now()); err != nil {
 		return fmt.Errorf("%w: %s", ErrInvalid, err)
 	}
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	control, err := readControl(ctx, tx)
-	if err != nil {
-		return err
-	}
-	generation, err := workerGeneration(ctx, tx, sample.WorkerID, control.ControlEpoch)
-	if err != nil {
-		return err
-	}
-	if sample.ControlEpoch != control.ControlEpoch || sample.EnrollmentGeneration != generation {
-		return fmt.Errorf("%w: budget authority is stale", ErrConflict)
-	}
-	if err := checkWorkerEntrance(ctx, tx, sample.WorkerID, "admission"); err != nil {
-		return err
-	}
-	prior, err := readWorkerSample(ctx, tx, sample.WorkerID)
-	if errors.Is(err, ErrNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if prior.ControlEpoch == sample.ControlEpoch && prior.EnrollmentGeneration == generation && prior.Session == sample.Session {
-		return nil
-	}
-	var retired bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_sample_sessions
-		WHERE worker_id=? AND control_epoch=? AND enrollment_generation=?
-		AND host_boot_id=? AND broker_session_id=? AND node_session_id=?)`,
-		sample.WorkerID, sample.ControlEpoch, generation, sample.Session.HostBootID,
-		sample.Session.BrokerSessionID, sample.Session.NodeSessionID).Scan(&retired); err != nil {
-		return err
-	}
-	if !retired {
-		return nil
-	}
-	return rejectRetiredWorkerSample(ctx, tx, sample, query, prior)
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		generation, err := validateWorkerSampleAuthority(ctx, tx, sample)
+		if err != nil {
+			return err
+		}
+		if err := checkWorkerEntrance(ctx, tx, sample.WorkerID, "admission"); err != nil {
+			return err
+		}
+		prior, err := readWorkerSample(ctx, tx, sample.WorkerID)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if prior.ControlEpoch == sample.ControlEpoch && prior.EnrollmentGeneration == generation && prior.Session == sample.Session {
+			return nil
+		}
+		var retired bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_sample_sessions
+			WHERE worker_id=? AND control_epoch=? AND enrollment_generation=?
+			AND host_boot_id=? AND broker_session_id=? AND node_session_id=?)`,
+			sample.WorkerID, sample.ControlEpoch, generation, sample.Session.HostBootID,
+			sample.Session.BrokerSessionID, sample.Session.NodeSessionID).Scan(&retired); err != nil {
+			return err
+		}
+		if !retired {
+			return nil
+		}
+		return rejectRetiredWorkerSample(ctx, tx, sample, query, prior)
+	})
 }
 
 func rejectRetiredWorkerSample(ctx context.Context, tx *sql.Tx, sample placement.Sample, query placement.Query, prior workerSample) error {

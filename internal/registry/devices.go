@@ -48,7 +48,6 @@ const (
 	DeviceDenied    = "denied"
 	DeviceCancelled = "cancelled"
 	DeviceExpired   = "expired"
-	DeviceConsumed  = "consumed"
 )
 
 type rowQueryer interface {

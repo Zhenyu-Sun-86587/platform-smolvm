@@ -174,23 +174,17 @@ func (s *Server) upgradeDesktop(ctx context.Context, id string, binding registry
 	if binding.PowerState == registry.PowerHibernated || binding.PowerState == registry.PowerStopped {
 		return desktopEnded()
 	}
-	tx, err := s.DB.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := desktopValid(ctx, tx, id); err != nil {
-		return err
-	}
-	var controlEpoch string
-	if err := tx.QueryRowContext(ctx, "SELECT control_epoch FROM desktop_sessions WHERE id=?", id).Scan(&controlEpoch); err != nil {
-		return err
-	}
-	ttl := int64((time.Until(session.Expires) + time.Second - 1) / time.Second)
-	if err := s.createDesktopIntent(ctx, tx, session, binding, controlEpoch, ttl, true); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := desktopValid(ctx, tx, id); err != nil {
+			return err
+		}
+		var controlEpoch string
+		if err := tx.QueryRowContext(ctx, "SELECT control_epoch FROM desktop_sessions WHERE id=?", id).Scan(&controlEpoch); err != nil {
+			return err
+		}
+		ttl := int64((time.Until(session.Expires) + time.Second - 1) / time.Second)
+		return s.createDesktopIntent(ctx, tx, session, binding, controlEpoch, ttl, true)
+	}); err != nil {
 		return err
 	}
 	return s.driveDesktopIntent(ctx, id, p)
@@ -368,71 +362,62 @@ func (s *Server) driveDesktopIntent(ctx context.Context, id string, p auth.Princ
 }
 
 func (s *Server) markDesktopSent(ctx context.Context, intent *desktopLeaseIntent, scope workerclient.Execution) error {
-	tx, err := s.DB.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	binding, err := intent.target(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if lifecycle.WorkerExecution(binding) != scope || scope.InstanceID != intent.scope.InstanceID {
-		return registry.ErrGeneration
-	}
-	if intent.state == desktopPending {
-		if _, err = tx.ExecContext(ctx, "UPDATE lifecycle_lease_intents SET state=?,scope_json=? WHERE id=? AND state=?",
-			desktopSent, string(lifecycle.JSON(scope)), intent.id, desktopPending); err != nil {
-			return err
-		}
-		intent.state, intent.scope = desktopSent, scope
-	}
-	return tx.Commit()
-}
-
-func (s *Server) publishDesktopProtection(ctx context.Context, intent desktopLeaseIntent, ack desktopProtection, token []byte) error {
-	tx, err := s.DB.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := intent.target(ctx, tx); err != nil {
-		return err
-	}
-	expires := min(intent.plan.ExpiresAt, ack.Expires)
-	hash := fmt.Sprintf("%x", sha256.Sum256(token))
-	if intent.plan.Upgrade {
-		_, err = tx.ExecContext(ctx, `UPDATE leases SET revision=revision+1,semantics_version=2,worker_revision=?,incarnation_id=?,
-			execution_epoch=?,expires_at=?,token_hash=? WHERE id=? AND worker_revision IS NULL`,
-			ack.Revision, intent.scope.IncarnationID, intent.scope.Epoch, expires, hash, intent.lease)
-	} else {
-		_, err = tx.ExecContext(ctx, `INSERT INTO leases(id,machine_id,binding_generation,principal_id,token_hash,reason,expires_at,state,
-			semantics_version,worker_revision,incarnation_id,execution_epoch) VALUES(?,?,?,?,?,'Desktop session',?,'active',2,?,?,?)`,
-			intent.lease, intent.machine, intent.plan.Generation, intent.owner, hash, expires, ack.Revision, intent.scope.IncarnationID, intent.scope.Epoch)
-		if err == nil {
-			_, err = tx.ExecContext(ctx, `INSERT INTO desktop_sessions (id,lease_id,service_id,service_revision,binding_id,execution_epoch,credential_id,control_epoch,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, intent.id, intent.lease,
-				intent.plan.ServiceID, intent.plan.ServiceRevision, intent.binding, intent.scope.Epoch, intent.credential,
-				intent.plan.ControlEpoch, time.Now().UnixMilli())
-		}
-	}
-	if err != nil {
-		return err
-	}
-	var replaced []string
-	if intent.plan.Exclusive && !intent.plan.Upgrade {
-		replaced, err = takeOverDesktopViewers(ctx, tx, intent)
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		binding, err := intent.target(ctx, tx)
 		if err != nil {
 			return err
 		}
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE lifecycle_lease_intents SET state=?,receipt_json=? WHERE id=? AND state=?",
-		desktopApplied, string(lifecycle.JSON(ack)), intent.id, desktopSent); err != nil {
-		return err
-	}
-	if err := registry.AppendEvent(ctx, tx, "lease", intent.machine, "", map[string]string{"lease_id": intent.lease, "state": "active"}, false); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
+		if lifecycle.WorkerExecution(binding) != scope || scope.InstanceID != intent.scope.InstanceID {
+			return registry.ErrGeneration
+		}
+		if intent.state == desktopPending {
+			if _, err = tx.ExecContext(ctx, "UPDATE lifecycle_lease_intents SET state=?,scope_json=? WHERE id=? AND state=?",
+				desktopSent, string(lifecycle.JSON(scope)), intent.id, desktopPending); err != nil {
+				return err
+			}
+			intent.state, intent.scope = desktopSent, scope
+		}
+		return nil
+	})
+}
+
+func (s *Server) publishDesktopProtection(ctx context.Context, intent desktopLeaseIntent, ack desktopProtection, token []byte) error {
+	var replaced []string
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := intent.target(ctx, tx); err != nil {
+			return err
+		}
+		expires := min(intent.plan.ExpiresAt, ack.Expires)
+		hash := fmt.Sprintf("%x", sha256.Sum256(token))
+		var err error
+		if intent.plan.Upgrade {
+			_, err = tx.ExecContext(ctx, `UPDATE leases SET revision=revision+1,semantics_version=2,worker_revision=?,incarnation_id=?,
+				execution_epoch=?,expires_at=?,token_hash=? WHERE id=? AND worker_revision IS NULL`,
+				ack.Revision, intent.scope.IncarnationID, intent.scope.Epoch, expires, hash, intent.lease)
+		} else {
+			_, err = tx.ExecContext(ctx, `INSERT INTO leases(id,machine_id,binding_generation,principal_id,token_hash,reason,expires_at,state,
+				semantics_version,worker_revision,incarnation_id,execution_epoch) VALUES(?,?,?,?,?,'Desktop session',?,'active',2,?,?,?)`,
+				intent.lease, intent.machine, intent.plan.Generation, intent.owner, hash, expires, ack.Revision, intent.scope.IncarnationID, intent.scope.Epoch)
+			if err == nil {
+				_, err = tx.ExecContext(ctx, `INSERT INTO desktop_sessions (id,lease_id,service_id,service_revision,binding_id,execution_epoch,credential_id,control_epoch,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, intent.id, intent.lease,
+					intent.plan.ServiceID, intent.plan.ServiceRevision, intent.binding, intent.scope.Epoch, intent.credential,
+					intent.plan.ControlEpoch, time.Now().UnixMilli())
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if intent.plan.Exclusive && !intent.plan.Upgrade {
+			if replaced, err = takeOverDesktopViewers(ctx, tx, intent); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE lifecycle_lease_intents SET state=?,receipt_json=? WHERE id=? AND state=?",
+			desktopApplied, string(lifecycle.JSON(ack)), intent.id, desktopSent); err != nil {
+			return err
+		}
+		return registry.AppendEvent(ctx, tx, "lease", intent.machine, "", map[string]string{"lease_id": intent.lease, "state": "active"}, false)
+	}); err != nil {
 		return err
 	}
 	for _, id := range replaced {

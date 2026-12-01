@@ -8,10 +8,8 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net/http"
 	"os"
 	"strconv"
-	"sync/atomic"
 	"time"
 
 	"sandbox-platform/internal/nodeproto"
@@ -43,21 +41,11 @@ type precopyConfig struct {
 }
 
 func envUint64(name string, def, minVal, maxVal uint64) uint64 {
-	raw := os.Getenv(name)
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.ParseUint(raw, 10, 64)
+	v, err := strconv.ParseUint(os.Getenv(name), 10, 64)
 	if err != nil {
 		return def
 	}
-	if v < minVal {
-		return minVal
-	}
-	if v > maxVal {
-		return maxVal
-	}
-	return v
+	return min(max(v, minVal), maxVal)
 }
 
 func loadPrecopyConfig() precopyConfig {
@@ -114,9 +102,9 @@ func (m MigrationControl) PrecopyMigration(ctx context.Context, ticket rt.Migrat
 	}
 
 	var baselineDone bool
-	var prevDeltaDirtyPages uint64
-	var lastDeltaDirtyPages uint64
+	var prevDeltaDirtyPages, lastDeltaDirtyPages uint64
 	var deltaRounds int
+	finish := func(reason string) { summary.Completed, summary.StopReason = true, reason }
 
 	for round := uint32(1); round <= cfg.maxRounds; round++ {
 		if ctx.Err() != nil {
@@ -126,16 +114,14 @@ func (m MigrationControl) PrecopyMigration(ctx context.Context, ticket rt.Migrat
 		if round > 1 {
 			if time.Since(started) >= cfg.maxDuration {
 				if baselineDone {
-					summary.Completed = true
-					summary.StopReason = "time_budget_after_baseline"
+					finish("time_budget_after_baseline")
 					break
 				}
 				return abortAndFallback("time_budget_exhausted_before_baseline")
 			}
 			if summary.TotalWireBytes >= cfg.maxBytes {
 				if baselineDone {
-					summary.Completed = true
-					summary.StopReason = "byte_budget_after_baseline"
+					finish("byte_budget_after_baseline")
 					break
 				}
 				return abortAndFallback("byte_budget_exhausted_before_baseline")
@@ -144,14 +130,9 @@ func (m MigrationControl) PrecopyMigration(ctx context.Context, ticket rt.Migrat
 
 		roundMax := cfg.roundMaxBytes
 		if summary.TotalWireBytes < cfg.maxBytes {
-			rem := cfg.maxBytes - summary.TotalWireBytes
-			if rem < roundMax {
-				roundMax = rem
-			}
+			roundMax = min(roundMax, cfg.maxBytes-summary.TotalWireBytes)
 		}
-		if roundMax < 1<<20 {
-			roundMax = 1 << 20
-		}
+		roundMax = max(roundMax, 1<<20)
 
 		roundStart := time.Now()
 		roundOut, err := m.runPrecopyRound(ctx, srcStep, dstStep, round, roundMax)
@@ -175,23 +156,19 @@ func (m MigrationControl) PrecopyMigration(ctx context.Context, ticket rt.Migrat
 			return abortAndFallback(reason)
 		}
 
+		dirtyBytes := roundOut.CombinedDirtyPages * 4096
 		if !baselineDone {
 			if roundOut.RemainingPendingChunks == 0 {
 				baselineDone = true
-				dirtyBytes := roundOut.CombinedDirtyPages * 4096
-				if round == 1 && roundOut.WireBytes == 0 && roundOut.CombinedDirtyPages == 0 {
-					summary.Completed = true
-					summary.StopReason = "converged_zero"
-					break
+				switch {
+				case round == 1 && roundOut.WireBytes == 0 && roundOut.CombinedDirtyPages == 0:
+					finish("converged_zero")
+				case round >= 2 && dirtyBytes <= cfg.targetDirtyBytes:
+					finish("converged")
+				case round == cfg.maxRounds:
+					finish("baseline_complete")
 				}
-				if round >= 2 && dirtyBytes <= cfg.targetDirtyBytes {
-					summary.Completed = true
-					summary.StopReason = "converged"
-					break
-				}
-				if round == cfg.maxRounds {
-					summary.Completed = true
-					summary.StopReason = "baseline_complete"
+				if summary.Completed {
 					break
 				}
 			}
@@ -199,11 +176,9 @@ func (m MigrationControl) PrecopyMigration(ctx context.Context, ticket rt.Migrat
 		}
 
 		deltaRounds++
-		dirtyBytes := roundOut.CombinedDirtyPages * 4096
 		lastDeltaDirtyPages = roundOut.CombinedDirtyPages
 		if roundOut.RemainingPendingChunks == 0 && dirtyBytes <= cfg.targetDirtyBytes {
-			summary.Completed = true
-			summary.StopReason = "converged"
+			finish("converged")
 			break
 		}
 		if deltaRounds >= 2 && prevDeltaDirtyPages > 0 && dirtyBytes > cfg.targetDirtyBytes &&
@@ -220,24 +195,16 @@ func (m MigrationControl) PrecopyMigration(ctx context.Context, ticket rt.Migrat
 		if deltaRounds > 0 && lastDeltaDirtyPages*4096 > cfg.targetDirtyBytes*4 {
 			return abortAndFallback(fmt.Sprintf("non_convergent_at_max_rounds (dirty_pages=%d)", lastDeltaDirtyPages))
 		}
-		summary.Completed = true
-		summary.StopReason = "max_rounds_after_baseline"
+		finish("max_rounds_after_baseline")
 	}
 
 	summary.TotalMS = time.Since(started).Milliseconds()
 	log.Printf("migration %s precopy done: stop=%s rounds=%d wire_bytes=%d total_ms=%d",
 		ticket.ID, summary.StopReason, len(summary.Rounds), summary.TotalWireBytes, summary.TotalMS)
-	raw, err := json.Marshal(summary)
-	return raw, err
+	return json.Marshal(summary)
 }
 
-func (m MigrationControl) runPrecopyRound(
-	ctx context.Context,
-	srcStep nodeproto.MigrationStep,
-	dstStep nodeproto.MigrationStep,
-	round uint32,
-	maxBytes uint64,
-) (nodeproto.MigrationPrecopyRoundSummary, error) {
+func (m MigrationControl) runPrecopyRound(ctx context.Context, srcStep, dstStep nodeproto.MigrationStep, round uint32, maxBytes uint64) (nodeproto.MigrationPrecopyRoundSummary, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 
@@ -250,82 +217,32 @@ func (m MigrationControl) runPrecopyRound(
 	if err != nil {
 		return nodeproto.MigrationPrecopyRoundSummary{}, err
 	}
-
-	srcRaw, err := json.Marshal(nodeproto.Envelope[nodeproto.MigrationPrecopyRoundRequest]{
-		Protocol: nodeproto.Version, Authority: m.Source.client.authority, Node: srcNode, Route: m.Source.scope, Request: srcIn,
-	})
+	srcRaw, err := marshalEnvelope(m.Source.client, srcNode, m.Source.scope, srcIn, 0)
 	if err != nil {
 		return nodeproto.MigrationPrecopyRoundSummary{}, rt.ErrInvalid
 	}
-	dstRaw, err := json.Marshal(nodeproto.Envelope[nodeproto.MigrationStep]{
-		Protocol: nodeproto.Version, Authority: m.Target.client.authority, Node: dstNode, Route: m.Target.scope, Request: dstStep,
-	})
-	if err != nil || len(dstRaw) > nodeproto.ControlRequestLimit {
+	dstRaw, err := marshalEnvelope(m.Target.client, dstNode, m.Target.scope, dstStep, nodeproto.ControlRequestLimit)
+	if err != nil {
 		return nodeproto.MigrationPrecopyRoundSummary{}, rt.ErrInvalid
 	}
-
-	var srcSending atomic.Bool
-	srcReq, err := http.NewRequestWithContext(tracePeer(ctx, cancel, &srcSending), http.MethodPost,
-		m.Source.client.endpoint+nodeproto.MigrationPrecopyRoundPath, bytes.NewReader(srcRaw))
+	srcResp, err := m.Source.client.postStream(ctx, cancel, nodeproto.MigrationPrecopyRoundPath, "application/json", bytes.NewReader(srcRaw), srcCheck, false, true)
 	if err != nil {
 		return nodeproto.MigrationPrecopyRoundSummary{}, err
 	}
-	srcReq.GetBody = nil
-	srcReq.Header.Set("Content-Type", "application/json")
-	if srcCheck != nil {
-		go watchAuthority(ctx.Done(), time.Time{}, cancel, srcCheck)
-	}
-	srcResp, err := m.Source.client.stream.Do(srcReq)
-	if err != nil {
-		return nodeproto.MigrationPrecopyRoundSummary{}, transportError(false)
-	}
 	defer srcResp.Body.Close()
-	if srcResp.TLS == nil || nodeproto.PeerDeadline(srcResp.TLS.VerifiedChains).IsZero() {
-		return nodeproto.MigrationPrecopyRoundSummary{}, &nodeproto.Failure{Code: nodeproto.CodeAuthority}
-	}
-	if srcResp.StatusCode != http.StatusOK {
-		var failure nodeproto.Failure
-		if json.NewDecoder(io.LimitReader(srcResp.Body, 4096)).Decode(&failure) == nil && failure.Code != "" {
-			return nodeproto.MigrationPrecopyRoundSummary{}, &failure
-		}
-		return nodeproto.MigrationPrecopyRoundSummary{}, &nodeproto.Failure{Code: nodeproto.CodeUnavailable}
-	}
 	if srcResp.Header.Get("Content-Type") != "application/octet-stream" {
 		return nodeproto.MigrationPrecopyRoundSummary{}, &nodeproto.Failure{Code: nodeproto.CodeUnavailable}
 	}
-
 	prefix := binary.BigEndian.AppendUint32(nil, uint32(len(dstRaw)))
-	pipedBody := io.MultiReader(bytes.NewReader(prefix), bytes.NewReader(dstRaw), srcResp.Body)
-	var dstSending atomic.Bool
-	dstReq, err := http.NewRequestWithContext(tracePeer(ctx, cancel, &dstSending), http.MethodPost,
-		m.Target.client.endpoint+nodeproto.MigrationPrecopyReceivePath, pipedBody)
+	piped := io.MultiReader(bytes.NewReader(prefix), bytes.NewReader(dstRaw), srcResp.Body)
+	dstResp, err := m.Target.client.postStream(ctx, cancel, nodeproto.MigrationPrecopyReceivePath, "application/octet-stream", piped, dstCheck, false, true)
 	if err != nil {
 		return nodeproto.MigrationPrecopyRoundSummary{}, err
 	}
-	dstReq.GetBody = nil
-	dstReq.Header.Set("Content-Type", "application/octet-stream")
-	if dstCheck != nil {
-		go watchAuthority(ctx.Done(), time.Time{}, cancel, dstCheck)
-	}
-	dstResp, err := m.Target.client.stream.Do(dstReq)
-	if err != nil {
-		return nodeproto.MigrationPrecopyRoundSummary{}, transportError(false)
-	}
 	defer dstResp.Body.Close()
-	if dstResp.TLS == nil || nodeproto.PeerDeadline(dstResp.TLS.VerifiedChains).IsZero() {
-		return nodeproto.MigrationPrecopyRoundSummary{}, &nodeproto.Failure{Code: nodeproto.CodeAuthority}
-	}
-	decoder := json.NewDecoder(io.LimitReader(dstResp.Body, nodeproto.ControlReplyLimit))
-	if dstResp.StatusCode != http.StatusOK {
-		var failure nodeproto.Failure
-		if decoder.Decode(&failure) == nil && failure.Code != "" {
-			return nodeproto.MigrationPrecopyRoundSummary{}, &failure
-		}
-		return nodeproto.MigrationPrecopyRoundSummary{}, &nodeproto.Failure{Code: nodeproto.CodeUnavailable}
-	}
-	var result nodeproto.WorkerResult[nodeproto.MigrationPrecopyRoundSummary]
-	if err := decoder.Decode(&result); err != nil {
-		return nodeproto.MigrationPrecopyRoundSummary{}, &nodeproto.Failure{Code: nodeproto.CodeUnavailable}
+	result, err := decodeWorkerResult[nodeproto.MigrationPrecopyRoundSummary](dstResp.Body, false)
+	if err != nil {
+		return nodeproto.MigrationPrecopyRoundSummary{}, err
 	}
 	if result.Fault != nil {
 		return nodeproto.MigrationPrecopyRoundSummary{}, migrationFault(result.Fault)

@@ -94,12 +94,8 @@ func (s *Server) submitBootEnvironment(ctx context.Context, scope nodeproto.Rout
 			return rt.OperationReceipt{}, nativeRefused(refusal)
 		}
 	}
-	if err != nil || !command.verifies(id, receipt) {
-		return rt.OperationReceipt{}, uncertain()
-	}
-	persist, done := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	defer done()
-	if err := s.journal.remember(persist, id, submitStep, receipt); err != nil {
+	if err != nil || !command.verifies(id, receipt) ||
+		persistJournal(ctx, func(p context.Context) error { return s.journal.remember(p, id, submitStep, receipt) }) != nil {
 		return rt.OperationReceipt{}, uncertain()
 	}
 	return receipt, nil

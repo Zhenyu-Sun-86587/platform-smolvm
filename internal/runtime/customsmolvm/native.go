@@ -2,9 +2,7 @@ package customsmolvm
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/runtime/smolvm"
@@ -62,21 +60,5 @@ func (a *Adapter) SubmitNative(ctx context.Context, request rt.NativeSubmission)
 		!validDigest(request.RequestDigest) || rt.NativePowerCapability(request.Kind) == "" {
 		return OperationReceipt{}, fmt.Errorf("%w: invalid native operation", rt.ErrInvalid)
 	}
-	payload, err := json.Marshal(request)
-	if err != nil {
-		return OperationReceipt{}, err
-	}
-	endpoint, _, err := a.connect(ctx)
-	if err != nil {
-		return OperationReceipt{}, err
-	}
-	defer endpoint.CloseIdleConnections()
-	var receipt OperationReceipt
-	if err := exchange(ctx, endpoint, http.MethodPost, extensionPath+"/operations", payload, &receipt); err != nil {
-		return OperationReceipt{}, err
-	}
-	if err := validateReceipt(receipt, a.route.Bundle, request.OperationID); err != nil {
-		return OperationReceipt{}, err
-	}
-	return receipt, nil
+	return a.postOperation(ctx, extensionPath+"/operations", request, request.OperationID, nil, nil, false)
 }

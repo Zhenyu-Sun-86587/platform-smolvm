@@ -18,14 +18,43 @@ type connectionActivity struct {
 
 // The registry holds an exclusive process lock. A connection from an older
 // collector session cannot still be forwarding on behalf of this installation.
-func (e *Engine) registerConnection(ctx context.Context, b registry.Binding, id, principal string, scope workerclient.Execution, wakeKind string) (connectionActivity, bool, error) {
+func (e *Engine) registerConnection(ctx context.Context, b registry.Binding, id, principal string, scope workerclient.Execution, wakeKind string) (connectionActivity, error) {
 	connection := connectionActivity{id: id, binding: b.ID, principal: principal, machine: b.MachineID, execution: scope}
 	session := e.activitySession()
 	if session == "" {
-		return connection, false, errors.New("unable to identify platform activity session")
+		return connection, errors.New("unable to identify platform activity session")
 	}
-	held, err := e.DB.AdmitConnectionActivity(ctx, b, id, principal, string(JSON(scope)), session, wakeKind, scope.Epoch)
-	return connection, held, err
+	_, err := e.DB.AdmitConnectionActivity(ctx, b, id, principal, string(JSON(scope)), session, wakeKind, scope.Epoch)
+	return connection, err
+}
+
+func (e *Engine) bindingPolicyClient(b registry.Binding) (workerclient.LifecycleControl, bool) {
+	adapter, err := e.ForBinding(b)
+	if err != nil {
+		return nil, false
+	}
+	return PolicyClient(adapter, b)
+}
+
+func (e *Engine) queryConnections(ctx context.Context, query string, args ...any) ([]connectionActivity, error) {
+	rows, err := e.DB.ReadDB().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []connectionActivity
+	for rows.Next() {
+		var c connectionActivity
+		var scope string
+		if err := rows.Scan(&c.id, &c.binding, &c.principal, &scope); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(scope), &c.execution); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 func (a connectionActivity) end(ctx context.Context, client workerclient.LifecycleControl) (protectionReceipt, error) {
@@ -118,7 +147,7 @@ func (e *Engine) HoldConnectionActivity(ctx context.Context, b registry.Binding,
 	if err != nil {
 		return nil, err
 	}
-	a, _, err := e.registerConnection(ctx, b, id, principal, WorkerExecution(b), "")
+	a, err := e.registerConnection(ctx, b, id, principal, WorkerExecution(b), "")
 	if err != nil {
 		return nil, err
 	}
@@ -153,22 +182,10 @@ func (e *Engine) retryClosedConnections(ctx context.Context) {
 	if session == "" {
 		return
 	}
-	rows, err := e.DB.ReadDB().QueryContext(ctx, "SELECT id,binding_id,principal,execution_json FROM connection_activity WHERE owner_session<>? OR closing=1 ORDER BY last_attempt,id LIMIT 32", session)
+	pending, err := e.queryConnections(ctx, "SELECT id,binding_id,principal,execution_json FROM connection_activity WHERE owner_session<>? OR closing=1 ORDER BY last_attempt,id LIMIT 32", session)
 	if err != nil {
 		return
 	}
-	var pending []connectionActivity
-	for rows.Next() {
-		var a connectionActivity
-		var scope string
-		if err = rows.Scan(&a.id, &a.binding, &a.principal, &scope); err != nil {
-			break
-		}
-		if json.Unmarshal([]byte(scope), &a.execution) == nil {
-			pending = append(pending, a)
-		}
-	}
-	rows.Close()
 	for _, a := range pending {
 		if ctx.Err() != nil {
 			return
@@ -177,11 +194,7 @@ func (e *Engine) retryClosedConnections(ctx context.Context) {
 		if err != nil || b.RuntimeInstanceObjectID != a.execution.InstanceID {
 			continue
 		}
-		adapter, err := e.ForBinding(b)
-		if err != nil {
-			continue
-		}
-		if client, ok := PolicyClient(adapter, b); ok {
+		if client, ok := e.bindingPolicyClient(b); ok {
 			e.closeConnection(ctx, a, client)
 		}
 	}

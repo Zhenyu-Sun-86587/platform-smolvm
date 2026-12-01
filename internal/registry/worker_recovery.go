@@ -55,21 +55,17 @@ func beginWorkerAuthorityRecovery(ctx context.Context, tx *sql.Tx, epoch string)
 }
 
 func (s *Store) ListWorkerAuthorityRecovery(ctx context.Context) ([]WorkerAuthorityRecovery, error) {
-	rows, err := s.reader.QueryContext(ctx, `SELECT worker_id,control_epoch,previous_enrollment_generation,rebound_enrollment_generation
-		FROM worker_authority_recovery WHERE control_epoch=(SELECT control_epoch FROM meta WHERE id=1) ORDER BY worker_id`)
-	if err != nil {
-		return nil, err
+	out, err := queryRows(ctx, s.reader, `SELECT worker_id,control_epoch,previous_enrollment_generation,rebound_enrollment_generation
+		FROM worker_authority_recovery WHERE control_epoch=(SELECT control_epoch FROM meta WHERE id=1) ORDER BY worker_id`,
+		func(row scanner) (WorkerAuthorityRecovery, error) {
+			var item WorkerAuthorityRecovery
+			err := row.Scan(&item.WorkerID, &item.ControlEpoch, &item.PreviousGeneration, &item.ReboundGeneration)
+			return item, err
+		})
+	if out == nil && err == nil {
+		out = []WorkerAuthorityRecovery{}
 	}
-	defer rows.Close()
-	out := []WorkerAuthorityRecovery{}
-	for rows.Next() {
-		var row WorkerAuthorityRecovery
-		if err := rows.Scan(&row.WorkerID, &row.ControlEpoch, &row.PreviousGeneration, &row.ReboundGeneration); err != nil {
-			return nil, err
-		}
-		out = append(out, row)
-	}
-	return out, rows.Err()
+	return out, err
 }
 
 // ConfirmWorkerAuthority records an authenticated handshake and reconciled
@@ -79,52 +75,46 @@ func (s *Store) ConfirmWorkerAuthority(ctx context.Context, proof WorkerAuthorit
 		!oneOf(proof.Coverage, InventoryKnownOnly, InventoryWorkerFull) || proof.BudgetSequence < 1 {
 		return ErrInvalid
 	}
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	control, err := readControl(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if !control.Maintenance || control.ControlEpoch != proof.ControlEpoch {
-		return ErrControlEpoch
-	}
-	var previous uint64
-	if err := tx.QueryRowContext(ctx, `SELECT previous_enrollment_generation FROM worker_authority_recovery
-		WHERE worker_id=? AND control_epoch=?`, proof.WorkerID, control.ControlEpoch).Scan(&previous); err != nil {
-		return notFound(err)
-	}
-	generation, err := workerGeneration(ctx, tx, proof.WorkerID, control.ControlEpoch)
-	if err != nil {
-		return err
-	}
-	if generation <= previous || generation != proof.EnrollmentGeneration {
-		return fmt.Errorf("%w: Worker authority must be re-enrolled at a higher generation", ErrConflict)
-	}
-	sample, err := readWorkerSample(ctx, tx, proof.WorkerID)
-	if err != nil {
-		return err
-	}
-	if sample.ControlEpoch != control.ControlEpoch || sample.EnrollmentGeneration != generation ||
-		sample.Session != proof.Session || sample.Sequence != proof.BudgetSequence || !sample.Reconciled ||
-		time.Since(sample.oldestAt) > placement.DefaultSampleAge {
-		return ErrStaleObservation
-	}
-	raw, err := json.Marshal(proof)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE worker_authority_recovery SET rebound_enrollment_generation=?,evidence_json=?
-		WHERE worker_id=? AND control_epoch=?`, generation, string(raw), proof.WorkerID, control.ControlEpoch); err != nil {
-		return err
-	}
-	if err := AppendEvent(ctx, tx, "maintenance", "", "",
-		map[string]any{"action": "worker_authority_rebound", "worker_id": proof.WorkerID, "generation": generation, "coverage": proof.Coverage}, true); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		control, err := readControl(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !control.Maintenance || control.ControlEpoch != proof.ControlEpoch {
+			return ErrControlEpoch
+		}
+		var previous uint64
+		if err := tx.QueryRowContext(ctx, `SELECT previous_enrollment_generation FROM worker_authority_recovery
+			WHERE worker_id=? AND control_epoch=?`, proof.WorkerID, control.ControlEpoch).Scan(&previous); err != nil {
+			return notFound(err)
+		}
+		generation, err := workerGeneration(ctx, tx, proof.WorkerID, control.ControlEpoch)
+		if err != nil {
+			return err
+		}
+		if generation <= previous || generation != proof.EnrollmentGeneration {
+			return fmt.Errorf("%w: Worker authority must be re-enrolled at a higher generation", ErrConflict)
+		}
+		sample, err := readWorkerSample(ctx, tx, proof.WorkerID)
+		if err != nil {
+			return err
+		}
+		if sample.ControlEpoch != control.ControlEpoch || sample.EnrollmentGeneration != generation ||
+			sample.Session != proof.Session || sample.Sequence != proof.BudgetSequence || !sample.Reconciled ||
+			time.Since(sample.oldestAt) > placement.DefaultSampleAge {
+			return ErrStaleObservation
+		}
+		raw, err := json.Marshal(proof)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE worker_authority_recovery SET rebound_enrollment_generation=?,evidence_json=?
+			WHERE worker_id=? AND control_epoch=?`, generation, string(raw), proof.WorkerID, control.ControlEpoch); err != nil {
+			return err
+		}
+		return AppendEvent(ctx, tx, "maintenance", "", "",
+			map[string]any{"action": "worker_authority_rebound", "worker_id": proof.WorkerID, "generation": generation, "coverage": proof.Coverage}, true)
+	})
 }
 
 func checkWorkerAuthorityRecovery(ctx context.Context, tx *sql.Tx) error {

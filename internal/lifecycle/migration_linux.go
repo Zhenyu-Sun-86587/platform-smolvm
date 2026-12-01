@@ -115,6 +115,17 @@ func (e *Engine) driveMigrationStep(ctx context.Context, op registry.Operation) 
 	if record.Phase == registry.MigrationAborting && !record.Evidence.SourceMayBeHeld && !record.Evidence.TargetMayExist {
 		return d.finishAbort(ctx)
 	}
+	bindAdapter := func(ep rt.MigrationEndpoint) (rt.Adapter, rt.MigrationControl, error) {
+		a, err := e.ForBinding(migrationBinding(ep))
+		if err != nil {
+			return nil, nil, err
+		}
+		c, ok := a.(rt.MigrationControl)
+		if !ok {
+			return a, nil, rt.ErrUnsupported
+		}
+		return a, c, nil
+	}
 	// After the decision, all activation and repair use the committed target
 	// directly. The retired source is contacted only for final cleanup.
 	if record.Decision == "target" {
@@ -125,13 +136,9 @@ func (e *Engine) driveMigrationStep(ctx context.Context, op registry.Operation) 
 			}
 			endpoint = record.Ticket.Source
 		}
-		adapter, err := e.ForBinding(migrationBinding(endpoint))
+		adapter, control, err := bindAdapter(endpoint)
 		if err != nil {
 			return d.fail(ctx, err)
-		}
-		control, ok := adapter.(rt.MigrationControl)
-		if !ok {
-			return d.fail(ctx, rt.ErrUnsupported)
 		}
 		if endpoint == record.Ticket.Target {
 			d.target = adapter
@@ -141,25 +148,18 @@ func (e *Engine) driveMigrationStep(ctx context.Context, op registry.Operation) 
 		d.pair = control
 		return d.advance(ctx)
 	}
-
-	d.source, err = e.ForBinding(migrationBinding(record.Ticket.Source))
-	if err != nil {
+	var srcCtrl, dstCtrl rt.MigrationControl
+	if d.source, srcCtrl, err = bindAdapter(record.Ticket.Source); err != nil && !errors.Is(err, rt.ErrUnsupported) {
 		return d.fail(ctx, err)
 	}
-	d.target, err = e.ForBinding(migrationBinding(record.Ticket.Target))
-	if err != nil {
+	if d.target, dstCtrl, err = bindAdapter(record.Ticket.Target); err != nil && !errors.Is(err, rt.ErrUnsupported) {
 		return d.fail(ctx, err)
 	}
 	if p, ok := d.source.(migrationPairer); ok {
 		d.pair = p.MigrationPair(d.target)
 	}
-	if d.pair == nil {
-		if _, srcOK := d.source.(rt.MigrationControl); !srcOK {
-			return d.fail(ctx, rt.ErrUnsupported)
-		}
-		if _, dstOK := d.target.(rt.MigrationControl); !dstOK {
-			return d.fail(ctx, rt.ErrUnsupported)
-		}
+	if d.pair == nil && (srcCtrl == nil || dstCtrl == nil) {
+		return d.fail(ctx, rt.ErrUnsupported)
 	}
 	return d.advance(ctx)
 }
@@ -172,7 +172,7 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 		if err := d.worker(ctx, rt.MigrationInspectSource); err != nil {
 			return d.fail(ctx, err)
 		}
-		if err := d.checkVolumeRoutes(ctx); err != nil {
+		if err := d.engine.DB.CheckMigrationVolumeInspection(ctx, d.op.ID, d.record.Evidence.Receipts[rt.MigrationInspectSource]); err != nil {
 			return d.fail(ctx, err)
 		}
 		if err := d.inspectNetwork(ctx); err != nil {
@@ -183,13 +183,10 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 		if frozen, err := d.freezeMigrationBoot(ctx); err != nil {
 			return d.fail(ctx, err)
 		} else if frozen {
-			// Leave the sealed reference to its TTL if the journal write
-			// returns an error after the commit outcome becomes uncertain.
 			return d.save(ctx, rt.MigrationPreflightTarget)
 		}
 		if d.record.Ticket.Mode == rt.MigrationLive && !d.record.Evidence.TargetMayExist {
-			// Preflight may leave fenced target resources. Register the
-			// abort obligation before the first call, even on old Workers.
+			// Preflight may leave fenced target resources. Register abort obligation first.
 			d.record.Evidence.TargetMayExist = true
 			return d.save(ctx, rt.MigrationPreflightTarget)
 		}
@@ -255,36 +252,20 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 			return d.fail(ctx, err)
 		}
 		if d.record.Evidence.Network != nil {
-			n, err := d.loadNetwork()
-			if err != nil {
-				return d.fail(ctx, err)
-			}
-			if err := d.acceptSourceNetworkFence(&n); err != nil {
+			if err := d.mutateNetwork(d.acceptSourceNetworkFence); err != nil {
 				delete(d.record.Evidence.Receipts, rt.MigrationFenceSource)
 				return d.fail(ctx, err)
 			}
-			d.saveNetwork(n)
 		}
 		return d.save(ctx, registry.MigrationSourceFenced)
 	case registry.MigrationSourceFenced:
-		if d.record.Evidence.Network != nil {
-			n, err := d.loadNetwork()
-			if err != nil {
-				return d.fail(ctx, err)
-			}
-			if n.OverlayFence != nil && !n.Withdrawn {
-				if err := d.withdrawMigrationNetwork(ctx, &n); err != nil {
-					return d.fail(ctx, err)
-				}
-				d.saveNetwork(n)
-				return d.save(ctx, registry.MigrationSourceFenced)
-			}
+		if withdrawn, err := d.withdrawNetworkIfNeeded(ctx, registry.MigrationSourceFenced); err != nil || withdrawn {
+			return err
 		}
 		if err := d.checkColdBootEnvironment(ctx); err != nil {
 			return d.fail(ctx, err)
 		}
-		_, err := d.engine.DB.CommitMachineMigration(ctx, d.op)
-		if err != nil {
+		if _, err := d.engine.DB.CommitMachineMigration(ctx, d.op); err != nil {
 			return d.fail(ctx, err)
 		}
 		return nil
@@ -323,7 +304,8 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 		if err := d.worker(ctx, rt.MigrationFinalizeTarget); err != nil {
 			return d.fail(ctx, err)
 		}
-		return d.beginCleanup(ctx)
+		d.record.Evidence.Milestones.CleanupPending = time.Now().UnixMilli()
+		return d.save(ctx, registry.MigrationCleanupPending)
 	case registry.MigrationCleanupPending:
 		return d.cleanupSource(ctx)
 	case registry.MigrationAborting:
@@ -331,6 +313,38 @@ func (d *migrationDriver) advance(ctx context.Context) error {
 	default:
 		return fmt.Errorf("%w: unexpected migration phase %q", registry.ErrOperationState, d.record.Phase)
 	}
+}
+
+func receiptDetails[T any](r rt.MigrationReceipt) (T, error) {
+	var out T
+	return out, json.Unmarshal(r.Details, &out)
+}
+
+func (d *migrationDriver) preflightFlag(field string) bool {
+	flags, err := receiptDetails[map[string]any](d.record.Evidence.Receipts[rt.MigrationPreflightTarget])
+	if err != nil {
+		return false
+	}
+	v, _ := flags[field].(bool)
+	return v
+}
+
+func (d *migrationDriver) withdrawNetworkIfNeeded(ctx context.Context, nextPhase string) (bool, error) {
+	if d.record.Evidence.Network == nil {
+		return false, nil
+	}
+	n, err := d.loadNetwork()
+	if err != nil {
+		return false, d.fail(ctx, err)
+	}
+	if n.OverlayFence == nil || n.Withdrawn {
+		return false, nil
+	}
+	if err := d.withdrawMigrationNetwork(ctx, &n); err != nil {
+		return false, d.fail(ctx, err)
+	}
+	d.saveNetwork(n)
+	return true, d.save(ctx, nextPhase)
 }
 
 func (d *migrationDriver) save(ctx context.Context, phase string) error {
@@ -346,33 +360,25 @@ func (d *migrationDriver) beginHold(ctx context.Context) error {
 
 func (d *migrationDriver) canPrewarm() bool {
 	root, ok := nodeproto.InspectedTemplateRoot(d.record.Ticket, migrationPrior(d.record, rt.MigrationInspectSource))
-	if !ok {
-		return false
-	}
-	control, ok := d.pair.(interface{ CanPrewarmMigration(string) bool })
-	if !ok || !control.CanPrewarmMigration(root.ID) {
-		return false
-	}
-	var preflight struct {
-		Supported bool `json:"prewarm_template_root_v1"`
-	}
-	receipt := d.record.Evidence.Receipts[rt.MigrationPreflightTarget]
-	return json.Unmarshal(receipt.Details, &preflight) == nil && preflight.Supported
+	control, has := d.pair.(interface{ CanPrewarmMigration(string) bool })
+	return ok && has && control.CanPrewarmMigration(root.ID) && d.preflightFlag("prewarm_template_root_v1")
 }
 
 func (d *migrationDriver) canPrecopy() bool {
-	if _, ok := nodeproto.InspectedPrecopyCap(d.record.Ticket, migrationPrior(d.record, rt.MigrationInspectSource)); !ok {
-		return false
+	_, ok := nodeproto.InspectedPrecopyCap(d.record.Ticket, migrationPrior(d.record, rt.MigrationInspectSource))
+	control, has := d.pair.(migrationPrecopier)
+	return ok && has && control.CanPrecopyMigration() && d.preflightFlag("precopy_ram_v1")
+}
+
+func (d *migrationDriver) runWatched(ctx context.Context, fn func(context.Context) error) error {
+	stream, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	go d.engine.watchOperationRevision(stream, d.op, cancel)
+	err := fn(stream)
+	if cause := context.Cause(stream); cause != nil {
+		return cause
 	}
-	control, ok := d.pair.(migrationPrecopier)
-	if !ok || !control.CanPrecopyMigration() {
-		return false
-	}
-	var preflight struct {
-		Supported bool `json:"precopy_ram_v1"`
-	}
-	receipt := d.record.Evidence.Receipts[rt.MigrationPreflightTarget]
-	return json.Unmarshal(receipt.Details, &preflight) == nil && preflight.Supported
+	return err
 }
 
 func (d *migrationDriver) precopyToTarget(ctx context.Context) error {
@@ -381,14 +387,12 @@ func (d *migrationDriver) precopyToTarget(ctx context.Context) error {
 		return nil
 	}
 	inspect := migrationPrior(d.record, rt.MigrationInspectSource)
-	stream, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	go d.engine.watchOperationRevision(stream, d.op, cancel)
-	summary, err := control.PrecopyMigration(stream, d.record.Ticket, inspect)
-	if cause := context.Cause(stream); cause != nil {
-		control.AbortPrecopy(context.Background(), d.record.Ticket, inspect)
-		return cause
-	}
+	var summary json.RawMessage
+	err := d.runWatched(ctx, func(stream context.Context) error {
+		var runErr error
+		summary, runErr = control.PrecopyMigration(stream, d.record.Ticket, inspect)
+		return runErr
+	})
 	if err != nil {
 		control.AbortPrecopy(context.Background(), d.record.Ticket, inspect)
 		return err
@@ -398,21 +402,7 @@ func (d *migrationDriver) precopyToTarget(ctx context.Context) error {
 }
 
 func (d *migrationDriver) transferToTarget(ctx context.Context, step string) error {
-	stream, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	// Cancel a long transfer when the durable operation changes. The
-	// subsequent drive can then release the target within its normal fence.
-	go d.engine.watchOperationRevision(stream, d.op, cancel)
-	err := d.worker(stream, step)
-	if cause := context.Cause(stream); cause != nil {
-		return cause
-	}
-	return err
-}
-
-func (d *migrationDriver) beginCleanup(ctx context.Context) error {
-	d.record.Evidence.Milestones.CleanupPending = time.Now().UnixMilli()
-	return d.save(ctx, registry.MigrationCleanupPending)
+	return d.runWatched(ctx, func(stream context.Context) error { return d.worker(stream, step) })
 }
 
 func (d *migrationDriver) cleanupSource(ctx context.Context) error {
@@ -423,15 +413,11 @@ func (d *migrationDriver) cleanupSource(ctx context.Context) error {
 			return d.fail(ctx, err)
 		}
 		evidence.Milestones.SourceFinalized = time.Now().UnixMilli()
-		if !split {
-			// The legacy control call combines Worker finalization and
-			// successful backup release in a single receipt.
-			evidence.Milestones.BackupReleased = evidence.Milestones.SourceFinalized
-		}
 		if split {
 			evidence.CleanupError, evidence.CleanupRetryAt, evidence.CleanupAttempts = nil, 0, 0
 			return d.save(ctx, registry.MigrationCleanupPending)
 		}
+		evidence.Milestones.BackupReleased = evidence.Milestones.SourceFinalized
 	}
 	if evidence.Milestones.BackupReleased == 0 {
 		if !split {
@@ -590,18 +576,8 @@ func (d *migrationDriver) abort(ctx context.Context) error {
 		}
 		return d.save(ctx, registry.MigrationAborting)
 	}
-	if d.record.Evidence.Network != nil {
-		n, err := d.loadNetwork()
-		if err != nil {
-			return d.fail(ctx, err)
-		}
-		if n.OverlayFence != nil && !n.Withdrawn {
-			if err := d.withdrawMigrationNetwork(ctx, &n); err != nil {
-				return d.fail(ctx, err)
-			}
-			d.saveNetwork(n)
-			return d.save(ctx, registry.MigrationAborting)
-		}
+	if withdrawn, err := d.withdrawNetworkIfNeeded(ctx, registry.MigrationAborting); err != nil || withdrawn {
+		return err
 	}
 	if d.record.Evidence.SourceMayBeHeld && migrationPrior(d.record, rt.MigrationResumeSource) == nil {
 		if err := d.engine.DB.CheckMigrationSourceOwner(ctx, d.record.Ticket, d.record.Evidence.SourcePower); err != nil {
@@ -658,8 +634,4 @@ func (d *migrationDriver) verifyFreshGuest(ctx context.Context) error {
 		return guest.GuestPing(ctx, d.record.Ticket.Target.Execution)
 	}
 	return rt.ErrUnsupported
-}
-
-func (d *migrationDriver) checkVolumeRoutes(ctx context.Context) error {
-	return d.engine.DB.CheckMigrationVolumeInspection(ctx, d.op.ID, d.record.Evidence.Receipts[rt.MigrationInspectSource])
 }

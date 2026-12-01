@@ -1,9 +1,15 @@
 package nodeproto
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"path"
 	"regexp"
+	"strings"
 
+	"sandbox-platform/internal/placement"
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/runtime/workerclient"
 )
@@ -331,4 +337,212 @@ type SetGate struct {
 	Mode             string `json:"mode"`
 	ExpectedRevision uint64 `json:"expected_revision"`
 	RestrictOnly     bool   `json:"restrict_only,omitempty"`
+}
+
+const (
+	WorkerPath                = "/node/v1/worker/"
+	OverlayStatusPath         = WorkerPath + "overlay/status"
+	OverlayRoutesPath         = WorkerPath + "overlay/routes"
+	OverlayFencePath          = WorkerPath + "overlay/fence-transfer"
+	GuestRelayStreamPath      = Prefix + "/streams/guest-relay"
+	SubmitBootEnvironmentPath = Prefix + "/operations/boot-environment"
+	SamplePath                = Prefix + "/sample"
+	SavedFilesPath            = Prefix + "/backup/saved-files"
+	BackupManifestPath        = Prefix + "/backup/manifest"
+	BackupMemberPath          = Prefix + "/backup/member"
+	BackupReleasePath         = Prefix + "/backup/release"
+	BackupSizeHeader          = "X-Node-Backup-Bytes"
+	BackupManifestHeader      = "X-Node-Manifest-Digest"
+	BackupDigestTrailer       = "X-Node-Content-Digest"
+	BackupSelectionLimit      = 2 << 20
+	VolumeConsumerPath        = Prefix + "/volume/consumer"
+	VolumeObservePath         = Prefix + "/volume/observe"
+	VolumeApplyPath           = Prefix + "/volume/apply"
+	StorageSlots              = 2
+)
+
+var journalIDPattern = regexp.MustCompile(`^journal-[0-9a-f]{64}$`)
+
+func ValidJournalID(id string) bool { return journalIDPattern.MatchString(id) }
+
+type NodeIdentity struct {
+	JournalID   string `json:"journal_id"`
+	NodeSession string `json:"node_session"`
+}
+
+func (id NodeIdentity) Valid() bool { return ValidJournalID(id.JournalID) && ValidID(id.NodeSession) }
+func (h Handshake) Identity() NodeIdentity {
+	return NodeIdentity{JournalID: h.JournalID, NodeSession: h.NodeSession}
+}
+
+func ManagedInstanceID(localInstanceID, name string) string {
+	digest := sha256.Sum256([]byte(name))
+	return "i-" + localInstanceID + "-" + hex.EncodeToString(digest[:])
+}
+
+func OwnsManagedInstance(localInstanceID, instanceID string) bool {
+	tail, ok := strings.CutPrefix(instanceID, "i-"+localInstanceID+"-")
+	if !ok || !ValidID(localInstanceID) || !ValidID(instanceID) || len(tail) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(tail)
+	return err == nil
+}
+
+func BackupSuffix(instance, bundle string) string {
+	d := sha256.Sum256([]byte(instance + "\x00" + bundle))
+	return hex.EncodeToString(d[:12])
+}
+
+func ValidMember(member string) bool {
+	return len(member) < 1024 && path.Clean(member) == member && !strings.ContainsAny(member, "\\\x00") &&
+		(strings.HasPrefix(member, "blocks/") || strings.HasPrefix(member, "statepoints/"))
+}
+
+func SavedFileFault(code string) bool {
+	switch code {
+	case "SAVED_FILE_UNAVAILABLE", "FILE_TYPE", "FILE_TOO_LARGE", "FILE_RANGE":
+		return true
+	default:
+		return false
+	}
+}
+
+type BackupSelection struct {
+	ID                   string                       `json:"backup_id"`
+	Reader               string                       `json:"state_reader_id"`
+	Captures             []workerclient.BackupCapture `json:"captures"`
+	Generations          []string                     `json:"generation_ids"`
+	RequireMemberDigests bool                         `json:"require_member_digests,omitempty"`
+}
+type BackupMember struct {
+	ID     string `json:"backup_id"`
+	Member string `json:"member,omitempty"`
+}
+
+type BootEnvironment struct {
+	Launch      *rt.LaunchSubmission      `json:"launch,omitempty"`
+	Migration   *MigrationBootEnvironment `json:"migration,omitempty"`
+	Environment rt.BootEnvironmentAttempt `json:"environment"`
+	Nonce       string                    `json:"nonce"`
+	Values      map[string][]byte         `json:"values"`
+}
+type MigrationBootEnvironment struct {
+	Ticket rt.MigrationTicket `json:"ticket"`
+	Probe  bool               `json:"probe,omitempty"`
+}
+
+type Artifact struct {
+	Digest     string `json:"content_digest"`
+	Generation string `json:"local_generation_id"`
+	Bytes      int64  `json:"capacity_bytes,omitempty"`
+}
+type RequestedRoute struct {
+	Route
+	Artifacts []Artifact `json:"artifacts,omitempty"`
+}
+type AdmissionQuery struct {
+	RuntimeInstanceID string `json:"runtime_instance_id"`
+	OperationID       string `json:"operation_id"`
+	Digest            string `json:"native_digest"`
+	Attempt           int64  `json:"attempt"`
+	NativeAttempt     int64  `json:"native_attempt"`
+}
+type AccessWakeQuery struct {
+	RuntimeInstanceID string `json:"runtime_instance_id"`
+	OperationID       string `json:"operation_id"`
+}
+type AccessWakeAdmission struct {
+	AccessWakeQuery
+	Receipt rt.OperationReceipt `json:"receipt"`
+}
+type SampleRequest struct {
+	Nonce       string            `json:"nonce"`
+	Routes      []RequestedRoute  `json:"routes"`
+	AccessWakes []AccessWakeQuery `json:"access_wakes,omitempty"`
+	Pending     []AdmissionQuery  `json:"pending,omitempty"`
+}
+type SampleReply struct {
+	AccessWakes []AccessWakeAdmission `json:"access_wakes,omitempty"`
+	Sample      placement.Sample      `json:"sample"`
+	Artifacts   map[string][]Artifact `json:"artifacts"`
+	Admissions  []placement.Admission `json:"admissions,omitempty"`
+}
+
+type VolumeLookup struct {
+	VolumeID string `json:"volume_id"`
+	OwnerID  string `json:"owner_id"`
+}
+type VolumeMutation struct {
+	OperationID      string        `json:"operation_id"`
+	RequestDigest    string        `json:"request_digest"`
+	VolumeID         string        `json:"volume_id"`
+	OwnerID          string        `json:"owner_id"`
+	ExpectedRevision int64         `json:"expected_revision"`
+	Command          VolumeCommand `json:"command"`
+}
+type VolumeCommand struct {
+	Action           string `json:"action"`
+	CapacityBytes    int64  `json:"capacity_bytes,omitempty"`
+	Lifecycle        string `json:"lifecycle,omitempty"`
+	SourceSnapshotID string `json:"source_snapshot_id,omitempty"`
+	SnapshotID       string `json:"snapshot_id,omitempty"`
+	AttachmentID     string `json:"attachment_id,omitempty"`
+	InstanceID       string `json:"instance_id,omitempty"`
+	ExecutionEpoch   *int64 `json:"execution_epoch,omitempty"`
+	DeviceKey        string `json:"device_key,omitempty"`
+	Mode             string `json:"mode,omitempty"`
+	ForkPolicy       string `json:"fork_policy,omitempty"`
+	CapturePolicy    string `json:"capture_policy,omitempty"`
+}
+
+func VolumeMatches(scope Route, target VolumeLookup, v rt.VolumeObservation) bool {
+	return v.Schema == "Volume/1" && v.ID == target.VolumeID && v.OwnerID == target.OwnerID &&
+		v.RouteID == "deep" && v.BundleDigest == scope.BundleDigest && v.Revision > 0 &&
+		(v.State == "available" || v.State == "changing" || v.State == "deleted") &&
+		(v.State != "available" || (v.CapacityBytes > 0 && ValidID(v.HeadResourceID)))
+}
+
+var LifecycleActions = []string{
+	"QueryLifecycleEvents", "QueryHostActivity", "GetLifecycleStatus", "ApplyLifecyclePolicy",
+	"ReportActivity", "AcquireActivityHold", "ReleaseActivityHold", "AcquireRunningLease",
+	"RenewRunningLease", "ReleaseRunningLease", "RequestWake", "AuthorizeWakeActivation",
+	"CancelWakeDemand", "CloseAccessProtection", "QueryProtection", "RetireStoppedInstance",
+}
+
+type PolicyRequest struct {
+	Expected    workerclient.Execution `json:"expected"`
+	OperationID string                 `json:"operation_id,omitempty"`
+	Payload     json.RawMessage        `json:"payload"`
+}
+type WorkerResult[T any] struct {
+	Value T                   `json:"value"`
+	Fault *workerclient.Fault `json:"fault,omitempty"`
+}
+type ResourceChange struct {
+	Expected    workerclient.Execution      `json:"expected"`
+	OperationID string                      `json:"operation_id"`
+	Change      workerclient.ResourceChange `json:"change"`
+}
+type CPULimit struct {
+	Expected    workerclient.Execution `json:"expected"`
+	OperationID string                 `json:"operation_id"`
+	Millicpus   *uint32                `json:"millicpus"`
+}
+type PacketRule struct {
+	Expected    workerclient.Execution      `json:"expected"`
+	Rule        workerclient.PacketWakeRule `json:"rule"`
+	OperationID string                      `json:"operation_id,omitempty"`
+	Digest      string                      `json:"request_digest,omitempty"`
+}
+type CaptureRef struct {
+	Expected    workerclient.Execution `json:"expected"`
+	OperationID string                 `json:"operation_id"`
+	Digest      string                 `json:"request_digest"`
+	CaptureID   string                 `json:"capture_id"`
+}
+type ReleaseCapture struct {
+	OperationID string `json:"source_operation_id"`
+	CaptureID   string `json:"capture_id"`
+	Digest      string `json:"manifest_digest"`
 }

@@ -477,3 +477,70 @@ func nullable(s string) any {
 	}
 	return s
 }
+
+func withDBTx(ctx context.Context, db *sql.DB, opts *sql.TxOptions, fn func(*sql.Tx) error) error {
+	tx, err := db.BeginTx(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	return withDBTx(ctx, s.writer, nil, fn)
+}
+
+func (s *Store) withReadTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	return withDBTx(ctx, s.reader, &sql.TxOptions{ReadOnly: true}, fn)
+}
+
+func queryRows[T any](ctx context.Context, db queryer, query string, scan func(scanner) (T, error), args ...any) ([]T, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []T
+	for rows.Next() {
+		item, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func requireOneRow(res sql.Result, err error, sentinel error) error {
+	if err != nil {
+		return err
+	}
+	count, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count != 1 {
+		return sentinel
+	}
+	return nil
+}
+
+func checkWorkerControlEpoch(ctx context.Context, tx *sql.Tx, workerID, haveEpoch, wantEpoch string, gen uint64) error {
+	if haveEpoch == wantEpoch {
+		return nil
+	}
+	var rebound bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_authority_recovery
+		WHERE worker_id=? AND control_epoch=? AND rebound_enrollment_generation=?)`,
+		workerID, wantEpoch, gen).Scan(&rebound); err != nil {
+		return err
+	}
+	if !rebound {
+		return ErrControlEpoch
+	}
+	return nil
+}

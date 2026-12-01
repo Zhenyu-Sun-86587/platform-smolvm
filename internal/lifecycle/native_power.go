@@ -6,12 +6,68 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/tasks"
 )
+
+func sha256JSON(v any) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(JSON(v))) }
+
+func receiptMatches(r rt.OperationReceipt, opID, kind, digest, bundle, instance string, epoch int64, incarnation *string) bool {
+	sameInc := (r.ExpectedIncarnationID == nil && incarnation == nil) ||
+		(r.ExpectedIncarnationID != nil && incarnation != nil && *r.ExpectedIncarnationID == *incarnation)
+	return r.OperationID == opID && r.Kind == kind && r.RequestDigest == digest && r.RouteID == "deep" &&
+		r.BundleDigest == bundle && r.InstanceID == instance && r.ExpectedExecutionEpoch == epoch && sameInc
+}
+
+func validRunningInventory(inv rt.NativeInventory, ref rt.ExecutionRef, bundle string) bool {
+	vm := inv.Execution
+	return vm.ExecutionRef == ref && vm.BundleDigest == bundle && vm.Phase == "registered" &&
+		vm.PID > 0 && vm.PIDStartTime > 0 && vm.HostBootID != "" && inv.Inventory.SourceDisposition == "RUNNING"
+}
+
+func runningNativeObservation(b registry.Binding, ref rt.ExecutionRef, inv rt.NativeInventory) registry.Observation {
+	profile := ""
+	if inv.ManagedStandby() {
+		profile = b.RuntimeBundleID + "/" + inv.Inventory.Protocol
+	}
+	vm := inv.Execution
+	obs := nativeObservation(b, ref, registry.PowerRunning, profile)
+	obs.RuntimeIdentity = JSON(rt.Identity{BootID: JSON(vm.HostBootID), PID: JSON(vm.PID), StartTime: JSON(vm.PIDStartTime)})
+	if storage := inv.ForkStorage(); storage != nil {
+		obs.Native.ForkCapabilities = observedForkCapabilities(inv)
+		obs.Native.ForkStorage = storage
+	}
+	return obs
+}
+
+func stoppedNativeObservation(b registry.Binding, ref rt.ExecutionRef) registry.Observation {
+	obs := nativeObservation(b, ref, registry.PowerStopped, "")
+	obs.RuntimeIdentity = nil
+	obs.Ports = JSON([]rt.Port{})
+	obs.GuestManagementEvidence = JSON(map[string]any{})
+	return obs
+}
+
+func (j *Job) failRouteError(ctx context.Context, written bool, err error) error {
+	if j.Op.State == registry.Queued {
+		if stageErr := j.Stage(ctx, "preflight", ""); stageErr != nil {
+			return stageErr
+		}
+	}
+	j.Written = written
+	return j.fail(ctx, err)
+}
+
+func (j *Job) awaitStage(ctx context.Context, stage string, disposition registry.SourceDisposition) error {
+	if j.Op.State == registry.Observing && j.Op.Stage == stage && j.Op.SourceDisposition == disposition && j.Op.Effect == registry.EffectUnknown {
+		return nil
+	}
+	return j.transition(ctx, registry.TransitionRequest{State: registry.Observing, Stage: stage, Effect: registry.EffectUnknown, SourceDisposition: disposition})
+}
 
 func (e *Engine) NativePowerCapability(binding registry.Binding, kind string) rt.Capability {
 	capability := rt.FullStateCapabilities(false)[rt.NativePowerCapability(kind)]
@@ -149,7 +205,7 @@ func (j *Job) nativePowerRequest(ctx context.Context, control rt.NativeControl, 
 		return rt.NativeSubmission{}, &Failure{"STATE_CONFLICT", "native execution is not in standby"}
 	}
 	request := rt.NativeSubmission{OperationID: id, Expected: ref, Kind: kind, Parameters: parameters}
-	request.RequestDigest = fmt.Sprintf("sha256:%x", sha256.Sum256(JSON(request)))
+	request.RequestDigest = sha256JSON(request)
 	return request, nil
 }
 
@@ -225,35 +281,41 @@ func (j *Job) checkNativeStandbyActivity(ctx context.Context) error {
 	return nil
 }
 
+var nativeRefusalCodes = map[string]string{
+	"E_CAPABILITY_UNSUPPORTED": "CAPABILITY_UNSUPPORTED",
+	"E_NATIVE_UNBOUND":         "CAPABILITY_UNSUPPORTED",
+	"E_STALE_EXECUTION":        "EXECUTION_EPOCH_CHANGED",
+	"E_STATE_CONFLICT":         "STATE_CONFLICT",
+	"E_VOLUME_CONFLICT":        "VOLUME_CONFLICT",
+	"E_OPERATION_IN_PROGRESS":  "OPERATION_IN_PROGRESS",
+	"E_RESOURCE_LIMIT":         "RESOURCE_LIMIT",
+	"E_PERMISSION_DENIED":      "PERMISSION_DENIED",
+	"E_INVALID_REQUEST":        "INVALID_ARGUMENT",
+}
+
 func nativeRefusal(err error) error {
 	var fault *rt.Error
 	if !errors.As(err, &fault) {
 		return nil
 	}
-	var code string
-	switch fault.NativeCode {
-	case "E_CAPABILITY_UNSUPPORTED", "E_NATIVE_UNBOUND":
-		code = "CAPABILITY_UNSUPPORTED"
-	case "E_STALE_EXECUTION":
-		code = "EXECUTION_EPOCH_CHANGED"
-	case "E_STATE_CONFLICT":
-		code = "STATE_CONFLICT"
-	case "E_VOLUME_CONFLICT":
-		code = "VOLUME_CONFLICT"
-	case "E_OPERATION_IN_PROGRESS":
-		code = "OPERATION_IN_PROGRESS"
-	case "E_RESOURCE_LIMIT":
-		code = "RESOURCE_LIMIT"
-	case "E_RESOURCE_PRESSURE":
+	if fault.NativeCode == "E_RESOURCE_PRESSURE" {
 		return rt.ErrResourcePressure
-	case "E_PERMISSION_DENIED":
-		code = "PERMISSION_DENIED"
-	case "E_INVALID_REQUEST":
-		code = "INVALID_ARGUMENT"
-	default:
-		return nil
 	}
-	return &Failure{code, fault.Message}
+	if code, ok := nativeRefusalCodes[fault.NativeCode]; ok {
+		return &Failure{code, fault.Message}
+	}
+	return nil
+}
+
+func statePointRefusal(err error) error {
+	var fault *rt.Error
+	if errors.As(err, &fault) {
+		switch fault.NativeCode {
+		case "E_VOLUME_GENERATION_MISMATCH", "E_STATEPOINT_CORRUPT", "E_BUNDLE_UNAVAILABLE", "E_FENCE_UNPROVEN", "E_RESOURCE_UNAVAILABLE":
+			return &Failure{strings.TrimPrefix(fault.NativeCode, "E_"), fault.Message}
+		}
+	}
+	return nativeRefusal(err)
 }
 
 func (j *Job) reconcileNative(ctx context.Context, control rt.NativeControl) error {
@@ -285,10 +347,8 @@ func (j *Job) reconcileNative(ctx context.Context, control rt.NativeControl) err
 func (j *Job) recordNativeReceipt(ctx context.Context, receipt rt.OperationReceipt, workerOperation string) error {
 	request := j.Intent.Native
 	if request == nil || request.Expected != j.Binding.ExecutionRef() || receipt.Native == nil ||
-		receipt.OperationID != workerOperation || receipt.RouteID != "deep" || receipt.BundleDigest != j.Binding.RuntimeBundleID ||
-		receipt.Kind != request.Kind || receipt.RequestDigest != request.RequestDigest ||
-		receipt.InstanceID != request.Expected.InstanceID || receipt.ExpectedExecutionEpoch != request.Expected.ExecutionEpoch ||
-		receipt.ExpectedIncarnationID == nil || *receipt.ExpectedIncarnationID != request.Expected.IncarnationID {
+		!receiptMatches(receipt, workerOperation, request.Kind, request.RequestDigest, j.Binding.RuntimeBundleID,
+			request.Expected.InstanceID, request.Expected.ExecutionEpoch, &request.Expected.IncarnationID) {
 		return &Failure{"RECOVERY_REQUIRED", "Worker receipt is outside the accepted execution or intent"}
 	}
 	progress := receipt.Native

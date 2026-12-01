@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
 	"time"
 
 	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/environment"
+	"sandbox-platform/internal/guestfiles"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 	"sandbox-platform/internal/templates"
@@ -361,4 +364,71 @@ func (s *Server) cancelDesktopTunnel(id string) {
 	if stream, found := s.leaseDeliveries.LoadAndDelete("desktop-tunnel:" + id); found {
 		stream.(*desktopTunnelCancellation).cancel()
 	}
+}
+
+type desktopEnvironment struct {
+	Values   map[string]string    `json:"values"`
+	Revision environment.Revision `json:"revision"`
+}
+
+func (s *Server) desktopLaunchEnvironment(ctx context.Context, binding registry.Binding, supported bool) (*desktopEnvironment, error) {
+	resolved, err := s.resolveEnvironment(ctx, binding, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !supported {
+		if len(resolved.Values) > 0 {
+			return nil, &lifecycle.Failure{Code: "DESKTOP_ENVIRONMENT_UNSUPPORTED", Message: "The Guest desktop helper does not support process environment delivery"}
+		}
+		return nil, nil
+	}
+	return &desktopEnvironment{Values: resolved.Values, Revision: resolved.Revision}, nil
+}
+
+func desktopEnvironmentConfirmed(request *desktopEnvironment, response *environment.Revision) bool {
+	return request == nil || response != nil && *response == request.Revision
+}
+
+const desktopDropSessionHeader = "X-Desktop-Session"
+
+type desktopFileDrop struct {
+	session string
+	upload  guestfiles.V2Write
+}
+
+func (s *Server) authorizeDesktopFileDrop(ctx context.Context, principal auth.Principal, binding registry.Binding,
+	id string) (func(context.Context) error, error) {
+	session, err := s.desktopFor(ctx, id, principal)
+	if err != nil {
+		return nil, err
+	}
+	if session.MachineID != binding.MachineID || session.Profile != templates.DesktopComputerUse {
+		return nil, auth.ErrForbidden
+	}
+	if session.BindingID != binding.ID || session.Generation != binding.Generation || session.Epoch != binding.ExecutionEpoch {
+		return nil, registry.ErrGeneration
+	}
+	return func(ctx context.Context) error { return s.verifyDesktop(ctx, id, principal) }, nil
+}
+
+func (s *Server) checkDesktopDropTarget(ctx context.Context, binding registry.Binding, upload guestfiles.V2Write) error {
+	reply, err := s.callDesktopGuest(ctx, binding, "drop-target", struct{}{})
+	if err != nil {
+		return err
+	}
+	if reply.Error != nil {
+		return desktopGuestError(reply.Error)
+	}
+	target := reply.Directory
+	if target == "" {
+		target = reply.Home
+	}
+	requested := string(upload.Path)
+	if !upload.Archive {
+		requested = path.Dir(requested)
+	}
+	if target != requested {
+		return &lifecycle.Failure{Code: "DESKTOP_DROP_TARGET_CHANGED", Message: "The current desktop upload directory changed"}
+	}
+	return nil
 }

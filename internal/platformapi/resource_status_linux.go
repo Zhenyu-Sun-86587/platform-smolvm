@@ -1,6 +1,7 @@
 package platformapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -108,4 +109,32 @@ func (s *Server) machineResourceRoutes() {
 		}
 		return write(w, http.StatusOK, out)
 	})
+}
+
+func managedCPULimit(ctx context.Context, j *lifecycle.Job, limit *uint32, client workerclient.BindingControl) (workerclient.CPULimitReceipt, error) {
+	var receipt workerclient.CPULimitReceipt
+	scope := lifecycle.WorkerExecution(j.Binding)
+	if j.Intent.Stage == "managed_resource_cpu_limit" {
+		if err := json.Unmarshal([]byte(j.Intent.Target), &scope); err != nil {
+			return receipt, err
+		}
+	} else {
+		if scope.IncarnationID == "" || scope.Epoch < 1 {
+			return receipt, &lifecycle.Failure{Code: "MACHINE_NOT_RUNNING", Message: "a live managed execution is required to verify the CPU quota"}
+		}
+		if err := j.Stage(ctx, "managed_resource_cpu_limit", string(lifecycle.JSON(scope))); err != nil {
+			return receipt, err
+		}
+	}
+	receipt, err := client.SetManagedCPULimit(ctx, j.Op.ID+"-cpu-limit", scope, limit)
+	if err != nil {
+		if workerclient.RetryDelivery(err) {
+			return receipt, err
+		}
+		if failure := resourceFault(err); failure != nil {
+			return receipt, failure
+		}
+		j.Written = true
+	}
+	return receipt, err
 }

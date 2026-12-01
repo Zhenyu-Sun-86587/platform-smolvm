@@ -45,20 +45,11 @@ func (s *Store) GetWorker(ctx context.Context, id string) (Worker, error) {
 }
 
 func (s *Store) ListWorkers(ctx context.Context) ([]Worker, error) {
-	rows, err := s.reader.QueryContext(ctx, "SELECT "+workerColumns+" FROM workers ORDER BY id")
-	if err != nil {
-		return nil, err
+	workers, err := queryRows(ctx, s.reader, "SELECT "+workerColumns+" FROM workers ORDER BY id", scanWorker)
+	if workers == nil && err == nil {
+		workers = []Worker{}
 	}
-	defer rows.Close()
-	workers := []Worker{}
-	for rows.Next() {
-		worker, err := scanWorker(rows)
-		if err != nil {
-			return nil, err
-		}
-		workers = append(workers, worker)
-	}
-	return workers, rows.Err()
+	return workers, err
 }
 
 func validWorkerID(id string) bool {
@@ -117,70 +108,65 @@ func (s *Store) EnrollWorker(ctx context.Context, enrollment WorkerEnrollment) e
 		(enrollment.Status != "" && enrollment.Status != "active") || enrollment.RevokedAt != nil {
 		return fmt.Errorf("%w: invalid Worker enrollment", ErrInvalid)
 	}
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	control, err := readControl(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if control.ControlEpoch != enrollment.Authority {
-		return ErrControlEpoch
-	}
-	keyRevoked, err := workerEnrollmentKeyRevoked(ctx, tx, enrollment.WorkerID, enrollment.Generation, enrollment.CertificateFingerprint)
-	if err != nil {
-		return err
-	}
-	if keyRevoked {
-		return ErrGeneration
-	}
-	var desired string
-	if err := tx.QueryRowContext(ctx, `SELECT desired_mode FROM workers WHERE id=?`, enrollment.WorkerID).Scan(&desired); err != nil {
-		return notFound(err)
-	}
-	if desired == "decommissioned" {
-		return ErrMaintenance
-	}
-	existing, err := readActiveWorkerEnrollment(ctx, tx, enrollment.WorkerID)
-	if err == nil && existing.Generation == enrollment.Generation &&
-		existing.CertificateFingerprint == enrollment.CertificateFingerprint && existing.Authority == enrollment.Authority {
-		return nil
-	}
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return err
-	}
-	var latest int64
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(generation),0) FROM worker_enrollments WHERE worker_id=?`, enrollment.WorkerID).
-		Scan(&latest); err != nil {
-		return err
-	}
-	if enrollment.Generation != latest+1 {
-		var restoring bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_authority_recovery
-			WHERE worker_id=? AND control_epoch=? AND rebound_enrollment_generation IS NULL)`,
-			enrollment.WorkerID, control.ControlEpoch).Scan(&restoring); err != nil {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		control, err := readControl(ctx, tx)
+		if err != nil {
 			return err
 		}
-		if !control.Maintenance || !restoring || enrollment.Generation <= latest {
-			return fmt.Errorf("%w: Worker enrollment generation must advance", ErrConflict)
+		if control.ControlEpoch != enrollment.Authority {
+			return ErrControlEpoch
 		}
-	}
-	now := time.Now().UnixMilli()
-	if _, err := tx.ExecContext(ctx, `UPDATE worker_enrollments SET status='revoked',revoked_at=?
-		WHERE worker_id=? AND status='active'`, now, enrollment.WorkerID); err != nil {
+		keyRevoked, err := workerEnrollmentKeyRevoked(ctx, tx, enrollment.WorkerID, enrollment.Generation, enrollment.CertificateFingerprint)
+		if err != nil {
+			return err
+		}
+		if keyRevoked {
+			return ErrGeneration
+		}
+		var desired string
+		if err := tx.QueryRowContext(ctx, `SELECT desired_mode FROM workers WHERE id=?`, enrollment.WorkerID).Scan(&desired); err != nil {
+			return notFound(err)
+		}
+		if desired == "decommissioned" {
+			return ErrMaintenance
+		}
+		existing, err := readActiveWorkerEnrollment(ctx, tx, enrollment.WorkerID)
+		if err == nil && existing.Generation == enrollment.Generation &&
+			existing.CertificateFingerprint == enrollment.CertificateFingerprint && existing.Authority == enrollment.Authority {
+			return nil
+		}
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		var latest int64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(generation),0) FROM worker_enrollments WHERE worker_id=?`, enrollment.WorkerID).
+			Scan(&latest); err != nil {
+			return err
+		}
+		if enrollment.Generation != latest+1 {
+			var restoring bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_authority_recovery
+				WHERE worker_id=? AND control_epoch=? AND rebound_enrollment_generation IS NULL)`,
+				enrollment.WorkerID, control.ControlEpoch).Scan(&restoring); err != nil {
+				return err
+			}
+			if !control.Maintenance || !restoring || enrollment.Generation <= latest {
+				return fmt.Errorf("%w: Worker enrollment generation must advance", ErrConflict)
+			}
+		}
+		now := time.Now().UnixMilli()
+		if _, err := tx.ExecContext(ctx, `UPDATE worker_enrollments SET status='revoked',revoked_at=?
+			WHERE worker_id=? AND status='active'`, now, enrollment.WorkerID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO worker_enrollments(worker_id,generation,certificate_fingerprint,authority,status,created_at)
+			VALUES(?,?,?,?,'active',?)`, enrollment.WorkerID, enrollment.Generation, enrollment.CertificateFingerprint,
+			enrollment.Authority, now); err != nil {
+			return uniqueConflict(err)
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE workers SET observed_status='registering',revision=revision+1 WHERE id=?`, enrollment.WorkerID)
 		return err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO worker_enrollments(worker_id,generation,certificate_fingerprint,authority,status,created_at)
-		VALUES(?,?,?,?,'active',?)`, enrollment.WorkerID, enrollment.Generation, enrollment.CertificateFingerprint,
-		enrollment.Authority, now); err != nil {
-		return uniqueConflict(err)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE workers SET observed_status='registering',revision=revision+1 WHERE id=?`, enrollment.WorkerID); err != nil {
-		return err
-	}
-	return tx.Commit()
+	})
 }
 
 // RevokeWorkerEnrollmentTx closes an active enrollment or withdraws the

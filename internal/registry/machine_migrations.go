@@ -162,23 +162,22 @@ func (s *Store) GetMachineMigration(ctx context.Context, id string) (MachineMigr
 }
 
 func (s *Store) GetMigrationStatus(ctx context.Context, id, machine string) (MigrationStatus, error) {
-	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return MigrationStatus{}, err
-	}
-	defer tx.Rollback()
-	m, err := readMachineMigration(ctx, tx, id)
-	if err != nil {
-		return MigrationStatus{}, err
-	}
-	if m.Ticket.MachineID != machine {
-		return MigrationStatus{}, ErrNotFound
-	}
-	op, err := readOperation(ctx, tx, id)
-	if err != nil {
-		return MigrationStatus{}, err
-	}
-	return m.Status(op), tx.Commit()
+	var out MigrationStatus
+	return out, s.withReadTx(ctx, func(tx *sql.Tx) error {
+		m, err := readMachineMigration(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if m.Ticket.MachineID != machine {
+			return ErrNotFound
+		}
+		op, err := readOperation(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		out = m.Status(op)
+		return nil
+	})
 }
 
 func migrationRoute(ctx context.Context, db queryer, worker, instance, bundle string) (rt.MigrationEndpoint, error) {
@@ -200,26 +199,15 @@ func migrationRoute(ctx context.Context, db queryer, worker, instance, bundle st
 }
 
 func migrationTarget(ctx context.Context, tx *sql.Tx, worker, bundle string) (rt.MigrationEndpoint, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT r.id FROM runtime_instances r JOIN workers w ON w.id=r.worker_id
+	candidates, err := queryRows(ctx, tx, `SELECT r.id FROM runtime_instances r JOIN workers w ON w.id=r.worker_id
 		WHERE w.id=? AND w.desired_mode='active' AND r.runtime_bundle_id=? AND r.status='registered'
-		ORDER BY r.id LIMIT 2`, worker, bundle)
+		ORDER BY r.id LIMIT 2`, func(r scanner) (string, error) {
+		var route string
+		return route, r.Scan(&route)
+	}, worker, bundle)
 	if err != nil {
 		return rt.MigrationEndpoint{}, err
 	}
-	var candidates []string
-	for rows.Next() {
-		var route string
-		if err := rows.Scan(&route); err != nil {
-			rows.Close()
-			return rt.MigrationEndpoint{}, err
-		}
-		candidates = append(candidates, route)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return rt.MigrationEndpoint{}, err
-	}
-	rows.Close()
 	if len(candidates) != 1 {
 		return rt.MigrationEndpoint{}, &rt.Error{Code: "NOT_SUPPORTED", Message: "target must have one active route for the source Bundle and reader"}
 	}
@@ -352,17 +340,41 @@ func (s *Store) CheckMigrationSourceOwner(ctx context.Context, ticket rt.Migrati
 }
 
 func migrationRequiredOne(result sql.Result, err error) error {
+	return requireOneRow(result, err, ErrStaleObservation)
+}
+
+func (m MachineMigration) receiptsMatch(ev MigrationEvidence, steps ...string) bool {
+	for _, step := range steps {
+		if !(rt.MigrationStepRequest{Ticket: m.Ticket, Step: step}).Matches(ev.Receipts[step]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Store) mutateMigration(ctx context.Context, op Operation,
+	fn func(tx *sql.Tx, current Operation, m *MachineMigration) (state, effect string, fault json.RawMessage, err error)) (Operation, error) {
+	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return Operation{}, err
 	}
-	count, err := result.RowsAffected()
+	defer tx.Rollback()
+	current, m, err := checkMachineMigration(ctx, tx, op.ID, op.Version)
 	if err != nil {
-		return err
+		return Operation{}, err
 	}
-	if count != 1 {
-		return ErrStaleObservation
+	state, effect, fault, err := fn(tx, current, &m)
+	if err != nil {
+		return Operation{}, err
 	}
-	return nil
+	if err := writeMachineMigration(ctx, tx, m); err != nil {
+		return Operation{}, err
+	}
+	updated, err := writeMigrationOperation(ctx, tx, current, m, state, effect, fault)
+	if err != nil {
+		return Operation{}, err
+	}
+	return updated, s.commitOperation(tx, updated.Terminal())
 }
 
 func checkMigrationOperator(ctx context.Context, tx *sql.Tx, op Operation, m MachineMigration, version int64) error {
@@ -412,77 +424,58 @@ func writeMigrationOperation(ctx context.Context, tx *sql.Tx, op Operation, m Ma
 // explicit recovery state. The Operation version serializes RPC replies
 // against cancellation and operator reconciliation.
 func (s *Store) UpdateMachineMigration(ctx context.Context, op Operation, phase string, evidence MigrationEvidence, state string, fault json.RawMessage) (Operation, error) {
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return Operation{}, err
-	}
-	defer tx.Rollback()
-	current, m, err := checkMachineMigration(ctx, tx, op.ID, op.Version)
-	if err != nil {
-		return Operation{}, err
-	}
-	if current.State == RecoveryRequired || !oneOf(state, Observing, RecoveryRequired, Succeeded, Failed, Cancelled) ||
-		(current.State == Queued && state != Observing) ||
-		m.Evidence.SourceMayBeHeld && !evidence.SourceMayBeHeld ||
-		m.Evidence.TargetMayExist && !evidence.TargetMayExist || m.Evidence.SourcePower != evidence.SourcePower || (state == Succeeded && (m.Decision != "target" || phase != MigrationCompleted)) ||
-		(oneOf(state, Failed, Cancelled) && (m.Decision == "target" || phase != MigrationAborted)) ||
-		(state == Cancelled && !m.CancelRequested) {
-		return Operation{}, ErrOperationState
-	}
-	if phase == MigrationCleanupPending || phase == MigrationCompleted {
-		activation := rt.MigrationStepRequest{Ticket: m.Ticket, Step: rt.MigrationActivateTarget}
-		targetFinalized := rt.MigrationStepRequest{Ticket: m.Ticket, Step: rt.MigrationFinalizeTarget}
-		sourceFinalized := rt.MigrationStepRequest{Ticket: m.Ticket, Step: rt.MigrationFinalizeSource}
-		if m.Decision != "target" || !activation.Matches(evidence.Receipts[activation.Step]) ||
-			!targetFinalized.Matches(evidence.Receipts[targetFinalized.Step]) ||
-			phase == MigrationCleanupPending && (!oneOf(m.Phase, rt.MigrationFinalizeTarget, MigrationCleanupPending) ||
-				state != Observing || evidence.Milestones.CleanupPending == 0) ||
-			phase == MigrationCompleted && (m.Phase != MigrationCleanupPending ||
-				!sourceFinalized.Matches(evidence.Receipts[sourceFinalized.Step]) ||
-				evidence.Milestones.SourceFinalized == 0 || evidence.Milestones.BackupReleased == 0 ||
-				evidence.Milestones.Completed == 0) {
-			return Operation{}, ErrOperationState
+	return s.mutateMigration(ctx, op, func(tx *sql.Tx, current Operation, m *MachineMigration) (string, string, json.RawMessage, error) {
+		if current.State == RecoveryRequired || !oneOf(state, Observing, RecoveryRequired, Succeeded, Failed, Cancelled) ||
+			(current.State == Queued && state != Observing) ||
+			m.Evidence.SourceMayBeHeld && !evidence.SourceMayBeHeld ||
+			m.Evidence.TargetMayExist && !evidence.TargetMayExist || m.Evidence.SourcePower != evidence.SourcePower ||
+			(state == Succeeded && (m.Decision != "target" || phase != MigrationCompleted)) ||
+			(oneOf(state, Failed, Cancelled) && (m.Decision == "target" || phase != MigrationAborted)) ||
+			(state == Cancelled && !m.CancelRequested) {
+			return "", "", nil, ErrOperationState
 		}
-	}
-	m.Phase, m.Evidence = phase, evidence
-	stopped := evidence.Receipts[rt.MigrationResumeSource].StoppedSource()
-	if phase == MigrationAborted {
-		abort := rt.MigrationStepRequest{Ticket: m.Ticket, Step: rt.MigrationAbortTarget}
-		resume := rt.MigrationStepRequest{Ticket: m.Ticket, Step: rt.MigrationResumeSource}
-		if !oneOf(state, Failed, Cancelled) ||
-			(m.Evidence.SourceMayBeHeld || m.Evidence.TargetMayExist) && !abort.Matches(evidence.Receipts[rt.MigrationAbortTarget]) ||
-			m.Evidence.SourceMayBeHeld && !resume.Matches(evidence.Receipts[rt.MigrationResumeSource]) {
-			return Operation{}, ErrOperationState
-		}
-		if stopped != nil {
-			if state != Failed || m.Ticket.Mode != rt.MigrationCold || *stopped != m.Ticket.Source.Execution ||
-				m.Evidence.SourcePower != PowerRunning || !m.Evidence.SourceMayBeHeld {
-				return Operation{}, ErrStaleObservation
-			}
-			if err := projectMigrationSourceExit(ctx, tx, m); err != nil {
-				return Operation{}, err
+		if phase == MigrationCleanupPending || phase == MigrationCompleted {
+			if m.Decision != "target" || !m.receiptsMatch(evidence, rt.MigrationActivateTarget, rt.MigrationFinalizeTarget) ||
+				phase == MigrationCleanupPending && (!oneOf(m.Phase, rt.MigrationFinalizeTarget, MigrationCleanupPending) ||
+					state != Observing || evidence.Milestones.CleanupPending == 0) ||
+				phase == MigrationCompleted && (m.Phase != MigrationCleanupPending ||
+					!m.receiptsMatch(evidence, rt.MigrationFinalizeSource) ||
+					evidence.Milestones.SourceFinalized == 0 || evidence.Milestones.BackupReleased == 0 ||
+					evidence.Milestones.Completed == 0) {
+				return "", "", nil, ErrOperationState
 			}
 		}
-		m.Decision = "source"
-	}
-	if err := writeMachineMigration(ctx, tx, m); err != nil {
-		return Operation{}, err
-	}
-	effect := EffectNone
-	if phase == MigrationAborted && stopped != nil {
-		effect = EffectPartial
-	}
-	if m.Decision == "target" {
-		effect = EffectApplied
-	}
-	if state == RecoveryRequired {
-		effect = EffectUnknown
-	}
-	updated, err := writeMigrationOperation(ctx, tx, current, m, state, effect, fault)
-	if err != nil {
-		return Operation{}, err
-	}
-	return updated, s.commitOperation(tx, updated.Terminal())
+		m.Phase, m.Evidence = phase, evidence
+		stopped := evidence.Receipts[rt.MigrationResumeSource].StoppedSource()
+		if phase == MigrationAborted {
+			if !oneOf(state, Failed, Cancelled) ||
+				(m.Evidence.SourceMayBeHeld || m.Evidence.TargetMayExist) && !m.receiptsMatch(evidence, rt.MigrationAbortTarget) ||
+				m.Evidence.SourceMayBeHeld && !m.receiptsMatch(evidence, rt.MigrationResumeSource) {
+				return "", "", nil, ErrOperationState
+			}
+			if stopped != nil {
+				if state != Failed || m.Ticket.Mode != rt.MigrationCold || *stopped != m.Ticket.Source.Execution ||
+					m.Evidence.SourcePower != PowerRunning || !m.Evidence.SourceMayBeHeld {
+					return "", "", nil, ErrStaleObservation
+				}
+				if err := projectMigrationSourceExit(ctx, tx, *m); err != nil {
+					return "", "", nil, err
+				}
+			}
+			m.Decision = "source"
+		}
+		effect := EffectNone
+		if phase == MigrationAborted && stopped != nil {
+			effect = EffectPartial
+		}
+		if m.Decision == "target" {
+			effect = EffectApplied
+		}
+		if state == RecoveryRequired {
+			effect = EffectUnknown
+		}
+		return state, effect, fault, nil
+	})
 }
 
 func projectMigrationSourceExit(ctx context.Context, tx *sql.Tx, m MachineMigration) error {
@@ -569,17 +562,11 @@ func (s *Store) RequestMigrationActionTx(ctx context.Context, tx *sql.Tx, id str
 }
 
 func migrationReceiptsValid(m MachineMigration) bool {
-	if !m.Evidence.SourceMayBeHeld || !m.Evidence.TargetMayExist {
+	if !m.Evidence.SourceMayBeHeld || !m.Evidence.TargetMayExist ||
+		!m.receiptsMatch(m.Evidence, rt.MigrationHoldSource, rt.MigrationPrepareTarget, rt.MigrationFenceSource) {
 		return false
 	}
-	for _, stage := range []string{rt.MigrationHoldSource, rt.MigrationPrepareTarget, rt.MigrationFenceSource} {
-		call := rt.MigrationStepRequest{Ticket: m.Ticket, Step: stage}
-		if !call.Matches(m.Evidence.Receipts[stage]) {
-			return false
-		}
-	}
-	hold := m.Evidence.Receipts[rt.MigrationHoldSource]
-	ready := m.Evidence.Receipts[rt.MigrationPrepareTarget]
+	hold, ready := m.Evidence.Receipts[rt.MigrationHoldSource], m.Evidence.Receipts[rt.MigrationPrepareTarget]
 	return hold.ManifestDigest != "" && hold.ManifestDigest == ready.ManifestDigest &&
 		hold.CaptureID == ready.CaptureID && (m.Ticket.Mode != rt.MigrationLive || hold.CaptureID != "")
 }
@@ -638,154 +625,124 @@ func checkMigrationRouteFence(ctx context.Context, tx *sql.Tx, migration Machine
 // decision, operation lock generation, and exact source/target bindings
 // commit together before the Worker can accept an activation decision.
 func (s *Store) CommitMachineMigration(ctx context.Context, op Operation) (Operation, error) {
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return Operation{}, err
-	}
-	defer tx.Rollback()
-	current, m, err := checkMachineMigration(ctx, tx, op.ID, op.Version)
-	if err != nil {
-		return Operation{}, err
-	}
-	if current.State != Observing || m.Decision != "pending" || m.CancelRequested || m.Phase != MigrationSourceFenced ||
-		!migrationReceiptsValid(m) {
-		return Operation{}, ErrOperationState
-	}
-	if revision := m.Evidence.BootRevision; revision != nil {
-		var current rt.EnvironmentRevision
-		err := tx.QueryRowContext(ctx, `SELECT e.revision, COALESCE(NULLIF(json_extract(m.spec_json,'$.environment.revision'),0),1)
-			FROM environment_catalog e JOIN machines m ON m.id=? WHERE e.singleton=1`, m.Ticket.MachineID).
-			Scan(&current.Catalog, &current.Machine)
-		if err != nil {
-			return Operation{}, err
+	return s.mutateMigration(ctx, op, func(tx *sql.Tx, current Operation, m *MachineMigration) (string, string, json.RawMessage, error) {
+		if current.State != Observing || m.Decision != "pending" || m.CancelRequested || m.Phase != MigrationSourceFenced ||
+			!migrationReceiptsValid(*m) {
+			return "", "", nil, ErrOperationState
 		}
-		if current != *revision {
-			return Operation{}, &rt.Error{Code: "BOOT_ENVIRONMENT_MIGRATION_CHANGED",
-				Message: "The boot environment changed before the owner decision", Cause: ErrConflict}
+		if revision := m.Evidence.BootRevision; revision != nil {
+			var cur rt.EnvironmentRevision
+			if err := tx.QueryRowContext(ctx, `SELECT e.revision, COALESCE(NULLIF(json_extract(m.spec_json,'$.environment.revision'),0),1)
+				FROM environment_catalog e JOIN machines m ON m.id=? WHERE e.singleton=1`, m.Ticket.MachineID).
+				Scan(&cur.Catalog, &cur.Machine); err != nil {
+				return "", "", nil, err
+			}
+			if cur != *revision {
+				return "", "", nil, &rt.Error{Code: "BOOT_ENVIRONMENT_MIGRATION_CHANGED",
+					Message: "The boot environment changed before the owner decision", Cause: ErrConflict}
+			}
 		}
-	}
-	if err := checkMigrationRouteFence(ctx, tx, m); err != nil {
-		return Operation{}, err
-	}
-	source, target := m.Ticket.Source, m.Ticket.Target
-	var active bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workers w JOIN runtime_instances r ON r.worker_id=w.id
-		WHERE w.id=? AND w.desired_mode='active' AND r.id=? AND r.local_instance_id=? AND r.runtime_bundle_id=? AND r.status='registered')`,
-		target.WorkerID, target.RuntimeInstanceID, target.LocalInstanceID, target.BundleID).Scan(&active); err != nil {
-		return Operation{}, err
-	}
-	if !active {
-		return Operation{}, fmt.Errorf("%w: target Worker route no longer admits placement", ErrConflict)
-	}
+		if err := checkMigrationRouteFence(ctx, tx, *m); err != nil {
+			return "", "", nil, err
+		}
+		source, target := m.Ticket.Source, m.Ticket.Target
+		var active bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workers w JOIN runtime_instances r ON r.worker_id=w.id
+			WHERE w.id=? AND w.desired_mode='active' AND r.id=? AND r.local_instance_id=? AND r.runtime_bundle_id=? AND r.status='registered')`,
+			target.WorkerID, target.RuntimeInstanceID, target.LocalInstanceID, target.BundleID).Scan(&active); err != nil {
+			return "", "", nil, err
+		}
+		if !active {
+			return "", "", nil, fmt.Errorf("%w: target Worker route no longer admits placement", ErrConflict)
+		}
 
-	// The owner trigger permits a candidate only while this exact decision is
-	// owned by the lock. The activating phase is published with that decision.
-	m.Decision, m.Phase = "target", MigrationActivating
-	m.Evidence.Milestones.OwnerCommitted = time.Now().UnixMilli()
-	if err := writeMachineMigration(ctx, tx, m); err != nil {
-		return Operation{}, err
-	}
-	namespace, err := NewID("ns_")
-	if err != nil {
-		return Operation{}, err
-	}
-	if err := migrationRequiredOne(tx.ExecContext(ctx, `INSERT INTO runtime_bindings
-		(id,machine_id,generation,runtime_name,status,task_namespace,spec_hash,worker_id,runtime_instance_id,runtime_bundle_id,
-		runtime_instance_object_id,incarnation_id,execution_epoch,power_state,observed_state,availability)
-		SELECT ?,?,?,?,'candidate',?,b.spec_hash,?,?,?,?,?,?,'unknown','unknown','blocked'
-		FROM runtime_bindings b WHERE b.id=? AND b.machine_id=? AND b.generation=? AND b.status='current' AND b.worker_id=?
-		AND b.runtime_instance_id=? AND b.runtime_bundle_id=? AND b.runtime_instance_object_id=? AND COALESCE(b.incarnation_id,'')=?
-		AND b.execution_epoch=? AND b.power_state=?`,
-		target.BindingID, m.Ticket.MachineID, target.Generation, target.RuntimeName, namespace, target.WorkerID,
-		target.RuntimeInstanceID, target.BundleID, target.Execution.InstanceID, target.Execution.IncarnationID, target.Execution.ExecutionEpoch,
-		source.BindingID, m.Ticket.MachineID, source.Generation, source.WorkerID, source.RuntimeInstanceID, source.BundleID,
-		source.Execution.InstanceID, source.BindingIncarnationID, source.Execution.ExecutionEpoch, m.Evidence.SourcePower)); err != nil {
-		return Operation{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO runtime_bundle_refs(bundle_id,owner_kind,owner_id) VALUES(?,'binding',?)`,
-		target.BundleID, target.BindingID); err != nil {
-		return Operation{}, err
-	}
-	if err := migrationRequiredOne(tx.ExecContext(ctx, `UPDATE runtime_bindings SET status='retired' WHERE id=? AND status='current'`,
-		source.BindingID)); err != nil {
-		return Operation{}, err
-	}
-	if err := migrationRequiredOne(tx.ExecContext(ctx, `UPDATE runtime_bindings SET status='current' WHERE id=? AND status='candidate'`,
-		target.BindingID)); err != nil {
-		return Operation{}, err
-	}
-	if err := migrationRequiredOne(tx.ExecContext(ctx, `UPDATE machines SET worker_id=?,current_binding_id=?,binding_generation=?,
-		migration_owner_epoch=?,desired_power='running',revision=revision+1
-		WHERE id=? AND worker_id=? AND current_binding_id=? AND binding_generation=? AND deleted_at IS NULL
-		AND COALESCE(migration_owner_epoch,binding_generation)=?`,
-		target.WorkerID, target.BindingID, target.Generation, target.OwnerEpoch,
-		m.Ticket.MachineID, source.WorkerID, source.BindingID, source.Generation, source.OwnerEpoch)); err != nil {
-		return Operation{}, err
-	}
-	if err := migrationRequiredOne(tx.ExecContext(ctx, `UPDATE operation_locks SET expected_generation=? WHERE machine_id=?
-		AND operation_id=? AND expected_generation=?`, target.Generation, m.Ticket.MachineID, m.Ticket.ID, source.Generation)); err != nil {
-		return Operation{}, err
-	}
-	if err := commitMigrationVolumes(ctx, tx, m); err != nil {
-		return Operation{}, err
-	}
-	// Historical Guest credentials remain available as operation evidence.
-	// Moving current_binding_id immediately removes their dispatch authority.
-	if err := appendMachineEvent(ctx, tx, op.MachineID, op.ID, false); err != nil {
-		return Operation{}, err
-	}
-	updated, err := writeMigrationOperation(ctx, tx, current, m, Observing, EffectApplied, nil)
-	if err != nil {
-		return Operation{}, err
-	}
-	return updated, s.commitOperation(tx, updated.Terminal())
+		// The owner trigger permits a candidate only while this exact decision is
+		// owned by the lock. The activating phase is published with that decision.
+		m.Decision, m.Phase = "target", MigrationActivating
+		m.Evidence.Milestones.OwnerCommitted = time.Now().UnixMilli()
+		if err := writeMachineMigration(ctx, tx, *m); err != nil {
+			return "", "", nil, err
+		}
+		namespace, err := NewID("ns_")
+		if err != nil {
+			return "", "", nil, err
+		}
+		if err := migrationRequiredOne(tx.ExecContext(ctx, `INSERT INTO runtime_bindings
+			(id,machine_id,generation,runtime_name,status,task_namespace,spec_hash,worker_id,runtime_instance_id,runtime_bundle_id,
+			runtime_instance_object_id,incarnation_id,execution_epoch,power_state,observed_state,availability)
+			SELECT ?,?,?,?,'candidate',?,b.spec_hash,?,?,?,?,?,?,'unknown','unknown','blocked'
+			FROM runtime_bindings b WHERE b.id=? AND b.machine_id=? AND b.generation=? AND b.status='current' AND b.worker_id=?
+			AND b.runtime_instance_id=? AND b.runtime_bundle_id=? AND b.runtime_instance_object_id=? AND COALESCE(b.incarnation_id,'')=?
+			AND b.execution_epoch=? AND b.power_state=?`,
+			target.BindingID, m.Ticket.MachineID, target.Generation, target.RuntimeName, namespace, target.WorkerID,
+			target.RuntimeInstanceID, target.BundleID, target.Execution.InstanceID, target.Execution.IncarnationID, target.Execution.ExecutionEpoch,
+			source.BindingID, m.Ticket.MachineID, source.Generation, source.WorkerID, source.RuntimeInstanceID, source.BundleID,
+			source.Execution.InstanceID, source.BindingIncarnationID, source.Execution.ExecutionEpoch, m.Evidence.SourcePower)); err != nil {
+			return "", "", nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO runtime_bundle_refs(bundle_id,owner_kind,owner_id) VALUES(?,'binding',?)`,
+			target.BundleID, target.BindingID); err != nil {
+			return "", "", nil, err
+		}
+		if err := migrationRequiredOne(tx.ExecContext(ctx, `UPDATE runtime_bindings SET status='retired' WHERE id=? AND status='current'`,
+			source.BindingID)); err != nil {
+			return "", "", nil, err
+		}
+		if err := migrationRequiredOne(tx.ExecContext(ctx, `UPDATE runtime_bindings SET status='current' WHERE id=? AND status='candidate'`,
+			target.BindingID)); err != nil {
+			return "", "", nil, err
+		}
+		if err := migrationRequiredOne(tx.ExecContext(ctx, `UPDATE machines SET worker_id=?,current_binding_id=?,binding_generation=?,
+			migration_owner_epoch=?,desired_power='running',revision=revision+1
+			WHERE id=? AND worker_id=? AND current_binding_id=? AND binding_generation=? AND deleted_at IS NULL
+			AND COALESCE(migration_owner_epoch,binding_generation)=?`,
+			target.WorkerID, target.BindingID, target.Generation, target.OwnerEpoch,
+			m.Ticket.MachineID, source.WorkerID, source.BindingID, source.Generation, source.OwnerEpoch)); err != nil {
+			return "", "", nil, err
+		}
+		if err := migrationRequiredOne(tx.ExecContext(ctx, `UPDATE operation_locks SET expected_generation=? WHERE machine_id=?
+			AND operation_id=? AND expected_generation=?`, target.Generation, m.Ticket.MachineID, m.Ticket.ID, source.Generation)); err != nil {
+			return "", "", nil, err
+		}
+		if err := commitMigrationVolumes(ctx, tx, *m); err != nil {
+			return "", "", nil, err
+		}
+		if err := appendMachineEvent(ctx, tx, op.MachineID, op.ID, false); err != nil {
+			return "", "", nil, err
+		}
+		return Observing, EffectApplied, nil, nil
+	})
 }
 
 func (s *Store) RecordMigrationActivation(ctx context.Context, op Operation, phase string, evidence MigrationEvidence) (Operation, error) {
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return Operation{}, err
-	}
-	defer tx.Rollback()
-	current, m, err := checkMachineMigration(ctx, tx, op.ID, op.Version)
-	if err != nil {
-		return Operation{}, err
-	}
-	target := m.Ticket.Target
-	call := rt.MigrationStepRequest{Ticket: m.Ticket, Step: rt.MigrationActivateTarget}
-	if current.State != Observing || m.Decision != "target" || m.Phase != MigrationActivating ||
-		!call.Matches(evidence.Receipts[rt.MigrationActivateTarget]) {
-		return Operation{}, ErrOperationState
-	}
-	if attempt := m.Evidence.BootEnvironment; attempt != nil {
-		if evidence.BootApplied == nil || evidence.BootApplied.Revision != attempt.Revision ||
-			evidence.BootApplied.Execution != target.Execution {
-			return Operation{}, ErrStaleObservation
+	return s.mutateMigration(ctx, op, func(tx *sql.Tx, current Operation, m *MachineMigration) (string, string, json.RawMessage, error) {
+		target := m.Ticket.Target
+		if current.State != Observing || m.Decision != "target" || m.Phase != MigrationActivating ||
+			!m.receiptsMatch(evidence, rt.MigrationActivateTarget) {
+			return "", "", nil, ErrOperationState
 		}
-	}
-	if err := activateMigrationVolumes(ctx, tx, m, evidence.Receipts[rt.MigrationActivateTarget]); err != nil {
-		return Operation{}, err
-	}
-	now := time.Now().UnixMilli()
-	if err := migrationRequiredOne(tx.ExecContext(ctx, `UPDATE runtime_bindings SET power_state='running',
-		observed_state='running',native_state='running',availability='ready',observed_at=? WHERE id=? AND status='current'
-		AND generation=? AND worker_id=? AND runtime_instance_object_id=? AND incarnation_id=? AND execution_epoch=?`,
-		now, target.BindingID, target.Generation, target.WorkerID, target.Execution.InstanceID,
-		target.Execution.IncarnationID, target.Execution.ExecutionEpoch)); err != nil {
-		return Operation{}, err
-	}
-	m.Phase, m.Evidence = phase, evidence
-	if err := writeMachineMigration(ctx, tx, m); err != nil {
-		return Operation{}, err
-	}
-	if err := appendMachineEvent(ctx, tx, op.MachineID, op.ID, false); err != nil {
-		return Operation{}, err
-	}
-	updated, err := writeMigrationOperation(ctx, tx, current, m, Observing, EffectApplied, nil)
-	if err != nil {
-		return Operation{}, err
-	}
-	return updated, s.commitOperation(tx, updated.Terminal())
+		if attempt := m.Evidence.BootEnvironment; attempt != nil {
+			if evidence.BootApplied == nil || evidence.BootApplied.Revision != attempt.Revision ||
+				evidence.BootApplied.Execution != target.Execution {
+				return "", "", nil, ErrStaleObservation
+			}
+		}
+		if err := activateMigrationVolumes(ctx, tx, *m, evidence.Receipts[rt.MigrationActivateTarget]); err != nil {
+			return "", "", nil, err
+		}
+		if err := migrationRequiredOne(tx.ExecContext(ctx, `UPDATE runtime_bindings SET power_state='running',
+			observed_state='running',native_state='running',availability='ready',observed_at=? WHERE id=? AND status='current'
+			AND generation=? AND worker_id=? AND runtime_instance_object_id=? AND incarnation_id=? AND execution_epoch=?`,
+			time.Now().UnixMilli(), target.BindingID, target.Generation, target.WorkerID, target.Execution.InstanceID,
+			target.Execution.IncarnationID, target.Execution.ExecutionEpoch)); err != nil {
+			return "", "", nil, err
+		}
+		m.Phase, m.Evidence = phase, evidence
+		if err := appendMachineEvent(ctx, tx, op.MachineID, op.ID, false); err != nil {
+			return "", "", nil, err
+		}
+		return Observing, EffectApplied, nil, nil
+	})
 }
 
 func checkMigrationAccess(ctx context.Context, db queryer, machine, binding string) error {
@@ -822,38 +779,33 @@ func (s *Store) RegisterConnectionActivity(ctx context.Context, binding Binding,
 }
 
 func (s *Store) AdmitConnectionActivity(ctx context.Context, binding Binding, id, principal, execution, session string, wakeKind string, epoch int64) (bool, error) {
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
-	if err := checkMigrationAccess(ctx, tx, binding.MachineID, binding.ID); err != nil {
-		return false, err
-	}
-	machine, err := readMachine(ctx, tx, binding.MachineID)
-	if err != nil {
-		return false, err
-	}
-	current := machine.CurrentBinding
-	if machine.DeletedAt != nil || current == nil || current.ID != binding.ID ||
-		current.ExecutionRef() != binding.ExecutionRef() || current.Generation != binding.Generation ||
-		current.LastCaptureID != binding.LastCaptureID || current.PowerState != binding.PowerState ||
-		wakeKind != "" && current.ExecutionEpoch != epoch {
-		return false, ErrGeneration
-	}
-	if err := migrationRequiredOne(tx.ExecContext(ctx, `INSERT INTO connection_activity(id,binding_id,principal,execution_json,owner_session)
-		VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET execution_json=excluded.execution_json
-		WHERE connection_activity.closing=0 AND connection_activity.binding_id=excluded.binding_id
-		  AND connection_activity.principal=excluded.principal AND connection_activity.owner_session=excluded.owner_session`,
-		id, binding.ID, principal, execution, session)); err != nil {
-		return false, err
-	}
 	var held bool
-	if wakeKind != "" {
-		held, err = beginAccessWake(ctx, tx, id, machine, binding, epoch, wakeKind)
-		if err != nil {
-			return false, err
+	return held, s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := checkMigrationAccess(ctx, tx, binding.MachineID, binding.ID); err != nil {
+			return err
 		}
-	}
-	return held, tx.Commit()
+		machine, err := readMachine(ctx, tx, binding.MachineID)
+		if err != nil {
+			return err
+		}
+		current := machine.CurrentBinding
+		if machine.DeletedAt != nil || current == nil || current.ID != binding.ID ||
+			current.ExecutionRef() != binding.ExecutionRef() || current.Generation != binding.Generation ||
+			current.LastCaptureID != binding.LastCaptureID || current.PowerState != binding.PowerState ||
+			wakeKind != "" && current.ExecutionEpoch != epoch {
+			return ErrGeneration
+		}
+		if err := migrationRequiredOne(tx.ExecContext(ctx, `INSERT INTO connection_activity(id,binding_id,principal,execution_json,owner_session)
+			VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET execution_json=excluded.execution_json
+			WHERE connection_activity.closing=0 AND connection_activity.binding_id=excluded.binding_id
+			  AND connection_activity.principal=excluded.principal AND connection_activity.owner_session=excluded.owner_session`,
+			id, binding.ID, principal, execution, session)); err != nil {
+			return err
+		}
+		if wakeKind != "" {
+			held, err = beginAccessWake(ctx, tx, id, machine, binding, epoch, wakeKind)
+			return err
+		}
+		return nil
+	})
 }

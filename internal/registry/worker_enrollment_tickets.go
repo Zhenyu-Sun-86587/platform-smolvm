@@ -78,58 +78,50 @@ func revokeWorkerEnrollmentTicketKey(ctx context.Context, tx *sql.Tx, worker str
 	return n == 1, err
 }
 
-func (s *Store) IssueWorkerEnrollmentTicket(ctx context.Context, scope WorkerEnrollmentScope, hash [32]byte, mode string) (time.Time, error) {
+func (s *Store) IssueWorkerEnrollmentTicket(ctx context.Context, scope WorkerEnrollmentScope, hash [32]byte, mode string) (expires time.Time, err error) {
 	if !validWorkerID(scope.WorkerID) || scope.WorkerID == LocalWorkerID || scope.Generation < 1 ||
 		(mode != "initial" && mode != "rotate") {
 		return time.Time{}, ErrInvalid
 	}
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return time.Time{}, err
-	}
-	defer tx.Rollback()
-	control, latest, err := enrollmentTicketGate(ctx, tx, scope)
-	if err != nil {
-		return time.Time{}, err
-	}
-	if (mode == "initial") != (latest.generation == 0) || scope.Generation <= latest.generation {
-		return time.Time{}, ErrGeneration
-	}
-	if scope.Generation-latest.generation != 1 {
-		var recovering bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_authority_recovery
-			WHERE worker_id=? AND control_epoch=? AND rebound_enrollment_generation IS NULL)`,
-			scope.WorkerID, scope.ControlEpoch).Scan(&recovering)
+	err = s.withTx(ctx, func(tx *sql.Tx) error {
+		control, latest, err := enrollmentTicketGate(ctx, tx, scope)
 		if err != nil {
-			return time.Time{}, err
+			return err
 		}
-		if !control.Maintenance || !recovering {
-			return time.Time{}, ErrGeneration
+		if (mode == "initial") != (latest.generation == 0) || scope.Generation <= latest.generation {
+			return ErrGeneration
 		}
-	}
-	now := time.Now()
-	expires := now.Add(WorkerEnrollmentTicketLifetime).Truncate(time.Millisecond)
-	r, err := tx.ExecContext(ctx, `INSERT INTO worker_enrollment_tickets
-		(worker_id,generation,controller_id,control_epoch,endpoint,spki_pin,ticket_hash,expires_at,prior_generation,prior_status)
-		VALUES(?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(worker_id) DO UPDATE SET generation=excluded.generation,controller_id=excluded.controller_id,
-			control_epoch=excluded.control_epoch,endpoint=excluded.endpoint,spki_pin=excluded.spki_pin,ticket_hash=excluded.ticket_hash,
-			expires_at=excluded.expires_at,prior_generation=excluded.prior_generation,prior_status=excluded.prior_status,
-			csr_hash=NULL,certificate=NULL
-		WHERE worker_enrollment_tickets.certificate IS NULL OR worker_enrollment_tickets.expires_at<=?
-			OR worker_enrollment_tickets.generation<>excluded.generation
-			OR worker_enrollment_tickets.control_epoch<>excluded.control_epoch
-			OR worker_enrollment_tickets.controller_id<>excluded.controller_id
-			OR worker_enrollment_tickets.endpoint<>excluded.endpoint OR worker_enrollment_tickets.spki_pin<>excluded.spki_pin`,
-		scope.WorkerID, scope.Generation, scope.ControllerID, scope.ControlEpoch, scope.Endpoint, scope.SPKIPin, hash[:],
-		expires.UnixMilli(), latest.generation, latest.status, now.UnixMilli())
-	if err != nil {
-		return time.Time{}, err
-	}
-	if count, err := r.RowsAffected(); err != nil || count != 1 {
-		return time.Time{}, ErrConflict
-	}
-	return expires, tx.Commit()
+		if scope.Generation-latest.generation != 1 {
+			var recovering bool
+			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_authority_recovery
+				WHERE worker_id=? AND control_epoch=? AND rebound_enrollment_generation IS NULL)`,
+				scope.WorkerID, scope.ControlEpoch).Scan(&recovering)
+			if err != nil {
+				return err
+			}
+			if !control.Maintenance || !recovering {
+				return ErrGeneration
+			}
+		}
+		now := time.Now()
+		expires = now.Add(WorkerEnrollmentTicketLifetime).Truncate(time.Millisecond)
+		r, err := tx.ExecContext(ctx, `INSERT INTO worker_enrollment_tickets
+			(worker_id,generation,controller_id,control_epoch,endpoint,spki_pin,ticket_hash,expires_at,prior_generation,prior_status)
+			VALUES(?,?,?,?,?,?,?,?,?,?)
+			ON CONFLICT(worker_id) DO UPDATE SET generation=excluded.generation,controller_id=excluded.controller_id,
+				control_epoch=excluded.control_epoch,endpoint=excluded.endpoint,spki_pin=excluded.spki_pin,ticket_hash=excluded.ticket_hash,
+				expires_at=excluded.expires_at,prior_generation=excluded.prior_generation,prior_status=excluded.prior_status,
+				csr_hash=NULL,certificate=NULL
+			WHERE worker_enrollment_tickets.certificate IS NULL OR worker_enrollment_tickets.expires_at<=?
+				OR worker_enrollment_tickets.generation<>excluded.generation
+				OR worker_enrollment_tickets.control_epoch<>excluded.control_epoch
+				OR worker_enrollment_tickets.controller_id<>excluded.controller_id
+				OR worker_enrollment_tickets.endpoint<>excluded.endpoint OR worker_enrollment_tickets.spki_pin<>excluded.spki_pin`,
+			scope.WorkerID, scope.Generation, scope.ControllerID, scope.ControlEpoch, scope.Endpoint, scope.SPKIPin, hash[:],
+			expires.UnixMilli(), latest.generation, latest.status, now.UnixMilli())
+		return requireOneRow(r, err, ErrConflict)
+	})
+	return expires, err
 }
 
 var ErrWorkerEnrollmentTicket = errors.New("invalid, expired or no longer authorized Worker enrollment ticket")
@@ -169,50 +161,35 @@ func lookupWorkerEnrollmentTicket(ctx context.Context, q queryer, scope WorkerEn
 }
 
 func (s *Store) CheckWorkerEnrollmentTicket(ctx context.Context, scope WorkerEnrollmentScope, hash [32]byte) error {
-	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
+	return s.withReadTx(ctx, func(tx *sql.Tx) error {
+		_, err := lookupWorkerEnrollmentTicket(ctx, tx, scope, hash, nil)
 		return err
-	}
-	defer tx.Rollback()
-	_, err = lookupWorkerEnrollmentTicket(ctx, tx, scope, hash, nil)
-	return err
+	})
 }
 
-func (s *Store) WorkerEnrollmentTicketCertificate(ctx context.Context, scope WorkerEnrollmentScope, hash, csr [32]byte) ([]byte, error) {
-	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	return lookupWorkerEnrollmentTicket(ctx, tx, scope, hash, &csr)
+func (s *Store) WorkerEnrollmentTicketCertificate(ctx context.Context, scope WorkerEnrollmentScope, hash, csr [32]byte) (cert []byte, err error) {
+	err = s.withReadTx(ctx, func(tx *sql.Tx) error {
+		cert, err = lookupWorkerEnrollmentTicket(ctx, tx, scope, hash, &csr)
+		return err
+	})
+	return cert, err
 }
 
 func (s *Store) ConsumeWorkerEnrollmentTicket(ctx context.Context, scope WorkerEnrollmentScope, hash, csr [32]byte,
-	sign func() ([]byte, error)) ([]byte, error) {
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	certificate, err := lookupWorkerEnrollmentTicket(ctx, tx, scope, hash, &csr)
-	if err != nil || len(certificate) != 0 {
-		return certificate, err
-	}
-	certificate, err = sign()
-	if err != nil {
-		return nil, err
-	}
-	result, err := tx.ExecContext(ctx, `UPDATE worker_enrollment_tickets SET csr_hash=?,certificate=?
-		WHERE worker_id=? AND ticket_hash=? AND certificate IS NULL AND expires_at>?`,
-		csr[:], certificate, scope.WorkerID, hash[:], time.Now().UnixMilli())
-	if err != nil {
-		return nil, err
-	}
-	if count, err := result.RowsAffected(); err != nil || count != 1 {
-		return nil, ErrWorkerEnrollmentTicket
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return certificate, nil
+	sign func() ([]byte, error)) (certificate []byte, err error) {
+	err = s.withTx(ctx, func(tx *sql.Tx) error {
+		certificate, err = lookupWorkerEnrollmentTicket(ctx, tx, scope, hash, &csr)
+		if err != nil || len(certificate) != 0 {
+			return err
+		}
+		certificate, err = sign()
+		if err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE worker_enrollment_tickets SET csr_hash=?,certificate=?
+			WHERE worker_id=? AND ticket_hash=? AND certificate IS NULL AND expires_at>?`,
+			csr[:], certificate, scope.WorkerID, hash[:], time.Now().UnixMilli())
+		return requireOneRow(result, err, ErrWorkerEnrollmentTicket)
+	})
+	return certificate, err
 }

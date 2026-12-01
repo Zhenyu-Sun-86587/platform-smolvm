@@ -165,16 +165,6 @@ type TransferControl interface {
 	TransferNetworkAttachment(context.Context, string, NetworkTransferRequest) (NetworkTransferReceipt, error)
 }
 
-func TransferForAdapter(adapter rt.Adapter, bundle string) TransferControl {
-	if remote, ok := adapter.(TransferControl); ok {
-		return remote
-	}
-	if local, ok := adapter.(interface{ WorkerSocket() string }); ok && local.WorkerSocket() != "" && bundle != "" {
-		return Client{Socket: local.WorkerSocket(), Bundle: bundle}
-	}
-	return nil
-}
-
 func VerifyNetworkTransferReceipt(receipt NetworkTransferReceipt, transfer NetworkTransfer, method string) bool {
 	if receipt.Transfer != transfer || receipt.ActivationRevision < 1 || (receipt.Published && receipt.State != "committed") {
 		return false

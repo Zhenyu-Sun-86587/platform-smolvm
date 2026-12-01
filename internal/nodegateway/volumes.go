@@ -141,21 +141,15 @@ func (s *Server) applyVolume(ctx context.Context, scope nodeproto.Route, route R
 		abortedStorage := proved && fault.NativeCode == "E_VOLUME_STORAGE_NOT_APPLIED" &&
 			queryErr == nil && volumeOperationMatches(scope, in, observed) && observed.Phase == "ABORTED"
 		if proved && (nativeNotFound(queryErr) || abortedStorage) {
-			persist, finish := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-			defer finish()
-			if err := s.journal.finishVolume(persist, id, nil, fault.NativeCode); err == nil {
+			if persistJournal(ctx, func(p context.Context) error { return s.journal.finishVolume(p, id, nil, fault.NativeCode) }) == nil {
 				return noReceipt, nativeRefused(fault.NativeCode)
 			}
 		}
 		return noReceipt, uncertain()
 	}
 	target := nodeproto.VolumeLookup{VolumeID: in.VolumeID, OwnerID: in.OwnerID}
-	if out.Schema != "VolumeOperation/1" || out.OperationID != id || !nodeproto.VolumeMatches(scope, target, out.Volume) {
-		return noReceipt, uncertain()
-	}
-	persist, finish := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	defer finish()
-	if err := s.journal.finishVolume(persist, id, &out, ""); err != nil {
+	if out.Schema != "VolumeOperation/1" || out.OperationID != id || !nodeproto.VolumeMatches(scope, target, out.Volume) ||
+		persistJournal(ctx, func(p context.Context) error { return s.journal.finishVolume(p, id, &out, "") }) != nil {
 		return noReceipt, uncertain()
 	}
 	return out, nil

@@ -2,7 +2,6 @@ package lifecycle
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -125,13 +124,7 @@ func (e *Engine) systemLaunchParameters(ctx context.Context, b registry.Binding,
 func (j *Job) driveSystemLaunch(ctx context.Context, request Create, routeError error) error {
 	launcher, ok := j.Runtime.(rt.NativeLauncher)
 	if routeError != nil || !ok || bindingRuntime(j.Binding).Legacy() {
-		if j.Op.State == registry.Queued {
-			if err := j.Stage(ctx, "preflight", ""); err != nil {
-				return err
-			}
-		}
-		j.Written = j.Intent.Launch != nil
-		return j.fail(ctx, rt.SystemBootUnavailable(bindingRuntime(j.Binding).Legacy()))
+		return j.failRouteError(ctx, j.Intent.Launch != nil, rt.SystemBootUnavailable(bindingRuntime(j.Binding).Legacy()))
 	}
 	if j.Intent.Launch != nil {
 		return j.reconcileSystemLaunch(ctx, launcher)
@@ -195,7 +188,7 @@ func (j *Job) driveSystemLaunch(ctx context.Context, request Create, routeError 
 
 func launchDigest(request rt.LaunchSubmission) string {
 	request.RequestDigest = ""
-	return fmt.Sprintf("sha256:%x", sha256.Sum256(JSON(request)))
+	return sha256JSON(request)
 }
 
 func launchReceiptMissing(err error) bool {
@@ -233,7 +226,7 @@ func (j *Job) submitSystemLaunch(ctx context.Context, launcher rt.NativeLauncher
 			return j.fail(ctx, refusal)
 		}
 	}
-	return j.awaitSystemLaunch(ctx)
+	return j.awaitStage(ctx, "worker_launch", "")
 }
 
 func (j *Job) reconcileSystemLaunch(ctx context.Context, launcher rt.NativeLauncher) error {
@@ -263,24 +256,16 @@ func (j *Job) reconcileSystemLaunch(ctx context.Context, launcher rt.NativeLaunc
 	return j.confirmSystemLaunch(ctx, launcher, receipt)
 }
 
-func (j *Job) awaitSystemLaunch(ctx context.Context) error {
-	if j.Op.State == registry.Observing && j.Op.Stage == "worker_launch" && j.Op.Effect == registry.EffectUnknown {
-		return nil
-	}
-	return j.transition(ctx, registry.TransitionRequest{State: registry.Observing, Stage: "worker_launch", Effect: registry.EffectUnknown})
-}
-
 func (j *Job) confirmSystemLaunch(ctx context.Context, launcher rt.NativeLauncher, receipt rt.OperationReceipt) error {
 	j.Written = true
 	request := j.Intent.Launch
-	if receipt.OperationID != request.OperationID || receipt.Kind != rt.Launch || receipt.RequestDigest != request.RequestDigest ||
-		receipt.RouteID != "deep" || receipt.BundleDigest != j.Binding.RuntimeBundleID || receipt.InstanceID != request.Expected.InstanceID ||
-		receipt.ExpectedExecutionEpoch != request.Expected.ExecutionEpoch || receipt.ExpectedIncarnationID != nil {
+	if !receiptMatches(receipt, request.OperationID, rt.Launch, request.RequestDigest, j.Binding.RuntimeBundleID,
+		request.Expected.InstanceID, request.Expected.ExecutionEpoch, nil) {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker launch receipt does not match the accepted binding or intent"})
 	}
 	switch receipt.Phase {
 	case "NEW":
-		return j.awaitNativeRevision(ctx, receipt, j.awaitSystemLaunch(ctx))
+		return j.awaitNativeRevision(ctx, receipt, j.awaitStage(ctx, "worker_launch", ""))
 	case "ABORTED":
 		if receipt.Decision != "ABORT" || receipt.Execution != nil {
 			return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker launch abort has no confirmed final disposition"})
@@ -327,9 +312,7 @@ func (j *Job) promoteSystemExecution(ctx context.Context, launcher rt.NativeLaun
 	if err != nil {
 		return j.fail(ctx, err)
 	}
-	vm := inventory.Execution
-	if vm.ExecutionRef != ref || vm.BundleDigest != j.Binding.RuntimeBundleID || vm.Phase != "registered" || vm.PID < 1 ||
-		vm.PIDStartTime < 1 || vm.HostBootID == "" || inventory.Inventory.SourceDisposition != "RUNNING" ||
+	if !validRunningInventory(inventory, ref, j.Binding.RuntimeBundleID) ||
 		!slices.ContainsFunc(inventory.Inventory.Devices, func(device rt.NativeDevice) bool { return device.VirtioType == 2 }) {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "new execution lacks verified running block-root inventory"})
 	}
@@ -341,18 +324,9 @@ func (j *Job) promoteSystemExecution(ctx context.Context, launcher rt.NativeLaun
 		result["disk_writers"] = writers
 		result = j.diskBackupRestoreResult(result)
 	}
-	profile := ""
-	if inventory.ManagedStandby() {
-		profile = j.Binding.RuntimeBundleID + "/" + inventory.Inventory.Protocol
-	}
-	observation := nativeObservation(j.Binding, ref, registry.PowerRunning, profile)
-	if storage := inventory.ForkStorage(); storage != nil {
-		observation.Native.ForkCapabilities = observedForkCapabilities(inventory)
-		observation.Native.ForkStorage = storage
-	}
+	observation := runningNativeObservation(j.Binding, ref, inventory)
 	observation.Native.VerifiedLaunch = true
 	observation.Native.StopBarrier = &inventory.Inventory.StopBarrier
-	observation.RuntimeIdentity = JSON(rt.Identity{BootID: JSON(vm.HostBootID), PID: JSON(vm.PID), StartTime: JSON(vm.PIDStartTime)})
 	return j.Done(ctx, registry.TransitionRequest{
 		Observation: &observation, Effect: registry.EffectApplied, PromoteBinding: j.Op.Kind == "create", DesiredPower: "running",
 		Result: JSON(result),

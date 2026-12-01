@@ -174,30 +174,20 @@ func getWorkerMaintenance(ctx context.Context, q queryer, worker string) (Worker
 	return state, nil
 }
 
-func (s *Store) GetWorkerMaintenance(ctx context.Context, worker string) (WorkerMaintenance, error) {
-	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return WorkerMaintenance{}, err
-	}
-	defer tx.Rollback()
-	state, err := getWorkerMaintenance(ctx, tx, worker)
-	if err != nil {
-		return state, err
-	}
-	return state, tx.Commit()
+func (s *Store) GetWorkerMaintenance(ctx context.Context, worker string) (state WorkerMaintenance, err error) {
+	err = s.withReadTx(ctx, func(tx *sql.Tx) error {
+		state, err = getWorkerMaintenance(ctx, tx, worker)
+		return err
+	})
+	return state, err
 }
 
-func (s *Store) SetWorkerMaintenance(ctx context.Context, worker string, expectedRevision int64, mode, reason string) (WorkerMaintenance, error) {
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return WorkerMaintenance{}, err
-	}
-	defer tx.Rollback()
-	state, err := s.SetWorkerMaintenanceTx(ctx, tx, worker, expectedRevision, mode, reason)
-	if err != nil {
-		return state, err
-	}
-	return state, tx.Commit()
+func (s *Store) SetWorkerMaintenance(ctx context.Context, worker string, expectedRevision int64, mode, reason string) (state WorkerMaintenance, err error) {
+	err = s.withTx(ctx, func(tx *sql.Tx) error {
+		state, err = s.SetWorkerMaintenanceTx(ctx, tx, worker, expectedRevision, mode, reason)
+		return err
+	})
+	return state, err
 }
 
 func (s *Store) SetWorkerMaintenanceTx(ctx context.Context, tx *sql.Tx, worker string, expectedRevision int64, mode, reason string) (WorkerMaintenance, error) {

@@ -2,16 +2,14 @@ package lifecycle
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
 	"sandbox-platform/internal/environment"
+	"sandbox-platform/internal/nodeproto"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/runtime/workerclient"
@@ -43,7 +41,7 @@ func (e *Engine) StatePointCapability(ctx context.Context, b registry.Binding, k
 
 func statePointDigest(request rt.StatePointSubmission) string {
 	request.RequestDigest = ""
-	return fmt.Sprintf("sha256:%x", sha256.Sum256(JSON(request)))
+	return sha256JSON(request)
 }
 
 func knownActivationDecision(decision string) bool {
@@ -60,13 +58,7 @@ func (j *Job) driveStatePoint(ctx context.Context, routeError error) error {
 		if registry.IsManagedAutomationSnapshot(j.Op) && j.Intent.ManagedSnapshot != nil && !j.Intent.SnapshotSourceThawed {
 			return errors.Join(rt.ErrUnavailable, routeError)
 		}
-		if j.Op.State == registry.Queued {
-			if err := j.Stage(ctx, "preflight", ""); err != nil {
-				return err
-			}
-		}
-		j.Written = j.Intent.StatePoint != nil
-		return j.fail(ctx, rt.FullStateUnavailable(kind, bindingRuntime(j.Binding).Legacy()))
+		return j.failRouteError(ctx, j.Intent.StatePoint != nil, rt.FullStateUnavailable(kind, bindingRuntime(j.Binding).Legacy()))
 	}
 	if registry.IsManagedAutomationSnapshot(j.Op) {
 		return j.driveManagedAutomationCheckpoint(ctx, control)
@@ -115,7 +107,7 @@ func (j *Job) driveStatePoint(ctx context.Context, routeError error) error {
 					return j.fail(ctx, refusal)
 				}
 			}
-			return j.awaitStatePoint(ctx, "statepoint_dispatch", "")
+			return j.awaitStage(ctx, "statepoint_dispatch", "")
 		}
 	}
 	if errors.Is(err, rt.ErrUnavailable) {
@@ -126,18 +118,6 @@ func (j *Job) driveStatePoint(ctx context.Context, routeError error) error {
 		return j.fail(ctx, err)
 	}
 	return j.confirmStatePoint(ctx, control, receipt)
-}
-
-func statePointRefusal(err error) error {
-	var fault *rt.Error
-	if errors.As(err, &fault) {
-		switch fault.NativeCode {
-		case "E_VOLUME_GENERATION_MISMATCH", "E_STATEPOINT_CORRUPT", "E_BUNDLE_UNAVAILABLE",
-			"E_FENCE_UNPROVEN", "E_RESOURCE_UNAVAILABLE", "E_RESOURCE_LIMIT":
-			return &Failure{strings.TrimPrefix(fault.NativeCode, "E_"), fault.Message}
-		}
-	}
-	return nativeRefusal(err)
 }
 
 func (j *Job) prepareStatePoint(ctx context.Context, control rt.StatePointControl, kind string) (rt.StatePointSubmission, error) {
@@ -228,13 +208,6 @@ func (j *Job) prepareStatePoint(ctx context.Context, control rt.StatePointContro
 	return request, nil
 }
 
-func (j *Job) awaitStatePoint(ctx context.Context, stage string, disposition registry.SourceDisposition) error {
-	if j.Op.State == registry.Observing && j.Op.Stage == stage && j.Op.SourceDisposition == disposition {
-		return nil
-	}
-	return j.transition(ctx, registry.TransitionRequest{State: registry.Observing, Stage: stage, Effect: registry.EffectUnknown, SourceDisposition: disposition})
-}
-
 func (j *Job) confirmStatePoint(ctx context.Context, control rt.StatePointControl, receipt rt.OperationReceipt) error {
 	request := j.Intent.StatePoint
 	kind := request.Kind
@@ -243,9 +216,8 @@ func (j *Job) confirmStatePoint(ctx context.Context, control rt.StatePointContro
 	}
 	point := receipt.StatePoint
 	j.Written = true
-	if receipt.OperationID != request.OperationID || receipt.Kind != kind || receipt.RequestDigest != request.RequestDigest ||
-		receipt.BundleDigest != j.Binding.RuntimeBundleID || receipt.RouteID != "deep" || receipt.InstanceID != request.Expected.InstanceID ||
-		receipt.ExpectedExecutionEpoch != request.Expected.ExecutionEpoch || !sameIncarnation(receipt.ExpectedIncarnationID, request.Expected.IncarnationID) ||
+	if !receiptMatches(receipt, request.OperationID, kind, request.RequestDigest, j.Binding.RuntimeBundleID,
+		request.Expected.InstanceID, request.Expected.ExecutionEpoch, request.Expected.IncarnationID) ||
 		point == nil || point.CaptureID != request.Parameters.CaptureID {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker receipt differs from the persisted StatePoint dispatch scope"})
 	}
@@ -263,7 +235,7 @@ func (j *Job) confirmStatePoint(ctx context.Context, control rt.StatePointContro
 		if stage == "" {
 			stage = "statepoint_pending"
 		}
-		return j.awaitNativeRevision(ctx, receipt, j.awaitStatePoint(ctx, stage, ""))
+		return j.awaitNativeRevision(ctx, receipt, j.awaitStage(ctx, stage, ""))
 	}
 	if receipt.Phase == "ABORTED" {
 		if request.Kind == rt.VMRollback && point.Phase == "stopped" {
@@ -283,7 +255,7 @@ func (j *Job) confirmStatePoint(ctx context.Context, control rt.StatePointContro
 		}
 		return j.Failed(ctx, step)
 	}
-	if receipt.Phase != "COMPLETED" || !statePointDigestValid(point.ManifestDigest) || point.RepresentationID == "" {
+	if receipt.Phase != "COMPLETED" || !nodeproto.ValidDigest(point.ManifestDigest) || point.RepresentationID == "" {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "Worker did not prove the committed StatePoint root"})
 	}
 	switch request.Kind {
@@ -310,7 +282,7 @@ func (j *Job) confirmStatePoint(ctx context.Context, control rt.StatePointContro
 		}
 		switch target.Phase {
 		case "NEW":
-			return j.awaitNativeRevision(ctx, target, j.awaitStatePoint(ctx, target.StatePoint.Stage, registry.SourceExited))
+			return j.awaitNativeRevision(ctx, target, j.awaitStage(ctx, target.StatePoint.Stage, registry.SourceExited))
 		case "ABORTED":
 			point.Error = target.StatePoint.Error
 			return j.failStoppedRollback(ctx, control, *point)
@@ -324,15 +296,7 @@ func (j *Job) confirmStatePoint(ctx context.Context, control rt.StatePointContro
 	}
 }
 
-func sameIncarnation(left, right *string) bool {
-	return (left == nil && right == nil) || (left != nil && right != nil && *left == *right)
-}
-
-func statePointDigestValid(value string) bool {
-	digest, present := strings.CutPrefix(value, "sha256:")
-	_, err := hex.DecodeString(digest)
-	return present && len(digest) == 64 && err == nil
-}
+func statePointDigestValid(value string) bool { return nodeproto.ValidDigest(value) }
 
 func (j *Job) recordStatePoint(ctx context.Context, tx *sql.Tx, p rt.StatePointProgress, capture, purpose string) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO managed_statepoint_receipts
@@ -462,11 +426,8 @@ func (j *Job) failStoppedRollback(ctx context.Context, control rt.StatePointCont
 		ref.IncarnationID == "" || current.IncarnationID != nil {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "rollback failure has no exact stopped writer fence"})
 	}
-	observation := nativeObservation(j.Binding, *ref, registry.PowerStopped, "")
+	observation := stoppedNativeObservation(j.Binding, *ref)
 	observation.Native.StoppedAfterRollback = true
-	observation.RuntimeIdentity = nil
-	observation.Ports = JSON([]rt.Port{})
-	observation.GuestManagementEvidence = JSON(map[string]any{})
 	return j.Failed(ctx, registry.TransitionRequest{
 		Observation: &observation, Effect: registry.EffectPartial, DesiredPower: "stopped", SourceDisposition: registry.SourceExited,
 		Result: JSON(map[string]any{"capture_id": point.CaptureID, "power_state": "stopped", "execution_epoch": ref.ExecutionEpoch}),
@@ -489,22 +450,11 @@ func (j *Job) completeStatePointTarget(ctx context.Context, control rt.StatePoin
 	if err != nil {
 		return err
 	}
-	vm := inventory.Execution
-	if vm.ExecutionRef != current || vm.BundleDigest != j.Binding.RuntimeBundleID || vm.Phase != "registered" ||
-		vm.PID < 1 || vm.PIDStartTime < 1 || vm.HostBootID == "" || inventory.Inventory.SourceDisposition != "RUNNING" {
+	if !validRunningInventory(inventory, current, j.Binding.RuntimeBundleID) {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "restore target has no verified running inventory"})
 	}
-	profile := ""
-	if inventory.ManagedStandby() {
-		profile = j.Binding.RuntimeBundleID + "/" + inventory.Inventory.Protocol
-	}
-	observation := nativeObservation(j.Binding, current, registry.PowerRunning, profile)
+	observation := runningNativeObservation(j.Binding, current, inventory)
 	observation.Native.VerifiedRestore = true
-	if storage := inventory.ForkStorage(); storage != nil {
-		observation.Native.ForkCapabilities = observedForkCapabilities(inventory)
-		observation.Native.ForkStorage = storage
-	}
-	observation.RuntimeIdentity = JSON(rt.Identity{BootID: JSON(vm.HostBootID), PID: JSON(vm.PID), StartTime: JSON(vm.PIDStartTime)})
 	result := map[string]any{"machine_id": j.Op.MachineID, "execution_epoch": current.ExecutionEpoch,
 		"statepoint": point, "volume_map": point.VolumeMap}
 	transition := registry.TransitionRequest{Observation: &observation, Effect: registry.EffectApplied, DesiredPower: "running",

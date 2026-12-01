@@ -9,9 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net/http"
 	"slices"
-	"sync/atomic"
 	"time"
 
 	"sandbox-platform/internal/nodeproto"
@@ -208,45 +206,23 @@ func (a *Adapter) receiveMigration(ctx context.Context, wire nodeproto.Migration
 		Step: wire, Manifest: archive.manifest, WorkerManifestDigest: archive.workerDigest,
 		ReusedRoots: reusedRoots, ReusedPrecopyChunks: reusedPrecopy,
 	}
-	raw, err := json.Marshal(nodeproto.Envelope[nodeproto.MigrationReceive[storage.Manifest]]{
-		Protocol: nodeproto.Version, Authority: a.client.authority, Node: node, Route: a.scope, Request: header,
-	})
-	if err != nil || len(raw) > nodeproto.MigrationHeaderLimit {
+	raw, err := marshalEnvelope(a.client, node, a.scope, header, nodeproto.MigrationHeaderLimit)
+	if err != nil {
 		return rt.MigrationReceipt{}, rt.ErrInvalid
 	}
 	reader, writer := io.Pipe()
 	defer reader.Close()
 	go func() {
-		err := writeMigration(ctx, writer, raw, archive, header.ReusedRoots, header.ReusedPrecopyChunks)
-		writer.CloseWithError(err)
+		writer.CloseWithError(writeMigration(ctx, writer, raw, archive, header.ReusedRoots, header.ReusedPrecopyChunks))
 	}()
-	var sending atomic.Bool
-	req, err := http.NewRequestWithContext(tracePeer(ctx, cancel, &sending), http.MethodPost,
-		a.client.endpoint+nodeproto.MigrationReceivePath, reader)
+	response, err := a.client.postStream(ctx, cancel, nodeproto.MigrationReceivePath, "application/octet-stream", reader, check, true, true)
 	if err != nil {
 		return rt.MigrationReceipt{}, err
 	}
-	req.Header.Set("Content-Type", "application/octet-stream")
-	go watchAuthority(ctx.Done(), time.Time{}, cancel, check)
-	response, err := a.client.stream.Do(req)
-	if err != nil {
-		return rt.MigrationReceipt{}, transportError(sending.Load())
-	}
 	defer response.Body.Close()
-	if response.TLS == nil || nodeproto.PeerDeadline(response.TLS.VerifiedChains).IsZero() {
-		return rt.MigrationReceipt{}, &nodeproto.Failure{Code: nodeproto.CodeAuthority}
-	}
-	decoder := json.NewDecoder(io.LimitReader(response.Body, nodeproto.ControlReplyLimit))
-	if response.StatusCode != http.StatusOK {
-		var failure nodeproto.Failure
-		if decoder.Decode(&failure) == nil && failure.Code != "" {
-			return rt.MigrationReceipt{}, &failure
-		}
-		return rt.MigrationReceipt{}, transportError(true)
-	}
-	var result nodeproto.WorkerResult[rt.MigrationReceipt]
-	if err := decoder.Decode(&result); err != nil {
-		return rt.MigrationReceipt{}, transportError(true)
+	result, err := decodeWorkerResult[rt.MigrationReceipt](response.Body, true)
+	if err != nil {
+		return rt.MigrationReceipt{}, err
 	}
 	if result.Fault != nil {
 		return rt.MigrationReceipt{}, migrationFault(result.Fault)
