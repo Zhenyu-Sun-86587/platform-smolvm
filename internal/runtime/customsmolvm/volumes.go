@@ -19,12 +19,7 @@ func (a *Adapter) DiscoverVolumeConsumer(ctx context.Context, name string) (rt.E
 	if err := smolvm.ValidateName(name); err != nil {
 		return ref, err
 	}
-	endpoint, _, err := a.connect(ctx)
-	if err != nil {
-		return ref, err
-	}
-	defer endpoint.CloseIdleConnections()
-	if err := get(ctx, endpoint, extensionPath+"/machines/"+name+"/binding", &ref); err != nil {
+	if _, err := a.read(ctx, extensionPath+"/machines/"+name+"/binding", &ref); err != nil {
 		return ref, err
 	}
 	if !identifier.MatchString(ref.InstanceID) || ref.ExecutionEpoch < 0 {
@@ -41,12 +36,7 @@ func (a *Adapter) ObserveVolume(ctx context.Context, volume, owner string) (rt.V
 	if !identifier.MatchString(volume) || !identifier.MatchString(owner) {
 		return result, rt.ErrInvalid
 	}
-	endpoint, _, err := a.connect(ctx)
-	if err != nil {
-		return result, err
-	}
-	defer endpoint.CloseIdleConnections()
-	if err := get(ctx, endpoint, extensionPath+"/volumes/"+volume+"?owner_id="+url.QueryEscape(owner), &result); err != nil {
+	if _, err := a.read(ctx, extensionPath+"/volumes/"+volume+"?owner_id="+url.QueryEscape(owner), &result); err != nil {
 		return result, err
 	}
 	return result, a.verifyVolume(result, volume, owner)

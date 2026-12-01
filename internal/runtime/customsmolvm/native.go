@@ -18,13 +18,8 @@ func (a *Adapter) DiscoverExecution(ctx context.Context, name string) (rt.Execut
 	if err := smolvm.ValidateName(name); err != nil {
 		return rt.ExecutionRef{}, err
 	}
-	endpoint, _, err := a.connect(ctx)
-	if err != nil {
-		return rt.ExecutionRef{}, err
-	}
-	defer endpoint.CloseIdleConnections()
 	var ref rt.ExecutionRef
-	if err := get(ctx, endpoint, extensionPath+"/machines/"+name+"/execution", &ref); err != nil {
+	if _, err := a.read(ctx, extensionPath+"/machines/"+name+"/execution", &ref); err != nil {
 		return rt.ExecutionRef{}, err
 	}
 	if !validExecution(ref) {
@@ -37,13 +32,9 @@ func (a *Adapter) NativeInventory(ctx context.Context, expected rt.ExecutionRef)
 	if !validExecution(expected) {
 		return rt.NativeInventory{}, fmt.Errorf("%w: invalid registered execution", rt.ErrInvalid)
 	}
-	endpoint, handshake, err := a.connect(ctx)
-	if err != nil {
-		return rt.NativeInventory{}, err
-	}
-	defer endpoint.CloseIdleConnections()
 	var result rt.NativeInventory
-	if err := get(ctx, endpoint, extensionPath+"/instances/"+expected.InstanceID+"/inventory", &result); err != nil {
+	handshake, err := a.read(ctx, extensionPath+"/instances/"+expected.InstanceID+"/inventory", &result)
+	if err != nil {
 		return rt.NativeInventory{}, err
 	}
 	if result.Execution.ExecutionRef != expected || result.Execution.BundleDigest != a.route.Bundle ||

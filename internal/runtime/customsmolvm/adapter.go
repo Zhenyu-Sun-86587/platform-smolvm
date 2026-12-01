@@ -153,6 +153,15 @@ func (a *Adapter) connect(ctx context.Context) (*http.Client, Handshake, error) 
 	return endpoint, h, nil
 }
 
+func (a *Adapter) read(ctx context.Context, path string, target any) (Handshake, error) {
+	endpoint, h, err := a.connect(ctx)
+	if err != nil {
+		return h, err
+	}
+	defer endpoint.CloseIdleConnections()
+	return h, get(ctx, endpoint, path, target)
+}
+
 func (a *Adapter) postOperation(ctx context.Context, path string, body any, opID string, check func(*http.Client, Handshake) error, mapErr func(error) error, uncertainReceipt bool) (OperationReceipt, error) {
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -185,23 +194,14 @@ func (a *Adapter) postOperation(ctx context.Context, path string, body any, opID
 }
 
 func (a *Adapter) Health(ctx context.Context) (rt.Health, error) {
-	endpoint, _, err := a.connect(ctx)
-	if err != nil {
-		return rt.Health{}, err
-	}
-	defer endpoint.CloseIdleConnections()
 	var health rt.Health
-	err = get(ctx, endpoint, "/health", &health)
+	_, err := a.read(ctx, "/health", &health)
 	return health, err
 }
 
 func (a *Adapter) Ready(ctx context.Context) error {
-	endpoint, _, err := a.connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer endpoint.CloseIdleConnections()
-	return get(ctx, endpoint, "/readyz", nil)
+	_, err := a.read(ctx, "/readyz", nil)
+	return err
 }
 
 func (a *Adapter) Observe(ctx context.Context, name string) (rt.Observation, error) {

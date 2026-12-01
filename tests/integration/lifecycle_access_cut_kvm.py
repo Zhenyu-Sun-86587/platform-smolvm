@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from threading import Barrier, Timer
 
 from authorized_services_kvm import NETWORK, PROGRAM, RECEIPTS, SERVICE_PORT, create_service, machine, tls_setup, worker_get, write_service
@@ -82,12 +83,15 @@ def verify(args, root, stack):
 
     def public_http():
         rendezvous.wait()
+        started = time.monotonic_ns()
         with closing(platform.api_connection(timeout=105)) as client:
             client.request("POST", "/receipt/" + business, body=b"", headers={
                 "Host": service["public_host"], "Content-Length": "0", "Authorization": "Bearer " + credential["token"],
             })
             reply = client.getresponse()
-            return reply.status, reply.read()
+            first = reply.read(1)
+            elapsed_ms = (time.monotonic_ns() - started) / 1e6
+            return reply.status, first + reply.read(), elapsed_ms
 
     def public_exec():
         rendezvous.wait()
@@ -106,7 +110,7 @@ def verify(args, root, stack):
                 "If-Control-Epoch": platform.epoch, "If-Match": f'"{credential["revision"]}"',
                 "Idempotency-Key": "owner-withdraw-pending-service",
             })
-        status, reply = http.result()
+        status, reply, first_byte_ms = http.result()
         result = api.result()
 
     if args.withdraw_service:
@@ -150,6 +154,7 @@ def verify(args, root, stack):
                           epoch=active["execution_epoch"], capture=capture, restorations=sorted(restorations),
                           activation_holds=len(admitted), api_receipts=api_receipts, http_receipts=http_receipts,
                           http_status=status, withdrawn=args.withdraw_service)), flush=True)
+    return {"wake_service_first_byte_ms": first_byte_ms}
 
 
 def main():

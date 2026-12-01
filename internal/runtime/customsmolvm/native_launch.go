@@ -82,13 +82,8 @@ func (a *Adapter) DiscoverLaunchBinding(ctx context.Context, name string) (rt.La
 	if err := smolvm.ValidateName(name); err != nil {
 		return rt.LaunchBinding{}, err
 	}
-	endpoint, _, err := a.connect(ctx)
-	if err != nil {
-		return rt.LaunchBinding{}, err
-	}
-	defer endpoint.CloseIdleConnections()
 	var binding rt.LaunchBinding
-	if err := get(ctx, endpoint, extensionPath+"/machines/"+name+"/binding", &binding); err != nil {
+	if _, err := a.read(ctx, extensionPath+"/machines/"+name+"/binding", &binding); err != nil {
 		return rt.LaunchBinding{}, err
 	}
 	if !identifier.MatchString(binding.InstanceID) || binding.ExecutionEpoch < 0 ||

@@ -371,11 +371,8 @@ func (e *Engine) projectAutoPower(ctx context.Context, b registry.Binding, adapt
 	}
 	if st.Power == "RUNNING" && st.Incarnation != "" && (st.Epoch > b.ExecutionEpoch ||
 		(st.Epoch == b.ExecutionEpoch && st.Incarnation == b.IncarnationID && b.PowerState == registry.PowerStandby)) {
-		current, err := control.DiscoverExecution(ctx, b.RuntimeName)
-		if err != nil {
-			return err
-		}
-		if current.InstanceID != st.Instance || current.ExecutionEpoch != st.Epoch || current.IncarnationID != st.Incarnation {
+		current := rt.ExecutionRef{InstanceID: st.Instance, IncarnationID: st.Incarnation, ExecutionEpoch: st.Epoch}
+		if st.Instance != b.RuntimeInstanceObjectID {
 			return registry.ErrStaleObservation
 		}
 		inv, err := control.NativeInventory(ctx, current)
@@ -410,8 +407,12 @@ func (e *Engine) projectAutoPower(ctx context.Context, b registry.Binding, adapt
 			x.Native.VerifiedRestore = !x.Native.VerifiedLaunch
 			x.Native.StopBarrier = &inv.Inventory.StopBarrier
 		}
-		e.observeSystemGuest(ctx, b, adapter, &x, 30*time.Second)
-		return e.DB.ObserveOwnedMachine(ctx, b.ID, owner, x)
+		b.IncarnationID, b.ExecutionEpoch = current.IncarnationID, current.ExecutionEpoch
+		keys := e.observeSystemGuest(ctx, b, adapter, &x, 30*time.Second)
+		if err := e.DB.ObserveOwnedMachine(ctx, b.ID, owner, x); err != nil || keys == "" {
+			return err
+		}
+		return e.queueNativeSSH(ctx, b, keys)
 	}
 	return nil
 }
