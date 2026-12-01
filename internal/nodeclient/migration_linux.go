@@ -94,11 +94,14 @@ func migrationSend[Out any](ctx context.Context, m MigrationControl, step nodepr
 	if err != nil {
 		return zero, err
 	}
-	if admission.Fault != nil {
-		return zero, migrationFault(admission.Fault)
+	if admission.Result != nil {
+		if admission.Result.Fault != nil {
+			return zero, migrationFault(admission.Result.Fault)
+		}
+		return admission.Result.Value, nil
 	}
 	if admission.Permit == nil {
-		return admission.Value, nil
+		return zero, rt.ErrConflict
 	}
 	permit := *admission.Permit
 	in := nodeproto.MigrationSend{Step: step, Target: target.authority, TargetPin: target.pin,

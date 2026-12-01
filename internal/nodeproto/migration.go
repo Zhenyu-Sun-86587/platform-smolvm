@@ -240,7 +240,7 @@ type MigrationReuseOffer struct {
 }
 
 type MigrationAdmission[Out any] struct {
-	WorkerResult[Out]
+	Result *WorkerResult[Out]   `json:"result,omitempty"`
 	Permit *MigrationPermit     `json:"permit,omitempty"`
 	Reuse  *MigrationReuseOffer `json:"reuse,omitempty"`
 }

@@ -1,6 +1,7 @@
 package nodegateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -53,6 +54,14 @@ func TestMigrationPeerGrantCannotChangeRoundOrKey(t *testing.T) {
 		nodeproto.MigrationPermitRequest{Step: step, Source: source, SourcePin: sourcePin, Round: 1})
 	if err != nil {
 		t.Fatal(err)
+	}
+	raw, err := json.Marshal(admission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var precopy nodeproto.MigrationAdmission[nodeproto.MigrationPrecopyRoundSummary]
+	if err := decodeJSON(bytes.NewReader(raw), &precopy); err != nil || precopy.Permit == nil || precopy.Result != nil {
+		t.Fatalf("invalid pre-copy grant %+v: %v", precopy, err)
 	}
 	plan := nodeproto.MigrationSend{Step: step, Target: testAuthority, TargetPin: destPin,
 		Origin: server.URL, Permit: *admission.Permit, Round: 1}

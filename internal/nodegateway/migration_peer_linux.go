@@ -59,7 +59,7 @@ func (s *Server) issueMigrationPermit(ctx context.Context, scope nodeproto.Route
 		}
 		result, err := workerResult(runMigration(ctx, route, in.Step, nil, nil))
 		if err != nil || result.Fault == nil || result.Fault.Code != "E_MIGRATION_TRANSFER_REQUIRED" {
-			out.WorkerResult = result
+			out.Result = &result
 			return out, err
 		}
 		if step.Step == rt.MigrationPrepareTarget && step.Ticket.Mode == rt.MigrationLive {

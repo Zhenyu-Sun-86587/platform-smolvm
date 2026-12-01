@@ -3,6 +3,7 @@ package nodeclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"sandbox-platform/internal/nodeproto"
 	rt "sandbox-platform/internal/runtime"
+	wc "sandbox-platform/internal/runtime/workerclient"
 )
 
 type PrecopyRoundStat struct {
@@ -129,6 +131,10 @@ func (m MigrationControl) PrecopyMigration(ctx context.Context, ticket rt.Migrat
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
+			}
+			var fault *wc.Fault
+			if errors.As(err, &fault) && fault.Code == "E_CAPTURE_LOST" {
+				return nil, errors.Join(rt.ErrInvalid, err)
 			}
 			return abortAndFallback("round_error: " + err.Error())
 		}
