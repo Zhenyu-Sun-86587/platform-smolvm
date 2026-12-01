@@ -6,12 +6,10 @@ import (
 	"encoding/json"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"time"
 
-	"golang.org/x/sys/unix"
 	"sandbox-platform/internal/nodeproto"
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/storage"
@@ -128,17 +126,8 @@ func (s *Server) migrationPrecopyRound(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
 
-	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	writerFile, readerConn, err := migrationPipe()
 	if err != nil {
-		writeFailure(w, nodeproto.CodeUnavailable)
-		return
-	}
-	readerFile := os.NewFile(uintptr(fds[0]), "precopy-src-reader")
-	writerFile := os.NewFile(uintptr(fds[1]), "precopy-src-writer")
-	readerConn, err := net.FileConn(readerFile)
-	_ = readerFile.Close()
-	if err != nil {
-		_ = writerFile.Close()
 		writeFailure(w, nodeproto.CodeUnavailable)
 		return
 	}
@@ -240,66 +229,23 @@ func (s *Server) migrationPrecopyReceive(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		writeFailure(w, nodeproto.CodeUnavailable)
-		return
-	}
-	sink := os.NewFile(uintptr(fds[0]), "precopy-dst-reader")
-	defer sink.Close()
-	writerFile := os.NewFile(uintptr(fds[1]), "precopy-dst-writer")
-	local, err := net.FileConn(writerFile)
-	_ = writerFile.Close()
-	if err != nil {
-		writeFailure(w, nodeproto.CodeUnavailable)
-		return
-	}
-	defer local.Close()
-
-	pump, cancelPump := context.WithCancel(ctx)
-	defer cancelPump()
-	body.ctx = pump
-	pumped := make(chan struct{})
-	stopPump := func() {
-		cancelPump()
-		select {
-		case <-pumped:
-		default:
-			_ = local.Close()
-			_ = body.controller.SetReadDeadline(time.Now())
-		}
-	}
-	stop := context.AfterFunc(ctx, stopPump)
-	defer stop()
-
-	type result struct {
-		summary nodeproto.MigrationPrecopyRoundSummary
-		err     error
-	}
-	completed := make(chan result, 1)
-	go func() {
+	summary, err := receiveMigrationPipe(ctx, body, func(sink *os.File) (nodeproto.MigrationPrecopyRoundSummary, error) {
 		rawOut, err := route.Worker.ReceiveMigrationPrecopy(ctx, migrationWorkerRequest{
 			MigrationStep:  in,
 			BundleManifest: bundle,
 		}, sink, in.Request.Ticket.ID)
-		stopPump()
 		var summary nodeproto.MigrationPrecopyRoundSummary
 		if err == nil {
 			if uErr := json.Unmarshal(rawOut, &summary); uErr != nil {
 				err = rt.ErrConflict
 			}
 		}
-		completed <- result{summary, err}
-	}()
-
-	func() {
-		defer local.Close()
-		defer close(pumped)
+		return summary, err
+	}, func(local io.Writer, body io.Reader) {
 		_, _ = io.Copy(local, body)
-	}()
+	})
 
-	res := <-completed
-	value, err := workerResult(res.summary, res.err)
+	value, err := workerResult(summary, err)
 	if err != nil {
 		writeFailure(w, nodeproto.FailureCode(err))
 		return

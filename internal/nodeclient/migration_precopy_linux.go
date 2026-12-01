@@ -19,23 +19,8 @@ import (
 )
 
 type PrecopyRoundStat struct {
-	Round                  uint32 `json:"round"`
-	ManualProtect          bool   `json:"manual_protect"`
-	KvmDirtyPages          uint64 `json:"kvm_dirty_pages"`
-	UserspaceDirtyPages    uint64 `json:"userspace_dirty_pages"`
-	CombinedDirtyPages     uint64 `json:"combined_dirty_pages"`
-	RepeatedDirtyPages     uint64 `json:"repeated_dirty_pages"`
-	DirtyChunksThisRound   int    `json:"dirty_chunks_this_round"`
-	RemainingPendingChunks int    `json:"remaining_pending_chunks"`
-	ZeroChunksCount        int    `json:"zero_chunks_count"`
-	WireChunks             int    `json:"wire_chunks"`
-	WireBytes              uint64 `json:"wire_bytes"`
-	ChunksStored           int    `json:"chunks_stored"`
-	HarvestUS              uint64 `json:"harvest_us"`
-	ReadUS                 uint64 `json:"read_us"`
-	CompressUS             uint64 `json:"compress_us"`
-	VerifyUS               uint64 `json:"verify_us"`
-	RoundMS                int64  `json:"round_ms"`
+	nodeproto.MigrationPrecopyRoundSummary
+	RoundMS int64 `json:"round_ms"`
 }
 
 type PrecopySummary struct {
@@ -180,25 +165,7 @@ func (m MigrationControl) PrecopyMigration(ctx context.Context, ticket rt.Migrat
 		}
 
 		summary.TotalWireBytes += roundOut.WireBytes
-		summary.Rounds = append(summary.Rounds, PrecopyRoundStat{
-			Round:                  roundOut.Round,
-			ManualProtect:          roundOut.ManualProtect,
-			KvmDirtyPages:          roundOut.KvmDirtyPages,
-			UserspaceDirtyPages:    roundOut.UserspaceDirtyPages,
-			CombinedDirtyPages:     roundOut.CombinedDirtyPages,
-			RepeatedDirtyPages:     roundOut.RepeatedDirtyPages,
-			DirtyChunksThisRound:   roundOut.DirtyChunksThisRound,
-			RemainingPendingChunks: roundOut.RemainingPendingChunks,
-			ZeroChunksCount:        roundOut.ZeroChunksCount,
-			WireChunks:             roundOut.WireChunks,
-			WireBytes:              roundOut.WireBytes,
-			ChunksStored:           roundOut.ChunksStored,
-			HarvestUS:              roundOut.HarvestUS,
-			ReadUS:                 roundOut.ReadUS,
-			CompressUS:             roundOut.CompressUS,
-			VerifyUS:               roundOut.VerifyUS,
-			RoundMS:                roundMS,
-		})
+		summary.Rounds = append(summary.Rounds, PrecopyRoundStat{roundOut, roundMS})
 
 		if roundOut.Tainted {
 			reason := "tainted"

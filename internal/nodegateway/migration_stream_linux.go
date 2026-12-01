@@ -53,19 +53,29 @@ func migrationStreamHeader(manifest storage.Manifest, precopy map[string]string)
 	return append(binary.BigEndian.AppendUint32(nil, uint32(len(header))), header...), total
 }
 
-func receiveMigrationStream(ctx context.Context, route Route, in nodeproto.MigrationStep, spec *wc.DiskClosureImport, body migrationDeadlineReader, header []byte, total int64) (rt.MigrationReceipt, error) {
+func migrationPipe() (*os.File, net.Conn, error) {
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
-		return rt.MigrationReceipt{}, err
+		return nil, nil, err
 	}
-	sink := os.NewFile(uintptr(fds[0]), "migration-reader")
-	defer sink.Close()
-	writer := os.NewFile(uintptr(fds[1]), "migration-writer")
-	local, err := net.FileConn(writer)
-	_ = writer.Close()
+	worker := os.NewFile(uintptr(fds[0]), "migration-worker")
+	node := os.NewFile(uintptr(fds[1]), "migration-node")
+	connection, err := net.FileConn(node)
+	_ = node.Close()
 	if err != nil {
-		return rt.MigrationReceipt{}, err
+		_ = worker.Close()
+		return nil, nil, err
 	}
+	return worker, connection, nil
+}
+
+func receiveMigrationPipe[T any](ctx context.Context, body migrationDeadlineReader, receive func(*os.File) (T, error), transfer func(io.Writer, io.Reader)) (T, error) {
+	sink, local, err := migrationPipe()
+	if err != nil {
+		var empty T
+		return empty, err
+	}
+	defer sink.Close()
 	defer local.Close()
 	pump, cancelPump := context.WithCancel(ctx)
 	defer cancelPump()
@@ -83,18 +93,28 @@ func receiveMigrationStream(ctx context.Context, route Route, in nodeproto.Migra
 	stop := context.AfterFunc(ctx, stopPump)
 	defer stop()
 	type result struct {
-		receipt rt.MigrationReceipt
-		err     error
+		value T
+		err   error
 	}
 	completed := make(chan result, 1)
 	go func() {
-		receipt, err := runMigration(ctx, route, in, spec, sink)
+		value, err := receive(sink)
 		stopPump()
-		completed <- result{receipt, err}
+		completed <- result{value, err}
 	}()
 	func() {
 		defer local.Close()
 		defer close(pumped)
+		transfer(local, body)
+	}()
+	value := <-completed
+	return value.value, value.err
+}
+
+func receiveMigrationStream(ctx context.Context, route Route, in nodeproto.MigrationStep, spec *wc.DiskClosureImport, body migrationDeadlineReader, header []byte, total int64) (rt.MigrationReceipt, error) {
+	return receiveMigrationPipe(ctx, body, func(sink *os.File) (rt.MigrationReceipt, error) {
+		return runMigration(ctx, route, in, spec, sink)
+	}, func(local io.Writer, body io.Reader) {
 		if _, err := local.Write(header); err != nil {
 			return
 		}
@@ -104,7 +124,5 @@ func receiveMigrationStream(ctx context.Context, route Route, in nodeproto.Migra
 		// A clean remote EOF is distinct from a disconnect after the last
 		// member. The Worker requires this local end marker and socket EOF.
 		_, _ = local.Write([]byte{0xa5})
-	}()
-	value := <-completed
-	return value.receipt, value.err
+	})
 }
