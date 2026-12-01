@@ -419,6 +419,9 @@ func TestCrashWindowRebindAndKnownOnly(t *testing.T) {
 	if _, err := rebound.client.Adapter(testRoute).QueryOperation(ctx, crashed.OperationID); err != nil {
 		t.Fatalf("recovery authority lost original operation: %v", err)
 	}
+	if got, err := rebound.client.Adapter(testRoute).SubmitNative(ctx, crashed); err != nil || got.OperationID != crashed.OperationID || backend.sends != 1 {
+		t.Fatalf("drain did not reconcile the previously accepted Worker operation: %+v / %v", got, err)
+	}
 	if _, err := rebound.client.SetGate(ctx, nodeproto.SetGate{Mode: nodeproto.GateActive, ExpectedRevision: gate.Revision}); err != nil {
 		t.Fatal(err)
 	}

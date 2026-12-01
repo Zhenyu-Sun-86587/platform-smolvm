@@ -99,8 +99,20 @@ func (s *Server) applyVolume(ctx context.Context, scope nodeproto.Route, route R
 		return noReceipt, rt.ErrInvalid
 	}
 	action := in.Command.Action
-	if err := s.state.allows(action == "create", action == "attach" || action == "grow"); err != nil {
-		return noReceipt, err
+	if gate := s.state.allows(action == "create", action == "attach" || action == "grow"); gate != nil {
+		backend, err := require[rt.NativeControl](route)
+		if err != nil {
+			return noReceipt, err
+		}
+		prior, err := backend.QueryOperation(ctx, in.OperationID)
+		if nativeNotFound(err) {
+			return noReceipt, gate
+		}
+		if err != nil || prior.Kind != "catalog" || prior.RouteID != "deep" || prior.BundleDigest != scope.BundleDigest ||
+			prior.InstanceID != in.VolumeID || prior.OperationID != in.OperationID || prior.RequestDigest != in.RequestDigest ||
+			prior.Phase != "COMPLETED" && prior.Phase != "ABORTED" {
+			return noReceipt, uncertain()
+		}
 	}
 	command, err := json.Marshal(in.Command)
 	if err != nil {

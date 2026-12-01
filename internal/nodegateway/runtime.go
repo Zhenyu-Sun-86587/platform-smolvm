@@ -296,24 +296,27 @@ func (s *Server) submit(ctx context.Context, scope nodeproto.Route, id string, c
 		!nodeproto.OwnsManagedInstance(scope.LocalInstanceID, command.InstanceID) {
 		return rt.OperationReceipt{}, rt.ErrInvalid
 	}
-	if err := s.state.allows(activeOnly, blockedByDrain); err != nil {
-		return rt.OperationReceipt{}, err
-	}
+	gate := s.state.allows(activeOnly, blockedByDrain)
 	command.Route = scope
 	dispatch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
 	defer cancel()
-	receipt, err := send(dispatch)
+	if gate == nil {
+		receipt, err := send(dispatch)
+		if err == nil && command.verifies(id, receipt) {
+			return receipt, nil
+		}
+		if code := refusalCode(err); code != "" {
+			return rt.OperationReceipt{}, nativeRefused(code)
+		}
+	}
+	// Read the authoritative receipt when a send was ambiguous or admission
+	// closed before its replay.
+	receipt, err := backend.QueryOperation(dispatch, id)
 	if err == nil && command.verifies(id, receipt) {
 		return receipt, nil
 	}
-	if code := refusalCode(err); code != "" {
-		return rt.OperationReceipt{}, nativeRefused(code)
-	}
-	// A transport loss may hide a committed Worker operation. Its exact
-	// scoped receipt is sufficient to recover an ordinary submission.
-	receipt, err = backend.QueryOperation(dispatch, id)
-	if err == nil && command.verifies(id, receipt) {
-		return receipt, nil
+	if gate != nil && nativeNotFound(err) {
+		return rt.OperationReceipt{}, gate
 	}
 	return rt.OperationReceipt{}, uncertain()
 }

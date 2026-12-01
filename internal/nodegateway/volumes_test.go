@@ -49,7 +49,8 @@ func (f *fakeVolumes) ApplyVolume(ctx context.Context, in rt.VolumeMutation) (rt
 	out := rt.VolumeReceipt{Schema: "VolumeOperation/1", OperationID: in.OperationID, Volume: v}
 	f.commands[in.OperationID] = in
 	f.results[in.OperationID] = out
-	f.receipts[in.OperationID] = rt.OperationReceipt{OperationID: in.OperationID, InstanceID: in.VolumeID, Kind: "catalog"}
+	f.receipts[in.OperationID] = rt.OperationReceipt{OperationID: in.OperationID, InstanceID: in.VolumeID, Kind: "catalog",
+		BundleDigest: f.bundle, RouteID: "deep", RequestDigest: in.RequestDigest, Phase: "COMPLETED", Revision: 2}
 	if in.OperationID == "volume-lost-reply" {
 		return rt.VolumeReceipt{}, rt.ErrUnavailable
 	}
@@ -141,4 +142,15 @@ func TestVolumeScopeReplayAndAdmittedActions(t *testing.T) {
 	if out, err := aAdapter.ApplyVolume(ctx, volume); err != nil || out.OperationID != volume.OperationID || volA.applied != 4 {
 		t.Fatalf("Worker did not replay the original volume receipt: %+v / %v / %d", out, err, volA.applied)
 	}
+	if _, err := a.client.SetGate(ctx, nodeproto.SetGate{Mode: nodeproto.GateDraining, ExpectedRevision: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := aAdapter.ApplyVolume(ctx, volume); err != nil || out.OperationID != volume.OperationID || volA.applied != 4 {
+		t.Fatalf("drained Node did not recover the terminal Worker receipt: %+v / %v", out, err)
+	}
+	volume.OperationID = "create-in-drain"
+	if _, err := aAdapter.ApplyVolume(ctx, volume); nodeproto.FailureCode(err) != nodeproto.CodeGateClosed || volA.applied != 4 {
+		t.Fatalf("drained Node forwarded an unseen operation: %v", err)
+	}
+
 }
