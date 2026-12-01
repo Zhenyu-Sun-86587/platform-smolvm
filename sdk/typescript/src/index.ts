@@ -1,4 +1,4 @@
-import { combineSignals, FetchTransport, pause } from "./transport.js"
+import { combineSignals, FetchTransport } from "./transport.js"
 import type { ClientOptions } from "./transport.js"
 import { OperationError, PlatformError, UnknownWriteError } from "./errors.js"
 import { checkedInteger, followEvents, observeUntil, query as withQuery } from "./streaming.js"
@@ -375,6 +375,8 @@ export interface Machine extends Omit<CreateMachine, "lifecycle_policy" | "netwo
   spec?: { resources?: Resources }
   revision: number
   binding_generation: number
+  readiness_revision?: number
+  deleted_at?: string
   owner_status?: string
   last_confirmed_power_state?: PowerState
   power_state?: PowerState
@@ -393,6 +395,8 @@ export interface Machine extends Omit<CreateMachine, "lifecycle_policy" | "netwo
   task_metadata_status?: "complete" | "unavailable" | "stale"
   state_reason?: unknown
   binding?: {
+    status?: string
+    binding_generation?: number
     binding_id?: string
     worker_id?: string
     runtime_instance_id?: string
@@ -691,7 +695,7 @@ export class Client {
     return response.json()
   }
 
-  get<T>(path: string, signal?: AbortSignal) { return this.json<T>(path, { signal }) }
+  get<T>(path: string, signal?: AbortSignal, headers?: HeadersInit) { return this.json<T>(path, { signal, headers }) }
 
   async control(signal?: AbortSignal): Promise<Control> {
     const control = await this.get<Control>("control", signal)
@@ -762,8 +766,10 @@ export class Client {
   }
 
   waitOperation(id: string, options: WaitOptions<Operation> = {}): Promise<Operation> {
-    return observeUntil("operation", id, signal => this.get<Operation>(operation(id), signal),
-      op => terminalStates.has(op.state), options)
+    return observeUntil("operation", id, (signal, previous?: Operation) => this.get<Operation>(
+      withQuery(operation(id) + "/wait", options.onUpdate
+        ? { until: "change", after_revision: previous ? String(previous.revision) : "0" } : { until: "terminal" }), signal),
+      op => !options.onUpdate || terminalStates.has(op.state), options, true)
   }
 
   async waitOperationSuccess(id: string, options?: WaitOptions<Operation>): Promise<Operation> {
@@ -793,19 +799,9 @@ export class Client {
   }
 
   async *taskOutput(id: string, stream = "stdout", offset = 0, signal?: AbortSignal): AsyncGenerator<TaskChunk> {
-    const path = task(id) + "/output"
-    for (;;) {
-      const chunk = await this.get<{
-        start: number; next: number; complete: boolean; gap: boolean; data_base64: string
-      }>(withQuery(path, { stream, offset: String(offset), limit: "65536" }), signal)
-      const bytes = Uint8Array.from(atob(chunk.data_base64 || ""), byte => byte.charCodeAt(0))
-      if (chunk.next < offset || (bytes.length && chunk.next === offset)) throw new Error("Invalid task output cursor")
-      if (bytes.length || chunk.gap || chunk.next !== offset) {
-        yield { start: chunk.start, next: chunk.next, gap: chunk.gap, bytes }
-      }
-      offset = chunk.next
-      if (chunk.complete) return
-      if (!bytes.length) await pause(400, signal)
+    for await (const { start, next, gap, bytes } of this.tasks.output(id, { stream, offset, signal })) {
+      if (bytes.length || gap || next !== offset) yield { start, next, gap, bytes }
+      offset = next
     }
   }
 

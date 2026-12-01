@@ -3,15 +3,15 @@ import { PlatformError } from "./errors.js";
 import { GuestLocalBridgeResource } from "./guest-local-bridge.js";
 import { GuestSelfDeleteUnknownError, guestSelfDeleteHeaders } from "./guest-self-delete.js";
 import { checkedInteger, decodeBytes, query } from "./streaming.js";
+import { guestTargetHeader as targetHeader } from "./transport.js";
 import { vsockFetch } from "./vsock.js";
 const relay = new URL("http://guest-relay");
-const targetHeader = "X-Guest-Target-Machine";
 const bridgeGrantHeader = "X-Guest-Bridge-Grant";
 const bridgeProofHeader = "X-Sandbox-Bridge-Source-Proof";
 const bridgeAction = "local_bridge.read";
 function selector(url, method, headers) {
     const [resource, id, suffix] = url.pathname.slice("/v1/".length).split("/").map(decodeURIComponent);
-    if (resource === "operations" && id && method === "GET" && !suffix)
+    if (resource === "operations" && id && method === "GET" && (!suffix || suffix === "wait"))
         return { operation_id: id };
     if (resource === "tasks" && id && (method === "GET" || suffix === "cancel" && method === "POST")) {
         const target = headers.get(targetHeader);
@@ -36,7 +36,7 @@ function selector(url, method, headers) {
         let action;
         if ((!suffix && method === "DELETE") || (suffix === "stop" && method === "POST"))
             action = "delete";
-        else if (!suffix && method === "GET")
+        else if ((!suffix || suffix === "wait") && method === "GET")
             action = "read";
         else if (suffix === "forks" || suffix === "fork-batches")
             action = "fork";
@@ -165,17 +165,10 @@ export class GuestClient extends Client {
         return { exit_code: result.exit_code, stdout: decodeBytes(result.stdout), stderr: decodeBytes(result.stderr) };
     }
     async guestTask(id, taskId, signal) {
-        const response = await this.response(task(taskId), { headers: { [targetHeader]: id }, signal });
-        return response.json();
+        return this.get(task(taskId), signal, { [targetHeader]: id });
     }
     async guestTaskOutput(id, taskId, options = {}) {
-        const { stream = "stdout", offset = 0, limit = 65536, signal } = options;
-        const response = await this.response(query(task(taskId) + "/output", {
-            stream, offset: String(checkedInteger(offset, "offset")), limit: String(checkedInteger(limit, "limit", 1, 65536)),
-        }), { headers: { [targetHeader]: id }, signal });
-        const output = await response.json();
-        const { data_base64, ...metadata } = output;
-        return { ...metadata, bytes: decodeBytes(data_base64) };
+        return this.tasks.readOutput(taskId, { ...options, machineId: id });
     }
     async cancelGuestTask(machineId, taskId, graceSeconds = 5, options = {}) {
         checkedInteger(graceSeconds, "graceSeconds", 0, 300);

@@ -1,3 +1,4 @@
+export declare const guestTargetHeader = "X-Guest-Target-Machine";
 export type Fetcher = (url: URL, init: RequestInit) => Promise<Response>;
 export interface ClientOptions {
     fetch?: Fetcher;

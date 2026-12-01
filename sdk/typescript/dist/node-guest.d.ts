@@ -2,7 +2,7 @@ import { Client } from "./index.js";
 import type { MachineWriteOptions, Mutation, Operation, Task, TaskSpec, WriteOptions } from "./index.js";
 import { GuestLocalBridgeResource } from "./guest-local-bridge.js";
 import type { GuestSelfDeleteIntent } from "./guest-self-delete.js";
-import type { ClientOptions, Fetcher } from "./transport.js";
+import { type ClientOptions, type Fetcher } from "./transport.js";
 export interface GuestClientOptions extends Omit<ClientOptions, "fetch"> {
     port?: number;
     connectTimeoutMs?: number;
@@ -51,10 +51,12 @@ export declare class GuestClient extends Client {
     guestTask(id: string, taskId: string, signal?: AbortSignal): Promise<Task>;
     guestTaskOutput(id: string, taskId: string, options?: import("./resources.js").TaskOutputOptions): Promise<{
         bytes: Uint8Array<ArrayBuffer>;
+        end: number;
         start: number;
-        next: number;
-        complete: boolean;
         gap: boolean;
+        complete: boolean;
+        next: number;
+        dropped: number;
     }>;
     cancelGuestTask(machineId: string, taskId: string, graceSeconds?: number, options?: WriteOptions): Promise<Operation>;
     recoverOperation(method: string, path: string, intent: Mutation, signal?: AbortSignal): Promise<Operation>;

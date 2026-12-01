@@ -1,4 +1,4 @@
-import { combineSignals, FetchTransport, pause } from "./transport.js";
+import { combineSignals, FetchTransport } from "./transport.js";
 import { OperationError, PlatformError, UnknownWriteError } from "./errors.js";
 import { checkedInteger, followEvents, observeUntil, query as withQuery } from "./streaming.js";
 import { ExecsResource, FilesResource, MachinesResource, OperationsResource, TasksResource } from "./resources.js";
@@ -127,7 +127,7 @@ export class Client {
             return undefined;
         return response.json();
     }
-    get(path, signal) { return this.json(path, { signal }); }
+    get(path, signal, headers) { return this.json(path, { signal, headers }); }
     async control(signal) {
         const control = await this.get("control", signal);
         this.csrf = control.csrf_token;
@@ -191,7 +191,8 @@ export class Client {
         return this.write(path, options.method ?? "PUT", data, headers, options);
     }
     waitOperation(id, options = {}) {
-        return observeUntil("operation", id, signal => this.get(operation(id), signal), op => terminalStates.has(op.state), options);
+        return observeUntil("operation", id, (signal, previous) => this.get(withQuery(operation(id) + "/wait", options.onUpdate
+            ? { until: "change", after_revision: previous ? String(previous.revision) : "0" } : { until: "terminal" }), signal), op => !options.onUpdate || terminalStates.has(op.state), options, true);
     }
     async waitOperationSuccess(id, options) {
         const op = await this.waitOperation(id, options);
@@ -217,20 +218,10 @@ export class Client {
         } while (cursor);
     }
     async *taskOutput(id, stream = "stdout", offset = 0, signal) {
-        const path = task(id) + "/output";
-        for (;;) {
-            const chunk = await this.get(withQuery(path, { stream, offset: String(offset), limit: "65536" }), signal);
-            const bytes = Uint8Array.from(atob(chunk.data_base64 || ""), byte => byte.charCodeAt(0));
-            if (chunk.next < offset || (bytes.length && chunk.next === offset))
-                throw new Error("Invalid task output cursor");
-            if (bytes.length || chunk.gap || chunk.next !== offset) {
-                yield { start: chunk.start, next: chunk.next, gap: chunk.gap, bytes };
-            }
-            offset = chunk.next;
-            if (chunk.complete)
-                return;
-            if (!bytes.length)
-                await pause(400, signal);
+        for await (const { start, next, gap, bytes } of this.tasks.output(id, { stream, offset, signal })) {
+            if (bytes.length || gap || next !== offset)
+                yield { start, next, gap, bytes };
+            offset = next;
         }
     }
     async *events(lastEventId = "", signal) {

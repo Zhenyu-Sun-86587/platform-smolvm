@@ -90,12 +90,35 @@ class API(BaseHTTPRequestHandler):
             return self.respond(_OP, status=202)
         if path == "/v1/operations/pending/cancel":
             return self.respond({"operation_id": "pending", "state": "cancelled", "effect": "none"})
-        if path.startswith("/v1/operations/"):
-            ident = path.split("/")[-1]
+        if path == "/v1/operations/op":
+            return self.respond(_OP)
+        if path == "/v1/machines/machine/wait":
+            if query == {"until": ["change"], "after_revision": ["0"]}:
+                return self.respond({**_MACHINE, "power_state": "stopped", "readiness_revision": 6})
+            if query in ({"until": ["change"], "after_revision": ["6"]}, {"until": ["ready"]}):
+                return self.respond({**_MACHINE, "power_state": "running", "guest_management_status": "ready",
+                                     "binding": {"status": "current", "binding_generation": 4}, "readiness_revision": 9})
+            return self.respond({}, 400)
+        if path.startswith("/v1/operations/") and path.endswith("/wait"):
+            ident = path.split("/")[-2]
+            if ident == "held":
+                self.server.held.set()
+                self.connection.settimeout(3)
+                if self.connection.recv(1) == b"":
+                    self.server.released.set()
+                self.close_connection = True
+                return
+            if ident == "updates":
+                if query == {"until": ["change"], "after_revision": ["0"]}:
+                    return self.respond({**_OP, "state": "observing", "revision": 7})
+                if query == {"until": ["change"], "after_revision": ["7"]}:
+                    return self.respond({**_OP, "revision": 8})
+            if query != {"until": ["terminal"]}:
+                return self.respond({}, 400)
             state, effect = {
                 "partial": ("succeeded", "partial"), "unknown": ("recovery_required", "unknown"),
                 "cancelled": ("cancelled", "none"), "failed": ("failed", "none"),
-                "pending": ("queued", "none"), "slow": ("queued", "none"),
+                "pending": ("cancelled", "none"), "slow": ("succeeded", "applied"),
             }.get(ident, ("succeeded", "applied"))
             if ident == "slow":
                 time.sleep(0.2)
@@ -103,6 +126,12 @@ class API(BaseHTTPRequestHandler):
                 **_OP, "state": state, "effect": effect,
                 "operation_id": ident, "children": [{"machine_id": "child"}],
             })
+        if path in ("/v1/tasks/updates", "/v1/execs/updates"):
+            if not query:
+                return self.respond({"state": "running", "done": False})
+            if query == {"after_state": ["running"]}:
+                return self.respond({"state": "succeeded", "done": True})
+            return self.respond({}, 400)
         if path == "/v1/tasks/task":
             return self.respond({"id": "task", "machine_id": "machine", "state": "succeeded", "exit_code": 0})
         if path == "/v1/tasks/task/output":
@@ -213,6 +242,20 @@ async def invoke(method, *args, **kwargs):
     return value
 
 
+async def check_held_cancel(self, client, server):
+    server.held, server.released = Event(), Event()
+    stop = Event()
+    canceller = Thread(target=lambda: server.held.wait(2) and stop.set())
+    canceller.start()
+    try:
+        with self.assertRaises(WaitCancelled):
+            await invoke(client.operations.wait, "held", cancel_event=stop, timeout=2)
+        self.assertTrue(server.released.wait(1))
+    finally:
+        canceller.join()
+    self.assertEqual(sum(path == "/v1/operations/held/wait" for _, path, *_ in server.requests), 1)
+
+
 class ManagementContract(unittest.TestCase):
     def test_sync(self):
         with running_server(ThreadingHTTPServer(("127.0.0.1", 0), API)) as server:
@@ -249,6 +292,14 @@ class ManagementContract(unittest.TestCase):
             asyncio.run(run())
 
     async def scenario(self, client, server):
+        await check_held_cancel(self, client, server)
+        readiness = []
+        await invoke(client.machines.wait_ready, "machine", on_update=lambda value: readiness.append(value["readiness_revision"]))
+        self.assertEqual(readiness, [6, 9])
+        for resource in (client.execs, client.tasks, client.operations):
+            updates = []
+            await invoke(resource.wait, "updates", on_update=lambda snapshot: updates.append(snapshot["state"]))
+            self.assertEqual(updates, ["observing" if resource is client.operations else "running", "succeeded"])
         operation = await invoke(client.machines.create, {"name": "scenario"}, intent=_INTENT)
         self.assertEqual(await invoke(client.operations.wait_success, operation["operation_id"]), _OP | {
             "children": [{"machine_id": "child"}],
@@ -258,6 +309,7 @@ class ManagementContract(unittest.TestCase):
         exec_result = await invoke(client.execs.start, "machine", {"argv": ["/bin/true"]}, intent=_INTENT, revision=7)
         self.assertEqual(exec_result["exec_id"], "exec")
         chunks = await invoke(client.execs.output, "exec")
+        self.assertEqual(server.requests[-1][2]["wait"], ["true"])
         self.assertEqual(base64.b64decode(chunks[0]["output"][0]["data"]), b"err")
         with self.assertRaises(ProcessError) as failure:
             await invoke(client.execs.wait_success, "exec")
@@ -266,6 +318,7 @@ class ManagementContract(unittest.TestCase):
         self.assertEqual(task["operation_id"], "op")
         self.assertEqual((await invoke(client.tasks.wait_success, "task"))["id"], "task")
         self.assertEqual(await invoke(client.tasks.output, "task", "stdout", 1), [(1, b"tsk", 4, False)])
+        self.assertEqual(server.requests[-1][2]["wait"], ["true"])
         await invoke(client.tasks.cancel, "task", intent=_INTENT, revision=7)
         self.assertEqual((await invoke(client.files.list, "machine"))[0]["name"], "test")
         upload = await invoke(client.files.upload_bytes, "machine", "/workspace/test", _PAYLOAD, intent=_INTENT)
@@ -401,8 +454,11 @@ class GuestContract(unittest.TestCase):
         self.assertEqual(sum(method == "POST" and path == "/v1/machines" for method, path, *_ in server.requests), 2)
         self.assertEqual((await invoke(automatic.operations.by_intent, "POST", "/v1/machines", _INTENT))["operation_id"], "op")
         self.assertEqual((await invoke(automatic.operations.get, "op"))["operation_id"], "op")
+        await invoke(automatic.operations.wait, "op")
         self.assertEqual(server.minted[-1], {"operation_id": "op"})
         self.assertEqual((await invoke(automatic.tasks.get, "task", machine_id="machine"))["id"], "task")
+        await invoke(automatic.tasks.wait, "updates", machine_id="machine")
+        await invoke(automatic.tasks.output, "task", "stdout", 1, machine_id="machine")
         self.assertEqual(server.minted[-1], {"action": "machine.task", "target_machine_id": "machine"})
         lookup = next(record for record in server.requests if record[1] == "/v1/guest/operation")
         self.assertEqual(lookup[2], {"method": ["POST"], "path": ["/v1/machines"]})
@@ -411,6 +467,7 @@ class GuestContract(unittest.TestCase):
         self.assertIsNone(lookup[3].get("Authorization"))
         header = next(record[3] for record in server.requests if record[1] == "/v1/machines/machine")
         self.assertEqual(header["Authorization"], "Bearer bound")
+        await check_held_cancel(self, automatic, server)
 
 
 if __name__ == "__main__":

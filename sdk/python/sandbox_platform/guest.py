@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from threading import Lock
@@ -14,7 +14,7 @@ from urllib.parse import unquote, urlencode, urlsplit
 import httpx
 
 from ._vsock import AsyncGuestTransport, GuestTransport, RELAY_HOST, relay_port, relay_socket
-from ._wire import Mutation, TERMINAL_TASKS, http_options, item as _item, mutation_headers
+from ._wire import Mutation, http_options, item as _item, mutation_headers
 from .async_client import AsyncClient
 from .client import Client
 from .errors import PlatformError
@@ -28,7 +28,7 @@ from .guest_self_delete import (
     self_delete_outcome_unknown, self_delete_response,
 )
 from .resources import FILES, TASKS, group
-from .types import GuestIdentity, Operation, Task, TaskOutput
+from .types import GuestIdentity, Operation
 
 
 _RELAY_ORIGIN = f"http://{RELAY_HOST}"
@@ -76,14 +76,14 @@ def _selector(method, path, target_machine=None):
             action = "delete"
         else:
             action = {
-                "": "read", "forks": "fork", "fork-batches": "fork", "tasks": "task",
+                "": "read", "wait": "read", "forks": "fork", "fork-batches": "fork", "tasks": "task",
                 "exec": "exec", "files": "files",
             }.get(suffix)
         if action:
             return {"action": f"machine.{action}", "target_machine_id": target}
     if resource == "tasks" and target_machine:
         return {"action": "machine.task", "target_machine_id": target_machine}
-    if resource == "operations" and target and not suffix:
+    if resource == "operations" and target and suffix in ("", "wait"):
         return {"operation_id": target}
     if resource == "credential-proxies" and target:
         return {"action": "credential_proxy.use", "target_machine_id": target}
@@ -132,7 +132,7 @@ class _GuestResources:
         self._port = relay_port(port)
         self._credentials = {}
         self.machines = group(self, {
-            "list": "list_machines", "get": "get_machine", "create": "create_machine", "fork": "fork",
+            "list": "list_machines", "get": "get_machine", "wait_ready": "wait_ready", "create": "create_machine", "fork": "fork",
             "fork_batch": "fork_batch", "stop": "stop_machine", "delete": "delete_machine",
         })
         self.operations = group(self, {
@@ -148,6 +148,9 @@ class _GuestResources:
         if not response.is_success:
             raise GuestError(response)
         return response
+
+    def _task_scope(self, machine_id=None):
+        return {"target_machine": machine_id}
 
     def _auth_args(self, method, path, args):
         headers = httpx.Headers(args.pop("headers", None))
@@ -205,6 +208,9 @@ class GuestClient(_GuestResources, Client):
             transport=GuestTransport(self._port), trust_env=False,
         )
 
+    def _async_reader(self):
+        return httpx.AsyncClient(transport=AsyncGuestTransport(self._port), trust_env=False)
+
     def _scope_token(self, selector, rejected=None):
         key = tuple(selector.items())
         with self._credential_lock:
@@ -235,26 +241,6 @@ class GuestClient(_GuestResources, Client):
                 with self._credential_lock:
                     self._forget(selector, token)
         return response if stream else self._check(response)
-
-    @contextmanager
-    def _stream(self, path, **args):
-        path = self._relative(path)
-        headers, selector, token = self._auth_args("GET", path, args)
-        if selector:
-            token = self._scope_token(selector)
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        with ExitStack() as stack:
-            response = stack.enter_context(self._http.stream("GET", path, headers=headers, **args))
-            if selector and response.status_code == 401:
-                stack.close()
-                token = self._scope_token(selector, rejected=token)
-                headers["Authorization"] = f"Bearer {token}"
-                response = stack.enter_context(self._http.stream("GET", path, headers=headers, **args))
-            if not response.is_success:
-                response.read()
-                self._check(response)
-            yield response
 
     def identity(self) -> GuestIdentity:
         return self.get("guest/identity")
@@ -315,9 +301,6 @@ class GuestClient(_GuestResources, Client):
         path = _item("machines", machine_id) + "/exec"
         return self._mutation_request("POST", path, None, json=_exec_payload(command, timeout_seconds, cwd, env, stdin))
 
-    def get_task(self, task_id, *, machine_id=None) -> Task:
-        return self._request("GET", _item("tasks", task_id), target_machine=machine_id).json()
-
     def cancel_task(self, task_id, grace_seconds=5, *, machine_id=None, intent=None, revision=None):
         if machine_id is None:
             machine_id = self.get_task(task_id)["machine_id"]
@@ -327,18 +310,6 @@ class GuestClient(_GuestResources, Client):
         return self._mutation_request(
             "POST", _item("tasks", task_id) + "/cancel", intent, target_machine=machine_id,
             headers=mutation_headers(intent, revision), json={"grace_seconds": grace_seconds},
-        )
-
-    def read_task_output(self, task_id, stream="stdout", offset=0, *, limit=65536, machine_id=None) -> TaskOutput:
-        return self._request(
-            "GET", _item("tasks", task_id) + "/output", target_machine=machine_id,
-            params={"stream": stream, "offset": offset, "limit": limit},
-        ).json()
-
-    def wait_task(self, task_id, timeout=180, *, on_update=None, cancel_event=None, machine_id=None):
-        return self._wait_for(
-            _item("tasks", task_id), "task", task_id, lambda task: task["state"] in TERMINAL_TASKS,
-            timeout, on_update, cancel_event, target_machine=machine_id,
         )
 
     @contextmanager
@@ -403,26 +374,6 @@ class AsyncGuestClient(_GuestResources, AsyncClient):
                     self._forget(selector, token)
         return response if stream else self._check(response)
 
-    @asynccontextmanager
-    async def _stream(self, path, **args):
-        path = self._relative(path)
-        headers, selector, token = self._auth_args("GET", path, args)
-        if selector:
-            token = await self._scope_token(selector)
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        async with AsyncExitStack() as stack:
-            response = await stack.enter_async_context(self._http.stream("GET", path, headers=headers, **args))
-            if selector and response.status_code == 401:
-                await stack.aclose()
-                token = await self._scope_token(selector, rejected=token)
-                headers["Authorization"] = f"Bearer {token}"
-                response = await stack.enter_async_context(self._http.stream("GET", path, headers=headers, **args))
-            if not response.is_success:
-                await response.aread()
-                self._check(response)
-            yield response
-
     async def identity(self) -> GuestIdentity:
         return await self.get("guest/identity")
 
@@ -486,10 +437,6 @@ class AsyncGuestClient(_GuestResources, AsyncClient):
             "POST", path, None, json=_exec_payload(command, timeout_seconds, cwd, env, stdin),
         )
 
-    async def get_task(self, task_id, *, machine_id=None) -> Task:
-        response = await self._request("GET", _item("tasks", task_id), target_machine=machine_id)
-        return response.json()
-
     async def cancel_task(self, task_id, grace_seconds=5, *, machine_id=None, intent=None, revision=None):
         if machine_id is None:
             machine_id = (await self.get_task(task_id))["machine_id"]
@@ -499,19 +446,6 @@ class AsyncGuestClient(_GuestResources, AsyncClient):
         return await self._mutation_request(
             "POST", _item("tasks", task_id) + "/cancel", intent, target_machine=machine_id,
             headers=mutation_headers(intent, revision), json={"grace_seconds": grace_seconds},
-        )
-
-    async def read_task_output(self, task_id, stream="stdout", offset=0, *, limit=65536, machine_id=None) -> TaskOutput:
-        response = await self._request(
-            "GET", _item("tasks", task_id) + "/output", target_machine=machine_id,
-            params={"stream": stream, "offset": offset, "limit": limit},
-        )
-        return response.json()
-
-    async def wait_task(self, task_id, timeout=180, *, on_update=None, cancel_event=None, machine_id=None):
-        return await self._wait_for(
-            _item("tasks", task_id), "task", task_id, lambda task: task["state"] in TERMINAL_TASKS,
-            timeout, on_update, cancel_event, target_machine=machine_id,
         )
 
     @asynccontextmanager

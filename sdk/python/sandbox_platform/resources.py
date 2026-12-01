@@ -1,7 +1,11 @@
 """Resource groups shared by the sync and async clients."""
 
 from types import SimpleNamespace
+from typing import Generic, TypeVar
 
+from ._wire import TERMINAL_OPERATIONS, TERMINAL_TASKS, exec_page, item, relative, revision_wait, state_wait, task_page
+
+from .errors import PlatformError
 from .agent_sessions import AgentSessionsResource, AsyncAgentSessionsResource
 from .automations import AsyncAutomationsResource, AutomationsResource
 from .credential_accounts import AsyncCredentialAccountsResource, CredentialAccountsResource
@@ -27,9 +31,115 @@ from .snapshot_versions import AsyncSnapshotVersionsResource, SnapshotVersionsRe
 from .personal_account import AccountResource, AsyncAccountResource
 
 
+OperationResult = TypeVar("OperationResult")
+MachineResult = TypeVar("MachineResult")
+
+
+class Observations(Generic[OperationResult, MachineResult]):
+    """Transport-independent resource reads shared by sync and async clients."""
+
+    _relative = staticmethod(relative)
+
+    @staticmethod
+    def _check(response):
+        if not response.is_success:
+            raise PlatformError(response)
+        return response
+
+    def get_operation(self, operation_id) -> OperationResult:
+        return self.get(item("operations", operation_id))
+
+    def get_machine(self, id) -> MachineResult:
+        return self.get(item("machines", id))
+
+    def wait_operation(self, operation_id, timeout=180, *, on_update=None, cancel_event=None) -> OperationResult:
+        """Observe any terminal state. Cancelling stops only the observation."""
+        return self._wait_for(item("operations", operation_id) + "/wait", "operation", operation_id,
+                              lambda op: on_update is None or op["state"] in TERMINAL_OPERATIONS, timeout, on_update, cancel_event,
+                              change=revision_wait("terminal", on_update))
+
+    def wait(self, operation_id, timeout=180):
+        return self.wait_operation(operation_id, timeout)
+
+    def wait_ready(self, machine_id, timeout=180, *, on_update=None, cancel_event=None) -> MachineResult:
+        return self._wait_for(item("machines", machine_id) + "/wait", "machine readiness", machine_id,
+                              lambda m: on_update is None or machine_ready(m), timeout, on_update, cancel_event,
+                              change=revision_wait("ready", on_update, "readiness_revision"))
+
+    def wait_task(self, task_id, timeout=180, *, on_update=None, cancel_event=None, **scope):
+        return self._wait_for(item("tasks", task_id), "task", task_id, lambda task: task["state"] in TERMINAL_TASKS,
+                              timeout, on_update, cancel_event, change=state_wait, **self._task_scope(**scope))
+
+    def wait_exec(self, exec_id, timeout=180, *, on_update=None, cancel_event=None):
+        return self._wait_for(item("execs", exec_id), "exec", exec_id, lambda result: result["done"],
+                              timeout, on_update, cancel_event, change=state_wait)
+
+    def _task_scope(self):
+        return {}
+
+    def task_output(self, task_id, stream="stdout", offset=0, *, wait=True, **options):
+        """Yield (start, bytes, next, gap). A subsequent call resumes from next."""
+        return self._output(lambda pos: self.read_task_output(task_id, stream, pos, wait=wait, **options),
+                            offset, wait, task_page)
+
+    def exec_output(self, exec_id, cursor=0, *, limit=65536, wait=True):
+        """Yield Exec pages with stream, base64 data, byte cursors and terminal status."""
+        return self._output(lambda pos: self.read_exec_output(exec_id, pos, limit=limit, wait=wait),
+                            cursor, wait, exec_page)
+
+    def list_operations(self, *, limit=100, **filters):
+        return self.pages("operations", limit=limit, **filters)
+
+    def list_backup_policies(self):
+        return self.pages("backups/policies")
+
+    def list_backups(self, *, policy_id=None):
+        return self.pages("backups", **({"policy_id": policy_id} if policy_id else {}))
+
+    def list_private_networks(self, *, limit=100):
+        return self.pages("networks", limit=limit)
+
+    def list_volumes(self, *, limit=100):
+        return self.pages("volumes", limit=limit)
+
+    def list_volume_snapshots(self, volume_id, *, limit=100):
+        return self.pages(item("volumes", volume_id) + "/snapshots", limit=limit)
+
+    def list_volume_attachments(self, machine_id, *, limit=100):
+        return self.pages(item("machines", machine_id) + "/volume-attachments", limit=limit)
+
+    def list_workers(self, *, limit=100):
+        return self.pages("workers", limit=limit)
+
+    def list_runtime_profiles(self, *, limit=100):
+        return self.pages("runtime-profiles", limit=limit)
+
+    def list_desktop_sessions(self, machine_id, *, limit=100):
+        return self.pages(item("machines", machine_id) + "/desktop-sessions", limit=limit)
+
+    def list_tokens(self):
+        return self.pages("tokens")
+
+    def list_machines(self, *, limit=100, **filters):
+        return self.pages("machines", limit=limit, **filters)
+
+    def list_tasks(self, machine_id, *, limit=100):
+        return self.pages(item("machines", machine_id) + "/tasks", limit=limit)
+
+    def list_execs(self, machine_id, *, limit=100):
+        return self.pages(item("machines", machine_id) + "/execs", limit=limit)
+
+
+def machine_ready(machine):
+    binding = machine.get("binding") or {}
+    return (machine.get("power_state") == "running" and machine.get("guest_management_status") == "ready"
+            and binding.get("status") == "current" and binding["binding_generation"] == machine["binding_generation"]
+            and not machine.get("deleted_at"))
+
+
 MACHINES = {
     "list": "list_machines", "get": "get_machine", "create": "create_machine", "delete": "delete_machine",
-    "action": "change_power", "metrics": "get_machine_metrics", "resources": "get_machine_resources",
+    "wait_ready": "wait_ready", "action": "change_power", "metrics": "get_machine_metrics", "resources": "get_machine_resources",
     "configure_resources": "configure_resources", "fork": "fork", "fork_batch": "fork_batch", "clone": "clone",
     "standby": "standby", "hibernate": "hibernate", "rollback": "rollback_vm", "lifecycle": "get_lifecycle_status",
     "update_lifecycle_policy": "update_lifecycle_policy", "activity": "activity",

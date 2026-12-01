@@ -5,11 +5,10 @@ import { GuestLocalBridgeResource } from "./guest-local-bridge.js"
 import { GuestSelfDeleteUnknownError, guestSelfDeleteHeaders } from "./guest-self-delete.js"
 import type { GuestSelfDeleteIntent } from "./guest-self-delete.js"
 import { checkedInteger, decodeBytes, query } from "./streaming.js"
-import type { ClientOptions, Fetcher } from "./transport.js"
+import { guestTargetHeader as targetHeader, type ClientOptions, type Fetcher } from "./transport.js"
 import { vsockFetch } from "./vsock.js"
 
 const relay = new URL("http://guest-relay")
-const targetHeader = "X-Guest-Target-Machine"
 const bridgeGrantHeader = "X-Guest-Bridge-Grant"
 const bridgeProofHeader = "X-Sandbox-Bridge-Source-Proof"
 const bridgeAction = "local_bridge.read"
@@ -59,7 +58,7 @@ interface GuestCredential { token: string; expires_at: string }
 
 function selector(url: URL, method: string, headers: Headers): GuestSelector | undefined {
   const [resource, id, suffix] = url.pathname.slice("/v1/".length).split("/").map(decodeURIComponent)
-  if (resource === "operations" && id && method === "GET" && !suffix) return { operation_id: id }
+  if (resource === "operations" && id && method === "GET" && (!suffix || suffix === "wait")) return { operation_id: id }
   if (resource === "tasks" && id && (method === "GET" || suffix === "cancel" && method === "POST")) {
     const target = headers.get(targetHeader)
     if (!target) throw new PlatformError(0, {
@@ -79,7 +78,7 @@ function selector(url: URL, method: string, headers: Headers): GuestSelector | u
     if (!id && method === "GET") return { action: "machine.list" }
     let action
     if ((!suffix && method === "DELETE") || (suffix === "stop" && method === "POST")) action = "delete"
-    else if (!suffix && method === "GET") action = "read"
+    else if ((!suffix || suffix === "wait") && method === "GET") action = "read"
     else if (suffix === "forks" || suffix === "fork-batches") action = "fork"
     else if (suffix === "exec") action = "exec"
     else if (suffix === "tasks") action = "task"
@@ -198,18 +197,11 @@ export class GuestClient extends Client {
   }
 
   async guestTask(id: string, taskId: string, signal?: AbortSignal): Promise<Task> {
-    const response = await this.response(task(taskId), { headers: { [targetHeader]: id }, signal })
-    return response.json()
+    return this.get<Task>(task(taskId), signal, { [targetHeader]: id })
   }
 
   async guestTaskOutput(id: string, taskId: string, options: import("./resources.js").TaskOutputOptions = {}) {
-    const { stream = "stdout", offset = 0, limit = 65536, signal } = options
-    const response = await this.response(query(task(taskId) + "/output", {
-      stream, offset: String(checkedInteger(offset, "offset")), limit: String(checkedInteger(limit, "limit", 1, 65536)),
-    }), { headers: { [targetHeader]: id }, signal })
-    const output = await response.json() as { data_base64?: string; start: number; next: number; complete: boolean; gap: boolean }
-    const { data_base64, ...metadata } = output
-    return { ...metadata, bytes: decodeBytes(data_base64) }
+    return this.tasks.readOutput(taskId, { ...options, machineId: id })
   }
 
   async cancelGuestTask(machineId: string, taskId: string, graceSeconds = 5, options: WriteOptions = {}) {

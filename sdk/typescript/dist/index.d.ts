@@ -573,6 +573,8 @@ export interface Machine extends Omit<CreateMachine, "lifecycle_policy" | "netwo
     };
     revision: number;
     binding_generation: number;
+    readiness_revision?: number;
+    deleted_at?: string;
     owner_status?: string;
     last_confirmed_power_state?: PowerState;
     power_state?: PowerState;
@@ -601,6 +603,8 @@ export interface Machine extends Omit<CreateMachine, "lifecycle_policy" | "netwo
     task_metadata_status?: "complete" | "unavailable" | "stale";
     state_reason?: unknown;
     binding?: {
+        status?: string;
+        binding_generation?: number;
         binding_id?: string;
         worker_id?: string;
         runtime_instance_id?: string;
@@ -912,7 +916,7 @@ export declare class Client {
     private url;
     response(path: string, init?: RequestInit): Promise<Response>;
     private json;
-    get<T>(path: string, signal?: AbortSignal): Promise<T>;
+    get<T>(path: string, signal?: AbortSignal, headers?: HeadersInit): Promise<T>;
     control(signal?: AbortSignal): Promise<Control>;
     login(username: string, password: string): Promise<{
         csrf_token: string;

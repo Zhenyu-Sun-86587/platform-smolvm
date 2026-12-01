@@ -8,30 +8,29 @@ from contextlib import aclosing, asynccontextmanager
 import hashlib
 import inspect
 from pathlib import Path
-from typing import AsyncIterator, Callable
+from typing import AsyncIterator, Awaitable
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
 import httpx
 
 from ._wire import (
-    Event, EventParser, Mutation, TERMINAL_OPERATIONS, TERMINAL_TASKS, already_observed,
-    event_headers, exec_cursor, file_route, http_options, item as _item, mutation_headers,
-    next_page, origin, relative, task_chunk, validate_file_slice,
+    Event, EventParser, Mutation, already_observed,
+    event_headers, file_route, http_options, item as _item, mutation_headers,
+    cancellable, next_page, origin, validate_file_slice,
 )
 from .errors import (
-    PlatformError, UnknownOutcomeError, WaitCancelled, WaitTimeout, successful_operation, successful_process,
+    PlatformError, UnknownOutcomeError, WaitTimeout, successful_operation, successful_process,
 )
 from .guest_self_delete import GuestSelfDeleteIntent
-from .resources import register_resources
-from .snapshot_versions import AsyncSnapshotVersionsResource
+from .resources import Observations, register_resources
 from .types import (
     ExecResult, GuestFileEntry, GuestFileUpload, LifecycleStatus, Machine, MachineMetrics, MemoryForkBackend,
     Operation, RunningLease, Service, Snapshot, SystemMetrics, Task, TaskOutput,
 )
 
 
-class AsyncClient:
+class AsyncClient(Observations[Awaitable[Operation], Awaitable[Machine]]):
     def __init__(self, url: str, token: str | None = None, *, timeout: float = 90, verify=True,
                  connect_timeout=None, cookies=None, csrf_token: str | None = None):
         self._url = origin(url)
@@ -53,19 +52,9 @@ class AsyncClient:
     async def close(self):
         await self.aclose()
 
-    _relative = staticmethod(relative)
-
-    @staticmethod
-    def _check(response):
-        if not response.is_success:
-            raise PlatformError(response)
-        return response
-
     async def _send_http(self, method, path, *, stream=False, **args):
-        if stream:
-            request = self._http.build_request(method, path, **args)
-            return await self._http.send(request, stream=True)
-        return await self._http.request(method, path, **args)
+        request = self._http.build_request(method, path, **args)
+        return await self._http.send(request, stream=stream)
 
     async def _request(self, method, path, *, stream=False, **args):
         response = await self._send_http(method, self._relative(path), stream=stream, **args)
@@ -108,23 +97,26 @@ class AsyncClient:
     async def get_operation(self, operation_id) -> Operation:
         return await self.get(_item("operations", operation_id))
 
-    async def wait_operation(
-        self, operation_id, timeout=180, *, on_update: Callable[[Operation], None] | None = None, cancel_event=None,
-    ) -> Operation:
-        """Observe any terminal state. A cancellation event stops only observation."""
-        return await self._wait_for(
-            _item("operations", operation_id), "operation", operation_id,
-            lambda op: op["state"] in TERMINAL_OPERATIONS, timeout, on_update, cancel_event,
-        )
+    async def get_machine(self, id) -> Machine:
+        return await self.get(_item("machines", id))
 
-    async def wait_operation_success(self, operation_id, timeout=180, **options) -> Operation:
-        return successful_operation(await self.wait_operation(operation_id, timeout, **options))
+    async def wait_operation(self, operation_id, timeout=180, *, on_update=None, cancel_event=None) -> Operation:
+        return await super().wait_operation(operation_id, timeout, on_update=on_update, cancel_event=cancel_event)
 
     async def wait(self, operation_id, timeout=180):
         return await self.wait_operation(operation_id, timeout)
 
-    def list_operations(self, *, limit=100, **filters):
-        return self.pages("operations", limit=limit, **filters)
+    async def wait_ready(self, machine_id, timeout=180, *, on_update=None, cancel_event=None) -> Machine:
+        return await super().wait_ready(machine_id, timeout, on_update=on_update, cancel_event=cancel_event)
+
+    async def wait_task(self, task_id, timeout=180, *, on_update=None, cancel_event=None, **scope):
+        return await super().wait_task(task_id, timeout, on_update=on_update, cancel_event=cancel_event, **scope)
+
+    async def wait_exec(self, exec_id, timeout=180, *, on_update=None, cancel_event=None):
+        return await super().wait_exec(exec_id, timeout, on_update=on_update, cancel_event=cancel_event)
+
+    async def wait_operation_success(self, operation_id, timeout=180, **options) -> Operation:
+        return successful_operation(await self.wait_operation(operation_id, timeout, **options))
 
     async def retry_fork_targets(self, operation_id, *, revision=None, intent=None) -> Operation:
         path = _item("operations", operation_id)
@@ -135,12 +127,6 @@ class AsyncClient:
     async def cancel_operation(self, operation_id, *, revision=None, intent=None):
         return await self.mutate(_item("operations", operation_id) + "/cancel", revision=revision, intent=intent)
 
-    def list_backup_policies(self):
-        return self.pages("backups/policies")
-
-    def list_backups(self, *, policy_id=None):
-        return self.pages("backups", **({"policy_id": policy_id} if policy_id else {}))
-
     async def get_backup(self, backup_id):
         return await self.get(_item("backups", backup_id))
 
@@ -150,15 +136,22 @@ class AsyncClient:
     def pages(self, path, *, limit=100, **filters) -> AsyncIterator[dict]:
         return self._pages(path, limit, filters)
 
-    async def read_task_output(self, task_id, stream="stdout", offset=0, *, limit=65536) -> TaskOutput:
-        return await self.get(_item("tasks", task_id) + "/output", stream=stream, offset=offset, limit=limit)
+    async def _output(self, read, cursor, wait, page):
+        while True:
+            value, cursor, done = page(await read(cursor), cursor, wait)
+            if value is not None:
+                yield value
+            if done:
+                return
+
+    async def read_task_output(self, task_id, stream="stdout", offset=0, *, limit=65536, wait=False, **scope) -> TaskOutput:
+        response = await self._request("GET", _item("tasks", task_id) + "/output", **self._task_scope(**scope),
+                                    params={"stream": stream, "offset": offset, "limit": limit, **({"wait": True} if wait else {})})
+        return response.json()
 
     async def create_machine(self, spec, **options):
         """Create from a template. System templates accept a registered runtime and private network selection."""
         return await self.mutate("machines", spec, **options)
-
-    async def get_machine(self, id) -> Machine:
-        return await self.get(_item("machines", id))
 
     async def get_machine_metrics(self, machine_id) -> MachineMetrics:
         """Read passive execution-scoped metrics and field availability."""
@@ -205,9 +198,6 @@ class AsyncClient:
         return await self.mutate(_item("machines", machine_id), {
             "resources": resources, "expected_generation": generation,
         }, method="PATCH", revision=revision, intent=intent)
-
-    def list_private_networks(self, *, limit=100):
-        return self.pages("networks", limit=limit)
 
     async def get_machine_network(self, machine_id):
         return await self.get(_item("machines", machine_id) + "/network")
@@ -281,9 +271,6 @@ class AsyncClient:
         return await self.mutate(path, {"enabled": enabled, "expected_revision": rule_revision,
                                   "expected_generation": generation}, method="PUT", revision=revision, intent=intent)
 
-    def list_volumes(self, *, limit=100):
-        return self.pages("volumes", limit=limit)
-
     async def create_volume(self, spec, **options):
         return await self.mutate("volumes", spec, **options)
 
@@ -301,9 +288,6 @@ class AsyncClient:
             revision = (await self.get_volume(volume_id))["revision"]
         return await self.mutate(_item("volumes", volume_id), method="DELETE", revision=revision, intent=intent)
 
-    def list_volume_snapshots(self, volume_id, *, limit=100):
-        return self.pages(_item("volumes", volume_id) + "/snapshots", limit=limit)
-
     async def create_volume_snapshot(self, volume_id, *, intent=None, revision=None):
         if revision is None:
             revision = (await self.get_volume(volume_id))["revision"]
@@ -320,9 +304,6 @@ class AsyncClient:
     async def clone_volume_snapshot(self, snapshot_id, name, **options):
         return await self.mutate(_item("volume-snapshots", snapshot_id) + "/clones", {"name": name}, **options)
 
-    def list_volume_attachments(self, machine_id, *, limit=100):
-        return self.pages(_item("machines", machine_id) + "/volume-attachments", limit=limit)
-
     async def attach_volume(self, machine_id, spec, **options):
         body = dict(spec)
         if "expected_volume_revision" not in body:
@@ -335,9 +316,6 @@ class AsyncClient:
             {"expected_generation": generation, "expected_volume_revision": volume_revision},
             method="DELETE", revision=revision, intent=intent,
         )
-
-    def list_workers(self, *, limit=100):
-        return self.pages("workers", limit=limit)
 
     async def get_worker(self, worker_id):
         return await self.get(_item("workers", worker_id))
@@ -352,9 +330,6 @@ class AsyncClient:
     async def revoke_worker_enrollment(self, worker_id, generation, reason, *, revision, intent=None):
         return await self.mutate(_item("workers", worker_id) + "/enrollment/revoke", {"enrollment_generation": generation, "reason": reason},
                            method="POST", revision=revision, intent=intent)
-
-    def list_runtime_profiles(self, *, limit=100):
-        return self.pages("runtime-profiles", limit=limit)
 
     async def machine_action(self, id, action, *, intent=None, **fields):
         if action not in {"start", "stop", "pause", "resume", "wake"}:
@@ -374,9 +349,6 @@ class AsyncClient:
     async def start_task(self, machine_id, spec, **options):
         return await self._machine_mutation(machine_id, "tasks", spec, **options)
 
-    def list_desktop_sessions(self, machine_id, *, limit=100):
-        return self.pages(_item("machines", machine_id) + "/desktop-sessions", limit=limit)
-
     async def create_desktop_session(self, machine_id, service_id, *, ttl_seconds=900, **options):
         return await self._machine_mutation(machine_id, "desktop-sessions", {
             "service_id": service_id, "ttl_seconds": ttl_seconds,
@@ -388,8 +360,9 @@ class AsyncClient:
     async def desktop_socket(self, session_id, **options):
         return await self.tunnel(_item("desktop-sessions", session_id) + "/tunnel", **options)
 
-    async def get_task(self, task_id) -> Task:
-        return await self.get(_item("tasks", task_id))
+    async def get_task(self, task_id, **scope) -> Task:
+        response = await self._request("GET", _item("tasks", task_id), **self._task_scope(**scope))
+        return response.json()
 
     async def cancel_task(self, task_id, grace_seconds=5, *, intent=None, revision=None):
         if revision is None:
@@ -460,9 +433,6 @@ class AsyncClient:
             "snapshot_id": snapshot_id, "volume_restore_policy": volume_restore_policy,
         }, **options)
 
-    def list_tokens(self):
-        return self.pages("tokens")
-
     async def issue_token(self, spec, *, intent=None):
         return await self.mutate("tokens", spec, intent=intent)
 
@@ -473,9 +443,6 @@ class AsyncClient:
         if revision is None:
             revision = (await self.get_machine(machine_id))["revision"]
         return await self.mutate(_item("machines", machine_id) + "/services", service, intent=intent, revision=revision)
-
-    def list_machines(self, *, limit=100, **filters):
-        return self.pages("machines", limit=limit, **filters)
 
     async def delete_machine(self, machine_id, *, revision=None, generation=None, intent=None):
         if revision is None or generation is None:
@@ -490,35 +457,17 @@ class AsyncClient:
             raise ValueError("unknown machine action")
         return await self._machine_mutation(machine_id, action, fields, intent=intent, revision=revision, generation=generation)
 
-    def list_tasks(self, machine_id, *, limit=100):
-        return self.pages(_item("machines", machine_id) + "/tasks", limit=limit)
-
-    async def wait_task(self, task_id, timeout=180, *, on_update=None, cancel_event=None):
-        return await self._wait_for(
-            _item("tasks", task_id), "task", task_id, lambda task: task["state"] in TERMINAL_TASKS,
-            timeout, on_update, cancel_event,
-        )
-
     async def wait_task_success(self, task_id, timeout=180, **options):
         return successful_process(await self.wait_task(task_id, timeout, **options))
 
     async def start_exec(self, machine_id, spec, *, intent=None, revision=None) -> ExecResult:
         return await self.mutate(_item("machines", machine_id) + "/execs", spec, intent=intent, revision=revision)
 
-    def list_execs(self, machine_id, *, limit=100):
-        return self.pages(_item("machines", machine_id) + "/execs", limit=limit)
-
     async def get_exec(self, exec_id) -> ExecResult:
         return await self.get(_item("execs", exec_id))
 
-    async def read_exec_output(self, exec_id, cursor=0, *, limit=65536) -> ExecResult:
-        return await self.get(_item("execs", exec_id) + "/output", cursor=cursor, limit=limit)
-
-    async def wait_exec(self, exec_id, timeout=180, *, on_update=None, cancel_event=None):
-        return await self._wait_for(
-            _item("execs", exec_id), "exec", exec_id, lambda result: result["done"],
-            timeout, on_update, cancel_event,
-        )
+    async def read_exec_output(self, exec_id, cursor=0, *, limit=65536, wait=False) -> ExecResult:
+        return await self.get(_item("execs", exec_id) + "/output", cursor=cursor, limit=limit, **({"wait": True} if wait else {}))
 
     async def wait_exec_success(self, exec_id, timeout=180, **options):
         return successful_process(await self.wait_exec(exec_id, timeout, **options))
@@ -546,7 +495,7 @@ class AsyncClient:
 
     @asynccontextmanager
     async def _stream(self, path, **args):
-        async with self._http.stream("GET", self._relative(path), **args) as response:
+        async with aclosing(await self._request("GET", path, stream=True, **args)) as response:
             if not response.is_success:
                 await response.aread()
                 self._check(response)
@@ -600,58 +549,31 @@ class AsyncClient:
             if not cursor:
                 return
 
-    async def _wait_for(self, path, resource, resource_id, terminal, timeout, on_update, cancel_event, **options):
-        limits = {
-            name: min(value, 10) if value is not None else 10
-            for name, value in self._http.timeout.as_dict().items()
-        }
-
+    async def _wait_for(self, path, resource, resource_id, terminal, timeout, on_update, cancel_event,
+                        *, change=None, **options):
         async def observe():
+            previous = None
+            limits = httpx.Timeout(**{key: min(value, 10) if value is not None else 10
+                                      for key, value in self._http.timeout.as_dict().items()})
+            if change:
+                limits.read = None  # The observation deadline covers a held response.
             while True:
-                if cancel_event is not None and cancel_event.is_set():
-                    raise WaitCancelled(resource, resource_id)
-                response = await self._request("GET", path, timeout=httpx.Timeout(**limits), **options)
-                result = response.json()
+                response = await self._request("GET", path, params=change(previous) if change else None,
+                                               timeout=limits, **options)
+                previous = response.json()
                 if on_update is not None:
-                    update = on_update(result)
+                    update = on_update(previous)
                     if inspect.isawaitable(update):
                         await update
-                if cancel_event is not None and cancel_event.is_set():
-                    raise WaitCancelled(resource, resource_id)
-                if terminal(result):
-                    return result
-                await asyncio.sleep(0.35)
+                if terminal(previous):
+                    return previous
+                if change is None:
+                    await asyncio.sleep(0.35)
 
         try:
-            return await asyncio.wait_for(observe(), timeout)
+            return await asyncio.wait_for(cancellable(observe(), cancel_event, resource, resource_id), timeout)
         except asyncio.TimeoutError as error:
             raise WaitTimeout(resource, resource_id) from error
-
-    async def task_output(self, task_id, stream="stdout", offset=0, *, wait=True, **options):
-        """Yield (start, bytes, next, gap). A subsequent call resumes from next."""
-        while True:
-            chunk = await self.read_task_output(task_id, stream, offset, **options)
-            start, data, nxt, gap = task_chunk(chunk, offset)
-            if data or gap or nxt != offset:
-                yield (start, data, nxt, gap)
-            offset = nxt
-            if chunk["complete"] or not wait and not data:
-                return
-            if not data:
-                await asyncio.sleep(0.4)
-
-    async def exec_output(self, exec_id, cursor=0, *, limit=65536, wait=True):
-        """Yield Exec pages, including stream, base64 data, byte cursors and terminal status."""
-        while True:
-            page = await self.read_exec_output(exec_id, cursor, limit=limit)
-            nxt = exec_cursor(page, cursor)
-            if nxt != cursor or page.get("gap") or page["done"]:
-                yield page
-            if (page["done"] and nxt >= page["end"]) or (not wait and nxt == cursor):
-                return
-            if nxt == cursor:
-                await asyncio.sleep(0.4)
-            cursor = nxt
 
     async def events(self, last_event_id="") -> AsyncIterator[Event]:
         parser = EventParser(last_event_id)

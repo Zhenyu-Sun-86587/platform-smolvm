@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from dataclasses import dataclass
 import json
@@ -9,6 +10,8 @@ from typing import Any
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
 import httpx
+
+from .errors import WaitCancelled
 
 
 TERMINAL_OPERATIONS = frozenset(("succeeded", "failed", "cancelled", "recovery_required"))
@@ -26,6 +29,35 @@ class Event:
     id: str
     type: str
     data: Any
+
+
+def revision_wait(until, on_update, field="revision"):
+    def params(previous):
+        if on_update is None:
+            return {"until": until}
+        return {"until": "change", "after_revision": previous[field] if previous else 0}
+    return params
+
+
+def state_wait(previous):
+    return {"after_state": previous["state"]} if previous else {}
+
+
+async def cancellable(read, event, resource, ident):
+    if event is None:
+        return await read
+    pending = asyncio.ensure_future(read)
+    try:
+        while not event.is_set():
+            if pending.done():
+                return pending.result()
+            # threading.Event and asyncio.Event can both cancel an in-flight read.
+            # Only the local flag is sampled; the original HTTP request stays open.
+            await asyncio.wait({pending}, timeout=0.05)
+        raise WaitCancelled(resource, ident)
+    finally:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
 
 
 def item(collection, ident):
@@ -94,19 +126,21 @@ def next_page(page, seen):
     return cursor
 
 
-def task_chunk(chunk, offset):
+def task_page(chunk, offset, wait):
     data = base64.b64decode(chunk["data_base64"] or "", validate=True)
     start, nxt, gap = chunk["start"], chunk["next"], chunk.get("gap", False)
     if nxt < offset or data and nxt == offset:
         raise ValueError("invalid task output cursor")
-    return start, data, nxt, gap
+    value = (start, data, nxt, gap) if data or gap or nxt != offset else None
+    return value, nxt, chunk["complete"] or (not wait and not data)
 
 
-def exec_cursor(page, cursor):
+def exec_page(page, cursor, wait):
     nxt = page["next"]
     if nxt < cursor or page.get("output") and nxt == cursor:
         raise ValueError("invalid exec output cursor")
-    return nxt
+    value = page if nxt != cursor or page.get("gap") or page["done"] else None
+    return value, nxt, (page["done"] and nxt >= page["end"]) or (not wait and nxt == cursor)
 
 
 def event_headers(cursor):

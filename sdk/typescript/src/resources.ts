@@ -3,10 +3,10 @@ import type {
   MemoryForkBackend, Operation, Page, ResourcePatch, Task, TaskSpec, WriteOptions,
 } from "./index.js"
 import { machine, task } from "./index.js"
+import { guestTargetHeader } from "./transport.js"
 import { PlatformError } from "./errors.js"
-import { checkedInteger, decodeBytes, observeUntil, query, retryRead } from "./streaming.js"
+import { checkedInteger, decodeBytes, observeUntil, query } from "./streaming.js"
 import type { WaitOptions } from "./streaming.js"
-import { pause } from "./transport.js"
 import { MachineSpecsResource } from "./machine-spec.js"
 import { suggestMachineName } from "./machine-name.js"
 import type { SpecDeleteAfter, SpecExpectation } from "./machine-spec.js"
@@ -49,8 +49,11 @@ export class MachinesResource {
     return this.client.clone(id, childName, options)
   }
   waitReady(id: string, options?: WaitOptions<Machine>) {
-    return observeUntil("machine readiness", id, signal => this.get(id, signal),
-      value => value.power_state === "running" && value.guest_management_status === "ready", options)
+    return observeUntil("machine readiness", id, (signal, previous?: Machine) => this.client.get<Machine>(
+      query(machine(id) + "/wait", options?.onUpdate
+        ? { until: "change", after_revision: previous ? String(previous.readiness_revision) : "0" } : { until: "ready" }), signal),
+      value => !options?.onUpdate || (value.power_state === "running" && value.guest_management_status === "ready" &&
+        value.binding?.status === "current" && !value.deleted_at && value.binding.binding_generation === value.binding_generation), options, true)
   }
   lifecycle(id: string, signal?: AbortSignal) { return this.client.getLifecycleStatus(id, signal) }
   setAutoSuspendTimeout(id: string, seconds: number, options?: MachineWriteOptions & { policyRevision?: number }) {
@@ -111,7 +114,9 @@ export class OperationsResource {
 }
 
 export interface TaskOutputOptions {
-  stream?: "stdout" | "stderr"
+  machineId?: string
+  stream?: string
+  wait?: boolean
   offset?: number
   limit?: number
   signal?: AbortSignal
@@ -135,18 +140,20 @@ export class TasksResource {
   get(id: string, signal?: AbortSignal) { return this.client.getTask(id, signal) }
   list(id: string, signal?: AbortSignal) { return this.client.pages<Task>(machine(id) + "/tasks", 100, signal) }
   listPage(id: string, options?: PageOptions) { return this.client.page<Task>(machine(id) + "/tasks", options) }
-  wait(id: string, options?: WaitOptions<Task>) {
-    return observeUntil("task", id, signal => this.get(id, signal), value => taskFinished.has(value.state), options)
+  wait(id: string, options?: WaitOptions<Task> & { machineId?: string }) {
+    return observeUntil("task", id, (signal, prior?: Task) => this.client.get<Task>(
+      prior ? query(task(id), { after_state: prior.state }) : task(id), signal,
+      options?.machineId ? { [guestTargetHeader]: options.machineId } : undefined), value => taskFinished.has(value.state), options, true)
   }
   cancel(id: string, graceSeconds = 5, options?: WriteOptions) {
     return this.client.cancelTask(id, graceSeconds, options)
   }
 
-  async readOutput(id: string, { stream = "stdout", offset = 0, limit = 65536, signal }: TaskOutputOptions = {}) {
+  async readOutput(id: string, { stream = "stdout", offset = 0, limit = 65536, wait, signal, machineId }: TaskOutputOptions = {}) {
     const output = await this.client.get<Omit<TaskOutput, "bytes"> & { data_base64?: string }>(
       query(task(id) + "/output", {
-        stream, offset: String(checkedInteger(offset, "offset")), limit: String(checkedInteger(limit, "limit", 1, 65536)),
-      }), signal)
+        ...(wait && { wait: "true" }), stream, offset: String(checkedInteger(offset, "offset")), limit: String(checkedInteger(limit, "limit", 1, 65536)),
+      }), signal, machineId ? { [guestTargetHeader]: machineId } : undefined)
     const { data_base64, ...metadata } = output
     const bytes = decodeBytes(data_base64)
     if (!Number.isSafeInteger(output.next) || output.next < offset || (bytes.length && output.next === offset)) {
@@ -158,11 +165,10 @@ export class TasksResource {
   async *output(id: string, options: TaskOutputOptions = {}): AsyncGenerator<TaskOutput> {
     let offset = options.offset ?? 0
     for (;;) {
-      const page = await retryRead(() => this.readOutput(id, { ...options, offset }), options.signal)
+      const page = await this.readOutput(id, { wait: true, ...options, offset })
       if (page.bytes.length || page.gap || page.next !== offset || page.complete) yield page
       offset = page.next
-      if (page.complete) return
-      if (!page.bytes.length) await pause(400, options.signal)
+      if (page.complete || options.wait === false && !page.bytes.length) return
     }
   }
 }
@@ -209,7 +215,7 @@ export interface ExecListItem {
 export type ExecOutput = Omit<ExecSession, "output"> & {
   output: (Omit<ExecFrame, "data"> & { bytes: Uint8Array })[]
 }
-export interface ExecOutputOptions { cursor?: number; limit?: number; signal?: AbortSignal }
+export interface ExecOutputOptions { cursor?: number; limit?: number; wait?: boolean; signal?: AbortSignal }
 
 export class ExecsResource {
   constructor(private readonly client: Client) {}
@@ -218,13 +224,15 @@ export class ExecsResource {
   list(id: string, signal?: AbortSignal) { return this.client.pages<ExecListItem>(machine(id) + "/execs", 100, signal) }
   listPage(id: string, options?: PageOptions) { return this.client.page<ExecListItem>(machine(id) + "/execs", options) }
   wait(id: string, options?: WaitOptions<ExecSession>) {
-    return observeUntil("exec", id, signal => this.get(id, signal), value => value.done, options)
+    const path = "execs/" + encodeURIComponent(id)
+    return observeUntil("exec", id, (signal, prior?: ExecSession) => this.client.get<ExecSession>(
+      prior ? query(path, { after_state: prior.state }) : path, signal), value => value.done, options, true)
   }
   terminate(id: string, signal?: AbortSignal) { return this.client.terminateExec(id, signal) }
 
-  async readOutput(id: string, { cursor = 0, limit = 65536, signal }: ExecOutputOptions = {}): Promise<ExecOutput> {
+  async readOutput(id: string, { cursor = 0, limit = 65536, wait, signal }: ExecOutputOptions = {}): Promise<ExecOutput> {
     const view = await this.client.get<ExecSession>(query("execs/" + encodeURIComponent(id) + "/output", {
-      cursor: String(checkedInteger(cursor, "cursor")), limit: String(checkedInteger(limit, "limit", 1, 512 << 10)),
+      ...(wait && { wait: "true" }), cursor: String(checkedInteger(cursor, "cursor")), limit: String(checkedInteger(limit, "limit", 1, 512 << 10)),
     }), signal)
     if (!Number.isSafeInteger(view.next) || view.next < cursor || (view.output.length && view.next === cursor)) {
       throw new Error("Invalid exec output cursor")
@@ -238,12 +246,11 @@ export class ExecsResource {
   async *output(id: string, options: ExecOutputOptions = {}): AsyncGenerator<ExecOutput> {
     let cursor = options.cursor ?? 0
     for (;;) {
-      const page = await retryRead(() => this.readOutput(id, { ...options, cursor }), options.signal)
+      const page = await this.readOutput(id, { wait: true, ...options, cursor })
       const done = page.done && page.next >= page.end
       if (page.output.length || page.gap || page.next !== cursor || done) yield page
+      if (done || options.wait === false && page.next === cursor) return
       cursor = page.next
-      if (done) return
-      if (!page.output.length) await pause(350, options.signal)
     }
   }
 

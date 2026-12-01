@@ -1,3 +1,4 @@
+export const guestTargetHeader = "X-Guest-Target-Machine";
 export function timeoutSignal(ms) {
     if (ms === undefined || ms === 0)
         return undefined;

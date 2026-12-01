@@ -38,12 +38,18 @@ test("browser wait, paginated output and write receipt recovery", async t => {
       const cursor = url.searchParams.get("cursor")
       return json(cursor ? { items: ["second"] } : { items: ["first"], next_cursor: "page-two" })
     }
-    if (url.pathname === "/v1/operations/op_1") return json(receipt("op_1", "failed", "partial", { children: [{ state: "failed" }] }))
-    if (url.pathname === "/v1/operations/op_running") return json(receipt("op_running", "observing", "none"))
+    if (url.pathname === "/v1/operations/op_1/wait" && url.searchParams.get("until") === "terminal") return json(receipt("op_1", "failed", "partial", { children: [{ state: "failed" }] }))
+    if (url.pathname === "/v1/operations/op_running/wait") {
+      assert.equal(url.searchParams.get("until"), "terminal")
+      return new Promise((_, reject) => {
+        const timer = setTimeout(() => reject(new Error("observation was not cancelled")), 500)
+        init.signal.addEventListener("abort", () => { clearTimeout(timer); reject(init.signal.reason) }, { once: true })
+      })
+    }
     if (url.pathname === "/v1/tasks/task_1/output") {
+      assert.equal(url.searchParams.get("wait"), "true")
       const offset = Number(url.searchParams.get("offset"))
       taskReads.push(offset)
-      if (taskReads.length === 2) throw new TypeError("disconnected")
       return offset === 2 ? json({ start: 2, end: 3, next: 3, gap: false, complete: true, data_base64: "Yw==" })
         : json({ start: 0, end: 2, next: 2, gap: false, complete: false, data_base64: "YWI=" })
     }
@@ -81,7 +87,7 @@ test("browser wait, paginated output and write receipt recovery", async t => {
   assert.deepEqual(await collect(client.machines.list()), ["first", "second"])
   const chunks = await collect(client.tasks.output("task_1"))
   assert.deepEqual(chunks.map(page => decode.decode(page.bytes)), ["ab", "c"])
-  assert.deepEqual(taskReads, [0, 2, 2])
+  assert.deepEqual(taskReads, [0, 2])
   const replay = await collect(client.followEvents({ reconnectDelayMs: 0, until: e => e.data.seq === 2 }))
   assert.deepEqual(replay.map(e => e.id), ["epoch:1", "epoch:2"])
 })
@@ -173,4 +179,62 @@ test("Guest identity refreshes safe observations once and leaves writes for rece
   assert.deepEqual(writes, [intent.key])
   assert.equal(issued, 3)
   assert.equal((await client.recoverOperation("POST", "machines", intent)).operation_id, "guest_op")
+})
+
+test("waits advance the snapshot revision, readiness revision and process state", async t => {
+  const pending = { power_state: "running", guest_management_status: "ready", binding_generation: 4,
+    binding: { status: "current", binding_generation: 3 }, revision: 30, readiness_revision: 7 }
+  const steps = [
+    ["/operations/op/wait?until=change&after_revision=0", receipt("op", "observing", "none", { revision: 12 })],
+    ["/operations/op/wait?until=change&after_revision=12", receipt("op", "succeeded", "applied", { revision: 15 })],
+    ["/machines/vm/wait?until=change&after_revision=0", pending],
+    ["/machines/vm/wait?until=change&after_revision=7", { ...pending, binding: { status: "current", binding_generation: 4 }, readiness_revision: 11 }],
+    ["/execs/ex", { state: "running", done: false }],
+    ["/execs/ex?after_state=running", { state: "exited", done: true }],
+    ["/execs/ex/output?wait=true&cursor=4&limit=65536", { done: true, end: 6, next: 6, output: [{ stream: "stderr", offset: 4, data: "b2s=" }] }],
+    ["/operations/missing/wait?until=terminal", new Response(null, { status: 404 })],
+  ]
+  const client = new BrowserClient(origin, "token", { fetch: async (url) => {
+    const [path, response] = steps.shift()
+    assert.equal(url.pathname + url.search, "/v1" + path)
+    return response instanceof Response ? response : json(response)
+  } })
+  t.after(() => client.close())
+  const revisions = []
+  await client.waitOperation("op", { onUpdate: op => revisions.push(op.revision) })
+  await client.machines.waitReady("vm", { onUpdate: vm => revisions.push(vm.readiness_revision) })
+  assert.deepEqual(revisions, [12, 15, 7, 11])
+  assert.equal((await client.execs.wait("ex")).state, "exited")
+  const [page] = await collect(client.execs.output("ex", { cursor: 4 }))
+  assert.equal(decode.decode(page.output[0].bytes), "ok")
+  await assert.rejects(client.waitOperation("missing"), error => error.status === 404)
+  assert.equal(steps.length, 0)
+})
+
+test("Guest wait and output use operation or attested machine credentials", async t => {
+  const minted = []
+  const expected = [
+    ["/operations/op/wait?until=terminal", receipt("op", "succeeded", "applied")],
+    ["/machines/vm/wait?until=ready", { machine_id: "vm" }],
+    ["/tasks/task", { state: "running" }], ["/tasks/task?after_state=running", { state: "succeeded" }],
+    ["/tasks/task/output?wait=true&stream=stdout&offset=3&limit=65536", { next: 3, complete: true }],
+  ]
+  const client = new GuestClient({ wire: async (url, init) => {
+    if (url.pathname === "/v1/guest/credential") {
+      minted.push(JSON.parse(init.body))
+      return json({ token: "sbg_" + String(minted.length).repeat(43), expires_at: new Date(Date.now() + 60000).toISOString() })
+    }
+    assert.equal(new Headers(init.headers).get("X-Guest-Target-Machine"), null)
+    const [path, response] = expected.shift()
+    assert.equal(url.pathname + url.search, "/v1" + path)
+    return json(response)
+  } })
+  t.after(() => client.close())
+  await client.operations.wait("op")
+  await client.machines.waitReady("vm")
+  await client.tasks.wait("task", { machineId: "vm" })
+  await collect(client.tasks.output("task", { machineId: "vm", offset: 3 }))
+  assert.equal(expected.length, 0)
+  assert.deepEqual(minted, [{ operation_id: "op" }, { action: "machine.read", target_machine_id: "vm" },
+    { action: "machine.task", target_machine_id: "vm" }])
 })

@@ -3,17 +3,21 @@ import { WaitTimeoutError } from "./errors.js";
 export function query(path, params) {
     return path + (path.includes("?") ? "&" : "?") + new URLSearchParams(params);
 }
-export async function observeUntil(resource, id, read, done, { timeoutMs = 180000, signal, onUpdate } = {}) {
+export async function observeUntil(resource, id, read, done, { timeoutMs = 180000, signal, onUpdate } = {}, blocking = false) {
     const timeout = timeoutSignal(timeoutMs);
     const observe = combineSignals(signal, timeout);
     try {
+        let previous;
         for (;;) {
-            const value = await read(observe);
+            const value = await read(observe, previous);
             observe.throwIfAborted();
             onUpdate?.(value);
+            observe.throwIfAborted();
             if (done(value))
                 return value;
-            await pause(350, observe);
+            previous = value;
+            if (!blocking)
+                await pause(350, observe);
         }
     }
     catch (error) {
@@ -31,19 +35,6 @@ export function checkedInteger(value, name, min = 0, max = Number.MAX_SAFE_INTEG
 }
 export function decodeBytes(encoded) {
     return Uint8Array.from(atob(encoded ?? ""), byte => byte.charCodeAt(0));
-}
-export async function retryRead(read, signal) {
-    for (let attempt = 0;; attempt++) {
-        try {
-            return await read();
-        }
-        catch (error) {
-            signal?.throwIfAborted();
-            if (attempt >= 2 || !(error instanceof TypeError))
-                throw error;
-            await pause(200 * (attempt + 1), signal);
-        }
-    }
 }
 function alreadyDelivered(last, next) {
     if (last === next)

@@ -13,18 +13,21 @@ export interface WaitOptions<T> {
 }
 
 export async function observeUntil<T>(
-  resource: string, id: string, read: (signal: AbortSignal) => Promise<T>, done: (value: T) => boolean,
-  { timeoutMs = 180000, signal, onUpdate }: WaitOptions<T> = {},
+  resource: string, id: string, read: (signal: AbortSignal, previous?: T) => Promise<T>, done: (value: T) => boolean,
+  { timeoutMs = 180000, signal, onUpdate }: WaitOptions<T> = {}, blocking = false,
 ): Promise<T> {
   const timeout = timeoutSignal(timeoutMs)
   const observe = combineSignals(signal, timeout)
   try {
+    let previous: T | undefined
     for (;;) {
-      const value = await read(observe)
+      const value = await read(observe, previous)
       observe.throwIfAborted()
       onUpdate?.(value)
+      observe.throwIfAborted()
       if (done(value)) return value
-      await pause(350, observe)
+      previous = value
+      if (!blocking) await pause(350, observe)
     }
   } catch (error) {
     signal?.throwIfAborted()
@@ -42,18 +45,6 @@ export function checkedInteger(value: number, name: string, min = 0, max = Numbe
 
 export function decodeBytes(encoded: string | undefined) {
   return Uint8Array.from(atob(encoded ?? ""), byte => byte.charCodeAt(0))
-}
-
-export async function retryRead<T>(read: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await read()
-    } catch (error) {
-      signal?.throwIfAborted()
-      if (attempt >= 2 || !(error instanceof TypeError)) throw error
-      await pause(200 * (attempt + 1), signal)
-    }
-  }
 }
 
 export interface FollowEventsOptions {

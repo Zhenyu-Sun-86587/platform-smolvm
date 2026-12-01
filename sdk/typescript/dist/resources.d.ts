@@ -78,7 +78,9 @@ export declare class OperationsResource {
     reconcile(id: string, options?: WriteOptions): Promise<Operation>;
 }
 export interface TaskOutputOptions {
-    stream?: "stdout" | "stderr";
+    machineId?: string;
+    stream?: string;
+    wait?: boolean;
     offset?: number;
     limit?: number;
     signal?: AbortSignal;
@@ -99,9 +101,11 @@ export declare class TasksResource {
     get(id: string, signal?: AbortSignal): Promise<Task>;
     list(id: string, signal?: AbortSignal): AsyncGenerator<Task, any, any>;
     listPage(id: string, options?: PageOptions): Promise<Page<Task>>;
-    wait(id: string, options?: WaitOptions<Task>): Promise<Task>;
+    wait(id: string, options?: WaitOptions<Task> & {
+        machineId?: string;
+    }): Promise<Task>;
     cancel(id: string, graceSeconds?: number, options?: WriteOptions): Promise<Operation>;
-    readOutput(id: string, { stream, offset, limit, signal }?: TaskOutputOptions): Promise<{
+    readOutput(id: string, { stream, offset, limit, wait, signal, machineId }?: TaskOutputOptions): Promise<{
         bytes: Uint8Array<ArrayBuffer>;
         end: number;
         start: number;
@@ -163,6 +167,7 @@ export type ExecOutput = Omit<ExecSession, "output"> & {
 export interface ExecOutputOptions {
     cursor?: number;
     limit?: number;
+    wait?: boolean;
     signal?: AbortSignal;
 }
 export declare class ExecsResource {
@@ -174,7 +179,7 @@ export declare class ExecsResource {
     listPage(id: string, options?: PageOptions): Promise<Page<ExecListItem>>;
     wait(id: string, options?: WaitOptions<ExecSession>): Promise<ExecSession>;
     terminate(id: string, signal?: AbortSignal): Promise<ExecSession>;
-    readOutput(id: string, { cursor, limit, signal }?: ExecOutputOptions): Promise<ExecOutput>;
+    readOutput(id: string, { cursor, limit, wait, signal }?: ExecOutputOptions): Promise<ExecOutput>;
     output(id: string, options?: ExecOutputOptions): AsyncGenerator<ExecOutput>;
     attach(id: string, signal?: AbortSignal): Promise<WebSocket>;
 }

@@ -1,7 +1,7 @@
 import { machine, task } from "./index.js";
+import { guestTargetHeader } from "./transport.js";
 import { PlatformError } from "./errors.js";
-import { checkedInteger, decodeBytes, observeUntil, query, retryRead } from "./streaming.js";
-import { pause } from "./transport.js";
+import { checkedInteger, decodeBytes, observeUntil, query } from "./streaming.js";
 import { MachineSpecsResource } from "./machine-spec.js";
 import { suggestMachineName } from "./machine-name.js";
 import { guestSelfDeleteHeaders } from "./guest-self-delete.js";
@@ -41,7 +41,9 @@ export class MachinesResource {
         return this.client.clone(id, childName, options);
     }
     waitReady(id, options) {
-        return observeUntil("machine readiness", id, signal => this.get(id, signal), value => value.power_state === "running" && value.guest_management_status === "ready", options);
+        return observeUntil("machine readiness", id, (signal, previous) => this.client.get(query(machine(id) + "/wait", options?.onUpdate
+            ? { until: "change", after_revision: previous ? String(previous.readiness_revision) : "0" } : { until: "ready" }), signal), value => !options?.onUpdate || (value.power_state === "running" && value.guest_management_status === "ready" &&
+            value.binding?.status === "current" && !value.deleted_at && value.binding.binding_generation === value.binding_generation), options, true);
     }
     lifecycle(id, signal) { return this.client.getLifecycleStatus(id, signal); }
     setAutoSuspendTimeout(id, seconds, options) {
@@ -113,15 +115,15 @@ export class TasksResource {
     list(id, signal) { return this.client.pages(machine(id) + "/tasks", 100, signal); }
     listPage(id, options) { return this.client.page(machine(id) + "/tasks", options); }
     wait(id, options) {
-        return observeUntil("task", id, signal => this.get(id, signal), value => taskFinished.has(value.state), options);
+        return observeUntil("task", id, (signal, prior) => this.client.get(prior ? query(task(id), { after_state: prior.state }) : task(id), signal, options?.machineId ? { [guestTargetHeader]: options.machineId } : undefined), value => taskFinished.has(value.state), options, true);
     }
     cancel(id, graceSeconds = 5, options) {
         return this.client.cancelTask(id, graceSeconds, options);
     }
-    async readOutput(id, { stream = "stdout", offset = 0, limit = 65536, signal } = {}) {
+    async readOutput(id, { stream = "stdout", offset = 0, limit = 65536, wait, signal, machineId } = {}) {
         const output = await this.client.get(query(task(id) + "/output", {
-            stream, offset: String(checkedInteger(offset, "offset")), limit: String(checkedInteger(limit, "limit", 1, 65536)),
-        }), signal);
+            ...(wait && { wait: "true" }), stream, offset: String(checkedInteger(offset, "offset")), limit: String(checkedInteger(limit, "limit", 1, 65536)),
+        }), signal, machineId ? { [guestTargetHeader]: machineId } : undefined);
         const { data_base64, ...metadata } = output;
         const bytes = decodeBytes(data_base64);
         if (!Number.isSafeInteger(output.next) || output.next < offset || (bytes.length && output.next === offset)) {
@@ -132,14 +134,12 @@ export class TasksResource {
     async *output(id, options = {}) {
         let offset = options.offset ?? 0;
         for (;;) {
-            const page = await retryRead(() => this.readOutput(id, { ...options, offset }), options.signal);
+            const page = await this.readOutput(id, { wait: true, ...options, offset });
             if (page.bytes.length || page.gap || page.next !== offset || page.complete)
                 yield page;
             offset = page.next;
-            if (page.complete)
+            if (page.complete || options.wait === false && !page.bytes.length)
                 return;
-            if (!page.bytes.length)
-                await pause(400, options.signal);
         }
     }
 }
@@ -153,12 +153,13 @@ export class ExecsResource {
     list(id, signal) { return this.client.pages(machine(id) + "/execs", 100, signal); }
     listPage(id, options) { return this.client.page(machine(id) + "/execs", options); }
     wait(id, options) {
-        return observeUntil("exec", id, signal => this.get(id, signal), value => value.done, options);
+        const path = "execs/" + encodeURIComponent(id);
+        return observeUntil("exec", id, (signal, prior) => this.client.get(prior ? query(path, { after_state: prior.state }) : path, signal), value => value.done, options, true);
     }
     terminate(id, signal) { return this.client.terminateExec(id, signal); }
-    async readOutput(id, { cursor = 0, limit = 65536, signal } = {}) {
+    async readOutput(id, { cursor = 0, limit = 65536, wait, signal } = {}) {
         const view = await this.client.get(query("execs/" + encodeURIComponent(id) + "/output", {
-            cursor: String(checkedInteger(cursor, "cursor")), limit: String(checkedInteger(limit, "limit", 1, 512 << 10)),
+            ...(wait && { wait: "true" }), cursor: String(checkedInteger(cursor, "cursor")), limit: String(checkedInteger(limit, "limit", 1, 512 << 10)),
         }), signal);
         if (!Number.isSafeInteger(view.next) || view.next < cursor || (view.output.length && view.next === cursor)) {
             throw new Error("Invalid exec output cursor");
@@ -171,15 +172,13 @@ export class ExecsResource {
     async *output(id, options = {}) {
         let cursor = options.cursor ?? 0;
         for (;;) {
-            const page = await retryRead(() => this.readOutput(id, { ...options, cursor }), options.signal);
+            const page = await this.readOutput(id, { wait: true, ...options, cursor });
             const done = page.done && page.next >= page.end;
             if (page.output.length || page.gap || page.next !== cursor || done)
                 yield page;
-            cursor = page.next;
-            if (done)
+            if (done || options.wait === false && page.next === cursor)
                 return;
-            if (!page.output.length)
-                await pause(350, options.signal);
+            cursor = page.next;
         }
     }
     attach(id, signal) {

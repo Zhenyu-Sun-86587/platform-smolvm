@@ -8,7 +8,7 @@ from contextlib import closing, contextmanager
 from threading import Event as ThreadEvent, Thread
 from pathlib import Path
 from time import monotonic, sleep
-from typing import Callable, Iterator
+from typing import Iterator
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
@@ -20,21 +20,22 @@ from .types import (
 )
 
 from ._wire import (
-    Event, EventParser, Mutation, TERMINAL_OPERATIONS, TERMINAL_TASKS, already_observed,
-    event_headers, exec_cursor, file_route, http_options, item as _item, mutation_headers,
-    next_page, origin, relative, task_chunk, validate_file_slice,
+    Event, EventParser, Mutation, already_observed,
+    event_headers, file_route, http_options, item as _item, mutation_headers,
+    cancellable, next_page, origin, validate_file_slice,
 )
 from .errors import (
     PlatformError, UnknownOutcomeError, WaitCancelled, WaitTimeout, successful_operation, successful_process,
 )
 from .guest_self_delete import GuestSelfDeleteIntent
-from .resources import register_resources
+from .resources import Observations, register_resources
 
 
-class Client:
+class Client(Observations[Operation, Machine]):
     def __init__(self, url: str, token: str | None = None, *, timeout: float = 90, verify=True,
                  connect_timeout=None, cookies=None, csrf_token: str | None = None):
         self._url = origin(url)
+        self._verify = verify
         self._token = token
         self._http = httpx.Client(**http_options(
             url, token, timeout, connect_timeout, verify, cookies=cookies, csrf_token=csrf_token,
@@ -50,19 +51,25 @@ class Client:
     def close(self):
         self._http.close()
 
-    _relative = staticmethod(relative)
+    def _async_reader(self):
+        return httpx.AsyncClient(verify=self._verify)
 
-    @staticmethod
-    def _check(response: httpx.Response):
-        if not response.is_success:
-            raise PlatformError(response)
+    def _send_http(self, method, path, *, stream=False, cancel=None, **args):
+        request = self._http.build_request(method, path, **args)
+        if cancel is None:
+            return self._http.send(request, stream=stream)
+
+        # A blocking socket read cannot be interrupted by a threading.Event.
+        from anyio.from_thread import start_blocking_portal
+
+        async def read():
+            async with self._async_reader() as reader:
+                return await cancellable(reader.send(request), *cancel)
+
+        with start_blocking_portal() as portal:
+            response = portal.call(read)
+        self._http.cookies.extract_cookies(response)
         return response
-
-    def _send_http(self, method, path, *, stream=False, **args):
-        if stream:
-            request = self._http.build_request(method, path, **args)
-            return self._http.send(request, stream=True)
-        return self._http.request(method, path, **args)
 
     def _request(self, method, path, *, stream=False, **args):
         response = self._send_http(method, self._relative(path), stream=stream, **args)
@@ -116,7 +123,7 @@ class Client:
 
     @contextmanager
     def _stream(self, path, **args):
-        with self._http.stream("GET", self._relative(path), **args) as response:
+        with closing(self._request("GET", path, stream=True, **args)) as response:
             if not response.is_success:
                 response.read()
                 self._check(response)
@@ -133,62 +140,42 @@ class Client:
         response = self._request("GET", path, headers=mutation_headers(receipt.mutation, None))
         return response.json()
 
-    def get_operation(self, operation_id) -> Operation:
-        return self.get(_item("operations", operation_id))
-
-    def _wait_for(self, path, resource, resource_id, terminal, timeout, on_update, cancel_event, **options):
+    def _wait_for(self, path, resource, resource_id, terminal, timeout, on_update, cancel_event,
+                  *, change=None, **options):
         deadline = monotonic() + timeout
-
-        def remaining_time():
+        previous = None
+        while True:
             if cancel_event is not None and cancel_event.is_set():
                 raise WaitCancelled(resource, resource_id)
             remaining = deadline - monotonic()
             if remaining <= 0:
                 raise WaitTimeout(resource, resource_id)
-            return remaining
-
-        while True:
-            remaining = remaining_time()
-            request_timeout = self._http.timeout
-            limits = {
-                name: min(remaining, 10, value) if value is not None else min(remaining, 10)
-                for name, value in request_timeout.as_dict().items()
-            }
+            phase_limit = min(10, remaining)
+            limits = httpx.Timeout(**{key: min(value, phase_limit) if value is not None else phase_limit
+                                      for key, value in self._http.timeout.as_dict().items()})
+            if change:
+                limits.read = remaining
+            cancel = (cancel_event, resource, resource_id) if change and cancel_event is not None else None
             try:
-                result = self._request("GET", path, timeout=httpx.Timeout(**limits), **options).json()
-            except httpx.TimeoutException as exc:
-                try:
-                    remaining_time()
-                except (WaitTimeout, WaitCancelled) as wait_error:
-                    raise wait_error from exc
+                previous = self._request("GET", path, params=change(previous) if change else None,
+                                         timeout=limits, cancel=cancel, **options).json()
+            except httpx.TimeoutException as error:
+                if monotonic() >= deadline:
+                    raise WaitTimeout(resource, resource_id) from error
                 raise
             if on_update is not None:
-                on_update(result)
-            delay = min(0.35, remaining_time())
-            if terminal(result):
-                return result
-            if cancel_event is None:
-                sleep(delay)
-            else:
-                cancel_event.wait(delay)
-
-    def wait_operation(
-        self, operation_id, timeout=180, *, on_update: Callable[[Operation], None] | None = None, cancel_event=None,
-    ) -> Operation:
-        """Observe any terminal state. A cancellation event stops only observation."""
-        return self._wait_for(
-            _item("operations", operation_id), "operation", operation_id,
-            lambda op: op["state"] in TERMINAL_OPERATIONS, timeout, on_update, cancel_event,
-        )
+                on_update(previous)
+            if cancel_event is not None and cancel_event.is_set():
+                raise WaitCancelled(resource, resource_id)
+            if monotonic() >= deadline:
+                raise WaitTimeout(resource, resource_id)
+            if terminal(previous):
+                return previous
+            if change is None:
+                (cancel_event.wait if cancel_event is not None else sleep)(min(0.35, remaining))
 
     def wait_operation_success(self, operation_id, timeout=180, **options) -> Operation:
         return successful_operation(self.wait_operation(operation_id, timeout, **options))
-
-    def wait(self, operation_id, timeout=180):
-        return self.wait_operation(operation_id, timeout)
-
-    def list_operations(self, *, limit=100, **filters):
-        return self.pages("operations", limit=limit, **filters)
 
     def retry_fork_targets(self, operation_id, *, revision=None, intent=None) -> Operation:
         path = _item("operations", operation_id)
@@ -198,12 +185,6 @@ class Client:
 
     def cancel_operation(self, operation_id, *, revision=None, intent=None):
         return self.mutate(_item("operations", operation_id) + "/cancel", revision=revision, intent=intent)
-
-    def list_backup_policies(self):
-        return self.pages("backups/policies")
-
-    def list_backups(self, *, policy_id=None):
-        return self.pages("backups", **({"policy_id": policy_id} if policy_id else {}))
 
     def get_backup(self, backup_id):
         return self.get(_item("backups", backup_id))
@@ -223,21 +204,18 @@ class Client:
             if not cursor:
                 return
 
-    def read_task_output(self, task_id, stream="stdout", offset=0, *, limit=65536) -> TaskOutput:
-        return self.get(_item("tasks", task_id) + "/output", stream=stream, offset=offset, limit=limit)
-
-    def task_output(self, task_id, stream="stdout", offset=0, *, wait=True, **options):
-        """Yield (start, bytes, next, gap). A subsequent call resumes from next."""
+    def _output(self, read, cursor, wait, page):
         while True:
-            chunk = self.read_task_output(task_id, stream, offset, **options)
-            start, data, nxt, gap = task_chunk(chunk, offset)
-            if data or gap or nxt != offset:
-                yield (start, data, nxt, gap)
-            offset = nxt
-            if chunk["complete"] or not wait and not data:
+            value, cursor, done = page(read(cursor), cursor, wait)
+            if value is not None:
+                yield value
+            if done:
                 return
-            if not data:
-                sleep(0.4)
+
+    def read_task_output(self, task_id, stream="stdout", offset=0, *, limit=65536, wait=False, **scope) -> TaskOutput:
+        response = self._request("GET", _item("tasks", task_id) + "/output", **self._task_scope(**scope),
+                                    params={"stream": stream, "offset": offset, "limit": limit, **({"wait": True} if wait else {})})
+        return response.json()
 
     def events(self, last_event_id="") -> Iterator[Event]:
         """Stream events. Resume after the last ID and resync state on EVENT_CURSOR_EXPIRED."""
@@ -281,9 +259,6 @@ class Client:
     def create_machine(self, spec, **options):
         """Create from a template. System templates accept a registered runtime and private network selection."""
         return self.mutate("machines", spec, **options)
-
-    def get_machine(self, id) -> Machine:
-        return self.get(_item("machines", id))
 
     def get_machine_metrics(self, machine_id) -> MachineMetrics:
         """Read passive execution-scoped metrics and field availability."""
@@ -330,9 +305,6 @@ class Client:
         return self.mutate(_item("machines", machine_id), {
             "resources": resources, "expected_generation": generation,
         }, method="PATCH", revision=revision, intent=intent)
-
-    def list_private_networks(self, *, limit=100):
-        return self.pages("networks", limit=limit)
 
     def get_machine_network(self, machine_id):
         return self.get(_item("machines", machine_id) + "/network")
@@ -440,9 +412,6 @@ class Client:
         return self.mutate(path, {"enabled": enabled, "expected_revision": rule_revision,
                                   "expected_generation": generation}, method="PUT", revision=revision, intent=intent)
 
-    def list_volumes(self, *, limit=100):
-        return self.pages("volumes", limit=limit)
-
     def create_volume(self, spec, **options):
         return self.mutate("volumes", spec, **options)
 
@@ -460,9 +429,6 @@ class Client:
             revision = self.get_volume(volume_id)["revision"]
         return self.mutate(_item("volumes", volume_id), method="DELETE", revision=revision, intent=intent)
 
-    def list_volume_snapshots(self, volume_id, *, limit=100):
-        return self.pages(_item("volumes", volume_id) + "/snapshots", limit=limit)
-
     def create_volume_snapshot(self, volume_id, *, intent=None, revision=None):
         if revision is None:
             revision = self.get_volume(volume_id)["revision"]
@@ -479,9 +445,6 @@ class Client:
     def clone_volume_snapshot(self, snapshot_id, name, **options):
         return self.mutate(_item("volume-snapshots", snapshot_id) + "/clones", {"name": name}, **options)
 
-    def list_volume_attachments(self, machine_id, *, limit=100):
-        return self.pages(_item("machines", machine_id) + "/volume-attachments", limit=limit)
-
     def attach_volume(self, machine_id, spec, **options):
         body = dict(spec)
         if "expected_volume_revision" not in body:
@@ -494,9 +457,6 @@ class Client:
             {"expected_generation": generation, "expected_volume_revision": volume_revision},
             method="DELETE", revision=revision, intent=intent,
         )
-
-    def list_workers(self, *, limit=100):
-        return self.pages("workers", limit=limit)
 
     def get_worker(self, worker_id):
         return self.get(_item("workers", worker_id))
@@ -511,9 +471,6 @@ class Client:
     def revoke_worker_enrollment(self, worker_id, generation, reason, *, revision, intent=None):
         return self.mutate(_item("workers", worker_id) + "/enrollment/revoke", {"enrollment_generation": generation, "reason": reason},
                            method="POST", revision=revision, intent=intent)
-
-    def list_runtime_profiles(self, *, limit=100):
-        return self.pages("runtime-profiles", limit=limit)
 
     def machine_action(self, id, action, *, intent=None, **fields):
         if action not in {"start", "stop", "pause", "resume", "wake"}:
@@ -533,9 +490,6 @@ class Client:
     def start_task(self, machine_id, spec, **options):
         return self._machine_mutation(machine_id, "tasks", spec, **options)
 
-    def list_desktop_sessions(self, machine_id, *, limit=100):
-        return self.pages(_item("machines", machine_id) + "/desktop-sessions", limit=limit)
-
     def create_desktop_session(self, machine_id, service_id, *, ttl_seconds=900, **options):
         return self._machine_mutation(machine_id, "desktop-sessions", {
             "service_id": service_id, "ttl_seconds": ttl_seconds,
@@ -547,8 +501,9 @@ class Client:
     def desktop_socket(self, session_id, **options):
         return self.tunnel(_item("desktop-sessions", session_id) + "/tunnel", **options)
 
-    def get_task(self, task_id) -> Task:
-        return self.get(_item("tasks", task_id))
+    def get_task(self, task_id, **scope) -> Task:
+        response = self._request("GET", _item("tasks", task_id), **self._task_scope(**scope))
+        return response.json()
 
     def cancel_task(self, task_id, grace_seconds=5, *, intent=None, revision=None):
         if revision is None:
@@ -618,9 +573,6 @@ class Client:
             "snapshot_id": snapshot_id, "volume_restore_policy": volume_restore_policy,
         }, **options)
 
-    def list_tokens(self):
-        return self.pages("tokens")
-
     def issue_token(self, spec, *, intent=None):
         return self.mutate("tokens", spec, intent=intent)
 
@@ -631,9 +583,6 @@ class Client:
         if revision is None:
             revision = self.get_machine(machine_id)["revision"]
         return self.mutate(_item("machines", machine_id) + "/services", service, intent=intent, revision=revision)
-
-    def list_machines(self, *, limit=100, **filters):
-        return self.pages("machines", limit=limit, **filters)
 
     def delete_machine(self, machine_id, *, revision=None, generation=None, intent=None):
         if revision is None or generation is None:
@@ -648,48 +597,17 @@ class Client:
             raise ValueError("unknown machine action")
         return self._machine_mutation(machine_id, action, fields, intent=intent, revision=revision, generation=generation)
 
-    def list_tasks(self, machine_id, *, limit=100):
-        return self.pages(_item("machines", machine_id) + "/tasks", limit=limit)
-
-    def wait_task(self, task_id, timeout=180, *, on_update=None, cancel_event=None):
-        return self._wait_for(
-            _item("tasks", task_id), "task", task_id, lambda task: task["state"] in TERMINAL_TASKS,
-            timeout, on_update, cancel_event,
-        )
-
     def wait_task_success(self, task_id, timeout=180, **options):
         return successful_process(self.wait_task(task_id, timeout, **options))
 
     def start_exec(self, machine_id, spec, *, intent=None, revision=None) -> ExecResult:
         return self.mutate(_item("machines", machine_id) + "/execs", spec, intent=intent, revision=revision)
 
-    def list_execs(self, machine_id, *, limit=100):
-        return self.pages(_item("machines", machine_id) + "/execs", limit=limit)
-
     def get_exec(self, exec_id) -> ExecResult:
         return self.get(_item("execs", exec_id))
 
-    def read_exec_output(self, exec_id, cursor=0, *, limit=65536) -> ExecResult:
-        return self.get(_item("execs", exec_id) + "/output", cursor=cursor, limit=limit)
-
-    def exec_output(self, exec_id, cursor=0, *, limit=65536, wait=True):
-        """Yield Exec pages, including stream, base64 data, byte cursors and terminal status."""
-        while True:
-            page = self.read_exec_output(exec_id, cursor, limit=limit)
-            nxt = exec_cursor(page, cursor)
-            if nxt != cursor or page.get("gap") or page["done"]:
-                yield page
-            if (page["done"] and nxt >= page["end"]) or (not wait and nxt == cursor):
-                return
-            if nxt == cursor:
-                sleep(0.4)
-            cursor = nxt
-
-    def wait_exec(self, exec_id, timeout=180, *, on_update=None, cancel_event=None):
-        return self._wait_for(
-            _item("execs", exec_id), "exec", exec_id, lambda result: result["done"],
-            timeout, on_update, cancel_event,
-        )
+    def read_exec_output(self, exec_id, cursor=0, *, limit=65536, wait=False) -> ExecResult:
+        return self.get(_item("execs", exec_id) + "/output", cursor=cursor, limit=limit, **({"wait": True} if wait else {}))
 
     def wait_exec_success(self, exec_id, timeout=180, **options):
         return successful_process(self.wait_exec(exec_id, timeout, **options))
