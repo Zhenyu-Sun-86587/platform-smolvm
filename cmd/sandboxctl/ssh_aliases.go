@@ -399,11 +399,7 @@ func (c *client) managedAliasCommand(proxy bool) *cobra.Command {
 		if err := pinned.requireSSHAlias(verify, args[1], args[0]); err != nil {
 			return err
 		}
-		profile, err := c.profileDirectory()
-		if err != nil {
-			return err
-		}
-		return pinned.proxySSH(cmd, args[0], managedSSHIdentity(filepath.Join(profile, "ssh")))
+		return pinned.proxySSH(cmd, args[0], true, "")
 	})
 	cmd.Flags().StringVar(&expectedOrigin, "origin-sha256", "", "Saved Platform origin fingerprint")
 	cmd.Hidden = true

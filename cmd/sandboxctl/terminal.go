@@ -60,6 +60,7 @@ func (c *client) openTerminal(cmd *cobra.Command, path string, output execOutput
 		return fmt.Errorf("attach terminal %s: %w", id, err)
 	}
 	defer ws.CloseNow()
+	ws.SetReadLimit(1 << 20)
 	ctx, cancel := context.WithCancelCause(cmd.Context())
 	defer cancel(nil)
 	ready, cancelReady := context.WithTimeout(ctx, 15*time.Second)

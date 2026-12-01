@@ -133,13 +133,12 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 		protocol = managedSSHProtocol
 		stream, err = execbridge.OpenManagedSSHD(admission, agent, userKey, hostKey, resolved.Values, check)
 		clear(hostKey)
-		if errors.Is(err, execbridge.ErrSSHEnvironment) {
+		switch {
+		case errors.Is(err, execbridge.ErrSSHEnvironment):
 			return &lifecycle.Failure{Code: "ENVIRONMENT_SSH_VALUE_UNSUPPORTED", Message: err.Error()}
-		}
-		if errors.Is(err, rt.ErrUnsupported) {
+		case errors.Is(err, rt.ErrUnsupported):
 			return managedSSHCapability("MANAGED_SSH_AGENT_REQUIRED", "managed SSH requires a System Agent with bidirectional exec")
-		}
-		if err != nil {
+		case err != nil:
 			if fenced := check(admission); fenced != nil {
 				return fenced
 			}
@@ -159,10 +158,12 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 	if err != nil {
 		return nil
 	}
-	defer conn.CloseNow()
 	if stream != nil {
 		_ = gateway.TunnelStream(r.Context(), conn, check, true, stream.Send, stream, stream.CloseWrite)
-	} else if err := serveSSHTerminal(r.Context(), conn, agent, resolved.Values, key, check); err != nil {
+		return nil
+	}
+	defer conn.CloseNow()
+	if err := serveSSHTerminal(r.Context(), conn, agent, resolved.Values, key, check); err != nil {
 		_ = wsjson.Write(r.Context(), conn, map[string]any{"type": "error", "message": err.Error()})
 	}
 	return nil

@@ -121,7 +121,7 @@ func (c *client) pinnedClient() (*client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &client{origin: profile.Origin, token: profile.Token, caFile: profile.CAFile}, nil
+	return &client{origin: profile.Origin, token: profile.Token, caFile: profile.CAFile, configDir: c.configDir, profileName: c.profileName}, nil
 }
 
 func validPlatformToken(value string) bool {

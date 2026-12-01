@@ -199,7 +199,7 @@ func TestManagedOpenSSHAliasAfterCreate(t *testing.T) {
 	host := fixtureSSHSigner(t)
 
 	var created, failList, reassigned atomic.Bool
-	var tunneled, writes, inventoryReads atomic.Int32
+	var tunneled, legacyTunneled, writes, inventoryReads atomic.Int32
 	var firstPublicKey atomic.Pointer[string]
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token {
@@ -248,6 +248,15 @@ func TestManagedOpenSSHAliasAfterCreate(t *testing.T) {
 				}},
 			})
 		case "GET /v1/machines/m_exact/ssh-tunnel":
+			if r.URL.Query().Get("managed") == "" {
+				legacyTunneled.Add(1)
+				config := &ssh.ServerConfig{NoClientAuth: true}
+				config.AddHostKey(host)
+				if err := serveManagedFixtureSSH(w, r, config, transferDir); err != nil {
+					t.Error(err)
+				}
+				return
+			}
 			if r.Header.Get("Sec-WebSocket-Protocol") == terminalProtocol {
 				if r.URL.Query().Get("managed") != "1" || r.Header.Get("Authorization") != "Bearer "+token {
 					t.Error("missing managed admission")
@@ -370,6 +379,10 @@ func TestManagedOpenSSHAliasAfterCreate(t *testing.T) {
 	direct, err := cli("", "ssh", "myapp", "--", "test")
 	if !errors.As(err, &remote) || remote.ExitCode() != 17 || string(direct) != "managed\n" {
 		t.Fatalf("direct managed SSH: %v\n%s", err, direct)
+	}
+	legacy, err := cli("", "ssh", "--legacy", "m_exact", "--", "test")
+	if !errors.As(err, &remote) || remote.ExitCode() != 17 || string(legacy) != "managed\n" || legacyTunneled.Load() != 1 {
+		t.Fatalf("explicit OpenSSH fallback: %v, tunnels=%d\n%s", err, legacyTunneled.Load(), legacy)
 	}
 
 	reassigned.Store(true)

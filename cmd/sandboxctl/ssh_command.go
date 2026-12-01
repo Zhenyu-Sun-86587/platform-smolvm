@@ -30,9 +30,6 @@ func (c *client) ssh() *cobra.Command {
 		if !safeMachineID.MatchString(id) || !safeSSHUser.MatchString(user) {
 			return errors.New("invalid machine ID or SSH user")
 		}
-		if err := c.setup(); err != nil {
-			return err
-		}
 		if identity == "" && !legacy && user == "root" {
 			managed, pin, err := c.machineManagedSSH(cmd.Context(), id)
 			if err != nil {
@@ -47,6 +44,8 @@ func (c *client) ssh() *cobra.Command {
 				request["ssh_host_key"] = pin
 				return c.openTerminal(cmd, res("machines", id)+"/ssh-tunnel?managed=1", execOutput{ID: id}, request, tty)
 			}
+		} else if err := c.setup(); err != nil {
+			return err
 		}
 		base, err := c.sshHelperCommand()
 		if err != nil {
@@ -75,14 +74,12 @@ func (c *client) ssh() *cobra.Command {
 		process := exec.CommandContext(cmd.Context(), "ssh", options...)
 		process.Env = append(os.Environ(), "SANDBOX_TOKEN="+c.token)
 		process.Stdin, process.Stdout, process.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
-		if err := process.Run(); err != nil {
-			var status *exec.ExitError
-			if errors.As(err, &status) && status.ExitCode() > 0 {
-				return exitStatus(status.ExitCode())
-			}
-			return err
+		err = process.Run()
+		var status *exec.ExitError
+		if errors.As(err, &status) && status.ExitCode() > 0 {
+			return exitStatus(status.ExitCode())
 		}
-		return nil
+		return err
 	})
 	command.Flags().StringVar(&user, "user", "root", "Guest SSH user")
 	command.Flags().StringVar(&identity, "identity", "", "Use an enrolled OpenSSH private key on the legacy tunnel")
@@ -121,7 +118,7 @@ func (c *client) machineManagedSSH(ctx context.Context, id string) (bool, string
 			pin = ""
 		}
 		if pin != "" {
-			if _, _, err := sshKnownHost(id, pin); err != nil {
+			if _, err := parseSSHHostKey(pin); err != nil {
 				return false, "", err
 			}
 		}
