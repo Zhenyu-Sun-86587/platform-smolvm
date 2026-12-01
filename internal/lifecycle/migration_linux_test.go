@@ -970,3 +970,22 @@ func TestLiveMigrationPreflightPreparationAbortsBeforeHold(t *testing.T) {
 		t.Fatalf("unexpected source or target effects: %s %v", failed.Stage, *f.source.steps)
 	}
 }
+
+func TestLiveMigrationRejectsCorruptTargetBeforeReturningSource(t *testing.T) {
+	f := newMigrationFixture(t, rt.MigrationLive, "running")
+	f.target.fail[rt.MigrationPrepareTarget] = &wc.Fault{Code: "E_STATEPOINT_CORRUPT"}
+	f.source.proof = func(in rt.MigrationStepRequest) {
+		if in.Step == rt.MigrationResumeSource && in.Abort == nil {
+			t.Fatal("source resumed without the target tombstone")
+		}
+	}
+	failed := f.runTo(t, registry.Failed)
+	if failed.Stage != registry.MigrationAborted || !slices.Contains(*f.source.steps, rt.MigrationAbortTarget) ||
+		!slices.Contains(*f.source.steps, rt.MigrationResumeSource) || slices.Contains(*f.source.steps, rt.MigrationFenceSource) {
+		t.Fatalf("unexpected outcome %s with effects %v", failed.Stage, *f.source.steps)
+	}
+	m, err := f.engine.DB.GetMachine(f.ctx, "m_machine")
+	if err != nil || m.WorkerID != f.source.id || m.BindingGeneration != 1 {
+		t.Fatalf("corrupt image changed the source binding: %+v %v", m.CurrentBinding, err)
+	}
+}

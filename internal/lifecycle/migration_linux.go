@@ -474,7 +474,8 @@ func (d *migrationDriver) fail(ctx context.Context, cause error) error {
 	}
 	definite := !errors.Is(cause, rt.ErrUncertain) &&
 		(errors.Is(cause, rt.ErrUnsupported) || errors.Is(cause, rt.ErrInvalid) || errors.Is(cause, registry.ErrConflict))
-	if fault != nil && fault.Code == "E_MIGRATION_COLD_SOURCE_EXITED" {
+	if fault != nil && (fault.Code == "E_MIGRATION_COLD_SOURCE_EXITED" ||
+		m.Phase == rt.MigrationPrepareTarget && fault.Code == "E_STATEPOINT_CORRUPT") {
 		definite = true
 	}
 	if m.Ticket.Mode == rt.MigrationCold && m.Evidence.SourcePower == registry.PowerRunning &&

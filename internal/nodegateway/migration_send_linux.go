@@ -100,13 +100,25 @@ func (s *Server) sendMigration(ctx context.Context, scope nodeproto.Route, route
 		}()
 		return sendMigrationData(ctx, peer, plan, nodeproto.MigrationReceivePath, header, reader)
 	}
-	received, err := send(plan.Reuse)
-	var failure *nodeproto.Failure
-	if plan.Reuse != nil && errors.As(err, &failure) &&
-		(failure.Code == nodeproto.CodeMigrationRootUnavailable || failure.Code == nodeproto.CodeMigrationPrecopyUnavailable) {
-		return send(nil)
+	var offered nodeproto.MigrationReuseOffer
+	if plan.Reuse != nil {
+		offered = *plan.Reuse
 	}
-	return received, err
+	for {
+		received, err := send(&offered)
+		var failure *nodeproto.Failure
+		if !errors.As(err, &failure) {
+			return received, err
+		}
+		switch {
+		case failure.Code == nodeproto.CodeMigrationRootUnavailable && len(offered.Roots) != 0:
+			offered.Roots = nil
+		case failure.Code == nodeproto.CodeMigrationPrecopyUnavailable && len(offered.PrecopyChunks) != 0:
+			offered.PrecopyChunks = nil
+		default:
+			return received, err
+		}
+	}
 }
 
 func pinMigration(ctx context.Context, route Route, source nodeproto.MigrationStep) (migrationArchive, error) {
