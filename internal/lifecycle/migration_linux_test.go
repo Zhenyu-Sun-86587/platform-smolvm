@@ -836,6 +836,15 @@ func TestMigrationTargetAvailableWhileSourceCleanupReplays(t *testing.T) {
 	}
 	resolver := rt.NewResolver(source, map[rt.BundleRoute]rt.Adapter{route(f.source.id): source, route(f.target.id): f.target})
 	f.engine = New(db, resolver, config.Config{})
+	available := f.runTo(t, rt.MigrationFinalizeTarget)
+	published, err := db.GetMigrationStatus(f.ctx, available.ID, available.MachineID)
+	if err != nil || !published.TargetAvailable || published.TargetAvailableMS == nil ||
+		published.Milestones.CleanupPending != 0 {
+		t.Fatalf("proved Guest did not become available before target cleanup: %+v %v", published, err)
+	}
+	if err := db.CheckMigrationAccess(f.ctx, available.MachineID); err != nil {
+		t.Fatalf("proved Guest was denied access while target cleanup was pending: %v", err)
+	}
 	ready := f.runTo(t, registry.MigrationCleanupPending)
 	var status registry.MigrationStatus
 	if err := json.Unmarshal(ready.Result, &status); err != nil {
@@ -968,6 +977,18 @@ func TestLiveMigrationPreflightPreparationAbortsBeforeHold(t *testing.T) {
 	if failed.Stage != registry.MigrationAborted || !slices.Contains(*f.source.steps, rt.MigrationAbortTarget) ||
 		slices.Contains(*f.source.steps, rt.MigrationHoldSource) || slices.Contains(*f.source.steps, rt.MigrationResumeSource) {
 		t.Fatalf("unexpected source or target effects: %s %v", failed.Stage, *f.source.steps)
+	}
+}
+
+func TestLiveMigrationAbortsWhenSourceCannotReserveItsCapture(t *testing.T) {
+	f := newMigrationFixture(t, rt.MigrationLive, "running")
+	f.source.fail[rt.MigrationHoldSource] = &wc.Fault{Code: "E_RESOURCE_LIMIT"}
+	failed := f.runTo(t, registry.Failed)
+	steps := *f.source.steps
+	if failed.Stage != registry.MigrationAborted ||
+		!slices.Contains(steps, rt.MigrationAbortTarget) || !slices.Contains(steps, rt.MigrationResumeSource) ||
+		slices.Contains(steps, rt.MigrationFenceSource) {
+		t.Fatalf("capture admission failure did not return authority to the source: %s %v", failed.Stage, steps)
 	}
 }
 

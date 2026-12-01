@@ -125,8 +125,9 @@ func (m MachineMigration) Status(op Operation) MigrationStatus {
 		ExpectedOwnerEpoch: m.Ticket.Source.OwnerEpoch, TargetOwnerEpoch: m.Ticket.Target.OwnerEpoch,
 		Phase: m.Phase, State: op.State, Decision: m.Decision, CancelRequested: m.CancelRequested, CaptureID: hold.CaptureID,
 		ManifestDigest: hold.ManifestDigest, PauseMS: pause, Connections: m.Evidence.Connection, BootEnvironment: m.Evidence.BootApplied,
-		TargetAvailable: m.Decision == "target" && oneOf(m.Phase, MigrationCleanupPending, MigrationCompleted),
-		Milestones:      milestones, TargetAvailableMS: elapsed(milestones.CleanupPending),
+		TargetAvailable: m.Decision == "target" && milestones.GuestReady > 0 &&
+			oneOf(m.Phase, rt.MigrationFinalizeTarget, MigrationCleanupPending, MigrationCompleted),
+		Milestones: milestones, TargetAvailableMS: elapsed(milestones.GuestReady),
 		CleanupCompletedMS: elapsed(milestones.Completed), CleanupError: m.Evidence.CleanupError,
 		Precopy: m.Evidence.Precopy, Error: op.Error,
 	}
@@ -425,6 +426,11 @@ func (s *Store) UpdateMachineMigration(ctx context.Context, op Operation, phase 
 			(state == Succeeded && (m.Decision != "target" || phase != MigrationCompleted)) ||
 			(oneOf(state, Failed, Cancelled) && (m.Decision == "target" || phase != MigrationAborted)) ||
 			(state == Cancelled && !m.CancelRequested) {
+			return "", "", nil, ErrOperationState
+		}
+		if phase == rt.MigrationFinalizeTarget && (m.Decision != "target" ||
+			!m.receiptsMatch(evidence, rt.MigrationActivateTarget) || evidence.Milestones.GuestReady == 0 ||
+			evidence.Milestones.NetworkReady == 0) {
 			return "", "", nil, ErrOperationState
 		}
 		if phase == MigrationCleanupPending || phase == MigrationCompleted {
@@ -743,10 +749,11 @@ func checkMigrationAccess(ctx context.Context, db queryer, machine, binding stri
 	err := db.QueryRowContext(ctx, `SELECT o.id FROM operation_locks l JOIN operations o ON o.id=l.operation_id
 		LEFT JOIN machine_migrations j ON j.operation_id=o.id JOIN machines m ON m.id=l.machine_id
 		WHERE l.machine_id=? AND o.kind=?
-			AND NOT COALESCE((j.phase=? AND j.decision='target' AND m.current_binding_id IS j.target_binding_id AND m.worker_id=j.target_worker_id
+			AND NOT COALESCE((j.phase IN (?,?) AND j.decision='target' AND m.current_binding_id IS j.target_binding_id AND m.worker_id=j.target_worker_id
 				AND m.binding_generation=j.target_generation AND m.migration_owner_epoch IS j.target_owner_epoch
+				AND json_extract(j.evidence_json,'$.milestones.guest_ready')>0
 				AND (?='' OR j.target_binding_id=?)), 0)`,
-		machine, rt.MigrateMachine, MigrationCleanupPending, binding, binding).Scan(&active)
+		machine, rt.MigrateMachine, rt.MigrationFinalizeTarget, MigrationCleanupPending, binding, binding).Scan(&active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
