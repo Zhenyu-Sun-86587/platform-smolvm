@@ -646,7 +646,7 @@ type forkChildEvidence struct {
 	err        error
 }
 
-func forkWitnesses(ctx context.Context, control rt.NativeForkControl, receipt rt.OperationReceipt) (map[int]*rt.LaunchObservation, error) {
+func forkWitnesses(ctx context.Context, control rt.NativeForkControl, receipt rt.OperationReceipt, guestIdentity bool) (map[int]*rt.LaunchObservation, error) {
 	driver, ok := control.(rt.ForkEvidenceControl)
 	if !ok {
 		return nil, rt.ErrUnsupported
@@ -655,7 +655,7 @@ func forkWitnesses(ctx context.Context, control rt.NativeForkControl, receipt rt
 	result := make(map[int]*rt.LaunchObservation)
 	for after := 0; ; {
 		page, err := driver.ForkEvidence(ctx, rt.ForkEvidenceQuery{
-			OperationID: receipt.OperationID, Revision: receipt.Revision, After: after,
+			OperationID: receipt.OperationID, Revision: receipt.Revision, After: after, GuestIdentity: guestIdentity,
 		})
 		if err != nil {
 			return nil, err
@@ -705,7 +705,7 @@ func (j *Job) readForkChildren(ctx context.Context, control rt.NativeForkControl
 		}
 		if evidence == nil {
 			var err error
-			evidence, err = forkWitnesses(ctx, control, receipt)
+			evidence, err = forkWitnesses(ctx, control, receipt, false)
 			if err != nil {
 				return nil, err
 			}

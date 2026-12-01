@@ -48,7 +48,16 @@ type NativeDevice struct {
 
 // LaunchObservation is scoped live evidence returned alongside a native
 // operation. After a Worker restart the same operation may omit it.
+type GuestIdentity struct {
+	MachineID      string `json:"machine_id"`
+	Hostname       string `json:"hostname"`
+	SourceVolumeID string `json:"source_volume_id"`
+	SourceHead     string `json:"source_head"`
+	NextSourceHead string `json:"next_source_head"`
+}
+
 type LaunchObservation struct {
+	GuestIdentity *GuestIdentity `json:"guest_identity,omitempty"`
 	NativeInventory
 	RuntimeCapabilities map[string]Capability `json:"runtime_capabilities,omitempty"`
 	VolumeMap           map[string]string     `json:"volume_map,omitempty"`

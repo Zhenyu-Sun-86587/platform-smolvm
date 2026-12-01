@@ -9,32 +9,37 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"sandbox-platform/internal/config"
+	"sandbox-platform/internal/execbridge"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/runtime/workerclient"
 	"sandbox-platform/internal/templates"
 )
 
 type warmForkIntent struct {
-	Name           string                `json:"golden_name"`
-	GoldenIdentity string                `json:"golden_machine_id"`
-	Target         rt.LaunchBinding      `json:"target"`
-	Fork           rt.ForkSubmission     `json:"fork"`
-	Disks          []rt.ForkDiskEvidence `json:"golden_disks"`
+	Name           string            `json:"golden_name"`
+	GoldenIdentity string            `json:"golden_machine_id"`
+	Target         rt.LaunchBinding  `json:"target"`
+	Fork           rt.ForkSubmission `json:"fork"`
+	SourceVolumeID string            `json:"source_volume_id"`
 }
 
 var errWarmSlotClaimed = errors.New("warm pool slot is unavailable")
 var guestMachineID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-func verifiedWarmIdentity(result rt.ExecResult) string {
-	identity := strings.TrimSpace(string(result.Stdout))
-	if result.ExitCode != 0 || !guestMachineID.MatchString(identity) || identity == strings.Repeat("0", 32) {
-		return ""
-	}
-	return identity
+type warmReadyProof struct {
+	rt.ExecutionRef
+	RootVolumeID   string                 `json:"root_volume_id"`
+	RootGeneration string                 `json:"root_generation"`
+	MemoryBackend  string                 `json:"memory_backend,omitempty"`
+	Profile        config.WarmPoolProfile `json:"profile"`
+	Image          string                 `json:"image"`
+	Installation   string                 `json:"installation"`
 }
 
 func warmName(installation string, profile config.WarmPoolProfile, route rt.BundleRoute, image string) string {
@@ -50,30 +55,14 @@ func warmName(installation string, profile config.WarmPoolProfile, route rt.Bund
 func (e *Engine) runWarmPool(ctx context.Context) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	lastError := make(map[config.WarmPoolProfile]string)
-	lastDrainError := ""
+	var lastError string
 	for {
-		drain, cancel := context.WithTimeout(ctx, 6*time.Second)
-		err := e.drainWarmPool(drain)
-		cancel()
+		err := e.maintainWarmPool(ctx)
 		if err == nil {
-			lastDrainError = ""
-		} else if ctx.Err() == nil && err.Error() != lastDrainError {
-			slog.Info("warm pool awaiting retirement", "error", err)
-			lastDrainError = err.Error()
-		}
-		for _, profile := range e.Config.WarmPool {
-			probe, cancel := context.WithTimeout(ctx, 12*time.Second)
-			err := e.warmGolden(probe, profile)
-			cancel()
-			if err != nil && ctx.Err() == nil {
-				if lastError[profile] != err.Error() {
-					slog.Info("warm pool awaiting preparation", "template", profile.TemplateID, "error", err)
-					lastError[profile] = err.Error()
-				}
-			} else {
-				delete(lastError, profile)
-			}
+			lastError = ""
+		} else if ctx.Err() == nil && err.Error() != lastError {
+			slog.Info("warm pool awaiting reconciliation", "error", err)
+			lastError = err.Error()
 		}
 		select {
 		case <-ctx.Done():
@@ -83,26 +72,27 @@ func (e *Engine) runWarmPool(ctx context.Context) {
 	}
 }
 
-func (e *Engine) warmGolden(ctx context.Context, profile config.WarmPoolProfile) error {
-	ctl, err := e.DB.Control(ctx)
-	if err != nil || ctl.Maintenance {
+func (e *Engine) warmGolden(ctx context.Context, installation, name string, profile config.WarmPoolProfile, template registry.Template, route rt.BundleRoute) error {
+	var launchJSON, routeJSON, ready, claimed, goldenIdentity string
+	var stored sql.NullString
+	err := e.DB.ReadDB().QueryRowContext(ctx, `SELECT launch_json,route_json,ready_incarnation,claimed_operation,guest_machine_id,ready_proof
+		FROM warm_pool_slots WHERE name=?`, name).Scan(&launchJSON, &routeJSON, &ready, &claimed, &goldenIdentity, &stored)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	template, err := e.DB.GetTemplate(ctx, profile.TemplateID)
-	if err != nil {
-		return err
+	if claimed != "" || ready != "" && stored.Valid {
+		return nil
+	}
+	slot := warmDrainSlot{name: name, routeJSON: routeJSON, launchJSON: launchJSON}
+	if !stored.Valid && (ready != "" || goldenIdentity != "") {
+		return e.drainWarmSlot(ctx, slot)
 	}
 	spec, err := templates.ReadSpec(template)
 	if err != nil {
 		return err
 	}
-	if spec.BootMode != rt.BootSystem || !spec.ManagedSSH || spec.DesktopProfile != "" ||
-		template.GuestRelease != rt.SystemBootProfile {
+	if spec.BootMode != rt.BootSystem || !spec.ManagedSSH || spec.DesktopProfile != "" || template.GuestRelease != rt.SystemBootProfile {
 		return rt.ErrUnsupported
-	}
-	route, err := e.DB.GetRuntimeRoute(ctx, profile.RuntimeInstanceID)
-	if err != nil {
-		return err
 	}
 	b := registry.Binding{RuntimeInstanceID: route.InstanceID, RuntimeBundleID: route.BundleID,
 		WorkerID: route.Owner(), LocalInstanceID: route.LocalID()}
@@ -110,67 +100,120 @@ func (e *Engine) warmGolden(ctx context.Context, profile config.WarmPoolProfile)
 	if err != nil {
 		return err
 	}
-	launcher, launches := adapter.(rt.NativeLauncher)
-	guest, manages := adapter.(rt.NativeGuestControl)
-	if !launches || !manages {
+	launcher, ok := adapter.(rt.NativeLauncher)
+	if !ok {
 		return rt.ErrUnsupported
 	}
-	if _, forks := adapter.(rt.NativeForkControl); !forks {
-		return rt.ErrUnsupported
+	if launchJSON == "" {
+		return e.launchGolden(ctx, profile, template.ImageDigest, spec.RootGenerationID, route, b, launcher, name)
 	}
-	name, err := e.warmGoldenSlotName(ctx, warmName(ctl.InstallationID, profile, route, template.ImageDigest))
-	if err != nil {
-		return err
+	originalRoute, launch, err := slot.originalLaunch()
+	if err != nil || originalRoute != route {
+		return registry.ErrStaleObservation
 	}
-	if _, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation=''
-		WHERE name=? AND claimed_operation IN (SELECT id FROM operations
-			WHERE kind='create' AND state IN ('succeeded','failed','cancelled') AND effect IN ('none','applied'))`, name); err != nil {
-		return err
-	}
-	binding, err := launcher.DiscoverLaunchBinding(ctx, name)
-	if err != nil {
-		return err
-	}
-	var launchJSON, routeJSON, ready, claimed, goldenIdentity string
-	err = e.DB.ReadDB().QueryRowContext(ctx, `SELECT launch_json,route_json,ready_incarnation,claimed_operation,guest_machine_id
-		FROM warm_pool_slots WHERE name=?`, name).Scan(&launchJSON, &routeJSON, &ready, &claimed, &goldenIdentity)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if claimed != "" {
-		return nil
-	}
-	var launch rt.LaunchSubmission
-	if launchJSON != "" {
-		if err := json.Unmarshal([]byte(launchJSON), &launch); err != nil {
+	var prepared warmReadyProof
+	if stored.Valid {
+		if err := json.Unmarshal([]byte(stored.String), &prepared); err != nil {
 			return err
 		}
-	}
-	if binding.IncarnationID == nil {
-		if launch.OperationID != "" && launch.Expected != binding {
-			return e.drainWarmSlot(ctx, warmDrainSlot{name: name, routeJSON: routeJSON, launchJSON: launchJSON})
+	} else {
+		receipt, err := launcher.QueryOperation(ctx, launch.OperationID)
+		if launchReceiptMissing(err) {
+			receipt, err = launcher.SubmitLaunch(ctx, launch)
 		}
-		return e.launchGolden(ctx, profile, template.ImageDigest, spec.RootGenerationID, route, b, launcher, name, binding, launch)
-	}
-	ref := rt.ExecutionRef{InstanceID: binding.InstanceID, IncarnationID: *binding.IncarnationID, ExecutionEpoch: binding.ExecutionEpoch}
-	if launch.OperationID == "" {
-		return registry.ErrStaleObservation
-	}
-	proof, err := launcher.QueryOperation(ctx, launch.OperationID)
-	if err != nil {
-		return err
-	}
-	if proof.Phase != "COMPLETED" || proof.Kind != rt.Launch || proof.RequestDigest != launch.RequestDigest ||
-		proof.Execution == nil || *proof.Execution != ref || proof.RouteID != "deep" || proof.BundleDigest != route.BundleID {
-		return registry.ErrStaleObservation
-	}
-	if ready != ref.IncarnationID {
-		inv, err := launcher.NativeInventory(ctx, ref)
 		if err != nil {
 			return err
 		}
-		if inv.Inventory.SourceDisposition == "RUNNING" {
-			id, err := guest.GuestExec(ctx, ref, rt.ExecRequest{Command: []string{"/bin/sh", "-eu", "-c", `
+		live, err := warmLaunchExecution(receipt, route.BundleID, launch)
+		if err != nil || receipt.Phase == "NEW" {
+			return err
+		}
+		if live.IncarnationID == "" {
+			return e.drainWarmSlot(ctx, slot)
+		}
+		prepared.ExecutionRef = live
+	}
+	ref := prepared.ExecutionRef
+	if ref.IncarnationID == "" || ref.InstanceID != launch.Expected.InstanceID || ref.ExecutionEpoch != launch.Expected.ExecutionEpoch+1 {
+		return registry.ErrStaleObservation
+	}
+	b.RuntimeInstanceObjectID, b.IncarnationID, b.ExecutionEpoch = ref.InstanceID, ref.IncarnationID, ref.ExecutionEpoch
+	client, ok := PolicyClient(adapter, b)
+	if !ok {
+		return rt.ErrUnsupported
+	}
+	if !stored.Valid {
+		goldenIdentity, err = prepareGolden(ctx, client, WorkerExecution(b), launch.OperationID)
+		if err != nil {
+			return err
+		}
+		if _, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET guest_machine_id=?,ready_proof=? WHERE name=? AND launch_json=? AND claimed_operation=''`,
+			goldenIdentity, string(JSON(prepared)), name, launchJSON); err != nil {
+			return err
+		}
+	}
+	request := rt.NativeSubmission{OperationID: launch.OperationID + "-standby", Expected: ref,
+		Kind: rt.Standby, Parameters: rt.NativeParameters{Mode: "managed"}}
+	request.RequestDigest = sha256JSON(request)
+	standby, err := launcher.QueryOperation(ctx, request.OperationID)
+	if launchReceiptMissing(err) {
+		policy := rt.DefaultLifecyclePolicy()
+		policy.ReclaimPriority, policy.MinRunning, policy.Wake = 0, 0, rt.WakeConditions{}
+		if err := deliverPolicy(ctx, client, launch.OperationID+"-policy", WorkerExecution(b), 0, 1, JSON(policy)); err != nil {
+			return err
+		}
+		standby, err = launcher.SubmitNative(ctx, request)
+	}
+	if err != nil || standby.Phase == "NEW" {
+		return err
+	}
+	if standby.Phase != "COMPLETED" || !receiptMatches(standby, request.OperationID, request.Kind, request.RequestDigest,
+		route.BundleID, ref.InstanceID, ref.ExecutionEpoch, &ref.IncarnationID) {
+		return registry.ErrStaleObservation
+	}
+	inv, err := launcher.NativeInventory(ctx, ref)
+	if err != nil {
+		return err
+	}
+	if inv.Execution.ExecutionRef != ref || inv.Inventory.SourceDisposition != "STANDBY" || !inv.ForkEligible(rt.IndependentFork) {
+		return registry.ErrStaleObservation
+	}
+	disks := inv.ForkDisks()
+	if len(disks) != 1 || disks[0].ReadOnly || disks[0].Role != "root" {
+		return registry.ErrStaleObservation
+	}
+	prepared.Profile, prepared.Image, prepared.Installation = profile, template.ImageDigest, installation
+	prepared.RootVolumeID, prepared.RootGeneration = disks[0].VolumeID, launch.Parameters.Disks[0].GenerationID
+	if inv.MemoryFork != nil {
+		prepared.MemoryBackend = "auto"
+	}
+	if _, err := inv.MemoryFork.Select(prepared.MemoryBackend); err != nil {
+		return err
+	}
+	var elapsed int64
+	err = e.DB.DB().QueryRowContext(ctx, `UPDATE warm_pool_slots SET ready_incarnation=?,ready_proof=json_set(?, '$.preparation_ms',
+		max(0,cast(unixepoch('subsec')*1000 as integer)-preparation_started_ms))
+		WHERE name=? AND launch_json=? AND claimed_operation='' RETURNING json_extract(ready_proof,'$.preparation_ms')`,
+		ref.IncarnationID, string(JSON(prepared)), name, launchJSON).Scan(&elapsed)
+	if err == nil {
+		slog.Info("warm pool ready", "slot", name, "preparation_ms", elapsed)
+	}
+	return err
+}
+
+// The stream handshake verifies the Guest capability on this exact execution.
+// The command waits once for its current systemd startup transaction.
+func prepareGolden(ctx context.Context, client workerclient.LifecycleControl, execution workerclient.Execution, id string) (string, error) {
+	socket, err := client.OpenScopedGuest(ctx, execution)
+	if err != nil {
+		return "", err
+	}
+	defer socket.Close()
+	stop := context.AfterFunc(ctx, func() { socket.Close() })
+	defer stop()
+	session, err := execbridge.StartGuest(ctx, socket, execbridge.New(0, "starting"), rt.ExecSessionRequest{
+		ID: strings.TrimPrefix(id, "warm_"), ExecRequest: rt.ExecRequest{Command: []string{"/bin/sh", "-eu", "-c", `
+case "$(systemctl is-system-running --wait || :)" in running|degraded) ;; *) exit 1;; esac
 for unit in ssh.socket ssh.service sandbox-managed-sshd.service; do
     if systemctl is-active --quiet "$unit"; then systemctl stop "$unit"; fi
 done
@@ -181,76 +224,47 @@ install -d -m 0755 /etc/systemd/system/ssh.service.d
 printf '[Service]\nExecStartPre=\nExecStartPre=/usr/bin/ssh-keygen -A\nExecStartPre=/usr/sbin/sshd -t\n' \
     >/etc/systemd/system/ssh.service.d/20-sandbox-machine-keys.conf
 systemctl daemon-reload
-cat /etc/machine-id`}, TimeoutSeconds: 10})
-			if err != nil {
-				return err
-			}
-			goldenIdentity = verifiedWarmIdentity(id)
-			if goldenIdentity == "" {
+if [ -f /var/lib/dbus/machine-id ] && [ ! -L /var/lib/dbus/machine-id ]; then
+    ln -sf /etc/machine-id /var/lib/dbus/machine-id
+fi
+exec /sbin/smolvm-identity-helper --prepare-warm`}, TimeoutSeconds: 80},
+	}, func(ctx context.Context) error { return ctx.Err() })
+	if err != nil {
+		return "", err
+	}
+	var output strings.Builder
+	code, _, err := session.Relay(func(stream string, data []byte, _ *string) error {
+		if stream == "stdout" {
+			if output.Len()+len(data) > 33 {
 				return registry.ErrStaleObservation
 			}
-			if _, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET guest_machine_id=? WHERE name=? AND launch_json=?`,
-				goldenIdentity, name, launchJSON); err != nil {
-				return err
-			}
-			b.RuntimeInstanceObjectID, b.IncarnationID, b.ExecutionEpoch = ref.InstanceID, ref.IncarnationID, ref.ExecutionEpoch
-			client, ok := PolicyClient(adapter, b)
-			if !ok {
-				return rt.ErrUnsupported
-			}
-			policy := rt.DefaultLifecyclePolicy()
-			policy.ReclaimPriority, policy.MinRunning = 0, 0
-			policy.Wake = rt.WakeConditions{}
-			if err := deliverPolicy(ctx, client, launch.OperationID+"-policy", WorkerExecution(b), 0, 1, JSON(policy)); err != nil {
-				return err
-			}
-			request := rt.NativeSubmission{OperationID: launch.OperationID + "-standby", Expected: ref,
-				Kind: rt.Standby, Parameters: rt.NativeParameters{Mode: "managed"}}
-			request.RequestDigest = sha256JSON(request)
-			_, err = launcher.SubmitNative(ctx, request)
-			return err
+			output.Write(data)
 		}
-		if goldenIdentity == "" || inv.Inventory.SourceDisposition != "STANDBY" || !inv.ForkEligible(rt.IndependentFork) {
-			return nil
-		}
-		standby, err := launcher.QueryOperation(ctx, launch.OperationID+"-standby")
-		if err != nil {
-			return err
-		}
-		if standby.Phase != "COMPLETED" || standby.ExpectedIncarnationID == nil ||
-			*standby.ExpectedIncarnationID != ref.IncarnationID || standby.ExpectedExecutionEpoch != ref.ExecutionEpoch {
-			return registry.ErrStaleObservation
-		}
-		res, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET ready_incarnation=? WHERE name=? AND launch_json=?`,
-			ref.IncarnationID, name, launchJSON)
-		if err == nil {
-			if n, _ := res.RowsAffected(); n == 1 {
-				slog.Info("warm pool ready", "slot", name)
-			}
-		}
-		return err
+		return nil
+	})
+	if err != nil {
+		return "", err
 	}
-	return nil
+	id = strings.TrimSpace(output.String())
+	if code == nil || *code != 0 || !guestMachineID.MatchString(id) || id == strings.Repeat("0", 32) {
+		return "", registry.ErrStaleObservation
+	}
+	return id, nil
 }
 
 func (e *Engine) launchGolden(ctx context.Context, profile config.WarmPoolProfile, image, root string,
 	route rt.BundleRoute, b registry.Binding, launcher rt.NativeLauncher, name string,
-	binding rt.LaunchBinding, prior rt.LaunchSubmission,
 ) error {
+	binding, err := launcher.DiscoverLaunchBinding(ctx, name)
+	if err != nil {
+		return err
+	}
+	if binding.IncarnationID != nil {
+		return registry.ErrStaleObservation
+	}
 	if route.Owner() != registry.LocalWorkerID {
-		var err error
 		root, err = e.DB.TemplateGeneration(ctx, b, image)
 		if err != nil {
-			return err
-		}
-	}
-	if prior.OperationID != "" && prior.Expected == binding {
-		receipt, err := launcher.QueryOperation(ctx, prior.OperationID)
-		if launchReceiptMissing(err) {
-			_, err = launcher.SubmitLaunch(ctx, prior)
-			return err
-		}
-		if err != nil || receipt.Phase != "ABORTED" {
 			return err
 		}
 	}
@@ -265,18 +279,8 @@ func (e *Engine) launchGolden(ctx context.Context, profile config.WarmPoolProfil
 			Disks: []rt.LaunchDisk{{AttachmentID: name + "-root", DeviceID: "root", Role: "root", GenerationID: root}}},
 	}
 	launch.RequestDigest = launchDigest(launch)
-	write, err := e.DB.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json) VALUES(?,?,?)
-		ON CONFLICT(name) DO UPDATE SET launch_json=excluded.launch_json,ready_incarnation='',guest_machine_id=''
-		WHERE warm_pool_slots.claimed_operation='' AND warm_pool_slots.launch_json=?`,
-		name, string(JSON(route)), string(JSON(launch)), string(JSON(prior)))
-	if err != nil {
-		return err
-	}
-	changed, err := write.RowsAffected()
-	if err != nil || changed != 1 {
-		return err
-	}
-	_, err = launcher.SubmitLaunch(ctx, launch)
+	_, err = e.DB.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json,preparation_started_ms)
+		VALUES(?,?,?,cast(unixepoch('subsec')*1000 as integer)) ON CONFLICT(name) DO NOTHING`, name, string(JSON(route)), string(JSON(launch)))
 	return err
 }
 
@@ -285,106 +289,85 @@ func (j *Job) startWarmCreate(ctx context.Context, request Create, binding rt.La
 		parameters.LiveComputeGrowth || len(parameters.Disks) != 1 || j.Intent.BootEnvironment != nil || j.Intent.WarmBypassed {
 		return false, nil
 	}
-	control, ok := j.Runtime.(rt.NativeForkControl)
-	if !ok {
+	if _, ok := j.Runtime.(rt.NativeForkControl); !ok {
 		return false, nil
 	}
-	template, err := j.DB.GetTemplate(ctx, request.TemplateID)
-	if err != nil {
-		return true, err
-	}
-	ctl, err := j.DB.Control(ctx)
-	if err != nil {
-		return true, err
-	}
 	route := j.Binding.BundleRoute()
-	for _, p := range j.Config.WarmPool {
-		if p.TemplateID != request.TemplateID || p.RuntimeInstanceID != route.InstanceID || p.CPUCount != parameters.CPUs ||
-			p.MemoryMiB != parameters.MemoryMiB || p.MemoryForkProfile != parameters.MemoryForkProfile {
-			continue
-		}
-		name, err := j.warmGoldenSlotName(ctx, warmName(ctl.InstallationID, p, route, template.ImageDigest))
-		if err != nil {
-			return true, err
-		}
-		slot := warmDrainSlot{name: name}
-		var ready, goldenIdentity string
-		err = j.DB.ReadDB().QueryRowContext(ctx, `SELECT ready_incarnation,guest_machine_id,route_json,launch_json FROM warm_pool_slots
-			WHERE name=? AND ready_incarnation<>'' AND guest_machine_id<>'' AND claimed_operation=''`, name).
-			Scan(&ready, &goldenIdentity, &slot.routeJSON, &slot.launchJSON)
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
-		}
-		if err != nil {
-			return true, err
-		}
-		goldenRoute, goldenLaunch, err := slot.originalLaunch()
-		if err != nil || goldenRoute != route || goldenLaunch.Parameters.Disks[0].GenerationID != parameters.Disks[0].GenerationID {
-			return false, nil
-		}
-		ref := rt.ExecutionRef{InstanceID: goldenLaunch.Expected.InstanceID, IncarnationID: ready,
-			ExecutionEpoch: goldenLaunch.Expected.ExecutionEpoch + 1}
-		inv, err := control.NativeInventory(ctx, ref)
-		if err != nil || inv.Execution.ExecutionRef != ref || inv.Execution.BundleDigest != route.BundleID ||
-			inv.Execution.LastOperationID != goldenLaunch.OperationID ||
-			inv.Inventory.SourceDisposition != "STANDBY" || !inv.ForkEligible(rt.IndependentFork) {
-			return false, nil
-		}
-		disks := inv.ForkDisks()
-		if len(disks) != 1 || disks[0].Role != "root" || disks[0].ReadOnly {
-			return false, nil
-		}
-		fork := rt.ForkSubmission{OperationID: j.Op.ID + "-warm", Kind: rt.IndependentFork, Expected: ref}
-		fork.Parameters.Children = []string{j.Binding.RuntimeName}
-		if inv.MemoryFork != nil {
-			fork.Parameters.MemoryForkBackend = "auto"
-		}
-		if _, err := inv.MemoryFork.Select(fork.Parameters.MemoryForkBackend); err != nil {
-			return false, nil
-		}
-		fork.RequestDigest = nativeForkDigest(fork)
-		j.Intent.WarmFork = &warmForkIntent{Name: name, GoldenIdentity: goldenIdentity, Target: binding, Fork: fork, Disks: disks}
-		err = j.StageApply(ctx, "worker_warm_fork", "running", func(ctx context.Context, tx *sql.Tx) error {
-			res, err := tx.ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation=?
-				WHERE name=? AND ready_incarnation=? AND guest_machine_id=? AND launch_json=? AND claimed_operation=''`,
-				j.Op.ID, name, ready, goldenIdentity, slot.launchJSON)
-			if err != nil {
-				return err
-			}
-			rows, err := res.RowsAffected()
-			if err == nil && rows != 1 {
-				return errWarmSlotClaimed
-			}
-			return err
-		})
-		if errors.Is(err, errWarmSlotClaimed) {
-			j.Intent.WarmFork = nil
-			return false, nil
-		}
+	p := config.WarmPoolProfile{TemplateID: request.TemplateID, RuntimeInstanceID: route.InstanceID,
+		CPUCount: parameters.CPUs, MemoryMiB: parameters.MemoryMiB, MemoryForkProfile: parameters.MemoryForkProfile}
+	if !slices.Contains(j.Config.WarmPool, p) {
+		return false, nil
+	}
+	var name, ready, goldenIdentity, evidence string
+	err := j.DB.ReadDB().QueryRowContext(ctx, `SELECT s.name,s.ready_incarnation,s.guest_machine_id,s.ready_proof
+		FROM warm_pool_slots s JOIN templates t ON t.id=? JOIN meta m ON m.id=1
+		WHERE s.claimed_operation='' AND s.ready_incarnation<>'' AND s.guest_machine_id<>'' AND s.route_json=?
+		AND json_extract(s.ready_proof,'$.profile')=? AND json_extract(s.ready_proof,'$.image')=t.image_digest
+		AND json_extract(s.ready_proof,'$.installation')=m.installation_id AND m.maintenance=0
+		AND json_extract(s.ready_proof,'$.instance_id')=json_extract(s.launch_json,'$.expected.instance_id')
+		AND json_extract(s.ready_proof,'$.execution_epoch')=json_extract(s.launch_json,'$.expected.execution_epoch')+1`,
+		p.TemplateID, string(JSON(route)), string(JSON(p))).Scan(&name, &ready, &goldenIdentity, &evidence)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
 		return true, err
 	}
-	return false, nil
+	var prepared warmReadyProof
+	if err := json.Unmarshal([]byte(evidence), &prepared); err != nil || prepared.InstanceID == "" || prepared.IncarnationID != ready || prepared.ExecutionEpoch <= 0 || prepared.RootVolumeID == "" {
+		return false, registry.ErrStaleObservation
+	}
+	if prepared.RootGeneration != parameters.Disks[0].GenerationID {
+		return false, nil
+	}
+	fork := rt.ForkSubmission{OperationID: j.Op.ID + "-warm", Kind: rt.IndependentFork, Expected: prepared.ExecutionRef}
+	fork.Parameters.Children = []string{j.Binding.RuntimeName}
+	fork.Parameters.MemoryForkBackend = prepared.MemoryBackend
+	fork.RequestDigest = nativeForkDigest(fork)
+	j.Intent.WarmFork = &warmForkIntent{Name: name, GoldenIdentity: goldenIdentity, Target: binding, Fork: fork, SourceVolumeID: prepared.RootVolumeID}
+	err = j.StageApply(ctx, "worker_warm_fork", "running", func(ctx context.Context, tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation=?
+				WHERE name=? AND ready_incarnation=? AND guest_machine_id=? AND ready_proof=? AND claimed_operation=''`,
+			j.Op.ID, name, ready, goldenIdentity, evidence)
+		if err != nil {
+			return err
+		}
+		rows, err := res.RowsAffected()
+		if err == nil && rows != 1 {
+			return errWarmSlotClaimed
+		}
+		return err
+	})
+	if errors.Is(err, errWarmSlotClaimed) {
+		j.Intent.WarmFork = nil
+		return false, nil
+	}
+	return true, err
 }
 
 func (j *Job) driveWarmCreate(ctx context.Context, launcher rt.NativeLauncher) error {
 	intent := j.Intent.WarmFork
 	control, forks := j.Runtime.(rt.NativeForkControl)
-	guest, manages := j.Runtime.(rt.NativeGuestControl)
 	fork := intent.Fork
 	j.Written = true
-	if !forks || !manages || fork.RequestDigest != nativeForkDigest(fork) || fork.OperationID != j.Op.ID+"-warm" ||
+	if !forks || fork.RequestDigest != nativeForkDigest(fork) || fork.OperationID != j.Op.ID+"-warm" ||
 		len(fork.Parameters.Children) != 1 || fork.Parameters.Children[0] != j.Binding.RuntimeName {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "warm Create has no verified Fork intent"})
 	}
 	receipt, err := control.QueryOperation(ctx, fork.OperationID)
 	if launchReceiptMissing(err) {
+		if intent.SourceVolumeID == "" {
+			return j.failWarmIdentity(ctx)
+		}
 		if err = j.DB.CheckGuestDispatch(ctx, j.Op.ID); err != nil {
 			return j.fail(ctx, err)
 		}
 		receipt, err = control.SubmitFork(ctx, fork)
 		if refusal := nativeRefusal(err); refusal != nil {
 			if _, query := control.QueryOperation(ctx, fork.OperationID); launchReceiptMissing(query) {
-				return j.fallbackWarmCreate(ctx, launcher)
+				var fault *rt.Error
+				changed := errors.As(err, &fault) && (fault.NativeCode == "E_STALE_EXECUTION" || fault.NativeCode == "E_NATIVE_UNBOUND" || fault.NativeCode == "E_STATE_CONFLICT" || fault.NativeCode == "E_VOLUME_CONFLICT")
+				return j.fallbackWarmCreate(ctx, launcher, changed)
 			}
 		}
 	}
@@ -398,7 +381,7 @@ func (j *Job) driveWarmCreate(ctx context.Context, launcher rt.NativeLauncher) e
 	if receipt.Phase == "NEW" {
 		return j.awaitNativeRevision(ctx, receipt, nil)
 	}
-	if !receipt.Fork.SourceReleased || len(receipt.Fork.Children) != 1 {
+	if !receipt.Fork.SourceReleased || receipt.Fork.OriginalSourceDisposition != "STANDBY" || len(receipt.Fork.Children) != 1 {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "warm Create lacks golden source release"})
 	}
 	child := receipt.Fork.Children[0]
@@ -406,7 +389,10 @@ func (j *Job) driveWarmCreate(ctx context.Context, launcher rt.NativeLauncher) e
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "warm Create child differs from its allocated Worker slot"})
 	}
 	if child.Phase == "ABORTED" && child.IncarnationID == nil {
-		return j.fallbackWarmCreate(ctx, launcher)
+		if intent.SourceVolumeID == "" {
+			return j.failWarmIdentity(ctx)
+		}
+		return j.fallbackWarmCreate(ctx, launcher, false)
 	}
 	if receipt.Phase != "COMPLETED" || child.Phase != "COMPLETED" || child.IncarnationID == nil ||
 		*child.IncarnationID == fork.Expected.IncarnationID || child.ExecutionEpoch != intent.Target.ExecutionEpoch+1 ||
@@ -414,7 +400,10 @@ func (j *Job) driveWarmCreate(ctx context.Context, launcher rt.NativeLauncher) e
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "warm Create lacks an independent completed child"})
 	}
 	ref := rt.ExecutionRef{InstanceID: child.InstanceID, IncarnationID: *child.IncarnationID, ExecutionEpoch: child.ExecutionEpoch}
-	proofs, err := forkWitnesses(ctx, control, receipt)
+	if intent.SourceVolumeID == "" || j.Intent.Stage == "warm_identity_cleanup" {
+		return j.discardWarmChild(ctx, launcher, child.OperationID, ref)
+	}
+	proofs, err := forkWitnesses(ctx, control, receipt, true)
 	if err != nil {
 		return err
 	}
@@ -423,57 +412,55 @@ func (j *Job) driveWarmCreate(ctx context.Context, launcher rt.NativeLauncher) e
 		return rt.ErrUnavailable
 	}
 	inv := proof.VerifiedInventory()
-	if inv.Execution.ExecutionRef != ref || inv.Execution.BundleDigest != j.Binding.RuntimeBundleID ||
-		inv.Execution.Phase != "registered" || inv.Inventory.SourceDisposition != "RUNNING" {
+	if !validRunningInventory(inv, ref, j.Binding.RuntimeBundleID) {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "warm Create child is not the exact registered execution"})
 	}
 	disks := inv.ForkDisks()
-	if len(intent.Disks) != 1 || len(disks) != 1 || disks[0].Role != "root" || disks[0].ReadOnly ||
-		disks[0].VolumeID == intent.Disks[0].VolumeID || disks[0].WritableHeadID == intent.Disks[0].WritableHeadID {
-		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "warm Create child lacks an independent root writer"})
+	identity := proof.GuestIdentity
+	if identity == nil || identity.Hostname == "" || !guestMachineID.MatchString(identity.MachineID) || identity.MachineID == intent.GoldenIdentity ||
+		intent.GoldenIdentity == "" || len(disks) != 1 || disks[0].Role != "root" || disks[0].ReadOnly ||
+		identity.SourceVolumeID != intent.SourceVolumeID || disks[0].VolumeID == identity.SourceVolumeID ||
+		identity.SourceHead == "" || identity.NextSourceHead == "" || disks[0].WritableHeadID == identity.SourceHead || disks[0].WritableHeadID == identity.NextSourceHead {
+		return j.discardWarmChild(ctx, launcher, child.OperationID, ref)
 	}
-	// The Worker has already installed the fresh ID, hostname and entropy
-	// under the native activation gate. Reuse that identity across retries.
-	identityStarted := time.Now()
-	identity, err := guest.GuestExec(ctx, ref, rt.ExecRequest{Command: []string{"/bin/sh", "-eu", "-c",
-		`IFS= read -r id </etc/machine-id
-test -n "$id"
-test "$id" != "$1"
-umask 077
-if [ -f /var/lib/dbus/machine-id ] && [ ! -L /var/lib/dbus/machine-id ]; then
-    printf '%s\n' "$id" >/var/lib/dbus/machine-id
-fi
-IFS= read -r hostname </proc/sys/kernel/hostname
-printf '%s\n' "$hostname" >/etc/hostname
-printf '%s\n' "$id"`, "sandbox-warm-identity", intent.GoldenIdentity}, TimeoutSeconds: 10})
-	if err != nil {
-		return err
-	}
-	if guestID := verifiedWarmIdentity(identity); guestID == "" || guestID == intent.GoldenIdentity || intent.GoldenIdentity == "" {
-		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "warm Create could not verify fresh Guest identity"})
-	}
-	identityElapsed := time.Since(identityStarted)
 	observation := runningNativeObservation(j.Binding, ref, inv)
 	observation.Native.VerifiedLaunch = true
 	observation.Native.StopBarrier = &inv.Inventory.StopBarrier
-	observation.Native.ForkCapabilities = observedForkCapabilities(inv)
-	observation.Native.ForkStorage = inv.ForkStorage()
-	j.observeSystemGuest(ctx, j.Binding, j.Runtime, &observation, 5*time.Second)
 	return j.Done(ctx, registry.TransitionRequest{Observation: &observation, Effect: registry.EffectApplied, PromoteBinding: true,
-		Apply: j.releaseWarmSlot(intent.Name), DesiredPower: "running", Result: JSON(map[string]any{"machine_id": j.Op.MachineID,
+		Apply: j.releaseWarmSlot(intent.Name, false), DesiredPower: "running", Result: JSON(map[string]any{"machine_id": j.Op.MachineID,
 			"boot_mode": rt.BootSystem, "execution_epoch": ref.ExecutionEpoch, "launch_path": "warm_pool",
 			"selected_memory_fork_backend": receipt.Fork.SelectedMemoryForkBackend,
-			"warm_guest_identity_ms":       float64(identityElapsed.Microseconds()) / 1000})})
+			"guest_machine_id":             identity.MachineID, "hostname": identity.Hostname})})
 }
 
-func (j *Job) releaseWarmSlot(name string) func(context.Context, *sql.Tx) error {
+func (j *Job) discardWarmChild(ctx context.Context, launcher rt.NativeLauncher, original string, ref rt.ExecutionRef) error {
+	if j.Intent.Stage != "warm_identity_cleanup" {
+		if err := j.Stage(ctx, "warm_identity_cleanup", ""); err != nil {
+			return err
+		}
+	}
+	empty := rt.LaunchBinding{InstanceID: ref.InstanceID, ExecutionEpoch: ref.ExecutionEpoch}
+	done, err := retireWarmBinding(ctx, j.Binding, launcher, j.Runtime, original, empty, ref)
+	if err != nil || !done {
+		return err
+	}
+	// The stopped writer and retired instance are both verified by the Worker.
+	return j.failWarmIdentity(ctx)
+}
+
+func (j *Job) failWarmIdentity(ctx context.Context) error {
+	return j.Failed(ctx, registry.TransitionRequest{Effect: registry.EffectNone, Apply: j.releaseWarmSlot(j.Intent.WarmFork.Name, true),
+		Error: JSON(map[string]string{"code": "WARM_IDENTITY_UNPROVEN", "message": "no child was published with a verified Guest identity", "retry": "after_precondition"})})
+}
+
+func (j *Job) releaseWarmSlot(name string, invalidate bool) func(context.Context, *sql.Tx) error {
 	return func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation='' WHERE name=? AND claimed_operation=?`, name, j.Op.ID)
+		_, err := tx.ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation='',ready_proof=CASE WHEN ? THEN NULL ELSE ready_proof END WHERE name=? AND claimed_operation=?`, invalidate, name, j.Op.ID)
 		return err
 	}
 }
 
-func (j *Job) fallbackWarmCreate(ctx context.Context, launcher rt.NativeLauncher) error {
+func (j *Job) fallbackWarmCreate(ctx context.Context, launcher rt.NativeLauncher, invalidate bool) error {
 	stopped, err := launcher.DiscoverLaunchBinding(ctx, j.Binding.RuntimeName)
 	if err != nil {
 		return err
@@ -483,5 +470,5 @@ func (j *Job) fallbackWarmCreate(ctx context.Context, launcher rt.NativeLauncher
 	}
 	name := j.Intent.WarmFork.Name
 	j.Intent.WarmFork, j.Intent.WarmBypassed, j.Written = nil, true, false
-	return j.StageApply(ctx, "warm_fallback", "running", j.releaseWarmSlot(name))
+	return j.StageApply(ctx, "warm_fallback", "running", j.releaseWarmSlot(name, invalidate))
 }

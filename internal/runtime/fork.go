@@ -102,9 +102,10 @@ type ForkChildReceipt struct {
 }
 
 type ForkEvidenceQuery struct {
-	OperationID string `json:"operation_id"`
-	Revision    int64  `json:"revision"`
-	After       int    `json:"after"`
+	GuestIdentity bool   `json:"guest_identity,omitempty"`
+	OperationID   string `json:"operation_id"`
+	Revision      int64  `json:"revision"`
+	After         int    `json:"after"`
 }
 
 type ForkChildWitness struct {

@@ -3,16 +3,17 @@ package lifecycle
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"sandbox-platform/internal/config"
 	"sandbox-platform/internal/nodeproto"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -33,39 +34,35 @@ type warmDrainSlot struct {
 // A completed Worker retirement permanently seals the old instance name.
 // Walk the retired names so re-enabling the same profile gets a new slot.
 func (e *Engine) warmGoldenSlotName(ctx context.Context, base string) (string, error) {
-	rows, err := e.DB.ReadDB().QueryContext(ctx,
-		`SELECT name FROM warm_pool_slots WHERE claimed_operation=? AND (name=? OR name GLOB ?)`,
-		warmSlotRetired, base, base+"-*")
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-	retired := make(map[string]bool)
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return "", err
-		}
-		retired[name] = true
-	}
-	if err := rows.Err(); err != nil {
-		return "", err
-	}
-	name := base
-	for serial := 1; retired[name]; serial++ {
-		name = base + "-" + strconv.Itoa(serial)
-	}
-	return name, nil
+	var name string
+	err := e.DB.ReadDB().QueryRowContext(ctx, `WITH RECURSIVE slots(n,name) AS (
+		VALUES(0,?1) UNION ALL SELECT n+1,?1||'-'||(n+1) FROM slots
+		WHERE EXISTS (SELECT 1 FROM warm_pool_slots WHERE name=slots.name AND claimed_operation=?2))
+		SELECT name FROM slots ORDER BY n DESC LIMIT 1`, base, warmSlotRetired).Scan(&name)
+	return name, err
 }
 
-// drainWarmPool has no dependency on a public machine, binding, or operation
+// maintainWarmPool has no dependency on a public machine, binding, or operation
 // row. If any active profile cannot be classified, preserve all private slots.
-func (e *Engine) drainWarmPool(ctx context.Context) error {
+func (e *Engine) maintainWarmPool(ctx context.Context) error {
 	ctl, err := e.DB.Control(ctx)
 	if err != nil || ctl.Maintenance {
 		return err
 	}
+	if _, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation=''
+		WHERE claimed_operation IN (SELECT id FROM operations WHERE kind='create'
+		AND state IN ('succeeded','failed','cancelled') AND effect IN ('none','applied'))`); err != nil {
+		return err
+	}
+	var failures error
+	type slotPlan struct {
+		name     string
+		profile  config.WarmPoolProfile
+		template registry.Template
+		route    rt.BundleRoute
+	}
 	active := make(map[string]bool, len(e.Config.WarmPool))
+	var plans []slotPlan
 	for _, profile := range e.Config.WarmPool {
 		template, err := e.DB.GetTemplate(ctx, profile.TemplateID)
 		if err != nil {
@@ -80,6 +77,14 @@ func (e *Engine) drainWarmPool(ctx context.Context) error {
 			return err
 		}
 		active[name] = true
+		plans = append(plans, slotPlan{name, profile, template, route})
+	}
+	for _, p := range plans {
+		probe, cancel := context.WithTimeout(ctx, 90*time.Second)
+		if err := e.warmGolden(probe, ctl.InstallationID, p.name, p.profile, p.template, p.route); err != nil {
+			failures = errors.Join(failures, fmt.Errorf("prepare warm slot %s: %w", p.name, err))
+		}
+		cancel()
 	}
 	rows, err := e.DB.ReadDB().QueryContext(ctx,
 		`SELECT name,route_json,launch_json,claimed_operation FROM warm_pool_slots WHERE claimed_operation<>? ORDER BY name`, warmSlotRetired)
@@ -101,7 +106,6 @@ func (e *Engine) drainWarmPool(ctx context.Context) error {
 		return err
 	}
 	_ = rows.Close()
-	var failures error
 	for _, slot := range slots {
 		if ctx.Err() != nil {
 			return errors.Join(failures, ctx.Err())
@@ -149,21 +153,15 @@ func (slot warmDrainSlot) originalLaunch() (rt.BundleRoute, rt.LaunchSubmission,
 	return route, launch, nil
 }
 
+var goldenSlotName = regexp.MustCompile(`^dfwarm-[0-9a-f]{24}(-[1-9][0-9]*)?$`)
+
 func validGoldenSlotName(name string) bool {
-	const prefix = "dfwarm-"
-	if !strings.HasPrefix(name, prefix) {
+	if !goldenSlotName.MatchString(name) {
 		return false
 	}
-	digest, suffix, rotated := strings.Cut(strings.TrimPrefix(name, prefix), "-")
-	if len(digest) != 24 || strings.ToLower(digest) != digest {
-		return false
-	}
-	if _, err := hex.DecodeString(digest); err != nil {
-		return false
-	}
-	if rotated {
-		n, err := strconv.Atoi(suffix)
-		return err == nil && n > 0 && strconv.Itoa(n) == suffix
+	if len(name) > len("dfwarm-")+24 {
+		_, err := strconv.Atoi(name[len("dfwarm-")+25:])
+		return err == nil
 	}
 	return true
 }
@@ -228,29 +226,42 @@ func (e *Engine) retireWarmExecution(ctx context.Context, binding registry.Bindi
 		if err != nil {
 			return false, err
 		}
-		if !warmDrainReceiptMatches(launchProof, binding.RuntimeBundleID, launch.OperationID, rt.Launch,
-			launch.RequestDigest, empty.InstanceID, empty.ExecutionEpoch, nil) {
-			return false, registry.ErrStaleObservation
+		live, err = warmLaunchExecution(launchProof, binding.RuntimeBundleID, launch)
+		if err != nil || launchProof.Phase == "NEW" {
+			return false, err
 		}
-		switch launchProof.Phase {
-		case "NEW":
-			return false, nil
-		case "ABORTED":
-			if launchProof.Decision != "ABORT" || launchProof.Execution != nil {
-				return false, registry.ErrStaleObservation
-			}
-		case "COMPLETED":
-			if launchProof.Decision != "NONE" || launchProof.Execution == nil || launchProof.Execution.IncarnationID == "" ||
-				launchProof.Execution.InstanceID != empty.InstanceID || launchProof.Execution.ExecutionEpoch != empty.ExecutionEpoch+1 {
-				return false, registry.ErrStaleObservation
-			}
-			live = *launchProof.Execution
+		if live.IncarnationID != "" {
 			empty.ExecutionEpoch = live.ExecutionEpoch
-		default:
-			return false, registry.ErrStaleObservation
 		}
 	}
-	id := launch.OperationID + "-drain-retire"
+	return retireWarmBinding(ctx, binding, launcher, adapter, launch.OperationID, empty, live)
+}
+
+func warmLaunchExecution(r rt.OperationReceipt, bundle string, launch rt.LaunchSubmission) (rt.ExecutionRef, error) {
+	var none rt.ExecutionRef
+	empty := launch.Expected
+	if r.Revision > 0 && receiptMatches(r, launch.OperationID, rt.Launch, launch.RequestDigest, bundle, empty.InstanceID, empty.ExecutionEpoch, nil) {
+		switch r.Phase {
+		case "NEW":
+			return none, nil
+		case "ABORTED":
+			if r.Decision == "ABORT" && r.Execution == nil {
+				return none, nil
+			}
+		case "COMPLETED":
+			if r.Decision == "NONE" && r.Execution != nil && r.Execution.IncarnationID != "" &&
+				r.Execution.InstanceID == empty.InstanceID && r.Execution.ExecutionEpoch == empty.ExecutionEpoch+1 {
+				return *r.Execution, nil
+			}
+		}
+	}
+	return none, registry.ErrStaleObservation
+}
+
+func retireWarmBinding(ctx context.Context, binding registry.Binding, launcher rt.NativeLauncher, adapter rt.Adapter,
+	original string, empty rt.LaunchBinding, live rt.ExecutionRef) (bool, error) {
+	binding.RuntimeInstanceObjectID = empty.InstanceID
+	id := original + "-drain-retire"
 	expected := workerclient.Execution{InstanceID: empty.InstanceID, Epoch: empty.ExecutionEpoch}
 	args := map[string]string{"name": binding.RuntimeName}
 	digest, err := workerclient.LifecycleDigest(retireInstanceMethod, id, expected, args)
@@ -270,7 +281,7 @@ func (e *Engine) retireWarmExecution(ctx context.Context, binding registry.Bindi
 			if live.IncarnationID == "" || *actual.IncarnationID != live.IncarnationID {
 				return false, registry.ErrStaleObservation
 			}
-			return false, drainWarmLive(ctx, launcher, launch, binding.RuntimeBundleID, live)
+			return false, drainWarmLive(ctx, launcher, original, binding.RuntimeBundleID, live)
 		}
 		client, ok := PolicyClient(adapter, binding)
 		if !ok {
@@ -284,7 +295,7 @@ func (e *Engine) retireWarmExecution(ctx context.Context, binding registry.Bindi
 	if err != nil {
 		return false, err
 	}
-	if !warmDrainReceiptMatches(receipt, binding.RuntimeBundleID, id, "retire_instance", digest,
+	if receipt.Revision <= 0 || !receiptMatches(receipt, id, "retire_instance", digest, binding.RuntimeBundleID,
 		expected.InstanceID, expected.Epoch, nil) || receipt.Execution != nil || receipt.Decision != "NONE" ||
 		(receipt.Phase != "NEW" && receipt.Phase != "COMPLETED") {
 		return false, registry.ErrStaleObservation
@@ -292,14 +303,14 @@ func (e *Engine) retireWarmExecution(ctx context.Context, binding registry.Bindi
 	return receipt.Phase == "COMPLETED", nil
 }
 
-func drainWarmLive(ctx context.Context, launcher rt.NativeLauncher, launch rt.LaunchSubmission, bundle string, live rt.ExecutionRef) error {
+func drainWarmLive(ctx context.Context, launcher rt.NativeLauncher, original, bundle string, live rt.ExecutionRef) error {
 	inventory, err := launcher.NativeInventory(ctx, live)
 	if err != nil {
 		return err
 	}
 	if inventory.Execution.ExecutionRef != live || inventory.Execution.Phase != "registered" ||
 		inventory.Execution.RouteID != "deep" || inventory.Execution.BundleDigest != bundle ||
-		inventory.Execution.LastOperationID != launch.OperationID {
+		inventory.Execution.LastOperationID != original {
 		return registry.ErrStaleObservation
 	}
 	kind := "stop"
@@ -314,7 +325,7 @@ func drainWarmLive(ctx context.Context, launcher rt.NativeLauncher, launch rt.La
 	// Replay the same operation unless the Worker proves the original attempt
 	// aborted with the same stable disposition. Keep retry IDs bounded.
 	for attempt := 0; attempt < 4; attempt++ {
-		id := launch.OperationID + "-drain-" + kind + "-" + strconv.Itoa(attempt)
+		id := original + "-drain-" + kind + "-" + strconv.Itoa(attempt)
 		in := rt.NativeSubmission{OperationID: id, Kind: kind, Expected: live}
 		in.RequestDigest = fmt.Sprintf("sha256:%x", sha256.Sum256(JSON(in)))
 		receipt, err := launcher.QueryOperation(ctx, id)
@@ -324,7 +335,7 @@ func drainWarmLive(ctx context.Context, launcher rt.NativeLauncher, launch rt.La
 		if err != nil {
 			return err
 		}
-		if !warmDrainReceiptMatches(receipt, bundle, id, kind, in.RequestDigest,
+		if receipt.Revision <= 0 || !receiptMatches(receipt, id, kind, in.RequestDigest, bundle,
 			live.InstanceID, live.ExecutionEpoch, &live.IncarnationID) || receipt.Native == nil ||
 			receipt.Native.Mode != "managed" {
 			return registry.ErrStaleObservation
@@ -347,11 +358,4 @@ func drainWarmLive(ctx context.Context, launcher rt.NativeLauncher, launch rt.La
 		return registry.ErrStaleObservation
 	}
 	return fmt.Errorf("%w: private golden drain %s exhausted its confirmed attempts", rt.ErrUnavailable, kind)
-}
-
-func warmDrainReceiptMatches(receipt rt.OperationReceipt, bundle, id, kind, digest, instance string, epoch int64, incarnation *string) bool {
-	return receipt.OperationID == id && receipt.Kind == kind && receipt.RequestDigest == digest && receipt.RouteID == "deep" &&
-		receipt.BundleDigest == bundle && receipt.InstanceID == instance && receipt.ExpectedExecutionEpoch == epoch && receipt.Revision > 0 &&
-		(incarnation == nil && receipt.ExpectedIncarnationID == nil ||
-			incarnation != nil && receipt.ExpectedIncarnationID != nil && *receipt.ExpectedIncarnationID == *incarnation)
 }

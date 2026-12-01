@@ -187,7 +187,7 @@ func TestWarmDrainReplaysExactPrivateRetirement(t *testing.T) {
 			defer db.Close()
 			engine = New(db, engine.runtimes, engine.Config)
 		}
-		err := engine.drainWarmPool(t.Context())
+		err := engine.maintainWarmPool(t.Context())
 		if wantErr && !errors.Is(err, rt.ErrUnavailable) || !wantErr && err != nil {
 			t.Fatalf("drain attempt %d: %v", i, err)
 		}
@@ -213,20 +213,20 @@ func TestWarmDrainReplaysExactPrivateRetirement(t *testing.T) {
 func TestWarmDrainFencesUnusedSlotAndSkipsUnclassifiableProfiles(t *testing.T) {
 	engine, worker, name, _ := warmDrainFixture(t, false)
 	engine.Config.WarmPool = []config.WarmPoolProfile{{TemplateID: "missing", RuntimeInstanceID: "missing"}}
-	if err := engine.drainWarmPool(t.Context()); err == nil || len(worker.calls) != 0 {
+	if err := engine.maintainWarmPool(t.Context()); err == nil || len(worker.calls) != 0 {
 		t.Fatalf("incomplete profile view released a slot: %v, %v", err, worker.calls)
 	}
 	engine.Config.WarmPool = nil
 	if _, err := engine.DB.DB().ExecContext(t.Context(), `UPDATE warm_pool_slots SET claimed_operation='op_unknown' WHERE name=?`, name); err != nil {
 		t.Fatal(err)
 	}
-	if err := engine.drainWarmPool(t.Context()); err != nil || len(worker.calls) != 0 {
+	if err := engine.maintainWarmPool(t.Context()); err != nil || len(worker.calls) != 0 {
 		t.Fatalf("unknown claim allowed private retirement: %v, %v", err, worker.calls)
 	}
 	if _, err := engine.DB.DB().ExecContext(t.Context(), `UPDATE warm_pool_slots SET claimed_operation='' WHERE name=?`, name); err != nil {
 		t.Fatal(err)
 	}
-	if err := engine.drainWarmPool(t.Context()); err != nil || strings.Join(worker.calls, ",") != "retire" || !worker.retired {
+	if err := engine.maintainWarmPool(t.Context()); err != nil || strings.Join(worker.calls, ",") != "retire" || !worker.retired {
 		t.Fatalf("unused Worker slot did not get tombstoned: %v, %v", err, worker.calls)
 	}
 }
@@ -235,7 +235,7 @@ func TestWarmDrainRejectsReplacementIncarnation(t *testing.T) {
 	engine, worker, _, _ := warmDrainFixture(t, true)
 	replacement := "replacement"
 	worker.binding.IncarnationID = &replacement
-	if err := engine.drainWarmPool(t.Context()); !errors.Is(err, registry.ErrStaleObservation) || len(worker.calls) != 0 {
+	if err := engine.maintainWarmPool(t.Context()); !errors.Is(err, registry.ErrStaleObservation) || len(worker.calls) != 0 {
 		t.Fatalf("drain touched the replacement execution: %v, %v", err, worker.calls)
 	}
 }
@@ -265,7 +265,7 @@ func TestWarmDrainNeverActsOnAPublicBinding(t *testing.T) {
 		name, route.WorkerID, route.InstanceID, route.BundleID, worker.binding.InstanceID, *worker.binding.IncarnationID); err != nil {
 		t.Fatal(err)
 	}
-	if err := engine.drainWarmPool(t.Context()); err != nil || len(worker.calls) != 0 {
+	if err := engine.maintainWarmPool(t.Context()); err != nil || len(worker.calls) != 0 {
 		t.Fatalf("drain attempted Worker mutation with public binding history: %v, %v", err, worker.calls)
 	}
 }
