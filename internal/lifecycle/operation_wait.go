@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"sandbox-platform/internal/registry"
@@ -106,6 +107,7 @@ func (e *Engine) operationStep(ctx context.Context, id string, retry *time.Durat
 		return false, err
 	}
 	*retry = min(max(time.Second, *retry*2), time.Minute)
+	slog.Warn("lifecycle operation retry", "operation", id, "stage", op.Stage, "cause", err, "delay", *retry)
 	err = e.WithOperationRevision(ctx, id, op.Version, after(time.Now().Add(*retry)))
 	return ctx.Err() == nil, err
 }
