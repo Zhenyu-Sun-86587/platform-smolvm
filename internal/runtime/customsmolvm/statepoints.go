@@ -20,12 +20,21 @@ func statePointCapability(handshake Handshake, kind string) rt.Capability {
 }
 
 func (a *Adapter) StatePointCapability(ctx context.Context, kind string) (rt.Capability, error) {
+	capabilities := make(map[string]rt.Capability, 1)
+	err := a.StatePointCapabilities(ctx, capabilities, kind)
+	return capabilities[rt.FullStateOperationCapability(kind)], err
+}
+
+func (a *Adapter) StatePointCapabilities(ctx context.Context, dst map[string]rt.Capability, kinds ...string) error {
 	endpoint, handshake, err := a.connect(ctx)
 	if err != nil {
-		return rt.Capability{}, err
+		return err
 	}
-	defer endpoint.CloseIdleConnections()
-	return statePointCapability(handshake, kind), nil
+	endpoint.CloseIdleConnections()
+	for _, kind := range kinds {
+		dst[rt.FullStateOperationCapability(kind)] = statePointCapability(handshake, kind)
+	}
+	return nil
 }
 
 func (a *Adapter) SubmitStatePoint(ctx context.Context, request rt.StatePointSubmission) (rt.OperationReceipt, error) {

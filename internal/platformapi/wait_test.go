@@ -2,13 +2,41 @@ package platformapi
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 )
+
+func TestWaitReauthenticatesAfterCommittedChange(t *testing.T) {
+	s, db, _, token := newTestAPIServer(t)
+	reads := 0
+	s.waitRoutes("test-wait", "key", "ready", func(r *http.Request, p auth.Principal, _ string, _ int64) (any, bool, error) {
+		reads++
+		if reads != 1 {
+			t.Fatal("revoked principal was allowed to continue the wait")
+		}
+		if _, err := db.DB().ExecContext(r.Context(), "UPDATE credentials SET revoked_at=? WHERE id=?", time.Now().UnixMilli(), p.CredentialID); err != nil {
+			t.Fatal(err)
+		}
+		appendTestEvent(t, db, "maintenance", "", "", map[string]bool{"test": true})
+		return nil, false, nil
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/test-wait/events/wait", nil)
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	s.mux.ServeHTTP(w, r)
+	if w.Code != http.StatusUnauthorized || reads != 1 {
+		t.Fatalf("revoked wait: %d %s (%d reads)", w.Code, w.Body, reads)
+	}
+}
 
 func TestCommittedWaitKeysAndRollback(t *testing.T) {
 	_, db, _, _ := newTestAPIServer(t)

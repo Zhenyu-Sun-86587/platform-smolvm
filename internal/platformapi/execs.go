@@ -195,7 +195,10 @@ func (s *Server) startExec(w http.ResponseWriter, r *http.Request, p auth.Princi
 	}
 	ctx := r.Context()
 	if spec.Cwd == "" {
-		if err := s.defaultExecDirectory(ctx, machine, &spec); err != nil {
+		if err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT CASE
+			WHEN b.runtime_bundle_id != '' AND json_extract(m.spec_json,'$.boot_mode')=? THEN '/' ELSE '/workspace' END
+			FROM machines m LEFT JOIN runtime_bindings b ON b.id=m.current_binding_id WHERE m.id=?`,
+			rt.BootSystem, machine).Scan(&spec.Cwd); err != nil {
 			return err
 		}
 	}

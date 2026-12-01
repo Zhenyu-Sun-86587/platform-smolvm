@@ -138,10 +138,8 @@ func (s *Server) viewMachine(ctx context.Context, m registry.Machine, refreshPol
 			if boot.BootMode == rt.BootSystem {
 				v.Capabilities[rt.NativePowerCapability("stop")] = s.NativePowerCapability(*b, "stop")
 			}
-			for _, kind := range []string{rt.VMSnapshot, rt.Hibernate, rt.VMRestore, rt.VMRollback} {
-				if capability, err := s.StatePointCapability(ctx, *b, kind); err == nil {
-					v.Capabilities[rt.FullStateOperationCapability(kind)] = capability
-				}
+			if adapter, err := s.ForBinding(*b); err == nil {
+				rt.ProjectStatePointCapabilities(ctx, adapter, v.Capabilities)
 			}
 			for _, kind := range []string{rt.IndependentFork, rt.ForkBatch} {
 				v.Capabilities[rt.FullStateOperationCapability(kind)] = s.NativeForkCapability(*b, kind)

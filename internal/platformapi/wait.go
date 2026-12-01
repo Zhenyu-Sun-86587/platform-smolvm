@@ -14,14 +14,16 @@ import (
 func (s *Server) waitRoutes(resource, key, defaultUntil string, read func(*http.Request, auth.Principal, string, int64) (any, bool, error)) {
 	for suffix, mode := range map[string]string{"": "", "/wait": defaultUntil} {
 		s.route("GET /v1/"+resource+"/{"+key+"}"+suffix, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+			first := true
 			return waitSnapshot(w, r, s.DB, r.PathValue(key), mode, func(until string, after int64) (any, bool, error) {
-				if until != "" {
-					current, _, err := s.authenticate(r)
+				if !first {
+					var err error
+					p, _, err = s.authenticate(r)
 					if err != nil {
 						return nil, false, err
 					}
-					p = current
 				}
+				first = false
 				return read(r, p, until, after)
 			})
 		})

@@ -2,7 +2,6 @@ package platformapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -19,26 +18,6 @@ type guestExec struct {
 	execution rt.ExecutionRef
 	source    bridgeSource
 	session   *execbridge.GuestSession
-}
-
-func (s *Server) defaultExecDirectory(ctx context.Context, machine string, spec *execRequest) error {
-	m, err := s.DB.GetMachine(ctx, machine)
-	if err != nil {
-		return err
-	}
-	spec.Cwd = "/workspace"
-	if b := m.CurrentBinding; b != nil && b.RuntimeBundleID != "" {
-		var launch struct {
-			BootMode rt.BootMode `json:"boot_mode"`
-		}
-		if err := json.Unmarshal(m.Spec, &launch); err != nil {
-			return err
-		}
-		if launch.BootMode == rt.BootSystem {
-			spec.Cwd = "/"
-		}
-	}
-	return nil
 }
 
 func (s *Server) dispatchGuestExec(ctx context.Context, p auth.Principal, x execRecord, b registry.Binding, adapter rt.Adapter,

@@ -57,3 +57,20 @@ type StatePointControl interface {
 	StatePointCapability(context.Context, string) (Capability, error)
 	SubmitStatePoint(context.Context, StatePointSubmission) (OperationReceipt, error)
 }
+
+func ProjectStatePointCapabilities(ctx context.Context, adapter Adapter, dst map[string]Capability) {
+	kinds := []string{VMSnapshot, Hibernate, VMRestore, VMRollback}
+	if control, ok := adapter.(interface {
+		StatePointControl
+		StatePointCapabilities(context.Context, map[string]Capability, ...string) error
+	}); ok {
+		_ = control.StatePointCapabilities(ctx, dst, kinds...)
+	} else if control, ok := adapter.(StatePointControl); ok {
+		// Enrolled Nodes expose one capability per v1 RPC.
+		for _, kind := range kinds {
+			if capability, err := control.StatePointCapability(ctx, kind); err == nil {
+				dst[FullStateOperationCapability(kind)] = capability
+			}
+		}
+	}
+}
