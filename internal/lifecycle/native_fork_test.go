@@ -15,6 +15,7 @@ import (
 
 type forkRuntime struct {
 	nativePowerRuntime
+	memoryFork   rt.MemoryForkObservation
 	references   map[string]rt.ExecutionRef
 	forkReceipt  rt.OperationReceipt
 	retries      int
@@ -38,7 +39,7 @@ func (n *forkRuntime) NativeInventory(_ context.Context, ref rt.ExecutionRef) (r
 	}
 	result.Inventory.Protocol, result.Inventory.SourceDisposition, result.Inventory.MeasuredHelper = rt.ManagedStandbyContract, "RUNNING", true
 	result.Inventory.StandbyBlocker = json.RawMessage("null")
-	result.MemoryFork = &rt.MemoryForkObservation{Profile: "native", NativeSupported: true}
+	result.MemoryFork = &n.memoryFork
 	var device rt.NativeDevice
 	err := json.Unmarshal([]byte(fmt.Sprintf(`{"virtio_type":2,"block":{"read_only":false,"managed_attachment":{
 		"attachment_id":%q,"device_id":"root","role":"root","volume_id":%q,"generation_id":"base",
@@ -50,8 +51,12 @@ func (n *forkRuntime) NativeInventory(_ context.Context, ref rt.ExecutionRef) (r
 
 func (n *forkRuntime) SubmitFork(_ context.Context, input rt.ForkSubmission) (rt.OperationReceipt, error) {
 	n.submissions++
+	selected, err := n.memoryFork.Select(input.Parameters.MemoryForkBackend)
+	if err != nil {
+		return rt.OperationReceipt{}, err
+	}
 	progress := &rt.ForkProgress{Stage: "children", CaptureID: "one-source-cut", SourceReleased: true, OriginalSourceDisposition: "RUNNING",
-		RequestedMemoryForkBackend: input.Parameters.MemoryForkBackend, SelectedMemoryForkBackend: "native", MemoryForkProfile: "native"}
+		RequestedMemoryForkBackend: input.Parameters.MemoryForkBackend, SelectedMemoryForkBackend: selected, MemoryForkProfile: n.memoryFork.Profile}
 	if progress.RequestedMemoryForkBackend == "" {
 		progress.RequestedMemoryForkBackend = "native"
 	}
@@ -157,7 +162,7 @@ func nativeForkWorkerFixture(t *testing.T, ctx context.Context, workerID string)
 			t.Fatal(err)
 		}
 	}
-	worker := &forkRuntime{references: map[string]rt.ExecutionRef{"source": source}}
+	worker := &forkRuntime{memoryFork: rt.MemoryForkObservation{Profile: "native", NativeSupported: true}, references: map[string]rt.ExecutionRef{"source": source}}
 	worker.route = route
 	engine.runtimes = rt.NewResolver(official, map[rt.BundleRoute]rt.Adapter{route: worker})
 	if err := db.RegisterRuntime(ctx, route, "fork-socket", json.RawMessage(`{}`)); err != nil {
@@ -676,6 +681,44 @@ func TestNativeForkCancellationOwnsOnlyUncommittedTargets(t *testing.T) {
 	}
 }
 
+func TestOmittedForkBackendDispatchedAsAuto(t *testing.T) {
+	for _, tc := range []struct{ kind, profile, want string }{
+		{rt.IndependentFork, rt.KernelCowProfile, "kernel_cow"}, {rt.ForkBatch, "native", "native"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			ctx := context.Background()
+			e, worker, req := nativeForkFixture(t, ctx)
+			req.Kind = tc.kind
+			if tc.kind == rt.IndependentFork {
+				req.ForkChildren = req.ForkChildren[:1]
+				req.Request = json.RawMessage(`{"child_name":"first","require_independent":true}`)
+			}
+			worker.memoryFork = rt.MemoryForkObservation{Profile: tc.profile, KernelCowSupported: tc.want == "kernel_cow", NativeSupported: tc.want == "native"}
+			b, err := e.DB.GetBinding(ctx, "source-bind")
+			if err != nil || !e.observeNativePower(ctx, b, worker) {
+				t.Fatal("failed to publish source inventory", err)
+			}
+			op, _, err := e.DB.Accept(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := e.drive(ctx, op); err != nil {
+				t.Fatal(err)
+			}
+			op, err = e.DB.GetOperation(ctx, op.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var intent Intent
+			if err := json.Unmarshal(op.Dispatch, &intent); err != nil || intent.Fork == nil ||
+				intent.Fork.SelectedMemoryBackend != tc.want || intent.Fork.Submission.Parameters.MemoryForkBackend != "auto" ||
+				worker.forkReceipt.Fork == nil || worker.forkReceipt.Fork.RequestedMemoryForkBackend != "auto" {
+				t.Fatalf("fork intent=%s receipt=%+v: %v", op.Dispatch, worker.forkReceipt.Fork, err)
+			}
+		})
+	}
+}
+
 func TestMemoryForkSelectionAndReceipt(t *testing.T) {
 	native := &rt.MemoryForkObservation{Profile: "native", NativeSupported: true}
 	cow := &rt.MemoryForkObservation{Profile: rt.KernelCowProfile, KernelCowSupported: true}
@@ -685,7 +728,7 @@ func TestMemoryForkSelectionAndReceipt(t *testing.T) {
 	}{
 		{nil, "", "native"}, {nil, "auto", "native"}, {nil, "kernel_cow", ""},
 		{native, "kernel_cow", ""}, {native, "auto", "native"},
-		{cow, "", ""}, {cow, "native", ""}, {cow, "kernel_cow", "kernel_cow"}, {cow, "auto", "kernel_cow"},
+		{native, "", "native"}, {native, "native", "native"}, {cow, "", "kernel_cow"}, {cow, "native", ""}, {cow, "kernel_cow", "kernel_cow"}, {cow, "auto", "kernel_cow"},
 		{&rt.MemoryForkObservation{Profile: rt.KernelCowProfile}, "auto", ""},
 		{&rt.MemoryForkObservation{Profile: "future", KernelCowSupported: true}, "auto", ""},
 	} {

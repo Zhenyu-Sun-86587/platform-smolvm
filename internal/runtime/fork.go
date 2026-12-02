@@ -20,8 +20,17 @@ func ValidMemoryForkBackend(value string) bool {
 	return value == "" || value == "native" || value == "kernel_cow" || value == "auto"
 }
 
+// MemoryForkBackend resolves an omitted independent Fork preference at admission and dispatch.
+func MemoryForkBackend(value string) string {
+	if value == "" {
+		return "auto"
+	}
+	return value
+}
+
 // Select before requesting a capture. Older verified Workers have a single Native path.
 func (m *MemoryForkObservation) Select(request string) (string, error) {
+	request = MemoryForkBackend(request)
 	if !ValidMemoryForkBackend(request) {
 		return "", ErrInvalid
 	}

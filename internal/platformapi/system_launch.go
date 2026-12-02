@@ -21,40 +21,38 @@ func (s *Server) prepareSystemCreate(ctx context.Context, input *lifecycle.Creat
 	if len(s.Config.WarmPool) != 0 {
 		accept.ClaimWarm = s.ClaimWarmCreate
 	}
+	accept.PreferKernelCow = input.MemoryForkProfile == "" && !input.LiveComputeGrowth
 	if accept.Placement != nil {
 		return nil
 	}
 	if input.RuntimeInstanceID == "" {
 		return rt.SystemBootUnavailable(true)
 	}
-	admission, err := s.systemCreateAdmission(ctx, input.RuntimeInstanceID, input.MemoryForkProfile)
-	accept.AdmitRuntime = admission
-	return err
-}
-
-func (s *Server) systemCreateAdmission(ctx context.Context, instanceID, memoryProfile string) (func(rt.BundleRoute, string) error, error) {
-	route, err := s.DB.GetRuntimeRoute(ctx, instanceID)
+	route, err := s.DB.GetRuntimeRoute(ctx, input.RuntimeInstanceID)
 	if errors.Is(err, rt.ErrUnsupported) {
-		return func(rt.BundleRoute, string) error { return rt.SystemBootUnavailable(false) }, nil
+		accept.AdmitRuntime = func(rt.BundleRoute, string) error { return rt.SystemBootUnavailable(false) }
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
 	profiles, admission := s.SystemLaunchCapabilities(ctx, route)
 	if admission == nil && !profiles.Boot.Supported {
 		admission = &rt.CapabilityError{Capability: rt.SystemBootCapability, Status: profiles.Boot}
 	}
-	if admission == nil && memoryProfile != "" && !profiles.KernelCow.Supported {
+	accept.PreferKernelCow = accept.PreferKernelCow && profiles.KernelCow.Supported
+	if admission == nil && input.MemoryForkProfile == rt.KernelCowProfile && !profiles.KernelCow.Supported {
 		admission = &rt.CapabilityError{Capability: rt.KernelCowLaunchCapability, Status: profiles.KernelCow}
 	}
 	// Check the exact accepted route without I/O inside the writer transaction.
 	// The registry returns a matching idempotent replay before consulting this preflight.
-	return func(accepted rt.BundleRoute, _ string) error {
+	accept.AdmitRuntime = func(accepted rt.BundleRoute, _ string) error {
 		if accepted != route {
 			return rt.SystemBootUnavailable(false)
 		}
 		return admission
-	}, nil
+	}
+	return nil
 }
 
 // Resolve operator defaults under the registry writer transaction. The

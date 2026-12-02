@@ -75,6 +75,8 @@ func (c *client) sshHostKey() *cobra.Command {
 }
 
 type sshMachineDetails struct {
+	Name         string                          `json:"name"`
+	PowerState   string                          `json:"power_state"`
 	ID           string                          `json:"machine_id"`
 	Capabilities map[string]managedSSHCapability `json:"capabilities"`
 	Binding      struct {

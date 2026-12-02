@@ -45,6 +45,8 @@ type sshManagedPin struct {
 }
 
 type machineSSHView struct {
+	Name         string                   `json:"name"`
+	PowerState   registry.PowerState      `json:"power_state"`
 	ID           string                   `json:"machine_id"`
 	Capabilities map[string]rt.Capability `json:"capabilities"`
 	Binding      *sshBindingView          `json:"binding,omitempty"`
@@ -68,7 +70,7 @@ func (s *Server) sshMachineView(ctx context.Context, m registry.Machine, p auth.
 	}
 	b := m.CurrentBinding
 	v := machineView{Machine: m, Binding: b, PowerState: registry.PowerUnknown, Capabilities: map[string]rt.Capability{}}
-	out := machineSSHView{ID: m.ID, Capabilities: v.Capabilities}
+	out := machineSSHView{ID: m.ID, Name: m.Name, Capabilities: v.Capabilities}
 	if b != nil && m.DeletedAt == nil {
 		if m.ObservedAt != nil && time.Since(*m.ObservedAt) <= time.Duration(s.Config.Lifecycle.StatusStale)*time.Second {
 			v.PowerState = b.PowerState
@@ -115,6 +117,7 @@ func (s *Server) sshMachineView(ctx context.Context, m registry.Machine, p auth.
 			}
 		}
 	}
+	out.PowerState = v.PowerState
 	verified := out.Binding != nil && out.Binding.Identity.Ready
 	v.managedSSH = s.managedSSHView(&v, managed, verified)
 	v.projectManagedSSHPrincipal(p)

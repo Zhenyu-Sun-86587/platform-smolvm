@@ -436,7 +436,8 @@ func (s *Server) resolveGuarded(ctx context.Context, p auth.Principal, v service
 	case registry.PowerStandby, registry.PowerHibernated, registry.PowerStopped:
 		stage = servicehealth.StageWake
 	}
-	b, end, err := s.AccessAt(admission, p, v.MachineID, lifecycle.AccessEndpoint{
+	var wakeWait time.Duration
+	b, end, err := s.AccessAt(admission, p, v.MachineID, lifecycle.AccessEndpoint{WakeWait: &wakeWait,
 		Trigger: "service_access", Revision: v.Revision, ServiceID: v.ID, Reauthorize: reauthorize,
 	})
 	if err != nil {
@@ -553,6 +554,7 @@ func (s *Server) resolveGuarded(ctx context.Context, p auth.Principal, v service
 		}
 		observe(probe)
 	}
+	backend.WakeWait = wakeWait
 	backend.Observe = func(err error) string {
 		obs := servicehealth.Diagnose(servicehealth.StageWorkerUpstream, err)
 		observe(obs)

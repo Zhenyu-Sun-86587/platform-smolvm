@@ -28,6 +28,15 @@ type placementAPIRuntime struct {
 	rt.NativeLauncher
 }
 
+type localLaunchRuntime struct {
+	placementAPIRuntime
+	cow bool
+}
+
+func (r *localLaunchRuntime) SystemLaunchCapabilities(context.Context) (rt.SystemLaunchProfiles, error) {
+	return rt.SystemLaunchProfiles{Boot: rt.Capability{Supported: true}, KernelCow: rt.Capability{Supported: r.cow}}, nil
+}
+
 func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 	ctx := context.Background()
 	db, err := registry.Open(ctx, filepath.Join(t.TempDir(), "platform.db"))
@@ -75,13 +84,19 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 		if id == "worker-b" {
 			sample.Budget.Capacity.HeavySlots = 2
 			sample.Profiles[0].Networks = []placement.Network{{ID: "remote-only", CIDR: "10.24.0.0/24"}}
-			sample.Profiles[0].Capabilities = append(sample.Profiles[0].Capabilities, rt.KernelCowLaunchCapability)
+			sample.Profiles[0].Capabilities = append(sample.Profiles[0].Capabilities, rt.KernelCowLaunchCapability, rt.LiveComputeGrowthCapability)
 			warmRoute, warmSample = route, sample
 		}
 		if err = db.RecordWorkerSample(ctx, sample, placement.Query{Nonce: sample.QueryNonce, StartedAt: time.Now(), CompletedAt: time.Now()}); err != nil {
 			t.Fatal(err)
 		}
 		adapters[route] = &placementAPIRuntime{}
+	}
+	localRoute := rt.BundleRoute{InstanceID: "local-serve", BundleID: bundle}
+	local := &localLaunchRuntime{}
+	adapters[localRoute] = local
+	if err := db.RegisterRuntime(ctx, localRoute, "/run/local.sock", json.RawMessage(`{"contracts":{"state_reader_id":"reader"}}`)); err != nil {
+		t.Fatal(err)
 	}
 	server := New(lifecycle.New(db, rt.NewResolver(nil, adapters), conf), &snapshots.Catalog{DB: db}, nil)
 	p, err := server.Auth.Bootstrap(ctx, "owner", "bounded-test-password")
@@ -118,6 +133,32 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 		}
 		return rec.Body.Bytes()
 	}
+	t.Run("local launch capability and idempotent replay", func(t *testing.T) {
+		post := func(key, want string) string {
+			t.Helper()
+			body := fmt.Sprintf(`{"name":%q,"template_id":"template","runtime_instance_id":"local-serve"}`, key)
+			var op registry.Operation
+			if err := json.Unmarshal(call("POST", "/v1/machines", body, key, "", 202), &op); err != nil {
+				t.Fatal(err)
+			}
+			op, err := db.GetOperation(ctx, op.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var launch lifecycle.Create
+			if err := json.Unmarshal(op.Request, &launch); err != nil || launch.MemoryForkProfile != want {
+				t.Fatalf("local operation %s profile=%q want=%q: %v", op.ID, launch.MemoryForkProfile, want, err)
+			}
+			return op.ID
+		}
+		post("stock", "")
+		local.cow = true
+		cow := post("capable", rt.KernelCowProfile)
+		local.cow = false
+		if got := post("capable", rt.KernelCowProfile); got != cow {
+			t.Fatalf("replayed %s instead of %s", got, cow)
+		}
+	})
 	var worker workerView
 	if err = json.Unmarshal(call("GET", "/v1/workers/worker-a", "", "", "", http.StatusOK), &worker); err != nil || !worker.Fresh || worker.Maintenance.Coverage != "known_only" {
 		t.Fatalf("worker %+v: %v", worker, err)
@@ -141,6 +182,37 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 			t.Fatalf("accepted spec lost the RAM profile: %s: %v", machine.Spec, err)
 		}
 	})
+
+	for _, tc := range []struct {
+		name, worker, extra, want string
+	}{
+		{"auto-cow", "worker-b", "", rt.KernelCowProfile},
+		{"auto-native", "worker-a", "", ""},
+		{"native-override", "worker-b", `"memory_fork_profile":"native",`, "native"},
+		{"spec-opt-out", "worker-b", `"spec":{"version":1,"memory_fork_profile":"native"},`, "native"},
+		{"spec-auto", "worker-b", `"spec":{"version":1},`, rt.KernelCowProfile},
+		{"auto-growth", "worker-b", `"live_compute_growth":true,`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"name":%q,"template_id":"template",%s"placement":{"mode":"pinned","worker_id":%q}}`, tc.name, tc.extra, tc.worker)
+			var op registry.Operation
+			if err := json.Unmarshal(call("POST", "/v1/machines", body, tc.name, "", 202), &op); err != nil {
+				t.Fatal(err)
+			}
+			machine, err := db.GetMachine(ctx, op.MachineID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var launch lifecycle.Create
+			if err := json.Unmarshal(machine.Spec, &launch); err != nil || launch.MemoryForkProfile != tc.want {
+				t.Fatalf("launch profile=%q want=%q: %v", launch.MemoryForkProfile, tc.want, err)
+			}
+			spec, err := db.GetMachineSpec(ctx, op.MachineID)
+			if err != nil || spec.Current.MemoryForkProfile != tc.want {
+				t.Fatalf("machine spec profile=%q want=%q: %v", spec.Current.MemoryForkProfile, tc.want, err)
+			}
+		})
+	}
 
 	pinned := `{"name":"pinned","template_id":"template","start":true,"placement":{"mode":"pinned","worker_id":"worker-a"}}`
 	if !strings.Contains(string(call("GET", "/v1/networks", "", "", "", 200)), "remote-only") {
@@ -236,13 +308,16 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 		if err := db.RecordWorkerSample(ctx, warmSample, query); err != nil {
 			t.Fatal(err)
 		}
-		key := lifecycle.JSON(struct {
-			Installation, Image string
-			Profile             config.WarmPoolProfile
-			Route               rt.BundleRoute
-		}{control.InstallationID, digest, profile, warmRoute})
-		hash := sha256.Sum256(append([]byte("keyless-golden-v1\x00"), key...))
-		slot := fmt.Sprintf("dfwarm-%x", hash[:12])
+		slotFor := func(profile config.WarmPoolProfile) string {
+			key := lifecycle.JSON(struct {
+				Installation, Image string
+				Profile             config.WarmPoolProfile
+				Route               rt.BundleRoute
+			}{control.InstallationID, digest, profile, warmRoute})
+			hash := sha256.Sum256(append([]byte("keyless-golden-v1\x00"), key...))
+			return fmt.Sprintf("dfwarm-%x", hash[:12])
+		}
+		slot := slotFor(profile)
 		child := `{"fork":{"operation_id":"warm_stock","parameters":{"children":["dfwchild-stock"]}},"target":{"instance_id":"stock-vm"},
 			"ready":{"operation_id":"stock-op","observation":{"execution":{"instance_id":"stock-vm","incarnation_id":"stock-inc",
 				"execution_epoch":1,"host_boot_id":"retired-host"},"guest_identity":{"machine_id":"0123456789abcdef0123456789abcdef","hostname":"stock"}}}}`
@@ -263,6 +338,11 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 			actual.State != registry.Succeeded || actual.RuntimeName != "dfwchild-stock" || actual.WorkerID != warmRoute.WorkerID {
 			t.Fatalf("warm admission %+v: %v", actual, err)
 		}
+		var warmSpec lifecycle.Create
+		machine, err := db.GetMachine(ctx, actual.MachineID)
+		if err != nil || json.Unmarshal(machine.Spec, &warmSpec) != nil || warmSpec.MemoryForkProfile != "" {
+			t.Fatalf("ready native slot on CoW-capable worker acquired a different profile: %s, %v", machine.Spec, err)
+		}
 		binding, err := db.GetBinding(ctx, actual.BindingID)
 		if err != nil || binding.Status != "current" || binding.IncarnationID != "stock-inc" || binding.RuntimeInstanceObjectID != "stock-vm" {
 			t.Fatalf("different warm binding %+v: %v", binding, err)
@@ -275,6 +355,28 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 			t.Fatalf("warm replay %+v: %v", replayed, err)
 		}
 		call("POST", "/v1/machines", body, "warm-miss", "", 409)
+		cowProfile := profile
+		cowProfile.MemoryForkProfile = rt.KernelCowProfile
+		server.Config.WarmPool = append(server.Config.WarmPool, cowProfile)
+		cowChild := strings.NewReplacer("stock", "cow", "retired-host", warmSample.Session.HostBootID).Replace(child)
+		if _, err := db.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json,ready_incarnation,child_fork)
+			SELECT ?,route_json,json_set(launch_json,'$.parameters.memory_fork_profile',?),'cow-inc',
+				json_set(?,'$.selected_memory_fork_backend','kernel_cow') FROM warm_pool_slots WHERE name=?`,
+			slotFor(cowProfile), rt.KernelCowProfile, cowChild, slot); err != nil {
+			t.Fatal(err)
+		}
+		cowBody := strings.Replace(body, "warm-placed", "warm-cow", 1)
+		nativeBody := strings.Replace(cowBody, `"start":true`, `"start":true,"memory_fork_profile":"native"`, 1)
+		call("POST", "/v1/machines", nativeBody, "native-cannot-claim-cow", "", 409)
+		var cowOp registry.Operation
+		if err := json.Unmarshal(call("POST", "/v1/machines", cowBody, "warm-cow", "", 202), &cowOp); err != nil ||
+			cowOp.State != registry.Succeeded || cowOp.RuntimeName != "dfwchild-cow" {
+			t.Fatalf("warm CoW admission %+v: %v", cowOp, err)
+		}
+		cowMachine, err := db.GetMachine(ctx, cowOp.MachineID)
+		if err != nil || json.Unmarshal(cowMachine.Spec, &warmSpec) != nil || warmSpec.MemoryForkProfile != rt.KernelCowProfile {
+			t.Fatalf("warm CoW launch profile: %s, %v", cowMachine.Spec, err)
+		}
 		// Delegated Create uses the same stock and admission transaction.
 		delegated := strings.NewReplacer("dfwchild-stock", "dfwchild-delegated", "stock-vm", "delegated-vm",
 			"stock-inc", "delegated-inc", "retired-host", warmSample.Session.HostBootID).Replace(child)

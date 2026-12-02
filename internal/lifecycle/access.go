@@ -67,8 +67,15 @@ func (e *Engine) AccessAt(ctx context.Context, p auth.Principal, id string, entr
 		e.mu.Unlock()
 	}
 	var b registry.Binding
+	var wakeStarted time.Time
 	m, err := e.DB.GetMachine(ctx, id)
 	if err == nil && m.CurrentBinding != nil {
+		if entry.WakeWait != nil {
+			switch m.CurrentBinding.PowerState {
+			case registry.PowerStandby, registry.PowerHibernated, registry.PowerStopped:
+				wakeStarted = time.Now()
+			}
+		}
 		adapter, routeErr := e.ForBinding(*m.CurrentBinding)
 		if routeErr == nil {
 			routeErr = e.DB.CheckWorkerEntrance(ctx, m.CurrentBinding.WorkerID, "access")
@@ -97,6 +104,9 @@ func (e *Engine) AccessAt(ctx context.Context, p auth.Principal, id string, entr
 	if err != nil {
 		release()
 		return zero, nil, err
+	}
+	if !wakeStarted.IsZero() {
+		*entry.WakeWait = time.Since(wakeStarted)
 	}
 	return b, release, nil
 }

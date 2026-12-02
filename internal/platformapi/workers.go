@@ -49,7 +49,7 @@ func (s *Server) preparePlacement(input *lifecycle.Create, accept *registry.Acce
 	if input.LiveComputeGrowth {
 		req.Capabilities = append(req.Capabilities, rt.LiveComputeGrowthCapability)
 	}
-	if input.MemoryForkProfile != "" {
+	if input.MemoryForkProfile == rt.KernelCowProfile {
 		req.Capabilities = append(req.Capabilities, rt.KernelCowLaunchCapability)
 	}
 	if err := req.Validate(); err != nil {

@@ -299,6 +299,7 @@ type AcceptRequest struct {
 	// requirements that depend on the accepted defaults in this transaction.
 	Placement        *placement.Request
 	ResolvePlacement func(context.Context, *sql.Tx, json.RawMessage) (*placement.Request, error)
+	PreferKernelCow  bool // Eligible System Create with omitted RAM profile (local support preflighted).
 	ClaimWarm        func(context.Context, *sql.Tx, Operation, rt.BundleRoute, string) (TransitionRequest, error)
 }
 

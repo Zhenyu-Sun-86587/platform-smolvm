@@ -1,12 +1,12 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
+	"unicode"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -30,22 +30,40 @@ func (c *client) ssh() *cobra.Command {
 		if !safeMachineID.MatchString(id) || !safeSSHUser.MatchString(user) {
 			return errors.New("invalid machine ID or SSH user")
 		}
-		if identity == "" && !legacy && user == "root" {
-			managed, pin, err := c.machineManagedSSH(cmd.Context(), id)
-			if err != nil {
-				return err
-			}
-			if managed {
-				input, ok := cmd.InOrStdin().(*os.File)
-				tty := len(args) == 1 && ok && term.IsTerminal(int(input.Fd()))
-				cols, rows := terminalSize(cmd.InOrStdin())
-				request := commandArgs(args[1:], "", "root")
-				request["tty"], request["cols"], request["rows"] = tty, cols, rows
-				request["ssh_host_key"] = pin
-				return c.openTerminal(cmd, res("machines", id)+"/ssh-tunnel?managed=1", execOutput{ID: id}, request, tty)
-			}
-		} else if err := c.setup(); err != nil {
+		if err := c.setup(); err != nil {
 			return err
+		}
+		discoverManaged := identity == "" && !legacy && user == "root"
+		var managed bool
+		var pin string
+		if discoverManaged || !c.jsonOutput {
+			current, readErr := c.readSSHMachine(cmd.Context(), id)
+			if discoverManaged {
+				if readErr != nil {
+					return readErr
+				}
+				managed, pin, err = current.managedSSH()
+				if err != nil {
+					return err
+				}
+			}
+			// Legacy SSH can still connect when the optional status read fails.
+			if !c.jsonOutput && readErr == nil && (current.PowerState == "hibernated" || current.PowerState == "standby") {
+				name := current.Name
+				if name == "" || strings.IndexFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+					name = id
+				}
+				fmt.Fprintf(cmd.ErrOrStderr(), "Waking machine %s…\n", name)
+			}
+		}
+		if managed {
+			input, ok := cmd.InOrStdin().(*os.File)
+			tty := len(args) == 1 && ok && term.IsTerminal(int(input.Fd()))
+			cols, rows := terminalSize(cmd.InOrStdin())
+			request := commandArgs(args[1:], "", "root")
+			request["tty"], request["cols"], request["rows"] = tty, cols, rows
+			request["ssh_host_key"] = pin
+			return c.openTerminal(cmd, res("machines", id)+"/ssh-tunnel?managed=1", execOutput{ID: id}, request, tty)
 		}
 		base, err := c.sshHelperCommand()
 		if err != nil {
@@ -97,11 +115,7 @@ type managedSSHCapability struct {
 	} `json:"constraints"`
 }
 
-func (c *client) machineManagedSSH(ctx context.Context, id string) (bool, string, error) {
-	current, err := c.readSSHMachine(ctx, id)
-	if err != nil {
-		return false, "", err
-	}
+func (current sshMachineDetails) managedSSH() (bool, string, error) {
 	capability, present := current.Capabilities[managedSSHCapabilityName]
 	if !present {
 		return false, "", nil
@@ -126,7 +140,7 @@ func (c *client) machineManagedSSH(ctx context.Context, id string) (bool, string
 	case "unsupported":
 		return false, "", nil
 	default:
-		return false, "", fmt.Errorf("managed SSH support is unverified for %s; use --legacy to select a published SSH service", id)
+		return false, "", fmt.Errorf("managed SSH support is unverified for %s; use --legacy to select a published SSH service", current.ID)
 	}
 }
 

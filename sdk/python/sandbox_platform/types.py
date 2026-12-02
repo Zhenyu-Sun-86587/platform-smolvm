@@ -6,7 +6,7 @@ Effect = Literal["none", "applied", "partial", "unknown"]
 OperationState = Literal["queued", "dispatching", "observing", "succeeded", "failed", "cancelled", "recovery_required"]
 PowerState = Literal["running", "standby", "hibernated", "stopped", "unknown"]
 MemoryForkBackend = Literal["native", "kernel_cow", "auto"]
-MemoryForkProfile = Literal["kernel_cow_anon_v1"]
+MemoryForkProfile = Literal["native", "kernel_cow_anon_v1"]
 
 
 class MemoryForkObservation(TypedDict, total=False):

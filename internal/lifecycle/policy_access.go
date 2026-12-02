@@ -20,6 +20,8 @@ type AccessEndpoint struct {
 	Revision    int64
 	ServiceID   string
 	Reauthorize func(context.Context) error
+	// WakeWait records access wait time when the binding was asleep on entry.
+	WakeWait    *time.Duration
 	operationID string
 	guest       bool
 }

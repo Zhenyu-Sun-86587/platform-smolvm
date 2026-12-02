@@ -33,8 +33,15 @@ func (e *Engine) SystemLaunchCapabilities(ctx context.Context, route rt.BundleRo
 	return rt.SystemLaunchProfiles{Boot: capability, Growth: unknown, KernelCow: unknown}, nil
 }
 
+func (request Create) launchMemoryProfile() string {
+	if request.MemoryForkProfile == "native" {
+		return ""
+	}
+	return request.MemoryForkProfile
+}
+
 func (request Create) ValidateSystemCreate() error {
-	if request.MemoryForkProfile != "" && (request.MemoryForkProfile != rt.KernelCowProfile || request.LiveComputeGrowth) {
+	if profile := request.launchMemoryProfile(); profile != "" && (profile != rt.KernelCowProfile || request.LiveComputeGrowth) {
 		return fmt.Errorf("%w: kernel CoW requires fixed System memory", registry.ErrInvalid)
 	}
 	if request.LiveComputeGrowth && request.Resources.CPUs > 16 {
@@ -117,7 +124,7 @@ func (e *Engine) systemLaunchParameters(ctx context.Context, b registry.Binding,
 	return rt.LaunchParameters{
 		Name: b.RuntimeName, BootProfile: rt.SystemBootProfile, CPUs: request.Resources.CPUs,
 		MemoryMiB: request.Resources.Memory, Init: "/sbin/init", Args: []string{},
-		MemoryForkProfile: request.MemoryForkProfile, Network: request.Network, LiveComputeGrowth: request.LiveComputeGrowth, Disks: append(disks, attachments...),
+		MemoryForkProfile: request.launchMemoryProfile(), Network: request.Network, LiveComputeGrowth: request.LiveComputeGrowth, Disks: append(disks, attachments...),
 	}, nil
 }
 

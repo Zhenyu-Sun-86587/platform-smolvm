@@ -117,3 +117,30 @@ func TestPrivateBackendStreamClosesAfterAdmissionIsRevoked(t *testing.T) {
 		t.Fatalf("private TCP dials = %d, want 1", calls)
 	}
 }
+
+func TestHTTPWakeHeader(t *testing.T) {
+	guest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(WakeHeader) != "" {
+			t.Error("client wake header reached Guest")
+		}
+		w.Header().Set(WakeHeader, "guest")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, "guest body")
+	}))
+	defer guest.Close()
+	for _, tc := range []struct {
+		wait time.Duration
+		want string
+	}{
+		{0, ""}, {time.Microsecond, "0"}, {12 * time.Millisecond, "12"},
+	} {
+		b := Backend{Port: uint16(guest.Listener.Addr().(*net.TCPAddr).Port), Protocol: "http", WakeWait: tc.wait}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "http://preview.test/", nil)
+		req.Header.Set(WakeHeader, "client")
+		b.HTTP(rec, req, func(context.Context) error { return nil })
+		if got := rec.Header().Get(WakeHeader); got != tc.want || rec.Code != 201 || rec.Body.String() != "guest body" {
+			t.Errorf("wait=%s header=%q status=%d body=%q", tc.wait, got, rec.Code, rec.Body.String())
+		}
+	}
+}

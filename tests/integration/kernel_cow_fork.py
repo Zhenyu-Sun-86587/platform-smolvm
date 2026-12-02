@@ -141,8 +141,8 @@ def run(platform, intent, case):
     intent.update(start=False, resources=dict(cpu_count=1, memory_mib=512),
                   network=dict(network_id="cow-test", mode="native"),
                   lifecycle_policy=dict(keep_running=True, auto_standby=False, auto_hibernate=False))
-    if expected == "kernel_cow":
-        intent["memory_fork_profile"] = "kernel_cow_anon_v1"
+    if case != "cow-auto":
+        intent["memory_fork_profile"] = "kernel_cow_anon_v1" if expected == "kernel_cow" else "native"
     mid = platform.complete(platform.change("machines", "create", intent))["machine_id"]
     source = "machines/" + mid
     volume = platform.complete(platform.change("volumes", "cow-data",
@@ -205,7 +205,9 @@ def run(platform, intent, case):
         check_lease_and_fork(platform, source, ref, memory_backend="kernel_cow")
         return
     before = vmm_memory(platform, ref)
-    body = dict(child_name="Memory child", require_independent=True, memory_fork_backend=backend)
+    body = dict(child_name="Memory child", require_independent=True)
+    if case != "cow-auto":
+        body["memory_fork_backend"] = backend
     start = time.monotonic_ns()
     accepted = platform.change(source + "/forks", "cow-fork-once", body, view)
     accepted_at = time.monotonic_ns()

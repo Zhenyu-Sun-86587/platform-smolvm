@@ -19,10 +19,12 @@ import (
 )
 
 const ForwardingHeader = "X-Sandbox-Forwarding"
+const WakeHeader = "X-Sandbox-Wake-Ms"
 const UpstreamReasonHeader = "X-Sandbox-Upstream-Reason"
 
 type Backend struct {
 	Port        uint16
+	WakeWait    time.Duration
 	Protocol    string
 	ServerName  string
 	DialPrivate func(context.Context) (net.Conn, error)
@@ -157,6 +159,9 @@ func (b Backend) HTTP(w http.ResponseWriter, r *http.Request, check func(context
 				b.Observe(nil)
 			}
 			clean(resp.Header)
+			if b.WakeWait > 0 {
+				resp.Header.Set(WakeHeader, strconv.FormatInt(b.WakeWait.Milliseconds(), 10))
+			}
 			clean(resp.Trailer)
 			cookies := resp.Header.Values("Set-Cookie")
 			resp.Header.Del("Set-Cookie")

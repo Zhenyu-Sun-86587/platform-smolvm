@@ -267,21 +267,26 @@ func (r placementRank) betterThan(other placementRank) bool {
 	}
 }
 
-func selectPlacement(ctx context.Context, tx *sql.Tx, controlEpoch, kind string, req placement.Request, now time.Time, tryWarm func(rt.BundleRoute, string) (bool, error)) (rt.BundleRoute, error) {
+type placementSelection struct {
+	rt.BundleRoute
+	capabilities []string
+}
+
+func selectPlacement(ctx context.Context, tx *sql.Tx, controlEpoch, kind string, req placement.Request, now time.Time, tryWarm func(placementSelection, string) (bool, error)) (placementSelection, error) {
 	if err := req.Validate(); err != nil {
-		return rt.BundleRoute{}, fmt.Errorf("%w: %s", ErrInvalid, err)
+		return placementSelection{}, fmt.Errorf("%w: %s", ErrInvalid, err)
 	}
 	workers, err := placementWorkers(ctx, tx)
 	if err != nil {
-		return rt.BundleRoute{}, err
+		return placementSelection{}, err
 	}
 	rejected := &placement.Rejections{}
-	var chosen rt.BundleRoute
+	var chosen placementSelection
 	var chosenRank placementRank
 	for _, worker := range workers {
 		sample, reason, err := workerPlacementRejection(ctx, tx, worker, controlEpoch, kind, req, now)
 		if err != nil {
-			return rt.BundleRoute{}, err
+			return placementSelection{}, err
 		}
 		if reason != "" || len(worker.routes) == 0 {
 			if reason == "pressure_throttled" || reason == "physical_storage_floor" {
@@ -307,9 +312,10 @@ func selectPlacement(ctx context.Context, tx *sql.Tx, controlEpoch, kind string,
 		var readAvailable bool
 		for _, candidate := range worker.routes {
 			profile, reason := candidateRejection(req, candidate, sample)
+			selection := placementSelection{candidate.route, profile.Capabilities}
 			if reason == "" && profile.DefaultNetwork == "" && tryWarm != nil {
-				if hit, err := tryWarm(candidate.route, sample.Session.HostBootID); hit || err != nil {
-					return candidate.route, err
+				if hit, err := tryWarm(selection, sample.Session.HostBootID); hit || err != nil {
+					return selection, err
 				}
 			}
 			var remaining placement.Resources
@@ -318,7 +324,7 @@ func selectPlacement(ctx context.Context, tx *sql.Tx, controlEpoch, kind string,
 				if !readAvailable {
 					available, err = placementAvailability(ctx, tx, worker.id, sample)
 					if err != nil {
-						return rt.BundleRoute{}, err
+						return placementSelection{}, err
 					}
 					readAvailable = true
 				}
@@ -344,12 +350,12 @@ func selectPlacement(ctx context.Context, tx *sql.Tx, controlEpoch, kind string,
 			cached := req.ArtifactDigest != "" && slices.Contains(profile.CachedArtifacts, req.ArtifactDigest)
 			rank := rankPlacement(sample, remaining, cached)
 			if chosen.InstanceID == "" || rank.betterThan(chosenRank) {
-				chosen, chosenRank = candidate.route, rank
+				chosen, chosenRank = selection, rank
 			}
 		}
 	}
 	if chosen.InstanceID == "" {
-		return rt.BundleRoute{}, rejected
+		return placementSelection{}, rejected
 	}
 	return chosen, nil
 }
@@ -556,11 +562,11 @@ func reserveForkRetry(ctx context.Context, tx *sql.Tx, op Operation) error {
 			MemoryMiB: first.Resources.MemoryMiB / total * count, StorageBytes: first.Resources.StorageBytes / total * count,
 			HeavySlots: first.Resources.HeavySlots}}
 
-	route, err = selectPlacement(ctx, tx, op.ControlEpoch, "fork_retry", req, time.Now(), nil)
+	selected, err := selectPlacement(ctx, tx, op.ControlEpoch, "fork_retry", req, time.Now(), nil)
 	if err != nil {
 		return err
 	}
-	return insertPlacementReservation(ctx, tx, op, route, req, last.Attempt+1, nativeAttempt)
+	return insertPlacementReservation(ctx, tx, op, selected.BundleRoute, req, last.Attempt+1, nativeAttempt)
 }
 
 func placementWorkerManaged(ctx context.Context, q queryer, worker string) (bool, error) {

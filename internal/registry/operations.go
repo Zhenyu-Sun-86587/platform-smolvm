@@ -334,35 +334,48 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 	if err != nil {
 		return Operation{}, false, err
 	}
+	selection := placementSelection{BundleRoute: route}
+	preferKernelCow := func(selected placementSelection) bool {
+		return r.PreferKernelCow && (r.Placement == nil || slices.Contains(selected.capabilities, rt.KernelCowLaunchCapability))
+	}
 	var warm TransitionRequest
-	tryWarm := func(route rt.BundleRoute, hostBoot string) (bool, error) {
-		if r.ClaimWarm == nil || r.Kind != "create" || hostBoot == "" && route.Owner() != LocalWorkerID {
+	tryWarm := func(selected placementSelection, hostBoot string) (bool, error) {
+		if r.ClaimWarm == nil || r.Kind != "create" || hostBoot == "" && selected.Owner() != LocalWorkerID {
 			return false, nil
 		}
+		// Claim a ready slot matching the original request even at full capacity.
+		// Only try the negotiated profile if that slot is unavailable.
 		var err error
-		warm, err = r.ClaimWarm(ctx, tx, op, route, hostBoot)
+		warm, err = r.ClaimWarm(ctx, tx, op, selected.BundleRoute, hostBoot)
+		if err == nil && warm.WarmRuntimeName == "" && preferKernelCow(selected) {
+			candidate := op
+			candidate.Request, err = resolvedCreateRequest(op.Request, "", true)
+			if err != nil {
+				return false, err
+			}
+			warm, err = r.ClaimWarm(ctx, tx, candidate, selected.BundleRoute, hostBoot)
+			if warm.WarmRuntimeName != "" {
+				op.Request = candidate.Request
+			}
+		}
 		return warm.WarmRuntimeName != "", err
 	}
 	if reservation != nil {
-		route, err = selectPlacement(ctx, tx, op.ControlEpoch, op.Kind, *reservation, now, tryWarm)
+		selection, err = selectPlacement(ctx, tx, op.ControlEpoch, op.Kind, *reservation, now, tryWarm)
 		if err != nil {
 			return Operation{}, false, err
 		}
-		if r.Kind == "create" {
-			var resolved map[string]json.RawMessage
-			if err := json.Unmarshal(op.Request, &resolved); err != nil || resolved == nil {
-				return Operation{}, false, ErrInvalid
-			}
-			resolved["runtime_instance_id"], _ = json.Marshal(route.InstanceID)
-			op.Request, err = json.Marshal(resolved)
-			if err != nil {
-				return Operation{}, false, err
-			}
-			request = string(op.Request)
-			bindingSpec = request
-		}
-	} else if _, err := tryWarm(route, ""); err != nil {
+		route = selection.BundleRoute
+	} else if _, err := tryWarm(selection, ""); err != nil {
 		return Operation{}, false, err
+	}
+	if r.Kind == "create" && (reservation != nil || r.PreferKernelCow) {
+		op.Request, err = resolvedCreateRequest(op.Request, route.InstanceID, warm.WarmRuntimeName == "" && preferKernelCow(selection))
+		if err != nil {
+			return Operation{}, false, err
+		}
+		request = string(op.Request)
+		bindingSpec = request
 	}
 	op.RuntimeName = warm.WarmRuntimeName
 	if r.WorkerID != "" && r.WorkerID != route.Owner() || prior.ID != "" && prior.WorkerID != route.Owner() {
@@ -917,4 +930,20 @@ func (s *Store) HeavyInFlight(ctx context.Context) (int, error) {
 	err := s.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM operations
 		WHERE heavy = 1 AND source_lock_released = 0 AND state IN ('dispatching', 'observing', 'recovery_required')`).Scan(&count)
 	return count, err
+}
+
+// Record route-dependent defaults after the idempotency check in the same
+// transaction as placement, warm claim and machine creation.
+func resolvedCreateRequest(request json.RawMessage, runtimeID string, kernelCow bool) (json.RawMessage, error) {
+	var resolved map[string]json.RawMessage
+	if err := json.Unmarshal(request, &resolved); err != nil || resolved == nil {
+		return nil, ErrInvalid
+	}
+	if runtimeID != "" {
+		resolved["runtime_instance_id"], _ = json.Marshal(runtimeID)
+	}
+	if kernelCow {
+		resolved["memory_fork_profile"], _ = json.Marshal(rt.KernelCowProfile)
+	}
+	return json.Marshal(resolved)
 }

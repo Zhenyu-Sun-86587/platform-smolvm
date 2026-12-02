@@ -180,7 +180,7 @@ export interface DesktopSession {
   end_reason?: string
 }
 export type MemoryForkBackend = "native" | "kernel_cow" | "auto"
-export type MemoryForkProfile = "kernel_cow_anon_v1"
+export type MemoryForkProfile = "native" | "kernel_cow_anon_v1"
 export interface MemoryForkObservation {
   profile: string
   kernel_cow_supported: boolean

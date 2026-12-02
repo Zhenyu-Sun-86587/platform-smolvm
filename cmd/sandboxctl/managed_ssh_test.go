@@ -522,9 +522,48 @@ func TestManagedSSHSelectionRequiresDefiniteEvidence(t *testing.T) {
 			}))
 			defer server.Close()
 			c := &client{origin: server.URL, token: "fixture"}
-			managed, pin, err := c.machineManagedSSH(context.Background(), "m_exact")
+			details, err := c.readSSHMachine(context.Background(), "m_exact")
+			var managed bool
+			var pin string
+			if err == nil {
+				managed, pin, err = details.managedSSH()
+			}
 			if managed != tc.managed || pin != "" || (err != nil) != tc.failure {
 				t.Fatalf("managed=%v, error=%v", managed, err)
+			}
+		})
+	}
+}
+
+func TestSSHWakeHint(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte("#!/bin/sh\nprintf 'guest output'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	for _, tc := range []struct {
+		state, name string
+		flags       []string
+		wantErr     string
+	}{
+		{"hibernated", "myapp", nil, "Waking machine myapp…\n"},
+		{"standby", "myapp", []string{"--legacy"}, "Waking machine myapp…\n"},
+		{"standby", "unsafe\nname", nil, "Waking machine m_exact…\n"},
+		{"running", "myapp", nil, ""},
+		{"unknown", "myapp", nil, ""},
+		{"hibernated", "myapp", []string{"--json"}, ""},
+	} {
+		t.Run(tc.state+strings.Join(tc.flags, ""), func(t *testing.T) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/machines/m_exact" || r.URL.Query().Get("view") != "ssh" {
+					t.Errorf("unexpected SSH discovery: %s", r.URL)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{"machine_id": "m_exact", "power_state": tc.state, "name": tc.name})
+			})
+			args := append([]string{"ssh", "m_exact"}, tc.flags...)
+			out, stderr, code := runCLI(t, handler, args, nil)
+			if code != 0 || out != "guest output" || stderr != tc.wantErr {
+				t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
 			}
 		})
 	}

@@ -128,15 +128,12 @@ func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
 	if inventory.MemoryFork == nil {
 		return j.fail(ctx, rt.FullStateUnavailable(j.Op.Kind, inventory.ManagedStandby()))
 	}
-	selected, err := inventory.MemoryFork.Select(input.MemoryForkBackend)
+	requested := rt.MemoryForkBackend(input.MemoryForkBackend)
+	selected, err := inventory.MemoryFork.Select(requested)
 	if err != nil {
 		return j.fail(ctx, err)
 	}
-	request.Parameters.MemoryForkBackend = input.MemoryForkBackend
-	requested := input.MemoryForkBackend
-	if requested == "" {
-		requested = "native"
-	}
+	request.Parameters.MemoryForkBackend = requested
 	bindings, err := j.DB.ForkBindings(ctx, j.Op.ID)
 	if err != nil {
 		return j.fail(ctx, err)

@@ -309,6 +309,13 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 	}
 	if kind == "create" && input.Spec != nil {
 		spec = input.Spec
+		if spec.MemoryForkProfile == "" {
+			// Placement and warm-pool admission have resolved the launch profile.
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(json_extract(spec_json,'$.memory_fork_profile'),'')
+				FROM machines WHERE id=?`, machine).Scan(&spec.MemoryForkProfile); err != nil {
+				return err
+			}
+		}
 	}
 	if spec == nil && len(input.Labels) != 0 {
 		legacy, err := legacyMachineSpec(ctx, tx, machine)

@@ -182,7 +182,8 @@ func checkHTTPProtocol(ctx context.Context, backend gateway.Backend, check func(
 
 func (s *Server) resolveDefaultHTTPS(ctx context.Context, p auth.Principal, target service, settings ingressSettings, guard func(context.Context) error) (gateway.Backend, func(context.Context) error, func(), error) {
 	var empty gateway.Backend
-	b, end, err := s.AccessAt(ctx, p, target.MachineID, lifecycle.AccessEndpoint{
+	var wakeWait time.Duration
+	b, end, err := s.AccessAt(ctx, p, target.MachineID, lifecycle.AccessEndpoint{WakeWait: &wakeWait,
 		Trigger: "service_access", Revision: settings.Revision, Reauthorize: guard,
 	})
 	if err != nil {
@@ -220,6 +221,7 @@ func (s *Server) resolveDefaultHTTPS(ctx context.Context, p auth.Principal, targ
 					}
 					return ""
 				}
+				backend.WakeWait = wakeWait
 				return backend, check, end, nil
 			}
 		}
@@ -248,6 +250,7 @@ func (s *Server) resolveDefaultHTTPS(ctx context.Context, p auth.Principal, targ
 			}
 			return ""
 		}
+		backend.WakeWait = wakeWait
 		return backend, check, end, nil
 	}
 	record(defaultHTTPSObservation{Port: fallback, Protocol: candidateProtocol(fallback, settings.Protocol), LastProbe: start, Error: "UPSTREAM_NO_HTTP_RESPONSE"})

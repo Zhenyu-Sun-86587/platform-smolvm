@@ -308,7 +308,7 @@ func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op registry.Op
 		return registry.TransitionRequest{}, err
 	}
 	profile := config.WarmPoolProfile{TemplateID: request.TemplateID, RuntimeInstanceID: route.InstanceID,
-		CPUCount: request.Resources.CPUs, MemoryMiB: request.Resources.Memory, MemoryForkProfile: request.MemoryForkProfile}
+		CPUCount: request.Resources.CPUs, MemoryMiB: request.Resources.Memory, MemoryForkProfile: request.launchMemoryProfile()}
 	env := request.Environment
 	if request.BootMode != rt.BootSystem || request.ColdStart || !request.Start || request.Network != nil || request.LiveComputeGrowth ||
 		env != nil && (len(env.Env) != 0 || len(env.Bindings) != 0) || !slices.Contains(e.Config.WarmPool, profile) {

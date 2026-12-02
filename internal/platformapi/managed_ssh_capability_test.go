@@ -135,6 +135,8 @@ func TestSSHMachineViewUsesOnlyVerifiedExecutionKey(t *testing.T) {
 	}
 	b := *m.CurrentBinding
 	m.CurrentBinding = &b
+	now := time.Now()
+	m.ObservedAt = &now
 	for _, stale := range []bool{false, true} {
 		ref := b.ExecutionRef()
 		if stale {
@@ -155,7 +157,7 @@ func TestSSHMachineViewUsesOnlyVerifiedExecutionKey(t *testing.T) {
 		if stale {
 			want = sshIdentityView{}
 		}
-		if view.Binding == nil || view.Binding.Identity != want {
+		if view.Name != m.Name || view.PowerState != registry.PowerHibernated || view.Binding == nil || view.Binding.Identity != want {
 			t.Fatalf("stale=%v: unexpected SSH projection %+v", stale, view.Binding)
 		}
 	}

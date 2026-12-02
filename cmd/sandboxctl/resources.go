@@ -198,8 +198,8 @@ func (c *client) machines() *cobra.Command {
 			body["cold_start"] = true
 		}
 		if memoryProfile != "" {
-			if memoryProfile != rt.KernelCowProfile || (bootMode != "" && bootMode != "system") || liveGrowth {
-				return errors.New("--memory-fork-profile requires kernel_cow_anon_v1 on fixed-size System memory")
+			if (bootMode != "" && bootMode != "system") || (memoryProfile != "native" && (memoryProfile != rt.KernelCowProfile || liveGrowth)) {
+				return errors.New("--memory-fork-profile accepts native on System machines or kernel_cow_anon_v1 on fixed-size System memory")
 			}
 			body["memory_fork_profile"] = memoryProfile
 		}
@@ -258,7 +258,7 @@ func (c *client) machines() *cobra.Command {
 	create.Flags().StringVar(&fromSnapshot, "from-snapshot", "", "Restore a snapshot ID, name or NAME@VERSION to a new machine")
 	create.MarkFlagsOneRequired("template", "from-snapshot")
 	create.Flags().StringVar(&bootMode, "boot-mode", "", "Template boot mode (oci or system)")
-	create.Flags().StringVar(&memoryProfile, "memory-fork-profile", "", "Automatically select the best eligible memory profile by default; override with kernel_cow_anon_v1 on a fixed-size System Worker")
+	create.Flags().StringVar(&memoryProfile, "memory-fork-profile", "", "System RAM profile (native or kernel_cow_anon_v1, automatically selected by default)")
 	create.Flags().BoolVar(&liveGrowth, "live-compute-growth", false, "Enable live CPU and RAM growth on a compatible System runtime and disable full VM state capture")
 	create.Flags().StringVar(&workerID, "worker", "", "Pin a System machine to an enrolled Worker")
 	create.Flags().BoolVar(&autoPlacement, "auto-placement", false, "Select an eligible Worker for a System machine")
