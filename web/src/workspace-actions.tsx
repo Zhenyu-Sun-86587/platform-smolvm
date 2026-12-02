@@ -485,7 +485,6 @@ function ConnectionInfo({ machine }: { machine: Machine }) {
 export function ConnectDialog({ machine, actions, open, onOpenChange }: {
   machine: Machine; actions: Actions; open: boolean; onOpenChange: (open: boolean) => void
 }) {
-  const desktop = (machine.desktop_profile === "software-vnc-v1" || machine.desktop_profile === "computer-use-v1")
   return <Modal open={open} onOpenChange={onOpenChange} size="md" className={consoleStyles.connectDialog}
     title={t(`Open ${machine.name}`, `打开 ${machine.name}`)} description={t("Pick how you want to get into this machine.", "选择连接这台机器的方式。")}>
     <div className={consoleStyles.connectBody}>
@@ -494,11 +493,11 @@ export function ConnectDialog({ machine, actions, open, onOpenChange }: {
         <Button className={consoleStyles.terminalHero} onClick={() => { onOpenChange(false); location.hash = terminalHref(machine.machine_id) }}>
           <SquareTerminal size={19}/><span><strong>{t("Web terminal", "网页终端")}</strong><small>{t("Interactive guest shell", "连接客户机 Shell")}</small></span>
         </Button>
-        {desktop && <Button className={consoleStyles.connectionLink} variant="outline" asChild>
+        <Button className={consoleStyles.connectionLink} variant="outline" asChild>
           <a href={desktopHref(machine.machine_id)} onClick={() => onOpenChange(false)}>
-            <i><Monitor size={18}/></i><span><strong>{t("Desktop", "桌面")}</strong><small>{t("Guest display via VNC", "通过 VNC 查看客户机桌面")}</small></span>
+            <Monitor size={19}/><span><strong>{t("Desktop (VNC)", "图形桌面 (VNC)")}</strong><small>{t("Open lightweight GUI desktop", "打开轻量 Linux 桌面")}</small></span>
           </a>
-        </Button>}
+        </Button>
       </div>
       </section>
       <ConnectionInfo machine={machine} />
@@ -626,6 +625,9 @@ export function WorkspaceActions({
         aria-label={t("Open ", "打开 ") + m.name} onClick={() => changeConnect(true)}>
         <ExternalLink />{(!compact || surface) && t("Open", "打开")}
       </Button>
+      {surface === "detail" && running && <Button variant="outline" size="sm" asChild>
+        <a href={desktopHref(m.machine_id)}><Monitor />{t("Desktop", "桌面")}</a>
+      </Button>}
       {surface === "detail" && <div className={consoleStyles.powerActions}>
         <Button variant="outline" size="sm" disabled={!forkable} onClick={() => setForkOpen(true)}><GitFork size={13} />{forkLabel}</Button>
         <Button variant="outline" size="sm" disabled={Boolean(captureBlock)} title={captureBlock} onClick={capture}>{t("Snapshot", "快照")}</Button>
@@ -644,7 +646,6 @@ export function WorkspaceActions({
       </div>}
       {surface === "detail" && <div className={consoleStyles.mobileConsoles}>
         <Button variant="outline" asChild><a href={terminalHref(m.machine_id)}><SquareTerminal />{t("Web terminal", "网页终端")}</a></Button>
-        {(m.desktop_profile === "software-vnc-v1" || m.desktop_profile === "computer-use-v1") && <Button variant="outline" asChild><a href={desktopHref(m.machine_id)}><Monitor />{t("Desktop", "桌面")}</a></Button>}
       </div>}
       <ConnectDialog machine={m} actions={actions} open={connect} onOpenChange={changeConnect} />
       <ForkMachineDialog machine={m} actions={actions} open={forkOpen} onOpenChange={setForkOpen} />

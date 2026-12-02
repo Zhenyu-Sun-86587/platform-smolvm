@@ -1,3 +1,4 @@
+import { useAdvancedMode } from "./advanced-mode"
 import { friendlyText } from "./display"
 import { t } from "./i18n"
 import { useState } from "react"
@@ -92,10 +93,10 @@ function MachineCard({ machine, actions, revision }: { machine: Machine; actions
       </span>
     </a>
     <div className={styles.machineTags}>
-      {region && <span className={styles.tag}>{region}</span>}
-      {fixtureScene && <span className={styles.tag}>{t("Mine", "我的")}</span>}
-      {!fixtureScene && machine.boot_mode && <span className={styles.tag}>{machine.boot_mode === "system" ? t("System VM", "系统虚拟机") : "OCI"}</span>}
-      {state !== "unknown" && <span className={styles.powerBadge}>{label(state)}</span>}
+      {region && <span className={`state ${styles.tag}`}>{region}</span>}
+      {fixtureScene && <span className={`state ${styles.tag}`}>{t("Mine", "我的")}</span>}
+      {!fixtureScene && machine.boot_mode && <span className={`state ${styles.tag}`}>{machine.boot_mode === "system" ? t("System VM", "系统虚拟机") : "OCI"}</span>}
+      {state !== "unknown" && <span className={`state ${styles.powerBadge}`}>{label(state)}</span>}
       {pressure && <span className={`state ${pressure.tone}`} title={friendlyText(pressure.detail)}><i aria-hidden="true" />{pressure.badge}</span>}
     </div>
     <div className={styles.machineContext} title={friendlyText(pressure?.detail ?? machine.blocked_reasons?.join(", "))}>
@@ -231,16 +232,17 @@ export function Dashboard({ rows, error, actions, revision, defaultBoot, create,
 }) {
   const dialog = useCreate(create)
   const [connectID, setConnectID] = useState<string>()
-  const ops = useRemote<Page<Operation>>("operations?limit=4", revision)
-  const metrics = useRemote<SystemMetrics>("system/metrics", revision)
+  const advanced = useAdvancedMode()
+  const ops = useRemote<Page<Operation>>(advanced ? "operations?limit=4" : "", revision)
+  const metrics = useRemote<SystemMetrics>(advanced ? "system/metrics" : "", revision)
   const machines = rows ?? []
   const running = machines.find(machine => machinePowerState(machine) === "running" &&
     (machine.health?.guest_management ?? machine.guest_management_status) === "ready")
   const terminalMachine = running ?? machines.find(machine => machinePowerState(machine) === "standby")
   const sshMachine = fixtureScene === "45" ? running : machines.find(hasManagedSSH)
   const connect = machines.find(machine => machine.machine_id === connectID)
-  const warmPool = useCollection<WarmPoolStatus>(fixtureScene ? "" : "warm-pool", revision)
-  const workers = useCollection<Worker>(fixtureScene ? "" : "workers", revision)
+  const warmPool = useCollection<WarmPoolStatus>(fixtureScene || !advanced ? "" : "warm-pool", revision)
+  const workers = useCollection<Worker>(fixtureScene || !advanced ? "" : "workers", revision)
   const pressure = (workers.items ?? []).flatMap(worker => {
     if (!worker.fresh_budget || !worker.sample) return []
     const { budget, pressure } = worker.sample
@@ -278,7 +280,7 @@ export function Dashboard({ rows, error, actions, revision, defaultBoot, create,
         {terminalMachine && <a href={terminalHref(terminalMachine.machine_id)}><Terminal size={14} /> {t("Web terminal ·", "网页终端 ·")} {terminalMachine.name}</a>}
         <a href="#/machines"><Server size={14} /> {t("All machines", "全部机器")}</a>
         <a href="#/snapshots"><Layers3 size={14} /> {t("Snapshots", "快照")}</a>
-        {!fixtureScene && <a href="#/operations"><Activity size={14} /> {t("Operations", "操作")}</a>}
+        {advanced && !fixtureScene && <a href="#/operations"><Activity size={14} /> {t("Operations", "操作")}</a>}
         <DocumentationLink />
       </div>
     </section>
@@ -291,7 +293,7 @@ export function Dashboard({ rows, error, actions, revision, defaultBoot, create,
         <MachineCard key={machine.machine_id} machine={machine} actions={actions} revision={revision} />)}</div>
     </section>
     {!fixtureScene && <div className={dashboard.resources}>
-      <section>
+      {advanced && <section>
         <header><h2>{t("Recent operations", "最近操作")}</h2><a href="#/operations">{t("View all", "查看全部")} <ArrowUpRight size={13} /></a></header>
         <Callout error={ops.error} />
         {ops.data?.items.map(item => <a className={dashboard.operation} key={item.operation_id} href={`#/operations/${segment(item.operation_id)}`}>
@@ -299,19 +301,19 @@ export function Dashboard({ rows, error, actions, revision, defaultBoot, create,
           <StatusBadge value={item.state} />
         </a>)}
         {ops.data?.items.length === 0 && <p>{t("No operations yet.", "暂无操作记录。")}</p>}
-      </section>
+      </section>}
       <section>
         <header><h2>{t("Workspace overview", "工作区概览")}</h2></header>
         <dl className={dashboard.powerCounts}>
-          {["running", "standby", "stopped", ...(machines.some(m => machinePowerState(m) === "hibernated") ? ["hibernated"] : [])].map(state =>
+          {["running", "standby", "stopped", "hibernated"].map(state =>
             <div key={state}><dt>{label(state)}</dt><dd>{rows ? machines.filter(m => machinePowerState(m) === state).length : "—"}</dd></div>)}
         </dl>
-        <div className={dashboard.resource}><Layers3 size={16} /><span>{t("Warm pool", "预热池")}</span>
-          <strong>{warmPool.items?.length ? t(`${readySlots} ready`, `已就绪 ${readySlots} 个`) : warmPool.items ? t("Not configured", "未配置") : "—"}</strong></div>
+        {advanced && <div className={dashboard.resource}><Layers3 size={16} /><span>{t("Warm pool", "预热池")}</span>
+          <strong>{warmPool.items?.length ? t(`${readySlots} ready`, `已就绪 ${readySlots} 个`) : warmPool.items ? t("Not configured", "未配置") : "—"}</strong></div>}
         <div className={dashboard.resource}><Cpu size={16} /><span>{t("Allocated CPU", "已分配 CPU")}</span><strong>{rows && allocation.reported === machines.length ? `${allocation.cpu} vCPU` : "—"}</strong></div>
         <div className={dashboard.resource}><MemoryStick size={16} /><span>{t("Allocated memory", "已分配内存")}</span><strong>{rows && allocation.reported === machines.length ? memory(allocation.memory) : "—"}</strong></div>
-        <div className={dashboard.resource}><Activity size={16} /><span>{t("Host pressure", "主机压力")}</span><strong>{pressure.length ? pressure.some(level => level !== "normal") ? t("Elevated", "偏高") : t("Normal", "正常") : "—"}</strong></div>
-        {samples.map(sample => <div className={dashboard.resource} key={sample.title}><span>{sample.title}</span><strong>{sample.value?.toLocaleString()} {sample.unit}</strong></div>)}
+        {advanced && <div className={dashboard.resource}><Activity size={16} /><span>{t("Host pressure", "主机压力")}</span><strong>{pressure.length ? pressure.some(level => level !== "normal") ? t("Elevated", "偏高") : t("Normal", "正常") : "—"}</strong></div>}
+        {advanced && samples.map(sample => <div className={dashboard.resource} key={sample.title}><span>{sample.title}</span><strong>{sample.value?.toLocaleString()} {sample.unit}</strong></div>)}
       </section>
     </div>}
     {dialog.open && <CreateMachineDialog machines={rows} actions={actions} revision={revision} defaultBoot={defaultBoot} close={dialog.close} />}

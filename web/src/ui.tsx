@@ -18,7 +18,7 @@ export const useMobile = () => useSyncExternalStore(subscribeMobile, mobileSnaps
 
 type ButtonProps = ComponentProps<"button"> & {
   variant?: "primary" | "secondary" | "ghost" | "danger"
-  size?: "sm" | "md" | "icon"
+  size?: "sm" | "md" | "lg" | "icon"
 }
 export function Button({ variant = "secondary", size = "md", type = "button", className, ...props }: ButtonProps) {
   return <button data-slot="console-button" data-variant={variant} data-size={size} className={className} type={type} {...props} />

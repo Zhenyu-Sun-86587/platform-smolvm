@@ -1,7 +1,7 @@
 .workspaceActions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
 .workspaceActions[data-surface="detail"] { gap: 8px; }
-.openButton { gap: 7px; }
-.workspaceActions[data-surface="detail"] .openButton { min-height: 36px; padding-inline: 16px; color: var(--primary-foreground); background: var(--primary); }
+.openButton { gap: 5px; }
+.workspaceActions[data-surface="detail"] .openButton { color: var(--primary-foreground); background: var(--primary); }
 .workspaceActions[data-surface="detail"] .openButton:hover { background: var(--primary); opacity: .9; }
 .powerActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-inline-start: 1px solid var(--border); padding-inline-start: 8px; }
 .powerActions button { min-height: 28px; height: 28px; padding-inline: 10px; color: var(--muted-foreground, #a1a1aa); font-size: 12px; }
@@ -14,10 +14,10 @@
 .connectionLabel { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 9px; color: var(--muted-foreground, #a1a1aa); }
 .connectionLabel h3 { margin: 0; font: 10px var(--mono, monospace); text-transform: uppercase; letter-spacing: .1em; }
 .connectionLabel > span { font-size: 12px; }
-.connectionLinks { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.connectionLinks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .connectionLinks .connectionLink {
   min-height: 60px; height: auto; justify-content: start; text-align: start; white-space: normal;
-  padding: 9px 12px; gap: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--foreground);
+  padding: 12px 16px; gap: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--foreground);
 }
 .connectionLinks .connectionLink:hover { background: var(--muted); }
 .connectionLink i, .editor i {
@@ -25,8 +25,9 @@
   color: var(--foreground); border: 1px solid var(--border); border-radius: 7px;
 }
 .connectionLink span { display: grid; gap: 2px; }
+.connectionLinks :is(.terminalHero, .connectionLink) > svg { width: 19px; height: 19px; }
 .connectionLink strong { font-size: 13px; font-weight: 500; }
-.connectionLink small { color: #94949c; font-weight: 400; font-size: 11px; }
+.connectionLink small { color: var(--muted-foreground); font-weight: 400; font-size: 11px; }
 .sessionsLink { display: inline-flex; align-items: center; gap: 7px; width: max-content; max-width: 100%; font-size: 12px; }
 .sshHint { color: var(--muted-foreground, #a1a1aa); font-size: 12px; margin: 8px 0 0; line-height: 1.55; }
 .commands { display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 15px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
@@ -66,7 +67,7 @@
 .toolbarName a { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #ddd; }
 .toolbarName strong { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
 .toolbarName code { font-size: 10px; }
-.toolbarName > span, .toolbarActions > span { color: #aaaab1; font-size: 11px; }
+.toolbarName > span, .toolbarActions > span:not(:global(.state)) { color: #aaaab1; font-size: 11px; }
 .screen { flex: 1; min-height: 0; min-width: 0; padding: 8px 8px calc(4px + env(safe-area-inset-bottom)); }
 .surface { flex: 1; min-height: 0; position: relative; overflow: hidden; isolation: isolate; }
 .desktopView { position: absolute; inset: 0; background: #100d0f; }
@@ -114,14 +115,14 @@
 
 @media (max-width: 699.98px), (pointer: coarse) and (max-width: 1023.98px) {
   .workspaceActions[data-surface="detail"] { width: 100%; }
-  .workspaceActions[data-surface="detail"] .powerActions { border: 0; padding-left: 0; order: -1; flex: 1; }
-  .workspaceActions[data-surface="detail"] .openButton { order: 1; flex-basis: 100%; height: 44px; }
+  .workspaceActions[data-surface="detail"] .powerActions { border: 0; border-top: 1px solid var(--border); padding: 8px 0 0; order: 1; width: 100%; }
+  .workspaceActions[data-surface="detail"] .openButton { order: 0; }
   .workspaceActions[data-surface="detail"] .extraActions { order: 0; opacity: 1; }
-  .mobileConsoles { display: grid; order: 2; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+  .mobileConsoles { display: grid; order: 2; width: 100%; grid-template-columns: 1fr; gap: 8px; }
   .mobileConsoles > :global(.callout) { grid-column: 1 / -1; }
-  .mobileConsoles button, .mobileConsoles a { min-height: 44px; }
+  .mobileConsoles a { height: 32px; }
   .console > .toolbar { top: 8px; right: 8px; opacity: .9; }
-  .connectionLinks .connectionLink { padding-inline: 8px; }
+  .connectionLinks :is(.terminalHero, .connectionLink) { padding: 8px; gap: 6px; white-space: normal; }
   .screen { padding-inline: 5px; }
   .qr { width: 84px; height: 84px; }
   .appGrid { grid-template-columns: repeat(4, minmax(0, 1fr)); }

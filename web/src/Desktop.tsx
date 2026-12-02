@@ -47,6 +47,7 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
   const viewer = useRef<RFB | null>(null)
   const lease = useRef<{ session: ViewerSession; epoch: string } | undefined>(undefined)
   const createIntent = useRef<{ key: string; intent: Mutation } | undefined>(undefined)
+  const autoAttempted = useRef(false)
   const mounted = useRef(false)
   const mutating = useRef(false)
   const leaseId = session?.desktop_session_id
@@ -154,6 +155,12 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
       window.removeEventListener("pageshow", restore)
     }
   }, [disconnect])
+
+  useEffect(() => {
+    if (autoAttempted.current || !target || !sessions.items || embedded) return
+    autoAttempted.current = true
+    if (!sessions.items.some(item => item.service_id === target.service_id && currentViewer(item))) void connect()
+  }, [target, sessions.items, embedded])
 
   useEffect(() => {
     if (!leaseId) return
@@ -330,7 +337,7 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
     <div className={styles.toolbar} data-visible="true">
       <DesktopHeading machine={machine} embedded={embedded}/>
       <div className={styles.toolbarActions}>
-        <span role="status">{t(state)}</span>
+        <span role="status" className={`state ${connected ? "good" : connecting || busy ? "pending" : "neutral"}`}><i />{busy && !connected ? t("Connecting") : t(state)}</span>
         {display && <span title={display.held ? t("Guest resolution is fixed. The viewer scales to fit.") : undefined}>
           {display.width} × {display.height}{display.held && t(" · Held")}
         </span>}
@@ -348,9 +355,9 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
       {(!connecting && !connected || fields.length > 0 || error != null) && <div className={styles.overlay}><div className={styles.statusCard}>
         <Callout error={error || services.error || sessions.error}/>
         <h2>{connecting ? t("Connecting to desktop") : connected ? t("Desktop connection") : t("Connect to desktop")}</h2>
-        <p>{services.items ? target ? t(`Machine ${machinePowerState(machine)}`, `机器状态：${label(machinePowerState(machine) ?? "unknown")}`) : t("No private VNC service is configured.")
+        <p>{services.items ? target ? t(`Machine ${machinePowerState(machine)}`, `机器状态：${label(machinePowerState(machine) ?? "unknown")}`) : machine.desktop_profile ? t("No private VNC service is configured.") : t("Choose a desktop-enabled template when creating a machine to use its Linux desktop.", "新建机器时选择支持桌面的模板，即可使用 Linux 图形桌面。")
           : services.error ? t("Could not load the machine services.") : t("Checking published services…")}</p>
-        {services.items && !target && <a href={machineHref(id, "networking")}>{t("View networking")}</a>}
+        {services.items && !target && machine.desktop_profile && <a href={machineHref(id, "networking")}>{t("View networking")}</a>}
         {targets.length > 1 && <label className="field"><span>{t("VNC service")}</span>
           <select value={target?.service_id} disabled={busy || connecting || connected} onChange={event => setSelection(event.target.value)}>
             {targets.map(item => <option key={item.service_id} value={item.service_id}>{item.name}</option>)}
@@ -384,7 +391,7 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
 
 function DesktopHeading({ machine, embedded }: { machine: Machine; embedded?: boolean }) {
   return <div className={styles.toolbarName}>
-    {!embedded && <a href={machineHref(machine.machine_id)} aria-label={t("Back to machine")}><ArrowLeft size={16}/></a>}
+    {!embedded && <a href={machineHref(machine.machine_id)} aria-label={t("Back to machine")}><ArrowLeft size={14}/>{t("Back to machine")}</a>}
     <Monitor size={16}/><strong>{machine.name}</strong><span>{t("Desktop")}</span>
   </div>
 }
@@ -405,9 +412,9 @@ function DesktopFixture({ machine, scene }: { machine: Machine; scene: string })
   }, [open, disconnected])
 
   return <div className={styles.console}>
-    <div className={styles.toolbar} data-visible={disconnected}>
+    <div className={styles.toolbar} data-visible="true">
       <DesktopHeading machine={machine} />
-      <div className={styles.toolbarActions}><span role="status">{loading ? t("Connecting") : disconnected ? t("Disconnected") : t("Connected")}</span></div>
+      <div className={styles.toolbarActions}><span role="status" className={`state ${loading ? "pending" : disconnected ? "neutral" : "good"}`}><i />{loading ? t("Connecting") : disconnected ? t("Disconnected") : t("Connected")}</span></div>
     </div>
     <div className={styles.launchStrip}>
       <button type="button" onClick={() => setOpen(true)} disabled={disconnected}><Grid2X2 size={14} /> {t("Launch")} <kbd>⌘B</kbd></button>

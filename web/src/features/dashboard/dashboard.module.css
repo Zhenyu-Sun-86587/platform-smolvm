@@ -1,6 +1,6 @@
 .page {
   display: grid;
-  gap: 36px;
+  gap: 20px;
   padding-top: 44px;
 }
 
@@ -57,9 +57,9 @@
 .shortcuts a, .example {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  padding: 0 13px;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 10px;
   color: var(--muted-foreground);
   background: var(--card);
   border: 1px solid var(--border);
@@ -69,7 +69,7 @@
 }
 
 .shortcuts a:hover { color: var(--foreground); }
-.shortcuts a[data-slot=console-button] { min-height: 32px; }
+.shortcuts a[data-slot=console-button] { min-height: 28px; }
 .shortcuts button { font-size: 12px; color: var(--muted-foreground); }
 
 .intro {
@@ -192,10 +192,10 @@
 }
 
 .resources section {
-  padding: 20px var(--section-inset);
+  padding: 18px var(--section-inset);
   box-shadow: var(--card-shadow);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--card);
 }
 

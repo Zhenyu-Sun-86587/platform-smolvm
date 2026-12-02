@@ -1,3 +1,4 @@
+import { isAdvancedPage, useAdvancedMode } from "./advanced-mode"
 import { LanguageSwitcher, t, useI18n } from "./i18n"
 import * as Dialog from "@radix-ui/react-dialog"
 import { Fragment, useEffect, useRef, useState } from "react"
@@ -89,6 +90,8 @@ export function Shell({ page, machines, runtime, ready, username, signOut, revis
   children: (commands: { onSearch: () => void }) => ReactNode
 }) {
   const { lang, setLanguage } = useI18n()
+  const advanced = useAdvancedMode()
+  const visible = (item: NavigationItem) => advanced || !isAdvancedPage(item.page)
   const mobile = useMobile()
   const [menuOpen, setMenuOpen] = useState(fixtureScene === "42")
   const [phoneOpen, setPhoneOpen] = useState(false)
@@ -143,7 +146,7 @@ export function Shell({ page, machines, runtime, ready, username, signOut, revis
     save("sandbox.theme", dark ? "light" : "dark")
     setDark(!dark)
   }
-  const pageCommands = all.map(item => ({
+  const pageCommands = all.filter(visible).map(item => ({
     id: item.page, name: itemName(item), href: "#/" + item.page,
     keywords: [item.name, "keywords" in item ? item.keywords : ""].join(" "),
     icon: <item.icon size={16} aria-hidden="true" />,
@@ -181,7 +184,7 @@ export function Shell({ page, machines, runtime, ready, username, signOut, revis
     <div className="shell-links">
       {groups.map(({ label, items }) => <nav aria-label={t(label)} key={label}>
         {!compact && <h2 className="sidebar-section">{t(label)}</h2>}
-        {items.filter(inSidebar).map(item => <Fragment key={item.page}>
+        {items.filter(item => visible(item) && (inSidebar(item) || isAdvancedPage(item.page))).map(item => <Fragment key={item.page}>
           <a href={"#/" + item.page} aria-current={navActive === item.page ? "page" : undefined}
             aria-label={compact ? itemName(item) : undefined} title={compact ? itemName(item) : undefined}
             onClick={drawer ? () => setMenuOpen(false) : undefined}>
@@ -227,10 +230,10 @@ export function Shell({ page, machines, runtime, ready, username, signOut, revis
           <IconButton aria-label={dark ? t("Use light theme") : t("Use dark theme")} onClick={toggleTheme}>
             {dark ? <Sun size={17} /> : <Moon size={17} />}
           </IconButton>
-          <a href="#/diagnostics" className="runtime" aria-label={t("Runtime diagnostics")}
+          {advanced && <a href="#/diagnostics" className="runtime" aria-label={t("Runtime diagnostics")}
             title={(runtime ? "smolvm " + friendlyText(runtime) + " · " : "") + (ready ? t("Runtime ready") : t("Awaiting runtime readiness", "等待运行时就绪"))}>
             <Box size={17} aria-hidden="true" /><span data-ready={Boolean(ready)} aria-hidden="true" />
-          </a>
+          </a>}
         </div>
       </header>
       <main className="workspace" id="workspace">{children({ onSearch: openSearch })}</main>

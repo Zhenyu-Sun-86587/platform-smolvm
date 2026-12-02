@@ -1,3 +1,4 @@
+import { isAdvancedPage, useAdvancedMode } from "./advanced-mode"
 import { friendlyText } from "./display"
 import { I18nProvider, LanguageSwitcher, t, useI18n } from "./i18n"
 import { ArrowLeft } from "lucide-react"
@@ -94,6 +95,7 @@ const mayHaveEffect = (error: unknown) => !(error instanceof PlatformError) ||
 
 function App() {
   useI18n()
+  const advanced = useAdvancedMode()
   const [{ at, background }, setView] = useState(initialView)
   const [auth, setAuth] = useState<"checking" | "signed_in" | "signed_out">("checking")
   const [sessionError, setSessionError] = useState<unknown>()
@@ -350,7 +352,7 @@ function App() {
     </main>
   }
 
-  const page = background.page
+  const page = !advanced && isAdvancedPage(background.page) ? "settings" : background.page
   const catalog = page === "snapshots" || page === "tasks" || page === "networking" ? page :
     fixtureScene && page === "automations" ? "tasks" : undefined
   const system = page === "operations" || page === "settings" || page === "diagnostics" || page === "templates" ||
@@ -368,7 +370,7 @@ function App() {
       {notice && <div className={`operation-notice ${notice.error ? "operation-error" : ""}`} role="status">
         <State value={notice.state} />
         {(notice.effect === "partial" || notice.effect === "unknown") && <span>{operationOutcome(notice)}</span>}
-        <a href={`#/operations/${segment(notice.operation_id)}`}>{operationAction(notice.kind ?? "Operation")}</a>
+        {advanced ? <a href={`#/operations/${segment(notice.operation_id)}`}>{operationAction(notice.kind ?? "Operation")}</a> : <span>{operationAction(notice.kind ?? "Operation")}</span>}
         {notice.error?.message && <span>{friendlyText(notice.error.message)}</span>}
         {notice.result?.selected_memory_fork_backend && <span> {t("Memory backend ·")} {memoryForkBackendLabel(notice.result.selected_memory_fork_backend)}
         </span>}

@@ -1,3 +1,4 @@
+import { useAdvancedMode } from "./advanced-mode"
 import { Capabilities } from "./features/settings/Capabilities"
 import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import type { Machine, MachineNetwork, MachineResourceStatus, Page, ResourcePatch, RunningLease, Service, Task } from "../../sdk/typescript/src/index"
@@ -184,6 +185,7 @@ function renameMachine(machine: Machine, actions: Actions) {
   })
 }
 function ManagedResources({ machine, actions, revision }: Context) {
+  const advanced = useAdvancedMode()
   const path = machinePath(machine.machine_id)
   const result = useRemote<MachineResourceStatus>(path + "/resources", revision)
   const data = result.data
@@ -235,7 +237,7 @@ function ManagedResources({ machine, actions, revision }: Context) {
       online_vCPUs: seen?.online_cpus, allocated_memory_MiB: memory,
       effective_millicpus: quota ? quota.quota_usec === null ? t("Unlimited", "不限") : quota.quota_usec * 1000 / quota.period_usec : undefined,
     }} />}
-    {compute && <details className="disclosure"><summary>{t("Advanced runtime", "高级运行参数")}</summary>
+    {advanced && compute && <details className="disclosure"><summary>{t("Advanced runtime", "高级运行参数")}</summary>
       <Details value={{
         profile: compute.profile, allocated_vCPU_slots: seen?.cpus?.created,
         balloon_target_MiB: seen?.balloon?.target_mib, balloon_actual_MiB: seen?.balloon?.actual_mib,
@@ -247,6 +249,7 @@ function ManagedResources({ machine, actions, revision }: Context) {
 }
 
 function Overview({ machine, actions, revision }: Context) {
+  const advanced = useAdvancedMode()
   const resources = machine.resources ?? machine.spec?.resources
   const policy = machine.lifecycle_policy?.applied
   const hibernate = policy ? policy.auto_hibernate ? policy.hibernate_after_seconds / 60 : t("Off", "关闭")
@@ -279,7 +282,7 @@ function Overview({ machine, actions, revision }: Context) {
         network_identity: machine.health?.network_identity, services: machine.health?.services,
         last_user_activity: machine.last_user_activity_at && time(machine.last_user_activity_at),
       }} />
-      {machine.operation_id && <div className="panel-footer"><a href={"#/operations/" + segment(machine.operation_id)}>{t("View current operation", "查看当前操作")}</a></div>}
+      {advanced && machine.operation_id && <div className="panel-footer"><a href={"#/operations/" + segment(machine.operation_id)}>{t("View current operation", "查看当前操作")}</a></div>}
     </Section>
   </>
 }
@@ -313,6 +316,7 @@ function PowerSettings({ machine, actions }: Pick<Context, "machine" | "actions"
 }
 
 function MachineConfiguration({ machine, actions }: Context) {
+  const advanced = useAdvancedMode()
   const resources = machine.resources ?? machine.spec?.resources
   return <>
     <section><h2 className={styles.sectionTitle}>{t("Name", "名称")}</h2><div className={styles.powerOption}>
@@ -359,7 +363,7 @@ function MachineConfiguration({ machine, actions }: Context) {
         ...(machine.memory_fork_profile ? { [t("Configured RAM profile", "内存配置")]: memoryForkProfileLabel(machine.memory_fork_profile) } : {}),
       }} />
       </details>
-      {machine.operation_id && <div className="panel-footer"><a href={"#/operations/" + segment(machine.operation_id)}>{t("View current operation", "查看当前操作")}</a></div>}
+      {advanced && machine.operation_id && <div className="panel-footer"><a href={"#/operations/" + segment(machine.operation_id)}>{t("View current operation", "查看当前操作")}</a></div>}
     </Section>
     <Capabilities values={machine.capabilities} />
     </details>
@@ -382,17 +386,17 @@ function Execs({ machine, actions, revision, initialExec }: Context & { initialE
     }, { revision: machine.revision }))
   })
   return <>
-    <Section title={t("Native sessions", "终端会话")} actions={<><button onClick={run}>{t("Run command", "运行命令")}</button><Button size="sm" onClick={() => { location.hash = terminalHref(machine.machine_id) }}>{t("Open terminal", "打开终端")}</Button></>}>
+    <Section title={t("Native sessions", "终端会话")} actions={<><Button size="sm" variant="outline" onClick={run}>{t("Run command", "运行命令")}</Button><Button size="sm" onClick={() => { location.hash = terminalHref(machine.machine_id) }}>{t("Open terminal", "打开终端")}</Button></>}>
       <Callout error={sessions.error} />
       {(sessions.data?.items ?? []).length === 0 ? <p className="empty">{sessions.error ? "" : sessions.data ? t("No sessions yet.", "暂无会话。") : t("Loading sessions…", "正在加载会话…")}</p> : <div className="rows">
-        {sessions.data?.items.map((exec, index) => <div className="row" key={exec.exec_id}>
-          <strong>{t("Session", "会话")} {index + 1}</strong><State value={exec.state} /><span>{exec.exit_code == null ? "" : t(`Exit ${exec.exit_code}`, `退出码 ${exec.exit_code}`)}</span>
+        {sessions.data?.items.map((exec, index) => <div className="row session-row" key={exec.exec_id}>
+          <strong>{t("Session", "会话")} {index + 1}</strong><State value={exec.state} />{exec.exit_code != null && <span>{t(`Exit ${exec.exit_code}`, `退出码 ${exec.exit_code}`)}</span>}
           {exec.source_device_id && <span>{t("Paired device", "已配对设备")}</span>}
-          <a href={terminalHref(machine.machine_id, exec.exec_id)}>{t("Attach", "连接")}</a>
-          <button className="quiet-danger" onClick={() => actions.dialog({
+          <div className="actions session-actions"><Button variant="outline" size="sm" asChild><a href={terminalHref(machine.machine_id, exec.exec_id)}>{t("Attach", "连接")}</a></Button>
+          <Button variant="ghostDestructive" size="sm" onClick={() => actions.dialog({
             title: t("Terminate session", "终止会话"), destructive: true,
             act: () => actions.mutate("execs/" + segment(exec.exec_id), {}, { method: "DELETE", revision: exec.revision })
-          })}>{t("Terminate", "终止")}</button>
+          })}>{t("Terminate", "终止")}</Button></div>
         </div>)}
       </div>}
     </Section>
@@ -488,6 +492,7 @@ function readiness(service?: Service) {
 }
 
 export function ServiceStatus({ item, machine }: { item: Service; machine?: Machine }) {
+  const advanced = useAdvancedMode()
   const observation = currentServiceObservation(item, machine)
   if (item.enabled === false) return <State value="disabled" />
   if (!observation) return <State value="unknown" />
@@ -496,7 +501,7 @@ export function ServiceStatus({ item, machine }: { item: Service; machine?: Mach
     <span>{label(observation.scope)} · {label(observation.stage)}</span>
     {observation.observed_at && <time dateTime={observation.observed_at}>{time(observation.observed_at)}</time>}
     {observation.reason_code && <span title={observation.reason_code}>{label(observation.reason_code.toLowerCase())}</span>}
-    {observation.operation_id && <a href={"#/operations/" + segment(observation.operation_id)}>{t("View operation", "查看操作")}</a>}
+    {advanced && observation.operation_id && <a href={"#/operations/" + segment(observation.operation_id)}>{t("View operation", "查看操作")}</a>}
   </div>
 }
 
@@ -567,7 +572,7 @@ export function Services({ machine, actions, revision, openWeb }: Context & { op
         : `sandboxctl port-forward ${item.service_id} --local-port 8080`
       return <div className={styles.port} key={item.service_id}>
         <span className={styles.portIcon}><Globe2 size={16} /></span>
-        <div className={styles.portInfo}><div><strong>{item.public_host && !hasOpaqueID(item.public_host) ? item.public_host : item.name}</strong><code>{item.protocol}</code></div>
+        <div className={styles.portInfo}><div><strong>{item.public_host && !hasOpaqueID(item.public_host) ? item.public_host : item.name}</strong><code className="state">{item.protocol}</code></div>
           <p>{item.name}{" "}{t("· Forwards to guest port", "· 转发到客户机端口")}{" "}{item.guest_port}</p>
           <ServiceStatus item={item} machine={machine} />
         </div>
@@ -835,6 +840,7 @@ function activityBlocker(blocker: string) {
 }
 
 function Activity({ machine, actions, revision, policyOnly = false }: Context & { policyOnly?: boolean }) {
+  const advanced = useAdvancedMode()
   const policy = machine.lifecycle_policy
   const blockers = policy?.effective_blockers ?? policy?.worker?.blockers ?? machine.blocked_reasons
   const base = machinePath(machine.machine_id)
@@ -864,7 +870,7 @@ function Activity({ machine, actions, revision, policyOnly = false }: Context & 
       <div className={styles.policyStatus}>
         <State value={policy.effective_status ?? "unknown"} />
         <span>{policy.source === "default" ? t("Inherited from platform defaults", "继承平台默认设置") : policy.source === "override" ? t("Machine override", "机器自定义策略") : label(policy.source)}</span>
-        {policy.operation_id && <a href={"#/operations/" + segment(policy.operation_id)}>{t("View policy operation", "查看策略操作")}</a>}
+        {advanced && policy.operation_id && <a href={"#/operations/" + segment(policy.operation_id)}>{t("View policy operation", "查看策略操作")}</a>}
       </div>
       {policy.desired_revision !== policy.applied_revision && <p className={styles.note}>{t("The requested policy is revision", "请求的策略版本：")}{" "}{policy.desired_revision}{t(". The active policy is revision", "，当前生效版本：")}{" "}{policy.applied_revision}.</p>}
       <Details value={{ source: policy.source, default_revision: policy.default_revision, desired_revision: policy.desired_revision,

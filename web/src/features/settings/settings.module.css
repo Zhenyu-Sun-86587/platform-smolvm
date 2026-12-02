@@ -123,7 +123,7 @@
   padding: 18px;
   min-height: 154px;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--card);
   color: var(--foreground);
   text-align: left;
@@ -281,3 +281,26 @@
 @media (max-width: 760px) {
   .operationRow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+button.modeSwitch {
+  display: inline-flex; align-items: center; width: 36px; height: 22px; min-height: 22px;
+  padding: 2px; border: 1px solid var(--input); border-radius: 9999px; background: var(--muted);
+}
+button.modeSwitch span { width: 16px; height: 16px; border-radius: 50%; background: var(--muted-foreground); }
+button.modeSwitch[aria-checked="true"] { justify-content: flex-end; background: var(--primary); }
+button.modeSwitch[aria-checked="true"] span { background: var(--primary-foreground); }
+.ratioForm { display: grid; gap: 16px; }
+.ratioFields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 20px; }
+.ratioFields small { font-variant-numeric: tabular-nums; }
+.multiplier { position: relative; }
+.multiplier input { width: 100%; padding-right: 40px; font-variant-numeric: tabular-nums; }
+.multiplier > span { position: absolute; top: 50%; right: 12px; transform: translateY(-50%); color: var(--muted-foreground); pointer-events: none; }
+
+.poolProfiles { display: grid; gap: 12px; border-top: 1px solid var(--border); padding-top: 16px; }
+.poolProfiles header, .poolProfiles li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.poolProfiles h3 { margin: 0; font-size: 14px; font-weight: 600; scroll-margin-top: 64px; }
+.poolProfiles p, .poolProfiles small { color: var(--muted-foreground); font-size: 12px; }
+.poolProfiles ul { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.poolProfiles li + li { border-top: 1px solid var(--border); padding-top: 8px; }
+.poolProfiles li strong, .poolProfiles li small { display: block; }
+.poolProfiles small { margin-top: 4px; font-variant-numeric: tabular-nums; }

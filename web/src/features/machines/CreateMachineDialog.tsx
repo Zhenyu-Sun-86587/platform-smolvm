@@ -1,3 +1,4 @@
+import { useAdvancedMode } from "../../advanced-mode"
 import { t } from "../../i18n"
 import { friendlyText, hasOpaqueID, runtimeOptionLabel } from "../../display"
 import { useEffect, useRef, useState } from "react"
@@ -39,6 +40,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   machines?: Machine[]
   close: () => void
 }) {
+  const advanced = useAdvancedMode()
   const reference = ["03", "36", "43"].includes(fixtureScene ?? "")
   const preview = reference || fixtureScene === "create-suggesting"
   const presets = presetCPUs.map(cpu => ({ cpu, memory: cpu * (preview ? 4096 : 1024) }))
@@ -163,7 +165,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
       const mode = networkModes.find(item => item.value === networkMode)?.value
       if (network || mode) body.network = { network_id: network || undefined, mode }
       if (growth && growthSupported) body.live_compute_growth = true
-      if (coldStart && start) body.cold_start = true
+      if (advanced && coldStart && start) body.cold_start = true
       if (effectiveMemoryProfile) body.memory_fork_profile = effectiveMemoryProfile
     } else {
       body.resources = { cpu_count: cpu, memory_mib: memory, storage_gib: storage, overlay_gib: overlay }
@@ -213,14 +215,14 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
           ? t("Creation needs attention.", "创建过程需要处理。")
           : t("Creation accepted. Waiting for the operation to finish.", "创建请求已受理，正在等待操作完成。")}</p>
       {current.effect !== "none" && current.effect !== "applied" && <p>{t("Effect", "影响")} {label(current.effect)}</p>}
-      {launchPath === "warm_pool"
+      {advanced && (launchPath === "warm_pool"
         ? <p>{t("Launch path ·", "启动方式 ·")} <strong>{t("Instant start (warm pool)", "快速启动（预热池）")}</strong></p>
-        : current.state === "succeeded" && start && system && <p>{t("Launch path · Cold boot", "启动方式 · 冷启动")}</p>}
+        : current.state === "succeeded" && start && system && <p>{t("Launch path · Cold boot", "启动方式 · 冷启动")}</p>)}
       {machine.data?.memory_fork_profile && <p>{t("Memory engine ·", "内存引擎 ·")} {memoryForkProfileLabel(machine.data.memory_fork_profile)}</p>}
       {current.error && <div role="alert"><p>{friendlyText(current.error.message ?? current.error.code)}</p>{current.error.retry && <p>{t("Retry", "重试")} {label(current.error.retry)}</p>}</div>}
       <Callout error={observation.error} /><Callout error={machine.error} />
       <div className={styles.createLinks}>
-        <a href={"#/operations/" + segment(current.operation_id)}>{t("View operation", "查看操作")}</a>
+        {advanced && <a href={"#/operations/" + segment(current.operation_id)}>{t("View operation", "查看操作")}</a>}
         {machine.data && <a href={"#/machines/" + segment(machine.data.machine_id)}>{ready ? t("Open machine", "打开机器") : t("View machine", "查看机器")}</a>}
         {current.state === "failed" && current.effect === "none" && <Button variant="secondary" onClick={() => { setRetry(undefined); setIssue(undefined); setReceipt(undefined) }}>{t("Edit request", "编辑请求")}</Button>}
       </div>
@@ -288,7 +290,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
                 </select>
                 <small id="kernel-cow-launch-reason">{kernelCowBlock ? friendlyText(kernelCowBlock) : t("Automatically uses Kernel CoW on supported Workers for faster live forks.", "在支持的工作节点上自动使用内核写时复制，加快在线派生。")}</small>
               </label>
-              {start && <label className={styles.checkbox}><input type="checkbox" checked={coldStart} onChange={event => setColdStart(event.target.checked)} />
+              {advanced && start && <label className={styles.checkbox}><input type="checkbox" checked={coldStart} onChange={event => setColdStart(event.target.checked)} />
                 <span>{t("Force cold boot", "强制冷启动")}<small>{t("Skip the instant-start warm pool and boot a fresh VM from scratch.", "跳过预热池，从头启动新的虚拟机。")}</small></span>
               </label>}
               {Boolean(availableNetworks.length) && <>
@@ -319,7 +321,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
           </fieldset>
         </details>
       </div>}
-      {uncertain && <p>{t("Check the original request to recover its receipt.", "核对原请求以获取操作回执。")}{operationID && <> <a href={"#/operations/" + segment(operationID)}>{t("View operation", "查看操作")}</a></>}
+      {uncertain && <p>{t("Check the original request to recover its receipt.", "核对原请求以获取操作回执。")}{advanced && operationID && <> <a href={"#/operations/" + segment(operationID)}>{t("View operation", "查看操作")}</a></>}
       </p>}
       {!preview && <><Callout error={templates.error} /><Callout error={profiles.error} /><Callout error={networks.error} /></>}
       <Callout error={issue} />

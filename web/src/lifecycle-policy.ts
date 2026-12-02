@@ -3,12 +3,15 @@ import type { LifecyclePolicy, LifecyclePolicyPatch } from "../../sdk/typescript
 import type { Field } from "./common"
 import { num, str } from "./common"
 
-export function policyFields(p: LifecyclePolicy): Field[] {
-  return [
+export function policyFields(p: LifecyclePolicy, advanced = true): Field[] {
+  const sleep: Field[] = [
     { name: "auto_standby", label: t("Enable automatic standby", "启用自动待机"), type: "checkbox", value: p.auto_standby },
     { name: "standby_after_seconds", label: t("Standby after idle seconds", "进入待机前的空闲时间（秒）"), type: "number", min: 0, required: true, value: p.standby_after_seconds },
     { name: "auto_hibernate", label: t("Enable automatic hibernation", "启用自动休眠"), type: "checkbox", value: p.auto_hibernate },
     { name: "hibernate_after_seconds", label: t("Hibernate after idle seconds", "进入休眠前的空闲时间（秒）"), type: "number", min: 0, required: true, value: p.hibernate_after_seconds },
+  ]
+  if (!advanced) return sleep
+  return [...sleep,
     { name: "keep_running", label: t("Keep running", "保持运行"), type: "checkbox", value: p.keep_running },
     { name: "reclaim_priority", label: t("Reclaim priority (0 is reclaimed first, 100 last)", "回收优先级（0 最先，100 最后）"), type: "number", min: 0, max: 100, required: true, value: p.reclaim_priority },
     { name: "pressure_reclaim", label: t("Memory pressure", "内存压力"), value: p.pressure_reclaim,
@@ -22,10 +25,13 @@ export function policyFields(p: LifecyclePolicy): Field[] {
   ]
 }
 
-export function policyInput(form: FormData): LifecyclePolicyPatch {
-  return {
+export function policyInput(form: FormData, advanced = true): LifecyclePolicyPatch {
+  const sleep = {
     auto_standby: form.has("auto_standby"), standby_after_seconds: num(form, "standby_after_seconds"),
     auto_hibernate: form.has("auto_hibernate"), hibernate_after_seconds: num(form, "hibernate_after_seconds"),
+  }
+  if (!advanced) return sleep
+  return { ...sleep,
     keep_running: form.has("keep_running"), reclaim_priority: num(form, "reclaim_priority"),
     pressure_reclaim: str(form, "pressure_reclaim") === "idle_only" ? "idle_only" : "disabled",
     min_running_after_wake_seconds: num(form, "min_running_after_wake_seconds"), retry_backoff_seconds: num(form, "retry_backoff_seconds"),

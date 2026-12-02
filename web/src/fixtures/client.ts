@@ -49,7 +49,7 @@ const fixtureTemplate = {
 }
 const platform = { active_access_holds: 0, wake_waiters: 0, operations_by_state: {} }
 const emptyPaths = new Set([
-  "backups", "backups/policies", "client-certificates", "operations", "restores", "snapshots", "ssh-keys", "tokens", "volumes",
+  "backups", "backups/policies", "client-certificates", "operations", "restores", "snapshots", "ssh-keys", "tokens", "volumes", "warm-pool", "workers",
 ])
 const emptyMachinePaths = new Set([
   "backups", "dependencies", "desktop-sessions", "execs", "leases", "snapshots", "tasks", "volume-attachments",
@@ -211,7 +211,12 @@ export class FixtureClient extends Client {
     if (key === "templates") return page([fixtureTemplate])
     if (key === "runtime-profiles") return page([profile])
     if (key === "networks") return page([network])
-    if (key === "system/settings") return json({ revision: 1, default_idle_seconds: 1800, default_boot_mode: "system", default_network_mode: "native" })
+    if (key === "system/settings") return json({ revision: 1, default_idle_seconds: 1800, default_boot_mode: "system", default_network_mode: "native",
+      default_lifecycle_revision: 1, default_lifecycle_policy: {
+        auto_standby: true, standby_after_seconds: 300, auto_hibernate: true, hibernate_after_seconds: 1800,
+        keep_running: false, reclaim_priority: 50, pressure_reclaim: "idle_only", min_running_after_wake_seconds: 60,
+        retry_backoff_seconds: 30, wake_conditions: { api_access: true, service_access: true },
+      } })
     if (key === "system/diagnostics") return json({ runtime_ready: true })
     if (key === "system/metrics") return json({
       availability: "unavailable", source: "worker", scope: "worker", platform,

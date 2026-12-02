@@ -3,7 +3,7 @@
 .header > div:first-child, .actions { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }
 .header h2 { font-size: 13px; font-weight: 500; margin: 0; }
 .header p { margin: 0; color: var(--muted-foreground, #a1a1aa); font-size: 12px; }
-.header .actions button { min-height: 36px; padding-inline: 12px; font-weight: 400; }
+.header .actions button { min-height: 32px; padding-inline: 12px; font-weight: 400; }
 .browser { border: 1px solid var(--border, #3f3f46); border-radius: 6px; background: var(--card); overflow: hidden; min-width: 0; }
 .browser[data-dragging="true"] { border-color: var(--ring); }
 .tableScroll { min-height: 326px; max-height: min(56vh, 505px); overflow: auto; }

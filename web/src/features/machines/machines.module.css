@@ -18,7 +18,7 @@
 }
 
 .scopes button {
-  min-height: 36px;
+  min-height: 32px;
   border: 0;
   border-radius: 0;
   background: none;
@@ -46,14 +46,17 @@
   justify-content: center;
   gap: 9px;
   position: relative;
-  min-width: 34px;
-  min-height: 34px;
+  width: 32px;
+  min-width: 32px;
+  min-height: 32px;
   background: var(--popover);
   border: 1px solid var(--border);
-  border-radius: 7px;
-  padding: 0 9px;
+  border-radius: 6px;
+  padding: 0;
   color: var(--muted-foreground);
 }
+
+.filterButton:has(span) { width: auto; gap: 6px; padding: 0 12px; }
 
 .filterButton[data-filtered=true]::after {
   content: "";
@@ -103,13 +106,13 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 36px;
+  min-height: 32px;
   width: min(100%, 345px);
   margin: 0 0 12px auto;
   padding: 0 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--input);
+  border-radius: 6px;
+  background: var(--surface-input);
 }
 
 .search input, .search button {
@@ -160,7 +163,7 @@
   box-shadow: var(--card-shadow);
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 10px;
   transition: border-color .2s, background .2s;
 }
 
@@ -188,7 +191,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  border-radius: 12px;
+  border-radius: 10px;
 }
 
 .machineLink:focus-visible::after {
@@ -237,17 +240,9 @@
   flex: none;
 }
 
-.tag, .powerBadge {
-  border-radius: 4px;
-  padding: 3px 5px;
-  font-size: 9px;
-  line-height: 1;
-  text-transform: uppercase;
-}
-
 .tag {
   border: 1px solid var(--border);
-  background: var(--input);
+  background: var(--muted);
   color: var(--muted-foreground);
 }
 
@@ -295,7 +290,7 @@
 .skeleton {
   min-height: 74px;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--card);
   animation: loading 1.5s ease-in-out infinite alternate;
 }
@@ -335,14 +330,14 @@
   width: 100%;
   min-width: 0;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--input);
+  border-radius: 6px;
+  background: var(--surface-input);
   color: var(--foreground);
 }
 
 .field :is(input, select, textarea) {
   padding: 8px 11px;
-  min-height: 36px;
+  min-height: 32px;
 }
 
 .field input, .field textarea {
@@ -495,7 +490,7 @@
   .mobileScopes { display: block; }
   .scopes { display: none; }
   .filters { margin-left: 0; }
-  .filterButton { width: auto; min-width: 36px; min-height: 36px; }
+  .filterButton { width: auto; min-width: 36px; min-height: 32px; }
   .machineCard {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
