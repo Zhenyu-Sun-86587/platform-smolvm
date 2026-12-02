@@ -856,9 +856,9 @@ export class Client {
         const { value, done } = await reader.read()
         if (done) return
         pending += value
-        if (pending.length > (1 << 20)) throw new Error("Platform event line exceeds 1 MiB")
         let newline = pending.indexOf("\n")
         while (newline >= 0) {
+          if (newline > (1 << 20)) throw new Error("Platform event line exceeds 1 MiB")
           const line = pending.slice(0, newline).replace(/\r$/, "")
           pending = pending.slice(newline + 1)
           if (!line) {
@@ -883,6 +883,7 @@ export class Client {
           }
           newline = pending.indexOf("\n")
         }
+        if (pending.length > (1 << 20)) throw new Error("Platform event line exceeds 1 MiB")
       }
     } finally {
       await reader.cancel().catch(() => {})
