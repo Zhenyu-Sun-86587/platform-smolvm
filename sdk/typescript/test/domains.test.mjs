@@ -74,7 +74,7 @@ for (const Client of [BrowserClient, NodeClient]) {
     } })
     t.after(() => client.close())
 
-    assert.match(client.machines.suggestName(), /^(amber|bright|calm|clear|quiet|silver)-(cedar|cloud|field|lake|pine|river)-[a-z0-9]{1,4}$/)
+    assert.match(client.machines.suggestName(), /^[a-z]+-[a-z]+$/)
     assert.deepEqual((await client.regions.list()).route_domains, [])
     assert.equal((await client.account.usage()).scope, "worker")
     assert.equal((await client.machines.usage("vm_fixture")).availability, "unavailable")

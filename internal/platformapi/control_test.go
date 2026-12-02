@@ -1,0 +1,112 @@
+package platformapi
+
+import (
+	"context"
+	"net/http"
+	"testing"
+	"time"
+
+	"sandbox-platform/internal/lifecycle"
+	"sandbox-platform/internal/placement"
+	"sandbox-platform/internal/registry"
+	rt "sandbox-platform/internal/runtime"
+)
+
+type controlTestRuntime struct {
+	rt.Adapter
+	rt.NativeLauncher
+	readyErr error
+	version  string
+}
+
+func (r *controlTestRuntime) Health(context.Context) (rt.Health, error) {
+	return rt.Health{Status: "ok", Version: r.version}, nil
+}
+
+func (r *controlTestRuntime) Ready(context.Context) error { return r.readyErr }
+
+func (r *controlTestRuntime) RuntimeStatus(ctx context.Context) (rt.Health, map[string]rt.Capability, error) {
+	supported := rt.Capability{Supported: true, Status: "supported", ContractVersion: 1}
+	health, _ := r.Health(ctx)
+	return health, map[string]rt.Capability{
+		rt.SystemBootCapability: supported, "state.checkpoint": supported,
+	}, r.readyErr
+}
+
+func TestControlSystemOnly(t *testing.T) {
+	worker := &controlTestRuntime{version: "system-3.2"}
+	f := newM12StorageFixture(t, worker)
+	read := func(maintenance, ready bool) {
+		t.Helper()
+		var result struct {
+			Ready        bool                     `json:"runtime_ready"`
+			Version      string                   `json:"runtime_version"`
+			Maintenance  bool                     `json:"maintenance"`
+			Capabilities map[string]rt.Capability `json:"capabilities"`
+		}
+		f.request("GET", "/v1/control", "", "", f.readToken, 0, http.StatusOK, &result)
+		if result.Ready != ready || result.Maintenance != maintenance ||
+			result.Capabilities[rt.SystemBootCapability].Supported != ready ||
+			result.Capabilities["state.checkpoint"].Supported != ready ||
+			(ready && result.Version != "system-3.2") {
+			t.Fatalf("unexpected control response: %+v", result)
+		}
+	}
+	read(false, true)
+	route := rt.BundleRoute{InstanceID: "m12-serve", BundleID: "m12-bundle"}
+	official := &controlTestRuntime{version: "legacy", readyErr: rt.ErrUnavailable}
+	f.Engine = lifecycle.New(f.DB, rt.NewResolver(official, map[rt.BundleRoute]rt.Adapter{route: worker}), f.Config)
+	f.controlRuntimeCache.expires = time.Time{}
+	read(false, true)
+	worker.readyErr = rt.ErrUnavailable
+	f.controlRuntimeCache.expires = time.Time{}
+	read(false, false)
+	if _, err := f.DB.SetMaintenance(t.Context(), true, "operator requested"); err != nil {
+		t.Fatal(err)
+	}
+	read(true, false)
+	worker.readyErr = nil
+	f.controlRuntimeCache.expires = time.Time{}
+	read(true, true)
+}
+
+func TestControlRemoteWorkerSample(t *testing.T) {
+	ctx := t.Context()
+	f := newM12StorageFixture(t)
+	route := rt.BundleRoute{InstanceID: "remote-system", WorkerID: "worker-b", LocalInstanceID: "remote-serve", BundleID: "worker-bundle"}
+	// No live RPC methods: the authenticated Worker sample must suffice.
+	f.Engine = lifecycle.New(f.DB, rt.NewResolver(nil, map[rt.BundleRoute]rt.Adapter{route: &placementAPIRuntime{}}), f.Config)
+	if err := f.DB.RegisterWorker(ctx, registry.Worker{ID: route.WorkerID, Name: "worker-b"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.DB.EnrollWorker(ctx, registry.WorkerEnrollment{WorkerID: route.WorkerID, Generation: 1,
+		Authority: f.epoch, CertificateFingerprint: "worker-pin"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.DB.RegisterRuntime(ctx, route, "/test/worker", []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	sample := placement.Sample{WorkerID: route.WorkerID, ControlEpoch: f.epoch, EnrollmentGeneration: 1, Sequence: 1,
+		Source: placement.SourceWorkerBudget, QueryNonce: "nonce", Reconciled: true,
+		Session:  placement.Session{HostBootID: "boot", BrokerSessionID: "broker", NodeSessionID: "node"},
+		Pressure: &placement.Pressure{AvailableMemoryMiB: 2048, DiskFreeBytes: 8 << 30},
+		Budget:   placement.Budget{Capacity: placement.Resources{VCPUs: 2, MemoryMiB: 2048, StorageBytes: 8 << 30}},
+		Profiles: []placement.RuntimeProfile{{RuntimeInstanceID: route.InstanceID, LocalInstanceID: route.LocalInstanceID, BundleID: route.BundleID,
+			RuntimeProcessID: "process", Ready: true, Architecture: "x86_64", Hypervisor: "kvm", RuntimeVersion: "serve-4",
+			Capabilities: []string{"state.restore"}}}}
+	if err := f.DB.RecordWorkerSample(ctx, sample, placement.Query{Nonce: sample.QueryNonce, StartedAt: time.Now(), CompletedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	status, err := f.observeRuntimeStatus(ctx)
+	if err != nil || !status.Ready || status.Health.Version != "serve-4" ||
+		!status.Capabilities["state.restore"].Supported || status.Capabilities[rt.SystemBootCapability].Supported {
+		t.Fatalf("fresh remote status = %+v, %v", status, err)
+	}
+	if _, err := f.DB.DB().ExecContext(ctx, "UPDATE worker_samples SET oldest_sample_at=0 WHERE worker_id=?", route.WorkerID); err != nil {
+		t.Fatal(err)
+	}
+	status, err = f.observeRuntimeStatus(ctx)
+	if err != nil || status.Ready || status.Capabilities["state.restore"].Supported {
+		t.Fatalf("stale remote status = %+v, %v", status, err)
+	}
+}

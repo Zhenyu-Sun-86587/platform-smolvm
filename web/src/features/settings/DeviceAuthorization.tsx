@@ -1,3 +1,4 @@
+import { t } from "../../i18n"
 import { useEffect, useState } from "react"
 import { api } from "../../api"
 import { Callout } from "../../common"
@@ -53,23 +54,23 @@ export function DeviceAuthorization({ id, code }: { id: string; code: string }) 
 
   return <main className="login"><section>
     <Brand />
-    <h1>Authorize device</h1>
+    <h1>{t("Authorize device")}</h1>
     <Callout error={error} />
-    {!request && !error && <p role="status">Loading device request…</p>}
+    {!request && !error && <p role="status">{t("Loading device request…")}</p>}
     {request?.state === "pending" && <>
-      <p>Approve only if the client you just used shows the same code. This device will have full owner API access.</p>
+      <p>{t("Approve only if the client you just used shows the same code. This device will have full owner API access.")}</p>
       <dl>
-        <dt>Device</dt><dd>{request.label}</dd>
-        <dt>Client</dt><dd>{request.platform} · {request.client_version}</dd>
-        <dt>Platform URL</dt><dd>{location.origin}</dd>
-        <dt>Confirmation code</dt><dd><strong>{code}</strong></dd>
+        <dt>{t("Device")}</dt><dd>{request.label}</dd>
+        <dt>{t("Client")}</dt><dd>{request.platform} · {request.client_version}</dd>
+        <dt>{t("Platform URL")}</dt><dd>{location.origin}</dd>
+        <dt>{t("Confirmation code")}</dt><dd><strong>{code}</strong></dd>
       </dl>
       <div className="toolbar">
-        <button type="button" disabled={busy} onClick={() => void decide("denied")}>Deny</button>
-        <button type="button" className="primary" disabled={busy} onClick={() => void decide("approved")}>Approve device</button>
+        <button type="button" disabled={busy} onClick={() => void decide("denied")}>{t("Deny")}</button>
+        <button type="button" className="primary" disabled={busy} onClick={() => void decide("approved")}>{t("Approve device")}</button>
       </div>
     </>}
-    {request && request.state !== "pending" && <p role="status">{descriptions[request.state]}</p>}
-    <a href="#/dashboard">Return to console</a>
+    {request && request.state !== "pending" && <p role="status">{t(descriptions[request.state])}</p>}
+    <a href="#/dashboard">{t("Return to console")}</a>
   </section></main>
 }

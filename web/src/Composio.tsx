@@ -1,3 +1,4 @@
+import { t } from "./i18n"
 import { ExternalLink, Link2, Plus, RefreshCw } from "lucide-react"
 import { useEffect, useState } from "react"
 import { ComposioResource } from "../../sdk/typescript/src/composio"
@@ -9,17 +10,17 @@ import type { Actions } from "./main"
 import { Button, PageHeader, Skeleton } from "./ui"
 
 const composio = new ComposioResource(api)
-const statuses: Record<ComposioConnection["status"], string> = {
-  active: "Authorized",
-  pending: "Awaiting authorization",
-  expired: "Expired",
-  canceled: "Canceled",
-  failed: "Authorization failed",
-  unknown: "Outcome unknown",
+const statuses: Record<ComposioConnection["status"], [string, string]> = {
+  active: ["Authorized", "已授权"],
+  pending: ["Awaiting authorization", "等待授权"],
+  expired: ["Expired", "已过期"],
+  canceled: ["Canceled", "已取消"],
+  failed: ["Authorization failed", "授权失败"],
+  unknown: ["Outcome unknown", "结果未知"],
 }
 
 const connectionStatus = (connection: ComposioConnection) =>
-  connection.cancellation_pending ? "Canceled on platform · provider cleanup pending" : statuses[connection.status]
+  connection.cancellation_pending ? t("Canceled on platform · provider cleanup pending", "平台已取消，等待服务商清理") : t(...statuses[connection.status])
 
 function authorizationURL(target?: string) {
   if (!target) return
@@ -68,12 +69,12 @@ export function ComposioPage({ actions, revision, machines }: { actions: Actions
   }, [pendingIDs])
 
   const start = (expired?: ComposioConnection) => actions.dialog({
-    title: expired ? `Authorize ${expired.toolkit} again` : "Connect an app",
-    description: expired ? "Give the new connection an alias, then select it for any machines that should use it." : undefined,
-    submit: "Start authorization",
+    title: expired ? t(`Authorize ${expired.toolkit} again`, `重新授权 ${expired.toolkit}`) : t("Connect an app", "连接应用"),
+    description: expired ? t("Give the new connection an alias, then select it for any machines that should use it.", "为新连接设置别名，再将它绑定到需要使用的机器。") : undefined,
+    submit: t("Start authorization", "开始授权"),
     fields: [
-      { name: "toolkit", label: "Toolkit", value: expired?.toolkit, required: true },
-      { name: "alias", label: "Account alias", required: true },
+      { name: "toolkit", label: t("Toolkit", "工具包"), value: expired?.toolkit, required: true },
+      { name: "alias", label: t("Account alias", "账户别名"), required: true },
     ],
     act: async form => {
       const value = await actions.tracked(intent =>
@@ -99,8 +100,8 @@ export function ComposioPage({ actions, revision, machines }: { actions: Actions
   }
 
   const cancel = (connection: ComposioConnection) => actions.dialog({
-    title: `Cancel authorization for ${connection.alias}?`,
-    submit: "Cancel authorization",
+    title: t(`Cancel authorization for ${connection.alias}?`, `取消「${connection.alias}」的授权？`),
+    submit: t("Cancel authorization", "取消授权"),
     act: async () => {
       const value = await actions.tracked(intent => composio.cancelConnection(connection.id, { intent }))
       setNotice(value)
@@ -109,39 +110,43 @@ export function ComposioPage({ actions, revision, machines }: { actions: Actions
   })
 
   return <>
-    <PageHeader title="App connections" icon={<Link2 />}
-      actions={<Button onClick={() => start()}><Plus size={14} /> Connect an app</Button>} />
+    <PageHeader title={t("App connections", "应用连接")} icon={<Link2 />}
+      actions={<Button onClick={() => start()}><Plus size={14} /> {t("Connect an app", "连接应用")}</Button>} />
     <Callout error={error} />
     {notice && <div className="row" role="status"><strong>{notice.alias}</strong><span>{connectionStatus(notice)}</span>
       <AuthorizationLink connection={notice} />
     </div>}
-    <Section title="Your connections">
-      {!connections && !error && <Skeleton className="h-24" />}
-      {connections?.length === 0 && <p>No app connections yet.</p>}
-      <div className="rows">{connections?.map(connection => <div className="row" key={connection.id}>
-        <strong>{connection.alias}</strong><span>{connection.toolkit}</span><State value={connectionStatus(connection)} />
-        <AuthorizationLink connection={connection} />
-        <Button variant="secondary" onClick={() => refresh(connection)} disabled={refreshing !== undefined} aria-label={`Refresh ${connection.alias}`}>
-          <RefreshCw size={14} /> Refresh
-        </Button>
-        {connection.status === "pending" && <Button variant="secondary" onClick={() => cancel(connection)}>Cancel</Button>}
-        {(connection.status === "expired" || connection.status === "failed" || connection.status === "canceled") &&
-          <Button variant="secondary" onClick={() => start(connection)}>Authorize again</Button>}
+    <Section title={t("Your connections", "我的连接")}>
+      <div className="grid gap-3 p-4">
+        {!connections && !error && <Skeleton className="h-24" />}
+        {connections?.length === 0 && <p>{t("No app connections yet.", "暂无应用连接。")}</p>}
+        <div className="rows">{connections?.map(connection => <div className="row" key={connection.id}>
+          <strong>{connection.alias}</strong><span>{connection.toolkit}</span><State value={connectionStatus(connection)} />
+          <AuthorizationLink connection={connection} />
+          <Button variant="secondary" onClick={() => refresh(connection)} disabled={refreshing !== undefined} aria-label={t(`Refresh ${connection.alias}`, `刷新 ${connection.alias}`)}>
+            <RefreshCw size={14} /> {t("Refresh", "刷新")}
+          </Button>
+          {connection.status === "pending" && <Button variant="secondary" onClick={() => cancel(connection)}>{t("Cancel", "取消")}</Button>}
+          {(connection.status === "expired" || connection.status === "failed" || connection.status === "canceled") &&
+            <Button variant="secondary" onClick={() => start(connection)}>{t("Authorize again", "重新授权")}</Button>}
       </div>)}</div>
+      </div>
     </Section>
-    <Section title="Machine bindings">
-      <label className="field"><span>Machine</span><select value={machine} onChange={event => setMachine(event.target.value)}>
-        <option value="">Select a machine</option>
-        {machines?.map(item => <option key={item.machine_id} value={item.machine_id}>{item.name}</option>)}
-      </select></label>
-      {machine && <MachineBindings key={machine} machine={machine} connections={connections ?? []} actions={actions} revision={revision} />}
+    <Section title={t("Machine bindings", "机器绑定")}>
+      <div className="grid gap-3 p-4">
+        <label className="field"><span>{t("Machine", "机器")}</span><select value={machine} onChange={event => setMachine(event.target.value)}>
+          <option value="">{t("Select a machine", "选择机器")}</option>
+          {machines?.map(item => <option key={item.machine_id} value={item.machine_id}>{item.name}</option>)}
+        </select></label>
+        {machine && <MachineBindings key={machine} machine={machine} connections={connections ?? []} actions={actions} revision={revision} />}
+      </div>
     </Section>
   </>
 }
 
 function AuthorizationLink({ connection }: { connection: ComposioConnection }) {
   const href = connection.status === "pending" ? authorizationURL(connection.redirect_url) : undefined
-  return href && <a href={href} target="_blank" rel="noopener noreferrer">Authorize <ExternalLink size={14} /></a>
+  return href && <a href={href} target="_blank" rel="noopener noreferrer">{t("Authorize", "授权")} <ExternalLink size={14} /></a>
 }
 
 function MachineBindings({ machine, connections, actions, revision }: {
@@ -164,13 +169,13 @@ function MachineBindings({ machine, connections, actions, revision }: {
   const bind = (toolkit?: string) => {
     const choices = active.filter(item => !toolkit || item.toolkit === toolkit)
     actions.dialog({
-      title: toolkit ? `Select a ${toolkit} connection` : "Bind an app connection",
-      submit: "Save binding",
-      fields: [{ name: "connection", label: "Connection", required: true,
+      title: toolkit ? t(`Select a ${toolkit} connection`, `选择 ${toolkit} 连接`) : t("Bind an app connection", "绑定应用连接"),
+      submit: t("Save binding", "保存绑定"),
+      fields: [{ name: "connection", label: t("Connection", "连接"), required: true,
         options: choices.map(item => ({ value: item.id, label: `${item.alias} · ${item.toolkit}` })) }],
       act: async form => {
         const chosen = choices.find(item => item.id === str(form, "connection"))
-        if (!chosen) throw new Error("Select a connection")
+        if (!chosen) throw new Error(t("Select a connection", "请选择连接"))
         await actions.tracked(intent => composio.bind(machine, chosen.toolkit, chosen.id, { intent }))
         actions.refresh()
       },
@@ -180,17 +185,17 @@ function MachineBindings({ machine, connections, actions, revision }: {
   return <>
     <Callout error={error} />
     {!bindings && !error && <Skeleton className="h-24" />}
-    {bindings?.length === 0 && <p>No app connections are bound to this machine.</p>}
+    {bindings?.length === 0 && <p>{t("No app connections are bound to this machine.", "这台机器尚未绑定应用连接。")}</p>}
     <div className="rows">{bindings?.map(item => {
       const connection = connections.find(value => value.id === item.connection_id)
       const status = connection?.status ?? item.status
       return <div className="row" key={item.toolkit}>
         <strong>{item.toolkit}</strong><span>{connection?.alias ?? item.alias ?? item.connection_id}</span>
-        <State value={status ? statuses[status] : "Bound"} />
+        <State value={status ? t(...statuses[status]) : t("Bound", "已绑定")} />
         <Button variant="secondary" disabled={!active.some(value => value.toolkit === item.toolkit)}
-          onClick={() => bind(item.toolkit)}>Change account</Button>
+          onClick={() => bind(item.toolkit)}>{t("Change account", "切换账户")}</Button>
       </div>
     })}</div>
-    <Button variant="secondary" disabled={!bindings || active.length === 0} onClick={() => bind()}>Bind an app</Button>
+    <Button variant="secondary" disabled={!bindings || active.length === 0} onClick={() => bind()}>{t("Bind an app", "绑定应用")}</Button>
   </>
 }

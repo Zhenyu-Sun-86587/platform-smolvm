@@ -1,3 +1,4 @@
+import { t } from "../../i18n"
 import { useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { CircleHelp, RefreshCw } from "lucide-react"
@@ -25,15 +26,16 @@ const supports = (profile: RuntimeProfile | undefined, key: string) =>
   profile?.capabilities[key]?.status === "supported" && profile.capabilities[key].supported
 
 function nameError(value: string) {
-  if (!value.trim()) return "Enter a machine name."
-  if (encoder.encode(value).length > 255) return "Use a name of at most 255 bytes."
-  if (value.includes("\0")) return "Remove the null character from the name."
+  if (!value.trim()) return t("Enter a machine name.", "请输入机器名称。")
+  if (encoder.encode(value).length > 255) return t("Use a name of at most 255 bytes.", "名称最多 255 字节。")
+  if (value.includes("\0")) return t("Remove the null character from the name.", "名称不能包含空字符。")
 }
 
-export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, close }: {
+export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, machines, close }: {
   actions: Actions
   defaultBoot?: BootMode
   revision: number
+  machines?: Machine[]
   close: () => void
 }) {
   const reference = ["03", "36", "43"].includes(fixtureScene ?? "")
@@ -73,8 +75,14 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, cl
     matchingNetworks.findIndex(item => item.network_id === network.network_id) === index)
 
   const [name, setName] = useState(() =>
-    fixtureScene === "36" ? "invalid name " + "x".repeat(250) : fixtureScene === "03" ? "amber-cedar" : preview ? "" : suggestMachineName()
+    fixtureScene === "36" ? "invalid name " + "x".repeat(250) : fixtureScene === "03" ? "amber-cedar" : preview ? "" : suggestMachineName(machines?.map(machine => machine.name))
   )
+  const autoName = useRef(!preview)
+  useEffect(() => {
+    if (autoName.current && machines?.some(machine => machine.name === name)) {
+      setName(suggestMachineName(machines.map(machine => machine.name)))
+    }
+  }, [machines, name])
   const [suggesting, setSuggesting] = useState(fixtureScene === "create-suggesting")
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => () => clearTimeout(timer.current), [])
@@ -102,10 +110,10 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, cl
         : undefined
   const launchCapability = automatic ? undefined : runtime?.capabilities?.["boot.kernel_cow_ram"]
   const kernelCowBlock = growth && growthSupported
-    ? "Turn off live CPU and RAM growth to use Kernel CoW."
+    ? t("Turn off live CPU and RAM growth to use Kernel CoW.", "使用内核写时复制前，请先关闭在线 CPU 和内存扩容。")
     : kernelCowSupported ? undefined
       : launchCapability?.message || launchCapability?.reason_code ||
-        (automatic ? "No Worker has reported Kernel CoW launch support." : "This Worker has not reported Kernel CoW launch support.")
+        (automatic ? t("No Worker has reported Kernel CoW launch support.", "尚无工作节点支持以内核写时复制模式启动。") : t("This Worker has not reported Kernel CoW launch support.", "此工作节点尚未报告对内核写时复制启动的支持。"))
   const [busy, setBusy] = useState(false)
   const inFlight = useRef(false)
   const [retry, setRetry] = useState<CreateMachine>()
@@ -130,9 +138,10 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, cl
   const uncertain = Boolean(retry)
 
   function suggest() {
+    autoName.current = true
     setSuggesting(true)
     clearTimeout(timer.current)
-    timer.current = setTimeout(() => { setName(suggestMachineName()); setSuggesting(false) }, 180)
+    timer.current = setTimeout(() => { setName(suggestMachineName([name, ...(machines ?? []).map(machine => machine.name)])); setSuggesting(false) }, 180)
   }
 
   function request(): CreateMachine | undefined {
@@ -186,131 +195,130 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, cl
     }
   }
 
-  return <Modal open onOpenChange={open => { if (!open && !busy) close() }} title="New machine" busy={busy} className={styles.createModal}
-    footer={current ? <Button variant="secondary" onClick={close}>Done</Button> : <>
-      <Button variant="ghost" onClick={close} disabled={busy}>Cancel</Button>
+  return <Modal open onOpenChange={open => { if (!open && !busy) close() }} title={t("New machine", "新建机器")} busy={busy} className={styles.createModal}
+    footer={current ? <Button variant="secondary" onClick={close}>{t("Done", "完成")}</Button> : <>
+      <Button variant="ghost" onClick={close} disabled={busy}>{t("Cancel", "取消")}</Button>
       <Button variant="primary" type="submit" form={formId} disabled={(!valid && !retry) || busy}>
-        {busy ? "Creating…" : uncertain ? "Check original request" : "Create"}
+        {busy ? t("Creating…", "正在创建…") : uncertain ? t("Check original request", "核对原请求") : t("Create", "创建")}
       </Button>
     </>}>
     {current ? <div className={styles.createForm} role="status">
       <StatusBadge value={current.state} />
       <p>{current.state === "succeeded"
-        ? ready ? "Machine created. Guest management is ready."
-          : machine.data ? `Machine created. Power is ${label(machinePowerState(machine.data)).toLowerCase()}.`
-            : "Machine created. Waiting for machine status."
+        ? ready ? t("Machine created. Guest management is ready.", "机器已创建，虚拟机管理服务已就绪。")
+          : machine.data ? t(`Machine created. Power is ${label(machinePowerState(machine.data)).toLowerCase()}.`, `机器已创建。电源状态：${label(machinePowerState(machine.data))}。`)
+            : t("Machine created. Waiting for machine status.", "机器已创建，正在获取机器状态。")
         : current.state === "failed" || current.state === "cancelled" || current.state === "recovery_required"
-          ? "Creation needs attention."
-          : "Creation accepted. Waiting for the operation to finish."}</p>
-      {current.effect !== "none" && current.effect !== "applied" && <p>Effect {label(current.effect)}</p>}
+          ? t("Creation needs attention.", "创建过程需要处理。")
+          : t("Creation accepted. Waiting for the operation to finish.", "创建请求已受理，正在等待操作完成。")}</p>
+      {current.effect !== "none" && current.effect !== "applied" && <p>{t("Effect", "影响")} {label(current.effect)}</p>}
       {launchPath === "warm_pool"
-        ? <p>Launch path · <strong>Instant start (warm pool)</strong></p>
-        : current.state === "succeeded" && start && system && <p>Launch path · Cold boot</p>}
-      {machine.data?.memory_fork_profile && <p>Memory engine · {memoryForkProfileLabel(machine.data.memory_fork_profile)}</p>}
-      {current.error && <div role="alert"><p>{current.error.message ?? current.error.code}</p>{current.error.retry && <p>Retry {label(current.error.retry)}</p>}</div>}
+        ? <p>{t("Launch path ·", "启动方式 ·")} <strong>{t("Instant start (warm pool)", "快速启动（预热池）")}</strong></p>
+        : current.state === "succeeded" && start && system && <p>{t("Launch path · Cold boot", "启动方式 · 冷启动")}</p>}
+      {machine.data?.memory_fork_profile && <p>{t("Memory engine ·", "内存引擎 ·")} {memoryForkProfileLabel(machine.data.memory_fork_profile)}</p>}
+      {current.error && <div role="alert"><p>{current.error.message ?? current.error.code}</p>{current.error.retry && <p>{t("Retry", "重试")} {label(current.error.retry)}</p>}</div>}
       <Callout error={observation.error} /><Callout error={machine.error} />
       <div className={styles.createLinks}>
-        <a href={"#/operations/" + segment(current.operation_id)}>View operation</a>
-        {machine.data && <a href={"#/machines/" + segment(machine.data.machine_id)}>{ready ? "Open machine" : "View machine"}</a>}
-        {current.state === "failed" && current.effect === "none" && <Button variant="secondary" onClick={() => { setRetry(undefined); setIssue(undefined); setReceipt(undefined) }}>Edit request</Button>}
+        <a href={"#/operations/" + segment(current.operation_id)}>{t("View operation", "查看操作")}</a>
+        {machine.data && <a href={"#/machines/" + segment(machine.data.machine_id)}>{ready ? t("Open machine", "打开机器") : t("View machine", "查看机器")}</a>}
+        {current.state === "failed" && current.effect === "none" && <Button variant="secondary" onClick={() => { setRetry(undefined); setIssue(undefined); setReceipt(undefined) }}>{t("Edit request", "编辑请求")}</Button>}
       </div>
     </div> : <form id={formId} className={styles.createForm} onSubmit={submit}>
-      <label className={styles.field}><span>Name</span>
+      <label className={styles.field}><span>{t("Name", "名称")}</span>
         <div className={styles.nameField}>
           <input autoFocus value={name} placeholder="my-machine" autoComplete="off" aria-invalid={Boolean(name && nameIssue)}
             aria-describedby={name && nameIssue ? "machine-name-error" : undefined} disabled={busy || uncertain}
-            onChange={event => { clearTimeout(timer.current); setSuggesting(false); setName(event.target.value) }} />
-          <button type="button" aria-label="Suggest a name" title="Suggest a name" disabled={busy || uncertain || suggesting} onClick={suggest}>
+            onChange={event => { autoName.current = false; clearTimeout(timer.current); setSuggesting(false); setName(event.target.value) }} />
+          <button type="button" aria-label={t("Suggest a name", "随机命名")} title={t("Suggest a name", "随机命名")} disabled={busy || uncertain || suggesting} onClick={suggest}>
             <RefreshCw size={14} className={suggesting ? styles.spinning : undefined} />
           </button>
         </div>
         {name && nameIssue && <span className={styles.fieldError} id="machine-name-error">{nameIssue}</span>}
       </label>
 
-      {preview ? <label className={styles.field}><span className={styles.fieldCaption}>Region <CircleHelp size={12} aria-hidden="true" /></span>
-        <select value={region} disabled={busy || uncertain} onChange={event => setRegion(event.target.value)}><option value="fra">Frankfurt (fra)</option><option value="nyc">New York (nyc)</option></select>
-      </label> : <label className={styles.field}><span>Template</span>
-        <select aria-label="Template" value={selected?.id ?? ""} disabled={busy || uncertain} onChange={event => setTemplateID(event.target.value)}>
-          <option value="" disabled>{templates.items ? "Select a template" : "Loading templates…"}</option>
-          {choices.map(item => <option key={item.id} value={item.id} disabled={item.system && !systemRuntimes.length}>{item.name} · v{item.version}{item.system ? " · System" : ""}</option>)}
+      {preview ? <label className={styles.field}><span className={styles.fieldCaption}>{t("Region", "地区")} <CircleHelp size={12} aria-hidden="true" /></span>
+        <select value={region} disabled={busy || uncertain} onChange={event => setRegion(event.target.value)}><option value="fra">{t("Frankfurt (fra)", "法兰克福 (fra)")}</option><option value="nyc">{t("New York (nyc)", "纽约 (nyc)")}</option></select>
+      </label> : <label className={styles.field}><span>{t("Template", "模板")}</span>
+        <select aria-label={t("Template", "模板")} value={selected?.id ?? ""} disabled={busy || uncertain} onChange={event => setTemplateID(event.target.value)}>
+          <option value="" disabled>{templates.items ? t("Select a template", "选择模板") : t("Loading templates…", "正在加载模板…")}</option>
+          {choices.map(item => <option key={item.id} value={item.id} disabled={item.system && !systemRuntimes.length}>{item.name} · v{item.version}{item.system ? t(" · System", " · 系统虚拟机") : ""}</option>)}
         </select>
-        {templates.items && !templates.items.length && <small>Register a template in Settings to create a machine.</small>}
-        {anySystem && !systemRuntimes.length && profiles.items && <small>System templates require a verified runtime.</small>}
+        {templates.items && !templates.items.length && <small>{t("Register a template on the Templates page to create a machine.", "请先在模板页注册模板，再创建机器。")}</small>}
+        {anySystem && !systemRuntimes.length && profiles.items && <small>{t("System templates require a verified runtime.", "系统模板需要已验证的运行时。")}</small>}
       </label>}
 
       <fieldset className={styles.sizes} disabled={busy || uncertain}>
-        <legend>Size</legend>
+        <legend>{t("Size", "规格")}</legend>
         <div className={styles.sizeOptions}>{presets.map(preset => <button type="button" key={preset.cpu}
           aria-pressed={cpu === preset.cpu && memory === preset.memory} onClick={() => { setCPU(preset.cpu); setMemory(preset.memory) }}>
           <strong>{preset.cpu}</strong> vCPU · <strong>{preset.memory / 1024}</strong> GiB
         </button>)}</div>
-        <button type="button" className={styles.textButton} aria-expanded={custom} onClick={() => setCustom(!custom)}>Custom size</button>
+        <button type="button" className={styles.textButton} aria-expanded={custom} onClick={() => setCustom(!custom)}>{t("Custom size", "自定义规格")}</button>
         {!preview && !custom && !presets.some(preset => preset.cpu === cpu && preset.memory === memory) &&
-          <small>{cpu} vCPU · {memory} MiB selected</small>}
+          <small>{cpu} vCPU · {memory} {t("MiB selected", "MiB 已选")}</small>}
       </fieldset>
 
       {custom && <div className={styles.sizeOptions}>
         <label className={styles.field}><span>vCPUs</span><input type="number" value={cpu || ""} min={1} disabled={busy || uncertain} onChange={event => setCPU(Number(event.target.value))} /></label>
-        <label className={styles.field}><span>Memory (MiB)</span><input type="number" value={memory || ""} min={1} disabled={busy || uncertain} onChange={event => setMemory(Number(event.target.value))} /></label>
+        <label className={styles.field}><span>{t("Memory (MiB)", "内存（MiB）")}</span><input type="number" value={memory || ""} min={1} disabled={busy || uncertain} onChange={event => setMemory(Number(event.target.value))} /></label>
       </div>}
 
       {preview ? <>
-        <label className={styles.checkbox}><input type="checkbox" checked={isolated} disabled={busy || uncertain} onChange={event => setIsolated(event.target.checked)} /> Isolated <CircleHelp size={12} aria-hidden="true" /></label>
-        <label className={styles.field}><span className={styles.fieldCaption}>Labels <CircleHelp size={12} aria-hidden="true" /></span><textarea value={labels} disabled={busy || uncertain} onChange={event => setLabels(event.target.value)} placeholder={"env=prod\nowner=ci"} rows={2} /></label>
+        <label className={styles.checkbox}><input type="checkbox" checked={isolated} disabled={busy || uncertain} onChange={event => setIsolated(event.target.checked)} /> {t("Isolated", "隔离环境")} <CircleHelp size={12} aria-hidden="true" /></label>
+        <label className={styles.field}><span className={styles.fieldCaption}>{t("Labels", "标签")} <CircleHelp size={12} aria-hidden="true" /></span><textarea value={labels} disabled={busy || uncertain} onChange={event => setLabels(event.target.value)} placeholder={"env=prod\nowner=ci"} rows={2} /></label>
       </> : selected && <div className={styles.advanced}>
-        <label className={styles.checkbox}><input type="checkbox" checked={start} disabled={busy || uncertain} onChange={event => setStart(event.target.checked)} /> Start after creation</label>
+        <label className={styles.checkbox}><input type="checkbox" checked={start} disabled={busy || uncertain} onChange={event => setStart(event.target.checked)} /> {t("Start after creation", "创建后启动")}</label>
         <details>
-          <summary>Advanced options</summary>
+          <summary>{t("Advanced options", "高级选项")}</summary>
           <fieldset disabled={busy || uncertain} className={styles.advancedFields}>
             {system ? <>
-              {systemRuntimes.length > 0 && <label className={styles.field}><span>Placement / Runtime</span>
-                <select aria-label="Runtime" value={automatic ? "" : runtime?.runtime_instance_id ?? ""} onChange={event => { setRuntimeID(event.target.value); setNetwork(""); setNetworkMode(""); setGrowth(false) }}>
-                  {hasWorkers && <option value="">Automatic placement</option>}
+              {systemRuntimes.length > 0 && <label className={styles.field}><span>{t("Placement / Runtime", "调度与运行时")}</span>
+                <select aria-label={t("Runtime", "运行时")} value={automatic ? "" : runtime?.runtime_instance_id ?? ""} onChange={event => { setRuntimeID(event.target.value); setNetwork(""); setNetworkMode(""); setGrowth(false) }}>
+                  {hasWorkers && <option value="">{t("Automatic placement", "自动调度")}</option>}
                   {systemRuntimes.map(item => <option key={item.runtime_instance_id} value={item.runtime_instance_id}>{hasWorkers ? `${item.worker_id} · ${item.runtime_instance_id}` : item.runtime_instance_id}</option>)}
                 </select>
               </label>}
-              <label className={styles.field}><span>Memory fork engine</span>
-                <select aria-label="RAM profile" aria-describedby={kernelCowBlock ? "kernel-cow-launch-reason" : undefined}
+              <label className={styles.field}><span>{t("Memory fork engine", "内存派生引擎")}</span>
+                <select aria-label={t("RAM profile", "内存配置")} aria-describedby={kernelCowBlock ? "kernel-cow-launch-reason" : undefined}
                   value={memoryProfileMode} onChange={event => setMemoryProfileMode(event.target.value as "auto" | "native" | MemoryForkProfile)}>
-                  <option value="auto">Auto ({!growth && kernelCowSupported ? "Kernel CoW" : "Native"})</option>
-                  <option value="native">Native (standard host kernel)</option>
+                  <option value="auto">{t("Auto (", "自动 (")}{!growth && kernelCowSupported ? "Kernel CoW" : t("Native", "原生")})</option>
+                  <option value="native">{t("Native (standard host kernel)", "原生（标准主机内核）")}</option>
                   <option value={kernelCowProfile} disabled={Boolean(kernelCowBlock)}>{memoryForkProfileLabel(kernelCowProfile)}</option>
                 </select>
-                <small id="kernel-cow-launch-reason">{kernelCowBlock ?? "Automatically uses Kernel CoW on supported Workers for faster live forks."}</small>
+                <small id="kernel-cow-launch-reason">{kernelCowBlock ?? t("Automatically uses Kernel CoW on supported Workers for faster live forks.", "在支持的工作节点上自动使用内核写时复制，加快在线派生。")}</small>
               </label>
               {start && <label className={styles.checkbox}><input type="checkbox" checked={coldStart} onChange={event => setColdStart(event.target.checked)} />
-                <span>Force cold boot<small>Skip the instant-start warm pool and boot a fresh VM from scratch.</small></span>
+                <span>{t("Force cold boot", "强制冷启动")}<small>{t("Skip the instant-start warm pool and boot a fresh VM from scratch.", "跳过预热池，从头启动新的虚拟机。")}</small></span>
               </label>}
               {Boolean(availableNetworks.length) && <>
-                <label className={styles.field}><span>Private network</span><select aria-label="Private network" value={network} onChange={event => setNetwork(event.target.value)}>
-                  <option value="">Use configured default</option>
+                <label className={styles.field}><span>{t("Private network", "私有网络")}</span><select aria-label={t("Private network", "私有网络")} value={network} onChange={event => setNetwork(event.target.value)}>
+                  <option value="">{t("Use configured default", "使用已配置的默认值")}</option>
                   {availableNetworks.map(item => <option key={item.network_id} value={item.network_id}>{automatic ? item.network_id : `${item.network_id} · ${item.cidr}`}</option>)}
                 </select></label>
-                <label className={styles.field}><span>Network mode</span><select aria-label="Network mode" value={networkMode} onChange={event => setNetworkMode(event.target.value)}>
-                  <option value="">Use platform default</option>
-                  {networkModes.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
+                <label className={styles.field}><span>{t("Network mode", "网络模式")}</span><select aria-label={t("Network mode", "网络模式")} value={networkMode} onChange={event => setNetworkMode(event.target.value)}>
+                  <option value="">{t("Use platform default", "使用平台默认值")}</option>
+                  {networkModes.map(item => <option key={item.value} value={item.value}>{t(item.label)}</option>)}
                 </select></label>
               </>}
               {growthSupported && <label className={styles.checkbox}><input type="checkbox" checked={growth} disabled={memoryProfileMode === kernelCowProfile} onChange={event => setGrowth(event.target.checked)} />
-                <span>Enable live CPU and RAM growth<small>{memoryProfileMode === kernelCowProfile ? "Switch Memory fork engine to Auto or Native to enable live growth." : "This profile disables full VM snapshots, hibernation, and live fork."}</small></span>
+                <span>{t("Enable live CPU and RAM growth", "启用在线 CPU 和内存扩容")}<small>{memoryProfileMode === kernelCowProfile ? t("Switch Memory fork engine to Auto or Native to enable live growth.", "将内存派生引擎设为自动或原生，即可启用在线扩容。") : t("This profile disables full VM snapshots, hibernation, and live fork.", "此配置会禁用整机快照、休眠和在线派生。")}</small></span>
               </label>}
             </> : <>
               <div className={styles.sizeOptions}>
-                <label className={styles.field}><span>Storage (GiB)</span><input type="number" min={1} value={storage || ""} onChange={event => setStorage(Number(event.target.value))} /></label>
-                <label className={styles.field}><span>Overlay (GiB)</span><input type="number" min={1} value={overlay || ""} onChange={event => setOverlay(Number(event.target.value))} /></label>
+                <label className={styles.field}><span>{t("Storage (GiB)", "存储（GiB）")}</span><input type="number" min={1} value={storage || ""} onChange={event => setStorage(Number(event.target.value))} /></label>
+                <label className={styles.field}><span>{t("Overlay (GiB)", "可写层（GiB）")}</span><input type="number" min={1} value={overlay || ""} onChange={event => setOverlay(Number(event.target.value))} /></label>
               </div>
-              <label className={styles.field}><span>Idle policy</span><select value={idlePolicy} onChange={event => setIdlePolicy(event.target.value)}>
-                <option value="default">Use platform default</option><option value="enabled">Hibernate when idle</option><option value="disabled">Keep running</option>
+              <label className={styles.field}><span>{t("Idle policy", "空闲策略")}</span><select value={idlePolicy} onChange={event => setIdlePolicy(event.target.value)}>
+                <option value="default">{t("Use platform default", "使用平台默认值")}</option><option value="enabled">{t("Hibernate when idle", "空闲时休眠")}</option><option value="disabled">{t("Keep running", "保持运行")}</option>
               </select></label>
-              {idlePolicy === "enabled" && <label className={styles.field}><span>Idle timeout (seconds)</span>
+              {idlePolicy === "enabled" && <label className={styles.field}><span>{t("Idle timeout (seconds)", "空闲超时（秒）")}</span>
                 <input type="number" min={60} value={idleTimeout || ""} onChange={event => setIdleTimeout(Number(event.target.value))} />
               </label>}
             </>}
           </fieldset>
         </details>
       </div>}
-      {uncertain && <p>Check the original request to recover its receipt.
-        {operationID && <> <a href={"#/operations/" + segment(operationID)}>View operation</a></>}
+      {uncertain && <p>{t("Check the original request to recover its receipt.", "核对原请求以获取操作回执。")}{operationID && <> <a href={"#/operations/" + segment(operationID)}>{t("View operation", "查看操作")}</a></>}
       </p>}
       {!preview && <><Callout error={templates.error} /><Callout error={profiles.error} /><Callout error={networks.error} /></>}
       <Callout error={issue} />

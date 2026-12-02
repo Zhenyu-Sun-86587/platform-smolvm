@@ -36,6 +36,7 @@ import (
 )
 
 type Server struct {
+	controlRuntimeCache   controlRuntimeCache
 	automation            *automationRuntime
 	hostBoundLocks        [32]sync.Mutex
 	bridge                *localBridge
@@ -455,14 +456,15 @@ func (s *Server) routes() {
 		if err != nil {
 			return err
 		}
-		official := s.OfficialRuntime()
 		defaults, err := s.settings(r.Context())
 		if err != nil {
 			return err
 		}
-		h, healthErr := official.Health(r.Context())
-		ready := healthErr == nil && official.Ready(r.Context()) == nil
-		v := map[string]any{"control_epoch": c.ControlEpoch, "installation_id": c.InstallationID, "build": buildinfo.Version, "runtime_version": h.Version, "runtime_ready": ready, "maintenance": c.Maintenance || !ready, "capabilities": rt.FullStateCapabilities(true), "principal": p}
+		status, err := s.runtimeStatus(r.Context())
+		if err != nil {
+			return err
+		}
+		v := map[string]any{"control_epoch": c.ControlEpoch, "installation_id": c.InstallationID, "build": buildinfo.Version, "runtime_version": status.Health.Version, "runtime_ready": status.Ready, "maintenance": c.Maintenance, "capabilities": status.Capabilities, "principal": p}
 		v["default_boot_mode"] = defaults.BootMode
 		if _, secret, _ := s.authenticate(r); secret != "" {
 			v["csrf_token"] = csrf(secret)

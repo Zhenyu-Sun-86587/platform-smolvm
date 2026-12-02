@@ -1,3 +1,4 @@
+import { t } from "../../i18n"
 import { useState } from "react"
 import type { Machine, MigrationMilestones, MigrationPrecopySummary, MigrationStatus, Operation, Worker } from "../../../../sdk/typescript/src/index"
 import { machine as machinePath, terminalStates } from "../../../../sdk/typescript/src/index"
@@ -5,17 +6,18 @@ import type { EnvironmentRevision } from "../../../../sdk/typescript/src/environ
 import { useCollection } from "../../api"
 import { bundleBound, Callout, Details, label, machinePowerState, Section, segment, State, str, useRemote } from "../../common"
 import { Button } from "../../daytona/button"
+import styles from "./detail.module.css"
 import type { Actions } from "../../main"
 import { operationHref, operationOutcome, useOperation } from "../operations/OperationResults"
 
 type Props = { machine: Machine; actions: Actions; revision: number }
 
-const milestoneSteps: { key: keyof MigrationMilestones; title: string; group: "service" | "cleanup" }[] = [
-  { key: "activated", title: "Activated", group: "service" },
-  { key: "guest_ready", title: "Guest ready", group: "service" },
-  { key: "network_ready", title: "Network ready", group: "service" },
-  { key: "cleanup_pending", title: "Cleanup pending", group: "cleanup" },
-  { key: "completed", title: "Completed", group: "cleanup" },
+const milestoneSteps = (): { key: keyof MigrationMilestones; title: string; group: "service" | "cleanup" }[] => [
+  { key: "activated", title: t("Activated", "已激活"), group: "service" },
+  { key: "guest_ready", title: t("Guest ready", "客户机就绪"), group: "service" },
+  { key: "network_ready", title: t("Network ready", "网络就绪"), group: "service" },
+  { key: "cleanup_pending", title: t("Cleanup pending", "等待清理"), group: "cleanup" },
+  { key: "completed", title: t("Completed", "已完成"), group: "cleanup" },
 ]
 
 function formatBytes(bytes?: number) {
@@ -42,26 +44,26 @@ export function MachineMigration({ machine, actions, revision }: Props) {
   const migration = current?.item?.kind === "machine_migrate" ? current.item : undefined
   const recovering = migration?.state === "recovery_required"
   const pending = Boolean(knownMigration && (!migration || !terminalStates.has(migration.state)))
-  const blocked = !source || !bundleBound(machine) ? "Migration requires a managed machine with a known source Worker."
-    : recovering ? "Reconcile the original migration before starting another."
-    : machine.operation_id || pending ? "Wait for the active machine operation."
-    : !["running", "stopped", "hibernated"].includes(power) ? "Migration requires a running, stopped, or hibernated machine."
+  const blocked = !source || !bundleBound(machine) ? t("Migration requires a managed machine with a known source Worker.", "迁移需要托管机器及可识别的源工作节点。")
+    : recovering ? t("Reconcile the original migration before starting another.", "请先处理之前的迁移。")
+    : machine.operation_id || pending ? t("Wait for the active machine operation.", "请等待当前机器操作完成。")
+    : !["running", "stopped", "hibernated"].includes(power) ? t("Migration requires a running, stopped, or hibernated machine.", "只能迁移正在运行、已停止或已休眠的机器。")
     : undefined
 
   function start() {
     if (!targets?.length || blocked) return
     actions.dialog({
-      title: "Migrate machine",
-      description: "Live migration pre-copies active RAM before briefly pausing the source (~200 ms). Cold migration starts a fresh execution on the target Worker.",
-      submit: "Start migration",
+      title: t("Migrate machine", "迁移机器"),
+      description: t("Live migration pre-copies active RAM before briefly pausing the source (~200 ms). Cold migration starts a fresh execution on the target Worker.", "热迁移先预复制内存，再短暂暂停源机器（约 200 毫秒）。冷迁移会在目标节点上重新启动。"),
+      submit: t("Start migration", "开始迁移"),
       fields: [
-        { name: "target", label: "Target Worker", value: targets[0].worker_id, required: true,
+        { name: "target", label: t("Target Worker", "目标工作节点"), value: targets[0].worker_id, required: true,
           options: targets.map(worker => ({ value: worker.worker_id, label: worker.name && worker.name !== worker.worker_id ? worker.name + " · " + worker.worker_id : worker.worker_id })) },
-        { name: "mode", label: "Migration mode", value: live ? "live" : "cold", options: [
-          { value: "live", label: "Live · pre-copy RAM & brief cutover", disabled: !live },
-          { value: "cold", label: "Cold · start fresh on target" },
-        ], note: live ? "The Workers verify target compatibility and stream dirty RAM pages before cutover." :
-          "Live migration requires a running source with Live Compute Growth disabled." },
+        { name: "mode", label: t("Migration mode", "迁移模式"), value: live ? "live" : "cold", options: [
+          { value: "live", label: t("Live · pre-copy RAM & brief cutover", "热迁移 · 预复制内存并快速切换"), disabled: !live },
+          { value: "cold", label: t("Cold · start fresh on target", "冷迁移 · 在目标节点重新启动") },
+        ], note: live ? t("The Workers verify target compatibility and stream dirty RAM pages before cutover.", "工作节点会验证兼容性，并在切换前传输已更改的内存页。") :
+          t("Live migration requires a running source with Live Compute Growth disabled.", "热迁移需要运行中的源机器，并关闭在线计算资源扩容。") },
       ],
       act: async form => {
         const item = await actions.mutate(root, {
@@ -73,17 +75,19 @@ export function MachineMigration({ machine, actions, revision }: Props) {
     })
   }
 
-  return <Section title="Worker migration" actions={<Button type="button" disabled={Boolean(blocked) || !targets?.length} onClick={start}>Migrate machine</Button>}>
-    {source && <p>Current Worker <code>{source}</code></p>}
+  return <Section title={t("Worker migration", "跨节点迁移")} actions={<Button type="button" disabled={Boolean(blocked) || !targets?.length} onClick={start}>{t("Migrate machine", "迁移机器")}</Button>}>
+    <div className={styles.migrationBody}>
+    {source && <p>{t("Current Worker", "当前工作节点")}{" "}<code>{source}</code></p>}
     {blocked && <p role="status">{blocked}</p>}
     <Callout error={workers.error} />
-    {source && !workers.error && !workers.items && <p role="status">Loading target Workers…</p>}
-    {targets?.length === 0 && <p>No other active Workers are registered.</p>}
+    {source && !workers.error && !workers.items && <p role="status">{t("Loading target Workers…", "正在加载目标节点…")}</p>}
+    {targets?.length === 0 && <p>{t("No other active Workers are registered.", "尚无其他可用的工作节点。")}</p>}
     <Callout error={current?.error} />
     {(migration || operationId === knownMigration) && operationId &&
-      <p><a href={operationHref(operationId)}>View migration operation</a>
-        {current?.error ? " · Unable to refresh operation" : migration && <> · {operationOutcome(migration)}</>}</p>}
+      <p><a href={operationHref(operationId)}>{t("View migration operation", "查看迁移操作")}</a>
+        {current?.error ? t(" · Unable to refresh operation", " · 无法刷新操作状态") : migration && <> · {operationOutcome(migration)}</>}</p>}
     {migration && <MigrationJournal item={migration} revision={revision} />}
+    </div>
   </Section>
 }
 
@@ -115,35 +119,35 @@ function MigrationMilestonesPanel({ data }: { data: MigrationJournalStatus }) {
   const baseTs = milestones?.owner_committed || milestones?.activated || 0
   return <div className="stack" style={{ marginTop: 12 }}>
     <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
-      <strong>Migration milestones</strong>
+      <strong>{t("Migration milestones", "迁移进度")}</strong>
       {data.target_available ? (
         <span className="state good"><i aria-hidden="true" />
-          Target live{typeof data.target_available_ms === "number" ? ` (${data.target_available_ms} ms)` : ""}
+          {t("Target live", "目标已运行")}{typeof data.target_available_ms === "number" ? ` (${data.target_available_ms} ms)` : ""}
         </span>
       ) : data.phase !== "aborted" && (
-        <span className="state pending"><i aria-hidden="true" />Switching to target…</span>
+        <span className="state pending"><i aria-hidden="true" />{t("Switching to target…", "正在切换到目标节点…")}</span>
       )}
       {typeof data.cleanup_completed_ms === "number" ? (
-        <span className="state neutral"><i aria-hidden="true" />Source cleanup done ({data.cleanup_completed_ms} ms)</span>
+        <span className="state neutral"><i aria-hidden="true" />{t("Source cleanup done (", "源节点清理完成（")}{data.cleanup_completed_ms} ms)</span>
       ) : data.target_available && data.phase !== "completed" && (
-        <span className="state info"><i aria-hidden="true" />Background source cleanup running</span>
+        <span className="state info"><i aria-hidden="true" />{t("Background source cleanup running", "正在后台清理源节点")}</span>
       )}
     </div>
-    <div className="rows" aria-label="Migration milestone stages">
-      {milestoneSteps.map(step => {
+    <div className="rows" aria-label={t("Migration milestone stages", "迁移阶段")}>
+      {milestoneSteps().map(step => {
         const ts = milestones?.[step.key]
         const reached = Boolean(ts && ts > 0)
         const delta = reached && baseTs > 0 && ts! >= baseTs ? `+${ts! - baseTs} ms` : undefined
         return <div className="row" key={step.key}>
           <State value={reached ? "ready" : "pending"} />
           <strong>{step.title}</strong>
-          <span className="subtle">{step.group === "service" ? "Service availability" : "Background cleanup"}</span>
+          <span className="subtle">{step.group === "service" ? t("Service availability", "服务可用性") : t("Background cleanup", "后台清理")}</span>
           {delta && <code>{delta}</code>}
         </div>
       })}
     </div>
     {data.cleanup_error && <div className="callout" role="alert">
-      <strong>Source cleanup warning ({data.cleanup_error.code})</strong>
+      <strong>{t("Source cleanup warning (", "源节点清理警告（")}{data.cleanup_error.code})</strong>
       <span>{data.cleanup_error.message}</span>
     </div>}
   </div>
@@ -153,11 +157,11 @@ function MigrationPrecopyPanel({ precopy }: { precopy: MigrationPrecopySummary }
   const rounds = precopy.rounds ?? []
   return <details className="disclosure" style={{ marginTop: 12 }} open={rounds.length > 0}>
     <summary>
-      RAM pre-copy · {precopy.completed ? label(precopy.stop_reason ?? "converged") : label(precopy.stop_reason ?? "incomplete")}
-      {rounds.length > 0 && ` (${rounds.length} ${rounds.length === 1 ? "round" : "rounds"}, ${formatBytes(precopy.total_wire_bytes)})`}
+      {t("RAM pre-copy ·", "内存预复制 ·")}{" "}{precopy.completed ? label(precopy.stop_reason ?? "converged") : label(precopy.stop_reason ?? "incomplete")}
+      {rounds.length > 0 && ` (${rounds.length} ${rounds.length === 1 ? t("round", "轮") : t("rounds", "轮")}, ${formatBytes(precopy.total_wire_bytes)})`}
     </summary>
     <Details value={{
-      status: precopy.completed ? "Completed" : "Fallback / Incomplete",
+      status: precopy.completed ? t("Completed", "已完成") : t("Fallback / Incomplete", "已回退 / 未完成"),
       stop_reason: precopy.stop_reason ? label(precopy.stop_reason) : undefined,
       ...(precopy.fallback_reason ? { fallback_reason: precopy.fallback_reason } : {}),
       rounds: rounds.length,
@@ -166,9 +170,9 @@ function MigrationPrecopyPanel({ precopy }: { precopy: MigrationPrecopySummary }
     }} />
     {rounds.length > 0 && <div className="rows" style={{ marginTop: 8 }}>
       {rounds.map(round => <div className="row" key={round.round}>
-        <strong>Round {round.round}</strong>
-        {typeof round.dirty_pages === "number" && <span>{round.dirty_pages.toLocaleString()} dirty pages</span>}
-        {typeof round.wire_chunks === "number" && <span>{round.wire_chunks} chunks</span>}
+        <strong>{t("Round", "轮次")}{" "}{round.round}</strong>
+        {typeof round.dirty_pages === "number" && <span>{round.dirty_pages.toLocaleString()}{" "}{t("dirty pages", "个脏页")}</span>}
+        {typeof round.wire_chunks === "number" && <span>{round.wire_chunks}{" "}{t("chunks", "个数据块")}</span>}
         <span>{formatBytes(round.wire_bytes)}</span>
         {typeof round.round_ms === "number" && <code>{round.round_ms} ms</code>}
       </div>)}
@@ -177,11 +181,11 @@ function MigrationPrecopyPanel({ precopy }: { precopy: MigrationPrecopySummary }
 }
 
 export function MigrationJournalDetails({ data, error }: { data?: MigrationJournalStatus; error?: unknown }) {
-  const scope = data?.phase === "aborted" ? "Migration aborted"
-    : data && ["preparing", "inspect_source"].includes(data.phase) ? "Awaiting Worker verification"
-    : data?.connections === "isolated" ? "Isolated. Re-establish Guest relay sessions on the target."
-    : data?.connections === "reconnect" ? "Reconnect. Existing connections require a new session."
-    : data?.connections ? label(data.connections) : "Awaiting Worker verification"
+  const scope = data?.phase === "aborted" ? t("Migration aborted", "迁移已中止")
+    : data && ["preparing", "inspect_source"].includes(data.phase) ? t("Awaiting Worker verification", "正在等待工作节点验证")
+    : data?.connections === "isolated" ? t("Isolated. Re-establish Guest relay sessions on the target.", "连接已隔离。请在目标节点重新建立客户机中继会话。")
+    : data?.connections === "reconnect" ? t("Reconnect. Existing connections require a new session.", "请重新连接。现有连接需要创建新会话。")
+    : data?.connections ? label(data.connections) : t("Awaiting Worker verification", "正在等待工作节点验证")
   return <>
     <Callout error={error} />
     {data ? <>
@@ -195,9 +199,9 @@ export function MigrationJournalDetails({ data, error }: { data?: MigrationJourn
         target_owner_epoch: data.target_owner_epoch,
         ...(data.capture_id ? { capture_id: data.capture_id } : {}),
         connection_scope: scope,
-        downtime: typeof data.pause_ms === "number" ? data.pause_ms.toLocaleString() + " ms measured" :
-          data.phase === "aborted" ? "Unmeasured" : data.mode === "cold" ? "Unmeasured. The target starts a new execution." :
-          "Awaiting a measured source pause",
+        downtime: typeof data.pause_ms === "number" ? data.pause_ms.toLocaleString() + t(" ms measured", " 毫秒（实测）") :
+          data.phase === "aborted" ? t("Unmeasured", "未测量") : data.mode === "cold" ? t("Unmeasured. The target starts a new execution.", "未测量。目标节点将启动新的运行实例。") :
+          t("Awaiting a measured source pause", "正在等待源节点暂停时间的测量结果"),
       }} />
       <MigrationMilestonesPanel data={data} />
       {data.precopy?.attempted && <MigrationPrecopyPanel precopy={data.precopy} />}
@@ -205,12 +209,12 @@ export function MigrationJournalDetails({ data, error }: { data?: MigrationJourn
         applied_target_boot_environment_revision: data.boot_environment.revision,
         target_boot_execution: data.boot_environment.execution,
       }} />}
-      {data.cancel_requested && <p role="status">Cancellation requested. Follow the journal for the source and target decisions.</p>}
+      {data.cancel_requested && <p role="status">{t("Cancellation requested. Follow the journal for the source and target decisions.", "已请求取消。可在日志中查看源节点和目标节点的处理结果。")}</p>}
       {data.error && <div className="callout" role="alert">
         <strong>{data.error.code}</strong><span>{data.error.message}</span>
         {data.error.reason_code && <span>{data.error.reason_code}</span>}
-        {data.error.retry && <span>Retry {label(data.error.retry)}</span>}
+        {data.error.retry && <span>{t("Retry", "重试")}{" "}{label(data.error.retry)}</span>}
       </div>}
-    </> : !error && <p role="status">Loading the migration journal…</p>}
+    </> : !error && <p role="status">{t("Loading the migration journal…", "正在加载迁移日志…")}</p>}
   </>
 }

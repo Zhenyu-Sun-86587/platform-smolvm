@@ -111,6 +111,9 @@ async function terminal() {
   const response = await started
   assert.ok(response.ok(), "Start PTY returned " + response.status())
   const { exec_id } = await response.json()
+  const startRequest = response.request().postDataJSON()
+  assert.deepEqual([startRequest.tty, startRequest.interactive, startRequest.cwd, startRequest.user], [true, true, "/root", "root"])
+  assert.equal(startRequest.env.TERM, "xterm-256color")
   await page.getByText("Connected", { exact: true }).first().waitFor()
   assert.ok(new URL(page.url()).hash.endsWith("/" + exec_id))
   await page.setViewportSize({ width: 860, height: 700 })
@@ -120,6 +123,16 @@ async function terminal() {
   await page.keyboard.press("Enter")
   for (let i = 0; i < 60 && !output.includes("console-verified"); i++) await delay(150)
   assert.ok(output.includes("console-verified"), "Missing shell output")
+  await page.keyboard.type("cd /tmp")
+  await page.keyboard.press("Enter")
+  await page.keyboard.type("ls -d /tmp")
+  await page.keyboard.press("Enter")
+  await page.keyboard.press("ArrowUp")
+  await page.keyboard.press("Enter")
+  const plain = () => output.replace(/\x1b\[[0-9;?]*[A-Za-z~]/g, "").replace(/\r/g, "")
+  for (let i = 0; i < 60 && plain().split("\n/tmp\n").length < 3; i++) await delay(150)
+  assert.match(plain(), /root@[^\s]+:\/tmp# /, "Missing working-directory prompt")
+  assert.ok(plain().split("\n/tmp\n").length >= 3, "Up-arrow should repeat the previous command")
   assert.ok(resize, "Missing PTY resize")
   await screenshot("live-terminal")
   await page.reload()
@@ -231,7 +244,10 @@ async function observations() {
   for (let index = 0; index < 100; index++) {
     rendered = await metrics.evaluate(el => ({
       at: el.querySelector("time")?.getAttribute("datetime"),
-      values: [...el.querySelectorAll("h3")].map(heading => heading.parentElement.querySelector("strong")?.textContent),
+      values: Object.fromEntries([...el.querySelectorAll("h3")].flatMap(heading => {
+        const amount = heading.parentElement.querySelector("strong")
+        return amount ? [[heading.textContent, amount.textContent]] : []
+      })),
     }))
     sample = samples.get(rendered.at)
     if (sample) break
@@ -242,8 +258,18 @@ async function observations() {
   const vm = await get(path)
   assert.equal(sample.execution.binding_id, vm.binding.binding_id)
   const values = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 })
-  const expected = [["cpu_millis", "ms"], ["memory_mb", "MB"], ["disk_used_mb", "MB"]].map(([field, unit]) =>
-    sample[field] == null || sample.issues?.[field] ? "Unavailable" : values.format(sample[field]) + " " + unit)
+  const expected = {}
+  if (sample.cpu_millis != null && !sample.issues?.cpu_millis) {
+    expected["CPU time"] = values.format(sample.cpu_millis / 1000) + "s"
+  }
+  if (sample.memory_mb != null && !sample.issues?.memory_mb) {
+    const capacity = (vm.resources ?? vm.spec?.resources)?.memory_mib
+    const limit = capacity >= 1024 ? values.format(capacity / 1024) + " GiB" : capacity + " MiB"
+    expected["Memory usage"] = values.format(sample.memory_mb) + " MiB" + (capacity > 0 ? " / " + limit : "")
+  }
+  if (sample.disk_used_mb != null && !sample.issues?.disk_used_mb) {
+    expected["Disk usage"] = values.format(sample.disk_used_mb) + " MiB"
+  }
   assert.deepEqual(rendered.values, expected, "Metric tiles disagree with the displayed observation")
   await screenshot("live-metrics")
   await visitSection("Checkpoints")
@@ -275,8 +301,8 @@ async function observations() {
 
 async function volume() {
   await page.goto(origin + "/#/volumes")
-  await page.getByRole("button", { name: "New disk" }).click()
-  const dialog = page.getByRole("dialog", { name: "New disk" })
+  await page.getByRole("button", { name: "New volume" }).click()
+  const dialog = page.getByRole("dialog", { name: "New volume" })
   const name = "console-test-data"
   await dialog.getByLabel("Name", { exact: true }).fill(name)
   await dialog.getByLabel("Size (MiB)").fill("16")

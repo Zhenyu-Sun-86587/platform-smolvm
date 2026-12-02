@@ -1,46 +1,50 @@
 .workspaceActions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
 .workspaceActions[data-surface="detail"] { gap: 8px; }
 .openButton { gap: 7px; }
-.workspaceActions[data-surface="detail"] .openButton { min-height: 36px; padding-inline: 16px; color: #121212; background: #fff; }
-.workspaceActions[data-surface="detail"] .openButton:hover { background: #eee; }
-.powerActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-inline-start: 1px solid #27272b; padding-inline-start: 8px; }
+.workspaceActions[data-surface="detail"] .openButton { min-height: 36px; padding-inline: 16px; color: var(--primary-foreground); background: var(--primary); }
+.workspaceActions[data-surface="detail"] .openButton:hover { background: var(--primary); opacity: .9; }
+.powerActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-inline-start: 1px solid var(--border); padding-inline-start: 8px; }
 .powerActions button { min-height: 28px; height: 28px; padding-inline: 10px; color: var(--muted-foreground, #a1a1aa); font-size: 12px; }
 .extraActions { opacity: 0; margin-inline-end: 2px; }
 .workspaceActions:hover .extraActions, .extraActions:focus-visible, .extraActions[data-state="open"] { opacity: 1; }
 .mobileConsoles { display: none; }
 
-.connectDialog:global(.console-modal)[data-size] { --modal-width: 640px; }
+.connectDialog:global(.console-modal)[data-size] { --modal-width: 600px; max-height: 85dvh; overflow-y: auto; }
 .connectBody { display: grid; gap: 28px; }
 .connectionLabel { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 9px; color: var(--muted-foreground, #a1a1aa); }
 .connectionLabel h3 { margin: 0; font: 10px var(--mono, monospace); text-transform: uppercase; letter-spacing: .1em; }
 .connectionLabel > span { font-size: 12px; }
-.connectionLinks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.connectionLinks { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
 .connectionLinks .connectionLink {
   min-height: 60px; height: auto; justify-content: start; text-align: start; white-space: normal;
-  padding: 9px 12px; gap: 10px; border: 1px solid #3f3f46; border-radius: 8px; background: #100e10; color: #eee;
+  padding: 9px 12px; gap: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--foreground);
 }
-.connectionLinks .connectionLink:hover { background: #1a171c; }
+.connectionLinks .connectionLink:hover { background: var(--muted); }
 .connectionLink i, .editor i {
-  display: grid; place-items: center; width: 32px; height: 32px; flex: none; background: #202127;
-  color: #d4d4d8; border: 1px solid #37373d; border-radius: 7px;
+  display: grid; place-items: center; width: 32px; height: 32px; flex: none; background: var(--muted);
+  color: var(--foreground); border: 1px solid var(--border); border-radius: 7px;
 }
 .connectionLink span { display: grid; gap: 2px; }
 .connectionLink strong { font-size: 13px; font-weight: 500; }
 .connectionLink small { color: #94949c; font-weight: 400; font-size: 11px; }
 .sessionsLink { display: inline-flex; align-items: center; gap: 7px; width: max-content; max-width: 100%; font-size: 12px; }
 .sshHint { color: var(--muted-foreground, #a1a1aa); font-size: 12px; margin: 8px 0 0; line-height: 1.55; }
-.commands { display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 15px; border: 1px solid #3f3f46; border-radius: 8px; background: #100e10; }
+.commands { display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 15px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
 .commands pre { flex: 1; font: 12px/1.55 var(--mono, monospace); white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
-.copyCommand { height: 28px; padding: 0 9px; background: #6a3240; border-color: #824656; color: #f5dbe1; font-size: 11px; }
-.copyCommand:hover { background: #824456; }
+.copyCommand { height: 28px; padding: 0 9px; background: var(--background); border-color: var(--border); color: var(--foreground); font-size: 11px; }
+.copyCommand:hover { background: var(--muted); }
 .editors { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
-.editor { display: grid; place-content: center; justify-items: center; gap: 8px; min-height: 90px; border: 1px solid #3f3f46; border-radius: 9px; background: #100e10; font-size: 12px; padding: 8px; text-align: center; }
-.phoneCard { display: flex; gap: 18px; align-items: center; padding: 14px; border: 1px solid #3f3f46; border-radius: 8px; background: #100e10; }
+.editor { display: grid; place-content: center; justify-items: center; gap: 8px; min-height: 90px; border: 1px solid var(--border); border-radius: 9px; background: var(--card); font-size: 12px; padding: 8px; text-align: center; }
+.phoneCard { display: flex; gap: 18px; align-items: center; padding: 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
 .phoneCard strong { font-size: 13px; font-weight: 500; }
 .phoneCard p { font-size: 12px; color: #a1a1aa; line-height: 1.6; margin: 5px 0; }
 .phoneCard span { font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
 .qr { display: block; flex: none; width: 108px; height: 108px; background: #fff; padding: 2px; border-radius: 6px; }
 .qr svg { width: 100%; height: 100%; }
+
+.connectionLinks .terminalHero { display: flex; justify-content: flex-start; align-items: center; gap: 12px; height: auto; min-height: 60px; padding: 12px 16px; text-align: start; background: var(--primary); color: var(--primary-foreground); }
+.terminalHero span { display: grid; gap: 2px; }
+.terminalHero small { font-size: 11px; font-weight: 400; opacity: .8; }
 
 .console, .terminalEmbed, .desktopEmbed {
   position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0;

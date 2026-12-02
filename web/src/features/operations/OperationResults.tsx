@@ -1,6 +1,7 @@
+import { t } from "../../i18n"
 import { useEffect, useState } from "react"
 import { PlatformError } from "../../../../sdk/typescript/src/index"
-import type { Operation } from "../../../../sdk/typescript/src/index"
+import type { Machine, Operation } from "../../../../sdk/typescript/src/index"
 import type { BucketStorageStatus } from "../../../../sdk/typescript/src/machine-storage"
 import { api, segment } from "../../api"
 import { Details, label, time } from "../../common"
@@ -11,17 +12,42 @@ export function operationHref(id: string) {
   return "#/operations/" + segment(id)
 }
 
+const actionNames: Record<string, [string, string]> = {
+  create: ["Create machine", "创建机器"], delete: ["Delete machine", "删除机器"],
+  start: ["Start machine", "启动机器"], stop: ["Stop machine", "停止机器"],
+  pause: ["Pause machine", "暂停机器"], resume: ["Resume machine", "继续运行"],
+  standby: ["Enter standby", "进入待机"], wake: ["Wake machine", "唤醒机器"],
+  hibernate: ["Hibernate machine", "休眠机器"], idle_pause: ["Pause idle machine", "暂停空闲机器"],
+  configure: ["Update configuration", "更新配置"], restore: ["Restore machine", "恢复机器"],
+  independent_fork: ["Fork machine", "派生机器"], fork_batch: ["Fork machines", "批量派生机器"],
+  vm_snapshot: ["Create checkpoint", "创建检查点"], vm_restore: ["Restore checkpoint", "恢复检查点"],
+  vm_rollback: ["Roll back checkpoint", "回滚检查点"], machine_migrate: ["Migrate machine", "迁移机器"],
+  snapshot_archive: ["Archive snapshot", "归档快照"], snapshot_unarchive: ["Retrieve snapshot", "取回快照"],
+  snapshot_import: ["Import snapshot", "导入快照"], sync_keys: ["Sync SSH keys", "同步 SSH 密钥"],
+  service_create: ["Create service", "创建服务"], task_start: ["Start task", "启动任务"],
+  task_cancel: ["Cancel task", "取消任务"], machine_disk_backup: ["Back up disk", "备份磁盘"],
+}
+
+export function operationAction(kind: string) {
+  return actionNames[kind] ? t(...actionNames[kind]) : label(kind)
+}
+
+export function operationTarget(machines: Machine[] | undefined, id?: string) {
+  if (!id) return "—"
+  return machines?.find(machine => machine.machine_id === id)?.name ?? (id.length > 9 ? id.slice(0, 8) + "…" : id)
+}
+
 export function operationOutcome(item: Operation) {
-  if (item.effect === "partial") return "Partially complete"
-  if (item.effect === "unknown" || item.state === "recovery_required") return "Outcome unknown"
+  if (item.effect === "partial") return t("Partially complete", "部分完成")
+  if (item.effect === "unknown" || item.state === "recovery_required") return t("Outcome unknown", "结果待确认")
   switch (item.state) {
-    case "queued": return "Accepted"
+    case "queued": return t("Accepted", "已受理")
     case "dispatching":
-    case "observing": return "In progress"
-    case "succeeded": return "Complete"
-    case "failed": return "Failed"
-    case "cancelled": return "Cancelled"
-    default: return "Outcome unknown"
+    case "observing": return t("In progress", "进行中")
+    case "succeeded": return t("Complete", "已完成")
+    case "failed": return t("Failed", "失败")
+    case "cancelled": return t("Cancelled", "已取消")
+    default: return t("Outcome unknown", "结果待确认")
   }
 }
 
@@ -87,32 +113,32 @@ export function SnapshotAutomationResult({ item }: { item: Operation }) {
   const restore = item.kind === "vm_restore"
   if (!(restore ? item.result?.managed_automations === true || typeof paused === "number" : isManagedSnapshotCapture(item))) return null
   return <div className="panel-body">
-    <p>Automation policy · Restore jobs paused</p>
-    {typeof captured === "number" && <p>Saved Automation jobs · {captured}</p>}
-    {typeof paused === "number" && <p>Paused Automation jobs · {paused}</p>}
+    <p>{t("Automation policy · Restore jobs paused", "自动化策略 · 恢复后暂停任务")}</p>
+    {typeof captured === "number" && <p>{t("Saved Automation jobs ·", "已保存的自动化任务 ·")} {captured}</p>}
+    {typeof paused === "number" && <p>{t("Paused Automation jobs ·", "已暂停的自动化任务 ·")} {paused}</p>}
     {restore && typeof paused === "number" && paused > 0 && item.machine_id &&
-      <p><a href={"#/machines/" + segment(item.machine_id) + "/automations"}>View restored Automation jobs</a></p>}
-    {item.stage === "automation_snapshot_cancelling" && <p role="status">Cancellation requested. The capture Operation is still settling.</p>}
+      <p><a href={"#/machines/" + segment(item.machine_id) + "/automations"}>{t("View restored Automation jobs", "查看已恢复的自动化任务")}</a></p>}
+    {item.stage === "automation_snapshot_cancelling" && <p role="status">{t("Cancellation requested. The capture Operation is still settling.", "已请求取消，正在等待快照操作结束。")}</p>}
   </div>
 }
 
 export function BucketResult({ status }: { status: Omit<BucketStorageStatus, "bucket_supported"> }) {
   const durability = {
-    local: "Local file",
-    local_fsync: "Local fsync",
-    remote_committed: "Remote committed",
-    unknown: "Unknown",
+    local: t("Local file", "本地文件"),
+    local_fsync: t("Local fsync", "本地同步写入"),
+    remote_committed: t("Remote committed", "已提交到远端"),
+    unknown: t("Unknown", "未知"),
   }[status.durability] ?? status.durability
   return <>
     <Details value={{
-      backend: status.backend === "bucket" ? "Bucket Storage" : "Local file",
+      backend: status.backend === "bucket" ? t("Bucket Storage", "对象存储") : t("Local file", "本地文件"),
       background_status: label(status.status),
       durability,
-      unsynced_changes: status.status === "unavailable" && status.unsynced ? "Unverified (treated as unsynced)" : status.unsynced ? "Yes" : "No",
+      unsynced_changes: status.status === "unavailable" && status.unsynced ? t("Unverified (treated as unsynced)", "尚未确认（按未同步处理）") : status.unsynced ? t("Yes", "是") : t("No", "否"),
       last_remote_commit: time(status.last_remote_commit),
     }} />
     {status.remote_ref && <details className="disclosure">
-      <summary>Last verified remote reference</summary>
+      <summary>{t("Last verified remote reference", "最近验证的远端引用")}</summary>
       <Details value={{
         closure_digest: status.remote_ref.closure_digest,
         bundle_digest: status.remote_ref.bundle_digest,
@@ -127,7 +153,7 @@ export function BackupRestoreResult({ item }: { item: Operation }) {
   const writers = item.result?.disk_writers
   if (item.kind !== "machine_disk_backup" || !Array.isArray(writers)) return null
   return <>
-    <p>{writers.length} restored disk writers</p>
+    <p>{writers.length} {t("restored disk writers", "个磁盘写入端已恢复")}</p>
     <div className="rows">{writers.map(writer => <div className="row" key={writer.device_id}>
       <strong>{writer.device_id}</strong><span>{writer.role}</span><code>{writer.generation_id}</code>
       {writer.writable_head_id && <code>{writer.writable_head_id}</code>}

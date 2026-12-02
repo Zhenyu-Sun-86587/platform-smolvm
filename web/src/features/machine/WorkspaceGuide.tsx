@@ -1,3 +1,4 @@
+import { t } from "../../i18n"
 import { useState } from "react"
 import type { ReactNode } from "react"
 import { Check, Copy } from "lucide-react"
@@ -24,10 +25,10 @@ export function CommandPanel({ commands }: { commands: readonly string[] }) {
   return <div className={styles.commandPanel}>
     <header>
       <span>CLI</span>
-      <button type="button" aria-label="Copy commands" onClick={() => {
+      <button type="button" aria-label={t("Copy commands")} onClick={() => {
         navigator.clipboard.writeText(commands.filter(line => line && !line.startsWith("#")).join("\n"))
           .then(() => { setCopied(true); setError(undefined) }).catch(setError)
-      }}>{copied ? <Check size={12} /> : <Copy size={12} />}{copied ? "Copied" : "Copy"}</button>
+      }}>{copied ? <Check size={12} /> : <Copy size={12} />}{copied ? t("Copied") : t("Copy")}</button>
     </header>
     <Callout error={error} />
     <pre>{commands.map((line, index) => <span key={index} data-comment={line.startsWith("#")}>{line || " "}</span>)}</pre>

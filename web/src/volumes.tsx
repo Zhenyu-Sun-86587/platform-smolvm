@@ -1,3 +1,4 @@
+import { t } from "./i18n"
 import { useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { HardDrive, Plus } from "lucide-react"
@@ -23,6 +24,7 @@ export function VolumeCatalog({ machines, actions, revision }: {
   const [creating, setCreating] = useState(fixtureScene === "17")
   const demo = fixtureScene === "06" || fixtureScene === "17"
   const [region, setRegion] = useState("fra")
+  const regionName = region === "fra" ? t("Frankfurt", "法兰克福") : t("New York", "纽约")
   const [consumer, setConsumer] = useState("")
   const catalog = useCollection<Volume>("volumes", revision)
   const profiles = useCollection<RuntimeProfile>("runtime-profiles", revision)
@@ -41,16 +43,16 @@ export function VolumeCatalog({ machines, actions, revision }: {
     if (!machine || !stopped) return
     const attachments = (selectedVolume.snapshots ?? []).map(snapshot => ({ value: snapshot.snapshot_id }))
     actions.dialog({
-      title: "Reserve volume attachment",
-      description: "The Worker makes the device available on the next cold start. Mount it inside the Guest.",
+      title: t("Reserve volume attachment", "预留数据卷挂载"),
+      description: t("The Worker makes the device available on the next cold start. Mount it inside the Guest.", "机器下次冷启动时即可识别此设备。请在虚拟机内挂载数据卷。"),
       fields: [
-        { name: "device", label: "Device key", value: "data", required: true },
-        { name: "snapshot", label: "Access", value: "", options: [{ value: "", label: "Writable head" }, ...attachments] },
+        { name: "device", label: t("Device key", "设备标识"), value: "data", required: true },
+        { name: "snapshot", label: t("Access", "访问模式"), value: "", options: [{ value: "", label: t("Writable head", "当前可写版本") }, ...attachments] },
       ],
       act: async form => {
         const [volume, target] = await Promise.all([api.getVolume(selectedVolume.volume_id), api.getMachine(machine.machine_id)])
         if (machinePowerState(target) !== "stopped" || target.operation_id || target.binding?.runtime_instance_id !== volume.runtime_instance_id) {
-          throw new Error("The machine no longer has an available attachment slot on this worker.")
+          throw new Error(t("The machine no longer has an available attachment slot on this worker.", "这台机器在当前工作节点上已没有可用的挂载位置。"))
         }
         const snapshot = str(form, "snapshot")
         return actions.mutate(machinePath + "/volume-attachments", {
@@ -63,90 +65,90 @@ export function VolumeCatalog({ machines, actions, revision }: {
   }
 
   return <>
-    <PageHeader title="Disks" icon={<HardDrive />} description="Attach persistent storage to machines on its owning Worker." className={styles.stackedHeading}
-      actions={<><Button variant="primary" onClick={() => setCreating(true)} disabled={!runtimeProfiles.length && !demo}><Plus size={15} /> New disk</Button><DocumentationLink icon={false} /></>} />
+    <PageHeader title={t("Volumes", "数据卷")} icon={<HardDrive />} description={t("Attach persistent storage to machines on its owning Worker.", "将持久化数据卷挂载到同一工作节点上的机器。")} className={styles.stackedHeading}
+      actions={<><Button variant="primary" onClick={() => setCreating(true)} disabled={!runtimeProfiles.length && !demo}><Plus size={15} /> {t("New volume", "新建数据卷")}</Button><DocumentationLink icon={false} /></>} />
     <Callout error={profiles.error} />
     <Callout error={catalog.error} />
-    {!demo && profiles.items && !runtimeProfiles.length && <p role="status">Creating disks requires a registered worker.</p>}
-    {demo && <div className={styles.toolbar}><div className={styles.actions}><select className={styles.regionSelect} aria-label="Region" value={region} onChange={event => setRegion(event.target.value)}>
-      <option value="fra">Frankfurt</option><option value="nyc">New York</option>
+    {!demo && profiles.items && !runtimeProfiles.length && <p role="status">{t("Creating volumes requires a registered worker.", "请先注册工作节点，再创建数据卷。")}</p>}
+    {demo && <div className={styles.toolbar}><div className={styles.actions}><select className={styles.regionSelect} aria-label={t("Region", "地区")} value={region} onChange={event => setRegion(event.target.value)}>
+      <option value="fra">{t("Frankfurt", "法兰克福")}</option><option value="nyc">{t("New York", "纽约")}</option>
     </select></div></div>}
-    {!catalog.items && !catalog.error && <div className={styles.skeleton} role="status" aria-label="Loading disks" />}
-    {catalog.items?.length === 0 && <p className={styles.empty}>{demo ? `No disks in ${region === "fra" ? "Frankfurt" : "New York"}.` : "No disks yet."}</p>}
+    {!catalog.items && !catalog.error && <div className={styles.skeleton} role="status" aria-label={t("Loading volumes", "正在加载数据卷")} />}
+    {catalog.items?.length === 0 && <p className={styles.empty}>{demo ? t(`No volumes in ${regionName}.`, `${regionName}暂无数据卷。`) : t("No volumes yet.", "暂无数据卷。")}</p>}
     {!!catalog.items?.length && <div className={styles.tableFrame}><table className={styles.table}>
-      <thead><tr>{["Disk", "State", "Capacity", "Worker", "Actions"].map(column => <th scope="col" key={column}>{column}</th>)}</tr></thead>
+      <thead><tr>{[t("Volume", "数据卷"), t("State", "状态"), t("Capacity", "容量"), t("Worker", "工作节点"), t("Actions", "操作")].map(column => <th scope="col" key={column}>{column}</th>)}</tr></thead>
       <tbody>{catalog.items.map(volume => <tr key={volume.volume_id}>
         <td><strong>{volume.name}</strong><small>{volume.volume_id}</small></td>
         <td><State value={volume.state} /></td><td>{size(volume.capacity_bytes)}</td><td><code>{volume.worker_id ?? volume.runtime_instance_id}</code></td>
         <td><Button size="sm" variant="secondary" aria-expanded={selected === volume.volume_id}
-          onClick={() => select(selected === volume.volume_id ? "" : volume.volume_id)}>Details</Button></td>
+          onClick={() => select(selected === volume.volume_id ? "" : volume.volume_id)}>{t("Details", "详情")}</Button></td>
       </tr>)}</tbody>
     </table></div>}
     <Callout error={details.error} />
-    {path && !current && !details.error && <div className={styles.skeleton} role="status" aria-label="Loading disk details" />}
+    {path && !current && !details.error && <div className={styles.skeleton} role="status" aria-label={t("Loading volume details", "正在加载数据卷详情")} />}
     {current && <Section title={current.name} actions={<>
       <button disabled={current.state !== "available"} onClick={() => actions.dialog({
-        title: "Grow volume",
-        description: "Expands the block device. Resize the filesystem inside the Guest afterward.",
-        fields: [{ name: "capacity", label: "New capacity (MiB)", type: "number",
+        title: t("Grow volume", "数据卷扩容"),
+        description: t("Expands the block device. Resize the filesystem inside the Guest afterward.", "扩容块设备后，请在虚拟机内调整文件系统大小。"),
+        fields: [{ name: "capacity", label: t("New capacity (MiB)", "新容量（MiB）"), type: "number",
           min: Math.floor(current.capacity_bytes / capacityMiB) + 1, required: true }],
         act: form => actions.mutate(path, { capacity_bytes: num(form, "capacity") * capacityMiB }, { method: "PATCH", revision: current.revision }),
-      })}>Grow</button>
+      })}>{t("Grow", "扩容")}</button>
       <button disabled={current.state !== "available"} onClick={() => actions.dialog({
-        title: "Capture volume snapshot",
+        title: t("Capture volume snapshot", "创建数据卷快照"),
         act: () => actions.mutate(path + "/snapshots", {}, { revision: current.revision }),
-      })}>Snapshot</button>
+      })}>{t("Snapshot", "快照")}</button>
       <button className="quiet-danger" disabled={current.state !== "available"} onClick={() => actions.dialog({
-        title: "Delete volume", destructive: true,
+        title: t("Delete volume", "删除数据卷"), destructive: true,
         act: async () => { await actions.mutate(path, {}, { method: "DELETE", revision: current.revision }); select("") },
-      })}>Delete</button>
+      })}>{t("Delete", "删除")}</button>
     </>}>
-      {snapshots.length === 0 && <p className="empty">No volume snapshots yet.</p>}
+      {snapshots.length === 0 && <p className="empty">{t("No volume snapshots yet.", "暂无数据卷快照。")}</p>}
       <div className="rows">{snapshots.map(snapshot => <div className="row" key={snapshot.snapshot_id}>
         <div><strong>{snapshot.snapshot_id}</strong><small>{snapshot.generation_id}</small></div>
         <span>{size(snapshot.capacity_bytes)}</span>
         <button onClick={() => actions.dialog({
-          title: "Clone volume snapshot", fields: [{ name: "name", label: "New volume name", required: true }],
+          title: t("Clone volume snapshot", "克隆数据卷快照"), fields: [{ name: "name", label: t("New volume name", "新数据卷名称"), required: true }],
           act: form => actions.mutate("volume-snapshots/" + segment(snapshot.snapshot_id) + "/clones", { name: str(form, "name") }),
-        })}>Clone</button>
+        })}>{t("Clone", "克隆")}</button>
         <button className="quiet-danger" onClick={() => actions.dialog({
-          title: "Delete volume snapshot", destructive: true,
+          title: t("Delete volume snapshot", "删除数据卷快照"), destructive: true,
           act: () => actions.mutate("volume-snapshots/" + segment(snapshot.snapshot_id), {}, { method: "DELETE", revision: current.revision }),
-        })}>Delete</button>
+        })}>{t("Delete", "删除")}</button>
       </div>)}</div>
     </Section>}
-    {eligible.length > 0 && !demo && <Section title="Machine attachments" actions={<>
-      <select aria-label="Machine" value={consumer} onChange={event => setConsumer(event.target.value)}>
-        <option value="">Select machine</option>
+    {eligible.length > 0 && !demo && <Section title={t("Machine attachments", "机器挂载")} actions={<>
+      <select aria-label={t("Machine", "机器")} value={consumer} onChange={event => setConsumer(event.target.value)}>
+        <option value="">{t("Select machine", "选择机器")}</option>
         {eligible.map(item => <option key={item.machine_id} value={item.machine_id}>{item.name}</option>)}
       </select>
       <button disabled={!current || current.state !== "available" || !stopped || current.runtime_instance_id !== machine?.binding?.runtime_instance_id}
-        onClick={() => current && attach(current)}>Attach selected volume</button>
+        onClick={() => current && attach(current)}>{t("Attach selected volume", "挂载所选数据卷")}</button>
     </>}>
       <Callout error={leases.error} />
       {machine && <State value={machinePowerState(machine)} />}
-      {machine && !stopped && <p>Stop the machine before changing attachments.</p>}
-      {machine && !leases.items && !leases.error && <div className={styles.skeleton} role="status" aria-label="Loading disk attachments" />}
-      {machine && leases.items?.length === 0 && <p className="empty">No volumes reserved for this machine.</p>}
+      {machine && !stopped && <p>{t("Stop the machine before changing attachments.", "更改挂载前请先停止机器。")}</p>}
+      {machine && !leases.items && !leases.error && <div className={styles.skeleton} role="status" aria-label={t("Loading volume attachments", "正在加载挂载信息")} />}
+      {machine && leases.items?.length === 0 && <p className="empty">{t("No volumes reserved for this machine.", "这台机器尚未预留数据卷。")}</p>}
       <div className="rows">{leases.items?.map(lease => <div className="row" key={lease.attachment_id}>
         <div><strong>{lease.device_key}</strong><small>{catalog.items?.find(item => item.volume_id === lease.volume_id)?.name ?? lease.volume_id}</small></div>
-        <span>{lease.mode === "ro" ? "Read only" : "Read and write"}</span><State value={lease.state} />
+        <span>{lease.mode === "ro" ? t("Read only", "只读") : t("Read and write", "读写")}</span><State value={lease.state} />
         <button className="quiet-danger" disabled={!stopped || !machine} onClick={() => machine && actions.dialog({
-          title: "Detach volume", destructive: true,
+          title: t("Detach volume", "卸载数据卷"), destructive: true,
           act: async () => {
             const [volume, target] = await Promise.all([api.getVolume(lease.volume_id), api.getMachine(machine.machine_id)])
             return actions.mutate("volume-attachments/" + segment(lease.attachment_id), {
               expected_volume_revision: volume.revision, expected_generation: target.binding_generation,
             }, { method: "DELETE", revision: target.revision })
           },
-        })}>Detach</button>
+        })}>{t("Detach", "卸载")}</button>
       </div>)}</div>
     </Section>}
-    {creating && <CreateDisk profiles={runtimeProfiles} demo={demo} actions={actions} close={() => setCreating(false)} />}
+    {creating && <CreateVolume profiles={runtimeProfiles} demo={demo} actions={actions} close={() => setCreating(false)} />}
   </>
 }
 
-function CreateDisk({ profiles, demo, actions, close }: {
+function CreateVolume({ profiles, demo, actions, close }: {
   profiles: RuntimeProfile[]; demo: boolean; actions: Actions; close: () => void
 }) {
   const [name, setName] = useState(demo ? "my-data" : "")
@@ -178,24 +180,24 @@ function CreateDisk({ profiles, demo, actions, close }: {
     }
   }
 
-  return <Modal open busy={busy} onOpenChange={open => { if (!open) close() }} title="New disk" className={styles.smallModal}
-    description="Create a disk on the Worker that will host its machines."
-    footer={<><Button variant="ghost" onClick={close} disabled={busy}>Cancel</Button>
-      <Button variant="primary" type="submit" form="create-disk" disabled={busy || !valid}>{busy ? "Creating…" : "Create"}</Button></>}>
-    <form id="create-disk" className={styles.form} onSubmit={submit}>
-      <label>Name<input value={name} placeholder="my-data" aria-invalid={Boolean(name && !nameValid)}
-        aria-describedby={name && !nameValid ? "disk-name-error" : undefined} disabled={busy} onChange={event => setName(event.target.value)} /></label>
-      {name && !nameValid && <p id="disk-name-error" role="alert">Enter a name up to 128 bytes with no leading or trailing spaces or line breaks.</p>}
+  return <Modal open busy={busy} onOpenChange={open => { if (!open) close() }} title={t("New volume", "新建数据卷")} className={styles.smallModal}
+    description={t("Create a volume on the Worker that will host its machines.", "在运行机器的工作节点上创建数据卷。")}
+    footer={<><Button variant="ghost" onClick={close} disabled={busy}>{t("Cancel", "取消")}</Button>
+      <Button variant="primary" type="submit" form="create-volume" disabled={busy || !valid}>{busy ? t("Creating…", "正在创建…") : t("Create", "创建")}</Button></>}>
+    <form id="create-volume" className={styles.form} onSubmit={submit}>
+      <label>{t("Name", "名称")}<input value={name} placeholder="my-data" aria-invalid={Boolean(name && !nameValid)}
+        aria-describedby={name && !nameValid ? "volume-name-error" : undefined} disabled={busy} onChange={event => setName(event.target.value)} /></label>
+      {name && !nameValid && <p id="volume-name-error" role="alert">{t("Enter a name up to 128 bytes with no leading or trailing spaces or line breaks.", "名称最多 128 字节，且首尾不能有空格或换行。")}</p>}
       {demo ? <>
-        <label>Size<select value={capacity} disabled={busy} onChange={event => setCapacity(event.target.value)}>
+        <label>{t("Size", "规格")}<select value={capacity} disabled={busy} onChange={event => setCapacity(event.target.value)}>
           {[10, 20, 50, 100].map(gib => <option key={gib} value={gib * 1024}>{gib} GiB</option>)}
         </select></label>
-        <label>Region<select value={region} disabled={busy} onChange={event => setRegion(event.target.value)}>
-          <option value="fra">Frankfurt</option><option value="nyc">New York</option>
+        <label>{t("Region", "地区")}<select value={region} disabled={busy} onChange={event => setRegion(event.target.value)}>
+          <option value="fra">{t("Frankfurt", "法兰克福")}</option><option value="nyc">{t("New York", "纽约")}</option>
         </select></label>
       </> : <>
-        <label>Size (MiB)<input type="number" min={1} value={capacity} disabled={busy} onChange={event => setCapacity(event.target.value)} /></label>
-        <label>Worker<select value={runtime?.runtime_instance_id ?? ""} disabled={busy} onChange={event => setWorker(event.target.value)}>
+        <label>{t("Size (MiB)", "容量（MiB）")}<input type="number" min={1} value={capacity} disabled={busy} onChange={event => setCapacity(event.target.value)} /></label>
+        <label>{t("Worker", "工作节点")}<select value={runtime?.runtime_instance_id ?? ""} disabled={busy} onChange={event => setWorker(event.target.value)}>
           {profiles.map(profile => <option key={profile.runtime_instance_id} value={profile.runtime_instance_id}>{[profile.worker_id, profile.runtime_instance_id].filter(Boolean).join(" · ")}</option>)}
         </select></label>
       </>}

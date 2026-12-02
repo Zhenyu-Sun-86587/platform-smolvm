@@ -1,3 +1,4 @@
+import { t } from "../../i18n"
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { Machine, Service } from "../../../../sdk/typescript/src/index"
 import { service } from "../../../../sdk/typescript/src/index"
@@ -48,7 +49,7 @@ async function openPreview(path: string, origin: string, target: "_self" | "_bla
   const { action, ticket } = await response.json()
   if (signal?.aborted || (target === "_self" && location.hash.split("?")[0] !== machineHref(machineID!, "networking"))) return
   if (action !== origin + "/.sandbox/session" || typeof ticket !== "string" || !ticket.trim()) {
-    throw new Error("The preview ticket does not match the requested HTTPS address.")
+    throw new Error(t("The preview ticket does not match the requested HTTPS address."))
   }
   const form = document.createElement("form")
   form.method = "POST"
@@ -67,7 +68,7 @@ async function openPreview(path: string, origin: string, target: "_self" | "_bla
 
 export async function openMachineDomain(machineId: string, host: string) {
   const origin = httpsOrigin("https://" + host)
-  if (!origin) throw new Error("The domain does not identify a valid HTTPS address.")
+  if (!origin) throw new Error(t("The domain does not identify a valid HTTPS address."))
   return openPreview(machineIngressPath(machineId) + "/preview-ticket?domain=" + encodeURIComponent(host), origin, "_blank")
 }
 
@@ -75,7 +76,7 @@ export function PreviewButton({ item }: { item: Service }) {
   const origin = httpsOrigin(item.public_host ? "https://" + item.public_host : undefined)
   const preview = usePreview(item.machine_id, origin, item.enabled === false ? undefined : service(item.service_id) + "/preview-ticket")
   return <><Button size="sm" variant="outline" disabled={!origin || item.enabled === false || preview.opening}
-    onClick={() => void preview.open("_blank")}>{preview.opening ? "Opening…" : "Open preview ↗"}</Button>
+    onClick={() => void preview.open("_blank")}>{preview.opening ? t("Opening…") : t("Open preview ↗")}</Button>
     <Callout error={preview.error} /></>
 }
 
@@ -107,17 +108,17 @@ export function MachineWebAddress({ machine, services, openWeb, servicesError, a
   const controls = ingress.data ? <IngressControls key={machine.machine_id} machineID={machine.machine_id} state={ingress.data}
     actions={actions} refresh={() => setRefreshCount(value => value + 1)}
     openDomain={host => openMachineDomain(machine.machine_id, host)} /> : !fixtureScene && <Callout error={ingress.error} />
-  if (!origin) return <>{openWeb && <p className="subtle">This machine has no published web address.</p>}{controls}</>
-  return <section aria-label="Machine web address">
-    <h3>Machine web address</h3><p><code style={{overflowWrap:"anywhere"}}>{origin}</code></p>
+  if (!origin) return <>{openWeb && <p className="subtle">{t("This machine has no published web address.")}</p>}{controls}</>
+  return <section aria-label={t("Machine web address")}>
+    <h3>{t("Machine web address")}</h3><p><code style={{overflowWrap:"anywhere"}}>{origin}</code></p>
     <div className="actions"><Button size="sm" variant="outline" onClick={() =>
       navigator.clipboard.writeText(origin).then(() => { setCopied(origin); setError(undefined) }).catch(setError)
-    }>{copied === origin ? "Copied" : "Copy URL"}</Button>
+    }>{copied === origin ? t("Copied") : t("Copy URL")}</Button>
     {ready && <Button size="sm" variant="outline" disabled={preview.opening} onClick={() => void preview.open("_blank")}>
-      {preview.opening ? "Opening…" : "Open machine preview ↗"}</Button>}</div>
-    {!ready && <p className="subtle">{servicesError ? "Published services could not be loaded." : !services ? "Checking published HTTP services…"
-      : candidates?.length ? "Name one enabled HTTP service web to select it for this address."
-      : "Publish an HTTP or HTTPS service to preview this address."}</p>}
+      {preview.opening ? t("Opening…") : t("Open machine preview ↗")}</Button>}</div>
+    {!ready && <p className="subtle">{servicesError ? t("Published services could not be loaded.") : !services ? t("Checking published HTTP services…")
+      : candidates?.length ? t("Name one enabled HTTP service web to select it for this address.")
+      : t("Publish an HTTP or HTTPS service to preview this address.")}</p>}
     <Callout error={error || preview.error} />
     {controls}
   </section>

@@ -1,9 +1,10 @@
+import { t } from "./i18n"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ArrowLeft, Grid2X2, Monitor } from "lucide-react"
 import type { Mutation, Machine, Service } from "../../sdk/typescript/src/index"
 import { PlatformError, UnknownWriteError } from "../../sdk/typescript/src/errors"
 import type RFB from "@novnc/novnc"
-import { Callout, machinePowerState, str, time } from "./common"
+import { label, Callout, machinePowerState, str, time } from "./common"
 import { api, fixtureScene, segment, useCollection } from "./api"
 import { machineHref } from "./routes"
 import { Button } from "./ui"
@@ -262,7 +263,7 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
           if (!request.signal.aborted && !closing) disconnect("Disconnected")
         })
         rfb.addEventListener("securityfailure", () => {
-          if (!request.signal.aborted) setError(new Error("The VNC server rejected authentication."))
+          if (!request.signal.aborted) setError(new Error(t("The VNC server rejected authentication.")))
         })
         rfb.addEventListener("credentialsrequired", event => {
           if (request.signal.aborted) return
@@ -291,7 +292,7 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
 
   const loadApps = useCallback((signal: AbortSignal) => computer.apps(id, signal), [id])
   const startApp = useCallback((app: string, signal: AbortSignal) => {
-    if (!leaseId) throw new Error("Connect a desktop viewer before launching an app.")
+    if (!leaseId) throw new Error(t("Connect a desktop viewer before launching an app."))
     return computer.launchViewerApp(leaseId, app, signal)
   }, [leaseId])
 
@@ -329,35 +330,35 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
     <div className={styles.toolbar} data-visible="true">
       <DesktopHeading machine={machine} embedded={embedded}/>
       <div className={styles.toolbarActions}>
-        <span role="status">{state}</span>
-        {display && <span title={display.held ? "Guest resolution is fixed. The viewer scales to fit." : undefined}>
-          {display.width} × {display.height}{display.held && " · Held"}
+        <span role="status">{t(state)}</span>
+        {display && <span title={display.held ? t("Guest resolution is fixed. The viewer scales to fit.") : undefined}>
+          {display.width} × {display.height}{display.held && t(" · Held")}
         </span>}
-        {connected && managed && <Button onClick={() => setLauncher(true)} size="sm"><Grid2X2 size={14}/> Launch apps</Button>}
-        {connected && <><Button size="sm" onClick={() => void clipboard("guest")}>Send host clipboard</Button>
-          <Button size="sm" disabled={guestClipboard === undefined} onClick={() => void clipboard("host")}>Copy Guest clipboard</Button></>}
-        {leaseId && <Button onClick={() => void close()} disabled={busy} size="sm">End session</Button>}
+        {connected && managed && <Button onClick={() => setLauncher(true)} size="sm"><Grid2X2 size={14}/> {t("Launch apps")}</Button>}
+        {connected && <><Button size="sm" onClick={() => void clipboard("guest")}>{t("Send host clipboard")}</Button>
+          <Button size="sm" disabled={guestClipboard === undefined} onClick={() => void clipboard("host")}>{t("Copy Guest clipboard")}</Button></>}
+        {leaseId && <Button onClick={() => void close()} disabled={busy} size="sm">{t("End session")}</Button>}
       </div>
     </div>
     <div className={styles.surface} onDragOver={dragOver} onDrop={drop}>
-      <div ref={surface} className={styles.desktopView} aria-label="Remote desktop" />
+      <div ref={surface} className={styles.desktopView} aria-label={t("Remote desktop")} />
       {connecting && fields.length === 0 && error == null && <div className={styles.overlay}>
-        <p className={styles.desktopStatus}>Starting desktop… (a sleeping machine may take a few seconds to wake)</p>
+        <p className={styles.desktopStatus}>{t("Starting desktop… (a sleeping machine may take a few seconds to wake)")}</p>
       </div>}
       {(!connecting && !connected || fields.length > 0 || error != null) && <div className={styles.overlay}><div className={styles.statusCard}>
         <Callout error={error || services.error || sessions.error}/>
-        <h2>{connecting ? "Connecting to desktop" : connected ? "Desktop connection" : "Connect to desktop"}</h2>
-        <p>{services.items ? target ? `Machine ${machinePowerState(machine)}` : "No private VNC service is configured."
-          : services.error ? "Could not load the machine services." : "Checking published services…"}</p>
-        {services.items && !target && <a href={machineHref(id, "networking")}>View networking</a>}
-        {targets.length > 1 && <label className="field"><span>VNC service</span>
+        <h2>{connecting ? t("Connecting to desktop") : connected ? t("Desktop connection") : t("Connect to desktop")}</h2>
+        <p>{services.items ? target ? t(`Machine ${machinePowerState(machine)}`, `机器状态：${label(machinePowerState(machine) ?? "unknown")}`) : t("No private VNC service is configured.")
+          : services.error ? t("Could not load the machine services.") : t("Checking published services…")}</p>
+        {services.items && !target && <a href={machineHref(id, "networking")}>{t("View networking")}</a>}
+        {targets.length > 1 && <label className="field"><span>{t("VNC service")}</span>
           <select value={target?.service_id} disabled={busy || connecting || connected} onChange={event => setSelection(event.target.value)}>
             {targets.map(item => <option key={item.service_id} value={item.service_id}>{item.name}</option>)}
           </select>
         </label>}
-        {session && <p>Expires {time(session.expires_at)}</p>}
+        {session && <p>{t("Expires")} {time(session.expires_at)}</p>}
         {target && !connecting && !connected && <Button variant="primary" onClick={() => void connect()} disabled={busy}>
-          {busy ? "Opening…" : canReconnect ? "Reconnect" : otherViewer || state === "Another viewer took over" ? "Take over" : "Connect"}
+          {busy ? t("Opening…") : canReconnect ? t("Reconnect") : otherViewer || state === "Another viewer took over" ? t("Take over") : t("Connect")}
         </Button>}
         {fields.length > 0 && <form onSubmit={event => {
           event.preventDefault()
@@ -365,14 +366,14 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
           viewer.current?.sendCredentials(Object.fromEntries(fields.map(name => [name, str(values, name)])))
           setFields([])
         }}>
-          {fields.map(name => <label key={name} className="field"><span>{name === "target" ? "VNC target" : name}</span>
+          {fields.map(name => <label key={name} className="field"><span>{name === "target" ? t("VNC target") : t(name === "username" ? "Username" : "Password")}</span>
             <input name={name} type={name === "password" ? "password" : "text"} required />
           </label>)}
-          <Button type="submit">Authenticate</Button>
+          <Button type="submit">{t("Authenticate")}</Button>
         </form>}
       </div></div>}
       {connected && (clipboardNotice || renewalNotice || resizeError != null) && <div className={styles.desktopNotice} role="status">
-        {[renewalNotice, resizeError != null ? "Guest resize failed. The viewer is scaling the current display." : "", clipboardNotice]
+        {[t(renewalNotice), resizeError != null ? t("Guest resize failed. The viewer is scaling the current display.") : "", t(clipboardNotice)]
           .filter(Boolean).join(" ")}
       </div>}
       {panel}
@@ -383,8 +384,8 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
 
 function DesktopHeading({ machine, embedded }: { machine: Machine; embedded?: boolean }) {
   return <div className={styles.toolbarName}>
-    {!embedded && <a href={machineHref(machine.machine_id)} aria-label="Back to machine"><ArrowLeft size={16}/></a>}
-    <Monitor size={16}/><strong>{machine.name}</strong><span>Desktop</span>
+    {!embedded && <a href={machineHref(machine.machine_id)} aria-label={t("Back to machine")}><ArrowLeft size={16}/></a>}
+    <Monitor size={16}/><strong>{machine.name}</strong><span>{t("Desktop")}</span>
   </div>
 }
 
@@ -406,14 +407,14 @@ function DesktopFixture({ machine, scene }: { machine: Machine; scene: string })
   return <div className={styles.console}>
     <div className={styles.toolbar} data-visible={disconnected}>
       <DesktopHeading machine={machine} />
-      <div className={styles.toolbarActions}><span role="status">{loading ? "Connecting" : disconnected ? "Disconnected" : "Connected"}</span></div>
+      <div className={styles.toolbarActions}><span role="status">{loading ? t("Connecting") : disconnected ? t("Disconnected") : t("Connected")}</span></div>
     </div>
     <div className={styles.launchStrip}>
-      <button type="button" onClick={() => setOpen(true)} disabled={disconnected}><Grid2X2 size={14} /> Launch <kbd>⌘B</kbd></button>
+      <button type="button" onClick={() => setOpen(true)} disabled={disconnected}><Grid2X2 size={14} /> {t("Launch")} <kbd>⌘B</kbd></button>
     </div>
     <div className={`${styles.surface} ${styles.officeFixture}`} data-loading={loading}>
       {(loading || disconnected) && <div className={styles.overlay}><p className={styles.desktopStatus}>
-        {loading ? "Starting desktop… (a sleeping machine may take a few seconds to wake)" : "The guest display connection has ended."}
+        {loading ? t("Starting desktop… (a sleeping machine may take a few seconds to wake)") : t("The guest display connection has ended.")}
       </p></div>}
     </div>
     <DesktopLauncher open={open} onOpenChange={setOpen} scene={scene} />

@@ -1,16 +1,17 @@
-import { Archive, Building2, FileClock, RefreshCw, Settings2, Stethoscope, Layers3 } from "lucide-react"
+import { t } from "./i18n"
+import { Archive, Building2, FileClock, RefreshCw, Settings2, Stethoscope, Layers3, Copy, Check } from "lucide-react"
 import { useEffect, useState } from "react"
 import { Button, PageHeader } from "./ui"
 import { ApiKeys } from "./features/settings/ApiKeys"
 import { MigrationJournalDetails, useMigrationJournal } from "./features/machine/MachineMigration"
-import { BackupRestoreResult, BucketResult, isManagedSnapshotCapture, operationOutcome, SnapshotAutomationResult, useOperation } from "./features/operations/OperationResults"
+import { BackupRestoreResult, BucketResult, isManagedSnapshotCapture, operationAction, operationTarget, operationOutcome, SnapshotAutomationResult, useOperation } from "./features/operations/OperationResults"
 import { SnapshotTransferStatus } from "./features/catalog/SnapshotTransferStatus"
 import { OrganizationPreview, PreviewPage } from "./features/settings/Previews"
 import styles from "./features/settings/settings.module.css"
 import catalog from "./features/catalog/catalog.module.css"
 import { terminalStates } from "../../sdk/typescript/src/index"
 import type { BucketStorageStatus } from "../../sdk/typescript/src/machine-storage"
-import type { BackupPolicy, BackupRun, LifecyclePolicy, Machine, NetworkDefaults, Operation, Page, PolicyApplication, PrivateNetwork, RuntimeProfile, SystemMetrics, WarmPoolStatus, Worker } from "../../sdk/typescript/src/index"
+import type { Control, BackupPolicy, BackupRun, LifecyclePolicy, Machine, NetworkDefaults, Operation, Page, PolicyApplication, PrivateNetwork, RuntimeProfile, SystemMetrics, WarmPoolStatus, Worker } from "../../sdk/typescript/src/index"
 import { policyFields, policyInput } from "./lifecycle-policy"
 import { operation } from "../../sdk/typescript/src/index"
 import { api, Callout, Details, label, networkModes, num, Records, Section, segment, State, str, time, useRemote } from "./common"
@@ -20,28 +21,23 @@ import { memoryForkBackendLabel, memoryForkProfileLabel } from "./memory-fork"
 
 export type SystemTab = "operations" | "settings" | "diagnostics" | "templates" | "backups" | "api-keys"
   | "agents" | "integrations" | "domains" | "environment"
-type Props = { tab: SystemTab; id?: string; actions: Actions; revision: number; operationIds: string[]; create?: boolean }
+type Props = { tab: SystemTab; machines?: Machine[]; id?: string; actions: Actions; revision: number; operationIds: string[]; create?: boolean }
 
-const systemPages = {
-  operations: { title: "Operations", Icon: FileClock, description: "Inspect platform operations, results, and recovery." },
-  settings: { title: "Settings", Icon: Settings2, description: "Manage credentials and defaults for this deployment." },
-  diagnostics: { title: "Diagnostics", Icon: Stethoscope, description: "Inspect control status, runtime profiles, and observations." },
-  templates: { title: "Templates", Icon: Layers3, description: "Manage the template versions available for new machines." },
-  backups: { title: "Backups", Icon: Archive, description: "Review backup policy schedules and recent backup runs." },
-}
-const settingsSections = [["settings", "General"], ["templates", "Templates"], ["backups", "Backups"], ["diagnostics", "Diagnostics"], ["api-keys", "API keys"]]
-
+const systemPages = () => ({
+  operations: { title: t("Operations", "操作"), Icon: FileClock, description: t("Inspect platform operations, results, and recovery.", "查看平台操作、执行结果和恢复进度。") },
+  settings: { title: t("Settings", "设置"), Icon: Settings2, description: t("Manage credentials and defaults for this deployment.", "管理平台凭据和默认配置。") },
+  diagnostics: { title: t("Diagnostics", "诊断"), Icon: Stethoscope, description: t("Inspect control status, runtime profiles, and observations.", "查看控制服务状态、运行时配置和采样指标。") },
+  templates: { title: t("Templates", "模板"), Icon: Layers3, description: t("Manage the template versions available for new machines.", "管理新建机器所用的模板版本。") },
+  backups: { title: t("Backups", "备份"), Icon: Archive, description: t("Review backup policy schedules and recent backup runs.", "查看备份计划和执行记录。") },
+})
 export function System({ tab, ...props }: Props) {
   if (tab === "api-keys") return <ApiKeys actions={props.actions} revision={props.revision} create={props.create} />
   if (tab === "agents" || tab === "integrations" || tab === "domains" || tab === "environment") return <PreviewPage key={tab} page={tab} />
   if (tab === "settings" && (fixtureScene === "13" || fixtureScene === "18")) return <OrganizationPreview tab={props.id} />
-  const { title, Icon, description } = systemPages[tab]
+  const { title, Icon, description } = systemPages()[tab]
   return <>
     <PageHeader title={title} icon={tab === "settings" ? <Building2 /> : <Icon />} description={description}
-      actions={<Button variant="secondary" onClick={props.actions.refresh}><RefreshCw size={14} /> Refresh</Button>} />
-    {tab !== "operations" && <nav className={styles.tabs} aria-label="Settings sections">
-      {settingsSections.map(([key, title]) => <a key={key} aria-current={tab === key ? "page" : undefined} href={"#/" + key}>{title}</a>)}
-    </nav>}
+      actions={<Button variant="secondary" onClick={props.actions.refresh}><RefreshCw size={14} /> {t("Refresh", "刷新")}</Button>} />
     {tab === "operations" ? <Operations {...props} /> : tab === "templates" ? <Templates {...props} />
       : tab === "diagnostics" ? <Diagnostics actions={props.actions} revision={props.revision} /> : tab === "backups" ? <Backups {...props} /> : <Settings {...props} />}
   </>
@@ -49,75 +45,77 @@ export function System({ tab, ...props }: Props) {
 
 function oversubRatio(capacity: number, physical?: number) {
   if (!physical || physical <= 0 || capacity <= physical) return ""
-  return ` (${(capacity / physical).toFixed(1)}× oversub)`
+  const ratio = (capacity / physical).toFixed(1)
+  return t(` (${ratio}× oversub)`, `（超配 ${ratio} 倍）`)
 }
 
 function pressureTone(level?: string) {
-  if (!level || level === "normal" || level === "none" || level === "ok") return "good"
+  if (!level || level === "unknown") return "neutral"
+  if (level === "normal" || level === "none" || level === "ok") return "good"
   if (level.includes("critical") || level.includes("evict")) return "bad"
   return "pending"
 }
 
 function Workers({ actions, revision }: Pick<Props, "actions" | "revision">) {
   const workers = useCollection<Worker>("workers", revision)
-  return <Section title="Workers & pressure">
+  return <Section title={t("Workers & pressure", "工作节点与资源压力")}>
     <Callout error={workers.error} />
-    {workers.items?.length === 0 && <p className="empty">No Workers registered.</p>}
+    {workers.items?.length === 0 && <p className="empty">{t("No Workers registered.", "尚未注册工作节点。")}</p>}
     <div className="rows">{workers.items?.map(worker => {
       const budget = worker.sample?.budget
       const phys = budget?.physical
       const bp = budget?.pressure
       const sp = worker.sample?.pressure
-      const level = bp?.level || (sp?.memory_stalled || sp?.disk_stalled ? "stalled" : "normal")
+      const level = worker.fresh_budget ? bp?.level || (sp ? sp.memory_stalled || sp.disk_stalled ? "stalled" : "normal" : "unknown") : "unknown"
       return <div key={worker.worker_id} className="service-row">
         <div className="row">
           <strong>{worker.name}</strong><code>{worker.worker_id}</code>
           <State value={worker.observed_status} />
-          <span className={`state ${pressureTone(level)}`} title="Host pressure level"><i aria-hidden="true" />Pressure: {label(level)}</span>
+          <span className={`state ${pressureTone(level)}`} title={t("Host pressure level", "主机压力等级")}><i aria-hidden="true" />{t("Pressure:", "资源压力：")} {label(level)}</span>
           <span>{label(worker.maintenance.phase)}</span>
-          <span>{worker.fresh_budget ? "Fresh budget" : "No fresh budget"}</span>
-          {budget?.memory_oversubscribed && <span className="state info"><i aria-hidden="true" />Memory oversubscribed</span>}
-          {worker.worker_id === "local-worker" ? <span>In-process runtime</span> : <Button variant="secondary" onClick={() => actions.dialog({
-            title: "Worker maintenance", submit: "Apply", fields: [
-              {name: "mode", label: "Desired mode", value: worker.desired_mode, options: ["active", "cordoned", "draining"].map(value => ({value, label: label(value)}))},
-              {name: "reason", label: "Reason", required: true},
+          <span>{worker.fresh_budget ? t("Fresh budget", "资源数据有效") : t("No fresh budget", "资源数据未更新")}</span>
+          {budget?.memory_oversubscribed && <span className="state info"><i aria-hidden="true" />{t("Memory oversubscribed", "内存超配")}</span>}
+          {worker.worker_id === "local-worker" ? <span>{t("In-process runtime", "进程内运行时")}</span> : <Button variant="secondary" onClick={() => actions.dialog({
+            title: t("Worker maintenance", "工作节点维护"), submit: t("Apply", "应用"), fields: [
+              {name: "mode", label: t("Desired mode", "目标模式"), value: worker.desired_mode, options: ["active", "cordoned", "draining"].map(value => ({value, label: label(value)}))},
+              {name: "reason", label: t("Reason", "原因"), required: true},
             ], act: form => actions.mutate("workers/" + segment(worker.worker_id) + "/maintenance",
               {mode: str(form, "mode"), reason: str(form, "reason")}, {method:"PATCH", revision:worker.revision}),
-          })}>Change mode</Button>}
+          })}>{t("Change mode", "更改模式")}</Button>}
         </div>
-        {budget && <details className="disclosure" open>
-          <summary>Capacity, oversubscription & host pressure</summary>
+        {budget && <details className="disclosure">
+          <summary>{t("Capacity, oversubscription & host pressure", "容量、超配与主机压力")}</summary>
           <dl className="details">
-            <div><dt>vCPU (alloc / logical{phys ? " / phys" : ""})</dt><dd>
-              {budget.allocated.vcpus} / {budget.capacity.vcpus}{phys ? ` / ${phys.vcpus} phys${oversubRatio(budget.capacity.vcpus, phys.vcpus)}` : ""}
+            <div><dt>{t("vCPU (alloc / logical", "vCPU（已分配 / 逻辑容量")}{phys ? t(" / phys", " / 物理容量") : ""})</dt><dd>
+              {budget.allocated.vcpus} / {budget.capacity.vcpus}{phys ? ` / ${phys.vcpus}${oversubRatio(budget.capacity.vcpus, phys.vcpus)}` : ""}
             </dd></div>
-            <div><dt>Memory (alloc / logical{phys ? " / phys" : ""})</dt><dd>
-              {budget.allocated.memory_mib} / {budget.capacity.memory_mib} MiB{phys ? ` / ${phys.memory_mib} MiB phys${oversubRatio(budget.capacity.memory_mib, phys.memory_mib)}` : ""}
+            <div><dt>{t("Memory (alloc / logical", "内存（已分配 / 逻辑容量")}{phys ? t(" / phys", " / 物理容量") : ""})</dt><dd>
+              {budget.allocated.memory_mib} / {budget.capacity.memory_mib} MiB{phys ? ` / ${phys.memory_mib} MiB${oversubRatio(budget.capacity.memory_mib, phys.memory_mib)}` : ""}
             </dd></div>
-            <div><dt>Storage (alloc / logical{phys ? " / phys" : ""})</dt><dd>
+            <div><dt>{t("Storage (alloc / logical", "存储（已分配 / 逻辑容量")}{phys ? t(" / phys", " / 物理容量") : ""})</dt><dd>
               {(budget.allocated.storage_bytes / 2**30).toFixed(1)} / {(budget.capacity.storage_bytes / 2**30).toFixed(1)} GiB
-              {phys ? ` / ${(phys.storage_bytes / 2**30).toFixed(1)} GiB phys${oversubRatio(budget.capacity.storage_bytes, phys.storage_bytes)}` : ""}
+              {phys ? ` / ${(phys.storage_bytes / 2**30).toFixed(1)} GiB${oversubRatio(budget.capacity.storage_bytes, phys.storage_bytes)}` : ""}
             </dd></div>
-            {sp && <div><dt>Host MemAvailable</dt><dd>{sp.available_memory_mib.toLocaleString()} MiB{sp.memory_stalled ? " (stalled)" : ""}</dd></div>}
-            {typeof bp?.headroom_bytes === "number" && <div><dt>Memory headroom</dt><dd>{(bp.headroom_bytes / 2**20).toFixed(0)} MiB</dd></div>}
+            {sp && <div><dt>{t("Host MemAvailable", "主机可用内存")}</dt><dd>{sp.available_memory_mib.toLocaleString()} MiB{sp.memory_stalled ? t(" (stalled)", "（已停顿）") : ""}</dd></div>}
+            {typeof bp?.headroom_bytes === "number" && <div><dt>{t("Memory headroom", "内存余量")}</dt><dd>{(bp.headroom_bytes / 2**20).toFixed(0)} MiB</dd></div>}
             {(typeof bp?.memory_psi_some_avg10 === "number" || typeof bp?.memory_psi_full_avg10 === "number") && (
-              <div><dt>Memory PSI (10s some / full)</dt><dd>
+              <div><dt>{t("Memory PSI (10s some / full)", "内存压力 PSI（10 秒，部分 / 完全停顿）")}</dt><dd>
                 {(bp?.memory_psi_some_avg10 ?? 0).toFixed(2)}% / {(bp?.memory_psi_full_avg10 ?? 0).toFixed(2)}%
               </dd></div>
             )}
-            {typeof bp?.cpu_psi_some_avg10 === "number" && <div><dt>CPU PSI (10s some)</dt><dd>{bp.cpu_psi_some_avg10.toFixed(2)}%</dd></div>}
+            {typeof bp?.cpu_psi_some_avg10 === "number" && <div><dt>{t("CPU PSI (10s some)", "CPU 压力 PSI（10 秒，部分停顿）")}</dt><dd>{bp.cpu_psi_some_avg10.toFixed(2)}%</dd></div>}
             {typeof budget.storage_available_bytes === "number" && (
-              <div><dt>Disk free / min floor</dt><dd>
+              <div><dt>{t("Disk free / min floor", "可用磁盘空间 / 最低预留")}</dt><dd>
                 {(budget.storage_available_bytes / 2**30).toFixed(1)} GiB
-                {typeof budget.storage_min_free_bytes === "number" ? ` (floor ${(budget.storage_min_free_bytes / 2**30).toFixed(1)} GiB)` : ""}
+                {typeof budget.storage_min_free_bytes === "number" ? ` / ${(budget.storage_min_free_bytes / 2**30).toFixed(1)} GiB` : ""}
               </dd></div>
             )}
-            <div><dt>Sampled at</dt><dd>{time(worker.sampled_at)}</dd></div>
+            <div><dt>{t("Sampled at", "采样时间")}</dt><dd>{time(worker.sampled_at)}</dd></div>
           </dl>
         </details>}
         <div className="row">
-          <span>{worker.maintenance.coverage === "known_only" ? "Inventory covers known objects" : label(worker.maintenance.coverage)}</span>
-          {!!worker.maintenance.blockers?.length && <span>Blockers: {worker.maintenance.blockers.map(label).join(", ")}</span>}
+          <span>{worker.maintenance.coverage === "known_only" ? t("Inventory covers known objects", "仅统计已知对象") : label(worker.maintenance.coverage)}</span>
+          {!!worker.maintenance.blockers?.length && <span>{t("Blockers:", "阻塞原因：")} {worker.maintenance.blockers.map(label).join(", ")}</span>}
         </div>
       </div>
     })}</div>
@@ -128,18 +126,18 @@ function Backups({ actions, revision }: Omit<Props,"tab">) {
   const policies = useCollection<BackupPolicy>("backups/policies", revision)
   const runs = useCollection<BackupRun>("backups", revision)
   return <>
-    <Section title="Backup policies"><Callout error={policies.error} />
-      {!policies.items && !policies.error && <p role="status">Loading backup policies…</p>}
-      {policies.items?.length === 0 && <p className="empty">Configure a backup policy in platformd to schedule backups.</p>}
+    <Section title={t("Backup policies", "备份策略")}><Callout error={policies.error} />
+      {!policies.items && !policies.error && <p role="status">{t("Loading backup policies…", "正在加载备份策略…")}</p>}
+      {policies.items?.length === 0 && <p className="empty">{t("Configure a backup policy in platformd to schedule backups.", "在 platformd 中设置备份策略，即可定期备份。")}</p>}
       <div className="rows">{policies.items?.map(policy => <div className="row" key={policy.policy_id}>
-        <strong>{policy.policy_id}</strong><span>{label(policy.scope)}</span><span>Every {policy.interval_seconds} seconds</span><span>Keep {policy.retain}</span>
+        <strong>{policy.policy_id}</strong><span>{label(policy.scope)}</span><span>{t("Every", "每")} {policy.interval_seconds} {t("seconds", "秒")}</span><span>{t("Keep", "保留份数")} {policy.retain}</span>
         <Button variant="secondary" disabled={!runs.items || runs.items.some(run => run.policy_id === policy.policy_id && run.state === "running")}
-          onClick={() => actions.dialog({title:"Run backup",act:() => actions.mutate("backups/policies/" + segment(policy.policy_id) + "/runs")})}>Run now</Button>
+          onClick={() => actions.dialog({title:t("Run backup", "执行备份"),act:() => actions.mutate("backups/policies/" + segment(policy.policy_id) + "/runs")})}>{t("Run now", "立即备份")}</Button>
       </div>)}</div>
     </Section>
-    <Section title="Backup history"><Callout error={runs.error} />
-      {!runs.items && !runs.error && <p role="status">Loading backup runs…</p>}
-      {runs.items?.length === 0 && <p className="empty">No backups yet.</p>}
+    <Section title={t("Backup history", "备份记录")}><Callout error={runs.error} />
+      {!runs.items && !runs.error && <p role="status">{t("Loading backup runs…", "正在加载备份记录…")}</p>}
+      {runs.items?.length === 0 && <p className="empty">{t("No backups yet.", "暂无备份。")}</p>}
       <div className="rows">{runs.items?.map(run => <div className="row" key={run.backup_id}>
         <strong>{run.policy_id}</strong><State value={run.state}/><span>{time(run.started_at)}</span><code>{run.backup_id}</code>
         {run.failure_code && <span>{label(run.failure_code)}</span>}
@@ -148,36 +146,49 @@ function Backups({ actions, revision }: Omit<Props,"tab">) {
   </>
 }
 
-function Operations({ actions, revision, id, operationIds }: Omit<Props, "tab">) {
+function operationStage(item: Operation) {
+  if (!item.stage || item.stage === item.state) return
+  if (item.state === "succeeded" && ["complete", "completed", "done"].includes(item.stage)) return
+  return label(item.stage)
+}
+
+function Operations({ actions, revision, id, operationIds, machines }: Omit<Props, "tab">) {
   const [lookup, setLookup] = useState(id ?? "")
   useEffect(() => setLookup(id ?? ""), [id])
   const [restores, setRestores] = useState(false)
   const op = useOperation(id, revision)
   const all = useCollection<Operation>(restores ? "restores" : "operations", revision)
   return <>
-    <Section title="Operation lookup"><form className="inline-form" onSubmit={event => {
+    <Section title={t("Operation lookup", "查找操作")}><form className="inline-form" onSubmit={event => {
       event.preventDefault()
       location.hash = "/operations/" + segment(lookup.trim())
-    }}><label htmlFor="operation-id">Operation ID</label><input id="operation-id" value={lookup} onChange={event => setLookup(event.target.value)} required /><button>Find</button></form>
+    }}><label htmlFor="operation-id">{t("Operation ID", "操作 ID")}</label><input id="operation-id" value={lookup} onChange={event => setLookup(event.target.value)} required /><button>{t("Find", "查找")}</button></form>
       <Callout error={op?.error} />
-      {id && !op?.item && !op?.error && <p role="status">Loading operation…</p>}
-      {op?.item && <OperationDetail item={op.item} actions={actions} revision={revision} observationLost={Boolean(op.error)} />}
+      {id && !op?.item && !op?.error && <p role="status">{t("Loading operation…", "正在加载操作…")}</p>}
+      {op?.item && <OperationDetail machines={machines} item={op.item} actions={actions} revision={revision} observationLost={Boolean(op.error)} />}
     </Section>
-    <Section title="Operation history" actions={<select aria-label="Operation history filter" value={restores ? "restores" : "all"} onChange={event => setRestores(event.target.value === "restores")}>
-      <option value="all">All operations</option><option value="restores">Restores</option>
+    <Section title={t("Operation history", "操作记录")} actions={<select aria-label={t("Operation history filter", "筛选操作记录")} value={restores ? "restores" : "all"} onChange={event => setRestores(event.target.value === "restores")}>
+      <option value="all">{t("All operations", "全部操作")}</option><option value="restores">{t("Restores", "恢复操作")}</option>
     </select>}>
       <Callout error={all.error} />
-      {!all.items && !all.error && <p role="status">Loading operations…</p>}
-      <div className="rows">{all.items ? all.items.map(item => <div key={item.operation_id} className="row">
-        <a href={"#/operations/" + segment(item.operation_id)}>{item.operation_id}</a><strong>{label(item.kind)}</strong><span>{operationOutcome(item)}</span><span>{label(item.stage)}</span>
-      </div>) : !restores && operationIds.map(item => <div key={item} className="row"><a href={"#/operations/" + segment(item)}>{item}</a></div>)}</div>
-      {all.items && !all.items.length && <p className="empty">{restores ? "No restores returned." : "No recent operations returned."}</p>}
+      {!all.items && !all.error && <p role="status">{t("Loading operations…", "正在加载操作…")}</p>}
+      <div className="rows">{all.items ? all.items.map(item => {
+        const machineId = item.machine_id ?? item.source_machine_id
+        const stage = operationStage(item)
+        return <div key={item.operation_id} className={styles.operationRow}>
+          <a title={item.operation_id} href={"#/operations/" + segment(item.operation_id)}>{operationAction(item.kind)}</a>
+          <span title={machineId}>{operationTarget(machines, machineId)}</span>
+          <span><State value={item.state} />{stage && <small>{stage}</small>}</span>
+          <time dateTime={item.updated_at ?? item.created_at}>{time(item.updated_at ?? item.created_at)}</time>
+        </div>
+      }) : !restores && operationIds.map(item => <div key={item} className="row"><a href={"#/operations/" + segment(item)}>{item}</a></div>)}</div>
+      {all.items && !all.items.length && <p className="empty">{restores ? t("No restores returned.", "暂无恢复记录。") : t("No recent operations returned.", "暂无操作记录。")}</p>}
     </Section>
   </>
 }
 
-function OperationDetail({ item, actions, revision, observationLost }: {
-  item: Operation; actions: Actions; revision: number; observationLost: boolean
+function OperationDetail({ item, actions, revision, observationLost, machines }: {
+  item: Operation; machines?: Machine[]; actions: Actions; revision: number; observationLost: boolean
 }) {
   const { requested_memory_fork_backend: requested, selected_memory_fork_backend: selected,
     memory_fork_profile: profile, ...otherResult } = item.result ?? {}
@@ -202,16 +213,16 @@ function OperationDetail({ item, actions, revision, observationLost }: {
   const bucket = item.kind === "bucket_storage" && item.result && typeof item.result.status === "string"
     ? item.result as unknown as Omit<BucketStorageStatus, "bucket_supported"> : undefined
 
-  const cancelTitle = activeFork ? "Cancel pending targets"
-    : migration ? "Cancel migration"
-    : managedCapture ? "Cancel managed capture"
-    : transfer ? "Cancel transfer"
-    : item.kind === "vm_restore" || item.kind === "restore" ? "Cancel restore"
-    : "Cancel operation"
-  const cancelDescription = activeFork ? "The Worker will cancel targets that have not committed. You can follow each target in this operation."
-    : migration ? "Cancellation depends on the current owner decision. Follow this operation until the source and target are settled."
-    : managedCapture ? "Follow this operation to see whether the Worker cancels the capture or finishes a durable StatePoint."
-    : transfer ? "Follow this operation while the Worker settles the transfer and cleans up its staged data."
+  const cancelTitle = activeFork ? t("Cancel pending targets", "取消待处理目标")
+    : migration ? t("Cancel migration", "取消迁移")
+    : managedCapture ? t("Cancel managed capture", "取消托管快照")
+    : transfer ? t("Cancel transfer", "取消传输")
+    : item.kind === "vm_restore" || item.kind === "restore" ? t("Cancel restore", "取消恢复")
+    : t("Cancel operation", "取消操作")
+  const cancelDescription = activeFork ? t("The Worker will cancel targets that have not committed. You can follow each target in this operation.", "工作节点将取消尚未提交的目标。你可以在此查看各目标的进度。")
+    : migration ? t("Cancellation depends on the current owner decision. Follow this operation until the source and target are settled.", "能否取消取决于当前归属判定。请在此查看源端和目标端的最终状态。")
+    : managedCapture ? t("Follow this operation to see whether the Worker cancels the capture or finishes a durable StatePoint.", "请在此确认工作节点是否已取消快照，或已保存持久化状态点。")
+    : transfer ? t("Follow this operation while the Worker settles the transfer and cleans up its staged data.", "请在此查看传输取消和临时数据清理进度。")
     : undefined
   const apply = async (action: "cancel" | "reconcile" | "retry") => {
     const original = await api.getOperation(item.operation_id)
@@ -219,20 +230,28 @@ function OperationDetail({ item, actions, revision, observationLost }: {
   }
 
   return <>
-    <p role="status"><strong>{observationLost && active ? "Outcome unknown" : operationOutcome(item)}</strong>
-      {observationLost && active && <> · Reconnecting to the original operation</>}</p>
+    <p role="status"><State value={item.state} />
+      {observationLost && active ? <> · {t("Reconnecting to the original operation", "正在重新连接到原操作")}</>
+        : (item.effect === "unknown" || item.effect === "partial") && <> · {operationOutcome(item)}</>}</p>
     <Details value={{
-      operation: item.operation_id, kind: item.kind, stage: label(item.stage), state: label(item.state),
-      machine_id: item.machine_id, generation: item.binding_generation, worker: item.worker_id, effect: item.effect,
-      source_disposition: item.source_disposition, source_lock_released: item.source_lock_released,
+      [t("Operation ID", "操作 ID")]: item.operation_id,
+      [t("Action", "操作")]: operationAction(item.kind),
+      ...(operationStage(item) ? { [t("Stage", "阶段")]: operationStage(item) } : {}),
+      [t("Machine", "机器")]: operationTarget(machines, item.machine_id ?? item.source_machine_id),
+      [t("Updated", "更新时间")]: time(item.updated_at ?? item.created_at),
+      [t("Binding generation", "绑定代次")]: item.binding_generation,
+      [t("Worker", "工作节点")]: item.worker_id,
+      [t("Effect", "影响")]: label(item.effect),
+      ...(item.source_disposition ? { [t("Source disposition", "源端状态")]: label(item.source_disposition) } : {}),
+      ...(item.source_lock_released != null ? { [t("Source lock released", "源端锁已释放")]: item.source_lock_released ? t("Yes", "是") : t("No", "否") } : {}),
       ...(requested ? { requested_memory_fork_backend: memoryForkBackendLabel(requested) } : {}),
       ...(selected ? { selected_memory_fork_backend: memoryForkBackendLabel(selected) } : {}),
       ...(profile ? { memory_fork_profile: memoryForkProfileLabel(profile) } : {}),
     }} />
     {item.error && !journal.data?.error && <div className="callout" role="alert">
-      <strong>{item.error.code}</strong><span>{item.error.message}</span><span>Effect {item.error.effect ?? item.effect}</span>
+      <strong>{item.error.code}</strong><span>{item.error.message}</span><span>{t("Effect", "影响")} {item.error.effect ?? item.effect}</span>
       {item.error.reason_code && <span>{item.error.reason_code}</span>}
-      {item.error.retry && <span>Retry {label(item.error.retry)}</span>}
+      {item.error.retry && <span>{t("Retry", "重试")} {label(item.error.retry)}</span>}
     </div>}
     {migration && <MigrationJournalDetails {...journal} />}
     {bucket && <BucketResult status={bucket} />}
@@ -240,27 +259,27 @@ function OperationDetail({ item, actions, revision, observationLost }: {
     <SnapshotAutomationResult item={item} />
     {transfer && <SnapshotTransferStatus operation={item.operation_id} revision={item.revision} link={false} />}
     {item.result != null && !bucket && !journal.data && (Object.keys(otherResult).length > 0 || !(requested || selected || profile)) &&
-      <details className="disclosure"><summary>Result fields</summary><Records value={otherResult} /></details>}
-    {Boolean(item.children?.length) && <div className="rows" aria-label="Forked machines">
+      <details className="disclosure"><summary>{t("Result fields", "结果详情")}</summary><Records value={otherResult} /></details>}
+    {Boolean(item.children?.length) && <div className="rows" aria-label={t("Forked machines", "派生机器")}>
       {item.children?.map(child => <div className="row" key={child.ordinal}>
-        {child.state === "ready" ? <a href={"#/machines/" + segment(child.machine_id)}>{child.machine_id}</a> : <code>{child.machine_id}</code>}
+        {child.state === "ready" ? <a title={child.machine_id} href={"#/machines/" + segment(child.machine_id)}>{operationTarget(machines, child.machine_id)}</a> : <span title={child.machine_id}>{operationTarget(machines, child.machine_id)}</span>}
         <State value={child.state} />
-        {child.attempt > 0 && <span>Attempt {child.attempt + 1}</span>}
-        {child.resource_independence && <span>Resource independence {child.resource_independence}</span>}
+        {child.attempt > 0 && <span>{t("Attempt", "尝试次数")} {child.attempt + 1}</span>}
+        {child.resource_independence && <span>{t("Resource independence", "资源独立性")} {child.resource_independence}</span>}
         {child.error_code && <code>{child.error_code}</code>}
       </div>)}
     </div>}
     {(retryFork || retryTransfer || recover || cancel) && <div className="panel-footer actions">
       {(retryFork || retryTransfer) && <button disabled={observationLost} onClick={() => actions.dialog({
-        title: retryFork ? "Retry failed fork targets" : "Retry snapshot transfer",
-        description: retryFork ? "Start a new attempt for each eligible failed target using the original captured state." :
-          "Start a new transfer attempt under this operation ID.",
+        title: retryFork ? t("Retry failed fork targets", "重试派生失败的目标") : t("Retry snapshot transfer", "重试快照传输"),
+        description: retryFork ? t("Start a new attempt for each eligible failed target using the original captured state.", "使用原始快照状态，重新处理符合条件的失败目标。") :
+          t("Start a new transfer attempt under this operation ID.", "使用此操作 ID 重新传输。"),
         act: () => apply("retry"),
-      })}>{retryFork ? "Retry failed targets" : "Retry transfer"}</button>}
+      })}>{retryFork ? t("Retry failed targets", "重试失败目标") : t("Retry transfer", "重试传输")}</button>}
       {recover && <button disabled={observationLost} onClick={() => actions.dialog({
-        title: "Reconcile operation", description: "Resume reconciliation for this operation ID.",
+        title: t("Reconcile operation", "恢复操作"), description: t("Resume reconciliation for this operation ID.", "继续核对此操作的状态并恢复执行。"),
         act: () => apply("reconcile"),
-      })}>Reconcile</button>}
+      })}>{t("Reconcile", "恢复执行")}</button>}
       {cancel && <button disabled={observationLost} onClick={() => actions.dialog({
         title: cancelTitle, destructive: true, description: cancelDescription,
         act: () => apply("cancel"),
@@ -269,8 +288,33 @@ function OperationDetail({ item, actions, revision, observationLost }: {
   </>
 }
 
+function bootLabel(mode?: unknown) {
+  if (mode === "system") return t("System VM", "系统虚拟机")
+  if (mode === "oci") return "OCI"
+  return typeof mode === "string" ? mode : "—"
+}
+
+const capabilityNames: Record<string, [string, string]> = {
+  "boot.system": ["System boot", "虚拟机启动"],
+  "boot.system_state_restore": ["Boot from checkpoint", "从检查点启动"],
+  "boot.live_compute_growth": ["Live CPU and RAM growth", "在线 CPU 和内存扩容"],
+  "boot.kernel_cow_ram": ["Kernel copy-on-write", "内核写时复制"],
+  "lifecycle.standby": ["Standby", "待机"], "lifecycle.standby_wake": ["Wake from standby", "待机唤醒"],
+  "lifecycle.stop": ["Cold stop", "冷停止"], "state.hibernate": ["Hibernation", "休眠"],
+  "state.live_fork": ["Live fork", "在线派生"], "state.clone_ready": ["Clone preparation", "克隆准备"],
+  "state.independent_fork": ["Independent fork", "独立派生"], "state.fork_batch": ["Batch fork", "批量派生"],
+  "state.checkpoint": ["Checkpoint", "检查点"], "state.restore": ["Restore", "恢复"],
+  "state.rollback": ["Rollback", "回滚"], "storage.multidisk_capture": ["Multi-disk capture", "多盘快照"],
+  "storage.block_attach": ["Block volume attach", "块存储挂载"],
+  "network.native_reidentity": ["Network identity renewal", "网络标识更新"],
+  "network.fixed_internal": ["Fixed internal IP", "固定内网地址"],
+  "network.native": ["Native networking", "原生网络"],
+  "network.tap": ["TAP networking", "TAP 网卡"],
+  "network.tap_restore": ["TAP state restore", "TAP 网卡恢复"],
+}
+
 function Diagnostics({ actions, revision }: Pick<Props, "actions" | "revision">) {
-  const status = useRemote<Record<string, unknown>>("control", revision)
+  const status = useRemote<Control>("control", revision)
   const profiles = useCollection<RuntimeProfile>("runtime-profiles", revision)
   const metrics = useRemote<SystemMetrics>("system/metrics", revision)
   const availability = metricAvailability(metrics.data)
@@ -280,59 +324,80 @@ function Diagnostics({ actions, revision }: Pick<Props, "actions" | "revision">)
   const [operationId, setOperationId] = useState("")
   const [filter, setFilter] = useState("")
   const focused = useRemote<Record<string, unknown>>(filter ? "system/diagnostics?" + filter : "", revision)
-  const { csrf_token: _secret, ...details } = status.data ?? {}
+  const control = status.data
   return <>
-    <Section title="Control status"><Callout error={status.error} />{status.data && <Details value={details} />}</Section>
+    <Section title={t("Control status", "控制服务状态")}><Callout error={status.error} />
+      {control && <Details value={{
+        [t("Runtime", "运行时")]: control.runtime_ready ? t("Ready", "就绪") : t("Unavailable", "不可用"),
+        [t("Version", "版本")]: control.runtime_version,
+        [t("Maintenance mode", "维护模式")]: control.maintenance ? t("Enabled", "已开启") : t("Disabled", "已关闭"),
+        [t("Default boot mode", "默认启动模式")]: bootLabel(control.default_boot_mode),
+        [t("Build", "构建版本")]: control.build,
+        [t("Installation ID", "安装 ID")]: control.installation_id,
+      }} />}
+    </Section>
+    {control?.capabilities && <Section title={t("Capabilities", "可用能力")}>
+      <ul className={styles.capabilities}>{Object.entries(control.capabilities).sort(([a], [b]) => a.localeCompare(b)).map(([name, cap]) => (
+        <li key={name} data-supported={cap.supported} title={[name, cap.message].filter(Boolean).join(" · ")}><i aria-hidden="true" />
+          {capabilityNames[name] ? t(...capabilityNames[name]) : name}<span>{cap.supported ? t("Supported", "支持") : cap.status === "unknown" ? t("Unknown", "未知") : t("Unsupported", "不支持")}</span>
+        </li>
+      ))}</ul>
+    </Section>}
     <Workers actions={actions} revision={revision} />
-    <Section title="Registered runtime profiles">
+    <Section title={t("Registered runtime profiles", "已注册的运行时配置")}>
       <Callout error={profiles.error} />
-      {profiles.items?.length === 0 && <p className="empty">No deep runtime profiles registered.</p>}
+      {profiles.items?.length === 0 && <p className="empty">{t("No deep runtime profiles registered.", "尚未注册运行时配置。")}</p>}
       {profiles.items?.map(profile => <details className="disclosure" key={profile.runtime_instance_id}>
-        <summary>{profile.runtime_instance_id} · {profile.boot_profiles.join(", ") || label(profile.status)}</summary>
+        <summary>{profile.runtime_instance_id} · {profile.boot_profiles.map(bootLabel).join(", ") || label(profile.status)}</summary>
         <Details value={{
-          bundle: profile.runtime_bundle_id, state_reader: profile.state_reader_id,
-          verification: label(profile.verification_status), security: label(profile.security_status),
-          running: profile.running_bindings, standby: profile.standby_bindings,
-          hibernated: profile.hibernated_bindings, bundle_binding_references: profile.bundle_binding_refs,
-          bundle_snapshot_references: profile.bundle_snapshot_refs,
+          [t("Runtime bundle", "运行时包")]: profile.runtime_bundle_id, [t("State reader", "状态读取器")]: profile.state_reader_id,
+          [t("Verification", "验证状态")]: label(profile.verification_status), [t("Security", "安全状态")]: label(profile.security_status),
+          [t("Running", "运行中")]: profile.running_bindings, [t("Standby", "待机")]: profile.standby_bindings,
+          [t("Hibernated", "休眠")]: profile.hibernated_bindings, [t("Binding references", "绑定引用")]: profile.bundle_binding_refs,
+          [t("Snapshot references", "快照引用")]: profile.bundle_snapshot_refs,
         }} />
       </details>)}
     </Section>
-    <Section title="Runtime metrics">
+    <Section title={t("Runtime metrics", "运行时指标")}>
       <Callout error={metrics.error} />
       {metrics.data ? <Details value={{
-        availability: label(availability),
-        scope: metrics.data.scope,
-        source: metrics.data.source,
-        observed: time(metrics.data.observed_at),
-        cpu_allocation: measured(metrics.data.allocated_cpus),
-        memory_allocation_mb: measured(metrics.data.allocated_memory_mb),
-        cpu_used: measured(metrics.data.used_cpus),
-        memory_used_mb: measured(metrics.data.used_memory_mb),
-        disk_used_gb: measured(metrics.data.used_disk_gb),
-        issues: metrics.data.issues,
-      }} /> : !metrics.error && <p role="status">Loading runtime metrics…</p>}
+        [t("Availability", "可用性")]: availability === "partial" ? t("Partially available", "部分可用") : label(availability),
+        [t("Scope", "范围")]: metrics.data.scope,
+        [t("Source", "数据来源")]: metrics.data.source,
+        [t("Last observation", "最近采样")]: time(metrics.data.observed_at),
+        [t("Allocated vCPU", "已分配 vCPU")]: measured(metrics.data.allocated_cpus),
+        [t("Allocated memory (MB)", "已分配内存（MB）")]: measured(metrics.data.allocated_memory_mb),
+        [t("CPU in use (vCPU)", "已用 CPU（vCPU）")]: measured(metrics.data.used_cpus),
+        [t("Memory usage (MB)", "已用内存（MB）")]: measured(metrics.data.used_memory_mb),
+        [t("Disk usage (GB)", "已用磁盘（GB）")]: measured(metrics.data.used_disk_gb),
+      }} /> : !metrics.error && <p role="status">{t("Loading runtime metrics…", "正在加载运行时指标…")}</p>}
     </Section>
-    <Section title="Diagnostics">
+    {metrics.data?.issues && Object.keys(metrics.data.issues).length > 0 && <details className="disclosure">
+      <summary>{t("Collector notes", "采集说明")}</summary>
+      <ul>{Object.entries(metrics.data.issues).map(([field, issue]) => <li key={field}><strong>{label(field)}</strong> · {issue.message}</li>)}</ul>
+    </details>}
+    <Section title={t("Diagnostics", "诊断")}>
       <form className="inline-form" onSubmit={event => {
         event.preventDefault()
         const filters = new URLSearchParams()
         if (machineId) filters.set("machine_id", machineId)
         if (operationId) filters.set("operation_id", operationId)
         setFilter(filters.toString())
-      }}><input aria-label="Machine ID filter" placeholder="Machine ID" value={machineId} onChange={event => setMachineId(event.target.value)} />
-        <input aria-label="Operation ID filter" placeholder="Operation ID" value={operationId} onChange={event => setOperationId(event.target.value)} /><button>Filter</button>
+      }}><input aria-label={t("Machine ID filter", "按机器 ID 筛选")} placeholder={t("Machine ID", "机器 ID")} value={machineId} onChange={event => setMachineId(event.target.value)} />
+        <input aria-label={t("Operation ID filter", "按操作 ID 筛选")} placeholder={t("Operation ID", "操作 ID")} value={operationId} onChange={event => setOperationId(event.target.value)} /><button>{t("Filter", "筛选")}</button>
       </form>
       <Callout error={filter ? focused.error : diagnostic.error} />
-      <Records value={filter ? focused.data : diagnostic.data} />
+      <details className="disclosure"><summary>{t("Raw diagnostics JSON", "原始诊断 JSON")}</summary><Records value={filter ? focused.data : diagnostic.data} /></details>
     </Section>
   </>
 }
 
-type Template = { id?: string; template_id?: string; name: string; version: number; image_digest: string; guest_release?: string; [key: string]: unknown }
+type Template = { spec?: { boot_mode?: string; managed_ssh?: boolean }; id?: string; template_id?: string; name: string; version: number; image_digest: string; guest_release?: string; [key: string]: unknown }
 function Templates({ actions, revision }: Omit<Props, "tab">) {
   const list = useCollection<Template>("templates", revision)
   const warmPool = useCollection<WarmPoolStatus>("warm-pool", revision)
+  const [copied, setCopied] = useState("")
+  const [copyError, setCopyError] = useState<unknown>()
   const [warmBusy, setWarmBusy] = useState(false)
   const [warmError, setWarmError] = useState<unknown>()
   const triggerWarm = async (body: Record<string, string>) => {
@@ -348,62 +413,73 @@ function Templates({ actions, revision }: Omit<Props, "tab">) {
     }
   }
   return <>
-    <Section title="Instant-start warm pool" actions={warmPool.items?.length ? <>
-      <button disabled={warmBusy} onClick={() => void triggerWarm({})}>{warmBusy ? "Warming…" : "Warm all"}</button>
+    <Section title={t("Instant-start warm pool", "快速启动预热池")} actions={warmPool.items?.length ? <>
+      <button disabled={warmBusy} onClick={() => void triggerWarm({})}>{warmBusy ? t("Warming…", "正在预热…") : t("Warm all", "全部预热")}</button>
       <button disabled={warmBusy} onClick={() => actions.dialog({
-        title: "Drain warm pool",
-        description: "Reclaim all idle warm-pool standby instances and pause automatic pre-warming until you warm the pool again.",
-        submit: "Drain pool",
+        title: t("Drain warm pool", "清空预热池"),
+        description: t("Reclaim all idle warm-pool standby instances and pause automatic pre-warming until you warm the pool again.", "回收预热池中的空闲待机实例，并暂停自动预热。再次预热后将恢复。"),
+        submit: t("Drain pool", "清空预热池"),
         destructive: true,
         act: async () => {
           await actions.mutate("warm-pool/drain", {})
           actions.refresh()
         },
-      })}>Drain all</button>
+      })}>{t("Drain all", "全部清空")}</button>
     </> : undefined}>
       <Callout error={warmError ?? warmPool.error} />
-      {!warmPool.items && !warmPool.error && <p role="status">Loading warm pool status…</p>}
-      {warmPool.items?.length === 0 && <p className="empty">No warm pool profiles configured in platformd. Matching System creates automatically hit the warm pool when configured.</p>}
+      {!warmPool.items && !warmPool.error && <p role="status">{t("Loading warm pool status…", "正在加载预热池状态…")}</p>}
+      {warmPool.items?.length === 0 && <p className="empty">{t("No warm pool profiles configured in platformd. Matching System creates automatically hit the warm pool when configured.", "尚未配置预热池。在 platformd 中配置后，符合条件的系统虚拟机可直接从预热池启动。")}</p>}
       <div className="rows">{warmPool.items?.map((slot, index) => (
         <div key={`${slot.template_id}-${slot.runtime_instance_id}-${index}`} className="row">
           <strong>{slot.template_name || slot.template_id}</strong>
           <State value={slot.status} />
           <span>{slot.cpu_count} vCPU · {slot.memory_mib} MiB</span>
-          <span>{slot.ready_slots} ready{slot.warming_slots > 0 ? ` · ${slot.warming_slots} warming` : ""}{slot.draining_slots > 0 ? ` · ${slot.draining_slots} draining` : ""}</span>
+          <span>{t(`${slot.ready_slots} ready`, `就绪 ${slot.ready_slots}`)}{slot.warming_slots > 0 ? t(` · ${slot.warming_slots} warming`, ` · 预热中 ${slot.warming_slots}`) : ""}{slot.draining_slots > 0 ? t(` · ${slot.draining_slots} draining`, ` · 清理中 ${slot.draining_slots}`) : ""}</span>
           <code>{[slot.worker_id, slot.runtime_instance_id].filter(Boolean).join(" · ")}</code>
-          {typeof slot.preparation_ms === "number" && <span>Prep {slot.preparation_ms} ms</span>}
+          {typeof slot.preparation_ms === "number" && <span>{t("Prep", "准备耗时")} {slot.preparation_ms} ms</span>}
           {slot.memory_fork_profile && <span>{memoryForkProfileLabel(slot.memory_fork_profile)}</span>}
-          <button disabled={warmBusy} onClick={() => void triggerWarm({ template_id: slot.template_id, runtime_instance_id: slot.runtime_instance_id })}>Warm</button>
+          <button disabled={warmBusy} onClick={() => void triggerWarm({ template_id: slot.template_id, runtime_instance_id: slot.runtime_instance_id })}>{t("Warm", "预热")}</button>
           <button disabled={warmBusy} onClick={() => actions.dialog({
-            title: "Drain template warm pool",
-            description: `Drain idle warm-pool slots for ${slot.template_name || slot.template_id} on ${slot.runtime_instance_id} and pause auto-warming for this profile.`,
-            submit: "Drain",
+            title: t("Drain template warm pool", "清空模板预热池"),
+            description: t(`Drain idle warm-pool slots for ${slot.template_name || slot.template_id} on ${slot.runtime_instance_id} and pause auto-warming for this profile.`, `清空 ${slot.runtime_instance_id} 上模板 ${slot.template_name || slot.template_id} 的空闲预热实例，并暂停自动预热。`),
+            submit: t("Drain", "清空"),
             destructive: true,
             act: async () => {
               await actions.mutate("warm-pool/drain", { template_id: slot.template_id, runtime_instance_id: slot.runtime_instance_id })
               actions.refresh()
             },
-          })}>Drain</button>
+          })}>{t("Drain", "清空")}</button>
         </div>
       ))}</div>
     </Section>
-    <Section title="Template versions" actions={<button className="primary" onClick={() => actions.dialog({
-    title: "Register template",
+    <Section title={t("Template versions", "模板版本")} actions={<button className="primary" onClick={() => actions.dialog({
+    title: t("Register template", "注册模板"),
     fields: [
-      { name: "template_id", label: "Template ID", required: true },
-      { name: "name", label: "Name", required: true },
-      { name: "version", label: "Version", type: "number", min: 1, value: 1, required: true },
-      { name: "image_digest", label: "OCI image reference with digest", required: true }
+      { name: "template_id", label: t("Template ID", "模板 ID"), required: true },
+      { name: "name", label: t("Name", "名称"), required: true },
+      { name: "version", label: t("Version", "版本"), type: "number", min: 1, value: 1, required: true },
+      { name: "image_digest", label: t("OCI image reference with digest", "OCI 镜像引用（含摘要）"), required: true }
     ],
     act: form => actions.mutate("templates", {
       template_id: str(form, "template_id"), name: str(form, "name"), version: num(form, "version"), image_digest: str(form, "image_digest")
     })
-  })}>Register template</button>}>
+  })}>{t("Register template", "注册模板")}</button>}>
     <Callout error={list.error} />
-    {!list.items && !list.error && <p role="status">Loading templates…</p>}
-    {list.items?.length === 0 && <p className="empty">No templates returned.</p>}
+    {!list.items && !list.error && <p role="status">{t("Loading templates…", "正在加载模板…")}</p>}
+    {list.items?.length === 0 && <p className="empty">{t("No templates returned.", "暂无模板。")}</p>}
+    <Callout error={copyError} />
     <div className="rows">{list.items?.map(item => <div key={item.template_id ?? item.id} className="service-row">
-      <div className="row"><strong>{item.name}</strong><span>Version {item.version}</span><code>{item.template_id ?? item.id}</code></div><Details value={item} />
+      <div className="row"><strong title={item.template_id ?? item.id}>{item.name}</strong>
+        <span className="state neutral">v{item.version}</span>
+        <span className="state neutral">{item.spec?.boot_mode === "system" ? t("System VM", "系统虚拟机") : "OCI"}</span>
+        {item.spec?.managed_ssh && <span className="state neutral">{t("Managed SSH", "托管 SSH")}</span>}
+        {item.image_digest && <Button variant="ghost" size="sm" title={item.image_digest}
+          aria-label={t("Copy image digest", "复制镜像摘要")} onClick={async () => {
+            try { await navigator.clipboard.writeText(item.image_digest); setCopied(item.image_digest); setCopyError(undefined) }
+            catch (error) { setCopyError(error) }
+          }}><code>{item.image_digest.split("@").pop()?.slice(0, 19)}…</code>{copied === item.image_digest ? <Check size={13} /> : <Copy size={13} />}</Button>}
+      </div>
+      {item.spec && <details className="disclosure"><summary>{t("Template specification", "模板规格")}</summary><Records value={item.spec} /></details>}
     </div>)}</div>
   </Section>
   </>
@@ -421,7 +497,7 @@ function ApplyDefaults({ actions, revision, defaultRevision }: Pick<Props, "acti
   const current = result.data ?? receipt
   const targets = Object.entries(selected).map(([machine_id, expected_revision]) => ({ machine_id, expected_revision }))
   return <details className="disclosure" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>Apply defaults to existing machines</summary>
+    <summary>{t("Apply defaults to existing machines", "将默认策略应用到现有机器")}</summary>
     <Callout error={machines.error} />
     <div className="rows">{machines.data?.items.map(machine => <label className="row" key={machine.machine_id}>
       <input type="checkbox" checked={Object.hasOwn(selected, machine.machine_id)}
@@ -436,14 +512,14 @@ function ApplyDefaults({ actions, revision, defaultRevision }: Pick<Props, "acti
           })
         }} />
       <strong>{machine.name}</strong><code>{machine.machine_id}</code>
-      <span>{machine.lifecycle_policy?.supported ? "Revision " + machine.revision : "Policy unavailable"}</span>
+      <span>{machine.lifecycle_policy?.supported ? t("Revision ", "版本") + machine.revision : t("Policy unavailable", "策略不可用")}</span>
     </label>)}</div>
     <div className="actions">
-      {pages.length > 1 && <button onClick={() => setPages(pages.slice(0, -1))}>Previous</button>}
-      {machines.data?.next_cursor && <button onClick={() => setPages([...pages, machines.data!.next_cursor!])}>Next</button>}
+      {pages.length > 1 && <button onClick={() => setPages(pages.slice(0, -1))}>{t("Previous", "上一页")}</button>}
+      {machines.data?.next_cursor && <button onClick={() => setPages([...pages, machines.data!.next_cursor!])}>{t("Next", "下一页")}</button>}
       <button disabled={targets.length === 0} onClick={() => actions.dialog({
-        title: "Apply lifecycle defaults", submit: "Apply to selected machines",
-        description: `Replace lifecycle overrides on ${targets.length} selected machine(s) with default revision ${defaultRevision}.`,
+        title: t("Apply lifecycle defaults", "应用默认生命周期策略"), submit: t("Apply to selected machines", "应用到所选机器"),
+        description: t(`Replace lifecycle overrides on ${targets.length} selected machine(s) with default revision ${defaultRevision}.`, `将所选 ${targets.length} 台机器的自定义策略替换为默认版本 ${defaultRevision}。`),
         act: async () => {
           const applied = await actions.mutate<PolicyApplication>("lifecycle-policy-applications", {
             default_policy_revision: defaultRevision, machines: targets,
@@ -451,17 +527,35 @@ function ApplyDefaults({ actions, revision, defaultRevision }: Pick<Props, "acti
           setReceipt(applied)
           setSelected({})
         },
-      })}>Apply to selected machines ({targets.length})</button>
+      })}>{t("Apply to selected machines (", "应用到所选机器 (")}{targets.length})</button>
     </div>
     {current && <div aria-live="polite">
-      <p>Default revision {current.default_policy_revision} · <code>{current.application_id}</code></p>
+      <p>{t("Default revision", "默认版本")} {current.default_policy_revision} · <code>{current.application_id}</code></p>
       <Callout error={result.error} />
       <div className="rows">{current.machines.map(m => <div className="row" key={m.machine_id}>
         <code>{m.machine_id}</code><State value={m.state}/>{m.reason && <span>{label(m.reason)}</span>}
       </div>)}</div>
-      {!current.complete && <button onClick={actions.refresh}>Refresh results</button>}
+      {!current.complete && <button onClick={actions.refresh}>{t("Refresh results", "刷新结果")}</button>}
     </div>}
   </details>
+}
+
+function LifecycleDefaults({ policy }: { policy: LifecyclePolicy }) {
+  const duration = (seconds: number) => seconds > 0 && seconds % 60 === 0
+    ? t(`${seconds / 60} min`, `${seconds / 60} 分钟`) : t(`${seconds} s`, `${seconds} 秒`)
+  const wake = policy.wake_conditions
+  const triggers = [wake.api_access && "API", wake.service_access && t("Service", "服务"), wake.private_network_packet && t("Network", "网络")].filter(Boolean)
+  return <Details value={{
+    [t("Auto standby", "自动待机")]: policy.auto_standby ? duration(policy.standby_after_seconds) : t("Off", "关闭"),
+    [t("Auto hibernate", "自动休眠")]: policy.auto_hibernate ? duration(policy.hibernate_after_seconds) : t("Off", "关闭"),
+    [t("Wake on", "唤醒条件")]: triggers.join(t(", ", "、")) || t("None", "无"),
+    [t("Keep running", "持续运行")]: policy.keep_running ? t("On", "开启") : t("Off", "关闭"),
+    [t("Pressure reclaim", "内存压力回收")]: policy.pressure_reclaim === "idle_only" ? t("Idle machines", "空闲机器") : t("Off", "关闭"),
+    [t("Reclaim priority", "回收优先级")]: policy.reclaim_priority,
+    [t("Minimum runtime after wake", "唤醒后最短运行时间")]: duration(policy.min_running_after_wake_seconds),
+    [t("Retry interval", "重试间隔")]: duration(policy.retry_backoff_seconds),
+    [t("Allow cold start", "允许冷启动")]: wake.allow_cold_start ? t("Yes", "是") : t("No", "否"),
+  }} />
 }
 
 function Settings({ actions, revision }: Omit<Props, "tab">) {
@@ -470,84 +564,88 @@ function Settings({ actions, revision }: Omit<Props, "tab">) {
   const networkIDs = Array.from(new Set((networks.items ?? []).map(network => network.network_id)))
   const keys = useCollection<Credential>("ssh-keys", revision)
   const certificates = useCollection<Credential>("client-certificates", revision)
-  const [secret, setSecret] = useState<unknown>()
+  const [certificate, setCertificate] = useState<{ certificate_id: string; certificate_pem: string; expires_at: string }>()
   const credentialRows = (items: Credential[] | undefined, path: string) => items?.map(item => {
     const id = item.id ?? item.credential_id ?? item.token_id ?? item.ssh_key_id
-    return <div key={id} className="row"><strong>{item.label ?? id}</strong><code>{id}</code><span>{item.scope ? JSON.stringify(item.scope) : ""}</span>
+    return <div key={id} className="row"><strong>{item.label ?? id}</strong><code>{id}</code>{item.scope != null && <details><summary>{t("Scope", "作用范围")}</summary><Records value={item.scope} /></details>}
       {id && !item.revoked_at && <button className="quiet-danger" onClick={() => actions.dialog({
-        title: path === "ssh-keys" ? "Remove SSH key" : "Revoke certificate", destructive: true,
+        title: path === "ssh-keys" ? t("Remove SSH key", "移除 SSH 密钥") : t("Revoke certificate", "吊销证书"), destructive: true,
         act: () => actions.mutate(path + "/" + segment(id), {}, { method: "DELETE", revision: item.revision })
-      })}>{path === "ssh-keys" ? "Remove" : "Revoke"}</button>}
+      })}>{path === "ssh-keys" ? t("Remove", "移除") : t("Revoke", "吊销")}</button>}
     </div>
   })
   return <>
     <Workers actions={actions} revision={revision} />
-    {secret != null && <Section title="Issued credential" actions={<button onClick={() => setSecret(undefined)}>Dismiss</button>}><Records value={secret} /></Section>}
-    <Section title="Platform settings" actions={<button disabled={!settings.data} onClick={() => actions.dialog({
-      title: "Update settings", submit: "Save",
-      fields: [{ name: "default_idle_seconds", label: "Default idle timeout (seconds)", type: "number", min: 1,
+    {certificate && <Section title={t("Issued certificate", "已签发的证书")} actions={<button onClick={() => setCertificate(undefined)}>{t("Dismiss", "关闭")}</button>}>
+      <Details value={{ [t("Certificate ID", "证书 ID")]: certificate.certificate_id, [t("Expires", "有效期至")]: time(certificate.expires_at) }} />
+      <pre className="record">{certificate.certificate_pem}</pre>
+    </Section>}
+    <Section title={t("Platform settings", "平台设置")} actions={<button disabled={!settings.data} onClick={() => actions.dialog({
+      title: t("Update settings", "更新设置"), submit: t("Save", "保存"),
+      fields: [{ name: "default_idle_seconds", label: t("Default idle timeout (seconds)", "默认空闲超时（秒）"), type: "number", min: 1,
         value: typeof settings.data?.default_idle_seconds === "number" ? settings.data.default_idle_seconds : undefined, required: true },
-        { name: "default_boot_mode", label: "Default boot mode", value: String(settings.data?.default_boot_mode ?? "oci"),
-          options: [{value: "oci", label: "OCI"}, {value: "system", label: "System"}] }],
+        { name: "default_boot_mode", label: t("Default boot mode", "默认启动模式"), value: String(settings.data?.default_boot_mode ?? "oci"),
+          options: [{value: "oci", label: "OCI"}, {value: "system", label: t("System", "系统虚拟机")}] }],
       act: form => actions.mutate("system/settings", { default_idle_seconds: num(form, "default_idle_seconds"), default_boot_mode: str(form, "default_boot_mode") }, {
         method: "PATCH", revision: typeof settings.data?.revision === "number" ? settings.data.revision : undefined
       })
-    })}>Update</button>}>
+    })}>{t("Update", "更新")}</button>}>
       <Callout error={settings.error} />
-      {!settings.data && !settings.error && <div className={catalog.skeleton} role="status" aria-label="Loading settings" />}
-      {settings.data && <Details value={{ revision: settings.data.revision, default_boot_mode: settings.data.default_boot_mode,
-        default_idle_timeout_seconds: settings.data.default_idle_seconds }} />}
+      {!settings.data && !settings.error && <div className={catalog.skeleton} role="status" aria-label={t("Loading settings", "正在加载设置")} />}
+      {settings.data && <Details value={{ [t("Revision", "版本")]: settings.data.revision,
+        [t("Default boot mode", "默认启动模式")]: bootLabel(settings.data.default_boot_mode),
+        [t("Default idle timeout (seconds)", "默认空闲超时（秒）")]: settings.data.default_idle_seconds }} />}
     </Section>
     <Callout error={networks.error} />
-    {settings.data && networkIDs.length > 0 && <Section title="Private network defaults" actions={<button onClick={() => actions.dialog({
-      title: "Edit private network defaults", submit: "Save",
+    {settings.data && networkIDs.length > 0 && <Section title={t("Private network defaults", "私有网络默认值")} actions={<button onClick={() => actions.dialog({
+      title: t("Edit private network defaults", "编辑私有网络默认值"), submit: t("Save", "保存"),
       fields: [
-        { name: "network_id", label: "Default private network", value: settings.data?.default_network_id ?? "",
-          options: [{value: "", label: "Use each runtime’s configured network"}, ...networkIDs.map(value => ({value}))] },
-        { name: "network_mode", label: "Default network mode", value: settings.data?.default_network_mode, options: networkModes },
+        { name: "network_id", label: t("Default private network", "默认私有网络"), value: settings.data?.default_network_id ?? "",
+          options: [{value: "", label: t("Use each runtime’s configured network", "使用运行时配置的网络")}, ...networkIDs.map(value => ({value}))] },
+        { name: "network_mode", label: t("Default network mode", "默认网络模式"), value: settings.data?.default_network_mode, options: networkModes.map(mode => ({ ...mode, label: t(mode.label) })) },
       ],
       act: form => actions.mutate("system/settings", {
         default_network_id: str(form, "network_id"), default_network_mode: str(form, "network_mode"),
       }, { method: "PATCH", revision: Number(settings.data!.revision) }),
-    })}>Edit network defaults</button>}>
-      <p>These defaults apply to new System machines.</p>
-      <Details value={{ network: settings.data.default_network_id || "Runtime default",
-        mode: networkModes.find(mode => mode.value === settings.data?.default_network_mode)?.label }} />
+    })}>{t("Edit network defaults", "编辑网络默认值")}</button>}>
+      <p>{t("These defaults apply to new System machines.", "新建的系统虚拟机将使用这些默认值。")}</p>
+      <Details value={{ network: settings.data.default_network_id || t("Runtime default", "运行时默认值"),
+        mode: t(networkModes.find(mode => mode.value === settings.data?.default_network_mode)?.label ?? "—") }} />
     </Section>}
-    {settings.data?.default_lifecycle_policy && <Section title="Default lifecycle policy" actions={<button onClick={() => actions.dialog({
-      title: "Edit default lifecycle policy", submit: "Save", sheet: true,
+    {settings.data?.default_lifecycle_policy && <Section title={t("Default lifecycle policy", "默认生命周期策略")} actions={<button onClick={() => actions.dialog({
+      title: t("Edit default lifecycle policy", "编辑默认生命周期策略"), submit: t("Save", "保存"), sheet: true,
       fields: policyFields(settings.data!.default_lifecycle_policy!),
       act: form => actions.mutate("system/settings", { default_lifecycle_policy: policyInput(form) },
         { method: "PATCH", revision: Number(settings.data!.revision) }),
-    })}>Edit defaults</button>}>
-      <p>New machines inherit default revision {String(settings.data.default_lifecycle_revision)}.</p>
-      <Details value={{ ...settings.data.default_lifecycle_policy }} />
+    })}>{t("Edit defaults", "编辑默认值")}</button>}>
+      <p>{t(`New machines inherit default revision ${settings.data.default_lifecycle_revision}.`, `新机器将使用默认策略版本 ${settings.data.default_lifecycle_revision}。`)}</p>
+      <LifecycleDefaults policy={settings.data.default_lifecycle_policy} />
       <ApplyDefaults actions={actions} revision={revision} defaultRevision={Number(settings.data.default_lifecycle_revision)} />
     </Section>}
-    <Section title="SSH public keys" actions={<button onClick={() => actions.dialog({
-      title: "Add SSH public key",
-      fields: [{ name: "label", label: "Label", required: true }, { name: "public_key", label: "OpenSSH public key", type: "textarea", required: true }],
+    <Section title={t("SSH public keys", "SSH 公钥")} actions={<button onClick={() => actions.dialog({
+      title: t("Add SSH public key", "添加 SSH 公钥"),
+      fields: [{ name: "label", label: t("Label", "标签"), required: true }, { name: "public_key", label: t("OpenSSH public key", "OpenSSH 公钥"), type: "textarea", required: true }],
       act: form => actions.mutate("ssh-keys", { label: str(form, "label"), public_key: str(form, "public_key") })
-    })}>Add key</button>}>
+    })}>{t("Add key", "添加公钥")}</button>}>
       <Callout error={keys.error} />
-      {keys.items?.length === 0 && <p className="empty">No SSH public keys yet.</p>}
-      {!keys.items && !keys.error && <p role="status">Loading SSH public keys…</p>}
+      {keys.items?.length === 0 && <p className="empty">{t("No SSH public keys yet.", "暂无 SSH 公钥。")}</p>}
+      {!keys.items && !keys.error && <p role="status">{t("Loading SSH public keys…", "正在加载 SSH 公钥…")}</p>}
       <div className="rows">{credentialRows(keys.items, "ssh-keys")}</div>
     </Section>
-    <Section title="TCP client certificates" actions={<button onClick={() => actions.dialog({
-      title: "Issue client certificate",
+    <Section title={t("TCP client certificates", "TCP 客户端证书")} actions={<button onClick={() => actions.dialog({
+      title: t("Issue client certificate", "签发客户端证书"),
       fields: [
-        { name: "csr", label: "Certificate signing request (PEM)", type: "textarea", required: true },
-        { name: "service_id", label: "Service ID", required: true },
-        { name: "ttl_seconds", label: "Validity (seconds)", type: "number", min: 1, value: 3600, required: true }
+        { name: "csr", label: t("Certificate signing request (PEM)", "证书签名请求（PEM）"), type: "textarea", required: true },
+        { name: "service_id", label: t("Service ID", "服务 ID"), required: true },
+        { name: "ttl_seconds", label: t("Validity (seconds)", "有效期（秒）"), type: "number", min: 1, value: 3600, required: true }
       ],
-      act: async form => setSecret(await actions.mutate("client-certificates", {
+      act: async form => setCertificate(await actions.mutate("client-certificates", {
         csr: str(form, "csr"), scope: { service_ids: [str(form, "service_id")] }, ttl_seconds: Number(str(form, "ttl_seconds"))
       }))
-    })}>Issue certificate</button>}>
+    })}>{t("Issue certificate", "签发证书")}</button>}>
       <Callout error={certificates.error} />
-      {certificates.items?.length === 0 && <p className="empty">No client certificates yet.</p>}
-      {!certificates.items && !certificates.error && <p role="status">Loading client certificates…</p>}
+      {certificates.items?.length === 0 && <p className="empty">{t("No client certificates yet.", "暂无客户端证书。")}</p>}
+      {!certificates.items && !certificates.error && <p role="status">{t("Loading client certificates…", "正在加载客户端证书…")}</p>}
       <div className="rows">{credentialRows(certificates.items, "client-certificates")}</div>
     </Section>
   </>

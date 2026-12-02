@@ -239,3 +239,19 @@ func (a *Adapter) QueryOperation(ctx context.Context, id string) (OperationRecei
 	}
 	return receipt, err
 }
+
+// RuntimeStatus observes the exact registered Serve over one verified connection.
+// A missing version does not invalidate a successful readiness check.
+func (a *Adapter) RuntimeStatus(ctx context.Context) (rt.Health, map[string]rt.Capability, error) {
+	endpoint, handshake, err := a.connect(ctx)
+	if err != nil {
+		return rt.Health{}, nil, err
+	}
+	defer endpoint.CloseIdleConnections()
+	if err := get(ctx, endpoint, "/readyz", nil); err != nil {
+		return rt.Health{}, nil, err
+	}
+	var health rt.Health
+	_ = get(ctx, endpoint, "/health", &health)
+	return health, handshake.Capabilities, nil
+}

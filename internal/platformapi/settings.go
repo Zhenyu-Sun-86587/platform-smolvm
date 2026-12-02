@@ -57,7 +57,16 @@ func (s *Server) settingsRoutes() {
 		if err := p.Authorize("admin", ""); err != nil {
 			return err
 		}
-		return write(w, 200, diagnostics.Collect(r.Context(), s.Config))
+		report := diagnostics.Collect(r.Context(), s.Config)
+		status, err := s.runtimeStatus(r.Context())
+		if err != nil {
+			return err
+		}
+		report.RuntimeReady = status.Ready
+		if status.Health.Version != "" {
+			report.Runtime = &status.Health
+		}
+		return write(w, 200, report)
 	})
 	s.route("GET /v1/system/settings", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		if err := p.Authorize("admin", ""); err != nil {

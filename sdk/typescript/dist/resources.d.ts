@@ -29,7 +29,7 @@ export declare class MachinesResource {
     get networks(): import("./networks.js").NetworksResource;
     get migrations(): import("./migrations.js").MigrationsResource;
     get checkpoints(): import("./snapshot-versions.js").SnapshotVersionsResource;
-    suggestName(): string;
+    suggestName(existingNames?: Iterable<string>): string;
     usage(id: string, signal?: AbortSignal): Promise<import("./index.js").MachineMetrics>;
     resources(id: string, signal?: AbortSignal): Promise<import("./index.js").MachineResourceStatus>;
     resize(id: string, patch: ResourcePatch, options?: MachineWriteOptions): Promise<Operation>;

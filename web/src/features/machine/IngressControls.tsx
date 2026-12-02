@@ -1,3 +1,4 @@
+import { t } from "../../i18n"
 import { useState, type FormEvent } from "react"
 import { machineIngress, machineIngressPath, type DomainPlan, type MachineIngress, type IngressSettings, type RawProtocol } from "../../../../sdk/typescript/src/machine-ingress"
 import { api, Callout, label, State, time } from "../../common"
@@ -33,7 +34,7 @@ export function IngressControls({ machineID, state, actions, refresh, openDomain
     const mode = form.get("mode") as IngressSettings["https_mode"]
     const configured = mode === "manual" ? Number(form.get("port")) : 0
     if (mode === "manual" && (!Number.isInteger(configured) || configured < 1 || configured > 65535)) {
-      setError(new Error("Enter a Guest port between 1 and 65535."))
+      setError(new Error(t("Enter a Guest port between 1 and 65535.", "请输入 1 到 65535 之间的客户机端口。")))
       return
     }
     const body: Partial<Omit<IngressSettings, "revision">> = {
@@ -56,31 +57,30 @@ export function IngressControls({ machineID, state, actions, refresh, openDomain
   return <>
     <Callout error={error} />
     <form key={state.settings.revision} className="actions" onSubmit={submitSettings}>
-      <label>HTTPS mode <select name="mode" defaultValue={state.settings.https_mode}>
-        <option value="auto">Auto</option><option value="manual">Manual</option>
+      <label>{t("HTTPS mode", "HTTPS 模式")}{" "}<select name="mode" defaultValue={state.settings.https_mode}>
+        <option value="auto">{t("Auto", "自动")}</option><option value="manual">{t("Manual", "手动")}</option>
       </select></label>
-      <label>Guest port <input name="port" type="number" min="1" max="65535" defaultValue={state.settings.https_port || ""} /></label>
-      <label>Upstream <select name="protocol" defaultValue={state.settings.https_protocol}>
-        <option value="">Choose by port</option><option value="http">HTTP</option><option value="https">HTTPS</option>
+      <label>{t("Guest port", "客户机端口")}{" "}<input name="port" type="number" min="1" max="65535" defaultValue={state.settings.https_port || ""} /></label>
+      <label>{t("Upstream", "上游服务")}{" "}<select name="protocol" defaultValue={state.settings.https_protocol}>
+        <option value="">{t("Choose by port", "按端口选择")}</option><option value="http">HTTP</option><option value="https">HTTPS</option>
       </select></label>
-      <label>SSH ingress <select name="ssh" defaultValue={state.settings.ssh_enabled ? "on" : "off"}>
-        <option value="on">On</option><option value="off">Off</option>
+      <label>{t("SSH ingress", "SSH 入口")}{" "}<select name="ssh" defaultValue={state.settings.ssh_enabled ? "on" : "off"}>
+        <option value="on">{t("On", "开启")}</option><option value="off">{t("Off", "关闭")}</option>
       </select></label>
-      <label>Browser check <select name="bot" defaultValue={state.settings.bot_protection}>
-        <option value="off">Off</option><option value="sleep_only" disabled={!state.bot_protection_available}>Sleep only</option>
-        <option value="on" disabled={!state.bot_protection_available}>On</option>
-      </select></label>
-      <Button type="submit" size="sm" variant="outline" disabled={busy}>Save settings</Button>
+      {(state.bot_protection_available || state.settings.bot_protection !== "off") && <label>{t("Browser check", "浏览器验证")}{" "}<select name="bot" defaultValue={state.settings.bot_protection}>
+        <option value="off">{t("Off", "关闭")}</option><option value="sleep_only" disabled={!state.bot_protection_available}>{t("Sleep only", "仅在休眠时")}</option>
+        <option value="on" disabled={!state.bot_protection_available}>{t("On", "开启")}</option>
+      </select></label>}
+      <Button type="submit" size="sm" variant="outline" disabled={busy}>{t("Save settings", "保存设置")}</Button>
     </form>
-    {!state.bot_protection_available && <p className="subtle">Browser check is unavailable on this gateway.</p>}
     <div className="actions">
-      <span>Upstream {label(state.default_https.upstream_readiness)}</span>
-      {state.default_https.probe?.observed_port && <span>Guest port {state.default_https.probe.observed_port}</span>}
+      <span>{t("Upstream", "上游服务")}{" "}{label(state.default_https.upstream_readiness)}</span>
+      {state.default_https.probe?.observed_port && <span>{t("Guest port", "客户机端口")}{" "}{state.default_https.probe.observed_port}</span>}
       {state.default_https.probe?.probe_error && <span>{state.default_https.probe.probe_error}</span>}
-      <Button type="button" size="sm" variant="outline" onClick={refresh}>Refresh ingress status</Button>
+      <Button type="button" size="sm" variant="outline" onClick={refresh}>{t("Refresh ingress status", "刷新入口状态")}</Button>
     </div>
-    <section aria-label="Raw ports">
-      <h3>Raw ports</h3>
+    {(state.raw_available || state.raw_ports.length > 0) && <section aria-label={t("Raw ports", "直通端口")}>
+      <h3>{t("Raw ports", "直通端口")}</h3>
       {state.raw_ports.map(item => <div key={item.mapping_id} className="actions">
         <code>{item.public_endpoint} → {item.guest_port}</code>
         {item.protocols.map(protocol => {
@@ -91,23 +91,23 @@ export function IngressControls({ machineID, state, actions, refresh, openDomain
         <Button type="button" size="sm" variant="outline" disabled={busy || !state.raw_available} onClick={() => {
           setRawPort(String(item.guest_port))
           setRawMode(item.protocols.join(","))
-        }}>Edit</Button>
+        }}>{t("Edit", "编辑")}</Button>
         <Button type="button" size="sm" variant="outline" disabled={busy}
           onClick={() => void change(() => actions.mutate(path + "/raw/" + item.guest_port, {},
-            { method: "DELETE", revision: item.revision }))}>Remove</Button>
+            { method: "DELETE", revision: item.revision }))}>{t("Remove", "移除")}</Button>
       </div>)}
       {state.raw_available ? <form className="actions" onSubmit={submitRaw}>
-        <label>Guest port <input type="number" min="1" max="65535" required value={rawPort} onChange={event => setRawPort(event.target.value)} /></label>
-        <label>Protocols <select value={rawMode} onChange={event => setRawMode(event.target.value)}>
-          <option value="tcp">TCP</option><option value="udp">UDP</option><option value="tcp,udp">TCP and UDP</option>
+        <label>{t("Guest port", "客户机端口")}{" "}<input type="number" min="1" max="65535" required value={rawPort} onChange={event => setRawPort(event.target.value)} /></label>
+        <label>{t("Protocols", "协议")}{" "}<select value={rawMode} onChange={event => setRawMode(event.target.value)}>
+          <option value="tcp">TCP</option><option value="udp">UDP</option><option value="tcp,udp">{t("TCP and UDP", "TCP 和 UDP")}</option>
         </select></label>
-        <Button type="submit" size="sm" variant="outline" disabled={busy}>Publish raw port</Button>
-      </form> : <p className="subtle">Raw publishing is unavailable on this gateway.</p>}
-    </section>
-    <section aria-label="Custom HTTPS domains">
-      <div className="actions"><h3>Custom HTTPS domains</h3><a href={pageHref("domains", machineID)}>View service domains</a></div>
+        <Button type="submit" size="sm" variant="outline" disabled={busy}>{t("Publish raw port", "发布直通端口")}</Button>
+      </form> : null}
+    </section>}
+    {(state.domains_available || state.domains.length > 0) && <section aria-label={t("Custom HTTPS domains", "自定义 HTTPS 域名")}>
+      <div className="actions"><h3>{t("Custom HTTPS domains", "自定义 HTTPS 域名")}</h3><a href={pageHref("domains", machineID)}>{t("View service domains", "查看服务域名")}</a></div>
       <DomainControls machineID={machineID} state={state} actions={actions} openDomain={openDomain} />
-    </section>
+    </section>}
   </>
 }
 
@@ -136,35 +136,35 @@ export function DomainControls({ machineID, state, actions, openDomain }: Domain
 
   return <>
     <Callout error={error} />
-    {!state.domains.length && <p className="empty">No custom domains are bound to this machine.</p>}
+    {!state.domains.length && <p className="empty">{t("No custom domains are bound to this machine.", "此机器尚未绑定自定义域名。")}</p>}
     <div className="rows">{state.domains.map(item => <div key={item.domain_id} className="row">
       <code>{item.host}</code><State value={item.state} />
       {item.error_stage && <span>{label(item.error_stage)}</span>}
       {item.reason && <code>{item.reason}</code>}
-      {item.renewal_status && <span>Renewal {label(item.renewal_status)}</span>}
-      {item.checked_at && <span>Checked <time dateTime={item.checked_at}>{time(item.checked_at)}</time></span>}
-      {item.expires_at && <span>Expires <time dateTime={item.expires_at}>{time(item.expires_at)}</time></span>}
-      {item.dns_records.length > 0 && <details className="disclosure"><summary>DNS records</summary>
+      {item.renewal_status && <span>{t("Renewal", "续期状态")}{" "}{label(item.renewal_status)}</span>}
+      {item.checked_at && <span>{t("Checked", "检查时间")}{" "}<time dateTime={item.checked_at}>{time(item.checked_at)}</time></span>}
+      {item.expires_at && <span>{t("Expires", "到期时间")}{" "}<time dateTime={item.expires_at}>{time(item.expires_at)}</time></span>}
+      {item.dns_records.length > 0 && <details className="disclosure"><summary>{t("DNS records", "DNS 记录")}</summary>
         <ul>{item.dns_records.map(record => <li key={record.name}><code>{record.name} {record.type} {record.value}</code></li>)}</ul>
       </details>}
       {item.state === "active" && <Button type="button" size="sm" variant="outline" disabled={busy}
-        onClick={() => void change(() => openDomain(item.host))}>Open preview ↗</Button>}
+        onClick={() => void change(() => openDomain(item.host))}>{t("Open preview ↗", "打开预览 ↗")}</Button>}
       <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => actions.dialog({
-        title: "Unbind domain", description: item.host, submit: "Unbind", destructive: true,
+        title: t("Unbind domain", "解绑域名"), description: item.host, submit: t("Unbind", "解绑"), destructive: true,
         act: () => actions.mutate(path + encodeURIComponent(item.host), {}, { method: "DELETE", revision: item.revision }),
-      })}>Unbind</Button>
+      })}>{t("Unbind", "解绑")}</Button>
     </div>)}</div>
     {state.domains_available ? <form className="actions" onSubmit={submitPlan}>
-      <label>Hostname <input name="hostname" placeholder="app.example.com" required disabled={busy} onChange={() => setPlan(undefined)} /></label>
-      <Button type="submit" size="sm" variant="outline" disabled={busy}>Plan DNS</Button>
-    </form> : <p className="subtle">Custom domain issuing is unavailable on this gateway.</p>}
+      <label>{t("Hostname", "主机名")}{" "}<input name="hostname" placeholder="app.example.com" required disabled={busy} onChange={() => setPlan(undefined)} /></label>
+      <Button type="submit" size="sm" variant="outline" disabled={busy}>{t("Plan DNS", "生成 DNS 配置")}</Button>
+    </form> : <p className="subtle">{t("Custom domain issuing is unavailable on this gateway.", "此网关不支持签发自定义域名证书。")}</p>}
     {plan && <div>
-      <p>Certificate issuer · {plan.issuance === "acme" ? "ACME" : "Local CA"}</p>
+      <p>{t("Certificate issuer ·", "证书签发方 ·")}{" "}{plan.issuance === "acme" ? "ACME" : t("Local CA", "本地 CA")}</p>
       <ul>{plan.dns_records.map(record => <li key={record.name}><code>{record.name} {record.type} {record.value}</code></li>)}</ul>
       <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void change(async () => {
         await actions.mutate(path + encodeURIComponent(plan.host), { confirm: true }, { method: "PUT" })
         setPlan(undefined)
-      })}>Confirm {plan.host}</Button>
+      })}>{t("Confirm", "确认")}{" "}{plan.host}</Button>
     </div>}
   </>
 }

@@ -1,3 +1,4 @@
+import { t } from "./i18n"
 import * as Dialog from "@radix-ui/react-dialog"
 import { X } from "lucide-react"
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react"
@@ -118,7 +119,7 @@ export function Modal({ open, onOpenChange, title, description, children, busy, 
         {mobile && <div className="console-modal-handle" aria-hidden="true" onTouchStart={startSwipe} onTouchEnd={finishSwipe} onTouchCancel={() => { started.current = null }}><span /></div>}
         <div className="console-modal-header">
           <Dialog.Title>{title}</Dialog.Title>
-          <Dialog.Close asChild><IconButton aria-label="Close dialog" data-dialog-close disabled={busy}><X size={17} /></IconButton></Dialog.Close>
+          <Dialog.Close asChild><IconButton aria-label={t("Close dialog")} data-dialog-close disabled={busy}><X size={17} /></IconButton></Dialog.Close>
           {description && <Dialog.Description>{description}</Dialog.Description>}
         </div>
         <div className="console-modal-body">{children}</div>
@@ -148,7 +149,7 @@ export function DetailDrawer({ open, onOpenChange, title, children, className }:
       >
         <Dialog.Title className="sr-only">{title}</Dialog.Title>
         <div className="console-detail-controls">
-          <Dialog.Close asChild><IconButton aria-label="Close machine details"><X size={18} /></IconButton></Dialog.Close>
+          <Dialog.Close asChild><IconButton aria-label={t("Close machine details")}><X size={18} /></IconButton></Dialog.Close>
         </div>
         {children}
       </Dialog.Content>

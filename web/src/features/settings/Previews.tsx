@@ -1,3 +1,4 @@
+import { t } from "../../i18n"
 import { useState } from "react"
 import {
   Bot, Building2, Copy, Globe2, Link2, LockKeyhole, Plus, Search,
@@ -34,38 +35,38 @@ export function PreviewPage({ page }: { page: PreviewPage }) {
   const [region, setRegion] = useState("fra")
   const [agent, setAgent] = useState("claude-code")
   const { title, Icon, description } = pages[page]
-  const addLabel = page === "domains" ? "Add domain" : "Add variable"
+  const addLabel = page === "domains" ? t("Add domain") : t("Add variable")
   if (!fixtureScene) return <>
-    <PageHeader title={title} icon={<Icon />} />
-    <EmptyState icon={<Icon />} title="Unavailable on this platform" />
-    {page === "domains" && <p>Manage published hostnames in <a href="#/networking">Services</a>.</p>}
+    <PageHeader title={t(title)} icon={<Icon />} />
+    <EmptyState icon={<Icon />} title={t("Unavailable on this platform")} />
+    {page === "domains" && <p>{t("Manage published hostnames in")} <a href="#/networking">{t("Services")}</a>.</p>}
   </>
   return <>
-    <PageHeader title={title} icon={<Icon />} description={description} className={page === "integrations" ? catalog.stackedHeading : undefined}
+    <PageHeader title={t(title)} icon={<Icon />} description={t(description)} className={page === "integrations" ? catalog.stackedHeading : undefined}
       actions={page !== "agents" && <><DocumentationLink />
         {(page === "domains" || page === "environment") && <Button variant="primary" onClick={() => setOpen(true)}><Plus size={15} /> {addLabel}</Button>}</>} />
     {page === "integrations" ? <IntegrationGrid /> : page === "agents" ? <>
-      <div className={catalog.toolbar}><select className={catalog.scope} aria-label="Machine scope"><option>All machines</option><option>atlas-dev</option></select></div>
+      <div className={catalog.toolbar}><select className={catalog.scope} aria-label={t("Machine scope")}><option>{t("All machines")}</option><option>atlas-dev</option></select></div>
       <section className={catalog.featurePanel} data-split="true">
-        <div><h2>No agent runs yet</h2><p>Finished coding agent turns appear here when agent sessions are available.</p></div>
-        <div><span className={styles.eyebrow}>Agent sessions</span><pre>{`Start a session\n\nMachine    atlas-dev\nAgent      Coding assistant\nStatus     Idle`}</pre></div>
+        <div><h2>{t("No agent runs yet")}</h2><p>{t("Finished coding agent turns appear here when agent sessions are available.")}</p></div>
+        <div><span className={styles.eyebrow}>{t("Agent sessions")}</span><pre>{t("Start a session\n\nMachine    atlas-dev\nAgent      Coding assistant\nStatus     Idle")}</pre></div>
       </section>
     </> : page === "domains" ? <>
-      <p className={styles.wildcard}>An organization-wide wildcard domain can cover all machines in a region. <a href="#/settings">View settings</a></p>
-      <div className={catalog.toolbar}><div className={catalog.actions}><select className={catalog.regionSelect} aria-label="Region" value={region} onChange={event => setRegion(event.target.value)}>
-        <option value="fra">Frankfurt</option><option value="nyc">New York</option>
+      <p className={styles.wildcard}>{t("An organization-wide wildcard domain can cover all machines in a region.")} <a href="#/settings">{t("View settings")}</a></p>
+      <div className={catalog.toolbar}><div className={catalog.actions}><select className={catalog.regionSelect} aria-label={t("Region")} value={region} onChange={event => setRegion(event.target.value)}>
+        <option value="fra">{t("Frankfurt")}</option><option value="nyc">{t("New York")}</option>
       </select></div></div>
-      <p className={catalog.empty}>No domains in this region.</p>
+      <p className={catalog.empty}>{t("No domains in this region.")}</p>
     </> : <section className={catalog.featurePanel} data-split="true">
-      <div><h2>Add a variable or secret</h2><p>Workspace variables and secrets appear here when this capability is available.</p>
-        <Button variant="primary" onClick={() => setOpen(true)}>Add variable</Button></div>
-      <div><span className={styles.eyebrow}>Example</span><pre>{`DATABASE_URL=postgres://…\nAPI_TOKEN=••••••••`}</pre></div>
+      <div><h2>{t("Add a variable or secret")}</h2><p>{t("Workspace variables and secrets appear here when this capability is available.")}</p>
+        <Button variant="primary" onClick={() => setOpen(true)}>{t("Add variable")}</Button></div>
+      <div><span className={styles.eyebrow}>{t("Example")}</span><pre>{`DATABASE_URL=postgres://…\nAPI_TOKEN=••••••••`}</pre></div>
     </section>}
     {open && <Modal open onOpenChange={value => { if (!value) setOpen(false) }} title={addLabel} className={catalog.smallModal}
-      description={page === "domains" ? "Custom domain setup is available as a preview." : "Workspace environment settings are available as a preview."}
-      footer={<Button onClick={() => setOpen(false)}>Close</Button>}>
-      <div className={catalog.form}>{page === "domains" ? <label>Hostname<input placeholder="app.example.test" /></label> : <>
-        <label>Name<input placeholder="APP_REGION" /></label><label>Value<input placeholder="local" /></label></>}</div>
+      description={page === "domains" ? t("Custom domain setup is available as a preview.") : t("Workspace environment settings are available as a preview.")}
+      footer={<Button onClick={() => setOpen(false)}>{t("Close")}</Button>}>
+      <div className={catalog.form}>{page === "domains" ? <label>{t("Hostname")}<input placeholder="app.example.test" /></label> : <>
+        <label>{t("Name")}<input placeholder="APP_REGION" /></label><label>{t("Value")}<input placeholder="local" /></label></>}</div>
     </Modal>}
   </>
 }
@@ -79,23 +80,23 @@ function IntegrationGrid() {
   if (sort === "name") shown.sort((first, second) => first.name.localeCompare(second.name))
   return <>
     <div className={styles.integrationToolbar}>
-      <strong>Available <span>{shown.length}</span></strong>
-      <label><Search size={14} /><input aria-label="Search integrations" placeholder="Search integrations…" value={query} onChange={event => setQuery(event.target.value)} /></label>
-      <select aria-label="Category" value={category} onChange={event => setCategory(event.target.value)}>
-        <option value="">All categories</option>{Array.from(new Set(integrations.map(item => item.category))).map(item => <option key={item}>{item}</option>)}
+      <strong>{t("Available")} <span>{shown.length}</span></strong>
+      <label><Search size={14} /><input aria-label={t("Search integrations")} placeholder={t("Search integrations…")} value={query} onChange={event => setQuery(event.target.value)} /></label>
+      <select aria-label={t("Category")} value={category} onChange={event => setCategory(event.target.value)}>
+        <option value="">{t("All categories")}</option>{Array.from(new Set(integrations.map(item => item.category))).map(item => <option key={item} value={item}>{t(item)}</option>)}
       </select>
-      <select aria-label="Sort integrations" value={sort} onChange={event => setSort(event.target.value)}><option value="recommended">Recommended</option><option value="name">Name</option></select>
+      <select aria-label={t("Sort integrations")} value={sort} onChange={event => setSort(event.target.value)}><option value="recommended">{t("Recommended")}</option><option value="name">{t("Name")}</option></select>
     </div>
     <div className={styles.integrationGrid}>
       {shown.map(item => <button type="button" key={item.name} onClick={() => setDetail(item)}>
-        <PreviewBrandLogo logo={item.logo} size={36} /><small>Recommended</small>
-        <strong>{item.name}</strong><p>{item.description}</p>
+        <PreviewBrandLogo logo={item.logo} size={36} /><small>{t("Recommended")}</small>
+        <strong>{item.name}</strong><p>{t(item.description)}</p>
       </button>)}
     </div>
-    {!shown.length && <p className={catalog.empty}>No matching integrations.</p>}
+    {!shown.length && <p className={catalog.empty}>{t("No matching integrations.")}</p>}
     {detail && <Modal open onOpenChange={value => { if (!value) setDetail(undefined) }} title={detail.name}
-      description={detail.description} footer={<Button onClick={() => setDetail(undefined)}>Close</Button>}>
-      <p>Connections are unavailable in preview.</p>
+      description={t(detail.description)} footer={<Button onClick={() => setDetail(undefined)}>{t("Close")}</Button>}>
+      <p>{t("Connections are unavailable in preview.")}</p>
     </Modal>}
   </>
 }
@@ -109,39 +110,39 @@ export function OrganizationPreview({ tab }: { tab?: string }) {
   async function copyID() {
     try {
       await navigator.clipboard.writeText(orgID)
-      setCopied("Copied")
+      setCopied(t("Copied"))
     } catch {
-      setCopied("Copy unavailable")
+      setCopied(t("Copy unavailable"))
     }
   }
   return <>
-    <PageHeader title="Organization settings" icon={<Building2 />} description="Identity, members, billing, and settings for your organization." actions={<DocumentationLink />} />
-    <nav className={styles.tabs} aria-label="Settings sections">{sections.map(([id, title]) => <a key={title} href={"#/settings" + (id ? "/" + id : "")}
-      aria-current={(tab ?? "") === id ? "page" : undefined}>{title}</a>)}</nav>
+    <PageHeader title={t("Organization settings")} icon={<Building2 />} description={t("Identity, members, billing, and settings for your organization.")} actions={<DocumentationLink />} />
+    <nav className={styles.tabs} aria-label={t("Settings sections")}>{sections.map(([id, title]) => <a key={title} href={"#/settings" + (id ? "/" + id : "")}
+      aria-current={(tab ?? "") === id ? "page" : undefined}>{t(title)}</a>)}</nav>
     {tab === "teams" ? <>
-      <div className={styles.sectionToolbar}><span className={styles.eyebrow}>0 teams</span><Button className={catalog.neutralPrimary} variant="primary" onClick={() => setCreate(true)}>Create team</Button></div>
-      <section className={catalog.featurePanel}><div><h2>No teams yet</h2><p>Create a team to group organization members.</p></div></section>
+      <div className={styles.sectionToolbar}><span className={styles.eyebrow}>{t("0 teams")}</span><Button className={catalog.neutralPrimary} variant="primary" onClick={() => setCreate(true)}>{t("Create team")}</Button></div>
+      <section className={catalog.featurePanel}><div><h2>{t("No teams yet")}</h2><p>{t("Create a team to group organization members.")}</p></div></section>
     </> : !tab ? <>
       <section className={styles.previewSection}>
-        <h2>Identity</h2><p>Find the organization name and ID for API and CLI calls.</p>
+        <h2>{t("Identity")}</h2><p>{t("Find the organization name and ID for API and CLI calls.")}</p>
         <div className={styles.identityCard}>
-          <button className={styles.editName} type="button" onClick={() => setEdit(true)}>Edit</button>
-          <span className={styles.eyebrow}>Organization name</span><strong>Example Workspace</strong>
-          <span className={styles.eyebrow}>Organization ID</span>
-          <div className={styles.identityId}><code>{orgID}</code><button type="button" aria-label="Copy organization ID" onClick={copyID}><Copy size={13} /></button>
+          <button className={styles.editName} type="button" onClick={() => setEdit(true)}>{t("Edit")}</button>
+          <span className={styles.eyebrow}>{t("Organization name")}</span><strong>{t("Example Workspace")}</strong>
+          <span className={styles.eyebrow}>{t("Organization ID")}</span>
+          <div className={styles.identityId}><code>{orgID}</code><button type="button" aria-label={t("Copy organization ID")} onClick={copyID}><Copy size={13} /></button>
             {copied && <span role="status">{copied}</span>}</div>
         </div>
       </section>
-      <section className={styles.previewSection}><h2>Wildcard domain</h2><p>A wildcard domain covers the machines in a region. Each region can have its own, such as preview.example.test for Frankfurt.</p>
-        <div className={styles.wildcardRows}><span><small>FRA</small> No wildcard domain</span><span><small>NYC</small> No wildcard domain</span></div></section>
-    </> : <EmptyState title={`${sections.find(([id]) => id === tab)?.[1] ?? "Settings"} preview`} />}
-    {edit && <Modal open onOpenChange={value => { if (!value) setEdit(false) }} title="Edit organization name"
-      description="Organization identity is available as a preview." footer={<Button onClick={() => setEdit(false)}>Close</Button>}>
-      <div className={catalog.form}><label>Organization name<input defaultValue="Example Workspace" /></label></div>
+      <section className={styles.previewSection}><h2>{t("Wildcard domain")}</h2><p>{t("A wildcard domain covers the machines in a region. Each region can have its own, such as preview.example.test for Frankfurt.")}</p>
+        <div className={styles.wildcardRows}><span><small>FRA</small> {t("No wildcard domain")}</span><span><small>NYC</small> {t("No wildcard domain")}</span></div></section>
+    </> : <EmptyState title={t(`${sections.find(([id]) => id === tab)?.[1] ?? "Settings"} preview`, `${sections.find(([id]) => id === tab)?.[1] ?? "Settings"}预览`)} />}
+    {edit && <Modal open onOpenChange={value => { if (!value) setEdit(false) }} title={t("Edit organization name")}
+      description={t("Organization identity is available as a preview.")} footer={<Button onClick={() => setEdit(false)}>{t("Close")}</Button>}>
+      <div className={catalog.form}><label>{t("Organization name")}<input defaultValue="Example Workspace" /></label></div>
     </Modal>}
-    {create && <Modal open onOpenChange={value => { if (!value) setCreate(false) }} title="Create team"
-      description="Team management is available as a preview." footer={<Button onClick={() => setCreate(false)}>Close</Button>}>
-      <div className={catalog.form}><label>Team name<input placeholder="Engineering" /></label></div>
+    {create && <Modal open onOpenChange={value => { if (!value) setCreate(false) }} title={t("Create team")}
+      description={t("Team management is available as a preview.")} footer={<Button onClick={() => setCreate(false)}>{t("Close")}</Button>}>
+      <div className={catalog.form}><label>{t("Team name")}<input placeholder={t("Engineering")} /></label></div>
     </Modal>}
   </>
 }

@@ -1,3 +1,4 @@
+import { t } from "../../i18n"
 import { useEffect, useRef, useState } from "react"
 import type { DragEvent } from "react"
 import { PlatformError } from "../../../../sdk/typescript/src/errors"
@@ -71,7 +72,7 @@ export function useDesktopDrop(machine: string, session?: DesktopSession) {
       setItems(previous => previous.map(item => item.id === id ? { ...item, state: receipt.state, receipt } : item))
       setError(undefined)
     } else {
-      setError(new Error("A final receipt is unavailable for this transfer."))
+      setError(new Error(t("A final receipt is unavailable for this transfer.")))
     }
   }
 
@@ -87,12 +88,12 @@ export function useDesktopDrop(machine: string, session?: DesktopSession) {
     try {
       const [capabilities, latest] = await Promise.all([api.fs.capabilities(machine, signal), api.getMachine(machine, signal)])
       if (capabilities.version !== 2 || !capabilities.desktop_owner) {
-        throw new Error("This Guest does not advertise desktop file drop.")
+        throw new Error(t("This Guest does not advertise desktop file drop."))
       }
       function checkExecution(current: typeof latest) {
         if (current.binding_generation !== viewer.binding_generation || current.binding?.execution_epoch !== viewer.execution_epoch ||
             current.binding.binding_id !== viewer.binding_id) {
-          throw new Error("The desktop execution changed. Reconnect before dropping files.")
+          throw new Error(t("The desktop execution changed. Reconnect before dropping files."))
         }
       }
       checkExecution(latest)
@@ -104,8 +105,8 @@ export function useDesktopDrop(machine: string, session?: DesktopSession) {
       const home = location.home || (capabilities.home || capabilities.home_bytes
         ? entryPath({ path: capabilities.home ?? "", path_bytes: capabilities.home_bytes }) : undefined)
       const target = directory === undefined ? home : directory
-      if (target === undefined) throw new Error("The Guest file manager directory and home are unavailable.")
-      setDestination(directory === undefined ? `Guest home (${pathLabel(target)})` : pathLabel(directory))
+      if (target === undefined) throw new Error(t("The Guest file manager directory and home are unavailable."))
+      setDestination(directory === undefined ? t(`Guest home (${pathLabel(target)})`, `客户机主目录（${pathLabel(target)}）`) : pathLabel(directory))
       results.push(...nodes.map(node => ({ label: node.name, state: "queued" as const })))
       setItems([...results])
       for (const [index, node] of nodes.entries()) {
@@ -116,7 +117,7 @@ export function useDesktopDrop(machine: string, session?: DesktopSession) {
         let receipt: FileTransfer | undefined
         try {
           if (!capabilities.operations.includes(node.file ? "write" : "archive")) {
-            throw new Error("The Guest lacks the upload capability for this dropped item.")
+            throw new Error(t("The Guest lacks the upload capability for this dropped item."))
           }
           const current = index ? await api.getMachine(machine, signal) : latest
           checkExecution(current)
@@ -135,7 +136,7 @@ export function useDesktopDrop(machine: string, session?: DesktopSession) {
           })
           if (receipt.id !== intent.key) {
             receipt = undefined
-            throw new Error("The server returned a different transfer receipt.")
+            throw new Error(t("The server returned a different transfer receipt."))
           }
         } catch (problem) {
           failure = problem
@@ -177,20 +178,20 @@ export function useDesktopDrop(machine: string, session?: DesktopSession) {
     if (!active.current) void run(captureDrop(event.dataTransfer), session)
   }
 
-  const panel = (working || items.length > 0 || error != null) && <section className={styles.dropPanel} aria-label="Desktop file transfers">
+  const panel = (working || items.length > 0 || error != null) && <section className={styles.dropPanel} aria-label={t("Desktop file transfers")}>
     <div className={styles.dropTitle}>
-      <strong>{destination ? `Upload to ${destination}` : "Desktop file transfers"}</strong>
-      {working ? <Button size="sm" onClick={cancel}>Cancel upload</Button>
-        : <Button size="sm" onClick={() => { setItems([]); setError(undefined) }}>Dismiss</Button>}
+      <strong>{destination ? t(`Upload to ${destination}`, `上传至 ${destination}`) : t("Desktop file transfers")}</strong>
+      {working ? <Button size="sm" onClick={cancel}>{t("Cancel upload")}</Button>
+        : <Button size="sm" onClick={() => { setItems([]); setError(undefined) }}>{t("Dismiss")}</Button>}
     </div>
-    {working && !items.length && <p role="status">Preparing upload…</p>}
+    {working && !items.length && <p role="status">{t("Preparing upload…")}</p>}
     <Callout error={error}/>
     {items.length > 0 && <ul>{items.map((item, index) => <li key={item.id ?? index}>
-      <span>{item.label} · {statusText[item.state]}</span>
+      <span>{item.label} · {t(statusText[item.state])}</span>
       {item.receipt?.message && item.state !== "completed" && <small>{item.receipt.message}</small>}
-      {item.id && <small>Receipt {item.id}</small>}
+      {item.id && <small>{t("Receipt")} {item.id}</small>}
       {item.id && item.state === "outcome_unknown" && !working &&
-        <Button size="sm" onClick={() => void reconcile(item.id!)}>Check receipt</Button>}
+        <Button size="sm" onClick={() => void reconcile(item.id!)}>{t("Check receipt")}</Button>}
     </li>)}</ul>}
   </section>
   return { dragOver, drop, panel }

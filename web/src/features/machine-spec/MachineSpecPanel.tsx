@@ -1,3 +1,4 @@
+import { t } from "../../i18n"
 import { useEffect, useState } from "react"
 import type { FormEvent } from "react"
 import { FileDown, Plus } from "lucide-react"
@@ -98,38 +99,38 @@ export function MachineSpecPanel({ machine, actions, revision }: Props) {
 
   const retryPackage = (index: number) => {
     actions.dialog({
-      title: `Retry package ${index + 1}`,
-      submit: "Retry",
+      title: t(`Retry package ${index + 1}`, `重试软件包 ${index + 1}`),
+      submit: t("Retry"),
       act: async () => actions.mutate(path + "/packages/retry", { index }),
     })
   }
 
   return <>
-    {missingResource(error) ? <p role="status">Machine Spec is unavailable for this machine.</p> : <Callout error={error} />}
+    {missingResource(error) ? <p role="status">{t("Machine Spec is unavailable for this machine.")}</p> : <Callout error={error} />}
     {!spec && !error && <Skeleton className="h-24" />}
     {spec && <>
-      <Section title="Machine Spec" actions={<>
-        <label className="field"><span>Version</span><select value={view} onChange={event => setView(event.target.value as View)}>
-          <option value="current">Current</option><option value="created">As created</option>
+      <Section title={t("Machine Spec")} actions={<>
+        <label className="field"><span>{t("Version")}</span><select value={view} onChange={event => setView(event.target.value as View)}>
+          <option value="current">{t("Current")}</option><option value="created">{t("As created")}</option>
         </select></label>
         <Button variant="secondary" disabled={!canShowYAML} onClick={() => {
           setActionError(undefined)
           void specs.exportYAML(id, view).then(response => download(response, `machine-spec-${view}.yaml`)).catch(setActionError)
-        }}><FileDown size={15} /> Export YAML</Button>
+        }}><FileDown size={15} /> {t("Export YAML")}</Button>
       </>}>
         <Details value={{ revision: spec.revision, hash: spec.hash, ...(spec.adopted_at ? { adopted_at: time(spec.adopted_at) } : {}),
           ...(spec.delete_at ? { delete_at: time(spec.delete_at) } : {}) }} />
         {spec.expiry_error && <p role="status">{spec.expiry_error}</p>}
         {canShowYAML ? <>
-          <p className="muted">YAML omits inline environment values and keeps secret references.</p>
+          <p className="muted">{t("YAML omits inline environment values and keeps secret references.")}</p>
           <Callout error={shownYAML?.error} />
           {shownYAML?.text !== undefined && <pre className="record">{shownYAML.text}</pre>}
-          {!shownYAML && <p role="status">Loading YAML…</p>}
-        </> : <p>This machine has no recorded creation Spec.</p>}
+          {!shownYAML && <p role="status">{t("Loading YAML…")}</p>}
+        </> : <p>{t("This machine has no recorded creation Spec.")}</p>}
       </Section>
-      <Section title="Plan and apply">
+      <Section title={t("Plan and apply")}>
         <form onSubmit={preview}>
-          <label className="field"><span>YAML merge patch</span>
+          <label className="field"><span>{t("YAML merge patch")}</span>
             <textarea rows={7} value={draft} spellCheck={false} disabled={pending !== undefined} required onChange={event => {
               setDraft(event.target.value)
               setPlanned(undefined)
@@ -137,51 +138,51 @@ export function MachineSpecPanel({ machine, actions, revision }: Props) {
               setActionError(undefined)
             }} />
           </label>
-          <p className="muted">Maps merge by key. Lists replace the entire list. Use null to clear an editable field.</p>
+          <p className="muted">{t("Maps merge by key. Lists replace the entire list. Use null to clear an editable field.")}</p>
           <div className="actions">
-            <Button type="submit" variant="secondary" disabled={!draft.trim() || pending !== undefined}>{pending === "plan" ? "Planning…" : "Preview changes"}</Button>
+            <Button type="submit" variant="secondary" disabled={!draft.trim() || pending !== undefined}>{pending === "plan" ? t("Planning…") : t("Preview changes")}</Button>
             {planned && <Button type="button" disabled={!planned.plan.applicable || !planned.plan.changes?.length || stale || pending !== undefined}
-              onClick={() => void apply()}>{pending === "apply" ? "Applying…" : "Apply changes"}</Button>}
+              onClick={() => void apply()}>{pending === "apply" ? t("Applying…") : t("Apply changes")}</Button>}
           </div>
         </form>
         <Callout error={actionError} />
-        {stale && <p role="status">The Spec changed after this preview. Preview again before applying.</p>}
+        {stale && <p role="status">{t("The Spec changed after this preview. Preview again before applying.")}</p>}
         {planned && <>
-          {!planned.plan.applicable && <p role="status">The platform refused this patch.</p>}
+          {!planned.plan.applicable && <p role="status">{t("The platform refused this patch.")}</p>}
           <Changes changes={planned.plan.changes} />
         </>}
         {result && <div aria-live="polite">
-          <p>Apply receipt <SpecStatus value={result.status} /></p>
-          {result.status === "superseded" && <p>A newer Spec revision is active.</p>}
+          <p>{t("Apply receipt")} <SpecStatus value={result.status} /></p>
+          {result.status === "superseded" && <p>{t("A newer Spec revision is active.")}</p>}
           <Changes changes={result.plan.changes} />
           {currentOperation && <div>
-            <p><a href={`#/operations/${segment(currentOperation.operation_id)}`}>Runtime operation {currentOperation.operation_id}</a>{" "}
+            <p><a href={`#/operations/${segment(currentOperation.operation_id)}`}>{t("Runtime operation")} {currentOperation.operation_id}</a>{" "}
               <State value={currentOperation.state} /></p>
             {currentOperation.error?.message && <p role="status">{currentOperation.error.message}</p>}
-            {currentOperation.effect && <p>Runtime effect {label(currentOperation.effect)}</p>}
+            {currentOperation.effect && <p>{t("Runtime effect")} {label(currentOperation.effect)}</p>}
           </div>}
           <Callout error={observedOperation.error} />
         </div>}
       </Section>
-      <Section title="Observed configuration">
+      <Section title={t("Observed configuration")}>
         {spec.observed.resource_error && <p role="status">{spec.observed.resource_error}</p>}
         <Details value={{ power: spec.observed.power, resource_source: spec.observed.resource_source,
           resources: spec.observed.resources, networks: spec.observed.networks,
           lifecycle: spec.observed.lifecycle, environment_revision: spec.observed.environment_revision }} />
       </Section>
-      <Section title="Bootstrap commands">
-        {!spec.packages?.length && <p>No bootstrap commands.</p>}
+      <Section title={t("Bootstrap commands")}>
+        {!spec.packages?.length && <p>{t("No bootstrap commands.")}</p>}
         <div className="rows">{spec.packages?.map(pkg => <div className="row" key={pkg.index}>
-          <strong>Command {pkg.index + 1}</strong>
+          <strong>{t("Command")} {pkg.index + 1}</strong>
           <code>{pkg.command}</code>
           <State value={pkg.state} />
-          <span>Attempts {pkg.attempts}</span>
-          {pkg.task_id && <a href={`#/machines/${segment(id)}/automations/${segment(pkg.task_id)}`}>Task output</a>}
-          {pkg.operation_id && <a href={`#/operations/${segment(pkg.operation_id)}`}>Task operation</a>}
+          <span>{t("Attempts")} {pkg.attempts}</span>
+          {pkg.task_id && <a href={`#/machines/${segment(id)}/automations/${segment(pkg.task_id)}`}>{t("Task output")}</a>}
+          {pkg.operation_id && <a href={`#/operations/${segment(pkg.operation_id)}`}>{t("Task operation")}</a>}
           {pkg.error && <span role="status">{pkg.error}</span>}
-          {pkg.stdout && <pre className="record" aria-label="Standard output">{pkg.stdout}</pre>}
-          {pkg.stderr && <pre className="record" aria-label="Standard error">{pkg.stderr}</pre>}
-          {pkg.state === "failed" && <Button variant="secondary" onClick={() => retryPackage(pkg.index)}>Retry</Button>}
+          {pkg.stdout && <pre className="record" aria-label={t("Standard output")}>{pkg.stdout}</pre>}
+          {pkg.stderr && <pre className="record" aria-label={t("Standard error")}>{pkg.stderr}</pre>}
+          {pkg.state === "failed" && <Button variant="secondary" onClick={() => retryPackage(pkg.index)}>{t("Retry")}</Button>}
         </div>)}</div>
       </Section>
     </>}
@@ -198,8 +199,8 @@ function SpecStatus({ value }: { value: SpecChange["effect"] | MachineSpecResult
 }
 
 function Changes({ changes }: { changes: SpecChange[] | null }) {
-  if (!changes?.length) return <p>No field changes.</p>
-  return <div className="rows" aria-label="Spec changes">
+  if (!changes?.length) return <p>{t("No field changes.")}</p>
+  return <div className="rows" aria-label={t("Spec changes")}>
     {changes.map(change => <div className="row" key={change.path}>
       <code>{change.path}</code>
       <SpecStatus value={change.effect} />
@@ -221,49 +222,49 @@ export function MachineLabelsPanel({ id, revision, actions }: { id: string; revi
   const edit = (key?: string) => {
     if (!data) return
     actions.dialog({
-      title: key === undefined ? "Set label" : `Edit ${key}`,
-      submit: "Save",
+      title: key === undefined ? t("Set label") : t(`Edit ${key}`, `编辑 ${key}`),
+      submit: t("Save"),
       fields: [
-        ...(key === undefined ? [{ name: "key", label: "Key", required: true }] : []),
-        { name: "value", label: "Value", value: key === undefined ? "" : data.labels?.[key] },
+        ...(key === undefined ? [{ name: "key", label: t("Key"), required: true }] : []),
+        { name: "value", label: t("Value"), value: key === undefined ? "" : data.labels?.[key] },
       ],
       act: async form => save({ set: { [key ?? str(form, "key").trim()]: str(form, "value") } }, data),
     })
   }
   const remove = (key: string) => {
     if (!data) return
-    actions.dialog({ title: `Remove ${key}`, submit: "Remove", destructive: true,
+    actions.dialog({ title: t(`Remove ${key}`, `移除 ${key}`), submit: t("Remove"), destructive: true,
       act: async () => save({ remove: [key] }, data) })
   }
   const replace = () => {
     if (!data) return
     actions.dialog({
-      title: "Replace all labels",
-      submit: "Replace labels",
-      fields: [{ name: "labels", label: "Labels as a JSON object", type: "textarea",
+      title: t("Replace all labels"),
+      submit: t("Replace labels"),
+      fields: [{ name: "labels", label: t("Labels as a JSON object"), type: "textarea",
         value: JSON.stringify(data.labels, null, 2), required: true }],
       act: async form => {
         const labels: unknown = JSON.parse(str(form, "labels"))
         if (!labels || typeof labels !== "object" || Array.isArray(labels) ||
             Object.values(labels).some(value => typeof value !== "string")) {
-          throw new Error("Enter an object with string values.")
+          throw new Error(t("Enter an object with string values."))
         }
         return save({ replace_all: labels as Record<string, string> }, data)
       },
     })
   }
   const entries = Object.entries(data?.labels ?? {}).sort(([left], [right]) => left.localeCompare(right))
-  return <Section title="Labels" actions={<>
-    <Button variant="secondary" disabled={!data} onClick={replace}>Replace all</Button>
-    <Button variant="secondary" disabled={!data} onClick={() => edit()}><Plus size={15} /> Set label</Button>
+  return <Section title={t("Labels")} actions={<>
+    <Button variant="secondary" disabled={!data} onClick={replace}>{t("Replace all")}</Button>
+    <Button variant="secondary" disabled={!data} onClick={() => edit()}><Plus size={15} /> {t("Set label")}</Button>
   </>}>
     <Callout error={error} />
     {!data && !error && <Skeleton className="h-12" />}
-    {data && !entries.length && <p>No labels on this machine.</p>}
+    {data && !entries.length && <p>{t("No labels on this machine.")}</p>}
     <div className="rows">{entries.map(([key, value]) => <div className="row" key={key}>
-      <code>{key}</code><span>{value || "Empty value"}</span>
-      <Button variant="secondary" onClick={() => edit(key)}>Edit</Button>
-      <Button variant="ghost" onClick={() => remove(key)}>Remove</Button>
+      <code>{key}</code><span>{value || t("Empty value")}</span>
+      <Button variant="secondary" onClick={() => edit(key)}>{t("Edit")}</Button>
+      <Button variant="ghost" onClick={() => remove(key)}>{t("Remove")}</Button>
     </div>)}</div>
   </Section>
 }

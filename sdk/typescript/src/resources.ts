@@ -36,7 +36,7 @@ export class MachinesResource {
   get migrations() { return this.client.migrations }
   get checkpoints() { return this.client.snapshots }
 
-  suggestName() { return suggestMachineName() }
+  suggestName(existingNames?: Iterable<string>) { return suggestMachineName(existingNames) }
   usage(id: string, signal?: AbortSignal) { return this.client.getMachineMetrics(id, signal) }
   resources(id: string, signal?: AbortSignal) { return this.client.getMachineResources(id, signal) }
   resize(id: string, patch: ResourcePatch, options?: MachineWriteOptions) {

@@ -28,7 +28,7 @@ export class MachinesResource {
     get networks() { return this.client.networks; }
     get migrations() { return this.client.migrations; }
     get checkpoints() { return this.client.snapshots; }
-    suggestName() { return suggestMachineName(); }
+    suggestName(existingNames) { return suggestMachineName(existingNames); }
     usage(id, signal) { return this.client.getMachineMetrics(id, signal); }
     resources(id, signal) { return this.client.getMachineResources(id, signal); }
     resize(id, patch, options) {

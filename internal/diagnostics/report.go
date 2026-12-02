@@ -23,6 +23,7 @@ import (
 
 	"sandbox-platform/internal/config"
 	"sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/runtime/customsmolvm"
 	"sandbox-platform/internal/runtime/smolvm"
 )
 
@@ -132,6 +133,20 @@ func Collect(ctx context.Context, cfg config.Config) Report {
 		if machines, err := sm.List(ctx); err == nil {
 			for _, m := range machines {
 				r.RuntimeVMs = append(r.RuntimeVMs, VM{Name: m.Name, State: m.State, Identity: m.Identity, Parent: m.ParentMachine, Ports: m.Ports, Scope: scope(m.Identity)})
+			}
+		}
+	}
+	if !r.RuntimeReady {
+		for _, route := range cfg.Runtime.Custom {
+			adapter, err := customsmolvm.New(route)
+			if err != nil {
+				continue
+			}
+			health, _, err := adapter.RuntimeStatus(ctx)
+			if err == nil {
+				r.Runtime = &health
+				r.RuntimeReady = true
+				break
 			}
 		}
 	}

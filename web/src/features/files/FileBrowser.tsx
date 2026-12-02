@@ -1,3 +1,4 @@
+import { t } from "../../i18n"
 import { useEffect, useRef, useState } from "react"
 import { ArrowUp, Clipboard, Download, FileText, FolderClosed, FolderPlus, Pencil, RefreshCw, Upload } from "lucide-react"
 import type { GuestFileCapability, GuestFileEntry, Machine, Page } from "../../../../sdk/typescript/src/index"
@@ -52,7 +53,7 @@ function shellPath(path: string) {
 
 function changedExecution() {
   return new PlatformError(409, {
-    code: "GENERATION_CONFLICT", message: "The machine execution has changed. Reopen the directory before using files.",
+    code: "GENERATION_CONFLICT", message: t("The machine execution has changed. Reopen the directory before using files."),
   })
 }
 
@@ -67,12 +68,12 @@ async function readText(response: Response, max: number) {
       const chunk = await reader.read()
       if (chunk.done) break
       total += chunk.value.byteLength
-      if (total > max) throw new Error("This file exceeds the " + bytes(max) + " text preview limit.")
+      if (total > max) throw new Error(t("This file exceeds the ") + bytes(max) + t(" text preview limit."))
       content += decoder.decode(chunk.value, { stream: true })
     }
     content += decoder.decode()
     if (Array.from(content).some(char => char.charCodeAt(0) < 32 && !"\t\r\n".includes(char))) {
-      throw new Error("This file contains binary data. Download it to inspect its contents.")
+      throw new Error(t("This file contains binary data. Download it to inspect its contents."))
     }
     return content
   } finally {
@@ -109,15 +110,15 @@ function FileViews({ machine, actions, initialSaved = false }: { machine: Machin
   if (fixtureScene) return <LegacyFiles machine={machine} actions={actions} />
   const detected = probe?.current === current ? probe : undefined
   return <div className={styles.files}>
-    <div className={styles.actions} aria-label="File source">
-      <Button size="sm" aria-pressed={!saved} onClick={() => setSaved(false)}>Live Guest</Button>
-      <Button size="sm" aria-pressed={saved} onClick={() => setSaved(true)}>Saved capture</Button>
+    <div className={styles.actions} aria-label={t("File source")}>
+      <Button size="sm" aria-pressed={!saved} onClick={() => setSaved(false)}>{t("Live Guest")}</Button>
+      <Button size="sm" aria-pressed={saved} onClick={() => setSaved(true)}>{t("Saved capture")}</Button>
     </div>
     {saved ? <FileBrowserV2 key="saved" machine={machine} saved />
-      : power === "running" && !detected ? <p role="status">Checking Guest file capabilities…</p>
+      : power === "running" && !detected ? <p role="status">{t("Checking Guest file capabilities…")}</p>
       : detected?.error ? <>
         <Callout error={detected.error} />
-        <Button size="sm" onClick={() => { setProbe(undefined); retry(previous => previous + 1) }}>Retry file capabilities</Button>
+        <Button size="sm" onClick={() => { setProbe(undefined); retry(previous => previous + 1) }}>{t("Retry file capabilities")}</Button>
       </>
       : power === "running" && detected?.capability?.version === 2
         ? <FileBrowserV2 key={current} machine={machine} capability={detected.capability} saved={false} />
@@ -188,7 +189,7 @@ function Browser({ machine, actions, current, autoload }: {
   function browse(target: string, cursor?: string, initial = false) {
     if (!canList || needsStart) return
     void useFile(async signal => {
-      if (!safePath(target)) throw new Error("Enter an absolute Guest path without empty or relative segments.")
+      if (!safePath(target)) throw new Error(t("Enter an absolute Guest path without empty or relative segments."))
       if (!initial) await request(machine.machine_id, signal)
       if (!cursor) {
         setPath(target)
@@ -200,7 +201,7 @@ function Browser({ machine, actions, current, autoload }: {
       if (cursor) search.set("cursor", cursor)
       const page = await api.get<Page<GuestFileEntry>>(base + "/list?" + search, signal)
       if (signal.aborted) return
-      if (page.next_cursor && page.next_cursor === cursor) throw new Error("The server did not advance the file cursor.")
+      if (page.next_cursor && page.next_cursor === cursor) throw new Error(t("The server did not advance the file cursor."))
       setResult(before => ({ ...page, items: cursor ? [...before?.items ?? [], ...page.items] : page.items }))
     })
   }
@@ -244,8 +245,8 @@ function Browser({ machine, actions, current, autoload }: {
       const sha256 = await fileDigest(response.body ?? new Blob())
       if (signal.aborted) return
       setNotice(sha256 === uncertain.sha256
-        ? "The Guest has the submitted bytes at " + uncertain.path + "."
-        : "The current bytes differ from the submitted bytes at " + uncertain.path + ".")
+        ? t("The Guest has the submitted bytes at ") + uncertain.path + "."
+        : t("The current bytes differ from the submitted bytes at ") + uncertain.path + ".")
       setUncertain(undefined)
     })
   }
@@ -261,11 +262,11 @@ function Browser({ machine, actions, current, autoload }: {
     void useFile(async signal => {
       if (!payload || limit === undefined || !safePath(target) || target === "/" ||
           !preview && parent(target) !== path) {
-        setTransferError(new Error("Choose a file and a name in the current Guest directory."))
+        setTransferError(new Error(t("Choose a file and a name in the current Guest directory.")))
         return
       }
       if (payload.size > limit) {
-        setTransferError(new Error("The maximum size is " + bytes(limit) + "."))
+        setTransferError(new Error(t("The maximum size is ") + bytes(limit) + "."))
         return
       }
       let digest: string | undefined
@@ -279,11 +280,11 @@ function Browser({ machine, actions, current, autoload }: {
           revision: latest.revision, intent, signal,
         }), { intent })
         if (receipt.state !== "uploaded" || receipt.sha256 !== digest || receipt.path !== target || receipt.size !== payload.size) {
-          throw new Error("The upload receipt did not match the submitted file.")
+          throw new Error(t("The upload receipt did not match the submitted file."))
         }
         if (signal.aborted) return
         setTransfer(undefined)
-        setNotice("Saved " + target)
+        setNotice(t("Saved ") + target)
         active.current = undefined
         browse(path)
       } catch (error) {
@@ -305,7 +306,7 @@ function Browser({ machine, actions, current, autoload }: {
   const selectedFile = entry && file(entry) ? entry : undefined
   const mayPreview = selectedFile && previewLimit !== undefined && selectedFile.size <= previewLimit
   const mayDownload = selectedFile && canDownload && (downloadLimit === undefined || selectedFile.size <= downloadLimit)
-  const transferTitle = transfer?.mode === "preview" ? transfer.editable ? "Edit text file" : "Preview text file" : "Upload file"
+  const transferTitle = transfer?.mode === "preview" ? transfer.editable ? t("Edit text file") : t("Preview text file") : t("Upload file")
 
   const fileReference = fixtureScene === "27" || fixtureScene === "38"
   const canUpload = Boolean(result && uploadLimit !== undefined && !busy && !uncertain)
@@ -316,22 +317,22 @@ function Browser({ machine, actions, current, autoload }: {
 
   return <section className={styles.files} aria-labelledby="guest-files-title">
     <header className={styles.header}>
-      <div><h2 id="guest-files-title" aria-label="Guest files">Browse files</h2><p>{canUpload ? "Drag a file here to upload" : capability?.constraints?.transport ? label(String(capability.constraints.transport)) : ""}</p></div>
+      <div><h2 id="guest-files-title" aria-label={t("Guest files")}>{t("Browse files")}</h2><p>{canUpload ? t("Drag a file here to upload") : capability?.constraints?.transport ? label(String(capability.constraints.transport)) : ""}</p></div>
       <div className={styles.actions}>
         {selectedFile && <Button size="sm" disabled={!result || busy || !mayPreview}
-          title={previewLimit ? "Text preview limit: " + bytes(previewLimit) : undefined}
-          onClick={() => open(selectedFile)}><Pencil size={15}/> Text</Button>}
+          title={previewLimit ? t("Text preview limit: ") + bytes(previewLimit) : undefined}
+          onClick={() => open(selectedFile)}><Pencil size={15}/> {t("Text")}</Button>}
         {selectedFile && <Button size="sm" disabled={!result || busy || !mayDownload}
-          title={downloadLimit ? "Download limit: " + bytes(downloadLimit) : undefined}
-          onClick={() => getDownload(selectedFile)}><Download size={15}/> Download</Button>}
-        {fileReference && <Button size="sm" disabled title="Folder creation is unavailable"><FolderPlus size={15} /> New folder</Button>}
-        <Button size="sm" disabled={!canUpload} onClick={() => prepareUpload()}><Upload size={15}/> Upload</Button>
-        {fileReference && <Button size="sm" disabled title="Pasting files is unavailable"><Clipboard size={15} /> Paste</Button>}
+          title={downloadLimit ? t("Download limit: ") + bytes(downloadLimit) : undefined}
+          onClick={() => getDownload(selectedFile)}><Download size={15}/> {t("Download")}</Button>}
+        {fileReference && <Button size="sm" disabled title={t("Folder creation is unavailable")}><FolderPlus size={15} /> {t("New folder")}</Button>}
+        <Button size="sm" disabled={!canUpload} onClick={() => prepareUpload()}><Upload size={15}/> {t("Upload")}</Button>
+        {fileReference && <Button size="sm" disabled title={t("Pasting files is unavailable")}><Clipboard size={15} /> {t("Paste")}</Button>}
       </div>
     </header>
     <Callout error={error} />
     {notice && <div className={styles.notice} role="status">{notice} {uncertain && canDownload &&
-      <Button size="sm" disabled={busy} onClick={verify}>Verify saved bytes</Button>}</div>}
+      <Button size="sm" disabled={busy} onClick={verify}>{t("Verify saved bytes")}</Button>}</div>}
     <div className={styles.browser} data-dragging={dragging} onDragOver={event => {
       if (!event.dataTransfer.types.includes("Files")) return
       event.preventDefault()
@@ -344,14 +345,14 @@ function Browser({ machine, actions, current, autoload }: {
       event.preventDefault()
       setDragging(false)
       if (!canUpload) return
-      if (event.dataTransfer.files.length !== 1) { setError(new Error("Drop one file at a time.")); return }
+      if (event.dataTransfer.files.length !== 1) { setError(new Error(t("Drop one file at a time."))); return }
       prepareUpload(event.dataTransfer.files[0])
     }}>
       <div className={styles.tableScroll} data-loaded={Boolean(result)}>
         <table className={styles.table}>
-          <thead><tr><th scope="col">Name</th><th scope="col">Size</th><th scope="col">Permissions</th><th scope="col">Modified</th><th scope="col">Added</th></tr></thead>
+          <thead><tr><th scope="col">{t("Name")}</th><th scope="col">{t("Size")}</th><th scope="col">{t("Permissions")}</th><th scope="col">{t("Modified")}</th><th scope="col">{t("Added")}</th></tr></thead>
           <tbody><tr><td colSpan={5}><button type="button" className={styles.entry}
-            aria-label="Parent directory" disabled={!canList || busy || path === "/" || needsStart}
+            aria-label={t("Parent directory")} disabled={!canList || busy || path === "/" || needsStart}
             onClick={() => browse(parent(path))}><ArrowUp size={15}/> <span>..</span></button></td></tr>
           {result?.items.map(item => {
             const Icon = directory(item) ? FolderClosed : FileText
@@ -370,25 +371,25 @@ function Browser({ machine, actions, current, autoload }: {
             </tr>
           })}</tbody>
         </table>
-        {busy && !result && <p className={styles.empty} role="status">Reading Guest directory…</p>}
+        {busy && !result && <p className={styles.empty} role="status">{t("Reading Guest directory…")}</p>}
         {!busy && !result && !error && <div className={styles.empty}>
-          <p>{needsStart ? `Machine ${machine.name} is stopped. Start it before browsing Guest files.` :
-            canList ? autoload ? "Browse the Guest to open a directory." : "The execution changed. Reopen the directory to continue."
-            : capability?.message ?? (capability?.status === "unsupported" ? "File access is unsupported for this machine." : "File access has not been verified for this machine.")}</p>
-          {canList && !needsStart && <Button size="sm" onClick={() => browse(path)}>Browse directory</Button>}
+          <p>{needsStart ? t(`Machine ${machine.name} is stopped. Start it before browsing Guest files.`, `机器 ${machine.name} 已停止。请先启动机器，再浏览文件。`) :
+            canList ? autoload ? t("Browse the Guest to open a directory.") : t("The execution changed. Reopen the directory to continue.")
+            : capability?.message ?? (capability?.status === "unsupported" ? t("File access is unsupported for this machine.") : t("File access has not been verified for this machine."))}</p>
+          {canList && !needsStart && <Button size="sm" onClick={() => browse(path)}>{t("Browse directory")}</Button>}
         </div>}
-        {result?.items.length === 0 && <p className={styles.empty}>This directory is empty.</p>}
+        {result?.items.length === 0 && <p className={styles.empty}>{t("This directory is empty.")}</p>}
       </div>
       <footer className={styles.footer}>
         <code>{path}</code>
         <form className={styles.pathBar} onSubmit={event => { event.preventDefault(); browse(input.trim()) }}>
-          <input aria-label="Guest directory" value={input} onChange={event => setInput(event.target.value)} disabled={!canList || needsStart} required />
-          <Button type="submit" size="sm" disabled={!canList || busy || needsStart}>Go</Button>
-          <Button size="icon" aria-label="Reload directory" disabled={!canList || busy || needsStart} onClick={() => browse(path)}><RefreshCw size={13}/></Button>
+          <input aria-label={t("Guest directory")} value={input} onChange={event => setInput(event.target.value)} disabled={!canList || needsStart} required />
+          <Button type="submit" size="sm" disabled={!canList || busy || needsStart}>{t("Go")}</Button>
+          <Button size="icon" aria-label={t("Reload directory")} disabled={!canList || busy || needsStart} onClick={() => browse(path)}><RefreshCw size={13}/></Button>
         </form>
         <div className={styles.actions}>
-          {entry && directory(entry) && <Button size="sm" disabled={busy} onClick={() => browse(child(path, entry.name))}>Open directory</Button>}
-          {result?.next_cursor && <Button size="sm" disabled={busy} onClick={() => browse(path, result.next_cursor)}>Load more</Button>}
+          {entry && directory(entry) && <Button size="sm" disabled={busy} onClick={() => browse(child(path, entry.name))}>{t("Open directory")}</Button>}
+          {result?.next_cursor && <Button size="sm" disabled={busy} onClick={() => browse(path, result.next_cursor)}>{t("Load more")}</Button>}
         </div>
       </footer>
     </div>
@@ -397,22 +398,22 @@ function Browser({ machine, actions, current, autoload }: {
       "sandboxctl files get " + machine.machine_id + " " + shellPath(child(path, "guest-file.txt")) + " ./guest-file.txt",
     ]} />
     <Modal open={Boolean(transfer)} onOpenChange={open => { if (!open) setTransfer(undefined) }} title={transferTitle}
-      description={transfer?.mode === "preview" ? transfer.path : uploadLimit ? "Maximum upload size " + bytes(uploadLimit) : undefined}
+      description={transfer?.mode === "preview" ? transfer.path : uploadLimit ? t("Maximum upload size ") + bytes(uploadLimit) : undefined}
       busy={busy} size="lg">
       <form className={styles.transfer} onSubmit={event => { event.preventDefault(); submit(new FormData(event.currentTarget)) }}>
-        {transfer?.mode === "preview" ? <label className="field"><span>File contents</span>
+        {transfer?.mode === "preview" ? <label className="field"><span>{t("File contents")}</span>
           <textarea name="contents" defaultValue={transfer.contents} readOnly={!transfer.editable} rows={12} />
         </label> : <>
           {transfer?.mode === "upload" && transfer.picked
             ? <p className={styles.selectedFile}>{transfer.picked.name} · {bytes(transfer.picked.size)}</p>
-            : <label className="field"><span>Local file</span><input type="file" name="file" required /></label>}
-          <label className="field"><span>Guest filename</span><input name="name" placeholder="Use the local filename" /></label>
+            : <label className="field"><span>{t("Local file")}</span><input type="file" name="file" required /></label>}
+          <label className="field"><span>{t("Guest filename")}</span><input name="name" placeholder={t("Use the local filename")} /></label>
         </>}
         <Callout error={transferError} />
         <div className={styles.actions}>
-          <Button disabled={busy} onClick={() => setTransfer(undefined)}>{transfer?.mode === "preview" && !transfer.editable ? "Close" : "Cancel"}</Button>
+          <Button disabled={busy} onClick={() => setTransfer(undefined)}>{transfer?.mode === "preview" && !transfer.editable ? t("Close") : t("Cancel")}</Button>
           {(transfer?.mode === "upload" || transfer?.editable) && <Button type="submit" variant="primary" disabled={busy || Boolean(uncertain)}>
-            {busy ? "Saving…" : transfer.mode === "upload" ? "Upload" : "Save"}
+            {busy ? t("Saving…") : transfer.mode === "upload" ? t("Upload") : t("Save")}
           </Button>}
         </div>
       </form>

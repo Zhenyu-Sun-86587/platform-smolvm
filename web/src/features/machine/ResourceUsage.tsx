@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react"
 import type { Machine, MachineMetrics } from "../../../../sdk/typescript/src/index"
 import { machine as machinePath } from "../../../../sdk/typescript/src/index"
-import { Callout, label, time, useRemote } from "../../common"
+import { t } from "../../i18n"
+import { Callout, machinePowerState, State, time, useRemote } from "../../common"
 import { fixtureScene, metricAvailability, metricNumber } from "../../api"
 import styles from "./detail.module.css"
 
@@ -10,9 +11,9 @@ const observationInterval = 15000
 const maxGap = observationInterval * 4
 const maxSamples = 24
 const definitions = [
-  { name: "CPU", field: "cpu_millis", unit: "ms", description: "Cumulative CPU time" },
-  { name: "Memory", field: "memory_mb", unit: "MB", description: "Runtime memory" },
-  { name: "Disk", field: "disk_used_mb", unit: "MB", description: "Runtime disk" },
+  { field: "cpu_millis", unit: "ms" },
+  { field: "memory_mb", unit: "MiB" },
+  { field: "disk_used_mb", unit: "MiB" },
 ] as const
 type MetricField = typeof definitions[number]["field"]
 type Sample = { at: number; values: Partial<Record<MetricField, number>> }
@@ -87,26 +88,33 @@ export function ResourceUsage({ machine, revision }: { machine: Machine; revisio
   }, [current, data, error, identity, seriesFixture])
 
   const timestamp = data?.observed_at ?? data?.at
-  const source = data?.source ? label(data.source) : undefined
-  const scope = data?.scope ? label(data.scope) : undefined
+  const resources = machine.resources ?? machine.spec?.resources
+  const capacity = resources?.memory_mib
+  const capacityLabel = capacity === undefined ? "" : capacity >= 1024 ? units.format(capacity / 1024) + " GiB" : capacity + " MiB"
   return <section aria-labelledby="machine-usage-title">
     <div className={styles.metricsHead}>
-      <h2 className={styles.sectionTitle} id="machine-usage-title">Resource usage{samples.length > 1 ? " · recent samples" : ""}</h2>
-      <span>{seriesFixture ? "Live" : data ? [label(status), source, scope].filter(Boolean).join(" · ") : error ? "Unavailable" : "Loading…"}</span>
+      <h2 className={styles.sectionTitle} id="machine-usage-title">{t("Resource usage", "资源用量")}</h2>
+      {timestamp && <time dateTime={timestamp}>{time(timestamp)}</time>}
     </div>
     <Callout error={error} />
-    <div className={styles.metrics}>{definitions.map(({ name, field, unit, description }) => <div className={styles.metric} key={field}>
-      <h3>{name}</h3>
-      <strong>{measure(sample?.values[field], unit) ?? (status === "stale" ? "Stale" : "Unavailable")}</strong>
-      <span>{description}</span>
-      <SamplePlot samples={samples} field={field} name={name} unit={unit} />
-      <div className={styles.axis}><span>{samples.length > 1 ? Math.round((samples.at(-1)!.at - samples[0].at) / 1000) + "s ago" : ""}</span><span>{samples.length ? "latest" : ""}</span></div>
-    </div>)}</div>
-    {(timestamp || samples.length > 1) && <p className={styles.note}>
-      {timestamp && <>Observed <time dateTime={timestamp}>{time(timestamp)}</time></>}
-      {samples.length > 1 && <> · {samples.length} browser-session samples</>}
-    </p>}
-    {Object.entries(data?.issues ?? {}).map(([key, issue]) => <p className={styles.note} key={key}>{issue.message}</p>)}
+    <div className={styles.metrics}>
+      {definitions.map(({ field, unit }) => {
+        const value = sample?.values[field]
+        if (value === undefined) return null
+        const name = field === "cpu_millis" ? t("CPU time", "CPU 时间") : field === "memory_mb" ? t("Memory usage", "内存用量") : t("Disk usage", "磁盘用量")
+        const cpu = field === "cpu_millis"
+        const withCapacity = field === "memory_mb" && capacity !== undefined && capacity > 0
+        return <div className={styles.metric} key={field}>
+          <h3>{name}</h3>
+          <strong>{cpu ? units.format(value / 1000) + "s" : units.format(value) + " MiB"}
+            {withCapacity && <small> / {capacityLabel}</small>}</strong>
+          {withCapacity ? <progress aria-label={name} max={capacity} value={Math.min(value, capacity)} />
+            : samples.length > 1 && <SamplePlot samples={samples} field={field} name={name} unit={unit} />}
+        </div>
+      })}
+      <div className={styles.metric}><h3>{t("State", "运行状态")}</h3><State value={machinePowerState(machine)} /></div>
+      <div className={styles.metric}><h3>{t("Guest health", "客户机健康状态")}</h3><State value={machine.health?.guest_management ?? machine.guest_management_status ?? "unknown"} /></div>
+    </div>
   </section>
 }
 
@@ -127,7 +135,7 @@ function SamplePlot({ samples, field, name, unit }: { samples: Sample[]; field: 
   })
   return <div className={styles.metricGrid}>
     {points.length > 0 && <svg viewBox="0 0 120 30" preserveAspectRatio="none" role="img"
-      aria-label={`${points.length} ${name} ${points.length === 1 ? "observation" : "observations"} in ${unit}`}>
+      aria-label={t(`${points.length} ${name} observations (${unit})`, `${name} · ${points.length} 个采样（${unit}）`)}>
       {coords.map((point, index) => {
         if (!point) return null
         const previous = coords[index - 1]

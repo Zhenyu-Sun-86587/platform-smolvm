@@ -64,7 +64,7 @@
   height: 7px;
   transform: translate(35%, -35%);
   border-radius: 50%;
-  background: var(--primary-action);
+  background: var(--primary);
   box-shadow: 0 0 0 2px var(--background);
 }
 
@@ -302,12 +302,10 @@
 @keyframes loading { to { opacity: .5; } }
 
 .createModal {
-  --primary-action: #f4f4f5;
-  --primary-action-foreground: #101012;
   width: min(450px, calc(100vw - 32px));
 }
 
-.createModal :global(.console-modal-header [aria-label="Close dialog"]) {
+.createModal :global(.console-modal-header [data-dialog-close]) {
   display: none;
 }
 

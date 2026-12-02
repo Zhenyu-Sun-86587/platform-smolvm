@@ -1,23 +1,24 @@
+import { t } from "./i18n"
 import type { LifecyclePolicy, LifecyclePolicyPatch } from "../../sdk/typescript/src/index"
 import type { Field } from "./common"
 import { num, str } from "./common"
 
 export function policyFields(p: LifecyclePolicy): Field[] {
   return [
-    { name: "auto_standby", label: "Enable automatic standby", type: "checkbox", value: p.auto_standby },
-    { name: "standby_after_seconds", label: "Standby after idle seconds", type: "number", min: 0, required: true, value: p.standby_after_seconds },
-    { name: "auto_hibernate", label: "Enable automatic hibernation", type: "checkbox", value: p.auto_hibernate },
-    { name: "hibernate_after_seconds", label: "Hibernate after idle seconds", type: "number", min: 0, required: true, value: p.hibernate_after_seconds },
-    { name: "keep_running", label: "Keep running", type: "checkbox", value: p.keep_running },
-    { name: "reclaim_priority", label: "Reclaim priority (0 is reclaimed first, 100 last)", type: "number", min: 0, max: 100, required: true, value: p.reclaim_priority },
-    { name: "pressure_reclaim", label: "Memory pressure", value: p.pressure_reclaim,
-      options: [{ value: "idle_only", label: "Reclaim idle instances" }, { value: "disabled", label: "Exclude from pressure reclaim" }] },
-    { name: "min_running_after_wake_seconds", label: "Minimum running seconds after wake", type: "number", min: 0, value: p.min_running_after_wake_seconds, required: true },
-    { name: "retry_backoff_seconds", label: "Retry interval (seconds)", type: "number", min: 1, value: p.retry_backoff_seconds, required: true },
-    { name: "api_access", label: "Wake on authorized API access", type: "checkbox", value: p.wake_conditions.api_access },
-    { name: "service_access", label: "Wake on authorized service access", type: "checkbox", value: p.wake_conditions.service_access },
-    { name: "private_network_packet", label: "Wake on an authorized private packet", type: "checkbox", value: p.wake_conditions.private_network_packet },
-    { name: "allow_cold_start", label: "Allow access to start a stopped instance", type: "checkbox", value: p.wake_conditions.allow_cold_start },
+    { name: "auto_standby", label: t("Enable automatic standby", "启用自动待机"), type: "checkbox", value: p.auto_standby },
+    { name: "standby_after_seconds", label: t("Standby after idle seconds", "进入待机前的空闲时间（秒）"), type: "number", min: 0, required: true, value: p.standby_after_seconds },
+    { name: "auto_hibernate", label: t("Enable automatic hibernation", "启用自动休眠"), type: "checkbox", value: p.auto_hibernate },
+    { name: "hibernate_after_seconds", label: t("Hibernate after idle seconds", "进入休眠前的空闲时间（秒）"), type: "number", min: 0, required: true, value: p.hibernate_after_seconds },
+    { name: "keep_running", label: t("Keep running", "保持运行"), type: "checkbox", value: p.keep_running },
+    { name: "reclaim_priority", label: t("Reclaim priority (0 is reclaimed first, 100 last)", "回收优先级（0 最先，100 最后）"), type: "number", min: 0, max: 100, required: true, value: p.reclaim_priority },
+    { name: "pressure_reclaim", label: t("Memory pressure", "内存压力"), value: p.pressure_reclaim,
+      options: [{ value: "idle_only", label: t("Reclaim idle instances", "回收空闲实例") }, { value: "disabled", label: t("Exclude from pressure reclaim", "不参与压力回收") }] },
+    { name: "min_running_after_wake_seconds", label: t("Minimum running seconds after wake", "唤醒后最短运行时间（秒）"), type: "number", min: 0, value: p.min_running_after_wake_seconds, required: true },
+    { name: "retry_backoff_seconds", label: t("Retry interval (seconds)", "重试间隔（秒）"), type: "number", min: 1, value: p.retry_backoff_seconds, required: true },
+    { name: "api_access", label: t("Wake on authorized API access", "已授权的 API 访问可唤醒"), type: "checkbox", value: p.wake_conditions.api_access },
+    { name: "service_access", label: t("Wake on authorized service access", "已授权的服务访问可唤醒"), type: "checkbox", value: p.wake_conditions.service_access },
+    { name: "private_network_packet", label: t("Wake on an authorized private packet", "已授权的私有网络数据包可唤醒"), type: "checkbox", value: p.wake_conditions.private_network_packet },
+    { name: "allow_cold_start", label: t("Allow access to start a stopped instance", "允许访问请求启动已停止的实例"), type: "checkbox", value: p.wake_conditions.allow_cold_start },
   ]
 }
 

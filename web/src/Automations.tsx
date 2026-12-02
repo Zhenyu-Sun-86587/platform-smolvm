@@ -1,8 +1,9 @@
+import { t } from "./i18n"
 import { Activity, ArrowUpRight, ListChecks, RefreshCw, Search, ZoomIn, ZoomOut } from "lucide-react"
 import { useEffect, useState } from "react"
 import type { Machine } from "../../sdk/typescript/src/index"
 import { api, segment, useCollection } from "./api"
-import { Callout, Section, time, useRemote } from "./common"
+import { Callout, label, Section, time, useRemote } from "./common"
 import { machineHref } from "./routes"
 import { Button, EmptyState, PageHeader, Skeleton } from "./ui"
 import styles from "./automations.module.css"
@@ -28,22 +29,28 @@ type Description = {
   truncated?: boolean; reason?: string; name?: string; document?: Document;
 }
 
-const filters = ["All", "Active", "Needs attention"] as const
-type Filter = typeof filters[number]
-const tabs = ["Overview", "Behaviour", "Integrations", "Notes"] as const
-type Tab = typeof tabs[number]
+const filters = [["All", "全部"], ["Active", "活跃"], ["Needs attention", "需要处理"]] as const
+type Filter = typeof filters[number][0]
+const tabs = [["Overview", "概览"], ["Behaviour", "运行逻辑"], ["Integrations", "集成"], ["Notes", "备注"]] as const
+type Tab = typeof tabs[number][0]
 const activeStates = new Set(["running", "background", "retrying"])
 const attentionStates = new Set(["blocked", "retrying", "failed"])
-const states: Record<string, string> = {
-  running: "Running", background: "Background", blocked: "Waiting for authorization", retrying: "Retrying",
-  failed: "Failed", exited: "Exited", stopped: "Stopped", paused: "Paused",
+const states: Record<string, [string, string]> = {
+  running: ["Running", "运行中"],
+  background: ["Background", "后台运行"],
+  blocked: ["Waiting for authorization", "等待授权"],
+  retrying: ["Retrying", "重试中"],
+  failed: ["Failed", "失败"],
+  exited: ["Exited", "已退出"],
+  stopped: ["Stopped", "已停止"],
+  paused: ["Paused", "已暂停"],
 }
 const jobPath = (id: string) => "automations/" + segment(id)
 const entryName = (entry: string) => entry.split("/").at(-1) || entry
 
 export function AutomationsPage(props: { machines?: Machine[]; revision: number; machineId?: string; selectedId?: string }) {
   return <>
-    {!props.machineId && <PageHeader title="Automations" icon={<ListChecks />} />}
+    {!props.machineId && <PageHeader title={t("Automations", "自动化")} icon={<ListChecks />} />}
     <AutomationJobs {...props} />
   </>
 }
@@ -93,22 +100,22 @@ function AutomationJobs({ machines, revision, machineId, selectedId }: {
   const item = list.items?.find(job => job.id === selected)
   const refreshJobs = () => setRefresh(value => value + 1)
   return <div className={styles.page}>
-    <Section title={machineId ? "Automations" : "Jobs"} actions={<Button onClick={refreshJobs}><RefreshCw size={14} />Refresh</Button>}>
+    <Section title={machineId ? t("Automations", "自动化") : t("Jobs", "任务")} actions={<Button onClick={refreshJobs}><RefreshCw size={14} />{t("Refresh", "刷新")}</Button>}>
       <div className={styles.toolbar}>
-        <div className={styles.tabs} aria-label="Filter jobs">
-          {filters.map(value => <Button key={value} size="sm" variant={value === filter ? "secondary" : "ghost"}
-            aria-pressed={value === filter} onClick={() => setFilter(value)}>{value}</Button>)}
+        <div className={styles.tabs} aria-label={t("Filter jobs", "筛选任务")}>
+          {filters.map(([value, zh]) => <Button key={value} size="sm" variant={value === filter ? "secondary" : "ghost"}
+            aria-pressed={value === filter} onClick={() => setFilter(value)}>{t(value, zh)}</Button>)}
         </div>
         <label className={styles.search}><Search size={15} aria-hidden="true" />
-          <input type="search" aria-label="Search automation names or paths" placeholder="Search names or paths"
+          <input type="search" aria-label={t("Search automation names or paths", "搜索自动化名称或路径")} placeholder={t("Search names or paths", "搜索名称或路径")}
             value={search} onChange={event => setSearch(event.target.value)} />
         </label>
       </div>
       <Callout error={list.error} />
       {!list.items && !list.error && <Skeleton className="h-24" />}
       {items?.length === 0 && <EmptyState icon={<Activity size={20} />}
-        title={list.items?.length ? "No matching automations" : "No automations"}
-        description={!list.items?.length ? "Register a schedule or event in a TypeScript run to create a job." : undefined} />}
+        title={list.items?.length ? t("No matching automations", "没有匹配的自动化") : t("No automations", "暂无自动化")}
+        description={!list.items?.length ? t("Register a schedule or event in a TypeScript run to create a job.", "在 TypeScript 程序中注册定时计划或事件即可创建任务。") : undefined} />}
       <div className={styles.jobs}>
         {items?.map(job => <button className={styles.job} type="button" key={job.id} aria-pressed={selected === job.id}
           onClick={() => setSelected(job.id)}>
@@ -120,12 +127,12 @@ function AutomationJobs({ machines, revision, machineId, selectedId }: {
           <code>{job.entry_path}</code>
           <span className="muted">
             {!machineId && <>{machineNames.get(job.machine_id) ?? job.machine_id} · </>}
-            {job.last_run_at ? <>Last run {time(job.last_run_at)}</> : "No recorded execution"}
+            {job.last_run_at ? <>{t("Last run", "上次运行")} {time(job.last_run_at)}</> : t("No recorded execution", "暂无运行记录")}
           </span>
         </button>)}
       </div>
     </Section>
-    {selected && !item && list.items && <p className="muted" role="status">This job is unavailable.</p>}
+    {selected && !item && list.items && <p className="muted" role="status">{t("This job is unavailable.", "此任务暂不可用。")}</p>}
     {item && <AutomationDetail key={item.id} job={item} machineId={machineId} name={descriptions[item.id]?.name}
       revision={revision + refresh} refresh={refreshJobs} />}
   </div>
@@ -135,7 +142,7 @@ function JobState({ job }: { job: Job }) {
   const tone = job.state === "failed" ? "bad" : attentionStates.has(job.state) ? "pending"
     : activeStates.has(job.state) ? "good" : "neutral"
   return <span className={"state " + tone} data-state-value={job.state}><i aria-hidden="true" />
-    {states[job.state] ?? job.state}
+    {states[job.state] ? t(...states[job.state]) : label(job.state)}
     {job.state === "retrying" && !!job.attempt && ` (${job.attempt}/5)`}
   </span>
 }
@@ -169,35 +176,35 @@ function AutomationDetail({ job, machineId, name, revision, refresh }: {
     <div className={styles.detail}>
       <div className={styles.metadata}>
         <code>{job.entry_path}</code>
-        <span>Generation {job.generation}</span>
-        {job.attempt ? <span>Attempt {job.attempt} of 5</span> : null}
-        {job.next_attempt_at && <span>Next attempt {time(job.next_attempt_at)}</span>}
-        {!machineId && <a href={machineHref(job.machine_id, "automations")}>Open machine <ArrowUpRight size={13} /></a>}
+        <span>{t("Generation", "版本")} {job.generation}</span>
+        {job.attempt ? <span>{t(`Attempt ${job.attempt} of 5`, `第 ${job.attempt} 次尝试，共 5 次`)}</span> : null}
+        {job.next_attempt_at && <span>{t("Next attempt", "下次重试")} {time(job.next_attempt_at)}</span>}
+        {!machineId && <a href={machineHref(job.machine_id, "automations")}>{t("Open machine", "打开机器")} <ArrowUpRight size={13} /></a>}
       </div>
-      <div className={styles.tabs} aria-label="Automation detail">
-        {tabs.map(value => <Button key={value} size="sm" variant={value === tab ? "secondary" : "ghost"}
-          aria-pressed={value === tab} onClick={() => setTab(value)}>{value}</Button>)}
+      <div className={styles.tabs} aria-label={t("Automation detail", "自动化详情")}>
+        {tabs.map(([value, zh]) => <Button key={value} size="sm" variant={value === tab ? "secondary" : "ghost"}
+          aria-pressed={value === tab} onClick={() => setTab(value)}>{t(value, zh)}</Button>)}
       </div>
-      {job.error && <div role="alert" className="callout"><strong>{job.error_code || "Job error"}</strong><span>{job.error}</span></div>}
+      {job.error && <div role="alert" className="callout"><strong>{job.error_code || t("Job error", "任务错误")}</strong><span>{job.error}</span></div>}
       <Callout error={remote.error} />
-      {current?.truncated && <p className="muted" role="status">Description input was truncated.</p>}
-      {current?.state === "pending" && <p className="muted" role="status">Generating a description for this source revision…</p>}
+      {current?.truncated && <p className="muted" role="status">{t("Description input was truncated.", "用于生成说明的内容已截断。")}</p>}
+      {current?.state === "pending" && <p className="muted" role="status">{t("Generating a description for this source revision…", "正在为当前代码版本生成说明…")}</p>}
       {(current?.state === "missing" || current?.state === "failed") && <p className="muted" role="status">
-        Description unavailable{current.reason ? ". " + current.reason : "."}
+        {t("Description unavailable", "暂无说明")}{current.reason ? ". " + current.reason : "."}
       </p>}
       {tab === "Overview" && <>
         {doc?.summary && <p>{doc.summary}</p>}
         {doc?.overview && <p>{doc.overview}</p>}
         <div className={styles.metadata}>
-          <span>Last execution {time(job.last_run_at)}</span>
-          <span>Local bridge source {job.source_binding === "unverified" ? "Unverified" : job.source_device_id ? <code>{job.source_device_id}</code> : "Unbound"}</span>
+          <span>{t("Last execution", "上次执行")} {time(job.last_run_at)}</span>
+          <span>{t("Local bridge source", "本地桥接来源")} {job.source_binding === "unverified" ? t("Unverified", "未验证") : job.source_device_id ? <code>{job.source_device_id}</code> : t("Unbound", "未绑定")}</span>
         </div>
         {renaming ? <form className={styles.rename} onSubmit={event => { event.preventDefault(); void saveName() }}>
-          <label htmlFor="automation-display-name">Display name</label>
+          <label htmlFor="automation-display-name">{t("Display name", "显示名称")}</label>
           <input id="automation-display-name" value={customName} maxLength={100} onChange={event => setCustomName(event.target.value)} />
-          <Button variant="primary" disabled={saving} type="submit">Save</Button>
-          <Button disabled={saving} onClick={() => setRenaming(false)}>Cancel</Button>
-        </form> : <Button size="sm" onClick={() => { setCustomName(current?.name ?? doc?.name ?? ""); setRenaming(true) }}>Rename</Button>}
+          <Button variant="primary" disabled={saving} type="submit">{t("Save", "保存")}</Button>
+          <Button disabled={saving} onClick={() => setRenaming(false)}>{t("Cancel", "取消")}</Button>
+        </form> : <Button size="sm" onClick={() => { setCustomName(current?.name ?? doc?.name ?? ""); setRenaming(true) }}>{t("Rename", "重命名")}</Button>}
         <Callout error={nameError} />
         <Manifest registrations={job.registrations} />
         <AutomationLogs job={job} />
@@ -210,22 +217,22 @@ function AutomationDetail({ job, machineId, name, revision, refresh }: {
         {doc?.nodes?.length ? <FlowGraph nodes={doc.nodes} edges={doc.edges ?? []} /> : null}
       </>}
       {tab === "Integrations" && <Bindings bindings={job.bindings} />}
-      {tab === "Notes" && (doc?.notes ? <p>{doc.notes}</p> : <p className="muted">No notes for this source revision.</p>)}
+      {tab === "Notes" && (doc?.notes ? <p>{doc.notes}</p> : <p className="muted">{t("No notes for this source revision.", "此代码版本暂无备注。")}</p>)}
     </div>
   </Section>
 }
 
 function Manifest({ registrations }: { registrations?: Registration[] }) {
   return <div className={styles.subsection}>
-    <h3>Registered triggers and schedules</h3>
-    {!registrations?.length && <p className="muted">No registrations reported.</p>}
+    <h3>{t("Registered triggers and schedules", "触发器与定时计划")}</h3>
+    {!registrations?.length && <p className="muted">{t("No registrations reported.", "暂无触发器或定时计划。")}</p>}
     <ul className={styles.list}>
       {registrations?.map((registration, index) => <li key={registration.id || index}>
-        <strong>{registration.kind === "schedule" ? "Schedule" : "Event"}</strong>
+        <strong>{registration.kind === "schedule" ? t("Schedule", "定时计划") : t("Event", "事件")}</strong>
         <code>{registration.spec || registration.slug || registration.id}</code>
         {registration.toolkit && <span>{registration.toolkit}{registration.alias && ` · ${registration.alias}`}</span>}
-        {registration.next_at && <span>Next {time(registration.next_at)}</span>}
-        {registration.config != null && <details><summary>Configuration</summary><pre>{JSON.stringify(registration.config, null, 2)}</pre></details>}
+        {registration.next_at && <span>{t("Next", "下次执行")} {time(registration.next_at)}</span>}
+        {registration.config != null && <details><summary>{t("Configuration", "配置")}</summary><pre>{JSON.stringify(registration.config, null, 2)}</pre></details>}
       </li>)}
     </ul>
   </div>
@@ -237,17 +244,17 @@ type Delivery = { id: string; event_id?: string; provider_log_id?: string; gener
 function AutomationDeliveries({ id, revision }: { id: string; revision: number }) {
   const deliveries = useRemote<{ items: Delivery[] }>(jobPath(id) + "/deliveries", revision)
   return <div className={styles.subsection}>
-    <h3>Event deliveries</h3>
+    <h3>{t("Event deliveries", "事件投递")}</h3>
     <Callout error={deliveries.error} />
-    {deliveries.data?.items.length === 0 && <p className="muted">No event deliveries recorded.</p>}
+    {deliveries.data?.items.length === 0 && <p className="muted">{t("No event deliveries recorded.", "暂无投递记录。")}</p>}
     <ul className={styles.list}>
       {deliveries.data?.items.map(delivery => <li key={delivery.id}>
-        <strong>{delivery.state}</strong>
+        <strong>{label(delivery.state)}</strong>
         {delivery.reason && <span>{delivery.reason}</span>}
         <code>{delivery.event_id || delivery.id}</code>
-        <span>Generation {delivery.generation}</span>
+        <span>{t("Generation", "版本")} {delivery.generation}</span>
         {delivery.updated_at && <span>{time(delivery.updated_at)}</span>}
-        {delivery.provider_log_id && <span>Provider log <code>{delivery.provider_log_id}</code></span>}
+        {delivery.provider_log_id && <span>{t("Provider log", "服务商日志")} <code>{delivery.provider_log_id}</code></span>}
       </li>)}
     </ul>
   </div>
@@ -265,16 +272,16 @@ function authorizationURL(value?: string) {
 
 function Bindings({ bindings }: { bindings?: Binding[] }) {
   return <div className={styles.subsection}>
-    <h3>Connection dependencies</h3>
-    {!bindings?.length && <p className="muted">No application connections reported.</p>}
+    <h3>{t("Connection dependencies", "依赖的连接")}</h3>
+    {!bindings?.length && <p className="muted">{t("No application connections reported.", "暂无应用连接。")}</p>}
     <ul className={styles.list}>{bindings?.map(binding => {
       const url = authorizationURL(binding.authorization_url)
       return <li key={binding.toolkit + "/" + (binding.alias ?? "")}>
         <strong>{binding.toolkit}</strong>
-        <span>{binding.alias || "Default account"}</span>
-        {binding.status && <span>{binding.status}</span>}
+        <span>{binding.alias || t("Default account", "默认账户")}</span>
+        {binding.status && <span>{label(binding.status)}</span>}
         {binding.connection_id && <code>{binding.connection_id}</code>}
-        {url && <a href={url} target="_blank" rel="noreferrer">Authorize <ArrowUpRight size={13} /></a>}
+        {url && <a href={url} target="_blank" rel="noreferrer">{t("Authorize", "授权")} <ArrowUpRight size={13} /></a>}
       </li>
     })}</ul>
   </div>
@@ -286,14 +293,14 @@ type LogResponse = { data_base64?: string; data?: string; next: number; gap?: bo
 function AutomationLogs({ job }: { job: Job }) {
   const [stream, setStream] = useState("stdout")
   return <div className={styles.subsection}>
-    <h3>Logs</h3>
+    <h3>{t("Logs", "日志")}</h3>
     <code>sandboxctl run logs {job.id} --follow</code>
     {job.task_id ? <>
-      <label>Stream <select value={stream} onChange={event => setStream(event.target.value)}>
+      <label>{t("Stream", "日志流")} <select value={stream} onChange={event => setStream(event.target.value)}>
         <option value="stdout">stdout</option><option value="stderr">stderr</option>
       </select></label>
       <JobLogStream key={`${job.generation}:${job.task_id}:${stream}`} job={job} stream={stream} />
-    </> : <p className="muted">No task logs for this generation.</p>}
+    </> : <p className="muted">{t("No task logs for this generation.", "此版本暂无任务日志。")}</p>}
   </div>
 }
 
@@ -333,12 +340,12 @@ function JobLogStream({ job, stream }: { job: Job; stream: string }) {
   }, [job.id, job.task_id, job.generation, stream, following, revision])
   return <>
     <div className={styles.tabs}>
-      <Button size="sm" onClick={() => setRevision(value => value + 1)}>Reload logs</Button>
-      <Button size="sm" aria-pressed={following} onClick={() => setFollowing(value => !value)}>{following ? "Stop following" : "Follow"}</Button>
+      <Button size="sm" onClick={() => setRevision(value => value + 1)}>{t("Reload logs", "重新加载日志")}</Button>
+      <Button size="sm" aria-pressed={following} onClick={() => setFollowing(value => !value)}>{following ? t("Stop following", "暂停跟踪") : t("Follow", "跟踪日志")}</Button>
     </div>
     <Callout error={error} />
-    {log.gap && <span className="muted">Earlier log bytes are outside retention.</span>}
-    {log.text ? <pre className={styles.logs}>{log.text}</pre> : <p className="muted">No output received.</p>}
+    {log.gap && <span className="muted">{t("Earlier log bytes are outside retention.", "较早的日志已超出保留期限。")}</span>}
+    {log.text ? <pre className={styles.logs}>{log.text}</pre> : <p className="muted">{t("No output received.", "暂无输出。")}</p>}
   </>
 }
 
@@ -350,13 +357,13 @@ function FlowGraph({ nodes, edges }: { nodes: Node[]; edges: { from: string; to:
   const height = Math.ceil(nodes.length / 3) * 130
   const scale = zoom / 100
   return <div className={styles.subsection}>
-    <h3>Execution flow</h3>
-    <div className={styles.tabs} aria-label="Diagram zoom">
-      <Button size="icon" aria-label="Zoom out" disabled={zoom <= 50} onClick={() => setZoom(value => value - 25)}><ZoomOut size={16} /></Button>
-      <Button size="sm" onClick={() => setZoom(100)} aria-label="Reset zoom">{zoom}%</Button>
-      <Button size="icon" aria-label="Zoom in" disabled={zoom >= 200} onClick={() => setZoom(value => value + 25)}><ZoomIn size={16} /></Button>
+    <h3>{t("Execution flow", "执行流程")}</h3>
+    <div className={styles.tabs} aria-label={t("Diagram zoom", "流程图缩放")}>
+      <Button size="icon" aria-label={t("Zoom out", "缩小")} disabled={zoom <= 50} onClick={() => setZoom(value => value - 25)}><ZoomOut size={16} /></Button>
+      <Button size="sm" onClick={() => setZoom(100)} aria-label={t("Reset zoom", "重置缩放")}>{zoom}%</Button>
+      <Button size="icon" aria-label={t("Zoom in", "放大")} disabled={zoom >= 200} onClick={() => setZoom(value => value + 25)}><ZoomIn size={16} /></Button>
     </div>
-    <div className={styles.viewport} tabIndex={0} aria-label="Scrollable flow diagram">
+    <div className={styles.viewport} tabIndex={0} aria-label={t("Scrollable flow diagram", "可滚动的流程图")}>
       <div style={{ position: "relative", width: width * scale, height: height * scale }}>
         <div className={styles.graph} style={{ width, height, transform: `scale(${scale})` }}>
           {edges.map(({ from, to }, index) => {
@@ -380,7 +387,7 @@ function FlowGraph({ nodes, edges }: { nodes: Node[]; edges: { from: string; to:
     </div>
     {focus && <p aria-live="polite">{nodes.find(node => node.id === focus)?.description}</p>}
     <ul className="sr-only">{edges.map(({ from, to }, index) => <li key={index}>
-      {nodes.find(node => node.id === from)?.label} to {nodes.find(node => node.id === to)?.label}
+      {nodes.find(node => node.id === from)?.label} {t("to", "到")} {nodes.find(node => node.id === to)?.label}
     </li>)}</ul>
   </div>
 }

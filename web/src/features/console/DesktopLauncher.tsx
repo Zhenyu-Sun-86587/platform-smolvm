@@ -1,3 +1,4 @@
+import { t } from "../../i18n"
 import { useEffect, useRef, useState } from "react"
 import { AppWindow, FolderClosed, Globe2, SquareTerminal } from "lucide-react"
 import * as Dialog from "@radix-ui/react-dialog"
@@ -107,20 +108,20 @@ export function DesktopLauncher(props: LauncherProps) {
       else return
       event.preventDefault()
     }}>
-      <Dialog.Title className="sr-only">Launch an app</Dialog.Title>
-      <input aria-label="Find an app" placeholder="Launch an app…" value={search}
+      <Dialog.Title className="sr-only">{t("Launch an app")}</Dialog.Title>
+      <input aria-label={t("Find an app")} placeholder={t("Launch an app…")} value={search}
         onChange={event => { setSearch(event.target.value); setHighlight(0) }} />
-      {loading ? <div className={styles.appGrid} role="status" aria-label="Loading apps">
+      {loading ? <div className={styles.appGrid} role="status" aria-label={t("Loading apps")}>
         {[0, 1, 2, 3].map(index => <div className={styles.appPlaceholder} key={index}><Skeleton /><Skeleton /></div>)}
       </div> : matches.length ? <div className={styles.appGrid}>{matches.map((app, index) => {
         const Icon = appIcon(app)
         return <button type="button" key={app.id} className={styles.appTile} data-highlighted={index === highlight} disabled={Boolean(starting)}
           onMouseEnter={() => setHighlight(index)} onFocus={() => setHighlight(index)} onClick={() => void start(app)}>
-          <span className={styles.appIcon}><Icon size={20}/></span><span>{starting === app.id ? "Starting…" : app.name}</span>
+          <span className={styles.appIcon}><Icon size={20}/></span><span>{starting === app.id ? t("Starting…") : app.name}</span>
         </button>
-      })}</div> : !error ? <p role="status">{remote?.length === 0 ? "No apps are available." : "No matching apps."}</p> : null}
+      })}</div> : !error ? <p role="status">{remote?.length === 0 ? t("No apps are available.") : t("No matching apps.")}</p> : null}
       <Callout error={error}/>
-      {scene === "launcher-failed" && !starting && <p role="alert">The guest did not start the requested app.</p>}
+      {scene === "launcher-failed" && !starting && <p role="alert">{t("The guest did not start the requested app.")}</p>}
     </Dialog.Content></Dialog.Portal>
   </Dialog.Root>
 }

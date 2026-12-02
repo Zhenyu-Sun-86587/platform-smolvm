@@ -1,3 +1,4 @@
+import { t } from "../../i18n"
 import { Globe2, RefreshCw } from "lucide-react"
 import type { Machine } from "../../../../sdk/typescript/src/index"
 import { machineIngressPath, type MachineIngress } from "../../../../sdk/typescript/src/machine-ingress"
@@ -16,26 +17,25 @@ export function DomainsPage({ machines, error, machineId, actions, revision }: {
   const listed = machines?.some(machine => machine.machine_id === selected)
 
   return <>
-    <PageHeader title="Domains" icon={<Globe2 />} />
+    <PageHeader title={t("Domains")} icon={<Globe2 />} />
     <Callout error={error} />
     {!selected && !error && (machines
-      ? <EmptyState title="No machines yet" description="Create a machine to configure a custom HTTPS domain."
-        action={<a href="#/machines?action=new">New machine</a>} />
-      : <p role="status">Loading machines…</p>)}
-    {selected && <Section title="Custom HTTPS domains" actions={<Button variant="secondary" onClick={actions.refresh}>
-      <RefreshCw size={14} /> Refresh
-    </Button>}>
+      ? <EmptyState title={t("No machines yet")} description={t("Create a machine to configure a custom HTTPS domain.")}
+        action={<a href="#/machines?action=new">{t("New machine")}</a>} />
+      : <p role="status">{t("Loading machines…")}</p>)}
+    {selected && <Section title={t("Custom HTTPS domains")} actions={<Button variant="secondary" onClick={actions.refresh}>
+      <RefreshCw size={14} /> {t("Refresh")} </Button>}>
       <div className="actions">
-        <label className="field"><span>Machine</span>
+        <label className="field"><span>{t("Machine")}</span>
           <select value={selected} onChange={event => { location.hash = pageHref("domains", event.target.value) }}>
             {!listed && <option value={selected}>{selected}</option>}
             {machines?.map(machine => <option key={machine.machine_id} value={machine.machine_id}>{machine.name}</option>)}
           </select>
         </label>
-        <a href={machineHref(selected, "networking")}>Machine networking</a>
+        <a href={machineHref(selected, "networking")}>{t("Machine networking")}</a>
       </div>
       <Callout error={ingress.error} />
-      {!ingress.data && !ingress.error && <p role="status">Loading domains…</p>}
+      {!ingress.data && !ingress.error && <p role="status">{t("Loading domains…")}</p>}
       {ingress.data && <DomainControls key={selected} machineID={selected} state={ingress.data}
         actions={actions} openDomain={host => openMachineDomain(selected, host)} />}
     </Section>}

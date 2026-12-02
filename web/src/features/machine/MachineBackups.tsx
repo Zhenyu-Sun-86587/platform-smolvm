@@ -1,3 +1,4 @@
+import { t } from "../../i18n"
 import { useState } from "react"
 import type { Machine, Operation, Page } from "../../../../sdk/typescript/src/index"
 import { machine as machinePath, terminalStates } from "../../../../sdk/typescript/src/index"
@@ -20,25 +21,25 @@ export function MachineBackups({ machine, revision, actions }: Props) {
   const restoreBusy = Boolean(restoreAttempt && (!pendingRestore?.item || !terminalStates.has(pendingRestore.item.state) ||
     pendingRestore.item.state === "recovery_required"))
   const diskCapability = machine.capabilities?.machine_disk_backup
-  const diskBlock = !bundleBound(machine) || machine.boot_mode !== "system" ? "Disk backups require a managed System machine."
-    : diskCapability?.status === "unsupported" ? diskCapability.message || diskCapability.reason_code || "Disk backups are unavailable on this Worker."
-    : machinePowerState(machine) !== "stopped" ? "Stop this machine before capturing or restoring a disk backup."
+  const diskBlock = !bundleBound(machine) || machine.boot_mode !== "system" ? t("Disk backups require a managed System machine.")
+    : diskCapability?.status === "unsupported" ? diskCapability.message || diskCapability.reason_code || t("Disk backups are unavailable on this Worker.")
+    : machinePowerState(machine) !== "stopped" ? t("Stop this machine before capturing or restoring a disk backup.")
     : undefined
   const busy = Boolean(machine.operation_id) || restoreBusy
 
   function newSchedule() {
     actions.dialog({
-      title: "Set backup schedule",
+      title: t("Set backup schedule"),
       fields: [
-        { name: "interval", type: "number", label: "Interval in seconds", min: 1, value: schedule.data?.interval_seconds },
-        { name: "cron", label: "Five-field cron (UTC)", value: schedule.data?.cron },
-        { name: "retention", type: "number", label: "Retention in seconds", min: 1, required: true,
+        { name: "interval", type: "number", label: t("Interval in seconds"), min: 1, value: schedule.data?.interval_seconds },
+        { name: "cron", label: t("Five-field cron (UTC)"), value: schedule.data?.cron },
+        { name: "retention", type: "number", label: t("Retention in seconds"), min: 1, required: true,
           value: schedule.data?.retention_seconds || 86400 },
       ],
       act: async values => {
         const interval = str(values, "interval")
         const cron = str(values, "cron").trim()
-        if (Boolean(interval) === Boolean(cron)) throw new Error("Enter one interval or cron expression.")
+        if (Boolean(interval) === Boolean(cron)) throw new Error(t("Enter one interval or cron expression."))
         return actions.mutate(root + "/schedule", {
           ...(interval ? { interval_seconds: Number(interval) } : { cron }),
           retention_seconds: Number(str(values, "retention")),
@@ -50,9 +51,9 @@ export function MachineBackups({ machine, revision, actions }: Props) {
   function capture(kind: MachineBackup["kind"]) {
     const disk = kind === "disk"
     actions.dialog({
-      title: disk ? "Capture disk backup" : "Capture full StatePoint",
-      description: disk ? "Save the stopped machine’s system disk and its attached managed disks." : "Save this machine’s disks and RAM.",
-      submit: "Capture",
+      title: disk ? t("Capture disk backup") : t("Capture full StatePoint"),
+      description: disk ? t("Save the stopped machine’s system disk and its attached managed disks.") : t("Save this machine’s disks and RAM."),
+      submit: t("Capture"),
       act: () => actions.mutate(root, { kind, expected_generation: machine.binding_generation }, { revision: machine.revision }),
     })
   }
@@ -60,11 +61,11 @@ export function MachineBackups({ machine, revision, actions }: Props) {
   function restore(backup: MachineBackup) {
     const disk = backup.kind === "disk"
     actions.dialog({
-      title: disk ? "Restore disk backup on the original machine" : "Restore backup on this machine",
-      description: disk ? "Replace the stopped machine’s disk writers with the chosen backup, then cold-start it." :
-        "Replace the current machine state with its saved disks and RAM. Conflicting writable disks may be replaced with restored copies.",
+      title: disk ? t("Restore disk backup on the original machine") : t("Restore backup on this machine"),
+      description: disk ? t("Replace the stopped machine’s disk writers with the chosen backup, then cold-start it.") :
+        t("Replace the current machine state with its saved disks and RAM. Conflicting writable disks may be replaced with restored copies."),
       content: <p><strong>{machine.name}</strong> · <code>{backup.backup_id}</code></p>,
-      submit: "Restore", destructive: true,
+      submit: t("Restore"), destructive: true,
       act: async () => {
         const item = await actions.mutate(root + "/" + encodeURIComponent(backup.backup_id) + "/restore", {
           expected_generation: machine.binding_generation, confirm: true,
@@ -76,61 +77,61 @@ export function MachineBackups({ machine, revision, actions }: Props) {
   }
 
   return <>
-    <Section title="Backup schedule">
+    <Section title={t("Backup schedule")}>
       <Callout error={schedule.error} />
-      {!schedule.data && !schedule.error && <p role="status">Loading backup schedule…</p>}
+      {!schedule.data && !schedule.error && <p role="status">{t("Loading backup schedule…")}</p>}
       {schedule.data && <>
-        <p>{schedule.data.enabled ? (schedule.data.cron ? "Cron " + schedule.data.cron + " UTC" :
-          "Every " + schedule.data.interval_seconds + " seconds") : "Off"}</p>
-        {schedule.data.enabled && <p>Next run {time(schedule.data.next_at)} · Retain for {schedule.data.retention_seconds} seconds</p>}
-        <Button type="button" onClick={newSchedule}>Set schedule</Button>
+        <p>{schedule.data.enabled ? (schedule.data.cron ? t("Cron ") + schedule.data.cron + " UTC" :
+          t("Every ") + schedule.data.interval_seconds + t(" seconds")) : t("Off")}</p>
+        {schedule.data.enabled && <p>{t("Next run")} {time(schedule.data.next_at)} {t("· Retain for")} {schedule.data.retention_seconds} {t("seconds")}</p>}
+        <Button type="button" onClick={newSchedule}>{t("Set schedule")}</Button>
         {schedule.data.enabled && <Button type="button" variant="outline" onClick={() => actions.dialog({
-          title: "Clear backup schedule", submit: "Clear",
+          title: t("Clear backup schedule"), submit: t("Clear"),
           act: () => actions.mutate(root + "/schedule", {}, { method: "DELETE" }),
-        })}>Clear schedule</Button>}
+        })}>{t("Clear schedule")}</Button>}
       </>}
     </Section>
-    <Section title="Machine backups" actions={<>
-      <Button type="button" disabled={busy} onClick={() => capture("statepoint")}>Capture backup</Button>
-      <Button type="button" variant="outline" disabled={busy || Boolean(diskBlock)} onClick={() => capture("disk")}>Capture disk backup</Button>
+    <Section title={t("Machine backups")} actions={<>
+      <Button type="button" disabled={busy} onClick={() => capture("statepoint")}>{t("Capture backup")}</Button>
+      <Button type="button" variant="outline" disabled={busy || Boolean(diskBlock)} onClick={() => capture("disk")}>{t("Capture disk backup")}</Button>
     </>}>
       {diskBlock && <p role="status">{diskBlock}</p>}
-      {busy && <p role="status">Follow the active operation before changing machine backups.</p>}
-      {restoreAttempt && <p><a href={operationHref(restoreAttempt.operationId)}>View restore operation</a> · <code>{restoreAttempt.backupId}</code>
-        {pendingRestore?.error && restoreBusy ? " · Outcome unknown" : pendingRestore?.item && <> · {operationOutcome(pendingRestore.item)}</>}</p>}
+      {busy && <p role="status">{t("Follow the active operation before changing machine backups.")}</p>}
+      {restoreAttempt && <p><a href={operationHref(restoreAttempt.operationId)}>{t("View restore operation")}</a> · <code>{restoreAttempt.backupId}</code>
+        {pendingRestore?.error && restoreBusy ? t(" · Outcome unknown") : pendingRestore?.item && <> · {operationOutcome(pendingRestore.item)}</>}</p>}
       <Callout error={pendingRestore?.error} />
       <Callout error={page.error} />
-      {!page.data && !page.error && <p role="status">Loading machine backups…</p>}
-      {page.data?.items.length === 0 && <p>No backups yet.</p>}
-      {page.data && page.data.items.length > 0 && <table aria-label="Machine backup history">
-        <thead><tr><th scope="col">Created</th><th scope="col">Backup</th><th scope="col">State</th><th scope="col">Actions</th></tr></thead>
+      {!page.data && !page.error && <p role="status">{t("Loading machine backups…")}</p>}
+      {page.data?.items.length === 0 && <p>{t("No backups yet.")}</p>}
+      {page.data && page.data.items.length > 0 && <table aria-label={t("Machine backup history")}>
+        <thead><tr><th scope="col">{t("Created")}</th><th scope="col">{t("Backup")}</th><th scope="col">{t("State")}</th><th scope="col">{t("Actions")}</th></tr></thead>
         <tbody>{page.data.items.map(item => <tr key={item.backup_id}>
           <td>{time(item.created_at)}</td>
           <th scope="row">
-            <p>{item.includes_ram ? "Full StatePoint · RAM and disks" : "Disks"}{item.disks?.length ? " · " + item.disks.length + " disks" : ""}</p>
+            <p>{item.includes_ram ? t("Full StatePoint · RAM and disks") : "Disks"}{item.disks?.length ? " · " + item.disks.length + t(" disks") : ""}</p>
             <code>{item.backup_id}</code>
-            {!!item.disks?.length && <details><summary>Disk generations</summary>
+            {!!item.disks?.length && <details><summary>{t("Disk generations")}</summary>
               <ul>{item.disks.map(disk => <li key={disk.device_id}>{disk.role} · {disk.device_id} · <code>{disk.generation_id}</code></li>)}</ul>
             </details>}
           </th>
           <td><State value={item.state} />{item.failure?.message && <p>{item.failure.message}</p>}</td>
-          <td><a href={operationHref(item.operation_id)}>Capture operation</a>
-            {item.delete_operation_id && <p><a href={operationHref(item.delete_operation_id)}>Delete operation</a></p>}
+          <td><a href={operationHref(item.operation_id)}>{t("Capture operation")}</a>
+            {item.delete_operation_id && <p><a href={operationHref(item.delete_operation_id)}>{t("Delete operation")}</a></p>}
             {item.state === "ready" && <div className="actions">
               <Button type="button" variant="outline" disabled={item.machine_id !== machine.machine_id || busy ||
-                (item.kind === "disk" && Boolean(diskBlock))} onClick={() => restore(item)}>Restore</Button>
+                (item.kind === "disk" && Boolean(diskBlock))} onClick={() => restore(item)}>{t("Restore")}</Button>
               <Button type="button" variant="outline" disabled={busy} onClick={() => actions.dialog({
-                title: "Delete backup", submit: "Delete", destructive: true,
+                title: t("Delete backup"), submit: t("Delete"), destructive: true,
                 content: <p><code>{item.backup_id}</code></p>,
                 act: () => actions.mutate(root + "/" + encodeURIComponent(item.backup_id), {},
                   { method: "DELETE", revision: item.revision }),
-              })}>Delete</Button>
+              })}>{t("Delete")}</Button>
             </div>}
           </td>
         </tr>)}</tbody>
       </table>}
-      {cursor && <Button type="button" variant="outline" onClick={() => setCursor("")}>First page</Button>}
-      {page.data?.next_cursor && <Button type="button" variant="outline" onClick={() => setCursor(page.data?.next_cursor ?? "")}>Next page</Button>}
+      {cursor && <Button type="button" variant="outline" onClick={() => setCursor("")}>{t("First page")}</Button>}
+      {page.data?.next_cursor && <Button type="button" variant="outline" onClick={() => setCursor(page.data?.next_cursor ?? "")}>{t("Next page")}</Button>}
     </Section>
   </>
 }
@@ -162,35 +163,35 @@ export function MachineStorage({ machine, revision, actions }: Props) {
     return item
   }
 
-  const syncDescription = newAttempt ? "Submit a new sync attempt for the current writable disks. The previous operation remains in history." :
-    "Commit the current writable disks to Bucket Storage."
-  const changeDescription = newAttempt ? "Submit a new attempt to change the backend. The previous operation remains in history." : undefined
+  const syncDescription = newAttempt ? t("Submit a new sync attempt for the current writable disks. The previous operation remains in history.") :
+    t("Commit the current writable disks to Bucket Storage.")
+  const changeDescription = newAttempt ? t("Submit a new attempt to change the backend. The previous operation remains in history.") : undefined
 
-  return <Section title="Block storage">
+  return <Section title={t("Block storage")}>
     <Callout error={storage.error} />
     {current && <BucketResult status={current} />}
-    {attempt && <p>Attempt {knownAttempt ? <a href={operationHref(attempt)}><code>{attempt}</code></a> : <code>{attempt}</code>}
-      {observed?.error && (!op || operationPending) ? " · Outcome unknown" : op && <> · {operationOutcome(op)}</>}</p>}
+    {attempt && <p>{t("Attempt")} {knownAttempt ? <a href={operationHref(attempt)}><code>{attempt}</code></a> : <code>{attempt}</code>}
+      {observed?.error && (!op || operationPending) ? t(" · Outcome unknown") : op && <> · {operationOutcome(op)}</>}</p>}
     {knownAttempt && <Callout error={observed?.error} />}
     {op?.error?.message && <p role="alert">{op.error.code} · {op.error.message}</p>}
-    {needsRecovery && <p>Reconcile the original operation to determine its result.</p>}
+    {needsRecovery && <p>{t("Reconcile the original operation to determine its result.")}</p>}
     {current ? <>
-      {current.status === "unavailable" && <p>Worker status is unavailable. The last verified remote reference is retained.</p>}
-      {!current.bucket_supported ? <p>Bucket Storage is unavailable on this Worker.</p> : <>
-        {machinePowerState(machine) !== "running" && <p>Start this machine to change online storage.</p>}
-        {inProgress && !needsRecovery && <p role="status">Follow the active operation before changing storage.</p>}
+      {current.status === "unavailable" && <p>{t("Worker status is unavailable. The last verified remote reference is retained.")}</p>}
+      {!current.bucket_supported ? <p>{t("Bucket Storage is unavailable on this Worker.")}</p> : <>
+        {machinePowerState(machine) !== "running" && <p>{t("Start this machine to change online storage.")}</p>}
+        {inProgress && !needsRecovery && <p role="status">{t("Follow the active operation before changing storage.")}</p>}
         <div className="actions">
           {current.backend === "bucket" && <Button type="button" variant="outline" disabled={!canChange} onClick={() => actions.dialog({
-            title: "Sync Bucket Storage", description: syncDescription, submit: newAttempt ? "Start new sync attempt" : "Sync",
+            title: t("Sync Bucket Storage"), description: syncDescription, submit: newAttempt ? t("Start new sync attempt") : t("Sync"),
             act: () => configure({ sync: true }),
-          })}>{newAttempt ? "Start new sync attempt" : "Sync"}</Button>}
+          })}>{newAttempt ? t("Start new sync attempt") : t("Sync")}</Button>}
           <Button type="button" variant="outline" disabled={!canChange} onClick={() => actions.dialog({
-            title: current.backend === "bucket" ? "Change to local file storage" : "Change to Bucket Storage",
-            description: changeDescription, submit: newAttempt ? "Start new attempt" : "Change storage",
+            title: current.backend === "bucket" ? t("Change to local file storage") : t("Change to Bucket Storage"),
+            description: changeDescription, submit: newAttempt ? t("Start new attempt") : t("Change storage"),
             act: () => configure({ backend: current.backend === "bucket" ? "file" : "bucket" }),
-          })}>{newAttempt ? "Start new backend attempt" : "Change backend"}</Button>
+          })}>{newAttempt ? t("Start new backend attempt") : t("Change backend")}</Button>
         </div>
       </>}
-    </> : !storage.error && <p role="status">Loading storage status…</p>}
+    </> : !storage.error && <p role="status">{t("Loading storage status…")}</p>}
   </Section>
 }

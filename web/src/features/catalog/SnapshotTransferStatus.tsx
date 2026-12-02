@@ -1,3 +1,4 @@
+import { t } from "../../i18n"
 import { useEffect, useState } from "react"
 import { SnapshotVersionsResource } from "../../../../sdk/typescript/src/snapshot-versions"
 import type { SnapshotTransfer } from "../../../../sdk/typescript/src/snapshot-versions"
@@ -35,8 +36,8 @@ export function SnapshotTransferStatus({ operation, revision = 0, link = true }:
   const attempt = current?.id === operation ? current.attempt : undefined
   const unavailable = current?.id === operation && current.unavailable
   return <p className="subtle" role="status">
-    {link ? <a href={operationHref(operation)}>View transfer operation</a> : "Snapshot transfer"}
-    {unavailable ? " · Transfer status unknown" : attempt ? <> · {label(attempt.direction)} · {label(attempt.state)}</> : " · Loading transfer status"}
-    {attempt && <> · {attempt.bytes_transferred.toLocaleString()} bytes{attempt.error_code && " · " + attempt.error_code}</>}
+    {link ? <a href={operationHref(operation)}>{t("View transfer operation")}</a> : t("Snapshot transfer")}
+    {unavailable ? t(" · Transfer status unknown") : attempt ? <> · {label(attempt.direction)} · {label(attempt.state)}</> : t(" · Loading transfer status")}
+    {attempt && <> · {attempt.bytes_transferred.toLocaleString()} {t("bytes")}{attempt.error_code && " · " + attempt.error_code}</>}
   </p>
 }

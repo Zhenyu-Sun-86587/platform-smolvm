@@ -1,3 +1,4 @@
+import { t } from "../../i18n"
 import { useEffect, useRef, useState } from "react"
 import type { DragEvent, KeyboardEvent, MouseEvent } from "react"
 import { ArrowUp, Clipboard, Copy, Download, FileText, FolderClosed, FolderPlus, Pencil, RefreshCw, Scissors, Trash2, Upload } from "lucide-react"
@@ -7,7 +8,7 @@ import type { Machine, Mutation } from "../../../../sdk/typescript/src/index"
 import { PlatformError } from "../../../../sdk/typescript/src/index"
 import { pause } from "../../../../sdk/typescript/src/transport"
 import { api } from "../../api"
-import { Callout, download, time } from "../../common"
+import { label, Callout, download, time } from "../../common"
 import { Button, Modal } from "../../ui"
 import { captureDrop, entryPath, fileBasename, fileChild, fileParent, filePathKey, pathLabel, uploadDrop, validFileName } from "./drop"
 import type { DroppedNode } from "./drop"
@@ -66,12 +67,12 @@ async function textContent(response: Response, max: number) {
       const next = await reader.read()
       if (next.done) break
       size += next.value.byteLength
-      if (size > max) throw new Error("This file exceeds the text preview limit.")
+      if (size > max) throw new Error(t("This file exceeds the text preview limit."))
       content += decoder.decode(next.value, { stream: true })
     }
     content += decoder.decode()
     if (Array.from(content).some(char => char.charCodeAt(0) < 32 && !"\t\r\n".includes(char))) {
-      throw new Error("Download this binary file to inspect its contents.")
+      throw new Error(t("Download this binary file to inspect its contents."))
     }
     return content
   } finally {
@@ -90,7 +91,7 @@ async function saveDownload(response: Response, filename: string, signal: AbortS
     transform(chunk, output) {
       received += chunk.byteLength
       if (!file && received > browserDownloadLimit) {
-        throw new Error("This browser can download up to 256 MiB in Files. Use sandboxctl files cp for larger downloads.")
+        throw new Error(t("This browser can download up to 256 MiB in Files. Use sandboxctl files cp for larger downloads."))
       }
       progress(received)
       output.enqueue(chunk)
@@ -136,7 +137,7 @@ export function FileBrowserV2({ machine, capability, saved }: {
 
   function requireCurrent() {
     if (!saved && latestExecution.current !== execution) throw new PlatformError(409, {
-      code: "GENERATION_CONFLICT", message: "The machine execution changed. Refresh Files before continuing.",
+      code: "GENERATION_CONFLICT", message: t("The machine execution changed. Refresh Files before continuing."),
     })
   }
 
@@ -144,7 +145,7 @@ export function FileBrowserV2({ machine, capability, saved }: {
     if (saved) return
     const latest = await api.getMachine(id, signal)
     if (fileExecution(latest) !== execution) throw new PlatformError(409, {
-      code: "GENERATION_CONFLICT", message: "The machine execution changed. Refresh Files before continuing.",
+      code: "GENERATION_CONFLICT", message: t("The machine execution changed. Refresh Files before continuing."),
     })
     return latest
   }
@@ -160,17 +161,17 @@ export function FileBrowserV2({ machine, capability, saved }: {
     setBusy(true)
     setProblem(undefined)
     try {
-      if (typeof target === "string" && !absolutePath(target)) throw new Error("Enter an absolute Guest directory.")
+      if (typeof target === "string" && !absolutePath(target)) throw new Error(t("Enter an absolute Guest directory."))
       const next = await fileSystem.list(id, target, { ...viewOptions(request.signal), cursor })
       request.signal.throwIfAborted()
       requireCurrent()
-      if (next.next_cursor && next.next_cursor === cursor) throw new Error("The server returned a file cursor that did not advance.")
+      if (next.next_cursor && next.next_cursor === cursor) throw new Error(t("The server returned a file cursor that did not advance."))
       if (saved) {
         const pinned = viewRef.current?.view_id ?? viewRef.current?.capture_id
         const actual = next.view?.view_id ?? next.view?.capture_id
         if (!next.view || next.view.source_kind !== "saved_filesystem" || !next.view.read_only || !actual ||
             (pinned && pinned !== actual)) {
-          throw new Error("The response did not identify the requested immutable saved filesystem.")
+          throw new Error(t("The response did not identify the requested immutable saved filesystem."))
         }
         viewRef.current = next.view
         setView(next.view)
@@ -264,8 +265,8 @@ export function FileBrowserV2({ machine, capability, saved }: {
       for (const entry of items.entries) {
         const source = entryPath(entry)
         const target = fileChild(destination, fileBasename(source))
-        if (filePathKey(source) === filePathKey(target)) throw new Error("Choose a different directory for " + entry.name + ".")
-        if (targets.has(filePathKey(target))) throw new Error("Multiple selected items have the same destination name.")
+        if (filePathKey(source) === filePathKey(target)) throw new Error(t("Choose a different directory for ") + entry.name + ".")
+        if (targets.has(filePathKey(target))) throw new Error(t("Multiple selected items have the same destination name."))
         targets.add(filePathKey(target))
         const overwrite: FileOverwrite = await fileSystem.exists(id, target, { follow: false, signal }) ? "replace" : "reject"
         if (overwrite === "replace") conflicts.push(pathLabel(target))
@@ -289,9 +290,9 @@ export function FileBrowserV2({ machine, capability, saved }: {
       const jobs: Job[] = []
       const names = new Set<string>()
       for (const node of await getNodes(signal)) {
-        if (!validFileName(node.name) || names.has(node.name)) throw new Error("The drop contains an invalid or repeated filename.")
+        if (!validFileName(node.name) || names.has(node.name)) throw new Error(t("The drop contains an invalid or repeated filename."))
         names.add(node.name)
-        if (!node.file && !supports("archive")) throw new Error("This Guest does not support directory upload.")
+        if (!node.file && !supports("archive")) throw new Error(t("This Guest does not support directory upload."))
         const target = fileChild(destination, node.name)
         const overwrite: FileOverwrite = await fileSystem.exists(id, target, { follow: false, signal }) ? "replace" : "reject"
         if (overwrite === "replace") conflicts.push(pathLabel(target))
@@ -401,7 +402,7 @@ export function FileBrowserV2({ machine, capability, saved }: {
         }
         if (receipt?.id !== undefined && receipt.id !== intent.key) {
           receipt = undefined
-          problem = new Error("The server returned a receipt for a different file transfer.")
+          problem = new Error(t("The server returned a receipt for a different file transfer."))
         }
         if (receipt?.state === "completed" && problem instanceof Error &&
             problem.message.startsWith("The upload receipt did not match")) {
@@ -516,7 +517,7 @@ export function FileBrowserV2({ machine, capability, saved }: {
     switch (dialog.kind) {
       case "mkdir": {
         const name = String(form.get("name") ?? "")
-        if (!validFileName(name)) { setProblem(new Error("Choose a valid directory name.")); return }
+        if (!validFileName(name)) { setProblem(new Error(t("Choose a valid directory name."))); return }
         const target = fileChild(directory, name)
         void run([{ label: pathLabel(target), run: (intent, revision, signal, sent) => {
           sent()
@@ -527,7 +528,7 @@ export function FileBrowserV2({ machine, capability, saved }: {
       case "rename": {
         const item = dialog.item
         const name = String(form.get("name") ?? "")
-        if (!validFileName(name)) { setProblem(new Error("Choose a valid Guest filename.")); return }
+        if (!validFileName(name)) { setProblem(new Error(t("Choose a valid Guest filename."))); return }
         const source = entryPath(item)
         const target = fileChild(directory, name)
         if (name === item.name || filePathKey(source) === filePathKey(target)) { setDialog(undefined); return }
@@ -636,26 +637,26 @@ export function FileBrowserV2({ machine, capability, saved }: {
   const selectedItem = selected.length === 1 ? selected[0] : undefined
   const downloadItems = selected.filter(item => item.type === "directory" ? saved || supports("archive") : saved || supports("read"))
   const cut = new Set(clipboard?.mode === "cut" ? clipboard.entries.map(rowKey) : [])
-  const dialogTitle = dialog?.kind === "mkdir" ? "New folder"
-    : dialog?.kind === "rename" ? "Rename file or folder" : dialog?.kind === "remove" ? "Delete selected items"
-      : dialog?.kind === "overwrite" ? "Replace existing items?" : dialog?.kind === "text" && dialog.editable ? "Edit text file" : "Preview text file"
+  const dialogTitle = dialog?.kind === "mkdir" ? t("New folder")
+    : dialog?.kind === "rename" ? t("Rename file or folder") : dialog?.kind === "remove" ? t("Delete selected items")
+      : dialog?.kind === "overwrite" ? t("Replace existing items?") : dialog?.kind === "text" && dialog.editable ? t("Edit text file") : t("Preview text file")
   return <section className={styles.files} aria-labelledby="guest-files-title" onKeyDown={shortcut}>
     <header className={styles.header}>
-      <div><h2 id="guest-files-title">Browse files</h2>
-        {saved && <p>{view ? "Read-only capture from " + time(view.captured_at) +
-          (view.scope ? " · " + (Array.isArray(view.scope) ? view.scope.join(", ") : view.scope) : "") : "Saved captures are read-only."}</p>}
+      <div><h2 id="guest-files-title">{t("Browse files")}</h2>
+        {saved && <p>{view ? t("Read-only capture from ") + time(view.captured_at) +
+          (view.scope ? " · " + (Array.isArray(view.scope) ? view.scope.join(", ") : view.scope) : "") : t("Saved captures are read-only.")}</p>}
       </div>
       <div className={styles.actions}>
         {selectedItem?.type === "file" && <Button size="sm" disabled={!available || selectedItem.size > 1024 ** 2}
-          onClick={() => openEntry(selectedItem)}><Pencil size={15}/> Text</Button>}
+          onClick={() => openEntry(selectedItem)}><Pencil size={15}/> {t("Text")}</Button>}
         <Button size="sm" disabled={!available || !selected.length || downloadItems.length !== selected.length}
-          onClick={() => requestDownloads(downloadItems)}><Download size={15}/> Download</Button>
+          onClick={() => requestDownloads(downloadItems)}><Download size={15}/> {t("Download")}</Button>
         {editable && <>
           <Button size="sm" disabled={!available || !supports("mkdir")} onClick={() => setDialog({ kind: "mkdir" })}>
-            <FolderPlus size={15}/> New folder</Button>
+            <FolderPlus size={15}/> {t("New folder")}</Button>
           <Button size="sm" disabled={!available || !supports("write")} onClick={() => nativeInput.current?.click()}>
-            <Upload size={15}/> Upload</Button>
-          <Button size="sm" disabled={!available || !clipboard} onClick={() => paste()}><Clipboard size={15}/> Paste</Button>
+            <Upload size={15}/> {t("Upload")}</Button>
+          <Button size="sm" disabled={!available || !clipboard} onClick={() => paste()}><Clipboard size={15}/> {t("Paste")}</Button>
         </>}
       </div>
     </header>
@@ -665,27 +666,27 @@ export function FileBrowserV2({ machine, capability, saved }: {
       upload(async () => files.map(file => ({ name: file.name, file })))
     }}/>
     <Callout error={problem} />
-    {menu && <div className={styles.contextMenu} style={{ left: menu.x, top: menu.y }} aria-label="Selected file actions">
-      <Button size="sm" disabled={selected.length !== 1} onClick={() => selectedItem && openEntry(selectedItem)}>Open</Button>
+    {menu && <div className={styles.contextMenu} style={{ left: menu.x, top: menu.y }} aria-label={t("Selected file actions")}>
+      <Button size="sm" disabled={selected.length !== 1} onClick={() => selectedItem && openEntry(selectedItem)}>{t("Open")}</Button>
       <Button size="sm" disabled={!downloadItems.length || downloadItems.length !== selected.length}
-        onClick={() => requestDownloads(downloadItems)}><Download size={15}/> Download</Button>
+        onClick={() => requestDownloads(downloadItems)}><Download size={15}/> {t("Download")}</Button>
       {editable && <>
-        <Button size="sm" disabled={!supports("copy")} onClick={() => keepClipboard("copy")}><Copy size={15}/> Copy</Button>
-        <Button size="sm" disabled={!supports("rename")} onClick={() => keepClipboard("cut")}><Scissors size={15}/> Cut</Button>
+        <Button size="sm" disabled={!supports("copy")} onClick={() => keepClipboard("copy")}><Copy size={15}/> {t("Copy")}</Button>
+        <Button size="sm" disabled={!supports("rename")} onClick={() => keepClipboard("cut")}><Scissors size={15}/> {t("Cut")}</Button>
         <Button size="sm" disabled={!selectedItem || !supports("rename")}
-          onClick={() => selectedItem && setDialog({ kind: "rename", item: selectedItem })}><Pencil size={15}/> Rename</Button>
+          onClick={() => selectedItem && setDialog({ kind: "rename", item: selectedItem })}><Pencil size={15}/> {t("Rename")}</Button>
         <Button size="sm" disabled={!supports("remove")}
-          onClick={() => setDialog({ kind: "remove", entries: selected })}><Trash2 size={15}/> Delete</Button>
+          onClick={() => setDialog({ kind: "remove", entries: selected })}><Trash2 size={15}/> {t("Delete")}</Button>
       </>}
-      <Button size="sm" onClick={() => setMenu(undefined)}>Close</Button>
+      <Button size="sm" onClick={() => setMenu(undefined)}>{t("Close")}</Button>
     </div>}
     <div className={styles.browser} data-dragging={dropTarget === filePathKey(directory)}
       onDragOver={event => dragOver(event, directory)} onDrop={event => drop(event, directory)}
       onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropTarget(undefined) }}>
-      <div className={styles.tableScroll} data-loaded={Boolean(page)} tabIndex={0} aria-label="Guest file listing">
+      <div className={styles.tableScroll} data-loaded={Boolean(page)} tabIndex={0} aria-label={t("Guest file listing")}>
         <table className={styles.table}>
-          <thead><tr><th scope="col">Name</th><th scope="col">Size</th><th scope="col">Permissions</th><th scope="col">Modified</th><th scope="col">Type</th></tr></thead>
-          <tbody><tr><td colSpan={5}><button type="button" className={styles.entry} aria-label="Parent directory"
+          <thead><tr><th scope="col">{t("Name")}</th><th scope="col">{t("Size")}</th><th scope="col">{t("Permissions")}</th><th scope="col">{t("Modified")}</th><th scope="col">{t("Type")}</th></tr></thead>
+          <tbody><tr><td colSpan={5}><button type="button" className={styles.entry} aria-label={t("Parent directory")}
             disabled={!available || filePathKey(directory) === filePathKey("/")} onClick={() => void inspect(fileParent(directory))}>
             <ArrowUp size={15}/> ..
           </button></td></tr>
@@ -714,45 +715,45 @@ export function FileBrowserV2({ machine, capability, saved }: {
                 <Icon size={16}/><span>{entry.name}</span>
               </button></td>
               <td>{isDirectory ? "" : bytes(entry.size)}</td><td>{(entry.mode & 0o7777).toString(8)}</td>
-              <td>{time(entry.modified_at)}</td><td>{entry.type}</td>
+              <td title={time(entry.modified_at)}>{time(entry.modified_at)}</td><td title={label(entry.type)}>{label(entry.type)}</td>
             </tr>
           })}</tbody>
         </table>
-        {busy && !page && <p className={styles.empty} role="status">Reading directory…</p>}
-        {!busy && page?.entries.length === 0 && <p className={styles.empty}>This directory is empty.</p>}
+        {busy && !page && <p className={styles.empty} role="status">{t("Reading directory…")}</p>}
+        {!busy && page?.entries.length === 0 && <p className={styles.empty}>{t("This directory is empty.")}</p>}
       </div>
       <footer className={styles.footer}>
         <code>{pathLabel(directory)}</code>
-        {selected.length > 0 && <span>{selected.length} selected</span>}
+        {selected.length > 0 && <span>{selected.length} {t("selected")}</span>}
         <form className={styles.pathBar} onSubmit={event => { event.preventDefault(); void inspect(input) }}>
-          <input aria-label="Guest directory" value={input} onChange={event => setInput(event.target.value)} required />
-          <Button type="submit" size="sm" disabled={busy || executing}>Go</Button>
-          <Button size="icon" aria-label="Reload directory" disabled={busy || executing}
+          <input aria-label={t("Guest directory")} value={input} onChange={event => setInput(event.target.value)} required />
+          <Button type="submit" size="sm" disabled={busy || executing}>{t("Go")}</Button>
+          <Button size="icon" aria-label={t("Reload directory")} disabled={busy || executing}
             onClick={() => void inspect(directory, undefined, true)}><RefreshCw size={13}/></Button>
         </form>
-        {page?.more && <Button size="sm" disabled={busy || executing} onClick={() => void inspect(directory, page.more)}>Load more</Button>}
+        {page?.more && <Button size="sm" disabled={busy || executing} onClick={() => void inspect(directory, page.more)}>{t("Load more")}</Button>}
       </footer>
     </div>
-    {(executing || outcomes.length > 0) && <section className={styles.transferStatus} aria-label="File transfers">
+    {(executing || outcomes.length > 0) && <section className={styles.transferStatus} aria-label={t("File transfers")}>
       <div className={styles.actions}>
-        {executing && <><span role="status">{progress?.bytes === undefined ? "Working…" : bytes(progress.bytes) + " transferred"}</span>
-          <Button size="sm" onClick={cancel}>Cancel transfer</Button></>}
-        {!executing && <Button size="sm" onClick={() => { setOutcomes([]); setTransferIDs({}) }}>Clear transfer history</Button>}
+        {executing && <><span role="status">{progress?.bytes === undefined ? t("Working…") : bytes(progress.bytes) + t(" transferred")}</span>
+          <Button size="sm" onClick={cancel}>{t("Cancel transfer")}</Button></>}
+        {!executing && <Button size="sm" onClick={() => { setOutcomes([]); setTransferIDs({}) }}>{t("Clear transfer history")}</Button>}
       </div>
       <ul>
         {outcomes.map((outcome, index) => <li key={index}>
-          <strong>{outcome.label}</strong> · {outcome.state.replaceAll("_", " ")}
+          <strong>{outcome.label}</strong> · {label(outcome.state)}
           {outcome.receipt?.message && <> · {outcome.receipt.message}</>}
           {transferIDs[index] && <> · <code>{transferIDs[index]}</code>
             {outcome.state === "outcome_unknown" && !executing && <Button size="sm" onClick={() => void reconcile(transferIDs[index]).then(receipt => {
               if (receipt && receipt.state !== "running") {
                 setOutcomes(before => before.map((row, item) => item === index ? { ...row, state: receipt.state, receipt, error: undefined } : row))
                 void inspect(directory, undefined, true)
-              } else setProblem(new Error("A final receipt is not available for " + transferIDs[index] + "."))
-            })}>Check receipt</Button>}</>}
+              } else setProblem(new Error(t("A final receipt is not available for ") + transferIDs[index] + "."))
+            })}>{t("Check receipt")}</Button>}</>}
           <Callout error={outcome.error} />
-          {outcome.receipt?.items?.length ? <details><summary>Transferred items</summary><ul>
-            {outcome.receipt.items.map((item, i) => <li key={i}>{item.path} · {item.state}{item.code ? " · " + item.code : ""}</li>)}
+          {outcome.receipt?.items?.length ? <details><summary>{t("Transferred items")}</summary><ul>
+            {outcome.receipt.items.map((item, i) => <li key={i}>{item.path} · {label(item.state)}{item.code ? " · " + item.code : ""}</li>)}
           </ul></details> : null}
         </li>)}
       </ul>
@@ -761,11 +762,11 @@ export function FileBrowserV2({ machine, capability, saved }: {
       title={dialogTitle} busy={executing} size="lg">
       <form className={styles.transfer} onSubmit={submit}>
         {(dialog?.kind === "mkdir" || dialog?.kind === "rename") && <label className="field">
-          <span>Name</span><input name="name" defaultValue={dialog.kind === "rename" ? dialog.item.name : ""} required autoFocus />
+          <span>{t("Name")}</span><input name="name" defaultValue={dialog.kind === "rename" ? dialog.item.name : ""} required autoFocus />
         </label>}
-        {dialog?.kind === "remove" && <p>Delete {dialog.entries.map(entry => entry.name).join(", ")} and any selected directory contents?</p>}
+        {dialog?.kind === "remove" && <p>{t("Delete")} {dialog.entries.map(entry => entry.name).join(", ")} {t("and any selected directory contents?")}</p>}
         {dialog?.kind === "overwrite" && <>
-          <p>Replace these files or directories, including the existing directory contents.</p>
+          <p>{t("Replace these files or directories, including the existing directory contents.")}</p>
           <ul>{dialog.entries.map(entry => <li key={entry}>{entry}</li>)}</ul>
         </>}
         {dialog?.kind === "text" && <label className="field"><span>{dialog.item.path}</span>
@@ -774,10 +775,10 @@ export function FileBrowserV2({ machine, capability, saved }: {
         <Callout error={problem} />
         <div className={styles.actions}>
           <Button disabled={executing} onClick={() => setDialog(undefined)}>
-            {dialog?.kind === "text" && !dialog.editable ? "Close" : "Cancel"}
+            {dialog?.kind === "text" && !dialog.editable ? t("Close") : t("Cancel")}
           </Button>
           {(dialog?.kind !== "text" || dialog.editable) && <Button type="submit" variant="primary" disabled={executing}>
-            {dialog?.kind === "mkdir" ? "Create" : dialog?.kind === "remove" ? "Delete" : dialog?.kind === "overwrite" ? "Replace" : "Save"}
+            {dialog?.kind === "mkdir" ? t("Create") : dialog?.kind === "remove" ? t("Delete") : dialog?.kind === "overwrite" ? t("Replace") : t("Save")}
           </Button>}
         </div>
       </form>

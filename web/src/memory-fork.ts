@@ -1,3 +1,4 @@
+import { t } from "./i18n"
 import type { Capability, MemoryForkBackend, MemoryForkProfile } from "../../sdk/typescript/src/index"
 
 export const kernelCowProfile: MemoryForkProfile = "kernel_cow_anon_v1"
@@ -9,12 +10,12 @@ const memoryForkBackendLabels: Record<MemoryForkBackend, string> = {
 }
 
 export function memoryForkBackendLabel(backend: MemoryForkBackend) {
-  return memoryForkBackendLabels[backend] ?? backend
+  return t(memoryForkBackendLabels[backend] ?? backend)
 }
 
 export function memoryForkProfileLabel(profile: string) {
-  if (profile === kernelCowProfile) return "Kernel CoW (fixed anonymous RAM)"
-  return profile === "native" ? memoryForkBackendLabels.native : profile
+  if (profile === kernelCowProfile) return t("Kernel CoW (fixed anonymous RAM)", "内核写时复制（固定匿名内存）")
+  return profile === "native" ? memoryForkBackendLabel("native") : profile
 }
 
 export function forkMemorySupport(capability?: Capability) {

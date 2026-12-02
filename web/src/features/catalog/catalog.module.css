@@ -42,7 +42,7 @@
   height: 7px;
   border: 1px solid var(--background);
   border-radius: 50%;
-  background: var(--primary-action);
+  background: var(--primary);
 }
 
 .regionMenu {
@@ -96,11 +96,9 @@
 
 .smallModal {
   --modal-width: 384px;
-  --primary-action: #f4f4f5;
-  --primary-action-foreground: #101012;
 }
 
-.smallModal :global(.console-modal-header [aria-label="Close dialog"]) {
+.smallModal :global(.console-modal-header [data-dialog-close]) {
   display: none;
 }
 
@@ -194,7 +192,7 @@
   min-height: 342px;
   border: 1px solid var(--border);
   border-radius: 16px;
-  background: linear-gradient(135deg, color-mix(in srgb, var(--primary-action) 8%, var(--background)), var(--background) 45%);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--primary) 8%, var(--background)), var(--background) 45%);
   overflow: hidden;
 }
 
@@ -280,8 +278,8 @@
 }
 
 .neutralPrimary {
-  --primary-action: #f4f4f5;
-  --primary-action-foreground: #101012;
+  background: var(--primary);
+  color: var(--primary-foreground);
 }
 
 .automationPanel { margin-top: 44px; }
@@ -305,7 +303,7 @@
   content: "";
   width: 5px;
   height: 5px;
-  background: var(--primary-action);
+  background: var(--primary);
   transform: rotate(45deg);
 }
 

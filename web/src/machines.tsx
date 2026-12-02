@@ -1,14 +1,16 @@
+import { t } from "./i18n"
 import { useState } from "react"
 import type { ReactNode } from "react"
 import * as Dropdown from "@radix-ui/react-dropdown-menu"
 import {
-  Activity, ArrowUpRight, Check, ChevronLeft, ChevronRight, Cpu, HardDrive,
+  Activity, ArrowUpRight, Check, ChevronLeft, ChevronRight, Cpu,
   GitFork, Layers3, MapPin, MemoryStick, Plus, Search, Server, Smartphone, Terminal, Users, X,
 } from "lucide-react"
-import type { BootMode, Machine, MachineMetrics, Operation, Page, SystemMetrics } from "../../sdk/typescript/src/index"
+import type { BootMode, Machine, MachineMetrics, Operation, Page, SystemMetrics, WarmPoolStatus, Worker } from "../../sdk/typescript/src/index"
 import { fixtureScene, metricAvailability, metricNumber, useCollection } from "./api"
 import { MachineLabelFilter, machineLabelQuery } from "./features/machine-spec/MachineLabelFilter"
 import { Callout, label, machinePowerState, machinePressureNotice, segment, time, useRemote } from "./common"
+import { operationAction, operationTarget } from "./features/operations/OperationResults"
 import { terminalHref } from "./routes"
 import { ConnectDialog, hasManagedSSH, powerDialog, WorkspaceActions } from "./workspace-actions"
 import { Button, EmptyState, PageHeader, StatusBadge } from "./ui"
@@ -24,8 +26,8 @@ export { CreateMachineDialog } from "./features/machines/CreateMachineDialog"
 const memory = (mib: number) => mib >= 1024
   ? `${(mib / 1024).toLocaleString(undefined, { maximumFractionDigits: 2 })} GiB`
   : `${mib} MiB`
-const regions = [
-  { value: "all", label: "All regions" }, { value: "fra", label: "Frankfurt" }, { value: "nyc", label: "New York" },
+const regions = () => [
+  { value: "all", label: t("All regions", "所有地区") }, { value: "fra", label: t("Frankfurt", "法兰克福") }, { value: "nyc", label: t("New York", "纽约") },
 ]
 const referenceRegion = (machine: Machine) => machine.machine_id === "fixture-cedar" ? "nyc" : "fra"
 
@@ -38,7 +40,7 @@ function FilterMenu({ name, icon, items, value, open, onOpenChange, onChange }: 
   onOpenChange: (open: boolean) => void; onChange: (value: string) => void
 }) {
   const current = items.find(item => item.value === value)?.label
-  return <Dropdown.Root open={open} onOpenChange={onOpenChange}>
+  return <Dropdown.Root modal={false} open={open} onOpenChange={onOpenChange}>
     <Dropdown.Trigger className={styles.filterButton} title={name} aria-label={name} data-filtered={value !== "all"}>
       {icon}{open && <span>{current}</span>}
     </Dropdown.Trigger>
@@ -59,15 +61,17 @@ function CurrentUsage({ machine, revision }: { machine: Machine; revision: numbe
   const availability = metricAvailability(sample, machine)
   const observedAt = sample?.observed_at && time(sample.observed_at)
   if (sample?.scope !== "machine" || !running || availability === "unavailable" || availability === "unknown") {
-    return <span className={styles.usage} title={metric.error instanceof Error ? metric.error.message : undefined}>Metrics unavailable</span>
+    if (!fixtureScene) return null
+    return <span className={styles.usage} title={metric.error instanceof Error ? metric.error.message : undefined}>{t("Metrics unavailable", "暂无指标")}</span>
   }
-  if (availability === "stale") return <span className={styles.usage} title={observedAt}>Metrics stale</span>
-  const measurements = [[sample.memory_mb, "MEM"], [sample.disk_used_mb, "DSK"]] as const
+  if (availability === "stale") return <span className={styles.usage} title={observedAt}>{t("Metrics stale", "指标已过期")}</span>
+  const measurements = [[sample.memory_mb, t("MEM", "内存")], [sample.disk_used_mb, t("DSK", "磁盘")]] as const
   const formatted = measurements.flatMap(([value, title]) => {
     const measured = metricNumber(value)
     return measured === undefined ? [] : [`${title} ${measured} MB`]
   })
-  return <span className={styles.usage} title={observedAt}>{formatted.join(" · ") || "Metrics unavailable"}</span>
+  if (!formatted.length && !fixtureScene) return null
+  return <span className={styles.usage} title={observedAt}>{formatted.join(" · ") || t("Metrics unavailable", "暂无指标")}</span>
 }
 
 function MachineCard({ machine, actions, revision }: { machine: Machine; actions: Actions; revision: number }) {
@@ -78,35 +82,35 @@ function MachineCard({ machine, actions, revision }: { machine: Machine; actions
   const health = machine.health?.guest_management ?? machine.guest_management_status
   const runtime = [machine.binding?.worker_id, machine.binding?.runtime_instance_id].filter(Boolean).join(" · ")
   const href = "#/machines/" + segment(machine.machine_id)
-  const lineage = fixtureScene && machine.machine_id === "fixture-fork" ? "Forked from atlas-dev" : undefined
+  const lineage = fixtureScene && machine.machine_id === "fixture-fork" ? t("Forked from atlas-dev", "派生自 atlas-dev") : undefined
   return <article className={styles.machineCard} data-power={state} data-fixture={Boolean(fixtureScene)}>
     <a href={href} className={styles.machineLink} title={machine.name}>
       <span className={styles.dot} aria-hidden="true" />
       <span className={styles.machineIdentity}>
         <strong>{machine.name}</strong>
-        <small>{r ? [`${r.cpu_count} vCPU`, memory(r.memory_mib), r.storage_gib == null ? "" : `${r.storage_gib} GiB disk`].filter(Boolean).join(" · ") : "Resources unavailable"}</small>
+        <small>{r ? [`${r.cpu_count} vCPU`, memory(r.memory_mib), r.storage_gib == null ? "" : t(`${r.storage_gib} GiB disk`, `${r.storage_gib} GiB 磁盘`)].filter(Boolean).join(" · ") : t("Resources unavailable", "暂无资源信息")}</small>
       </span>
     </a>
     <div className={styles.machineTags}>
       {region && <span className={styles.tag}>{region}</span>}
-      {fixtureScene && <span className={styles.tag}>Mine</span>}
-      {!fixtureScene && machine.boot_mode && <span className={styles.tag}>{machine.boot_mode}</span>}
+      {fixtureScene && <span className={styles.tag}>{t("Mine", "我的")}</span>}
+      {!fixtureScene && machine.boot_mode && <span className={styles.tag}>{machine.boot_mode === "system" ? t("System VM", "系统虚拟机") : "OCI"}</span>}
       <span className={styles.powerBadge}>{label(state)}</span>
       {pressure && <span className={`state ${pressure.tone}`} title={pressure.detail}><i aria-hidden="true" />{pressure.badge}</span>}
     </div>
     <div className={styles.machineContext} title={pressure?.detail ?? machine.blocked_reasons?.join(", ")}>
       {pressure ? <><Server size={13} />{pressure.detail}</>
-        : lineage ? <><GitFork size={13} />{lineage}</> : fixtureScene ? <><Server size={13} />Standalone</> :
-        <><Server size={13} />{health ? `Guest ${label(health).toLowerCase()}` : `Guest health unknown`}{runtime && <small>{runtime}</small>}</>}
+        : lineage ? <><GitFork size={13} />{lineage}</> : fixtureScene ? <><Server size={13} />{t("Standalone", "独立机器")}</> :
+        <><Server size={13} />{health ? t(`Guest ${label(health).toLowerCase()}`, `虚拟机${label(health)}`) : t("Guest health unknown", "虚拟机状态未知")}{runtime && <small>{runtime}</small>}</>}
     </div>
     <div className={styles.machineUsage}>
-      {fixtureScene && <span className={styles.cpuPlaceholder} aria-label="CPU utilization unavailable">CPU <span aria-hidden="true" /></span>}
+      {fixtureScene && <span className={styles.cpuPlaceholder} aria-label={t("CPU utilization unavailable", "暂无 CPU 使用率")}>CPU <span aria-hidden="true" /></span>}
       <CurrentUsage machine={machine} revision={revision} />
       {lineage && <span className={styles.mobileLineage} title={lineage}><GitFork size={12} />{lineage}</span>}
     </div>
     <div className={styles.machineActions}>
       {pressure && <Button size="sm" variant="primary" onClick={() => powerDialog(machine, actions, pressure.action)}>
-        {pressure.action === "wake" ? "Wake" : "Start"}
+        {pressure.action === "wake" ? t("Wake", "唤醒") : t("Start", "启动")}
       </Button>}
       <WorkspaceActions machine={machine} actions={actions} compact surface="row" />
     </div>
@@ -151,7 +155,7 @@ export function MachineList({ rows: allRows, error: listError, actions, revision
   const allStates = ["running", "standby", "hibernated", "stopped", "unknown"]
   const states = Array.from(new Set([...allStates, ...data.map(machinePowerState)]))
   const runtimes = Array.from(new Set(data.flatMap(machine => machine.binding?.runtime_instance_id ? [machine.binding.runtime_instance_id] : [])))
-  const ownershipOptions = [["all", "All"], ["mine", "Mine"], ["organization", "Organization"], ["others", "Not mine"]].map(([value, label]) => ({ value, label }))
+  const ownershipOptions = [["all", t("All", "全部")], ["mine", t("Mine", "我的")], ["organization", t("Organization", "组织")], ["others", t("Not mine", "其他成员")]].map(([value, label]) => ({ value, label }))
   const matching = data.filter(m =>
     (status === "all" || machinePowerState(m) === status) &&
     (runtime === "all" || m.binding?.runtime_instance_id === runtime) &&
@@ -167,57 +171,58 @@ export function MachineList({ rows: allRows, error: listError, actions, revision
     setSearch(""); setStatus("all"); setRuntime("all"); setRegion("all"); setOwnership("all"); setSelectors([]); setPage(0)
   }
   const filtered = data.length > 0 || selectors.length > 0
+  const otherRegionName = region === "fra" ? t("New York", "纽约") : t("Frankfurt", "法兰克福")
   const otherRegion = data.filter(machine => referenceRegion(machine) !== region).length
 
   return <>
-    <PageHeader title="Machines" className={styles.pageHeading} icon={<Server />} description="Live and stopped environments across your workspace."
-      actions={<><DocumentationLink className={styles.docsLink} icon={false} /><Button variant="primary" onClick={dialog.show}><Plus size={15} /> New machine</Button></>} />
+    <PageHeader title={t("Machines", "机器")} className={styles.pageHeading} icon={<Server />} description={t("Live and stopped environments across your workspace.", "查看和管理工作区中的所有机器。")}
+      actions={<><DocumentationLink className={styles.docsLink} icon={false} /><Button variant="primary" onClick={dialog.show}><Plus size={15} /> {t("New machine", "新建机器")}</Button></>} />
     <Callout error={error} />
     <div className={styles.toolbar}>
-      <div className={styles.scopes} aria-label="Machine scope">
-        {(demo ? ownershipOptions : [{ value: "all", label: "All machines" }]).map(item =>
+      <div className={styles.scopes} aria-label={t("Machine scope", "机器范围")}>
+        {(demo ? ownershipOptions : [{ value: "all", label: t("All machines", "全部机器") }]).map(item =>
           <button type="button" key={item.value} aria-pressed={ownership === item.value} onClick={() => apply(setOwnership)(item.value)}>{item.label}</button>)}
       </div>
       <div className={styles.filters}>
-        {demo && <div className={styles.mobileScopes}><FilterMenu name="Machine scope" icon={<Users size={15} />} items={ownershipOptions}
+        {demo && <div className={styles.mobileScopes}><FilterMenu name={t("Machine scope", "机器范围")} icon={<Users size={15} />} items={ownershipOptions}
           value={ownership} open={filter === "ownership"} onOpenChange={selectFilter("ownership")} onChange={apply(setOwnership)} /></div>}
-        <FilterMenu name="Filter by status" icon={<Activity size={15} />} value={status} open={filter === "status"}
+        <FilterMenu name={t("Filter by status", "按状态筛选")} icon={<Activity size={15} />} value={status} open={filter === "status"}
           onOpenChange={selectFilter("status")} onChange={apply(setStatus)}
-          items={[{ value: "all", label: "All statuses" }, ...states.map(value => ({ value, label: label(value) }))]} />
-        {runtimes.length > 1 && !demo && <FilterMenu name="Filter by runtime" icon={<Server size={15} />} value={runtime} open={filter === "runtime"}
+          items={[{ value: "all", label: t("All statuses", "所有状态") }, ...states.map(value => ({ value, label: label(value) }))]} />
+        {runtimes.length > 1 && !demo && <FilterMenu name={t("Filter by runtime", "按运行时筛选")} icon={<Server size={15} />} value={runtime} open={filter === "runtime"}
           onOpenChange={selectFilter("runtime")} onChange={apply(setRuntime)}
-          items={[{ value: "all", label: "All runtimes" }, ...runtimes.map(value => ({ value, label: value }))]} />}
-        {demo && <FilterMenu name="Filter by region" icon={<MapPin size={15} />} items={regions}
+          items={[{ value: "all", label: t("All runtimes", "所有运行时") }, ...runtimes.map(value => ({ value, label: value }))]} />}
+        {demo && <FilterMenu name={t("Filter by region", "按地区筛选")} icon={<MapPin size={15} />} items={regions()}
           value={region} open={filter === "region"} onOpenChange={selectFilter("region")} onChange={apply(setRegion)} />}
-        <button type="button" className={styles.filterButton} aria-label="Search machines" title="Search machines"
+        <button type="button" className={styles.filterButton} aria-label={t("Search machines", "搜索机器")} title={t("Search machines", "搜索机器")}
           aria-expanded={filter === "search"} data-filtered={Boolean(search)}
           onClick={() => selectFilter("search")(filter !== "search")}><Search size={15} /></button>
       </div>
     </div>
     {!demo && <MachineLabelFilter selectors={selectors} onChange={values => { setSelectors(values); setPage(0) }} />}
     {filter === "search" && <form className={styles.search} onSubmit={event => { event.preventDefault(); setFilter(null) }}>
-      <Search size={15} /><input value={search} placeholder="Search by name, ID, or template"
-        aria-label="Search by name, ID, or template" autoFocus onChange={event => apply(setSearch)(event.target.value)}
+      <Search size={15} /><input value={search} placeholder={t("Search by name, ID, or template", "按名称、ID 或模板搜索")}
+        aria-label={t("Search by name, ID, or template", "按名称、ID 或模板搜索")} autoFocus onChange={event => apply(setSearch)(event.target.value)}
         onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setFilter(null) } }} />
-      <button type="button" aria-label="Clear search" onClick={() => apply(setSearch)("")}><X size={14} /></button>
+      <button type="button" aria-label={t("Clear search", "清除搜索")} onClick={() => apply(setSearch)("")}><X size={14} /></button>
     </form>}
-    {demo && region !== "all" && otherRegion > 0 && <p className={styles.contextNote}>{otherRegion} {otherRegion === 1 ? "machine" : "machines"} in {region === "fra" ? "New York" : "Frankfurt"}.{" "}
-      <button type="button" onClick={() => apply(setRegion)("all")}>Show all regions</button></p>}
+    {demo && region !== "all" && otherRegion > 0 && <p className={styles.contextNote}>{t(`${otherRegion} ${otherRegion === 1 ? "machine" : "machines"} in ${otherRegionName}.`, `${otherRegionName}有 ${otherRegion} 台机器。`)}{" "}
+      <button type="button" onClick={() => apply(setRegion)("all")}>{t("Show all regions", "显示所有地区")}</button></p>}
     <div className={styles.machineList}>
       {matching.slice(current * 10, current * 10 + 10).map(machine => <MachineCard key={machine.machine_id} machine={machine} actions={actions} revision={revision} />)}
-      {!rows && !error && <div className={styles.skeleton} role="status" aria-label="Loading machines" />}
-      {rows && !matching.length && <EmptyState icon={<Server />} title={filtered ? "No matching machines" : "No machines yet"}
-        description={filtered ? "Change the filters to find machines." : "Create a machine from a local template to open your first workspace."}
-        action={<Button variant="secondary" onClick={filtered ? clear : dialog.show}>{filtered ? "Clear filters" : "New machine"}</Button>} />}
+      {!rows && !error && <div className={styles.skeleton} role="status" aria-label={t("Loading machines", "正在加载机器")} />}
+      {rows && !matching.length && <EmptyState icon={<Server />} title={filtered ? t("No matching machines", "未找到匹配的机器") : t("No machines yet", "暂无机器")}
+        description={filtered ? t("Change the filters to find machines.", "调整筛选条件后再试。") : t("Create a machine from a local template to open your first workspace.", "从本地模板创建第一台机器。")}
+        action={<Button variant="secondary" onClick={filtered ? clear : dialog.show}>{filtered ? t("Clear filters", "清除筛选") : t("New machine", "新建机器")}</Button>} />}
     </div>
     {lastPage > 0 && <div className={styles.pagination}>
-      <span>{matching.length} machines</span><span>
-        <Button size="icon" variant="ghost" disabled={current === 0} aria-label="Previous page" onClick={() => setPage(current - 1)}><ChevronLeft size={16} /></Button>
+      <span>{t(`${matching.length} machines`, `共 ${matching.length} 台机器`)}</span><span>
+        <Button size="icon" variant="ghost" disabled={current === 0} aria-label={t("Previous page", "上一页")} onClick={() => setPage(current - 1)}><ChevronLeft size={16} /></Button>
         {current + 1} / {lastPage + 1}
-        <Button size="icon" variant="ghost" disabled={current === lastPage} aria-label="Next page" onClick={() => setPage(current + 1)}><ChevronRight size={16} /></Button>
+        <Button size="icon" variant="ghost" disabled={current === lastPage} aria-label={t("Next page", "下一页")} onClick={() => setPage(current + 1)}><ChevronRight size={16} /></Button>
       </span>
     </div>}
-    {dialog.open && <CreateMachineDialog actions={actions} revision={revision} defaultBoot={defaultBoot} close={dialog.close} />}
+    {dialog.open && <CreateMachineDialog machines={allRows} actions={actions} revision={revision} defaultBoot={defaultBoot} close={dialog.close} />}
   </>
 }
 
@@ -231,82 +236,85 @@ export function Dashboard({ rows, error, actions, revision, defaultBoot, create,
   const machines = rows ?? []
   const running = machines.find(machine => machinePowerState(machine) === "running" &&
     (machine.health?.guest_management ?? machine.guest_management_status) === "ready")
+  const terminalMachine = running ?? machines.find(machine => machinePowerState(machine) === "standby")
   const sshMachine = fixtureScene === "45" ? running : machines.find(hasManagedSSH)
   const connect = machines.find(machine => machine.machine_id === connectID)
+  const warmPool = useCollection<WarmPoolStatus>(fixtureScene ? "" : "warm-pool", revision)
+  const workers = useCollection<Worker>(fixtureScene ? "" : "workers", revision)
+  const pressure = (workers.items ?? []).flatMap(worker => {
+    if (!worker.fresh_budget || !worker.sample) return []
+    const { budget, pressure } = worker.sample
+    if (pressure?.memory_stalled || pressure?.disk_stalled) return ["elevated"]
+    return budget.pressure?.level ? [budget.pressure.level] : pressure ? ["normal"] : []
+  })
+  const readySlots = warmPool.items?.reduce((n, slot) => n + slot.ready_slots, 0)
   const allocation = machines.reduce((total, machine) => {
     const r = machine.resources ?? machine.spec?.resources
     if (!r) return total
     return {
-      reported: total.reported + 1, disks: total.disks + Number(r.storage_gib != null),
-      cpu: total.cpu + r.cpu_count, memory: total.memory + r.memory_mib, disk: total.disk + (r.storage_gib ?? 0),
+      reported: total.reported + 1,
+      cpu: total.cpu + r.cpu_count, memory: total.memory + r.memory_mib,
     }
-  }, { cpu: 0, memory: 0, disk: 0, reported: 0, disks: 0 })
+  }, { cpu: 0, memory: 0, reported: 0 })
   const now = fixtureScene ? new Date("2026-11-26T12:00:00Z") : new Date()
-  const date = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", ...(fixtureScene ? { timeZone: "UTC" } : {}) }).format(now)
+  const date = new Intl.DateTimeFormat(t("en", "zh-CN"), { weekday: "long", month: "long", day: "numeric", ...(fixtureScene ? { timeZone: "UTC" } : {}) }).format(now)
   const observation = metrics.data
   const availability = metricAvailability(observation)
-  const measured = (value: number | null | undefined, unit: string) => {
-    const number = metricNumber(value)
-    return number !== undefined && availability !== "unknown" && availability !== "unavailable"
-      ? `${number.toLocaleString()} ${unit}` : "Unavailable"
-  }
+  const sampled = availability === "available" || availability === "partial"
+  const samples = [
+    { title: t("CPU in use", "已用 CPU"), value: observation?.used_cpus, unit: "vCPU" },
+    { title: t("Memory in use", "已用内存"), value: observation?.used_memory_mb, unit: "MB" },
+    { title: t("Disk in use", "已用磁盘"), value: observation?.used_disk_gb, unit: "GB" },
+  ].filter(sample => sampled && metricNumber(sample.value) !== undefined)
   return <div className={dashboard.page}>
     {fixtureScene === "01" && <DashboardIntro />}
     <section className={dashboard.greeting}>
       <time dateTime={now.toISOString()}>{date}</time>
-      <h1>{username ? `Hello, ${username}` : "Welcome to your workspace"}</h1>
-      {onSearch && <button type="button" className={dashboard.command} onClick={onSearch}><Search size={16} /><span>Search your workspace</span><kbd>Ctrl B</kbd></button>}
+      <h1>{username ? t(`Hello, ${username}`, `你好，${username}`) : t("Welcome to your workspace", "欢迎来到工作区")}</h1>
+      {onSearch && <button type="button" className={dashboard.command} onClick={onSearch}><Search size={16} /><span>{t("Search your workspace", "搜索工作区")}</span><kbd>Ctrl B</kbd></button>}
       <div className={dashboard.shortcuts}>
-        <Button size="sm" variant="secondary" onClick={dialog.show}><Plus size={14} /> New machine</Button>
-        {sshMachine && <Button size="sm" onClick={() => setConnectID(sshMachine.machine_id)}><Smartphone size={14} /> {fixtureScene === "45" ? "SSH app" : "SSH"} · {sshMachine.name}</Button>}
-        {running && <a href={terminalHref(running.machine_id)}><Terminal size={14} /> Web terminal · {running.name}</a>}
-        <a href="#/machines"><Server size={14} /> All machines</a>
-        <a href="#/snapshots"><Layers3 size={14} /> Snapshots</a>
-        {!fixtureScene && <a href="#/operations"><Activity size={14} /> Operations</a>}
+        <Button size="sm" variant="secondary" onClick={dialog.show}><Plus size={14} /> {t("New machine", "新建机器")}</Button>
+        {sshMachine && <Button size="sm" onClick={() => setConnectID(sshMachine.machine_id)}><Smartphone size={14} /> {fixtureScene === "45" ? t("SSH app", "SSH 应用") : "SSH"} · {sshMachine.name}</Button>}
+        {terminalMachine && <a href={terminalHref(terminalMachine.machine_id)}><Terminal size={14} /> {t("Web terminal ·", "网页终端 ·")} {terminalMachine.name}</a>}
+        <a href="#/machines"><Server size={14} /> {t("All machines", "全部机器")}</a>
+        <a href="#/snapshots"><Layers3 size={14} /> {t("Snapshots", "快照")}</a>
+        {!fixtureScene && <a href="#/operations"><Activity size={14} /> {t("Operations", "操作")}</a>}
         <DocumentationLink />
       </div>
     </section>
     <section className={dashboard.fleet}>
-      <header><h2>Your machines</h2>{rows && <span>{Math.min(4, machines.length)}/{machines.length}</span>}</header>
+      <header><h2>{t("Your machines", "我的机器")}</h2>{rows && <span>{Math.min(4, machines.length)}/{machines.length}</span>}</header>
       <Callout error={error} />
-      {!rows && !error && <div className={styles.skeleton} role="status" aria-label="Loading machines" />}
-      {rows && !rows.length && <EmptyState icon={<Server />} title="No machines yet" action={<Button onClick={dialog.show}><Plus size={14} /> New machine</Button>} />}
+      {!rows && !error && <div className={styles.skeleton} role="status" aria-label={t("Loading machines", "正在加载机器")} />}
+      {rows && !rows.length && <EmptyState icon={<Server />} title={t("No machines yet", "暂无机器")} action={<Button onClick={dialog.show}><Plus size={14} /> {t("New machine", "新建机器")}</Button>} />}
       <div className={styles.machineList}>{machines.slice(0, 4).map(machine =>
         <MachineCard key={machine.machine_id} machine={machine} actions={actions} revision={revision} />)}</div>
     </section>
     {!fixtureScene && <div className={dashboard.resources}>
       <section>
-        <header><h2>Recent operations</h2><a href="#/operations">View all <ArrowUpRight size={13} /></a></header>
+        <header><h2>{t("Recent operations", "最近操作")}</h2><a href="#/operations">{t("View all", "查看全部")} <ArrowUpRight size={13} /></a></header>
         <Callout error={ops.error} />
         {ops.data?.items.map(item => <a className={dashboard.operation} key={item.operation_id} href={`#/operations/${segment(item.operation_id)}`}>
-          <span>{label(item.kind)}<small>{machines.find(machine => machine.machine_id === item.machine_id)?.name ?? item.machine_id ?? item.operation_id}</small></span>
+          <span>{operationAction(item.kind)}<small title={item.machine_id ?? item.source_machine_id}>{operationTarget(rows, item.machine_id ?? item.source_machine_id)}</small></span>
           <StatusBadge value={item.state} />
         </a>)}
-        {ops.data?.items.length === 0 && <p>No operations yet.</p>}
+        {ops.data?.items.length === 0 && <p>{t("No operations yet.", "暂无操作记录。")}</p>}
       </section>
       <section>
-        <header><h2>Configured resources</h2></header>
-        {[
-          { Icon: Cpu, title: "Virtual CPUs", value: rows && (!machines.length || allocation.reported) ? `${allocation.cpu} vCPU` : "Unavailable" },
-          { Icon: MemoryStick, title: "Memory", value: rows && (!machines.length || allocation.reported) ? memory(allocation.memory) : "Unavailable" },
-          { Icon: HardDrive, title: "Guest storage capacity", value: rows && (!machines.length || allocation.disks) ? `${allocation.disk} GiB` : "Unavailable" },
-        ].map(({ Icon, title, value }) => <div className={dashboard.resource} key={title}><Icon size={16} /><span>{title}</span><strong>{value}</strong></div>)}
-        {allocation.reported < machines.length && <p>Resources reported by {allocation.reported} of {machines.length} machines.</p>}
-        {allocation.disks < allocation.reported && <p>Guest storage capacity reported by {allocation.disks} of {machines.length} machines.</p>}
-      </section>
-      <section>
-        <header><h2>Runtime usage</h2>{observation && <StatusBadge value={availability} />}</header>
-        <Callout error={metrics.error} />
-        {observation ? <>
-          <p>{observation.scope ? label(observation.scope) : "Scope unavailable"}{observation.source && ` · ${label(observation.source)}`}{observation.observed_at && ` · ${time(observation.observed_at)}`}</p>
-          <div className={dashboard.resource}><Cpu size={16} /><span>CPU in use</span><strong>{measured(observation.used_cpus, "vCPU")}</strong></div>
-          <div className={dashboard.resource}><MemoryStick size={16} /><span>Memory in use</span><strong>{measured(observation.used_memory_mb, "MB")}</strong></div>
-          <div className={dashboard.resource}><HardDrive size={16} /><span>Disk in use</span><strong>{measured(observation.used_disk_gb, "GB")}</strong></div>
-          {Object.values(observation.issues ?? {}).map(issue => <p key={issue.code + issue.message}>{issue.message}</p>)}
-        </> : !metrics.error && <p role="status">Loading runtime metrics…</p>}
+        <header><h2>{t("Workspace overview", "工作区概览")}</h2></header>
+        <dl className={dashboard.powerCounts}>
+          {["running", "standby", "stopped", ...(machines.some(m => machinePowerState(m) === "hibernated") ? ["hibernated"] : [])].map(state =>
+            <div key={state}><dt>{label(state)}</dt><dd>{rows ? machines.filter(m => machinePowerState(m) === state).length : "—"}</dd></div>)}
+        </dl>
+        <div className={dashboard.resource}><Layers3 size={16} /><span>{t("Warm pool", "预热池")}</span>
+          <strong>{warmPool.items?.length ? t(`${readySlots} ready`, `已就绪 ${readySlots} 个`) : warmPool.items ? t("Not configured", "未配置") : "—"}</strong></div>
+        <div className={dashboard.resource}><Cpu size={16} /><span>{t("Allocated CPU", "已分配 CPU")}</span><strong>{rows && allocation.reported === machines.length ? `${allocation.cpu} vCPU` : "—"}</strong></div>
+        <div className={dashboard.resource}><MemoryStick size={16} /><span>{t("Allocated memory", "已分配内存")}</span><strong>{rows && allocation.reported === machines.length ? memory(allocation.memory) : "—"}</strong></div>
+        <div className={dashboard.resource}><Activity size={16} /><span>{t("Host pressure", "主机压力")}</span><strong>{pressure.length ? pressure.some(level => level !== "normal") ? t("Elevated", "偏高") : t("Normal", "正常") : "—"}</strong></div>
+        {samples.map(sample => <div className={dashboard.resource} key={sample.title}><span>{sample.title}</span><strong>{sample.value?.toLocaleString()} {sample.unit}</strong></div>)}
       </section>
     </div>}
-    {dialog.open && <CreateMachineDialog actions={actions} revision={revision} defaultBoot={defaultBoot} close={dialog.close} />}
+    {dialog.open && <CreateMachineDialog machines={rows} actions={actions} revision={revision} defaultBoot={defaultBoot} close={dialog.close} />}
     {connect && <ConnectDialog machine={connect} actions={actions} open onOpenChange={open => { if (!open) setConnectID(undefined) }} />}
   </div>
 }

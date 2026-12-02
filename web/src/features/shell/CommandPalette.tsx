@@ -1,3 +1,4 @@
+import { t } from "../../i18n"
 import * as Dialog from "@radix-ui/react-dialog"
 import { Search, X } from "lucide-react"
 import { useId, useMemo, useRef, useState } from "react"
@@ -78,7 +79,7 @@ export function CommandPalette({ groups, onClose, restoreFocus, account, initial
       return command ? [unmatched(command)] : []
     })
     return [
-      ...(prior.length ? [{ name: "Recent", matches: prior }] : []),
+      ...(prior.length ? [{ name: t("Recent"), matches: prior }] : []),
       ...groups.filter(group => !group.searchOnly && group.commands.length).map(group => ({
         name: group.name, matches: group.commands.map(unmatched),
       })),
@@ -134,17 +135,17 @@ export function CommandPalette({ groups, onClose, restoreFocus, account, initial
       <Dialog.Content className="console-palette" aria-describedby={undefined}
         onOpenAutoFocus={event => { event.preventDefault(); input.current?.focus({ preventScroll: true }) }}
         onCloseAutoFocus={event => { event.preventDefault(); restoreFocus() }}>
-        <Dialog.Title className="sr-only">Command palette</Dialog.Title>
+        <Dialog.Title className="sr-only">{t("Command palette")}</Dialog.Title>
         <div className="palette-query">
           <Search size={17} aria-hidden="true" />
-          <input ref={input} role="combobox" aria-label="Search workspace" aria-autocomplete="list" aria-expanded="true"
+          <input ref={input} role="combobox" aria-label={t("Search workspace")} aria-autocomplete="list" aria-expanded="true"
             aria-controls={listId} aria-activedescendant={selected >= 0 ? optionId(selected) : undefined}
-            placeholder="Search machines, snapshots, settings, actions…" autoComplete="off" spellCheck={false} value={query}
+            placeholder={t("Search machines, snapshots, settings, actions…")} autoComplete="off" spellCheck={false} value={query}
             onChange={event => { setQuery(event.target.value); setActive(0); if (list.current) list.current.scrollTop = 0 }}
             onKeyDown={navigate} />
-          <Dialog.Close asChild><IconButton className="palette-dismiss" aria-label="Close command palette" data-dialog-close><kbd aria-hidden="true">esc</kbd><X size={16} aria-hidden="true" /></IconButton></Dialog.Close>
+          <Dialog.Close asChild><IconButton className="palette-dismiss" aria-label={t("Close command palette")} data-dialog-close><kbd aria-hidden="true">esc</kbd><X size={16} aria-hidden="true" /></IconButton></Dialog.Close>
         </div>
-        <div id={listId} role="listbox" aria-label="Commands" className="palette-results" ref={list}>
+        <div id={listId} role="listbox" aria-label={t("Commands")} className="palette-results" ref={list}>
           {results.map(group => <div key={group.name} role="group" aria-label={group.name}>
             <div className="palette-group" aria-hidden="true">{group.name}</div>
             {group.matches.slice(0, maxPerGroup).map(match => {
@@ -158,11 +159,11 @@ export function CommandPalette({ groups, onClose, restoreFocus, account, initial
                   positions.includes(index) ? <mark key={index}>{char}</mark> : char) : command.name}</span>
               </div>
             })}
-            {group.matches.length > maxPerGroup && <p className="palette-more">+{group.matches.length - maxPerGroup} more, keep typing to narrow</p>}
+            {group.matches.length > maxPerGroup && <p className="palette-more">+{group.matches.length - maxPerGroup} {t("more, keep typing to narrow")}</p>}
           </div>)}
         </div>
-        {results.length === 0 && <p className="palette-no-results" role="status">No results for “{query.trim()}”.</p>}
-        <footer className="palette-footer"><span><kbd>↑↓</kbd> Navigate</span><span><kbd>↵</kbd> Open</span><span><kbd>esc</kbd> Close</span></footer>
+        {results.length === 0 && <p className="palette-no-results" role="status">{t(`No results for “${query.trim()}”.`, `未找到与“${query.trim()}”匹配的结果。`)}</p>}
+        <footer className="palette-footer"><span><kbd>↑↓</kbd> {t("Navigate")}</span><span><kbd>↵</kbd> {t("Open")}</span><span><kbd>esc</kbd> {t("Close")}</span></footer>
       </Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>

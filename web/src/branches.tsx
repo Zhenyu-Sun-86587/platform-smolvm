@@ -1,3 +1,4 @@
+import { t } from "./i18n"
 import { useEffect, useState } from "react"
 import { Box, GitBranch, GitFork } from "lucide-react"
 import type { Machine } from "../../sdk/typescript/src/index"
@@ -94,7 +95,7 @@ export function Branches({
           <span className="machine-icon">{edges.length ? <GitBranch size={17} /> : <Box size={17} />}</span>
           <div>
             <a href={machineHref(id, "forks")}>{m?.name ?? id}</a>
-            {current && <em>Current</em>}
+            {current && <em>{t("Current")}</em>}
             <small>{id}</small>
           </div>
           {m && <State value={machinePowerState(m)} />}
@@ -104,11 +105,11 @@ export function Branches({
             {edges.map((e, i) => (
               <span key={i}>
                 {e.kind === "logical_origin"
-                  ? "Logical origin"
+                  ? t("Logical origin")
                   : e.kind === "live_branch_resource"
-                    ? "Native storage dependency"
+                    ? t("Native storage dependency")
                     : label(e.kind)}{" "}
-                · {e.status}
+                · {label(e.status)}
               </span>
             ))}
           </div>
@@ -123,21 +124,21 @@ export function Branches({
     const forkCommand = native && independent === undefined ? "sandboxctl machines live-fork " + machine.machine_id + " child-name"
       : "sandboxctl machines fork " + machine.machine_id + " child-name" + (native ? " --require-independent" : "")
     return <>
-      <WorkspaceGuide label="No forks" title="Branch this machine"
-        description="Create 1 or more independent machines from this execution. The optimal memory engine is chosen automatically."
-        actions={<Button disabled={!forkable} title={independent} onClick={() => setForkOpen(true)}><GitFork />Fork</Button>}
-        commands={["# Fork this machine into a new one", forkCommand,
-          "", "# Show parent and children", "sandboxctl machines dependencies " + machine.machine_id]} />
+      <WorkspaceGuide label={t("No forks")} title={t("Branch this machine")}
+        description={t("Create 1 or more independent machines from this execution. The optimal memory engine is chosen automatically.")}
+        actions={<Button disabled={!forkable} title={independent} onClick={() => setForkOpen(true)}><GitFork />{t("Fork")}</Button>}
+        commands={[t("# Fork this machine into a new one"), forkCommand,
+          "", t("# Show parent and children"), "sandboxctl machines dependencies " + machine.machine_id]} />
       <ForkMachineDialog machine={machine} actions={actions} open={forkOpen} onOpenChange={setForkOpen} />
     </>
   }
   return (
     <Section
-      title="Forks"
+      title={t("Forks")}
       actions={
         <>
           <Button size="sm" disabled={!forkable} title={independent ?? batch ?? live?.message ?? undefined}
-            onClick={() => setForkOpen(true)}><GitFork />Fork…</Button>
+            onClick={() => setForkOpen(true)}><GitFork />{t("Fork…")}</Button>
           <ForkMachineDialog machine={machine} actions={actions} open={forkOpen} onOpenChange={setForkOpen} />
         </>
       }
@@ -148,12 +149,9 @@ export function Branches({
         <div className="tree-canvas">
           <ul className="branch-tree">{roots.map((id) => node(id, [], new Set()))}</ul>
         </div>
-      ) : !graph && <p className="empty" role="status">Loading branch tree…</p>}
+      ) : !graph && <p className="empty" role="status">{t("Loading branch tree…")}</p>}
       {Boolean(graph?.edges.length) && <div className="tree-note">
-        <GitBranch size={15} />
-        Logical origin records ancestry. An active native storage dependency keeps the parent’s backing
-        storage in use.
-      </div>}
+        <GitBranch size={15} /> {t("Logical origin records ancestry. An active native storage dependency keeps the parent’s backing storage in use.")} </div>}
     </Section>
   )
 }

@@ -121,6 +121,7 @@ type Network struct {
 	CIDR string `json:"cidr"`
 }
 type RuntimeProfile struct {
+	RuntimeVersion    string    `json:"runtime_version,omitempty"`
 	Networks          []Network `json:"networks,omitempty"`
 	DefaultNetwork    string    `json:"default_network,omitempty"`
 	RuntimeInstanceID string    `json:"runtime_instance_id"`

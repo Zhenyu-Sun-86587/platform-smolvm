@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"sandbox-platform/internal/placement"
+	rt "sandbox-platform/internal/runtime"
 )
 
 // PlacementProfile reads Serve's process identity separately from resourced's
@@ -41,6 +42,10 @@ func (a *Adapter) PlacementProfile(ctx context.Context) (placement.RuntimeProfil
 		p.Networks = append(p.Networks, placement.Network{ID: network.ID, CIDR: network.CIDR})
 	}
 	p.DefaultNetwork = a.route.DefaultNetworkID
+	var health rt.Health
+	if err := get(ctx, endpoint, "/health", &health); err == nil {
+		p.RuntimeVersion = health.Version
+	}
 	p.Ready = true
 	return p, nil
 }

@@ -1,3 +1,4 @@
+import { I18nProvider, LanguageSwitcher, t, useI18n } from "./i18n"
 import { ArrowLeft } from "lucide-react"
 import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
@@ -12,8 +13,8 @@ import { ComposioPage } from "./Composio"
 import { EnvironmentPage } from "./Environment"
 import { ProviderAccounts } from "./ProviderAccounts"
 import { DomainsPage } from "./features/machine/DomainsPage"
-import { operationOutcome } from "./features/operations/OperationResults"
-import { Callout, Dialog, isAuthError, label, segment, State, str, useRemote } from "./common"
+import { operationAction, operationOutcome } from "./features/operations/OperationResults"
+import { Callout, Dialog, isAuthError, segment, State, str, useRemote } from "./common"
 import type { DialogConfig } from "./common"
 import { MachineView } from "./machine"
 import { System } from "./system"
@@ -44,7 +45,7 @@ export type Actions = {
   refresh: () => void
 }
 
-type PlatformControl = Control & { runtime_ready?: boolean; principal?: { username?: string } }
+type PlatformControl = Control & { principal?: { username?: string } }
 type GlobalRoute = Extract<Route, { action?: "new" }>
 type View = { at: Route; background: GlobalRoute }
 const isGlobal = (route: Route): route is GlobalRoute =>
@@ -79,10 +80,10 @@ function Login({ ready }: { ready: () => void }) {
       setBusy(false)
     }
   }
-  return <main className="login"><section><Brand /><h1>Sign in</h1><form onSubmit={submit}>
-    <label className="field"><span>Username</span><input name="username" autoComplete="username" autoFocus required /></label>
-    <label className="field"><span>Password</span><input name="password" type="password" autoComplete="current-password" required /></label>
-    <Callout error={error} /><button className="primary" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
+  return <main className="login"><section><header className="login-brand"><Brand /><LanguageSwitcher /></header><h1>{t("Sign in")}</h1><form onSubmit={submit}>
+    <label className="field"><span>{t("Username")}</span><input name="username" autoComplete="username" autoFocus required /></label>
+    <label className="field"><span>{t("Password")}</span><input name="password" type="password" autoComplete="current-password" required /></label>
+    <Callout error={error} /><button className="primary" disabled={busy}>{busy ? t("Signing in…") : t("Sign in")}</button>
   </form><SourceLinks /></section></main>
 }
 
@@ -91,6 +92,7 @@ const mayHaveEffect = (error: unknown) => !(error instanceof PlatformError) ||
   Boolean(error.detail.operation_id) || error.detail.retry === "verify_original_intent" || error.status >= 500 || error.status === 408
 
 function App() {
+  useI18n()
   const [{ at, background }, setView] = useState(initialView)
   const [auth, setAuth] = useState<"checking" | "signed_in" | "signed_out">("checking")
   const [sessionError, setSessionError] = useState<unknown>()
@@ -110,6 +112,7 @@ function App() {
 
   useEffect(() => {
     const update = () => {
+      setDialog(undefined)
       const next = readRoute(location.hash || fixtureHash || "")
       setView(previous => ({
         at: next,
@@ -119,6 +122,11 @@ function App() {
     window.addEventListener("hashchange", update)
     return () => window.removeEventListener("hashchange", update)
   }, [])
+  useEffect(() => {
+    if (notice?.state !== "succeeded") return
+    const timer = setTimeout(() => setNotice(undefined), 6500)
+    return () => clearTimeout(timer)
+  }, [notice])
   useEffect(() => { window.scrollTo(0, 0) }, [background.page])
 
   useEffect(() => {
@@ -134,6 +142,32 @@ function App() {
       else setSessionError(error)
     })
     return () => abort.abort()
+  }, [auth])
+
+  // A long-lived console also needs to see maintenance changes and worker recovery.
+  useEffect(() => {
+    if (auth !== "signed_in") return
+    const abort = new AbortController()
+    let pending = false
+    const update = async () => {
+      if (pending || document.visibilityState !== "visible") return
+      pending = true
+      try {
+        const latest = await api.control(abort.signal)
+        if (!abort.signal.aborted) setControl(latest)
+      } catch (error) {
+        if (!abort.signal.aborted && isAuthError(error)) setAuth("signed_out")
+      } finally {
+        pending = false
+      }
+    }
+    const timer = window.setInterval(update, 30000)
+    document.addEventListener("visibilitychange", update)
+    return () => {
+      abort.abort()
+      window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", update)
+    }
   }, [auth])
 
   useEffect(() => {
@@ -278,8 +312,8 @@ function App() {
     refresh,
   }
 
-  if (auth === "checking") return <main className="login"><section><Brand /><p>Connecting to platform</p><Callout error={sessionError} />
-    {sessionError ? <button onClick={() => location.reload()}>Try again</button> : null}
+  if (auth === "checking") return <main className="login"><section><Brand /><p>{t("Connecting to platform")}</p><Callout error={sessionError} />
+    {sessionError ? <button onClick={() => location.reload()}>{t("Try again")}</button> : null}
   </section></main>
   if (auth === "signed_out") return <Login ready={() => { streamID.current = ""; setAuth("checking") }} />
 
@@ -299,17 +333,17 @@ function App() {
   }
   const dialog = config && <Dialog config={config} close={() => setDialog(undefined)} />
   if (at.page === "terminal" || at.page === "desktop") {
-    const title = at.page === "desktop" ? "Desktop" : "Terminal"
+    const title = at.page === "desktop" ? t("Desktop") : t("Terminal")
     return <main className="standalone-console" data-app-shortcuts="off">
       {!match.data && <header className="console-page-header">
-        <a className="console-return" href={machineHref(at.id)}><ArrowLeft size={16} /> Back to machine</a>
+        <a className="console-return" href={machineHref(at.id)}><ArrowLeft size={16} /> {t("Back to machine")}</a>
         <strong>{title}</strong>
       </header>}
       <Callout error={match.error} />
       {!match.data && !match.error && <Skeleton className="h-24" />}
-      {match.data && <Suspense fallback={<p className="empty">Loading {title.toLowerCase()}…</p>}>
+      {match.data && <Suspense fallback={<p className="empty">{t("Loading")} {title.toLowerCase()}…</p>}>
         {at.page === "desktop" ? <Desktop key={at.id} machine={match.data} revision={revision} />
-          : <Terminal key={at.execId ?? at.id} execId={at.execId} machine={match.data} />}
+          : <Terminal actions={actions} key={at.id + "/" + (at.execId ?? "")} execId={at.execId} machine={match.data} />}
       </Suspense>}
       {dialog}
     </main>
@@ -327,20 +361,19 @@ function App() {
   return <Shell page={page} machines={machines.items} runtime={control?.runtime_version} ready={control?.runtime_ready}
     username={control?.principal?.username} signOut={signOut} revision={revision}>
     {({ onSearch }) => <>
-      {control?.maintenance && <div className="callout" role="status"><strong>Maintenance mode</strong></div>}
+      {control?.maintenance && <div className="callout" role="status"><strong>{t("Maintenance mode")}</strong></div>}
       <Callout error={streamError} />
       <Callout error={operationReadError} />
       {notice && <div className={`operation-notice ${notice.error ? "operation-error" : ""}`} role="status">
         <State value={notice.state} />
-        <span>{operationOutcome(notice)}</span>
-        <a href={`#/operations/${segment(notice.operation_id)}`}>{label(notice.kind ?? "Operation")} · {notice.stage ?? notice.operation_id}</a>
+        {(notice.effect === "partial" || notice.effect === "unknown") && <span>{operationOutcome(notice)}</span>}
+        <a href={`#/operations/${segment(notice.operation_id)}`}>{operationAction(notice.kind ?? "Operation")}</a>
         {notice.error?.message && <span>{notice.error.message}</span>}
-        {notice.result?.selected_memory_fork_backend && <span>
-          Memory backend · {memoryForkBackendLabel(notice.result.selected_memory_fork_backend)}
+        {notice.result?.selected_memory_fork_backend && <span> {t("Memory backend ·")} {memoryForkBackendLabel(notice.result.selected_memory_fork_backend)}
         </span>}
-        {typeof notice.result?.paused_automations === "number" && <span>Paused automations · {notice.result.paused_automations}</span>}
-        {notice.result?.status === "requires_restart" && <span>Resource changes require restart</span>}
-        <button aria-label="Dismiss operation" onClick={() => {
+        {typeof notice.result?.paused_automations === "number" && <span>{t("Paused automations ·")} {notice.result.paused_automations}</span>}
+        {notice.result?.status === "requires_restart" && <span>{t("Resource changes require restart")}</span>}
+        <button aria-label={t("Dismiss operation")} onClick={() => {
           latestOperation.current = ""; setNotice(undefined); setOperationReadError(undefined)
         }}>×</button>
       </div>}
@@ -357,10 +390,10 @@ function App() {
         <ComposioPage actions={actions} revision={revision} machines={machines.items} />
         <ProviderAccounts actions={actions} revision={revision} machines={machines.items} />
       </>}
-      {system && <System key={system} tab={system} id={background.id} actions={actions} revision={revision}
+      {system && <System machines={machines.items} key={system} tab={system} id={background.id} actions={actions} revision={revision}
         operationIds={ops} create={background.action === "new"} />}
       <DetailDrawer open={at.page === "machine"} onOpenChange={open => { if (!open) location.hash = pageHref(page, background.id) }}
-        title={match.data?.name ?? "Machine details"}>
+        title={match.data?.name ?? t("Machine details")}>
         <Callout error={match.error} />
         {!match.data && !match.error && <Skeleton className="h-24" />}
         {at.page === "machine" && match.data &&
@@ -372,4 +405,4 @@ function App() {
   </Shell>
 }
 
-createRoot(document.getElementById("root")!).render(<App />)
+createRoot(document.getElementById("root")!).render(<I18nProvider><App /></I18nProvider>)

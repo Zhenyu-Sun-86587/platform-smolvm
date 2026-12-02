@@ -1,1 +1,1 @@
-export declare function suggestMachineName(): string;
+export declare function suggestMachineName(existingNames?: Iterable<string>): string;

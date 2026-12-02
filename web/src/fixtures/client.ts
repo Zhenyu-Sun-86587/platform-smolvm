@@ -118,6 +118,7 @@ function delay(signal?: AbortSignal | null) {
 
 export class FixtureClient extends Client {
   private machineRows: Machine[]
+  private shells: { exec_id: string; machine_id: string; state: string; tty: boolean }[] = []
   private creates = new Map<string, { operation: Operation; request: CreateMachine; reads: number }>()
 
   constructor(private readonly scene: string) {
@@ -192,8 +193,14 @@ export class FixtureClient extends Client {
     if (key === "events") return delay(init.signal)
     if (key === "auth/logout") return new Response(null, { status: 204 })
     if (method === "POST" && key === "machines") return this.create(init)
-    if (method === "POST" && this.scene === "30" && key === "machines/" + atlas + "/execs") {
-      return json({ exec_id: "fixture-exec", machine_id: atlas, state: "running" }, 201)
+    const [collection, id, resource, subresource] = key.split("/")
+    if (method === "POST" && collection === "machines" && id && resource === "execs" && !subresource) {
+      const machine = this.machineRows.find(machine => machine.machine_id === decodeURIComponent(id))
+      if (!machine) throw new PlatformError(404, { code: "MACHINE_NOT_FOUND", message: "The fixture machine is unavailable." })
+      const exec_id = this.shells.length ? "fixture-exec-" + (this.shells.length + 1) : "fixture-exec"
+      const session = { exec_id, machine_id: machine.machine_id, state: "running", tty: true }
+      this.shells.push(session)
+      return json(session, 201)
     }
     if (method !== "GET") throw new PlatformError(501, { code: "FIXTURE_ACTION_UNAVAILABLE", message: "This action requires a connected platform." })
     if (key === "control") return json(control)
@@ -213,13 +220,13 @@ export class FixtureClient extends Client {
     if (key === "operations") return page([...this.creates.values()].map(entry => entry.operation))
     if (key.startsWith("operations/")) return json(this.operation(decodeURIComponent(key.slice("operations/".length))))
     if (emptyPaths.has(key)) return page([])
-    const [collection, id, resource, subresource] = key.split("/")
     if (collection === "machines" && id) {
       const machine = this.machineRows.find(machine => machine.machine_id === decodeURIComponent(id))
       if (!machine) throw new PlatformError(404, { code: "MACHINE_NOT_FOUND", message: "The fixture machine is unavailable." })
       if (!resource) return json(machine)
       if (resource === "services") return page(this.fixtureServices(machine))
       if (resource === "network" && machine.network) return json(atlasNetwork)
+      if (resource === "execs") return page(this.shells.filter(shell => shell.machine_id === machine.machine_id))
       if (emptyMachinePaths.has(resource)) return page([])
       if (resource === "resources") return json({
         machine_id: machine.machine_id, binding_generation: machine.binding_generation,

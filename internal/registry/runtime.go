@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"sandbox-platform/internal/placement"
 	rt "sandbox-platform/internal/runtime"
 )
 
@@ -179,4 +180,44 @@ func (s *Store) ListRuntimeProfiles(ctx context.Context) ([]RuntimeProfile, erro
 		profiles = []RuntimeProfile{}
 	}
 	return profiles, err
+}
+
+// ControlRuntimeRoute carries a fresh Worker measurement for remote routes.
+// Local adapters are probed directly since single-node installations do not enroll.
+type ControlRuntimeRoute struct {
+	Binding
+	Sample *placement.RuntimeProfile
+}
+
+func (s *Store) ControlRuntimeRoutes(ctx context.Context) ([]ControlRuntimeRoute, error) {
+	now := time.Now()
+	return queryRows(ctx, s.reader, `
+		WITH fresh AS (
+			SELECT s.worker_id, p.value AS profile FROM worker_samples s
+			JOIN worker_enrollments e ON e.worker_id=s.worker_id AND e.generation=s.enrollment_generation
+				AND e.authority=s.control_epoch AND e.status='active'
+			JOIN meta m ON m.id=1 AND m.control_epoch=s.control_epoch
+			JOIN workers w ON w.id=s.worker_id AND w.observed_status='ready'
+			JOIN json_each(s.report_json, '$.profiles') p
+			WHERE s.oldest_sample_at BETWEEN ? AND ? AND json_extract(p.value, '$.ready')=1
+		)
+		SELECT i.worker_id, i.local_instance_id, i.id, i.runtime_bundle_id, COALESCE(f.profile,'')
+		FROM runtime_instances i JOIN workers w ON w.id=i.worker_id AND w.desired_mode='active'
+		JOIN runtime_bundles b ON b.id=i.runtime_bundle_id AND b.security_status IN ('unknown','active','legacy-allowed','ready')
+		LEFT JOIN fresh f ON f.worker_id=i.worker_id AND json_extract(f.profile,'$.runtime_instance_id')=i.id
+			AND json_extract(f.profile,'$.local_instance_id')=i.local_instance_id AND json_extract(f.profile,'$.bundle_id')=i.runtime_bundle_id
+		WHERE i.status='registered' AND (i.worker_id=? OR f.profile IS NOT NULL)
+		ORDER BY i.id`, func(row scanner) (ControlRuntimeRoute, error) {
+		var route ControlRuntimeRoute
+		var profile string
+		if err := row.Scan(&route.WorkerID, &route.LocalInstanceID, &route.RuntimeInstanceID, &route.RuntimeBundleID, &profile); err != nil {
+			return route, err
+		}
+		if profile != "" {
+			if err := json.Unmarshal([]byte(profile), &route.Sample); err != nil {
+				return route, err
+			}
+		}
+		return route, nil
+	}, now.Add(-placement.DefaultSampleAge).UnixMilli(), now.UnixMilli(), LocalWorkerID)
 }

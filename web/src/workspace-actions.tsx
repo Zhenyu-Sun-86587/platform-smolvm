@@ -30,7 +30,8 @@ import { forkMemorySupport, memoryForkBackendLabel } from "./memory-fork"
 import { Button } from "./daytona/button"
 import { Modal } from "./ui"
 import { desktopHref, machineHref, terminalHref } from "./routes"
-import { fixtureScene, useCollection } from "./api"
+import { t } from "./i18n"
+import { api, fixtureScene, useCollection } from "./api"
 import consoleStyles from "./features/console/console.module.css"
 import { MachineWebAddress } from "./features/machine/MachineWebAddress"
 import { PreviewQR } from "./features/console/PreviewQR"
@@ -44,40 +45,81 @@ import {
 
 const forkCountPresets = [1, 5, 10, 20]
 
+function wakeAction(machine: Machine) {
+  if (machinePowerState(machine) === "standby") return "wake"
+  return bundleBound(machine) ? "start" : "resume"
+}
+
+async function stopOrDelete(machine: Machine, actions: Actions, deleting: boolean, cancelTasks: boolean) {
+  const path = "machines/" + segment(machine.machine_id)
+  let current = await api.getMachine(machine.machine_id)
+  if (current.binding_generation !== machine.binding_generation) {
+    throw new Error(t("The machine binding changed. Review the machine and try again.", "机器绑定已变更，请重新查看后再试。"))
+  }
+  const power = machinePowerState(current)
+  const change = (action: string, extra = {}) => actions.mutate<Operation>(path + "/" + action, {
+    expected_generation: current.binding_generation, ...extra,
+  }, { revision: current.revision })
+  async function after(operation: Operation, state: "running" | "stopped") {
+    await api.waitOperationSuccess(operation.operation_id)
+    const latest = await api.get<Machine>(path + "/wait?until=" + state, AbortSignal.timeout(60000))
+    if (latest.binding_generation !== current.binding_generation || machinePowerState(latest) !== state) {
+      throw new Error(t("The machine changed during the operation. Review its current state.", "操作期间机器已变更，请查看当前状态。"))
+    }
+    return latest
+  }
+  // A Worker can cold-stop only a running execution. Restore suspended guests first.
+  if (power === "standby" || power === "hibernated") {
+    current = await after(await change(wakeAction(current)), "running")
+  }
+  if (!deleting || machinePowerState(current) === "running") {
+    const stop = await change("stop", cancelTasks ? { cancel_tasks: true } : {})
+    if (!deleting) return stop
+    current = await after(stop, "stopped")
+  }
+  return actions.mutate(path, { expected_generation: current.binding_generation },
+    { method: "DELETE", revision: current.revision })
+}
+
 export function powerDialog(m: Machine, actions: Actions, kind: string) {
   const deleting = kind === "delete"
   const managed = bundleBound(m)
   const captures = kind === "pause" || kind === "hibernate"
+  const needsStop = ["running", "standby", "hibernated"].includes(machinePowerState(m))
   actions.dialog({
-    title: (kind === "stop" ? "Cold stop" : kind === "pause" ? "Hibernate" : label(kind)) + " machine",
-    submit: captures ? "Hibernate" : label(kind),
+    title: deleting ? t("Delete machine", "删除机器") : kind === "stop" ? t("Cold stop", "停止机器")
+      : kind === "pause" || kind === "hibernate" ? t("Hibernate machine", "休眠机器")
+      : kind === "standby" ? t("Put machine in standby", "让机器进入待机")
+      : kind === "start" ? t("Start machine", "启动机器") : t("Wake machine", "唤醒机器"),
+    submit: deleting && needsStop ? t("Stop & delete", "停止并删除") : deleting ? t("Delete", "删除")
+      : captures ? t("Hibernate", "休眠") : label(kind),
     description:
       captures
-        ? "Save the complete running state, including memory, for a later resume."
+        ? t("Save the complete running state, including memory, for a later resume.", "保存包括内存在内的完整运行状态，稍后可从此恢复。")
         : kind === "standby"
-          ? "Suspend the execution in memory. The host keeps its current allocation."
+          ? t("Suspend the execution in memory. The host keeps its current allocation.", "暂停运行，保留内存及宿主机资源。")
         : kind === "stop"
-          ? "This ends the running execution. The guest disk is retained."
+          ? t("This ends the running execution. The guest disk is retained.", "结束当前运行，保留客户机磁盘。")
           : deleting
-            ? "Delete " + m.name + " and its runtime binding. Active dependencies can block deletion."
+            ? (needsStop ? t("This machine will be stopped and permanently deleted.", "将先停止该机器，然后永久删除。")
+              : t("This machine will be permanently deleted.", "将永久删除该机器。"))
             : undefined,
     destructive: deleting || kind === "stop",
     fields:
       captures
-        ? [{ name: "allow_active_tasks", label: "Include active persistent tasks", type: "checkbox" }]
+        ? [{ name: "allow_active_tasks", label: t("Include active persistent tasks", "包含正在运行的持久任务"), type: "checkbox" }]
         : kind === "stop" && !managed
-          ? [{ name: "cancel_tasks", label: "Cancel active persistent tasks first", type: "checkbox" }]
+          ? [{ name: "cancel_tasks", label: t("Cancel active persistent tasks first", "先取消正在运行的持久任务"), type: "checkbox" }]
           : [],
-    act: (f) =>
+    act: (f) => deleting || kind === "stop" ? stopOrDelete(m, actions, deleting, f.has("cancel_tasks")) :
       actions.mutate(
-        "machines/" + segment(m.machine_id) + (deleting ? "" : "/" + kind),
+        "machines/" + segment(m.machine_id) + "/" + kind,
         {
           expected_generation: m.binding_generation,
           ...(f.has("allow_active_tasks") ? (kind === "hibernate"
             ? { activity_policy: { allow_active_tasks: true } } : { allow_active_tasks: true }) : {}),
-          ...(f.has("cancel_tasks") ? { cancel_tasks: true } : {}),
         },
-        { method: deleting ? "DELETE" : "POST", revision: m.revision },
+        { revision: m.revision },
       ),
   })
 }
@@ -85,18 +127,18 @@ export function powerDialog(m: Machine, actions: Actions, kind: string) {
 function forkMemoryField(capability?: Capability): Field {
   const { available, observation, native, kernelCow } = forkMemorySupport(capability)
   const autoAvailable = native || kernelCow
-  let note = capability?.message || capability?.reason_code || "Fork has not been verified for this source."
+  let note = capability?.message || capability?.reason_code || t("Fork has not been verified for this source.", "尚未验证此机器能否创建分支。")
   if (available) {
-    if (kernelCow) note = "Auto automatically uses Kernel CoW on this Worker."
-    else if (native) note = "Auto uses Native memory fork on this host kernel."
-    else note = observation?.unavailable_reason || "This execution has not reported a supported RAM backend."
+    if (kernelCow) note = t("Auto automatically uses Kernel CoW on this Worker.", "此工作节点会自动使用内核写时复制。")
+    else if (native) note = t("Auto uses Native memory fork on this host kernel.", "此宿主机会自动使用原生内存分支。")
+    else note = observation?.unavailable_reason || t("This execution has not reported a supported RAM backend.", "当前运行实例尚未报告可用的内存后端。")
   }
   return {
     name: "memory_fork_backend",
-    label: "Memory backend",
+    label: t("Memory backend", "内存后端"),
     value: autoAvailable ? "auto" : "",
     options: [
-      { value: "auto", label: "Auto (optimal)", disabled: !autoAvailable },
+      { value: "auto", label: t("Auto (optimal)", "自动选择"), disabled: !autoAvailable },
       { value: "kernel_cow", label: memoryForkBackendLabel("kernel_cow"), disabled: !kernelCow },
       { value: "native", label: memoryForkBackendLabel("native"), disabled: !native },
     ],
@@ -111,16 +153,16 @@ function forkMemoryRequest(form: FormData) {
 
 export function copyDialog(m: Machine, actions: Actions, live: boolean, independent = false) {
   actions.dialog({
-    title: independent ? "Fork machine" : live ? "Live Fork" : "Clone machine",
-    submit: live ? "Create fork" : "Create clone",
-    description: independent ? "Branch the running state into an independent child machine."
+    title: independent ? t("Fork machine", "创建机器分支") : live ? t("Live Fork", "创建实时分支") : t("Clone machine", "克隆机器"),
+    submit: live ? t("Create fork", "创建分支") : t("Create clone", "创建克隆"),
+    description: independent ? t("Branch the running state into an independent child machine.", "从当前运行状态创建独立的子机器。")
       : live
-      ? "Branch the running execution. Parent and child continue from the same point."
-      : "Clone the stopped disk into a fresh standalone machine.",
+      ? t("Branch the running execution. Parent and child continue from the same point.", "从当前运行状态创建分支，源机器与子机器从同一时刻继续运行。")
+      : t("Clone the stopped disk into a fresh standalone machine.", "从已停止机器的磁盘克隆一台独立机器。"),
     fields: [
       {
         name: "child_name",
-        label: "Child machine name",
+        label: t("Child machine name", "子机器名称"),
         value: m.name + (live ? "-fork" : "-clone"),
         required: true,
       },
@@ -143,17 +185,17 @@ export function copyDialog(m: Machine, actions: Actions, live: boolean, independ
 export function forkBatchDialog(m: Machine, actions: Actions) {
   const managedAvailable = !fixtureScene && machinePowerState(m) === "running"
   actions.dialog({
-    title: "Fork machines",
-    description: "Create independent children from one source capture." +
-      (!fixtureScene && !managedAvailable ? " Managed Fork options require a running source." : ""),
-    submit: "Fork batch",
-    fields: [{ name: "children", label: "Child names, one per line", type: "textarea", required: true },
+    title: t("Fork machines", "创建机器分支"),
+    description: t("Create independent children from one source capture.", "从同一份状态副本创建独立的子机器。") +
+      (!fixtureScene && !managedAvailable ? t(" Managed Fork options require a running source.", " 源机器运行时可使用托管分支选项。") : ""),
+    submit: t("Fork batch", "批量创建分支"),
+    fields: [{ name: "children", label: t("Child names, one per line", "子机器名称，每行一个"), type: "textarea", required: true },
       forkMemoryField(m.capabilities?.["state.fork_batch"]),
       ...(managedAvailable ? [
-        { name: "managed_agent_sessions", label: "Record Agent sessions for adoption", type: "checkbox" as const },
-        { name: "managed_automations", label: "Copy Automation jobs in the paused state", type: "checkbox" as const },
+        { name: "managed_agent_sessions", label: t("Record Agent sessions for adoption", "记录可接管的智能体会话"), type: "checkbox" as const },
+        { name: "managed_automations", label: t("Copy Automation jobs in the paused state", "复制自动化任务，初始状态为暂停"), type: "checkbox" as const },
       ] : []),
-      { name: "best_effort", label: "Create as many children as the Worker can admit", type: "checkbox" }],
+      { name: "best_effort", label: t("Create as many children as the Worker can admit", "在工作节点可用容量内尽可能多地创建子机器"), type: "checkbox" }],
     act: (f) => actions.mutate("machines/" + segment(m.machine_id) + "/fork-batches", {
       expected_generation: m.binding_generation,
       require_independent: true,
@@ -297,24 +339,24 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
     ? current.result.selected_memory_fork_backend : undefined
 
   return <Modal open={open} onOpenChange={next => { if (!busy) onOpenChange(next) }} busy={busy} size="md"
-    title={stoppedClone ? `Clone ${m.name}` : `Fork ${m.name}`}
+    title={stoppedClone ? t(`Clone ${m.name}`, `克隆 ${m.name}`) : t(`Fork ${m.name}`, `从 ${m.name} 创建分支`)}
     description={stoppedClone
-      ? "Source is stopped. Cloning copies the retained disk and cold-starts a fresh machine."
-      : "Branch the live memory and disk state into independent machine(s). The optimal memory engine is selected automatically."}
-    footer={current ? <Button variant="secondary" onClick={() => onOpenChange(false)}>Done</Button> : <>
-      <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>Cancel</Button>
+      ? t("Source is stopped. Cloning copies the retained disk and cold-starts a fresh machine.", "源机器已停止。将复制其磁盘并冷启动一台独立机器。")
+      : t("Branch the live memory and disk state into independent machine(s). The optimal memory engine is selected automatically.", "从当前内存和磁盘状态创建独立的子机器。平台会自动选择内存后端。")}
+    footer={current ? <Button variant="secondary" onClick={() => onOpenChange(false)}>{t("Done", "完成")}</Button> : <>
+      <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>{t("Cancel", "取消")}</Button>
       <Button variant="default" type="submit" form="unified-fork-form" disabled={busy || !canSubmit}>
-        {busy ? "Forking…" : stoppedClone ? "Create clone" : targetNames.length > 1 ? `Fork ${targetNames.length} machines` : "Create fork"}
+        {busy ? t("Forking…", "正在创建分支…") : stoppedClone ? t("Create clone", "创建克隆") : targetNames.length > 1 ? t(`Fork ${targetNames.length} machines`, `创建 ${targetNames.length} 个分支`) : t("Create fork", "创建分支")}
       </Button>
     </>}>
     {current ? <div className="stack" role="status">
       <div className="row">
         <State value={current.state} />
         <strong>{label(current.stage)}</strong>
-        {selectedBackend && <span>Engine: <code>{memoryForkBackendLabel(selectedBackend as MemoryForkBackend)}</code></span>}
+        {selectedBackend && <span>{t("Engine:", "内存后端")}{" "}<code>{memoryForkBackendLabel(selectedBackend as MemoryForkBackend)}</code></span>}
       </div>
       {Boolean(current.children?.length) && <>
-        <p>{readyChildren} / {totalChildren} forked machines ready</p>
+        <p>{readyChildren} / {totalChildren}{" "}{t("forked machines ready", "台子机器已就绪")}</p>
         <div className="rows">
           {current.children?.map(child => <div className="row" key={child.ordinal}>
             {child.state === "ready"
@@ -328,32 +370,32 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
       <Callout error={observed.error} />
       {current.error && <div className="callout" role="alert"><strong>{current.error.code}</strong><span>{current.error.message}</span></div>}
       <div className="actions">
-        <a href={"#/operations/" + segment(current.operation_id)} onClick={() => onOpenChange(false)}>View operation</a>
+        <a href={"#/operations/" + segment(current.operation_id)} onClick={() => onOpenChange(false)}>{t("View operation", "查看操作")}</a>
         {!current.children?.length && current.state === "succeeded" && typeof current.result?.child_machine_id === "string" &&
-          <a href={machineHref(current.result.child_machine_id)} onClick={() => onOpenChange(false)}>Open forked machine</a>}
+          <a href={machineHref(current.result.child_machine_id)} onClick={() => onOpenChange(false)}>{t("Open forked machine", "打开子机器")}</a>}
       </div>
     </div> : <form id="unified-fork-form" className="stack" onSubmit={submit}>
       {supportsBatch && !stoppedClone && <div className="field">
-        <span>Count</span>
+        <span>{t("Count", "数量")}</span>
         <div className="actions">
           {forkCountPresets.map(preset => (
             <Button key={preset} size="sm" variant={effectiveCount === preset && !customNames ? "default" : "outline"}
               onClick={() => { setCustomNames(false); setCount(preset) }}>
-              {preset === 1 ? "1 machine" : `${preset} machines`}
+              {preset === 1 ? t("1 machine", "1 台机器") : t(`${preset} machines`, `${preset} 台机器`)}
             </Button>
           ))}
-          <input type="number" min={1} max={20} aria-label="Fork count" style={{ width: 72 }}
+          <input type="number" min={1} max={20} aria-label={t("Fork count", "分支数量")} style={{ width: 72 }}
             value={effectiveCount} onChange={event => { setCustomNames(false); setCount(Number(event.target.value) || 1) }} />
         </div>
       </div>}
 
       {!customNames ? <label className="field">
-        <span>{effectiveCount > 1 ? "Name prefix" : "New machine name"}</span>
+        <span>{effectiveCount > 1 ? t("Name prefix", "名称前缀") : t("New machine name", "新机器名称")}</span>
         <input autoFocus value={baseName} required disabled={busy}
           onChange={event => setBaseName(event.target.value)} placeholder={m.name + "-fork"} />
-        {effectiveCount > 1 && <small>Creates {baseName.trim() || "fork"}-1 … {baseName.trim() || "fork"}-{effectiveCount}</small>}
+        {effectiveCount > 1 && <small>{t("Creates", "将创建")}{" "}{baseName.trim() || "fork"}-1 … {baseName.trim() || "fork"}-{effectiveCount}</small>}
       </label> : <label className="field">
-        <span>Child names (one per line, max 20)</span>
+        <span>{t("Child names (one per line, max 20)", "子机器名称（每行一个，最多 20 个）")}</span>
         <textarea rows={4} value={namesText} required disabled={busy}
           onChange={event => setNamesText(event.target.value)} placeholder={`${m.name}-1\n${m.name}-2`} />
       </label>}
@@ -365,28 +407,28 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
             setCustomNames(next)
             if (next && !namesText.trim()) setNamesText(generatedNames.join("\n"))
           }} />
-          <span>Customize individual child names</span>
+          <span>{t("Customize individual child names", "自定义各子机器名称")}</span>
         </label>
       )}
 
       {deep && canCapture && <details className="disclosure">
-        <summary>Advanced options</summary>
+        <summary>{t("Advanced options", "高级选项")}</summary>
         <div className="stack" style={{ paddingTop: 8 }}>
           <label className="field">
-            <span>Memory backend</span>
-            <select aria-label="Memory backend" value={backend} onChange={event => setBackend(event.target.value as MemoryForkBackend | "")}>
-              <option value="auto" disabled={!autoAvailable}>Auto ({memSupport.kernelCow ? "Kernel CoW" : "Native"})</option>
+            <span>{t("Memory backend", "内存后端")}</span>
+            <select aria-label={t("Memory backend", "内存后端")} value={backend} onChange={event => setBackend(event.target.value as MemoryForkBackend | "")}>
+              <option value="auto" disabled={!autoAvailable}>{t("Auto (", "自动 (")}{memSupport.kernelCow ? t("Kernel CoW", "内核写时复制") : t("Native", "原生")})</option>
               <option value="kernel_cow" disabled={!memSupport.kernelCow}>{memoryForkBackendLabel("kernel_cow")}</option>
               <option value="native" disabled={!memSupport.native}>{memoryForkBackendLabel("native")}</option>
             </select>
-            <small>{memSupport.kernelCow ? "Kernel CoW is available and selected automatically." : "Uses Native layered CoW on this host kernel."}</small>
+            <small>{memSupport.kernelCow ? t("Kernel CoW is available and selected automatically.", "已自动选择可用的内核写时复制。") : t("Uses Native layered CoW on this host kernel.", "使用宿主机内核的原生分层写时复制。")}</small>
           </label>
           {supportsBatch && power === "running" && <>
-            <label className="row" style={{ gap: 8 }}><input type="checkbox" checked={managedAgents} onChange={event => setManagedAgents(event.target.checked)} /><span>Record Agent sessions for adoption</span></label>
-            <label className="row" style={{ gap: 8 }}><input type="checkbox" checked={managedAutomations} onChange={event => setManagedAutomations(event.target.checked)} /><span>Copy Automation jobs in paused state</span></label>
+            <label className="row" style={{ gap: 8 }}><input type="checkbox" checked={managedAgents} onChange={event => setManagedAgents(event.target.checked)} /><span>{t("Record Agent sessions for adoption", "记录可接管的智能体会话")}</span></label>
+            <label className="row" style={{ gap: 8 }}><input type="checkbox" checked={managedAutomations} onChange={event => setManagedAutomations(event.target.checked)} /><span>{t("Copy Automation jobs in paused state", "复制自动化任务，初始状态为暂停")}</span></label>
           </>}
           {supportsBatch && effectiveCount > 1 && (
-            <label className="row" style={{ gap: 8 }}><input type="checkbox" checked={bestEffort} onChange={event => setBestEffort(event.target.checked)} /><span>Best-effort admission (create as many as fit)</span></label>
+            <label className="row" style={{ gap: 8 }}><input type="checkbox" checked={bestEffort} onChange={event => setBestEffort(event.target.checked)} /><span>{t("Best-effort admission (create as many as fit)", "尽力创建（以节点容量为限）")}</span></label>
           )}
         </div>
       </details>}
@@ -406,7 +448,7 @@ export function hasVerifiedSSHHostKey(machine: Machine) {
   return evidence?.ssh_ready === true && Boolean(evidence.ssh_host_key?.trim())
 }
 
-function ConnectionInfo({ machine, actions }: { machine: Machine; actions: Actions }) {
+function ConnectionInfo({ machine }: { machine: Machine }) {
   const { items, error } = useCollection<Service>("machines/" + segment(machine.machine_id) + "/services", machine.revision)
   const [copiedCommand, setCopiedCommand] = useState(""),
     [copyError, setError] = useState<unknown>()
@@ -420,90 +462,58 @@ function ConnectionInfo({ machine, actions }: { machine: Machine; actions: Actio
   if (managed) commands = "sandboxctl ssh " + machine.machine_id
   else if (direct) commands = "sandboxctl ssh --legacy " + machine.machine_id
   const copied = commands === copiedCommand
-  return <><section aria-label="SSH with sandboxctl">
-    <div className={consoleStyles.connectionLabel}><h3>CLI</h3><span>Connect using OpenSSH</span></div>
+  return <section aria-label={t("SSH with sandboxctl", "使用 sandboxctl 连接 SSH")}>
+    <div className={consoleStyles.connectionLabel}><h3>SSH</h3><span>{t("Connect using OpenSSH", "使用 OpenSSH 连接")}</span></div>
     <Callout error={error || copyError} />
     {managed || service ? <>
       <div className={consoleStyles.commands}>
         <pre>{fixtureScene === "30" ? "$ " + commands : commands}</pre>
-        <Button size="sm" variant="outline" className={consoleStyles.copyCommand} aria-label={copied ? "SSH commands copied" : "Copy SSH commands"}
+        <Button size="sm" variant="outline" className={consoleStyles.copyCommand} aria-label={copied ? t("SSH commands copied", "已复制 SSH 命令") : t("Copy SSH commands", "复制 SSH 命令")}
           onClick={() => navigator.clipboard.writeText(commands).then(() => setCopiedCommand(commands)).catch(setError)}>
-          {copied ? <><Check /> Copied</> : <><Copy /> Copy</>}
+          {copied ? <><Check />{" "}{t("Copied", "已复制")}</> : <><Copy />{" "}{t("Copy", "复制")}</>}
         </Button>
       </div>
-      {managed ? <p className={consoleStyles.sshHint}>Managed SSH is configured. When you connect, the platform checks your permission to manage this machine and authorizes your SSH public key for this session.
-        {machine.capabilities?.["access.managed_ssh"]?.constraints?.host_key_status === "observed" && " The platform has observed the host key for this execution."}
-        {" "}After CLI login, OpenSSH and editors can use the generated <code>NAME.sandbox</code> alias for a unique eligible name.</p>
-        : direct && <p className={consoleStyles.sshHint}>Use a public key authorized for your Guest SSH user.</p>}
-      {service && (managed || direct) ? <details className={consoleStyles.sshHint}><summary>Manual OpenSSH setup</summary>
-        <p>With an enrolled key, use <code>sandboxctl ssh --legacy {machine.machine_id}</code> or select one with <code>--identity FILE</code>.</p>
-        <p>Add the output of <code>{hostKey}</code> to <code>~/.ssh/sandbox_known_hosts</code> and the output of <code>{cmd}</code> to your SSH configuration. Then run <code>ssh sandbox-{machine.machine_id}</code>.</p>
-      </details> : !managed && !fixtureScene && <p className={consoleStyles.sshHint}>Add the verified host key to <code>~/.ssh/sandbox_known_hosts</code> and the generated Host entry to your SSH configuration.</p>}
-    </> : !items && !error ? <p role="status">Checking published services…</p> : items ? <p className={consoleStyles.sshHint}><a href={"#/machines/" + segment(machine.machine_id) + "/networking"}>Publish an SSH service</a> for guest port 22 to connect.</p> : null}
+      <details className={consoleStyles.sshHint}><summary>{t("SSH setup", "SSH 配置")}</summary>
+      {managed ? <p className={consoleStyles.sshHint}>{t("Managed SSH is configured. When you connect, the platform checks your permission to manage this machine and authorizes your SSH public key for this session.", "已配置托管 SSH。连接时平台会检查你的管理权限，并为本次会话授权 SSH 公钥。")}
+        {machine.capabilities?.["access.managed_ssh"]?.constraints?.host_key_status === "observed" && t(" The platform has observed the host key for this execution.", " 平台已记录当前运行实例的主机密钥。")}
+        {" "}{t("After CLI login, OpenSSH and editors can use the generated", "登录 CLI 后，OpenSSH 和编辑器可使用")}{" "}<code>NAME.sandbox</code>{" "}{t("alias for a unique eligible name.", "别名访问名称唯一的机器。")}</p>
+        : direct && <p className={consoleStyles.sshHint}>{t("Use a public key authorized for your Guest SSH user.", "使用已获客户机 SSH 用户授权的公钥。")}</p>}
+      {service && (managed || direct) ? <details className={consoleStyles.sshHint}><summary>{t("Manual OpenSSH setup", "手动配置 OpenSSH")}</summary>
+        <p>{t("With an enrolled key, use", "使用已登记的密钥：")}{" "}<code>sandboxctl ssh --legacy {machine.machine_id}</code>{" "}{t("or select one with", "，或通过以下参数指定密钥：")}{" "}<code>--identity FILE</code>.</p>
+        <p>{t("Add the output of", "将以下命令的输出")}{" "}<code>{hostKey}</code>{" "}{t("to", "添加到")}{" "}<code>~/.ssh/sandbox_known_hosts</code>{" "}{t("and the output of", "，并将以下命令的输出")}{" "}<code>{cmd}</code>{" "}{t("to your SSH configuration. Then run", "添加到 SSH 配置。然后运行")}{" "}<code>ssh sandbox-{machine.machine_id}</code>.</p>
+      </details> : !managed && !fixtureScene && <p className={consoleStyles.sshHint}>{t("Add the verified host key to", "将已验证的主机密钥添加到")}{" "}<code>~/.ssh/sandbox_known_hosts</code>{" "}{t("and the generated Host entry to your SSH configuration.", "，并将生成的 Host 配置添加到 SSH 配置文件。")}</p>}
+      </details>
+    </> : !items && !error ? <p role="status">{t("Checking published services…", "正在检查已发布的服务…")}</p> : items ? <p className={consoleStyles.sshHint}><a href={"#/machines/" + segment(machine.machine_id) + "/networking"}>{t("Publish an SSH service", "发布 SSH 服务")}</a>{" "}{t("for guest port 22 to connect.", "到客户机的 22 端口，即可连接。")}</p> : null}
   </section>
-    <MachineWebAddress machine={machine} services={items} servicesError={error} actions={actions} revision={machine.revision} /></>
-}
-
-function useTerminalLaunch(machine: Machine, actions: Actions, onOpened?: () => void) {
-  const [opening, setOpening] = useState(false)
-  const pending = useRef(false)
-  const [error, setError] = useState<unknown>()
-  async function openTerminal() {
-    if (pending.current) return
-    pending.current = true
-    setOpening(true)
-    setError(undefined)
-    try {
-      const session = await actions.mutate<{ exec_id: string }>("machines/" + segment(machine.machine_id) + "/execs", {
-        argv: ["/bin/sh"], cwd: machine.boot_mode === "system" && bundleBound(machine) ? "/" : "/workspace",
-        user: "root", tty: true, interactive: true, cols: 100, rows: 28,
-      }, { revision: machine.revision })
-      if (!session?.exec_id) throw new Error("The terminal response did not include a session.")
-      onOpened?.()
-      location.hash = terminalHref(machine.machine_id, session.exec_id)
-    } catch (error) {
-      setError(error)
-    } finally {
-      pending.current = false
-      setOpening(false)
-    }
-  }
-  return { opening, error, openTerminal }
 }
 
 export function ConnectDialog({ machine, actions, open, onOpenChange }: {
   machine: Machine; actions: Actions; open: boolean; onOpenChange: (open: boolean) => void
 }) {
-  const { opening, error, openTerminal } = useTerminalLaunch(machine, actions, () => onOpenChange(false))
   const desktop = (machine.desktop_profile === "software-vnc-v1" || machine.desktop_profile === "computer-use-v1")
-  return <Modal open={open} onOpenChange={onOpenChange} busy={opening} size="md" className={consoleStyles.connectDialog}
-    title={`Open ${machine.name}`} description="Pick how you want to get into this machine.">
+  return <Modal open={open} onOpenChange={onOpenChange} size="md" className={consoleStyles.connectDialog}
+    title={t(`Open ${machine.name}`, `打开 ${machine.name}`)} description={t("Pick how you want to get into this machine.", "选择连接这台机器的方式。")}>
     <div className={consoleStyles.connectBody}>
-      <ConnectionInfo machine={machine} actions={actions} />
-      <section aria-label="Web">
-      <div className={consoleStyles.connectionLabel}><h3>Web</h3></div>
-      <div className={consoleStyles.connectionLinks}>
-        <Button className={consoleStyles.connectionLink} variant="outline" onClick={() => void openTerminal()} disabled={opening}>
-          <i><SquareTerminal size={18}/></i><span><strong>{opening ? "Opening…" : "Web terminal"}</strong><small>Interactive guest shell</small></span>
+      <section aria-label={t("Web", "网页连接")}>
+        <div className={consoleStyles.connectionLinks}>
+        <Button className={consoleStyles.terminalHero} onClick={() => { onOpenChange(false); location.hash = terminalHref(machine.machine_id) }}>
+          <SquareTerminal size={19}/><span><strong>{t("Web terminal", "网页终端")}</strong><small>{t("Interactive guest shell", "连接客户机 Shell")}</small></span>
         </Button>
         {desktop && <Button className={consoleStyles.connectionLink} variant="outline" asChild>
-          <a href={desktopHref(machine.machine_id)} onClick={event => {
-            if (opening) { event.preventDefault(); return }
-            onOpenChange(false)
-          }} aria-disabled={opening || undefined}>
-            <i><Monitor size={18}/></i><span><strong>Desktop</strong><small>Guest display via VNC</small></span>
+          <a href={desktopHref(machine.machine_id)} onClick={() => onOpenChange(false)}>
+            <i><Monitor size={18}/></i><span><strong>{t("Desktop", "桌面")}</strong><small>{t("Guest display via VNC", "通过 VNC 查看客户机桌面")}</small></span>
           </a>
         </Button>}
       </div>
-      <Callout error={error} />
       </section>
+      <ConnectionInfo machine={machine} />
       {fixtureScene === "30" ? <ConnectionPreview /> : <>
         <LiveEditorAndMobileGuide machine={machine} />
-        <a className={consoleStyles.sessionsLink} href={machineHref(machine.machine_id, "terminal")} onClick={event => {
-          if (opening) { event.preventDefault(); return }
-          onOpenChange(false)
-        }}><Waypoints size={15} /> Browse existing sessions</a>
+        <a className={consoleStyles.sessionsLink} href={machineHref(machine.machine_id, "terminal")} onClick={() => onOpenChange(false)}><Waypoints size={15} />{" "}{t("Browse existing sessions", "浏览现有会话")}</a>
       </>}
+      <details className="disclosure"><summary>{t("Gateway settings", "网关设置")}</summary>
+        <MachineWebAddress machine={machine} actions={actions} revision={machine.revision} />
+      </details>
     </div>
   </Modal>
 }
@@ -523,23 +533,23 @@ function LiveEditorAndMobileGuide({ machine }: { machine: Machine }) {
     void navigator.clipboard.writeText(text).then(() => setCopiedTarget(labelKey)).catch(() => {})
   }
   return <>
-    <section aria-label="Editors">
-      <div className={consoleStyles.connectionLabel}><h3>Editors</h3><span>Click to copy Remote-SSH launch command</span></div>
+    <section aria-label={t("Editors", "编辑器")}>
+      <div className={consoleStyles.connectionLabel}><h3>{t("Editors", "编辑器")}</h3><span>{t("Click to copy Remote-SSH launch command", "点击复制 Remote-SSH 启动命令")}</span></div>
       <div className={consoleStyles.editors}>{editors.map(({ name, icon: Icon, cmd }) => (
         <button type="button" className={consoleStyles.editor} key={name} title={cmd}
           onClick={() => copy(name, cmd)}>
           <i><Icon size={18} /></i>
-          <span>{copiedTarget === name ? "Copied!" : name}</span>
+          <span>{copiedTarget === name ? t("Copied!", "已复制") : name}</span>
         </button>
       ))}</div>
     </section>
-    <section aria-label="Mobile SSH">
-      <div className={consoleStyles.connectionLabel}><h3>Mobile SSH</h3><span>Termius / Blink / iSH</span></div>
+    <section aria-label={t("Mobile SSH", "移动端 SSH")}>
+      <div className={consoleStyles.connectionLabel}><h3>{t("Mobile SSH", "移动端 SSH")}</h3><span>Termius / Blink / iSH</span></div>
       <div className={consoleStyles.commands}>
         <pre>{sshCmd}</pre>
         <Button size="sm" variant="outline" className={consoleStyles.copyCommand}
           onClick={() => copy("mobile", sshCmd)}>
-          {copiedTarget === "mobile" ? <><Check /> Copied</> : <><Smartphone size={14} /> Copy</>}
+          {copiedTarget === "mobile" ? <><Check />{" "}{t("Copied", "已复制")}</> : <><Smartphone size={14} />{" "}{t("Copy", "复制")}</>}
         </Button>
       </div>
     </section>
@@ -554,19 +564,19 @@ function ConnectionPreview() {
     { name: "Zed", icon: Feather },
   ]
   return <>
-    <section aria-label="Editors">
-      <div className={consoleStyles.connectionLabel}><h3>Editors</h3><span>SSH setup preview</span></div>
+    <section aria-label={t("Editors", "编辑器")}>
+      <div className={consoleStyles.connectionLabel}><h3>{t("Editors", "编辑器")}</h3><span>{t("SSH setup preview", "SSH 配置预览")}</span></div>
       <div className={consoleStyles.editors}>{editors.map(({ name, icon: Icon }) =>
         <div className={consoleStyles.editor} key={name}><i><Icon size={18} /></i><span>{name}</span></div>
       )}</div>
     </section>
-    <section aria-label="Mobile">
-      <div className={consoleStyles.connectionLabel}><h3>Mobile</h3></div>
+    <section aria-label={t("Mobile", "移动端")}>
+      <div className={consoleStyles.connectionLabel}><h3>{t("Mobile", "移动端")}</h3></div>
       <div className={consoleStyles.phoneCard}>
         <div className={consoleStyles.qr}><PreviewQR /></div>
-        <div><strong>Scan with your phone</strong>
-          <p>This example QR code displays a preview message.</p>
-          <span>Connection details and tokens</span>
+        <div><strong>{t("Scan with your phone", "用手机扫描")}</strong>
+          <p>{t("This example QR code displays a preview message.", "此二维码仅用于预览。")}</p>
+          <span>{t("Connection details and tokens", "连接信息与令牌")}</span>
         </div>
       </div>
     </section>
@@ -588,9 +598,14 @@ export function WorkspaceActions({
   capture?: () => void
   captureBlock?: string
 }) {
-  const quickTerminal = useTerminalLaunch(m, actions)
   const [connect, setConnect] = useState(fixtureScene === "30" && surface === "detail")
   const [forkOpen, setForkOpen] = useState(false)
+  useEffect(() => {
+    if (!connect && !forkOpen) return
+    const dismiss = () => { setConnect(false); setForkOpen(false) }
+    window.addEventListener("hashchange", dismiss)
+    return () => window.removeEventListener("hashchange", dismiss)
+  }, [connect, forkOpen])
   const connectButton = useRef<HTMLButtonElement>(null)
   const changeConnect = (open: boolean) => {
     setConnect(open)
@@ -603,52 +618,49 @@ export function WorkspaceActions({
     cold = ["created", "stopped"].includes(power)
   const canCapture = running || power === "standby"
   const forkable = canForkMachine(m)
-  const forkLabel = !canCapture && power === "stopped" && !deep ? "Clone" : "Fork"
+  const forkLabel = !canCapture && power === "stopped" && !deep ? t("Clone", "克隆") : t("Fork", "创建分支")
   const nativePowerActions = [
-    { key: "lifecycle.standby", name: "Standby", icon: Moon, available: running, act: () => powerDialog(m, actions, "standby") },
-    { key: "state.hibernate", name: "Hibernate", icon: Moon, available: canCapture, act: () => powerDialog(m, actions, "hibernate") },
+    { key: "lifecycle.standby", name: t("Standby", "待机"), icon: Moon, available: running, act: () => powerDialog(m, actions, "standby") },
+    { key: "state.hibernate", name: t("Hibernate", "休眠"), icon: Moon, available: canCapture, act: () => powerDialog(m, actions, "hibernate") },
   ]
   return (
     <div className={consoleStyles.workspaceActions} data-surface={surface}>
       <Button className={consoleStyles.openButton} ref={connectButton} variant={compact && !surface ? "ghost" : "default"} size={compact && !surface ? "icon-sm" : "sm"}
-        aria-label={"Open " + m.name} onClick={() => changeConnect(true)}>
-        <ExternalLink />{(!compact || surface) && "Open"}
+        aria-label={t("Open ", "打开 ") + m.name} onClick={() => changeConnect(true)}>
+        <ExternalLink />{(!compact || surface) && t("Open", "打开")}
       </Button>
       {surface === "detail" && <div className={consoleStyles.powerActions}>
         <Button variant="outline" size="sm" disabled={!forkable} onClick={() => setForkOpen(true)}><GitFork size={13} />{forkLabel}</Button>
-        <Button variant="outline" size="sm" disabled={Boolean(captureBlock)} title={captureBlock} onClick={capture}>Snapshot</Button>
-        {cold && <Button variant="outline" size="sm" onClick={() => powerDialog(m, actions, "start")}>Start</Button>}
+        <Button variant="outline" size="sm" disabled={Boolean(captureBlock)} title={captureBlock} onClick={capture}>{t("Snapshot", "快照")}</Button>
+        {cold && <Button variant="outline" size="sm" onClick={() => powerDialog(m, actions, "start")}>{t("Start", "启动")}</Button>}
         {running && deep && nativePowerActions.map(({ key, name, available, act }) => {
           const reason = fullStateBlock(m, key)
           return <Button key={key} variant="outline" size="sm" disabled={!available || Boolean(reason)} title={reason} onClick={act}>{name}</Button>
         })}
         {running && !deep && <Button variant="outline" size="sm" disabled={m.capabilities?.pause?.supported === false}
-          onClick={() => powerDialog(m, actions, "pause")}>Hibernate</Button>}
-        {running && <Button variant="outline" size="sm" disabled={deep && Boolean(fullStateBlock(m, "lifecycle.stop"))}
-          onClick={() => powerDialog(m, actions, "stop")}>Stop</Button>}
+          onClick={() => powerDialog(m, actions, "pause")}>{t("Hibernate", "休眠")}</Button>}
+        {canCapture && <Button variant="outline" size="sm" disabled={running && deep && Boolean(fullStateBlock(m, "lifecycle.stop"))}
+          onClick={() => powerDialog(m, actions, "stop")}>{t("Stop", "停止")}</Button>}
         {(power === "standby" || power === "hibernated") && <Button variant="outline" size="sm"
           disabled={deep && power === "standby" && Boolean(fullStateBlock(m, "lifecycle.standby_wake"))}
-          onClick={() => powerDialog(m, actions, paused ? "resume" : "wake")}>Wake</Button>}
+          onClick={() => powerDialog(m, actions, wakeAction(m))}>{t("Wake", "唤醒")}</Button>}
       </div>}
       {surface === "detail" && <div className={consoleStyles.mobileConsoles}>
-        <Button variant="outline" onClick={() => void quickTerminal.openTerminal()} disabled={quickTerminal.opening}>
-          <SquareTerminal />{quickTerminal.opening ? "Opening…" : "Web terminal"}
-        </Button>
-        {(m.desktop_profile === "software-vnc-v1" || m.desktop_profile === "computer-use-v1") && <Button variant="outline" asChild><a href={desktopHref(m.machine_id)}><Monitor />Desktop</a></Button>}
-        <Callout error={quickTerminal.error} />
+        <Button variant="outline" asChild><a href={terminalHref(m.machine_id)}><SquareTerminal />{t("Web terminal", "网页终端")}</a></Button>
+        {(m.desktop_profile === "software-vnc-v1" || m.desktop_profile === "computer-use-v1") && <Button variant="outline" asChild><a href={desktopHref(m.machine_id)}><Monitor />{t("Desktop", "桌面")}</a></Button>}
       </div>}
       <ConnectDialog machine={m} actions={actions} open={connect} onOpenChange={changeConnect} />
       <ForkMachineDialog machine={m} actions={actions} open={forkOpen} onOpenChange={setForkOpen} />
-      <DropdownMenu>
+      <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
-          <Button className={surface === "detail" ? consoleStyles.extraActions : undefined} size="icon-sm" variant={compact ? "ghost" : "outline"} aria-label={"Actions for " + m.name}>
+          <Button className={surface === "detail" ? consoleStyles.extraActions : undefined} size="icon-sm" variant={compact ? "ghost" : "outline"} aria-label={t("Actions for ", "操作： ") + m.name}>
             <Ellipsis />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-48">
           <DropdownMenuItem onSelect={() => changeConnect(true)}>
             <Cable />
-            Connection options
+            {t("Connection options", "连接选项")}
           </DropdownMenuItem>
           <DropdownMenuItem disabled={!forkable} onSelect={() => setForkOpen(true)}>
             <GitFork />
@@ -664,42 +676,40 @@ export function WorkspaceActions({
           {!deep && running && (
             <DropdownMenuItem disabled={m.capabilities?.pause?.supported === false} onSelect={() => powerDialog(m, actions, "pause")}>
               <Moon />
-              Hibernate
+              {t("Hibernate", "休眠")}
             </DropdownMenuItem>
           )}
           {paused && (
             <DropdownMenuItem onSelect={() => powerDialog(m, actions, "resume")}>
               <Play />
-              Resume
+              {t("Resume", "恢复运行")}
             </DropdownMenuItem>
           )}
           {cold && (
             <DropdownMenuItem onSelect={() => powerDialog(m, actions, "start")}>
               <Play />
-              Start
+              {t("Start", "启动")}
             </DropdownMenuItem>
           )}
-          {(power === "standby" || power === "hibernated") && <DropdownMenuItem
+          {!paused && (power === "standby" || power === "hibernated") && <DropdownMenuItem
             disabled={deep && power === "standby" && Boolean(fullStateBlock(m, "lifecycle.standby_wake"))}
             title={deep && power === "standby" ? fullStateBlock(m, "lifecycle.standby_wake") : undefined}
-            onSelect={() => powerDialog(m, actions, "wake")}>
-            <Zap />Wake
+            onSelect={() => powerDialog(m, actions, wakeAction(m))}>
+            <Zap />{t("Wake", "唤醒")}
           </DropdownMenuItem>}
-          {running && (
-            <DropdownMenuItem disabled={deep && Boolean(fullStateBlock(m, "lifecycle.stop"))} title={deep ? fullStateBlock(m, "lifecycle.stop") : undefined} onSelect={() => powerDialog(m, actions, "stop")}>
+          {canCapture && (
+            <DropdownMenuItem disabled={running && deep && Boolean(fullStateBlock(m, "lifecycle.stop"))} title={deep ? fullStateBlock(m, "lifecycle.stop") : undefined} onSelect={() => powerDialog(m, actions, "stop")}>
               <Power />
-              Cold stop
+              {t("Cold stop", "冷关机")}
             </DropdownMenuItem>
           )}
           <DropdownMenuSeparator />
           <DropdownMenuItem
             className="text-destructive-foreground"
-            disabled={deep && (m.boot_mode !== "system" || power !== "stopped")}
-            title={deep && m.boot_mode === "system" && power !== "stopped" ? "Stop the System machine before deleting it" : undefined}
             onSelect={() => powerDialog(m, actions, "delete")}
           >
             <Trash2 />
-            Delete machine
+            {t("Delete machine", "删除机器")}
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
