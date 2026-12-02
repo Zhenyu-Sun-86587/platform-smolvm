@@ -669,7 +669,7 @@ func (s *Server) machineRoutes() {
 		}
 		req := registry.AcceptRequest{Kind: "create", Name: v.Name, TemplateID: v.TemplateID, Heavy: true, RuntimeInstanceID: v.RuntimeInstanceID}
 		if boot.BootMode == rt.BootSystem {
-			if err = s.prepareSystemCreate(r.Context(), &v, &req, tpl.ImageDigest); err != nil {
+			if err = s.prepareSystemCreate(r.Context(), &v, &req, tpl, boot); err != nil {
 				return err
 			}
 			v.BootMode = rt.BootSystem

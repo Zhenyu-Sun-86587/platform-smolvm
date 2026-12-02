@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -226,5 +227,76 @@ func TestGuestSelfDeleteReconcilesExactOperationAcrossRestart(t *testing.T) {
 				t.Fatal(machine, completed, worker.submissions, worker.retireCalls, err)
 			}
 		})
+	}
+}
+
+func TestStopAndDeleteForkedSystemAfterRestart(t *testing.T) {
+	ctx := t.Context()
+	e, source, request := nativeForkFixture(t, ctx)
+	db := e.DB
+	source.stopBarrier = true
+	if _, err := db.DB().ExecContext(ctx, `UPDATE machines SET spec_json='{"boot_mode":"system"}' WHERE id='source'`); err != nil {
+		t.Fatal(err)
+	}
+	op, _, err := db.Accept(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drive := func(engine *Engine, op registry.Operation) registry.Operation {
+		t.Helper()
+		if err := engine.drive(ctx, op); err != nil && !errors.Is(err, rt.ErrUnavailable) {
+			t.Fatal(err)
+		}
+		op, err := db.GetOperation(ctx, op.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return op
+	}
+	for i := 0; i < 3; i++ {
+		op = drive(e, op)
+	}
+	id := op.Children[0].MachineID
+	m, err := db.GetMachine(ctx, id)
+	if err != nil || m.CurrentBinding == nil {
+		t.Fatal(m, err)
+	}
+	b := m.CurrentBinding
+	var health struct {
+		Barrier bool `json:"native_stop_barrier"`
+	}
+	if err := json.Unmarshal(b.Health, &health); err != nil || !health.Barrier {
+		t.Fatalf("published child lost its stop barrier: %s", b.Health)
+	}
+	if _, err := db.DB().ExecContext(ctx, `UPDATE runtime_bindings SET observed_at=1,capability_profile_id=NULL,
+ health_json=json_remove(health_json,'$.native_stop_barrier') WHERE id=?`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	worker := &guestSelfDeleteWorker{nativePowerRuntime: nativePowerRuntime{route: source.route, execution: b.ExecutionRef(), disposition: "RUNNING", stopBarrier: true, standbyBlocker: "standby unavailable"}}
+	e = New(db, rt.NewResolver(nil, map[rt.BundleRoute]rt.Adapter{source.route: worker}), e.Config)
+	for _, kind := range []string{"stop", "delete"} {
+		m, err = db.GetMachine(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		admit := e.AdmitNativePower
+		if kind == "delete" {
+			admit = e.AdmitNativeDelete
+		}
+		action, _, err := db.Accept(ctx, registry.AcceptRequest{Kind: kind, PrincipalID: request.PrincipalID, Epoch: request.Epoch, Key: kind,
+			Scope: "POST /v1/machines/" + id + "/" + kind, MachineID: id, ExpectedRevision: m.Revision, ExpectedGeneration: m.BindingGeneration, AdmitRuntime: e.AdmitRuntime, AdmitNative: admit})
+		if err != nil {
+			t.Fatal(kind, err)
+		}
+		for i := 0; i < 4 && !action.Terminal(); i++ {
+			action = drive(e, action)
+		}
+		if action.State != registry.Succeeded {
+			t.Fatalf("%s: %s %s %s", kind, action.State, action.Stage, action.Error)
+		}
+	}
+	m, err = db.GetMachine(ctx, id)
+	if err != nil || m.DeletedAt == nil || worker.submissions != 1 || worker.retireCalls != 1 {
+		t.Fatal(m, worker.submissions, worker.retireCalls, err)
 	}
 }

@@ -47,6 +47,7 @@ func runningForkObservation(b registry.Binding, ref rt.ExecutionRef, inv rt.Nati
 	vm := inv.Execution
 	obs := nativeObservation(b, ref, registry.PowerRunning, profile)
 	obs.RuntimeIdentity = JSON(rt.Identity{BootID: JSON(vm.HostBootID), PID: JSON(vm.PID), StartTime: JSON(vm.PIDStartTime)})
+	obs.Native.StopBarrier = &inv.Inventory.StopBarrier
 	obs.Native.ForkCapabilities, obs.Native.ForkStorage = evidence.Capabilities, evidence.Storage
 	rootBytes := inv.RootDiskBytes()
 	obs.Native.RootDiskBytes = &rootBytes
@@ -85,18 +86,24 @@ func (j *Job) awaitStage(ctx context.Context, stage string, disposition registry
 func (e *Engine) NativePowerCapability(binding registry.Binding, kind string) rt.Capability {
 	capability := rt.FullStateCapabilities(false)[rt.NativePowerCapability(kind)]
 	if binding.ExecutionEpoch == 0 || binding.RuntimeInstanceObjectID == "" || binding.IncarnationID == "" ||
-		binding.CapabilityProfileID == "" || binding.ObservedAt == nil ||
-		time.Since(*binding.ObservedAt) > time.Duration(e.Config.Lifecycle.StatusStale)*time.Second ||
 		e.AdmitRuntime(bindingRuntime(binding).BundleRoute, kind) != nil {
 		return capability
 	}
+	fresh := binding.ObservedAt != nil && time.Since(*binding.ObservedAt) <= time.Duration(e.Config.Lifecycle.StatusStale)*time.Second
 	if kind == "stop" {
+		// The installed stop contract is independent of parking support. An
+		// older binding may predate barrier publication, or its observation
+		// may have expired. Dispatch verifies the current execution's barrier.
 		var evidence struct {
-			StopBarrier bool `json:"native_stop_barrier"`
+			StopBarrier *bool `json:"native_stop_barrier"`
 		}
-		if json.Unmarshal(binding.Health, &evidence) != nil || !evidence.StopBarrier {
-			return capability
+		if fresh && json.Unmarshal(binding.Health, &evidence) == nil && evidence.StopBarrier != nil && !*evidence.StopBarrier {
+			return rt.Capability{Status: "unsupported", ReasonCode: "STOP_BARRIER_UNAVAILABLE"}
 		}
+		return rt.Capability{Status: "supported", Supported: true, ContractVersion: 1, VerifiedProfile: rt.SystemBootProfile}
+	}
+	if binding.CapabilityProfileID == "" || !fresh && !(kind == rt.Wake && binding.PowerState == registry.PowerStandby) {
+		return capability
 	}
 	return rt.Capability{Status: "supported", Supported: true, ContractVersion: 1, VerifiedProfile: binding.CapabilityProfileID}
 }
@@ -133,7 +140,40 @@ func nativeObservation(binding registry.Binding, ref rt.ExecutionRef, power regi
 	return observation
 }
 
+// Refresh a detail or wait request whose persisted power observation has expired.
+// Cold and saved executions have no live VMM inventory.
+func (e *Engine) RefreshNativePower(ctx context.Context, b registry.Binding) bool {
+	a, err := e.ForBinding(b)
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if b.PowerState != registry.PowerStopped && b.PowerState != registry.PowerHibernated {
+		return e.sampleNativePower(ctx, b, a, false)
+	}
+	client, ok := PolicyClient(a, b)
+	if !ok {
+		return false
+	}
+	var status WorkerLifecycleStatus
+	if err := client.Lifecycle(ctx, "GetLifecycleStatus", "", WorkerExecution(b), map[string]any{}, &status); err != nil || !status.confirmsInactive(b) {
+		return false
+	}
+	return e.DB.ObserveMachine(ctx, b.ID, registry.Observation{ExpectedExecutionEpoch: &b.ExecutionEpoch, ExpectedPowerState: b.PowerState, ExpectedCaptureID: b.LastCaptureID, FreshFor: time.Duration(e.Config.Lifecycle.StatusStale) * time.Second}) == nil
+}
+
+func (status WorkerLifecycleStatus) confirmsInactive(b registry.Binding) bool {
+	return status.Power == "STOPPED" && b.PowerState == registry.PowerStopped && status.Execution() == WorkerExecution(b) ||
+		status.Power == "HIBERNATED" && b.PowerState == registry.PowerHibernated && status.Instance == b.RuntimeInstanceObjectID && status.Epoch == b.ExecutionEpoch &&
+			status.Incarnation == "" && b.LastCaptureID != "" && status.StatePoint == b.LastCaptureID
+}
+
 func (e *Engine) observeNativePower(ctx context.Context, binding registry.Binding, adapter rt.Adapter) bool {
+	return e.sampleNativePower(ctx, binding, adapter, true)
+}
+
+func (e *Engine) sampleNativePower(ctx context.Context, binding registry.Binding, adapter rt.Adapter, inspectGuest bool) bool {
 	control, ok := adapter.(rt.NativeControl)
 	if !ok {
 		return false
@@ -169,11 +209,16 @@ func (e *Engine) observeNativePower(ctx context.Context, binding registry.Bindin
 	observation.Native.ForkCapabilities, observation.Native.ForkStorage = evidence.Capabilities, evidence.Storage
 	rootBytes := inventory.RootDiskBytes()
 	observation.Native.RootDiskBytes = &rootBytes
-	observation.Native.NetworkIdentity = observedPrivateNetwork(ctx, adapter, binding, inventory)
 	at := time.Now()
 	observation.ObservedAt = &at
 	observation.FreshFor = time.Duration(e.Config.Lifecycle.StatusStale) * time.Second
-	digest := e.observeSystemGuest(ctx, binding, adapter, &observation, 5*time.Second)
+	var digest string
+	if inspectGuest {
+		observation.Native.NetworkIdentity = observedPrivateNetwork(ctx, adapter, binding, inventory)
+		digest = e.observeSystemGuest(ctx, binding, adapter, &observation, 5*time.Second)
+	} else {
+		observation.Native.NetworkIdentity = "unknown"
+	}
 	if err := e.DB.ObserveMachine(ctx, binding.ID, observation); err != nil {
 		return false
 	}
@@ -221,7 +266,7 @@ func (j *Job) nativePowerRequest(ctx context.Context, control rt.NativeControl, 
 	if err != nil {
 		return rt.NativeSubmission{}, err
 	}
-	if !inventory.ManagedStandby() {
+	if kind != "stop" && !inventory.ManagedStandby() {
 		return rt.NativeSubmission{}, rt.NativePowerUnavailable(kind)
 	}
 	parameters := rt.NativeParameters{}

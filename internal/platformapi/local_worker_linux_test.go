@@ -2,6 +2,7 @@ package platformapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/placement"
 	"sandbox-platform/internal/registry"
@@ -140,10 +142,25 @@ func TestLocalWorkerObservation(t *testing.T) {
 			b.Physical == nil || b.Physical.VCPUs != 4 || b.Capacity.VCPUs != 18 {
 			t.Fatalf("broker admission limits and physical pressure lost: %+v", b)
 		}
+		ctl, err := db.Control(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Config.API.PublicOrigin = "https://sandbox.test"
+		f := m12StorageFixture{Server: s, t: t, epoch: ctl.ControlEpoch}
+		var capped capacityView
+		f.request("PATCH", "/v1/system/oversubscription", `{"cpu_ratio":2,"memory_ratio":2,"storage_ratio":3}`, "ratios", token, 1, 200, &capped)
+		if capped.BrokerCapacity == nil || capped.Effective.VCPUs != 8 || capped.Effective.MemoryMiB != 256 || capped.Effective.StorageBytes != 8192 {
+			t.Fatal(capped)
+		}
+		updated := read("/v1/workers").Sample.Budget
+		if updated.Capacity.VCPUs != 8 || updated.Allocated != b.Allocated || updated.MemoryOversubscribed == nil || !*updated.MemoryOversubscribed {
+			t.Fatal(updated)
+		}
 		budgetMode.Store(1)
 		v = read("/v1/workers/local-worker")
 		if !v.Fresh || v.Sample == nil || v.Sample.Source != placement.SourceWorkerBudget || v.Sample.Budget.PhysicalSource != "local_host" ||
-			v.Sample.Budget.Capacity.VCPUs != 18 || v.Sample.Budget.Allocated.VCPUs != 10 || v.Sample.Budget.Pressure == nil {
+			v.Sample.Budget.Capacity.VCPUs != 8 || v.Sample.Budget.Allocated.VCPUs != 10 || v.Sample.Budget.Pressure == nil {
 			t.Fatalf("old admission ledger lost its counters or host pressure: %+v", v)
 		}
 		budgetMode.Store(2)
@@ -152,4 +169,76 @@ func TestLocalWorkerObservation(t *testing.T) {
 			t.Fatalf("old broker lacks host fallback: %+v", v)
 		}
 	})
+}
+
+func TestLiveOversubscription(t *testing.T) {
+	s, db, owner, token := newTestAPIServer(t)
+	ctx := t.Context()
+	cfg := s.Config
+	cfg.StateDir = t.TempDir()
+	cfg.API.PublicOrigin = "https://sandbox.test"
+	s.Engine = lifecycle.New(db, rt.NewResolver(&controlTestRuntime{}, nil), cfg)
+	ctl, err := db.Control(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := m12StorageFixture{Server: s, t: t, epoch: ctl.ControlEpoch}
+	read := issueScopedToken(t, s, db, owner, "read", auth.Scope{Access: auth.AccessRead})
+	const path = "/v1/system/oversubscription"
+	var initial, updated, replay capacityView
+	f.request("GET", path, "", "", read, 0, 403, nil)
+	f.request("GET", path, "", "", token, 0, 200, &initial)
+	if !initial.Editable || initial.CPU != 1 || initial.Revision != 1 || initial.Physical.VCPUs < 1 {
+		t.Fatal(initial)
+	}
+	for _, body := range []string{`{}`, `{"cpu_ratio":0.99}`, `{"memory_ratio":16.1}`, `{"storage_ratio":null}`, `{"ratio":3}`} {
+		f.request("PATCH", path, body, "invalid", token, 1, 400, nil)
+	}
+	const patch = `{"cpu_ratio":2,"memory_ratio":1.5,"storage_ratio":3}`
+	f.request("PATCH", path, patch, "apply", read, 1, 403, nil)
+	f.request("PATCH", path, patch, "apply", token, 1, 200, &updated)
+	f.request("PATCH", path, patch, "apply", token, 1, 200, &replay)
+	if replay != updated || updated.Revision != 2 || updated.Effective.VCPUs != initial.Physical.VCPUs*2 ||
+		updated.Effective.MemoryMiB != initial.Physical.MemoryMiB*3/2 || updated.Effective.StorageBytes != 3*initial.Physical.StorageBytes {
+		t.Fatal(updated, replay)
+	}
+	f.request("PATCH", path, `{"cpu_ratio":1}`, "stale", token, 1, 409, nil)
+	s.Engine = lifecycle.New(db, rt.NewResolver(&controlTestRuntime{}, nil), cfg)
+	f.request("GET", path, "", "", token, 0, 200, &replay)
+	if replay != updated {
+		t.Fatal("policy changed on restart", replay)
+	}
+	var workers struct {
+		Items []struct{ Sample localWorkerSample }
+	}
+	f.request("GET", "/v1/workers", "", "", token, 0, 200, &workers)
+	cap := workers.Items[0].Sample.Budget.Capacity
+	if cap.VCPUs != updated.Effective.VCPUs || cap.MemoryMiB != updated.Effective.MemoryMiB || cap.StorageBytes != updated.Effective.StorageBytes {
+		t.Fatal(cap)
+	}
+	if err := db.EnsureTemplate(ctx, registry.Template{ID: "quota", Name: "quota", Version: 1, ImageDigest: "image"}); err != nil {
+		t.Fatal(err)
+	}
+	request := registry.AcceptRequest{Kind: "create", Name: "first", TemplateID: "quota", Epoch: ctl.ControlEpoch, PrincipalID: owner.ID, Key: "first", Scope: "POST /v1/machines",
+		Request: lifecycle.JSON(map[string]any{"resources": map[string]int64{"cpu_count": cap.VCPUs}})}
+	if _, _, err := db.Accept(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	request.Name, request.Key = "second", "second"
+	request.Request = json.RawMessage(`{"resources":{"cpu_count":1}}`)
+	if _, _, err := db.Accept(ctx, request); !errors.Is(err, rt.ErrResourcePressure) {
+		t.Fatalf("admission over limit: %v", err)
+	}
+	f.request("PATCH", path, `{"cpu_ratio":3}`, "grow", token, 2, 200, nil)
+	if _, _, err := db.Accept(ctx, request); err != nil {
+		t.Fatal("retry after increasing live capacity", err)
+	}
+	for _, resources := range []map[string]int64{{"memory_mib": updated.Effective.MemoryMiB + 1}, {"storage_gib": (updated.Effective.StorageBytes >> 30) + 1}} {
+		request.Name, request.Key = "oversized", "oversized"
+		request.Request = lifecycle.JSON(map[string]any{"resources": resources})
+		if _, _, err := db.Accept(ctx, request); !errors.Is(err, rt.ErrResourcePressure) {
+			t.Errorf("admitted %v: %v", resources, err)
+		}
+	}
+
 }

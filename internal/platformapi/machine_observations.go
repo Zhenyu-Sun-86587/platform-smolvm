@@ -17,6 +17,9 @@ import (
 
 func (s *Server) projectSystemStorage(ctx context.Context, v *machineView, t registry.Template, boot templates.Spec) error {
 	if v.RootDiskBytes == 0 {
+		v.RootDiskBytes = t.RootDiskBytes
+	}
+	if v.RootDiskBytes == 0 {
 		size, err := s.templateDiskBytes(ctx, v.Binding, t.ImageDigest, boot.RootGenerationID)
 		if err != nil {
 			return err

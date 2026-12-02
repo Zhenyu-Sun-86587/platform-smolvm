@@ -270,3 +270,75 @@ func TestWarmDrainNeverActsOnAPublicBinding(t *testing.T) {
 		t.Fatalf("drain attempted Worker mutation with public binding history: %v, %v", err, worker.calls)
 	}
 }
+
+// Each new golden reserves a distinct Worker instance before launch.
+type poolTargetWorker struct{ warmDrainTestWorker }
+
+func (w *poolTargetWorker) DiscoverLaunchBinding(_ context.Context, name string) (rt.LaunchBinding, error) {
+	w.binding = rt.LaunchBinding{InstanceID: name + "-instance"}
+	return w.binding, nil
+}
+func TestLiveWarmPoolReconcilesSlotCount(t *testing.T) {
+	ctx := t.Context()
+	e, _, _ := runtimeTestEngine(t, ctx, &createRuntime{})
+	route := rt.BundleRoute{WorkerID: rt.LocalWorkerID, InstanceID: "serve", LocalInstanceID: "serve", BundleID: "bundle"}
+	worker := &poolTargetWorker{warmDrainTestWorker{bundle: route.BundleID, receipts: map[string]rt.OperationReceipt{}}}
+	e.runtimes = rt.NewResolver(nil, map[rt.BundleRoute]rt.Adapter{route: worker})
+	if err := e.DB.RegisterRuntime(ctx, route, "socket", []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	tpl := registry.Template{ID: "eligible", Name: "eligible", Version: 1, GuestRelease: rt.SystemBootProfile, ImageDigest: "sha256:" + strings.Repeat("1", 64), Spec: []byte(`{"boot_mode":"system","root_generation_id":"root","managed_ssh":true}`)}
+	if err := e.DB.EnsureTemplate(ctx, tpl); err != nil {
+		t.Fatal(err)
+	}
+	profile := config.WarmPoolProfile{TemplateID: tpl.ID, RuntimeInstanceID: route.InstanceID, CPUCount: 2, MemoryMiB: 2048}
+	set := func(count int) {
+		t.Helper()
+		targets := []config.WarmPoolTarget{{WarmPoolProfile: profile, TargetReady: count}}
+		if _, err := e.DB.DB().ExecContext(ctx, `UPDATE meta SET settings_json=json_set(settings_json,'$.warm_pool',json(?))`, string(JSON(targets))); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.maintainWarmPool(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(3)
+	slots, err := e.warmSlots(ctx)
+	if err != nil || len(slots) != 3 {
+		t.Fatal(slots, err)
+	}
+	for _, s := range slots {
+		_, launch, err := s.originalLaunch()
+		if err != nil || launch.Parameters.CPUs != 2 || launch.Parameters.MemoryMiB != 2048 {
+			t.Fatal(s.name, err)
+		}
+	}
+	set(0)
+	slots, err = e.warmSlots(ctx)
+	if err != nil || len(worker.calls) != 3 {
+		t.Fatal(worker.calls, err)
+	}
+	for _, s := range slots {
+		if s.claim != warmSlotRetired {
+			t.Fatal(s.name, s.claim)
+		}
+	}
+	set(2)
+	slots, err = e.warmSlots(ctx)
+	if err != nil || len(slots) != 5 {
+		t.Fatal(slots, err)
+	}
+	for name, s := range slots {
+		if s.claim != warmSlotRetired && !strings.HasSuffix(name, "-1") {
+			t.Fatal("reused a retired name", name)
+		}
+	}
+}
+
+func TestWarmPoolKeepsOriginalProfilePrefix(t *testing.T) {
+	profile := config.WarmPoolProfile{TemplateID: "template", RuntimeInstanceID: "serve", CPUCount: 2, MemoryMiB: 2048}
+	route := rt.BundleRoute{WorkerID: "local-worker", InstanceID: "serve", BundleID: "bundle", LocalInstanceID: "serve"}
+	if got := WarmPoolPrefix("installation", profile, route, "image"); got != "dfwarm-ee6169ac03f85701dd10a37c" {
+		t.Fatal(got)
+	}
+}

@@ -14,13 +14,11 @@ import (
 
 // Both management and delegated Guest creation use the same route checks
 // and reserve remote capacity inside the operation acceptance transaction.
-func (s *Server) prepareSystemCreate(ctx context.Context, input *lifecycle.Create, accept *registry.AcceptRequest, digest string) error {
-	if err := s.preparePlacement(input, accept, digest); err != nil {
+func (s *Server) prepareSystemCreate(ctx context.Context, input *lifecycle.Create, accept *registry.AcceptRequest, tpl registry.Template, boot templates.Spec) error {
+	if err := s.preparePlacement(input, accept, tpl.ImageDigest); err != nil {
 		return err
 	}
-	if len(s.Config.WarmPool) != 0 {
-		accept.ClaimWarm = s.ClaimWarmCreate
-	}
+	accept.ClaimWarm = s.ClaimWarmCreate
 	accept.PreferKernelCow = input.MemoryForkProfile == "" && !input.LiveComputeGrowth
 	if accept.Placement != nil {
 		return nil
@@ -35,6 +33,19 @@ func (s *Server) prepareSystemCreate(ctx context.Context, input *lifecycle.Creat
 	}
 	if err != nil {
 		return err
+	}
+	if route.Owner() == rt.LocalWorkerID && tpl.RootDiskBytes == 0 {
+		binding := registry.Binding{WorkerID: route.Owner(), RuntimeInstanceID: route.InstanceID, RuntimeBundleID: route.BundleID}
+		size, err := s.templateDiskBytes(ctx, &binding, tpl.ImageDigest, boot.RootGenerationID)
+		if err != nil {
+			return err
+		}
+		if size > 0 {
+			accept.OnAccepted = func(ctx context.Context, tx *sql.Tx, _ registry.Operation) error {
+				_, err := tx.ExecContext(ctx, "UPDATE templates SET root_disk_bytes=? WHERE id=? AND image_digest=? AND root_disk_bytes IS NULL", size, tpl.ID, tpl.ImageDigest)
+				return err
+			}
+		}
 	}
 	profiles, admission := s.SystemLaunchCapabilities(ctx, route)
 	if admission == nil && !profiles.Boot.Supported {
@@ -85,7 +96,7 @@ func (s *Server) createDefaults(input lifecycle.Create, boot templates.Spec, imp
 		idle := lifecycle.IdlePolicy{}
 		if boot.BootMode == rt.BootSystem {
 			if useDefaultNetwork || input.Network != nil {
-				resolved.Network, err = s.systemNetwork(input, defaults)
+				resolved.Network, err = s.systemNetwork(input, defaults, templates.HasDesktop(boot.DesktopProfile))
 				if err != nil {
 					return nil, nil, errors.Join(registry.ErrInvalid, err)
 				}
@@ -97,7 +108,7 @@ func (s *Server) createDefaults(input lifecycle.Create, boot templates.Spec, imp
 	}
 }
 
-func (s *Server) systemNetwork(input lifecycle.Create, defaults settings) (*rt.LaunchNetwork, error) {
+func (s *Server) systemNetwork(input lifecycle.Create, defaults settings, desktop bool) (*rt.LaunchNetwork, error) {
 	if input.Placement != nil || s.remoteRuntime(input.RuntimeInstanceID) {
 		if input.Network == nil && defaults.NetworkID == "" {
 			return nil, nil
@@ -119,6 +130,8 @@ func (s *Server) systemNetwork(input lifecycle.Create, defaults settings) (*rt.L
 		}
 		if defaults.NetworkID != "" {
 			route.DefaultNetworkID = defaults.NetworkID
+		} else if desktop && route.DefaultNetworkID == "" && len(route.PrivateNetworks) == 1 {
+			route.DefaultNetworkID = route.PrivateNetworks[0].ID
 		}
 		selection := input.Network
 		if defaults.NetworkMode != "" && (selection != nil || route.DefaultNetworkID != "") {

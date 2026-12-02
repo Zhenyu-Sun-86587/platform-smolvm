@@ -72,14 +72,14 @@ func (s *Store) EnsureTemplate(ctx context.Context, t Template) error {
 	})
 }
 
-const templateColumns = `id, name, version, image_digest, COALESCE(guest_release, ''), spec_json, capabilities_json, verified_at`
+const templateColumns = `id, name, version, image_digest, COALESCE(guest_release, ''), spec_json, capabilities_json, verified_at, COALESCE(root_disk_bytes,0)`
 
 func scanTemplate(row scanner) (Template, error) {
 	var t Template
 	var spec, capabilities string
 	var verified sql.NullInt64
 	err := row.Scan(&t.ID, &t.Name, &t.Version, &t.ImageDigest, &t.GuestRelease,
-		&spec, &capabilities, &verified)
+		&spec, &capabilities, &verified, &t.RootDiskBytes)
 	t.Spec = json.RawMessage(spec)
 	t.Capabilities = json.RawMessage(capabilities)
 	t.VerifiedAt = timePtr(verified)

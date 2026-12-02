@@ -403,7 +403,6 @@ func (e *Engine) projectAutoPower(ctx context.Context, b registry.Binding, adapt
 			}
 			x.Native.VerifiedLaunch = op.Kind == "launch"
 			x.Native.VerifiedRestore = !x.Native.VerifiedLaunch
-			x.Native.StopBarrier = &inv.Inventory.StopBarrier
 		}
 		b.IncarnationID, b.ExecutionEpoch = current.IncarnationID, current.ExecutionEpoch
 		keys := e.observeSystemGuest(ctx, b, adapter, &x, 30*time.Second)

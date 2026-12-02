@@ -316,7 +316,6 @@ func (j *Job) promoteSystemExecution(ctx context.Context, launcher rt.NativeLaun
 	}
 	observation := runningNativeObservation(j.Binding, ref, inventory)
 	observation.Native.VerifiedLaunch = true
-	observation.Native.StopBarrier = &inventory.Inventory.StopBarrier
 	return j.Done(ctx, registry.TransitionRequest{
 		Observation: &observation, Effect: registry.EffectApplied, PromoteBinding: j.Op.Kind == "create", DesiredPower: "running",
 		Result: JSON(result),

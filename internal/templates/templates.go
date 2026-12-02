@@ -66,6 +66,15 @@ func ReadSpec(t registry.Template) (Spec, error) {
 	return spec, nil
 }
 
+// ReadWarmSpec checks the guest identity and SSH preparation contract used by golden slots.
+func ReadWarmSpec(t registry.Template) (Spec, error) {
+	spec, err := ReadSpec(t)
+	if err == nil && (spec.BootMode != rt.BootSystem || !spec.ManagedSSH || spec.DesktopProfile != "" || t.GuestRelease != rt.SystemBootProfile) {
+		err = fmt.Errorf("%w: template does not support warm preparation", rt.ErrUnsupported)
+	}
+	return spec, err
+}
+
 // VerifyLocal checks administrator-registered image bytes before dispatch to serve.
 func VerifyLocal(dir string, t registry.Template) error {
 	spec, err := ReadSpec(t)

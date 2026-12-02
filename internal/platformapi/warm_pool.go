@@ -2,23 +2,19 @@ package platformapi
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
 
 	"sandbox-platform/internal/auth"
-	"sandbox-platform/internal/config"
 	"sandbox-platform/internal/lifecycle"
-	"sandbox-platform/internal/registry"
-	rt "sandbox-platform/internal/runtime"
 )
 
 type warmPoolStatus struct {
+	TargetReady       int    `json:"target_ready"`
 	TemplateID        string `json:"template_id"`
 	TemplateName      string `json:"template_name,omitempty"`
 	RuntimeInstanceID string `json:"runtime_instance_id"`
@@ -56,15 +52,16 @@ func decodeOptionalWarmPoolAction(r *http.Request) (warmPoolActionRequest, error
 }
 
 func (s *Server) registerWarmPoolRoutes() {
+	s.route("PUT /v1/warm-pool/config", s.putWarmPoolConfig)
 	s.route("GET /v1/warm-pool", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		if err := p.Authorize("read", ""); err != nil {
 			return err
 		}
-		items, err := s.listWarmPool(r.Context())
+		items, rev, err := s.listWarmPool(r.Context())
 		if err != nil {
 			return err
 		}
-		return write(w, http.StatusOK, map[string]any{"items": items})
+		return write(w, http.StatusOK, map[string]any{"items": items, "revision": rev})
 	})
 	s.route("POST /v1/warm-pool/warm", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		if err := p.Authorize("admin", ""); err != nil {
@@ -78,7 +75,7 @@ func (s *Server) registerWarmPoolRoutes() {
 		if err != nil {
 			return err
 		}
-		items, err := s.listWarmPool(r.Context())
+		items, _, err := s.listWarmPool(r.Context())
 		if err != nil {
 			return err
 		}
@@ -96,7 +93,7 @@ func (s *Server) registerWarmPoolRoutes() {
 		if err != nil {
 			return err
 		}
-		items, err := s.listWarmPool(r.Context())
+		items, _, err := s.listWarmPool(r.Context())
 		if err != nil {
 			return err
 		}
@@ -104,26 +101,20 @@ func (s *Server) registerWarmPoolRoutes() {
 	})
 }
 
-func warmPoolPrefix(installation string, profile config.WarmPoolProfile, route rt.BundleRoute, image string) string {
-	key := lifecycle.JSON(struct {
-		Installation, Image string
-		Profile             config.WarmPoolProfile
-		Route               rt.BundleRoute
-	}{installation, image, profile, route})
-	digest := sha256.Sum256(append([]byte("keyless-golden-v1\x00"), key...))
-	return fmt.Sprintf("dfwarm-%x", digest[:12])
-}
-
-func (s *Server) listWarmPool(ctx context.Context) ([]warmPoolStatus, error) {
-	items := make([]warmPoolStatus, 0, len(s.Config.WarmPool))
-	if len(s.Config.WarmPool) == 0 {
-		return items, nil
+func (s *Server) listWarmPool(ctx context.Context) ([]warmPoolStatus, int64, error) {
+	targets, rev, err := s.WarmPoolTargets(ctx, s.DB.ReadDB())
+	if err != nil {
+		return nil, 0, err
 	}
+	items := make([]warmPoolStatus, 0, len(targets))
 	var installation string
-	_ = s.DB.ReadDB().QueryRowContext(ctx, `SELECT installation_id FROM meta WHERE id=1`).Scan(&installation)
+	if err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT installation_id FROM meta WHERE id=1`).Scan(&installation); err != nil {
+		return nil, 0, err
+	}
 
-	for _, profile := range s.Config.WarmPool {
-		entry := warmPoolStatus{
+	for _, target := range targets {
+		profile := target.WarmPoolProfile
+		entry := warmPoolStatus{TargetReady: target.TargetReady,
 			TemplateID:        profile.TemplateID,
 			RuntimeInstanceID: profile.RuntimeInstanceID,
 			CPUCount:          profile.CPUCount,
@@ -144,21 +135,21 @@ func (s *Server) listWarmPool(ctx context.Context) ([]warmPoolStatus, error) {
 			items = append(items, entry)
 			continue
 		}
-		prefix := warmPoolPrefix(installation, profile, route, tpl.ImageDigest)
+		prefix := lifecycle.WarmPoolPrefix(installation, profile, route, tpl.ImageDigest)
 		rows, qerr := s.DB.ReadDB().QueryContext(ctx, `SELECT ready_incarnation, claimed_operation, COALESCE(ready_proof,'')
-			FROM warm_pool_slots WHERE name=?1 OR name GLOB (?1||'-[1-9]*')`, prefix)
+			FROM warm_pool_slots WHERE name=?1 OR name GLOB (?1||'-[1-9]*') OR name GLOB (?1||'-slot[1-7]*')`, prefix)
 		if qerr != nil {
 			if qerr == sql.ErrNoRows {
 				items = append(items, entry)
 				continue
 			}
-			return nil, qerr
+			return nil, 0, qerr
 		}
 		for rows.Next() {
 			var readyInc, claimed, proofRaw string
 			if err := rows.Scan(&readyInc, &claimed, &proofRaw); err != nil {
 				_ = rows.Close()
-				return nil, err
+				return nil, 0, err
 			}
 			switch {
 			case claimed == "@retired":
@@ -179,7 +170,12 @@ func (s *Server) listWarmPool(ctx context.Context) ([]warmPoolStatus, error) {
 				entry.WarmingSlots++
 			}
 		}
-		_ = rows.Close()
+		if err := rows.Close(); err != nil {
+			return nil, 0, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, 0, err
+		}
 		switch {
 		case entry.ReadySlots > 0:
 			entry.Status = "ready"
@@ -194,8 +190,5 @@ func (s *Server) listWarmPool(ctx context.Context) ([]warmPoolStatus, error) {
 		}
 		items = append(items, entry)
 	}
-	return items, nil
+	return items, rev, nil
 }
-
-// Keep registry import used cleanly if future status mapping expands.
-var _ = registry.LocalWorkerID
