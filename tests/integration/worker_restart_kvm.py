@@ -71,7 +71,7 @@ def vmm_pid(platform, execution):
     return platform.native(f"/instances/{instance}/inventory")["execution"]["pid"]
 
 
-def restart_worker(platform, binary, before_start=None):
+def restart_worker(platform, binary):
     pid_struct = struct.Struct("3i")
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as connection:
         connection.connect(str(platform.worker))
@@ -85,17 +85,13 @@ def restart_worker(platform, binary, before_start=None):
         assert poll.poll(10_000), "original Worker did not exit"
     finally:
         os.close(fd)
-    if before_start is not None:
-        before_start()
-    return platform.spawn([binary, "serve", "--socket", platform.worker,
+    platform.spawn([binary, "serve", "--socket", platform.worker,
                     "--state-dir", platform.root / "catalog",
                     "--socket-gid", str(grp.getgrnam("kvm").gr_gid)], "worker.log")
 
 
-def ready_worker(platform, binary, previous_health, replacement=None):
+def ready_worker(platform, binary, previous_health):
     def ready():
-        if replacement is not None and replacement.poll() is not None:
-            raise AssertionError(f"replacement Worker exited with status {replacement.returncode}")
         info = worker(platform.worker, "Health")
         return info if info["state"] == "ready" else None
 
