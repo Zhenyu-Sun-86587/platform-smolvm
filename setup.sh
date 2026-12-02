@@ -437,9 +437,13 @@ ensure_service_account_and_dirs() {
     chmod 0750 "$ETC_DIR" "$ETC_DIR/tls" "$ETC_DIR/worker-manifests"
     chmod 0755 "$RUN_DIR"
 
-    # Persist /run/deepfork-smolvm across reboots
+    # Persist /run/deepfork-smolvm (and private /run/deepfork-smolvm/api for serve.sock) across reboots
+    mkdir -p "$RUN_DIR/api"
+    chown root:root "$RUN_DIR/api"
+    chmod 0755 "$RUN_DIR/api"
     cat > /etc/tmpfiles.d/deepfork-smolvm.conf <<EOF
 d $RUN_DIR 0755 root $SERVICE_USER -
+d $RUN_DIR/api 0755 root root -
 EOF
 
     if [[ "$role" == "all-in-one" || "$role" == "control-plane" ]]; then
@@ -548,9 +552,9 @@ Environment="LD_LIBRARY_PATH=$bundle_dir/lib"
 Environment="SMOLVM_LIB_DIR=$bundle_dir/lib"
 Environment="SMOLVM_GUEST_RELAY_DIR=$DATA_DIR/guest-relay"
 Environment="SMOLVM_WORKER_SLICE_NAME=smolvmdeep.slice"
-ExecStartPre=/bin/mkdir -p $RUN_DIR $DATA_DIR/serve $DATA_DIR/guest-relay
-ExecStart=$bundle_dir/smolvm-bin --state-dir $DATA_DIR/serve serve start --listen unix://$RUN_DIR/serve.sock --worker-resource-socket $RUN_DIR/worker.sock --guest-rollout-port 37451 --shutdown-grace 20
-ExecStartPost=/bin/sh -ec 'for i in \$(seq 1 60); do if [ -S "$RUN_DIR/serve.sock" ]; then chgrp $SERVICE_USER "$RUN_DIR/serve.sock"; chmod 0660 "$RUN_DIR/serve.sock"; exit 0; fi; sleep 0.25; done; exit 1'
+ExecStartPre=/bin/sh -ec 'mkdir -p $RUN_DIR/api $DATA_DIR/serve $DATA_DIR/guest-relay && chown root:root $RUN_DIR/api && chmod 0755 $RUN_DIR/api'
+ExecStart=$bundle_dir/smolvm-bin --state-dir $DATA_DIR/serve serve start --listen unix://$RUN_DIR/api/serve.sock --worker-resource-socket $RUN_DIR/worker.sock --guest-rollout-port 37451 --shutdown-grace 20
+ExecStartPost=/bin/sh -ec 'for i in \$(seq 1 60); do if [ -S "$RUN_DIR/api/serve.sock" ]; then chgrp $SERVICE_USER "$RUN_DIR/api/serve.sock"; chmod 0660 "$RUN_DIR/api/serve.sock"; exit 0; fi; sleep 0.25; done; exit 1'
 UMask=0077
 Slice=system.slice
 OOMScoreAdjust=-900
@@ -563,11 +567,12 @@ WantedBy=multi-user.target
 EOF
 
     systemctl daemon-reload
-    systemctl enable --now deepfork-resourced.service
-    systemctl enable --now deepfork-serve.service
+    systemctl enable deepfork-resourced.service deepfork-serve.service
+    systemctl restart deepfork-resourced.service
+    systemctl restart deepfork-serve.service
 
     info "Waiting for Worker resource daemon & VMM Serve handshake..." "正在等待 Worker 资源服务与 VMM Serve 就绪..."
-    WORKER_HANDSHAKE_JSON="$(python3 "$HELPER" wait-worker --worker-sock "$RUN_DIR/worker.sock" --serve-sock "$RUN_DIR/serve.sock" --timeout 45)"
+    WORKER_HANDSHAKE_JSON="$(python3 "$HELPER" wait-worker --worker-sock "$RUN_DIR/worker.sock" --serve-sock "$RUN_DIR/api/serve.sock" --timeout 45)"
     WORKER_SERVE_ID="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["serve_id"])' "$WORKER_HANDSHAKE_JSON")"
     WORKER_BUNDLE_DIGEST="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["bundle_digest"])' "$WORKER_HANDSHAKE_JSON")"
     WORKER_READER_ID="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["state_reader_id"])' "$WORKER_HANDSHAKE_JSON")"
@@ -589,7 +594,7 @@ EOF
         local imp_json
         imp_json="$(python3 "$HELPER" import-template \
             --worker-sock "$RUN_DIR/worker.sock" \
-            --serve-sock "$RUN_DIR/serve.sock" \
+            --serve-sock "$RUN_DIR/api/serve.sock" \
             --images-dir "$DATA_DIR/images" \
             --system-image "$img" \
             --templates-out "$ETC_DIR/templates.json")"
@@ -696,7 +701,7 @@ install_platformd_stack() {
             --serve-id "$WORKER_SERVE_ID"
             --bundle-digest "$WORKER_BUNDLE_DIGEST"
             --state-reader-id "$WORKER_READER_ID"
-            --serve-sock "$RUN_DIR/serve.sock"
+            --serve-sock "$RUN_DIR/api/serve.sock"
             --worker-sock "$RUN_DIR/worker.sock"
             --guest-relay-dir "$DATA_DIR/guest-relay"
             --manifest "$INSTALL_DIR/runtime/runtime-bundle.json"
@@ -746,7 +751,8 @@ WantedBy=multi-user.target
 EOF
 
     systemctl daemon-reload
-    systemctl enable --now deepfork-platformd.service
+    systemctl enable deepfork-platformd.service
+    systemctl restart deepfork-platformd.service
 
     info "Waiting for Control Plane API to become ready..." "正在等待控制面 API 就绪..."
     local ctrl_json
@@ -1038,8 +1044,8 @@ cmd_pair_import() {
     fi
 
     [[ -f "$PAIR_BUNDLE" ]] || die "Pairing bundle not found: $PAIR_BUNDLE" "找不到配对包：$PAIR_BUNDLE"
-    [[ -S "$RUN_DIR/serve.sock" ]] || die "Worker serve socket not found ($RUN_DIR/serve.sock). Run 'sudo ./setup.sh worker-node' first." \
-                                         "未找到 Worker socket（$RUN_DIR/serve.sock），请先运行 'sudo ./setup.sh worker-node'。"
+    [[ -S "$RUN_DIR/api/serve.sock" ]] || die "Worker serve socket not found ($RUN_DIR/api/serve.sock). Run 'sudo ./setup.sh worker-node' first." \
+                                         "未找到 Worker socket（$RUN_DIR/api/serve.sock），请先运行 'sudo ./setup.sh worker-node'。"
 
     local img_digest="" root_gen="selfhost-system-root"
     if [[ -f "$ETC_DIR/worker-local.env" ]]; then
@@ -1053,7 +1059,7 @@ cmd_pair_import() {
     imp_json="$(python3 "$HELPER" pair-import \
         --pair-bundle "$PAIR_BUNDLE" \
         --tls-dir "$ETC_DIR/tls/node" \
-        --serve-sock "$RUN_DIR/serve.sock" \
+        --serve-sock "$RUN_DIR/api/serve.sock" \
         --worker-sock "$RUN_DIR/worker.sock" \
         --guest-relay-dir "$DATA_DIR/guest-relay" \
         --manifest "$INSTALL_DIR/runtime/runtime-bundle.json" \
@@ -1090,7 +1096,8 @@ WantedBy=multi-user.target
 EOF
 
     systemctl daemon-reload
-    systemctl enable --now deepfork-node.service
+    systemctl enable deepfork-node.service
+    systemctl restart deepfork-node.service
 
     local wid
     wid="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["worker_id"])' "$imp_json")"
