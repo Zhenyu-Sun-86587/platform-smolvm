@@ -170,10 +170,10 @@ func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
 		func(ctx context.Context, _ nodeproto.Route, route Route, in nodeproto.MigrationReceive, body migrationDeadlineReader) (nodeproto.WorkerResult[rt.MigrationReceipt], string, error) {
 			var none nodeproto.WorkerResult[rt.MigrationReceipt]
 			request := in.Step.Request
-			if request.Hold == nil || !nodeproto.ValidDigest(in.ClosureDigest) || !nodeproto.ValidDigest(in.WorkerManifestDigest) {
+			if request.Hold == nil || !nodeproto.ValidDigest(in.WorkerManifestDigest) {
 				return none, nodeproto.CodeInvalid, nil
 			}
-			spec := wc.DiskClosureImport{ID: request.Ticket.ID, ClosureDigest: in.ClosureDigest,
+			spec := wc.DiskClosureImport{ID: request.Ticket.ID, ClosureDigest: in.WorkerManifestDigest,
 				WorkerManifestDigest: in.WorkerManifestDigest, ReaderID: route.Reader}
 			switch request.Step {
 			case rt.MigrationPrewarmTarget:
@@ -184,14 +184,17 @@ func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
 				spec.ID, spec.GenerationIDs = nodeproto.MigrationWarmImportID(request.Ticket), []string{root.ID}
 			case rt.MigrationPrepareTarget:
 				var details nodeproto.MigrationSourceDetails
-				if err := json.Unmarshal(request.Hold.Details, &details); err != nil || len(details.GenerationIDs) == 0 {
+				if err := json.Unmarshal(request.Hold.Details, &details); err != nil || len(details.GenerationIDs) == 0 ||
+					request.Ticket.Mode == rt.MigrationLive && details.CutManifestDigest != in.WorkerManifestDigest {
 					return none, nodeproto.CodeInvalid, nil
 				}
 				spec.GenerationIDs = details.GenerationIDs
 			default:
 				return none, nodeproto.CodeInvalid, nil
 			}
-			receipt, err := receiveMigrationStream(ctx, route, in.Step, &spec, body)
+			receipt, err := receiveMigrationPipe(ctx, body, func(stream *os.File) (rt.MigrationReceipt, error) {
+				return runMigration(ctx, route, in.Step, &spec, stream)
+			})
 			value, err := workerResult(receipt, err)
 			if err == nil && value.Fault != nil {
 				switch value.Fault.Code {

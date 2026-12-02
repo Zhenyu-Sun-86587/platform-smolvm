@@ -83,7 +83,7 @@ func (s *Server) migrationPrecopyReceive(w http.ResponseWriter, r *http.Request)
 					err = rt.ErrConflict
 				}
 				return summary, err
-			}, func(local io.Writer, body io.Reader) { _, _ = io.Copy(local, body) })
+			})
 			value, err := workerResult(summary, err)
 			return value, "", err
 		})

@@ -90,8 +90,7 @@ func (c Client) call(ctx context.Context, q request, pass *os.File, expect *desc
 	storage := q.Method == "PrepareBackupClosure" || q.Method == "ReadBackupMember" || q.Method == "ReleaseBackupClosure" ||
 		q.Method == "PrepareSavedFiles" || q.Method == "ReadSavedFiles" || q.Method == "CancelSavedFiles" || q.Method == "RegisterBucketBase" ||
 		q.Method == "ImportImmutableClosure" || q.Method == "ReleaseImmutableClosure" ||
-		q.Method == "MachineMigrationStep" || q.Method == "OpenMigrationTemplateRoot" ||
-		q.Method == "OpenLiveMigrationCut" || q.Method == "ReadLiveMigrationCutMember" ||
+		q.Method == "MachineMigrationStep" || q.Method == "OpenMigrationStream" ||
 		q.Method == "MigrationPrecopyRound" || q.Method == "ReceiveMigrationPrecopy" ||
 		q.Method == "MigrationPrecopyAbort"
 	statePointRelease := q.Method == "ReleaseStatePoint"
@@ -109,7 +108,7 @@ func (c Client) call(ctx context.Context, q request, pass *os.File, expect *desc
 	}
 	timeout := callTimeout
 	if q.Method == "PrepareBackupClosure" || q.Method == "ImportImmutableClosure" || q.Method == "RegisterBucketBase" || q.Method == "MachineMigrationStep" ||
-		q.Method == "MigrationPrecopyRound" || q.Method == "ReceiveMigrationPrecopy" || q.Method == "MigrationPrecopyAbort" || q.Method == diskBackupMethod {
+		q.Method == "OpenMigrationStream" || q.Method == "MigrationPrecopyRound" || q.Method == "ReceiveMigrationPrecopy" || q.Method == "MigrationPrecopyAbort" || q.Method == diskBackupMethod {
 		timeout = 120 * time.Second
 	}
 	if q.Method == "MachineMigrationStep" && len(q.Descriptors) == 1 && q.Descriptors[0].Role == migrationClosureStream {

@@ -1,20 +1,12 @@
 package nodegateway
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"log"
-	"strings"
 
 	"sandbox-platform/internal/nodeproto"
 	rt "sandbox-platform/internal/runtime"
-	wc "sandbox-platform/internal/runtime/workerclient"
-	"sandbox-platform/internal/storage"
 )
 
 func (s *Server) sendMigration(ctx context.Context, scope nodeproto.Route, route Route, plan nodeproto.MigrationSend) (json.RawMessage, error) {
@@ -61,258 +53,34 @@ func (s *Server) sendMigration(ctx context.Context, scope nodeproto.Route, route
 		return sendMigrationData(ctx, peer, plan, nodeproto.MigrationPrecopyReceivePath,
 			nodeproto.MigrationPrecopyRoundRequest{Step: plan.Step, Round: plan.Round}, body)
 	}
-	var archive migrationArchive
-	switch request.Step {
-	case rt.MigrationPrewarmTarget:
-		archive, err = openMigrationTemplate(ctx, route, source)
-	case rt.MigrationPrepareTarget:
-		archive, err = pinMigration(ctx, route, source)
-	default:
+	if request.Step != rt.MigrationPrepareTarget && request.Step != rt.MigrationPrewarmTarget {
 		return nil, rt.ErrInvalid
 	}
-	if err != nil {
-		result, e := workerResult(rt.MigrationReceipt{}, err)
-		if e != nil {
-			return nil, e
-		}
-		return json.Marshal(result)
-	}
-	if warm, ok := archive.source.(templateSource); ok {
-		defer warm.body.Close()
-	}
-	ref, err := archive.manifest.Ref()
+	bundle, err := route.LoadManifest()
 	if err != nil {
 		return nil, err
 	}
 	send := func(roots []string) (json.RawMessage, error) {
-		header := nodeproto.MigrationReceive{Step: plan.Step, ClosureDigest: ref.ClosureDigest, WorkerManifestDigest: archive.workerDigest}
-		members := migrationMembers(ticket.ID, roots, archive.precopied, archive.manifest)
-		reader, writer := io.Pipe()
-		defer reader.Close()
-		go func() {
-			err := writeMigration(ctx, writer, archive.source, members)
-			if err != nil && !errors.Is(err, io.ErrClosedPipe) {
-				log.Printf("migration %s source stream: %v", ticket.ID, err)
+		input := migrationWorkerRequest{MigrationStep: source, BundleManifest: bundle}
+		body, digest, err := route.Worker.OpenMigrationStream(ctx, input, roots, ticket.ID)
+		if err != nil {
+			result, err := workerResult(rt.MigrationReceipt{}, err)
+			if err != nil {
+				return nil, err
 			}
-			writer.CloseWithError(err)
-		}()
-		return sendMigrationData(ctx, peer, plan, nodeproto.MigrationReceivePath, header, reader)
+			return json.Marshal(result)
+		}
+		defer body.Close()
+		if !nodeproto.ValidDigest(digest) {
+			return nil, rt.ErrConflict
+		}
+		return sendMigrationData(ctx, peer, plan, nodeproto.MigrationReceivePath,
+			nodeproto.MigrationReceive{Step: plan.Step, WorkerManifestDigest: digest}, body)
 	}
-	received, err := send(plan.Roots)
+	result, err := send(plan.Roots)
 	var failure *nodeproto.Failure
 	if len(plan.Roots) > 0 && errors.As(err, &failure) && failure.Code == nodeproto.CodeMigrationRootUnavailable {
 		return send(nil)
 	}
-	return received, err
-}
-
-func pinMigration(ctx context.Context, route Route, source nodeproto.MigrationStep) (migrationArchive, error) {
-	hold := source.Request.Hold
-	bundle, err := route.LoadManifest()
-	if err != nil {
-		return migrationArchive{}, err
-	}
-	ticket := source.Request.Ticket
-	if ticket.Mode == rt.MigrationCold {
-		prior, err := runMigration(ctx, route, source, nil, nil)
-		if err != nil {
-			return migrationArchive{}, err
-		}
-		if prior.Proof != hold.Proof {
-			return migrationArchive{}, rt.ErrConflict
-		}
-		hold = &prior
-	}
-	var details nodeproto.MigrationSourceDetails
-	if err := json.Unmarshal(hold.Details, &details); err != nil || len(details.GenerationIDs) == 0 {
-		return migrationArchive{}, rt.ErrConflict
-	}
-	selection := wc.BackupSelection{ID: nodeproto.MigrationBackupID(ticket), Reader: route.Reader,
-		Generations: details.GenerationIDs, BundleManifest: bundle}
-	if ticket.Mode == rt.MigrationLive {
-		selection.Captures = []wc.BackupCapture{{CaptureID: hold.CaptureID, OperationID: details.CaptureOp, ManifestDigest: hold.ManifestDigest}}
-
-		if !nodeproto.ValidDigest(details.CutManifestDigest) {
-			return migrationArchive{}, rt.ErrConflict
-		}
-		selection.ID = ticket.ID
-		input := migrationWorkerRequest{MigrationStep: source, BundleManifest: bundle}
-		f, sha, _, err := route.Worker.LiveCutFile(ctx, input, ticket.ID, "")
-		if err != nil {
-			return migrationArchive{}, err
-		}
-		if sha != details.CutManifestDigest {
-			f.Close()
-			return migrationArchive{}, rt.ErrConflict
-		}
-		cut, err := storage.ReadWorkerClosure(ctx, f, sha, selection, ticket.Source.BundleDigest, "LiveMigrationCut/1",
-			func(ctx context.Context, member string) (io.ReadCloser, int64, error) {
-				input := struct {
-					migrationWorkerRequest
-					Member string `json:"member"`
-				}{input, member}
-				f, _, size, err := route.Worker.LiveCutFile(ctx, input, ticket.ID, member)
-				return f, size, err
-			})
-		if err != nil {
-			return migrationArchive{}, err
-		}
-		return migrationArchive{cut.Manifest, cut.WorkerManifestDigest, cut, cut.Precopied}, nil
-	}
-	pin, err := storage.PinClosure(ctx, route.Worker, selection, ticket.Source.BundleDigest)
-	if err != nil {
-		return migrationArchive{}, err
-	}
-	return migrationArchive{pin.Manifest, pin.WorkerManifestDigest, pin, nil}, nil
-}
-
-func openMigrationTemplate(ctx context.Context, route Route, source nodeproto.MigrationStep) (migrationArchive, error) {
-	root, err := migrationTemplateRoot(route, source.Request)
-	if err != nil {
-		return migrationArchive{}, err
-	}
-	bundle, err := route.LoadManifest()
-	if err != nil {
-		return migrationArchive{}, err
-	}
-	ticket := source.Request.Ticket
-	closure, err := templateClosure(ticket, root)
-	if err != nil {
-		return migrationArchive{}, err
-	}
-	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(closure))
-	member := nodeproto.MigrationRootMember(root.ID)
-	manifest, err := storage.NewManifest(ticket.Source.BundleDigest, ticket.Source.ReaderID, []string{root.ID}, map[string]storage.Member{
-		storage.WorkerManifestFile: {Digest: digest, Bytes: int64(len(closure))},
-		member:                     {Digest: root.Digest, Bytes: root.Bytes},
-	})
-	if err != nil {
-		return migrationArchive{}, err
-	}
-	file, size, err := route.Worker.OpenMigrationTemplateRoot(ctx, migrationWorkerRequest{MigrationStep: source, BundleManifest: bundle}, root.ID)
-	if err != nil {
-		return migrationArchive{}, err
-	}
-	if size != root.Bytes {
-		file.Close()
-		return migrationArchive{}, rt.ErrConflict
-	}
-	return migrationArchive{manifest, digest, templateSource{member, file, closure}, nil}, nil
-}
-
-type migrationArchive struct {
-	manifest     storage.Manifest
-	workerDigest string
-	source       storage.Source
-	precopied    []string
-}
-
-func writeMigration(ctx context.Context, writer io.Writer, source storage.Source, members []migrationMember) error {
-	header := migrationStreamHeader(members)
-	if header == nil {
-		return rt.ErrInvalid
-	}
-	if _, err := writer.Write(header); err != nil {
-		return err
-	}
-	for _, member := range members {
-		if member.PrecopyHash != "" {
-			continue
-		}
-		file, err := source.OpenMember(ctx, member.Name)
-		if err != nil {
-			return fmt.Errorf("%s: %w", member.Name, err)
-		}
-		copyMember := io.Copy
-		if strings.HasPrefix(member.Name, "blocks/") {
-			copyMember = writeSparseMigrationBlock
-		}
-		n, err := copyMember(writer, file)
-		closeErr := file.Close()
-		if err != nil {
-			return err
-		}
-		if closeErr != nil {
-			return closeErr
-		}
-		if n != member.Bytes {
-			return fmt.Errorf("%w: %s", storage.ErrDigest, member.Name)
-		}
-	}
-	return nil
-}
-
-// A disk frame carries a hole marker or the next 64 KiB of the logical file.
-func writeSparseMigrationBlock(dst io.Writer, src io.Reader) (int64, error) {
-	const frameBytes = 64 << 10
-	var block [1 + frameBytes]byte
-	var bytesRead int64
-	for {
-		n, err := io.ReadFull(src, block[1:])
-		if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
-			return bytesRead, err
-		}
-		if n == 0 {
-			return bytesRead, nil
-		}
-		end := n + 1
-		block[0] = 1
-		if bytes.Count(block[1:end], []byte{0}) == n {
-			block[0], end = 0, 1
-		}
-		if _, writeErr := dst.Write(block[:end]); writeErr != nil {
-			return bytesRead, writeErr
-		}
-		bytesRead += int64(n)
-		if err != nil {
-			return bytesRead, nil
-		}
-	}
-}
-
-type templateSource struct {
-	member  string
-	body    io.ReadCloser
-	closure []byte
-}
-
-func (s templateSource) OpenMember(_ context.Context, name string) (io.ReadCloser, error) {
-	switch name {
-	case storage.WorkerManifestFile:
-		return io.NopCloser(bytes.NewReader(s.closure)), nil
-	case s.member:
-		return s.body, nil
-	default:
-		return nil, storage.ErrMissing
-	}
-}
-
-// Build an immutable native closure with the one block proven by inspection.
-func templateClosure(ticket rt.MigrationTicket, root nodeproto.MigrationTemplateRoot) ([]byte, error) {
-	type block struct {
-		ID     string  `json:"resource_id"`
-		Bytes  int64   `json:"capacity_bytes"`
-		Volume *string `json:"volume_id"`
-		Parent *string `json:"backing_id"`
-		Digest string  `json:"content_sha256"`
-		Sealed bool    `json:"sealed,omitempty"`
-	}
-	return json.Marshal(struct {
-		Schema      string            `json:"schema"`
-		ID          string            `json:"backup_id"`
-		Bundle      string            `json:"bundle_digest"`
-		Reader      string            `json:"state_reader_id"`
-		Captures    []struct{}        `json:"captures"`
-		Generations []string          `json:"generations"`
-		Blocks      map[string]block  `json:"blocks"`
-		Digests     map[string]string `json:"block_digests"`
-		Members     map[string]int64  `json:"members"`
-	}{
-		Schema: "NativeBackupClosure/1", ID: nodeproto.MigrationWarmImportID(ticket),
-		Bundle: ticket.Source.BundleDigest, Reader: ticket.Source.ReaderID, Captures: []struct{}{},
-		Generations: []string{root.ID},
-		Blocks:      map[string]block{root.ID: {ID: root.ID, Bytes: root.Bytes, Digest: root.Digest, Sealed: root.Sealed}},
-		Digests:     map[string]string{root.ID: root.Digest},
-		Members:     map[string]int64{nodeproto.MigrationRootMember(root.ID): root.Bytes},
-	})
+	return result, err
 }

@@ -46,41 +46,24 @@ func (c Client) MigrationPrecopyAbort(ctx context.Context, input any) error {
 	return err
 }
 
-func (c Client) OpenMigrationTemplateRoot(ctx context.Context, input any, id string) (*os.File, int64, error) {
-	raw, file, err := c.call(ctx, request{Method: "OpenMigrationTemplateRoot", Payload: input}, nil,
-		&descriptor{ResourceID: id, Role: "migration_template_root"})
+func (c Client) OpenMigrationStream(ctx context.Context, source any, roots []string, id string) (*os.File, string, error) {
+	input := struct {
+		Source any      `json:"source"`
+		Roots  []string `json:"roots,omitempty"`
+	}{source, roots}
+	raw, file, err := c.call(ctx, request{Method: "OpenMigrationStream", Payload: input}, nil,
+		&descriptor{ResourceID: id, Role: migrationClosureStream})
 	if err != nil {
-		return nil, 0, err
+		return nil, "", err
 	}
 	var receipt struct {
-		ID    string `json:"generation_id"`
-		Bytes int64  `json:"bytes"`
-	}
-	if err := json.Unmarshal(raw, &receipt); err != nil || receipt.ID != id || receipt.Bytes <= 0 || !readOnlyFile(file) {
-		_ = file.Close()
-		return nil, 0, errors.New("Worker migration template descriptor or scope differs")
-	}
-	return file, receipt.Bytes, nil
-}
-
-func (c Client) LiveCutFile(ctx context.Context, input any, id, member string) (*os.File, string, int64, error) {
-	method, role := "OpenLiveMigrationCut", "migration_cut_manifest"
-	if member != "" {
-		method, role = "ReadLiveMigrationCutMember", "migration_cut_member"
-	}
-	data, f, err := c.call(ctx, request{Method: method, Payload: input}, nil, &descriptor{ResourceID: id, Role: role})
-	if err != nil {
-		return nil, "", 0, err
-	}
-	var r struct {
 		ID     string `json:"migration_id"`
-		Name   string `json:"member"`
 		Digest string `json:"manifest_digest"`
-		Size   int64  `json:"bytes"`
 	}
-	if json.Unmarshal(data, &r) != nil || r.ID != id || r.Name != member || r.Size < 0 || !readOnlyFile(f) {
-		f.Close()
-		return nil, "", 0, errors.New("Worker live cut descriptor differs from the requested migration or member")
+	info, err := file.Stat()
+	if err != nil || info.Mode()&os.ModeSocket == 0 || json.Unmarshal(raw, &receipt) != nil || receipt.ID != id {
+		file.Close()
+		return nil, "", errors.New("Worker migration stream or scope differs")
 	}
-	return f, r.Digest, r.Size, nil
+	return file, receipt.Digest, nil
 }

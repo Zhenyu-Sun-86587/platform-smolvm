@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"strings"
 
 	rt "sandbox-platform/internal/runtime"
 )
@@ -102,12 +101,6 @@ func (m MigrationStep) Valid() bool {
 	}
 }
 
-func MigrationBackupID(ticket rt.MigrationTicket) string {
-	digest := sha256.Sum256([]byte(ticket.Digest()))
-	return "migration-" + hex.EncodeToString(digest[:16]) + "-" +
-		BackupSuffix(ticket.Source.RuntimeInstanceID, ticket.Source.BundleDigest)
-}
-
 func MigrationWarmImportID(ticket rt.MigrationTicket) string {
 	digest := sha256.Sum256([]byte(ticket.ID))
 	return "migration-warm-" + hex.EncodeToString(digest[:16])
@@ -116,7 +109,6 @@ func MigrationWarmImportID(ticket rt.MigrationTicket) string {
 type MigrationSourceDetails struct {
 	CutManifestDigest string   `json:"cut_manifest_digest,omitempty"`
 	GenerationIDs     []string `json:"generation_ids"`
-	CaptureOp         string   `json:"capture_operation_id,omitempty"`
 }
 
 type MigrationTemplateRoot struct {
@@ -145,35 +137,6 @@ const MigrationHeaderLimit = 32 << 20
 const MigrationRootLimit = 128
 const CodeMigrationRootUnavailable = "MIGRATION_TEMPLATE_ROOT_UNAVAILABLE"
 const CodeMigrationPrecopyUnavailable = "MIGRATION_PRECOPY_UNAVAILABLE"
-
-func MigrationRootMember(generation string) string {
-	return "blocks/" + generation + "/data"
-}
-
-func ValidPrecopyChunkHash(hash string) bool {
-	if len(hash) != 64 {
-		return false
-	}
-	for i := 0; i < len(hash); i++ {
-		c := hash[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
-}
-
-func MigrationStatePointChunkHash(member string) (string, bool) {
-	if !strings.HasPrefix(member, "statepoints/") {
-		return "", false
-	}
-	rest := strings.TrimPrefix(member, "statepoints/")
-	id, hash, ok := strings.Cut(rest, "/objects/")
-	if !ok || !ValidID(id) || !ValidPrecopyChunkHash(hash) {
-		return "", false
-	}
-	return hash, true
-}
 
 type MigrationPrecopyCap struct {
 	Supported     bool   `json:"supported"`
@@ -241,6 +204,5 @@ type MigrationAdmission[Out any] struct {
 
 type MigrationReceive struct {
 	Step                 MigrationStep `json:"step"`
-	ClosureDigest        string        `json:"closure_digest"`
 	WorkerManifestDigest string        `json:"worker_manifest_digest"`
 }
