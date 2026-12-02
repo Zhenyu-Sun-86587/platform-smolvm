@@ -79,7 +79,7 @@ export default function Terminal({ execId, machine, actions, embedded = false }:
         : fixtureScene === "terminal-exited" ? "Session exited (0)"
         : fixtureScene === "terminal-reconnect" ? "Disconnected" : "Connected"
       term.write("\x1b[90m" + t("Connecting…", "正在连接…") + "\x1b[0m\r\n")
-      if (fixtureState !== "Connecting") term.write("\x1b[1;32mroot@" + (machine?.name ?? "sandbox") + "\x1b[0m:~$ \x1b[38;2;224;90;109m▌\x1b[0m")
+      if (fixtureState !== "Connecting") term.write("\x1b[1;32msandbox@" + (machine?.name ?? "sandbox") + "\x1b[0m:~/workspace$ \x1b[38;2;224;90;109m▌\x1b[0m")
       if (fixtureScene === "terminal-gap") term.writeln(outputGap())
       setMessage(fixtureState)
       retry.current = () => setMessage("Connected")

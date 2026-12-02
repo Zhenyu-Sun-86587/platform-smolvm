@@ -4,7 +4,7 @@ import { PlatformError } from "../../../../sdk/typescript/src/index"
 import type { Machine, Operation } from "../../../../sdk/typescript/src/index"
 import type { BucketStorageStatus } from "../../../../sdk/typescript/src/machine-storage"
 import { api, segment } from "../../api"
-import { Details, label, time } from "../../common"
+import { CopyValue, Details, label, time } from "../../common"
 
 const managedCapturesKey = "sandbox.managed-snapshot-operations"
 
@@ -34,7 +34,7 @@ export function operationAction(kind: string) {
 
 export function operationTarget(machines: Machine[] | undefined, id?: string) {
   if (!id) return "—"
-  return machines?.find(machine => machine.machine_id === id)?.name ?? (id.length > 9 ? id.slice(0, 8) + "…" : id)
+  return machines?.find(machine => machine.machine_id === id)?.name ?? (machines ? t("Deleted machine", "已删除机器") : t("Machine", "机器"))
 }
 
 export function operationOutcome(item: Operation) {
@@ -127,7 +127,7 @@ export function BucketResult({ status }: { status: Omit<BucketStorageStatus, "bu
     local: t("Local file", "本地文件"),
     local_fsync: t("Local fsync", "本地同步写入"),
     remote_committed: t("Remote committed", "已提交到远端"),
-    unknown: t("Unknown", "未知"),
+    unknown: undefined,
   }[status.durability] ?? status.durability
   return <>
     <Details value={{
@@ -154,9 +154,10 @@ export function BackupRestoreResult({ item }: { item: Operation }) {
   if (item.kind !== "machine_disk_backup" || !Array.isArray(writers)) return null
   return <>
     <p>{writers.length} {t("restored disk writers", "个磁盘写入端已恢复")}</p>
-    <div className="rows">{writers.map(writer => <div className="row" key={writer.device_id}>
-      <strong>{writer.device_id}</strong><span>{writer.role}</span><code>{writer.generation_id}</code>
-      {writer.writable_head_id && <code>{writer.writable_head_id}</code>}
-    </div>)}</div>
+    <details className="disclosure"><summary>{t("Technical details", "技术详情")}</summary><div className="rows">{writers.map(writer => <div className="row" key={writer.device_id}>
+      <strong>{label(writer.role)}</strong><CopyValue value={writer.device_id} caption={t("Copy device ID", "复制设备标识")} />
+      <CopyValue value={writer.generation_id} caption={t("Copy generation", "复制磁盘代次")} />
+      {writer.writable_head_id && <CopyValue value={writer.writable_head_id} caption={t("Copy writable head", "复制写入端标识")} />}
+    </div>)}</div></details>
   </>
 }

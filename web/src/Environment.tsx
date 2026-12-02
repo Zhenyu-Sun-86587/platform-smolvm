@@ -5,7 +5,7 @@ import type { Machine } from "../../sdk/typescript/src/index"
 import { api } from "./api"
 import { Callout, Section, State, segment, str, useRemote } from "./common"
 import type { Actions } from "./main"
-import { Button, PageHeader, Skeleton } from "./ui"
+import { Button, EmptyState, PageHeader, Skeleton } from "./ui"
 
 type Scope = "global" | "unattached"
 type Kind = "env" | "secret"
@@ -102,7 +102,9 @@ export function EnvironmentPage({ actions, revision, machines }: { actions: Acti
     <Callout error={catalog.error} />
     {delivery === "pending" && <p role="status">{t("The catalog change was saved. Worker delivery is pending.", "配置已保存，等待分发到工作节点。")}</p>}
     {catalog.data && <Section title={t(`Catalog · revision ${catalog.data.revision}`, `配置目录 · 版本 ${catalog.data.revision}`)}>
-      {!catalog.data.items.length && <p>{t("No variables or secrets.", "暂无变量或密钥。")}</p>}
+      {!catalog.data.items.length && <EmptyState icon={<LockKeyhole size={17} />}
+        title={t("No variables or secrets yet", "暂无变量或密钥")}
+        description={t("Add a variable or secret to share it with your machines.", "添加变量或密钥后，即可在机器上使用。")} />}
       <div className="rows">{catalog.data.items.map(entry => <div className="row" key={identity(entry)}>
         <strong>{entry.name}</strong><span>{entry.kind === "secret" ? t("Secret", "密钥") : t("Variable", "变量")} · {scopeLabel(entry.scope)}</span>
         {entry.kind === "env" && <code>{entry.value}</code>}

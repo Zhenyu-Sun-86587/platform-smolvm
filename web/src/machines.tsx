@@ -1,3 +1,4 @@
+import { friendlyText } from "./display"
 import { t } from "./i18n"
 import { useState } from "react"
 import type { ReactNode } from "react"
@@ -62,7 +63,7 @@ function CurrentUsage({ machine, revision }: { machine: Machine; revision: numbe
   const observedAt = sample?.observed_at && time(sample.observed_at)
   if (sample?.scope !== "machine" || !running || availability === "unavailable" || availability === "unknown") {
     if (!fixtureScene) return null
-    return <span className={styles.usage} title={metric.error instanceof Error ? metric.error.message : undefined}>{t("Metrics unavailable", "暂无指标")}</span>
+    return <span className={styles.usage} title={metric.error instanceof Error ? friendlyText(metric.error.message) : undefined}>{t("Metrics unavailable", "暂无指标")}</span>
   }
   if (availability === "stale") return <span className={styles.usage} title={observedAt}>{t("Metrics stale", "指标已过期")}</span>
   const measurements = [[sample.memory_mb, t("MEM", "内存")], [sample.disk_used_mb, t("DSK", "磁盘")]] as const
@@ -80,7 +81,6 @@ function MachineCard({ machine, actions, revision }: { machine: Machine; actions
   const pressure = machinePressureNotice(machine)
   const region = fixtureScene ? referenceRegion(machine) : undefined
   const health = machine.health?.guest_management ?? machine.guest_management_status
-  const runtime = [machine.binding?.worker_id, machine.binding?.runtime_instance_id].filter(Boolean).join(" · ")
   const href = "#/machines/" + segment(machine.machine_id)
   const lineage = fixtureScene && machine.machine_id === "fixture-fork" ? t("Forked from atlas-dev", "派生自 atlas-dev") : undefined
   return <article className={styles.machineCard} data-power={state} data-fixture={Boolean(fixtureScene)}>
@@ -95,13 +95,13 @@ function MachineCard({ machine, actions, revision }: { machine: Machine; actions
       {region && <span className={styles.tag}>{region}</span>}
       {fixtureScene && <span className={styles.tag}>{t("Mine", "我的")}</span>}
       {!fixtureScene && machine.boot_mode && <span className={styles.tag}>{machine.boot_mode === "system" ? t("System VM", "系统虚拟机") : "OCI"}</span>}
-      <span className={styles.powerBadge}>{label(state)}</span>
-      {pressure && <span className={`state ${pressure.tone}`} title={pressure.detail}><i aria-hidden="true" />{pressure.badge}</span>}
+      {state !== "unknown" && <span className={styles.powerBadge}>{label(state)}</span>}
+      {pressure && <span className={`state ${pressure.tone}`} title={friendlyText(pressure.detail)}><i aria-hidden="true" />{pressure.badge}</span>}
     </div>
-    <div className={styles.machineContext} title={pressure?.detail ?? machine.blocked_reasons?.join(", ")}>
-      {pressure ? <><Server size={13} />{pressure.detail}</>
+    <div className={styles.machineContext} title={friendlyText(pressure?.detail ?? machine.blocked_reasons?.join(", "))}>
+      {pressure ? <><Server size={13} />{friendlyText(pressure.detail)}</>
         : lineage ? <><GitFork size={13} />{lineage}</> : fixtureScene ? <><Server size={13} />{t("Standalone", "独立机器")}</> :
-        <><Server size={13} />{health ? t(`Guest ${label(health).toLowerCase()}`, `虚拟机${label(health)}`) : t("Guest health unknown", "虚拟机状态未知")}{runtime && <small>{runtime}</small>}</>}
+        <><Server size={13} />{health && health !== "unknown" ? t(`Guest ${label(health).toLowerCase()}`, `客户机 ${label(health)}`) : t("Guest machine", "客户机")}</>}
     </div>
     <div className={styles.machineUsage}>
       {fixtureScene && <span className={styles.cpuPlaceholder} aria-label={t("CPU utilization unavailable", "暂无 CPU 使用率")}>CPU <span aria-hidden="true" /></span>}
@@ -191,7 +191,7 @@ export function MachineList({ rows: allRows, error: listError, actions, revision
           items={[{ value: "all", label: t("All statuses", "所有状态") }, ...states.map(value => ({ value, label: label(value) }))]} />
         {runtimes.length > 1 && !demo && <FilterMenu name={t("Filter by runtime", "按运行时筛选")} icon={<Server size={15} />} value={runtime} open={filter === "runtime"}
           onOpenChange={selectFilter("runtime")} onChange={apply(setRuntime)}
-          items={[{ value: "all", label: t("All runtimes", "所有运行时") }, ...runtimes.map(value => ({ value, label: value }))]} />}
+          items={[{ value: "all", label: t("All runtimes", "所有运行时") }, ...runtimes.map((value, index) => ({ value, label: t(`Runtime ${index + 1}`, `运行时 ${index + 1}`) }))]} />}
         {demo && <FilterMenu name={t("Filter by region", "按地区筛选")} icon={<MapPin size={15} />} items={regions()}
           value={region} open={filter === "region"} onOpenChange={selectFilter("region")} onChange={apply(setRegion)} />}
         <button type="button" className={styles.filterButton} aria-label={t("Search machines", "搜索机器")} title={t("Search machines", "搜索机器")}
@@ -201,8 +201,8 @@ export function MachineList({ rows: allRows, error: listError, actions, revision
     </div>
     {!demo && <MachineLabelFilter selectors={selectors} onChange={values => { setSelectors(values); setPage(0) }} />}
     {filter === "search" && <form className={styles.search} onSubmit={event => { event.preventDefault(); setFilter(null) }}>
-      <Search size={15} /><input value={search} placeholder={t("Search by name, ID, or template", "按名称、ID 或模板搜索")}
-        aria-label={t("Search by name, ID, or template", "按名称、ID 或模板搜索")} autoFocus onChange={event => apply(setSearch)(event.target.value)}
+      <Search size={15} /><input value={search} placeholder={t("Search by name or template", "按名称或模板搜索")}
+        aria-label={t("Search by name or template", "按名称或模板搜索")} autoFocus onChange={event => apply(setSearch)(event.target.value)}
         onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setFilter(null) } }} />
       <button type="button" aria-label={t("Clear search", "清除搜索")} onClick={() => apply(setSearch)("")}><X size={14} /></button>
     </form>}
@@ -295,7 +295,7 @@ export function Dashboard({ rows, error, actions, revision, defaultBoot, create,
         <header><h2>{t("Recent operations", "最近操作")}</h2><a href="#/operations">{t("View all", "查看全部")} <ArrowUpRight size={13} /></a></header>
         <Callout error={ops.error} />
         {ops.data?.items.map(item => <a className={dashboard.operation} key={item.operation_id} href={`#/operations/${segment(item.operation_id)}`}>
-          <span>{operationAction(item.kind)}<small title={item.machine_id ?? item.source_machine_id}>{operationTarget(rows, item.machine_id ?? item.source_machine_id)}</small></span>
+          <span>{operationAction(item.kind)}<small>{operationTarget(rows, item.machine_id ?? item.source_machine_id)}</small></span>
           <StatusBadge value={item.state} />
         </a>)}
         {ops.data?.items.length === 0 && <p>{t("No operations yet.", "暂无操作记录。")}</p>}

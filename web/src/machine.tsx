@@ -1,3 +1,4 @@
+import { Capabilities } from "./features/settings/Capabilities"
 import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import type { Machine, MachineNetwork, MachineResourceStatus, Page, ResourcePatch, RunningLease, Service, Task } from "../../sdk/typescript/src/index"
 import type { SnapshotRecord } from "../../sdk/typescript/src/snapshot-versions"
@@ -28,7 +29,10 @@ import { hasManagedSSH, hasVerifiedSSHHostKey, powerDialog, WorkspaceActions } f
 import { Branches } from "./branches"
 import { SnapshotTransferStatus } from "./features/catalog/SnapshotTransferStatus"
 import { MachineSpecPanel } from "./features/machine-spec/MachineSpecPanel"
-import { rememberManagedSnapshot } from "./features/operations/OperationResults"
+import { friendlyText, hasOpaqueID, machineCLIArg } from "./display"
+import { guestWorkspace } from "./guest-workspace"
+import { guestWorkspaceCommand } from "./interactive-shell"
+import { operationTarget, rememberManagedSnapshot } from "./features/operations/OperationResults"
 const Terminal = lazy(() => import("./Terminal"))
 const Desktop = lazy(() => import("./Desktop"))
 
@@ -40,19 +44,23 @@ const primaryTabs = [
 ]
 const secondaryTabs = ["spec", "tasks", "automations", "agents", "backups", "migration"]
 const aliases: Record<string, string> = { services: "networking", snapshots: "checkpoints", branches: "forks", activity: "settings" }
-const featureKeys = ["live_fork", "independent_clone", "clean_checkpoint", "active_recovery", "persistent_task", "automatic_idle"]
 const commandFields = () => [
   { name: "command", label: t("Command", "命令"), type: "textarea" as const, required: true },
-  { name: "cwd", label: t("Guest working directory", "客户机工作目录"), value: "/workspace" },
-  { name: "user", label: t("Guest user", "客户机用户"), value: "root" }
+  { name: "cwd", label: t("Guest working directory", "客户机工作目录"), value: guestWorkspace },
+  { name: "user", label: t("Guest user", "客户机用户"), value: "sandbox" }
 ]
-const command = (form: FormData) => ({ argv: ["/bin/sh", "-c", str(form, "command")], cwd: str(form, "cwd"), user: str(form, "user") })
+function command(form: FormData) {
+  const argv = ["/bin/sh", "-c", str(form, "command")]
+  const cwd = str(form, "cwd") || undefined
+  const user = str(form, "user") || undefined
+  return cwd === guestWorkspace && user === "sandbox" ? guestWorkspaceCommand(argv) : { argv, cwd, user }
+}
 const taskID = (value: Task) => value.task_id ?? value.id ?? ""
 
 export function capabilityReason(machine: Machine | undefined, feature: string) {
   const capability = machine?.capabilities?.[feature]
   if (capability?.supported !== false) return undefined
-  return capability.message ?? capability.reason_code ?? t("This machine does not currently support the action.", "这台机器当前不支持此操作。")
+  return friendlyText(capability.message ?? capability.reason_code) || t("This machine does not currently support the action.", "这台机器当前不支持此操作。")
 }
 
 function FeatureStatus({ reason }: { reason?: string }) {
@@ -78,15 +86,14 @@ export function MachineView({ tab, detailId, openWeb, savedFiles, ...context }: 
         <div className={styles.headline}>
           <h1>{machine.name}</h1>
           <button type="button" className={styles.rename} aria-label={t("Rename machine", "重命名机器")} title={t("Rename machine", "重命名机器")} onClick={() => renameMachine(machine, actions)}><Pencil size={13} /></button>
-          <State value={machinePowerState(machine)} />
-          {pressure && <span className={`state ${pressure.tone}`} title={pressure.detail}><i aria-hidden="true" />{pressure.badge}</span>}
+          {machinePowerState(machine) !== "unknown" && <State value={machinePowerState(machine)} />}
+          {pressure && <span className={`state ${pressure.tone}`} title={friendlyText(pressure.detail)}><i aria-hidden="true" />{pressure.badge}</span>}
         </div>
         <div className={styles.machineMeta}>
           {resources?.cpu_count != null && <span>{resources.cpu_count} vCPU</span>}
           {resources?.memory_mib != null && <span>{resources.memory_mib / 1024} GiB</span>}
           {resources?.storage_gib != null && <span>{resources.storage_gib} GiB</span>}
-          <code title={machine.machine_id}>{machine.machine_id}</code>
-          <span className={styles.guest}>{t("Guest", "客户机")}{" "}<State value={guest ?? "unknown"} /></span>
+          {guest && guest !== "unknown" && <span className={styles.guest}>{t("Guest", "客户机")}{" "}<State value={guest} /></span>}
         </div>
       </div>
       <WorkspaceActions key={machine.machine_id} machine={machine} actions={actions} surface="detail"
@@ -96,7 +103,7 @@ export function MachineView({ tab, detailId, openWeb, savedFiles, ...context }: 
     </header>
     {pressure && <div className="callout" role="status">
       <strong>{pressure.badge}</strong>
-      <span>{pressure.detail}</span>
+      <span>{friendlyText(pressure.detail)}</span>
       <Button size="sm" variant="outline" onClick={() => powerDialog(machine, actions, pressure.action)}>
         {pressure.action === "wake" ? t("Wake machine", "唤醒机器") : t("Start machine", "启动机器")}
       </Button>
@@ -115,7 +122,7 @@ export function MachineView({ tab, detailId, openWeb, savedFiles, ...context }: 
         </DropdownMenuContent>
       </DropdownMenu>
     </nav>
-    {machine.blocked_reasons?.length ? <div className="blockers">{machine.blocked_reasons.map(reason => <span key={reason}>{label(reason)}</span>)}</div> : null}
+    {machine.blocked_reasons?.length ? <div className="blockers">{machine.blocked_reasons.map(reason => <span key={reason}>{friendlyText(label(reason))}</span>)}</div> : null}
     <div className={styles.content} key={machine.machine_id}>
       {selected === "desktop" && (machine.desktop_profile === "software-vnc-v1" || machine.desktop_profile === "computer-use-v1") ? <Suspense fallback={<p role="status">{t("Loading desktop…", "正在加载桌面…")}</p>}><Desktop machine={machine} revision={context.revision} embedded /></Suspense>
         : selected === "terminal" ? <Execs {...context} initialExec={detailId} />
@@ -146,8 +153,8 @@ export function MachineView({ tab, detailId, openWeb, savedFiles, ...context }: 
         : selected === "agents" ? <WorkspaceGuide label={t("Coding agents", "编程智能体")} title={t("Agent sessions", "智能体会话")}
           description={t("Agent session history is unavailable. Run a command in the guest and follow its output with persistent tasks.", "暂时无法查看智能体会话记录。你可以在客户机中运行命令，在持久任务中查看输出。")}
           actions={<a className={styles.documentButton} href={base + "/automations"}>{t("View persistent tasks", "查看持久任务")}</a>}
-          commands={[t("# List persistent tasks", "# 列出持久任务"), "sandboxctl tasks list " + machine.machine_id,
-            "", t("# Run a short Guest command", "# 运行客户机命令"), (machine.boot_mode === "system" ? "sandboxctl exec --cwd / --follow " : "sandboxctl exec ") + machine.machine_id + " -- /usr/bin/id"]} />
+          commands={[t("# List persistent tasks", "# 列出持久任务"), "sandboxctl tasks list " + machineCLIArg(machine.name),
+            "", t("# Run a short Guest command", "# 运行客户机命令"), (machine.boot_mode === "system" ? `sandboxctl exec --cwd ${guestWorkspace} --follow ` : "sandboxctl exec ") + machineCLIArg(machine.name) + " -- /usr/bin/id"]} />
         : selected === "settings" ? <div className={styles.settings}><PowerSettings machine={machine} actions={actions} /><MachineConfiguration {...context} /><Activity {...context} /></div>
         : <Overview {...context} />}
     </div>
@@ -224,13 +231,18 @@ function ManagedResources({ machine, actions, revision }: Context) {
       {data ? compute?.pending?.operation_id ? t("The resource change is pending.", "正在等待资源调整生效。") : t("Live allocation has not been observed.", "暂无实时资源分配数据。")
         : t("Reading live allocation…", "正在读取资源分配…")}
     </p>}
-    {data && (seen || quota || compute?.pending) && <Details value={{
-      profile: compute?.profile, online_vCPUs: seen?.online_cpus, allocated_vCPU_slots: seen?.cpus?.created,
-      allocated_memory_MiB: memory, balloon_target_MiB: seen?.balloon?.target_mib, balloon_actual_MiB: seen?.balloon?.actual_mib,
+    {data && (seen || quota) && <Details value={{
+      online_vCPUs: seen?.online_cpus, allocated_memory_MiB: memory,
       effective_millicpus: quota ? quota.quota_usec === null ? t("Unlimited", "不限") : quota.quota_usec * 1000 / quota.period_usec : undefined,
-      full_state_capture: compute ? compute.capture_compatible ? t("Compatible", "兼容") : t("Unavailable for this profile", "当前配置不支持") : undefined,
-      pending_operation: compute?.pending?.operation_id
-    }}/>}
+    }} />}
+    {compute && <details className="disclosure"><summary>{t("Advanced runtime", "高级运行参数")}</summary>
+      <Details value={{
+        profile: compute.profile, allocated_vCPU_slots: seen?.cpus?.created,
+        balloon_target_MiB: seen?.balloon?.target_mib, balloon_actual_MiB: seen?.balloon?.actual_mib,
+        full_state_capture: compute.capture_compatible ? t("Compatible", "兼容") : t("Unavailable for this profile", "当前配置不支持"),
+      }} />
+      {compute.pending?.operation_id && <a href={"#/operations/" + segment(compute.pending.operation_id)}>{t("View pending operation", "查看待处理操作")}</a>}
+    </details>}
   </Section>
 }
 
@@ -254,18 +266,18 @@ function Overview({ machine, actions, revision }: Context) {
         { Icon: MemoryStick, label: t("Memory", "内存"), value: resources?.memory_mib, unit: "MiB" },
         { Icon: HardDrive, label: t("Guest storage", "客户机存储"), value: resources?.storage_gib, unit: "GiB" },
         { Icon: Moon, label: t("Auto-hibernate", "自动休眠"), value: keepRunning ? t("Keep running", "保持运行") : hibernate, unit: !keepRunning && typeof hibernate === "number" ? "min" : "" },
-      ].map(({ Icon, label, value, unit }) => <div className={styles.spec} key={label}>
-        <span><Icon size={16} />{label}</span><strong>{value ?? t("Unknown", "未知")} {unit && value != null && <small>{unit}</small>}</strong>
+      ].filter(item => item.value != null).map(({ Icon, label, value, unit }) => <div className={styles.spec} key={label}>
+        <span><Icon size={16} />{label}</span><strong>{value} {unit && <small>{unit}</small>}</strong>
       </div>)}</div>
     </section>
     {bundleBound(machine) && <ManagedResources machine={machine} actions={actions} revision={revision} />}
     <Section title={t("Health", "健康状况")}>
       <Details value={{
-        VM: label(machinePowerState(machine)),
-        guest_management: machine.health?.guest_management ?? machine.guest_management_status ?? t("Unknown", "未知"),
-        workload: machine.health?.workload ?? t("Unknown", "未知"), workload_error: machine.health?.workload_error?.message,
-        network_identity: machine.health?.network_identity ?? t("Unknown", "未知"), services: machine.health?.services ?? t("Unknown", "未知"),
-        last_user_activity: time(machine.last_user_activity_at),
+        VM: machinePowerState(machine) === "unknown" ? undefined : label(machinePowerState(machine)),
+        guest_management: machine.health?.guest_management ?? machine.guest_management_status,
+        workload: machine.health?.workload, workload_error: machine.health?.workload_error?.message,
+        network_identity: machine.health?.network_identity, services: machine.health?.services,
+        last_user_activity: machine.last_user_activity_at && time(machine.last_user_activity_at),
       }} />
       {machine.operation_id && <div className="panel-footer"><a href={"#/operations/" + segment(machine.operation_id)}>{t("View current operation", "查看当前操作")}</a></div>}
     </Section>
@@ -292,7 +304,7 @@ function PowerSettings({ machine, actions }: Pick<Context, "machine" | "actions"
     {actionsForPower.length ? <div className={styles.powerOptions}>{actionsForPower.map(item => <div className={styles.powerOption} key={item.kind}>
       <div><strong>{item.title}</strong><p>{item.reason ?? item.description}</p></div>
       <Button size="sm" variant="outline" disabled={Boolean(item.reason)} onClick={() => powerDialog(machine, actions, item.kind)}>{item.title}</Button>
-    </div>)}</div> : <p className={styles.note}>{t("Power actions are unavailable while the machine state is unknown.", "机器状态未知，暂时无法执行电源操作。")}</p>}
+    </div>)}</div> : <p className={styles.note}>{t("Power actions will be available once the machine reports its state.", "等待机器上报状态后即可执行电源操作。")}</p>}
     <div className={styles.deleteRow}>
       <p>{t("Permanently remove this machine and its runtime binding.", "永久删除此机器及其运行时绑定。")}</p>
       <Button size="sm" variant="destructive" onClick={() => powerDialog(machine, actions, "delete")}>{t("Delete machine", "删除机器")}</Button>
@@ -347,18 +359,9 @@ function MachineConfiguration({ machine, actions }: Context) {
         ...(machine.memory_fork_profile ? { [t("Configured RAM profile", "内存配置")]: memoryForkProfileLabel(machine.memory_fork_profile) } : {}),
       }} />
       </details>
-      {machine.operation_id && <div className="panel-footer"><a href={"#/operations/" + segment(machine.operation_id)}>{t("Operation", "操作")}{" "}{machine.operation_id}</a></div>}
+      {machine.operation_id && <div className="panel-footer"><a href={"#/operations/" + segment(machine.operation_id)}>{t("View current operation", "查看当前操作")}</a></div>}
     </Section>
-    <Section title={t("Capabilities", "支持的能力")}>
-      <div className="rows">{[...new Set([...featureKeys, ...Object.keys(machine.capabilities ?? {})])].map(key => {
-        const capability = machine.capabilities?.[key]
-        return <div className="row" key={key}>
-          <strong title={capability?.verified_profile}>{label(key)}</strong>
-          <State value={capability?.status ?? (capability ? capability.supported ? "enabled" : "unavailable" : "verification_pending")} />
-          <span className="muted">{capability?.message ?? capability?.reason_code ?? ""}</span>
-        </div>
-      })}</div>
-    </Section>
+    <Capabilities values={machine.capabilities} />
     </details>
   </>
 }
@@ -368,14 +371,12 @@ type Exec = { exec_id: string; state?: string; revision?: number; exit_code?: nu
 type ExecResult = Exec & { output?: { stream: string; data: string }[]; next?: number; gap?: unknown; error?: string }
 function Execs({ machine, actions, revision, initialExec }: Context & { initialExec?: string }) {
   const path = machinePath(machine.machine_id) + "/execs"
-  const execFields = commandFields().map(field => field.name === "cwd" && machine.boot_mode === "system" && bundleBound(machine)
-    ? { ...field, value: "/" } : field)
   const sessions = useRemote<Page<Exec>>(path, revision)
   const [current, setCurrent] = useState(initialExec)
   useEffect(() => setCurrent(initialExec), [initialExec])
   const [result, setResult] = useState<ExecResult>()
   const run = () => actions.dialog({
-    title: t("Run command", "运行命令"), fields: [...execFields, { name: "wait_seconds", label: t("Wait (seconds)", "等待时长（秒）"), type: "number", value: 5, min: 0 }],
+    title: t("Run command", "运行命令"), fields: [...commandFields(), { name: "wait_seconds", label: t("Wait (seconds)", "等待时长（秒）"), type: "number", value: 5, min: 0 }],
     act: async form => setResult(await actions.mutate<ExecResult>(machinePath(machine.machine_id) + "/exec", {
       ...command(form), wait_seconds: num(form, "wait_seconds")
     }, { revision: machine.revision }))
@@ -384,10 +385,9 @@ function Execs({ machine, actions, revision, initialExec }: Context & { initialE
     <Section title={t("Native sessions", "终端会话")} actions={<><button onClick={run}>{t("Run command", "运行命令")}</button><Button size="sm" onClick={() => { location.hash = terminalHref(machine.machine_id) }}>{t("Open terminal", "打开终端")}</Button></>}>
       <Callout error={sessions.error} />
       {(sessions.data?.items ?? []).length === 0 ? <p className="empty">{sessions.error ? "" : sessions.data ? t("No sessions yet.", "暂无会话。") : t("Loading sessions…", "正在加载会话…")}</p> : <div className="rows">
-        {sessions.data?.items.map(exec => <div className="row" key={exec.exec_id}>
-          <code>{exec.exec_id}</code><State value={exec.state} /><span>{exec.exit_code == null ? "" : t(`Exit ${exec.exit_code}`, `退出码 ${exec.exit_code}`)}</span>
-          <span>{t("Local bridge source", "本地桥接来源")}{" "}{exec.source_device_id ? <code>{exec.source_device_id}</code> :
-            exec.source_binding === "unbound" ? t("Unbound", "未绑定") : t("Unknown", "未知")}</span>
+        {sessions.data?.items.map((exec, index) => <div className="row" key={exec.exec_id}>
+          <strong>{t("Session", "会话")} {index + 1}</strong><State value={exec.state} /><span>{exec.exit_code == null ? "" : t(`Exit ${exec.exit_code}`, `退出码 ${exec.exit_code}`)}</span>
+          {exec.source_device_id && <span>{t("Paired device", "已配对设备")}</span>}
           <a href={terminalHref(machine.machine_id, exec.exec_id)}>{t("Attach", "连接")}</a>
           <button className="quiet-danger" onClick={() => actions.dialog({
             title: t("Terminate session", "终止会话"), destructive: true,
@@ -401,7 +401,7 @@ function Execs({ machine, actions, revision, initialExec }: Context & { initialE
       location.hash = machineHref(machine.machine_id, "terminal")
     }}>{t("Disconnect", "断开连接")}</button>}><Suspense fallback={<p className="empty">{t("Loading terminal…", "正在加载终端…")}</p>}><Terminal key={current} execId={current} machine={machine} actions={actions} embedded /></Suspense></Section>}
     {result && <Section title={t("Command response", "命令结果")}>
-      <Details value={{ exec: result.exec_id, state: result.state, exit_code: result.exit_code, local_bridge_source: result.source_device_id ?? result.source_binding ?? "unknown", output_cursor: result.next, output_gap: result.gap, error: result.error }} />
+      <Details value={{ state: result.state, exit_code: result.exit_code, output_cursor: result.next, output_gap: result.gap, error: result.error }} />
       <pre className="record">{result.output?.map(entry => {
         const bytes = Uint8Array.from(atob(entry.data), char => char.charCodeAt(0))
         return new TextDecoder().decode(bytes)
@@ -430,8 +430,8 @@ export function Tasks({ machine, actions, revision, initialTask }: Context & {in
       {machine.task_metadata_status === "unavailable" && <p className="empty">{t("The Guest task index is unavailable.", "暂时无法读取客户机任务索引。")}</p>}
       {machine.task_metadata_status === "stale" && <p className="empty">{t("Showing the last recorded task index.", "当前显示上次记录的任务索引。")}</p>}
       <Callout error={history.error} />
-      {history.items?.length ? <div className="rows">{history.items.map(item => <div className="row" key={taskID(item)}>
-        <button className="text-button" onClick={() => setSelected(taskID(item))}>{taskID(item)}</button>
+      {history.items?.length ? <div className="rows">{history.items.map((item, index) => <div className="row" key={taskID(item)}>
+        <button className="text-button" onClick={() => setSelected(taskID(item))}>{t("Task", "任务")} {index + 1}</button>
         <State value={item.state} /><span>{item.exit_code == null ? "" : t(`Exit ${item.exit_code}`, `退出码 ${item.exit_code}`)}</span><span className="muted">{time(item.observed_at)}</span>
         {["accepted", "starting", "running", "cancelling"].includes(item.state) && <button onClick={() => actions.dialog({
           title: t("Cancel task", "取消任务"), destructive: true, fields: [{ name: "grace_seconds", label: t("Grace period (seconds)", "宽限时间（秒）"), type: "number", min: 0, value: 5 }],
@@ -442,7 +442,7 @@ export function Tasks({ machine, actions, revision, initialTask }: Context & {in
     {selected && <Section title={t("Task output", "任务输出")} actions={<select aria-label={t("Output stream", "输出流")} value={stream} onChange={event => setStream(event.target.value)}>
       <option value="stdout">stdout</option><option value="stderr">stderr</option>
     </select>}><Callout error={detail.error} />
-      {detail.data && <Details value={{ task: taskID(detail.data), state: detail.data.state, exit_code: detail.data.exit_code, origin_task: detail.data.origin_task_id, origin_machine: detail.data.origin_machine_id, observed: time(detail.data.observed_at) }} />}
+      {detail.data && <Details value={{ state: detail.data.state, exit_code: detail.data.exit_code, observed: time(detail.data.observed_at) }} />}
       <TaskOutput key={selected + stream} id={selected} stream={stream} />
     </Section>}
   </>
@@ -531,9 +531,9 @@ export function Services({ machine, actions, revision, openWeb }: Context & { op
       <h2 className={styles.sectionTitle}>{t("Networks", "网络")}</h2>
       <Callout error={network.error} />
       {machine.network ? <>
-        <p>{accessMode ? t(accessMode) : t("Private network", "私有网络")} · <code>{machine.network.network_id}</code></p>
+        <p>{accessMode ? t(accessMode) : t("Private network", "私有网络")}</p>
         <p>{network.data?.private_ipv4 || network.data?.guest_ipv4
-          ? <>{t("Address", "地址")}{" "}<code>{network.data.private_ipv4 ?? network.data.guest_ipv4}</code>{network.data.dns_name && <> · <code>{network.data.dns_name}</code></>}</>
+          ? <>{t("Address", "地址")}{" "}<code>{network.data.private_ipv4 ?? network.data.guest_ipv4}</code>{network.data.dns_name && !hasOpaqueID(network.data.dns_name) && <> · <code>{network.data.dns_name}</code></>}</>
           : network.data?.state ? label(network.data.state) : t("Private address has not been reported.", "尚未上报私有地址。")}</p>
       </> : <>
         <p>{t("No private network is attached to this machine.", "此机器未连接私有网络。")}</p>
@@ -546,7 +546,7 @@ export function Services({ machine, actions, revision, openWeb }: Context & { op
       </header>
       <p>{ssh ? <>{t("The published SSH service forwards to Guest port", "SSH 服务转发到客户机端口")}{" "}<code>{ssh.guest_port}</code>.</>
         : list.items ? t("No SSH service is published for this machine.", "此机器尚未发布 SSH 服务。") : t("Published SSH service information is unavailable.", "暂时无法读取 SSH 服务信息。")}</p>
-      {hasManagedSSH(machine) ? <p>{t("Connect through the Guest Agent with", "通过客户机代理连接：")}{" "}<code>sandboxctl ssh {machine.machine_id}</code>.</p>
+      {hasManagedSSH(machine) ? <p>{t("Connect through the Guest Agent with", "通过客户机代理连接：")}{" "}<code>sandboxctl ssh {machineCLIArg(machine.name, true)}</code>.</p>
         : ssh && <p>{t("Connect using your enrolled Guest SSH key.", "使用已登记的客户机 SSH 密钥连接。")}</p>}
     </section>
     <MachineWebAddress machine={machine} services={list.items} openWeb={openWeb} servicesError={list.error} actions={actions} revision={revision} />
@@ -562,12 +562,12 @@ export function Services({ machine, actions, revision, openWeb }: Context & { op
       const ssh = item.protocol === "ssh"
       const http = item.protocol === "http" || item.protocol === "https"
       const url = item.public_host && http ? `https://${item.public_host}${item.public_port ? ":" + item.public_port : ""}` : undefined
-      const connect = ssh ? `sandboxctl ${item.enabled !== false && hasVerifiedSSHHostKey(machine) ? "ssh --legacy" : "ssh-config"} ${machine.machine_id}` : url
+      const connect = ssh ? `sandboxctl ${item.enabled !== false && hasVerifiedSSHHostKey(machine) ? "ssh --legacy" : "ssh-config"} ${machineCLIArg(machine.name, item.enabled !== false && hasVerifiedSSHHostKey(machine))}` : url
         ? `curl -H "Authorization: Bearer \$SANDBOX_TOKEN" "${url}"`
         : `sandboxctl port-forward ${item.service_id} --local-port 8080`
       return <div className={styles.port} key={item.service_id}>
         <span className={styles.portIcon}><Globe2 size={16} /></span>
-        <div className={styles.portInfo}><div><strong>{item.public_host ?? item.name}</strong><code>{item.protocol}</code></div>
+        <div className={styles.portInfo}><div><strong>{item.public_host && !hasOpaqueID(item.public_host) ? item.public_host : item.name}</strong><code>{item.protocol}</code></div>
           <p>{item.name}{" "}{t("· Forwards to guest port", "· 转发到客户机端口")}{" "}{item.guest_port}</p>
           <ServiceStatus item={item} machine={machine} />
         </div>
@@ -722,6 +722,7 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
   }
   const rows = <div className="rows">{captures?.map(item => {
     const version = item.snapshot_version
+    const snapshotName = friendlyText(version?.name || item.label) || t("Checkpoint", "检查点")
     const remote = item.residency === "remote"
     const ready = item.state === "ready"
     const managedVerified = !item.managed_automations || typeof item.captured_automations === "number"
@@ -734,16 +735,16 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
     if (ready && !remote && version && !version.current) choices.push("Set current")
     return <div key={item.snapshot_id}>
       <div className="row snapshot-row"><span className="machine-icon"><Layers3 size={17}/></span>
-        <div><strong>{version?.name || item.label || item.snapshot_id}</strong>
+        <div><strong>{snapshotName}</strong>
           <small>{version ? `${version.version} · ${version.current ? t("Current", "当前") : label(version.publication)} · ` : ""}{time(item.created_at)}</small></div>
         <State value={remote ? "archived" : item.state}/>
         <span className="subtle">{vm ? t("VM checkpoint", "虚拟机检查点") : (item.purpose === "clone" ? t("Clean checkpoint", "干净检查点") : t("Recovery checkpoint", "恢复检查点")) + " · " + item.task_content}
-          {item.managed_automations && <small>{t("Managed Automation ·", "托管自动化 ·")}{" "}{managedVerified ? t(`${item.captured_automations} saved jobs`, `${item.captured_automations} 个已保存任务`) : t("Saved job count unavailable", "未知已保存的任务数量")}</small>}</span>
-        {!machine && item.source_machine_id && <a href={"#/machines/"+segment(item.source_machine_id)+"/snapshots"}>{machines?.find(m=>m.machine_id===item.source_machine_id)?.name??item.source_machine_id}</a>}
+          {item.managed_automations && <small>{t("Managed Automation ·", "托管自动化 ·")}{" "}{managedVerified ? t(`${item.captured_automations} saved jobs`, `${item.captured_automations} 个已保存任务`) : t("Saved job count unavailable", "暂无已保存任务数量")}</small>}</span>
+        {!machine && item.source_machine_id && <a href={"#/machines/"+segment(item.source_machine_id)+"/snapshots"}>{operationTarget(machines, item.source_machine_id)}</a>}
         <div className="actions">
           <Button variant="outline" size="sm" disabled={!ready || remote || !managedVerified || (!vm && item.task_content !== "clean")}
             title={t("Launch a new machine from this snapshot", "从此快照启动新机器")} onClick={() => modal("Restore", item)}>{t("New machine", "新建机器")}</Button>
-          {choices.length > 0 && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={t("Snapshot actions for ", "快照操作： ")+(version?.name || item.label || item.snapshot_id)}><Ellipsis/></Button></DropdownMenuTrigger>
+          {choices.length > 0 && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={t("Snapshot actions for ", "快照操作： ") + snapshotName}><Ellipsis/></Button></DropdownMenuTrigger>
             <DropdownMenuContent align="end">{choices.map(mode => <DropdownMenuItem key={mode} onSelect={() => modal(mode, item)}>{mode === "Rollback" ? t("Rollback in place", "原地回滚") : snapshotAction(mode)}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>}
         </div>
       </div>
@@ -761,13 +762,13 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
     const vm = bundleBound(machine)
     const blocked = vm ? vmBlock : cleanBlock && recoveryBlock
     const captureCommand = vm && fullStateBlock(machine, "state.checkpoint") === undefined
-      ? "sandboxctl snapshots capture-vm " + machine.machine_id
-      : "sandboxctl snapshots capture " + machine.machine_id + (vm ? " --capture-mode vm" : "")
+      ? "sandboxctl snapshots capture-vm " + machineCLIArg(machine.name)
+      : "sandboxctl snapshots capture " + machineCLIArg(machine.name) + (vm ? " --capture-mode vm" : "")
     return <WorkspaceGuide label={t("No checkpoints", "暂无检查点")} title={t("Save this machine’s state", "保存机器状态")}
       description={t("Capture the supported Guest state and restore it at a later point.", "保存当前支持的客户机状态，以便稍后恢复。")}
       actions={<Button disabled={Boolean(blocked)} title={blocked} onClick={() => captureMachine(machine, actions, vm)}>{t("Checkpoint", "创建检查点")}</Button>}
       commands={[t("# Save this machine's state", "# 保存机器状态"), captureCommand,
-        "", t("# List its checkpoints", "# 列出机器检查点"), "sandboxctl snapshots list " + machine.machine_id]} />
+        "", t("# List its checkpoints", "# 列出机器检查点"), "sandboxctl snapshots list " + machineCLIArg(machine.name)]} />
   }
   return <>
     <Section title={machine ? t("Checkpoints", "检查点") : t("Snapshot history", "快照历史")} actions={<>
@@ -799,13 +800,13 @@ function CaptureDetails({ item }: { item: SnapshotRecord }) {
   return <details className="disclosure">
     <summary>{t("Captured configuration", "已保存的配置")}</summary>
     <Details value={{
-      configuration: config?.status === "verified" ? t("Verified", "已验证") : t("Unknown · capture record unavailable", "未知 · 暂无捕获记录"),
-      source_revision: config?.source_machine_revision ?? t("Unknown", "未知"),
-      CPU: resources?.cpu_count ?? t("Unknown", "未知"), memory_MiB: resources?.memory_mib ?? t("Unknown", "未知"),
-      guest_storage_GiB: resources?.storage_gib ?? t("Unknown", "未知"), boot_mode: spec?.boot_mode ?? t("Unknown", "未知"),
-      template: spec?.template_id ?? config?.template_id ?? t("Unknown", "未知"),
-      RAM: summary?.ram ? label(summary.ram) : t("Unknown", "未知"), RAM_bytes: summary?.ram_bytes ?? t("Unknown", "未知"),
-      disks: summary?.disks ?? t("Unknown", "未知"), restore_policies: summary?.restore_policies?.map(label).join(", ") || t("Unknown", "未知"),
+      configuration: config?.status === "verified" ? t("Verified", "已验证") : t("No capture record", "暂无捕获记录"),
+      source_revision: config?.source_machine_revision,
+      CPU: resources?.cpu_count, memory_MiB: resources?.memory_mib,
+      guest_storage_GiB: resources?.storage_gib, boot_mode: spec?.boot_mode,
+      template: spec?.template_id ?? config?.template_id,
+      RAM: summary?.ram ? label(summary.ram) : undefined, RAM_bytes: summary?.ram_bytes,
+      disks: summary?.disks, restore_policies: summary?.restore_policies?.map(label).join(", "),
       source: config?.source, specification_digest: config?.spec_digest,
       manifest_digest: config?.manifest_digest, verified: summary?.verified_at ? time(summary.verified_at) : undefined,
       reason: config?.reason_code ?? summary?.reason_code,
@@ -830,7 +831,7 @@ function activityBlocker(blocker: string) {
   const parts = blocker.split(":")
   if (!parts.includes("unknown")) return blocker
   const source = parts.filter(part => part !== "unknown").join(" / ").replaceAll("_", " ")
-  return t(`Automatic sleep is blocked while ${source || "activity"} status is unknown.`, `${source || "活动"}状态未知，已暂停自动休眠。`)
+  return t(`Automatic sleep is waiting for a report from ${source || "activity monitoring"}.`, `自动休眠正在等待${source || "活动监测"}上报状态。`)
 }
 
 function Activity({ machine, actions, revision, policyOnly = false }: Context & { policyOnly?: boolean }) {
@@ -878,7 +879,7 @@ function Activity({ machine, actions, revision, policyOnly = false }: Context & 
           worker_power: policy.worker.power, execution_epoch: policy.worker.execution_epoch,
           collector_generation: policy.worker.collector_generation,
           activity: Object.fromEntries(Object.entries(policy.worker.collectors ?? {}).map(([key, value]) =>
-            [key, value.fresh === undefined ? t("Unknown", "未知") : value.fresh ? t("Current", "当前") : t("Stale", "已过时")])),
+            [key, value.fresh === undefined ? undefined : value.fresh ? t("Current", "当前") : t("Stale", "已过时")])),
           pressure_admission: policy.worker.pressure?.admission_throttled ? t("Throttled", "已限流") : undefined,
         }} />
       </details>}
@@ -908,7 +909,7 @@ function Activity({ machine, actions, revision, policyOnly = false }: Context & 
       <Callout error={leases.error} />
       {newLease && <Details value={newLease} />}
       <div className="rows">{leases.items?.map(lease => <div className="row" key={lease.lease_id}>
-        <code>{lease.lease_id}</code><State value={lease.state === "released" && lease.release_reason === "expired" ? "expired" : lease.state} /><span>{lease.reason}</span><span>{time(lease.expires_at)}</span><small>{leaseDescription(lease)}</small>
+        <strong>{t("Keep-running lease", "保活租约")}</strong><State value={lease.state === "released" && lease.release_reason === "expired" ? "expired" : lease.state} /><span>{lease.reason}</span><span>{time(lease.expires_at)}</span><small>{leaseDescription(lease)}</small>
         <button disabled={lease.state === "released"} onClick={() => changeLease(lease, false)}>{t("Renew", "续订")}</button><button disabled={lease.state === "released"} onClick={() => changeLease(lease, true)}>{t("Release", "释放")}</button>
       </div>)}</div>
     </Section>}

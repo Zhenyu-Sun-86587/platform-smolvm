@@ -1,9 +1,11 @@
+import { friendlyText } from "./display"
 import { t } from "./i18n"
 import { Activity, ArrowUpRight, ListChecks, RefreshCw, Search, ZoomIn, ZoomOut } from "lucide-react"
 import { useEffect, useState } from "react"
 import type { Machine } from "../../sdk/typescript/src/index"
 import { api, segment, useCollection } from "./api"
-import { Callout, label, Section, time, useRemote } from "./common"
+import { Callout, label, Records, Section, time, useRemote } from "./common"
+import { CommandPreview } from "./features/catalog/CommandPreview"
 import { machineHref } from "./routes"
 import { Button, EmptyState, PageHeader, Skeleton } from "./ui"
 import styles from "./automations.module.css"
@@ -126,7 +128,7 @@ function AutomationJobs({ machines, revision, machineId, selectedId }: {
           {descriptions[job.id]?.summary && <span>{descriptions[job.id].summary}</span>}
           <code>{job.entry_path}</code>
           <span className="muted">
-            {!machineId && <>{machineNames.get(job.machine_id) ?? job.machine_id} · </>}
+            {!machineId && <>{machineNames.get(job.machine_id) ?? t("Deleted machine", "已删除机器")} · </>}
             {job.last_run_at ? <>{t("Last run", "上次运行")} {time(job.last_run_at)}</> : t("No recorded execution", "暂无运行记录")}
           </span>
         </button>)}
@@ -185,7 +187,7 @@ function AutomationDetail({ job, machineId, name, revision, refresh }: {
         {tabs.map(([value, zh]) => <Button key={value} size="sm" variant={value === tab ? "secondary" : "ghost"}
           aria-pressed={value === tab} onClick={() => setTab(value)}>{t(value, zh)}</Button>)}
       </div>
-      {job.error && <div role="alert" className="callout"><strong>{job.error_code || t("Job error", "任务错误")}</strong><span>{job.error}</span></div>}
+      {job.error && <div role="alert" className="callout"><strong>{job.error_code || t("Job error", "任务错误")}</strong><span>{friendlyText(job.error)}</span></div>}
       <Callout error={remote.error} />
       {current?.truncated && <p className="muted" role="status">{t("Description input was truncated.", "用于生成说明的内容已截断。")}</p>}
       {current?.state === "pending" && <p className="muted" role="status">{t("Generating a description for this source revision…", "正在为当前代码版本生成说明…")}</p>}
@@ -197,7 +199,7 @@ function AutomationDetail({ job, machineId, name, revision, refresh }: {
         {doc?.overview && <p>{doc.overview}</p>}
         <div className={styles.metadata}>
           <span>{t("Last execution", "上次执行")} {time(job.last_run_at)}</span>
-          <span>{t("Local bridge source", "本地桥接来源")} {job.source_binding === "unverified" ? t("Unverified", "未验证") : job.source_device_id ? <code>{job.source_device_id}</code> : t("Unbound", "未绑定")}</span>
+          <span>{t("Local bridge source", "本地桥接来源")} {job.source_binding === "unverified" ? t("Unverified", "未验证") : job.source_device_id ? t("Connected device", "已连接设备") : t("Unbound", "未绑定")}</span>
         </div>
         {renaming ? <form className={styles.rename} onSubmit={event => { event.preventDefault(); void saveName() }}>
           <label htmlFor="automation-display-name">{t("Display name", "显示名称")}</label>
@@ -229,10 +231,10 @@ function Manifest({ registrations }: { registrations?: Registration[] }) {
     <ul className={styles.list}>
       {registrations?.map((registration, index) => <li key={registration.id || index}>
         <strong>{registration.kind === "schedule" ? t("Schedule", "定时计划") : t("Event", "事件")}</strong>
-        <code>{registration.spec || registration.slug || registration.id}</code>
+        {(registration.spec || registration.slug) && <code>{registration.spec || registration.slug}</code>}
         {registration.toolkit && <span>{registration.toolkit}{registration.alias && ` · ${registration.alias}`}</span>}
         {registration.next_at && <span>{t("Next", "下次执行")} {time(registration.next_at)}</span>}
-        {registration.config != null && <details><summary>{t("Configuration", "配置")}</summary><pre>{JSON.stringify(registration.config, null, 2)}</pre></details>}
+        {registration.config != null && <details><summary>{t("Configuration", "配置")}</summary><Records value={registration.config} /></details>}
       </li>)}
     </ul>
   </div>
@@ -250,11 +252,9 @@ function AutomationDeliveries({ id, revision }: { id: string; revision: number }
     <ul className={styles.list}>
       {deliveries.data?.items.map(delivery => <li key={delivery.id}>
         <strong>{label(delivery.state)}</strong>
-        {delivery.reason && <span>{delivery.reason}</span>}
-        <code>{delivery.event_id || delivery.id}</code>
+        {delivery.reason && <span>{friendlyText(delivery.reason)}</span>}
         <span>{t("Generation", "版本")} {delivery.generation}</span>
         {delivery.updated_at && <span>{time(delivery.updated_at)}</span>}
-        {delivery.provider_log_id && <span>{t("Provider log", "服务商日志")} <code>{delivery.provider_log_id}</code></span>}
       </li>)}
     </ul>
   </div>
@@ -280,7 +280,6 @@ function Bindings({ bindings }: { bindings?: Binding[] }) {
         <strong>{binding.toolkit}</strong>
         <span>{binding.alias || t("Default account", "默认账户")}</span>
         {binding.status && <span>{label(binding.status)}</span>}
-        {binding.connection_id && <code>{binding.connection_id}</code>}
         {url && <a href={url} target="_blank" rel="noreferrer">{t("Authorize", "授权")} <ArrowUpRight size={13} /></a>}
       </li>
     })}</ul>
@@ -294,7 +293,7 @@ function AutomationLogs({ job }: { job: Job }) {
   const [stream, setStream] = useState("stdout")
   return <div className={styles.subsection}>
     <h3>{t("Logs", "日志")}</h3>
-    <code>sandboxctl run logs {job.id} --follow</code>
+    <CommandPreview command={`sandboxctl run logs ${job.id} --follow`} displayCommand="sandboxctl run logs JOB --follow" />
     {job.task_id ? <>
       <label>{t("Stream", "日志流")} <select value={stream} onChange={event => setStream(event.target.value)}>
         <option value="stdout">stdout</option><option value="stderr">stderr</option>

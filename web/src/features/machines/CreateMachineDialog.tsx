@@ -1,4 +1,5 @@
 import { t } from "../../i18n"
+import { friendlyText, hasOpaqueID, runtimeOptionLabel } from "../../display"
 import { useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { CircleHelp, RefreshCw } from "lucide-react"
@@ -216,7 +217,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
         ? <p>{t("Launch path ·", "启动方式 ·")} <strong>{t("Instant start (warm pool)", "快速启动（预热池）")}</strong></p>
         : current.state === "succeeded" && start && system && <p>{t("Launch path · Cold boot", "启动方式 · 冷启动")}</p>}
       {machine.data?.memory_fork_profile && <p>{t("Memory engine ·", "内存引擎 ·")} {memoryForkProfileLabel(machine.data.memory_fork_profile)}</p>}
-      {current.error && <div role="alert"><p>{current.error.message ?? current.error.code}</p>{current.error.retry && <p>{t("Retry", "重试")} {label(current.error.retry)}</p>}</div>}
+      {current.error && <div role="alert"><p>{friendlyText(current.error.message ?? current.error.code)}</p>{current.error.retry && <p>{t("Retry", "重试")} {label(current.error.retry)}</p>}</div>}
       <Callout error={observation.error} /><Callout error={machine.error} />
       <div className={styles.createLinks}>
         <a href={"#/operations/" + segment(current.operation_id)}>{t("View operation", "查看操作")}</a>
@@ -275,7 +276,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
               {systemRuntimes.length > 0 && <label className={styles.field}><span>{t("Placement / Runtime", "调度与运行时")}</span>
                 <select aria-label={t("Runtime", "运行时")} value={automatic ? "" : runtime?.runtime_instance_id ?? ""} onChange={event => { setRuntimeID(event.target.value); setNetwork(""); setNetworkMode(""); setGrowth(false) }}>
                   {hasWorkers && <option value="">{t("Automatic placement", "自动调度")}</option>}
-                  {systemRuntimes.map(item => <option key={item.runtime_instance_id} value={item.runtime_instance_id}>{hasWorkers ? `${item.worker_id} · ${item.runtime_instance_id}` : item.runtime_instance_id}</option>)}
+                  {systemRuntimes.map((item, index) => <option key={item.runtime_instance_id} value={item.runtime_instance_id}>{runtimeOptionLabel(item, index, systemRuntimes)}</option>)}
                 </select>
               </label>}
               <label className={styles.field}><span>{t("Memory fork engine", "内存派生引擎")}</span>
@@ -285,7 +286,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
                   <option value="native">{t("Native (standard host kernel)", "原生（标准主机内核）")}</option>
                   <option value={kernelCowProfile} disabled={Boolean(kernelCowBlock)}>{memoryForkProfileLabel(kernelCowProfile)}</option>
                 </select>
-                <small id="kernel-cow-launch-reason">{kernelCowBlock ?? t("Automatically uses Kernel CoW on supported Workers for faster live forks.", "在支持的工作节点上自动使用内核写时复制，加快在线派生。")}</small>
+                <small id="kernel-cow-launch-reason">{kernelCowBlock ? friendlyText(kernelCowBlock) : t("Automatically uses Kernel CoW on supported Workers for faster live forks.", "在支持的工作节点上自动使用内核写时复制，加快在线派生。")}</small>
               </label>
               {start && <label className={styles.checkbox}><input type="checkbox" checked={coldStart} onChange={event => setColdStart(event.target.checked)} />
                 <span>{t("Force cold boot", "强制冷启动")}<small>{t("Skip the instant-start warm pool and boot a fresh VM from scratch.", "跳过预热池，从头启动新的虚拟机。")}</small></span>
@@ -293,7 +294,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
               {Boolean(availableNetworks.length) && <>
                 <label className={styles.field}><span>{t("Private network", "私有网络")}</span><select aria-label={t("Private network", "私有网络")} value={network} onChange={event => setNetwork(event.target.value)}>
                   <option value="">{t("Use configured default", "使用已配置的默认值")}</option>
-                  {availableNetworks.map(item => <option key={item.network_id} value={item.network_id}>{automatic ? item.network_id : `${item.network_id} · ${item.cidr}`}</option>)}
+                  {availableNetworks.map(item => <option key={item.network_id} value={item.network_id}>{hasOpaqueID(item.network_id) ? item.cidr : automatic ? item.network_id : `${item.network_id} · ${item.cidr}`}</option>)}
                 </select></label>
                 <label className={styles.field}><span>{t("Network mode", "网络模式")}</span><select aria-label={t("Network mode", "网络模式")} value={networkMode} onChange={event => setNetworkMode(event.target.value)}>
                   <option value="">{t("Use platform default", "使用平台默认值")}</option>

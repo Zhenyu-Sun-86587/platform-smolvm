@@ -1,3 +1,4 @@
+import { friendlyText } from "./display"
 import { I18nProvider, LanguageSwitcher, t, useI18n } from "./i18n"
 import { ArrowLeft } from "lucide-react"
 import { lazy, Suspense, useEffect, useRef, useState } from "react"
@@ -368,7 +369,7 @@ function App() {
         <State value={notice.state} />
         {(notice.effect === "partial" || notice.effect === "unknown") && <span>{operationOutcome(notice)}</span>}
         <a href={`#/operations/${segment(notice.operation_id)}`}>{operationAction(notice.kind ?? "Operation")}</a>
-        {notice.error?.message && <span>{notice.error.message}</span>}
+        {notice.error?.message && <span>{friendlyText(notice.error.message)}</span>}
         {notice.result?.selected_memory_fork_backend && <span> {t("Memory backend ·")} {memoryForkBackendLabel(notice.result.selected_memory_fork_backend)}
         </span>}
         {typeof notice.result?.paused_automations === "number" && <span>{t("Paused automations ·")} {notice.result.paused_automations}</span>}

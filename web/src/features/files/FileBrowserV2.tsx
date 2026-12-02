@@ -9,6 +9,8 @@ import { PlatformError } from "../../../../sdk/typescript/src/index"
 import { pause } from "../../../../sdk/typescript/src/transport"
 import { api } from "../../api"
 import { label, Callout, download, time } from "../../common"
+import { friendlyText } from "../../display"
+import { guestWorkspace, listGuestWorkspace } from "../../guest-workspace"
 import { Button, Modal } from "../../ui"
 import { captureDrop, entryPath, fileBasename, fileChild, fileParent, filePathKey, pathLabel, uploadDrop, validFileName } from "./drop"
 import type { DroppedNode } from "./drop"
@@ -107,8 +109,8 @@ export function FileBrowserV2({ machine, capability, saved }: {
   const id = machine.machine_id
   const execution = fileExecution(machine)
   const supports = (name: string) => capability?.operations.some(operation => operation === name) === true
-  const [directory, setDirectory] = useState<FilePath>("/")
-  const [input, setInput] = useState("/")
+  const [directory, setDirectory] = useState<FilePath>(guestWorkspace)
+  const [input, setInput] = useState(guestWorkspace)
   const [page, setPage] = useState<{ entries: FileEntry[]; more?: string }>()
   const [view, setView] = useState<FileView>()
   const viewRef = useRef<FileView | undefined>(undefined)
@@ -154,7 +156,7 @@ export function FileBrowserV2({ machine, capability, saved }: {
     return { view: saved ? "saved" : "live", viewId: viewRef.current?.view_id ?? viewRef.current?.capture_id, signal }
   }
 
-  async function inspect(target: FilePath, cursor?: string, retainSelection = false) {
+  async function inspect(target?: FilePath, cursor?: string, retainSelection = false) {
     load.current?.abort()
     const request = new AbortController()
     load.current = request
@@ -162,7 +164,8 @@ export function FileBrowserV2({ machine, capability, saved }: {
     setProblem(undefined)
     try {
       if (typeof target === "string" && !absolutePath(target)) throw new Error(t("Enter an absolute Guest directory."))
-      const next = await fileSystem.list(id, target, { ...viewOptions(request.signal), cursor })
+      const list = (path: FilePath) => fileSystem.list(id, path, { ...viewOptions(request.signal), cursor })
+      const { path, page: next } = target === undefined ? await listGuestWorkspace(list) : { path: target, page: await list(target) }
       request.signal.throwIfAborted()
       requireCurrent()
       if (next.next_cursor && next.next_cursor === cursor) throw new Error(t("The server returned a file cursor that did not advance."))
@@ -176,8 +179,8 @@ export function FileBrowserV2({ machine, capability, saved }: {
         viewRef.current = next.view
         setView(next.view)
       }
-      setDirectory(target)
-      setInput(pathLabel(target))
+      setDirectory(path)
+      setInput(pathLabel(path))
       setPage(before => ({ entries: cursor ? [...before?.entries ?? [], ...next.items] : next.items, more: next.next_cursor }))
       if (!cursor) {
         if (retainSelection) {
@@ -201,7 +204,7 @@ export function FileBrowserV2({ machine, capability, saved }: {
   }
 
   useEffect(() => {
-    void inspect("/")
+    void inspect()
     return () => {
       load.current?.abort()
       queue.current?.control.abort()
@@ -743,14 +746,14 @@ export function FileBrowserV2({ machine, capability, saved }: {
       <ul>
         {outcomes.map((outcome, index) => <li key={index}>
           <strong>{outcome.label}</strong> · {label(outcome.state)}
-          {outcome.receipt?.message && <> · {outcome.receipt.message}</>}
-          {transferIDs[index] && <> · <code>{transferIDs[index]}</code>
-            {outcome.state === "outcome_unknown" && !executing && <Button size="sm" onClick={() => void reconcile(transferIDs[index]).then(receipt => {
+          {outcome.receipt?.message && <> · {friendlyText(outcome.receipt.message)}</>}
+          {transferIDs[index] && outcome.state === "outcome_unknown" && !executing &&
+            <Button size="sm" onClick={() => void reconcile(transferIDs[index]).then(receipt => {
               if (receipt && receipt.state !== "running") {
                 setOutcomes(before => before.map((row, item) => item === index ? { ...row, state: receipt.state, receipt, error: undefined } : row))
                 void inspect(directory, undefined, true)
-              } else setProblem(new Error(t("A final receipt is not available for ") + transferIDs[index] + "."))
-            })}>{t("Check receipt")}</Button>}</>}
+              } else setProblem(new Error(t("The final receipt is not available yet.", "最终回执暂不可用。")))
+            })}>{t("Check receipt")}</Button>}
           <Callout error={outcome.error} />
           {outcome.receipt?.items?.length ? <details><summary>{t("Transferred items")}</summary><ul>
             {outcome.receipt.items.map((item, i) => <li key={i}>{item.path} · {label(item.state)}{item.code ? " · " + item.code : ""}</li>)}

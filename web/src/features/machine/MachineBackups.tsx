@@ -1,10 +1,11 @@
+import { friendlyText } from "../../display"
 import { t } from "../../i18n"
 import { useState } from "react"
 import type { Machine, Operation, Page } from "../../../../sdk/typescript/src/index"
 import { machine as machinePath, terminalStates } from "../../../../sdk/typescript/src/index"
 import type { BucketStorageStatus, MachineBackup, MachineBackupSchedule } from "../../../../sdk/typescript/src/machine-storage"
 import type { Actions } from "../../main"
-import { bundleBound, Callout, machinePowerState, Section, State, str, time, useRemote } from "../../common"
+import { bundleBound, Callout, CopyValue, label, machinePowerState, Section, State, str, time, useRemote } from "../../common"
 import { Button } from "../../daytona/button"
 import { BucketResult, operationHref, operationOutcome, useOperation } from "../operations/OperationResults"
 
@@ -13,7 +14,7 @@ type Props = { machine: Machine; revision: number; actions: Actions }
 export function MachineBackups({ machine, revision, actions }: Props) {
   const root = machinePath(machine.machine_id) + "/backups"
   const [cursor, setCursor] = useState("")
-  const [restoreAttempt, setRestoreAttempt] = useState<{ backupId: string; operationId: string }>()
+  const [restoreAttempt, setRestoreAttempt] = useState<{ operationId: string }>()
   const requestPath = cursor ? root + "?" + new URLSearchParams({ cursor }) : root
   const schedule = useRemote<MachineBackupSchedule>(root + "/schedule", revision)
   const page = useRemote<Page<MachineBackup>>(requestPath, revision)
@@ -64,13 +65,13 @@ export function MachineBackups({ machine, revision, actions }: Props) {
       title: disk ? t("Restore disk backup on the original machine") : t("Restore backup on this machine"),
       description: disk ? t("Replace the stopped machine’s disk writers with the chosen backup, then cold-start it.") :
         t("Replace the current machine state with its saved disks and RAM. Conflicting writable disks may be replaced with restored copies."),
-      content: <p><strong>{machine.name}</strong> · <code>{backup.backup_id}</code></p>,
+      content: <p><strong>{machine.name}</strong> · {time(backup.created_at)}</p>,
       submit: t("Restore"), destructive: true,
       act: async () => {
         const item = await actions.mutate(root + "/" + encodeURIComponent(backup.backup_id) + "/restore", {
           expected_generation: machine.binding_generation, confirm: true,
         }, { revision: machine.revision })
-        setRestoreAttempt({ backupId: backup.backup_id, operationId: item.operation_id })
+        setRestoreAttempt({ operationId: item.operation_id })
         return item
       },
     })
@@ -95,9 +96,9 @@ export function MachineBackups({ machine, revision, actions }: Props) {
       <Button type="button" disabled={busy} onClick={() => capture("statepoint")}>{t("Capture backup")}</Button>
       <Button type="button" variant="outline" disabled={busy || Boolean(diskBlock)} onClick={() => capture("disk")}>{t("Capture disk backup")}</Button>
     </>}>
-      {diskBlock && <p role="status">{diskBlock}</p>}
+      {diskBlock && <p role="status">{friendlyText(diskBlock)}</p>}
       {busy && <p role="status">{t("Follow the active operation before changing machine backups.")}</p>}
-      {restoreAttempt && <p><a href={operationHref(restoreAttempt.operationId)}>{t("View restore operation")}</a> · <code>{restoreAttempt.backupId}</code>
+      {restoreAttempt && <p><a href={operationHref(restoreAttempt.operationId)}>{t("View restore operation")}</a>
         {pendingRestore?.error && restoreBusy ? t(" · Outcome unknown") : pendingRestore?.item && <> · {operationOutcome(pendingRestore.item)}</>}</p>}
       <Callout error={pendingRestore?.error} />
       <Callout error={page.error} />
@@ -109,12 +110,11 @@ export function MachineBackups({ machine, revision, actions }: Props) {
           <td>{time(item.created_at)}</td>
           <th scope="row">
             <p>{item.includes_ram ? t("Full StatePoint · RAM and disks") : "Disks"}{item.disks?.length ? " · " + item.disks.length + t(" disks") : ""}</p>
-            <code>{item.backup_id}</code>
             {!!item.disks?.length && <details><summary>{t("Disk generations")}</summary>
-              <ul>{item.disks.map(disk => <li key={disk.device_id}>{disk.role} · {disk.device_id} · <code>{disk.generation_id}</code></li>)}</ul>
+              <ul>{item.disks.map(disk => <li key={disk.device_id}>{label(disk.role)} · <CopyValue value={disk.device_id} caption={t("Copy device ID", "复制设备标识")} /> · <CopyValue value={disk.generation_id} caption={t("Copy generation", "复制磁盘代次")} /></li>)}</ul>
             </details>}
           </th>
-          <td><State value={item.state} />{item.failure?.message && <p>{item.failure.message}</p>}</td>
+          <td><State value={item.state} />{item.failure?.message && <p>{friendlyText(item.failure.message)}</p>}</td>
           <td><a href={operationHref(item.operation_id)}>{t("Capture operation")}</a>
             {item.delete_operation_id && <p><a href={operationHref(item.delete_operation_id)}>{t("Delete operation")}</a></p>}
             {item.state === "ready" && <div className="actions">
@@ -122,7 +122,7 @@ export function MachineBackups({ machine, revision, actions }: Props) {
                 (item.kind === "disk" && Boolean(diskBlock))} onClick={() => restore(item)}>{t("Restore")}</Button>
               <Button type="button" variant="outline" disabled={busy} onClick={() => actions.dialog({
                 title: t("Delete backup"), submit: t("Delete"), destructive: true,
-                content: <p><code>{item.backup_id}</code></p>,
+                content: <p>{machine.name} · {time(item.created_at)}</p>,
                 act: () => actions.mutate(root + "/" + encodeURIComponent(item.backup_id), {},
                   { method: "DELETE", revision: item.revision }),
               })}>{t("Delete")}</Button>
@@ -170,10 +170,10 @@ export function MachineStorage({ machine, revision, actions }: Props) {
   return <Section title={t("Block storage")}>
     <Callout error={storage.error} />
     {current && <BucketResult status={current} />}
-    {attempt && <p>{t("Attempt")} {knownAttempt ? <a href={operationHref(attempt)}><code>{attempt}</code></a> : <code>{attempt}</code>}
+    {attempt && <p>{knownAttempt ? <a href={operationHref(attempt)}>{t("View operation", "查看操作")}</a> : t("Storage operation", "存储操作")}
       {observed?.error && (!op || operationPending) ? t(" · Outcome unknown") : op && <> · {operationOutcome(op)}</>}</p>}
     {knownAttempt && <Callout error={observed?.error} />}
-    {op?.error?.message && <p role="alert">{op.error.code} · {op.error.message}</p>}
+    {op?.error?.message && <p role="alert">{op.error.code} · {friendlyText(op.error.message)}</p>}
     {needsRecovery && <p>{t("Reconcile the original operation to determine its result.")}</p>}
     {current ? <>
       {current.status === "unavailable" && <p>{t("Worker status is unavailable. The last verified remote reference is retained.")}</p>}

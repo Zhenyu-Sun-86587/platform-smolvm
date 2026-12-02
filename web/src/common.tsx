@@ -4,12 +4,14 @@ import { PlatformError } from "../../sdk/typescript/src/index"
 import type { Machine, NetworkMode } from "../../sdk/typescript/src/index"
 
 import { api, segment } from "./api"
+import { friendlyText, hasOpaqueID } from "./display"
 import { Dialog as Root, DialogContent, DialogTitle, DialogDescription, DialogHeader, DialogFooter, DialogOverlay } from "./daytona/dialog"
 import { Button } from "./daytona/button"
 import { AlertCircle } from "lucide-react"
 export { api, segment } from "./api"
 export const query = (value: string) => new URLSearchParams({ path: value }).toString()
-export const label = (value: string) => t(value.replace(/_/g, " ").replace(/^./, char => char.toUpperCase()))
+export const label = (value: string) => value === "unknown" ? t("Unverified", "待确认")
+  : t(friendlyText(value).replace(/_/g, " ").replace(/^./, char => char.toUpperCase()))
 export const isAuthError = (error: unknown) => error instanceof PlatformError && error.status === 401
 export const networkModes: { value: NetworkMode; label: string }[] = [
   { value: "native", label: "Native IP" },
@@ -68,7 +70,7 @@ export function machinePressureNotice(m: Machine): MachinePressureNotice | undef
 export function fullStateBlock(m: Machine, key: string) {
   const capability = m.capabilities?.[key]
   if (capability?.status === "supported" && capability.supported) return undefined
-  return capability?.message ?? capability?.reason_code ?? t("Capability has not been verified for this machine.")
+  return friendlyText(capability?.message ?? capability?.reason_code) || t("Capability has not been verified for this machine.")
 }
 
 export function useRemote<T>(path: string, revision: number) {
@@ -99,11 +101,11 @@ export function Callout({ error, onFollowOperation }: { error: unknown; onFollow
   const message = error instanceof Error ? error.message : String(error)
   const detail = error instanceof PlatformError ? error.detail : undefined
   return <div className="callout" role="alert">
-    <AlertCircle size={16} /><strong>{detail?.code ?? t("Request failed")}</strong><span>{t(message)}</span>
-    {detail?.capability && detail.reason_code && <span>{detail.reason_code}</span>}
+    <AlertCircle size={16} /><strong>{detail?.code ? label(detail.code.toLowerCase()) : t("Request failed")}</strong><span>{friendlyText(t(message))}</span>
+    {detail?.capability && detail.reason_code && <span>{friendlyText(label(detail.reason_code))}</span>}
     {!!detail?.candidates?.length && <ul>{detail.candidates.map(candidate =>
       <li key={candidate.worker_id + "/" + (candidate.runtime_instance_id ?? "")}>
-        {[candidate.worker_id, candidate.runtime_instance_id].filter(Boolean).join(" · ")} — {label(candidate.reason)}
+        {hasOpaqueID(candidate.worker_id) ? t("Worker", "工作节点") : candidate.worker_id} · {friendlyText(label(candidate.reason))}
       </li>)}</ul>}
     {detail?.stage && <span>{t("Stage")} {label(detail.stage)}</span>}
     {detail?.scope && <span>{t("Scope")} {label(detail.scope)}</span>}
@@ -115,18 +117,33 @@ export function Callout({ error, onFollowOperation }: { error: unknown; onFollow
 
 export function State({ value }: { value?: string | null }) {
   if (!value) return <span className="muted">—</span>
-  const tone = ["running", "ready", "succeeded", "active", "enabled"].includes(value) ? "good"
-    : ["failed", "recovery_required", "degraded", "interrupted"].includes(value) ? "bad"
+  const tone = ["running", "ready", "healthy", "succeeded", "active", "enabled"].includes(value) ? "good"
+    : ["failed", "recovery_required", "degraded", "unreachable", "interrupted"].includes(value) ? "bad"
       : ["queued", "observing", "dispatching", "suspect", "not_ready", "cancelling", "verification_pending", "partial", "stale"].includes(value) ? "pending"
         : value === "standby" || value === "starting" ? "info" : "neutral"
   return <span className={`state ${tone}`} data-state-value={value}><i aria-hidden="true" />{value === "paused" ? t("Hibernated") : label(value)}</span>
 }
 
 export function Section({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
-  return <section className="panel"><header className="panel-head"><h2>{title}</h2>{actions && <div className="actions">{actions}</div>}</header>{children}</section>
+  return <section className="panel section">
+    <header className="panel-head"><h2>{title}</h2>{actions && <div className="actions">{actions}</div>}</header>
+    <div className="section-body">{children}</div>
+  </section>
 }
 
-// API enums have display labels. Identifiers, names and paths are shown verbatim.
+export function CopyValue({ value, caption }: { value: string; caption: string }) {
+  const [result, setResult] = useState("")
+  useEffect(() => setResult(""), [value])
+  return <button type="button" className="text-button" onClick={async () => {
+    try {
+      await navigator.clipboard.writeText(value)
+      setResult(t("Copied", "已复制"))
+    } catch {
+      setResult(t("Copy unavailable", "无法复制"))
+    }
+  }}>{result || caption}</button>
+}
+
 const enumFields = new Set([
   "state", "status", "power", "power_state", "desired_power", "last_confirmed_power",
   "availability", "guest_management", "workload", "network_identity", "services", "mode",
@@ -137,6 +154,9 @@ function detailValue(key: string, value: unknown): ReactNode {
   if (value == null || value === "") return "—"
   if (typeof value === "boolean") return value ? t("Yes") : t("No")
   if (typeof value !== "object") {
+    if (typeof value === "string" && (hasOpaqueID(value) || /^ssh-\S+ \S+/.test(value))) {
+      return <CopyValue value={value} caption={t("Copy value", "复制值")} />
+    }
     if (typeof value === "string" && enumFields.has(key)) {
       return value === "oci" ? "OCI" : label(value)
     }
@@ -146,22 +166,30 @@ function detailValue(key: string, value: unknown): ReactNode {
     if (!value.length) return "—"
     return <ul className="detail-items">{value.map((item, index) => <li key={index}>{detailValue(key, item)}</li>)}</ul>
   }
-  const fields = Object.entries(value)
+  const fields = detailFields(value)
   if (!fields.length) return "—"
   return <details className="nested-details"><summary>{t("View details", "查看详情")} ({fields.length})</summary>
     <dl>{fields.map(([field, item]) => <div key={field}><dt>{label(field)}</dt><dd>{detailValue(field, item)}</dd></div>)}</dl>
   </details>
 }
 
+function detailFields(value: object) {
+  return Object.entries(value).filter(([, item]) => item != null && item !== "" && item !== "unknown" && item !== "—")
+}
+
 export function Details({ value }: { value: Record<string, unknown> }) {
-  return <dl className="details">{Object.entries(value).map(([key, data]) => <div key={key}>
+  const fields = detailFields(value)
+  if (!fields.length) return null
+  return <dl className="details">{fields.map(([key, data]) => <div key={key}>
     <dt>{label(key)}</dt><dd>{detailValue(key, data)}</dd>
   </div>)}</dl>
 }
 
 export function Records({ value }: { value?: unknown }) {
   if (value == null) return <p className="empty">{t("No data returned.")}</p>
-  return <pre className="record">{JSON.stringify(value, null, 2)}</pre>
+  const json = JSON.stringify(value, null, 2)
+  return <><pre className="record">{friendlyText(json)}</pre>
+    {hasOpaqueID(json) && <CopyValue value={json} caption={t("Copy original JSON", "复制原始 JSON")} />}</>
 }
 
 export function download(response: Response, filename: string) {

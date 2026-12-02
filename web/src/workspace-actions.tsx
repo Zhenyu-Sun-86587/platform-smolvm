@@ -31,6 +31,8 @@ import { Button } from "./daytona/button"
 import { Modal } from "./ui"
 import { desktopHref, machineHref, terminalHref } from "./routes"
 import { t } from "./i18n"
+import { guestWorkspace } from "./guest-workspace"
+import { friendlyText, machineCLIArg } from "./display"
 import { api, fixtureScene, useCollection } from "./api"
 import consoleStyles from "./features/console/console.module.css"
 import { MachineWebAddress } from "./features/machine/MachineWebAddress"
@@ -360,15 +362,15 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
         <div className="rows">
           {current.children?.map(child => <div className="row" key={child.ordinal}>
             {child.state === "ready"
-              ? <a href={machineHref(child.machine_id)} onClick={() => onOpenChange(false)}>{child.machine_id}</a>
-              : <code>{child.machine_id}</code>}
+              ? <a href={machineHref(child.machine_id)} onClick={() => onOpenChange(false)}>{targetNames[child.ordinal] ?? t("Forked machine", "子机器")}</a>
+              : <span>{targetNames[child.ordinal] ?? t("Forked machine", "子机器")}</span>}
             <State value={child.state} />
             {child.error_code && <code>{child.error_code}</code>}
           </div>)}
         </div>
       </>}
       <Callout error={observed.error} />
-      {current.error && <div className="callout" role="alert"><strong>{current.error.code}</strong><span>{current.error.message}</span></div>}
+      {current.error && <div className="callout" role="alert"><strong>{current.error.code}</strong><span>{friendlyText(current.error.message)}</span></div>}
       <div className="actions">
         <a href={"#/operations/" + segment(current.operation_id)} onClick={() => onOpenChange(false)}>{t("View operation", "查看操作")}</a>
         {!current.children?.length && current.state === "succeeded" && typeof current.result?.child_machine_id === "string" &&
@@ -453,14 +455,9 @@ function ConnectionInfo({ machine }: { machine: Machine }) {
   const [copiedCommand, setCopiedCommand] = useState(""),
     [copyError, setError] = useState<unknown>()
   const service = items?.find((item) => item.protocol === "ssh" && item.enabled !== false)
-  const cmd = "sandboxctl ssh-config " + machine.machine_id
-  const hostKey = "sandboxctl ssh-host-key " + machine.machine_id
+  const commands = "sandboxctl ssh " + machineCLIArg(machine.name, true)
   const managed = hasManagedSSH(machine)
   const direct = hasVerifiedSSHHostKey(machine)
-  const manual = hostKey + "\n" + cmd + "\nssh sandbox-" + machine.machine_id
-  let commands = fixtureScene === "30" ? cmd : manual
-  if (managed) commands = "sandboxctl ssh " + machine.machine_id
-  else if (direct) commands = "sandboxctl ssh --legacy " + machine.machine_id
   const copied = commands === copiedCommand
   return <section aria-label={t("SSH with sandboxctl", "使用 sandboxctl 连接 SSH")}>
     <div className={consoleStyles.connectionLabel}><h3>SSH</h3><span>{t("Connect using OpenSSH", "使用 OpenSSH 连接")}</span></div>
@@ -478,10 +475,8 @@ function ConnectionInfo({ machine }: { machine: Machine }) {
         {machine.capabilities?.["access.managed_ssh"]?.constraints?.host_key_status === "observed" && t(" The platform has observed the host key for this execution.", " 平台已记录当前运行实例的主机密钥。")}
         {" "}{t("After CLI login, OpenSSH and editors can use the generated", "登录 CLI 后，OpenSSH 和编辑器可使用")}{" "}<code>NAME.sandbox</code>{" "}{t("alias for a unique eligible name.", "别名访问名称唯一的机器。")}</p>
         : direct && <p className={consoleStyles.sshHint}>{t("Use a public key authorized for your Guest SSH user.", "使用已获客户机 SSH 用户授权的公钥。")}</p>}
-      {service && (managed || direct) ? <details className={consoleStyles.sshHint}><summary>{t("Manual OpenSSH setup", "手动配置 OpenSSH")}</summary>
-        <p>{t("With an enrolled key, use", "使用已登记的密钥：")}{" "}<code>sandboxctl ssh --legacy {machine.machine_id}</code>{" "}{t("or select one with", "，或通过以下参数指定密钥：")}{" "}<code>--identity FILE</code>.</p>
-        <p>{t("Add the output of", "将以下命令的输出")}{" "}<code>{hostKey}</code>{" "}{t("to", "添加到")}{" "}<code>~/.ssh/sandbox_known_hosts</code>{" "}{t("and the output of", "，并将以下命令的输出")}{" "}<code>{cmd}</code>{" "}{t("to your SSH configuration. Then run", "添加到 SSH 配置。然后运行")}{" "}<code>ssh sandbox-{machine.machine_id}</code>.</p>
-      </details> : !managed && !fixtureScene && <p className={consoleStyles.sshHint}>{t("Add the verified host key to", "将已验证的主机密钥添加到")}{" "}<code>~/.ssh/sandbox_known_hosts</code>{" "}{t("and the generated Host entry to your SSH configuration.", "，并将生成的 Host 配置添加到 SSH 配置文件。")}</p>}
+      {!managed && service && <p className={consoleStyles.sshHint}>{t("Save the output of", "将以下命令的输出保存到")} <code>sandboxctl ssh-host-key {machineCLIArg(machine.name)}</code> {t("in", "文件")} <code>~/.ssh/sandbox_known_hosts</code>. {t("Generate the OpenSSH configuration with", "生成 OpenSSH 配置：")} <code>sandboxctl ssh-config {machineCLIArg(machine.name)}</code>.</p>}
+      {service && <p className={consoleStyles.sshHint}>{t("For a published SSH service with an enrolled key, run", "使用已登记的密钥连接已发布的 SSH 服务：")}{" "}<code>sandboxctl ssh --legacy {machineCLIArg(machine.name, true)}</code>.</p>}
       </details>
     </> : !items && !error ? <p role="status">{t("Checking published services…", "正在检查已发布的服务…")}</p> : items ? <p className={consoleStyles.sshHint}><a href={"#/machines/" + segment(machine.machine_id) + "/networking"}>{t("Publish an SSH service", "发布 SSH 服务")}</a>{" "}{t("for guest port 22 to connect.", "到客户机的 22 端口，即可连接。")}</p> : null}
   </section>
@@ -521,13 +516,14 @@ export function ConnectDialog({ machine, actions, open, onOpenChange }: {
 function LiveEditorAndMobileGuide({ machine }: { machine: Machine }) {
   const [copiedTarget, setCopiedTarget] = useState("")
   const managed = hasManagedSSH(machine)
-  const hostAlias = managed ? `${machine.name}.sandbox` : `sandbox-${machine.machine_id}`
-  const sshCmd = managed ? `sandboxctl ssh ${machine.machine_id}` : `ssh ${hostAlias}`
+  const aliasName = machine.name.toLowerCase()
+  const hostAlias = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(aliasName) ? aliasName + ".sandbox" : undefined
+  const sshCmd = "sandboxctl ssh " + machineCLIArg(machine.name, true)
   const editors = [
-    { name: "VS Code", icon: CodeXml, cmd: `code --remote ssh-remote+${hostAlias} /` },
-    { name: "Cursor", icon: Box, cmd: `cursor --remote ssh-remote+${hostAlias} /` },
+    { name: "VS Code", icon: CodeXml, cmd: `code --remote ssh-remote+${hostAlias} ${guestWorkspace}` },
+    { name: "Cursor", icon: Box, cmd: `cursor --remote ssh-remote+${hostAlias} ${guestWorkspace}` },
     { name: "Antigravity", icon: AppWindow, cmd: `ssh ${hostAlias}` },
-    { name: "Zed", icon: Feather, cmd: `zed ssh://${hostAlias}/` },
+    { name: "Zed", icon: Feather, cmd: `zed ssh://${hostAlias}${guestWorkspace}` },
   ]
   const copy = (labelKey: string, text: string) => {
     void navigator.clipboard.writeText(text).then(() => setCopiedTarget(labelKey)).catch(() => {})
@@ -535,13 +531,14 @@ function LiveEditorAndMobileGuide({ machine }: { machine: Machine }) {
   return <>
     <section aria-label={t("Editors", "编辑器")}>
       <div className={consoleStyles.connectionLabel}><h3>{t("Editors", "编辑器")}</h3><span>{t("Click to copy Remote-SSH launch command", "点击复制 Remote-SSH 启动命令")}</span></div>
-      <div className={consoleStyles.editors}>{editors.map(({ name, icon: Icon, cmd }) => (
+      {hostAlias && !managed && <p className={consoleStyles.sshHint}>{t("To use this alias with a published SSH service, save the host key, then set Host in the generated configuration to", "使用已发布的 SSH 服务时，请保存主机密钥，并将生成的 SSH 配置中的 Host 设为")} <code>{hostAlias}</code>.</p>}
+      {hostAlias ? <div className={consoleStyles.editors}>{editors.map(({ name, icon: Icon, cmd }) => (
         <button type="button" className={consoleStyles.editor} key={name} title={cmd}
           onClick={() => copy(name, cmd)}>
           <i><Icon size={18} /></i>
           <span>{copiedTarget === name ? t("Copied!", "已复制") : name}</span>
         </button>
-      ))}</div>
+      ))}</div> : <p className={consoleStyles.sshHint}>{t("Editor SSH aliases require a DNS-compatible machine name.", "编辑器 SSH 别名需要符合 DNS 规则的机器名称。")}</p>}
     </section>
     <section aria-label={t("Mobile SSH", "移动端 SSH")}>
       <div className={consoleStyles.connectionLabel}><h3>{t("Mobile SSH", "移动端 SSH")}</h3><span>Termius / Blink / iSH</span></div>

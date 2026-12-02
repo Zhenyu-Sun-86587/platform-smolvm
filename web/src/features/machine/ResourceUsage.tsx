@@ -91,6 +91,8 @@ export function ResourceUsage({ machine, revision }: { machine: Machine; revisio
   const resources = machine.resources ?? machine.spec?.resources
   const capacity = resources?.memory_mib
   const capacityLabel = capacity === undefined ? "" : capacity >= 1024 ? units.format(capacity / 1024) + " GiB" : capacity + " MiB"
+  const power = machinePowerState(machine)
+  const guest = machine.health?.guest_management ?? machine.guest_management_status
   return <section aria-labelledby="machine-usage-title">
     <div className={styles.metricsHead}>
       <h2 className={styles.sectionTitle} id="machine-usage-title">{t("Resource usage", "资源用量")}</h2>
@@ -107,13 +109,14 @@ export function ResourceUsage({ machine, revision }: { machine: Machine; revisio
         return <div className={styles.metric} key={field}>
           <h3>{name}</h3>
           <strong>{cpu ? units.format(value / 1000) + "s" : units.format(value) + " MiB"}
-            {withCapacity && <small> / {capacityLabel}</small>}</strong>
-          {withCapacity ? <progress aria-label={name} max={capacity} value={Math.min(value, capacity)} />
-            : samples.length > 1 && <SamplePlot samples={samples} field={field} name={name} unit={unit} />}
+            {withCapacity && <small> / {capacityLabel} · {Math.round(100 * value / capacity)}%</small>}</strong>
+          {cpu ? <small>{t("Total CPU time consumed", "累计使用的 CPU 时间")}</small>
+            : withCapacity ? <progress aria-label={name} max={capacity} value={Math.min(value, capacity)} />
+            : field === "disk_used_mb" && <SamplePlot samples={samples} field={field} name={name} unit={unit} />}
         </div>
       })}
-      <div className={styles.metric}><h3>{t("State", "运行状态")}</h3><State value={machinePowerState(machine)} /></div>
-      <div className={styles.metric}><h3>{t("Guest health", "客户机健康状态")}</h3><State value={machine.health?.guest_management ?? machine.guest_management_status ?? "unknown"} /></div>
+      {power && power !== "unknown" && <div className={styles.metric}><h3>{t("State", "运行状态")}</h3><State value={power} /></div>}
+      {guest && guest !== "unknown" && <div className={styles.metric}><h3>{t("Guest health", "客户机健康状态")}</h3><State value={guest} /></div>}
     </div>
   </section>
 }
@@ -123,6 +126,7 @@ function SamplePlot({ samples, field, name, unit }: { samples: Sample[]; field: 
     const value = sample.values[field]
     return value === undefined ? [] : [value]
   })
+  if (points.length < 2) return null
   const max = Math.max(...points, 1)
   const first = samples[0]?.at ?? 0
   const duration = (samples.at(-1)?.at ?? first) - first
@@ -142,7 +146,7 @@ function SamplePlot({ samples, field, name, unit }: { samples: Sample[]; field: 
         const bridges = previous && (field !== "cpu_millis" || point.value >= previous.value)
         return <g key={point.at}>
           {bridges && <line x1={previous.x} y1={previous.y} x2={point.x} y2={point.y} stroke="currentColor" strokeWidth="1.4" />}
-          <circle cx={point.x} cy={point.y} r={points.length === 1 ? 2 : 1.3} fill="currentColor">
+          <circle cx={point.x} cy={point.y} r={1.3} fill="currentColor">
             <title>{measure(point.value, unit)} · {time(new Date(point.at).toISOString())}</title>
           </circle>
         </g>

@@ -1,9 +1,10 @@
 import { t } from "./i18n"
 import { useState } from "react"
+import { KeyRound } from "lucide-react"
 import type { Machine } from "../../sdk/typescript/src/index"
 import { api, Callout, label, Section, segment, State, str, time, useRemote } from "./common"
 import type { Actions } from "./main"
-import { Button, Skeleton } from "./ui"
+import { Button, EmptyState, Skeleton } from "./ui"
 
 const providers = {
   github: { kind: "git", name: "GitHub" },
@@ -73,12 +74,10 @@ function browserURL(login: Login) {
 export function ProviderAccounts(props: Props) {
   const [provider, setProvider] = useState<Provider>("github")
   return <Section title={t("Provider accounts", "服务商账户")}>
-    <div className="grid gap-3 p-4">
-      <label className="field"><span>{t("Provider", "服务商")}</span><select value={provider} onChange={event => setProvider(event.target.value as Provider)}>
-        {Object.entries(providers).map(([value, entry]) => <option key={value} value={value}>{entry.name}</option>)}
-      </select></label>
-      <ProviderDetails key={provider} provider={provider} {...props} />
-    </div>
+    <label className="field"><span>{t("Provider", "服务商")}</span><select value={provider} onChange={event => setProvider(event.target.value as Provider)}>
+      {Object.entries(providers).map(([value, entry]) => <option key={value} value={value}>{entry.name}</option>)}
+    </select></label>
+    <ProviderDetails key={provider} provider={provider} {...props} />
   </Section>
 }
 
@@ -175,7 +174,7 @@ function ProviderDetails({ provider, actions, revision, machines }: Props & { pr
     {!capability.data && !capability.error && <Skeleton className="h-24" />}
     {capability.data && <>
       <p>{native}</p>
-      <p>{capability.data.message && t(capability.data.message, providerMessages[capability.data.message])} {oauthEnabled && t("Browser authorization is configured. Refresh is available when GitHub issues a refresh token.", "浏览器授权已配置。GitHub 签发刷新令牌后，即可自动续期。")}</p>
+      {(capability.data.message || oauthEnabled) && <p>{capability.data.message && t(capability.data.message, providerMessages[capability.data.message])} {oauthEnabled && t("Browser authorization is configured. Refresh is available when GitHub issues a refresh token.", "浏览器授权已配置。GitHub 签发刷新令牌后，即可自动续期。")}</p>}
       <div className="actions">
         <Button variant="secondary" disabled={!capability.data.auth_types.some(type => type === "personal_token" || type === "api_key")}
           onClick={() => edit()}>{kind === "git" ? t("Add personal token", "添加个人令牌") : t("Add API key", "添加 API 密钥")}</Button>
@@ -189,7 +188,9 @@ function ProviderDetails({ provider, actions, revision, machines }: Props & { pr
       {(login.status === "pending" || login.status === "exchanging") && <Button variant="secondary"
         disabled={checking} onClick={() => void checkLogin()}>{t("Check status", "检查状态")}</Button>}
     </div>}
-    {accounts.data?.accounts.length === 0 && <p>{t(`No ${name} accounts.`, `暂无 ${name} 账户。`)}</p>}
+    {accounts.data?.accounts.length === 0 && <EmptyState icon={<KeyRound size={17} />}
+      title={t(`No ${name} accounts`, `暂无 ${name} 账户`)}
+      description={t("Add an account to use it by default or assign it to a machine.", "添加账户后，可将其设为默认账户或分配给特定机器。")} />}
     <div className="rows">{accounts.data?.accounts.map(account => <div className="row" key={account.account_id}>
       <strong>{account.alias}</strong><span>{label(account.auth_type)}</span><span>{t(...accountStatus[account.status])}</span>
       {account.identity && <span>{t("GitHub login", "GitHub 用户名")} {account.identity}</span>}

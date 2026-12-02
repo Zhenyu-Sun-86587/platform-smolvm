@@ -20,15 +20,15 @@ export function DomainsPage({ machines, error, machineId, actions, revision }: {
     <PageHeader title={t("Domains")} icon={<Globe2 />} />
     <Callout error={error} />
     {!selected && !error && (machines
-      ? <EmptyState title={t("No machines yet")} description={t("Create a machine to configure a custom HTTPS domain.")}
+      ? <EmptyState icon={<Globe2 size={18} />} title={t("No machines yet")} description={t("Create a machine to configure a custom HTTPS domain.")}
         action={<a href="#/machines?action=new">{t("New machine")}</a>} />
       : <p role="status">{t("Loading machines…")}</p>)}
     {selected && <Section title={t("Custom HTTPS domains")} actions={<Button variant="secondary" onClick={actions.refresh}>
       <RefreshCw size={14} /> {t("Refresh")} </Button>}>
-      <div className="actions">
+      <div className="field-actions">
         <label className="field"><span>{t("Machine")}</span>
           <select value={selected} onChange={event => { location.hash = pageHref("domains", event.target.value) }}>
-            {!listed && <option value={selected}>{selected}</option>}
+            {!listed && <option value={selected}>{machines ? t("Deleted machine", "已删除机器") : t("Loading machines…")}</option>}
             {machines?.map(machine => <option key={machine.machine_id} value={machine.machine_id}>{machine.name}</option>)}
           </select>
         </label>

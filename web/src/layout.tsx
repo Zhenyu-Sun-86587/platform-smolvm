@@ -8,6 +8,7 @@ import {
   Plus, Search, Server, Settings2, Smartphone, Sun, X,
 } from "lucide-react"
 import type { Machine, Snapshot } from "../../sdk/typescript/src/index"
+import { friendlyText } from "./display"
 import { fixtureScene, useCollection } from "./api"
 import { CommandPalette } from "./features/shell/CommandPalette"
 import type { CommandGroup } from "./features/shell/CommandPalette"
@@ -157,8 +158,8 @@ export function Shell({ page, machines, runtime, ready, username, signOut, revis
       id: "machine-" + machine.machine_id, name: machine.name, href: machineHref(machine.machine_id),
       keywords: machine.machine_id, icon: <Box size={16} aria-hidden="true" />,
     })) },
-    { name: t("Saved states"), searchOnly: true, commands: (snapshots.items ?? []).map(snapshot => ({
-      id: "snapshot-" + snapshot.snapshot_id, name: snapshot.label ?? snapshot.snapshot_id,
+    { name: t("Saved states"), searchOnly: true, commands: (snapshots.items ?? []).map((snapshot, index) => ({
+      id: "snapshot-" + snapshot.snapshot_id, name: friendlyText(snapshot.label) || t(`Snapshot ${index + 1}`, `快照 ${index + 1}`),
       href: snapshot.source_machine_id ? machineHref(snapshot.source_machine_id, "checkpoints") : "#/snapshots",
       keywords: snapshot.snapshot_id, icon: <Layers3 size={16} aria-hidden="true" />,
     })) },
@@ -227,7 +228,7 @@ export function Shell({ page, machines, runtime, ready, username, signOut, revis
             {dark ? <Sun size={17} /> : <Moon size={17} />}
           </IconButton>
           <a href="#/diagnostics" className="runtime" aria-label={t("Runtime diagnostics")}
-            title={(runtime ? "smolvm " + runtime + " · " : "") + (ready ? t("Runtime ready") : t("Runtime readiness unknown or unavailable"))}>
+            title={(runtime ? "smolvm " + friendlyText(runtime) + " · " : "") + (ready ? t("Runtime ready") : t("Awaiting runtime readiness", "等待运行时就绪"))}>
             <Box size={17} aria-hidden="true" /><span data-ready={Boolean(ready)} aria-hidden="true" />
           </a>
         </div>

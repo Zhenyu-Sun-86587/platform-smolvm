@@ -4,7 +4,9 @@ import { ArrowUp, Clipboard, Download, FileText, FolderClosed, FolderPlus, Penci
 import type { GuestFileCapability, GuestFileEntry, Machine, Page } from "../../../../sdk/typescript/src/index"
 import { machine as machinePath, PlatformError } from "../../../../sdk/typescript/src/index"
 import { api, fixtureScene } from "../../api"
-import { bundleBound, Callout, download, label, machinePowerState, str } from "../../common"
+import { Callout, download, label, machinePowerState, str } from "../../common"
+import { friendlyText, machineCLIArg } from "../../display"
+import { guestWorkspace, listGuestWorkspace } from "../../guest-workspace"
 import type { Actions } from "../../main"
 import { Button, Modal } from "../../ui"
 import { CommandPanel } from "../machine/WorkspaceGuide"
@@ -143,13 +145,11 @@ function Browser({ machine, actions, current, autoload }: {
   const previewLimit = fileLimit(machine, "files.preview")
   const editLimit = fileLimit(machine, "files.edit")
   const base = machinePath(machine.machine_id) + "/files"
-  const native = capability?.constraints?.transport === "native_agent" || bundleBound(machine)
-  const initialPath = native ? "/" : "/workspace"
   const power = machinePowerState(machine)
   const needsStart = power === "stopped" && machine.lifecycle_policy?.applied?.wake_conditions.allow_cold_start !== true
   const canAutoload = useRef(autoload && canList && power === "running")
-  const [path, setPath] = useState(initialPath)
-  const [input, setInput] = useState(initialPath)
+  const [path, setPath] = useState(guestWorkspace)
+  const [input, setInput] = useState(guestWorkspace)
   const [result, setResult] = useState<Page<GuestFileEntry>>()
   const [selected, setSelected] = useState<string>()
   const [busy, setBusy] = useState(false)
@@ -186,28 +186,31 @@ function Browser({ machine, actions, current, autoload }: {
     }
   }
 
-  function browse(target: string, cursor?: string, initial = false) {
+  function browse(target?: string, cursor?: string, initial = false) {
     if (!canList || needsStart) return
     void useFile(async signal => {
-      if (!safePath(target)) throw new Error(t("Enter an absolute Guest path without empty or relative segments."))
+      if (target !== undefined && !safePath(target)) throw new Error(t("Enter an absolute Guest path without empty or relative segments."))
       if (!initial) await request(machine.machine_id, signal)
       if (!cursor) {
-        setPath(target)
-        setInput(target)
         setResult(undefined)
         setSelected(undefined)
       }
-      const search = new URLSearchParams({ path: target, limit: "100" })
-      if (cursor) search.set("cursor", cursor)
-      const page = await api.get<Page<GuestFileEntry>>(base + "/list?" + search, signal)
+      const list = (path: string) => {
+        const search = new URLSearchParams({ path, limit: "100" })
+        if (cursor) search.set("cursor", cursor)
+        return api.get<Page<GuestFileEntry>>(base + "/list?" + search, signal)
+      }
+      const { path, page } = target === undefined ? await listGuestWorkspace(list) : { path: target, page: await list(target) }
       if (signal.aborted) return
       if (page.next_cursor && page.next_cursor === cursor) throw new Error(t("The server did not advance the file cursor."))
+      setPath(path)
+      setInput(path)
       setResult(before => ({ ...page, items: cursor ? [...before?.items ?? [], ...page.items] : page.items }))
     })
   }
 
   useEffect(() => {
-    if (canAutoload.current) browse(initialPath, undefined, true)
+    if (canAutoload.current) browse(undefined, undefined, true)
     return () => {
       active.current?.abort()
       active.current = undefined
@@ -375,8 +378,8 @@ function Browser({ machine, actions, current, autoload }: {
         {!busy && !result && !error && <div className={styles.empty}>
           <p>{needsStart ? t(`Machine ${machine.name} is stopped. Start it before browsing Guest files.`, `机器 ${machine.name} 已停止。请先启动机器，再浏览文件。`) :
             canList ? autoload ? t("Browse the Guest to open a directory.") : t("The execution changed. Reopen the directory to continue.")
-            : capability?.message ?? (capability?.status === "unsupported" ? t("File access is unsupported for this machine.") : t("File access has not been verified for this machine."))}</p>
-          {canList && !needsStart && <Button size="sm" onClick={() => browse(path)}>{t("Browse directory")}</Button>}
+            : capability?.message ? friendlyText(capability.message) : capability?.status === "unsupported" ? t("File access is unsupported for this machine.") : t("File access has not been verified for this machine.")}</p>
+          {canList && !needsStart && <Button size="sm" onClick={() => browse()}>{t("Browse directory")}</Button>}
         </div>}
         {result?.items.length === 0 && <p className={styles.empty}>{t("This directory is empty.")}</p>}
       </div>
@@ -394,8 +397,8 @@ function Browser({ machine, actions, current, autoload }: {
       </footer>
     </div>
     <CommandPanel commands={[
-      "sandboxctl files put " + machine.machine_id + " ./local-file.txt " + shellPath(child(path, "local-file.txt")),
-      "sandboxctl files get " + machine.machine_id + " " + shellPath(child(path, "guest-file.txt")) + " ./guest-file.txt",
+      "sandboxctl files put " + machineCLIArg(machine.name) + " ./local-file.txt " + shellPath(child(path, "local-file.txt")),
+      "sandboxctl files get " + machineCLIArg(machine.name) + " " + shellPath(child(path, "guest-file.txt")) + " ./guest-file.txt",
     ]} />
     <Modal open={Boolean(transfer)} onOpenChange={open => { if (!open) setTransfer(undefined) }} title={transferTitle}
       description={transfer?.mode === "preview" ? transfer.path : uploadLimit ? t("Maximum upload size ") + bytes(uploadLimit) : undefined}

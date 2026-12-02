@@ -238,12 +238,12 @@
   grid-template-columns: minmax(100px, 1fr) minmax(100px, 1fr) minmax(110px, 1fr) auto;
   gap: 8px 14px;
   align-items: center;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border);
+  padding-block: 12px;
   overflow-wrap: anywhere;
 }
 
-.operationRow:last-child { border-bottom: 0; }
+.operationRow:first-child { padding-top: 0; }
+.operationRow:last-child { padding-bottom: 0; }
 .operationRow small { display: block; margin-top: 4px; }
 .operationRow time, .operationRow small { color: var(--muted-foreground); font-size: 12px; }
 
@@ -252,7 +252,7 @@
   flex-wrap: wrap;
   gap: 8px;
   margin: 0;
-  padding: 16px;
+  padding: 0;
   list-style: none;
 }
 
@@ -264,14 +264,19 @@
   border: 1px solid var(--border);
   border-radius: 6px;
   color: var(--foreground);
-  font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 
-.capabilities span { color: var(--muted-foreground); font-family: var(--sans); }
+.capabilities span { color: var(--muted-foreground); }
 .capabilities i { width: 6px; height: 6px; flex: none; background: var(--muted-foreground); border-radius: 50%; }
-.capabilities [data-supported=true] i { background: var(--status-green, #36a46d); }
+.capabilities [data-supported=true] {
+  color: var(--success-foreground);
+  background: var(--success-background);
+  border-color: color-mix(in srgb, var(--success-foreground) 22%, transparent);
+}
+.capabilities [data-supported=true] span { color: inherit; }
+.capabilities [data-supported=true] i { background: currentColor; }
 
 @media (max-width: 760px) {
   .operationRow { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -83,7 +83,6 @@ const fixtureRoot: GuestFileEntry[] = [
   { name: "tmp", type: "directory", size: 4096 },
   { name: "usr", type: "directory", size: 4096 },
   { name: "var", type: "directory", size: 4096 },
-  { name: "workspace", type: "directory", size: 4096 },
 ]
 
 function fixtureMachine(id: string, state: PowerState, name = names[id] ?? "example-machine", guestUnavailable = false): Machine {

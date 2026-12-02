@@ -1,4 +1,5 @@
 import { t } from "./i18n"
+import { hasOpaqueID, runtimeOptionLabel } from "./display"
 import { useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { HardDrive, Plus } from "lucide-react"
@@ -6,7 +7,7 @@ import type { Machine, RuntimeProfile, Volume, VolumeAttachment } from "../../sd
 import { fixtureScene, segment, useCollection } from "./api"
 import { api, Callout, machinePowerState, num, Section, State, str, useRemote } from "./common"
 import { DocumentationLink } from "./features/catalog/DocumentationLink"
-import { Button, Modal, PageHeader } from "./ui"
+import { Button, EmptyState, Modal, PageHeader } from "./ui"
 import styles from "./features/catalog/catalog.module.css"
 import type { Actions } from "./main"
 
@@ -41,7 +42,7 @@ export function VolumeCatalog({ machines, actions, revision }: {
 
   const attach = (selectedVolume: Volume) => {
     if (!machine || !stopped) return
-    const attachments = (selectedVolume.snapshots ?? []).map(snapshot => ({ value: snapshot.snapshot_id }))
+    const attachments = (selectedVolume.snapshots ?? []).map(snapshot => ({ value: snapshot.snapshot_id, label: t(`Snapshot · v${snapshot.source_revision}`, `快照 · v${snapshot.source_revision}`) }))
     actions.dialog({
       title: t("Reserve volume attachment", "预留数据卷挂载"),
       description: t("The Worker makes the device available on the next cold start. Mount it inside the Guest.", "机器下次冷启动时即可识别此设备。请在虚拟机内挂载数据卷。"),
@@ -74,12 +75,14 @@ export function VolumeCatalog({ machines, actions, revision }: {
       <option value="fra">{t("Frankfurt", "法兰克福")}</option><option value="nyc">{t("New York", "纽约")}</option>
     </select></div></div>}
     {!catalog.items && !catalog.error && <div className={styles.skeleton} role="status" aria-label={t("Loading volumes", "正在加载数据卷")} />}
-    {catalog.items?.length === 0 && <p className={styles.empty}>{demo ? t(`No volumes in ${regionName}.`, `${regionName}暂无数据卷。`) : t("No volumes yet.", "暂无数据卷。")}</p>}
+    {catalog.items?.length === 0 && <EmptyState icon={<HardDrive size={18} />}
+      title={demo ? t(`No volumes in ${regionName}`, `${regionName}暂无数据卷`) : t("No volumes yet", "暂无数据卷")}
+      description={t("Create a volume for files that should persist across machine restarts.", "创建数据卷，即可在机器重启后保留文件。")} />}
     {!!catalog.items?.length && <div className={styles.tableFrame}><table className={styles.table}>
       <thead><tr>{[t("Volume", "数据卷"), t("State", "状态"), t("Capacity", "容量"), t("Worker", "工作节点"), t("Actions", "操作")].map(column => <th scope="col" key={column}>{column}</th>)}</tr></thead>
       <tbody>{catalog.items.map(volume => <tr key={volume.volume_id}>
-        <td><strong>{volume.name}</strong><small>{volume.volume_id}</small></td>
-        <td><State value={volume.state} /></td><td>{size(volume.capacity_bytes)}</td><td><code>{volume.worker_id ?? volume.runtime_instance_id}</code></td>
+        <td><strong>{volume.name}</strong></td>
+        <td><State value={volume.state} /></td><td>{size(volume.capacity_bytes)}</td><td><span>{volume.worker_id && !hasOpaqueID(volume.worker_id) ? volume.worker_id : t("Worker", "工作节点")}</span></td>
         <td><Button size="sm" variant="secondary" aria-expanded={selected === volume.volume_id}
           onClick={() => select(selected === volume.volume_id ? "" : volume.volume_id)}>{t("Details", "详情")}</Button></td>
       </tr>)}</tbody>
@@ -103,9 +106,10 @@ export function VolumeCatalog({ machines, actions, revision }: {
         act: async () => { await actions.mutate(path, {}, { method: "DELETE", revision: current.revision }); select("") },
       })}>{t("Delete", "删除")}</button>
     </>}>
-      {snapshots.length === 0 && <p className="empty">{t("No volume snapshots yet.", "暂无数据卷快照。")}</p>}
+      {snapshots.length === 0 && <EmptyState icon={<HardDrive size={17} />} title={t("No volume snapshots yet", "暂无数据卷快照")}
+        description={t("Take a snapshot to preserve the current contents of this volume.", "创建快照，即可保存数据卷的当前内容。")} />}
       <div className="rows">{snapshots.map(snapshot => <div className="row" key={snapshot.snapshot_id}>
-        <div><strong>{snapshot.snapshot_id}</strong><small>{snapshot.generation_id}</small></div>
+        <div><strong>{t(`Snapshot · v${snapshot.source_revision}`, `快照 · v${snapshot.source_revision}`)}</strong></div>
         <span>{size(snapshot.capacity_bytes)}</span>
         <button onClick={() => actions.dialog({
           title: t("Clone volume snapshot", "克隆数据卷快照"), fields: [{ name: "name", label: t("New volume name", "新数据卷名称"), required: true }],
@@ -129,9 +133,10 @@ export function VolumeCatalog({ machines, actions, revision }: {
       {machine && <State value={machinePowerState(machine)} />}
       {machine && !stopped && <p>{t("Stop the machine before changing attachments.", "更改挂载前请先停止机器。")}</p>}
       {machine && !leases.items && !leases.error && <div className={styles.skeleton} role="status" aria-label={t("Loading volume attachments", "正在加载挂载信息")} />}
-      {machine && leases.items?.length === 0 && <p className="empty">{t("No volumes reserved for this machine.", "这台机器尚未预留数据卷。")}</p>}
+      {machine && leases.items?.length === 0 && <EmptyState icon={<HardDrive size={17} />} title={t("No attached volumes", "尚未挂载数据卷")}
+        description={t("Select a volume to attach it while this machine is stopped.", "在机器停止时，选择需要挂载的数据卷。")} />}
       <div className="rows">{leases.items?.map(lease => <div className="row" key={lease.attachment_id}>
-        <div><strong>{lease.device_key}</strong><small>{catalog.items?.find(item => item.volume_id === lease.volume_id)?.name ?? lease.volume_id}</small></div>
+        <div><strong>{lease.device_key}</strong><small>{catalog.items?.find(item => item.volume_id === lease.volume_id)?.name ?? t("Volume", "数据卷")}</small></div>
         <span>{lease.mode === "ro" ? t("Read only", "只读") : t("Read and write", "读写")}</span><State value={lease.state} />
         <button className="quiet-danger" disabled={!stopped || !machine} onClick={() => machine && actions.dialog({
           title: t("Detach volume", "卸载数据卷"), destructive: true,
@@ -198,7 +203,7 @@ function CreateVolume({ profiles, demo, actions, close }: {
       </> : <>
         <label>{t("Size (MiB)", "容量（MiB）")}<input type="number" min={1} value={capacity} disabled={busy} onChange={event => setCapacity(event.target.value)} /></label>
         <label>{t("Worker", "工作节点")}<select value={runtime?.runtime_instance_id ?? ""} disabled={busy} onChange={event => setWorker(event.target.value)}>
-          {profiles.map(profile => <option key={profile.runtime_instance_id} value={profile.runtime_instance_id}>{[profile.worker_id, profile.runtime_instance_id].filter(Boolean).join(" · ")}</option>)}
+          {profiles.map((profile, index) => <option key={profile.runtime_instance_id} value={profile.runtime_instance_id}>{runtimeOptionLabel(profile, index, profiles)}</option>)}
         </select></label>
       </>}
       <Callout error={error} />

@@ -1,4 +1,5 @@
 import { t } from "./i18n"
+import { hasOpaqueID } from "./display"
 import { useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import * as Dropdown from "@radix-ui/react-dropdown-menu"
@@ -12,7 +13,7 @@ import { capabilityReason, fileDigest, Services, ServiceStatus, Snapshots, Tasks
 import { machineHref } from "./routes"
 import { DocumentationLink } from "./features/catalog/DocumentationLink"
 import { rememberManagedSnapshot } from "./features/operations/OperationResults"
-import { Button, Modal, PageHeader, StatusBadge } from "./ui"
+import { Button, EmptyState, Modal, PageHeader, StatusBadge } from "./ui"
 import styles from "./features/catalog/catalog.module.css"
 import type { Actions } from "./main"
 
@@ -93,9 +94,11 @@ function SnapshotCatalog({ machines, actions, revision }: CatalogContext) {
       value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === "Escape") setSearch(false) }} /></div>}
     <Callout error={snapshots.error} />
     {!snapshots.items && !snapshots.error && <div className={styles.skeleton} role="status" aria-label={t("Loading snapshots", "正在加载快照")} />}
-    {snapshots.items && !current.length && <p className={styles.empty}>{demo
-      ? t(`No snapshots in ${regionName}.`, `${regionName}暂无快照。`)
-      : query || state !== "all" ? t("No matching snapshots.", "未找到匹配的快照。") : t("No snapshots yet.", "暂无快照。")}</p>}
+    {snapshots.items && !current.length && <EmptyState icon={<Layers3 size={18} />}
+      title={demo ? t(`No snapshots in ${regionName}`, `${regionName}暂无快照`)
+        : query || state !== "all" ? t("No matching snapshots", "未找到匹配的快照") : t("No snapshots yet", "暂无快照")}
+      description={query || state !== "all" ? t("Change your search or status filter.", "请更改搜索条件或状态筛选。")
+        : t("Create a snapshot to save a machine at a point in time.", "创建快照，即可保存机器的当前状态。")} />}
     {current.length > 0 && <Snapshots directory items={current} machines={machines} actions={actions} revision={revision} />}
     {create && <NewSnapshot machines={machines ?? []} actions={actions} close={() => setCreate(false)} />}
   </>
@@ -231,7 +234,7 @@ function MachineCatalog({ page, machines, actions, revision }: CatalogContext & 
       : <Services key={machine.machine_id} machine={machine} actions={actions} revision={revision} />
       : <>
         {loaded?.errors.map(({ id, error }) => <div key={id} className={styles.aggregateError}>
-          <strong>{machineNames.get(id)?.name ?? id}</strong><Callout error={error} />
+          <strong>{machineNames.get(id)?.name ?? t("Deleted machine", "已删除机器")}</strong><Callout error={error} />
         </div>)}
         {!loaded && machines && <div className={styles.skeleton} role="status" aria-label={taskPage ? t("Loading tasks", "正在加载任务") : t("Loading services", "正在加载服务")} />}
         {loaded && !loaded.rows.length && !loaded.errors.length && <section className={[styles.featurePanel, automationPreview && styles.automationPanel].filter(Boolean).join(" ")}>
@@ -247,16 +250,16 @@ function MachineCatalog({ page, machines, actions, revision }: CatalogContext & 
         {loaded && loaded.rows.length > 0 && <div className={styles.tableFrame}><table className={styles.table}>
           <thead><tr>{(taskPage ? [t("Task", "任务"), t("Machine", "机器"), t("State", "状态"), t("Last observation", "最近采样"), t("Actions", "操作")] :
             [t("Service", "服务"), t("Machine", "机器"), t("Configuration", "配置"), t("Observation", "观测状态"), t("Endpoint", "端点"), t("Actions", "操作")]).map(heading => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
-          <tbody>{loaded.rows.map(row => {
+          <tbody>{loaded.rows.map((row, index) => {
             const target = machineNames.get(row.machine)
             const href = machineHref(row.machine, row.kind === "task" ? "tasks" : "networking")
             return <tr key={row.machine + "/" + row.id}>
-              <td><a href={href}>{row.kind === "task" ? row.id : row.service.name}</a></td>
-              <td>{target?.name ?? row.machine}</td>
+              <td><a href={href}>{row.kind === "task" ? t(`Task ${index + 1}`, `任务 ${index + 1}`) : row.service.name}</a></td>
+              <td title={row.machine}>{target?.name ?? t("Deleted machine", "已删除机器")}</td>
               {row.kind === "task" ? <><td><StatusBadge value={row.task.state} /></td><td>{time(row.task.observed_at)}</td></> : <>
                 <td><StatusBadge value={row.service.enabled === false ? "disabled" : "enabled"} /></td>
                 <td><ServiceStatus item={row.service} machine={target} /></td>
-                <td><code>{row.service.public_host ?? row.service.protocol} → :{row.service.guest_port}</code></td>
+                <td><code>{row.service.public_host && !hasOpaqueID(row.service.public_host) ? row.service.public_host : row.service.protocol} → :{row.service.guest_port}</code></td>
               </>}
               <td><a href={href}>{row.kind === "task" ? t("View tasks", "查看任务") : t("Manage", "管理")} <ArrowUpRight size={13} /></a></td>
             </tr>

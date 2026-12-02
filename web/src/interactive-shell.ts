@@ -1,62 +1,97 @@
 import type { Machine } from "../../sdk/typescript/src/index"
 import { machine as machinePath } from "../../sdk/typescript/src/index"
+import { guestHome, guestWorkspace } from "./guest-workspace"
 import type { Actions } from "./main"
 import { t } from "./i18n"
 
-const shellScript = [
-  'export TERM=xterm-256color LANG=C.UTF-8',
-  'HOST_LABEL="${SANDBOX_HOST:-$(hostname 2>/dev/null || echo sandbox)}"',
-  'mkdir -p /workspace 2>/dev/null || true',
-  'if [ "$(id -u)" = "0" ]; then',
-  '  if ! id -u sandbox >/dev/null 2>&1 && command -v useradd >/dev/null 2>&1; then',
-  '    useradd --create-home --user-group --shell /bin/bash sandbox 2>/dev/null || useradd --create-home --shell /bin/bash sandbox 2>/dev/null || true',
-  '  fi',
-  '  if id -u sandbox >/dev/null 2>&1; then',
-  '    mkdir -p /home/sandbox /home/sandbox/.cache /workspace 2>/dev/null || true',
-  '    chown sandbox:sandbox /home/sandbox /home/sandbox/.cache /workspace 2>/dev/null || chown sandbox /home/sandbox /home/sandbox/.cache /workspace 2>/dev/null || true',
-  '    if [ -d /etc/sudoers.d ] && [ ! -f /etc/sudoers.d/sandbox ]; then',
-  '      printf "sandbox ALL=(ALL) NOPASSWD:ALL\\n" > /etc/sudoers.d/sandbox 2>/dev/null && chmod 0440 /etc/sudoers.d/sandbox 2>/dev/null || true',
-  '    fi',
-  '    SANDBOX_UID=$(id -u sandbox)',
-  '    SANDBOX_GID=$(id -g sandbox)',
-  '    export HOME=/home/sandbox USER=sandbox LOGNAME=sandbox',
-  '    cd /workspace 2>/dev/null || cd /home/sandbox 2>/dev/null || true',
-  '    if [ -x /bin/bash ]; then',
-  '      export PS1="\\[\\033[1;32m\\]\\u@${HOST_LABEL}\\[\\033[0m\\]:\\[\\033[1;34m\\]\\w\\[\\033[0m\\]\\\\$ "',
-  '      if command -v setpriv >/dev/null 2>&1; then',
-  '        exec setpriv --reuid="$SANDBOX_UID" --regid="$SANDBOX_GID" --init-groups /bin/bash --norc -i',
-  '      elif command -v runuser >/dev/null 2>&1; then',
-  '        exec runuser -u sandbox -- /bin/bash --norc -i',
-  '      elif command -v su >/dev/null 2>&1; then',
-  '        exec su -m -s /bin/bash sandbox',
-  '      fi',
-  '    fi',
-  '  fi',
-  'fi',
-  'cd /workspace 2>/dev/null || cd "${HOME:-/}" 2>/dev/null || true',
-  'if [ -x /bin/bash ]; then',
-  '  export PS1="\\[\\033[1;32m\\]\\u@${HOST_LABEL}\\[\\033[0m\\]:\\[\\033[1;34m\\]\\w\\[\\033[0m\\]\\\\$ "',
-  '  exec /bin/bash --norc -i',
-  'fi',
-  'export HOST_LABEL PS1=\'${USER:-sandbox}@$HOST_LABEL:$PWD$ \'',
-  'if command -v busybox >/dev/null && busybox ash -c \':\' 2>/dev/null; then',
-  '  exec busybox ash -i',
-  'fi',
-  'if command -v rlwrap >/dev/null; then',
-  '  exec rlwrap /bin/sh -i',
-  'fi',
-  'if (/bin/sh -o emacs -c \':\') 2>/dev/null; then',
-  '  exec /bin/sh -o emacs -i',
-  'fi',
-  'exec /bin/sh -i',
-].join("\n")
+const guestEnvironment = String.raw`set -eu
+export HOME=${guestHome}
+SHELL=/bin/bash
+if [ ! -x "$SHELL" ]; then SHELL=/bin/sh; fi
+export SHELL`
+
+const provisionWorkspace = String.raw`if ! id -u sandbox >/dev/null 2>&1; then
+  if command -v useradd >/dev/null; then
+    if getent group sandbox >/dev/null; then
+      useradd -m -d "$HOME" -g sandbox -s "$SHELL" sandbox
+    else
+      useradd -m -d "$HOME" -U -s "$SHELL" sandbox
+    fi
+  else
+    adduser -D -h "$HOME" -s "$SHELL" sandbox
+  fi || id -u sandbox >/dev/null
+elif command -v usermod >/dev/null; then
+  account=$(getent passwd sandbox)
+  if [ "$(echo "$account" | cut -d: -f6)" != "$HOME" ]; then usermod -d "$HOME" sandbox; fi
+  if [ "$(echo "$account" | cut -d: -f7)" != "$SHELL" ]; then usermod -s "$SHELL" sandbox; fi
+fi
+
+if ! grep -q '^sandbox:' /etc/group; then
+  if command -v groupadd >/dev/null; then groupadd -f sandbox; else addgroup sandbox; fi
+fi
+mkdir -p "$HOME/.cache" "${guestWorkspace}"
+chown -h sandbox:sandbox "$HOME" "$HOME/.cache" "${guestWorkspace}"
+rmdir /workspace 2>/dev/null || true
+
+desktop_home=/home/sandbox-desktop
+if [ -d "$desktop_home" ]; then
+  if ! desktop_uid=$(id -u sandbox-desktop 2>/dev/null); then
+    rm -rf -- "$desktop_home"
+  elif pgrep -u "$desktop_uid" >/dev/null 2>&1; then
+    : # A running desktop still uses its current home.
+  elif [ "$?" -eq 1 ]; then
+    if [ "$(getent passwd sandbox-desktop | cut -d: -f6)" != "$desktop_home" ]; then
+      rm -rf -- "$desktop_home"
+    elif [ -x /usr/local/libexec/sandbox-desktop ]; then
+      # The desktop service needs this account for future sessions.
+      usermod -m -d /var/lib/sandbox-desktop sandbox-desktop
+    else
+      userdel -r sandbox-desktop
+    fi
+  fi
+fi
+
+if [ -d /etc/sudoers.d ] && [ ! -e /etc/sudoers.d/sandbox ]; then
+  printf 'sandbox ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/sandbox && chmod 0440 /etc/sudoers.d/sandbox
+fi`
+
+const enterWorkspace = String.raw`export USER=sandbox LOGNAME=sandbox
+cd "${guestWorkspace}"`
+
+const interactiveBash = String.raw`if [ "$SHELL" = /bin/bash ]; then
+  export PS1='\[\033[1;32m\]\u@'"$SANDBOX_HOST"'\[\033[0m\]:\[\033[1;34m\]\w\[\033[0m\]\$ '
+  set -- /bin/bash --norc -i
+else
+  export PS1='\u@'"$SANDBOX_HOST"':\w\$ '
+  set -- /bin/sh -i
+fi`
+
+const execAsSandbox = String.raw`uid=$(id -u sandbox)
+gid=$(id -g sandbox)
+[ "$uid" -ne 0 ]
+if command -v setpriv >/dev/null; then exec setpriv --reuid="$uid" --regid="$gid" --init-groups -- "$@"; fi
+if command -v runuser >/dev/null; then exec runuser -u sandbox -- "$@"; fi
+exec su -m -s /bin/sh -c 'exec "$@"' sandbox sh "$@"`
+
+// The saved argv is passed as positional parameters and runs only after switching users.
+export function guestWorkspaceCommand(argv: string[]) {
+  const script = [
+    guestEnvironment,
+    `if [ ! -d "${guestWorkspace}" ] || [ "$(stat -c %U:%G "${guestWorkspace}")" != sandbox:sandbox ]; then`,
+    provisionWorkspace,
+    "fi",
+    enterWorkspace,
+    execAsSandbox,
+  ].join("\n")
+  return { argv: ["/bin/sh", "-c", script, "sandbox-workspace", ...argv], cwd: "/", user: "root" }
+}
 
 export async function openInteractiveShell(machine: Machine, actions: Actions) {
   const safeHost = (machine.name || "sandbox").replace(/[^a-zA-Z0-9._-]/g, "-") || "sandbox"
-  // The exec endpoint holds the binding and wakes the guest before dispatch.
-  // Bootstrap ensures the Boxd-style non-root `sandbox` user & `/workspace` exist, then drops privileges cleanly.
+  const shellScript = [guestEnvironment, provisionWorkspace, enterWorkspace, interactiveBash, execAsSandbox].join("\n")
+  // Bootstrap from an existing directory so fresh guests can create their workspace.
   const session = await actions.mutate<{ exec_id: string }>(machinePath(machine.machine_id) + "/execs", {
-    argv: ["/bin/sh", "-c", shellScript], cwd: "/workspace", user: "root",
+    argv: ["/bin/sh", "-c", shellScript], cwd: "/", user: "root",
     env: { TERM: "xterm-256color", LANG: "C.UTF-8", SANDBOX_HOST: safeHost },
     tty: true, interactive: true, cols: 120, rows: 36,
   }, { revision: machine.revision })

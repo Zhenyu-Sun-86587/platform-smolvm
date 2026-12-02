@@ -1,3 +1,4 @@
+import { friendlyText } from "../../display"
 import { t } from "../../i18n"
 import { useEffect, useRef, useState } from "react"
 import type { DragEvent } from "react"
@@ -188,8 +189,7 @@ export function useDesktopDrop(machine: string, session?: DesktopSession) {
     <Callout error={error}/>
     {items.length > 0 && <ul>{items.map((item, index) => <li key={item.id ?? index}>
       <span>{item.label} · {t(statusText[item.state])}</span>
-      {item.receipt?.message && item.state !== "completed" && <small>{item.receipt.message}</small>}
-      {item.id && <small>{t("Receipt")} {item.id}</small>}
+      {item.receipt?.message && item.state !== "completed" && <small>{friendlyText(item.receipt.message)}</small>}
       {item.id && item.state === "outcome_unknown" && !working &&
         <Button size="sm" onClick={() => void reconcile(item.id!)}>{t("Check receipt")}</Button>}
     </li>)}</ul>}

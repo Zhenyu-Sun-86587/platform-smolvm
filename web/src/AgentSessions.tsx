@@ -2,13 +2,15 @@ import { locale, t } from "./i18n"
 import { Bot, GitFork, Play, RefreshCw, Send, Square, XCircle } from "lucide-react"
 import { useEffect, useState } from "react"
 import type { FormEvent } from "react"
-import type { Machine } from "../../sdk/typescript/src/index"
+import type { Machine, Operation } from "../../sdk/typescript/src/index"
 import { AgentSessionsResource } from "../../sdk/typescript/src/agent-sessions"
 import type { AgentEvent, AgentRunSummary, AgentSession, HarnessDescriptor } from "../../sdk/typescript/src/agent-sessions"
 import { api, useCollection } from "./api"
-import { Callout, label, Section, State, useRemote } from "./common"
+import { Callout, label, Records, Section, State, useRemote } from "./common"
+import { guestWorkspace } from "./guest-workspace"
+import { CommandPreview } from "./features/catalog/CommandPreview"
 import { machineHref } from "./routes"
-import { Button, Modal, PageHeader, Skeleton } from "./ui"
+import { Button, EmptyState, Modal, PageHeader, Skeleton } from "./ui"
 
 const agents = new AgentSessionsResource(api)
 const date = (value?: string) => value ? new Date(value).toLocaleString(locale()) : "—"
@@ -47,12 +49,14 @@ export function MachineAgentSessions({ machineId, machines, revision }: { machin
     </>}>
       <Callout error={list.error} />
       {!list.items && !list.error && <Skeleton className="h-24" />}
-      {list.items?.length === 0 && <p className="empty">{t("No Agent Sessions on this machine. Start a new session to run Claude Code, Codex, or Antigravity.", "这台机器暂无智能体会话。新建会话即可运行 Claude Code、Codex 或 Antigravity。")}</p>}
+      {list.items?.length === 0 && <EmptyState icon={<Bot size={18} />}
+        title={t("No agent sessions yet", "暂无智能体会话")}
+        description={t("Start a session to run Claude Code, Codex, or Antigravity on this machine.", "新建会话，即可在这台机器上运行 Claude Code、Codex 或 Antigravity。")} />}
       <div className="rows">{list.items?.map(item => <div className="row" key={item.session_id}>
         <strong>{[item.harness, item.model].filter(Boolean).join(" · ")}</strong>
         <State value={item.state} />
-        <code>{active(item) ? item.session_id : item.task_id}</code>
-        {!active(item) && <span>{t("Inherited from", "继承自")} {item.source_machine_id}</span>}
+        <time dateTime={item.created_at}>{date(item.created_at)}</time>
+        {!active(item) && <span>{t("Inherited from", "继承自")} {machines?.find(machine => machine.machine_id === item.source_machine_id)?.name ?? t("Parent machine", "父机器")}</span>}
         {active(item) && <Button variant="secondary" aria-pressed={item.session_id === selectedSession?.session_id}
           onClick={() => setSelected(item.session_id)}>{t("Observe", "查看会话")}</Button>}
       </div>)}</div>
@@ -83,7 +87,7 @@ function StartAgentSessionModal({ open, onOpenChange, machineId, harnesses, harn
   const available = (harnesses ?? []).filter(item => item.available)
   const [harness, setHarness] = useState("")
   const [model, setModel] = useState("")
-  const [cwd, setCwd] = useState("/workspace")
+  const [cwd, setCwd] = useState<string>(guestWorkspace)
   const [instructions, setInstructions] = useState("")
   const [prompt, setPrompt] = useState("")
   const [busy, setBusy] = useState(false)
@@ -150,14 +154,14 @@ function StartAgentSessionModal({ open, onOpenChange, machineId, harnesses, harn
         <input value={harness} placeholder="claude-code / codex / antigravity" required disabled={busy}
           onChange={event => setHarness(event.target.value)} />
       </label>}
-      <div className="row" style={{ gap: 10 }}>
-        <label className="field" style={{ flex: 1 }}>
+      <div className="field-pair">
+        <label className="field">
           <span>{t("Model (optional)", "模型（选填）")}</span>
           <input value={model} placeholder={t("default", "默认")} disabled={busy} onChange={event => setModel(event.target.value)} />
         </label>
-        <label className="field" style={{ flex: 1 }}>
+        <label className="field">
           <span>{t("Working directory", "工作目录")}</span>
-          <input value={cwd} placeholder="/workspace" disabled={busy} onChange={event => setCwd(event.target.value)} />
+          <input value={cwd} placeholder={guestWorkspace} disabled={busy} onChange={event => setCwd(event.target.value)} />
         </label>
       </div>
       <label className="field">
@@ -184,7 +188,9 @@ function AgentRuns({ machine, revision }: { machine?: string; revision: number }
   return <Section title={t("Completed runs", "已完成的运行")}>
     <Callout error={runs.error} />
     {!runs.items && !runs.error && <Skeleton className="h-24" />}
-    {runs.items?.length === 0 && <p className="empty">{t("No completed runs in the last 30 days.", "最近 30 天暂无已完成的运行。")}</p>}
+    {runs.items?.length === 0 && <EmptyState icon={<Bot size={18} />}
+      title={t("No completed runs", "暂无已完成的运行")}
+      description={t("Completed agent runs appear here for 30 days.", "智能体完成运行后，记录将在这里保留 30 天。")} />}
     <div className="rows">{runs.items?.map(item => <div className="row" key={item.summary_id}>
       <a href={machineHref(item.machine_id, "agents")}>{[item.harness, item.model].filter(Boolean).join(" · ")}</a>
       <State value={item.finish_reason} />
@@ -213,7 +219,18 @@ function AgentObservation({ session, machines, onChanged }: {
   const [busyAction, setBusyAction] = useState<"" | "interrupt" | "close" | "branch">("")
   const [branchOpen, setBranchOpen] = useState(false)
   const [branchMachine, setBranchMachine] = useState("")
-  const [branchOpId, setBranchOpId] = useState(session.fork_operation_id ?? "")
+  const inventory = useCollection<Machine>(branchOpen && !machines ? "machines" : "", revision)
+  const forks = useCollection<Operation>(branchOpen ? "operations" : "", revision)
+  const targets = (machines ?? inventory.items ?? []).flatMap(machine => {
+    const fork = forks.items?.find(op => op.machine_id === session.machine_id &&
+      (op.effect === "applied" || op.effect === "partial") &&
+      Array.isArray(op.result?.managed_agent_sessions) &&
+      op.result.managed_agent_sessions.some(source => source?.session_id === session.session_id) &&
+      op.children?.some(child => child.state === "ready" && child.machine_id === machine.machine_id &&
+        (!machine.binding?.binding_id || child.binding_id === machine.binding.binding_id)))
+    return fork ? [{ machine, fork }] : []
+  })
+  const branchOpId = targets.find(({ machine }) => machine.machine_id === branchMachine)?.fork.operation_id
 
   const latest = useRemote<AgentSession>(`agents/${encodeURIComponent(session.session_id)}`, revision + (session.last_seq ?? 0))
   const item = latest.data && (latest.data.last_seq ?? 0) >= (session.last_seq ?? 0) ? latest.data : session
@@ -291,11 +308,11 @@ function AgentObservation({ session, machines, onChanged }: {
 
   async function branchSession(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (busyAction || !branchMachine || !branchOpId.trim()) return
+    if (busyAction || !branchMachine || !branchOpId) return
     setBusyAction("branch")
     setActionError(undefined)
     try {
-      await agents.branch(branchMachine, branchOpId.trim(), item.session_id, {
+      await agents.branch(branchMachine, branchOpId, item.session_id, {
         harness: item.harness,
         ...(item.model ? { model: item.model } : {}),
         ...(item.cwd ? { cwd: item.cwd } : {}),
@@ -327,18 +344,18 @@ function AgentObservation({ session, machines, onChanged }: {
     <div className="row">
       <State value={item.state} />
       <span>{t(`${item.queued ?? 0} queued · ${item.background_count ?? 0} background`, `${item.queued ?? 0} 个排队中 · ${item.background_count ?? 0} 个后台运行`)}</span>
-      <span>{t("Local bridge source", "本地桥接来源")} {item.source_device_id ? <code>{item.source_device_id}</code> : t("Unbound", "未绑定")}</span>
+      <span>{t("Local bridge source", "本地桥接来源")} {item.source_device_id ? t("Connected device", "已连接设备") : t("Unbound", "未绑定")}</span>
       {item.close_when_done && <span>{t("Closing when work completes", "任务完成后将关闭")}</span>}
       <span>{t("Updated", "更新于")} {date(item.updated_at)}</span>
       {item.error_code && <strong>{label(item.error_code)}</strong>}
     </div>
-    {item.vm_capture_id && <div className="row"><span>{t("VM capture observed by", "虚拟机捕获记录")}</span><code>{item.vm_capture_id}{item.vm_captured_at && ` · ${date(item.vm_captured_at)}`}</code></div>}
+    {item.vm_capture_id && <div className="row"><span>{t("VM capture", "虚拟机快照")}</span>{item.vm_captured_at && <time dateTime={item.vm_captured_at}>{date(item.vm_captured_at)}</time>}</div>}
     {item.source_session_id && <div className="row"><span>{t("Conversation boundary", "对话分叉点")}</span>
-      {item.boundary ? <code>{item.boundary.provider_turn_id} · {date(item.boundary.completed_at)}</code> : <span>{t("Empty conversation", "空对话")}</span>}
+      {item.boundary ? <time dateTime={item.boundary.completed_at}>{date(item.boundary.completed_at)}</time> : <span>{t("Empty conversation", "空对话")}</span>}
     </div>}
     {item.rex_session_id && <div className="row">
       <a href={machineHref(item.machine_id, "terminal")}>{t("Guest terminal sessions", "客户机终端会话")}</a>
-      <code>rex --autostart=false api call --session {item.rex_session_id} session.view</code>
+      <CommandPreview command={`rex --autostart=false api call --session ${item.rex_session_id} session.view`} displayCommand="rex --autostart=false api call --session SESSION session.view" />
     </div>}
     {item.rex_error && <p className="muted">{t("Rex attachment is unavailable.", "暂时无法连接 Rex。")}</p>}
     <Callout error={latest.error} />
@@ -364,32 +381,29 @@ function AgentObservation({ session, machines, onChanged }: {
     {gap !== undefined && <p role="status">{t(`Retained events resume after sequence ${gap}.`, `已保留的事件从序号 ${gap} 之后继续。`)}</p>}
     {events.length === 0 && !error && <p className="empty">{t("Waiting for Session events.", "等待会话事件…")}</p>}
     <div className="rows">{events.map(event => <details className="row" key={event.seq}>
-      <summary>{label(event.type)} · {date(event.time)}{event.turn_id && ` · ${event.turn_id}`}</summary>
-      {event.payload != null && <pre className="record">{JSON.stringify(event.payload, null, 2)}</pre>}
+      <summary>{label(event.type)} · {date(event.time)}</summary>
+      {event.payload != null && <Records value={event.payload} />}
     </details>)}</div>
     <Modal open={branchOpen} onOpenChange={next => { if (!busyAction) setBranchOpen(next) }} size="sm"
       title={t("Branch agent session", "创建会话分支")}
       description={t("Continue this conversation boundary on a forked target machine.", "在已派生的目标机器上从当前分叉点继续对话。")}
       footer={<>
         <Button variant="ghost" onClick={() => setBranchOpen(false)} disabled={Boolean(busyAction)}>{t("Cancel", "取消")}</Button>
-        <Button variant="primary" type="submit" form="branch-agent-session-form" disabled={Boolean(busyAction) || !branchMachine || !branchOpId.trim()}>
+        <Button variant="primary" type="submit" form="branch-agent-session-form" disabled={Boolean(busyAction) || !branchMachine || !branchOpId}>
           {busyAction === "branch" ? t("Branching…", "正在创建分支…") : t("Start branch", "启动分支")}
         </Button>
       </>}>
       <form id="branch-agent-session-form" className="stack" onSubmit={branchSession}>
         <label className="field">
           <span>{t("Target machine", "目标机器")}</span>
-          {machines && machines.length > 0 ? <select value={branchMachine} required onChange={event => setBranchMachine(event.target.value)}>
+          <select value={branchMachine} required onChange={event => setBranchMachine(event.target.value)}>
             <option value="">{t("Select forked machine…", "选择派生机器…")}</option>
-            {machines.filter(m => m.machine_id !== item.machine_id).map(m => (
-              <option key={m.machine_id} value={m.machine_id}>{m.name} ({m.machine_id})</option>
-            ))}
-          </select> : <input value={branchMachine} required placeholder="m_..." onChange={event => setBranchMachine(event.target.value)} />}
+            {targets.map(({ machine }) => <option key={machine.machine_id} value={machine.machine_id}>{machine.name}</option>)}
+          </select>
         </label>
-        <label className="field">
-          <span>{t("Fork operation ID", "派生操作 ID")}</span>
-          <input value={branchOpId} required placeholder="op_..." onChange={event => setBranchOpId(event.target.value)} />
-        </label>
+        <Callout error={inventory.error ?? forks.error} />
+        {forks.items && (machines || inventory.items) && !targets.length &&
+          <p>{t("No forked machine has a saved copy of this session.", "暂无保存此会话的派生机器。")}</p>}
       </form>
     </Modal>
   </Section>

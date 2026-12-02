@@ -3,7 +3,7 @@ import { useState } from "react"
 import { Copy } from "lucide-react"
 import styles from "./catalog.module.css"
 
-export function CommandPreview({ command, description }: { command: string; description?: string }) {
+export function CommandPreview({ command, displayCommand = command, description }: { command: string; displayCommand?: string; description?: string }) {
   const [result, setResult] = useState("")
   async function copy() {
     try {
@@ -15,7 +15,7 @@ export function CommandPreview({ command, description }: { command: string; desc
   }
   return <div className={styles.commandPreview}>
     <header><span>{description ?? "CLI"}</span><button type="button" onClick={copy}><Copy size={13} /> {t("Copy")}</button></header>
-    <pre>{command.split("\n").map(line => line ? "$ " + line : "").join("\n")}</pre>
+    <pre>{displayCommand.split("\n").map(line => line ? "$ " + line : "").join("\n")}</pre>
     {result && <span role="status">{result}</span>}
   </div>
 }

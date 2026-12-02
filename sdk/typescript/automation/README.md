@@ -8,7 +8,7 @@ For editing on another machine, point `run init --automation-package` and
 `npm run check` in the generated project.
 
 ```sh
-sandboxctl run /workspace/heartbeat.run.ts --machine MACHINE
+sandboxctl run /home/sandbox/workspace/heartbeat.run.ts --machine MACHINE
 sandboxctl run jobs --machine MACHINE
 sandboxctl run logs JOB --follow
 ```

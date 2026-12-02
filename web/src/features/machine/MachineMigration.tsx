@@ -1,12 +1,14 @@
 import { t } from "../../i18n"
+import { friendlyText, hasOpaqueID } from "../../display"
 import { useState } from "react"
+import { Server } from "lucide-react"
 import type { Machine, MigrationMilestones, MigrationPrecopySummary, MigrationStatus, Operation, Worker } from "../../../../sdk/typescript/src/index"
 import { machine as machinePath, terminalStates } from "../../../../sdk/typescript/src/index"
 import type { EnvironmentRevision } from "../../../../sdk/typescript/src/environment"
 import { useCollection } from "../../api"
 import { bundleBound, Callout, Details, label, machinePowerState, Section, segment, State, str, useRemote } from "../../common"
 import { Button } from "../../daytona/button"
-import styles from "./detail.module.css"
+import { EmptyState } from "../../ui"
 import type { Actions } from "../../main"
 import { operationHref, operationOutcome, useOperation } from "../operations/OperationResults"
 
@@ -58,7 +60,7 @@ export function MachineMigration({ machine, actions, revision }: Props) {
       submit: t("Start migration", "开始迁移"),
       fields: [
         { name: "target", label: t("Target Worker", "目标工作节点"), value: targets[0].worker_id, required: true,
-          options: targets.map(worker => ({ value: worker.worker_id, label: worker.name && worker.name !== worker.worker_id ? worker.name + " · " + worker.worker_id : worker.worker_id })) },
+          options: targets.map((worker, index) => ({ value: worker.worker_id, label: worker.name && !hasOpaqueID(worker.name) ? worker.name : t(`Worker ${index + 1}`, `工作节点 ${index + 1}`) })) },
         { name: "mode", label: t("Migration mode", "迁移模式"), value: live ? "live" : "cold", options: [
           { value: "live", label: t("Live · pre-copy RAM & brief cutover", "热迁移 · 预复制内存并快速切换"), disabled: !live },
           { value: "cold", label: t("Cold · start fresh on target", "冷迁移 · 在目标节点重新启动") },
@@ -76,18 +78,18 @@ export function MachineMigration({ machine, actions, revision }: Props) {
   }
 
   return <Section title={t("Worker migration", "跨节点迁移")} actions={<Button type="button" disabled={Boolean(blocked) || !targets?.length} onClick={start}>{t("Migrate machine", "迁移机器")}</Button>}>
-    <div className={styles.migrationBody}>
-    {source && <p>{t("Current Worker", "当前工作节点")}{" "}<code>{source}</code></p>}
+    {source && <p>{t("Current Worker", "当前工作节点")}{" "}<span>{friendlyText(workers.items?.find(worker => worker.worker_id === source)?.name || source)}</span></p>}
     {blocked && <p role="status">{blocked}</p>}
     <Callout error={workers.error} />
     {source && !workers.error && !workers.items && <p role="status">{t("Loading target Workers…", "正在加载目标节点…")}</p>}
-    {targets?.length === 0 && <p>{t("No other active Workers are registered.", "尚无其他可用的工作节点。")}</p>}
+    {targets?.length === 0 && <EmptyState icon={<Server size={17} />}
+      title={t("No migration targets", "暂无可迁移的目标节点")}
+      description={t("Register another active worker to move this machine.", "注册其他工作节点后，即可迁移这台机器。")} />}
     <Callout error={current?.error} />
     {(migration || operationId === knownMigration) && operationId &&
       <p><a href={operationHref(operationId)}>{t("View migration operation", "查看迁移操作")}</a>
         {current?.error ? t(" · Unable to refresh operation", " · 无法刷新操作状态") : migration && <> · {operationOutcome(migration)}</>}</p>}
     {migration && <MigrationJournal item={migration} revision={revision} />}
-    </div>
   </Section>
 }
 
@@ -148,7 +150,7 @@ function MigrationMilestonesPanel({ data }: { data: MigrationJournalStatus }) {
     </div>
     {data.cleanup_error && <div className="callout" role="alert">
       <strong>{t("Source cleanup warning (", "源节点清理警告（")}{data.cleanup_error.code})</strong>
-      <span>{data.cleanup_error.message}</span>
+      <span>{friendlyText(data.cleanup_error.message)}</span>
     </div>}
   </div>
 }
@@ -191,18 +193,18 @@ export function MigrationJournalDetails({ data, error }: { data?: MigrationJourn
     {data ? <>
       <Details value={{
         mode: label(data.mode),
-        source_worker: data.source_worker_id,
-        target_worker: data.target_worker_id,
         journal_phase: label(data.phase),
         owner_decision: label(data.decision),
         source_owner_epoch: data.expected_owner_epoch,
         target_owner_epoch: data.target_owner_epoch,
-        ...(data.capture_id ? { capture_id: data.capture_id } : {}),
         connection_scope: scope,
         downtime: typeof data.pause_ms === "number" ? data.pause_ms.toLocaleString() + t(" ms measured", " 毫秒（实测）") :
           data.phase === "aborted" ? t("Unmeasured", "未测量") : data.mode === "cold" ? t("Unmeasured. The target starts a new execution.", "未测量。目标节点将启动新的运行实例。") :
           t("Awaiting a measured source pause", "正在等待源节点暂停时间的测量结果"),
       }} />
+      <details className="disclosure"><summary>{t("Technical details", "技术详情")}</summary>
+        <Details value={{ source_worker: data.source_worker_id, target_worker: data.target_worker_id, capture_id: data.capture_id }} />
+      </details>
       <MigrationMilestonesPanel data={data} />
       {data.precopy?.attempted && <MigrationPrecopyPanel precopy={data.precopy} />}
       {data.boot_environment && <Details value={{
@@ -211,7 +213,7 @@ export function MigrationJournalDetails({ data, error }: { data?: MigrationJourn
       }} />}
       {data.cancel_requested && <p role="status">{t("Cancellation requested. Follow the journal for the source and target decisions.", "已请求取消。可在日志中查看源节点和目标节点的处理结果。")}</p>}
       {data.error && <div className="callout" role="alert">
-        <strong>{data.error.code}</strong><span>{data.error.message}</span>
+        <strong>{data.error.code}</strong><span>{friendlyText(data.error.message)}</span>
         {data.error.reason_code && <span>{data.error.reason_code}</span>}
         {data.error.retry && <span>{t("Retry", "重试")}{" "}{label(data.error.retry)}</span>}
       </div>}

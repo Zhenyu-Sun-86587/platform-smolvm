@@ -100,16 +100,16 @@ export interface WorkerSamplePressure {
     disk_stalled: boolean;
 }
 export interface WorkerSample {
-    sequence: number;
+    sequence?: number;
     source: string;
-    session: {
+    session?: {
         host_boot_id: string;
         broker_session_id: string;
         node_session_id: string;
     };
     budget: {
         capacity: WorkerResources;
-        allocated: WorkerResources;
+        allocated?: WorkerResources;
         physical?: WorkerResources;
         storage_available_bytes?: number;
         storage_min_free_bytes?: number;
@@ -117,7 +117,7 @@ export interface WorkerSample {
         memory_oversubscribed?: boolean;
     };
     pressure?: WorkerSamplePressure;
-    profiles: {
+    profiles?: {
         runtime_instance_id: string;
         local_instance_id: string;
         ready: boolean;

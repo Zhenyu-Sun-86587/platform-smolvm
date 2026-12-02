@@ -1,3 +1,4 @@
+import { friendlyText } from "../../display"
 import { t } from "../../i18n"
 import { useEffect, useState } from "react"
 import type { FormEvent } from "react"
@@ -16,7 +17,7 @@ import { Button, Skeleton } from "../../ui"
 
 const specs = new MachineSpecsResource(api)
 const missingResource = (error: unknown) => error instanceof PlatformError && error.status === 404
-const shownValue = (value: unknown) => value === undefined ? "—" : JSON.stringify(value)
+const shownValue = (value: unknown) => value === undefined ? "—" : friendlyText(JSON.stringify(value))
 
 type Props = { machine: { machine_id: string }; actions: Actions; revision: number }
 type View = "current" | "created"
@@ -118,15 +119,18 @@ export function MachineSpecPanel({ machine, actions, revision }: Props) {
           void specs.exportYAML(id, view).then(response => download(response, `machine-spec-${view}.yaml`)).catch(setActionError)
         }}><FileDown size={15} /> {t("Export YAML")}</Button>
       </>}>
-        <Details value={{ revision: spec.revision, hash: spec.hash, ...(spec.adopted_at ? { adopted_at: time(spec.adopted_at) } : {}),
+        <Details value={{ revision: spec.revision, ...(spec.adopted_at ? { adopted_at: time(spec.adopted_at) } : {}),
           ...(spec.delete_at ? { delete_at: time(spec.delete_at) } : {}) }} />
-        {spec.expiry_error && <p role="status">{spec.expiry_error}</p>}
+        {spec.expiry_error && <p role="status">{friendlyText(spec.expiry_error)}</p>}
+        <details className="disclosure"><summary>{t("Technical details", "技术详情")}</summary>
+        <Details value={{ hash: spec.hash }} />
         {canShowYAML ? <>
           <p className="muted">{t("YAML omits inline environment values and keeps secret references.")}</p>
           <Callout error={shownYAML?.error} />
-          {shownYAML?.text !== undefined && <pre className="record">{shownYAML.text}</pre>}
+          {shownYAML?.text !== undefined && <pre className="record">{friendlyText(shownYAML.text)}</pre>}
           {!shownYAML && <p role="status">{t("Loading YAML…")}</p>}
         </> : <p>{t("This machine has no recorded creation Spec.")}</p>}
+        </details>
       </Section>
       <Section title={t("Plan and apply")}>
         <form onSubmit={preview}>
@@ -156,16 +160,16 @@ export function MachineSpecPanel({ machine, actions, revision }: Props) {
           {result.status === "superseded" && <p>{t("A newer Spec revision is active.")}</p>}
           <Changes changes={result.plan.changes} />
           {currentOperation && <div>
-            <p><a href={`#/operations/${segment(currentOperation.operation_id)}`}>{t("Runtime operation")} {currentOperation.operation_id}</a>{" "}
+            <p><a href={`#/operations/${segment(currentOperation.operation_id)}`}>{t("Runtime operation")}</a>{" "}
               <State value={currentOperation.state} /></p>
-            {currentOperation.error?.message && <p role="status">{currentOperation.error.message}</p>}
+            {currentOperation.error?.message && <p role="status">{friendlyText(currentOperation.error.message)}</p>}
             {currentOperation.effect && <p>{t("Runtime effect")} {label(currentOperation.effect)}</p>}
           </div>}
           <Callout error={observedOperation.error} />
         </div>}
       </Section>
       <Section title={t("Observed configuration")}>
-        {spec.observed.resource_error && <p role="status">{spec.observed.resource_error}</p>}
+        {spec.observed.resource_error && <p role="status">{friendlyText(spec.observed.resource_error)}</p>}
         <Details value={{ power: spec.observed.power, resource_source: spec.observed.resource_source,
           resources: spec.observed.resources, networks: spec.observed.networks,
           lifecycle: spec.observed.lifecycle, environment_revision: spec.observed.environment_revision }} />
@@ -179,7 +183,7 @@ export function MachineSpecPanel({ machine, actions, revision }: Props) {
           <span>{t("Attempts")} {pkg.attempts}</span>
           {pkg.task_id && <a href={`#/machines/${segment(id)}/automations/${segment(pkg.task_id)}`}>{t("Task output")}</a>}
           {pkg.operation_id && <a href={`#/operations/${segment(pkg.operation_id)}`}>{t("Task operation")}</a>}
-          {pkg.error && <span role="status">{pkg.error}</span>}
+          {pkg.error && <span role="status">{friendlyText(pkg.error)}</span>}
           {pkg.stdout && <pre className="record" aria-label={t("Standard output")}>{pkg.stdout}</pre>}
           {pkg.stderr && <pre className="record" aria-label={t("Standard error")}>{pkg.stderr}</pre>}
           {pkg.state === "failed" && <Button variant="secondary" onClick={() => retryPackage(pkg.index)}>{t("Retry")}</Button>}
@@ -204,7 +208,7 @@ function Changes({ changes }: { changes: SpecChange[] | null }) {
     {changes.map(change => <div className="row" key={change.path}>
       <code>{change.path}</code>
       <SpecStatus value={change.effect} />
-      {change.reason && <span>{change.reason}</span>}
+      {change.reason && <span>{friendlyText(change.reason)}</span>}
       {(change.before !== undefined || change.after !== undefined) && <span>
         <code>{shownValue(change.before)}</code> → <code>{shownValue(change.after)}</code>
       </span>}

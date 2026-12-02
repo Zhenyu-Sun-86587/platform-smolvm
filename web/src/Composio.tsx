@@ -7,7 +7,7 @@ import type { Machine } from "../../sdk/typescript/src/index"
 import { api } from "./api"
 import { Callout, Section, State, str } from "./common"
 import type { Actions } from "./main"
-import { Button, PageHeader, Skeleton } from "./ui"
+import { Button, EmptyState, PageHeader, Skeleton } from "./ui"
 
 const composio = new ComposioResource(api)
 const statuses: Record<ComposioConnection["status"], [string, string]> = {
@@ -16,7 +16,7 @@ const statuses: Record<ComposioConnection["status"], [string, string]> = {
   expired: ["Expired", "已过期"],
   canceled: ["Canceled", "已取消"],
   failed: ["Authorization failed", "授权失败"],
-  unknown: ["Outcome unknown", "结果未知"],
+  unknown: ["Awaiting confirmation", "等待确认"],
 }
 
 const connectionStatus = (connection: ComposioConnection) =>
@@ -117,29 +117,27 @@ export function ComposioPage({ actions, revision, machines }: { actions: Actions
       <AuthorizationLink connection={notice} />
     </div>}
     <Section title={t("Your connections", "我的连接")}>
-      <div className="grid gap-3 p-4">
-        {!connections && !error && <Skeleton className="h-24" />}
-        {connections?.length === 0 && <p>{t("No app connections yet.", "暂无应用连接。")}</p>}
-        <div className="rows">{connections?.map(connection => <div className="row" key={connection.id}>
-          <strong>{connection.alias}</strong><span>{connection.toolkit}</span><State value={connectionStatus(connection)} />
-          <AuthorizationLink connection={connection} />
-          <Button variant="secondary" onClick={() => refresh(connection)} disabled={refreshing !== undefined} aria-label={t(`Refresh ${connection.alias}`, `刷新 ${connection.alias}`)}>
-            <RefreshCw size={14} /> {t("Refresh", "刷新")}
-          </Button>
-          {connection.status === "pending" && <Button variant="secondary" onClick={() => cancel(connection)}>{t("Cancel", "取消")}</Button>}
-          {(connection.status === "expired" || connection.status === "failed" || connection.status === "canceled") &&
-            <Button variant="secondary" onClick={() => start(connection)}>{t("Authorize again", "重新授权")}</Button>}
+      {!connections && !error && <Skeleton className="h-24" />}
+      {connections?.length === 0 && <EmptyState icon={<Link2 size={17} />}
+        title={t("No app connections yet", "暂无应用连接")}
+        description={t("Connect an app to make it available to your machines.", "连接应用后，即可将它绑定到机器。")} />}
+      <div className="rows">{connections?.map(connection => <div className="row" key={connection.id}>
+        <strong>{connection.alias}</strong><span>{connection.toolkit}</span><State value={connectionStatus(connection)} />
+        <AuthorizationLink connection={connection} />
+        <Button variant="secondary" onClick={() => refresh(connection)} disabled={refreshing !== undefined} aria-label={t(`Refresh ${connection.alias}`, `刷新 ${connection.alias}`)}>
+          <RefreshCw size={14} /> {t("Refresh", "刷新")}
+        </Button>
+        {connection.status === "pending" && <Button variant="secondary" onClick={() => cancel(connection)}>{t("Cancel", "取消")}</Button>}
+        {(connection.status === "expired" || connection.status === "failed" || connection.status === "canceled") &&
+          <Button variant="secondary" onClick={() => start(connection)}>{t("Authorize again", "重新授权")}</Button>}
       </div>)}</div>
-      </div>
     </Section>
     <Section title={t("Machine bindings", "机器绑定")}>
-      <div className="grid gap-3 p-4">
-        <label className="field"><span>{t("Machine", "机器")}</span><select value={machine} onChange={event => setMachine(event.target.value)}>
-          <option value="">{t("Select a machine", "选择机器")}</option>
-          {machines?.map(item => <option key={item.machine_id} value={item.machine_id}>{item.name}</option>)}
-        </select></label>
-        {machine && <MachineBindings key={machine} machine={machine} connections={connections ?? []} actions={actions} revision={revision} />}
-      </div>
+      <label className="field"><span>{t("Machine", "机器")}</span><select value={machine} onChange={event => setMachine(event.target.value)}>
+        <option value="">{t("Select a machine", "选择机器")}</option>
+        {machines?.map(item => <option key={item.machine_id} value={item.machine_id}>{item.name}</option>)}
+      </select></label>
+      {machine && <MachineBindings key={machine} machine={machine} connections={connections ?? []} actions={actions} revision={revision} />}
     </Section>
   </>
 }
@@ -185,12 +183,13 @@ function MachineBindings({ machine, connections, actions, revision }: {
   return <>
     <Callout error={error} />
     {!bindings && !error && <Skeleton className="h-24" />}
-    {bindings?.length === 0 && <p>{t("No app connections are bound to this machine.", "这台机器尚未绑定应用连接。")}</p>}
+    {bindings?.length === 0 && <EmptyState icon={<Link2 size={18} />} title={t("No connected apps", "尚未绑定应用")}
+      description={t("Choose an authorized app to make it available on this machine.", "选择已授权的应用，即可在这台机器上使用。")} />}
     <div className="rows">{bindings?.map(item => {
       const connection = connections.find(value => value.id === item.connection_id)
       const status = connection?.status ?? item.status
       return <div className="row" key={item.toolkit}>
-        <strong>{item.toolkit}</strong><span>{connection?.alias ?? item.alias ?? item.connection_id}</span>
+        <strong>{item.toolkit}</strong><span>{connection?.alias ?? item.alias ?? t("Connected account", "已连接账户")}</span>
         <State value={status ? t(...statuses[status]) : t("Bound", "已绑定")} />
         <Button variant="secondary" disabled={!active.some(value => value.toolkit === item.toolkit)}
           onClick={() => bind(item.toolkit)}>{t("Change account", "切换账户")}</Button>

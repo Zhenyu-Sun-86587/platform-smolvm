@@ -4,6 +4,7 @@ import type { Machine, Service } from "../../../../sdk/typescript/src/index"
 import { service } from "../../../../sdk/typescript/src/index"
 import { api, Callout, useRemote } from "../../common"
 import { machineIngressPath, type MachineIngress } from "../../../../sdk/typescript/src/machine-ingress"
+import { hasOpaqueID } from "../../display"
 import { fixtureScene } from "../../api"
 import type { Actions } from "../../main"
 import { IngressControls } from "./IngressControls"
@@ -110,7 +111,7 @@ export function MachineWebAddress({ machine, services, openWeb, servicesError, a
     openDomain={host => openMachineDomain(machine.machine_id, host)} /> : !fixtureScene && <Callout error={ingress.error} />
   if (!origin) return <>{openWeb && <p className="subtle">{t("This machine has no published web address.")}</p>}{controls}</>
   return <section aria-label={t("Machine web address")}>
-    <h3>{t("Machine web address")}</h3><p><code style={{overflowWrap:"anywhere"}}>{origin}</code></p>
+    <h3>{t("Machine web address")}</h3><p><span>{hasOpaqueID(origin) ? machine.name : origin}</span></p>
     <div className="actions"><Button size="sm" variant="outline" onClick={() =>
       navigator.clipboard.writeText(origin).then(() => { setCopied(origin); setError(undefined) }).catch(setError)
     }>{copied === origin ? t("Copied") : t("Copy URL")}</Button>

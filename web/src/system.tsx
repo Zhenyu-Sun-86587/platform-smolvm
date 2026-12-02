@@ -1,7 +1,9 @@
-import { t } from "./i18n"
-import { Archive, Building2, FileClock, RefreshCw, Settings2, Stethoscope, Layers3, Copy, Check } from "lucide-react"
+import { friendlyText, hasOpaqueID, runtimeLabel } from "./display"
+import { Capabilities } from "./features/settings/Capabilities"
+import { locale, t } from "./i18n"
+import { Archive, Building2, FileClock, RefreshCw, Settings2, Stethoscope, Layers3, KeyRound, ShieldCheck, Server } from "lucide-react"
 import { useEffect, useState } from "react"
-import { Button, PageHeader } from "./ui"
+import { Button, EmptyState, PageHeader } from "./ui"
 import { ApiKeys } from "./features/settings/ApiKeys"
 import { MigrationJournalDetails, useMigrationJournal } from "./features/machine/MachineMigration"
 import { BackupRestoreResult, BucketResult, isManagedSnapshotCapture, operationAction, operationTarget, operationOutcome, SnapshotAutomationResult, useOperation } from "./features/operations/OperationResults"
@@ -14,7 +16,7 @@ import type { BucketStorageStatus } from "../../sdk/typescript/src/machine-stora
 import type { Control, BackupPolicy, BackupRun, LifecyclePolicy, Machine, NetworkDefaults, Operation, Page, PolicyApplication, PrivateNetwork, RuntimeProfile, SystemMetrics, WarmPoolStatus, Worker } from "../../sdk/typescript/src/index"
 import { policyFields, policyInput } from "./lifecycle-policy"
 import { operation } from "../../sdk/typescript/src/index"
-import { api, Callout, Details, label, networkModes, num, Records, Section, segment, State, str, time, useRemote } from "./common"
+import { api, Callout, CopyValue, Details, label, networkModes, num, Records, Section, segment, State, str, time, useRemote } from "./common"
 import { fixtureScene, metricAvailability, metricNumber, useCollection } from "./api"
 import type { Actions } from "./main"
 import { memoryForkBackendLabel, memoryForkProfileLabel } from "./memory-fork"
@@ -31,7 +33,7 @@ const systemPages = () => ({
   backups: { title: t("Backups", "备份"), Icon: Archive, description: t("Review backup policy schedules and recent backup runs.", "查看备份计划和执行记录。") },
 })
 export function System({ tab, ...props }: Props) {
-  if (tab === "api-keys") return <ApiKeys actions={props.actions} revision={props.revision} create={props.create} />
+  if (tab === "api-keys") return <ApiKeys machines={props.machines} actions={props.actions} revision={props.revision} create={props.create} />
   if (tab === "agents" || tab === "integrations" || tab === "domains" || tab === "environment") return <PreviewPage key={tab} page={tab} />
   if (tab === "settings" && (fixtureScene === "13" || fixtureScene === "18")) return <OrganizationPreview tab={props.id} />
   const { title, Icon, description } = systemPages()[tab]
@@ -39,7 +41,7 @@ export function System({ tab, ...props }: Props) {
     <PageHeader title={title} icon={tab === "settings" ? <Building2 /> : <Icon />} description={description}
       actions={<Button variant="secondary" onClick={props.actions.refresh}><RefreshCw size={14} /> {t("Refresh", "刷新")}</Button>} />
     {tab === "operations" ? <Operations {...props} /> : tab === "templates" ? <Templates {...props} />
-      : tab === "diagnostics" ? <Diagnostics actions={props.actions} revision={props.revision} /> : tab === "backups" ? <Backups {...props} /> : <Settings {...props} />}
+      : tab === "diagnostics" ? <Diagnostics actions={props.actions} revision={props.revision} machines={props.machines} /> : tab === "backups" ? <Backups {...props} /> : <Settings {...props} />}
   </>
 }
 
@@ -56,26 +58,41 @@ function pressureTone(level?: string) {
   return "pending"
 }
 
+function WorkerCapacity({ worker }: { worker: Worker }) {
+  const budget = worker.sample?.budget
+  if (!worker.fresh_budget || !budget) return null
+  const { allocated, capacity } = budget
+  return <div className="worker-capacity">{[
+    { name: "vCPU", used: allocated?.vcpus, total: capacity.vcpus, unit: "" },
+    { name: t("Memory", "内存"), used: allocated && allocated.memory_mib / 1024, total: capacity.memory_mib / 1024, unit: " GiB" },
+    { name: t("Storage", "存储"), used: allocated && allocated.storage_bytes / 2**30, total: capacity.storage_bytes / 2**30, unit: " GiB" },
+  ].filter(item => item.total > 0).map(({name, used, total, unit}) =>
+    <label key={name}><span>{name} · {used != null && used.toLocaleString(locale(), {maximumFractionDigits: 1}) + " / "}{total.toLocaleString(locale(), {maximumFractionDigits: 1})}{unit}</span>
+      {used != null && <progress value={Math.min(used, total)} max={total} />}</label>)}</div>
+}
+
 function Workers({ actions, revision }: Pick<Props, "actions" | "revision">) {
   const workers = useCollection<Worker>("workers", revision)
   return <Section title={t("Workers & pressure", "工作节点与资源压力")}>
     <Callout error={workers.error} />
-    {workers.items?.length === 0 && <p className="empty">{t("No Workers registered.", "尚未注册工作节点。")}</p>}
+    {workers.items?.length === 0 && <EmptyState icon={<Server size={18} />} title={t("No workers connected", "暂无工作节点")}
+        description={t("Connect a worker to see its capacity and resource pressure.", "连接工作节点后，即可查看容量与资源压力。")} />}
     <div className="rows">{workers.items?.map(worker => {
       const budget = worker.sample?.budget
       const phys = budget?.physical
       const bp = budget?.pressure
       const sp = worker.sample?.pressure
       const level = worker.fresh_budget ? bp?.level || (sp ? sp.memory_stalled || sp.disk_stalled ? "stalled" : "normal" : "unknown") : "unknown"
+      const local = worker.worker_id === "local-worker"
+      const status = worker.observed_status
       return <div key={worker.worker_id} className="service-row">
         <div className="row">
-          <strong>{worker.name}</strong><code>{worker.worker_id}</code>
-          <State value={worker.observed_status} />
-          <span className={`state ${pressureTone(level)}`} title={t("Host pressure level", "主机压力等级")}><i aria-hidden="true" />{t("Pressure:", "资源压力：")} {label(level)}</span>
-          <span>{label(worker.maintenance.phase)}</span>
-          <span>{worker.fresh_budget ? t("Fresh budget", "资源数据有效") : t("No fresh budget", "资源数据未更新")}</span>
+          <strong>{local ? t("Local worker", "本机节点") : worker.name && !hasOpaqueID(worker.name) ? worker.name : t("Worker", "工作节点")}</strong>
+          {status && status !== "unknown" ? <State value={status === "ready" ? "healthy" : status} /> : <span className="muted">{t("Awaiting status", "等待状态上报")}</span>}
+          {level && level !== "unknown" && <span className={`state ${pressureTone(level)}`} title={t("Host pressure level", "主机压力等级")}><i aria-hidden="true" />{t("Pressure", "资源压力")} · {label(level)}</span>}
+          {worker.desired_mode !== "active" && <span>{label(worker.maintenance.phase)}</span>}
           {budget?.memory_oversubscribed && <span className="state info"><i aria-hidden="true" />{t("Memory oversubscribed", "内存超配")}</span>}
-          {worker.worker_id === "local-worker" ? <span>{t("In-process runtime", "进程内运行时")}</span> : <Button variant="secondary" onClick={() => actions.dialog({
+          {!local && <Button variant="secondary" onClick={() => actions.dialog({
             title: t("Worker maintenance", "工作节点维护"), submit: t("Apply", "应用"), fields: [
               {name: "mode", label: t("Desired mode", "目标模式"), value: worker.desired_mode, options: ["active", "cordoned", "draining"].map(value => ({value, label: label(value)}))},
               {name: "reason", label: t("Reason", "原因"), required: true},
@@ -83,17 +100,18 @@ function Workers({ actions, revision }: Pick<Props, "actions" | "revision">) {
               {mode: str(form, "mode"), reason: str(form, "reason")}, {method:"PATCH", revision:worker.revision}),
           })}>{t("Change mode", "更改模式")}</Button>}
         </div>
+        <WorkerCapacity worker={worker} />
         {budget && <details className="disclosure">
           <summary>{t("Capacity, oversubscription & host pressure", "容量、超配与主机压力")}</summary>
           <dl className="details">
             <div><dt>{t("vCPU (alloc / logical", "vCPU（已分配 / 逻辑容量")}{phys ? t(" / phys", " / 物理容量") : ""})</dt><dd>
-              {budget.allocated.vcpus} / {budget.capacity.vcpus}{phys ? ` / ${phys.vcpus}${oversubRatio(budget.capacity.vcpus, phys.vcpus)}` : ""}
+              {budget.allocated && budget.allocated.vcpus + " / "}{budget.capacity.vcpus}{phys ? ` / ${phys.vcpus}${oversubRatio(budget.capacity.vcpus, phys.vcpus)}` : ""}
             </dd></div>
             <div><dt>{t("Memory (alloc / logical", "内存（已分配 / 逻辑容量")}{phys ? t(" / phys", " / 物理容量") : ""})</dt><dd>
-              {budget.allocated.memory_mib} / {budget.capacity.memory_mib} MiB{phys ? ` / ${phys.memory_mib} MiB${oversubRatio(budget.capacity.memory_mib, phys.memory_mib)}` : ""}
+              {budget.allocated && budget.allocated.memory_mib + " / "}{budget.capacity.memory_mib} MiB{phys ? ` / ${phys.memory_mib} MiB${oversubRatio(budget.capacity.memory_mib, phys.memory_mib)}` : ""}
             </dd></div>
             <div><dt>{t("Storage (alloc / logical", "存储（已分配 / 逻辑容量")}{phys ? t(" / phys", " / 物理容量") : ""})</dt><dd>
-              {(budget.allocated.storage_bytes / 2**30).toFixed(1)} / {(budget.capacity.storage_bytes / 2**30).toFixed(1)} GiB
+              {budget.allocated && (budget.allocated.storage_bytes / 2**30).toFixed(1) + " / "}{(budget.capacity.storage_bytes / 2**30).toFixed(1)} GiB
               {phys ? ` / ${(phys.storage_bytes / 2**30).toFixed(1)} GiB${oversubRatio(budget.capacity.storage_bytes, phys.storage_bytes)}` : ""}
             </dd></div>
             {sp && <div><dt>{t("Host MemAvailable", "主机可用内存")}</dt><dd>{sp.available_memory_mib.toLocaleString()} MiB{sp.memory_stalled ? t(" (stalled)", "（已停顿）") : ""}</dd></div>}
@@ -113,10 +131,7 @@ function Workers({ actions, revision }: Pick<Props, "actions" | "revision">) {
             <div><dt>{t("Sampled at", "采样时间")}</dt><dd>{time(worker.sampled_at)}</dd></div>
           </dl>
         </details>}
-        <div className="row">
-          <span>{worker.maintenance.coverage === "known_only" ? t("Inventory covers known objects", "仅统计已知对象") : label(worker.maintenance.coverage)}</span>
-          {!!worker.maintenance.blockers?.length && <span>{t("Blockers:", "阻塞原因：")} {worker.maintenance.blockers.map(label).join(", ")}</span>}
-        </div>
+        {!!worker.maintenance.blockers?.length && <p>{t("Blockers", "阻塞原因")} · {worker.maintenance.blockers.map(value => friendlyText(label(value))).join(", ")}</p>}
       </div>
     })}</div>
   </Section>
@@ -128,18 +143,20 @@ function Backups({ actions, revision }: Omit<Props,"tab">) {
   return <>
     <Section title={t("Backup policies", "备份策略")}><Callout error={policies.error} />
       {!policies.items && !policies.error && <p role="status">{t("Loading backup policies…", "正在加载备份策略…")}</p>}
-      {policies.items?.length === 0 && <p className="empty">{t("Configure a backup policy in platformd to schedule backups.", "在 platformd 中设置备份策略，即可定期备份。")}</p>}
+      {policies.items?.length === 0 && <EmptyState icon={<Archive size={18} />} title={t("No scheduled backups", "暂无备份计划")}
+        description={t("Configure a backup policy in platformd to schedule backups.", "在平台配置中添加备份策略，即可定期备份。")} />}
       <div className="rows">{policies.items?.map(policy => <div className="row" key={policy.policy_id}>
-        <strong>{policy.policy_id}</strong><span>{label(policy.scope)}</span><span>{t("Every", "每")} {policy.interval_seconds} {t("seconds", "秒")}</span><span>{t("Keep", "保留份数")} {policy.retain}</span>
+        <strong>{hasOpaqueID(policy.policy_id) ? t("Backup policy", "备份策略") : policy.policy_id}</strong><span>{label(policy.scope)}</span><span>{t("Every", "每")} {policy.interval_seconds} {t("seconds", "秒")}</span><span>{t("Keep", "保留份数")} {policy.retain}</span>
         <Button variant="secondary" disabled={!runs.items || runs.items.some(run => run.policy_id === policy.policy_id && run.state === "running")}
           onClick={() => actions.dialog({title:t("Run backup", "执行备份"),act:() => actions.mutate("backups/policies/" + segment(policy.policy_id) + "/runs")})}>{t("Run now", "立即备份")}</Button>
       </div>)}</div>
     </Section>
     <Section title={t("Backup history", "备份记录")}><Callout error={runs.error} />
       {!runs.items && !runs.error && <p role="status">{t("Loading backup runs…", "正在加载备份记录…")}</p>}
-      {runs.items?.length === 0 && <p className="empty">{t("No backups yet.", "暂无备份。")}</p>}
+      {runs.items?.length === 0 && <EmptyState icon={<Archive size={18} />} title={t("No backup history", "暂无备份记录")}
+        description={t("Scheduled and manual backups appear here once they start.", "计划备份和手动备份开始后，可在此查看进度。")} />}
       <div className="rows">{runs.items?.map(run => <div className="row" key={run.backup_id}>
-        <strong>{run.policy_id}</strong><State value={run.state}/><span>{time(run.started_at)}</span><code>{run.backup_id}</code>
+        <strong>{hasOpaqueID(run.policy_id) ? label(run.scope) : run.policy_id}</strong><State value={run.state}/><span>{time(run.started_at)}</span>
         {run.failure_code && <span>{label(run.failure_code)}</span>}
       </div>)}</div>
     </Section>
@@ -153,8 +170,8 @@ function operationStage(item: Operation) {
 }
 
 function Operations({ actions, revision, id, operationIds, machines }: Omit<Props, "tab">) {
-  const [lookup, setLookup] = useState(id ?? "")
-  useEffect(() => setLookup(id ?? ""), [id])
+  const [lookup, setLookup] = useState("")
+  useEffect(() => setLookup(""), [id])
   const [restores, setRestores] = useState(false)
   const op = useOperation(id, revision)
   const all = useCollection<Operation>(restores ? "restores" : "operations", revision)
@@ -174,15 +191,17 @@ function Operations({ actions, revision, id, operationIds, machines }: Omit<Prop
       {!all.items && !all.error && <p role="status">{t("Loading operations…", "正在加载操作…")}</p>}
       <div className="rows">{all.items ? all.items.map(item => {
         const machineId = item.machine_id ?? item.source_machine_id
+        const timestamp = item.updated_at ?? item.created_at
         const stage = operationStage(item)
         return <div key={item.operation_id} className={styles.operationRow}>
-          <a title={item.operation_id} href={"#/operations/" + segment(item.operation_id)}>{operationAction(item.kind)}</a>
-          <span title={machineId}>{operationTarget(machines, machineId)}</span>
+          <a href={"#/operations/" + segment(item.operation_id)}>{operationAction(item.kind)}</a>
+          <span>{operationTarget(machines, machineId)}</span>
           <span><State value={item.state} />{stage && <small>{stage}</small>}</span>
-          <time dateTime={item.updated_at ?? item.created_at}>{time(item.updated_at ?? item.created_at)}</time>
+          <time dateTime={timestamp} title={time(timestamp)}>{timestamp ? new Date(timestamp).toLocaleTimeString(locale(), {hour12: false}) : "—"}</time>
         </div>
-      }) : !restores && operationIds.map(item => <div key={item} className="row"><a href={"#/operations/" + segment(item)}>{item}</a></div>)}</div>
-      {all.items && !all.items.length && <p className="empty">{restores ? t("No restores returned.", "暂无恢复记录。") : t("No recent operations returned.", "暂无操作记录。")}</p>}
+      }) : !restores && operationIds.map(item => <div key={item} className="row"><a href={"#/operations/" + segment(item)}>{t("View operation", "查看操作")}</a></div>)}</div>
+      {all.items && !all.items.length && <EmptyState icon={<FileClock size={18} />} title={restores ? t("No restores yet", "暂无恢复记录") : t("No recent operations", "暂无操作记录")}
+        description={restores ? t("Restore a saved machine to see its progress here.", "从备份恢复机器后，可在此查看进度。") : t("Machine changes and their results appear here.", "在此查看机器变更及其结果。")} />}
     </Section>
   </>
 }
@@ -234,13 +253,12 @@ function OperationDetail({ item, actions, revision, observationLost, machines }:
       {observationLost && active ? <> · {t("Reconnecting to the original operation", "正在重新连接到原操作")}</>
         : (item.effect === "unknown" || item.effect === "partial") && <> · {operationOutcome(item)}</>}</p>
     <Details value={{
-      [t("Operation ID", "操作 ID")]: item.operation_id,
       [t("Action", "操作")]: operationAction(item.kind),
       ...(operationStage(item) ? { [t("Stage", "阶段")]: operationStage(item) } : {}),
       [t("Machine", "机器")]: operationTarget(machines, item.machine_id ?? item.source_machine_id),
       [t("Updated", "更新时间")]: time(item.updated_at ?? item.created_at),
       [t("Binding generation", "绑定代次")]: item.binding_generation,
-      [t("Worker", "工作节点")]: item.worker_id,
+      ...(item.worker_id && !hasOpaqueID(item.worker_id) ? { [t("Worker", "工作节点")]: item.worker_id } : {}),
       [t("Effect", "影响")]: label(item.effect),
       ...(item.source_disposition ? { [t("Source disposition", "源端状态")]: label(item.source_disposition) } : {}),
       ...(item.source_lock_released != null ? { [t("Source lock released", "源端锁已释放")]: item.source_lock_released ? t("Yes", "是") : t("No", "否") } : {}),
@@ -249,7 +267,7 @@ function OperationDetail({ item, actions, revision, observationLost, machines }:
       ...(profile ? { memory_fork_profile: memoryForkProfileLabel(profile) } : {}),
     }} />
     {item.error && !journal.data?.error && <div className="callout" role="alert">
-      <strong>{item.error.code}</strong><span>{item.error.message}</span><span>{t("Effect", "影响")} {item.error.effect ?? item.effect}</span>
+      <strong>{item.error.code}</strong><span>{friendlyText(item.error.message)}</span><span>{t("Effect", "影响")} {item.error.effect ?? item.effect}</span>
       {item.error.reason_code && <span>{item.error.reason_code}</span>}
       {item.error.retry && <span>{t("Retry", "重试")} {label(item.error.retry)}</span>}
     </div>}
@@ -262,7 +280,7 @@ function OperationDetail({ item, actions, revision, observationLost, machines }:
       <details className="disclosure"><summary>{t("Result fields", "结果详情")}</summary><Records value={otherResult} /></details>}
     {Boolean(item.children?.length) && <div className="rows" aria-label={t("Forked machines", "派生机器")}>
       {item.children?.map(child => <div className="row" key={child.ordinal}>
-        {child.state === "ready" ? <a title={child.machine_id} href={"#/machines/" + segment(child.machine_id)}>{operationTarget(machines, child.machine_id)}</a> : <span title={child.machine_id}>{operationTarget(machines, child.machine_id)}</span>}
+        {child.state === "ready" ? <a href={"#/machines/" + segment(child.machine_id)}>{operationTarget(machines, child.machine_id)}</a> : <span>{operationTarget(machines, child.machine_id)}</span>}
         <State value={child.state} />
         {child.attempt > 0 && <span>{t("Attempt", "尝试次数")} {child.attempt + 1}</span>}
         {child.resource_independence && <span>{t("Resource independence", "资源独立性")} {child.resource_independence}</span>}
@@ -294,26 +312,7 @@ function bootLabel(mode?: unknown) {
   return typeof mode === "string" ? mode : "—"
 }
 
-const capabilityNames: Record<string, [string, string]> = {
-  "boot.system": ["System boot", "虚拟机启动"],
-  "boot.system_state_restore": ["Boot from checkpoint", "从检查点启动"],
-  "boot.live_compute_growth": ["Live CPU and RAM growth", "在线 CPU 和内存扩容"],
-  "boot.kernel_cow_ram": ["Kernel copy-on-write", "内核写时复制"],
-  "lifecycle.standby": ["Standby", "待机"], "lifecycle.standby_wake": ["Wake from standby", "待机唤醒"],
-  "lifecycle.stop": ["Cold stop", "冷停止"], "state.hibernate": ["Hibernation", "休眠"],
-  "state.live_fork": ["Live fork", "在线派生"], "state.clone_ready": ["Clone preparation", "克隆准备"],
-  "state.independent_fork": ["Independent fork", "独立派生"], "state.fork_batch": ["Batch fork", "批量派生"],
-  "state.checkpoint": ["Checkpoint", "检查点"], "state.restore": ["Restore", "恢复"],
-  "state.rollback": ["Rollback", "回滚"], "storage.multidisk_capture": ["Multi-disk capture", "多盘快照"],
-  "storage.block_attach": ["Block volume attach", "块存储挂载"],
-  "network.native_reidentity": ["Network identity renewal", "网络标识更新"],
-  "network.fixed_internal": ["Fixed internal IP", "固定内网地址"],
-  "network.native": ["Native networking", "原生网络"],
-  "network.tap": ["TAP networking", "TAP 网卡"],
-  "network.tap_restore": ["TAP state restore", "TAP 网卡恢复"],
-}
-
-function Diagnostics({ actions, revision }: Pick<Props, "actions" | "revision">) {
+function Diagnostics({ actions, revision, machines }: Pick<Props, "actions" | "revision" | "machines">) {
   const status = useRemote<Control>("control", revision)
   const profiles = useCollection<RuntimeProfile>("runtime-profiles", revision)
   const metrics = useRemote<SystemMetrics>("system/metrics", revision)
@@ -321,49 +320,49 @@ function Diagnostics({ actions, revision }: Pick<Props, "actions" | "revision">)
   const measured = (value?: number) => availability !== "unknown" && availability !== "unavailable" ? metricNumber(value) : undefined
   const diagnostic = useRemote<Record<string, unknown>>("system/diagnostics", revision)
   const [machineId, setMachineId] = useState("")
+  const recent = useRemote<Page<Operation>>("operations?limit=100", revision)
   const [operationId, setOperationId] = useState("")
   const [filter, setFilter] = useState("")
   const focused = useRemote<Record<string, unknown>>(filter ? "system/diagnostics?" + filter : "", revision)
   const control = status.data
   return <>
     <Section title={t("Control status", "控制服务状态")}><Callout error={status.error} />
-      {control && <Details value={{
+      {control && <><Details value={{
         [t("Runtime", "运行时")]: control.runtime_ready ? t("Ready", "就绪") : t("Unavailable", "不可用"),
         [t("Version", "版本")]: control.runtime_version,
         [t("Maintenance mode", "维护模式")]: control.maintenance ? t("Enabled", "已开启") : t("Disabled", "已关闭"),
         [t("Default boot mode", "默认启动模式")]: bootLabel(control.default_boot_mode),
-        [t("Build", "构建版本")]: control.build,
-        [t("Installation ID", "安装 ID")]: control.installation_id,
-      }} />}
+      }} />
+        <details className="disclosure"><summary>{t("Technical details", "技术详情")}</summary><Details value={{
+          [t("Build", "构建版本")]: control.build, [t("Installation ID", "安装 ID")]: control.installation_id,
+        }} /></details></>}
     </Section>
-    {control?.capabilities && <Section title={t("Capabilities", "可用能力")}>
-      <ul className={styles.capabilities}>{Object.entries(control.capabilities).sort(([a], [b]) => a.localeCompare(b)).map(([name, cap]) => (
-        <li key={name} data-supported={cap.supported} title={[name, cap.message].filter(Boolean).join(" · ")}><i aria-hidden="true" />
-          {capabilityNames[name] ? t(...capabilityNames[name]) : name}<span>{cap.supported ? t("Supported", "支持") : cap.status === "unknown" ? t("Unknown", "未知") : t("Unsupported", "不支持")}</span>
-        </li>
-      ))}</ul>
-    </Section>}
+    <Capabilities values={control?.capabilities} />
     <Workers actions={actions} revision={revision} />
     <Section title={t("Registered runtime profiles", "已注册的运行时配置")}>
       <Callout error={profiles.error} />
-      {profiles.items?.length === 0 && <p className="empty">{t("No deep runtime profiles registered.", "尚未注册运行时配置。")}</p>}
-      {profiles.items?.map(profile => <details className="disclosure" key={profile.runtime_instance_id}>
-        <summary>{profile.runtime_instance_id} · {profile.boot_profiles.map(bootLabel).join(", ") || label(profile.status)}</summary>
-        <Details value={{
+      {profiles.items?.length === 0 && <EmptyState icon={<Server size={18} />} title={t("No runtime profiles", "暂无运行时配置")}
+        description={t("Profiles appear when a worker registers its runtime.", "工作节点注册运行时后，其配置将显示在此处。")} />}
+      {profiles.items?.map((profile, index) => <div className="service-row" key={profile.runtime_instance_id}>
+        <div className="row"><Server size={16} aria-hidden="true" /><strong>{runtimeLabel(profile, index)}</strong>
+          {profile.status !== "unknown" && <State value={profile.status} />}</div>
+        <details className="disclosure"><summary>{t("Technical details", "技术详情")}</summary><Details value={{
+          [t("Runtime instance", "运行时实例")]: profile.runtime_instance_id,
           [t("Runtime bundle", "运行时包")]: profile.runtime_bundle_id, [t("State reader", "状态读取器")]: profile.state_reader_id,
           [t("Verification", "验证状态")]: label(profile.verification_status), [t("Security", "安全状态")]: label(profile.security_status),
           [t("Running", "运行中")]: profile.running_bindings, [t("Standby", "待机")]: profile.standby_bindings,
           [t("Hibernated", "休眠")]: profile.hibernated_bindings, [t("Binding references", "绑定引用")]: profile.bundle_binding_refs,
           [t("Snapshot references", "快照引用")]: profile.bundle_snapshot_refs,
         }} />
-      </details>)}
+        </details>
+      </div>)}
     </Section>
     <Section title={t("Runtime metrics", "运行时指标")}>
       <Callout error={metrics.error} />
       {metrics.data ? <Details value={{
-        [t("Availability", "可用性")]: availability === "partial" ? t("Partially available", "部分可用") : label(availability),
-        [t("Scope", "范围")]: metrics.data.scope,
-        [t("Source", "数据来源")]: metrics.data.source,
+        ...(availability !== "unknown" ? { [t("Availability", "可用性")]: availability === "partial" ? t("Partially available", "部分可用") : label(availability) } : {}),
+        [t("Scope", "范围")]: metrics.data.scope && label(metrics.data.scope),
+        [t("Source", "数据来源")]: metrics.data.source && label(metrics.data.source),
         [t("Last observation", "最近采样")]: time(metrics.data.observed_at),
         [t("Allocated vCPU", "已分配 vCPU")]: measured(metrics.data.allocated_cpus),
         [t("Allocated memory (MB)", "已分配内存（MB）")]: measured(metrics.data.allocated_memory_mb),
@@ -374,20 +373,40 @@ function Diagnostics({ actions, revision }: Pick<Props, "actions" | "revision">)
     </Section>
     {metrics.data?.issues && Object.keys(metrics.data.issues).length > 0 && <details className="disclosure">
       <summary>{t("Collector notes", "采集说明")}</summary>
-      <ul>{Object.entries(metrics.data.issues).map(([field, issue]) => <li key={field}><strong>{label(field)}</strong> · {issue.message}</li>)}</ul>
+      <ul>{Object.entries(metrics.data.issues).map(([field, issue]) => <li key={field}><strong>{label(field)}</strong> · {friendlyText(issue.message)}</li>)}</ul>
     </details>}
     <Section title={t("Diagnostics", "诊断")}>
-      <form className="inline-form" onSubmit={event => {
+      <form className="field-actions" onSubmit={event => {
         event.preventDefault()
         const filters = new URLSearchParams()
-        if (machineId) filters.set("machine_id", machineId)
-        if (operationId) filters.set("operation_id", operationId)
+        const form = new FormData(event.currentTarget)
+        if (machineId) filters.set("machine_id", machineId === "custom" ? str(form, "machine_ref").trim() : machineId)
+        if (operationId) filters.set("operation_id", operationId === "custom" ? str(form, "operation_ref").trim() : operationId)
         setFilter(filters.toString())
-      }}><input aria-label={t("Machine ID filter", "按机器 ID 筛选")} placeholder={t("Machine ID", "机器 ID")} value={machineId} onChange={event => setMachineId(event.target.value)} />
-        <input aria-label={t("Operation ID filter", "按操作 ID 筛选")} placeholder={t("Operation ID", "操作 ID")} value={operationId} onChange={event => setOperationId(event.target.value)} /><button>{t("Filter", "筛选")}</button>
+      }}>
+        <label className="field">{t("Machine", "机器")}
+          <select value={machineId} onChange={event => { setMachineId(event.target.value); setOperationId("") }}>
+            <option value="">{t("All machines", "全部机器")}</option>
+            {machines?.map(machine => <option key={machine.machine_id} value={machine.machine_id}>{machine.name}</option>)}
+            <option value="custom">{t("Enter a machine reference…", "输入机器标识…")}</option>
+          </select>
+        </label>
+        {machineId === "custom" && <label className="field">{t("Machine reference", "机器标识")}<input name="machine_ref" required autoComplete="off" /></label>}
+        <label className="field">{t("Operation", "操作")}
+          <select value={operationId} onChange={event => setOperationId(event.target.value)}>
+            <option value="">{t("All operations", "全部操作")}</option>
+            {recent.data?.items.filter(op => !machineId || op.machine_id === machineId || op.source_machine_id === machineId)
+              .map(op => <option key={op.operation_id} value={op.operation_id}>
+                {operationAction(op.kind)} · {operationTarget(machines, op.machine_id ?? op.source_machine_id)} · {time(op.created_at)}
+              </option>)}
+            <option value="custom">{t("Enter an operation reference…", "输入操作标识…")}</option>
+          </select>
+        </label>
+        {operationId === "custom" && <label className="field">{t("Operation reference", "操作标识")}<input name="operation_ref" required autoComplete="off" /></label>}
+        <button>{t("Filter", "筛选")}</button>
       </form>
       <Callout error={filter ? focused.error : diagnostic.error} />
-      <details className="disclosure"><summary>{t("Raw diagnostics JSON", "原始诊断 JSON")}</summary><Records value={filter ? focused.data : diagnostic.data} /></details>
+      <details className="disclosure"><summary>{t("Diagnostic report", "诊断报告")}</summary><Records value={filter ? focused.data : diagnostic.data} /></details>
     </Section>
   </>
 }
@@ -396,8 +415,6 @@ type Template = { spec?: { boot_mode?: string; managed_ssh?: boolean }; id?: str
 function Templates({ actions, revision }: Omit<Props, "tab">) {
   const list = useCollection<Template>("templates", revision)
   const warmPool = useCollection<WarmPoolStatus>("warm-pool", revision)
-  const [copied, setCopied] = useState("")
-  const [copyError, setCopyError] = useState<unknown>()
   const [warmBusy, setWarmBusy] = useState(false)
   const [warmError, setWarmError] = useState<unknown>()
   const triggerWarm = async (body: Record<string, string>) => {
@@ -428,20 +445,19 @@ function Templates({ actions, revision }: Omit<Props, "tab">) {
     </> : undefined}>
       <Callout error={warmError ?? warmPool.error} />
       {!warmPool.items && !warmPool.error && <p role="status">{t("Loading warm pool status…", "正在加载预热池状态…")}</p>}
-      {warmPool.items?.length === 0 && <p className="empty">{t("No warm pool profiles configured in platformd. Matching System creates automatically hit the warm pool when configured.", "尚未配置预热池。在 platformd 中配置后，符合条件的系统虚拟机可直接从预热池启动。")}</p>}
+      {warmPool.items?.length === 0 && <EmptyState icon={<Layers3 size={18} />} title={t("No warm pools configured", "尚未配置预热池")}
+        description={t("Configure a pool for a template to start matching machines faster.", "为模板配置预热池，即可加快匹配机器的启动速度。")} />}
       <div className="rows">{warmPool.items?.map((slot, index) => (
         <div key={`${slot.template_id}-${slot.runtime_instance_id}-${index}`} className="row">
-          <strong>{slot.template_name || slot.template_id}</strong>
+          <strong>{slot.template_name || t("Template", "模板")}</strong>
           <State value={slot.status} />
-          <span>{slot.cpu_count} vCPU · {slot.memory_mib} MiB</span>
+          <span>{slot.cpu_count} vCPU · {slot.memory_mib / 1024} GiB</span>
           <span>{t(`${slot.ready_slots} ready`, `就绪 ${slot.ready_slots}`)}{slot.warming_slots > 0 ? t(` · ${slot.warming_slots} warming`, ` · 预热中 ${slot.warming_slots}`) : ""}{slot.draining_slots > 0 ? t(` · ${slot.draining_slots} draining`, ` · 清理中 ${slot.draining_slots}`) : ""}</span>
-          <code>{[slot.worker_id, slot.runtime_instance_id].filter(Boolean).join(" · ")}</code>
-          {typeof slot.preparation_ms === "number" && <span>{t("Prep", "准备耗时")} {slot.preparation_ms} ms</span>}
-          {slot.memory_fork_profile && <span>{memoryForkProfileLabel(slot.memory_fork_profile)}</span>}
+          {typeof slot.preparation_ms === "number" && <span>{t("Prep", "准备耗时")} {(slot.preparation_ms / 1000).toFixed(1)}s</span>}
           <button disabled={warmBusy} onClick={() => void triggerWarm({ template_id: slot.template_id, runtime_instance_id: slot.runtime_instance_id })}>{t("Warm", "预热")}</button>
           <button disabled={warmBusy} onClick={() => actions.dialog({
             title: t("Drain template warm pool", "清空模板预热池"),
-            description: t(`Drain idle warm-pool slots for ${slot.template_name || slot.template_id} on ${slot.runtime_instance_id} and pause auto-warming for this profile.`, `清空 ${slot.runtime_instance_id} 上模板 ${slot.template_name || slot.template_id} 的空闲预热实例，并暂停自动预热。`),
+            description: t(`Drain idle warm-pool slots for ${slot.template_name || t("Template", "模板")} and pause automatic warming for this template.`, `清空模板 ${slot.template_name || t("Template", "模板")} 的空闲预热实例，并暂停自动预热。`),
             submit: t("Drain", "清空"),
             destructive: true,
             act: async () => {
@@ -466,27 +482,25 @@ function Templates({ actions, revision }: Omit<Props, "tab">) {
   })}>{t("Register template", "注册模板")}</button>}>
     <Callout error={list.error} />
     {!list.items && !list.error && <p role="status">{t("Loading templates…", "正在加载模板…")}</p>}
-    {list.items?.length === 0 && <p className="empty">{t("No templates returned.", "暂无模板。")}</p>}
-    <Callout error={copyError} />
+    {list.items?.length === 0 && <EmptyState icon={<Layers3 size={18} />} title={t("No templates yet", "暂无模板")}
+        description={t("Register a template to make it available when creating machines.", "注册模板后，即可用它创建机器。")} />}
     <div className="rows">{list.items?.map(item => <div key={item.template_id ?? item.id} className="service-row">
-      <div className="row"><strong title={item.template_id ?? item.id}>{item.name}</strong>
+      <div className="row"><strong>{item.name}</strong>
         <span className="state neutral">v{item.version}</span>
         <span className="state neutral">{item.spec?.boot_mode === "system" ? t("System VM", "系统虚拟机") : "OCI"}</span>
         {item.spec?.managed_ssh && <span className="state neutral">{t("Managed SSH", "托管 SSH")}</span>}
-        {item.image_digest && <Button variant="ghost" size="sm" title={item.image_digest}
-          aria-label={t("Copy image digest", "复制镜像摘要")} onClick={async () => {
-            try { await navigator.clipboard.writeText(item.image_digest); setCopied(item.image_digest); setCopyError(undefined) }
-            catch (error) { setCopyError(error) }
-          }}><code>{item.image_digest.split("@").pop()?.slice(0, 19)}…</code>{copied === item.image_digest ? <Check size={13} /> : <Copy size={13} />}</Button>}
       </div>
-      {item.spec && <details className="disclosure"><summary>{t("Template specification", "模板规格")}</summary><Records value={item.spec} /></details>}
+      {(item.spec || item.image_digest) && <details className="disclosure"><summary>{t("Technical details", "技术详情")}</summary>
+        {item.image_digest && <CopyValue value={item.image_digest} caption={t("Copy image digest", "复制镜像摘要")} />}
+        {item.spec && <Records value={item.spec} />}
+      </details>}
     </div>)}</div>
   </Section>
   </>
 }
 
 type Credential = { id?: string; token_id?: string; credential_id?: string; ssh_key_id?: string; revision?: number; label?: string; scope?: unknown; revoked_at?: string; created_at?: string; [key: string]: unknown }
-function ApplyDefaults({ actions, revision, defaultRevision }: Pick<Props, "actions" | "revision"> & { defaultRevision: number }) {
+function ApplyDefaults({ actions, revision, defaultRevision, machines: inventory }: Pick<Props, "actions" | "revision" | "machines"> & { defaultRevision: number }) {
   const [open, setOpen] = useState(false)
   const [pages, setPages] = useState([""])
   const [selected, setSelected] = useState<Record<string, number>>({})
@@ -511,7 +525,7 @@ function ApplyDefaults({ actions, revision, defaultRevision }: Pick<Props, "acti
             return next
           })
         }} />
-      <strong>{machine.name}</strong><code>{machine.machine_id}</code>
+      <strong>{machine.name}</strong>
       <span>{machine.lifecycle_policy?.supported ? t("Revision ", "版本") + machine.revision : t("Policy unavailable", "策略不可用")}</span>
     </label>)}</div>
     <div className="actions">
@@ -530,10 +544,10 @@ function ApplyDefaults({ actions, revision, defaultRevision }: Pick<Props, "acti
       })}>{t("Apply to selected machines (", "应用到所选机器 (")}{targets.length})</button>
     </div>
     {current && <div aria-live="polite">
-      <p>{t("Default revision", "默认版本")} {current.default_policy_revision} · <code>{current.application_id}</code></p>
+      <p>{t("Default revision", "默认版本")} {current.default_policy_revision}</p>
       <Callout error={result.error} />
       <div className="rows">{current.machines.map(m => <div className="row" key={m.machine_id}>
-        <code>{m.machine_id}</code><State value={m.state}/>{m.reason && <span>{label(m.reason)}</span>}
+        <span>{operationTarget(inventory, m.machine_id)}</span><State value={m.state}/>{m.reason && <span>{label(m.reason)}</span>}
       </div>)}</div>
       {!current.complete && <button onClick={actions.refresh}>{t("Refresh results", "刷新结果")}</button>}
     </div>}
@@ -558,7 +572,7 @@ function LifecycleDefaults({ policy }: { policy: LifecyclePolicy }) {
   }} />
 }
 
-function Settings({ actions, revision }: Omit<Props, "tab">) {
+function Settings({ actions, revision, machines }: Omit<Props, "tab">) {
   const settings = useRemote<Record<string, unknown> & NetworkDefaults & { default_lifecycle_policy?: LifecyclePolicy }>("system/settings", revision)
   const networks = useCollection<PrivateNetwork>("networks", revision)
   const networkIDs = Array.from(new Set((networks.items ?? []).map(network => network.network_id)))
@@ -567,7 +581,7 @@ function Settings({ actions, revision }: Omit<Props, "tab">) {
   const [certificate, setCertificate] = useState<{ certificate_id: string; certificate_pem: string; expires_at: string }>()
   const credentialRows = (items: Credential[] | undefined, path: string) => items?.map(item => {
     const id = item.id ?? item.credential_id ?? item.token_id ?? item.ssh_key_id
-    return <div key={id} className="row"><strong>{item.label ?? id}</strong><code>{id}</code>{item.scope != null && <details><summary>{t("Scope", "作用范围")}</summary><Records value={item.scope} /></details>}
+    return <div key={id} className="row"><strong>{item.label || (path === "ssh-keys" ? t("SSH key", "SSH 密钥") : t("Client certificate", "客户端证书"))}</strong>{item.scope != null && <details><summary>{t("Scope", "作用范围")}</summary><Records value={item.scope} /></details>}
       {id && !item.revoked_at && <button className="quiet-danger" onClick={() => actions.dialog({
         title: path === "ssh-keys" ? t("Remove SSH key", "移除 SSH 密钥") : t("Revoke certificate", "吊销证书"), destructive: true,
         act: () => actions.mutate(path + "/" + segment(id), {}, { method: "DELETE", revision: item.revision })
@@ -577,8 +591,8 @@ function Settings({ actions, revision }: Omit<Props, "tab">) {
   return <>
     <Workers actions={actions} revision={revision} />
     {certificate && <Section title={t("Issued certificate", "已签发的证书")} actions={<button onClick={() => setCertificate(undefined)}>{t("Dismiss", "关闭")}</button>}>
-      <Details value={{ [t("Certificate ID", "证书 ID")]: certificate.certificate_id, [t("Expires", "有效期至")]: time(certificate.expires_at) }} />
-      <pre className="record">{certificate.certificate_pem}</pre>
+      <Details value={{ [t("Expires", "有效期至")]: time(certificate.expires_at) }} />
+      <details className="disclosure"><summary>{t("Certificate PEM", "证书 PEM")}</summary><CopyValue value={certificate.certificate_pem} caption={t("Copy certificate", "复制证书")} /></details>
     </Section>}
     <Section title={t("Platform settings", "平台设置")} actions={<button disabled={!settings.data} onClick={() => actions.dialog({
       title: t("Update settings", "更新设置"), submit: t("Save", "保存"),
@@ -601,7 +615,7 @@ function Settings({ actions, revision }: Omit<Props, "tab">) {
       title: t("Edit private network defaults", "编辑私有网络默认值"), submit: t("Save", "保存"),
       fields: [
         { name: "network_id", label: t("Default private network", "默认私有网络"), value: settings.data?.default_network_id ?? "",
-          options: [{value: "", label: t("Use each runtime’s configured network", "使用运行时配置的网络")}, ...networkIDs.map(value => ({value}))] },
+          options: [{value: "", label: t("Use each runtime’s configured network", "使用运行时配置的网络")}, ...networkIDs.map(value => ({value, label: networks.items?.find(network => network.network_id === value)?.cidr || t("Private network", "私有网络")}))] },
         { name: "network_mode", label: t("Default network mode", "默认网络模式"), value: settings.data?.default_network_mode, options: networkModes.map(mode => ({ ...mode, label: t(mode.label) })) },
       ],
       act: form => actions.mutate("system/settings", {
@@ -609,7 +623,7 @@ function Settings({ actions, revision }: Omit<Props, "tab">) {
       }, { method: "PATCH", revision: Number(settings.data!.revision) }),
     })}>{t("Edit network defaults", "编辑网络默认值")}</button>}>
       <p>{t("These defaults apply to new System machines.", "新建的系统虚拟机将使用这些默认值。")}</p>
-      <Details value={{ network: settings.data.default_network_id || t("Runtime default", "运行时默认值"),
+      <Details value={{ network: settings.data.default_network_id ? networks.items?.find(network => network.network_id === settings.data?.default_network_id)?.cidr || t("Private network", "私有网络") : t("Runtime default", "运行时默认值"),
         mode: t(networkModes.find(mode => mode.value === settings.data?.default_network_mode)?.label ?? "—") }} />
     </Section>}
     {settings.data?.default_lifecycle_policy && <Section title={t("Default lifecycle policy", "默认生命周期策略")} actions={<button onClick={() => actions.dialog({
@@ -620,7 +634,7 @@ function Settings({ actions, revision }: Omit<Props, "tab">) {
     })}>{t("Edit defaults", "编辑默认值")}</button>}>
       <p>{t(`New machines inherit default revision ${settings.data.default_lifecycle_revision}.`, `新机器将使用默认策略版本 ${settings.data.default_lifecycle_revision}。`)}</p>
       <LifecycleDefaults policy={settings.data.default_lifecycle_policy} />
-      <ApplyDefaults actions={actions} revision={revision} defaultRevision={Number(settings.data.default_lifecycle_revision)} />
+      <ApplyDefaults machines={machines} actions={actions} revision={revision} defaultRevision={Number(settings.data.default_lifecycle_revision)} />
     </Section>}
     <Section title={t("SSH public keys", "SSH 公钥")} actions={<button onClick={() => actions.dialog({
       title: t("Add SSH public key", "添加 SSH 公钥"),
@@ -628,7 +642,7 @@ function Settings({ actions, revision }: Omit<Props, "tab">) {
       act: form => actions.mutate("ssh-keys", { label: str(form, "label"), public_key: str(form, "public_key") })
     })}>{t("Add key", "添加公钥")}</button>}>
       <Callout error={keys.error} />
-      {keys.items?.length === 0 && <p className="empty">{t("No SSH public keys yet.", "暂无 SSH 公钥。")}</p>}
+      {keys.items?.length === 0 && <EmptyState icon={<KeyRound />} title={t("No SSH keys", "暂无 SSH 公钥")} description={t("Add a public key to connect to your machines over SSH.", "添加公钥后即可通过 SSH 连接机器。")} />}
       {!keys.items && !keys.error && <p role="status">{t("Loading SSH public keys…", "正在加载 SSH 公钥…")}</p>}
       <div className="rows">{credentialRows(keys.items, "ssh-keys")}</div>
     </Section>
@@ -644,7 +658,7 @@ function Settings({ actions, revision }: Omit<Props, "tab">) {
       }))
     })}>{t("Issue certificate", "签发证书")}</button>}>
       <Callout error={certificates.error} />
-      {certificates.items?.length === 0 && <p className="empty">{t("No client certificates yet.", "暂无客户端证书。")}</p>}
+      {certificates.items?.length === 0 && <EmptyState icon={<ShieldCheck />} title={t("No client certificates", "暂无客户端证书")} description={t("Issue a certificate to connect to a protected TCP service.", "签发证书后即可连接受保护的 TCP 服务。")} />}
       {!certificates.items && !certificates.error && <p role="status">{t("Loading client certificates…", "正在加载客户端证书…")}</p>}
       <div className="rows">{credentialRows(certificates.items, "client-certificates")}</div>
     </Section>
