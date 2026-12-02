@@ -301,9 +301,11 @@ choose_artifact_source() {
     if [[ -n "$ARTIFACTS_DIR" ]]; then
         return 0
     fi
-    # Auto-detect local build-artifacts if user is inside workspace with a built release
+    # Auto-detect local build-artifacts if user has a cached release or workspace build
     local detected=""
     for cand in \
+        "$DOWNLOAD_CACHE_DIR/$RELEASE_TAG/build-artifacts" \
+        "$DOWNLOAD_CACHE_DIR/"*"/build-artifacts" \
         "$SCRIPT_DIR/build-artifacts" \
         "$SCRIPT_DIR/../.build/release-final-"*"/build-artifacts" \
         "$SCRIPT_DIR/.build/release-final-"*"/build-artifacts"
@@ -369,6 +371,19 @@ prepare_artifacts() {
         fi
         [[ -d "$ARTIFACTS_DIR" ]] || die "Artifacts directory not found: $ARTIFACTS_DIR" "找不到产物目录：$ARTIFACTS_DIR"
         ARTIFACTS_DIR="$(cd -- "$ARTIFACTS_DIR" && pwd)"
+        # Auto-unwrap parent cache/release directories containing build-artifacts/
+        if [[ ! -f "$ARTIFACTS_DIR/platformd" && ! -f "$ARTIFACTS_DIR/runtime/smolvm" ]]; then
+            for nested in \
+                "$ARTIFACTS_DIR/build-artifacts" \
+                "$ARTIFACTS_DIR/$RELEASE_TAG/build-artifacts" \
+                "$ARTIFACTS_DIR/"*"/build-artifacts"
+            do
+                if [[ -d "$nested" && ( -f "$nested/platformd" || -f "$nested/runtime/smolvm" ) ]]; then
+                    ARTIFACTS_DIR="$(cd -- "$nested" && pwd)"
+                    break
+                fi
+            done
+        fi
         ok "Using local artifacts: $ARTIFACTS_DIR" "已选用本地产物目录：$ARTIFACTS_DIR"
         return 0
     fi

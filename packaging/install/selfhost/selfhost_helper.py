@@ -305,11 +305,22 @@ def cmd_wait_worker(args: argparse.Namespace) -> None:
     worker_sock = Path(args.worker_sock)
     serve_sock = Path(args.serve_sock)
     deadline = time.monotonic() + args.timeout
-    last_err: Exception | None = None
+    last_err: str = "no response yet"
     while time.monotonic() < deadline:
         try:
             health = worker_rpc(worker_sock, "Health")
-            if health.get("state") == "ready":
+            state = health.get("state")
+            if state == "recovering" and health.get("broker_session_id"):
+                try:
+                    health = worker_rpc(
+                        worker_sock,
+                        "CompleteRecovery",
+                        {"broker_session_id": health["broker_session_id"]},
+                    )
+                    state = health.get("state")
+                except Exception as rec_exc:  # noqa: BLE001
+                    last_err = f"CompleteRecovery: {rec_exc}"
+            if state == "ready":
                 caps = serve_get_json(serve_sock, "/capabilities")
                 if caps.get("runtime_instance_id") and caps.get("bundle_digest"):
                     print(json.dumps({
@@ -318,8 +329,11 @@ def cmd_wait_worker(args: argparse.Namespace) -> None:
                         "state_reader_id": caps["state_reader_id"],
                     }))
                     return
+                last_err = f"incomplete capabilities: {caps}"
+            else:
+                last_err = f"worker health state={state}"
         except Exception as exc:  # noqa: BLE001
-            last_err = exc
+            last_err = str(exc)
         time.sleep(0.3)
     raise SystemExit(f"Timed out waiting for worker/serve readiness: {last_err}")
 
