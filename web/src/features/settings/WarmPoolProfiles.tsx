@@ -26,7 +26,7 @@ export function WarmPoolProfiles({ templates, slots, configRevision, revision, a
     ({ template_id, runtime_instance_id, cpu_count, memory_mib, memory_fork_profile, target_ready: target_ready ?? 1 }))
   const choices = (templates ?? []).flatMap(template => {
     const value = template.template_id || template.id
-    if (!value || template.spec?.boot_mode !== "system" || !template.spec.managed_ssh || template.spec.desktop_profile || template.guest_release !== "system-debian-v1") return []
+    if (!value || template.spec?.boot_mode !== "system" || !template.spec.managed_ssh || template.guest_release !== "system-debian-v1") return []
     const name = template.name && !hasOpaqueID(template.name) ? template.name : t("System template", "系统模板")
     return [{ value, label: name + (template.version ? " · v" + template.version : "") }]
   })

@@ -255,7 +255,7 @@ function MachineCatalog({ page, machines, actions, revision }: CatalogContext & 
             const href = machineHref(row.machine, row.kind === "task" ? "tasks" : "networking")
             return <tr key={row.machine + "/" + row.id}>
               <td><a href={href}>{row.kind === "task" ? t(`Task ${index + 1}`, `任务 ${index + 1}`) : row.service.name}</a></td>
-              <td title={row.machine}>{target?.name ?? t("Deleted machine", "已删除机器")}</td>
+              <td>{target?.name ?? t("Deleted machine", "已删除机器")}</td>
               {row.kind === "task" ? <><td><StatusBadge value={row.task.state} /></td><td>{time(row.task.observed_at)}</td></> : <>
                 <td><StatusBadge value={row.service.enabled === false ? "disabled" : "enabled"} /></td>
                 <td><ServiceStatus item={row.service} machine={target} /></td>
