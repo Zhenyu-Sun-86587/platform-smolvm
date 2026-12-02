@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"sandbox-platform/internal/accounts"
+	"sandbox-platform/internal/agentauth"
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/automation"
 	"sandbox-platform/internal/buildinfo"
@@ -37,6 +38,7 @@ import (
 )
 
 type Server struct {
+	agentVault            *agentauth.Vault
 	controlRuntimeCache   controlRuntimeCache
 	automation            *automationRuntime
 	hostBoundLocks        [32]sync.Mutex
@@ -63,6 +65,7 @@ type Server struct {
 
 func New(e *lifecycle.Engine, catalog *snapshots.Catalog, web http.Handler) *Server {
 	s := &Server{Engine: e, Snapshots: catalog, Auth: auth.New(e.DB), Web: web, mux: http.NewServeMux(), loginSlots: make(chan struct{}, 4), uploadSlots: make(chan struct{}, 8)}
+	s.agentVault = agentauth.New(e.DB, e.Config.StateDir)
 	s.accounts = s.NewAccountService()
 	s.ReconcileWorkerLeases = s.recoverWorkerLeases
 	s.ReleaseDesktopLeases = s.recoverDesktopLeases
@@ -399,6 +402,7 @@ func (s *Server) routes() {
 	s.RegisterAccountRoutes(s.accounts)
 	composioService := s.NewComposioService()
 	s.RegisterComposioRoutes(composioService)
+	s.agentAuthRoutes()
 	composioTools := s.NewComposioToolService(composioService)
 	s.RegisterComposioToolRoutes(composioTools)
 	s.RegisterAutomationRoutes(composioService, composioTools)

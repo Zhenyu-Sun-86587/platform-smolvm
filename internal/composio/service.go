@@ -56,20 +56,37 @@ func (s *Service) Invoke(ctx context.Context, operation string, input, result an
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	key, err := s.openSecret(ctx, apiKeyName)
+	var ref sealed.Ref
+	var endpoint string
+	err := s.store.ReadDB().QueryRowContext(ctx, `SELECT secret_ref,version,coalesce((SELECT base_url FROM composio_project_endpoint WHERE singleton=1),'') FROM composio_project_secrets WHERE name='api_key'`).Scan(&ref.SecretRef, &ref.Version, &endpoint)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrProjectUnconfigured
+	}
+	if err != nil {
+		return err
+	}
+	key, err := s.secrets.Open(ref)
 	if err != nil {
 		return err
 	}
 	defer clear(key)
-	return s.provider.Invoke(ctx, key, operation, input, result)
+	provider := s.provider
+	if sdk, ok := provider.(SDKProvider); ok && endpoint != "" {
+		sdk.BaseURL = endpoint
+		provider = sdk
+	}
+	return provider.Invoke(ctx, key, operation, input, result)
 }
 
 type ProjectConfig struct {
-	APIKey        string `json:"api_key,omitempty"`
-	WebhookSecret string `json:"webhook_secret,omitempty"`
+	BaseURL       *string `json:"base_url,omitempty"`
+	APIKey        string  `json:"api_key,omitempty"`
+	WebhookSecret string  `json:"webhook_secret,omitempty"`
 }
 
 type ProjectStatus struct {
+	Configured              bool   `json:"configured"`
+	BaseURL                 string `json:"base_url,omitempty"`
 	APIKeyConfigured        bool   `json:"api_key_configured"`
 	WebhookSecretConfigured bool   `json:"webhook_secret_configured"`
 	WebhookURL              string `json:"webhook_url,omitempty"`
@@ -102,9 +119,14 @@ func (s *Service) Project(ctx context.Context) (ProjectStatus, error) {
 	err := s.store.ReadDB().QueryRowContext(ctx, `SELECT
 	    EXISTS(SELECT 1 FROM composio_project_secrets WHERE name='api_key'),
 	    EXISTS(SELECT 1 FROM composio_project_secrets WHERE name='webhook_secret'),
-	    COALESCE((SELECT url FROM composio_project_webhook WHERE singleton=1),''),
+	    COALESCE((SELECT base_url FROM composio_project_endpoint WHERE singleton=1),''),
+ COALESCE((SELECT url FROM composio_project_webhook WHERE singleton=1),''),
 	    COALESCE((SELECT subscription_id FROM composio_project_webhook WHERE singleton=1),'')`).Scan(
-		&result.APIKeyConfigured, &result.WebhookSecretConfigured, &result.WebhookURL, &result.SubscriptionID)
+		&result.APIKeyConfigured, &result.WebhookSecretConfigured, &result.BaseURL, &result.WebhookURL, &result.SubscriptionID)
+	result.Configured = result.APIKeyConfigured
+	if sdk, ok := s.provider.(SDKProvider); ok && result.BaseURL == "" {
+		result.BaseURL = sdk.BaseURL
+	}
 	return result, err
 }
 
@@ -124,6 +146,14 @@ func (s *Service) ConfigureProject(ctx context.Context, config ProjectConfig) (P
 		return ProjectStatus{}, err
 	}
 	defer tx.Rollback()
+	if config.BaseURL != nil {
+		if config.APIKey == "" || (*config.BaseURL != "" && !validBaseURL(*config.BaseURL)) {
+			return ProjectStatus{}, registry.ErrInvalid
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO composio_project_endpoint(singleton,base_url) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET base_url=excluded.base_url`, *config.BaseURL); err != nil {
+			return ProjectStatus{}, err
+		}
+	}
 	if config.APIKey != "" {
 		if err := s.setSecret(ctx, tx, apiKeyName, config.APIKey); err != nil {
 			return ProjectStatus{}, err

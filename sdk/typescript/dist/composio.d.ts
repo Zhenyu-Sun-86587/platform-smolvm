@@ -12,12 +12,15 @@ export interface ComposioConnection {
     cancellation_pending?: boolean;
 }
 export interface ComposioProject {
+    configured: boolean;
+    base_url?: string;
     api_key_configured: boolean;
     webhook_secret_configured: boolean;
     webhook_url?: string;
     subscription_id?: string;
 }
 export interface ComposioProjectConfig {
+    base_url?: string;
     api_key?: string;
     webhook_secret?: string;
 }

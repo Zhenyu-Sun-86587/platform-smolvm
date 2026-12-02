@@ -36,6 +36,11 @@ func (e *ProviderError) Error() string {
 	return ErrProviderUnavailable.Error()
 }
 
+func validBaseURL(raw string) bool {
+	base, err := url.Parse(raw)
+	return err == nil && base.Hostname() != "" && base.User == nil && base.RawQuery == "" && base.Fragment == "" && (base.Scheme == "https" || base.Scheme == "http" && net.ParseIP(base.Hostname()).IsLoopback())
+}
+
 func (p SDKProvider) Invoke(ctx context.Context, apiKey []byte, operation string, input, output any) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -49,14 +54,10 @@ func (p SDKProvider) Invoke(ctx context.Context, apiKey []byte, operation string
 	}
 	allowLoopbackHTTP := false
 	if p.BaseURL != "" {
-		base, err := url.Parse(p.BaseURL)
-		if err != nil || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
+		if !validBaseURL(p.BaseURL) {
 			return ErrProviderUnavailable
 		}
-		allowLoopbackHTTP = base.Scheme == "http" && net.ParseIP(base.Hostname()).IsLoopback()
-		if base.Scheme != "https" && !allowLoopbackHTTP {
-			return ErrProviderUnavailable
-		}
+		allowLoopbackHTTP = strings.HasPrefix(p.BaseURL, "http://")
 	}
 	data, err := json.Marshal(struct {
 		Operation string `json:"operation"`

@@ -490,8 +490,8 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO machines
-			(id, name, template_id, revision, binding_generation, desired_power, spec_json, idle_policy_json, keep_running, last_user_activity_at, worker_id)
-			VALUES (?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?)`, op.MachineID, r.Name, r.TemplateID, desired, spec, idle, r.KeepRunning, now.UnixMilli(), op.WorkerID); err != nil {
+			(id, name, template_id, revision, binding_generation, desired_power, spec_json, idle_policy_json, keep_running, last_user_activity_at, worker_id, creator_principal_id)
+			VALUES (?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?, ?)`, op.MachineID, r.Name, r.TemplateID, desired, spec, idle, r.KeepRunning, now.UnixMilli(), op.WorkerID, nullable(r.PrincipalID)); err != nil {
 			return Operation{}, false, uniqueConflict(err)
 		}
 		if err = SeedLifecycle(ctx, tx, op.MachineID, op.SourceMachineID, r.Request, op.ID); err != nil {

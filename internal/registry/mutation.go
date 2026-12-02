@@ -192,3 +192,31 @@ func (s *Store) CompleteMutation(ctx context.Context, r MutationRequest, reserva
 	}
 	return nil
 }
+
+// CheckMutation checks the envelope before an external exchange. Mutate repeats
+// these checks in the transaction that commits the exchange and its receipt.
+func (s *Store) CheckMutation(ctx context.Context, r MutationRequest) (json.RawMessage, bool, error) {
+	if err := validateMutation(r); err != nil {
+		return nil, false, err
+	}
+	tx, err := s.reader.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+	hash, err := mutationFingerprint(ctx, tx, r, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	prior, found, err := readIdempotency(ctx, tx, r)
+	if err != nil {
+		return nil, false, err
+	}
+	if found {
+		if prior.Hash != hash || prior.OperationID != "" {
+			return nil, false, ErrIdempotency
+		}
+		return prior.Response, true, nil
+	}
+	return nil, false, checkWritable(ctx, tx)
+}
