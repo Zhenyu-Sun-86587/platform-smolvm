@@ -11,6 +11,7 @@ import (
 	"sort"
 	"time"
 
+	"sandbox-platform/internal/placement"
 	rt "sandbox-platform/internal/runtime"
 )
 
@@ -416,6 +417,26 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 			return Operation{}, false, err
 		}
 	}
+	// Serialize provisioned local capacity with allocation and idempotency. Decreasing
+	// a ratio leaves existing machines usable and only limits further growth.
+	var limit *placement.Resources
+	var before placement.Resources
+	if op.WorkerID == LocalWorkerID && (creates || rt.IsNativeFork(op.Kind) || op.Kind == "configure") {
+		var raw sql.NullString
+		err := tx.QueryRowContext(ctx, "SELECT json_extract(settings_json,'$.oversubscription.effective') FROM meta WHERE id=1").Scan(&raw)
+		if err != nil {
+			return Operation{}, false, err
+		}
+		if raw.Valid {
+			if err := json.Unmarshal([]byte(raw.String), &limit); err != nil {
+				return Operation{}, false, err
+			}
+			before, err = localMachineRequests(ctx, tx, LocalWorkerID)
+			if err != nil {
+				return Operation{}, false, err
+			}
+		}
+	}
 	if creates {
 		if fromSource {
 			op.SourceMachineID = prior.ID
@@ -567,6 +588,16 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 			if err := appendMachineEvent(ctx, tx, machineID, op.ID, op.Kind == "delete"); err != nil {
 				return Operation{}, false, err
 			}
+		}
+	}
+	if limit != nil {
+		after, err := localMachineRequests(ctx, tx, LocalWorkerID)
+		if err != nil {
+			return Operation{}, false, err
+		}
+		if after.VCPUs > limit.VCPUs && after.VCPUs > before.VCPUs || after.MemoryMiB > limit.MemoryMiB && after.MemoryMiB > before.MemoryMiB ||
+			after.StorageBytes > limit.StorageBytes && after.StorageBytes > before.StorageBytes {
+			return Operation{}, false, fmt.Errorf("%w: local machine requests exceed the configured oversubscription budget", rt.ErrResourcePressure)
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO idempotency (control_epoch, principal_id, scope, key, request_hash, operation_id)

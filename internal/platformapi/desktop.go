@@ -98,7 +98,7 @@ func (s *Server) createDesktopSession(w http.ResponseWriter, r *http.Request, p 
 	if request.TTL == 0 {
 		request.TTL = 900
 	}
-	if request.ServiceID == "" || request.Generation < 1 || request.TTL < 1 || request.TTL > 86400 {
+	if request.Generation < 1 || request.TTL < 1 || request.TTL > 86400 {
 		return registry.ErrInvalid
 	}
 	rev, err := revision(r)
@@ -113,12 +113,13 @@ func (s *Server) createDesktopSession(w http.ResponseWriter, r *http.Request, p 
 		var desktopProfile, controlEpoch string
 		if err := tx.QueryRowContext(ctx, `SELECT b.id,b.generation,COALESCE(b.execution_epoch,0),m.revision,
 			COALESCE(json_extract(t.spec_json,'$.desktop_profile'),''),ctl.control_epoch,COALESCE(b.runtime_instance_id,''),
-			COALESCE(b.runtime_bundle_id,''),COALESCE(b.runtime_instance_object_id,''),COALESCE(b.incarnation_id,''),b.power_state,
+			COALESCE(b.runtime_bundle_id,''),COALESCE(b.runtime_instance_object_id,''),COALESCE(b.incarnation_id,''),b.power_state,b.worker_id,COALESCE(i.local_instance_id,''),
 			EXISTS(SELECT 1 FROM operation_locks WHERE machine_id=m.id)
 			FROM machines m JOIN templates t ON t.id=m.template_id JOIN runtime_bindings b ON b.id=m.current_binding_id
+			LEFT JOIN runtime_instances i ON i.id=b.runtime_instance_id
 			JOIN meta ctl ON ctl.id=1 WHERE m.id=? AND m.deleted_at IS NULL`, mid).
 			Scan(&session.BindingID, &session.Generation, &session.Epoch, &machineRev, &desktopProfile, &controlEpoch,
-				&binding.RuntimeInstanceID, &binding.RuntimeBundleID, &binding.RuntimeInstanceObjectID, &binding.IncarnationID, &binding.PowerState, &active); err != nil {
+				&binding.RuntimeInstanceID, &binding.RuntimeBundleID, &binding.RuntimeInstanceObjectID, &binding.IncarnationID, &binding.PowerState, &binding.WorkerID, &binding.LocalInstanceID, &active); err != nil {
 			return registry.MutationResult{}, err
 		}
 		if !templates.HasDesktop(desktopProfile) {
@@ -139,12 +140,25 @@ func (s *Server) createDesktopSession(w http.ResponseWriter, r *http.Request, p 
 			return registry.MutationResult{}, err
 		}
 		var guestPort int
-		if err := tx.QueryRowContext(ctx, `SELECT revision,guest_port FROM services WHERE id=? AND machine_id=? AND enabled=1
-			AND kind='vnc' AND public_host IS NULL AND public_port IS NULL`, request.ServiceID, mid).Scan(&session.serviceRev, &guestPort); err != nil {
+		anyPort := request.ServiceID != "" || desktopProfile != templates.DesktopComputerUse
+		err = tx.QueryRowContext(ctx, `SELECT id,revision,guest_port FROM services
+			WHERE machine_id=?1 AND enabled=1 AND kind='vnc' AND public_host IS NULL AND public_port IS NULL
+			AND (?2='' OR id=?2) AND (?3 OR guest_port=?4)
+			ORDER BY (guest_port=?4) DESC,name,id LIMIT 1`, mid, request.ServiceID, anyPort, computerVNCGuestPort).
+			Scan(&session.ServiceID, &session.serviceRev, &guestPort)
+		if err != nil {
+			if request.ServiceID == "" && errors.Is(err, sql.ErrNoRows) {
+				return registry.MutationResult{}, &lifecycle.Failure{Code: "DESKTOP_NOT_READY", Message: "The machine has no enabled private desktop service"}
+			}
 			return registry.MutationResult{}, err
 		}
-		if desktopProfile == templates.DesktopComputerUse && (guestPort != computerVNCGuestPort || binding.PowerState == registry.PowerStopped) {
-			return registry.MutationResult{}, &lifecycle.Failure{Code: "DESKTOP_NOT_READY", Message: "Start the machine and select its private VNC service on port 5900"}
+		if desktopProfile == templates.DesktopComputerUse {
+			if binding.PowerState == registry.PowerStopped {
+				return registry.MutationResult{}, &lifecycle.Failure{Code: "DESKTOP_NOT_READY", Message: "Start the machine to open its desktop"}
+			}
+			if guestPort != computerVNCGuestPort {
+				return registry.MutationResult{}, &lifecycle.Failure{Code: "DESKTOP_NOT_READY", Message: "Select the private VNC service on port 5900"}
+			}
 		}
 		if session.ID, err = registry.NewID("desk_"); err != nil {
 			return registry.MutationResult{}, err
@@ -153,7 +167,7 @@ func (s *Server) createDesktopSession(w http.ResponseWriter, r *http.Request, p 
 			return registry.MutationResult{}, err
 		}
 		now := time.Now().UTC()
-		session.MachineID, session.ServiceID, session.Profile = mid, request.ServiceID, desktopProfile
+		session.MachineID, session.Profile = mid, desktopProfile
 		session.leaseOwner, session.credential = p.ID, p.CredentialID
 		session.State, session.Revision, session.Expires = "active", 1, now.Add(time.Duration(request.TTL)*time.Second)
 		if managed {

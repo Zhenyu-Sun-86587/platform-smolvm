@@ -110,5 +110,5 @@ func (s *Server) observeLocalWorker(ctx context.Context, v *workerView) {
 		return
 	}
 	sample.Budget.Capacity.HeavySlots = int64(s.Config.Lifecycle.Heavy)
-	v.Sample, v.SampledAt, v.Fresh = sample, &at, true
+	v.Sample, v.SampledAt, v.Fresh = &sample, &at, true
 }

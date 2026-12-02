@@ -69,11 +69,10 @@ func TestDesktopSessionFencesCredentialsAndExpiresLease(t *testing.T) {
 		INSERT INTO runtime_bindings(id,machine_id,generation,runtime_name,status,task_namespace,spec_hash,
 			runtime_instance_id,runtime_bundle_id,runtime_instance_object_id,execution_epoch,incarnation_id)
 		VALUES ('binding','vm',1,'vm','current','task-ns','digest','serve','bundle','native-vm',4,'vmm-4');
-		UPDATE machines SET current_binding_id='binding' WHERE id='vm';
-		INSERT INTO services(id,machine_id,name,revision,kind,guest_port,readiness_json,access_json,enabled)
-		VALUES ('desktop','vm','Desktop',1,'vnc',5900,'{}','{"private":true}',1)`); err != nil {
+		UPDATE machines SET current_binding_id='binding' WHERE id='vm'`); err != nil {
 		t.Fatal(err)
 	}
+	key := "test-desktop"
 	do := func(method, path, requestBody, bearer string, status int) []byte {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(requestBody))
@@ -81,7 +80,7 @@ func TestDesktopSessionFencesCredentialsAndExpiresLease(t *testing.T) {
 		r.Header.Set("Origin", conf.API.PublicOrigin)
 		r.Header.Set("If-Match", `"1"`)
 		r.Header.Set("If-Control-Epoch", ctl.ControlEpoch)
-		r.Header.Set("Idempotency-Key", "test-desktop")
+		r.Header.Set("Idempotency-Key", key)
 		w := httptest.NewRecorder()
 		s.mux.ServeHTTP(w, r)
 		if w.Code != status {
@@ -89,7 +88,15 @@ func TestDesktopSessionFencesCredentialsAndExpiresLease(t *testing.T) {
 		}
 		return w.Body.Bytes()
 	}
-	create := `{"service_id":"desktop","expected_generation":1,"ttl_seconds":60}`
+	var services struct{ Items []service }
+	if err := json.Unmarshal(do(http.MethodGet, "/v1/machines/vm/services", "", identity, 200), &services); err != nil || len(services.Items) != 1 {
+		t.Fatalf("desktop services: %+v %v", services, err)
+	}
+	vnc := services.Items[0]
+	if !vnc.Enabled || vnc.Protocol != "vnc" || vnc.GuestPort != 5900 || vnc.PublicHost != "" || vnc.PublicPort != 0 {
+		t.Fatal(vnc)
+	}
+	create := string(lifecycle.JSON(map[string]any{"service_id": vnc.ID, "expected_generation": 1, "ttl_seconds": 60}))
 	const collection = "/v1/machines/vm/desktop-sessions"
 	first := do(http.MethodPost, collection, create, identity, http.StatusOK)
 	if replay := do(http.MethodPost, collection, create, identity, http.StatusOK); string(first) != string(replay) {
@@ -97,12 +104,12 @@ func TestDesktopSessionFencesCredentialsAndExpiresLease(t *testing.T) {
 	}
 	do(http.MethodPost, collection, create, other, http.StatusForbidden)
 	var session desktopSession
-	if err := json.Unmarshal(first, &session); err != nil || session.ID == "" || session.LeaseID == "" || session.Epoch != 4 || session.State != "active" {
+	if err := json.Unmarshal(first, &session); err != nil || session.ID == "" || session.ServiceID != vnc.ID || session.LeaseID == "" || session.Epoch != 4 || session.State != "active" {
 		t.Fatal(session, err)
 	}
 	path := "/v1/desktop-sessions/" + session.ID
 	do(http.MethodGet, path, "", other, http.StatusForbidden)
-	do(http.MethodPost, "/v1/services/desktop/tunnel-tickets", "", identity, http.StatusConflict)
+	do(http.MethodPost, "/v1/services/"+vnc.ID+"/tunnel-tickets", "", identity, http.StatusConflict)
 	do(http.MethodPost, path+"/tunnel-tickets", "", identity, http.StatusOK)
 	if err := db.ExpireDesktopLeases(ctx, session.Expires.Add(time.Second)); err != nil {
 		t.Fatal(err)
@@ -112,4 +119,10 @@ func TestDesktopSessionFencesCredentialsAndExpiresLease(t *testing.T) {
 	if err := json.Unmarshal(do(http.MethodGet, path, "", identity, http.StatusOK), &current); err != nil || current.State != "released" || current.Revision != 2 {
 		t.Fatal(current, err)
 	}
+	key = "auto-select"
+	var automatic desktopSession
+	if err := json.Unmarshal(do(http.MethodPost, collection, `{"expected_generation":1}`, identity, 200), &automatic); err != nil || automatic.ServiceID != vnc.ID {
+		t.Fatal(automatic, err)
+	}
+
 }

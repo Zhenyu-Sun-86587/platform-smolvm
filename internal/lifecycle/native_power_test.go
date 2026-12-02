@@ -19,6 +19,7 @@ type nativePowerRuntime struct {
 	receipt        rt.OperationReceipt
 	inventoryError error
 	stopBarrier    bool
+	standbyBlocker string
 }
 
 func (n *nativePowerRuntime) DiscoverExecution(context.Context, string) (rt.ExecutionRef, error) {
@@ -50,6 +51,9 @@ func (n *nativePowerRuntime) NativeInventory(_ context.Context, ref rt.Execution
 	result.Inventory.MeasuredHelper = true
 	result.Inventory.StopBarrier = n.stopBarrier
 	result.Inventory.StandbyBlocker = []byte("null")
+	if n.standbyBlocker != "" {
+		result.Inventory.StandbyBlocker = JSON(n.standbyBlocker)
+	}
 	result.Inventory.Devices = []rt.NativeDevice{{VirtioType: 2}}
 	return result, nil
 }
@@ -151,6 +155,9 @@ func TestNativePowerReconcilesOriginalWorkerOperationAfterRestart(t *testing.T) 
 	if err != nil || binding.PowerState != registry.PowerStandby || binding.ExecutionRef() != execution ||
 		binding.GuestManagementStatus != "unknown" {
 		t.Fatal(binding, err)
+	}
+	if _, err := db.DB().ExecContext(ctx, "UPDATE runtime_bindings SET observed_at=1 WHERE id=?", binding.ID); err != nil {
+		t.Fatal(err)
 	}
 	wakeRequest := request
 	wakeRequest.Kind, wakeRequest.Key, wakeRequest.Scope = rt.Wake, "try-wake", "POST /v1/machines/m_native/wake"

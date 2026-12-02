@@ -94,11 +94,16 @@ type Config struct {
 }
 
 type WarmPoolProfile struct {
-	TemplateID        string `yaml:"template_id"`
-	RuntimeInstanceID string `yaml:"runtime_instance_id"`
-	CPUCount          uint8  `yaml:"cpu_count"`
-	MemoryMiB         uint32 `yaml:"memory_mib"`
-	MemoryForkProfile string `yaml:"memory_fork_profile,omitempty"`
+	TemplateID        string `yaml:"template_id" json:"template_id"`
+	RuntimeInstanceID string `yaml:"runtime_instance_id" json:"runtime_instance_id"`
+	CPUCount          uint8  `yaml:"cpu_count" json:"cpu_count"`
+	MemoryMiB         uint32 `yaml:"memory_mib" json:"memory_mib"`
+	MemoryForkProfile string `yaml:"memory_fork_profile,omitempty" json:"memory_fork_profile,omitempty"`
+}
+
+type WarmPoolTarget struct {
+	WarmPoolProfile
+	TargetReady int `json:"target_ready"`
 }
 
 const BackupPortable = "platform_snapshots"

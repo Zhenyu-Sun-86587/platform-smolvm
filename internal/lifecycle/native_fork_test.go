@@ -38,6 +38,7 @@ func (n *forkRuntime) NativeInventory(_ context.Context, ref rt.ExecutionRef) (r
 		"state.fork_batch":       {Status: "supported", Supported: true, ContractVersion: 1, VerifiedProfile: rt.NativeForkProfile},
 	}
 	result.Inventory.Protocol, result.Inventory.SourceDisposition, result.Inventory.MeasuredHelper = rt.ManagedStandbyContract, "RUNNING", true
+	result.Inventory.StopBarrier = n.stopBarrier
 	result.Inventory.StandbyBlocker = json.RawMessage("null")
 	result.MemoryFork = &n.memoryFork
 	var device rt.NativeDevice

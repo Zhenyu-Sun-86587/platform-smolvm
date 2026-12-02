@@ -29,14 +29,49 @@ type warmChild struct {
 
 var guestMachineID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-func warmName(installation string, profile config.WarmPoolProfile, route rt.BundleRoute, image string) string {
+// WarmPoolPrefix keeps the original profile hash stable across wire format changes.
+func WarmPoolPrefix(installation string, profile config.WarmPoolProfile, route rt.BundleRoute, image string) string {
+	type legacyProfile struct {
+		TemplateID, RuntimeInstanceID string
+		CPUCount                      uint8
+		MemoryMiB                     uint32
+		MemoryForkProfile             string
+	}
 	key := JSON(struct {
 		Installation, Image string
-		Profile             config.WarmPoolProfile
+		Profile             legacyProfile
 		Route               rt.BundleRoute
-	}{installation, image, profile, route})
+	}{installation, image, legacyProfile(profile), route})
 	digest := sha256.Sum256(append([]byte("keyless-golden-v1\x00"), key...))
 	return fmt.Sprintf("dfwarm-%x", digest[:12])
+}
+
+// WarmPoolTargets reads the same committed configuration as machine admission.
+func (e *Engine) WarmPoolTargets(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) ([]config.WarmPoolTarget, int64, error) {
+	var raw sql.NullString
+	var revision int64
+	if err := q.QueryRowContext(ctx, "SELECT json_extract(settings_json,'$.warm_pool'),COALESCE(json_extract(settings_json,'$.revision'),1) FROM meta WHERE id=1").Scan(&raw, &revision); err != nil {
+		return nil, 0, err
+	}
+	if raw.Valid {
+		var targets []config.WarmPoolTarget
+		err := json.Unmarshal([]byte(raw.String), &targets)
+		return targets, revision, err
+	}
+	targets := make([]config.WarmPoolTarget, 0, len(e.Config.WarmPool))
+	for _, p := range e.Config.WarmPool {
+		targets = append(targets, config.WarmPoolTarget{WarmPoolProfile: p, TargetReady: 1})
+	}
+	return targets, revision, nil
+}
+
+func warmSlotBase(prefix string, ordinal int) string {
+	if ordinal == 0 {
+		return prefix
+	}
+	return fmt.Sprintf("%s-slot%d", prefix, ordinal)
 }
 
 func (e *Engine) runWarmPool(ctx context.Context) {
@@ -69,6 +104,13 @@ func matchWarmPoolFilter(p config.WarmPoolProfile, templateID, runtimeInstanceID
 	return true
 }
 
+func (e *Engine) ApplyWarmPoolConfig() {
+	e.mu.Lock()
+	clear(e.warmPoolPaused)
+	e.mu.Unlock()
+	e.wakeWarmPool()
+}
+
 func (e *Engine) wakeWarmPool() {
 	if e.warmPoolWake == nil {
 		return
@@ -88,13 +130,17 @@ func (e *Engine) IsWarmPoolPaused(profile config.WarmPoolProfile) bool {
 
 // TriggerWarmPool clears any manual drain pause on matching profiles and wakes reconciliation immediately.
 func (e *Engine) TriggerWarmPool(ctx context.Context, templateID, runtimeInstanceID string) (int, error) {
-	_ = ctx
+	targets, _, err := e.WarmPoolTargets(ctx, e.DB.ReadDB())
+	if err != nil {
+		return 0, err
+	}
 	e.mu.Lock()
 	if e.warmPoolPaused == nil {
 		e.warmPoolPaused = map[string]bool{}
 	}
 	matched := 0
-	for _, p := range e.Config.WarmPool {
+	for _, target := range targets {
+		p := target.WarmPoolProfile
 		if matchWarmPoolFilter(p, templateID, runtimeInstanceID) {
 			delete(e.warmPoolPaused, warmPoolProfileKey(p))
 			matched++
@@ -114,12 +160,17 @@ func (e *Engine) DrainWarmPool(ctx context.Context, templateID, runtimeInstanceI
 	if e.DB != nil {
 		ctl, ctlErr = e.DB.Control(ctx)
 	}
+	profiles, _, err := e.WarmPoolTargets(ctx, e.DB.ReadDB())
+	if err != nil {
+		return 0, err
+	}
 	e.mu.Lock()
 	if e.warmPoolPaused == nil {
 		e.warmPoolPaused = map[string]bool{}
 	}
 	var targets []config.WarmPoolProfile
-	for _, p := range e.Config.WarmPool {
+	for _, target := range profiles {
+		p := target.WarmPoolProfile
 		if matchWarmPoolFilter(p, templateID, runtimeInstanceID) {
 			e.warmPoolPaused[warmPoolProfileKey(p)] = true
 			targets = append(targets, p)
@@ -139,10 +190,10 @@ func (e *Engine) DrainWarmPool(ctx context.Context, templateID, runtimeInstanceI
 			if err != nil {
 				continue
 			}
-			prefix := warmName(ctl.InstallationID, p, route, tpl.ImageDigest)
+			prefix := WarmPoolPrefix(ctl.InstallationID, p, route, tpl.ImageDigest)
 			if _, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots
 				SET claimed_operation=?1, ready_incarnation=''
-				WHERE (name=?2 OR name GLOB (?2||'-[1-9]*')) AND claimed_operation=''`,
+				WHERE (name=?2 OR name GLOB (?2||'-[1-9]*') OR name GLOB (?2||'-slot[1-7]*')) AND claimed_operation=''`,
 				warmSlotDraining, prefix); err != nil {
 				return len(targets), err
 			}
@@ -166,12 +217,9 @@ func (e *Engine) warmGolden(ctx context.Context, slot warmSlot, profile config.W
 		return rt.ErrUnsupported
 	}
 	if slot.launchJSON == "" {
-		spec, err := templates.ReadSpec(template)
+		spec, err := templates.ReadWarmSpec(template)
 		if err != nil {
 			return err
-		}
-		if spec.BootMode != rt.BootSystem || !spec.ManagedSSH || spec.DesktopProfile != "" || template.GuestRelease != rt.SystemBootProfile {
-			return rt.ErrUnsupported
 		}
 		return e.launchGolden(ctx, profile, template.ImageDigest, spec.RootGenerationID, b, launcher)
 	}
@@ -415,11 +463,25 @@ func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op registry.Op
 		CPUCount: request.Resources.CPUs, MemoryMiB: request.Resources.Memory, MemoryForkProfile: request.launchMemoryProfile()}
 	env := request.Environment
 	if request.BootMode != rt.BootSystem || request.ColdStart || !request.Start || request.Network != nil || request.LiveComputeGrowth ||
-		env != nil && (len(env.Env) != 0 || len(env.Bindings) != 0) || !slices.Contains(e.Config.WarmPool, profile) {
+		env != nil && (len(env.Env) != 0 || len(env.Bindings) != 0) {
+		return registry.TransitionRequest{}, nil
+	}
+	targets, _, err := e.WarmPoolTargets(ctx, tx)
+	if err != nil {
+		return registry.TransitionRequest{}, err
+	}
+	var count int
+	for _, target := range targets {
+		if target.WarmPoolProfile == profile {
+			count = target.TargetReady
+			break
+		}
+	}
+	if count == 0 || e.IsWarmPoolPaused(profile) {
 		return registry.TransitionRequest{}, nil
 	}
 	var image, installation, generation, raw string
-	err := tx.QueryRowContext(ctx, `SELECT t.image_digest,m.installation_id,
+	err = tx.QueryRowContext(ctx, `SELECT t.image_digest,m.installation_id,
 		COALESCE(CASE WHEN ? THEN json_extract(t.spec_json,'$.root_generation_id') ELSE a.local_generation_id END,'')
 		FROM templates t JOIN meta m ON m.id=1 LEFT JOIN artifact_placements a ON a.runtime_instance_id=?
 		AND a.content_digest=t.image_digest WHERE t.id=? AND NOT EXISTS (SELECT 1 FROM environment_entries WHERE scope='global')`,
@@ -430,8 +492,9 @@ func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op registry.Op
 	if err != nil {
 		return registry.TransitionRequest{}, err
 	}
-	base := warmName(installation, profile, route, image)
-	err = tx.QueryRowContext(ctx, `WITH ready AS MATERIALIZED (
+	base := WarmPoolPrefix(installation, profile, route, image)
+	for i := 0; i < count; i++ {
+		err = tx.QueryRowContext(ctx, `WITH ready AS MATERIALIZED (
 		SELECT name,child_fork FROM warm_pool_slots WHERE (name=?1 OR name GLOB (?1||'-[1-9]*'))
 		AND claimed_operation='' AND ready_incarnation<>''
 		AND json_extract(child_fork,'$.ready.observation.execution.incarnation_id')=ready_incarnation
@@ -439,7 +502,11 @@ func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op registry.Op
 		AND json_extract(launch_json,'$.parameters.disks[0].generation_id')=?2
 		ORDER BY name LIMIT 1
 	) UPDATE warm_pool_slots SET child_fork=NULL,ready_incarnation='' WHERE name=(SELECT name FROM ready)
-		RETURNING (SELECT child_fork FROM ready)`, base, generation, hostBoot).Scan(&raw)
+		RETURNING (SELECT child_fork FROM ready)`, warmSlotBase(base, i), generation, hostBoot).Scan(&raw)
+		if !errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return registry.TransitionRequest{}, nil
 	}
@@ -454,7 +521,7 @@ func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op registry.Op
 	inventory := proof.VerifiedInventory()
 	ref := inventory.Execution.ExecutionRef
 	x := runningForkObservation(warmBinding(route, name), ref, inventory, inventory.ForkEvidence())
-	x.Native.VerifiedLaunch, x.Native.StopBarrier = true, &inventory.Inventory.StopBarrier
+	x.Native.VerifiedLaunch = true
 	return registry.TransitionRequest{State: registry.Succeeded, Stage: warmCreateStage,
 		Observation: &x, Effect: registry.EffectApplied, PromoteBinding: true, WarmRuntimeName: name,
 		DesiredPower: "running", Result: JSON(map[string]any{

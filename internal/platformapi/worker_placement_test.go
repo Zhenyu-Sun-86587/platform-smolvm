@@ -2,7 +2,6 @@ package platformapi
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -309,13 +308,7 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 			t.Fatal(err)
 		}
 		slotFor := func(profile config.WarmPoolProfile) string {
-			key := lifecycle.JSON(struct {
-				Installation, Image string
-				Profile             config.WarmPoolProfile
-				Route               rt.BundleRoute
-			}{control.InstallationID, digest, profile, warmRoute})
-			hash := sha256.Sum256(append([]byte("keyless-golden-v1\x00"), key...))
-			return fmt.Sprintf("dfwarm-%x", hash[:12])
+			return lifecycle.WarmPoolPrefix(control.InstallationID, profile, warmRoute, digest)
 		}
 		slot := slotFor(profile)
 		child := `{"fork":{"operation_id":"warm_stock","parameters":{"children":["dfwchild-stock"]}},"target":{"instance_id":"stock-vm"},

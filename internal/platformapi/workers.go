@@ -120,6 +120,36 @@ type workerView struct {
 }
 
 func (s *Server) workerView(ctx context.Context, w registry.Worker) (workerView, error) {
+	v, err := s.rawWorkerView(ctx, w)
+	if err != nil || w.ID != rt.LocalWorkerID {
+		return v, err
+	}
+	budget, source := v.observedBudget()
+	if budget == nil {
+		return v, nil
+	}
+	settings, err := s.readSettings(ctx, s.DB.ReadDB())
+	if err != nil {
+		return v, err
+	}
+	if saved := settings.Oversubscription; saved != nil {
+		policy := *saved
+		policy.BrokerCapacity = nil
+		if source == placement.SourceWorkerBudget {
+			policy.BrokerCapacity = &budget.Capacity
+		}
+		cap := policy.brokerLimited(saved.Effective)
+		cap.HeavySlots = budget.Capacity.HeavySlots
+		budget.Capacity = cap
+		if budget.Physical != nil {
+			over := cap.MemoryMiB > budget.Physical.MemoryMiB
+			budget.MemoryOversubscribed = &over
+		}
+	}
+	return v, err
+}
+
+func (s *Server) rawWorkerView(ctx context.Context, w registry.Worker) (workerView, error) {
 	v := workerView{Worker: w}
 	v.Endpoint = ""
 	err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT generation,status FROM worker_enrollments WHERE worker_id=? ORDER BY generation DESC LIMIT 1`, w.ID).Scan(&v.EnrollmentGeneration, &v.EnrollmentStatus)

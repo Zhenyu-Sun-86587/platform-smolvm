@@ -71,8 +71,13 @@ func (e *Engine) maintainWarmPool(ctx context.Context) error {
 	}
 	// Resolve every desired profile before retiring anything.
 	active := make(map[string]func(context.Context) error)
-	for _, profile := range e.Config.WarmPool {
-		if e.IsWarmPoolPaused(profile) {
+	profiles, _, err := e.WarmPoolTargets(ctx, e.DB.ReadDB())
+	if err != nil {
+		return err
+	}
+	for _, target := range profiles {
+		profile := target.WarmPoolProfile
+		if target.TargetReady == 0 || e.IsWarmPoolPaused(profile) {
 			continue
 		}
 		template, err := e.DB.GetTemplate(ctx, profile.TemplateID)
@@ -83,15 +88,21 @@ func (e *Engine) maintainWarmPool(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		name := warmGoldenSlotName(slots, warmName(ctl.InstallationID, profile, route, template.ImageDigest))
-		slot := slots[name]
-		slot.name = name
-		active[name] = func(ctx context.Context) error {
-			return e.warmGolden(ctx, slot, profile, template, route)
+		prefix := WarmPoolPrefix(ctl.InstallationID, profile, route, template.ImageDigest)
+		for i := 0; i < target.TargetReady; i++ {
+			name := warmGoldenSlotName(slots, warmSlotBase(prefix, i))
+			slot := slots[name]
+			slot.name = name
+			active[name] = func(ctx context.Context) error {
+				return e.warmGolden(ctx, slot, profile, template, route)
+			}
 		}
 	}
 	var failures error
 	run := func(timeout time.Duration, action func(context.Context) error) {
+		if len(e.warmPoolWake) > 0 {
+			return
+		} // Replan pending work after a profile change.
 		current, err := e.DB.Control(ctx)
 		if err == nil && !current.Maintenance && current.ControlEpoch == ctl.ControlEpoch {
 			call, cancel := context.WithTimeout(ctx, timeout)
@@ -127,7 +138,7 @@ func (slot warmSlot) originalLaunch() (rt.BundleRoute, rt.LaunchSubmission, erro
 	return route, launch, nil
 }
 
-var goldenSlotName = regexp.MustCompile(`^dfwarm-[0-9a-f]{24}(-[1-9][0-9]*)?$`)
+var goldenSlotName = regexp.MustCompile(`^dfwarm-[0-9a-f]{24}(-slot[1-7])?(-[1-9][0-9]*)?$`)
 
 func (e *Engine) drainWarmSlot(ctx context.Context, slot warmSlot) error {
 	route, launch, err := slot.originalLaunch()

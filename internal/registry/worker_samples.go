@@ -43,13 +43,33 @@ func (s *Store) GetWorkerSample(ctx context.Context, id string) (placement.Sampl
 // MachineResourceRequests totals the logical resources requested by the
 // Worker's non-deleted machines when no broker allocation ledger is available.
 func (s *Store) MachineResourceRequests(ctx context.Context, worker string) (placement.Resources, error) {
+	return localMachineRequests(ctx, s.reader, worker)
+}
+
+// Include accepted increases until the Worker publishes the new machine spec.
+// A pending decrease cannot free capacity for a concurrent request.
+func localMachineRequests(ctx context.Context, q queryer, worker string) (placement.Resources, error) {
 	var r placement.Resources
-	err := s.reader.QueryRowContext(ctx, `SELECT
-		COALESCE(SUM(json_extract(spec_json,'$.resources.cpu_count')),0),
-		COALESCE(SUM(json_extract(spec_json,'$.resources.memory_mib')),0),
-		COALESCE(SUM(json_extract(spec_json,'$.resources.storage_gib')),0) * 1073741824
-		FROM machines WHERE worker_id=? AND deleted_at IS NULL`, worker).
-		Scan(&r.VCPUs, &r.MemoryMiB, &r.StorageBytes)
+	err := q.QueryRowContext(ctx, `WITH requests AS (
+            SELECT json_extract(m.spec_json,'$.resources') AS spec, json_extract(o.request_json,'$.resources') AS pending,
+                   COALESCE(NULLIF(json_extract(b.health_json,'$.root_disk_bytes'),0),a.capacity_bytes,t.root_disk_bytes,0) AS root
+            FROM machines m
+            JOIN templates t ON t.id=m.template_id
+            LEFT JOIN runtime_bindings b ON b.id=COALESCE(m.current_binding_id,(
+                SELECT id FROM runtime_bindings WHERE machine_id=m.id AND status='candidate' ORDER BY generation DESC LIMIT 1
+            ))
+            LEFT JOIN artifact_placements a ON a.runtime_instance_id=b.runtime_instance_id AND a.content_digest=t.image_digest
+            LEFT JOIN operation_locks l ON l.machine_id=m.id
+            LEFT JOIN operations o ON o.id=l.operation_id AND o.kind='configure'
+            WHERE m.worker_id=? AND m.deleted_at IS NULL
+        )
+        SELECT COALESCE(SUM(MAX(COALESCE(json_extract(spec,'$.cpu_count'),0),COALESCE(json_extract(pending,'$.cpu_count'),0))),0),
+               COALESCE(SUM(MAX(COALESCE(json_extract(spec,'$.memory_mib'),0),COALESCE(json_extract(pending,'$.memory_mib'),0))),0),
+               COALESCE(SUM(
+                   MAX(root, COALESCE(json_extract(spec,'$.storage_gib'),0)*1073741824, COALESCE(json_extract(pending,'$.storage_gib'),0)*1073741824)
+                   + MAX(COALESCE(json_extract(spec,'$.overlay_gib'),0),COALESCE(json_extract(pending,'$.overlay_gib'),0))*1073741824
+               ),0)
+        FROM requests`, worker).Scan(&r.VCPUs, &r.MemoryMiB, &r.StorageBytes)
 	return r, err
 }
 

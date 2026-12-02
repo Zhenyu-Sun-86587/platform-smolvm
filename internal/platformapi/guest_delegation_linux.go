@@ -169,7 +169,7 @@ func (s *Server) guestCreate(w http.ResponseWriter, r *http.Request, peer auth.A
 	}
 	accept := registry.AcceptRequest{Kind: "create", Name: request.Name, TemplateID: request.TemplateID,
 		RuntimeInstanceID: request.RuntimeInstanceID, Heavy: true, DesiredPower: "running"}
-	if err := s.prepareSystemCreate(r.Context(), &request, &accept, template.ImageDigest); err != nil {
+	if err := s.prepareSystemCreate(r.Context(), &request, &accept, template, boot); err != nil {
 		return err
 	}
 	accept.ResolveCreateDefaults = s.createDefaults(request, boot, "", true, false)

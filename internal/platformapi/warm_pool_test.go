@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"sandbox-platform/internal/auth"
@@ -62,7 +63,7 @@ func TestWarmPoolEndpoint(t *testing.T) {
 	if err := db.ReadDB().QueryRowContext(ctx, `SELECT installation_id FROM meta WHERE id=1`).Scan(&installation); err != nil {
 		t.Fatal(err)
 	}
-	slot := warmPoolPrefix(installation, profile, route, tpl.ImageDigest)
+	slot := lifecycle.WarmPoolPrefix(installation, profile, route, tpl.ImageDigest)
 	if _, err := db.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json,ready_incarnation,claimed_operation,ready_proof)
 		VALUES(?,?,?,?,?,?)`, slot, string(lifecycle.JSON(route)), "{}", "inc-ready-1", "", `{"preparation_ms":1450}`); err != nil {
 		t.Fatal(err)
@@ -165,5 +166,60 @@ func TestWarmPoolEndpoint(t *testing.T) {
 	}
 	if s.IsWarmPoolPaused(profile) {
 		t.Fatalf("expected warm pool profile to be unpaused after warm")
+	}
+}
+
+func TestPutWarmPoolConfig(t *testing.T) {
+	s, db, owner, token := newTestAPIServer(t)
+	ctx := t.Context()
+	s.Config.API.PublicOrigin = "https://sandbox.test"
+	ctl, err := db.Control(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := m12StorageFixture{Server: s, t: t, epoch: ctl.ControlEpoch}
+	tpl := registry.Template{ID: "debian", Name: "Debian", Version: 1, GuestRelease: rt.SystemBootProfile,
+		ImageDigest: "sha256:" + strings.Repeat("1", 64), Spec: json.RawMessage(`{"boot_mode":"system","root_generation_id":"root","managed_ssh":true}`)}
+	if err := db.EnsureTemplate(ctx, tpl); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RegisterRuntime(ctx, rt.BundleRoute{InstanceID: "serve", BundleID: "bundle"}, "test-socket", []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/v1/warm-pool/config"
+	const profiles = `{"profiles":[{"template_id":"debian","cpu_count":2,"memory_mib":2048,"target_ready":8},{"template_id":"debian","cpu_count":1,"memory_mib":512}]}`
+	read := issueScopedToken(t, s, db, owner, "read", auth.Scope{Access: auth.AccessRead})
+	f.request("PUT", path, profiles, "write", read, 1, 403, nil)
+	for _, bad := range []string{`null`, `{}`, strings.Replace(profiles, `"target_ready":8`, `"target_ready":9`, 1), strings.Replace(profiles, `"target_ready":8`, `"target_ready":-1`, 1), strings.Replace(profiles, `"cpu_count":2`, `"cpu_count":0`, 1)} {
+		f.request("PUT", path, bad, "invalid", token, 1, 400, nil)
+	}
+	var resp struct {
+		Revision int64
+		Profiles []config.WarmPoolTarget
+	}
+	f.request("PUT", path, profiles, "write", token, 1, 200, &resp)
+	if resp.Revision != 2 || len(resp.Profiles) != 2 || resp.Profiles[0].RuntimeInstanceID != "serve" || resp.Profiles[0].TargetReady != 8 || resp.Profiles[1].TargetReady != 1 {
+		t.Fatal(resp)
+	}
+	f.request("PUT", path, profiles, "write", token, 1, 200, nil)
+	f.request("PUT", path, profiles, "stale", token, 1, 409, nil)
+	s.Engine = lifecycle.New(db, rt.NewResolver(nil, nil), s.Config)
+	var list struct {
+		Revision int64
+		Items    []warmPoolStatus
+	}
+	f.request("GET", "/v1/warm-pool", "", "", read, 0, 200, &list)
+	if list.Revision != 2 || len(list.Items) != 2 || list.Items[0].TargetReady != 8 || list.Items[1].CPUCount != 1 {
+		t.Fatal(list)
+	}
+	f.request("PUT", path, strings.Replace(profiles, `"target_ready":8`, `"target_ready":0`, 1), "zero", token, 2, 200, nil)
+	targets, _, err := s.WarmPoolTargets(ctx, db.ReadDB())
+	if err != nil || len(targets) != 2 || targets[0].TargetReady != 0 {
+		t.Fatal(targets, err)
+	}
+	f.request("PUT", path, `{"profiles":[]}`, "clear", token, 3, 200, nil)
+	f.request("GET", "/v1/warm-pool", "", "", token, 0, 200, &list)
+	if len(list.Items) != 0 || list.Revision != 4 {
+		t.Fatal(list)
 	}
 }

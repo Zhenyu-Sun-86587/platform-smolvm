@@ -50,14 +50,15 @@ type Control struct {
 }
 
 type Template struct {
-	ID           string          `json:"template_id"`
-	Name         string          `json:"name"`
-	Version      int             `json:"version"`
-	ImageDigest  string          `json:"image_digest"`
-	GuestRelease string          `json:"guest_release,omitempty"`
-	Spec         json.RawMessage `json:"spec"`
-	Capabilities json.RawMessage `json:"capabilities"`
-	VerifiedAt   *time.Time      `json:"verified_at,omitempty"`
+	RootDiskBytes uint64          `json:"-"`
+	ID            string          `json:"template_id"`
+	Name          string          `json:"name"`
+	Version       int             `json:"version"`
+	ImageDigest   string          `json:"image_digest"`
+	GuestRelease  string          `json:"guest_release,omitempty"`
+	Spec          json.RawMessage `json:"spec"`
+	Capabilities  json.RawMessage `json:"capabilities"`
+	VerifiedAt    *time.Time      `json:"verified_at,omitempty"`
 }
 
 type Machine struct {

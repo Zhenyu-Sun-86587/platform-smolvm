@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/registry"
@@ -45,6 +46,13 @@ func (s *Server) machineSnapshot(r *http.Request, p auth.Principal, until string
 	if until == "" && r.URL.Query().Get("view") == "ssh" {
 		v, err := s.sshMachineView(ctx, m, p)
 		return v, true, err
+	}
+	if b := m.CurrentBinding; b != nil && b.RuntimeInstanceObjectID != "" && m.DeletedAt == nil && m.ActiveOperationID == "" &&
+		(m.ObservedAt == nil || time.Since(*m.ObservedAt) > time.Duration(s.Config.Lifecycle.StatusStale)*time.Second) && s.RefreshNativePower(ctx, *b) {
+		m, err = s.DB.GetMachine(ctx, id)
+		if err != nil {
+			return nil, false, err
+		}
 	}
 	v, err := s.viewMachine(ctx, m, true)
 	if err != nil {

@@ -131,7 +131,7 @@ func TestWarmAcceptTransfersOnlyOneExactPrivateExecution(t *testing.T) {
 	}
 	profile := config.WarmPoolProfile{TemplateID: tpl.ID, RuntimeInstanceID: source.route.InstanceID, CPUCount: 1, MemoryMiB: 512}
 	engine.Config.WarmPool = []config.WarmPoolProfile{profile}
-	slotName := warmName(ctl.InstallationID, profile, source.route, tpl.ImageDigest)
+	slotName := WarmPoolPrefix(ctl.InstallationID, profile, source.route, tpl.ImageDigest)
 	launch := rt.LaunchSubmission{Parameters: rt.LaunchParameters{Disks: []rt.LaunchDisk{{GenerationID: "generation"}}}}
 	privateName := "dfwchild-private"
 	ref := rt.ExecutionRef{InstanceID: "private-object", IncarnationID: "private-incarnation", ExecutionEpoch: 1}

@@ -258,3 +258,39 @@ func TestHistoricalRegistryRollsBackFailedBundleSecurityMigration(t *testing.T) 
 		t.Fatal(control, err)
 	}
 }
+
+func TestDesktopServiceUpgradeAndFork(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "platform.db")
+	db := legacyRegistry(t, path, 1053)
+	_, err := db.Exec(`INSERT INTO meta(id,schema_version,installation_id,control_epoch) VALUES(1,1053,'install','control');
+ INSERT INTO templates(id,name,version,image_digest,spec_json,capabilities_json) VALUES('desktop','desktop',1,'image','{"boot_mode":"system","desktop_profile":"computer-use-v1"}','{}');
+ INSERT INTO machines(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running)
+ VALUES ('old','old','desktop',1,0,'stopped','{}','{}',0),('custom','custom','desktop',1,0,'stopped','{}','{}',0);
+ INSERT INTO services(id,machine_id,name,revision,kind,guest_port,readiness_json,access_json,enabled)
+ VALUES ('manual','custom','my-vnc',4,'vnc',5900,'{}','{"private":true}',0)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := registry.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	_, err = store.DB().Exec(`INSERT INTO machines(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running)
+ SELECT 'fork','fork',template_id,1,0,'stopped',spec_json,idle_policy_json,0 FROM machines WHERE id='old'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var enabled, manual int
+	err = store.ReadDB().QueryRow(`SELECT count(*) FROM services WHERE machine_id IN ('old','fork') AND kind='vnc' AND enabled=1 AND guest_port=5900 AND public_host IS NULL AND public_port IS NULL`).Scan(&enabled)
+	if err != nil || enabled != 2 {
+		t.Fatal(enabled, err)
+	}
+	err = store.ReadDB().QueryRow(`SELECT count(*) FROM services WHERE machine_id='custom' AND (id<>'manual' OR enabled<>0 OR revision<>4)`).Scan(&manual)
+	if err != nil || manual != 0 {
+		t.Fatal(manual, err)
+	}
+}

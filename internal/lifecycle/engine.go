@@ -218,13 +218,7 @@ func (e *Engine) Run(ctx context.Context) {
 	defer e.workers.Wait()
 	e.workers.Go(func() { e.monitor(ctx) })
 	e.workers.Go(func() { e.recoverConnections(ctx) })
-	var warmSlots bool
-	warmErr := e.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM warm_pool_slots WHERE claimed_operation<>?
-	)`, warmSlotRetired).Scan(&warmSlots)
-	if len(e.Config.WarmPool) != 0 || warmSlots || warmErr != nil {
-		e.workers.Go(func() { e.runWarmPool(ctx) })
-	}
+	e.workers.Go(func() { e.runWarmPool(ctx) })
 	// A dirty bit hands a commit racing a worker's last read back to that worker.
 	var lock sync.Mutex
 	active := map[string]bool{}
