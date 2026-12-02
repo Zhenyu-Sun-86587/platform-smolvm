@@ -141,8 +141,20 @@ func (s *Server) accountPlacement(ctx context.Context) (accountPlacement, error)
 		v.RouteDomains = append(v.RouteDomains, item)
 	}
 	workers, err := s.DB.ListCreatePlacementStatus(ctx, routes)
+	if err != nil {
+		return v, err
+	}
+	for i := range workers {
+		if workers[i].WorkerID == registry.LocalWorkerID {
+			local, err := s.getWorkerView(ctx, registry.LocalWorkerID)
+			if err != nil {
+				return v, err
+			}
+			workers[i].ObservedState = local.ObservedStatus
+		}
+	}
 	v.Workers = workers
-	return v, err
+	return v, nil
 }
 
 type accountSSHKey struct {

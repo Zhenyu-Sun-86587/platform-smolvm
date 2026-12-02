@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"time"
@@ -52,10 +53,11 @@ func (r Route) Validate() error {
 
 type Adapter struct {
 	rt.UnsupportedOperations
-	route           Route
-	legacyLifecycle bool
-	scopedRelease   bool
-	authorized      authorizedRelease
+	route                 Route
+	legacyLifecycle       bool
+	measuredSystemRestore bool
+	scopedRelease         bool
+	authorized            authorizedRelease
 }
 
 func (a *Adapter) WorkerSocket() string { return a.route.WorkerSocket }
@@ -105,8 +107,9 @@ func New(route Route) (*Adapter, error) {
 		}
 		var manifest struct {
 			Contracts struct {
-				Policy int `json:"lifecycle_policy"`
-				Scoped int `json:"managed_authorized_scope"`
+				Policy     int `json:"lifecycle_policy"`
+				StatePoint int `json:"managed_statepoint"`
+				Scoped     int `json:"managed_authorized_scope"`
 			}
 		}
 		if err := json.Unmarshal(raw, &manifest); err != nil {
@@ -114,6 +117,7 @@ func New(route Route) (*Adapter, error) {
 		}
 		a.legacyLifecycle = manifest.Contracts.Policy == 1
 		a.scopedRelease = manifest.Contracts.Scoped == 1
+		a.measuredSystemRestore = a.legacyLifecycle && manifest.Contracts.StatePoint == 1
 		if a.scopedRelease {
 			if a.legacyLifecycle {
 				return nil, fmt.Errorf("scoped Runtime Bundle has a conflicting historical lifecycle contract")
@@ -122,6 +126,7 @@ func New(route Route) (*Adapter, error) {
 			if err != nil {
 				return nil, err
 			}
+			a.measuredSystemRestore = a.authorized.systemRestore
 		}
 	}
 	return a, nil
@@ -137,17 +142,17 @@ func (a *Adapter) connect(ctx context.Context) (*http.Client, Handshake, error) 
 		endpoint.CloseIdleConnections()
 		return nil, Handshake{}, err
 	}
-	if a.authorized.lifecycle && h.Capabilities[rt.SystemBootCapability].Supported {
+	if a.authorized.lifecycle && systemBootCapability(h).Supported {
 		capability := rt.Capability{Status: "supported", Supported: true, ContractVersion: 1, VerifiedProfile: "managed-parked-v1"}
-		h.Capabilities["lifecycle.standby"] = capability
-		h.Capabilities["lifecycle.standby_wake"] = capability
+		setMeasuredCapability(h.Capabilities, "lifecycle.standby", capability)
+		setMeasuredCapability(h.Capabilities, "lifecycle.standby_wake", capability)
 		capability.VerifiedProfile = rt.SystemBootProfile
-		h.Capabilities["lifecycle.stop"] = capability
+		setMeasuredCapability(h.Capabilities, "lifecycle.stop", capability)
 	}
 	if a.authorized.rollback && h.Capabilities["state.checkpoint"].Supported && h.Capabilities["state.restore"].Supported {
-		h.Capabilities["state.rollback"] = rt.Capability{
+		setMeasuredCapability(h.Capabilities, "state.rollback", rt.Capability{
 			Status: "supported", Supported: true, ContractVersion: 1, VerifiedProfile: "managed-block-v1",
-		}
+		})
 	}
 	return endpoint, h, nil
 }
@@ -253,5 +258,65 @@ func (a *Adapter) RuntimeStatus(ctx context.Context) (rt.Health, map[string]rt.C
 	}
 	var health rt.Health
 	_ = get(ctx, endpoint, "/health", &health)
-	return health, handshake.Capabilities, nil
+	return health, a.reportedCapabilities(handshake), nil
+}
+
+// Report what this route can provide. The handshake authorizes runtime features,
+// while the pinned release can further restrict the platform dispatch contract.
+func (a *Adapter) reportedCapabilities(h Handshake) map[string]rt.Capability {
+	caps := maps.Clone(h.Capabilities)
+	profiles := launchProfiles(h)
+	system, err := a.manifestSystemBoot()
+	if err != nil || !system {
+		c := rt.Capability{Status: "unsupported", ReasonCode: "BUNDLE_BOOT_PROFILE_UNAVAILABLE"}
+		if err != nil {
+			c = rt.Capability{Status: "unknown", ReasonCode: "BUNDLE_MANIFEST_UNVERIFIED"}
+		}
+		profiles = rt.SystemLaunchProfiles{Boot: c, Growth: c, KernelCow: c}
+	}
+	for key, profile := range map[string]rt.Capability{
+		rt.SystemBootCapability: profiles.Boot, rt.LiveComputeGrowthCapability: profiles.Growth,
+		rt.KernelCowLaunchCapability: profiles.KernelCow,
+	} {
+		if caps[key].Status != "unsupported" {
+			caps[key] = profile
+		}
+	}
+
+	for _, kind := range []string{rt.Standby, rt.Wake, "stop"} {
+		key := rt.NativePowerCapability(kind)
+		if caps[key].Status == "unsupported" {
+			continue
+		}
+		if kind == "stop" && !a.NativeStopContract() || kind != "stop" && !a.NativeStandbyContract() {
+			caps[key] = rt.Capability{Status: "unsupported", ReasonCode: "BUNDLE_LIFECYCLE_CONTRACT_UNAVAILABLE"}
+		}
+	}
+	// The public Live Fork dispatches independent_fork and verifies its children.
+	if fork := caps[rt.FullStateOperationCapability(rt.IndependentFork)]; rt.VerifiedForkProfile(fork) {
+		setMeasuredCapability(caps, "state.live_fork", fork)
+	}
+	if restore := statePointCapability(h, rt.VMRestore); profiles.Boot.Supported && restore.Supported && a.measuredSystemRestore {
+		setMeasuredCapability(caps, "boot.system_state_restore", restore)
+	}
+	for key := range rt.FullStateCapabilities(false) {
+		if _, advertised := caps[key]; !advertised {
+			switch key {
+			case rt.NativePowerCapability(rt.Standby), rt.NativePowerCapability(rt.Wake), rt.NativePowerCapability("stop"):
+				// Older Serve versions leave these to per-execution inventory.
+			case "network.native_reidentity":
+				// The private-network release measures restore at the same address.
+				caps[key] = rt.Capability{Status: "unknown", ReasonCode: "CAPABILITY_NOT_VERIFIED"}
+			default:
+				caps[key] = rt.Capability{Status: "unsupported", ReasonCode: "RUNTIME_CAPABILITY_NOT_ADVERTISED"}
+			}
+		}
+	}
+	return caps
+}
+
+func setMeasuredCapability(caps map[string]rt.Capability, key string, measured rt.Capability) {
+	if c := caps[key]; c.Status == "" || c.Status == "unknown" {
+		caps[key] = measured
+	}
 }

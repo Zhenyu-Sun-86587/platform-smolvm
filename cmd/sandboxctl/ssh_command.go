@@ -19,11 +19,7 @@ func (c *client) ssh() *cobra.Command {
 		if len(args) > 1 && cmd.ArgsLenAtDash() != 1 {
 			return errors.New("put the remote SSH command after --")
 		}
-		ref := args[0]
-		if !safeMachineID.MatchString(ref) && !strings.HasPrefix(ref, "name:") {
-			ref = "name:" + ref
-		}
-		id, err := c.machineID(cmd.Context(), ref)
+		id, err := c.machineID(cmd.Context(), args[0])
 		if err != nil {
 			return err
 		}
@@ -108,6 +104,10 @@ func (c *client) ssh() *cobra.Command {
 
 const managedSSHCapabilityName = "access.managed_ssh"
 
+type sshCapabilities struct {
+	ManagedSSH *managedSSHCapability `json:"access.managed_ssh"`
+}
+
 type managedSSHCapability struct {
 	Status      string `json:"status"`
 	Constraints struct {
@@ -116,8 +116,8 @@ type managedSSHCapability struct {
 }
 
 func (current sshMachineDetails) managedSSH() (bool, string, error) {
-	capability, present := current.Capabilities[managedSSHCapabilityName]
-	if !present {
+	capability := current.Capabilities.ManagedSSH
+	if capability == nil {
 		return false, "", nil
 	}
 	if allowed := capability.Constraints.ManageAllowed; allowed == nil || !*allowed {

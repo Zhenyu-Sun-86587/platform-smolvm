@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -159,6 +160,31 @@ func TestSSHMachineViewUsesOnlyVerifiedExecutionKey(t *testing.T) {
 		}
 		if view.Name != m.Name || view.PowerState != registry.PowerHibernated || view.Binding == nil || view.Binding.Identity != want {
 			t.Fatalf("stale=%v: unexpected SSH projection %+v", stale, view.Binding)
+		}
+	}
+}
+
+func TestMachineIdentityLookupIsExactAndScoped(t *testing.T) {
+	s, owner := managedSSHTunnelFixture(t)
+	token := managedSSHTunnelToken(t, s, owner, "lookup", auth.AccessRead)
+	// Full views require a valid runtime spec. Identity lookup needs only the
+	// registered name and the caller's read scope.
+	if _, err := s.DB.DB().Exec(`UPDATE machines SET spec_json='[]' WHERE id='m_managed_ssh';
+		INSERT INTO machines(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running)
+		VALUES ('m_hidden','Hidden','system',1,1,'running','{}','{}',0)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, want string }{
+		{"Machine", `{"items":[{"machine_id":"m_managed_ssh","name":"Machine"}],"next_cursor":""}`},
+		{"machine", `{"items":[],"next_cursor":""}`},
+		{"Hidden", `{"items":[],"next_cursor":""}`},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/v1/machines?view=identity&ref="+tc.name, nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		s.mux.ServeHTTP(w, r)
+		if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != tc.want {
+			t.Errorf("GET %s: %d %s", r.URL, w.Code, w.Body.String())
 		}
 	}
 }

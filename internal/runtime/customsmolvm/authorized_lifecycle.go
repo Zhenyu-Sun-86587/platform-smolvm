@@ -24,9 +24,10 @@ type releaseArtifact struct {
 }
 
 type authorizedRelease struct {
-	lifecycle  bool
-	taskDelete bool
-	rollback   bool
+	lifecycle     bool
+	taskDelete    bool
+	systemRestore bool
+	rollback      bool
 }
 
 type authorizedRun struct {
@@ -78,12 +79,10 @@ func (r Route) readAuthorizedRelease(raw []byte) (authorizedRelease, error) {
 		return release, err
 	}
 	var evidence struct {
-		Schema      string `json:"schema"`
-		Measurement string `json:"measurement_bundle_digest"`
-		Runs        map[string]struct {
-			Harness string `json:"harness_sha256"`
-		} `json:"runs"`
-		Lifecycle *struct {
+		Schema      string                   `json:"schema"`
+		Measurement string                   `json:"measurement_bundle_digest"`
+		Runs        map[string]authorizedRun `json:"runs"`
+		Lifecycle   *struct {
 			Schema string `json:"schema"`
 			authorizedRun
 		} `json:"authorized_lifecycle"`
@@ -98,6 +97,10 @@ func (r Route) readAuthorizedRelease(raw []byte) (authorizedRelease, error) {
 	if evidence.Schema != "RuntimeManagedAcceptance/4" || !validDigest(evidence.Measurement) {
 		return release, fmt.Errorf("invalid authorized release evidence")
 	}
+	// The installed /4 record identifies the exact completed System cases. Serve
+	// independently checks the Worker before advertising managed-block restore.
+	restore := evidence.Runs["system-restore"]
+	release.systemRestore = validDigest(restore.Log) && validDigest(restore.Harness) && restore.Harness == evidence.Runs["system-boot"].Harness
 	read := func(name, path string, run authorizedRun, result any) error {
 		if !validDigest(run.Harness) || run.Harness != evidence.Runs["system-boot"].Harness {
 			return fmt.Errorf("invalid authorized %s scope", name)

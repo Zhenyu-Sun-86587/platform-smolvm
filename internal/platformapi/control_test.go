@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/placement"
 	"sandbox-platform/internal/registry"
@@ -109,4 +110,78 @@ func TestControlRemoteWorkerSample(t *testing.T) {
 	if err != nil || status.Ready || status.Capabilities["state.restore"].Supported {
 		t.Fatalf("stale remote status = %+v, %v", status, err)
 	}
+}
+
+func (*controlTestRuntime) NativeStopContract() bool { return true }
+
+func TestControlSystemDefaultsAndInventory(t *testing.T) {
+	ctx := t.Context()
+	system := &controlTestRuntime{version: "system"}
+	f := newM12StorageFixture(t, system)
+	owner, err := f.Auth.Bootstrap(ctx, "owner", "storage-test-fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := issueScopedToken(t, f.Server, f.DB, owner, "admin", auth.Scope{Access: auth.AccessManage})
+	if _, err := f.DB.DB().ExecContext(ctx, `UPDATE templates SET spec_json='{"boot_mode":"system","root_generation_id":"root"}', image_digest=? WHERE id='m12'`, m12TestDigest); err != nil {
+		t.Fatal(err)
+	}
+	read := func(want rt.BootMode) map[string]rt.Capability {
+		t.Helper()
+		f.controlRuntimeCache.expires = time.Time{}
+		var control struct {
+			BootMode     rt.BootMode              `json:"default_boot_mode"`
+			Capabilities map[string]rt.Capability `json:"capabilities"`
+		}
+		f.request("GET", "/v1/control", "", "", token, 0, http.StatusOK, &control)
+		if control.BootMode != want {
+			t.Fatalf("control boot mode %q, want %q", control.BootMode, want)
+		}
+		return control.Capabilities
+	}
+
+	read(rt.BootSystem)
+	var updated settings
+	f.request("PATCH", "/v1/system/settings", `{"default_idle_seconds":42}`, "idle", token, 1, http.StatusOK, &updated)
+	if updated.BootMode != rt.BootSystem {
+		t.Fatalf("settings PATCH lost the effective default: %+v", updated)
+	}
+	saved, err := f.readSettings(ctx, f.DB.ReadDB())
+	if err != nil || saved.BootMode != "" {
+		t.Fatalf("unrelated PATCH pinned the inferred default: %+v, %v", saved, err)
+	}
+
+	if _, err := f.DB.DB().ExecContext(ctx, `UPDATE runtime_bindings SET observed_at=?, power_state='running', capability_profile_id='managed-parked-v1',health_json='{"native_stop_barrier":true}' WHERE id='m12-binding'`, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	control := read(rt.BootSystem)
+	var profiles struct{ Items []registry.RuntimeProfile }
+	f.request("GET", "/v1/runtime-profiles", "", "", token, 0, http.StatusOK, &profiles)
+	if len(profiles.Items) != 1 {
+		t.Fatalf("runtime profiles: %+v", profiles)
+	}
+	for _, key := range []string{"state.checkpoint", "lifecycle.standby", "lifecycle.standby_wake", "lifecycle.stop"} {
+		if !control[key].Supported || !profiles.Items[0].Capabilities[key].Supported {
+			t.Errorf("%s: control %+v, route %+v", key, control[key], profiles.Items[0].Capabilities[key])
+		}
+	}
+	if _, err := f.DB.DB().ExecContext(ctx, `UPDATE runtime_bindings SET observed_at=1 WHERE id='m12-binding'`); err != nil {
+		t.Fatal(err)
+	}
+	if c := read(rt.BootSystem)["lifecycle.stop"]; c.Supported {
+		t.Fatal("stale native inventory still counted", c)
+	}
+
+	if err := f.DB.EnsureTemplate(ctx, registry.Template{ID: "legacy", Name: "OCI", Version: 1, ImageDigest: "image"}); err != nil {
+		t.Fatal(err)
+	}
+	route := rt.BundleRoute{InstanceID: "m12-serve", BundleID: "m12-bundle"}
+	official := &controlTestRuntime{version: "official", readyErr: rt.ErrUnavailable}
+	f.Engine = lifecycle.New(f.DB, rt.NewResolver(official, map[rt.BundleRoute]rt.Adapter{route: system}), f.Config)
+	read(rt.BootSystem)
+	official.readyErr = nil
+	read(rt.BootOCI)
+	f.request("PATCH", "/v1/system/settings", `{"default_boot_mode":"oci"}`, "explicit-oci", token, 2, http.StatusOK, nil)
+	official.readyErr = rt.ErrUnavailable
+	read(rt.BootOCI)
 }

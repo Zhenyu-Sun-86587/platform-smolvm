@@ -46,6 +46,27 @@ type NativeDevice struct {
 	ParkedVSockRebind bool             `json:"parked_vsock_rebind"`
 }
 
+// RootDiskBytes reports the managed root for this execution, excluding data
+// volumes. A missing or ambiguous root has no observed capacity.
+func (i NativeInventory) RootDiskBytes() uint64 {
+	var size uint64
+	for _, dev := range i.Inventory.Devices {
+		if dev.VirtioType != 2 || dev.Block == nil || dev.Block.ManagedAttachment == nil {
+			continue
+		}
+		block := dev.Block
+		root := block.ManagedAttachment
+		if root.Role != "root" {
+			continue
+		}
+		if size != 0 || block.CapacityBytes == 0 || root.ExecutionEpoch <= 0 || root.ExecutionEpoch != i.Execution.ExecutionEpoch {
+			return 0
+		}
+		size = block.CapacityBytes
+	}
+	return size
+}
+
 // LaunchObservation is scoped live evidence returned alongside a native
 // operation. After a Worker restart the same operation may omit it.
 type GuestIdentity struct {

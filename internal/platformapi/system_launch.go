@@ -57,13 +57,16 @@ func (s *Server) prepareSystemCreate(ctx context.Context, input *lifecycle.Creat
 
 // Resolve operator defaults under the registry writer transaction. The
 // idempotency check precedes this callback, including on a recovered request.
-func (s *Server) createDefaults(input lifecycle.Create, boot templates.Spec, useDefaultBoot, managed, useDefaultNetwork bool) func(context.Context, *sql.Tx) (json.RawMessage, json.RawMessage, error) {
+func (s *Server) createDefaults(input lifecycle.Create, boot templates.Spec, implicitBoot rt.BootMode, managed, useDefaultNetwork bool) func(context.Context, *sql.Tx) (json.RawMessage, json.RawMessage, error) {
 	return func(ctx context.Context, tx *sql.Tx) (json.RawMessage, json.RawMessage, error) {
 		defaults, err := s.readSettings(ctx, tx)
 		if err != nil {
 			return nil, nil, err
 		}
-		if useDefaultBoot && defaults.BootMode != boot.BootMode {
+		if defaults.BootMode == "" {
+			defaults.BootMode = implicitBoot
+		}
+		if implicitBoot != "" && defaults.BootMode != boot.BootMode {
 			return nil, nil, errors.Join(registry.ErrInvalid, errors.New("the selected template cannot use the default boot mode"))
 		}
 		resolved := input

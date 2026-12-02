@@ -149,9 +149,10 @@ func (c *client) completeClientResource(cmd *cobra.Command, resource completionR
 	}
 	results := make([]string, 0, len(cache.Items))
 	for _, item := range cache.Items {
-		if resource.path == "snapshots" && item.Name != "" {
+		if (resource.path == "snapshots" || resource.path == "machines") && item.Name != "" {
 			selector := item.Name
-			if strings.HasPrefix(selector, "snap_") {
+			if (resource.path == "snapshots" && strings.HasPrefix(selector, "snap_")) ||
+				(resource.path == "machines" && (safeMachineID.MatchString(selector) || strings.HasPrefix(selector, "name:"))) {
 				selector = "name:" + selector
 			}
 			if validResourceID(selector) && !strings.ContainsAny(selector, " \t") && strings.HasPrefix(selector, prefix) {

@@ -152,6 +152,20 @@ func (s *Store) GetMachine(ctx context.Context, id string) (m Machine, err error
 	return m, err
 }
 
+type MachineIdentity struct {
+	ID   string `json:"machine_id"`
+	Name string `json:"name"`
+}
+
+// MachineIdentitiesForRef finds exact name and ID matches without observing any runtime.
+func (s *Store) MachineIdentitiesForRef(ctx context.Context, ref string) ([]MachineIdentity, error) {
+	return queryRows(ctx, s.reader, `SELECT id, name FROM machines WHERE (name=? OR id=?) AND deleted_at IS NULL ORDER BY id`, func(row scanner) (MachineIdentity, error) {
+		var m MachineIdentity
+		err := row.Scan(&m.ID, &m.Name)
+		return m, err
+	}, ref, ref)
+}
+
 func (s *Store) ListMachines(ctx context.Context) ([]Machine, error) {
 	machines := []Machine{}
 	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
@@ -429,6 +443,16 @@ func persistObservation(ctx context.Context, tx *sql.Tx, old Binding, o Observat
 			}
 			fields["vm"], _ = json.Marshal(native.PowerState)
 			fields["guest_management"], _ = json.Marshal(o.GuestManagementStatus)
+			if native.NetworkIdentity != "" {
+				fields["network_identity"], _ = json.Marshal(native.NetworkIdentity)
+			} else if old.ExecutionRef() != ref || old.PowerState != native.PowerState {
+				delete(fields, "network_identity")
+			}
+			if native.RootDiskBytes != nil && *native.RootDiskBytes > 0 {
+				fields["root_disk_bytes"], _ = json.Marshal(*native.RootDiskBytes)
+			} else if native.RootDiskBytes != nil || old.ExecutionRef() != ref {
+				delete(fields, "root_disk_bytes")
+			}
 			if native.ForkCapabilities != nil {
 				fields["native_fork_capabilities"], _ = json.Marshal(native.ForkCapabilities)
 			} else if old.ExecutionRef() != ref {

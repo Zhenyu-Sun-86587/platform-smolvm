@@ -2,16 +2,20 @@ package platformapi
 
 import (
 	"context"
+	"maps"
 	"sync"
 	"time"
 
+	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 )
 
 type controlRuntime struct {
-	Ready        bool
-	Health       rt.Health
-	Capabilities map[string]rt.Capability
+	Ready         bool
+	OfficialReady bool
+	Profiles      map[rt.BundleRoute]map[string]rt.Capability
+	Health        rt.Health
+	Capabilities  map[string]rt.Capability
 }
 
 type controlRuntimeCache struct {
@@ -40,17 +44,25 @@ func (s *Server) runtimeStatus(ctx context.Context) (controlRuntime, error) {
 // Report host capability observations. Admission still checks the target
 // machine, bundle and requested operation independently.
 func (s *Server) observeRuntimeStatus(ctx context.Context) (controlRuntime, error) {
-	status := controlRuntime{Capabilities: rt.FullStateCapabilities(true)}
+	status := controlRuntime{Capabilities: rt.FullStateCapabilities(true), Profiles: make(map[rt.BundleRoute]map[string]rt.Capability)}
 	if official := s.OfficialRuntime(); official != nil {
 		health, err := official.Health(ctx)
 		status.Health = health
-		status.Ready = err == nil && official.Ready(ctx) == nil
+		status.OfficialReady = err == nil && official.Ready(ctx) == nil
+		status.Ready = status.OfficialReady
 	}
 	routes, err := s.DB.ControlRuntimeRoutes(ctx)
 	if err != nil {
 		return status, err
 	}
-	systemReady := false
+	var bindings []registry.Binding
+	if len(routes) > 0 {
+		status.Capabilities = rt.FullStateCapabilities(false)
+		bindings, err = s.DB.ObservedSystemBindings(ctx, time.Now().Add(-time.Duration(s.Config.Lifecycle.StatusStale)*time.Second))
+		if err != nil {
+			return status, err
+		}
+	}
 	for _, route := range routes {
 		adapter, err := s.ForBinding(route.Binding)
 		if err != nil || adapter == nil {
@@ -94,14 +106,33 @@ func (s *Server) observeRuntimeStatus(ctx context.Context) (controlRuntime, erro
 			status.Health = health
 		}
 		status.Ready = true
-		if !systemReady {
-			status.Capabilities = rt.FullStateCapabilities(false)
-			systemReady = true
+		profile := rt.FullStateCapabilities(false)
+		maps.Copy(profile, caps)
+		status.Profiles[route.BundleRoute()] = profile
+	}
+	for _, b := range bindings {
+		profile := status.Profiles[b.BundleRoute()]
+		if profile == nil {
+			continue
 		}
+		for _, kind := range []string{rt.Standby, rt.Wake, "stop"} {
+			key := rt.NativePowerCapability(kind)
+			if cap := s.NativePowerCapability(b, kind); cap.Supported && !profile[key].Supported && profile[key].Status != "unsupported" {
+				profile[key] = cap
+			}
+		}
+	}
+	// A feature is available if any observed route supports it. A negative
+	// result is conclusive only when every observed route rules it out.
+	if len(status.Profiles) > 0 {
+		status.Capabilities = make(map[string]rt.Capability)
+	}
+	for _, route := range routes {
+		caps := status.Profiles[route.BundleRoute()]
 		for name, cap := range caps {
 			cap = rt.TemplateCapability(cap)
 			previous, exists := status.Capabilities[name]
-			if !exists || cap.Supported || previous.Status == "unknown" {
+			if !exists || (!previous.Supported && cap.Supported) || (previous.Status == "unsupported" && cap.Status == "unknown") {
 				status.Capabilities[name] = cap
 			}
 		}

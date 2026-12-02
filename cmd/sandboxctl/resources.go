@@ -25,10 +25,12 @@ func sub(use, short string, args cobra.PositionalArgs, run func(*cobra.Command, 
 }
 
 func (c *client) showItem(resource string) *cobra.Command {
-	return sub("get ID", "Get resource details", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
-		if resource == "machines" {
+	if resource == "machines" {
+		return sub("get MACHINE", "Get machine details by name or ID", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 			return c.showMachine(cmd, args[0], "")
-		}
+		})
+	}
+	return sub("get ID", "Get resource details", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		return c.show(cmd, res(resource, args[0]))
 	})
 }

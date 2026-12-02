@@ -32,7 +32,7 @@ func (a *Adapter) PlacementProfile(ctx context.Context) (placement.RuntimeProfil
 		return p, errors.New("unqualified Serve platform or missing Serve process identity")
 	}
 	p.RuntimeProcessID, p.Architecture, p.Hypervisor = observed.Process, "x86_64", "kvm"
-	for name, c := range h.Capabilities {
+	for name, c := range a.reportedCapabilities(h) {
 		if c.Supported {
 			p.Capabilities = append(p.Capabilities, name)
 		}

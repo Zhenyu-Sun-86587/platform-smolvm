@@ -133,6 +133,8 @@ type NativeObservation struct {
 	VerifiedLaunch         bool
 	ForkCapabilities       map[string]rt.Capability
 	ForkStorage            *rt.ForkStorageEvidence
+	RootDiskBytes          *uint64
+	NetworkIdentity        string
 	VerifiedRestore        bool
 	VerifiedStop           bool
 	StoppedAfterRollback   bool

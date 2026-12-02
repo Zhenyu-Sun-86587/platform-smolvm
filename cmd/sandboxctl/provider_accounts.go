@@ -152,7 +152,11 @@ func (c *client) providerAccountSelection(write bool) *cobra.Command {
 	cmd := sub(use, description, cobra.ExactArgs(operands), func(cmd *cobra.Command, args []string) error {
 		path := providerAccountPath("credential-account-selections", args[0], args[1])
 		if machine != "" {
-			path = providerAccountPath("machines", machine, "credential-account-selections", args[0], args[1])
+			id, err := c.machineID(cmd.Context(), machine)
+			if err != nil {
+				return err
+			}
+			path = providerAccountPath("machines", id, "credential-account-selections", args[0], args[1])
 		}
 		if !write {
 			return c.show(cmd, path)
@@ -182,7 +186,7 @@ func (c *client) providerAccountSelection(write bool) *cobra.Command {
 			Revision  int64  `json:"revision"`
 		}{mode, account, revision}, revision)
 	})
-	cmd.Flags().StringVar(&machine, "machine", "", "Machine ID for a machine-specific selection")
+	cmd.Flags().StringVar(&machine, "machine", "", "Machine name or ID for a machine-specific selection")
 	if write {
 		cmd.Flags().StringVar(&account, "account", "", "Account ID for account mode")
 	}
