@@ -1,13 +1,13 @@
 # Debian System Computer Use profile
 
 Prepare the Debian System image with the normal identity and Guest Agent components.
-Install the desktop packages in that root filesystem:
+Install the desktop packages in that root filesystem. The self-host enricher configures the signed Mozilla APT repository for Firefox ESR on the existing Bullseye image.
 
 ```sh
 apt-get install --no-install-recommends tigervnc-standalone-server \
     openbox x11vnc thunar xdotool xterm python3 python3-gi x11-xserver-utils \
     x11-utils xauth dbus-x11 libgtk-3-bin imagemagick fonts-dejavu-core xfonts-base \
-    xclip xfconf iproute2
+    xclip xfconf iproute2 firefox-esr feh gnome-themes-extra librsvg2-common
 guest/templates/desktop/install.sh "$rootfs"
 ```
 
@@ -17,29 +17,28 @@ Import the resulting root image and register a System template with
 opening Desktop or using Computer Use. To inspect it from a provisioned Guest,
 run `printf '{}' | /usr/local/libexec/sandbox-desktop display`.
 
-The first managed request starts `sandbox-desktop.service`. Xtigervnc uses
-an X authentication cookie on display :54 and a private Unix socket for
-framebuffer geometry. Xtigervnc, Openbox, Thunar, XTerm, and x11vnc all run
-as the non-login account `sandbox-desktop`.
-The VNC listener accepts the Worker router's IPv4 gateway address, and the
-platform checks the Desktop session and credential for the private tunnel.
-Guest managed execution continues to use root. The graphical user's home is
-`/var/lib/sandbox-desktop` and graphical programs use that user's UID, groups,
-and file permissions. General M08 file transfers run as Guest root.
-Desktop drops require an active viewer and a destination directory owned by
-the desktop account. The System Agent sets that account's ownership in
-private staging before publishing each file or directory.
+The enabled desktop service starts during boot. Xtigervnc on display :54
+exposes framebuffer geometry over a private Unix socket. Xtigervnc and x11vnc
+run as the non-login `sandbox-desktop` account. Openbox and its applications
+run as `sandbox`, whose home and workspace are also used by the shell.
+The root-owned VNC allow file is refreshed from the managed default gateway
+on access, including after a warm fork. The platform checks the viewer session
+and credential before opening its private tunnel.
 
 The installer moves an older `/home/sandbox-desktop` and its contents to the
 service home, preserving the desktop account's UID and GID. The interactive
 account `sandbox` works in `/home/sandbox/workspace`. The legacy path
 `/workspace` points to this directory.
 
-Registering desktop entries for installed applications makes them available
-from the launcher. Thunar's directory title uses its full local path and the
-helper reads it from the topmost visible Thunar window. If no local path is
-available, the file-drop probe reports the graphical home. XTerm is configured
-to paste the graphical clipboard with Ctrl+V.
+The graphical launcher and Openbox menu offer Browser, Terminal, and Files.
+Firefox ESR uses the graphical user's own profile. Thunar opens the workspace.
+XTerm starts a login Bash in the workspace and supports Ctrl+V clipboard paste.
+The image sets Onyx window decorations and the GTK Adwaita dark theme. Its
+1920 × 1080 wallpaper fills the display at startup and after viewer resizes.
+
+Desktop drops retain the Agent's dedicated ownership rule. The helper selects
+a visible Thunar directory owned by `sandbox-desktop`, or the service home at
+`/var/lib/sandbox-desktop`. Normal workspace uploads use the Files API.
 
 A viewer resizes the X server while hold is released. When hold is active,
 the viewer fits the fixed framebuffer to its viewport. The display state lives

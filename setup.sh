@@ -39,9 +39,9 @@ OWNER_PASSWORD=""
 ENABLE_WARM_POOL=""
 WARM_POOL_CPU="2"
 WARM_POOL_MEM="2048"
-VCPU_OVERSUB="1.0"
-MEM_OVERSUB="1.0"
-STORAGE_OVERSUB="1.0"
+VCPU_OVERSUB="16"
+MEM_OVERSUB="16"
+STORAGE_OVERSUB="16"
 SYSTEM_IMAGE=""
 
 WORKER_ID=""
@@ -133,9 +133,9 @@ Control Plane / All-in-One Options:
 
 Worker / Pairing Options:
   --system-image FILE          Override Debian System image (.tar.gz or .ext4)
-  --vcpu-oversub RATIO         Worker vCPU oversubscription ratio (default: 1.0)
-  --mem-oversub RATIO          Worker memory oversubscription ratio (default: 1.0)
-  --storage-oversub RATIO      Worker storage oversubscription ratio (default: 1.0)
+  --vcpu-oversub RATIO         Worker vCPU broker ceiling (default: 16)
+  --mem-oversub RATIO          Worker memory broker ceiling (default: 16)
+  --storage-oversub RATIO      Worker storage broker ceiling (default: 16)
   --worker-id ID               Worker ID for pairing (e.g. worker-b)
   --worker-name NAME           Display name for Worker
   --worker-endpoint HOST:PORT  Worker sandbox-node HTTPS listen/reach address (e.g. 10.10.0.113:9443)
@@ -775,11 +775,13 @@ EOF
 
     info "Waiting for Control Plane API to become ready..." "正在等待控制面 API 就绪..."
     local ctrl_json
+    local -a policy_args=()
+    if [[ "$mode" == all-in-one ]]; then policy_args+=(--init-local-ratios); fi
     ctrl_json="$(python3 "$HELPER" query-control \
         --config "$ETC_DIR/platform.yaml" \
         --password-file "$ETC_DIR/owner-password" \
         --ca-file "$ETC_DIR/tls/ca.pem" \
-        --timeout 45)"
+        --timeout 45 "${policy_args[@]}")"
     CTRL_INSTALLATION_ID="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["installation_id"])' "$ctrl_json")"
     CTRL_EPOCH="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["control_epoch"])' "$ctrl_json")"
     ok "Control Plane is UP! installation_id=$CTRL_INSTALLATION_ID" "控制面已上线！installation_id=$CTRL_INSTALLATION_ID"
@@ -801,12 +803,12 @@ cmd_all_in_one() {
         fi
     fi
     if ! "$NON_INTERACTIVE" && [[ -t 0 ]]; then
-        if prompt_yn "Configure CPU/Memory/Storage oversubscription ratios? (default 1.0 = no oversubscription)" \
-                     "是否配置 CPU/内存/存储超分倍率？（默认 1.0 不超分）" "n"; then
+        if prompt_yn "Customize broker ceilings? (default 16; local admission starts at 4)" \
+                     "是否自定义工作节点超分上限？（默认 16，本地准入默认 4）" "n"; then
             VCPU_OVERSUB=""; MEM_OVERSUB=""; STORAGE_OVERSUB=""
-            prompt_val VCPU_OVERSUB "vCPU oversubscription ratio" "vCPU 超分倍率" "2.0"
-            prompt_val MEM_OVERSUB "Memory oversubscription ratio" "内存超分倍率" "1.5"
-            prompt_val STORAGE_OVERSUB "Storage oversubscription ratio" "存储超分倍率" "2.0"
+            prompt_val VCPU_OVERSUB "vCPU broker ceiling" "vCPU 超分上限" "16"
+            prompt_val MEM_OVERSUB "Memory broker ceiling" "内存超分上限" "16"
+            prompt_val STORAGE_OVERSUB "Storage broker ceiling" "存储超分上限" "16"
         fi
     fi
 
@@ -880,12 +882,12 @@ cmd_worker_node() {
 
     prompt_val DATA_DIR "Persistent data directory (VM disks, snapshots, catalog)" "持久化数据目录（虚拟机盘、快照、目录，推荐大容量盘）" "$DATA_DIR"
     if ! "$NON_INTERACTIVE" && [[ -t 0 ]]; then
-        if prompt_yn "Configure CPU/Memory/Storage oversubscription ratios? (default 1.0)" \
-                     "是否配置 CPU/内存/存储超分倍率？（默认 1.0）" "n"; then
+        if prompt_yn "Customize broker ceilings? (default 16)" \
+                     "是否自定义工作节点超分上限？（默认 16）" "n"; then
             VCPU_OVERSUB=""; MEM_OVERSUB=""; STORAGE_OVERSUB=""
-            prompt_val VCPU_OVERSUB "vCPU oversubscription ratio" "vCPU 超分倍率" "2.0"
-            prompt_val MEM_OVERSUB "Memory oversubscription ratio" "内存超分倍率" "1.5"
-            prompt_val STORAGE_OVERSUB "Storage oversubscription ratio" "存储超分倍率" "2.0"
+            prompt_val VCPU_OVERSUB "vCPU broker ceiling" "vCPU 超分上限" "16"
+            prompt_val MEM_OVERSUB "Memory broker ceiling" "内存超分上限" "16"
+            prompt_val STORAGE_OVERSUB "Storage broker ceiling" "存储超分上限" "16"
         fi
     fi
 

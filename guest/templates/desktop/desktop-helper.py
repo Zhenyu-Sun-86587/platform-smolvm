@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import pwd
 import re
 import socket
 import struct
@@ -17,7 +18,7 @@ import uuid
 from gi.repository import Gio, GLib
 
 RUNTIME = Path(os.environ["XDG_RUNTIME_DIR"])
-HOME = Path.home()
+DROP_OWNER = pwd.getpwnam("sandbox-desktop")
 BUTTONS = {"left": 1, "middle": 2, "right": 3}
 SCROLL = {"up": 4, "down": 5, "left": 6, "right": 7}
 MODIFIERS = {"ctrl": "Control_L", "control": "Control_L", "alt": "Alt_L",
@@ -90,7 +91,7 @@ def resize_framebuffer(width, height):
     version = b"RFB 003.008\n"
     with socket.socket(socket.AF_UNIX) as connection:
         connection.settimeout(3)
-        connection.connect(str(RUNTIME / "geometry.sock"))
+        connection.connect(str(RUNTIME.parent / "server" / "geometry.sock"))
         with connection.makefile("rb") as reply:
             if reply.read(len(version)) != version:
                 raise Rejected("DISPLAY_SIZE_UNAVAILABLE", "Unsupported desktop geometry protocol")
@@ -114,6 +115,7 @@ def resize_framebuffer(width, height):
             deadline = time.monotonic() + 2
             while time.monotonic() < deadline:
                 if dimensions() == (width, height):
+                    command("feh", "--no-fehbg", "--bg-fill", "/usr/local/share/sandbox-desktop/wallpaper.png")
                     return
                 time.sleep(0.05)
     raise Rejected("DISPLAY_SIZE_UNAVAILABLE", "X11 refused the requested display dimensions")
@@ -194,8 +196,12 @@ def screenshot_chunk(request):
 
 
 def application_entries():
-    return {app.get_id(): app for app in Gio.AppInfo.get_all()
-            if app.should_show() and app.get_id()}
+    entries = {}
+    for identifier in ("browser.desktop", "terminal.desktop", "files.desktop"):
+        app = Gio.DesktopAppInfo.new(identifier)
+        if app and app.should_show():
+            entries[identifier] = app
+    return entries
 
 
 def applications():
@@ -206,7 +212,7 @@ def applications():
         if isinstance(icon, Gio.ThemedIcon):
             entry["icon"] = icon.get_names()[0]
         items.append(entry)
-    return dict(items=sorted(items, key=lambda item: (item["name"].casefold(), item["id"])))
+    return dict(items=items)
 
 
 def launch(identifier, environment=None):
@@ -233,7 +239,13 @@ def launch(identifier, environment=None):
         for name, value in (environment["values"] or {}).items():
             context.setenv(name, value)
         result["environment_revision"] = environment["revision"]
-    if not app.launch([], context):
+    # GUI processes outlive this foreground Agent RPC. Give them independent
+    # descriptors so they cannot hold open or write to its JSON response.
+    with open(os.devnull, "r+b") as null:
+        fd = null.fileno()
+        started = app.launch_uris_as_manager_with_fds(
+            [], context, GLib.SpawnFlags.SEARCH_PATH, None, None, None, None, fd, fd, fd)
+    if not started:
         raise Rejected("DESKTOP_APP_START_FAILED", "The desktop application did not start")
     return result
 
@@ -253,10 +265,11 @@ def drop_target():
             continue
         candidates = (title, title.removesuffix(" - Thunar"))
         for directory in candidates:
-            if os.path.isabs(directory) and os.path.isdir(directory) and os.access(directory, os.X_OK):
-                return dict(directory=directory, home=str(HOME))
+            if os.path.isabs(directory) and os.path.isdir(directory) and os.stat(directory).st_uid == DROP_OWNER.pw_uid:
+                return dict(directory=directory, home=DROP_OWNER.pw_dir)
         break
-    return dict(home=str(HOME))
+    # The Agent publishes desktop drops only under the dedicated account’s UID.
+    return dict(home=DROP_OWNER.pw_dir)
 
 
 def key_name(key):

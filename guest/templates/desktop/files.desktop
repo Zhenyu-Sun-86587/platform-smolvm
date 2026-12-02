@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Exec=thunar /home/sandbox/workspace
+Icon=system-file-manager
+Categories=System;FileManager;
+Terminal=false

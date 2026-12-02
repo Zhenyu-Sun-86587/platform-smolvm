@@ -60,6 +60,7 @@ config=$(dirname -- "$script")/../../../guest/templates/system-debian/configure-
 [[ -r $config ]] || config=$(dirname -- "$script")/configure-sandbox-user.sh
 [[ -f $config && -r $config ]] || die "Missing configure-sandbox-user.sh (guest/templates/system-debian or next to this script)"
 
+desktop_dir=$(dirname -- "$config")/../desktop
 min_free_mib=${ENRICH_APT_FREE_MIB:-384}
 [[ $min_free_mib =~ ^[1-9][0-9]{0,5}$ ]] || die "ENRICH_APT_FREE_MIB must be a positive integer up to 999999"
 source_state=$(stat -c '%d:%i:%s:%y:%z' "$image")
@@ -146,13 +147,20 @@ missing_packages() {
             echo "$pkg"
         done' sh "${packages[@]}"
 }
+desktop=false
+if guest test -x /usr/local/libexec/sandbox-desktop; then
+    desktop=true
+    [[ -r $desktop_dir/install.sh ]] || die "Missing guest/templates/desktop for the desktop image"
+    packages+=(firefox-esr feh gnome-themes-extra librsvg2-common fonts-dejavu-core)
+    min_free_mib=${ENRICH_APT_FREE_MIB:-1500}
+fi
 missing=$(missing_packages)
 gh_ready() {
     guest /usr/local/bin/gh --version 2>/dev/null | grep -F "gh version $gh_version " >/dev/null
 }
 if [[ -z $missing && $fsck_result == 0 ]] &&
     grep -Eq '^Filesystem state:[[:space:]]+clean$' <<<"$metadata" &&
-    gh_ready && dns_profile check && legacy_keys check && guest /bin/sh -s -- --check <"$config" &&
+    gh_ready && { ! $desktop || sh "$desktop_dir/install.sh" "$root" --check; } && dns_profile check && legacy_keys check && guest /bin/sh -s -- --check <"$config" &&
     guest /bin/sh -ec '
         [ -z "$(find /var/lib/apt/lists -mindepth 1 -print -quit)" ] &&
         [ -z "$(find /var/cache/apt/archives -type f ! -name lock -print -quit)" ] &&
@@ -204,6 +212,15 @@ mount -t proc -o nosuid,nodev,noexec proc "$root/proc"
 mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "$root/run"
 guest ln -s /proc/self/fd /dev/fd
 
+if $desktop && [[ " $missing " == *firefox-esr* ]]; then
+    curl -fsSL --retry 3 https://packages.mozilla.org/apt/repo-signing-key.gpg -o "$stage/mozilla.asc"
+    mkdir -m700 "$stage/gnupg"
+    fingerprint=$(gpg --homedir "$stage/gnupg" --batch --show-keys --with-colons "$stage/mozilla.asc" |
+        awk -F: '$1=="pub" {primary=1} $1=="fpr" && primary {print $10; primary=0}')
+    [[ $fingerprint == 35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3 ]] || die "Mozilla APT signing key mismatch"
+    install -Dm644 "$stage/mozilla.asc" "$root/etc/apt/keyrings/mozilla.asc"
+    echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/mozilla.asc] https://packages.mozilla.org/apt mozilla main' > "$root/etc/apt/sources.list.d/mozilla.list"
+fi
 if [[ -n $missing ]]; then
     mapfile -t to_install <<<"$missing"
     guest /bin/sh -seu -- "${to_install[@]}" 3</etc/resolv.conf <<'APT'
@@ -231,6 +248,7 @@ APT
 fi
 guest /bin/sh -s <"$config"
 dns_profile install
+if $desktop; then sh "$desktop_dir/install.sh" "$root"; fi
 guest /bin/sh -ec 'apt-get clean && find /var/lib/apt/lists -mindepth 1 -delete'
 missing=$(missing_packages)
 [[ -z $missing ]] || die "Package verification failed for: $missing"
