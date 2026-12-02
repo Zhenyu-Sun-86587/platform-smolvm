@@ -475,8 +475,11 @@ def ensure_ca(tls_dir: Path, cn: str = "Deepfork-smolvm Self-Host CA") -> tuple[
     ca_pem = tls_dir / "ca.pem"
     ca_key = tls_dir / "ca.key"
     if not (ca_pem.is_file() and ca_key.is_file()):
+        # Use ECDSA P-256 (prime256v1) + SHA-256 for universal browser (Chrome/Safari/Firefox)
+        # and Go crypto/tls compatibility (Chrome/BoringSSL rejects Ed25519 TLS server certs).
         _openssl(
-            "req", "-x509", "-newkey", "ed25519", "-nodes", "-days", "3650",
+            "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+            "-sha256", "-nodes", "-days", "3650",
             "-subj", f"/CN={cn}",
             "-keyout", str(ca_key), "-out", str(ca_pem),
         )
@@ -505,9 +508,12 @@ def issue_cert(
         f"subjectAltName={','.join(sans)}\n",
         encoding="utf-8",
     )
-    _openssl("req", "-new", "-newkey", "ed25519", "-nodes", "-subj", f"/CN={name}", "-keyout", str(key), "-out", str(csr))
     _openssl(
-        "x509", "-req", "-in", str(csr), "-CA", str(ca_pem), "-CAkey", str(ca_key),
+        "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+        "-sha256", "-nodes", "-subj", f"/CN={name}", "-keyout", str(key), "-out", str(csr),
+    )
+    _openssl(
+        "x509", "-req", "-sha256", "-in", str(csr), "-CA", str(ca_pem), "-CAkey", str(ca_key),
         "-CAcreateserial", "-days", str(days), "-extfile", str(ext), "-out", str(pem),
     )
     csr.unlink(missing_ok=True)

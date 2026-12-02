@@ -141,6 +141,7 @@ assert "system-debian-v1" in manifest["guest"]["boot_profiles"]
 cert_text = subprocess.check_output(["openssl", "x509", "-in", sys.argv[2], "-noout", "-text"], text=True)
 assert "IP Address:10.10.0.112" in cert_text
 assert "DNS:*.apps.example.test" in cert_text
+assert "id-ecPublicKey" in cert_text and "prime256v1" in cert_text, cert_text
 PY
 
 [[ ! -e "$MUTATION_LOG" ]]
