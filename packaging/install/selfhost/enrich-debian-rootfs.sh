@@ -151,16 +151,27 @@ desktop=false
 if guest test -x /usr/local/libexec/sandbox-desktop; then
     desktop=true
     [[ -r $desktop_dir/install.sh ]] || die "Missing guest/templates/desktop for the desktop image"
-    packages+=(firefox-esr feh gnome-themes-extra librsvg2-common fonts-dejavu-core)
+    packages+=(firefox-esr feh gnome-themes-extra librsvg2-common fonts-dejavu-core xfce4-terminal tint2 papirus-icon-theme fonts-jetbrains-mono)
     min_free_mib=${ENRICH_APT_FREE_MIB:-1500}
 fi
+agent_dirs() {
+    guest /bin/sh -seu -- "$1" <<'DIRS'
+for path in /home/sandbox/.claude /home/sandbox/.codex /home/sandbox/.gemini /home/sandbox/.gemini/antigravity; do
+    [ ! -L "$path" ] || exit 1
+    if [ "$1" = install ]; then
+        install -d -m 0700 -o sandbox -g sandbox "$path"
+    fi
+    [ "$(stat -c '%U:%G:%a' "$path")" = sandbox:sandbox:700 ]
+done
+DIRS
+}
 missing=$(missing_packages)
 gh_ready() {
     guest /usr/local/bin/gh --version 2>/dev/null | grep -F "gh version $gh_version " >/dev/null
 }
 if [[ -z $missing && $fsck_result == 0 ]] &&
     grep -Eq '^Filesystem state:[[:space:]]+clean$' <<<"$metadata" &&
-    gh_ready && { ! $desktop || sh "$desktop_dir/install.sh" "$root" --check; } && dns_profile check && legacy_keys check && guest /bin/sh -s -- --check <"$config" &&
+    gh_ready && agent_dirs check && { ! $desktop || sh "$desktop_dir/install.sh" "$root" --check; } && dns_profile check && legacy_keys check && guest /bin/sh -s -- --check <"$config" &&
     guest /bin/sh -ec '
         [ -z "$(find /var/lib/apt/lists -mindepth 1 -print -quit)" ] &&
         [ -z "$(find /var/cache/apt/archives -type f ! -name lock -print -quit)" ] &&
@@ -248,6 +259,7 @@ APT
 fi
 guest /bin/sh -s <"$config"
 dns_profile install
+agent_dirs install
 if $desktop; then sh "$desktop_dir/install.sh" "$root"; fi
 guest /bin/sh -ec 'apt-get clean && find /var/lib/apt/lists -mindepth 1 -delete'
 missing=$(missing_packages)

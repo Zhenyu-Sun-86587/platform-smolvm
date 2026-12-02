@@ -5,9 +5,9 @@ Install the desktop packages in that root filesystem. The self-host enricher con
 
 ```sh
 apt-get install --no-install-recommends tigervnc-standalone-server \
-    openbox x11vnc thunar xdotool xterm python3 python3-gi x11-xserver-utils \
+    openbox x11vnc thunar xdotool xfce4-terminal tint2 python3 python3-gi x11-xserver-utils \
     x11-utils xauth dbus-x11 libgtk-3-bin imagemagick fonts-dejavu-core xfonts-base \
-    xclip xfconf iproute2 firefox-esr feh gnome-themes-extra librsvg2-common
+    xclip xfconf iproute2 firefox-esr feh gnome-themes-extra librsvg2-common papirus-icon-theme fonts-jetbrains-mono
 guest/templates/desktop/install.sh "$rootfs"
 ```
 
@@ -31,10 +31,13 @@ account `sandbox` works in `/home/sandbox/workspace`. The legacy path
 `/workspace` points to this directory.
 
 The graphical launcher and Openbox menu offer Browser, Terminal, and Files.
-Firefox ESR uses the graphical user's own profile. Thunar opens the workspace.
-XTerm starts a login Bash in the workspace and supports Ctrl+V clipboard paste.
-The image sets Onyx window decorations and the GTK Adwaita dark theme. Its
-1920 × 1080 wallpaper fills the display at startup and after viewer resizes.
+Firefox ESR opens a local dark search page with a seeded per-user profile.
+Thunar opens the workspace with Papirus icons. XFCE Terminal opens a login Bash
+in the same directory and supports Ctrl+V clipboard paste. The bottom dock
+launches those three apps and restores minimized windows. Super+Left and
+Super+Right tile the focused window. BoxdDark supplies the Openbox decorations.
+Inter Variable v4.1 is distributed with its SIL Open Font License in `fonts/`.
+The 1920 × 1080 wallpaper fills the display at startup and after viewer resizes.
 
 Desktop drops retain the Agent's dedicated ownership rule. The helper selects
 a visible Thunar directory owned by `sandbox-desktop`, or the service home at

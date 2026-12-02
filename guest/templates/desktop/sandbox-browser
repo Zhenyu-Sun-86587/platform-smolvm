@@ -1,2 +1,4 @@
 #!/bin/sh
-exec /usr/bin/firefox-esr --new-window "${1:-about:blank}"
+set -eu
+if [ "$#" -eq 0 ]; then set -- file:///usr/share/sandbox-desktop/start.html; fi
+exec /usr/bin/firefox-esr --profile "$HOME/.mozilla/firefox/sandbox" --new-window "$@"

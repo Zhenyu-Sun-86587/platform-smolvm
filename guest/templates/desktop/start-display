@@ -32,7 +32,16 @@ for ((tries=0; tries<100; tries++)); do
 done
 xrandr --current >/dev/null
 xset s off -dpms || true
+xsetroot -solid "#0d0a0c"
+rm -f "$XDG_RUNTIME_DIR/wallpaper-ready"
 runuser -u sandbox -- env SHELL=/bin/bash dbus-run-session -- /usr/local/libexec/sandbox-desktop-session &
+session=$!
+for ((tries=0; tries<200; tries++)); do
+    [[ -f "$XDG_RUNTIME_DIR/wallpaper-ready" ]] && break
+    kill -0 "$session"
+    sleep 0.05
+done
+[[ -f "$XDG_RUNTIME_DIR/wallpaper-ready" ]]
 # A warm golden boots before its private TAP is attached. Only its gateway
 # may connect. The request helper refreshes this file after fork and restore.
 allow=/run/sandbox-desktop/viewer-allow

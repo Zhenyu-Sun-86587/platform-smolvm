@@ -7,10 +7,9 @@ mv "$XDG_RUNTIME_DIR/bus-address.new" "$XDG_RUNTIME_DIR/bus-address"
 # Debian Bullseye uses the boolean setting, newer Thunar uses the enum.
 xfconf-query -c thunar -p /misc-full-path-in-title -n -t bool -s true
 xfconf-query -c thunar -p /misc-window-title-style -n -t string -s THUNAR_WINDOW_TITLE_STYLE_FULL_PATH_WITH_THUNAR_SUFFIX
-xrdb -merge <<'XRESOURCES'
-*VT100.Translations: #override \n\
-    Ctrl <Key>v: insert-selection(CLIPBOARD)
-XRESOURCES
+if ! xfconf-query -c thunar -p /last-menubar-visible >/dev/null 2>&1; then
+    xfconf-query -c thunar -p /last-menubar-visible -n -t bool -s false
+fi
 feh --no-fehbg --bg-fill /usr/local/share/sandbox-desktop/wallpaper.png
 touch "$XDG_RUNTIME_DIR/wallpaper-ready"
-exec openbox --config-file /etc/xdg/openbox/sandbox-rc.xml
+exec openbox --config-file "$HOME/.config/openbox/rc.xml" --startup 'tint2 -c /etc/xdg/tint2/sandbox.tint2rc'

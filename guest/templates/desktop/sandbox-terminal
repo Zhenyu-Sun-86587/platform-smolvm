@@ -1,4 +1,3 @@
 #!/bin/sh
-set -eu
-cd /home/sandbox/workspace
-exec xterm -name sandbox-terminal -title Terminal -bg '#111114' -fg '#e4e4e7' -cr '#a1a1aa' -fa 'DejaVu Sans Mono' -fs 11 -b 10 -e /bin/bash -l
+exec /usr/bin/xfce4-terminal --disable-server --hide-menubar --hide-toolbar \
+    --working-directory=/home/sandbox/workspace --command='/bin/bash -l'

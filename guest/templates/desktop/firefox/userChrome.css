@@ -1,0 +1,15 @@
+:root {
+  --toolbar-bgcolor: #141418 !important;
+  --toolbar-color: #e4e4e7 !important;
+  --lwt-accent-color: #0e0e11 !important;
+  --lwt-text-color: #d4d4d8 !important;
+  --toolbar-field-background-color: #202025 !important;
+  --toolbar-field-color: #e4e4e7 !important;
+  --toolbar-field-focus-background-color: #18181b !important;
+  --tab-selected-bgcolor: #27272d !important;
+  --focus-outline-color: #9f3958 !important;
+}
+#navigator-toolbox { background: #0e0e11 !important; border-bottom: 1px solid #2a2a32 !important; }
+#nav-bar { background: #141418 !important; box-shadow: none !important; }
+#urlbar-background { border-radius: 6px !important; border-color: #323239 !important; }
+.tab-background[selected] { box-shadow: inset 0 -2px #9f1239 !important; }

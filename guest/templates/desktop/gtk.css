@@ -1,0 +1,29 @@
+@define-color theme_selected_bg_color #582637;
+@define-color theme_selected_fg_color #fff1f2;
+@define-color theme_bg_color #18181b;
+@define-color theme_base_color #0d0d10;
+@define-color borders #232329;
+
+vte-terminal { padding: 14px 16px; }
+.thunar, .thunar toolbar, .thunar menubar, .thunar statusbar {
+  background: #18181b;
+  color: #d4d4d8;
+  border-color: #232329;
+  box-shadow: none;
+}
+.thunar toolbar { padding: 4px 6px; border-bottom: 1px solid #232329; }
+.thunar .sidebar, .thunar .sidebar .view, .thunar .shortcuts-pane .view {
+  background-color: #111114;
+  color: #c4c4cb;
+}
+.thunar .standard-view .view, .thunar iconview, .thunar .standard-view {
+  background-color: #0d0d10;
+  color: #e4e4e7;
+}
+.thunar .view:selected, .thunar .view:selected:focus {
+  background-color: #542333; color: #fff1f2;
+}
+.thunar entry { background: #111114; border: 1px solid #323239; border-radius: 5px; }
+scrollbar, scrollbar trough { background: transparent; border: none; }
+scrollbar slider { background-color: #45454e; border-radius: 6px; min-width: 5px; min-height: 5px; }
+scrollbar slider:hover { background-color: #65656f; }

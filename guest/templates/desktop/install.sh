@@ -10,9 +10,9 @@ root=$(realpath -e -- "$1")
 [ "$root" != / ] || { echo "use a prepared Debian guest rootfs" >&2; exit 2; }
 src=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 for program in /usr/bin/Xtigervnc /usr/bin/openbox /usr/bin/x11vnc /usr/bin/thunar \
-    /usr/bin/xdotool /usr/bin/xterm /usr/bin/python3 /usr/bin/xrandr /usr/bin/xauth \
+    /usr/bin/xdotool /usr/bin/xfce4-terminal /usr/bin/tint2 /usr/bin/python3 /usr/bin/xrandr /usr/bin/xauth \
     /usr/bin/dbus-run-session /usr/bin/import /usr/bin/xprop /usr/bin/xclip /usr/bin/xfconf-query \
-    /usr/bin/xrdb /usr/bin/feh /usr/bin/firefox-esr /usr/sbin/ip /usr/bin/ss; do
+    /usr/bin/xsetroot /usr/bin/feh /usr/bin/firefox-esr /usr/sbin/ip /usr/bin/ss; do
     if ! chroot "$root" /usr/bin/test -x "$program"; then
         echo "Desktop dependency missing from template root: $program" >&2
         exit 1
@@ -43,6 +43,36 @@ asset gtkrc /etc/gtk-2.0/gtkrc 644
 for app in browser terminal files; do
     asset "$app.desktop" "/usr/share/applications/$app.desktop" 644
 done
+for file in themerc close.xbm max.xbm max_toggled.xbm iconify.xbm; do
+    asset "BoxdDark/openbox-3/$file" "/usr/share/themes/BoxdDark/openbox-3/$file" 644
+done
+asset tint2rc /etc/xdg/tint2/sandbox.tint2rc 644
+asset fonts/local.conf /etc/fonts/local.conf 644
+asset fonts/InterVariable.ttf /usr/local/share/fonts/inter/InterVariable.ttf 644
+asset fonts/Inter-LICENSE.txt /usr/local/share/doc/fonts-inter/LICENSE.txt 644
+asset firefox/policies.json /etc/firefox-esr/policies/policies.json 644
+asset firefox/policies.json /usr/lib/firefox-esr/distribution/policies.json 644
+asset firefox/start.html /usr/share/sandbox-desktop/start.html 644
+if [ "$mode" != --check ]; then
+    chroot "$root" /bin/sh -s -- --desktop <"$src/../system-debian/configure-sandbox-user.sh"
+fi
+
+seed() {
+    asset "$1" "/usr/share/sandbox-desktop/$1" 644
+    if [ "$mode" = --check ]; then
+        cmp -s "$src/$1" "$root/home/sandbox/$2"
+    else
+        chroot "$root" runuser -u sandbox -- install -Dm644 "/usr/share/sandbox-desktop/$1" "/home/sandbox/$2"
+    fi
+}
+seed gtk.css .config/gtk-3.0/gtk.css
+seed terminalrc .config/xfce4/terminal/terminalrc
+seed accels.scm .config/xfce4/terminal/accels.scm
+if [ "$mode" != --check ]; then
+    chroot "$root" runuser -u sandbox -- install -d -m 0700 /home/sandbox/.mozilla/firefox/sandbox
+fi
+seed firefox/user.js .mozilla/firefox/sandbox/user.js
+seed firefox/userChrome.css .mozilla/firefox/sandbox/chrome/userChrome.css
 if [ "$mode" = --check ]; then
     chroot "$root" systemctl is-enabled sandbox-desktop.service >/dev/null
     chroot "$root" /usr/bin/env -i HOME=/var/empty XDG_CURRENT_DESKTOP=Openbox /usr/bin/python3 - <<'APPS'
@@ -50,26 +80,14 @@ from gi.repository import Gio
 visible = {a.get_id() for a in Gio.AppInfo.get_all() if a.should_show()}
 assert visible == {"browser.desktop", "terminal.desktop", "files.desktop"}, visible
 APPS
-    grep -q '<name>Onyx</name>' "$root/etc/xdg/openbox/sandbox-rc.xml"
+    grep -q '<name>BoxdDark</name>' "$root/etc/xdg/openbox/rc.xml"
+    cmp "$root/etc/xdg/openbox/rc.xml" "$root/home/sandbox/.config/openbox/rc.xml"
     exit
 fi
-chroot "$root" /bin/sh -s -- --desktop <"$src/../system-debian/configure-sandbox-user.sh"
-# Keep the distro's shortcuts, window controls and mouse bindings.
-chroot "$root" /usr/bin/python3 - <<'THEME'
-import xml.etree.ElementTree as ET
-ns = 'http://openbox.org/3.4/rc'
-ET.register_namespace('', ns)
-tree = ET.parse('/etc/xdg/openbox/rc.xml')
-tree.find('ob:theme/ob:name', {'ob': ns}).text = 'Onyx'
-menu = tree.find('ob:menu', {'ob': ns})
-for item in menu.findall('ob:file', {'ob': ns}):
-    menu.remove(item)
-ET.SubElement(menu, '{' + ns + '}file').text = '/etc/xdg/openbox/sandbox-menu.xml'
-for command in tree.iter('{' + ns + '}command'):
-    if command.text in ('x-terminal-emulator', 'xterm'):
-        command.text = '/usr/local/bin/sandbox-terminal'
-tree.write('/etc/xdg/openbox/sandbox-rc.xml', encoding='utf-8', xml_declaration=True)
-THEME
+# Retain the distro's keyboard navigation and mouse bindings.
+chroot "$root" /usr/bin/python3 - <"$src/configure-openbox.py"
+chroot "$root" runuser -u sandbox -- install -Dm644 /etc/xdg/openbox/rc.xml /home/sandbox/.config/openbox/rc.xml
+chroot "$root" fc-cache -f /usr/local/share/fonts/inter
 # XDG local overrides survive upgrades to the distro-provided launchers.
 appdir="$root/usr/local/share/applications"
 mkdir -p "$appdir"
