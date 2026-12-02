@@ -301,6 +301,41 @@ def serve_get_json(serve_sock: Path, path: str) -> dict[str, Any]:
         conn.close()
 
 
+def cmd_complete_recovery(args: argparse.Namespace) -> None:
+    worker_sock = Path(args.worker_sock)
+    deadline = time.monotonic() + args.timeout
+    last_err = "no response yet"
+    while time.monotonic() < deadline:
+        try:
+            health = worker_rpc(worker_sock, "Health")
+            state = health.get("state")
+            if state == "ready":
+                print(json.dumps({"state": "ready"}))
+                return
+            if state == "recovering" and health.get("broker_session_id"):
+                try:
+                    health = worker_rpc(
+                        worker_sock,
+                        "CompleteRecovery",
+                        {"broker_session_id": health["broker_session_id"]},
+                    )
+                    if health.get("state") == "ready":
+                        print(json.dumps({"state": "ready"}))
+                        return
+                except RuntimeError as exc:
+                    # Unresolved executions still exist; let serve start to reconcile them.
+                    if "E_RECOVERING" in str(exc):
+                        print(json.dumps({"state": "recovering", "pending": str(exc)}))
+                        return
+                    last_err = str(exc)
+            else:
+                last_err = f"state={state}"
+        except Exception as exc:  # noqa: BLE001
+            last_err = str(exc)
+        time.sleep(0.25)
+    raise SystemExit(f"Timed out waiting for worker recovery: {last_err}")
+
+
 def cmd_wait_worker(args: argparse.Namespace) -> None:
     worker_sock = Path(args.worker_sock)
     serve_sock = Path(args.serve_sock)
@@ -902,6 +937,11 @@ def main() -> None:
     b.add_argument("--artifacts-dir", required=True)
     b.add_argument("--bundle-dir", required=True)
     b.set_defaults(func=cmd_build_bundle)
+
+    cr = sub.add_parser("complete-recovery")
+    cr.add_argument("--worker-sock", required=True)
+    cr.add_argument("--timeout", type=int, default=20)
+    cr.set_defaults(func=cmd_complete_recovery)
 
     w = sub.add_parser("wait-worker")
     w.add_argument("--worker-sock", required=True)

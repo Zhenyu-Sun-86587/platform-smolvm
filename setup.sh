@@ -445,20 +445,24 @@ ensure_service_account_and_dirs() {
         usermod -aG kvm "$SERVICE_USER" || true
     fi
 
-    mkdir -p "$INSTALL_DIR/bin" "$ETC_DIR/tls" "$ETC_DIR/worker-manifests" "$DATA_DIR" "$RUN_DIR"
-    chown root:root "$INSTALL_DIR" "$INSTALL_DIR/bin" "$DATA_DIR"
-    chmod 0755 "$INSTALL_DIR" "$INSTALL_DIR/bin" "$DATA_DIR"
+    mkdir -p "$INSTALL_DIR/bin" "$INSTALL_DIR/lib" "$ETC_DIR/tls" "$ETC_DIR/worker-manifests" "$DATA_DIR" "$RUN_DIR"
+    chown root:root "$INSTALL_DIR" "$INSTALL_DIR/bin" "$INSTALL_DIR/lib" "$DATA_DIR"
+    chmod 0755 "$INSTALL_DIR" "$INSTALL_DIR/bin" "$INSTALL_DIR/lib" "$DATA_DIR"
+    install -m 0755 -o root -g root "$HELPER" "$INSTALL_DIR/lib/selfhost_helper.py"
     chown root:"$SERVICE_USER" "$ETC_DIR" "$ETC_DIR/tls" "$ETC_DIR/worker-manifests" "$RUN_DIR"
     chmod 0750 "$ETC_DIR" "$ETC_DIR/tls" "$ETC_DIR/worker-manifests"
     chmod 0755 "$RUN_DIR"
 
-    # Persist /run/deepfork-smolvm (and private /run/deepfork-smolvm/api for serve.sock) across reboots
-    mkdir -p "$RUN_DIR/api"
-    chown root:root "$RUN_DIR/api"
-    chmod 0755 "$RUN_DIR/api"
+    # Persist /run/deepfork-smolvm, private /run/deepfork-smolvm/api, and VMM socket roots across reboots
+    mkdir -p "$RUN_DIR/api" /run/smolvm-custom/managed
+    chown root:root "$RUN_DIR/api" /run/smolvm-custom /run/smolvm-custom/managed
+    chmod 0755 "$RUN_DIR/api" /run/smolvm-custom
+    chmod 0711 /run/smolvm-custom/managed
     cat > /etc/tmpfiles.d/deepfork-smolvm.conf <<EOF
 d $RUN_DIR 0755 root $SERVICE_USER -
 d $RUN_DIR/api 0755 root root -
+d /run/smolvm-custom 0755 root root -
+d /run/smolvm-custom/managed 0711 root root -
 EOF
 
     if [[ "$role" == "all-in-one" || "$role" == "control-plane" ]]; then
@@ -469,8 +473,8 @@ EOF
     if [[ "$role" == "all-in-one" || "$role" == "worker-node" ]]; then
         mkdir -p "$DATA_DIR/worker" "$DATA_DIR/serve" "$DATA_DIR/images" "$DATA_DIR/guest-relay" "$DATA_DIR/node"
         chown root:root "$DATA_DIR/worker" "$DATA_DIR/serve" "$DATA_DIR/images"
-        chmod 0700 "$DATA_DIR/worker" "$DATA_DIR/serve"
-        chmod 0755 "$DATA_DIR/images"
+        chmod 0700 "$DATA_DIR/worker"
+        chmod 0755 "$DATA_DIR/serve" "$DATA_DIR/images"
         chown "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR/guest-relay" "$DATA_DIR/node"
         chmod 0755 "$DATA_DIR/guest-relay"
         chmod 0700 "$DATA_DIR/node"
@@ -567,10 +571,10 @@ Environment="LD_LIBRARY_PATH=$bundle_dir/lib"
 Environment="SMOLVM_LIB_DIR=$bundle_dir/lib"
 Environment="SMOLVM_GUEST_RELAY_DIR=$DATA_DIR/guest-relay"
 Environment="SMOLVM_WORKER_SLICE_NAME=smolvmdeep.slice"
-ExecStartPre=/bin/sh -ec 'mkdir -p $RUN_DIR/api $DATA_DIR/serve $DATA_DIR/guest-relay && chown root:root $RUN_DIR/api && chmod 0755 $RUN_DIR/api'
+ExecStartPre=/bin/sh -ec 'mkdir -p $RUN_DIR/api /run/smolvm-custom/managed $DATA_DIR/serve $DATA_DIR/guest-relay && chown root:root $RUN_DIR/api /run/smolvm-custom /run/smolvm-custom/managed && chmod 0755 $RUN_DIR/api /run/smolvm-custom && chmod 0711 /run/smolvm-custom/managed && python3 $INSTALL_DIR/lib/selfhost_helper.py complete-recovery --worker-sock $RUN_DIR/worker.sock --timeout 20 >/dev/null'
 ExecStart=$bundle_dir/smolvm-bin --state-dir $DATA_DIR/serve serve start --listen unix://$RUN_DIR/api/serve.sock --worker-resource-socket $RUN_DIR/worker.sock --guest-rollout-port 37451 --shutdown-grace 20
 ExecStartPost=/bin/sh -ec 'for i in \$(seq 1 60); do if [ -S "$RUN_DIR/api/serve.sock" ]; then chgrp $SERVICE_USER "$RUN_DIR/api/serve.sock"; chmod 0660 "$RUN_DIR/api/serve.sock"; exit 0; fi; sleep 0.25; done; exit 1'
-UMask=0077
+UMask=0022
 Slice=system.slice
 OOMScoreAdjust=-900
 Restart=on-failure
