@@ -9,7 +9,7 @@ const paths: Record<string, string> = {
   "04": "#/machines",
   "05": "#/snapshots",
   "06": "#/volumes",
-  "07": "#/tasks",
+  "07": "#/automations",
   "08": "#/agents",
   "09": "#/integrations",
   "10": "#/domains",

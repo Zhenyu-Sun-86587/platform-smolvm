@@ -1,15 +1,15 @@
 .workspaceActions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
 .workspaceActions[data-surface="detail"] { gap: 8px; }
 .openButton { gap: 5px; }
-.workspaceActions[data-surface="detail"] .openButton { color: var(--primary-foreground); background: var(--primary); }
-.workspaceActions[data-surface="detail"] .openButton:hover { background: var(--primary); opacity: .9; }
+.workspaceActions[data-surface="detail"] .openButton { color: #18181b; background: #fafafa; border-color: #d4d4d8; }
+.workspaceActions[data-surface="detail"] .openButton:hover { background: #e4e4e7; }
 .powerActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-inline-start: 1px solid var(--border); padding-inline-start: 8px; }
 .powerActions button { min-height: 28px; height: 28px; padding-inline: 10px; color: var(--muted-foreground, #a1a1aa); font-size: 12px; }
 .extraActions { opacity: 0; margin-inline-end: 2px; }
 .workspaceActions:hover .extraActions, .extraActions:focus-visible, .extraActions[data-state="open"] { opacity: 1; }
 .mobileConsoles { display: none; }
 
-.connectDialog:global(.console-modal)[data-size] { --modal-width: 600px; max-height: 85dvh; overflow-y: auto; }
+.connectDialog:global(.console-modal)[data-size] { --modal-width: 640px; max-height: 85dvh; overflow-y: auto; }
 .connectBody { display: grid; gap: 28px; }
 .connectionLabel { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 9px; color: var(--muted-foreground, #a1a1aa); }
 .connectionLabel h3 { margin: 0; font: 10px var(--mono, monospace); text-transform: uppercase; letter-spacing: .1em; }
@@ -20,7 +20,7 @@
   padding: 12px 16px; gap: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--foreground);
 }
 .connectionLinks .connectionLink:hover { background: var(--muted); }
-.connectionLink i, .editor i {
+.connectionLink i, .terminalHero i, .editor i {
   display: grid; place-items: center; width: 32px; height: 32px; flex: none; background: var(--muted);
   color: var(--foreground); border: 1px solid var(--border); border-radius: 7px;
 }
@@ -43,9 +43,10 @@
 .qr { display: block; flex: none; width: 108px; height: 108px; background: #fff; padding: 2px; border-radius: 6px; }
 .qr svg { width: 100%; height: 100%; }
 
-.connectionLinks .terminalHero { display: flex; justify-content: flex-start; align-items: center; gap: 12px; height: auto; min-height: 60px; padding: 12px 16px; text-align: start; background: var(--primary); color: var(--primary-foreground); }
+.connectionLinks .terminalHero { display: flex; justify-content: flex-start; align-items: center; gap: 12px; height: auto; min-height: 60px; padding: 12px 16px; text-align: start; background: var(--card); color: var(--foreground); border: 1px solid var(--border); }
+.connectionLinks .terminalHero:hover { background: var(--surface-card-hover); }
 .terminalHero span { display: grid; gap: 2px; }
-.terminalHero small { color: inherit; font-size: 11px; font-weight: 400; opacity: .8; }
+.terminalHero small { color: var(--muted-foreground); font-size: 11px; font-weight: 400; opacity: .8; }
 
 .console, .terminalEmbed, .desktopEmbed {
   position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0;
@@ -129,14 +130,6 @@
 }
 @media (prefers-reduced-motion: reduce) { .console > .toolbar { transition: none; } }
 
-.remoteDesktop.console > .toolbar {
-  position: relative;
-  inset: auto;
-  max-width: none;
-  border-radius: 0;
-  opacity: 1;
-}
-
 .desktopNotice {
   position: absolute;
   inset: auto 12px 12px 12px;
@@ -169,3 +162,30 @@
 .dropPanel ul { display: grid; gap: 8px; padding-inline-start: 18px; }
 .dropPanel small { display: block; color: #aaaab1; }
 .launcherModal[data-live="true"] .appGrid { grid-template-columns: repeat(auto-fit, minmax(86px, 1fr)); max-height: 55dvh; overflow: auto; }
+
+.remoteDesktop, .desktopEmbed {
+  --wallpaper: radial-gradient(90% 75% at 82% 92%, rgb(224 90 109 / 14%), transparent 55%),
+    radial-gradient(70% 60% at 12% 8%, rgb(224 90 109 / 7%), transparent 60%), #100c0e;
+  background: var(--wallpaper);
+}
+.desktopView, .officeFixture, .officeFixture[data-loading="true"] { background: var(--wallpaper); }
+.desktopHeading, .viewerMenu { position: absolute; top: 10px; z-index: 3; color: #d4d4d8; font: 11px var(--mono); }
+.desktopHeading { left: 10px; display: grid; gap: 5px; max-width: 30%; }
+.desktopHeading a, .viewerMenu summary {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 9px; border: 1px solid #ffffff1f;
+  background: #141114dd; border-radius: 7px; color: #d4d4d8; width: fit-content; text-decoration: none;
+}
+.desktopHeading strong { padding-inline: 4px; color: #a1a1aa; font-weight: 400; overflow-wrap: anywhere; }
+.viewerMenu { right: 10px; text-align: right; }
+.viewerMenu summary { cursor: pointer; }
+.viewerMenu summary::-webkit-details-marker { display: none; }
+.viewerMenu summary i { width: 6px; height: 6px; background: #94949c; border-radius: 50%; }
+.viewerMenu summary i[data-connected=true] { background: #7db89e; }
+.viewerMenu div { display: grid; gap: 7px; border: 1px solid #38343b; border-radius: 8px; background: #141114; padding: 12px; margin-top: 4px; }
+.launchStrip { top: 6px; height: 0; background: transparent; }
+.launchStrip button { border-radius: 999px; border: 1px solid #e8798a55; background: #5c2938e8; box-shadow: 0 3px 14px #08040666; backdrop-filter: blur(10px); }
+.launcherModal { top: 18dvh; border-radius: 14px; background: #12141bf5; backdrop-filter: blur(16px); }
+.launcherModal .appGrid, .launcherModal[data-live="true"] .appGrid { grid-template-columns: repeat(3, minmax(0, 94px)); padding: 8px; gap: 3px; }
+.appTile, .appPlaceholder { min-height: 92px; }
+.appTile { color: #e4e4e7; }
+.appTile[data-highlighted=true] { border-color: #5b515d; }

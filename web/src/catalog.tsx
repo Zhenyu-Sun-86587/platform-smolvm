@@ -198,7 +198,6 @@ function MachineCatalog({ page, machines, actions, revision }: CatalogContext & 
   const key = keys && JSON.stringify([page, keys])
   const loaded = list?.key === key ? list : undefined
   const taskPage = page === "tasks"
-  const automationPreview = taskPage && fixtureScene === "07"
   const machineNames = new Map(machines?.map(item => [item.machine_id, item]))
 
   useEffect(() => {
@@ -223,10 +222,9 @@ function MachineCatalog({ page, machines, actions, revision }: CatalogContext & 
   }, [keys, key, page, machine?.machine_id, revision])
 
   return <>
-    <PageHeader title={taskPage ? (fixtureScene ? t("Automations", "自动化") : t("Tasks", "任务")) : t("Services", "服务")} icon={taskPage ? <Zap /> : <Globe2 />}
-      description={automationPreview ? t("Scripts running on your machines, driven by schedules and events.", "按计划或事件在机器上执行脚本。")
-        : taskPage ? t("View persistent guest tasks and their execution status.", "查看虚拟机中的常驻任务及其运行状态。") : t("Manage published guest ports and connection details.", "管理已发布的端口和连接信息。")}
-      actions={<>{machines?.length && !automationPreview ? <select className={styles.scope} aria-label={t("Machine scope", "机器范围")} value={machine?.machine_id ?? ""} onChange={event => setSelected(event.target.value)}>
+    <PageHeader title={taskPage ? t("Tasks", "任务") : t("Services", "服务")} icon={taskPage ? <Zap /> : <Globe2 />}
+      description={taskPage ? t("View persistent guest tasks and their execution status.", "查看虚拟机中的常驻任务及其运行状态。") : t("Manage published guest ports and connection details.", "管理已发布的端口和连接信息。")}
+      actions={<>{machines?.length ? <select className={styles.scope} aria-label={t("Machine scope", "机器范围")} value={machine?.machine_id ?? ""} onChange={event => setSelected(event.target.value)}>
         <option value="">{t("All machines", "全部机器")}</option>
         {machines.map(item => <option key={item.machine_id} value={item.machine_id}>{item.name}</option>)}
       </select> : null}<DocumentationLink /></>} />
@@ -237,13 +235,10 @@ function MachineCatalog({ page, machines, actions, revision }: CatalogContext & 
           <strong>{machineNames.get(id)?.name ?? t("Deleted machine", "已删除机器")}</strong><Callout error={error} />
         </div>)}
         {!loaded && machines && <div className={styles.skeleton} role="status" aria-label={taskPage ? t("Loading tasks", "正在加载任务") : t("Loading services", "正在加载服务")} />}
-        {loaded && !loaded.rows.length && !loaded.errors.length && <section className={[styles.featurePanel, automationPreview && styles.automationPanel].filter(Boolean).join(" ")}>
+        {loaded && !loaded.rows.length && !loaded.errors.length && <section className={styles.featurePanel}>
           <div>
-            {automationPreview && <span className={styles.panelKicker}>{t("Defined in code", "通过代码配置")}</span>}
-            <h2>{automationPreview ? t("No automations yet", "暂无自动化任务") : taskPage ? t("No persistent tasks yet", "暂无常驻任务") : t("No published services yet", "暂无已发布的服务")}</h2>
-            <p>{automationPreview ? t("Scheduled scripts and their execution history appear after you register a schedule or trigger.", "添加计划或触发器后，即可在此查看脚本和运行记录。")
-              : taskPage ? t("Choose a machine to start a task and inspect its output.", "选择一台机器以启动任务并查看输出。") : t("Choose a machine to publish a guest port.", "选择一台机器以发布服务端口。")}</p>
-            {automationPreview && <DocumentationLink />}
+            <h2>{taskPage ? t("No persistent tasks yet", "暂无常驻任务") : t("No published services yet", "暂无已发布的服务")}</h2>
+            <p>{taskPage ? t("Choose a machine to start a task and inspect its output.", "选择一台机器以启动任务并查看输出。") : t("Choose a machine to publish a guest port.", "选择一台机器以发布服务端口。")}</p>
             {machines?.length === 0 && <a href="#/machines">{t("View machines", "查看机器")} <ArrowUpRight size={13} /></a>}
           </div>
         </section>}

@@ -283,15 +283,18 @@
 }
 
 button.modeSwitch {
-  display: inline-flex; align-items: center; width: 36px; height: 22px; min-height: 22px;
-  padding: 2px; border: 1px solid var(--input); border-radius: 9999px; background: var(--muted);
+  position: relative; box-sizing: border-box; flex: 0 0 40px; width: 40px; height: 22px; min-height: 22px;
+  padding: 0; border: 1px solid var(--input); border-radius: 999px; background: var(--muted);
 }
-button.modeSwitch span { width: 16px; height: 16px; border-radius: 50%; background: var(--muted-foreground); }
-button.modeSwitch[aria-checked="true"] { justify-content: flex-end; background: var(--primary); }
-button.modeSwitch[aria-checked="true"] span { background: var(--primary-foreground); }
+button.modeSwitch span {
+  position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+  border-radius: 50%; background: var(--muted-foreground); transform: translateX(0);
+}
+button.modeSwitch[aria-checked="true"] { background: var(--primary); }
+button.modeSwitch[aria-checked="true"] span { background: var(--primary-foreground); transform: translateX(18px); }
 .ratioForm { display: grid; gap: 16px; }
-.ratioFields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 20px; }
-.ratioFields small { font-variant-numeric: tabular-nums; }
+.ratioFields { display: grid; align-items: start; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 20px; }
+.ratioFields small { display: block; min-height: 17px; line-height: 17px; font-variant-numeric: tabular-nums; }
 .multiplier { position: relative; }
 .multiplier input { width: 100%; padding-right: 40px; font-variant-numeric: tabular-nums; }
 .multiplier > span { position: absolute; top: 50%; right: 12px; transform: translateY(-50%); color: var(--muted-foreground); pointer-events: none; }

@@ -1,6 +1,6 @@
 import { t } from "./i18n"
 import { useCallback, useEffect, useRef, useState } from "react"
-import { ArrowLeft, Grid2X2, Monitor } from "lucide-react"
+import { ArrowLeft, Grid2X2, Ellipsis } from "lucide-react"
 import type { Mutation, Machine, Service } from "../../sdk/typescript/src/index"
 import { PlatformError, UnknownWriteError } from "../../sdk/typescript/src/errors"
 import type RFB from "@novnc/novnc"
@@ -299,20 +299,20 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
 
   const loadApps = useCallback((signal: AbortSignal) => computer.apps(id, signal), [id])
   const startApp = useCallback((app: string, signal: AbortSignal) => {
-    if (!leaseId) throw new Error(t("Connect a desktop viewer before launching an app."))
+    if (!connected || !leaseId) throw new Error(t("Connect a desktop viewer before launching an app."))
     return computer.launchViewerApp(leaseId, app, signal)
-  }, [leaseId])
+  }, [leaseId, connected])
 
   useEffect(() => {
-    if (!connected || !managed || launcher) return
+    if (!managed || launcher) return
     function shortcut(event: KeyboardEvent) {
-      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "b") return
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k") return
       event.preventDefault()
       setLauncher(true)
     }
     window.addEventListener("keydown", shortcut)
     return () => window.removeEventListener("keydown", shortcut)
-  }, [connected, managed, launcher])
+  }, [managed, launcher])
 
   async function clipboard(direction: "guest" | "host") {
     const current = viewer.current
@@ -334,19 +334,16 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
   }
 
   return <div className={embedded ? styles.desktopEmbed : `${styles.console} ${styles.remoteDesktop}`}>
-    <div className={styles.toolbar} data-visible="true">
-      <DesktopHeading machine={machine} embedded={embedded}/>
-      <div className={styles.toolbarActions}>
-        <span role="status" className={`state ${connected ? "good" : connecting || busy ? "pending" : "neutral"}`}><i />{busy && !connected ? t("Connecting") : t(state)}</span>
-        {display && <span title={display.held ? t("Guest resolution is fixed. The viewer scales to fit.") : undefined}>
-          {display.width} × {display.height}{display.held && t(" · Held")}
-        </span>}
-        {connected && managed && <Button onClick={() => setLauncher(true)} size="sm"><Grid2X2 size={14}/> {t("Launch apps")}</Button>}
+    <DesktopHeading machine={machine} embedded={embedded} />
+    {managed && <LaunchPill open={() => setLauncher(true)} />}
+    <details className={styles.viewerMenu}><summary aria-label={t("Desktop controls")}><i data-connected={connected} /><Ellipsis size={15} /></summary>
+      <div><strong>{busy && !connected ? t("Connecting") : t(state)}</strong>
+        {display && <span>{display.width} × {display.height}</span>}
         {connected && <><Button size="sm" onClick={() => void clipboard("guest")}>{t("Send host clipboard")}</Button>
           <Button size="sm" disabled={guestClipboard === undefined} onClick={() => void clipboard("host")}>{t("Copy Guest clipboard")}</Button></>}
         {leaseId && <Button onClick={() => void close()} disabled={busy} size="sm">{t("End session")}</Button>}
       </div>
-    </div>
+    </details>
     <div className={styles.surface} onDragOver={dragOver} onDrop={drop}>
       <div ref={surface} className={styles.desktopView} aria-label={t("Remote desktop")} />
       {connecting && fields.length === 0 && error == null && <div className={styles.overlay}>
@@ -385,15 +382,19 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
       </div>}
       {panel}
     </div>
-    {connected && managed && <DesktopLauncher open={launcher} onOpenChange={setLauncher} loadApps={loadApps} startApp={startApp}/>}
+    {managed && <DesktopLauncher open={launcher} onOpenChange={setLauncher} loadApps={loadApps} startApp={startApp}/>}
   </div>
 }
 
 function DesktopHeading({ machine, embedded }: { machine: Machine; embedded?: boolean }) {
-  return <div className={styles.toolbarName}>
+  return <div className={styles.desktopHeading}>
     {!embedded && <a href={machineHref(machine.machine_id)} aria-label={t("Back to machine")}><ArrowLeft size={14}/>{t("Back to machine")}</a>}
-    <Monitor size={16}/><strong>{machine.name}</strong><span>{t("Desktop")}</span>
+    <strong>{machine.name}</strong>
   </div>
+}
+
+function LaunchPill({ open }: { open: () => void }) {
+  return <div className={styles.launchStrip}><button type="button" onClick={open}><Grid2X2 size={14} />{t("Launch")}<kbd>⌘K</kbd></button></div>
 }
 
 function DesktopFixture({ machine, scene }: { machine: Machine; scene: string }) {
@@ -403,7 +404,7 @@ function DesktopFixture({ machine, scene }: { machine: Machine; scene: string })
   useEffect(() => {
     if (open || disconnected) return
     function shortcut(event: KeyboardEvent) {
-      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "b") return
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k") return
       event.preventDefault()
       setOpen(true)
     }
@@ -411,14 +412,9 @@ function DesktopFixture({ machine, scene }: { machine: Machine; scene: string })
     return () => window.removeEventListener("keydown", shortcut)
   }, [open, disconnected])
 
-  return <div className={styles.console}>
-    <div className={styles.toolbar} data-visible="true">
-      <DesktopHeading machine={machine} />
-      <div className={styles.toolbarActions}><span role="status" className={`state ${loading ? "pending" : disconnected ? "neutral" : "good"}`}><i />{loading ? t("Connecting") : disconnected ? t("Disconnected") : t("Connected")}</span></div>
-    </div>
-    <div className={styles.launchStrip}>
-      <button type="button" onClick={() => setOpen(true)} disabled={disconnected}><Grid2X2 size={14} /> {t("Launch")} <kbd>⌘B</kbd></button>
-    </div>
+  return <div className={`${styles.console} ${styles.remoteDesktop}`}>
+    <DesktopHeading machine={machine} />
+    {!disconnected && <LaunchPill open={() => setOpen(true)} />}
     <div className={`${styles.surface} ${styles.officeFixture}`} data-loading={loading}>
       {(loading || disconnected) && <div className={styles.overlay}><p className={styles.desktopStatus}>
         {loading ? t("Starting desktop… (a sleeping machine may take a few seconds to wake)") : t("The guest display connection has ended.")}

@@ -43,7 +43,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const advanced = useAdvancedMode()
   const reference = ["03", "36", "43"].includes(fixtureScene ?? "")
   const preview = reference || fixtureScene === "create-suggesting"
-  const presets = presetCPUs.map(cpu => ({ cpu, memory: cpu * (preview ? 4096 : 1024) }))
+  const presets = presetCPUs.map(cpu => ({ cpu, memory: cpu * 4096 }))
   const control = useRemote<Control>("control", revision)
   const templates = useCollection<Template>("templates", revision)
   const choices = (templates.items ?? []).flatMap(template => {

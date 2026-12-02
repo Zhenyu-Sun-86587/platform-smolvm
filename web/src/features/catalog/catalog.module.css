@@ -282,7 +282,6 @@
   color: var(--primary-foreground);
 }
 
-.automationPanel { margin-top: 44px; }
 .toolbar + .featurePanel { margin-top: 12px; }
 
 .panelKicker, .commandPreview > header {

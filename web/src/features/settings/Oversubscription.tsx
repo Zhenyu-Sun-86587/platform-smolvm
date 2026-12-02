@@ -11,6 +11,7 @@ import styles from "./settings.module.css"
 type Capacity = { vcpus: number; memory_mib: number; storage_bytes: number }
 type Limits = {
   cpu_ratio: number; memory_ratio: number; storage_ratio: number
+  max_ratios?: Partial<Record<"cpu_ratio" | "memory_ratio" | "storage_ratio", number>>
   physical: Capacity; effective: Capacity; broker_capacity?: Capacity; editable: boolean; revision: number
 }
 const path = "system/oversubscription"
@@ -47,9 +48,15 @@ function Editor({ data, actions, onSaved }: { data: Limits; actions: Actions; on
       const format = (value: number) => (value / divisor).toLocaleString(locale(), { maximumFractionDigits: 1 }) + " " + unit
       const physical = data.physical?.[capacity]
       const effective = data.effective?.[capacity]
-      const preview = physical != null && valid && edited(i)
+      const requested = physical == null ? 0 : Math.round(physical * Number(draft[i]))
+      // max_ratios describes effective capacity. The writable policy range is 1–16,
+      // including on brokers that can currently deliver a lower multiple.
+      const broker = data.broker_capacity?.[capacity]
+      const limit = data.max_ratios?.[ratio] ?? (broker != null && physical ? Math.min(16, broker / physical) : 16)
+      const ceiling = broker ?? (physical != null && limit < 16 ? Math.round(physical * limit) : Infinity)
+      const preview = physical != null && Number(draft[i]) >= 1 && Number(draft[i]) <= 16 && edited(i)
       return <label className="field" key={ratio}><span>{names[i]}</span>
-        <span className={styles.multiplier}><input name={ratio} type="number" min={Math.min(1, Number(defaults[i]))} max={Math.max(16, Number(defaults[i]))} step="any" required
+        <span className={styles.multiplier}><input name={ratio} type="number" min={Math.min(1, Number(defaults[i]))} max={Math.max(16, Number(defaults[i]))} data-effective-max={limit} step="any" required
           value={draft[i]} disabled={!data.editable || busy} onChange={event => {
             const next = [...draft]
             next[i] = event.target.value
@@ -58,7 +65,8 @@ function Editor({ data, actions, onSaved }: { data: Limits; actions: Actions; on
           }} /><span aria-hidden="true">×</span></span>
         {physical != null && <small>{t("Physical", "物理容量")} · {format(physical)}</small>}
         {effective != null && <small>{t("Effective", "生效容量")} · {format(effective)}</small>}
-        {preview && <small>{t("Estimated after saving", "保存后预计")} · {format(Math.min(Math.floor(physical * Number(draft[i])), data.broker_capacity?.[capacity] ?? Infinity))}</small>}
+        <small aria-live="polite">{preview && <>{t("Estimated after saving", "保存后预计")} · {format(Math.min(requested, ceiling))}</>}</small>
+        <small>{Number(draft[i]) <= 16 && requested > ceiling && <>{t("Limited by broker capacity")} · {Number(limit.toFixed(3))}×</>}</small>
       </label>
     })}</div>
     <Callout error={error} />

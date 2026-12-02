@@ -22,12 +22,12 @@ const core = [
   { page: "machines", name: "Machines", icon: Server, keywords: "vm workspaces environments" },
   { page: "snapshots", name: "Snapshots", icon: Layers3, keywords: "capture restore" },
   { page: "volumes", name: "Volumes", icon: HardDrive, keywords: "volume disks storage" },
+
+  { page: "automations", name: "Automations", icon: Workflow, keywords: "schedule events jobs" },
+  { page: "agents", name: "Agents", icon: Bot },
 ]
 const workspace = [
   { page: "tasks", name: "Tasks", icon: ListChecks, keywords: "persistent tasks commands output" },
-  { page: "automations", name: "Automations", icon: Workflow, keywords: "schedule events jobs" },
-  { page: "agents", name: "Agents", icon: Bot },
-
   { page: "networking", name: "Networking", icon: Globe2, keywords: "services domains ports", liveOnly: true },
   { page: "integrations", name: "Integrations", icon: Link2 },
   { page: "environment", name: "Environment vars", icon: LockKeyhole },
@@ -50,6 +50,7 @@ const groups = [
 const all = [...core, ...workspace, ...platform]
 const inSidebar = (item: NavigationItem) => !(fixtureScene && "liveOnly" in item && item.liveOnly)
 const itemName = (item: NavigationItem) => t(item.name)
+const secondaryPages = new Set(["tasks", "networking", "backups"])
 const searchOnly = new Set(["networking", "templates", "backups"])
 const initiallyOpen = ["14", "20", "35"].includes(fixtureScene ?? "")
 
@@ -183,8 +184,7 @@ export function Shell({ page, machines, runtime, ready, username, signOut, revis
     </button>
     <div className="shell-links">
       {groups.map(({ label, items }) => <nav aria-label={t(label)} key={label}>
-        {!compact && <h2 className="sidebar-section">{t(label)}</h2>}
-        {items.filter(item => visible(item) && (inSidebar(item) || isAdvancedPage(item.page))).map(item => <Fragment key={item.page}>
+        {items.filter(item => visible(item) && (advanced || !secondaryPages.has(item.page) || navActive === item.page) && (inSidebar(item) || isAdvancedPage(item.page))).map(item => <Fragment key={item.page}>
           <a href={"#/" + item.page} aria-current={navActive === item.page ? "page" : undefined}
             aria-label={compact ? itemName(item) : undefined} title={compact ? itemName(item) : undefined}
             onClick={drawer ? () => setMenuOpen(false) : undefined}>

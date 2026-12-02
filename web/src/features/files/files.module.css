@@ -12,7 +12,7 @@
 .table th, .table td { text-align: start; padding: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .table th {
   position: sticky; top: 0; z-index: 1; height: 40px;
-  border-bottom: 1px solid var(--border, #3f3f46); color: var(--muted-foreground); background: var(--card);
+  border-bottom: 1px solid var(--border, #3f3f46); color: var(--muted-foreground); background: var(--table-header, var(--card));
   font: 400 10px var(--mono, monospace); letter-spacing: .06em; text-transform: uppercase;
 }
 .table th:first-child { width: 44%; padding-left: 16px; }
@@ -20,13 +20,13 @@
 .table th:nth-child(3) { width: 10%; }
 .table th:nth-child(4) { width: 24%; }
 .table th:nth-child(5) { width: 12%; }
-.table td { color: var(--muted-foreground, #a1a1aa); height: 45px; border-bottom: 1px solid var(--border); }
+.table td { color: var(--muted-foreground, #a1a1aa); height: 38px; font: 11px var(--mono); border-bottom: 1px solid var(--border); }
 .table tbody tr:first-child td { border-bottom-color: var(--border, #3f3f46); }
 .table td:first-child { padding: 0; }
 .table tr[data-selected="true"] td { background: var(--muted); }
 .entry {
   border: 0; border-radius: 0; background: none; cursor: pointer; min-width: 0; height: 100%;
-  width: 100%; display: flex; align-items: center; gap: 8px; padding: 10px 15px; text-align: start; font-size: 13px;
+  width: 100%; display: flex; align-items: center; gap: 9px; padding: 8px 15px; text-align: start; font-size: 13px;
 }
 .entry:hover { background: var(--accent); }
 .entry svg { flex: none; color: var(--muted-foreground); }

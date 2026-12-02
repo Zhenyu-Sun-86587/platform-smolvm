@@ -1,6 +1,8 @@
+import type { Actions } from "./main"
+import { NewAutomation } from "./features/machine/NewAutomation"
 import { friendlyText } from "./display"
 import { t } from "./i18n"
-import { Activity, ArrowUpRight, ListChecks, RefreshCw, Search, ZoomIn, ZoomOut } from "lucide-react"
+import { Plus, ArrowUpRight, ListChecks, RefreshCw, Search, ZoomIn, ZoomOut } from "lucide-react"
 import { useEffect, useState } from "react"
 import type { Machine } from "../../sdk/typescript/src/index"
 import { api, segment, useCollection } from "./api"
@@ -16,7 +18,7 @@ type Registration = {
   schema_hash?: string; config?: unknown; next_at?: string;
 }
 type Job = {
-  id: string; machine_id: string; entry_path: string; generation: number; source_hash?: string; state: string;
+  id: string; machine_id: string; entry_path: string; name?: string; description?: string; schedule?: string; enabled?: boolean; generation: number; source_hash?: string; state: string;
   source_device_id?: string; source_binding?: "bound" | "unbound" | "unverified"; attempt?: number; next_attempt_at?: string; last_run_at?: string;
   bindings?: Binding[]; registrations?: Registration[]; task_id?: string; error?: string; error_code?: string;
 }
@@ -50,16 +52,10 @@ const states: Record<string, [string, string]> = {
 const jobPath = (id: string) => "automations/" + segment(id)
 const entryName = (entry: string) => entry.split("/").at(-1) || entry
 
-export function AutomationsPage(props: { machines?: Machine[]; revision: number; machineId?: string; selectedId?: string }) {
-  return <>
-    {!props.machineId && <PageHeader title={t("Automations", "自动化")} icon={<ListChecks />} />}
-    <AutomationJobs {...props} />
-  </>
-}
-
-function AutomationJobs({ machines, revision, machineId, selectedId }: {
-  machines?: Machine[]; revision: number; machineId?: string; selectedId?: string;
+export function AutomationsPage({ machines, revision, machineId, selectedId, actions }: {
+  machines?: Machine[]; revision: number; machineId?: string; selectedId?: string; actions: Actions;
 }) {
+  const [creating, setCreating] = useState(false)
   const [refresh, setRefresh] = useState(0)
   const [filter, setFilter] = useState<Filter>("All")
   const [search, setSearch] = useState("")
@@ -95,14 +91,21 @@ function AutomationJobs({ machines, revision, machineId, selectedId }: {
   const machineNames = new Map(machines?.map(machine => [machine.machine_id, machine.name]))
   const query = search.trim().toLocaleLowerCase()
   const items = list.items?.filter(job => {
-    if (filter === "Active" && !activeStates.has(job.state)) return false
+    if (filter === "Active" && !activeStates.has(job.state) && !job.enabled) return false
     if (filter === "Needs attention" && !attentionStates.has(job.state)) return false
-    return (job.entry_path + " " + (descriptions[job.id]?.name ?? "")).toLocaleLowerCase().includes(query)
+    return ((job.name ?? "") + " " + job.entry_path + " " + (descriptions[job.id]?.name ?? "")).toLocaleLowerCase().includes(query)
   })
   const item = list.items?.find(job => job.id === selected)
   const refreshJobs = () => setRefresh(value => value + 1)
-  return <div className={styles.page}>
-    <Section title={machineId ? t("Automations", "自动化") : t("Jobs", "任务")} actions={<Button onClick={refreshJobs}><RefreshCw size={14} />{t("Refresh", "刷新")}</Button>}>
+  const create = <Button variant="primary" onClick={() => setCreating(true)}><Plus size={14} />{t("New automation")}</Button>
+  return <>
+    {!machineId && <PageHeader icon={<ListChecks />} title={t("Automations")} description={t("Manage schedules and event-driven jobs on your machines.")} actions={create} />}
+    <div className={styles.page}>
+    {list.items?.length === 0 ? <section className={styles.hero}>
+      <small>◆ {t("Defined in code")}</small>
+      <h2>{t("No automations yet")}</h2><p>{t("Run a command or a TypeScript script on a schedule, or trigger it manually.")}</p>{create}
+    </section> : <>
+    <Section title={machineId ? t("Automations", "自动化") : t("Jobs", "任务")} actions={<>{machineId && create}<Button onClick={refreshJobs}><RefreshCw size={14} />{t("Refresh", "刷新")}</Button></>}>
       <div className={styles.toolbar}>
         <div className={styles.tabs} aria-label={t("Filter jobs", "筛选任务")}>
           {filters.map(([value, zh]) => <Button key={value} size="sm" variant={value === filter ? "secondary" : "ghost"}
@@ -115,18 +118,17 @@ function AutomationJobs({ machines, revision, machineId, selectedId }: {
       </div>
       <Callout error={list.error} />
       {!list.items && !list.error && <Skeleton className="h-24" />}
-      {items?.length === 0 && <EmptyState icon={<Activity size={20} />}
-        title={list.items?.length ? t("No matching automations", "没有匹配的自动化") : t("No automations", "暂无自动化")}
-        description={!list.items?.length ? t("Register a schedule or event in a TypeScript run to create a job.", "在 TypeScript 程序中注册定时计划或事件即可创建任务。") : undefined} />}
+      {items?.length === 0 && <EmptyState title={t("No matching automations", "没有匹配的自动化")} />}
       <div className={styles.jobs}>
         {items?.map(job => <button className={styles.job} type="button" key={job.id} aria-pressed={selected === job.id}
           onClick={() => setSelected(job.id)}>
           <div className={styles.jobTitle}>
-            <strong>{descriptions[job.id]?.name || entryName(job.entry_path)}</strong>
+            <strong>{friendlyText(descriptions[job.id]?.name || job.name || entryName(job.entry_path))}</strong>
             <JobState job={job} />
           </div>
-          {descriptions[job.id]?.summary && <span>{descriptions[job.id].summary}</span>}
-          <code>{job.entry_path}</code>
+          {(job.description || descriptions[job.id]?.summary) && <span>{friendlyText(job.description || descriptions[job.id]?.summary)}</span>}
+          {job.schedule && <span>{job.schedule === "manual" ? t("Manual trigger") : job.schedule + " UTC"}</span>}
+          <code>{friendlyText(job.entry_path)}</code>
           <span className="muted">
             {!machineId && <>{machineNames.get(job.machine_id) ?? t("Deleted machine", "已删除机器")} · </>}
             {job.last_run_at ? <>{t("Last run", "上次运行")} {time(job.last_run_at)}</> : t("No recorded execution", "暂无运行记录")}
@@ -136,8 +138,11 @@ function AutomationJobs({ machines, revision, machineId, selectedId }: {
     </Section>
     {selected && !item && list.items && <p className="muted" role="status">{t("This job is unavailable.", "此任务暂不可用。")}</p>}
     {item && <AutomationDetail key={item.id} job={item} machineId={machineId} name={descriptions[item.id]?.name}
-      revision={revision + refresh} refresh={refreshJobs} />}
-  </div>
+      revision={revision + refresh} actions={actions} refresh={refreshJobs} removed={() => { setSelected(""); refreshJobs() }} />}
+    </>}
+    {creating && <NewAutomation actions={actions} machines={machines ?? []} machineId={machineId} close={() => setCreating(false)}
+      saved={() => { setCreating(false); setFilter("All"); setSearch(""); refreshJobs() }} />}
+  </div></>
 }
 
 function JobState({ job }: { job: Job }) {
@@ -149,8 +154,8 @@ function JobState({ job }: { job: Job }) {
   </span>
 }
 
-function AutomationDetail({ job, machineId, name, revision, refresh }: {
-  job: Job; machineId?: string; name?: string; revision: number; refresh: () => void;
+function AutomationDetail({ job, machineId, name, revision, actions, refresh, removed }: {
+  job: Job; machineId?: string; name?: string; revision: number; actions: Actions; refresh: () => void; removed: () => void;
 }) {
   const [tab, setTab] = useState<Tab>("Overview")
   const [renaming, setRenaming] = useState(false)
@@ -160,7 +165,29 @@ function AutomationDetail({ job, machineId, name, revision, refresh }: {
   const remote = useRemote<Description>(jobPath(job.id) + "/description", revision)
   const current = remote.data?.source_hash === (job.source_hash ?? "") ? remote.data : undefined
   const doc = current?.state === "ready" ? current.document : undefined
-  const shownName = current?.name || doc?.name || name || entryName(job.entry_path)
+  const shownName = current?.name || doc?.name || name || job.name || entryName(job.entry_path)
+  const [changing, setChanging] = useState(false)
+  const [changeError, setChangeError] = useState<unknown>()
+  async function update(action: "toggle" | "run") {
+    if (changing) return
+    setChanging(true)
+    setChangeError(undefined)
+    try {
+      if (action === "toggle") {
+        await actions.mutate<Job>(jobPath(job.id), { enabled: !job.enabled }, { method: "PATCH" })
+      } else {
+        const machine = await api.getMachine(job.machine_id)
+        await actions.mutate(jobPath(job.id) + "/run", {}, { revision: machine.revision })
+      }
+      refresh()
+    } catch (problem) { setChangeError(problem) } finally { setChanging(false) }
+  }
+  function remove() {
+    actions.dialog({
+      title: t("Delete automation"), description: friendlyText(shownName), destructive: true, submit: t("Delete"),
+      act: async () => { await actions.mutate<Job>(jobPath(job.id), {}, { method: "DELETE" }); removed() },
+    })
+  }
   const saveName = async () => {
     setSaving(true)
     setNameError(undefined)
@@ -174,10 +201,18 @@ function AutomationDetail({ job, machineId, name, revision, refresh }: {
       setSaving(false)
     }
   }
-  return <Section title={shownName} actions={<JobState job={job} />}>
+  return <Section title={friendlyText(shownName)} actions={<JobState job={job} />}>
     <div className={styles.detail}>
+      <div className={styles.toolbar}>
+        <div className={styles.tabs}>
+          <Button size="sm" disabled={changing || job.enabled === false} onClick={() => void update("run")}>{t("Run now")}</Button>
+          {job.enabled != null && <Button size="sm" disabled={changing} onClick={() => void update("toggle")}>{job.enabled ? t("Disable automation") : t("Enable automation")}</Button>}
+        </div>
+        <Button size="sm" variant="ghost" disabled={changing} onClick={remove}>{t("Delete automation")}</Button>
+      </div>
+      <Callout error={changeError} />
       <div className={styles.metadata}>
-        <code>{job.entry_path}</code>
+        <code>{friendlyText(job.entry_path)}</code>
         <span>{t("Generation", "版本")} {job.generation}</span>
         {job.attempt ? <span>{t(`Attempt ${job.attempt} of 5`, `第 ${job.attempt} 次尝试，共 5 次`)}</span> : null}
         {job.next_attempt_at && <span>{t("Next attempt", "下次重试")} {time(job.next_attempt_at)}</span>}
@@ -192,7 +227,7 @@ function AutomationDetail({ job, machineId, name, revision, refresh }: {
       {current?.truncated && <p className="muted" role="status">{t("Description input was truncated.", "用于生成说明的内容已截断。")}</p>}
       {current?.state === "pending" && <p className="muted" role="status">{t("Generating a description for this source revision…", "正在为当前代码版本生成说明…")}</p>}
       {(current?.state === "missing" || current?.state === "failed") && <p className="muted" role="status">
-        {t("Description unavailable", "暂无说明")}{current.reason ? ". " + current.reason : "."}
+        {t("Description unavailable", "暂无说明")}{current.state === "failed" && current.reason && " · " + friendlyText(t(current.reason))}
       </p>}
       {tab === "Overview" && <>
         {doc?.summary && <p>{doc.summary}</p>}

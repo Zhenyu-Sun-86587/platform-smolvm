@@ -4,14 +4,13 @@ import { chinese } from "./zh"
 
 type Language = "en" | "zh"
 const storageKey = "sandbox.lang"
-const browserLanguage = (): Language => navigator.language.startsWith("zh") ? "zh" : "en"
 
 function readLanguage(): Language {
   try {
     const value = localStorage.getItem(storageKey)
     if (value === "zh" || value === "en") return value
   } catch {}
-  return browserLanguage()
+  return "zh"
 }
 
 let current = readLanguage()

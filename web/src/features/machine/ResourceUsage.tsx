@@ -2,14 +2,14 @@ import { useEffect, useState } from "react"
 import type { Machine, MachineMetrics } from "../../../../sdk/typescript/src/index"
 import { machine as machinePath } from "../../../../sdk/typescript/src/index"
 import { t } from "../../i18n"
-import { Callout, machinePowerState, State, time, useRemote } from "../../common"
+import { Callout, useRemote } from "../../common"
 import { fixtureScene, metricAvailability, metricNumber } from "../../api"
 import styles from "./detail.module.css"
 
 const units = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 })
-const observationInterval = 15000
+const observationInterval = 5000
 const maxGap = observationInterval * 4
-const maxSamples = 24
+const windowMs = 300_000
 const definitions = [
   { field: "cpu_millis", unit: "ms" },
   { field: "memory_mb", unit: "MiB" },
@@ -17,10 +17,6 @@ const definitions = [
 ] as const
 type MetricField = typeof definitions[number]["field"]
 type Sample = { at: number; values: Partial<Record<MetricField, number>> }
-
-function measure(raw: number | undefined, unit: string) {
-  return raw === undefined ? undefined : units.format(raw) + " " + unit
-}
 
 function sampleOf(data: MachineMetrics | undefined) {
   if (!data) return undefined
@@ -34,8 +30,8 @@ function sampleOf(data: MachineMetrics | undefined) {
 
 function plotSamples(source: Sample[] | undefined, sample: Sample) {
   const last = source?.at(-1)
-  if (!last || sample.at <= last.at || sample.at - last.at > maxGap) return [sample]
-  return [...(source ?? []), sample].slice(-maxSamples)
+  if (last && sample.at < last.at) return source!
+  return [...(source ?? []).filter(point => point.at >= sample.at - windowMs && point.at < sample.at), sample]
 }
 
 const referenceSamples: Sample[] = [
@@ -87,70 +83,53 @@ export function ResourceUsage({ machine, revision }: { machine: Machine; revisio
     })
   }, [current, data, error, identity, seriesFixture])
 
-  const timestamp = data?.observed_at ?? data?.at
   const resources = machine.resources ?? machine.spec?.resources
-  const capacity = resources?.memory_mib
-  const capacityLabel = capacity === undefined ? "" : capacity >= 1024 ? units.format(capacity / 1024) + " GiB" : capacity + " MiB"
-  const power = machinePowerState(machine)
-  const guest = machine.health?.guest_management ?? machine.guest_management_status
+  const clock = fixtureScene && samples.length ? samples[samples.length - 1].at : Date.now()
+  const recent = samples.filter(point => point.at >= clock - windowMs && point.at <= clock + observationInterval)
+  const live = !!recent.length && clock - recent[recent.length - 1].at <= maxGap && current && !error
+  const capacities = [resources?.cpu_count, resources?.memory_mib, (metricNumber(data?.disk_gb) ?? resources?.storage_gib ?? 0) * 1024 || undefined]
   return <section aria-labelledby="machine-usage-title">
-    <div className={styles.metricsHead}>
-      <h2 className={styles.sectionTitle} id="machine-usage-title">{t("Resource usage", "资源用量")}</h2>
-      {timestamp && <time dateTime={timestamp}>{time(timestamp)}</time>}
-    </div>
+    <div className={styles.metricsHead}><h2 className={styles.sectionTitle} id="machine-usage-title">{t("Resource usage · last 5 min")}</h2>
+      {live && <span className={styles.live}>● {t("Live")}</span>}</div>
     <Callout error={error} />
-    <div className={styles.metrics}>
-      {definitions.map(({ field, unit }) => {
-        const value = sample?.values[field]
-        if (value === undefined) return null
-        const name = field === "cpu_millis" ? t("CPU time", "CPU 时间") : field === "memory_mb" ? t("Memory usage", "内存用量") : t("Disk usage", "磁盘用量")
-        const cpu = field === "cpu_millis"
-        const withCapacity = field === "memory_mb" && capacity !== undefined && capacity > 0
-        return <div className={styles.metric} key={field}>
-          <h3>{name}</h3>
-          <strong>{cpu ? units.format(value / 1000) + "s" : units.format(value) + " MiB"}
-            {withCapacity && <small> / {capacityLabel} · {Math.round(100 * value / capacity)}%</small>}</strong>
-          {cpu ? <small>{t("Total CPU time consumed", "累计使用的 CPU 时间")}</small>
-            : withCapacity ? <progress aria-label={name} max={capacity} value={Math.min(value, capacity)} />
-            : field === "disk_used_mb" && <SamplePlot samples={samples} field={field} name={name} unit={unit} />}
-        </div>
-      })}
-      {power && power !== "unknown" && <div className={styles.metric}><h3>{t("State", "运行状态")}</h3><State value={power} /></div>}
-      {guest && guest !== "unknown" && <div className={styles.metric}><h3>{t("Guest health", "客户机健康状态")}</h3><State value={guest} /></div>}
-    </div>
+    <div className={styles.metrics}>{definitions.map(({ field }, i) => {
+      const capacity = capacities[i]
+      const points = recent.map((point, index) => {
+        const raw = point.values[field]
+        const previous = recent[index - 1]
+        const prevCPU = previous?.values.cpu_millis
+        const elapsed = previous ? point.at - previous.at : 0
+        const used = field !== "cpu_millis" ? raw : raw != null && prevCPU != null && raw >= prevCPU && elapsed > 0 && elapsed <= maxGap
+          ? (raw - prevCPU) / elapsed : undefined
+        return { at: point.at, used }
+      })
+      const used = live ? points.at(-1)?.used : undefined
+      const divisor = i === 0 ? 1 : 1024
+      const unit = i === 0 ? "vCPU" : "GiB"
+      const name = ["CPU", "MEM", "DSK"][i]
+      const missing = data?.issues?.[field] || status === "unavailable" ? t("Unavailable") : status === "stale" ? t("Stale") : t("Awaiting sample")
+      const paths: string[][] = []
+      let path: string[] = []
+      for (const [index, point] of points.entries()) {
+        if (point.used == null || !capacity || index > 0 && point.at - points[index - 1].at > maxGap) path = []
+        if (point.used == null || !capacity) continue
+        if (!path.length) paths.push(path)
+        const x = Math.max(0, Math.min(240, 240 * (point.at - clock + windowMs) / windowMs))
+        path.push(x.toFixed(1) + "," + (35 - 33 * Math.min(1, point.used / capacity)).toFixed(1))
+      }
+      return <div className={styles.metric} data-metric={name} key={field}>
+        <h3>{name}</h3><div className={styles.reading}><strong>{used != null ? units.format(used / divisor) : "—"}
+          <small> / {capacity == null ? "—" : units.format(capacity / divisor)} {unit}</small></strong>
+          <span>{used != null && capacity ? Math.round(100 * used / capacity) + "%" : missing}</span></div>
+        <svg viewBox="0 0 240 36" preserveAspectRatio="none" role="img" aria-label={name + " · " + t("Last 5 minutes")}>
+          {paths.map(segment => {
+            const first = segment[0].split(","), last = segment[segment.length - 1].split(",")
+            return <g key={segment[0]}><polygon points={[first[0] + ",36", ...segment, last[0] + ",36"].join(" ")} fill="currentColor" opacity=".17" />
+              <polyline points={segment.join(" ")} fill="none" stroke="currentColor" strokeWidth="1.3" vectorEffect="non-scaling-stroke" />
+              <circle cx={last[0]} cy={last[1]} r="1.3" fill="currentColor" /></g>
+          })}
+        </svg><footer><span>{t("5 min ago")}</span><span>{t("Now")}</span></footer>
+      </div>
+    })}</div>
   </section>
-}
-
-function SamplePlot({ samples, field, name, unit }: { samples: Sample[]; field: MetricField; name: string; unit: string }) {
-  const points = samples.flatMap(sample => {
-    const value = sample.values[field]
-    return value === undefined ? [] : [value]
-  })
-  if (points.length < 2) return null
-  const max = Math.max(...points, 1)
-  const first = samples[0]?.at ?? 0
-  const duration = (samples.at(-1)?.at ?? first) - first
-  const coords = samples.map(({ at, values }) => {
-    const value = values[field]
-    if (value === undefined) return undefined
-    const x = duration ? 4 + 112 * (at - first) / duration : 60
-    const y = 26 - 21 * value / max
-    return { x, y, value, at }
-  })
-  return <div className={styles.metricGrid}>
-    {points.length > 0 && <svg viewBox="0 0 120 30" preserveAspectRatio="none" role="img"
-      aria-label={t(`${points.length} ${name} observations (${unit})`, `${name} · ${points.length} 个采样（${unit}）`)}>
-      {coords.map((point, index) => {
-        if (!point) return null
-        const previous = coords[index - 1]
-        const bridges = previous && (field !== "cpu_millis" || point.value >= previous.value)
-        return <g key={point.at}>
-          {bridges && <line x1={previous.x} y1={previous.y} x2={point.x} y2={point.y} stroke="currentColor" strokeWidth="1.4" />}
-          <circle cx={point.x} cy={point.y} r={1.3} fill="currentColor">
-            <title>{measure(point.value, unit)} · {time(new Date(point.at).toISOString())}</title>
-          </circle>
-        </g>
-      })}
-    </svg>}
-  </div>
 }

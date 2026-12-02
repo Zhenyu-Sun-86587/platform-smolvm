@@ -269,7 +269,7 @@ export function Dashboard({ rows, error, actions, revision, defaultBoot, create,
     { title: t("Disk in use", "已用磁盘"), value: observation?.used_disk_gb, unit: "GB" },
   ].filter(sample => sampled && metricNumber(sample.value) !== undefined)
   return <div className={dashboard.page}>
-    {fixtureScene === "01" && <DashboardIntro />}
+    {(!fixtureScene || fixtureScene === "01") && <DashboardIntro />}
     <section className={dashboard.greeting}>
       <time dateTime={now.toISOString()}>{date}</time>
       <h1>{username ? t(`Hello, ${username}`, `你好，${username}`) : t("Welcome to your workspace", "欢迎来到工作区")}</h1>

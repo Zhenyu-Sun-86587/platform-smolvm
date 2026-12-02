@@ -1,7 +1,7 @@
 import { t } from "../../i18n"
 import { useState } from "react"
 import { ChevronLeft, ChevronRight, X } from "lucide-react"
-import { Button, Modal } from "../../ui"
+import { Button } from "../../ui"
 import { PreviewBrandLogo } from "../catalog/PreviewBrandLogo"
 import styles from "./dashboard.module.css"
 
@@ -12,7 +12,7 @@ const agents = [
 ] as const
 const workspaceTips = () => [
   { category: t("Coding agents", "编程智能体"), title: t("Connect your coding agent", "连接编程智能体"),
-    description: t("Sign in once and Claude Code, Codex or Antigravity is signed in on all your private machines.", "登录一次，即可在你的所有私有机器上使用 Claude Code、Codex 或 Antigravity。") },
+    description: t("Choose a provider account for the coding agents on your machines.", "为机器上的编程智能体选择服务商账户。") },
   { category: t("Integrations", "集成"), title: t("Connect your accounts", "连接账户"),
     description: t("Browse connections that make your tools available to machines and agents.", "连接常用工具，让机器和智能体可直接使用。"), href: "#/integrations" },
   { category: t("Command line", "命令行"), title: t("Manage machines from the CLI", "通过命令行管理机器"),
@@ -26,7 +26,6 @@ const workspaceTips = () => [
 export function DashboardIntro() {
   const [visible, setVisible] = useState(true)
   const [position, setPosition] = useState(0)
-  const [agent, setAgent] = useState("")
   if (!visible) return null
   const tips = workspaceTips()
   const tip = tips[position]
@@ -42,7 +41,7 @@ export function DashboardIntro() {
       {position === 0 && <div className={styles.agentCards}>{agents.map(({ name, logo }) =>
         <div className={styles.example} key={name}>
           <PreviewBrandLogo logo={logo} size={18} /><strong>{name}</strong>
-          <Button size="sm" onClick={() => setAgent(name)} aria-label={t(`Connect ${name}`, `连接 ${name}`)}>{t("Connect", "连接")}</Button>
+          <Button size="sm" onClick={() => { location.hash = "#/integrations/" + logo }} aria-label={t(`Connect ${name}`, `连接 ${name}`)}>{t("Connect", "连接")}</Button>
         </div>)}</div>}
       {tip.href && <a href={tip.href}>{t("View", "查看")} {tip.category.toLowerCase()} <span aria-hidden="true">→</span></a>}
       {tip.command && <pre>{tip.command}</pre>}
@@ -53,8 +52,5 @@ export function DashboardIntro() {
         aria-current={position === index ? "true" : undefined} onClick={() => setPosition(index)} />)}</div>
       <button type="button" aria-label={t("Next tip", "下一条提示")} onClick={() => step(1)}><ChevronRight size={14} /></button>
     </div>
-    {agent && <Modal open onOpenChange={open => { if (!open) setAgent("") }} title={t(`Connect ${agent}`, `连接 ${agent}`)}
-      description={t("Agent connections are shown in the reference preview.", "此预览展示智能体连接方式。")}
-      footer={<Button onClick={() => setAgent("")}>{t("Close", "关闭")}</Button>}><p>{t("Sign-in is unavailable in this deployment.", "当前部署暂不支持登录。")}</p></Modal>}
   </section>
 }

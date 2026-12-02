@@ -1,6 +1,6 @@
 .page {
   display: grid;
-  gap: 20px;
+  gap: 32px;
   padding-top: 44px;
 }
 
@@ -81,7 +81,7 @@
   padding: 22px 26px;
   border-radius: 16px;
   border: 1px solid var(--border);
-  background: linear-gradient(135deg, color-mix(in srgb, var(--primary) 9%, var(--background)), var(--background) 44%);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent-warm) 5%, var(--background)), var(--background) 44%);
 }
 
 .dismiss {
@@ -116,7 +116,7 @@
   width: 5px;
   height: 5px;
   transform: rotate(45deg);
-  background: var(--primary);
+  background: var(--accent-warm);
 }
 
 .agentCards { gap: 10px; margin-top: 16px; }

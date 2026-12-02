@@ -98,3 +98,14 @@
   padding: 0.45rem;
   overflow-wrap: anywhere;
 }
+
+.hero {
+  display: grid; justify-items: start; align-content: center; min-height: clamp(230px, 32vh, 350px);
+  padding: clamp(24px, 3vw, 44px); border: 1px solid var(--border); border-radius: 12px;
+  background: radial-gradient(ellipse at top left, color-mix(in srgb, var(--accent-warm) 7%, transparent), transparent 56%), var(--background);
+}
+.hero small { font: 10px var(--mono); text-transform: uppercase; letter-spacing: .12em; color: var(--accent-warm); }
+.hero h2 { font-size: 23px; letter-spacing: -.035em; margin: 12px 0 5px; }
+.hero p { max-width: 46ch; font-size: 13px; color: var(--muted-foreground); margin: 0 0 18px; }
+.createForm { display: grid; gap: 13px; }
+.createForm textarea { font: 12px/1.6 var(--mono); width: 100%; resize: vertical; }

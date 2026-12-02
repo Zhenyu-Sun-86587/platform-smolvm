@@ -353,8 +353,7 @@ function App() {
   }
 
   const page = !advanced && isAdvancedPage(background.page) ? "settings" : background.page
-  const catalog = page === "snapshots" || page === "tasks" || page === "networking" ? page :
-    fixtureScene && page === "automations" ? "tasks" : undefined
+  const catalog = page === "snapshots" || page === "tasks" || page === "networking" ? page : undefined
   const system = page === "operations" || page === "settings" || page === "diagnostics" || page === "templates" ||
     page === "backups" || page === "api-keys" ||
     fixtureScene && (page === "agents" || page === "domains" || page === "environment" || page === "integrations")
@@ -385,13 +384,13 @@ function App() {
       {catalog && <><Callout error={machines.error} /><Catalog key={catalog} page={catalog} machines={machines.items} actions={actions} revision={revision} /></>}
       {page === "volumes" && <VolumeCatalog machines={machines.items} actions={actions} revision={revision} />}
       {page === "agents" && !fixtureScene && <><Callout error={machines.error} /><AgentsPage machines={machines.items} revision={revision} /></>}
-      {page === "automations" && !fixtureScene && <AutomationsPage machines={machines.items} revision={revision} selectedId={background.id} />}
+      {page === "automations" && <AutomationsPage actions={actions} machines={machines.items} revision={revision} selectedId={background.id} />}
       {page === "domains" && !fixtureScene && <DomainsPage machines={machines.items} error={machines.error}
         machineId={background.id} actions={actions} revision={revision} />}
       {page === "environment" && !fixtureScene && <EnvironmentPage actions={actions} revision={revision} machines={machines.items} />}
       {page === "integrations" && !fixtureScene && <>
-        <ComposioPage actions={actions} revision={revision} machines={machines.items} />
-        <ProviderAccounts actions={actions} revision={revision} machines={machines.items} />
+        {!background.id && <ComposioPage actions={actions} revision={revision} machines={machines.items} />}
+        <ProviderAccounts key={background.id} initial={background.id} actions={actions} revision={revision} machines={machines.items} />
       </>}
       {system && <System machines={machines.items} key={system} tab={system} id={background.id} actions={actions} revision={revision}
         operationIds={ops} create={background.action === "new"} />}

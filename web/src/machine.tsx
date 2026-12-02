@@ -9,11 +9,12 @@ import type { Actions } from "./main"
 import { MachineAgentSessions } from "./AgentSessions"
 import { AutomationsPage } from "./Automations"
 import { api, bundleBound, Callout, Details, download, fullStateBlock, label, machinePowerState, machinePressureNotice, networkModes, num, Section, segment, State, str, time, useRemote } from "./common"
-import { Cpu, HardDrive, MemoryStick, Moon, Layers3, Ellipsis, Globe2, Pencil, ChevronDown, LayoutDashboard, SquareTerminal, FolderOpen, Network, Camera, GitFork, Settings } from "lucide-react"
+import { Archive, Bot, ListChecks, Layers3, Ellipsis, Globe2, Pencil, ChevronDown, LayoutDashboard, SquareTerminal, FolderOpen, Network, Camera, GitFork, Settings } from "lucide-react"
 import styles from "./features/machine/detail.module.css"
 import { MachineBackups, MachineStorage } from "./features/machine/MachineBackups"
 import { MachineMigration } from "./features/machine/MachineMigration"
 import { MachineWebAddress, PreviewButton } from "./features/machine/MachineWebAddress"
+import { ActivityTimeline, Lineage, OverviewLinks, SizePresets } from "./features/machine/OverviewSections"
 import { ResourceUsage } from "./features/machine/ResourceUsage"
 import { WorkspaceGuide } from "./features/machine/WorkspaceGuide"
 import { Files } from "./features/files/FileBrowser"
@@ -40,10 +41,11 @@ const Desktop = lazy(() => import("./Desktop"))
 type Context = { machine: Machine; actions: Actions; revision: number }
 const primaryTabs = [
   { id: "overview", icon: LayoutDashboard }, { id: "terminal", icon: SquareTerminal },
-  { id: "files", icon: FolderOpen }, { id: "networking", icon: Network },
-  { id: "checkpoints", icon: Camera }, { id: "forks", icon: GitFork }, { id: "settings", icon: Settings },
+  { id: "networking", icon: Network }, { id: "checkpoints", icon: Camera }, { id: "backups", icon: Archive },
+  { id: "forks", icon: GitFork }, { id: "automations", icon: ListChecks }, { id: "files", icon: FolderOpen },
+  { id: "agents", icon: Bot }, { id: "settings", icon: Settings },
 ]
-const secondaryTabs = ["spec", "tasks", "automations", "agents", "backups", "migration"]
+const secondaryTabs = ["spec", "tasks", "migration"]
 const aliases: Record<string, string> = { services: "networking", snapshots: "checkpoints", branches: "forks", activity: "settings" }
 const commandFields = () => [
   { name: "command", label: t("Command", "命令"), type: "textarea" as const, required: true },
@@ -74,12 +76,12 @@ export function MachineView({ tab, detailId, openWeb, savedFiles, ...context }: 
   const { machine, actions } = context
   const base = machineHref(machine.machine_id)
   const legacyTask = tab === "automations" && detailId && !detailId.startsWith("job_")
-  const current = fixtureScene && tab === "tasks" ? "automations" :
-    !fixtureScene && legacyTask ? "tasks" : aliases[tab] ?? tab
+  const current = legacyTask ? "tasks" : aliases[tab] ?? tab
   const selected = (primaryTabs.some(tab => tab.id === current) || secondaryTabs.includes(current) || current === "desktop") ? current : "overview"
   const secondaryActive = secondaryTabs.includes(selected)
   const guest = machine.health?.guest_management ?? machine.guest_management_status
   const resources = machine.resources ?? machine.spec?.resources
+  const worker = machine.worker_id ?? machine.binding?.worker_id
   const pressure = machinePressureNotice(machine)
   return <article className={styles.detail} aria-label={machine.name}>
     <header className={styles.header}>
@@ -88,12 +90,14 @@ export function MachineView({ tab, detailId, openWeb, savedFiles, ...context }: 
           <h1>{machine.name}</h1>
           <button type="button" className={styles.rename} aria-label={t("Rename machine", "重命名机器")} title={t("Rename machine", "重命名机器")} onClick={() => renameMachine(machine, actions)}><Pencil size={13} /></button>
           {machinePowerState(machine) !== "unknown" && <State value={machinePowerState(machine)} />}
+          {worker && <span className={styles.host}>{worker === "local-worker" ? t("Local host") : hasOpaqueID(worker) ? t("Worker") : worker}</span>}
           {pressure && <span className={`state ${pressure.tone}`} title={friendlyText(pressure.detail)}><i aria-hidden="true" />{pressure.badge}</span>}
         </div>
         <div className={styles.machineMeta}>
           {resources?.cpu_count != null && <span>{resources.cpu_count} vCPU</span>}
           {resources?.memory_mib != null && <span>{resources.memory_mib / 1024} GiB</span>}
           {resources?.storage_gib != null && <span>{resources.storage_gib} GiB</span>}
+          <Lineage machine={machine} revision={context.revision} />
           {guest && guest !== "unknown" && <span className={styles.guest}>{t("Guest", "客户机")}{" "}<State value={guest} /></span>}
         </div>
       </div>
@@ -127,11 +131,11 @@ export function MachineView({ tab, detailId, openWeb, savedFiles, ...context }: 
     <div className={styles.content} key={machine.machine_id}>
       {selected === "desktop" && (machine.desktop_profile === "software-vnc-v1" || machine.desktop_profile === "computer-use-v1") ? <Suspense fallback={<p role="status">{t("Loading desktop…", "正在加载桌面…")}</p>}><Desktop machine={machine} revision={context.revision} embedded /></Suspense>
         : selected === "terminal" ? <Execs {...context} initialExec={detailId} />
-        : selected === "automations" && !fixtureScene ? <>
-          <AutomationsPage machineId={machine.machine_id} revision={context.revision} selectedId={detailId} />
+        : selected === "automations" ? <>
+          <AutomationsPage actions={actions} machines={[machine]} machineId={machine.machine_id} revision={context.revision} selectedId={detailId} />
           <a href={machineHref(machine.machine_id, "tasks")}>{t("View persistent tasks", "查看持久任务")}</a>
         </>
-        : selected === "tasks" || selected === "automations" ? <>
+        : selected === "tasks" ? <>
           <Tasks key={detailId ?? ""} {...context} initialTask={detailId} />
           <details className={styles.more}><summary>{t("Automatic machine lifecycle", "自动生命周期管理")}</summary><Activity {...context} policyOnly /></details>
         </>
@@ -250,29 +254,11 @@ function ManagedResources({ machine, actions, revision }: Context) {
 
 function Overview({ machine, actions, revision }: Context) {
   const advanced = useAdvancedMode()
-  const resources = machine.resources ?? machine.spec?.resources
-  const policy = machine.lifecycle_policy?.applied
-  const hibernate = policy ? policy.auto_hibernate ? policy.hibernate_after_seconds / 60 : t("Off", "关闭")
-    : machine.idle_policy?.enabled ? machine.idle_policy.timeout_seconds / 60 : undefined
-  const keepRunning = policy?.keep_running ?? machine.keep_running
   return <>
-    {fixtureScene && ["21", "37", "44"].includes(fixtureScene) && <section className={styles.fixtureUsage} aria-label={t("Fixture usage history", "示例用量历史")}>
-      <div className={styles.metricsHead}><h2 className={styles.sectionTitle}>{t("Usage · last 28 days", "最近 28 天用量")}</h2><span>{t("Development fixture", "示例数据")}</span></div>
-      <div className={styles.historyBar} data-pending={fixtureScene === "44"}><span /></div>
-      <div className={styles.historyDates} data-pending={fixtureScene === "44"}><span>11/26 15:00</span><span>11/26 15:45</span></div>
-    </section>}
+    <ActivityTimeline machine={machine} revision={revision} />
     <ResourceUsage machine={machine} revision={revision} />
-    <section aria-labelledby="machine-configured-resources">
-      <h2 className={styles.sectionTitle} id="machine-configured-resources">{t("Size", "大小")}</h2>
-      <div className={styles.specs}>{[
-        { Icon: Cpu, label: "vCPUs", value: resources?.cpu_count, unit: "" },
-        { Icon: MemoryStick, label: t("Memory", "内存"), value: resources?.memory_mib, unit: "MiB" },
-        { Icon: HardDrive, label: t("Guest storage", "客户机存储"), value: resources?.storage_gib, unit: "GiB" },
-        { Icon: Moon, label: t("Auto-hibernate", "自动休眠"), value: keepRunning ? t("Keep running", "保持运行") : hibernate, unit: !keepRunning && typeof hibernate === "number" ? "min" : "" },
-      ].filter(item => item.value != null).map(({ Icon, label, value, unit }) => <div className={styles.spec} key={label}>
-        <span><Icon size={16} />{label}</span><strong>{value} {unit && <small>{unit}</small>}</strong>
-      </div>)}</div>
-    </section>
+    <SizePresets machine={machine} actions={actions} />
+    <OverviewLinks machine={machine} revision={revision} />
     {bundleBound(machine) && <ManagedResources machine={machine} actions={actions} revision={revision} />}
     <Section title={t("Health", "健康状况")}>
       <Details value={{
@@ -378,6 +364,20 @@ function Execs({ machine, actions, revision, initialExec }: Context & { initialE
   const sessions = useRemote<Page<Exec>>(path, revision)
   const [current, setCurrent] = useState(initialExec)
   useEffect(() => setCurrent(initialExec), [initialExec])
+  const [removed, setRemoved] = useState<Set<string>>(new Set())
+  const [pending, setPending] = useState("")
+  const [removeError, setRemoveError] = useState<unknown>()
+  const visible = sessions.data?.items.filter(exec => !removed.has(exec.exec_id)) ?? []
+  async function remove(exec: Exec) {
+    setPending(exec.exec_id)
+    setRemoveError(undefined)
+    try {
+      await api.terminateExec(exec.exec_id)
+      setRemoved(previous => new Set(previous).add(exec.exec_id))
+      if (current === exec.exec_id) setCurrent(undefined)
+      actions.refresh()
+    } catch (error) { setRemoveError(error) } finally { setPending("") }
+  }
   const [result, setResult] = useState<ExecResult>()
   const run = () => actions.dialog({
     title: t("Run command", "运行命令"), fields: [...commandFields(), { name: "wait_seconds", label: t("Wait (seconds)", "等待时长（秒）"), type: "number", value: 5, min: 0 }],
@@ -388,16 +388,17 @@ function Execs({ machine, actions, revision, initialExec }: Context & { initialE
   return <>
     <Section title={t("Native sessions", "终端会话")} actions={<><Button size="sm" variant="outline" onClick={run}>{t("Run command", "运行命令")}</Button><Button size="sm" onClick={() => { location.hash = terminalHref(machine.machine_id) }}>{t("Open terminal", "打开终端")}</Button></>}>
       <Callout error={sessions.error} />
-      {(sessions.data?.items ?? []).length === 0 ? <p className="empty">{sessions.error ? "" : sessions.data ? t("No sessions yet.", "暂无会话。") : t("Loading sessions…", "正在加载会话…")}</p> : <div className="rows">
-        {sessions.data?.items.map((exec, index) => <div className="row session-row" key={exec.exec_id}>
+      <Callout error={removeError} />
+      {visible.length === 0 ? <p className="empty">{sessions.error ? "" : sessions.data ? t("No sessions yet.", "暂无会话。") : t("Loading sessions…", "正在加载会话…")}</p> : <div className="rows">
+        {visible.map((exec, index) => {
+          const ended = ["lost", "session_lost", "failed", "exited", "terminated", "dismissed", "done", "closed"].includes((exec.state ?? "").toLowerCase())
+          return <div className="row session-row" key={exec.exec_id}>
           <strong>{t("Session", "会话")} {index + 1}</strong><State value={exec.state} />{exec.exit_code != null && <span>{t(`Exit ${exec.exit_code}`, `退出码 ${exec.exit_code}`)}</span>}
           {exec.source_device_id && <span>{t("Paired device", "已配对设备")}</span>}
-          <div className="actions session-actions"><Button variant="outline" size="sm" asChild><a href={terminalHref(machine.machine_id, exec.exec_id)}>{t("Attach", "连接")}</a></Button>
-          <Button variant="ghostDestructive" size="sm" onClick={() => actions.dialog({
-            title: t("Terminate session", "终止会话"), destructive: true,
-            act: () => actions.mutate("execs/" + segment(exec.exec_id), {}, { method: "DELETE", revision: exec.revision })
-          })}>{t("Terminate", "终止")}</Button></div>
-        </div>)}
+          <div className="actions session-actions">{!ended && <Button variant="outline" size="sm" asChild><a href={terminalHref(machine.machine_id, exec.exec_id)}>{t("Attach", "连接")}</a></Button>}
+          <Button variant={ended ? "outline" : "ghostDestructive"} size="sm" disabled={!!pending} onClick={() => void remove(exec)}>
+            {pending === exec.exec_id ? t("Removing…") : ended ? t("Dismiss", "清除") : t("Terminate", "终止")}</Button></div>
+        </div>})}
       </div>}
     </Section>
     {current && <Section title={t("Terminal", "终端")} actions={<button onClick={() => {

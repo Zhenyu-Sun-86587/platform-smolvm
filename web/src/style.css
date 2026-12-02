@@ -4,9 +4,9 @@
 @import "@fontsource/jetbrains-mono/latin-400.css";
 @import "@fontsource/jetbrains-mono/latin-500.css";
 :root {
-  --shell-sidebar-width: 236px;
+  --shell-sidebar-width: 272px;
   --shell-header-height: 52px;
-  --page-gutter: 40px;
+  --page-gutter: clamp(24px, 3vw, 40px);
   --console-overlay: rgb(0 0 0 / 60%);
   --background: #f8f8f9;
   --sidebar-background: #ffffff;
@@ -21,28 +21,29 @@
   --surface-input: var(--card);
   --surface-card-hover: var(--accent);
   --accent-sage: #2e7d5b;
+  --accent-warm: #a9344c;
   --brand-ink: #29292e;
   --brand-fill: #f2f2f4;
 }
 :root.dark {
   color-scheme: dark;
-  --background: #09090b;
+  --background: #0a0c12;
   --foreground: #f4f4f5;
   --primary: #f4f4f5;
   --primary-foreground: #171819;
   --secondary: #1e1f21;
   --secondary-foreground: #e4e4e7;
-  --sidebar-background: #0c0c0f;
+  --sidebar-background: #0a0c12;
   --sidebar-accent: #ffffff0a;
   --sidebar-border: var(--border);
-  --table-header: #1e1f21;
-  --table-cell: #151617;
-  --card: #111114;
+  --table-header: #181b23;
+  --table-cell: #0d0f15;
+  --card: #100c0e;
   --card-foreground: #e4e4e7;
-  --border: rgba(255,255,255,.08);
-  --border-strong: #4c4e50;
+  --border: #3f3f46;
+  --border-strong: #52525b;
   --border-faint: #18181b;
-  --popover: #1c1d1e;
+  --popover: #141114;
   --popover-foreground: #e4e4e7;
   --input: #4c4e50;
   --muted: #27272a;
@@ -52,11 +53,12 @@
   --accent: #18181c;
   --accent-foreground: #f4f4f5;
   --ring: #a1a1aa;
-  --code-background: #171819;
-  --surface-input: #1e1f21;
+  --code-background: #100c0e;
+  --surface-input: #181b23;
   --card-shadow: 0 1px 3px rgb(0 0 0 / 16%);
-  --surface-card-hover: #18181c;
+  --surface-card-hover: #17131a;
   --accent-sage: #7db89e;
+  --accent-warm: #e05a6d;
   --brand-ink: #f4f4f5;
   --brand-fill: #27272a;
   --success: #4ade80;
@@ -310,7 +312,7 @@
   gap: 2px;
 }
 .sidebar nav + nav {
-  margin-top: 16px;
+  margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--sidebar-border);
 }
 .sidebar nav a,
 .sidebar nav .sidebar-phone,
@@ -319,7 +321,7 @@
   align-items: center;
   gap: 6px;
   line-height: 1;
-  min-height: 34px;
+  min-height: 40px;
   padding: 0 12px;
   border: 0;
   border-radius: 6px;
@@ -500,7 +502,7 @@ td small {
   flex-wrap: wrap;
   gap: 12px;
   margin-inline: calc(-1 * var(--page-gutter));
-  padding: 40px var(--page-gutter) 28px;
+  padding: 30px var(--page-gutter) 24px;
   border-bottom: 1px solid var(--border);
 }
 .page-heading-icon {
@@ -1774,3 +1776,10 @@ button.language-switch {
 .row.session-row > strong { flex: none; }
 .session-actions { margin-inline-start: auto; }
 .settings-profile-link { justify-self: start; gap: 6px; font-size: 13px; line-height: 1; }
+
+.dark .console-modal { background: var(--popover); }
+.page-heading-actions :is([data-variant="primary"], [data-variant="default"]) {
+  color: #fff; background: #713244; border-color: #904353;
+}
+.page-heading-actions :is([data-variant="primary"], [data-variant="default"]):hover { background: #873c50; }
+.workspace-crumb { font-family: var(--mono); font-size: 11px; }

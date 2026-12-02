@@ -2,7 +2,7 @@ import { t } from "./i18n"
 import type { RuntimeProfile } from "../../sdk/typescript/src/index"
 
 // Match platform-generated references, including those embedded in hostnames and errors.
-const opaqueID = /\b(?:sha256:[a-z0-9+/=_-]{8,}|(?:[a-z][a-z\d]*_)*(?:[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}|[a-f\d]{12,})|(?:m|op)_[a-f\d]{8,})\b/i
+const opaqueID = /\b(?:sha256:[a-z0-9+/=_-]{8,}|(?:[a-z][a-z\d]*_)*(?:[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}|[a-f\d]{12,})|(?:m|s|op)_[a-f\d]{8,})\b/i
 
 export const hasOpaqueID = (value: string) => opaqueID.test(value)
 

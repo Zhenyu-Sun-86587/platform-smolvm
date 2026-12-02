@@ -71,8 +71,8 @@ function browserURL(login: Login) {
   } catch {}
 }
 
-export function ProviderAccounts(props: Props) {
-  const [provider, setProvider] = useState<Provider>("github")
+export function ProviderAccounts(props: Props & { initial?: string }) {
+  const [provider, setProvider] = useState<Provider>(props.initial && Object.hasOwn(providers, props.initial) ? props.initial as Provider : "github")
   return <Section title={t("Provider accounts", "服务商账户")}>
     <label className="field"><span>{t("Provider", "服务商")}</span><select value={provider} onChange={event => setProvider(event.target.value as Provider)}>
       {Object.entries(providers).map(([value, entry]) => <option key={value} value={value}>{entry.name}</option>)}

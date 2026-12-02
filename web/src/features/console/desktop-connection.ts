@@ -17,7 +17,7 @@ export function releaseViewerOnExit(id: string, epoch: string) {
 export function bindViewerKeys(surface: HTMLElement, viewer: RFB, launch?: () => void) {
   const down = new Map<string, KeyboardEvent>()
   function keydown(event: KeyboardEvent) {
-    if (launch && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "b") {
+    if (launch && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
       event.preventDefault()
       event.stopPropagation()
       release()

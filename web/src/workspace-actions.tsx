@@ -488,19 +488,20 @@ export function ConnectDialog({ machine, actions, open, onOpenChange }: {
   return <Modal open={open} onOpenChange={onOpenChange} size="md" className={consoleStyles.connectDialog}
     title={t(`Open ${machine.name}`, `打开 ${machine.name}`)} description={t("Pick how you want to get into this machine.", "选择连接这台机器的方式。")}>
     <div className={consoleStyles.connectBody}>
+      <ConnectionInfo machine={machine} />
       <section aria-label={t("Web", "网页连接")}>
+        <div className={consoleStyles.connectionLabel}><h3>{t("Web", "网页连接")}</h3></div>
         <div className={consoleStyles.connectionLinks}>
         <Button className={consoleStyles.terminalHero} onClick={() => { onOpenChange(false); location.hash = terminalHref(machine.machine_id) }}>
-          <SquareTerminal size={19}/><span><strong>{t("Web terminal", "网页终端")}</strong><small>{t("Interactive guest shell", "连接客户机 Shell")}</small></span>
+          <i><SquareTerminal size={17}/></i><span><strong>{t("Web terminal", "网页终端")}</strong><small>{t("Interactive guest shell", "连接客户机 Shell")}</small></span>
         </Button>
         <Button className={consoleStyles.connectionLink} variant="outline" asChild>
           <a href={desktopHref(machine.machine_id)} onClick={() => onOpenChange(false)}>
-            <Monitor size={19}/><span><strong>{t("Desktop (VNC)", "图形桌面 (VNC)")}</strong><small>{t("Open lightweight GUI desktop", "打开轻量 Linux 桌面")}</small></span>
+            <i><Monitor size={17}/></i><span><strong>{t("Desktop (VNC)", "图形桌面 (VNC)")}</strong><small>{t("Open lightweight GUI desktop", "打开轻量 Linux 桌面")}</small></span>
           </a>
         </Button>
       </div>
       </section>
-      <ConnectionInfo machine={machine} />
       {fixtureScene === "30" ? <ConnectionPreview /> : <>
         <LiveEditorAndMobileGuide machine={machine} />
         <a className={consoleStyles.sessionsLink} href={machineHref(machine.machine_id, "terminal")} onClick={() => onOpenChange(false)}><Waypoints size={15} />{" "}{t("Browse existing sessions", "浏览现有会话")}</a>

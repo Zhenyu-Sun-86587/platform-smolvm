@@ -1,3 +1,4 @@
+import { guestWorkspace } from "../guest-workspace"
 import { Client, PlatformError } from "../../../sdk/typescript/src/index"
 import type {
   Capability, Control, CreateMachine, GuestFileEntry, Machine, MachineMetrics, MachineNetwork, Operation, PowerState,
@@ -117,6 +118,7 @@ function delay(signal?: AbortSignal | null) {
 
 export class FixtureClient extends Client {
   private machineRows: Machine[]
+  private jobs: { enabled: boolean; id: string; machine_id: string; name: string; entry_path: string; generation: number; state: string }[] = []
   private shells: { exec_id: string; machine_id: string; state: string; tty: boolean }[] = []
   private creates = new Map<string, { operation: Operation; request: CreateMachine; reads: number }>()
 
@@ -193,10 +195,40 @@ export class FixtureClient extends Client {
     if (key === "auth/logout") return new Response(null, { status: 204 })
     if (method === "POST" && key === "machines") return this.create(init)
     const [collection, id, resource, subresource] = key.split("/")
+    if (key === "automations") {
+      const targetId = target.searchParams.get("machine_id")
+      if (method === "GET") return page(this.jobs.filter(job => !targetId || job.machine_id === targetId))
+      if (method === "POST") {
+        const input = JSON.parse(String(init.body))
+        const job = { ...input, id: "job_" + crypto.randomUUID(), entry_path: input.script_path || guestWorkspace + "/" + input.name + ".run.ts", state: "ready", generation: 0 }
+        this.jobs.push(job)
+        return json(job, 201)
+      }
+    }
+    if (collection === "automations" && id) {
+      const job = this.jobs.find(job => job.id === id)
+      if (!job) throw new PlatformError(404, { code: "NOT_FOUND" })
+      if (!resource && method === "GET") return json(job)
+      if (!resource && method === "PATCH") {
+        job.enabled = JSON.parse(String(init.body)).enabled
+        job.state = job.enabled ? "ready" : "exited"
+        return json(job)
+      }
+      if (!resource && method === "DELETE") {
+        this.jobs = this.jobs.filter(candidate => candidate.id !== id)
+        return json({ ...job, enabled: false, state: "exited" })
+      }
+      if (resource === "description" && method === "GET") return json({ state: "missing", source_hash: "" })
+    }
+    if (key === "automation-descriptions") return json({ items: {} })
+    if (collection === "execs" && method === "DELETE") {
+      this.shells = this.shells.filter(shell => shell.exec_id !== id)
+      return new Response(null, { status: 204 })
+    }
     if (method === "POST" && collection === "machines" && id && resource === "execs" && !subresource) {
       const machine = this.machineRows.find(machine => machine.machine_id === decodeURIComponent(id))
       if (!machine) throw new PlatformError(404, { code: "MACHINE_NOT_FOUND", message: "The fixture machine is unavailable." })
-      const exec_id = this.shells.length ? "fixture-exec-" + (this.shells.length + 1) : "fixture-exec"
+      const exec_id = this.shells.length ? "fixture-exec-" + crypto.randomUUID() : "fixture-exec"
       const session = { exec_id, machine_id: machine.machine_id, state: "running", tty: true }
       this.shells.push(session)
       return json(session, 201)
@@ -228,6 +260,7 @@ export class FixtureClient extends Client {
       const machine = this.machineRows.find(machine => machine.machine_id === decodeURIComponent(id))
       if (!machine) throw new PlatformError(404, { code: "MACHINE_NOT_FOUND", message: "The fixture machine is unavailable." })
       if (!resource) return json(machine)
+      if (resource === "networks") return json({ networks: [], status: "applied" })
       if (resource === "services") return page(this.fixtureServices(machine))
       if (resource === "network" && machine.network) return json(atlasNetwork)
       if (resource === "execs") return page(this.shells.filter(shell => shell.machine_id === machine.machine_id))
