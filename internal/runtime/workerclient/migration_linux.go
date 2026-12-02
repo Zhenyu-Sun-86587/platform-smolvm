@@ -46,11 +46,12 @@ func (c Client) MigrationPrecopyAbort(ctx context.Context, input any) error {
 	return err
 }
 
-func (c Client) OpenMigrationStream(ctx context.Context, source any, roots []string, id string) (*os.File, string, error) {
+func (c Client) OpenMigrationStream(ctx context.Context, source any, roots []string, id string, fullRAM bool) (*os.File, string, error) {
 	input := struct {
-		Source any      `json:"source"`
-		Roots  []string `json:"roots,omitempty"`
-	}{source, roots}
+		Source  any      `json:"source"`
+		Roots   []string `json:"roots,omitempty"`
+		FullRAM bool     `json:"full_ram,omitempty"`
+	}{source, roots, fullRAM}
 	raw, file, err := c.call(ctx, request{Method: "OpenMigrationStream", Payload: input}, nil,
 		&descriptor{ResourceID: id, Role: migrationClosureStream})
 	if err != nil {

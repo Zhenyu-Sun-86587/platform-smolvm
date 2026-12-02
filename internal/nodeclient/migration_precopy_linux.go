@@ -142,6 +142,10 @@ func (m MigrationControl) PrecopyMigration(ctx context.Context, ticket rt.Migrat
 		summary.TotalWireBytes += roundOut.WireBytes
 		summary.Rounds = append(summary.Rounds, PrecopyRoundStat{roundOut, roundMS})
 
+		if roundOut.Round != round {
+			return abortAndFallback("target round differs")
+		}
+
 		if roundOut.Tainted {
 			reason := "tainted"
 			if roundOut.TaintReason != nil && *roundOut.TaintReason != "" {

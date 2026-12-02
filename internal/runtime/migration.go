@@ -104,15 +104,16 @@ type MigrationOwnerDecision struct {
 }
 
 type MigrationStepRequest struct {
-	Ticket          MigrationTicket         `json:"ticket"`
-	Step            string                  `json:"step"`
-	Hold            *MigrationReceipt       `json:"hold,omitempty"`
-	Ready           *MigrationReceipt       `json:"ready,omitempty"`
-	Fence           *MigrationReceipt       `json:"fence,omitempty"`
-	Abort           *MigrationReceipt       `json:"abort,omitempty"`
-	Decision        *MigrationOwnerDecision `json:"decision,omitempty"`
-	Network         json.RawMessage         `json:"network,omitempty"`
-	BootEnvironment *BootEnvironmentAttempt `json:"boot_environment,omitempty"`
+	PrecopyAckedRound uint32                  `json:"precopy_acked_round,omitempty"`
+	Ticket            MigrationTicket         `json:"ticket"`
+	Step              string                  `json:"step"`
+	Hold              *MigrationReceipt       `json:"hold,omitempty"`
+	Ready             *MigrationReceipt       `json:"ready,omitempty"`
+	Fence             *MigrationReceipt       `json:"fence,omitempty"`
+	Abort             *MigrationReceipt       `json:"abort,omitempty"`
+	Decision          *MigrationOwnerDecision `json:"decision,omitempty"`
+	Network           json.RawMessage         `json:"network,omitempty"`
+	BootEnvironment   *BootEnvironmentAttempt `json:"boot_environment,omitempty"`
 }
 
 func (r MigrationStepRequest) Endpoint() MigrationEndpoint {

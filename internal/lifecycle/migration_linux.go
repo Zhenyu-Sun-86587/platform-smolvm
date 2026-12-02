@@ -395,6 +395,20 @@ func (d *migrationDriver) worker(ctx context.Context, step string) error {
 	if step == rt.MigrationPreflightTarget || step == rt.MigrationPrewarmTarget || step == rt.MigrationHoldSource {
 		request.Hold = migrationPrior(m, rt.MigrationInspectSource)
 	}
+	if step == rt.MigrationHoldSource && len(m.Evidence.Precopy) > 0 {
+		var proof struct {
+			Completed bool `json:"completed"`
+			Rounds    []struct {
+				Round uint32 `json:"round"`
+			} `json:"rounds"`
+		}
+		if err := json.Unmarshal(m.Evidence.Precopy, &proof); err != nil {
+			return err
+		}
+		if n := len(proof.Rounds); proof.Completed && n > 0 && proof.Rounds[n-1].Round == uint32(n) {
+			request.PrecopyAckedRound = uint32(n)
+		}
+	}
 	request.Ready = migrationPrior(m, rt.MigrationPrepareTarget)
 	request.Fence = migrationPrior(m, rt.MigrationFenceSource)
 	request.Abort = migrationPrior(m, rt.MigrationAbortTarget)

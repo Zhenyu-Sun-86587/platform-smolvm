@@ -60,9 +60,9 @@ func (s *Server) sendMigration(ctx context.Context, scope nodeproto.Route, route
 	if err != nil {
 		return nil, err
 	}
-	send := func(roots []string) (json.RawMessage, error) {
+	send := func(roots []string, fullRAM bool) (json.RawMessage, error) {
 		input := migrationWorkerRequest{MigrationStep: source, BundleManifest: bundle}
-		body, digest, err := route.Worker.OpenMigrationStream(ctx, input, roots, ticket.ID)
+		body, digest, err := route.Worker.OpenMigrationStream(ctx, input, roots, ticket.ID, fullRAM)
 		if err != nil {
 			result, err := workerResult(rt.MigrationReceipt{}, err)
 			if err != nil {
@@ -77,10 +77,13 @@ func (s *Server) sendMigration(ctx context.Context, scope nodeproto.Route, route
 		return sendMigrationData(ctx, peer, plan, nodeproto.MigrationReceivePath,
 			nodeproto.MigrationReceive{Step: plan.Step, WorkerManifestDigest: digest}, body)
 	}
-	result, err := send(plan.Roots)
+	result, err := send(plan.Roots, false)
 	var failure *nodeproto.Failure
-	if len(plan.Roots) > 0 && errors.As(err, &failure) && failure.Code == nodeproto.CodeMigrationRootUnavailable {
-		return send(nil)
+	if errors.As(err, &failure) {
+		liveCut := ticket.Mode == rt.MigrationLive && request.Step == rt.MigrationPrepareTarget
+		if (liveCut && failure.Code == nodeproto.CodeMigrationPrecopyUnavailable) || (len(plan.Roots) > 0 && failure.Code == nodeproto.CodeMigrationRootUnavailable) {
+			return send(nil, liveCut)
+		}
 	}
 	return result, err
 }
