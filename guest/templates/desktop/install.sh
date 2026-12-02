@@ -9,7 +9,7 @@ fi
 root=$(realpath -e -- "$1")
 [ "$root" != / ] || { echo "use a prepared Debian guest rootfs" >&2; exit 2; }
 src=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-for program in /usr/bin/Xtigervnc /usr/bin/openbox /usr/bin/x11vnc /usr/bin/thunar \
+for program in /usr/bin/Xtigervnc /usr/bin/openbox /usr/bin/setpriv /usr/bin/thunar \
     /usr/bin/xdotool /usr/bin/xfce4-terminal /usr/bin/tint2 /usr/bin/python3 /usr/bin/xrandr /usr/bin/xauth \
     /usr/bin/dbus-run-session /usr/bin/import /usr/bin/xprop /usr/bin/xclip /usr/bin/xfconf-query \
     /usr/bin/xsetroot /usr/bin/feh /usr/bin/firefox-esr /usr/sbin/ip /usr/bin/ss; do
@@ -31,7 +31,8 @@ asset() {
 asset sandbox-desktop.service /etc/systemd/system/sandbox-desktop.service 644
 asset start-display /usr/local/libexec/sandbox-desktop-start 755
 asset start-session /usr/local/libexec/sandbox-desktop-session 755
-asset viewer-gateway /usr/local/libexec/sandbox-desktop-gateway 755
+asset viewer-gateway.py /usr/local/libexec/sandbox-desktop-gateway.py 644
+asset thunar.xml /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/thunar.xml 644
 asset desktop-command /usr/local/libexec/sandbox-desktop 755
 asset desktop-helper.py /usr/local/libexec/sandbox-desktop.py 644
 asset wallpaper.png /usr/local/share/sandbox-desktop/wallpaper.png 644
@@ -74,7 +75,8 @@ fi
 seed firefox/user.js .mozilla/firefox/sandbox/user.js
 seed firefox/userChrome.css .mozilla/firefox/sandbox/chrome/userChrome.css
 if [ "$mode" = --check ]; then
-    chroot "$root" systemctl is-enabled sandbox-desktop.service >/dev/null
+    [ "$(chroot "$root" systemctl is-enabled sandbox-desktop.service)" = static ]
+    [ ! -L "$root/etc/systemd/system/multi-user.target.wants/sandbox-desktop.service" ]
     chroot "$root" /usr/bin/env -i HOME=/var/empty XDG_CURRENT_DESKTOP=Openbox /usr/bin/python3 - <<'APPS'
 from gi.repository import Gio
 visible = {a.get_id() for a in Gio.AppInfo.get_all() if a.should_show()}
@@ -96,4 +98,5 @@ for entry in "$root"/usr/share/applications/*.desktop; do
     case $id in browser.desktop|terminal.desktop|files.desktop) continue ;; esac
     printf '[Desktop Entry]\nType=Application\nName=%s\nHidden=true\n' "$id" >"$appdir/$id"
 done
-chroot "$root" systemctl enable sandbox-desktop.service
+rm -f "$root/etc/systemd/system/multi-user.target.wants/sandbox-desktop.service"
+rm -f "$root/usr/local/libexec/sandbox-desktop-gateway"

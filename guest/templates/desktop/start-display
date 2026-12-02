@@ -1,54 +1,42 @@
 #!/bin/bash
 set -euo pipefail
 
-account=sandbox-desktop
-export DISPLAY=:54
-export XAUTHORITY=/run/sandbox-desktop/Xauthority
-export XDG_RUNTIME_DIR=/run/sandbox-desktop/session
-export SHELL=/bin/bash
+runtime=/run/sandbox-desktop
+export DISPLAY=:54 XAUTHORITY=$runtime/Xauthority XDG_RUNTIME_DIR=$runtime/session SHELL=/bin/bash
 install -d -m 0700 -o sandbox -g sandbox "$XDG_RUNTIME_DIR"
-server=/run/sandbox-desktop/server
-install -d -m 2750 -o "$account" -g sandbox "$server"
-touch "$XAUTHORITY"
-chmod 0600 "$XAUTHORITY"
-cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-xauth -f "$XAUTHORITY" add "$DISPLAY" MIT-MAGIC-COOKIE-1 "$cookie"
-# The restored Guest may get a different hostname while this X server is
-# still running. Let local X clients select the same private cookie by display.
-authority=$(xauth -f "$XAUTHORITY" nlist "$DISPLAY")
-test -n "$authority"
-printf '%s\n' "$authority" | sed 's/^..../ffff/' | xauth -f "$XAUTHORITY" nmerge -
-chown "$account:sandbox" "$XAUTHORITY"
+install -d -m 2750 -o sandbox-desktop -g sandbox "$runtime/server"
+# FamilyWild, empty hostname, display "54", MIT-MAGIC-COOKIE-1. No hostname
+# resolution is needed, even if the VM was renamed during a warm claim.
+umask 077
+printf 'ffff 0000 0002 3534 0012 4d49542d4d414749432d434f4f4b49452d31 0010 %s\n' "$(mcookie)" |
+    xauth -f "$XAUTHORITY" nmerge -
+chown sandbox-desktop:sandbox "$XAUTHORITY"
 chmod 0640 "$XAUTHORITY"
+umask 022
+touch /run/sandbox-desktop.lock "$runtime/last-activity"
+chmod 0644 /run/sandbox-desktop.lock
 
-runuser -u "$account" -- /usr/bin/Xtigervnc "$DISPLAY" -geometry 1280x800 -depth 24 \
-    -auth "$XAUTHORITY" -nolisten tcp -noreset -rfbport -1 -rfbunixpath "$server/geometry.sock" \
-    -rfbunixmode 0660 -SecurityTypes None -AlwaysShared &
-for ((tries=0; tries<100; tries++)); do
-    if xrandr --current >/dev/null 2>&1; then
-        break
-    fi
-    sleep 0.1
-done
-xrandr --current >/dev/null
-xset s off -dpms || true
-xsetroot -solid "#0d0a0c"
-rm -f "$XDG_RUNTIME_DIR/wallpaper-ready"
-runuser -u sandbox -- env SHELL=/bin/bash dbus-run-session -- /usr/local/libexec/sandbox-desktop-session &
-session=$!
-for ((tries=0; tries<200; tries++)); do
-    [[ -f "$XDG_RUNTIME_DIR/wallpaper-ready" ]] && break
-    kill -0 "$session"
-    sleep 0.05
-done
-[[ -f "$XDG_RUNTIME_DIR/wallpaper-ready" ]]
-# A warm golden boots before its private TAP is attached. Only its gateway
-# may connect. The request helper refreshes this file after fork and restore.
-allow=/run/sandbox-desktop/viewer-allow
-/usr/local/libexec/sandbox-desktop-gateway
-runuser -u "$account" -- x11vnc -norc -display "$DISPLAY" -auth "$XAUTHORITY" \
-    -rfbport 5900 -allow "$allow" -no6 -nolookup -forever -nevershared -clear_all -nopw -xrandr resize -noxrecord -noxfixes \
-    -desktop "Sandbox Desktop" &
-wait -n
-# No child should exit while the display service is active.
-exit 1
+# The X server writes its display number after initialization. The session
+# writes a second notification once its wallpaper and window manager are ready.
+mkfifo "$runtime/ready"
+exec 3<>"$runtime/ready"
+as_display=(setpriv --reuid=sandbox-desktop --regid=sandbox-desktop --init-groups)
+"${as_display[@]}" Xtigervnc "$DISPLAY" -displayfd 3 -geometry 1280x800 -depth 24 \
+    -auth "$XAUTHORITY" -nolisten tcp -noreset -rfbport -1 -rfbunixpath "$runtime/server/geometry.sock" \
+    -rfbunixmode 0660 -SecurityTypes None -AlwaysShared -desktop 'Sandbox Desktop' &
+read -rt 20 number <&3
+[[ $number == 54 ]]
+echo 'X display ready'
+chmod 0620 "$runtime/ready"
+chgrp sandbox "$runtime/ready"
+setpriv --reuid=sandbox --regid=sandbox --init-groups env HOME=/home/sandbox USER=sandbox LOGNAME=sandbox \
+    dbus-run-session -- /usr/local/libexec/sandbox-desktop-session 3>&- &
+read -rt 20 state <&3
+[[ $state == ready ]]
+exec 3>&-
+"${as_display[@]}" /usr/bin/python3 /usr/local/libexec/sandbox-desktop-gateway.py &
+gateway=$!
+# Only the gateway's idle exit is normal. systemd owns the entire process tree.
+status=0
+wait -n -p finished || status=$?
+[[ $finished == "$gateway" && $status == 0 ]]

@@ -336,6 +336,17 @@ func (s *Server) verifyDesktop(ctx context.Context, id string, p auth.Principal)
 	return desktopValid(ctx, s.DB.ReadDB(), id)
 }
 
+func (s *Server) ensureDesktopReady(ctx context.Context, binding registry.Binding) error {
+	reply, err := s.callDesktopGuest(ctx, binding, "display", struct{}{})
+	if err != nil {
+		return err
+	}
+	if reply.Error != nil {
+		return desktopGuestError(reply.Error)
+	}
+	return nil
+}
+
 func (s *Server) desktopTunnel(w http.ResponseWriter, r *http.Request) error {
 	id := r.PathValue("session")
 	p, err := s.streamPrincipal(r, id)
@@ -365,6 +376,17 @@ func (s *Server) desktopTunnel(w http.ResponseWriter, r *http.Request) error {
 			cancel()
 			s.leaseDeliveries.CompareAndDelete(key, stream)
 		}()
+		// A valid lease can outlive the guest desktop after a viewer disconnects.
+		binding, err := s.DB.GetBinding(ctx, session.BindingID)
+		if err != nil {
+			return err
+		}
+		if binding.Generation != session.Generation || binding.ExecutionEpoch != session.Epoch {
+			return registry.ErrGeneration
+		}
+		if err := s.ensureDesktopReady(ctx, binding); err != nil {
+			return err
+		}
 		r = r.WithContext(ctx)
 	}
 	return s.tunnelAuthorized(w, r, v, p, func(ctx context.Context) error { return s.verifyDesktop(ctx, id, p) })

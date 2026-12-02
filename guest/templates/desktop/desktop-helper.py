@@ -86,8 +86,7 @@ def integer(value, low, high, name):
 
 
 def resize_framebuffer(width, height):
-    # Xtigervnc leaves its own RFB server on this private Unix socket.
-    # The Worker-facing x11vnc process only mirrors the X framebuffer.
+    # Share the native RFB server with the viewer through its private socket.
     version = b"RFB 003.008\n"
     with socket.socket(socket.AF_UNIX) as connection:
         connection.settimeout(3)
