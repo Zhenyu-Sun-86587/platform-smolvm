@@ -40,6 +40,19 @@ func (s *Store) GetWorkerSample(ctx context.Context, id string) (placement.Sampl
 	return report.Sample, report.oldestAt, err
 }
 
+// MachineResourceRequests totals the logical resources requested by the
+// Worker's non-deleted machines when no broker allocation ledger is available.
+func (s *Store) MachineResourceRequests(ctx context.Context, worker string) (placement.Resources, error) {
+	var r placement.Resources
+	err := s.reader.QueryRowContext(ctx, `SELECT
+		COALESCE(SUM(json_extract(spec_json,'$.resources.cpu_count')),0),
+		COALESCE(SUM(json_extract(spec_json,'$.resources.memory_mib')),0),
+		COALESCE(SUM(json_extract(spec_json,'$.resources.storage_gib')),0) * 1073741824
+		FROM machines WHERE worker_id=? AND deleted_at IS NULL`, worker).
+		Scan(&r.VCPUs, &r.MemoryMiB, &r.StorageBytes)
+	return r, err
+}
+
 func workerGeneration(ctx context.Context, q queryer, worker, epoch string) (uint64, error) {
 	var generation uint64
 	err := q.QueryRowContext(ctx, `SELECT generation FROM worker_enrollments

@@ -14,9 +14,6 @@ func (c *client) rollbackCommand(shortcut bool) *cobra.Command {
 	var taskDisposition, oldState, rollbackVolumes string
 	rollback := sub("rollback MACHINE SNAPSHOT", "Replace the current runtime binding from a snapshot", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
 		ref, id := args[0], args[1]
-		if shortcut {
-			ref = quickMachineRef(ref)
-		}
 		m, err := c.machine(cmd.Context(), ref)
 		if err != nil {
 			return err
@@ -66,17 +63,8 @@ func (c *client) rollbackCommand(shortcut bool) *cobra.Command {
 	return rollback
 }
 
-// Platform-generated machine IDs start with m_. name: also addresses a
-// display name that happens to look like an ID.
-func quickMachineRef(ref string) string {
-	if strings.HasPrefix(ref, "m_") || strings.HasPrefix(ref, "name:") {
-		return ref
-	}
-	return "name:" + ref
-}
-
 func (c *client) observeQuickMachine(ctx context.Context, ref string) (machine, error) {
-	id, err := c.machineID(ctx, quickMachineRef(ref))
+	id, err := c.machineID(ctx, ref)
 	if err != nil {
 		return machine{}, err
 	}

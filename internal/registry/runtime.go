@@ -221,3 +221,12 @@ func (s *Store) ControlRuntimeRoutes(ctx context.Context) ([]ControlRuntimeRoute
 		return route, nil
 	}, now.Add(-placement.DefaultSampleAge).UnixMilli(), now.UnixMilli(), LocalWorkerID)
 }
+
+// ObservedSystemBindings returns recent inventory from current System executions.
+// The same per-binding evidence gates the public lifecycle operations.
+func (s *Store) ObservedSystemBindings(ctx context.Context, since time.Time) ([]Binding, error) {
+	return readBindings(ctx, s.reader, `WHERE runtime_instance_id IS NOT NULL AND observed_at BETWEEN ? AND ?
+		AND incarnation_id IS NOT NULL AND capability_profile_id IS NOT NULL AND power_state IN ('running','standby')
+		AND id IN (SELECT m.current_binding_id FROM machines m JOIN templates t ON t.id=m.template_id
+			WHERE m.deleted_at IS NULL AND json_extract(t.spec_json,'$.boot_mode')='system')`, since.UnixMilli(), time.Now().UnixMilli())
+}

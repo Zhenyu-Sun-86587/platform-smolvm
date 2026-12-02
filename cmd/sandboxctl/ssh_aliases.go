@@ -30,7 +30,7 @@ func (c *client) visibleSSHAliases(ctx context.Context) ([]sshAlias, []string, e
 	aliases := map[string]string{}
 	machines := map[string]string{}
 	ambiguous := map[string]bool{}
-	for item, err := range c.machineInventory(ctx) {
+	for item, err := range c.machineInventory(ctx, "") {
 		if err != nil {
 			return nil, nil, err
 		}
@@ -44,8 +44,8 @@ func (c *client) visibleSSHAliases(ctx context.Context) ([]sshAlias, []string, e
 			ambiguous[host] = true
 		}
 		machines[host] = item.ID
-		managed := item.Capabilities[managedSSHCapabilityName]
-		if item.BootMode == "system" && managed.Status == "supported" && managed.Constraints.ManageAllowed != nil && *managed.Constraints.ManageAllowed {
+		managed := item.Capabilities.ManagedSSH
+		if item.BootMode == "system" && managed != nil && managed.Status == "supported" && managed.Constraints.ManageAllowed != nil && *managed.Constraints.ManageAllowed {
 			aliases[host] = item.ID
 		}
 	}
@@ -116,8 +116,16 @@ func (c *client) syncSSHAliases(ctx context.Context, install bool, target string
 }
 
 func (c *client) refreshInstalledSSHState(ctx context.Context, origin, token string) (*sshSyncResult, error) {
-	if _, err := c.localDirectory(); err != nil {
+	dir, err := c.localDirectory()
+	if err != nil {
 		return nil, nil
+	}
+	// A CLI using an explicit URL and token may never have installed an
+	// OpenSSH Include. Background refresh must not create local state then.
+	if _, err := os.Lstat(filepath.Join(dir, "installed-ssh.json")); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
 	}
 	settings, err := c.readDaemonSettings()
 	if err != nil || !settings.SSHSync {

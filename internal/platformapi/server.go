@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -42,21 +43,22 @@ type Server struct {
 	bridge                *localBridge
 	AutomationDescription func(context.Context, string, string, int64, string, automation.SourceBundle)
 	*lifecycle.Engine
-	Snapshots       *snapshots.Catalog
-	Auth            *auth.Service
-	accounts        *accounts.Service
-	Web             http.Handler
-	mux             *http.ServeMux
-	loginSlots      chan struct{}
-	tickets         sync.Map
-	execStreams     sync.Map
-	guestExecs      sync.Map
-	managedSSHPins  sync.Map
-	leaseDeliveries sync.Map
-	previewWakes    sync.Map
-	uploadSlots     chan struct{}
-	serviceHealth   servicehealth.Tracker
-	ingress         ingressRuntime
+	Snapshots         *snapshots.Catalog
+	Auth              *auth.Service
+	accounts          *accounts.Service
+	Web               http.Handler
+	mux               *http.ServeMux
+	loginSlots        chan struct{}
+	tickets           sync.Map
+	execStreams       sync.Map
+	guestExecs        sync.Map
+	managedSSHPins    sync.Map
+	templateRootBytes sync.Map // verified System image digest -> byte length
+	leaseDeliveries   sync.Map
+	previewWakes      sync.Map
+	uploadSlots       chan struct{}
+	serviceHealth     servicehealth.Tracker
+	ingress           ingressRuntime
 }
 
 func New(e *lifecycle.Engine, catalog *snapshots.Catalog, web http.Handler) *Server {
@@ -479,14 +481,27 @@ func (s *Server) routes() {
 		if err != nil {
 			return err
 		}
+		status, err := s.runtimeStatus(r.Context())
+		if err != nil {
+			return err
+		}
 		for _, profile := range profiles {
-			supported, _ := s.SystemLaunchCapabilities(r.Context(), rt.BundleRoute{
-				WorkerID: profile.WorkerID, LocalInstanceID: profile.LocalInstanceID,
-				InstanceID: profile.RuntimeInstanceID, BundleID: profile.RuntimeBundleID,
-			})
-			profile.Capabilities[rt.SystemBootCapability] = supported.Boot
-			profile.Capabilities[rt.LiveComputeGrowthCapability] = supported.Growth
-			profile.Capabilities[rt.KernelCowLaunchCapability] = supported.KernelCow
+			route := rt.BundleRoute{WorkerID: profile.WorkerID, LocalInstanceID: profile.LocalInstanceID,
+				InstanceID: profile.RuntimeInstanceID, BundleID: profile.RuntimeBundleID}
+			observed := status.Profiles[route]
+			maps.Copy(profile.Capabilities, observed)
+			if observed != nil && route.Owner() != rt.LocalWorkerID {
+				// Worker samples list supported names. Preserve the exact launch
+				// contract versions and profiles exposed by the remote adapter.
+				if launch, err := s.SystemLaunchCapabilities(r.Context(), route); err == nil {
+					for name, c := range map[string]rt.Capability{rt.SystemBootCapability: launch.Boot,
+						rt.LiveComputeGrowthCapability: launch.Growth, rt.KernelCowLaunchCapability: launch.KernelCow} {
+						if c.Status != "unknown" || !observed[name].Supported {
+							profile.Capabilities[name] = c
+						}
+					}
+				}
+			}
 		}
 		return list(w, r, profiles, func(profile registry.RuntimeProfile) string { return profile.RuntimeInstanceID })
 	})
@@ -568,7 +583,24 @@ func (s *Server) routes() {
 }
 func (s *Server) machineRoutes() {
 	s.route("GET /v1/machines", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		selectors, err := machinespec.ParseLabelSelectors(r.URL.Query()["label"])
+		q := r.URL.Query()
+		if q.Get("view") == "identity" {
+			if q.Get("ref") == "" || q.Has("label") {
+				return registry.ErrInvalid
+			}
+			items, err := s.DB.MachineIdentitiesForRef(r.Context(), q.Get("ref"))
+			if err != nil {
+				return err
+			}
+			visible := make([]registry.MachineIdentity, 0, len(items))
+			for _, m := range items {
+				if p.Allows("read", m.ID) {
+					visible = append(visible, m)
+				}
+			}
+			return list(w, r, visible, func(m registry.MachineIdentity) string { return m.ID })
+		}
+		selectors, err := machinespec.ParseLabelSelectors(q["label"])
 		if err != nil {
 			return machineSpecError(err)
 		}
@@ -669,7 +701,15 @@ func (s *Server) machineRoutes() {
 				v.Resources.Overlay = 2
 			}
 		}
-		req.ResolveCreateDefaults = s.createMachineSpecDefaults(v, boot, useDefaultBoot, tpl.GuestRelease != "", product)
+		var implicitBoot rt.BootMode
+		if useDefaultBoot {
+			defaults, err := s.settings(r.Context())
+			if err != nil {
+				return err
+			}
+			implicitBoot = defaults.BootMode
+		}
+		req.ResolveCreateDefaults = s.createMachineSpecDefaults(v, boot, implicitBoot, tpl.GuestRelease != "", product)
 		if v.IdlePolicy != nil {
 			if v.IdlePolicy.Enabled && v.IdlePolicy.Timeout < 1 {
 				return registry.ErrInvalid

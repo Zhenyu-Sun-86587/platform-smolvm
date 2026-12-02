@@ -15,6 +15,9 @@ func TestForkStorageUsesCompleteWritableInventory(t *testing.T) {
 	if err := json.Unmarshal(raw, &inventory); err != nil {
 		t.Fatal(err)
 	}
+	if bytes := inventory.RootDiskBytes(); bytes != 1024 {
+		t.Fatalf("root disk capacity = %d", bytes)
+	}
 	proof := inventory.ForkEvidence().Storage
 	if proof == nil || proof.WritableBytes != 1024 || proof.HostBootID != "boot" || proof.Execution != inventory.Execution.ExecutionRef {
 		t.Fatalf("writable capacity proof = %+v", proof)
@@ -22,6 +25,10 @@ func TestForkStorageUsesCompleteWritableInventory(t *testing.T) {
 	inventory.Inventory.Devices[1].Block.CapacityBytes = 0
 	if got := inventory.ForkEvidence().Storage; got != nil {
 		t.Fatalf("incomplete inventory proved capacity: %+v", got)
+	}
+	inventory.Inventory.Devices[0].Block.ManagedAttachment.ExecutionEpoch--
+	if bytes := inventory.RootDiskBytes(); bytes != 0 {
+		t.Fatalf("stale root disk capacity = %d", bytes)
 	}
 }
 

@@ -32,7 +32,9 @@ func TestAuthorizedLifecycleRouteUsesPinnedOptionalProof(t *testing.T) {
 			}
 			bundle := "sha256:" + strings.Repeat("a", 64)
 			harness := "sha256:" + strings.Repeat("b", 64)
+			imageDigest := "sha256:" + strings.Repeat("d", 64)
 			record := map[string]any{
+				"system_disk_bytes": 3 << 30, "system_disk_sha256": imageDigest,
 				"schema": "RuntimeManagedAcceptance/4", "measurement_bundle_digest": bundle,
 				"runs": map[string]any{"system-boot": map[string]string{"harness_sha256": harness}},
 			}
@@ -66,7 +68,12 @@ func TestAuthorizedLifecycleRouteUsesPinnedOptionalProof(t *testing.T) {
 					"original": ref, "restored": restarted, "snapshot_id": "snapshot", "operation_id": "operation",
 					"rescue_capture_id": "rescue", "marker": "rollback-marker",
 				})
-				record["runs"].(map[string]any)["system-restore"] = map[string]string{"harness_sha256": harness}
+				restored := writeWitness("system-restore", "metadata/managed/system-restore.log", map[string]any{
+					"original": ref, "saved_execution": restarted, "marker": "ram",
+					"restored":    rt.ExecutionRef{InstanceID: "copy", IncarnationID: "copy-incarnation", ExecutionEpoch: 1},
+					"snapshot_id": "snapshot", "capture_id": "capture",
+				})
+				record["runs"].(map[string]any)["system-restore"] = authorizedRun{Harness: harness, Log: restored}
 				record["authorized_owner"] = map[string]any{"schema": "RuntimeAuthorizedOwner/1", "runs": map[string]authorizedRun{
 					"system-tasks-delete": {Log: tasks, Harness: harness},
 					"system-rollback":     {Log: rollback, Harness: harness},
@@ -97,6 +104,9 @@ func TestAuthorizedLifecycleRouteUsesPinnedOptionalProof(t *testing.T) {
 			}
 			route := Route{InstanceID: "owned-route", Bundle: bundle, Reader: "test-reader", Manifest: path,
 				Socket: filepath.Join(root, "serve.sock"), WorkerSocket: filepath.Join(root, "broker.sock")}
+			if route.MeasuredSystemDiskBytes(imageDigest) != 3<<30 || route.MeasuredSystemDiskBytes(harness) != 0 {
+				t.Fatal("bundle returned an incorrect template capacity")
+			}
 			adapter, err := New(route)
 			if err != nil {
 				t.Fatal(err)
@@ -104,7 +114,7 @@ func TestAuthorizedLifecycleRouteUsesPinnedOptionalProof(t *testing.T) {
 			if got := adapter.LifecycleWorkerSocket(); (got == route.WorkerSocket) != withLifecycle {
 				t.Fatalf("unexpected lifecycle socket %q", got)
 			}
-			if adapter.NativeStopContract() != withLifecycle || adapter.authorized.rollback != withOwner {
+			if adapter.NativeStopContract() != withLifecycle || adapter.authorized.rollback != withOwner || adapter.measuredSystemRestore != withOwner {
 				t.Fatal("unexpected authorized power or rollback capability")
 			}
 			for _, kind := range []string{"task_start", "task_cancel", "delete"} {

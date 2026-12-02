@@ -117,6 +117,7 @@ func (e *Engine) bindNativeTaskIndex(ctx context.Context, b registry.Binding, ac
 type taskIndexEvidence struct {
 	Status    string          `json:"task_metadata_status"`
 	Execution rt.ExecutionRef `json:"task_execution"`
+	Activity  string          `json:"managed_task_activity"`
 }
 
 func TaskMetadataStatus(b registry.Binding) string {
@@ -168,10 +169,10 @@ func (e *Engine) syncNativeTaskIndex(ctx context.Context, b registry.Binding) (*
 			status = "stale"
 		}
 	}
-	return hello.Hello, e.recordNativeTaskIndex(ctx, b, status, listed.Tasks)
+	return hello.Hello, e.recordNativeTaskIndex(ctx, b, status, listed.Tasks, hello.Hello.Active)
 }
 
-func (e *Engine) recordNativeTaskIndex(ctx context.Context, b registry.Binding, status string, items []tasks.Task) error {
+func (e *Engine) recordNativeTaskIndex(ctx context.Context, b registry.Binding, status string, items []tasks.Task, active int) error {
 	tx, err := e.DB.DB().BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -229,9 +230,16 @@ func (e *Engine) recordNativeTaskIndex(ctx context.Context, b registry.Binding, 
 	} else if previous.Status == "complete" || previous.Status == "stale" {
 		status = "stale"
 	}
-	if next := (taskIndexEvidence{Status: status, Execution: b.ExecutionRef()}); next != previous {
+	next := taskIndexEvidence{Status: status, Execution: b.ExecutionRef()}
+	if status == "complete" {
+		next.Activity = "no_active_tasks"
+		if active > 0 {
+			next.Activity = "tasks_running"
+		}
+	}
+	if next != previous {
 		if _, err := tx.ExecContext(ctx, `UPDATE runtime_bindings SET health_json=json_set(health_json,
-			'$.task_metadata_status',?,'$.task_execution',json(?)) WHERE id=?`, status, string(JSON(next.Execution)), b.ID); err != nil {
+			'$.task_metadata_status',?,'$.task_execution',json(?),'$.managed_task_activity',?) WHERE id=?`, status, string(JSON(next.Execution)), next.Activity, b.ID); err != nil {
 			return err
 		}
 		if err := registry.AppendEvent(ctx, tx, "machine", b.MachineID, "", map[string]string{"task_metadata_status": status}, false); err != nil {
@@ -246,7 +254,7 @@ func (e *Engine) sampleNativeTasks(ctx context.Context, b registry.Binding) *tas
 	defer cancel()
 	hello, err := e.syncNativeTaskIndex(sample, b)
 	if err != nil {
-		_ = e.recordNativeTaskIndex(ctx, b, "unavailable", nil)
+		_ = e.recordNativeTaskIndex(ctx, b, "unavailable", nil, 0)
 		return nil
 	}
 	return hello

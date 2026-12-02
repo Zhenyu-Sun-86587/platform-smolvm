@@ -39,14 +39,15 @@ type machineView struct {
 	Network             *rt.LaunchNetwork           `json:"network,omitempty"`
 	Lifecycle           *registry.LifecycleSettings `json:"lifecycle_policy,omitempty"`
 	registry.Machine
-	Binding      *registry.Binding        `json:"binding,omitempty"`
-	RuntimeName  string                   `json:"runtime_name,omitempty"`
-	Resources    json.RawMessage          `json:"resources,omitempty"`
-	GuestStatus  string                   `json:"guest_management_status"`
-	TaskMetadata string                   `json:"task_metadata_status,omitempty"`
-	Blocked      []string                 `json:"blocked_reasons"`
-	Capabilities map[string]rt.Capability `json:"capabilities"`
-	managedSSH   managedSSHView
+	Binding       *registry.Binding        `json:"binding,omitempty"`
+	RuntimeName   string                   `json:"runtime_name,omitempty"`
+	Resources     json.RawMessage          `json:"resources,omitempty"`
+	RootDiskBytes uint64                   `json:"root_disk_bytes,omitempty"`
+	GuestStatus   string                   `json:"guest_management_status"`
+	TaskMetadata  string                   `json:"task_metadata_status,omitempty"`
+	Blocked       []string                 `json:"blocked_reasons"`
+	Capabilities  map[string]rt.Capability `json:"capabilities"`
+	managedSSH    managedSSHView
 }
 
 func (s *Server) viewMachine(ctx context.Context, m registry.Machine, refreshPolicy bool) (machineView, error) {
@@ -114,12 +115,19 @@ func (s *Server) viewMachine(ctx context.Context, m registry.Machine, refreshPol
 	for k, c := range rt.FullStateCapabilities(official) {
 		v.Capabilities[k] = c
 	}
+	var evidence struct {
+		machineHealth
+		RootDiskBytes uint64 `json:"root_disk_bytes"`
+		TaskActivity  string `json:"managed_task_activity"`
+	}
 	if m.CurrentBinding != nil {
 		b := m.CurrentBinding
 		if len(b.Health) > 0 {
-			if err := json.Unmarshal(b.Health, &v.Health); err != nil {
+			evidence.machineHealth = v.Health
+			if err := json.Unmarshal(b.Health, &evidence); err != nil {
 				return v, err
 			}
+			v.Health = evidence.machineHealth
 		}
 		v.PowerState = b.PowerState
 		if official {
@@ -170,6 +178,7 @@ func (s *Server) viewMachine(ctx context.Context, m registry.Machine, refreshPol
 		v.Availability = "unknown"
 		v.PowerState = registry.PowerUnknown
 		v.Health.VM = "unknown"
+		v.Health.NetworkIdentity = "unknown"
 		v.Blocked = append(v.Blocked, "observation_stale")
 	}
 	if b := m.CurrentBinding; b != nil && b.WorkerID != "" && b.WorkerID != registry.LocalWorkerID {
@@ -214,6 +223,20 @@ func (s *Server) viewMachine(ctx context.Context, m registry.Machine, refreshPol
 		}
 	}
 	v.projectReadiness()
+	if boot.BootMode == rt.BootSystem {
+		v.RootDiskBytes = evidence.RootDiskBytes
+		if err := s.projectSystemStorage(ctx, &v, t, boot); err != nil {
+			return v, err
+		}
+	}
+	if v.PowerState != registry.PowerUnknown && v.DeletedAt == nil && v.Binding != nil {
+		if v.PowerState == registry.PowerRunning && v.Health.Workload == "unknown" && v.TaskMetadata == "complete" && evidence.TaskActivity != "" {
+			v.Health.Workload = evidence.TaskActivity
+		}
+		if err := s.projectMachineHealth(ctx, &v, verifiedSSHKey, refreshPolicy); err != nil {
+			return v, err
+		}
+	}
 	v.managedSSH = s.managedSSHView(&v, boot.BootMode == rt.BootSystem && boot.ManagedSSH, verifiedSSHKey)
 	return v, nil
 }

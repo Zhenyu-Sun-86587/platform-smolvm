@@ -172,7 +172,7 @@ func (s *Server) guestCreate(w http.ResponseWriter, r *http.Request, peer auth.A
 	if err := s.prepareSystemCreate(r.Context(), &request, &accept, template.ImageDigest); err != nil {
 		return err
 	}
-	accept.ResolveCreateDefaults = s.createDefaults(request, boot, false, true, false)
+	accept.ResolveCreateDefaults = s.createDefaults(request, boot, "", true, false)
 	accept.AdmitGuest = s.guestOperationAdmission(peer, secret, caller, int64(profile.MemoryMiB))
 	return s.accept(w, r, auth.Principal{ID: caller.ID}, request, accept)
 }

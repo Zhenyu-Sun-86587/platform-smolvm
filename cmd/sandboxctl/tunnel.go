@@ -23,7 +23,6 @@ import (
 
 const tunnelProtocol = "sandbox.tunnel.v1"
 
-var safeMachineID = regexp.MustCompile(`^m_[A-Za-z0-9_-]+$`)
 var safeSSHUser = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 func (c *client) sshConfig() *cobra.Command {
@@ -40,8 +39,13 @@ func (c *client) sshConfig() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Host sandbox-%s\n  HostName %s\n  User %s\n  HostKeyAlias sandbox-%s\n  UserKnownHostsFile ~/.ssh/sandbox_known_hosts\n  ProxyCommand %s ssh-proxy --machine %s\n",
-			id, id, user, id, base, id)
+		host := "sandbox-" + id
+		name, _ := strings.CutPrefix(args[0], "name:")
+		if name != id && sshAliasLabel.MatchString(strings.ToLower(name)) {
+			host = strings.ToLower(name) + aliasSuffix + " " + host
+		}
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Host %s\n  HostName %s\n  User %s\n  HostKeyAlias sandbox-%s\n  UserKnownHostsFile ~/.ssh/sandbox_known_hosts\n  ProxyCommand %s ssh-proxy --machine %s\n",
+			host, id, user, id, base, id)
 		return err
 	})
 	cmd.Flags().StringVar(&user, "user", "root", "Guest SSH user")
@@ -75,10 +79,10 @@ func (c *client) sshHostKey() *cobra.Command {
 }
 
 type sshMachineDetails struct {
-	Name         string                          `json:"name"`
-	PowerState   string                          `json:"power_state"`
-	ID           string                          `json:"machine_id"`
-	Capabilities map[string]managedSSHCapability `json:"capabilities"`
+	Name         string          `json:"name"`
+	PowerState   string          `json:"power_state"`
+	ID           string          `json:"machine_id"`
+	Capabilities sshCapabilities `json:"capabilities"`
 	Binding      struct {
 		Identity struct {
 			Ready bool   `json:"ssh_ready"`
@@ -145,9 +149,13 @@ func (c *client) sshProxy() *cobra.Command {
 		if !managed && managedKey != "" {
 			return errors.New("--managed-key-file requires --managed")
 		}
-		return c.proxySSH(cmd, machineID, managed, managedKey)
+		id, err := c.machineID(cmd.Context(), machineID)
+		if err != nil {
+			return err
+		}
+		return c.proxySSH(cmd, id, managed, managedKey)
 	})
-	cmd.Flags().StringVar(&machineID, "machine", "", "Platform machine ID")
+	cmd.Flags().StringVar(&machineID, "machine", "", "Platform machine name or ID")
 	cmd.Flags().BoolVar(&managed, "managed", false, "Use the managed SSH tunnel for a System Guest")
 	cmd.Flags().StringVar(&managedKey, "managed-key-file", "", "Managed key path; defaults to the profile identity")
 	_ = cmd.Flags().MarkHidden("managed-key-file")

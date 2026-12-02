@@ -388,7 +388,7 @@ func (s *Server) validateCapturedSpecEnvironment(ctx context.Context, config *en
 }
 
 func (s *Server) machineSpecLifecycleDefaults(ctx context.Context) (rt.LifecyclePolicy, error) {
-	settings, err := s.settings(ctx)
+	settings, err := s.readSettings(ctx, s.DB.ReadDB())
 	if err != nil {
 		return rt.LifecyclePolicy{}, err
 	}

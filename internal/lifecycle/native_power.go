@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/runtime/workerclient"
 	"sandbox-platform/internal/tasks"
 )
 
@@ -46,6 +48,8 @@ func runningForkObservation(b registry.Binding, ref rt.ExecutionRef, inv rt.Nati
 	obs := nativeObservation(b, ref, registry.PowerRunning, profile)
 	obs.RuntimeIdentity = JSON(rt.Identity{BootID: JSON(vm.HostBootID), PID: JSON(vm.PID), StartTime: JSON(vm.PIDStartTime)})
 	obs.Native.ForkCapabilities, obs.Native.ForkStorage = evidence.Capabilities, evidence.Storage
+	rootBytes := inv.RootDiskBytes()
+	obs.Native.RootDiskBytes = &rootBytes
 	return obs
 }
 
@@ -163,6 +167,9 @@ func (e *Engine) observeNativePower(ctx context.Context, binding registry.Bindin
 	observation.Native.StopBarrier = &inventory.Inventory.StopBarrier
 	evidence := inventory.ForkEvidence()
 	observation.Native.ForkCapabilities, observation.Native.ForkStorage = evidence.Capabilities, evidence.Storage
+	rootBytes := inventory.RootDiskBytes()
+	observation.Native.RootDiskBytes = &rootBytes
+	observation.Native.NetworkIdentity = observedPrivateNetwork(ctx, adapter, binding, inventory)
 	at := time.Now()
 	observation.ObservedAt = &at
 	observation.FreshFor = time.Duration(e.Config.Lifecycle.StatusStale) * time.Second
@@ -174,6 +181,26 @@ func (e *Engine) observeNativePower(ctx context.Context, binding registry.Bindin
 		e.queueNativeSSH(ctx, binding, digest)
 	}
 	return true
+}
+
+func observedPrivateNetwork(ctx context.Context, adapter rt.Adapter, b registry.Binding, inventory rt.NativeInventory) string {
+	if inventory.Inventory.Devices == nil || inventory.Execution.ExecutionRef != b.ExecutionRef() {
+		return "unknown"
+	}
+	if !slices.ContainsFunc(inventory.Inventory.Devices, func(d rt.NativeDevice) bool { return d.VirtioType == 1 }) {
+		return "no_private_network"
+	}
+	worker := workerclient.ForAdapter(adapter, b.RuntimeBundleID)
+	if worker == nil {
+		return "unknown"
+	}
+	probe, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	attachment, err := worker.LookupAttachment(probe, WorkerExecution(b))
+	if err == nil && attachment.Lease.State == "attached" && attachment.Lease.Gate == "open" {
+		return "published"
+	}
+	return "unknown"
 }
 
 func (j *Job) nativePower(ctx context.Context, control rt.NativeControl) error {

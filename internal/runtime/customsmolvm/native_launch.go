@@ -60,19 +60,25 @@ func (a *Adapter) SystemLaunchCapabilities(ctx context.Context) (rt.SystemLaunch
 		return rt.SystemLaunchProfiles{Boot: unknown, Growth: unknown, KernelCow: unknown}, err
 	}
 	defer endpoint.CloseIdleConnections()
+	return launchProfiles(handshake), nil
+}
+
+func launchProfiles(handshake Handshake) rt.SystemLaunchProfiles {
+	unknown := rt.FullStateCapabilities(false)[rt.LiveComputeGrowthCapability]
 	boot := systemBootCapability(handshake)
 	growth := handshake.Capabilities[rt.LiveComputeGrowthCapability]
-	if !boot.Supported || growth.Status != "supported" || !growth.Supported || growth.ContractVersion != 1 || growth.VerifiedProfile != rt.LiveComputeGrowthProfile {
+	if growth.Status != "unsupported" && (!boot.Supported || growth.Status != "supported" || !growth.Supported ||
+		growth.ContractVersion != 1 || growth.VerifiedProfile != rt.LiveComputeGrowthProfile) {
 		growth = unknown
 	}
-	return rt.SystemLaunchProfiles{Boot: boot, Growth: growth, KernelCow: kernelCowLaunch(boot, handshake.Capabilities[rt.KernelCowLaunchCapability])}, nil
+	return rt.SystemLaunchProfiles{Boot: boot, Growth: growth, KernelCow: kernelCowLaunch(boot, handshake.Capabilities[rt.KernelCowLaunchCapability])}
 }
 
 func kernelCowLaunch(boot, cow rt.Capability) rt.Capability {
 	if boot.Supported && cow.Status == "supported" && cow.Supported && cow.ContractVersion == 1 && cow.VerifiedProfile == rt.KernelCowProfile {
 		return cow
 	}
-	if cow.Status == "unsupported" && !cow.Supported && cow.ReasonCode != "" {
+	if cow.Status == "unsupported" && !cow.Supported {
 		return cow
 	}
 	return rt.Capability{Status: "unknown", ReasonCode: "KERNEL_COW_PROFILE_UNVERIFIED"}

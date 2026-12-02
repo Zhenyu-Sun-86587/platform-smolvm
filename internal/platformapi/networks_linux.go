@@ -89,30 +89,34 @@ func (s *Server) networkRoutes() {
 		if machine.DeletedAt != nil || spec.Network == nil {
 			return registry.ErrNotFound
 		}
-		endpoint := privateEndpoint{NetworkID: spec.Network.NetworkID, Mode: spec.Network.Mode, State: "unavailable"}
-		if binding := machine.CurrentBinding; binding != nil {
-			adapter, err := s.ForBinding(*binding)
-			if worker := workerclient.ForAdapter(adapter, binding.RuntimeBundleID); err == nil && worker != nil {
-				attachment, err := workerServiceAttachment(ctx, worker, *binding)
-				if err == nil && (attachment.NetworkID == "" || attachment.NetworkID == spec.Network.NetworkID) && attachment.Lease.Attachment.Mode == endpoint.Mode {
-					lease := attachment.Lease
-					endpoint.State = "published"
-					endpoint.ID = lease.Attachment.ID
-					endpoint.PrivateIPv4 = lease.Attachment.Address.String()
-					endpoint.GuestIPv4 = lease.Attachment.GuestAddress.String()
-					endpoint.DNSName = attachment.DNSName
-				}
-			}
-			if endpoint.State == "unavailable" && binding.PowerState == registry.PowerHibernated {
-				if saved, err := s.packetWakeEndpoint(ctx, id); err == nil && saved.endpoint.NetworkID == endpoint.NetworkID {
-					endpoint.State = "reserved"
-					endpoint.ID = saved.endpoint.AttachmentID
-					endpoint.PrivateIPv4 = saved.endpoint.PrivateIPv4
-					endpoint.GuestIPv4 = saved.endpoint.GuestIPv4
-					endpoint.DNSName = saved.endpoint.DNSName
-				}
+		return write(w, http.StatusOK, s.machinePrivateEndpoint(ctx, machine, *spec.Network))
+	})
+}
+
+func (s *Server) machinePrivateEndpoint(ctx context.Context, machine registry.Machine, network rt.LaunchNetwork) privateEndpoint {
+	endpoint := privateEndpoint{NetworkID: network.NetworkID, Mode: network.Mode, State: "unavailable"}
+	if binding := machine.CurrentBinding; binding != nil {
+		adapter, err := s.ForBinding(*binding)
+		if worker := workerclient.ForAdapter(adapter, binding.RuntimeBundleID); err == nil && worker != nil {
+			attachment, err := workerServiceAttachment(ctx, worker, *binding)
+			if err == nil && (attachment.NetworkID == "" || attachment.NetworkID == network.NetworkID) && attachment.Lease.Attachment.Mode == endpoint.Mode {
+				lease := attachment.Lease
+				endpoint.State = "published"
+				endpoint.ID = lease.Attachment.ID
+				endpoint.PrivateIPv4 = lease.Attachment.Address.String()
+				endpoint.GuestIPv4 = lease.Attachment.GuestAddress.String()
+				endpoint.DNSName = attachment.DNSName
 			}
 		}
-		return write(w, http.StatusOK, endpoint)
-	})
+		if endpoint.State == "unavailable" && binding.PowerState == registry.PowerHibernated {
+			if saved, err := s.packetWakeEndpoint(ctx, machine.ID); err == nil && saved.endpoint.NetworkID == endpoint.NetworkID {
+				endpoint.State = "reserved"
+				endpoint.ID = saved.endpoint.AttachmentID
+				endpoint.PrivateIPv4 = saved.endpoint.PrivateIPv4
+				endpoint.GuestIPv4 = saved.endpoint.GuestIPv4
+				endpoint.DNSName = saved.endpoint.DNSName
+			}
+		}
+	}
+	return endpoint
 }

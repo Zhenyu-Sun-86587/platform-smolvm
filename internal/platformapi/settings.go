@@ -32,14 +32,42 @@ type settings struct {
 }
 
 func (s *Server) settings(ctx context.Context) (settings, error) {
-	return s.readSettings(ctx, s.DB.ReadDB())
+	v, err := s.readSettings(ctx, s.DB.ReadDB())
+	if err != nil || v.BootMode != "" {
+		return v, err
+	}
+	var system, oci, systemRuntime bool
+	err = s.DB.ReadDB().QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM templates WHERE json_extract(spec_json,'$.boot_mode')='system'),
+		EXISTS(SELECT 1 FROM templates WHERE COALESCE(NULLIF(json_extract(spec_json,'$.boot_mode'),''),'oci')='oci'),
+		EXISTS(SELECT 1 FROM runtime_instances i JOIN runtime_bundles b ON b.id=i.runtime_bundle_id
+			JOIN json_each(b.manifest_json,'$.guest.boot_profiles') p
+			WHERE i.status='registered' AND p.value=?)`, rt.SystemBootProfile).Scan(&system, &oci, &systemRuntime)
+	if err != nil {
+		return v, err
+	}
+	if system && !oci {
+		v.BootMode = rt.BootSystem
+		return v, nil
+	}
+	v.BootMode = rt.BootOCI
+	if system || systemRuntime {
+		status, err := s.runtimeStatus(ctx)
+		if err != nil {
+			return v, err
+		}
+		if !status.OfficialReady && status.Capabilities[rt.SystemBootCapability].Supported {
+			v.BootMode = rt.BootSystem
+		}
+	}
+	return v, nil
 }
 
 func (s *Server) readSettings(ctx context.Context, db interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }) (settings, error) {
 	var raw string
-	v := settings{Revision: 1, IdleSeconds: s.Config.Lifecycle.IdleSeconds, BootMode: rt.BootOCI}
+	v := settings{Revision: 1, IdleSeconds: s.Config.Lifecycle.IdleSeconds}
 	err := db.QueryRowContext(ctx, "SELECT settings_json FROM meta WHERE id=1").Scan(&raw)
 	if err != nil {
 		return v, err
@@ -115,6 +143,14 @@ func (s *Server) settingsRoutes() {
 		if err != nil {
 			return err
 		}
+		var implicitBoot rt.BootMode
+		if body.BootMode == nil {
+			current, err := s.settings(r.Context())
+			if err != nil {
+				return err
+			}
+			implicitBoot = current.BootMode
+		}
 		return s.mutate(w, r, p, body, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 			v, err := s.readSettings(ctx, tx)
 			if err != nil {
@@ -165,6 +201,10 @@ func (s *Server) settingsRoutes() {
 			n, err := res.RowsAffected()
 			if err != nil || n != 1 {
 				return registry.MutationResult{}, registry.ErrRevision
+			}
+			if v.BootMode == "" {
+				v.BootMode = implicitBoot
+				raw = lifecycle.JSON(v)
 			}
 			return registry.MutationResult{Response: raw}, registry.AppendEvent(ctx, tx, "maintenance", "", "", v, true)
 		})

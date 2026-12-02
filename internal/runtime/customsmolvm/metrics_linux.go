@@ -35,7 +35,7 @@ func newMachineMetrics(name string) rt.Metrics {
 			"vcpus":        unavailableMetric("Guest vCPU count is not sampled by the VMM scope"),
 			"rss_mb":       unavailableMetric("VMM process RSS is not sampled by this collector"),
 			"disk_used_mb": unavailableMetric("Guest disk usage is not sampled by the VMM scope"),
-			"disk_gb":      unavailableMetric("Guest disk capacity is not sampled by the VMM scope"),
+			"disk_gb":      unavailableMetric("No managed root disk capacity in whole GiB was observed"),
 			"egress_bytes": unavailableMetric("Guest network egress is not sampled by the VMM scope"),
 			"pressure":     unavailableMetric("VMM scope pressure is not sampled by this collector"),
 		},
@@ -83,7 +83,17 @@ func (a *Adapter) MachineMetrics(ctx context.Context, name string, ref rt.Execut
 	default:
 		return machineMetricsUnavailable(sample, "EXECUTION_NOT_SAMPLEABLE", "Worker has not confirmed a running or standby execution"), nil
 	}
+	if size := inventory.RootDiskBytes(); size > 0 && size%(1<<30) == 0 {
+		gib := size >> 30
+		sample.DiskGB = &gib
+		at := time.Now().UTC()
+		sample.Availability, sample.ObservedAt, sample.At = "partial", &at, at.Format(time.RFC3339Nano)
+		delete(sample.Issues, "disk_gb")
+	}
 	if err := observeMachineScope(&sample, "/proc", "/sys/fs/cgroup", a.route.InstanceID, name, inventory); err != nil {
+		if sample.DiskGB != nil {
+			sample.Source = "worker"
+		}
 		return machineMetricsUnavailable(sample, "CGROUP_SCOPE_UNAVAILABLE", "the VMM cgroup and its process identity could not be verified"), nil
 	}
 	return sample, nil

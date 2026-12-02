@@ -25,16 +25,13 @@ type machineSpecExpectation struct {
 	Hash     string `json:"expected_hash,omitempty"`
 }
 
-func (c *client) machineSpecExpectation(cmd *cobra.Command, reference, hash string, required bool) (machineSpecExpectation, error) {
+func (c *client) machineSpecExpectation(cmd *cobra.Command, hash string, required bool) (machineSpecExpectation, error) {
 	guard := machineSpecExpectation{Hash: hash}
 	if cmd.Flags().Changed("revision") {
 		if c.revision < 0 {
 			return guard, errors.New("--revision must be nonnegative")
 		}
 		guard.Revision = &c.revision
-	}
-	if (guard.Revision != nil || guard.Hash != "") && strings.HasPrefix(reference, "name:") {
-		return guard, errors.New("use the original machine ID when supplying Spec revision or hash")
 	}
 	if required && guard.Revision == nil && guard.Hash == "" {
 		return guard, errors.New("supply --revision or --expected-hash from the Spec you reviewed")
@@ -150,14 +147,15 @@ func (c *client) machineSpecCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			guard, err := c.machineSpecExpectation(cmd, args[0], hash, !dryRun)
+			guard, err := c.machineSpecExpectation(cmd, hash, !dryRun)
 			if err != nil {
 				return err
 			}
-			path, err := c.machinePath(cmd.Context(), args[0], "/spec")
+			id, err := c.resolveMachineID(cmd.Context(), args[0], guard.Revision != nil || guard.Hash != "")
 			if err != nil {
 				return err
 			}
+			path := res("machines", id) + "/spec"
 			request := struct {
 				machineSpecExpectation
 				Patch json.RawMessage `json:"patch"`
@@ -227,7 +225,7 @@ func (c *client) machineLabelsCommand() *cobra.Command {
 	change := func(use, short, field string, args cobra.PositionalArgs) *cobra.Command {
 		var hash string
 		cmd := sub(use, short, args, func(cmd *cobra.Command, args []string) error {
-			guard, err := c.machineSpecExpectation(cmd, args[0], hash, true)
+			guard, err := c.machineSpecExpectation(cmd, hash, true)
 			if err != nil {
 				return err
 			}
@@ -238,7 +236,7 @@ func (c *client) machineLabelsCommand() *cobra.Command {
 					return err
 				}
 			}
-			path, err := c.machinePath(cmd.Context(), args[0], "/labels")
+			id, err := c.resolveMachineID(cmd.Context(), args[0], true)
 			if err != nil {
 				return err
 			}
@@ -249,7 +247,7 @@ func (c *client) machineLabelsCommand() *cobra.Command {
 			if guard.Hash != "" {
 				request["expected_hash"] = guard.Hash
 			}
-			return c.mutation(cmd, http.MethodPatch, path, request, 0)
+			return c.mutation(cmd, http.MethodPatch, res("machines", id)+"/labels", request, 0)
 		})
 		cmd.Flags().StringVar(&hash, "expected-hash", "", "Hash of the Spec you reviewed")
 		return cmd

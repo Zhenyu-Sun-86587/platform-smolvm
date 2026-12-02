@@ -114,7 +114,7 @@ type workerView struct {
 	EnrollmentGeneration int64                      `json:"enrollment_generation,omitempty"`
 	EnrollmentStatus     string                     `json:"enrollment_status,omitempty"`
 	Maintenance          registry.WorkerMaintenance `json:"maintenance"`
-	Sample               *placement.Sample          `json:"sample,omitempty"`
+	Sample               any                        `json:"sample,omitempty"`
 	SampledAt            *time.Time                 `json:"sampled_at,omitempty"`
 	Fresh                bool                       `json:"fresh_budget"`
 }
@@ -131,15 +131,26 @@ func (s *Server) workerView(ctx context.Context, w registry.Worker) (workerView,
 		return v, err
 	}
 	sample, at, err := s.DB.GetWorkerSample(ctx, w.ID)
-	if errors.Is(err, registry.ErrNotFound) {
-		return v, nil
+	if err != nil && !errors.Is(err, registry.ErrNotFound) {
+		return v, err
 	}
 	if err == nil {
 		v.Sample = &sample
 		v.SampledAt = &at
 		v.Fresh = w.ObservedStatus == "ready" && time.Since(at) >= 0 && time.Since(at) <= placement.DefaultSampleAge
 	}
-	return v, err
+	if !v.Fresh && w.ID == rt.LocalWorkerID && v.EnrollmentStatus == "" && w.DesiredMode != "decommissioned" && w.ObservedStatus != "identity_conflict" {
+		s.observeLocalWorker(ctx, &v)
+	}
+	return v, ctx.Err()
+}
+
+func (s *Server) getWorkerView(ctx context.Context, id string) (workerView, error) {
+	worker, err := s.DB.GetWorker(ctx, id)
+	if err != nil {
+		return workerView{}, err
+	}
+	return s.workerView(ctx, worker)
 }
 
 func (s *Server) workerRoutes() {
@@ -166,11 +177,7 @@ func (s *Server) workerRoutes() {
 		if err := p.Authorize(auth.ActionRead, ""); err != nil {
 			return err
 		}
-		worker, err := s.DB.GetWorker(r.Context(), r.PathValue("worker"))
-		if err != nil {
-			return err
-		}
-		v, err := s.workerView(r.Context(), worker)
+		v, err := s.getWorkerView(r.Context(), r.PathValue("worker"))
 		if err != nil {
 			return err
 		}

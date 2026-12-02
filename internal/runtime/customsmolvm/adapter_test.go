@@ -2,10 +2,13 @@ package customsmolvm
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -81,5 +84,40 @@ func TestAdapterRequiresExactInstanceOnTheObservationConnection(t *testing.T) {
 				t.Fatalf("create bypassed native admission: %v", err)
 			}
 		})
+	}
+}
+
+func TestReportedCapabilitiesUseMeasuredContracts(t *testing.T) {
+	unsigned := `{"contracts":{"state_reader_id":"reader"},"guest":{"boot_profiles":["system-debian-v1"]},"platform":"linux-x86_64","schema":"RuntimeBundle/1"}`
+	bundle := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(unsigned)))
+	manifest := filepath.Join(t.TempDir(), "bundle.json")
+	if err := os.WriteFile(manifest, []byte(`{"bundle_digest":"`+bundle+`",`+unsigned[1:]), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := &Adapter{route: Route{Bundle: bundle, Reader: "reader", Manifest: manifest}, scopedRelease: true, measuredSystemRestore: true}
+	qualified := func(profile string) rt.Capability {
+		return rt.Capability{Status: "supported", Supported: true, ContractVersion: 1, VerifiedProfile: profile}
+	}
+	h := Handshake{Capabilities: map[string]rt.Capability{
+		rt.SystemBootCapability:  qualified(rt.SystemBootProfile),
+		"state.independent_fork": qualified(rt.NativeForkProfile), "state.restore": qualified("managed-block-v1"),
+		"network.native_reidentity":    {Status: "unknown", ReasonCode: "UNMEASURED"},
+		rt.LiveComputeGrowthCapability: {Status: "unsupported", ReasonCode: "NO_HOTPLUG"},
+	}}
+	caps := a.reportedCapabilities(h)
+	if !caps["state.live_fork"].Supported || !caps["boot.system_state_restore"].Supported ||
+		caps["state.clone_ready"].Status != "unsupported" || caps["lifecycle.stop"].Status != "unsupported" ||
+		caps["network.native_reidentity"].ReasonCode != "UNMEASURED" || caps[rt.LiveComputeGrowthCapability].ReasonCode != "NO_HOTPLUG" {
+		t.Fatalf("unexpected System capabilities: %+v", caps)
+	}
+	a.measuredSystemRestore = false
+	delete(h.Capabilities, "network.native_reidentity")
+	unmeasured := a.reportedCapabilities(h)
+	if unmeasured["boot.system_state_restore"].Supported || unmeasured["network.native_reidentity"].Status != "unknown" {
+		t.Fatalf("inferred unmeasured restore or network support: %+v", unmeasured)
+	}
+	h.Capabilities["state.live_fork"] = rt.Capability{Status: "unsupported", ReasonCode: "RUNTIME_BLOCKED"}
+	if cap := a.reportedCapabilities(h)["state.live_fork"]; cap.ReasonCode != "RUNTIME_BLOCKED" {
+		t.Fatalf("explicit negative observation lost: %+v", cap)
 	}
 }

@@ -39,6 +39,9 @@ func (s *Server) machineSnapshot(r *http.Request, p auth.Principal, until string
 	if err != nil {
 		return nil, false, err
 	}
+	if until == "" && r.URL.Query().Get("view") == "identity" {
+		return registry.MachineIdentity{ID: m.ID, Name: m.Name}, true, nil
+	}
 	if until == "" && r.URL.Query().Get("view") == "ssh" {
 		v, err := s.sshMachineView(ctx, m, p)
 		return v, true, err
