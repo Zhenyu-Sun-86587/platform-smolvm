@@ -31,8 +31,10 @@ const access = [
   { page: "domains", name: "Domains", icon: Globe2, keywords: "DNS HTTPS certificates" },
 ]
 const platform = [
-  { page: "settings", name: "Settings", icon: Settings2 },
+  { page: "templates", name: "Templates", icon: PanelsTopLeft, keywords: "images warm pool", liveOnly: true },
+  { page: "backups", name: "Backups", icon: HardDrive, keywords: "backup policies disaster recovery", liveOnly: true },
   { page: "operations", name: "Operations", icon: Activity, keywords: "operation progress", liveOnly: true },
+  { page: "settings", name: "Settings", icon: Settings2 },
 ]
 type NavigationItem = (typeof workspace | typeof access | typeof platform)[number]
 const groups = [
@@ -42,8 +44,6 @@ const groups = [
 ]
 const additional = [
   { page: "diagnostics", name: "Runtime diagnostics", icon: Activity },
-  { page: "templates", name: "Templates", icon: PanelsTopLeft },
-  { page: "backups", name: "Backups", icon: HardDrive },
 ]
 const all = [...workspace, ...access, ...platform, ...additional]
 const inSidebar = (item: NavigationItem) => !(fixtureScene && "liveOnly" in item && item.liveOnly)
@@ -101,7 +101,7 @@ export function Shell({ page, machines, runtime, ready, username, signOut, revis
   const snapshots = useCollection<Snapshot>(searchOpen ? "snapshots" : "", revision)
   const selected = all.find(item => item.page === page)
   const title = selected ? itemName(selected) : "Workspace"
-  const navActive = ["diagnostics", "templates", "backups"].includes(page) ? "settings" : page
+  const navActive = page === "diagnostics" || (fixtureScene && ["templates", "backups"].includes(page)) ? "settings" : page
   const apple = /Mac|iPhone|iPad/.test(navigator.platform)
   const shortcut = apple ? "⌘ B" : "Ctrl B"
 

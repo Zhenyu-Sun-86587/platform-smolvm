@@ -90,7 +90,7 @@ function fixtureMachine(id: string, state: PowerState, name = names[id] ?? "exam
   const resources = { cpu_count: id === cedar ? 2 : 1, memory_mib: 4096, storage_gib: 32 }
   const guest = state === "running" && !guestUnavailable ? "ready" : "unavailable"
   return {
-    machine_id: id, name, revision: 1, binding_generation: 1,
+    machine_id: id, name, revision: 1, binding_generation: 1, ready: guest === "ready",
     boot_mode: "system", desktop_profile: "software-vnc-v1", template_id: fixtureTemplate.template_id,
     runtime_instance_id: network.runtime_instance_id, power_state: state, observed_state: state,
     desired_power: state, availability: state === "running" ? "available" : "unavailable",

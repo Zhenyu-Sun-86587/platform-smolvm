@@ -1,14 +1,30 @@
 import { useState } from "react"
-import type { Machine, MigrationStatus, Operation, Worker } from "../../../../sdk/typescript/src/index"
+import type { Machine, MigrationMilestones, MigrationPrecopySummary, MigrationStatus, Operation, Worker } from "../../../../sdk/typescript/src/index"
 import { machine as machinePath, terminalStates } from "../../../../sdk/typescript/src/index"
 import type { EnvironmentRevision } from "../../../../sdk/typescript/src/environment"
 import { useCollection } from "../../api"
-import { bundleBound, Callout, Details, label, machinePowerState, Section, segment, str, useRemote } from "../../common"
+import { bundleBound, Callout, Details, label, machinePowerState, Section, segment, State, str, useRemote } from "../../common"
 import { Button } from "../../daytona/button"
 import type { Actions } from "../../main"
 import { operationHref, operationOutcome, useOperation } from "../operations/OperationResults"
 
 type Props = { machine: Machine; actions: Actions; revision: number }
+
+const milestoneSteps: { key: keyof MigrationMilestones; title: string; group: "service" | "cleanup" }[] = [
+  { key: "activated", title: "Activated", group: "service" },
+  { key: "guest_ready", title: "Guest ready", group: "service" },
+  { key: "network_ready", title: "Network ready", group: "service" },
+  { key: "cleanup_pending", title: "Cleanup pending", group: "cleanup" },
+  { key: "completed", title: "Completed", group: "cleanup" },
+]
+
+function formatBytes(bytes?: number) {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes)) return "—"
+  if (bytes >= 2 ** 30) return `${(bytes / 2 ** 30).toFixed(2)} GiB`
+  if (bytes >= 2 ** 20) return `${(bytes / 2 ** 20).toFixed(1)} MiB`
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`
+  return `${bytes} B`
+}
 
 export function MachineMigration({ machine, actions, revision }: Props) {
   const [submitted, setSubmitted] = useState<{ machineId: string; operationId: string }>()
@@ -36,16 +52,16 @@ export function MachineMigration({ machine, actions, revision }: Props) {
     if (!targets?.length || blocked) return
     actions.dialog({
       title: "Migrate machine",
-      description: "Cold migration starts the machine on the target Worker. A held live migration pauses the source before transferring its running state. Existing sessions may need to reconnect.",
+      description: "Live migration pre-copies active RAM before briefly pausing the source (~200 ms). Cold migration starts a fresh execution on the target Worker.",
       submit: "Start migration",
       fields: [
         { name: "target", label: "Target Worker", value: targets[0].worker_id, required: true,
           options: targets.map(worker => ({ value: worker.worker_id, label: worker.name && worker.name !== worker.worker_id ? worker.name + " · " + worker.worker_id : worker.worker_id })) },
-        { name: "mode", label: "Migration mode", value: "cold", options: [
-          { value: "cold", label: "Cold · start on the target" },
-          { value: "live", label: "Held live · resume running state", disabled: !live },
-        ], note: live ? "The Workers verify the target, runtime, and network compatibility before pausing the source." :
-          "Held live migration requires a running source with Live Compute Growth disabled." },
+        { name: "mode", label: "Migration mode", value: live ? "live" : "cold", options: [
+          { value: "live", label: "Live · pre-copy RAM & brief cutover", disabled: !live },
+          { value: "cold", label: "Cold · start fresh on target" },
+        ], note: live ? "The Workers verify target compatibility and stream dirty RAM pages before cutover." :
+          "Live migration requires a running source with Live Compute Growth disabled." },
       ],
       act: async form => {
         const item = await actions.mutate(root, {
@@ -92,6 +108,74 @@ function MigrationJournal({ item, revision }: { item: Operation; revision: numbe
   return <MigrationJournalDetails {...journal} />
 }
 
+function MigrationMilestonesPanel({ data }: { data: MigrationJournalStatus }) {
+  const milestones = data.milestones
+  const hasAnyMilestone = Boolean(milestones && Object.values(milestones).some(v => typeof v === "number" && v > 0))
+  if (!hasAnyMilestone && !data.target_available) return null
+  const baseTs = milestones?.owner_committed || milestones?.activated || 0
+  return <div className="stack" style={{ marginTop: 12 }}>
+    <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
+      <strong>Migration milestones</strong>
+      {data.target_available ? (
+        <span className="state good"><i aria-hidden="true" />
+          Target live{typeof data.target_available_ms === "number" ? ` (${data.target_available_ms} ms)` : ""}
+        </span>
+      ) : data.phase !== "aborted" && (
+        <span className="state pending"><i aria-hidden="true" />Switching to target…</span>
+      )}
+      {typeof data.cleanup_completed_ms === "number" ? (
+        <span className="state neutral"><i aria-hidden="true" />Source cleanup done ({data.cleanup_completed_ms} ms)</span>
+      ) : data.target_available && data.phase !== "completed" && (
+        <span className="state info"><i aria-hidden="true" />Background source cleanup running</span>
+      )}
+    </div>
+    <div className="rows" aria-label="Migration milestone stages">
+      {milestoneSteps.map(step => {
+        const ts = milestones?.[step.key]
+        const reached = Boolean(ts && ts > 0)
+        const delta = reached && baseTs > 0 && ts! >= baseTs ? `+${ts! - baseTs} ms` : undefined
+        return <div className="row" key={step.key}>
+          <State value={reached ? "ready" : "pending"} />
+          <strong>{step.title}</strong>
+          <span className="subtle">{step.group === "service" ? "Service availability" : "Background cleanup"}</span>
+          {delta && <code>{delta}</code>}
+        </div>
+      })}
+    </div>
+    {data.cleanup_error && <div className="callout" role="alert">
+      <strong>Source cleanup warning ({data.cleanup_error.code})</strong>
+      <span>{data.cleanup_error.message}</span>
+    </div>}
+  </div>
+}
+
+function MigrationPrecopyPanel({ precopy }: { precopy: MigrationPrecopySummary }) {
+  const rounds = precopy.rounds ?? []
+  return <details className="disclosure" style={{ marginTop: 12 }} open={rounds.length > 0}>
+    <summary>
+      RAM pre-copy · {precopy.completed ? label(precopy.stop_reason ?? "converged") : label(precopy.stop_reason ?? "incomplete")}
+      {rounds.length > 0 && ` (${rounds.length} ${rounds.length === 1 ? "round" : "rounds"}, ${formatBytes(precopy.total_wire_bytes)})`}
+    </summary>
+    <Details value={{
+      status: precopy.completed ? "Completed" : "Fallback / Incomplete",
+      stop_reason: precopy.stop_reason ? label(precopy.stop_reason) : undefined,
+      ...(precopy.fallback_reason ? { fallback_reason: precopy.fallback_reason } : {}),
+      rounds: rounds.length,
+      wire_transferred: formatBytes(precopy.total_wire_bytes),
+      precopy_duration: typeof precopy.total_ms === "number" ? `${precopy.total_ms} ms` : undefined,
+    }} />
+    {rounds.length > 0 && <div className="rows" style={{ marginTop: 8 }}>
+      {rounds.map(round => <div className="row" key={round.round}>
+        <strong>Round {round.round}</strong>
+        {typeof round.dirty_pages === "number" && <span>{round.dirty_pages.toLocaleString()} dirty pages</span>}
+        {typeof round.wire_chunks === "number" && <span>{round.wire_chunks} chunks</span>}
+        <span>{formatBytes(round.wire_bytes)}</span>
+        {typeof round.round_ms === "number" && <code>{round.round_ms} ms</code>}
+      </div>)}
+    </div>}
+  </details>
+}
+
 export function MigrationJournalDetails({ data, error }: { data?: MigrationJournalStatus; error?: unknown }) {
   const scope = data?.phase === "aborted" ? "Migration aborted"
     : data && ["preparing", "inspect_source"].includes(data.phase) ? "Awaiting Worker verification"
@@ -115,6 +199,8 @@ export function MigrationJournalDetails({ data, error }: { data?: MigrationJourn
           data.phase === "aborted" ? "Unmeasured" : data.mode === "cold" ? "Unmeasured. The target starts a new execution." :
           "Awaiting a measured source pause",
       }} />
+      <MigrationMilestonesPanel data={data} />
+      {data.precopy?.attempted && <MigrationPrecopyPanel precopy={data.precopy} />}
       {data.boot_environment && <Details value={{
         applied_target_boot_environment_revision: data.boot_environment.revision,
         target_boot_execution: data.boot_environment.execution,

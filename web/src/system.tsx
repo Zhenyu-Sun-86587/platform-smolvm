@@ -10,7 +10,7 @@ import styles from "./features/settings/settings.module.css"
 import catalog from "./features/catalog/catalog.module.css"
 import { terminalStates } from "../../sdk/typescript/src/index"
 import type { BucketStorageStatus } from "../../sdk/typescript/src/machine-storage"
-import type { BackupPolicy, BackupRun, LifecyclePolicy, Machine, NetworkDefaults, Operation, Page, PolicyApplication, PrivateNetwork, RuntimeProfile, SystemMetrics, Worker } from "../../sdk/typescript/src/index"
+import type { BackupPolicy, BackupRun, LifecyclePolicy, Machine, NetworkDefaults, Operation, Page, PolicyApplication, PrivateNetwork, RuntimeProfile, SystemMetrics, WarmPoolStatus, Worker } from "../../sdk/typescript/src/index"
 import { policyFields, policyInput } from "./lifecycle-policy"
 import { operation } from "../../sdk/typescript/src/index"
 import { api, Callout, Details, label, networkModes, num, Records, Section, segment, State, str, time, useRemote } from "./common"
@@ -43,37 +43,84 @@ export function System({ tab, ...props }: Props) {
       {settingsSections.map(([key, title]) => <a key={key} aria-current={tab === key ? "page" : undefined} href={"#/" + key}>{title}</a>)}
     </nav>}
     {tab === "operations" ? <Operations {...props} /> : tab === "templates" ? <Templates {...props} />
-      : tab === "diagnostics" ? <Diagnostics revision={props.revision} /> : tab === "backups" ? <Backups {...props} /> : <Settings {...props} />}
+      : tab === "diagnostics" ? <Diagnostics actions={props.actions} revision={props.revision} /> : tab === "backups" ? <Backups {...props} /> : <Settings {...props} />}
   </>
+}
+
+function oversubRatio(capacity: number, physical?: number) {
+  if (!physical || physical <= 0 || capacity <= physical) return ""
+  return ` (${(capacity / physical).toFixed(1)}× oversub)`
+}
+
+function pressureTone(level?: string) {
+  if (!level || level === "normal" || level === "none" || level === "ok") return "good"
+  if (level.includes("critical") || level.includes("evict")) return "bad"
+  return "pending"
 }
 
 function Workers({ actions, revision }: Pick<Props, "actions" | "revision">) {
   const workers = useCollection<Worker>("workers", revision)
-  return <Section title="Workers">
+  return <Section title="Workers & pressure">
     <Callout error={workers.error} />
-    <div className="rows">{workers.items?.map(worker => <div key={worker.worker_id} className="row">
-      <strong>{worker.name}</strong><code>{worker.worker_id}</code>
-      <span>{label(worker.observed_status)}</span><span>{label(worker.maintenance.phase)}</span>
-      <span>{worker.fresh_budget ? "Fresh budget" : "No fresh budget"}</span>
-      {worker.sample && <details className="disclosure">
-        <summary>Worker allocation</summary>
-        <dl>
-          <dt>vCPU</dt><dd>{worker.sample.budget.allocated.vcpus} / {worker.sample.budget.capacity.vcpus}</dd>
-          <dt>Memory</dt><dd>{worker.sample.budget.allocated.memory_mib} / {worker.sample.budget.capacity.memory_mib} MiB</dd>
-          <dt>Storage</dt><dd>{(worker.sample.budget.allocated.storage_bytes / 2**30).toFixed(1)} / {(worker.sample.budget.capacity.storage_bytes / 2**30).toFixed(1)} GiB</dd>
-          <dt>Sample</dt><dd>{worker.sampled_at}</dd>
-        </dl>
-      </details>}
-      <span>{worker.maintenance.coverage === "known_only" ? "Inventory covers known objects" : label(worker.maintenance.coverage)}</span>
-      {!!worker.maintenance.blockers?.length && <span>{worker.maintenance.blockers.map(label).join(", ")}</span>}
-      {worker.worker_id === "local-worker" ? <span>In-process runtime</span> : <Button variant="secondary" onClick={() => actions.dialog({
-        title: "Worker maintenance", submit: "Apply", fields: [
-          {name: "mode", label: "Desired mode", value: worker.desired_mode, options: ["active", "cordoned", "draining"].map(value => ({value, label: label(value)}))},
-          {name: "reason", label: "Reason", required: true},
-        ], act: form => actions.mutate("workers/" + segment(worker.worker_id) + "/maintenance",
-          {mode: str(form, "mode"), reason: str(form, "reason")}, {method:"PATCH", revision:worker.revision}),
-      })}>Change mode</Button>}
-    </div>)}</div>
+    {workers.items?.length === 0 && <p className="empty">No Workers registered.</p>}
+    <div className="rows">{workers.items?.map(worker => {
+      const budget = worker.sample?.budget
+      const phys = budget?.physical
+      const bp = budget?.pressure
+      const sp = worker.sample?.pressure
+      const level = bp?.level || (sp?.memory_stalled || sp?.disk_stalled ? "stalled" : "normal")
+      return <div key={worker.worker_id} className="service-row">
+        <div className="row">
+          <strong>{worker.name}</strong><code>{worker.worker_id}</code>
+          <State value={worker.observed_status} />
+          <span className={`state ${pressureTone(level)}`} title="Host pressure level"><i aria-hidden="true" />Pressure: {label(level)}</span>
+          <span>{label(worker.maintenance.phase)}</span>
+          <span>{worker.fresh_budget ? "Fresh budget" : "No fresh budget"}</span>
+          {budget?.memory_oversubscribed && <span className="state info"><i aria-hidden="true" />Memory oversubscribed</span>}
+          {worker.worker_id === "local-worker" ? <span>In-process runtime</span> : <Button variant="secondary" onClick={() => actions.dialog({
+            title: "Worker maintenance", submit: "Apply", fields: [
+              {name: "mode", label: "Desired mode", value: worker.desired_mode, options: ["active", "cordoned", "draining"].map(value => ({value, label: label(value)}))},
+              {name: "reason", label: "Reason", required: true},
+            ], act: form => actions.mutate("workers/" + segment(worker.worker_id) + "/maintenance",
+              {mode: str(form, "mode"), reason: str(form, "reason")}, {method:"PATCH", revision:worker.revision}),
+          })}>Change mode</Button>}
+        </div>
+        {budget && <details className="disclosure" open>
+          <summary>Capacity, oversubscription & host pressure</summary>
+          <dl className="details">
+            <div><dt>vCPU (alloc / logical{phys ? " / phys" : ""})</dt><dd>
+              {budget.allocated.vcpus} / {budget.capacity.vcpus}{phys ? ` / ${phys.vcpus} phys${oversubRatio(budget.capacity.vcpus, phys.vcpus)}` : ""}
+            </dd></div>
+            <div><dt>Memory (alloc / logical{phys ? " / phys" : ""})</dt><dd>
+              {budget.allocated.memory_mib} / {budget.capacity.memory_mib} MiB{phys ? ` / ${phys.memory_mib} MiB phys${oversubRatio(budget.capacity.memory_mib, phys.memory_mib)}` : ""}
+            </dd></div>
+            <div><dt>Storage (alloc / logical{phys ? " / phys" : ""})</dt><dd>
+              {(budget.allocated.storage_bytes / 2**30).toFixed(1)} / {(budget.capacity.storage_bytes / 2**30).toFixed(1)} GiB
+              {phys ? ` / ${(phys.storage_bytes / 2**30).toFixed(1)} GiB phys${oversubRatio(budget.capacity.storage_bytes, phys.storage_bytes)}` : ""}
+            </dd></div>
+            {sp && <div><dt>Host MemAvailable</dt><dd>{sp.available_memory_mib.toLocaleString()} MiB{sp.memory_stalled ? " (stalled)" : ""}</dd></div>}
+            {typeof bp?.headroom_bytes === "number" && <div><dt>Memory headroom</dt><dd>{(bp.headroom_bytes / 2**20).toFixed(0)} MiB</dd></div>}
+            {(typeof bp?.memory_psi_some_avg10 === "number" || typeof bp?.memory_psi_full_avg10 === "number") && (
+              <div><dt>Memory PSI (10s some / full)</dt><dd>
+                {(bp?.memory_psi_some_avg10 ?? 0).toFixed(2)}% / {(bp?.memory_psi_full_avg10 ?? 0).toFixed(2)}%
+              </dd></div>
+            )}
+            {typeof bp?.cpu_psi_some_avg10 === "number" && <div><dt>CPU PSI (10s some)</dt><dd>{bp.cpu_psi_some_avg10.toFixed(2)}%</dd></div>}
+            {typeof budget.storage_available_bytes === "number" && (
+              <div><dt>Disk free / min floor</dt><dd>
+                {(budget.storage_available_bytes / 2**30).toFixed(1)} GiB
+                {typeof budget.storage_min_free_bytes === "number" ? ` (floor ${(budget.storage_min_free_bytes / 2**30).toFixed(1)} GiB)` : ""}
+              </dd></div>
+            )}
+            <div><dt>Sampled at</dt><dd>{time(worker.sampled_at)}</dd></div>
+          </dl>
+        </details>}
+        <div className="row">
+          <span>{worker.maintenance.coverage === "known_only" ? "Inventory covers known objects" : label(worker.maintenance.coverage)}</span>
+          {!!worker.maintenance.blockers?.length && <span>Blockers: {worker.maintenance.blockers.map(label).join(", ")}</span>}
+        </div>
+      </div>
+    })}</div>
   </Section>
 }
 
@@ -222,7 +269,7 @@ function OperationDetail({ item, actions, revision, observationLost }: {
   </>
 }
 
-function Diagnostics({ revision }: { revision: number }) {
+function Diagnostics({ actions, revision }: Pick<Props, "actions" | "revision">) {
   const status = useRemote<Record<string, unknown>>("control", revision)
   const profiles = useCollection<RuntimeProfile>("runtime-profiles", revision)
   const metrics = useRemote<SystemMetrics>("system/metrics", revision)
@@ -236,6 +283,7 @@ function Diagnostics({ revision }: { revision: number }) {
   const { csrf_token: _secret, ...details } = status.data ?? {}
   return <>
     <Section title="Control status"><Callout error={status.error} />{status.data && <Details value={details} />}</Section>
+    <Workers actions={actions} revision={revision} />
     <Section title="Registered runtime profiles">
       <Callout error={profiles.error} />
       {profiles.items?.length === 0 && <p className="empty">No deep runtime profiles registered.</p>}
@@ -284,7 +332,25 @@ function Diagnostics({ revision }: { revision: number }) {
 type Template = { id?: string; template_id?: string; name: string; version: number; image_digest: string; guest_release?: string; [key: string]: unknown }
 function Templates({ actions, revision }: Omit<Props, "tab">) {
   const list = useCollection<Template>("templates", revision)
-  return <Section title="Template versions" actions={<button className="primary" onClick={() => actions.dialog({
+  const warmPool = useCollection<WarmPoolStatus>("warm-pool", revision)
+  return <>
+    <Section title="Instant-start warm pool">
+      <Callout error={warmPool.error} />
+      {!warmPool.items && !warmPool.error && <p role="status">Loading warm pool status…</p>}
+      {warmPool.items?.length === 0 && <p className="empty">No warm pool profiles configured in platformd. Matching System creates automatically hit the warm pool when configured.</p>}
+      <div className="rows">{warmPool.items?.map((slot, index) => (
+        <div key={`${slot.template_id}-${slot.runtime_instance_id}-${index}`} className="row">
+          <strong>{slot.template_name || slot.template_id}</strong>
+          <State value={slot.status} />
+          <span>{slot.cpu_count} vCPU · {slot.memory_mib} MiB</span>
+          <span>{slot.ready_slots} ready{slot.warming_slots > 0 ? ` · ${slot.warming_slots} warming` : ""}{slot.draining_slots > 0 ? ` · ${slot.draining_slots} draining` : ""}</span>
+          <code>{[slot.worker_id, slot.runtime_instance_id].filter(Boolean).join(" · ")}</code>
+          {typeof slot.preparation_ms === "number" && <span>Prep {slot.preparation_ms} ms</span>}
+          {slot.memory_fork_profile && <span>{memoryForkProfileLabel(slot.memory_fork_profile)}</span>}
+        </div>
+      ))}</div>
+    </Section>
+    <Section title="Template versions" actions={<button className="primary" onClick={() => actions.dialog({
     title: "Register template",
     fields: [
       { name: "template_id", label: "Template ID", required: true },
@@ -303,6 +369,7 @@ function Templates({ actions, revision }: Omit<Props, "tab">) {
       <div className="row"><strong>{item.name}</strong><span>Version {item.version}</span><code>{item.template_id ?? item.id}</code></div><Details value={item} />
     </div>)}</div>
   </Section>
+  </>
 }
 
 type Credential = { id?: string; token_id?: string; credential_id?: string; ssh_key_id?: string; revision?: number; label?: string; scope?: unknown; revoked_at?: string; created_at?: string; [key: string]: unknown }

@@ -16,6 +16,36 @@ export interface MigrationBootEnvironmentProof {
   }
 }
 
+export interface MigrationMilestones {
+  owner_committed?: number
+  activated?: number
+  guest_ready?: number
+  network_ready?: number
+  cleanup_pending?: number
+  source_finalized?: number
+  backup_released?: number
+  completed?: number
+}
+
+export interface MigrationPrecopyRound {
+  round: number
+  manual_protect?: boolean
+  dirty_pages?: number
+  wire_chunks?: number
+  wire_bytes?: number
+  round_ms?: number
+}
+
+export interface MigrationPrecopySummary {
+  attempted: boolean
+  completed: boolean
+  stop_reason?: string
+  fallback_reason?: string
+  total_wire_bytes?: number
+  total_ms?: number
+  rounds?: MigrationPrecopyRound[]
+}
+
 export interface MigrationStatus {
   migration_id: string
   machine_id: string
@@ -31,6 +61,12 @@ export interface MigrationStatus {
   capture_id?: string
   manifest_digest?: string
   pause_ms?: number
+  target_available?: boolean
+  target_available_ms?: number
+  cleanup_completed_ms?: number
+  cleanup_error?: ErrorDetail | null
+  milestones?: MigrationMilestones
+  precopy?: MigrationPrecopySummary
   connections: "reconnect" | "isolated"
   /** Present only after the target Guest acknowledges applying the boot environment. */
   boot_environment?: MigrationBootEnvironmentProof

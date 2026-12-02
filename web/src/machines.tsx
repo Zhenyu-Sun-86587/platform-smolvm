@@ -8,9 +8,9 @@ import {
 import type { BootMode, Machine, MachineMetrics, Operation, Page, SystemMetrics } from "../../sdk/typescript/src/index"
 import { fixtureScene, metricAvailability, metricNumber, useCollection } from "./api"
 import { MachineLabelFilter, machineLabelQuery } from "./features/machine-spec/MachineLabelFilter"
-import { Callout, label, machinePowerState, segment, time, useRemote } from "./common"
+import { Callout, label, machinePowerState, machinePressureNotice, segment, time, useRemote } from "./common"
 import { terminalHref } from "./routes"
-import { ConnectDialog, hasManagedSSH, WorkspaceActions } from "./workspace-actions"
+import { ConnectDialog, hasManagedSSH, powerDialog, WorkspaceActions } from "./workspace-actions"
 import { Button, EmptyState, PageHeader, StatusBadge } from "./ui"
 import { CreateMachineDialog } from "./features/machines/CreateMachineDialog"
 import { DocumentationLink } from "./features/catalog/DocumentationLink"
@@ -73,6 +73,7 @@ function CurrentUsage({ machine, revision }: { machine: Machine; revision: numbe
 function MachineCard({ machine, actions, revision }: { machine: Machine; actions: Actions; revision: number }) {
   const r = machine.resources ?? machine.spec?.resources
   const state = machinePowerState(machine)
+  const pressure = machinePressureNotice(machine)
   const region = fixtureScene ? referenceRegion(machine) : undefined
   const health = machine.health?.guest_management ?? machine.guest_management_status
   const runtime = [machine.binding?.worker_id, machine.binding?.runtime_instance_id].filter(Boolean).join(" · ")
@@ -91,9 +92,11 @@ function MachineCard({ machine, actions, revision }: { machine: Machine; actions
       {fixtureScene && <span className={styles.tag}>Mine</span>}
       {!fixtureScene && machine.boot_mode && <span className={styles.tag}>{machine.boot_mode}</span>}
       <span className={styles.powerBadge}>{label(state)}</span>
+      {pressure && <span className={`state ${pressure.tone}`} title={pressure.detail}><i aria-hidden="true" />{pressure.badge}</span>}
     </div>
-    <div className={styles.machineContext} title={machine.blocked_reasons?.join(", ")}>
-      {lineage ? <><GitFork size={13} />{lineage}</> : fixtureScene ? <><Server size={13} />Standalone</> :
+    <div className={styles.machineContext} title={pressure?.detail ?? machine.blocked_reasons?.join(", ")}>
+      {pressure ? <><Server size={13} />{pressure.detail}</>
+        : lineage ? <><GitFork size={13} />{lineage}</> : fixtureScene ? <><Server size={13} />Standalone</> :
         <><Server size={13} />{health ? `Guest ${label(health).toLowerCase()}` : `Guest health unknown`}{runtime && <small>{runtime}</small>}</>}
     </div>
     <div className={styles.machineUsage}>
@@ -101,7 +104,12 @@ function MachineCard({ machine, actions, revision }: { machine: Machine; actions
       <CurrentUsage machine={machine} revision={revision} />
       {lineage && <span className={styles.mobileLineage} title={lineage}><GitFork size={12} />{lineage}</span>}
     </div>
-    <div className={styles.machineActions}><WorkspaceActions machine={machine} actions={actions} compact surface="row" /></div>
+    <div className={styles.machineActions}>
+      {pressure && <Button size="sm" variant="primary" onClick={() => powerDialog(machine, actions, pressure.action)}>
+        {pressure.action === "wake" ? "Wake" : "Start"}
+      </Button>}
+      <WorkspaceActions machine={machine} actions={actions} compact surface="row" />
+    </div>
   </article>
 }
 

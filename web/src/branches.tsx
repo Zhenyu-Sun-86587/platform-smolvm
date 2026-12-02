@@ -1,13 +1,12 @@
 import { useEffect, useState } from "react"
-import { Box, GitBranch, GitFork, Layers2 } from "lucide-react"
+import { Box, GitBranch, GitFork } from "lucide-react"
 import type { Machine } from "../../sdk/typescript/src/index"
 import { api, segment, useCollection } from "./api"
 import { bundleBound, Callout, fullStateBlock, label, machinePowerState, Section, State } from "./common"
 import { WorkspaceGuide } from "./features/machine/WorkspaceGuide"
-import { forkMemorySupport } from "./memory-fork"
 import { machineHref } from "./routes"
 import { Button } from "./daytona/button"
-import { copyDialog, forkBatchDialog } from "./workspace-actions"
+import { canForkMachine, ForkMachineDialog } from "./workspace-actions"
 import type { Actions } from "./main"
 
 type Edge = {
@@ -118,33 +117,28 @@ export function Branches({
       </li>
     )
   }
+  const [forkOpen, setForkOpen] = useState(false)
+  const forkable = canForkMachine(machine)
   if (graph && graph.edges.length === 0 && graph.errors.length === 0) {
-    const memory = forkMemorySupport(machine.capabilities?.["state.independent_fork"])
-    const backend = memory.kernelCow ? " --memory-fork-backend kernel_cow" : ""
-    const forkCommand = native && independent === undefined ? "sandboxctl machines live-fork " + machine.machine_id + " child-name" + backend
+    const forkCommand = native && independent === undefined ? "sandboxctl machines live-fork " + machine.machine_id + " child-name"
       : "sandboxctl machines fork " + machine.machine_id + " child-name" + (native ? " --require-independent" : "")
-    return <WorkspaceGuide label="No forks" title="Branch this machine"
-      description="Create a machine from this execution. Parent and child can continue independently when the runtime supports that mode."
-      actions={<Button disabled={native ? !canCapture || Boolean(independent) : !canLive}
-        title={independent} onClick={() => copyDialog(machine, actions, true, native)}>Fork</Button>}
-      commands={["# Fork this machine into a new one", forkCommand,
-        "", "# Show parent and children", "sandboxctl machines dependencies " + machine.machine_id]} />
+    return <>
+      <WorkspaceGuide label="No forks" title="Branch this machine"
+        description="Create 1 or more independent machines from this execution. The optimal memory engine is chosen automatically."
+        actions={<Button disabled={!forkable} title={independent} onClick={() => setForkOpen(true)}><GitFork />Fork</Button>}
+        commands={["# Fork this machine into a new one", forkCommand,
+          "", "# Show parent and children", "sandboxctl machines dependencies " + machine.machine_id]} />
+      <ForkMachineDialog machine={machine} actions={actions} open={forkOpen} onOpenChange={setForkOpen} />
+    </>
   }
   return (
     <Section
       title="Forks"
       actions={
         <>
-          {native ? <>
-            <Button size="sm" variant="outline" disabled={!canCapture || Boolean(batch)} title={batch}
-              onClick={() => forkBatchDialog(machine, actions)}>Fork batch</Button>
-            <Button size="sm" disabled={!canCapture || Boolean(independent)} title={independent}
-              onClick={() => copyDialog(machine, actions, true, true)}><GitFork />Independent Fork</Button>
-          </> : <Button variant="outline" size="sm" disabled={machine.capabilities?.independent_clone?.supported === false}
-            onClick={() => copyDialog(machine, actions, false)}><Layers2 />Independent Clone</Button>}
-          {(!native || live) && <Button size="sm" variant={native ? "outline" : "default"}
-            disabled={!canLive} title={live?.message ?? undefined}
-            onClick={() => copyDialog(machine, actions, true)}><GitFork />Live Fork</Button>}
+          <Button size="sm" disabled={!forkable} title={independent ?? batch ?? live?.message ?? undefined}
+            onClick={() => setForkOpen(true)}><GitFork />Fork…</Button>
+          <ForkMachineDialog machine={machine} actions={actions} open={forkOpen} onOpenChange={setForkOpen} />
         </>
       }
     >

@@ -24,6 +24,46 @@ export function machinePowerState(m: Machine) {
   return m.observed_state
 }
 
+export type MachinePressureNotice = {
+  tone: "bad" | "pending"
+  badge: string
+  detail: string
+  action: "start" | "wake"
+}
+
+function readReasonText(raw: unknown): string {
+  if (typeof raw === "string") return raw.trim()
+  if (raw && typeof raw === "object") {
+    const record = raw as Record<string, unknown>
+    for (const key of ["reason", "stop_reason", "state_reason", "message", "code"]) {
+      if (typeof record[key] === "string" && record[key].trim()) return record[key].trim()
+    }
+  }
+  return ""
+}
+
+export function machinePressureNotice(m: Machine): MachinePressureNotice | undefined {
+  const reason = readReasonText(m.binding?.state_reason) || readReasonText(m.state_reason)
+  if (!reason) return undefined
+  if (reason === "oom_pressure_evicted" || reason.includes("oom_pressure_evicted")) {
+    return {
+      tone: "bad",
+      badge: "OOM pressure evicted",
+      detail: "Stopped under critical host memory pressure to protect the Worker node.",
+      action: "start",
+    }
+  }
+  if (reason === "pressurePaused" || reason.startsWith("host memory pressure:") || reason.startsWith("VM memory slice pressure:")) {
+    return {
+      tone: "pending",
+      badge: "Pressure hibernated",
+      detail: reason === "pressurePaused" ? "Paused automatically under host memory pressure." : reason,
+      action: machinePowerState(m) === "stopped" ? "start" : "wake",
+    }
+  }
+  return undefined
+}
+
 export function fullStateBlock(m: Machine, key: string) {
   const capability = m.capabilities?.[key]
   if (capability?.status === "supported" && capability.supported) return undefined

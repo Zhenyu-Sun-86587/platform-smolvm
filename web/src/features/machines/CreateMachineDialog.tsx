@@ -92,7 +92,14 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, cl
   const [network, setNetwork] = useState("")
   const [networkMode, setNetworkMode] = useState("")
   const [growth, setGrowth] = useState(false)
-  const [memoryProfile, setMemoryProfile] = useState<MemoryForkProfile>()
+  const [coldStart, setColdStart] = useState(false)
+  const [memoryProfileMode, setMemoryProfileMode] = useState<"auto" | "native" | MemoryForkProfile>("auto")
+  const effectiveMemoryProfile: MemoryForkProfile | undefined =
+    memoryProfileMode === "auto"
+      ? (system && !growth && kernelCowSupported ? kernelCowProfile : undefined)
+      : memoryProfileMode === kernelCowProfile
+        ? kernelCowProfile
+        : undefined
   const launchCapability = automatic ? undefined : runtime?.capabilities?.["boot.kernel_cow_ram"]
   const kernelCowBlock = growth && growthSupported
     ? "Turn off live CPU and RAM growth to use Kernel CoW."
@@ -113,10 +120,11 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, cl
   )
   const ready = machine.data && machinePowerState(machine.data) === "running" &&
     (machine.data.health?.guest_management ?? machine.data.guest_management_status) === "ready"
+  const launchPath = typeof current?.result?.launch_path === "string" ? current.result.launch_path : undefined
   const nameIssue = nameError(name)
   const loading = (!templates.items && !templates.error) || (system && !networks.items && !networks.error)
   const valid = !nameIssue && !suggesting && !loading && Boolean(selected && (!system || runtime)) &&
-    positiveInteger(cpu) && positiveInteger(memory) && (!system || !memoryProfile || !kernelCowBlock) &&
+    positiveInteger(cpu) && positiveInteger(memory) && (!system || memoryProfileMode !== kernelCowProfile || !kernelCowBlock) &&
     (system || (positiveInteger(storage) && positiveInteger(overlay) && (idlePolicy !== "enabled" || idleTimeout >= 60)))
   const formId = "new-machine-form"
   const uncertain = Boolean(retry)
@@ -145,7 +153,8 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, cl
       const mode = networkModes.find(item => item.value === networkMode)?.value
       if (network || mode) body.network = { network_id: network || undefined, mode }
       if (growth && growthSupported) body.live_compute_growth = true
-      if (memoryProfile) body.memory_fork_profile = memoryProfile
+      if (coldStart && start) body.cold_start = true
+      if (effectiveMemoryProfile) body.memory_fork_profile = effectiveMemoryProfile
     } else {
       body.resources = { cpu_count: cpu, memory_mib: memory, storage_gib: storage, overlay_gib: overlay }
       if (idlePolicy !== "default") body.idle_policy = { enabled: idlePolicy === "enabled", timeout_seconds: idleTimeout }
@@ -194,7 +203,10 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, cl
           ? "Creation needs attention."
           : "Creation accepted. Waiting for the operation to finish."}</p>
       {current.effect !== "none" && current.effect !== "applied" && <p>Effect {label(current.effect)}</p>}
-      {machine.data?.memory_fork_profile && <p>Configured RAM profile · {memoryForkProfileLabel(machine.data.memory_fork_profile)}</p>}
+      {launchPath === "warm_pool"
+        ? <p>Launch path · <strong>Instant start (warm pool)</strong></p>
+        : current.state === "succeeded" && start && system && <p>Launch path · Cold boot</p>}
+      {machine.data?.memory_fork_profile && <p>Memory engine · {memoryForkProfileLabel(machine.data.memory_fork_profile)}</p>}
       {current.error && <div role="alert"><p>{current.error.message ?? current.error.code}</p>{current.error.retry && <p>Retry {label(current.error.retry)}</p>}</div>}
       <Callout error={observation.error} /><Callout error={machine.error} />
       <div className={styles.createLinks}>
@@ -246,24 +258,29 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, cl
         <label className={styles.checkbox}><input type="checkbox" checked={isolated} disabled={busy || uncertain} onChange={event => setIsolated(event.target.checked)} /> Isolated <CircleHelp size={12} aria-hidden="true" /></label>
         <label className={styles.field}><span className={styles.fieldCaption}>Labels <CircleHelp size={12} aria-hidden="true" /></span><textarea value={labels} disabled={busy || uncertain} onChange={event => setLabels(event.target.value)} placeholder={"env=prod\nowner=ci"} rows={2} /></label>
       </> : selected && <div className={styles.advanced}>
-        {system && <label className={styles.field}><span>Runtime</span>
-          <select aria-label="Runtime" value={automatic ? "" : runtime?.runtime_instance_id ?? ""} disabled={busy || uncertain} onChange={event => { setRuntimeID(event.target.value); setNetwork(""); setNetworkMode(""); setGrowth(false) }}>
-            {hasWorkers && <option value="">Automatic placement</option>}
-            {systemRuntimes.map(item => <option key={item.runtime_instance_id} value={item.runtime_instance_id}>{hasWorkers ? `${item.worker_id} · ${item.runtime_instance_id}` : item.runtime_instance_id}</option>)}
-          </select>
-        </label>}
+        <label className={styles.checkbox}><input type="checkbox" checked={start} disabled={busy || uncertain} onChange={event => setStart(event.target.checked)} /> Start after creation</label>
         <details>
           <summary>Advanced options</summary>
           <fieldset disabled={busy || uncertain} className={styles.advancedFields}>
             {system ? <>
-              <label className={styles.field}><span>RAM profile</span>
+              {systemRuntimes.length > 0 && <label className={styles.field}><span>Placement / Runtime</span>
+                <select aria-label="Runtime" value={automatic ? "" : runtime?.runtime_instance_id ?? ""} onChange={event => { setRuntimeID(event.target.value); setNetwork(""); setNetworkMode(""); setGrowth(false) }}>
+                  {hasWorkers && <option value="">Automatic placement</option>}
+                  {systemRuntimes.map(item => <option key={item.runtime_instance_id} value={item.runtime_instance_id}>{hasWorkers ? `${item.worker_id} · ${item.runtime_instance_id}` : item.runtime_instance_id}</option>)}
+                </select>
+              </label>}
+              <label className={styles.field}><span>Memory fork engine</span>
                 <select aria-label="RAM profile" aria-describedby={kernelCowBlock ? "kernel-cow-launch-reason" : undefined}
-                  value={memoryProfile ?? ""} onChange={event => setMemoryProfile(event.target.value === kernelCowProfile ? kernelCowProfile : undefined)}>
-                  <option value="">Use default</option>
+                  value={memoryProfileMode} onChange={event => setMemoryProfileMode(event.target.value as "auto" | "native" | MemoryForkProfile)}>
+                  <option value="auto">Auto ({!growth && kernelCowSupported ? "Kernel CoW" : "Native"})</option>
+                  <option value="native">Native (standard host kernel)</option>
                   <option value={kernelCowProfile} disabled={Boolean(kernelCowBlock)}>{memoryForkProfileLabel(kernelCowProfile)}</option>
                 </select>
-                {kernelCowBlock && <small id="kernel-cow-launch-reason">{kernelCowBlock}</small>}
+                <small id="kernel-cow-launch-reason">{kernelCowBlock ?? "Automatically uses Kernel CoW on supported Workers for faster live forks."}</small>
               </label>
+              {start && <label className={styles.checkbox}><input type="checkbox" checked={coldStart} onChange={event => setColdStart(event.target.checked)} />
+                <span>Force cold boot<small>Skip the instant-start warm pool and boot a fresh VM from scratch.</small></span>
+              </label>}
               {Boolean(availableNetworks.length) && <>
                 <label className={styles.field}><span>Private network</span><select aria-label="Private network" value={network} onChange={event => setNetwork(event.target.value)}>
                   <option value="">Use configured default</option>
@@ -274,8 +291,8 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, cl
                   {networkModes.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
                 </select></label>
               </>}
-              {growthSupported && <label className={styles.checkbox}><input type="checkbox" checked={growth} disabled={Boolean(memoryProfile)} onChange={event => setGrowth(event.target.checked)} />
-                <span>Enable live CPU and RAM growth<small>{memoryProfile ? "Choose the default RAM profile to enable live growth." : "This profile disables full VM snapshots, hibernation, and live fork."}</small></span>
+              {growthSupported && <label className={styles.checkbox}><input type="checkbox" checked={growth} disabled={memoryProfileMode === kernelCowProfile} onChange={event => setGrowth(event.target.checked)} />
+                <span>Enable live CPU and RAM growth<small>{memoryProfileMode === kernelCowProfile ? "Switch Memory fork engine to Auto or Native to enable live growth." : "This profile disables full VM snapshots, hibernation, and live fork."}</small></span>
               </label>}
             </> : <>
               <div className={styles.sizeOptions}>
@@ -291,7 +308,6 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, cl
             </>}
           </fieldset>
         </details>
-        <label className={styles.checkbox}><input type="checkbox" checked={start} disabled={busy || uncertain} onChange={event => setStart(event.target.checked)} /> Start after creation</label>
       </div>}
       {uncertain && <p>Check the original request to recover its receipt.
         {operationID && <> <a href={"#/operations/" + segment(operationID)}>View operation</a></>}

@@ -5,7 +5,7 @@ import { machine as machinePath, service, snapshot, task } from "../../sdk/types
 import type { Actions } from "./main"
 import { MachineAgentSessions } from "./AgentSessions"
 import { AutomationsPage } from "./Automations"
-import { api, argv, bundleBound, Callout, Details, download, fullStateBlock, label, machinePowerState, networkModes, num, Section, segment, State, str, time, useRemote } from "./common"
+import { api, argv, bundleBound, Callout, Details, download, fullStateBlock, label, machinePowerState, machinePressureNotice, networkModes, num, Section, segment, State, str, time, useRemote } from "./common"
 import { Cpu, HardDrive, MemoryStick, Moon, Layers3, Ellipsis, Globe2, Pencil } from "lucide-react"
 import styles from "./features/machine/detail.module.css"
 import { MachineBackups, MachineStorage } from "./features/machine/MachineBackups"
@@ -77,6 +77,7 @@ export function MachineView({ tab, detailId, openWeb, savedFiles, ...context }: 
   }, [selected])
   const guest = machine.health?.guest_management ?? machine.guest_management_status
   const resources = machine.resources ?? machine.spec?.resources
+  const pressure = machinePressureNotice(machine)
   return <article className={styles.detail} aria-label={machine.name}>
     <header className={styles.header}>
       <div className={styles.identity}>
@@ -84,6 +85,7 @@ export function MachineView({ tab, detailId, openWeb, savedFiles, ...context }: 
           <h1>{machine.name}</h1>
           <button type="button" className={styles.rename} aria-label="Rename machine" title="Rename machine" onClick={() => renameMachine(machine, actions)}><Pencil size={13} /></button>
           <State value={machinePowerState(machine)} />
+          {pressure && <span className={`state ${pressure.tone}`} title={pressure.detail}><i aria-hidden="true" />{pressure.badge}</span>}
         </div>
         <div className={styles.machineMeta}>
           {resources?.cpu_count != null && <span>{resources.cpu_count} vCPU</span>}
@@ -98,6 +100,13 @@ export function MachineView({ tab, detailId, openWeb, savedFiles, ...context }: 
         captureBlock={bundleBound(machine) ? checkpointBlocked(machine) :
           capabilityReason(machine, "clean_checkpoint") && capabilityReason(machine, "active_recovery")} />
     </header>
+    {pressure && <div className="callout" role="status">
+      <strong>{pressure.badge}</strong>
+      <span>{pressure.detail}</span>
+      <Button size="sm" variant="outline" onClick={() => powerDialog(machine, actions, pressure.action)}>
+        {pressure.action === "wake" ? "Wake machine" : "Start machine"}
+      </Button>
+    </div>}
     <nav ref={navigation} className={styles.tabs} data-live={fixtureScene ? undefined : ""} aria-label="Machine sections">
       {tabs.map(item => <a aria-current={selected === item ? "page" : undefined} href={base + "/" + item} key={item}>{label(item)}</a>)}
     </nav>
@@ -662,9 +671,12 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
       const policies = item.capture_summary?.restore_policies ?? ["exact", "clone_conflicts"]
       const preferred = policies.includes("clone_conflicts") ? "clone_conflicts" : policies[0]
       actions.dialog({
-        title: mode + " VM checkpoint", destructive: mode === "Rollback",
-        description: mode === "Rollback" ? "The Worker saves a rescue StatePoint before replacing this execution."
-          : item.managed_automations ? `Restore ${item.captured_automations} paused Automation jobs. Restart a job to run it on the new machine.` : undefined,
+        title: mode === "Rollback" ? "Rollback machine in place" : "New machine from snapshot",
+        submit: mode === "Rollback" ? "Rollback" : "Create machine",
+        destructive: mode === "Rollback",
+        description: mode === "Rollback" ? "Rewind this machine in place. The Worker automatically preserves a rescue StatePoint before replacing the current execution."
+          : item.managed_automations ? `Create a new machine with ${item.captured_automations} paused Automation jobs. Restart a job to run it on the new machine.`
+          : "Launch an independent new machine from this saved snapshot.",
         fields: [
           ...(mode === "Restore" ? [{ name: "name", label: "New machine name", required: true }] : []),
           ...(policies.length ? [{ name: "volume_policy", label: "Volume restore policy", value: preferred, options: policies.map(value => ({
@@ -686,8 +698,11 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
       return
     }
     actions.dialog({
-      title: mode + " snapshot", destructive: ["Delete", "Rollback"].includes(mode),
-      description: mode === "Rollback" ? "A paused source is exported and then deleted. Its prior execution is retained as an artifact." : undefined,
+      title: mode === "Restore" ? "New machine from snapshot" : mode === "Rollback" ? "Rollback machine in place" : mode + " snapshot",
+      submit: mode === "Restore" ? "Create machine" : mode,
+      destructive: ["Delete", "Rollback"].includes(mode),
+      description: mode === "Rollback" ? "Rewind this machine in place. A paused source is exported and retained as a rescue artifact."
+        : mode === "Restore" ? "Launch a new independent machine from this snapshot." : undefined,
       fields: mode === "Rollback" ? [{ name: "task_disposition", label: "Captured tasks", options: [
         { value: "cancel_captured", label: "Cancel captured tasks" }, { value: "resume_captured", label: "Resume eligible captured tasks" }
       ] }] : mode === "Restore" ? [{ name: "name", label: "New machine name", required: true }]
@@ -724,9 +739,10 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
           {item.managed_automations && <small>Managed Automation · {managedVerified ? `${item.captured_automations} saved jobs` : "Saved job count unavailable"}</small>}</span>
         {!machine && item.source_machine_id && <a href={"#/machines/"+segment(item.source_machine_id)+"/snapshots"}>{machines?.find(m=>m.machine_id===item.source_machine_id)?.name??item.source_machine_id}</a>}
         <div className="actions">
-          <Button variant="outline" size="sm" disabled={!ready || remote || !managedVerified || (!vm && item.task_content !== "clean")} onClick={() => modal("Restore", item)}>Restore</Button>
+          <Button variant="outline" size="sm" disabled={!ready || remote || !managedVerified || (!vm && item.task_content !== "clean")}
+            title="Launch a new machine from this snapshot" onClick={() => modal("Restore", item)}>New machine</Button>
           {choices.length > 0 && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={"Snapshot actions for "+(version?.name || item.label || item.snapshot_id)}><Ellipsis/></Button></DropdownMenuTrigger>
-            <DropdownMenuContent align="end">{choices.map(mode => <DropdownMenuItem key={mode} onSelect={() => modal(mode, item)}>{mode}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>}
+            <DropdownMenuContent align="end">{choices.map(mode => <DropdownMenuItem key={mode} onSelect={() => modal(mode, item)}>{mode === "Rollback" ? "Rollback in place" : mode}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>}
         </div>
       </div>
       {transfer && <SnapshotTransferStatus key={transfer} operation={transfer} revision={revision} />}

@@ -1,4 +1,5 @@
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
+import type { FormEvent } from "react"
 import {
   Cable,
   Check,
@@ -11,7 +12,6 @@ import {
   Copy,
   Ellipsis,
   GitFork,
-  Layers2,
   Monitor,
   Moon,
   Play,
@@ -21,9 +21,10 @@ import {
   Trash2,
   Zap,
 } from "lucide-react"
-import type { Capability, Machine, Service } from "../../sdk/typescript/src/index"
+import { operation, terminalStates } from "../../sdk/typescript/src/index"
+import type { Capability, Machine, MemoryForkBackend, Operation, Service } from "../../sdk/typescript/src/index"
 import type { Actions } from "./main"
-import { bundleBound, Callout, fullStateBlock, label, machinePowerState, segment, str } from "./common"
+import { bundleBound, Callout, fullStateBlock, label, machinePowerState, segment, State, str, useRemote } from "./common"
 import type { Field } from "./common"
 import { forkMemorySupport, memoryForkBackendLabel } from "./memory-fork"
 import { Button } from "./daytona/button"
@@ -40,6 +41,8 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from "./daytona/dropdown-menu"
+
+const forkCountPresets = [1, 5, 10, 20]
 
 export function powerDialog(m: Machine, actions: Actions, kind: string) {
   const deleting = kind === "delete"
@@ -78,24 +81,24 @@ export function powerDialog(m: Machine, actions: Actions, kind: string) {
       ),
   })
 }
+
 function forkMemoryField(capability?: Capability): Field {
   const { available, observation, native, kernelCow } = forkMemorySupport(capability)
+  const autoAvailable = native || kernelCow
   let note = capability?.message || capability?.reason_code || "Fork has not been verified for this source."
   if (available) {
-    if (!observation) note = "The Worker has not reported Kernel CoW support. Auto can use Native for this execution."
-    else if (kernelCow) note = "Choose Kernel CoW or Auto to fork this execution."
-    else if (native) note = "Kernel CoW unavailable. " + (observation.unavailable_reason || "This execution uses the Native RAM profile.")
-    else note = observation.unavailable_reason || "This execution has not reported a supported RAM backend."
+    if (kernelCow) note = "Auto automatically uses Kernel CoW on this Worker."
+    else if (native) note = "Auto uses Native memory fork on this host kernel."
+    else note = observation?.unavailable_reason || "This execution has not reported a supported RAM backend."
   }
   return {
     name: "memory_fork_backend",
     label: "Memory backend",
-    required: !native,
+    value: autoAvailable ? "auto" : "",
     options: [
-      { value: "", label: native ? "Use default (Native)" : "Choose a backend", disabled: !native },
-      { value: "native", label: memoryForkBackendLabel("native"), disabled: !native },
+      { value: "auto", label: "Auto (optimal)", disabled: !autoAvailable },
       { value: "kernel_cow", label: memoryForkBackendLabel("kernel_cow"), disabled: !kernelCow },
-      { value: "auto", label: memoryForkBackendLabel("auto"), disabled: !native && !kernelCow },
+      { value: "native", label: memoryForkBackendLabel("native"), disabled: !native },
     ],
     note,
   }
@@ -108,12 +111,12 @@ function forkMemoryRequest(form: FormData) {
 
 export function copyDialog(m: Machine, actions: Actions, live: boolean, independent = false) {
   actions.dialog({
-    title: independent ? "Independent Fork" : live ? "Live Fork" : "Independent Clone",
+    title: independent ? "Fork machine" : live ? "Live Fork" : "Clone machine",
     submit: live ? "Create fork" : "Create clone",
-    description: independent ? "Capture the running execution and fork a resource-independent child."
+    description: independent ? "Branch the running state into an independent child machine."
       : live
-      ? "Branch the running execution. Parent and child continue from the same point with a native storage dependency."
-      : "Capture a clean standalone checkpoint and restore it into a separate workspace.",
+      ? "Branch the running execution. Parent and child continue from the same point."
+      : "Clone the stopped disk into a fresh standalone machine.",
     fields: [
       {
         name: "child_name",
@@ -140,7 +143,7 @@ export function copyDialog(m: Machine, actions: Actions, live: boolean, independ
 export function forkBatchDialog(m: Machine, actions: Actions) {
   const managedAvailable = !fixtureScene && machinePowerState(m) === "running"
   actions.dialog({
-    title: "Fork batch",
+    title: "Fork machines",
     description: "Create independent children from one source capture." +
       (!fixtureScene && !managedAvailable ? " Managed Fork options require a running source." : ""),
     submit: "Fork batch",
@@ -158,10 +161,240 @@ export function forkBatchDialog(m: Machine, actions: Actions) {
       ...(managedAvailable && f.has("managed_agent_sessions") ? { managed_agent_sessions: true } : {}),
       ...(managedAvailable && f.has("managed_automations") ? { managed_automations: true } : {}),
       ...(f.has("best_effort") ? { admission: "best_effort" } : {}),
-      children: str(f, "children").split("\n").map(name => name.trim()).filter(Boolean).map(name => ({name})),
+      children: str(f, "children").split("\n").map(name => name.trim()).filter(Boolean).map(name => ({ name })),
     }, { revision: m.revision }),
   })
 }
+
+export function canForkMachine(m: Machine) {
+  const power = machinePowerState(m)
+  const deep = bundleBound(m)
+  const canCapture = power === "running" || power === "standby"
+  if (canCapture) {
+    if (deep) {
+      return fullStateBlock(m, "state.independent_fork") === undefined ||
+        fullStateBlock(m, "state.fork_batch") === undefined ||
+        m.capabilities?.live_fork?.supported === true
+    }
+    return m.capabilities?.live_fork?.supported !== false
+  }
+  if (power === "stopped" && !deep) {
+    return m.capabilities?.independent_clone?.supported !== false
+  }
+  return false
+}
+
+export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, initialCount = 1 }: {
+  machine: Machine
+  actions: Actions
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  initialCount?: number
+}) {
+  const power = machinePowerState(m)
+  const deep = bundleBound(m)
+  const canCapture = power === "running" || power === "standby"
+  const stoppedClone = !canCapture && power === "stopped" && !deep
+  const independentCap = m.capabilities?.["state.independent_fork"]
+  const batchCap = m.capabilities?.["state.fork_batch"]
+  const supportsIndependent = deep && fullStateBlock(m, "state.independent_fork") === undefined
+  const supportsBatch = deep && fullStateBlock(m, "state.fork_batch") === undefined
+  const memCap = supportsBatch ? batchCap : independentCap
+  const memSupport = forkMemorySupport(memCap)
+  const autoAvailable = memSupport.native || memSupport.kernelCow
+
+  const [count, setCount] = useState(initialCount)
+  const [baseName, setBaseName] = useState(() => m.name + (stoppedClone ? "-clone" : "-fork"))
+  const [customNames, setCustomNames] = useState(false)
+  const [namesText, setNamesText] = useState("")
+  const [backend, setBackend] = useState<MemoryForkBackend | "">("auto")
+  const [managedAgents, setManagedAgents] = useState(false)
+  const [managedAutomations, setManagedAutomations] = useState(false)
+  const [bestEffort, setBestEffort] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<unknown>()
+  const [receipt, setReceipt] = useState<Operation>()
+  const [poll, setPoll] = useState(0)
+
+  const opId = receipt?.operation_id
+  const observed = useRemote<Operation>(opId ? operation(opId) : "", poll)
+  const current = observed.data ?? receipt
+  const activeOp = Boolean(current && !terminalStates.has(current.state))
+
+  useEffect(() => {
+    if (!open) {
+      setReceipt(undefined)
+      setError(undefined)
+      setBusy(false)
+      setCount(initialCount)
+      setBaseName(m.name + (stoppedClone ? "-clone" : "-fork"))
+      setCustomNames(false)
+      setNamesText("")
+      setBackend("auto")
+    }
+  }, [open, m.machine_id, m.name, initialCount, stoppedClone])
+
+  useEffect(() => {
+    if (!activeOp || !open) return
+    const timer = setInterval(() => setPoll(value => value + 1), 600)
+    return () => clearInterval(timer)
+  }, [activeOp, open])
+
+  const effectiveCount = supportsBatch && !stoppedClone ? Math.max(1, Math.min(20, count)) : 1
+  const generatedNames = effectiveCount === 1
+    ? [baseName.trim()]
+    : Array.from({ length: effectiveCount }, (_, i) => `${baseName.trim()}-${i + 1}`)
+  const targetNames = customNames && effectiveCount > 1
+    ? namesText.split("\n").map(line => line.trim()).filter(Boolean)
+    : generatedNames.filter(Boolean)
+  const batchMode = supportsBatch && !stoppedClone && (targetNames.length > 1 || (customNames && targetNames.length > 0))
+  const canSubmit = targetNames.length > 0 && new Set(targetNames).size === targetNames.length && (canCapture || stoppedClone)
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy || !canSubmit) return
+    setBusy(true)
+    setError(undefined)
+    try {
+      const chosenBackend = backend === "auto"
+        ? (autoAvailable ? "auto" : undefined)
+        : backend || undefined
+      let op: Operation
+      if (stoppedClone) {
+        op = await actions.mutate<Operation>("machines/" + segment(m.machine_id) + "/clones", {
+          child_name: targetNames[0],
+          expected_generation: m.binding_generation,
+          copy_policy: "managed_clean",
+        }, { revision: m.revision })
+      } else if (batchMode) {
+        op = await actions.mutate<Operation>("machines/" + segment(m.machine_id) + "/fork-batches", {
+          expected_generation: m.binding_generation,
+          require_independent: true,
+          ...(chosenBackend ? { memory_fork_backend: chosenBackend } : {}),
+          ...(power === "running" && managedAgents ? { managed_agent_sessions: true } : {}),
+          ...(power === "running" && managedAutomations ? { managed_automations: true } : {}),
+          ...(bestEffort ? { admission: "best_effort" } : {}),
+          children: targetNames.map(name => ({ name })),
+        }, { revision: m.revision })
+      } else {
+        op = await actions.mutate<Operation>("machines/" + segment(m.machine_id) + "/forks", {
+          child_name: targetNames[0],
+          expected_generation: m.binding_generation,
+          ...(supportsIndependent ? { require_independent: true, ...(chosenBackend ? { memory_fork_backend: chosenBackend } : {}) } : {}),
+        }, { revision: m.revision })
+      }
+      setReceipt(op)
+    } catch (err) {
+      setError(err)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const readyChildren = current?.children?.filter(child => child.state === "ready").length ?? 0
+  const totalChildren = current?.children?.length ?? targetNames.length
+  const selectedBackend = typeof current?.result?.selected_memory_fork_backend === "string"
+    ? current.result.selected_memory_fork_backend : undefined
+
+  return <Modal open={open} onOpenChange={next => { if (!busy) onOpenChange(next) }} busy={busy} size="md"
+    title={stoppedClone ? `Clone ${m.name}` : `Fork ${m.name}`}
+    description={stoppedClone
+      ? "Source is stopped. Cloning copies the retained disk and cold-starts a fresh machine."
+      : "Branch the live memory and disk state into independent machine(s). The optimal memory engine is selected automatically."}
+    footer={current ? <Button variant="secondary" onClick={() => onOpenChange(false)}>Done</Button> : <>
+      <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>Cancel</Button>
+      <Button variant="default" type="submit" form="unified-fork-form" disabled={busy || !canSubmit}>
+        {busy ? "Forking…" : stoppedClone ? "Create clone" : targetNames.length > 1 ? `Fork ${targetNames.length} machines` : "Create fork"}
+      </Button>
+    </>}>
+    {current ? <div className="stack" role="status">
+      <div className="row">
+        <State value={current.state} />
+        <strong>{label(current.stage)}</strong>
+        {selectedBackend && <span>Engine: <code>{memoryForkBackendLabel(selectedBackend as MemoryForkBackend)}</code></span>}
+      </div>
+      {Boolean(current.children?.length) && <>
+        <p>{readyChildren} / {totalChildren} forked machines ready</p>
+        <div className="rows">
+          {current.children?.map(child => <div className="row" key={child.ordinal}>
+            {child.state === "ready"
+              ? <a href={machineHref(child.machine_id)} onClick={() => onOpenChange(false)}>{child.machine_id}</a>
+              : <code>{child.machine_id}</code>}
+            <State value={child.state} />
+            {child.error_code && <code>{child.error_code}</code>}
+          </div>)}
+        </div>
+      </>}
+      <Callout error={observed.error} />
+      {current.error && <div className="callout" role="alert"><strong>{current.error.code}</strong><span>{current.error.message}</span></div>}
+      <div className="actions">
+        <a href={"#/operations/" + segment(current.operation_id)} onClick={() => onOpenChange(false)}>View operation</a>
+        {!current.children?.length && current.state === "succeeded" && typeof current.result?.child_machine_id === "string" &&
+          <a href={machineHref(current.result.child_machine_id)} onClick={() => onOpenChange(false)}>Open forked machine</a>}
+      </div>
+    </div> : <form id="unified-fork-form" className="stack" onSubmit={submit}>
+      {supportsBatch && !stoppedClone && <div className="field">
+        <span>Count</span>
+        <div className="actions">
+          {forkCountPresets.map(preset => (
+            <Button key={preset} size="sm" variant={effectiveCount === preset && !customNames ? "default" : "outline"}
+              onClick={() => { setCustomNames(false); setCount(preset) }}>
+              {preset === 1 ? "1 machine" : `${preset} machines`}
+            </Button>
+          ))}
+          <input type="number" min={1} max={20} aria-label="Fork count" style={{ width: 72 }}
+            value={effectiveCount} onChange={event => { setCustomNames(false); setCount(Number(event.target.value) || 1) }} />
+        </div>
+      </div>}
+
+      {!customNames ? <label className="field">
+        <span>{effectiveCount > 1 ? "Name prefix" : "New machine name"}</span>
+        <input autoFocus value={baseName} required disabled={busy}
+          onChange={event => setBaseName(event.target.value)} placeholder={m.name + "-fork"} />
+        {effectiveCount > 1 && <small>Creates {baseName.trim() || "fork"}-1 … {baseName.trim() || "fork"}-{effectiveCount}</small>}
+      </label> : <label className="field">
+        <span>Child names (one per line, max 20)</span>
+        <textarea rows={4} value={namesText} required disabled={busy}
+          onChange={event => setNamesText(event.target.value)} placeholder={`${m.name}-1\n${m.name}-2`} />
+      </label>}
+
+      {supportsBatch && !stoppedClone && effectiveCount > 1 && (
+        <label className="row" style={{ gap: 8 }}>
+          <input type="checkbox" checked={customNames} onChange={event => {
+            const next = event.target.checked
+            setCustomNames(next)
+            if (next && !namesText.trim()) setNamesText(generatedNames.join("\n"))
+          }} />
+          <span>Customize individual child names</span>
+        </label>
+      )}
+
+      {deep && canCapture && <details className="disclosure">
+        <summary>Advanced options</summary>
+        <div className="stack" style={{ paddingTop: 8 }}>
+          <label className="field">
+            <span>Memory backend</span>
+            <select aria-label="Memory backend" value={backend} onChange={event => setBackend(event.target.value as MemoryForkBackend | "")}>
+              <option value="auto" disabled={!autoAvailable}>Auto ({memSupport.kernelCow ? "Kernel CoW" : "Native"})</option>
+              <option value="kernel_cow" disabled={!memSupport.kernelCow}>{memoryForkBackendLabel("kernel_cow")}</option>
+              <option value="native" disabled={!memSupport.native}>{memoryForkBackendLabel("native")}</option>
+            </select>
+            <small>{memSupport.kernelCow ? "Kernel CoW is available and selected automatically." : "Uses Native layered CoW on this host kernel."}</small>
+          </label>
+          {supportsBatch && power === "running" && <>
+            <label className="row" style={{ gap: 8 }}><input type="checkbox" checked={managedAgents} onChange={event => setManagedAgents(event.target.checked)} /><span>Record Agent sessions for adoption</span></label>
+            <label className="row" style={{ gap: 8 }}><input type="checkbox" checked={managedAutomations} onChange={event => setManagedAutomations(event.target.checked)} /><span>Copy Automation jobs in paused state</span></label>
+          </>}
+          {supportsBatch && effectiveCount > 1 && (
+            <label className="row" style={{ gap: 8 }}><input type="checkbox" checked={bestEffort} onChange={event => setBestEffort(event.target.checked)} /><span>Best-effort admission (create as many as fit)</span></label>
+          )}
+        </div>
+      </details>}
+      <Callout error={error} />
+    </form>}
+  </Modal>
+}
+
 export function hasManagedSSH(machine: Machine) {
   const access = machine.capabilities?.["access.managed_ssh"]
   return access?.status === "supported" && access.supported === true && access.constraints?.manage_allowed === true &&
@@ -264,12 +497,53 @@ export function ConnectDialog({ machine, actions, open, onOpenChange }: {
       </div>
       <Callout error={error} />
       </section>
-      {fixtureScene === "30" ? <ConnectionPreview /> : <a className={consoleStyles.sessionsLink} href={machineHref(machine.machine_id, "terminal")} onClick={event => {
-        if (opening) { event.preventDefault(); return }
-        onOpenChange(false)
-      }}><Waypoints size={15} /> Browse existing sessions</a>}
+      {fixtureScene === "30" ? <ConnectionPreview /> : <>
+        <LiveEditorAndMobileGuide machine={machine} />
+        <a className={consoleStyles.sessionsLink} href={machineHref(machine.machine_id, "terminal")} onClick={event => {
+          if (opening) { event.preventDefault(); return }
+          onOpenChange(false)
+        }}><Waypoints size={15} /> Browse existing sessions</a>
+      </>}
     </div>
   </Modal>
+}
+
+function LiveEditorAndMobileGuide({ machine }: { machine: Machine }) {
+  const [copiedTarget, setCopiedTarget] = useState("")
+  const managed = hasManagedSSH(machine)
+  const hostAlias = managed ? `${machine.name}.sandbox` : `sandbox-${machine.machine_id}`
+  const sshCmd = managed ? `sandboxctl ssh ${machine.machine_id}` : `ssh ${hostAlias}`
+  const editors = [
+    { name: "VS Code", icon: CodeXml, cmd: `code --remote ssh-remote+${hostAlias} /` },
+    { name: "Cursor", icon: Box, cmd: `cursor --remote ssh-remote+${hostAlias} /` },
+    { name: "Antigravity", icon: AppWindow, cmd: `ssh ${hostAlias}` },
+    { name: "Zed", icon: Feather, cmd: `zed ssh://${hostAlias}/` },
+  ]
+  const copy = (labelKey: string, text: string) => {
+    void navigator.clipboard.writeText(text).then(() => setCopiedTarget(labelKey)).catch(() => {})
+  }
+  return <>
+    <section aria-label="Editors">
+      <div className={consoleStyles.connectionLabel}><h3>Editors</h3><span>Click to copy Remote-SSH launch command</span></div>
+      <div className={consoleStyles.editors}>{editors.map(({ name, icon: Icon, cmd }) => (
+        <button type="button" className={consoleStyles.editor} key={name} title={cmd}
+          onClick={() => copy(name, cmd)}>
+          <i><Icon size={18} /></i>
+          <span>{copiedTarget === name ? "Copied!" : name}</span>
+        </button>
+      ))}</div>
+    </section>
+    <section aria-label="Mobile SSH">
+      <div className={consoleStyles.connectionLabel}><h3>Mobile SSH</h3><span>Termius / Blink / iSH</span></div>
+      <div className={consoleStyles.commands}>
+        <pre>{sshCmd}</pre>
+        <Button size="sm" variant="outline" className={consoleStyles.copyCommand}
+          onClick={() => copy("mobile", sshCmd)}>
+          {copiedTarget === "mobile" ? <><Check /> Copied</> : <><Smartphone size={14} /> Copy</>}
+        </Button>
+      </div>
+    </section>
+  </>
 }
 
 function ConnectionPreview() {
@@ -316,6 +590,7 @@ export function WorkspaceActions({
 }) {
   const quickTerminal = useTerminalLaunch(m, actions)
   const [connect, setConnect] = useState(fixtureScene === "30" && surface === "detail")
+  const [forkOpen, setForkOpen] = useState(false)
   const connectButton = useRef<HTMLButtonElement>(null)
   const changeConnect = (open: boolean) => {
     setConnect(open)
@@ -327,11 +602,11 @@ export function WorkspaceActions({
     paused = !deep && (power === "hibernated" || m.observed_state === "paused" && m.availability !== "unknown"),
     cold = ["created", "stopped"].includes(power)
   const canCapture = running || power === "standby"
-  const nativeActions = [
+  const forkable = canForkMachine(m)
+  const forkLabel = !canCapture && power === "stopped" && !deep ? "Clone" : "Fork"
+  const nativePowerActions = [
     { key: "lifecycle.standby", name: "Standby", icon: Moon, available: running, act: () => powerDialog(m, actions, "standby") },
     { key: "state.hibernate", name: "Hibernate", icon: Moon, available: canCapture, act: () => powerDialog(m, actions, "hibernate") },
-    { key: "state.independent_fork", name: "Independent Fork", icon: GitFork, available: canCapture, act: () => copyDialog(m, actions, true, true) },
-    { key: "state.fork_batch", name: "Fork batch", icon: GitFork, available: canCapture, act: () => forkBatchDialog(m, actions) },
   ]
   return (
     <div className={consoleStyles.workspaceActions} data-surface={surface}>
@@ -340,9 +615,10 @@ export function WorkspaceActions({
         <ExternalLink />{(!compact || surface) && "Open"}
       </Button>
       {surface === "detail" && <div className={consoleStyles.powerActions}>
+        <Button variant="outline" size="sm" disabled={!forkable} onClick={() => setForkOpen(true)}><GitFork size={13} />{forkLabel}</Button>
         <Button variant="outline" size="sm" disabled={Boolean(captureBlock)} title={captureBlock} onClick={capture}>Snapshot</Button>
         {cold && <Button variant="outline" size="sm" onClick={() => powerDialog(m, actions, "start")}>Start</Button>}
-        {running && deep && nativeActions.slice(0, 2).map(({ key, name, available, act }) => {
+        {running && deep && nativePowerActions.map(({ key, name, available, act }) => {
           const reason = fullStateBlock(m, key)
           return <Button key={key} variant="outline" size="sm" disabled={!available || Boolean(reason)} title={reason} onClick={act}>{name}</Button>
         })}
@@ -362,6 +638,7 @@ export function WorkspaceActions({
         <Callout error={quickTerminal.error} />
       </div>}
       <ConnectDialog machine={m} actions={actions} open={connect} onOpenChange={changeConnect} />
+      <ForkMachineDialog machine={m} actions={actions} open={forkOpen} onOpenChange={setForkOpen} />
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button className={surface === "detail" ? consoleStyles.extraActions : undefined} size="icon-sm" variant={compact ? "ghost" : "outline"} aria-label={"Actions for " + m.name}>
@@ -373,22 +650,12 @@ export function WorkspaceActions({
             <Cable />
             Connection options
           </DropdownMenuItem>
-          {(!deep || m.capabilities?.live_fork) && <DropdownMenuItem
-            disabled={!running || (deep ? m.capabilities?.live_fork?.supported !== true : m.capabilities?.live_fork?.supported === false)}
-            onSelect={() => copyDialog(m, actions, true)}
-          >
+          <DropdownMenuItem disabled={!forkable} onSelect={() => setForkOpen(true)}>
             <GitFork />
-            Live Fork
-          </DropdownMenuItem>}
-          <DropdownMenuItem
-            disabled={deep || m.capabilities?.independent_clone?.supported === false}
-            onSelect={() => copyDialog(m, actions, false)}
-          >
-            <Layers2 />
-            Managed clean clone
+            {forkLabel}…
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          {deep && nativeActions.map(({ key, name, icon: Icon, available, act }) => {
+          {deep && nativePowerActions.map(({ key, name, icon: Icon, available, act }) => {
             const reason = fullStateBlock(m, key)
             return <DropdownMenuItem key={key} disabled={!available || Boolean(reason)} title={reason} onSelect={act}>
               <Icon />{name}
@@ -409,7 +676,7 @@ export function WorkspaceActions({
           {cold && (
             <DropdownMenuItem onSelect={() => powerDialog(m, actions, "start")}>
               <Play />
-              Cold start
+              Start
             </DropdownMenuItem>
           )}
           {(power === "standby" || power === "hibernated") && <DropdownMenuItem

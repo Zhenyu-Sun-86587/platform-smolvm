@@ -751,6 +751,7 @@ func (s *Server) machineRoutes() {
 		}
 		return list(w, r, ts, func(t registry.Template) string { return t.ID })
 	})
+	s.registerWarmPoolRoutes()
 	s.waitRoutes("operations", "op", "terminal", func(r *http.Request, p auth.Principal, until string, after int64) (any, bool, error) {
 		op, err := s.DB.GetOperation(r.Context(), r.PathValue("op"))
 		if err == nil {

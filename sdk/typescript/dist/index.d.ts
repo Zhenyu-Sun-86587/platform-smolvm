@@ -86,6 +86,19 @@ export interface WorkerResources {
     storage_bytes: number;
     heavy_slots: number;
 }
+export interface WorkerBudgetPressure {
+    level: string;
+    headroom_bytes?: number | null;
+    memory_psi_some_avg10?: number;
+    memory_psi_full_avg10?: number;
+    cpu_psi_some_avg10?: number;
+}
+export interface WorkerSamplePressure {
+    available_memory_mib: number;
+    disk_free_bytes: number;
+    memory_stalled: boolean;
+    disk_stalled: boolean;
+}
 export interface WorkerSample {
     sequence: number;
     source: string;
@@ -97,12 +110,32 @@ export interface WorkerSample {
     budget: {
         capacity: WorkerResources;
         allocated: WorkerResources;
+        physical?: WorkerResources;
+        storage_available_bytes?: number;
+        storage_min_free_bytes?: number;
+        pressure?: WorkerBudgetPressure;
+        memory_oversubscribed?: boolean;
     };
+    pressure?: WorkerSamplePressure;
     profiles: {
         runtime_instance_id: string;
         local_instance_id: string;
         ready: boolean;
     }[];
+}
+export interface WarmPoolStatus {
+    template_id: string;
+    template_name?: string;
+    runtime_instance_id: string;
+    worker_id?: string;
+    cpu_count: number;
+    memory_mib: number;
+    memory_fork_profile?: string;
+    status: "ready" | "warming" | "draining" | "idle" | "unavailable" | string;
+    ready_slots: number;
+    warming_slots: number;
+    draining_slots: number;
+    preparation_ms?: number;
 }
 export interface Worker {
     worker_id: string;
@@ -548,6 +581,7 @@ export interface CreateMachine {
     memory_fork_profile?: MemoryForkProfile;
     placement?: WorkerPlacement;
     live_compute_growth?: boolean;
+    cold_start?: boolean;
     lifecycle_policy?: LifecyclePolicyPatch;
     boot_mode?: BootMode;
     runtime_instance_id?: string;
