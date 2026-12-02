@@ -43,6 +43,8 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
   const [guestClipboard, setGuestClipboard] = useState<string>()
   const [clipboardNotice, setClipboardNotice] = useState("")
   const [renewalNotice, setRenewalNotice] = useState("")
+  const [frameReady, setFrameReady] = useState(false)
+  const [fullscreen, setFullscreen] = useState(false)
   const surface = useRef<HTMLDivElement>(null)
   const viewer = useRef<RFB | null>(null)
   const lease = useRef<{ session: ViewerSession; epoch: string } | undefined>(undefined)
@@ -60,6 +62,7 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
   const { drop, dragOver, panel } = useDesktopDrop(id, connected && managed ? session : undefined)
 
   const disconnect = useCallback((reason: string) => {
+    setFrameReady(false)
     setConnection(0)
     setState(reason)
     setFields([])
@@ -72,6 +75,7 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
   function openSession(next: ViewerSession, epoch: string) {
     lease.current = { session: next, epoch }
     setSession(next)
+    setFrameReady(false)
     setConnection(value => value + 1)
     setState("Connecting")
   }
@@ -259,7 +263,11 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
         rfb = new Viewer(target, socket)
         viewer.current = rfb
         rfb.scaleViewport = true
-        rfb.resizeSession = false
+        rfb.resizeSession = true
+        rfb.background = "transparent"
+        afterFirstFrame(rfb, () => {
+          if (!request.signal.aborted) setFrameReady(true)
+        })
         unbind = bindViewerKeys(target, rfb, managed ? () => setLauncher(true) : undefined)
         rfb.addEventListener("connect", () => {
           if (request.signal.aborted) return
@@ -297,6 +305,26 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
     }
   }, [leaseId, connection, managed, disconnect])
 
+  useEffect(() => {
+    if (viewer.current) viewer.current.resizeSession = !display?.held
+  }, [connected, display?.held])
+
+  useEffect(() => {
+    const changed = () => setFullscreen(Boolean(document.fullscreenElement))
+    document.addEventListener("fullscreenchange", changed)
+    return () => document.removeEventListener("fullscreenchange", changed)
+  }, [])
+
+  async function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen()
+      else await document.documentElement.requestFullscreen()
+    } catch { setClipboardNotice("Fullscreen is unavailable.") }
+  }
+
+  const preparing = !embedded && !autoAttempted.current && !services.error && !sessions.error &&
+    (!services.items || Boolean(target && (!sessions.items || !otherViewer)))
+  const awaitingFrame = preparing || busy && !connected || connecting || connected && !frameReady
   const loadApps = useCallback((signal: AbortSignal) => computer.apps(id, signal), [id])
   const startApp = useCallback((app: string, signal: AbortSignal) => {
     if (!connected || !leaseId) throw new Error(t("Connect a desktop viewer before launching an app."))
@@ -341,15 +369,17 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
         {display && <span>{display.width} × {display.height}</span>}
         {connected && <><Button size="sm" onClick={() => void clipboard("guest")}>{t("Send host clipboard")}</Button>
           <Button size="sm" disabled={guestClipboard === undefined} onClick={() => void clipboard("host")}>{t("Copy Guest clipboard")}</Button></>}
+        {document.fullscreenEnabled && <Button size="sm" onClick={() => void toggleFullscreen()}>{t(fullscreen ? "Exit fullscreen" : "Fullscreen")}</Button>}
+        {canReconnect && <Button size="sm" disabled={busy || connecting} onClick={() => void connect()}>{t("Reconnect")}</Button>}
         {leaseId && <Button onClick={() => void close()} disabled={busy} size="sm">{t("End session")}</Button>}
       </div>
     </details>
     <div className={styles.surface} onDragOver={dragOver} onDrop={drop}>
-      <div ref={surface} className={styles.desktopView} aria-label={t("Remote desktop")} />
-      {connecting && fields.length === 0 && error == null && <div className={styles.overlay}>
+      <div ref={surface} className={styles.desktopView} data-frame-ready={frameReady} aria-label={t("Remote desktop")} />
+      {awaitingFrame && fields.length === 0 && error == null && <div className={styles.overlay}>
         <p className={styles.desktopStatus}>{t("Starting desktop… (a sleeping machine may take a few seconds to wake)")}</p>
       </div>}
-      {(!connecting && !connected || fields.length > 0 || error != null) && <div className={styles.overlay}><div className={styles.statusCard}>
+      {(!awaitingFrame && !connected || fields.length > 0 || error != null) && <div className={styles.overlay}><div className={styles.statusCard}>
         <Callout error={error || services.error || sessions.error}/>
         <h2>{connecting ? t("Connecting to desktop") : connected ? t("Desktop connection") : t("Connect to desktop")}</h2>
         <p>{services.items ? target ? t(`Machine ${machinePowerState(machine)}`, `机器状态：${label(machinePowerState(machine) ?? "unknown")}`) : machine.desktop_profile ? t("No private VNC service is configured.") : t("Choose a desktop-enabled template when creating a machine to use its Linux desktop.", "新建机器时选择支持桌面的模板，即可使用 Linux 图形桌面。")
@@ -386,10 +416,32 @@ function RemoteDesktop({ machine, revision, embedded = false }: { machine: Machi
   </div>
 }
 
+// noVNC 1.7 emits "connect" before any pixels arrive. Wait for a complete
+// update containing a decoded data rectangle and for its draw queue to drain.
+function afterFirstFrame(rfb: RFB, ready: () => void) {
+  const decode = rfb._handleDataRect
+  const update = rfb._framebufferUpdate
+  let decoded = false
+  rfb._handleDataRect = function () {
+    const complete = decode.call(this)
+    decoded ||= complete
+    return complete
+  }
+  rfb._framebufferUpdate = function () {
+    const complete = update.call(this)
+    if (complete && decoded) {
+      this._handleDataRect = decode
+      this._framebufferUpdate = update
+      void this._display.flush().then(ready)
+    }
+    return complete
+  }
+}
+
 function DesktopHeading({ machine, embedded }: { machine: Machine; embedded?: boolean }) {
   return <div className={styles.desktopHeading}>
-    {!embedded && <a href={machineHref(machine.machine_id)} aria-label={t("Back to machine")}><ArrowLeft size={14}/>{t("Back to machine")}</a>}
-    <strong>{machine.name}</strong>
+    {!embedded && <a href={machineHref(machine.machine_id)} aria-label={t("Back to machine") + " · " + machine.name}><ArrowLeft size={14}/><span>{machine.name}</span></a>}
+    {embedded && <strong>{machine.name}</strong>}
   </div>
 }
 

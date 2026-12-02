@@ -25,7 +25,7 @@ import type { Actions } from "./main"
 import { memoryForkBackendLabel, memoryForkProfileLabel } from "./memory-fork"
 
 export type SystemTab = "operations" | "settings" | "diagnostics" | "templates" | "backups" | "api-keys"
-  | "agents" | "integrations" | "domains" | "environment"
+  | "agents" | "domains" | "environment"
 type Props = { tab: SystemTab; machines?: Machine[]; id?: string; actions: Actions; revision: number; operationIds: string[]; create?: boolean }
 
 const systemPages = () => ({
@@ -37,7 +37,7 @@ const systemPages = () => ({
 })
 export function System({ tab, ...props }: Props) {
   if (tab === "api-keys") return <ApiKeys machines={props.machines} actions={props.actions} revision={props.revision} create={props.create} />
-  if (tab === "agents" || tab === "integrations" || tab === "domains" || tab === "environment") return <PreviewPage key={tab} page={tab} />
+  if (tab === "agents" || tab === "domains" || tab === "environment") return <PreviewPage key={tab} page={tab} />
   const { title, Icon, description } = systemPages()[tab]
   return <>
     <PageHeader title={title} icon={tab === "settings" ? <Building2 /> : <Icon />} description={description}

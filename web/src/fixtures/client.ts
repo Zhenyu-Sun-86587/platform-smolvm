@@ -117,6 +117,7 @@ function delay(signal?: AbortSignal | null) {
 }
 
 export class FixtureClient extends Client {
+  private project = { configured: false, api_key_configured: false, webhook_secret_configured: false, base_url: "" }
   private machineRows: Machine[]
   private jobs: { enabled: boolean; id: string; machine_id: string; name: string; entry_path: string; generation: number; state: string }[] = []
   private shells: { exec_id: string; machine_id: string; state: string; tty: boolean }[] = []
@@ -191,6 +192,21 @@ export class FixtureClient extends Client {
     const target = new URL(path, location.origin + "/v1/")
     const key = target.pathname.slice("/v1/".length)
     const method = init.method ?? "GET"
+    if (method === "GET" && (key === "agent-accounts" || key.endsWith("/agent-auth"))) {
+      return page(["claude-code", "codex", "antigravity"].map(provider =>
+        ({ provider, connected: false, auto_sync: true, account_connected: false, synced: false })))
+    }
+    if (key === "integrations/composio/project") {
+      if (method === "PUT") {
+        const input = JSON.parse(String(init.body))
+        this.project.configured ||= Boolean(input.api_key)
+        this.project.api_key_configured = this.project.configured
+        this.project.webhook_secret_configured ||= Boolean(input.webhook_secret)
+        this.project.base_url = input.base_url ?? this.project.base_url
+      }
+      return json(this.project)
+    }
+    if (key === "integrations/composio/connections" && method === "GET") return page([])
     if (key === "events") return delay(init.signal)
     if (key === "auth/logout") return new Response(null, { status: 204 })
     if (method === "POST" && key === "machines") return this.create(init)

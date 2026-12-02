@@ -165,7 +165,7 @@
 
 .remoteDesktop, .desktopEmbed {
   --wallpaper: radial-gradient(90% 75% at 82% 92%, rgb(224 90 109 / 14%), transparent 55%),
-    radial-gradient(70% 60% at 12% 8%, rgb(224 90 109 / 7%), transparent 60%), #100c0e;
+    radial-gradient(70% 60% at 12% 8%, rgb(224 90 109 / 7%), transparent 60%), #0d0a0c;
   background: var(--wallpaper);
 }
 .desktopView, .officeFixture, .officeFixture[data-loading="true"] { background: var(--wallpaper); }
@@ -189,3 +189,20 @@
 .appTile, .appPlaceholder { min-height: 92px; }
 .appTile { color: #e4e4e7; }
 .appTile[data-highlighted=true] { border-color: #5b515d; }
+
+.desktopView[data-frame-ready] { opacity: 0; transition: opacity 200ms ease-out; }
+.desktopView[data-frame-ready="true"] { opacity: 1; }
+.desktopHeading a, .viewerMenu summary, .viewerMenu div { background: rgb(24 20 25 / 78%); backdrop-filter: blur(16px); }
+.desktopHeading a, .viewerMenu summary { height: 29px; border-radius: 999px; }
+.desktopHeading a { max-width: 100%; }
+.desktopHeading a svg { flex: none; }
+.desktopHeading a span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desktopStatus { display: flex; align-items: center; justify-content: center; gap: 9px; }
+.desktopStatus::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #c78094; animation: desktopPulse 1.6s ease-in-out infinite alternate; }
+@keyframes desktopPulse { to { opacity: .35; } }
+.appTile { transition: background .14s, border-color .14s; }
+.appTile[data-highlighted=true] .appIcon { box-shadow: 0 0 16px #a7749e18; }
+@media (prefers-reduced-motion: reduce) {
+  .desktopView[data-frame-ready], .appTile { transition: none; }
+  .desktopStatus::before { animation: none; }
+}

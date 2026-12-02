@@ -6,6 +6,7 @@ import type { SnapshotRecord } from "../../sdk/typescript/src/snapshot-versions"
 import { machine as machinePath, service, snapshot, task } from "../../sdk/typescript/src/index"
 import { t } from "./i18n"
 import type { Actions } from "./main"
+import { MachineAccounts } from "./AgentAuthModal"
 import { MachineAgentSessions } from "./AgentSessions"
 import { AutomationsPage } from "./Automations"
 import { api, bundleBound, Callout, Details, download, fullStateBlock, label, machinePowerState, machinePressureNotice, networkModes, num, Section, segment, State, str, time, useRemote } from "./common"
@@ -154,12 +155,10 @@ export function MachineView({ tab, detailId, openWeb, savedFiles, ...context }: 
         </>
         : selected === "backups" ? <Backups />
         : selected === "migration" ? <MachineMigration {...context} />
-        : selected === "agents" && !fixtureScene ? <MachineAgentSessions machineId={machine.machine_id} revision={context.revision} />
-        : selected === "agents" ? <WorkspaceGuide label={t("Coding agents", "编程智能体")} title={t("Agent sessions", "智能体会话")}
-          description={t("Agent session history is unavailable. Run a command in the guest and follow its output with persistent tasks.", "暂时无法查看智能体会话记录。你可以在客户机中运行命令，在持久任务中查看输出。")}
-          actions={<a className={styles.documentButton} href={base + "/automations"}>{t("View persistent tasks", "查看持久任务")}</a>}
-          commands={[t("# List persistent tasks", "# 列出持久任务"), "sandboxctl tasks list " + machineCLIArg(machine.name),
-            "", t("# Run a short Guest command", "# 运行客户机命令"), (machine.boot_mode === "system" ? `sandboxctl exec --cwd ${guestWorkspace} --follow ` : "sandboxctl exec ") + machineCLIArg(machine.name) + " -- /usr/bin/id"]} />
+        : selected === "agents" ? <>
+          <MachineAccounts key={machine.machine_id} machine={machine.machine_id} running={machinePowerState(machine) === "running"} />
+          {!fixtureScene && <MachineAgentSessions machineId={machine.machine_id} revision={context.revision} />}
+        </>
         : selected === "settings" ? <div className={styles.settings}><PowerSettings machine={machine} actions={actions} /><MachineConfiguration {...context} /><Activity {...context} /></div>
         : <Overview {...context} />}
     </div>

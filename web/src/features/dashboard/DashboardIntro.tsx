@@ -2,14 +2,10 @@ import { t } from "../../i18n"
 import { useState } from "react"
 import { ChevronLeft, ChevronRight, X } from "lucide-react"
 import { Button } from "../../ui"
+import { providers, useAccounts } from "../../AgentAuthModal"
 import { PreviewBrandLogo } from "../catalog/PreviewBrandLogo"
 import styles from "./dashboard.module.css"
 
-const agents = [
-  { name: "Claude Code", logo: "claude" },
-  { name: "Codex", logo: "codex" },
-  { name: "Antigravity", logo: "antigravity" },
-] as const
 const workspaceTips = () => [
   { category: t("Coding agents", "编程智能体"), title: t("Connect your coding agent", "连接编程智能体"),
     description: t("Choose a provider account for the coding agents on your machines.", "为机器上的编程智能体选择服务商账户。") },
@@ -24,6 +20,7 @@ const workspaceTips = () => [
 ]
 
 export function DashboardIntro() {
+  const { accounts, open, error, canManage } = useAccounts()
   const [visible, setVisible] = useState(true)
   const [position, setPosition] = useState(0)
   if (!visible) return null
@@ -38,11 +35,15 @@ export function DashboardIntro() {
       <span className={styles.tipCategory}>{tip.category}</span>
       <h2>{tip.title}</h2>
       <p>{tip.description}</p>
-      {position === 0 && <div className={styles.agentCards}>{agents.map(({ name, logo }) =>
-        <div className={styles.example} key={name}>
-          <PreviewBrandLogo logo={logo} size={18} /><strong>{name}</strong>
-          <Button size="sm" onClick={() => { location.hash = "#/integrations/" + logo }} aria-label={t(`Connect ${name}`, `连接 ${name}`)}>{t("Connect", "连接")}</Button>
-        </div>)}</div>}
+      {position === 0 && <div className={styles.agentCards}>{providers.map(provider => {
+        const account = accounts?.find(item => item.provider === provider.id)
+        return <div className={styles.example} data-dashboard-agent={provider.id} key={provider.id}>
+          <PreviewBrandLogo logo={provider.logo} size={18} /><strong>{provider.name}</strong>
+          <Button size="sm" disabled={!account || !canManage} title={error ? t("Accounts unavailable") : undefined}
+            onClick={() => open(provider)} aria-label={t(account?.connected ? "Manage" : "Connect") + " " + provider.name}>
+            {account?.connected ? "● " + t("Connected") : t("Connect")}</Button>
+        </div>
+      })}</div>}
       {tip.href && <a href={tip.href}>{t("View", "查看")} {tip.category.toLowerCase()} <span aria-hidden="true">→</span></a>}
       {tip.command && <pre>{tip.command}</pre>}
     </div>

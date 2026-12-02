@@ -2,10 +2,15 @@ import { t } from "./i18n"
 import { ExternalLink, Link2, Plus, RefreshCw } from "lucide-react"
 import { useEffect, useState } from "react"
 import { ComposioResource } from "../../sdk/typescript/src/composio"
-import type { ComposioConnection, ComposioBinding } from "../../sdk/typescript/src/composio"
+import type { ComposioConnection, ComposioBinding, ComposioProject } from "../../sdk/typescript/src/composio"
 import type { Machine } from "../../sdk/typescript/src/index"
-import { api } from "./api"
-import { Callout, Section, State, str } from "./common"
+import { api, fixtureScene } from "./api"
+import { DocumentationLink } from "./features/catalog/DocumentationLink"
+import catalog from "./features/catalog/catalog.module.css"
+import { useAdvancedMode } from "./advanced-mode"
+import { IntegrationCatalog } from "./IntegrationCatalog"
+import styles from "./subscriptions.module.css"
+import { Callout, Section, State, str, useRemote } from "./common"
 import type { Actions } from "./main"
 import { Button, EmptyState, PageHeader, Skeleton } from "./ui"
 
@@ -30,7 +35,32 @@ function authorizationURL(target?: string) {
   } catch {}
 }
 
-export function ComposioPage({ actions, revision, machines }: { actions: Actions; revision: number; machines?: Machine[] }) {
+export function ComposioPage({ actions, revision, machines, admin }: { admin: boolean; actions: Actions; revision: number; machines?: Machine[] }) {
+  const advanced = useAdvancedMode()
+  const [query, setQuery] = useState("")
+  const project = useRemote<ComposioProject & {configured?: boolean; base_url?: string}>(admin ? "integrations/composio/project" : "", revision)
+  const configured = project.data?.configured ?? project.data?.api_key_configured
+  const configure = () => actions.dialog({
+    title: t("Configure Composio"), submit: t("Save"),
+    description: fixtureScene ? t("Preview only. Use sample values.") : undefined,
+    fields: [
+      { name: "key", label: t("Composio API key"), type: "password", required: !configured },
+      { name: "webhook", label: t("Webhook secret (optional)"), type: "password" },
+      ...(advanced ? [{ name: "endpoint", label: t("Composio API base URL"), value: project.data?.base_url,
+        note: t("To change the API endpoint, also enter the key for the new endpoint.") }] : []),
+    ],
+    act: async form => {
+      const key = str(form, "key").trim()
+      const webhook = str(form, "webhook").trim()
+      const endpoint = str(form, "endpoint").trim()
+      const changed = advanced && endpoint !== (project.data?.base_url ?? "")
+      if (changed && !key) throw new Error(t("Enter the API key for the new endpoint."))
+      if (!key && !webhook) throw new Error(t("Enter a project API key or webhook secret."))
+      const config = { api_key: key || undefined, webhook_secret: webhook || undefined, base_url: changed ? endpoint : undefined }
+      await actions.tracked(intent => composio.configureProject(config, { intent }))
+      actions.refresh()
+    },
+  })
   const [connections, setConnections] = useState<ComposioConnection[]>()
   const [error, setError] = useState<unknown>()
   const [notice, setNotice] = useState<ComposioConnection>()
@@ -68,12 +98,12 @@ export function ComposioPage({ actions, revision, machines }: { actions: Actions
     return () => { abort.abort(); clearTimeout(timer) }
   }, [pendingIDs])
 
-  const start = (expired?: ComposioConnection) => actions.dialog({
+  const start = (expired?: ComposioConnection, toolkit?: string) => actions.dialog({
     title: expired ? t(`Authorize ${expired.toolkit} again`, `重新授权 ${expired.toolkit}`) : t("Connect an app", "连接应用"),
     description: expired ? t("Give the new connection an alias, then select it for any machines that should use it.", "为新连接设置别名，再将它绑定到需要使用的机器。") : undefined,
     submit: t("Start authorization", "开始授权"),
     fields: [
-      { name: "toolkit", label: t("Toolkit", "工具包"), value: expired?.toolkit, required: true },
+      { name: "toolkit", label: t("Toolkit", "工具包"), value: expired?.toolkit ?? toolkit, required: true },
       { name: "alias", label: t("Account alias", "账户别名"), required: true },
     ],
     act: async form => {
@@ -110,18 +140,31 @@ export function ComposioPage({ actions, revision, machines }: { actions: Actions
   })
 
   return <>
-    <PageHeader title={t("App connections", "应用连接")} icon={<Link2 />}
-      actions={<Button onClick={() => start()}><Plus size={14} /> {t("Connect an app", "连接应用")}</Button>} />
+    <PageHeader title={t("Integrations")} icon={<Link2 />} className={catalog.stackedHeading}
+      description={t("Connect an account once and it’s available inside every machine. Agents and scripts can use these connections.")}
+      actions={<DocumentationLink/>}/>
+    <IntegrationCatalog project={admin ? {configured, configure} : undefined} query={query} setQuery={setQuery} connect={toolkit => {
+      if (toolkit === "git") location.hash = "#/integrations/github"
+      else if (fixtureScene) actions.dialog({ title: toolkit, description: t("Connections are unavailable in preview."),
+        submit: t("Close"), act: async () => {} })
+      else if (admin && configured === false) configure()
+      else start(undefined, toolkit)
+    }}/>
+    {(!admin || configured) && <div className={styles.project}>
+      <div><h2>{t("App connections", "应用连接")}</h2><p>{t("Manage personal app connections and machine bindings.")}</p></div>
+      <Button onClick={() => start(undefined, query.trim() || undefined)}><Plus size={14}/>{t("Connect an app")}</Button>
+    </div>}
+    <Callout error={project.error}/>
     <Callout error={error} />
     {notice && <div className="row" role="status"><strong>{notice.alias}</strong><span>{connectionStatus(notice)}</span>
       <AuthorizationLink connection={notice} />
     </div>}
-    <Section title={t("Your connections", "我的连接")}>
+    {(configured !== false || Boolean(connections?.length)) && <><Section title={t("Your connections", "我的连接")}>
       {!connections && !error && <Skeleton className="h-24" />}
       {connections?.length === 0 && <EmptyState icon={<Link2 size={17} />}
         title={t("No app connections yet", "暂无应用连接")}
         description={t("Connect an app to make it available to your machines.", "连接应用后，即可将它绑定到机器。")} />}
-      <div className="rows">{connections?.map(connection => <div className="row" key={connection.id}>
+      <div className="rows">{connections?.filter(item => (item.alias + " " + item.toolkit).toLowerCase().includes(query.toLowerCase().trim())).map(connection => <div className="row" key={connection.id}>
         <strong>{connection.alias}</strong><span>{connection.toolkit}</span><State value={connectionStatus(connection)} />
         <AuthorizationLink connection={connection} />
         <Button variant="secondary" onClick={() => refresh(connection)} disabled={refreshing !== undefined} aria-label={t(`Refresh ${connection.alias}`, `刷新 ${connection.alias}`)}>
@@ -139,6 +182,8 @@ export function ComposioPage({ actions, revision, machines }: { actions: Actions
       </select></label>
       {machine && <MachineBindings key={machine} machine={machine} connections={connections ?? []} actions={actions} revision={revision} />}
     </Section>
+    </>}
+    {!fixtureScene && <a className={styles.legacyLink} href="#/integrations/github">{t("Manage API keys and Git accounts")}</a>}
   </>
 }
 

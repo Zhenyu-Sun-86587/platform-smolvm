@@ -1561,6 +1561,7 @@ td small {
 .standalone-console {
   min-height: 100dvh;
 }
+.standalone-console[data-desktop=true] { background: radial-gradient(ellipse at 82% 92%, #27171c, transparent 55%), #0d0a0c; }
 .console-return {
   display: inline-flex;
   align-items: center;

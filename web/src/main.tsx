@@ -11,6 +11,7 @@ import { pause } from "../../sdk/typescript/src/transport"
 import { api, fixtureHash, fixtureScene, useCollection } from "./api"
 import { AgentsPage } from "./AgentSessions"
 import { AutomationsPage } from "./Automations"
+import { SubscriptionAccounts } from "./AgentAuthModal"
 import { ComposioPage } from "./Composio"
 import { EnvironmentPage } from "./Environment"
 import { ProviderAccounts } from "./ProviderAccounts"
@@ -47,7 +48,7 @@ export type Actions = {
   refresh: () => void
 }
 
-type PlatformControl = Control & { principal?: { username?: string } }
+type PlatformControl = Control & { principal?: { username?: string; scope?: { access: string; machine_id?: string } } }
 type GlobalRoute = Extract<Route, { action?: "new" }>
 type View = { at: Route; background: GlobalRoute }
 const isGlobal = (route: Route): route is GlobalRoute =>
@@ -337,7 +338,7 @@ function App() {
   const dialog = config && <Dialog config={config} close={() => setDialog(undefined)} />
   if (at.page === "terminal" || at.page === "desktop") {
     const title = at.page === "desktop" ? t("Desktop") : t("Terminal")
-    return <main className="standalone-console" data-app-shortcuts="off">
+    return <main className="standalone-console" data-desktop={at.page === "desktop"} data-app-shortcuts="off">
       {!match.data && <header className="console-page-header">
         <a className="console-return" href={machineHref(at.id)}><ArrowLeft size={16} /> {t("Back to machine")}</a>
         <strong>{title}</strong>
@@ -356,13 +357,16 @@ function App() {
   const catalog = page === "snapshots" || page === "tasks" || page === "networking" ? page : undefined
   const system = page === "operations" || page === "settings" || page === "diagnostics" || page === "templates" ||
     page === "backups" || page === "api-keys" ||
-    fixtureScene && (page === "agents" || page === "domains" || page === "environment" || page === "integrations")
+    fixtureScene && (page === "agents" || page === "domains" || page === "environment")
     ? page as SystemTab : undefined
   const machineProps = { rows: machines.items, error: machines.error, actions, revision, defaultBoot: control?.default_boot_mode,
     create: background.action === "new" && at.page !== "machine" }
+  const accountScope = control?.principal?.scope
+  const managesWorkspace = Boolean(fixtureScene || accountScope?.access === "manage" && !accountScope.machine_id)
   return <Shell page={page} machines={machines.items} runtime={control?.runtime_version} ready={control?.runtime_ready}
     username={control?.principal?.username} signOut={signOut} revision={revision}>
-    {({ onSearch }) => <>
+    {({ onSearch }) => <SubscriptionAccounts canManage={managesWorkspace} revision={revision} machines={machines.items}
+      active={!accountScope?.machine_id && (page === "dashboard" || page === "integrations" || at.page === "machine" && at.tab === "agents")}>
       {control?.maintenance && <div className="callout" role="status"><strong>{t("Maintenance mode")}</strong></div>}
       <Callout error={streamError} />
       <Callout error={operationReadError} />
@@ -388,10 +392,10 @@ function App() {
       {page === "domains" && !fixtureScene && <DomainsPage machines={machines.items} error={machines.error}
         machineId={background.id} actions={actions} revision={revision} />}
       {page === "environment" && !fixtureScene && <EnvironmentPage actions={actions} revision={revision} machines={machines.items} />}
-      {page === "integrations" && !fixtureScene && <>
-        {!background.id && <ComposioPage actions={actions} revision={revision} machines={machines.items} />}
-        <ProviderAccounts key={background.id} initial={background.id} actions={actions} revision={revision} machines={machines.items} />
-      </>}
+      {page === "integrations" && (background.id ?
+        <ProviderAccounts key={background.id} initial={background.id} actions={actions} revision={revision} machines={machines.items} /> :
+        <ComposioPage actions={actions} revision={revision} machines={machines.items}
+          admin={managesWorkspace} />)}
       {system && <System machines={machines.items} key={system} tab={system} id={background.id} actions={actions} revision={revision}
         operationIds={ops} create={background.action === "new"} />}
       <DetailDrawer open={at.page === "machine"} onOpenChange={open => { if (!open) location.hash = pageHref(page, background.id) }}
@@ -403,7 +407,7 @@ function App() {
             savedFiles={at.savedFiles} actions={actions} revision={revision} />}
       </DetailDrawer>
       {dialog}
-    </>}
+    </SubscriptionAccounts>}
   </Shell>
 }
 
