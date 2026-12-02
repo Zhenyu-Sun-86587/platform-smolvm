@@ -333,9 +333,35 @@ type Template = { id?: string; template_id?: string; name: string; version: numb
 function Templates({ actions, revision }: Omit<Props, "tab">) {
   const list = useCollection<Template>("templates", revision)
   const warmPool = useCollection<WarmPoolStatus>("warm-pool", revision)
+  const [warmBusy, setWarmBusy] = useState(false)
+  const [warmError, setWarmError] = useState<unknown>()
+  const triggerWarm = async (body: Record<string, string>) => {
+    setWarmBusy(true)
+    setWarmError(undefined)
+    try {
+      await actions.mutate("warm-pool/warm", body)
+      actions.refresh()
+    } catch (error) {
+      setWarmError(error)
+    } finally {
+      setWarmBusy(false)
+    }
+  }
   return <>
-    <Section title="Instant-start warm pool">
-      <Callout error={warmPool.error} />
+    <Section title="Instant-start warm pool" actions={warmPool.items?.length ? <>
+      <button disabled={warmBusy} onClick={() => void triggerWarm({})}>{warmBusy ? "Warming…" : "Warm all"}</button>
+      <button disabled={warmBusy} onClick={() => actions.dialog({
+        title: "Drain warm pool",
+        description: "Reclaim all idle warm-pool standby instances and pause automatic pre-warming until you warm the pool again.",
+        submit: "Drain pool",
+        destructive: true,
+        act: async () => {
+          await actions.mutate("warm-pool/drain", {})
+          actions.refresh()
+        },
+      })}>Drain all</button>
+    </> : undefined}>
+      <Callout error={warmError ?? warmPool.error} />
       {!warmPool.items && !warmPool.error && <p role="status">Loading warm pool status…</p>}
       {warmPool.items?.length === 0 && <p className="empty">No warm pool profiles configured in platformd. Matching System creates automatically hit the warm pool when configured.</p>}
       <div className="rows">{warmPool.items?.map((slot, index) => (
@@ -347,6 +373,17 @@ function Templates({ actions, revision }: Omit<Props, "tab">) {
           <code>{[slot.worker_id, slot.runtime_instance_id].filter(Boolean).join(" · ")}</code>
           {typeof slot.preparation_ms === "number" && <span>Prep {slot.preparation_ms} ms</span>}
           {slot.memory_fork_profile && <span>{memoryForkProfileLabel(slot.memory_fork_profile)}</span>}
+          <button disabled={warmBusy} onClick={() => void triggerWarm({ template_id: slot.template_id, runtime_instance_id: slot.runtime_instance_id })}>Warm</button>
+          <button disabled={warmBusy} onClick={() => actions.dialog({
+            title: "Drain template warm pool",
+            description: `Drain idle warm-pool slots for ${slot.template_name || slot.template_id} on ${slot.runtime_instance_id} and pause auto-warming for this profile.`,
+            submit: "Drain",
+            destructive: true,
+            act: async () => {
+              await actions.mutate("warm-pool/drain", { template_id: slot.template_id, runtime_instance_id: slot.runtime_instance_id })
+              actions.refresh()
+            },
+          })}>Drain</button>
         </div>
       ))}</div>
     </Section>

@@ -38,6 +38,8 @@ type Engine struct {
 	activeAccess          int
 	workers               sync.WaitGroup
 	connectionClosers     chan struct{}
+	warmPoolWake          chan struct{}
+	warmPoolPaused        map[string]bool
 	activityMu            sync.Mutex
 	sshPublicKeys         sync.Map
 	connectionActivity    map[string]int64
@@ -48,7 +50,18 @@ type Engine struct {
 }
 
 func New(db *registry.Store, r *rt.Resolver, c config.Config) *Engine {
-	return &Engine{DB: db, runtimes: r, Config: c, holds: map[string]int{}, waiters: map[string]int{}, connectionClosers: make(chan struct{}, 32), Recover: map[string]func(context.Context, *Job) error{}, Extra: map[string]func(context.Context, *Job) error{}}
+	return &Engine{
+		DB:                db,
+		runtimes:          r,
+		Config:            c,
+		holds:             map[string]int{},
+		waiters:           map[string]int{},
+		connectionClosers: make(chan struct{}, 32),
+		warmPoolWake:      make(chan struct{}, 1),
+		warmPoolPaused:    map[string]bool{},
+		Recover:           map[string]func(context.Context, *Job) error{},
+		Extra:             map[string]func(context.Context, *Job) error{},
+	}
 }
 
 func (e *Engine) OfficialRuntime() rt.Adapter { return e.runtimes.Official() }

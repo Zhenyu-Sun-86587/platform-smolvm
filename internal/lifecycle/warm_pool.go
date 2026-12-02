@@ -44,8 +44,112 @@ func (e *Engine) runWarmPool(ctx context.Context) {
 		if err := e.maintainWarmPool(ctx); err != nil && ctx.Err() == nil {
 			slog.Debug("warm pool awaiting reconciliation", "error", err)
 		}
-		_ = after(time.Now().Add(time.Second))(ctx)
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-e.warmPoolWake:
+			timer.Stop()
+		case <-timer.C:
+		}
 	}
+}
+
+func warmPoolProfileKey(p config.WarmPoolProfile) string {
+	return fmt.Sprintf("%s\x00%s\x00%d\x00%d\x00%s", p.TemplateID, p.RuntimeInstanceID, p.CPUCount, p.MemoryMiB, p.MemoryForkProfile)
+}
+
+func matchWarmPoolFilter(p config.WarmPoolProfile, templateID, runtimeInstanceID string) bool {
+	if templateID != "" && p.TemplateID != templateID {
+		return false
+	}
+	if runtimeInstanceID != "" && p.RuntimeInstanceID != runtimeInstanceID {
+		return false
+	}
+	return true
+}
+
+func (e *Engine) wakeWarmPool() {
+	if e.warmPoolWake == nil {
+		return
+	}
+	select {
+	case e.warmPoolWake <- struct{}{}:
+	default:
+	}
+}
+
+// IsWarmPoolPaused reports whether an operator manually drained this profile.
+func (e *Engine) IsWarmPoolPaused(profile config.WarmPoolProfile) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.warmPoolPaused[warmPoolProfileKey(profile)]
+}
+
+// TriggerWarmPool clears any manual drain pause on matching profiles and wakes reconciliation immediately.
+func (e *Engine) TriggerWarmPool(ctx context.Context, templateID, runtimeInstanceID string) (int, error) {
+	_ = ctx
+	e.mu.Lock()
+	if e.warmPoolPaused == nil {
+		e.warmPoolPaused = map[string]bool{}
+	}
+	matched := 0
+	for _, p := range e.Config.WarmPool {
+		if matchWarmPoolFilter(p, templateID, runtimeInstanceID) {
+			delete(e.warmPoolPaused, warmPoolProfileKey(p))
+			matched++
+		}
+	}
+	e.mu.Unlock()
+	if matched > 0 {
+		e.wakeWarmPool()
+	}
+	return matched, nil
+}
+
+// DrainWarmPool pauses auto-warming on matching profiles and marks unclaimed slots for immediate drain.
+func (e *Engine) DrainWarmPool(ctx context.Context, templateID, runtimeInstanceID string) (int, error) {
+	var ctl registry.Control
+	var ctlErr error
+	if e.DB != nil {
+		ctl, ctlErr = e.DB.Control(ctx)
+	}
+	e.mu.Lock()
+	if e.warmPoolPaused == nil {
+		e.warmPoolPaused = map[string]bool{}
+	}
+	var targets []config.WarmPoolProfile
+	for _, p := range e.Config.WarmPool {
+		if matchWarmPoolFilter(p, templateID, runtimeInstanceID) {
+			e.warmPoolPaused[warmPoolProfileKey(p)] = true
+			targets = append(targets, p)
+		}
+	}
+	e.mu.Unlock()
+	if len(targets) == 0 {
+		return 0, nil
+	}
+	if e.DB != nil && ctlErr == nil && ctl.InstallationID != "" {
+		for _, p := range targets {
+			tpl, err := e.DB.GetTemplate(ctx, p.TemplateID)
+			if err != nil {
+				continue
+			}
+			route, err := e.DB.GetRuntimeRoute(ctx, p.RuntimeInstanceID)
+			if err != nil {
+				continue
+			}
+			prefix := warmName(ctl.InstallationID, p, route, tpl.ImageDigest)
+			if _, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots
+				SET claimed_operation=?1, ready_incarnation=''
+				WHERE (name=?2 OR name GLOB (?2||'-[1-9]*')) AND claimed_operation=''`,
+				warmSlotDraining, prefix); err != nil {
+				return len(targets), err
+			}
+		}
+	}
+	e.wakeWarmPool()
+	return len(targets), nil
 }
 
 func (e *Engine) warmGolden(ctx context.Context, slot warmSlot, profile config.WarmPoolProfile, template registry.Template, route rt.BundleRoute) error {

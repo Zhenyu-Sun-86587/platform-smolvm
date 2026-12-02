@@ -72,6 +72,9 @@ func (e *Engine) maintainWarmPool(ctx context.Context) error {
 	// Resolve every desired profile before retiring anything.
 	active := make(map[string]func(context.Context) error)
 	for _, profile := range e.Config.WarmPool {
+		if e.IsWarmPoolPaused(profile) {
+			continue
+		}
 		template, err := e.DB.GetTemplate(ctx, profile.TemplateID)
 		if err != nil {
 			return err

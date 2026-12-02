@@ -5,8 +5,11 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/config"
@@ -30,6 +33,28 @@ type warmPoolStatus struct {
 	PreparationMS     *int64 `json:"preparation_ms,omitempty"`
 }
 
+type warmPoolActionRequest struct {
+	TemplateID        string `json:"template_id,omitempty"`
+	RuntimeInstanceID string `json:"runtime_instance_id,omitempty"`
+}
+
+func decodeOptionalWarmPoolAction(r *http.Request) (warmPoolActionRequest, error) {
+	var req warmPoolActionRequest
+	if r.Body == nil {
+		return req, nil
+	}
+	err := decode(r, &req)
+	if errors.Is(err, io.EOF) {
+		return req, nil
+	}
+	if err != nil {
+		return req, err
+	}
+	req.TemplateID = strings.TrimSpace(req.TemplateID)
+	req.RuntimeInstanceID = strings.TrimSpace(req.RuntimeInstanceID)
+	return req, nil
+}
+
 func (s *Server) registerWarmPoolRoutes() {
 	s.route("GET /v1/warm-pool", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		if err := p.Authorize("read", ""); err != nil {
@@ -40,6 +65,42 @@ func (s *Server) registerWarmPoolRoutes() {
 			return err
 		}
 		return write(w, http.StatusOK, map[string]any{"items": items})
+	})
+	s.route("POST /v1/warm-pool/warm", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		if err := p.Authorize("admin", ""); err != nil {
+			return err
+		}
+		req, err := decodeOptionalWarmPoolAction(r)
+		if err != nil {
+			return err
+		}
+		matched, err := s.TriggerWarmPool(r.Context(), req.TemplateID, req.RuntimeInstanceID)
+		if err != nil {
+			return err
+		}
+		items, err := s.listWarmPool(r.Context())
+		if err != nil {
+			return err
+		}
+		return write(w, http.StatusOK, map[string]any{"items": items, "matched": matched})
+	})
+	s.route("POST /v1/warm-pool/drain", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		if err := p.Authorize("admin", ""); err != nil {
+			return err
+		}
+		req, err := decodeOptionalWarmPoolAction(r)
+		if err != nil {
+			return err
+		}
+		matched, err := s.DrainWarmPool(r.Context(), req.TemplateID, req.RuntimeInstanceID)
+		if err != nil {
+			return err
+		}
+		items, err := s.listWarmPool(r.Context())
+		if err != nil {
+			return err
+		}
+		return write(w, http.StatusOK, map[string]any{"items": items, "matched": matched})
 	})
 }
 
@@ -100,6 +161,8 @@ func (s *Server) listWarmPool(ctx context.Context) ([]warmPoolStatus, error) {
 				return nil, err
 			}
 			switch {
+			case claimed == "@retired":
+				continue
 			case claimed == "@draining":
 				entry.DrainingSlots++
 			case claimed == "" && readyInc != "":
@@ -124,6 +187,8 @@ func (s *Server) listWarmPool(ctx context.Context) ([]warmPoolStatus, error) {
 			entry.Status = "warming"
 		case entry.DrainingSlots > 0:
 			entry.Status = "draining"
+		case s.IsWarmPoolPaused(profile):
+			entry.Status = "reclaimed"
 		default:
 			entry.Status = "idle"
 		}

@@ -680,6 +680,9 @@ func (s *Server) serviceHTTP(w http.ResponseWriter, r *http.Request, host string
 			return nil
 		}
 	}
+	if s.serveBrowserPreviewWake(w, r, p, v, settings, guard) {
+		return
+	}
 	var b gateway.Backend
 	var check func(context.Context) error
 	var end func()

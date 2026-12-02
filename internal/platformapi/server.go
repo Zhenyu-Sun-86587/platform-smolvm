@@ -52,6 +52,7 @@ type Server struct {
 	guestExecs      sync.Map
 	managedSSHPins  sync.Map
 	leaseDeliveries sync.Map
+	previewWakes    sync.Map
 	uploadSlots     chan struct{}
 	serviceHealth   servicehealth.Tracker
 	ingress         ingressRuntime

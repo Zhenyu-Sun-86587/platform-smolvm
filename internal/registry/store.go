@@ -105,7 +105,7 @@ func Open(ctx context.Context, path string) (_ *Store, err error) {
 		}
 	}
 
-	s.writer, err = sql.Open("sqlite3", sqliteDSN(path, false, "FULL"))
+	s.writer, err = sql.Open("sqlite3", sqliteDSN(path, false, "NORMAL"))
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +130,7 @@ func Open(ctx context.Context, path string) (_ *Store, err error) {
 	}
 	s.observations.SetMaxOpenConns(1)
 	s.observations.SetMaxIdleConns(1)
-	s.reader, err = sql.Open("sqlite3", sqliteDSN(path, true, "FULL"))
+	s.reader, err = sql.Open("sqlite3", sqliteDSN(path, true, "NORMAL"))
 	if err != nil {
 		return nil, err
 	}
