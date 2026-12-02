@@ -346,6 +346,8 @@ def cmd_import_template(args: argparse.Namespace) -> None:
 
     caps = serve_get_json(serve_sock, "/capabilities")
     bundle_digest = caps["bundle_digest"]
+    # Trigger smolvm serve's bundle registration with smolvm-resourced before catalog import.
+    serve_get_json(serve_sock, "/machines/import-template/binding")
     ext4_path = images_dir / "system-debian.ext4"
 
     if args.system_image:
