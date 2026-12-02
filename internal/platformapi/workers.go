@@ -124,8 +124,8 @@ func (s *Server) workerView(ctx context.Context, w registry.Worker) (workerView,
 	if err != nil || w.ID != rt.LocalWorkerID {
 		return v, err
 	}
-	budget, source := v.observedBudget()
-	if budget == nil {
+	policy, err := capacityFromObservation(v)
+	if err != nil {
 		return v, nil
 	}
 	settings, err := s.readSettings(ctx, s.DB.ReadDB())
@@ -133,19 +133,14 @@ func (s *Server) workerView(ctx context.Context, w registry.Worker) (workerView,
 		return v, err
 	}
 	if saved := settings.Oversubscription; saved != nil {
-		policy := *saved
-		policy.BrokerCapacity = nil
-		if source == placement.SourceWorkerBudget {
-			policy.BrokerCapacity = &budget.Capacity
-		}
-		cap := policy.brokerLimited(saved.Effective)
-		cap.HeavySlots = budget.Capacity.HeavySlots
-		budget.Capacity = cap
-		if budget.Physical != nil {
-			over := cap.MemoryMiB > budget.Physical.MemoryMiB
-			budget.MemoryOversubscribed = &over
-		}
+		policy.CapacityRatios = saved.CapacityRatios
+		policy.Scale()
 	}
+	budget, _ := v.observedBudget()
+	policy.Effective.HeavySlots = budget.Capacity.HeavySlots
+	budget.Capacity = policy.Effective
+	over := policy.Effective.MemoryMiB > policy.Physical.MemoryMiB
+	budget.MemoryOversubscribed = &over
 	return v, err
 }
 

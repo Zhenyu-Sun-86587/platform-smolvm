@@ -21,7 +21,7 @@ import (
 )
 
 func TestLocalWorkerObservation(t *testing.T) {
-	s, db, _, token := newTestAPIServer(t)
+	s, db, owner, token := newTestAPIServer(t)
 	route := customsmolvm.Route{InstanceID: "system", Bundle: "test"}
 	cfg := s.Config
 	cfg.StateDir = t.TempDir()
@@ -117,6 +117,10 @@ func TestLocalWorkerObservation(t *testing.T) {
 						switch budgetMode.Load() {
 						case 0:
 							reply["result"] = json.RawMessage(`{"capacity":{"vcpus":18,"memory_mib":256,"storage_bytes":8192},"allocated":{"vcpus":10,"memory_mib":200,"storage_bytes":6000},"physical":{"vcpus":4,"memory_mib":160,"storage_bytes":16384},"storage_available_bytes":8192,"storage_min_free_bytes":1024,"pressure":{"level":"high","headroom_bytes":2048}}`)
+						case 4:
+							reply["result"] = json.RawMessage(`{"capacity":{}}`)
+						case 3:
+							reply["result"] = json.RawMessage(`{"capacity":{"vcpus":64,"memory_mib":86832,"storage_bytes":1099511627776},"allocated":{"vcpus":2,"memory_mib":512,"storage_bytes":3221225472},"physical":{"vcpus":4,"memory_mib":5427,"storage_bytes":68719476736},"storage_available_bytes":34359738368,"storage_min_free_bytes":1000,"pressure":{"level":"normal","headroom_bytes":123456789}}`)
 						case 1:
 							reply["result"] = json.RawMessage(`{"capacity":{"vcpus":18,"memory_mib":256,"storage_bytes":8192},"allocated":{"vcpus":10,"memory_mib":200,"storage_bytes":6000}}`)
 						case 2:
@@ -139,7 +143,7 @@ func TestLocalWorkerObservation(t *testing.T) {
 		}
 		b := v.Sample.Budget
 		if b.Pressure == nil || b.Pressure.Level != placement.PressureHigh || b.Allocated.VCPUs != 10 ||
-			b.Physical == nil || b.Physical.VCPUs != 4 || b.Capacity.VCPUs != 18 {
+			b.Physical == nil || b.Physical.VCPUs != 4 || b.Capacity.VCPUs != 16 {
 			t.Fatalf("broker admission limits and physical pressure lost: %+v", b)
 		}
 		ctl, err := db.Control(t.Context())
@@ -148,9 +152,28 @@ func TestLocalWorkerObservation(t *testing.T) {
 		}
 		s.Config.API.PublicOrigin = "https://sandbox.test"
 		f := m12StorageFixture{Server: s, t: t, epoch: ctl.ControlEpoch}
+		budgetMode.Store(3)
+		s.EnableLocalCapacityAdmission()
+		var preview capacityView
+		f.request("GET", "/v1/system/oversubscription", "", "", token, 0, 200, &preview)
+		if preview.Memory != 4 || preview.MaxRatios != (placement.CapacityRatios{CPU: 16, Memory: 16, Storage: 16}) || preview.Effective.MemoryMiB != 21708 {
+			t.Fatal(preview)
+		}
+		req := registry.AcceptRequest{Kind: "create", Name: "needs-memory", TemplateID: "test", Epoch: ctl.ControlEpoch, PrincipalID: owner.ID, Key: "memory", Scope: "POST /v1/machines", Request: lifecycle.JSON(map[string]any{"resources": map[string]int{"memory_mib": 32768}})}
+		if _, _, err := db.Accept(t.Context(), req); !errors.Is(err, rt.ErrResourcePressure) {
+			t.Fatalf("default admission: %v", err)
+		}
+		f.request("PATCH", "/v1/system/oversubscription", `{"memory_ratio":7}`, "seven", token, 1, 200, &preview)
+		if preview.Effective.MemoryMiB != 37989 || read("/v1/workers").Sample.Budget.Capacity.MemoryMiB != 37989 {
+			t.Fatal(preview)
+		}
+		if _, _, err := db.Accept(t.Context(), req); err != nil {
+			t.Fatalf("raised admission: %v", err)
+		}
+		budgetMode.Store(0)
 		var capped capacityView
-		f.request("PATCH", "/v1/system/oversubscription", `{"cpu_ratio":2,"memory_ratio":2,"storage_ratio":3}`, "ratios", token, 1, 200, &capped)
-		if capped.BrokerCapacity == nil || capped.Effective.VCPUs != 8 || capped.Effective.MemoryMiB != 256 || capped.Effective.StorageBytes != 8192 {
+		f.request("PATCH", "/v1/system/oversubscription", `{"cpu_ratio":2,"memory_ratio":2,"storage_ratio":3}`, "ratios", token, 2, 200, &capped)
+		if capped.BrokerCapacity == nil || capped.Effective.VCPUs != 8 || capped.Effective.MemoryMiB != 256 || capped.Effective.StorageBytes != 8192 || capped.MaxRatios.Memory != 1.6 {
 			t.Fatal(capped)
 		}
 		updated := read("/v1/workers").Sample.Budget
@@ -160,8 +183,13 @@ func TestLocalWorkerObservation(t *testing.T) {
 		budgetMode.Store(1)
 		v = read("/v1/workers/local-worker")
 		if !v.Fresh || v.Sample == nil || v.Sample.Source != placement.SourceWorkerBudget || v.Sample.Budget.PhysicalSource != "local_host" ||
-			v.Sample.Budget.Capacity.VCPUs != 8 || v.Sample.Budget.Allocated.VCPUs != 10 || v.Sample.Budget.Pressure == nil {
+			v.Sample.Budget.Capacity.VCPUs != min(18, v.Sample.Budget.Physical.VCPUs*2) || v.Sample.Budget.Allocated.VCPUs != 10 || v.Sample.Budget.Pressure == nil {
 			t.Fatalf("old admission ledger lost its counters or host pressure: %+v", v)
+		}
+		budgetMode.Store(4)
+		v = read("/v1/workers/local-worker")
+		if v.Fresh || v.Sample != nil || v.Status != "degraded" {
+			t.Fatalf("invalid broker budget reported as fresh: %+v", v)
 		}
 		budgetMode.Store(2)
 		v = read("/v1/workers/local-worker")
@@ -188,7 +216,7 @@ func TestLiveOversubscription(t *testing.T) {
 	var initial, updated, replay capacityView
 	f.request("GET", path, "", "", read, 0, 403, nil)
 	f.request("GET", path, "", "", token, 0, 200, &initial)
-	if !initial.Editable || initial.CPU != 1 || initial.Revision != 1 || initial.Physical.VCPUs < 1 {
+	if !initial.Editable || initial.CPU != 4 || initial.Revision != 1 || initial.Physical.VCPUs < 1 {
 		t.Fatal(initial)
 	}
 	for _, body := range []string{`{}`, `{"cpu_ratio":0.99}`, `{"memory_ratio":16.1}`, `{"storage_ratio":null}`, `{"ratio":3}`} {
@@ -199,7 +227,7 @@ func TestLiveOversubscription(t *testing.T) {
 	f.request("PATCH", path, patch, "apply", token, 1, 200, &updated)
 	f.request("PATCH", path, patch, "apply", token, 1, 200, &replay)
 	if replay != updated || updated.Revision != 2 || updated.Effective.VCPUs != initial.Physical.VCPUs*2 ||
-		updated.Effective.MemoryMiB != initial.Physical.MemoryMiB*3/2 || updated.Effective.StorageBytes != 3*initial.Physical.StorageBytes {
+		updated.Effective.MemoryMiB != (initial.Physical.MemoryMiB*3+1)/2 || updated.Effective.StorageBytes != 3*initial.Physical.StorageBytes {
 		t.Fatal(updated, replay)
 	}
 	f.request("PATCH", path, `{"cpu_ratio":1}`, "stale", token, 1, 409, nil)

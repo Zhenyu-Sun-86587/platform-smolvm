@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -36,6 +37,9 @@ type automationRuntime struct {
 }
 
 type automationInput struct {
+	requireJob         bool
+	due                *time.Time
+	enable             bool
 	EntryPath          string   `json:"entry_path"`
 	Args               []string `json:"args,omitempty"`
 	RequestID          string   `json:"request_id,omitempty"`
@@ -61,6 +65,10 @@ func (s *Server) RegisterAutomationRoutes(accounts *composio.Service, tools *com
 		}
 		return s.automationLogs(w, r, run.Run)
 	})
+	s.route("POST /v1/automations", s.createAutomation)
+	s.route("GET /v1/machines/{machine}/automations", s.listAutomations)
+	s.route("POST /v1/automations/{job}/run", s.restartAutomation)
+	s.route("PATCH /v1/automations/{job}", s.toggleAutomation)
 	s.route("GET /v1/automations", s.listAutomations)
 	s.route("GET /v1/automations/{job}/deliveries", s.automationDeliveryList)
 	s.route("GET /v1/automations/{job}", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -87,7 +95,10 @@ func (s *Server) RegisterAutomationRoutes(accounts *composio.Service, tools *com
 }
 
 func (s *Server) listAutomations(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-	machine := r.URL.Query().Get("machine_id")
+	machine := r.PathValue("machine")
+	if machine == "" {
+		machine = r.URL.Query().Get("machine_id")
+	}
 	if machine == "" {
 		machine = p.Scope.MachineID
 	}
@@ -221,7 +232,7 @@ func (s *Server) restartAutomation(w http.ResponseWriter, r *http.Request, p aut
 	if err != nil {
 		return err
 	}
-	input := automationInput{EntryPath: job.EntryPath, Args: job.Args, RequestID: request}
+	input := automationInput{requireJob: true, enable: strings.HasSuffix(r.URL.Path, "/restart"), EntryPath: job.EntryPath, Args: job.Args, RequestID: request}
 	run, err := s.acceptAutomationRun(r.Context(), p, job.MachineID, input, envelope(r, p, input), rev, nil)
 	if err != nil {
 		return err
@@ -240,6 +251,9 @@ func (s *Server) stopAutomation(w http.ResponseWriter, r *http.Request, p auth.P
 		if current.PrincipalID != p.ID {
 			return registry.MutationResult{}, registry.ErrNotFound
 		}
+		if r.Method == http.MethodPatch && current.Enabled == nil {
+			return registry.MutationResult{}, registry.ErrInvalid
+		}
 		if err := p.Authorize(auth.ActionManage, current.MachineID); err != nil {
 			return registry.MutationResult{}, err
 		}
@@ -252,6 +266,11 @@ func (s *Server) stopAutomation(w http.ResponseWriter, r *http.Request, p auth.P
 		}
 		current.State, current.NextAttemptAt = "exited", nil
 		current.Error = ""
+		if current.Enabled != nil {
+			off := false
+			current.Enabled = &off
+			current.NextScheduledAt = nil
+		}
 		if remove {
 			_, err = tx.ExecContext(ctx, "DELETE FROM automation_jobs WHERE id=?", current.ID)
 		} else {
@@ -325,6 +344,31 @@ func (s *Server) acceptAutomationRun(ctx context.Context, p auth.Principal, mach
 			if exists && previous.PrincipalID != p.ID {
 				return auth.ErrForbidden
 			}
+			if input.requireJob && !exists {
+				return registry.ErrNotFound
+			}
+			if exists && previous.Enabled != nil {
+				if input.enable && !*previous.Enabled {
+					on := true
+					previous.Enabled = &on
+					previous.NextScheduledAt, err = automationDeadline(previous.Schedule, s.automation.now())
+					if err != nil {
+						return err
+					}
+				}
+				if !*previous.Enabled {
+					return fmt.Errorf("%w: automation is disabled", registry.ErrConflict)
+				}
+				if input.due != nil {
+					if !previous.CronDue(s.automation.now()) || !input.due.Equal(*previous.NextScheduledAt) {
+						return registry.ErrGeneration
+					}
+					previous.NextScheduledAt, err = automationDeadline(previous.Schedule, s.automation.now())
+					if err != nil {
+						return err
+					}
+				}
+			}
 			var generation int64
 			attempt := 1
 			if retry != nil {
@@ -363,6 +407,9 @@ func (s *Server) acceptAutomationRun(ctx context.Context, p auth.Principal, mach
 				JobKey: jobID, Args: input.Args, PrincipalID: p.ID, CredentialID: p.CredentialID, SourceCredentialID: source.CredentialID,
 				ControlEpoch: env.Epoch, BindingID: op.BindingID, BindingGeneration: op.BindingGeneration, Attempt: attempt}
 			if exists {
+				if previous.Enabled != nil {
+					run.JobID = previous.ID
+				}
 				if retry == nil {
 					if err := dropAutomationDeliveries(ctx, tx, jobID, previous.Generation, "generation_replaced", s.automation.now()); err != nil {
 						return err
@@ -413,6 +460,20 @@ func (s *Server) prepareManagedAutomationTask(ctx context.Context, binding regis
 	// successor evaluates top-level code.
 	if err := s.stopPriorAutomationTasks(ctx, binding, run); err != nil {
 		return nil, err
+	}
+	if run.JobID != "" {
+		job, err := automation.GetJob(ctx, s.DB.ReadDB(), run.JobID)
+		if err != nil {
+			return nil, err
+		}
+		if job.RunID != run.ID || job.State != "running" {
+			return nil, registry.ErrGeneration
+		}
+		if job.ScriptContent != "" {
+			if err := s.stageAutomationScript(ctx, binding, job); err != nil {
+				return nil, err
+			}
+		}
 	}
 	proof, err := registry.NewID("arunproof_")
 	if err != nil {

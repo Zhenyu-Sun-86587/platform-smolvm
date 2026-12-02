@@ -60,12 +60,13 @@ func (s *Server) automationTick(ctx, runCtx context.Context, now time.Time) erro
 	rows, err := s.DB.ReadDB().QueryContext(ctx, `SELECT j.body FROM automation_jobs j JOIN machines m
         ON m.id=j.machine_id JOIN runtime_bindings b ON b.id=m.current_binding_id
         WHERE m.deleted_at IS NULL AND (
+            (j.next_wake_at<=? AND json_extract(j.body,'$.enabled')=1 AND j.state IN ('ready','exited','failed') AND b.power_state IN ('running','standby','hibernated')) OR
             ((j.state='blocked' OR j.state='retrying') AND (j.next_attempt_at IS NULL OR j.next_attempt_at<=?) AND
                 (b.power_state='running' OR (j.state='retrying' AND b.power_state IN ('standby','hibernated')))) OR
             (j.state='background' AND b.power_state IN ('standby','hibernated') AND
                 (j.next_wake_at<=? OR EXISTS(SELECT 1 FROM automation_deliveries d WHERE d.job_id=j.id AND
                     d.generation=j.generation AND d.state='pending' AND d.expires_at>?))))
-        ORDER BY j.id LIMIT 64`, now.UnixMilli(), now.UnixMilli(), now.UnixMilli())
+        ORDER BY j.next_wake_at,j.id LIMIT 64`, now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), now.UnixMilli())
 	if err != nil {
 		return err
 	}
@@ -207,6 +208,13 @@ func (s *Server) scheduleAutomation(parent context.Context, job automation.JobRe
 		key := "retry_" + job.RunID
 		input := automationInput{EntryPath: job.EntryPath, Args: job.Args, RequestID: key}
 		env := registry.MutationRequest{Epoch: control.ControlEpoch, Key: key, Scope: "POST /internal/automations/" + job.ID + "/recover"}
+		if job.CronDue(s.automation.now()) {
+			input.requireJob, input.due = true, job.NextScheduledAt
+			input.RequestID = "cron_" + job.ID + "_" + job.NextScheduledAt.UTC().Format("20060102T150405Z")
+			env.Key, env.Scope = input.RequestID, "POST /internal/automations/"+job.ID+"/cron"
+			_, _ = s.acceptAutomationRun(ctx, p, job.MachineID, input, env, m.Revision, nil)
+			return
+		}
 		_, _ = s.acceptAutomationRun(ctx, p, job.MachineID, input, env, m.Revision, &job)
 	})
 }

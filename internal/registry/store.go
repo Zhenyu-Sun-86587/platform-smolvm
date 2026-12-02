@@ -17,14 +17,17 @@ import (
 
 	_ "github.com/mattn/go-sqlite3"
 
+	"sandbox-platform/internal/placement"
 	"sandbox-platform/migrations"
 )
 
 type Store struct {
-	writer       *sql.DB
-	observations *sql.DB
-	reader       *sql.DB
-	lock         *os.File
+	// ObserveLocalCapacity is installed during service construction, before admission starts.
+	ObserveLocalCapacity func(context.Context) (placement.LocalCapacity, error)
+	writer               *sql.DB
+	observations         *sql.DB
+	reader               *sql.DB
+	lock                 *os.File
 
 	mu          sync.Mutex
 	topics      map[string]*topic
