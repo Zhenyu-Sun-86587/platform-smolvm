@@ -95,8 +95,8 @@ func (r migrationDeadlineReader) Read(buf []byte) (int, error) {
 }
 
 func handleMigrationStream[In, Out any](s *Server, w http.ResponseWriter, r *http.Request, timeout time.Duration,
-	headerLimit uint32, scopeOf func(In) (nodeproto.MigrationStep, uint32),
-	run func(context.Context, nodeproto.Route, Route, In, migrationDeadlineReader) (nodeproto.WorkerResult[Out], string, error)) {
+	scopeOf func(In) (nodeproto.MigrationStep, uint32),
+	run func(context.Context, Route, In, migrationDeadlineReader) (nodeproto.WorkerResult[Out], string, error)) {
 	if r.URL.RawQuery != "" || r.Header.Get("Content-Type") != "application/octet-stream" {
 		writeFailure(w, nodeproto.CodeInvalid)
 		return
@@ -126,7 +126,7 @@ func handleMigrationStream[In, Out any](s *Server, w http.ResponseWriter, r *htt
 	}
 	n := binary.BigEndian.Uint32(prefix[:])
 	var input In
-	if n == 0 || n > headerLimit {
+	if n == 0 || n > nodeproto.ControlRequestLimit {
 		writeFailure(w, nodeproto.CodeInvalid)
 		return
 	}
@@ -147,7 +147,7 @@ func handleMigrationStream[In, Out any](s *Server, w http.ResponseWriter, r *htt
 		writeFailure(w, nodeproto.FailureCode(err))
 		return
 	}
-	value, code, err := run(ctx, scope, route, input, body)
+	value, code, err := run(ctx, route, input, body)
 	if code != "" {
 		writeFailure(w, code)
 		return
@@ -165,9 +165,9 @@ func handleMigrationStream[In, Out any](s *Server, w http.ResponseWriter, r *htt
 }
 
 func (s *Server) receiveMigration(w http.ResponseWriter, r *http.Request) {
-	handleMigrationStream(s, w, r, time.Hour, nodeproto.ControlRequestLimit,
+	handleMigrationStream(s, w, r, time.Hour,
 		func(in nodeproto.MigrationReceive) (nodeproto.MigrationStep, uint32) { return in.Step, 0 },
-		func(ctx context.Context, _ nodeproto.Route, route Route, in nodeproto.MigrationReceive, body migrationDeadlineReader) (nodeproto.WorkerResult[rt.MigrationReceipt], string, error) {
+		func(ctx context.Context, route Route, in nodeproto.MigrationReceive, body migrationDeadlineReader) (nodeproto.WorkerResult[rt.MigrationReceipt], string, error) {
 			var none nodeproto.WorkerResult[rt.MigrationReceipt]
 			request := in.Step.Request
 			if request.Hold == nil || !nodeproto.ValidDigest(in.WorkerManifestDigest) {

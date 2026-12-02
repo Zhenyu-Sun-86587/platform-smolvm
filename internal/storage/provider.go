@@ -162,29 +162,10 @@ func (p *Provider) EnsureLocal(ctx context.Context, ref Ref, destination string,
 	if err != nil {
 		return Manifest{}, err
 	}
-	err = materializeClosure(ctx, manifest, destination, verify, progress, func(name string, member Member, out io.Writer) error {
-		return p.verifyObject(ctx, objectKey(member.Digest), member, out)
-	})
-	return manifest, err
+	return manifest, p.materializeClosure(ctx, manifest, destination, verify, progress)
 }
 
-// MaterializeClosure stages a pinned closure directly from its source. It
-// verifies every member before publishing the directory. A retry verifies and
-// reuses an existing destination, and a conflict preserves the prior copy.
-func MaterializeClosure(ctx context.Context, manifest Manifest, source Source, destination string, verify func(string) error, progress Progress) error {
-	if _, err := manifest.Ref(); err != nil {
-		return err
-	}
-	return materializeClosure(ctx, manifest, destination, verify, progress, func(name string, member Member, out io.Writer) error {
-		in, err := source.OpenMember(ctx, name)
-		if err != nil {
-			return err
-		}
-		return errors.Join(copyVerified(ctx, out, in, member), in.Close())
-	})
-}
-
-func materializeClosure(ctx context.Context, manifest Manifest, destination string, verify func(string) error, progress Progress, copyMember func(string, Member, io.Writer) error) error {
+func (p *Provider) materializeClosure(ctx context.Context, manifest Manifest, destination string, verify func(string) error, progress Progress) error {
 	if destination == "" {
 		return ErrInvalid
 	}
@@ -216,7 +197,7 @@ func materializeClosure(ctx context.Context, manifest Manifest, destination stri
 		if isBlock {
 			destination = sparseClosureFile{out}
 		}
-		err = copyMember(name, member, destination)
+		err = p.verifyObject(ctx, objectKey(member.Digest), member, destination)
 		if err == nil && isBlock {
 			err = out.Truncate(member.Bytes)
 		}

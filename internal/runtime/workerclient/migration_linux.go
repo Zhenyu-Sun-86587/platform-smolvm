@@ -22,18 +22,16 @@ const migrationClosureStream = "migration_closure_stream"
 const migrationPrecopyStream = "migration_precopy_stream"
 
 func (c Client) MigrationPrecopyRound(ctx context.Context, input any, stream *os.File, migrationID string) (json.RawMessage, error) {
-	req := request{
-		Method:      "MigrationPrecopyRound",
-		Payload:     input,
-		Descriptors: []descriptor{{ResourceID: migrationID, Role: migrationPrecopyStream}},
-	}
-	raw, _, err := c.call(ctx, req, stream, nil)
-	return raw, err
+	return c.migrationPrecopy(ctx, "MigrationPrecopyRound", input, stream, migrationID)
 }
 
 func (c Client) ReceiveMigrationPrecopy(ctx context.Context, input any, stream *os.File, migrationID string) (json.RawMessage, error) {
+	return c.migrationPrecopy(ctx, "ReceiveMigrationPrecopy", input, stream, migrationID)
+}
+
+func (c Client) migrationPrecopy(ctx context.Context, method string, input any, stream *os.File, migrationID string) (json.RawMessage, error) {
 	req := request{
-		Method:      "ReceiveMigrationPrecopy",
+		Method:      method,
 		Payload:     input,
 		Descriptors: []descriptor{{ResourceID: migrationID, Role: migrationPrecopyStream}},
 	}

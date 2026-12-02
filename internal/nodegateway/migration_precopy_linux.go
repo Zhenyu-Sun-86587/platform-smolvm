@@ -59,11 +59,11 @@ func openMigrationPrecopyRound(ctx context.Context, route Route, in nodeproto.Mi
 }
 
 func (s *Server) migrationPrecopyReceive(w http.ResponseWriter, r *http.Request) {
-	handleMigrationStream(s, w, r, 2*time.Minute, nodeproto.ControlRequestLimit,
+	handleMigrationStream(s, w, r, 2*time.Minute,
 		func(in nodeproto.MigrationPrecopyRoundRequest) (nodeproto.MigrationStep, uint32) {
 			return in.Step, in.Round
 		},
-		func(ctx context.Context, _ nodeproto.Route, route Route, request nodeproto.MigrationPrecopyRoundRequest, body migrationDeadlineReader) (nodeproto.WorkerResult[nodeproto.MigrationPrecopyRoundSummary], string, error) {
+		func(ctx context.Context, route Route, request nodeproto.MigrationPrecopyRoundRequest, body migrationDeadlineReader) (nodeproto.WorkerResult[nodeproto.MigrationPrecopyRoundSummary], string, error) {
 			var none nodeproto.WorkerResult[nodeproto.MigrationPrecopyRoundSummary]
 			in := request.Step
 			if request.Round == 0 || in.Request.Step != rt.MigrationPreflightTarget || in.Request.Ticket.Mode != rt.MigrationLive || in.Request.Decision != nil {

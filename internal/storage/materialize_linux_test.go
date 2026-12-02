@@ -8,21 +8,14 @@ import (
 	"testing"
 )
 
-func TestMaterializeClosureDirect(t *testing.T) {
+func TestEnsureLocalVerifiesBeforePublishAndReusesMembers(t *testing.T) {
 	ctx := context.Background()
-	root := t.TempDir()
-	source := filepath.Join(root, "source")
-	destination := filepath.Join(root, "destination")
+	provider, silo := startSilo(t)
+	destination := filepath.Join(t.TempDir(), "destination")
 	name := "blocks/disk/data"
 	image := make([]byte, 1<<20)
 	image[0] = 33
-	if err := os.MkdirAll(filepath.Dir(filepath.Join(source, name)), 0700); err != nil {
-		t.Fatal(err)
-	}
 	workerManifest := []byte("worker manifest")
-	if err := os.WriteFile(filepath.Join(source, WorkerManifestFile), workerManifest, 0600); err != nil {
-		t.Fatal(err)
-	}
 	manifest, err := NewManifest(digest([]byte("bundle")), "reader:fixture", []string{"disk"}, map[string]Member{
 		name:               {Bytes: int64(len(image)), Digest: digest(image)},
 		WorkerManifestFile: {Bytes: int64(len(workerManifest)), Digest: digest(workerManifest)},
@@ -30,20 +23,27 @@ func TestMaterializeClosureDirect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeImage := func(data []byte) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(source, name), data, 0600); err != nil {
-			t.Fatal(err)
-		}
+	raw, err := manifest.encode()
+	if err != nil {
+		t.Fatal(err)
 	}
-	writeImage(make([]byte, len(image)))
-	if err := MaterializeClosure(ctx, manifest, DirectorySource(source), destination, nil, nil); !errors.Is(err, ErrDigest) {
+	ref := manifest.reference(digest(raw))
+	key := objectKey(manifest.Members[name].Digest)
+	workerKey := objectKey(manifest.Members[WorkerManifestFile].Digest)
+	silo.mu.Lock()
+	silo.objects[manifestKey(ref.ClosureDigest)] = raw
+	silo.objects[workerKey] = workerManifest
+	silo.objects[key] = make([]byte, len(image))
+	silo.mu.Unlock()
+	if _, err := provider.EnsureLocal(ctx, ref, destination, nil, nil); !errors.Is(err, ErrDigest) {
 		t.Fatalf("expected digest failure, got %v", err)
 	}
 	if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unverified stage was published: %v", err)
 	}
-	writeImage(image)
+	silo.mu.Lock()
+	silo.objects[key] = image
+	silo.mu.Unlock()
 	var verified string
 	verify := func(directory string) error {
 		verified = directory
@@ -53,13 +53,17 @@ func TestMaterializeClosureDirect(t *testing.T) {
 		}
 		return err
 	}
-	if err := MaterializeClosure(ctx, manifest, DirectorySource(source), destination, verify, nil); err != nil {
+	if _, err := provider.EnsureLocal(ctx, ref, destination, verify, nil); err != nil {
 		t.Fatal(err)
 	}
 	if verified == destination || verified == "" {
 		t.Fatalf("reader verification ran outside the unpublished stage: %q", verified)
 	}
-	if err := MaterializeClosure(ctx, manifest, DirectorySource(filepath.Join(root, "missing")), destination, verify, nil); err != nil {
+	silo.mu.Lock()
+	delete(silo.objects, key)
+	delete(silo.objects, workerKey)
+	silo.mu.Unlock()
+	if _, err := provider.EnsureLocal(ctx, ref, destination, verify, nil); err != nil {
 		t.Fatal(err)
 	}
 	if verified != destination {

@@ -67,17 +67,14 @@ func (m MigrationControl) MigrationStep(ctx context.Context, in rt.MigrationStep
 	if in.Endpoint() == in.Ticket.Target {
 		side = m.Target
 	}
-	out, err := call[nodeproto.MigrationStep, nodeproto.WorkerResult[rt.MigrationReceipt]](ctx, side, nodeproto.MigrationStepPath, wire)
+	out, err := migrationResult(call[nodeproto.MigrationStep, nodeproto.WorkerResult[rt.MigrationReceipt]](ctx, side, nodeproto.MigrationStepPath, wire))
 	if err != nil {
 		return rt.MigrationReceipt{}, err
 	}
-	if out.Fault != nil {
-		return rt.MigrationReceipt{}, migrationFault(out.Fault)
-	}
-	if !in.Matches(out.Value) {
+	if !in.Matches(out) {
 		return rt.MigrationReceipt{}, rt.ErrConflict
 	}
-	return out.Value, nil
+	return out, nil
 }
 
 func (m MigrationControl) CanPrewarmMigration(root string) bool {
@@ -95,10 +92,7 @@ func migrationSend[Out any](ctx context.Context, m MigrationControl, step nodepr
 		return zero, err
 	}
 	if admission.Result != nil {
-		if admission.Result.Fault != nil {
-			return zero, migrationFault(admission.Result.Fault)
-		}
-		return admission.Result.Value, nil
+		return migrationResult(*admission.Result, nil)
 	}
 	if admission.Permit == nil {
 		return zero, rt.ErrConflict
@@ -110,7 +104,11 @@ func migrationSend[Out any](ctx context.Context, m MigrationControl, step nodepr
 	if boot := source.migrationBootID(); boot != "" && boot == target.migrationBootID() {
 		in.Socket = permit.Socket
 	}
-	result, err := call[nodeproto.MigrationSend, nodeproto.WorkerResult[Out]](ctx, m.Source, nodeproto.MigrationSendPath, in)
+	return migrationResult(call[nodeproto.MigrationSend, nodeproto.WorkerResult[Out]](ctx, m.Source, nodeproto.MigrationSendPath, in))
+}
+
+func migrationResult[Out any](result nodeproto.WorkerResult[Out], err error) (Out, error) {
+	var zero Out
 	if err != nil {
 		return zero, err
 	}
