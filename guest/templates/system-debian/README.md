@@ -56,6 +56,6 @@ On templates with Debian OpenSSH installed, the installer also configures `sandb
 
 ## Software desktop
 
-The self-host importer recognizes enriched images containing the managed desktop helper and registers `computer-use-v1`. The v4 guest starts Openbox and x11vnc during boot. Opening Desktop refreshes the private gateway and checks display readiness. The private viewer service uses TCP port 5900.
+The self-host importer recognizes enriched images containing the managed desktop helper and registers `computer-use-v1`. On v6, opening Desktop or using a Computer Use API starts the graphical session on demand. A gateway on TCP port 5900 forwards the private Worker connection to TigerVNC. The guest releases the desktop after five minutes without a viewer or desktop API activity.
 
 For an independently managed desktop, use a software X11 display such as Xvfb and a VNC server such as x11vnc in the guest. Run the desktop services under a dedicated guest account and configure the VNC listener and credentials inside the guest. Register the template with `desktop_profile: software-vnc-v1` and publish its VNC port as a private `vnc` service on the Worker-managed network. The console opens a Desktop session for that service and connects with a one-use ticket. The session lease ends when the user closes it or its TTL expires. Reconnect with a new ticket while the lease is active and use a new session after an execution change.

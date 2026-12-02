@@ -1,16 +1,22 @@
-#!/bin/sh
-set -eu
+#!/bin/bash
+set -euo pipefail
 umask 077
-# Helper processes join this same desktop session bus.
-printf '%s\n' "$DBUS_SESSION_BUS_ADDRESS" > "$XDG_RUNTIME_DIR/bus-address.new"
-mv "$XDG_RUNTIME_DIR/bus-address.new" "$XDG_RUNTIME_DIR/bus-address"
-# Debian Bullseye uses the boolean setting, newer Thunar uses the enum.
-xfconf-query -c thunar -p /misc-full-path-in-title -n -t bool -s true
-xfconf-query -c thunar -p /misc-window-title-style -n -t string -s THUNAR_WINDOW_TITLE_STYLE_FULL_PATH_WITH_THUNAR_SUFFIX
-xrdb -merge <<'XRESOURCES'
-*VT100.Translations: #override \n\
-    Ctrl <Key>v: insert-selection(CLIPBOARD)
-XRESOURCES
+printf '%s\n' "$DBUS_SESSION_BUS_ADDRESS" > "$XDG_RUNTIME_DIR/bus-address"
+xset s off
+openbox --config-file "$HOME/.config/openbox/rc.xml" --startup 'sh -c "echo Openbox ready; exec tint2 -c /etc/xdg/tint2/sandbox.tint2rc"' &
+wm=$!
 feh --no-fehbg --bg-fill /usr/local/share/sandbox-desktop/wallpaper.png
-touch "$XDG_RUNTIME_DIR/wallpaper-ready"
-exec openbox --config-file /etc/xdg/openbox/sandbox-rc.xml
+echo 'Wallpaper applied'
+# The dock is the first managed client on this fresh display. xprop reports
+# the current list immediately, then blocks on X property changes.
+coproc WINDOWS { exec xprop -root -spy _NET_CLIENT_LIST; }
+watcher=$WINDOWS_PID
+while read -r line; do
+    [[ $line == *'window id # 0x'* ]] && break
+done <&"${WINDOWS[0]}"
+[[ $line == *'window id # 0x'* ]]
+kill "$watcher"
+wait "$watcher" || true
+echo 'Dock mapped'
+echo ready > /run/sandbox-desktop/ready
+wait "$wm"

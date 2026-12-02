@@ -5,9 +5,9 @@ Install the desktop packages in that root filesystem. The self-host enricher con
 
 ```sh
 apt-get install --no-install-recommends tigervnc-standalone-server \
-    openbox x11vnc thunar xdotool xterm python3 python3-gi x11-xserver-utils \
+    openbox thunar xdotool xfce4-terminal tint2 python3 python3-gi x11-xserver-utils \
     x11-utils xauth dbus-x11 libgtk-3-bin imagemagick fonts-dejavu-core xfonts-base \
-    xclip xfconf iproute2 firefox-esr feh gnome-themes-extra librsvg2-common
+    xclip xfconf iproute2 firefox-esr feh gnome-themes-extra librsvg2-common papirus-icon-theme fonts-jetbrains-mono
 guest/templates/desktop/install.sh "$rootfs"
 ```
 
@@ -17,13 +17,25 @@ Import the resulting root image and register a System template with
 opening Desktop or using Computer Use. To inspect it from a provisioned Guest,
 run `printf '{}' | /usr/local/libexec/sandbox-desktop display`.
 
-The enabled desktop service starts during boot. Xtigervnc on display :54
-exposes framebuffer geometry over a private Unix socket. Xtigervnc and x11vnc
-run as the non-login `sandbox-desktop` account. Openbox and its applications
-run as `sandbox`, whose home and workspace are also used by the shell.
-The root-owned VNC allow file is refreshed from the managed default gateway
-on access, including after a warm fork. The platform checks the viewer session
-and credential before opening its private tunnel.
+The desktop service is static. A viewer connection or Computer Use request
+starts it and waits for the X display, wallpaper, Openbox, dock and RFB gateway.
+Xtigervnc runs as the non-login `sandbox-desktop` account and exposes native
+RFB over a private Unix socket. The TCP 5900 gateway checks the source against
+the current private default gateway for each connection. The platform verifies
+the session and credential before opening the private tunnel. Openbox and its
+applications run as `sandbox` in the same service cgroup.
+
+On a libkrun root disk with at least 4 MiB read-ahead, platformd temporarily
+sets the guest disk to 128 KiB read-ahead for startup. On guests with the full
+CPU set available, the desktop initializes on one vCPU. A transient guest
+systemd unit restores both settings when the desktop becomes ready or startup
+fails. Running desktop apps have the guest's normal CPU allocation.
+
+The service exits after 300 seconds without a connected viewer or a desktop
+API call. A connected viewer can remain motionless indefinitely. Set
+`SANDBOX_DESKTOP_IDLE_SECONDS` in the unit environment to change the interval,
+or set it to `0` to disable expiry. After idle shutdown the next request creates
+a fresh display and desktop session.
 
 The installer moves an older `/home/sandbox-desktop` and its contents to the
 service home, preserving the desktop account's UID and GID. The interactive
@@ -31,10 +43,13 @@ account `sandbox` works in `/home/sandbox/workspace`. The legacy path
 `/workspace` points to this directory.
 
 The graphical launcher and Openbox menu offer Browser, Terminal, and Files.
-Firefox ESR uses the graphical user's own profile. Thunar opens the workspace.
-XTerm starts a login Bash in the workspace and supports Ctrl+V clipboard paste.
-The image sets Onyx window decorations and the GTK Adwaita dark theme. Its
-1920 × 1080 wallpaper fills the display at startup and after viewer resizes.
+Firefox ESR opens a local dark search page with a seeded per-user profile.
+Thunar opens the workspace with Papirus icons. XFCE Terminal opens a login Bash
+in the same directory and supports Ctrl+V clipboard paste. The bottom dock
+launches those three apps and restores minimized windows. Super+Left and
+Super+Right tile the focused window. BoxdDark supplies the Openbox decorations.
+Inter Variable v4.1 is distributed with its SIL Open Font License in `fonts/`.
+The 1920 × 1080 wallpaper fills the display at startup and after viewer resizes.
 
 Desktop drops retain the Agent's dedicated ownership rule. The helper selects
 a visible Thunar directory owned by `sandbox-desktop`, or the service home at

@@ -325,12 +325,8 @@ func (s *Server) driveDesktopIntent(ctx context.Context, id string, p auth.Princ
 			return err
 		}
 		defer unlock()
-		reply, err := s.callDesktopGuest(ctx, ready, "display", struct{}{})
-		if err != nil {
+		if err := s.ensureDesktopReady(ctx, ready); err != nil {
 			return err
-		}
-		if reply.Error != nil {
-			return desktopGuestError(reply.Error)
 		}
 	}
 	scope := lifecycle.WorkerExecution(ready)

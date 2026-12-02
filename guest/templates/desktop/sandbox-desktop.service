@@ -4,13 +4,14 @@ After=systemd-user-sessions.service sandbox-boot-environment.service
 ConditionPathExists=/usr/bin/Xtigervnc
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=all
+# Allow the request helper to attach GUI launches to this unit.
+Delegate=yes
 RuntimeDirectory=sandbox-desktop
 RuntimeDirectoryMode=0755
+Environment=SANDBOX_DESKTOP_IDLE_SECONDS=300
 EnvironmentFile=-/run/sandbox-boot-environment/environment
 ExecStart=/usr/local/libexec/sandbox-desktop-start
 Restart=on-failure
 RestartSec=2s
-
-[Install]
-WantedBy=multi-user.target

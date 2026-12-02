@@ -1,20 +1,25 @@
-#!/bin/sh
-set -eu
+#!/bin/bash
+set -euo pipefail
+[[ $# == 1 && $EUID == 0 ]]
+runtime=/run/sandbox-desktop
+export DISPLAY=:54 XAUTHORITY=$runtime/Xauthority XDG_RUNTIME_DIR=$runtime/session
 
-account=sandbox
-export DISPLAY=:54
-export XAUTHORITY=/run/sandbox-desktop/Xauthority
-export XDG_RUNTIME_DIR=/run/sandbox-desktop/session
-if [ "$#" -ne 1 ] || [ "$(id -u)" -ne 0 ]; then
-    exit 2
-fi
+# The lock survives service restarts. Finish any idle teardown that won the
+# race with this request. Hold the lock through delivery and completion.
+exec 9>>/run/sandbox-desktop.lock
+flock -x 9
+if [[ -e $runtime/server/stopping ]]; then systemctl stop sandbox-desktop.service; fi
 systemctl start sandbox-desktop.service
-/usr/local/libexec/sandbox-desktop-gateway
-for attempt in $(seq 1 120); do
-    if [ -s "$XDG_RUNTIME_DIR/bus-address" ] && [ -f "$XDG_RUNTIME_DIR/wallpaper-ready" ] && xrandr --current >/dev/null 2>&1 &&
-        ss -H -ltn 'sport = :5900' | read -r listener; then
-        exec runuser -u "$account" -- env SHELL=/bin/bash /usr/bin/python3 /usr/local/libexec/sandbox-desktop.py "$1"
-    fi
-    sleep 0.1
-done
-exit 1
+activity() {
+    read -r uptime _ </proc/uptime
+    printf '%s\n' "$uptime" >"$runtime/last-activity"
+}
+activity
+trap activity EXIT
+(
+    # GUI children launched by Gio must outlive the agent RPC and belong to
+    # the desktop service so systemd also reaps them on shutdown.
+    busctl call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
+        AttachProcessesToUnit ssau sandbox-desktop.service '' 1 "$BASHPID" >/dev/null
+    exec runuser -u sandbox -- env SHELL=/bin/bash /usr/bin/python3 /usr/local/libexec/sandbox-desktop.py "$1"
+) 9>&-

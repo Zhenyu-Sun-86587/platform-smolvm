@@ -3,6 +3,7 @@ package platformapi
 import (
 	"context"
 	"database/sql"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,9 @@ const (
 	desktopGuestCommand  = "/usr/local/libexec/sandbox-desktop"
 	computerVNCGuestPort = 5900
 )
+
+//go:embed desktop-start.sh
+var desktopStart string
 
 var computerIdentifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
@@ -285,7 +289,8 @@ func (s *Server) callDesktopGuest(ctx context.Context, binding registry.Binding,
 		return reply, err
 	}
 	result, err := control.GuestExec(ctx, binding.ExecutionRef(), rt.ExecRequest{
-		Command: []string{desktopGuestCommand, method}, Stdin: string(raw), TimeoutSeconds: 45,
+		Command: []string{"/bin/sh", "-c", desktopStart, "desktop", desktopGuestCommand, method},
+		Stdin:   string(raw), TimeoutSeconds: 45,
 	})
 	if err != nil {
 		return reply, err

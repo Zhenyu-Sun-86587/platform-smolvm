@@ -449,7 +449,11 @@ def cmd_import_template(args: argparse.Namespace) -> None:
 
     lean = image_contains("/etc/systemd/system/selfhost-dns.service")
     default_version = 1
-    if lean:
+    if lean and image_contains("/usr/local/libexec/sandbox-desktop-gateway.py"):
+        default_version = 6
+    elif lean and image_contains("/usr/share/themes/BoxdDark/openbox-3/themerc"):
+        default_version = 5
+    elif lean:
         default_version = 4 if image_contains("/usr/local/share/sandbox-desktop/wallpaper.png") else 3
     profile = args.desktop_profile
     if not profile and lean and image_contains("/usr/local/libexec/sandbox-desktop"):
