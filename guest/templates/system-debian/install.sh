@@ -83,6 +83,19 @@ fi
 
 install -d -m 0755 "$commands" "$enabled" "$network"
 mkdir -p -- "$root/workspace"
+if [ "$(id -u)" = "0" ] && [ -f "$root/etc/passwd" ] && ! grep -q '^sandbox:' "$root/etc/passwd"; then
+    if command -v useradd >/dev/null 2>&1; then
+        useradd --root "$root" --create-home --user-group --shell /bin/bash sandbox 2>/dev/null || true
+    fi
+fi
+if [ "$(id -u)" = "0" ] && grep -q '^sandbox:' "$root/etc/passwd" 2>/dev/null; then
+    sandbox_uid=$(awk -F: '$1=="sandbox"{print $3; exit}' "$root/etc/passwd")
+    sandbox_gid=$(awk -F: '$1=="sandbox"{print $4; exit}' "$root/etc/passwd")
+    if [ -n "$sandbox_uid" ] && [ -n "$sandbox_gid" ]; then
+        mkdir -p -- "$root/home/sandbox/.cache"
+        chown "$sandbox_uid:$sandbox_gid" "$root/workspace" "$root/home/sandbox" "$root/home/sandbox/.cache" 2>/dev/null || true
+    fi
+fi
 for command in smolvm-agent taskd taskctl task-runner; do
     install -T -m 0755 "$bin/$command" "$commands/$command"
 done
