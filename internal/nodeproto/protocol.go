@@ -268,7 +268,7 @@ func NativeRefusal(code string) bool {
 
 func (f *Failure) Is(target error) bool {
 	switch f.Code {
-	case CodeInvalid:
+	case CodeInvalid, CodeMigrationRootUnavailable, CodeMigrationPrecopyUnavailable:
 		return target == rt.ErrInvalid
 	case CodeConflict:
 		return target == rt.ErrConflict
