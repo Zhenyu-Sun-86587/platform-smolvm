@@ -35,7 +35,7 @@ On the legacy Bullseye image it also clears four known temporary SSH private
 keys by exact hash. Import the result using a new root generation and template
 ID. When deploying the enricher outside the checkout, copy `configure-sandbox-user.sh`,
 `selfhost-dns.py`, `selfhost-dns.service`, `selfhost-resolv.path` and
-`selfhost-resolv.service` alongside it. To publish a self-host release, stage the
+`selfhost-resolv.service` alongside it. When the base contains a desktop, preserve the sibling `desktop/` template directory and its `../system-debian/configure-sandbox-user.sh` path, or run the enricher directly from a checkout. To publish a self-host release, stage the
 prepared disk at `guest/system-debian.ext4` in the release artifacts directory.
 The packager gives this disk precedence over the original archive.
 
@@ -56,6 +56,6 @@ On templates with Debian OpenSSH installed, the installer also configures `sandb
 
 ## Software desktop
 
-The self-host importer recognizes enriched images containing the managed desktop helper and registers `computer-use-v1`. Its guest unit starts Openbox and x11vnc on demand. The private viewer service uses TCP port 5900.
+The self-host importer recognizes enriched images containing the managed desktop helper and registers `computer-use-v1`. The v4 guest starts Openbox and x11vnc during boot. Opening Desktop refreshes the private gateway and checks display readiness. The private viewer service uses TCP port 5900.
 
 For an independently managed desktop, use a software X11 display such as Xvfb and a VNC server such as x11vnc in the guest. Run the desktop services under a dedicated guest account and configure the VNC listener and credentials inside the guest. Register the template with `desktop_profile: software-vnc-v1` and publish its VNC port as a private `vnc` service on the Worker-managed network. The console opens a Desktop session for that service and connects with a one-use ticket. The session lease ends when the user closes it or its TTL expires. Reconnect with a new ticket while the lease is active and use a new session after an execution change.

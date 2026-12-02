@@ -83,6 +83,7 @@ bash -n "$scripts/pack-selfhost-release.sh"
 grep -q 'All-in-One' aio-en
 grep -q 'GitHub Release' aio-en
 grep -q 'MemoryHigh=infinity' aio-en
+grep -q 'vCPU=16, mem=16, storage=16' aio-en
 
 "$setup" all-in-one --lang zh --yes --dry-run --artifacts-dir "$tmp/fake-art" >aio-zh
 grep -q '一体机部署' aio-zh
@@ -180,3 +181,46 @@ with patch.dict(resolve.__globals__, gateway=lambda: "10.203.0.1", exchange=exch
     assert exchange.call_count == 1
 PY
 echo 'PASS guest DNS authority and public UDP/TCP forwarding rules'
+
+# A fresh all-in-one install starts at 4x (or a lower configured ceiling).
+# Re-running setup leaves the operator's saved policy alone.
+python3 -B - "$helper" "$tmp" <<'PY'
+import argparse
+from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
+import runpy
+import sqlite3
+import sys
+from unittest.mock import patch
+
+folder = Path(sys.argv[2])
+config = folder / "capacity.json"
+config.write_text(json.dumps({"api": {"public_origin": "http://localhost"}, "state_dir": str(folder)}))
+password = folder / "fixture-password"
+password.write_text("test")
+args = argparse.Namespace(config=config, password_file=password, ca_file="", wait_worker="", timeout=1, init_local_ratios=True)
+query = runpy.run_path(sys.argv[1])["cmd_query_control"]
+auth = {"csrf_token": "test", "control_epoch": "epoch"}
+budget = dict(editable=True, revision=7, cpu_ratio=16, memory_ratio=3, storage_ratio=16)
+with sqlite3.connect(folder / "platform.db") as db:
+    db.execute("CREATE TABLE meta(id INTEGER PRIMARY KEY,settings_json TEXT)")
+    db.execute("INSERT INTO meta VALUES(1,'{}')")
+    db.commit()
+    calls = []
+    def api(origin, method, path, body=None, headers=None, ca_file=None, listen=""):
+        assert path == "/v1/system/oversubscription"
+        if method == "GET":
+            return 200, budget, {}
+        assert method == "PATCH" and headers["If-Match"] == '"7"'
+        calls.append(body)
+        return 200, {}, {}
+    with patch.dict(query.__globals__, _platform_http_request=api, login_and_get_control=lambda *a, **k: (auth, "cookie")), redirect_stdout(io.StringIO()):
+        query(args)
+        db.execute("UPDATE meta SET settings_json=?", (json.dumps({"oversubscription": {"cpu_ratio": 9}}),))
+        db.commit()
+        query(args)
+    assert calls == [dict(cpu_ratio=4, memory_ratio=3, storage_ratio=4)]
+PY
+echo 'PASS self-host broker ceilings and initial admission policy'

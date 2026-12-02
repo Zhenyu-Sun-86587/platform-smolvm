@@ -11,3 +11,6 @@ EnvironmentFile=-/run/sandbox-boot-environment/environment
 ExecStart=/usr/local/libexec/sandbox-desktop-start
 Restart=on-failure
 RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

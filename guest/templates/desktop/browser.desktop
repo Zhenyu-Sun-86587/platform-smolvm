@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Browser
+Exec=/usr/local/bin/sandbox-browser %U
+Icon=web-browser
+Categories=Network;WebBrowser;
+Terminal=false

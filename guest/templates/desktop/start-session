@@ -11,4 +11,6 @@ xrdb -merge <<'XRESOURCES'
 *VT100.Translations: #override \n\
     Ctrl <Key>v: insert-selection(CLIPBOARD)
 XRESOURCES
-exec openbox
+feh --no-fehbg --bg-fill /usr/local/share/sandbox-desktop/wallpaper.png
+touch "$XDG_RUNTIME_DIR/wallpaper-ready"
+exec openbox --config-file /etc/xdg/openbox/sandbox-rc.xml

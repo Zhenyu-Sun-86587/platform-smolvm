@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/firefox-esr --new-window "${1:-about:blank}"

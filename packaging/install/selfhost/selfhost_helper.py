@@ -18,6 +18,7 @@ import os
 import secrets
 import shutil
 import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -447,13 +448,16 @@ def cmd_import_template(args: argparse.Namespace) -> None:
         return result.stdout.startswith("Inode:")
 
     lean = image_contains("/etc/systemd/system/selfhost-dns.service")
+    default_version = 1
+    if lean:
+        default_version = 4 if image_contains("/usr/local/share/sandbox-desktop/wallpaper.png") else 3
     profile = args.desktop_profile
     if not profile and lean and image_contains("/usr/local/libexec/sandbox-desktop"):
         profile = "computer-use-v1"
     tpl = [{
         "template_id": args.template_id,
         "name": args.template_name,
-        "version": args.template_version if args.template_version is not None else (3 if lean else 1),
+        "version": args.template_version if args.template_version is not None else default_version,
         "image_digest": image_hash,
         "guest_release": "system-debian-v1",
         "spec": {
@@ -731,6 +735,32 @@ def cmd_query_control(args: argparse.Namespace) -> None:
     password = Path(args.password_file).read_text(encoding="utf-8").strip()
     ca_file = Path(args.ca_file) if args.ca_file else None
     ctrl, cookie = login_and_get_control(origin, password, ca_file=ca_file, timeout=args.timeout, listen=listen)
+    if args.init_local_ratios:
+        # The broker exposes a ceiling. Seed the separate admission policy once
+        # through platformd so workers, placement and settings share a revision.
+        db_path = Path(cfg["state_dir"]) / "platform.db"
+        deadline = time.monotonic() + args.timeout
+        while True:
+            st, policy, _ = _platform_http_request(origin, "GET", "/v1/system/oversubscription",
+                                                   headers={"Cookie": cookie}, ca_file=ca_file, listen=listen)
+            if st == 200 and policy.get("editable"):
+                with sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True) as db:
+                    saved = db.execute("SELECT json_extract(settings_json,'$.oversubscription') FROM meta WHERE id=1").fetchone()[0]
+                if saved is not None:
+                    break
+                ratios = {k: min(4.0, policy[k]) for k in ("cpu_ratio", "memory_ratio", "storage_ratio")}
+                headers = {"Cookie": cookie, "Origin": origin, "X-CSRF-Token": ctrl["csrf_token"],
+                           "If-Control-Epoch": ctrl["control_epoch"], "If-Match": f'"{policy["revision"]}"',
+                           "Idempotency-Key": "install-capacity-" + str(policy["revision"])}
+                st, _, _ = _platform_http_request(origin, "PATCH", "/v1/system/oversubscription",
+                                                  ratios, headers, ca_file, listen)
+                if st == 200:
+                    break
+                if st not in (409, 412, 503):
+                    raise SystemExit(f"Initializing local admission ratios returned HTTP {st}")
+            if time.monotonic() >= deadline:
+                raise SystemExit("Timed out waiting for the local broker capacity")
+            time.sleep(0.5)
     if args.wait_worker:
         deadline = time.monotonic() + args.timeout
         while time.monotonic() < deadline:
@@ -1034,6 +1064,7 @@ def main() -> None:
     qc.add_argument("--config", required=True)
     qc.add_argument("--password-file", required=True)
     qc.add_argument("--ca-file", default="")
+    qc.add_argument("--init-local-ratios", action="store_true")
     qc.add_argument("--wait-worker", default="")
     qc.add_argument("--timeout", type=int, default=45)
     qc.set_defaults(func=cmd_query_control)
