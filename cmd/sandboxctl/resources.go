@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	rt "sandbox-platform/internal/runtime"
 )
@@ -176,11 +177,18 @@ func (c *client) machines() *cobra.Command {
 		return c.showMachine(cmd, args[0], "/network")
 	}))
 
-	var template, bootMode, runtimeInstance, networkID, networkMode, workerID, lifecycleJSON, memoryProfile string
+	var fromSnapshot, template, bootMode, runtimeInstance, networkID, networkMode, workerID, lifecycleJSON, memoryProfile string
 	var autoPlacement bool
 	var start, coldStart, idle, liveGrowth bool
 	var cpu, memory, storage, overlay, idleSeconds int
 	create := sub("create NAME", "Create a workspace", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+		if cmd.Flags().Changed("from-snapshot") {
+			key, ref, err := snapshotSelector(fromSnapshot)
+			if err != nil {
+				return err
+			}
+			return c.mutation(cmd, "POST", "restores", map[string]string{"name": args[0], key: ref}, 0)
+		}
 		resources := map[string]int{"cpu_count": cpu, "memory_mib": memory}
 		body := map[string]any{
 			"name": args[0], "template_id": template, "start": start,
@@ -247,9 +255,10 @@ func (c *client) machines() *cobra.Command {
 	})
 	create.Aliases = []string{"new"}
 	create.Flags().StringVar(&template, "template", "", "Registered template ID")
-	_ = create.MarkFlagRequired("template")
+	create.Flags().StringVar(&fromSnapshot, "from-snapshot", "", "Restore a snapshot ID, name or NAME@VERSION to a new machine")
+	create.MarkFlagsOneRequired("template", "from-snapshot")
 	create.Flags().StringVar(&bootMode, "boot-mode", "", "Template boot mode (oci or system)")
-	create.Flags().StringVar(&memoryProfile, "memory-fork-profile", "", "Use kernel_cow_anon_v1 for fixed anonymous RAM on a compatible System Worker")
+	create.Flags().StringVar(&memoryProfile, "memory-fork-profile", "", "Automatically select the best eligible memory profile by default; override with kernel_cow_anon_v1 on a fixed-size System Worker")
 	create.Flags().BoolVar(&liveGrowth, "live-compute-growth", false, "Enable live CPU and RAM growth on a compatible System runtime and disable full VM state capture")
 	create.Flags().StringVar(&workerID, "worker", "", "Pin a System machine to an enrolled Worker")
 	create.Flags().BoolVar(&autoPlacement, "auto-placement", false, "Select an eligible Worker for a System machine")
@@ -261,10 +270,18 @@ func (c *client) machines() *cobra.Command {
 	create.Flags().IntVar(&storage, "storage-gib", 20, "Guest disk space in GiB")
 	create.Flags().IntVar(&overlay, "overlay-gib", 10, "Overlay size in GiB")
 	create.Flags().BoolVar(&start, "start", true, "Start the workspace after creating it")
+	create.Flags().BoolVar(&coldStart, "cold-boot", false, "Bypass the System template warm pool (automatic by default)")
 	create.Flags().BoolVar(&coldStart, "cold-start", false, "Boot a fresh System guest even if a template pool is ready")
 	create.Flags().BoolVar(&idle, "idle", true, "Automatically pause on idle")
 	create.Flags().IntVar(&idleSeconds, "idle-seconds", 1800, "Automatic pause timeout")
 	create.Flags().StringVar(&lifecycleJSON, "lifecycle-policy", "", "Worker lifecycle policy JSON override")
+	// Restore takes its configuration from the captured machine.
+	create.LocalNonPersistentFlags().VisitAll(func(flag *pflag.Flag) {
+		if flag.Name != "from-snapshot" {
+			create.MarkFlagsMutuallyExclusive("from-snapshot", flag.Name)
+		}
+	})
+	c.registerSnapshotFlagCompletion(create)
 	group.AddCommand(create)
 
 	for _, act := range []string{"start", "stop", "pause", "resume", "wake", "delete"} {
@@ -559,7 +576,7 @@ func (c *client) operations() *cobra.Command {
 func (c *client) snapshots() *cobra.Command {
 	group := &cobra.Command{Use: "snapshots", Short: "Capture, verify, import, and restore snapshots"}
 	group.AddCommand(c.list("list MACHINE", "snapshots", true), c.showItem("snapshots"), c.update("delete SNAPSHOT", "snapshots", "DELETE", true))
-	var purpose, label, captureMode, verification, taskDisposition, oldState, restoreVolumes, rollbackVolumes string
+	var purpose, label, captureMode, verification, restoreVolumes string
 	capture := sub("capture MACHINE", "Capture a checkpoint", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		m, err := c.machine(cmd.Context(), args[0])
 		if err != nil {
@@ -595,34 +612,7 @@ func (c *client) snapshots() *cobra.Command {
 		return c.mutation(cmd, "POST", "restores", body, 0)
 	})
 	restore.Flags().StringVar(&restoreVolumes, "volume-restore-policy", "", "VM volume policy: exact or clone_conflicts")
-	rollback := sub("rollback MACHINE SNAPSHOT", "Replace the current runtime binding from a snapshot", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
-		m, err := c.machine(cmd.Context(), args[0])
-		if err != nil {
-			return err
-		}
-		var snapshot struct {
-			CaptureMode string `json:"capture_mode"`
-		}
-		if err := c.get(cmd.Context(), res("snapshots", args[1]), &snapshot); err != nil {
-			return err
-		}
-		body := map[string]any{"snapshot_id": args[1], "expected_generation": m.Generation}
-		if c.generation > 0 {
-			body["expected_generation"] = c.generation
-		}
-		if rollbackVolumes != "" {
-			body["volume_restore_policy"] = rollbackVolumes
-		}
-		if snapshot.CaptureMode != "vm" {
-			body["task_disposition"], body["old_state_policy"] = taskDisposition, oldState
-		}
-		return c.mutation(cmd, "POST", res("machines", m.ID)+"/rollback", body, m.Revision)
-	})
-	rollback.Long = "Replace the current runtime binding and retain a rescue capture of the previous execution."
-	rollback.Flags().StringVar(&taskDisposition, "task-disposition", "cancel_captured", "cancel_captured or resume_captured")
-	rollback.Flags().StringVar(&oldState, "old-state-policy", "export_then_delete_on_paused", "Old state policy")
-	rollback.Flags().StringVar(&rollbackVolumes, "volume-restore-policy", "", "VM volume policy: exact or clone_conflicts")
-	group.AddCommand(capture, verify, restore, rollback, c.list("restores", "restores", false))
+	group.AddCommand(capture, verify, restore, c.rollbackCommand(false), c.list("restores", "restores", false))
 	group.AddCommand(c.vmSnapshotCommands()...)
 	group.AddCommand(c.snapshotVersionCommands()...)
 	group.AddCommand(sub("export SNAPSHOT OUTPUT", "Download a snapshot archive", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {

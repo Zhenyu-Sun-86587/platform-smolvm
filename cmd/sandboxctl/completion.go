@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -41,6 +42,12 @@ type completionCache struct {
 }
 
 func (c *client) registerClientCompletion(root *cobra.Command) {
+	// Cobra lists primary command names automatically, but omits their aliases.
+	for _, cmd := range root.Commands() {
+		if cmd.IsAvailableCommand() {
+			root.ValidArgs = append(root.ValidArgs, cmd.Aliases...)
+		}
+	}
 	_ = root.RegisterFlagCompletionFunc("profile", func(_ *cobra.Command, _ []string, prefix string) ([]string, cobra.ShellCompDirective) {
 		names := make([]string, 0)
 		dir, err := c.localDirectory()
@@ -124,6 +131,13 @@ func (c *client) completeClientResource(cmd *cobra.Command, resource completionR
 				var item completionItem
 				_ = json.Unmarshal(row[resource.idField], &item.ID)
 				_ = json.Unmarshal(row["name"], &item.Name)
+				if resource.path == "snapshots" {
+					var version struct {
+						Name string `json:"name"`
+					}
+					_ = json.Unmarshal(row["snapshot_version"], &version)
+					item.Name = version.Name
+				}
 				if validResourceID(item.ID) && !strings.ContainsAny(item.ID, " \t") {
 					cache.Items = append(cache.Items, item)
 				}
@@ -135,6 +149,15 @@ func (c *client) completeClientResource(cmd *cobra.Command, resource completionR
 	}
 	results := make([]string, 0, len(cache.Items))
 	for _, item := range cache.Items {
+		if resource.path == "snapshots" && item.Name != "" {
+			selector := item.Name
+			if strings.HasPrefix(selector, "snap_") {
+				selector = "name:" + selector
+			}
+			if validResourceID(selector) && !strings.ContainsAny(selector, " \t") && strings.HasPrefix(selector, prefix) {
+				results = append(results, selector)
+			}
+		}
 		if !strings.HasPrefix(item.ID, prefix) {
 			continue
 		}
@@ -146,5 +169,13 @@ func (c *client) completeClientResource(cmd *cobra.Command, resource completionR
 		}
 	}
 	sort.Strings(results)
-	return results
+	return slices.Compact(results)
+}
+
+var snapshotCompletion = completionResource{"snapshots", "snapshot_id"}
+
+func (c *client) registerSnapshotFlagCompletion(cmd *cobra.Command) {
+	_ = cmd.RegisterFlagCompletionFunc("from-snapshot", func(cmd *cobra.Command, _ []string, prefix string) ([]string, cobra.ShellCompDirective) {
+		return c.completeClientResource(cmd, snapshotCompletion, prefix), cobra.ShellCompDirectiveNoFileComp
+	})
 }

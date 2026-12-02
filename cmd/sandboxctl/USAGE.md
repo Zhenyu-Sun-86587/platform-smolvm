@@ -48,6 +48,22 @@ stderr independently and exits with the Guest status on a confirmed exit.
 With `--json --follow`, exec emits one JSON result per observed output page.
 An interrupted stream may have given the recipient a prefix of the output.
 
+## Shortcuts
+
+| Command | Behavior |
+| --- | --- |
+| `fork MACHINE TARGET [--count 1..20]` | Creates one independent child named TARGET, or a batch named TARGET-1 through TARGET-N. The default `--memory-fork-backend auto` negotiates the best eligible backend. Use `native` or `kernel_cow` to override. A stopped source can use `machines clone MACHINE TARGET`. |
+| `snap save MACHINE NAME` | Saves a named full VM checkpoint on System, or a clean managed-task snapshot on OCI. `--clean` requests a cloneable managed-task snapshot. `--recovery` requests a managed-task recovery snapshot. `snapshot save` is equivalent. |
+| `rollback MACHINE SNAPSHOT` | Accepts a snapshot ID, current name, or NAME@VERSION. VM rollback saves a rescue StatePoint on the Worker. |
+| `machines create NAME --from-snapshot SNAPSHOT` | Creates a machine from a snapshot ID, current name or NAME@VERSION. The snapshot supplies the configuration. |
+| `machines create NAME --template TEMPLATE [--cold-boot]` | Uses an eligible warm template pool by default. `--cold-boot` (also `--cold-start`) requests a fresh boot. The Worker selects the best eligible memory fork profile automatically. Use `--memory-fork-profile kernel_cow_anon_v1` to require fixed anonymous memory on a compatible System Worker. |
+
+The three top-level machine shortcuts accept bare display names, `name:DISPLAY NAME` and machine IDs. Use `name:` for display names starting with `m_` or snapshot names starting with `snap_`. A name used for rollback resolves to its current fixed snapshot ID before the write. Use fixed IDs for replay. Machine IDs, snapshot selectors and Fork backend values are available through `sandboxctl completion bash|zsh|fish|powershell`.
+
+Use `agents` or `agent` for managed Agent Sessions. `agents watch SESSION [--after-seq N]` follows events. `agents branch CHILD_MACHINE SOURCE_SESSION FORK_OPERATION` starts from a managed Fork boundary. See the [Agents quickstart](../../docs/AGENTS_QUICKSTART.md).
+
+For a self-hosted Worker, run `packaging/install/selfhost/doctor.sh --json` to inspect host prerequisites and the eligible automatic Fork backend. Preview the optional kernel installation or rollback with `packaging/install/selfhost/kernel-cow-wizard.sh --dry-run` or `--rollback --dry-run`.
+
 ## Managed OpenSSH
 
 `sandboxctl login --url https://PLATFORM --token-stdin` verifies and saves

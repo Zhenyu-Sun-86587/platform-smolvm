@@ -86,6 +86,8 @@ func (o operation) terminal() bool {
 }
 
 type machine struct {
+	BootMode   string `json:"boot_mode"`
+	PowerState string `json:"power_state"`
 	ID         string `json:"machine_id"`
 	Revision   int64  `json:"revision"`
 	Generation int64  `json:"binding_generation"`
@@ -178,7 +180,7 @@ func rootCommand() (*cobra.Command, *client) {
 	authCommands.AddCommand(api.composioCommand())
 	root.AddCommand(authCommands)
 	root.AddCommand(api.providerAccounts(), api.personalAccountCommand())
-	root.AddCommand(api.agentSessions())
+	root.AddCommand(api.agentSessions(), api.quickFork(), api.quickSnap(), api.rollbackCommand(true))
 	root.AddCommand(api.automationCommand())
 	root.AddCommand(api.environmentCommands()...)
 	registerLocalCommands(root)
@@ -577,6 +579,10 @@ func (c *client) machine(ctx context.Context, ref string) (machine, error) {
 	if c.revision > 0 && c.generation > 0 {
 		return machine{ID: id, Revision: c.revision, Generation: c.generation}, nil
 	}
+	return c.readMachine(ctx, id)
+}
+
+func (c *client) readMachine(ctx context.Context, id string) (machine, error) {
 	var m machine
 	if err := c.get(ctx, res("machines", id), &m); err != nil {
 		return machine{}, err

@@ -65,7 +65,7 @@ func agentCLIMessageFlags(cmd *cobra.Command, input *agentCLIMessage, fromStdin 
 }
 
 func (c *client) agentSessions() *cobra.Command {
-	group := &cobra.Command{Use: "agent", Short: "Manage Guest Agent Sessions"}
+	group := &cobra.Command{Use: "agent", Aliases: []string{"agents"}, Short: "Manage Guest Agent Sessions"}
 	group.AddCommand(c.list("list MACHINE", "agents", true), c.showItem("agents"))
 	group.AddCommand(sub("harnesses MACHINE", "Discover Guest harness versions and capabilities", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		path, err := c.machinePath(cmd.Context(), args[0], "/agent-harnesses")
@@ -75,8 +75,8 @@ func (c *client) agentSessions() *cobra.Command {
 		return c.show(cmd, path)
 	}))
 	var startFlags agentCLIStart
-	start := sub("start MACHINE", "Start a managed Agent Session", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
-		session, op, err := c.agentStartForCLI(cmd, args[0], startFlags, !c.noWait)
+	printStart := func(cmd *cobra.Command, machineRef string, flags agentCLIStart) error {
+		session, op, err := c.agentStartForCLI(cmd, machineRef, flags, !c.noWait)
 		if err != nil {
 			return err
 		}
@@ -84,7 +84,17 @@ func (c *client) agentSessions() *cobra.Command {
 			return c.print(cmd, op)
 		}
 		return c.print(cmd, session)
+	}
+	start := sub("start MACHINE", "Start a managed Agent Session", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+		return printStart(cmd, args[0], startFlags)
 	})
+	var branchFlags agentCLIStart
+	branch := sub("branch MACHINE SOURCE_SESSION FORK_OPERATION", "Continue a captured conversation on a ready Fork child", cobra.ExactArgs(3), func(cmd *cobra.Command, args []string) error {
+		branchFlags.SourceSessionID, branchFlags.ForkOperationID = args[1], args[2]
+		return printStart(cmd, args[0], branchFlags)
+	})
+	branch.Flags().StringVar(&branchFlags.RequestID, "request-id", "", "Stable session creation request ID")
+	group.AddCommand(branch)
 	agentCLIStartFlags(start, &startFlags)
 	start.Flags().StringVar(&startFlags.RequestID, "request-id", "", "Stable session creation request ID")
 	group.AddCommand(start)
@@ -136,6 +146,12 @@ func (c *client) agentSessions() *cobra.Command {
 	events.Flags().Uint64Var(&after, "after-seq", 0, "Resume strictly after this sequence")
 	events.Flags().BoolVar(&follow, "follow", false, "Continue observing new events")
 	group.AddCommand(events)
+	var watchAfter uint64
+	watch := sub("watch SESSION", "Follow structured Agent events until the session completes", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+		return c.watchAgentEvents(cmd, args[0], watchAfter, true)
+	})
+	watch.Flags().Uint64Var(&watchAfter, "after-seq", 0, "Resume strictly after this sequence")
+	group.AddCommand(watch)
 	var targetTurn, targetMessage string
 	interrupt := sub("interrupt SESSION", "Interrupt an owned turn or message", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		if (targetTurn == "") == (targetMessage == "") {
