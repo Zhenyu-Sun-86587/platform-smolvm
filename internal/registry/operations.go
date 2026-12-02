@@ -160,6 +160,16 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 		return Operation{}, false, err
 	}
 
+	capacityOperation := creates || rt.IsNativeFork(r.Kind) || r.Kind == "configure"
+	var observed *placement.LocalCapacity
+	var observationErr error
+	if capacityOperation && (r.WorkerID == "" || r.WorkerID == LocalWorkerID) && s.ObserveLocalCapacity != nil {
+		var capacity placement.LocalCapacity
+		capacity, observationErr = s.ObserveLocalCapacity(ctx)
+		if observationErr == nil {
+			observed = &capacity
+		}
+	}
 	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return Operation{}, false, err
@@ -420,17 +430,31 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 	// Serialize provisioned local capacity with allocation and idempotency. Decreasing
 	// a ratio leaves existing machines usable and only limits further growth.
 	var limit *placement.Resources
+	var needObservation bool
 	var before placement.Resources
-	if op.WorkerID == LocalWorkerID && (creates || rt.IsNativeFork(op.Kind) || op.Kind == "configure") {
+	if op.WorkerID == LocalWorkerID && capacityOperation {
 		var raw sql.NullString
-		err := tx.QueryRowContext(ctx, "SELECT json_extract(settings_json,'$.oversubscription.effective') FROM meta WHERE id=1").Scan(&raw)
+		err := tx.QueryRowContext(ctx, "SELECT json_extract(settings_json,'$.oversubscription') FROM meta WHERE id=1").Scan(&raw)
 		if err != nil {
 			return Operation{}, false, err
 		}
+
 		if raw.Valid {
-			if err := json.Unmarshal([]byte(raw.String), &limit); err != nil {
+			var saved placement.LocalCapacity
+			if err := json.Unmarshal([]byte(raw.String), &saved); err != nil {
 				return Operation{}, false, err
 			}
+			if observed != nil {
+				observed.CapacityRatios = saved.CapacityRatios
+				observed.Scale()
+			}
+			limit = &saved.Effective
+		}
+		if observed != nil {
+			limit = &observed.Effective
+		}
+		needObservation = limit == nil && observationErr != nil
+		if limit != nil || needObservation {
 			before, err = localMachineRequests(ctx, tx, LocalWorkerID)
 			if err != nil {
 				return Operation{}, false, err
@@ -590,12 +614,16 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 			}
 		}
 	}
-	if limit != nil {
+	if limit != nil || needObservation {
 		after, err := localMachineRequests(ctx, tx, LocalWorkerID)
 		if err != nil {
 			return Operation{}, false, err
 		}
-		if after.VCPUs > limit.VCPUs && after.VCPUs > before.VCPUs || after.MemoryMiB > limit.MemoryMiB && after.MemoryMiB > before.MemoryMiB ||
+		if needObservation {
+			if after.VCPUs > before.VCPUs || after.MemoryMiB > before.MemoryMiB || after.StorageBytes > before.StorageBytes {
+				return Operation{}, false, observationErr
+			}
+		} else if after.VCPUs > limit.VCPUs && after.VCPUs > before.VCPUs || after.MemoryMiB > limit.MemoryMiB && after.MemoryMiB > before.MemoryMiB ||
 			after.StorageBytes > limit.StorageBytes && after.StorageBytes > before.StorageBytes {
 			return Operation{}, false, fmt.Errorf("%w: local machine requests exceed the configured oversubscription budget", rt.ErrResourcePressure)
 		}

@@ -2,6 +2,7 @@ package platformapi
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"sandbox-platform/internal/diagnostics"
@@ -85,6 +86,12 @@ func (s *Server) observeLocalWorker(ctx context.Context, v *workerView) {
 		if err == nil {
 			sample.Source = placement.SourceWorkerBudget
 			sample.Budget = localWorkerBudget{Budget: budget}
+		} else {
+			var fault *workerclient.Fault
+			if !errors.As(err, &fault) || (fault.Code != "E_UNKNOWN_METHOD" && fault.Code != "E_CAPABILITY_UNSUPPORTED") {
+				v.ObservedStatus = "degraded"
+				return
+			}
 		}
 	}
 	if sample.Budget.Physical == nil {

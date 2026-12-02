@@ -46,7 +46,15 @@ type Registration struct {
 	NextAt     *time.Time      `json:"next_at,omitempty"`
 }
 
+type Definition struct {
+	Description     string     `json:"description,omitempty"`
+	Schedule        string     `json:"schedule,omitempty"`
+	Enabled         *bool      `json:"enabled,omitempty"`
+	NextScheduledAt *time.Time `json:"next_scheduled_at,omitempty"`
+}
+
 type Job struct {
+	Definition
 	ID             string          `json:"id"`
 	MachineID      string          `json:"machine_id"`
 	EntryPath      string          `json:"entry_path"`
@@ -67,6 +75,7 @@ type Job struct {
 }
 
 type JobRecord struct {
+	ScriptContent string `json:"script_content,omitempty"`
 	Job
 	RunID              string   `json:"run_id"`
 	Args               []string `json:"args,omitempty"`
@@ -164,11 +173,17 @@ func RetryAt(attempt int, now time.Time) *time.Time {
 	return &due
 }
 
+func (job Job) CronDue(now time.Time) bool {
+	return job.Enabled != nil && *job.Enabled && job.NextScheduledAt != nil && !job.NextScheduledAt.After(now) &&
+		(job.State == "ready" || job.State == "exited" || job.State == "failed")
+}
+
 func (job Job) NextWake() *time.Time {
-	var next *time.Time
 	if job.State != "background" {
-		return next
+		return job.NextScheduledAt
 	}
+	// A running guest with registered handlers owns its wake schedule.
+	var next *time.Time
 	for _, registration := range job.Registrations {
 		if at := registration.NextAt; registration.Kind == "schedule" && at != nil && (next == nil || at.Before(*next)) {
 			next = at

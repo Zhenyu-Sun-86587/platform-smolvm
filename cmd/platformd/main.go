@@ -141,6 +141,7 @@ func run() error {
 		return fmt.Errorf("configure Worker Bucket storage: %w", err)
 	}
 	api := platformapi.New(engine, catalog, web.Handler())
+	api.EnableLocalCapacityAdmission()
 	if err := api.StartGuestRelays(ctx); err != nil {
 		return err
 	}

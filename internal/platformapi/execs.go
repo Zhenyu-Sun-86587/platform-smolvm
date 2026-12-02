@@ -113,7 +113,7 @@ func (s *Server) reconcileExecSessions() {
 	// command when that process exits. Never dispatch it again from SQLite.
 	_, _ = s.DB.DB().ExecContext(ctx, `UPDATE exec_sessions SET state='lost' WHERE state='reserved' OR
 		(state IN ('starting','running') AND binding_id IN (SELECT id FROM runtime_bindings WHERE coalesce(runtime_bundle_id,'')!=''))`)
-	rows, err := s.DB.ReadDB().QueryContext(ctx, "SELECT "+execColumns+execTables+" WHERE x.state NOT IN ('failed','exited','done','lost')")
+	rows, err := s.DB.ReadDB().QueryContext(ctx, "SELECT "+execColumns+execTables+" WHERE x.state NOT IN ('failed','exited','done','lost','closed','session_lost')")
 	if err != nil {
 		return
 	}
@@ -270,6 +270,11 @@ func (s *Server) startExec(w http.ResponseWriter, r *http.Request, p auth.Princi
 }
 
 func (s *Server) dispatchExec(ctx context.Context, p auth.Principal, x execRecord, spec execRequest, stream *execbridge.Stream) (_ execRecord, err error) {
+	unlock, err := s.lockLeaseDelivery(ctx, "exec:"+x.ID)
+	if err != nil {
+		return x, err
+	}
+	defer unlock()
 	var release func()
 	defer func() {
 		if err != nil && stream != nil {
@@ -334,7 +339,7 @@ func (s *Server) failExec(id string, stream *execbridge.Stream, err error) {
 }
 
 func execTerminal(state string) bool {
-	return state == "failed" || state == "exited" || state == "done" || state == "lost" || state == "session_lost"
+	return state == "closed" || state == "failed" || state == "exited" || state == "done" || state == "lost" || state == "session_lost"
 }
 
 func execTransition(row *sql.Row) error {
@@ -391,7 +396,11 @@ func (s *Server) execRuntime(ctx context.Context, x execRecord) (rt.Adapter, err
 	if b.MachineID != x.Machine || b.RuntimeName != x.Runtime || b.Status != "current" {
 		return nil, registry.ErrStaleObservation
 	}
-	return s.ForBinding(b)
+	adapter, err := s.ForBinding(b)
+	if err == nil && adapter == nil {
+		return nil, rt.ErrUnavailable
+	}
+	return adapter, err
 }
 
 func (s *Server) streamFor(x execRecord) *execbridge.Stream {
@@ -517,27 +526,34 @@ func (s *Server) applyExecFrame(ctx context.Context, x execRecord, in terminalIn
 }
 
 func (s *Server) deleteExec(w http.ResponseWriter, r *http.Request, x execRecord) error {
-	if x.Binding == x.Current && !execTerminal(x.State) {
-		if x.Bundle != "" {
-			if value, ok := s.guestExecs.Load(x.ID); ok {
-				value.(*guestExec).session.Close("Guest exec session terminated")
-			} else if x.State == "reserved" || x.State == "starting" {
-				return registry.ErrOperationActive
-			}
-			return s.execView(w, r, x, 0, 0)
-		}
-		adapter, err := s.execRuntime(r.Context(), x)
+	ctx := r.Context()
+	unlock, err := s.lockLeaseDelivery(ctx, "exec:"+x.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	x, err = scanExec(s.DB.ReadDB().QueryRowContext(ctx, "SELECT "+execColumns+execTables+" WHERE x.id=?", x.ID))
+	if err != nil {
+		return err
+	}
+	if value, ok := s.guestExecs.Load(x.ID); ok {
+		value.(*guestExec).session.Close("Guest exec session terminated")
+	} else if x.Bundle == "" && x.Binding == x.Current && !execTerminal(x.State) && x.State != "reserved" {
+		adapter, err := s.execRuntime(ctx, x)
 		if err != nil {
 			return err
 		}
-		err = adapter.DeleteExec(r.Context(), x.Runtime, x.Upstream)
-		if err != nil && !errors.Is(err, rt.ErrNotFound) {
+		if err := adapter.DeleteExec(ctx, x.Runtime, x.Upstream); err != nil && !errors.Is(err, rt.ErrNotFound) {
 			return err
 		}
-		stream := s.streamFor(x)
-		stream.Lost("native exec session terminated")
 	}
-	return s.execView(w, r, x, 0, 0)
+	if _, err := s.DB.DB().ExecContext(ctx, "DELETE FROM exec_sessions WHERE id=?", x.ID); err != nil {
+		return err
+	}
+	if value, ok := s.execStreams.LoadAndDelete(x.ID); ok {
+		value.(*execbridge.Stream).Lost("exec session dismissed")
+	}
+	return write(w, http.StatusOK, map[string]any{"exec_id": x.ID, "machine_id": x.Machine, "dismissed": true})
 }
 
 func (s *Server) attachExec(w http.ResponseWriter, r *http.Request) error {

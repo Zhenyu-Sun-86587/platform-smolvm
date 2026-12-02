@@ -18,7 +18,7 @@ func ClearStoppedExecutionActivity(ctx context.Context, tx *sql.Tx, b Binding, t
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE exec_sessions SET state='lost',last_observed_at=? WHERE binding_id=?
-		AND state NOT IN ('failed','exited','done','lost')`, now.UnixMilli(), b.ID); err != nil {
+		AND state NOT IN ('failed','exited','done','lost','closed','session_lost')`, now.UnixMilli(), b.ID); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE leases SET state='released',revision=revision+1,release_reason=?

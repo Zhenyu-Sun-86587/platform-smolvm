@@ -36,7 +36,14 @@ func (d DeleteAfter) Deadline(now time.Time) (time.Time, error) {
 		}
 		return now.UTC().Add(time.Duration(*d.Seconds) * time.Second), nil
 	}
-	schedule, _ := parseCron(d.Cron)
+	return NextCron(d.Cron, now)
+}
+
+func NextCron(expression string, now time.Time) (time.Time, error) {
+	schedule, err := parseCron(expression)
+	if err != nil {
+		return time.Time{}, err
+	}
 	return schedule.next(now)
 }
 

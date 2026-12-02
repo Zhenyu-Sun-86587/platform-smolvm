@@ -89,6 +89,10 @@ func (j *Job) resolveManagedSnapshot(request statePointRequest, operation captur
 		}
 		switch job.State {
 		case "running", "background", "retrying", "blocked", "paused":
+		case "ready", "failed", "exited":
+			if job.Enabled == nil {
+				return unproven
+			}
 		default:
 			return unproven
 		}

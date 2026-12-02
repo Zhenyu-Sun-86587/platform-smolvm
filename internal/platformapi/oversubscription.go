@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"math"
 	"net/http"
 
 	"sandbox-platform/internal/auth"
@@ -14,19 +13,13 @@ import (
 	rt "sandbox-platform/internal/runtime"
 )
 
-type localCapacityPolicy struct {
-	CPU            float64              `json:"cpu_ratio"`
-	Memory         float64              `json:"memory_ratio"`
-	Storage        float64              `json:"storage_ratio"`
-	Physical       placement.Resources  `json:"physical"`
-	Effective      placement.Resources  `json:"effective"`
-	BrokerCapacity *placement.Resources `json:"broker_capacity,omitempty"`
-}
+type localCapacityPolicy = placement.LocalCapacity
 
 type capacityView struct {
 	localCapacityPolicy
-	Editable bool  `json:"editable"`
-	Revision int64 `json:"revision"`
+	Editable  bool                     `json:"editable"`
+	Revision  int64                    `json:"revision"`
+	MaxRatios placement.CapacityRatios `json:"max_ratios"`
 }
 
 func (v workerView) observedBudget() (*placement.Budget, string) {
@@ -49,6 +42,10 @@ func (s *Server) localCapacity(ctx context.Context) (localCapacityPolicy, error)
 	if err != nil {
 		return localCapacityPolicy{}, err
 	}
+	return capacityFromObservation(v)
+}
+
+func capacityFromObservation(v workerView) (localCapacityPolicy, error) {
 	budget, source := v.observedBudget()
 	if budget == nil || !v.Fresh || budget.Physical == nil {
 		return localCapacityPolicy{}, fmt.Errorf("%w: current local worker budget required", rt.ErrUnavailable)
@@ -58,42 +55,16 @@ func (s *Server) localCapacity(ctx context.Context) (localCapacityPolicy, error)
 	if physical.VCPUs <= 0 || physical.MemoryMiB <= 0 || physical.StorageBytes <= 0 {
 		return localCapacityPolicy{}, rt.ErrUnavailable
 	}
-	p := localCapacityPolicy{
-		CPU:      float64(cap.VCPUs) / float64(physical.VCPUs),
-		Memory:   float64(cap.MemoryMiB) / float64(physical.MemoryMiB),
-		Storage:  float64(cap.StorageBytes) / float64(physical.StorageBytes),
-		Physical: physical, Effective: cap,
-	}
+	p := localCapacityPolicy{CapacityRatios: placement.CapacityRatios{CPU: 4, Memory: 4, Storage: 4}, Physical: physical}
 	if source == placement.SourceWorkerBudget {
 		p.BrokerCapacity = &cap
 	}
+	p.Scale()
 	return p, nil
 }
 
-func scaledCapacity(physical int64, ratio float64) int64 {
-	total := float64(physical) * ratio
-	if total >= float64(math.MaxInt64) {
-		return math.MaxInt64
-	}
-	return int64(total)
-}
-
-func (p *localCapacityPolicy) scale() {
-	p.Effective = placement.Resources{
-		VCPUs:        scaledCapacity(p.Physical.VCPUs, p.CPU),
-		MemoryMiB:    scaledCapacity(p.Physical.MemoryMiB, p.Memory),
-		StorageBytes: scaledCapacity(p.Physical.StorageBytes, p.Storage),
-	}
-	p.Effective = p.brokerLimited(p.Effective)
-}
-
-func (p localCapacityPolicy) brokerLimited(cap placement.Resources) placement.Resources {
-	if b := p.BrokerCapacity; b != nil {
-		cap.VCPUs = min(cap.VCPUs, b.VCPUs)
-		cap.MemoryMiB = min(cap.MemoryMiB, b.MemoryMiB)
-		cap.StorageBytes = min(cap.StorageBytes, b.StorageBytes)
-	}
-	return cap
+func (s *Server) EnableLocalCapacityAdmission() {
+	s.DB.ObserveLocalCapacity = s.localCapacity
 }
 
 func (s *Server) oversubscriptionRoutes() {
@@ -110,15 +81,15 @@ func (s *Server) oversubscriptionRoutes() {
 		editable := err == nil
 		if saved := v.Oversubscription; saved != nil {
 			if editable {
-				policy.CPU, policy.Memory, policy.Storage = saved.CPU, saved.Memory, saved.Storage
-				policy.Effective = policy.brokerLimited(saved.Effective)
+				policy.CapacityRatios = saved.CapacityRatios
+				policy.Scale()
 			} else {
 				policy = *saved
 			}
 		} else if err != nil {
 			return err
 		}
-		return write(w, 200, capacityView{policy, editable, v.Revision})
+		return write(w, 200, capacityView{policy, editable, v.Revision, policy.MaxRatios()})
 	})
 	s.route("PATCH "+path, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		if err := p.Authorize("admin", ""); err != nil {
@@ -153,7 +124,7 @@ func (s *Server) oversubscriptionRoutes() {
 				return registry.MutationResult{}, registry.ErrRevision
 			}
 			if prior := v.Oversubscription; prior != nil {
-				policy.CPU, policy.Memory, policy.Storage = prior.CPU, prior.Memory, prior.Storage
+				policy.CapacityRatios = prior.CapacityRatios
 			}
 			for k, n := range patch {
 				switch k {
@@ -165,13 +136,13 @@ func (s *Server) oversubscriptionRoutes() {
 					policy.Storage = n
 				}
 			}
-			policy.scale()
+			policy.Scale()
 			v.Oversubscription = &policy
 			v.Revision++
 			if _, err := tx.ExecContext(ctx, "UPDATE meta SET settings_json=? WHERE id=1", string(lifecycle.JSON(v))); err != nil {
 				return registry.MutationResult{}, err
 			}
-			result := capacityView{policy, true, v.Revision}
+			result := capacityView{policy, true, v.Revision, policy.MaxRatios()}
 			return registry.MutationResult{Response: lifecycle.JSON(result)}, registry.AppendEvent(ctx, tx, "maintenance", "", "", result, true)
 		})
 	})

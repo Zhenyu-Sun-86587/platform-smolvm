@@ -126,3 +126,22 @@ func TestDesktopSessionFencesCredentialsAndExpiresLease(t *testing.T) {
 	}
 
 }
+
+func TestCurateGuestLaunchers(t *testing.T) {
+	var input []computerApp
+	for _, id := range []string{"code", "x11vnc", "display-im6.q16", "thunar-bulk-rename", "thunar-settings", "uxterm", "vim", "openbox", "thunar", "xterm", "firefox-esr", "gimp"} {
+		input = append(input, computerApp{ID: id + ".desktop", Name: id})
+	}
+	apps := curateComputerApps(input)
+	if len(apps) != 5 {
+		t.Fatal(apps)
+	}
+	for i, name := range []string{"Browser", "Terminal", "Files", "code", "gimp"} {
+		if apps[i].Name != name {
+			t.Fatal(apps)
+		}
+	}
+	if apps[0].ID != "firefox-esr.desktop" {
+		t.Fatal(apps)
+	}
+}

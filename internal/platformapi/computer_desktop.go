@@ -10,6 +10,8 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -94,6 +96,59 @@ type computerApp struct {
 	Icon string `json:"icon,omitempty"`
 }
 
+// Keep each launcher ID intact: the guest uses it to start the application.
+func curateComputerApps(apps []computerApp) []computerApp {
+	groups := []struct {
+		name string
+		ids  []string
+	}{
+		{"Browser", []string{"browser", "sandbox-browser", "firefox-esr", "firefox", "chromium", "chromium-browser", "google-chrome", "org.mozilla.firefox", "debian-x-www-browser", "xfce4-web-browser", "org.gnome.epiphany", "netsurf-gtk", "netsurf", "midori"}},
+		{"Terminal", []string{"terminal", "sandbox-terminal", "xfce4-terminal", "org.xfce.terminal", "xterm", "org.gnome.terminal", "debian-x-terminal-emulator", "org.xfce.terminalemulator"}},
+		{"Files", []string{"files", "sandbox-files", "thunar", "org.xfce.thunar", "org.gnome.nautilus", "pcmanfm"}},
+	}
+	var visible []computerApp
+	for _, app := range apps {
+		id := strings.TrimSuffix(strings.ToLower(app.ID), ".desktop")
+		name := strings.ToLower(app.Name)
+		switch id {
+		case "uxterm", "vim", "openbox", "openbox-config", "obconf", "thunar-bulk-rename", "thunar-settings", "org.xfce.thunar-bulk-rename", "org.xfce.thunar-settings", "x11vnc":
+			continue
+		}
+		if strings.HasPrefix(id, "display-im6") || strings.HasPrefix(id, "imagemagick") || strings.HasPrefix(name, "imagemagick") || strings.HasPrefix(name, "x11vnc") {
+			continue
+		}
+		visible = append(visible, app)
+	}
+	sort.Slice(visible, func(i, j int) bool {
+		a, b := strings.ToLower(visible[i].Name), strings.ToLower(visible[j].Name)
+		if a == b {
+			return visible[i].ID < visible[j].ID
+		}
+		return a < b
+	})
+	out := make([]computerApp, 0, len(visible))
+	for _, group := range groups {
+		best, rank := -1, len(group.ids)+1
+		for i, app := range visible {
+			if strings.EqualFold(app.Name, group.name) {
+				best = i
+				break
+			}
+			id := strings.TrimSuffix(strings.ToLower(app.ID), ".desktop")
+			if pos := slices.Index(group.ids, id); pos >= 0 && pos < rank {
+				best, rank = i, pos
+			}
+		}
+		if best >= 0 {
+			app := visible[best]
+			app.Name = group.name
+			out = append(out, app)
+			visible = append(visible[:best], visible[best+1:]...)
+		}
+	}
+	return append(out, visible...)
+}
+
 type computerDropTarget struct {
 	Directory string `json:"directory,omitempty"`
 	Home      string `json:"home"`
@@ -129,6 +184,7 @@ func (s *Server) computerRoutes() {
 	const base = "/v1/machines/{machine}/computer"
 	s.route("GET "+base+"/display", s.readComputerDisplay)
 	s.route("GET "+base+"/apps", s.listComputerApps)
+	s.route("GET /v1/machines/{machine}/desktop/apps", s.listComputerApps)
 	s.route("GET "+base+"/drop-target", s.readComputerDropTarget)
 	s.route("POST "+base+"/screenshot", s.captureComputerScreenshot)
 	s.route("POST "+base+"/actions", s.dispatchComputerAction)
@@ -373,9 +429,7 @@ func (s *Server) computerRead(w http.ResponseWriter, r *http.Request, p auth.Pri
 	}
 	switch method {
 	case "apps":
-		if reply.Items == nil {
-			reply.Items = []computerApp{}
-		}
+		reply.Items = curateComputerApps(reply.Items)
 		return write(w, http.StatusOK, map[string]any{"items": reply.Items})
 	case "drop-target":
 		if !strings.HasPrefix(reply.Home, "/") || reply.Directory != "" && !strings.HasPrefix(reply.Directory, "/") {

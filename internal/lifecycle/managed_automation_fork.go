@@ -25,7 +25,7 @@ type automationDefinitionQueryer interface {
 
 func (j *Job) captureAutomationDefinitions(ctx context.Context, query automationDefinitionQueryer, frozen map[string]bool) ([]automation.JobRecord, error) {
 	rows, err := query.QueryContext(ctx, `SELECT body FROM automation_jobs
-        WHERE machine_id=? AND state IN ('running','background','retrying','blocked','paused') ORDER BY id`, j.Binding.MachineID)
+        WHERE machine_id=? AND (state IN ('running','background','retrying','blocked','paused') OR json_extract(body,'$.enabled') IS NOT NULL) ORDER BY id`, j.Binding.MachineID)
 	if err != nil {
 		return nil, err
 	}
@@ -62,6 +62,11 @@ func pausedAutomation(child string, source automation.JobRecord) automation.JobR
 	job.MachineID = child
 	job.State, job.Generation, job.Attempt = "paused", 1, 0
 	job.RunID, job.TaskID, job.Error = "", "", ""
+	if job.Enabled != nil {
+		off := false
+		job.Enabled = &off
+		job.NextScheduledAt = nil
+	}
 	job.NextAttemptAt, job.LastRunAt, job.EnvRevision = nil, nil, nil
 	job.Bindings = append([]automation.Dependency(nil), source.Bindings...)
 	for i := range job.Bindings {

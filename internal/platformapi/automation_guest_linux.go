@@ -388,6 +388,12 @@ func (s *Server) settleAutomation(w http.ResponseWriter, r *http.Request, run au
 			row.JobID, row.State = row.JobKey, "background"
 			return s.saveAutomationJob(ctx, tx, *row, registrations, "")
 		}
+		if job, err := automation.GetJob(ctx, tx, row.JobKey); err == nil && job.Enabled != nil {
+			row.JobID = job.ID
+			return s.saveAutomationJob(ctx, tx, *row, nil, "")
+		} else if err != nil && !errors.Is(err, registry.ErrNotFound) {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM automation_jobs WHERE id=? AND generation=? AND run_id=?", row.JobKey, row.Generation, row.ID); err != nil {
 			return err
 		}
@@ -428,7 +434,7 @@ func (s *Server) saveAutomationJob(ctx context.Context, tx *sql.Tx, run automati
 	job := automation.JobRecord{Job: automation.Job{ID: run.JobKey, MachineID: run.MachineID, EntryPath: run.EntryPath, Generation: run.Generation,
 		State: run.State, SourceHash: run.SourceHash, SourceDeviceID: run.SourceDeviceID, SourceBinding: run.SourceBinding, EnvRevision: run.EnvRevision,
 		Bindings: run.Bindings, Registrations: registrations, Attempt: run.Attempt, LastRunAt: &now, TaskID: run.TaskID,
-		Error: message, Name: current.Name}, RunID: run.ID, Args: run.Args, PrincipalID: run.PrincipalID, CredentialID: run.CredentialID, SourceCredentialID: run.SourceCredentialID}
+		Error: message, Name: current.Name, Definition: current.Definition}, ScriptContent: current.ScriptContent, RunID: run.ID, Args: run.Args, PrincipalID: run.PrincipalID, CredentialID: run.CredentialID, SourceCredentialID: run.SourceCredentialID}
 	return automation.SaveJob(ctx, tx, job)
 }
 
