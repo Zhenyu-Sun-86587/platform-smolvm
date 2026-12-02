@@ -69,3 +69,79 @@ with open("human") as stream:
 PY
 [[ ! -e "$MUTATION_LOG" ]]
 echo 'PASS self-host doctor and read-only kernel plans'
+
+# ---- Test top-level setup.sh + selfhost_helper.py ----
+repo_root=$(cd -- "$scripts/../../.." && pwd)
+setup=$repo_root/setup.sh
+helper=$scripts/selfhost_helper.py
+bash -n "$setup"
+bash -n "$scripts/pack-selfhost-release.sh"
+"$setup" --help | grep -q 'all-in-one'
+
+# Dry-run all server deployment and pairing subcommands in English (default) and Chinese
+"$setup" all-in-one --yes --dry-run >aio-en
+grep -q 'All-in-One' aio-en
+grep -q 'GitHub Release' aio-en
+grep -q 'MemoryHigh=infinity' aio-en
+
+"$setup" all-in-one --lang zh --yes --dry-run --artifacts-dir "$tmp/fake-art" >aio-zh
+grep -q '一体机部署' aio-zh
+grep -q '本地产物目录' aio-zh
+
+"$setup" control-plane --yes --dry-run >cp-en
+grep -q 'Control Plane Only' cp-en
+
+"$setup" worker-node --yes --dry-run >wn-en
+grep -q 'Worker Node Only' wn-en
+
+"$setup" pair-export --yes --dry-run --worker-id worker-b --worker-endpoint 10.10.0.113:9443 >pe-en
+grep -q 'pair-worker-b.tar.gz' pe-en
+
+"$setup" pair-import --yes --dry-run --pair-bundle /tmp/pair-worker-b.tar.gz >pi-en
+grep -q 'deepfork-node.service' pi-en
+
+"$setup" pair-bind --yes --dry-run --receipt /tmp/node-ready-worker-b.json >pb-en
+grep -q 'platform.yaml' pb-en
+
+"$setup" uninstall --yes --dry-run --keep-data >un-en
+grep -q 'deepfork-\*.service' un-en
+
+# Functional tests of selfhost_helper.py (RuntimeBundle/1, TLS SANs, platform config)
+mkdir -p "$tmp/art/runtime" "$tmp/art/firmware" "$tmp/art/guest"
+for f in \
+    "$tmp/art/runtime/smolvm" \
+    "$tmp/art/runtime/smolvm-resourced" \
+    "$tmp/art/libkrun.so" \
+    "$tmp/art/firmware/libkrunfw.so" \
+    "$tmp/art/firmware/vmlinux" \
+    "$tmp/art/firmware/kernel.config" \
+    "$tmp/art/guest/identity-helper"
+do
+    printf 'fixture-%s\n' "$(basename "$f")" > "$f"
+done
+
+python3 "$helper" build-bundle --artifacts-dir "$tmp/art" --bundle-dir "$tmp/bundle" >bundle-out.json
+python3 "$helper" gen-server-tls --tls-dir "$tmp/tls" --host 10.10.0.112 --apps-domain apps.example.test >tls-out.json
+python3 - "$tmp/bundle/runtime-bundle.json" "$tmp/tls/server.pem" <<'PY'
+import hashlib, json, subprocess, sys
+from pathlib import Path
+
+manifest = json.loads(Path(sys.argv[1]).read_text())
+assert manifest["schema"] == "RuntimeBundle/1"
+assert manifest["platform"] == "linux-x86_64"
+digest = manifest.pop("bundle_digest")
+canonical = json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+assert digest == "sha256:" + hashlib.sha256(canonical).hexdigest()
+for k in ("worker_resource", "capture_control", "statepoint", "guest_identity",
+          "block_attachment", "network_attachment", "managed_block_launch",
+          "managed_parked_fork", "managed_statepoint", "lifecycle_policy"):
+    assert manifest["contracts"][k] == 1, k
+assert "system-debian-v1" in manifest["guest"]["boot_profiles"]
+
+cert_text = subprocess.check_output(["openssl", "x509", "-in", sys.argv[2], "-noout", "-text"], text=True)
+assert "IP Address:10.10.0.112" in cert_text
+assert "DNS:*.apps.example.test" in cert_text
+PY
+
+[[ ! -e "$MUTATION_LOG" ]]
+echo 'PASS setup.sh dry-run plans, bilingual UI, RuntimeBundle/1, and TLS SAN checks'
