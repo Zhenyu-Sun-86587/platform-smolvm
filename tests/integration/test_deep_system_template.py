@@ -58,6 +58,18 @@ class SystemTemplateTest(unittest.TestCase):
         alias.symlink_to("/")
         self.assertEqual(self.install(alias).returncode, 2)
 
+    def test_reinstall_preserves_the_offline_and_live_workspace_paths(self):
+        canonical = self.root / "home/sandbox/workspace"
+        canonical.mkdir(parents=True)
+        (canonical / "saved-file").write_text("before reinstall")
+        legacy = self.root / "workspace"
+        legacy.symlink_to("home/sandbox/workspace")
+        result = self.install(self.root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(canonical.is_symlink())
+        self.assertEqual(legacy.resolve(), canonical)
+        self.assertEqual((legacy / "saved-file").read_text(), "before reinstall")
+
     def test_merged_usr_template_can_be_installed_twice(self):
         for _ in range(2):
             result = self.install(self.root)

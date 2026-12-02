@@ -8,6 +8,34 @@ guest/templates/system-debian/install.sh "$rootfs" "$binaries" "$managed_uplink"
 
 The installer enables `smolvm-agent.service` and `sandbox-taskd.service` in the guest. Supply a musl `smolvm-agent` built with the System service entry point and Linux x86-64 builds of `taskd`, `taskctl` and `task-runner`.
 
+When run as root against a prepared guest, the installer configures the Bash
+account `sandbox` and its passwordless sudo rule. UID 1000 is used when free.
+The shell and saved-file views use the directory `/home/sandbox/workspace`.
+The installer migrates any existing `/workspace` contents there and leaves
+`/workspace` as a relative symlink for existing task, shell and Files API
+clients. Both paths also resolve inside a mounted offline image. Name
+collisions between populated directories require manual reconciliation.
+Existing desktop profiles keep their non-login `sandbox-desktop` identity and move its home to
+`/var/lib/sandbox-desktop`. The template installer itself runs offline.
+Use `packaging/install/selfhost/enrich-debian-rootfs.sh` on the assembled image
+to install sudo and the developer tools from the image's Debian package suite.
+
+Prepare a detached copy for a new template generation. For example, with
+`candidate` set to the copy's path, run the following from the checkout.
+
+```sh
+sudo packaging/install/selfhost/enrich-debian-rootfs.sh --dry-run "$candidate"
+sudo packaging/install/selfhost/enrich-debian-rootfs.sh "$candidate"
+```
+
+The dry run checks ext4 and reports image and host free space. Apply requires
+access to the guest's signed APT repositories. It stages changes beside the
+candidate, grows small filesystems as needed and prints the final SHA-256.
+On the legacy Bullseye image it also clears four known temporary SSH private
+keys by exact hash. Import the result using a new root generation and template
+ID. When deploying the enricher by itself, copy `configure-sandbox-user.sh`
+alongside it.
+
 Set `managed_uplink` to the interface assigned to the guest identity service. The installer marks just that interface unmanaged by systemd-networkd. The identity service configures the uplink address and routes.
 
 Use libkrun's block root and PID 1 settings to boot the Debian init from the root disk. The Agent serves health and foreground command requests over the private vsock. The task daemon serves its existing guest-local socket.

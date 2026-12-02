@@ -6,7 +6,8 @@ if [ "$#" -ne 1 ]; then
     exit 2
 fi
 
-root=$(cd "$1" && pwd)
+root=$(realpath -e -- "$1")
+[ "$root" != / ] || { echo "use a prepared Debian guest rootfs" >&2; exit 2; }
 src=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 for program in /usr/bin/Xtigervnc /usr/bin/openbox /usr/bin/x11vnc /usr/bin/thunar \
     /usr/bin/xdotool /usr/bin/xterm /usr/bin/python3 /usr/bin/xrandr /usr/bin/xauth \
@@ -18,9 +19,7 @@ for program in /usr/bin/Xtigervnc /usr/bin/openbox /usr/bin/x11vnc /usr/bin/thun
     fi
 done
 chroot "$root" /usr/bin/python3 -c 'from gi.repository import Gio'
-if ! chroot "$root" /usr/bin/id sandbox-desktop >/dev/null 2>&1; then
-    chroot "$root" /usr/sbin/useradd --create-home --user-group --shell /usr/sbin/nologin sandbox-desktop
-fi
+chroot "$root" /bin/sh -s -- --desktop <"$src/../system-debian/configure-sandbox-user.sh"
 install -Dm644 "$src/sandbox-desktop.service" "$root/etc/systemd/system/sandbox-desktop.service"
 install -Dm755 "$src/start-display" "$root/usr/local/libexec/sandbox-desktop-start"
 install -Dm755 "$src/start-session" "$root/usr/local/libexec/sandbox-desktop-session"
