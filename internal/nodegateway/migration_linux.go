@@ -148,12 +148,15 @@ func handleMigrationStream[In, Out any](s *Server, w http.ResponseWriter, r *htt
 		return
 	}
 	value, code, err := run(ctx, route, input, body)
-	if code != "" {
+	if code != "" || err != nil {
+		if code == "" {
+			code = nodeproto.FailureCode(err)
+		}
+		w.Header().Set("Connection", "close")
 		writeFailure(w, code)
-		return
-	}
-	if err != nil {
-		writeFailure(w, nodeproto.FailureCode(err))
+		_ = controller.Flush()
+		_ = controller.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 4<<20))
 		return
 	}
 	if ctx.Err() != nil {
