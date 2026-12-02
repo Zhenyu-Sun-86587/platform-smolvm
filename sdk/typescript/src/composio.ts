@@ -22,6 +22,8 @@ export interface ComposioConnection {
 }
 
 export interface ComposioProject {
+  configured: boolean
+  base_url?: string
   api_key_configured: boolean
   webhook_secret_configured: boolean
   webhook_url?: string
@@ -29,6 +31,7 @@ export interface ComposioProject {
 }
 
 export interface ComposioProjectConfig {
+  base_url?: string
   api_key?: string
   webhook_secret?: string
 }

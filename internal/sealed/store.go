@@ -190,21 +190,42 @@ func validID(id string) bool {
 }
 
 func (s *Store) put(keyName, dir, id, aad string, raw []byte, idempotent bool) error {
-	key, err := s.key(keyName, true)
+	body, err := s.encrypt(keyName, aad, raw)
 	if err != nil {
 		return err
+	}
+	return persist(filepath.Join(s.dir, dir), id, body, idempotent)
+}
+
+// EncryptRecord seals a database value under the installation key and its row identity.
+func (s *Store) EncryptRecord(identity string, raw []byte) ([]byte, error) {
+	return s.encrypt(KeyName, "record:"+identity, raw)
+}
+
+func (s *Store) DecryptRecord(identity string, body []byte) ([]byte, error) {
+	key, err := s.key(KeyName, false)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key)
+	return open(key, "record:"+identity, body)
+}
+
+func (s *Store) encrypt(keyName, aad string, raw []byte) ([]byte, error) {
+	key, err := s.key(keyName, true)
+	if err != nil {
+		return nil, err
 	}
 	defer clear(key)
 	aead, err := newAEAD(key)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	nonce := make([]byte, aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
-		return err
+		return nil, err
 	}
-	body := aead.Seal(append([]byte(format), nonce...), nonce, raw, []byte(aad))
-	return persist(filepath.Join(s.dir, dir), id, body, idempotent)
+	return aead.Seal(append([]byte(format), nonce...), nonce, raw, []byte(aad)), nil
 }
 
 func (s *Store) key(name string, create bool) ([]byte, error) {

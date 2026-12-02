@@ -4022,6 +4022,188 @@ paths:
               required:
               - connection
               additionalProperties: false
+  /agent-accounts:
+    get:
+      operationId: list_agent_accounts
+      summary: Read personal coding agent connections
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: false, properties: {items: {type: array, items: {$ref: '#/components/schemas/AgentAccountSummary'}}}, required: [items]}
+        default: {$ref: '#/components/responses/Error'}
+  /agent-accounts/{provider}/start:
+    post:
+      operationId: start_agent_account_auth
+      summary: Begin a provider login
+      parameters:
+      - {name: provider, in: path, required: true, schema: {$ref: '#/components/schemas/SubscriptionProvider'}}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/CSRF'}
+      - {name: Origin, in: header, schema: {type: string}, description: Required for browser session writes and must match the configured public origin.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, properties: {method: {type: string, enum: [oauth_pkce, device_code]}}, required: [method]}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentAuthStart'}
+        default: {$ref: '#/components/responses/Error'}
+  /agent-accounts/{provider}/complete:
+    post:
+      operationId: complete_agent_account_auth
+      summary: Redeem a login flow or import a native credential
+      parameters:
+      - {name: provider, in: path, required: true, schema: {$ref: '#/components/schemas/SubscriptionProvider'}}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/CSRF'}
+      - {name: Origin, in: header, schema: {type: string}, description: Required for browser session writes and must match the configured public origin.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, properties: {flow_id: {type: string}, method: {$ref: '#/components/schemas/AgentAuthMethod'}, code: {type: string}, callback_url: {type: string}, setup_token: {type: string}, credentials_json: {oneOf: [{type: object}, {type: string}], writeOnly: true}, account_email: {type: string}, auto_sync: {type: boolean}}}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentAccountSummary'}
+        '202':
+          description: Device authorization pending. Poll again after interval seconds.
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: false, properties: {status: {const: pending}, interval: {type: integer}}, required: [status, interval]}
+        default: {$ref: '#/components/responses/Error'}
+  /agent-accounts/{provider}/poll:
+    post:
+      operationId: poll_agent_account_auth
+      summary: Poll a Codex device flow
+      parameters:
+      - {name: provider, in: path, required: true, schema: {$ref: '#/components/schemas/SubscriptionProvider'}}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/CSRF'}
+      - {name: Origin, in: header, schema: {type: string}, description: Required for browser session writes and must match the configured public origin.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, properties: {flow_id: {type: string}, auto_sync: {type: boolean}}, required: [flow_id]}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentAccountSummary'}
+        '202':
+          description: Device authorization pending. Poll again after interval seconds.
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: false, properties: {status: {const: pending}, interval: {type: integer}}, required: [status, interval]}
+        default: {$ref: '#/components/responses/Error'}
+  /agent-accounts/{provider}:
+    patch:
+      operationId: update_agent_account
+      summary: Set automatic delivery
+      parameters:
+      - {name: provider, in: path, required: true, schema: {$ref: '#/components/schemas/SubscriptionProvider'}}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/CSRF'}
+      - {name: Origin, in: header, schema: {type: string}, description: Required for browser session writes and must match the configured public origin.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, properties: {auto_sync: {type: boolean}}, required: [auto_sync]}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentAccountSummary'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: disconnect_agent_account
+      summary: Disconnect and clean managed guest files
+      parameters:
+      - {name: provider, in: path, required: true, schema: {$ref: '#/components/schemas/SubscriptionProvider'}}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/CSRF'}
+      - {name: Origin, in: header, schema: {type: string}, description: Required for browser session writes and must match the configured public origin.}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: false, properties: {provider: {$ref: '#/components/schemas/SubscriptionProvider'}, disconnected: {const: true}, cleaned_machines: {type: array, items: {type: string}}, sync_errors: {type: array, items: {$ref: '#/components/schemas/AgentDelivery'}}}, required: [provider, disconnected, cleaned_machines, sync_errors]}
+        default: {$ref: '#/components/responses/Error'}
+  /agent-accounts/{provider}/sync:
+    post:
+      operationId: sync_agent_account
+      summary: Deliver a provider credential to owned machines
+      parameters:
+      - {name: provider, in: path, required: true, schema: {$ref: '#/components/schemas/SubscriptionProvider'}}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/CSRF'}
+      - {name: Origin, in: header, schema: {type: string}, description: Required for browser session writes and must match the configured public origin.}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, properties: {machine_id: {type: string}}}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: false, properties: {provider: {$ref: '#/components/schemas/SubscriptionProvider'}, results: {type: array, items: {$ref: '#/components/schemas/AgentDelivery'}}}, required: [provider, results]}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/agent-auth:
+    get:
+      operationId: get_machine_agent_auth
+      summary: Read provider delivery status for an owned machine
+      parameters:
+      - {name: machine, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MachineAuthStatus'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/agent-auth/sync:
+    post:
+      operationId: sync_machine_agent_auth
+      summary: Deliver one or all connected providers
+      parameters:
+      - {name: machine, in: path, required: true, schema: {type: string}}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/CSRF'}
+      - {name: Origin, in: header, schema: {type: string}, description: Required for browser session writes and must match the configured public origin.}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, properties: {provider: {$ref: '#/components/schemas/SubscriptionProvider'}}}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MachineAuthStatus'}
+        default: {$ref: '#/components/responses/Error'}
   /integrations/composio/project:
     get:
       operationId: get_composio_project
@@ -4062,6 +4244,9 @@ paths:
                 webhook_secret:
                   type: string
                   writeOnly: true
+                base_url:
+                  type: string
+                  description: Requires api_key in the same request. Empty restores the installation default.
               additionalProperties: false
   /integrations/composio/project/webhook:
     put:
@@ -6719,9 +6904,67 @@ components:
       - connection_id
       - alias
       - status
+    SubscriptionProvider: {type: string, enum: [claude-code, codex, antigravity]}
+    AgentAuthMethod: {type: string, enum: [oauth_pkce, device_code, setup_token, import]}
+    AgentDelivery:
+      type: object
+      required: [machine_id, machine_name, synced]
+      properties:
+        machine_id: {type: string}
+        machine_name: {type: string}
+        synced: {type: boolean}
+        error: {type: string}
+    AgentAccountSummary:
+      type: object
+      required: [provider, connected, account_email, plan_label, auth_method, auto_sync, expires_at, updated_at, last_synced_at, synced_machine_count, supported_methods, synced_machines, sync_errors]
+      properties:
+        provider: {$ref: '#/components/schemas/SubscriptionProvider'}
+        connected: {type: boolean}
+        account_email: {type: string}
+        plan_label: {type: string}
+        auth_method: {type: string, enum: ['', oauth_pkce, device_code, setup_token, import]}
+        auto_sync: {type: boolean}
+        expires_at: {type: [string, 'null'], format: date-time}
+        updated_at: {type: [string, 'null'], format: date-time}
+        last_synced_at: {type: [string, 'null'], format: date-time}
+        synced_machine_count: {type: integer}
+        supported_methods: {type: array, items: {$ref: '#/components/schemas/AgentAuthMethod'}}
+        synced_machines: {type: array, items: {$ref: '#/components/schemas/AgentDelivery'}}
+        sync_errors: {type: array, items: {$ref: '#/components/schemas/AgentDelivery'}}
+    AgentMachineAuth:
+      type: object
+      required: [provider, account_connected, synced, synced_at, last_error, account_email, target_paths]
+      properties:
+        provider: {$ref: '#/components/schemas/SubscriptionProvider'}
+        account_connected: {type: boolean}
+        synced: {type: boolean}
+        synced_at: {type: [string, 'null'], format: date-time}
+        last_error: {type: string}
+        account_email: {type: string}
+        target_paths: {type: array, items: {type: string}}
+    MachineAuthStatus:
+      type: object
+      required: [machine_id, items]
+      properties:
+        machine_id: {type: string}
+        items: {type: array, items: {$ref: '#/components/schemas/AgentMachineAuth'}}
+    AgentAuthStart:
+      type: object
+      required: [flow_id, provider, method, expires_in]
+      properties:
+        flow_id: {type: string}
+        provider: {$ref: '#/components/schemas/SubscriptionProvider'}
+        method: {$ref: '#/components/schemas/AgentAuthMethod'}
+        expires_in: {type: integer}
+        interval: {type: integer}
+        authorize_url: {type: string}
+        verification_uri: {type: string}
+        user_code: {type: string}
     ComposioProject:
       type: object
       properties:
+        configured: {type: boolean, description: True when an API key is stored.}
+        base_url: {type: string, format: uri}
         api_key_configured:
           type: boolean
         webhook_secret_configured:
@@ -6731,6 +6974,7 @@ components:
         subscription_id:
           type: string
       required:
+      - configured
       - api_key_configured
       - webhook_secret_configured
     ComposioUsage:

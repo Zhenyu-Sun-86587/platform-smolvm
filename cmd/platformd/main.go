@@ -162,6 +162,8 @@ func run() error {
 	go func() { defer close(workerDone); engine.Run(ctx) }()
 	agentSessionsDone := make(chan struct{})
 	go func() { defer close(agentSessionsDone); api.RunAgentSessions(ctx) }()
+	agentAuthDone := make(chan struct{})
+	go func() { defer close(agentAuthDone); api.RunAgentAuth(ctx) }()
 	automationDone := make(chan struct{})
 	go func() { defer close(automationDone); api.RunAutomations(ctx) }()
 	errs := make(chan error, 1)
@@ -184,6 +186,7 @@ func run() error {
 	_ = httpServer.Close()
 	<-workerDone
 	<-agentSessionsDone
+	<-agentAuthDone
 	<-automationDone
 	<-backupDone
 	<-overlayDone

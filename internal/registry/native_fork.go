@@ -50,9 +50,9 @@ func allocateForkChildren(ctx context.Context, tx *sql.Tx, op *Operation, source
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO machines
-			(id, name, template_id, revision, binding_generation, desired_power, spec_json, idle_policy_json, keep_running, last_user_activity_at, worker_id)
-			VALUES (?, ?, ?, 1, 0, 'stopped', ?, ?, ?, ?, ?)`, mid, name, source.TemplateID, string(childSpec),
-			string(source.IdlePolicy), source.KeepRunning, time.Now().UnixMilli(), op.WorkerID)
+			(id, name, template_id, revision, binding_generation, desired_power, spec_json, idle_policy_json, keep_running, last_user_activity_at, worker_id, creator_principal_id)
+			VALUES (?, ?, ?, 1, 0, 'stopped', ?, ?, ?, ?, ?, ?)`, mid, name, source.TemplateID, string(childSpec),
+			string(source.IdlePolicy), source.KeepRunning, time.Now().UnixMilli(), op.WorkerID, nullable(op.PrincipalID))
 		if err != nil {
 			return uniqueConflict(err)
 		}

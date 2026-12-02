@@ -16,6 +16,13 @@ func (s *Server) prepareManagedAgentTask(ctx context.Context, binding registry.B
 	if json.Unmarshal([]byte(submitted[agents.ConfigEnv]), &cfg) != nil || cfg.MachineID != binding.MachineID || binding.ExecutionEpoch < 1 {
 		return nil, registry.ErrGeneration
 	}
+	row, err := s.agentIndex().Get(ctx, cfg.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if row.MachineID != binding.MachineID || row.BindingID != binding.ID || row.BindingGeneration != binding.Generation {
+		return nil, registry.ErrGeneration
+	}
 	cfg.ExecutionEpoch = binding.ExecutionEpoch
 	cfg.BindingNonce = binding.ID
 	delete(resolved, agents.ModelKeyEnv)
@@ -35,6 +42,11 @@ func (s *Server) prepareManagedAgentTask(ctx context.Context, binding registry.B
 			resolved[key] = value
 		}
 		cfg.AccountID = ""
+		if launch.Source == "guest" {
+			if err := s.useAgentSubscription(ctx, row.PrincipalID, binding, cfg.Harness, resolved); err != nil {
+				return nil, err
+			}
+		}
 		if launch.Account != nil {
 			cfg.AccountID = launch.Account.ID
 			// Account-scoped directories retain the transcript across provider
@@ -59,13 +71,6 @@ func (s *Server) prepareManagedAgentTask(ctx context.Context, binding registry.B
 		return nil, registry.ErrInvalid
 	}
 	resolved[agents.ConfigEnv] = spec.Env[agents.ConfigEnv]
-	row, err := s.agentIndex().Get(ctx, cfg.SessionID)
-	if err != nil {
-		return nil, err
-	}
-	if row.MachineID != binding.MachineID || row.BindingID != binding.ID || row.BindingGeneration != binding.Generation {
-		return nil, registry.ErrGeneration
-	}
 	if s.bridge != nil && row.SourceDeviceID != "" && row.SourceCredentialID != "" {
 		proof, err := s.agentBridgeSourceProof(row.ID, row.SourceCredentialID, binding)
 		if err != nil {
