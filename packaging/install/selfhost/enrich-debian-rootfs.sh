@@ -23,9 +23,11 @@ image=$(realpath -e -- "$1")
 (( EUID == 0 )) || die "Run as root for loop-device checks and offline image preparation."
 
 # Use the deployed image's own signed apt sources. Never change its suite.
-packages=(curl wget ca-certificates iputils-ping dnsutils iproute2 net-tools vim nano
-          less git jq tree htop tmux unzip zip zstd sudo procps openssh-client
-          python3 python3-venv python3-pip bash-completion locales)
+packages=(curl ca-certificates iputils-ping dnsutils vim git jq sudo less unzip iproute2 openssh-client)
+# SHA-256 published for this archive in the upstream cli/cli release.
+gh_version=2.106.0
+gh_archive_sha=a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033
+gh_archive="gh_${gh_version}_linux_amd64"
 
 if [[ $mode != inspect ]]; then
     script=$(realpath -e -- "$0")
@@ -54,7 +56,7 @@ if [[ $mode == inspect ]]; then
 fi
 
 config=$(dirname -- "$script")/../../../guest/templates/system-debian/configure-sandbox-user.sh
-# A coordinator may also copy just these two scripts into the same directory.
+# The guest configuration assets can also be deployed alongside this script.
 [[ -r $config ]] || config=$(dirname -- "$script")/configure-sandbox-user.sh
 [[ -f $config && -r $config ]] || die "Missing configure-sandbox-user.sh (guest/templates/system-debian or next to this script)"
 
@@ -83,6 +85,32 @@ e2fsck -pf "$candidate" || fsck_result=$?
 mount -o loop,ro,noload "$candidate" "$root"
 guest() { chroot "$root" /usr/bin/env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C "$@"; }
 guest grep -qx 'ID=debian' /etc/os-release || die "Expected Debian"
+
+dns_profile() {
+    local asset dest
+    for asset in selfhost-dns.py selfhost-dns.service selfhost-resolv.service selfhost-resolv.path; do
+        dest="/etc/systemd/system/$asset"
+        [[ $asset != *.py ]] || dest="/usr/local/libexec/$asset"
+        if [[ $1 == check ]]; then
+            guest cmp -s - "$dest" <"${config%/*}/$asset" || return 1
+        else
+            guest sh -ec 'mkdir -p "${1%/*}"; cat >"$1"; chmod 0644 "$1"' sh "$dest" <"${config%/*}/$asset"
+        fi
+    done
+    for asset in selfhost-dns.service selfhost-resolv.path selfhost-resolv.service; do
+        dest="/etc/systemd/system/multi-user.target.wants/$asset"
+        if [[ $1 == check ]]; then
+            [[ $(guest readlink "$dest") == "../$asset" ]] || return 1
+        else
+            guest ln -sfn "../$asset" "$dest"
+        fi
+    done
+    if [[ $1 == check ]]; then
+        guest grep -Fxq 'nameserver 127.31.53.1' /etc/resolv.conf
+    else
+        guest /usr/bin/python3 /usr/local/libexec/selfhost-dns.py configure
+    fi
+}
 
 # Legacy release images contain four temporary SSH test keys. Match their
 # exact bytes before cleaning a candidate, preserving unrelated site files.
@@ -119,9 +147,12 @@ missing_packages() {
         done' sh "${packages[@]}"
 }
 missing=$(missing_packages)
+gh_ready() {
+    guest /usr/local/bin/gh --version 2>/dev/null | grep -F "gh version $gh_version " >/dev/null
+}
 if [[ -z $missing && $fsck_result == 0 ]] &&
     grep -Eq '^Filesystem state:[[:space:]]+clean$' <<<"$metadata" &&
-    legacy_keys check && guest /bin/sh -s -- --check <"$config" &&
+    gh_ready && dns_profile check && legacy_keys check && guest /bin/sh -s -- --check <"$config" &&
     guest /bin/sh -ec '
         [ -z "$(find /var/lib/apt/lists -mindepth 1 -print -quit)" ] &&
         [ -z "$(find /var/cache/apt/archives -type f ! -name lock -print -quit)" ] &&
@@ -132,8 +163,10 @@ if [[ -z $missing && $fsck_result == 0 ]] &&
     exit 0
 fi
 available=$(df -B1 --output=avail "$root" | awk 'NR==2 {print $1}')
+needs_space=false
+if [[ -n $missing ]] || ! gh_ready; then needs_space=true; fi
 umount "$root"
-if [[ -n $missing ]]; then
+if $needs_space; then
     # Allow for apt indices, compressed archives and unpacking on small bases.
     # Grow in 64 MiB increments, only before installing missing packages.
     mib=$((1024 * 1024))
@@ -146,6 +179,14 @@ if [[ -n $missing ]]; then
     fi
 fi
 mount -o loop "$candidate" "$root"
+if ! gh_ready; then
+    [[ $(guest dpkg --print-architecture) == amd64 ]] || die "System image requires amd64"
+    curl -fLsS --retry 3 --connect-timeout 15 -o "$stage/gh.tar.gz" \
+        "https://github.com/cli/cli/releases/download/v${gh_version}/${gh_archive}.tar.gz"
+    (cd "$stage" && echo "$gh_archive_sha  gh.tar.gz" | sha256sum -c -)
+    tar -xzO -f "$stage/gh.tar.gz" "$gh_archive/bin/gh" | guest sh -ec 'mkdir -p /usr/local/bin; cat >/usr/local/bin/gh; chmod 0755 /usr/local/bin/gh'
+    gh_ready || die "GitHub CLI verification failed"
+fi
 legacy_keys clean
 # Keep chroot service sockets, processes and device nodes local to this run.
 for dir in dev proc run; do
@@ -189,6 +230,7 @@ rmdir "$saved"
 APT
 fi
 guest /bin/sh -s <"$config"
+dns_profile install
 guest /bin/sh -ec 'apt-get clean && find /var/lib/apt/lists -mindepth 1 -delete'
 missing=$(missing_packages)
 [[ -z $missing ]] || die "Package verification failed for: $missing"

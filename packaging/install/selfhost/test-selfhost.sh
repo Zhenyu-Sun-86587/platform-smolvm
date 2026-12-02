@@ -146,3 +146,37 @@ PY
 
 [[ ! -e "$MUTATION_LOG" ]]
 echo 'PASS setup.sh dry-run plans, bilingual UI, RuntimeBundle/1, and TLS SAN checks'
+
+# Worker handles private and host-bound names and runs a UDP-only authority.
+# Forward public negatives with the original EDNS request and transport.
+python3 -B - "$repo_root/guest/templates/system-debian/selfhost-dns.py" <<'PY'
+import runpy
+import sys
+from unittest.mock import Mock, patch
+
+resolve = runpy.run_path(sys.argv[1])["resolve"]
+def query(name):
+    labels = b"".join(bytes([len(label)]) + label for label in name.split(b"."))
+    question = labels + bytes.fromhex("0000010001")
+    return bytes.fromhex("593501000001000000000001") + question + bytes.fromhex("00002904d0000000000000")
+
+for name, status, forwarded in [(b"host.private", 3, False), (b"host", 3, False),
+                                (b"private.example", 0, False), (b"public.example", 3, True)]:
+    packet = query(name)
+    authority = packet[:2] + bytes([0x85, status]) + packet[4:]
+    recursive = packet[:2] + bytes.fromhex("8180") + packet[4:]
+    exchange = Mock(side_effect=[authority, recursive])
+    with patch.dict(resolve.__globals__, gateway=lambda: "10.203.0.1", exchange=exchange):
+        assert resolve(packet, tcp=True) == (recursive if forwarded else authority)
+    args = exchange.call_args_list[0].args
+    assert args[1] == "10.203.0.1" and args[0][10:12] == bytes(2)
+    assert exchange.call_count == 1 + forwarded
+    if forwarded:
+        assert exchange.call_args.args == (packet, resolve.__globals__["RECURSOR"], True)
+
+exchange = Mock(side_effect=OSError("authority offline"))
+with patch.dict(resolve.__globals__, gateway=lambda: "10.203.0.1", exchange=exchange):
+    assert resolve(query(b"unavailable.private"))[3] & 15 == 2
+    assert exchange.call_count == 1
+PY
+echo 'PASS guest DNS authority and public UDP/TCP forwarding rules'

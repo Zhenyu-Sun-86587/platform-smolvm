@@ -29,12 +29,24 @@ sudo packaging/install/selfhost/enrich-debian-rootfs.sh "$candidate"
 ```
 
 The dry run checks ext4 and reports image and host free space. Apply requires
-access to the guest's signed APT repositories. It stages changes beside the
+access to the guest's signed APT repositories for missing Debian packages and the pinned official GitHub CLI archive when installing gh. It stages changes beside the
 candidate, grows small filesystems as needed and prints the final SHA-256.
 On the legacy Bullseye image it also clears four known temporary SSH private
 keys by exact hash. Import the result using a new root generation and template
-ID. When deploying the enricher by itself, copy `configure-sandbox-user.sh`
-alongside it.
+ID. When deploying the enricher outside the checkout, copy `configure-sandbox-user.sh`,
+`selfhost-dns.py`, `selfhost-dns.service`, `selfhost-resolv.path` and
+`selfhost-resolv.service` alongside it. To publish a self-host release, stage the
+prepared disk at `guest/system-debian.ext4` in the release artifacts directory.
+The packager gives this disk precedence over the original archive.
+
+The all-in-one installer registers the managed network `10.203.0.0/24` and
+connects its router to the host uplink over `169.254.245.0/30`. Reserve these
+ranges for the installation. The worker host needs iproute2, util-linux, nftables
+and a routable IPv4 DNS server in its resolver configuration. The guest first
+asks its Worker gateway for private and host-bound names. For public names
+absent there, its loopback DNS service sends the original request to the host's
+resolver through the transit link. The installer reattaches the uplink when the
+Worker recreates its router namespace.
 
 Set `managed_uplink` to the interface assigned to the guest identity service. The installer marks just that interface unmanaged by systemd-networkd. The identity service configures the uplink address and routes.
 
@@ -44,4 +56,6 @@ On templates with Debian OpenSSH installed, the installer also configures `sandb
 
 ## Software desktop
 
-Use a software X11 display such as Xvfb and a VNC server such as x11vnc in the guest. Run the desktop services under a dedicated guest account and configure the VNC listener and credentials inside the guest. Register the template with `desktop_profile: software-vnc-v1` and publish its VNC port as a private `vnc` service on the Worker-managed network. The console opens a Desktop session for that service and connects with a one-use ticket. The session lease ends when the user closes it or its TTL expires. Reconnect with a new ticket while the lease is active and use a new session after an execution change.
+The self-host importer recognizes enriched images containing the managed desktop helper and registers `computer-use-v1`. Its guest unit starts Openbox and x11vnc on demand. The private viewer service uses TCP port 5900.
+
+For an independently managed desktop, use a software X11 display such as Xvfb and a VNC server such as x11vnc in the guest. Run the desktop services under a dedicated guest account and configure the VNC listener and credentials inside the guest. Register the template with `desktop_profile: software-vnc-v1` and publish its VNC port as a private `vnc` service on the Worker-managed network. The console opens a Desktop session for that service and connects with a one-use ticket. The session lease ends when the user closes it or its TTL expires. Reconnect with a new ticket while the lease is active and use a new session after an execution change.

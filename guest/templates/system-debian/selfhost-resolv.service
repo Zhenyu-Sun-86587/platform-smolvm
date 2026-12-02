@@ -1,0 +1,9 @@
+[Unit]
+Description=Select the managed guest DNS stub
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/libexec/selfhost-dns.py configure
+
+[Install]
+WantedBy=multi-user.target

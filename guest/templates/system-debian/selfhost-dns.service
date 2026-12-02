@@ -1,0 +1,13 @@
+[Unit]
+Description=Resolve managed guest names and public DNS
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/libexec/selfhost-dns.py
+DynamicUser=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

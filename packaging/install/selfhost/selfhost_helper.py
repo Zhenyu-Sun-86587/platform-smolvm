@@ -435,10 +435,25 @@ def cmd_import_template(args: argparse.Namespace) -> None:
         if "already exists" not in str(exc).lower() and "completed" not in str(exc).lower():
             raise
 
+    resource = worker_rpc(worker_sock, "QueryResource", {"resource_id": resource_id})
+    block = resource.get("descriptor", {}).get("object", {})
+    if (resource.get("state") != "available" or block.get("content_sha256") != image_hash
+            or block.get("capacity_bytes") != ext4_path.stat().st_size):
+        raise SystemExit(f"Worker generation {resource_id} does not contain the selected image")
+
+    def image_contains(path: str) -> bool:
+        result = subprocess.run(["debugfs", "-R", "stat " + path, str(ext4_path)], check=True,
+                                capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+        return result.stdout.startswith("Inode:")
+
+    lean = image_contains("/etc/systemd/system/selfhost-dns.service")
+    profile = args.desktop_profile
+    if not profile and lean and image_contains("/usr/local/libexec/sandbox-desktop"):
+        profile = "computer-use-v1"
     tpl = [{
         "template_id": args.template_id,
         "name": args.template_name,
-        "version": 1,
+        "version": args.template_version if args.template_version is not None else (3 if lean else 1),
         "image_digest": image_hash,
         "guest_release": "system-debian-v1",
         "spec": {
@@ -447,6 +462,8 @@ def cmd_import_template(args: argparse.Namespace) -> None:
             "managed_ssh": True,
         },
     }]
+    if profile:
+        tpl[0]["spec"]["desktop_profile"] = profile
     if args.templates_out:
         out_path = Path(args.templates_out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -552,6 +569,17 @@ def cmd_gen_server_tls(args: argparse.Namespace) -> None:
     }))
 
 
+def local_guest_network(worker_sock: Path, state_dir: Path, lib_dir: Path) -> dict[str, str]:
+    """Generate the local route and install its egress service on a live all-in-one worker."""
+    net = {"network_id": "selfhost-default", "route_domain_id": "selfhost-egress", "cidr": "10.203.0.0/24"}
+    if worker_sock.is_socket():
+        worker_rpc(worker_sock, "RegisterPrivateNetwork", net)
+        script = Path(__file__).with_name("selfhost-egress.sh")
+        subprocess.run(["bash", str(script), "--install", str(lib_dir), str(state_dir / "network-namespaces"),
+                        net["cidr"], str(ipaddress.ip_network(net["cidr"])[1])], check=True)
+    return net
+
+
 def cmd_write_platform_config(args: argparse.Namespace) -> None:
     cfg: dict[str, Any] = {
         "version": 1,
@@ -587,6 +615,10 @@ def cmd_write_platform_config(args: argparse.Namespace) -> None:
         }
         if args.worker_sock:
             route["worker_socket"] = args.worker_sock
+            net = local_guest_network(Path(args.worker_sock), Path(args.state_dir).parent / "worker",
+                                      Path(args.manifest).resolve().parents[1] / "lib")
+            route["private_networks"] = [net]
+            route["default_network_id"] = net["network_id"]
         if args.guest_relay_dir:
             route["guest_relay_dir"] = args.guest_relay_dir
         cfg["runtime"]["custom"] = [route]
@@ -962,6 +994,8 @@ def main() -> None:
     imp.add_argument("--system-image", default="")
     imp.add_argument("--template-id", default="t_system")
     imp.add_argument("--template-name", default="Debian")
+    imp.add_argument("--template-version", type=int)
+    imp.add_argument("--desktop-profile", choices=["computer-use-v1", "software-vnc-v1"])
     imp.add_argument("--root-generation-id", default="selfhost-system-root")
     imp.add_argument("--templates-out", default="")
     imp.set_defaults(func=cmd_import_template)

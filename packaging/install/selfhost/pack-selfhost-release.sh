@@ -38,7 +38,12 @@ cp -a "$ARTIFACTS_DIR/firmware/libkrunfw.so" "$STAGE/$TOP/firmware/"
 cp -a "$ARTIFACTS_DIR/firmware/vmlinux" "$STAGE/$TOP/firmware/"
 cp -a "$ARTIFACTS_DIR/firmware/kernel.config" "$STAGE/$TOP/firmware/"
 cp -a "$ARTIFACTS_DIR/guest/identity-helper" "$STAGE/$TOP/guest/"
-cp -a "$ARTIFACTS_DIR/guest/system-debian.tar.gz" "$STAGE/$TOP/guest/"
+# An explicitly staged prepared disk supersedes the original build archive.
+if [[ -f "$ARTIFACTS_DIR/guest/system-debian.ext4" ]]; then
+    tar -C "$ARTIFACTS_DIR/guest" --sparse -czf "$STAGE/$TOP/guest/system-debian.tar.gz" system-debian.ext4
+else
+    cp -a "$ARTIFACTS_DIR/guest/system-debian.tar.gz" "$STAGE/$TOP/guest/"
+fi
 
 tar -C "$STAGE" -czf "$OUT_DIR/$ASSET" "$TOP"
 (cd "$OUT_DIR" && sha256sum "$ASSET" > "${ASSET}.sha256")

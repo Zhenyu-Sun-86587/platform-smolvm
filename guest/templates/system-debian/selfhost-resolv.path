@@ -1,0 +1,8 @@
+[Unit]
+Description=Keep the guest resolver active across identity changes
+
+[Path]
+PathChanged=/etc/resolv.conf
+
+[Install]
+WantedBy=multi-user.target
