@@ -39,10 +39,11 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
     private enum Page {
         case machines, pair, devices(DeviceList)
         case create([Template], URL)
-        case power(PowerAction, URL)
+        case confirm(MachineAction, URL)
+        case fork(Machine, URL), snapshot(Machine, URL)
     }
 
-    private struct PowerAction {
+    private struct MachineAction {
         let machine: Machine
         let title: String
         let verb: String
@@ -86,6 +87,8 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
     private var inventoryProblem: String?
     private(set) var busy: String?
     private var isRefreshing = false
+    private var machineMenuOpen = false
+    private var machineListUpdatePending = false
     private var refreshID = 0
     private var feedback: String?
     private var terminalProgress: String?
@@ -93,7 +96,10 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
 
     var terminalChoice: TerminalChoice {
         get { TerminalChoice(rawValue: defaults.string(forKey: "terminalChoice") ?? "") ?? .terminal }
-        set { defaults.set(newValue.rawValue, forKey: "terminalChoice") }
+        set {
+            defaults.set(newValue.rawValue, forKey: "terminalChoice")
+            if case .machines = page { updateMachineList(preservingScroll: true) }
+        }
     }
     var customTerminal: CustomTerminal {
         CustomTerminal(executable: defaults.string(forKey: "customTerminalExecutable") ?? "",
@@ -148,6 +154,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         accountButton.imagePosition = .imageTrailing
         accountButton.image = accountButton.image?.withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
         accountButton.font = .systemFont(ofSize: 13, weight: .bold)
+        accountButton.contentTintColor = .labelColor
         accountButton.lineBreakMode = .byTruncatingTail
         accountButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -296,6 +303,9 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
             brand.heightAnchor.constraint(equalToConstant: 16).isActive = true
             let header = bar([brand, accountButton, filler(), countLabel, refreshButton, spinner], height: 44)
             let gear = iconButton("gearshape", "Settings") { [weak self] _ in self?.openSettings() }
+            for button in [newMachine, console, gear] {
+                button.contentTintColor = NSColor.labelColor.withAlphaComponent(0.88)
+            }
             let quit = iconButton("power", "Quit Sandbox Menu") { _ in NSApp.terminate(nil) }
             quit.contentTintColor = .systemRed
             let footer = bar([newMachine, filler(), console, gear, quit], height: 40, spacing: 10)
@@ -309,8 +319,26 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
             dashboard.setPage(header: backHeader("Pair with Code"), body: pairForm(), footer: nil)
         case .create(let templates, let origin):
             renderCreate(templates, at: origin)
-        case .power(let action, let origin):
-            renderPower(action, at: origin)
+        case .fork(let machine, let origin):
+            let base = "\(machine.name)-fork"
+            let names = Set(machines.map(\.name))
+            let suggested = base.utf8.count <= 255 && !names.contains(base) ? base : suggestedMachineName(excluding: names)
+            let note = machine.usesKernelCoW
+                ? "Creates an instant copy with Kernel CoW." : "Creates an independent copy of this machine."
+            renderNameForm(header: backHeader("Fork \(machine.name)"), fieldTitle: "New name", suggestion: suggested,
+                           note: note, submitTitle: "Fork machine") { [weak self] name in
+                self?.mutate(["fork"], machine: machine, name: name, title: "Fork \(machine.name) as \(name)", at: origin)
+            }
+        case .snapshot(let machine, let origin):
+            let date = DateFormatter()
+            date.locale = Locale(identifier: "en_US_POSIX")
+            date.dateFormat = "'snap-'yyyyMMdd-HHmm"
+            renderNameForm(header: backHeader("Save snapshot", context: "of \(machine.name)"), fieldTitle: "Snapshot name",
+                           suggestion: date.string(from: Date()), submitTitle: "Save snapshot") { [weak self] name in
+                self?.mutate(["snapshots", "save"], machine: machine, name: name, title: "Save snapshot \(name)", at: origin)
+            }
+        case .confirm(let action, let origin):
+            renderConfirmation(action, at: origin)
         case .devices(let devices):
             renderDevices(devices)
         }
@@ -331,22 +359,20 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
     }
 
     private func updateMachineList(preservingScroll: Bool = false) {
+        if preservingScroll && machineMenuOpen {
+            machineListUpdatePending = true
+            return
+        }
+        machineListUpdatePending = false
         var rows: [NSView] = []
         if let origin = profile?.origin {
-            for machine in machines {
-                if !rows.isEmpty { rows.append(separator()) }
-                let actions = actionsMenu(for: machine, at: origin)
-                rows.append(machineRow(machine, menu: actions) { [weak self] in
-                    self?.openTerminal(machine.terminalArguments, at: origin, subject: machine.name)
-                })
-            }
+            rows = machines.map { makeMachineRow(for: $0, at: origin) }
         }
         if rows.isEmpty {
             let text = inventoryProblem != nil ? "Machines unavailable" : profile == nil ? "Checking profile…" : "No machines yet"
             rows.append(bar([label(text, color: .secondaryLabelColor), filler()], height: 54))
         }
-        let n = max(1, machines.count)
-        listHeight.constant = min(297, CGFloat(54 * n + n - 1))
+        listHeight.constant = min(297, CGFloat(54 * rows.count))
         machineList.setRows(column(rows, spacing: 0), preservingScroll: preservingScroll)
     }
 
@@ -463,58 +489,108 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         openTerminal(["login", "--browser", "--no-ssh-config"], subject: "profile \(settings.profile)")
     }
 
-    private func actionsMenu(for machine: Machine, at origin: URL) -> NSMenu {
+    private func makeMachineRow(for machine: Machine, at origin: URL) -> MachineRow {
         let menu = NSMenu()
         menu.autoenablesItems = false
+        var shortcuts: [NSButton] = []
         let actions = powerActions(for: machine)
-        if machine.powerState == "running" {
-            menu.addItem(ActionMenuItem("Open Terminal", enabled: machine.canConnect) { [weak self] in
-                self?.openTerminal(machine.terminalArguments, at: origin, subject: machine.name)
-            })
-            if let website = machine.website {
-                menu.addItem(ActionMenuItem("Open Web App") { [weak self] in self?.open(website, title: "Couldn’t Open Web App") })
+        let canChange = !machine.operationInProgress && inventoryProblem == nil
+        func addItem(_ title: String, symbol: String? = nil, enabled: Bool = true,
+                     action: @escaping @MainActor @Sendable () -> Void) {
+            menu.addItem(ActionMenuItem(title, enabled: enabled, action: action))
+            if let symbol {
+                let button = iconButton(symbol, title) { _ in action() }
+                button.contentTintColor = .labelColor
+                button.isEnabled = enabled
+                shortcuts.append(button)
             }
-            menu.addItem(.separator())
-        } else if let wake = actions.first(where: { $0.verb == "wake-full" }) {
-            menu.addItem(ActionMenuItem("Wake & Open Terminal", enabled: machine.canConnect && wake.enabled) { [weak self] in
-                self?.runPower(wake, at: origin, connectAfter: true)
-            })
         }
-        for action in actions {
-            menu.addItem(ActionMenuItem(action.title, enabled: action.enabled && inventoryProblem == nil) { [weak self] in
+        func addAction(_ title: String, enabled: Bool = true, page: Page) {
+            addItem(title, enabled: enabled && canChange) { [weak self] in
                 guard let self, self.busy == nil, self.profile?.origin == origin else { return }
-                self.show(.power(action, origin))
-            })
+                self.show(page)
+            }
         }
-        menu.addItem(ActionMenuItem("Open in Console") { [weak self] in
+        let running = machine.powerState == "running"
+        let wake = actions.first { $0.verb == "wake-full" }
+        addItem("Connect in \(terminalChoice.title)", symbol: running ? "terminal" : nil,
+                enabled: machine.canConnect && (running || (wake?.enabled == true && canChange))) { [weak self] in
+            if let wake { self?.runMachineAction(wake, at: origin, connectAfter: true) }
+            else { self?.openTerminal(machine.terminalArguments, at: origin, subject: machine.name) }
+        }
+        let website = machine.website
+        if let website {
+            addItem("Open \(website.absoluteString)", symbol: running ? "safari" : nil) { [weak self] in
+                self?.open(website, title: "Couldn’t Open Web App")
+            }
+        }
+        addItem("Open in console", symbol: running && website == nil ? "safari" : nil) { [weak self] in
             var target = URLComponents(url: origin, resolvingAgainstBaseURL: false)
             target?.path = "/"
             target?.fragment = "/machines/" + machine.machineId
             if let url = target?.url { self?.open(url, title: "Couldn’t Open Console") }
-        })
-        return menu
+        }
+        menu.addItem(.separator())
+        if let website { addItem("Copy URL") { Self.copyToClipboard(website.absoluteString) } }
+        addItem("Copy connect command") { Self.copyToClipboard(machine.connectCommand) }
+        menu.addItem(.separator())
+        addAction("Fork machine…", enabled: machine.canFork, page: .fork(machine, origin))
+        addAction("Save snapshot…", enabled: machine.canSaveSnapshot, page: .snapshot(machine, origin))
+        menu.addItem(.separator())
+        for action in actions {
+            addAction(action.title, enabled: action.enabled, page: .confirm(action, origin))
+            if action.verb == "cold-start" || action.verb == "wake-full" {
+                let play = iconButton("play.fill", "\(action.title) · \(machine.name)") { [weak self] _ in
+                    self?.runMachineAction(action, at: origin)
+                }
+                play.contentTintColor = .labelColor
+                play.isEnabled = action.enabled && canChange
+                shortcuts.append(play)
+            }
+        }
+        let detail = machine.powerState == "running"
+            ? "The machine will be stopped and permanently deleted." : "This permanently deletes the machine."
+        let delete = MachineAction(machine: machine, title: "Delete", verb: "delete", detail: detail, extra: ["--yes"])
+        addAction("Remove", enabled: machine.revision > 0, page: .confirm(delete, origin))
+        return MachineRow(machine, shortcuts: shortcuts) { [weak self] button in
+            self?.showMachineMenu(menu, from: button)
+        }
     }
-    private func powerActions(for machine: Machine) -> [PowerAction] {
-        guard !machine.operationInProgress else { return [] }
-        let stop = PowerAction(machine: machine, title: "Stop", verb: "stop",
+
+    private func showMachineMenu(_ menu: NSMenu, from button: NSButton) {
+        machineMenuOpen = true
+        let bottom = button.isFlipped ? button.bounds.maxY : button.bounds.minY
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bottom), in: button)
+        machineMenuOpen = false
+        if machineListUpdatePending, case .machines = page { updateMachineList(preservingScroll: true) }
+    }
+
+    private static func copyToClipboard(_ text: String) {
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.setString(text, forType: .string)
+    }
+
+    private func powerActions(for machine: Machine) -> [MachineAction] {
+        let stop = MachineAction(machine: machine, title: "Stop", verb: "stop",
                                detail: "The workspace will shut down and in-memory work may be lost.")
-        let hibernate = PowerAction(machine: machine, title: "Hibernate", verb: "hibernate",
+        let hibernate = MachineAction(machine: machine, title: "Hibernate", verb: "hibernate",
                                     detail: "Save execution state and release the running VM.",
                                     enabled: machine.supports("state.hibernate"))
         switch machine.powerState {
         case "running":
-            return [PowerAction(machine: machine, title: "Standby", verb: "standby",
+            return [MachineAction(machine: machine, title: "Standby", verb: "standby",
                                 detail: "Pause the workspace and keep its live state on the host.",
                                 enabled: machine.supports("lifecycle.standby")), hibernate, stop]
         case "standby":
-            return [PowerAction(machine: machine, title: "Wake", verb: "wake-full",
+            return [MachineAction(machine: machine, title: "Wake", verb: "wake-full",
                                 detail: "Resume the workspace from standby.", extra: ["--from", "standby"],
                                 enabled: machine.supports("lifecycle.standby_wake")), stop]
         case "hibernated":
-            return [PowerAction(machine: machine, title: "Wake", verb: "wake-full",
+            return [MachineAction(machine: machine, title: "Wake", verb: "wake-full",
                                 detail: "Restore the workspace from its hibernated state.", extra: ["--from", "hibernated"]), stop]
         case "stopped":
-            return [PowerAction(machine: machine, title: "Start Machine", verb: "cold-start", detail: "Start the workspace.")]
+            return [MachineAction(machine: machine, title: "Start Machine", verb: "cold-start", detail: "Start the workspace.")]
         default:
             return []
         }
@@ -559,7 +635,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         }
         choice.selectItem(at: 0)
         let size = SizePicker()
-        let create = CreateButton("Create machine", plain: true) { [weak self] button in
+        let create = PrimaryButton("Create machine", plain: true) { [weak self] button in
             guard let self, self.busy == nil, templates.indices.contains(choice.indexOfSelectedItem),
                   self.profile?.origin == origin else { return }
             let entered = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -589,33 +665,52 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         dashboard.view.window?.makeFirstResponder(name)
     }
 
-    private func renderPower(_ action: PowerAction, at origin: URL) {
+    private func renderNameForm(header: NSView, fieldTitle: String, suggestion: String, note: String? = nil,
+                                submitTitle: String, submit: @escaping (String) -> Void) {
+        let name = NSTextField(string: suggestion)
+        name.bezelStyle = .roundedBezel
+        name.setAccessibilityLabel(fieldTitle)
+        var fields: [NSView] = [label(fieldTitle.uppercased(), size: 10.5, weight: .semibold, color: .secondaryLabelColor), name]
+        if let note { fields.append(label(note, size: 11.5, color: .secondaryLabelColor, wrapping: true)) }
         let cancel = ActionButton("Cancel") { [weak self] _ in self?.show(.machines) }
-        let confirm = ActionButton(action.title) { [weak self] _ in self?.runPower(action, at: origin) }
-        confirm.hasDestructiveAction = action.verb == "stop"
+        let confirm = PrimaryButton(submitTitle, plain: true) { [weak self] _ in
+            let value = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty else {
+                name.placeholderString = "Enter a name"
+                self?.panel.makeFirstResponder(name)
+                return
+            }
+            submit(value)
+        }
+        confirm.keyEquivalent = "\r"
+        dashboard.setPage(header: header, body: padded(column(fields), y: 10), footer: bar([filler(), cancel, confirm], height: 40))
+        dashboard.view.window?.makeFirstResponder(name)
+    }
+
+    private func renderConfirmation(_ action: MachineAction, at origin: URL) {
+        let cancel = ActionButton("Cancel") { [weak self] _ in self?.show(.machines) }
+        let confirm = ActionButton(action.title) { [weak self] _ in self?.runMachineAction(action, at: origin) }
+        let deleting = action.verb == "delete"
+        confirm.hasDestructiveAction = deleting || action.verb == "stop"
         let title = label("\(action.title) \(action.machine.name)?", size: 14, weight: .semibold, wrapping: true)
         let detail = label(action.detail, color: .secondaryLabelColor, wrapping: true)
-        dashboard.setPage(header: backHeader("Machine power"), body: padded(column([title, detail]), y: 14),
+        dashboard.setPage(header: backHeader(deleting ? "Delete machine" : "Machine power"), body: padded(column([title, detail]), y: 14),
                           footer: bar([filler(), cancel, confirm], height: 40))
     }
 
-    private func runPower(_ action: PowerAction, at origin: URL, connectAfter: Bool = false) {
-        guard inventoryProblem == nil, profile?.origin == origin else { return }
+    private func runMachineAction(_ action: MachineAction, at origin: URL, connectAfter: Bool = false) {
         let machine = action.machine
-        var command = ["machines", action.verb] + action.extra
-        if machine.bindingGeneration > 0 && machine.revision > 0 {
-            command += ["--generation", String(machine.bindingGeneration), "--revision", String(machine.revision)]
-        }
-        mutate(command + ["--", machine.machineId], title: "\(action.title) \(machine.name)", at: origin) { [weak self] in
+        mutate(["machines", action.verb] + action.extra, machine: machine, title: "\(action.title) \(machine.name)", at: origin) { [weak self] in
             if connectAfter { self?.openTerminal(machine.terminalArguments, at: origin, subject: machine.name) }
         }
     }
 
-    private func mutate(_ command: [String], title: String, at origin: URL, onSuccess: (@MainActor @Sendable () -> Void)? = nil) {
-        guard busy == nil else { return }
+    private func mutate(_ command: [String], machine: Machine, name: String? = nil, title: String, at origin: URL,
+                        onSuccess: (@MainActor @Sendable () -> Void)? = nil) {
+        guard busy == nil, profile?.origin == origin, inventoryProblem == nil else { return }
         show(.machines)
         perform("\(title)…", work: { cli in
-            try cli.run(["--strict-result"] + command, at: origin, timeout: 200)
+            try cli.changeMachine(machine, command: command, name: name, at: origin)
         }, done: { result in
             switch result {
             case .success:

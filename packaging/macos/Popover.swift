@@ -27,7 +27,7 @@ class ActionButton: NSButton {
     @objc private func invoke() { handler(self) }
 }
 
-final class CreateButton: ActionButton {
+final class PrimaryButton: ActionButton {
     override var intrinsicContentSize: NSSize {
         NSSize(width: super.intrinsicContentSize.width + 24, height: 26)
     }
@@ -150,7 +150,7 @@ func box(fill: NSColor = .clear, radius: CGFloat = 0, border: CGFloat = 0) -> NS
 }
 
 @MainActor
-func tag(_ text: String) -> NSView {
+func tagView(_ text: String) -> NSView {
     let badge = box(radius: 3, border: 1)
     let title = label(text, size: 9.5, weight: .medium, color: .secondaryLabelColor)
     title.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -158,9 +158,16 @@ func tag(_ text: String) -> NSView {
     return badge
 }
 
+private final class Hairline: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.labelColor.withAlphaComponent(0.10).setFill()
+        dirtyRect.fill()
+    }
+}
+
 @MainActor
 func separator() -> NSView {
-    let view = box(fill: NSColor.separatorColor.withAlphaComponent(0.5))
+    let view = Hairline()
     view.heightAnchor.constraint(equalToConstant: 1).isActive = true
     return view
 }
@@ -221,57 +228,110 @@ final class ScrollColumn: NSScrollView {
     }
 }
 
-@MainActor
-func machineRow(_ machine: Machine, menu: NSMenu, connect: @escaping () -> Void) -> NSView {
-    let button = SurfaceButton("", plain: true) { sender in
-        menu.popUp(positioning: nil, at: NSPoint(x: 12, y: 0), in: sender)
+final class MachineRow: NSView {
+    private static let runningTextColor = NSColor(name: nil) { _ in
+        NSColor.systemGreen.blended(withFraction: 0.45, of: .labelColor) ?? .labelColor
     }
-    button.menu = menu
-    button.setAccessibilityLabel("\(machine.name), \(machine.status). Machine actions")
-    let color: NSColor
-    switch machine.powerState {
-    case "running": color = .systemGreen
-    case "standby": color = .systemOrange
-    case "hibernated": color = .systemBlue
-    default: color = .tertiaryLabelColor
-    }
-    let dot = box(fill: color, radius: 4)
-    dot.widthAnchor.constraint(equalToConstant: 8).isActive = true
-    dot.heightAnchor.constraint(equalToConstant: 8).isActive = true
-    let name = label(machine.name, size: 13, weight: .bold)
-    name.toolTip = machine.name
-    let details = column([row([name, tag(machine.badge), filler()]), label(machine.resources?.description ?? "",
-                         size: 11.5, color: .secondaryLabelColor)], spacing: 2)
+    private let pill: NSView
+    private let controls: NSStackView
+    private let presentActions: (NSButton) -> Void
+    private var tracking: NSTrackingArea?
+    private var menuOpen = false
+    private var hovered = false
 
-    let isNeutral = machine.operationInProgress || !["running", "standby", "hibernated"].contains(machine.powerState)
-    let pill = box(fill: isNeutral ? .quaternaryLabelColor : color.withAlphaComponent(0.13), radius: 6)
-    let status = label(machine.status, size: 11.5, weight: .medium, color: isNeutral ? .secondaryLabelColor : color)
-    status.alignment = .center
-    status.setContentCompressionResistancePriority(.required, for: .horizontal)
-    pin(status, in: pill, x: 7, y: 3)
-    pill.heightAnchor.constraint(equalToConstant: 22).isActive = true
-    let contents = row([dot, details, pill], spacing: 9)
-    pin(contents, in: button, x: 12)
-    button.heightAnchor.constraint(equalToConstant: 54).isActive = true
+    private lazy var rowButton = ActionButton("", plain: true) { [weak self] _ in self?.openMenu() }
+    private lazy var more = iconButton("ellipsis", "Machine actions") { [weak self] _ in self?.openMenu() }
 
-    // A separate sibling overlays the pill so the row and the primary action are both keyboard accessible.
-    let container = NSView()
-    pin(button, in: container)
-    if machine.powerState == "running", machine.canConnect {
-        let primary = ActionButton("", plain: true) { _ in connect() }
-        primary.menu = menu
-        primary.toolTip = "Open Terminal"
-        primary.setAccessibilityLabel("Open Terminal for \(machine.name)")
-        primary.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(primary)
-        NSLayoutConstraint.activate([
-            primary.leadingAnchor.constraint(equalTo: pill.leadingAnchor),
-            primary.trailingAnchor.constraint(equalTo: pill.trailingAnchor),
-            primary.topAnchor.constraint(equalTo: pill.topAnchor),
-            primary.bottomAnchor.constraint(equalTo: pill.bottomAnchor)
-        ])
+    init(_ machine: Machine, shortcuts: [NSButton], presentActions: @escaping (NSButton) -> Void) {
+        self.presentActions = presentActions
+        controls = row(shortcuts, spacing: 8)
+        let color: NSColor
+        switch machine.powerState {
+        case "running": color = .systemGreen
+        case "standby": color = .systemOrange
+        case "hibernated": color = .systemBlue
+        default: color = .tertiaryLabelColor
+        }
+        let dot = box(fill: color, radius: 4)
+        dot.widthAnchor.constraint(equalToConstant: 8).isActive = true
+        dot.heightAnchor.constraint(equalToConstant: 8).isActive = true
+        let name = label(machine.name, size: 13, weight: .medium)
+        name.toolTip = machine.name
+        let details = column([row([name, tagView(machine.badge), filler()]), label(machine.resources?.description ?? "",
+                             size: 11.5, color: .secondaryLabelColor)], spacing: 2)
+
+        let isNeutral = machine.operationInProgress || !["running", "standby", "hibernated"].contains(machine.powerState)
+        let running = machine.powerState == "running"
+        let fill = color.withAlphaComponent(running ? 0.08 : 0.13)
+        let textColor = running ? Self.runningTextColor : color
+        pill = box(fill: isNeutral ? .quaternaryLabelColor : fill, radius: 6)
+        super.init(frame: .zero)
+        let status = label(machine.status, size: 11.5, weight: .medium, color: isNeutral ? .secondaryLabelColor : textColor)
+        status.alignment = .center
+        status.setContentCompressionResistancePriority(.required, for: .horizontal)
+        pin(status, in: pill, x: 7, y: 3)
+        pill.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        more.setAccessibilityLabel("More actions for \(machine.name)")
+        more.contentTintColor = .labelColor
+        controls.addArrangedSubview(more)
+        controls.setContentCompressionResistancePriority(.required, for: .horizontal)
+        controls.isHidden = true
+        rowButton.setAccessibilityLabel("\(machine.name), \(machine.status). Machine actions")
+        pin(rowButton, in: self)
+        pin(row([dot, details, pill, controls], spacing: 9), in: self, x: 14)
+        heightAnchor.constraint(equalToConstant: 54).isActive = true
     }
-    return container
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if tracking == nil {
+            let area = NSTrackingArea(rect: .zero, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect],
+                                      owner: self, userInfo: nil)
+            addTrackingArea(area)
+            tracking = area
+        }
+        updatePointer()
+    }
+
+    private func updatePointer() {
+        hovered = window.map { $0.isVisible && visibleRect.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil)) } ?? false
+        updateControls()
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true; updateControls() }
+    override func mouseExited(with event: NSEvent) { hovered = false; updateControls() }
+
+    private func updateControls() {
+        let active = hovered || menuOpen
+        guard pill.isHidden != active else { return }
+        pill.isHidden = active
+        controls.isHidden = !active
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard hovered || menuOpen else { return }
+        NSColor.labelColor.withAlphaComponent(0.06).setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 6, dy: 3), xRadius: 8, yRadius: 8).fill()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        return controls.arrangedSubviews.first { hit === $0 || hit.isDescendant(of: $0) } ?? rowButton
+    }
+
+    override func rightMouseDown(with event: NSEvent) { openMenu() }
+
+    private func openMenu() {
+        menuOpen = true
+        updateControls()
+        layoutSubtreeIfNeeded()
+        presentActions(more)
+        menuOpen = false
+        updatePointer()
+    }
 }
 
 final class SizePicker: NSView {
@@ -280,22 +340,24 @@ final class SizePicker: NSView {
 
     init() {
         super.init(frame: .zero)
-        for size in MachineSize.allCases {
+        for size in MachineSize.presets {
             let card = SurfaceButton("", plain: true) { [weak self] _ in self?.select(size) }
             let border = box(radius: 8, border: 1)
             pin(border, in: card)
-            let lines = column([label(size.title, size: 13, weight: .semibold), label(size.detail, size: 12)], spacing: 2)
-            pin(lines, in: card, x: 10, y: 8)
-            card.setAccessibilityLabel("\(size.title), \(size.detail)")
-            card.heightAnchor.constraint(equalToConstant: 54).isActive = true
+            let title = label(size.title, size: 12.5, weight: .medium)
+            title.alignment = .center
+            pin(row([title]), in: card, x: 6)
+            card.setAccessibilityLabel(size.title)
+            card.heightAnchor.constraint(equalToConstant: 44).isActive = true
             cards.append((size, card, border))
         }
         let buttons = cards.map { $0.1 }
-        let top = row(Array(buttons.prefix(2)), spacing: 8)
-        let bottom = row(Array(buttons.suffix(2)), spacing: 8)
-        top.distribution = .fillEqually
-        bottom.distribution = .fillEqually
-        pin(column([top, bottom], spacing: 8), in: self)
+        let rows = stride(from: 0, to: buttons.count, by: 2).map { start in
+            let pair = row(Array(buttons[start...].prefix(2)), spacing: 6)
+            pair.distribution = .fillEqually
+            return pair
+        }
+        pin(column(rows, spacing: 6), in: self)
         select(.standard)
     }
 
@@ -417,16 +479,27 @@ final class MenuDashboard: NSViewController {
     private var noticeAction: (() -> Void)?
 
     override func loadView() {
+        let radius: CGFloat = 16
         let glass = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: MenuPanel.width, height: 140))
         glass.material = .popover
         glass.blendingMode = .behindWindow
         glass.state = .active
         glass.wantsLayer = true
-        glass.layer?.cornerRadius = 12
+        glass.layer?.cornerRadius = radius
         glass.layer?.masksToBounds = true
-        let surface = box(fill: NSColor.windowBackgroundColor.withAlphaComponent(0.72), radius: 12, border: 1)
-        surface.borderColor = NSColor.separatorColor.withAlphaComponent(0.65)
-        pin(surface, in: glass)
+        // Shape the behind-window material and the panel's shadow as the content resizes.
+        let side = 2 * radius + 1
+        let mask = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+        mask.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+        mask.resizingMode = .stretch
+        glass.maskImage = mask
+        let outline = box(radius: radius, border: 0.75)
+        outline.borderColor = NSColor.labelColor.withAlphaComponent(0.14)
+        pin(outline, in: glass)
         view = glass
     }
 
@@ -466,9 +539,9 @@ final class MenuDashboard: NSViewController {
 }
 
 final class ActionMenuItem: NSMenuItem {
-    private let handler: () -> Void
+    private let handler: @MainActor () -> Void
 
-    init(_ title: String, enabled: Bool = true, action: @escaping () -> Void) {
+    init(_ title: String, enabled: Bool = true, action: @escaping @MainActor () -> Void) {
         handler = action
         super.init(title: title, action: nil, keyEquivalent: "")
         target = self
@@ -477,5 +550,5 @@ final class ActionMenuItem: NSMenuItem {
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-    @objc private func invoke() { handler() }
+    @MainActor @objc private func invoke() { handler() }
 }

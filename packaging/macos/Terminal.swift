@@ -112,8 +112,8 @@ final class TerminalLauncher {
                                         attributes: [.posixPermissions: 0o700])
             let runner = """
                 #!/bin/sh
-                /usr/bin/unlink "$0"
-                /bin/rmdir \(CLI.shellWord(directory.path))
+                /bin/rm -f "$0"
+                /bin/rmdir "$(/usr/bin/dirname "$0")" 2>/dev/null || true
                 \(command)
 
                 """
