@@ -24,7 +24,7 @@ contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Helpers"
 cp "$source_dir/Info.plist" "$contents/Info.plist"
 
-arch=$(uname -m)
+arch=${SANDBOX_MENU_ARCH:-$(uname -m)}
 case "$arch" in
     arm64) go_arch=arm64 ;;
     x86_64) go_arch=amd64 ;;
@@ -33,7 +33,12 @@ esac
 
 (
     cd "$repository"
-    CGO_ENABLED=0 GOOS=darwin GOARCH="$go_arch" go build -mod=readonly -buildvcs=false -trimpath -o "$contents/Helpers/sandboxctl" ./cmd/sandboxctl
+    ldflags=""
+    if [[ -n ${DEEPFORK_RELEASE_TAG:-} ]]; then
+        ldflags="-s -w -X sandbox-platform/internal/buildinfo.Version=$DEEPFORK_RELEASE_TAG"
+    fi
+    CGO_ENABLED=0 GOOS=darwin GOARCH="$go_arch" go build -mod=readonly -buildvcs=false -trimpath \
+        -ldflags="$ldflags" -o "$contents/Helpers/sandboxctl" ./cmd/sandboxctl
 )
 xcrun swiftc -swift-version 5 -O -target "$arch-apple-macos13.0" \
     "$source_dir/CLI.swift" "$source_dir/Terminal.swift" "$source_dir/Popover.swift" "$source_dir/main.swift" \

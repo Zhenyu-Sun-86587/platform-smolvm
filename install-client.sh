@@ -1,0 +1,164 @@
+#!/bin/sh
+# Install from a GitHub Release, or from its downloaded assets with --local-dir.
+set -eu
+
+usage() {
+    cat <<'HELP'
+Usage: sh -s -- [--tag TAG] [--cli-only | --no-menubar] [--bin-dir DIR]
+                [--local-dir DIR] [--no-open]
+
+Install sandboxctl on Linux or macOS, and Sandbox Menu.app on macOS.
+DEEPFORK_REPO defaults to Zhenyu-Sun-86587/platform-smolvm.
+DEEPFORK_RELEASE_TAG defaults to latest. --tag overrides it.
+--local-dir reads all assets and checksums from DIR without network access.
+HELP
+}
+
+fail() {
+    printf 'install-client: %s\n' "$*" >&2
+    exit 1
+}
+
+fetch() {
+    if [ -n "$local_dir" ]; then
+        cp "$local_dir/$1" "$stage/$1"
+    elif [ -t 2 ]; then
+        curl -q -fL --progress-bar --retry 2 --proto '=https' --proto-redir '=https' \
+            -o "$stage/$1" "$release_url/$1"
+    else
+        curl -q -fsSL --retry 2 --proto '=https' --proto-redir '=https' \
+            -o "$stage/$1" "$release_url/$1"
+    fi
+}
+
+verified_asset() {
+    printf 'Preparing %s\n' "$1" >&2
+    fetch "$1"
+    fetch "$1.sha256"
+    if [ "$os" = darwin ]; then
+        sum=$(shasum -a 256 < "$stage/$1")
+    else
+        sum=$(sha256sum < "$stage/$1")
+    fi
+    # Check the digest of this specific file, including for digest-only sidecars.
+    awk -v hash="${sum%% *}" -v asset="$1" '
+        NR != 1 || ("sha256:" tolower($1)) != ("sha256:" hash) { exit 1 }
+        !(NF == 1 || (NF == 2 && ($2 == asset || $2 == "*" asset))) { exit 1 }
+        END { if (NR != 1) exit 1 }
+    ' "$stage/$1.sha256" || fail "SHA-256 verification failed for $1"
+}
+
+main() {
+    repo=${DEEPFORK_REPO:-Zhenyu-Sun-86587/platform-smolvm}
+    tag=${DEEPFORK_RELEASE_TAG:-latest}
+    local_dir=
+    bin_dir=${HOME:?HOME must be set}/.local/bin
+    menu=true
+    launch=true
+    while [ "$#" -gt 0 ]; do
+        case $1 in
+            --tag|--bin-dir|--local-dir)
+                case ${2-} in ''|--*) fail "$1 needs a value" ;; esac
+                case $1 in
+                    --tag) tag=$2 ;;
+                    --bin-dir) bin_dir=$2 ;;
+                    --local-dir) local_dir=$2 ;;
+                esac
+                shift ;;
+            --cli-only|--no-menubar) menu=false ;;
+            --no-open) launch=false ;;
+            --help|-h) usage; return ;;
+            *) fail "unknown option $1 (see --help)" ;;
+        esac
+        shift
+    done
+    case $(uname -s) in
+        Darwin) os=darwin; : "${SHELL:=/bin/zsh}" ;;
+        Linux) os=linux; menu=false; : "${SHELL:=/bin/bash}" ;;
+        *) fail "supported systems are macOS and Linux" ;;
+    esac
+    export SHELL
+    case $(uname -m) in
+        arm64|aarch64) arch=arm64 ;;
+        x86_64|amd64) arch=amd64 ;;
+        *) fail "supported architectures are arm64 and amd64" ;;
+    esac
+    case $bin_dir in /*) ;; *) bin_dir=$PWD/$bin_dir ;; esac
+    if [ -n "$local_dir" ]; then
+        case $local_dir in /*) ;; *) local_dir=$PWD/$local_dir ;; esac
+        [ -d "$local_dir" ] || fail "missing local asset directory $local_dir"
+    else
+        case $repo in
+            ''|*[!a-zA-Z0-9._/-]*|/*|*/|*/*/*|.|..|./*|../*|*/.|*/..) fail "expected DEEPFORK_REPO=OWNER/REPO" ;;
+            */*) ;;
+            *) fail "expected DEEPFORK_REPO=OWNER/REPO" ;;
+        esac
+        releases=https://github.com/$repo/releases
+        if [ "$tag" = latest ]; then
+            redirect=$(curl -q -fsSI --retry 2 --proto '=https' -o /dev/null \
+                -w '%{redirect_url}' "$releases/latest")
+            case $redirect in
+                "$releases/tag/"?*) tag_path=${redirect#"$releases/tag/"} ;;
+                *) fail "could not resolve $releases/latest to a release tag" ;;
+            esac
+            # GitHub can leave slashes in tag page URLs. Downloads take a single segment.
+            tag_path=$(printf '%s' "$tag_path" | sed 's|/|%2F|g')
+        else
+            case $tag in
+                .|..) fail "invalid release tag $tag" ;;
+                *[!a-zA-Z0-9._~-]*)
+                    tag_path=$(printf '%s' "$tag" | od -An -v -tx1 | awk '{for (i=1;i<=NF;i++) printf "%%%s", $i}') ;;
+                *) tag_path=$tag ;;
+            esac
+        fi
+        release_url=$releases/download/$tag_path
+    fi
+
+    stage=$(mktemp -d "${TMPDIR:-/tmp}/sandbox-client.XXXXXXXX")
+    trap 'rm -rf "$stage"' EXIT
+    trap 'exit 1' HUP INT TERM
+    cli=sandboxctl-$os-$arch
+    verified_asset "$cli"
+    set -- client install --yes --skills --source "$stage/$cli" --bin-dir "$bin_dir"
+    if [ "$menu" = true ]; then
+        archive=Sandbox-Menu-macos-$arch.zip
+        verified_asset "$archive"
+        ditto -x -k "$stage/$archive" "$stage/menu"
+        app="$stage/menu/Sandbox Menu.app"
+        [ -d "$app" ] || fail "$archive is missing Sandbox Menu.app"
+        codesign --verify --deep --strict "$app"
+        if command -v xattr >/dev/null && ! xattr -dr com.apple.quarantine "$app" 2>/dev/null; then
+            # Some versions report missing attributes on unquarantined bundle members.
+            xattr -lr "$app" > "$stage/attributes"
+            if grep -q 'com.apple.quarantine:' "$stage/attributes"; then
+                fail "could not remove quarantine from the verified Sandbox Menu.app"
+            fi
+        fi
+        set -- "$@" --menubar --menubar-app "$app"
+    else
+        set -- "$@" --menubar=false
+    fi
+    if [ "$os" = darwin ] && command -v xattr >/dev/null && xattr -p com.apple.quarantine "$stage/$cli" >/dev/null 2>&1; then
+        xattr -d com.apple.quarantine "$stage/$cli"
+    fi
+    chmod 755 "$stage/$cli"
+    "$stage/$cli" "$@" </dev/null >/dev/null
+    printf 'Installed %s\n' "$bin_dir/sandboxctl"
+    if [ "$menu" = true ]; then
+        installed_app="$HOME/Applications/Sandbox Menu.app"
+        printf 'Installed %s\n' "$installed_app"
+        if [ "$launch" = true ]; then
+            open "$installed_app" || printf 'Open %s from Finder to launch it.\n' "$installed_app" >&2
+        else
+            printf 'Open %s from Finder when ready.\n' "$installed_app"
+        fi
+    fi
+    case ${SHELL##*/} in
+        bash|fish|zsh) ;;
+        *) printf 'Add %s to PATH in your shell startup file.\n' "$bin_dir" ;;
+    esac
+    printf 'In a new terminal, sign in with your platform URL:\n  sandboxctl login https://<your-host>:8443\n'
+}
+
+# A piped shell must receive the entire program before it starts installing.
+main "$@"

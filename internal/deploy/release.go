@@ -15,7 +15,7 @@ import (
 	"slices"
 	"strings"
 
-	"sandbox-platform/internal/runtime/customsmolvm"
+	rt "sandbox-platform/internal/runtime"
 )
 
 const managedReleaseFormat = 2
@@ -195,8 +195,7 @@ func (m ReleaseManifest) verifyBundle(root string, index map[string]string) erro
 	if err != nil {
 		return err
 	}
-	route := customsmolvm.Route{Bundle: m.RuntimeBundle.Digest, Reader: m.RuntimeBundle.ReaderID}
-	if err := route.VerifyManifest(raw); err != nil {
+	if err := rt.VerifyBundleManifest(raw, m.RuntimeBundle.Digest, m.RuntimeBundle.ReaderID); err != nil {
 		return err
 	}
 	var bundle struct {

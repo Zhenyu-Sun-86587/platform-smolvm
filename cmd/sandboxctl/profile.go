@@ -133,7 +133,13 @@ func validPlatformToken(value string) bool {
 func (c *client) login() *cobra.Command {
 	var stdin, noSSH, installSSH, browser, noOpen bool
 	var sshConfig string
-	cmd := sub("login", "Authorize this device and save its Platform profile", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
+	cmd := sub("login [URL]", "Authorize this device and save its Platform profile", cobra.MaximumNArgs(1), func(cmd *cobra.Command, args []string) error {
+		if len(args) == 1 {
+			if cmd.Flags().Changed("url") {
+				return errors.New("choose either the login URL argument or --url")
+			}
+			c.origin, c.explicitOrigin = args[0], true
+		}
 		if noSSH && cmd.Flags().Changed("install-ssh-config") && installSSH {
 			return errors.New("--no-ssh-config and --install-ssh-config are mutually exclusive")
 		}

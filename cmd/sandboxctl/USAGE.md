@@ -142,6 +142,24 @@ file and image streams.
 
 ## Client installation
 
+Install the release client on Linux or macOS (Intel or arm64) with this command.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Zhenyu-Sun-86587/platform-smolvm/main/install-client.sh | sh
+```
+
+The installer verifies each download, places `sandboxctl` in `~/.local/bin`
+and installs its CLI Skill. On first install it configures PATH and completions
+for Bash, Zsh or Fish. On macOS it also installs and opens
+`~/Applications/Sandbox Menu.app`. Open a new terminal and sign in with
+`sandboxctl login https://<your-host>:8443`.
+
+Pass options after `sh -s --`. Use `--tag TAG` for a particular release,
+`--cli-only` to skip the app, `--no-open` to leave it closed, or `--bin-dir DIR`
+to change the CLI destination. For an offline install, put the assets for your
+platform and their matching `.sha256` files in one directory and run
+`sh install-client.sh --local-dir DIR`.
+
 `sandboxctl client install --binary ./sandboxctl` installs a local release binary
 under `~/.local/bin` by default. PATH integration, completions, the per-user daemon,
 local sharing, the current CLI Skill and the macOS app have separate install

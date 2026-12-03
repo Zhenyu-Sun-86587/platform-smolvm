@@ -21,12 +21,12 @@ import (
 	"unicode"
 
 	"golang.org/x/sys/unix"
-	"sandbox-platform/internal/runtime/customsmolvm"
+	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/runtime/workerclient"
 )
 
 func verifyRuntimeManifest(raw []byte, digest, reader string) error {
-	return (customsmolvm.Route{Bundle: digest, Reader: reader}).VerifyManifest(raw)
+	return rt.VerifyBundleManifest(raw, digest, reader)
 }
 
 func openRead(path string) (*os.File, error) {

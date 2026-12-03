@@ -1,0 +1,109 @@
+name: Client release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (e.g. v2026.12.03-boxd-tui-r3)
+        required: true
+        type: string
+      upload:
+        description: Upload verified assets to the GitHub Release
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: client-release-${{ inputs.tag || github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select client source
+        shell: bash
+        run: |
+          git check-ref-format "refs/tags/$TAG"
+          commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          # Historical releases predate the portable client and cross-build scripts.
+          # For those tags use the selected dispatch revision or the default branch.
+          if git cat-file -e "$commit:.github/workflows/client-release.yml" 2>/dev/null; then
+            git checkout --detach "$commit"
+          else
+            echo "Backfilling a release that predates the client workflow." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          printf 'Client source: %s\nRelease commit: %s\n' "$(git rev-parse HEAD)" "$commit" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Build the four portable CLIs
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/client-assets"
+          for os in darwin linux; do
+            for arch in arm64 amd64; do
+              CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -mod=readonly -trimpath \
+                -ldflags="-s -w -X sandbox-platform/internal/buildinfo.Version=$TAG" \
+                -o "$RUNNER_TEMP/client-assets/sandboxctl-$os-$arch" ./cmd/sandboxctl
+            done
+          done
+      - name: Build, sign and archive both menu apps
+        shell: bash
+        run: |
+          for arch in arm64 x86_64; do
+            output="$RUNNER_TEMP/menu-$arch"
+            SANDBOX_MENU_ARCH="$arch" DEEPFORK_RELEASE_TAG="$TAG" packaging/macos/build.sh "$output"
+            app="$output/Sandbox Menu.app"
+            lipo -verify_arch "$arch" "$app/Contents/MacOS/SandboxMenu"
+            lipo -verify_arch "$arch" "$app/Contents/Helpers/sandboxctl"
+            archive="Sandbox-Menu-macos-${arch/x86_64/amd64}.zip"
+            ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/client-assets/$archive"
+          done
+      - name: Verify checksums and native installation
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/client-assets"
+          for asset in sandboxctl-{darwin,linux}-{arm64,amd64} Sandbox-Menu-macos-{arm64,amd64}.zip; do
+            shasum -a 256 "$asset" > "$asset.sha256"
+          done
+          shasum -a 256 -c ./*.sha256
+          test_home=$(mktemp -d "$RUNNER_TEMP/client-home.XXXXXXXX")
+          env HOME="$test_home" SHELL=/bin/zsh SANDBOXCTL_CONFIG_DIR="$test_home/config" \
+            sh "$GITHUB_WORKSPACE/install-client.sh" --local-dir "$PWD" --no-open </dev/null
+          app="$test_home/Applications/Sandbox Menu.app"
+          codesign --verify --deep --strict "$app"
+          test "$("$test_home/.local/bin/sandboxctl" --version)" = "sandboxctl version $TAG"
+          test "$("$app/Contents/Helpers/sandboxctl" --version)" = "sandboxctl version $TAG"
+          test -s "$test_home/config/skills/sandboxctl/SKILL.md"
+          test -s "$test_home/.zshrc"
+          bash_home=$(mktemp -d "$RUNNER_TEMP/client-bash.XXXXXXXX")
+          touch "$bash_home/.profile"
+          env HOME="$bash_home" SHELL=/bin/bash SANDBOXCTL_CONFIG_DIR="$bash_home/config" \
+            sh "$GITHUB_WORKSPACE/install-client.sh" --local-dir "$PWD" --cli-only </dev/null
+          env HOME="$bash_home" /bin/bash --login -ec 'test "$(command -v sandboxctl)" = "$HOME/.local/bin/sandboxctl"'
+      - name: Upload to the release
+        if: github.event_name == 'release' || inputs.upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload --repo "$GITHUB_REPOSITORY" --clobber -- "$TAG" "$RUNNER_TEMP"/client-assets/*
+      - name: Retain assets from a build-only run
+        if: github.event_name == 'workflow_dispatch' && !inputs.upload
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: client-release
+          path: ${{ runner.temp }}/client-assets/*
+          if-no-files-found: error

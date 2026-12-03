@@ -72,8 +72,8 @@ func TestDeviceLoginSavesProfile(t *testing.T) {
 	command, cli := rootCommand()
 	command.SetOut(&output)
 	command.SetErr(&instructions)
-	command.SetArgs([]string{"--json", "--url", api.URL, "--profile", "device", "--config-dir", dir,
-		"login", "--browser", "--no-open", "--no-ssh-config"})
+	command.SetArgs([]string{"--json", "--profile", "device", "--config-dir", dir,
+		"login", api.URL, "--browser", "--no-open", "--no-ssh-config"})
 	if err := command.Execute(); err != nil {
 		t.Fatal(err)
 	}

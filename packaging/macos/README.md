@@ -12,7 +12,7 @@ Press any key during the welcome to skip it. For a static welcome use `--no-anim
 
 ## Menu bar
 
-On macOS 13 or newer with Go and Xcode Command Line Tools installed, run the following from the repository root.
+The [client installer](../../cmd/sandboxctl/USAGE.md#client-installation) installs the CLI and the menu bar app together on macOS 13 or newer. To build from source with Go and Xcode Command Line Tools, run the following from the repository root.
 
 ```sh
 packaging/macos/build.sh
@@ -31,7 +31,9 @@ For **Custom**, enter the absolute executable path and one argument per line. Us
 
 The build produces an ad hoc signed development bundle on the current architecture. Set `SANDBOX_MENU_SIGN_IDENTITY` to a local Developer ID Application signing identity for distribution signing. The build script checks the app and nested CLI signatures. The GitHub Actions macOS workflow compiles, verifies its ad hoc signing, and archives one Apple Silicon development bundle for relevant pull-request changes or a manual run. Developer ID signing, notarization, and interaction on an installed Mac are separate checks. [Apple bundle layout](https://developer.apple.com/documentation/bundleresources/placing-content-in-a-bundle), [Apple distribution signing](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac)
 
-The macOS client contains the remote management commands. The Linux build includes local server administration, runtime diagnostics, and upgrade commands.
+Set `SANDBOX_MENU_ARCH=arm64` or `SANDBOX_MENU_ARCH=x86_64` to select the target architecture for the app and its bundled CLI. The client release workflow builds both archives. For manual backfills of tags that predate this workflow, it builds the client from the selected workflow revision and records both commits in the run summary.
+
+The portable macOS and Linux clients contain the remote management commands. The Linux server build with CGO enabled also includes local server administration, diagnostics and upgrade commands.
 
 ## Prototype branding and reference sources
 

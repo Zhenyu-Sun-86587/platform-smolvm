@@ -168,6 +168,8 @@ func (c *client) clientInstallCommand() *cobra.Command {
 			return c.print(cmd, choices)
 		})
 		command.Flags().StringVar(&source, "binary", "", "Local sandboxctl release binary")
+		command.Flags().StringVar(&source, "source", "", "Local sandboxctl release binary (alias for --binary)")
+		command.MarkFlagsMutuallyExclusive("binary", "source")
 		command.Flags().StringVar(&binaryDir, "bin-dir", "", "Install the CLI into this absolute directory")
 		command.Flags().StringVar(&checksum, "sha256", "", "Verify the local CLI against this SHA-256 digest")
 		command.Flags().BoolVar(&path, "path", false, "Add the installed CLI directory to PATH")
@@ -264,7 +266,8 @@ func installClientShell(ctx context.Context, home, config string, options client
 	case "bash":
 		startup = filepath.Join(home, ".bashrc")
 		if options.Path {
-			shellScript = "export PATH=" + shellWord(dir) + ":\"$PATH\"\n"
+			// On macOS a login profile can also source .bashrc.
+			shellScript = "if [ \"${PATH%%:*}\" != " + shellWord(dir) + " ]; then export PATH=" + shellWord(dir) + ":\"$PATH\"; fi\n"
 		}
 	case "zsh":
 		startup = filepath.Join(home, ".zshrc")
@@ -299,7 +302,26 @@ func installClientShell(ctx context.Context, home, config string, options client
 		return err
 	}
 	line := "# sandboxctl client integration\n" + statement + "\n"
-	return installConfigLines(startup, line, false)
+	if err := installConfigLines(startup, line, false); err != nil {
+		return err
+	}
+	if options.Shell == "bash" && runtime.GOOS == "darwin" {
+		// Terminal starts a login shell. Bash reads the first existing login
+		// profile, which may already source .bashrc or contain unrelated setup.
+		login := filepath.Join(home, ".bash_profile")
+		for _, name := range []string{".bash_profile", ".bash_login", ".profile"} {
+			candidate := filepath.Join(home, name)
+			if _, err := os.Lstat(candidate); err == nil {
+				login = candidate
+				break
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		// A shared .profile may also be read by sh.
+		return installConfigLines(login, "# sandboxctl client integration\nif [ -n \"${BASH_VERSION:-}\" ]; then "+statement+"; fi\n", false)
+	}
+	return nil
 }
 
 func installClientSkill(ctx context.Context, config string, options clientInstallChoices) error {

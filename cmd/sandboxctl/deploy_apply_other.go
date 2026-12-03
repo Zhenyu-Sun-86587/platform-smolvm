@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux || !cgo
 
 package main
 
@@ -14,7 +14,7 @@ func registerDeployApply(root *cobra.Command, _, _, _ *string) {
 		Short: "Apply a reviewed release plan to the declared roles",
 		Args:  cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
-			return errors.New("managed deployment apply requires sandboxctl on Linux")
+			return errors.New("managed deployment apply requires the Linux server build of sandboxctl (CGO enabled)")
 		},
 	}
 	apply.Flags().String("plan", "", "Reviewed deployment plan JSON file")
