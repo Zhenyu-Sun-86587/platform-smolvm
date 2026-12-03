@@ -30,7 +30,7 @@ import time
 EXT = "/api/v1/runtime-ext/v1"
 COW_BOOT_CASES = {"cow-prepare-reboot", "cow-restore-reboot"}
 COW_CASES = COW_BOOT_CASES | {"cow-legacy", "cow-kernel", "cow-native", "cow-auto", "cow-lifecycle", "cow-lease", "cow-early-anchor-loss"}
-INSTALLED_CASES = COW_CASES | {"fork-lost-reply", "fork-repeat-standby", "task-fork-cancel-retry", "grant-rollback", "saved-wake-exact", "polish-files", "polish-capture", "polish-lease-fork", "polish-metrics", "polish-history", "polish-old-agent", "polish-metrics-epoch"}
+INSTALLED_CASES = COW_CASES | {"post-reboot", "fork-lost-reply", "fork-repeat-standby", "task-fork-cancel-retry", "grant-rollback", "saved-wake-exact", "polish-files", "polish-capture", "polish-lease-fork", "polish-metrics", "polish-history", "polish-old-agent", "polish-metrics-epoch"}
 
 
 class UnixHTTPConnection(HTTPConnection):
@@ -168,7 +168,7 @@ class Platform:
                                  "worker.log")
         wait_for(lambda: worker(self.worker, "Health")["state"] == "ready")
 
-        self.spawn([self.bundle / "smolvm-bin", "--state-dir", root / "state",
+        self.serve_process = self.spawn([self.bundle / "smolvm-bin", "--state-dir", root / "state",
                     "serve", "start", "--listen", f"unix://{self.serve}",
                     "--worker-resource-socket", self.worker, "--guest-rollout-port", "37451",
                     "--shutdown-grace", "0"], "serve.log")
@@ -1692,7 +1692,7 @@ def test(args, root, stack, case):
         networks = (dict(network_id="cow-test", route_domain_id="cow-domain", cidr="10.64.83.0/24"),)
     platform = Platform(args, root, stack, networks, gateway={"apps_domain": "polish-idle.test"} if epoch_check else None,
                         state_tmpfs=case in ("saved-wake-failure", "saved-wake-exact", "grant-rollback"),
-                        use_installation=case in INSTALLED_CASES)
+                        use_installation=case in INSTALLED_CASES, managed_ssh=case == "post-reboot")
     candidate = args.platformd
     if case == "polish-history":
         args.platformd = args.previous_platformd
@@ -1718,6 +1718,10 @@ def test(args, root, stack, case):
     if case in ("saved-wake-failure", "saved-wake-exact"):
         intent.update(resources=dict(cpu_count=1, memory_mib=512), lifecycle_policy=dict(keep_running=True,
             retry_backoff_seconds=2, wake_conditions=dict(allow_cold_start=True, api_access=True)))
+    if case == "post-reboot":
+        from post_reboot import run
+        run(platform, intent)
+        return
     if case in COW_CASES:
         from kernel_cow_fork import run
         run(platform, intent, case)
@@ -1822,7 +1826,7 @@ def main():
     parser.add_argument("--previous-platformd", type=lambda p: Path(p).resolve(strict=True),
                         help="previous release used to create a genuine historical snapshot")
     cases = ("relay", "fork", "statepoint", "hibernate", "successive-captures")
-    parser.add_argument("--case", choices=(*cases, *sorted(COW_CASES), "packet-native", "packet-fixed", "packet-cut-native", "packet-cut-fixed", "packet-activity",
+    parser.add_argument("--case", choices=(*cases, *sorted(COW_CASES), "post-reboot", "packet-native", "packet-fixed", "packet-cut-native", "packet-cut-fixed", "packet-activity",
                         "policy", "protected-fork", "grant-rollback", "connection-recovery", "cpu-limit", "cpu-limit-historical",
                         "live-resources", "live-resources-hot", "gate-without-agent", "task-adoption", "task-adoption-delete",
                         "task-restore", "task-wake", "fork-cancel", "fork-lost-reply", "fork-repeat-standby", "task-fork-cancel-retry", "saved-wake-failure", "saved-wake-exact", "polish-files", "polish-capture", "polish-lease-fork", "polish-metrics", "polish-history", "polish-old-agent", "polish-metrics-epoch"), action="append")

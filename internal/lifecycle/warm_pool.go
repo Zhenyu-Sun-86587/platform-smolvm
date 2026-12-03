@@ -211,6 +211,18 @@ func (e *Engine) warmGolden(ctx context.Context, slot warmSlot, profile config.W
 	if err != nil || originalRoute != route {
 		return registry.ErrStaleObservation
 	}
+	// A completed launch receipt survives its VMM. A vacant source at the
+	// published epoch can no longer serve its ready child or create another.
+	actual, err := launcher.DiscoverLaunchBinding(ctx, slot.name)
+	if err != nil {
+		return err
+	}
+	if actual.InstanceID != launch.Expected.InstanceID {
+		return registry.ErrStaleObservation
+	}
+	if actual.IncarnationID == nil && actual.ExecutionEpoch == launch.Expected.ExecutionEpoch+1 {
+		return e.drainWarmSlot(ctx, slot)
+	}
 	if slot.childJSON.Valid {
 		return e.reconcileWarmChild(ctx, slot, b, launcher, adapter, launch.Expected, profile)
 	}

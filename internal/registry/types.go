@@ -93,8 +93,10 @@ const (
 )
 
 const (
-	ReasonPressureHibernate  = "pressure_hibernate"
-	ReasonOOMPressureEvicted = "oom_pressure_evicted"
+	ReasonPressureHibernate    = "pressure_hibernate"
+	ReasonOOMPressureEvicted   = "oom_pressure_evicted"
+	ReasonHostBootChanged      = "host_boot_changed"
+	ReasonNativeExecutionEnded = "native_execution_ended"
 )
 
 type Binding struct {
@@ -138,6 +140,7 @@ type NativeObservation struct {
 	NetworkIdentity        string
 	VerifiedRestore        bool
 	VerifiedStop           bool
+	ExecutionExitReason    string
 	StoppedAfterRollback   bool
 	PressureEvicted        bool
 	StopBarrier            *bool

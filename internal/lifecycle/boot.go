@@ -20,12 +20,16 @@ func hostBootID() string {
 }
 
 func stoppedAfterHostReboot(bootID string, binding registry.Binding, current rt.Observation) bool {
-	if bootID == "" || current.State != rt.StateStopped || current.RawState != rt.StateStopped ||
+	if current.State != rt.StateStopped || current.RawState != rt.StateStopped ||
 		current.Identity != nil || binding.PauseStatus == "active" || binding.PauseStatus == "unknown" {
 		return false
 	}
+	return bindingBootChanged(bootID, binding)
+}
+
+func bindingBootChanged(bootID string, binding registry.Binding) bool {
 	var prior rt.Identity
-	if json.Unmarshal(binding.RuntimeIdentity, &prior) != nil || !prior.Complete() {
+	if bootID == "" || json.Unmarshal(binding.RuntimeIdentity, &prior) != nil || !prior.Complete() {
 		return false
 	}
 	var priorBoot string

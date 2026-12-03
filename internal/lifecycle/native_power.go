@@ -188,7 +188,7 @@ func (e *Engine) sampleNativePower(ctx context.Context, binding registry.Binding
 	}
 	inventory, err := control.NativeInventory(ctx, ref)
 	if err != nil {
-		return false
+		return e.observeVacantExecution(ctx, binding, adapter)
 	}
 	var power registry.PowerState
 	switch inventory.Inventory.SourceDisposition {
@@ -196,6 +196,8 @@ func (e *Engine) sampleNativePower(ctx context.Context, binding registry.Binding
 		power = registry.PowerRunning
 	case "STANDBY":
 		power = registry.PowerStandby
+	case "EXITED":
+		return e.observeVacantExecution(ctx, binding, adapter)
 	default:
 		return false
 	}
@@ -226,6 +228,49 @@ func (e *Engine) sampleNativePower(ctx context.Context, binding registry.Binding
 		e.queueNativeSSH(ctx, binding, digest)
 	}
 	return true
+}
+
+// Inventory can disappear during a disconnect, an automatic Hibernate, or a
+// fenced exit. Only the last of these permits a cold start at the next epoch.
+func (e *Engine) observeVacantExecution(ctx context.Context, b registry.Binding, adapter rt.Adapter) bool {
+	if b.ExecutionEpoch < 1 || b.IncarnationID == "" || b.RuntimeInstanceObjectID == "" ||
+		(b.PowerState != registry.PowerRunning && b.PowerState != registry.PowerStandby) {
+		return false
+	}
+	control, ok := adapter.(rt.NativeStopControl)
+	if !ok {
+		return false
+	}
+	vacant := rt.LaunchBinding{InstanceID: b.RuntimeInstanceObjectID, ExecutionEpoch: b.ExecutionEpoch}
+	if verifyStoppedBinding(ctx, control.DiscoverLaunchBinding, b.RuntimeName, vacant) != nil {
+		return false
+	}
+	client, ok := PolicyClient(adapter, b)
+	if !ok {
+		return false
+	}
+	scope := workerclient.Execution{InstanceID: vacant.InstanceID, Epoch: vacant.ExecutionEpoch}
+	var st WorkerLifecycleStatus
+	if err := client.Lifecycle(ctx, "GetLifecycleStatus", "", scope, map[string]any{}, &st); err != nil ||
+		st.Execution() != scope || st.Power != "STOPPED" || st.StatePoint != "" || slices.Contains(st.Blockers, "operation_in_progress") {
+		return false
+	}
+	if st.StopReason == registry.ReasonOOMPressureEvicted {
+		return st.Decision != nil && e.projectPressureStop(ctx, b, adapter, st, st.Decision.ID, "") == nil
+	}
+	currentBoot := st.HostBootID
+	if currentBoot == "" && b.BundleRoute().Owner() == registry.LocalWorkerID {
+		currentBoot = hostBootID()
+	}
+	reason := registry.ReasonNativeExecutionEnded
+	if bindingBootChanged(currentBoot, b) {
+		reason = registry.ReasonHostBootChanged
+	}
+	o := stoppedNativeObservation(b, b.ExecutionRef())
+	o.ExpectedPowerState, o.ExpectedRuntimeIdentity = b.PowerState, b.RuntimeIdentity
+	o.Native.VerifiedStop, o.Native.ExecutionExitReason = true, reason
+	o.StateReason = JSON(reason)
+	return e.DB.ObserveMachine(ctx, b.ID, o) == nil
 }
 
 func observedPrivateNetwork(ctx context.Context, adapter rt.Adapter, b registry.Binding, inventory rt.NativeInventory) string {

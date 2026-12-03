@@ -126,11 +126,11 @@ func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
 		var uncertainty string
 		switch {
 		case stoppedAfterHostReboot(bootID, b, o):
-			uncertainty = "host_boot_changed"
+			uncertainty = registry.ReasonHostBootChanged
 		case o.PressurePaused():
 			uncertainty = "native_pressure_pause"
 		case o.State == "failed" || (o.State == "stopped" && b.ObservedState == "running"):
-			uncertainty = "native_execution_ended"
+			uncertainty = registry.ReasonNativeExecutionEnded
 		}
 		if uncertainty != "" {
 			if err := e.recordTaskUncertainty(ctx, b, o.ObservedAt, uncertainty); err != nil {
