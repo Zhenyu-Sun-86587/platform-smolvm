@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 
 	"gopkg.in/yaml.v3"
+
+	"sandbox-platform/internal/config"
 )
 
 type releaseIdentity struct {
@@ -34,6 +37,10 @@ func manifestIdentity(dir string) (id releaseIdentity, err error) {
 // Refresh only the generated pins for the runtime replaced on this machine.
 // Remote workers, operator routes and the rest of the configuration keep their values.
 func updatedPins(raw []byte, manifest string, previous, next releaseIdentity) ([]byte, error) {
+	return refreshPins(raw, manifest, previous, next, "")
+}
+
+func refreshPins(raw []byte, manifest string, previous, next releaseIdentity, remoteWorker string) ([]byte, error) {
 	if previous == next {
 		return nil, nil
 	}
@@ -43,7 +50,18 @@ func updatedPins(raw []byte, manifest string, previous, next releaseIdentity) ([
 	}
 	runtime, _ := cfg["runtime"].(map[string]any)
 	changed := false
-	for _, group := range []any{runtime["custom"], cfg["routes"]} {
+	groups := []any{runtime["custom"], cfg["routes"]}
+	if remoteWorker != "" {
+		groups = nil
+		nodes, _ := cfg["nodes"].([]any)
+		for _, entry := range nodes {
+			node, _ := entry.(map[string]any)
+			if node["worker_id"] == remoteWorker {
+				groups = append(groups, node["routes"])
+			}
+		}
+	}
+	for _, group := range groups {
 		rows, _ := group.([]any)
 		for _, row := range rows {
 			route, _ := row.(map[string]any)
@@ -130,8 +148,112 @@ func (e *engine) updatePins() error {
 			return err
 		}
 		if name == "node.yaml" {
-			e.output = "sudo deepfork-deploy pair · " + T(e.o.Lang, "renew the controller's remote runtime pins", "更新控制面登记的远端运行时标识")
+			e.output = T(e.o.Lang, "Run pair-import on this Worker with its original pairing bundle, then pair-bind the fresh receipt on the upgraded controller.", "在本节点使用原配对包执行 pair-import，再在已升级的控制面使用新回执执行 pair-bind。")
 		}
 	}
+	return nil
+}
+
+// SQLite's backup API includes committed WAL pages and atomically publishes a
+// restored database through its pager, preserving the destination's ownership.
+const sqliteBackup = `
+from pathlib import Path
+import sqlite3, sys
+source, dest = (Path(p).resolve().as_uri() for p in sys.argv[1:3])
+with sqlite3.connect(source+"?mode=ro", uri=True) as src, sqlite3.connect(dest+"?mode="+sys.argv[3], uri=True) as dst:
+    src.backup(dst)
+`
+
+func (e *engine) backupDatabase(path, name string) error {
+	copy := filepath.Join(e.stage, "old", name)
+	if err := e.run("python3", "-c", sqliteBackup, path, copy, "rwc"); err != nil {
+		return err
+	}
+	e.databases = append(e.databases, dbBackup{path, copy})
+	return nil
+}
+
+type dbBackup struct{ path, copy string }
+
+func (e *engine) workerUpgrade(tool, bundle string, check bool) error {
+	args := []string{"upgrade-stopped-bundle", "--state-dir", filepath.Join(e.o.Data, "worker"),
+		"--serve-id", e.upgradeServe, "--previous", e.previous.Digest, "--bundle-dir", bundle}
+	if check {
+		args = append(args, "--check")
+	}
+	return e.run(tool, args...)
+}
+
+func (e *engine) platformUpgrade(tool string, drain bool) error {
+	args := []string{"-config", e.o.Etc + "/platform.yaml", "-upgrade-runtime-instance", e.upgradeServe, "-previous-bundle", e.previous.Digest}
+	if drain {
+		args = append(args, "-drain-upgrade-slots")
+	}
+	return e.run(tool, args...)
+}
+
+// Stop admission first. Old Serve and broker must still be available to retire
+// private executions and to reject an upgrade with any remaining live work.
+func (e *engine) prepareBundleUpgrade() error {
+	var err error
+	if e.previous, err = manifestIdentity(e.o.Install + "/runtime"); err != nil {
+		return err
+	}
+	if e.next, err = manifestIdentity(e.stage + "/new/runtime"); err != nil {
+		return err
+	}
+	if e.previous == e.next {
+		return nil
+	}
+	if !slices.Contains(e.active, "deepfork-serve.service") || !slices.Contains(e.active, "deepfork-resourced.service") {
+		return errors.New("start the installed Worker and Serve to verify their identity before changing bundles")
+	}
+	if HasConsole(e.h.Role) && !slices.Contains(e.active, "deepfork-platformd.service") {
+		return errors.New("start platformd before upgrading its runtime bundle so the controller can be verified")
+	}
+	if err = e.handshakeUsing(e.stage + "/new/lib/selfhost_helper.py"); err != nil {
+		return err
+	}
+	if e.identity.Digest != e.previous.Digest || e.identity.Reader != e.previous.Contracts.Reader {
+		return errors.New("running Serve differs from installed manifest")
+	}
+	e.upgradeServe = e.identity.Serve
+	for _, unit := range []string{"deepfork-platformd.service", "deepfork-node.service"} {
+		if slices.Contains(e.active, unit) {
+			if err = e.system("stop", unit); err != nil {
+				return err
+			}
+		}
+	}
+	if HasConsole(e.h.Role) {
+		cfg, err := config.Load(e.o.Etc + "/platform.yaml")
+		if err != nil {
+			return err
+		}
+		var pinned bool
+		for _, r := range cfg.Runtime.Custom {
+			if r.InstanceID == e.upgradeServe && r.Manifest == e.o.Install+"/runtime/runtime-bundle.json" && r.Bundle == e.previous.Digest {
+				pinned = true
+			}
+		}
+		if !pinned {
+			return errors.New("active Serve differs from the installed local platform route")
+		}
+		if err = e.platformUpgrade(e.stage+"/new/bin/platformd", true); err != nil {
+			return err
+		}
+		if err = e.backupDatabase(cfg.Database.Path, "platform.db"); err != nil {
+			return err
+		}
+	}
+	return e.workerUpgrade(e.stage+"/new/runtime/smolvm-resourced", e.stage+"/new/runtime", true)
+}
+
+func (e *engine) beginUpgradeHealth() error {
+	gate := e.o.Etc + "/platform.yaml.upgrade-pending"
+	if err := writeFile(gate, "verifying runtime upgrade\n", 0644); err != nil {
+		return err
+	}
+	e.healthGate = gate
 	return nil
 }

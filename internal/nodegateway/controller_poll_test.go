@@ -88,7 +88,7 @@ func TestControllerEnrollsAndSamplesTwoLoopbackNodes(t *testing.T) {
 	}
 	engine := lifecycle.New(db, rt.NewResolver(nil, adapters), config.Defaults())
 	done := make(chan struct{})
-	go func() { defer close(done); nodes.Run(ctx, workers, engine) }()
+	go func() { defer close(done); nodes.Run(ctx, workers, engine, nil) }()
 	defer func() { cancel(); <-done }()
 	for _, n := range configNodes {
 		for {

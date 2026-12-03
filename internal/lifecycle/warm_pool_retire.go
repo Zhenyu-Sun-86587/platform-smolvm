@@ -463,3 +463,47 @@ func drainWarmLive(ctx context.Context, launcher rt.NativeLauncher, original, bu
 	}
 	return ctx.Err()
 }
+
+// DrainBundleWarmSlots runs with platformd offline and the original Worker
+// available. Each pass uses the persisted stop/retirement receipts, including
+// partially prepared children, until every old private name is tombstoned.
+func (e *Engine) DrainBundleWarmSlots(ctx context.Context, route rt.BundleRoute) error {
+	for {
+		slots, err := e.warmSlots(ctx)
+		if err != nil {
+			return err
+		}
+		pending := false
+		var lastErr error
+		for _, slot := range slots {
+			if slot.claim == warmSlotRetired {
+				continue
+			}
+			var owner rt.BundleRoute
+			if err := json.Unmarshal([]byte(slot.routeJSON), &owner); err != nil {
+				return err
+			}
+			if owner.InstanceID != route.InstanceID {
+				continue
+			}
+			if owner.Key() != route.Key() || owner.LocalID() != route.LocalID() || (slot.claim != "" && slot.claim != warmSlotDraining) {
+				return fmt.Errorf("resolve warm slot %s ownership before upgrading", slot.name)
+			}
+			pending = true
+			if err := e.drainWarmSlot(ctx, slot); err != nil {
+				// Wake, Stop and Retire can each commit while Serve is
+				// replying. Re-read both receipts and inventory on the next
+				// pass. Every attempt still checks the exact private identity.
+				lastErr = fmt.Errorf("drain warm slot %s: %w", slot.name, err)
+			}
+		}
+		if !pending {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(ctx.Err(), lastErr)
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}

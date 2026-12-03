@@ -44,6 +44,10 @@ type engine struct {
 	image                    string
 	switched, keepStage      bool
 	configBackups            map[string]string
+	databases                []dbBackup
+	previous, next           releaseIdentity
+	upgradeServe, healthGate string
+	servicesStopped          bool
 	moved, installed, active []string
 }
 
@@ -303,7 +307,10 @@ func (e *engine) enable(names ...string) error {
 	return e.system(append([]string{"enable", "--now"}, names...)...)
 }
 func (e *engine) handshake() error {
-	raw, err := e.helper("wait-worker", "--worker-sock", e.o.Run+"/worker.sock", "--serve-sock", e.o.Run+"/api/serve.sock")
+	return e.handshakeUsing(e.o.Install + "/lib/selfhost_helper.py")
+}
+func (e *engine) handshakeUsing(helper string) error {
+	raw, err := e.cmd("python3", "-B", helper, "wait-worker", "--worker-sock", e.o.Run+"/worker.sock", "--serve-sock", e.o.Run+"/api/serve.sock")
 	if err != nil {
 		return err
 	}

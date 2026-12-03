@@ -133,7 +133,7 @@ func Register(ctx context.Context, db *registry.Store, configNodes []config.Node
 	return nodes, nil
 }
 
-func Run(ctx context.Context, nodes []*Worker, engine *lifecycle.Engine) {
+func Run(ctx context.Context, nodes []*Worker, engine *lifecycle.Engine, verificationPending func() bool) {
 	var wg sync.WaitGroup
 	for _, n := range nodes {
 		n.engine = engine
@@ -145,7 +145,7 @@ func Run(ctx context.Context, nodes []*Worker, engine *lifecycle.Engine) {
 			defer ticker.Stop()
 			for {
 				call, cancel := context.WithTimeout(ctx, 12*time.Second)
-				err := n.refresh(call)
+				err := n.refresh(call, verificationPending != nil && verificationPending())
 				cancel()
 				if err != nil && ctx.Err() == nil {
 					// Stop new admission immediately. Last confirmed machine power
@@ -172,7 +172,7 @@ func Run(ctx context.Context, nodes []*Worker, engine *lifecycle.Engine) {
 	wg.Wait()
 }
 
-func (n *Worker) refresh(ctx context.Context) error {
+func (n *Worker) refresh(ctx context.Context, observeOnly bool) error {
 	n.reached = false
 	hello, err := n.Client.Handshake(ctx)
 	if err != nil {
@@ -197,7 +197,7 @@ func (n *Worker) refresh(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if mode.Mode == "cordoned" || mode.Mode == "draining" {
+	if !observeOnly && (mode.Mode == "cordoned" || mode.Mode == "draining") {
 		if _, err = n.syncGate(ctx, mode.Mode, true); err != nil {
 			return err
 		}
@@ -313,6 +313,11 @@ func (n *Worker) refresh(ctx context.Context) error {
 				return err
 			}
 		}
+	}
+	// An upgrade health check needs a fresh inventory sample. Defer changes to
+	// remote gates, packet rules and workloads until the release is committed.
+	if observeOnly {
+		return nil
 	}
 	return n.maintenance(ctx, s)
 }

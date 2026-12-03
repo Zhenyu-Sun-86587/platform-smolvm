@@ -360,6 +360,8 @@ def cmd_wait_worker(args: argparse.Namespace) -> None:
             if state == "ready":
                 caps = serve_get_json(serve_sock, "/capabilities")
                 if caps.get("runtime_instance_id") and caps.get("bundle_digest"):
+                    # Serve registers its digest lazily on the first scoped lookup.
+                    serve_get_json(serve_sock, "/machines/deploy-readiness/binding")
                     print(json.dumps({
                         "serve_id": caps["runtime_instance_id"],
                         "bundle_digest": caps["bundle_digest"],
