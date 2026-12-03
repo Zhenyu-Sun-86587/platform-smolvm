@@ -251,6 +251,21 @@ struct CLI {
         try run(args, at: origin, timeout: 200)
     }
 
+    func removeMachine(_ machine: Machine, at origin: URL) throws {
+        guard machine.revision > 0 else {
+            throw CLIError(message: "Refresh to get the machine’s revision before removing it.")
+        }
+        var target = machine
+        if machine.powerState != "stopped" {
+            try changeMachine(machine, command: ["machines", "stop"], name: nil, at: origin)
+            target = try read(["machines", "get", "--", machine.machineId], at: origin)
+        }
+        guard target.machineId == machine.machineId, target.powerState == "stopped", target.revision > 0 else {
+            throw CLIError(message: "Couldn’t verify the stopped machine and its revision. Refresh before removing it.")
+        }
+        try changeMachine(target, command: ["machines", "delete", "--yes"], name: nil, at: origin)
+    }
+
     func createMachine(named name: String, template: Template, size: MachineSize, at origin: URL) throws {
         var command = ["--strict-result", "machines", "create", "--template", template.templateId] + size.arguments
         if let mode = template.spec?.bootMode, ["oci", "system"].contains(mode) {
