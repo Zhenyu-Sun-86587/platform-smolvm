@@ -52,3 +52,17 @@ func TestFlags(t *testing.T) {
 		t.Fatal("invalid env")
 	}
 }
+func TestUninstallPurgeDefault(t *testing.T) {
+	o, _, e := parse([]string{"uninstall"}, io.Discard)
+	if e != nil || !o.Purge {
+		t.Fatalf("uninstall should purge data by default: purge=%v err=%v", o.Purge, e)
+	}
+	o, _, e = parse([]string{"uninstall", "--keep-data"}, io.Discard)
+	if e != nil || o.Purge {
+		t.Fatalf("--keep-data should preserve data: purge=%v err=%v", o.Purge, e)
+	}
+	o, _, e = parse([]string{"uninstall", "--keep-data", "--purge"}, io.Discard)
+	if e != nil || !o.Purge {
+		t.Fatalf("--purge should enable purge: purge=%v err=%v", o.Purge, e)
+	}
+}

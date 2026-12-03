@@ -119,7 +119,8 @@ func parse(args []string, w io.Writer) (deployops.Options, bool, error) {
 	fs.BoolVar(&o.Promote, "promote", false, "Promote a verified running PMD kernel")
 	fs.BoolVar(&o.Verify, "verify", false, "Check the current boot and fallback")
 	sw(&o.Purge, "keep-data", false, "Keep VM data and configuration on uninstall")
-	sw(&o.Purge, "purge-data", true, "Remove VM data and configuration on uninstall")
+	sw(&o.Purge, "purge-data", true, "Remove VM data and configuration on uninstall (default)")
+	sw(&o.Purge, "purge", true, "Alias for --purge-data")
 	if e := fs.Parse(args); e != nil {
 		return o, false, e
 	}

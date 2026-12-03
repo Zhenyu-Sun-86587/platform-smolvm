@@ -156,7 +156,7 @@ func (s *screen) dashboard() {
 	s.box(t("Live deployment", "部署状态"), t("LIVE", "实时"), rows)
 	s.section(t("Operations", "运维操作"))
 	s.rows = append(s.rows, "")
-	details := []string{t("Stage binaries and verify service health", "更新程序与内嵌控制台，保留运行数据"), t("Connect workers via SSH or an mTLS bundle", "通过 SSH 或 mTLS 配对包接入算力节点"), s.kernelStatus(), t("Inspect KVM, networking, storage and policy", "检查虚拟化、网络、存储及内存策略"), t("Remove services and choose what data to keep", "移除服务，可选择保留或删除持久化数据")}
+	details := []string{t("Stage binaries and verify service health", "更新程序与内嵌控制台，保留运行数据"), t("Connect workers via SSH or an mTLS bundle", "通过 SSH 或 mTLS 配对包接入算力节点"), s.kernelStatus(), t("Inspect KVM, networking, storage and policy", "检查虚拟化、网络、存储及内存策略"), t("Remove services and purge data by default (toggle to keep)", "移除服务并默认清理数据（可切换保留）")}
 	for i, a := range actions {
 		if i == s.Cursor {
 			s.focus = len(s.rows)

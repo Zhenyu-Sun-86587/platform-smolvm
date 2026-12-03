@@ -20,7 +20,7 @@ const (
 	All         = "all-in-one"
 	Control     = "control-plane"
 	Worker      = "worker-node"
-	DefaultTag  = "v2026.12.03-boxd-tui-r5"
+	DefaultTag  = "v2026.12.03-boxd-tui-r6"
 	DefaultRepo = "Zhenyu-Sun-86587/platform-smolvm"
 )
 
@@ -44,7 +44,7 @@ func Defaults() Options {
 		}
 	}
 	return Options{Lang: lang, Install: "/opt/deepfork-smolvm", Etc: "/etc/deepfork-smolvm", Data: "/var/lib/deepfork-smolvm", Run: "/run/deepfork-smolvm", Tag: DefaultTag, Repo: DefaultRepo,
-		Listen: "0.0.0.0:8443", User: "owner", Warm: true, WarmCPU: 2, WarmMem: 2048, CPU: 16, Mem: 16, Storage: 16, WorkerID: "worker-b"}
+		Listen: "0.0.0.0:8443", User: "owner", Warm: true, Purge: true, WarmCPU: 2, WarmMem: 2048, CPU: 16, Mem: 16, Storage: 16, WorkerID: "worker-b"}
 }
 
 func T(lang, en, zh string) string {
