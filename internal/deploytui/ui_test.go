@@ -3,6 +3,7 @@ package deploytui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"sandbox-platform/internal/deployops"
 )
@@ -133,5 +134,99 @@ func TestExpandedSettingsFit100x32(t *testing.T) {
 		if header < 0 || bottom <= header || review <= bottom || footer <= review || footer >= 32 {
 			t.Fatalf("%s: incomplete expanded form\n%s", lang, strings.Join(lines, "\n"))
 		}
+	}
+}
+
+func TestKernelShortcutsAndProgressAt100x32(t *testing.T) {
+	for _, lang := range []string{"en", "zh"} {
+		o := deployops.Defaults()
+		o.Lang = lang
+		m := New(o, capable())
+		check := func(wants ...string) {
+			t.Helper()
+			frame := m.Render(100, 32, Palette{256})
+			lines := strings.Split(frame, "\r\n")
+			if len(lines) > 32 {
+				t.Fatal("overflow", m.View)
+			}
+			for _, l := range lines {
+				if Width(l) > 100 {
+					t.Fatalf("overflow in %s: %s", m.View, l)
+				}
+			}
+			frame = ansi.ReplaceAllString(frame, "")
+			for _, want := range wants {
+				if !strings.Contains(frame, want) {
+					t.Fatalf("%s missing %q\n%s", m.View, want, frame)
+				}
+			}
+		}
+		check("Kernel CoW", "6.18.65", "Worker Node")
+		m.Key("K")
+		if m.View != kernelView {
+			t.Fatal(m.View)
+		}
+		check(m.t("Auto-download", "自动下载"))
+		m.Key("enter")
+		check("GitHub Release")
+		m.Key("enter") // Both optional fields are blank; review is already focused.
+		if m.View != reviewView || !m.Plan.Options.Apply || m.Plan.Options.Deb != "" {
+			t.Fatal(m.View, m.Notice)
+		}
+		m = New(o, capable())
+		m.Key("enter")
+		m.Key("enter")
+		if result := m.Key("enter"); result != "run" {
+			t.Fatal(result, m.Notice)
+		}
+		m.Events[0] = deployops.Event{Done: true}
+		m.Events[1] = deployops.Event{Index: 1, Progress: deployops.Progress{Phase: "Downloading package", Bytes: 378 << 20, Total: 899 << 20, BytesPerSecond: 2.4 * (1 << 20)}}
+		check("1/6", "Downloading package", "████████░░░░░░░░░░░░", "42% · 378 / 899 MiB · 2.4 MiB/s · ETA 03:38")
+		m.View = doneView
+		m.H.Role = deployops.All
+		check(m.t("Press K", "按 K"), "6.18.65", m.t("Web console", "Web 控制台"))
+		m.Key("k")
+		if m.View != kernelView || m.Cursor != 0 {
+			t.Fatal(m.View, m.Cursor)
+		}
+		m.Key("esc")
+		check("(kernel)", m.t("stock kernel → upgrade", "原生内核 → 可升级"))
+		m.H.ABI, m.H.Features, m.H.Kernel = "abi_id=smolvm_cow_v1\nsyscall_nr=500", "pmd_2mb=1", "6.18.65-smolvm-cow-pmd-ksm"
+		check(m.t("PMD CoW ready", "PMD CoW 已就绪"))
+		m.View = doneView
+		m.Key("k")
+		if m.View != doneView {
+			t.Fatal("shortcut offered on PMD kernel")
+		}
+		m = New(o, deployops.Host{})
+		m.Key("k")
+		if m.View != roleView {
+			t.Fatal("shortcut offered without KVM")
+		}
+	}
+}
+
+func TestPlainProgressMilestones(t *testing.T) {
+	start := time.Now()
+	var out strings.Builder
+	var log progressLog
+	p := deployops.Progress{Phase: "Download", Total: 1000, BytesPerSecond: 50}
+	for n := range 1001 {
+		p.Bytes = int64(n)
+		p.Complete = n == 1000
+		log.write(&out, p, start.Add(time.Duration(n)*time.Millisecond))
+	}
+	if lines := strings.Count(out.String(), "\n"); lines != 11 {
+		t.Fatalf("%d lines: %s", lines, out.String())
+	}
+	out.Reset()
+	p = deployops.Progress{Phase: "Chunked", Total: -1, BytesPerSecond: 12}
+	for n := range 8 {
+		p.Bytes = int64(n) * 12
+		p.Complete = n == 7
+		log.write(&out, p, start.Add(time.Duration(n)*time.Second))
+	}
+	if lines := strings.Count(out.String(), "\n"); lines != 3 || strings.ContainsAny(out.String(), "%\r\x1b") || !strings.Contains(out.String(), "84 B") || strings.Contains(out.String(), "ETA") {
+		t.Fatal(out.String())
 	}
 }

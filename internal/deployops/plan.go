@@ -22,10 +22,11 @@ type Plan struct {
 	Steps   []Step
 }
 type Event struct {
-	Index   int
-	Done    bool
-	Elapsed time.Duration
-	Err     error
+	Progress Progress
+	Index    int
+	Done     bool
+	Elapsed  time.Duration
+	Err      error
 }
 type Result struct {
 	Password, Output string
@@ -104,6 +105,10 @@ func BuildPlan(o Options, h Host) (Plan, error) {
 			detail = t("Verify the running PMD ABI and promote the tested kernel", "校验运行中的 PMD ABI 后设为默认内核")
 		} else if o.Verify {
 			detail = t("Verify running kernel, ABI, boot files and GRUB fallback", "校验当前内核、ABI、启动文件与 GRUB 回退项")
+		} else if o.Deb != "" {
+			detail += "\n" + o.Deb
+		} else {
+			detail += "\n" + kernelAsset + "\n" + o.Repo + " @ " + o.Tag + " · SHA-256"
 		}
 		add("Kernel acceleration · 6.18.65", "内核加速 · 6.18.65", detail, "Check --stock-release, --deb and console access. Reboot manually.", (*engine).kernel)
 	case role == "uninstall":
@@ -131,7 +136,7 @@ func (p Plan) ReadOnly() bool {
 }
 func (p Plan) Execute(ctx context.Context, send func(Event)) (result Result, err error) {
 	o := p.Options
-	e := engine{ctx: ctx, o: o, h: p.Host}
+	e := engine{ctx: ctx, client: releaseClient, o: o, h: p.Host}
 	if !p.ReadOnly() {
 		if os.Geteuid() != 0 {
 			return result, errors.New(T(o.Lang, "use sudo to apply this plan, or add --dry-run", "使用 sudo 执行，或添加 --dry-run 预览"))
@@ -172,6 +177,7 @@ func (p Plan) Execute(ctx context.Context, send func(Event)) (result Result, err
 			return result, err
 		}
 		start := time.Now()
+		e.progress = func(p Progress) { send(Event{Index: i, Elapsed: time.Since(start), Progress: p}) }
 		send(Event{Index: i})
 		if !p.ReadOnly() || o.Command == "kernel" {
 			err = s.action(&e)

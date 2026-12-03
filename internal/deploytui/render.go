@@ -124,6 +124,19 @@ func (s *screen) pills(role string, preview bool) string {
 	}
 	return strings.Join(parts, "   ")
 }
+func (s *screen) kernelStatus() string {
+	switch s.H.Mode() {
+	case "CoW 2MB PMD":
+		return s.t("Current: ", "当前：") + s.H.Kernel + s.t(" · PMD CoW ready", " · PMD CoW 已就绪")
+	case "Stock":
+		if !s.H.KVM {
+			return s.t("Stock kernel · KVM unavailable", "原生内核 · KVM 不可用")
+		}
+		return s.t("Current: stock kernel → upgrade to 6.18.65 PMD CoW", "当前：原生内核 → 可升级 6.18.65 PMD CoW")
+	default:
+		return s.t("Current: CoW v1 → upgrade to 6.18.65 PMD CoW", "当前：CoW v1 → 可升级 6.18.65 PMD CoW")
+	}
+}
 func (s *screen) dashboard() {
 	h := s.H
 	t := s.t
@@ -143,12 +156,16 @@ func (s *screen) dashboard() {
 	s.box(t("Live deployment", "部署状态"), t("LIVE", "实时"), rows)
 	s.section(t("Operations", "运维操作"))
 	s.rows = append(s.rows, "")
-	details := []string{t("Stage binaries and verify service health", "更新程序与内嵌控制台，保留运行数据"), t("Connect workers via SSH or an mTLS bundle", "通过 SSH 或 mTLS 配对包接入算力节点"), t("6.18.65 · PMD CoW + KSM · one-shot test boot", "6.18.65 · PMD CoW + KSM · 单次试启动"), t("Inspect KVM, networking, storage and policy", "检查虚拟化、网络、存储及内存策略"), t("Remove services and choose what data to keep", "移除服务，可选择保留或删除持久化数据")}
+	details := []string{t("Stage binaries and verify service health", "更新程序与内嵌控制台，保留运行数据"), t("Connect workers via SSH or an mTLS bundle", "通过 SSH 或 mTLS 配对包接入算力节点"), s.kernelStatus(), t("Inspect KVM, networking, storage and policy", "检查虚拟化、网络、存储及内存策略"), t("Remove services and choose what data to keep", "移除服务，可选择保留或删除持久化数据")}
 	for i, a := range actions {
 		if i == s.Cursor {
 			s.focus = len(s.rows)
 		}
-		s.rows = append(s.rows, s.option(i, s.actionName(a), details[i], "")...)
+		label := s.actionName(a)
+		if a == "kernel" {
+			label += " (kernel)"
+		}
+		s.rows = append(s.rows, s.option(i, label, details[i], "")...)
 	}
 }
 func (s *screen) formBody() {
@@ -171,7 +188,10 @@ func (s *screen) formBody() {
 	case "upgrade":
 		desc = t("The existing database, certificates and settings stay in place.", "升级保留现有数据库、证书与配置。")
 	case "kernel":
-		desc = s.H.Kernel + "  →  6.18.65 PMD CoW + KSM"
+		desc = s.H.Kernel + "  ·  " + s.H.Mode()
+		if !s.O.Verify && !s.O.Promote && !s.O.Rollback {
+			desc = t("Leave .deb blank to download the verified GitHub Release package.", "本地 .deb 留空时自动从 GitHub Release 下载并校验内核包。")
+		}
 	default:
 		desc = t("Pair the controller and worker using their installation credentials.", "使用安装凭据完成控制面与算力节点配对。")
 	}
@@ -286,7 +306,7 @@ func (s *screen) menuBody() {
 		title = s.actionName("kernel")
 		tag = "6.18.65"
 		lead = s.H.Kernel + " · " + s.H.Mode()
-		items = []string{t("Install and test boot once", "并行安装并单次试启动"), t("Verify current boot", "验证当前启动"), t("Promote tested kernel", "将已验证内核设为默认"), t("Roll back to stock", "回退至原内核")}
+		items = []string{t("Auto-download and install 6.18.65 PMD CoW for one test boot", "自动下载并并行安装 6.18.65 PMD CoW 内核（单次试启动）"), t("Verify current boot", "验证当前启动"), t("Promote tested kernel", "将已验证内核设为默认"), t("Roll back to stock", "回退至原内核")}
 		hints = []string{"grub-reboot · " + t("persistent stock fallback", "保留原内核默认回退项"), "Kernel ABI · PMD · GRUB", t("Requires a verified running canary", "需要验证正在运行的试用内核"), t("Restore the verified stock boot entry", "恢复已验证的原内核启动项")}
 	}
 	s.box(title, tag, []string{s.bright(lead)})
@@ -330,6 +350,38 @@ func duration(d time.Duration) string {
 	}
 	return d.Round(100 * time.Millisecond).String()
 }
+func (s *screen) overallProgress() string {
+	complete := 0
+	for _, ev := range s.Events {
+		if ev.Done && ev.Err == nil {
+			complete++
+		}
+	}
+	total := len(s.Plan.Steps)
+	return fmt.Sprintf("%s  [%s]  %d/%d", s.t("Progress", "进度"), s.accent(progressBar(complete, total, 14)), complete, total)
+}
+
+func (s *screen) transferRows(p deployops.Progress) []string {
+	rows := []string{"   " + s.bright(clean(p.Phase))}
+	metrics := transferStats(p)
+	if metrics == "" {
+		return rows
+	}
+	width := max(1, s.w-9)
+	if p.Total > 0 {
+		barWidth := min(20, width-2-Width(metrics))
+		if barWidth >= 4 {
+			return append(rows, "   "+s.accent(progressBar(percent(p), 100, barWidth))+"  "+metrics)
+		}
+		pct, rest, _ := strings.Cut(metrics, " · ")
+		rows = append(rows, "   "+s.accent(progressBar(percent(p), 100, min(16, max(1, width-6))))+"  "+pct)
+		metrics = rest
+	}
+	for _, line := range wrap(metrics, width) {
+		rows = append(rows, "   "+line)
+	}
+	return rows
+}
 func (s *screen) progressBody() {
 	t := s.t
 	o := s.Plan.Options
@@ -353,6 +405,12 @@ func (s *screen) progressBody() {
 			}
 		}
 		rows = append(rows, spread(mark+"  "+step.Title, elapsed, s.w-6))
+		if i < len(s.Events) && s.Events[i].Index >= 0 && !s.Events[i].Done {
+			if p := s.Events[i].Progress; p.Phase != "" {
+				rows = append(rows, s.transferRows(p)...)
+			}
+			s.focus = len(rows) // Account for the card's top border.
+		}
 	}
 	s.box(t("Step progress", "执行进度"), s.actionName(o.Command), rows)
 	if s.View != doneView {
@@ -385,9 +443,6 @@ func (s *screen) progressBody() {
 			state = t("Planned services", "计划服务")
 		}
 		rows = append(rows, s.dim(state)+"   "+s.pills(o.Command, o.Dry), "", s.accent("→ ")+s.bright("sudo deepfork-deploy pair")+"  "+s.dim(t("Add a worker", "多节点扩展")))
-		if s.H.KVM && s.H.Mode() != "CoW 2MB PMD" {
-			rows = append(rows, s.warn("→ ")+s.bright("sudo deepfork-deploy kernel")+"  "+s.dim(t("Try PMD CoW + KSM", "可选 PMD CoW + KSM")))
-		}
 	} else {
 		for _, line := range strings.Split(s.Result.Output, "\n") {
 			if line != "" {
@@ -490,6 +545,7 @@ func (m *Model) Render(cols, height int, p Palette) string {
 	case pairView, kernelView:
 		s.menuBody()
 	case runView, doneView:
+		top = append(top, s.overallProgress())
 		s.progressBody()
 	case doctorView:
 		s.doctorBody()
@@ -503,6 +559,13 @@ func (m *Model) Render(cols, height int, p Palette) string {
 		footer = t("Ctrl+C Cancel operation", "Ctrl+C 取消操作")
 	}
 	bottom := []string{s.p.paint(line, strings.Repeat("─", w), false), s.dim(footer)}
+	if m.kernelShortcut() {
+		action := t("K  Kernel acceleration (Kernel CoW · 6.18.65)", "K  内核加速（Kernel CoW · 6.18.65）")
+		if m.View == doneView {
+			action = t("Press K to install Kernel CoW 6.18.65", "按 K 立即进入 Kernel CoW 6.18.65 内核加速向导")
+		}
+		bottom = append([]string{s.accent(action)}, bottom...)
+	}
 	if m.Notice != "" {
 		bottom = append([]string{s.warn(clean(m.Notice))}, bottom...)
 	}

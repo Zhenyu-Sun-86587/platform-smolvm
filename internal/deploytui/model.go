@@ -75,7 +75,12 @@ func New(o deployops.Options, h deployops.Host) *Model {
 	return m
 }
 func (m *Model) t(en, zh string) string { return deployops.T(m.O.Lang, en, zh) }
+func (m *Model) kernelShortcut() bool {
+	return m.H.KVM && m.H.Mode() == "Stock" && (m.View == roleView ||
+		m.View == doneView && m.Err == nil && deployops.IsRole(m.Plan.Options.Command))
+}
 func (m *Model) role() {
+	m.O.Command = ""
 	m.View = roleView
 	m.Cursor = 0
 	if m.H.Recommend() == deployops.Control {
@@ -353,6 +358,11 @@ func (m *Model) Key(key string) string {
 		}
 		return ""
 	}
+	if (key == "k" || key == "K") && m.kernelShortcut() {
+		m.Cursor, m.Scroll = 0, 0
+		m.View, m.Notice = kernelView, ""
+		return ""
+	}
 	if key != "enter" && key != " " {
 		return ""
 	}
@@ -409,6 +419,9 @@ func (m *Model) Key(key string) string {
 		m.O.Verify = m.Cursor == 1
 		m.O.Promote = m.Cursor == 2
 		m.O.Rollback = m.Cursor == 3
+		if m.Cursor != 0 {
+			m.O.Deb = ""
+		}
 		m.O.Apply = !m.O.Verify && !m.O.Dry
 		m.openForm("kernel")
 	case reviewView:

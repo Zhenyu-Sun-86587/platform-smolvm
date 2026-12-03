@@ -53,5 +53,10 @@ tar -C "$STAGE" -czf "$OUT_DIR/$ASSET" "$TOP"
 install -m 0755 "$STAGE/$TOP/deepfork-deploy" "$OUT_DIR/deepfork-deploy-linux-amd64"
 (cd "$OUT_DIR" && sha256sum deepfork-deploy-linux-amd64 >deepfork-deploy-linux-amd64.sha256)
 (cd "$OUT_DIR" && sha256sum "$ASSET" > "${ASSET}.sha256")
+kernel=linux-image-6.18.65-smolvm-cow-pmd-ksm-amd64.deb
+if [[ -f "$ARTIFACTS_DIR/kernel/$kernel" ]]; then
+    install -m 0644 "$ARTIFACTS_DIR/kernel/$kernel" "$OUT_DIR/$kernel"
+    (cd "$OUT_DIR" && sha256sum "$kernel" >"$kernel.sha256")
+fi
 ls -lh "$OUT_DIR/$ASSET" "$OUT_DIR/${ASSET}.sha256"
 cat "$OUT_DIR/${ASSET}.sha256"

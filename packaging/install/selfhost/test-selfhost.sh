@@ -6,7 +6,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
 mkdir bin
 # Catch accidental mutations even when the test is run as root.
-for cmd in dpkg update-grub grub-reboot grub-set-default reboot shutdown sudo; do
+for cmd in dpkg update-initramfs update-grub grub-reboot grub-set-default reboot shutdown sudo; do
     cat >"bin/$cmd" <<'STUB'
 #!/bin/sh
 echo "$0" >>"$MUTATION_LOG"
@@ -21,7 +21,8 @@ wizard=$scripts/kernel-cow-wizard.sh
 cmp default explicit
 grep -q 'Native Fork' default
 grep -q 'Kernel CoW Fork' default
-grep -q 'dpkg -i\|Canary GRUB: gnulinux-' default
+grep -q 'Booting 6.18.65-smolvm-cow-pmd-ksm' default
+if [[ ! -s /boot/vmlinuz-6.18.65-smolvm-cow-pmd-ksm ]]; then grep -q 'dpkg -i' default; fi
 grep -q 'grub-reboot' default
 "$wizard" --rollback --dry-run >rollback
 ! grep -q 'dpkg -i' rollback || exit 1
@@ -43,6 +44,22 @@ DEB
 dpkg-deb --build image kernel.deb >/dev/null
 "$wizard" --deb kernel.deb --dry-run >with-deb
 grep -q 'Verified package metadata' with-deb
+grep -q 'Booting 6.18.65-smolvm-cow-canary' with-deb
+release=6.18.65-smolvm-cow-pmd-ksm
+kernel_asset=linux-image-$release-amd64.deb
+cp kernel.deb "$kernel_asset"
+if "$wizard" --deb "$kernel_asset" --dry-run >/dev/null 2>&1; then exit 1; fi
+rm "$kernel_asset"
+mkdir -p image/boot art/kernel
+printf 'test kernel' >"image/boot/vmlinuz-$release"
+for pkg in "linux-image-$release" "linux-image-unsigned-$release" smolvm-worker-kernel-canary; do
+    sed -i "s/^Package:.*/Package: $pkg/" image/DEBIAN/control
+    dpkg-deb --build image "art/kernel/$kernel_asset" >/dev/null
+    "$wizard" --deb "art/kernel/$kernel_asset" --dry-run >with-deb
+    grep -Fq "Verified package metadata: $pkg amd64" with-deb
+    grep -Fq "Booting $release" with-deb
+done
+[[ $(ARTIFACTS_DIR="$tmp/art" "$wizard" --find-deb) == "$tmp/art/kernel/$kernel_asset" ]]
 sed -i 's/Architecture: amd64/Architecture: all/' image/DEBIAN/control
 dpkg-deb --build image wrong.deb >/dev/null
 if "$wizard" --dry-run --deb wrong.deb >/dev/null 2>&1; then exit 1; fi
@@ -159,6 +176,8 @@ for name in platformd sandbox-node; do cp "$DEEPFORK_DEPLOY_BIN" "$tmp/art/$name
 install -m755 "$DEEPFORK_DEPLOY_BIN" "$tmp/art/deepfork-deploy"
 printf 'disk fixture' >"$tmp/art/guest/system-debian.ext4"
 "$scripts/pack-selfhost-release.sh" --tag vtest --artifacts-dir "$tmp/art" --out-dir "$tmp/release" >pack-log
+cmp "$tmp/art/kernel/$kernel_asset" "$tmp/release/$kernel_asset"
+test -s "$tmp/release/$kernel_asset.sha256"
 (cd "$tmp/release" && sha256sum -c ./*.sha256)
 tar -xzf "$tmp/release/deepfork-smolvm-vtest-linux-amd64.tar.gz"
 release="$tmp/deepfork-smolvm-vtest-linux-amd64"
@@ -175,12 +194,13 @@ done
 cp "$TEST_RELEASE_DIR/${src##*/}" "$out"
 CURL
 chmod +x "$tmp/bin/curl"
-env -u DEEPFORK_DEPLOY_BIN TEST_RELEASE_DIR="$tmp/release" XDG_CACHE_HOME="$tmp/cache" \
+# Exclude an installed /usr/local/bin/deepfork-deploy to exercise fresh bootstrap.
+env -u DEEPFORK_DEPLOY_BIN PATH="$tmp/bin:$(getconf PATH)" TEST_RELEASE_DIR="$tmp/release" XDG_CACHE_HOME="$tmp/cache" \
     "$tmp/bootstrap/setup.sh" --release-tag vtest --artifacts-dir "$tmp/path with spaces" --dry-run control-plane --yes >downloaded
 grep -Fq "$tmp/path with spaces" downloaded
 if LC_ALL=C grep -q $'\033' downloaded; then exit 1; fi
 printf 'bad checksum\n' >"$tmp/release/deepfork-deploy-linux-amd64.sha256"
-if env -u DEEPFORK_DEPLOY_BIN TEST_RELEASE_DIR="$tmp/release" XDG_CACHE_HOME="$tmp/badcache" \
+if env -u DEEPFORK_DEPLOY_BIN PATH="$tmp/bin:$(getconf PATH)" TEST_RELEASE_DIR="$tmp/release" XDG_CACHE_HOME="$tmp/badcache" \
     "$tmp/bootstrap/setup.sh" --release-tag vtest --help >/dev/null 2>&1; then exit 1; fi
 echo 'PASS standalone binary, release checksums, offline bootstrap and argv forwarding'
 
