@@ -27,6 +27,23 @@ class ActionButton: NSButton {
     @objc private func invoke() { handler(self) }
 }
 
+final class CreateButton: ActionButton {
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: super.intrinsicContentSize.width + 24, height: 26)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let fill = isEnabled ? NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.76 : 1) : NSColor.disabledControlTextColor
+        fill.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        let text = NSAttributedString(string: title, attributes: [
+            .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold), .foregroundColor: NSColor.windowBackgroundColor
+        ])
+        let size = text.size()
+        text.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
+    }
+}
+
 // Composite buttons draw their title with AppKit subviews. Keep the whole surface clickable.
 private class SurfaceButton: ActionButton {
     private var tracking: NSTrackingArea?
@@ -258,7 +275,7 @@ func machineRow(_ machine: Machine, menu: NSMenu, connect: @escaping () -> Void)
 }
 
 final class SizePicker: NSView {
-    private(set) var selection = MachineSize.template
+    private(set) var selection = MachineSize.standard
     private var cards: [(MachineSize, NSButton, NSBox)] = []
 
     init() {
@@ -279,7 +296,7 @@ final class SizePicker: NSView {
         top.distribution = .fillEqually
         bottom.distribution = .fillEqually
         pin(column([top, bottom], spacing: 8), in: self)
-        select(.template)
+        select(.standard)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
@@ -295,23 +312,123 @@ final class SizePicker: NSView {
     }
 }
 
-@MainActor
-func accountAction(_ title: String, action: @escaping () -> Void) -> NSButton {
-    let button = SurfaceButton(title, plain: true) { _ in action() }
-    button.alignment = .left
-    button.font = .systemFont(ofSize: 13.5)
-    button.heightAnchor.constraint(equalToConstant: 24).isActive = true
-    return button
+final class MenuPanel: NSPanel {
+    static let width: CGFloat = 348
+    private weak var anchor: NSStatusBarButton?
+    private var globalMonitor: Any?
+    private var localMonitor: Any?
+    private var trackingMenus = Set<ObjectIdentifier>()
+
+    init() {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 140),
+                   styleMask: [.borderless], backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        level = .floating
+        hidesOnDeactivate = false
+        collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+    }
+
+    override var canBecomeKey: Bool { true }
+
+    func present(at button: NSStatusBarButton?) {
+        anchor = button
+        position(size: frame.size)
+        guard !isVisible else { return }
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(menuBegan(_:)), name: NSMenu.didBeginTrackingNotification, object: nil)
+        center.addObserver(self, selector: #selector(menuEnded(_:)), name: NSMenu.didEndTrackingNotification, object: nil)
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            guard let self, self.trackingMenus.isEmpty else { return }
+            self.dismiss()
+        }
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+            guard let self, self.trackingMenus.isEmpty else { return event }
+            if event.type == .keyDown {
+                if event.keyCode == 53 && event.window === self {
+                    self.dismiss()
+                    return nil
+                }
+            } else if let window = event.window, window !== self.anchor?.window, !self.contains(window) {
+                self.dismiss()
+            }
+            return event
+        }
+        makeKeyAndOrderFront(nil)
+    }
+
+    private func contains(_ window: NSWindow) -> Bool {
+        var current: NSWindow? = window
+        while let child = current {
+            if child === self { return true }
+            current = child.parent
+        }
+        return false
+    }
+
+    func position(size: NSSize) {
+        let buttonRect = anchor.flatMap { $0.window?.convertToScreen($0.convert($0.bounds, to: nil)) }
+        guard let screen = anchor?.window?.screen ?? NSScreen.main else { return }
+        let visible = screen.visibleFrame
+        let centerX = buttonRect?.midX ?? visible.midX
+        let x = min(max(centerX - size.width / 2, visible.minX), visible.maxX - size.width)
+        let top = min(buttonRect?.minY ?? visible.maxY, visible.maxY) - 6
+        let rect = NSRect(x: x.rounded(), y: top - size.height, width: size.width, height: size.height)
+        if frame != rect { setFrame(rect, display: isVisible) }
+    }
+
+    @objc private func menuBegan(_ note: Notification) {
+        if let menu = note.object as? NSMenu { trackingMenus.insert(ObjectIdentifier(menu)) }
+    }
+
+    @objc private func menuEnded(_ note: Notification) {
+        if let menu = note.object as? NSMenu { trackingMenus.remove(ObjectIdentifier(menu)) }
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        // Let AppKit establish the new key window and enter any menu tracking loop.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isVisible, !self.isKeyWindow, self.trackingMenus.isEmpty else { return }
+            if let key = NSApp.keyWindow, self.contains(key) { return }
+            self.dismiss()
+        }
+    }
+
+    func dismiss() {
+        if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
+        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+        globalMonitor = nil
+        localMonitor = nil
+        NotificationCenter.default.removeObserver(self, name: NSMenu.didBeginTrackingNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSMenu.didEndTrackingNotification, object: nil)
+        trackingMenus.removeAll()
+        orderOut(nil)
+    }
 }
 
-final class MenuPopover: NSViewController {
+final class MenuDashboard: NSViewController {
     private var stack: NSStackView?
     private let notice = label("", size: 11.5, color: .secondaryLabelColor)
     private lazy var noticeBar = bar([notice, details], height: 28)
     private lazy var details = ActionButton("Details…", plain: true) { [weak self] _ in self?.noticeAction?() }
     private var noticeAction: (() -> Void)?
 
-    override func loadView() { view = NSView(frame: NSRect(x: 0, y: 0, width: 348, height: 140)) }
+    override func loadView() {
+        let glass = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: MenuPanel.width, height: 140))
+        glass.material = .popover
+        glass.blendingMode = .behindWindow
+        glass.state = .active
+        glass.wantsLayer = true
+        glass.layer?.cornerRadius = 12
+        glass.layer?.masksToBounds = true
+        let surface = box(fill: NSColor.windowBackgroundColor.withAlphaComponent(0.72), radius: 12, border: 1)
+        surface.borderColor = NSColor.separatorColor.withAlphaComponent(0.65)
+        pin(surface, in: glass)
+        view = glass
+    }
 
     func setPage(header: NSView, body: NSView, footer: NSView?) {
         stack?.removeFromSuperview()
@@ -323,14 +440,14 @@ final class MenuPopover: NSViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.widthAnchor.constraint(equalToConstant: 348),
+            stack.widthAnchor.constraint(equalToConstant: MenuPanel.width),
             stack.topAnchor.constraint(equalTo: view.topAnchor),
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor)
         ])
         view.window?.recalculateKeyViewLoop()
     }
 
-    func updateNotice(_ message: String?, isError: Bool, details action: (() -> Void)?, popover: NSPopover) {
+    func updateNotice(_ message: String?, isError: Bool, details action: (() -> Void)?, panel: MenuPanel) {
         noticeAction = action
         notice.stringValue = message ?? ""
         notice.toolTip = message
@@ -344,8 +461,7 @@ final class MenuPopover: NSViewController {
         } else if message == nil {
             noticeBar.removeFromSuperview()
         }
-        let size = NSSize(width: 348, height: ceil(stack.fittingSize.height))
-        if popover.contentSize != size { popover.contentSize = size }
+        panel.position(size: NSSize(width: MenuPanel.width, height: ceil(stack.fittingSize.height)))
     }
 }
 

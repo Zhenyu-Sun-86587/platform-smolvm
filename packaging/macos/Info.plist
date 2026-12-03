@@ -8,6 +8,8 @@
     <string>Sandbox Menu</string>
     <key>CFBundleExecutable</key>
     <string>SandboxMenu</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>org.smolvm.sandbox-menu</string>
     <key>CFBundleInfoDictionaryVersion</key>
