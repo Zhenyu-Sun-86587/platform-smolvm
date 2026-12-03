@@ -72,7 +72,7 @@ func (s *Store) EnsureTemplate(ctx context.Context, t Template) error {
 	})
 }
 
-const templateColumns = `id, name, version, image_digest, COALESCE(guest_release, ''), spec_json, capabilities_json, verified_at, COALESCE(root_disk_bytes,0)`
+const templateColumns = `id, name, version, image_digest, COALESCE(guest_release, ''), spec_json, capabilities_json, verified_at`
 
 func scanTemplate(row scanner) (Template, error) {
 	var t Template
@@ -87,7 +87,7 @@ func scanTemplate(row scanner) (Template, error) {
 }
 
 func readTemplate(ctx context.Context, q queryer, id string) (Template, error) {
-	return scanTemplate(q.QueryRowContext(ctx, "SELECT "+templateColumns+" FROM templates WHERE id = ?", id))
+	return scanTemplate(q.QueryRowContext(ctx, "SELECT "+templateColumns+", COALESCE(root_disk_bytes,0) FROM templates WHERE id = ?", id))
 }
 
 func (s *Store) GetTemplate(ctx context.Context, id string) (Template, error) {
@@ -95,7 +95,13 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (Template, error) {
 }
 
 func (s *Store) ListTemplates(ctx context.Context) ([]Template, error) {
-	return queryRows(ctx, s.reader, "SELECT "+templateColumns+" FROM available_templates ORDER BY name, version", scanTemplate)
+	// A verified import of the same raw image has the same length on every Worker.
+	return queryRows(ctx, s.reader, "SELECT "+templateColumns+`, COALESCE(root_disk_bytes, imported.capacity, 0)
+		FROM available_templates LEFT JOIN (
+			SELECT content_digest, MIN(capacity_bytes) AS capacity FROM artifact_placements
+			GROUP BY content_digest HAVING MIN(capacity_bytes) = MAX(capacity_bytes)
+		) imported ON content_digest = image_digest AND json_extract(spec_json,'$.boot_mode') = 'system'
+		ORDER BY name, version`, scanTemplate)
 }
 
 const machineColumns = `m.id, m.name, m.template_id, m.revision, m.binding_generation,

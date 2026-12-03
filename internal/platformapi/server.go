@@ -797,6 +797,17 @@ func (s *Server) machineRoutes() {
 		if err != nil {
 			return err
 		}
+		for i, tpl := range ts {
+			if tpl.RootDiskBytes != 0 {
+				continue
+			}
+			if boot, err := templates.ReadSpec(tpl); err == nil && boot.BootMode == rt.BootSystem {
+				ts[i].RootDiskBytes, err = s.templateDiskBytes(r.Context(), nil, tpl.ImageDigest, boot.RootGenerationID)
+				if err != nil {
+					return err
+				}
+			}
+		}
 		return list(w, r, ts, func(t registry.Template) string { return t.ID })
 	})
 	s.route("DELETE /v1/templates/{template}", s.archiveTemplate)

@@ -46,7 +46,7 @@ const profile: RuntimeProfile = {
 }
 const fixtureTemplate = {
   template_id: "fixture-linux", name: "Debian", version: 1, guest_release: "Debian",
-  spec: { boot_mode: "system" }, image_digest: "fixture",
+  spec: { boot_mode: "system" }, image_digest: "fixture", root_disk_bytes: 32 * 1024 ** 3,
 }
 const platform = { active_access_holds: 0, wake_waiters: 0, operations_by_state: {} }
 const emptyPaths = new Set([

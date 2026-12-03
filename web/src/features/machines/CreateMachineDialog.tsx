@@ -19,9 +19,17 @@ type Template = {
   id?: string
   name: string
   version: number
+  root_disk_bytes?: number
   spec?: { boot_mode?: BootMode }
 }
-const presetCPUs = [1, 2, 4, 8]
+const presets = [
+  { cpu: 1, memory: 512 },
+  { cpu: 1, memory: 1024 },
+  { cpu: 2, memory: 2048 },
+  { cpu: 4, memory: 4096 },
+  { cpu: 4, memory: 8192 },
+  { cpu: 8, memory: 16384 },
+]
 const encoder = new TextEncoder()
 const positiveInteger = (value: number) => Number.isSafeInteger(value) && value > 0
 const supports = (profile: RuntimeProfile | undefined, key: string) =>
@@ -43,12 +51,11 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const advanced = useAdvancedMode()
   const reference = ["03", "36", "43"].includes(fixtureScene ?? "")
   const preview = reference || fixtureScene === "create-suggesting"
-  const presets = presetCPUs.map(cpu => ({ cpu, memory: cpu * 4096 }))
   const control = useRemote<Control>("control", revision)
   const templates = useCollection<Template>("templates", revision)
   const choices = (templates.items ?? []).flatMap(template => {
     const id = template.template_id ?? template.id
-    return id ? [{ id, name: template.name, version: template.version, system: template.spec?.boot_mode === "system" }] : []
+    return id ? [{ ...template, id, system: template.spec?.boot_mode === "system" }] : []
   })
   const anySystem = choices.some(template => template.system)
   const profiles = useCollection<RuntimeProfile>(anySystem ? "runtime-profiles" : "", revision)
@@ -94,7 +101,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const [labels, setLabels] = useState("")
   const [custom, setCustom] = useState(false)
   const [cpu, setCPU] = useState(2)
-  const [memory, setMemory] = useState(preview ? 8192 : 2048)
+  const [memory, setMemory] = useState(2048)
   const [start, setStart] = useState(true)
   const [idlePolicy, setIdlePolicy] = useState("default")
   const [idleTimeout, setIdleTimeout] = useState(1800)
@@ -104,13 +111,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const [networkMode, setNetworkMode] = useState("")
   const [growth, setGrowth] = useState(false)
   const [coldStart, setColdStart] = useState(false)
-  const [memoryProfileMode, setMemoryProfileMode] = useState<"auto" | "native" | MemoryForkProfile>("auto")
-  const effectiveMemoryProfile: MemoryForkProfile | undefined =
-    memoryProfileMode === "auto"
-      ? (system && !growth && kernelCowSupported ? kernelCowProfile : undefined)
-      : memoryProfileMode === kernelCowProfile
-        ? kernelCowProfile
-        : undefined
+  const [memoryProfileMode, setMemoryProfileMode] = useState<"auto" | MemoryForkProfile>("auto")
   const launchCapability = automatic ? undefined : runtime?.capabilities?.["boot.kernel_cow_ram"]
   const kernelCowBlock = growth && growthSupported
     ? t("Turn off live CPU and RAM growth to use Kernel CoW.", "使用内核写时复制前，请先关闭在线 CPU 和内存扩容。")
@@ -166,7 +167,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
       if (network || mode) body.network = { network_id: network || undefined, mode }
       if (growth && growthSupported) body.live_compute_growth = true
       if (advanced && coldStart && start) body.cold_start = true
-      if (effectiveMemoryProfile) body.memory_fork_profile = effectiveMemoryProfile
+      if (memoryProfileMode !== "auto") body.memory_fork_profile = memoryProfileMode
     } else {
       body.resources = { cpu_count: cpu, memory_mib: memory, storage_gib: storage, overlay_gib: overlay }
       if (idlePolicy !== "default") body.idle_policy = { enabled: idlePolicy === "enabled", timeout_seconds: idleTimeout }
@@ -252,7 +253,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
 
       <fieldset className={styles.sizes} disabled={busy || uncertain}>
         <legend>{t("Size", "规格")}</legend>
-        <div className={styles.sizeOptions}>{presets.map(preset => <button type="button" key={preset.cpu}
+        <div className={styles.sizeOptions}>{presets.map(preset => <button type="button" key={`${preset.cpu}-${preset.memory}`}
           aria-pressed={cpu === preset.cpu && memory === preset.memory} onClick={() => { setCPU(preset.cpu); setMemory(preset.memory) }}>
           <strong>{preset.cpu}</strong> vCPU · <strong>{preset.memory / 1024}</strong> GiB
         </button>)}</div>
@@ -265,6 +266,11 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
         <label className={styles.field}><span>vCPUs</span><input type="number" value={cpu || ""} min={1} disabled={busy || uncertain} onChange={event => setCPU(Number(event.target.value))} /></label>
         <label className={styles.field}><span>{t("Memory (MiB)", "内存（MiB）")}</span><input type="number" value={memory || ""} min={1} disabled={busy || uncertain} onChange={event => setMemory(Number(event.target.value))} /></label>
       </div>}
+
+      {system && <label className={styles.field}>
+        <span>{t("Root disk size", "系统盘大小")}</span>
+        <output>{selected.root_disk_bytes ? `${selected.root_disk_bytes / 1024 ** 3} GiB · ` : ""}{t("Fixed by template", "由模板固定")}</output>
+      </label>}
 
       {preview ? <>
         <label className={styles.checkbox}><input type="checkbox" checked={isolated} disabled={busy || uncertain} onChange={event => setIsolated(event.target.checked)} /> {t("Isolated", "隔离环境")} <CircleHelp size={12} aria-hidden="true" /></label>
@@ -283,12 +289,12 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
               </label>}
               <label className={styles.field}><span>{t("Memory fork engine", "内存派生引擎")}</span>
                 <select aria-label={t("RAM profile", "内存配置")} aria-describedby={kernelCowBlock ? "kernel-cow-launch-reason" : undefined}
-                  value={memoryProfileMode} onChange={event => setMemoryProfileMode(event.target.value as "auto" | "native" | MemoryForkProfile)}>
-                  <option value="auto">{t("Auto (", "自动 (")}{!growth && kernelCowSupported ? "Kernel CoW" : t("Native", "原生")})</option>
+                  value={memoryProfileMode} onChange={event => setMemoryProfileMode(event.target.value as "auto" | MemoryForkProfile)}>
+                  <option value="auto">{t("Auto", "自动")}</option>
                   <option value="native">{t("Native (standard host kernel)", "原生（标准主机内核）")}</option>
                   <option value={kernelCowProfile} disabled={Boolean(kernelCowBlock)}>{memoryForkProfileLabel(kernelCowProfile)}</option>
                 </select>
-                <small id="kernel-cow-launch-reason">{kernelCowBlock ? friendlyText(kernelCowBlock) : t("Automatically uses Kernel CoW on supported Workers for faster live forks.", "在支持的工作节点上自动使用内核写时复制，加快在线派生。")}</small>
+                <small id="kernel-cow-launch-reason">{kernelCowBlock ? friendlyText(kernelCowBlock) : t("Auto uses a matching warm slot when available and prefers Kernel CoW for cold boots on supported Workers.", "自动模式优先使用匹配的预热实例；冷启动时优先在支持的工作节点上使用内核写时复制。")}</small>
               </label>
               {advanced && start && <label className={styles.checkbox}><input type="checkbox" checked={coldStart} onChange={event => setColdStart(event.target.checked)} />
                 <span>{t("Force cold boot", "强制冷启动")}<small>{t("Skip the instant-start warm pool and boot a fresh VM from scratch.", "跳过预热池，从头启动新的虚拟机。")}</small></span>

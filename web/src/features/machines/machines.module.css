@@ -402,6 +402,10 @@
   gap: 8px;
 }
 
+@media (max-width: 319px) {
+  .sizeOptions { grid-template-columns: 1fr; }
+}
+
 .sizeOptions > button {
   min-height: 40px;
   background: transparent;
