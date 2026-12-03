@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 from managed_system_vsock import Platform, wait_for
+from volume_product_kvm import Product
 
 
 def run(args, root, stack):
@@ -40,6 +41,19 @@ def run(args, root, stack):
             print(child.stdout.rstrip(), flush=True)
         child.check_returncode()
         return json.loads(child.stdout.splitlines()[-1])
+
+    if args.suite in ("data-disk", "all"):
+        created = browser("data-disk", platform.serve_id)
+        product = Product(platform)
+        machine = "machines/" + created["machine_id"]
+        execution = product.execution(machine)
+        device, _ = product.disks(execution)[created["volume_id"]]
+        size = int(platform.guest(execution, ["/usr/sbin/blockdev", "--getsize64", device]))
+        assert size == created["capacity_bytes"], (device, size, created)
+        print(f"Guest verified {size} bytes on {device}", flush=True)
+        if args.suite == "data-disk":
+            return
+        product.stop(machine, execution)
 
     created = browser("create", platform.serve_id, network["network_id"])
     machine = created["machine_id"]
@@ -95,7 +109,7 @@ def main():
     parser.add_argument("--chromium-library-dir", type=Path)
     parser.add_argument("--evidence-dir", type=lambda value: Path(value).resolve(strict=True),
                         help="Existing directory for screenshots from the disposable guest")
-    parser.add_argument("--suite", choices=["guest", "desktop", "observe", "all"], default="all",
+    parser.add_argument("--suite", choices=["guest", "desktop", "observe", "data-disk", "all"], default="all",
                         help="The desktop check requires an image with Xvfb and x11vnc installed")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
