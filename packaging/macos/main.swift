@@ -50,9 +50,10 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         let machine: Machine
         let title: String
         let verb: String
-        let detail: String
         var extra: [String] = []
         var enabled = true
+        var shortcut: String?
+        var confirmation: (symbol: String, detail: String)?
     }
 
     let settings: MenuSettings
@@ -511,26 +512,32 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         var shortcuts: [NSButton] = []
         let actions = powerActions(for: machine)
         let canChange = !machine.operationInProgress && inventoryProblem == nil
-        func addItem(_ title: String, symbol: String? = nil, enabled: Bool = true,
+        func addItem(_ title: String, symbol: String? = nil, shortcutTitle: String? = nil, enabled: Bool = true,
                      action: @escaping @MainActor @Sendable () -> Void) {
             menu.addItem(ActionMenuItem(title, enabled: enabled, action: action))
             if let symbol {
-                let button = iconButton(symbol, title) { _ in action() }
+                let button = iconButton(symbol, shortcutTitle ?? title) { _ in action() }
                 button.contentTintColor = .labelColor
                 button.isEnabled = enabled
                 shortcuts.append(button)
             }
         }
-        func addAction(_ title: String, enabled: Bool = true, action: @escaping @MainActor @Sendable (SandboxMenu) -> Void) {
-            addItem(title, enabled: enabled && canChange) { [weak self] in
+        func addAction(_ title: String, symbol: String? = nil, enabled: Bool = true,
+                       action: @escaping @MainActor @Sendable (SandboxMenu) -> Void) {
+            addItem(title, symbol: symbol, shortcutTitle: "\(title) · \(machine.name)",
+                    enabled: enabled && canChange) { [weak self] in
                 guard let self, self.busy == nil, self.profile?.origin == origin else { return }
                 action(self)
             }
         }
-        func addConfirmation(_ action: MachineAction, symbol: String) {
-            addAction(action.title, enabled: action.enabled) { menu in
-                menu.confirm(Confirmation(title: "\(action.title) \(machine.name)?", detail: action.detail,
-                                          symbol: symbol, buttonTitle: action.title) { [weak menu] in
+        func addMachineAction(_ action: MachineAction) {
+            addAction(action.title, symbol: action.shortcut, enabled: action.enabled) { menu in
+                guard let prompt = action.confirmation else {
+                    menu.runMachineAction(action, at: origin)
+                    return
+                }
+                menu.confirm(Confirmation(title: "\(action.title) \(machine.name)?", detail: prompt.detail,
+                                          symbol: prompt.symbol, buttonTitle: action.title) { [weak menu] in
                     menu?.runMachineAction(action, at: origin)
                 })
             }
@@ -548,33 +555,28 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
                 self?.open(website, title: "Couldn’t Open Web App")
             }
         }
-        addItem("Open in console", symbol: running && website == nil ? "safari" : nil) { [weak self] in
-            var target = URLComponents(url: origin, resolvingAgainstBaseURL: false)
-            target?.path = "/"
-            target?.fragment = "/machines/" + machine.machineId
-            if let url = target?.url { self?.open(url, title: "Couldn’t Open Console") }
+        if machine.hasDesktop {
+            let desktop = machine.desktopURL(at: origin)
+            addItem("Open desktop", enabled: running && desktop != nil) { [weak self] in
+                if let desktop { self?.open(desktop, title: "Couldn’t Open Desktop") }
+            }
+        }
+        let console = machine.consoleURL(at: origin)
+        addItem("Open in console", symbol: running && website == nil ? "safari" : nil,
+                enabled: console != nil) { [weak self] in
+            if let console { self?.open(console, title: "Couldn’t Open Console") }
         }
         menu.addItem(.separator())
-        if let website { addItem("Copy URL") { Self.copyToClipboard(website.absoluteString) } }
+        if let url = website ?? console { addItem("Copy URL") { Self.copyToClipboard(url.absoluteString) } }
         addItem("Copy connect command") { Self.copyToClipboard(machine.connectCommand) }
         menu.addItem(.separator())
         addAction("Fork machine…", enabled: machine.canFork) { $0.show(.fork(machine, origin)) }
         addAction("Save snapshot…", enabled: machine.canSaveSnapshot) { $0.show(.snapshot(machine, origin)) }
         menu.addItem(.separator())
-        for action in actions {
-            addConfirmation(action, symbol: "power")
-            if action.verb == "cold-start" || action.verb == "wake-full" {
-                let play = iconButton("play.fill", "\(action.title) · \(machine.name)") { [weak self] _ in
-                    self?.runMachineAction(action, at: origin)
-                }
-                play.contentTintColor = .labelColor
-                play.isEnabled = action.enabled && canChange
-                shortcuts.append(play)
-            }
-        }
+        for action in actions { addMachineAction(action) }
         let detail = "Permanently deletes \(machine.name) and its disk. This cannot be undone. Any snapshots you captured from it are kept."
-        addConfirmation(MachineAction(machine: machine, title: "Remove", verb: "delete", detail: detail,
-                                      enabled: machine.revision > 0), symbol: "trash")
+        addMachineAction(MachineAction(machine: machine, title: "Remove", verb: "delete", enabled: machine.revision > 0,
+                                       confirmation: ("trash", detail)))
         return MachineRow(machine, shortcuts: shortcuts) { [weak self] button in
             self?.showMachineMenu(menu, from: button)
         }
@@ -596,24 +598,24 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
 
     private func powerActions(for machine: Machine) -> [MachineAction] {
         let stop = MachineAction(machine: machine, title: "Stop", verb: "stop",
-                               detail: "The workspace will shut down and in-memory work may be lost.")
-        let hibernate = MachineAction(machine: machine, title: "Hibernate", verb: "hibernate",
-                                    detail: "Save execution state and release the running VM.",
-                                    enabled: machine.supports("state.hibernate"))
+                                 confirmation: ("power", "The workspace will shut down and in-memory work may be lost."))
         switch machine.powerState {
         case "running":
-            return [MachineAction(machine: machine, title: "Standby", verb: "standby",
-                                detail: "Pause the workspace and keep its live state on the host.",
-                                enabled: machine.supports("lifecycle.standby")), hibernate, stop]
-        case "standby":
-            return [MachineAction(machine: machine, title: "Wake", verb: "wake-full",
-                                detail: "Resume the workspace from standby.", extra: ["--from", "standby"],
-                                enabled: machine.supports("lifecycle.standby_wake")), stop]
-        case "hibernated":
-            return [MachineAction(machine: machine, title: "Wake", verb: "wake-full",
-                                detail: "Restore the workspace from its hibernated state.", extra: ["--from", "hibernated"]), stop]
+            let pause = MachineAction(machine: machine, title: "Pause", verb: "standby",
+                                      enabled: machine.supports("lifecycle.standby"))
+            let hibernate = MachineAction(machine: machine, title: "Hibernate", verb: "hibernate",
+                                          enabled: machine.supports("state.hibernate"))
+            let rebootDetail = "The machine will stop and start again. Unsaved in-memory work may be lost."
+            let reboot = MachineAction(machine: machine, title: "Reboot", verb: "reboot",
+                                       confirmation: ("arrow.clockwise", rebootDetail))
+            return [pause, hibernate, stop, reboot]
+        case "standby", "hibernated":
+            let wake = MachineAction(machine: machine, title: "Wake", verb: "wake-full", extra: ["--from", machine.powerState],
+                                     enabled: machine.powerState == "hibernated" || machine.supports("lifecycle.standby_wake"),
+                                     shortcut: "play.fill")
+            return [wake, stop]
         case "stopped":
-            return [MachineAction(machine: machine, title: "Start Machine", verb: "cold-start", detail: "Start the workspace.")]
+            return [MachineAction(machine: machine, title: "Start Machine", verb: "cold-start", shortcut: "play.fill")]
         default:
             return []
         }
@@ -728,10 +730,10 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
     private func runMachineAction(_ action: MachineAction, at origin: URL, connectAfter: Bool = false) {
         let machine = action.machine
         mutate("\(action.title) \(machine.name)", at: origin) { cli in
-            if action.verb == "delete" {
-                try cli.removeMachine(machine, at: origin)
-            } else {
-                try cli.changeMachine(machine, command: ["machines", action.verb] + action.extra, name: nil, at: origin)
+            switch action.verb {
+            case "delete": try cli.removeMachine(machine, at: origin)
+            case "reboot": try cli.rebootMachine(machine, at: origin)
+            default: try cli.changeMachine(machine, command: ["machines", action.verb] + action.extra, name: nil, at: origin)
             }
         } onSuccess: { [weak self] in
             if connectAfter { self?.openTerminal(machine.terminalArguments, at: origin, subject: machine.name) }
