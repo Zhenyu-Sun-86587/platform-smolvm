@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -22,11 +23,18 @@ var machineSizes = map[string]struct{ cpu, memory int }{
 	"1c0.5g": {1, 512}, "1c1g": {1, 1024}, "2c2g": {2, 2048}, "4c4g": {4, 4096}, "4c8g": {4, 8192}, "8c16g": {8, 16384},
 }
 
+var machineAdjectives = [...]string{"amber", "brisk", "calm", "coral", "golden", "misty", "quiet", "silver"}
+var machineNouns = [...]string{"aspen", "brook", "cedar", "fjord", "harbor", "meadow", "ridge", "willow"}
+
+func machineNamePair(seed [32]byte, offset int) string {
+	adjective := (int(seed[0]) + offset/len(machineNouns)) % len(machineAdjectives)
+	noun := (int(seed[1]) + offset) % len(machineNouns)
+	return machineAdjectives[adjective] + "-" + machineNouns[noun]
+}
+
 func suggestedMachineName(key string) string {
 	seed := sha256.Sum256([]byte(key))
-	adjectives := [...]string{"amber", "brisk", "calm", "coral", "golden", "misty", "quiet", "silver"}
-	nouns := [...]string{"aspen", "brook", "cedar", "fjord", "harbor", "meadow", "ridge", "willow"}
-	return fmt.Sprintf("%s-%s-%x", adjectives[int(seed[0])%len(adjectives)], nouns[int(seed[1])%len(nouns)], seed[2:5])
+	return fmt.Sprintf("%s-%x", machineNamePair(seed, 0), seed[2:5])
 }
 
 type machineTemplate struct {
@@ -176,55 +184,98 @@ func (c *client) listMachines() *cobra.Command {
 	return cmd
 }
 
-func (c *client) createNamedMachine(cmd *cobra.Command, path string, args []string, body map[string]any, size, state string, connect bool) error {
-	var name string
+type createResult struct {
+	name, id, size, state, source string
+	elapsed                       time.Duration
+}
+
+func (c *client) createNamedMachine(cmd *cobra.Command, path string, args []string, body map[string]any, result createResult, connect, noConnect bool) error {
+	input, output, tty := commandTerminal(cmd)
+	var editor *lineEditor
+	if tty && !c.jsonOutput {
+		editor = newLineEditor(cmd.Context(), input, output)
+	}
 	if len(args) > 0 {
-		name = args[0]
+		result.name = args[0]
 	} else {
-		// Derive the slug from the mutation key so replaying a lost receipt
-		// with its original intent reproduces the same name.
 		headers, err := c.intent(cmd.Context(), 0)
 		if err != nil {
 			return err
 		}
 		replay := *c
 		replay.epoch, replay.key = headers.Get("If-Control-Epoch"), headers.Get("Idempotency-Key")
-		name = suggestedMachineName(replay.key)
 		c = &replay
+		if editor != nil {
+			result.name, err = c.promptMachineName(cmd.Context(), editor)
+			if err != nil {
+				return err
+			}
+		} else {
+			// A replay without a terminal can reproduce the original request from its key alone.
+			result.name = suggestedMachineName(c.key)
+		}
 	}
-	body["name"] = name
-	if !c.jsonOutput && !c.noWait {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Creating %s…\n", display(name))
+	body["name"] = result.name
+	if editor == nil && !c.jsonOutput && !c.noWait {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Creating %s…\n", display(result.name))
 	}
-	var id string
+
+	startedAt := time.Now()
+	confirmed := false
 	err := c.mutationUntil(cmd, http.MethodPost, path, body, 0, "terminal", func(op machineReceipt) error {
-		id = cmp.Or(op.MachineID, op.Result.MachineID)
-		state = cmp.Or(op.Result.PowerState, state)
+		confirmed = true
+		result.elapsed = time.Since(startedAt)
+		result.id = cmp.Or(op.MachineID, op.Result.MachineID)
+		result.state = cmp.Or(op.Result.PowerState, result.state)
 		// A restore inherits resources from its snapshot instead of the CLI preset.
-		if path == "restores" && validResourceID(id) {
+		if path == "restores" && validResourceID(result.id) {
 			var restored machineDetails
-			if err := c.get(cmd.Context(), res("machines", id), &restored); err == nil && restored.ID == id {
-				size, state = restored.size(), cmp.Or(restored.Power, state)
+			if err := c.get(cmd.Context(), res("machines", result.id), &restored); err == nil && restored.ID == result.id {
+				result.size, result.state = restored.size(), cmp.Or(restored.Power, result.state)
 			}
 		}
-		return printNewMachine(cmd, "Created "+display(name), display(size)+" · "+display(state), id, name)
+		if editor != nil {
+			return nil // Show the connection options once installed SSH aliases have refreshed.
+		}
+		return printNewMachine(cmd, "Created "+display(result.name), display(result.size)+" · "+display(result.state), result.id, result.name)
 	})
-	if err != nil || !connect {
+	if err != nil {
+		var failure *apiError
+		if editor != nil && len(args) == 0 && errors.As(err, &failure) && failure.Detail.Intent != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Original machine name: %s\n", shellWord(terminalText(result.name)))
+		}
 		return err
 	}
-	if !safeMachineID.MatchString(id) {
+	if editor != nil && confirmed {
+		if err := c.printInteractiveCreate(output, result); err != nil {
+			return err
+		}
+		if !connect && !noConnect && !c.noWait && result.state == "running" && safeMachineID.MatchString(result.id) {
+			connect, err = promptConnect(editor, result.name)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if !connect {
+		return nil
+	}
+	if !safeMachineID.MatchString(result.id) {
 		return errors.New("cannot connect without a confirmed new machine ID")
 	}
-	return c.connect(cmd, []string{id}, sshOptions{user: "root"})
+	return c.connect(cmd, []string{result.id}, sshOptions{user: "root"})
 }
 
 func (c *client) createMachine() *cobra.Command {
 	var fromSnapshot, template, bootMode, runtimeInstance, networkID, networkMode, workerID, lifecycleJSON, memoryProfile string
 	var size string
 	var autoPlacement bool
-	var start, coldStart, idle, liveGrowth, connect bool
+	var start, coldStart, idle, liveGrowth, connect, noConnect bool
 	var cpu, memory, storage, overlay, idleSeconds int
 	create := sub("new [NAME]", "Create a machine from a template or snapshot", cobra.MaximumNArgs(1), func(cmd *cobra.Command, args []string) error {
+		if connect && noConnect {
+			return errors.New("--connect and --no-connect are mutually exclusive")
+		}
 		if connect && (c.jsonOutput || c.noWait || !start) {
 			return errors.New("--connect cannot be combined with --json, --no-wait or --start=false")
 		}
@@ -233,7 +284,7 @@ func (c *client) createMachine() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return c.createNamedMachine(cmd, "restores", args, map[string]any{key: ref}, "", "", connect)
+			return c.createNamedMachine(cmd, "restores", args, map[string]any{key: ref}, createResult{source: "snapshot " + ref}, connect, noConnect)
 		}
 		if workerID != "" && autoPlacement {
 			return errors.New("--worker and --auto-placement are mutually exclusive")
@@ -317,7 +368,9 @@ func (c *client) createMachine() *cobra.Command {
 		if start {
 			state = "running"
 		}
-		return c.createNamedMachine(cmd, "machines", args, body, computeSize(preset.cpu, preset.memory), state, connect)
+		return c.createNamedMachine(cmd, "machines", args, body, createResult{
+			size: computeSize(preset.cpu, preset.memory), state: state, source: "template " + selected.ID,
+		}, connect, noConnect)
 	})
 	create.Aliases = []string{"create"}
 	create.Flags().StringVar(&template, "template", "", "Template ID (defaults to the latest usable template in the preferred boot mode)")
@@ -336,6 +389,7 @@ func (c *client) createMachine() *cobra.Command {
 	create.Flags().IntVar(&storage, "storage-gib", 20, "Guest disk space in GiB")
 	create.Flags().IntVar(&overlay, "overlay-gib", 10, "Overlay size in GiB")
 	create.Flags().BoolVarP(&connect, "connect", "c", false, "Open an interactive shell after the machine starts")
+	create.Flags().BoolVar(&noConnect, "no-connect", false, "Skip the interactive connection prompt")
 	create.Flags().BoolVar(&start, "start", true, "Start the workspace after creating it")
 	create.Flags().BoolVar(&coldStart, "cold-boot", false, "Bypass the System template warm pool (automatic by default)")
 	create.Flags().BoolVar(&coldStart, "cold-start", false, "Boot a fresh System guest even if a template pool is ready")
@@ -344,7 +398,7 @@ func (c *client) createMachine() *cobra.Command {
 	create.Flags().StringVar(&lifecycleJSON, "lifecycle-policy", "", "Worker lifecycle policy JSON override")
 	// Restore takes its configuration from the captured machine.
 	create.LocalNonPersistentFlags().VisitAll(func(flag *pflag.Flag) {
-		if flag.Name != "from-snapshot" && flag.Name != "connect" {
+		if flag.Name != "from-snapshot" && flag.Name != "connect" && flag.Name != "no-connect" {
 			create.MarkFlagsMutuallyExclusive("from-snapshot", flag.Name)
 		}
 	})

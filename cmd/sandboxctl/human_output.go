@@ -185,18 +185,22 @@ func (c *client) showList(cmd *cobra.Command, resource, path string) error {
 	return c.show(cmd, path)
 }
 
-func printNewMachine(cmd *cobra.Command, title, detail, id, name string) error {
-	if detail != "" {
-		title += " (" + display(detail) + ")"
-	}
+func connectCommand(name, id string) string {
 	ref := name
 	if terminalText(ref) != ref && safeMachineID.MatchString(id) {
 		ref = id
 	} else if safeMachineID.MatchString(ref) || strings.HasPrefix(ref, "name:") || strings.HasPrefix(ref, "-") {
 		ref = "name:" + ref
 	}
-	_, err := fmt.Fprintf(cmd.OutOrStdout(), "✓ %s\n  ID: %s\n  Connect: sandboxctl connect %s\n",
-		title, display(id), shellWord(terminalText(ref)))
+	return "sandboxctl connect " + shellWord(terminalText(ref))
+}
+
+func printNewMachine(cmd *cobra.Command, title, detail, id, name string) error {
+	if detail != "" {
+		title += " (" + display(detail) + ")"
+	}
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "✓ %s\n  ID: %s\n  Connect: %s\n",
+		title, display(id), connectCommand(name, id))
 	return err
 }
 

@@ -249,7 +249,7 @@ func TestCreateAndConnect(t *testing.T) {
 			t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
 		}
 	}
-	for _, flag := range []string{"--no-wait", "--json", "--start=false"} {
+	for _, flag := range []string{"--no-wait", "--json", "--start=false", "--no-connect"} {
 		out, stderr, code := runCLI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Errorf("unexpected %s", r.URL) }), []string{"new", "-c", flag}, nil)
 		if code == 0 || out != "" || !strings.Contains(stderr, "--connect") {
 			t.Fatalf("%s: exit=%d stdout=%q stderr=%q", flag, code, out, stderr)

@@ -354,6 +354,40 @@ func (c *client) refreshSSHAliases(cmd *cobra.Command) {
 	}
 }
 
+// Report only a locally installed Host entry pinned to this particular machine.
+// A valid display name alone doesn't establish an alias (names can collide).
+func (c *client) installedMachineAlias(name, id string) string {
+	label := strings.ToLower(name)
+	if !sshAliasLabel.MatchString(label) || !safeMachineID.MatchString(id) {
+		return ""
+	}
+	dir, err := c.localDirectory()
+	if err != nil {
+		return ""
+	}
+	state, err := readInstalledSSH(filepath.Join(dir, "installed-ssh.json"))
+	if err != nil || state.Profile != c.profileName || !state.matchesOrigin(c.origin) {
+		return ""
+	}
+	generated := filepath.Join(dir, "managed-ssh.conf")
+	config, err := readSSHConfig(state.Target)
+	if err != nil || !bytes.Contains(config, []byte(sshInclude(generated))) {
+		return ""
+	}
+	config, err = readSSHConfig(generated)
+	alias := label + aliasSuffix
+	_, host, found := strings.Cut("\n"+string(config), "\nHost "+alias+"\n")
+	if err != nil || !found {
+		return ""
+	}
+	host, _, _ = strings.Cut(host, "\nHost ")
+	proxy := " managed-ssh-proxy --origin-sha256 " + managedSSHOriginPin(c.origin) + " " + id + " " + alias + "\n"
+	if !strings.Contains(host, proxy) {
+		return ""
+	}
+	return alias
+}
+
 func managedSSHConfig(binary, dir, profile, origin, identity string, aliases []sshAlias) (string, error) {
 	for _, value := range []string{binary, dir, identity} {
 		if !filepath.IsAbs(value) || strings.ContainsAny(value, "\r\n\x00") || strings.Contains(value, "${") {

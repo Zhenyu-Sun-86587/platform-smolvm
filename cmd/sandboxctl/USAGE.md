@@ -56,13 +56,16 @@ An interrupted stream may have given the recipient a prefix of the output.
 ## Shortcuts
 
 `sandboxctl new [NAME]` creates a machine from the latest usable template for
-the server’s preferred boot mode. Omit the name for a generated slug, or pass
+the server’s preferred boot mode. In a terminal, omitting the name prompts
+with an available two-word suggestion. Press Enter to accept it, or type a
+name. Scripts that omit the name receive an automatically generated slug. Pass
 `--template ID` or `--from-snapshot SNAPSHOT` to choose the source. System
 templates use a local runtime supporting `boot.system` or automatic placement
-when a capable remote worker is available. Use `list` to find the new machine
-and `connect NAME` to open its shell. Run `sandboxctl new NAME -c` (or
-`--connect`) to create, start and connect in one command. This interactive
-option requires waiting and human output.
+when a capable remote worker is available. After creation, the terminal shows
+the machine ID, size, source, elapsed time and connection commands. Press
+Enter at the connection prompt to open the running machine’s shell, or type
+`n` to exit. Use `--no-connect` to skip that prompt. Use `-c` or `--connect`
+to connect immediately. Piped commands and `--json` run without prompts.
 
 `ls`, `snapshots list [MACHINE]` and `disks list` show one page as a table.
 `machine get MACHINE` and `auth status` summarize the machine and saved profile.
