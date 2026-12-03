@@ -385,7 +385,7 @@ function Execs({ machine, actions, revision, initialExec }: Context & { initialE
     }, { revision: machine.revision }))
   })
   return <>
-    <Section title={t("Native sessions", "终端会话")} actions={<><Button size="sm" variant="outline" onClick={run}>{t("Run command", "运行命令")}</Button><Button size="sm" onClick={() => { location.hash = terminalHref(machine.machine_id) }}>{t("Open terminal", "打开终端")}</Button></>}>
+    <Section title={t("Native sessions", "终端会话")} actions={<><Button size="sm" variant="outline" onClick={run}>{t("Run command", "运行命令")}</Button><Button size="sm" asChild><a href={terminalHref(machine.machine_id)} target="_blank" rel="noopener noreferrer">{t("Open terminal", "打开终端")}</a></Button></>}>
       <Callout error={sessions.error} />
       <Callout error={removeError} />
       {visible.length === 0 ? <p className="empty">{sessions.error ? "" : sessions.data ? t("No sessions yet.", "暂无会话。") : t("Loading sessions…", "正在加载会话…")}</p> : <div className="rows">
@@ -394,7 +394,7 @@ function Execs({ machine, actions, revision, initialExec }: Context & { initialE
           return <div className="row session-row" key={exec.exec_id}>
           <strong>{t("Session", "会话")} {index + 1}</strong><State value={exec.state} />{exec.exit_code != null && <span>{t(`Exit ${exec.exit_code}`, `退出码 ${exec.exit_code}`)}</span>}
           {exec.source_device_id && <span>{t("Paired device", "已配对设备")}</span>}
-          <div className="actions session-actions">{!ended && <Button variant="outline" size="sm" asChild><a href={terminalHref(machine.machine_id, exec.exec_id)}>{t("Attach", "连接")}</a></Button>}
+          <div className="actions session-actions">{!ended && <Button variant="outline" size="sm" asChild><a href={terminalHref(machine.machine_id, exec.exec_id)} target="_blank" rel="noopener noreferrer">{t("Attach", "连接")}</a></Button>}
           <Button variant={ended ? "outline" : "ghostDestructive"} size="sm" disabled={!!pending} onClick={() => void remove(exec)}>
             {pending === exec.exec_id ? t("Removing…") : ended ? t("Dismiss", "清除") : t("Terminate", "终止")}</Button></div>
         </div>})}

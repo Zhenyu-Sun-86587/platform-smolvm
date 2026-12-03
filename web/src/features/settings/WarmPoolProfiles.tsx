@@ -13,9 +13,23 @@ type Template = { id?: string; template_id?: string; name: string; version: numb
 type Profile = { template_id: string; cpu_count: number; memory_mib: number; target_ready: number; runtime_instance_id?: string; memory_fork_profile?: string }
 const path = "warm-pool/config"
 
-export function WarmPoolProfiles({ templates, slots, configRevision, revision, actions, focus }: {
+function PoolCounts({ slot }: { slot: WarmPoolStatus }) {
+  const counts = [
+    { count: slot.ready_slots, label: t("Ready"), tone: "good" },
+    { count: slot.warming_slots, label: t("Warming"), tone: "pending" },
+    { count: slot.draining_slots, label: t("Cleaning up"), tone: "info" },
+  ].filter(item => item.count > 0)
+  return <div className={styles.poolCounts}>
+    {counts.map(item => <span key={item.tone} className={`state ${item.tone}`}><i aria-hidden="true" />{item.label} {item.count}</span>)}
+    {!counts.length && <span className="state neutral"><i aria-hidden="true" />{slot.status === "unavailable" ? t("Unavailable") : t("Idle") + " 0"}</span>}
+    {typeof slot.preparation_ms === "number" && <small>{t("Prep", "准备耗时")} {(slot.preparation_ms / 1000).toFixed(1)}s</small>}
+  </div>
+}
+
+export function WarmPoolProfiles({ templates, slots, configRevision, revision, actions, focus, busy, warm, drain }: {
   templates?: Template[]; slots?: (WarmPoolStatus & { target_ready?: number })[]; configRevision?: number
-  revision: number; actions: Actions; focus: boolean
+  revision: number; actions: Actions; focus: boolean; busy: boolean
+  warm: (slot: WarmPoolStatus) => void; drain: (slot: WarmPoolStatus) => void
 }) {
   const editable = typeof configRevision === "number" && !fixtureScene
   const runtimes = useCollection<RuntimeProfile>(editable ? "runtime-profiles" : "", revision)
@@ -30,7 +44,8 @@ export function WarmPoolProfiles({ templates, slots, configRevision, revision, a
     const name = template.name && !hasOpaqueID(template.name) ? template.name : t("System template", "系统模板")
     return [{ value, label: name + (template.version ? " · v" + template.version : "") }]
   })
-  const nameOf = (profile: Profile) => choices.find(item => item.value === profile.template_id)?.label ?? t("Unavailable template", "模板已不可用")
+  const nameOf = (profile: Profile, fallback?: string) => choices.find(item => item.value === profile.template_id)?.label
+    ?? (fallback && !hasOpaqueID(fallback) ? fallback : t("Unavailable template", "模板已不可用"))
   const save = (next: Profile[]) => actions.mutate(path, { profiles: next }, { method: "PUT", revision: configRevision })
   function edit(index?: number) {
     const previous = index === undefined ? undefined : profiles[index]
@@ -62,18 +77,26 @@ export function WarmPoolProfiles({ templates, slots, configRevision, revision, a
     </header>
     <Callout error={runtimes.error} />
     {editable && templates && !choices.length && <p>{t("A managed SSH system template without a desktop is required.", "需要支持托管 SSH 且不含桌面的系统模板。")}</p>}
-    {fixtureScene || slots && !editable ? <p>{t("This deployment does not support editing warm pool profiles.", "当前部署暂不支持编辑预热配置。")}</p>
-      : !slots ? null
-      : !profiles.length ? choices.length > 0 && <p>{t("Add a profile to keep machines of a selected size ready to start.", "添加配置后，即可为指定模板和规格提前准备机器。")}</p>
-      : <ul>{profiles.map((profile, index) => <li key={[profile.template_id, profile.runtime_instance_id, profile.cpu_count, profile.memory_mib, profile.memory_fork_profile, index].join("/")}>
-        <div><strong>{nameOf(profile)}</strong><small>{profile.cpu_count} vCPU · {profile.memory_mib} MiB · {t(`Target ${profile.target_ready}`, `目标预热 ${profile.target_ready} 台`)}</small></div>
-        <div className="actions"><Button size="sm" onClick={() => edit(index)}>{t("Edit", "编辑")}</Button>
-          <Button size="sm" variant="ghost" onClick={() => actions.dialog({
-            title: t("Remove warm pool profile", "移除预热配置"), submit: t("Remove", "移除"), destructive: true,
-            description: t(`Remove the ${nameOf(profile)} profile (${profile.cpu_count} vCPU, ${profile.memory_mib} MiB)?`,
-              `移除 ${nameOf(profile)} 的预热配置（${profile.cpu_count} vCPU，${profile.memory_mib} MiB）？`),
-            act: () => save(profiles.filter((_, i) => i !== index)),
-          })}>{t("Remove", "移除")}</Button></div>
-      </li>)}</ul>}
+    {(fixtureScene || slots && !editable) && <p>{t("This deployment does not support editing warm pool profiles.", "当前部署暂不支持编辑预热配置。")}</p>}
+    {editable && !profiles.length && choices.length > 0 && <p>{t("Add a profile to keep machines of a selected size ready to start.", "添加配置后，即可为指定模板和规格提前准备机器。")}</p>}
+    {slots && slots.length > 0 && <ul>{slots.map((slot, index) => {
+      const profile = profiles[index]
+      return <li key={[profile.template_id, profile.runtime_instance_id, profile.cpu_count, profile.memory_mib, profile.memory_fork_profile, index].join("/")}>
+        <div><strong>{nameOf(profile, slot.template_name)}</strong><small>{profile.cpu_count} vCPU · {profile.memory_mib} MiB · {t(`Target ${profile.target_ready}`, `目标预热 ${profile.target_ready} 台`)}</small>
+          <PoolCounts slot={slot} /></div>
+        <div className="actions"><Button size="sm" disabled={busy} onClick={() => warm(slot)}>{t("Warm", "预热")}</Button>
+          <Button size="sm" disabled={busy} onClick={() => drain(slot)}>{t("Drain", "清空")}</Button>
+          {editable && <>
+            <Button size="sm" onClick={() => edit(index)}>{t("Edit", "编辑")}</Button>
+            <Button size="sm" variant="ghost" onClick={() => actions.dialog({
+              title: t("Remove warm pool profile", "移除预热配置"), submit: t("Remove", "移除"), destructive: true,
+              description: t(`Remove the ${nameOf(profile)} profile (${profile.cpu_count} vCPU, ${profile.memory_mib} MiB)?`,
+                `移除 ${nameOf(profile)} 的预热配置（${profile.cpu_count} vCPU，${profile.memory_mib} MiB）？`),
+              act: () => save(profiles.filter((_, i) => i !== index)),
+            })}>{t("Remove", "移除")}</Button>
+          </>}
+        </div>
+      </li>
+    })}</ul>}
   </section>
 }

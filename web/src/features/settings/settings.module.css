@@ -111,7 +111,7 @@
 
 .integrationGrid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -268,14 +268,12 @@
   overflow-wrap: anywhere;
 }
 
-.capabilities span { color: var(--muted-foreground); }
 .capabilities i { width: 6px; height: 6px; flex: none; background: var(--muted-foreground); border-radius: 50%; }
 .capabilities [data-supported=true] {
   color: var(--success-foreground);
   background: var(--success-background);
   border-color: color-mix(in srgb, var(--success-foreground) 22%, transparent);
 }
-.capabilities [data-supported=true] span { color: inherit; }
 .capabilities [data-supported=true] i { background: currentColor; }
 
 @media (max-width: 760px) {
@@ -310,3 +308,31 @@ button.modeSwitch[aria-checked="true"] span { background: var(--primary-foregrou
 .poolProfiles li + li { border-top: 1px solid var(--border); padding-top: 8px; }
 .poolProfiles li strong, .poolProfiles li small { display: block; }
 .poolProfiles small { margin-top: 4px; font-variant-numeric: tabular-nums; }
+
+.settings { display: grid; gap: 14px; }
+.settings :global(.panel) { margin: 0; }
+.settings :global(.panel-head):has([aria-describedby="advanced-mode-description"]) { border-bottom: 0; padding-bottom: 0; }
+.settings :global(.section-body):has(> [id="advanced-mode-description"]) { padding-top: 6px; }
+.zoneTitle {
+  display: flex; align-items: center; gap: 8px; margin: 24px 0 0;
+  color: var(--muted-foreground); font-size: 12px; font-weight: 600; letter-spacing: .035em;
+}
+.zoneTitle::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.zoneTitle span { color: var(--primary); font-size: 9px; }
+.credentials, .defaults { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.defaults { gap: 20px; }
+.defaults > div + div { border-inline-start: 1px solid var(--border); padding-inline-start: 20px; }
+.defaults header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.defaults h3 { font-size: 13px; font-weight: 550; margin: 0; }
+.defaults :global(.details) { display: grid; grid-template-columns: 1fr; gap: 8px; margin: 0; padding: 0; }
+.defaults :global(.details) > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.defaults dd { margin: 0; text-align: end; }
+.ratioFields small:empty { display: none; }
+@media (max-width: 760px) {
+  .credentials, .defaults { grid-template-columns: 1fr; }
+  .defaults > div + div { border-inline-start: 0; border-top: 1px solid var(--border); padding: 16px 0 0; }
+}
+.poolCounts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+.poolCounts small { margin: 0; }
+.poolCounts :global(.neutral) i { border: 1px solid currentColor; background: transparent; }
+.capabilityGroup h3 { margin: 0 0 8px; color: var(--muted-foreground); font-size: 12px; font-weight: 550; }

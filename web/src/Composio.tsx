@@ -6,7 +6,6 @@ import type { ComposioConnection, ComposioBinding, ComposioProject } from "../..
 import type { Machine } from "../../sdk/typescript/src/index"
 import { api, fixtureScene } from "./api"
 import { DocumentationLink } from "./features/catalog/DocumentationLink"
-import catalog from "./features/catalog/catalog.module.css"
 import { useAdvancedMode } from "./advanced-mode"
 import { IntegrationCatalog } from "./IntegrationCatalog"
 import styles from "./subscriptions.module.css"
@@ -140,12 +139,10 @@ export function ComposioPage({ actions, revision, machines, admin }: { admin: bo
   })
 
   return <>
-    <PageHeader title={t("Integrations")} icon={<Link2 />} className={catalog.stackedHeading}
-      description={t("Connect an account once and it’s available inside every machine. Agents and scripts can use these connections.")}
+    <PageHeader title={t("Integrations")} icon={<Link2 />}
       actions={<DocumentationLink/>}/>
     <IntegrationCatalog project={admin ? {configured, configure} : undefined} query={query} setQuery={setQuery} connect={toolkit => {
-      if (toolkit === "git") location.hash = "#/integrations/github"
-      else if (fixtureScene) actions.dialog({ title: toolkit, description: t("Connections are unavailable in preview."),
+      if (fixtureScene) actions.dialog({ title: toolkit, description: t("Connections are unavailable in preview."),
         submit: t("Close"), act: async () => {} })
       else if (admin && configured === false) configure()
       else start(undefined, toolkit)
@@ -183,7 +180,6 @@ export function ComposioPage({ actions, revision, machines, admin }: { admin: bo
       {machine && <MachineBindings key={machine} machine={machine} connections={connections ?? []} actions={actions} revision={revision} />}
     </Section>
     </>}
-    {!fixtureScene && <a className={styles.legacyLink} href="#/integrations/github">{t("Manage API keys and Git accounts")}</a>}
   </>
 }
 

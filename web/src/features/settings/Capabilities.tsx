@@ -27,7 +27,6 @@ function CapabilityList({ entries }: { entries: [string, Capability][] }) {
   return <ul className={styles.capabilities}>{entries.map(([name, cap]) =>
     <li key={name} data-supported={cap.supported} title={friendlyText(cap.message)}><i aria-hidden="true" />
       {capabilityNames[name] ? t(...capabilityNames[name]) : label(name.replaceAll(".", " · "))}
-      <span>{cap.supported ? t("Supported", "支持") : cap.status === "unknown" ? t("Unverified", "待验证") : t("Unsupported", "不支持")}</span>
     </li>)}</ul>
 }
 
@@ -35,10 +34,12 @@ export function Capabilities({ values }: { values?: Record<string, Capability> }
   const entries = Object.entries(values ?? {}).sort(([a], [b]) => a.localeCompare(b))
   if (!entries.length) return null
   const supported = entries.filter(([, cap]) => cap.supported)
-  const other = entries.filter(([, cap]) => !cap.supported)
+  const unavailable = entries.filter(([, cap]) => !cap.supported && cap.status === "unsupported")
+  const unknown = entries.filter(([, cap]) => !cap.supported && cap.status !== "unsupported")
   return <Section title={t("Capabilities", "可用能力")}>
-    {supported.length > 0 && <CapabilityList entries={supported} />}
-    {other.length > 0 && <details className="disclosure"><summary>{t("Other capabilities", "其他/未启用能力")} · {other.length}</summary>
-      <CapabilityList entries={other} /></details>}
+    {supported.length > 0 && <div className={styles.capabilityGroup}><h3>{t("Ready capabilities")}</h3><CapabilityList entries={supported} /></div>}
+    {unavailable.length > 0 && <div className={styles.capabilityGroup}><h3>{t("Unavailable in this environment")}</h3><CapabilityList entries={unavailable} /></div>}
+    {unknown.length > 0 && <details className="disclosure"><summary>{t("Runtime has not reported support")} · {unknown.length}</summary>
+      <CapabilityList entries={unknown} /></details>}
   </Section>
 }

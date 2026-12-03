@@ -440,8 +440,8 @@ function afterFirstFrame(rfb: RFB, ready: () => void) {
 
 function DesktopHeading({ machine, embedded }: { machine: Machine; embedded?: boolean }) {
   return <div className={styles.desktopHeading}>
-    {!embedded && <a href={machineHref(machine.machine_id)} aria-label={t("Back to machine") + " · " + machine.name}><ArrowLeft size={14}/><span>{machine.name}</span></a>}
-    {embedded && <strong>{machine.name}</strong>}
+    {!embedded && <a href={machineHref(machine.machine_id)} aria-label={t("Back to machine") + " · " + machine.name}><ArrowLeft size={14}/><span>{t("Back to machine")}</span></a>}
+    <strong>{machine.name}</strong>
   </div>
 }
 

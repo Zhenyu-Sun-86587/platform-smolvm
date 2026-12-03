@@ -6,8 +6,8 @@ import { Oversubscription } from "./features/settings/Oversubscription"
 import { setAdvancedMode, useAdvancedMode } from "./advanced-mode"
 import { Capabilities } from "./features/settings/Capabilities"
 import { locale, t } from "./i18n"
-import { Archive, Building2, FileClock, RefreshCw, Settings2, Stethoscope, Layers3, KeyRound, ShieldCheck, Server } from "lucide-react"
-import { useEffect, useState } from "react"
+import { Archive, Building2, FileClock, RefreshCw, Settings2, Stethoscope, Layers3, Server } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
 import { Button, EmptyState, PageHeader } from "./ui"
 import { ApiKeys } from "./features/settings/ApiKeys"
 import { MigrationJournalDetails, useMigrationJournal } from "./features/machine/MachineMigration"
@@ -16,7 +16,7 @@ import { SnapshotTransferStatus } from "./features/catalog/SnapshotTransferStatu
 import { PreviewPage } from "./features/settings/Previews"
 import styles from "./features/settings/settings.module.css"
 import catalog from "./features/catalog/catalog.module.css"
-import { terminalStates } from "../../sdk/typescript/src/index"
+import { PlatformError, terminalStates } from "../../sdk/typescript/src/index"
 import type { BucketStorageStatus } from "../../sdk/typescript/src/machine-storage"
 import type { Control, BackupPolicy, BackupRun, LifecyclePolicy, Machine, NetworkDefaults, Operation, Page, PolicyApplication, PrivateNetwork, RuntimeProfile, SystemMetrics, WarmPoolStatus, Worker } from "../../sdk/typescript/src/index"
 import { policyFields, policyInput } from "./lifecycle-policy"
@@ -76,7 +76,14 @@ function WorkerCapacity({ worker }: { worker: Worker }) {
 }
 
 function Workers({ actions, revision }: Pick<Props, "actions" | "revision">) {
-  const workers = useCollection<Worker>("workers", revision)
+  const [sample, setSample] = useState(0)
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") setSample(value => value + 1)
+    }, 15000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const workers = useCollection<Worker>("workers", revision + sample)
   return <Section title={t("Workers & pressure", "工作节点与资源压力")}>
     <Callout error={workers.error} />
     {workers.items?.length === 0 && <EmptyState icon={<Server size={18} />} title={t("No workers connected", "暂无工作节点")}
@@ -353,7 +360,7 @@ function Diagnostics({ actions, revision, machines }: Pick<Props, "actions" | "r
         <details className="disclosure"><summary>{t("Technical details", "技术详情")}</summary><Details value={{
           [t("Runtime instance", "运行时实例")]: profile.runtime_instance_id,
           [t("Runtime bundle", "运行时包")]: profile.runtime_bundle_id, [t("State reader", "状态读取器")]: profile.state_reader_id,
-          [t("Verification", "验证状态")]: label(profile.verification_status), [t("Security", "安全状态")]: label(profile.security_status),
+          [t("Verification", "验证状态")]: ["unknown", "unverified"].includes(profile.verification_status) ? t("No verification result reported") : label(profile.verification_status), [t("Security", "安全状态")]: label(profile.security_status),
           [t("Running", "运行中")]: profile.running_bindings, [t("Standby", "待机")]: profile.standby_bindings,
           [t("Hibernated", "休眠")]: profile.hibernated_bindings, [t("Binding references", "绑定引用")]: profile.bundle_binding_refs,
           [t("Snapshot references", "快照引用")]: profile.bundle_snapshot_refs,
@@ -418,62 +425,73 @@ function Diagnostics({ actions, revision, machines }: Pick<Props, "actions" | "r
 type Template = { spec?: { boot_mode?: string; managed_ssh?: boolean; desktop_profile?: string }; id?: string; template_id?: string; name: string; version: number; image_digest: string; guest_release?: string; [key: string]: unknown }
 function Templates({ actions, revision, id }: Omit<Props, "tab">) {
   const list = useCollection<Template>("templates", revision)
-  const warmPool = useRemote<{ items: (WarmPoolStatus & { target_ready?: number })[]; revision?: number }>("warm-pool", revision)
-  const slots = warmPool.data?.items
-  const [warmBusy, setWarmBusy] = useState(false)
-  const [warmError, setWarmError] = useState<unknown>()
-  const triggerWarm = async (body: Record<string, string>) => {
-    setWarmBusy(true)
-    setWarmError(undefined)
-    try {
-      await actions.mutate("warm-pool/warm", body)
-      actions.refresh()
-    } catch (error) {
-      setWarmError(error)
-    } finally {
-      setWarmBusy(false)
+  type Pool = { items: (WarmPoolStatus & { target_ready?: number })[]; revision?: number }
+  const [pool, setPool] = useState<Pool>()
+  const [readError, setReadError] = useState<unknown>()
+  const [actionError, setActionError] = useState<unknown>()
+  const [pending, setPending] = useState<"warm" | "drain">()
+  const [receipt, setReceipt] = useState<"warm" | "drain">()
+  const polling = useRef(false)
+  const warmCheck = useRef<{ template_id?: string; runtime_instance_id?: string; until: number } | undefined>(undefined)
+  useEffect(() => {
+    const abort = new AbortController()
+    let timer: number
+    async function read() {
+      try {
+        const next = await api.get<Pool>("warm-pool", abort.signal)
+        if (abort.signal.aborted) return
+        setPool(next)
+        setReadError(undefined)
+        // A warm request wakes the scheduler before it allocates the first slot.
+        const check = warmCheck.current
+        const awaitingStart = check && Date.now() < check.until && next.items.some(slot =>
+          (!check.template_id || slot.template_id === check.template_id && slot.runtime_instance_id === check.runtime_instance_id)
+          && (slot.status === "idle" || slot.status === "ready") && slot.ready_slots < (slot.target_ready ?? 1))
+        if (!awaitingStart) warmCheck.current = undefined
+        polling.current = Boolean(awaitingStart) || next.items.some(slot => slot.warming_slots > 0 || slot.draining_slots > 0)
+        if (!polling.current) return
+      } catch (error) {
+        if (abort.signal.aborted) return
+        setReadError(error)
+        if (!polling.current || error instanceof PlatformError && [401, 403, 404, 405].includes(error.status)) return
+      }
+      timer = window.setTimeout(read, 2000)
     }
+    void read()
+    return () => { abort.abort(); window.clearTimeout(timer) }
+  }, [revision])
+
+  async function request(action: "warm" | "drain", slot?: WarmPoolStatus) {
+    const filter = slot ? { template_id: slot.template_id, runtime_instance_id: slot.runtime_instance_id } : {}
+    setPending(action)
+    setReceipt(undefined)
+    setActionError(undefined)
+    try {
+      const result = await actions.mutate<Pick<Pool, "items">>("warm-pool/" + action, filter)
+      warmCheck.current = action === "warm" ? { ...filter, until: Date.now() + 30000 } : undefined
+      polling.current = action === "warm" || result.items.some(slot => slot.warming_slots > 0 || slot.draining_slots > 0)
+      setPool(previous => ({ ...previous, items: result.items }))
+      setReceipt(action)
+    } finally { setPending(undefined) }
   }
+  const warm = (slot?: WarmPoolStatus) => { void request("warm", slot).catch(setActionError) }
+  const drain = (slot?: WarmPoolStatus) => actions.dialog({
+    title: slot ? t("Drain template warm pool", "清空模板预热池") : t("Drain warm pool", "清空预热池"),
+    description: slot ? t(`Drain idle warm-pool slots for ${slot.template_name || t("Template", "模板")} and pause automatic warming for this template.`, `清空模板 ${slot.template_name || t("Template", "模板")} 的空闲预热实例，并暂停自动预热。`)
+      : t("Reclaim all idle warm-pool standby instances and pause automatic pre-warming until you warm the pool again.", "回收预热池中的空闲待机实例，并暂停自动预热。再次预热后将恢复。"),
+    submit: t("Drain", "清空"), destructive: true, act: () => request("drain", slot),
+  })
   return <>
-    <Section title={t("Instant-start warm pool", "快速启动预热池")} actions={slots?.length ? <>
-      <button disabled={warmBusy} onClick={() => void triggerWarm({})}>{warmBusy ? t("Warming…", "正在预热…") : t("Warm all", "全部预热")}</button>
-      <button disabled={warmBusy} onClick={() => actions.dialog({
-        title: t("Drain warm pool", "清空预热池"),
-        description: t("Reclaim all idle warm-pool standby instances and pause automatic pre-warming until you warm the pool again.", "回收预热池中的空闲待机实例，并暂停自动预热。再次预热后将恢复。"),
-        submit: t("Drain pool", "清空预热池"),
-        destructive: true,
-        act: async () => {
-          await actions.mutate("warm-pool/drain", {})
-          actions.refresh()
-        },
-      })}>{t("Drain all", "全部清空")}</button>
+    <Section title={t("Instant-start warm pool", "快速启动预热池")} actions={pool?.items.length ? <>
+      <button disabled={!!pending} onClick={() => warm()}>{t("Warm all", "全部预热")}</button>
+      <button disabled={!!pending} onClick={() => drain()}>{t("Drain all", "全部清空")}</button>
     </> : undefined}>
-      <Callout error={warmError ?? warmPool.error} />
-      {!slots && !warmPool.error && <p role="status">{t("Loading warm pool status…", "正在加载预热池状态…")}</p>}
-      <WarmPoolProfiles templates={list.items} slots={slots} configRevision={warmPool.data?.revision} revision={revision}
-        actions={actions} focus={id === "warm-pool"} />
-      {Boolean(slots?.length) && <details className="disclosure"><summary>{t("Warm pool status", "预热池状态")}</summary>
-      <div className="rows">{slots?.map((slot, index) => (
-        <div key={`${slot.template_id}-${slot.runtime_instance_id}-${index}`} className="row">
-          <strong>{slot.template_name || t("Template", "模板")}</strong>
-          <State value={slot.status} />
-          <span>{slot.cpu_count} vCPU · {slot.memory_mib / 1024} GiB</span>
-          <span>{t(`${slot.ready_slots} ready`, `就绪 ${slot.ready_slots}`)}{slot.warming_slots > 0 ? t(` · ${slot.warming_slots} warming`, ` · 预热中 ${slot.warming_slots}`) : ""}{slot.draining_slots > 0 ? t(` · ${slot.draining_slots} draining`, ` · 清理中 ${slot.draining_slots}`) : ""}</span>
-          {typeof slot.preparation_ms === "number" && <span>{t("Prep", "准备耗时")} {(slot.preparation_ms / 1000).toFixed(1)}s</span>}
-          <button disabled={warmBusy} onClick={() => void triggerWarm({ template_id: slot.template_id, runtime_instance_id: slot.runtime_instance_id })}>{t("Warm", "预热")}</button>
-          <button disabled={warmBusy} onClick={() => actions.dialog({
-            title: t("Drain template warm pool", "清空模板预热池"),
-            description: t(`Drain idle warm-pool slots for ${slot.template_name || t("Template", "模板")} and pause automatic warming for this template.`, `清空模板 ${slot.template_name || t("Template", "模板")} 的空闲预热实例，并暂停自动预热。`),
-            submit: t("Drain", "清空"),
-            destructive: true,
-            act: async () => {
-              await actions.mutate("warm-pool/drain", { template_id: slot.template_id, runtime_instance_id: slot.runtime_instance_id })
-              actions.refresh()
-            },
-          })}>{t("Drain", "清空")}</button>
-        </div>
-      ))}</div>
-      </details>}
+      <Callout error={actionError ?? readError} />
+      {!pool && !readError && <p role="status">{t("Loading warm pool status…", "正在加载预热池状态…")}</p>}
+      {(pending || receipt) && <p role="status">{pending ? t("Sending request…") :
+        t(receipt === "warm" ? "Warm request accepted." : "Drain request accepted.")}</p>}
+      <WarmPoolProfiles templates={list.items} slots={pool?.items} configRevision={pool?.revision} revision={revision}
+        actions={actions} focus={id === "warm-pool"} busy={!!pending} warm={warm} drain={drain} />
     </Section>
     <Section title={t("Template versions", "模板版本")} actions={<button className="primary" onClick={() => actions.dialog({
     title: t("Register template", "注册模板"),
@@ -598,7 +616,8 @@ function Settings({ actions, revision, machines }: Omit<Props, "tab">) {
       })}>{path === "ssh-keys" ? t("Remove", "移除") : t("Revoke", "吊销")}</button>}
     </div>
   })
-  return <>
+  return <div className={styles.settings}>
+    <h2 className={styles.zoneTitle}>{t("Workspace and access")}</h2>
     <Callout error={settings.error} />
     {certificate && <Section title={t("Issued certificate", "已签发的证书")} actions={<button onClick={() => setCertificate(undefined)}>{t("Dismiss", "关闭")}</button>}>
       <Details value={{ [t("Expires", "有效期至")]: time(certificate.expires_at) }} />
@@ -614,74 +633,78 @@ function Settings({ actions, revision, machines }: Omit<Props, "tab">) {
       <LifecycleDefaults policy={settings.data.default_lifecycle_policy} advanced={advanced} />
       {advanced && <ApplyDefaults machines={machines} actions={actions} revision={revision} defaultRevision={Number(settings.data.default_lifecycle_revision)} />}
     </Section>}
-    <Section title={t("SSH public keys", "SSH 公钥")} actions={<button onClick={() => actions.dialog({
-      title: t("Add SSH public key", "添加 SSH 公钥"),
-      fields: [{ name: "label", label: t("Label", "标签"), required: true }, { name: "public_key", label: t("OpenSSH public key", "OpenSSH 公钥"), type: "textarea", required: true }],
-      act: form => actions.mutate("ssh-keys", { label: str(form, "label"), public_key: str(form, "public_key") })
-    })}>{t("Add key", "添加公钥")}</button>}>
-      <Callout error={keys.error} />
-      {keys.items?.length === 0 && <EmptyState icon={<KeyRound />} title={t("No SSH keys", "暂无 SSH 公钥")} description={t("Add a public key to connect to your machines over SSH.", "添加公钥后即可通过 SSH 连接机器。")} />}
-      {!keys.items && !keys.error && <p role="status">{t("Loading SSH public keys…", "正在加载 SSH 公钥…")}</p>}
-      <div className="rows">{credentialRows(keys.items, "ssh-keys")}</div>
-    </Section>
-    <Section title={t("TCP client certificates", "TCP 客户端证书")} actions={<button onClick={() => actions.dialog({
-      title: t("Issue client certificate", "签发客户端证书"),
-      fields: [
-        { name: "csr", label: t("Certificate signing request (PEM)", "证书签名请求（PEM）"), type: "textarea", required: true },
-        { name: "service_id", label: t("Service ID", "服务 ID"), required: true },
-        { name: "ttl_seconds", label: t("Validity (seconds)", "有效期（秒）"), type: "number", min: 1, value: 3600, required: true }
-      ],
-      act: async form => setCertificate(await actions.mutate("client-certificates", {
-        csr: str(form, "csr"), scope: { service_ids: [str(form, "service_id")] }, ttl_seconds: Number(str(form, "ttl_seconds"))
-      }))
-    })}>{t("Issue certificate", "签发证书")}</button>}>
-      <Callout error={certificates.error} />
-      {certificates.items?.length === 0 && <EmptyState icon={<ShieldCheck />} title={t("No client certificates", "暂无客户端证书")} description={t("Issue a certificate to connect to a protected TCP service.", "签发证书后即可连接受保护的 TCP 服务。")} />}
-      {!certificates.items && !certificates.error && <p role="status">{t("Loading client certificates…", "正在加载客户端证书…")}</p>}
-      <div className="rows">{credentialRows(certificates.items, "client-certificates")}</div>
-    </Section>
+    <div className={styles.credentials}>
+      <Section title={t("SSH public keys", "SSH 公钥")} actions={<button onClick={() => actions.dialog({
+        title: t("Add SSH public key", "添加 SSH 公钥"),
+        fields: [{ name: "label", label: t("Label", "标签"), required: true }, { name: "public_key", label: t("OpenSSH public key", "OpenSSH 公钥"), type: "textarea", required: true }],
+        act: form => actions.mutate("ssh-keys", { label: str(form, "label"), public_key: str(form, "public_key") })
+      })}>{t("Add key", "添加公钥")}</button>}>
+        <Callout error={keys.error} />
+        {keys.items?.length === 0 && <p>{t("No SSH keys", "暂无 SSH 公钥")}</p>}
+        {!keys.items && !keys.error && <p role="status">{t("Loading SSH public keys…", "正在加载 SSH 公钥…")}</p>}
+        <div className="rows">{credentialRows(keys.items, "ssh-keys")}</div>
+      </Section>
+      <Section title={t("TCP client certificates", "TCP 客户端证书")} actions={<button onClick={() => actions.dialog({
+        title: t("Issue client certificate", "签发客户端证书"),
+        fields: [
+          { name: "csr", label: t("Certificate signing request (PEM)", "证书签名请求（PEM）"), type: "textarea", required: true },
+          { name: "service_id", label: t("Service ID", "服务 ID"), required: true },
+          { name: "ttl_seconds", label: t("Validity (seconds)", "有效期（秒）"), type: "number", min: 1, value: 3600, required: true }
+        ],
+        act: async form => setCertificate(await actions.mutate("client-certificates", {
+          csr: str(form, "csr"), scope: { service_ids: [str(form, "service_id")] }, ttl_seconds: Number(str(form, "ttl_seconds"))
+        }))
+      })}>{t("Issue certificate", "签发证书")}</button>}>
+        <Callout error={certificates.error} />
+        {certificates.items?.length === 0 && <p>{t("No client certificates", "暂无客户端证书")}</p>}
+        {!certificates.items && !certificates.error && <p role="status">{t("Loading client certificates…", "正在加载客户端证书…")}</p>}
+        <div className="rows">{credentialRows(certificates.items, "client-certificates")}</div>
+      </Section>
+    </div>
     <Section title={t("Advanced mode", "高级模式")} actions={
       <SettingsSwitch checked={advanced} label={t("Advanced mode", "高级模式")}
         description="advanced-mode-description" onChange={() => setAdvancedMode(!advanced)} />}>
-      <p id="advanced-mode-description">{t("Show warm pools and templates, oversubscription ratios, local worker monitoring, operations, and system diagnostics.",
-        "开启后显示预热池与模板、资源超分倍率、本机节点监控、操作记录与系统诊断等底层运行时设置。")}</p>
-      {advanced && <a className="inline-link settings-profile-link" href="#/templates/warm-pool"><Layers3 size={14} />{t("Manage warm pool profiles", "管理预热配置")}</a>}
+      <p id="advanced-mode-description">{t("Show runtime settings, templates, operations and diagnostics.")}</p>
     </Section>
     {advanced && <>
+      <h2 className={styles.zoneTitle}><span aria-hidden="true">◆ </span>{t("Runtime and scheduling")}</h2>
       <Oversubscription actions={actions} revision={revision} />
       <MemoryOptions actions={actions} revision={revision} />
       <Workers actions={actions} revision={revision} />
-      <Section title={t("Platform settings", "平台设置")} actions={<button disabled={!settings.data} onClick={() => actions.dialog({
-        title: t("Update settings", "更新设置"), submit: t("Save", "保存"),
-        fields: [{ name: "default_idle_seconds", label: t("Default idle timeout (seconds)", "默认空闲超时（秒）"), type: "number", min: 1,
-          value: typeof settings.data?.default_idle_seconds === "number" ? settings.data.default_idle_seconds : undefined, required: true },
-          { name: "default_boot_mode", label: t("Default boot mode", "默认启动模式"), value: String(settings.data?.default_boot_mode ?? "oci"),
-            options: [{value: "oci", label: "OCI"}, {value: "system", label: t("System", "系统虚拟机")}] }],
-        act: form => actions.mutate("system/settings", { default_idle_seconds: num(form, "default_idle_seconds"), default_boot_mode: str(form, "default_boot_mode") }, {
-          method: "PATCH", revision: typeof settings.data?.revision === "number" ? settings.data.revision : undefined
-        })
-      })}>{t("Update", "更新")}</button>}>
-        {!settings.data && !settings.error && <div className={catalog.skeleton} role="status" aria-label={t("Loading settings", "正在加载设置")} />}
-        {settings.data && <Details value={{ [t("Revision", "版本")]: settings.data.revision,
-          [t("Default boot mode", "默认启动模式")]: bootLabel(settings.data.default_boot_mode),
-          [t("Default idle timeout (seconds)", "默认空闲超时（秒）")]: settings.data.default_idle_seconds }} />}
+      <Section title={t("Platform and network defaults")}>
+        <div className={styles.defaults}>
+          <div><header><h3>{t("Platform settings", "平台设置")}</h3><button disabled={!settings.data} onClick={() => actions.dialog({
+            title: t("Update settings", "更新设置"), submit: t("Save", "保存"),
+            fields: [{ name: "default_idle_seconds", label: t("Default idle timeout (seconds)", "默认空闲超时（秒）"), type: "number", min: 1,
+              value: typeof settings.data?.default_idle_seconds === "number" ? settings.data.default_idle_seconds : undefined, required: true },
+              { name: "default_boot_mode", label: t("Default boot mode", "默认启动模式"), value: String(settings.data?.default_boot_mode ?? "oci"),
+                options: [{value: "oci", label: "OCI"}, {value: "system", label: t("System", "系统虚拟机")}] }],
+            act: form => actions.mutate("system/settings", { default_idle_seconds: num(form, "default_idle_seconds"), default_boot_mode: str(form, "default_boot_mode") }, {
+              method: "PATCH", revision: typeof settings.data?.revision === "number" ? settings.data.revision : undefined
+            })
+          })}>{t("Update", "更新")}</button></header>
+            {!settings.data && !settings.error && <div className={catalog.skeleton} role="status" aria-label={t("Loading settings", "正在加载设置")} />}
+            {settings.data && <Details value={{ [t("Revision", "版本")]: settings.data.revision,
+              [t("Default boot mode", "默认启动模式")]: bootLabel(settings.data.default_boot_mode),
+              [t("Default idle timeout (seconds)", "默认空闲超时（秒）")]: settings.data.default_idle_seconds }} />}
+          </div>
+          <div><header><h3>{t("Private network defaults", "私有网络默认值")}</h3><button disabled={!settings.data || !networks.items} onClick={() => actions.dialog({
+            title: t("Edit private network defaults", "编辑私有网络默认值"), submit: t("Save", "保存"),
+            fields: [
+              { name: "network_id", label: t("Default private network", "默认私有网络"), value: settings.data?.default_network_id ?? "",
+                options: [{value: "", label: t("Use each runtime’s configured network", "使用运行时配置的网络")}, ...networkIDs.map(value => ({value, label: networks.items?.find(network => network.network_id === value)?.cidr || t("Private network", "私有网络")}))] },
+              { name: "network_mode", label: t("Default network mode", "默认网络模式"), value: settings.data?.default_network_mode, options: networkModes.map(mode => ({ ...mode, label: t(mode.label) })) },
+            ],
+            act: form => actions.mutate("system/settings", {
+              default_network_id: str(form, "network_id"), default_network_mode: str(form, "network_mode"),
+            }, { method: "PATCH", revision: Number(settings.data!.revision) }),
+          })}>{t("Edit network defaults", "编辑网络默认值")}</button></header>
+            <Callout error={networks.error} />
+            {settings.data && <Details value={{ [t("Default private network", "默认私有网络")]: settings.data.default_network_id ? networks.items?.find(network => network.network_id === settings.data?.default_network_id)?.cidr || t("Private network", "私有网络") : t("Runtime default", "运行时默认值"),
+              [t("Default network mode", "默认网络模式")]: t(networkModes.find(mode => mode.value === settings.data?.default_network_mode)?.label ?? "—") }} />}
+          </div>
+        </div>
       </Section>
-      <Callout error={networks.error} />
-      {settings.data && networkIDs.length > 0 && <Section title={t("Private network defaults", "私有网络默认值")} actions={<button onClick={() => actions.dialog({
-        title: t("Edit private network defaults", "编辑私有网络默认值"), submit: t("Save", "保存"),
-        fields: [
-          { name: "network_id", label: t("Default private network", "默认私有网络"), value: settings.data?.default_network_id ?? "",
-            options: [{value: "", label: t("Use each runtime’s configured network", "使用运行时配置的网络")}, ...networkIDs.map(value => ({value, label: networks.items?.find(network => network.network_id === value)?.cidr || t("Private network", "私有网络")}))] },
-          { name: "network_mode", label: t("Default network mode", "默认网络模式"), value: settings.data?.default_network_mode, options: networkModes.map(mode => ({ ...mode, label: t(mode.label) })) },
-        ],
-        act: form => actions.mutate("system/settings", {
-          default_network_id: str(form, "network_id"), default_network_mode: str(form, "network_mode"),
-        }, { method: "PATCH", revision: Number(settings.data!.revision) }),
-      })}>{t("Edit network defaults", "编辑网络默认值")}</button>}>
-        <p>{t("These defaults apply to new System machines.", "新建的系统虚拟机将使用这些默认值。")}</p>
-        <Details value={{ network: settings.data.default_network_id ? networks.items?.find(network => network.network_id === settings.data?.default_network_id)?.cidr || t("Private network", "私有网络") : t("Runtime default", "运行时默认值"),
-          mode: t(networkModes.find(mode => mode.value === settings.data?.default_network_mode)?.label ?? "—") }} />
-      </Section>}
     </>}
-  </>
+  </div>
 }

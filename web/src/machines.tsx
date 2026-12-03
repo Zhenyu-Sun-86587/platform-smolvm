@@ -277,7 +277,7 @@ export function Dashboard({ rows, error, actions, revision, defaultBoot, create,
       <div className={dashboard.shortcuts}>
         <Button size="sm" variant="secondary" onClick={dialog.show}><Plus size={14} /> {t("New machine", "新建机器")}</Button>
         {sshMachine && <Button size="sm" onClick={() => setConnectID(sshMachine.machine_id)}><Smartphone size={14} /> {fixtureScene === "45" ? t("SSH app", "SSH 应用") : "SSH"} · {sshMachine.name}</Button>}
-        {terminalMachine && <a href={terminalHref(terminalMachine.machine_id)}><Terminal size={14} /> {t("Web terminal ·", "网页终端 ·")} {terminalMachine.name}</a>}
+        {terminalMachine && <a href={terminalHref(terminalMachine.machine_id)} target="_blank" rel="noopener noreferrer"><Terminal size={14} /> {t("Web terminal ·", "网页终端 ·")} {terminalMachine.name}</a>}
         <a href="#/machines"><Server size={14} /> {t("All machines", "全部机器")}</a>
         <a href="#/snapshots"><Layers3 size={14} /> {t("Snapshots", "快照")}</a>
         {advanced && !fixtureScene && <a href="#/operations"><Activity size={14} /> {t("Operations", "操作")}</a>}

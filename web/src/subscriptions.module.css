@@ -1,10 +1,8 @@
 .grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; }
-.catalogSection { margin: 16px 0 12px; }
-.catalogSection h2, .eyebrow { margin: 0 0 10px; font: 500 11px/1.5 var(--mono); color: var(--muted-foreground); letter-spacing: .055em; }
+.catalogSection { margin: 24px 0; }
+.eyebrow { margin: 0 0 10px; font: 500 11px/1.5 var(--mono); color: var(--muted-foreground); letter-spacing: .055em; }
 .card { min-width: 0; display: flex; flex-direction: column; align-items: stretch; padding: 20px; border: 1px solid var(--border); background: var(--card); border-radius: 12px; }
-.cardTop, .cardBottom, .project { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.cardTop { align-items: flex-start; }
-.cardTop small { font-size: 10px; line-height: 16px; border: 1px solid var(--border); color: var(--muted-foreground); padding: 1px 6px; border-radius: 4px; }
+.cardBottom, .project { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .card h3 { font-size: 15px; font-weight: 600; line-height: 21px; margin: 15px 0 4px; }
 .card p, .project p, .form p, .machinePanel p { margin: 0; color: var(--muted-foreground); font-size: 13px; line-height: 1.6; }
 .connected { display: inline-flex; align-items: baseline; gap: 7px; font-size: 12px; overflow-wrap: anywhere; }
@@ -21,7 +19,15 @@
 .check input[role=switch]:checked::before { transform: translateX(12px); background: var(--primary-foreground); }
 .project { flex-wrap: wrap; margin: 22px 0 16px; border: 1px solid var(--border); border-radius: 12px; padding: 20px; background: var(--card); }
 .project h2 { font-size: 16px; margin: 0 0 4px; }
-.legacyLink { display: inline-block; margin: 16px 0 8px; font-size: 13px; }
+.catalogSection h2 { margin: 0 0 8px; font-size: 16px; font-weight: 600; }
+.catalogSection > p, .nativeCard p { color: var(--muted-foreground); font-size: 13px; margin: 0 0 12px; }
+.nativeCard { display: flex; align-items: center; gap: 14px; padding: 16px 20px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); color: var(--foreground); text-decoration: none; }
+.nativeCard:hover { border-color: var(--primary); }
+.nativeCard > svg { flex: none; }
+.nativeCard > svg:last-child { margin-inline-start: auto; color: var(--muted-foreground); }
+.nativeCard p { margin: 5px 0 0; }
+.nativeCard small { display: inline-block; margin-inline-start: 4px; padding: 1px 6px; border: 1px solid var(--border); border-radius: 4px; font-size: 10px; color: var(--muted-foreground); }
+.breadcrumb { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 14px; color: var(--muted-foreground); font-size: 13px; }
 .modalTitle { display: inline-flex; align-items: center; gap: 11px; }
 .form { display: grid; gap: 16px; }
 .form textarea { width: 100%; resize: vertical; font: 12px/1.5 var(--mono); }

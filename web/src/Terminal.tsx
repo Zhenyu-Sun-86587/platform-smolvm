@@ -174,7 +174,7 @@ export default function Terminal({ execId, machine, actions, embedded = false }:
   return <div className={embedded ? styles.terminalEmbed : styles.console} ref={page}>
     <div className={styles.toolbar} data-visible={!embedded || Boolean(error) || message === "Disconnected" || message.startsWith("Session exited") || !execId}>
       <div className={styles.toolbarName}>
-        {!embedded && <a href={machineID ? machineHref(machineID, "terminal") : "#/machines"} aria-label={t("Back to terminal sessions", "返回终端会话")}><ArrowLeft size={16}/></a>}
+        {!embedded && <a href={machineHref(machineID)}><ArrowLeft size={16}/>{t("Back to machine")}</a>}
         <SquareTerminal size={16}/><strong>{machine.name}</strong>
       </div>
       <div className={styles.toolbarActions}><span role="status">{execId ? terminalStatus(message) : error ? t("Launch failed", "启动失败") : t("Starting shell…", "正在启动终端…")}</span>

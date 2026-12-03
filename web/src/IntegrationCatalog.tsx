@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { Cable, Search } from "lucide-react"
+import { Cable, ChevronRight, Search } from "lucide-react"
 import { api } from "./api"
 import { Callout } from "./common"
 import { providers, useAccounts } from "./AgentAuthModal"
@@ -11,8 +11,6 @@ import common from "./features/settings/settings.module.css"
 import styles from "./subscriptions.module.css"
 
 const toolkits = [
-  { name: "Git", key: "git", category: "Source control", logo: "git", description: "Distributed version control for source code." },
-  { name: "GitHub", key: "github", category: "Source control", logo: "github", description: "Repository access for your account." },
   { name: "Composio", key: "composio", category: "Apps", logo: null, description: "Add a project API key to connect apps to your machines." },
   { name: "Figma", key: "figma", category: "Design", logo: "figma", description: "Design files and collaboration." },
   { name: "Linear", key: "linear", category: "Planning", logo: "linear", description: "Project and issue tracking." },
@@ -28,14 +26,15 @@ export function IntegrationCatalog({ connect, query, setQuery, project }: {
   const [sort, setSort] = useState("recommended")
   const matches = (name: string, kind: string) => (!category || kind === category) && name.toLowerCase().includes(query.trim().toLowerCase())
   const shownAgents = providers.filter(agent => matches(agent.name, "Coding"))
-  const shownTools = toolkits.filter(tool => (tool.key !== "composio" || project) && matches(tool.name, tool.category))
+  const showGit = matches("Git & GitHub", "Source control")
+  const shownTools = toolkits.filter(tool => (tool.key !== "composio" || project) && matches(tool.name + " Composio", tool.category))
   if (sort === "name") {
     shownAgents.sort((a,b) => a.name.localeCompare(b.name))
     shownTools.sort((a,b) => a.name.localeCompare(b.name))
   }
   return <>
     <div className={common.integrationToolbar}>
-      <strong>{t("Available")} <span>{shownAgents.length + shownTools.length}</span></strong>
+      <strong>{t("Available")} <span>{shownAgents.length + Number(showGit) + shownTools.length}</span></strong>
       <label><Search size={14}/><input aria-label={t("Search integrations")} placeholder={t("Search integrations…")}
         value={query} onChange={event => setQuery(event.target.value)}/></label>
       <select aria-label={t("Category")} value={category} onChange={event => setCategory(event.target.value)}>
@@ -45,11 +44,24 @@ export function IntegrationCatalog({ connect, query, setQuery, project }: {
         <option value="recommended">{t("Recommended")}</option><option value="name">{t("Name")}</option></select>
     </div>
     <Callout error={error}/>
-    {shownAgents.length > 0 && <section className={styles.catalogSection}><h2>{t("Coding agent subscriptions")}</h2>
+    {shownAgents.length > 0 && <section className={styles.catalogSection} aria-labelledby="agent-subscriptions"><h2 id="agent-subscriptions">{t("Coding agent subscriptions")}</h2>
+      <p>{t("Sign in once to sync to all your private machines.")}</p>
       <div className={styles.grid}>{shownAgents.map(provider =>
         <SubscriptionCard key={provider.id} provider={provider} account={accounts?.find(item => item.provider === provider.id)}/>)}</div>
     </section>}
-    {shownTools.length > 0 && <div className={common.integrationGrid}>{shownTools.map(tool =>
+    {showGit && <section className={styles.catalogSection} aria-labelledby="native-cli">
+      <h2 id="native-cli">{t("Source control and CLI (native)")}</h2>
+      <a className={styles.nativeCard} href="#/integrations/github">
+        <PreviewBrandLogo logo="github" size={28}/>
+        <div><strong>Git &amp; GitHub</strong> <small>{t("Native CLI")}</small>
+          <p>{t("Use a personal access token to authenticate git and gh on your machines, independently of Composio.")}</p></div>
+        <ChevronRight size={16} aria-hidden="true"/>
+      </a>
+    </section>}
+    {shownTools.length > 0 && <section className={styles.catalogSection} aria-labelledby="composio-apps">
+      <h2 id="composio-apps">{t("Third-party app tools (Composio)")}</h2>
+      <p>{t("Connect third-party SaaS tools through Composio for automations and agents.")}</p>
+      <div className={common.integrationGrid}>{shownTools.map(tool =>
       tool.key === "composio" && project ?
         <button key={tool.key} type="button" data-composio-project aria-label={t("Configure Composio")}
           disabled={project.configured === undefined} onClick={project.configure}>
@@ -57,8 +69,8 @@ export function IntegrationCatalog({ connect, query, setQuery, project }: {
           <strong>{t("Configure Composio")}</strong><p>{t(project.configured ? "Your project is configured for app connections." : tool.description)}</p>
         </button> : tool.logo &&
         <button type="button" key={tool.key} onClick={() => connect(tool.key)}><PreviewBrandLogo logo={tool.logo} size={32}/>
-          <small>{t(tool.category)}</small><strong>{tool.name}</strong><p>{t(tool.description)}</p></button>)}</div>}
-    {!shownTools.length && !shownAgents.length && <p>{t("No matching integrations.")}</p>}
+          <small>Composio</small><strong>{tool.name}</strong><p>{t(tool.description)}</p></button>)}</div></section>}
+    {!showGit && !shownTools.length && !shownAgents.length && <p>{t("No matching integrations.")}</p>}
   </>
 }
 
@@ -77,8 +89,8 @@ function SubscriptionCard({ provider, account }: {provider: Provider; account?: 
     catch (problem) { setPendingAuto(undefined); setError(problem) } finally { setBusy(false) }
   }
   return <article className={styles.card} data-agent-provider={provider.id}>
-    <div className={styles.cardTop}><PreviewBrandLogo logo={provider.logo} size={34}/><small>{t("Recommended")}</small></div>
-    <h3>{provider.name}</h3><p>{t("Sign in once to sync to all your private machines.")}</p>
+    <PreviewBrandLogo logo={provider.logo} size={34}/>
+    <h3>{provider.name}</h3>
     <span className={styles.connected} data-connected={Boolean(account?.connected)}>{t(!account ? loadError ? "Accounts unavailable" : "Loading" : account.connected ? "Connected" : "Not connected")}{account?.account_email && " · " + account.account_email}</span>
     <div className={styles.cardBottom}><label className={styles.check}><input type="checkbox" role="switch" checked={auto}
       disabled={!account || !canManage || busy} onChange={event => void toggle(event.target.checked)}/>{t("Auto-sync")}</label>

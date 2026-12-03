@@ -1776,7 +1776,6 @@ button.language-switch {
 .row.session-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .row.session-row > strong { flex: none; }
 .session-actions { margin-inline-start: auto; }
-.settings-profile-link { justify-self: start; gap: 6px; font-size: 13px; line-height: 1; }
 
 .dark .console-modal { background: var(--popover); }
 .page-heading-actions :is([data-variant="primary"], [data-variant="default"]) {

@@ -1,6 +1,7 @@
 import { t } from "./i18n"
 import { useState } from "react"
-import { KeyRound } from "lucide-react"
+import styles from "./subscriptions.module.css"
+import { ArrowLeft, KeyRound } from "lucide-react"
 import type { Machine } from "../../sdk/typescript/src/index"
 import { api, Callout, label, Section, segment, State, str, time, useRemote } from "./common"
 import type { Actions } from "./main"
@@ -60,7 +61,6 @@ const providerMessages: Record<string, string> = {
   "Managed API keys use a private Codex profile and require the supported Guest CLI.": "托管 API 密钥使用独立的 Codex 配置，客户机中需安装受支持的 CLI。",
   "Managed API keys require the official Claude Agent SDK bridge. Claude.ai subscription sign-in is available through the native Guest client.": "托管 API 密钥需要官方 Claude Agent SDK 桥接程序。Claude.ai 订阅账户可在客户机中登录。",
   "Managed Gemini API keys require the Antigravity ACP bridge. Native Guest sign-in uses the provider's local credential store.": "托管 Gemini API 密钥需要 Antigravity ACP 桥接程序。客户机内登录时使用服务商的本地凭据库。",
-  "GitHub OAuth requires a client ID, a client secret file and a public HTTPS callback": "GitHub OAuth 需要客户端 ID、密钥文件和可公开访问的 HTTPS 回调地址。",
 }
 
 function browserURL(login: Login) {
@@ -72,13 +72,16 @@ function browserURL(login: Login) {
 }
 
 export function ProviderAccounts(props: Props & { initial?: string }) {
-  const [provider, setProvider] = useState<Provider>(props.initial && Object.hasOwn(providers, props.initial) ? props.initial as Provider : "github")
-  return <Section title={t("Provider accounts", "服务商账户")}>
-    <label className="field"><span>{t("Provider", "服务商")}</span><select value={provider} onChange={event => setProvider(event.target.value as Provider)}>
-      {Object.entries(providers).map(([value, entry]) => <option key={value} value={value}>{entry.name}</option>)}
-    </select></label>
-    <ProviderDetails key={provider} provider={provider} {...props} />
-  </Section>
+  const provider = props.initial && Object.hasOwn(providers, props.initial) ? props.initial as Provider : "github"
+  return <>
+    <a className={styles.breadcrumb} href="#/integrations"><ArrowLeft size={14}/>{t("Back to integrations")}</a>
+    <Section title={provider === "github" ? "Git & GitHub" : t("Provider accounts", "服务商账户")} actions={
+      <select aria-label={t("Provider", "服务商")} value={provider} onChange={event => { location.hash = "#/integrations/" + event.target.value }}>
+        {Object.entries(providers).map(([value, entry]) => <option key={value} value={value}>{entry.name}</option>)}
+      </select>}>
+      <ProviderDetails key={provider} provider={provider} {...props} />
+    </Section>
+  </>
 }
 
 function ProviderDetails({ provider, actions, revision, machines }: Props & { provider: Provider }) {
@@ -99,7 +102,7 @@ function ProviderDetails({ provider, actions, revision, machines }: Props & { pr
     : t("Guest login keeps its own credentials. Managed selection uses a session account, machine account, or installation default. Explicit provider environment keys take priority in managed mode.", "客户机登录使用机器内的凭据。托管模式按会话、机器、平台默认账户的顺序选择凭据，环境变量中显式设置的服务商密钥优先。")
 
   const edit = (account?: Account) => actions.dialog({
-    title: account ? t(`Edit ${account.alias}`, `编辑 ${account.alias}`) : t(`Add ${name} account`, `添加 ${name} 账户`),
+    title: account ? t(`Edit ${account.alias}`, `编辑 ${account.alias}`) : kind === "git" ? t("Add personal access token (PAT)") : t(`Add ${name} account`, `添加 ${name} 账户`),
     submit: account ? t("Save", "保存") : t("Add", "添加"),
     fields: [
       { name: "alias", label: t("Alias", "别名"), value: account?.alias, required: true },
@@ -174,11 +177,11 @@ function ProviderDetails({ provider, actions, revision, machines }: Props & { pr
     {!capability.data && !capability.error && <Skeleton className="h-24" />}
     {capability.data && <>
       <p>{native}</p>
-      {(capability.data.message || oauthEnabled) && <p>{capability.data.message && t(capability.data.message, providerMessages[capability.data.message])} {oauthEnabled && t("Browser authorization is configured. Refresh is available when GitHub issues a refresh token.", "浏览器授权已配置。GitHub 签发刷新令牌后，即可自动续期。")}</p>}
+      {kind !== "git" && capability.data.message && <p>{t(capability.data.message, providerMessages[capability.data.message])}</p>}
       <div className="actions">
-        <Button variant="secondary" disabled={!capability.data.auth_types.some(type => type === "personal_token" || type === "api_key")}
-          onClick={() => edit()}>{kind === "git" ? t("Add personal token", "添加个人令牌") : t("Add API key", "添加 API 密钥")}</Button>
-        {kind === "git" && <Button disabled={!oauthEnabled} onClick={() => startLogin()}>{t("Connect GitHub", "连接 GitHub")}</Button>}
+        <Button variant="primary" disabled={!capability.data.auth_types.some(type => type === "personal_token" || type === "api_key")}
+          onClick={() => edit()}>{kind === "git" ? t("Add personal access token (PAT)") : t("Add API key", "添加 API 密钥")}</Button>
+        {kind === "git" && oauthEnabled && <Button variant="secondary" onClick={() => startLogin()}>{t("Connect GitHub", "连接 GitHub")}</Button>}
       </div>
     </>}
     <Callout error={loginError} />
@@ -200,7 +203,7 @@ function ProviderDetails({ provider, actions, revision, machines }: Props & { pr
       <Button variant="secondary" onClick={() => edit(account)}>
         {account.auth_type === "oauth" ? t("Edit", "编辑") : t("Edit or rotate", "编辑或轮换")}
       </Button>
-      {account.auth_type === "oauth" && <Button variant="secondary" disabled={!oauthEnabled} onClick={() => startLogin(account)}>{t("Reauthorize", "重新授权")}</Button>}
+      {account.auth_type === "oauth" && oauthEnabled && <Button variant="secondary" onClick={() => startLogin(account)}>{t("Reauthorize", "重新授权")}</Button>}
       <Button variant="secondary" onClick={() => actions.dialog({
         title: t(`Remove ${account.alias}`, `移除 ${account.alias}`), submit: t("Remove", "移除"), destructive: true,
         description: t("Machines explicitly using this account will switch to Guest login.", "已指定使用此账户的机器将切换到客户机登录。"),

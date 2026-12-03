@@ -492,11 +492,13 @@ export function ConnectDialog({ machine, actions, open, onOpenChange }: {
       <section aria-label={t("Web", "网页连接")}>
         <div className={consoleStyles.connectionLabel}><h3>{t("Web", "网页连接")}</h3></div>
         <div className={consoleStyles.connectionLinks}>
-        <Button className={consoleStyles.terminalHero} onClick={() => { onOpenChange(false); location.hash = terminalHref(machine.machine_id) }}>
-          <i><SquareTerminal size={17}/></i><span><strong>{t("Web terminal", "网页终端")}</strong><small>{t("Interactive guest shell", "连接客户机 Shell")}</small></span>
+        <Button className={consoleStyles.terminalHero} asChild>
+          <a href={terminalHref(machine.machine_id)} target="_blank" rel="noopener noreferrer" onClick={() => onOpenChange(false)}>
+            <i><SquareTerminal size={17}/></i><span><strong>{t("Web terminal", "网页终端")}</strong><small>{t("Interactive guest shell", "连接客户机 Shell")}</small></span>
+          </a>
         </Button>
         <Button className={consoleStyles.connectionLink} variant="outline" asChild>
-          <a href={desktopHref(machine.machine_id)} onClick={() => onOpenChange(false)}>
+          <a href={desktopHref(machine.machine_id)} target="_blank" rel="noopener noreferrer" onClick={() => onOpenChange(false)}>
             <i><Monitor size={17}/></i><span><strong>{t("Desktop (VNC)", "图形桌面 (VNC)")}</strong><small>{t("Open lightweight GUI desktop", "打开轻量 Linux 桌面")}</small></span>
           </a>
         </Button>
@@ -627,7 +629,7 @@ export function WorkspaceActions({
         <ExternalLink />{(!compact || surface) && t("Open", "打开")}
       </Button>
       {surface === "detail" && running && <Button variant="outline" size="sm" asChild>
-        <a href={desktopHref(m.machine_id)}><Monitor />{t("Desktop", "桌面")}</a>
+        <a href={desktopHref(m.machine_id)} target="_blank" rel="noopener noreferrer"><Monitor />{t("Desktop", "桌面")}</a>
       </Button>}
       {surface === "detail" && <div className={consoleStyles.powerActions}>
         <Button variant="outline" size="sm" disabled={!forkable} onClick={() => setForkOpen(true)}><GitFork size={13} />{forkLabel}</Button>
@@ -646,7 +648,7 @@ export function WorkspaceActions({
           onClick={() => powerDialog(m, actions, wakeAction(m))}>{t("Wake", "唤醒")}</Button>}
       </div>}
       {surface === "detail" && <div className={consoleStyles.mobileConsoles}>
-        <Button variant="outline" asChild><a href={terminalHref(m.machine_id)}><SquareTerminal />{t("Web terminal", "网页终端")}</a></Button>
+        <Button variant="outline" asChild><a href={terminalHref(m.machine_id)} target="_blank" rel="noopener noreferrer"><SquareTerminal />{t("Web terminal", "网页终端")}</a></Button>
       </div>}
       <ConnectDialog machine={m} actions={actions} open={connect} onOpenChange={changeConnect} />
       <ForkMachineDialog machine={m} actions={actions} open={forkOpen} onOpenChange={setForkOpen} />
