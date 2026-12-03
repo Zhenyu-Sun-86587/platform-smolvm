@@ -2,7 +2,7 @@ import { guestWorkspace } from "../guest-workspace"
 import { Client, PlatformError } from "../../../sdk/typescript/src/index"
 import type {
   Capability, Control, CreateMachine, GuestFileEntry, Machine, MachineMetrics, MachineNetwork, Operation, PowerState,
-  PrivateNetwork, RuntimeProfile, Service, SystemMetrics,
+  PrivateNetwork, RuntimeProfile, Service, SystemMetrics, Volume,
 } from "../../../sdk/typescript/src/index"
 
 const epoch = "fixture-console"
@@ -46,7 +46,7 @@ const profile: RuntimeProfile = {
 }
 const fixtureTemplate = {
   template_id: "fixture-linux", name: "Debian", version: 1, guest_release: "Debian",
-  spec: { boot_mode: "system" }, image_digest: "fixture",
+  spec: { boot_mode: "system" }, image_digest: "fixture", root_disk_bytes: 32 * 1024 ** 3,
 }
 const platform = { active_access_holds: 0, wake_waiters: 0, operations_by_state: {} }
 const emptyPaths = new Set([
@@ -122,6 +122,8 @@ export class FixtureClient extends Client {
   private jobs: { enabled: boolean; id: string; machine_id: string; name: string; entry_path: string; generation: number; state: string }[] = []
   private shells: { exec_id: string; machine_id: string; state: string; tty: boolean }[] = []
   private creates = new Map<string, { operation: Operation; request: CreateMachine; reads: number }>()
+  private diskOperations = new Map<string, Operation>()
+  private fixtureVolumes = new Map<string, Volume>()
 
   constructor(private readonly scene: string) {
     super(location.origin)
@@ -170,6 +172,8 @@ export class FixtureClient extends Client {
   }
 
   private operation(id: string) {
+    const completed = this.diskOperations.get(id)
+    if (completed) return completed
     const receipt = [...this.creates.values()].find(entry => entry.operation.operation_id === id)
     if (!receipt) throw new PlatformError(404, { code: "FIXTURE_OPERATION_MISSING" })
     if (receipt.operation.state !== "queued" || this.scene === "create-pending" || ++receipt.reads < 2) return receipt.operation
@@ -181,10 +185,20 @@ export class FixtureClient extends Client {
         error: { code: "RESOURCE_EXHAUSTED", message: "The fixture worker is out of capacity." },
       }
     } else {
-      this.machineRows.push(fixtureMachine(machineId, "running", receipt.request.name))
+      const machine = fixtureMachine(machineId, receipt.request.start ? "running" : "stopped", receipt.request.name)
+      machine.resources = { ...machine.resources!, ...receipt.request.resources }
+      machine.spec = { resources: machine.resources }
+      this.machineRows.push(machine)
       receipt.operation = { ...receipt.operation, state: "succeeded", stage: "complete", revision: 2, effect: "applied", machine_id: machineId }
     }
     return receipt.operation
+  }
+
+  private diskOperation(key: string, kind: string, machineID?: string, result?: Operation["result"]) {
+    const op: Operation = { operation_id: key, kind, machine_id: machineID, revision: 1, stage: "complete",
+      state: "succeeded", effect: "applied", result: structuredClone(result) }
+    this.diskOperations.set(key, op)
+    return json(op, 202)
   }
 
   async response(path: string, init: RequestInit = {}): Promise<Response> {
@@ -211,6 +225,37 @@ export class FixtureClient extends Client {
     if (key === "auth/logout") return new Response(null, { status: 204 })
     if (method === "POST" && key === "machines") return this.create(init)
     const [collection, id, resource, subresource] = key.split("/")
+    if (method === "POST" && (key === "volumes" || collection === "machines" && (resource === "volume-attachments" || resource === "start"))) {
+      const opID = "fixture-disk-" + new Headers(init.headers).get("Idempotency-Key")
+      if (this.diskOperations.has(opID)) return json(this.diskOperations.get(opID), 202)
+      const input = JSON.parse(String(init.body))
+      if (key === "volumes") {
+        const volume: Volume = { ...input, volume_id: "fixture-volume-" + this.fixtureVolumes.size, owner_id: "fixture-owner",
+          runtime_bundle_id: profile.runtime_bundle_id, revision: 1, state: "available", snapshots: [], attachments: [] }
+        this.fixtureVolumes.set(volume.volume_id, volume)
+        return this.diskOperation(opID, "volume", undefined, { volume })
+      }
+      const machine = this.machineRows.find(item => item.machine_id === id)
+      if (machine?.power_state !== "stopped" || machine.binding_generation !== input.expected_generation) {
+        throw new PlatformError(409, { code: "STATE_CONFLICT" })
+      }
+      if (resource === "volume-attachments") {
+        const volume = this.fixtureVolumes.get(input.volume_id)
+        if (!volume || volume.revision !== input.expected_volume_revision) throw new PlatformError(409, { code: "REVISION_CONFLICT" })
+        volume.attachments.push({ attachment_id: opID, machine_id: id, volume_id: volume.volume_id, instance_id: id,
+          device_key: input.device_key, mode: input.mode, state: "reserved", capture_policy: "include", fork_policy: "clone", revision: 1 })
+        volume.revision++
+        machine.revision++
+        return this.diskOperation(opID, "volume", id, { volume })
+      }
+      Object.assign(machine, fixtureMachine(id, "running", machine.name), {
+        revision: machine.revision + 1, resources: machine.resources, spec: machine.spec,
+      })
+      for (const volume of this.fixtureVolumes.values()) {
+        for (const lease of volume.attachments) if (lease.machine_id === id) lease.state = "attached"
+      }
+      return this.diskOperation(opID, "start", id)
+    }
     if (key === "automations") {
       const targetId = target.searchParams.get("machine_id")
       if (method === "GET") return page(this.jobs.filter(job => !targetId || job.machine_id === targetId))
@@ -269,13 +314,21 @@ export class FixtureClient extends Client {
     if (key === "system/metrics") return json({
       availability: "unavailable", source: "worker", scope: "worker", platform,
     } satisfies SystemMetrics)
-    if (key === "operations") return page([...this.creates.values()].map(entry => entry.operation))
-    if (key.startsWith("operations/")) return json(this.operation(decodeURIComponent(key.slice("operations/".length))))
+    if (key === "operations") return page([...Array.from(this.creates.values(), entry => entry.operation), ...this.diskOperations.values()])
+    if (collection === "operations" && id) {
+      const op = this.operation(decodeURIComponent(id))
+      if (resource === "wait" && this.scene === "create-pending" && op.state === "queued" &&
+          (target.searchParams.get("until") === "terminal" || target.searchParams.has("after_revision"))) return delay(init.signal)
+      return json(op)
+    }
+    if (key === "volumes") return page([...this.fixtureVolumes.values()])
+    if (collection === "volumes" && this.fixtureVolumes.has(id) && !resource) return json(this.fixtureVolumes.get(id))
     if (emptyPaths.has(key)) return page([])
     if (collection === "machines" && id) {
       const machine = this.machineRows.find(machine => machine.machine_id === decodeURIComponent(id))
       if (!machine) throw new PlatformError(404, { code: "MACHINE_NOT_FOUND", message: "The fixture machine is unavailable." })
       if (!resource) return json(machine)
+      if (resource === "volume-attachments") return page([...this.fixtureVolumes.values()].flatMap(volume => volume.attachments.filter(lease => lease.machine_id === id)))
       if (resource === "networks") return json({ networks: [], status: "applied" })
       if (resource === "services") return page(this.fixtureServices(machine))
       if (resource === "network" && machine.network) return json(atlasNetwork)

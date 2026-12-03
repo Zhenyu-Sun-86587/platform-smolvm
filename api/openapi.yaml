@@ -7668,8 +7668,8 @@ components:
       properties:
         cpu_count: {type: integer, minimum: 1}
         memory_mib: {type: integer, minimum: 1}
-        storage_gib: {type: integer, minimum: 1}
-        overlay_gib: {type: integer, minimum: 1}
+        storage_gib: {type: integer, minimum: 1, description: OCI storage capacity. Omit for System machines whose root capacity is fixed by the template.}
+        overlay_gib: {type: integer, minimum: 1, description: OCI overlay capacity. Omit for System machines.}
       additionalProperties: false
     ResourcePatch:
       type: object
@@ -8529,6 +8529,7 @@ components:
         name: {type: string}
         version: {type: integer, minimum: 1}
         image_digest: {type: string}
+        root_disk_bytes: {type: integer, minimum: 1, readOnly: true, description: Verified capacity of the System template's root disk in bytes. Omitted when unknown.}
         guest_release: {type: string}
         spec:
           type: object

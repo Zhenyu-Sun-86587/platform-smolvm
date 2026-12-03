@@ -50,7 +50,7 @@ type Control struct {
 }
 
 type Template struct {
-	RootDiskBytes uint64          `json:"-"`
+	RootDiskBytes uint64          `json:"root_disk_bytes,omitempty"`
 	ID            string          `json:"template_id"`
 	Name          string          `json:"name"`
 	Version       int             `json:"version"`

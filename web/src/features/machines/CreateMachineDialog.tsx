@@ -7,11 +7,13 @@ import { CircleHelp, RefreshCw } from "lucide-react"
 import { operation, PlatformError } from "../../../../sdk/typescript/src/index"
 import type { BootMode, Control, CreateMachine, Machine, MemoryForkProfile, Operation, PrivateNetwork, RuntimeProfile } from "../../../../sdk/typescript/src/index"
 import { suggestMachineName } from "../../../../sdk/typescript/src/machine-name"
-import { api, fixtureScene, useCollection } from "../../api"
+import { fixtureScene, useCollection } from "../../api"
 import { Callout, label, machinePowerState, networkModes, segment, useRemote } from "../../common"
 import type { Actions } from "../../main"
 import { kernelCowProfile, memoryForkProfileLabel } from "../../memory-fork"
 import { Button, Modal, StatusBadge } from "../../ui"
+import { provisionDataDisk } from "./provisionDataDisk"
+import type { DiskSetup } from "./provisionDataDisk"
 import styles from "./machines.module.css"
 
 type Template = {
@@ -19,9 +21,17 @@ type Template = {
   id?: string
   name: string
   version: number
+  root_disk_bytes?: number
   spec?: { boot_mode?: BootMode }
 }
-const presetCPUs = [1, 2, 4, 8]
+const presets = [
+  { cpu: 1, memory: 512 },
+  { cpu: 1, memory: 1024 },
+  { cpu: 2, memory: 2048 },
+  { cpu: 4, memory: 4096 },
+  { cpu: 4, memory: 8192 },
+  { cpu: 8, memory: 16384 },
+]
 const encoder = new TextEncoder()
 const positiveInteger = (value: number) => Number.isSafeInteger(value) && value > 0
 const supports = (profile: RuntimeProfile | undefined, key: string) =>
@@ -43,12 +53,11 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const advanced = useAdvancedMode()
   const reference = ["03", "36", "43"].includes(fixtureScene ?? "")
   const preview = reference || fixtureScene === "create-suggesting"
-  const presets = presetCPUs.map(cpu => ({ cpu, memory: cpu * 4096 }))
   const control = useRemote<Control>("control", revision)
   const templates = useCollection<Template>("templates", revision)
   const choices = (templates.items ?? []).flatMap(template => {
     const id = template.template_id ?? template.id
-    return id ? [{ id, name: template.name, version: template.version, system: template.spec?.boot_mode === "system" }] : []
+    return id ? [{ ...template, id, system: template.spec?.boot_mode === "system" }] : []
   })
   const anySystem = choices.some(template => template.system)
   const profiles = useCollection<RuntimeProfile>(anySystem ? "runtime-profiles" : "", revision)
@@ -94,23 +103,22 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const [labels, setLabels] = useState("")
   const [custom, setCustom] = useState(false)
   const [cpu, setCPU] = useState(2)
-  const [memory, setMemory] = useState(preview ? 8192 : 2048)
+  const [memory, setMemory] = useState(2048)
   const [start, setStart] = useState(true)
   const [idlePolicy, setIdlePolicy] = useState("default")
   const [idleTimeout, setIdleTimeout] = useState(1800)
   const [storage, setStorage] = useState(20)
   const [overlay, setOverlay] = useState(10)
+  const [diskChoice, setDiskChoice] = useState("0")
+  const [customDisk, setCustomDisk] = useState("")
+  const selectedDiskGiB = Number(diskChoice === "custom" ? customDisk : diskChoice)
+  const dataDiskGiB = system ? selectedDiskGiB : 0
+  const diskValid = !system || diskChoice === "0" || (positiveInteger(dataDiskGiB) && dataDiskGiB <= 4096)
   const [network, setNetwork] = useState("")
   const [networkMode, setNetworkMode] = useState("")
   const [growth, setGrowth] = useState(false)
   const [coldStart, setColdStart] = useState(false)
-  const [memoryProfileMode, setMemoryProfileMode] = useState<"auto" | "native" | MemoryForkProfile>("auto")
-  const effectiveMemoryProfile: MemoryForkProfile | undefined =
-    memoryProfileMode === "auto"
-      ? (system && !growth && kernelCowSupported ? kernelCowProfile : undefined)
-      : memoryProfileMode === kernelCowProfile
-        ? kernelCowProfile
-        : undefined
+  const [memoryProfileMode, setMemoryProfileMode] = useState<"auto" | MemoryForkProfile>("auto")
   const launchCapability = automatic ? undefined : runtime?.capabilities?.["boot.kernel_cow_ram"]
   const kernelCowBlock = growth && growthSupported
     ? t("Turn off live CPU and RAM growth to use Kernel CoW.", "使用内核写时复制前，请先关闭在线 CPU 和内存扩容。")
@@ -119,13 +127,16 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
         (automatic ? t("No Worker has reported Kernel CoW launch support.", "尚无工作节点支持以内核写时复制模式启动。") : t("This Worker has not reported Kernel CoW launch support.", "此工作节点尚未报告对内核写时复制启动的支持。"))
   const [busy, setBusy] = useState(false)
   const inFlight = useRef(false)
-  const [retry, setRetry] = useState<CreateMachine>()
+  const [retry, setRetry] = useState<{ body: CreateMachine; diskGiB: number }>()
   const [issue, setIssue] = useState<unknown>()
   const [receipt, setReceipt] = useState<Operation>()
+  const [diskSetup, setDiskSetup] = useState<DiskSetup>()
+  const setupController = useRef<AbortController>(undefined)
+  useEffect(() => () => setupController.current?.abort(), [])
   const issueDetail = issue instanceof PlatformError ? issue.detail : undefined
-  const operationID = receipt?.operation_id ?? issueDetail?.operation_id
+  const operationID = receipt?.operation_id ?? (!diskSetup ? issueDetail?.operation_id : undefined)
   const observation = useRemote<Operation>(operationID ? operation(operationID) : "", revision)
-  const current = observation.data ?? receipt
+  const current = retry?.diskGiB ? undefined : observation.data ?? receipt
   const machine = useRemote<Machine>(
     current?.state === "succeeded" && current.machine_id ? "machines/" + segment(current.machine_id) : "", revision,
   )
@@ -134,7 +145,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const launchPath = typeof current?.result?.launch_path === "string" ? current.result.launch_path : undefined
   const nameIssue = nameError(name)
   const loading = (!templates.items && !templates.error) || (system && !networks.items && !networks.error)
-  const valid = !nameIssue && !suggesting && !loading && Boolean(selected && (!system || runtime)) &&
+  const valid = diskValid && !nameIssue && !suggesting && !loading && Boolean(selected && (!system || runtime)) &&
     positiveInteger(cpu) && positiveInteger(memory) && (!system || memoryProfileMode !== kernelCowProfile || !kernelCowBlock) &&
     (system || (positiveInteger(storage) && positiveInteger(overlay) && (idlePolicy !== "enabled" || idleTimeout >= 60)))
   const formId = "new-machine-form"
@@ -154,7 +165,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
       boot_mode: system ? "system" : "oci",
       template_id: selected.id,
       resources: { cpu_count: cpu, memory_mib: memory },
-      start,
+      start: dataDiskGiB ? false : start,
     }
     if (system && runtime) {
       if (automatic) body.placement = { mode: "auto" }
@@ -165,8 +176,8 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
       const mode = networkModes.find(item => item.value === networkMode)?.value
       if (network || mode) body.network = { network_id: network || undefined, mode }
       if (growth && growthSupported) body.live_compute_growth = true
-      if (advanced && coldStart && start) body.cold_start = true
-      if (effectiveMemoryProfile) body.memory_fork_profile = effectiveMemoryProfile
+      if (advanced && coldStart && body.start) body.cold_start = true
+      if (memoryProfileMode !== "auto") body.memory_fork_profile = memoryProfileMode
     } else {
       body.resources = { cpu_count: cpu, memory_mib: memory, storage_gib: storage, overlay_gib: overlay }
       if (idlePolicy !== "default") body.idle_policy = { enabled: idlePolicy === "enabled", timeout_seconds: idleTimeout }
@@ -176,36 +187,65 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (inFlight.current || receipt) return
-    const body = retry ?? request()
+    if (inFlight.current || receipt || diskSetup) return
+    const body = retry?.body ?? request()
+    const diskGiB = retry?.diskGiB ?? dataDiskGiB
     if (!body) return
     setBusy(true)
     inFlight.current = true
     setIssue(undefined)
+    const controller = diskGiB ? new AbortController() : undefined
+    setupController.current = controller
+    if (controller) setDiskSetup({ step: "machine" })
+    let accepted: Operation | undefined
     try {
-      setReceipt(await actions.mutate("machines", body))
+      accepted = await actions.mutate<Operation>("machines", body)
       setRetry(undefined)
+      if (controller) {
+        await provisionDataDisk(accepted, diskGiB, start, actions, setDiskSetup, controller.signal)
+      } else setReceipt(accepted)
     } catch (error) {
       setIssue(error)
+      // A follow-up failure must keep the created machine and its operation links.
+      if (accepted) return
+      setDiskSetup(undefined)
       const detail = error instanceof PlatformError ? error.detail : undefined
       const unconfirmed = !(error instanceof PlatformError) || error.status >= 500 || error.status === 408 ||
         detail?.effect === "unknown" || detail?.effect === "partial" || detail?.effect === "applied" ||
         detail?.retry === "verify_original_intent" || Boolean(detail?.operation_id)
-      setRetry(unconfirmed ? body : undefined)
+      setRetry(unconfirmed ? { body, diskGiB } : undefined)
     } finally {
       inFlight.current = false
       setBusy(false)
     }
   }
 
+  const diskSteps = {
+    machine: t("Creating machine", "正在创建机器"),
+    volume: t(`Creating ${selectedDiskGiB} GiB data disk`, `正在创建 ${selectedDiskGiB} GiB 数据盘`),
+    attach: t("Attaching data disk", "正在连接数据盘"),
+    start: t("Starting machine", "正在启动机器"),
+    done: start ? t("Machine started with its data disk attached.", "机器已启动，数据盘已连接。")
+      : t("Data disk attached. Machine is stopped.", "数据盘已连接，机器已停止。"),
+  }
   return <Modal open onOpenChange={open => { if (!open && !busy) close() }} title={t("New machine", "新建机器")} busy={busy} className={styles.createModal}
-    footer={current ? <Button variant="secondary" onClick={close}>{t("Done", "完成")}</Button> : <>
+    footer={current || diskSetup ? <Button variant="secondary" onClick={close} disabled={busy}>{t("Done", "完成")}</Button> : <>
       <Button variant="ghost" onClick={close} disabled={busy}>{t("Cancel", "取消")}</Button>
       <Button variant="primary" type="submit" form={formId} disabled={(!valid && !retry) || busy}>
         {busy ? t("Creating…", "正在创建…") : uncertain ? t("Check original request", "核对原请求") : t("Create", "创建")}
       </Button>
     </>}>
-    {current ? <div className={styles.createForm} role="status">
+    {diskSetup ? <div className={styles.createForm}>
+      <p role="status">{issue ? t("Setup needs attention", "设置需要处理") + " · " : ""}{diskSteps[diskSetup.step]}</p>
+      {busy && <small>{t("Keep this tab open until setup finishes.", "请保持此标签页打开，直到设置完成。")}</small>}
+      <Callout error={issue} />
+      <div className={styles.createLinks}>
+        {diskSetup.machineID && <a href={"#/machines/" + segment(diskSetup.machineID)} target={busy ? "_blank" : undefined} rel="noreferrer">{t("View machine", "查看机器")}</a>}
+        {Boolean(issue) && diskSetup.volumeID && <a href="#/volumes">{t("View volumes", "查看数据卷")}</a>}
+        {(advanced || Boolean(issue)) && diskSetup.operationID && diskSetup.operationID !== issueDetail?.operation_id &&
+          <a href={"#/operations/" + segment(diskSetup.operationID)} target={busy ? "_blank" : undefined} rel="noreferrer">{t("View operation", "查看操作")}</a>}
+      </div>
+    </div> : current ? <div className={styles.createForm} role="status">
       <StatusBadge value={current.state} />
       <p>{current.state === "succeeded"
         ? ready ? t("Machine created. Guest management is ready.", "机器已创建，虚拟机管理服务已就绪。")
@@ -252,7 +292,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
 
       <fieldset className={styles.sizes} disabled={busy || uncertain}>
         <legend>{t("Size", "规格")}</legend>
-        <div className={styles.sizeOptions}>{presets.map(preset => <button type="button" key={preset.cpu}
+        <div className={styles.sizeOptions}>{presets.map(preset => <button type="button" key={`${preset.cpu}-${preset.memory}`}
           aria-pressed={cpu === preset.cpu && memory === preset.memory} onClick={() => { setCPU(preset.cpu); setMemory(preset.memory) }}>
           <strong>{preset.cpu}</strong> vCPU · <strong>{preset.memory / 1024}</strong> GiB
         </button>)}</div>
@@ -265,6 +305,27 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
         <label className={styles.field}><span>vCPUs</span><input type="number" value={cpu || ""} min={1} disabled={busy || uncertain} onChange={event => setCPU(Number(event.target.value))} /></label>
         <label className={styles.field}><span>{t("Memory (MiB)", "内存（MiB）")}</span><input type="number" value={memory || ""} min={1} disabled={busy || uncertain} onChange={event => setMemory(Number(event.target.value))} /></label>
       </div>}
+
+      {system && <>
+        <label className={styles.field}>
+          <span>{t("Root disk size", "系统盘大小")}</span>
+          <output>{selected.root_disk_bytes ? `${Number((selected.root_disk_bytes / 1024 ** 3).toFixed(2))} GiB · ` : ""}{t("Fixed by template", "由模板固定")}</output>
+        </label>
+        <label className={styles.field}><span>{t("Data disk", "数据盘")}</span>
+          <select aria-label={t("Data disk", "数据盘")} value={diskChoice} disabled={busy || uncertain} onChange={event => setDiskChoice(event.target.value)}>
+            <option value="0">{t("None (root disk only)", "无（仅系统盘）")}</option>
+            {[10, 20, 40, 80].map(size => <option key={size} value={size}>{size} GiB</option>)}
+            <option value="custom">{t("Custom", "自定义")}</option>
+          </select>
+        </label>
+        {diskChoice === "custom" && <label className={styles.field}><span id="custom-disk-label">{t("Data disk size (GiB)", "数据盘大小（GiB）")}</span>
+          <input type="number" min={1} max={4096} step={1} required value={customDisk} placeholder="1–4096"
+            aria-labelledby="custom-disk-label" aria-invalid={Boolean(customDisk) && !diskValid} aria-describedby={!diskValid && customDisk ? "data-disk-error" : undefined}
+            disabled={busy || uncertain} onChange={event => setCustomDisk(event.target.value)} />
+          {customDisk && !diskValid && <small className={styles.fieldError} id="data-disk-error">{t("Enter a whole number from 1 to 4096.", "请输入 1 到 4096 之间的整数。")}</small>}
+        </label>}
+        {diskChoice !== "0" && <small>{t("The machine is created stopped to attach the disk. Format and mount the new device inside the guest.", "机器将先以停止状态创建并连接数据盘。请在虚拟机内格式化并挂载新设备。")}</small>}
+      </>}
 
       {preview ? <>
         <label className={styles.checkbox}><input type="checkbox" checked={isolated} disabled={busy || uncertain} onChange={event => setIsolated(event.target.checked)} /> {t("Isolated", "隔离环境")} <CircleHelp size={12} aria-hidden="true" /></label>
@@ -283,14 +344,14 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
               </label>}
               <label className={styles.field}><span>{t("Memory fork engine", "内存派生引擎")}</span>
                 <select aria-label={t("RAM profile", "内存配置")} aria-describedby={kernelCowBlock ? "kernel-cow-launch-reason" : undefined}
-                  value={memoryProfileMode} onChange={event => setMemoryProfileMode(event.target.value as "auto" | "native" | MemoryForkProfile)}>
-                  <option value="auto">{t("Auto (", "自动 (")}{!growth && kernelCowSupported ? "Kernel CoW" : t("Native", "原生")})</option>
+                  value={memoryProfileMode} onChange={event => setMemoryProfileMode(event.target.value as "auto" | MemoryForkProfile)}>
+                  <option value="auto">{t("Auto", "自动")}</option>
                   <option value="native">{t("Native (standard host kernel)", "原生（标准主机内核）")}</option>
                   <option value={kernelCowProfile} disabled={Boolean(kernelCowBlock)}>{memoryForkProfileLabel(kernelCowProfile)}</option>
                 </select>
-                <small id="kernel-cow-launch-reason">{kernelCowBlock ? friendlyText(kernelCowBlock) : t("Automatically uses Kernel CoW on supported Workers for faster live forks.", "在支持的工作节点上自动使用内核写时复制，加快在线派生。")}</small>
+                <small id="kernel-cow-launch-reason">{kernelCowBlock ? friendlyText(kernelCowBlock) : t("Auto uses a matching warm slot when available and prefers Kernel CoW for cold boots on supported Workers.", "自动模式优先使用匹配的预热实例；冷启动时优先在支持的工作节点上使用内核写时复制。")}</small>
               </label>
-              {advanced && start && <label className={styles.checkbox}><input type="checkbox" checked={coldStart} onChange={event => setColdStart(event.target.checked)} />
+              {advanced && start && !dataDiskGiB && <label className={styles.checkbox}><input type="checkbox" checked={coldStart} onChange={event => setColdStart(event.target.checked)} />
                 <span>{t("Force cold boot", "强制冷启动")}<small>{t("Skip the instant-start warm pool and boot a fresh VM from scratch.", "跳过预热池，从头启动新的虚拟机。")}</small></span>
               </label>}
               {Boolean(availableNetworks.length) && <>
@@ -322,6 +383,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
         </details>
       </div>}
       {uncertain && <p>{t("Check the original request to recover its receipt.", "核对原请求以获取操作回执。")}{advanced && operationID && <> <a href={"#/operations/" + segment(operationID)}>{t("View operation", "查看操作")}</a></>}
+        {observation.data?.machine_id && <> <a href={"#/machines/" + segment(observation.data.machine_id)}>{t("View machine", "查看机器")}</a></>}
       </p>}
       {!preview && <><Callout error={templates.error} /><Callout error={profiles.error} /><Callout error={networks.error} /></>}
       <Callout error={issue} />

@@ -8,8 +8,65 @@ import (
 
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
+	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/servicehealth"
 )
+
+func TestSystemCreateTemplateDiskCapacity(t *testing.T) {
+	s, db, _, token := newTestAPIServer(t)
+	ctx := t.Context()
+	control, err := db.Control(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Config.API.PublicOrigin = "https://sandbox.test"
+	f := m12StorageFixture{Server: s, t: t, epoch: control.ControlEpoch}
+	digest := "sha256:" + strings.Repeat("1", 64)
+	for _, tpl := range []registry.Template{
+		{ID: "system", Name: "System", Version: 1, ImageDigest: digest, Spec: json.RawMessage(`{"boot_mode":"system","root_generation_id":"root"}`)},
+		{ID: "oci", Name: "OCI", Version: 1, ImageDigest: digest},
+	} {
+		if err := db.EnsureTemplate(ctx, tpl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want uint64) {
+		t.Helper()
+		var page struct {
+			Items []struct {
+				ID   string  `json:"template_id"`
+				Size *uint64 `json:"root_disk_bytes"`
+			} `json:"items"`
+		}
+		f.request("GET", "/v1/templates", "", "", token, 0, 200, &page)
+		if len(page.Items) != 2 {
+			t.Fatalf("templates: %+v", page.Items)
+		}
+		for _, item := range page.Items {
+			if item.ID == "system" && want > 0 {
+				if item.Size == nil || *item.Size != want {
+					t.Fatalf("missing or incorrect System root capacity: %+v, want %d", item, want)
+				}
+			} else if item.Size != nil {
+				t.Fatalf("unexpected root size for %s: %d", item.ID, *item.Size)
+			}
+		}
+	}
+	check(0)
+	route := rt.BundleRoute{InstanceID: "serve", BundleID: "bundle"}
+	if err := db.RegisterRuntime(ctx, route, "/run/serve.sock", json.RawMessage(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	const size = 1536 << 20
+	if err := db.RecordArtifactPlacement(ctx, registry.LocalWorkerID, route.InstanceID, route.BundleID, digest, "root", size); err != nil {
+		t.Fatal(err)
+	}
+	check(size)
+	response := f.request("POST", "/v1/machines", `{"name":"larger","template_id":"system","runtime_instance_id":"serve","resources":{"storage_gib":10}}`, "larger", token, 0, 400, nil)
+	if !strings.Contains(response.Body.String(), "root disk capacity is determined by its template") {
+		t.Fatalf("unexpected refusal: %s", response.Body.String())
+	}
+}
 
 func TestSystemMachineProjectsObservedCapacityAndHealth(t *testing.T) {
 	s, _ := managedSSHTunnelFixture(t)

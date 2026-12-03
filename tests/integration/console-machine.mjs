@@ -92,6 +92,33 @@ async function createMachine() {
   return { machine_id: vm.machine_id, operation_id: op.operation_id, createStatus: response.status(), operation: op.state }
 }
 
+async function createWithDataDisk() {
+  await page.getByRole("button", { name: /new machine/i }).first().click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByLabel("Template", { exact: true }).selectOption("t_system")
+  await dialog.getByRole("button", { name: "1 vCPU · 0.5 GiB", exact: true }).click()
+  await dialog.getByLabel("Data disk", { exact: true }).selectOption("custom")
+  await dialog.getByLabel("Data disk size (GiB)", { exact: true }).fill("1")
+  await dialog.getByRole("button", { name: "Create", exact: true }).click()
+  const status = dialog.getByRole("status")
+  await dialog.getByRole("button", { name: "Done", disabled: false }).waitFor({ timeout: 165000 })
+  assert.equal(await status.textContent(), "Machine started with its data disk attached.", await dialog.innerText())
+  const href = await dialog.getByRole("link", { name: "View machine" }).getAttribute("href")
+  const id = href.split("/").pop()
+  const machine = await get("/v1/machines/" + id)
+  const leases = await get("/v1/machines/" + id + "/volume-attachments")
+  assert.equal(machine.power_state, "running")
+  assert.equal(leases.items.length, 1)
+  const [lease] = leases.items
+  assert.equal(lease.device_key, "data")
+  assert.equal(lease.mode, "rw")
+  const disk = await get("/v1/volumes/" + lease.volume_id)
+  assert.equal(disk.capacity_bytes, 1024 ** 3)
+  assert.equal(disk.lifecycle, "machine")
+  assert.equal(disk.runtime_instance_id, machine.binding.runtime_instance_id)
+  return { machine_id: id, volume_id: lease.volume_id, capacity_bytes: disk.capacity_bytes }
+}
+
 async function terminal() {
   const shell = page.getByRole("dialog").last()
   await shell.getByRole("button", { name: "Open " + keyName, exact: true }).click()
@@ -320,13 +347,15 @@ async function volume() {
 }
 
 try {
-  await page.goto(origin + "/" + (scenario === "create" ? "#/machines" : machineHash))
+  await page.addInitScript(() => localStorage.setItem("sandbox.lang", "en"))
+  await page.goto(origin + "/" + (["create", "data-disk"].includes(scenario) ? "#/machines" : machineHash))
   await page.getByLabel("Username").fill("owner")
   await page.getByLabel("Password").fill(readFileSync(0, "utf8"))
   await page.getByRole("button", { name: "Sign in" }).click()
-  assert.ok(["create", "guest", "desktop", "observe"].includes(scenario))
+  assert.ok(["create", "data-disk", "guest", "desktop", "observe"].includes(scenario))
   let result
   if (scenario === "create") result = await createMachine()
+  else if (scenario === "data-disk") result = await createWithDataDisk()
   else if (scenario === "desktop") result = await desktop()
   else if (scenario === "observe") result = await observations()
   else {
