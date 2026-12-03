@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Bootstrap the standalone Linux deployment console from a local build or a release.
 set -euo pipefail
-here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+here=.
+[[ -n "${BASH_SOURCE[0]:-}" ]] && here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=${DEEPFORK_RELEASE_REPO:-Zhenyu-Sun-86587/platform-smolvm}
 tag=${DEEPFORK_RELEASE_TAG:-latest}
 art=
