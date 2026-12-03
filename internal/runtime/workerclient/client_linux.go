@@ -98,6 +98,7 @@ func (c Client) call(ctx context.Context, q request, pass *os.File, expect *desc
 	stoppedMutation := q.Method == diskBackupMethod || (q.Method == "ApplyMachineNetworkMembership" || q.Method == "ReserveNetworkAttachment") && q.Expected != nil && q.Expected.IncarnationID == ""
 	bucket := q.Method == "BucketStatus" || q.Method == "BucketConfigure"
 	unscoped := q.Method == "Health" || q.Method == "CompleteRecovery" || q.Method == "QueryWorkerBudget" ||
+		q.Method == "GetMemoryOptions" || q.Method == "SetMemoryOptions" ||
 		q.Method == "QueryResource" || q.Method == "QueryOperation" ||
 		q.Method == "WaitOperationChange" || q.Method == "QueryInstanceBinding"
 	if !filepath.IsAbs(c.Socket) || c.Bundle == "" || (!storage && !statePointRelease && !overlay && !unscoped && q.Expected == nil) ||
@@ -181,7 +182,7 @@ func workerReplyError(method string, err error) error {
 	}
 	mutates := false
 	switch method {
-	case diskBackupMethod, "MachineMigrationStep", "SubmitNativeResize", "SetManagedCPULimit", "ApplyPrivatePacketWakeRule", "ReleaseStatePoint",
+	case "SetMemoryOptions", diskBackupMethod, "MachineMigrationStep", "SubmitNativeResize", "SetManagedCPULimit", "ApplyPrivatePacketWakeRule", "ReleaseStatePoint",
 		"PrepareBackupClosure", "ReleaseBackupClosure", "ImportImmutableClosure", "ReleaseImmutableClosure", "RegisterBucketBase", "BucketConfigure",
 		"ApplyMachineNetworkMembership", "ApplyHostBoundDelivery", "ReserveNetworkAttachment", ApplyOverlayRoutes, FenceOverlayTransfer, PrepareTransfer, CommitTransfer, AbortTransfer:
 		mutates = true

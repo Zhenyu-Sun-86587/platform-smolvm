@@ -292,6 +292,9 @@ button.modeSwitch span {
 }
 button.modeSwitch[aria-checked="true"] { background: var(--primary); }
 button.modeSwitch[aria-checked="true"] span { background: var(--primary-foreground); transform: translateX(18px); }
+.memoryRow { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; }
+.memoryRow + .memoryRow { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
+.memoryRow p { margin: 6px 0 0; }
 .ratioForm { display: grid; gap: 16px; }
 .ratioFields { display: grid; align-items: start; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 20px; }
 .ratioFields small { display: block; min-height: 17px; line-height: 17px; font-variant-numeric: tabular-nums; }

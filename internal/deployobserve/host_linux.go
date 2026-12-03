@@ -279,6 +279,11 @@ func checkKernelABI(expected string) Capability {
 	return parseKernelABI(raw, expected)
 }
 
+// SupportsKernelCowV1 reports whether the marker matches the frozen v1 layout.
+func SupportsKernelCowV1(raw []byte) bool {
+	return parseKernelABI(raw, "smolvm_cow_v1").State == Present
+}
+
 func parseKernelABI(raw []byte, expected string) Capability {
 	const layoutV1 = "sha256:03e38c51fd9ac381993e22a9e9116060a0d867f39da57de3b717a2c6fa3a37a2"
 	fields := strings.Split(strings.TrimSpace(string(raw)), "\n")

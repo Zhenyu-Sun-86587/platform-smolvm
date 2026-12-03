@@ -23,15 +23,16 @@ import (
 )
 
 type settings struct {
-	WarmPool          *[]config.WarmPoolTarget `json:"warm_pool,omitempty"`
-	Oversubscription  *localCapacityPolicy     `json:"oversubscription,omitempty"`
-	Lifecycle         json.RawMessage          `json:"default_lifecycle_policy,omitempty"`
-	LifecycleRevision int64                    `json:"default_lifecycle_revision,omitempty"`
-	Revision          int64                    `json:"revision"`
-	IdleSeconds       int                      `json:"default_idle_seconds"`
-	BootMode          rt.BootMode              `json:"default_boot_mode,omitempty"`
-	NetworkMode       string                   `json:"default_network_mode,omitempty"`
-	NetworkID         string                   `json:"default_network_id,omitempty"`
+	MemoryOptions     *workerclient.MemoryOptionsPatch `json:"memory_options,omitempty"`
+	WarmPool          *[]config.WarmPoolTarget         `json:"warm_pool,omitempty"`
+	Oversubscription  *localCapacityPolicy             `json:"oversubscription,omitempty"`
+	Lifecycle         json.RawMessage                  `json:"default_lifecycle_policy,omitempty"`
+	LifecycleRevision int64                            `json:"default_lifecycle_revision,omitempty"`
+	Revision          int64                            `json:"revision"`
+	IdleSeconds       int                              `json:"default_idle_seconds"`
+	BootMode          rt.BootMode                      `json:"default_boot_mode,omitempty"`
+	NetworkMode       string                           `json:"default_network_mode,omitempty"`
+	NetworkID         string                           `json:"default_network_id,omitempty"`
 }
 
 func (s *Server) settings(ctx context.Context) (settings, error) {
@@ -83,6 +84,7 @@ var imageRef = regexp.MustCompile(`^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$`
 
 func (s *Server) settingsRoutes() {
 	s.oversubscriptionRoutes()
+	s.memoryOptionsRoutes()
 	s.machineResourceRoutes()
 	s.policyApplicationRoutes()
 	s.route("GET /v1/system/diagnostics", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {

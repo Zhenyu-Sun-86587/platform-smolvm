@@ -42,6 +42,7 @@ type Server struct {
 	controlRuntimeCache   controlRuntimeCache
 	automation            *automationRuntime
 	hostBoundLocks        [32]sync.Mutex
+	memoryOptionsMu       sync.Mutex // order worker delivery with settings commits and retries
 	bridge                *localBridge
 	AutomationDescription func(context.Context, string, string, int64, string, automation.SourceBundle)
 	*lifecycle.Engine

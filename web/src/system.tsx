@@ -1,5 +1,7 @@
 import { friendlyText, hasOpaqueID, runtimeLabel } from "./display"
 import { WarmPoolProfiles } from "./features/settings/WarmPoolProfiles"
+import { MemoryOptions } from "./features/settings/MemoryOptions"
+import { SettingsSwitch } from "./features/settings/SettingsSwitch"
 import { Oversubscription } from "./features/settings/Oversubscription"
 import { setAdvancedMode, useAdvancedMode } from "./advanced-mode"
 import { Capabilities } from "./features/settings/Capabilities"
@@ -639,15 +641,15 @@ function Settings({ actions, revision, machines }: Omit<Props, "tab">) {
       <div className="rows">{credentialRows(certificates.items, "client-certificates")}</div>
     </Section>
     <Section title={t("Advanced mode", "高级模式")} actions={
-      <button className={styles.modeSwitch} type="button" role="switch" aria-checked={advanced}
-        aria-label={t("Advanced mode", "高级模式")} aria-describedby="advanced-mode-description"
-        onClick={() => setAdvancedMode(!advanced)}><span /></button>}>
+      <SettingsSwitch checked={advanced} label={t("Advanced mode", "高级模式")}
+        description="advanced-mode-description" onChange={() => setAdvancedMode(!advanced)} />}>
       <p id="advanced-mode-description">{t("Show warm pools and templates, oversubscription ratios, local worker monitoring, operations, and system diagnostics.",
         "开启后显示预热池与模板、资源超分倍率、本机节点监控、操作记录与系统诊断等底层运行时设置。")}</p>
       {advanced && <a className="inline-link settings-profile-link" href="#/templates/warm-pool"><Layers3 size={14} />{t("Manage warm pool profiles", "管理预热配置")}</a>}
     </Section>
     {advanced && <>
       <Oversubscription actions={actions} revision={revision} />
+      <MemoryOptions actions={actions} revision={revision} />
       <Workers actions={actions} revision={revision} />
       <Section title={t("Platform settings", "平台设置")} actions={<button disabled={!settings.data} onClick={() => actions.dialog({
         title: t("Update settings", "更新设置"), submit: t("Save", "保存"),

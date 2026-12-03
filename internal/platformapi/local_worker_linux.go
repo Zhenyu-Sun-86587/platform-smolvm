@@ -119,3 +119,19 @@ func (s *Server) observeLocalWorker(ctx context.Context, v *workerView) {
 	sample.Budget.Capacity.HeavySlots = int64(s.Config.Lifecycle.Heavy)
 	v.Sample, v.SampledAt, v.Fresh = &sample, &at, true
 }
+
+// Multiple runtime routes can share a single host broker. A setting for the local
+// worker cannot uniquely select between two independent worker catalogs.
+func (s *Server) memoryWorker() (workerclient.Client, bool) {
+	var local workerclient.Client
+	for _, route := range s.Config.Runtime.Custom {
+		if route.WorkerSocket == "" {
+			continue
+		}
+		if local.Socket != "" && local.Socket != route.WorkerSocket {
+			return workerclient.Client{}, false
+		}
+		local = workerclient.Client{Socket: route.WorkerSocket, Bundle: route.Bundle}
+	}
+	return local, true
+}

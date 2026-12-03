@@ -42,6 +42,8 @@ WARM_POOL_MEM="2048"
 VCPU_OVERSUB="16"
 MEM_OVERSUB="16"
 STORAGE_OVERSUB="16"
+HUGEPAGE_2MB="${DEEPFORK_HUGEPAGE_2MB:-0}"
+TRUSTED_KSM="${DEEPFORK_TRUSTED_KSM:-0}"
 SYSTEM_IMAGE=""
 
 WORKER_ID=""
@@ -136,6 +138,12 @@ Worker / Pairing Options:
   --vcpu-oversub RATIO         Worker vCPU broker ceiling (default: 16)
   --mem-oversub RATIO          Worker memory broker ceiling (default: 16)
   --storage-oversub RATIO      Worker storage broker ceiling (default: 16)
+  --enable-hugepage-2mb | --disable-hugepage-2mb
+                               2 MiB guest memory (DEEPFORK_HUGEPAGE_2MB=0, default OFF)
+  --enable-trusted-ksm | --disable-trusted-ksm
+                               Trusted KSM (DEEPFORK_TRUSTED_KSM=0, default OFF)
+                               Both can be changed live for the local worker in the
+                               Web Console under Settings -> Advanced Mode.
   --worker-id ID               Worker ID for pairing (e.g. worker-b)
   --worker-name NAME           Display name for Worker
   --worker-endpoint HOST:PORT  Worker sandbox-node HTTPS listen/reach address (e.g. 10.10.0.113:9443)
@@ -181,6 +189,10 @@ while (( $# > 0 )); do
         --vcpu-oversub) (( $# >= 2 )) || exit 2; VCPU_OVERSUB="$2"; shift ;;
         --mem-oversub) (( $# >= 2 )) || exit 2; MEM_OVERSUB="$2"; shift ;;
         --storage-oversub) (( $# >= 2 )) || exit 2; STORAGE_OVERSUB="$2"; shift ;;
+        --enable-hugepage-2mb) HUGEPAGE_2MB=1 ;;
+        --disable-hugepage-2mb) HUGEPAGE_2MB=0 ;;
+        --enable-trusted-ksm) TRUSTED_KSM=1 ;;
+        --disable-trusted-ksm) TRUSTED_KSM=0 ;;
         --system-image) (( $# >= 2 )) || exit 2; SYSTEM_IMAGE="$2"; shift ;;
         --worker-id) (( $# >= 2 )) || exit 2; WORKER_ID="$2"; shift ;;
         --worker-name) (( $# >= 2 )) || exit 2; WORKER_NAME="$2"; shift ;;
@@ -200,6 +212,9 @@ while (( $# > 0 )); do
     esac
     shift
 done
+
+[[ "$HUGEPAGE_2MB" =~ ^[01]$ ]] || die "DEEPFORK_HUGEPAGE_2MB must be 0 or 1"
+[[ "$TRUSTED_KSM" =~ ^[01]$ ]] || die "DEEPFORK_TRUSTED_KSM must be 0 or 1"
 
 # ---- Helpers ----
 primary_ip() {
@@ -504,6 +519,11 @@ EOF
     ok "Installed and started smolvmdeep.slice (MemoryHigh=infinity)" "已安装并启动 smolvmdeep.slice（MemoryHigh=infinity）"
 }
 
+worker_memory_environment() {
+    printf 'Environment="SMOLVM_WORKER_HUGEPAGE_2MB=%s"\n' "$HUGEPAGE_2MB"
+    printf 'Environment="SMOLVM_WORKER_KSM_TRUSTED=%s"\n' "$TRUSTED_KSM"
+}
+
 install_worker_stack() {
     local bundle_dir="$INSTALL_DIR/runtime"
     if "$DRY_RUN"; then
@@ -512,6 +532,7 @@ install_worker_stack() {
              "[演练] 将从 $ARTIFACTS_DIR 构建 RuntimeBundle/1 至 $bundle_dir"
         info "[DRY-RUN] Would install deepfork-resourced.service and deepfork-serve.service (oversub: vCPU=$VCPU_OVERSUB, mem=$MEM_OVERSUB, storage=$STORAGE_OVERSUB)" \
              "[演练] 将安装 deepfork-resourced.service 与 deepfork-serve.service（超分：vCPU=$VCPU_OVERSUB、内存=$MEM_OVERSUB、存储=$STORAGE_OVERSUB）"
+        worker_memory_environment
         info "[DRY-RUN] Would import Debian System base image into worker catalog" \
              "[演练] 将导入 Debian System 基础系统盘镜像到 Worker 目录"
         return 0
@@ -545,6 +566,7 @@ Environment="SMOLVM_WORKER_SLICE_NAME=smolvmdeep.slice"
 Environment="SMOLVM_WORKER_VCPU_OVERSUB_RATIO=$VCPU_OVERSUB"
 Environment="SMOLVM_WORKER_MEMORY_OVERSUB_RATIO=$MEM_OVERSUB"
 Environment="SMOLVM_WORKER_STORAGE_OVERSUB_RATIO=$STORAGE_OVERSUB"
+$(worker_memory_environment)
 ExecStartPre=/bin/mkdir -p $RUN_DIR $DATA_DIR/worker
 ExecStart=$bundle_dir/smolvm-resourced serve --state-dir $DATA_DIR/worker --socket $RUN_DIR/worker.sock --socket-gid $kvm_gid --admin-uid $admin_uid
 ExecStartPost=/bin/sh -ec 'for i in \$(seq 1 60); do if [ -S "$RUN_DIR/worker.sock" ]; then chown root:kvm "$RUN_DIR/worker.sock" 2>/dev/null || true; chmod 0660 "$RUN_DIR/worker.sock"; exit 0; fi; sleep 0.25; done; exit 1'

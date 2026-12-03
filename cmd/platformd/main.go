@@ -158,6 +158,8 @@ func run() error {
 	go func() { defer close(overlayDone); engine.ManagedOverlay.Run(ctx) }()
 	backupDone := make(chan struct{})
 	go func() { defer close(backupDone); backups.Run(ctx, db, c, *cfg, api.ReconcileMachineBackups) }()
+	memoryDone := make(chan struct{})
+	go func() { defer close(memoryDone); api.RunMemoryOptions(ctx) }()
 	workerDone := make(chan struct{})
 	go func() { defer close(workerDone); engine.Run(ctx) }()
 	agentSessionsDone := make(chan struct{})
@@ -184,6 +186,7 @@ func run() error {
 	defer cancel()
 	_ = httpServer.Shutdown(shutdown)
 	_ = httpServer.Close()
+	<-memoryDone
 	<-workerDone
 	<-agentSessionsDone
 	<-agentAuthDone

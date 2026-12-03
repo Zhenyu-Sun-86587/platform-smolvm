@@ -78,12 +78,28 @@ bash -n "$setup"
 bash -n "$scripts/pack-selfhost-release.sh"
 "$setup" --help | grep -q 'all-in-one'
 
+unset DEEPFORK_HUGEPAGE_2MB DEEPFORK_TRUSTED_KSM
+
 # Dry-run all server deployment and pairing subcommands in English (default) and Chinese
 "$setup" all-in-one --yes --dry-run >aio-en
 grep -q 'All-in-One' aio-en
 grep -q 'GitHub Release' aio-en
 grep -q 'MemoryHigh=infinity' aio-en
 grep -q 'vCPU=16, mem=16, storage=16' aio-en
+
+check_memory_environment() {
+    grep -Fxq "Environment=\"SMOLVM_WORKER_HUGEPAGE_2MB=$2\"" "$1"
+    grep -Fxq "Environment=\"SMOLVM_WORKER_KSM_TRUSTED=$3\"" "$1"
+}
+check_memory_environment aio-en 0 0
+"$setup" worker-node --yes --dry-run --enable-hugepage-2mb --enable-trusted-ksm >memory-cli
+check_memory_environment memory-cli 1 1
+DEEPFORK_HUGEPAGE_2MB=1 DEEPFORK_TRUSTED_KSM=1 "$setup" all-in-one --yes --dry-run >memory-env
+check_memory_environment memory-env 1 1
+DEEPFORK_HUGEPAGE_2MB=1 DEEPFORK_TRUSTED_KSM=1 "$setup" worker-node --yes --dry-run \
+    --disable-trusted-ksm --disable-hugepage-2mb >memory-disabled
+check_memory_environment memory-disabled 0 0
+if DEEPFORK_TRUSTED_KSM=yes "$setup" worker-node --yes --dry-run >/dev/null 2>&1; then exit 1; fi
 
 "$setup" all-in-one --lang zh --yes --dry-run --artifacts-dir "$tmp/fake-art" >aio-zh
 grep -q '一体机部署' aio-zh
