@@ -676,12 +676,14 @@ def _platform_http_request(
     parsed = urlparse(origin)
     dial_host, dial_port, host_header = _connect_target(origin, listen)
     if parsed.scheme == "https":
+        ctx = ssl.create_default_context()
         if ca_file and ca_file.is_file():
-            ctx = ssl.create_default_context(cafile=str(ca_file))
-            ctx.check_hostname = False
-        else:
-            ctx = ssl._create_unverified_context()
-        conn: http.client.HTTPConnection = http.client.HTTPSConnection(dial_host, dial_port, context=ctx, timeout=15)
+            ctx.load_verify_locations(cafile=str(ca_file))
+            ctx.verify_flags |= getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0)
+        # Verify the public name using SNI even when the API is reached on its local listener.
+        conn: http.client.HTTPConnection = http.client.HTTPSConnection(parsed.hostname, parsed.port, context=ctx, timeout=15)
+        conn._create_connection = lambda address, timeout, source: socket.create_connection(
+            (dial_host, dial_port), timeout, source)
     else:
         conn = http.client.HTTPConnection(dial_host, dial_port, timeout=15)
     try:
@@ -702,6 +704,7 @@ def login_and_get_control(
     ca_file: Path | None = None,
     timeout: int = 30,
     listen: str = "",
+    username: str = "owner",
 ) -> tuple[dict[str, Any], str]:
     deadline = time.monotonic() + timeout
     last_err: Exception | None = None
@@ -709,7 +712,7 @@ def login_and_get_control(
         try:
             status, data, hdrs = _platform_http_request(
                 origin, "POST", "/v1/auth/login",
-                {"username": "owner", "password": password},
+                {"username": username, "password": password},
                 {"Origin": origin},
                 ca_file=ca_file,
                 listen=listen,
@@ -732,13 +735,27 @@ def login_and_get_control(
     raise SystemExit(f"Failed to query control plane at {origin}: {last_err}")
 
 
+def owner_credentials(password_file: Path) -> tuple[str, str]:
+    username_file = password_file.with_name("owner-username")
+    username = username_file.read_text().removesuffix("\n") if username_file.is_file() else "owner"
+    return username, password_file.read_text().removesuffix("\n")
+
+
+def console_trust(cfg: dict, ca_file: Path | None) -> Path | None:
+    cert = cfg["api"].get("tls_cert_file")
+    if cert and Path(cert).name == "console.pem":
+        return Path(cert)
+    return ca_file
+
+
 def cmd_query_control(args: argparse.Namespace) -> None:
     cfg = load_yaml_or_json(Path(args.config))
     origin = cfg["api"]["public_origin"]
     listen = cfg["api"].get("listen", "")
-    password = Path(args.password_file).read_text(encoding="utf-8").strip()
+    username, password = owner_credentials(Path(args.password_file))
     ca_file = Path(args.ca_file) if args.ca_file else None
-    ctrl, cookie = login_and_get_control(origin, password, ca_file=ca_file, timeout=args.timeout, listen=listen)
+    ca_file = console_trust(cfg, ca_file)
+    ctrl, cookie = login_and_get_control(origin, password, ca_file=ca_file, timeout=args.timeout, listen=listen, username=username)
     if args.init_local_ratios:
         # The broker exposes a ceiling. Seed the separate admission policy once
         # through platformd so workers, placement and settings share a revision.
@@ -790,8 +807,8 @@ def cmd_pair_export(args: argparse.Namespace) -> None:
 
     origin = cfg["api"]["public_origin"]
     listen = cfg["api"].get("listen", "")
-    password = Path(args.password_file).read_text(encoding="utf-8").strip()
-    ctrl, _ = login_and_get_control(origin, password, ca_file=ca_pem, timeout=30, listen=listen)
+    username, password = owner_credentials(Path(args.password_file))
+    ctrl, _ = login_and_get_control(origin, password, ca_file=console_trust(cfg, ca_pem), timeout=30, listen=listen, username=username)
     installation_id = ctrl["installation_id"]
     control_epoch = ctrl["control_epoch"]
 
@@ -925,6 +942,17 @@ def cmd_pair_import(args: argparse.Namespace) -> None:
         }],
         "manifest_json": Path(args.manifest).read_text(encoding="utf-8"),
     }
+    catalog = Path(args.node_config).with_name("templates.json")
+    if catalog.is_file():
+        receipt["templates"] = [t for t in json.loads(catalog.read_text()) if t["image_digest"] in artifacts_map]
+    prefs = Path(args.node_config).with_name("worker-local.env")
+    if prefs.is_file() and receipt.get("templates"):
+        settings = dict(line.split("=", 1) for line in prefs.read_text().splitlines() if "=" in line)
+        if settings.get("WARM_POOL") == "1":
+            receipt["warm_pool"] = {"template_id": receipt["templates"][0]["template_id"],
+                                    "runtime_instance_id": meta["runtime_instance_id"],
+                                    "cpu_count": int(settings["WARM_POOL_CPU"]),
+                                    "memory_mib": int(settings["WARM_POOL_MEM"])}
     receipt_path = Path(args.receipt_out).resolve()
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
     receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
@@ -975,9 +1003,16 @@ def cmd_pair_bind(args: argparse.Namespace) -> None:
     # Ensure default Debian template is registered on control plane if receipt carried an image digest.
     templates_path = Path(cfg["templates_file"])
     existing_tpls = json.loads(templates_path.read_text(encoding="utf-8")) if templates_path.is_file() else []
+    allowed_images = {digest for route in routes for digest in route.get("artifacts", {})}
+    for tpl in receipt.get("templates", []):
+        if tpl.get("image_digest") in allowed_images and not any(t["template_id"] == tpl["template_id"] for t in existing_tpls):
+            existing_tpls.append(tpl)
+    warm = receipt.get("warm_pool")
+    if warm and not any(p["runtime_instance_id"] == warm["runtime_instance_id"] for p in cfg.get("warm_pool", [])):
+        cfg.setdefault("warm_pool", []).append(warm)
     for r in routes:
         for img_digest, root_gen in r.get("artifacts", {}).items():
-            if not any(t.get("image_digest") == img_digest for t in existing_tpls):
+            if not any(t.get("image_digest") == img_digest or t.get("template_id") == "t_system" for t in existing_tpls):
                 existing_tpls.append({
                     "template_id": "t_system",
                     "name": "Debian",
@@ -1033,6 +1068,10 @@ def main() -> None:
     imp.add_argument("--root-generation-id", default="selfhost-system-root")
     imp.add_argument("--templates-out", default="")
     imp.set_defaults(func=cmd_import_template)
+
+    ca = sub.add_parser("gen-ca")
+    ca.add_argument("--tls-dir", required=True)
+    ca.set_defaults(func=lambda args: ensure_ca(Path(args.tls_dir)))
 
     tls = sub.add_parser("gen-server-tls")
     tls.add_argument("--tls-dir", required=True)

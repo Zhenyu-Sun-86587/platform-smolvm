@@ -25,7 +25,9 @@ grep -q 'dpkg -i\|Canary GRUB: gnulinux-' default
 grep -q 'grub-reboot' default
 "$wizard" --rollback --dry-run >rollback
 ! grep -q 'dpkg -i' rollback || exit 1
-for args in '--dry-run --apply' '--apply --dry-run' '--unknown' '--deb' '--stock-release ../bad'; do
+"$wizard" --promote --dry-run >promotion
+grep -q 'verify running PMD CoW + KSM' promotion
+for args in '--rollback --promote' '--verify --apply' '--dry-run --apply' '--apply --dry-run' '--unknown' '--deb' '--stock-release ../bad'; do
     rc=0
     "$wizard" $args >/dev/null 2>&1 || rc=$?
     [[ $rc == 2 ]]
@@ -76,7 +78,22 @@ setup=$repo_root/setup.sh
 helper=$scripts/selfhost_helper.py
 bash -n "$setup"
 bash -n "$scripts/pack-selfhost-release.sh"
-"$setup" --help | grep -q 'all-in-one'
+[[ $(wc -l <"$setup") -le 80 ]]
+if [[ -z ${DEEPFORK_DEPLOY_BIN:-} ]]; then
+    if [[ -x "$repo_root/deepfork-deploy" ]]; then
+        DEEPFORK_DEPLOY_BIN=$repo_root/deepfork-deploy
+    elif [[ -x "$repo_root/.build/deepfork-deploy" ]]; then
+        DEEPFORK_DEPLOY_BIN=$repo_root/.build/deepfork-deploy
+    elif command -v deepfork-deploy >/dev/null; then
+        DEEPFORK_DEPLOY_BIN=$(command -v deepfork-deploy)
+    else
+        (cd "$repo_root" && GOPROXY=off GOTOOLCHAIN=local go build -o "$tmp/deepfork-deploy" ./cmd/deepfork-deploy)
+        DEEPFORK_DEPLOY_BIN=$tmp/deepfork-deploy
+    fi
+fi
+export DEEPFORK_DEPLOY_BIN LANG=C
+"$setup" --help >help
+grep -q 'all-in-one' help
 
 unset DEEPFORK_HUGEPAGE_2MB DEEPFORK_TRUSTED_KSM
 
@@ -136,6 +153,36 @@ for f in \
 do
     printf 'fixture-%s\n' "$(basename "$f")" > "$f"
 done
+
+# Verify the tarball, standalone checksum and fresh bootstrap download path offline.
+for name in platformd sandbox-node; do cp "$DEEPFORK_DEPLOY_BIN" "$tmp/art/$name"; done
+install -m755 "$DEEPFORK_DEPLOY_BIN" "$tmp/art/deepfork-deploy"
+printf 'disk fixture' >"$tmp/art/guest/system-debian.ext4"
+"$scripts/pack-selfhost-release.sh" --tag vtest --artifacts-dir "$tmp/art" --out-dir "$tmp/release" >pack-log
+(cd "$tmp/release" && sha256sum -c ./*.sha256)
+tar -xzf "$tmp/release/deepfork-smolvm-vtest-linux-amd64.tar.gz"
+release="$tmp/deepfork-smolvm-vtest-linux-amd64"
+cmp "$DEEPFORK_DEPLOY_BIN" "$release/deepfork-deploy"
+env -u DEEPFORK_DEPLOY_BIN "$release/setup.sh" --lang zh control-plane --dry-run --yes >bundled
+grep -q '仅控制面' bundled
+mkdir "$tmp/bootstrap"
+cp "$setup" "$tmp/bootstrap/setup.sh"
+cat >"$tmp/bin/curl" <<'CURL'
+#!/bin/bash
+while [[ $# -gt 0 ]]; do
+    case $1 in -o) out=$2; shift 2 ;; https:*) src=$1; shift ;; *) shift ;; esac
+done
+cp "$TEST_RELEASE_DIR/${src##*/}" "$out"
+CURL
+chmod +x "$tmp/bin/curl"
+env -u DEEPFORK_DEPLOY_BIN TEST_RELEASE_DIR="$tmp/release" XDG_CACHE_HOME="$tmp/cache" \
+    "$tmp/bootstrap/setup.sh" --release-tag vtest --artifacts-dir "$tmp/path with spaces" --dry-run control-plane --yes >downloaded
+grep -Fq "$tmp/path with spaces" downloaded
+if LC_ALL=C grep -q $'\033' downloaded; then exit 1; fi
+printf 'bad checksum\n' >"$tmp/release/deepfork-deploy-linux-amd64.sha256"
+if env -u DEEPFORK_DEPLOY_BIN TEST_RELEASE_DIR="$tmp/release" XDG_CACHE_HOME="$tmp/badcache" \
+    "$tmp/bootstrap/setup.sh" --release-tag vtest --help >/dev/null 2>&1; then exit 1; fi
+echo 'PASS standalone binary, release checksums, offline bootstrap and argv forwarding'
 
 python3 "$helper" build-bundle --artifacts-dir "$tmp/art" --bundle-dir "$tmp/bundle" >bundle-out.json
 python3 "$helper" gen-server-tls --tls-dir "$tmp/tls" --host 10.10.0.112 --apps-domain apps.example.test >tls-out.json

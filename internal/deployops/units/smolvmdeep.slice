@@ -1,0 +1,10 @@
+[Unit]
+Description=Deepfork-smolvm managed VM slice
+
+[Slice]
+MemoryAccounting=yes
+CPUAccounting=yes
+TasksAccounting=yes
+MemoryMax=75%
+MemoryHigh=infinity
+MemorySwapMax=0

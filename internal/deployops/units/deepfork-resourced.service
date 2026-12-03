@@ -1,0 +1,26 @@
+[Unit]
+Description=Deepfork-smolvm Worker Resource Daemon
+After=network-online.target smolvmdeep.slice
+Wants=network-online.target
+Requires=smolvmdeep.slice
+
+[Service]
+Type=exec
+Environment="SMOLVM_WORKER_SLICE_NAME=smolvmdeep.slice"
+Environment="SMOLVM_WORKER_VCPU_OVERSUB_RATIO={{.CPU}}"
+Environment="SMOLVM_WORKER_MEMORY_OVERSUB_RATIO={{.Mem}}"
+Environment="SMOLVM_WORKER_STORAGE_OVERSUB_RATIO={{.Storage}}"
+Environment="SMOLVM_WORKER_HUGEPAGE_2MB={{.HugeBit}}"
+Environment="SMOLVM_WORKER_KSM_TRUSTED={{.KSMBit}}"
+ExecStartPre=/bin/mkdir -p {{.Run}} {{.Data}}/worker
+ExecStart={{.Install}}/runtime/smolvm-resourced serve --state-dir {{.Data}}/worker --socket {{.Run}}/worker.sock --socket-gid {{.KVMGID}} --admin-uid {{.AdminUID}}
+ExecStartPost=/bin/sh -ec 'for i in $(seq 1 60); do if [ -S "{{.Run}}/worker.sock" ]; then chown root:kvm "{{.Run}}/worker.sock" 2>/dev/null || true; chmod 0660 "{{.Run}}/worker.sock"; exit 0; fi; sleep 0.25; done; exit 1'
+UMask=0077
+Slice=system.slice
+OOMScoreAdjust=-900
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=60s
+
+[Install]
+WantedBy=multi-user.target
