@@ -1,0 +1,21 @@
+[Unit]
+Description=Deepfork-smolvm Control Plane & Web Console
+After=network-online.target{{if .Local}} deepfork-serve.service{{end}}
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=sandbox-platform
+Group=sandbox-platform
+{{if .Local}}SupplementaryGroups=kvm{{end}}
+EnvironmentFile={{.Etc}}/owner.env
+Environment="SANDBOX_OWNER_PASSWORD_FILE={{.Etc}}/owner-password"
+ExecStart={{.Install}}/bin/platformd -config {{.Etc}}/platform.yaml
+UMask=0077
+NoNewPrivileges=yes
+OOMScoreAdjust=-900
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

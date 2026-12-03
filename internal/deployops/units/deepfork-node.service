@@ -1,0 +1,19 @@
+[Unit]
+Description=Deepfork-smolvm Worker Node Gateway (mTLS)
+After=deepfork-serve.service
+Requires=deepfork-serve.service
+
+[Service]
+Type=exec
+User=sandbox-platform
+Group=sandbox-platform
+SupplementaryGroups=kvm
+ExecStart={{.Install}}/bin/sandbox-node -config {{.Etc}}/node.yaml
+UMask=0077
+NoNewPrivileges=yes
+OOMScoreAdjust=-900
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

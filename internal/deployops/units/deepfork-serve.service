@@ -1,0 +1,23 @@
+[Unit]
+Description=Deepfork-smolvm VMM Serve Engine
+After=deepfork-resourced.service
+Requires=deepfork-resourced.service
+
+[Service]
+Type=exec
+Environment="LD_LIBRARY_PATH={{.Install}}/runtime/lib"
+Environment="SMOLVM_LIB_DIR={{.Install}}/runtime/lib"
+Environment="SMOLVM_GUEST_RELAY_DIR={{.Data}}/guest-relay"
+Environment="SMOLVM_WORKER_SLICE_NAME=smolvmdeep.slice"
+ExecStartPre=/bin/sh -ec 'mkdir -p {{.Run}}/api /run/smolvm-custom/managed {{.Data}}/serve {{.Data}}/guest-relay && chown root:root {{.Run}}/api /run/smolvm-custom /run/smolvm-custom/managed && chmod 0755 {{.Run}}/api /run/smolvm-custom && chmod 0711 /run/smolvm-custom/managed && python3 {{.Install}}/lib/selfhost_helper.py complete-recovery --worker-sock {{.Run}}/worker.sock --timeout 20 >/dev/null'
+ExecStart={{.Install}}/runtime/smolvm-bin --state-dir {{.Data}}/serve serve start --listen unix://{{.Run}}/api/serve.sock --worker-resource-socket {{.Run}}/worker.sock --guest-rollout-port 37451 --shutdown-grace 20
+ExecStartPost=/bin/sh -ec 'for i in $(seq 1 60); do if [ -S "{{.Run}}/api/serve.sock" ]; then chgrp sandbox-platform "{{.Run}}/api/serve.sock"; chmod 0660 "{{.Run}}/api/serve.sock"; exit 0; fi; sleep 0.25; done; exit 1'
+UMask=0022
+Slice=system.slice
+OOMScoreAdjust=-900
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=40s
+
+[Install]
+WantedBy=multi-user.target

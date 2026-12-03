@@ -27,6 +27,10 @@ trap 'rm -rf -- "$STAGE"' EXIT
 TOP="deepfork-smolvm-${TAG}-linux-amd64"
 mkdir -p "$STAGE/$TOP/runtime" "$STAGE/$TOP/firmware" "$STAGE/$TOP/guest"
 
+[[ -x "$ARTIFACTS_DIR/deepfork-deploy" ]] || { echo "Stage the executable deepfork-deploy release binary in $ARTIFACTS_DIR" >&2; exit 1; }
+install -m 0755 "$ARTIFACTS_DIR/deepfork-deploy" "$STAGE/$TOP/deepfork-deploy"
+install -m 0755 "$(dirname -- "$0")/../../../setup.sh" "$STAGE/$TOP/setup.sh"
+printf '%s\n' "$TAG" > "$STAGE/$TOP/release-tag"
 cp -a "$ARTIFACTS_DIR/platformd" "$STAGE/$TOP/"
 cp -a "$ARTIFACTS_DIR/sandbox-node" "$STAGE/$TOP/"
 [[ -f "$ARTIFACTS_DIR/sandboxctl" ]] && cp -a "$ARTIFACTS_DIR/sandboxctl" "$STAGE/$TOP/"
@@ -46,6 +50,8 @@ else
 fi
 
 tar -C "$STAGE" -czf "$OUT_DIR/$ASSET" "$TOP"
+install -m 0755 "$STAGE/$TOP/deepfork-deploy" "$OUT_DIR/deepfork-deploy-linux-amd64"
+(cd "$OUT_DIR" && sha256sum deepfork-deploy-linux-amd64 >deepfork-deploy-linux-amd64.sha256)
 (cd "$OUT_DIR" && sha256sum "$ASSET" > "${ASSET}.sha256")
 ls -lh "$OUT_DIR/$ASSET" "$OUT_DIR/${ASSET}.sha256"
 cat "$OUT_DIR/${ASSET}.sha256"

@@ -3,21 +3,24 @@ set -euo pipefail
 canary=6.18.65-smolvm-cow-canary
 usage() {
     cat <<'HELP'
-Usage: kernel-cow-wizard.sh [--dry-run | --apply] [--rollback] [--deb FILE] [--stock-release RELEASE]
+Usage: kernel-cow-wizard.sh [--dry-run | --apply] [--rollback | --verify | --promote] [--deb FILE] [--stock-release RELEASE]
 Default: inspect local Linux images, initrds and Debian/Ubuntu GRUB 2 entries and print the plan.
 Install accepts a trusted local amd64 linux-image deb (searches the current directory by default).
 Apply pins the stock kernel as the persistent GRUB fallback and selects the next boot only.
-Rollback selects that stock kernel for the next boot. Reboot manually with console access.
+Verify checks a running PMD canary and its stock fallback. Promote makes that verified boot persistent.
+Rollback restores the stock default and selects it for the next boot. Reboot manually with console access.
 Exit 0: plan printed or selection verified. Exit 1: unmet prerequisite. Exit 2: invalid arguments.
 HELP
 }
 fail() { echo "$*" >&2; exit 1; }
 invalid() { usage >&2; exit 2; }
-mode='' rollback=false deb='' stock=''
+mode='' rollback=false verify=false promote=false deb='' stock=''
 while (( $# )); do
     case "$1" in
         --apply|--dry-run) [[ -z "$mode" || "$mode" == "$1" ]] || invalid; mode=$1 ;;
         --rollback) rollback=true ;;
+        --verify) verify=true ;;
+        --promote) promote=true ;;
         --deb) (( $# >= 2 )) && [[ -n "$2" && "$2" != -* ]] || invalid; deb=$2; shift ;;
         --stock-release) (( $# >= 2 )) && [[ -n "$2" && "$2" != -* ]] || invalid; stock=$2; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -26,10 +29,15 @@ while (( $# )); do
     shift
 done
 mode=${mode:---dry-run}
-[[ -z "$deb" || "$rollback" == false ]] || invalid
+modes=0
+for flag in "$rollback" "$verify" "$promote"; do if "$flag"; then modes=$((modes+1)); fi; done
+(( modes <= 1 )) || invalid
+[[ -z "$deb" || $modes == 0 ]] || invalid
+[[ "$verify" == false || "$mode" == --dry-run ]] || invalid
 [[ -z "$stock" || ( "$stock" =~ ^[a-zA-Z0-9._+-]+$ && "$stock" != *smolvm-cow* ) ]] || invalid
 cfg=/boot/grub/grub.cfg
 fallback=/etc/default/grub.d/99-smolvm-stock.cfg
+promotion=/etc/default/grub.d/99-smolvm-tested.cfg
 running=$(uname -r)
 shopt -s nullglob
 images=(/boot/vmlinuz-*)
@@ -87,7 +95,7 @@ if layers=$(grub-probe --target=abstraction "$grubenv" 2>/dev/null); then
 fi
 echo "GRUB one-shot environment: $oneshot"
 
-if ! "$rollback" && [[ -z "$deb" ]]; then
+if (( modes == 0 )) && [[ -z "$deb" ]]; then
     candidates=(./linux-image-"$canary"_*.deb ./linux-image-unsigned-"$canary"_*.deb)
     if (( ${#candidates[@]} == 1 )); then deb=${candidates[0]}; fi
     if (( ${#candidates[@]} > 1 )); then echo 'Several kernel debs found. Select one with --deb.'; fi
@@ -100,6 +108,43 @@ if [[ -n "$deb" ]]; then
     printf 'Verified package metadata: %s %s (%s)\n' "$pkg" "$arch" "$deb"
 fi
 
+verify_canary() {
+    [[ "$running" == "$canary" ]] || fail "Boot $canary using the one-shot test first."
+    bootable "$stock" && bootable "$canary" && [[ -n "$stock_entry" && -n "$canary_entry" ]] || fail 'Stock and tested images, initrds and unique GRUB entries are required.'
+    [[ -f "$fallback" ]] && grep -Fxq "GRUB_DEFAULT='$stock_entry'" "$fallback" || fail 'Verified stock fallback missing.'
+    grep -Fxq 'abi_id=smolvm_cow_v1' /sys/kernel/smolvm_cow/abi &&
+        grep -Fxq 'syscall_nr=500' /sys/kernel/smolvm_cow/abi || fail 'Kernel CoW ABI v1 unavailable.'
+    { cat /sys/kernel/smolvm_cow/abi; if [[ -r /sys/kernel/smolvm_cow/features ]]; then cat /sys/kernel/smolvm_cow/features; fi; } | awk '
+        {gsub(/features=/,""); n=split(tolower($0),tokens,/[,[:space:]]+/);
+         for (i=1;i<=n;i++) if (tokens[i] ~ /pmd/ && tokens[i] !~ /=(0|false|no|disabled)$/) found=1}
+        END {exit !found}' || fail '2 MiB PMD capability unavailable.'
+    [[ -r /sys/kernel/mm/ksm/run ]] || fail 'KSM is unavailable in this kernel.'
+    echo "Verified running PMD CoW + KSM kernel and bootable stock fallback: $stock"
+}
+if "$verify"; then verify_canary; exit; fi
+promoted_line="GRUB_DEFAULT='$canary_entry'"
+if [[ -e "$promotion" || -L "$promotion" ]]; then
+    [[ ! -L "$promotion" && -f "$promotion" && -n "$canary_entry" && $(cat "$promotion") == "$promoted_line" ]] || fail "Inspect conflicting $promotion."
+fi
+if "$promote"; then
+    echo "Plan: verify running PMD CoW + KSM, then promote $canary_entry. Retain stock fallback $stock_entry."
+    [[ "$mode" == --apply ]] || exit 0
+    (( EUID == 0 )) || fail 'Use sudo for --apply.'
+    verify_canary
+    if [[ ! -e "$promotion" ]]; then
+        tmp=$(mktemp /etc/default/grub.d/.smolvm-tested.XXXXXX)
+        trap 'rm -f -- "$tmp"' EXIT
+        printf '%s\n' "$promoted_line" >"$tmp"; chmod 644 "$tmp"
+        ln -- "$tmp" "$promotion"
+    fi
+    if ! update-grub || ! grep -Fq "set default=\"$canary_entry\"" "$cfg"; then
+        rm -f -- "$promotion"
+        update-grub || fail 'GRUB regeneration failed. Inspect the stock fallback before rebooting.'
+        fail 'Could not verify promoted default; restored stock selection.'
+    fi
+    echo "Verified persistent default: $canary_entry. Stock fallback remains available."
+    exit 0
+fi
 target=$canary
 if "$rollback"; then target=$stock; fi
 echo "Plan: pin the stock entry in $fallback, then run update-grub and verify the rendered default."
@@ -114,7 +159,7 @@ if [[ -n "$next_entry" ]]; then
 else
     echo "Select the next boot: grub-reboot '<verified submenu ID>><verified kernel entry ID>'"
 fi
-printf 'After a manual reboot run doctor.sh. To return: sudo %q --rollback --apply\n' "$0"
+echo 'After manual reboot run sudo deepfork-deploy kernel --verify. Roll back with sudo deepfork-deploy kernel --rollback --apply --yes.'
 [[ "$mode" == --apply ]] || exit 0
 
 (( EUID == 0 )) || fail 'Use sudo for --apply.'
@@ -140,6 +185,8 @@ verify_default() {
         grep -Fq "set default=\"$stock_entry\"" "$cfg" &&
         grep -Fq 'set default="${next_entry}"' "$cfg"
 }
+# A new one-shot test or rollback must always start with the stock default.
+if [[ -f "$promotion" ]]; then rm -- "$promotion"; fi
 update-grub
 verify_default || fail 'Stock default or GRUB one-shot support not verified. Inspect GRUB before rebooting.'
 if ! "$rollback" && ! bootable "$canary"; then
