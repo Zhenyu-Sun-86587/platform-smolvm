@@ -103,12 +103,12 @@ func TestInteractiveCreateTTY(t *testing.T) {
 		replies                      []ttyReply
 		connect, occupied, installed bool
 	}{
-		{"accept name and decline shell", "new", base, "template tpl", []ttyReply{{"Name your machine [" + base + "]: ", "\n"}, {" now? [Y/n] ", "n\n"}}, false, false, false},
-		{"unused pair and default shell", "machine new", next, "template tpl", []ttyReply{{"Name your machine [" + next + "]: ", "\r"}, {" now? [Y/n] ", "\r"}}, true, true, false},
-		{"custom name and yes", "create", "my box", "template tpl", []ttyReply{{"]: ", "my box\r"}, {" now? [Y/n] ", "y\r"}}, true, false, false},
-		{"installed alias", "machine create warm-dawn --no-connect", "warm-dawn", "template tpl", nil, false, false, true},
-		{"explicit connect", "new warm-dawn -c", "warm-dawn", "template tpl", nil, true, false, false},
-		{"stopped", "new stopped --start=false", "stopped", "template tpl", nil, false, false, false},
+		{"accept name and decline shell", "new", base, "Debian · v6", []ttyReply{{"Name your machine [" + base + "]: ", "\n"}, {" now? [Y/n] ", "n\n"}}, false, false, false},
+		{"unused pair and default shell", "machine new --template t_system", next, "Debian · v6", []ttyReply{{"Name your machine [" + next + "]: ", "\r"}, {" now? [Y/n] ", "\r"}}, true, true, false},
+		{"custom name and yes", "create --template t_base", "my box", "Alpine", []ttyReply{{"]: ", "my box\r"}, {" now? [Y/n] ", "y\r"}}, true, false, false},
+		{"installed alias", "machine create warm-dawn --no-connect --template t_system --boot-mode system --runtime-instance deep", "warm-dawn", "System template", nil, false, false, true},
+		{"explicit connect", "new warm-dawn -c", "warm-dawn", "Debian · v6", nil, true, false, false},
+		{"stopped", "new stopped --start=false", "stopped", "Debian · v6", nil, false, false, false},
 		{"restore", "new restored --from-snapshot snap_base --no-connect", "restored", "snapshot snap_base", nil, false, false, false},
 		{"no wait", "new quick --no-wait", "quick", "", nil, false, false, false},
 		{"json on tty", "new --json", suggestedMachineName(key), "", nil, false, false, false},
@@ -123,6 +123,12 @@ func TestInteractiveCreateTTY(t *testing.T) {
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.Method + " " + r.URL.Path {
+				case "GET /v1/templates":
+					fmt.Fprint(w, `{"items":[{"template_id":"t_system","name":"Debian","version":6,"spec":{"boot_mode":"system"}},{"template_id":"t_base","name":"Alpine"}]}`)
+				case "GET /v1/system/settings":
+					fmt.Fprint(w, `{"default_boot_mode":"system"}`)
+				case "GET /v1/runtime-profiles":
+					fmt.Fprint(w, `{"items":[{"runtime_instance_id":"deep","capabilities":{"boot.system":{"supported":true}}}]}`)
 				case "GET /v1/machines":
 					switch {
 					case tc.installed:
@@ -178,11 +184,6 @@ func TestInteractiveCreateTTY(t *testing.T) {
 			}
 			args := []string{"--url", server.URL + "/", "--token", "fixture", "--control-epoch", "epoch", "--idempotency-key", key}
 			args = append(args, strings.Fields(tc.command)...)
-			if tc.installed {
-				args = append(args, "--template", "tpl", "--boot-mode", "system", "--runtime-instance", "deep")
-			} else if tc.label != "restore" {
-				args = append(args, "--template", "tpl", "--boot-mode", "oci")
-			}
 			out := runCreateTTY(t, args, tc.replies)
 			switch tc.label {
 			case "json on tty":

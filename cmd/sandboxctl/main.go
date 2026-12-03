@@ -202,7 +202,7 @@ func rootCommand() (*cobra.Command, *client) {
 	root.AddCommand(deployCommand(newDeployObserver))
 	root.AddCommand(api.profileStatus(), api.statusCommand(), api.menuBarCommand(), api.daemonCommand(), api.localBridgeCommand(), api.clientInstallCommand())
 	api.addInteractiveShell(root)
-	root.AddCommand(api.createMachine(), api.listMachines(), api.configCommand(), clientUpgradeCommand(), versionCommand(), completionsCommand())
+	root.AddCommand(api.createMachine(), api.listMachines(), api.deleteMachine(), api.configCommand(), clientUpgradeCommand(), versionCommand(), completionsCommand())
 	root.AddCommand(api.installSSHAliasesCommand(), api.uninstallSSHAliasesCommand())
 	organizeHelp(root)
 	api.registerClientCompletion(root)
@@ -292,17 +292,20 @@ func (c *client) request(ctx context.Context, method, path string, body io.Reade
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		defer resp.Body.Close()
-		var envelope struct {
-			Error *apiErrorDetail `json:"error"`
-		}
-		err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&envelope)
-		api := &apiError{Status: resp.StatusCode}
-		if err == nil && envelope.Error != nil {
-			api.Detail = *envelope.Error
-		}
-		return nil, api
+		return nil, readAPIError(resp)
 	}
 	return resp, nil
+}
+
+func readAPIError(resp *http.Response) *apiError {
+	var envelope struct {
+		Error apiErrorDetail `json:"error"`
+	}
+	api := &apiError{Status: resp.StatusCode}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&envelope); err == nil {
+		api.Detail = envelope.Error
+	}
+	return api
 }
 
 type apiErrorDetail = struct {
@@ -552,25 +555,31 @@ func (c *client) wait(cmd *cobra.Command, id string) error {
 }
 
 func (c *client) waitOperation(cmd *cobra.Command, id, effect, until string, summary operationSummary) error {
-	ctx, cancel := context.WithTimeout(cmd.Context(), c.waitTimeout)
+	raw, op, err := c.observeOperation(cmd.Context(), id, effect, until)
+	if err != nil {
+		return err
+	}
+	if op.terminal() {
+		return c.operationResult(cmd, raw, op, true, summary)
+	}
+	return c.print(cmd, raw)
+}
+
+func (c *client) observeOperation(ctx context.Context, id, effect, until string) (json.RawMessage, operation, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.waitTimeout)
 	defer cancel()
 	var raw json.RawMessage
-	if err := c.get(ctx, res("operations", id)+"/wait?until="+until, &raw); err != nil {
-		return operationObservationError(ctx, id, effect, err)
-	}
 	var op operation
+	if err := c.get(ctx, res("operations", id)+"/wait?until="+until, &raw); err != nil {
+		return nil, op, operationObservationError(ctx, id, effect, err)
+	}
 	if err := json.Unmarshal(raw, &op); err != nil {
-		return operationObservationError(ctx, id, effect, err)
+		return nil, op, operationObservationError(ctx, id, effect, err)
 	}
-	if op.ID == id {
-		if op.terminal() {
-			return c.operationResult(cmd, raw, op, true, summary)
-		}
-		if until == "target_available" && migrationTargetAvailable(op) {
-			return c.print(cmd, raw)
-		}
+	if op.ID != id || !(op.terminal() || until == "target_available" && migrationTargetAvailable(op)) {
+		return nil, op, operationObservationError(ctx, id, effect, errors.New("invalid operation observation"))
 	}
-	return operationObservationError(ctx, id, effect, errors.New("invalid operation observation"))
+	return raw, op, nil
 }
 
 func operationObservationError(ctx context.Context, id, effect string, err error) error {

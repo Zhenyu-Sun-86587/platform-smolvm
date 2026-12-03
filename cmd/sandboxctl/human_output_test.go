@@ -256,3 +256,64 @@ func TestCreateAndConnect(t *testing.T) {
 		}
 	}
 }
+
+func TestForceDeleteWaitsForStop(t *testing.T) {
+	for _, tc := range []struct {
+		command, stopState string
+		wantDelete         bool
+	}{
+		{"machine delete box --force", "succeeded", true},
+		{"rm -f m_box --json --no-wait --control-epoch epoch --idempotency-key original --generation 3 --revision 7", "succeeded", true},
+		{"machine rm -f box", "failed", false},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			stopped, deleted := false, false
+			var stopKey string
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /v1/control":
+					fmt.Fprint(w, `{"control_epoch":"epoch"}`)
+				case "GET /v1/machines":
+					if stopped {
+						t.Error("resolved display name again after stop")
+					}
+					fmt.Fprint(w, `{"items":[{"machine_id":"m_box","name":"box"}]}`)
+				case "GET /v1/machines/m_box":
+					state, revision := "running", 7
+					if stopped {
+						state, revision = "stopped", 8
+					}
+					fmt.Fprintf(w, `{"machine_id":"m_box","name":"box","boot_mode":"system","power_state":%q,"revision":%d,"binding_generation":3}`, state, revision)
+				case "POST /v1/machines/m_box/stop":
+					stopKey = r.Header.Get("Idempotency-Key")
+					if stopKey == "" || stopKey == "original" || r.Header.Get("If-Match") != `"7"` {
+						t.Errorf("invalid stop guards %v", r.Header)
+					}
+					fmt.Fprint(w, `{"operation_id":"op_stop","state":"queued"}`)
+				case "GET /v1/operations/op_stop/wait":
+					stopped = tc.stopState == "succeeded"
+					if stopKey == "" || r.URL.Query().Get("until") != "terminal" {
+						t.Error("invalid stop wait")
+					}
+					fmt.Fprintf(w, `{"operation_id":"op_stop","state":%q,"effect":"%s"}`, tc.stopState, map[bool]string{true: "applied", false: "none"}[stopped])
+				case "DELETE /v1/machines/m_box":
+					var body map[string]int
+					err := json.NewDecoder(r.Body).Decode(&body)
+					key := r.Header.Get("Idempotency-Key")
+					if !stopped || err != nil || body["expected_generation"] != 3 || r.Header.Get("If-Match") != `"8"` || key == "" || key == stopKey || strings.Contains(tc.command, "--idempotency-key") && key != "original" {
+						t.Errorf("delete before stop or wrong guards: %v, %v", r.Header, body)
+					}
+					deleted = true
+					fmt.Fprint(w, `{"operation_id":"op_delete","state":"succeeded","effect":"applied"}`)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+					http.NotFound(w, r)
+				}
+			})
+			out, stderr, code := runCLI(t, handler, strings.Fields(tc.command), nil)
+			if deleted != tc.wantDelete || (code == 0) != tc.wantDelete || strings.Contains(tc.command, "--json") && !json.Valid([]byte(out)) {
+				t.Fatalf("deleted=%v exit=%d stdout=%q stderr=%q", deleted, code, out, stderr)
+			}
+		})
+	}
+}

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -29,6 +28,7 @@ type terminalFrame struct {
 	ExitCode *int   `json:"exit_code,omitempty"`
 	Data     []byte `json:"data_base64,omitempty"`
 	Message  string `json:"message,omitempty"`
+	Code     string `json:"code,omitempty"`
 }
 
 type terminalInput = execbridge.TerminalInput
@@ -46,24 +46,21 @@ func terminalSize(input io.Reader) (uint16, uint16) {
 func (c *client) attachTerminal(cmd *cobra.Command, output execOutput) error {
 	id := output.ID
 	path := res("execs", id) + "/attach?cursor=" + strconv.FormatUint(output.Next, 10)
-	return c.openTerminal(cmd, path, output, nil, true)
+	ws, seq, err := c.dialTerminal(cmd.Context(), path, id, nil, 15*time.Second)
+	if err != nil {
+		return err
+	}
+	return c.runTerminal(cmd, ws, seq, output, true)
 }
 
-func (c *client) openTerminal(cmd *cobra.Command, path string, output execOutput, request any, tty bool) error {
-	id := output.ID
-	budget := 15 * time.Second
-	if request != nil {
-		budget = 75 * time.Second // The SSH admission owns any wake.
-	}
-	ws, err := c.dialStream(cmd.Context(), path, terminalProtocol, nil, budget)
+func (c *client) dialTerminal(ctx context.Context, path, id string, request any, budget time.Duration) (*websocket.Conn, uint64, error) {
+	ws, err := c.dialStream(ctx, path, terminalProtocol, nil, budget)
 	if err != nil {
-		return fmt.Errorf("attach terminal %s: %w", id, err)
+		return nil, 0, fmt.Errorf("attach terminal %s: %w", id, err)
 	}
-	defer ws.CloseNow()
 	ws.SetReadLimit(1 << 20)
-	ctx, cancel := context.WithCancelCause(cmd.Context())
-	defer cancel(nil)
 	ready, cancelReady := context.WithTimeout(ctx, 15*time.Second)
+	defer cancelReady()
 	var initial terminalFrame
 	if request != nil {
 		err = wsjson.Write(ready, ws, request)
@@ -71,13 +68,25 @@ func (c *client) openTerminal(cmd *cobra.Command, path string, output execOutput
 	if err == nil {
 		err = wsjson.Read(ready, ws, &initial)
 	}
-	cancelReady()
-	if initial.Type == "error" {
-		return errors.New(initial.Message)
+	if err != nil {
+		ws.CloseNow()
+		return nil, 0, fmt.Errorf("native exec %s did not establish a terminal: %w", id, err)
 	}
-	if err != nil || initial.Type != "ready" {
-		return fmt.Errorf("native exec %s did not establish a terminal", id)
+	if initial.Type != "ready" {
+		ws.CloseNow()
+		if initial.Type == "error" {
+			return nil, 0, &apiError{Detail: apiErrorDetail{Code: initial.Code, Message: initial.Message}}
+		}
+		return nil, 0, fmt.Errorf("native exec %s did not establish a terminal", id)
 	}
+	return ws, initial.StdinSeq, nil
+}
+
+func (c *client) runTerminal(cmd *cobra.Command, ws *websocket.Conn, seq uint64, output execOutput, tty bool) error {
+	id := output.ID
+	defer ws.CloseNow()
+	ctx, cancel := context.WithCancelCause(cmd.Context())
+	defer cancel(nil)
 	if err := c.writeExecOutput(cmd, output); err != nil {
 		return err
 	}
@@ -111,7 +120,7 @@ func (c *client) openTerminal(cmd *cobra.Command, path string, output execOutput
 		if file, ok := input.(*os.File); ok {
 			reader = terminalInputReader{ctx: ctx, file: file}
 		}
-		if err := sendTerminalInput(ctx, ws, reader, initial.StdinSeq); err != nil {
+		if err := sendTerminalInput(ctx, ws, reader, seq); err != nil {
 			cancel(err)
 		}
 	}()

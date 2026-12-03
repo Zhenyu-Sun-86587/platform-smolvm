@@ -207,7 +207,7 @@ func TestManagedSSHAcceptsExactlyOnePlainCanonicalPublicKey(t *testing.T) {
 }
 
 func TestManagedSSHTerminalAgentStream(t *testing.T) {
-	for _, mode := range []string{"pipe", "pty", "revoke", "disconnect", "stale-pin", "revoke-during-handshake"} {
+	for _, mode := range []string{"pipe", "pty", "revoke", "disconnect", "stale-pin", "revoke-during-handshake", "agent-starting", "lost-start-ack"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -283,6 +283,13 @@ func TestManagedSSHTerminalAgentStream(t *testing.T) {
 			if mode == "revoke-during-handshake" {
 				revoked.Store(true)
 			}
+			if mode == "agent-starting" {
+				peer.Close()
+				if err := <-finished; !errors.Is(err, rt.ErrUnavailable) {
+					t.Fatalf("expected a transient pre-command error, got %v", err)
+				}
+				return
+			}
 			reply(map[string]any{"status": "pong", "version": 1, "capabilities": []string{rt.SystemExecStreamCapability}})
 			if mode == "revoke-during-handshake" {
 				if err := <-finished; !errors.Is(err, auth.ErrUnauthenticated) {
@@ -302,6 +309,13 @@ func TestManagedSSHTerminalAgentStream(t *testing.T) {
 			}
 			if !strings.Contains(string(lifecycle.JSON(session["env"])), "opaque-device-proof") {
 				t.Fatal("missing device delegation")
+			}
+			if mode == "lost-start-ack" {
+				peer.Close()
+				if err := <-finished; err == nil || !strings.Contains(err.Error(), "command may have started") {
+					t.Fatalf("ambiguous command start: %v", err)
+				}
+				return
 			}
 			reply(map[string]any{"status": "started"})
 			var control map[string]any

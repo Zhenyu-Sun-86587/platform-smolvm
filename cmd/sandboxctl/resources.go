@@ -180,16 +180,13 @@ func (c *client) machines() *cobra.Command {
 		return c.showMachine(cmd, args[0], "/network")
 	}))
 
-	group.AddCommand(c.createMachine(), c.ssh(), c.exec())
+	group.AddCommand(c.createMachine(), c.ssh(), c.exec(), c.deleteMachine())
 
-	for _, act := range []string{"start", "stop", "pause", "resume", "wake", "delete"} {
+	for _, act := range []string{"start", "stop", "pause", "resume", "wake"} {
 		act := act
 		var reason string
-		var cancel, allow, yes bool
+		var cancel, allow bool
 		power := sub(act+" MACHINE", "Change machine power or lifetime", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
-			if act == "delete" && !yes {
-				return errors.New("delete requires --yes")
-			}
 			m, err := c.machine(cmd.Context(), args[0])
 			if err != nil {
 				return err
@@ -197,9 +194,6 @@ func (c *client) machines() *cobra.Command {
 			path := res("machines", m.ID)
 			summary := powerSummary(cmd, act, m.displayName(args[0]))
 			body := map[string]any{"expected_generation": m.Generation}
-			if act == "delete" {
-				return c.mutationUntil(cmd, "DELETE", path, body, m.Revision, "terminal", summary)
-			}
 			if reason != "" {
 				body["reason"] = reason
 			}
@@ -211,15 +205,10 @@ func (c *client) machines() *cobra.Command {
 			}
 			return c.mutationUntil(cmd, "POST", path+"/"+act, body, m.Revision, "terminal", summary)
 		})
-		if act == "delete" {
-			power.Aliases = []string{"rm"}
-			power.Flags().BoolVar(&yes, "yes", false, "Confirm machine deletion")
-		} else {
-			power.Flags().StringVar(&reason, "reason", "", "Reason recorded with the operation")
-			if act == "stop" || act == "pause" {
-				power.Flags().BoolVar(&cancel, "cancel-tasks", false, "Cancel active tasks")
-				power.Flags().BoolVar(&allow, "allow-active-tasks", false, "Permit the action with active tasks")
-			}
+		power.Flags().StringVar(&reason, "reason", "", "Reason recorded with the operation")
+		if act == "stop" || act == "pause" {
+			power.Flags().BoolVar(&cancel, "cancel-tasks", false, "Cancel active tasks")
+			power.Flags().BoolVar(&allow, "allow-active-tasks", false, "Permit the action with active tasks")
 		}
 		group.AddCommand(power)
 	}

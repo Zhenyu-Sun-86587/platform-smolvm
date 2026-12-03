@@ -40,6 +40,7 @@ func suggestedMachineName(key string) string {
 type machineTemplate struct {
 	ID       string `json:"template_id"`
 	LegacyID string `json:"id"`
+	Name     string `json:"name"`
 	Version  int    `json:"version"`
 	Spec     struct {
 		BootMode string `json:"boot_mode"`
@@ -369,7 +370,7 @@ func (c *client) createMachine() *cobra.Command {
 			state = "running"
 		}
 		return c.createNamedMachine(cmd, "machines", args, body, createResult{
-			size: computeSize(preset.cpu, preset.memory), state: state, source: "template " + selected.ID,
+			size: computeSize(preset.cpu, preset.memory), state: state, source: selected.sourceLabel(),
 		}, connect, noConnect)
 	})
 	create.Aliases = []string{"create"}

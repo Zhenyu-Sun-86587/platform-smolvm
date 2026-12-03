@@ -94,8 +94,12 @@ func (c *client) sshHostKey() *cobra.Command {
 }
 
 type sshMachineDetails struct {
-	Name         string          `json:"name"`
-	PowerState   string          `json:"power_state"`
+	Name                  string `json:"name"`
+	PowerState            string `json:"power_state"`
+	GuestManagementStatus string `json:"guest_management_status"`
+	Health                struct {
+		GuestManagement string `json:"guest_management"`
+	} `json:"health"`
 	ID           string          `json:"machine_id"`
 	Capabilities sshCapabilities `json:"capabilities"`
 	Binding      struct {
@@ -110,13 +114,17 @@ type sshMachineDetails struct {
 }
 
 func (c *client) readSSHMachine(ctx context.Context, id string) (sshMachineDetails, error) {
+	return c.readSSHMachineView(ctx, id, "?view=ssh")
+}
+
+func (c *client) readSSHMachineView(ctx context.Context, id, view string) (sshMachineDetails, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var details sshMachineDetails
 	if !safeMachineID.MatchString(id) {
 		return details, errors.New("invalid machine ID")
 	}
-	if err := c.get(ctx, res("machines", id)+"?view=ssh", &details); err != nil {
+	if err := c.get(ctx, res("machines", id)+view, &details); err != nil {
 		return details, err
 	}
 	if details.ID != id {
@@ -276,6 +284,9 @@ func (c *client) dialStream(ctx context.Context, path, protocol string, extraHea
 	if err != nil {
 		if response != nil && response.Body != nil {
 			defer response.Body.Close()
+			if response.StatusCode >= 400 {
+				return nil, readAPIError(response)
+			}
 		}
 		return nil, err
 	}

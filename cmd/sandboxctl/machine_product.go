@@ -1,8 +1,10 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -11,6 +13,82 @@ import (
 
 	"github.com/spf13/cobra"
 )
+
+func (c *client) deleteMachine() *cobra.Command {
+	var yes, force bool
+	command := sub("delete MACHINE", "Delete a machine", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+		if !yes && !force {
+			return errors.New("delete requires --yes")
+		}
+		m, err := c.machine(cmd.Context(), args[0])
+		if err != nil {
+			return err
+		}
+		if force && c.generation > 0 && c.revision > 0 {
+			// machine() can return explicit replay guards without reading power.
+			m, err = c.readMachine(cmd.Context(), m.ID)
+			if err != nil {
+				return err
+			}
+		}
+		deletion := *c
+		if force && m.BootMode == "system" && m.PowerState == "running" {
+			intent, err := c.intent(cmd.Context(), m.Revision)
+			if err != nil {
+				return err
+			}
+			deletion.epoch, deletion.key = intent.Get("If-Control-Epoch"), intent.Get("Idempotency-Key")
+			if err := deletion.stopForDeletion(cmd, m); err != nil {
+				return err
+			}
+			// Stop advances the revision of the same binding. Never resolve
+			// the name again or delete a replacement binding.
+			deletion.revision, deletion.generation = 0, 0
+			stopped, err := deletion.readMachine(cmd.Context(), m.ID)
+			if err != nil {
+				return err
+			}
+			if stopped.Generation != m.Generation {
+				return fmt.Errorf("machine %s changed binding while stopping", display(m.ID))
+			}
+			if stopped.PowerState != "stopped" {
+				return fmt.Errorf("machine %s is %s after stop", display(m.ID), display(stopped.PowerState))
+			}
+			m = stopped
+		}
+		return deletion.mutationUntil(cmd, http.MethodDelete, res("machines", m.ID),
+			map[string]any{"expected_generation": m.Generation}, m.Revision, "terminal", powerSummary(cmd, "delete", m.displayName(args[0])))
+	})
+	command.Aliases = []string{"rm"}
+	command.Flags().BoolVar(&yes, "yes", false, "Confirm machine deletion")
+	command.Flags().BoolVarP(&force, "force", "f", false, "Confirm deletion and stop a running System machine first")
+	return command
+}
+
+func (c *client) stopForDeletion(cmd *cobra.Command, m machine) error {
+	stop := *c
+	// Reserve the original idempotency key for DELETE.
+	stop.key = fmt.Sprintf("%x", sha256.Sum256([]byte("stop-before-delete\x00"+c.key)))
+	var op operation
+	body := map[string]any{"expected_generation": m.Generation}
+	if err := stop.postReceipt(cmd, res("machines", m.ID)+"/stop", body, m.Revision, m.Generation, &op); err != nil {
+		return err
+	}
+	if op.ID == "" {
+		return errors.New("missing stop operation ID")
+	}
+	if !op.terminal() {
+		_, observed, err := stop.observeOperation(cmd.Context(), op.ID, op.Effect, "terminal")
+		if err != nil {
+			return err
+		}
+		op = observed
+	}
+	if op.State != "succeeded" || op.Effect == "partial" || op.Effect == "unknown" {
+		return fmt.Errorf("stop operation %s ended in %s (effect: %s)", display(op.ID), display(op.State), display(op.Effect))
+	}
+	return nil
+}
 
 func (c *client) machineProductCommands() []*cobra.Command {
 	rename := sub("rename MACHINE NAME", "Change the workspace display name", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {

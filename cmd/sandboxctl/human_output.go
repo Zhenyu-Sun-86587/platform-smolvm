@@ -18,6 +18,21 @@ func display(value string) string {
 	return cmp.Or(terminalText(value), "—")
 }
 
+func (t machineTemplate) sourceLabel() string {
+	name := strings.TrimSpace(t.Name)
+	if name == "" {
+		if t.Spec.BootMode == "system" {
+			name = "System template"
+		} else {
+			name = "OCI template"
+		}
+	}
+	if t.Version > 0 {
+		return fmt.Sprintf("%s · v%d", name, t.Version)
+	}
+	return name
+}
+
 func computeSize(cpu, memoryMiB int) string {
 	var parts []string
 	if cpu > 0 {

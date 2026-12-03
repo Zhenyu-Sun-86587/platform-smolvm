@@ -572,3 +572,184 @@ func TestSSHWakeHint(t *testing.T) {
 		})
 	}
 }
+
+const managedMachineView = `{"machine_id":"m_test","name":"box","power_state":"running","capabilities":{"access.managed_ssh":{"status":"supported","constraints":{"manage_allowed":true}}},%s}`
+const guestConnectionFailure = "runtime unavailable: Guest Agent streaming connection failed"
+
+func TestConnectWaitsForGuestAndRetriesAdmission(t *testing.T) {
+	for _, jsonOutput := range []bool{false, true} {
+		t.Run(fmt.Sprintf("json=%v", jsonOutput), func(t *testing.T) {
+			var reads, attempts atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/machines/m_test":
+					if r.URL.Query().Get("view") != "ssh" {
+						t.Errorf("unexpected view %s", r.URL)
+					}
+					field := `"guest_management_status":"starting"`
+					if reads.Add(1) == 3 {
+						field = `"health":{"guest_management":"ready"}`
+					}
+					fmt.Fprintf(w, managedMachineView, field)
+				case "/v1/machines/m_test/ssh-tunnel":
+					if reads.Load() != 3 || r.URL.Query().Get("managed") != "1" {
+						t.Errorf("premature or unmanaged handshake: %s after %d reads", r.URL, reads.Load())
+					}
+					n := attempts.Add(1)
+					if n == 1 {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						fmt.Fprintf(w, `{"error":{"code":"RUNTIME_UNAVAILABLE","message":%q}}`, guestConnectionFailure)
+						return
+					}
+					ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{terminalProtocol}})
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer ws.CloseNow()
+					var request struct{ Argv []string }
+					if err := wsjson.Read(r.Context(), ws, &request); err != nil || strings.Join(request.Argv, " ") != "cat" {
+						t.Errorf("request %v, %v", request, err)
+						return
+					}
+					if n == 2 {
+						frame := terminalFrame{Type: "error", Message: guestConnectionFailure}
+						if jsonOutput {
+							frame.Code = "RUNTIME_UNAVAILABLE"
+						}
+						_ = wsjson.Write(r.Context(), ws, frame)
+						return
+					}
+					if err := wsjson.Write(r.Context(), ws, terminalFrame{Type: "ready"}); err != nil {
+						t.Error(err)
+						return
+					}
+					for {
+						var input terminalInput
+						if err := wsjson.Read(r.Context(), ws, &input); err != nil {
+							t.Error(err)
+							return
+						}
+						if len(input.Data) > 0 {
+							_ = ws.Write(r.Context(), websocket.MessageBinary, input.Data)
+						}
+						if input.EOF {
+							break
+						}
+					}
+					exit := 0
+					_ = wsjson.Write(r.Context(), ws, terminalFrame{Type: "exit", ExitCode: &exit})
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+					http.NotFound(w, r)
+				}
+			})
+			args := []string{"connect", "m_test", "--", "cat"}
+			wantHint := "Waiting for box to be ready…\n"
+			if jsonOutput {
+				args = append([]string{"--json"}, args...)
+				wantHint = ""
+			}
+			out, stderr, code := runCLI(t, handler, args, strings.NewReader("once\n"))
+			if code != 0 || reads.Load() != 3 || attempts.Load() != 3 || out != "once\n" || stderr != wantHint {
+				t.Fatalf("exit=%d reads=%d attempts=%d stdout=%q stderr=%q", code, reads.Load(), attempts.Load(), out, stderr)
+			}
+		})
+	}
+}
+
+func TestConnectDoesNotReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		ready   bool
+		message string
+	}{
+		{"unauthorized", 401, false, "unauthorized"}, {"forbidden", 403, false, "forbidden"},
+		{"missing", 404, false, "missing"}, {"conflict", 409, false, "conflict"},
+		{"lost acknowledgement", 0, false, "the command may have started"},
+		{"legacy ambiguous failure", 0, false, guestConnectionFailure},
+		{"disconnect before ready", 0, false, ""},
+		{"after ready", 0, true, guestConnectionFailure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts, fullReads atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/machines/m_test" {
+					if tc.name == "legacy ambiguous failure" && r.URL.Query().Get("view") == "ssh" {
+						fmt.Fprintf(w, managedMachineView, `"health":{}`)
+						return
+					}
+					if r.URL.Query().Get("view") == "" {
+						fullReads.Add(1)
+					}
+					fmt.Fprintf(w, managedMachineView, `"guest_management_status":"ready"`)
+					return
+				}
+				if attempts.Add(1) > 1 {
+					http.Error(w, "unexpected replay", 400)
+					return
+				}
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+					fmt.Fprintf(w, `{"error":{"code":"RUNTIME_UNAVAILABLE","message":%q}}`, tc.message)
+					return
+				}
+				ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{terminalProtocol}})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer ws.CloseNow()
+				var request map[string]any
+				if err := wsjson.Read(r.Context(), ws, &request); err != nil {
+					t.Error(err)
+					return
+				}
+				if tc.ready {
+					_ = wsjson.Write(r.Context(), ws, terminalFrame{Type: "ready"})
+				}
+				if tc.message != "" {
+					_ = wsjson.Write(r.Context(), ws, terminalFrame{Type: "error", Message: tc.message})
+				}
+			})
+			_, stderr, code := runCLI(t, handler, []string{"connect", "m_test", "--", "test"}, strings.NewReader(""))
+			if code == 0 || attempts.Load() != 1 || !strings.Contains(stderr, tc.message) {
+				t.Fatalf("exit=%d attempts=%d stderr=%q", code, attempts.Load(), stderr)
+			}
+			if (fullReads.Load() == 1) != (tc.name == "legacy ambiguous failure") {
+				t.Fatalf("full machine reads=%d", fullReads.Load())
+			}
+		})
+	}
+}
+
+func TestConnectCancellation(t *testing.T) {
+	for _, status := range []string{"starting", "ready"} {
+		t.Run(status, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var reads, attempts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/machines/m_test" {
+					reads.Add(1)
+					fmt.Fprintf(w, managedMachineView, fmt.Sprintf(`"guest_management_status":%q`, status))
+					if status == "ready" {
+						return
+					}
+				} else {
+					attempts.Add(1)
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+				time.AfterFunc(50*time.Millisecond, cancel)
+			}))
+			defer server.Close()
+			root, _ := rootCommand()
+			root.SetArgs([]string{"--url", server.URL, "--token", "fixture", "connect", "m_test"})
+			err := root.ExecuteContext(ctx)
+			if !errors.Is(err, context.Canceled) || reads.Load() != 1 || (attempts.Load() == 1) != (status == "ready") {
+				t.Fatalf("reads=%d attempts=%d err=%v", reads.Load(), attempts.Load(), err)
+			}
+		})
+	}
+}

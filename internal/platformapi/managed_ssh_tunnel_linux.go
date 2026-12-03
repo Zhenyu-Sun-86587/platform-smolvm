@@ -164,7 +164,11 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 	}
 	defer conn.CloseNow()
 	if err := serveSSHTerminal(r.Context(), conn, agent, resolved.Values, key, check); err != nil {
-		_ = wsjson.Write(r.Context(), conn, map[string]any{"type": "error", "message": err.Error()})
+		frame := map[string]any{"type": "error", "message": err.Error()}
+		if errors.Is(err, rt.ErrUnavailable) {
+			frame["code"] = "RUNTIME_UNAVAILABLE"
+		}
+		_ = wsjson.Write(r.Context(), conn, frame)
 	}
 	return nil
 }
@@ -203,12 +207,23 @@ func serveSSHTerminal(parent context.Context, conn *websocket.Conn, agent net.Co
 		args = append(args, "-c", strings.Join(spec.Argv, " "))
 	}
 	output := execbridge.New(0, "starting")
+	// StartGuest checks authorization after the agent ping, immediately before
+	// submitting the command. A lost acknowledgement after this point is ambiguous.
+	admitted := false
 	session, err := execbridge.StartGuest(admission, agent, output, rt.ExecSessionRequest{
 		TTY: spec.TTY, Interactive: true, Cols: spec.Cols, Rows: spec.Rows,
 		ExecRequest: rt.ExecRequest{Command: args, Cwd: "/", Env: env},
-	}, check)
+	}, func(ctx context.Context) error {
+		err := check(ctx)
+		admitted = err == nil
+		return err
+	})
 	if err != nil {
-		return guestExecError(err)
+		err = guestExecError(err)
+		if admitted && errors.Is(err, rt.ErrUnavailable) {
+			return errors.New("the command may have started before the Guest Agent connection was lost")
+		}
+		return err
 	}
 	cancel()
 	onCancel := context.AfterFunc(ctx, func() { agent.Close() })
