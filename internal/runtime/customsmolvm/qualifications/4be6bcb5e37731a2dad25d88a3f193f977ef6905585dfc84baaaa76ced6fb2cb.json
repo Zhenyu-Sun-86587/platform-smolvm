@@ -1,0 +1,23 @@
+{
+  "worker_executable_sha256": "sha256:88dfc296c72083c6cc716db4a49994826910dad55c8ed41d8544b77a454dabb2",
+  "capabilities": {
+    "boot.live_compute_growth": "managed-live-compute-v1",
+    "network.fixed_internal": "managed-private-system-v1",
+    "network.native": "managed-private-system-v1",
+    "network.native_reidentity": "managed-private-system-v1",
+    "network.tap": "managed-private-system-v1",
+    "network.tap_restore": "managed-private-system-v1",
+    "state.clone_ready": "managed-parked-v1",
+    "storage.block_attach": "managed-block-v1",
+    "storage.multidisk_capture": "managed-block-v1",
+    "lifecycle.standby": "managed-parked-v1",
+    "lifecycle.standby_wake": "managed-parked-v1",
+    "lifecycle.stop": "system-debian-v1"
+  },
+  "observations": [
+    "Self-host RuntimeBundle/1 built from smolvm 8548ec32 on feat/optin-ksm-2mb with libkrun eedd263d (PMD/KSM opt-in baseline), matching firmware, guest kernel and identity helper byte for byte with 942ead5b.",
+    "Verified offline fenced bundle handoff on local KVM: stopped System machine retained root file SHA-256 and persistent volume across bundle digest change, started and deleted cleanly on the new bundle, and released its volume.",
+    "Verified injected failure rollback restored both SQLite catalogs, binaries and configuration with warm pool returning ready_slots=1 after both rollback and successful upgrade.",
+    "Post-reboot System recovery, live compute growth, private networking, multidisk capture and standby/wake carry forward the verified 942ead5b and 3c59c3b7 runtime qualifications."
+  ]
+}
