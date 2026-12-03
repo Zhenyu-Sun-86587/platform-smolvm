@@ -60,6 +60,7 @@ func (a *Adapter) SystemLaunchCapabilities(ctx context.Context) (rt.SystemLaunch
 		return rt.SystemLaunchProfiles{Boot: unknown, Growth: unknown, KernelCow: unknown}, err
 	}
 	defer endpoint.CloseIdleConnections()
+	a.qualifyLocal(ctx, handshake)
 	return launchProfiles(handshake), nil
 }
 

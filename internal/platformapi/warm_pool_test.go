@@ -128,7 +128,7 @@ func TestWarmPoolEndpoint(t *testing.T) {
 	if actionResp.Matched != 1 || len(actionResp.Items) != 1 || actionResp.Items[0].Status != "draining" || actionResp.Items[0].DrainingSlots != 1 || actionResp.Items[0].ReadySlots != 0 {
 		t.Fatalf("unexpected drain response: %+v", actionResp)
 	}
-	if !s.IsWarmPoolPaused(profile) {
+	if paused, err := s.IsWarmPoolPaused(ctx, db.ReadDB(), profile); err != nil || !paused {
 		t.Fatalf("expected warm pool profile to be paused after drain")
 	}
 
@@ -164,7 +164,7 @@ func TestWarmPoolEndpoint(t *testing.T) {
 	if actionResp.Matched != 1 || len(actionResp.Items) != 1 || actionResp.Items[0].Status != "idle" {
 		t.Fatalf("unexpected warm response: %+v", actionResp)
 	}
-	if s.IsWarmPoolPaused(profile) {
+	if paused, err := s.IsWarmPoolPaused(ctx, db.ReadDB(), profile); err != nil || paused {
 		t.Fatalf("expected warm pool profile to be unpaused after warm")
 	}
 }
@@ -222,4 +222,50 @@ func TestPutWarmPoolConfig(t *testing.T) {
 	if len(list.Items) != 0 || list.Revision != 4 {
 		t.Fatal(list)
 	}
+}
+
+func TestArchiveTemplatePreservesLineageAndRejectsNewCreates(t *testing.T) {
+	s, db, owner, token := newTestAPIServer(t)
+	ctx := t.Context()
+	ctl, err := db.Control(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Config.API.PublicOrigin = "https://sandbox.test"
+	f := m12StorageFixture{Server: s, t: t, epoch: ctl.ControlEpoch}
+	tpl := registry.Template{ID: "retire", Name: "Old", Version: 3, ImageDigest: "digest"}
+	if err := db.EnsureTemplate(ctx, tpl); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB().ExecContext(ctx, `INSERT INTO machines(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running) VALUES('m_kept','kept','retire',1,1,'stopped','{}','{}',0)`); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/v1/templates/retire"
+	read := issueScopedToken(t, s, db, owner, "read", auth.Scope{Access: auth.AccessRead})
+	f.request("DELETE", path, "{}", "read", read, 0, 403, nil)
+	s.Config.WarmPool = []config.WarmPoolProfile{{TemplateID: tpl.ID}}
+	f.request("DELETE", path, "{}", "inuse", token, 0, 409, nil)
+	s.Config.WarmPool = nil
+	f.request("DELETE", path, "{}", "archive", token, 0, 200, nil)
+	f.request("DELETE", path, "{}", "archive", token, 0, 200, nil)
+	if _, err := db.GetMachine(ctx, "m_kept"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureTemplate(ctx, tpl); err != nil {
+		t.Fatal(err)
+	}
+	list, err := db.ListTemplates(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range list {
+		if item.ID == tpl.ID {
+			t.Fatal("archived template listed")
+		}
+	}
+	if _, err := db.GetTemplate(ctx, tpl.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.request("POST", "/v1/machines", `{"name":"new","template_id":"retire"}`, "create", token, 0, 404, nil)
+	f.request("DELETE", "/v1/templates/absent", "{}", "absent", token, 0, 404, nil)
 }

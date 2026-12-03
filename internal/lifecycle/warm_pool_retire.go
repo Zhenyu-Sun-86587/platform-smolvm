@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -29,12 +28,13 @@ const (
 type warmSlot struct {
 	name, routeJSON, launchJSON, claim, ready, guestID string
 	childJSON                                          sql.NullString
+	expired                                            bool
 }
 
 func (e *Engine) warmSlots(ctx context.Context) (map[string]warmSlot, error) {
 	rows, err := e.DB.ReadDB().QueryContext(ctx, `SELECT name,route_json,launch_json,claimed_operation,guest_machine_id,
 		CASE WHEN json_extract(child_fork,'$.ready.observation.execution.incarnation_id')=ready_incarnation THEN ready_incarnation ELSE '' END,
-		child_fork FROM warm_pool_slots`)
+		child_fork, COALESCE(preparation_started_ms BETWEEN 1 AND (unixepoch()-300)*1000,0) FROM warm_pool_slots`)
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +43,7 @@ func (e *Engine) warmSlots(ctx context.Context) (map[string]warmSlot, error) {
 	for rows.Next() {
 		var slot warmSlot
 		if err := rows.Scan(&slot.name, &slot.routeJSON, &slot.launchJSON, &slot.claim, &slot.guestID,
-			&slot.ready, &slot.childJSON); err != nil {
+			&slot.ready, &slot.childJSON, &slot.expired); err != nil {
 			return nil, err
 		}
 		slots[slot.name] = slot
@@ -54,7 +54,7 @@ func (e *Engine) warmSlots(ctx context.Context) (map[string]warmSlot, error) {
 // A retired instance name is tombstoned by the Worker.
 func warmGoldenSlotName(slots map[string]warmSlot, base string) string {
 	name := base
-	for generation := 1; slots[name].claim == warmSlotRetired; generation++ {
+	for generation := 1; slots[name].claim == warmSlotRetired || slots[name].claim == warmSlotDraining; generation++ {
 		name = base + "-" + strconv.Itoa(generation)
 	}
 	return name
@@ -77,7 +77,11 @@ func (e *Engine) maintainWarmPool(ctx context.Context) error {
 	}
 	for _, target := range profiles {
 		profile := target.WarmPoolProfile
-		if target.TargetReady == 0 || e.IsWarmPoolPaused(profile) {
+		paused, err := e.IsWarmPoolPaused(ctx, e.DB.ReadDB(), profile)
+		if err != nil {
+			return err
+		}
+		if target.TargetReady == 0 || paused {
 			continue
 		}
 		template, err := e.DB.GetTemplate(ctx, profile.TemplateID)
@@ -94,6 +98,9 @@ func (e *Engine) maintainWarmPool(ctx context.Context) error {
 			slot := slots[name]
 			slot.name = name
 			active[name] = func(ctx context.Context) error {
+				if slot.expired && slot.ready == "" && slot.claim == "" {
+					return e.drainWarmSlot(ctx, slot)
+				}
 				return e.warmGolden(ctx, slot, profile, template, route)
 			}
 		}
@@ -185,14 +192,9 @@ func (e *Engine) drainWarmSlot(ctx context.Context, slot warmSlot) error {
 		if err := json.Unmarshal([]byte(childJSON.String), &child); err != nil {
 			return err
 		}
-		receipt, err := child.reconcile(ctx, adapter, binding.RuntimeBundleID, false)
-		if err != nil || receipt.Phase == "NEW" {
-			return err
-		}
-		finalized, err := child.retire(ctx, binding, launcher, adapter, receipt)
-		if err != nil || !finalized {
-			return err
-		}
+		slot.childJSON = childJSON
+		// Re-read on the next pass. Only a confirmed retirement clears child_fork.
+		return e.releaseWarmChild(ctx, slot, binding, launcher, adapter, child, true)
 	}
 	if e.Config.StateDir != "" {
 		// The exact private name is verified above. Any failure leaves the
@@ -204,6 +206,97 @@ func (e *Engine) drainWarmSlot(ctx context.Context, slot warmSlot) error {
 	}
 	_, err = e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation=?,child_fork=NULL
 		WHERE name=? AND claimed_operation=?`, warmSlotRetired, slot.name, warmSlotDraining)
+	return err
+}
+
+// A fork lookup includes live evidence on some Serve versions and returns
+// E_STALE_EXECUTION once the child exits. Save the terminal identity before
+// stopping it. Pre-upgrade ready slots already contain the same checked witness.
+func (e *Engine) releaseWarmChild(ctx context.Context, slot warmSlot, b registry.Binding, launcher rt.NativeLauncher, adapter rt.Adapter, child warmChild, draining bool) error {
+	if len(child.Fork.Parameters.Children) != 1 || child.Fork.Kind != rt.IndependentFork || child.Fork.RequestDigest != nativeForkDigest(child.Fork) || child.Target.InstanceID == "" || child.Target.IncarnationID != nil || child.Target.ExecutionEpoch != 0 {
+		return registry.ErrStaleObservation
+	}
+	name := child.Fork.Parameters.Children[0]
+	if !strings.HasPrefix(child.Fork.OperationID, "warm_") || name != "dfwchild-"+strings.TrimPrefix(child.Fork.OperationID, "warm_") {
+		return registry.ErrStaleObservation
+	}
+	b.RuntimeName = name
+	var public bool
+	err := e.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runtime_bindings WHERE
+        (runtime_instance_id=? AND runtime_name=?) OR (worker_id=? AND runtime_instance_object_id=?))`, b.RuntimeInstanceID, name, b.WorkerID, child.Target.InstanceID).Scan(&public)
+	if err != nil {
+		return err
+	}
+	if public {
+		return registry.ErrStaleObservation
+	}
+	target := child.Retirement
+	if target == nil && child.Ready != nil {
+		w := child.Ready
+		ref := w.Observation.Execution
+		if ref.BundleDigest != b.RuntimeBundleID || ref.RouteID != "deep" || ref.LastOperationID != w.OperationID || w.Ordinal != 0 {
+			return registry.ErrStaleObservation
+		}
+		target = &rt.ForkChildReceipt{Name: name, InstanceID: ref.InstanceID, IncarnationID: &ref.IncarnationID, ExecutionEpoch: ref.ExecutionEpoch, OperationID: w.OperationID, Phase: "COMPLETED"}
+	}
+	if target == nil {
+		receipt, err := child.reconcile(ctx, adapter, b.RuntimeBundleID, false)
+		var fault *rt.Error
+		stale := errors.As(err, &fault) && fault.NativeCode == "E_STALE_EXECUTION"
+		if err != nil && !(draining && stale) || receipt.Phase == "NEW" {
+			return err
+		}
+		if receipt.Phase != "" {
+			child.Retirement = &receipt.Fork.Children[0]
+			child.Discard = true
+			_, err = e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET child_fork=? WHERE name=? AND child_fork=?`, string(JSON(child)), slot.name, slot.childJSON.String)
+			return err
+		}
+		if !draining {
+			return registry.ErrStaleObservation
+		}
+		return e.retireVacantWarmChild(ctx, slot, b, launcher, adapter, child)
+	}
+	done, err := child.retireTarget(ctx, b, launcher, adapter, *target)
+	if err != nil || !done {
+		return err
+	}
+	return e.clearWarmChild(ctx, slot)
+}
+
+func (e *Engine) retireVacantWarmChild(ctx context.Context, slot warmSlot, b registry.Binding, launcher rt.NativeLauncher, adapter rt.Adapter, child warmChild) error {
+	// The source is fenced. No further fork can populate this private name.
+	// A stale aggregate alone cannot prove the child exited. Retire only a
+	// vacant binding at the reserved epoch or its single first launch.
+	expected := child.Target
+	original := child.Fork.OperationID + "-vacant"
+	prior, queryErr := launcher.QueryOperation(ctx, original+"-drain-retire")
+	if queryErr == nil {
+		expected.ExecutionEpoch = prior.ExpectedExecutionEpoch
+	} else if launchReceiptMissing(queryErr) {
+		actual, err := launcher.DiscoverLaunchBinding(ctx, b.RuntimeName)
+		if err != nil {
+			return err
+		}
+		if actual.InstanceID != expected.InstanceID || actual.IncarnationID != nil {
+			return registry.ErrStaleObservation
+		}
+		expected.ExecutionEpoch = actual.ExecutionEpoch
+	} else {
+		return queryErr
+	}
+	if expected.ExecutionEpoch != 0 && expected.ExecutionEpoch != 1 {
+		return registry.ErrStaleObservation
+	}
+	done, err := retireWarmBinding(ctx, b, launcher, adapter, original, expected, rt.ExecutionRef{})
+	if err != nil || !done {
+		return err
+	}
+	return e.clearWarmChild(ctx, slot)
+}
+
+func (e *Engine) clearWarmChild(ctx context.Context, slot warmSlot) error {
+	_, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET child_fork=NULL, ready_incarnation='',preparation_started_ms=unixepoch()*1000 WHERE name=? AND child_fork=?`, slot.name, slot.childJSON.String)
 	return err
 }
 
@@ -234,11 +327,25 @@ func (child warmChild) retire(ctx context.Context, b registry.Binding, launcher 
 	}
 	target := receipt.Fork.Children[0]
 	b.RuntimeName = target.Name
-	var live rt.ExecutionRef
-	if target.Phase == "COMPLETED" {
-		live = rt.ExecutionRef{InstanceID: target.InstanceID, IncarnationID: *target.IncarnationID, ExecutionEpoch: target.ExecutionEpoch}
+	return child.retireTarget(ctx, b, launcher, adapter, target)
+}
+
+func (child warmChild) retireTarget(ctx context.Context, b registry.Binding, launcher rt.NativeLauncher, adapter rt.Adapter, target rt.ForkChildReceipt) (bool, error) {
+	if target.Name != b.RuntimeName || target.InstanceID != child.Target.InstanceID || target.HasProductVolumes || target.OperationID == "" {
+		return false, registry.ErrStaleObservation
 	}
-	return retireWarmBinding(ctx, b, launcher, adapter, target.OperationID, child.Target, live)
+	var ref rt.ExecutionRef
+	switch target.Phase {
+	case "COMPLETED":
+		if target.IncarnationID == nil || *target.IncarnationID == "" || target.ExecutionEpoch != child.Target.ExecutionEpoch+1 {
+			return false, registry.ErrStaleObservation
+		}
+		ref = rt.ExecutionRef{InstanceID: target.InstanceID, IncarnationID: *target.IncarnationID, ExecutionEpoch: target.ExecutionEpoch}
+	case "ABORTED":
+	default:
+		return false, registry.ErrStaleObservation
+	}
+	return retireWarmBinding(ctx, b, launcher, adapter, target.OperationID, child.Target, ref)
 }
 
 func retireWarmBinding(ctx context.Context, binding registry.Binding, launcher rt.NativeLauncher, adapter rt.Adapter,
@@ -300,18 +407,25 @@ func drainWarmLive(ctx context.Context, launcher rt.NativeLauncher, original, bu
 		return rt.ErrUnsupported
 	}
 	// Replay the same operation unless the Worker proves the original attempt
-	// aborted with the same stable disposition. Keep retry IDs bounded.
-	for attempt := 0; attempt < 4; attempt++ {
+	// aborted with the same stable disposition. Submit at most one new attempt per pass.
+	for attempt := 0; ctx.Err() == nil; attempt++ {
 		id := original + "-drain-" + kind + "-" + strconv.Itoa(attempt)
 		in := rt.NativeSubmission{OperationID: id, Kind: kind, Expected: live}
 		in.RequestDigest = sha256JSON(in)
-		receipt, err := reconcilePrivatePower(ctx, launcher, in, bundle)
+		receipt, err := launcher.QueryOperation(ctx, id)
+		if launchReceiptMissing(err) {
+			_, err = reconcilePrivatePower(ctx, launcher, in, bundle)
+			return err
+		}
 		if err != nil {
 			return err
+		}
+		if checkedPowerReceipt(receipt, in, bundle) != nil || receipt.Native.Mode != "managed" {
+			return registry.ErrStaleObservation
 		}
 		if receipt.Phase != "ABORTED" {
 			return nil
 		}
 	}
-	return fmt.Errorf("%w: private golden drain %s exhausted its confirmed attempts", rt.ErrUnavailable, kind)
+	return ctx.Err()
 }

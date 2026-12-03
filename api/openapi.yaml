@@ -3376,6 +3376,27 @@ paths:
             application/json:
               schema: {type: object, additionalProperties: true}
         default: {$ref: '#/components/responses/Error'}
+  /templates/{template}:
+    delete:
+      operationId: archive_template
+      summary: Archive a template while preserving existing machines and snapshots
+      parameters:
+      - {name: template, in: path, required: true, schema: {type: string}}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/CSRF'}
+      responses:
+        '200':
+          description: Template archived
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [template_id, archived]
+                properties:
+                  template_id: {type: string}
+                  archived: {type: boolean}
+        default: {$ref: '#/components/responses/Error'}
   /system/settings:
     get:
       operationId: get_system_settings

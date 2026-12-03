@@ -258,6 +258,7 @@ func (s *Store) migrate(ctx context.Context, marker string, hasMarker bool) (Con
 		{1054, "1054_desktop_services.sql"},
 		{1055, "1055_template_root_size.sql"},
 		{1056, "1056_agent_accounts.sql"},
+		{1057, "1057_template_archives.sql"},
 	}
 	latest := files[len(files)-1].version
 	known := current == 0

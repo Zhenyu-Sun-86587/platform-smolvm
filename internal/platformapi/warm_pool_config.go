@@ -58,7 +58,7 @@ func (s *Server) putWarmPoolConfig(w http.ResponseWriter, r *http.Request, princ
 			}
 			var t registry.Template
 			var spec string
-			err := tx.QueryRowContext(ctx, "SELECT image_digest,COALESCE(guest_release,''),spec_json FROM templates WHERE id=?", p.TemplateID).Scan(&t.ImageDigest, &t.GuestRelease, &spec)
+			err := tx.QueryRowContext(ctx, "SELECT image_digest,COALESCE(guest_release,''),spec_json FROM available_templates WHERE id=?", p.TemplateID).Scan(&t.ImageDigest, &t.GuestRelease, &spec)
 			if errors.Is(err, sql.ErrNoRows) {
 				return registry.MutationResult{}, registry.ErrNotFound
 			}
@@ -83,6 +83,9 @@ func (s *Server) putWarmPoolConfig(w http.ResponseWriter, r *http.Request, princ
 			}
 			seen[p] = true
 			targets = append(targets, config.WarmPoolTarget{WarmPoolProfile: p, TargetReady: count})
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM warm_pool_pauses"); err != nil {
+			return registry.MutationResult{}, err
 		}
 		v.WarmPool = &targets
 		v.Revision++

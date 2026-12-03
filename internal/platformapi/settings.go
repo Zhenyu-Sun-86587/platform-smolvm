@@ -42,8 +42,8 @@ func (s *Server) settings(ctx context.Context) (settings, error) {
 	}
 	var system, oci, systemRuntime bool
 	err = s.DB.ReadDB().QueryRowContext(ctx, `SELECT
-		EXISTS(SELECT 1 FROM templates WHERE json_extract(spec_json,'$.boot_mode')='system'),
-		EXISTS(SELECT 1 FROM templates WHERE COALESCE(NULLIF(json_extract(spec_json,'$.boot_mode'),''),'oci')='oci'),
+		EXISTS(SELECT 1 FROM available_templates WHERE json_extract(spec_json,'$.boot_mode')='system'),
+		EXISTS(SELECT 1 FROM available_templates WHERE COALESCE(NULLIF(json_extract(spec_json,'$.boot_mode'),''),'oci')='oci'),
 		EXISTS(SELECT 1 FROM runtime_instances i JOIN runtime_bundles b ON b.id=i.runtime_bundle_id
 			JOIN json_each(b.manifest_json,'$.guest.boot_profiles') p
 			WHERE i.status='registered' AND p.value=?)`, rt.SystemBootProfile).Scan(&system, &oci, &systemRuntime)

@@ -20,11 +20,12 @@ import (
 )
 
 type warmChild struct {
-	Target  rt.LaunchBinding     `json:"target"`
-	Fork    rt.ForkSubmission    `json:"fork"`
-	Ready   *rt.ForkChildWitness `json:"ready,omitempty"`
-	Backend string               `json:"selected_memory_fork_backend,omitempty"`
-	Discard bool                 `json:"discard,omitempty"`
+	Target     rt.LaunchBinding     `json:"target"`
+	Fork       rt.ForkSubmission    `json:"fork"`
+	Ready      *rt.ForkChildWitness `json:"ready,omitempty"`
+	Backend    string               `json:"selected_memory_fork_backend,omitempty"`
+	Discard    bool                 `json:"discard,omitempty"`
+	Retirement *rt.ForkChildReceipt `json:"retirement,omitempty"`
 }
 
 var guestMachineID = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -90,10 +91,6 @@ func (e *Engine) runWarmPool(ctx context.Context) {
 	}
 }
 
-func warmPoolProfileKey(p config.WarmPoolProfile) string {
-	return fmt.Sprintf("%s\x00%s\x00%d\x00%d\x00%s", p.TemplateID, p.RuntimeInstanceID, p.CPUCount, p.MemoryMiB, p.MemoryForkProfile)
-}
-
 func matchWarmPoolFilter(p config.WarmPoolProfile, templateID, runtimeInstanceID string) bool {
 	if templateID != "" && p.TemplateID != templateID {
 		return false
@@ -105,9 +102,6 @@ func matchWarmPoolFilter(p config.WarmPoolProfile, templateID, runtimeInstanceID
 }
 
 func (e *Engine) ApplyWarmPoolConfig() {
-	e.mu.Lock()
-	clear(e.warmPoolPaused)
-	e.mu.Unlock()
 	e.wakeWarmPool()
 }
 
@@ -122,85 +116,67 @@ func (e *Engine) wakeWarmPool() {
 }
 
 // IsWarmPoolPaused reports whether an operator manually drained this profile.
-func (e *Engine) IsWarmPoolPaused(profile config.WarmPoolProfile) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.warmPoolPaused[warmPoolProfileKey(profile)]
+func (e *Engine) IsWarmPoolPaused(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, profile config.WarmPoolProfile) (bool, error) {
+	var paused bool
+	err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM warm_pool_pauses WHERE profile=?)", string(JSON(profile))).Scan(&paused)
+	return paused, err
 }
 
-// TriggerWarmPool clears any manual drain pause on matching profiles and wakes reconciliation immediately.
 func (e *Engine) TriggerWarmPool(ctx context.Context, templateID, runtimeInstanceID string) (int, error) {
-	targets, _, err := e.WarmPoolTargets(ctx, e.DB.ReadDB())
+	return e.setWarmPoolPause(ctx, templateID, runtimeInstanceID, false)
+}
+
+func (e *Engine) DrainWarmPool(ctx context.Context, templateID, runtimeInstanceID string) (int, error) {
+	return e.setWarmPoolPause(ctx, templateID, runtimeInstanceID, true)
+}
+
+func (e *Engine) setWarmPoolPause(ctx context.Context, templateID, runtimeInstanceID string, pause bool) (int, error) {
+	matched := 0
+	err := e.DB.Write(ctx, func(tx *sql.Tx) error {
+		targets, _, err := e.WarmPoolTargets(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, target := range targets {
+			p := target.WarmPoolProfile
+			if !matchWarmPoolFilter(p, templateID, runtimeInstanceID) {
+				continue
+			}
+			matched++
+			if !pause {
+				if _, err := tx.ExecContext(ctx, "DELETE FROM warm_pool_pauses WHERE profile=?", string(JSON(p))); err != nil {
+					return err
+				}
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO warm_pool_pauses(profile) VALUES(?)", string(JSON(p))); err != nil {
+				return err
+			}
+			var installation, image string
+			if err := tx.QueryRowContext(ctx, "SELECT installation_id,image_digest FROM meta,templates WHERE meta.id=1 AND templates.id=?", p.TemplateID).Scan(&installation, &image); err != nil {
+				return err
+			}
+			route, err := e.DB.GetRuntimeRoute(ctx, p.RuntimeInstanceID)
+			if err != nil {
+				return err
+			}
+			prefix := WarmPoolPrefix(installation, p, route, image)
+			if _, err := tx.ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation=?,ready_incarnation=''
+                WHERE (name=?2 OR name GLOB (?2||'-[1-9]*') OR name GLOB (?2||'-slot[1-7]*')) AND claimed_operation=''`, warmSlotDraining, prefix); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return 0, err
 	}
-	e.mu.Lock()
-	if e.warmPoolPaused == nil {
-		e.warmPoolPaused = map[string]bool{}
-	}
-	matched := 0
-	for _, target := range targets {
-		p := target.WarmPoolProfile
-		if matchWarmPoolFilter(p, templateID, runtimeInstanceID) {
-			delete(e.warmPoolPaused, warmPoolProfileKey(p))
-			matched++
-		}
-	}
-	e.mu.Unlock()
 	if matched > 0 {
 		e.wakeWarmPool()
 	}
 	return matched, nil
-}
-
-// DrainWarmPool pauses auto-warming on matching profiles and marks unclaimed slots for immediate drain.
-func (e *Engine) DrainWarmPool(ctx context.Context, templateID, runtimeInstanceID string) (int, error) {
-	var ctl registry.Control
-	var ctlErr error
-	if e.DB != nil {
-		ctl, ctlErr = e.DB.Control(ctx)
-	}
-	profiles, _, err := e.WarmPoolTargets(ctx, e.DB.ReadDB())
-	if err != nil {
-		return 0, err
-	}
-	e.mu.Lock()
-	if e.warmPoolPaused == nil {
-		e.warmPoolPaused = map[string]bool{}
-	}
-	var targets []config.WarmPoolProfile
-	for _, target := range profiles {
-		p := target.WarmPoolProfile
-		if matchWarmPoolFilter(p, templateID, runtimeInstanceID) {
-			e.warmPoolPaused[warmPoolProfileKey(p)] = true
-			targets = append(targets, p)
-		}
-	}
-	e.mu.Unlock()
-	if len(targets) == 0 {
-		return 0, nil
-	}
-	if e.DB != nil && ctlErr == nil && ctl.InstallationID != "" {
-		for _, p := range targets {
-			tpl, err := e.DB.GetTemplate(ctx, p.TemplateID)
-			if err != nil {
-				continue
-			}
-			route, err := e.DB.GetRuntimeRoute(ctx, p.RuntimeInstanceID)
-			if err != nil {
-				continue
-			}
-			prefix := WarmPoolPrefix(ctl.InstallationID, p, route, tpl.ImageDigest)
-			if _, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots
-				SET claimed_operation=?1, ready_incarnation=''
-				WHERE (name=?2 OR name GLOB (?2||'-[1-9]*') OR name GLOB (?2||'-slot[1-7]*')) AND claimed_operation=''`,
-				warmSlotDraining, prefix); err != nil {
-				return len(targets), err
-			}
-		}
-	}
-	e.wakeWarmPool()
-	return len(targets), nil
 }
 
 func (e *Engine) warmGolden(ctx context.Context, slot warmSlot, profile config.WarmPoolProfile, template registry.Template, route rt.BundleRoute) error {
@@ -363,29 +339,35 @@ func (e *Engine) reconcileWarmChild(ctx context.Context, slot warmSlot, b regist
 		child.Fork.Expected.InstanceID != source.InstanceID || child.Fork.Expected.ExecutionEpoch != source.ExecutionEpoch+1 {
 		return registry.ErrStaleObservation
 	}
-	if slot.ready != "" {
+	if child.Discard {
+		return e.releaseWarmChild(ctx, slot, b, launcher, adapter, child, false)
+	}
+	if child.Ready != nil {
 		ref := child.Ready.Observation.Execution.ExecutionRef
 		inventory, err := launcher.NativeInventory(ctx, ref)
 		if err == nil && validRunningInventory(inventory, ref, b.RuntimeBundleID) {
-			return nil
+			if slot.ready == ref.IncarnationID {
+				return nil
+			}
+			_, err = e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET ready_incarnation=? WHERE name=? AND child_fork=? AND claimed_operation=''`, ref.IncarnationID, slot.name, slot.childJSON.String)
+			return err
 		}
-		_, err = e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET ready_incarnation='' WHERE name=? AND child_fork=?`,
-			slot.name, slot.childJSON.String)
+		// Withdraw the exact witness atomically with the decision to clean up.
+		// A concurrent successful Create has already removed child_fork.
+		child.Discard = !errors.Is(err, rt.ErrUnavailable) && ctx.Err() == nil
+		_, err = e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET ready_incarnation='',child_fork=? WHERE name=? AND child_fork=? AND claimed_operation=''`, string(JSON(child)), slot.name, slot.childJSON.String)
 		return err
 	}
-	receipt, err := child.reconcile(ctx, adapter, b.RuntimeBundleID, !child.Discard)
+	receipt, err := child.reconcile(ctx, adapter, b.RuntimeBundleID, true)
 	if err != nil || receipt.Phase == "NEW" {
 		return err
 	}
-	if child.Discard || receipt.Phase == "" || receipt.Fork.Children[0].Phase == "ABORTED" {
-		finalized, err := child.retire(ctx, b, launcher, adapter, receipt)
-		if err != nil || !finalized {
-			return err
-		}
-		_, err = e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET child_fork=NULL WHERE name=? AND child_fork=?`, slot.name, slot.childJSON.String)
+	target := receipt.Fork.Children[0]
+	if target.Phase == "ABORTED" {
+		child.Discard, child.Retirement = true, &target
+		_, err = e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET child_fork=? WHERE name=? AND child_fork=? AND claimed_operation=''`, string(JSON(child)), slot.name, slot.childJSON.String)
 		return err
 	}
-	target := receipt.Fork.Children[0]
 	b.RuntimeName = target.Name
 	proofs, err := forkChildWitnesses(receipt)
 	if err != nil {
@@ -394,6 +376,9 @@ func (e *Engine) reconcileWarmChild(ctx context.Context, slot warmSlot, b regist
 	proof := proofs[0]
 	_, disks, proofErr := forkChildObservation(b, child.Fork.Expected, target, proof)
 	child.Ready, child.Discard = nil, proofErr != nil || !validWarmIdentity(proof.GuestIdentity, slot.guestID, disks)
+	if child.Discard {
+		child.Retirement = &target
+	}
 	var ready string
 	if !child.Discard {
 		ready = proof.Execution.IncarnationID
@@ -477,7 +462,11 @@ func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op registry.Op
 			break
 		}
 	}
-	if count == 0 || e.IsWarmPoolPaused(profile) {
+	paused, err := e.IsWarmPoolPaused(ctx, tx, profile)
+	if err != nil {
+		return registry.TransitionRequest{}, err
+	}
+	if count == 0 || paused {
 		return registry.TransitionRequest{}, nil
 	}
 	var image, installation, generation, raw string
@@ -501,7 +490,7 @@ func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op registry.Op
 		AND (?3='' OR json_extract(child_fork,'$.ready.observation.execution.host_boot_id')=?3)
 		AND json_extract(launch_json,'$.parameters.disks[0].generation_id')=?2
 		ORDER BY name LIMIT 1
-	) UPDATE warm_pool_slots SET child_fork=NULL,ready_incarnation='' WHERE name=(SELECT name FROM ready)
+	) UPDATE warm_pool_slots SET child_fork=NULL,ready_incarnation='',preparation_started_ms=unixepoch()*1000 WHERE name=(SELECT name FROM ready)
 		RETURNING (SELECT child_fork FROM ready)`, warmSlotBase(base, i), generation, hostBoot).Scan(&raw)
 		if !errors.Is(err, sql.ErrNoRows) {
 			break

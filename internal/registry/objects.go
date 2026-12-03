@@ -95,7 +95,7 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (Template, error) {
 }
 
 func (s *Store) ListTemplates(ctx context.Context) ([]Template, error) {
-	return queryRows(ctx, s.reader, "SELECT "+templateColumns+" FROM templates ORDER BY name, version", scanTemplate)
+	return queryRows(ctx, s.reader, "SELECT "+templateColumns+" FROM available_templates ORDER BY name, version", scanTemplate)
 }
 
 const machineColumns = `m.id, m.name, m.template_id, m.revision, m.binding_generation,
