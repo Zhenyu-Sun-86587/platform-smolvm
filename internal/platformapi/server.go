@@ -799,6 +799,7 @@ func (s *Server) machineRoutes() {
 		}
 		return list(w, r, ts, func(t registry.Template) string { return t.ID })
 	})
+	s.route("DELETE /v1/templates/{template}", s.archiveTemplate)
 	s.registerWarmPoolRoutes()
 	s.waitRoutes("operations", "op", "terminal", func(r *http.Request, p auth.Principal, until string, after int64) (any, bool, error) {
 		op, err := s.DB.GetOperation(r.Context(), r.PathValue("op"))

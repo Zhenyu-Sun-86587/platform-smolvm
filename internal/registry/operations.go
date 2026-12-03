@@ -468,7 +468,12 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 				r.TemplateID = prior.TemplateID
 			}
 		}
-		if _, err := readTemplate(ctx, tx, r.TemplateID); err != nil {
+		if r.Kind == "create" {
+			var visible int
+			if err := tx.QueryRowContext(ctx, `SELECT 1 FROM available_templates WHERE id=?`, r.TemplateID).Scan(&visible); err != nil {
+				return Operation{}, false, notFound(err)
+			}
+		} else if _, err := readTemplate(ctx, tx, r.TemplateID); err != nil {
 			return Operation{}, false, err
 		}
 		desired := r.DesiredPower

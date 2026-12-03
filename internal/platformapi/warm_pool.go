@@ -176,14 +176,18 @@ func (s *Server) listWarmPool(ctx context.Context) ([]warmPoolStatus, int64, err
 		if err := rows.Err(); err != nil {
 			return nil, 0, err
 		}
+		paused, err := s.IsWarmPoolPaused(ctx, s.DB.ReadDB(), profile)
+		if err != nil {
+			return nil, 0, err
+		}
 		switch {
-		case entry.ReadySlots > 0:
-			entry.Status = "ready"
-		case entry.WarmingSlots > 0:
-			entry.Status = "warming"
-		case entry.DrainingSlots > 0:
+		case entry.DrainingSlots > 0 || entry.ReadySlots > entry.TargetReady:
 			entry.Status = "draining"
-		case s.IsWarmPoolPaused(profile):
+		case entry.ReadySlots == entry.TargetReady && entry.TargetReady > 0 && entry.WarmingSlots == 0:
+			entry.Status = "ready"
+		case entry.WarmingSlots > 0 || entry.ReadySlots > 0 && !paused:
+			entry.Status = "warming"
+		case paused:
 			entry.Status = "reclaimed"
 		default:
 			entry.Status = "idle"

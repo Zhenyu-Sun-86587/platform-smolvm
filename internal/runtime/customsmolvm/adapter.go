@@ -54,6 +54,7 @@ func (r Route) Validate() error {
 type Adapter struct {
 	rt.UnsupportedOperations
 	route                 Route
+	qualification         *localQualification
 	legacyLifecycle       bool
 	measuredSystemRestore bool
 	scopedRelease         bool
@@ -113,6 +114,10 @@ func New(route Route) (*Adapter, error) {
 			}
 		}
 		if err := json.Unmarshal(raw, &manifest); err != nil {
+			return nil, err
+		}
+		a.qualification, err = loadLocalQualification(route.Bundle)
+		if err != nil {
 			return nil, err
 		}
 		a.legacyLifecycle = manifest.Contracts.Policy == 1
@@ -258,6 +263,7 @@ func (a *Adapter) RuntimeStatus(ctx context.Context) (rt.Health, map[string]rt.C
 	}
 	var health rt.Health
 	_ = get(ctx, endpoint, "/health", &health)
+	a.qualifyLocal(ctx, handshake)
 	return health, a.reportedCapabilities(handshake), nil
 }
 

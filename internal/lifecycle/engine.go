@@ -39,7 +39,6 @@ type Engine struct {
 	workers               sync.WaitGroup
 	connectionClosers     chan struct{}
 	warmPoolWake          chan struct{}
-	warmPoolPaused        map[string]bool
 	activityMu            sync.Mutex
 	sshPublicKeys         sync.Map
 	connectionActivity    map[string]int64
@@ -58,7 +57,6 @@ func New(db *registry.Store, r *rt.Resolver, c config.Config) *Engine {
 		waiters:           map[string]int{},
 		connectionClosers: make(chan struct{}, 32),
 		warmPoolWake:      make(chan struct{}, 1),
-		warmPoolPaused:    map[string]bool{},
 		Recover:           map[string]func(context.Context, *Job) error{},
 		Extra:             map[string]func(context.Context, *Job) error{},
 	}
