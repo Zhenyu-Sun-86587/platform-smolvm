@@ -205,6 +205,23 @@ func (c *client) statusCommand() *cobra.Command {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		if !c.jsonOutput {
+			tls, username := "system", display(profile.Username)
+			switch {
+			case errors.Is(err, os.ErrNotExist):
+				tls, username = "—", "not signed in"
+			case profile.CertSHA256 != "":
+				tls = "pinned"
+			case strings.HasPrefix(profile.Origin, "http://"):
+				tls = "off"
+			case profile.CAFile != "":
+				tls = "custom CA"
+			}
+			w := columns(cmd.OutOrStdout())
+			fmt.Fprintf(w, "Profile:\t%s\nServer:\t%s (TLS: %s)\nSigned in as:\t%s\n",
+				display(c.profileName), display(profile.Origin), tls, username)
+			return w.Flush()
+		}
 		return c.print(cmd, struct {
 			deviceProfile
 			Name       string `json:"profile"`

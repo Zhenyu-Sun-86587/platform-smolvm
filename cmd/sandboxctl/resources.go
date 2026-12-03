@@ -26,7 +26,7 @@ func sub(use, short string, args cobra.PositionalArgs, run func(*cobra.Command, 
 func (c *client) showItem(resource string) *cobra.Command {
 	if resource == "machines" {
 		get := sub("get MACHINE", "Get machine details by name or ID", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
-			return c.showMachine(cmd, args[0], "")
+			return c.showMachineDetails(cmd, args[0])
 		})
 		get.Aliases = []string{"show"}
 		return get
@@ -45,7 +45,7 @@ func (c *client) list(use, path string, machineScoped bool) *cobra.Command {
 	}
 	command := sub(use, "List resources", args, func(cmd *cobra.Command, args []string) error {
 		endpoint := path
-		if machineScoped {
+		if machineScoped && len(args) > 0 {
 			var err error
 			endpoint, err = c.machinePath(cmd.Context(), args[0], "/"+path)
 			if err != nil {
@@ -53,7 +53,7 @@ func (c *client) list(use, path string, machineScoped bool) *cobra.Command {
 			}
 		}
 		query := url.Values{"cursor": {cursor}, "limit": {strconv.Itoa(limit)}}
-		if err := c.show(cmd, endpoint+"?"+query.Encode()); err != nil {
+		if err := c.showList(cmd, path, endpoint+"?"+query.Encode()); err != nil {
 			return err
 		}
 		if path == "machines" && !machineScoped {
@@ -195,9 +195,10 @@ func (c *client) machines() *cobra.Command {
 				return err
 			}
 			path := res("machines", m.ID)
+			summary := powerSummary(cmd, act, m.displayName(args[0]))
 			body := map[string]any{"expected_generation": m.Generation}
 			if act == "delete" {
-				return c.mutation(cmd, "DELETE", path, body, m.Revision)
+				return c.mutationUntil(cmd, "DELETE", path, body, m.Revision, "terminal", summary)
 			}
 			if reason != "" {
 				body["reason"] = reason
@@ -208,7 +209,7 @@ func (c *client) machines() *cobra.Command {
 			if allow {
 				body["allow_active_tasks"] = allow
 			}
-			return c.mutation(cmd, "POST", path+"/"+act, body, m.Revision)
+			return c.mutationUntil(cmd, "POST", path+"/"+act, body, m.Revision, "terminal", summary)
 		})
 		if act == "delete" {
 			power.Aliases = []string{"rm"}
@@ -230,11 +231,12 @@ func (c *client) machines() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			summary := powerSummary(cmd, act, m.displayName(args[0]))
 			body := map[string]any{"expected_generation": m.Generation}
 			if allow {
 				body["activity_policy"] = map[string]bool{"allow_active_tasks": true}
 			}
-			return c.mutation(cmd, "POST", res("machines", m.ID)+"/"+act, body, m.Revision)
+			return c.mutationUntil(cmd, "POST", res("machines", m.ID)+"/"+act, body, m.Revision, "terminal", summary)
 		})
 		power.Flags().BoolVar(&allow, "allow-active-tasks", false, "Permit the action with active tasks")
 		group.AddCommand(power)
@@ -336,7 +338,11 @@ func (c *client) machineFork(name string) *cobra.Command {
 		} else if memoryBackend != "" {
 			return errors.New("--memory-fork-backend on fork requires --require-independent")
 		}
-		return c.mutation(cmd, "POST", res("machines", m.ID)+suffix, body, m.Revision)
+		var summary operationSummary
+		if name == "fork" {
+			summary = forkSummary(cmd, m, args[0], args[1], 1)
+		}
+		return c.mutationUntil(cmd, "POST", res("machines", m.ID)+suffix, body, m.Revision, "terminal", summary)
 	})
 	if name != "clone" {
 		child.Flags().StringVar(&memoryBackend, "memory-fork-backend", "", memoryForkHelp)
@@ -482,7 +488,9 @@ func (c *client) operations() *cobra.Command {
 
 func (c *client) snapshots() *cobra.Command {
 	group := &cobra.Command{Use: "snapshots", Aliases: []string{"snap", "snapshot"}, Short: "Save machine state and create copies from snapshots"}
-	group.AddCommand(c.list("list MACHINE", "snapshots", true), c.showItem("snapshots"), c.update("delete SNAPSHOT", "snapshots", "DELETE", true))
+	list := c.list("list [MACHINE]", "snapshots", true)
+	list.Args = cobra.MaximumNArgs(1)
+	group.AddCommand(list, c.showItem("snapshots"), c.update("delete SNAPSHOT", "snapshots", "DELETE", true))
 	var purpose, label, captureMode, verification, restoreVolumes string
 	capture := sub("capture MACHINE", "Capture a checkpoint", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		m, err := c.machine(cmd.Context(), args[0])

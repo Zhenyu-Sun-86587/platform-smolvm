@@ -29,13 +29,14 @@ machine ID.
 | Automatic lifecycle | `lifecycle status MACHINE` shows desired and applied policy, blockers and any Worker evidence. `lifecycle set MACHINE --policy JSON` edits the override. `lifecycle defaults get` and `lifecycle defaults set --policy JSON` read and patch installation defaults. `leases acquire MACHINE --semantics-version 2`, `leases list`, `leases renew`, and `leases release` use the existing bounded running lease. The acquire default stays at version 1. |
 | Legacy operations | `machines fork` retains its compatibility default and accepts the existing `--require-independent`. `snapshots capture` retains managed-task capture by default and accepts the existing `--capture-mode vm`. Generic restore and rollback follow the stored snapshot mode. |
 
-A waited mutation writes its terminal operation to stdout. Exit status 0
+Machine creation, forks and power changes print a short result by default. Use
+`--json` to write the complete operation to stdout. Exit status 0
 means success, including an accepted mutation when using `--no-wait`.
 Terminal failures, cancellation, recovery-required operations and API errors
 use exit status 1. A succeeded operation retains exit status 0 when its effect
 is partial or unknown. Pass `--strict-result` to require a confirmed complete result and
 return 1 for partial or unknown effects. The operation's stage, effect and child results are
-preserved in its output. A local operation wait timeout uses exit status
+preserved in JSON output. A local operation wait timeout uses exit status
 124 and reports the original operation ID. Resume with
 `operations wait OPERATION`. When the server cannot confirm a mutation
 effect, keep the original control epoch, idempotency key, revision, request
@@ -59,7 +60,13 @@ the server’s preferred boot mode. Omit the name for a generated slug, or pass
 `--template ID` or `--from-snapshot SNAPSHOT` to choose the source. System
 templates use a local runtime supporting `boot.system` or automatic placement
 when a capable remote worker is available. Use `list` to find the new machine
-and `connect NAME` to open its shell.
+and `connect NAME` to open its shell. Run `sandboxctl new NAME -c` (or
+`--connect`) to create, start and connect in one command. This interactive
+option requires waiting and human output.
+
+`ls`, `snapshots list [MACHINE]` and `disks list` show one page as a table.
+`machine get MACHINE` and `auth status` summarize the machine and saved profile.
+Pass `--json` to any of these commands for the complete structured result.
 
 `--size` accepts `1c0.5g`, `1c1g`, `2c2g` (default), `4c4g`, `4c8g`, and
 `8c16g`. The two numbers specify vCPUs and GiB of memory. Override either

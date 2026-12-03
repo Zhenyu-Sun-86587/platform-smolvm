@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -175,9 +176,10 @@ func (c *client) listMachines() *cobra.Command {
 	return cmd
 }
 
-func (c *client) createNamedMachine(cmd *cobra.Command, path string, args []string, body map[string]any) error {
+func (c *client) createNamedMachine(cmd *cobra.Command, path string, args []string, body map[string]any, size, state string, connect bool) error {
+	var name string
 	if len(args) > 0 {
-		body["name"] = args[0]
+		name = args[0]
 	} else {
 		// Derive the slug from the mutation key so replaying a lost receipt
 		// with its original intent reproduces the same name.
@@ -187,25 +189,51 @@ func (c *client) createNamedMachine(cmd *cobra.Command, path string, args []stri
 		}
 		replay := *c
 		replay.epoch, replay.key = headers.Get("If-Control-Epoch"), headers.Get("Idempotency-Key")
-		body["name"] = suggestedMachineName(replay.key)
+		name = suggestedMachineName(replay.key)
 		c = &replay
 	}
-	return c.mutation(cmd, http.MethodPost, path, body, 0)
+	body["name"] = name
+	if !c.jsonOutput && !c.noWait {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Creating %s…\n", display(name))
+	}
+	var id string
+	err := c.mutationUntil(cmd, http.MethodPost, path, body, 0, "terminal", func(op machineReceipt) error {
+		id = cmp.Or(op.MachineID, op.Result.MachineID)
+		state = cmp.Or(op.Result.PowerState, state)
+		// A restore inherits resources from its snapshot instead of the CLI preset.
+		if path == "restores" && validResourceID(id) {
+			var restored machineDetails
+			if err := c.get(cmd.Context(), res("machines", id), &restored); err == nil && restored.ID == id {
+				size, state = restored.size(), cmp.Or(restored.Power, state)
+			}
+		}
+		return printNewMachine(cmd, "Created "+display(name), display(size)+" · "+display(state), id, name)
+	})
+	if err != nil || !connect {
+		return err
+	}
+	if !safeMachineID.MatchString(id) {
+		return errors.New("cannot connect without a confirmed new machine ID")
+	}
+	return c.connect(cmd, []string{id}, sshOptions{user: "root"})
 }
 
 func (c *client) createMachine() *cobra.Command {
 	var fromSnapshot, template, bootMode, runtimeInstance, networkID, networkMode, workerID, lifecycleJSON, memoryProfile string
 	var size string
 	var autoPlacement bool
-	var start, coldStart, idle, liveGrowth bool
+	var start, coldStart, idle, liveGrowth, connect bool
 	var cpu, memory, storage, overlay, idleSeconds int
 	create := sub("new [NAME]", "Create a machine from a template or snapshot", cobra.MaximumNArgs(1), func(cmd *cobra.Command, args []string) error {
+		if connect && (c.jsonOutput || c.noWait || !start) {
+			return errors.New("--connect cannot be combined with --json, --no-wait or --start=false")
+		}
 		if cmd.Flags().Changed("from-snapshot") {
 			key, ref, err := snapshotSelector(fromSnapshot)
 			if err != nil {
 				return err
 			}
-			return c.createNamedMachine(cmd, "restores", args, map[string]any{key: ref})
+			return c.createNamedMachine(cmd, "restores", args, map[string]any{key: ref}, "", "", connect)
 		}
 		if workerID != "" && autoPlacement {
 			return errors.New("--worker and --auto-placement are mutually exclusive")
@@ -285,7 +313,11 @@ func (c *client) createMachine() *cobra.Command {
 		if legacyIdle {
 			body["idle_policy"] = map[string]any{"enabled": idle, "timeout_seconds": idleSeconds}
 		}
-		return c.createNamedMachine(cmd, "machines", args, body)
+		state := "stopped"
+		if start {
+			state = "running"
+		}
+		return c.createNamedMachine(cmd, "machines", args, body, computeSize(preset.cpu, preset.memory), state, connect)
 	})
 	create.Aliases = []string{"create"}
 	create.Flags().StringVar(&template, "template", "", "Template ID (defaults to the latest usable template in the preferred boot mode)")
@@ -303,6 +335,7 @@ func (c *client) createMachine() *cobra.Command {
 	create.Flags().IntVar(&memory, "memory-mib", 2048, "Override the preset memory in MiB")
 	create.Flags().IntVar(&storage, "storage-gib", 20, "Guest disk space in GiB")
 	create.Flags().IntVar(&overlay, "overlay-gib", 10, "Overlay size in GiB")
+	create.Flags().BoolVarP(&connect, "connect", "c", false, "Open an interactive shell after the machine starts")
 	create.Flags().BoolVar(&start, "start", true, "Start the workspace after creating it")
 	create.Flags().BoolVar(&coldStart, "cold-boot", false, "Bypass the System template warm pool (automatic by default)")
 	create.Flags().BoolVar(&coldStart, "cold-start", false, "Boot a fresh System guest even if a template pool is ready")
@@ -311,7 +344,7 @@ func (c *client) createMachine() *cobra.Command {
 	create.Flags().StringVar(&lifecycleJSON, "lifecycle-policy", "", "Worker lifecycle policy JSON override")
 	// Restore takes its configuration from the captured machine.
 	create.LocalNonPersistentFlags().VisitAll(func(flag *pflag.Flag) {
-		if flag.Name != "from-snapshot" {
+		if flag.Name != "from-snapshot" && flag.Name != "connect" {
 			create.MarkFlagsMutuallyExclusive("from-snapshot", flag.Name)
 		}
 	})

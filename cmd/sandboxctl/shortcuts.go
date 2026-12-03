@@ -94,16 +94,17 @@ func (c *client) quickFork() *cobra.Command {
 		}
 		body["expected_generation"] = m.Generation
 		path := res("machines", m.ID)
+		summary := forkSummary(cmd, m, args[0], args[1], count)
 		if count == 1 {
 			body["child_name"] = args[1]
-			return c.mutation(cmd, "POST", path+"/forks", body, m.Revision)
+			return c.mutationUntil(cmd, "POST", path+"/forks", body, m.Revision, "terminal", summary)
 		}
 		children := make([]map[string]string, count)
 		for i := range children {
 			children[i] = map[string]string{"name": fmt.Sprintf("%s-%d", args[1], i+1)}
 		}
 		body["children"] = children
-		return c.mutation(cmd, "POST", path+"/fork-batches", body, m.Revision)
+		return c.mutationUntil(cmd, "POST", path+"/fork-batches", body, m.Revision, "terminal", summary)
 	})
 	cmd.Flags().StringVar(&backend, "memory-fork-backend", "auto", "RAM provider (auto, native or kernel_cow)")
 	_ = cmd.RegisterFlagCompletionFunc("memory-fork-backend", cobra.FixedCompletions([]string{"auto", "native", "kernel_cow"}, cobra.ShellCompDirectiveNoFileComp))
