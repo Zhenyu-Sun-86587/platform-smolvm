@@ -1,7 +1,6 @@
 package deployops
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -112,6 +111,11 @@ type downloadPart struct {
 }
 
 func (e *engine) download(url, dst string, limit int64) error {
+	label := T(e.o.Lang, "Downloading ", "正在下载 ") + filepath.Base(dst)
+	return e.downloadLabeled(url, dst, label, limit)
+}
+
+func (e *engine) downloadLabeled(url, dst, label string, limit int64) error {
 	f, err := os.CreateTemp(filepath.Dir(dst), ".download-")
 	if err != nil {
 		return err
@@ -119,8 +123,7 @@ func (e *engine) download(url, dst string, limit int64) error {
 	defer os.Remove(f.Name())
 	defer f.Close()
 	part := downloadPart{file: f}
-	name := filepath.Base(dst)
-	label := T(e.o.Lang, "Downloading ", "正在下载 ") + name
+	name := filepath.Base(url)
 	e.report(Progress{Phase: label})
 	for attempt := 1; ; attempt++ {
 		retry, err := e.downloadOnce(url, label, &part, limit)
@@ -200,10 +203,10 @@ func (e *engine) downloadOnce(url, label string, part *downloadPart, limit int64
 		part.etag = ""
 		return resume, errors.New(resp.Status)
 	default:
-		return resp.StatusCode >= 500 || resp.StatusCode == 408 || resp.StatusCode == 429, errors.New(resp.Status)
+		return resp.StatusCode >= 500 || resp.StatusCode == 408 || resp.StatusCode == 429, &downloadStatus{url, resp.StatusCode, resp.Status}
 	}
 	if limit > 0 && part.total > limit {
-		return false, errors.New("checksum file too large")
+		return false, errors.New("download exceeds size limit")
 	}
 	m := e.meter(label, offset, part.total)
 	buf := make([]byte, 128*1024)
@@ -212,7 +215,7 @@ func (e *engine) downloadOnce(url, label string, part *downloadPart, limit int64
 		if n > 0 {
 			idle.Reset(45 * time.Second)
 			if limit > 0 && m.p.Bytes+int64(n) > limit {
-				return false, errors.New("checksum file too large")
+				return false, errors.New("download exceeds size limit")
 			}
 			if _, err = part.file.Write(buf[:n]); err != nil {
 				return false, err
@@ -236,9 +239,24 @@ func (e *engine) downloadOnce(url, label string, part *downloadPart, limit int64
 	return false, nil
 }
 
+type downloadStatus struct {
+	url    string
+	code   int
+	status string
+}
+
+func (s *downloadStatus) Error() string { return s.status }
+
 // fetchVerified accepts exactly one SHA-256 record for the requested asset.
-func (e *engine) fetchVerified(base, dir, name string) error {
+// Fetch bounded metadata first so a missing manifest is distinguishable from a
+// missing checksum. Check the sidecar first for potentially large payloads.
+func (e *engine) fetchVerified(base, dir, name string, metadataLimit int64) error {
 	path := filepath.Join(dir, name)
+	if metadataLimit > 0 {
+		if err := e.download(base+"/"+name, path, metadataLimit); err != nil {
+			return err
+		}
+	}
 	if err := e.download(base+"/"+name+".sha256", path+".sha256", 4096); err != nil {
 		return err
 	}
@@ -255,19 +273,27 @@ func (e *engine) fetchVerified(base, dir, name string) error {
 	if err != nil || len(want) != sha256.Size {
 		return fmt.Errorf("invalid SHA-256 digest for %s", name)
 	}
-	if err := e.download(base+"/"+name, path, 0); err != nil {
-		return err
+	if metadataLimit == 0 {
+		if err := e.download(base+"/"+name, path, 0); err != nil {
+			return err
+		}
 	}
+	return e.verifyDigest(path, hex.EncodeToString(want))
+}
+
+var errDigestMismatch = errors.New("SHA-256 mismatch")
+
+func (e *engine) verifyDigest(path, want string) error {
 	hash := sha256.New()
-	err = e.readWithProgress(path, T(e.o.Lang, "Verifying SHA-256 integrity…", "校验 SHA-256 完整性…"), func(r io.Reader) error {
+	err := e.readWithProgress(path, T(e.o.Lang, "Verifying SHA-256 integrity…", "校验 SHA-256 完整性…"), func(r io.Reader) error {
 		_, err := io.Copy(hash, r)
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(hash.Sum(nil), want) {
-		return fmt.Errorf("SHA-256 mismatch for %s", name)
+	if hex.EncodeToString(hash.Sum(nil)) != want {
+		return fmt.Errorf("%w for %s", errDigestMismatch, filepath.Base(path))
 	}
 	return nil
 }

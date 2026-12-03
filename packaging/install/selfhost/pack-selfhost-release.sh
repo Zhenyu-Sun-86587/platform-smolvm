@@ -1,62 +1,73 @@
 #!/usr/bin/env bash
-# Package a verified build-artifacts directory into a self-host GitHub Release tarball + .sha256.
+# Publish the files in OUT_DIR as assets of TAG. Reused layers stay on their original tag.
 set -euo pipefail
 
 usage() {
-    echo "Usage: pack-selfhost-release.sh --tag TAG --artifacts-dir DIR --out-dir DIR"
+    echo "Usage: pack-selfhost-release.sh --tag TAG --artifacts-dir DIR --out-dir DIR [--reuse-manifest FILE] [--monolith]"
 }
 
-TAG="" ARTIFACTS_DIR="" OUT_DIR=""
+tag= artifacts= out= reuse= monolith=false
 while (( $# > 0 )); do
     case "$1" in
-        --tag) TAG="$2"; shift 2 ;;
-        --artifacts-dir) ARTIFACTS_DIR="$2"; shift 2 ;;
-        --out-dir) OUT_DIR="$2"; shift 2 ;;
+        --tag) tag=${2:?}; shift 2 ;;
+        --artifacts-dir) artifacts=${2:?}; shift 2 ;;
+        --out-dir) out=${2:?}; shift 2 ;;
+        --reuse-manifest) reuse=${2:?}; shift 2 ;;
+        --monolith) monolith=true; shift ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
     esac
 done
-[[ -n "$TAG" && -n "$ARTIFACTS_DIR" && -n "$OUT_DIR" ]] || { usage >&2; exit 2; }
-[[ -d "$ARTIFACTS_DIR" ]] || { echo "Artifacts dir not found: $ARTIFACTS_DIR" >&2; exit 1; }
+export LC_ALL=C
+[[ $tag =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ && -d $artifacts && -n $out ]] || { usage >&2; exit 2; }
+[[ -x $artifacts/deepfork-deploy ]] || { echo "Stage the executable deepfork-deploy in $artifacts" >&2; exit 1; }
 
-mkdir -p "$OUT_DIR"
-ASSET="deepfork-smolvm-${TAG}-linux-amd64.tar.gz"
-STAGE="$(mktemp -d)"
-trap 'rm -rf -- "$STAGE"' EXIT
-
-TOP="deepfork-smolvm-${TAG}-linux-amd64"
-mkdir -p "$STAGE/$TOP/runtime" "$STAGE/$TOP/firmware" "$STAGE/$TOP/guest"
-
-[[ -x "$ARTIFACTS_DIR/deepfork-deploy" ]] || { echo "Stage the executable deepfork-deploy release binary in $ARTIFACTS_DIR" >&2; exit 1; }
-install -m 0755 "$ARTIFACTS_DIR/deepfork-deploy" "$STAGE/$TOP/deepfork-deploy"
-install -m 0755 "$(dirname -- "$0")/../../../setup.sh" "$STAGE/$TOP/setup.sh"
-printf '%s\n' "$TAG" > "$STAGE/$TOP/release-tag"
-cp -a "$ARTIFACTS_DIR/platformd" "$STAGE/$TOP/"
-cp -a "$ARTIFACTS_DIR/sandbox-node" "$STAGE/$TOP/"
-[[ -f "$ARTIFACTS_DIR/sandboxctl" ]] && cp -a "$ARTIFACTS_DIR/sandboxctl" "$STAGE/$TOP/"
-[[ -f "$ARTIFACTS_DIR/sandbox-taskd" ]] && cp -a "$ARTIFACTS_DIR/sandbox-taskd" "$STAGE/$TOP/"
-cp -a "$ARTIFACTS_DIR/libkrun.so" "$STAGE/$TOP/"
-cp -a "$ARTIFACTS_DIR/runtime/smolvm" "$STAGE/$TOP/runtime/"
-cp -a "$ARTIFACTS_DIR/runtime/smolvm-resourced" "$STAGE/$TOP/runtime/"
-cp -a "$ARTIFACTS_DIR/firmware/libkrunfw.so" "$STAGE/$TOP/firmware/"
-cp -a "$ARTIFACTS_DIR/firmware/vmlinux" "$STAGE/$TOP/firmware/"
-cp -a "$ARTIFACTS_DIR/firmware/kernel.config" "$STAGE/$TOP/firmware/"
-cp -a "$ARTIFACTS_DIR/guest/identity-helper" "$STAGE/$TOP/guest/"
-# An explicitly staged prepared disk supersedes the original build archive.
-if [[ -f "$ARTIFACTS_DIR/guest/system-debian.ext4" ]]; then
-    tar -C "$ARTIFACTS_DIR/guest" --sparse -czf "$STAGE/$TOP/guest/system-debian.tar.gz" system-debian.ext4
+scripts=$(cd -- "$(dirname -- "$0")" && pwd)
+mkdir -p -- "$out"
+stage=$(mktemp -d "$out/.pack-XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+top=deepfork-smolvm-${tag}-linux-amd64
+tree=$stage/$top
+mkdir -p "$tree"/{runtime,firmware,guest} "$stage/assets"
+install -m755 "$scripts/../../../setup.sh" "$tree/setup.sh"
+printf '%s\n' "$tag" > "$tree/release-tag"
+chmod 644 "$tree/release-tag"
+for file in platformd sandbox-node deepfork-deploy runtime/{smolvm,smolvm-resourced} guest/identity-helper; do
+    install -m755 "$artifacts/$file" "$tree/$file"
+done
+for file in sandboxctl sandbox-taskd; do
+    if [[ -f $artifacts/$file ]]; then install -m755 "$artifacts/$file" "$tree/$file"; fi
+done
+for file in libkrun.so firmware/{libkrunfw.so,vmlinux,kernel.config}; do
+    install -m644 "$artifacts/$file" "$tree/$file"
+done
+# Normalize the inner sparse archive as well when a prepared disk is staged.
+tar_flags=(--format=gnu --sort=name --mtime=@1767225600 --owner=0 --group=0 --numeric-owner -I 'gzip -n')
+if [[ -f $artifacts/guest/system-debian.ext4 ]]; then
+    tar "${tar_flags[@]}" --mode=0644 --sparse -C "$artifacts/guest" -cf "$tree/guest/system-debian.tar.gz" system-debian.ext4
+    chmod 644 "$tree/guest/system-debian.tar.gz"
 else
-    cp -a "$ARTIFACTS_DIR/guest/system-debian.tar.gz" "$STAGE/$TOP/guest/"
+    install -m644 "$artifacts/guest/system-debian.tar.gz" "$tree/guest/"
 fi
 
-tar -C "$STAGE" -czf "$OUT_DIR/$ASSET" "$TOP"
-install -m 0755 "$STAGE/$TOP/deepfork-deploy" "$OUT_DIR/deepfork-deploy-linux-amd64"
-(cd "$OUT_DIR" && sha256sum deepfork-deploy-linux-amd64 >deepfork-deploy-linux-amd64.sha256)
-(cd "$OUT_DIR" && sha256sum "$ASSET" > "${ASSET}.sha256")
-kernel=linux-image-6.18.65-smolvm-cow-pmd-ksm-amd64.deb
-if [[ -f "$ARTIFACTS_DIR/kernel/$kernel" ]]; then
-    install -m 0644 "$ARTIFACTS_DIR/kernel/$kernel" "$OUT_DIR/$kernel"
-    (cd "$OUT_DIR" && sha256sum "$kernel" >"$kernel.sha256")
+python3 "$scripts/pack-selfhost-layers.py" "$tag" "$tree" "$stage/assets" "$reuse"
+if "$monolith"; then
+    chmod 755 "$tree" "$tree"/{runtime,firmware,guest}
+    tar "${tar_flags[@]}" -C "$stage" -cf "$stage/assets/$top.tar.gz" "$top"
 fi
-ls -lh "$OUT_DIR/$ASSET" "$OUT_DIR/${ASSET}.sha256"
-cat "$OUT_DIR/${ASSET}.sha256"
+install -m755 "$tree/deepfork-deploy" "$stage/assets/deepfork-deploy-linux-amd64"
+kernel=linux-image-6.18.65-smolvm-cow-pmd-ksm-amd64.deb
+if [[ -f $artifacts/kernel/$kernel ]]; then
+    install -m644 "$artifacts/kernel/$kernel" "$stage/assets/"
+fi
+# Layer sidecars were computed while naming the archives.
+(cd "$stage/assets" && for file in *; do
+    case $file in deepfork-layer-*) continue ;; esac
+    sha256sum -- "$file" > "$file.sha256"
+done)
+manifest=$top-manifest.json
+for path in "$stage/assets/"*; do
+    [[ ${path##*/} == "$manifest" ]] || mv -f -- "$path" "$out/"
+done
+mv -f -- "$stage/assets/$manifest" "$out/"
+cat "$out/$manifest.sha256"

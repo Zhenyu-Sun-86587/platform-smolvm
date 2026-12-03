@@ -172,16 +172,78 @@ do
 done
 
 # Verify the tarball, standalone checksum and fresh bootstrap download path offline.
-for name in platformd sandbox-node; do cp "$DEEPFORK_DEPLOY_BIN" "$tmp/art/$name"; done
+for name in platformd sandbox-node sandboxctl sandbox-taskd; do printf "%s fixture\n" "$name" > "$tmp/art/$name"; done
 install -m755 "$DEEPFORK_DEPLOY_BIN" "$tmp/art/deepfork-deploy"
 printf 'disk fixture' >"$tmp/art/guest/system-debian.ext4"
-"$scripts/pack-selfhost-release.sh" --tag vtest --artifacts-dir "$tmp/art" --out-dir "$tmp/release" >pack-log
+truncate -s 16M "$tmp/art/guest/system-debian.ext4"
+packer=$scripts/pack-selfhost-release.sh
+"$packer" --tag vtest --artifacts-dir art --out-dir release --monolith >pack-log
 cmp "$tmp/art/kernel/$kernel_asset" "$tmp/release/$kernel_asset"
 test -s "$tmp/release/$kernel_asset.sha256"
 (cd "$tmp/release" && sha256sum -c ./*.sha256)
 tar -xzf "$tmp/release/deepfork-smolvm-vtest-linux-amd64.tar.gz"
 release="$tmp/deepfork-smolvm-vtest-linux-amd64"
 cmp "$DEEPFORK_DEPLOY_BIN" "$release/deepfork-deploy"
+# Rebuild with different filesystem metadata and compare content-addressed output.
+manifest=deepfork-smolvm-vtest-linux-amd64-manifest.json
+touch -d @123456789 art/guest/system-debian.ext4 art/runtime/smolvm art/platformd
+chmod 700 art/guest/system-debian.ext4 art/platformd
+(umask 077; "$packer" --tag vtest --artifacts-dir art --out-dir repeat)
+cmp "release/$manifest" "repeat/$manifest"
+[[ ! -e repeat/deepfork-smolvm-vtest-linux-amd64.tar.gz ]]
+(cd repeat && sha256sum -c ./*.sha256)
+
+"$packer" --tag vnext --artifacts-dir art --out-dir next --reuse-manifest "release/$manifest"
+printf 'updated worker' > art/runtime/smolvm-resourced
+"$packer" --tag vthird --artifacts-dir art --out-dir third --reuse-manifest next/deepfork-smolvm-vnext-linux-amd64-manifest.json
+for out in next third; do (cd "$out" && sha256sum -c ./*.sha256); done
+python3 - "$release" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+import tarfile
+
+tree = Path(sys.argv[1])
+expected = {
+    "platform": {"platformd", "sandbox-node", "sandboxctl", "sandbox-taskd", "deepfork-deploy", "setup.sh", "release-tag"},
+    "worker": {"runtime/smolvm-resourced"},
+    "vmm-firmware": {"runtime/smolvm", "libkrun.so", "firmware/libkrunfw.so", "firmware/vmlinux",
+                     "firmware/kernel.config", "guest/identity-helper"},
+    "rootfs": {"guest/system-debian.tar.gz"},
+}
+previous = {}
+for tag, directory, changed in [("vtest", "release", set(expected)), ("vnext", "next", {"platform"}),
+                                ("vthird", "third", {"platform", "worker"})]:
+    out = Path(directory)
+    m = json.loads((out / f"deepfork-smolvm-{tag}-linux-amd64-manifest.json").read_text())
+    assert (m["schema"], m["arch"], m["tag"]) == ("SelfHostReleaseManifest/1", "linux-amd64", tag)
+    layers = m["layers"]
+    assert layers.keys() == expected.keys()
+    emitted = {layers[name]["asset"] for name in changed}
+    assert {p.name for p in out.glob("deepfork-layer-*.tar.gz")} == emitted
+    assert {p.name for p in out.glob("deepfork-layer-*.sha256")} == {a + ".sha256" for a in emitted}
+    for name, layer in layers.items():
+        if name not in changed:
+            assert layer == previous[name]
+            continue
+        archive = out / layer["asset"]
+        sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+        assert layer["release_tag"] == tag and layer["size"] == archive.stat().st_size
+        assert sha == layer["sha256"] and archive.name == f"deepfork-layer-{name}-{sha[:12]}-linux-amd64.tar.gz"
+        with tarfile.open(archive) as tar:
+            assert tar.getnames() == sorted(expected[name])
+            assert layer["files"].keys() == expected[name]
+            for entry in tar:
+                assert entry.isfile() and entry.uid == entry.gid == 0 and entry.mtime == 1767225600
+                data = tar.extractfile(entry).read()
+                assert hashlib.sha256(data).hexdigest() == layer["files"][entry.name]
+                if tag == "vtest":
+                    assert data == (tree / entry.name).read_bytes()
+    previous = layers
+PY
+echo 'PASS deterministic four-layer releases, archive membership and cross-tag reuse'
+
 env -u DEEPFORK_DEPLOY_BIN "$release/setup.sh" --lang zh control-plane --dry-run --yes >bundled
 grep -q '仅控制面' bundled
 mkdir "$tmp/bootstrap"

@@ -29,6 +29,12 @@ python3 -B tests/integration/release_paths.py -v
 
 真实 KVM 夹具需明确指定已构建的二进制、校验过的 Bundle/模板和可回收的测试资源。操作超时按原 operation ID 查询，未知写入保留原幂等键和前置条件。记录测试日志或回执的位置、候选 SHA、实际通过/未验证项和资源清理结果。[CLI 等待和错误合同](cli-workflows.md)
 
+## Publishing and installing layered self-host releases
+
+Run `packaging/install/selfhost/pack-selfhost-release.sh --tag "$tag" --artifacts-dir "$artifacts" --out-dir "$out"` with a fresh output directory for each tag. Publish its contents as release assets. Add `--reuse-manifest "$previous_manifest"` to keep identical layers on their original release tags. Keep those assets available while a published manifest references them. Add `--monolith` when a release also needs to support deployment binaries that predate layered releases.
+
+For the first upgrade from a pre-layered installation, verify the target release’s standalone `deepfork-deploy-linux-amd64` against its SHA-256 sidecar and run that executable with `upgrade --release-tag "$tag"`. The deployer checks the installed Worker and firmware files before downloading missing layers. Subsequent upgrades reuse verified archives under `/var/tmp/deepfork-selfhost-release/.layers/`. A control-plane install needs only the platform layer. A fresh Worker or all-in-one install also fetches the rootfs unless a system image is supplied.
+
 ## Changing the self-host RuntimeBundle/1 digest
 
 Use the new release's `deepfork-deploy upgrade --artifacts-dir <release>` to upgrade an older installation. The target release must include the matching `platformd` and a Worker with the `upgrade-stopped-bundle` command. Cold-stop user System machines and finish or reconcile pending operations first. Resume hibernated machines with their original reader before stopping them. The handoff supports dedicated self-host Workers with local disk backings. Retained memory snapshots and backup receipts continue to identify the bundle and reader needed to restore them.

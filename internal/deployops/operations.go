@@ -192,7 +192,7 @@ func (e *engine) installKernel(boot string) error {
 				return err
 			}
 			defer os.RemoveAll(dir)
-			if err = e.fetchVerified(e.releasesURL()+"/download/"+e.o.Tag, dir, kernelAsset); err != nil {
+			if err = e.fetchVerified(e.releasesURL()+"/download/"+e.o.Tag, dir, kernelAsset, 0); err != nil {
 				return err
 			}
 			deb = filepath.Join(dir, kernelAsset)

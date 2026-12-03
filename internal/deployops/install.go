@@ -1,6 +1,7 @@
 package deployops
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"embed"
@@ -15,7 +16,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"text/template"
 
 	assets "sandbox-platform/packaging/install/selfhost"
@@ -32,6 +32,8 @@ const commandLink = "/usr/local/bin/deepfork-deploy"
 type engine struct {
 	progress                                       func(Progress)
 	client                                         *http.Client
+	cacheRoot                                      string
+	cacheUID                                       uint32 // zero in production; tests can own their private cache
 	ctx                                            context.Context
 	o                                              Options
 	h                                              Host
@@ -127,47 +129,7 @@ func (e *engine) artifacts() error {
 	if err := e.resolveTag(); err != nil {
 		return err
 	}
-	o = e.o
-	base := filepath.Join("/var/tmp/deepfork-selfhost-release", o.Tag)
-	if o.Repo != DefaultRepo {
-		base = filepath.Join("/var/tmp/deepfork-selfhost-release", o.Repo, o.Tag)
-	}
-	// The shared /var/tmp parent is writable by other local users. Trust only
-	// a root-owned, non-writable cache, including older extracted releases.
-	root := "/var/tmp/deepfork-selfhost-release"
-	rel, _ := filepath.Rel(root, base)
-	path := root
-	for _, part := range append([]string{""}, strings.Split(rel, string(os.PathSeparator))...) {
-		path = filepath.Join(path, part)
-		if err := os.Mkdir(path, 0755); err != nil && !os.IsExist(err) {
-			return err
-		}
-		info, err := os.Lstat(path)
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() || info.Sys().(*syscall.Stat_t).Uid != 0 || info.Mode().Perm()&0022 != 0 {
-			return fmt.Errorf("release cache requires a root-owned directory: %s", path)
-		}
-	}
-	dest := filepath.Join(base, "build-artifacts")
-	if exists(filepath.Join(dest, "platformd")) {
-		err := filepath.Walk(dest, func(path string, fi os.FileInfo, err error) error {
-			if err != nil {
-				return err
-			}
-			if !(fi.IsDir() || fi.Mode().IsRegular()) || fi.Sys().(*syscall.Stat_t).Uid != 0 || fi.Mode().Perm()&0022 != 0 {
-				return fmt.Errorf("untrusted cached release entry: %s", path)
-			}
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-		e.art = dest
-		return nil
-	}
-	return e.fetchRelease(dest)
+	return e.releaseArtifacts()
 }
 
 func (e *engine) fetchRelease(dest string) error {
@@ -178,7 +140,7 @@ func (e *engine) fetchRelease(dest string) error {
 	}
 	defer os.RemoveAll(dir)
 	name := "deepfork-smolvm-" + o.Tag + "-linux-amd64.tar.gz"
-	if err = e.fetchVerified(e.releasesURL()+"/download/"+o.Tag, dir, name); err != nil {
+	if err = e.fetchVerified(e.releasesURL()+"/download/"+o.Tag, dir, name, 0); err != nil {
 		return err
 	}
 	staging := filepath.Join(dir, "release")
@@ -186,18 +148,42 @@ func (e *engine) fetchRelease(dest string) error {
 		return err
 	}
 	if err = e.readWithProgress(filepath.Join(dir, name), T(o.Lang, "Extracting release archive…", "解压发布包…"), func(r io.Reader) error {
-		_, err := e.cmdWithInput(r, "tar", "--no-same-owner", "-xzf", "-", "-C", staging, "--strip-components=1")
-		return err
+		return readReleaseTar(r, func(p string, h *tar.Header, body io.Reader) error {
+			_, rel, ok := strings.Cut(p, "/") // legacy tarballs have one top-level directory
+			if !ok {
+				return nil
+			}
+			dst := filepath.Join(staging, rel)
+			if h.Typeflag == tar.TypeDir {
+				return os.MkdirAll(dst, 0755)
+			}
+			if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+				return err
+			}
+			return replaceFile(dst, h.FileInfo().Mode().Perm()&0755, body)
+		})
 	}); err != nil {
 		return err
 	}
-	if err = e.run("chmod", "-R", "go-w", staging); err != nil {
-		return err
-	}
-	if !exists(filepath.Join(staging, "platformd")) {
+	if fi, err := os.Lstat(filepath.Join(staging, "platformd")); err != nil || !fi.Mode().IsRegular() {
 		return errors.New("release archive has no platformd")
 	}
-	if err = os.Rename(staging, dest); err != nil {
+	if err := writeFile(filepath.Join(staging, monolithMarker), name+"\n", 0644); err != nil {
+		return err
+	}
+	// Only an incomplete cache can reach this fetch with an existing dest.
+	// Keep it available until the full replacement has been verified.
+	old := filepath.Join(dir, "incomplete")
+	moved := false
+	if err := os.Rename(dest, old); err == nil {
+		moved = true
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.Rename(staging, dest); err != nil {
+		if moved {
+			return errors.Join(err, os.Rename(old, dest))
+		}
 		return err
 	}
 	e.art = dest
