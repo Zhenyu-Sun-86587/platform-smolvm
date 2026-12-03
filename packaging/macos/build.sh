@@ -21,8 +21,14 @@ build_dir=$(mktemp -d "$output/.sandbox-menu.XXXXXXXX")
 trap 'rm -rf "$build_dir"' EXIT
 app="$build_dir/Sandbox Menu.app"
 contents="$app/Contents"
-mkdir -p "$contents/MacOS" "$contents/Helpers"
+mkdir -p "$contents/MacOS" "$contents/Helpers" "$contents/Resources" "$build_dir/AppIcon.iconset"
 cp "$source_dir/Info.plist" "$contents/Info.plist"
+
+# Render on the build host, including when packaging the other architecture.
+xcrun swiftc -swift-version 5 -strict-concurrency=complete -warnings-as-errors -O -target "$(uname -m)-apple-macos13.0" \
+    "$source_dir/tools/GenerateAppIcon.swift" -o "$build_dir/generate-icon"
+"$build_dir/generate-icon" "$build_dir/AppIcon.iconset"
+/usr/bin/iconutil -c icns "$build_dir/AppIcon.iconset" -o "$contents/Resources/AppIcon.icns"
 
 arch=${SANDBOX_MENU_ARCH:-$(uname -m)}
 case "$arch" in

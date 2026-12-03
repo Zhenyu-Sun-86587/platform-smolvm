@@ -21,7 +21,7 @@ open ".build/macos/Sandbox Menu.app"
 
 Once Launch Services recognizes the app, `sandboxctl --profile NAME menubar` opens it with that profile. The app uses its bundled CLI and shares the selected profile, server origin, and configured CA with the command line.
 
-The 348-point popover fits the current machine list. Each row shows the machine’s location or node badge, CPU, memory, and power state. Click a row for its power actions and Console link, or click a running machine’s **Running** pill to open Terminal. **New machine** offers a template picker and four size presets. **Default** leaves the CPU and memory flags to the bundled CLI. Leaving the name blank generates a machine name.
+The 348-point floating panel fits the current machine list. Each row shows the machine’s location or node badge, CPU, memory, and power state. Click a row for its power actions and Console link, or click a running machine’s **Running** pill to open Terminal. **New machine** defaults to 2 vCPUs and 2 GiB. The other presets offer 1 vCPU and 1 GiB, or 4 vCPUs with 4 or 8 GiB. System templates select a runtime that supports System boot. Leaving the name blank generates a two-word name.
 
 When signed out, paste a Pair Code or a copied `sandboxctl pair` command from the Web Console and click **Connect**. Pair Codes require a bundled CLI with the `pair` command. Entering a server URL starts browser device approval in your preferred terminal. The account dropdown also offers browser sign-in, switching servers, and sign-out.
 
@@ -29,7 +29,7 @@ When signed out, paste a Pair Code or a copied `sandboxctl pair` command from th
 
 For **Custom**, enter the absolute executable path and one argument per line. Use `{script}` on its own line where the launcher expects the path to the executable shell script. For example, use the path to a terminal’s command-line launcher as the executable, followed by that terminal’s command separator and `{script}` on separate lines. The executable receives each argument separately.
 
-The gear opens a dedicated **Sandbox Menu Settings** window. Under **Menu bar**, choose whether to show the running count beside the icon. **Launch at login** registers the app with macOS through `SMAppService.mainApp`. If approval is pending, use the link to **Login Items & Extensions** in System Settings.
+The gear opens **Sandbox Menu Settings**, where you can pair, sign in, and sign out. Under **Menu bar**, choose whether to show the running count beside the icon or hide the icon entirely. Reopen the running Sandbox Menu.app to restore the icon. **Launch at login** registers the app with macOS through `SMAppService.mainApp`. If approval is pending, use the link to **Login Items & Extensions** in System Settings.
 
 Start or stop the background sync daemon in Settings. **Devices…** shows connected, offline, and default devices, SSH alias sync, managed OpenSSH Include installation, local bridge controls, and clipboard image sharing. The red power button quits the menu app. The daemon can continue running independently.
 

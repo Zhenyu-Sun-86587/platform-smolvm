@@ -3,6 +3,30 @@ import Foundation
 struct CLIError: LocalizedError {
     let message: String
     var errorDescription: String? { message }
+
+    static func commandFailed(stderr: Data, stdout: Data, status: Int32) -> CLIError {
+        struct Envelope: Decodable {
+            struct Detail: Decodable { let message: String }
+            let error: Detail
+        }
+        func message(in data: Data) -> String? {
+            let envelope = try? JSONDecoder().decode(Envelope.self, from: data)
+            return envelope?.error.message.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        for stream in [stderr, stdout] {
+            if let detail = message(in: stream), !detail.isEmpty { return CLIError(message: detail) }
+            // The CLI can also write progress before its final compact error envelope.
+            for line in stream.split(separator: 0x0a).reversed() where line.first == 0x7b {
+                if let detail = message(in: Data(line)), !detail.isEmpty { return CLIError(message: detail) }
+            }
+        }
+        let diagnostic = String(decoding: stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if let line = diagnostic.split(whereSeparator: \.isNewline).first,
+           !line.hasPrefix("{"), !line.hasPrefix("[") {
+            return CLIError(message: String(line.prefix(1024)).trimmingCharacters(in: .whitespaces))
+        }
+        return CLIError(message: "sandboxctl exited with status \(status).")
+    }
 }
 
 struct Profile: Decodable, Equatable {
@@ -152,7 +176,21 @@ struct Template: Decodable {
 
     let templateId: String
     let name: String
+    let version: Int?
     let spec: Spec?
+
+    var title: String { version.map { "\(name) · v\($0)" } ?? name }
+}
+
+private struct RuntimeProfile: Decodable {
+    let runtimeInstanceId: String
+    let workerId: String?
+    let capabilities: [String: Machine.Capability]?
+
+    var supportsSystem: Bool {
+        guard let boot = capabilities?["boot.system"] else { return false }
+        return !runtimeInstanceId.isEmpty && boot.supported && (boot.status == nil || boot.status == "supported")
+    }
 }
 
 struct CLI {
@@ -178,6 +216,24 @@ struct CLI {
 
     func pair(_ code: String) throws {
         try run(["pair", code, "--no-open", "--no-ssh-config"], at: nil, timeout: 320)
+    }
+
+    func createMachine(named name: String, template: Template, size: MachineSize, at origin: URL) throws {
+        var command = ["--strict-result", "machines", "create", "--template", template.templateId] + size.arguments
+        if let mode = template.spec?.bootMode, ["oci", "system"].contains(mode) {
+            command += ["--boot-mode", mode]
+            if mode == "system" {
+                let profiles: [RuntimeProfile] = try list(["runtime-profiles"], at: origin)
+                guard let runtime = profiles.first(where: \.supportsSystem) else {
+                    throw CLIError(message: "No runtime on this server supports starting a System machine.")
+                }
+                command += ["--runtime-instance", runtime.runtimeInstanceId]
+                if let worker = runtime.workerId, !worker.isEmpty, worker != "local-worker" {
+                    command += ["--worker", worker]
+                }
+            }
+        }
+        try run(command + ["--", name], at: origin, timeout: 200)
     }
 
     func daemon(_ command: [String]) throws -> DaemonStatus {
@@ -250,10 +306,8 @@ struct CLI {
 
         let result = try Data(contentsOf: stdout)
         if process.terminationStatus != 0 {
-            let diagnostics = [try Data(contentsOf: stderr), result].compactMap {
-                String(data: $0.prefix(8192), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            }.filter { !$0.isEmpty }.joined(separator: "\n")
-            throw CLIError(message: diagnostics.isEmpty ? "sandboxctl exited with status \(process.terminationStatus)." : diagnostics)
+            throw CLIError.commandFailed(stderr: try Data(contentsOf: stderr), stdout: result,
+                                         status: process.terminationStatus)
         }
         return result
     }
@@ -289,20 +343,34 @@ enum ConnectionInput {
 }
 
 enum MachineSize: CaseIterable {
-    case template, small, medium, large
+    case standard, small, medium, large
 
-    private var resources: (cpu: Int, gib: Int)? {
+    private var resources: (cpu: Int, gib: Int) {
         switch self {
-        case .template: return nil
+        case .standard: return (2, 2)
         case .small: return (1, 1)
-        case .medium: return (2, 2)
+        case .medium: return (4, 4)
         case .large: return (4, 8)
         }
     }
-    var title: String { resources.map { "\($0.cpu) vCPU" } ?? "Default" }
-    var detail: String { resources.map { "\($0.gib) GiB memory" } ?? "Template default" }
-    var arguments: [String] {
-        guard let resources else { return [] }
-        return ["--cpu", String(resources.cpu), "--memory-mib", String(resources.gib * 1024)]
+    var title: String { self == .standard ? "Default" : "\(resources.cpu) vCPU" }
+    var detail: String {
+        self == .standard ? "\(resources.cpu) vCPU · \(resources.gib) GiB" : "\(resources.gib) GiB memory"
     }
+    var arguments: [String] {
+        ["--cpu", String(resources.cpu), "--memory-mib", String(resources.gib * 1024)]
+    }
+}
+
+func suggestedMachineName(excluding existing: Set<String>) -> String {
+    let adjectives = ["alpine", "amber", "brisk", "calm", "cobalt", "crisp", "eager", "floral",
+                      "golden", "ivory", "misty", "quiet", "silver", "still", "velvet", "wild"]
+    let nouns = ["aspen", "birch", "brook", "cedar", "cove", "dune", "fjord", "glade",
+                 "grove", "harbor", "hollow", "meadow", "reef", "ridge", "summit", "willow"]
+    let names = adjectives.flatMap { adjective in nouns.map { adjective + "-" + $0 } }
+    if let name = names.filter({ !existing.contains($0) }).randomElement() { return name }
+    let base = names.randomElement()!
+    var suffix = 2
+    while existing.contains("\(base)-\(suffix)") { suffix += 1 }
+    return "\(base)-\(suffix)"
 }

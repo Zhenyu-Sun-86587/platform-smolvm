@@ -54,10 +54,9 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
     let settings: MenuSettings
     let defaults = UserDefaults.standard
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    private let popover = NSPopover()
-    private let account = NSPopover()
-    private let dashboard = MenuPopover()
-    private lazy var preferences = SettingsController(menu: self)
+    private let panel = MenuPanel()
+    private let dashboard = MenuDashboard()
+    private var preferences: SettingsController?
     private let worker = DispatchQueue(label: "org.smolvm.sandbox-menu.cli", qos: .userInitiated)
     private let terminalLauncher = TerminalLauncher()
     private let machineList = ScrollColumn()
@@ -128,9 +127,12 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         mainMenu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
         NSApp.mainMenu = mainMenu
 
-        popover.behavior = .transient
-        popover.contentViewController = dashboard
-        account.behavior = .transient
+        panel.contentViewController = dashboard
+        let notifications = DistributedNotificationCenter.default()
+        notifications.addObserver(self, selector: #selector(showIcon(_:)), name: .init("org.smolvm.sandbox-menu.show"),
+                                  object: nil, suspensionBehavior: .deliverImmediately)
+        notifications.addObserver(self, selector: #selector(hideIcon(_:)), name: .init("org.smolvm.sandbox-menu.hide"),
+                                  object: nil, suspensionBehavior: .deliverImmediately)
         let icon = NSImage(contentsOf: settings.menuIcon)
             ?? NSImage(systemSymbolName: "shippingbox.fill", accessibilityDescription: nil)
         icon?.size = NSSize(width: 16, height: 16)
@@ -139,7 +141,9 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         item.button?.imagePosition = .imageLeading
         item.button?.setAccessibilityLabel("Sandbox Menu")
         item.button?.target = self
-        item.button?.action = #selector(togglePopover)
+        item.button?.action = #selector(togglePanel)
+        item.button?.sendAction(on: .leftMouseDown)
+        item.isVisible = !defaults.bool(forKey: "hideMenuBarIcon")
 
         accountButton.imagePosition = .imageTrailing
         accountButton.image = accountButton.image?.withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
@@ -165,30 +169,51 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         refresh()
     }
 
-    func applicationWillTerminate(_ notification: Notification) { timer?.invalidate() }
+    func applicationWillTerminate(_ notification: Notification) {
+        timer?.invalidate()
+        panel.dismiss()
+        DistributedNotificationCenter.default().removeObserver(self)
+    }
+
+    var menuBarIconVisible: Bool { item.isVisible }
+
+    func setIconVisible(_ visible: Bool) {
+        if !visible { panel.dismiss() }
+        defaults.set(!visible, forKey: "hideMenuBarIcon")
+        item.isVisible = visible
+        preferences?.update()
+    }
+
+    @objc private func showIcon(_ note: Notification) { setIconVisible(true) }
+    @objc private func hideIcon(_ note: Notification) { setIconVisible(false) }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        setIconVisible(true)
+        return true
+    }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        if preferences.isWindowLoaded { preferences.update() }
+        preferences?.update()
     }
 
     @objc private func poll(_ timer: Timer) {
-        if showsRunningCount || popover.isShown || (preferences.isWindowLoaded && preferences.window?.isVisible == true) {
+        if showsRunningCount || panel.isVisible || preferences?.window?.isVisible == true {
             refresh()
         }
     }
 
-    @objc private func togglePopover() {
-        if popover.isShown {
-            popover.performClose(self)
+    @objc private func togglePanel() {
+        if panel.isVisible {
+            panel.dismiss()
             return
         }
-        presentPopover()
+        presentPanel()
         if Date().timeIntervalSince(lastRefresh) > 4 { refresh() }
     }
 
-    private func presentPopover() {
-        guard !popover.isShown, let button = item.button else { return }
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    private func presentPanel() {
+        activateApp()
+        panel.present(at: item.isVisible ? item.button : nil)
     }
 
     private func refresh() {
@@ -226,7 +251,6 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
                     if self.profile != oldProfile { self.machines = [] }
                 }
                 if self.profile != oldProfile {
-                    self.account.close()
                     self.pairField.stringValue = ""
                     self.show(.machines)
                 } else if case .machines = self.page, self.profile?.saved != false,
@@ -258,8 +282,8 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         let detail: (() -> Void)? = message == nil && problem != nil ? { [weak self] in
             if let self, let problem = self.inventoryProblem { self.showAlert("Couldn’t Refresh Machines", problem) }
         } : nil
-        dashboard.updateNotice(message ?? problem, isError: message == nil && problem != nil, details: detail, popover: popover)
-        if preferences.isWindowLoaded { preferences.update() }
+        dashboard.updateNotice(message ?? problem, isError: message == nil && problem != nil, details: detail, panel: panel)
+        if preferences?.window?.isVisible == true { preferences?.update() }
     }
 
     private func renderPage() {
@@ -327,31 +351,27 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
     }
 
     private func showAccount(from button: NSButton) {
-        if account.isShown { account.close(); return }
         let signedIn = profile?.saved == true
         let caption = signedIn ? "Signed in as \(profile?.accountName ?? settings.profile)" : "Not connected"
-        let identity = label(caption, size: 11.5, color: .secondaryLabelColor)
-        identity.toolTip = caption
-        let pair = accountAction(signedIn ? "Pair Another Server…" : "Pair with Code…") { [weak self] in self?.showPair() }
-        let action = accountAction(signedIn ? "Sign Out" : "Sign In in Browser…") { [weak self] in
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.addItem(withTitle: caption, action: nil, keyEquivalent: "").isEnabled = false
+        menu.addItem(.separator())
+        menu.addItem(ActionMenuItem(signedIn ? "Pair Another Server…" : "Pair with Code…", enabled: busy == nil) { [weak self] in
+            self?.showPair()
+        })
+        menu.addItem(ActionMenuItem(signedIn ? "Sign Out" : "Sign In in Browser…", enabled: busy == nil) { [weak self] in
             guard let self else { return }
-            self.account.close()
             if signedIn { self.signOut() } else { self.signIn() }
-        }
-        action.isEnabled = busy == nil
-        let controller = NSViewController()
-        controller.view = padded(column([identity, pair, action], spacing: 3), y: 12)
-        account.contentViewController = controller
-        account.contentSize = NSSize(width: 196, height: ceil(controller.view.fittingSize.height))
-        account.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        })
+        menu.popUp(positioning: nil, at: .zero, in: button)
     }
 
     func showPair() {
-        account.close()
-        if preferences.isWindowLoaded { preferences.window?.orderOut(nil) }
+        preferences?.window?.orderOut(nil)
         feedback = nil
         show(profile?.saved == false ? .machines : .pair)
-        presentPopover()
+        presentPanel()
         dashboard.view.window?.makeFirstResponder(pairField)
     }
 
@@ -439,7 +459,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         })
     }
 
-    private func signIn() {
+    func signIn() {
         openTerminal(["login", "--browser", "--no-ssh-config"], subject: "profile \(settings.profile)")
     }
 
@@ -501,7 +521,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
     }
 
     private func open(_ url: URL, title: String) {
-        if NSWorkspace.shared.open(url) { popover.performClose(self) }
+        if NSWorkspace.shared.open(url) { panel.dismiss() }
         else { showAlert(title, url.absoluteString) }
     }
 
@@ -512,7 +532,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         }, done: { result in
             switch result {
             case .success(let templates):
-                guard case .machines = self.page, self.popover.isShown else { return }
+                guard case .machines = self.page, self.panel.isVisible else { return }
                 self.show(.create(templates, origin))
             case .failure(let error): self.showAlert("Couldn’t Load Templates", error.localizedDescription)
             }
@@ -533,19 +553,33 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         name.setAccessibilityLabel("Machine name")
         let choice = NSPopUpButton(frame: .zero, pullsDown: false)
         choice.setAccessibilityLabel("Template")
-        choice.addItems(withTitles: templates.map { "\($0.name) (\($0.templateId))" })
-        let size = SizePicker()
-        let create = ActionButton("Create machine") { [weak self] _ in
-            guard let self, templates.indices.contains(choice.indexOfSelectedItem), self.profile?.origin == origin else { return }
-            let entered = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            let value = entered.isEmpty ? "machine-" + UUID().uuidString.prefix(8).lowercased() : entered
-            let template = templates[choice.indexOfSelectedItem]
-            var command = ["machines", "create", "--template", template.templateId] + size.selection.arguments
-            if let mode = template.spec?.bootMode, ["system", "oci"].contains(mode) { command += ["--boot-mode", mode] }
-            self.mutate(command + ["--", value], title: "Create \(value)", at: origin)
+        choice.menu?.autoenablesItems = false
+        for template in templates {
+            choice.menu?.addItem(withTitle: template.title, action: nil, keyEquivalent: "")
         }
-        create.bezelColor = .controlAccentColor
-        create.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        choice.selectItem(at: 0)
+        let size = SizePicker()
+        let create = CreateButton("Create machine", plain: true) { [weak self] button in
+            guard let self, self.busy == nil, templates.indices.contains(choice.indexOfSelectedItem),
+                  self.profile?.origin == origin else { return }
+            let entered = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = entered.isEmpty ? suggestedMachineName(excluding: Set(self.machines.map(\.name))) : entered
+            let template = templates[choice.indexOfSelectedItem]
+            let selection = size.selection
+            button.isEnabled = false
+            self.perform("Creating \(value)…", work: { cli in
+                try cli.createMachine(named: value, template: template, size: selection, at: origin)
+            }, done: { result in
+                button.isEnabled = true
+                switch result {
+                case .success:
+                    self.feedback = "Created \(value)."
+                    self.show(.machines)
+                case .failure(let error): self.showAlert("Couldn’t Create \(value)", error.localizedDescription)
+                }
+                self.refresh()
+            })
+        }
         create.keyEquivalent = "\r"
         func section(_ title: String, _ view: NSView) -> NSView {
             column([label(title, size: 10.5, weight: .semibold, color: .secondaryLabelColor), view], spacing: 4)
@@ -594,12 +628,17 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
     }
 
     func openSettings() {
-        account.close()
-        popover.close()
+        panel.dismiss()
         activateApp()
-        preferences.showWindow(nil)
-        preferences.update()
-        preferences.window?.makeKeyAndOrderFront(nil)
+        if preferences == nil {
+            preferences = SettingsController(menu: self)
+            preferences?.window?.center()
+        }
+        preferences?.update()
+        if preferences?.window?.isMiniaturized == true { preferences?.window?.deminiaturize(nil) }
+        preferences?.showWindow(nil)
+        preferences?.window?.makeKeyAndOrderFront(nil)
+        preferences?.window?.orderFrontRegardless()
         if Date().timeIntervalSince(lastRefresh) > 4 { refresh() }
     }
 
@@ -620,16 +659,16 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         perform("Loading devices…", work: { cli in try cli.read(["local", "devices"]) as DeviceList }, done: { result in
             switch result {
             case .success(let devices):
-                if self.preferences.window?.isVisible == true { self.presentDevices(devices) }
+                if self.preferences?.window?.isVisible == true { self.presentDevices(devices) }
             case .failure(let error): self.showAlert("Couldn’t Load Devices", error.localizedDescription)
             }
         })
     }
 
     private func presentDevices(_ devices: DeviceList) {
-        preferences.window?.orderOut(nil)
+        preferences?.window?.orderOut(nil)
         show(.devices(devices))
-        presentPopover()
+        presentPanel()
     }
 
     private func renderDevices(_ devices: DeviceList) {
@@ -739,7 +778,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
             self.terminalProgress = nil
             self.updateChrome()
             switch result {
-            case .success: self.popover.performClose(self)
+            case .success: self.panel.dismiss()
             case .failure(let error):
                 let allowFallback = (error as? TerminalError)?.offerTerminal == true
                 let retry: (() -> Void)? = allowFallback ? {

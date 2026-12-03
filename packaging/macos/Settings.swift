@@ -14,8 +14,13 @@ final class SettingsController: NSWindowController {
     private let daemon = label("", size: 11.5, color: .secondaryLabelColor)
     private let footnote = label("", size: 11.5, color: .secondaryLabelColor, wrapping: true)
     private lazy var customFields = makeCustomFields()
+    private lazy var signIn = ActionButton("Sign In in Browser…") { [weak self] _ in self?.appMenu.signIn() }
     private lazy var signOut = ActionButton("Sign Out") { [weak self] _ in self?.appMenu.signOut() }
-    private lazy var pair = ActionButton("Pair with Code…") { [weak self] _ in self?.appMenu.showPair() }
+    private lazy var pair = ActionButton("Pair / Sign In…") { [weak self] _ in self?.appMenu.showPair() }
+    private lazy var visibility = ActionButton("Hide from Menu Bar") { [weak self] _ in
+        guard let self else { return }
+        self.appMenu.setIconVisible(!self.appMenu.menuBarIconVisible)
+    }
     private lazy var devices = ActionButton("Devices…") { [weak self] _ in self?.appMenu.loadDevices() }
     private lazy var daemonPower = ActionButton("Start") { [weak self] _ in
         guard let self else { return }
@@ -28,18 +33,12 @@ final class SettingsController: NSWindowController {
 
     init(menu appMenu: SandboxMenu) {
         self.appMenu = appMenu
-        super.init(window: nil)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-    override func loadWindow() {
-        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 520),
+        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 590),
                              styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         panel.title = "Sandbox Menu Settings"
         panel.isReleasedWhenClosed = false
-        panel.center()
-        window = panel
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        super.init(window: panel)
 
         terminal.controlSize = .small
         terminal.addItems(withTitles: TerminalChoice.allCases.map(\.title))
@@ -49,7 +48,7 @@ final class SettingsController: NSWindowController {
         let connect = section("Connect", rows: [setting("Open shells in", terminal), customFields])
         let account = section("Account", rows: [
             setting("Signed in as", identity), separator(), setting("Server", row([server, pinned], spacing: 4)), separator(),
-            bar([signOut, pair, filler()], height: 34)
+            bar([signOut, signIn, pair, filler()], height: 34)
         ], notes: [note("Signing in or out here updates sandboxctl too.")])
 
         countSwitch.target = self
@@ -60,11 +59,14 @@ final class SettingsController: NSWindowController {
         loginSwitch.setAccessibilityLabel("Launch Sandbox Menu at login")
         for toggle in [countSwitch, loginSwitch] { toggle.controlSize = .small }
         approval.alignment = .left
+        let quit = ActionButton("Quit Sandbox Menu") { _ in NSApp.terminate(nil) }
         let menubar = section("Menu bar", rows: [
             setting("Show how many machines are running", countSwitch), separator(),
             setting("Launch at login", loginSwitch), separator(),
-            bar([label("Background sync daemon"), filler(), daemon, daemonPower, devices], height: 34, spacing: 5)
-        ], notes: [footnote, approval])
+            bar([label("Background sync daemon"), filler(), daemon, daemonPower, devices], height: 34, spacing: 5),
+            separator(), bar([visibility, filler(), quit], height: 34)
+        ], notes: [note("Run sandboxctl menubar show to bring the menu bar icon back. You can also reopen Sandbox Menu.app."),
+                   footnote, approval])
 
         let path = label(appMenu.settings.cli.executable.path, color: .secondaryLabelColor)
         path.lineBreakMode = .byTruncatingMiddle
@@ -77,6 +79,8 @@ final class SettingsController: NSWindowController {
         scroll.setRows(column([padded(column([connect, account, menubar, about], spacing: 14), x: 16, y: 14)]))
         update()
     }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     private func setting(_ title: String, _ control: NSView) -> NSView {
         let caption = label(title)
@@ -156,7 +160,10 @@ final class SettingsController: NSWindowController {
         identity.toolTip = identity.stringValue
         signOut.isHidden = !signedIn
         signOut.isEnabled = appMenu.busy == nil
+        signIn.isHidden = signedIn
+        signIn.isEnabled = appMenu.busy == nil
         pair.isEnabled = appMenu.busy == nil
+        visibility.title = appMenu.menuBarIconVisible ? "Hide from Menu Bar" : "Show in Menu Bar"
         countSwitch.state = appMenu.showsRunningCount ? .on : .off
         loginSwitch.state = LoginItem.isEnabled ? .on : .off
         loginSwitch.toolTip = LoginItem.statusDescription
