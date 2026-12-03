@@ -280,7 +280,7 @@ def worker_rpc(endpoint: Path, method: str, payload: dict[str, Any] | None = Non
         packet["fd_table"] = [{"index": 0, "role": "block_import", "resource_id": payload["resource_id"]}]  # type: ignore[index]
         rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [fd]))]
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as conn:
-        conn.settimeout(180)
+        conn.settimeout(300)
         conn.connect(str(endpoint))
         conn.sendmsg([json.dumps(packet).encode("utf-8")], rights)
         raw = conn.recv(65536)
@@ -375,6 +375,32 @@ def cmd_wait_worker(args: argparse.Namespace) -> None:
     raise SystemExit(f"Timed out waiting for worker/serve readiness: {last_err}")
 
 
+def _copy_sparse_and_hash(src_fh: Any, dst_path: Path, mode: int) -> str:
+    """Copy a raw disk stream sparsely while computing its SHA-256 digest."""
+    chunk_size = 1024 * 1024
+    zero_block = bytes(chunk_size)
+    hasher = hashlib.sha256()
+    total = 0
+    tmp = dst_path.with_name(dst_path.name + ".new")
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    with tmp.open("wb") as dst_fh:
+        while True:
+            chunk = src_fh.read(chunk_size)
+            if not chunk:
+                break
+            hasher.update(chunk)
+            n = len(chunk)
+            if (n == chunk_size and chunk == zero_block) or (n < chunk_size and chunk == zero_block[:n]):
+                dst_fh.seek(n, os.SEEK_CUR)
+            else:
+                dst_fh.write(chunk)
+            total += n
+        dst_fh.truncate(total)
+    tmp.chmod(mode)
+    tmp.replace(dst_path)
+    return "sha256:" + hasher.hexdigest()
+
+
 def cmd_import_template(args: argparse.Namespace) -> None:
     worker_sock = Path(args.worker_sock)
     serve_sock = Path(args.serve_sock)
@@ -386,6 +412,7 @@ def cmd_import_template(args: argparse.Namespace) -> None:
     # Trigger smolvm serve's bundle registration with smolvm-resourced before catalog import.
     serve_get_json(serve_sock, "/machines/import-template/binding")
     ext4_path = images_dir / "system-debian.ext4"
+    image_hash: str | None = None
 
     if args.system_image:
         src = Path(args.system_image).resolve()
@@ -394,19 +421,18 @@ def cmd_import_template(args: argparse.Namespace) -> None:
                 member = next((m for m in tf.getmembers() if m.name.endswith("system-debian.ext4")), None)
                 if member is None:
                     raise SystemExit(f"No system-debian.ext4 found inside {src}")
-                tmp_ext4 = images_dir / "system-debian.ext4.new"
-                with tf.extractfile(member) as src_fh, tmp_ext4.open("wb") as dst_fh:  # type: ignore[union-attr]
-                    shutil.copyfileobj(src_fh, dst_fh, length=4 * 1024 * 1024)
-                tmp_ext4.chmod(0o644)
-                tmp_ext4.replace(ext4_path)
+                with tf.extractfile(member) as src_fh:  # type: ignore[union-attr]
+                    image_hash = _copy_sparse_and_hash(src_fh, ext4_path, 0o644)
         else:
             if src != ext4_path:
-                _install_file(src, ext4_path, 0o644)
+                with src.open("rb") as src_fh:
+                    image_hash = _copy_sparse_and_hash(src_fh, ext4_path, 0o644)
 
     if not ext4_path.is_file():
         raise SystemExit(f"System image not found at {ext4_path}")
 
-    image_hash = "sha256:" + sha256_file(ext4_path)
+    if image_hash is None:
+        image_hash = "sha256:" + sha256_file(ext4_path)
     resource_id = args.root_generation_id
     op_id = f"import-{resource_id}"
     scope = {
