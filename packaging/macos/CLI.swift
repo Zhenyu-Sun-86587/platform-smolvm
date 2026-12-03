@@ -133,13 +133,15 @@ struct Machine: Decodable, Equatable {
     let nodeName: String?
     let workerId: String?
 
+    var usesKernelCoW: Bool { memoryForkProfile == "kernel_cow_anon_v1" }
+
     var badge: String {
         for candidate in [region, nodeName, workerId] {
-            if let value = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
-                return String(value.prefix(8)).uppercased()
-            }
+            guard let value = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty,
+                  value.caseInsensitiveCompare("local-worker") != .orderedSame else { continue }
+            return String(value.prefix(8)).uppercased()
         }
-        return "KVM"
+        return usesKernelCoW ? "CoW" : "KVM"
     }
 
     var operationInProgress: Bool {
@@ -152,6 +154,13 @@ struct Machine: Decodable, Equatable {
 
     var terminalArguments: [String] {
         ["ssh", "--", machineId]
+    }
+
+    var connectCommand: String {
+        let safe = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._"))
+        let ref = name.isEmpty ? machineId : name
+        let word = ref.unicodeScalars.allSatisfy(safe.contains) ? ref : CLI.shellWord(ref)
+        return "sandboxctl connect " + (ref.hasPrefix("-") ? "-- " : "") + word
     }
 
     var canConnect: Bool {

@@ -8,7 +8,7 @@ final class SettingsController: NSWindowController {
     private let arguments = NSTextView()
     private let identity = label("", color: .secondaryLabelColor)
     private let server = label("", color: .secondaryLabelColor)
-    private let pinned = tag("Pinned")
+    private let pinned = tagView("Pinned")
     private let countSwitch = NSSwitch()
     private let loginSwitch = NSSwitch()
     private let daemon = label("", size: 11.5, color: .secondaryLabelColor)
