@@ -9,12 +9,16 @@ import (
 // ClearStoppedExecutionActivity is called only after the Worker proves the
 // stopped binding and writer fence for this exact incarnation.
 func ClearStoppedExecutionActivity(ctx context.Context, tx *sql.Tx, b Binding, taskReason, leaseReason string) error {
+	return clearExecutionActivity(ctx, tx, b, "interrupted", taskReason, leaseReason)
+}
+
+func clearExecutionActivity(ctx context.Context, tx *sql.Tx, b Binding, taskState, taskReason, leaseReason string) error {
 	now := time.Now().UTC()
-	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state='interrupted',observed_at=?,result_json=
-		json_set(result_json,'$.state','interrupted','$.reason',?,'$.observed_at',?)
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state=?,observed_at=?,result_json=
+		json_set(COALESCE(result_json,'{}'),'$.state',?,'$.reason',?,'$.observed_at',?)
 		WHERE machine_id=? AND binding_generation=? AND task_namespace=?
-		AND state NOT IN ('succeeded','failed','cancelled','interrupted')`,
-		now.UnixMilli(), taskReason, now.Format(time.RFC3339Nano), b.MachineID, b.Generation, b.TaskNamespace); err != nil {
+		AND state NOT IN ('succeeded','failed','cancelled','interrupted',?)`,
+		taskState, now.UnixMilli(), taskState, taskReason, now.Format(time.RFC3339Nano), b.MachineID, b.Generation, b.TaskNamespace, taskState); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE exec_sessions SET state='lost',last_observed_at=? WHERE binding_id=?
@@ -28,12 +32,16 @@ func ClearStoppedExecutionActivity(ctx context.Context, tx *sql.Tx, b Binding, t
 	return err
 }
 
-func retirePressureExecution(ctx context.Context, tx *sql.Tx, b Binding) error {
+func retireStoppedExecution(ctx context.Context, tx *sql.Tx, b Binding, reason string) error {
 	if _, err := tx.ExecContext(ctx, "UPDATE machines SET desired_power='stopped' WHERE id=? AND current_binding_id=?",
 		b.MachineID, b.ID); err != nil {
 		return err
 	}
-	if err := ClearStoppedExecutionActivity(ctx, tx, b, ReasonOOMPressureEvicted, ReasonOOMPressureEvicted); err != nil {
+	taskState := "unknown"
+	if reason == ReasonOOMPressureEvicted {
+		taskState = "interrupted"
+	}
+	if err := clearExecutionActivity(ctx, tx, b, taskState, reason, reason); err != nil {
 		return err
 	}
 	// Release only settled single-machine admissions and already proved access

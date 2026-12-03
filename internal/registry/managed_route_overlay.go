@@ -46,7 +46,7 @@ func overlayCandidates(ctx context.Context, db queryer, runtimeIDs []string) ([]
 		JOIN runtime_instances r ON r.id=b.runtime_instance_id AND r.worker_id=b.worker_id
 		LEFT JOIN machine_network_memberships n ON n.machine_id=m.id
 		WHERE b.runtime_instance_id IN (SELECT value FROM json_each(?))
-			AND m.deleted_at IS NULL AND b.execution_epoch>0 AND b.incarnation_id IS NOT NULL
+			AND m.deleted_at IS NULL AND b.execution_epoch>0 AND b.incarnation_id<>''
 			AND b.runtime_instance_object_id IS NOT NULL AND b.runtime_bundle_id IS NOT NULL
 			AND (n.machine_id IS NULL OR (n.applied_revision=n.policy_revision AND n.applied_binding_id=b.id))
 		ORDER BY m.id`, func(row scanner) (OverlayCandidate, error) {

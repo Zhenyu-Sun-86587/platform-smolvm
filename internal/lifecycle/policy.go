@@ -13,6 +13,7 @@ import (
 )
 
 type WorkerLifecycleStatus struct {
+	HostBootID           string          `json:"host_boot_id"`
 	Observation          json.RawMessage `json:"-"`
 	FirstLaunchSupported bool            `json:"first_launch_supported"`
 	StatePoint           string          `json:"statepoint"`
@@ -55,8 +56,8 @@ func PolicyClient(adapter rt.Adapter, b registry.Binding) (workerclient.Lifecycl
 func WorkerExecution(b registry.Binding) workerclient.Execution {
 	incarnation := b.IncarnationID
 	if b.PowerState == registry.PowerStopped {
-		// The registry keeps the last incarnation for history. A stopped
-		// Worker slot has no live incarnation at that same epoch.
+		// Manual stops retain the previous incarnation in the registry.
+		// The Worker scope for a stopped slot is vacant at that epoch.
 		incarnation = ""
 	}
 	return workerclient.Execution{InstanceID: b.RuntimeInstanceObjectID, IncarnationID: incarnation, Epoch: b.ExecutionEpoch}

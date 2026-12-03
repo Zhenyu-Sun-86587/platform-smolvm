@@ -327,8 +327,12 @@ func (s *Store) ObserveOwnedMachine(ctx context.Context, bindingID, operationID 
 		if err != nil {
 			return err
 		}
-		if observation.Native != nil && observation.Native.PressureEvicted {
-			if err := retirePressureExecution(ctx, tx, binding); err != nil {
+		if native != nil && (native.PressureEvicted || native.ExecutionExitReason != "") {
+			reason := native.ExecutionExitReason
+			if native.PressureEvicted {
+				reason = ReasonOOMPressureEvicted
+			}
+			if err := retireStoppedExecution(ctx, tx, binding, reason); err != nil {
 				return err
 			}
 		}
@@ -412,7 +416,7 @@ func persistObservation(ctx context.Context, tx *sql.Tx, old Binding, o Observat
 			hibernated := native.PowerState == PowerHibernated && native.HibernatedCapture != "" &&
 				old.ExecutionEpoch > 0 && old.ExecutionRef() == ref
 			stopped := native.VerifiedStop && native.PowerState == PowerStopped &&
-				(old.PowerState == PowerRunning || native.PressureEvicted && old.PowerState == PowerStandby) &&
+				(old.PowerState == PowerRunning || (native.PressureEvicted || native.ExecutionExitReason != "") && old.PowerState == PowerStandby) &&
 				old.IncarnationID != "" && old.ExecutionRef() == ref
 			rollbackStopped := native.StoppedAfterRollback && native.PowerState == PowerStopped &&
 				(old.PowerState == PowerRunning || old.PowerState == PowerStandby) &&
@@ -423,6 +427,7 @@ func persistObservation(ctx context.Context, tx *sql.Tx, old Binding, o Observat
 				(native.VerifiedLaunch && !initialStopped && !nextLaunch) ||
 				(native.VerifiedRestore && !nextRestore) ||
 				(native.VerifiedStop && !stopped) ||
+				(native.ExecutionExitReason != "" && (!stopped || !oneOf(native.ExecutionExitReason, ReasonHostBootChanged, ReasonNativeExecutionEnded))) ||
 				(native.StoppedAfterRollback && !rollbackStopped) ||
 				(native.PressureEvicted && !stopped) ||
 				(!nextLaunch && !nextRestore && !rollbackStopped && old.ExecutionEpoch > 0 && old.ExecutionRef() != ref) {
@@ -436,9 +441,15 @@ func persistObservation(ctx context.Context, tx *sql.Tx, old Binding, o Observat
 			if ref.ExecutionEpoch > 0 {
 				executionEpoch = ref.ExecutionEpoch
 			}
+			incarnation := nullable(ref.IncarnationID)
+			if native.ExecutionExitReason != "" {
+				// A used epoch is non-NULL in the registry. Its empty incarnation
+				// records a vacant Worker slot after an unrequested exit.
+				incarnation = ""
+			}
 			_, err := tx.ExecContext(ctx, `UPDATE runtime_bindings SET runtime_instance_object_id=?,
 				incarnation_id=?, execution_epoch=?, power_state=?, capability_profile_id=? WHERE id=?`,
-				ref.InstanceID, nullable(ref.IncarnationID), executionEpoch, native.PowerState, nullable(native.VerifiedStandbyProfile), old.ID)
+				ref.InstanceID, incarnation, executionEpoch, native.PowerState, nullable(native.VerifiedStandbyProfile), old.ID)
 			if err != nil {
 				return false, err
 			}
