@@ -342,3 +342,15 @@ func TestWarmPoolKeepsOriginalProfilePrefix(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestBundleUpgradeDrainsOriginalWorker(t *testing.T) {
+	e, w, name, _ := warmDrainFixture(t, true)
+	route := rt.BundleRoute{WorkerID: "worker-id", InstanceID: "runtime-id", LocalInstanceID: "local-id", BundleID: w.bundle}
+	if err := e.DrainBundleWarmSlots(t.Context(), route); err != nil {
+		t.Fatal(err)
+	}
+	slots, err := e.warmSlots(t.Context())
+	if err != nil || slots[name].claim != warmSlotRetired || slots[name].ready != "" || !w.retired {
+		t.Fatal(slots, err)
+	}
+}

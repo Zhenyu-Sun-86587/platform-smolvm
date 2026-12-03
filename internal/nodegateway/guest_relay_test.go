@@ -197,7 +197,7 @@ func TestRemoteGuestRelayAttestsAndCancelsCredentialProxy(t *testing.T) {
 		RequestsPerMinute: 5, RequestBytes: 1024, ResponseBytes: 1024, TimeoutSeconds: 6}}
 	e := lifecycle.New(db, rt.NewResolver(nil, map[rt.BundleRoute]rt.Adapter{route: guestRelayOnlyAdapter{Adapter: adapter, GuestRelayBridge: adapter}}), c)
 	cp := platformapi.New(e, &snapshots.Catalog{DB: db}, http.NotFoundHandler())
-	if err := cp.StartGuestRelays(ctx); err != nil {
+	if err := cp.StartGuestRelays(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
 	req := httptest.NewRequest("GET", c.API.PublicOrigin+"/v1/control", nil)

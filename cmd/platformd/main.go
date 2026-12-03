@@ -38,7 +38,13 @@ func main() {
 func run() error {
 	cfg := flag.String("config", "/etc/sandbox-platform/config.yaml", "operator configuration")
 	check := flag.Bool("check-config", false, "validate config and exit")
+	upgrade := flag.String("upgrade-runtime-instance", "", "offline self-host runtime instance to migrate")
+	previous := flag.String("previous-bundle", "", "expected bundle digest before upgrade")
+	drain := flag.Bool("drain-upgrade-slots", false, "retire this route's warm slots on its old bundle and exit")
 	flag.Parse()
+	if (*upgrade == "") != (*previous == "") || (*drain && *upgrade == "") {
+		return fmt.Errorf("runtime upgrade requires both instance and previous digest")
+	}
 	c, err := config.Load(*cfg)
 	if err != nil {
 		return err
@@ -48,11 +54,18 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
-	db, err := registry.Open(ctx, c.Database.Path)
+	open := registry.Open
+	if *drain {
+		open = registry.OpenForBundleDrain
+	}
+	db, err := open(ctx, c.Database.Path)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
+	if *upgrade != "" {
+		return offlineBundleUpgrade(ctx, db, c, *upgrade, *previous, *drain)
+	}
 	var owners int
 	if err = db.ReadDB().QueryRowContext(ctx, "SELECT count(*) FROM principals").Scan(&owners); err != nil {
 		return err
@@ -142,18 +155,41 @@ func run() error {
 	}
 	api := platformapi.New(engine, catalog, web.Handler())
 	api.EnableLocalCapacityAdmission()
-	if err := api.StartGuestRelays(ctx); err != nil {
+	workReady := make(chan struct{})
+	if err := api.StartGuestRelays(ctx, workReady); err != nil {
 		return err
 	}
 	ingressTLS, err := api.IngressTLS()
 	if err != nil {
 		return fmt.Errorf("configure platform ingress: %w", err)
 	}
-	api.StartIngress(ctx)
-	httpServer := &http.Server{Addr: c.API.Listen, Handler: api, TLSConfig: ingressTLS, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 64 << 10}
-	go api.StartTCP(ctx)
+	health, err := newUpgradeHealth(*cfg+".upgrade-pending", api)
+	if err != nil {
+		return err
+	}
+	httpServer := &http.Server{Addr: c.API.Listen, Handler: health, TLSConfig: ingressTLS, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 64 << 10}
+	errs := make(chan error, 1)
+	go func() {
+		if c.API.TLSCert != "" {
+			errs <- httpServer.ListenAndServeTLS(c.API.TLSCert, c.API.TLSKey)
+		} else {
+			errs <- httpServer.ListenAndServe()
+		}
+	}()
 	nodesDone := make(chan struct{})
-	go func() { defer close(nodesDone); nodes.Run(ctx, workers, engine) }()
+	go func() { defer close(nodesDone); nodes.Run(ctx, workers, engine, health.pending.Load) }()
+	if err := health.await(ctx, errs); err != nil {
+		stop()
+		_ = httpServer.Close()
+		<-nodesDone
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+		return err
+	}
+	close(workReady)
+	api.StartIngress(ctx)
+	go api.StartTCP(ctx)
 	overlayDone := make(chan struct{})
 	go func() { defer close(overlayDone); engine.ManagedOverlay.Run(ctx) }()
 	backupDone := make(chan struct{})
@@ -168,14 +204,6 @@ func run() error {
 	go func() { defer close(agentAuthDone); api.RunAgentAuth(ctx) }()
 	automationDone := make(chan struct{})
 	go func() { defer close(automationDone); api.RunAutomations(ctx) }()
-	errs := make(chan error, 1)
-	go func() {
-		if c.API.TLSCert != "" {
-			errs <- httpServer.ListenAndServeTLS(c.API.TLSCert, c.API.TLSKey)
-		} else {
-			errs <- httpServer.ListenAndServe()
-		}
-	}()
 	var result error
 	select {
 	case result = <-errs:

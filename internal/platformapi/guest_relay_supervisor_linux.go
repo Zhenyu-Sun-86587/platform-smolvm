@@ -16,7 +16,7 @@ import (
 
 // StartGuestRelays serves the Guest-grant API on Worker-verified connections
 // from execution-specific host sockets or an enrolled Node's reverse stream.
-func (s *Server) StartGuestRelays(ctx context.Context) error {
+func (s *Server) StartGuestRelays(ctx context.Context, workReady <-chan struct{}) error {
 	routes := map[rt.BundleRoute]customsmolvm.Route{}
 	for _, route := range s.Config.Runtime.Custom {
 		if route.GuestRelayDir == "" {
@@ -32,7 +32,16 @@ func (s *Server) StartGuestRelays(ctx context.Context) error {
 		return err
 	}
 	if len(routes) > 0 || len(workers) > 1 {
-		go s.superviseGuestRelays(ctx, routes)
+		go func() {
+			if workReady != nil {
+				select {
+				case <-workReady:
+				case <-ctx.Done():
+					return
+				}
+			}
+			s.superviseGuestRelays(ctx, routes)
+		}()
 	}
 	return nil
 }

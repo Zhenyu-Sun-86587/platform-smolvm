@@ -38,7 +38,17 @@ type Store struct {
 
 // Open takes the installation's process-wide writer lock before migrating or
 // serving any requests. Read transactions use their own bounded connection pool.
-func Open(ctx context.Context, path string) (_ *Store, err error) {
+func Open(ctx context.Context, path string) (*Store, error) {
+	return open(ctx, path, true)
+}
+
+// OpenForBundleDrain takes the normal exclusive lock on the existing registry.
+// Draining must leave it readable by the old service even if the upgrade fails.
+func OpenForBundleDrain(ctx context.Context, path string) (*Store, error) {
+	return open(ctx, path, false)
+}
+
+func open(ctx context.Context, path string, migrate bool) (_ *Store, err error) {
 	if path == "" {
 		return nil, fmt.Errorf("%w: database path is empty", ErrInvalid)
 	}
@@ -82,6 +92,9 @@ func Open(ctx context.Context, path string) (_ *Store, err error) {
 	if markerErr != nil && !errors.Is(markerErr, os.ErrNotExist) {
 		return nil, fmt.Errorf("read installation marker: %w", markerErr)
 	}
+	if !migrate && markerErr != nil {
+		return nil, fmt.Errorf("drain requires existing installation marker: %w", markerErr)
+	}
 	info, statErr := os.Lstat(path)
 	switch {
 	case statErr == nil:
@@ -117,13 +130,23 @@ func Open(ctx context.Context, path string) (_ *Store, err error) {
 	if err = s.writer.PingContext(ctx); err != nil {
 		return nil, err
 	}
-	control, err := s.migrate(ctx, strings.TrimSpace(string(marker)), markerErr == nil)
-	if err != nil {
-		return nil, err
-	}
-	if markerErr != nil {
-		if err = writeMarker(markerPath, control.InstallationID); err != nil {
+	if migrate {
+		control, err := s.migrate(ctx, strings.TrimSpace(string(marker)), markerErr == nil)
+		if err != nil {
 			return nil, err
+		}
+		if markerErr != nil {
+			if err = writeMarker(markerPath, control.InstallationID); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		var id string
+		if err := s.writer.QueryRowContext(ctx, "SELECT installation_id FROM meta WHERE id=1").Scan(&id); err != nil {
+			return nil, err
+		}
+		if id != strings.TrimSpace(string(marker)) {
+			return nil, fmt.Errorf("registry installation marker mismatch")
 		}
 	}
 
@@ -259,6 +282,7 @@ func (s *Store) migrate(ctx context.Context, marker string, hasMarker bool) (Con
 		{1055, "1055_template_root_size.sql"},
 		{1056, "1056_agent_accounts.sql"},
 		{1057, "1057_template_archives.sql"},
+		{1058, "1058_runtime_bundle_upgrade.sql"},
 	}
 	latest := files[len(files)-1].version
 	known := current == 0

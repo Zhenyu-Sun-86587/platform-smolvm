@@ -1,0 +1,87 @@
+package deployops
+
+import (
+	"database/sql"
+	"os"
+	"strings"
+	"testing"
+
+	_ "github.com/mattn/go-sqlite3"
+)
+
+func TestHealthFailureRestoresStoppedRelease(t *testing.T) {
+	dir := t.TempDir()
+	e := engine{ctx: t.Context(), stage: dir + "/stage", o: Options{Install: dir + "/install"}, active: []string{"deepfork-node.service"}, servicesStopped: true}
+	for _, p := range []string{e.stage + "/old", e.o.Install} {
+		if err := os.MkdirAll(p, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put := func(path, value string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(value), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(dir+"/systemctl", "#!/bin/sh\ncase \"$1\" in is-active) exit 1;; esac\n", 0755)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	e.installed = []string{"platformd"}
+	e.moved = []string{"platformd"}
+	put(e.stage+"/old/platformd", "binary A", 0755)
+	put(e.o.Install+"/platformd", "binary B", 0755)
+	cfg := dir + "/platform.yaml"
+	put(cfg, "config B", 0640)
+	put(e.stage+"/old/platform.yaml", "config A", 0600)
+	e.configBackups = map[string]string{cfg: e.stage + "/old/platform.yaml"}
+	for _, name := range []string{"platform.db", "catalog.sqlite"} {
+		path := dir + "/" + name
+		db, err := sql.Open("sqlite3", path+"?_journal_mode=WAL")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(`CREATE TABLE pins(digest TEXT); INSERT INTO pins VALUES('A')`); err != nil {
+			t.Fatal(err)
+		}
+		if err = e.backupDatabase(path, name); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(`UPDATE pins SET digest='B'`); err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+	}
+	if err := e.verifyUpgrade(); err == nil {
+		t.Fatal("injected health check passed")
+	}
+	if err := e.restoreUpgrade(); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{cfg: "config A", e.o.Install + "/platformd": "binary A"} {
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != want {
+			t.Fatal(path, string(got), err)
+		}
+	}
+	for _, b := range e.databases {
+		db, err := sql.Open("sqlite3", b.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		err = db.QueryRow("SELECT digest FROM pins").Scan(&got)
+		db.Close()
+		if err != nil || got != "A" {
+			t.Fatal(got, err)
+		}
+	}
+}
+
+func TestRenewOnlySelectedControllerPins(t *testing.T) {
+	raw := []byte(`{"nodes":[{"worker_id":"first","journal_id":"retain","routes":[{"manifest":"path","bundle_digest":"A","state_reader_id":"old"}]},{"worker_id":"second","routes":[{"manifest":"path","bundle_digest":"C","state_reader_id":"other"}]}]}`)
+	a, b := releaseIdentity{Digest: "A"}, releaseIdentity{Digest: "B"}
+	a.Contracts.Reader, b.Contracts.Reader = "old", "new"
+	data, err := refreshPins(raw, "path", a, b, "first")
+	if err != nil || !strings.Contains(string(data), `"bundle_digest": "B"`) || !strings.Contains(string(data), `"bundle_digest": "C"`) || !strings.Contains(string(data), `"journal_id": "retain"`) {
+		t.Fatal(string(data), err)
+	}
+}

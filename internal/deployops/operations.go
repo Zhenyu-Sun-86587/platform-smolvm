@@ -108,15 +108,16 @@ func (e *engine) pairBind() (err error) {
 		return err
 	}
 	// Keep the old route, manifest and catalog together on a failed validation or handshake.
-	var receipt struct {
-		Worker string `json:"worker_id"`
-	}
+	var receipt pairReceipt
 	b, err := os.ReadFile(o.Receipt)
 	if err != nil {
 		return err
 	}
 	if json.Unmarshal(b, &receipt) != nil || !identifier.MatchString(receipt.Worker) {
 		return errors.New("invalid worker receipt")
+	}
+	if handled, err := e.renewPair(orig, receipt); handled || err != nil {
+		return err
 	}
 	manifest := o.Etc + "/worker-manifests/" + receipt.Worker + "-runtime-bundle.json"
 	previous, manifestErr := os.ReadFile(manifest)
@@ -310,8 +311,19 @@ func (e *engine) switchUpgrade() error {
 		}
 	}
 	e.switched = true
+	if HasWorker(e.h.Role) {
+		if err := e.prepareBundleUpgrade(); err != nil {
+			return err
+		}
+	}
+	e.servicesStopped = true
 	if len(e.active) > 0 {
 		if err := e.system(append([]string{"stop"}, e.active...)...); err != nil {
+			return err
+		}
+	}
+	if e.upgradeServe != "" {
+		if err := e.backupDatabase(filepath.Join(e.o.Data, "worker", "catalog.sqlite"), "catalog.sqlite"); err != nil {
 			return err
 		}
 	}
@@ -350,6 +362,19 @@ func (e *engine) switchUpgrade() error {
 			return err
 		}
 	}
+	if e.upgradeServe != "" {
+		if err := e.workerUpgrade(e.o.Install+"/runtime/smolvm-resourced", e.o.Install+"/runtime", false); err != nil {
+			return err
+		}
+		if HasConsole(e.h.Role) {
+			if err := e.platformUpgrade(e.o.Install+"/bin/platformd", false); err != nil {
+				return err
+			}
+			if err := e.beginUpgradeHealth(); err != nil {
+				return err
+			}
+		}
+	}
 	return e.startActive()
 }
 func (e *engine) verifyUpgrade() error {
@@ -357,6 +382,9 @@ func (e *engine) verifyUpgrade() error {
 		if err := e.handshake(); err != nil {
 			return err
 		}
+	}
+	if e.upgradeServe != "" && (e.identity.Serve != e.upgradeServe || e.identity.Digest != e.next.Digest || e.identity.Reader != e.next.Contracts.Reader) {
+		return errors.New("upgraded Serve handshake differs from approved instance, bundle or reader")
 	}
 	if slices.Contains(e.active, "deepfork-platformd.service") {
 		if err := e.login(); err != nil {
@@ -371,6 +399,11 @@ func (e *engine) verifyUpgrade() error {
 	if err := e.recordRelease(); err != nil {
 		return err
 	}
+	if e.healthGate != "" {
+		if err := os.Remove(e.healthGate); err != nil {
+			return err
+		}
+	}
 	e.switched = false
 	return nil
 }
@@ -378,6 +411,9 @@ func (e *engine) restoreUpgrade() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	e.ctx = ctx
+	if !e.servicesStopped {
+		return e.startActive()
+	}
 	if len(e.active) > 0 {
 		if err := e.system(append([]string{"stop"}, e.active...)...); err != nil {
 			e.keepStage = true
@@ -398,7 +434,15 @@ func (e *engine) restoreUpgrade() error {
 		}
 		err = errors.Join(err, x)
 	}
-	err = errors.Join(err, e.startActive())
+	for _, database := range e.databases {
+		err = errors.Join(err, e.run("python3", "-c", sqliteBackup, database.copy, database.path, "rw"))
+	}
+	if e.healthGate != "" {
+		err = errors.Join(err, os.Remove(e.healthGate))
+	}
+	if err == nil {
+		err = e.startActive()
+	}
 	if err != nil {
 		e.keepStage = true
 		return fmt.Errorf("restore previous release from %s: %w", e.stage, err)
