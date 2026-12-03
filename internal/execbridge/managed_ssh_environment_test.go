@@ -2,6 +2,8 @@ package execbridge
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -16,5 +18,14 @@ func TestManagedSSHEnvironmentConfigPreservesOpenSSHValues(t *testing.T) {
 	}
 	if _, err := sshEnvironmentConfig(map[string]string{"SSH_VALUE": "multi\nline"}); !errors.Is(err, ErrSSHEnvironment) {
 		t.Fatal("unrepresentable SSH value was not rejected")
+	}
+}
+
+func TestManagedSSHDAccounts(t *testing.T) {
+	lines := strings.Split(managedSSHDConfig, "\n")
+	for _, directive := range []string{"AllowUsers dev root", "PermitRootLogin prohibit-password", "AuthenticationMethods publickey", "PasswordAuthentication no"} {
+		if !slices.Contains(lines, directive) {
+			t.Errorf("missing sshd directive %q", directive)
+		}
 	}
 }

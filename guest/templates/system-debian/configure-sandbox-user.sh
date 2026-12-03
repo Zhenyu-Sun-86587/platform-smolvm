@@ -33,7 +33,7 @@ directory_or_absent /home
 for entry in /home/* /home/.[!.]* /home/..?*; do
     [ -e "$entry" ] || [ -L "$entry" ] || continue
     case "$entry" in
-        "$sandbox_home"|"$legacy_home") directory_or_absent "$entry" ;;
+        "$sandbox_home"|"$legacy_home"|/home/dev) directory_or_absent "$entry" ;;
         *) fail "unexpected home entry $entry; preserve or migrate it first" ;;
     esac
 done

@@ -60,6 +60,8 @@ config=$(dirname -- "$script")/../../../guest/templates/system-debian/configure-
 [[ -r $config ]] || config=$(dirname -- "$script")/configure-sandbox-user.sh
 [[ -f $config && -r $config ]] || die "Missing configure-sandbox-user.sh (guest/templates/system-debian or next to this script)"
 
+dev_config=${config%/*}/ensure-dev-user.sh
+[[ -r $dev_config ]] || die "Missing $dev_config"
 desktop_dir=$(dirname -- "$config")/../desktop
 min_free_mib=${ENRICH_APT_FREE_MIB:-384}
 [[ $min_free_mib =~ ^[1-9][0-9]{0,5}$ ]] || die "ENRICH_APT_FREE_MIB must be a positive integer up to 999999"
@@ -171,12 +173,13 @@ gh_ready() {
 }
 if [[ -z $missing && $fsck_result == 0 ]] &&
     grep -Eq '^Filesystem state:[[:space:]]+clean$' <<<"$metadata" &&
-    gh_ready && agent_dirs check && { ! $desktop || sh "$desktop_dir/install.sh" "$root" --check; } && dns_profile check && legacy_keys check && guest /bin/sh -s -- --check <"$config" &&
+    gh_ready && agent_dirs check && { ! $desktop || sh "$desktop_dir/install.sh" "$root" --check; } && dns_profile check && legacy_keys check && guest /bin/sh -s -- --check <"$config" && guest /bin/sh -s -- --check <"$dev_config" &&
     guest /bin/sh -ec '
         [ -z "$(find /var/lib/apt/lists -mindepth 1 -print -quit)" ] &&
         [ -z "$(find /var/cache/apt/archives -type f ! -name lock -print -quit)" ] &&
         visudo -c >/dev/null &&
-        [ "$(runuser -u sandbox -- sudo -n /usr/bin/id -u)" = 0 ]'; then
+        [ "$(runuser -u sandbox -- sudo -n /usr/bin/id -u)" = 0 ] &&
+        [ "$(runuser -u dev -- sudo -n /usr/bin/id -u)" = 0 ]'; then
     echo "Image already enriched"
     sha256sum "$image"
     exit 0
@@ -258,6 +261,7 @@ rmdir "$saved"
 APT
 fi
 guest /bin/sh -s <"$config"
+guest /bin/sh -s <"$dev_config"
 dns_profile install
 agent_dirs install
 if $desktop; then sh "$desktop_dir/install.sh" "$root"; fi
@@ -267,6 +271,8 @@ missing=$(missing_packages)
 guest visudo -c
 uid=$(guest runuser -u sandbox -- sudo -n /usr/bin/id -u)
 [[ $uid == 0 ]] || die "Sandbox passwordless sudo check failed"
+uid=$(guest runuser -u dev -- sudo -n /usr/bin/id -u)
+[[ $uid == 0 ]] || die "Dev passwordless sudo check failed"
 umount -R "$root"
 e2fsck -fn "$candidate"
 sync -f "$candidate"

@@ -76,6 +76,7 @@ type ForkSubmission struct {
 	Parameters    struct {
 		MemoryForkBackend string   `json:"memory_fork_backend,omitempty"`
 		Children          []string `json:"children"`
+		ChildHostnames    []string `json:"child_hostnames,omitempty"`
 		Admission         string   `json:"admission,omitempty"`
 	} `json:"parameters"`
 }

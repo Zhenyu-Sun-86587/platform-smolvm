@@ -65,7 +65,7 @@ func allocateForkChildren(ctx context.Context, tx *sql.Tx, op *Operation, source
 		if err != nil {
 			return err
 		}
-		op.Children = append(op.Children, OperationChild{Ordinal: ordinal, MachineID: mid, WorkerID: op.WorkerID, BindingID: child.BindingID,
+		op.Children = append(op.Children, OperationChild{Ordinal: ordinal, MachineID: mid, MachineName: name, WorkerID: op.WorkerID, BindingID: child.BindingID,
 			State: "pending", ResourceIndependence: "unknown"})
 		if err = SeedLifecycle(ctx, tx, mid, source.ID, op.Request, op.ID); err != nil {
 			return err

@@ -207,7 +207,7 @@ func TestManagedSSHAcceptsExactlyOnePlainCanonicalPublicKey(t *testing.T) {
 }
 
 func TestManagedSSHTerminalAgentStream(t *testing.T) {
-	for _, mode := range []string{"pipe", "pty", "revoke", "disconnect", "stale-pin", "revoke-during-handshake", "agent-starting", "lost-start-ack"} {
+	for _, mode := range []string{"pipe", "pty", "dev-pipe", "dev-login", "root-login", "invalid-user", "revoke", "disconnect", "stale-pin", "revoke-during-handshake", "agent-starting", "lost-start-ack"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -240,9 +240,29 @@ func TestManagedSSHTerminalAgentStream(t *testing.T) {
 			if mode == "stale-pin" {
 				pin = "old-key"
 			}
-			isTTY := mode == "pty"
-			if err := wsjson.Write(ctx, ws, map[string]any{"user": "root", "argv": []string{"echo", "$HOME"}, "tty": isTTY, "cols": 101, "rows": 50, "ssh_host_key": pin}); err != nil {
+			isTTY := mode == "pty" || mode == "dev-login" || mode == "root-login"
+			user := "root"
+			argv := []string{"echo", "$HOME"}
+			if mode == "dev-pipe" {
+				user = "dev"
+			}
+			if mode == "dev-login" {
+				user = ""
+			}
+			if mode == "invalid-user" {
+				user = "nobody"
+			}
+			if mode == "dev-login" || mode == "root-login" {
+				argv = nil
+			}
+			if err := wsjson.Write(ctx, ws, map[string]any{"user": user, "argv": argv, "tty": isTTY, "cols": 101, "rows": 50, "ssh_host_key": pin}); err != nil {
 				t.Fatal(err)
+			}
+			if mode == "invalid-user" {
+				if err := <-finished; !errors.Is(err, registry.ErrInvalid) {
+					t.Fatal(err)
+				}
+				return
 			}
 			if mode == "stale-pin" {
 				if err := <-finished; !errors.Is(err, registry.ErrGeneration) {
@@ -304,7 +324,21 @@ func TestManagedSSHTerminalAgentStream(t *testing.T) {
 			admit := read()
 			session := admit["session"].(map[string]any)
 			command := session["command"].([]any)
-			if admit["method"] != "vm_exec_controlled" || command[len(command)-1] != "echo $HOME" || (session["terminal"] != nil) != isTTY {
+			last := "echo $HOME"
+			if argv == nil {
+				last = "-l"
+			}
+			switch script := command[2].(string); user {
+			case "root":
+				if script != rootSSHLogin {
+					t.Fatal("unexpected root login", script)
+				}
+			default:
+				if !strings.Contains(script, "--reuid=dev") || strings.Contains(script, "/etc/hostname") {
+					t.Fatal("unexpected dev login", script)
+				}
+			}
+			if admit["method"] != "vm_exec_controlled" || command[len(command)-1] != last || (session["terminal"] != nil) != isTTY {
 				t.Fatal(admit)
 			}
 			if !strings.Contains(string(lifecycle.JSON(session["env"])), "opaque-device-proof") {

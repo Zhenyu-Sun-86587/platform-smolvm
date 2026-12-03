@@ -144,6 +144,7 @@ func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
 			return j.fail(ctx, registry.ErrStaleObservation)
 		}
 		request.Parameters.Children = append(request.Parameters.Children, binding.RuntimeName)
+		request.Parameters.ChildHostnames = append(request.Parameters.ChildHostnames, SanitizeGuestHostname(child.MachineName))
 	}
 	request.RequestDigest = nativeForkDigest(request)
 	j.Intent.Fork = &nativeForkIntent{

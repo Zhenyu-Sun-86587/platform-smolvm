@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	systemdebian "sandbox-platform/guest/templates/system-debian"
 	rt "sandbox-platform/internal/runtime"
 )
 
@@ -17,7 +18,7 @@ const managedSSHChunkSize = 64 << 10
 const managedSSHReapWait = 2 * time.Second
 
 // Read the private host key before consuming any SSH transport bytes.
-const managedSSHLauncher = `set -eu
+var managedSSHLauncher = "set -eu\n" + systemdebian.EnsureDevUser + `
 mask=$(umask)
 umask 077
 dir=/run/sandbox-ssh-inetd
@@ -40,16 +41,9 @@ printf '\001'
 /usr/sbin/sshd -i -e -h "$dir/host_ed25519_key" -f "/proc/$$/fd/3"
 exit $?`
 
-// OpenManagedSSHD runs one inetd-mode OpenSSH process on an already scoped
-// System Agent connection. The context limits startup. The caller closes the
-// returned stream when the authorized tunnel ends.
-func OpenManagedSSHD(ctx context.Context, socket net.Conn, publicKey ssh.PublicKey, hostKey []byte, environment map[string]string, authorize func(context.Context) error) (*SSHDStream, error) {
-	if publicKey == nil || publicKey.Type() != ssh.KeyAlgoED25519 || len(hostKey) == 0 || len(hostKey) > 4096 {
-		return nil, rt.ErrInvalid
-	}
-	// Both parts of the key are fixed-format tokens. No shell, client
-	// comment, authorization file, or user-controlled option is involved.
-	const configBase = `AllowUsers root
+// Both parts of the key are fixed-format tokens. No shell, client
+// comment, authorization file, or user-controlled option is involved.
+const managedSSHDConfig = `AllowUsers dev root
 PermitRootLogin prohibit-password
 AuthenticationMethods publickey
 PasswordAuthentication no
@@ -65,6 +59,15 @@ X11Forwarding no
 PermitUserRC no
 Subsystem sftp internal-sftp
 AuthorizedKeysCommand /bin/echo restrict,pty,port-forwarding `
+
+// OpenManagedSSHD runs one inetd-mode OpenSSH process on an already scoped
+// System Agent connection. The context limits startup. The caller closes the
+// returned stream when the authorized tunnel ends.
+func OpenManagedSSHD(ctx context.Context, socket net.Conn, publicKey ssh.PublicKey, hostKey []byte, environment map[string]string, authorize func(context.Context) error) (*SSHDStream, error) {
+	if publicKey == nil || publicKey.Type() != ssh.KeyAlgoED25519 || len(hostKey) == 0 || len(hostKey) > 4096 {
+		return nil, rt.ErrInvalid
+	}
+
 	config, err := sshEnvironmentConfig(environment)
 	if err != nil {
 		return nil, err
@@ -72,7 +75,7 @@ AuthorizedKeysCommand /bin/echo restrict,pty,port-forwarding `
 	if len(config) > 120<<10 {
 		return nil, ErrSSHEnvironment
 	}
-	config = configBase + string(ssh.MarshalAuthorizedKey(publicKey)) + config
+	config = managedSSHDConfig + string(ssh.MarshalAuthorizedKey(publicKey)) + config
 	if err := startGuestCommand(ctx, socket, rt.ExecSessionRequest{
 		ExecRequest: rt.ExecRequest{
 			Command: []string{"/bin/sh", "-c", managedSSHLauncher, "sandbox-ssh-inetd", strconv.Itoa(len(hostKey))},

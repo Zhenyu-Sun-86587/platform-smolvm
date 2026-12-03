@@ -407,7 +407,7 @@ func managedSSHConfig(binary, dir, profile, origin, identity string, aliases []s
 		hostKey := exec + " managed-ssh-host-key" + originFlag + " " + alias.machine
 		fmt.Fprintf(&config, `Host %s
     HostName %s
-    User root
+    User dev
     ConnectTimeout 90
     BatchMode yes
     CanonicalizeHostname no

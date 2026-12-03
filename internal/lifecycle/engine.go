@@ -498,6 +498,7 @@ func (e *Engine) drive(parent context.Context, op registry.Operation) error {
 			return loadErr
 		}
 		if request.BootMode == rt.BootSystem {
+			request.Name = machine.Name
 			return j.driveSystemLaunch(ctx, request, err)
 		}
 	}

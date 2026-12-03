@@ -37,6 +37,7 @@ type LaunchSubmission struct {
 }
 
 type LaunchParameters struct {
+	Hostname          string         `json:"hostname,omitempty"`
 	Name              string         `json:"name"`
 	BootProfile       string         `json:"boot_profile"`
 	MemoryForkProfile string         `json:"memory_fork_profile,omitempty"`

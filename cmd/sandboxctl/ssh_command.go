@@ -17,6 +17,8 @@ import (
 	"golang.org/x/term"
 )
 
+const defaultSSHUser = "dev"
+
 type sshOptions struct {
 	user, identity string
 	batch, legacy  bool
@@ -31,7 +33,7 @@ func (c *client) ssh() *cobra.Command {
 		return c.connect(cmd, args, opts)
 	})
 	command.Aliases = []string{"ssh"}
-	command.Flags().StringVar(&opts.user, "user", "root", "Guest SSH user")
+	command.Flags().StringVar(&opts.user, "user", defaultSSHUser, "Guest SSH user")
 	command.Flags().StringVar(&opts.identity, "identity", "", "Use an enrolled OpenSSH private key on the legacy tunnel")
 	command.Flags().BoolVar(&opts.legacy, "legacy", false, "Use enrolled keys or an SSH agent on the published SSH service")
 	command.Flags().BoolVar(&opts.batch, "batch-mode", false, "Disable OpenSSH password and confirmation prompts")
@@ -49,7 +51,7 @@ func (c *client) connect(cmd *cobra.Command, args []string, opts sshOptions) err
 	if err := c.setup(); err != nil {
 		return err
 	}
-	discoverManaged := opts.identity == "" && !opts.legacy && opts.user == "root"
+	discoverManaged := opts.identity == "" && !opts.legacy && (opts.user == defaultSSHUser || opts.user == "root")
 	if discoverManaged || !c.jsonOutput {
 		current, readErr := c.readSSHMachine(cmd.Context(), id)
 		// Legacy SSH can still connect when the optional status read fails.
@@ -65,7 +67,7 @@ func (c *client) connect(cmd *cobra.Command, args []string, opts sshOptions) err
 				return err
 			}
 			if managed {
-				return c.connectManaged(cmd, current, pin, args[1:])
+				return c.connectManaged(cmd, current, pin, opts.user, args[1:])
 			}
 		}
 	}
@@ -173,11 +175,11 @@ func (c *client) waitForGuest(parent context.Context, current sshMachineDetails,
 	return pin, nil
 }
 
-func (c *client) connectManaged(cmd *cobra.Command, current sshMachineDetails, pin string, args []string) error {
+func (c *client) connectManaged(cmd *cobra.Command, current sshMachineDetails, pin, user string, args []string) error {
 	input, ok := cmd.InOrStdin().(*os.File)
 	tty := len(args) == 0 && ok && term.IsTerminal(int(input.Fd()))
 	cols, rows := terminalSize(cmd.InOrStdin())
-	request := commandArgs(args, "", "root")
+	request := commandArgs(args, "", user)
 	request["tty"], request["cols"], request["rows"] = tty, cols, rows
 	ws, seq, err := c.dialManagedTerminal(cmd, current, pin, request)
 	if err != nil {

@@ -82,7 +82,7 @@ func (e *Engine) FirstSystemLaunch(ctx context.Context, m registry.Machine, b re
 	if err := json.Unmarshal(m.Spec, &request); err != nil {
 		return rt.LaunchParameters{}, err
 	}
-	request.TemplateID = m.TemplateID
+	request.Name, request.TemplateID = m.Name, m.TemplateID
 	spec, err := e.systemLaunchSpec(ctx, request)
 	if err != nil {
 		return rt.LaunchParameters{}, err
@@ -122,7 +122,7 @@ func (e *Engine) systemLaunchParameters(ctx context.Context, b registry.Binding,
 	}
 	disks := []rt.LaunchDisk{{AttachmentID: b.ID + "-root", DeviceID: "root", Role: "root", GenerationID: root}}
 	return rt.LaunchParameters{
-		Name: b.RuntimeName, BootProfile: rt.SystemBootProfile, CPUs: request.Resources.CPUs,
+		Name: b.RuntimeName, Hostname: SanitizeGuestHostname(request.Name), BootProfile: rt.SystemBootProfile, CPUs: request.Resources.CPUs,
 		MemoryMiB: request.Resources.Memory, Init: "/sbin/init", Args: []string{},
 		MemoryForkProfile: request.launchMemoryProfile(), Network: request.Network, LiveComputeGrowth: request.LiveComputeGrowth, Disks: append(disks, attachments...),
 	}, nil

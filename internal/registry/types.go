@@ -234,6 +234,7 @@ const (
 )
 
 type OperationChild struct {
+	MachineName          string                `json:"-"`
 	Ordinal              int                   `json:"ordinal"`
 	WorkerID             string                `json:"worker_id"`
 	MachineID            string                `json:"machine_id"`

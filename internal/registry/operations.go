@@ -61,12 +61,12 @@ func loadChildren(ctx context.Context, q queryer, op Operation) (Operation, erro
 		return op, nil
 	}
 	children, err := queryRows(ctx, q, `SELECT c.ordinal, b.machine_id, c.binding_id, c.state,
-		COALESCE(c.resource_independence, ''), COALESCE(c.error_code, ''), c.resource_proof_json, c.attempt, b.worker_id
-		FROM operation_children c JOIN runtime_bindings b ON b.id = c.binding_id
+		COALESCE(c.resource_independence, ''), COALESCE(c.error_code, ''), c.resource_proof_json, c.attempt, b.worker_id, m.name
+		FROM operation_children c JOIN runtime_bindings b ON b.id = c.binding_id JOIN machines m ON m.id = b.machine_id
 		WHERE c.operation_id = ? ORDER BY c.ordinal`, func(row scanner) (OperationChild, error) {
 		var child OperationChild
 		var proof string
-		if err := row.Scan(&child.Ordinal, &child.MachineID, &child.BindingID, &child.State, &child.ResourceIndependence, &child.ErrorCode, &proof, &child.Attempt, &child.WorkerID); err != nil {
+		if err := row.Scan(&child.Ordinal, &child.MachineID, &child.BindingID, &child.State, &child.ResourceIndependence, &child.ErrorCode, &proof, &child.Attempt, &child.WorkerID, &child.MachineName); err != nil {
 			return child, err
 		}
 		return child, json.Unmarshal([]byte(proof), &child.ResourceProof)

@@ -48,7 +48,7 @@ func (c *client) sshConfig() *cobra.Command {
 			host, id, user, id, base, id)
 		return err
 	})
-	cmd.Flags().StringVar(&user, "user", "root", "Guest SSH user")
+	cmd.Flags().StringVar(&user, "user", defaultSSHUser, "Guest SSH user")
 	cmd.AddCommand(c.sshConfigSync())
 	return cmd
 }

@@ -8,5 +8,8 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitEmptyPasswords no
 UsePAM yes
-AuthorizedKeysFile /etc/ssh/sandbox-managed/authorized_keys
+AllowUsers dev root
+AuthorizedKeysFile none
+AuthorizedKeysCommandUser root
+AuthorizedKeysCommand /bin/cat /etc/ssh/sandbox-managed/authorized_keys
 Subsystem sftp internal-sftp

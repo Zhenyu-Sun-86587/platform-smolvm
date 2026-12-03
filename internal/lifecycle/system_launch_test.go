@@ -12,12 +12,21 @@ import (
 type publishedGuestRuntime struct {
 	*systemLaunchRuntime
 	rt.NativeGuestControl
-	probed chan rt.ExecutionRef
+	probed   chan rt.ExecutionRef
+	identity rt.ExecRequest
 }
 
 func (w *publishedGuestRuntime) GuestCapabilities(_ context.Context, ref rt.ExecutionRef) ([]string, error) {
 	w.probed <- ref
 	return []string{rt.SystemExecStreamCapability}, nil
+}
+
+func (w *publishedGuestRuntime) GuestExec(_ context.Context, ref rt.ExecutionRef, request rt.ExecRequest) (rt.ExecResult, error) {
+	if ref != w.execution {
+		return rt.ExecResult{}, rt.ErrInvalid
+	}
+	w.identity = request
+	return rt.ExecResult{}, nil
 }
 
 func (*publishedGuestRuntime) LifecycleWorkerSocket() string { return "/test-worker" }
@@ -97,7 +106,7 @@ func TestSystemCreateReconcilesLostLaunchResponse(t *testing.T) {
 			if err := engine.DB.EnsureTemplate(ctx, tpl); err != nil {
 				t.Fatal(err)
 			}
-			request := Create{Name: "system-machine", TemplateID: tpl.ID, RuntimeInstanceID: route.InstanceID, BootMode: rt.BootSystem, Start: true}
+			request := Create{Name: "System Machine", TemplateID: tpl.ID, RuntimeInstanceID: route.InstanceID, BootMode: rt.BootSystem, Start: true}
 			request.Resources.CPUs, request.Resources.Memory = 2, 1024
 			accepted, _, err := engine.DB.Accept(ctx, registry.AcceptRequest{
 				Kind: "create", PrincipalID: owner, Epoch: epoch, Key: "system", Scope: "POST /v1/machines", Name: request.Name,
@@ -116,7 +125,7 @@ func TestSystemCreateReconcilesLostLaunchResponse(t *testing.T) {
 			}
 			sent := worker.requests[0]
 			if sent.OperationID != accepted.ID || sent.Expected.ExecutionEpoch != 0 || sent.Expected.IncarnationID != nil ||
-				sent.Parameters.BootProfile != rt.SystemBootProfile || sent.Parameters.Init != "/sbin/init" || sent.Parameters.Name != accepted.RuntimeName ||
+				sent.Parameters.BootProfile != rt.SystemBootProfile || sent.Parameters.Init != "/sbin/init" || sent.Parameters.Name != accepted.RuntimeName || sent.Parameters.Hostname != "system-machine" ||
 				len(sent.Parameters.Disks) != 1 || sent.Parameters.Disks[0].GenerationID != "debian-root" || sent.Parameters.Disks[0].ReadOnly ||
 				sent.Parameters.Disks[0].AttachmentID != accepted.BindingID+"-root" {
 				t.Fatalf("invalid submitted System launch: %+v", sent)
@@ -132,6 +141,9 @@ func TestSystemCreateReconcilesLostLaunchResponse(t *testing.T) {
 					t.Fatal(err)
 				}
 				engine.workers.Wait()
+				if len(guest.identity.Command) != 5 || guest.identity.Command[4] != "system-machine" {
+					t.Fatalf("guest identity command: %q", guest.identity.Command)
+				}
 				select {
 				case ref := <-guest.probed:
 					if ref != worker.execution {
@@ -139,6 +151,27 @@ func TestSystemCreateReconcilesLostLaunchResponse(t *testing.T) {
 					}
 				default:
 					t.Fatal("launch publication did not start a Guest handshake")
+				}
+				binding, err := engine.DB.GetBinding(ctx, accepted.BindingID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := engine.DB.DB().ExecContext(ctx, "UPDATE machines SET name=? WHERE id=?", "Renamed Box", accepted.MachineID); err != nil {
+					t.Fatal(err)
+				}
+				// End the configure step before its background observation runs.
+				// The scheduler owns the observation for this execution.
+				step, cancel := context.WithCancel(ctx)
+				published := false
+				p := pendingOperation{publish: func(machine string, ref rt.ExecutionRef) {
+					cancel()
+					published = true
+					engine.observePublishedGuest(ctx, machine, "", ref)
+				}}
+				(&Job{Engine: engine, Binding: binding}).ObserveRenamedGuest(context.WithValue(step, operationWaitKey{}, &p))
+				cancel()
+				if !published || guest.identity.Command[4] != "renamed-box" {
+					t.Fatalf("rename did not update the running execution: published=%t, command=%q", published, guest.identity.Command)
 				}
 				status = "ready"
 			} else if err := engine.drive(ctx, dispatched); err != nil {
@@ -172,7 +205,7 @@ func TestSystemCreateReconcilesLostLaunchResponse(t *testing.T) {
 			if status == "ready" {
 				var proof nativeSSHEvidence
 				if err := json.Unmarshal(binding.GuestManagementEvidence, &proof); err != nil || proof.ExecStream == nil ||
-					!proof.ExecStream.Supported || proof.ExecStream.Execution != worker.execution {
+					!proof.ExecStream.Supported || proof.ExecStream.Execution != worker.execution || proof.Hostname != "renamed-box" {
 					t.Fatal(proof, err)
 				}
 			}

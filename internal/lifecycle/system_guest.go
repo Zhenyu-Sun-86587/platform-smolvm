@@ -18,6 +18,7 @@ const systemSSHCommand = "/usr/local/sbin/sandbox-system-ssh-sync"
 const SystemSSHPort = 2222
 
 type nativeSSHEvidence struct {
+	Hostname     string                      `json:"hostname,omitempty"`
 	Ready        bool                        `json:"ssh_ready"`
 	Key          string                      `json:"ssh_host_key,omitempty"`
 	KeysetDigest string                      `json:"ssh_keyset_digest,omitempty"`
@@ -33,16 +34,17 @@ type nativeSSHRequest struct {
 
 func keysetDigest(data []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(data)) }
 
-func (e *Engine) systemGuestProfile(ctx context.Context, binding registry.Binding) (templates.Spec, error) {
+func (e *Engine) systemGuestProfile(ctx context.Context, binding registry.Binding) (templates.Spec, string, error) {
 	machine, err := e.DB.GetMachine(ctx, binding.MachineID)
 	if err != nil {
-		return templates.Spec{}, err
+		return templates.Spec{}, "", err
 	}
 	template, err := e.DB.GetTemplate(ctx, machine.TemplateID)
 	if err != nil {
-		return templates.Spec{}, err
+		return templates.Spec{}, "", err
 	}
-	return templates.ReadSpec(template)
+	spec, err := templates.ReadSpec(template)
+	return spec, machine.Name, err
 }
 
 func systemSSHEvidence(b registry.Binding) (nativeSSHEvidence, error) {
@@ -90,7 +92,7 @@ func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Bindin
 	if !ok || binding.ExecutionEpoch == 0 || ref != binding.ExecutionRef() || x.Native.PowerState != registry.PowerRunning {
 		return ""
 	}
-	profile, err := e.systemGuestProfile(ctx, binding)
+	profile, name, err := e.systemGuestProfile(ctx, binding)
 	if err != nil || profile.BootMode != rt.BootSystem {
 		return ""
 	}
@@ -112,6 +114,9 @@ func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Bindin
 	var evidence nativeSSHEvidence
 	if json.Unmarshal(binding.GuestManagementEvidence, &evidence) != nil || evidence.Execution != ref {
 		evidence = nativeSSHEvidence{Execution: ref}
+	}
+	if name != "" && evidence.Hostname != SanitizeGuestHostname(name) {
+		evidence.Hostname = e.reconcileGuestHostname(probe, guest, binding, ref, name)
 	}
 	evidence.FileTransfer = nil
 	evidence.ExecStream = nil
@@ -180,7 +185,7 @@ func (e *Engine) RequestNativeSSH(ctx context.Context, binding registry.Binding)
 	if binding.Status != "current" || binding.ExecutionEpoch == 0 {
 		return registry.ErrStaleObservation
 	}
-	profile, err := e.systemGuestProfile(ctx, binding)
+	profile, _, err := e.systemGuestProfile(ctx, binding)
 	if err != nil {
 		return err
 	}
@@ -241,7 +246,7 @@ func (j *Job) driveNativeSSH(ctx context.Context, routeError error) error {
 	if routeError != nil || !canManage || !canInspect || request.KeysetDigest == "" {
 		return j.fail(ctx, rt.ErrUnsupported)
 	}
-	profile, err := j.systemGuestProfile(ctx, j.Binding)
+	profile, _, err := j.systemGuestProfile(ctx, j.Binding)
 	if err != nil {
 		return j.fail(ctx, err)
 	}
@@ -284,8 +289,10 @@ func (j *Job) driveNativeSSH(ctx context.Context, routeError error) error {
 	x := nativeObservation(j.Binding, ref, registry.PowerRunning, j.Binding.CapabilityProfileID)
 	x.GuestManagementStatus = "ready"
 	var previous nativeSSHEvidence
-	_ = json.Unmarshal(j.Binding.GuestManagementEvidence, &previous)
+	if json.Unmarshal(j.Binding.GuestManagementEvidence, &previous) != nil || previous.Execution != ref {
+		previous = nativeSSHEvidence{}
+	}
 	x.GuestManagementEvidence = JSON(nativeSSHEvidence{Ready: true, Key: key, KeysetDigest: request.KeysetDigest, Execution: ref,
-		FileTransfer: previous.FileTransfer, ExecStream: previous.ExecStream})
+		Hostname: previous.Hostname, FileTransfer: previous.FileTransfer, ExecStream: previous.ExecStream})
 	return j.Done(ctx, registry.TransitionRequest{Effect: registry.EffectApplied, Observation: &x})
 }

@@ -62,6 +62,7 @@ func (j *Job) ColdStartDiskBackup(ctx context.Context) error {
 		j.Written = j.Intent.Launch != nil
 		return j.fail(ctx, &Failure{"DISK_BACKUP_WRITER_CHANGED", "The restored disks have no matching System machine to start."})
 	}
+	request.Name = machine.Name
 	j.Runtime, err = j.ForBinding(j.Binding)
 	return j.driveSystemLaunch(ctx, request, err)
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -690,9 +691,13 @@ func TestOmittedForkBackendDispatchedAsAuto(t *testing.T) {
 			ctx := context.Background()
 			e, worker, req := nativeForkFixture(t, ctx)
 			req.Kind = tc.kind
+			req.ForkChildren = []string{"First Fork", "Second.Box"}
+			req.Request = json.RawMessage(`{"children":[{"name":"First Fork"},{"name":"Second.Box"}]}`)
+			wantNames := []string{"first-fork", "second-box"}
 			if tc.kind == rt.IndependentFork {
+				wantNames = wantNames[:1]
 				req.ForkChildren = req.ForkChildren[:1]
-				req.Request = json.RawMessage(`{"child_name":"first","require_independent":true}`)
+				req.Request = json.RawMessage(`{"child_name":"First Fork","require_independent":true}`)
 			}
 			worker.memoryFork = rt.MemoryForkObservation{Profile: tc.profile, KernelCowSupported: tc.want == "kernel_cow", NativeSupported: tc.want == "native"}
 			b, err := e.DB.GetBinding(ctx, "source-bind")
@@ -712,6 +717,7 @@ func TestOmittedForkBackendDispatchedAsAuto(t *testing.T) {
 			}
 			var intent Intent
 			if err := json.Unmarshal(op.Dispatch, &intent); err != nil || intent.Fork == nil ||
+				!slices.Equal(intent.Fork.Submission.Parameters.ChildHostnames, wantNames) || len(intent.Fork.Submission.Parameters.Children) != len(wantNames) ||
 				intent.Fork.SelectedMemoryBackend != tc.want || intent.Fork.Submission.Parameters.MemoryForkBackend != "auto" ||
 				worker.forkReceipt.Fork == nil || worker.forkReceipt.Fork.RequestedMemoryForkBackend != "auto" {
 				t.Fatalf("fork intent=%s receipt=%+v: %v", op.Dispatch, worker.forkReceipt.Fork, err)

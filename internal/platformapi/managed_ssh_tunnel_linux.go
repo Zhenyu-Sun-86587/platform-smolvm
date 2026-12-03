@@ -13,6 +13,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"golang.org/x/crypto/ssh"
+	systemdebian "sandbox-platform/guest/templates/system-debian"
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/execbridge"
 	"sandbox-platform/internal/gateway"
@@ -181,6 +182,17 @@ export HOME SHELL USER=root LOGNAME=root
 cd "$HOME" || exit 1
 exec "$SHELL" "$@"`
 
+// Drop credentials in-place so the account shell retains the Guest PTY and
+// the environment supplied for this execution.
+const devSSHLogin = `
+exec /usr/bin/setpriv --reuid=dev --regid="$(id -g dev)" --init-groups -- /bin/sh -ec '
+record=$(getent passwd dev)
+SHELL=${record##*:}; record=${record%:*}; HOME=${record##*:}
+export HOME SHELL USER=dev LOGNAME=dev
+cd "$HOME"
+exec "$SHELL" "$@"
+' sandbox-ssh "$@"`
+
 func serveSSHTerminal(parent context.Context, conn *websocket.Conn, agent net.Conn, env map[string]string, key string, check func(context.Context) error) error {
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
@@ -197,10 +209,18 @@ func serveSSHTerminal(parent context.Context, conn *websocket.Conn, agent net.Co
 	if spec.HostKey != "" && spec.HostKey != key {
 		return registry.ErrGeneration
 	}
-	if spec.User != "root" || len(spec.Argv) > 1024 {
+	if len(spec.Argv) > 1024 {
 		return registry.ErrInvalid
 	}
-	args := []string{"/bin/sh", "-c", rootSSHLogin, "sandbox-ssh"}
+	var args []string
+	switch spec.User {
+	case "root":
+		args = []string{"/bin/sh", "-c", rootSSHLogin, "sandbox-ssh"}
+	case "", "dev":
+		args = []string{"/bin/sh", "-ec", systemdebian.EnsureDevUser + devSSHLogin, "sandbox-ssh"}
+	default:
+		return registry.ErrInvalid
+	}
 	if len(spec.Argv) == 0 {
 		args = append(args, "-l")
 	} else {

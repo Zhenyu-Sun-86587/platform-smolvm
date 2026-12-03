@@ -444,7 +444,7 @@ func (s *Server) configure(ctx context.Context, j *lifecycle.Job) error {
 		obs = &x
 	}
 	result["status"] = status
-	return j.Done(ctx, registry.TransitionRequest{Effect: "applied", Observation: obs, Result: lifecycle.JSON(result), Apply: func(ctx context.Context, tx *sql.Tx) error {
+	err = j.Done(ctx, registry.TransitionRequest{Effect: "applied", Observation: obs, Result: lifecycle.JSON(result), Apply: func(ctx context.Context, tx *sql.Tx) error {
 		var idle, res any
 		if v.Idle != nil {
 			idle = string(lifecycle.JSON(v.Idle))
@@ -455,6 +455,10 @@ func (s *Server) configure(ctx context.Context, j *lifecycle.Job) error {
 		_, err := tx.ExecContext(ctx, `UPDATE machines SET name=COALESCE(?,name),keep_running=COALESCE(?,keep_running),idle_policy_json=COALESCE(?,idle_policy_json),spec_json=CASE WHEN ? IS NULL THEN spec_json ELSE json_set(spec_json,'$.resources',json_patch(COALESCE(json_extract(spec_json,'$.resources'),'{}'),?)) END WHERE id=?`, v.Name, v.Keep, idle, res, res, j.Op.MachineID)
 		return err
 	}})
+	if err == nil && v.Name != nil {
+		j.ObserveRenamedGuest(ctx)
+	}
+	return err
 }
 func normalizeSSHPublicKey(value string) (string, string, error) {
 	key, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(value))
