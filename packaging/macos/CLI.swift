@@ -10,6 +10,23 @@ struct Profile: Decodable, Equatable {
     let saved: Bool
     let origin: URL?
     let deviceId: String?
+    let username: String?
+    let certPinned: Bool?
+
+    var accountName: String {
+        if let username, !username.isEmpty { return username }
+        if let host = origin?.host, !host.isEmpty { return host }
+        return profile
+    }
+
+    var displayName: String {
+        guard saved else { return "Not signed in" }
+        guard let host = origin?.host, !host.isEmpty else { return accountName }
+        if let username, !username.isEmpty {
+            return "\(username) · \(host)"
+        }
+        return host
+    }
 }
 
 struct DaemonStatus: Decodable {
@@ -28,10 +45,6 @@ struct DaemonStatus: Decodable {
     let sshSyncError: String?
     let platformError: String?
     let bridgeError: String?
-
-    var identity: Profile {
-        Profile(profile: profile, saved: saved, origin: origin, deviceId: deviceId)
-    }
 
     var description: String {
         guard running else { return "Daemon stopped" }
@@ -73,9 +86,8 @@ struct Machine: Decodable, Equatable {
             var fields: [String] = []
             if let cpuCount, cpuCount > 0 { fields.append("\(cpuCount) vCPU") }
             if let memoryMib, memoryMib > 0 {
-                fields.append(memoryMib.isMultiple(of: 1024) ? "\(memoryMib / 1024) GiB RAM" : "\(memoryMib) MiB RAM")
+                fields.append(memoryMib.isMultiple(of: 1024) ? "\(memoryMib / 1024) GiB" : "\(memoryMib) MiB")
             }
-            if let storageGib, storageGib > 0 { fields.append("\(storageGib) GiB disk") }
             return fields.joined(separator: " · ")
         }
     }
@@ -90,12 +102,25 @@ struct Machine: Decodable, Equatable {
     let capabilities: [String: Capability]?
     let blockedReasons: [String]?
 
+    let region: String?
+    let nodeName: String?
+    let workerId: String?
+
+    var badge: String {
+        for candidate in [region, nodeName, workerId] {
+            if let value = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
+                return String(value.prefix(8)).uppercased()
+            }
+        }
+        return "KVM"
+    }
+
     var operationInProgress: Bool {
         blockedReasons?.contains("operation_in_progress") == true
     }
 
     var status: String {
-        operationInProgress ? "\(powerState.capitalized), operation in progress" : powerState.capitalized
+        operationInProgress ? "Working…" : powerState.capitalized
     }
 
     var terminalArguments: [String] {
@@ -149,6 +174,10 @@ struct CLI {
 
     static func shellWord(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    func pair(_ code: String) throws {
+        try run(["pair", code, "--no-open", "--no-ssh-config"], at: nil, timeout: 320)
     }
 
     func daemon(_ command: [String]) throws -> DaemonStatus {
@@ -227,5 +256,53 @@ struct CLI {
             throw CLIError(message: diagnostics.isEmpty ? "sandboxctl exited with status \(process.terminationStatus)." : diagnostics)
         }
         return result
+    }
+}
+
+enum ConnectionInput {
+    case code(String)
+    case server(URL)
+
+    init(_ input: String) throws {
+        var words = input.split(whereSeparator: \.isWhitespace).map(String.init)
+        if words.starts(with: ["sandboxctl", "pair"]) {
+            words.removeFirst(2)
+            if words.last == "--no-open" { words.removeLast() }
+        }
+        if words.count == 1, let value = words.first, value.hasPrefix("dfp1_"), value.count > 5 {
+            self = .code(value)
+        } else if let url = Self.serverURL(input) {
+            self = .server(url)
+        } else {
+            throw CLIError(message: "Paste a Pair Code, a sandboxctl pair command, or the http(s) URL of your server.")
+        }
+    }
+
+    static func serverURL(_ input: String) -> URL? {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.contains(where: \.isWhitespace), let url = URL(string: value),
+              ["http", "https"].contains(url.scheme?.lowercased()), let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              url.path.isEmpty || url.path == "/" else { return nil }
+        return url
+    }
+}
+
+enum MachineSize: CaseIterable {
+    case template, small, medium, large
+
+    private var resources: (cpu: Int, gib: Int)? {
+        switch self {
+        case .template: return nil
+        case .small: return (1, 1)
+        case .medium: return (2, 2)
+        case .large: return (4, 8)
+        }
+    }
+    var title: String { resources.map { "\($0.cpu) vCPU" } ?? "Default" }
+    var detail: String { resources.map { "\($0.gib) GiB memory" } ?? "Template default" }
+    var arguments: [String] {
+        guard let resources else { return [] }
+        return ["--cpu", String(resources.cpu), "--memory-mib", String(resources.gib * 1024)]
     }
 }
