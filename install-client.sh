@@ -163,6 +163,9 @@ LOGO
         installed_app="$HOME/Applications/Sandbox Menu.app"
         printf 'Installed %s\n' "$installed_app"
         if [ "$launch" = true ]; then
+            osascript -e 'tell application id "org.smolvm.sandbox-menu" to quit' >/dev/null 2>&1 || true
+            pkill -x SandboxMenu >/dev/null 2>&1 || true
+            sleep 0.3 2>/dev/null || sleep 1
             open "$installed_app" || printf 'Open %s from Finder to launch it.\n' "$installed_app" >&2
         else
             printf 'Open %s from Finder when ready.\n' "$installed_app"
