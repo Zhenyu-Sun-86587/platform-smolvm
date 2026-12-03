@@ -5,7 +5,7 @@ struct MenuSettings {
     let profile: String
     let menuIcon: URL
 
-    init() throws {
+    init() {
         var options: [String: String] = [:]
         let args = Array(CommandLine.arguments.dropFirst())
         var index = 0
@@ -18,12 +18,8 @@ struct MenuSettings {
             }
         }
         let cli = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/sandboxctl")
-        guard FileManager.default.isExecutableFile(atPath: cli.path) else {
-            throw CLIError(message: "Sandbox Menu.app is missing its sandboxctl executable.")
-        }
         let environment = ProcessInfo.processInfo.environment
-        let defaultConfig = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                        appropriateFor: nil, create: false).appendingPathComponent("sandboxctl")
+        let defaultConfig = URL.applicationSupportDirectory.appendingPathComponent("sandboxctl")
         let config = (options["--config-dir"] ?? environment["SANDBOXCTL_CONFIG_DIR"])
             .map { URL(fileURLWithPath: $0) } ?? defaultConfig
         let brand = (options["--brand-dir"] ?? environment["SANDBOXCTL_BRAND_DIR"])
@@ -39,17 +35,25 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
     private enum Page {
         case machines, pair, devices(DeviceList)
         case create([Template], URL)
-        case confirm(MachineAction, URL)
         case fork(Machine, URL), snapshot(Machine, URL)
+    }
+
+    private struct Confirmation {
+        let title: String
+        let detail: String
+        let symbol: String
+        let buttonTitle: String
+        let perform: () -> Void
     }
 
     private struct MachineAction {
         let machine: Machine
         let title: String
         let verb: String
-        let detail: String
         var extra: [String] = []
         var enabled = true
+        var shortcut: String?
+        var confirmation: (symbol: String, detail: String)?
     }
 
     let settings: MenuSettings
@@ -78,6 +82,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         if let origin = self?.profile?.origin { self?.open(origin, title: "Couldn’t Open Console") }
     }
     private var page = Page.machines
+    private var pendingConfirmation: Confirmation?
     private var timer: Timer?
     private var lastRefresh = Date.distantPast
     private(set) var profile: Profile?
@@ -91,6 +96,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
     private var machineListUpdatePending = false
     private var refreshID = 0
     private var feedback: String?
+    private var feedbackTimer: Timer?
     private var terminalProgress: String?
     private let listHeight: NSLayoutConstraint
 
@@ -134,6 +140,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = mainMenu
 
         panel.contentViewController = dashboard
+        panel.dismissInlineCard = { [weak self] in self?.dismissInlineCard() ?? false }
         let notifications = DistributedNotificationCenter.default()
         notifications.addObserver(self, selector: #selector(showIcon(_:)), name: .init("org.smolvm.sandbox-menu.show"),
                                   object: nil, suspensionBehavior: .deliverImmediately)
@@ -153,7 +160,6 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
 
         accountButton.imagePosition = .imageTrailing
         accountButton.image = accountButton.image?.withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
-        accountButton.font = .systemFont(ofSize: 13, weight: .bold)
         accountButton.contentTintColor = .labelColor
         accountButton.lineBreakMode = .byTruncatingTail
         accountButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -170,6 +176,13 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         pairField.target = self
         pairField.action = #selector(submitConnection)
         renderPage()
+        guard FileManager.default.isExecutableFile(atPath: settings.cli.executable.path) else {
+            let detail = "Sandbox Menu.app is missing its sandboxctl executable. Reinstall the app to restore it."
+            inventoryProblem = detail
+            updateMachineList()
+            showError("Couldn’t Start Sandbox Menu", detail)
+            return
+        }
         let timer = Timer(timeInterval: 20, target: self, selector: #selector(poll(_:)), userInfo: nil, repeats: true)
         self.timer = timer
         RunLoop.main.add(timer, forMode: .common)
@@ -178,6 +191,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         timer?.invalidate()
+        feedbackTimer?.invalidate()
         panel.dismiss()
         DistributedNotificationCenter.default().removeObserver(self)
     }
@@ -274,8 +288,11 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         let count = machines.filter { $0.powerState == "running" }.count
         item.button?.title = signedIn && inventoryProblem == nil && showsRunningCount && count > 0 ? " \(count)" : ""
         item.button?.toolTip = signedIn ? "\(count) of \(machines.count) running" : "Sandbox Menu"
-        accountButton.title = profile?.displayName ?? (isRefreshing ? "Checking account…" : "Account")
-        accountButton.toolTip = accountButton.title
+        let accountTitle = profile?.displayName ?? (isRefreshing ? "Checking account…" : "Account")
+        accountButton.attributedTitle = NSAttributedString(string: accountTitle, attributes: [
+            .foregroundColor: NSColor.labelColor, .font: NSFont.systemFont(ofSize: 13, weight: .bold)
+        ])
+        accountButton.toolTip = accountTitle
         countLabel.stringValue = "\(count) of \(machines.count) running"
         countLabel.isHidden = !signedIn || machines.isEmpty
         refreshButton.isHidden = isRefreshing
@@ -287,7 +304,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         let problem = inventoryProblem.map { _ in machines.isEmpty ? "Couldn’t load machines." : "Machine list is out of date." }
         let message = terminalProgress ?? busy ?? feedback
         let detail: (() -> Void)? = message == nil && problem != nil ? { [weak self] in
-            if let self, let problem = self.inventoryProblem { self.showAlert("Couldn’t Refresh Machines", problem) }
+            if let self, let problem = self.inventoryProblem { self.showError("Couldn’t Refresh Machines", problem) }
         } : nil
         dashboard.updateNotice(message ?? problem, isError: message == nil && problem != nil, details: detail, panel: panel)
         if preferences?.window?.isVisible == true { preferences?.update() }
@@ -327,7 +344,9 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
                 ? "Creates an instant copy with Kernel CoW." : "Creates an independent copy of this machine."
             renderNameForm(header: backHeader("Fork \(machine.name)"), fieldTitle: "New name", suggestion: suggested,
                            note: note, submitTitle: "Fork machine") { [weak self] name in
-                self?.mutate(["fork"], machine: machine, name: name, title: "Fork \(machine.name) as \(name)", at: origin)
+                self?.mutate("Fork \(machine.name) as \(name)", at: origin) { cli in
+                    try cli.changeMachine(machine, command: ["fork"], name: name, at: origin)
+                }
             }
         case .snapshot(let machine, let origin):
             let date = DateFormatter()
@@ -335,10 +354,10 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
             date.dateFormat = "'snap-'yyyyMMdd-HHmm"
             renderNameForm(header: backHeader("Save snapshot", context: "of \(machine.name)"), fieldTitle: "Snapshot name",
                            suggestion: date.string(from: Date()), submitTitle: "Save snapshot") { [weak self] name in
-                self?.mutate(["snapshots", "save"], machine: machine, name: name, title: "Save snapshot \(name)", at: origin)
+                self?.mutate("Save snapshot \(name)", at: origin) { cli in
+                    try cli.changeMachine(machine, command: ["snapshots", "save"], name: name, at: origin)
+                }
             }
-        case .confirm(let action, let origin):
-            renderConfirmation(action, at: origin)
         case .devices(let devices):
             renderDevices(devices)
         }
@@ -346,6 +365,8 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
     }
 
     private func show(_ page: Page) {
+        pendingConfirmation = nil
+        dashboard.setInlineCard(nil)
         self.page = page
         renderPage()
     }
@@ -418,7 +439,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
     @objc private func submitConnection() {
         guard busy == nil else { return }
         do { connect(using: try ConnectionInput(pairField.stringValue)) }
-        catch { showAlert("Connect to Server", error.localizedDescription) }
+        catch { showError("Connect to Server", error.localizedDescription) }
     }
 
     private func connect(using input: ConnectionInput) {
@@ -434,16 +455,16 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
                 switch result {
                 case .success:
                     self.pairField.stringValue = ""
-                    self.feedback = "Server paired."
+                    self.showFeedback("Server paired.")
                     self.show(.machines)
                 case .failure(let error):
                     let detail = error.localizedDescription.replacingOccurrences(of: code, with: "[Pair Code]")
                     if self.profile?.saved == true && detail.contains("profile is bound to a different origin") {
                         self.confirmSwitch(to: input)
                     } else if detail.contains("unknown command") && detail.contains("pair") {
-                        self.showAlert("Pair Codes Unavailable", "Enter your server URL to sign in through your browser with this version of sandboxctl.")
+                        self.showError("Pair Codes Unavailable", "Enter your server URL to sign in through your browser with this version of sandboxctl.")
                     } else {
-                        self.showAlert("Couldn’t Pair Server", detail)
+                        self.showError("Couldn’t Pair Server", detail)
                     }
                 }
                 self.refresh()
@@ -458,13 +479,9 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
     }
 
     private func confirmSwitch(to input: ConnectionInput) {
-        let alert = NSAlert()
-        alert.messageText = "Switch servers?"
-        alert.informativeText = "Switching signs this Mac out of \(profile?.displayName ?? settings.profile) before connecting to the new server."
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Sign Out & Connect").hasDestructiveAction = true
-        activateApp()
-        if alert.runModal() == .alertSecondButtonReturn { signOut(thenConnect: input) }
+        let detail = "Switching signs this Mac out of \(profile?.displayName ?? settings.profile) before connecting to the new server."
+        confirm(Confirmation(title: "Switch servers?", detail: detail, symbol: "arrow.triangle.2.circlepath",
+                             buttonTitle: "Sign Out & Connect") { [weak self] in self?.signOut(thenConnect: input) })
     }
 
     func signOut(thenConnect input: ConnectionInput? = nil) {
@@ -479,7 +496,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
                 self.feedback = nil
                 self.show(.machines)
                 if let input { self.connect(using: input) }
-            case .failure(let error): self.showAlert("Couldn’t Sign Out", error.localizedDescription)
+            case .failure(let error): self.showError("Couldn’t Sign Out", error.localizedDescription)
             }
             self.refresh()
         })
@@ -495,20 +512,34 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         var shortcuts: [NSButton] = []
         let actions = powerActions(for: machine)
         let canChange = !machine.operationInProgress && inventoryProblem == nil
-        func addItem(_ title: String, symbol: String? = nil, enabled: Bool = true,
+        func addItem(_ title: String, symbol: String? = nil, shortcutTitle: String? = nil, enabled: Bool = true,
                      action: @escaping @MainActor @Sendable () -> Void) {
             menu.addItem(ActionMenuItem(title, enabled: enabled, action: action))
             if let symbol {
-                let button = iconButton(symbol, title) { _ in action() }
+                let button = iconButton(symbol, shortcutTitle ?? title) { _ in action() }
                 button.contentTintColor = .labelColor
                 button.isEnabled = enabled
                 shortcuts.append(button)
             }
         }
-        func addAction(_ title: String, enabled: Bool = true, page: Page) {
-            addItem(title, enabled: enabled && canChange) { [weak self] in
+        func addAction(_ title: String, symbol: String? = nil, enabled: Bool = true,
+                       action: @escaping @MainActor @Sendable (SandboxMenu) -> Void) {
+            addItem(title, symbol: symbol, shortcutTitle: "\(title) · \(machine.name)",
+                    enabled: enabled && canChange) { [weak self] in
                 guard let self, self.busy == nil, self.profile?.origin == origin else { return }
-                self.show(page)
+                action(self)
+            }
+        }
+        func addMachineAction(_ action: MachineAction) {
+            addAction(action.title, symbol: action.shortcut, enabled: action.enabled) { menu in
+                guard let prompt = action.confirmation else {
+                    menu.runMachineAction(action, at: origin)
+                    return
+                }
+                menu.confirm(Confirmation(title: "\(action.title) \(machine.name)?", detail: prompt.detail,
+                                          symbol: prompt.symbol, buttonTitle: action.title) { [weak menu] in
+                    menu?.runMachineAction(action, at: origin)
+                })
             }
         }
         let running = machine.powerState == "running"
@@ -524,34 +555,28 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
                 self?.open(website, title: "Couldn’t Open Web App")
             }
         }
-        addItem("Open in console", symbol: running && website == nil ? "safari" : nil) { [weak self] in
-            var target = URLComponents(url: origin, resolvingAgainstBaseURL: false)
-            target?.path = "/"
-            target?.fragment = "/machines/" + machine.machineId
-            if let url = target?.url { self?.open(url, title: "Couldn’t Open Console") }
-        }
-        menu.addItem(.separator())
-        if let website { addItem("Copy URL") { Self.copyToClipboard(website.absoluteString) } }
-        addItem("Copy connect command") { Self.copyToClipboard(machine.connectCommand) }
-        menu.addItem(.separator())
-        addAction("Fork machine…", enabled: machine.canFork, page: .fork(machine, origin))
-        addAction("Save snapshot…", enabled: machine.canSaveSnapshot, page: .snapshot(machine, origin))
-        menu.addItem(.separator())
-        for action in actions {
-            addAction(action.title, enabled: action.enabled, page: .confirm(action, origin))
-            if action.verb == "cold-start" || action.verb == "wake-full" {
-                let play = iconButton("play.fill", "\(action.title) · \(machine.name)") { [weak self] _ in
-                    self?.runMachineAction(action, at: origin)
-                }
-                play.contentTintColor = .labelColor
-                play.isEnabled = action.enabled && canChange
-                shortcuts.append(play)
+        if machine.hasDesktop {
+            let desktop = machine.desktopURL(at: origin)
+            addItem("Open desktop", enabled: running && desktop != nil) { [weak self] in
+                if let desktop { self?.open(desktop, title: "Couldn’t Open Desktop") }
             }
         }
-        let detail = machine.powerState == "running"
-            ? "The machine will be stopped and permanently deleted." : "This permanently deletes the machine."
-        let delete = MachineAction(machine: machine, title: "Delete", verb: "delete", detail: detail, extra: ["--yes"])
-        addAction("Remove", enabled: machine.revision > 0, page: .confirm(delete, origin))
+        let console = machine.consoleURL(at: origin)
+        addItem("Open in console", symbol: running && website == nil ? "safari" : nil,
+                enabled: console != nil) { [weak self] in
+            if let console { self?.open(console, title: "Couldn’t Open Console") }
+        }
+        menu.addItem(.separator())
+        if let url = website ?? console { addItem("Copy URL") { Self.copyToClipboard(url.absoluteString) } }
+        addItem("Copy connect command") { Self.copyToClipboard(machine.connectCommand) }
+        menu.addItem(.separator())
+        addAction("Fork machine…", enabled: machine.canFork) { $0.show(.fork(machine, origin)) }
+        addAction("Save snapshot…", enabled: machine.canSaveSnapshot) { $0.show(.snapshot(machine, origin)) }
+        menu.addItem(.separator())
+        for action in actions { addMachineAction(action) }
+        let detail = "Permanently deletes \(machine.name) and its disk. This cannot be undone. Any snapshots you captured from it are kept."
+        addMachineAction(MachineAction(machine: machine, title: "Remove", verb: "delete", enabled: machine.revision > 0,
+                                       confirmation: ("trash", detail)))
         return MachineRow(machine, shortcuts: shortcuts) { [weak self] button in
             self?.showMachineMenu(menu, from: button)
         }
@@ -573,24 +598,24 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
 
     private func powerActions(for machine: Machine) -> [MachineAction] {
         let stop = MachineAction(machine: machine, title: "Stop", verb: "stop",
-                               detail: "The workspace will shut down and in-memory work may be lost.")
-        let hibernate = MachineAction(machine: machine, title: "Hibernate", verb: "hibernate",
-                                    detail: "Save execution state and release the running VM.",
-                                    enabled: machine.supports("state.hibernate"))
+                                 confirmation: ("power", "The workspace will shut down and in-memory work may be lost."))
         switch machine.powerState {
         case "running":
-            return [MachineAction(machine: machine, title: "Standby", verb: "standby",
-                                detail: "Pause the workspace and keep its live state on the host.",
-                                enabled: machine.supports("lifecycle.standby")), hibernate, stop]
-        case "standby":
-            return [MachineAction(machine: machine, title: "Wake", verb: "wake-full",
-                                detail: "Resume the workspace from standby.", extra: ["--from", "standby"],
-                                enabled: machine.supports("lifecycle.standby_wake")), stop]
-        case "hibernated":
-            return [MachineAction(machine: machine, title: "Wake", verb: "wake-full",
-                                detail: "Restore the workspace from its hibernated state.", extra: ["--from", "hibernated"]), stop]
+            let pause = MachineAction(machine: machine, title: "Pause", verb: "standby",
+                                      enabled: machine.supports("lifecycle.standby"))
+            let hibernate = MachineAction(machine: machine, title: "Hibernate", verb: "hibernate",
+                                          enabled: machine.supports("state.hibernate"))
+            let rebootDetail = "The machine will stop and start again. Unsaved in-memory work may be lost."
+            let reboot = MachineAction(machine: machine, title: "Reboot", verb: "reboot",
+                                       confirmation: ("arrow.clockwise", rebootDetail))
+            return [pause, hibernate, stop, reboot]
+        case "standby", "hibernated":
+            let wake = MachineAction(machine: machine, title: "Wake", verb: "wake-full", extra: ["--from", machine.powerState],
+                                     enabled: machine.powerState == "hibernated" || machine.supports("lifecycle.standby_wake"),
+                                     shortcut: "play.fill")
+            return [wake, stop]
         case "stopped":
-            return [MachineAction(machine: machine, title: "Start Machine", verb: "cold-start", detail: "Start the workspace.")]
+            return [MachineAction(machine: machine, title: "Start Machine", verb: "cold-start", shortcut: "play.fill")]
         default:
             return []
         }
@@ -598,7 +623,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
 
     private func open(_ url: URL, title: String) {
         if NSWorkspace.shared.open(url) { panel.dismiss() }
-        else { showAlert(title, url.absoluteString) }
+        else { showError(title, url.absoluteString) }
     }
 
     private func loadTemplates() {
@@ -610,7 +635,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
             case .success(let templates):
                 guard case .machines = self.page, self.panel.isVisible else { return }
                 self.show(.create(templates, origin))
-            case .failure(let error): self.showAlert("Couldn’t Load Templates", error.localizedDescription)
+            case .failure(let error): self.showError("Couldn’t Load Templates", error.localizedDescription)
             }
         })
     }
@@ -649,9 +674,9 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
                 button.isEnabled = true
                 switch result {
                 case .success:
-                    self.feedback = "Created \(value)."
+                    self.showFeedback("Created \(value).")
                     self.show(.machines)
-                case .failure(let error): self.showAlert("Couldn’t Create \(value)", error.localizedDescription)
+                case .failure(let error): self.showError("Couldn’t Create \(value)", error.localizedDescription)
                 }
                 self.refresh()
             })
@@ -687,36 +712,44 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         dashboard.view.window?.makeFirstResponder(name)
     }
 
-    private func renderConfirmation(_ action: MachineAction, at origin: URL) {
-        let cancel = ActionButton("Cancel") { [weak self] _ in self?.show(.machines) }
-        let confirm = ActionButton(action.title) { [weak self] _ in self?.runMachineAction(action, at: origin) }
-        let deleting = action.verb == "delete"
-        confirm.hasDestructiveAction = deleting || action.verb == "stop"
-        let title = label("\(action.title) \(action.machine.name)?", size: 14, weight: .semibold, wrapping: true)
-        let detail = label(action.detail, color: .secondaryLabelColor, wrapping: true)
-        dashboard.setPage(header: backHeader(deleting ? "Delete machine" : "Machine power"), body: padded(column([title, detail]), y: 14),
-                          footer: bar([filler(), cancel, confirm], height: 40))
+    private func confirm(_ confirmation: Confirmation) {
+        pendingConfirmation = confirmation
+        let cancel = ActionButton("Cancel") { [weak self] _ in self?.dismissInlineCard() }
+        let accept = PrimaryButton(confirmation.buttonTitle, plain: true) { [weak self] _ in
+            guard let self, let pending = self.pendingConfirmation else { return }
+            self.dismissInlineCard()
+            pending.perform()
+        }
+        accept.hasDestructiveAction = true
+        dashboard.showCard(title: confirmation.title, message: confirmation.detail, symbol: confirmation.symbol,
+                           buttons: [cancel, accept])
+        updateChrome()
+        presentPanel()
     }
 
     private func runMachineAction(_ action: MachineAction, at origin: URL, connectAfter: Bool = false) {
         let machine = action.machine
-        mutate(["machines", action.verb] + action.extra, machine: machine, title: "\(action.title) \(machine.name)", at: origin) { [weak self] in
+        mutate("\(action.title) \(machine.name)", at: origin) { cli in
+            switch action.verb {
+            case "delete": try cli.removeMachine(machine, at: origin)
+            case "reboot": try cli.rebootMachine(machine, at: origin)
+            default: try cli.changeMachine(machine, command: ["machines", action.verb] + action.extra, name: nil, at: origin)
+            }
+        } onSuccess: { [weak self] in
             if connectAfter { self?.openTerminal(machine.terminalArguments, at: origin, subject: machine.name) }
         }
     }
 
-    private func mutate(_ command: [String], machine: Machine, name: String? = nil, title: String, at origin: URL,
+    private func mutate(_ title: String, at origin: URL, work: @escaping @Sendable (CLI) throws -> Void,
                         onSuccess: (@MainActor @Sendable () -> Void)? = nil) {
         guard busy == nil, profile?.origin == origin, inventoryProblem == nil else { return }
         show(.machines)
-        perform("\(title)…", work: { cli in
-            try cli.changeMachine(machine, command: command, name: name, at: origin)
-        }, done: { result in
+        perform("\(title)…", work: work, done: { result in
             switch result {
             case .success:
-                self.feedback = "Completed · \(title)"
+                self.showFeedback("Completed · \(title)")
                 onSuccess?()
-            case .failure(let error): self.showAlert(title, error.localizedDescription)
+            case .failure(let error): self.showError(title, error.localizedDescription)
             }
             self.refresh()
         })
@@ -744,7 +777,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
                 self.daemonStatus = status
                 self.daemonProblem = nil
                 if case .devices = self.page { self.renderPage() }
-            case .failure(let error): self.showAlert(title, error.localizedDescription)
+            case .failure(let error): self.showError(title, error.localizedDescription)
             }
         })
     }
@@ -755,7 +788,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
             switch result {
             case .success(let devices):
                 if self.preferences?.window?.isVisible == true { self.presentDevices(devices) }
-            case .failure(let error): self.showAlert("Couldn’t Load Devices", error.localizedDescription)
+            case .failure(let error): self.showError("Couldn’t Load Devices", error.localizedDescription)
             }
         })
     }
@@ -823,8 +856,8 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
             try cli.run(["ssh-config", "sync", "--install"], at: nil)
         }, done: { result in
             switch result {
-            case .success: self.feedback = "Managed SSH Include installed."
-            case .failure(let error): self.showAlert("Couldn’t Install SSH Include", error.localizedDescription)
+            case .success: self.showFeedback("Managed SSH Include installed.")
+            case .failure(let error): self.showError("Couldn’t Install SSH Include", error.localizedDescription)
             }
         })
     }
@@ -843,7 +876,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         let png = board.data(forType: .png) ?? board.data(forType: .tiff)
             .flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
         guard let png else {
-            showAlert("No Clipboard Image", "Copy an image or take a screenshot to the clipboard.")
+            showError("No Clipboard Image", "Copy an image or take a screenshot to the clipboard.")
             return
         }
         perform("Sharing clipboard image…", work: { cli in
@@ -856,14 +889,15 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
             return try cli.run(["local", "clipboard", "publish", "--", file.path], at: nil)
         }, done: { result in
             switch result {
-            case .success: self.feedback = "Clipboard image shared with the local bridge."
-            case .failure(let error): self.showAlert("Couldn’t Share Clipboard Image", error.localizedDescription)
+            case .success: self.showFeedback("Clipboard image shared with the local bridge.")
+            case .failure(let error): self.showError("Couldn’t Share Clipboard Image", error.localizedDescription)
             }
         })
     }
 
     private func openTerminal(_ arguments: [String], at origin: URL? = nil, subject: String, in overrideChoice: TerminalChoice? = nil) {
         guard terminalProgress == nil else { return }
+        dismissInlineCard()
         let choice = overrideChoice ?? terminalChoice
         terminalProgress = "Opening \(choice.title)…"
         updateChrome()
@@ -875,11 +909,11 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
             switch result {
             case .success: self.panel.dismiss()
             case .failure(let error):
-                let allowFallback = (error as? TerminalError)?.offerTerminal == true
-                let retry: (() -> Void)? = allowFallback ? {
-                    self.openTerminal(arguments, at: origin, subject: subject, in: .terminal)
+                let allowFallback = choice == .ghostty || (error as? TerminalError)?.offerTerminal == true
+                let retry: (() -> Void)? = allowFallback ? { [weak self] in
+                    self?.openTerminal(arguments, at: origin, subject: subject, in: .terminal)
                 } : nil
-                self.showAlert("Couldn’t Open \(choice.title) for \(subject)", error.localizedDescription, useTerminal: retry)
+                self.showError("Couldn’t Open \(choice.title) for \(subject)", error.localizedDescription, useTerminal: retry)
             }
         }
     }
@@ -887,6 +921,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
     private func perform<Value: Sendable>(_ status: String, work: @escaping @Sendable (CLI) throws -> Value,
                                           done: @escaping @MainActor @Sendable (Result<Value, Error>) -> Void) {
         guard busy == nil else { return }
+        dismissInlineCard()
         refreshID += 1
         isRefreshing = false
         feedback = nil
@@ -904,14 +939,38 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         }
     }
 
-    func showAlert(_ title: String, _ detail: String, useTerminal: (() -> Void)? = nil) {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = detail
-        alert.addButton(withTitle: "OK")
-        if useTerminal != nil { alert.addButton(withTitle: "Open in Terminal") }
-        activateApp()
-        if alert.runModal() == .alertSecondButtonReturn { useTerminal?() }
+    private func showFeedback(_ message: String) {
+        feedback = message
+        feedbackTimer?.invalidate()
+        let timer = Timer(timeInterval: 2, target: self, selector: #selector(clearFeedback(_:)), userInfo: nil, repeats: false)
+        feedbackTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    @objc private func clearFeedback(_ timer: Timer) {
+        feedbackTimer = nil
+        feedback = nil
+        updateChrome()
+    }
+
+    @discardableResult
+    private func dismissInlineCard() -> Bool {
+        guard dashboard.inlineCard != nil else { return false }
+        pendingConfirmation = nil
+        dashboard.setInlineCard(nil)
+        updateChrome()
+        return true
+    }
+
+    func showError(_ title: String, _ detail: String, useTerminal: (() -> Void)? = nil) {
+        pendingConfirmation = nil
+        var buttons = [ActionButton("Dismiss") { [weak self] _ in self?.dismissInlineCard() }]
+        if let useTerminal {
+            buttons.append(ActionButton("Open in Terminal") { _ in useTerminal() })
+        }
+        dashboard.showCard(title: title, message: detail, symbol: "exclamationmark.circle", buttons: buttons)
+        updateChrome()
+        presentPanel()
     }
 }
 
@@ -924,13 +983,7 @@ private func activateApp() {
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
-    do {
-        let delegate = SandboxMenu(settings: try MenuSettings())
-        app.delegate = delegate
-        withExtendedLifetime(delegate) { app.run() }
-    } catch {
-        let alert = NSAlert(error: error)
-        activateApp()
-        alert.runModal()
-    }
+    let delegate = SandboxMenu(settings: MenuSettings())
+    app.delegate = delegate
+    withExtendedLifetime(delegate) { app.run() }
 }

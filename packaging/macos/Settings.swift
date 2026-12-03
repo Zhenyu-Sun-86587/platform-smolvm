@@ -33,9 +33,11 @@ final class SettingsController: NSWindowController {
 
     init(menu appMenu: SandboxMenu) {
         self.appMenu = appMenu
-        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 590),
+        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 580),
                              styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         panel.title = "Sandbox Menu Settings"
+        panel.isOpaque = true
+        panel.backgroundColor = .windowBackgroundColor
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         super.init(window: panel)
@@ -63,7 +65,7 @@ final class SettingsController: NSWindowController {
         let menubar = section("Menu bar", rows: [
             setting("Show how many machines are running", countSwitch), separator(),
             setting("Launch at login", loginSwitch), separator(),
-            bar([label("Background sync daemon"), filler(), daemon, daemonPower, devices], height: 34, spacing: 5),
+            setting("Background sync", row([daemon, daemonPower, devices], spacing: 5)),
             separator(), bar([visibility, filler(), quit], height: 34)
         ], notes: [note("Run sandboxctl menubar show to bring the menu bar icon back. You can also reopen Sandbox Menu.app."),
                    footnote, approval])
@@ -75,6 +77,8 @@ final class SettingsController: NSWindowController {
         let about = section("About", rows: [setting("CLI", path), separator(),
                                            setting("Version", label(version, color: .secondaryLabelColor))])
         let scroll = ScrollColumn()
+        scroll.drawsBackground = true
+        scroll.backgroundColor = .windowBackgroundColor
         panel.contentView = scroll
         scroll.setRows(column([padded(column([connect, account, menubar, about], spacing: 14), x: 16, y: 14)]))
         update()
@@ -93,7 +97,7 @@ final class SettingsController: NSWindowController {
     }
 
     private func section(_ title: String, rows: [NSView], notes: [NSView] = []) -> NSView {
-        let card = box(fill: NSColor.labelColor.withAlphaComponent(0.045), radius: 10)
+        let card = box(fill: NSColor.labelColor.withAlphaComponent(0.04), radius: 10)
         pin(column(rows, spacing: 0), in: card)
         let heading = padded(label(title, size: 13, weight: .bold), x: 8)
         var views = [heading, card as NSView]
@@ -131,7 +135,7 @@ final class SettingsController: NSWindowController {
             appMenu.defaults.set(value.arguments, forKey: "customTerminalArguments")
             executable.stringValue = path
             window?.makeFirstResponder(nil)
-        } catch { appMenu.showAlert("Couldn’t Save Terminal", error.localizedDescription) }
+        } catch { appMenu.showError("Couldn’t Save Terminal", error.localizedDescription) }
     }
 
     @objc private func chooseTerminal() {
@@ -145,7 +149,7 @@ final class SettingsController: NSWindowController {
 
     @objc private func changeLogin() {
         do { try LoginItem.setEnabled(loginSwitch.state == .on) }
-        catch { appMenu.showAlert("Couldn’t Change Launch at Login", error.localizedDescription) }
+        catch { appMenu.showError("Couldn’t Change Launch at Login", error.localizedDescription) }
         update()
     }
 

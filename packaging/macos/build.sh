@@ -23,6 +23,9 @@ app="$build_dir/Sandbox Menu.app"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Helpers" "$contents/Resources" "$build_dir/AppIcon.iconset"
 cp "$source_dir/Info.plist" "$contents/Info.plist"
+if [[ -n ${DEEPFORK_RELEASE_TAG:-} ]]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $DEEPFORK_RELEASE_TAG" "$contents/Info.plist"
+fi
 
 # Render on the build host, including when packaging the other architecture.
 xcrun swiftc -swift-version 5 -strict-concurrency=complete -warnings-as-errors -O -target "$(uname -m)-apple-macos13.0" \

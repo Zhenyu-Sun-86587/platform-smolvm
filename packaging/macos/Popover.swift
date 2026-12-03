@@ -33,11 +33,13 @@ final class PrimaryButton: ActionButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let fill = isEnabled ? NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.76 : 1) : NSColor.disabledControlTextColor
+        let color: NSColor = hasDestructiveAction ? .systemRed : .labelColor
+        let fill = isEnabled ? color.withAlphaComponent(isHighlighted ? 0.76 : 1) : NSColor.disabledControlTextColor
         fill.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
         let text = NSAttributedString(string: title, attributes: [
-            .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold), .foregroundColor: NSColor.windowBackgroundColor
+            .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold),
+            .foregroundColor: hasDestructiveAction ? NSColor.white : NSColor.windowBackgroundColor
         ])
         let size = text.size()
         text.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
@@ -160,7 +162,7 @@ func tagView(_ text: String) -> NSView {
 
 private final class Hairline: NSView {
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.labelColor.withAlphaComponent(0.10).setFill()
+        NSColor.labelColor.withAlphaComponent(0.14).setFill()
         dirtyRect.fill()
     }
 }
@@ -376,6 +378,7 @@ final class SizePicker: NSView {
 
 final class MenuPanel: NSPanel {
     static let width: CGFloat = 348
+    var dismissInlineCard: (() -> Bool)?
     private weak var anchor: NSStatusBarButton?
     private var globalMonitor: Any?
     private var localMonitor: Any?
@@ -398,7 +401,10 @@ final class MenuPanel: NSPanel {
     func present(at button: NSStatusBarButton?) {
         anchor = button
         position(size: frame.size)
-        guard !isVisible else { return }
+        if isVisible {
+            makeKeyAndOrderFront(nil)
+            return
+        }
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(menuBegan(_:)), name: NSMenu.didBeginTrackingNotification, object: nil)
         center.addObserver(self, selector: #selector(menuEnded(_:)), name: NSMenu.didEndTrackingNotification, object: nil)
@@ -410,7 +416,7 @@ final class MenuPanel: NSPanel {
             guard let self, self.trackingMenus.isEmpty else { return event }
             if event.type == .keyDown {
                 if event.keyCode == 53 && event.window === self {
-                    self.dismiss()
+                    if self.dismissInlineCard?() != true { self.dismiss() }
                     return nil
                 }
             } else if let window = event.window, window !== self.anchor?.window, !self.contains(window) {
@@ -468,11 +474,13 @@ final class MenuPanel: NSPanel {
         NotificationCenter.default.removeObserver(self, name: NSMenu.didEndTrackingNotification, object: nil)
         trackingMenus.removeAll()
         orderOut(nil)
+        _ = dismissInlineCard?()
     }
 }
 
 final class MenuDashboard: NSViewController {
     private var stack: NSStackView?
+    private(set) var inlineCard: NSView?
     private let notice = label("", size: 11.5, color: .secondaryLabelColor)
     private lazy var noticeBar = bar([notice, details], height: 28)
     private lazy var details = ActionButton("Details…", plain: true) { [weak self] _ in self?.noticeAction?() }
@@ -497,8 +505,8 @@ final class MenuDashboard: NSViewController {
         mask.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
         mask.resizingMode = .stretch
         glass.maskImage = mask
-        let outline = box(radius: radius, border: 0.75)
-        outline.borderColor = NSColor.labelColor.withAlphaComponent(0.14)
+        let outline = box(fill: NSColor.windowBackgroundColor.withAlphaComponent(0.38), radius: radius, border: 0.75)
+        outline.borderColor = NSColor.labelColor.withAlphaComponent(0.18)
         pin(outline, in: glass)
         view = glass
     }
@@ -506,7 +514,9 @@ final class MenuDashboard: NSViewController {
     func setPage(header: NSView, body: NSView, footer: NSView?) {
         stack?.removeFromSuperview()
         noticeBar.removeFromSuperview()
-        var views = [header, separator(), body]
+        var views = [header, separator()]
+        if let inlineCard { views.append(inlineCard) }
+        views.append(body)
         if let footer { views += [separator(), footer] }
         let stack = column(views, spacing: 0)
         self.stack = stack
@@ -520,6 +530,38 @@ final class MenuDashboard: NSViewController {
         view.window?.recalculateKeyViewLoop()
     }
 
+    func setInlineCard(_ card: NSView?) {
+        inlineCard?.removeFromSuperview()
+        inlineCard = card
+        guard let card, let stack else { return }
+        card.translatesAutoresizingMaskIntoConstraints = false
+        stack.insertArrangedSubview(card, at: 2)
+        card.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        view.window?.recalculateKeyViewLoop()
+    }
+
+    func showCard(title: String, message: String, symbol: String, buttons: [NSButton]) {
+        let card = box(fill: NSColor.systemRed.withAlphaComponent(0.09), radius: 10, border: 1)
+        card.borderColor = NSColor.systemRed.withAlphaComponent(0.35)
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        icon.symbolConfiguration = .init(pointSize: 13, weight: .semibold)
+        icon.contentTintColor = .systemRed
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        let heading = label(title, size: 13, weight: .bold, wrapping: true)
+        let body = label(message, size: 12, color: .labelColor.withAlphaComponent(0.85), wrapping: true)
+        heading.maximumNumberOfLines = 2
+        heading.toolTip = title
+        body.maximumNumberOfLines = 8
+        body.toolTip = message
+        // Supply the wrap width before the panel measures its new fitting height.
+        body.preferredMaxLayoutWidth = MenuPanel.width - 40
+        heading.preferredMaxLayoutWidth = body.preferredMaxLayoutWidth - 24
+        let controls = row([filler()] + buttons, spacing: 8)
+        pin(column([row([icon, heading]), body, controls], spacing: 8), in: card, x: 10, y: 10)
+        setInlineCard(padded(card, x: 10, y: 8))
+    }
+
     func updateNotice(_ message: String?, isError: Bool, details action: (() -> Void)?, panel: MenuPanel) {
         noticeAction = action
         notice.stringValue = message ?? ""
@@ -528,7 +570,7 @@ final class MenuDashboard: NSViewController {
         details.isHidden = action == nil
         guard let stack else { return }
         if message != nil && noticeBar.superview == nil {
-            stack.insertArrangedSubview(noticeBar, at: 3)
+            stack.insertArrangedSubview(noticeBar, at: inlineCard == nil ? 3 : 4)
             noticeBar.translatesAutoresizingMaskIntoConstraints = false
             noticeBar.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         } else if message == nil {

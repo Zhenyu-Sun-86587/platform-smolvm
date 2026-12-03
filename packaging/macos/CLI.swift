@@ -124,6 +124,7 @@ struct Machine: Decodable, Equatable {
     let revision: Int64
     let bindingGeneration: Int64
     let webUrl: URL?
+    let desktopProfile: String?
     let resources: Resources?
     let memoryForkProfile: String?
     let capabilities: [String: Capability]?
@@ -185,6 +186,22 @@ struct Machine: Decodable, Equatable {
               webUrl.user == nil, webUrl.password == nil, webUrl.query == nil, webUrl.fragment == nil,
               webUrl.path.isEmpty || webUrl.path == "/" else { return nil }
         return webUrl
+    }
+
+    var hasDesktop: Bool {
+        guard let desktopProfile else { return false }
+        return !desktopProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func consoleURL(at origin: URL) -> URL? { routeURL("machines", at: origin) }
+    func desktopURL(at origin: URL) -> URL? { routeURL("desktop", at: origin) }
+
+    private func routeURL(_ page: String, at origin: URL) -> URL? {
+        // The web router applies encodeURIComponent to the ID within the fragment.
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
+        guard !machineId.isEmpty, let id = machineId.addingPercentEncoding(withAllowedCharacters: allowed),
+              let server = ConnectionInput.serverURL(origin.absoluteString) else { return nil }
+        return URL(string: "/#/\(page)/\(id)", relativeTo: server)?.absoluteURL
     }
 
     func supports(_ key: String) -> Bool {
@@ -249,6 +266,32 @@ struct CLI {
         args += ["--", machine.machineId]
         if let name { args.append(name) }
         try run(args, at: origin, timeout: 200)
+    }
+
+    func removeMachine(_ machine: Machine, at origin: URL) throws {
+        let stopped = try stopMachineIfNeeded(machine, at: origin)
+        try changeMachine(stopped, command: ["machines", "delete", "--yes"], name: nil, at: origin)
+    }
+
+    func rebootMachine(_ machine: Machine, at origin: URL) throws {
+        guard machine.powerState == "running" else {
+            throw CLIError(message: "Reboot requires a running machine.")
+        }
+        let stopped = try stopMachineIfNeeded(machine, at: origin)
+        try changeMachine(stopped, command: ["machines", "cold-start"], name: nil, at: origin)
+    }
+
+    private func stopMachineIfNeeded(_ machine: Machine, at origin: URL) throws -> Machine {
+        guard machine.revision > 0 else {
+            throw CLIError(message: "Refresh to get the machine’s revision before continuing.")
+        }
+        if machine.powerState == "stopped" { return machine }
+        try changeMachine(machine, command: ["machines", "stop"], name: nil, at: origin)
+        let stopped: Machine = try read(["machines", "get", "--", machine.machineId], at: origin)
+        guard stopped.machineId == machine.machineId, stopped.powerState == "stopped", stopped.revision > 0 else {
+            throw CLIError(message: "Couldn’t verify the stopped machine and its revision. Refresh before continuing.")
+        }
+        return stopped
     }
 
     func createMachine(named name: String, template: Template, size: MachineSize, at origin: URL) throws {

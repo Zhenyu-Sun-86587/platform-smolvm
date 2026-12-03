@@ -22,6 +22,12 @@ enum TerminalChoice: String, CaseIterable {
     }
 
     @MainActor
+    var isRunning: Bool {
+        guard let bundleID else { return false }
+        return !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
+    }
+
+    @MainActor
     func application() throws -> URL {
         guard let bundleID, let application = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
             throw TerminalError(message: "\(title) could not be found.", offerTerminal: self != .terminal)
@@ -57,11 +63,25 @@ enum TerminalChoice: String, CaseIterable {
         return """
             with timeout of 20 seconds
                 tell application id "\(bundleID)"
-                    activate
                     \(actions)
+                    activate
                 end tell
             end timeout
             """
+    }
+
+    func launchArguments(for command: String, in app: URL) -> [String]? {
+        switch self {
+        case .ghostty:
+            // Ghostty 1.3 lets AppKit open positional file paths after -e as extra windows.
+            return ["--initial-window=true", "--window-save-state=never", "-e", "sh", "-c", "exec " + command]
+        case .iTerm2:
+            let version = Bundle(url: app)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+            guard let version, version.compare("3.5.3", options: .numeric) != .orderedAscending else { return nil }
+            return ["--command=" + command]
+        default:
+            return nil
+        }
     }
 }
 
@@ -121,15 +141,6 @@ final class TerminalLauncher {
             try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
 
             switch choice {
-            case .terminal:
-                NSWorkspace.shared.open([script], withApplicationAt: executable, configuration: .init()) { _, error in
-                    if let error {
-                        finish(.failure(TerminalError(message: "Terminal: \(error.localizedDescription)",
-                                                      offerTerminal: false)))
-                    } else {
-                        finish(Result {})
-                    }
-                }
             case .custom:
                 let process = Process()
                 process.executableURL = executable
@@ -139,11 +150,28 @@ final class TerminalLauncher {
                 process.standardError = FileHandle.nullDevice
                 try process.run()
                 finish(Result {})
-            case .ghostty, .iTerm2:
+            case .terminal, .ghostty, .iTerm2:
                 let command = "/bin/sh " + CLI.shellWord(script.path)
-                // The script sends Apple events on the app’s main thread.
-                DispatchQueue.main.async {
+                if choice != .terminal && choice.isRunning {
                     finish(Result { try Self.runAppleScript(for: choice, command: command) })
+                } else {
+                    let config = NSWorkspace.OpenConfiguration()
+                    let didOpen: @Sendable (NSRunningApplication?, Error?) -> Void = { _, error in
+                        if let error {
+                            finish(.failure(TerminalError(message: "\(choice.title): \(error.localizedDescription)",
+                                                          offerTerminal: choice != .terminal)))
+                        } else {
+                            finish(.success(()))
+                        }
+                    }
+                    if let arguments = choice.launchArguments(for: command, in: executable) {
+                        config.createsNewApplicationInstance = true
+                        config.arguments = arguments
+                        NSWorkspace.shared.openApplication(at: executable, configuration: config, completionHandler: didOpen)
+                    } else {
+                        // Terminal and older iTerm2 releases accept executable .command documents.
+                        NSWorkspace.shared.open([script], withApplicationAt: executable, configuration: config, completionHandler: didOpen)
+                    }
                 }
             }
             // The script removes itself when executed. Also expire a script the terminal never starts.
@@ -175,6 +203,6 @@ final class TerminalLauncher {
             throw TerminalError(message: "Allow Sandbox Menu to control \(choice.title) in System Settings › Privacy & Security › Automation.",
                                 offerTerminal: true)
         }
-        throw TerminalError(message: "\(choice.title): \(detail)", offerTerminal: false)
+        throw TerminalError(message: "\(choice.title): \(detail)", offerTerminal: true)
     }
 }
