@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"sandbox-platform/internal/clientpair"
 )
 
 const testAuthorizationID = "da_12345678901234567890123456789012"
@@ -24,7 +27,7 @@ func TestDeviceLoginSavesProfile(t *testing.T) {
 	expiry := time.Now().UTC().Add(90 * 24 * time.Hour).Truncate(time.Second)
 	var challenge string
 	var base string
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
 			t.Error("unexpected browser cookie or credential")
 		}
@@ -72,7 +75,8 @@ func TestDeviceLoginSavesProfile(t *testing.T) {
 	command, cli := rootCommand()
 	command.SetOut(&output)
 	command.SetErr(&instructions)
-	command.SetArgs([]string{"--json", "--profile", "device", "--config-dir", dir,
+	pin := fmt.Sprintf("%x", sha256.Sum256(api.Certificate().Raw))
+	command.SetArgs([]string{"--json", "--cert-sha256", pin, "--profile", "device", "--config-dir", dir,
 		"login", api.URL, "--browser", "--no-open", "--no-ssh-config"})
 	if err := command.Execute(); err != nil {
 		t.Fatal(err)
@@ -108,6 +112,22 @@ func TestDeviceLoginSavesProfile(t *testing.T) {
 		strings.Contains(output.String(), testDeviceToken) || strings.Contains(instructions.String(), testDeviceToken) {
 		t.Fatal("unexpected login output")
 	}
+	code, err := (clientpair.Code{Origin: api.URL, CertSHA256: pin}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, cli := rootCommand()
+	root.SetOut(&output)
+	root.SetErr(&instructions)
+	root.SetArgs([]string{"--config-dir", dir, "--profile", "server-only", "auth", "pair", code, "--no-ssh-config", "--json"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	paired, err := cli.readProfile()
+	if err != nil || paired.CertSHA256 != pin || paired.DeviceID != metadata.DeviceID {
+		t.Fatal("server-only pair failed", err)
+	}
+
 }
 
 func TestDeviceLoginCancelsOnInterrupt(t *testing.T) {

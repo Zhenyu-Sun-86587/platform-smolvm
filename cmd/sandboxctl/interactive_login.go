@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func openLoginBrowser(ctx context.Context, target string) {
+func openLoginBrowser(ctx context.Context, target string) bool {
 	launcher := "xdg-open"
 	if runtime.GOOS == "darwin" {
 		launcher = "/usr/bin/open"
@@ -15,5 +15,5 @@ func openLoginBrowser(ctx context.Context, target string) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	// The URL is also printed for terminals without a default browser.
-	_ = exec.CommandContext(ctx, launcher, target).Run()
+	return exec.CommandContext(ctx, launcher, target).Run() == nil
 }

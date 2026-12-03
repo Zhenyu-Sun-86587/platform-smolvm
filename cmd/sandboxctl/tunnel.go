@@ -54,13 +54,28 @@ func (c *client) sshConfig() *cobra.Command {
 }
 
 func (c *client) sshHelperCommand() (string, error) {
+	// A machine ID can be resolved locally, before a request loads the profile.
+	if c.useProfiles && c.http == nil {
+		if err := c.applyProfile(); err != nil {
+			return "", err
+		}
+	}
 	binary, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
 	command := openSSHCommandWord(binary) + " --url " + openSSHCommandWord(c.origin)
+	if c.profileName != "" && c.profileName != "default" {
+		command += " --profile " + openSSHCommandWord(c.profileName)
+	}
+	if c.configDir != "" {
+		command += " --config-dir " + openSSHCommandWord(c.configDir)
+	}
 	if c.caFile != "" {
 		command += " --ca-file " + openSSHCommandWord(c.caFile)
+	}
+	if c.certSHA256 != "" {
+		command += " --cert-sha256 " + openSSHCommandWord(c.certSHA256)
 	}
 	return command, nil
 }

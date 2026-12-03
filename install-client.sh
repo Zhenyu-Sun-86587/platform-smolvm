@@ -142,7 +142,22 @@ main() {
         xattr -d com.apple.quarantine "$stage/$cli"
     fi
     chmod 755 "$stage/$cli"
-    "$stage/$cli" "$@" </dev/null >/dev/null
+    "$stage/$cli" "$@" </dev/null > "$stage/choices"
+    if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]; then printf '\033[36m'; fi
+    cat <<'LOGO'
+
+  ▐█▌      ▐█▌
+  ▐█▌      ▐█▌
+   ▀█▄    ▄█▀
+     ▀█▄▄█▀
+       ██
+       ██
+       ▀▀
+    Deepfork
+LOGO
+    if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]; then printf '\033[0m'; fi
+    printf '\n'
+    "$bin_dir/sandboxctl" --version
     printf 'Installed %s\n' "$bin_dir/sandboxctl"
     if [ "$menu" = true ]; then
         installed_app="$HOME/Applications/Sandbox Menu.app"
@@ -157,7 +172,13 @@ main() {
         bash|fish|zsh) ;;
         *) printf 'Add %s to PATH in your shell startup file.\n' "$bin_dir" ;;
     esac
-    printf 'In a new terminal, sign in with your platform URL:\n  sandboxctl login https://<your-host>:8443\n'
+    printf 'CLI skill installed. View it with sandboxctl client skill.\n'
+    if grep -Eq '"completions"[[:space:]]*:[[:space:]]*true' "$stage/choices"; then
+        printf 'Shell completions enabled in new terminals.\n'
+    else
+        printf 'Shell completions disabled.\n'
+    fi
+    printf '\nSign in from a new terminal\n\n  sandboxctl pair <pair-code>\n  sandboxctl login https://your-host:8443\n'
 }
 
 # A piped shell must receive the entire program before it starts installing.

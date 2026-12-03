@@ -184,7 +184,7 @@ func (c *client) bridgeDevicesCommand(path string) *cobra.Command {
 
 func (c *client) setLocalBridge(settings *daemonSettings, enabled bool) error {
 	if enabled {
-		profile, err := c.readProfile()
+		profile, err := c.connectionProfile()
 		if err != nil || profile.DeviceID == "" {
 			return errors.New("local bridge requires a browser-authorized device profile")
 		}
@@ -433,7 +433,7 @@ func (c *client) readRemoteBridge(cmd *cobra.Command, path string, request bridg
 }
 
 func (c *client) pollLocalBridge(ctx context.Context, runtime *daemonRuntime, profile localProfile) {
-	api := &client{origin: profile.Origin, token: profile.Token, caFile: profile.CAFile}
+	api := profile.platformClient()
 	const path = bridgePath + "/connect"
 	capabilities := struct {
 		Capabilities []string `json:"capabilities"`
@@ -501,14 +501,14 @@ func (c *client) deliverLocalBridge(ctx context.Context, api *client, delivery b
 	transfer, cancel := context.WithDeadline(ctx, delivery.ExpiresAt)
 	defer cancel()
 	status, profile, settings, err := c.daemonLocalStatus()
-	if err != nil || !status.Bridge || profile.DeviceID != delivery.DeviceID || profile.Token != api.token || profile.Origin != api.origin {
+	if err != nil || !status.Bridge || profile.DeviceID != delivery.DeviceID || profile.Token != api.token || profile.Origin != api.origin || profile.CertSHA256 != api.certSHA256 {
 		putBridgeResult(transfer, api, delivery.ID, bridgeReceipt{Error: "BRIDGE_DISABLED"}, nil)
 		return
 	}
 	authorized := func() bool {
 		current, profile, latest, err := c.daemonLocalStatus()
 		return err == nil && current.Bridge && profile.DeviceID == delivery.DeviceID &&
-			profile.Token == api.token && profile.Origin == api.origin && latest.Shares[delivery.Share] == settings.Shares[delivery.Share]
+			profile.Token == api.token && profile.Origin == api.origin && profile.CertSHA256 == api.certSHA256 && latest.Shares[delivery.Share] == settings.Shares[delivery.Share]
 	}
 	// Cancel a transfer in progress if the authorized device or this file
 	// approval changes, even when the network is still accepting the body.

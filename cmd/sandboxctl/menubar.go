@@ -44,17 +44,26 @@ func (c *client) menuBarCommand() *cobra.Command {
 
 func (c *client) profileStatus() *cobra.Command {
 	profiles := &cobra.Command{Use: "profile", Short: "Inspect the local Platform profile"}
-	profiles.AddCommand(sub("status", "Show whether the selected profile is saved", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
+	show := c.statusCommand()
+	show.Aliases = []string{"show"}
+	profiles.Args, profiles.RunE = cobra.NoArgs, show.RunE
+	profiles.AddCommand(show)
+	return profiles
+}
+
+func (c *client) statusCommand() *cobra.Command {
+	return sub("status", "Show whether the selected profile is saved", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
 		profile, err := c.readProfile()
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		return c.print(cmd, struct {
 			deviceProfile
-			Name   string `json:"profile"`
-			Saved  bool   `json:"saved"`
-			Origin string `json:"origin,omitempty"`
-		}{profile.deviceProfile, c.profileName, err == nil, profile.Origin})
-	}))
-	return profiles
+			Name       string `json:"profile"`
+			Saved      bool   `json:"saved"`
+			Origin     string `json:"origin,omitempty"`
+			Username   string `json:"username,omitempty"`
+			CertPinned bool   `json:"cert_pinned"`
+		}{profile.deviceProfile, c.profileName, err == nil, profile.Origin, profile.Username, profile.CertSHA256 != ""})
+	})
 }

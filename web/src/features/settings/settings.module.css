@@ -336,3 +336,23 @@ button.modeSwitch[aria-checked="true"] span { background: var(--primary-foregrou
 .poolCounts small { margin: 0; }
 .poolCounts :global(.neutral) i { border: 1px solid currentColor; background: transparent; }
 .capabilityGroup h3 { margin: 0 0 8px; color: var(--muted-foreground); font-size: 12px; font-weight: 550; }
+
+.authorization {
+  background: radial-gradient(ellipse at center, var(--muted), var(--background) 72%);
+}
+.authorization section { width: min(420px, 92vw); padding: clamp(24px, 5vw, 40px); }
+.authorization dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 20px 0; }
+.authorization dt, .authorized p, .pairDetails small { color: var(--muted-foreground); }
+.authorization dd { margin: 0; overflow-wrap: anywhere; }
+.authorization section > a:last-child { display: inline-block; margin-top: 18px; text-decoration: underline; text-underline-offset: 3px; }
+.authorized { text-align: center; }
+.authorized :global(.brand) { display: inline-flex; justify-content: center; }
+.authorized .check { display: block; margin-top: 24px; color: var(--success-foreground); font-size: 30px; line-height: 1; }
+.authorization .authorized h1 { margin: 16px 0 8px; font-size: 24px; letter-spacing: -.025em; }
+.authorized p { margin: 0; line-height: 1.6; }
+.pairDetails { display: grid; gap: 12px; margin-block: 16px; }
+.pairDetails small { font-variant-numeric: tabular-nums; }
+.pairDetails > button { justify-self: start; }
+.pairRow { display: flex; gap: 12px; align-items: end; }
+.pairRow label { display: grid; gap: 6px; flex: 1; min-width: 0; }
+.pairRow input { width: 100%; font-family: var(--mono); }

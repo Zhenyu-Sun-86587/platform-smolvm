@@ -249,11 +249,11 @@ func (c *client) writeSSHAliases(ctx context.Context, pinned *client, dir, gener
 		config = "# Skipped ambiguous aliases: " + strings.Join(conflicts, ", ") + "\n" + config
 	}
 	err = writePrivateChecked(generated, []byte(config), func() error {
-		current, err := c.readProfile()
+		current, err := c.connectionProfile()
 		if err != nil {
 			return err
 		}
-		if pinned.origin != current.Origin || pinned.token != current.Token {
+		if pinned.origin != current.Origin || pinned.token != current.Token || pinned.certSHA256 != current.CertSHA256 {
 			return errors.New("SSH profile changed during synchronization")
 		}
 		return nil

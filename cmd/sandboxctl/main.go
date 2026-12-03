@@ -25,7 +25,7 @@ import (
 )
 
 type client struct {
-	origin, token, caFile                        string
+	origin, token, caFile, certSHA256, username  string
 	profileName, configDir                       string
 	useProfiles, explicitOrigin, explicitProfile bool
 	jsonOutput, noWait                           bool
@@ -144,15 +144,21 @@ func rootCommand() (*cobra.Command, *client) {
 	root.PersistentFlags().StringVar(&api.origin, "url", origin, "Platform URL (SANDBOX_URL)")
 	root.PersistentFlags().StringVar(&api.token, "token", os.Getenv("SANDBOX_TOKEN"), "Platform access token (prefer SANDBOX_TOKEN)")
 	root.PersistentFlags().StringVar(&api.caFile, "ca-file", os.Getenv("SANDBOX_CA_FILE"), "Additional trusted server CA PEM file")
+	root.PersistentFlags().StringVar(&api.certSHA256, "cert-sha256", "", "Pin the exact HTTPS leaf certificate (lowercase SHA-256)")
 	profile := os.Getenv("SANDBOX_PROFILE")
 	if profile == "" {
 		profile = "default"
 	}
 	root.PersistentFlags().StringVar(&api.profileName, "profile", profile, "Saved Platform profile (SANDBOX_PROFILE)")
 	root.PersistentFlags().StringVar(&api.configDir, "config-dir", os.Getenv("SANDBOXCTL_CONFIG_DIR"), "Local profile directory")
-	root.PersistentPreRun = func(cmd *cobra.Command, _ []string) {
+	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		api.explicitOrigin = api.explicitOrigin || cmd.Flags().Changed("url")
 		api.explicitProfile = api.explicitProfile || cmd.Flags().Changed("profile")
+		if api.certSHA256 != "" {
+			_, err := decodeCertPin(api.certSHA256)
+			return err
+		}
+		return nil
 	}
 	root.PersistentFlags().BoolVar(&api.jsonOutput, "json", false, "Write compact JSON where applicable")
 	root.PersistentFlags().BoolVar(&api.noWait, "no-wait", false, "Print operations as soon as they are accepted")
@@ -165,7 +171,7 @@ func rootCommand() (*cobra.Command, *client) {
 	root.AddCommand(api.workers(), api.machines(), api.tasks(), api.operations(), api.snapshots(), api.volumes(), api.services(),
 		api.files(), api.leases(), api.desktops(), api.credentials(), api.templates(), api.settings(), api.lifecyclePolicy(), api.events(),
 		api.exec(), api.execs(), api.ssh(), api.sshConfig(), api.sshHostKey(), api.sshProxy(), api.portForward(),
-		api.login(), api.deviceLogout(), api.managedAliasCommand(true), api.managedAliasCommand(false), missingSSHAlias())
+		api.login(false), api.login(true), api.deviceLogout(), api.managedAliasCommand(true), api.managedAliasCommand(false), missingSSHAlias())
 	profiles := api.list("runtime-profiles", "runtime-profiles", false)
 	profiles.Short = "List registered runtime profiles and bundle references"
 	networks := api.networks()
@@ -176,8 +182,8 @@ func rootCommand() (*cobra.Command, *client) {
 	root.AddCommand(api.backups())
 	root.AddCommand(api.guestCommand())
 	root.AddCommand(api.ingressCommand())
-	authCommands := &cobra.Command{Use: "auth", Short: "Manage app authorization"}
-	authCommands.AddCommand(api.composioCommand())
+	authCommands := &cobra.Command{Use: "auth", Short: "Sign in and manage authorization"}
+	authCommands.AddCommand(api.login(false), api.login(true), api.deviceLogout(), api.statusCommand(), api.composioCommand())
 	root.AddCommand(authCommands)
 	root.AddCommand(api.providerAccounts(), api.personalAccountCommand())
 	root.AddCommand(api.agentSessions(), api.quickFork(), api.quickSnap(), api.rollbackCommand(true))
@@ -185,7 +191,7 @@ func rootCommand() (*cobra.Command, *client) {
 	root.AddCommand(api.environmentCommands()...)
 	registerLocalCommands(root)
 	root.AddCommand(deployCommand(newDeployObserver))
-	root.AddCommand(api.profileStatus(), api.menuBarCommand(), api.daemonCommand(), api.localBridgeCommand(), api.clientInstallCommand())
+	root.AddCommand(api.profileStatus(), api.statusCommand(), api.menuBarCommand(), api.daemonCommand(), api.localBridgeCommand(), api.clientInstallCommand())
 	api.addInteractiveShell(root)
 	api.registerClientCompletion(root)
 	return root, api
@@ -211,7 +217,7 @@ func (c *client) setup() error {
 	if c.epoch != "" && c.key == "" || c.epoch == "" && c.key != "" {
 		return errors.New("provide --control-epoch and --idempotency-key together")
 	}
-	httpClient, err := platformHTTPClient(c.caFile)
+	httpClient, err := platformHTTPClient(base, c.caFile, c.certSHA256)
 	if err != nil {
 		return err
 	}

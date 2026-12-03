@@ -5,8 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -25,6 +23,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"sandbox-platform/internal/buildinfo"
+	"sandbox-platform/internal/clientpair"
 )
 
 type deviceProfile struct {
@@ -34,6 +33,7 @@ type deviceProfile struct {
 }
 
 type loginDevice struct {
+	Username     string    `json:"-"`
 	ID           string    `json:"device_id"`
 	CredentialID string    `json:"credential_id"`
 	ExpiresAt    time.Time `json:"expires_at"`
@@ -49,34 +49,12 @@ const deviceLoginPath = "/v1/auth/device-authorizations"
 var deviceAuthorizationID = regexp.MustCompile(`^da_[0-9a-f]{32}$`)
 var deviceVerificationCode = regexp.MustCompile(`^[A-Z2-7]{5}-[A-Z2-7]{5}$`)
 
-func platformHTTPClient(caFile string) (*http.Client, error) {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if caFile != "" {
-		pem, err := os.ReadFile(caFile)
-		if err != nil {
-			return nil, err
-		}
-		roots, err := x509.SystemCertPool()
-		if err != nil {
-			return nil, err
-		}
-		if !roots.AppendCertsFromPEM(pem) {
-			return nil, errors.New("CA file does not contain any certificates")
-		}
-		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
-	}
-	return &http.Client{
-		Transport:     transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}, nil
-}
-
 func (t deviceLoginTransport) post(ctx context.Context, path, bearer string, request, dest any) error {
 	raw, err := json.Marshal(request)
 	if err != nil {
 		return err
 	}
-	endpoint := t.base.JoinPath(deviceLoginPath + path)
+	endpoint := t.base.JoinPath(path)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(raw))
 	if err != nil {
 		return err
@@ -124,30 +102,36 @@ func (c *client) browserLogin(cmd *cobra.Command, open bool, previousToken strin
 	if err != nil {
 		return deviceProfile{}, err
 	}
-	httpClient, err := platformHTTPClient(c.caFile)
+	httpClient, err := platformHTTPClient(base, c.caFile, c.certSHA256)
 	if err != nil {
 		return deviceProfile{}, err
 	}
 	defer httpClient.CloseIdleConnections()
 
+	label := deviceLabel()
+	result, secret, err := (deviceLoginTransport{base, httpClient}).exchange(cmd.Context(), label, previousToken, func(uri, code string) {
+		c.loginBanner(cmd)
+		if open && openLoginBrowser(cmd.Context(), uri) {
+			fmt.Fprintln(cmd.ErrOrStderr(), "Opened your browser to sign in. If nothing appeared, use this URL:")
+		} else {
+			fmt.Fprintln(cmd.ErrOrStderr(), "Open this URL in your browser to sign in:")
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "\n  %s\n\nConfirmation code: %s\n", uri, code)
+	})
+	if err != nil {
+		return deviceProfile{}, err
+	}
+	c.token, c.username = secret, result.Username
+	return deviceProfile{result.ID, result.CredentialID, &result.ExpiresAt}, nil
+}
+
+func deviceLabel() string {
 	label, _ := os.Hostname()
 	label = strings.TrimSpace(label)
 	if label == "" || len(label) > 120 {
 		label = "sandboxctl"
 	}
-	result, secret, err := (deviceLoginTransport{base, httpClient}).exchange(cmd.Context(), label, previousToken, func(uri, code string) {
-		fmt.Fprintln(cmd.ErrOrStderr(), "Open this URL to authorize this device")
-		fmt.Fprintln(cmd.ErrOrStderr(), uri)
-		fmt.Fprintln(cmd.ErrOrStderr(), "Confirm code", code, "in the browser. Press Ctrl+C to cancel.")
-		if open {
-			openLoginBrowser(cmd.Context(), uri)
-		}
-	})
-	if err != nil {
-		return deviceProfile{}, err
-	}
-	c.token = secret
-	return deviceProfile{result.ID, result.CredentialID, &result.ExpiresAt}, nil
+	return label
 }
 
 func (t deviceLoginTransport) exchange(ctx context.Context, label, currentToken string, show func(string, string)) (loginDevice, string, error) {
@@ -170,17 +154,17 @@ func (t deviceLoginTransport) exchange(ctx context.Context, label, currentToken 
 		PollInterval int    `json:"poll_interval_seconds"`
 	}
 	startCtx, cancelStart := context.WithTimeout(ctx, 15*time.Second)
-	err := t.post(startCtx, "", currentToken, start, &request)
+	err := t.post(startCtx, deviceLoginPath, currentToken, start, &request)
 	cancelStart()
 	var failure *apiError
 	if currentToken != "" && errors.As(err, &failure) && failure.Status == http.StatusUnauthorized {
 		// An expired or revoked profile credential needs a new enrollment.
 		startCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err = t.post(startCtx, "", "", start, &request)
+		err = t.post(startCtx, deviceLoginPath, "", start, &request)
 		cancel()
 	}
 	if err != nil {
-		return loginDevice{}, "", err
+		return loginDevice{}, "", &deviceStartError{err}
 	}
 
 	expected := *t.base
@@ -191,11 +175,11 @@ func (t deviceLoginTransport) exchange(ctx context.Context, label, currentToken 
 		return loginDevice{}, "", errors.New("invalid Platform device authorization response")
 	}
 
-	path := "/" + request.ID
+	path := deviceLoginPath + "/" + request.ID
 	input := struct {
 		Proof string `json:"exchange_proof"`
 	}{proof}
-	wait, cancelWait := context.WithTimeout(ctx, 5*time.Minute)
+	wait, cancelWait := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancelWait()
 	completed := false
 	defer func() {
@@ -230,6 +214,7 @@ func (t deviceLoginTransport) exchange(ctx context.Context, label, currentToken 
 			var result struct {
 				Device     loginDevice `json:"device"`
 				Credential string      `json:"credential"`
+				Username   string      `json:"username"`
 			}
 			if err := t.post(wait, path+"/exchange", "", input, &result); err != nil {
 				var failure *apiError
@@ -241,6 +226,7 @@ func (t deviceLoginTransport) exchange(ctx context.Context, label, currentToken 
 			if result.Device.ID == "" || result.Device.CredentialID == "" || result.Device.ExpiresAt.IsZero() || !validPlatformToken(result.Credential) {
 				return loginDevice{}, "", fmt.Errorf("incomplete device exchange response for %s", request.ID)
 			}
+			result.Device.Username = result.Username
 			completed = true
 			return result.Device, result.Credential, nil
 		case "denied", "expired", "cancelled", "consumed":
@@ -264,7 +250,7 @@ func deviceLoginWaitError(ctx context.Context, err error) error {
 
 func (c *client) deviceLogout() *cobra.Command {
 	return sub("logout", "Revoke this profile's device credential and remove the local profile", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
-		profile, err := c.readProfile()
+		profile, err := c.connectionProfile()
 		if err != nil {
 			return err
 		}
@@ -272,7 +258,7 @@ func (c *client) deviceLogout() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		api := &client{origin: profile.Origin, token: profile.Token, caFile: profile.CAFile}
+		api := profile.platformClient()
 		ctx, cancel := context.WithTimeout(cmd.Context(), 15*time.Second)
 		defer cancel()
 		if err := revokeProfileDevice(ctx, api); err != nil {
@@ -321,4 +307,30 @@ func revokeProfileDevice(ctx context.Context, api *client) error {
 		return fmt.Errorf("revoke this device: %w", err)
 	}
 	return resp.Body.Close()
+}
+
+type deviceStartError struct{ error }
+
+func (e *deviceStartError) Unwrap() error { return e.error }
+
+func (c *client) redeemPair(ctx context.Context, base *url.URL, token string) (deviceProfile, error) {
+	httpClient, err := platformHTTPClient(base, c.caFile, c.certSHA256)
+	if err != nil {
+		return deviceProfile{}, err
+	}
+	defer httpClient.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var result clientpair.Credential
+	err = (deviceLoginTransport{base, httpClient}).post(ctx, clientpair.Path+"/redeem", "", map[string]string{
+		"pair_token": token, "label": deviceLabel(), "platform": runtime.GOOS + "/" + runtime.GOARCH, "client_version": buildinfo.Version,
+	}, &result)
+	if err != nil {
+		return deviceProfile{}, err
+	}
+	if result.DeviceID == "" || result.CredentialID == "" || !result.ExpiresAt.After(time.Now()) || !validPlatformToken(result.Token) || result.Username == "" {
+		return deviceProfile{}, errors.New("incomplete pair credential response")
+	}
+	c.token, c.username = result.Token, result.Username
+	return deviceProfile{result.DeviceID, result.CredentialID, &result.ExpiresAt}, nil
 }

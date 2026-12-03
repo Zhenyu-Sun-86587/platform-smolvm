@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
@@ -152,4 +153,25 @@ func welcomeFrame(row string, frame int) string {
 		}
 	}
 	return rendered.String()
+}
+
+const deepforkLogo = `  ▐█▌      ▐█▌
+  ▐█▌      ▐█▌
+   ▀█▄    ▄█▀
+     ▀█▄▄█▀
+       ██
+       ██
+       ▀▀
+    Deepfork`
+
+func (c *client) loginBanner(cmd *cobra.Command) {
+	_, output, interactive := commandTerminal(cmd)
+	if !interactive || c.jsonOutput {
+		return
+	}
+	if os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" {
+		fmt.Fprintf(output, "\n\x1b[36m%s\x1b[0m\n\n", deepforkLogo)
+	} else {
+		fmt.Fprintf(output, "\n%s\n\n", deepforkLogo)
+	}
 }

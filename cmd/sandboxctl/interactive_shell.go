@@ -122,7 +122,7 @@ func (c *client) addInteractiveShell(root *cobra.Command) {
 // supplied on one line never carry over into the next command.
 func shellConnectionArgs(cmd *cobra.Command) []string {
 	var args []string
-	for _, name := range []string{"url", "profile", "config-dir", "ca-file", "token"} {
+	for _, name := range []string{"url", "profile", "config-dir", "ca-file", "cert-sha256", "token"} {
 		if flag := cmd.Flags().Lookup(name); flag != nil && flag.Changed {
 			args = append(args, "--"+name+"="+flag.Value.String())
 		}
@@ -243,7 +243,7 @@ type resourcePage[T any] struct {
 // login replaced from inside the shell is visible on the next request.
 func (c *client) shellClient() *client {
 	return &client{
-		origin: c.origin, token: c.token, caFile: c.caFile, configDir: c.configDir,
+		origin: c.origin, token: c.token, caFile: c.caFile, certSHA256: c.certSHA256, configDir: c.configDir,
 		profileName: c.profileName, useProfiles: true,
 		explicitProfile: c.explicitProfile, explicitOrigin: c.explicitOrigin,
 	}

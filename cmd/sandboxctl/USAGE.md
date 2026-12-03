@@ -5,6 +5,10 @@ first-login prompt. Use `--no-animation` for a static welcome. The shell
 shares the commands and saved profiles described below. See the
 [terminal and macOS guide](../../packaging/macos/README.md) for details.
 
+For a self-signed HTTPS server, open **Settings → Devices** in the Web Console, generate a pair code, and run the displayed `sandboxctl pair dfp1_…` command. The code expires in five minutes and signs in one device. The profile saves the exact server certificate fingerprint. After a certificate rotation, generate a fresh code.
+
+For browser sign-in, run `sandboxctl auth login https://your-host:8443`. If prompted about a self-signed certificate, compare the SHA-256 fingerprint with the server's fingerprint before accepting. Use `sandboxctl auth status --json` to inspect the profile and `sandboxctl auth logout` to revoke its device credential.
+
 Run `sandboxctl login --url https://PLATFORM --token-stdin` and send a
 Platform API token on stdin. The CLI can also read `SANDBOX_TOKEN`. Use
 `--ca-file` for a Platform CA missing from your system trust store. Use generated resource IDs in scripts

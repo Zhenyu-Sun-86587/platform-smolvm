@@ -1,6 +1,7 @@
 import { friendlyText, hasOpaqueID, runtimeLabel } from "./display"
 import { WarmPoolProfiles } from "./features/settings/WarmPoolProfiles"
 import { MemoryOptions } from "./features/settings/MemoryOptions"
+import { ClientPairCode } from "./features/settings/ClientPairCode"
 import { SettingsSwitch } from "./features/settings/SettingsSwitch"
 import { Oversubscription } from "./features/settings/Oversubscription"
 import { setAdvancedMode, useAdvancedMode } from "./advanced-mode"
@@ -617,6 +618,8 @@ function Settings({ actions, revision, machines }: Omit<Props, "tab">) {
     </div>
   })
   return <div className={styles.settings}>
+    <h2 className={styles.zoneTitle}>{t("Devices", "设备")}</h2>
+    <ClientPairCode />
     <h2 className={styles.zoneTitle}>{t("Workspace and access")}</h2>
     <Callout error={settings.error} />
     {certificate && <Section title={t("Issued certificate", "已签发的证书")} actions={<button onClick={() => setCertificate(undefined)}>{t("Dismiss", "关闭")}</button>}>

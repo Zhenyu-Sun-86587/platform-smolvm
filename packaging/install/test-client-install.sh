@@ -44,6 +44,7 @@ for cpu in arm64 amd64; do
     cat > "$binary" <<'MOCK'
 #!/bin/sh
 set -eu
+if [ "$1" = --version ]; then echo 'sandboxctl version v-client-test'; exit 0; fi
 test "$(basename "$0")" = "sandboxctl-darwin-$EXPECT_ARCH"
 test "$1 $2" = 'client install'
 shift 2
@@ -169,7 +170,12 @@ BASH
 bin="$test_home/.local/bin/sandboxctl"
 test "$("$bin" --version)" = "sandboxctl version $tag"
 grep -Fqx "Installed $bin" "$work/result"
-grep -Fq 'sandboxctl login https://<your-host>:8443' "$work/result"
+grep -Fxq "sandboxctl version $tag" "$work/result"
+grep -Fq 'Deepfork' "$work/result"
+grep -Fq 'Shell completions enabled' "$work/result"
+grep -Fq 'CLI skill installed' "$work/result"
+grep -Fq 'sandboxctl pair <pair-code>' "$work/result"
+grep -Fq 'sandboxctl login https://your-host:8443' "$work/result"
 grep -Fq "HEAD /$repo/releases/latest" "$work/http.log"
 grep -Fq "GET /$repo/releases/download/$tag/sandboxctl-linux-$arch.sha256" "$work/http.log"
 grep -Fq "$tag" "$config/skills/sandboxctl/SKILL.md"

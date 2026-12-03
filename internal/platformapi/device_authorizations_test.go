@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/clientpair"
 	"sandbox-platform/internal/config"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
@@ -92,7 +93,7 @@ func TestDeviceAuthorizationLifecycle(t *testing.T) {
 		}, headers), http.StatusCreated, &started)
 		if started.State != "pending" || started.UserCode == "" || started.Interval < 1 ||
 			started.URI != cfg.API.PublicOrigin+"/#/authorize-device/"+started.ID+"?code="+started.UserCode ||
-			strings.Contains(started.URI, proof) || started.ExpiresAt.Sub(time.Now()) < 4*time.Minute {
+			strings.Contains(started.URI, proof) || time.Until(started.ExpiresAt) < 9*time.Minute+55*time.Second {
 			t.Fatalf("invalid start result: %+v", started)
 		}
 		return started.DeviceAuthorizationStart
@@ -258,4 +259,49 @@ func TestDeviceAuthorizationLifecycle(t *testing.T) {
 			t.Fatalf("terminal authorization state got %s, want %s", state.State, terminal)
 		}
 	}
+	t.Run("pair code session security and concurrent redemption", func(t *testing.T) {
+		path := clientpair.Path
+		expect(call("POST", path, nil, nil), http.StatusUnauthorized, nil)
+		expect(call("POST", path, nil, map[string]string{"Cookie": session["Cookie"], "Origin": cfg.API.PublicOrigin}), http.StatusForbidden, nil)
+		expect(call("POST", path, nil, map[string]string{"Cookie": session["Cookie"], "Origin": "https://other.test", "X-CSRF-Token": login.CSRF}), http.StatusForbidden, nil)
+		expect(call("POST", path, nil, map[string]string{
+			"Cookie": cookie.Name + "=" + nonOwner, "Origin": cfg.API.PublicOrigin, "X-CSRF-Token": csrf(nonOwner),
+		}), http.StatusForbidden, nil)
+		var result struct {
+			Code string `json:"pair_code"`
+		}
+		expect(call("POST", path, nil, session), http.StatusCreated, &result)
+		code, err := clientpair.Decode(result.Code)
+		if err != nil || code.CertSHA256 != "" || code.Token == "" {
+			t.Fatal("incorrect code for CA-verified origin")
+		}
+		var stored int
+		if err := db.DB().QueryRow(`SELECT count(*) FROM device_authorizations WHERE id LIKE ? OR exchange_challenge = ? OR user_code_digest = ?`,
+			"%"+code.Token+"%", code.Token, code.Token).Scan(&stored); err != nil || stored != 0 {
+			t.Fatal("pair secret stored in cleartext", err)
+		}
+		body := map[string]string{"pair_token": code.Token, "label": "test", "client_version": "v1", "platform": "test"}
+		expect(call("POST", path+"/redeem", body, map[string]string{"Origin": "https://other.test"}), http.StatusForbidden, nil)
+		responses := make(chan *httptest.ResponseRecorder, 2)
+		for range 2 {
+			go func() { responses <- call("POST", path+"/redeem", body, nil) }()
+		}
+		var ok, rejected int
+		for range 2 {
+			switch (<-responses).Code {
+			case http.StatusOK:
+				ok++
+			case http.StatusUnauthorized:
+				rejected++
+			}
+		}
+		if ok != 1 || rejected != 1 {
+			t.Errorf("concurrent pair redemptions: %d accepted, %d rejected", ok, rejected)
+		}
+		for i := 2; i < 60; i++ {
+			expect(call("POST", path+"/redeem", body, nil), http.StatusUnauthorized, nil)
+		}
+		expect(call("POST", path+"/redeem", body, nil), http.StatusTooManyRequests, nil)
+	})
+
 }

@@ -5282,6 +5282,32 @@ paths:
           description: Install and verify the Worker CA for one running Guest execution
           content: {application/json: {schema: {$ref: '#/components/schemas/HostBoundTrustInstallReceipt'}}}
         default: {$ref: '#/components/responses/Error'}
+  /auth/client-pair-codes:
+    post:
+      operationId: create_client_pair_code
+      summary: Generate a single-use device pairing code for the installation owner
+      parameters:
+        - {$ref: '#/components/parameters/CSRF'}
+      responses:
+        '201':
+          description: Pairing code valid for five minutes
+          content: {application/json: {schema: {$ref: '#/components/schemas/ClientPairCode'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /auth/client-pair-codes/redeem:
+    post:
+      operationId: redeem_client_pair_code
+      summary: Exchange a pair token for a revocable device credential
+      security: []
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/ClientPairRedeem'}}}
+      responses:
+        '200':
+          description: The new device and its bearer token
+          content: {application/json: {schema: {$ref: '#/components/schemas/ClientPairCredential'}}}
+        '401': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /auth/device-authorizations:
     post:
       operationId: start_device_authorization
@@ -6171,6 +6197,33 @@ components:
         - status
         - execution_epoch
         - ca_sha256
+    ClientPairCode:
+      type: object
+      required: [pair_code, command, origin, cert_sha256, expires_at]
+      properties:
+        pair_code: {type: string, format: password}
+        command: {type: string, format: password}
+        origin: {type: string, format: uri}
+        cert_sha256: {type: string, pattern: '^(|[0-9a-f]{64})$'}
+        expires_at: {type: string, format: date-time}
+    ClientPairRedeem:
+      type: object
+      required: [pair_token, label, platform, client_version]
+      properties:
+        pair_token: {type: string, format: password}
+        label: {type: string, minLength: 1, maxLength: 120}
+        platform: {type: string, minLength: 1, maxLength: 120}
+        client_version: {type: string, minLength: 1, maxLength: 120}
+      additionalProperties: false
+    ClientPairCredential:
+      type: object
+      required: [device_id, credential_id, token, expires_at, username]
+      properties:
+        device_id: {type: string}
+        credential_id: {type: string}
+        token: {type: string, format: password}
+        expires_at: {type: string, format: date-time}
+        username: {type: string}
     DeviceAuthorizationStartInput:
       type: object
       properties: {label: {type: string, minLength: 1, maxLength: 120}, platform: {type: string, minLength: 1, maxLength: 120}, client_version: {
@@ -6265,7 +6318,7 @@ components:
         - items
     DeviceExchange:
       type: object
-      properties: {device: {$ref: '#/components/schemas/PersonalDevice'}, credential: {type: string, format: password, readOnly: true}}
+      properties: {device: {$ref: '#/components/schemas/PersonalDevice'}, credential: {type: string, format: password, readOnly: true}, username: {type: string}}
       required:
         - device
         - credential

@@ -7,6 +7,7 @@ import (
 	"net/url"
 
 	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/clientpair"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 )
@@ -15,7 +16,7 @@ const deviceAuthorizationPath = "/v1/auth/device-authorizations"
 
 func (s *Server) deviceAuthorizationRoutes() {
 	clientRoute := func(path string, handle func(http.ResponseWriter, *http.Request) error) {
-		s.mux.HandleFunc("POST "+deviceAuthorizationPath+path, func(w http.ResponseWriter, r *http.Request) {
+		s.mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
 			if origin := r.Header.Get("Origin"); origin != "" && origin != s.Config.API.PublicOrigin {
 				fail(w, r, auth.ErrForbidden)
 				return
@@ -25,12 +26,15 @@ func (s *Server) deviceAuthorizationRoutes() {
 			}
 		})
 	}
-	clientRoute("", s.startDeviceAuthorization)
-	clientRoute("/{authorization}/status", s.clientDeviceAuthorization(s.Auth.DeviceAuthorizationStatus))
-	clientRoute("/{authorization}/cancel", s.clientDeviceAuthorization(s.Auth.CancelDeviceAuthorization))
-	clientRoute("/{authorization}/exchange", s.exchangeDeviceAuthorization)
+	clientRoute(deviceAuthorizationPath, s.startDeviceAuthorization)
+	clientRoute(deviceAuthorizationPath+"/{authorization}/status", s.clientDeviceAuthorization(s.Auth.DeviceAuthorizationStatus))
+	clientRoute(deviceAuthorizationPath+"/{authorization}/cancel", s.clientDeviceAuthorization(s.Auth.CancelDeviceAuthorization))
+	clientRoute(deviceAuthorizationPath+"/{authorization}/exchange", s.exchangeDeviceAuthorization)
 	s.route("POST "+deviceAuthorizationPath+"/{authorization}/review", s.reviewDeviceAuthorization)
 	s.route("POST "+deviceAuthorizationPath+"/{authorization}/decision", s.decideDeviceAuthorization)
+
+	s.route("POST "+clientpair.Path, s.createClientPairCode)
+	clientRoute(clientpair.Path+"/redeem", s.clientPairRedeemer())
 
 	s.route("GET /v1/devices", s.listDevices)
 	s.route("GET /v1/devices/{device}", s.getDevice)

@@ -86,7 +86,7 @@ func (c *client) daemonLocalStatus() (daemonStatus, localProfile, daemonSettings
 	if err != nil {
 		return status, localProfile{}, settings, err
 	}
-	profile, err := c.readProfile()
+	profile, err := c.connectionProfile()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return status, profile, settings, err
 	}
@@ -212,7 +212,11 @@ func (c *client) daemonStart(ctx context.Context) (daemonStatus, error) {
 	if err != nil {
 		return daemonStatus{}, err
 	}
-	process := exec.Command(binary, "--config-dir", base, "--profile", c.profileName, "daemon", "run")
+	args := []string{"--config-dir", base, "--profile", c.profileName, "daemon", "run"}
+	if c.certSHA256 != "" {
+		args = append(args, "--cert-sha256", c.certSHA256)
+	}
+	process := exec.Command(binary, args...)
 	process.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	process.Env = localClientProcessEnv()
 	if err := process.Start(); err != nil {
@@ -490,7 +494,7 @@ func (c *client) watchDaemonSSH(ctx context.Context, runtime *daemonRuntime, pro
 	}
 	var subscription daemonWorker
 	subscription.start(ctx, func(ctx context.Context) {
-		api := &client{origin: profile.Origin, token: profile.Token, caFile: profile.CAFile}
+		api := profile.platformClient()
 		defer func() {
 			if api.http != nil {
 				api.http.CloseIdleConnections()

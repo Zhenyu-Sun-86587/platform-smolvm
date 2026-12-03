@@ -89,7 +89,7 @@ func (c *client) registerClientCompletion(root *cobra.Command) {
 
 func (c *client) completeClientResource(cmd *cobra.Command, resource completionResource, prefix string) []string {
 	api := &client{
-		origin: c.origin, caFile: c.caFile, token: c.token, profileName: c.profileName, configDir: c.configDir,
+		origin: c.origin, caFile: c.caFile, certSHA256: c.certSHA256, token: c.token, profileName: c.profileName, configDir: c.configDir,
 		useProfiles: c.useProfiles, explicitOrigin: c.explicitOrigin || cmd.Flags().Changed("url"),
 		explicitProfile: c.explicitProfile || cmd.Flags().Changed("profile"),
 	}
@@ -97,7 +97,7 @@ func (c *client) completeClientResource(cmd *cobra.Command, resource completionR
 		return nil
 	}
 	defer api.http.CloseIdleConnections()
-	key := sha256.Sum256([]byte(api.origin + "\x00" + api.token))
+	key := sha256.Sum256([]byte(api.origin + "\x00" + api.certSHA256 + "\x00" + api.token))
 	scope := fmt.Sprintf("%x", key[:])
 	var cache completionCache
 	var cachePath string

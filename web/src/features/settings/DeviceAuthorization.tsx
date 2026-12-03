@@ -4,6 +4,8 @@ import { api } from "../../api"
 import { Callout } from "../../common"
 import { Brand } from "../../layout"
 
+import styles from "./settings.module.css"
+
 type State = "pending" | "approved" | "denied" | "cancelled" | "consumed" | "expired"
 type Request = {
   label: string
@@ -13,11 +15,9 @@ type Request = {
   expires_at: string
 }
 
-const descriptions: Record<Exclude<State, "pending">, string> = {
-  approved: "Device approved. Return to the client to finish signing in.",
+const descriptions: Record<Exclude<State, "pending" | "approved" | "consumed">, string> = {
   denied: "Device authorization denied.",
   cancelled: "The client cancelled this request.",
-  consumed: "This device already signed in.",
   expired: "This request expired. Start a new sign-in from the client.",
 }
 
@@ -52,7 +52,16 @@ export function DeviceAuthorization({ id, code }: { id: string; code: string }) 
     }
   }
 
-  return <main className="login"><section>
+  if (request?.state === "approved" || request?.state === "consumed") {
+    return <main className={`login ${styles.authorization}`}><section className={styles.authorized}>
+      <Brand />
+      <span className={styles.check} aria-hidden="true">✓</span>
+      <h1>{t("Device authorized", "设备已授权")}</h1>
+      <p role="status">{t("You can return to your terminal. The CLI is now signed in.", "你可以返回终端，CLI 已完成登录。")}</p>
+      <a href="#/dashboard">{t("Open the console", "打开控制台")}</a>
+    </section></main>
+  }
+  return <main className={`login ${styles.authorization}`}><section>
     <Brand />
     <h1>{t("Authorize device")}</h1>
     <Callout error={error} />
