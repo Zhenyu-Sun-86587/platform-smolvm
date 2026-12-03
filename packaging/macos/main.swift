@@ -35,7 +35,7 @@ struct MenuSettings {
 }
 
 @MainActor
-final class SandboxMenu: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
+final class SandboxMenu: NSObject, NSApplicationDelegate, NSSearchFieldDelegate {
     private enum Page {
         case workspaces
         case create([Template], URL)
@@ -713,14 +713,16 @@ final class SandboxMenu: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     }
 }
 
-let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
-do {
-    let delegate = SandboxMenu(settings: try MenuSettings())
-    app.delegate = delegate
-    withExtendedLifetime(delegate) { app.run() }
-} catch {
-    let alert = NSAlert(error: error)
-    app.activate(ignoringOtherApps: true)
-    alert.runModal()
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    do {
+        let delegate = SandboxMenu(settings: try MenuSettings())
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    } catch {
+        let alert = NSAlert(error: error)
+        app.activate(ignoringOtherApps: true)
+        alert.runModal()
+    }
 }

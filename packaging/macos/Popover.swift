@@ -157,7 +157,7 @@ final class WorkspaceRow: NSView {
         let controls = row([dot, details] + actions, spacing: 7)
         controls.translatesAutoresizingMaskIntoConstraints = false
         background.boxType = .custom
-        background.borderType = .noBorder
+        background.borderWidth = 0
         background.cornerRadius = 8
         background.fillColor = .quaternaryLabelColor.withAlphaComponent(0.07)
         background.translatesAutoresizingMaskIntoConstraints = false

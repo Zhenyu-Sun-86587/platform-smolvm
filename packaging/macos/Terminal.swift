@@ -148,7 +148,7 @@ final class TerminalLauncher {
             }
             // The script removes itself when executed. Also expire a script the terminal never starts.
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .seconds(300)) {
-                try? manager.removeItem(at: directory)
+                try? FileManager.default.removeItem(at: directory)
             }
         } catch {
             finish(.failure(error))
