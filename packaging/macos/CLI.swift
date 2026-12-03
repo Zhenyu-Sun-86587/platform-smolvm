@@ -110,7 +110,9 @@ struct Machine: Decodable, Equatable {
             var fields: [String] = []
             if let cpuCount, cpuCount > 0 { fields.append("\(cpuCount) vCPU") }
             if let memoryMib, memoryMib > 0 {
-                fields.append(memoryMib.isMultiple(of: 1024) ? "\(memoryMib / 1024) GiB" : "\(memoryMib) MiB")
+                if memoryMib == 512 { fields.append("0.5 GiB") }
+                else if memoryMib.isMultiple(of: 1024) { fields.append("\(memoryMib / 1024) GiB") }
+                else { fields.append("\(memoryMib) MiB") }
             }
             return fields.joined(separator: " · ")
         }
@@ -123,6 +125,7 @@ struct Machine: Decodable, Equatable {
     let bindingGeneration: Int64
     let webUrl: URL?
     let resources: Resources?
+    let memoryForkProfile: String?
     let capabilities: [String: Capability]?
     let blockedReasons: [String]?
 
@@ -154,6 +157,18 @@ struct Machine: Decodable, Equatable {
     var canConnect: Bool {
         !operationInProgress && ["running", "standby", "hibernated"].contains(powerState)
             && capabilities?["access.managed_ssh"]?.status != "unsupported"
+    }
+
+    var canFork: Bool {
+        switch powerState {
+        case "running", "standby": return true
+        case "unknown": return supports("state.independent_fork") || supports("state.clone_ready")
+        default: return false
+        }
+    }
+
+    var canSaveSnapshot: Bool {
+        supports("state.checkpoint") || ["running", "standby", "stopped"].contains(powerState)
     }
 
     var website: URL? {
@@ -216,6 +231,15 @@ struct CLI {
 
     func pair(_ code: String) throws {
         try run(["pair", code, "--no-open", "--no-ssh-config"], at: nil, timeout: 320)
+    }
+
+    func changeMachine(_ machine: Machine, command: [String], name: String?, at origin: URL) throws {
+        var args = ["--strict-result"] + command
+        if machine.revision > 0 { args += ["--revision", String(machine.revision)] }
+        if machine.bindingGeneration > 0 { args += ["--generation", String(machine.bindingGeneration)] }
+        args += ["--", machine.machineId]
+        if let name { args.append(name) }
+        try run(args, at: origin, timeout: 200)
     }
 
     func createMachine(named name: String, template: Template, size: MachineSize, at origin: URL) throws {
@@ -342,23 +366,22 @@ enum ConnectionInput {
     }
 }
 
-enum MachineSize: CaseIterable {
-    case standard, small, medium, large
+struct MachineSize: Equatable {
+    let cpu: Int
+    let memoryMib: Int
 
-    private var resources: (cpu: Int, gib: Int) {
-        switch self {
-        case .standard: return (2, 2)
-        case .small: return (1, 1)
-        case .medium: return (4, 4)
-        case .large: return (4, 8)
-        }
-    }
-    var title: String { self == .standard ? "Default" : "\(resources.cpu) vCPU" }
-    var detail: String {
-        self == .standard ? "\(resources.cpu) vCPU · \(resources.gib) GiB" : "\(resources.gib) GiB memory"
+    static let standard = MachineSize(cpu: 2, memoryMib: 2048)
+    static let presets = [
+        MachineSize(cpu: 1, memoryMib: 512), MachineSize(cpu: 1, memoryMib: 1024),
+        standard, MachineSize(cpu: 4, memoryMib: 4096),
+        MachineSize(cpu: 4, memoryMib: 8192), MachineSize(cpu: 8, memoryMib: 16384)
+    ]
+
+    var title: String {
+        Machine.Resources(cpuCount: cpu, memoryMib: memoryMib, storageGib: nil).description
     }
     var arguments: [String] {
-        ["--cpu", String(resources.cpu), "--memory-mib", String(resources.gib * 1024)]
+        ["--cpu", String(cpu), "--memory-mib", String(memoryMib)]
     }
 }
 

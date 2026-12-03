@@ -27,7 +27,7 @@ class ActionButton: NSButton {
     @objc private func invoke() { handler(self) }
 }
 
-final class CreateButton: ActionButton {
+final class PrimaryButton: ActionButton {
     override var intrinsicContentSize: NSSize {
         NSSize(width: super.intrinsicContentSize.width + 24, height: 26)
     }
@@ -280,22 +280,24 @@ final class SizePicker: NSView {
 
     init() {
         super.init(frame: .zero)
-        for size in MachineSize.allCases {
+        for size in MachineSize.presets {
             let card = SurfaceButton("", plain: true) { [weak self] _ in self?.select(size) }
             let border = box(radius: 8, border: 1)
             pin(border, in: card)
-            let lines = column([label(size.title, size: 13, weight: .semibold), label(size.detail, size: 12)], spacing: 2)
-            pin(lines, in: card, x: 10, y: 8)
-            card.setAccessibilityLabel("\(size.title), \(size.detail)")
-            card.heightAnchor.constraint(equalToConstant: 54).isActive = true
+            let title = label(size.title, size: 12.5, weight: .medium)
+            title.alignment = .center
+            pin(row([title]), in: card, x: 6)
+            card.setAccessibilityLabel(size.title)
+            card.heightAnchor.constraint(equalToConstant: 44).isActive = true
             cards.append((size, card, border))
         }
         let buttons = cards.map { $0.1 }
-        let top = row(Array(buttons.prefix(2)), spacing: 8)
-        let bottom = row(Array(buttons.suffix(2)), spacing: 8)
-        top.distribution = .fillEqually
-        bottom.distribution = .fillEqually
-        pin(column([top, bottom], spacing: 8), in: self)
+        let rows = stride(from: 0, to: buttons.count, by: 2).map { start in
+            let pair = row(Array(buttons[start...].prefix(2)), spacing: 6)
+            pair.distribution = .fillEqually
+            return pair
+        }
+        pin(column(rows, spacing: 6), in: self)
         select(.standard)
     }
 

@@ -39,10 +39,11 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
     private enum Page {
         case machines, pair, devices(DeviceList)
         case create([Template], URL)
-        case power(PowerAction, URL)
+        case confirm(MachineAction, URL)
+        case fork(Machine, URL), snapshot(Machine, URL)
     }
 
-    private struct PowerAction {
+    private struct MachineAction {
         let machine: Machine
         let title: String
         let verb: String
@@ -309,8 +310,26 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
             dashboard.setPage(header: backHeader("Pair with Code"), body: pairForm(), footer: nil)
         case .create(let templates, let origin):
             renderCreate(templates, at: origin)
-        case .power(let action, let origin):
-            renderPower(action, at: origin)
+        case .fork(let machine, let origin):
+            let base = "\(machine.name)-fork"
+            let names = Set(machines.map(\.name))
+            let suggested = base.utf8.count <= 255 && !names.contains(base) ? base : suggestedMachineName(excluding: names)
+            let note = machine.memoryForkProfile == "kernel_cow_anon_v1"
+                ? "Creates an instant copy with Kernel CoW." : "Creates an independent copy of this machine."
+            renderNameForm(header: backHeader("Fork \(machine.name)"), fieldTitle: "New name", suggestion: suggested,
+                           note: note, submitTitle: "Fork machine") { [weak self] name in
+                self?.mutate(["fork"], machine: machine, name: name, title: "Fork \(machine.name) as \(name)", at: origin)
+            }
+        case .snapshot(let machine, let origin):
+            let date = DateFormatter()
+            date.locale = Locale(identifier: "en_US_POSIX")
+            date.dateFormat = "'snap-'yyyyMMdd-HHmm"
+            renderNameForm(header: backHeader("Save snapshot", context: "of \(machine.name)"), fieldTitle: "Snapshot name",
+                           suggestion: date.string(from: Date()), submitTitle: "Save snapshot") { [weak self] name in
+                self?.mutate(["snapshots", "save"], machine: machine, name: name, title: "Save snapshot \(name)", at: origin)
+            }
+        case .confirm(let action, let origin):
+            renderConfirmation(action, at: origin)
         case .devices(let devices):
             renderDevices(devices)
         }
@@ -467,6 +486,13 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.autoenablesItems = false
         let actions = powerActions(for: machine)
+        func addAction(_ title: String, enabled: Bool = true, page: Page) {
+            let available = enabled && !machine.operationInProgress && inventoryProblem == nil
+            menu.addItem(ActionMenuItem(title, enabled: available) { [weak self] in
+                guard let self, self.busy == nil, self.profile?.origin == origin else { return }
+                self.show(page)
+            })
+        }
         if machine.powerState == "running" {
             menu.addItem(ActionMenuItem("Open Terminal", enabled: machine.canConnect) { [weak self] in
                 self?.openTerminal(machine.terminalArguments, at: origin, subject: machine.name)
@@ -474,18 +500,23 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
             if let website = machine.website {
                 menu.addItem(ActionMenuItem("Open Web App") { [weak self] in self?.open(website, title: "Couldn’t Open Web App") })
             }
-            menu.addItem(.separator())
         } else if let wake = actions.first(where: { $0.verb == "wake-full" }) {
             menu.addItem(ActionMenuItem("Wake & Open Terminal", enabled: machine.canConnect && wake.enabled) { [weak self] in
-                self?.runPower(wake, at: origin, connectAfter: true)
+                self?.runMachineAction(wake, at: origin, connectAfter: true)
             })
         }
+        if menu.numberOfItems > 0 { menu.addItem(.separator()) }
+        addAction("Fork Machine…", enabled: machine.canFork, page: .fork(machine, origin))
+        addAction("Save Snapshot…", enabled: machine.canSaveSnapshot, page: .snapshot(machine, origin))
+        menu.addItem(.separator())
         for action in actions {
-            menu.addItem(ActionMenuItem(action.title, enabled: action.enabled && inventoryProblem == nil) { [weak self] in
-                guard let self, self.busy == nil, self.profile?.origin == origin else { return }
-                self.show(.power(action, origin))
-            })
+            addAction(action.title, enabled: action.enabled, page: .confirm(action, origin))
         }
+        let detail = machine.powerState == "running"
+            ? "The machine will be stopped and permanently deleted." : "This permanently deletes the machine."
+        let delete = MachineAction(machine: machine, title: "Delete", verb: "delete", detail: detail, extra: ["--yes"])
+        addAction("Delete Machine…", enabled: machine.revision > 0, page: .confirm(delete, origin))
+        menu.addItem(.separator())
         menu.addItem(ActionMenuItem("Open in Console") { [weak self] in
             var target = URLComponents(url: origin, resolvingAgainstBaseURL: false)
             target?.path = "/"
@@ -494,27 +525,27 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         })
         return menu
     }
-    private func powerActions(for machine: Machine) -> [PowerAction] {
+    private func powerActions(for machine: Machine) -> [MachineAction] {
         guard !machine.operationInProgress else { return [] }
-        let stop = PowerAction(machine: machine, title: "Stop", verb: "stop",
+        let stop = MachineAction(machine: machine, title: "Stop", verb: "stop",
                                detail: "The workspace will shut down and in-memory work may be lost.")
-        let hibernate = PowerAction(machine: machine, title: "Hibernate", verb: "hibernate",
+        let hibernate = MachineAction(machine: machine, title: "Hibernate", verb: "hibernate",
                                     detail: "Save execution state and release the running VM.",
                                     enabled: machine.supports("state.hibernate"))
         switch machine.powerState {
         case "running":
-            return [PowerAction(machine: machine, title: "Standby", verb: "standby",
+            return [MachineAction(machine: machine, title: "Standby", verb: "standby",
                                 detail: "Pause the workspace and keep its live state on the host.",
                                 enabled: machine.supports("lifecycle.standby")), hibernate, stop]
         case "standby":
-            return [PowerAction(machine: machine, title: "Wake", verb: "wake-full",
+            return [MachineAction(machine: machine, title: "Wake", verb: "wake-full",
                                 detail: "Resume the workspace from standby.", extra: ["--from", "standby"],
                                 enabled: machine.supports("lifecycle.standby_wake")), stop]
         case "hibernated":
-            return [PowerAction(machine: machine, title: "Wake", verb: "wake-full",
+            return [MachineAction(machine: machine, title: "Wake", verb: "wake-full",
                                 detail: "Restore the workspace from its hibernated state.", extra: ["--from", "hibernated"]), stop]
         case "stopped":
-            return [PowerAction(machine: machine, title: "Start Machine", verb: "cold-start", detail: "Start the workspace.")]
+            return [MachineAction(machine: machine, title: "Start Machine", verb: "cold-start", detail: "Start the workspace.")]
         default:
             return []
         }
@@ -559,7 +590,7 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         }
         choice.selectItem(at: 0)
         let size = SizePicker()
-        let create = CreateButton("Create machine", plain: true) { [weak self] button in
+        let create = PrimaryButton("Create machine", plain: true) { [weak self] button in
             guard let self, self.busy == nil, templates.indices.contains(choice.indexOfSelectedItem),
                   self.profile?.origin == origin else { return }
             let entered = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -589,33 +620,52 @@ final class SandboxMenu: NSObject, NSApplicationDelegate {
         dashboard.view.window?.makeFirstResponder(name)
     }
 
-    private func renderPower(_ action: PowerAction, at origin: URL) {
+    private func renderNameForm(header: NSView, fieldTitle: String, suggestion: String, note: String? = nil,
+                                submitTitle: String, submit: @escaping (String) -> Void) {
+        let name = NSTextField(string: suggestion)
+        name.bezelStyle = .roundedBezel
+        name.setAccessibilityLabel(fieldTitle)
+        var fields: [NSView] = [label(fieldTitle.uppercased(), size: 10.5, weight: .semibold, color: .secondaryLabelColor), name]
+        if let note { fields.append(label(note, size: 11.5, color: .secondaryLabelColor, wrapping: true)) }
         let cancel = ActionButton("Cancel") { [weak self] _ in self?.show(.machines) }
-        let confirm = ActionButton(action.title) { [weak self] _ in self?.runPower(action, at: origin) }
-        confirm.hasDestructiveAction = action.verb == "stop"
+        let confirm = PrimaryButton(submitTitle, plain: true) { [weak self] _ in
+            let value = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty else {
+                name.placeholderString = "Enter a name"
+                self?.panel.makeFirstResponder(name)
+                return
+            }
+            submit(value)
+        }
+        confirm.keyEquivalent = "\r"
+        dashboard.setPage(header: header, body: padded(column(fields), y: 10), footer: bar([filler(), cancel, confirm], height: 40))
+        dashboard.view.window?.makeFirstResponder(name)
+    }
+
+    private func renderConfirmation(_ action: MachineAction, at origin: URL) {
+        let cancel = ActionButton("Cancel") { [weak self] _ in self?.show(.machines) }
+        let confirm = ActionButton(action.title) { [weak self] _ in self?.runMachineAction(action, at: origin) }
+        let deleting = action.verb == "delete"
+        confirm.hasDestructiveAction = deleting || action.verb == "stop"
         let title = label("\(action.title) \(action.machine.name)?", size: 14, weight: .semibold, wrapping: true)
         let detail = label(action.detail, color: .secondaryLabelColor, wrapping: true)
-        dashboard.setPage(header: backHeader("Machine power"), body: padded(column([title, detail]), y: 14),
+        dashboard.setPage(header: backHeader(deleting ? "Delete machine" : "Machine power"), body: padded(column([title, detail]), y: 14),
                           footer: bar([filler(), cancel, confirm], height: 40))
     }
 
-    private func runPower(_ action: PowerAction, at origin: URL, connectAfter: Bool = false) {
-        guard inventoryProblem == nil, profile?.origin == origin else { return }
+    private func runMachineAction(_ action: MachineAction, at origin: URL, connectAfter: Bool = false) {
         let machine = action.machine
-        var command = ["machines", action.verb] + action.extra
-        if machine.bindingGeneration > 0 && machine.revision > 0 {
-            command += ["--generation", String(machine.bindingGeneration), "--revision", String(machine.revision)]
-        }
-        mutate(command + ["--", machine.machineId], title: "\(action.title) \(machine.name)", at: origin) { [weak self] in
+        mutate(["machines", action.verb] + action.extra, machine: machine, title: "\(action.title) \(machine.name)", at: origin) { [weak self] in
             if connectAfter { self?.openTerminal(machine.terminalArguments, at: origin, subject: machine.name) }
         }
     }
 
-    private func mutate(_ command: [String], title: String, at origin: URL, onSuccess: (@MainActor @Sendable () -> Void)? = nil) {
-        guard busy == nil else { return }
+    private func mutate(_ command: [String], machine: Machine, name: String? = nil, title: String, at origin: URL,
+                        onSuccess: (@MainActor @Sendable () -> Void)? = nil) {
+        guard busy == nil, profile?.origin == origin, inventoryProblem == nil else { return }
         show(.machines)
         perform("\(title)…", work: { cli in
-            try cli.run(["--strict-result"] + command, at: origin, timeout: 200)
+            try cli.changeMachine(machine, command: command, name: name, at: origin)
         }, done: { result in
             switch result {
             case .success:
