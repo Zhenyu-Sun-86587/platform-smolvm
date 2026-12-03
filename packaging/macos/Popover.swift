@@ -1,22 +1,25 @@
 import AppKit
 
-final class ActionButton: NSButton {
+class ActionButton: NSButton {
     private let handler: (ActionButton) -> Void
 
-    init(_ title: String, symbol: String? = nil, handler: @escaping (ActionButton) -> Void) {
+    init(_ title: String, symbol: String? = nil, plain: Bool = false,
+         handler: @escaping (ActionButton) -> Void) {
         self.handler = handler
         super.init(frame: .zero)
         self.title = title
-        if let symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: title) {
-            self.image = image
-            imagePosition = title.isEmpty ? .imageOnly : .imageLeading
-        }
         bezelStyle = .rounded
         controlSize = .small
         setButtonType(.momentaryPushIn)
+        isBordered = !plain
+        font = .systemFont(ofSize: 12.5)
+        if let symbol {
+            image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            imagePosition = title.isEmpty ? .imageOnly : .imageLeading
+        }
         target = self
         action = #selector(invoke)
-        setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.defaultHigh, for: .horizontal)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
@@ -24,8 +27,38 @@ final class ActionButton: NSButton {
     @objc private func invoke() { handler(self) }
 }
 
+// Composite buttons draw their title with AppKit subviews. Keep the whole surface clickable.
+private class SurfaceButton: ActionButton {
+    private var tracking: NSTrackingArea?
+    private var hovered = false
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        tracking = area
+        addTrackingArea(area)
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if hovered && isEnabled {
+            NSColor.labelColor.withAlphaComponent(0.05).setFill()
+            bounds.fill()
+        }
+        super.draw(dirtyRect)
+    }
+}
+
 @MainActor
-func label(_ text: String, size: CGFloat = NSFont.smallSystemFontSize, weight: NSFont.Weight = .regular,
+func label(_ text: String, size: CGFloat = 12.5, weight: NSFont.Weight = .regular,
            color: NSColor = .labelColor, wrapping: Bool = false) -> NSTextField {
     let field = wrapping ? NSTextField(wrappingLabelWithString: text) : NSTextField(labelWithString: text)
     field.font = .systemFont(ofSize: size, weight: weight)
@@ -61,11 +94,58 @@ func row(_ views: [NSView], spacing: CGFloat = 6) -> NSStackView {
 }
 
 @MainActor
-func separator() -> NSBox {
+func pin(_ content: NSView, in container: NSView, x: CGFloat = 0, y: CGFloat = 0) {
+    content.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(content)
+    NSLayoutConstraint.activate([
+        content.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: x),
+        content.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -x),
+        content.topAnchor.constraint(equalTo: container.topAnchor, constant: y),
+        content.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -y)
+    ])
+}
+
+@MainActor
+func padded(_ content: NSView, x: CGFloat = 12, y: CGFloat = 0) -> NSView {
+    let container = NSView()
+    pin(content, in: container, x: x, y: y)
+    return container
+}
+
+@MainActor
+func bar(_ items: [NSView], height: CGFloat, spacing: CGFloat = 8) -> NSView {
+    let view = padded(row(items, spacing: spacing))
+    view.heightAnchor.constraint(equalToConstant: height).isActive = true
+    return view
+}
+
+@MainActor
+func box(fill: NSColor = .clear, radius: CGFloat = 0, border: CGFloat = 0) -> NSBox {
     let box = NSBox()
-    box.boxType = .separator
-    box.heightAnchor.constraint(equalToConstant: 1).isActive = true
+    box.boxType = .custom
+    box.titlePosition = .noTitle
+    box.contentViewMargins = .zero
+    box.borderWidth = border
+    box.borderColor = .separatorColor
+    box.cornerRadius = radius
+    box.fillColor = fill
     return box
+}
+
+@MainActor
+func tag(_ text: String) -> NSView {
+    let badge = box(radius: 3, border: 1)
+    let title = label(text, size: 9.5, weight: .medium, color: .secondaryLabelColor)
+    title.setContentCompressionResistancePriority(.required, for: .horizontal)
+    pin(title, in: badge, x: 4, y: 1)
+    return badge
+}
+
+@MainActor
+func separator() -> NSView {
+    let view = box(fill: NSColor.separatorColor.withAlphaComponent(0.5))
+    view.heightAnchor.constraint(equalToConstant: 1).isActive = true
+    return view
 }
 
 @MainActor
@@ -73,6 +153,18 @@ func filler() -> NSView {
     let view = NSView()
     view.setContentHuggingPriority(.defaultLow, for: .horizontal)
     return view
+}
+
+@MainActor
+func iconButton(_ symbol: String, _ title: String, size: CGFloat = 14,
+                action: @escaping (ActionButton) -> Void) -> ActionButton {
+    let button = ActionButton("", symbol: symbol, plain: true, handler: action)
+    button.image = button.image?.withSymbolConfiguration(.init(pointSize: size, weight: .regular))
+    button.toolTip = title
+    button.setAccessibilityLabel(title)
+    button.widthAnchor.constraint(equalToConstant: 20).isActive = true
+    button.heightAnchor.constraint(equalToConstant: 20).isActive = true
+    return button
 }
 
 private final class FlippedView: NSView {
@@ -83,7 +175,7 @@ final class ScrollColumn: NSScrollView {
     private let document = FlippedView()
     private var rows: NSStackView?
 
-    init(_ views: [NSView] = []) {
+    init() {
         super.init(frame: .zero)
         drawsBackground = false
         hasVerticalScroller = true
@@ -96,25 +188,15 @@ final class ScrollColumn: NSScrollView {
             document.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             document.widthAnchor.constraint(equalTo: contentView.widthAnchor)
         ])
-        replaceRows(views)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func replaceRows(_ views: [NSView], preservingScroll: Bool = false) {
+    func setRows(_ stack: NSStackView, preservingScroll: Bool = false) {
         let oldOrigin = contentView.bounds.origin
         rows?.removeFromSuperview()
-        let stack = column(views, spacing: 5)
         rows = stack
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        document.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: document.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor)
-        ])
-        guard bounds.width > 0 else { return }
+        pin(stack, in: document)
         layoutSubtreeIfNeeded()
         let maxOffset = max(0, document.frame.height - contentView.bounds.height)
         contentView.scroll(to: NSPoint(x: 0, y: preservingScroll ? min(oldOrigin.y, maxOffset) : 0))
@@ -122,169 +204,162 @@ final class ScrollColumn: NSScrollView {
     }
 }
 
-final class WorkspaceRow: NSView {
-    private let background = NSBox()
-    private let actions: [NSButton]
-    private var tracking: NSTrackingArea?
+@MainActor
+func machineRow(_ machine: Machine, menu: NSMenu, connect: @escaping () -> Void) -> NSView {
+    let button = SurfaceButton("", plain: true) { sender in
+        menu.popUp(positioning: nil, at: NSPoint(x: 12, y: 0), in: sender)
+    }
+    button.menu = menu
+    button.setAccessibilityLabel("\(machine.name), \(machine.status). Machine actions")
+    let color: NSColor
+    switch machine.powerState {
+    case "running": color = .systemGreen
+    case "standby": color = .systemOrange
+    case "hibernated": color = .systemBlue
+    default: color = .tertiaryLabelColor
+    }
+    let dot = box(fill: color, radius: 4)
+    dot.widthAnchor.constraint(equalToConstant: 8).isActive = true
+    dot.heightAnchor.constraint(equalToConstant: 8).isActive = true
+    let name = label(machine.name, size: 13, weight: .bold)
+    name.toolTip = machine.name
+    let details = column([row([name, tag(machine.badge), filler()]), label(machine.resources?.description ?? "",
+                         size: 11.5, color: .secondaryLabelColor)], spacing: 2)
 
-    init(_ machine: Machine, actions: [NSButton]) {
-        self.actions = actions
-        super.init(frame: .zero)
-        actions.forEach { $0.alphaValue = 0.84 }
+    let isNeutral = machine.operationInProgress || !["running", "standby", "hibernated"].contains(machine.powerState)
+    let pill = box(fill: isNeutral ? .quaternaryLabelColor : color.withAlphaComponent(0.13), radius: 6)
+    let status = label(machine.status, size: 11.5, weight: .medium, color: isNeutral ? .secondaryLabelColor : color)
+    status.alignment = .center
+    status.setContentCompressionResistancePriority(.required, for: .horizontal)
+    pin(status, in: pill, x: 7, y: 3)
+    pill.heightAnchor.constraint(equalToConstant: 22).isActive = true
+    let contents = row([dot, details, pill], spacing: 9)
+    pin(contents, in: button, x: 12)
+    button.heightAnchor.constraint(equalToConstant: 54).isActive = true
 
-        let dot = NSImageView()
-        dot.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)
-        switch machine.powerState {
-        case "running": dot.contentTintColor = .systemGreen
-        case "standby": dot.contentTintColor = .systemOrange
-        case "hibernated": dot.contentTintColor = .systemBlue
-        default: dot.contentTintColor = .tertiaryLabelColor
-        }
-        dot.setAccessibilityElement(false)
-        dot.widthAnchor.constraint(equalToConstant: 9).isActive = true
-        dot.heightAnchor.constraint(equalToConstant: 9).isActive = true
-
-        let name = label(machine.name, size: 13, weight: .semibold)
-        name.toolTip = machine.name
-        let description = [machine.status, machine.resources?.description ?? ""]
-            .filter { !$0.isEmpty }.joined(separator: " · ")
-        let subtitle = label(description, color: .secondaryLabelColor)
-        subtitle.toolTip = description
-        let details = column([name, subtitle], spacing: 2)
-        details.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        details.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let controls = row([dot, details] + actions, spacing: 7)
-        controls.translatesAutoresizingMaskIntoConstraints = false
-        background.boxType = .custom
-        background.borderWidth = 0
-        background.cornerRadius = 8
-        background.fillColor = .quaternaryLabelColor.withAlphaComponent(0.07)
-        background.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(background)
-        addSubview(controls)
-
+    // A separate sibling overlays the pill so the row and the primary action are both keyboard accessible.
+    let container = NSView()
+    pin(button, in: container)
+    if machine.powerState == "running", machine.canConnect {
+        let primary = ActionButton("", plain: true) { _ in connect() }
+        primary.menu = menu
+        primary.toolTip = "Open Terminal"
+        primary.setAccessibilityLabel("Open Terminal for \(machine.name)")
+        primary.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(primary)
         NSLayoutConstraint.activate([
-            background.leadingAnchor.constraint(equalTo: leadingAnchor),
-            background.trailingAnchor.constraint(equalTo: trailingAnchor),
-            background.topAnchor.constraint(equalTo: topAnchor),
-            background.bottomAnchor.constraint(equalTo: bottomAnchor),
-            controls.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
-            controls.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
-            controls.topAnchor.constraint(equalTo: topAnchor, constant: 7),
-            controls.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
-            heightAnchor.constraint(greaterThanOrEqualToConstant: 46)
+            primary.leadingAnchor.constraint(equalTo: pill.leadingAnchor),
+            primary.trailingAnchor.constraint(equalTo: pill.trailingAnchor),
+            primary.topAnchor.constraint(equalTo: pill.topAnchor),
+            primary.bottomAnchor.constraint(equalTo: pill.bottomAnchor)
         ])
+    }
+    return container
+}
+
+final class SizePicker: NSView {
+    private(set) var selection = MachineSize.template
+    private var cards: [(MachineSize, NSButton, NSBox)] = []
+
+    init() {
+        super.init(frame: .zero)
+        for size in MachineSize.allCases {
+            let card = SurfaceButton("", plain: true) { [weak self] _ in self?.select(size) }
+            let border = box(radius: 8, border: 1)
+            pin(border, in: card)
+            let lines = column([label(size.title, size: 13, weight: .semibold), label(size.detail, size: 12)], spacing: 2)
+            pin(lines, in: card, x: 10, y: 8)
+            card.setAccessibilityLabel("\(size.title), \(size.detail)")
+            card.heightAnchor.constraint(equalToConstant: 54).isActive = true
+            cards.append((size, card, border))
+        }
+        let buttons = cards.map { $0.1 }
+        let top = row(Array(buttons.prefix(2)), spacing: 8)
+        let bottom = row(Array(buttons.suffix(2)), spacing: 8)
+        top.distribution = .fillEqually
+        bottom.distribution = .fillEqually
+        pin(column([top, bottom], spacing: 8), in: self)
+        select(.template)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let region = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-                                    owner: self, userInfo: nil)
-        addTrackingArea(region)
-        tracking = region
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        background.fillColor = .controlAccentColor.withAlphaComponent(0.14)
-        actions.forEach { $0.alphaValue = 1 }
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        background.fillColor = .quaternaryLabelColor.withAlphaComponent(0.07)
-        actions.forEach { $0.alphaValue = 0.84 }
+    private func select(_ size: MachineSize) {
+        selection = size
+        for (option, button, border) in cards {
+            button.state = option == size ? .on : .off
+            border.borderWidth = option == size ? 1.5 : 1
+            border.borderColor = option == size ? .labelColor : .separatorColor
+            button.setAccessibilityValue(option == size ? "Selected" : "Unselected")
+        }
     }
 }
 
+@MainActor
+func accountAction(_ title: String, action: @escaping () -> Void) -> NSButton {
+    let button = SurfaceButton(title, plain: true) { _ in action() }
+    button.alignment = .left
+    button.font = .systemFont(ofSize: 13.5)
+    button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+    return button
+}
+
 final class MenuPopover: NSViewController {
-    static let contentSize = NSSize(width: 455, height: 440)
-
-    private let identity = label("", size: 12, weight: .medium)
-    private let daemon = label("", color: .secondaryLabelColor)
-    private let running = label("", size: 12, weight: .semibold, color: .controlAccentColor)
-    private let bodyContainer = NSView()
-    private let footerContainer = NSView()
-    private let notice = label("", color: .secondaryLabelColor)
-    private lazy var noticeDetails = ActionButton("Details…") { [weak self] _ in self?.noticeAction?() }
-    private lazy var noticeRow = row([notice, filler(), noticeDetails])
+    private var stack: NSStackView?
+    private let notice = label("", size: 11.5, color: .secondaryLabelColor)
+    private lazy var noticeBar = bar([notice, details], height: 28)
+    private lazy var details = ActionButton("Details…", plain: true) { [weak self] _ in self?.noticeAction?() }
     private var noticeAction: (() -> Void)?
-    private let refresh: ActionButton
-    private var body: NSView?
-    private var footer: NSView?
 
-    init(refresh: @escaping () -> Void) {
-        self.refresh = ActionButton("", symbol: "arrow.clockwise") { _ in refresh() }
-        super.init(nibName: nil, bundle: nil)
-    }
+    override func loadView() { view = NSView(frame: NSRect(x: 0, y: 0, width: 348, height: 140)) }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-    override func loadView() {
-        refresh.toolTip = "Refresh"
-        refresh.setAccessibilityLabel("Refresh")
-
-        let brand = label("Sandbox Platform", size: 18, weight: .semibold)
-        let title = row([brand, filler(), running, refresh], spacing: 9)
-        let header = column([title, row([identity, filler(), daemon], spacing: 10)], spacing: 4)
-        let stack = column([header, separator(), bodyContainer, noticeRow, separator(), footerContainer], spacing: 10)
+    func setPage(header: NSView, body: NSView, footer: NSView?) {
+        stack?.removeFromSuperview()
+        noticeBar.removeFromSuperview()
+        var views = [header, separator(), body]
+        if let footer { views += [separator(), footer] }
+        let stack = column(views, spacing: 0)
+        self.stack = stack
         stack.translatesAutoresizingMaskIntoConstraints = false
-        view = NSView(frame: NSRect(origin: .zero, size: Self.contentSize))
         view.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
-            stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 15),
-            stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -12)
+            stack.widthAnchor.constraint(equalToConstant: 348),
+            stack.topAnchor.constraint(equalTo: view.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor)
         ])
-    }
-
-    func updateHeader(profile: String, origin: URL?, daemon: String, count: Int?, busy: Bool) {
-        let endpoint = origin.map { url in
-            let host = url.host ?? url.absoluteString
-            return url.port.map { "\(host):\($0)" } ?? host
-        }
-        identity.stringValue = [profile, endpoint ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
-        identity.toolTip = identity.stringValue
-        self.daemon.stringValue = daemon
-        self.daemon.toolTip = daemon
-        running.stringValue = count.map { "\($0) running" } ?? ""
-        refresh.isEnabled = !busy
-    }
-
-    func updateNotice(_ message: String?, isError: Bool) {
-        notice.stringValue = message ?? ""
-        notice.toolTip = message
-        notice.textColor = isError ? .systemRed : .secondaryLabelColor
-        noticeRow.isHidden = message == nil
-    }
-
-    func setNoticeAction(_ action: (() -> Void)?) {
-        noticeAction = action
-        noticeDetails.isHidden = action == nil
-    }
-
-    func setPage(body: NSView, footer: NSView) {
-        _ = view
-        self.body?.removeFromSuperview()
-        self.footer?.removeFromSuperview()
-        self.body = body
-        self.footer = footer
-        Self.fill(bodyContainer, with: body)
-        Self.fill(footerContainer, with: footer)
         view.window?.recalculateKeyViewLoop()
     }
 
-    private static func fill(_ container: NSView, with content: NSView) {
-        content.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(content)
-        NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            content.topAnchor.constraint(equalTo: container.topAnchor),
-            content.bottomAnchor.constraint(equalTo: container.bottomAnchor)
-        ])
+    func updateNotice(_ message: String?, isError: Bool, details action: (() -> Void)?, popover: NSPopover) {
+        noticeAction = action
+        notice.stringValue = message ?? ""
+        notice.toolTip = message
+        notice.textColor = isError ? .systemRed : .secondaryLabelColor
+        details.isHidden = action == nil
+        guard let stack else { return }
+        if message != nil && noticeBar.superview == nil {
+            stack.insertArrangedSubview(noticeBar, at: 3)
+            noticeBar.translatesAutoresizingMaskIntoConstraints = false
+            noticeBar.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        } else if message == nil {
+            noticeBar.removeFromSuperview()
+        }
+        let size = NSSize(width: 348, height: ceil(stack.fittingSize.height))
+        if popover.contentSize != size { popover.contentSize = size }
     }
+}
+
+final class ActionMenuItem: NSMenuItem {
+    private let handler: () -> Void
+
+    init(_ title: String, enabled: Bool = true, action: @escaping () -> Void) {
+        handler = action
+        super.init(title: title, action: nil, keyEquivalent: "")
+        target = self
+        self.action = #selector(invoke)
+        isEnabled = enabled
+    }
+
+    required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    @objc private func invoke() { handler() }
 }

@@ -1,14 +1,14 @@
 import AppKit
 
 enum TerminalChoice: String, CaseIterable {
-    case ghostty, iTerm2, terminal, custom
+    case terminal, ghostty, iTerm2, custom
 
     var title: String {
         switch self {
         case .ghostty: return "Ghostty"
         case .iTerm2: return "iTerm2"
         case .terminal: return "Terminal"
-        case .custom: return "Custom"
+        case .custom: return "Custom…"
         }
     }
 
@@ -98,12 +98,12 @@ struct TerminalError: LocalizedError {
 final class TerminalLauncher {
     @MainActor
     func open(_ choice: TerminalChoice, custom: CustomTerminal, command: String,
-              completion: @escaping (Result<Void, Error>) -> Void) {
+              completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         let manager = FileManager.default
         let directory = manager.temporaryDirectory.appendingPathComponent("sandbox-terminal-" + UUID().uuidString)
         let script = directory.appendingPathComponent("Sandbox.command")
-        let finish: (Result<Void, Error>) -> Void = { result in
-            if case .failure = result { try? manager.removeItem(at: directory) }
+        let finish: @Sendable (Result<Void, Error>) -> Void = { result in
+            if case .failure = result { try? FileManager.default.removeItem(at: directory) }
             DispatchQueue.main.async { completion(result) }
         }
         do {

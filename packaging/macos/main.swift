@@ -35,13 +35,11 @@ struct MenuSettings {
 }
 
 @MainActor
-final class SandboxMenu: NSObject, NSApplicationDelegate, NSSearchFieldDelegate {
+final class SandboxMenu: NSObject, NSApplicationDelegate {
     private enum Page {
-        case workspaces
+        case machines, pair, devices(DeviceList)
         case create([Template], URL)
         case power(PowerAction, URL)
-        case settings
-        case devices(DeviceList)
     }
 
     private struct PowerAction {
@@ -53,83 +51,130 @@ final class SandboxMenu: NSObject, NSApplicationDelegate, NSSearchFieldDelegate 
         var enabled = true
     }
 
-    private struct Inventory {
-        let daemon: Result<DaemonStatus, Error>
-        let profile: Result<Profile, Error>
-        let machines: Result<[Machine], Error>
-    }
-
-    private let settings: MenuSettings
-    private let defaults = UserDefaults.standard
+    let settings: MenuSettings
+    let defaults = UserDefaults.standard
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
+    private let account = NSPopover()
+    private let dashboard = MenuPopover()
+    private lazy var preferences = SettingsController(menu: self)
     private let worker = DispatchQueue(label: "org.smolvm.sandbox-menu.cli", qos: .userInitiated)
     private let terminalLauncher = TerminalLauncher()
-    private let search = NSSearchField(frame: .zero)
     private let machineList = ScrollColumn()
-    private lazy var dashboard = MenuPopover { [weak self] in self?.refreshFromButton() }
-    private lazy var newWorkspace = ActionButton("New Workspace", symbol: "plus") { [weak self] _ in self?.loadTemplates() }
+    private let pairField = NSTextField(string: "")
+    private lazy var accountButton = ActionButton("", symbol: "chevron.down", plain: true) { [weak self] button in
+        self?.showAccount(from: button)
+    }
+    private let countLabel = label("", size: 12, color: .secondaryLabelColor)
+    private let spinner = NSProgressIndicator()
+    private lazy var refreshButton = iconButton("arrow.clockwise", "Refresh") { [weak self] _ in
+        self?.feedback = nil
+        self?.refresh()
+    }
+    private lazy var newMachine = ActionButton("New machine", symbol: "plus", plain: true) { [weak self] _ in
+        self?.loadTemplates()
+    }
+    private lazy var console = ActionButton("Console", symbol: "arrow.up.right.square", plain: true) { [weak self] _ in
+        if let origin = self?.profile?.origin { self?.open(origin, title: "Couldn’t Open Console") }
+    }
+    private var page = Page.machines
     private var timer: Timer?
-    private var page = Page.workspaces
-    private var profile: Profile?
+    private var lastRefresh = Date.distantPast
+    private(set) var profile: Profile?
     private var machines: [Machine] = []
-    private var daemonStatus: DaemonStatus?
-    private var daemonProblem: String?
+    private(set) var daemonStatus: DaemonStatus?
+    private(set) var daemonProblem: String?
     private var inventoryProblem: String?
-    private var busy: String?
+    private(set) var busy: String?
+    private var isRefreshing = false
+    private var refreshID = 0
     private var feedback: String?
     private var terminalProgress: String?
-    private var lastRefresh = Date.distantPast
+    private let listHeight: NSLayoutConstraint
 
-    private var terminalChoice: TerminalChoice {
+    var terminalChoice: TerminalChoice {
         get { TerminalChoice(rawValue: defaults.string(forKey: "terminalChoice") ?? "") ?? .terminal }
         set { defaults.set(newValue.rawValue, forKey: "terminalChoice") }
     }
-
-    private var customTerminal: CustomTerminal {
+    var customTerminal: CustomTerminal {
         CustomTerminal(executable: defaults.string(forKey: "customTerminalExecutable") ?? "",
                        arguments: defaults.stringArray(forKey: "customTerminalArguments") ?? [CustomTerminal.scriptArgument])
+    }
+    var showsRunningCount: Bool {
+        get { defaults.bool(forKey: "showRunningCount") }
+        set {
+            defaults.set(newValue, forKey: "showRunningCount")
+            updateChrome()
+            if newValue { refresh() }
+        }
     }
 
     init(settings: MenuSettings) {
         self.settings = settings
+        listHeight = machineList.heightAnchor.constraint(equalToConstant: 54)
         super.init()
+        listHeight.isActive = true
+        defaults.register(defaults: ["showRunningCount": true])
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // A programmatic accessory app needs a responder-chain menu for editing shortcuts.
+        let mainMenu = NSMenu()
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        mainMenu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
+        NSApp.mainMenu = mainMenu
+
         popover.behavior = .transient
         popover.contentViewController = dashboard
-        popover.contentSize = MenuPopover.contentSize
+        account.behavior = .transient
         let icon = NSImage(contentsOf: settings.menuIcon)
+            ?? NSImage(systemSymbolName: "shippingbox.fill", accessibilityDescription: nil)
         icon?.size = NSSize(width: 16, height: 16)
         icon?.isTemplate = true
-        item.button?.image = icon ?? NSImage(systemSymbolName: "shippingbox", accessibilityDescription: "Sandbox Platform")
-        item.button?.setAccessibilityLabel("Sandbox Platform")
+        item.button?.image = icon
         item.button?.imagePosition = .imageLeading
+        item.button?.setAccessibilityLabel("Sandbox Menu")
         item.button?.target = self
         item.button?.action = #selector(togglePopover)
 
-        search.placeholderString = "Search workspaces"
-        search.setAccessibilityLabel("Search workspaces")
-        search.delegate = self
+        accountButton.imagePosition = .imageTrailing
+        accountButton.image = accountButton.image?.withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
+        accountButton.font = .systemFont(ofSize: 13, weight: .bold)
+        accountButton.lineBreakMode = .byTruncatingTail
+        accountButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        refreshButton.contentTintColor = .secondaryLabelColor
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.widthAnchor.constraint(equalToConstant: 20).isActive = true
+        spinner.heightAnchor.constraint(equalToConstant: 20).isActive = true
+        newMachine.font = .systemFont(ofSize: 12.5, weight: .medium)
+        pairField.bezelStyle = .roundedBezel
+        pairField.placeholderString = "dfp1_… or https://10.10.0.112:8443"
+        pairField.setAccessibilityLabel("Pair Code or server URL")
+        pairField.target = self
+        pairField.action = #selector(submitConnection)
         renderPage()
-        let timer = Timer(timeInterval: 20, repeats: true) { [weak self] _ in
-            DispatchQueue.main.async {
-                guard let self, self.popover.isShown, case .workspaces = self.page else { return }
-                self.refresh()
-            }
-        }
+        let timer = Timer(timeInterval: 20, target: self, selector: #selector(poll(_:)), userInfo: nil, repeats: true)
         self.timer = timer
         RunLoop.main.add(timer, forMode: .common)
         refresh()
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
-        timer?.invalidate()
+    func applicationWillTerminate(_ notification: Notification) { timer?.invalidate() }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if preferences.isWindowLoaded { preferences.update() }
     }
 
-    func controlTextDidChange(_ notification: Notification) {
-        if let field = notification.object as? NSSearchField, field === search { updateMachines() }
+    @objc private func poll(_ timer: Timer) {
+        if showsRunningCount || popover.isShown || (preferences.isWindowLoaded && preferences.window?.isVisible == true) {
+            refresh()
+        }
     }
 
     @objc private func togglePopover() {
@@ -137,105 +182,111 @@ final class SandboxMenu: NSObject, NSApplicationDelegate, NSSearchFieldDelegate 
             popover.performClose(self)
             return
         }
-        guard let button = item.button else { return }
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        if case .workspaces = page {
-            dashboard.view.window?.makeFirstResponder(search)
-            if Date().timeIntervalSince(lastRefresh) > 4 { refresh() }
-        }
+        presentPopover()
+        if Date().timeIntervalSince(lastRefresh) > 4 { refresh() }
     }
 
-    private func refreshFromButton() {
-        feedback = nil
-        refresh()
+    private func presentPopover() {
+        guard !popover.isShown, let button = item.button else { return }
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
     }
 
     private func refresh() {
-        perform("Refreshing…", preservingFeedback: true, work: { cli in
-            let daemon = Result { try cli.daemon(["status"]) }
-            let profile: Result<Profile, Error>
-            switch daemon {
-            case .success(let status): profile = .success(status.identity)
-            case .failure: profile = Result { try cli.read(["profile", "status"]) }
-            }
+        guard !isRefreshing, busy == nil else { return }
+        isRefreshing = true
+        let id = refreshID
+        let cli = settings.cli
+        updateChrome()
+        worker.async {
+            let profile: Result<Profile, Error> = Result { try cli.read(["profile", "status"]) }
             let machines = Result {
                 let selected = try profile.get()
                 guard selected.saved, let origin = selected.origin else { return [Machine]() }
                 return try cli.list(["machines", "list"], at: origin) as [Machine]
             }
-            return Inventory(daemon: daemon, profile: profile, machines: machines)
-        }, done: { result in
-            guard case .success(let inventory) = result else { return }
-            self.lastRefresh = Date()
-            self.daemonStatus = try? inventory.daemon.get()
-            self.daemonProblem = nil
-            if case .failure(let error) = inventory.daemon {
-                self.daemonProblem = error.localizedDescription
-            }
+            let daemon = Result { try cli.daemon(["status"]) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.refreshID == id else { return }
+                self.isRefreshing = false
+                self.lastRefresh = Date()
+                self.daemonStatus = try? daemon.get()
+                self.daemonProblem = nil
+                if case .failure(let error) = daemon { self.daemonProblem = error.localizedDescription }
 
-            let previousProfile = self.profile
-            self.profile = try? inventory.profile.get()
-            let previousMachines = self.machines
-            switch inventory.machines {
-            case .success(let values):
-                self.inventoryProblem = nil
-                self.machines = values.sorted {
-                    $0.name.localizedStandardCompare($1.name) == .orderedAscending
+                let oldProfile = self.profile
+                let oldMachines = self.machines
+                let oldProblem = self.inventoryProblem
+                self.profile = try? profile.get()
+                switch machines {
+                case .success(let values):
+                    self.inventoryProblem = nil
+                    self.machines = values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                case .failure(let error):
+                    self.inventoryProblem = error.localizedDescription
+                    if self.profile != oldProfile { self.machines = [] }
                 }
-            case .failure(let error):
-                self.inventoryProblem = error.localizedDescription
-                if self.profile != previousProfile { self.machines = [] }
-            }
-
-            switch self.page {
-            case .workspaces:
-                if self.profile != previousProfile || self.machines != previousMachines || self.machines.isEmpty {
-                    self.updateMachines(preservingScroll: true)
+                if self.profile != oldProfile {
+                    self.account.close()
+                    self.pairField.stringValue = ""
+                    self.show(.machines)
+                } else if case .machines = self.page, self.profile?.saved != false,
+                          self.machines != oldMachines || self.inventoryProblem != oldProblem {
+                    self.updateMachineList(preservingScroll: true)
                 }
-            case .settings:
-                self.renderPage()
-            default:
-                break
+                self.updateChrome()
             }
-        })
+        }
     }
 
     private func updateChrome() {
-        let count = profile?.saved == true && inventoryProblem == nil
-            ? machines.filter { $0.powerState == "running" }.count : nil
-        item.button?.title = count.map { $0 > 0 ? String($0) : "" } ?? ""
-        item.button?.toolTip = count.map { "\($0) running workspaces" } ?? "Sandbox Platform"
-        let daemon = daemonStatus?.description ?? (daemonProblem == nil ? "Checking daemon…" : "Daemon status unavailable")
-        dashboard.updateHeader(profile: profile?.profile ?? settings.profile, origin: profile?.origin,
-                               daemon: daemon, count: count, busy: busy != nil)
-        let connectionProblem = inventoryProblem == nil ? nil : (machines.isEmpty
-            ? "Couldn’t load workspaces." : "Workspace list is out of date.")
-        let progress = terminalProgress ?? busy
-        dashboard.updateNotice(progress ?? feedback ?? connectionProblem,
-                               isError: progress == nil && feedback == nil && inventoryProblem != nil)
-        newWorkspace.isEnabled = busy == nil && profile?.saved == true && inventoryProblem == nil
-        if progress == nil, feedback == nil, inventoryProblem != nil {
-            dashboard.setNoticeAction { [weak self] in self?.showInventoryProblem() }
-        } else {
-            dashboard.setNoticeAction(nil)
-        }
+        let signedIn = profile?.saved == true
+        let count = machines.filter { $0.powerState == "running" }.count
+        item.button?.title = signedIn && inventoryProblem == nil && showsRunningCount && count > 0 ? " \(count)" : ""
+        item.button?.toolTip = signedIn ? "\(count) of \(machines.count) running" : "Sandbox Menu"
+        accountButton.title = profile?.displayName ?? (isRefreshing ? "Checking account…" : "Account")
+        accountButton.toolTip = accountButton.title
+        countLabel.stringValue = "\(count) of \(machines.count) running"
+        countLabel.isHidden = !signedIn || machines.isEmpty
+        refreshButton.isHidden = isRefreshing
+        refreshButton.isEnabled = busy == nil
+        spinner.isHidden = !isRefreshing
+        if isRefreshing { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        newMachine.isEnabled = busy == nil && signedIn && inventoryProblem == nil
+        console.isEnabled = profile?.origin != nil
+        let problem = inventoryProblem.map { _ in machines.isEmpty ? "Couldn’t load machines." : "Machine list is out of date." }
+        let message = terminalProgress ?? busy ?? feedback
+        let detail: (() -> Void)? = message == nil && problem != nil ? { [weak self] in
+            if let self, let problem = self.inventoryProblem { self.showAlert("Couldn’t Refresh Machines", problem) }
+        } : nil
+        dashboard.updateNotice(message ?? problem, isError: message == nil && problem != nil, details: detail, popover: popover)
+        if preferences.isWindowLoaded { preferences.update() }
     }
 
     private func renderPage() {
         switch page {
-        case .workspaces:
-            updateMachines()
-            let settingsButton = ActionButton("Settings", symbol: "gearshape") { [weak self] _ in self?.show(.settings) }
-            let hide = ActionButton("Hide") { _ in NSApp.terminate(nil) }
-            hide.toolTip = "Hide Sandbox Menu. Reopen with sandboxctl menubar."
-            dashboard.setPage(body: column([search, machineList], spacing: 8),
-                              footer: row([newWorkspace, filler(), settingsButton, hide]))
+        case .machines:
+            let brand = NSImageView()
+            brand.image = item.button?.image
+            brand.contentTintColor = .labelColor
+            brand.widthAnchor.constraint(equalToConstant: 16).isActive = true
+            brand.heightAnchor.constraint(equalToConstant: 16).isActive = true
+            let header = bar([brand, accountButton, filler(), countLabel, refreshButton, spinner], height: 44)
+            let gear = iconButton("gearshape", "Settings") { [weak self] _ in self?.openSettings() }
+            let quit = iconButton("power", "Quit Sandbox Menu") { _ in NSApp.terminate(nil) }
+            quit.contentTintColor = .systemRed
+            let footer = bar([newMachine, filler(), console, gear, quit], height: 40, spacing: 10)
+            if profile?.saved == false {
+                dashboard.setPage(header: header, body: pairForm(), footer: footer)
+            } else {
+                updateMachineList()
+                dashboard.setPage(header: header, body: machineList, footer: footer)
+            }
+        case .pair:
+            dashboard.setPage(header: backHeader("Pair with Code"), body: pairForm(), footer: nil)
         case .create(let templates, let origin):
             renderCreate(templates, at: origin)
         case .power(let action, let origin):
             renderPower(action, at: origin)
-        case .settings:
-            renderSettings()
         case .devices(let devices):
             renderDevices(devices)
         }
@@ -247,72 +298,182 @@ final class SandboxMenu: NSObject, NSApplicationDelegate, NSSearchFieldDelegate 
         renderPage()
     }
 
-    private func updateMachines(preservingScroll: Bool = false) {
-        let searchText = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = machines.filter {
-            searchText.isEmpty || $0.name.localizedStandardContains(searchText)
-                || $0.machineId.localizedStandardContains(searchText)
-        }
-        if matches.isEmpty {
-            var rows: [NSView] = []
-            if profile?.saved == true {
-                let message: String
-                if inventoryProblem != nil { message = "Workspaces are unavailable." }
-                else if machines.isEmpty { message = "No workspaces yet." }
-                else { message = "No matching workspaces." }
-                rows.append(label(message, color: .secondaryLabelColor))
-            } else {
-                rows.append(label(profile == nil ? "Checking profile…" : "Sign in to this profile to see your workspaces.",
-                                  color: .secondaryLabelColor, wrapping: true))
-                if profile != nil {
-                    rows.append(row([ActionButton("Sign In", symbol: "person.crop.circle") { [weak self] _ in
-                        self?.signIn()
-                    }, filler()]))
-                }
+    private func backHeader(_ title: String, context: String? = nil) -> NSView {
+        let back = iconButton("chevron.left", "Back") { [weak self] _ in self?.show(.machines) }
+        var items: [NSView] = [back, label(title, size: 13.5, weight: .bold)]
+        if let context { items.append(label(context, size: 12, color: .secondaryLabelColor)) }
+        items.append(filler())
+        return bar(items, height: 44)
+    }
+
+    private func updateMachineList(preservingScroll: Bool = false) {
+        var rows: [NSView] = []
+        if let origin = profile?.origin {
+            for machine in machines {
+                if !rows.isEmpty { rows.append(separator()) }
+                let actions = actionsMenu(for: machine, at: origin)
+                rows.append(machineRow(machine, menu: actions) { [weak self] in
+                    self?.openTerminal(machine.terminalArguments, at: origin, subject: machine.name)
+                })
             }
-            machineList.replaceRows(rows, preservingScroll: preservingScroll)
-            return
         }
-        machineList.replaceRows(matches.map(makeRow), preservingScroll: preservingScroll)
+        if rows.isEmpty {
+            let text = inventoryProblem != nil ? "Machines unavailable" : profile == nil ? "Checking profile…" : "No machines yet"
+            rows.append(bar([label(text, color: .secondaryLabelColor), filler()], height: 54))
+        }
+        let n = max(1, machines.count)
+        listHeight.constant = min(297, CGFloat(54 * n + n - 1))
+        machineList.setRows(column(rows, spacing: 0), preservingScroll: preservingScroll)
     }
 
-    private func makeRow(_ machine: Machine) -> NSView {
-        let connect = ActionButton("Connect") { [weak self] _ in
-            guard let self, let origin = self.profile?.origin else { return }
-            self.openTerminal(machine.terminalArguments, at: origin, subject: machine.name)
+    private func showAccount(from button: NSButton) {
+        if account.isShown { account.close(); return }
+        let signedIn = profile?.saved == true
+        let caption = signedIn ? "Signed in as \(profile?.accountName ?? settings.profile)" : "Not connected"
+        let identity = label(caption, size: 11.5, color: .secondaryLabelColor)
+        identity.toolTip = caption
+        let pair = accountAction(signedIn ? "Pair Another Server…" : "Pair with Code…") { [weak self] in self?.showPair() }
+        let action = accountAction(signedIn ? "Sign Out" : "Sign In in Browser…") { [weak self] in
+            guard let self else { return }
+            self.account.close()
+            if signedIn { self.signOut() } else { self.signIn() }
         }
-        connect.isEnabled = machine.canConnect
-        connect.setAccessibilityLabel("Connect to \(machine.name)")
-        let open = ActionButton("Open") { [weak self] _ in self?.openConsole(machine) }
-        open.toolTip = "Open in Console"
-        open.setAccessibilityLabel("Open \(machine.name) in Console")
-        let overflow = ActionButton("", symbol: "ellipsis") { [weak self] button in self?.showActions(machine, from: button) }
-        overflow.toolTip = "More workspace actions"
-        overflow.setAccessibilityLabel("More actions for \(machine.name)")
-        return WorkspaceRow(machine, actions: [connect, open, overflow])
+        action.isEnabled = busy == nil
+        let controller = NSViewController()
+        controller.view = padded(column([identity, pair, action], spacing: 3), y: 12)
+        account.contentViewController = controller
+        account.contentSize = NSSize(width: 196, height: ceil(controller.view.fittingSize.height))
+        account.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
     }
 
-    private func showActions(_ machine: Machine, from button: NSButton) {
+    func showPair() {
+        account.close()
+        if preferences.isWindowLoaded { preferences.window?.orderOut(nil) }
+        feedback = nil
+        show(profile?.saved == false ? .machines : .pair)
+        presentPopover()
+        dashboard.view.window?.makeFirstResponder(pairField)
+    }
+
+    private func pairForm() -> NSView {
+        let subtitle = label("Paste a Pair Code from your Web Console, or enter a server URL.",
+                             size: 11.5, color: .secondaryLabelColor, wrapping: true)
+        let connect = ActionButton("Connect") { [weak self] _ in self?.submitConnection() }
+        connect.bezelColor = .controlAccentColor
+        let helper = ActionButton("Open Console", plain: true) { [weak self] _ in
+            guard let self else { return }
+            let target = ConnectionInput.serverURL(self.pairField.stringValue) ?? self.profile?.origin
+                ?? URL(string: "https://127.0.0.1:8443")
+            if let target { self.open(target, title: "Couldn’t Open Console") }
+        }
+        return padded(column([subtitle, pairField, row([connect, helper, filler()])], spacing: 6), y: 10)
+    }
+
+    @objc private func submitConnection() {
+        guard busy == nil else { return }
+        do { connect(using: try ConnectionInput(pairField.stringValue)) }
+        catch { showAlert("Connect to Server", error.localizedDescription) }
+    }
+
+    private func connect(using input: ConnectionInput) {
+        switch input {
+        case .server(let url):
+            if let current = profile?.origin, profile?.saved == true, !sameOrigin(current, url) {
+                confirmSwitch(to: input)
+                return
+            }
+            openTerminal(["login", url.absoluteString, "--browser", "--no-ssh-config"], subject: "server sign-in")
+        case .code(let code):
+            perform("Pairing server…", work: { cli in try cli.pair(code) }, done: { result in
+                switch result {
+                case .success:
+                    self.pairField.stringValue = ""
+                    self.feedback = "Server paired."
+                    self.show(.machines)
+                case .failure(let error):
+                    let detail = error.localizedDescription.replacingOccurrences(of: code, with: "[Pair Code]")
+                    if self.profile?.saved == true && detail.contains("profile is bound to a different origin") {
+                        self.confirmSwitch(to: input)
+                    } else if detail.contains("unknown command") && detail.contains("pair") {
+                        self.showAlert("Pair Codes Unavailable", "Enter your server URL to sign in through your browser with this version of sandboxctl.")
+                    } else {
+                        self.showAlert("Couldn’t Pair Server", detail)
+                    }
+                }
+                self.refresh()
+            })
+        }
+    }
+
+    private func sameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
+        func port(_ url: URL) -> Int { url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80) }
+        return lhs.scheme?.lowercased() == rhs.scheme?.lowercased()
+            && lhs.host?.lowercased() == rhs.host?.lowercased() && port(lhs) == port(rhs)
+    }
+
+    private func confirmSwitch(to input: ConnectionInput) {
+        let alert = NSAlert()
+        alert.messageText = "Switch servers?"
+        alert.informativeText = "Switching signs this Mac out of \(profile?.displayName ?? settings.profile) before connecting to the new server."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Sign Out & Connect").hasDestructiveAction = true
+        activateApp()
+        if alert.runModal() == .alertSecondButtonReturn { signOut(thenConnect: input) }
+    }
+
+    func signOut(thenConnect input: ConnectionInput? = nil) {
+        perform("Signing out…", work: { cli in try cli.run(["logout"], at: nil) }, done: { result in
+            switch result {
+            case .success:
+                self.profile = nil
+                self.machines = []
+                self.daemonStatus = nil
+                self.inventoryProblem = nil
+                self.pairField.stringValue = ""
+                self.feedback = nil
+                self.show(.machines)
+                if let input { self.connect(using: input) }
+            case .failure(let error): self.showAlert("Couldn’t Sign Out", error.localizedDescription)
+            }
+            self.refresh()
+        })
+    }
+
+    private func signIn() {
+        openTerminal(["login", "--browser", "--no-ssh-config"], subject: "profile \(settings.profile)")
+    }
+
+    private func actionsMenu(for machine: Machine, at origin: URL) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        let website = NSMenuItem(title: "Open Website", action: #selector(openWebsite(_:)), keyEquivalent: "")
-        website.target = self
-        website.representedObject = machine.website
-        website.isEnabled = machine.website != nil
-        menu.addItem(website)
-
         let actions = powerActions(for: machine)
-        if !actions.isEmpty { menu.addItem(.separator()) }
-        for action in actions {
-            let item = NSMenuItem(title: action.title, action: #selector(confirmPower(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = action
-            item.isEnabled = action.enabled && busy == nil && inventoryProblem == nil
-            menu.addItem(item)
+        if machine.powerState == "running" {
+            menu.addItem(ActionMenuItem("Open Terminal", enabled: machine.canConnect) { [weak self] in
+                self?.openTerminal(machine.terminalArguments, at: origin, subject: machine.name)
+            })
+            if let website = machine.website {
+                menu.addItem(ActionMenuItem("Open Web App") { [weak self] in self?.open(website, title: "Couldn’t Open Web App") })
+            }
+            menu.addItem(.separator())
+        } else if let wake = actions.first(where: { $0.verb == "wake-full" }) {
+            menu.addItem(ActionMenuItem("Wake & Open Terminal", enabled: machine.canConnect && wake.enabled) { [weak self] in
+                self?.runPower(wake, at: origin, connectAfter: true)
+            })
         }
-        menu.popUp(positioning: nil, at: .zero, in: button)
+        for action in actions {
+            menu.addItem(ActionMenuItem(action.title, enabled: action.enabled && inventoryProblem == nil) { [weak self] in
+                guard let self, self.busy == nil, self.profile?.origin == origin else { return }
+                self.show(.power(action, origin))
+            })
+        }
+        menu.addItem(ActionMenuItem("Open in Console") { [weak self] in
+            var target = URLComponents(url: origin, resolvingAgainstBaseURL: false)
+            target?.path = "/"
+            target?.fragment = "/machines/" + machine.machineId
+            if let url = target?.url { self?.open(url, title: "Couldn’t Open Console") }
+        })
+        return menu
     }
-
     private func powerActions(for machine: Machine) -> [PowerAction] {
         guard !machine.operationInProgress else { return [] }
         let stop = PowerAction(machine: machine, title: "Stop", verb: "stop",
@@ -328,27 +489,15 @@ final class SandboxMenu: NSObject, NSApplicationDelegate, NSSearchFieldDelegate 
         case "standby":
             return [PowerAction(machine: machine, title: "Wake", verb: "wake-full",
                                 detail: "Resume the workspace from standby.", extra: ["--from", "standby"],
-                                enabled: machine.supports("lifecycle.standby_wake")), hibernate, stop]
+                                enabled: machine.supports("lifecycle.standby_wake")), stop]
         case "hibernated":
             return [PowerAction(machine: machine, title: "Wake", verb: "wake-full",
                                 detail: "Restore the workspace from its hibernated state.", extra: ["--from", "hibernated"]), stop]
         case "stopped":
-            return [PowerAction(machine: machine, title: "Start", verb: "cold-start", detail: "Start the workspace.")]
+            return [PowerAction(machine: machine, title: "Start Machine", verb: "cold-start", detail: "Start the workspace.")]
         default:
             return []
         }
-    }
-
-    @objc private func openWebsite(_ sender: NSMenuItem) {
-        guard let website = sender.representedObject as? URL else { return }
-        open(website, title: "Couldn’t Open Website")
-    }
-
-    private func openConsole(_ machine: Machine) {
-        guard let origin = profile?.origin, var url = URLComponents(url: origin, resolvingAgainstBaseURL: false) else { return }
-        url.path = "/"
-        url.fragment = "/machines/" + machine.machineId
-        if let target = url.url { open(target, title: "Couldn’t Open \(machine.name)") }
     }
 
     private func open(_ url: URL, title: String) {
@@ -363,219 +512,176 @@ final class SandboxMenu: NSObject, NSApplicationDelegate, NSSearchFieldDelegate 
         }, done: { result in
             switch result {
             case .success(let templates):
-                guard case .workspaces = self.page else { return }
+                guard case .machines = self.page, self.popover.isShown else { return }
                 self.show(.create(templates, origin))
-            case .failure(let error):
-                self.showAlert("Couldn’t Load Templates", error.localizedDescription)
+            case .failure(let error): self.showAlert("Couldn’t Load Templates", error.localizedDescription)
             }
         })
     }
 
     private func renderCreate(_ templates: [Template], at origin: URL) {
-        let cancel = ActionButton("Cancel") { [weak self] _ in self?.show(.workspaces) }
-        let title = label("New Workspace", size: 17, weight: .semibold)
+        let header = backHeader("New machine", context: "in \(profile?.displayName ?? settings.profile)")
+        let cancel = ActionButton("Cancel") { [weak self] _ in self?.show(.machines) }
         guard !templates.isEmpty else {
-            dashboard.setPage(body: column([title, label("Register a template before creating a workspace."), NSView()]),
-                              footer: row([cancel, filler()]))
+            dashboard.setPage(header: header, body: padded(label("Register a template to create a machine.", wrapping: true), y: 12),
+                              footer: bar([filler(), cancel], height: 40))
             return
         }
         let name = NSTextField(string: "")
-        name.placeholderString = "Workspace name"
-        name.setAccessibilityLabel("Workspace name")
+        name.bezelStyle = .roundedBezel
+        name.placeholderString = "Optional: deepfork picks one"
+        name.setAccessibilityLabel("Machine name")
         let choice = NSPopUpButton(frame: .zero, pullsDown: false)
         choice.setAccessibilityLabel("Template")
         choice.addItems(withTitles: templates.map { "\($0.name) (\($0.templateId))" })
-        let create = ActionButton("Create Workspace", symbol: "plus") { [weak self] _ in
-            guard let self else { return }
-            let value = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !value.isEmpty, templates.indices.contains(choice.indexOfSelectedItem) else {
-                self.showAlert("Enter a Workspace Name", "A name and a template are required.")
-                return
-            }
+        let size = SizePicker()
+        let create = ActionButton("Create machine") { [weak self] _ in
+            guard let self, templates.indices.contains(choice.indexOfSelectedItem), self.profile?.origin == origin else { return }
+            let entered = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = entered.isEmpty ? "machine-" + UUID().uuidString.prefix(8).lowercased() : entered
             let template = templates[choice.indexOfSelectedItem]
-            var command = ["machines", "create", "--template", template.templateId]
+            var command = ["machines", "create", "--template", template.templateId] + size.selection.arguments
             if let mode = template.spec?.bootMode, ["system", "oci"].contains(mode) { command += ["--boot-mode", mode] }
             self.mutate(command + ["--", value], title: "Create \(value)", at: origin)
         }
-        dashboard.setPage(body: column([title, label("Name", weight: .semibold), name,
-                                        label("Template", weight: .semibold), choice, NSView()], spacing: 10),
-                          footer: row([cancel, filler(), create]))
+        create.bezelColor = .controlAccentColor
+        create.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        create.keyEquivalent = "\r"
+        func section(_ title: String, _ view: NSView) -> NSView {
+            column([label(title, size: 10.5, weight: .semibold, color: .secondaryLabelColor), view], spacing: 4)
+        }
+        let form = column([section("NAME", name), section("TEMPLATE", choice), section("SIZE", size)], spacing: 9)
+        dashboard.setPage(header: header, body: padded(form, y: 10), footer: bar([filler(), cancel, create], height: 40))
         dashboard.view.window?.makeFirstResponder(name)
     }
 
-    @objc private func confirmPower(_ sender: NSMenuItem) {
-        guard busy == nil, let action = sender.representedObject as? PowerAction, let origin = profile?.origin else { return }
-        show(.power(action, origin))
-    }
-
     private func renderPower(_ action: PowerAction, at origin: URL) {
-        let cancel = ActionButton("Cancel") { [weak self] _ in self?.show(.workspaces) }
-        let confirm = ActionButton(action.title) { [weak self] _ in
-            var command = ["machines", action.verb] + action.extra
-            if action.machine.bindingGeneration > 0 && action.machine.revision > 0 {
-                command += ["--generation", String(action.machine.bindingGeneration), "--revision", String(action.machine.revision)]
-            }
-            self?.mutate(command + ["--", action.machine.machineId], title: "\(action.title) \(action.machine.name)", at: origin)
-        }
+        let cancel = ActionButton("Cancel") { [weak self] _ in self?.show(.machines) }
+        let confirm = ActionButton(action.title) { [weak self] _ in self?.runPower(action, at: origin) }
         confirm.hasDestructiveAction = action.verb == "stop"
-        dashboard.setPage(body: column([label("\(action.title) \(action.machine.name)?", size: 17, weight: .semibold, wrapping: true),
-                                        label(action.detail, color: .secondaryLabelColor, wrapping: true), NSView()], spacing: 10),
-                          footer: row([cancel, filler(), confirm]))
+        let title = label("\(action.title) \(action.machine.name)?", size: 14, weight: .semibold, wrapping: true)
+        let detail = label(action.detail, color: .secondaryLabelColor, wrapping: true)
+        dashboard.setPage(header: backHeader("Machine power"), body: padded(column([title, detail]), y: 14),
+                          footer: bar([filler(), cancel, confirm], height: 40))
     }
 
-    private func mutate(_ command: [String], title: String, at origin: URL) {
+    private func runPower(_ action: PowerAction, at origin: URL, connectAfter: Bool = false) {
+        guard inventoryProblem == nil, profile?.origin == origin else { return }
+        let machine = action.machine
+        var command = ["machines", action.verb] + action.extra
+        if machine.bindingGeneration > 0 && machine.revision > 0 {
+            command += ["--generation", String(machine.bindingGeneration), "--revision", String(machine.revision)]
+        }
+        mutate(command + ["--", machine.machineId], title: "\(action.title) \(machine.name)", at: origin) { [weak self] in
+            if connectAfter { self?.openTerminal(machine.terminalArguments, at: origin, subject: machine.name) }
+        }
+    }
+
+    private func mutate(_ command: [String], title: String, at origin: URL, onSuccess: (@MainActor @Sendable () -> Void)? = nil) {
         guard busy == nil else { return }
-        show(.workspaces)
+        show(.machines)
         perform("\(title)…", work: { cli in
             try cli.run(["--strict-result"] + command, at: origin, timeout: 200)
         }, done: { result in
             switch result {
-            case .success: self.feedback = "Completed · \(title)"
+            case .success:
+                self.feedback = "Completed · \(title)"
+                onSuccess?()
             case .failure(let error): self.showAlert(title, error.localizedDescription)
             }
             self.refresh()
         })
     }
 
-    private func renderSettings() {
-        let signedIn = profile?.saved == true
-        let signIn = ActionButton(signedIn ? "Update Sign-In" : "Sign In", symbol: "person.crop.circle") { [weak self] _ in
-            self?.signIn()
-        }
-        let settingsTitle = label("Settings", size: 17, weight: .semibold)
-        var rows: [NSView] = [settingsTitle]
-        if let device = profile?.deviceId {
-            let identity = label("Device \(device)", color: .secondaryLabelColor)
-            identity.toolTip = device
-            rows.append(identity)
-        }
-        rows.append(row([signIn, filler()]))
-        rows.append(separator())
-        rows += terminalRows()
-        rows += daemonRows()
-        dashboard.setPage(body: ScrollColumn(rows), footer: backFooter(to: .workspaces))
+    func openSettings() {
+        account.close()
+        popover.close()
+        activateApp()
+        preferences.showWindow(nil)
+        preferences.update()
+        preferences.window?.makeKeyAndOrderFront(nil)
+        if Date().timeIntervalSince(lastRefresh) > 4 { refresh() }
     }
 
-    private func daemonRows() -> [NSView] {
-        let status = daemonStatus
-        let power = ActionButton(status?.running == true ? "Stop Daemon" : "Start Daemon") { [weak self] _ in
-            let stop = status?.running == true
-            self?.changeDaemon([stop ? "stop" : "start"], title: stop ? "Stop Daemon" : "Start Daemon")
-        }
-        power.isEnabled = status != nil && (status?.running == true || profile?.saved == true)
-        let ssh = ActionButton("Synchronize SSH aliases") { [weak self] button in
-            self?.changeDaemon(["settings", "--ssh-sync=\(button.state == .on)"], title: "Update SSH Sync")
-        }
-        ssh.setButtonType(.switch)
-        ssh.state = status?.sshSyncEnabled == true ? .on : .off
-        ssh.isEnabled = status != nil
-        let install = ActionButton("Install SSH Include") { [weak self] _ in self?.installSSHInclude() }
-        install.isEnabled = profile?.saved == true
-
-        let bridge = ActionButton("Enable local bridge") { [weak self] button in
-            self?.changeDaemon(["settings", "--bridge=\(button.state == .on)"], title: "Update Local Bridge")
-        }
-        bridge.setButtonType(.switch)
-        bridge.state = status?.bridgeEnabled == true ? .on : .off
-        bridge.isEnabled = status != nil
-
-        let devices = ActionButton("Devices") { [weak self] _ in self?.loadDevices() }
-        devices.isEnabled = profile?.saved == true
-        let clipboard = ActionButton("Share Clipboard Image") { [weak self] _ in self?.shareClipboard() }
-        clipboard.isEnabled = status?.running == true && status?.bridgeEnabled == true
-
-        var views: [NSView] = [
-            separator(),
-            row([label(status?.description ?? "Daemon status unavailable", weight: .semibold), filler(), power]),
-            row([ssh, filler(), install]),
-            row([bridge, filler(), devices, clipboard])
-        ]
-        if status?.bridgeEnabled == true, status?.running == true {
-            views.append(label(status?.bridgeConnected == true ? "Local bridge connected" : "Local bridge waiting for connection",
-                               color: .secondaryLabelColor))
-        }
-        if let date = status?.lastSshSyncAt {
-            let aliases = status?.sshAliasCount.map { "\($0) aliases" }
-            let detail = ["Last SSH sync \(displayTime(date))", aliases].compactMap { $0 }.joined(separator: " · ")
-            views.append(label(detail, color: .secondaryLabelColor))
-        }
-        let problems = [daemonProblem, status?.platformError, status?.sshSyncError, status?.bridgeError].compactMap { $0 }
-        if !problems.isEmpty {
-            views.append(label(problems.joined(separator: "\n"), color: .systemRed, wrapping: true))
-        }
-        return views
-    }
-
-    private func terminalRows() -> [NSView] {
-        let selector = NSPopUpButton(frame: .zero, pullsDown: false)
-        selector.setAccessibilityLabel("Terminal")
-        selector.addItems(withTitles: TerminalChoice.allCases.map(\.title))
-        if let index = TerminalChoice.allCases.firstIndex(of: terminalChoice) { selector.selectItem(at: index) }
-        selector.target = self
-        selector.action = #selector(selectTerminal(_:))
-        var views: [NSView] = [row([label("Terminal", weight: .semibold), filler(), selector])]
-        if terminalChoice == .custom {
-            let executable = NSTextField(string: customTerminal.executable)
-            executable.placeholderString = "/absolute/path/to/terminal-launcher"
-            executable.setAccessibilityLabel("Terminal launcher executable")
-            let arguments = NSTextView()
-            arguments.isRichText = false
-            arguments.isAutomaticQuoteSubstitutionEnabled = false
-            arguments.isAutomaticDashSubstitutionEnabled = false
-            arguments.string = customTerminal.arguments.joined(separator: "\n")
-            arguments.setAccessibilityLabel("Terminal launcher arguments")
-            let editor = NSScrollView()
-            editor.documentView = arguments
-            editor.borderType = .bezelBorder
-            editor.hasVerticalScroller = true
-            editor.heightAnchor.constraint(equalToConstant: 60).isActive = true
-            arguments.autoresizingMask = [.width]
-            let save = ActionButton("Save Terminal") { [weak self] _ in
-                self?.saveTerminal(path: executable.stringValue, lines: arguments.string)
-            }
-            views += [executable, label("Enter one argument per line. Include {script} on its own line.",
-                                        color: .secondaryLabelColor, wrapping: true), editor, row([filler(), save])]
-        } else {
-            do { _ = try terminalChoice.application() }
-            catch { views.append(label(error.localizedDescription, color: .systemRed, wrapping: true)) }
-        }
-        return views
-    }
-
-    @objc private func selectTerminal(_ sender: NSPopUpButton) {
-        let index = sender.indexOfSelectedItem
-        guard TerminalChoice.allCases.indices.contains(index) else { return }
-        terminalChoice = TerminalChoice.allCases[index]
-        renderPage()
-    }
-
-    private func saveTerminal(path: String, lines: String) {
-        let custom = CustomTerminal(executable: path.trimmingCharacters(in: .whitespacesAndNewlines),
-                                    arguments: lines.components(separatedBy: .newlines).filter { !$0.isEmpty })
-        do {
-            let executable = try custom.validatedURL()
-            defaults.set(executable.path, forKey: "customTerminalExecutable")
-            defaults.set(custom.arguments, forKey: "customTerminalArguments")
-            feedback = "Custom terminal saved."
-            updateChrome()
-        } catch {
-            showAlert("Couldn’t Save Terminal", error.localizedDescription)
-        }
-    }
-
-    private func changeDaemon(_ command: [String], title: String) {
-        perform("\(title)…", work: { cli in
-            try cli.daemon(command)
-        }, done: { result in
+    func changeDaemon(_ command: [String], title: String) {
+        perform("\(title)…", work: { cli in try cli.daemon(command) }, done: { result in
             switch result {
             case .success(let status):
                 self.daemonStatus = status
                 self.daemonProblem = nil
-            case .failure(let error):
-                self.showAlert(title, error.localizedDescription)
+                if case .devices = self.page { self.renderPage() }
+            case .failure(let error): self.showAlert(title, error.localizedDescription)
             }
-            if case .settings = self.page { self.renderPage() }
         })
+    }
+
+    func loadDevices() {
+        guard profile?.saved == true else { presentDevices(DeviceList(devices: nil, defaultDeviceId: nil)); return }
+        perform("Loading devices…", work: { cli in try cli.read(["local", "devices"]) as DeviceList }, done: { result in
+            switch result {
+            case .success(let devices):
+                if self.preferences.window?.isVisible == true { self.presentDevices(devices) }
+            case .failure(let error): self.showAlert("Couldn’t Load Devices", error.localizedDescription)
+            }
+        })
+    }
+
+    private func presentDevices(_ devices: DeviceList) {
+        preferences.window?.orderOut(nil)
+        show(.devices(devices))
+        presentPopover()
+    }
+
+    private func renderDevices(_ devices: DeviceList) {
+        let back = iconButton("chevron.left", "Back to Settings") { [weak self] _ in
+            self?.show(.machines)
+            self?.openSettings()
+        }
+        var rows: [NSView] = []
+        for device in devices.devices ?? [] {
+            let state = !device.enabled ? "Disabled" : device.connected ? "Connected" : "Offline"
+            let lastSeen = device.connected ? nil : device.lastSeenAt.map { "Seen \(displayTime($0))" }
+            let detail = [state, device.platform, device.deviceId == profile?.deviceId ? "This Mac" : nil,
+                          device.deviceId == devices.defaultDeviceId ? "Default" : nil, lastSeen]
+                .compactMap { $0 }.joined(separator: " · ")
+            let name = label(device.label.isEmpty ? device.deviceId : device.label, weight: .semibold)
+            name.toolTip = device.deviceId
+            rows += [name, label(detail, size: 11.5, color: .secondaryLabelColor), separator()]
+        }
+        if rows.isEmpty { rows.append(label("No devices are registered.", color: .secondaryLabelColor)) }
+        let ssh = ActionButton("Synchronize SSH aliases") { [weak self] button in
+            self?.changeDaemon(["settings", "--ssh-sync=\(button.state == .on)"], title: "Update SSH Sync")
+        }
+        ssh.setButtonType(.switch)
+        ssh.state = daemonStatus?.sshSyncEnabled == true ? .on : .off
+        let bridge = ActionButton("Enable local bridge") { [weak self] button in
+            self?.changeDaemon(["settings", "--bridge=\(button.state == .on)"], title: "Update Local Bridge")
+        }
+        bridge.setButtonType(.switch)
+        bridge.state = daemonStatus?.bridgeEnabled == true ? .on : .off
+        ssh.isEnabled = daemonStatus != nil
+        bridge.isEnabled = daemonStatus != nil
+        let install = ActionButton("Install SSH Include") { [weak self] _ in self?.installSSHInclude() }
+        install.isEnabled = profile?.saved == true
+        let clipboard = ActionButton("Share Clipboard Image") { [weak self] _ in self?.shareClipboard() }
+        clipboard.isEnabled = daemonStatus?.running == true && daemonStatus?.bridgeEnabled == true
+        rows += [row([ssh, filler(), install]), row([bridge, filler(), clipboard])]
+        if let status = daemonStatus, status.running && status.bridgeEnabled {
+            let state = status.bridgeConnected ? "Local bridge connected" : "Local bridge waiting for connection"
+            rows.append(label(state, size: 11.5, color: .secondaryLabelColor))
+        }
+        if let date = daemonStatus?.lastSshSyncAt {
+            let aliases = daemonStatus?.sshAliasCount.map { " · \($0) aliases" } ?? ""
+            rows.append(label("Last SSH sync \(displayTime(date))\(aliases)", size: 11.5, color: .secondaryLabelColor))
+        }
+        for problem in [daemonProblem, daemonStatus?.platformError, daemonStatus?.sshSyncError, daemonStatus?.bridgeError].compactMap({ $0 }) {
+            rows.append(label(problem, size: 11.5, color: .systemRed, wrapping: true))
+        }
+        let scroll = ScrollColumn()
+        let content = column([padded(column(rows), y: 12)])
+        scroll.setRows(content)
+        scroll.heightAnchor.constraint(equalToConstant: min(240, max(96, content.fittingSize.height))).isActive = true
+        dashboard.setPage(header: bar([back, label("Devices", weight: .bold), filler()], height: 44), body: scroll, footer: nil)
     }
 
     private func installSSHInclude() {
@@ -589,45 +695,12 @@ final class SandboxMenu: NSObject, NSApplicationDelegate, NSSearchFieldDelegate 
         })
     }
 
-    private func loadDevices() {
-        perform("Loading devices…", work: { cli in
-            try cli.read(["local", "devices"]) as DeviceList
-        }, done: { result in
-            switch result {
-            case .success(let devices):
-                if case .settings = self.page { self.show(.devices(devices)) }
-            case .failure(let error):
-                self.showAlert("Couldn’t Load Devices", error.localizedDescription)
-            }
-        })
-    }
-
-    private func renderDevices(_ devices: DeviceList) {
-        var rows: [NSView] = [label("Devices", size: 17, weight: .semibold)]
-        for device in devices.devices ?? [] {
-            let connection = !device.enabled ? "Disabled" : device.connected ? "Connected" : "Offline"
-            let lastSeen = device.connected ? nil : device.lastSeenAt.map { "Seen \(displayTime($0))" }
-            let detail = [connection, device.platform ?? "", device.deviceId == profile?.deviceId ? "This Mac" : "",
-                          device.deviceId == devices.defaultDeviceId ? "Default" : "", lastSeen ?? ""]
-                .filter { !$0.isEmpty }.joined(separator: " · ")
-            let title = label(device.label.isEmpty ? device.deviceId : device.label, size: 13, weight: .semibold)
-            title.toolTip = device.deviceId
-            rows += [title, label(detail, color: .secondaryLabelColor), separator()]
-        }
-        if rows.count == 1 { rows.append(label("No devices are registered.")) }
-        dashboard.setPage(body: ScrollColumn(rows), footer: backFooter(to: .settings))
-    }
-
     private func displayTime(_ value: String) -> String {
         let parser = ISO8601DateFormatter()
         parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let date = parser.date(from: value) { return date.formatted(date: .abbreviated, time: .shortened) }
         parser.formatOptions = [.withInternetDateTime]
         return parser.date(from: value)?.formatted(date: .abbreviated, time: .shortened) ?? value
-    }
-
-    private func backFooter(to page: Page) -> NSView {
-        row([ActionButton("Back", symbol: "chevron.left") { [weak self] _ in self?.show(page) }, filler()])
     }
 
     private func shareClipboard() {
@@ -655,10 +728,6 @@ final class SandboxMenu: NSObject, NSApplicationDelegate, NSSearchFieldDelegate 
         })
     }
 
-    private func signIn() {
-        openTerminal(["login", "--browser", "--no-ssh-config"], subject: "profile \(settings.profile)")
-    }
-
     private func openTerminal(_ arguments: [String], at origin: URL? = nil, subject: String, in overrideChoice: TerminalChoice? = nil) {
         guard terminalProgress == nil else { return }
         let choice = overrideChoice ?? terminalChoice
@@ -681,20 +750,19 @@ final class SandboxMenu: NSObject, NSApplicationDelegate, NSSearchFieldDelegate 
         }
     }
 
-    private func showInventoryProblem() {
-        if let inventoryProblem { showAlert("Couldn’t Refresh Workspaces", inventoryProblem) }
-    }
-
-    private func perform<Value>(_ status: String, preservingFeedback: Bool = false,
-                                work: @escaping (CLI) throws -> Value, done: @escaping (Result<Value, Error>) -> Void) {
+    private func perform<Value: Sendable>(_ status: String, work: @escaping @Sendable (CLI) throws -> Value,
+                                          done: @escaping @MainActor @Sendable (Result<Value, Error>) -> Void) {
         guard busy == nil else { return }
-        if !preservingFeedback { feedback = nil }
+        refreshID += 1
+        isRefreshing = false
+        feedback = nil
         busy = status
         updateChrome()
         let cli = settings.cli
         worker.async {
             let result = Result { try work(cli) }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
                 self.busy = nil
                 done(result)
                 self.updateChrome()
@@ -702,15 +770,21 @@ final class SandboxMenu: NSObject, NSApplicationDelegate, NSSearchFieldDelegate 
         }
     }
 
-    private func showAlert(_ title: String, _ detail: String, useTerminal: (() -> Void)? = nil) {
+    func showAlert(_ title: String, _ detail: String, useTerminal: (() -> Void)? = nil) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail
         alert.addButton(withTitle: "OK")
         if useTerminal != nil { alert.addButton(withTitle: "Open in Terminal") }
-        NSApp.activate(ignoringOtherApps: true)
+        activateApp()
         if alert.runModal() == .alertSecondButtonReturn { useTerminal?() }
     }
+}
+
+@MainActor
+private func activateApp() {
+    if #available(macOS 14.0, *) { NSApp.activate() }
+    else { NSApp.activate(ignoringOtherApps: true) }
 }
 
 MainActor.assumeIsolated {
@@ -722,7 +796,7 @@ MainActor.assumeIsolated {
         withExtendedLifetime(delegate) { app.run() }
     } catch {
         let alert = NSAlert(error: error)
-        app.activate(ignoringOtherApps: true)
+        activateApp()
         alert.runModal()
     }
 }

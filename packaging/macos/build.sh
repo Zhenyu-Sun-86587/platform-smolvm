@@ -40,8 +40,9 @@ esac
     CGO_ENABLED=0 GOOS=darwin GOARCH="$go_arch" go build -mod=readonly -buildvcs=false -trimpath \
         -ldflags="$ldflags" -o "$contents/Helpers/sandboxctl" ./cmd/sandboxctl
 )
-xcrun swiftc -swift-version 5 -O -target "$arch-apple-macos13.0" \
-    "$source_dir/CLI.swift" "$source_dir/Terminal.swift" "$source_dir/Popover.swift" "$source_dir/main.swift" \
+xcrun swiftc -swift-version 5 -strict-concurrency=complete -warnings-as-errors -O -target "$arch-apple-macos13.0" \
+    "$source_dir/CLI.swift" "$source_dir/Terminal.swift" "$source_dir/Popover.swift" \
+    "$source_dir/LoginItem.swift" "$source_dir/Settings.swift" "$source_dir/main.swift" -framework ServiceManagement \
     -o "$contents/MacOS/SandboxMenu"
 /usr/bin/plutil -lint "$contents/Info.plist" "$source_dir/SandboxMenu.entitlements"
 
