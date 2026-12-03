@@ -151,9 +151,52 @@ func (e *engine) pairBind() (err error) {
 	}
 	return e.login("--wait-worker", receipt.Worker)
 }
+
+const kernelRelease = "6.18.65-smolvm-cow-pmd-ksm"
+const kernelAsset = "linux-image-" + kernelRelease + "-amd64.deb"
+
 func (e *engine) kernel() error {
 	o := e.o
-	args := []string{"-s", "--"}
+	if o.Apply && !o.Verify && !o.Rollback && !o.Promote && o.Deb == "" {
+		return e.installKernel("/boot")
+	}
+	return e.kernelWizard(o.Deb)
+}
+
+// The script also serves standalone users, so it owns local package discovery.
+func (e *engine) installKernel(boot string) error {
+	image, err := os.Stat(filepath.Join(boot, "vmlinuz-"+kernelRelease))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	var deb string
+	if image == nil || image.Size() == 0 {
+		deb, err = e.runKernelWizard("--find-deb")
+		if err != nil {
+			return err
+		}
+		if deb == "" {
+			if err = e.resolveTag(); err != nil {
+				return err
+			}
+			dir, err := os.MkdirTemp("", "deepfork-kernel-")
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(dir)
+			if err = e.fetchVerified(e.releasesURL()+"/download/"+e.o.Tag, dir, kernelAsset); err != nil {
+				return err
+			}
+			deb = filepath.Join(dir, kernelAsset)
+		}
+	}
+	e.phase("Preparing the one-shot kernel boot…", "正在准备内核单次试启动…")
+	return e.kernelWizard(deb)
+}
+
+func (e *engine) kernelWizard(deb string) error {
+	o := e.o
+	var args []string
 	if o.Apply {
 		args = append(args, "--apply")
 	} else {
@@ -168,24 +211,32 @@ func (e *engine) kernel() error {
 	if o.Verify {
 		args = append(args, "--verify")
 	}
-	if o.Deb != "" {
-		args = append(args, "--deb", o.Deb)
+	if deb != "" {
+		args = append(args, "--deb", deb)
 	}
 	if o.Stock != "" {
 		args = append(args, "--stock-release", o.Stock)
 	}
+	var err error
+	e.output, err = e.runKernelWizard(args...)
+	return err
+}
+func (e *engine) runKernelWizard(args ...string) (string, error) {
 	script, err := assets.Files.ReadFile("kernel-cow-wizard.sh")
 	if err != nil {
-		return err
+		return "", err
 	}
-	cmd := exec.CommandContext(e.ctx, "bash", args...)
+	cmd := exec.CommandContext(e.ctx, "bash", append([]string{"-s", "--"}, args...)...)
+	if e.o.Artifacts != "" {
+		cmd.Env = append(os.Environ(), "ARTIFACTS_DIR="+e.o.Artifacts)
+	}
 	cmd.Stdin = bytes.NewReader(script)
 	out, err := cmd.CombinedOutput()
-	e.output = strings.TrimSpace(string(out))
+	output := strings.TrimSuffix(string(out), "\n")
 	if err != nil {
-		return fmt.Errorf("%w: %s", err, e.output)
+		return "", fmt.Errorf("%w: %s", err, output)
 	}
-	return nil
+	return output, nil
 }
 
 func (e *engine) stageUpgrade() error {

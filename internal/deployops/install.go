@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -29,6 +30,8 @@ const unitsDir = "/etc/systemd/system"
 const commandLink = "/usr/local/bin/deepfork-deploy"
 
 type engine struct {
+	progress                                       func(Progress)
+	client                                         *http.Client
 	ctx                                            context.Context
 	o                                              Options
 	h                                              Host
@@ -45,7 +48,11 @@ type engine struct {
 }
 
 func (e *engine) cmd(name string, args ...string) (string, error) {
+	return e.cmdWithInput(nil, name, args...)
+}
+func (e *engine) cmdWithInput(in io.Reader, name string, args ...string) (string, error) {
 	c := exec.CommandContext(e.ctx, name, args...)
+	c.Stdin = in
 	var out, stderr bytes.Buffer
 	c.Stdout = &out
 	c.Stderr = &stderr
@@ -113,19 +120,10 @@ func (e *engine) artifacts() error {
 		}
 		return fmt.Errorf("no build artifacts in %s", base)
 	}
-	if o.Tag == "latest" {
-		base := "https://github.com/" + o.Repo + "/releases/"
-		url, err := e.cmd("curl", "-fsSLI", "-o", "/dev/null", "-w", "%{url_effective}", base+"latest")
-		if err != nil {
-			return err
-		}
-		tag, ok := strings.CutPrefix(url, base+"tag/")
-		if !ok || !identifier.MatchString(tag) {
-			return errors.New("cannot resolve the latest release tag")
-		}
-		o.Tag = tag
-		e.o.Tag = tag
+	if err := e.resolveTag(); err != nil {
+		return err
 	}
+	o = e.o
 	base := filepath.Join("/var/tmp/deepfork-selfhost-release", o.Tag)
 	if o.Repo != DefaultRepo {
 		base = filepath.Join("/var/tmp/deepfork-selfhost-release", o.Repo, o.Tag)
@@ -165,27 +163,28 @@ func (e *engine) artifacts() error {
 		e.art = dest
 		return nil
 	}
-	dir, err := os.MkdirTemp(base, ".fetch-")
+	return e.fetchRelease(dest)
+}
+
+func (e *engine) fetchRelease(dest string) error {
+	o := e.o
+	dir, err := os.MkdirTemp(filepath.Dir(dest), ".fetch-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(dir)
 	name := "deepfork-smolvm-" + o.Tag + "-linux-amd64.tar.gz"
-	url := "https://github.com/" + o.Repo + "/releases/download/" + o.Tag + "/"
-	for _, f := range []string{name + ".sha256", name} {
-		if err = e.run("curl", "-fsSL", "--retry", "3", "-o", filepath.Join(dir, f), url+f); err != nil {
-			return err
-		}
-	}
-	sum := strings.Fields(read(filepath.Join(dir, name+".sha256")))
-	if len(sum) != 2 || sum[1] != name || sum[0] != binaryInfo(filepath.Join(dir, name)) {
-		return errors.New("release SHA-256 mismatch")
+	if err = e.fetchVerified(e.releasesURL()+"/download/"+o.Tag, dir, name); err != nil {
+		return err
 	}
 	staging := filepath.Join(dir, "release")
 	if err = os.Mkdir(staging, 0755); err != nil {
 		return err
 	}
-	if err = e.run("tar", "--no-same-owner", "-xzf", filepath.Join(dir, name), "-C", staging, "--strip-components=1"); err != nil {
+	if err = e.readWithProgress(filepath.Join(dir, name), T(o.Lang, "Extracting release archive…", "解压发布包…"), func(r io.Reader) error {
+		_, err := e.cmdWithInput(r, "tar", "--no-same-owner", "-xzf", "-", "-C", staging, "--strip-components=1")
+		return err
+	}); err != nil {
 		return err
 	}
 	if err = e.run("chmod", "-R", "go-w", staging); err != nil {
@@ -312,6 +311,7 @@ func (e *engine) handshake() error {
 }
 func (e *engine) worker() error {
 	o := e.o
+	e.phase("Preparing the Worker runtime bundle…", "正在准备 Worker 运行时包…")
 	if _, err := e.helper("build-bundle", "--artifacts-dir", e.art, "--bundle-dir", o.Install+"/runtime"); err != nil {
 		return err
 	}
@@ -325,6 +325,7 @@ func (e *engine) worker() error {
 			return err
 		}
 	}
+	e.phase("Waiting for Worker readiness…", "等待 Worker 启动就绪…")
 	if err := e.enable("deepfork-resourced.service", "deepfork-serve.service"); err != nil {
 		return err
 	}
@@ -345,6 +346,7 @@ func (e *engine) importImage() error {
 		}
 	}
 	if image != "" {
+		e.phase("Extracting and importing the Debian v6 system image…", "解压并导入 Debian v6 系统镜像…")
 		b, err := e.helper("import-template", "--worker-sock", o.Run+"/worker.sock", "--serve-sock", o.Run+"/api/serve.sock", "--images-dir", o.Data+"/images", "--system-image", image, "--templates-out", o.Etc+"/templates.json")
 		if err != nil {
 			return err
@@ -474,6 +476,7 @@ func (e *engine) startConsole() error {
 	if err := e.unit("deepfork-platformd.service"); err != nil {
 		return err
 	}
+	e.phase("Waiting for Control Plane readiness…", "等待 Control Plane 启动就绪…")
 	if err := e.enable("deepfork-platformd.service"); err != nil {
 		return err
 	}

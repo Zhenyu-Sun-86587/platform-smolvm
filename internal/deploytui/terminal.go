@@ -282,7 +282,11 @@ func Plain(ctx context.Context, w io.Writer, o deployops.Options, h deployops.Ho
 	for i, s := range p.Steps {
 		fmt.Fprintf(w, "%02d  %s\n%s\n", i+1, s.Title, s.Detail)
 	}
+	var log progressLog
 	r, err := p.Execute(ctx, func(ev deployops.Event) {
+		if ev.Progress.Phase != "" {
+			log.write(w, ev.Progress, time.Now())
+		}
 		if !p.ReadOnly() && ev.Done && ev.Err == nil {
 			fmt.Fprintf(w, "✓ %s (%s)\n", p.Steps[ev.Index].Title, duration(ev.Elapsed))
 		}
