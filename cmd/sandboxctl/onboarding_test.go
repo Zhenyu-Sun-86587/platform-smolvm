@@ -55,16 +55,17 @@ func TestBrandOverrideAcceptsOnlyStaticCellMasks(t *testing.T) {
 	if art := wordmark(dir, 40); !reflect.DeepEqual(art, []string{"██ ██", " █  █"}) {
 		t.Fatalf("wordmark %q", art)
 	}
-	if art := wordmark(dir, 4); !reflect.DeepEqual(art, []string{defaultWordmark}) {
+	if art := wordmark(dir, 4); !reflect.DeepEqual(art, strings.Split(deepforkLogo, "\n")) {
 		t.Fatalf("narrow terminal wordmark %q", art)
 	}
 	if err := os.WriteFile(path, []byte("##\x1b[A\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if art := wordmark(dir, 40); !reflect.DeepEqual(art, []string{defaultWordmark}) {
+	if art := wordmark(dir, 40); !reflect.DeepEqual(art, strings.Split(deepforkLogo, "\n")) {
 		t.Fatalf("invalid mask wordmark %q", art)
 	}
-	if welcomeFrame("████", welcomeFrames-1) != "████" || welcomeFrame("█████", 3) != "  █  " {
-		t.Fatal("animation must resolve to the mask")
+	var out bytes.Buffer
+	if err := renderBrand(t.Context(), strings.Split(deepforkLogo, "\n"), nil, &out, false); err != nil || out.String() != "\n"+deepforkLogo+"\n" {
+		t.Fatalf("static cube: %q, %v", out.String(), err)
 	}
 }

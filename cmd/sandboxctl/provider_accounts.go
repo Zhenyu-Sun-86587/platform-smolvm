@@ -21,7 +21,7 @@ type providerAccountForm struct {
 }
 
 func (c *client) providerAccounts() *cobra.Command {
-	root := &cobra.Command{Use: "accounts", Short: "Manage model and Git provider accounts"}
+	root := &cobra.Command{Use: "accounts", Aliases: []string{"provider-accounts"}, Short: "Manage model and Git provider accounts"}
 	root.AddCommand(
 		sub("list <kind> <provider>", "List provider account metadata", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
 			return c.show(cmd, providerAccountPath("credential-accounts", args...))

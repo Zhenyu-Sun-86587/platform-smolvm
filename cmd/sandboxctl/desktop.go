@@ -3,7 +3,7 @@ package main
 import "github.com/spf13/cobra"
 
 func (c *client) desktops() *cobra.Command {
-	group := &cobra.Command{Use: "desktop", Short: "Manage authorized VNC desktop sessions"}
+	group := &cobra.Command{Use: "desktop", Aliases: []string{"desktops"}, Short: "Manage authorized VNC desktop sessions"}
 	group.AddCommand(c.list("list MACHINE", "desktop-sessions", true), c.showItem("desktop-sessions"))
 	var ttl int64
 	create := sub("create MACHINE SERVICE", "Create a desktop session and its activity lease", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {

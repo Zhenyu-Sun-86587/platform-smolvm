@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 
 	rt "sandbox-platform/internal/runtime"
 )
@@ -26,9 +25,11 @@ func sub(use, short string, args cobra.PositionalArgs, run func(*cobra.Command, 
 
 func (c *client) showItem(resource string) *cobra.Command {
 	if resource == "machines" {
-		return sub("get MACHINE", "Get machine details by name or ID", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+		get := sub("get MACHINE", "Get machine details by name or ID", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 			return c.showMachine(cmd, args[0], "")
 		})
+		get.Aliases = []string{"show"}
+		return get
 	}
 	return sub("get ID", "Get resource details", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		return c.show(cmd, res(resource, args[0]))
@@ -160,12 +161,12 @@ func (c *client) machineResize() *cobra.Command {
 }
 
 func (c *client) machines() *cobra.Command {
-	group := &cobra.Command{Use: "machines", Aliases: []string{"machine"}, Short: "Manage persistent workspaces"}
+	group := &cobra.Command{Use: "machine", Aliases: []string{"m", "machines"}, Short: "Create, inspect, and control machines"}
 	group.AddCommand(c.machineProductCommands()...)
 	group.AddCommand(c.machineBackupCommands(), c.machineStorageCommands())
 	group.AddCommand(c.machineMigrationCommands()...)
 	group.AddCommand(c.machineSpecCommand(), c.machineLabelsCommand())
-	group.AddCommand(c.list("list", "machines", false), c.showItem("machines"), c.update("patch MACHINE", "machines", "PATCH", true))
+	group.AddCommand(c.listMachines(), c.showItem("machines"), c.update("patch MACHINE", "machines", "PATCH", true))
 	group.AddCommand(sub("dependencies MACHINE", "List lineage and native dependencies", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		return c.showMachine(cmd, args[0], "/dependencies")
 	}))
@@ -179,112 +180,7 @@ func (c *client) machines() *cobra.Command {
 		return c.showMachine(cmd, args[0], "/network")
 	}))
 
-	var fromSnapshot, template, bootMode, runtimeInstance, networkID, networkMode, workerID, lifecycleJSON, memoryProfile string
-	var autoPlacement bool
-	var start, coldStart, idle, liveGrowth bool
-	var cpu, memory, storage, overlay, idleSeconds int
-	create := sub("create NAME", "Create a workspace", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
-		if cmd.Flags().Changed("from-snapshot") {
-			key, ref, err := snapshotSelector(fromSnapshot)
-			if err != nil {
-				return err
-			}
-			return c.mutation(cmd, "POST", "restores", map[string]string{"name": args[0], key: ref}, 0)
-		}
-		resources := map[string]int{"cpu_count": cpu, "memory_mib": memory}
-		body := map[string]any{
-			"name": args[0], "template_id": template, "start": start,
-			"resources": resources,
-		}
-		if coldStart {
-			body["cold_start"] = true
-		}
-		if memoryProfile != "" {
-			if (bootMode != "" && bootMode != "system") || (memoryProfile != "native" && (memoryProfile != rt.KernelCowProfile || liveGrowth)) {
-				return errors.New("--memory-fork-profile accepts native on System machines or kernel_cow_anon_v1 on fixed-size System memory")
-			}
-			body["memory_fork_profile"] = memoryProfile
-		}
-		if bootMode != "" {
-			body["boot_mode"] = bootMode
-		}
-		if liveGrowth {
-			body["live_compute_growth"] = true
-		}
-		if workerID != "" && autoPlacement {
-			return fmt.Errorf("--worker and --auto-placement are mutually exclusive")
-		}
-		if workerID != "" {
-			body["placement"] = map[string]string{"mode": "pinned", "worker_id": workerID}
-		} else if autoPlacement {
-			body["placement"] = map[string]string{"mode": "auto"}
-		}
-		if runtimeInstance != "" {
-			body["runtime_instance_id"] = runtimeInstance
-		}
-		if networkID != "" || networkMode != "" {
-			network := map[string]string{}
-			if networkID != "" {
-				network["network_id"] = networkID
-			}
-			if networkMode != "" {
-				network["mode"] = networkMode
-			}
-			body["network"] = network
-		}
-		legacyDiskDefaults := bootMode != "system" && !liveGrowth && memoryProfile == "" && !autoPlacement && workerID == ""
-		if legacyDiskDefaults || cmd.Flags().Changed("storage-gib") {
-			resources["storage_gib"] = storage
-		}
-		if legacyDiskDefaults || cmd.Flags().Changed("overlay-gib") {
-			resources["overlay_gib"] = overlay
-		}
-		legacyIdle := cmd.Flags().Changed("idle") || cmd.Flags().Changed("idle-seconds")
-		if cmd.Flags().Changed("lifecycle-policy") {
-			if legacyIdle {
-				return errors.New("--lifecycle-policy cannot be combined with --idle or --idle-seconds")
-			}
-			policy, err := jsonBody(strings.TrimSpace(lifecycleJSON))
-			if err != nil {
-				return err
-			}
-			body["lifecycle_policy"] = policy
-		}
-		if legacyIdle {
-			body["idle_policy"] = map[string]any{"enabled": idle, "timeout_seconds": idleSeconds}
-		}
-		return c.mutation(cmd, "POST", "machines", body, 0)
-	})
-	create.Aliases = []string{"new"}
-	create.Flags().StringVar(&template, "template", "", "Registered template ID")
-	create.Flags().StringVar(&fromSnapshot, "from-snapshot", "", "Restore a snapshot ID, name or NAME@VERSION to a new machine")
-	create.MarkFlagsOneRequired("template", "from-snapshot")
-	create.Flags().StringVar(&bootMode, "boot-mode", "", "Template boot mode (oci or system)")
-	create.Flags().StringVar(&memoryProfile, "memory-fork-profile", "", "System RAM profile (native or kernel_cow_anon_v1, automatically selected by default)")
-	create.Flags().BoolVar(&liveGrowth, "live-compute-growth", false, "Enable live CPU and RAM growth on a compatible System runtime and disable full VM state capture")
-	create.Flags().StringVar(&workerID, "worker", "", "Pin a System machine to an enrolled Worker")
-	create.Flags().BoolVar(&autoPlacement, "auto-placement", false, "Select an eligible Worker for a System machine")
-	create.Flags().StringVar(&runtimeInstance, "runtime-instance", "", "Registered Serve instance")
-	create.Flags().StringVar(&networkID, "network", "", "Registered Worker private network for System templates")
-	create.Flags().StringVar(&networkMode, "network-mode", "", "System network mode (native or fixed_internal), using the platform default when omitted")
-	create.Flags().IntVar(&cpu, "cpu", 2, "Number of vCPUs")
-	create.Flags().IntVar(&memory, "memory-mib", 2048, "Memory in MiB")
-	create.Flags().IntVar(&storage, "storage-gib", 20, "Guest disk space in GiB")
-	create.Flags().IntVar(&overlay, "overlay-gib", 10, "Overlay size in GiB")
-	create.Flags().BoolVar(&start, "start", true, "Start the workspace after creating it")
-	create.Flags().BoolVar(&coldStart, "cold-boot", false, "Bypass the System template warm pool (automatic by default)")
-	create.Flags().BoolVar(&coldStart, "cold-start", false, "Boot a fresh System guest even if a template pool is ready")
-	create.Flags().BoolVar(&idle, "idle", true, "Automatically pause on idle")
-	create.Flags().IntVar(&idleSeconds, "idle-seconds", 1800, "Automatic pause timeout")
-	create.Flags().StringVar(&lifecycleJSON, "lifecycle-policy", "", "Worker lifecycle policy JSON override")
-	// Restore takes its configuration from the captured machine.
-	create.LocalNonPersistentFlags().VisitAll(func(flag *pflag.Flag) {
-		if flag.Name != "from-snapshot" {
-			create.MarkFlagsMutuallyExclusive("from-snapshot", flag.Name)
-		}
-	})
-	c.registerSnapshotFlagCompletion(create)
-	group.AddCommand(create)
+	group.AddCommand(c.createMachine(), c.ssh(), c.exec())
 
 	for _, act := range []string{"start", "stop", "pause", "resume", "wake", "delete"} {
 		act := act
@@ -315,6 +211,7 @@ func (c *client) machines() *cobra.Command {
 			return c.mutation(cmd, "POST", path+"/"+act, body, m.Revision)
 		})
 		if act == "delete" {
+			power.Aliases = []string{"rm"}
 			power.Flags().BoolVar(&yes, "yes", false, "Confirm machine deletion")
 		} else {
 			power.Flags().StringVar(&reason, "reason", "", "Reason recorded with the operation")
@@ -388,6 +285,14 @@ func (c *client) machines() *cobra.Command {
 	batch.Flags().StringVar(&admission, "admission", "", "Worker budget policy (all_or_reject by default, or best_effort)")
 	batch.Flags().StringVar(&volumePolicy, "volume-policy", "", "Explicit default volume policy (clone)")
 	group.AddCommand(batch)
+	for _, cmd := range group.Commands() {
+		switch cmd.Name() {
+		case "new", "list", "get", "connect", "exec", "start", "stop", "standby", "wake", "hibernate", "fork", "delete":
+		default:
+			cmd.Hidden = true
+		}
+	}
+
 	return group
 }
 
@@ -576,7 +481,7 @@ func (c *client) operations() *cobra.Command {
 }
 
 func (c *client) snapshots() *cobra.Command {
-	group := &cobra.Command{Use: "snapshots", Short: "Capture, verify, import, and restore snapshots"}
+	group := &cobra.Command{Use: "snapshots", Aliases: []string{"snap", "snapshot"}, Short: "Save machine state and create copies from snapshots"}
 	group.AddCommand(c.list("list MACHINE", "snapshots", true), c.showItem("snapshots"), c.update("delete SNAPSHOT", "snapshots", "DELETE", true))
 	var purpose, label, captureMode, verification, restoreVolumes string
 	capture := sub("capture MACHINE", "Capture a checkpoint", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
@@ -902,7 +807,7 @@ func (c *client) settings() *cobra.Command {
 }
 
 func (c *client) lifecyclePolicy() *cobra.Command {
-	group := &cobra.Command{Use: "lifecycle", Short: "Manage Worker lifecycle policies"}
+	group := &cobra.Command{Use: "lifecycle", Aliases: []string{"lifecycle-policy"}, Short: "Manage Worker lifecycle policies"}
 	group.AddCommand(c.lifecycleDefaults())
 	group.AddCommand(sub("status MACHINE", "Show effective policy, revisions and activity blockers", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		return c.showMachine(cmd, args[0], "/lifecycle")

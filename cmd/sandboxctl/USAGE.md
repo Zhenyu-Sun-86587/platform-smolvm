@@ -54,6 +54,17 @@ An interrupted stream may have given the recipient a prefix of the output.
 
 ## Shortcuts
 
+`sandboxctl new [NAME]` creates a machine from the latest usable template for
+the server’s preferred boot mode. Omit the name for a generated slug, or pass
+`--template ID` or `--from-snapshot SNAPSHOT` to choose the source. System
+templates use a local runtime supporting `boot.system` or automatic placement
+when a capable remote worker is available. Use `list` to find the new machine
+and `connect NAME` to open its shell.
+
+`--size` accepts `1c0.5g`, `1c1g`, `2c2g` (default), `4c4g`, `4c8g`, and
+`8c16g`. The two numbers specify vCPUs and GiB of memory. Override either
+dimension with `--cpu` or `--memory-mib`.
+
 | Command | Behavior |
 | --- | --- |
 | `fork MACHINE TARGET [--count 1..20]` | Creates one independent child named TARGET, or a batch named TARGET-1 through TARGET-N. The default `--memory-fork-backend auto` negotiates the best eligible backend. Use `native` or `kernel_cow` to override. A stopped source can use `machines clone MACHINE TARGET`. |
@@ -144,7 +155,15 @@ source device when present, or the recently connected account device otherwise.
 Read output is a byte stream. `--json` reports the selected device on stderr for
 file and image streams.
 
+On macOS, `sandboxctl menubar`, `menubar start`, and `menubar show` show the
+menu bar app. Use `menubar hide` to hide its icon, `menubar stop` to quit it,
+and `menubar restart` to relaunch it. `menubar status --json` reports the
+installation path and whether the app is running.
+
 ## Client installation
+
+`sandboxctl version` prints the installed CLI version. `sandboxctl upgrade`
+prints the command to install the latest release.
 
 Install the release client on Linux or macOS (Intel or arm64) with this command.
 

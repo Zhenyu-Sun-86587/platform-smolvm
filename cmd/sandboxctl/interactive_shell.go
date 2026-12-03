@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -173,7 +172,7 @@ func (c *client) runInteractiveShell(cmd *cobra.Command, input, output *os.File,
 		}
 	}
 	c.showShellInventory(cmd)
-	fmt.Fprintln(output, "Type help for commands, machines create to get started, or exit to leave.")
+	fmt.Fprintln(output, "Type help for commands, new to create a machine, or exit to leave.")
 
 	for cmd.Context().Err() == nil {
 		line, err := editor.read("sandboxctl> ")
@@ -195,15 +194,6 @@ func (c *client) runInteractiveShell(cmd *cobra.Command, input, output *os.File,
 		if len(args) == 1 && (args[0] == "exit" || args[0] == "quit") {
 			return nil
 		}
-		if needsWorkspacePicker(args) {
-			args, err = c.chooseWorkspace(cmd, editor, args)
-			if err != nil && !errors.Is(err, io.EOF) {
-				reportError(cmd.ErrOrStderr(), false, err)
-			}
-			if err != nil || len(args) == 0 {
-				continue
-			}
-		}
 		command, api := shellCommand(cmd, connection, args)
 		if err := command.ExecuteContext(cmd.Context()); err != nil {
 			if status := reportError(cmd.ErrOrStderr(), api.jsonOutput, err); status != 1 && !api.jsonOutput {
@@ -224,14 +214,6 @@ type shellSnapshot struct {
 	ID    string `json:"snapshot_id"`
 	Label string `json:"label"`
 	State string `json:"state"`
-}
-
-type shellTemplate struct {
-	ID   string `json:"template_id"`
-	Name string `json:"name"`
-	Spec struct {
-		BootMode string `json:"boot_mode"`
-	} `json:"spec"`
 }
 
 type resourcePage[T any] struct {
@@ -288,57 +270,6 @@ func (c *client) showShellInventory(cmd *cobra.Command) {
 	}
 	if snapshots.Next != "" {
 		fmt.Fprintln(writer, "  Run snapshots list MACHINE for more snapshots.")
-	}
-}
-
-func needsWorkspacePicker(args []string) bool {
-	return (len(args) == 2 || len(args) == 3 && !strings.HasPrefix(args[2], "-")) &&
-		(args[0] == "machines" || args[0] == "machine") &&
-		(args[1] == "create" || args[1] == "new")
-}
-
-func (c *client) chooseWorkspace(cmd *cobra.Command, editor *lineEditor, args []string) ([]string, error) {
-	ctx, cancel := context.WithTimeout(cmd.Context(), 8*time.Second)
-	defer cancel()
-	templates := resourcePage[shellTemplate]{}
-	if err := c.shellClient().get(ctx, "templates?limit=100", &templates); err != nil {
-		return nil, err
-	}
-	if len(templates.Items) == 0 {
-		return nil, errors.New("there are no registered templates")
-	}
-	var name string
-	if len(args) == 3 {
-		name = args[2]
-	} else {
-		value, err := editor.read("Workspace name (empty to cancel): ")
-		if err != nil || strings.TrimSpace(value) == "" {
-			return nil, err
-		}
-		name = strings.TrimSpace(value)
-	}
-	for i, item := range templates.Items {
-		fmt.Fprintf(editor.output, "  %d. %s (%s)\n", i+1, terminalText(item.Name), terminalText(item.ID))
-	}
-	if templates.Next != "" {
-		fmt.Fprintln(editor.output, "Use templates list for later pages and supply --template to select one.")
-	}
-	for {
-		value, err := editor.read("Template number (empty to cancel): ")
-		if err != nil || strings.TrimSpace(value) == "" {
-			return nil, err
-		}
-		pick, err := strconv.Atoi(strings.TrimSpace(value))
-		if err != nil || pick < 1 || pick > len(templates.Items) {
-			fmt.Fprintln(editor.output, "Choose a number from the list.")
-			continue
-		}
-		selected := templates.Items[pick-1]
-		create := []string{"machines", "create", "--template=" + selected.ID}
-		if selected.Spec.BootMode == "system" || selected.Spec.BootMode == "oci" {
-			create = append(create, "--boot-mode="+selected.Spec.BootMode)
-		}
-		return append(create, "--", name), nil
 	}
 }
 

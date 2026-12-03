@@ -79,7 +79,7 @@ type bridgeDeviceList struct {
 }
 
 func (c *client) localBridgeCommand() *cobra.Command {
-	command := &cobra.Command{Use: "local", Short: "Read content explicitly shared by an authorized device"}
+	command := &cobra.Command{Use: "local", Aliases: []string{"local-bridge"}, Short: "Read content explicitly shared by an authorized device"}
 	devices := c.bridgeDevicesCommand(bridgePath)
 	device := &cobra.Command{Use: "device", Short: "Manage a browser-authorized device"}
 	device.AddCommand(sub("revoke DEVICE_ID", "Revoke the specified device credential", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {

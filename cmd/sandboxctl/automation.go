@@ -57,6 +57,7 @@ func (c *client) automationCommand() *cobra.Command {
 		}
 		return c.runAutomation(cmd, which, args[0], args[1:])
 	})
+	group.Aliases = []string{"automation"}
 	group.Flags().StringVarP(&which, "machine", "m", "", "Machine containing the Guest script")
 	connect := c.composioConnect()
 	connect.Use = "auth TOOLKIT"

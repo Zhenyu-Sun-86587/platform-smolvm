@@ -208,6 +208,10 @@ func TestManagedOpenSSHAliasAfterCreate(t *testing.T) {
 			return
 		}
 		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/templates":
+			fmt.Fprint(w, `{"items":[{"template_id":"system","spec":{"boot_mode":"system"}}]}`)
+		case "GET /v1/runtime-profiles":
+			fmt.Fprint(w, `{"items":[{"runtime_instance_id":"local","capabilities":{"boot.system":{"supported":true}}}]}`)
 		case "GET /v1/control":
 			_, _ = io.WriteString(w, `{"control_epoch":"epoch"}`)
 		case "GET /v1/events":

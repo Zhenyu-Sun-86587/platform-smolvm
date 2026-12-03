@@ -74,7 +74,7 @@ func (c *client) observeQuickMachine(ctx context.Context, ref string) (machine, 
 func (c *client) quickFork() *cobra.Command {
 	var backend string
 	var count int
-	cmd := sub("fork MACHINE TARGET", "Create independent children using the best available RAM backend", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
+	cmd := sub("fork MACHINE TARGET", "Fork a running machine into independent copies", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
 		if count < 1 || count > 20 {
 			return errors.New("--count must be between 1 and 20")
 		}
@@ -112,35 +112,6 @@ func (c *client) quickFork() *cobra.Command {
 }
 
 var snapshotNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
-
-func (c *client) quickSnap() *cobra.Command {
-	group := &cobra.Command{Use: "snap", Aliases: []string{"snapshot"}, Short: "Save named snapshots"}
-	var clean, recovery bool
-	save := sub("save MACHINE NAME", "Save a named checkpoint (full VM state on System machines)", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
-		if !snapshotNamePattern.MatchString(args[1]) {
-			return errors.New("provide a snapshot name of 1 to 128 letters, digits, dots, underscores or hyphens starting with a letter or digit")
-		}
-		m, err := c.observeQuickMachine(cmd.Context(), args[0])
-		if err != nil {
-			return err
-		}
-		mode, purpose := "managed_tasks", "clone"
-		if m.BootMode == "system" && !clean && !recovery {
-			mode = "vm"
-		}
-		if recovery {
-			purpose = "recovery"
-		}
-		return c.mutation(cmd, "POST", res("machines", m.ID)+"/snapshots", map[string]any{
-			"name": args[1], "capture_mode": mode, "purpose": purpose, "expected_generation": m.Generation,
-		}, m.Revision)
-	})
-	save.Flags().BoolVar(&clean, "clean", false, "Require a clean managed-task capture for cloning")
-	save.Flags().BoolVar(&recovery, "recovery", false, "Capture managed tasks for recovery")
-	save.MarkFlagsMutuallyExclusive("clean", "recovery")
-	group.AddCommand(save)
-	return group
-}
 
 func snapshotSelector(ref string) (key, value string, err error) {
 	value, named := strings.CutPrefix(ref, "name:")

@@ -13,9 +13,6 @@ import (
 )
 
 func (c *client) machineProductCommands() []*cobra.Command {
-	show := sub("show MACHINE", "Show workspace identity, settings and observed state", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
-		return c.showMachine(cmd, args[0], "")
-	})
 	rename := sub("rename MACHINE NAME", "Change the workspace display name", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
 		if strings.TrimSpace(args[1]) == "" {
 			return errors.New("a nonblank display name is required")
@@ -58,7 +55,7 @@ func (c *client) machineProductCommands() []*cobra.Command {
 	config.AddCommand(sub("get MACHINE", "Read workspace configuration and lifecycle status", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		return c.showMachine(cmd, args[0], "")
 	}), set)
-	return []*cobra.Command{show, rename, config}
+	return []*cobra.Command{rename, config}
 }
 
 func (c *client) serviceProductCommands() []*cobra.Command {

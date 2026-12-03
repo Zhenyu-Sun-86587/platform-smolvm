@@ -42,12 +42,6 @@ type completionCache struct {
 }
 
 func (c *client) registerClientCompletion(root *cobra.Command) {
-	// Cobra lists primary command names automatically, but omits their aliases.
-	for _, cmd := range root.Commands() {
-		if cmd.IsAvailableCommand() {
-			root.ValidArgs = append(root.ValidArgs, cmd.Aliases...)
-		}
-	}
 	_ = root.RegisterFlagCompletionFunc("profile", func(_ *cobra.Command, _ []string, prefix string) ([]string, cobra.ShellCompDirective) {
 		names := make([]string, 0)
 		dir, err := c.localDirectory()
@@ -79,9 +73,11 @@ func (c *client) registerClientCompletion(root *cobra.Command) {
 			}
 		}
 		for _, child := range cmd.Commands() {
-			if !child.Hidden {
-				visit(child)
+			// Cobra completes primary subcommand names itself.
+			if child.IsAvailableCommand() && (cmd == root || !cmd.Runnable()) {
+				cmd.ValidArgs = append(cmd.ValidArgs, child.Aliases...)
 			}
+			visit(child)
 		}
 	}
 	visit(root)

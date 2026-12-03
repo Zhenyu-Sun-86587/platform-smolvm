@@ -15,7 +15,7 @@ import (
 func (c *client) ssh() *cobra.Command {
 	var user, identity string
 	var batch, legacy bool
-	command := sub("ssh MACHINE [-- COMMAND [ARG...]]", "Open SSH through the platform using the verified Guest host key", cobra.MinimumNArgs(1), func(cmd *cobra.Command, args []string) error {
+	command := sub("connect MACHINE [-- COMMAND [ARG...]]", "Open an interactive shell in a machine", cobra.MinimumNArgs(1), func(cmd *cobra.Command, args []string) error {
 		if len(args) > 1 && cmd.ArgsLenAtDash() != 1 {
 			return errors.New("put the remote SSH command after --")
 		}
@@ -95,6 +95,7 @@ func (c *client) ssh() *cobra.Command {
 		}
 		return err
 	})
+	command.Aliases = []string{"ssh"}
 	command.Flags().StringVar(&user, "user", "root", "Guest SSH user")
 	command.Flags().StringVar(&identity, "identity", "", "Use an enrolled OpenSSH private key on the legacy tunnel")
 	command.Flags().BoolVar(&legacy, "legacy", false, "Use enrolled keys or an SSH agent on the published SSH service")

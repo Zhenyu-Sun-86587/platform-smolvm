@@ -82,8 +82,17 @@ func (c *client) requireSSHAlias(ctx context.Context, alias, machine string) err
 	return fmt.Errorf("SSH alias %s no longer identifies its configured machine; run sandboxctl ssh-config sync", alias)
 }
 
+func (c *client) installSSHAliasesCommand() *cobra.Command {
+	cmd := c.sshAliasSyncCommand(true)
+	cmd.Use, cmd.Short = "install-ssh-aliases", "Install managed machine aliases in OpenSSH"
+	return cmd
+}
+
 func (c *client) sshConfigSync() *cobra.Command {
-	var install bool
+	return c.sshAliasSyncCommand(false)
+}
+
+func (c *client) sshAliasSyncCommand(install bool) *cobra.Command {
 	var target string
 	cmd := sub("sync", "Refresh managed NAME.sandbox aliases from the selected profile", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
 		ctx, cancel := context.WithTimeout(cmd.Context(), 25*time.Second)
@@ -101,9 +110,77 @@ func (c *client) sshConfigSync() *cobra.Command {
 		}
 		return c.print(cmd, output)
 	})
-	cmd.Flags().BoolVar(&install, "install", false, "Install the generated Include in the user's OpenSSH config")
+	cmd.Flags().BoolVar(&install, "install", install, "Install the generated Include in the user's OpenSSH config")
 	cmd.Flags().StringVar(&target, "ssh-config", "", "Override the OpenSSH config file used by --install")
 	return cmd
+}
+
+func (c *client) uninstallSSHAliasesCommand() *cobra.Command {
+	return sub("uninstall-ssh-aliases", "Remove this profile's managed OpenSSH aliases", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
+		dir, err := c.localDirectory()
+		if err != nil {
+			return err
+		}
+		lock, err := lockPrivateDirectory(cmd.Context(), dir, ".ssh-config.lock")
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+		marker := filepath.Join(dir, "installed-ssh.json")
+		state, err := readInstalledSSH(marker)
+		if err != nil || state.Profile == "" {
+			return err
+		}
+		if state.Profile != c.profileName {
+			return fmt.Errorf("OpenSSH Include belongs to profile %q", state.Profile)
+		}
+		generated := filepath.Join(dir, "managed-ssh.conf")
+		if err := removeSSHInclude(cmd.Context(), state.Target, generated); err != nil {
+			return err
+		}
+		if err := os.Remove(generated); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return os.Remove(marker)
+	})
+}
+
+func removeSSHInclude(ctx context.Context, target, generated string) error {
+	if err := protectedLocalPath(filepath.Dir(target), os.ModeDir, 0022); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	lock, err := sshFileLock(ctx, target+".sandboxctl.lock")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	raw, err := readSSHConfig(target)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	updated := bytes.Replace(raw, []byte(sshInclude(generated)), nil, 1)
+	if bytes.Equal(raw, updated) {
+		return nil
+	}
+	return writePrivateChecked(target, updated, func() error {
+		current, err := readSSHConfig(target)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(raw, current) {
+			return fmt.Errorf("%s changed during removal", target)
+		}
+		return nil
+	})
 }
 
 type sshSyncResult struct {

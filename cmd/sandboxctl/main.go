@@ -182,17 +182,23 @@ func rootCommand() (*cobra.Command, *client) {
 	root.AddCommand(api.backups())
 	root.AddCommand(api.guestCommand())
 	root.AddCommand(api.ingressCommand())
-	authCommands := &cobra.Command{Use: "auth", Short: "Sign in and manage authorization"}
-	authCommands.AddCommand(api.login(false), api.login(true), api.deviceLogout(), api.statusCommand(), api.composioCommand())
+	authCommands := &cobra.Command{Use: "auth", Short: "Sign in, pair a server, sign out, or check identity"}
+	authCommands.AddCommand(api.login(false), api.login(true), api.deviceLogout(), api.statusCommand())
+	composio := api.composioCommand()
+	composio.Hidden = true
+	authCommands.AddCommand(composio)
 	root.AddCommand(authCommands)
 	root.AddCommand(api.providerAccounts(), api.personalAccountCommand())
-	root.AddCommand(api.agentSessions(), api.quickFork(), api.quickSnap(), api.rollbackCommand(true))
+	root.AddCommand(api.agentSessions(), api.quickFork(), api.rollbackCommand(true))
 	root.AddCommand(api.automationCommand())
 	root.AddCommand(api.environmentCommands()...)
 	registerLocalCommands(root)
 	root.AddCommand(deployCommand(newDeployObserver))
 	root.AddCommand(api.profileStatus(), api.statusCommand(), api.menuBarCommand(), api.daemonCommand(), api.localBridgeCommand(), api.clientInstallCommand())
 	api.addInteractiveShell(root)
+	root.AddCommand(api.createMachine(), api.listMachines(), api.configCommand(), clientUpgradeCommand(), versionCommand(), completionsCommand())
+	root.AddCommand(api.installSSHAliasesCommand(), api.uninstallSSHAliasesCommand())
+	organizeHelp(root)
 	api.registerClientCompletion(root)
 	return root, api
 }

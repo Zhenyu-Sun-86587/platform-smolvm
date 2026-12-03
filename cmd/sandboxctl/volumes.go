@@ -18,7 +18,7 @@ func (c *client) volumeRevision(ctx context.Context, id string) (int64, error) {
 }
 
 func (c *client) volumes() *cobra.Command {
-	group := &cobra.Command{Use: "volumes", Short: "Manage independent block volumes"}
+	group := &cobra.Command{Use: "disks", Aliases: []string{"volumes"}, Short: "Manage standalone persistent disks"}
 	group.AddCommand(c.list("list", "volumes", false), c.showItem("volumes"),
 		c.update("create", "volumes", "POST", false), c.update("delete VOLUME", "volumes", "DELETE", true))
 	group.AddCommand(sub("grow VOLUME CAPACITY_BYTES", "Increase the block capacity", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {

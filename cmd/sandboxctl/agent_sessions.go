@@ -65,7 +65,7 @@ func agentCLIMessageFlags(cmd *cobra.Command, input *agentCLIMessage, fromStdin 
 }
 
 func (c *client) agentSessions() *cobra.Command {
-	group := &cobra.Command{Use: "agent", Aliases: []string{"agents"}, Short: "Manage Guest Agent Sessions"}
+	group := &cobra.Command{Use: "agent", Aliases: []string{"agents"}, Short: "Run coding agents in a machine"}
 	group.AddCommand(c.list("list MACHINE", "agents", true), c.showItem("agents"))
 	group.AddCommand(sub("harnesses MACHINE", "Discover Guest harness versions and capabilities", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		path, err := c.machinePath(cmd.Context(), args[0], "/agent-harnesses")

@@ -9,27 +9,51 @@ import (
 )
 
 func (c *client) snapshotVersionCommands() []*cobra.Command {
-	var staged bool
+	var staged, clean, recovery bool
 	var captureMode, purpose string
 	var aliasRevision int64
 	var captureAutomations, requireAutomations bool
 	save := sub("save MACHINE NAME", "Save a new fixed version of a named snapshot", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
-		if captureMode != "vm" && captureMode != "managed_tasks" {
+		if cmd.Flags().Changed("capture-mode") && captureMode != "vm" && captureMode != "managed_tasks" {
 			return errors.New("--capture-mode must be vm or managed_tasks")
 		}
-		if captureAutomations && captureMode != "vm" {
-			return errors.New("--managed-automations requires --capture-mode=vm")
+		if !snapshotNamePattern.MatchString(args[1]) {
+			return errors.New("provide a valid snapshot name of up to 128 letters, digits, dots, underscores or hyphens")
 		}
 		if aliasRevision < 0 {
 			return errors.New("--alias-revision must be a positive revision")
 		}
-		m, err := c.machine(cmd.Context(), args[0])
+		// A guarded replay can supply both revision and generation without
+		// reading the machine. Boot-mode inference still needs its metadata.
+		read := c.machine
+		inferMode := !cmd.Flags().Changed("capture-mode") && !clean && !recovery && !captureAutomations
+		if inferMode {
+			read = c.observeQuickMachine
+		}
+		m, err := read(cmd.Context(), args[0])
 		if err != nil {
 			return err
 		}
+		mode := captureMode
+		if mode == "" {
+			mode = "vm"
+		}
+		if clean || recovery || (inferMode && m.BootMode != "system") {
+			mode = "managed_tasks"
+		}
+		if captureAutomations && mode != "vm" {
+			return errors.New("--managed-automations requires --capture-mode=vm")
+		}
+		snapshotPurpose := purpose
+		if recovery {
+			snapshotPurpose = "recovery"
+		}
 		body := map[string]any{
-			"name": args[1], "purpose": purpose, "capture_mode": captureMode,
-			"staged": staged, "expected_generation": m.Generation,
+			"name": args[1], "purpose": snapshotPurpose, "capture_mode": mode,
+			"expected_generation": m.Generation,
+		}
+		if cmd.Flags().Changed("staged") {
+			body["staged"] = staged
 		}
 		if aliasRevision > 0 {
 			body["expected_alias_revision"] = aliasRevision
@@ -39,11 +63,15 @@ func (c *client) snapshotVersionCommands() []*cobra.Command {
 		}
 		return c.mutation(cmd, http.MethodPost, res("machines", m.ID)+"/snapshots", body, m.Revision)
 	})
+	save.Flags().BoolVar(&clean, "clean", false, "Capture clean managed tasks for cloning")
+	save.Flags().BoolVar(&recovery, "recovery", false, "Capture managed tasks for recovery")
 	save.Flags().BoolVar(&staged, "staged", false, "Save without switching the current version")
 	save.Flags().Int64Var(&aliasRevision, "alias-revision", 0, "Expected alias revision")
-	save.Flags().StringVar(&captureMode, "capture-mode", "vm", "Capture mode (vm or managed_tasks)")
+	save.Flags().StringVar(&captureMode, "capture-mode", "", "Capture mode (defaults to vm on System or managed_tasks on OCI)")
 	save.Flags().StringVar(&purpose, "purpose", "clone", "Snapshot purpose (clone or recovery)")
 	save.Flags().BoolVar(&captureAutomations, "managed-automations", false, "Save managed Automations for paused restore")
+	save.MarkFlagsMutuallyExclusive("clean", "recovery", "capture-mode")
+	save.MarkFlagsMutuallyExclusive("recovery", "purpose")
 	versions := sub("versions NAME", "List a snapshot's fixed versions and current alias", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		return c.show(cmd, res("snapshot-names", args[0])+"/versions")
 	})

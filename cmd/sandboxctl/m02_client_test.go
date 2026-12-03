@@ -73,6 +73,10 @@ func TestM02DaemonSSHEventAndReconnect(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
+		case "/v1/templates":
+			fmt.Fprint(w, `{"items":[{"template_id":"system","spec":{"boot_mode":"system"}}]}`)
+		case "/v1/runtime-profiles":
+			fmt.Fprint(w, `{"items":[{"runtime_instance_id":"local","capabilities":{"boot.system":{"supported":true}}}]}`)
 		case "/v1/control":
 			fmt.Fprint(w, `{"control_epoch":"m02-test-epoch"}`)
 		case "/v1/operations/op_m02/wait":

@@ -11,17 +11,16 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
-const defaultWordmark = "Sandbox Platform"
-
 const (
-	welcomeFrames = 15
-	welcomeTick   = 40 * time.Millisecond
+	welcomeFrames = 5
+	welcomeTick   = 120 * time.Millisecond
 )
 
 func (c *client) brandDirectory() string {
@@ -36,7 +35,7 @@ func (c *client) brandDirectory() string {
 }
 
 func wordmark(directory string, width int) []string {
-	fallback := []string{defaultWordmark}
+	fallback := strings.Split(deepforkLogo, "\n")
 	if directory == "" {
 		return fallback
 	}
@@ -80,41 +79,94 @@ func reducedMotion(ctx context.Context) bool {
 	return strings.TrimSpace(string(value)) == "1"
 }
 
+const deepforkLogo = `     ⣀⣤⣶⣶⣤⣀
+ ⢀⣤⣶⣶⣤⣉⠛⠿⣿⣿⣿⣶⣤⡀
+ ⣦⣉⠛⠿⣿⣿⣿⣶⣤⣉⠛⠛⣉⣴
+ ⣿⣿⣿⣶⣤⣉⠛⠛⣉⣤⣶⣿⣿⣿
+ ⣿⣿⣿⣿⣿⣿⡇⢸⣿⣿⣿⣿⣿⣿
+ ⢿⣿⣿⣿⣿⣿⡇⢸⣿⣿⣿⣿⣿⡿
+  ⠉⠛⠿⣿⣿⡇⢸⣿⣿⠿⠛⠉
+      ⠉⠃⠘⠉
+    Deepfork`
+
 func (c *client) showWelcome(ctx context.Context, input, output *os.File, skip bool) error {
-	width, height, _ := term.GetSize(int(output.Fd()))
+	width, _, _ := term.GetSize(int(output.Fd()))
 	rows := wordmark(c.brandDirectory(), width)
-	fmt.Fprintln(output)
+	return renderBrand(ctx, rows, input, output, skip)
+}
+
+func (c *client) loginBanner(cmd *cobra.Command) {
+	if !c.jsonOutput {
+		_ = renderBrand(cmd.Context(), strings.Split(deepforkLogo, "\n"), nil, cmd.ErrOrStderr(), false)
+	}
+}
+
+func renderBrand(ctx context.Context, rows []string, input *os.File, out io.Writer, skip bool) error {
+	fmt.Fprintln(out)
+	static := func() error {
+		_, err := fmt.Fprintln(out, strings.Join(rows, "\n"))
+		return err
+	}
+	output, ok := out.(*os.File)
+	_, noColor := os.LookupEnv("NO_COLOR")
+	if skip || noColor || os.Getenv("TERM") == "dumb" || !ok || !term.IsTerminal(int(output.Fd())) {
+		return static()
+	}
+	width, height, err := term.GetSize(int(output.Fd()))
 	const hint = "Press any key to skip"
-	if skip || os.Getenv("TERM") == "dumb" || width <= len(hint) || height <= len(rows)+1 || reducedMotion(ctx) {
-		_, err := fmt.Fprintln(output, strings.Join(rows, "\n"))
-		return err
+	if err != nil || height <= len(rows)+1 || input != nil && width <= len(hint) || reducedMotion(ctx) {
+		return static()
 	}
-	fd := int(input.Fd())
-	old, err := term.MakeRaw(fd)
-	if err != nil {
-		_, err = fmt.Fprintln(output, strings.Join(rows, "\n"))
-		return err
+	for _, row := range rows {
+		if width <= utf8.RuneCountInString(row) {
+			return static()
+		}
 	}
-	defer term.Restore(fd, old)
-	fmt.Fprint(output, "\x1b[?25l")
-	defer fmt.Fprint(output, "\x1b[?25h")
-
-	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	for frame := 0; frame < welcomeFrames; frame++ {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	var poll []unix.PollFd
+	if input != nil {
+		fd := int(input.Fd())
+		old, err := term.MakeRaw(fd)
+		if err != nil {
+			return static()
 		}
-		if frame > 0 {
-			fmt.Fprintf(output, "\x1b[%dA", len(rows)+1)
+		defer term.Restore(fd, old)
+		poll = []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	}
+	lines := len(rows)
+	if input != nil {
+		lines++
+	}
+	for frame := 1; frame <= welcomeFrames; frame++ {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		for _, row := range rows {
-			fmt.Fprint(output, "\r", welcomeFrame(row, frame), "\x1b[K\r\n")
+		var screen strings.Builder
+		if frame > 1 {
+			fmt.Fprintf(&screen, "\x1b[%dA", lines)
 		}
-		fmt.Fprint(output, "\r", hint, "\x1b[K\r\n")
-
+		for i, row := range rows {
+			screen.WriteByte('\r')
+			if i < (frame*len(rows)+welcomeFrames-1)/welcomeFrames {
+				screen.WriteString(row)
+			}
+			screen.WriteString("\x1b[K\r\n")
+		}
+		if input != nil {
+			if frame < welcomeFrames {
+				screen.WriteString(hint + "\x1b[K\r\n")
+			} else {
+				screen.WriteString("\r\x1b[K")
+			}
+		}
+		if _, err := io.WriteString(out, screen.String()); err != nil {
+			return err
+		}
+		if frame == welcomeFrames {
+			break
+		}
 		n, err := unix.Poll(poll, int(welcomeTick/time.Millisecond))
 		if err != nil && !errors.Is(err, unix.EINTR) {
-			break
+			return err
 		}
 		if n > 0 {
 			if poll[0].Revents&unix.POLLIN != 0 {
@@ -123,55 +175,8 @@ func (c *client) showWelcome(ctx context.Context, input, output *os.File, skip b
 					return exitStatus(130)
 				}
 			}
-			break
+			frame = welcomeFrames - 1
 		}
 	}
-
-	fmt.Fprintf(output, "\x1b[%dA", len(rows)+1)
-	for _, row := range rows {
-		fmt.Fprint(output, "\r", row, "\x1b[K\r\n")
-	}
-	_, err = io.WriteString(output, "\r\x1b[K")
-	return err
-}
-
-func welcomeFrame(row string, frame int) string {
-	var rendered strings.Builder
-	cells := []rune(row)
-	width := len(cells) - 1
-	for x, cell := range cells {
-		// Resolve the center first, then move outward toward both edges.
-		distance := max(width-2*x, 2*x-width)
-		start := 10 * distance / max(1, width)
-		switch {
-		case cell == ' ' || frame >= start+3:
-			rendered.WriteRune(cell)
-		case frame >= start:
-			rendered.WriteRune('·')
-		default:
-			rendered.WriteByte(' ')
-		}
-	}
-	return rendered.String()
-}
-
-const deepforkLogo = `  ▐█▌      ▐█▌
-  ▐█▌      ▐█▌
-   ▀█▄    ▄█▀
-     ▀█▄▄█▀
-       ██
-       ██
-       ▀▀
-    Deepfork`
-
-func (c *client) loginBanner(cmd *cobra.Command) {
-	_, output, interactive := commandTerminal(cmd)
-	if !interactive || c.jsonOutput {
-		return
-	}
-	if os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" {
-		fmt.Fprintf(output, "\n\x1b[36m%s\x1b[0m\n\n", deepforkLogo)
-	} else {
-		fmt.Fprintf(output, "\n%s\n\n", deepforkLogo)
-	}
+	return nil
 }

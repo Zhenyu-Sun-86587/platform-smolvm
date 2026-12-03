@@ -48,6 +48,42 @@ verified_asset() {
     ' "$stage/$1.sha256" || fail "SHA-256 verification failed for $1"
 }
 
+cube_logo() {
+    cat <<'LOGO'
+     ⣀⣤⣶⣶⣤⣀
+ ⢀⣤⣶⣶⣤⣉⠛⠿⣿⣿⣿⣶⣤⡀
+ ⣦⣉⠛⠿⣿⣿⣿⣶⣤⣉⠛⠛⣉⣴
+ ⣿⣿⣿⣶⣤⣉⠛⠛⣉⣤⣶⣿⣿⣿
+ ⣿⣿⣿⣿⣿⣿⡇⢸⣿⣿⣿⣿⣿⣿
+ ⢿⣿⣿⣿⣿⣿⡇⢸⣿⣿⣿⣿⣿⡿
+  ⠉⠛⠿⣿⣿⡇⢸⣿⣿⠿⠛⠉
+      ⠉⠃⠘⠉
+    Deepfork
+LOGO
+}
+
+show_brand() {
+    printf '\n'
+    if [ -t 1 ] && [ -z "${NO_COLOR+x}" ] && [ "${TERM:-}" != dumb ]; then
+        # stdout inside command substitution is a pipe. Keep the terminal on fd 3.
+        { dimensions=$(stty size <&3 2>/dev/null) || dimensions=; } 3>&1
+        set -- $dimensions
+        if [ "${1:-0}" -gt 10 ] && [ "${2:-0}" -gt 15 ]; then
+            case ${SANDBOXCTL_REDUCE_MOTION:-} in
+                1|true|yes) ;;
+                *)
+                    for visible in 2 4 6 8; do
+                        cube_logo | awk -v n="$visible" '{print NR <= n ? $0 : ""}'
+                        sleep 0.12
+                        printf '\033[9A'
+                    done ;;
+            esac
+        fi
+    fi
+    cube_logo
+    printf '\n'
+}
+
 main() {
     repo=${DEEPFORK_REPO:-Zhenyu-Sun-86587/platform-smolvm}
     tag=${DEEPFORK_RELEASE_TAG:-latest}
@@ -143,20 +179,7 @@ main() {
     fi
     chmod 755 "$stage/$cli"
     "$stage/$cli" "$@" </dev/null > "$stage/choices"
-    if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]; then printf '\033[36m'; fi
-    cat <<'LOGO'
-
-  ▐█▌      ▐█▌
-  ▐█▌      ▐█▌
-   ▀█▄    ▄█▀
-     ▀█▄▄█▀
-       ██
-       ██
-       ▀▀
-    Deepfork
-LOGO
-    if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]; then printf '\033[0m'; fi
-    printf '\n'
+    show_brand
     "$bin_dir/sandboxctl" --version
     printf 'Installed %s\n' "$bin_dir/sandboxctl"
     if [ "$menu" = true ]; then

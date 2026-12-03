@@ -35,7 +35,7 @@ func TestShortcutRequests(t *testing.T) {
 		{"agents branch m_source a_original op_fork --request-id rq_branch", vm, "/v1/machines/m_source/agents", `{"source_session_id":"a_original","fork_operation_id":"op_fork","request_id":"rq_branch","expected_generation":7}`},
 	}
 	for _, flag := range []string{"", " --cold-boot", " --cold-start"} {
-		body := `{"name":"fresh","template_id":"tpl","boot_mode":"system","start":true,"resources":{"cpu_count":2,"memory_mib":2048}`
+		body := `{"name":"fresh","template_id":"tpl","runtime_instance_id":"deep","boot_mode":"system","start":true,"resources":{"cpu_count":2,"memory_mib":2048}`
 		if flag != "" {
 			body += `,"cold_start":true`
 		}
@@ -61,6 +61,8 @@ func TestShortcutRequests(t *testing.T) {
 					return
 				}
 				switch r.Method + " " + r.URL.Path {
+				case "GET /v1/runtime-profiles":
+					fmt.Fprint(w, `{"items":[{"runtime_instance_id":"deep","capabilities":{"boot.system":{"supported":true}}}]}`)
 				case "GET /v1/control":
 					fmt.Fprint(w, `{"control_epoch":"epoch"}`)
 				case "GET /v1/machines":
@@ -104,7 +106,7 @@ func TestShortcutRejectsInvalidInputBeforeMutation(t *testing.T) {
 		{"fork m_source x --count 20", "machines clone m_source"},
 		{"snap save m_source b --clean --recovery", "group"},
 		{"snap save m_source /", "snapshot name"},
-		{"machines create child", "required"},
+		{"machines create child --size unknown", "unknown --size"},
 		{"machines create child --from-snapshot b --template tpl", "group"},
 		{"machines create child --from-snapshot b --cold-boot", "group"},
 		{"machines create child --from-snapshot b --memory-mib 512", "group"},

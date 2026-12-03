@@ -171,7 +171,12 @@ bin="$test_home/.local/bin/sandboxctl"
 test "$("$bin" --version)" = "sandboxctl version $tag"
 grep -Fqx "Installed $bin" "$work/result"
 grep -Fxq "sandboxctl version $tag" "$work/result"
-grep -Fq 'Deepfork' "$work/result"
+test "$(grep -Fxc '    Deepfork' "$work/result")" = 1
+grep -Fxq '     ⣀⣤⣶⣶⣤⣀' "$work/result"
+if grep -Fq $'\033[' "$work/result"; then
+    echo 'Piped installer output contains terminal escapes.' >&2
+    exit 1
+fi
 grep -Fq 'Shell completions enabled' "$work/result"
 grep -Fq 'CLI skill installed' "$work/result"
 grep -Fq 'sandboxctl pair <pair-code>' "$work/result"
@@ -183,7 +188,30 @@ verify_shell "$bin"
 
 # Reinstall from local files with a custom directory. Preserve the shell setup.
 custom="$test_home/bin with space"
-"${linux[@]}" OFFLINE=1 sh -s -- --local-dir "$assets" --bin-dir "$custom" < "$installer"
+# Keep stdin piped as in curl | sh and give stdout a terminal to exercise the reveal.
+"${linux[@]}" OFFLINE=1 python3 - "$installer" "$assets" "$custom" <<'PY'
+import errno, fcntl, os, pty, struct, subprocess, sys, termios
+installer, assets, destination = sys.argv[1:]
+env = dict(os.environ, TERM="xterm", SANDBOXCTL_REDUCE_MOTION="0")
+env.pop("NO_COLOR", None)
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+with open(installer, "rb") as script:
+    child = subprocess.Popen(["sh", "-s", "--", "--local-dir", assets, "--bin-dir", destination],
+                             stdin=script, stdout=slave, env=env)
+os.close(slave)
+output = bytearray()
+try:
+    while chunk := os.read(master, 8192):
+        output.extend(chunk)
+except OSError as error:
+    if error.errno != errno.EIO:
+        raise
+finally:
+    os.close(master)
+assert child.wait() == 0
+assert output.count(b"\x1b[9A") == 4 and output.count(b"Deepfork") == 1, output
+PY
 test "$("$custom/sandboxctl" --version)" = "sandboxctl version $tag"
 test "$(grep -Fc '# sandboxctl client integration' "$test_home/.bashrc")" = 1
 verify_shell "$custom/sandboxctl"
