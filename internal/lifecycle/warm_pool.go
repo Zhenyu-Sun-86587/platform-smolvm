@@ -20,18 +20,23 @@ import (
 )
 
 type warmChild struct {
-	Target     rt.LaunchBinding     `json:"target"`
-	Fork       rt.ForkSubmission    `json:"fork"`
-	Ready      *rt.ForkChildWitness `json:"ready,omitempty"`
-	Backend    string               `json:"selected_memory_fork_backend,omitempty"`
-	Discard    bool                 `json:"discard,omitempty"`
-	Retirement *rt.ForkChildReceipt `json:"retirement,omitempty"`
+	NetworkPublished bool                 `json:"network_published,omitempty"`
+	Target           rt.LaunchBinding     `json:"target"`
+	Fork             rt.ForkSubmission    `json:"fork"`
+	Ready            *rt.ForkChildWitness `json:"ready,omitempty"`
+	Backend          string               `json:"selected_memory_fork_backend,omitempty"`
+	Discard          bool                 `json:"discard,omitempty"`
+	Retirement       *rt.ForkChildReceipt `json:"retirement,omitempty"`
 }
 
 var guestMachineID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // WarmPoolPrefix keeps the original profile hash stable across wire format changes.
 func WarmPoolPrefix(installation string, profile config.WarmPoolProfile, route rt.BundleRoute, image string) string {
+	return WarmPoolPrefixForNetwork(installation, profile, route, image, nil)
+}
+
+func WarmPoolPrefixForNetwork(installation string, profile config.WarmPoolProfile, route rt.BundleRoute, image string, network *rt.LaunchNetwork) string {
 	type legacyProfile struct {
 		TemplateID, RuntimeInstanceID string
 		CPUCount                      uint8
@@ -42,7 +47,8 @@ func WarmPoolPrefix(installation string, profile config.WarmPoolProfile, route r
 		Installation, Image string
 		Profile             legacyProfile
 		Route               rt.BundleRoute
-	}{installation, image, legacyProfile(profile), route})
+		Network             *rt.LaunchNetwork `json:",omitempty"`
+	}{installation, image, legacyProfile(profile), route, network})
 	digest := sha256.Sum256(append([]byte("keyless-golden-v1\x00"), key...))
 	return fmt.Sprintf("dfwarm-%x", digest[:12])
 }
@@ -142,6 +148,13 @@ func (e *Engine) setWarmPoolPause(ctx context.Context, templateID, runtimeInstan
 		if err != nil {
 			return err
 		}
+		var slots map[string]warmSlot
+		if pause {
+			slots, err = readWarmSlots(ctx, tx)
+			if err != nil {
+				return err
+			}
+		}
 		for _, target := range targets {
 			p := target.WarmPoolProfile
 			if !matchWarmPoolFilter(p, templateID, runtimeInstanceID) {
@@ -165,10 +178,13 @@ func (e *Engine) setWarmPoolPause(ctx context.Context, templateID, runtimeInstan
 			if err != nil {
 				return err
 			}
-			prefix := WarmPoolPrefix(installation, p, route, image)
-			if _, err := tx.ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation=?,ready_incarnation=''
-                WHERE (name=?2 OR name GLOB (?2||'-[1-9]*') OR name GLOB (?2||'-slot[1-7]*')) AND claimed_operation=''`, warmSlotDraining, prefix); err != nil {
-				return err
+			for _, slot := range slots {
+				if slot.claim == "" && slot.matchesProfile(installation, p, route, image) {
+					if _, err := tx.ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation=?,ready_incarnation=''
+						WHERE name=? AND claimed_operation=''`, warmSlotDraining, slot.name); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		return nil
@@ -205,10 +221,11 @@ func (e *Engine) warmGolden(ctx context.Context, slot warmSlot, profile config.W
 		if err != nil {
 			return err
 		}
-		return e.launchGolden(ctx, profile, template.ImageDigest, spec.RootGenerationID, b, launcher)
+		return e.launchGolden(ctx, profile, template.ImageDigest, spec.RootGenerationID, b, launcher, slot.network)
 	}
 	originalRoute, launch, err := slot.originalLaunch()
-	if err != nil || originalRoute != route {
+	if err != nil || originalRoute != route || (launch.Parameters.Network == nil) != (slot.network == nil) ||
+		slot.network != nil && *slot.network != *launch.Parameters.Network {
 		return registry.ErrStaleObservation
 	}
 	// A completed launch receipt survives its VMM. A vacant source at the
@@ -304,7 +321,7 @@ exec /usr/sbin/smolvm-identity-helper --prepare-warm`}, TimeoutSeconds: 80})
 	return id, nil
 }
 
-func (e *Engine) launchGolden(ctx context.Context, profile config.WarmPoolProfile, image, root string, b registry.Binding, launcher rt.NativeLauncher) error {
+func (e *Engine) launchGolden(ctx context.Context, profile config.WarmPoolProfile, image, root string, b registry.Binding, launcher rt.NativeLauncher, network *rt.LaunchNetwork) error {
 	name := b.RuntimeName
 	binding, err := launcher.DiscoverLaunchBinding(ctx, name)
 	if err != nil {
@@ -325,7 +342,7 @@ func (e *Engine) launchGolden(ctx context.Context, profile config.WarmPoolProfil
 	}
 	launch := rt.LaunchSubmission{
 		OperationID: id, Expected: binding, Kind: rt.Launch,
-		Parameters: rt.LaunchParameters{Name: name, BootProfile: rt.SystemBootProfile, Init: "/sbin/init",
+		Parameters: rt.LaunchParameters{Name: name, BootProfile: rt.SystemBootProfile, Init: "/sbin/init", Network: network,
 			CPUs: profile.CPUCount, MemoryMiB: profile.MemoryMiB, MemoryForkProfile: profile.MemoryForkProfile, Args: []string{},
 			Disks: []rt.LaunchDisk{{AttachmentID: name + "-root", DeviceID: "root", Role: "root", GenerationID: root}}},
 	}
@@ -372,19 +389,25 @@ func (e *Engine) reconcileWarmChild(ctx context.Context, slot warmSlot, b regist
 	if child.Ready != nil {
 		ref := child.Ready.Observation.Execution.ExecutionRef
 		inventory, err := launcher.NativeInventory(ctx, ref)
-		if err == nil && validRunningInventory(inventory, ref, b.RuntimeBundleID) {
-			if slot.ready == ref.IncarnationID {
+		if err == nil && !validRunningInventory(inventory, ref, b.RuntimeBundleID) {
+			err = registry.ErrStaleObservation
+		}
+		if err == nil {
+			err = checkWarmNetwork(ctx, adapter, inventory, slot.network)
+		}
+		if err == nil {
+			if slot.ready == ref.IncarnationID && child.NetworkPublished == (slot.network != nil) {
 				return nil
 			}
-			result, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET ready_incarnation=? WHERE name=? AND child_fork=? AND claimed_operation=''`, ref.IncarnationID, slot.name, slot.childJSON.String)
+			child.NetworkPublished = slot.network != nil
+			result, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET ready_incarnation=?,child_fork=?
+				WHERE name=? AND child_fork=? AND claimed_operation=''`, ref.IncarnationID, string(JSON(child)), slot.name, slot.childJSON.String)
 			return e.warmChildUpdated(profile, result, err, nil)
 		}
 		// Withdraw the exact witness atomically with the decision to clean up.
 		// A concurrent successful Create has already removed child_fork.
+		child.NetworkPublished = false
 		child.Discard = !errors.Is(err, rt.ErrUnavailable) && ctx.Err() == nil
-		if err == nil {
-			err = registry.ErrStaleObservation
-		}
 		result, writeErr := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET ready_incarnation='',child_fork=? WHERE name=? AND child_fork=? AND claimed_operation=''`, string(JSON(child)), slot.name, slot.childJSON.String)
 		return e.warmChildUpdated(profile, result, writeErr, fmt.Errorf("check warm child inventory: %w", err))
 	}
@@ -415,6 +438,10 @@ func (e *Engine) reconcileWarmChild(ctx context.Context, slot warmSlot, b regist
 	}
 	var ready string
 	if !child.Discard {
+		if err := checkWarmNetwork(ctx, adapter, proof.VerifiedInventory(), slot.network); err != nil {
+			return err
+		}
+		child.NetworkPublished = slot.network != nil
 		ready = proof.Execution.IncarnationID
 		child.Ready = &rt.ForkChildWitness{OperationID: target.OperationID, Observation: *proof}
 		child.Backend = receipt.Fork.SelectedMemoryForkBackend
@@ -500,7 +527,7 @@ func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op registry.Op
 	profile := config.WarmPoolProfile{TemplateID: request.TemplateID, RuntimeInstanceID: route.InstanceID,
 		CPUCount: request.Resources.CPUs, MemoryMiB: request.Resources.Memory, MemoryForkProfile: request.launchMemoryProfile()}
 	env := request.Environment
-	if request.BootMode != rt.BootSystem || request.ColdStart || !request.Start || request.Network != nil || request.LiveComputeGrowth ||
+	if request.BootMode != rt.BootSystem || request.ColdStart || !request.Start || !eligibleWarmNetwork(request.Network) || request.LiveComputeGrowth ||
 		env != nil && (len(env.Env) != 0 || len(env.Bindings) != 0) {
 		return registry.TransitionRequest{}, nil
 	}
@@ -534,7 +561,11 @@ func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op registry.Op
 	if err != nil {
 		return registry.TransitionRequest{}, err
 	}
-	base := WarmPoolPrefix(installation, profile, route, image)
+	base := WarmPoolPrefixForNetwork(installation, profile, route, image, request.Network)
+	var networkJSON any
+	if request.Network != nil {
+		networkJSON = string(JSON(request.Network))
+	}
 	for i := 0; i < count; i++ {
 		err = tx.QueryRowContext(ctx, `WITH ready AS MATERIALIZED (
 		SELECT name,child_fork FROM warm_pool_slots WHERE (name=?1 OR name GLOB (?1||'-[1-9]*'))
@@ -542,9 +573,15 @@ func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op registry.Op
 		AND json_extract(child_fork,'$.ready.observation.execution.incarnation_id')=ready_incarnation
 		AND (?3='' OR json_extract(child_fork,'$.ready.observation.execution.host_boot_id')=?3)
 		AND json_extract(launch_json,'$.parameters.disks[0].generation_id')=?2
+		AND ((?4 IS NULL AND json_extract(launch_json,'$.parameters.network') IS NULL) OR (
+			json_extract(child_fork,'$.network_published')=1
+			AND json_extract(launch_json,'$.parameters.network.network_id')=json_extract(?4,'$.network_id')
+			AND json_extract(launch_json,'$.parameters.network.mode')=json_extract(?4,'$.mode')
+			AND json_extract(launch_json,'$.parameters.network.route_domain_id')=json_extract(?4,'$.route_domain_id')
+			AND json_extract(launch_json,'$.parameters.network.cidr')=json_extract(?4,'$.cidr')))
 		ORDER BY name LIMIT 1
 	) UPDATE warm_pool_slots SET child_fork=NULL,ready_incarnation='',preparation_started_ms=unixepoch()*1000 WHERE name=(SELECT name FROM ready)
-		RETURNING (SELECT child_fork FROM ready)`, warmSlotBase(base, i), generation, hostBoot).Scan(&raw)
+		RETURNING (SELECT child_fork FROM ready)`, warmSlotBase(base, i), generation, hostBoot, networkJSON).Scan(&raw)
 		if !errors.Is(err, sql.ErrNoRows) {
 			break
 		}
@@ -564,6 +601,9 @@ func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op registry.Op
 	ref := inventory.Execution.ExecutionRef
 	x := runningForkObservation(warmBinding(route, name), ref, inventory, inventory.ForkEvidence())
 	x.Native.VerifiedLaunch = true
+	if request.Network != nil {
+		x.Native.NetworkIdentity = "published"
+	}
 	return registry.TransitionRequest{State: registry.Succeeded, Stage: warmCreateStage,
 		Observation: &x, Effect: registry.EffectApplied, PromoteBinding: true, WarmRuntimeName: name,
 		DesiredPower: "running", Result: JSON(map[string]any{

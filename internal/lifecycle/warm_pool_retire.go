@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"sandbox-platform/internal/config"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/runtime/workerclient"
@@ -28,13 +29,20 @@ const (
 )
 
 type warmSlot struct {
+	network                                            *rt.LaunchNetwork // desired network of an active profile
 	name, routeJSON, launchJSON, claim, ready, guestID string
 	childJSON                                          sql.NullString
 	expired                                            bool
 }
 
 func (e *Engine) warmSlots(ctx context.Context) (map[string]warmSlot, error) {
-	rows, err := e.DB.ReadDB().QueryContext(ctx, `SELECT name,route_json,launch_json,claimed_operation,guest_machine_id,
+	return readWarmSlots(ctx, e.DB.ReadDB())
+}
+
+func readWarmSlots(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}) (map[string]warmSlot, error) {
+	rows, err := db.QueryContext(ctx, `SELECT name,route_json,launch_json,claimed_operation,guest_machine_id,
 		CASE WHEN json_extract(child_fork,'$.ready.observation.execution.incarnation_id')=ready_incarnation THEN ready_incarnation ELSE '' END,
 		child_fork, COALESCE(preparation_started_ms BETWEEN 1 AND (unixepoch()-300)*1000,0) FROM warm_pool_slots`)
 	if err != nil {
@@ -51,6 +59,17 @@ func (e *Engine) warmSlots(ctx context.Context) (map[string]warmSlot, error) {
 		slots[slot.name] = slot
 	}
 	return slots, rows.Err()
+}
+
+// Match the profile using the topology recorded at launch. Its current default
+// may have changed or its node may be offline when the operator requests a drain.
+func (slot warmSlot) matchesProfile(installation string, profile config.WarmPoolProfile, route rt.BundleRoute, image string) bool {
+	var launch rt.LaunchSubmission
+	if json.Unmarshal([]byte(slot.launchJSON), &launch) != nil {
+		return false
+	}
+	prefix := WarmPoolPrefixForNetwork(installation, profile, route, image, launch.Parameters.Network)
+	return slot.name == prefix || strings.HasPrefix(slot.name, prefix+"-")
 }
 
 // A retired instance name is tombstoned by the Worker.
@@ -86,6 +105,7 @@ func (e *Engine) maintainWarmPool(ctx context.Context) error {
 	}
 	// Resolve every desired profile before retiring anything.
 	active := make(map[string]func(context.Context) error)
+	var failures error
 	profiles, _, err := e.WarmPoolTargets(ctx, e.DB.ReadDB())
 	if err != nil {
 		return err
@@ -107,11 +127,33 @@ func (e *Engine) maintainWarmPool(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		prefix := WarmPoolPrefix(ctl.InstallationID, profile, route, template.ImageDigest)
+		network, err := e.WarmPoolNetwork(ctx, e.DB.ReadDB(), route, profile.TemplateID)
+		if err != nil {
+			failures = errors.Join(failures, fmt.Errorf("resolve warm network on %s: %w", route.InstanceID, err))
+			for _, slot := range slots {
+				if slot.claim == "" && slot.matchesProfile(ctl.InstallationID, profile, route, template.ImageDigest) {
+					// Keep the private instance until the desired topology is known.
+					// Its old witness cannot stay claimable while checks are suspended.
+					active[slot.name] = func(call context.Context) error {
+						if slot.ready == "" {
+							return nil
+						}
+						_, err := e.DB.DB().ExecContext(call, `UPDATE warm_pool_slots SET ready_incarnation=''
+							WHERE name=? AND child_fork=? AND claimed_operation=''`, slot.name, slot.childJSON.String)
+						return err
+					}
+				}
+			}
+			continue
+		}
+		if !eligibleWarmNetwork(network) {
+			continue
+		}
+		prefix := WarmPoolPrefixForNetwork(ctl.InstallationID, profile, route, template.ImageDigest, network)
 		for i := 0; i < target.TargetReady; i++ {
 			name := warmGoldenSlotName(slots, warmSlotBase(prefix, i))
 			slot := slots[name]
-			slot.name = name
+			slot.name, slot.network = name, network
 			active[name] = func(call context.Context) error {
 				value, _ := e.warmPoolRetries.LoadOrStore(profile, &warmPoolRetry{})
 				retry := value.(*warmPoolRetry)
@@ -134,7 +176,6 @@ func (e *Engine) maintainWarmPool(ctx context.Context) error {
 			}
 		}
 	}
-	var failures error
 	run := func(timeout time.Duration, action func(context.Context) error) {
 		if len(e.warmPoolWake) > 0 {
 			return
@@ -173,7 +214,7 @@ func (slot warmSlot) originalLaunch() (rt.BundleRoute, rt.LaunchSubmission, erro
 	if !goldenSlotName.MatchString(slot.name) || !strings.HasPrefix(launch.OperationID, "warm_") ||
 		launch.Kind != rt.Launch || launch.RequestDigest != launchDigest(launch) ||
 		launch.Parameters.Name != slot.name || launch.Parameters.BootProfile != rt.SystemBootProfile ||
-		launch.Parameters.Network != nil || len(launch.Parameters.Disks) != 1 {
+		!eligibleWarmNetwork(launch.Parameters.Network) || len(launch.Parameters.Disks) != 1 {
 		return route, launch, registry.ErrStaleObservation
 	}
 	return route, launch, nil
