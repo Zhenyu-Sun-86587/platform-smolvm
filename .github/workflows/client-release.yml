@@ -68,8 +68,8 @@ jobs:
             output="$RUNNER_TEMP/menu-$arch"
             SANDBOX_MENU_ARCH="$arch" DEEPFORK_RELEASE_TAG="$TAG" packaging/macos/build.sh "$output"
             app="$output/Sandbox Menu.app"
-            lipo -verify_arch "$arch" "$app/Contents/MacOS/SandboxMenu"
-            lipo -verify_arch "$arch" "$app/Contents/Helpers/sandboxctl"
+            lipo "$app/Contents/MacOS/SandboxMenu" -verify_arch "$arch"
+            lipo "$app/Contents/Helpers/sandboxctl" -verify_arch "$arch"
             archive="Sandbox-Menu-macos-${arch/x86_64/amd64}.zip"
             ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/client-assets/$archive"
           done
