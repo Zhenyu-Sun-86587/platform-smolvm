@@ -1364,6 +1364,8 @@ td small {
   box-shadow: 0 18px 64px rgb(0 0 0 / 40%);
 }
 .console-detail {
+  --close-size: 32px;
+  --close-gutter: calc(var(--close-size) + 21px);
   z-index: 51;
   inset: 0 0 0 auto;
   width: 75vw;
@@ -1381,13 +1383,18 @@ td small {
 }
 .console-detail-controls {
   position: absolute;
-  top: 15px;
-  right: 18px;
-  opacity: 0;
+  top: 28px;
+  inset-inline-end: 28px;
+  display: flex;
+  align-items: center;
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid var(--border);
 }
-.console-detail:hover .console-detail-controls,
-.console-detail-controls:focus-within {
-  opacity: 1;
+.console-detail-controls button {
+  width: var(--close-size);
+}
+.console-detail-body > :not(article) {
+  margin-inline-end: var(--close-gutter);
 }
 .console-modal {
   inset: 50% auto auto 50%;
@@ -1682,20 +1689,25 @@ button.language-switch {
     flex-basis: 100%;
   }
   .console-detail {
+    --close-gutter: 0px;
+    display: flex;
+    flex-direction: column;
     width: 100%;
-    padding: 16px 16px max(16px, env(safe-area-inset-bottom));
+    padding: 0;
+    overflow: hidden;
     border-left: 0;
   }
   .console-detail-controls {
-    position: sticky;
-    z-index: 2;
-    top: -16px;
-    margin: -16px -16px 0;
-    height: calc(52px + env(safe-area-inset-top));
-    padding: calc(9px + env(safe-area-inset-top)) 10px 8px;
-    opacity: 1;
+    position: static;
+    justify-content: flex-end;
+    padding: calc(9px + env(safe-area-inset-top)) 16px 9px;
+    border: 0;
     border-bottom: 1px solid var(--border);
-    background: var(--background);
+  }
+  .console-detail-body {
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 16px 16px max(16px, env(safe-area-inset-bottom));
   }
   .console-overlay:not(.palette-overlay) {
     backdrop-filter: none;

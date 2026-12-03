@@ -309,7 +309,18 @@ func (s *screen) menuBody() {
 		items = []string{t("Auto-download and install 6.18.65 PMD CoW for one test boot", "自动下载并并行安装 6.18.65 PMD CoW 内核（单次试启动）"), t("Verify current boot", "验证当前启动"), t("Promote tested kernel", "将已验证内核设为默认"), t("Roll back to stock", "回退至原内核")}
 		hints = []string{"grub-reboot · " + t("persistent stock fallback", "保留原内核默认回退项"), "Kernel ABI · PMD · GRUB", t("Requires a verified running canary", "需要验证正在运行的试用内核"), t("Restore the verified stock boot entry", "恢复已验证的原内核启动项")}
 	}
-	s.box(title, tag, []string{s.bright(lead)})
+	rows := []string{s.bright(lead)}
+	if kernel && s.H.StockKernel() {
+		hint := t("Reboot into 6.18.65 first", "需先重启进入 6.18.65")
+		hints[1], hints[2] = hint, hint
+		if release := s.H.ArmedKernel; release != "" {
+			banner := fmt.Sprintf(t("%s is installed and armed for next boot. Run sudo reboot before verifying or promoting.", "已安装 %s 并设好下次试启动，请先执行 sudo reboot 重启进入新内核后再回来验证/设为默认。"), release)
+			for _, line := range wrap(banner, s.w-6) {
+				rows = append(rows, s.warn(line))
+			}
+		}
+	}
+	s.box(title, tag, rows)
 	s.rows = append(s.rows, "")
 	for i, item := range items {
 		if i == s.Cursor {
@@ -410,6 +421,18 @@ func (s *screen) progressBody() {
 				rows = append(rows, s.transferRows(p)...)
 			}
 			s.focus = len(rows) // Account for the card's top border.
+		}
+	}
+	if s.View == doneView && s.Err == nil {
+		if steps := kernelRebootSteps(o, s.Result, s.O.Lang); steps != nil {
+			var guidance []string
+			for _, step := range steps {
+				for _, line := range wrap(step, s.w-6) {
+					guidance = append(guidance, s.warn(line))
+				}
+			}
+			s.box(t("Next step · reboot", "下一步 · 手动重启"), "", guidance)
+			s.rows = append(s.rows, "")
 		}
 	}
 	s.box(t("Step progress", "执行进度"), s.actionName(o.Command), rows)

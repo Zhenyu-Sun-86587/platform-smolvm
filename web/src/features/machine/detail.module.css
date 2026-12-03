@@ -124,7 +124,7 @@
   .tabs a > span { display: none; }
 }
 
-.header { padding-block: 6px 14px; }
+.header { padding-block: 6px 14px; padding-inline-end: var(--close-gutter, 0px); }
 .host, .lineage { font: 10px/1.45 var(--mono); color: var(--detail-muted); }
 .host { padding: 2px 6px; border: 1px solid var(--detail-border); border-radius: 4px; }
 .machineMeta > .lineage::before { content: "|"; margin: 0 6px; }
@@ -151,6 +151,9 @@
 .linkSections h2 { margin-bottom: 7px; }
 .linkSections a, .linkSections span { display: inline-block; font: 11px var(--mono); margin-right: 8px; color: var(--detail-muted); }
 @container (max-width: 760px) {
+  .header { grid-template-columns: minmax(0, 1fr); padding-inline-end: 0; }
+  .headline { padding-inline-end: var(--close-gutter, 0px); }
+  .header > [data-surface="detail"] { grid-area: 3 / 1; }
   .tabs { display: grid; grid-template-columns: repeat(10,minmax(0,1fr)) auto; gap: 0; }
   .tabs a > svg { display: block; }
   .tabs a > span { display: none; }

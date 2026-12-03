@@ -152,11 +152,18 @@ func (e *engine) pairBind() (err error) {
 	return e.login("--wait-worker", receipt.Worker)
 }
 
-const kernelRelease = "6.18.65-smolvm-cow-pmd-ksm"
-const kernelAsset = "linux-image-" + kernelRelease + "-amd64.deb"
+// KernelRelease is the default image selected by the one-shot installer.
+const KernelRelease = "6.18.65-smolvm-cow-pmd-ksm"
+const kernelAsset = "linux-image-" + KernelRelease + "-amd64.deb"
 
 func (e *engine) kernel() error {
 	o := e.o
+	if e.h.StockKernel() && (o.Verify || o.Promote && o.Apply) {
+		if release := e.h.ArmedKernel; release != "" {
+			return fmt.Errorf(T(o.Lang, "Run sudo reboot to boot %s, then verify or promote it.", "请先执行 sudo reboot 进入 %s，再运行验证或设为默认。"), release)
+		}
+		return errors.New(T(o.Lang, "Set up the one-shot test boot first, then run sudo reboot before verifying or promoting.", "请先设好单次试启动，再执行 sudo reboot 进入新内核后验证或设为默认。"))
+	}
 	if o.Apply && !o.Verify && !o.Rollback && !o.Promote && o.Deb == "" {
 		return e.installKernel("/boot")
 	}
@@ -165,7 +172,7 @@ func (e *engine) kernel() error {
 
 // The script also serves standalone users, so it owns local package discovery.
 func (e *engine) installKernel(boot string) error {
-	image, err := os.Stat(filepath.Join(boot, "vmlinuz-"+kernelRelease))
+	image, err := os.Stat(filepath.Join(boot, "vmlinuz-"+KernelRelease))
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}

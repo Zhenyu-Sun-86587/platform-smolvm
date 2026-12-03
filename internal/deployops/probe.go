@@ -32,7 +32,7 @@ type Host struct {
 	CPUs                                                                       int
 	RAM, FreeRAM, Disk, FreeDisk                                               uint64 // MiB for memory, GiB for storage
 	KVM, Cgroup, Systemd                                                       bool
-	Role, Pending, Origin, Version, SHA, MemoryHigh, Slice                     string
+	Role, Pending, Origin, Version, SHA, MemoryHigh, Slice, ArmedKernel        string
 	Services                                                                   []Service
 }
 
@@ -67,6 +67,50 @@ func KernelMode(abi, features string) string {
 	return "CoW v1"
 }
 func (h Host) Mode() string { return KernelMode(h.ABI, h.Features) }
+func (h Host) StockKernel() bool {
+	return h.Kernel != "" && !strings.Contains(h.Kernel, "smolvm-cow") && h.Mode() == "Stock"
+}
+
+// The wizard arms a version-specific, non-recovery entry in the advanced submenu.
+func armedKernel(ctx context.Context, boot string) string {
+	path := filepath.Join(boot, "grub/grubenv")
+	if !exists(path) {
+		return ""
+	}
+	parent, child, ok := strings.Cut(nextBootEntry(ctx, path), ">")
+	device, advanced := strings.CutPrefix(parent, "gnulinux-advanced-")
+	if !ok || !advanced || device == "" {
+		return ""
+	}
+	for _, release := range []string{KernelRelease, "6.18.65-smolvm-cow-canary"} {
+		if child == "gnulinux-"+release+"-advanced-"+device {
+			image, err := os.Stat(filepath.Join(boot, "vmlinuz-"+release))
+			if err == nil && image.Mode().IsRegular() && image.Size() > 0 {
+				return release
+			}
+		}
+	}
+	return ""
+}
+
+func nextBootEntry(ctx context.Context, path string) string {
+	if tool, err := exec.LookPath("grub-editenv"); err == nil {
+		ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		defer cancel()
+		list, err := exec.CommandContext(ctx, tool, path, "list").Output()
+		if err != nil {
+			return ""
+		}
+		return words(string(list))["next_entry"]
+	}
+	// Without the GRUB tools, inspect the standard on-disk environment block.
+	env := read(path)
+	if strings.HasPrefix(env, "# GRUB Environment Block\n") {
+		return words(env)["next_entry"]
+	}
+	return ""
+}
+
 func (h Host) Recommend() string {
 	if h.KVM && h.Cgroup && h.FreeRAM >= minRAMMiB && h.FreeDisk >= minDiskGiB {
 		return All
@@ -165,6 +209,7 @@ func inspectServices(ctx context.Context, h *Host) {
 
 func Probe(ctx context.Context, o Options) Host {
 	h := Host{CPUs: runtime.NumCPU(), Kernel: read("/proc/sys/kernel/osrelease"), ABI: read("/sys/kernel/smolvm_cow/abi"), Features: read("/sys/kernel/smolvm_cow/features"), THP: read("/sys/kernel/mm/transparent_hugepage/enabled"), KSM: read("/sys/kernel/mm/ksm/run"), Systemd: exists("/run/systemd/system")}
+	h.ArmedKernel = armedKernel(ctx, "/boot")
 	h.Name, _ = os.Hostname()
 	h.IP, h.Route = primaryIP()
 	for _, line := range strings.Split(read("/proc/cpuinfo"), "\n") {

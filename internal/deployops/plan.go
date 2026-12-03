@@ -110,7 +110,7 @@ func BuildPlan(o Options, h Host) (Plan, error) {
 		} else {
 			detail += "\n" + kernelAsset + "\n" + o.Repo + " @ " + o.Tag + " · SHA-256"
 		}
-		add("Kernel acceleration · 6.18.65", "内核加速 · 6.18.65", detail, "Check --stock-release, --deb and console access. Reboot manually.", (*engine).kernel)
+		add("Kernel acceleration · 6.18.65", "内核加速 · 6.18.65", detail, t("Check --stock-release, --deb and console access.", "请检查 --stock-release、--deb 及控制台访问权限。"), (*engine).kernel)
 	case role == "uninstall":
 		detail := "deepfork-*.service · smolvmdeep.slice · " + o.Install + "\n" + t("Keep", "保留") + " " + o.Data + " · " + o.Etc
 		if o.Purge {

@@ -230,3 +230,41 @@ func TestPlainProgressMilestones(t *testing.T) {
 		t.Fatal(out.String())
 	}
 }
+
+func TestKernelRebootGuidance(t *testing.T) {
+	for _, lang := range []string{"en", "zh"} {
+		o := deployops.Defaults()
+		o.Command, o.Lang = "kernel", lang
+		h := deployops.Host{Kernel: "6.8.0-151-generic", ArmedKernel: deployops.KernelRelease}
+		m := New(o, h)
+		menu := m.Render(100, 32, Palette{})
+		hint := m.t("Reboot into 6.18.65 first", "需先重启进入 6.18.65")
+		if strings.Count(menu, hint) != 2 || !strings.Contains(menu, "sudo reboot") {
+			t.Fatal(menu)
+		}
+		for _, host := range []deployops.Host{{Kernel: h.Kernel}, {Kernel: deployops.KernelRelease, ArmedKernel: h.ArmedKernel}} {
+			if frame := New(o, host).Render(100, 32, Palette{}); strings.Contains(frame, "sudo reboot") {
+				t.Fatal(frame)
+			}
+		}
+		m.Key("enter")
+		m.Key("enter")
+		m.Key("enter")
+		m.View = doneView
+		m.Result = deployops.Result{Host: h, Output: strings.Repeat("installation log\n", 100)}
+		for _, size := range [][2]int{{80, 24}, {44, 16}} {
+			frame := m.Render(size[0], size[1], Palette{})
+			if !strings.Contains(frame, "sudo reboot") || !strings.Contains(frame, deployops.KernelRelease) {
+				t.Fatal(frame)
+			}
+		}
+		for _, other := range []deployops.Options{
+			{Command: "kernel", Dry: true}, {Command: "kernel", Verify: true},
+			{Command: "kernel", Apply: true, Promote: true}, {Command: "kernel", Apply: true, Rollback: true},
+		} {
+			if steps := kernelRebootSteps(other, m.Result, lang); steps != nil {
+				t.Fatal(other, steps)
+			}
+		}
+	}
+}

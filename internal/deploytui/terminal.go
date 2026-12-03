@@ -302,6 +302,9 @@ func Plain(ctx context.Context, w io.Writer, o deployops.Options, h deployops.Ho
 	} else {
 		fmt.Fprintln(w, t("Operation complete.", "执行完成。"))
 	}
+	for _, step := range kernelRebootSteps(o, r, o.Lang) {
+		fmt.Fprintln(w, step)
+	}
 	if deployops.IsRole(o.Command) {
 		if deployops.HasConsole(o.Command) {
 			fmt.Fprintf(w, "Web console  %s\n%s  %s\n", p.Options.Origin, t("Administrator", "管理员账号"), o.User)
@@ -315,4 +318,24 @@ func Plain(ctx context.Context, w io.Writer, o deployops.Options, h deployops.Ho
 		}
 	}
 	return nil
+}
+
+// kernelRebootSteps is shown only after a successful one-shot install.
+func kernelRebootSteps(o deployops.Options, r deployops.Result, lang string) []string {
+	if o.Command != "kernel" || !o.Apply || o.Dry || o.Rollback || o.Verify || o.Promote {
+		return nil
+	}
+	release := r.Host.ArmedKernel
+	if release == "" {
+		release = deployops.KernelRelease
+		if o.Deb != "" {
+			// An explicit package may contain the legacy canary.
+			release = deployops.T(lang, "The selected kernel", "所选")
+		}
+	}
+	return []string{
+		fmt.Sprintf(deployops.T(lang, "%s is installed and armed for the next boot. Run:", "%s 内核已安装并设好单次试启动。请立即手动执行："), release),
+		"sudo reboot",
+		deployops.T(lang, "After rebooting, run sudo deepfork-deploy kernel to verify and promote it (another reboot automatically falls back to your stock kernel).", "重启重新登录后，再运行 sudo deepfork-deploy kernel 选择「验证当前启动」并「设为默认内核」（若试启动失败，再次重启将自动回退原内核）。"),
+	}
 }

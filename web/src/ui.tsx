@@ -151,7 +151,7 @@ export function DetailDrawer({ open, onOpenChange, title, children, className }:
         <div className="console-detail-controls">
           <Dialog.Close asChild><IconButton aria-label={t("Close machine details")}><X size={18} /></IconButton></Dialog.Close>
         </div>
-        {children}
+        <div className="console-detail-body">{children}</div>
       </Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>

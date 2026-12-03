@@ -141,3 +141,51 @@ func TestUpgradeOnlyRefreshesMatchingRuntimePins(t *testing.T) {
 		t.Fatal("mismatching operator pins")
 	}
 }
+
+func TestArmedKernel(t *testing.T) {
+	boot := t.TempDir()
+	if err := os.Mkdir(filepath.Join(boot, "grub"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	write := func(path, value string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(value), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe := func(want string) {
+		t.Helper()
+		if got := armedKernel(context.Background(), boot); got != want {
+			t.Fatalf("armed kernel %q, want %q", got, want)
+		}
+	}
+	env := filepath.Join(boot, "grub/grubenv")
+	entry := "gnulinux-advanced-1234>gnulinux-" + KernelRelease + "-advanced-1234"
+	block := "# GRUB Environment Block\n"
+	write(env, block+"next_entry="+entry+"\n#####")
+	probe("") // GRUB entry without an installed image
+	write(filepath.Join(boot, "vmlinuz-"+KernelRelease), "kernel")
+	probe(KernelRelease)
+	for _, setting := range []string{"next_entry=", "saved_entry=" + entry,
+		"next_entry=" + strings.Replace(entry, KernelRelease, "6.8-stock", 1),
+		"next_entry=" + strings.Replace(entry, KernelRelease, KernelRelease+"-debug", 1)} {
+		write(env, block+setting+"\n#####")
+		probe("")
+	}
+	write(filepath.Join(os.Getenv("PATH"), "grub-editenv"), "#!/bin/sh\n[ \"$1\" = '"+env+"' ] && [ \"$2\" = list ] && echo 'next_entry="+entry+"'\n")
+	probe(KernelRelease)
+}
+
+func TestPrematureKernelActions(t *testing.T) {
+	for _, lang := range []string{"zh", "en"} {
+		for _, o := range []Options{{Verify: true}, {Promote: true, Apply: true}} {
+			o.Lang = lang
+			e := engine{o: o, h: Host{Kernel: "6.8.0-151-generic", ArmedKernel: KernelRelease}}
+			want := T(lang, "Run sudo reboot to boot ", "请先执行 sudo reboot 进入 ") + KernelRelease
+			if err := e.kernel(); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("%+v: %v", o, err)
+			}
+		}
+	}
+}
