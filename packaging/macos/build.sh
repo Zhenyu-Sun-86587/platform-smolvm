@@ -33,26 +33,39 @@ xcrun swiftc -swift-version 5 -strict-concurrency=complete -warnings-as-errors -
 "$build_dir/generate-icon" "$build_dir/AppIcon.iconset"
 /usr/bin/iconutil -c icns "$build_dir/AppIcon.iconset" -o "$contents/Resources/AppIcon.icns"
 
-arch=${SANDBOX_MENU_ARCH:-$(uname -m)}
-case "$arch" in
-    arm64) go_arch=arm64 ;;
-    x86_64) go_arch=amd64 ;;
-    *) echo "Unsupported Mac architecture $arch" >&2; exit 1 ;;
+case ${SANDBOX_MENU_ARCH:-universal} in
+    universal) architectures=(arm64 x86_64) ;;
+    arm64|x86_64) architectures=("$SANDBOX_MENU_ARCH") ;;
+    *) echo "Unsupported Mac architecture $SANDBOX_MENU_ARCH" >&2; exit 1 ;;
 esac
 
-(
-    cd "$repository"
-    ldflags=""
-    if [[ -n ${DEEPFORK_RELEASE_TAG:-} ]]; then
-        ldflags="-s -w -X sandbox-platform/internal/buildinfo.Version=$DEEPFORK_RELEASE_TAG"
-    fi
-    CGO_ENABLED=0 GOOS=darwin GOARCH="$go_arch" go build -mod=readonly -buildvcs=false -trimpath \
-        -ldflags="$ldflags" -o "$contents/Helpers/sandboxctl" ./cmd/sandboxctl
-)
-xcrun swiftc -swift-version 5 -strict-concurrency=complete -warnings-as-errors -O -target "$arch-apple-macos13.0" \
-    "$source_dir/CLI.swift" "$source_dir/Terminal.swift" "$source_dir/Popover.swift" \
-    "$source_dir/LoginItem.swift" "$source_dir/Settings.swift" "$source_dir/main.swift" -framework ServiceManagement \
-    -o "$contents/MacOS/SandboxMenu"
+ldflags=""
+if [[ -n ${DEEPFORK_RELEASE_TAG:-} ]]; then
+    ldflags="-s -w -X sandbox-platform/internal/buildinfo.Version=$DEEPFORK_RELEASE_TAG"
+fi
+cli_binaries=()
+menu_binaries=()
+for arch in "${architectures[@]}"; do
+    go_arch=$arch
+    if [[ $arch == x86_64 ]]; then go_arch=amd64; fi
+    cli_binaries+=("$build_dir/sandboxctl-$arch")
+    menu_binaries+=("$build_dir/SandboxMenu-$arch")
+    (
+        cd "$repository"
+        CGO_ENABLED=0 GOOS=darwin GOARCH="$go_arch" go build -mod=readonly -buildvcs=false -trimpath \
+            -ldflags="$ldflags" -o "$build_dir/sandboxctl-$arch" ./cmd/sandboxctl
+    )
+    xcrun swiftc -swift-version 5 -strict-concurrency=complete -warnings-as-errors -O -target "$arch-apple-macosx13.0" \
+        "$source_dir"/*.swift -framework SwiftUI -framework AppKit -framework ServiceManagement \
+        -o "$build_dir/SandboxMenu-$arch"
+done
+if [[ ${#architectures[@]} -eq 1 ]]; then
+    mv "${cli_binaries[0]}" "$contents/Helpers/sandboxctl"
+    mv "${menu_binaries[0]}" "$contents/MacOS/SandboxMenu"
+else
+    xcrun lipo -create "${cli_binaries[@]}" -output "$contents/Helpers/sandboxctl"
+    xcrun lipo -create "${menu_binaries[@]}" -output "$contents/MacOS/SandboxMenu"
+fi
 /usr/bin/plutil -lint "$contents/Info.plist" "$source_dir/SandboxMenu.entitlements"
 
 identity=${SANDBOX_MENU_SIGN_IDENTITY:--}

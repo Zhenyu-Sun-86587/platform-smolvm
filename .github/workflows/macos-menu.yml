@@ -27,6 +27,8 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: go.sum
       - name: Compile and verify the ad hoc signed app
+        env:
+          SANDBOX_MENU_ARCH: arm64
         run: packaging/macos/build.sh "$RUNNER_TEMP/sandbox-menu-build"
       - name: Archive the development bundle
         run: |
