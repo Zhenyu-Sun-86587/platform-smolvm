@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag (e.g. v2026.12.03-boxd-tui-r3)
+        description: Existing release tag (e.g. v2026.12.03-boxd-tui-r4)
         required: true
         type: string
       upload:
