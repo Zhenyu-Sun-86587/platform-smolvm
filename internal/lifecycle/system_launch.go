@@ -33,6 +33,35 @@ func (e *Engine) SystemLaunchCapabilities(ctx context.Context, route rt.BundleRo
 	return rt.SystemLaunchProfiles{Boot: capability, Growth: unknown, KernelCow: unknown}, nil
 }
 
+// LocalSystemNetwork resolves operator and desktop defaults against the runtime's private topology.
+func (e *Engine) LocalSystemNetwork(runtimeID string, selection *rt.LaunchNetwork, defaultID, defaultMode string, desktop bool) (*rt.LaunchNetwork, error) {
+	for _, route := range e.Config.Runtime.Custom {
+		if route.InstanceID != runtimeID {
+			continue
+		}
+		if defaultID != "" {
+			route.DefaultNetworkID = defaultID
+		} else if desktop && route.DefaultNetworkID == "" && len(route.PrivateNetworks) == 1 {
+			route.DefaultNetworkID = route.PrivateNetworks[0].ID
+		}
+		if defaultMode != "" && (selection != nil || route.DefaultNetworkID != "") {
+			resolved := rt.LaunchNetwork{Mode: defaultMode}
+			if selection != nil {
+				resolved.NetworkID = selection.NetworkID
+				if selection.Mode != "" {
+					resolved.Mode = selection.Mode
+				}
+			}
+			selection = &resolved
+		}
+		return route.ResolvePrivateNetwork(selection)
+	}
+	if selection != nil {
+		return nil, registry.ErrInvalid
+	}
+	return nil, nil
+}
+
 func (request Create) launchMemoryProfile() string {
 	if request.MemoryForkProfile == "native" {
 		return ""

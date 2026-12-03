@@ -40,7 +40,7 @@ func (a *Adapter) PlacementProfile(ctx context.Context) (placement.RuntimeProfil
 	}
 	slices.Sort(p.Capabilities)
 	for _, network := range a.route.PrivateNetworks {
-		p.Networks = append(p.Networks, placement.Network{ID: network.ID, CIDR: network.CIDR})
+		p.Networks = append(p.Networks, placement.Network{ID: network.ID, CIDR: network.CIDR, RouteDomainID: network.RouteDomainID})
 	}
 	p.DefaultNetwork = a.route.DefaultNetworkID
 	var health rt.Health

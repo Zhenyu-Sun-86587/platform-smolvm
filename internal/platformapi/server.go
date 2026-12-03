@@ -674,6 +674,7 @@ func (s *Server) machineRoutes() {
 		}
 		req := registry.AcceptRequest{Kind: "create", Name: v.Name, TemplateID: v.TemplateID, Heavy: true, RuntimeInstanceID: v.RuntimeInstanceID}
 		if boot.BootMode == rt.BootSystem {
+			req.UseRuntimeDefaultNetwork = true
 			if err = s.prepareSystemCreate(r.Context(), &v, &req, tpl, boot); err != nil {
 				return err
 			}

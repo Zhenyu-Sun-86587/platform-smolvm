@@ -11,6 +11,7 @@ import (
 
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/lifecycle"
+	rt "sandbox-platform/internal/runtime"
 )
 
 type warmPoolStatus struct {
@@ -135,7 +136,13 @@ func (s *Server) listWarmPool(ctx context.Context) ([]warmPoolStatus, int64, err
 			items = append(items, entry)
 			continue
 		}
-		prefix := lifecycle.WarmPoolPrefix(installation, profile, route, tpl.ImageDigest)
+		network, err := s.WarmPoolNetwork(ctx, s.DB.ReadDB(), route, profile.TemplateID)
+		if err != nil || network != nil && network.Mode != rt.NativeNetwork {
+			entry.Status = "unavailable"
+			items = append(items, entry)
+			continue
+		}
+		prefix := lifecycle.WarmPoolPrefixForNetwork(installation, profile, route, tpl.ImageDigest, network)
 		rows, qerr := s.DB.ReadDB().QueryContext(ctx, `SELECT ready_incarnation, claimed_operation, COALESCE(ready_proof,'')
 			FROM warm_pool_slots WHERE name=?1 OR name GLOB (?1||'-[1-9]*') OR name GLOB (?1||'-slot[1-7]*')`, prefix)
 		if qerr != nil {

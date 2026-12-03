@@ -303,10 +303,11 @@ type AcceptRequest struct {
 	ResolveMachine func(context.Context, *sql.Tx, string) (string, error)
 	// Placement describes stable caller intent. ResolvePlacement derives any
 	// requirements that depend on the accepted defaults in this transaction.
-	Placement        *placement.Request
-	ResolvePlacement func(context.Context, *sql.Tx, json.RawMessage) (*placement.Request, error)
-	PreferKernelCow  bool // Eligible System Create with omitted RAM profile (local support preflighted).
-	ClaimWarm        func(context.Context, *sql.Tx, Operation, rt.BundleRoute, string) (TransitionRequest, error)
+	Placement                *placement.Request
+	ResolvePlacement         func(context.Context, *sql.Tx, json.RawMessage) (*placement.Request, error)
+	UseRuntimeDefaultNetwork bool // Management Create can select the placed runtime's default.
+	PreferKernelCow          bool // Eligible System Create with omitted RAM profile (local support preflighted).
+	ClaimWarm                func(context.Context, *sql.Tx, Operation, rt.BundleRoute, string) (TransitionRequest, error)
 }
 
 type SnapshotRestore struct {

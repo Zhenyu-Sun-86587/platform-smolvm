@@ -269,7 +269,26 @@ func (r placementRank) betterThan(other placementRank) bool {
 
 type placementSelection struct {
 	rt.BundleRoute
-	capabilities []string
+	profile *placement.RuntimeProfile
+}
+
+// Admission has the selected node's fresh profile. Resolve its topology here
+// so a warm claim never needs a Worker round trip under the writer transaction.
+func (p placementSelection) warmNetwork(request json.RawMessage, useDefault bool) (*rt.LaunchNetwork, bool, error) {
+	if p.profile == nil {
+		return nil, true, nil // Local Create already resolved its network.
+	}
+	var spec struct {
+		Network *rt.LaunchNetwork `json:"network"`
+	}
+	if err := json.Unmarshal(request, &spec); err != nil {
+		return nil, false, err
+	}
+	if spec.Network == nil && p.profile.DefaultNetwork != "" && !useDefault {
+		return nil, false, nil
+	}
+	network, ok := p.profile.LaunchNetwork(spec.Network)
+	return network, ok, nil
 }
 
 func selectPlacement(ctx context.Context, tx *sql.Tx, controlEpoch, kind string, req placement.Request, now time.Time, tryWarm func(placementSelection, string) (bool, error)) (placementSelection, error) {
@@ -312,8 +331,8 @@ func selectPlacement(ctx context.Context, tx *sql.Tx, controlEpoch, kind string,
 		var readAvailable bool
 		for _, candidate := range worker.routes {
 			profile, reason := candidateRejection(req, candidate, sample)
-			selection := placementSelection{candidate.route, profile.Capabilities}
-			if reason == "" && profile.DefaultNetwork == "" && tryWarm != nil {
+			selection := placementSelection{candidate.route, &profile}
+			if reason == "" && tryWarm != nil {
 				if hit, err := tryWarm(selection, sample.Session.HostBootID); hit || err != nil {
 					return selection, err
 				}

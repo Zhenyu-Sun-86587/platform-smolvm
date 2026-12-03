@@ -14,9 +14,18 @@ import (
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/runtime/customsmolvm"
+	"sandbox-platform/internal/templates"
 )
 
 func TestWarmPoolEndpoint(t *testing.T) {
+	t.Run("networkless", func(t *testing.T) { testWarmPoolEndpoint(t, nil) })
+	t.Run("native default", func(t *testing.T) {
+		testWarmPoolEndpoint(t, &rt.LaunchNetwork{NetworkID: "pool", RouteDomainID: "egress", CIDR: "10.0.1.0/24", Mode: rt.NativeNetwork})
+	})
+}
+
+func testWarmPoolEndpoint(t *testing.T, network *rt.LaunchNetwork) {
 	ctx := context.Background()
 	s, db, owner, token := newTestAPIServer(t)
 
@@ -63,9 +72,13 @@ func TestWarmPoolEndpoint(t *testing.T) {
 	if err := db.ReadDB().QueryRowContext(ctx, `SELECT installation_id FROM meta WHERE id=1`).Scan(&installation); err != nil {
 		t.Fatal(err)
 	}
-	slot := lifecycle.WarmPoolPrefix(installation, profile, route, tpl.ImageDigest)
+	if network != nil {
+		s.Config.Runtime.Custom = []customsmolvm.Route{{InstanceID: route.InstanceID, DefaultNetworkID: network.NetworkID,
+			PrivateNetworks: []customsmolvm.PrivateNetwork{{ID: network.NetworkID, RouteDomainID: network.RouteDomainID, CIDR: network.CIDR}}}}
+	}
+	slot := lifecycle.WarmPoolPrefixForNetwork(installation, profile, route, tpl.ImageDigest, network)
 	if _, err := db.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json,ready_incarnation,claimed_operation,ready_proof)
-		VALUES(?,?,?,?,?,?)`, slot, string(lifecycle.JSON(route)), "{}", "inc-ready-1", "", `{"preparation_ms":1450}`); err != nil {
+		VALUES(?,?,?,?,?,?)`, slot, string(lifecycle.JSON(route)), string(lifecycle.JSON(rt.LaunchSubmission{Parameters: rt.LaunchParameters{Network: network}})), "inc-ready-1", "", `{"preparation_ms":1450}`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -268,4 +281,64 @@ func TestArchiveTemplatePreservesLineageAndRejectsNewCreates(t *testing.T) {
 	}
 	f.request("POST", "/v1/machines", `{"name":"new","template_id":"retire"}`, "create", token, 0, 404, nil)
 	f.request("DELETE", "/v1/templates/absent", "{}", "absent", token, 0, 404, nil)
+}
+
+func TestWarmPoolAndCreateResolveSameSystemNetwork(t *testing.T) {
+	s, db, _, _ := newTestAPIServer(t)
+	ctx := t.Context()
+	first := customsmolvm.PrivateNetwork{ID: "first", RouteDomainID: "egress-1", CIDR: "10.1.0.0/24"}
+	second := customsmolvm.PrivateNetwork{ID: "second", RouteDomainID: "egress-2", CIDR: "10.2.0.0/24"}
+	route := rt.BundleRoute{InstanceID: "serve", BundleID: "bundle"}
+	for _, tc := range []struct {
+		name, routeDefault, operatorID, mode, desktop string
+		networks                                      []customsmolvm.PrivateNetwork
+		want                                          *customsmolvm.PrivateNetwork
+	}{
+		{name: "networkless", networks: []customsmolvm.PrivateNetwork{first}},
+		{name: "route default", routeDefault: first.ID, networks: []customsmolvm.PrivateNetwork{first}, want: &first},
+		{name: "settings override", routeDefault: first.ID, operatorID: second.ID, networks: []customsmolvm.PrivateNetwork{first, second}, want: &second},
+		{name: "fixed mode", routeDefault: first.ID, mode: rt.FixedInternalNetwork, networks: []customsmolvm.PrivateNetwork{first}, want: &first},
+		{name: "desktop sole network", desktop: templates.DesktopComputerUse, networks: []customsmolvm.PrivateNetwork{second}, want: &second},
+		{name: "desktop multiple networks", desktop: templates.DesktopSoftwareVNC, networks: []customsmolvm.PrivateNetwork{first, second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			boot := templates.Spec{BootMode: rt.BootSystem, DesktopProfile: tc.desktop}
+			id := strings.ReplaceAll(tc.name, " ", "-")
+			if err := db.EnsureTemplate(ctx, registry.Template{ID: id, Name: id, Version: 1, ImageDigest: "image", Spec: lifecycle.JSON(boot)}); err != nil {
+				t.Fatal(err)
+			}
+			s.Config.Runtime.Custom = []customsmolvm.Route{{InstanceID: route.InstanceID, DefaultNetworkID: tc.routeDefault, PrivateNetworks: tc.networks}}
+			tx, err := db.DB().BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.ExecContext(ctx, `UPDATE meta SET settings_json=json_object('default_network_id',?,'default_network_mode',?)`, tc.operatorID, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			network, err := s.WarmPoolNetwork(ctx, tx, route, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == nil {
+				if network != nil {
+					t.Fatalf("wanted networkless, got %+v", network)
+				}
+			} else {
+				mode := tc.mode
+				if mode == "" {
+					mode = rt.NativeNetwork
+				}
+				want := rt.LaunchNetwork{NetworkID: tc.want.ID, Mode: mode, RouteDomainID: tc.want.RouteDomainID, CIDR: tc.want.CIDR}
+				if network == nil || *network != want {
+					t.Fatalf("warm default %+v, want %+v", network, want)
+				}
+			}
+			raw, _, err := s.createDefaults(lifecycle.Create{TemplateID: id, RuntimeInstanceID: route.InstanceID}, boot, "", true, true)(ctx, tx)
+			var create lifecycle.Create
+			if err != nil || json.Unmarshal(raw, &create) != nil || string(lifecycle.JSON(create.Network)) != string(lifecycle.JSON(network)) {
+				t.Fatalf("create %s, warm network %+v: %v", raw, network, err)
+			}
+		})
+	}
 }

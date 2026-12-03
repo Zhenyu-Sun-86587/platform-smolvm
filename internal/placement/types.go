@@ -6,6 +6,8 @@ import (
 	"math"
 	"slices"
 	"time"
+
+	rt "sandbox-platform/internal/runtime"
 )
 
 const (
@@ -117,8 +119,9 @@ func (s Session) Valid() bool {
 }
 
 type Network struct {
-	ID   string `json:"network_id"`
-	CIDR string `json:"cidr"`
+	ID            string `json:"network_id"`
+	CIDR          string `json:"cidr"`
+	RouteDomainID string `json:"route_domain_id,omitempty"`
 }
 type RuntimeProfile struct {
 	RuntimeVersion    string    `json:"runtime_version,omitempty"`
@@ -135,6 +138,32 @@ type RuntimeProfile struct {
 	Capabilities      []string  `json:"capabilities,omitempty"`
 	Artifacts         []string  `json:"artifacts,omitempty"`
 	CachedArtifacts   []string  `json:"cached_artifacts,omitempty"`
+}
+
+// LaunchNetwork resolves a public selection against this runtime's reported topology.
+// Older nodes can still place cold launches when their sample omits the route domain.
+func (p RuntimeProfile) LaunchNetwork(selection *rt.LaunchNetwork) (*rt.LaunchNetwork, bool) {
+	if selection == nil && p.DefaultNetwork == "" {
+		return nil, true
+	}
+	id, mode := p.DefaultNetwork, rt.NativeNetwork
+	if selection != nil {
+		if selection.NetworkID != "" {
+			id = selection.NetworkID
+		}
+		if selection.Mode != "" {
+			mode = selection.Mode
+		}
+	}
+	for _, n := range p.Networks {
+		if n.ID == id && n.RouteDomainID != "" && n.CIDR != "" {
+			if selection != nil && (selection.CIDR != "" && selection.CIDR != n.CIDR || selection.RouteDomainID != "" && selection.RouteDomainID != n.RouteDomainID) {
+				return nil, false
+			}
+			return &rt.LaunchNetwork{NetworkID: id, Mode: mode, CIDR: n.CIDR, RouteDomainID: n.RouteDomainID}, true
+		}
+	}
+	return nil, false
 }
 
 type Sample struct {

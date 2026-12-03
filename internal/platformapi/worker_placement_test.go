@@ -401,6 +401,41 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 		if _, err := db.GetPlacementReservation(ctx, actual.ID); !errors.Is(err, registry.ErrNotFound) {
 			t.Fatalf("delegated warm acceptance gained a second reservation: %v", err)
 		}
+
+		// A default network is resolved separately for each placement candidate.
+		network := rt.LaunchNetwork{NetworkID: "remote-only", Mode: rt.NativeNetwork, RouteDomainID: "worker-egress", CIDR: "10.24.0.0/24"}
+		warmSample.Profiles[0].DefaultNetwork = network.NetworkID
+		reportNetwork := func(domain string) {
+			t.Helper()
+			warmSample.Profiles[0].Networks[0].RouteDomainID = domain
+			warmSample.Sequence++
+			warmSample.QueryNonce = fmt.Sprintf("warm-network-%d", warmSample.Sequence)
+			query := placement.Query{Nonce: warmSample.QueryNonce, StartedAt: time.Now(), CompletedAt: time.Now()}
+			if err := db.RecordWorkerSample(ctx, warmSample, query); err != nil {
+				t.Fatal(err)
+			}
+		}
+		networkSlot := lifecycle.WarmPoolPrefixForNetwork(control.InstallationID, profile, warmRoute, digest, &network)
+		networkChild := strings.NewReplacer("stock", "network", "retired-host", warmSample.Session.HostBootID).Replace(child)
+		if _, err := db.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json,ready_incarnation,child_fork)
+			SELECT ?,route_json,json_set(launch_json,'$.parameters.network',json(?)),'network-inc',json_set(?,'$.network_published',json('true'))
+			FROM warm_pool_slots WHERE name=?`, networkSlot, string(lifecycle.JSON(network)), networkChild, slot); err != nil {
+			t.Fatal(err)
+		}
+		netBody := strings.Replace(body, "warm-placed", "warm-network", 1)
+		reportNetwork("") // A pre-upgrade node cannot attest to the slot's route domain.
+		call("POST", "/v1/machines", netBody, "incomplete-network", "", 409)
+		reportNetwork(network.RouteDomainID)
+		var netOp registry.Operation
+		if err := json.Unmarshal(call("POST", "/v1/machines", netBody, "placed-default-network", "", 202), &netOp); err != nil ||
+			netOp.State != registry.Succeeded || netOp.RuntimeName != "dfwchild-network" {
+			t.Fatalf("default network warm claim: %+v %v", netOp, err)
+		}
+		var view machineView
+		if err := json.Unmarshal(call("GET", "/v1/machines/"+netOp.MachineID, "", "", "", 200), &view); err != nil ||
+			view.Network == nil || view.Network.NetworkID != network.NetworkID || view.Network.Mode != rt.NativeNetwork || view.Health.NetworkIdentity != "published" {
+			t.Fatalf("claimed network %+v, health %+v: %v", view.Network, view.Health, err)
+		}
 	})
 	var cordoned workerView
 	if err := json.Unmarshal(call("GET", "/v1/workers/worker-a", "", "", "", 200), &cordoned); err != nil {
