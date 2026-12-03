@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	systemdebian "sandbox-platform/guest/templates/system-debian"
 	"sandbox-platform/internal/config"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -297,6 +298,7 @@ func reconcilePrivatePower(ctx context.Context, control rt.NativeControl, reques
 func prepareGolden(ctx context.Context, guest rt.NativeGuestControl, ref rt.ExecutionRef) (string, error) {
 	result, err := guest.GuestExec(ctx, ref, rt.ExecRequest{Cwd: "/", Command: []string{"/bin/sh", "-eu", "-c", `
 case "$(systemctl is-system-running --wait || :)" in running|degraded) ;; *) exit 1;; esac
+` + systemdebian.EnsureDevUser + `
 for unit in ssh.socket ssh.service sandbox-managed-sshd.service; do
     if systemctl is-active --quiet "$unit"; then systemctl stop "$unit"; fi
 done
