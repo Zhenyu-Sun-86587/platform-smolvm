@@ -76,9 +76,11 @@ func warmSlotBase(prefix string, ordinal int) string {
 }
 
 func (e *Engine) runWarmPool(ctx context.Context) {
+	var warnAfter time.Time
 	for ctx.Err() == nil {
-		if err := e.maintainWarmPool(ctx); err != nil && ctx.Err() == nil {
-			slog.Debug("warm pool awaiting reconciliation", "error", err)
+		if err := e.maintainWarmPool(ctx); err != nil && ctx.Err() == nil && !time.Now().Before(warnAfter) {
+			slog.Warn("warm pool reconciliation failed", "error", err)
+			warnAfter = time.Now().Add(time.Minute)
 		}
 		timer := time.NewTimer(time.Second)
 		select {
@@ -102,6 +104,7 @@ func matchWarmPoolFilter(p config.WarmPoolProfile, templateID, runtimeInstanceID
 }
 
 func (e *Engine) ApplyWarmPoolConfig() {
+	e.warmPoolRetries.Clear()
 	e.wakeWarmPool()
 }
 
@@ -133,7 +136,7 @@ func (e *Engine) DrainWarmPool(ctx context.Context, templateID, runtimeInstanceI
 }
 
 func (e *Engine) setWarmPoolPause(ctx context.Context, templateID, runtimeInstanceID string, pause bool) (int, error) {
-	matched := 0
+	var matched []config.WarmPoolProfile
 	err := e.DB.Write(ctx, func(tx *sql.Tx) error {
 		targets, _, err := e.WarmPoolTargets(ctx, tx)
 		if err != nil {
@@ -144,7 +147,7 @@ func (e *Engine) setWarmPoolPause(ctx context.Context, templateID, runtimeInstan
 			if !matchWarmPoolFilter(p, templateID, runtimeInstanceID) {
 				continue
 			}
-			matched++
+			matched = append(matched, p)
 			if !pause {
 				if _, err := tx.ExecContext(ctx, "DELETE FROM warm_pool_pauses WHERE profile=?", string(JSON(p))); err != nil {
 					return err
@@ -173,10 +176,15 @@ func (e *Engine) setWarmPoolPause(ctx context.Context, templateID, runtimeInstan
 	if err != nil {
 		return 0, err
 	}
-	if matched > 0 {
+	if len(matched) > 0 {
+		if !pause {
+			for _, p := range matched {
+				e.warmPoolRetries.Delete(p)
+			}
+		}
 		e.wakeWarmPool()
 	}
-	return matched, nil
+	return len(matched), nil
 }
 
 func (e *Engine) warmGolden(ctx context.Context, slot warmSlot, profile config.WarmPoolProfile, template registry.Template, route rt.BundleRoute) error {
@@ -204,14 +212,14 @@ func (e *Engine) warmGolden(ctx context.Context, slot warmSlot, profile config.W
 		return registry.ErrStaleObservation
 	}
 	if slot.childJSON.Valid {
-		return e.reconcileWarmChild(ctx, slot, b, launcher, adapter, launch.Expected)
+		return e.reconcileWarmChild(ctx, slot, b, launcher, adapter, launch.Expected, profile)
 	}
 	ref, settled, err := warmLaunchReceipt(ctx, launcher, route.BundleID, launch, true)
 	if err != nil || !settled {
 		return err
 	}
 	if ref.IncarnationID == "" {
-		return e.drainWarmSlot(ctx, slot)
+		return errors.Join(warmAbort(rt.Launch, launch.OperationID, nil), e.drainWarmSlot(ctx, slot))
 	}
 	if slot.guestID == "" {
 		guest, ok := adapter.(rt.NativeGuestControl)
@@ -220,7 +228,7 @@ func (e *Engine) warmGolden(ctx context.Context, slot warmSlot, profile config.W
 		}
 		slot.guestID, err = prepareGolden(ctx, guest, ref)
 		if err != nil {
-			return err
+			return fmt.Errorf("prepare golden guest: %w", err)
 		}
 		if _, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET guest_machine_id=? WHERE name=?`, slot.guestID, slot.name); err != nil {
 			return err
@@ -234,9 +242,16 @@ func (e *Engine) warmGolden(ctx context.Context, slot warmSlot, profile config.W
 		return err
 	}
 	if standby.Phase == "ABORTED" {
-		return e.drainWarmSlot(ctx, slot)
+		return errors.Join(warmAbort(rt.Standby, standby.OperationID, standby.Native.LastError), e.drainWarmSlot(ctx, slot))
 	}
 	return e.reserveWarmChild(ctx, slot.name, launcher, ref)
+}
+
+func warmAbort(kind, id string, detail *string) error {
+	if detail != nil && *detail != "" {
+		return fmt.Errorf("%s %s ABORTED: %s", kind, id, *detail)
+	}
+	return fmt.Errorf("%s %s ABORTED", kind, id)
 }
 
 func reconcilePrivatePower(ctx context.Context, control rt.NativeControl, request rt.NativeSubmission, bundle string) (rt.OperationReceipt, error) {
@@ -332,7 +347,7 @@ func (e *Engine) reserveWarmChild(ctx context.Context, slot string, launcher rt.
 }
 
 func (e *Engine) reconcileWarmChild(ctx context.Context, slot warmSlot, b registry.Binding, launcher rt.NativeLauncher,
-	adapter rt.Adapter, source rt.LaunchBinding,
+	adapter rt.Adapter, source rt.LaunchBinding, profile config.WarmPoolProfile,
 ) error {
 	var child warmChild
 	if err := json.Unmarshal([]byte(slot.childJSON.String), &child); err != nil ||
@@ -349,14 +364,17 @@ func (e *Engine) reconcileWarmChild(ctx context.Context, slot warmSlot, b regist
 			if slot.ready == ref.IncarnationID {
 				return nil
 			}
-			_, err = e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET ready_incarnation=? WHERE name=? AND child_fork=? AND claimed_operation=''`, ref.IncarnationID, slot.name, slot.childJSON.String)
-			return err
+			result, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET ready_incarnation=? WHERE name=? AND child_fork=? AND claimed_operation=''`, ref.IncarnationID, slot.name, slot.childJSON.String)
+			return e.warmChildUpdated(profile, result, err, nil)
 		}
 		// Withdraw the exact witness atomically with the decision to clean up.
 		// A concurrent successful Create has already removed child_fork.
 		child.Discard = !errors.Is(err, rt.ErrUnavailable) && ctx.Err() == nil
-		_, err = e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET ready_incarnation='',child_fork=? WHERE name=? AND child_fork=? AND claimed_operation=''`, string(JSON(child)), slot.name, slot.childJSON.String)
-		return err
+		if err == nil {
+			err = registry.ErrStaleObservation
+		}
+		result, writeErr := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET ready_incarnation='',child_fork=? WHERE name=? AND child_fork=? AND claimed_operation=''`, string(JSON(child)), slot.name, slot.childJSON.String)
+		return e.warmChildUpdated(profile, result, writeErr, fmt.Errorf("check warm child inventory: %w", err))
 	}
 	receipt, err := child.reconcile(ctx, adapter, b.RuntimeBundleID, true)
 	if err != nil || receipt.Phase == "NEW" {
@@ -365,8 +383,12 @@ func (e *Engine) reconcileWarmChild(ctx context.Context, slot warmSlot, b regist
 	target := receipt.Fork.Children[0]
 	if target.Phase == "ABORTED" {
 		child.Discard, child.Retirement = true, &target
-		_, err = e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET child_fork=? WHERE name=? AND child_fork=? AND claimed_operation=''`, string(JSON(child)), slot.name, slot.childJSON.String)
-		return err
+		result, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET child_fork=? WHERE name=? AND child_fork=? AND claimed_operation=''`, string(JSON(child)), slot.name, slot.childJSON.String)
+		detail := receipt.Fork.Error
+		if target.AdmissionError != "" {
+			detail = &target.AdmissionError
+		}
+		return e.warmChildUpdated(profile, result, err, warmAbort("fork child", target.OperationID, detail))
 	}
 	b.RuntimeName = target.Name
 	proofs, err := forkChildWitnesses(receipt)
@@ -385,10 +407,29 @@ func (e *Engine) reconcileWarmChild(ctx context.Context, slot warmSlot, b regist
 		child.Ready = &rt.ForkChildWitness{OperationID: target.OperationID, Observation: *proof}
 		child.Backend = receipt.Fork.SelectedMemoryForkBackend
 	}
-	_, err = e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET ready_incarnation=?,child_fork=?,
+	result, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET ready_incarnation=?,child_fork=?,
 		ready_proof=json_object('preparation_ms',max(0,cast(unixepoch('subsec')*1000-preparation_started_ms as integer)))
 		WHERE name=? AND child_fork=? AND claimed_operation=''`, ready, string(JSON(child)), slot.name, slot.childJSON.String)
-	return err
+	if child.Discard {
+		proofErr = errors.Join(fmt.Errorf("fork child %s failed readiness checks", target.OperationID), proofErr)
+	}
+	return e.warmChildUpdated(profile, result, err, proofErr)
+}
+
+// A claim or drain can win the compare-and-swap. Only a committed child
+// transition counts as a new failure or a successful publication.
+func (e *Engine) warmChildUpdated(profile config.WarmPoolProfile, result sql.Result, err, failure error) error {
+	if err != nil {
+		return errors.Join(err, failure)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil || rows == 0 {
+		return err
+	}
+	if failure == nil {
+		e.warmPoolRetries.Delete(profile)
+	}
+	return failure
 }
 
 func validWarmIdentity(identity *rt.GuestIdentity, goldenIdentity string, disks []rt.ForkDiskEvidence) bool {

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"sandbox-platform/internal/config"
 	"sandbox-platform/internal/registry"
@@ -18,6 +20,7 @@ type poolWorker struct {
 	*warmDrainTestWorker
 	rt.NativeGuestControl
 	instances map[string]*unpublishedWarmWorker
+	abortKind string
 }
 
 func (w *poolWorker) DiscoverLaunchBinding(ctx context.Context, name string) (rt.LaunchBinding, error) {
@@ -31,11 +34,16 @@ func (w *poolWorker) DiscoverLaunchBinding(ctx context.Context, name string) (rt
 
 func (w *poolWorker) SubmitLaunch(_ context.Context, in rt.LaunchSubmission) (rt.OperationReceipt, error) {
 	inst := w.instances[in.Parameters.Name]
+	r := inst.receipt(in.OperationID, in.Kind, in.RequestDigest, 0, nil)
+	if w.abortKind == rt.Launch {
+		r.Phase, r.Decision = "ABORTED", "ABORT"
+		w.receipts[in.OperationID] = r
+		return r, nil
+	}
 	inc := in.Expected.InstanceID + "-inc"
 	inst.launch = in
 	inst.disposition = "RUNNING"
 	inst.binding.IncarnationID, inst.binding.ExecutionEpoch = &inc, 1
-	r := inst.receipt(in.OperationID, in.Kind, in.RequestDigest, 0, nil)
 	r.Execution = &rt.ExecutionRef{InstanceID: in.Expected.InstanceID, IncarnationID: inc, ExecutionEpoch: 1}
 	w.receipts[in.OperationID] = r
 	return r, nil
@@ -49,9 +57,15 @@ func (w *poolWorker) SubmitNative(ctx context.Context, in rt.NativeSubmission) (
 	if in.Kind != rt.Standby {
 		return inst.SubmitNative(ctx, in)
 	}
-	inst.disposition = "STANDBY"
 	r := inst.receipt(in.OperationID, in.Kind, in.RequestDigest, in.Expected.ExecutionEpoch, &in.Expected.IncarnationID)
-	r.Native = &rt.NativeProgress{Stage: "complete", Mode: "managed", SourceDisposition: "STANDBY"}
+	if w.abortKind == rt.Standby {
+		reason := "guest did not park"
+		r.Phase, r.Decision = "ABORTED", "ABORT"
+		r.Native = &rt.NativeProgress{Stage: "aborted", Mode: "managed", SourceDisposition: "RUNNING", LastError: &reason}
+	} else {
+		inst.disposition = "STANDBY"
+		r.Native = &rt.NativeProgress{Stage: "complete", Mode: "managed", SourceDisposition: "STANDBY"}
+	}
 	w.receipts[in.OperationID] = r
 	return r, nil
 }
@@ -86,7 +100,8 @@ func (w *poolWorker) QueryOperation(ctx context.Context, id string) (rt.Operatio
 	return child.QueryOperation(ctx, id)
 }
 
-func TestWarmPoolRestartResizeAndDrain(t *testing.T) {
+func newPoolTestEngine(t *testing.T) (*Engine, *poolWorker, config.WarmPoolProfile) {
+	t.Helper()
 	ctx := t.Context()
 	e, _, _ := runtimeTestEngine(t, ctx, &createRuntime{})
 	route := rt.BundleRoute{WorkerID: rt.LocalWorkerID, InstanceID: "serve", LocalInstanceID: "serve", BundleID: "bundle"}
@@ -100,6 +115,116 @@ func TestWarmPoolRestartResizeAndDrain(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := config.WarmPoolProfile{TemplateID: tpl.ID, RuntimeInstanceID: route.InstanceID, CPUCount: 2, MemoryMiB: 2048}
+	return e, worker, p
+}
+
+func TestWarmPoolBackoffSurvivesRetirement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, worker, p := newPoolTestEngine(t)
+		e.Config.WarmPool = []config.WarmPoolProfile{p}
+		worker.abortKind = rt.Launch
+		tick := func() {
+			t.Helper()
+			if err := e.maintainWarmPool(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for attempt, delay := range []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second, time.Minute, time.Minute} {
+			tick() // Reserve the next generation.
+			tick() // Receive ABORTED and retire it.
+			if len(worker.instances) != attempt+1 {
+				t.Fatalf("attempt %d: reserved %d instances", attempt+1, len(worker.instances))
+			}
+			time.Sleep(delay - time.Nanosecond)
+			tick()
+			if len(worker.instances) != attempt+1 {
+				t.Fatalf("attempt %d: replacement reserved during backoff", attempt+1)
+			}
+			time.Sleep(time.Nanosecond)
+		}
+		tick()
+		tick()
+		if matched, err := e.TriggerWarmPool(t.Context(), p.TemplateID, p.RuntimeInstanceID); err != nil || matched != 1 {
+			t.Fatal(matched, err)
+		}
+		<-e.warmPoolWake
+		tick()
+		tick()
+		if len(worker.instances) != 7 {
+			t.Fatal("manual warm did not retry immediately")
+		}
+		time.Sleep(5 * time.Second)
+		tick()
+		tick()
+		if len(worker.instances) != 8 {
+			t.Fatal("manual warm did not reset the failure count")
+		}
+		e.ApplyWarmPoolConfig()
+		<-e.warmPoolWake
+		tick()
+		tick()
+		if len(worker.instances) != 9 {
+			t.Fatal("config change did not retry immediately")
+		}
+		time.Sleep(5 * time.Second)
+		worker.abortKind = ""
+		for range 3 {
+			tick()
+		}
+		var ready int
+		if err := e.DB.ReadDB().QueryRow("SELECT count(*) FROM warm_pool_slots WHERE ready_incarnation<>''").Scan(&ready); err != nil || ready != 1 {
+			t.Fatalf("config change did not reset backoff: ready=%d err=%v", ready, err)
+		}
+		if _, ok := e.warmPoolRetries.Load(p); ok {
+			t.Fatal("published ready child retained previous failures")
+		}
+	})
+}
+
+func TestStandbyAbortBackoffStillChecksReadySibling(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		e, worker, p := newPoolTestEngine(t)
+		e.Config.WarmPool = []config.WarmPoolProfile{p}
+		ticks := func(n int) {
+			t.Helper()
+			for range n {
+				if err := e.maintainWarmPool(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		ticks(3)
+		var child string
+		if err := e.DB.ReadDB().QueryRowContext(ctx, "SELECT json_extract(child_fork,'$.target.instance_id') FROM warm_pool_slots WHERE ready_incarnation<>''").Scan(&child); err != nil {
+			t.Fatal(err)
+		}
+		targets := []config.WarmPoolTarget{{WarmPoolProfile: p, TargetReady: 2}}
+		if _, err := e.DB.DB().ExecContext(ctx, `UPDATE meta SET settings_json=json_set(settings_json,'$.warm_pool',json(?))`, string(JSON(targets))); err != nil {
+			t.Fatal(err)
+		}
+		worker.abortKind = rt.Standby
+		ticks(8)
+		if len(worker.instances) != 3 {
+			t.Fatalf("expected one ready pair and one aborted golden, got %d instances", len(worker.instances))
+		}
+		worker.instances[child].binding.IncarnationID = nil
+		ticks(1)
+		var ready, retired int
+		err := e.DB.ReadDB().QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE ready_incarnation<>''), count(*) FILTER (WHERE claimed_operation='@retired') FROM warm_pool_slots`).Scan(&ready, &retired)
+		if err != nil || ready != 0 || retired != 1 || len(worker.instances) != 3 {
+			t.Fatalf("during backoff: ready=%d retired=%d instances=%d err=%v", ready, retired, len(worker.instances), err)
+		}
+	})
+}
+
+func TestWarmPoolRestartResizeAndDrain(t *testing.T) {
+	synctest.Test(t, testWarmPoolRestartResizeAndDrain)
+}
+
+func testWarmPoolRestartResizeAndDrain(t *testing.T) {
+	ctx := t.Context()
+	e, worker, p := newPoolTestEngine(t)
 	resize := func(n int) {
 		t.Helper()
 		targets := []config.WarmPoolTarget{{WarmPoolProfile: p, TargetReady: n}}
@@ -117,6 +242,7 @@ func TestWarmPoolRestartResizeAndDrain(t *testing.T) {
 		t.Helper()
 		for range 25 {
 			tick()
+			time.Sleep(time.Second)
 		}
 		var ready, warming, draining int
 		err := e.DB.ReadDB().QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE ready_incarnation<>'' AND claimed_operation=''),
@@ -139,6 +265,10 @@ func TestWarmPoolRestartResizeAndDrain(t *testing.T) {
 	}
 	resize(1)
 	tick() // Crash after reserving an empty golden, before submitting launch.
+	var prefix string
+	if err := e.DB.ReadDB().QueryRowContext(ctx, "SELECT name FROM warm_pool_slots").Scan(&prefix); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := e.DB.DB().ExecContext(ctx, "UPDATE warm_pool_slots SET preparation_started_ms=1"); err != nil {
 		t.Fatal(err)
 	}
@@ -147,11 +277,6 @@ func TestWarmPoolRestartResizeAndDrain(t *testing.T) {
 	resize(2)
 	converge(2)
 	// Simulate a dead ready child on the surviving slot.
-	ctl, err := e.DB.Control(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	prefix := WarmPoolPrefix(ctl.InstallationID, p, route, tpl.ImageDigest)
 	var dead string
 	if err := e.DB.ReadDB().QueryRowContext(ctx, `SELECT json_extract(child_fork,'$.target.instance_id') FROM warm_pool_slots WHERE name=? AND claimed_operation=''`, prefix+"-1").Scan(&dead); err != nil {
 		t.Fatal(err)

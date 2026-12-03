@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -60,6 +62,19 @@ func warmGoldenSlotName(slots map[string]warmSlot, base string) string {
 	return name
 }
 
+type warmPoolRetry struct {
+	step  int
+	after time.Time
+}
+
+func (retry *warmPoolRetry) failed(now time.Time) time.Duration {
+	delays := [...]time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second, time.Minute}
+	delay := delays[retry.step]
+	retry.step = min(retry.step+1, len(delays)-1)
+	retry.after = now.Add(delay)
+	return delay
+}
+
 func (e *Engine) maintainWarmPool(ctx context.Context) error {
 	ctl, err := e.DB.Control(ctx)
 	if err != nil || ctl.Maintenance {
@@ -97,11 +112,25 @@ func (e *Engine) maintainWarmPool(ctx context.Context) error {
 			name := warmGoldenSlotName(slots, warmSlotBase(prefix, i))
 			slot := slots[name]
 			slot.name = name
-			active[name] = func(ctx context.Context) error {
-				if slot.expired && slot.ready == "" && slot.claim == "" {
-					return e.drainWarmSlot(ctx, slot)
+			active[name] = func(call context.Context) error {
+				value, _ := e.warmPoolRetries.LoadOrStore(profile, &warmPoolRetry{})
+				retry := value.(*warmPoolRetry)
+				// Keep checking published witnesses while replacement launches cool down.
+				if slot.ready == "" && time.Now().Before(retry.after) {
+					return nil
 				}
-				return e.warmGolden(ctx, slot, profile, template, route)
+				var err error
+				if slot.expired && slot.ready == "" && slot.claim == "" {
+					err = errors.Join(errors.New("warm slot preparation timed out"), e.drainWarmSlot(call, slot))
+				} else {
+					err = e.warmGolden(call, slot, profile, template, route)
+				}
+				if now := time.Now(); err != nil && ctx.Err() == nil && !now.Before(retry.after) {
+					delay := retry.failed(now)
+					slog.Warn("warm pool preparation failed", "slot", name, "template", profile.TemplateID,
+						"runtime", profile.RuntimeInstanceID, "error", err, "retry_after", delay)
+				}
+				return nil
 			}
 		}
 	}
@@ -120,7 +149,12 @@ func (e *Engine) maintainWarmPool(ctx context.Context) error {
 	}
 	for _, slot := range slots {
 		if slot.claim != warmSlotRetired && (active[slot.name] == nil || slot.claim == warmSlotDraining) {
-			run(3*time.Second, func(ctx context.Context) error { return e.drainWarmSlot(ctx, slot) })
+			run(3*time.Second, func(ctx context.Context) error {
+				if err := e.drainWarmSlot(ctx, slot); err != nil {
+					return fmt.Errorf("drain %s: %w", slot.name, err)
+				}
+				return nil
+			})
 			delete(active, slot.name)
 		}
 	}

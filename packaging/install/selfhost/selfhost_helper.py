@@ -154,10 +154,11 @@ def cmd_build_bundle(args: argparse.Namespace) -> None:
     if missing:
         raise SystemExit(f"Missing required worker runtime artifacts in {artifacts_dir}: {', '.join(missing)}")
 
-    bundle_dir.mkdir(parents=True, exist_ok=True)
-    bundle_dir.chmod(0o755)
-    (bundle_dir / "lib").mkdir(mode=0o755, exist_ok=True)
-    (bundle_dir / "guest").mkdir(mode=0o755, exist_ok=True)
+    # The release bootstrap uses umask 077. Dedicated VMM UIDs must be
+    # able to traverse the published bundle, including on a repair install.
+    for directory in (bundle_dir, bundle_dir / "lib", bundle_dir / "guest"):
+        directory.mkdir(parents=True, exist_ok=True)
+        directory.chmod(0o755)
 
     # CRITICAL: smolvm-bin must be root-owned 0555 for 0ms executable digest cache & Kernel CoW
     _install_file(paths["smolvm"], bundle_dir / "smolvm-bin", 0o555, owner_root=True)

@@ -260,7 +260,7 @@ func TestWarmPoolRecoversOnePrivateForkAfterLostReply(t *testing.T) {
 	}
 	prepare := func(e *Engine, stored sql.NullString) error {
 		slot.childJSON = stored
-		return e.reconcileWarmChild(ctx, slot, binding, worker, worker, launch)
+		return e.reconcileWarmChild(ctx, slot, binding, worker, worker, launch, config.WarmPoolProfile{})
 	}
 	if err := engine.reserveWarmChild(ctx, slot.name, worker, golden); err != nil || worker.submitted != 0 {
 		t.Fatalf("failed to persist the intent before submission: %v", err)
@@ -289,8 +289,8 @@ func TestWarmPoolRecoversOnePrivateForkAfterLostReply(t *testing.T) {
 	}
 	slot.ready, slot.childJSON = ready, persisted
 	worker.binding.IncarnationID = nil
-	if err := engine.reconcileWarmChild(ctx, slot, binding, worker, worker, launch); err != nil {
-		t.Fatal(err)
+	if err := engine.reconcileWarmChild(ctx, slot, binding, worker, worker, launch, config.WarmPoolProfile{}); !errors.Is(err, registry.ErrStaleObservation) {
+		t.Fatalf("lost child inventory: %v", err)
 	}
 	if _, ready := read(); ready != "" {
 		t.Fatalf("retained a ready receipt for the exited Worker execution: %q", ready)

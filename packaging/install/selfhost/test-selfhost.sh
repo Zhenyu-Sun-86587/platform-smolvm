@@ -184,7 +184,10 @@ if env -u DEEPFORK_DEPLOY_BIN TEST_RELEASE_DIR="$tmp/release" XDG_CACHE_HOME="$t
     "$tmp/bootstrap/setup.sh" --release-tag vtest --help >/dev/null 2>&1; then exit 1; fi
 echo 'PASS standalone binary, release checksums, offline bootstrap and argv forwarding'
 
-python3 "$helper" build-bundle --artifacts-dir "$tmp/art" --bundle-dir "$tmp/bundle" >bundle-out.json
+(umask 077; python3 "$helper" build-bundle --artifacts-dir "$tmp/art" --bundle-dir "$tmp/bundle") >bundle-out.json
+for directory in "$tmp/bundle" "$tmp/bundle/lib" "$tmp/bundle/guest"; do
+    [[ $(stat -c %a "$directory") == 755 ]]
+done
 python3 "$helper" gen-server-tls --tls-dir "$tmp/tls" --host 10.10.0.112 --apps-domain apps.example.test >tls-out.json
 python3 - "$tmp/bundle/runtime-bundle.json" "$tmp/tls/server.pem" <<'PY'
 import hashlib, json, subprocess, sys

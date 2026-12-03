@@ -22,7 +22,7 @@ UNIT
 [Unit]
 Description=Watch for new Deepfork guest router namespaces
 PartOf=deepfork-resourced.service
-ConditionPathIsExecutable=$lib_dir/selfhost-egress.sh
+ConditionFileIsExecutable=$lib_dir/selfhost-egress.sh
 [Path]
 PathChanged=$3
 [Install]
@@ -32,7 +32,7 @@ UNIT
 [Unit]
 Description=Reconcile the Deepfork guest uplink after route and resolver changes
 PartOf=deepfork-resourced.service
-ConditionPathIsExecutable=$lib_dir/selfhost-egress.sh
+ConditionFileIsExecutable=$lib_dir/selfhost-egress.sh
 [Timer]
 OnBootSec=2s
 OnUnitInactiveSec=15s
@@ -40,6 +40,7 @@ AccuracySec=1s
 [Install]
 WantedBy=deepfork-resourced.service
 UNIT
+    chmod 0644 "$unit.service" "$unit.path" "$unit.timer"
     systemctl daemon-reload
     systemctl enable --now deepfork-guest-egress.path deepfork-guest-egress.timer
     systemctl start deepfork-guest-egress.service
