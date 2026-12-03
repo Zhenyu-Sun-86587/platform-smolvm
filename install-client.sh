@@ -73,7 +73,7 @@ show_brand() {
                 1|true|yes) ;;
                 *)
                     for visible in 2 4 6 8; do
-                        cube_logo | awk -v n="$visible" '{print NR <= n ? $0 : ""}'
+                        cube_logo | awk -v n="$visible" '{ if (NR <= n) print $0; else print "" }'
                         sleep 0.12
                         printf '\033[9A'
                     done ;;
