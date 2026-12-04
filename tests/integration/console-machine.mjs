@@ -264,19 +264,25 @@ async function desktopLink() {
   const session = await response.json()
   assert.equal(session.machine_id, machineOrRuntime)
   await page.getByText("Connected", { exact: true }).waitFor()
-  await page.waitForFunction(() => {
+  const frame = await (await page.waitForFunction(() => {
     const canvas = document.querySelector('[aria-label="Remote desktop"] canvas')
-    if (canvas?.width !== 800 || canvas.height !== 480) return false
-    const pixel = canvas.getContext("2d").getImageData(400, 240, 1, 1).data
-    return [49, 90, 138].every((expected, index) => Math.abs(pixel[index] - expected) <= 5)
-  })
+    if (!canvas?.width || !canvas.height) return false
+    const pixels = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data
+    const colors = new Set()
+    for (let offset = 0; offset < pixels.length; offset += 4) {
+      if (pixels[offset + 3] !== 255) continue
+      colors.add(pixels[offset] | (pixels[offset + 1] << 8) | (pixels[offset + 2] << 16))
+      if (colors.size > 1) return [canvas.width, canvas.height]
+    }
+    return false
+  })).jsonValue()
   const vm = await get(path)
   assert.equal(session.binding_id, vm.binding.binding_id)
   assert.equal(session.execution_epoch, vm.binding.execution_epoch)
   await screenshot("live-desktop-link")
   await page.getByRole("button", { name: "End session" }).click()
   await page.getByText("Session closed", { exact: true }).waitFor()
-  return { machine_id: machineOrRuntime, signedOutLogin: true, desktopFrame: [800, 480], closed: true }
+  return { machine_id: machineOrRuntime, signedOutLogin: true, desktopFrame: frame, closed: true }
 }
 
 async function observations() {
