@@ -23,6 +23,32 @@ export class AgentSessionsResource {
     constructor(client) {
         this.client = client;
     }
+    startLogin(provider, options = {}) {
+        const { method = provider === "codex" ? "device_code" : "oauth_pkce", ...write } = options;
+        return this.client.mutate("agent-accounts/" + encodeURIComponent(provider) + "/start", { method }, write);
+    }
+    async getLogin(provider, signal) {
+        const { items } = await this.client.get("agent-accounts", signal);
+        const status = items.find(item => item.provider === provider);
+        if (!status)
+            throw new RangeError("Unknown Agent subscription provider: " + provider);
+        return status;
+    }
+    completeLogin(provider, flowId, code, options) {
+        return this.client.mutate("agent-accounts/" + encodeURIComponent(provider) + "/complete", { flow_id: flowId, code }, options);
+    }
+    waitForLogin(provider, flowId, options = {}) {
+        if (provider !== "codex")
+            throw new TypeError("Device authorization wait is only available for Codex");
+        return observeUntil("agent login", flowId, async (signal, previous) => {
+            if (previous && "status" in previous)
+                await pause(1000 * Math.max(1, previous.interval ?? 1), signal);
+            return this.client.mutate("agent-accounts/codex/poll", { flow_id: flowId }, { ...options, signal });
+        }, state => !("status" in state), { timeoutMs: options.timeoutMs ?? 900000, signal: options.signal }, true);
+    }
+    logout(provider, options) {
+        return this.client.mutate("agent-accounts/" + encodeURIComponent(provider), {}, { ...options, method: "DELETE" });
+    }
     list(machineId, signal) {
         return this.client.pages(machinePath(machineId), 100, signal);
     }

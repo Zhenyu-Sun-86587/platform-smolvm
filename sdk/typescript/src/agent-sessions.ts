@@ -134,6 +134,34 @@ export interface HarnessDescriptor {
   fork_boundary_capability?: boolean
 }
 
+export type AgentLoginProvider = "codex" | "claude" | "antigravity"
+export type AgentLoginMethod = "device_code" | "oauth_pkce"
+
+export interface AgentLoginFlow {
+  provider: AgentLoginProvider
+  flow_id: string
+  method: AgentLoginMethod
+  authorize_url?: string
+  verification_uri?: string
+  user_code?: string
+  expires_in: number
+  interval?: number
+}
+
+export interface AgentLoginStatus {
+  provider: AgentLoginProvider
+  connected: boolean
+  account_email: string
+  auth_method: string
+  auto_sync: boolean
+  supported_methods: string[]
+}
+
+interface PendingAgentLogin {
+  status: "pending"
+  interval: number
+}
+
 export type AgentInterrupt =
   | { clear_queue?: boolean; turn_id?: never; message_id?: never }
   | { turn_id: string; message_id?: never; clear_queue?: never }
@@ -180,6 +208,36 @@ async function verify<T>(read: () => Promise<T>, original: unknown, signal?: Abo
 
 export class AgentSessionsResource {
   constructor(private readonly client: Client) {}
+
+  startLogin(provider: AgentLoginProvider, options: Omit<WriteOptions, "method"> & { method?: AgentLoginMethod } = {}) {
+    const { method = provider === "codex" ? "device_code" : "oauth_pkce", ...write } = options
+    return this.client.mutate<AgentLoginFlow>("agent-accounts/" + encodeURIComponent(provider) + "/start", { method }, write)
+  }
+
+  async getLogin(provider: AgentLoginProvider, signal?: AbortSignal): Promise<AgentLoginStatus> {
+    const { items } = await this.client.get<{ items: AgentLoginStatus[] }>("agent-accounts", signal)
+    const status = items.find(item => item.provider === provider)
+    if (!status) throw new RangeError("Unknown Agent subscription provider: " + provider)
+    return status
+  }
+
+  completeLogin(provider: AgentLoginProvider, flowId: string, code: string, options?: Omit<WriteOptions, "method">) {
+    return this.client.mutate<AgentLoginStatus>("agent-accounts/" + encodeURIComponent(provider) + "/complete",
+      { flow_id: flowId, code }, options)
+  }
+
+  waitForLogin(provider: "codex", flowId: string, options: Omit<WriteOptions, "method"> & { timeoutMs?: number } = {}): Promise<AgentLoginStatus> {
+    if (provider !== "codex") throw new TypeError("Device authorization wait is only available for Codex")
+    return observeUntil<AgentLoginStatus | PendingAgentLogin>("agent login", flowId, async (signal, previous) => {
+      if (previous && "status" in previous) await pause(1000 * Math.max(1, previous.interval ?? 1), signal)
+      return this.client.mutate("agent-accounts/codex/poll", { flow_id: flowId }, { ...options, signal })
+    }, state => !("status" in state), { timeoutMs: options.timeoutMs ?? 900000, signal: options.signal }, true) as Promise<AgentLoginStatus>
+  }
+
+  logout(provider: AgentLoginProvider, options?: Omit<WriteOptions, "method">) {
+    return this.client.mutate<{ provider: AgentLoginProvider; disconnected: boolean }>(
+      "agent-accounts/" + encodeURIComponent(provider), {}, { ...options, method: "DELETE" })
+  }
 
   list(machineId: string, signal?: AbortSignal) {
     return this.client.pages<AgentSession>(machinePath(machineId), 100, signal)

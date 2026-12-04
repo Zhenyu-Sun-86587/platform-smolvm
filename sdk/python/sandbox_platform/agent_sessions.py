@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import httpx
 
+from ._wire import cancellable
 from .errors import PlatformError, UnknownOutcomeError, WaitCancelled, WaitTimeout
 
 _EVENT_STREAM = "application/x-ndjson"
@@ -178,6 +179,24 @@ def _observe_events(page, after_seq, on_gap):
             yield event
 
 
+AgentLoginProvider = Literal["codex", "claude", "antigravity"]
+
+
+def _login_path(provider, action=""):
+    return "agent-accounts/" + quote(provider, safe="") + action
+
+
+def _login_status(accounts, provider):
+    for account in accounts["items"]:
+        if account["provider"] == provider:
+            return account
+    raise ValueError("Unknown Agent subscription provider: " + provider)
+
+
+def _login_wait_delay(state, remaining):
+    return max(0, min(remaining, max(1, state.get("interval", 1))))
+
+
 def _interrupt_target(turn_id, message_id, clear_queue):
     if sum(map(bool, (turn_id, message_id, clear_queue))) > 1:
         raise ValueError("Select one of turn_id, message_id or clear_queue")
@@ -191,6 +210,35 @@ def _interrupt_target(turn_id, message_id, clear_queue):
 class AgentSessionsResource:
     def __init__(self, client):
         self._client = client
+
+    def start_login(self, provider: AgentLoginProvider, *, method=None, **options):
+        """Start a Codex device flow or a browser authorization-code flow."""
+        method = method or ("device_code" if provider == "codex" else "oauth_pkce")
+        return self._client.mutate(_login_path(provider, "/start"), {"method": method}, **options)
+
+    def get_login(self, provider: AgentLoginProvider):
+        return _login_status(self._client.get("agent-accounts"), provider)
+
+    def complete_login(self, provider: AgentLoginProvider, flow_id, code, **options):
+        """Submit the code or callback URL returned by browser authorization."""
+        return self._client.mutate(_login_path(provider, "/complete"), {"flow_id": flow_id, "code": code}, **options)
+
+    def wait_for_login(self, provider: Literal["codex"], flow_id, *, timeout=900, cancel_event=None, **options):
+        if provider != "codex":
+            raise ValueError("Device authorization wait is only available for Codex")
+        deadline = monotonic() + timeout
+        while monotonic() < deadline:
+            if cancel_event is not None and cancel_event.is_set():
+                raise WaitCancelled("agent login", flow_id)
+            state = self._client.mutate(_login_path(provider, "/poll"), {"flow_id": flow_id}, **options)
+            if state.get("status") != "pending":
+                return state
+            delay = _login_wait_delay(state, deadline - monotonic())
+            (cancel_event.wait if cancel_event is not None else sleep)(delay)
+        raise WaitTimeout("agent login", flow_id)
+
+    def logout(self, provider: AgentLoginProvider, **options):
+        return self._client.mutate(_login_path(provider), {}, method="DELETE", **options)
 
     def list(self, machine_id, *, limit=100):
         return self._client.pages(_machine(machine_id) + "/agents", limit=limit)
@@ -392,6 +440,37 @@ class AgentSessionsResource:
 class AsyncAgentSessionsResource:
     def __init__(self, client):
         self._client = client
+
+    async def start_login(self, provider: AgentLoginProvider, *, method=None, **options):
+        """Start a Codex device flow or a browser authorization-code flow."""
+        method = method or ("device_code" if provider == "codex" else "oauth_pkce")
+        return await self._client.mutate(_login_path(provider, "/start"), {"method": method}, **options)
+
+    async def get_login(self, provider: AgentLoginProvider):
+        return _login_status(await self._client.get("agent-accounts"), provider)
+
+    async def complete_login(self, provider: AgentLoginProvider, flow_id, code, **options):
+        """Submit the code or callback URL returned by browser authorization."""
+        return await self._client.mutate(_login_path(provider, "/complete"), {"flow_id": flow_id, "code": code}, **options)
+
+    async def wait_for_login(self, provider: Literal["codex"], flow_id, *, timeout=900, cancel_event=None, **options):
+        if provider != "codex":
+            raise ValueError("Device authorization wait is only available for Codex")
+
+        async def poll():
+            while True:
+                state = await self._client.mutate(_login_path(provider, "/poll"), {"flow_id": flow_id}, **options)
+                if state.get("status") != "pending":
+                    return state
+                await asyncio.sleep(_login_wait_delay(state, timeout))
+
+        try:
+            return await asyncio.wait_for(cancellable(poll(), cancel_event, "agent login", flow_id), timeout)
+        except asyncio.TimeoutError as error:
+            raise WaitTimeout("agent login", flow_id) from error
+
+    async def logout(self, provider: AgentLoginProvider, **options):
+        return await self._client.mutate(_login_path(provider), {}, method="DELETE", **options)
 
     def list(self, machine_id, *, limit=100):
         return self._client.pages(_machine(machine_id) + "/agents", limit=limit)

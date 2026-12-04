@@ -180,3 +180,63 @@ class BoxdAgentStreamTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cursors, [1, 4])
             self.assertEqual(gaps, [3])
             self.assertTrue(all(stream.closed for stream in streams))
+
+
+class BoxdAgentLoginTest(unittest.IsolatedAsyncioTestCase):
+    async def test_provider_authorization(self):
+        from unittest.mock import patch
+
+        for client_type in (Client, AsyncClient):
+            polls = 0
+
+            def handle(request):
+                nonlocal polls
+                parts = request.url.path.split("/")
+                if parts[-1] == "control":
+                    return httpx.Response(200, json={"control_epoch": "fixture"})
+                if parts[-1] == "agent-accounts":
+                    return httpx.Response(200, json={"items": [{"provider": "claude", "connected": True}]})
+                body = json.loads(request.content)
+                if parts[-1] == "start":
+                    self.assertEqual(body["method"], "device_code" if parts[-2] == "codex" else "oauth_pkce")
+                    return httpx.Response(200, json={"flow_id": "flow"})
+                if parts[-1] == "poll":
+                    polls += 1
+                    self.assertEqual(body, {"flow_id": "flow"})
+                    if polls == 1:
+                        return httpx.Response(202, json={"status": "pending", "interval": 1})
+                elif parts[-1] == "complete":
+                    self.assertEqual(body, {"flow_id": "flow", "code": "fixture"})
+                else:
+                    self.assertEqual(request.method, "DELETE")
+                    return httpx.Response(200, json={"disconnected": True})
+                return httpx.Response(200, json={"connected": True})
+
+            async def exercise(agents):
+                async def call(fn, *args):
+                    result = fn(*args)
+                    return await result if inspect.isawaitable(result) else result
+
+                for provider in ("codex", "claude", "antigravity"):
+                    self.assertEqual((await call(agents.start_login, provider))["flow_id"], "flow")
+                self.assertTrue((await call(agents.wait_for_login, "codex", "flow"))["connected"])
+                self.assertEqual(polls, 2)
+                for provider in ("claude", "antigravity"):
+                    self.assertTrue((await call(agents.complete_login, provider, "flow", "fixture"))["connected"])
+                self.assertTrue((await call(agents.get_login, "claude"))["connected"])
+                self.assertTrue((await call(agents.logout, "claude"))["disconnected"])
+
+            client = client_type(AgentSessionsTest.origin, "fixture")
+            options = {"base_url": AgentSessionsTest.origin + "/v1/", "transport": httpx.MockTransport(handle)}
+            with patch("sandbox_platform.agent_sessions._login_wait_delay", return_value=0) as delay:
+                if client_type is Client:
+                    client._http.close()
+                    client._http = httpx.Client(**options)
+                    with client:
+                        await exercise(client.agents)
+                else:
+                    await client._http.aclose()
+                    client._http = httpx.AsyncClient(**options)
+                    async with client:
+                        await exercise(client.agents)
+                self.assertEqual(delay.call_args.args[0]["interval"], 1)

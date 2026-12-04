@@ -75,3 +75,73 @@ func TestBoxdAgentWatchStreamsAndReconnects(t *testing.T) {
 		t.Fatalf("exit %d: %s, output %s", code, stderr, out)
 	}
 }
+
+func TestBoxdAgentSubscriptionCommands(t *testing.T) {
+	polls := 0
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		if r.Method != "GET" {
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/control":
+			fmt.Fprint(w, `{"control_epoch":"fixture"}`)
+		case "POST /v1/agent-accounts/codex/start":
+			if body["method"] != "device_code" {
+				t.Errorf("unexpected Codex method: %v", body)
+			}
+			fmt.Fprint(w, `{"flow_id":"flow","user_code":"FIXTURE","verification_uri":"https://example.invalid/device"}`)
+		case "POST /v1/agent-accounts/claude/start", "POST /v1/agent-accounts/antigravity/start":
+			if body["method"] != "oauth_pkce" {
+				t.Errorf("unexpected authorization method: %v", body)
+			}
+			fmt.Fprint(w, `{"flow_id":"flow","authorize_url":"https://example.invalid/authorize"}`)
+		case "POST /v1/agent-accounts/codex/poll":
+			polls++
+			if body["flow_id"] != "flow" {
+				t.Errorf("unexpected flow: %v", body)
+			}
+			if polls == 1 {
+				w.WriteHeader(202)
+				fmt.Fprint(w, `{"status":"pending","interval":1}`)
+			} else {
+				fmt.Fprint(w, `{"provider":"codex","connected":true}`)
+			}
+		case "POST /v1/agent-accounts/claude/complete", "POST /v1/agent-accounts/antigravity/complete":
+			if body["code"] != "fixture-code" || body["flow_id"] != "flow" {
+				t.Errorf("missing completion data: %v", body)
+			}
+			fmt.Fprint(w, `{"connected":true}`)
+		case "GET /v1/agent-accounts":
+			fmt.Fprint(w, `{"items":[{"provider":"claude","connected":true},{"provider":"codex","connected":false}]}`)
+		case "DELETE /v1/agent-accounts/claude":
+			fmt.Fprint(w, `{"provider":"claude","disconnected":true}`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+			w.WriteHeader(400)
+		}
+	})
+	for _, test := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"start", "codex"}, "FIXTURE"},
+		{[]string{"start", "claude"}, "authorize_url"},
+		{[]string{"start", "antigravity"}, "authorize_url"},
+		{[]string{"wait", "codex", "flow"}, `"connected":true`},
+		{[]string{"complete", "claude", "flow"}, `"connected":true`},
+		{[]string{"complete", "antigravity", "flow"}, `"connected":true`},
+		{[]string{"status", "claude"}, `"provider":"claude"`},
+		{[]string{"revoke", "claude"}, `"disconnected":true`},
+	} {
+		out, stderr, code := runCLI(t, handler, append([]string{"--json", "agent", "login"}, test.args...), strings.NewReader("fixture-code\n"))
+		if code != 0 || !strings.Contains(out, test.want) {
+			t.Fatalf("%v exit=%d stdout=%q stderr=%q", test.args, code, out, stderr)
+		}
+	}
+	if polls != 2 {
+		t.Fatalf("unexpected polls: %d", polls)
+	}
+}

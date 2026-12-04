@@ -152,3 +152,40 @@ test("Boxd watch reconnects by sequence, reports retention gaps and closes the s
   assert.deepEqual(events, [4, 5])
   assert.ok(cancelled)
 })
+
+test("Boxd SDK subscription authorization uses the provider's actual flow", async t => {
+  let polls = 0
+  const client = new BrowserClient("https://platform.invalid", "auth", { fetch: async (url, init) => {
+    if (url.pathname === "/v1/control") return Response.json({ control_epoch: "test" })
+    const [, , , provider, action] = url.pathname.split("/")
+    if (!provider) return Response.json({ items: [{ provider: "claude", connected: true }] })
+    const input = JSON.parse(init.body)
+    if (action === "start") {
+      assert.equal(input.method, provider === "codex" ? "device_code" : "oauth_pkce")
+      return Response.json({ provider, flow_id: "flow" })
+    }
+    if (action === "poll") {
+      assert.equal(input.flow_id, "flow")
+      if (++polls === 1) return Response.json({ status: "pending", interval: 1 }, { status: 202 })
+      return Response.json({ connected: true })
+    }
+    if (action === "complete") {
+      assert.deepEqual(input, { flow_id: "flow", code: "fixture" })
+      return Response.json({ connected: true })
+    }
+    assert.equal(init.method, "DELETE")
+    return Response.json({ disconnected: true })
+  } })
+  t.after(() => client.close())
+  const agents = client.agents
+  for (const provider of ["codex", "claude", "antigravity"]) {
+    assert.equal((await agents.startLogin(provider)).flow_id, "flow")
+  }
+  assert.equal((await agents.waitForLogin("codex", "flow")).connected, true)
+  assert.equal(polls, 2)
+  for (const provider of ["claude", "antigravity"]) {
+    assert.equal((await agents.completeLogin(provider, "flow", "fixture")).connected, true)
+  }
+  assert.equal((await agents.getLogin("claude")).connected, true)
+  assert.equal((await agents.logout("claude")).disconnected, true)
+})

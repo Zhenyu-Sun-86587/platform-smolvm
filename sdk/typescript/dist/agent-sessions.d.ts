@@ -124,6 +124,26 @@ export interface HarnessDescriptor {
     auth_modes?: string[];
     fork_boundary_capability?: boolean;
 }
+export type AgentLoginProvider = "codex" | "claude" | "antigravity";
+export type AgentLoginMethod = "device_code" | "oauth_pkce";
+export interface AgentLoginFlow {
+    provider: AgentLoginProvider;
+    flow_id: string;
+    method: AgentLoginMethod;
+    authorize_url?: string;
+    verification_uri?: string;
+    user_code?: string;
+    expires_in: number;
+    interval?: number;
+}
+export interface AgentLoginStatus {
+    provider: AgentLoginProvider;
+    connected: boolean;
+    account_email: string;
+    auth_method: string;
+    auto_sync: boolean;
+    supported_methods: string[];
+}
 export type AgentInterrupt = {
     clear_queue?: boolean;
     turn_id?: never;
@@ -164,6 +184,18 @@ export interface AgentRunResult {
 export declare class AgentSessionsResource {
     private readonly client;
     constructor(client: Client);
+    startLogin(provider: AgentLoginProvider, options?: Omit<WriteOptions, "method"> & {
+        method?: AgentLoginMethod;
+    }): Promise<AgentLoginFlow>;
+    getLogin(provider: AgentLoginProvider, signal?: AbortSignal): Promise<AgentLoginStatus>;
+    completeLogin(provider: AgentLoginProvider, flowId: string, code: string, options?: Omit<WriteOptions, "method">): Promise<AgentLoginStatus>;
+    waitForLogin(provider: "codex", flowId: string, options?: Omit<WriteOptions, "method"> & {
+        timeoutMs?: number;
+    }): Promise<AgentLoginStatus>;
+    logout(provider: AgentLoginProvider, options?: Omit<WriteOptions, "method">): Promise<{
+        provider: AgentLoginProvider;
+        disconnected: boolean;
+    }>;
     list(machineId: string, signal?: AbortSignal): AsyncGenerator<AgentSession, any, any>;
     harnesses(machineId: string, signal?: AbortSignal): Promise<{
         items: HarnessDescriptor[];
