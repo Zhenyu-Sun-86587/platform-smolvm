@@ -134,6 +134,7 @@ type Intent struct {
 	WarmFork          *warmChild                      `json:"warm_fork,omitempty"`
 	BootEnvironment   *bootEnvironmentIntent          `json:"boot_environment,omitempty"`
 	SelfStopped       bool                            `json:"guest_self_stop_confirmed,omitempty"`
+	DeleteWoke        bool                            `json:"delete_wake_confirmed,omitempty"`
 	RebootStopped     bool                            `json:"reboot_stop_confirmed,omitempty"`
 	RebootSource      *rt.Identity                    `json:"reboot_legacy_source,omitempty"`
 	SourceTaskBinding *tasks.Binding                  `json:"source_task_binding,omitempty"`
@@ -377,7 +378,7 @@ func operationFailureCode(err error) string {
 func (j *Job) fail(ctx context.Context, err error) error {
 	unknown := errors.Is(err, rt.ErrUncertain) || j.Written
 	effect := registry.EffectNone
-	if j.Intent.SelfStopped || j.Intent.RebootStopped || j.Intent.DiskBackup != nil {
+	if j.Intent.SelfStopped || j.Intent.DeleteWoke || j.Intent.RebootStopped || j.Intent.DiskBackup != nil {
 		effect = registry.EffectPartial
 	}
 	fault := map[string]string{"code": operationFailureCode(err), "message": err.Error()}
@@ -421,6 +422,9 @@ func (e *Engine) checkOperationControl(ctx context.Context, op registry.Operatio
 }
 
 func (e *Engine) drive(parent context.Context, op registry.Operation) error {
+	if op.State == registry.Queued && op.Stage == registry.GuestSelfDeleteReceiptPending {
+		return nil
+	}
 	ctx := parent
 	if !registry.IsSnapshotTransfer(op.Kind) && op.Kind != rt.MigrateMachine {
 		bounded, cancel := context.WithTimeout(parent, 15*time.Minute)

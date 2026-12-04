@@ -10,6 +10,7 @@ import { ComputerResource } from "./computer.js"
 import { SnapshotVersionsResource } from "./snapshot-versions.js"
 import type { SnapshotRestoreOptions } from "./snapshot-versions.js"
 import { MachineSpecBuilder } from "./machine-spec.js"
+import type { SpecDeleteAfter } from "./machine-spec.js"
 import { MachineBackupsResource, MachineStorageResource } from "./machine-storage.js"
 import { AgentSessionsResource } from "./agent-sessions.js"
 import { ComposioResource } from "./composio.js"
@@ -418,6 +419,8 @@ export interface Machine extends Omit<CreateMachine, "lifecycle_policy" | "netwo
   machine_id: string
   worker_id?: string
   desktop_profile?: DesktopProfile
+  guest_hostname?: string
+  guest_hostname_status?: "pending" | "applied" | "on_start" | "on_wake"
   spec?: { resources?: Resources }
   revision: number
   binding_generation: number
@@ -1171,9 +1174,9 @@ export class Client {
   clone(id: string, childName: string, options?: MachineWriteOptions) {
     return this.machineMutation(id, "clones", { child_name: childName, copy_policy: "managed_clean" }, options)
   }
-  async fork(id: string, childName: string, { requireIndependent, memoryForkBackend, isolated, ...options }: MachineWriteOptions & { requireIndependent?: boolean; memoryForkBackend?: MemoryForkBackend; isolated?: boolean } = {}) {
+  async fork(id: string, childName: string, { requireIndependent, memoryForkBackend, isolated, deleteAfter, ...options }: MachineWriteOptions & { requireIndependent?: boolean; memoryForkBackend?: MemoryForkBackend; isolated?: boolean; deleteAfter?: SpecDeleteAfter } = {}) {
     if (memoryForkBackend && !requireIndependent) throw new TypeError("memoryForkBackend requires requireIndependent: true")
-    return this.machineMutation(id, "forks", { child_name: childName, require_independent: requireIndependent || undefined, memory_fork_backend: memoryForkBackend, isolated }, options)
+    return this.machineMutation(id, "forks", { child_name: childName, require_independent: requireIndependent || undefined, memory_fork_backend: memoryForkBackend, isolated, delete_after: deleteAfter }, options)
   }
   forkBatch(id: string, request: ForkBatch, options?: MachineWriteOptions) {
     return this.machineMutation(id, "fork-batches", { require_independent: true, ...request }, options)

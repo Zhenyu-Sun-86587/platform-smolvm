@@ -226,7 +226,7 @@ paths:
     post:
       operationId: post_guest_self_delete
       summary: Stop and delete the current attested Guest
-      description: Send a Guest credential authorized for machine.delete on the current execution. Save the attested machine ID, control epoch and original idempotency key before submitting so a management client can recover the Operation after the Guest exits.
+      description: Send a Guest credential authorized for machine.delete and confirm the current name. The relay releases the operation for dispatch after flushing the receipt. Save the machine ID, control epoch and original idempotency key to recover the same operation after disconnect.
       security:
       - bearer: []
       parameters:
@@ -241,7 +241,7 @@ paths:
               additionalProperties: false
               required: [confirm]
               properties:
-                confirm: {type: boolean, const: true}
+                confirm: {type: string, minLength: 1, description: Exact name of the current machine.}
       responses:
         '202':
           description: Durably accepted delete Operation
@@ -792,6 +792,41 @@ paths:
       responses:
         '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
+  /machines/suggest-name:
+    get:
+      operationId: suggest_machine_name
+      summary: Suggest a currently available machine name
+      parameters:
+      - {name: previous, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: An available name. Create performs its own conflict check.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name]
+                properties:
+                  name: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/console:
+    get:
+      operationId: read_machine_console
+      summary: Read or follow the managed machine boot console
+      parameters:
+      - {$ref: '#/components/parameters/ScopedMachineID'}
+      - {name: incarnation, in: query, schema: {type: string}, description: Copy from the previous page to resume reading.}
+      - {name: after, in: query, schema: {type: integer, minimum: 0, maximum: 9007199254740991}}
+      - {name: follow, in: query, schema: {type: boolean, default: false}}
+      responses:
+        '200':
+          description: Available console bytes, or newline-delimited console pages when following.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MachineConsolePage'}
+            application/x-ndjson:
+              schema: {type: string}
+        default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/spec:
     parameters: &machine_spec_machine
     - {name: machine, in: path, required: true, schema: {type: string, minLength: 1}}
@@ -1014,6 +1049,17 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Operation'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: resume_guest_self_delete_operation
+      summary: Deliver the original receipt and resume a pending Guest self-delete
+      parameters:
+      - {name: machine, in: path, required: true, schema: {type: string}}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/CSRF'}
+      responses:
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/guest-access:
     parameters:
@@ -1271,6 +1317,7 @@ paths:
               type: object
               properties:
                 child_name: {type: string, minLength: 1}
+                delete_after: {$ref: '#/components/schemas/MachineSpecDeleteAfter'}
                 labels: {$ref: '#/components/schemas/UserLabels'}
                 expected_generation: {type: integer, minimum: 1}
                 require_independent: {type: boolean, default: false}
@@ -1991,6 +2038,7 @@ paths:
                 env: {type: object, additionalProperties: {type: string}}
                 user: {type: string, default: root}
                 timeout_seconds: {type: integer, minimum: 0, maximum: 86400}
+                foreground: {type: boolean, description: End the command if the submission disconnects before returning.}
                 wait_seconds: {type: integer, minimum: 0, maximum: 30}
               required:
               - argv
@@ -2042,6 +2090,7 @@ paths:
                 env: {type: object, additionalProperties: {type: string}}
                 user: {type: string, default: root}
                 timeout_seconds: {type: integer, minimum: 0, maximum: 86400}
+                foreground: {type: boolean, description: End the command if the submission disconnects before returning.}
                 wait_seconds: {type: integer, minimum: 0, maximum: 30}
                 tty: {type: boolean}
                 interactive: {type: boolean}
@@ -2065,6 +2114,7 @@ paths:
       operationId: get_execs_exec
       summary: Get native exec session state
       parameters:
+      - {name: foreground, in: query, schema: {type: boolean, default: false}, description: End the command on disconnect when the owner selects foreground mode.}
       - {$ref: '#/components/parameters/ExecPath'}
       - {name: after_state, in: query, description: Hold while the session remains in this state., schema: {type: string}}
       responses:
@@ -2094,6 +2144,7 @@ paths:
       summary: Read native session output
       description: Continue at next. A gap identifies discarded bytes. Once done is true and next reaches end, no output remains unread.
       parameters:
+      - {name: foreground, in: query, schema: {type: boolean, default: false}, description: End the command on disconnect when the owner selects foreground mode.}
       - {$ref: '#/components/parameters/ExecPath'}
       - name: cursor
         in: query
@@ -2197,6 +2248,7 @@ paths:
       - bearer: []
       - {}
       parameters:
+      - {name: foreground, in: query, schema: {type: boolean, default: false}, description: End the command on disconnect when the owner selects foreground mode.}
       - {$ref: '#/components/parameters/ExecPath'}
       - name: cursor
         in: query
@@ -8211,6 +8263,26 @@ components:
         keep_running: {type: boolean}
         expected_generation: {type: integer, minimum: 1}
       additionalProperties: false
+    MachineSpecDeleteAfter:
+      oneOf:
+      - type: object
+        required: [seconds]
+        properties:
+          seconds: {type: integer, minimum: 0, maximum: 3155760000}
+        additionalProperties: false
+      - type: object
+        required: [cron]
+        properties:
+          cron: {type: string, description: A five-field UTC cron expression.}
+        additionalProperties: false
+    MachineConsolePage:
+      type: object
+      required: [incarnation, next, data, more]
+      properties:
+        incarnation: {type: string}
+        next: {type: integer, format: int64, minimum: 0}
+        data: {type: [string, 'null'], contentEncoding: base64}
+        more: {type: boolean}
     Machine:
       type: object
       properties:
@@ -8218,6 +8290,8 @@ components:
         ready: {type: boolean, description: Readiness confirmed for the current execution.}
         labels: {$ref: '#/components/schemas/UserLabels'}
         delete_at: {type: string, format: date-time}
+        guest_hostname: {type: string}
+        guest_hostname_status: {type: string, enum: [pending, applied, on_start, on_wake]}
         web_url: {type: string, format: uri, description: Canonical HTTPS endpoint when the installation has an apps domain. Availability depends on the enabled HTTP service.}
         worker_id: {type: string}
         lifecycle_policy: {$ref: '#/components/schemas/LifecycleStatus'}

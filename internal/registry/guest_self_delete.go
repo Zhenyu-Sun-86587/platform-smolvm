@@ -2,9 +2,28 @@ package registry
 
 import (
 	"context"
+	"database/sql"
 )
 
-const GuestSelfDeletePath = "/v1/guest/self-delete"
+const (
+	GuestSelfDeletePath           = "/v1/guest/self-delete"
+	GuestSelfDeleteReceiptPending = "guest_receipt_pending"
+)
+
+// ConfirmGuestSelfDeleteReceipt makes the accepted operation eligible for
+// dispatch after the relay has flushed its complete receipt.
+func (s *Store) ConfirmGuestSelfDeleteReceipt(ctx context.Context, id string) error {
+	_, err := WriteResult(ctx, s, func(tx *sql.Tx) (Operation, error) {
+		op, err := readOperation(ctx, tx, id)
+		if err != nil || op.State != Queued || op.Stage != GuestSelfDeleteReceiptPending {
+			return op, err
+		}
+		return s.TransitionTx(ctx, tx, id, TransitionRequest{
+			State: Queued, Stage: "accepted", ExpectedVersion: op.Version, confirmGuestSelfDeleteReceipt: true,
+		})
+	})
+	return err
+}
 
 // GuestSelfDeleteOperation resolves the original Guest intent for an authorized
 // management reader, including after the source machine has been tombstoned.

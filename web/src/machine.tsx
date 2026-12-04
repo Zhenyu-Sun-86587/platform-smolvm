@@ -13,6 +13,7 @@ import { api, bundleBound, Callout, Details, download, fullStateBlock, label, ma
 import { Archive, Bot, ListChecks, Layers3, Ellipsis, Globe2, Pencil, ChevronDown, LayoutDashboard, SquareTerminal, FolderOpen, Network, Camera, GitFork, Settings } from "lucide-react"
 import styles from "./features/machine/detail.module.css"
 import { MachineBackups, MachineStorage } from "./features/machine/MachineBackups"
+import { MachineConsole } from "./features/machine/MachineConsole"
 import { MachineMigration } from "./features/machine/MachineMigration"
 import { MachineWebAddress, PreviewButton } from "./features/machine/MachineWebAddress"
 import { ActivityTimeline, Lineage, OverviewLinks, SizePresets } from "./features/machine/OverviewSections"
@@ -46,7 +47,8 @@ const primaryTabs = [
   { id: "forks", icon: GitFork }, { id: "automations", icon: ListChecks }, { id: "files", icon: FolderOpen },
   { id: "agents", icon: Bot }, { id: "settings", icon: Settings },
 ]
-const secondaryTabs = ["spec", "tasks", "migration"]
+const secondaryTabs = ["console", "spec", "tasks", "migration"]
+const tabLabel = (id: string) => id === "console" ? t("Console log", "控制台日志") : label(id)
 const aliases: Record<string, string> = { services: "networking", snapshots: "checkpoints", branches: "forks", activity: "settings" }
 const commandFields = () => [
   { name: "command", label: t("Command", "命令"), type: "textarea" as const, required: true },
@@ -119,11 +121,11 @@ export function MachineView({ tab, detailId, openWeb, savedFiles, ...context }: 
         key={id} title={label(id)} aria-label={label(id)}><Icon size={16} aria-hidden="true"/><span>{label(id)}</span></a>)}
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger className={styles.moreTab} data-active={secondaryActive || undefined}>
-          {secondaryActive ? label(selected) : t("More", "更多")}<ChevronDown size={12} />
+          {secondaryActive ? tabLabel(selected) : t("More", "更多")}<ChevronDown size={12} />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           {secondaryTabs.map(item => <DropdownMenuItem key={item} asChild>
-            <a aria-current={selected === item ? "page" : undefined} href={base + "/" + item}>{label(item)}</a>
+            <a aria-current={selected === item ? "page" : undefined} href={base + "/" + item}>{tabLabel(item)}</a>
           </DropdownMenuItem>)}
         </DropdownMenuContent>
       </DropdownMenu>
@@ -132,6 +134,7 @@ export function MachineView({ tab, detailId, openWeb, savedFiles, ...context }: 
     <div className={styles.content} key={machine.machine_id}>
       {selected === "desktop" && (machine.desktop_profile === "software-vnc-v1" || machine.desktop_profile === "computer-use-v1") ? <Suspense fallback={<p role="status">{t("Loading desktop…", "正在加载桌面…")}</p>}><Desktop machine={machine} revision={context.revision} embedded /></Suspense>
         : selected === "terminal" ? <Execs {...context} initialExec={detailId} />
+        : selected === "console" ? <MachineConsole machine={machine.machine_id} />
         : selected === "automations" ? <>
           <AutomationsPage actions={actions} machines={[machine]} machineId={machine.machine_id} revision={context.revision} selectedId={detailId} />
           <a href={machineHref(machine.machine_id, "tasks")}>{t("View persistent tasks", "查看持久任务")}</a>

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -117,6 +118,9 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 	envelope := r.mutation()
 	if err := validateMutation(envelope); err != nil {
 		return Operation{}, false, err
+	}
+	if r.RequireGuestSelfDeleteReceipt && (r.Kind != "delete" || r.AdmitGuest == nil || r.Scope != "POST "+GuestSelfDeletePath) {
+		return Operation{}, false, ErrInvalid
 	}
 	if !validateLabel(r.Kind, 100) {
 		return Operation{}, false, fmt.Errorf("%w: operation kind is required", ErrInvalid)
@@ -297,6 +301,9 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 		ID: id, ControlEpoch: r.Epoch, PrincipalID: r.PrincipalID, Kind: r.Kind, MachineID: r.MachineID,
 		State: Queued, Stage: "accepted", Effect: EffectNone, Request: json.RawMessage(request),
 		CreatedAt: now, UpdatedAt: now, Version: 1, Heavy: r.Heavy,
+	}
+	if r.RequireGuestSelfDeleteReceipt {
+		op.Stage = GuestSelfDeleteReceiptPending
 	}
 	var prior Machine
 	if r.MachineID != "" {
@@ -552,7 +559,10 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 		if _, err := tx.ExecContext(ctx, `INSERT INTO machines
 			(id, name, template_id, revision, binding_generation, desired_power, spec_json, idle_policy_json, keep_running, last_user_activity_at, worker_id, creator_principal_id)
 			VALUES (?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?, ?)`, op.MachineID, r.Name, r.TemplateID, desired, spec, idle, r.KeepRunning, now.UnixMilli(), op.WorkerID, nullable(r.PrincipalID)); err != nil {
-			return Operation{}, false, uniqueConflict(err)
+			if errors.Is(uniqueConflict(err), ErrConflict) {
+				return Operation{}, false, fmt.Errorf("%w: machine name %q is already in use", ErrConflict, r.Name)
+			}
+			return Operation{}, false, err
 		}
 		if err = SeedLifecycle(ctx, tx, op.MachineID, op.SourceMachineID, r.Request, op.ID); err != nil {
 			return Operation{}, false, err
@@ -780,7 +790,11 @@ func (s *Store) TransitionTx(ctx context.Context, tx *sql.Tx, id string, r Trans
 	if op.Kind == rt.MigrateMachine || r.ExpectedVersion != 0 && r.ExpectedVersion != op.Version {
 		return Operation{}, ErrOperationState
 	}
-	if !r.warmClaim && !allowedTransition(op, r.State) && !verifiedForkCancellation(op, r) &&
+	receiptPending := op.State == Queued && op.Stage == GuestSelfDeleteReceiptPending
+	if receiptPending && r.State != Cancelled && !r.confirmGuestSelfDeleteReceipt {
+		return Operation{}, ErrOperationState
+	}
+	if !r.warmClaim && !(receiptPending && r.confirmGuestSelfDeleteReceipt && r.State == Queued) && !allowedTransition(op, r.State) && !verifiedForkCancellation(op, r) &&
 		!snapshotTransferCancellation(op, r) && !verifiedManagedAutomationSnapshotCancellation(op, r) {
 		return Operation{}, fmt.Errorf("%w: %s to %s", ErrOperationState, op.State, r.State)
 	}

@@ -259,10 +259,11 @@ type MachineSpecCapture struct {
 func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kind string,
 	request, captured json.RawMessage, now time.Time, principal, credential string) error {
 	var input struct {
-		Spec     *machinespec.Spec `json:"spec"`
-		Labels   map[string]string `json:"labels"`
-		Isolated *bool             `json:"isolated"`
-		Children []struct {
+		Spec        *machinespec.Spec        `json:"spec"`
+		Labels      map[string]string        `json:"labels"`
+		Isolated    *bool                    `json:"isolated"`
+		DeleteAfter *machinespec.DeleteAfter `json:"delete_after"`
+		Children    []struct {
 			Name   string            `json:"name"`
 			Labels map[string]string `json:"labels"`
 		} `json:"children"`
@@ -318,7 +319,7 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 			}
 		}
 	}
-	if spec == nil && (len(input.Labels) != 0 || input.Isolated != nil) {
+	if spec == nil && (len(input.Labels) != 0 || input.Isolated != nil || input.DeleteAfter != nil) {
 		legacy, err := legacyMachineSpec(ctx, tx, machine)
 		if err != nil {
 			return err
@@ -327,6 +328,11 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 	}
 	if spec == nil {
 		return nil
+	}
+	if oneOf(kind, "restore", rt.VMRestore) {
+		spec.DeleteAfter = nil
+	} else if input.DeleteAfter != nil {
+		spec.DeleteAfter = input.DeleteAfter
 	}
 	// A derived machine can opt into isolation. An isolated source or
 	// snapshot keeps that guarantee on every derivative.

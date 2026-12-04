@@ -52,7 +52,7 @@ function wakeAction(machine: Machine) {
   return bundleBound(machine) ? "start" : "resume"
 }
 
-async function stopOrDelete(machine: Machine, actions: Actions, deleting: boolean, cancelTasks: boolean) {
+async function stopMachine(machine: Machine, actions: Actions, cancelTasks: boolean) {
   const path = "machines/" + segment(machine.machine_id)
   let current = await api.getMachine(machine.machine_id)
   if (current.binding_generation !== machine.binding_generation) {
@@ -74,13 +74,7 @@ async function stopOrDelete(machine: Machine, actions: Actions, deleting: boolea
   if (power === "standby" || power === "hibernated") {
     current = await after(await change(wakeAction(current)), "running")
   }
-  if (!deleting || machinePowerState(current) === "running") {
-    const stop = await change("stop", cancelTasks ? { cancel_tasks: true } : {})
-    if (!deleting) return stop
-    current = await after(stop, "stopped")
-  }
-  return actions.mutate(path, { expected_generation: current.binding_generation },
-    { method: "DELETE", revision: current.revision })
+  return change("stop", cancelTasks ? { cancel_tasks: true } : {})
 }
 
 export function powerDialog(m: Machine, actions: Actions, kind: string) {
@@ -113,7 +107,10 @@ export function powerDialog(m: Machine, actions: Actions, kind: string) {
         : kind === "stop" && !managed
           ? [{ name: "cancel_tasks", label: t("Cancel active persistent tasks first", "先取消正在运行的持久任务"), type: "checkbox" }]
           : [],
-    act: (f) => deleting || kind === "stop" ? stopOrDelete(m, actions, deleting, f.has("cancel_tasks")) :
+    act: (f) => deleting
+      ? actions.mutate("machines/" + segment(m.machine_id), { expected_generation: m.binding_generation },
+        { method: "DELETE", revision: m.revision })
+      : kind === "stop" ? stopMachine(m, actions, f.has("cancel_tasks")) :
       actions.mutate(
         "machines/" + segment(m.machine_id) + "/" + kind,
         {

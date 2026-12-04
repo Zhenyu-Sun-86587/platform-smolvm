@@ -31,7 +31,29 @@ def guest_request(platform, execution, probe, method, path, *, token=None, body=
     return response.status, response.read()
 
 
-def exercise(platform, probe_binary, check_installed_cli):
+def exercise_rename(platform, source, execution):
+    path = "machines/" + source
+    renamed = "M01 Renamed guest"
+    change = platform.change(path, "m01-rename", {"name": renamed}, platform.app(path), method="PATCH")
+    receipt = platform.complete(change)["result"]
+    assert receipt["name"] == renamed and receipt["guest_hostname"] == "m01-renamed-guest", receipt
+    assert receipt["guest_hostname_status"] in ("pending", "applied"), receipt
+    view = wait_for(lambda: current if (current := platform.app(path)).get("guest_hostname_status") == "applied" else None)
+    assert view["name"] == renamed
+    ready = platform.app(path + "/wait?until=exec", timeout=35)
+    run = platform.app(path + "/execs", "POST", {"argv": ["/bin/hostname"], "wait_seconds": 5}, {
+        "If-Control-Epoch": platform.epoch, "Idempotency-Key": "m01-check-hostname",
+        "If-Match": f'"{ready["revision"]}"',
+    })
+    output = wait_for(lambda: current if (current := platform.app("execs/" + run["exec_id"] + "/output"))["done"] else None)
+    stdout = b"".join(base64.b64decode(chunk["data"]) for chunk in output["output"] if chunk["stream"] == "stdout")
+    assert output["exit_code"] == 0 and stdout == b"m01-renamed-guest\n", output
+    assert platform.context(source)[1] == execution
+    print(json.dumps({"machine_id": source, "hostname": stdout.decode().strip(),
+                      "execution_epoch": execution["execution_epoch"], "operation_id": change["operation_id"]}), flush=True)
+
+
+def exercise(platform, probe_binary, check_installed_cli, rename_only=False):
     source = platform.complete(platform.change("machines", "m01-source", {
         "name": "M01 Guest source", "template_id": "t_system", "boot_mode": "system",
         "runtime_instance_id": platform.serve_id, "start": True,
@@ -40,6 +62,9 @@ def exercise(platform, probe_binary, check_installed_cli):
     _, execution = platform.context(source)
     wait_for(lambda: platform.guest(execution, ["cat", "/proc/1/comm"]) == b"systemd\n",
              retry=(RuntimeError, OSError))
+    if rename_only:
+        exercise_rename(platform, source, execution)
+        return
     probe = platform.place_probe(execution, probe_binary)
     wait_for((platform.relay_dir / (execution["incarnation_id"] + ".sock")).is_socket)
 
@@ -201,12 +226,16 @@ def exercise(platform, probe_binary, check_installed_cli):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("bundle", "platformd", "system-image", "probe"):
+    for name in ("bundle", "platformd", "system-image"):
         parser.add_argument("--" + name, type=lambda path: Path(path).resolve(strict=True), required=True)
+    parser.add_argument("--probe", type=lambda path: Path(path).resolve(strict=True))
+    parser.add_argument("--rename-only", action="store_true", help="exercise platform rename and guest hostname through Exec")
     parser.add_argument("--work-dir", type=Path, default=Path("/var/tmp"))
     parser.add_argument("--check-installed-cli", action="store_true")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if not args.rename_only and args.probe is None:
+        parser.error("--probe is required for the Guest identity suite")
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():
         parser.error("requires KVM and privileges to create isolated mount and network namespaces")
     if not args.isolated:
@@ -216,10 +245,18 @@ def main():
     with tempfile.TemporaryDirectory(prefix="m01-kvm-", dir=args.work_dir) as tmp, ExitStack() as stack:
         root = Path(tmp)
         root.chmod(0o755)
-        platform = Platform(args, root, stack)
+        if args.rename_only:
+            unit = f"smolvmhostname{os.getpid()}_{os.urandom(4).hex()}.slice"
+            subprocess.run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                            "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
+                            unit, "fail", "1", "MemoryAccounting", "b", "true", "0"],
+                           check=True, stdout=subprocess.DEVNULL)
+            stack.callback(subprocess.run, ["systemctl", "stop", unit], check=False)
+            os.environ["SMOLVM_WORKER_SLICE_NAME"] = unit
+        platform = Platform(args, root, stack, use_installation=args.rename_only)
         try:
             platform.start()
-            exercise(platform, args.probe, args.check_installed_cli)
+            exercise(platform, args.probe, args.check_installed_cli, args.rename_only)
         except BaseException:
             for log in ("platform.log", "serve.log", "worker.log"):
                 path = root / log

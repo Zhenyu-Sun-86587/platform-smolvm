@@ -92,6 +92,37 @@ async function createMachine() {
   return { machine_id: vm.machine_id, operation_id: op.operation_id, createStatus: response.status(), operation: op.state }
 }
 
+async function createWithSuggestedName() {
+  const suggested = page.waitForResponse(r => r.request().method() === "GET" &&
+    new URL(r.url()).pathname === "/v1/machines/suggest-name")
+  await page.getByRole("button", { name: /new machine/i }).first().click()
+  const dialog = page.getByRole("dialog")
+  const name = dialog.getByPlaceholder("my-machine")
+  const response = await suggested
+  assert.equal(response.status(), 200)
+  const suggestion = (await response.json()).name
+  assert.match(suggestion, /^[a-z]+-[a-z]+(?:-[0-9]+)?$/)
+  await page.waitForFunction(expected => document.querySelector('input[placeholder="my-machine"]')?.value === expected, suggestion)
+
+  const entered = "Console user-entered name"
+  await name.fill(entered)
+  await dialog.getByLabel("Template", { exact: true }).selectOption("t_system")
+  await dialog.getByRole("button", { name: "1 vCPU · 0.5 GiB", exact: true }).click()
+  await dialog.getByRole("checkbox", { name: "Start after creation" }).uncheck()
+  const submitted = page.waitForResponse(r => r.request().method() === "POST" &&
+    new URL(r.url()).pathname === "/v1/machines")
+  await dialog.getByRole("button", { name: "Create", exact: true }).click()
+  const accepted = await submitted
+  assert.deepEqual([accepted.status(), accepted.request().postDataJSON().name], [202, entered])
+  const receipt = await accepted.json()
+  const result = await get("/v1/operations/" + receipt.operation_id + "/wait?until=terminal")
+  const machine = await get("/v1/machines/" + result.machine_id)
+  assert.equal(result.state, "succeeded")
+  assert.equal(machine.name, entered)
+  await screenshot("live-suggested-name")
+  return { machine_id: machine.machine_id, operation_id: result.operation_id, suggested: suggestion, entered }
+}
+
 async function createWithDataDisk() {
   await page.getByRole("button", { name: /new machine/i }).first().click()
   const dialog = page.getByRole("dialog")
@@ -348,13 +379,14 @@ async function volume() {
 
 try {
   await page.addInitScript(() => localStorage.setItem("sandbox.lang", "en"))
-  await page.goto(origin + "/" + (["create", "data-disk"].includes(scenario) ? "#/machines" : machineHash))
+  await page.goto(origin + "/" + (["create", "data-disk", "suggest-name"].includes(scenario) ? "#/machines" : machineHash))
   await page.getByLabel("Username").fill("owner")
   await page.getByLabel("Password").fill(readFileSync(0, "utf8"))
   await page.getByRole("button", { name: "Sign in" }).click()
-  assert.ok(["create", "data-disk", "guest", "desktop", "observe"].includes(scenario))
+  assert.ok(["create", "data-disk", "guest", "desktop", "observe", "suggest-name"].includes(scenario))
   let result
   if (scenario === "create") result = await createMachine()
+  else if (scenario === "suggest-name") result = await createWithSuggestedName()
   else if (scenario === "data-disk") result = await createWithDataDisk()
   else if (scenario === "desktop") result = await desktop()
   else if (scenario === "observe") result = await observations()

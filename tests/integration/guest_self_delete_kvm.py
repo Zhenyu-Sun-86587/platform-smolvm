@@ -3,11 +3,10 @@
 
 import argparse
 import base64
-from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, closing
 from datetime import datetime, timedelta, timezone
+import gzip
 import hashlib
-from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -20,7 +19,7 @@ from guest_automatic_identity_kvm import guest_request
 from managed_system_vsock import Platform, request, wait_for
 
 
-GUEST_CLI = "/usr/local/bin/sandboxctl"
+GUEST_CLI = "/tmp/m01-fixture-sandboxctl"
 SELF_DELETE = "guest/self-delete"
 DEVICE_AUTH = "auth/device-authorizations"
 
@@ -115,10 +114,14 @@ ssh -F /dev/null -p 2222 -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKey
 
 
 def exercise(platform):
-    victim = create_machine(platform, "m01-self-delete")
+    name = "m01-self-delete"
+    victim = create_machine(platform, name)
     neighbor = create_machine(platform, "m01-neighbor")
     _, neighbor_execution = platform.context(neighbor)
-    credential = account_and_keys(platform, neighbor_execution)
+    if platform.args.check_account_ssh:
+        credential = account_and_keys(platform, neighbor_execution)
+    else:
+        _, credential = device_login(platform, "m01-self-delete-client")
     epoch = platform.epoch
     key = "confirmed-self-delete"
     victim_path = "machines/" + victim
@@ -151,21 +154,25 @@ def exercise(platform):
     }, status=200)
     stale = mint(200)
 
-    platform.complete(platform.change(victim_path + "/stop", "fixture-stop", {}, platform.app(victim_path)))
+    stop_ready = platform.wait_capability(victim_path, "lifecycle.stop")
+    assert stop_ready["capabilities"]["lifecycle.stop"]["supported"], stop_ready
+    platform.complete(platform.change(victim_path + "/stop", "fixture-stop", {}, stop_ready))
     platform.complete(platform.change(victim_path + "/start", "fixture-start", {}, platform.app(victim_path)))
     _, fresh = platform.context(victim)
     assert fresh["execution_epoch"] > execution["execution_epoch"]
     execution, probe = fresh, probe_for(fresh)
     active = mint(200)
+    ready_for_self_delete = platform.wait_capability(victim_path, "lifecycle.stop")
+    assert ready_for_self_delete["capabilities"]["lifecycle.stop"]["supported"], ready_for_self_delete
 
     def guest_delete(body, token=active, request_headers=headers):
         return guest_request(platform, execution, probe, "POST", SELF_DELETE, token=token,
                              body=body, headers=request_headers)[0]
 
-    assert guest_delete({"confirm": True}, token=stale) == 401
-    assert guest_delete({"confirm": False}) == 400
-    assert guest_delete({"confirm": True, "machine_id": neighbor}) == 400
-    assert guest_delete({"confirm": True},
+    assert guest_delete({"confirm": name}, token=stale) == 401
+    assert guest_delete({"confirm": "m01-neighbor"}) == 400
+    assert guest_delete({"confirm": name, "machine_id": neighbor}) == 400
+    assert guest_delete({"confirm": name},
                         request_headers={**headers, "X-Guest-Target-Machine": neighbor}) == 400
     with closing(platform.api_connection()) as public:
         public.request("POST", relay_request_path, body='{"confirm":true}',
@@ -178,10 +185,14 @@ def exercise(platform):
           flush=True)
 
     db_path = platform.root / "platform" / "platform.db"
-    # The fixture's managed SSH template provisions its key set after boot
-    # through a normal operation. Wait for that operation to release the lock.
-    wait_for(lambda: platform.app(victim_path)["binding"]["guest_management_evidence"].get("ssh_ready") is True,
-             timeout=25)
+    wait_for(lambda: not platform.app(victim_path).get("operation_id"), timeout=25)
+    # Exercise the same candidate CLI inside the Guest and in management.
+    compressed = gzip.compress(platform.args.sandboxctl.read_bytes(), compresslevel=1)
+    platform.guest(execution, ["/bin/sh", "-ec", 'umask 077; : > "$1.gz"', "prepare", GUEST_CLI])
+    for offset in range(0, len(compressed), 32768):
+        data = base64.b64encode(compressed[offset:offset + 32768]).decode()
+        platform.guest(execution, ["/bin/sh", "-ec", 'base64 -d >> "$1.gz"', "append", GUEST_CLI], data)
+    platform.guest(execution, ["/bin/sh", "-ec", 'gzip -d "$1.gz"; chmod 700 "$1"', "install", GUEST_CLI])
     # Hold the normal retirement-dispatch transaction after the durable stop checkpoint.
     # This barrier only affects the disposable SQLite fixture.
     with closing(sqlite3.connect(db_path)) as db, db:
@@ -199,34 +210,18 @@ def exercise(platform):
         assert row["state"] in {"queued", "dispatching", "observing"}, row
         return row if row["stage"] == "guest_self_stopped" else None
 
-    def discard_guest_response():
-        # The management client retained the intent. Discard Guest stdout and
-        # leave the command connected until the VM is stopped.
-        return platform.guest(execution, [
-            "/bin/sh", "-ec", '"$@" >/dev/null; exec sleep 45', "delete-self",
-            GUEST_CLI, "guest", "delete-self", "--yes", "--json",
-            "--control-epoch", epoch, "--idempotency-key", key,
-        ])
-
-    with ThreadPoolExecutor(max_workers=1) as commands:
-        interrupted = commands.submit(discard_guest_response)
-        try:
-            checkpoint = wait_for(before_retirement, timeout=35)
-        except TimeoutError:
-            if interrupted.done():
-                interrupted.result()
-            raise
-        original = checkpoint["operation_id"]
-        assert checkpoint["machine_id"] == victim and checkpoint["kind"] == "delete"
-        assert checkpoint["effect"] == "partial" and checkpoint["source_disposition"] == "EXITED", checkpoint
-        assert platform.app(victim_path)["power_state"] == "stopped"
-        assert wait([interrupted], timeout=15).done == {interrupted}, "Guest transport stayed open after stop"
-        try:
-            interrupted.result()
-        except (HTTPException, OSError, RuntimeError):
-            pass
-        else:
-            raise AssertionError("Guest command received a reply after its execution had stopped")
+    accepted = json.loads(platform.guest(execution, [
+        GUEST_CLI, "guest", "delete-self", name, "--yes", "--json",
+        "--control-epoch", epoch, "--idempotency-key", key,
+    ]))
+    assert accepted["machine_id"] == victim and accepted["kind"] == "delete", accepted
+    assert accepted["state"] == "queued" and accepted["stage"] == "guest_receipt_pending", accepted
+    checkpoint = wait_for(before_retirement, timeout=35)
+    original = checkpoint["operation_id"]
+    assert original == accepted["operation_id"]
+    assert checkpoint["machine_id"] == victim and checkpoint["kind"] == "delete"
+    assert checkpoint["effect"] == "partial" and checkpoint["source_disposition"] == "EXITED", checkpoint
+    assert platform.app(victim_path)["power_state"] == "stopped"
 
     stop = platform.native("/operations/" + original + "-stop")
     assert stop["phase"] == "COMPLETED" and stop["kind"] == "stop", stop
@@ -266,7 +261,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("bundle", "platformd", "system-image", "probe", "sandboxctl"):
         parser.add_argument("--" + name, type=lambda path: Path(path).resolve(strict=True), required=True)
-    parser.add_argument("--work-dir", type=Path, default=Path("/tmp"))
+    parser.add_argument("--work-dir", type=Path, default=Path("/var/tmp"))
+    parser.add_argument("--check-account-ssh", action="store_true", help="also exercise the managed SSH key fixture")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():
@@ -278,7 +274,14 @@ def main():
     with tempfile.TemporaryDirectory(prefix="m01-self-delete-", dir=args.work_dir) as tmp, ExitStack() as stack:
         root = Path(tmp)
         root.chmod(0o755)
-        platform = Platform(args, root, stack, state_tmpfs=True, use_installation=True, managed_ssh=True)
+        unit = f"smolvmguestdelete{os.getpid()}_{os.urandom(4).hex()}.slice"
+        subprocess.run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                        "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
+                        unit, "fail", "1", "MemoryAccounting", "b", "true", "0"],
+                       check=True, stdout=subprocess.DEVNULL)
+        stack.callback(subprocess.run, ["systemctl", "stop", unit], check=False)
+        os.environ["SMOLVM_WORKER_SLICE_NAME"] = unit
+        platform = Platform(args, root, stack, use_installation=True, managed_ssh=args.check_account_ssh)
         try:
             platform.start()
             exercise(platform)

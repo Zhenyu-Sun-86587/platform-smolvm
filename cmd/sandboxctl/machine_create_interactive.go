@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"os"
 	"strings"
+
+	"sandbox-platform/internal/machinename"
 )
 
 func (c *client) promptMachineName(ctx context.Context, editor *lineEditor) (string, error) {
@@ -41,7 +43,7 @@ func (c *client) interactiveNameSuggestion(ctx context.Context) string {
 		for _, item := range items {
 			used[item.Name] = true
 		}
-		for i := range len(machineAdjectives) * len(machineNouns) {
+		for i := range machinename.Count {
 			if name := machineNamePair(seed, i); !used[name] {
 				return name
 			}

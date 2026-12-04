@@ -39,9 +39,9 @@ export declare class GuestClient extends Client {
     identity(signal?: AbortSignal): Promise<GuestIdentity>;
     /** Prepare an intent that management can use even if the Guest exits before its reply. */
     prepareSelfDelete({ intent, signal }?: Pick<WriteOptions, "intent" | "signal">): Promise<GuestSelfDeleteIntent>;
-    /** Submit once and return the accepted Operation without waiting inside the Guest. */
+    /** Confirm this machine by name and return its accepted delete Operation. */
     deleteSelf({ confirm, receipt, signal }: {
-        confirm: boolean;
+        confirm: string;
         receipt: GuestSelfDeleteIntent;
         signal?: AbortSignal;
     }): Promise<Operation>;

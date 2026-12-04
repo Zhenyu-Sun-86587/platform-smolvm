@@ -32,6 +32,9 @@ func (c *client) exec() *cobra.Command {
 		}
 		body := commandArgs(args[1:], directory, user)
 		body["timeout_seconds"], body["wait_seconds"] = timeout, wait
+		if !c.noWait {
+			body["foreground"] = true
+		}
 		if tty || c.noWait {
 			body["wait_seconds"] = 0
 		}
@@ -56,15 +59,8 @@ func (c *client) exec() *cobra.Command {
 			return c.print(cmd, raw)
 		case tty:
 			return c.attachTerminal(cmd, output)
-		case follow:
-			return c.observeExec(cmd, raw, output, true)
-		case c.jsonOutput:
-			if err := c.print(cmd, raw); err != nil {
-				return err
-			}
-			return execExit(output)
 		default:
-			return c.observeExec(cmd, raw, output, false)
+			return c.observeExec(cmd, raw, output, follow)
 		}
 	})
 	command.Flags().StringVar(&cwd, "cwd", "/workspace", "Guest working directory (follow and tty use the runtime default)")
@@ -82,8 +78,10 @@ func (c *client) observeExec(cmd *cobra.Command, raw json.RawMessage, output exe
 	id := output.ID
 	for {
 		if c.jsonOutput {
-			if err := c.print(cmd, raw); err != nil {
-				return err
+			if follow || output.Done {
+				if err := c.print(cmd, raw); err != nil {
+					return err
+				}
 			}
 		} else if err := c.writeExecOutput(cmd, output); err != nil {
 			return err
@@ -91,12 +89,8 @@ func (c *client) observeExec(cmd *cobra.Command, raw json.RawMessage, output exe
 		if output.Done && output.Next >= output.End {
 			return execExit(output)
 		}
-		if !follow && !output.Done {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Native exec %s at byte %d\n", id, output.Next)
-			return nil
-		}
 		cursor := output.Next
-		path := res("execs", id) + "/output?wait=true&cursor=" + strconv.FormatUint(cursor, 10)
+		path := res("execs", id) + "/output?foreground=true&wait=true&cursor=" + strconv.FormatUint(cursor, 10)
 		if err := c.get(ctx, path, &raw); err != nil {
 			if ctx.Err() != nil {
 				return execObserveError(id, ctx.Err())
@@ -116,7 +110,7 @@ func (c *client) observeExec(cmd *cobra.Command, raw json.RawMessage, output exe
 func execObserveError(id string, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return &apiError{ExitCode: 124, Detail: apiErrorDetail{
-			Code: "EXEC_WAIT_TIMEOUT", Message: "wait deadline exceeded; read the original session with execs output " + id,
+			Code: "EXEC_WAIT_TIMEOUT", Message: "foreground exec deadline exceeded; inspect the session with execs output " + id,
 			ExecID: id, Effect: "unknown", Retry: "client_decision",
 		}}
 	}

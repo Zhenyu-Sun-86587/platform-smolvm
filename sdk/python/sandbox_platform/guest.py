@@ -264,14 +264,14 @@ class GuestClient(_GuestResources, Client):
         original = intent or self.intent()
         return GuestSelfDeleteIntent(identity["machine_id"], original.epoch, original.key)
 
-    def delete_self(self, *, confirm: bool, receipt: GuestSelfDeleteIntent) -> Operation:
-        """Submit once and return the accepted Operation without waiting inside the Guest."""
-        if confirm is not True:
-            raise ValueError("Guest self-delete requires explicit confirmation")
+    def delete_self(self, *, confirm: str, receipt: GuestSelfDeleteIntent) -> Operation:
+        """Confirm this machine by name and return its accepted delete Operation."""
+        if not isinstance(confirm, str) or not confirm.strip():
+            raise ValueError("Guest self-delete requires explicit confirmation by machine name")
         response = None
         try:
             response = self._request("POST", SELF_DELETE_PATH, stream=True, target_machine=receipt.machine_id,
-                                     headers=mutation_headers(receipt.mutation, None), json={"confirm": True})
+                                     headers=mutation_headers(receipt.mutation, None), json={"confirm": confirm})
             response.read()
             self._check(response)
             return self_delete_response(response, receipt)
@@ -397,14 +397,14 @@ class AsyncGuestClient(_GuestResources, AsyncClient):
         original = intent or await self.intent()
         return GuestSelfDeleteIntent(identity["machine_id"], original.epoch, original.key)
 
-    async def delete_self(self, *, confirm: bool, receipt: GuestSelfDeleteIntent) -> Operation:
-        """Submit once and return the accepted Operation without waiting inside the Guest."""
-        if confirm is not True:
-            raise ValueError("Guest self-delete requires explicit confirmation")
+    async def delete_self(self, *, confirm: str, receipt: GuestSelfDeleteIntent) -> Operation:
+        """Confirm this machine by name and return its accepted delete Operation."""
+        if not isinstance(confirm, str) or not confirm.strip():
+            raise ValueError("Guest self-delete requires explicit confirmation by machine name")
         response = None
         try:
             response = await self._request("POST", SELF_DELETE_PATH, stream=True, target_machine=receipt.machine_id,
-                                     headers=mutation_headers(receipt.mutation, None), json={"confirm": True})
+                                     headers=mutation_headers(receipt.mutation, None), json={"confirm": confirm})
             await response.aread()
             self._check(response)
             return self_delete_response(response, receipt)

@@ -102,9 +102,12 @@ class Observations(Generic[OperationResult, MachineResult]):
         return self._wait_for(item("tasks", task_id), "task", task_id, lambda task: task["state"] in TERMINAL_TASKS,
                               timeout, on_update, cancel_event, change=state_wait, **self._task_scope(**scope))
 
-    def wait_exec(self, exec_id, timeout=180, *, on_update=None, cancel_event=None):
+    def wait_exec(self, exec_id, timeout=180, *, on_update=None, cancel_event=None, foreground=False):
+        def change(previous):
+            return {**state_wait(previous), **({"foreground": "true"} if foreground else {})}
+
         return self._wait_for(item("execs", exec_id), "exec", exec_id, lambda result: result["done"],
-                              timeout, on_update, cancel_event, change=state_wait)
+                              timeout, on_update, cancel_event, change=change)
 
     def _task_scope(self):
         return {}
@@ -198,7 +201,7 @@ TASKS = {
     "read_output": "read_task_output", "output": "task_output", "wait": "wait_task", "wait_success": "wait_task_success",
 }
 EXECS = {
-    "start": "start_exec", "list": "list_execs", "get": "get_exec", "cancel": "cancel_exec", "stdin": "exec_stdin",
+    "start": "start_exec", "run": "run_exec", "list": "list_execs", "get": "get_exec", "cancel": "cancel_exec", "stdin": "exec_stdin",
     "resize": "resize_exec", "read_output": "read_exec_output", "output": "exec_output", "wait": "wait_exec",
     "wait_success": "wait_exec_success",
 }
@@ -215,7 +218,7 @@ def register_resources(client, *, asynchronous=False):
     client.machines = group(client, MACHINES)
     products = AsyncMachineProductResource(client) if asynchronous else MachineProductResource(client)
     for method in ("rename", "set_auto_suspend_timeout", "set_auto_hibernate_timeout",
-                   "set_idle_ignore_outbound", "set_delete_after"):
+                   "set_idle_ignore_outbound", "set_delete_after", "logs", "suggest_available_name"):
         setattr(client.machines, method, getattr(products, method))
     client.machines.suggest_name = suggest_name
     client.machines.usage = client.get_machine_metrics

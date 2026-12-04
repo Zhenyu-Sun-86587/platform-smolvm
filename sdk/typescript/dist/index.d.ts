@@ -6,6 +6,7 @@ import { FileSystemResource } from "./files.js";
 import { ComputerResource } from "./computer.js";
 import { SnapshotVersionsResource } from "./snapshot-versions.js";
 import type { SnapshotRestoreOptions } from "./snapshot-versions.js";
+import type { SpecDeleteAfter } from "./machine-spec.js";
 import { MachineBackupsResource, MachineStorageResource } from "./machine-storage.js";
 import { AgentSessionsResource } from "./agent-sessions.js";
 import { ComposioResource } from "./composio.js";
@@ -614,6 +615,8 @@ export interface Machine extends Omit<CreateMachine, "lifecycle_policy" | "netwo
     machine_id: string;
     worker_id?: string;
     desktop_profile?: DesktopProfile;
+    guest_hostname?: string;
+    guest_hostname_status?: "pending" | "applied" | "on_start" | "on_wake";
     spec?: {
         resources?: Resources;
     };
@@ -1100,10 +1103,11 @@ export declare class Client {
         managedAutomations?: boolean;
     }): Promise<Operation>;
     clone(id: string, childName: string, options?: MachineWriteOptions): Promise<Operation>;
-    fork(id: string, childName: string, { requireIndependent, memoryForkBackend, isolated, ...options }?: MachineWriteOptions & {
+    fork(id: string, childName: string, { requireIndependent, memoryForkBackend, isolated, deleteAfter, ...options }?: MachineWriteOptions & {
         requireIndependent?: boolean;
         memoryForkBackend?: MemoryForkBackend;
         isolated?: boolean;
+        deleteAfter?: SpecDeleteAfter;
     }): Promise<Operation>;
     forkBatch(id: string, request: ForkBatch, options?: MachineWriteOptions): Promise<Operation>;
     restore(snapshotID: string, name: string, { volumeRestorePolicy, managedAutomations, isolated, spec, ...options }?: SnapshotRestoreOptions): Promise<Operation>;

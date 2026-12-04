@@ -145,20 +145,7 @@ func (s *Server) expireMachineSpec(ctx context.Context, now time.Time, owner, ep
 	var admit func(registry.Binding, string) error
 	request := lifecycle.Action{Reason: "machine_spec_delete_after", CancelTasks: true}
 	if b != nil && b.RuntimeInstanceObjectID != "" {
-		switch b.PowerState {
-		case registry.PowerStopped:
-			admit = s.AdmitNativeDelete
-		case registry.PowerRunning:
-			kind, admit = "stop", s.AdmitNativePower
-		case registry.PowerStandby:
-			kind, admit = rt.Wake, s.AdmitNativePower
-			request.ExpectedPowerState = registry.PowerStandby
-		case registry.PowerHibernated:
-			kind = "start"
-			request.ExpectedPowerState = registry.PowerHibernated
-		default:
-			return nil
-		}
+		admit = s.AdmitNativeDelete
 	}
 	request.ExpectedGeneration = m.BindingGeneration
 	req := registry.AcceptRequest{Kind: kind, MachineID: m.ID, PrincipalID: owner, Epoch: epoch,
@@ -167,7 +154,7 @@ func (s *Server) expireMachineSpec(ctx context.Context, now time.Time, owner, ep
 		// A fresh attempt after a confirmed refusal is fenced to that new revision.
 		Key:              fmt.Sprintf("%d-%s-%d", value.DeleteAt.UnixMilli(), kind, m.Revision),
 		ExpectedRevision: m.Revision, ExpectedGeneration: m.BindingGeneration, ExpectedPowerState: request.ExpectedPowerState,
-		Request: lifecycle.JSON(request), AdmitRuntime: s.AdmitRuntime, AdmitNative: admit, Heavy: kind == "start" || kind == rt.Wake}
+		Request: lifecycle.JSON(request), AdmitRuntime: s.AdmitRuntime, AdmitNative: admit}
 	req.OnAccepted = func(ctx context.Context, tx *sql.Tx, _ registry.Operation) error {
 		var deadline sql.NullInt64
 		if err := tx.QueryRowContext(ctx, "SELECT delete_at FROM machine_specs WHERE machine_id=?", m.ID).Scan(&deadline); err != nil {

@@ -252,6 +252,62 @@ def checkpoint_case(platform, *, check_catalog=True, source_disposition="running
         print("Hibernated topology stayed immutable. Exact wake retained the projected volume IDs and clone writes.", flush=True)
 
 
+def hibernated_expiry_case(platform):
+    product = Product(platform)
+    machine = product.machine("Hibernated expiry")
+    source = product.start(machine)
+    sleeping = product.applied(machine + "/hibernate", machine=machine)
+    capture = sleeping["result"]["statepoint"]["capture_id"]
+    assert platform.app(machine)["power_state"] == "hibernated"
+    state = platform.app(machine + "/spec")
+    platform.change(machine + "/spec", "sleeping-expiry", {
+        "expected_revision": state["revision"], "patch": {"delete_after": {"seconds": 1}},
+    }, method="PATCH", status=200)
+    wait_for(lambda: platform.app(machine).get("deleted_at"), timeout=45)
+
+    with closing(sqlite3.connect((platform.root / "platform/platform.db").as_uri() + "?mode=ro", uri=True)) as db:
+        deleted, = db.execute("SELECT id FROM operations WHERE machine_id=? AND kind='delete' AND state='succeeded'",
+                              (machine.split("/")[-1],)).fetchall()
+    retirement = platform.native("/operations/" + deleted[0])
+    assert retirement["phase"] == "COMPLETED" and retirement["expected_execution_epoch"] == source["execution_epoch"], retirement
+    with closing(sqlite3.connect((platform.root / "catalog/catalog.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+        assert db.execute("SELECT state FROM root_refs WHERE owner_kind='statepoint_hibernate' AND owner_id=?",
+                          (capture,)).fetchone() == ("dropped",)
+        assert db.execute("SELECT max(execution_epoch) FROM executions WHERE instance_id=?",
+                          (source["instance_id"],)).fetchone() == (source["execution_epoch"],)
+    print("A hibernated machine expired under one delete receipt without a new execution.", flush=True)
+
+
+def running_delete_case(platform):
+    product = Product(platform)
+    machine = product.machine("Running delete source")
+    target = product.machine("Running delete volume consumer")
+    volume = product.volume("Independent running-delete data")
+    volume_id = volume["volume_id"]
+    product.attach(machine, volume, "data")
+    source = product.start(machine)
+    assert platform.app(machine)["power_state"] == "running"
+    disks = product.disks(source)
+    marker = "independent-data-after-running-delete"
+    product.write(source, disks[volume_id][0], marker)
+    root_head, = [disk["writable_head_id"] for identity, (_, disk) in disks.items() if identity != volume_id]
+
+    deleted = product.applied(machine, machine=machine, method="DELETE")
+    stop = platform.native("/operations/" + deleted["operation_id"] + "-stop")
+    assert stop["phase"] == "COMPLETED" and stop["expected_execution_epoch"] == source["execution_epoch"], stop
+    assert platform.app(machine)["deleted_at"]
+    wait_for(lambda: product.head_collected(root_head))
+
+    detached = product.read_volume(volume_id)
+    assert detached["lifecycle"] == "persistent" and detached["attachments"] == [], detached
+    product.attach(target, detached, "data")
+    destination = product.start(target)
+    path, _ = product.disks(destination)[volume_id]
+    assert product.read(destination, path, len(marker)) == marker.encode()
+    print("One running-machine DELETE stopped and retired the source. A second machine read the independent volume's original bytes.",
+          flush=True)
+
+
 def lifecycle_case(platform):
     product = Product(platform)
     machine = product.machine("Volume lifecycle source")
@@ -861,7 +917,7 @@ def main():
     parser.add_argument("--checkpoint-data-only", action="store_true",
                         help="omit projection assertions when measuring a historical installation")
     parser.add_argument("--case", choices=("checkpoint", "detached-checkpoint", "deleted-checkpoint", "lifecycle",
-                                           "machine-fork", "native-roles", "growth-fault"),
+                                           "machine-fork", "native-roles", "growth-fault", "running-delete", "hibernated-expiry"),
                         default="checkpoint")
     parser.add_argument("--fsync-shim", type=lambda path: Path(path).resolve(strict=True),
                         help="prebuilt shared library from tests/fixtures/volume-fsync-fault.c")
@@ -912,6 +968,10 @@ def main():
                                 verify_retired_head=args.verify_retired_head)
             elif args.case == "lifecycle":
                 lifecycle_case(platform)
+            elif args.case == "running-delete":
+                running_delete_case(platform)
+            elif args.case == "hibernated-expiry":
+                hibernated_expiry_case(platform)
             elif args.case == "machine-fork":
                 machine_fork_case(platform)
             elif args.case == "native-roles":

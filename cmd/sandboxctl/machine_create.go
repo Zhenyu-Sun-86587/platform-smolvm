@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"sandbox-platform/internal/machinename"
 	rt "sandbox-platform/internal/runtime"
 )
 
@@ -23,13 +24,8 @@ var machineSizes = map[string]struct{ cpu, memory int }{
 	"1c0.5g": {1, 512}, "1c1g": {1, 1024}, "2c2g": {2, 2048}, "4c4g": {4, 4096}, "4c8g": {4, 8192}, "8c16g": {8, 16384},
 }
 
-var machineAdjectives = [...]string{"amber", "brisk", "calm", "coral", "golden", "misty", "quiet", "silver"}
-var machineNouns = [...]string{"aspen", "brook", "cedar", "fjord", "harbor", "meadow", "ridge", "willow"}
-
 func machineNamePair(seed [32]byte, offset int) string {
-	adjective := (int(seed[0]) + offset/len(machineNouns)) % len(machineAdjectives)
-	noun := (int(seed[1]) + offset) % len(machineNouns)
-	return machineAdjectives[adjective] + "-" + machineNouns[noun]
+	return machinename.Pair(seed, offset)
 }
 
 func suggestedMachineName(key string) string {
@@ -269,6 +265,7 @@ func (c *client) createNamedMachine(cmd *cobra.Command, path string, args []stri
 }
 
 func (c *client) createMachine() *cobra.Command {
+	var deleteAfter string
 	var fromSnapshot, template, bootMode, runtimeInstance, networkID, networkMode, workerID, lifecycleJSON, memoryProfile string
 	var size, restoreSpec string
 	var volumeArgs []string
@@ -283,6 +280,9 @@ func (c *client) createMachine() *cobra.Command {
 			return errors.New("--connect cannot be combined with --json, --no-wait or --start=false")
 		}
 		if cmd.Flags().Changed("from-snapshot") {
+			if cmd.Flags().Changed("delete-after") {
+				return errors.New("set --delete-after after restoring the snapshot")
+			}
 			if len(volumeArgs) != 0 {
 				return errors.New("--volume requires creation from a System template")
 			}
@@ -349,6 +349,13 @@ func (c *client) createMachine() *cobra.Command {
 		body := map[string]any{
 			"template_id": selected.ID, "boot_mode": bootMode, "start": start,
 			"resources": resources,
+		}
+		if cmd.Flags().Changed("delete-after") {
+			rule, err := parseDeleteAfter(deleteAfter)
+			if err != nil {
+				return err
+			}
+			body["spec"] = map[string]any{"version": 1, "delete_after": rule}
 		}
 		if len(attachments) != 0 {
 			body["volume_attachments"] = attachments
@@ -422,6 +429,7 @@ func (c *client) createMachine() *cobra.Command {
 		}, connect, noConnect)
 	})
 	create.Aliases = []string{"create"}
+	create.Flags().StringVar(&deleteAfter, "delete-after", "", deleteAfterHelp)
 	create.Flags().StringVar(&template, "template", "", "Template ID (defaults to the latest usable template in the preferred boot mode)")
 	create.Flags().StringArrayVar(&volumeArgs, "volume", nil, "Mount a persistent volume as VOLUME_ID:/guest/path[:ro|rw] (repeatable)")
 	create.Flags().StringVar(&fromSnapshot, "from-snapshot", "", "Restore a snapshot ID, name or NAME@VERSION to a new machine")

@@ -450,6 +450,21 @@ func (s *Server) configure(ctx context.Context, j *lifecycle.Job) error {
 		obs = &x
 	}
 	result["status"] = status
+	if v.Name != nil {
+		result["name"] = *v.Name
+		if !j.Binding.BundleRoute().Legacy() {
+			result["guest_hostname"] = lifecycle.SanitizeGuestHostname(*v.Name)
+			result["guest_hostname_status"] = "on_start"
+			if j.Binding.PowerState == registry.PowerRunning {
+				result["guest_hostname_status"] = "pending"
+				if lifecycle.GuestHostnameApplied(j.Binding, *v.Name) {
+					result["guest_hostname_status"] = "applied"
+				}
+			} else if j.Binding.PowerState == registry.PowerStandby || j.Binding.PowerState == registry.PowerHibernated {
+				result["guest_hostname_status"] = "on_wake"
+			}
+		}
+	}
 	err = j.Done(ctx, registry.TransitionRequest{Effect: "applied", Observation: obs, Result: lifecycle.JSON(result), Apply: func(ctx context.Context, tx *sql.Tx) error {
 		var idle, res any
 		if v.Idle != nil {

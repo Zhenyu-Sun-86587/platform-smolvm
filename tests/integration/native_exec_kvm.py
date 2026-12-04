@@ -18,10 +18,11 @@ from managed_system_vsock import Platform, wait_for, worker
 
 
 @contextmanager
-def attach(platform, session, cursor, ticket):
+def attach(platform, session, cursor, ticket, *, foreground=False):
+    query = f"cursor={cursor}" + ("&foreground=true" if foreground else "")
     with socket.create_connection(("127.0.0.1", platform.port), timeout=15) as connection:
         connection.sendall((
-            f"GET /v1/{session}/attach?cursor={cursor} HTTP/1.1\r\n"
+            f"GET /v1/{session}/attach?{query} HTTP/1.1\r\n"
             f"Host: 127.0.0.1:{platform.port}\r\nOrigin: {platform.origin}\r\n"
             "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
             f"Sec-WebSocket-Key: {base64.b64encode(os.urandom(16)).decode()}\r\n"
@@ -120,6 +121,27 @@ def test(args, root, stack):
                 raise AssertionError(item)
         raise AssertionError("terminal did not report its exit code")
 
+    if args.machine_console:
+        path = f"/v1/{source}/console"
+        history = as_user(source + "/console")
+        with closing(platform.api_connection()) as connection:
+            connection.request("GET", path)
+            assert connection.getresponse().status == 401
+        while history["more"]:
+            history = as_user(source + f"/console?incarnation={history['incarnation']}&after={history['next']}")
+        with closing(platform.api_connection()) as connection:
+            connection.request("GET", path + f"?follow=true&incarnation={history['incarnation']}&after={history['next']}",
+                               headers={"Authorization": "Bearer " + readonly["token"]})
+            stream = connection.getresponse()
+            assert stream.status == 200 and stream.getheader("Content-Type") == "application/x-ndjson"
+            platform.guest(ref, ["/bin/sh", "-ec", 'printf "console-only-marker\n" >/dev/console; printf "exec-only-marker"'])
+            data = b""
+            while b"console-only-marker" not in data:
+                data += base64.b64decode(json.loads(stream.readline())["data"])
+            assert b"exec-only-marker" not in data
+        print("Authorized external console history and live tail observed Guest console bytes independently of Exec.", flush=True)
+        return
+
     spec = dict(argv=["/bin/sh", "-ec", 'printf "before:%s:%s:%s\\n" "$RECONNECT_MARKER" "$(pwd)" "$(stty size)"; '
                       'IFS= read -r first; IFS= read -r second; printf "after:%s:%s:%s\\n" "$first" "$second" "$(stty size)"; exit 17'],
                 env={"RECONNECT_MARKER": "marker"}, tty=True, interactive=True,
@@ -191,6 +213,41 @@ def test(args, root, stack):
         (chunk["stream"], base64.b64decode(chunk["data"])) for chunk in final["output"]
     } == {("stdout", b"stdout"), ("stderr", b"stderr")}, final
 
+    task = platform.complete(platform.change(source + "/tasks", "exec-independent-task", {
+        "argv": ["/bin/sh", "-ec", 'echo $$ > /run/exec-independent-task.pid; exec sleep 90'],
+        "task_key": "exec-independent",
+    }, platform.app(source)))["result"]["task_id"]
+    foreground = start("foreground-close", dict(argv=["/bin/sh", "-ec",
+        'sleep 90 & echo "$$ $!" > /run/exec-foreground-pids; wait'], interactive=True))
+    live = "execs/" + foreground["exec_id"]
+    assert as_user(live + "?foreground=true", status=403, credential=readonly)["error"]["code"] == "PERMISSION_DENIED"
+    with attach(platform, live, 0, ticket(live), foreground=True) as receive:
+        assert receive() == {"type": "ready", "stdin_seq": 0}
+        pids = wait_for(lambda: platform.guest(ref, ["cat", "/run/exec-foreground-pids"]),
+                        retry=(OSError, RuntimeError)).decode().split()
+        assert len(pids) == 2
+    wait_for(lambda: as_user(live)["done"])
+    wait_for(lambda: platform.guest(ref, ["/bin/sh", "-ec",
+        'for pid; do [ ! -e "/proc/$pid/stat" ] || grep -q ") Z " "/proc/$pid/stat" || exit 1; done',
+        "check", *pids]) == b"", retry=(OSError, RuntimeError))
+    timed = start("foreground-runtime-timeout", dict(argv=["/bin/sh", "-ec",
+        'sleep 90 & echo "$$ $!" > /run/exec-timeout-pids; wait'], timeout_seconds=2, wait_seconds=10, foreground=True))
+    timed_path = "execs/" + timed["exec_id"]
+    wait_for(lambda: as_user(timed_path)["done"])
+    timed_pids = platform.guest(ref, ["cat", "/run/exec-timeout-pids"]).decode().split()
+    wait_for(lambda: platform.guest(ref, ["/bin/sh", "-ec",
+        'for pid; do [ ! -e "/proc/$pid/stat" ] || grep -q ") Z " "/proc/$pid/stat" || exit 1; done',
+        "check", *timed_pids]) == b"", retry=(OSError, RuntimeError))
+    task_path = "tasks/" + task
+    assert platform.app(task_path)["state"] == "running"
+    print("Closing and timing out foreground Exec reaped their process groups. The independent Task kept running.",
+          flush=True)
+    cancelled = platform.complete(platform.app(task_path + "/cancel", "POST", {"grace_seconds": 1}, {
+        "If-Control-Epoch": platform.epoch, "Idempotency-Key": "cancel-exec-independent-task",
+        "If-Match": f'"{platform.app(source)["revision"]}"',
+    }, 202))
+    assert cancelled["result"]["state"] == platform.app(task_path)["state"] == "cancelled"
+
     interrupted = start("platform-process-death", dict(argv=["/bin/sh", "-ec", 'echo $$ > /run/exec-reconnect.pid; '
         'printf running; exec /bin/sleep 90'], wait_seconds=10))
     old = "execs/" + interrupted["exec_id"]
@@ -224,6 +281,7 @@ def main():
     for option in ("--bundle", "--platformd", "--system-image"):
         parser.add_argument(option, type=lambda path: Path(path).resolve(), required=True)
     parser.add_argument("--work-dir", type=Path, default=Path("/var/tmp"))
+    parser.add_argument("--machine-console", action="store_true", help="exercise managed console history and following")
     parser.add_argument("--expect-unsupported", action="store_true", help="verify the original System Agent rejects streaming")
     parser.add_argument("--authorized-only", action="store_true",
                         help="exercise current owner sessions, fresh tickets and authorized operations on an installed Bundle")
@@ -237,9 +295,13 @@ def main():
     with tempfile.TemporaryDirectory(dir=args.work_dir, prefix="exec-kvm-") as directory, ExitStack() as stack:
         root = Path(directory)
         root.chmod(0o755)
-        (root / "platform").mkdir()
-        subprocess.run(["mount", "-t", "tmpfs", "-o", "size=4G", "tmpfs", root / "platform"], check=True)
-        stack.callback(subprocess.run, ["umount", root / "platform"], check=True)
+        unit = f"smolvmnativeexec{os.getpid()}_{os.urandom(4).hex()}.slice"
+        subprocess.run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                        "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
+                        unit, "fail", "1", "MemoryAccounting", "b", "true", "0"],
+                       check=True, stdout=subprocess.DEVNULL)
+        stack.callback(subprocess.run, ["systemctl", "stop", unit], check=False)
+        os.environ["SMOLVM_WORKER_SLICE_NAME"] = unit
         try:
             test(args, root, stack)
         except BaseException:

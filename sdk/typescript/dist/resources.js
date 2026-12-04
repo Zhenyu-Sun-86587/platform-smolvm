@@ -96,6 +96,49 @@ export class MachinesResource {
             return { boot_mode: "system", runtime_instance_id: local };
         throw new Error("No registered runtime supports boot.system");
     }
+    async *logs(id, options = {}) {
+        const path = machine(id) + "/console";
+        const { follow, signal } = options;
+        let { incarnation = "", after = 0 } = options;
+        checkedInteger(after, "after");
+        if (follow) {
+            const response = await this.client.response(query(path, { incarnation, after: String(after), follow: "true" }), { signal });
+            if (!response.body)
+                throw new TypeError("Machine console stream has no body");
+            const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+            let buffered = "";
+            try {
+                for (;;) {
+                    const { done, value } = await reader.read();
+                    if (done)
+                        return;
+                    buffered += value;
+                    for (let newline = buffered.indexOf("\n"); newline >= 0; newline = buffered.indexOf("\n")) {
+                        const page = JSON.parse(buffered.slice(0, newline));
+                        buffered = buffered.slice(newline + 1);
+                        if (page.data)
+                            yield decodeBytes(page.data);
+                    }
+                }
+            }
+            finally {
+                await reader.cancel().catch(() => undefined);
+                reader.releaseLock();
+            }
+        }
+        for (;;) {
+            const page = await this.client.get(query(path, { incarnation, after: String(after) }), signal);
+            if (page.data)
+                yield decodeBytes(page.data);
+            if (!page.more)
+                return;
+            incarnation = page.incarnation;
+            after = page.next;
+        }
+    }
+    async suggestAvailableName(signal) {
+        return (await this.client.get("machines/suggest-name", signal)).name;
+    }
     create(spec, options) { return this.client.createMachine(spec, options); }
     get(id, signal) { return this.client.getMachine(id, signal); }
     list(options = {}) {
@@ -197,11 +240,15 @@ export class ExecsResource {
         this.client = client;
     }
     start(id, spec, options) { return this.client.startExec(id, spec, options); }
+    async run(id, spec, { timeoutMs, onUpdate, ...options } = {}) {
+        const started = await this.start(id, { ...spec, foreground: true }, options);
+        return started.done ? started : this.wait(started.exec_id, { timeoutMs, onUpdate, signal: options.signal, foreground: true });
+    }
     get(id, signal) { return this.client.get("execs/" + encodeURIComponent(id), signal); }
     list(id, signal) { return this.client.pages(machine(id) + "/execs", 100, signal); }
     listPage(id, options) { return this.client.page(machine(id) + "/execs", options); }
     wait(id, options) {
-        const path = "execs/" + encodeURIComponent(id);
+        const path = "execs/" + encodeURIComponent(id) + (options?.foreground ? "?foreground=true" : "");
         return observeUntil("exec", id, (signal, prior) => this.client.get(prior ? query(path, { after_state: prior.state }) : path, signal), value => value.done, options, true);
     }
     terminate(id, signal) { return this.client.terminateExec(id, signal); }
@@ -220,9 +267,9 @@ export class ExecsResource {
     output(id, options = {}) {
         return outputPages(options.cursor ?? 0, cursor => this.readOutput(id, { wait: true, ...options, cursor }), page => page.done && page.next >= page.end, (page, cursor) => options.wait === false && page.next === cursor);
     }
-    attach(id, signal) {
+    attach(id, signal, { foreground = false } = {}) {
         const path = "execs/" + encodeURIComponent(id);
-        return this.client.browserSocket(path + "/attach", path + "/attach-ticket", "sandbox.terminal.v1", signal);
+        return this.client.browserSocket(path + "/attach" + (foreground ? "?foreground=true" : ""), path + "/attach-ticket", "sandbox.terminal.v1", signal);
     }
 }
 const maxFileSkip = 16 << 20;

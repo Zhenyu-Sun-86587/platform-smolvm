@@ -526,10 +526,12 @@ class Client(Observations[Operation, Machine]):
         return self._machine_mutation(machine_id, "snapshots", body, **options)
 
     def fork(self, machine_id, child_name, *, require_independent=False, memory_fork_backend: MemoryForkBackend | None = None,
-             isolated: bool | None = None, **options):
+             isolated: bool | None = None, delete_after=None, **options):
         if memory_fork_backend and not require_independent:
             raise ValueError("memory_fork_backend requires require_independent=True")
         body = {"child_name": child_name}
+        if delete_after is not None:
+            body["delete_after"] = delete_after
         if isolated is not None:
             body["isolated"] = isolated
         if require_independent:
@@ -611,6 +613,16 @@ class Client(Observations[Operation, Machine]):
 
     def start_exec(self, machine_id, spec, *, intent=None, revision=None) -> ExecResult:
         return self.mutate(_item("machines", machine_id) + "/execs", spec, intent=intent, revision=revision)
+
+    def run_exec(self, machine_id, spec, *, timeout=180, cancel_event=None, on_update=None,
+                       intent=None, revision=None) -> ExecResult:
+        """Run a foreground command. Cancelling its observation stops that command."""
+        started = self.start_exec(machine_id, {**spec, "foreground": True, "wait_seconds": 0},
+                                     intent=intent, revision=revision)
+        if started["done"]:
+            return started
+        return self.wait_exec(started["exec_id"], timeout, on_update=on_update,
+                               cancel_event=cancel_event, foreground=True)
 
     def get_exec(self, exec_id) -> ExecResult:
         return self.get(_item("execs", exec_id))
