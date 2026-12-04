@@ -30,6 +30,7 @@ import { machineHref, pageHref, readRoute } from "./routes"
 import type { Route } from "./routes"
 import { DetailDrawer, Skeleton } from "./ui"
 import { OrganizationSettings } from "./features/settings/OrganizationSettings"
+import { OrganizationDefaults, TeamDefaultSnapshot } from "./features/settings/OrganizationDefaults"
 import { DeviceAuthorization } from "./features/settings/DeviceAuthorization"
 import "./style.css"
 
@@ -441,7 +442,10 @@ function App() {
       {system === "settings" && !fixtureScene && background.id !== "platform" &&
         <OrganizationSettings key={org?.organization_id + "/" + (background.id ?? "")}
           org={org} tab={background.id} principal={control?.principal?.principal_id} canWrite={managesWorkspace}
-          platformAdmin={Boolean(control?.principal?.installation_owner)} actions={actions} revision={revision} />}
+          platformAdmin={Boolean(control?.principal?.installation_owner)} actions={actions} revision={revision}
+          defaults={selected => <OrganizationDefaults organization={selected.organization_id} role={selected.role} revision={revision} actions={actions} />}
+          teamSettings={(selected, team, editable) => <TeamDefaultSnapshot organization={selected.organization_id}
+            team={team.team_id} editable={editable} revision={revision} actions={actions} />} />}
       {system && (fixtureScene || system !== "settings" || background.id === "platform" && control?.principal?.installation_owner) && <System machines={machines.items} key={system} tab={system} id={background.id} actions={actions} revision={revision}
         operationIds={ops} create={background.action === "new"} />}
       <DetailDrawer open={at.page === "machine"} onOpenChange={open => { if (!open) location.hash = pageHref(page, background.id) }}
