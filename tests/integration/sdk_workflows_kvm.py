@@ -5,6 +5,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, version
 import os
 from pathlib import Path
@@ -18,13 +19,13 @@ import unittest
 from authorized_services_kvm import tls_setup
 from managed_system_vsock import Platform
 from sandbox_platform import Client, PlatformError
-from sdk_workflows_live import complete, delete, stop
+from sdk_workflows_live import command, complete, delete, stop
 
 
 ROOT = Path(__file__).resolve().parents[2]
 TESTS = Path(__file__).resolve().parent
 NETWORK = {"network_id": "sdk-fixture", "route_domain_id": "sdk-fixture", "cidr": "10.47.23.0/24"}
-CASES = ("workflows", "labels", "workers", "desktop", "file-errors")
+CASES = ("workflows", "labels", "workers", "desktop", "file-errors", "machine-token")
 
 
 def create(client, cleanup, name, *, memory=768, start=True):
@@ -159,6 +160,33 @@ def check_file_errors(args, client, platform, env):
               "non-directories and machine authorization; marker contents intact", flush=True)
 
 
+def check_machine_token(owner, platform):
+    check = unittest.TestCase()
+    with ExitStack() as cleanup:
+        machines = [create(owner, cleanup, "token-" + label) for label in ("first", "second")]
+        grant = owner.tokens.issue({"label": "CI job", "scope": {
+            "access": "machine", "machine_ids": machines, "actions": ["exec", "files"],
+        }})
+        with Client(platform.origin, grant["token"], verify=platform.tls[2]) as script:
+            with ExitStack() as authorization:
+                authorization.callback(owner.tokens.revoke, grant["token_id"], grant["revision"])
+                complete(owner, owner.machines.rename(machines[0], "token-renamed"))
+                for machine in machines:
+                    marker = machine.encode()
+                    path = "/tmp/machine-token-marker"
+                    script.fs.write(machine, path, marker, size=len(marker), sha256=sha256(marker).hexdigest())
+                    _, actual = command(script, machine, ["/bin/cat", path])
+                    check.assertEqual(actual, marker)
+                    check.assertEqual(b"".join(script.fs.read(machine, path)), marker)
+                with check.assertRaises(PlatformError) as denied:
+                    script.machines.delete(machines[0])
+                check.assertEqual((denied.exception.status, denied.exception.code), (403, "PERMISSION_DENIED"))
+            with check.assertRaises(PlatformError) as revoked:
+                script.machines.get(machines[1])
+            check.assertEqual(revoked.exception.status, 401)
+        print("External script used both permitted machines after rename; deletion denied and token revoked", flush=True)
+
+
 def run_sdk_checks(args, selected, platform, keys):
     expiry = (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat()
     grant = platform.change("tokens", "sdk-fixture-token", {
@@ -195,6 +223,8 @@ def run_sdk_checks(args, selected, platform, keys):
                 run_check([args.node, TESTS / "sdk-workflows-live.mjs"], workflow_env, timeout=900)
         if "file-errors" in selected:
             check_file_errors(args, client, platform, env)
+        if "machine-token" in selected:
+            check_machine_token(client, platform)
         if "labels" in selected:
             check_labels(args, client, env)
         if "workers" in selected:
