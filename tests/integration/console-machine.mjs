@@ -254,11 +254,8 @@ async function desktop() {
   return { width: 800, height: 480, reusedSession: true, closed: true, execution_epoch: session.execution_epoch }
 }
 
-async function desktopLink() {
+async function desktopLink(opened) {
   assert.equal(page.url(), network)
-  const opened = page.waitForResponse(response =>
-    response.request().method() === "POST" && new URL(response.url()).pathname === path + "/desktop-sessions")
-  await page.getByRole("button", { name: "Connect", exact: true }).click()
   const response = await opened
   assert.ok(response.ok(), "Open desktop session returned " + response.status())
   const session = await response.json()
@@ -379,12 +376,15 @@ async function volume() {
 
 try {
   await page.addInitScript(() => localStorage.setItem("sandbox.lang", "en"))
+  let desktopSession
   if (scenario === "desktop-link") {
     assert.equal(network, origin + "/#/desktop/" + encodeURIComponent(machineOrRuntime))
     await page.goto(network)
     await page.getByRole("heading", { name: "Sign in", exact: true }).waitFor()
     assert.equal(await page.locator('[aria-label="Remote desktop"] canvas').count(), 0)
     assert.equal((await page.request.get(origin + path + "/desktop-sessions")).status(), 401)
+    desktopSession = page.waitForResponse(response =>
+      response.request().method() === "POST" && new URL(response.url()).pathname === path + "/desktop-sessions", { timeout: 0 })
   } else {
     await page.goto(origin + "/" + (["create", "data-disk"].includes(scenario) ? "#/machines" : machineHash))
   }
@@ -396,7 +396,7 @@ try {
   if (scenario === "create") result = await createMachine()
   else if (scenario === "data-disk") result = await createWithDataDisk()
   else if (scenario === "desktop") result = await desktop()
-  else if (scenario === "desktop-link") result = await desktopLink()
+  else if (scenario === "desktop-link") result = await desktopLink(desktopSession)
   else if (scenario === "observe") result = await observations()
   else {
     const fileResult = await files()
