@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -138,12 +139,38 @@ func readChromeCDP(profile string) (string, error) {
 	return (&url.URL{Scheme: "ws", Host: net.JoinHostPort("127.0.0.1", parts[0]), Path: parts[1]}).String(), nil
 }
 
-type chromeStderr struct{ first []byte }
+type chromeStderr struct {
+	first []byte
+	line  []byte
+	fatal string
+}
 
 func (out *chromeStderr) Write(data []byte) (int, error) {
 	const limit = 2048
-	out.first = append(out.first, data[:min(len(data), limit-len(out.first))]...)
-	return len(data), nil
+	size := len(data)
+	out.first = append(out.first, data[:min(size, limit-len(out.first))]...)
+	for len(data) != 0 && out.fatal == "" {
+		part, rest, newline := bytes.Cut(data, []byte{'\n'})
+		out.line = append(out.line, part[:min(len(part), limit-len(out.line))]...)
+		if newline {
+			if bytes.Contains(out.line, []byte("FATAL")) {
+				out.fatal = strings.TrimSpace(string(out.line))
+			}
+			out.line = out.line[:0]
+		}
+		data = rest
+	}
+	return size, nil
+}
+
+func (out *chromeStderr) detail() string {
+	if out.fatal != "" {
+		return out.fatal
+	}
+	if bytes.Contains(out.line, []byte("FATAL")) {
+		return strings.TrimSpace(string(out.line))
+	}
+	return strings.TrimSpace(string(out.first))
 }
 
 func (c *client) serveDeviceBrowser(ctx context.Context, api *client, delivery bridgeDelivery) error {
@@ -213,7 +240,7 @@ func (c *client) serveDeviceBrowser(ctx context.Context, api *client, delivery b
 		select {
 		case err := <-exited:
 			exited <- err
-			detail := strings.TrimSpace(string(diagnostics.first))
+			detail := diagnostics.detail()
 			if detail != "" {
 				return fmt.Errorf("dedicated Chrome exited before opening DevTools: %v. %s", err, detail)
 			}
