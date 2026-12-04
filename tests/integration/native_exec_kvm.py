@@ -123,7 +123,9 @@ def test(args, root, stack):
 
     if args.machine_console:
         path = f"/v1/{source}/console"
-        history = as_user(source + "/console")
+        history = wait_for(lambda: (page := as_user(source + "/console", credential=readonly))["data"] and page)
+        assert history["incarnation"] == ref["incarnation_id"], history
+        assert b"Linux version" in base64.b64decode(history["data"]), history["next"]
         with closing(platform.api_connection()) as connection:
             connection.request("GET", path)
             assert connection.getresponse().status == 401
@@ -134,11 +136,21 @@ def test(args, root, stack):
                                headers={"Authorization": "Bearer " + readonly["token"]})
             stream = connection.getresponse()
             assert stream.status == 200 and stream.getheader("Content-Type") == "application/x-ndjson"
-            platform.guest(ref, ["/bin/sh", "-ec", 'printf "console-only-marker\n" >/dev/console; printf "exec-only-marker"'])
+            assert platform.guest(ref, ["/bin/sh", "-ec",
+                'printf "console-only-marker\n" >/dev/hvc0; printf "exec-only-marker"']) == b"exec-only-marker"
+            original_cursor = history["next"]
             data = b""
             while b"console-only-marker" not in data:
-                data += base64.b64decode(json.loads(stream.readline())["data"])
+                line = stream.readline()
+                assert line, "console stream ended before the Guest terminal write"
+                page = json.loads(line)
+                assert page["incarnation"] == ref["incarnation_id"] and page["next"] > history["next"], page
+                history = page
+                data += base64.b64decode(page["data"])
             assert b"exec-only-marker" not in data
+            recorded = as_user(source + f"/console?incarnation={ref['incarnation_id']}&after={original_cursor}",
+                               credential=readonly)
+            assert b"console-only-marker" in base64.b64decode(recorded["data"]), recorded
         print("Authorized external console history and live tail observed Guest console bytes independently of Exec.", flush=True)
         return
 
@@ -305,10 +317,11 @@ def main():
         try:
             test(args, root, stack)
         except BaseException:
-            for name in ("platform.log", "worker.log", "serve.log"):
-                log = root / name
+            logs = [root / name for name in ("platform.log", "worker.log", "serve.log")]
+            logs.extend((root / "state/managed").glob("*.console"))
+            for log in logs:
                 if log.exists():
-                    print(f"{name}\n{log.read_text(errors='replace')[-3000:]}", file=sys.stderr)
+                    print(f"{log.name}\n{log.read_text(errors='replace')[-3000:]}", file=sys.stderr)
             raise
 
 

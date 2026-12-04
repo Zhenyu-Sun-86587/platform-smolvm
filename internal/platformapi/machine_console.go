@@ -48,6 +48,9 @@ func (s *Server) machineConsole(w http.ResponseWriter, r *http.Request, p auth.P
 
 	controller := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "application/x-ndjson")
+	if err := controller.Flush(); err != nil {
+		return nil
+	}
 	output := json.NewEncoder(w)
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
@@ -61,10 +64,6 @@ func (s *Server) machineConsole(w http.ResponseWriter, r *http.Request, p auth.P
 				return nil
 			}
 			_ = controller.SetWriteDeadline(time.Time{})
-		} else if after == 0 {
-			if err := controller.Flush(); err != nil {
-				return nil
-			}
 		}
 		incarnation, after = page.Incarnation, page.Next
 		if !page.More {
