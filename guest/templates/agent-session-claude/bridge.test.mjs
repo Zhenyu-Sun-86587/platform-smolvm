@@ -42,7 +42,7 @@ test('Claude tool approvals use the original input and cancel pending callbacks'
   const options = calls[0].options;
   assert.equal(options.permissionMode, 'default');
   assert.deepEqual(options.settings.permissions.ask, ['Bash']);
-  bridge.start({ turn_id: 'local-turn', input: 'fixture prompt' });
+  await bridge.start({ turn_id: 'local-turn', input: 'fixture prompt' });
   const signal = new AbortController();
   const permission = options.canUseTool('Bash', { command: 'fixture' }, {
     signal: signal.signal, requestId: 'request-1', toolUseID: 'tool-1',
@@ -75,8 +75,7 @@ test('Claude background task releases its activity after successful turn and ign
   t.after(() => bridge.close());
   const info = await bridge.initialize({ cwd: '/tmp' });
   assert.ok(info.provider_session_id);
-  assert.throws(() => bridge.start({ turn_id: 'invalid', input: 'fixture', max_steps: 2 }), /step limit/);
-  bridge.start({ turn_id: 'one', input: 'fixture' });
+  await bridge.start({ turn_id: 'one', input: 'fixture' });
   const session_id = info.provider_session_id;
   const replyID = randomUUID();
   const promptID = bridge.active.uuid;
@@ -95,6 +94,9 @@ test('Claude background task releases its activity after successful turn and ign
   assert.equal(events.at(-1).type, 'turn.finished');
   assert.equal(events.at(-1).boundary_id, replyID);
   assert.equal(events.find((event) => event.turn_usage).payload.cached_input_tokens, 3);
+  await assert.rejects(bridge.start({ turn_id: 'limited', input: 'fixture', max_steps: 2 }), {
+    code: 'PROVIDER_BACKGROUND_BUSY',
+  });
   await bridge.handleMessage({ session_id, type: 'system', subtype: 'task_notification', task_id: 'task-1', run_id: 'first-run',
     status: 'completed', summary: 'background complete' });
   await bridge.handleMessage({ session_id, type: 'system', subtype: 'background_tasks_changed', tasks: [] });
@@ -103,6 +105,8 @@ test('Claude background task releases its activity after successful turn and ign
   ]);
   assert.equal(events.at(-2).type, 'task.completed');
   assert.equal(events.at(-2).turn_id, 'one');
+  await bridge.start({ turn_id: 'limited', input: 'fixture', max_steps: 2 });
+  assert.equal(bridge.maxSteps, 2);
 });
 
 test('Claude fork uses only a verified completed transcript message and returns its new ID', async (t) => {

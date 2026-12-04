@@ -106,13 +106,13 @@ test('official Claude root init, streamed permission, resume, interrupt and exac
     assert.equal(info.descriptor.auth_state, 'credential_configured');
     assert.ok(info.descriptor.models.length);
     assert.equal(requests.length, 0);
-    parent.start({ turn_id: 'first', input: 'stream-first-prompt' });
+    await parent.start({ turn_id: 'first', input: 'stream-first-prompt' });
     const first = await wait((event) => event.type === 'turn.finished' && event.turn_id === 'first');
     assert.equal(first.finish_reason, 'done');
     assert.ok(first.boundary_id);
     assert.ok(events.some((event) => event.type === 'usage' && event.turn_usage && event.payload.input_tokens > 0));
     assert.ok(events.some((event) => event.type === 'message.delta' && event.text.includes('text-fixture')));
-    parent.start({ turn_id: 'tool', input: 'start-bash' });
+    await parent.start({ turn_id: 'tool', input: 'start-bash' });
     const permission = await wait((event) => event.type === 'provider.blocked' && event.turn_id === 'tool');
     assert.equal(permission.payload.method, 'Bash');
     parent.respond({ request_id: permission.request_id, response: { decision: 'deny' } });
@@ -121,7 +121,22 @@ test('official Claude root init, streamed permission, resume, interrupt and exac
     assert.ok(toolResult.boundary_id);
     assert.ok(events.some((event) => event.type === 'tool.started' && event.item_id === 'toolu_fixture_bash'));
     assert.ok(events.some((event) => event.type === 'tool.finished' && event.item_id === 'toolu_fixture_bash' && event.payload.status === 'failed'));
-    parent.start({ turn_id: 'interrupted', input: 'interrupt-this-prompt' });
+    const beforeLimit = requests.length;
+    await parent.start({ turn_id: 'limited', input: 'start-bash with limit', max_steps: 1 });
+    const limitedPermission = await wait((event) => event.type === 'provider.blocked' && event.turn_id === 'limited');
+    parent.respond({ request_id: limitedPermission.request_id, response: { decision: 'deny' } });
+    const limited = await wait((event) => event.type === 'turn.finished' && event.turn_id === 'limited');
+    assert.equal(limited.finish_reason, 'max_steps');
+    assert.equal(requests.length - beforeLimit, 1, 'Claude made another model request after its limit');
+    assert.equal(limited.provider_session_id, info.provider_session_id);
+    await parent.start({ turn_id: 'after-limit', input: 'after-limited-tool' });
+    const continued = await wait((event) => event.type === 'turn.finished' && event.turn_id === 'after-limit');
+    assert.equal(continued.finish_reason, 'done');
+    assert.equal(continued.provider_session_id, info.provider_session_id);
+    const continuedContext = JSON.stringify(requests.at(-1).body.messages);
+    assert.match(continuedContext, /stream-first-prompt/);
+    assert.match(continuedContext, /start-bash with limit/);
+    await parent.start({ turn_id: 'interrupted', input: 'interrupt-this-prompt' });
     await wait((event) => event.type === 'message.delta' && event.turn_id === 'interrupted');
     await parent.interrupt({ turn_id: 'interrupted' });
     const cancelled = await wait((event) => event.type === 'turn.finished' && event.turn_id === 'interrupted');
@@ -131,7 +146,7 @@ test('official Claude root init, streamed permission, resume, interrupt and exac
 
     const resumed = makeBridge();
     await resumed.initialize({ cwd, provider_session_id: info.provider_session_id, model: info.model });
-    resumed.start({ turn_id: 'resumed', input: 'resume-followup' });
+    await resumed.start({ turn_id: 'resumed', input: 'resume-followup' });
     assert.equal((await wait((event) => event.type === 'turn.finished' && event.turn_id === 'resumed')).finish_reason, 'done');
     assert.ok(requests.some(({ body }) => JSON.stringify(body.messages).includes('resume-followup') &&
       JSON.stringify(body.messages).includes('stream-first-prompt')));
@@ -143,11 +158,11 @@ test('official Claude root init, streamed permission, resume, interrupt and exac
     } });
     assert.notEqual(branched.provider_session_id, info.provider_session_id);
     assert.notEqual(branched.boundary_id, first.boundary_id);
-    child.start({ turn_id: 'child', input: 'branched-followup' });
+    await child.start({ turn_id: 'child', input: 'branched-followup' });
     assert.equal((await wait((event) => event.type === 'turn.finished' && event.turn_id === 'child')).finish_reason, 'done');
     const branchedInput = JSON.stringify(requests.find(({ body }) => JSON.stringify(body.messages).includes('branched-followup'))?.body.messages);
     assert.match(branchedInput, /stream-first-prompt/);
     assert.doesNotMatch(branchedInput, /start-bash|interrupt-this-prompt|resume-followup/);
     child.close();
-    assert.deepEqual(resultFrames.map((result) => result.hasPromptID), [true, true, true, true, true], JSON.stringify(resultFrames));
+    assert.deepEqual(resultFrames.map((result) => result.hasPromptID), [true, true, true, true, true, true, true], JSON.stringify(resultFrames));
   });

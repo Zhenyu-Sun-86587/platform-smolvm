@@ -24,6 +24,7 @@ type agentCLIStart struct {
 	Cwd                string `json:"cwd,omitempty"`
 	AccountID          string `json:"account_id,omitempty"`
 	GuestAccount       bool   `json:"guest_account,omitempty"`
+	MaxSteps           int    `json:"max_steps,omitempty"`
 	RequestID          string `json:"request_id,omitempty"`
 	ExpectedGeneration int64  `json:"expected_generation"`
 	ForkOperationID    string `json:"fork_operation_id,omitempty"`
@@ -60,7 +61,7 @@ func agentCLIStartFlags(cmd *cobra.Command, start *agentCLIStart) {
 func agentCLIMessageFlags(cmd *cobra.Command, input *agentCLIMessage, fromStdin *bool) {
 	cmd.Flags().StringVar(&input.When, "when", "next", "Deliver at the next turn or now")
 	cmd.Flags().IntVar(&input.TimeoutSecs, "timeout-secs", 0, "Harness turn time limit")
-	cmd.Flags().IntVar(&input.MaxSteps, "max-steps", 0, "Harness tool step limit")
+	cmd.Flags().IntVar(&input.MaxSteps, "max-steps", 0, "Step limit for this turn")
 	cmd.Flags().BoolVar(fromStdin, "stdin", false, "Read the message from standard input")
 	cmd.Flags().StringVar(&input.RequestID, "request-id", "", "Stable message request ID")
 }
@@ -100,6 +101,7 @@ func (c *client) agentSessions() *cobra.Command {
 	branch.Flags().StringVar(&branchFlags.RequestID, "request-id", "", "Stable session creation request ID")
 	group.AddCommand(branch)
 	agentCLIStartFlags(start, &startFlags)
+	start.Flags().IntVar(&startFlags.MaxSteps, "max-steps", 0, "Default step limit for each turn")
 	start.Flags().StringVar(&startFlags.RequestID, "request-id", "", "Stable session creation request ID")
 	group.AddCommand(start)
 	group.AddCommand(sub("start-receipt MACHINE REQUEST", "Read the original Agent Session start receipt", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {

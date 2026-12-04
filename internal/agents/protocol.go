@@ -39,6 +39,7 @@ type Config struct {
 	AccountID             string            `json:"account_id,omitempty"`
 	GuestAccount          bool              `json:"guest_account,omitempty"`
 	Instructions          string            `json:"instructions,omitempty"`
+	MaxSteps              int               `json:"max_steps,omitempty"`
 	BranchSourceSessionID string            `json:"branch_source_session_id,omitempty"`
 	Boundary              *Boundary         `json:"boundary,omitempty"`
 	Env                   map[string]string `json:"-"`
@@ -223,7 +224,7 @@ func (c *Config) validate() error {
 	if c.Cwd == "" {
 		c.Cwd = tasks.DefaultWorkDir
 	}
-	if !filepath.IsAbs(c.Cwd) || filepath.Clean(c.Cwd) != c.Cwd || len(c.Instructions) > 64<<10 {
+	if !filepath.IsAbs(c.Cwd) || filepath.Clean(c.Cwd) != c.Cwd || len(c.Instructions) > 64<<10 || c.MaxSteps < 0 {
 		return errors.New("invalid workspace or instructions limit")
 	}
 	switch c.Harness {

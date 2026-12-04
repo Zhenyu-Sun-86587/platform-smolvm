@@ -192,7 +192,7 @@ func (a *adapter) closeProvider() {
 func (a *adapter) startHarnessTurn(t *Turn, m *Message) (string, error) {
 	ctx, cancel := context.WithTimeout(a.ctx, appRequestLimit)
 	defer cancel()
-	return a.harness.Start(ctx, harnessPrompt{ID: t.ID, Input: m.Input, MaxSteps: m.MaxSteps})
+	return a.harness.Start(ctx, harnessPrompt{ID: t.ID, Input: m.Input, MaxSteps: a.messageStepLimit(m)})
 }
 
 func (a *adapter) observeHarness() {
@@ -233,8 +233,8 @@ func (a *adapter) harnessNotification(e harnessEvent) {
 			delete(a.state.Tools, e.ItemID)
 			a.record("tool.finished", tool.TurnID, harnessToolPayload(e))
 			_ = a.persist()
-			a.checkClose()
 		}
+		a.advance()
 		return
 	}
 	if e.Type == "provider.auth" {

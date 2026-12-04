@@ -56,6 +56,7 @@ type agentStartInput struct {
 	AccountID          string            `json:"account_id,omitempty"`
 	GuestAccount       bool              `json:"guest_account,omitempty"`
 	Instructions       string            `json:"instructions,omitempty"`
+	MaxSteps           int               `json:"max_steps,omitempty"`
 	Env                map[string]string `json:"env,omitempty"`
 	RequestID          string            `json:"request_id,omitempty"`
 	ExpectedGeneration int64             `json:"expected_generation"`
@@ -96,7 +97,7 @@ func (s *Server) agentStart(w http.ResponseWriter, r *http.Request, p auth.Princ
 		input.RequestID = r.Header.Get("Idempotency-Key")
 	}
 	if !validAgentRequestID(input.RequestID) || !validAgentRequestID(r.Header.Get("Idempotency-Key")) ||
-		input.ExpectedGeneration < 1 || (input.ForkOperationID == "") != (input.SourceSessionID == "") ||
+		input.ExpectedGeneration < 1 || input.MaxSteps < 0 || (input.ForkOperationID == "") != (input.SourceSessionID == "") ||
 		input.GuestAccount && input.AccountID != "" ||
 		len(input.Model) > 128 || len(input.Effort) > 128 || len(input.AccountID) > 128 {
 		return registry.ErrInvalid
@@ -167,7 +168,7 @@ func (s *Server) agentStart(w http.ResponseWriter, r *http.Request, p auth.Princ
 	cfg := agents.Config{
 		SessionID: id, RequestID: input.RequestID, MachineID: machine, OwnerEpoch: ownerEpoch,
 		Harness: input.Harness, Model: input.Model, Effort: input.Effort, Cwd: input.Cwd,
-		AccountID: input.AccountID, GuestAccount: input.GuestAccount, Instructions: input.Instructions, Env: input.Env,
+		AccountID: input.AccountID, GuestAccount: input.GuestAccount, Instructions: input.Instructions, MaxSteps: input.MaxSteps, Env: input.Env,
 	}
 	branch, err := s.agentBranchStart(ctx, p, *m.CurrentBinding, input, &cfg)
 	if err != nil {

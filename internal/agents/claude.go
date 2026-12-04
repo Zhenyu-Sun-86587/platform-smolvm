@@ -211,13 +211,15 @@ func (h *claudeHarness) initialize(ctx context.Context, saved string, probe bool
 		Model        string    `json:"model,omitempty"`
 		Effort       string    `json:"effort,omitempty"`
 		Probe        bool      `json:"probe,omitempty"`
-	}{h.cfg.Cwd, saved, h.cfg.Boundary, h.cfg.Instructions, h.cfg.Model, h.cfg.Effort, probe}
+		MaxSteps     int       `json:"max_steps,omitempty"`
+	}{h.cfg.Cwd, saved, h.cfg.Boundary, h.cfg.Instructions, h.cfg.Model, h.cfg.Effort, probe, h.cfg.MaxSteps}
 	var reply struct {
 		Descriptor        HarnessDescriptor `json:"descriptor"`
 		ProviderSessionID string            `json:"provider_session_id"`
 		Model             string            `json:"model"`
 		Effort            string            `json:"effort"`
 		BoundaryID        string            `json:"boundary_id"`
+		MaxStepsSupported bool              `json:"max_steps_supported"`
 	}
 	if err := h.rpc(ctx, "initialize", request, &reply); err != nil {
 		return harnessSession{}, err
@@ -226,7 +228,7 @@ func (h *claudeHarness) initialize(ctx context.Context, saved string, probe bool
 		return harnessSession{}, failure("CAPABILITY_UNSUPPORTED", "Claude Agent SDK did not identify the managed session")
 	}
 	return harnessSession{Descriptor: reply.Descriptor, ProviderSessionID: reply.ProviderSessionID,
-		Model: reply.Model, Effort: reply.Effort, BoundaryID: reply.BoundaryID}, nil
+		Model: reply.Model, Effort: reply.Effort, BoundaryID: reply.BoundaryID, MaxSteps: reply.MaxStepsSupported}, nil
 }
 
 func (h *claudeHarness) Initialize(ctx context.Context, saved string) (harnessSession, error) {

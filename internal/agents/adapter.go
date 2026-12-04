@@ -349,7 +349,7 @@ func (a *adapter) send(r Request) (Response, error) {
 	if a.state.Session.State != "idle" && a.state.Session.State != "running" {
 		return Response{}, failure("SESSION_UNAVAILABLE", "Agent Session cannot accept a new message")
 	}
-	if r.MaxSteps > 0 && !a.maxSteps {
+	if (r.MaxSteps > 0 || a.cfg.MaxSteps > 0) && !a.maxSteps {
 		return Response{}, failure("CAPABILITY_UNSUPPORTED", a.harnessName()+" has no per-turn max steps limit")
 	}
 	active := a.state.Turns[a.state.Session.ActiveTurn]
@@ -437,13 +437,14 @@ func (a *adapter) advance() {
 		if msg == nil || msg.QueueState != "queued" {
 			continue
 		}
+		queuedDelivery := msg.Delivery
 		ordinal := len(a.state.Turns) + 1
 		t := &Turn{ID: fmt.Sprintf("turn_%d", ordinal), Ordinal: ordinal, StartedAt: time.Now().UTC(), MessageIDs: []string{msg.ID}}
 		a.state.Turns[t.ID] = t
 		msg.Delivery, msg.QueueState, msg.TargetTurn = "unknown", "dispatching", t.ID
 		s.ActiveTurn, s.State = t.ID, "running"
 		if a.cfg.Harness == "codex" || a.cfg.Harness == "antigravity" {
-			a.toolBudget = msg.MaxSteps
+			a.toolBudget = a.messageStepLimit(msg)
 			if a.toolBudget > 0 {
 				a.countedTools = make(map[string]struct{})
 			}
@@ -453,6 +454,15 @@ func (a *adapter) advance() {
 		}
 		providerTurnID, err := a.startTurn(t, msg)
 		if err != nil || providerTurnID == "" {
+			var rpcErr *RPCError
+			if errors.As(err, &rpcErr) && rpcErr.Code == "PROVIDER_BACKGROUND_BUSY" {
+				delete(a.state.Turns, t.ID)
+				s.ActiveTurn, s.State = "", "idle"
+				msg.Delivery, msg.QueueState, msg.TargetTurn = queuedDelivery, "queued", ""
+				a.state.Queue = append([]string{id}, a.state.Queue...)
+				_ = a.persist()
+				return
+			}
 			if knownRejection(err) || a.harness != nil && isHarnessRejection(err) {
 				msg.QueueState = "failed"
 				a.finish(t, "failed", a.harnessName()+" rejected turn start")
@@ -494,6 +504,13 @@ func (a *adapter) harnessName() string {
 		return "Codex app-server"
 	}
 	return "Harness"
+}
+
+func (a *adapter) messageStepLimit(msg *Message) int {
+	if msg.MaxSteps > 0 {
+		return msg.MaxSteps
+	}
+	return a.cfg.MaxSteps
 }
 
 func (a *adapter) startTurn(t *Turn, msg *Message) (string, error) {

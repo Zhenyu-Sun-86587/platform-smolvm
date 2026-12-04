@@ -320,3 +320,28 @@ func TestBoxdAntigravityToolStepLimitIgnoresUpdates(t *testing.T) {
 		t.Fatalf("next turn finish reason: %s", finish)
 	}
 }
+
+func TestBoxdSessionStepLimitDefersClaudeReconfiguration(t *testing.T) {
+	a, h := newHarnessFixture(t, "claude", false)
+	a.maxSteps, a.cfg.MaxSteps = true, 3
+	first, err := a.send(Request{RequestID: "default", Input: "first"})
+	if err != nil || len(h.started) != 1 || h.started[0].MaxSteps != 3 {
+		t.Fatalf("session cap did not reach the provider: %v %+v", err, h.started)
+	}
+	id := first.Message.TargetTurn
+	a.harnessNotification(harnessEvent{Type: "tool.started", TurnID: id, ItemID: "background", Background: true})
+	a.harnessNotification(harnessEvent{Type: "turn.finished", TurnID: id, FinishReason: "done"})
+	h.dispatchErr = failure("PROVIDER_BACKGROUND_BUSY", "wait for the background tool")
+	req := Request{RequestID: "override", Input: "second", MaxSteps: 1}
+	pending, err := a.send(req)
+	if err != nil || pending.Message.QueueState != "queued" || pending.Message.TargetTurn != "" || len(a.state.Turns) != 1 {
+		t.Fatalf("request was not held in queue: %#v %v", pending.Message, err)
+	}
+	h.dispatchErr = nil
+	a.harnessNotification(harnessEvent{Type: "tool.finished", TurnID: id, ItemID: "background", Background: true})
+	accepted, err := a.send(req)
+	if err != nil || accepted.Message.Delivery != "started" || accepted.Message.TargetTurn != "turn_2" ||
+		len(h.started) != 3 || h.started[2].MaxSteps != 1 {
+		t.Fatalf("limit override was not delivered after background completion: %#v %v %+v", accepted.Message, err, h.started)
+	}
+}

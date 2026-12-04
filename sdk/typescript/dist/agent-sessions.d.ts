@@ -11,6 +11,7 @@ export interface AgentStart {
     account_id?: string;
     guest_account?: boolean;
     instructions?: string;
+    max_steps?: number;
     env?: Record<string, string>;
     request_id?: string;
     fork_operation_id?: string;

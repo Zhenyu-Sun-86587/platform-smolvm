@@ -92,17 +92,18 @@ export class ClaudeBridge {
   constructor(send, sdk = officialSDK) {
     this.send = send;
     this.sdk = sdk;
-    this.prompts = promptStream();
-    this.abort = new AbortController();
+    this.maxSteps = 0;
     this.tools = new Map();
     this.backgroundTasks = new Map();
     this.permissions = new Map();
   }
 
-  async initialize({ cwd, provider_session_id: saved, boundary, instructions, model, effort, probe }) {
+  async initialize({ cwd, provider_session_id: saved, boundary, instructions, model, effort, probe, max_steps = 0 }) {
     const { version } = JSON.parse(await readFile(sdkManifest, 'utf8'));
     if (version !== sdkRelease) throw new BridgeError('CAPABILITY_UNSUPPORTED', 'Claude Agent SDK release differs from the supported version');
     this.cwd = cwd;
+    this.instructions = instructions;
+    this.effort = effort;
     const profile = process.env.CLAUDE_CONFIG_DIR;
     if (profile) {
       if (!isAbsolute(profile)) throw new BridgeError('INVALID_REQUEST', 'Claude config directory must be absolute');
@@ -113,34 +114,18 @@ export class ClaudeBridge {
     if (!saved && boundary) branch = await this.fork(boundary);
     this.sessionID = branch?.sessionID || saved || randomUUID();
     const resume = branch || (saved && (await this.messages(saved)).length > 0);
-    this.query = this.sdk.query({
-      prompt: this.prompts,
-      options: {
-        cwd, ...(resume ? { resume: this.sessionID } : { sessionId: this.sessionID }),
-        ...(instructions ? { systemPrompt: { type: 'preset', preset: 'claude_code', append: instructions } } : {}),
-        ...(effort ? { effort } : {}),
-        permissionMode: 'default',
-        settings: { permissions: { ask: ['Bash'] } },
-        canUseTool: (name, input, options) => this.permission(name, input, options),
-        settingSources: [],
-        strictMcpConfig: true,
-        includePartialMessages: true,
-        abortController: this.abort,
-        persistSession: !probe,
-      },
-    });
-    const init = await this.query.initializationResult();
-    if (init.claude_code_version !== cliRelease || init.current_permission_mode !== 'default') {
-      throw new BridgeError('CAPABILITY_UNSUPPORTED', 'Claude Code version or permission mode differs from the supported configuration');
-    }
+    const next = await this.createQuery(resume, max_steps, probe);
+    this.useQuery(next, max_steps);
+    const { init } = next;
     const models = modelCatalogue(init.models);
     const wanted = init.models.find((row) => row.value === (model || 'default'));
     const selected = models.find((entry) => entry.id === (wanted?.resolvedModel || wanted?.value || model));
     if (!probe) {
       if (!selected) throw new BridgeError('INVALID_REQUEST', 'Claude model is not in the installed model catalogue');
       if (effort && !selected.efforts.includes(effort)) throw new BridgeError('INVALID_REQUEST', 'Claude model does not support the requested reasoning effort');
-      await this.query.setModel(selected.id);
-      this.observer = this.observe();
+      this.model = selected.id;
+      await this.query.setModel(this.model);
+      this.observe(this.query);
     }
     return {
       descriptor: {
@@ -153,7 +138,55 @@ export class ClaudeBridge {
       model: selected?.id,
       effort,
       boundary_id: branch?.boundaryID,
+      max_steps_supported: true,
     };
+  }
+
+  async createQuery(resume, maxSteps, probe) {
+    const prompts = promptStream();
+    const abort = new AbortController();
+    const query = this.sdk.query({
+      prompt: prompts,
+      options: {
+        cwd: this.cwd,
+        ...(resume ? { resume: this.sessionID } : { sessionId: this.sessionID }),
+        ...(this.instructions ? { systemPrompt: { type: 'preset', preset: 'claude_code', append: this.instructions } } : {}),
+        ...(this.effort ? { effort: this.effort } : {}),
+        ...(maxSteps > 0 ? { maxTurns: maxSteps } : {}),
+        permissionMode: 'default',
+        settings: { permissions: { ask: ['Bash'] } },
+        canUseTool: (name, input, options) => this.permission(name, input, options),
+        settingSources: [],
+        strictMcpConfig: true,
+        includePartialMessages: true,
+        abortController: abort,
+        persistSession: !probe,
+      },
+    });
+    try {
+      const init = await query.initializationResult();
+      if (init.claude_code_version !== cliRelease || init.current_permission_mode !== 'default') {
+        throw new BridgeError('CAPABILITY_UNSUPPORTED', 'Claude Code version or permission mode differs from the supported configuration');
+      }
+      if (this.model) await query.setModel(this.model);
+      return { query, prompts, abort, init };
+    } catch (error) {
+      prompts.close();
+      abort.abort();
+      query.close();
+      throw error;
+    }
+  }
+
+  useQuery(next, maxSteps) {
+    const prior = { query: this.query, prompts: this.prompts, abort: this.abort };
+    this.query = next.query;
+    this.prompts = next.prompts;
+    this.abort = next.abort;
+    this.maxSteps = maxSteps;
+    prior.prompts?.close();
+    prior.abort?.abort();
+    prior.query?.close();
   }
 
   async messages(id) {
@@ -179,9 +212,25 @@ export class ClaudeBridge {
     return { sessionID: sessionId, boundaryID };
   }
 
-  start({ turn_id, input, max_steps }) {
+  async start({ turn_id, input, max_steps = 0 }) {
     if (!this.query || this.closed || this.active) throw new BridgeError('CONFLICT', 'Claude is not ready for a new turn');
-    if (max_steps) throw new BridgeError('CAPABILITY_UNSUPPORTED', 'Claude does not support a step limit on this streaming query');
+    if (max_steps !== this.maxSteps) {
+      // The native CLI fixes maxTurns for the life of the query. Resume the same
+      // transcript before switching it, and keep running background work alive.
+      if (this.backgroundTasks.size) throw new BridgeError('PROVIDER_BACKGROUND_BUSY', 'Wait for Claude background tasks before changing the step limit');
+      let transcript;
+      for (const pause of [0, 25, 50, 100, 200, 400]) {
+        if (pause) await delay(pause);
+        transcript = await this.messages(this.sessionID);
+        if (!this.lastPrompt || transcript.some((entry) => entry.uuid === this.lastPrompt)) break;
+      }
+      if (this.lastPrompt && !transcript.some((entry) => entry.uuid === this.lastPrompt)) {
+        throw new BridgeError('SESSION_UNAVAILABLE', 'The Claude turn has not been saved for resuming with a new step limit');
+      }
+      const next = await this.createQuery(transcript.length > 0, max_steps, false);
+      this.useQuery(next, max_steps);
+      this.observe(this.query);
+    }
     this.active = { id: turn_id, uuid: randomUUID(), boundary: '' };
     this.prompts.push({ type: 'user', message: { role: 'user', content: input }, uuid: this.active.uuid,
       session_id: this.sessionID, parent_tool_use_id: null, client_composed: true });
@@ -250,13 +299,16 @@ export class ClaudeBridge {
     return {};
   }
 
-  async observe() {
+  async observe(query) {
     try {
-      for await (const message of this.query) await this.handleMessage(message);
+      for await (const message of query) {
+        if (query !== this.query) return;
+        await this.handleMessage(message);
+      }
     } catch {
       // The adapter treats process EOF as a lost provider connection.
     } finally {
-      if (!this.closed) this.onDisconnect?.();
+      if (!this.closed && query === this.query) this.onDisconnect?.();
     }
   }
 
@@ -362,6 +414,7 @@ export class ClaudeBridge {
       cumulative_model_usage: message.modelUsage,
       cumulative_estimated_cost_usd: message.total_cost_usd,
     } });
+    if (reason === 'done' || reason === 'max_steps') this.lastPrompt = active.uuid;
     let boundaryID;
     if (reason === 'done' && active.boundary) {
       // Result frames may precede the CLI's buffered transcript write. Anchor
@@ -397,8 +450,8 @@ export class ClaudeBridge {
   close() {
     this.closed = true;
     for (const pending of this.permissions.values()) pending.cancel();
-    this.prompts.close();
-    this.abort.abort();
+    this.prompts?.close();
+    this.abort?.abort();
     this.query?.close();
   }
 }
@@ -417,7 +470,7 @@ async function serve() {
         let result;
         switch (method) {
           case 'initialize': result = await bridge.initialize(params); break;
-          case 'start': result = bridge.start(params); break;
+          case 'start': result = await bridge.start(params); break;
           case 'interrupt': result = await bridge.interrupt(params); break;
           case 'respond': result = bridge.respond(params); break;
           default: throw new BridgeError('INVALID_REQUEST', 'Unknown Claude bridge method');

@@ -30,6 +30,7 @@ class AgentStart(TypedDict, total=False):
     account_id: str
     guest_account: bool
     instructions: str
+    max_steps: int
     env: dict[str, str]
     request_id: str
     fork_operation_id: str
