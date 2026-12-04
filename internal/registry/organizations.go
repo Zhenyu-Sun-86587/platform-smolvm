@@ -108,18 +108,15 @@ func (s *Store) MachineVisible(ctx context.Context, id, organizationID, principa
 	return visible, err
 }
 
-// Internal operations without a request principal context can take the
-// principal's first membership when they allocate a new machine.
 func prepareMachineOwnership(ctx context.Context, tx *sql.Tx, r *AcceptRequest) error {
-	if r.OrganizationID == "" && r.CheckOrganizationMachine == nil {
-		err := tx.QueryRowContext(ctx, `SELECT organization_id FROM organization_members
-			WHERE principal_id=? ORDER BY created_at,organization_id LIMIT 1`, r.PrincipalID).Scan(&r.OrganizationID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if r.OrganizationID == "" {
+		// A registry may be initialized before the installation owner exists.
+		// Once installed, every new machine must have an explicit organization.
+		var installed bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM installation_owner)`).Scan(&installed); err != nil {
 			return err
 		}
-	}
-	if r.OrganizationID == "" {
-		if r.CheckOrganizationMachine != nil || r.Visibility != "" || r.OwnerPrincipalID != "" {
+		if installed || r.CheckOrganizationMachine != nil || r.Visibility != "" || r.OwnerPrincipalID != "" {
 			return ErrNotFound
 		}
 		return nil
@@ -133,12 +130,18 @@ func prepareMachineOwnership(ctx context.Context, tx *sql.Tx, r *AcceptRequest) 
 	if r.Visibility != MachinePrivate && r.Visibility != MachineShared {
 		return ErrInvalid
 	}
-	if r.Visibility == MachineShared && r.MachineID != "" {
+	if _, err := OrganizationRoleTx(ctx, tx, r.OrganizationID, r.OwnerPrincipalID); err != nil {
+		return err
+	}
+	if r.MachineID != "" {
 		source, err := MachineOwnershipTx(ctx, tx, r.MachineID)
 		if err != nil {
 			return err
 		}
-		if source.OrganizationID != r.OrganizationID || source.Visibility != MachineShared {
+		if source.OrganizationID != r.OrganizationID {
+			return ErrNotFound
+		}
+		if r.Visibility == MachineShared && source.Visibility != MachineShared {
 			return fmt.Errorf("%w: a shared Fork requires a shared source", ErrConflict)
 		}
 	}

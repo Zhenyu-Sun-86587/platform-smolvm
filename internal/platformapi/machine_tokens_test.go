@@ -51,7 +51,7 @@ func (r *machineTokenTestRuntime) DownloadFile(_ context.Context, name, path str
 }
 
 func TestMachineTokenOnlyAllowsSelectedMachinesAndActions(t *testing.T) {
-	s, db, _, ownerToken := newTestAPIServer(t)
+	s, db, owner, ownerToken := newTestAPIServer(t)
 	ctx := t.Context()
 	cfg := s.Config
 	cfg.StateDir = t.TempDir()
@@ -66,14 +66,20 @@ func TestMachineTokenOnlyAllowsSelectedMachinesAndActions(t *testing.T) {
 	if err := db.EnsureTemplate(ctx, registry.Template{ID: "template", Name: "test", Version: 1, ImageDigest: "fixture", Spec: []byte(`{}`)}); err != nil {
 		t.Fatal(err)
 	}
+	org, err := db.CurrentOrganization(ctx, owner.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{"first", "second", "third"} {
 		if _, err := db.DB().ExecContext(ctx, `
 			INSERT INTO machines(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running)
 			VALUES('m_'||?,?,'template',1,1,'running','{}','{}',0);
+			INSERT INTO machine_ownership(machine_id,organization_id,owner_principal_id,visibility)
+			VALUES('m_'||?, ?, ?, 'private');
 			INSERT INTO runtime_bindings(id,machine_id,generation,runtime_name,status,task_namespace,spec_hash,power_state)
 			VALUES('b_'||?,'m_'||?,1,?,'current',?,'test','running');
 			UPDATE machines SET current_binding_id='b_'||? WHERE id='m_'||?`,
-			name, name, name, name, name, name, name, name); err != nil {
+			name, name, name, org.ID, owner.ID, name, name, name, name, name, name); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -26,7 +26,7 @@ func (s *Server) machineGuestAccessRoutes() {
 		return write(w, http.StatusOK, status)
 	})
 	s.route("POST "+path, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		if err := p.Authorize(auth.ActionAdmin, ""); err != nil {
+		if err := p.Authorize(auth.ActionManage, r.PathValue("machine")); err != nil {
 			return err
 		}
 		var input struct {

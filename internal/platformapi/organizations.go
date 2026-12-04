@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/lifecycle"
@@ -294,5 +293,3 @@ func memberCanSeeOrgMachine(ctx context.Context, tx *sql.Tx, p auth.Principal, m
 	}
 	return nil
 }
-
-func organizationNow() int64 { return time.Now().UnixMilli() }

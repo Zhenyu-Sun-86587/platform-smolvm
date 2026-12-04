@@ -43,13 +43,11 @@ const liveGuestTarget = ` AND (g.target_machine_id IS NULL OR EXISTS (
 
 const automaticGuestGrants = ` FROM guest_grants g
 	JOIN guest_identities i ON i.machine_id=g.source_machine_id
-	JOIN installation_owner owner ON owner.singleton=1 AND owner.principal_id=i.owner_principal_id
-	JOIN principals owner_principal ON owner_principal.id=owner.principal_id AND owner_principal.disabled=0
 	JOIN principals p ON p.id=i.principal_id AND p.disabled=0
 	JOIN machines m ON m.id=i.machine_id
 	JOIN runtime_bindings b ON b.id=m.current_binding_id AND b.machine_id=m.id`
 
-const currentAutomaticGuestGrants = ` WHERE g.automatic=1 AND g.revoked_at IS NULL AND g.expires_at>? AND ` + currentGuest
+const currentAutomaticGuestGrants = ` WHERE g.automatic=1 AND g.revoked_at IS NULL AND g.expires_at>? AND (` + registry.GuestOwnerCurrent + `) AND ` + currentGuest
 
 func (s *Service) DiscoverGuestIdentity(ctx context.Context, peer AttestedGuestContext) (GuestIdentity, error) {
 	if !peer.valid() || peer.Generation < 1 || peer.WorkerID == "" {
@@ -140,9 +138,11 @@ func (s *Service) IssueAutomaticGuestCredential(ctx context.Context, peer Attest
 			(g.scope IN ('created','self_and_created') AND EXISTS (
 				SELECT 1 FROM guest_created_machines c JOIN machines cm ON cm.id=c.machine_id
 				WHERE c.machine_id=? AND c.creator_principal_id=i.principal_id AND c.owner_principal_id=i.owner_principal_id
-				AND cm.deleted_at IS NULL)))`
+				AND cm.deleted_at IS NULL)) OR
+			(g.managed_access=1 AND g.action IN ('machine.read','machine.exec','machine.task','machine.files') AND
+			  ` + registry.GuestSharedTargetSQL("m.id", "?") + `))`
 			fields[len(fields)-1] = request.Action
-			fields = append(fields, request.Target, request.Target, request.Target)
+			fields = append(fields, request.Target, request.Target, request.Target, request.Target)
 			if request.GrantID != "" {
 				filter += ` AND g.id=?`
 				fields = append(fields, request.GrantID)
@@ -162,6 +162,9 @@ func (s *Service) IssueAutomaticGuestCredential(ctx context.Context, peer Attest
 		if err != nil {
 			return GuestCredential{}, err
 		}
+		if err := guestOrganizationTarget(ctx, tx, peer.MachineID, request.Action, request.Target); err != nil {
+			return GuestCredential{}, err
+		}
 		if request.Action == GuestAgentSession {
 			allowed, err := registry.GuestDataNetworkAllowedTx(ctx, tx, peer.MachineID, request.Target)
 			if err != nil {
@@ -178,6 +181,18 @@ func (s *Service) IssueAutomaticGuestCredential(ctx context.Context, peer Attest
 func guestScopeAllows(ctx context.Context, db interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, peer AttestedGuestContext, principal GuestPrincipal, target string) error {
+	if err := guestOrganizationTarget(ctx, db, peer.MachineID, principal.Action, target); err != nil {
+		return err
+	}
+	if principal.ManagedAccess && sharedGuestAction(principal.Action) {
+		allowed, err := registry.GuestSharedTarget(ctx, db, peer.MachineID, target)
+		if err != nil {
+			return err
+		}
+		if allowed {
+			return nil
+		}
+	}
 	if principal.Scope == GuestScopeTarget && principal.Target == target ||
 		principal.Action == GuestList && target == "" ||
 		(principal.Scope == GuestScopeSelf || principal.Scope == GuestScopeBoth) && peer.MachineID == target {
@@ -224,4 +239,34 @@ func (s *Service) ObserveGuestOperationIntent(ctx context.Context, peer Attested
 		return registry.Operation{}, err
 	}
 	return s.store.GuestOperation(ctx, operation, principal, grant)
+}
+
+func sharedGuestAction(action string) bool {
+	switch action {
+	case GuestRead, GuestExec, GuestTask, GuestFiles:
+		return true
+	}
+	return false
+}
+
+func guestOrganizationTarget(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, source, action, target string) error {
+	if target == "" || target == source || action == GuestProxy {
+		return nil
+	}
+	var allowed bool
+	err := db.QueryRowContext(ctx, `SELECT COALESCE((
+		SELECT EXISTS(SELECT 1 FROM machine_ownership dst
+			WHERE dst.machine_id=? AND dst.organization_id=src.organization_id
+			AND (src.visibility='private' OR dst.visibility='shared'))
+		FROM machine_ownership src WHERE src.machine_id=?),
+		NOT EXISTS(SELECT 1 FROM machine_ownership WHERE machine_id=?))`, target, source, target).Scan(&allowed)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return ErrForbidden
+	}
+	return nil
 }

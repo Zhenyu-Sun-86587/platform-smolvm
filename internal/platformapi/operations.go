@@ -55,7 +55,12 @@ func (s *Server) operationsRoutes() {
 	}
 	for route, kind := range map[string]string{"GET /v1/operations": "", "GET /v1/restores": "restore"} {
 		s.route(route, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-			items, err := s.DB.ListOperations(r.Context(), kind, func(id string) bool { return p.Allows("read", id) })
+			items, err := s.DB.ListOperations(r.Context(), kind, func(op registry.Operation) bool {
+				if op.MachineID == "" {
+					return op.PrincipalID == p.ID || p.Allows(auth.ActionAdmin, "")
+				}
+				return s.authorizeOperation(r.Context(), p, op) == nil
+			})
 			if err != nil {
 				return err
 			}
@@ -81,6 +86,9 @@ func (s *Server) operationsRoutes() {
 			var at sql.NullInt64
 			if err := rows.Scan(&a, &b, &kind, &status, &at); err != nil {
 				return err
+			}
+			if !p.Allows(auth.ActionRead, a) || !p.Allows(auth.ActionRead, b) {
+				continue
 			}
 			row := map[string]any{"parent_machine_id": a, "child_machine_id": b, "kind": kind, "status": status}
 			if at.Valid {

@@ -32,7 +32,7 @@ type guestAccessQueryer interface {
 
 func (s *Service) MachineGuestAccess(ctx context.Context, owner Principal, machine string) (GuestAccess, error) {
 	db := s.store.ReadDB()
-	if err := requireGrantOwner(ctx, db, owner); err != nil {
+	if err := requireManagedGuestOwner(ctx, db, owner, machine); err != nil {
 		return GuestAccess{}, err
 	}
 	status, _, err := machineGuestAccess(ctx, db, owner.ID, machine, time.Now())
@@ -67,7 +67,7 @@ func machineGuestAccess(ctx context.Context, db guestAccessQueryer, owner, machi
 // original create transaction or an owner mutation. A nil profile revokes them.
 func (s *Service) SetMachineGuestAccessTx(ctx context.Context, tx *sql.Tx, owner Principal,
 	machine string, profile *GuestCreateProfile, defaultOnCreate bool) (GuestAccess, error) {
-	if err := requireGrantOwner(ctx, tx, owner); err != nil {
+	if err := requireManagedGuestOwner(ctx, tx, owner, machine); err != nil {
 		if defaultOnCreate && errors.Is(err, ErrForbidden) {
 			return GuestAccess{}, nil
 		}
@@ -128,4 +128,24 @@ func (s *Service) SetMachineGuestAccessTx(ctx context.Context, tx *sql.Tx, owner
 	}
 	remaining := int64(maximumCreates)
 	return GuestAccess{Enabled: true, ExpiresAt: &expiresAt, MaximumChildren: guestAccessMaxChildren, RemainingCreates: &remaining}, nil
+}
+
+func requireManagedGuestOwner(ctx context.Context, db guestAccessQueryer, p Principal, machine string) error {
+	if p.OrganizationID == "" {
+		return requireGrantOwner(ctx, db, p)
+	}
+	if !p.allowsScope(ActionManage, machine) || p.OrganizationKey {
+		return ErrForbidden
+	}
+	var allowed bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM machine_ownership own
+		JOIN organization_members member ON member.organization_id=own.organization_id AND member.principal_id=own.owner_principal_id
+		WHERE own.machine_id=? AND own.organization_id=? AND own.owner_principal_id=?)`, machine, p.OrganizationID, p.ID).Scan(&allowed)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return ErrForbidden
+	}
+	return nil
 }

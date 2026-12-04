@@ -88,9 +88,9 @@ func (s *Store) CheckGuestDispatch(ctx context.Context, operation string) error 
 			(g.scope IN ('self','self_and_created') AND m.id=CASE o.kind WHEN 'fork' THEN o.source_machine_id ELSE o.machine_id END) OR
 			(g.scope IN ('created','self_and_created') AND EXISTS (SELECT 1 FROM guest_created_machines child
 				WHERE child.machine_id=CASE o.kind WHEN 'fork' THEN o.source_machine_id ELSE o.machine_id END
-				AND child.creator_principal_id=i.principal_id AND child.owner_principal_id=i.owner_principal_id)))
-		AND EXISTS (SELECT 1 FROM installation_owner owner JOIN principals principal ON principal.id=owner.principal_id
-			WHERE owner.singleton=1 AND owner.principal_id=i.owner_principal_id AND principal.disabled=0)
+				AND child.creator_principal_id=i.principal_id AND child.owner_principal_id=i.owner_principal_id)) OR
+			(g.managed_access=1 AND g.action='machine.task' AND `+GuestSharedTargetSQL("m.id", "o.machine_id")+`))
+		AND (`+GuestOwnerCurrent+`)
 		AND (g.action<>'machine.create' OR (`+managedGuestCreateRoute+`))
 		AND (o.kind NOT IN ('task_start','task_cancel') OR EXISTS (`+guestDataNetwork+`o.machine_id`+matchingGuestDataNetwork+`))
 		AND i.principal_id=o.principal_id
@@ -122,4 +122,38 @@ func (s *Store) GuestOperationCredential(ctx context.Context, operation string) 
 		return "", nil
 	}
 	return credential, err
+}
+
+// GuestOwnerCurrent uses guest identity alias i. Ownership changes and
+// membership revocation take effect for existing credentials and queued work.
+const GuestOwnerCurrent = `EXISTS (
+	SELECT 1 FROM machine_ownership own JOIN organization_members member
+	  ON member.organization_id=own.organization_id AND member.principal_id=own.owner_principal_id
+	JOIN principals owner ON owner.id=member.principal_id AND owner.disabled=0
+	WHERE own.machine_id=i.machine_id AND own.owner_principal_id=i.owner_principal_id
+) OR (
+	NOT EXISTS (SELECT 1 FROM machine_ownership own WHERE own.machine_id=i.machine_id)
+	AND EXISTS (SELECT 1 FROM installation_owner install JOIN principals owner ON owner.id=install.principal_id
+		WHERE owner.id=i.owner_principal_id AND owner.disabled=0)
+)`
+
+// GuestSharedTargetSQL accepts SQL expressions naming a host-attested source
+// and target. Both machines must be shared in one organization.
+func GuestSharedTargetSQL(source, target string) string {
+	return `EXISTS (SELECT 1 FROM machine_ownership guest_source JOIN machine_ownership guest_target
+		ON guest_target.organization_id=guest_source.organization_id
+		JOIN machines guest_machine ON guest_machine.id=guest_target.machine_id
+		LEFT JOIN machine_specs guest_source_spec ON guest_source_spec.machine_id=guest_source.machine_id
+		WHERE guest_source.machine_id=` + source + ` AND guest_target.machine_id=` + target + `
+		AND guest_source.visibility='shared' AND guest_target.visibility='shared'
+		AND COALESCE(json_extract(guest_source_spec.current_json,'$.isolated'),0)=0
+		AND guest_machine.deleted_at IS NULL)`
+}
+
+func GuestSharedTarget(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, source, target string) (bool, error) {
+	var allowed bool
+	err := db.QueryRowContext(ctx, `SELECT `+GuestSharedTargetSQL("?", "?"), source, target).Scan(&allowed)
+	return allowed, err
 }

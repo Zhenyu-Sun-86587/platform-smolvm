@@ -90,22 +90,22 @@ func (s *Store) GetOperationTx(ctx context.Context, tx *sql.Tx, id string) (Oper
 	return readOperation(ctx, tx, id)
 }
 
-func (s *Store) ListOperations(ctx context.Context, kind string, visible func(string) bool) ([]Operation, error) {
+func (s *Store) ListOperations(ctx context.Context, kind string, visible func(Operation) bool) ([]Operation, error) {
+	all, err := queryRows(ctx, s.reader, "SELECT "+operationColumns+" FROM operations WHERE (?='' OR kind IN (?,?)) ORDER BY created_at DESC,id", scanOperation, kind, kind, rt.VMRestore)
+	if err != nil {
+		return nil, err
+	}
 	var items []Operation
-	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
-		all, err := queryRows(ctx, tx, "SELECT "+operationColumns+" FROM operations WHERE (?='' OR kind IN (?,?)) ORDER BY created_at DESC,id", scanOperation, kind, kind, rt.VMRestore)
-		for _, op := range all {
-			if visible(op.MachineID) {
-				value, err := loadChildren(ctx, tx, op)
-				if err != nil {
-					return err
-				}
-				items = append(items, value)
+	for _, op := range all {
+		if visible(op) {
+			value, err := loadChildren(ctx, s.reader, op)
+			if err != nil {
+				return nil, err
 			}
+			items = append(items, value)
 		}
-		return err
-	})
-	return items, err
+	}
+	return items, nil
 }
 
 func (s *Store) ListPending(ctx context.Context) ([]Operation, error) {
