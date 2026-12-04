@@ -2,7 +2,7 @@
 """Verify public managed Volume operations and exact StatePoint data on KVM."""
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import errno
 import hashlib
 import json
@@ -266,13 +266,14 @@ def hibernated_expiry_case(platform):
     wait_for(lambda: platform.app(machine).get("deleted_at"), timeout=45)
 
     with closing(sqlite3.connect((platform.root / "platform/platform.db").as_uri() + "?mode=ro", uri=True)) as db:
-        deleted, = db.execute("SELECT id FROM operations WHERE machine_id=? AND kind='delete' AND state='succeeded'",
-                              (machine.split("/")[-1],)).fetchall()
-    retirement = platform.native("/operations/" + deleted[0])
+        (deleted,), = db.execute("SELECT id FROM operations WHERE machine_id=? AND kind='delete' AND state='succeeded'",
+                                 (machine.split("/")[-1],)).fetchall()
+    retirement = platform.native("/operations/" + deleted)
     assert retirement["phase"] == "COMPLETED" and retirement["expected_execution_epoch"] == source["execution_epoch"], retirement
     with closing(sqlite3.connect((platform.root / "catalog/catalog.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
-        assert db.execute("SELECT state FROM root_refs WHERE owner_kind='statepoint_hibernate' AND owner_id=?",
-                          (capture,)).fetchone() == ("dropped",)
+        roots = db.execute("SELECT state FROM root_refs WHERE owner_kind='statepoint_hibernate' AND owner_id=?",
+                           (capture,)).fetchall()
+        assert roots and all(state == "dropped" for state, in roots), roots
         assert db.execute("SELECT max(execution_epoch) FROM executions WHERE instance_id=?",
                           (source["instance_id"],)).fetchone() == (source["execution_epoch"],)
     print("A hibernated machine expired under one delete receipt without a new execution.", flush=True)
