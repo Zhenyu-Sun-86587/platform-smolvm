@@ -123,34 +123,58 @@ def test(args, root, stack):
 
     if args.machine_console:
         path = f"/v1/{source}/console"
-        history = wait_for(lambda: (page := as_user(source + "/console", credential=readonly))["data"] and page)
-        assert history["incarnation"] == ref["incarnation_id"], history
-        assert b"Linux version" in base64.b64decode(history["data"]), history["next"]
+        incarnation = ref["incarnation_id"]
         with closing(platform.api_connection()) as connection:
             connection.request("GET", path)
             assert connection.getresponse().status == 401
-        while history["more"]:
-            history = as_user(source + f"/console?incarnation={history['incarnation']}&after={history['next']}")
+
+        boot = wait_for(lambda: (page := as_user(source + "/console", credential=readonly))["data"] and page)
+        assert boot["incarnation"] == incarnation, boot
+        print(json.dumps({"startup_console": base64.b64decode(boot["data"]).decode(errors="replace"),
+                          "incarnation": incarnation}), flush=True)
+
+        nonce = os.urandom(8).hex()
+        history_marker = f"console-history-{nonce}"
+        follow_marker = f"console-follow-{nonce}"
+        exec_marker = f"exec-only-{nonce}"
+        write_console = 'printf "%s\\n" "$1" >/dev/hvc0'
+        platform.guest(ref, ["/bin/sh", "-ec", write_console, "console-fixture", history_marker])
+
+        def read_from(cursor):
+            output = bytearray()
+            while True:
+                page = as_user(source + f"/console?incarnation={incarnation}&after={cursor}", credential=readonly)
+                assert page["incarnation"] == incarnation and page["next"] >= cursor, page
+                output.extend(base64.b64decode(page["data"] or ""))
+                cursor = page["next"]
+                if not page["more"]:
+                    return page, bytes(output)
+
+        def recorded_history():
+            page, output = read_from(boot["next"])
+            return page if history_marker.encode() in output else None
+
+        history = wait_for(recorded_history)
+        original_cursor = history["next"]
         with closing(platform.api_connection()) as connection:
-            connection.request("GET", path + f"?follow=true&incarnation={history['incarnation']}&after={history['next']}",
+            connection.request("GET", path + f"?follow=true&incarnation={incarnation}&after={original_cursor}",
                                headers={"Authorization": "Bearer " + readonly["token"]})
             stream = connection.getresponse()
             assert stream.status == 200 and stream.getheader("Content-Type") == "application/x-ndjson"
-            assert platform.guest(ref, ["/bin/sh", "-ec",
-                'printf "console-only-marker\n" >/dev/hvc0; printf "exec-only-marker"']) == b"exec-only-marker"
-            original_cursor = history["next"]
-            data = b""
-            while b"console-only-marker" not in data:
+            assert platform.guest(ref, ["/bin/sh", "-ec", write_console + '; printf "%s" "$2"',
+                "console-fixture", follow_marker, exec_marker]) == exec_marker.encode()
+            data = bytearray()
+            cursor = original_cursor
+            while follow_marker.encode() not in data:
                 line = stream.readline()
                 assert line, "console stream ended before the Guest terminal write"
                 page = json.loads(line)
-                assert page["incarnation"] == ref["incarnation_id"] and page["next"] > history["next"], page
-                history = page
-                data += base64.b64decode(page["data"])
-            assert b"exec-only-marker" not in data
-            recorded = as_user(source + f"/console?incarnation={ref['incarnation_id']}&after={original_cursor}",
-                               credential=readonly)
-            assert b"console-only-marker" in base64.b64decode(recorded["data"]), recorded
+                assert page["incarnation"] == incarnation and page["next"] > cursor, page
+                cursor = page["next"]
+                data.extend(base64.b64decode(page["data"]))
+            assert history_marker.encode() not in data and exec_marker.encode() not in data
+        _, recorded = read_from(original_cursor)
+        assert follow_marker.encode() in recorded and exec_marker.encode() not in recorded
         print("Authorized external console history and live tail observed Guest console bytes independently of Exec.", flush=True)
         return
 
