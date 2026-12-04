@@ -6,6 +6,7 @@ import json
 import sqlite3
 from threading import Thread
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 
 TOOL = "GITHUB_LOOKUP_FIXTURE"
@@ -146,8 +147,14 @@ void github.lookupFixture({ repo: "typed", limit: "two" })
     assert b"script" in scripted and b"limit: 7" in scripted, scripted
     assert provider.inputs == [{"repo": "cli", "limit": 3}, {"repo": "script", "limit": 7}], provider.inputs
 
-    platform.change(f"integrations/composio/connections/{CONNECTION}/cancel", "m07-app-cancel", {}, status=200)
-    assert not provider.account_active
+    # The platform's /cancel API cancels pending authorizations. Disconnect
+    # the active account at the provider, then observe the platform's refresh.
+    revoke = Request(f"{provider.base_url}/api/v3.1/connected_accounts/{ACCOUNT}",
+                     headers={"X-API-Key": KEY}, method="DELETE")
+    with urlopen(revoke, timeout=5) as response:
+        assert response.status == 200
+    status = platform.app(f"integrations/composio/connections/{CONNECTION}")
+    assert status["status"] == "expired" and not provider.account_active, status
     for args in (["tools", "tool", "github", TOOL, "--repo", "denied", "--limit", "1"], [run_path]):
         denied = platform.guest(ref, ["/bin/sh", "-ec", 'if "$@" 2>&1; then exit 7; fi', "expect-denial", *cli, *args])
         assert b"composio bind" in denied and machine.encode() in denied, denied
