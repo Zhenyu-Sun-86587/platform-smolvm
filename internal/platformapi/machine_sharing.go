@@ -72,7 +72,9 @@ func (s *Server) changeMachineVisibility(w http.ResponseWriter, r *http.Request,
 				return registry.MutationResult{}, err
 			}
 			current.Visibility = input.Visibility
-			err = registry.AppendEvent(ctx, tx, "machine_visibility", id, "", current, true)
+			err = registry.AppendResourceEvent(ctx, tx, "machine", id, "",
+				registry.ResourceEvent{Kind: "machine", ID: id, Name: "machine.visibility_changed", Audience: "read"},
+				lifecycle.JSON(current), true)
 			return registry.MutationResult{Response: lifecycle.JSON(current)}, err
 		})
 	}

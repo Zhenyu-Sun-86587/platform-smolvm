@@ -190,9 +190,9 @@ func (s *Store) Commit(ctx context.Context, tx *sql.Tx) error {
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
 	last := s.eventSeq
-	events, err := queryRows(ctx, tx, `SELECT seq,type,COALESCE(machine_id,''),CASE WHEN event_name='operation.stage_changed' THEN CAST(payload_json AS blob) ELSE X'' END FROM events WHERE seq>? ORDER BY seq`, func(row scanner) (Event, error) {
+	events, err := queryRows(ctx, tx, `SELECT seq,type,COALESCE(machine_id,''),event_name,CASE WHEN event_name='operation.stage_changed' THEN CAST(payload_json AS blob) ELSE X'' END FROM events WHERE seq>? ORDER BY seq`, func(row scanner) (Event, error) {
 		var ev Event
-		err := row.Scan(&last, &ev.Type, &ev.MachineID, &ev.Payload)
+		err := row.Scan(&last, &ev.Type, &ev.MachineID, &ev.Name, &ev.Payload)
 		return ev, err
 	}, last)
 	if err != nil {
@@ -212,7 +212,7 @@ func (s *Store) Commit(ctx context.Context, tx *sql.Tx) error {
 	s.signal("events")
 	for _, ev := range events {
 		s.signal(ev.MachineID)
-		if ev.Type == "auth" || ev.Type == "machine_visibility" {
+		if ev.Type == "auth" || ev.Name == "machine.visibility_changed" {
 			s.signal("authorization")
 		}
 		if ev.Type == "maintenance" {
