@@ -8,16 +8,54 @@ from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
+from socketserver import StreamRequestHandler, UnixStreamServer
+import struct
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 from urllib.parse import urlencode, urlsplit
 
 from boxd_plan_cli_live import Fixture
 from managed_system_vsock import Platform, UnixHTTPConnection, digest, request, wait_for
 from official_files_j01 import VERSION, check_existing_file, stop_remaining_stock_guests, upload
+
+
+
+def start_runtime_status(runtime, state, address, stack):
+    # Same bounded read-only CLI query as packaging/systemd/read-runtime-status.
+    # Here the Platform runs as this fixture's uid in a private namespace.
+    class Status(StreamRequestHandler):
+        def handle(self):
+            credentials = self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+            _, uid, _ = struct.unpack("3i", credentials)
+            if uid != os.geteuid():
+                return
+            self.connection.settimeout(2)
+            name = self.rfile.readline(39)
+            if not re.fullmatch(rb"sbox_[0-9a-f]{32}\n", name):
+                return
+            machine = name.rstrip(b"\n").decode("ascii")
+            result = subprocess.run([runtime / "smolvm", "machine", "status", "--json", "--name", machine],
+                                    cwd=state, timeout=5, stdin=subprocess.DEVNULL, capture_output=True,
+                                    env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "SMOLVM_DATA_DIR": str(state)})
+            if result.returncode:
+                print(f"Official status query for {machine} exited {result.returncode}", file=sys.stderr, flush=True)
+                return
+            report = json.loads(result.stdout)
+            print(json.dumps({"official_status": {"name": report["name"], "state": report["state"],
+                             "restart_policy": report["restart_policy"],
+                             "binding": report.get("labels", {}).get("platform.binding")}}), flush=True)
+            self.wfile.write(result.stdout)
+
+    server = stack.enter_context(UnixStreamServer(str(address), Status))
+    server_thread = Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    stack.callback(server.shutdown)
+    address.chmod(0o600)
 
 
 def start_platform(args, root, stack):
@@ -43,6 +81,8 @@ def start_platform(args, root, stack):
                     "--guest-rollout-port", "37567", "--shutdown-grace", "0"], "official.log")
     health = wait_for(lambda: request(UnixHTTPConnection(serve), "GET", "/health")[0])
     assert health["version"] == VERSION, health
+    status = root / "ipc/status.sock"
+    start_runtime_status(runtime, root / "official", status, stack)
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         platform.port = reservation.getsockname()[1]
@@ -58,7 +98,7 @@ def start_platform(args, root, stack):
     config.write_text(json.dumps({
         "version": 1, "state_dir": str(root / "platform"), "templates_file": str(templates),
         "api": {"listen": f"127.0.0.1:{platform.port}", "public_origin": platform.origin},
-        "runtime": {"socket": str(serve), "status_socket": "", "data_dir": str(root / "official"),
+        "runtime": {"socket": str(serve), "status_socket": str(status), "data_dir": str(root / "official"),
                     "local_image_dir": str(args.image.parent)},
         "storage": {"silo": {"endpoint": args.silo, "region": "test-region", "bucket": "capture-bucket",
                              "prefix": "limited/archive", "address_style": "path", "version": "controlled",
