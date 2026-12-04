@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	rt "sandbox-platform/internal/runtime"
 	wc "sandbox-platform/internal/runtime/workerclient"
 	"sandbox-platform/internal/snapshots"
+	"sandbox-platform/internal/storage"
 )
 
 type machineDiskBackupCommand struct {
@@ -24,6 +26,17 @@ type machineDiskBackupCommand struct {
 type machineDiskBackupAttempt struct {
 	rt.DiskBackupRequest
 	BindingID string
+	Live      bool
+}
+
+type offsiteDiskBackup struct {
+	storage.Commit
+	WorkerManifestDigest string `json:"worker_manifest_digest"`
+}
+
+type diskBackupExecution struct {
+	rt.ExecutionRef
+	Live bool `json:"live_capture,omitempty"`
 }
 
 const diskBackupAttemptProjection = `SELECT action,backup_id,source_binding_id,source_owner_epoch,source_generation,execution_json
@@ -35,7 +48,9 @@ func scanDiskBackupAttempt(row interface{ Scan(...any) error }, operationID stri
 	var raw []byte
 	err := row.Scan(&attempt.Action, &attempt.BackupID, &attempt.BindingID, &attempt.OwnerEpoch, &attempt.BindingGeneration, &raw)
 	if err == nil {
-		err = json.Unmarshal(raw, &attempt.Expected)
+		var execution diskBackupExecution
+		err = json.Unmarshal(raw, &execution)
+		attempt.Expected, attempt.Live = execution.ExecutionRef, execution.Live
 	}
 	return attempt, err
 }
@@ -77,7 +92,7 @@ func (s *Server) acceptMachineDiskBackup(ctx context.Context, env registry.Mutat
 			if op.BundleRoute().Legacy() && command.Action != rt.DiskBackupDelete {
 				return machineDiskBackupUnavailable()
 			}
-			return recordDiskBackupAttempt(ctx, tx, op, command, revision, now, retentionAt)
+			return s.recordDiskBackupAttempt(ctx, tx, op, command, revision, now, retentionAt)
 		},
 	}
 	if command.Action != rt.DiskBackupDelete {
@@ -87,18 +102,17 @@ func (s *Server) acceptMachineDiskBackup(ctx context.Context, env registry.Mutat
 	return op, err
 }
 
-func requireStoppedDiskBackup(action string, power registry.PowerState) error {
-	if power == registry.PowerStopped {
+func requiredDiskBackupPower(action string, power registry.PowerState) error {
+	if power == registry.PowerStopped || action == rt.DiskBackupCapture && power == registry.PowerRunning {
 		return nil
 	}
-	code := "DISK_BACKUP_CAPTURE_REQUIRES_STOPPED"
 	if action == rt.DiskBackupRestore {
-		code = "DISK_BACKUP_RESTORE_REQUIRES_STOPPED"
+		return &lifecycle.Failure{Code: "DISK_BACKUP_RESTORE_REQUIRES_STOPPED", Message: "Stop the machine before restoring its disk backup."}
 	}
-	return &lifecycle.Failure{Code: code, Message: "Disk backup capture and restore require a stopped System machine."}
+	return &lifecycle.Failure{Code: "DISK_BACKUP_CAPTURE_REQUIRES_RUNNING_OR_STOPPED", Message: "Disk backups require a running or stopped System machine."}
 }
 
-func recordDiskBackupAttempt(ctx context.Context, tx *sql.Tx, op registry.Operation, command machineDiskBackupCommand,
+func (s *Server) recordDiskBackupAttempt(ctx context.Context, tx *sql.Tx, op registry.Operation, command machineDiskBackupCommand,
 	revision int64, now time.Time, retentionAt *time.Time) error {
 	attempt := machineDiskBackupAttempt{DiskBackupRequest: rt.DiskBackupRequest{
 		Action: command.Action, AttemptID: op.ID, BackupID: command.BackupID,
@@ -184,15 +198,28 @@ func recordDiskBackupAttempt(ctx context.Context, tx *sql.Tx, op registry.Operat
 			(command.Action == rt.DiskBackupRestore && (ownerEpoch != attempt.OwnerEpoch || expected.InstanceID != attempt.Expected.InstanceID)) {
 			return registry.ErrGeneration
 		}
-		if err := requireStoppedDiskBackup(command.Action, power); err != nil {
+		if err := requiredDiskBackupPower(command.Action, power); err != nil {
 			return err
+		}
+		attempt.Live = power == registry.PowerRunning
+		if attempt.Live {
+			if expected.IncarnationID == "" {
+				return registry.ErrGeneration
+			}
+			if s.Snapshots == nil || s.Snapshots.ArchiveProvider == nil {
+				return &lifecycle.Failure{Code: "DISK_BACKUP_STORAGE_UNAVAILABLE", Message: "Running disk backups require configured Silo object storage."}
+			}
+			if _, err := s.diskBackupArchiveWorker(registry.Binding{WorkerID: op.WorkerID,
+				RuntimeInstanceID: op.RuntimeInstanceID, RuntimeBundleID: op.RuntimeBundleID, LocalInstanceID: op.LocalInstanceID}); err != nil {
+				return err
+			}
 		}
 		attempt.BindingGeneration, attempt.OwnerEpoch, attempt.Expected = generation, ownerEpoch, expected
 	}
 
 	_, err := tx.ExecContext(ctx, `INSERT INTO machine_disk_backup_attempts
 		(operation_id,action,backup_id,source_binding_id,source_owner_epoch,source_generation,execution_json) VALUES(?,?,?,?,?,?,?)`,
-		op.ID, attempt.Action, attempt.BackupID, attempt.BindingID, attempt.OwnerEpoch, attempt.BindingGeneration, lifecycle.JSON(attempt.Expected))
+		op.ID, attempt.Action, attempt.BackupID, attempt.BindingID, attempt.OwnerEpoch, attempt.BindingGeneration, lifecycle.JSON(diskBackupExecution{ExecutionRef: attempt.Expected, Live: attempt.Live}))
 	return err
 }
 
@@ -236,7 +263,28 @@ func (s *Server) driveMachineDiskBackup(ctx context.Context, j *lifecycle.Job) e
 	// Normal Stop retains the last incarnation in the platform for history.
 	// The Worker RPC scopes mutations to the stopped slot at that same epoch.
 	request := attempt.DiskBackupRequest
-	request.Expected.IncarnationID = ""
+	if !attempt.Live {
+		request.Expected.IncarnationID = ""
+	}
+	var item machineBackup
+	if attempt.Action != rt.DiskBackupCapture {
+		item, err = getMachineBackup(ctx, s.DB.ReadDB(), j.Op.MachineID, request.BackupID)
+		if err != nil {
+			return err
+		}
+	}
+	if attempt.Action == rt.DiskBackupRestore && item.Remote != nil && j.Intent.Stage != "disk_backup_remote_verified" {
+		err := s.retrieveDiskBackup(ctx, binding, j.Op.ID, *item.Remote)
+		if errors.Is(err, storage.ErrMissing) || errors.Is(err, storage.ErrDigest) || errors.Is(err, storage.ErrIncompatible) {
+			return failStorageOperation(ctx, j, "DISK_BACKUP_REMOTE_CONTENT_INVALID", "The offsite disk backup could not be verified. The current disks were not changed.", nil)
+		}
+		if err != nil {
+			return err
+		}
+		if err := j.Stage(ctx, "disk_backup_remote_verified", ""); err != nil {
+			return err
+		}
+	}
 	receipt, err := control.DiskBackup(ctx, request)
 	if err != nil {
 		var fault *wc.Fault
@@ -263,21 +311,42 @@ func (s *Server) driveMachineDiskBackup(ctx context.Context, j *lifecycle.Job) e
 		}
 		return failStorageOperation(ctx, j, receipt.ErrorCode, receipt.Error, lifecycle.JSON(receipt))
 	}
+	result := struct {
+		rt.DiskBackupReceipt
+		Remote *offsiteDiskBackup `json:"remote,omitempty"`
+	}{DiskBackupReceipt: receipt}
 	switch attempt.Action {
 	case rt.DiskBackupCapture:
 		if receipt.Phase != "ready" || !validDiskBackupDisks(receipt.Disks) {
 			return rt.ErrUnavailable
 		}
+		if attempt.Live {
+			if j.Intent.Stage != "disk_backup_uploading" {
+				if err := j.Stage(ctx, "disk_backup_uploading", ""); err != nil {
+					return err
+				}
+			}
+			commit, err := s.uploadDiskBackup(ctx, j.Binding, receipt)
+			if err != nil {
+				return err
+			}
+			result.Remote = &commit
+		}
 	case rt.DiskBackupRestore:
 		if receipt.Phase != "restored" || !validDiskBackupDisks(receipt.Disks) {
 			return rt.ErrUnavailable
 		}
-		item, err := getMachineBackup(ctx, s.DB.ReadDB(), j.Op.MachineID, request.BackupID)
-		if err != nil {
-			return err
-		}
 		if !matchesDiskBackupSlots(item, receipt.Disks) {
 			return rt.ErrUnavailable
+		}
+		if item.Remote != nil {
+			client, err := s.diskBackupArchiveWorker(binding)
+			if err != nil {
+				return err
+			}
+			if err := client.ReleaseImmutableClosure(ctx, "restore-"+j.Op.ID, item.Remote.ClosureDigest, item.Remote.WorkerManifestDigest); err != nil {
+				return err
+			}
 		}
 		if err := j.CommitDiskBackupRestore(ctx, receipt); err != nil {
 			return err
@@ -287,13 +356,26 @@ func (s *Server) driveMachineDiskBackup(ctx context.Context, j *lifecycle.Job) e
 		if receipt.Phase != "deleted" {
 			return rt.ErrUnavailable
 		}
+		if item.Remote != nil {
+			client, err := s.diskBackupArchiveWorker(binding)
+			if err != nil {
+				return err
+			}
+			if err := client.ReleaseBackup(ctx, diskBackupPin(request.BackupID)); err != nil {
+				return err
+			}
+		}
 	}
-	return j.Done(ctx, registry.TransitionRequest{Effect: registry.EffectApplied, Result: lifecycle.JSON(receipt)})
+	return j.Done(ctx, registry.TransitionRequest{Effect: registry.EffectApplied, Result: lifecycle.JSON(result)})
 }
 
 func (s *Server) verifyDiskBackupFence(ctx context.Context, j *lifecycle.Job, attempt machineDiskBackupAttempt) error {
+	power := registry.PowerStopped
+	if attempt.Live {
+		power = registry.PowerRunning
+	}
 	if j.Binding.ID == attempt.BindingID && j.Binding.Generation == attempt.BindingGeneration &&
-		j.Binding.ExecutionRef() == attempt.Expected && j.Binding.PowerState == registry.PowerStopped {
+		j.Binding.ExecutionRef() == attempt.Expected && j.Binding.PowerState == power {
 		var ownerCurrent bool
 		err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM machines WHERE id=? AND deleted_at IS NULL
 			AND current_binding_id=? AND binding_generation=? AND worker_id=? AND COALESCE(migration_owner_epoch,binding_generation)=?)`,
@@ -302,7 +384,76 @@ func (s *Server) verifyDiskBackupFence(ctx context.Context, j *lifecycle.Job, at
 			return err
 		}
 	}
-	return &lifecycle.Failure{Code: "DISK_BACKUP_WRITER_CHANGED", Message: "The stopped disk writer changed after this backup operation was accepted."}
+	return &lifecycle.Failure{Code: "DISK_BACKUP_WRITER_CHANGED", Message: "The disk writer changed after this backup operation was accepted."}
+}
+
+func (s *Server) diskBackupArchiveWorker(b registry.Binding) (wc.Client, error) {
+	adapter, err := s.ForBinding(b)
+	if err != nil {
+		return wc.Client{}, err
+	}
+	worker, ok := wc.ForAdapter(adapter, b.RuntimeBundleID).(wc.Client)
+	if !ok {
+		return wc.Client{}, &lifecycle.Failure{Code: "DISK_BACKUP_STORAGE_UNAVAILABLE", Message: "This route cannot import an offsite disk backup."}
+	}
+	return worker, nil
+}
+
+func diskBackupPin(id string) string { return "offsite-" + id }
+
+func (s *Server) diskArchiveBundle(ctx context.Context, bundle string) (json.RawMessage, string, error) {
+	var manifest, reader string
+	err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT manifest_json,
+		COALESCE(json_extract(manifest_json,'$.contracts.state_reader_id'),'') FROM runtime_bundles WHERE id=?`, bundle).Scan(&manifest, &reader)
+	return json.RawMessage(manifest), reader, err
+}
+
+func (s *Server) uploadDiskBackup(ctx context.Context, b registry.Binding, receipt rt.DiskBackupReceipt) (offsiteDiskBackup, error) {
+	if s.Snapshots == nil || s.Snapshots.ArchiveProvider == nil {
+		return offsiteDiskBackup{}, errArchiveNotConfigured
+	}
+	client, err := s.diskBackupArchiveWorker(b)
+	if err != nil {
+		return offsiteDiskBackup{}, err
+	}
+	manifest, reader, err := s.diskArchiveBundle(ctx, b.RuntimeBundleID)
+	if err != nil {
+		return offsiteDiskBackup{}, err
+	}
+	generations := make([]string, 0, len(receipt.Disks))
+	for _, disk := range receipt.Disks {
+		generations = append(generations, disk.GenerationID)
+	}
+	slices.Sort(generations)
+	pin, err := storage.PinClosure(ctx, client, wc.BackupSelection{
+		ID: diskBackupPin(receipt.BackupID), Reader: reader, Generations: slices.Compact(generations), BundleManifest: manifest,
+	}, b.RuntimeBundleID)
+	if err != nil {
+		return offsiteDiskBackup{}, err
+	}
+	commit, err := s.Snapshots.ArchiveProvider.UploadClosure(ctx, pin.Manifest, pin, nil)
+	if err != nil {
+		return offsiteDiskBackup{}, fmt.Errorf("store running disk backup: %w", err)
+	}
+	return offsiteDiskBackup{Commit: commit, WorkerManifestDigest: pin.WorkerManifestDigest}, nil
+}
+
+func (s *Server) retrieveDiskBackup(ctx context.Context, b registry.Binding, operation string, remote offsiteDiskBackup) error {
+	if s.Snapshots == nil || s.Snapshots.ArchiveProvider == nil {
+		return errArchiveNotConfigured
+	}
+	client, err := s.diskBackupArchiveWorker(b)
+	if err != nil {
+		return err
+	}
+	manifest, reader, err := s.diskArchiveBundle(ctx, b.RuntimeBundleID)
+	if err != nil {
+		return err
+	}
+	_, err = s.Snapshots.ArchiveProvider.RecoverBucketDisks(ctx, remote.Ref, storage.BucketWorker{
+		Client: client, Reader: reader, LoadManifest: func() (json.RawMessage, error) { return manifest, nil },
+	}, "restore-"+operation)
+	return err
 }
 
 func failStorageOperation(ctx context.Context, j *lifecycle.Job, code, message string, receipt json.RawMessage) error {

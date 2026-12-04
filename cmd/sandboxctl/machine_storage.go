@@ -58,7 +58,7 @@ func (c *client) machineBackupCommands() *cobra.Command {
 	schedule.MarkFlagsMutuallyExclusive("interval", "cron")
 	_ = schedule.MarkFlagRequired("retention")
 	var kind string
-	trigger := sub("trigger MACHINE", "Capture a StatePoint or the stopped machine's disks", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+	trigger := sub("trigger MACHINE", "Capture a full StatePoint or a disk-only backup", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		m, err := c.machine(cmd.Context(), args[0])
 		if err != nil {
 			return err

@@ -24,8 +24,10 @@ export function MachineBackups({ machine, revision, actions }: Props) {
   const diskCapability = machine.capabilities?.machine_disk_backup
   const diskBlock = !bundleBound(machine) || machine.boot_mode !== "system" ? t("Disk backups require a managed System machine.")
     : diskCapability?.status === "unsupported" ? diskCapability.message || diskCapability.reason_code || t("Disk backups are unavailable on this Worker.")
-    : machinePowerState(machine) !== "stopped" ? t("Stop this machine before capturing or restoring a disk backup.")
     : undefined
+  const power = machinePowerState(machine)
+  const diskCaptureBlock = diskBlock || (power !== "running" && power !== "stopped" ? t("Start or stop this machine before capturing its disks.", "请将机器启动或停止后再备份磁盘。") : undefined)
+  const diskRestoreBlock = diskBlock || (power !== "stopped" ? t("Stop this machine before restoring its disk backup.", "请先停止机器，再恢复磁盘备份。") : undefined)
   const busy = Boolean(machine.operation_id) || restoreBusy
 
   function newSchedule() {
@@ -53,7 +55,9 @@ export function MachineBackups({ machine, revision, actions }: Props) {
     const disk = kind === "disk"
     actions.dialog({
       title: disk ? t("Capture disk backup") : t("Capture full StatePoint"),
-      description: disk ? t("Save the stopped machine’s system disk and its attached managed disks.") : t("Save this machine’s disks and RAM."),
+      description: disk ? (power === "running"
+        ? t("Save the running machine’s system and managed disks to offsite storage.", "将运行机的系统盘和托管数据盘备份到独立存储。")
+        : t("Save the stopped machine’s system disk and its attached managed disks.")) : t("Save this machine’s disks and RAM."),
       submit: t("Capture"),
       act: () => actions.mutate(root, { kind, expected_generation: machine.binding_generation }, { revision: machine.revision }),
     })
@@ -94,9 +98,9 @@ export function MachineBackups({ machine, revision, actions }: Props) {
     </Section>
     <Section title={t("Machine backups")} actions={<>
       <Button type="button" disabled={busy} onClick={() => capture("statepoint")}>{t("Capture backup")}</Button>
-      <Button type="button" variant="outline" disabled={busy || Boolean(diskBlock)} onClick={() => capture("disk")}>{t("Capture disk backup")}</Button>
+      <Button type="button" variant="outline" disabled={busy || Boolean(diskCaptureBlock)} onClick={() => capture("disk")}>{t("Capture disk backup")}</Button>
     </>}>
-      {diskBlock && <p role="status">{friendlyText(diskBlock)}</p>}
+      {diskCaptureBlock && <p role="status">{friendlyText(diskCaptureBlock)}</p>}
       {busy && <p role="status">{t("Follow the active operation before changing machine backups.")}</p>}
       {restoreAttempt && <p><a href={operationHref(restoreAttempt.operationId)}>{t("View restore operation")}</a>
         {pendingRestore?.error && restoreBusy ? t(" · Outcome unknown") : pendingRestore?.item && <> · {operationOutcome(pendingRestore.item)}</>}</p>}
@@ -119,7 +123,7 @@ export function MachineBackups({ machine, revision, actions }: Props) {
             {item.delete_operation_id && <p><a href={operationHref(item.delete_operation_id)}>{t("Delete operation")}</a></p>}
             {item.state === "ready" && <div className="actions">
               <Button type="button" variant="outline" disabled={item.machine_id !== machine.machine_id || busy ||
-                (item.kind === "disk" && Boolean(diskBlock))} onClick={() => restore(item)}>{t("Restore")}</Button>
+                (item.kind === "disk" && Boolean(diskRestoreBlock))} title={item.kind === "disk" ? diskRestoreBlock : undefined} onClick={() => restore(item)}>{t("Restore")}</Button>
               <Button type="button" variant="outline" disabled={busy} onClick={() => actions.dialog({
                 title: t("Delete backup"), submit: t("Delete"), destructive: true,
                 content: <p>{machine.name} · {time(item.created_at)}</p>,

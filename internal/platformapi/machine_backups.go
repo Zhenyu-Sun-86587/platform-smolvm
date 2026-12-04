@@ -38,6 +38,7 @@ type machineBackup struct {
 	Revision          int64                   `json:"revision"`
 	DeleteOperationID string                  `json:"delete_operation_id,omitempty"`
 	Failure           json.RawMessage         `json:"failure,omitempty"`
+	Remote            *offsiteDiskBackup      `json:"remote,omitempty"`
 }
 
 const machineBackupProjection = `SELECT b.id,b.machine_id,b.operation_id,b.kind,
@@ -46,16 +47,17 @@ const machineBackupProjection = `SELECT b.id,b.machine_id,b.operation_id,b.kind,
 	COALESCE(b.snapshot_id,''),COALESCE(s.revision,1),COALESCE(b.delete_operation_id,''),
 	COALESCE(o.error_json,'null'),
 	COALESCE(CASE WHEN b.kind='disk' THEN json_extract(o.result_json,'$.disks')
-		ELSE json_extract(s.manifest_json,'$.captured_scope.disks') END,'[]')
+		ELSE json_extract(s.manifest_json,'$.captured_scope.disks') END,'[]'),
+	COALESCE(json_extract(o.result_json,'$.remote'),'null')
 	FROM machine_backups b JOIN operations o ON o.id=b.operation_id
 	LEFT JOIN operations d ON d.id=b.delete_operation_id LEFT JOIN snapshots s ON s.id=b.snapshot_id`
 
 func scanMachineBackup(row interface{ Scan(...any) error }) (machineBackup, error) {
 	var b machineBackup
 	var created, last int64
-	var failure, disks, operationState string
+	var failure, disks, operationState, remote string
 	err := row.Scan(&b.ID, &b.MachineID, &b.OperationID, &b.Kind, &b.State, &b.Trigger, &created, &last, &operationState,
-		&b.SnapshotID, &b.Revision, &b.DeleteOperationID, &failure, &disks)
+		&b.SnapshotID, &b.Revision, &b.DeleteOperationID, &failure, &disks, &remote)
 	if err != nil {
 		return b, err
 	}
@@ -68,8 +70,10 @@ func scanMachineBackup(row interface{ Scan(...any) error }) (machineBackup, erro
 	if failure != "null" {
 		b.Failure = json.RawMessage(failure)
 	}
-	err = json.Unmarshal([]byte(disks), &b.Disks)
-	return b, err
+	if err := json.Unmarshal([]byte(disks), &b.Disks); err != nil {
+		return b, err
+	}
+	return b, json.Unmarshal([]byte(remote), &b.Remote)
 }
 
 func getMachineBackup(ctx context.Context, db interface {

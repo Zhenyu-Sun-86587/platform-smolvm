@@ -162,3 +162,21 @@ func TestMachineDiskBackupPinsAttemptAndRejectsWriterChanges(t *testing.T) {
 		t.Fatalf("retention did not release the original pin: %+v calls=%+v", saved, worker.calls)
 	}
 }
+
+func TestRunningDiskBackupRequiresOffsiteStorage(t *testing.T) {
+	worker := &diskBackupTestWorker{}
+	f := newM12StorageFixture(t, worker)
+	ctx := t.Context()
+	if _, err := f.DB.DB().ExecContext(ctx, `UPDATE machines SET spec_json='{"boot_mode":"system"}' WHERE id=?`, m12TestMachine); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.DB.DB().ExecContext(ctx, "UPDATE runtime_bindings SET power_state='running' WHERE id='m12-binding'"); err != nil {
+		t.Fatal(err)
+	}
+	url := "/v1/machines/" + m12TestMachine + "/backups"
+	refused := f.request(http.MethodPost, url, `{"kind":"disk","expected_generation":1}`, "live-without-silo", f.manageToken,
+		f.storageMachine().Revision, http.StatusConflict, nil)
+	if !strings.Contains(refused.Body.String(), "DISK_BACKUP_STORAGE_UNAVAILABLE") || len(worker.calls) != 0 {
+		t.Fatalf("running disk capture without independent storage: %s, worker calls: %d", refused.Body.String(), len(worker.calls))
+	}
+}
