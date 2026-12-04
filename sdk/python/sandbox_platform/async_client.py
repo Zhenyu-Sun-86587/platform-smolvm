@@ -463,9 +463,12 @@ class AsyncClient(Observations[Awaitable[Operation], Awaitable[Machine]]):
                            method="DELETE", revision=revision, intent=intent)
 
     async def change_power(self, machine_id, action, *, revision=None, generation=None, intent=None, **fields):
-        if action not in {"start", "stop", "pause", "resume", "wake"}:
+        if action not in {"start", "stop", "reboot", "pause", "resume", "wake"}:
             raise ValueError("unknown machine action")
         return await self._machine_mutation(machine_id, action, fields, intent=intent, revision=revision, generation=generation)
+
+    async def reboot(self, machine_id, **options):
+        return await self.change_power(machine_id, "reboot", **options)
 
     async def wait_task_success(self, task_id, timeout=180, **options):
         return successful_process(await self.wait_task(task_id, timeout, **options))

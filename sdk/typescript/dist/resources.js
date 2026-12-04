@@ -115,6 +115,9 @@ export class MachinesResource {
     power(id, action, options) {
         return this.client.changePower(id, action, options);
     }
+    reboot(id, options) {
+        return this.client.changePower(id, "reboot", options);
+    }
     delete(id, options) { return this.client.deleteMachine(id, options); }
     fork(id, name, options) {
         return this.client.fork(id, name, options);

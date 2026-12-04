@@ -18,7 +18,7 @@ export interface MachineListOptions extends Omit<PageOptions, "cursor"> {
   /** Match every selector. Use "env=preview" for equality or "gpu" for key existence. */
   labels?: readonly string[]
 }
-export type PowerAction = "start" | "stop" | "pause" | "resume" | "wake" | "standby" | "hibernate"
+export type PowerAction = "start" | "stop" | "reboot" | "pause" | "resume" | "wake" | "standby" | "hibernate"
 
 export class MachinesResource {
   readonly spec: MachineSpecsResource
@@ -128,6 +128,9 @@ export class MachinesResource {
   }
   power(id: string, action: PowerAction, options?: MachineWriteOptions) {
     return this.client.changePower(id, action, options)
+  }
+  reboot(id: string, options?: MachineWriteOptions) {
+    return this.client.changePower(id, "reboot", options)
   }
   delete(id: string, options?: MachineWriteOptions) { return this.client.deleteMachine(id, options) }
   fork(id: string, name: string, options?: Parameters<Client["fork"]>[2]) {

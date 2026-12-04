@@ -77,8 +77,7 @@ struct CLI: Sendable {
         guard machine.powerState == "running" else {
             throw CLIError(message: "Reboot requires a running machine.")
         }
-        let stopped = try stopMachineIfNeeded(machine, at: origin)
-        try changeMachine(stopped, command: ["machines", "cold-start"], name: nil, at: origin)
+        try changeMachine(machine, command: ["machines", "reboot"], name: nil, at: origin)
     }
 
     private func stopMachineIfNeeded(_ machine: Machine, at origin: URL) throws -> Machine {

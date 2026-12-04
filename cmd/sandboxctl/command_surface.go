@@ -13,7 +13,7 @@ func organizeHelp(root *cobra.Command) {
 	root.AddGroup(&cobra.Group{ID: "machines", Title: "Machines:"}, &cobra.Group{ID: "client", Title: "Client:"})
 	for _, cmd := range root.Commands() {
 		switch cmd.Name() {
-		case "machine", "new", "connect", "list", "fork", "snapshots", "disks", "agent", "env", "cp", "desktop":
+		case "machine", "new", "connect", "list", "fork", "reboot", "snapshots", "disks", "agent", "env", "cp", "desktop":
 			cmd.GroupID = "machines"
 		case "auth", "menubar", "config", "completions", "upgrade", "version":
 			cmd.GroupID = "client"

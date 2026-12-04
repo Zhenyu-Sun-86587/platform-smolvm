@@ -218,6 +218,7 @@ func (c *client) machines() *cobra.Command {
 		group.AddCommand(power)
 	}
 	group.AddCommand(c.guardedPower()...)
+	group.AddCommand(c.rebootMachine())
 	for _, act := range []string{"standby", "hibernate"} {
 		var allow bool
 		power := sub(act+" MACHINE", "Apply a verified full-state machine action", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
@@ -287,7 +288,7 @@ func (c *client) machines() *cobra.Command {
 	group.AddCommand(batch)
 	for _, cmd := range group.Commands() {
 		switch cmd.Name() {
-		case "new", "list", "get", "connect", "exec", "start", "stop", "standby", "wake", "hibernate", "fork", "delete":
+		case "new", "list", "get", "connect", "exec", "start", "stop", "reboot", "standby", "wake", "hibernate", "fork", "delete":
 		default:
 			cmd.Hidden = true
 		}

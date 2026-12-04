@@ -599,9 +599,12 @@ class Client(Observations[Operation, Machine]):
                            method="DELETE", revision=revision, intent=intent)
 
     def change_power(self, machine_id, action, *, revision=None, generation=None, intent=None, **fields):
-        if action not in {"start", "stop", "pause", "resume", "wake"}:
+        if action not in {"start", "stop", "reboot", "pause", "resume", "wake"}:
             raise ValueError("unknown machine action")
         return self._machine_mutation(machine_id, action, fields, intent=intent, revision=revision, generation=generation)
+
+    def reboot(self, machine_id, **options):
+        return self.change_power(machine_id, "reboot", **options)
 
     def wait_task_success(self, task_id, timeout=180, **options):
         return successful_process(self.wait_task(task_id, timeout, **options))

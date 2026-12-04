@@ -761,7 +761,7 @@ func (s *Server) machineRoutes() {
 		}
 		return s.accept(w, r, p, v, req)
 	})
-	for _, kind := range []string{"start", "stop", "resume", "wake", "pause", "delete", "fork"} {
+	for _, kind := range []string{"start", "stop", "reboot", "resume", "wake", "pause", "delete", "fork"} {
 		path := "POST /v1/machines/{machine}/" + kind
 		if kind == "delete" {
 			path = "DELETE /v1/machines/{machine}"
@@ -809,6 +809,9 @@ func (s *Server) machineRoutes() {
 			var v lifecycle.Action
 			if err := decode(r, &v); err != nil {
 				return err
+			}
+			if kind == "reboot" && (v.ExpectedGeneration < 1 || v.AllowActive || v.CancelTasks) {
+				return registry.ErrInvalid
 			}
 			if v.ExpectedPowerState != "" {
 				allowed := kind == "start" && (v.ExpectedPowerState == registry.PowerStopped || v.ExpectedPowerState == registry.PowerHibernated) ||

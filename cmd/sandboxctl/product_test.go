@@ -260,6 +260,30 @@ func TestMemoryForkResultAndCapabilityReason(t *testing.T) {
 	}
 }
 
+func TestRebootSendsOneBoundOperation(t *testing.T) {
+	for _, args := range [][]string{{"reboot", "m_source"}, {"machines", "reboot", "m_source"}} {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /v1/machines/m_source":
+				_, _ = io.WriteString(w, `{"machine_id":"m_source","revision":4,"binding_generation":2}`)
+			case "POST /v1/machines/m_source/reboot":
+				var body map[string]int
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["expected_generation"] != 2 || r.Header.Get("If-Match") != `"4"` {
+					t.Errorf("body %v, header %v, error %v", body, r.Header.Get("If-Match"), err)
+				}
+				_, _ = io.WriteString(w, `{"operation_id":"op_reboot","state":"queued"}`)
+			default:
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+				http.NotFound(w, r)
+			}
+		})
+		out, stderr, code := runCLI(t, handler, append([]string{"--json", "--no-wait", "--control-epoch", "epoch", "--idempotency-key", "reboot"}, args...), nil)
+		if code != 0 || stderr != "" || !strings.Contains(out, "op_reboot") {
+			t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
+		}
+	}
+}
+
 func TestExecFollowStreamsBytesAndGuestExit(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

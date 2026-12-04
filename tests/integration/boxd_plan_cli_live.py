@@ -633,9 +633,57 @@ def local_bridge(fixture, owner=None):
         print("Guest local: device selection, share list, exact bytes, and denied unshared paths verified.", flush=True)
 
 
+def machine_reboot(fixture):
+    mid = fixture.new("reboot")
+    fixture.ready(mid)
+    before = fixture.wait_stop_capability(fixture.prefix + "-reboot", mid, fixture.api.get(f"machines/{mid}"))
+    boot = fixture.exec(mid, "/bin/cat", "/proc/sys/kernel/random/boot_id").stdout
+    payload = secrets.token_hex(24)
+    path = "/home/dev/boxd-reboot-fixture"
+    fixture.exec(mid, "/bin/sh", "-ec", 'umask 077; printf "%s" "$1" > "$2"; sync', "write", payload, path)
+
+    client = fixture.args.reboot_client
+    if client == "cli":
+        accepted = json.loads(fixture.cli("--json", "--no-wait", "reboot", mid).stdout)
+    elif client == "python":
+        from sandbox_platform import Client
+        with Client(fixture.api.url, fixture.token, verify=fixture.api.tls or True) as sdk:
+            accepted = sdk.machines.reboot(mid)
+    else:
+        program = """
+import { BrowserClient } from './sdk/typescript/dist/index.js'
+const client = new BrowserClient(process.env.SANDBOX_URL, process.env.SANDBOX_TOKEN)
+try {
+  const accepted = await client.machines.reboot(process.env.BOXD_REBOOT_MACHINE)
+  process.stdout.write(JSON.stringify(accepted))
+} finally { await client.close() }
+"""
+        env = {**fixture.env, "BOXD_REBOOT_MACHINE": mid}
+        if fixture.args.ca_file:
+            env["NODE_EXTRA_CA_CERTS"] = str(fixture.args.ca_file)
+        result = subprocess.run([fixture.args.node, "--input-type=module", "-e", program],
+                                cwd=Path(__file__).resolve().parents[2], env=env, capture_output=True, timeout=75)
+        error = result.stderr.decode(errors="replace").replace(fixture.token, "<redacted>")
+        require(result.returncode == 0, f"TypeScript SDK reboot failed to return an operation: {error[-1000:]}")
+        accepted = json.loads(result.stdout)
+
+    operation = accepted["operation_id"]
+    outcome = fixture.api.get(f"operations/{operation}/wait?until=terminal")
+    require(outcome["kind"] == "reboot" and outcome["state"] == "succeeded" and outcome["machine_id"] == mid,
+            f"reboot operation {operation} did not complete for {mid}: {outcome.get('error')}")
+    fixture.ready(mid)
+    after = fixture.api.get(f"machines/{mid}")
+    require(after["binding_generation"] == before["binding_generation"] and
+            after["binding"]["execution_epoch"] == before["binding"]["execution_epoch"] + 1,
+            "the reboot did not start a new execution on the original binding")
+    require(fixture.exec(mid, "/bin/cat", "/proc/sys/kernel/random/boot_id").stdout != boot, "Guest boot ID is unchanged")
+    require(fixture.exec(mid, "/bin/cat", path).stdout == payload.encode(), "persistent file did not survive reboot")
+    print(f"Machine reboot ({client}): one operation, new Guest execution and persistent file verified.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=("guest", "desktop", "bridge"), required=True)
+    parser.add_argument("--case", choices=("guest", "desktop", "bridge", "reboot"), required=True)
     parser.add_argument("--url", required=True, help="Explicit origin of an isolated Platform installation")
     parser.add_argument("--sandboxctl", type=lambda value: Path(value).resolve(strict=True), required=True)
     parser.add_argument("--template", required=True, help="Registered System template for the chosen case")
@@ -647,6 +695,8 @@ def main():
     parser.add_argument("--denied-token-env", help="Desktop case: env variable containing a token without tunnel access")
     parser.add_argument("--owner-username", help="Bridge case: owner authorized to create a temporary device and grant")
     parser.add_argument("--owner-password-env", default="BOXD_CLI_TEST_OWNER_PASSWORD", help="Bridge case: owner password env variable")
+    parser.add_argument("--reboot-client", choices=("cli", "python", "typescript"), default="cli")
+    parser.add_argument("--node", default="node", help="Node binary for the TypeScript reboot case")
     args = parser.parse_args()
     origin = urlsplit(args.url)
     if (origin.scheme not in {"http", "https"} or not origin.hostname or origin.username is not None or
@@ -669,7 +719,7 @@ def main():
         fixture = Fixture(args, Path(directory))
         print(f"Fixture {fixture.prefix} ({args.case})", flush=True)
         stack.callback(fixture.cleanup)
-        {"guest": guest_copy, "desktop": desktop, "bridge": local_bridge}[args.case](fixture)
+        {"guest": guest_copy, "desktop": desktop, "bridge": local_bridge, "reboot": machine_reboot}[args.case](fixture)
 
 
 if __name__ == "__main__":

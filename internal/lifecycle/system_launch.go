@@ -306,6 +306,9 @@ func (j *Job) confirmSystemLaunch(ctx context.Context, launcher rt.NativeLaunche
 		}
 		effect := registry.EffectNone
 		var result json.RawMessage
+		if j.Intent.RebootStopped {
+			effect = registry.EffectPartial
+		}
 		if j.Intent.DiskBackup != nil {
 			effect = registry.EffectPartial
 			result = JSON(j.diskBackupRestoreResult(nil))

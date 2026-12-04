@@ -129,6 +129,8 @@ type Intent struct {
 	WarmFork          *warmChild                      `json:"warm_fork,omitempty"`
 	BootEnvironment   *bootEnvironmentIntent          `json:"boot_environment,omitempty"`
 	SelfStopped       bool                            `json:"guest_self_stop_confirmed,omitempty"`
+	RebootStopped     bool                            `json:"reboot_stop_confirmed,omitempty"`
+	RebootSource      *rt.Identity                    `json:"reboot_legacy_source,omitempty"`
 	SourceTaskBinding *tasks.Binding                  `json:"source_task_binding,omitempty"`
 	TaskCredentialID  string                          `json:"task_credential_id,omitempty"`
 	TaskAcceptedPower registry.PowerState             `json:"task_accepted_power,omitempty"`
@@ -370,7 +372,7 @@ func operationFailureCode(err error) string {
 func (j *Job) fail(ctx context.Context, err error) error {
 	unknown := errors.Is(err, rt.ErrUncertain) || j.Written
 	effect := registry.EffectNone
-	if j.Intent.SelfStopped || j.Intent.DiskBackup != nil {
+	if j.Intent.SelfStopped || j.Intent.RebootStopped || j.Intent.DiskBackup != nil {
 		effect = registry.EffectPartial
 	}
 	fault := map[string]string{"code": operationFailureCode(err), "message": err.Error()}
@@ -473,6 +475,9 @@ func (e *Engine) drive(parent context.Context, op registry.Operation) error {
 		return rt.ErrUnsupported
 	}
 	j.Runtime, err = e.ForBinding(j.Binding)
+	if op.Kind == "reboot" {
+		return j.driveReboot(ctx, err)
+	}
 	if op.Kind == "delete" && !bindingRuntime(j.Binding).Legacy() {
 		return j.driveSystemDelete(ctx, err)
 	}
@@ -920,6 +925,12 @@ func (j *Job) verify(ctx context.Context) error {
 			return nil
 		}
 	}
+	if j.Op.Kind == "reboot" {
+		if j.Intent.RebootSource == nil || !j.Intent.RebootStopped || j.Intent.RebootSource.Equal(o.Identity) {
+			return errors.New("reboot did not prove a different running execution")
+		}
+		r.Result = JSON(map[string]string{"machine_id": j.Op.MachineID})
+	}
 	if o.State == "running" {
 		adopted := j.guestReady(ctx, &x)
 		if x.GuestManagementStatus == "ready" {
@@ -943,7 +954,7 @@ func (j *Job) verify(ctx context.Context) error {
 			}
 		}
 	}
-	if j.Intent.WorkloadFailure != nil && (j.Op.Kind == "create" || j.Op.Kind == "start") {
+	if j.Intent.WorkloadFailure != nil && (j.Op.Kind == "create" || j.Op.Kind == "start" || j.Op.Kind == "reboot") {
 		r.Error = JSON(map[string]string{"code": registry.WorkloadStartFailed, "message": j.Intent.WorkloadFailure.Message})
 		return j.finish(ctx, registry.Failed, r)
 	}

@@ -109,6 +109,9 @@ func (e *Engine) NativePowerCapability(binding registry.Binding, kind string) rt
 }
 
 func (e *Engine) AdmitNativePower(binding registry.Binding, kind string) error {
+	if kind == "reboot" {
+		kind = "stop"
+	}
 	if kind == "stop" && binding.PowerState != registry.PowerRunning {
 		return &Failure{"STATE_CONFLICT", "cold stop requires a running System execution"}
 	}
@@ -463,10 +466,11 @@ func (j *Job) reconcileNative(ctx context.Context, control rt.NativeControl) err
 	j.Written = true
 	id := j.Op.ID
 	selfDelete := j.Op.Kind == "delete"
-	if selfDelete {
+	reboot := j.Op.Kind == "reboot"
+	if selfDelete || reboot {
 		id += "-stop"
 	}
-	stop := selfDelete || j.Op.Kind == "stop"
+	stop := selfDelete || reboot || j.Op.Kind == "stop"
 	receipt, err := control.QueryOperation(ctx, id)
 	if stop && launchReceiptMissing(err) {
 		if j.Intent.Native == nil || j.Intent.Native.Expected != j.Binding.ExecutionRef() {
