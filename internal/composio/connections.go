@@ -25,6 +25,8 @@ var (
 )
 
 type Connection struct {
+	OrganizationID      string     `json:"organization_id,omitempty"`
+	Shared              bool       `json:"shared,omitempty"`
 	ID                  string     `json:"id"`
 	Toolkit             string     `json:"toolkit"`
 	Alias               string     `json:"alias"`
@@ -54,13 +56,13 @@ type providerConnection struct {
 	Disabled     bool   `json:"disabled"`
 }
 
-const connectionColumns = `id,provider_user_id,toolkit,alias,status,COALESCE(connected_account_id,''),
+const connectionColumns = `id,coalesce(organization_id,''),shared,provider_user_id,toolkit,alias,status,COALESCE(connected_account_id,''),
     auth_config_id,redirect_url,expires_at,updated_at,revision,cancel_pending`
 
 func scanConnection(row interface{ Scan(...any) error }) (Connection, error) {
 	var value Connection
 	var expires, updated int64
-	err := row.Scan(&value.ID, &value.ProviderUserID, &value.Toolkit, &value.Alias, &value.Status,
+	err := row.Scan(&value.ID, &value.OrganizationID, &value.Shared, &value.ProviderUserID, &value.Toolkit, &value.Alias, &value.Status,
 		&value.ConnectedAccountID, &value.AuthConfigID, &value.RedirectURL, &expires, &updated, &value.revision, &value.CancellationPending)
 	value.UpdatedAt = time.UnixMilli(updated).UTC()
 	if value.Status == "pending" {
@@ -94,7 +96,18 @@ func (s *Service) StartAuthorization(ctx context.Context, principal, key string,
 			return Connection{}, registry.ErrInvalid
 		}
 	}
-	userID, err := s.personalID(ctx, principal)
+	scope := currentScope(ctx)
+	ownerKey := principal
+	if scope.organization != "" {
+		ownerKey = scope.organization + "/" + principal
+		if scope.shared {
+			ownerKey = scope.organization + "/shared"
+		}
+	}
+	if scope.shared && (scope.organization == "" || request.Alias == "personal") {
+		return Connection{}, registry.ErrInvalid
+	}
+	userID, err := s.personalID(ctx, ownerKey)
 	if err != nil {
 		return Connection{}, err
 	}
@@ -108,10 +121,10 @@ func (s *Service) StartAuthorization(ctx context.Context, principal, key string,
 	}
 	now := s.now()
 	res, err := s.store.DB().ExecContext(ctx, `INSERT INTO composio_connections
-	    (id,principal_id,provider_user_id,toolkit,alias,status,authorize_key,authorize_request,expires_at,updated_at)
-	    VALUES(?,?,?,?,?,'pending',?,?,?,?) ON CONFLICT DO NOTHING`,
+	    (id,principal_id,provider_user_id,toolkit,alias,status,authorize_key,authorize_request,expires_at,updated_at,organization_id,shared)
+	    VALUES(?,?,?,?,?,'pending',?,?,?,?,NULLIF(?,''),?) ON CONFLICT DO NOTHING`,
 		id, principal, userID, request.Toolkit, request.Alias, key, string(requestJSON),
-		now.Add(authorizationLifetime).UnixMilli(), now.UnixMilli())
+		now.Add(authorizationLifetime).UnixMilli(), now.UnixMilli(), scope.organization, scope.shared)
 	if err != nil {
 		return Connection{}, err
 	}
@@ -122,7 +135,7 @@ func (s *Service) StartAuthorization(ctx context.Context, principal, key string,
 	if inserted == 0 {
 		var existingID, previous string
 		err := s.store.ReadDB().QueryRowContext(ctx, `SELECT id,authorize_request FROM composio_connections
-		    WHERE principal_id=? AND authorize_key=?`, principal, key).Scan(&existingID, &previous)
+		    WHERE principal_id=? AND authorize_key=? AND `+eligibleConnection, append([]any{principal, key}, connectionScope(ctx, principal)...)...).Scan(&existingID, &previous)
 		if errors.Is(err, sql.ErrNoRows) {
 			return Connection{}, fmt.Errorf("%w: a connection already uses this toolkit alias", registry.ErrConflict)
 		}
@@ -183,7 +196,7 @@ func validToken(value string) bool {
 
 func (s *Service) GetConnection(ctx context.Context, principal, id string) (Connection, error) {
 	return scanConnection(s.store.ReadDB().QueryRowContext(ctx, `SELECT `+connectionColumns+
-		` FROM composio_connections WHERE principal_id=? AND id=?`, principal, id))
+		` FROM composio_connections WHERE id=? AND `+eligibleConnection, append([]any{id}, connectionScope(ctx, principal)...)...))
 }
 
 func (s *Service) ListConnections(ctx context.Context, principal, toolkit string) ([]Connection, error) {
@@ -191,7 +204,7 @@ func (s *Service) ListConnections(ctx context.Context, principal, toolkit string
 		return nil, registry.ErrInvalid
 	}
 	rows, err := s.store.ReadDB().QueryContext(ctx, `SELECT `+connectionColumns+
-		` FROM composio_connections WHERE principal_id=? AND (?='' OR toolkit=?) ORDER BY toolkit,alias,id`, principal, toolkit, toolkit)
+		` FROM composio_connections WHERE `+eligibleConnection+` AND (?='' OR toolkit=?) ORDER BY toolkit,alias,id`, append(connectionScope(ctx, principal), toolkit, toolkit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -258,11 +271,11 @@ func (s *Service) RefreshConnection(ctx context.Context, principal, id string) (
 	}
 	_, err = s.store.DB().ExecContext(ctx, `UPDATE composio_connections SET status=?,auth_config_id=?,
 	    redirect_url=CASE WHEN ?='pending' THEN redirect_url ELSE '' END,updated_at=?,revision=revision+1
-	    WHERE principal_id=? AND id=? AND revision=? AND (?<>'active' OR NOT EXISTS (
-	      SELECT 1 FROM composio_connections AS other WHERE other.principal_id=? AND other.toolkit=? AND other.alias=?
-	       AND other.id<>? AND other.status IN ('active','pending','unknown')
-	    ))`, status, authConfig, status, s.now().UnixMilli(), principal, id, value.revision,
-		status, principal, value.Toolkit, value.Alias, id)
+	    WHERE id=? AND revision=? AND (?<>'active' OR NOT EXISTS (
+	      SELECT 1 FROM composio_connections WHERE `+eligibleConnection+` AND toolkit=? AND alias=?
+	       AND id<>? AND status IN ('active','pending','unknown')
+	    ))`, append(append([]any{status, authConfig, status, s.now().UnixMilli(), id, value.revision, status},
+		connectionScope(ctx, principal)...), value.Toolkit, value.Alias, id)...)
 	if err != nil {
 		return Connection{}, err
 	}
@@ -275,14 +288,15 @@ func (s *Service) CancelConnection(ctx context.Context, principal, id string) (C
 		return Connection{}, err
 	}
 	if value.Status != "canceled" {
-		if value.Status != "pending" && value.Status != "unknown" ||
+		revoke := value.Shared && (value.Status == "active" || value.Status == "expired")
+		if !revoke && value.Status != "pending" && value.Status != "unknown" ||
 			value.Status == "pending" && value.ConnectedAccountID == "" {
 			return Connection{}, registry.ErrConflict
 		}
 		res, err := s.store.DB().ExecContext(ctx, `UPDATE composio_connections
 		    SET status='canceled',redirect_url='',cancel_pending=connected_account_id IS NOT NULL,
 		        updated_at=?,revision=revision+1
-		    WHERE id=? AND principal_id=? AND status IN ('pending','unknown')`, s.now().UnixMilli(), id, principal)
+		    WHERE id=? AND status=?`, s.now().UnixMilli(), id, value.Status)
 		if err != nil {
 			return Connection{}, err
 		}
@@ -298,8 +312,8 @@ func (s *Service) CancelConnection(ctx context.Context, principal, id string) (C
 			return Connection{}, err
 		}
 		if _, err := s.store.DB().ExecContext(ctx, `UPDATE composio_connections
-		    SET cancel_pending=0,updated_at=?,revision=revision+1 WHERE id=? AND principal_id=? AND cancel_pending=1`,
-			s.now().UnixMilli(), id, principal); err != nil {
+		    SET cancel_pending=0,updated_at=?,revision=revision+1 WHERE id=? AND cancel_pending=1`,
+			s.now().UnixMilli(), id); err != nil {
 			return Connection{}, err
 		}
 	}
@@ -309,22 +323,25 @@ func (s *Service) CancelConnection(ctx context.Context, principal, id string) (C
 // ResolveConnection accepts an exact personal connection ID or explicit alias.
 // Forms without a selector never follow a provider's implicit account default.
 func (s *Service) ResolveConnection(ctx context.Context, principal, toolkit, selector string) (Connection, error) {
+	ctx, selector, err := selectorScope(ctx, selector)
+	if err != nil {
+		return Connection{}, err
+	}
 	if !toolkitName.MatchString(toolkit) || !validToken(selector) {
 		return Connection{}, registry.ErrInvalid
 	}
 	var id string
-	var err error
 	if strings.HasPrefix(selector, connectionPrefix) {
 		id = selector
 	} else {
 		err = s.store.ReadDB().QueryRowContext(ctx, `SELECT id FROM composio_connections
-		    WHERE principal_id=? AND toolkit=? AND alias=? AND status IN ('active','pending','unknown')`,
-			principal, toolkit, selector).Scan(&id)
+		    WHERE `+eligibleConnection+` AND toolkit=? AND alias=? AND status IN ('active','pending','unknown')`,
+			append(connectionScope(ctx, principal), toolkit, selector)...).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			// Preserve the authorization-required error for an expired alias.
 			err = s.store.ReadDB().QueryRowContext(ctx, `SELECT id FROM composio_connections
-			    WHERE principal_id=? AND toolkit=? AND alias=? ORDER BY updated_at DESC,id DESC LIMIT 1`,
-				principal, toolkit, selector).Scan(&id)
+			    WHERE `+eligibleConnection+` AND toolkit=? AND alias=? ORDER BY updated_at DESC,id DESC LIMIT 1`,
+				append(connectionScope(ctx, principal), toolkit, selector)...).Scan(&id)
 		}
 	}
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/composio"
 	"sandbox-platform/internal/config"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
@@ -145,11 +146,11 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 	}
 	if _, err := db.DB().ExecContext(ctx, `
 		INSERT INTO principals(id,username,created_at) VALUES('other-owner','other-owner',0);
-		INSERT INTO composio_connections(id,principal_id,provider_user_id,toolkit,alias,status,connected_account_id,authorize_key,authorize_request,expires_at,updated_at)
-		  VALUES ('appconn_selected',?,'owner-user','github','work','active','ca_selected','selected','{}',0,0),
-		         ('appconn_foreign','other-owner','other-user','github','work','active','ca_foreign','foreign','{}',0,0);
+		INSERT INTO composio_connections(id,organization_id,principal_id,provider_user_id,toolkit,alias,status,connected_account_id,authorize_key,authorize_request,expires_at,updated_at)
+		  VALUES ('appconn_selected',?,?,'owner-user','github','work','active','ca_selected','selected','{}',0,0),
+		         ('appconn_foreign',?,'other-owner','other-user','github','work','active','ca_foreign','foreign','{}',0,0);
 		INSERT INTO agent_accounts(organization_id,principal_id,provider,secret,method,email,plan,expires_at,auto_sync,version,updated_at)
-		  VALUES (?,?,'codex',X'01','import','','',0,0,1,0)`, owner.ID, org.ID, owner.ID); err != nil {
+		  VALUES (?,?,'codex',X'01','import','','',0,0,1,0)`, org.ID, owner.ID, org.ID, org.ID, owner.ID); err != nil {
 		t.Fatal(err)
 	}
 	specCreate := func(name, spec string) string {
@@ -178,7 +179,7 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 	if err := db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM guest_grants WHERE source_machine_id=?`, ready.MachineID).Scan(&grants); err != nil || grants != 9 {
 		t.Fatalf("expected default grants plus the selected app tool grant, got %d: %v", grants, err)
 	}
-	bound, err := s.automation.accounts.ListMachineBindings(ctx, owner.ID, ready.MachineID)
+	bound, err := s.automation.accounts.ListMachineBindings(composio.WithOrganization(ctx, org.ID, false), owner.ID, ready.MachineID)
 	if err != nil || len(bound) != 1 || bound[0].ConnectionID != "appconn_selected" {
 		t.Fatalf("first boot did not have the selected personal connection: %+v, %v", bound, err)
 	}

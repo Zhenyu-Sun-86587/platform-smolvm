@@ -46,7 +46,7 @@ func TestM03AccountAndHostBoundManagementPaths(t *testing.T) {
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO machine_ownership
-		SELECT 'machine',organization_id,principal_id,'private'
+		SELECT 'machine',organization_id,principal_id,'shared'
 		FROM organization_members WHERE principal_id=?`, owner.ID); err != nil {
 		t.Fatal(err)
 	}

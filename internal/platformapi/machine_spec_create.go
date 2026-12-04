@@ -11,6 +11,7 @@ import (
 
 	"sandbox-platform/internal/agentauth"
 	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/composio"
 	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/machinespec"
@@ -159,7 +160,7 @@ func (s *Server) createMachineSpecDefaults(p auth.Principal, input lifecycle.Cre
 func (s *Server) bindMachineSpecAccounts(ctx context.Context, tx *sql.Tx, p auth.Principal, machine string, spec *machinespec.Spec) error {
 	for _, toolkit := range slices.Sorted(maps.Keys(spec.Connections)) {
 		selector := spec.Connections[toolkit]
-		if _, err := s.automation.accounts.BindMachineSelectorTx(ctx, tx, p.ID, machine, toolkit, selector); err != nil {
+		if _, err := s.automation.accounts.BindMachineSelectorTx(composio.WithOrganization(ctx, p.OrganizationID, false), tx, p.ID, machine, toolkit, selector); err != nil {
 			return composioError(err)
 		}
 	}

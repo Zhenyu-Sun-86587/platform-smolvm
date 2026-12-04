@@ -258,6 +258,11 @@ type providerToolResult struct {
 }
 
 func (s *ToolService) Execute(ctx context.Context, intent registry.MutationRequest, slug string, call ToolCall) (ToolExecution, error) {
+	ctx, selector, err := selectorScope(ctx, call.Connection)
+	if err != nil {
+		return ToolExecution{}, err
+	}
+	call.Connection = selector
 	return s.execute(ctx, intent, slug, call, toolDispatchFence{}, func(ctx context.Context) (Connection, error) {
 		return s.connection(ctx, intent.PrincipalID, call.Toolkit, call.Connection)
 	})
@@ -312,6 +317,7 @@ func (s *ToolService) ExecuteMachineTool(ctx context.Context, intent registry.Mu
 		machine.Connection.ID == "" || machine.Connection.Toolkit != call.Toolkit || machine.Check == nil {
 		return ToolExecution{}, registry.ErrInvalid
 	}
+	ctx = WithOrganization(ctx, machine.Connection.OrganizationID, machine.Connection.Shared)
 	return s.execute(ctx, intent, slug, call, toolDispatchFence{machine: &machine}, func(ctx context.Context) (Connection, error) {
 		return s.connection(ctx, machine.OwnerID, call.Toolkit, machine.Connection.ID)
 	})
@@ -337,9 +343,9 @@ func (s *ToolService) execute(ctx context.Context, intent registry.MutationReque
 	_, replayed, err := s.store.Mutate(ctx, intent, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 		now := time.Now().UnixMilli()
 		result, err := tx.ExecContext(ctx, `INSERT INTO composio_tool_executions
-			(principal_id,id,control_epoch,toolkit,tool_slug,state,effect,created_at,updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(principal_id,id) DO NOTHING`,
-			intent.PrincipalID, intent.Key, intent.Epoch, call.Toolkit, slug, execution.State, execution.Effect, now, now)
+			(principal_id,id,control_epoch,toolkit,tool_slug,state,effect,created_at,updated_at,organization_id)
+			VALUES (?,?,?,?,?,?,?,?,?,NULLIF(?,'')) ON CONFLICT(principal_id,id) DO NOTHING`,
+			intent.PrincipalID, intent.Key, intent.Epoch, call.Toolkit, slug, execution.State, execution.Effect, now, now, currentScope(ctx).organization)
 		if err != nil {
 			return registry.MutationResult{}, err
 		}
@@ -472,16 +478,32 @@ func (s *ToolService) markDispatching(ctx context.Context, intent registry.Mutat
 			AND b.connection_id=? AND c.connected_account_id=? AND c.status='active')`
 		args = append(args, job.PrincipalID, job.JobID, conn.Toolkit, job.Generation, conn.ID, conn.ConnectedAccountID)
 	}
+	if conn.OrganizationID != "" {
+		query += ` AND EXISTS (SELECT 1 FROM composio_connections c WHERE c.id=? AND c.organization_id=?
+			AND c.shared=? AND c.connected_account_id=? AND c.status='active')`
+		args = append(args, conn.ID, conn.OrganizationID, conn.Shared, conn.ConnectedAccountID)
+	}
 	if machine := fence.machine; machine != nil {
 		if err := machine.Check(ctx); err != nil {
 			return err
 		}
-		query += ` AND EXISTS (SELECT 1 FROM composio_machine_bindings b
+		if conn.OrganizationID != "" {
+			query += ` AND EXISTS (SELECT 1 FROM machine_ownership o JOIN machines m ON m.id=o.machine_id AND m.deleted_at IS NULL
+				WHERE o.machine_id=? AND o.organization_id=? AND o.visibility=? AND (?=1 OR o.owner_principal_id=?))`
+			visibility := registry.MachinePrivate
+			if conn.Shared {
+				visibility = registry.MachineShared
+			}
+			args = append(args, machine.MachineID, conn.OrganizationID, visibility, conn.Shared, machine.OwnerID)
+		}
+		if !conn.Shared {
+			query += ` AND EXISTS (SELECT 1 FROM composio_machine_bindings b
 			JOIN composio_connections c ON c.id=b.connection_id AND c.principal_id=b.principal_id
 			JOIN machines m ON m.id=b.machine_id AND m.deleted_at IS NULL
 			WHERE b.principal_id=? AND b.machine_id=? AND b.toolkit=? AND b.connection_id=?
 			AND c.connected_account_id=? AND c.status='active')`
-		args = append(args, machine.OwnerID, machine.MachineID, conn.Toolkit, conn.ID, conn.ConnectedAccountID)
+			args = append(args, machine.OwnerID, machine.MachineID, conn.Toolkit, conn.ID, conn.ConnectedAccountID)
+		}
 	}
 	result, err := s.store.DB().ExecContext(ctx, query, args...)
 	if err != nil {
@@ -553,7 +575,7 @@ func (s *ToolService) Execution(ctx context.Context, user, id string) (ToolExecu
 	var execution ToolExecution
 	err := s.store.ReadDB().QueryRowContext(ctx, `SELECT id,toolkit,tool_slug,connection_id,schema_hash,
 		state,effect,code,provider_log_id,provider_request_id,provider_session_id,updated_at
-		FROM composio_tool_executions WHERE principal_id=? AND id=?`, user, id).Scan(
+		FROM composio_tool_executions WHERE principal_id=? AND id=? AND coalesce(organization_id,'')=?`, user, id, currentScope(ctx).organization).Scan(
 		&execution.ID, &execution.Toolkit, &execution.Tool, &execution.ConnectionID, &execution.SchemaHash,
 		&execution.State, &execution.Effect, &execution.Code, &execution.ProviderLogID, &execution.ProviderRequestID,
 		&execution.ProviderSessionID, &execution.UpdatedAt)

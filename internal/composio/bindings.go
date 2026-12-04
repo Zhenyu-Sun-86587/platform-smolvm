@@ -23,7 +23,9 @@ func (s *Service) ListMachineBindings(ctx context.Context, principal, machine st
 	}
 	rows, err := s.store.ReadDB().QueryContext(ctx, `SELECT b.machine_id,b.toolkit,b.connection_id,c.alias,c.status
 	    FROM composio_machine_bindings b JOIN composio_connections c ON c.id=b.connection_id
-	    WHERE b.principal_id=? AND b.machine_id=? ORDER BY b.toolkit`, principal, machine)
+	    WHERE b.principal_id=? AND b.machine_id=?
+		  AND coalesce(c.organization_id,'')=? AND c.shared=0 ORDER BY b.toolkit`,
+		principal, machine, currentScope(ctx).organization)
 	if err != nil {
 		return nil, err
 	}
@@ -42,6 +44,18 @@ func (s *Service) ListMachineBindings(ctx context.Context, principal, machine st
 // BindMachineTx applies an already resolved personal connection under the
 // platform mutation transaction. The status is checked again at commit.
 func (s *Service) BindMachineTx(ctx context.Context, tx *sql.Tx, principal, machine string, connection Connection) (MachineBinding, error) {
+	if connection.Shared {
+		return MachineBinding{}, registry.ErrInvalid
+	}
+	if connection.OrganizationID != "" {
+		owner, err := registry.MachineOwnershipTx(ctx, tx, machine)
+		if err != nil {
+			return MachineBinding{}, err
+		}
+		if owner.OrganizationID != connection.OrganizationID || owner.Visibility != registry.MachinePrivate || owner.OwnerPrincipalID != principal {
+			return MachineBinding{}, registry.ErrNotFound
+		}
+	}
 	var machineExists bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM machines WHERE id=? AND deleted_at IS NULL)`, machine).Scan(&machineExists)
 	if err != nil {
@@ -76,9 +90,9 @@ func (s *Service) BindMachineSelectorTx(ctx context.Context, tx *sql.Tx, princip
 		field = "id"
 	}
 	var selected Connection
-	err := tx.QueryRowContext(ctx, `SELECT id,toolkit,alias FROM composio_connections
-		WHERE principal_id=? AND toolkit=? AND status='active' AND connected_account_id<>'' AND `+field+`=?`,
-		principal, toolkit, selector).Scan(&selected.ID, &selected.Toolkit, &selected.Alias)
+	err := tx.QueryRowContext(ctx, `SELECT id,toolkit,alias,coalesce(organization_id,''),shared FROM composio_connections
+		WHERE `+eligibleConnection+` AND toolkit=? AND status='active' AND connected_account_id<>'' AND `+field+`=?`,
+		append(connectionScope(ctx, principal), toolkit, selector)...).Scan(&selected.ID, &selected.Toolkit, &selected.Alias, &selected.OrganizationID, &selected.Shared)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MachineBinding{}, ErrConnectionInactive
 	}
@@ -105,22 +119,26 @@ func (s *Service) ResolveMachineConnection(ctx context.Context, principal, machi
 // BindJob pins an exact connected account to one job generation. A caller
 // passes the authenticated job owner and the generation committed by M07.
 func (s *Service) BindJob(ctx context.Context, principal, job string, generation int64, toolkit, selector string) (Connection, error) {
+	return s.BindJobFor(ctx, principal, principal, job, generation, toolkit, selector)
+}
+
+func (s *Service) BindJobFor(ctx context.Context, principal, connectionOwner, job string, generation int64, toolkit, selector string) (Connection, error) {
 	if !validToken(job) || generation < 1 {
 		return Connection{}, registry.ErrInvalid
 	}
-	value, err := s.ResolveConnection(ctx, principal, toolkit, selector)
+	value, err := s.ResolveConnection(ctx, connectionOwner, toolkit, selector)
 	if err != nil {
 		return Connection{}, err
 	}
 	res, err := s.store.DB().ExecContext(ctx, `INSERT INTO composio_job_bindings
 	    (principal_id,job_id,toolkit,job_generation,connection_id)
-	    SELECT principal_id,?,toolkit,?,id FROM composio_connections
-	    WHERE principal_id=? AND toolkit=? AND id=? AND status='active'
+	    SELECT ?,?,toolkit,?,id FROM composio_connections
+	    WHERE toolkit=? AND id=? AND status='active'
 	    ON CONFLICT(principal_id,job_id,toolkit) DO UPDATE SET
 	      job_generation=excluded.job_generation, connection_id=excluded.connection_id
 	    WHERE job_generation<excluded.job_generation
 	       OR (job_generation=excluded.job_generation AND connection_id=excluded.connection_id)`,
-		job, generation, principal, toolkit, value.ID)
+		principal, job, generation, toolkit, value.ID)
 	if err != nil {
 		return Connection{}, err
 	}
@@ -131,10 +149,11 @@ func (s *Service) BindJob(ctx context.Context, principal, job string, generation
 }
 
 func (s *Service) ResolveJobConnection(ctx context.Context, principal, job string, generation int64, toolkit string) (Connection, error) {
-	var id string
+	var id, owner string
 	var current int64
-	err := s.store.ReadDB().QueryRowContext(ctx, `SELECT connection_id,job_generation FROM composio_job_bindings
-	    WHERE principal_id=? AND job_id=? AND toolkit=?`, principal, job, toolkit).Scan(&id, &current)
+	err := s.store.ReadDB().QueryRowContext(ctx, `SELECT c.id,c.principal_id,b.job_generation FROM composio_job_bindings b
+	    JOIN composio_connections c ON c.id=b.connection_id
+	    WHERE b.principal_id=? AND b.job_id=? AND b.toolkit=?`, principal, job, toolkit).Scan(&id, &owner, &current)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Connection{}, registry.ErrNotFound
 	}
@@ -144,7 +163,7 @@ func (s *Service) ResolveJobConnection(ctx context.Context, principal, job strin
 	if current != generation {
 		return Connection{}, registry.ErrGeneration
 	}
-	return s.ResolveConnection(ctx, principal, toolkit, id)
+	return s.ResolveConnection(ctx, owner, toolkit, id)
 }
 
 // RemoveJobGeneration removes future routing for the exact generation. An

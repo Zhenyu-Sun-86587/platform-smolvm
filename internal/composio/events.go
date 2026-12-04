@@ -229,7 +229,7 @@ func (s *Service) ReceiveWebhook(ctx context.Context, header http.Header, raw []
 			    SELECT 'appdelivery_'||lower(hex(randomblob(16))),'composio',?,t.id,c.id,b.principal_id,b.job_id,b.job_generation
 			    FROM composio_provider_triggers t
 			    JOIN composio_connections c ON c.id=t.connection_id
-			    JOIN composio_trigger_bindings b ON b.trigger_id=t.id AND b.principal_id=c.principal_id
+			    JOIN composio_trigger_bindings b ON b.trigger_id=t.id AND (c.shared=1 OR b.principal_id=c.principal_id)
 			    JOIN composio_job_bindings j ON j.connection_id=c.id AND j.toolkit=c.toolkit AND
 			         j.principal_id=b.principal_id AND j.job_id=b.job_id AND j.job_generation=b.job_generation
 			    WHERE t.id=? AND t.slug=? AND c.connected_account_id=? AND c.auth_config_id=?

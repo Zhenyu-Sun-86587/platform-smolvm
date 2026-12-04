@@ -38,7 +38,15 @@ func (s *Server) composioRoute(pattern, action string, run handler) {
 		if err := p.Authorize(action, r.PathValue("machine")); err != nil {
 			return err
 		}
-		return composioError(run(w, r, p))
+		if p.OrganizationID == "" {
+			return auth.ErrForbidden
+		}
+		scope := r.URL.Query().Get("scope")
+		if scope != "" && scope != "personal" && scope != "shared" {
+			return registry.ErrInvalid
+		}
+		ctx := composio.WithOrganization(r.Context(), p.OrganizationID, scope == "shared")
+		return composioError(run(w, r.WithContext(ctx), p))
 	})
 }
 
@@ -131,6 +139,11 @@ func (s *Server) RegisterComposioRoutes(service *composio.Service) {
 		if err := s.composioMutationAllowed(r); err != nil {
 			return err
 		}
+		if r.URL.Query().Get("scope") == "shared" {
+			if err := p.AuthorizeOrganizationAdmin(); err != nil {
+				return err
+			}
+		}
 		value, err := service.CancelConnection(r.Context(), p.ID, r.PathValue("connection"))
 		if err != nil {
 			return err
@@ -198,7 +211,7 @@ func (s *Server) registerComposioBindingRoutes(service *composio.Service) {
 		if err != nil {
 			return err
 		}
-		raw, err := s.applyMutation(r, p, request, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+		raw, err := s.applyAccessMutation(r, p, request, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 			binding, err := service.BindMachineTx(ctx, tx, p.ID, r.PathValue("machine"), value)
 			return registry.MutationResult{Response: lifecycle.JSON(binding)}, err
 		})

@@ -31,7 +31,11 @@ func (s *Server) guestToolRoutes(mux *http.ServeMux, peer auth.AttestedGuestCont
 			if err != nil {
 				return err
 			}
-			return composioError(fn(w, r, caller, secret))
+			ctx, _, err := s.machineComposioScope(r.Context(), peer.MachineID)
+			if err != nil {
+				return err
+			}
+			return composioError(fn(w, r.WithContext(ctx), caller, secret))
 		}))
 	}
 	handle("GET "+guestToolsPath+"/bindings", func(w http.ResponseWriter, r *http.Request, caller auth.GuestPrincipal, _ string) error {
@@ -48,7 +52,7 @@ func (s *Server) guestToolRoutes(mux *http.ServeMux, peer auth.AttestedGuestCont
 	})
 	handle("GET "+guestToolsPath+"/catalogue", func(w http.ResponseWriter, r *http.Request, caller auth.GuestPrincipal, _ string) error {
 		toolkit := r.URL.Query().Get("toolkit")
-		connection, err := s.guestToolConnection(r, caller.OwnerID, peer.MachineID, toolkit)
+		connection, err := s.guestToolConnection(r, caller.OwnerID, peer.MachineID, toolkit, r.URL.Query().Get("connection"))
 		if err != nil {
 			return err
 		}
@@ -68,10 +72,10 @@ func (s *Server) guestToolRoutes(mux *http.ServeMux, peer auth.AttestedGuestCont
 		if err := enrollmentJSON(w, r, &call, 1<<20); err != nil {
 			return err
 		}
-		if call.Connection != "" || call.SchemaHash == "" {
+		if call.SchemaHash == "" {
 			return registry.ErrInvalid
 		}
-		connection, err := s.guestToolConnection(r, caller.OwnerID, peer.MachineID, call.Toolkit)
+		connection, err := s.guestToolConnection(r, caller.OwnerID, peer.MachineID, call.Toolkit, call.Connection)
 		if err != nil {
 			return err
 		}
@@ -83,6 +87,7 @@ func (s *Server) guestToolRoutes(mux *http.ServeMux, peer auth.AttestedGuestCont
 		ctx, cancel := watchGuestAuthority(r.Context(), check)
 		defer cancel(nil)
 		intent := envelope(r, auth.Principal{ID: caller.ID}, call)
+		call.Connection = ""
 		scope := composio.MachineToolScope{OwnerID: caller.OwnerID, MachineID: peer.MachineID, Connection: connection, Check: check}
 		result, err := s.automation.tools.ExecuteMachineTool(ctx, intent, scope, r.PathValue("slug"), call)
 		if err != nil {
@@ -100,11 +105,24 @@ func (s *Server) guestToolRoutes(mux *http.ServeMux, peer auth.AttestedGuestCont
 	})
 }
 
-func (s *Server) guestToolConnection(r *http.Request, owner, machine, toolkit string) (composio.Connection, error) {
+func (s *Server) guestToolConnection(r *http.Request, owner, machine, toolkit, name string) (composio.Connection, error) {
 	if !automationToolkit.MatchString(toolkit) {
 		return composio.Connection{}, registry.ErrInvalid
 	}
-	connection, err := s.automation.accounts.ResolveMachineConnection(r.Context(), owner, machine, toolkit)
+	ctx, ownership, err := s.machineComposioScope(r.Context(), machine)
+	if err != nil {
+		return composio.Connection{}, err
+	}
+	if ownership.Visibility == registry.MachineShared {
+		if name == "" {
+			return composio.Connection{}, registry.ErrNotFound
+		}
+		return s.automation.accounts.ResolveConnection(ctx, owner, toolkit, name)
+	}
+	if name != "" {
+		return composio.Connection{}, registry.ErrNotFound
+	}
+	connection, err := s.automation.accounts.ResolveMachineConnection(ctx, owner, machine, toolkit)
 	if errors.Is(err, registry.ErrNotFound) || errors.Is(err, composio.ErrConnectionInactive) {
 		err = guestToolAuthorization(machine, toolkit)
 	}
@@ -116,6 +134,7 @@ func (s *Server) guestToolConnection(r *http.Request, owner, machine, toolkit st
 func (s *Server) automationMachineTool(w http.ResponseWriter, r *http.Request, run automation.RunRecord, check func(context.Context) error) error {
 	var input struct {
 		Toolkit      string          `json:"toolkit"`
+		Connection   string          `json:"connection,omitempty"`
 		Slug         string          `json:"slug,omitempty"`
 		SchemaHash   string          `json:"schema_hash,omitempty"`
 		InvocationID string          `json:"invocation_id,omitempty"`
@@ -133,12 +152,12 @@ func (s *Server) automationMachineTool(w http.ResponseWriter, r *http.Request, r
 			return err
 		}
 	}
-	connection, err := s.guestToolConnection(r, owner, run.MachineID, input.Toolkit)
+	connection, err := s.guestToolConnection(r, owner, run.MachineID, input.Toolkit, input.Connection)
 	if err != nil {
 		return err
 	}
 	if r.PathValue("method") == "machine-toolkit" {
-		catalogue, err := s.automation.tools.Catalogue(ctx, owner, input.Toolkit, connection.ID)
+		catalogue, err := s.automation.tools.Catalogue(composio.WithOrganization(ctx, connection.OrganizationID, connection.Shared), owner, input.Toolkit, connection.ID)
 		if err != nil {
 			return err
 		}
@@ -151,7 +170,7 @@ func (s *Server) automationMachineTool(w http.ResponseWriter, r *http.Request, r
 	defer cancel(nil)
 	call := composio.ToolCall{Toolkit: input.Toolkit, SchemaHash: input.SchemaHash, Arguments: input.Args}
 	intent := registry.MutationRequest{PrincipalID: run.PrincipalID, Epoch: run.ControlEpoch, Key: input.InvocationID,
-		Scope: "POST " + r.URL.EscapedPath() + "/" + input.Slug, Request: lifecycle.JSON(call)}
+		Scope: "POST " + r.URL.EscapedPath() + "/" + input.Slug, Request: lifecycle.JSON(input)}
 	scope := composio.MachineToolScope{OwnerID: owner, MachineID: run.MachineID, Connection: connection, Check: check}
 	result, err := s.automation.tools.ExecuteMachineTool(ctx, intent, scope, input.Slug, call)
 	if err != nil {

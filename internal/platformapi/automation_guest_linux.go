@@ -150,7 +150,11 @@ func (s *Server) updateAutomationRun(ctx context.Context, expected automation.Ru
 }
 
 func (s *Server) callGuestAutomation(w http.ResponseWriter, r *http.Request, peer auth.AttestedGuestContext, run automation.RunRecord, check func(context.Context) error) error {
-	ctx := r.Context()
+	ctx, _, err := s.machineComposioScope(r.Context(), run.MachineID)
+	if err != nil {
+		return err
+	}
+	r = r.WithContext(ctx)
 	switch r.PathValue("method") {
 	case "preflight":
 		var input automation.Preflight
@@ -233,15 +237,29 @@ func automationDependencyBound(run automation.RunRecord, toolkit, alias string) 
 	})
 }
 
+func (s *Server) automationConnectionOwner(ctx context.Context, run automation.RunRecord) (string, error) {
+	if run.GuestGrantID != "" {
+		return s.Auth.GuestAutomationOwner(ctx, run.PrincipalID, run.GuestGrantID, run.MachineID)
+	}
+	return run.PrincipalID, nil
+}
+
 func (s *Server) resolveAutomationAccount(ctx context.Context, run automation.RunRecord, d automation.Dependency) (composio.Connection, error) {
+	owner, err := s.automationConnectionOwner(ctx, run)
+	if err != nil {
+		return composio.Connection{}, err
+	}
+	if d.Alias == "" && composio.SharedOrganizationScope(ctx) {
+		return composio.Connection{}, registry.ErrNotFound
+	}
 	if d.Alias == "" {
-		conn, err := s.automation.accounts.ResolveMachineConnection(ctx, run.PrincipalID, run.MachineID, d.Toolkit)
+		conn, err := s.automation.accounts.ResolveMachineConnection(ctx, owner, run.MachineID, d.Toolkit)
 		if !errors.Is(err, registry.ErrNotFound) {
 			return conn, err
 		}
 		d.Alias = "default"
 	}
-	return s.automation.accounts.ResolveConnection(ctx, run.PrincipalID, d.Toolkit, d.Alias)
+	return s.automation.accounts.ResolveConnection(ctx, owner, d.Toolkit, d.Alias)
 }
 
 func (s *Server) preflightAutomation(w http.ResponseWriter, r *http.Request, run automation.RunRecord, input automation.Preflight) error {
@@ -280,7 +298,7 @@ func (s *Server) preflightAutomation(w http.ResponseWriter, r *http.Request, run
 			errors.Is(err, composio.ErrProjectUnconfigured) || errors.Is(err, composio.ErrProviderUnavailable) {
 			blocked = true
 			dependency.AuthorizationURL = conn.RedirectURL
-			if dependency.AuthorizationURL == "" && (errors.Is(err, registry.ErrNotFound) || errors.Is(err, composio.ErrConnectionInactive)) {
+			if !composio.SharedOrganizationScope(ctx) && dependency.AuthorizationURL == "" && (errors.Is(err, registry.ErrNotFound) || errors.Is(err, composio.ErrConnectionInactive)) {
 				alias := dependency.Alias
 				if alias == "" {
 					alias = "default"
@@ -334,7 +352,11 @@ func (s *Server) bindAutomationAccount(ctx context.Context, run automation.RunRe
 		return err
 	}
 	route := automationRouteID(run, d.Toolkit, d.Alias)
-	account, err := s.automation.accounts.BindJob(ctx, run.PrincipalID, route, run.Generation, d.Toolkit, d.ConnectionID)
+	owner, err := s.automationConnectionOwner(ctx, run)
+	if err != nil {
+		return err
+	}
+	account, err := s.automation.accounts.BindJobFor(ctx, run.PrincipalID, owner, route, run.Generation, d.Toolkit, d.ConnectionID)
 	if err != nil {
 		return err
 	}

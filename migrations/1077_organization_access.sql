@@ -99,3 +99,23 @@ CREATE TABLE organization_github_apps (
     config_id TEXT NOT NULL,
     private_key BLOB NOT NULL
 );
+
+ALTER TABLE composio_connections ADD COLUMN organization_id TEXT REFERENCES organizations(id);
+ALTER TABLE composio_connections ADD COLUMN shared INTEGER NOT NULL DEFAULT 0 CHECK (shared IN (0,1));
+DROP INDEX composio_connection_selectable_alias;
+CREATE UNIQUE INDEX composio_connection_selectable_alias ON composio_connections (
+    coalesce(organization_id,''), shared, CASE WHEN shared=1 THEN organization_id ELSE principal_id END, toolkit, alias
+) WHERE status IN ('pending', 'active', 'unknown');
+
+ALTER TABLE composio_tool_executions ADD COLUMN organization_id TEXT REFERENCES organizations(id);
+
+ALTER TABLE composio_job_bindings RENAME TO legacy_composio_job_bindings;
+CREATE TABLE composio_job_bindings (
+    principal_id TEXT NOT NULL REFERENCES principals(id),
+    job_id TEXT NOT NULL,
+    toolkit TEXT NOT NULL,
+    job_generation INTEGER NOT NULL CHECK (job_generation > 0),
+    connection_id TEXT NOT NULL REFERENCES composio_connections(id),
+    PRIMARY KEY (principal_id, job_id, toolkit)
+);
+DROP TABLE legacy_composio_job_bindings;
