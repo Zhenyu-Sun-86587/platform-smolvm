@@ -288,3 +288,35 @@ func TestBoxdAgentEventWaitWakesOnPersistAndHonorsCancel(t *testing.T) {
 		t.Fatalf("watch cancel returned %v", got.err)
 	}
 }
+
+func TestBoxdAntigravityToolStepLimitIgnoresUpdates(t *testing.T) {
+	a, h := newHarnessFixture(t, "antigravity", false)
+	a.maxSteps = true
+	first, err := a.send(Request{RequestID: "limited", Input: "tools", MaxSteps: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := first.Message.TargetTurn
+	a.harnessNotification(harnessEvent{Type: "tool.started", TurnID: id, ItemID: "first"})
+	a.harnessNotification(harnessEvent{Type: "tool.finished", TurnID: id, ItemID: "first"})
+	a.harnessNotification(harnessEvent{Type: "tool.started", TurnID: id, ItemID: "first"})
+	if h.interrupted != "" {
+		t.Fatal("repeated tool events used another step")
+	}
+	a.harnessNotification(harnessEvent{Type: "tool.started", TurnID: id, ItemID: "second"})
+	if h.interrupted != id {
+		t.Fatalf("interrupt targeted %q, want %q", h.interrupted, id)
+	}
+	a.harnessNotification(harnessEvent{Type: "turn.finished", TurnID: id, FinishReason: "interrupted"})
+	if finish := a.state.Turns[id].FinishReason; finish != "max_steps" {
+		t.Fatalf("finish reason: %s", finish)
+	}
+	next, err := a.send(Request{RequestID: "after", Input: "continue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.harnessNotification(harnessEvent{Type: "turn.finished", TurnID: next.Message.TargetTurn, FinishReason: "done"})
+	if finish := a.state.Turns[next.Message.TargetTurn].FinishReason; finish != "done" {
+		t.Fatalf("next turn finish reason: %s", finish)
+	}
+}

@@ -47,8 +47,6 @@ func (h *acpHarness) Start(ctx context.Context, input harnessPrompt) (string, er
 		return "", failure("SESSION_UNAVAILABLE", "Antigravity ACP session is unavailable")
 	case h.prompt != nil:
 		return "", failure("CONFLICT", "Antigravity ACP already has an active turn")
-	case input.MaxSteps != 0:
-		return "", failure("CAPABILITY_UNSUPPORTED", "Antigravity ACP has no per-turn max steps limit")
 	case input.ID == "":
 		return "", failure("INVALID_REQUEST", "Antigravity ACP requires a turn correlation ID")
 	}

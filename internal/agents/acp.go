@@ -250,7 +250,7 @@ func discoverACPHarness(ctx context.Context, env []string) HarnessDescriptor {
 }
 
 func (h *acpHarness) Initialize(ctx context.Context, savedID string) (harnessSession, error) {
-	result := harnessSession{Descriptor: HarnessDescriptor{Harness: "antigravity", InstalledVersion: h.version}}
+	result := harnessSession{Descriptor: HarnessDescriptor{Harness: "antigravity", InstalledVersion: h.version}, MaxSteps: true}
 	desc := &result.Descriptor
 	var init struct {
 		Version      int             `json:"protocolVersion"`

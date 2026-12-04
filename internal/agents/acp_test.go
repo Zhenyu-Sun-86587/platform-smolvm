@@ -55,7 +55,7 @@ func TestACPManagedLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	if d := session.Descriptor; !d.Available || d.ProtocolRevision != "acp-v1" || d.MidTurnInput || d.ForkBoundaryCapability ||
-		!slices.Equal(d.AuthModes, []string{"oauth-personal", "gemini-api-key"}) || session.MaxSteps ||
+		!slices.Equal(d.AuthModes, []string{"oauth-personal", "gemini-api-key"}) || !session.MaxSteps ||
 		session.Model != cfg.Model || session.Effort != cfg.Effort || session.ProviderSessionID != "fixture-session" {
 		t.Fatalf("unexpected session %#v", session)
 	}

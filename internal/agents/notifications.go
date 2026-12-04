@@ -121,10 +121,16 @@ func (a *adapter) notification(frame wirePacket) {
 			a.record("message.completed", t.ID, map[string]string{"item_id": msg.Item.ID, "text": msg.Item.Text, "phase": msg.Item.Phase})
 		}
 		a.proveMessages(t, []providerItem{msg.Item})
+		if codexToolStep(msg.Item) {
+			a.countToolStep(t, msg.Item.ID)
+		}
 	case "item/started":
 		if trackedTool(msg.Item) && msg.Item.ID != "" {
 			a.state.Tools[msg.Item.ID] = toolActivity{TurnID: t.ID, ProcessID: msg.Item.ProcessID}
 			a.record("tool.started", t.ID, map[string]string{"item_id": msg.Item.ID, "kind": msg.Item.Type})
+		}
+		if codexToolStep(msg.Item) {
+			a.countToolStep(t, msg.Item.ID)
 		}
 	case "thread/tokenUsage/updated":
 		t.Usage = msg.Usage
@@ -141,6 +147,15 @@ func (a *adapter) notification(frame wirePacket) {
 	}
 	if frame.Method == "turn/completed" {
 		a.advance()
+	}
+}
+
+func codexToolStep(item providerItem) bool {
+	switch item.Type {
+	case "webSearch", "imageGeneration", "collabAgentToolCall":
+		return true
+	default:
+		return trackedTool(item)
 	}
 }
 

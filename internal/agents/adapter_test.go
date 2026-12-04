@@ -15,10 +15,11 @@ import (
 )
 
 type controlledApp struct {
-	mu       sync.Mutex
-	methods  []string
-	nextTurn int
-	unknown  bool
+	mu             sync.Mutex
+	methods        []string
+	nextTurn       int
+	unknown        bool
+	interruptReply *wirePacket
 }
 
 func fixtureAdapter(t *testing.T) (*adapter, *controlledApp) {
@@ -37,7 +38,7 @@ func fixtureAdapter(t *testing.T) (*adapter, *controlledApp) {
 	t.Cleanup(func() { w.Close(); r.Close() })
 	a.app = &appServer{in: w, pending: map[string]chan wirePacket{}, done: make(chan struct{})}
 	provider := &controlledApp{}
-	a.state.Session.State, a.state.Session.ProviderSessionID, a.midTurn = "idle", "codex-thread", true
+	a.state.Session.State, a.state.Session.ProviderSessionID, a.midTurn, a.maxSteps = "idle", "codex-thread", true, true
 	go provider.read(t, r, a.app)
 	return a, provider
 }
@@ -68,6 +69,10 @@ func (p *controlledApp) read(t *testing.T, pipe io.Reader, app *appServer) {
 			}
 			result = json.RawMessage(fmt.Sprintf(`{"turnId":%q}`, params.TurnID))
 		}
+		reply := wirePacket{Result: result}
+		if frame.Method == "turn/interrupt" && p.interruptReply != nil {
+			reply = *p.interruptReply
+		}
 		unknown := p.unknown
 		p.mu.Unlock()
 		if unknown {
@@ -78,7 +83,7 @@ func (p *controlledApp) read(t *testing.T, pipe io.Reader, app *appServer) {
 		pending := app.pending[string(frame.ID)]
 		app.mu.Unlock()
 		if pending != nil {
-			pending <- wirePacket{Result: result}
+			pending <- reply
 		}
 	}
 }
@@ -268,5 +273,96 @@ func TestSummaryUsageUsesTurnBoundaries(t *testing.T) {
 	state.Session.OriginBoundary = &Boundary{}
 	if actual := state.summaryUsage(from); actual != nil {
 		t.Fatalf("inherited usage attributed to child: %s", actual)
+	}
+}
+
+func TestBoxdCodexToolStepLimitIsPerTurn(t *testing.T) {
+	a, provider := fixtureAdapter(t)
+	req := request("send")
+	req.RequestID, req.Input, req.MaxSteps = "limited", "tools", 2
+	if _, err := a.request(req); err != nil {
+		t.Fatal(err)
+	}
+	send(t, a, "after", "next", "continue without a limit")
+	tool := func(method, id string, turn int) {
+		event(a, method, fmt.Sprintf(`{"threadId":"codex-thread","turnId":"provider_%d","item":{"id":%q,"type":"commandExecution","status":"completed"}}`, turn, id))
+	}
+	tool("item/started", "first", 1)
+	tool("item/started", "first", 1)
+	tool("item/started", "unrelated", 9)
+	if calls := provider.calls(); calls != "turn/start" {
+		t.Fatalf("one tool should fit the budget: %s", calls)
+	}
+	tool("item/started", "second", 1)
+	tool("item/completed", "first", 1)
+	if calls := provider.calls(); calls != "turn/start,turn/interrupt" {
+		t.Fatalf("second distinct tool should stop the first turn: %s", calls)
+	}
+	event(a, "turn/completed", `{"threadId":"codex-thread","turn":{"id":"provider_1","status":"interrupted"}}`)
+	tool("item/started", "third", 2)
+	tool("item/started", "fourth", 2)
+	complete(a, 2)
+	if a.state.Turns["turn_1"].FinishReason != "max_steps" || a.state.Turns["turn_2"].FinishReason != "done" ||
+		provider.calls() != "turn/start,turn/interrupt,turn/start" {
+		t.Fatalf("unexpected results: first=%+v second=%+v calls=%s", a.state.Turns["turn_1"], a.state.Turns["turn_2"], provider.calls())
+	}
+}
+
+func TestBoxdCodexToolStepLimitReportsUnconfirmedInterrupt(t *testing.T) {
+	cases := []struct {
+		name   string
+		reply  wirePacket
+		code   string
+		reason string
+	}{
+		{name: "rejected", reply: wirePacket{Error: &wireError{Code: -32602, Message: "tool keeps running"}}, code: "TURN_NOT_INTERRUPTED"},
+		{name: "unconfirmed", reply: wirePacket{}, code: "OUTCOME_UNKNOWN", reason: "max_steps"},
+		{name: "finished before confirmation", reply: wirePacket{Result: json.RawMessage(`{}`)}, reason: "max_steps"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			a, provider := fixtureAdapter(t)
+			provider.mu.Lock()
+			provider.interruptReply = &tt.reply
+			provider.mu.Unlock()
+			req := request("send")
+			req.RequestID, req.Input, req.MaxSteps = "limited", "tools", 1
+			if _, err := a.request(req); err != nil {
+				t.Fatal(err)
+			}
+			event(a, "item/started", `{"threadId":"codex-thread","turnId":"provider_1","item":{"type":"commandExecution","id":"first"}}`)
+			event(a, "item/started", `{"threadId":"codex-thread","turnId":"provider_1","item":{"type":"commandExecution","id":"in-flight"}}`)
+			if a.state.InterruptReason != tt.reason {
+				t.Fatalf("interrupt reason %q, want %q", a.state.InterruptReason, tt.reason)
+			}
+			complete(a, 1)
+			if finish := a.state.Turns["turn_1"].FinishReason; finish != "done" {
+				t.Fatalf("rewrote natural completion to %s", finish)
+			}
+			page, err := a.state.events(a.dir, Request{Limit: 100})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var failureCode string
+			var inFlight bool
+			for _, item := range page.Events {
+				var payload map[string]string
+				_ = json.Unmarshal(item.Payload, &payload)
+				if item.Type == "turn.interrupt_failed" {
+					failureCode = payload["error_code"]
+				}
+				if item.Type == "tool.started" && payload["item_id"] == "in-flight" {
+					inFlight = true
+				}
+			}
+			if failureCode != tt.code || !inFlight {
+				t.Fatalf("interrupt outcome %q, extra in-flight tool %v", failureCode, inFlight)
+			}
+			send(t, a, "after", "next", "another turn")
+			complete(a, 2)
+			if calls := provider.calls(); calls != "turn/start,turn/interrupt,turn/start" {
+				t.Fatalf("unexpected retry or missing follow-up: %s", calls)
+			}
+		})
 	}
 }

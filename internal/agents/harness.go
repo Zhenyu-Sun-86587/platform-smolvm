@@ -304,6 +304,7 @@ func (a *adapter) harnessNotification(e harnessEvent) {
 		}
 		a.state.Tools[e.ItemID] = toolActivity{TurnID: t.ID, Background: e.Background}
 		a.record(e.Type, t.ID, harnessToolPayload(e))
+		a.countToolStep(t, e.ItemID)
 	case "usage":
 		if e.TurnUsage {
 			t.Usage = e.Payload

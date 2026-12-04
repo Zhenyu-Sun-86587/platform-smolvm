@@ -34,6 +34,8 @@ type adapter struct {
 	done          chan struct{}
 	stopOnce      sync.Once
 	timer         *time.Timer
+	toolBudget    int
+	countedTools  map[string]struct{}
 }
 
 func (a *adapter) stop() { a.stopOnce.Do(func() { close(a.done) }) }
@@ -74,7 +76,7 @@ func (a *adapter) initializeCodex() error {
 	if a.state.Session.Model != "" && a.state.Session.ProviderSessionID != "" && (model != a.state.Session.Model || effort != a.state.Session.Effort) {
 		return failure("SESSION_CONFIG_MISMATCH", "saved session configuration changed")
 	}
-	a.midTurn = descriptor.MidTurnInput
+	a.midTurn, a.maxSteps = descriptor.MidTurnInput, true
 	params := map[string]any{"cwd": a.cfg.Cwd, "model": model, "modelProvider": nil}
 	if effort != "" {
 		params["config"] = map[string]string{"model_reasoning_effort": effort}
@@ -351,8 +353,8 @@ func (a *adapter) send(r Request) (Response, error) {
 		return Response{}, failure("CAPABILITY_UNSUPPORTED", a.harnessName()+" has no per-turn max steps limit")
 	}
 	active := a.state.Turns[a.state.Session.ActiveTurn]
-	if r.TimeoutSecs > 0 && r.When == "now" && active != nil && a.midTurn {
-		return Response{}, failure("CAPABILITY_UNSUPPORTED", "Codex app-server steering has no independent timeout")
+	if (r.TimeoutSecs > 0 || r.MaxSteps > 0) && r.When == "now" && active != nil && a.midTurn && active.ProviderTurnID != "" {
+		return Response{}, failure("CAPABILITY_UNSUPPORTED", "A message joining the current turn cannot set independent limits")
 	}
 	if len(a.state.Queue) >= 256 {
 		return Response{}, failure("QUEUE_FULL", "Agent Session queue is full")
@@ -440,6 +442,12 @@ func (a *adapter) advance() {
 		a.state.Turns[t.ID] = t
 		msg.Delivery, msg.QueueState, msg.TargetTurn = "unknown", "dispatching", t.ID
 		s.ActiveTurn, s.State = t.ID, "running"
+		if a.cfg.Harness == "codex" || a.cfg.Harness == "antigravity" {
+			a.toolBudget = msg.MaxSteps
+			if a.toolBudget > 0 {
+				a.countedTools = make(map[string]struct{})
+			}
+		}
 		if a.persist() != nil {
 			return
 		}
@@ -567,6 +575,25 @@ func (a *adapter) interruptActive(t *Turn, reason string) error {
 	return nil
 }
 
+// A tool can send several updates or finish before a duplicate start arrives.
+func (a *adapter) countToolStep(t *Turn, id string) {
+	if len(a.countedTools) >= a.toolBudget || id == "" {
+		return
+	}
+	if _, seen := a.countedTools[id]; seen {
+		return
+	}
+	a.countedTools[id] = struct{}{}
+	if len(a.countedTools) == a.toolBudget {
+		if err := a.interruptActive(t, "max_steps"); err != nil {
+			var rpc *RPCError
+			if errors.As(err, &rpc) {
+				a.record("turn.interrupt_failed", t.ID, map[string]string{"reason": "max_steps", "error_code": rpc.Code})
+			}
+		}
+	}
+}
+
 func (a *adapter) interruptTurn(t *Turn) error {
 	if a.harness != nil {
 		ctx, cancel := context.WithTimeout(a.ctx, appRequestLimit)
@@ -634,6 +661,7 @@ func (a *adapter) finishWithBoundary(t *Turn, reason, message, boundaryID string
 		a.timer.Stop()
 		a.timer = nil
 	}
+	a.toolBudget, a.countedTools = 0, nil
 	now := time.Now().UTC()
 	t.FinishedAt, t.FinishReason, t.Error = &now, reason, message
 	t.BackgroundCount = len(a.state.Tools)
