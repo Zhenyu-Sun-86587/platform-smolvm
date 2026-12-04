@@ -180,12 +180,16 @@ func run() error {
 		return err
 	}
 	httpServer := &http.Server{Addr: c.API.Listen, Handler: health, TLSConfig: ingressTLS, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 64 << 10}
+	listener, err := platformapi.ListenManagement(ctx, c.API.Listen)
+	if err != nil {
+		return fmt.Errorf("bind platform management listener: %w", err)
+	}
 	errs := make(chan error, 1)
 	go func() {
 		if c.API.TLSCert != "" {
-			errs <- httpServer.ListenAndServeTLS(c.API.TLSCert, c.API.TLSKey)
+			errs <- httpServer.ServeTLS(listener, c.API.TLSCert, c.API.TLSKey)
 		} else {
-			errs <- httpServer.ListenAndServe()
+			errs <- httpServer.Serve(listener)
 		}
 	}()
 	nodesDone := make(chan struct{})

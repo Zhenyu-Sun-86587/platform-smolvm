@@ -4,12 +4,16 @@ import (
 	"context"
 	"crypto/tls"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"syscall"
 	"time"
@@ -146,6 +150,9 @@ func (s *Server) setOrganizationVPN(w http.ResponseWriter, r *http.Request, p au
 	if err := decode(r, &input); err != nil || input.Organization != "" || input.validate() != nil {
 		return registry.ErrInvalid
 	}
+	if !p.InstallationOwner && !vpnEnrollmentMatches(p.OrganizationID, input) {
+		return auth.ErrForbidden
+	}
 	if s.Config.API.TLSCert == "" {
 		return &lifecycle.Failure{Code: "VPN_TLS_REQUIRED", Message: "Configure platform TLS before enabling private ingress."}
 	}
@@ -182,6 +189,39 @@ func (s *Server) setOrganizationVPN(w http.ResponseWriter, r *http.Request, p au
 		return err
 	}
 	return write(w, http.StatusOK, s.organizationVPNView(r.Context(), vpn))
+}
+
+// The local gateway operator may assign an enrolled device to a specific
+// organization. Comparing the complete identity also prevents changing the
+// advertised controller or reusing the interface for a different provider.
+func vpnEnrollmentMatches(org string, input organizationVPN) bool {
+	if org == "" {
+		return false
+	}
+	path := os.Getenv("SANDBOX_ORGANIZATION_VPN_ENROLLMENTS")
+	if path == "" {
+		return false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, (64<<10)+1))
+	if err != nil || len(raw) > 64<<10 {
+		return false
+	}
+	var approved []organizationVPN
+	if err := json.Unmarshal(raw, &approved); err != nil {
+		return false
+	}
+	input.Organization = org
+	return slices.Contains(approved, input)
+}
+
+type vpnListenerFailure struct {
+	config organizationVPN
+	reason string
 }
 
 func (s *Server) organizationVPNView(ctx context.Context, v organizationVPN) map[string]any {
@@ -224,7 +264,11 @@ func (s *Server) organizationVPNView(ctx context.Context, v organizationVPN) map
 			}
 		}
 	}
-	return map[string]any{"state": state, "vpn": v, "dns_records": records}
+	out := map[string]any{"state": state, "vpn": v, "dns_records": records}
+	if failure, ok := s.ingress.vpnFailures.Load(v.Organization); ok && failure.(vpnListenerFailure).config == v {
+		out["state"], out["reason"] = "listener_error", failure.(vpnListenerFailure).reason
+	}
+	return out
 }
 
 func (s *Server) reconcileOrganizationVPN(ctx context.Context) {
@@ -258,13 +302,19 @@ func (s *Server) reconcileOrganizationVPN(ctx context.Context) {
 				}
 			}
 			for id, vpn := range desired {
-				if _, exists := active[id]; exists || !vpn.attached() {
+				if _, exists := active[id]; exists {
+					continue
+				}
+				if !vpn.attached() {
+					s.ingress.vpnFailures.Store(id, vpnListenerFailure{vpn, "VPN interface is down or has a different address"})
 					continue
 				}
 				listener, err := vpn.listenTCP(ctx, port)
 				if err != nil {
+					s.ingress.vpnFailures.Store(id, vpnListenerFailure{vpn, err.Error()})
 					continue
 				}
+				s.ingress.vpnFailures.Delete(id)
 				server := &http.Server{
 					Handler: s, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 64 << 10,
 					TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12},
@@ -278,7 +328,10 @@ func (s *Server) reconcileOrganizationVPN(ctx context.Context) {
 				active[id] = endpoint{config: vpn, server: server}
 				s.ingress.vpnListeners.Store(id, vpn)
 				go func() {
-					_ = server.ServeTLS(listener, s.Config.API.TLSCert, s.Config.API.TLSKey)
+					err := server.ServeTLS(listener, s.Config.API.TLSCert, s.Config.API.TLSKey)
+					if err != nil && !errors.Is(err, http.ErrServerClosed) {
+						s.ingress.vpnFailures.Store(id, vpnListenerFailure{vpn, err.Error()})
+					}
 					s.ingress.vpnListeners.CompareAndDelete(id, vpn)
 				}()
 			}
@@ -320,8 +373,7 @@ func (v organizationVPN) socketConfig() net.ListenConfig {
 }
 
 func (v organizationVPN) listenTCP(ctx context.Context, port string) (net.Listener, error) {
-	config := v.socketConfig()
-	return config.Listen(ctx, "tcp", net.JoinHostPort(v.Address, port))
+	return ingressTCPListener(ctx, net.JoinHostPort(v.Address, port), v.Interface)
 }
 
 func (v organizationVPN) listenRaw(ctx context.Context, protocol string, port uint16) (rawSocket, error) {
@@ -331,4 +383,10 @@ func (v organizationVPN) listenRaw(ctx context.Context, protocol string, port ui
 	}
 	config := v.socketConfig()
 	return config.ListenPacket(ctx, "udp", net.JoinHostPort(v.Address, value))
+}
+
+// ListenManagement permits a more specific VPN listener to share the HTTPS
+// port with the management listener even when the latter binds all addresses.
+func ListenManagement(ctx context.Context, address string) (net.Listener, error) {
+	return ingressTCPListener(ctx, address, "")
 }

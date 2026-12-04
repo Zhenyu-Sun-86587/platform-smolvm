@@ -41,7 +41,7 @@ func TestOrganizationWildcardOwnershipAndDNS(t *testing.T) {
 	exec("INSERT INTO organizations(id,name,created_at) VALUES('secondary','Secondary',0)")
 	exec("INSERT INTO organization_members(organization_id,principal_id,role,created_at) VALUES('secondary',?,'owner',0)", owner.ID)
 	exec("INSERT INTO machine_ownership(machine_id,organization_id,owner_principal_id,visibility) VALUES(?,?,?,'private')", mid, org.ID, owner.ID)
-	exec("INSERT INTO runtime_bindings(id,machine_id,generation,runtime_name,status) VALUES('binding',?,1,'runtime','current')", mid)
+	exec("INSERT INTO runtime_bindings(id,machine_id,generation,runtime_name,status,task_namespace,spec_hash) VALUES('binding',?,1,'runtime','current','ns-fixture','fixture')", mid)
 	exec("UPDATE machines SET current_binding_id='binding' WHERE id=?", mid)
 	control, err := s.DB.Control(ctx)
 	if err != nil {

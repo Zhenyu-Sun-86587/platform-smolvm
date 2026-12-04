@@ -16,6 +16,7 @@ import (
 
 type ingressRuntime struct {
 	vpnListeners      sync.Map
+	vpnFailures       sync.Map
 	tlsConfig         *tls.Config
 	probes            sync.Map
 	raw               sync.Map
