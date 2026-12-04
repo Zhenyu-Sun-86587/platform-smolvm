@@ -181,16 +181,30 @@ private final class SnapshotMenuTest: NSObject {
             let point = NSPoint(x: bounds.minX + rect.midX * bounds.width,
                                 y: bounds.minY + (root.isFlipped ? 1 - rect.midY : rect.midY) * bounds.height)
             let location = root.convert(point, to: nil)
-            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                guard let event = NSEvent.mouseEvent(with: kind, location: location, modifierFlags: [],
-                                                      timestamp: ProcessInfo.processInfo.systemUptime,
-                                                      windowNumber: window.windowNumber, context: nil,
-                                                      eventNumber: 0, clickCount: 1, pressure: 1) else { return false }
-                NSApp.postEvent(event, atStart: false)
-            }
+            let target = root.hitTest(root.superview?.convert(point, from: root) ?? point)
+            print("Click \(text) in frame \(bounds) at window point \(location); hit \(String(describing: target.map { type(of: $0) }))")
+            sendClick(at: location, to: window)
             return true
         }
         return false
+    }
+
+    private func sendClick(at location: NSPoint, to window: NSWindow) {
+        // Send the down event directly to the actual popover window. Queue the
+        // up event first so an AppKit control can consume it while mouse tracking.
+        func mouse(_ kind: NSEvent.EventType) -> NSEvent? {
+            NSEvent.mouseEvent(with: kind, location: location, modifierFlags: [],
+                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                               context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseUp ? 0 : 1)
+        }
+        guard let down = mouse(.leftMouseDown), let up = mouse(.leftMouseUp) else { return }
+        // Dispatch after callers can install timers for picker menu tracking.
+        Task { @MainActor in
+            window.makeKey()
+            if let move = mouse(.mouseMoved) { window.sendEvent(move) }
+            NSApp.postEvent(up, atStart: true)
+            window.sendEvent(down)
+        }
     }
 
     private func selectSource(in root: NSView) -> Bool {
