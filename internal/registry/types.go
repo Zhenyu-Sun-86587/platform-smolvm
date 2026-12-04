@@ -263,6 +263,9 @@ type Lock struct {
 }
 
 type AcceptRequest struct {
+	OrganizationID        string
+	OwnerPrincipalID      string
+	Visibility            string
 	MemoryForkBackend     string
 	PrincipalID           string
 	CredentialID          string

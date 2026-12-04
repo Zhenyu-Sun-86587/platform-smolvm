@@ -70,26 +70,32 @@ func (s Scope) Equal(other Scope) bool {
 }
 
 type Principal struct {
-	ID           string `json:"principal_id"`
-	Username     string `json:"username"`
-	DeviceID     string `json:"device_id,omitempty"`
-	CredentialID string `json:"-"`
-	Scope        Scope  `json:"scope"`
+	ID                string             `json:"principal_id"`
+	Username          string             `json:"username"`
+	DeviceID          string             `json:"device_id,omitempty"`
+	CredentialID      string             `json:"-"`
+	OrganizationID    string             `json:"organization_id,omitempty"`
+	OrganizationRole  string             `json:"organization_role,omitempty"`
+	InstallationOwner bool               `json:"-"`
+	MachineAccess     func(string) error `json:"-"`
+	Scope             Scope              `json:"scope"`
 }
 
 func (p Principal) Equal(other Principal) bool {
 	return p.ID == other.ID && p.Username == other.Username && p.DeviceID == other.DeviceID &&
-		p.CredentialID == other.CredentialID && p.Scope.Equal(other.Scope)
+		p.CredentialID == other.CredentialID && p.OrganizationID == other.OrganizationID &&
+		p.OrganizationRole == other.OrganizationRole && p.InstallationOwner == other.InstallationOwner &&
+		p.Scope.Equal(other.Scope)
 }
 
-func (p Principal) Allows(action, machineID string) bool {
+func (p Principal) allowsScope(action, machineID string) bool {
 	if p.ID == "" || !p.Scope.IncludesMachine(machineID) {
 		return false
 	}
 	switch p.Scope.Access {
 	case AccessManage:
 		return action == ActionRead || action == ActionManage || action == ActionTunnel || action == ActionExec || action == ActionFiles ||
-			(p.Scope.MachineID == "" && (action == ActionTokens || action == ActionAdmin))
+			(p.Scope.MachineID == "" && (action == ActionTokens || (action == ActionAdmin && p.InstallationOwner)))
 	case AccessRead:
 		return action == ActionRead
 	case AccessTunnel:
@@ -101,12 +107,30 @@ func (p Principal) Allows(action, machineID string) bool {
 	}
 }
 
+func (p Principal) Allows(action, machineID string) bool {
+	return p.Authorize(action, machineID) == nil
+}
+
+func (p Principal) AuthorizeOrganizationAdmin() error {
+	if p.ID == "" {
+		return ErrUnauthenticated
+	}
+	if !p.allowsScope(ActionTokens, "") ||
+		(p.OrganizationRole != registry.OrganizationOwner && p.OrganizationRole != registry.OrganizationAdmin) {
+		return ErrForbidden
+	}
+	return nil
+}
+
 func (p Principal) Authorize(action, machineID string) error {
 	if p.ID == "" {
 		return ErrUnauthenticated
 	}
-	if !p.Allows(action, machineID) {
+	if !p.allowsScope(action, machineID) {
 		return ErrForbidden
+	}
+	if machineID != "" && p.MachineAccess != nil {
+		return p.MachineAccess(machineID)
 	}
 	return nil
 }
@@ -144,6 +168,7 @@ func (s *Service) Bootstrap(ctx context.Context, username, password string) (Pri
 			return Principal{}, fmt.Errorf("%w: installation owner %q already exists", registry.ErrConflict, existing.Username)
 		}
 		existing.Scope = Scope{Access: AccessManage}
+		existing.InstallationOwner = true
 		return existing, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -181,13 +206,16 @@ func (s *Service) Bootstrap(ctx context.Context, username, password string) (Pri
 			if _, err := tx.ExecContext(ctx, `INSERT INTO installation_owner VALUES (1, ?)`, id); err != nil {
 				return Principal{}, err
 			}
+			if _, err := registry.CreateOrganizationTx(ctx, tx, "Default", id); err != nil {
+				return Principal{}, err
+			}
 			if err := registry.AppendEvent(ctx, tx, "auth", "", "", map[string]string{"action": "owner_created", "principal_id": id}, true); err != nil {
 				return Principal{}, err
 			}
 		default:
 			return Principal{}, err
 		}
-		return Principal{ID: id, Username: username, Scope: Scope{Access: AccessManage}}, nil
+		return Principal{ID: id, Username: username, InstallationOwner: true, Scope: Scope{Access: AccessManage}}, nil
 	})
 }
 
@@ -230,8 +258,9 @@ func (s *Service) Login(ctx context.Context, username, password string) (Princip
 	var p Principal
 	var hash string
 	var disabled bool
-	err := s.store.ReadDB().QueryRowContext(ctx, `SELECT id, username, COALESCE(password_hash, ''), disabled
-		FROM principals WHERE username = ?`, username).Scan(&p.ID, &p.Username, &hash, &disabled)
+	err := s.store.ReadDB().QueryRowContext(ctx, `SELECT p.id, p.username, COALESCE(p.password_hash, ''), p.disabled,
+		EXISTS(SELECT 1 FROM installation_owner WHERE principal_id=p.id) FROM principals p WHERE p.username=?`, username).
+		Scan(&p.ID, &p.Username, &hash, &disabled, &p.InstallationOwner)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, err
 	}
@@ -266,12 +295,13 @@ func (s *Service) authenticate(ctx context.Context, secret, kind string) (Princi
 	}
 	var p Principal
 	var scope string
-	err := s.store.ReadDB().QueryRowContext(ctx, `SELECT p.id, p.username, c.id, c.scope_json, COALESCE(d.id, '')
+	err := s.store.ReadDB().QueryRowContext(ctx, `SELECT p.id, p.username, c.id, c.scope_json, COALESCE(d.id, ''),
+		EXISTS(SELECT 1 FROM installation_owner WHERE principal_id=p.id)
 		FROM credentials c JOIN principals p ON p.id = c.principal_id
 		LEFT JOIN devices d ON d.credential_id = c.id AND d.principal_id = p.id
 		WHERE c.kind = ? AND c.digest = ? AND p.disabled = 0 AND c.revoked_at IS NULL
 		AND (c.expires_at IS NULL OR c.expires_at > ?) AND `+MachineTokenIssuerActive, kind, credentialDigest(secret), time.Now().UnixMilli()).
-		Scan(&p.ID, &p.Username, &p.CredentialID, &scope, &p.DeviceID)
+		Scan(&p.ID, &p.Username, &p.CredentialID, &scope, &p.DeviceID, &p.InstallationOwner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, ErrUnauthenticated
 	}
