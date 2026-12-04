@@ -366,8 +366,13 @@ def exercise_delegation(platform, source):
     assert "agent.session" in identity["actions"], identity
     child_op = guest_cli("create", "m05-agent-child")
     child = child_op["machine_id"]
-    _, child_ref = platform.context(child)
+    def child_ready():
+        view, ref = platform.context(child)
+        if view.get("task_metadata_status") == "complete":
+            platform.guest(ref, ["/bin/true"])
+            return ref
     try:
+        child_ref = wait_for(child_ready, retry=(RuntimeError, OSError))
         setup_guest(platform, child_ref)
         start = guest_cli("agent", "start", child, "--harness", "codex", "--cwd", "/root")
         session = start["session_id"]
