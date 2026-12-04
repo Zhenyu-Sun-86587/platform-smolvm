@@ -28,6 +28,7 @@ type forkBatchRequest struct {
 	ExpectedGeneration   int64           `json:"expected_generation"`
 	RequireIndependent   bool            `json:"require_independent"`
 	Admission            string          `json:"admission,omitempty"`
+	Isolated             *bool           `json:"isolated,omitempty"`
 	Children             []struct {
 		Name   string            `json:"name"`
 		Labels map[string]string `json:"labels,omitempty"`

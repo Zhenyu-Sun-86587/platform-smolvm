@@ -30,6 +30,11 @@ func (s *Server) resolveMachineSpecCreate(p auth.Principal, input *machineSpecCr
 		return nil, machineSpecError(err)
 	}
 	create := &input.Create
+	create.Isolated, err = machinespec.ResolveIsolation(create.Isolated, spec.Isolated)
+	if err != nil {
+		return nil, machineSpecError(err)
+	}
+	spec.Isolated = create.Isolated
 	conflict := func(field string) error {
 		return fmt.Errorf("%w: %s is already managed by spec", registry.ErrInvalid, field)
 	}

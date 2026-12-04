@@ -138,7 +138,7 @@ func (s *Server) buildMachineSpecPlan(ctx context.Context, p auth.Principal, m r
 		}
 		change := machineSpecChange{Path: path, Before: before[path], After: after[path], Effect: "live"}
 		switch path {
-		case "base", "memory_fork_profile", "live_compute_growth":
+		case "base", "memory_fork_profile", "live_compute_growth", "isolated":
 			change.Effect, change.Reason = "refused", "this setting is fixed at machine creation"
 		case "env", "secrets":
 			change.Effect, change.Reason = "reboot_recommended", "new Exec, Task, and managed SSH processes receive the updated environment; existing processes retain their environment"

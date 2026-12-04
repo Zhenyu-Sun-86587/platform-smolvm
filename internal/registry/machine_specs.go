@@ -261,6 +261,7 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 	var input struct {
 		Spec     *machinespec.Spec `json:"spec"`
 		Labels   map[string]string `json:"labels"`
+		Isolated *bool             `json:"isolated"`
 		Children []struct {
 			Name   string            `json:"name"`
 			Labels map[string]string `json:"labels"`
@@ -317,7 +318,7 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 			}
 		}
 	}
-	if spec == nil && len(input.Labels) != 0 {
+	if spec == nil && (len(input.Labels) != 0 || input.Isolated != nil) {
 		legacy, err := legacyMachineSpec(ctx, tx, machine)
 		if err != nil {
 			return err
@@ -326,6 +327,11 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 	}
 	if spec == nil {
 		return nil
+	}
+	// A derived machine can opt into isolation. An isolated source or
+	// snapshot keeps that guarantee on every derivative.
+	if input.Isolated != nil && (spec.Isolated == nil || !*spec.Isolated) {
+		spec.Isolated = input.Isolated
 	}
 	if len(input.Labels) != 0 {
 		labels := make(map[string]string, len(spec.Labels)+len(input.Labels))

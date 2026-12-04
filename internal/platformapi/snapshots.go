@@ -43,6 +43,7 @@ type copyRequest struct {
 	OldStatePolicy        string                 `json:"old_state_policy,omitempty"`
 	VolumeRestorePolicy   rt.VolumeRestorePolicy `json:"volume_restore_policy,omitempty"`
 	NetworkMode           string                 `json:"network_mode,omitempty"`
+	Isolated              *bool                  `json:"isolated,omitempty"`
 }
 
 // A historical snapshot can continue using its pinned reader and immutable
@@ -114,6 +115,9 @@ func (s *Server) snapshotRoutes() {
 			}
 			req := registry.AcceptRequest{Kind: kind, MachineID: mid, Heavy: true, ExpectedGeneration: v.ExpectedGeneration}
 			if kind != "snapshot" && v.CaptureMode != "" {
+				return registry.ErrInvalid
+			}
+			if kind != "restore" && v.Isolated != nil {
 				return registry.ErrInvalid
 			}
 			if kind != "restore" && kind != "rollback" && (v.VolumeRestorePolicy != "" || v.NetworkMode != "" || v.RequireCaptureMode != "") {
