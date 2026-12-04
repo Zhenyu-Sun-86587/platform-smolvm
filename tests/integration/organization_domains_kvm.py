@@ -36,16 +36,25 @@ def exercise(platform, records, serve, public_http):
     machine = f.owner.app(f"machines/{mid}", organization=f.primary)
     settings_path = f"machines/{mid}/ingress/settings"
     settings = f.owner.app(f"machines/{mid}/ingress", organization=f.primary)
-    f.owner.change(settings_path, {
-        "https_mode": "manual", "https_port": SERVICE_PORT, "https_public": True,
+    published = f.owner.change(settings_path, {
+        "https_mode": "manual", "https_port": SERVICE_PORT, "https_protocol": "http", "https_public": True,
     }, organization=f.primary, method="PUT", headers={"If-Match": f'"{settings["settings"]["revision"]}"'})
+    assert (published["https_mode"], published["https_port"], published["https_protocol"],
+            published["https_public"]) == ("manual", SERVICE_PORT, "http", True), published
     registered = f.owner.change(f"machines/{mid}/services", {
         "name": "api", "protocol": "http", "guest_port": SERVICE_PORT,
         "expected_generation": machine["binding_generation"],
     }, organization=f.primary, status=202, headers={"If-Match": f'"{machine["revision"]}"'})
     platform.complete(registered)
+    def check_receipt(host, receipt, credential=None):
+        status, body = public_http(platform, host, receipt, credential)
+        if (status, body) != (200, (receipt + "\n").encode()):
+            if credential:
+                body = body.replace(credential.encode(), b"<redacted>")
+            raise AssertionError(f"{host} returned HTTP {status} for {receipt}: {body[:1024]!r}")
+
     host = name + "." + ZONE
-    assert public_http(platform, host, "organization-domain") == (200, b"organization-domain\n")
-    assert public_http(platform, "api." + host, "organization-proxy", token(platform, mid)) == (200, b"organization-proxy\n")
+    check_receipt(host, "organization-domain")
+    check_receipt("api." + host, "organization-proxy", token(platform, mid))
     f.admin.change(path, None, organization=f.primary, method="DELETE", status=204)
     print("Organization 19 verified delegated DNS, machine and named service TLS, and overlap rejection")

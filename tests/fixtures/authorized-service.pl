@@ -52,13 +52,17 @@ my $listener = IO::Socket::INET->new(%local, Listen => 8) or die $!;
 while (my $client = $listener->accept()) {
     my $first = <$client>;
     my $id;
+    my $ready = 0;
     if ($mode eq 'http') {
+        $ready = ($first // '') =~ /^HEAD \/ HTTP\/1\.[01]\r?\n$/;
         $id = $1 if ($first // '') =~ /^POST \/receipt\/([a-z0-9-]{1,64}) HTTP\/1\.[01]\r?\n$/;
         while (my $line = <$client>) { last if $line =~ /^\r?\n$/; }
     } else {
         $id = business_id($first);
     }
-    if (defined $id) {
+    if ($ready) {
+        print {$client} "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    } elsif (defined $id) {
         record_receipt($id);
         if ($id !~ /^close-/) {
             my $body = "$id\n";
