@@ -65,6 +65,17 @@ func (s *Server) registerExtraWorkerRPC(mux *http.ServeMux) {
 		func(ctx context.Context, _ nodeproto.Route, route Route, in wc.NetworkMembershipRequest) (wc.NetworkMembership, error) {
 			return route.Worker.ApplyMachineNetworkMembership(ctx, in)
 		})
+	workerExecutionRPC(s, mux, "egress-allowlist/get", func(in wc.Execution) wc.Execution { return in },
+		func(ctx context.Context, _ nodeproto.Route, route Route, in wc.Execution) (wc.EgressPolicy, error) {
+			return route.Worker.GetEgressAllowlist(ctx, in)
+		})
+	workerExecutionRPC(s, mux, "egress-allowlist/apply", func(in wc.ApplyEgressRequest) wc.Execution { return in.Expected },
+		func(ctx context.Context, _ nodeproto.Route, route Route, in wc.ApplyEgressRequest) (wc.EgressPolicy, error) {
+			if err := s.state.allows(false, true); err != nil {
+				return wc.EgressPolicy{}, err
+			}
+			return route.Worker.ApplyEgressAllowlist(ctx, in)
+		})
 	workerExecutionRPC(s, mux, "private-machine-dns", func(in wc.PrivateDNSRequest) wc.Execution { return in.Expected },
 		func(ctx context.Context, _ nodeproto.Route, route Route, in wc.PrivateDNSRequest) (wc.PrivateDNSReceipt, error) {
 			return route.Worker.SetPrivateMachineDNS(ctx, in)

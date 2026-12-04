@@ -310,6 +310,8 @@ def register_resources(client, *, asynchronous=False):
     })
     client.networks.get_policy = ingress.get_network_policy
     client.networks.set_policy = ingress.set_network_policy
+    client.networks.get_egress_allowlist = ingress.get_egress_allowlist
+    client.networks.set_egress_allowlist = ingress.set_egress_allowlist
     client.tokens = group(client, {"list": "list_tokens", "issue": "issue_token", "revoke": "revoke_token"})
     client.api_keys = group(client, {"list": "list_tokens", "create": "issue_token", "delete": "revoke_token"})
     client.services = group(client, {"list": "list_services", "get": "get_service", "expose": "expose"})

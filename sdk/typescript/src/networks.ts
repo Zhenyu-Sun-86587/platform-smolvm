@@ -10,6 +10,12 @@ export interface MachineNetworkPolicy {
   status: "pending" | "applied" | "superseded"
 }
 
+export interface MachineEgressAllowlist {
+  entries: string[]
+  revision: number
+  available: boolean
+}
+
 export class NetworksResource {
   constructor(private readonly client: Client) {}
 
@@ -23,6 +29,14 @@ export class NetworksResource {
   replaceMembership(id: string, labels: string[], options: WriteOptions & { revision: number }) {
     return this.client.mutate<MachineNetworkPolicy>(machine(id) + "/networks",
       { networks: labels }, { ...options, method: "PUT" })
+  }
+
+  getEgressAllowlist(id: string, signal?: AbortSignal) {
+    return this.client.get<MachineEgressAllowlist>(machine(id) + "/egress-allowlist", signal)
+  }
+
+  setEgressAllowlist(id: string, entries: string[], options: WriteOptions & { revision: number }) {
+    return this.client.mutate<Operation>(machine(id) + "/egress-allowlist", { entries }, { ...options, method: "PUT" })
   }
 }
 

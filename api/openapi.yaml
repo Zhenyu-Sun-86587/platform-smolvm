@@ -5822,6 +5822,41 @@ paths:
           description: Remove a custom domain at its current revision
           content: {application/json: {schema: {$ref: '#/components/schemas/IngressDomain'}}}
         default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/egress-allowlist:
+    get:
+      operationId: get_machine_egress_allowlist
+      summary: Read the machine's active outbound filter
+      parameters:
+        - {$ref: '#/components/parameters/ScopedMachineID'}
+      responses:
+        '200':
+          description: Current rules and runtime availability
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MachineEgressAllowlist'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: set_machine_egress_allowlist
+      summary: Replace the machine's outbound filter
+      parameters:
+        - {$ref: '#/components/parameters/ScopedMachineID'}
+        - {$ref: '#/components/parameters/ControlEpoch'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/Revision'}
+        - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                entries: {type: array, maxItems: 256, items: {type: string}, description: An empty array allows all destinations. Use none to block all egress.}
+              required: [entries]
+              additionalProperties: false
+      responses:
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
+        default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/networks:
     get:
       operationId: get_machine_network_membership
@@ -6723,6 +6758,13 @@ components:
         - bot_protection_available
         - raw_available
         - domains_available
+    MachineEgressAllowlist:
+      type: object
+      properties:
+        entries: {type: array, items: {type: string}}
+        revision: {type: integer, minimum: 1}
+        available: {type: boolean}
+      required: [entries, revision, available]
     MachineNetworkMembership:
       type: object
       properties:

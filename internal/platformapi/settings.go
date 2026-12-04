@@ -248,6 +248,9 @@ func (s *Server) settingsRoutes() {
 		if v.Idle != nil && v.Policy != nil {
 			return registry.ErrInvalid
 		}
+		if v.EgressAllowlist != nil {
+			return registry.ErrInvalid
+		}
 		if v.Policy != nil {
 			saved, err := s.DB.LifecyclePolicy(r.Context(), id)
 			if err != nil {
@@ -278,13 +281,14 @@ func (s *Server) settingsRoutes() {
 }
 
 type patchMachine struct {
-	Policy                 json.RawMessage       `json:"lifecycle_policy,omitempty"`
-	ExpectedPolicyRevision int64                 `json:"expected_policy_revision,omitempty"`
-	Name                   *string               `json:"name,omitempty"`
-	Idle                   *lifecycle.IdlePolicy `json:"idle_policy,omitempty"`
-	Keep                   *bool                 `json:"keep_running,omitempty"`
-	Generation             int64                 `json:"expected_generation,omitempty"`
-	Resources              *machineResourcePatch `json:"resources,omitempty"`
+	Policy                 json.RawMessage        `json:"lifecycle_policy,omitempty"`
+	ExpectedPolicyRevision int64                  `json:"expected_policy_revision,omitempty"`
+	Name                   *string                `json:"name,omitempty"`
+	Idle                   *lifecycle.IdlePolicy  `json:"idle_policy,omitempty"`
+	Keep                   *bool                  `json:"keep_running,omitempty"`
+	Generation             int64                  `json:"expected_generation,omitempty"`
+	Resources              *machineResourcePatch  `json:"resources,omitempty"`
+	EgressAllowlist        *egressAllowlistChange `json:"egress_allowlist,omitempty"`
 }
 
 type machineResourcePatch struct {
@@ -347,6 +351,9 @@ func (s *Server) configure(ctx context.Context, j *lifecycle.Job) error {
 	var v patchMachine
 	if err := json.Unmarshal(j.Op.Request, &v); err != nil {
 		return err
+	}
+	if v.EgressAllowlist != nil {
+		return applyEgressAllowlist(ctx, j, *v.EgressAllowlist)
 	}
 	resourceDispatch := j.Intent.Stage == "managed_resource_cpu_limit" || j.Intent.Stage == "managed_resources" || j.Intent.Stage == "managed_resource_boot"
 	if client, ok := lifecycle.PolicyClient(j.Runtime, j.Binding); ok && (v.Policy != nil || v.Idle != nil || v.Keep != nil) && !resourceDispatch {

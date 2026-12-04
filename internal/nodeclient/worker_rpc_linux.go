@@ -51,6 +51,18 @@ func (a *Adapter) ApplyMachineNetworkMembership(ctx context.Context, in wc.Netwo
 	return workerCall[wc.NetworkMembershipRequest, wc.NetworkMembership](ctx, a, "network-memberships", in)
 }
 
+func (a *Adapter) GetEgressAllowlist(ctx context.Context, expected wc.Execution) (wc.EgressPolicy, error) {
+	return workerCall[wc.Execution, wc.EgressPolicy](ctx, a, "egress-allowlist/get", expected)
+}
+
+func (a *Adapter) ApplyEgressAllowlist(ctx context.Context, in wc.ApplyEgressRequest) (wc.EgressPolicy, error) {
+	out, err := workerCall[wc.ApplyEgressRequest, wc.EgressPolicy](ctx, a, "egress-allowlist/apply", in)
+	if err == nil && !out.Equal(in.Policy) {
+		return wc.EgressPolicy{}, rt.ErrUncertain
+	}
+	return out, err
+}
+
 func (a *Adapter) SetPrivateMachineDNS(ctx context.Context, in wc.PrivateDNSRequest) (wc.PrivateDNSReceipt, error) {
 	return workerCall[wc.PrivateDNSRequest, wc.PrivateDNSReceipt](ctx, a, "private-machine-dns", in)
 }

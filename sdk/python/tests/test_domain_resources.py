@@ -73,6 +73,10 @@ class DomainsContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await call(client.migrations.start, "m", "worker-b", mode="live",
                                      revision=5, intent=_INTENT))["operation_id"], "op_migration")
         self.assertEqual((await call(client.migrations.get, "m", "op_migration"))["connections"], "reconnect")
+        egress = await call(client.networks.get_egress_allowlist, "m")
+        self.assertEqual(egress, {"available": True, "entries": ["203.0.113.9"], "revision": 8})
+        operation = await call(client.networks.set_egress_allowlist, "m", ["none"], revision=8, intent=_INTENT)
+        self.assertEqual(operation["operation_id"], "op_egress")
         with self.assertRaises(PlatformError) as rejected:
             await call(client.machines.set_bot_protection, "m", "on", revision=3, intent=_INTENT)
         self.assertEqual(rejected.exception.code, "CAPABILITY_NOT_VERIFIED")
@@ -131,6 +135,8 @@ class DomainsContract(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(409, json={"error": {"code": "COMPOSIO_CONFIGURATION_REQUIRED"}})
         if route == ("GET", "machines/m/storage"):
             return httpx.Response(200, json={"backend": "file", "bucket_supported": False})
+        if route == ("GET", "machines/m/egress-allowlist"):
+            return httpx.Response(200, json={"available": True, "entries": ["203.0.113.9"], "revision": 8})
         if route in (
             ("GET", "machines/m/automation-runs/by-request/fixture-intent"), ("GET", "automation-runs/arun_fixture"),
         ):
@@ -161,6 +167,9 @@ class DomainsContract(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(202, headers={"Location": "/v1/automation-runs/arun_fixture"}, stream=_TruncatedBody())
 
         cases = {
+            ("PUT", "machines/m/egress-allowlist"): (
+                8, {"entries": ["none"]}, 202, {"operation_id": "op_egress"},
+            ),
             ("POST", "integrations/composio/tools/TOOL_FIXTURE/execute"): (
                 None, {"toolkit": "github", "connection": "fixture", "arguments": {"limit": 1}}, 200,
                 {"id": "fixture-intent", "state": "unknown", "effect": "unknown"},
