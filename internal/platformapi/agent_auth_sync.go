@@ -82,16 +82,7 @@ func (s *Server) agentMachineStatuses(ctx context.Context, owner string, t agent
 	return list, nil
 }
 
-type delivery struct {
-	Provider   string         `json:"provider"`
-	Clean      bool           `json:"clean"`
-	Credential map[string]any `json:"credential,omitempty"`
-	Setup      bool           `json:"setup,omitempty"`
-	Email      string         `json:"email,omitempty"`
-	AccountID  string         `json:"account_id,omitempty"`
-}
-
-func (s *Server) deliverAgent(ctx context.Context, target agentTarget, payload delivery) error {
+func (s *Server) deliverAgent(ctx context.Context, target agentTarget, payload agentauth.GuestDelivery) error {
 	m, err := s.DB.GetMachine(ctx, target.ID)
 	if err != nil {
 		return err
@@ -105,7 +96,11 @@ func (s *Server) deliverAgent(ctx context.Context, target agentTarget, payload d
 	if string(key) != target.Execution {
 		return registry.ErrGeneration
 	}
-	adapter, err := s.ForBinding(*b)
+	return s.deliverAgentToBinding(ctx, *b, payload)
+}
+
+func (s *Server) deliverAgentToBinding(ctx context.Context, b registry.Binding, payload agentauth.GuestDelivery) error {
+	adapter, err := s.ForBinding(b)
 	if err != nil {
 		return err
 	}
@@ -113,17 +108,7 @@ func (s *Server) deliverAgent(ctx context.Context, target agentTarget, payload d
 	if !ok {
 		return rt.ErrUnsupported
 	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	result, err := guest.GuestExec(ctx, ref, rt.ExecRequest{Command: []string{"/usr/sbin/runuser", "-u", "sandbox", "--", "/usr/bin/python3", "-I", "-c", agentauth.GuestScript, "/home/sandbox"}, Stdin: string(raw), TimeoutSeconds: 10})
-	if err != nil || result.ExitCode != 0 {
-		return rt.ErrUnavailable
-	}
-	return nil
+	return payload.Apply(ctx, guest, b.ExecutionRef())
 }
 
 // All callers serialize by principal across account rotation, guest writes and disconnect.
@@ -177,7 +162,7 @@ func (s *Server) syncAgent(ctx context.Context, owner, provider, id string, auto
 			loaded = true
 		}
 		row := agentauth.MachineSync{MachineID: t.ID, MachineName: t.Name}
-		payload := delivery{Provider: provider, Clean: clean}
+		payload := agentauth.GuestDelivery{Provider: provider, Clean: clean}
 		if !clean {
 			payload.Credential = c.File(provider)
 			payload.Email = c.Email
