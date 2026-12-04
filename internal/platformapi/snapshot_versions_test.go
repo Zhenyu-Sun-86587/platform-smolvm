@@ -138,7 +138,9 @@ func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 						Labels: map[string]string{"team": "original", "keep": "value"}, Env: map[string]string{"SAVED": "base"}}},
 				}
 				if id == "snap_v1" {
-					manifest.DefaultHTTPS = &registry.DefaultHTTPSPolicy{Public: true, BotProtection: "sleep_only"}
+					manifest.DefaultHTTPS = &registry.DefaultHTTPSPolicy{
+						Public: true, BotProtection: "sleep_only", Mode: "manual", Port: 18081, Protocol: "http",
+					}
 				} else if id == "snap_v2" {
 					manifest.DefaultHTTPS = &registry.DefaultHTTPSPolicy{BotProtection: "on"}
 				}
@@ -223,7 +225,7 @@ func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 			t.Fatalf("restore %s lost the fixed snapshot's HTTPS policy: %+v %v", op.ID, policy, err)
 		}
 	}
-	want := registry.DefaultHTTPSPolicy{Public: true, BotProtection: "sleep_only"}
+	want := registry.DefaultHTTPSPolicy{Public: true, BotProtection: "sleep_only", Mode: "manual", Port: 18081, Protocol: "http"}
 	assertPolicy(resolved, want)
 	assertPolicy(historical, want)
 	baseline, err := catalog.Get(ctx, "snap_v1")
@@ -257,5 +259,5 @@ func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 	var private registry.Operation
 	request("POST", "/v1/restores", `{"from_snapshot":"base@snap_v2","name":"restore-private",
 		"spec":{"version":1,"env":{"SAVED":"changed-private"}}}`, "restore-private", 0, http.StatusAccepted, &private)
-	assertPolicy(private, registry.DefaultHTTPSPolicy{BotProtection: "on"})
+	assertPolicy(private, registry.DefaultHTTPSPolicy{BotProtection: "on", Mode: "auto"})
 }
