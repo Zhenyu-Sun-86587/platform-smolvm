@@ -154,6 +154,16 @@ class MachineSpecsResource:
         body = {**labels, **_expected(expected_revision, expected_hash, required=True)}
         return self._client.mutate(_label_path(machine_id), body, method="PATCH", intent=intent)
 
+    def add_labels(self, machine_id, labels, *, expected_revision=None, expected_hash=None, intent=None):
+        """Set the supplied labels using a revision or hash from get_labels."""
+        return self.update_labels(machine_id, {"set": labels}, expected_revision=expected_revision,
+                                  expected_hash=expected_hash, intent=intent)
+
+    def remove_labels(self, machine_id, keys, *, expected_revision=None, expected_hash=None, intent=None):
+        """Remove the supplied label keys using a revision or hash from get_labels."""
+        return self.update_labels(machine_id, {"remove": keys}, expected_revision=expected_revision,
+                                  expected_hash=expected_hash, intent=intent)
+
     def list_by_labels(self, *selectors, limit=100):
         return self._client.pages("machines", limit=limit, label=list(selectors))
 

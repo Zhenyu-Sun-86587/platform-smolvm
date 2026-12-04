@@ -8,6 +8,10 @@ export interface PageOptions {
     limit?: number;
     signal?: AbortSignal;
 }
+export interface MachineListOptions extends Omit<PageOptions, "cursor"> {
+    /** Match every selector. Use "env=preview" for equality or "gpu" for key existence. */
+    labels?: readonly string[];
+}
 export type PowerAction = "start" | "stop" | "pause" | "resume" | "wake" | "standby" | "hibernate";
 export declare class MachinesResource {
     private readonly client;
@@ -55,8 +59,11 @@ export declare class MachinesResource {
     }): Promise<import("./machine-ingress.js").IngressSettings>;
     create(spec: CreateMachine, options?: WriteOptions): Promise<Operation>;
     get(id: string, signal?: AbortSignal): Promise<Machine>;
-    list(signal?: AbortSignal): AsyncGenerator<Machine, any, any>;
-    listPage(options?: PageOptions): Promise<Page<Machine>>;
+    list(options?: MachineListOptions | AbortSignal): AsyncGenerator<Machine, any, any>;
+    listPage({ labels, ...options }?: MachineListOptions & Pick<PageOptions, "cursor">): Promise<Page<Machine>>;
+    getLabels(id: string, signal?: AbortSignal): Promise<import("./machine-spec.js").MachineLabels>;
+    addLabels(id: string, labels: Record<string, string>, expected: SpecExpectation, options?: WriteOptions): Promise<import("./machine-spec.js").MachineLabels>;
+    removeLabels(id: string, keys: readonly string[], expected: SpecExpectation, options?: WriteOptions): Promise<import("./machine-spec.js").MachineLabels>;
     power(id: string, action: PowerAction, options?: MachineWriteOptions): Promise<Operation>;
     delete(id: string, options?: MachineWriteOptions): Promise<Operation>;
     fork(id: string, name: string, options?: MachineWriteOptions & {

@@ -120,8 +120,17 @@ class Observations(Generic[OperationResult, MachineResult]):
     def list_tokens(self):
         return self.pages("tokens")
 
-    def list_machines(self, *, limit=100, **filters):
+    def list_machines(self, *, limit=100, labels: list[str] | tuple[str, ...] | None = None, **filters):
+        """Iterate machines matching every label selector, such as ("env=preview", "gpu")."""
+        if labels is not None:
+            if "label" in filters:
+                raise TypeError("use either labels or label")
+            filters["label"] = labels
         return self.pages("machines", limit=limit, **filters)
+
+    def list_machines_page(self, *, limit=100, cursor="", labels: list[str] | tuple[str, ...] = ()):
+        """Read one page with the same label selectors as list_machines."""
+        return self.get("machines", limit=limit, cursor=cursor, label=labels)
 
     def list_tasks(self, machine_id, *, limit=100):
         return self.pages(item("machines", machine_id) + "/tasks", limit=limit)
@@ -132,6 +141,7 @@ class Observations(Generic[OperationResult, MachineResult]):
 
 MACHINES = {
     "list": "list_machines", "get": "get_machine", "create": "create_machine", "delete": "delete_machine",
+    "list_page": "list_machines_page",
     "wait_ready": "wait_ready", "action": "change_power", "metrics": "get_machine_metrics", "resources": "get_machine_resources",
     "configure_resources": "configure_resources", "fork": "fork", "fork_batch": "fork_batch", "clone": "clone",
     "standby": "standby", "hibernate": "hibernate", "rollback": "rollback_vm", "lifecycle": "get_lifecycle_status",
@@ -178,6 +188,8 @@ def register_resources(client, *, asynchronous=False):
         AsyncMigrationsResource(client) if asynchronous else MigrationsResource(client)
     )
     client.machines.spec = AsyncMachineSpecsResource(client) if asynchronous else MachineSpecsResource(client)
+    for method in ("get_labels", "add_labels", "remove_labels"):
+        setattr(client.machines, method, getattr(client.machines.spec, method))
     client.machine_backups = client.machines.backups = (
         AsyncMachineBackupsResource(client) if asynchronous else MachineBackupsResource(client)
     )

@@ -2,7 +2,7 @@ import { machine, task } from "./index.js";
 import { guestTargetHeader } from "./transport.js";
 import { PlatformError } from "./errors.js";
 import { checkedInteger, decodeBytes, observeUntil, query } from "./streaming.js";
-import { MachineSpecsResource } from "./machine-spec.js";
+import { MachineSpecsResource, machineLabelQuery } from "./machine-spec.js";
 import { suggestMachineName } from "./machine-name.js";
 import { guestSelfDeleteHeaders } from "./guest-self-delete.js";
 export class MachinesResource {
@@ -67,8 +67,20 @@ export class MachinesResource {
     }
     create(spec, options) { return this.client.createMachine(spec, options); }
     get(id, signal) { return this.client.getMachine(id, signal); }
-    list(signal) { return this.client.listMachines(signal); }
-    listPage(options) { return this.client.page("machines", options); }
+    list(options = {}) {
+        const { labels = [], limit = 100, signal } = "aborted" in options ? { signal: options } : options;
+        return this.client.pages(machineLabelQuery(labels), limit, signal);
+    }
+    listPage({ labels = [], ...options } = {}) {
+        return this.client.page(machineLabelQuery(labels), options);
+    }
+    getLabels(id, signal) { return this.spec.getLabels(id, signal); }
+    addLabels(id, labels, expected, options) {
+        return this.spec.updateLabels(id, { set: labels }, expected, options);
+    }
+    removeLabels(id, keys, expected, options) {
+        return this.spec.updateLabels(id, { remove: keys }, expected, options);
+    }
     power(id, action, options) {
         return this.client.changePower(id, action, options);
     }

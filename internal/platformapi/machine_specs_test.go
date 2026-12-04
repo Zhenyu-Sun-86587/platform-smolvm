@@ -115,6 +115,44 @@ func TestMachineSpecApplyCASDryRunLabelsAndExpiry(t *testing.T) {
 	if !strings.Contains(matching, `"machine_id":"legacy"`) || !strings.Contains(matching, `"delete_at":`) || strings.Contains(matching, `"machine_id":"second"`) {
 		t.Fatal(matching)
 	}
+	const addPreview = `{"expected_revision":2,"set":{"env":"preview","gpu":"","obsolete":"yes"}}`
+	call(http.MethodPatch, labelsPath, addPreview, "add-preview", 200, &labels)
+	if labels.Revision != 3 || labels.Labels["team"] != "green" {
+		t.Fatal(labels)
+	}
+	conflict := call(http.MethodPatch, labelsPath, `{"expected_revision":2,"remove":["team"]}`, "stale-labels", 409, nil)
+	if !strings.Contains(conflict, `"code":"REVISION_CONFLICT"`) {
+		t.Fatal(conflict)
+	}
+	call(http.MethodPatch, labelsPath, `{"expected_revision":3,"remove":["obsolete"]}`, "remove-obsolete", 200, nil)
+	var refreshed machineView
+	call(http.MethodGet, "/v1/machines/legacy", "", "", 200, &refreshed)
+	if len(refreshed.Labels) != 3 || refreshed.Labels["team"] != "green" || refreshed.Labels["env"] != "preview" {
+		t.Fatal(refreshed.Labels)
+	}
+	call(http.MethodPatch, "/v1/machines/second/labels", `{"expected_revision":0,"set":{"env":"preview","gpu":"yes"}}`, "second-preview", 200, nil)
+	_, err = db.DB().ExecContext(ctx, `INSERT INTO machines(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running)
+		VALUES ('env-only','env-only','t',1,0,'stopped','{}','{}',0), ('gpu-only','gpu-only','t',1,0,'stopped','{}','{}',0)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call(http.MethodPatch, "/v1/machines/env-only/labels", `{"expected_revision":0,"set":{"env":"preview"}}`, "env-only", 200, nil)
+	call(http.MethodPatch, "/v1/machines/gpu-only/labels", `{"expected_revision":0,"set":{"env":"production","gpu":""}}`, "gpu-only", 200, nil)
+	const selectors = "/v1/machines?label=env%3Dpreview&label=gpu&limit=1"
+	var page struct {
+		Items      []machineView `json:"items"`
+		NextCursor string        `json:"next_cursor"`
+	}
+	call(http.MethodGet, selectors, "", "", 200, &page)
+	if len(page.Items) != 1 || page.Items[0].ID != "legacy" || page.NextCursor == "" {
+		t.Fatal(page)
+	}
+	cursor := page.NextCursor
+	page.NextCursor = ""
+	call(http.MethodGet, selectors+"&cursor="+cursor, "", "", 200, &page)
+	if len(page.Items) != 1 || page.Items[0].ID != "second" || page.NextCursor != "" {
+		t.Fatal(page)
+	}
 	original, err := db.GetMachine(ctx, "legacy")
 	if err != nil || !strings.Contains(string(original.Spec), `"old_routing":{"keep":"true"}`) {
 		t.Fatal(original.Spec, err)

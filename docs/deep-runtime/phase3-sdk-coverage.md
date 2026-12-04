@@ -78,6 +78,29 @@
 | 私网、策略和 packet wake | `networks.list/get_machine/set_defaults/get_wake_rule/set_wake_rule/get_policy/set_policy` | `networks.list/getMachine/setDefaults/membership/replaceMembership`，保留 packet-wake 方法 | 组网和 ACL 配置来自安装。membership 使用独立 policy revision，区分 desired/applied/superseded，空列表清除。迁移时检查 Worker 能力与实际网络准备。 |
 | Desktop／Computer Use | `computer.display/screenshot/apps/drop_target/action/receipt/sequence` 与 viewer `get/renew/resize/launch_app` | `computer.display/screenshot/apps/dropTarget/action/receipt/sequence/viewer/renewViewer/resizeViewer/launchViewerApp` | 动作校验 binding、execution、display 代际。可按动作后截图顺序组合，未知派发查原 action ID。图像适配处理 Claude/OpenAI 数据格式。viewer 应用可返回 environment revision。MCP 使用有界截图响应。 |
 
+### 按标签查找和修改机器
+
+列表由平台筛选，所有条件必须同时满足。`env=preview` 匹配标签值，`gpu` 只检查键是否存在，值可以为空。列表自动翻页，也可以用 `list_page`／`listPage` 传入同样的条件和游标逐页查询。修改标签时传入上次读取的标签 revision 或 hash。遇到 `REVISION_CONFLICT` 时重新读取，再决定是否提交这次修改。
+
+```python
+for machine in client.machines.list(labels=["env=preview", "gpu"]):
+    print(machine["name"])
+
+current = client.machines.get_labels(machine_id)
+updated = client.machines.add_labels(machine_id, {"env": "preview"}, expected_revision=current["revision"])
+client.machines.remove_labels(machine_id, ["obsolete"], expected_hash=updated["hash"])
+```
+
+```ts
+for await (const machine of client.machines.list({ labels: ["env=preview", "gpu"] })) {
+  console.log(machine.name)
+}
+
+const current = await client.machines.getLabels(machineId)
+const updated = await client.machines.addLabels(machineId, { env: "preview" }, { expected_revision: current.revision })
+await client.machines.removeLabels(machineId, ["obsolete"], { expected_hash: updated.hash })
+```
+
 ## Session、Automation、文件、存储与迁移
 
 | 方法或协议 | Python 同步／异步 | TypeScript Node／Browser | 参数、返回和适用性 |
