@@ -20,6 +20,7 @@ from authorized_services_kvm import (
 )
 from guest_automatic_identity_kvm import guest_request
 from managed_system_vsock import Platform, vsock_probe_binary
+import sdk_bot_ingress_fixture
 
 
 def serve(platform, ref, protocol, port):
@@ -379,12 +380,17 @@ def main():
     parser.add_argument("--sandboxctl", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--probe", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--cc", default="cc")
-    parser.add_argument("--case", choices=("https-public", "named-https", "raw-standby", "guest-raw", "private-dns", "isolated-network"), required=True)
+    parser.add_argument("--node", type=lambda value: Path(value).resolve(strict=True))
+    parser.add_argument("--chromium", type=lambda value: Path(value).resolve(strict=True))
+    parser.add_argument("--case", choices=("https-public", "named-https", "https-bot", "raw-standby", "guest-raw",
+                                          "private-dns", "isolated-network"), required=True)
     parser.add_argument("--work-dir", default="/var/tmp", type=Path)
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.case == "guest-raw" and args.sandboxctl is None:
         parser.error("guest-raw requires --sandboxctl")
+    if args.case == "https-bot" and (args.node is None or args.chromium is None):
+        parser.error("https-bot requires --node and --chromium")
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():
         parser.error("Linux KVM and root are required")
     if not args.isolated:
@@ -403,11 +409,15 @@ def main():
         keys, tls, gateway = tls_setup(root)
         if args.case in ("https-public", "named-https"):
             configure_named_https_certificate(root, keys, gateway)
+        provider = sdk_bot_ingress_fixture.setup(root, keys, gateway, stack) if args.case == "https-bot" else None
         gateway.update(raw_public_host="127.0.0.1", raw_port_range=[46040, 46059])
         platform = Platform(args, root, stack, (NETWORK,), tls=tls, gateway=gateway, default_network=NETWORK["network_id"])
         try:
             platform.start()
-            exercise(platform, args.case, args.sandboxctl)
+            if provider is not None:
+                sdk_bot_ingress_fixture.exercise(platform, provider)
+            else:
+                exercise(platform, args.case, args.sandboxctl)
         except BaseException:
             for name in ("platform.log", "worker.log", "serve.log"):
                 if (root / name).exists():
