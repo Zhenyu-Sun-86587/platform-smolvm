@@ -142,13 +142,18 @@ func TestSnapshotArchiveRoundTripThroughOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const id = "snap_archive_fixture"
-	dir, err := catalog.Reserve(ctx, id, "", "clone", "test", 1)
+	const id, source = "snap_archive_fixture", "m_fixture"
+	if _, err := db.DB().ExecContext(ctx, `INSERT INTO machines
+		(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running)
+		VALUES (?,?,'fixture',1,0,'stopped','{}','{}',0)`, source, source); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := catalog.Reserve(ctx, id, source, "clone", "test", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	artifact, err := snapshots.Capture(dir, strings.NewReader(checkpoint), 1024, snapshots.Manifest{
-		SourceMachineID: "m_fixture", SourceGeneration: 1, OperationID: "op_fixture", TemplateID: "fixture",
+		SourceMachineID: source, SourceGeneration: 1, OperationID: "op_fixture", TemplateID: "fixture",
 		TemplateDigest: "fixture-image", Purpose: "clone", TaskContent: "clean", GuestStatus: "ready",
 		CaptureReceipt: json.RawMessage(`{"ready":true}`),
 	}, catalog.KeyID, catalog.Key)
@@ -163,6 +168,7 @@ func TestSnapshotArchiveRoundTripThroughOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fixtureOwnsMachines(t, db, source)
 	tx, err := db.DB().BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)

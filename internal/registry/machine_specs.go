@@ -311,20 +311,25 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 	}
 	if kind == "create" && input.Spec != nil {
 		spec = input.Spec
-		var size machinespec.Size
-		if err := tx.QueryRowContext(ctx, `SELECT json_extract(spec_json,'$.resources.cpu_count'),
-			json_extract(spec_json,'$.resources.memory_mib'),COALESCE(json_extract(spec_json,'$.resources.storage_gib'),0),
-			COALESCE(json_extract(spec_json,'$.resources.overlay_gib'),0) FROM machines WHERE id=?`, machine).
-			Scan(&size.CPUs, &size.Memory, &size.Storage, &size.Overlay); err != nil {
+		var resources, memoryProfile string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(json_extract(spec_json,'$.resources'),'{}'),
+			COALESCE(json_extract(spec_json,'$.memory_fork_profile'),'') FROM machines WHERE id=?`, machine).
+			Scan(&resources, &memoryProfile); err != nil {
 			return err
 		}
-		spec.Size = &size
+		var size machinespec.Size
+		if spec.Size != nil {
+			size = *spec.Size
+		}
+		if err := json.Unmarshal([]byte(resources), &size); err != nil {
+			return err
+		}
+		if spec.Size != nil || size != (machinespec.Size{}) {
+			spec.Size = &size
+		}
 		if spec.MemoryForkProfile == "" {
-			// Placement and warm-pool admission have resolved the launch profile.
-			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(json_extract(spec_json,'$.memory_fork_profile'),'')
-				FROM machines WHERE id=?`, machine).Scan(&spec.MemoryForkProfile); err != nil {
-				return err
-			}
+			// Placement and warm-pool admission may resolve the launch profile.
+			spec.MemoryForkProfile = memoryProfile
 		}
 	}
 	if spec == nil && (len(input.Labels) != 0 || input.Isolated != nil || input.DeleteAfter != nil) {

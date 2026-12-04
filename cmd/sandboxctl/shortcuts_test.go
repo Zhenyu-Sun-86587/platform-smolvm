@@ -38,7 +38,7 @@ func TestShortcutRequests(t *testing.T) {
 		{"agents branch m_source a_original op_fork --request-id rq_branch", vm, "/v1/machines/m_source/agents", `{"source_session_id":"a_original","fork_operation_id":"op_fork","request_id":"rq_branch","expected_generation":7}`},
 	}
 	for _, flag := range []string{"", " --cold-boot", " --cold-start"} {
-		body := `{"name":"fresh","template_id":"tpl","runtime_instance_id":"deep","boot_mode":"system","start":true,"resources":{"cpu_count":2,"memory_mib":2048}`
+		body := `{"name":"fresh","template_id":"tpl","runtime_instance_id":"deep","boot_mode":"system","start":true,"resources":{}`
 		if flag != "" {
 			body += `,"cold_start":true`
 		}
