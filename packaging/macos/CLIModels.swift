@@ -184,3 +184,57 @@ struct Template: Decodable, Hashable, Sendable {
 
     var title: String { version.map { "\(name) · v\($0)" } ?? name }
 }
+
+struct MachineSnapshot: Decodable, Sendable {
+    struct Version: Decodable, Sendable {
+        let name: String
+        let version: String
+    }
+
+    struct Product: Decodable, Sendable {
+        struct Spec: Decodable, Sendable { let size: Machine.Resources? }
+        let spec: Spec
+    }
+
+    struct Manifest: Decodable, Sendable { let productSpecCapture: Product? }
+
+    struct CaptureSummary: Decodable, Sendable {
+        struct Configuration: Decodable, Sendable {
+            struct Spec: Decodable, Sendable { let resources: Machine.Resources? }
+            let spec: Spec?
+        }
+        let configuration: Configuration
+    }
+
+    let snapshotId: String
+    let snapshotVersion: Version?
+    let label: String?
+    let state: String
+    let captureMode: String?
+    let taskContent: String?
+    let residency: String?
+    let captureSummary: CaptureSummary?
+    let manifest: Manifest?
+
+    var canRestore: Bool { state == "ready" && (captureMode == "vm" || taskContent == "clean") }
+    var title: String {
+        let name = snapshotVersion?.name ?? label ?? ""
+        let shortID = String(snapshotId.prefix(13))
+        let entry = name.isEmpty ? shortID : "\(name) · \(shortID)"
+        return residency == "remote" ? "\(entry) (Archived)" : entry
+    }
+    var size: String? {
+        let resources = captureSummary?.configuration.spec?.resources ?? manifest?.productSpecCapture?.spec.size
+        var details = resources?.description ?? ""
+        if let disk = resources?.storageGib, disk > 0 {
+            if !details.isEmpty { details += " · " }
+            details += "\(disk) GiB disk"
+        }
+        return details.isEmpty ? nil : details
+    }
+}
+
+enum MachineCreateSource: Sendable {
+    case template(Template?, MachineSize)
+    case snapshot(MachineSnapshot)
+}

@@ -1,16 +1,29 @@
 import SwiftUI
 
 struct CreateMachineView: View {
+    private enum Source: Hashable { case template, snapshot }
+
     let store: MenuStore
     @State private var name = ""
     @State private var suggestion: String
     @State private var template: Template?
     @State private var size = MachineSize.standard
+    @State private var source = Source.template
+    @State private var snapshotID: String?
     @State private var connectAfter = false
 
     init(store: MenuStore) {
         self.store = store
         _suggestion = State(initialValue: suggestedMachineName(excluding: Set(store.machines.map(\.name))))
+    }
+
+    private var snapshot: MachineSnapshot? { store.snapshots.first { $0.snapshotId == snapshotID } }
+
+    private var createSource: MachineCreateSource? {
+        switch source {
+        case .template: return store.templates.isEmpty ? nil : .template(template, size)
+        case .snapshot: return snapshot.map(MachineCreateSource.snapshot)
+        }
     }
 
     var body: some View {
@@ -22,21 +35,52 @@ struct CreateMachineView: View {
                         .labelsHidden()
                 }
                 GridRow {
-                    Text("Template")
-                    if store.templates.isEmpty {
-                        Text(store.busy == nil ? "No templates available" : "Loading…").foregroundStyle(.secondary)
-                    } else {
-                        Picker("Template", selection: $template) {
-                            Text("Automatic").tag(nil as Template?)
-                            ForEach(store.templates, id: \.templateId) { Text($0.title).tag(Optional($0)) }
+                    Text("Source")
+                    Picker("Source", selection: $source) {
+                        Text("Template").tag(Source.template)
+                        Text("Snapshot").tag(Source.snapshot)
+                    }.pickerStyle(.segmented).labelsHidden()
+                }
+                if source == .template {
+                    GridRow {
+                        Text("Template")
+                        if store.templates.isEmpty {
+                            Text(store.busy == nil ? "No templates available" : "Loading…").foregroundStyle(.secondary)
+                        } else {
+                            Picker("Template", selection: $template) {
+                                Text("Automatic").tag(nil as Template?)
+                                ForEach(store.templates, id: \.templateId) { Text($0.title).tag(Optional($0)) }
+                            }.labelsHidden()
+                        }
+                    }
+                    GridRow {
+                        Text("Size")
+                        Picker("Size", selection: $size) {
+                            ForEach(MachineSize.presets, id: \.self) { Text($0.title).tag($0) }
                         }.labelsHidden()
                     }
-                }
-                GridRow {
-                    Text("Size")
-                    Picker("Size", selection: $size) {
-                        ForEach(MachineSize.presets, id: \.self) { Text($0.title).tag($0) }
-                    }.labelsHidden()
+                } else {
+                    GridRow {
+                        Text("Snapshot")
+                        if store.snapshots.isEmpty {
+                            Text(store.busy == nil ? "No snapshots available" : "Loading…").foregroundStyle(.secondary)
+                        } else {
+                            Picker("Snapshot", selection: $snapshotID) {
+                                Text("Choose a snapshot").tag(nil as String?)
+                                ForEach(store.snapshots, id: \.snapshotId) { Text($0.title).tag(Optional($0.snapshotId)) }
+                            }.labelsHidden()
+                        }
+                    }
+                    if let snapshot {
+                        GridRow {
+                            Text("Version")
+                            Text(snapshot.snapshotVersion?.version ?? snapshot.snapshotId).lineLimit(1).truncationMode(.middle)
+                        }
+                        GridRow {
+                            Text("Size")
+                            Text(snapshot.size ?? "Saved snapshot size")
+                        }
+                    }
                 }
             }
             Toggle("Connect in \(store.terminalChoice.title) after creation", isOn: $connectAfter)
@@ -44,14 +88,18 @@ struct CreateMachineView: View {
             HStack {
                 Spacer()
                 Button("Create machine") {
+                    guard let createSource else { return }
                     let entry = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    store.create(name: entry.isEmpty ? suggestion : entry, template: template, size: size, connectAfter: connectAfter)
+                    store.create(name: entry.isEmpty ? suggestion : entry, source: createSource, connectAfter: connectAfter)
                 }
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                .disabled(store.templates.isEmpty || !store.inventoryAvailable)
+                .disabled(createSource == nil || !store.inventoryAvailable)
             }
         }
         .padding(14).disabled(store.busy != nil)
+        .onChange(of: source) { _, newValue in
+            if newValue == .snapshot { store.loadSnapshots() }
+        }
     }
 }
 
