@@ -108,7 +108,7 @@ func (s *Server) putMachineNetworkPolicy(w http.ResponseWriter, r *http.Request,
 	}
 	_, err = worker.ApplyMachineNetworkMembership(ctx, workerclient.NetworkMembershipRequest{
 		Expected:   lifecycle.WorkerExecution(binding),
-		Membership: workerclient.NetworkMembership{PolicyRevision: current.PolicyRevision, Networks: current.Networks},
+		Membership: *current.RuntimePolicy(),
 	})
 	if err != nil {
 		var fault *workerclient.Fault

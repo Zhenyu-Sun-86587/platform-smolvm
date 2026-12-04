@@ -86,16 +86,42 @@ func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v 
 			return resolved, err
 		}
 		resolved.TemplateID = manifest.TemplateID
-		if err := s.validateCapturedSpecEnvironment(ctx, manifest.Environment); err != nil {
-			return resolved, err
-		}
+		targetEnvironment := manifest.Environment
 		if manifest.Product != nil {
 			if err := manifest.Product.Validate(); err != nil {
 				return resolved, machineSpecError(err)
 			}
-			resolved.MachineSpec = lifecycle.JSON(struct {
-				Product *registry.MachineSpecCapture `json:"product_spec_capture"`
-			}{manifest.Product})
+		}
+		base := struct {
+			Product      *registry.MachineSpecCapture `json:"product_spec_capture,omitempty"`
+			DefaultHTTPS *registry.DefaultHTTPSPolicy `json:"default_https_policy,omitempty"`
+			Environment  *environment.Configuration   `json:"environment,omitempty"`
+		}{Product: manifest.Product, DefaultHTTPS: manifest.DefaultHTTPS}
+		if len(v.Spec) != 0 {
+			base.Environment = manifest.Environment
+		}
+		merged, err := s.mergeRestoreMachineSpec(ctx, p, v, manifest.TemplateID, lifecycle.JSON(base), false)
+		if err != nil {
+			return resolved, err
+		}
+		resolved.MachineSpec = merged
+		var target struct {
+			Product *registry.MachineSpecCapture `json:"product_spec_capture"`
+		}
+		if err := json.Unmarshal(merged, &target); err != nil {
+			return resolved, err
+		}
+		if v.Isolated != nil && *v.Isolated || target.Product != nil && target.Product.Spec.Isolated != nil && *target.Product.Spec.Isolated {
+			return resolved, &lifecycle.Failure{Code: "ISOLATION_REQUIRES_VM_RESTORE", Message: "use a full VM snapshot to restore an isolated machine"}
+		}
+		if len(v.Spec) != 0 {
+			targetEnvironment, err = environment.FromSpec(merged)
+			if err != nil {
+				return resolved, err
+			}
+		}
+		if err := s.validateCapturedSpecEnvironment(ctx, targetEnvironment); err != nil {
+			return resolved, err
 		}
 	} else {
 		if !validChildName(v.Name) || v.Disposition != "" || v.OldStatePolicy != "" ||
@@ -112,6 +138,10 @@ func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v 
 			return resolved, err
 		}
 		template, spec, err := s.vmRestoreConfiguration(ctx, item)
+		if err != nil {
+			return resolved, err
+		}
+		spec, err = s.mergeRestoreMachineSpec(ctx, p, v, template, spec, true)
 		if err != nil {
 			return resolved, err
 		}

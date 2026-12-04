@@ -261,6 +261,7 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 	var input struct {
 		Spec     *machinespec.Spec `json:"spec"`
 		Labels   map[string]string `json:"labels"`
+		Isolated *bool             `json:"isolated"`
 		Children []struct {
 			Name   string            `json:"name"`
 			Labels map[string]string `json:"labels"`
@@ -299,7 +300,7 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 		if err != nil {
 			return err
 		}
-		if inherited.Revision > 0 {
+		if inherited.Revision > 0 || len(inherited.Current.Networks) != 0 {
 			spec = &inherited.Current
 			completed, err = capturedSpecPackages(ctx, tx, parent)
 			if err != nil {
@@ -317,7 +318,7 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 			}
 		}
 	}
-	if spec == nil && len(input.Labels) != 0 {
+	if spec == nil && (len(input.Labels) != 0 || input.Isolated != nil) {
 		legacy, err := legacyMachineSpec(ctx, tx, machine)
 		if err != nil {
 			return err
@@ -326,6 +327,11 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 	}
 	if spec == nil {
 		return nil
+	}
+	// A derived machine can opt into isolation. An isolated source or
+	// snapshot keeps that guarantee on every derivative.
+	if input.Isolated != nil && (spec.Isolated == nil || !*spec.Isolated) {
+		spec.Isolated = input.Isolated
 	}
 	if len(input.Labels) != 0 {
 		labels := make(map[string]string, len(spec.Labels)+len(input.Labels))
@@ -377,9 +383,13 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 			return err
 		}
 	}
-	if len(value.Networks) != 0 {
+	if len(value.Networks) != 0 || value.Isolated != nil && *value.Isolated {
+		networks := value.Networks
+		if networks == nil {
+			networks = []string{}
+		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO machine_network_memberships(machine_id,policy_revision,networks_json,applied_revision)
-			VALUES(?,2,?,1)`, machine, mustSpecJSON(value.Networks))
+			VALUES(?,2,?,1)`, machine, mustSpecJSON(networks))
 	}
 	return err
 }
@@ -460,17 +470,28 @@ func (c MachineSpecCapture) Validate() error {
 
 func (s *Store) WithMachineSpecCapture(ctx context.Context, machine string, launch json.RawMessage) (json.RawMessage, error) {
 	captured, err := s.captureMachineSpec(ctx, machine, true)
-	if err != nil || captured == nil {
-		return launch, err
+	if err != nil {
+		return nil, err
+	}
+	policy, err := s.DefaultHTTPSPolicy(ctx, machine)
+	if err != nil {
+		return nil, err
 	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(launch, &raw); err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(captured)
+	if captured != nil {
+		data, err := json.Marshal(captured)
+		if err != nil {
+			return nil, err
+		}
+		raw["product_spec_capture"] = data
+	}
+	data, err := json.Marshal(policy)
 	if err != nil {
 		return nil, err
 	}
-	raw["product_spec_capture"] = data
+	raw["default_https_policy"] = data
 	return json.Marshal(raw)
 }

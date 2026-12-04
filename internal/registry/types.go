@@ -138,6 +138,7 @@ type NativeObservation struct {
 	ForkStorage            *rt.ForkStorageEvidence
 	RootDiskBytes          *uint64
 	NetworkIdentity        string
+	InitialNetworkPolicy   *rt.NetworkPolicy
 	VerifiedRestore        bool
 	VerifiedStop           bool
 	ExecutionExitReason    string

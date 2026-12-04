@@ -20,13 +20,14 @@ type privateNetwork struct {
 }
 
 type privateEndpoint struct {
-	NetworkID   string `json:"network_id"`
-	Mode        string `json:"mode"`
-	State       string `json:"state"`
-	ID          string `json:"attachment_id,omitempty"`
-	PrivateIPv4 string `json:"private_ipv4,omitempty"`
-	GuestIPv4   string `json:"guest_ipv4,omitempty"`
-	DNSName     string `json:"dns_name,omitempty"`
+	NetworkID      string `json:"network_id"`
+	Mode           string `json:"mode"`
+	State          string `json:"state"`
+	ID             string `json:"attachment_id,omitempty"`
+	PrivateIPv4    string `json:"private_ipv4,omitempty"`
+	GuestIPv4      string `json:"guest_ipv4,omitempty"`
+	DNSName        string `json:"dns_name,omitempty"`
+	MachineDNSName string `json:"machine_dns_name,omitempty"`
 }
 
 func (s *Server) privateNetworks(ctx context.Context) ([]privateNetwork, error) {
@@ -106,6 +107,7 @@ func (s *Server) machinePrivateEndpoint(ctx context.Context, machine registry.Ma
 				endpoint.PrivateIPv4 = lease.Attachment.Address.String()
 				endpoint.GuestIPv4 = lease.Attachment.GuestAddress.String()
 				endpoint.DNSName = attachment.DNSName
+				endpoint.MachineDNSName = attachment.MachineDNSName
 			}
 		}
 		if endpoint.State == "unavailable" && binding.PowerState == registry.PowerHibernated {

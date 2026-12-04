@@ -128,12 +128,12 @@ func (s *Server) reconcileSpecNetworks(ctx context.Context, b registry.Binding) 
 		return nil
 	}
 	receipt, err := worker.ApplyMachineNetworkMembership(ctx, workerclient.NetworkMembershipRequest{
-		Expected: lifecycle.WorkerExecution(b), Membership: workerclient.NetworkMembership{PolicyRevision: policy.PolicyRevision, Networks: policy.Networks},
+		Expected: lifecycle.WorkerExecution(b), Membership: *policy.RuntimePolicy(),
 	})
 	if err != nil {
 		return err
 	}
-	if receipt.PolicyRevision != policy.PolicyRevision || !slices.Equal(receipt.Networks, policy.Networks) {
+	if receipt.PolicyRevision != policy.PolicyRevision || receipt.Isolated != policy.Isolated || !slices.Equal(receipt.Networks, policy.Networks) {
 		return registry.ErrStaleObservation
 	}
 	return s.DB.RecordMachineNetworkPolicy(ctx, b, policy.PolicyRevision)

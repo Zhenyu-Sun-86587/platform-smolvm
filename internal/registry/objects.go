@@ -453,6 +453,14 @@ func persistObservation(ctx context.Context, tx *sql.Tx, old Binding, o Observat
 			if err != nil {
 				return false, err
 			}
+			if policy := native.InitialNetworkPolicy; policy != nil {
+				if native.PowerState != PowerRunning || old.ExecutionRef() == ref {
+					return false, ErrStaleObservation
+				}
+				if err := recordInitialMachineNetworkPolicy(ctx, tx, old, *policy); err != nil {
+					return false, err
+				}
+			}
 			if hibernated {
 				if _, err := tx.ExecContext(ctx, "UPDATE runtime_bindings SET last_capture_id=? WHERE id=?", native.HibernatedCapture, old.ID); err != nil {
 					return false, err

@@ -51,6 +51,10 @@ func (a *Adapter) ApplyMachineNetworkMembership(ctx context.Context, in wc.Netwo
 	return workerCall[wc.NetworkMembershipRequest, wc.NetworkMembership](ctx, a, "network-memberships", in)
 }
 
+func (a *Adapter) SetPrivateMachineDNS(ctx context.Context, in wc.PrivateDNSRequest) (wc.PrivateDNSReceipt, error) {
+	return workerCall[wc.PrivateDNSRequest, wc.PrivateDNSReceipt](ctx, a, "private-machine-dns", in)
+}
+
 func (a *Adapter) TransferNetworkAttachment(ctx context.Context, method string, in wc.NetworkTransferRequest) (wc.NetworkTransferReceipt, error) {
 	if !wc.NetworkTransferMethod(method) {
 		return wc.NetworkTransferReceipt{}, rt.ErrInvalid

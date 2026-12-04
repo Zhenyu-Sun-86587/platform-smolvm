@@ -274,21 +274,30 @@ type placementSelection struct {
 
 // Admission has the selected node's fresh profile. Resolve its topology here
 // so a warm claim never needs a Worker round trip under the writer transaction.
-func (p placementSelection) warmNetwork(request json.RawMessage, useDefault bool) (*rt.LaunchNetwork, bool, error) {
+func (p placementSelection) warmNetwork(request *rt.LaunchNetwork, useDefault bool) (*rt.LaunchNetwork, bool) {
 	if p.profile == nil {
-		return nil, true, nil // Local Create already resolved its network.
+		return nil, true // Local Create already resolved its network.
 	}
-	var spec struct {
-		Network *rt.LaunchNetwork `json:"network"`
+	if request == nil && p.profile.DefaultNetwork != "" && !useDefault {
+		return nil, false
 	}
-	if err := json.Unmarshal(request, &spec); err != nil {
-		return nil, false, err
+	return p.profile.LaunchNetwork(request)
+}
+
+func permitsWarmNetworkClaim(request json.RawMessage) (bool, error) {
+	var intent struct {
+		Isolated bool `json:"isolated"`
+		Spec     struct {
+			Isolated bool     `json:"isolated"`
+			Networks []string `json:"networks"`
+		} `json:"spec"`
 	}
-	if spec.Network == nil && p.profile.DefaultNetwork != "" && !useDefault {
-		return nil, false, nil
+	if err := json.Unmarshal(request, &intent); err != nil {
+		return false, err
 	}
-	network, ok := p.profile.LaunchNetwork(spec.Network)
-	return network, ok, nil
+	// Default pool slots already have published taps. A policy-bearing
+	// machine must install its rules before the network can pass traffic.
+	return !intent.Isolated && !intent.Spec.Isolated && len(intent.Spec.Networks) == 0, nil
 }
 
 func selectPlacement(ctx context.Context, tx *sql.Tx, controlEpoch, kind string, req placement.Request, now time.Time, tryWarm func(placementSelection, string) (bool, error)) (placementSelection, error) {

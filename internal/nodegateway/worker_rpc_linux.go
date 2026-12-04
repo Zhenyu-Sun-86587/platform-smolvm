@@ -65,6 +65,10 @@ func (s *Server) registerExtraWorkerRPC(mux *http.ServeMux) {
 		func(ctx context.Context, _ nodeproto.Route, route Route, in wc.NetworkMembershipRequest) (wc.NetworkMembership, error) {
 			return route.Worker.ApplyMachineNetworkMembership(ctx, in)
 		})
+	workerExecutionRPC(s, mux, "private-machine-dns", func(in wc.PrivateDNSRequest) wc.Execution { return in.Expected },
+		func(ctx context.Context, _ nodeproto.Route, route Route, in wc.PrivateDNSRequest) (wc.PrivateDNSReceipt, error) {
+			return route.Worker.SetPrivateMachineDNS(ctx, in)
+		})
 	workerExecutionRPC(s, mux, "network-transfer-reserve", func(in wc.TransferReservation) wc.Execution { return in.Expected },
 		func(ctx context.Context, _ nodeproto.Route, route Route, in wc.TransferReservation) (wc.TransferReservationReceipt, error) {
 			if in.TargetWorkerID != s.authority.WorkerID || !nodeproto.ValidID(in.OperationID) ||

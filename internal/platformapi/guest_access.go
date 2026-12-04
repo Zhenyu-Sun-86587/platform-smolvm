@@ -71,12 +71,15 @@ func machineGuestCreateProfile(ctx context.Context, tx *sql.Tx, machine, accepte
 	var profile auth.GuestCreateProfile
 	var raw, guestRelease string
 	var networks int
+	var isolated bool
 	err := tx.QueryRowContext(ctx, `SELECT m.template_id,m.spec_json,COALESCE(t.guest_release,''),
+		COALESCE(json_extract(spec.current_json,'$.isolated'),0),
 		COALESCE(b.runtime_instance_id,''),COALESCE(json_array_length(n.networks_json),0)
 		FROM machines m JOIN templates t ON t.id=m.template_id
 		LEFT JOIN runtime_bindings b ON b.id=m.current_binding_id
 		LEFT JOIN machine_network_memberships n ON n.machine_id=m.id
-		WHERE m.id=? AND m.deleted_at IS NULL`, machine).Scan(&profile.TemplateID, &raw, &guestRelease, &profile.RuntimeInstanceID, &networks)
+		LEFT JOIN machine_specs spec ON spec.machine_id=m.id
+		WHERE m.id=? AND m.deleted_at IS NULL`, machine).Scan(&profile.TemplateID, &raw, &guestRelease, &isolated, &profile.RuntimeInstanceID, &networks)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, registry.ErrNotFound
 	}
@@ -90,7 +93,7 @@ func machineGuestCreateProfile(ctx context.Context, tx *sql.Tx, machine, accepte
 	if err := json.Unmarshal([]byte(raw), &launch); err != nil {
 		return nil, err
 	}
-	if guestRelease == "" || launch.BootMode != rt.BootSystem || profile.RuntimeInstanceID == "" || networks != 0 {
+	if isolated || guestRelease == "" || launch.BootMode != rt.BootSystem || profile.RuntimeInstanceID == "" || networks != 0 {
 		return nil, errMachineGuestAccessUnavailable
 	}
 	profile.CPUs, profile.MemoryMiB = 2, 2048

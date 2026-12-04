@@ -121,6 +121,9 @@ func guestCredentialFor(req *http.Request) guestCredentialSelector {
 	target, suffix, _ := strings.Cut(rest, "/")
 	switch resource {
 	case "guest":
+		if target == "ingress" && strings.HasPrefix(suffix, "raw/") && req.Method == http.MethodPut {
+			return guestCredentialSelector{Action: "machine.ingress.publish"}
+		}
 		if target == "local-bridge" {
 			return guestCredentialSelector{Action: guestBridgeAction, Grant: req.Header.Get(guestBridgeGrantHeader)}
 		}

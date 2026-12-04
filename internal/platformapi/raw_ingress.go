@@ -3,6 +3,7 @@ package platformapi
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -75,7 +76,7 @@ type rawListener struct {
 	upstream        string
 }
 
-func (s *Server) rawView(m rawMapping, machine registry.Machine) map[string]any {
+func (s *Server) rawView(m rawMapping, machine registry.Machine, wakeSupport string) map[string]any {
 	port := strconv.Itoa(int(m.PublicPort))
 	infos := make(map[string]any)
 	for _, protocol := range rawProtocolNames(m.Protocols) {
@@ -115,11 +116,23 @@ func (s *Server) rawView(m rawMapping, machine registry.Machine) map[string]any 
 	}
 	return map[string]any{"mapping_id": m.ID, "guest_port": m.GuestPort, "public_port": m.PublicPort,
 		"revision": m.Revision, "protocols": rawProtocolNames(m.Protocols), "worker_id": machine.WorkerID,
-		"execution_epoch": epoch, "binding_generation": generation, "state": infos, "wake_support": "none",
+		"execution_epoch": epoch, "binding_generation": generation, "state": infos, "wake_support": wakeSupport,
 		"public_endpoint": net.JoinHostPort(s.Config.Gateway.RawPublicHost, port)}
 }
 
 func (s *Server) rawIngressViews(ctx context.Context, m registry.Machine) ([]map[string]any, error) {
+	wakeSupport := "none"
+	if m.CurrentBinding != nil {
+		policy, err := s.DB.LifecyclePolicy(ctx, m.ID)
+		if err != nil && !errors.Is(err, registry.ErrNotFound) && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		var status lifecycle.WorkerLifecycleStatus
+		if json.Unmarshal(policy.Worker, &status) == nil && status.RawStandbyWake &&
+			status.Execution() == lifecycle.WorkerExecution(*m.CurrentBinding) {
+			wakeSupport = "standby"
+		}
+	}
 	rows, err := s.DB.ReadDB().QueryContext(ctx, "SELECT "+rawFields+" FROM machine_raw_ports WHERE machine_id=? ORDER BY guest_port", m.ID)
 	if err != nil {
 		return nil, err
@@ -131,7 +144,7 @@ func (s *Server) rawIngressViews(ctx context.Context, m registry.Machine) ([]map
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, s.rawView(v, m))
+		out = append(out, s.rawView(v, m, wakeSupport))
 	}
 	return out, rows.Err()
 }
@@ -141,6 +154,25 @@ func rawReceipt(v rawMapping) map[string]any {
 		"protocols": rawProtocolNames(v.Protocols)}
 }
 
+type rawIngressRequest struct {
+	Protocols []string `json:"protocols,omitempty"`
+}
+
+func decodeRawIngress(r *http.Request) (port uint16, req rawIngressRequest, flags int, err error) {
+	guest, err := strconv.ParseUint(r.PathValue("port"), 10, 16)
+	if err != nil || guest == 0 {
+		return 0, req, 0, registry.ErrInvalid
+	}
+	if err := decode(r, &req); err != nil {
+		return 0, req, 0, err
+	}
+	flags, valid := rawProtocolFlags(req.Protocols)
+	if !valid || r.Method == http.MethodDelete && len(req.Protocols) != 0 {
+		return 0, req, 0, registry.ErrInvalid
+	}
+	return uint16(guest), req, flags, nil
+}
+
 func (s *Server) rawIngressRoutes() {
 	for _, method := range []string{http.MethodPut, http.MethodDelete} {
 		s.route(method+" /v1/machines/{machine}/ingress/raw/{port}", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -148,19 +180,9 @@ func (s *Server) rawIngressRoutes() {
 			if err := p.Authorize(auth.ActionManage, mid); err != nil {
 				return err
 			}
-			guest, err := strconv.ParseUint(r.PathValue("port"), 10, 16)
-			if err != nil || guest == 0 {
-				return registry.ErrInvalid
-			}
-			var req struct {
-				Protocols []string `json:"protocols,omitempty"`
-			}
-			if err := decode(r, &req); err != nil {
+			guest, req, flags, err := decodeRawIngress(r)
+			if err != nil {
 				return err
-			}
-			flags, valid := rawProtocolFlags(req.Protocols)
-			if !valid || r.Method == http.MethodDelete && len(req.Protocols) != 0 {
-				return registry.ErrInvalid
 			}
 			expected := int64(0)
 			if r.Header.Get("If-Match") != "" || r.Method == http.MethodDelete {
@@ -169,39 +191,47 @@ func (s *Server) rawIngressRoutes() {
 					return err
 				}
 			}
-			if r.Method == http.MethodPut && s.Config.Gateway.RawPublicHost == "" {
-				return &lifecycle.Failure{Code: "CAPABILITY_NOT_VERIFIED", Message: "configure the raw ingress public host and port range"}
-			}
 			return s.mutate(w, r, p, req, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
-				if err := liveIngressMachine(ctx, tx, mid); err != nil {
-					return registry.MutationResult{}, err
-				}
-				v, err := readRawMapping(tx.QueryRowContext(ctx, "SELECT "+rawFields+" FROM machine_raw_ports WHERE machine_id=? AND guest_port=?", mid, guest))
-				if errors.Is(err, sql.ErrNoRows) && r.Method == http.MethodPut && expected == 0 {
-					v, err = s.allocateRawPort(ctx, tx, mid, uint16(guest), flags)
-				} else if err == nil && expected != v.Revision {
-					err = registry.ErrRevision
-				} else if err == nil && r.Method == http.MethodDelete {
-					_, err = tx.ExecContext(ctx, "DELETE FROM machine_raw_ports WHERE mapping_id=?", v.ID)
-				} else if err == nil && flags != v.Protocols {
-					if err = s.tryRawBind(v.PublicPort, flags&^v.Protocols); err == nil {
-						v.Revision++
-						v.Protocols = flags
-						_, err = tx.ExecContext(ctx, "UPDATE machine_raw_ports SET protocols=?,revision=? WHERE mapping_id=?", flags, v.Revision, v.ID)
-					}
-				}
-				if err != nil {
-					return registry.MutationResult{}, err
-				}
-				out := rawReceipt(v)
-				if r.Method == http.MethodDelete {
-					out["deleted"] = true
-				}
-				err = registry.AppendEvent(ctx, tx, "machine", mid, "", map[string]any{"action": "raw_ingress", "mapping": out}, false)
-				return registry.MutationResult{Response: lifecycle.JSON(out)}, err
+				return s.mutateRawMapping(ctx, tx, mid, guest, flags, expected, r.Method == http.MethodDelete)
 			})
 		})
 	}
+}
+
+func (s *Server) mutateRawMapping(ctx context.Context, tx *sql.Tx, mid string, guest uint16, flags int, expected int64, remove bool) (registry.MutationResult, error) {
+	if !remove && s.Config.Gateway.RawPublicHost == "" {
+		return registry.MutationResult{}, &lifecycle.Failure{Code: "CAPABILITY_NOT_VERIFIED", Message: "configure the raw ingress public host and port range"}
+	}
+	if err := liveIngressMachine(ctx, tx, mid); err != nil {
+		return registry.MutationResult{}, err
+	}
+	v, err := readRawMapping(tx.QueryRowContext(ctx, "SELECT "+rawFields+" FROM machine_raw_ports WHERE machine_id=? AND guest_port=?", mid, guest))
+	switch {
+	case errors.Is(err, sql.ErrNoRows) && !remove && expected == 0:
+		v, err = s.allocateRawPort(ctx, tx, mid, guest, flags)
+	case err != nil:
+	case expected != v.Revision:
+		err = registry.ErrRevision
+	case remove:
+		_, err = tx.ExecContext(ctx, "DELETE FROM machine_raw_ports WHERE mapping_id=?", v.ID)
+	case flags != v.Protocols:
+		if err = s.tryRawBind(v.PublicPort, flags&^v.Protocols); err == nil {
+			v.Revision++
+			v.Protocols = flags
+			_, err = tx.ExecContext(ctx, "UPDATE machine_raw_ports SET protocols=?,revision=? WHERE mapping_id=?", flags, v.Revision, v.ID)
+		}
+	}
+	if err != nil {
+		return registry.MutationResult{}, err
+	}
+	out := rawReceipt(v)
+	if remove {
+		out["deleted"] = true
+	} else {
+		out["public_endpoint"] = net.JoinHostPort(s.Config.Gateway.RawPublicHost, strconv.Itoa(int(v.PublicPort)))
+	}
+	err = registry.AppendEvent(ctx, tx, "machine", mid, "", map[string]any{"action": "raw_ingress", "mapping": out}, false)
+	return registry.MutationResult{Response: lifecycle.JSON(out)}, err
 }
 
 func (s *Server) rawAddress(port uint16) string {
@@ -377,7 +407,7 @@ func (s *Server) currentRawMapping(ctx context.Context, id string) (rawMapping, 
 }
 
 func (s *Server) dialRaw(ctx context.Context, key rawListenerKey, l *rawListener) (net.Conn, func(context.Context) error, func(), error) {
-	admission, cancel := context.WithTimeout(ctx, 10*time.Second)
+	admission, cancel := context.WithTimeout(ctx, time.Duration(s.Config.Gateway.WaitSeconds)*time.Second)
 	defer cancel()
 	v, err := s.currentRawMapping(admission, key.ID)
 	if err != nil {
@@ -391,11 +421,11 @@ func (s *Server) dialRaw(ctx context.Context, key rawListenerKey, l *rawListener
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if m.DeletedAt != nil || m.CurrentBinding == nil || servicePower(m.CurrentBinding) != registry.PowerRunning {
+	if m.DeletedAt != nil || m.CurrentBinding == nil {
 		return nil, nil, nil, registry.ErrConflict
 	}
 	b := *m.CurrentBinding
-	check := func(ctx context.Context) error {
+	checkMapping := func(ctx context.Context) error {
 		fresh, err := s.currentRawMapping(ctx, key.ID)
 		if err != nil {
 			return err
@@ -409,6 +439,33 @@ func (s *Server) dialRaw(ctx context.Context, key rawListenerKey, l *rawListener
 		}
 		if ctl.Maintenance {
 			return registry.ErrMaintenance
+		}
+		return nil
+	}
+	var release func()
+	switch servicePower(&b) {
+	case registry.PowerRunning:
+		// The existing data path does not require a wake on a running machine.
+		release = func() {}
+	case registry.PowerStandby:
+		b, release, err = s.AccessAt(admission, auth.Principal{}, v.MachineID, lifecycle.AccessEndpoint{
+			Trigger: lifecycle.RawIngressTrigger, Revision: v.Revision, PublicIngress: true, Reauthorize: checkMapping,
+		})
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	default:
+		return nil, nil, nil, registry.ErrConflict
+	}
+	ready := false
+	defer func() {
+		if !ready {
+			release()
+		}
+	}()
+	check := func(ctx context.Context) error {
+		if err := checkMapping(ctx); err != nil {
+			return err
 		}
 		return s.currentIngressBinding(ctx, b)
 	}
@@ -457,7 +514,8 @@ func (s *Server) dialRaw(ctx context.Context, key rawListenerKey, l *rawListener
 			record("application_responded")
 		}
 	}}
-	return conn, check, func() {}, nil
+	ready = true
+	return conn, check, release, nil
 }
 
 type rawObservedConn struct {

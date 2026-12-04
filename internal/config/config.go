@@ -50,20 +50,21 @@ type Config struct {
 		Heavy        int  `yaml:"max_heavy_operations"`
 	}
 	Gateway struct {
-		AppsDomain     string        `yaml:"apps_domain"`
-		MaxWaiters     int           `yaml:"max_waiters_per_machine"`
-		MaxConnections int           `yaml:"max_connections"`
-		WaitSeconds    int           `yaml:"wake_wait_seconds"`
-		PrefixBytes    int           `yaml:"queued_prefix_bytes"`
-		BackendRange   []int         `yaml:"backend_port_range"`
-		TCPRange       []int         `yaml:"tcp_mtls_port_range"`
-		ClientCA       string        `yaml:"client_ca_file"`
-		ClientCAKey    string        `yaml:"client_ca_key_file"`
-		RawPublicHost  string        `yaml:"raw_public_host"`
-		RawPortRange   []int         `yaml:"raw_port_range"`
-		RawLimit       int           `yaml:"raw_limit_per_machine"`
-		Domains        DomainIngress `yaml:"custom_domains"`
-		Bot            BotIngress    `yaml:"bot_protection"`
+		AppsDomain      string        `yaml:"apps_domain"`
+		MaxWaiters      int           `yaml:"max_waiters_per_machine"`
+		MaxConnections  int           `yaml:"max_connections"`
+		WaitSeconds     int           `yaml:"wake_wait_seconds"`
+		PrefixBytes     int           `yaml:"queued_prefix_bytes"`
+		BackendRange    []int         `yaml:"backend_port_range"`
+		TCPRange        []int         `yaml:"tcp_mtls_port_range"`
+		ClientCA        string        `yaml:"client_ca_file"`
+		ClientCAKey     string        `yaml:"client_ca_key_file"`
+		RawPublicHost   string        `yaml:"raw_public_host"`
+		RawPortRange    []int         `yaml:"raw_port_range"`
+		RawLimit        int           `yaml:"raw_limit_per_machine"`
+		Domains         DomainIngress `yaml:"custom_domains"`
+		NamedServiceTLS DomainIngress `yaml:"named_service_tls"`
+		Bot             BotIngress    `yaml:"bot_protection"`
 	}
 	Storage struct {
 		MinBytes   uint64            `yaml:"minimum_free_bytes"`

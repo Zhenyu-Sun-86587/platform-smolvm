@@ -120,6 +120,7 @@ func (c *client) guestCommand() *cobra.Command {
 		}),
 		guest.files(),
 		guest.fileV2CopyCommand(),
+		guest.guestPublishPortCommand(),
 		agent,
 	)
 	group.AddCommand(sub("operation-intent METHOD PATH", "Find an accepted operation by its original mutation intent", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {

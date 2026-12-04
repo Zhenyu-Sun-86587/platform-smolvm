@@ -104,6 +104,7 @@ type Create struct {
 	MemoryForkProfile string                     `json:"memory_fork_profile,omitempty"`
 	LiveComputeGrowth bool                       `json:"live_compute_growth,omitempty"`
 	Network           *rt.LaunchNetwork          `json:"network,omitempty"`
+	Isolated          *bool                      `json:"isolated,omitempty"`
 	Resources         struct {
 		CPUs    uint8  `json:"cpu_count"`
 		Memory  uint32 `json:"memory_mib"`

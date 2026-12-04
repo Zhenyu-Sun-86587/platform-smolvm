@@ -14,11 +14,13 @@ import (
 )
 
 type ingressRuntime struct {
-	probes       sync.Map
-	raw          sync.Map
-	certificates sync.Map
-	domainIssuer domainIssuer
-	botVerifier  *botVerifier
+	probes            sync.Map
+	raw               sync.Map
+	certificates      sync.Map
+	namedCertificates sync.Map
+	domainIssuer      domainIssuer
+	namedIssuer       domainIssuer
+	botVerifier       *botVerifier
 }
 
 type ingressSettings struct {
@@ -146,10 +148,7 @@ func (s *Server) machineIngressRoutes() {
 		if err := decode(r, &v); err != nil {
 			return err
 		}
-		if v.Mode == "" && (v.Port != 0 || v.Protocol != "") ||
-			v.Mode == "auto" && (v.Port != 0 || v.Protocol != "") ||
-			v.Mode == "manual" && (v.Port == 0 || v.Protocol != "" && v.Protocol != "http" && v.Protocol != "https") ||
-			v.Mode != "" && v.Mode != "auto" && v.Mode != "manual" {
+		if !registry.ValidDefaultHTTPSUpstream(v.Mode, v.Port, v.Protocol) {
 			return registry.ErrInvalid
 		}
 		switch v.BotProtection {

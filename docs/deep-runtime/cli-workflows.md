@@ -16,6 +16,8 @@
 
 旧 `snapshots capture` 默认 `--purpose clone`、managed_tasks。显式 `--capture-mode vm` 仍有效。旧 `snapshots restore/rollback` 按保存点记录的模式分派。归档的 verify/export 和安装级离线 `admin backup restore` 各有自己的范围，不能用作 VM 状态点或按机冷恢复的替代入口。
 
+在 Guest 内连接同一私网的机器时，用 `sandboxctl --json machines network MACHINE` 读取 `machine_dns_name`。例如显示名 `Preview DB` 的机器对应 `preview-db.machine.private`，Guest 可以用该名称和服务的监听端口连接。名称解析跟随当前私网地址，受来源和目标的网络成员规则约束。旧的 `dns_name` 仍可用于已有连接配置。
+
 ### 最短可运行示例
 
 在具备 Native System 能力的隔离平台上，使用有权创建机器的 token。把候选二进制放入 PATH，设置 `SANDBOX_URL`、`SANDBOX_TOKEN`、`TEMPLATE`（System 模板 ID）和 `RUNTIME_INSTANCE`（已注册的 Serve 实例 ID）。使用自签 CA 时另设 `SANDBOX_CA_FILE`。下面命令需要 Bash 和 jq。
@@ -95,7 +97,11 @@ sandboxctl services create name:myapp web --protocol http --guest-port 3000
 sandboxctl --json machines get name:myapp | jq -r .web_url
 ```
 
-在浏览器打开该地址会经过控制台登录，再以限时预览凭据打开服务。脚本可在同一地址使用获准的 Bearer 凭据。已启用的 HTTP(S) 服务中，名称为 `web` 的服务优先，只有一个候选时可直接选用。多个候选缺少 `web` 时返回歧义错误，各服务自己的地址仍可单独使用。机器和服务详情中的地址只表示入口已分配，实际可访问状态来自授权连接的观察。
+新建机器的默认 HTTPS 地址可直接给访客，管理 API 和 SSH 继续各自鉴权。升级前已有机器保持原私有预览权限，浏览器可经控制台登录取得限时预览凭据，脚本可使用获准的 Bearer 凭据。管理员可在机器的 ingress settings 接口用 `https_public` 切换公开权限，用 `bot_protection` 选择 `on`、`sleep_only` 或 `off`。Fork 和快照恢复会保留默认 HTTPS 的公开权限及防爬设置。
+
+已启用的 HTTP(S) 服务中，名称为 `web` 的服务优先，只有一个候选时可直接选用。多个候选缺少 `web` 时返回歧义错误，各服务自己的地址仍可单独使用。机器和服务详情中的地址表示入口已分配，实际可访问状态来自连接观察。
+
+同一台机器可发布多个命名服务。例如机器 `demo` 上的 `api` 和 `web` 分别使用 `api.demo.<apps_domain>`、`web.demo.<apps_domain>`。改目标端口后地址保留。将这些名称解析到网关，并为它们配置匹配的 TLS 证书，或使用网关已配置的签发服务。只覆盖 `*.<apps_domain>` 的 TLS 证书不覆盖两级名称。
 
 ### 复现验收
 

@@ -79,6 +79,12 @@ func (c Config) validateIngress() error {
 	default:
 		return errors.New("invalid custom domain mode")
 	}
+	if named := c.Gateway.NamedServiceTLS; named.Mode != "" {
+		if named.Mode != "local_ca" || c.Gateway.AppsDomain == "" || c.API.TLSCert == "" ||
+			!filepath.IsAbs(named.CertFile) || !filepath.IsAbs(named.KeyFile) || !filepath.IsAbs(named.RootFile) {
+			return errors.New("named service TLS requires the applications domain, platform TLS, and an absolute local CA chain")
+		}
+	}
 	b := c.Gateway.Bot
 	if b.SiteKey != "" || b.SecretFile != "" || b.Hostname != "" {
 		if !DNSHostname(b.Hostname) || b.SiteKey == "" || !filepath.IsAbs(b.SecretFile) || c.Gateway.AppsDomain == "" || c.API.TLSCert == "" ||

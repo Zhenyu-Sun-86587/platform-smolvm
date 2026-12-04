@@ -354,16 +354,33 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 	}
 	var warm TransitionRequest
 	var placedNetwork *rt.LaunchNetwork
+	var warmNetworkSelection *rt.LaunchNetwork
+	canClaimWarm := r.Kind == "create" && r.ClaimWarm != nil
+	if canClaimWarm {
+		canClaimWarm, err = permitsWarmNetworkClaim(r.Request)
+		if err != nil {
+			return Operation{}, false, err
+		}
+		if canClaimWarm {
+			var plan struct {
+				Network *rt.LaunchNetwork `json:"network"`
+			}
+			if err := json.Unmarshal(op.Request, &plan); err != nil {
+				return Operation{}, false, err
+			}
+			warmNetworkSelection = plan.Network
+		}
+	}
 	tryWarm := func(selected placementSelection, hostBoot string) (bool, error) {
-		if r.ClaimWarm == nil || r.Kind != "create" || hostBoot == "" && selected.Owner() != LocalWorkerID {
+		if !canClaimWarm || hostBoot == "" && selected.Owner() != LocalWorkerID {
 			return false, nil
 		}
 		// Claim a ready slot matching the original request even at full capacity.
 		// Only try the negotiated profile if that slot is unavailable.
 		candidate := op
-		network, eligible, err := selected.warmNetwork(op.Request, r.UseRuntimeDefaultNetwork)
-		if err != nil || !eligible {
-			return false, err
+		network, eligible := selected.warmNetwork(warmNetworkSelection, r.UseRuntimeDefaultNetwork)
+		if !eligible {
+			return false, nil
 		}
 		if network != nil {
 			candidate.Request, err = resolvedCreateRequest(candidate.Request, "", false, network)
@@ -519,10 +536,12 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 		if err = SeedLifecycle(ctx, tx, op.MachineID, op.SourceMachineID, r.Request, op.ID); err != nil {
 			return Operation{}, false, err
 		}
-		if r.Kind == "create" {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO machine_ingress
-				(machine_id,revision,https_mode,https_port,https_protocol,ssh_enabled,ssh_revision,bot_protection,https_public)
-				VALUES (?,1,'auto',0,'',1,1,'off',1)`, op.MachineID); err != nil {
+		if err = seedDefaultHTTPS(ctx, tx, op.MachineID, op.SourceMachineID, r.Kind, r.MachineSpec); err != nil {
+			return Operation{}, false, err
+		}
+		if r.Kind == "restore" && len(r.MachineSpec) != 0 {
+			if _, err := tx.ExecContext(ctx, `UPDATE machines SET spec_json=json_set(spec_json,'$.environment',json_extract(?,'$.environment'))
+				WHERE id=? AND json_type(?,'$.environment')='object'`, string(r.MachineSpec), op.MachineID, string(r.MachineSpec)); err != nil {
 				return Operation{}, false, err
 			}
 		}
@@ -606,6 +625,9 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 			return Operation{}, false, err
 		}
 		for i, child := range op.Children {
+			if err := seedDefaultHTTPS(ctx, tx, child.MachineID, prior.ID, op.Kind, nil); err != nil {
+				return Operation{}, false, err
+			}
 			if err := SeedMachineSpec(ctx, tx, child.MachineID, prior.ID, r.ForkChildren[i], op.Kind, op.Request, nil, now, r.PrincipalID, r.CredentialID); err != nil {
 				return Operation{}, false, err
 			}

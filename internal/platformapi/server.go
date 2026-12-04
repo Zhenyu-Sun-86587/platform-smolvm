@@ -700,6 +700,9 @@ func (s *Server) machineRoutes() {
 				req.DesiredPower = "running"
 			}
 		} else {
+			if v.Isolated != nil && *v.Isolated {
+				return fmt.Errorf("%w: isolation requires a managed System template", registry.ErrInvalid)
+			}
 			if v.MemoryForkProfile != "" {
 				return fmt.Errorf("%w: memory_fork_profile requires a System template", registry.ErrInvalid)
 			}
@@ -780,6 +783,7 @@ func (s *Server) machineRoutes() {
 					ExpectedGeneration int64             `json:"expected_generation"`
 					RequireIndependent bool              `json:"require_independent,omitempty"`
 					MemoryForkBackend  string            `json:"memory_fork_backend,omitempty"`
+					Isolated           *bool             `json:"isolated,omitempty"`
 				}
 				if err := decode(r, &v); err != nil {
 					return err

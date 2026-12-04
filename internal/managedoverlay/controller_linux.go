@@ -182,7 +182,7 @@ func (d *domain) lookup(ctx context.Context, member Member, candidate registry.O
 		attachment.Lease.State != "attached" || attachment.Lease.Gate != "open" || attachment.Lease.Revision < 1 ||
 		attachment.NetworkID != d.NetworkID || a.RouteDomain != d.ID || a.Mode != rt.NativeNetwork ||
 		!a.Address.Is4() || !d.CIDR.Contains(a.Address) || a.Address != a.GuestAddress || attachment.DNSName == "" ||
-		candidate.PolicyRevision != attachment.PolicyRevision {
+		candidate.PolicyRevision != attachment.PolicyRevision || candidate.Isolated != attachment.Isolated {
 		return routeEvidence{}, false
 	}
 	var labels []string
@@ -196,7 +196,7 @@ func (d *domain) lookup(ctx context.Context, member Member, candidate registry.O
 	return routeEvidence{candidate: candidate, attachment: attachment, route: wc.OverlayRoute{
 		Execution: execution, MachineID: candidate.MachineID, WorkerID: candidate.WorkerID, OwnerEpoch: candidate.OwnerEpoch,
 		AttachmentID: a.ID, AttachmentRevision: attachment.Lease.Revision, PolicyRevision: attachment.PolicyRevision,
-		Networks: labels, PrivateAddress: a.Address, DNSName: attachment.DNSName,
+		Networks: labels, Isolated: candidate.Isolated, PrivateAddress: a.Address, DNSName: attachment.DNSName, MachineDNSName: attachment.MachineDNSName,
 	}}, true
 }
 
@@ -414,8 +414,12 @@ func (c *Controller) submitPublication(ctx context.Context, d *domain, plan publ
 		if observation.err != nil {
 			return
 		}
-		receipt, err := observation.member.Endpoint.ApplyOverlaySnapshot(ctx, snapshot)
-		if err == nil && !snapshot.Matches(receipt) {
+		candidate := snapshot
+		if !observation.status.IsolatedMembership || !observation.status.MachineDNSNames {
+			candidate.Routes = overlayRoutesForWorker(routes, observation.status)
+		}
+		receipt, err := observation.member.Endpoint.ApplyOverlaySnapshot(ctx, candidate)
+		if err == nil && !candidate.Matches(receipt) {
 			err = rt.ErrUncertain
 		}
 		observation.err = err
@@ -432,6 +436,20 @@ func (c *Controller) submitPublication(ctx context.Context, d *domain, plan publ
 		failures = errors.Join(failures, rt.ErrUnavailable)
 	}
 	return failures
+}
+
+func overlayRoutesForWorker(routes []wc.OverlayRoute, status wc.OverlayStatus) []wc.OverlayRoute {
+	result := make([]wc.OverlayRoute, 0, len(routes))
+	for _, route := range routes {
+		if route.Isolated && !status.IsolatedMembership {
+			continue
+		}
+		if !status.MachineDNSNames {
+			route.MachineDNSName = ""
+		}
+		result = append(result, route)
+	}
+	return result
 }
 
 func (d *domain) probe(ctx context.Context, count int, probe func(int)) {

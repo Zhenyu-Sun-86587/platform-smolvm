@@ -419,6 +419,12 @@ func (e *engine) console() error {
 				return err
 			}
 		}
+		if _, err = e.helper("ensure-named-service-tls", "--config", o.Etc+"/platform.yaml", "--tls-dir", o.Etc+"/tls"); err != nil {
+			return err
+		}
+		if err = e.tlsPermissions(); err != nil {
+			return err
+		}
 		return e.startConsole()
 	}
 	cert, key := o.Cert, o.Key

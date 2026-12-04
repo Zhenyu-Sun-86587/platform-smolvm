@@ -573,6 +573,7 @@ export interface MachineNetwork extends Required<NetworkSelection> {
     private_ipv4?: string;
     guest_ipv4?: string;
     dns_name?: string;
+    machine_dns_name?: string;
 }
 export interface NetworkDefaults {
     default_network_mode?: NetworkMode;

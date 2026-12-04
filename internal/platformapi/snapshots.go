@@ -23,6 +23,7 @@ import (
 )
 
 type copyRequest struct {
+	Spec                  json.RawMessage        `json:"spec,omitempty"`
 	Labels                map[string]string      `json:"labels,omitempty"`
 	CaptureMode           snapshots.CaptureMode  `json:"capture_mode,omitempty"`
 	RequireCaptureMode    snapshots.CaptureMode  `json:"require_capture_mode,omitempty"`
@@ -43,6 +44,7 @@ type copyRequest struct {
 	OldStatePolicy        string                 `json:"old_state_policy,omitempty"`
 	VolumeRestorePolicy   rt.VolumeRestorePolicy `json:"volume_restore_policy,omitempty"`
 	NetworkMode           string                 `json:"network_mode,omitempty"`
+	Isolated              *bool                  `json:"isolated,omitempty"`
 }
 
 // A historical snapshot can continue using its pinned reader and immutable
@@ -114,6 +116,9 @@ func (s *Server) snapshotRoutes() {
 			}
 			req := registry.AcceptRequest{Kind: kind, MachineID: mid, Heavy: true, ExpectedGeneration: v.ExpectedGeneration}
 			if kind != "snapshot" && v.CaptureMode != "" {
+				return registry.ErrInvalid
+			}
+			if kind != "restore" && (v.Isolated != nil || len(v.Spec) != 0) {
 				return registry.ErrInvalid
 			}
 			if kind != "restore" && kind != "rollback" && (v.VolumeRestorePolicy != "" || v.NetworkMode != "" || v.RequireCaptureMode != "") {
@@ -448,6 +453,10 @@ func (s *Server) capture(ctx context.Context, j *lifecycle.Job, b registry.Bindi
 	if err != nil {
 		return "", err
 	}
+	defaultHTTPS, err := s.DB.DefaultHTTPSPolicy(ctx, m.ID)
+	if err != nil {
+		return "", err
+	}
 	pr, pw := io.Pipe()
 	go func() {
 		var err error
@@ -462,7 +471,7 @@ func (s *Server) capture(ctx context.Context, j *lifecycle.Job, b registry.Bindi
 		}
 		pw.CloseWithError(err)
 	}()
-	manifest := snapshots.Manifest{TemplateID: m.TemplateID, TemplateDigest: tpl.ImageDigest, SourceMachineID: m.ID, SourceGeneration: b.Generation, OperationID: j.Op.ID, Purpose: purpose, TaskContent: content, GuestStatus: guest, CaptureReceipt: evidence, Dependencies: []string{}, Environment: capturedEnvironment, Product: product}
+	manifest := snapshots.Manifest{TemplateID: m.TemplateID, TemplateDigest: tpl.ImageDigest, SourceMachineID: m.ID, SourceGeneration: b.Generation, OperationID: j.Op.ID, Purpose: purpose, TaskContent: content, GuestStatus: guest, CaptureReceipt: evidence, Dependencies: []string{}, Environment: capturedEnvironment, Product: product, DefaultHTTPS: &defaultHTTPS}
 	artifact, err := snapshots.Capture(dir, pr, 1<<40, manifest, s.Snapshots.KeyID, s.Snapshots.Key)
 	pr.CloseWithError(err)
 	if err != nil {
@@ -534,6 +543,13 @@ func (s *Server) restore(ctx context.Context, j *lifecycle.Job, old *registry.Bi
 	m, err := s.DB.GetMachine(ctx, j.Op.MachineID)
 	if err != nil {
 		return err
+	}
+	targetEnvironment := manifest.Environment
+	if j.Op.Kind == "restore" && len(v.Spec) != 0 {
+		targetEnvironment, err = environment.FromSpec(m.Spec)
+		if err != nil {
+			return err
+		}
 	}
 	tpl, err := s.DB.GetTemplate(ctx, m.TemplateID)
 	if err != nil {
@@ -692,8 +708,8 @@ func (s *Server) restore(ctx context.Context, j *lifecycle.Job, old *registry.Bi
 				return err
 			}
 		}
-		if manifest.Environment != nil {
-			if err := environment.RestoreConfiguration(ctx, tx, m.ID, *manifest.Environment); err != nil {
+		if targetEnvironment != nil {
+			if err := environment.RestoreConfiguration(ctx, tx, m.ID, *targetEnvironment); err != nil {
 				return err
 			}
 		}

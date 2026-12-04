@@ -37,7 +37,7 @@ func workerServiceBackend(ctx context.Context, worker workerclient.BindingContro
 
 func (s *Server) editWorkerService(ctx context.Context, j *lifecycle.Job, worker workerclient.BindingControl) error {
 	if j.Op.Kind == "service_create" {
-		svc, err := s.requestedService(j)
+		svc, err := s.requestedService(ctx, j)
 		if err != nil {
 			return err
 		}

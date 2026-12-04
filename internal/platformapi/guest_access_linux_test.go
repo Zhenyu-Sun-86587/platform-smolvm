@@ -127,6 +127,18 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 			t.Fatalf("Guest access for %s = %s, want enabled=%v (%v)", machine, body, enabled, err)
 		}
 	}
+	isolated := create("isolated", `,"isolated":true`)
+	collaborator := create("private-member", `,"spec":{"version":1,"networks":["private-group"]}`)
+	for _, candidate := range []registry.Operation{isolated, collaborator} {
+		if candidate.State == registry.Succeeded || candidate.RuntimeName == "dfwchild-stock" {
+			t.Fatalf("unpublished network policy claimed the shared warm slot: %+v", candidate)
+		}
+		status(candidate.MachineID, false)
+		policy, err := db.MachineNetworkPolicy(ctx, candidate.MachineID)
+		if err != nil || policy.Status != "pending" || policy.Isolated != (candidate.MachineID == isolated.MachineID) {
+			t.Fatalf("pending network policy: %+v %v", policy, err)
+		}
+	}
 	ready := create("source", "")
 	if ready.State != registry.Succeeded || ready.RuntimeName != "dfwchild-stock" {
 		t.Fatalf("did not use the ready warm guest: %+v", ready)
@@ -141,9 +153,8 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 	status(ready.MachineID, true)
 	optedOut := create("opted-out", `,"guest_access":false`)
 	status(optedOut.MachineID, false)
-	isolated := create("isolated", `,"spec":{"version":1,"networks":["private-group"]}`)
-	status(isolated.MachineID, false)
 	call(s, "POST", "/v1/machines/"+isolated.MachineID+"/guest-access", `{"enabled":true}`, admin, "isolated-enable", 400)
+	call(s, "POST", "/v1/machines/"+collaborator.MachineID+"/guest-access", `{"enabled":true}`, admin, "private-enable", 400)
 
 	current := func(op registry.Operation) registry.Binding {
 		t.Helper()
@@ -188,6 +199,10 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 		}
 		return out.Token
 	}
+	isolatedRelay := relay(current(isolated))
+	call(isolatedRelay, "GET", "/v1/guest/identity", "", "", "", 403)
+	credential(isolatedRelay, auth.GuestRead, isolated.MachineID, 403)
+	credential(isolatedRelay, auth.GuestLocalBridge, isolated.MachineID, 403)
 	credential(source, auth.GuestAgentSession, ready.MachineID, 403)
 	credential(source, auth.GuestAgentSession, optedOut.MachineID, 403)
 	secret := credential(source, auth.GuestCreate, "", 200)

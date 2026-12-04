@@ -48,6 +48,7 @@ type Manifest struct {
 	CapturedAt       time.Time                    `json:"captured_at"`
 	Environment      *environment.Configuration   `json:"environment,omitempty"`
 	Product          *registry.MachineSpecCapture `json:"product_spec_capture,omitempty"`
+	DefaultHTTPS     *registry.DefaultHTTPSPolicy `json:"default_https_policy,omitempty"`
 }
 type Signature struct {
 	Version   int    `json:"version"`

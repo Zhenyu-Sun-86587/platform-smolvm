@@ -205,6 +205,43 @@ func TestDefaultHTTPSNewMachineAdmitsVisitorsOnlyOnItsWebOrigin(t *testing.T) {
 	request(httptest.NewRequest(http.MethodPost, url+"/.sandbox/session", nil), http.StatusForbidden)
 	request(httptest.NewRequest(http.MethodGet, "https://"+machineWebHost(legacy, s.Config.Gateway.AppsDomain)+"/", nil), http.StatusUnauthorized)
 
+	s.ingress.botVerifier = &botVerifier{"site", "secret", func(_ context.Context, h, token string) bool {
+		return h == browser.Host && token == "verified"
+	}}
+	setBot := func(mode string) {
+		exec("UPDATE machine_ingress SET bot_protection=?,revision=revision+1 WHERE machine_id=?", mode, op.MachineID)
+	}
+	setBot("on")
+	request(httptest.NewRequest(http.MethodGet, url+"/", nil), http.StatusServiceUnavailable)
+	setBot("sleep_only")
+	request(httptest.NewRequest(http.MethodGet, url+"/", nil), http.StatusOK)
+	exec("UPDATE runtime_bindings SET observed_state='paused',power_state='standby' WHERE id=?", op.BindingID)
+	runtime.observation.State = rt.StatePaused
+	observations := 0
+	runtime.observe = func() { observations++ }
+	request(httptest.NewRequest(http.MethodGet, url+"/", nil), http.StatusServiceUnavailable)
+	if observations != 0 {
+		t.Fatal("unverified request reached the runtime")
+	}
+	form := httptest.NewRequest(http.MethodPost, url+botPath, strings.NewReader("cf-turnstile-response=verified"))
+	form.Header.Set("Origin", url)
+	form.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	cookie := request(form, http.StatusSeeOther).Result().Cookies()[0]
+	verified := httptest.NewRequest(http.MethodGet, url+"/", nil)
+	verified.AddCookie(cookie)
+	runtime.observe = func() {
+		observations++
+		exec("UPDATE runtime_bindings SET observed_state='running',power_state='running' WHERE id=?", op.BindingID)
+		runtime.observation.State = rt.StateRunning
+		runtime.observe = nil
+	}
+	request(verified, http.StatusOK)
+	if observations == 0 {
+		t.Fatal("verified request did not reach runtime access")
+	}
+	setBot("off")
+	request(httptest.NewRequest(http.MethodGet, url+"/", nil), http.StatusOK)
+
 	// Revoke after access observes a paused Guest. The gateway must recheck the
 	// ingress revision before queuing the wake or attempting the upstream.
 	exec("UPDATE runtime_bindings SET observed_state='paused',power_state='standby' WHERE id=?", op.BindingID)
@@ -318,9 +355,23 @@ func TestIngressBotCookieScopeAndMissingVerifier(t *testing.T) {
 	if !s.botChallenge(rec, req, mid, v) || rec.Code != http.StatusServiceUnavailable {
 		t.Fatal(rec.Code)
 	}
-	form := httptest.NewRequest(http.MethodPost, "https://"+host+botPath, strings.NewReader("cf-turnstile-response=verification&next=%2Fexample"))
-	form.Header.Set("Origin", "https://"+host)
-	form.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if policy := rec.Header().Get("Referrer-Policy"); policy != "same-origin" {
+		t.Fatalf("a browser cannot send its same-origin form Origin with this referrer policy: %q", policy)
+	}
+	origin := "https://" + host + ":8443"
+	newForm := func(submittedOrigin string) *http.Request {
+		form := httptest.NewRequest(http.MethodPost, origin+botPath, strings.NewReader("cf-turnstile-response=verification&next=%2Fexample"))
+		form.Header.Set("Origin", submittedOrigin)
+		form.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		return form
+	}
+	for _, invalid := range []string{"null", "https://" + host, "https://other.example.test:8443"} {
+		refused := httptest.NewRecorder()
+		if !s.botChallenge(refused, newForm(invalid), mid, v) || refused.Code != http.StatusForbidden {
+			t.Fatalf("accepted Origin %q with status %d", invalid, refused.Code)
+		}
+	}
+	form := newForm(origin)
 	rec = httptest.NewRecorder()
 	if !s.botChallenge(rec, form, mid, v) || rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/example" {
 		t.Fatal(rec.Code)
