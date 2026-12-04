@@ -341,6 +341,16 @@ def exercise_device_browser(platform, ca, stack):
     alpha, beta = (Device(platform, ca, label, ordinary_user=True) for label in ("alpha", "beta"))
     stack.callback(revoke, alpha)
     stack.callback(revoke, beta)
+    if platform.args.browser_sandbox:
+        helper_dir = platform.root / "chrome-sandbox"
+        helper_dir.mkdir(mode=0o750)
+        os.chown(helper_dir, 0, alpha.process_identity["group"])
+        helper = helper_dir / "chrome-sandbox"
+        shutil.copyfile(platform.args.browser_sandbox, helper)
+        os.chown(helper, 0, 0)
+        helper.chmod(0o4755)
+        stack.callback(helper.unlink, missing_ok=True)
+        alpha.env["CHROME_DEVEL_SANDBOX"] = str(helper)
     alpha.start(stack, browser=platform.args.browser_executable, seed_shares=False)
     beta.start(stack, seed_shares=False)
     def ready():
@@ -362,6 +372,9 @@ try {
   const page = await browser.contexts()[0].newPage();
   await page.goto("data:text/html,<title>Authorized device Chrome</title><h1>Browser relay</h1>");
   assert.equal(await page.title(), "Authorized device Chrome");
+  await page.goto("chrome://sandbox");
+  assert.match(await page.locator("body").innerText(), /Seccomp-BPF sandbox\s+Yes/i);
+
 } finally {
   await browser.close();
 }
@@ -506,6 +519,8 @@ def main():
         parser.add_argument("--" + tool, type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument("--browser-executable", type=lambda path: Path(path).resolve(strict=True),
                         help="Offline Chrome/Chromium executable for the authorized local device")
+    parser.add_argument("--browser-sandbox", type=lambda path: Path(path).resolve(strict=True),
+                        help="Matching Chromium SUID sandbox helper for the isolated device-browser fixture")
     parser.add_argument("--work-dir", type=Path,
                         help="Defaults to /var/tmp on ext4 for lifecycle checks, /dev/shm for device checks")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)

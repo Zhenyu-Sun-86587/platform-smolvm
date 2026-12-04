@@ -138,20 +138,12 @@ func readChromeCDP(profile string) (string, error) {
 	return (&url.URL{Scheme: "ws", Host: net.JoinHostPort("127.0.0.1", parts[0]), Path: parts[1]}).String(), nil
 }
 
-type chromeStderr struct{ tail []byte }
+type chromeStderr struct{ first []byte }
 
 func (out *chromeStderr) Write(data []byte) (int, error) {
 	const limit = 2048
-	n := len(data)
-	if n >= limit {
-		out.tail = append(out.tail[:0], data[n-limit:]...)
-		return n, nil
-	}
-	if excess := len(out.tail) + n - limit; excess > 0 {
-		out.tail = out.tail[:copy(out.tail, out.tail[excess:])]
-	}
-	out.tail = append(out.tail, data...)
-	return n, nil
+	out.first = append(out.first, data[:min(len(data), limit-len(out.first))]...)
+	return len(data), nil
 }
 
 func (c *client) serveDeviceBrowser(ctx context.Context, api *client, delivery bridgeDelivery) error {
@@ -221,7 +213,7 @@ func (c *client) serveDeviceBrowser(ctx context.Context, api *client, delivery b
 		select {
 		case err := <-exited:
 			exited <- err
-			detail := strings.TrimSpace(string(diagnostics.tail))
+			detail := strings.TrimSpace(string(diagnostics.first))
 			if detail != "" {
 				return fmt.Errorf("dedicated Chrome exited before opening DevTools: %v. %s", err, detail)
 			}
