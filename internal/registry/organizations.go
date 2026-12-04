@@ -99,9 +99,57 @@ func MachineOwnershipTx(ctx context.Context, tx *sql.Tx, id string) (MachineOwne
 }
 
 func (s *Store) MachineVisible(ctx context.Context, id, organizationID, principalID string) (bool, error) {
-	o, err := s.MachineOwnership(ctx, id)
-	if errors.Is(err, ErrNotFound) {
-		return false, nil
+	var visible bool
+	err := s.reader.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM machine_ownership o WHERE o.machine_id=? AND o.organization_id=?
+		AND (o.visibility='shared' OR o.owner_principal_id=?)
+		AND (?='' OR EXISTS(SELECT 1 FROM organization_members om JOIN principals p ON p.id=om.principal_id
+			WHERE om.organization_id=o.organization_id AND om.principal_id=? AND p.disabled=0)))`,
+		id, organizationID, principalID, principalID, principalID).Scan(&visible)
+	return visible, err
+}
+
+// Internal operations without a request principal context can take the
+// principal's first membership when they allocate a new machine.
+func prepareMachineOwnership(ctx context.Context, tx *sql.Tx, r *AcceptRequest) error {
+	if r.OrganizationID == "" && r.CheckOrganizationMachine == nil {
+		err := tx.QueryRowContext(ctx, `SELECT organization_id FROM organization_members
+			WHERE principal_id=? ORDER BY created_at,organization_id LIMIT 1`, r.PrincipalID).Scan(&r.OrganizationID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 	}
-	return o.VisibleTo(organizationID, principalID), err
+	if r.OrganizationID == "" {
+		if r.CheckOrganizationMachine != nil || r.Visibility != "" || r.OwnerPrincipalID != "" {
+			return ErrNotFound
+		}
+		return nil
+	}
+	if r.OwnerPrincipalID == "" {
+		r.OwnerPrincipalID = r.PrincipalID
+	}
+	if r.Visibility == "" {
+		r.Visibility = MachinePrivate
+	}
+	if r.Visibility != MachinePrivate && r.Visibility != MachineShared {
+		return ErrInvalid
+	}
+	if r.Visibility == MachineShared && r.MachineID != "" {
+		source, err := MachineOwnershipTx(ctx, tx, r.MachineID)
+		if err != nil {
+			return err
+		}
+		if source.OrganizationID != r.OrganizationID || source.Visibility != MachineShared {
+			return fmt.Errorf("%w: a shared Fork requires a shared source", ErrConflict)
+		}
+	}
+	return nil
+}
+
+func insertMachineOwnership(ctx context.Context, tx *sql.Tx, id string, r AcceptRequest) error {
+	if r.OrganizationID == "" {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO machine_ownership(machine_id,organization_id,owner_principal_id,visibility)
+		VALUES(?,?,?,?)`, id, r.OrganizationID, r.OwnerPrincipalID, r.Visibility)
+	return err
 }

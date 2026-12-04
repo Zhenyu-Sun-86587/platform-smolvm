@@ -54,3 +54,9 @@ CREATE TABLE machine_ownership (
     visibility TEXT NOT NULL CHECK (visibility IN ('private', 'shared'))
 );
 CREATE INDEX machine_ownership_org ON machine_ownership(organization_id, visibility, owner_principal_id);
+
+CREATE TABLE organization_keys (
+    credential_id TEXT PRIMARY KEY REFERENCES credentials(id) ON DELETE CASCADE,
+    organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE
+);
+CREATE INDEX organization_keys_org ON organization_keys(organization_id, credential_id);

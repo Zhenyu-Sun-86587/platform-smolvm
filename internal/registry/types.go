@@ -263,36 +263,39 @@ type Lock struct {
 }
 
 type AcceptRequest struct {
-	OrganizationID        string
-	OwnerPrincipalID      string
-	Visibility            string
-	MemoryForkBackend     string
-	PrincipalID           string
-	CredentialID          string
-	PrincipalScope        json.RawMessage
-	Epoch                 string
-	Key                   string
-	Scope                 string
-	Kind                  string
-	MachineID             string
-	Name                  string
-	TemplateID            string
-	ExpectedRevision      int64
-	ExpectedGeneration    int64
-	ExpectedPowerState    PowerState
-	Request               json.RawMessage
-	ResolveCreateDefaults func(context.Context, *sql.Tx) (spec, idle json.RawMessage, err error)
-	IdlePolicy            json.RawMessage
-	DefaultIdlePolicy     json.RawMessage // resolved for a new machine, outside the caller fingerprint
-	DesiredPower          string
-	KeepRunning           bool
-	Heavy                 bool
-	AllocateBinding       bool
-	WorkerID              string
-	RuntimeInstanceID     string
-	ForkChildren          []string
-	Locks                 []Lock
-	MachineSpec           json.RawMessage
+	OrganizationID   string
+	OwnerPrincipalID string
+	Visibility       string
+	OrganizationKey  bool
+	// CheckOrganizationMachine runs against the same transaction as acceptance.
+	CheckOrganizationMachine func(context.Context, *sql.Tx, string) error
+	MemoryForkBackend        string
+	PrincipalID              string
+	CredentialID             string
+	PrincipalScope           json.RawMessage
+	Epoch                    string
+	Key                      string
+	Scope                    string
+	Kind                     string
+	MachineID                string
+	Name                     string
+	TemplateID               string
+	ExpectedRevision         int64
+	ExpectedGeneration       int64
+	ExpectedPowerState       PowerState
+	Request                  json.RawMessage
+	ResolveCreateDefaults    func(context.Context, *sql.Tx) (spec, idle json.RawMessage, err error)
+	IdlePolicy               json.RawMessage
+	DefaultIdlePolicy        json.RawMessage // resolved for a new machine, outside the caller fingerprint
+	DesiredPower             string
+	KeepRunning              bool
+	Heavy                    bool
+	AllocateBinding          bool
+	WorkerID                 string
+	RuntimeInstanceID        string
+	ForkChildren             []string
+	Locks                    []Lock
+	MachineSpec              json.RawMessage
 	// AdmitRuntime checks local dispatch support without doing I/O in the transaction.
 	AdmitRuntime func(rt.BundleRoute, string) error
 	// AdmitNative checks the binding's persisted capability and execution evidence.

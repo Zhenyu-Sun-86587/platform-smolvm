@@ -21,6 +21,7 @@ type fullStateAction struct {
 }
 
 type forkBatchRequest struct {
+	Visibility           string          `json:"visibility,omitempty"`
 	ManagedAgentSessions bool            `json:"managed_agent_sessions,omitempty"`
 	ManagedAutomations   *bool           `json:"managed_automations,omitempty"`
 	MemoryForkBackend    string          `json:"memory_fork_backend,omitempty"`
@@ -93,7 +94,7 @@ func (s *Server) fullStateRoutes() {
 			children = append(children, child.Name)
 		}
 		return s.accept(w, r, p, v, registry.AcceptRequest{
-			MemoryForkBackend: v.MemoryForkBackend, Kind: rt.ForkBatch, MachineID: id, ExpectedGeneration: v.ExpectedGeneration, Heavy: true, ForkChildren: children,
+			MemoryForkBackend: v.MemoryForkBackend, Kind: rt.ForkBatch, MachineID: id, ExpectedGeneration: v.ExpectedGeneration, Heavy: true, ForkChildren: children, Visibility: v.Visibility,
 		})
 	})
 }

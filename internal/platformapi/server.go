@@ -121,6 +121,9 @@ func (s *Server) routeMachineToken(path string, h handler) {
 func (s *Server) registerRoute(path string, h handler, machineTokenAllowed bool) {
 	s.mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 		p, secret, err := s.authenticate(r)
+		if err == nil && p.OrganizationKey && !organizationKeyRoute(r) {
+			err = auth.ErrForbidden
+		}
 		if err == nil && p.Scope.Access == auth.AccessMachine && !machineTokenAllowed {
 			err = auth.ErrForbidden
 		}
@@ -343,7 +346,16 @@ func (s *Server) accept(w http.ResponseWriter, r *http.Request, p auth.Principal
 	if req.OrganizationID == "" {
 		req.OrganizationID = p.OrganizationID
 	}
+	req.OrganizationKey = p.OrganizationKey
 	req.CredentialID = p.CredentialID
+	if p.MachineAccess != nil {
+		if p.OrganizationID == "" {
+			return auth.ErrForbidden
+		}
+		req.CheckOrganizationMachine = func(ctx context.Context, tx *sql.Tx, machineID string) error {
+			return memberCanSeeOrgMachine(ctx, tx, p, machineID)
+		}
+	}
 	req.Epoch = env.Epoch
 	req.Key = env.Key
 	req.Scope = env.Scope
@@ -449,6 +461,8 @@ func list[T any](w http.ResponseWriter, r *http.Request, items []T, id func(T) s
 }
 func (s *Server) routes() {
 	s.organizationRoutes()
+	s.organizationKeyRoutes()
+	s.machineSharingRoutes()
 	s.deviceAuthorizationRoutes()
 	s.personalAccountRoutes()
 	s.guestSelfDeleteReceiptRoutes()
@@ -516,7 +530,7 @@ func (s *Server) routes() {
 		if err != nil {
 			return err
 		}
-		if p.Scope.Access == auth.AccessMachine {
+		if p.Scope.Access == auth.AccessMachine || p.OrganizationKey {
 			return write(w, http.StatusOK, map[string]any{"control_epoch": c.ControlEpoch, "principal": p})
 		}
 		defaults, err := s.settings(r.Context())
@@ -683,6 +697,12 @@ func (s *Server) machineRoutes() {
 					return err
 				}
 				v.projectManagedSSHPrincipal(p)
+				if p.OrganizationID != "" {
+					v.MachineOwnership, err = s.DB.MachineOwnership(r.Context(), m.ID)
+					if err != nil {
+						return err
+					}
+				}
 				v.Labels, v.DeleteAt = metadata[m.ID].Labels, metadata[m.ID].DeleteAt
 				visible = append(visible, v)
 			}
@@ -732,7 +752,15 @@ func (s *Server) machineRoutes() {
 		if v.Resources.Memory == 0 {
 			v.Resources.Memory = 512
 		}
-		req := registry.AcceptRequest{Kind: "create", Name: v.Name, TemplateID: v.TemplateID, Heavy: true, RuntimeInstanceID: v.RuntimeInstanceID}
+		req := registry.AcceptRequest{Kind: "create", Name: v.Name, TemplateID: v.TemplateID, Heavy: true, RuntimeInstanceID: v.RuntimeInstanceID,
+			OwnerPrincipalID: input.OwnerPrincipalID, Visibility: input.Visibility}
+		assigned := input.OwnerPrincipalID != "" && input.OwnerPrincipalID != p.ID
+		if assigned && p.AuthorizeOrganizationAdmin() != nil {
+			return auth.ErrForbidden
+		}
+		if (assigned || req.Visibility == registry.MachineShared) && product != nil && (len(product.Connections) != 0 || len(product.Agents) != 0) {
+			return fmt.Errorf("%w: personal connections and Agent accounts require a private machine you own", registry.ErrInvalid)
+		}
 		requestedRuntime := v.RuntimeInstanceID
 		var volumeRoute rt.VolumeRoute
 		if len(v.VolumeAttachments) != 0 {
@@ -839,7 +867,7 @@ func (s *Server) machineRoutes() {
 				return s.bindMachineSpecAccounts(ctx, tx, p, op.MachineID, product)
 			}
 		}
-		if input.GuestAccess == nil || *input.GuestAccess {
+		if (input.GuestAccess == nil || *input.GuestAccess) && !assigned {
 			previous := req.OnAccepted
 			req.OnAccepted = func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
 				if previous != nil {
@@ -851,7 +879,7 @@ func (s *Server) machineRoutes() {
 			}
 		}
 		if raw != nil || input.GuestAccess != nil {
-			return s.accept(w, r, p, machineSpecCreateRequest{Create: v, ProductSpec: raw, GuestAccess: input.GuestAccess}, req)
+			return s.accept(w, r, p, machineSpecCreateRequest{Create: v, ProductSpec: raw, GuestAccess: input.GuestAccess, OwnerPrincipalID: input.OwnerPrincipalID, Visibility: input.Visibility}, req)
 		}
 		return s.accept(w, r, p, v, req)
 	})
@@ -883,6 +911,7 @@ func (s *Server) machineRoutes() {
 					MemoryForkBackend  string                   `json:"memory_fork_backend,omitempty"`
 					Isolated           *bool                    `json:"isolated,omitempty"`
 					ManagedAutomations *bool                    `json:"managed_automations,omitempty"`
+					Visibility         string                   `json:"visibility,omitempty"`
 				}
 				if err := decode(r, &v); err != nil {
 					return err
@@ -895,7 +924,7 @@ func (s *Server) machineRoutes() {
 						return machineSpecError(err)
 					}
 				}
-				req.Name = v.ChildName
+				req.Name, req.Visibility = v.ChildName, v.Visibility
 				req.ExpectedGeneration = v.ExpectedGeneration
 				if v.RequireIndependent {
 					if v.ExpectedGeneration < 1 || !validChildName(v.ChildName) {
@@ -951,7 +980,7 @@ func (s *Server) machineRoutes() {
 	s.waitRoutes("operations", "op", "terminal", func(r *http.Request, p auth.Principal, until string, after int64) (any, bool, error) {
 		op, err := s.DB.GetOperation(r.Context(), r.PathValue("op"))
 		if err == nil {
-			err = p.Authorize("read", op.MachineID)
+			err = s.authorizeOperation(r.Context(), p, op)
 		}
 		if err != nil || until == "" {
 			return op, true, err
