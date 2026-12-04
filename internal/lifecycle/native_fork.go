@@ -184,6 +184,7 @@ func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
 	if err != nil {
 		return err
 	}
+	// Fork batch admission has one isolation setting for all children.
 	isolated, err := j.IsolatedMachine(ctx, j.Op.Children[0].MachineID)
 	if err != nil {
 		return err
