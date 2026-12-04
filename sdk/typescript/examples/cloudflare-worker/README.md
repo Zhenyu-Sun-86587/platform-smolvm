@@ -20,6 +20,8 @@ curl --fail-with-body -X POST -H "Authorization: Bearer ${SDK_SMOKE_KEY}" http:/
 
 同一个测试密钥需在运行 curl 的 shell 中可用。成功响应应包含 `bytes: 16`、`exitCode: 0`、`stdout: "worker-sdk-smoke"` 及 `deleted: true`。
 
+失败响应会附上当前机器 ID，并分别记录业务和清理阶段。停机完成后，示例核对仍是原来的绑定，再删除并读取平台的删除记录。
+
 示例使用短命令和小 `Blob`，避免占用大量 Worker 内存。请求与平台各有时限，长任务可提交后另行查询，文件应按两边的大小限制分块或流式处理。此入口支持基于 HTTP 的 Exec 提交、等待和输出。宿主机文件路径、Node 本地文件工具、Linux Guest vsock 需要各自的运行环境。浏览器双向终端和桌面隧道未在此 Worker 用例中验收。
 
 [Cloudflare Fetch](https://developers.cloudflare.com/workers/runtime-apis/fetch/) · [Cloudflare Secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
