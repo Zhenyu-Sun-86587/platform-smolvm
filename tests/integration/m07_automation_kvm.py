@@ -20,6 +20,7 @@ import time
 from managed_system_vsock import Platform, digest, request, wait_for, worker
 from m05_agents_guest_kvm import assert_raw_fork
 from m05_rex_guest_kvm import copy_image
+from m07_guest_browser import verify_guest_browser
 
 
 INSTALL = "/opt/sandbox-automation"
@@ -704,7 +705,7 @@ def verify_managed_snapshot(platform, source, ref, credential):
 
 
 def exercise(platform):
-    memory = 512 if platform.args.scenario == "snapshot" else 1024
+    memory = {"snapshot": 512, "guest-browser": 1536}.get(platform.args.scenario, 1024)
     accepted = platform.change("machines", "m07-create", {
         "template_id": "t_system", "name": "M07 fixture", "boot_mode": "system",
         "runtime_instance_id": platform.serve_id, "start": True,
@@ -718,6 +719,8 @@ def exercise(platform):
         wait_for(lambda: platform.app(path).get("task_metadata_status") == "complete")
         _, ref = platform.context(machine)
         platform.guest(ref, ["/usr/bin/mkdir", "-p", WORKSPACE])
+        if platform.args.scenario == "guest-browser":
+            verify_guest_browser(platform, machine, ref)
         if platform.args.scenario == "guest-launch":
             verify_guest_launch(platform, machine, ref)
         if platform.args.scenario == "sdk":
@@ -762,7 +765,7 @@ def main():
     parser.add_argument("--trace-worker", type=Path)
     parser.add_argument("--node", default="node")
     parser.add_argument("--work-dir", default=Path("/var/tmp"), type=Path)
-    parser.add_argument("--scenario", choices=("sdk", "one-shot", "wake", "fork", "raw", "descriptions", "snapshot", "guest-launch"), default="wake")
+    parser.add_argument("--scenario", choices=("sdk", "one-shot", "wake", "fork", "raw", "descriptions", "snapshot", "guest-launch", "guest-browser"), default="wake")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():
@@ -794,7 +797,8 @@ def main():
         print("Fixture root image", digest(image), flush=True)
         if args.scenario == "descriptions":
             os.environ["SANDBOX_AUTOMATION_DESCRIPTION_HARNESS"] = "codex"
-        platform = Platform(args, root, stack, use_installation=True, state_tmpfs=True)
+        platform = Platform(args, root, stack, use_installation=True, state_tmpfs=True,
+                            desktop_profile="computer-use-v1" if args.scenario == "guest-browser" else None)
         try:
             platform.start()
             exercise(platform)

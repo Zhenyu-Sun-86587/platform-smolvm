@@ -1,4 +1,18 @@
 #!/bin/sh
 set -eu
+if [ -r /opt/sandbox-browser/controller.mjs ]; then
+    case "$(id -un)" in
+        root)
+            printf '{}' | /usr/local/libexec/sandbox-desktop display >/dev/null
+            exec runuser -u sandbox -- /usr/local/bin/sandbox-playwright /opt/sandbox-browser/controller.mjs "$@"
+            ;;
+        sandbox)
+            exec /usr/local/bin/sandbox-playwright /opt/sandbox-browser/controller.mjs "$@"
+            ;;
+        *)
+            exec sudo -n /usr/local/bin/sandbox-browser "$@"
+            ;;
+    esac
+fi
 if [ "$#" -eq 0 ]; then set -- file:///usr/share/sandbox-desktop/start.html; fi
 exec /usr/bin/firefox-esr --profile "$HOME/.mozilla/firefox/sandbox" --new-window "$@"

@@ -18,5 +18,13 @@ done <&"${WINDOWS[0]}"
 kill "$watcher"
 wait "$watcher" || true
 echo 'Dock mapped'
+if [[ -r /opt/sandbox-browser/controller.mjs ]]; then
+    /usr/local/bin/sandbox-playwright /opt/sandbox-browser/controller.mjs --serve &
+    browser=$!
+    while [[ ! -S "$XDG_RUNTIME_DIR/browser.sock" ]] && kill -0 "$browser" 2>/dev/null; do
+        sleep 0.05
+    done
+    [[ -S "$XDG_RUNTIME_DIR/browser.sock" ]]
+fi
 echo ready > /run/sandbox-desktop/ready
 wait "$wm"
