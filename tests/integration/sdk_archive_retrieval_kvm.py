@@ -110,13 +110,13 @@ def exercise(platform, template, stack):
                               "--size", "1c0.5g", "--storage-gib", "2", "--overlay-gib", "2", "--no-connect")
         source_id = fixture.record_machine(source_name, created.stdout)
         source = f"machines/{source_id}"
-        fixture.ready(source_id)
+        source_view = fixture.api.get(source)
+        assert source_view["power_state"] == "running" and source_view["boot_mode"] == "oci", source_view
         guest_path = "/workspace/archive-witness.bin"
         endpoint = source + "/files?" + urlencode({"path": guest_path})
         payload = b"\x00\xffstored-before-archive\n" + secrets.token_bytes(24)
-        revision = fixture.api.get(source)["revision"]
         upload(platform, endpoint, payload,
-               {**headers("write-snapshot-source", revision), "Content-Type": "application/octet-stream"})
+               {**headers("write-snapshot-source", source_view["revision"]), "Content-Type": "application/octet-stream"})
 
         alias = "sdk-fixed-archive"
         capture = platform.complete(platform.change(source + "/snapshots", "save-archive-source", {
@@ -170,7 +170,8 @@ def exercise(platform, template, stack):
                                              headers=headers(original_key), statuses=(202,))
         restored = platform.complete(accepted)
         target = fixture.record_machine(target_name, json.dumps(restored))
-        fixture.ready(target)
+        restored_view = fixture.api.get(f"machines/{target}")
+        assert restored_view["power_state"] == "running" and restored_view["boot_mode"] == "oci", restored_view
         restored_path = f"machines/{target}/files?" + urlencode({"path": guest_path})
         check_existing_file(platform, f"machines/{target}", restored_path, Path(guest_path).name, payload)
         print(json.dumps({"case": "archive-retrieval", "runtime": VERSION, "snapshot": snap,
