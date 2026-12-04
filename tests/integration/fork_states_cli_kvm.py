@@ -72,9 +72,10 @@ def report_fork_failure(fixture, platform, power, error):
 
 def fork_from(fixture, platform, power, authorized):
     peer = None
+    case = power + ("-authorized" if authorized else "")
     explicit_isolation = power in ("hibernated", "stopped") and not authorized
     if authorized or explicit_isolation:
-        peer_id = fixture.new("fork-peer")
+        peer_id = fixture.new("peer-" + case)
         fixture.ready(peer_id)
 
         def published_peer():
@@ -128,12 +129,12 @@ def fork_from(fixture, platform, power, authorized):
     if power in ("running", "standby"):
         platform.wait_capability(path, "state.independent_fork")
     if power == "hibernated":
-        denied_name = fixture.machine_name("force-memory-refused")
+        denied_name = fixture.machine_name("refused-" + case)
         denied = fixture.cli("--json", "fork", source, denied_name, "--memory-fork-backend", "kernel_cow", expected=1)
         error_code(denied, "MEMORY_FORK_UNAVAILABLE", status=409)
         require(fixture.find(denied_name) is None, "a refused memory backend created a machine")
 
-    name = fixture.machine_name("child-" + power)
+    name = fixture.machine_name("child-" + case)
     args = ("--isolated",) if explicit_isolation else ()
     try:
         result = fixture.cli("--json", "fork", source, name, *args)
