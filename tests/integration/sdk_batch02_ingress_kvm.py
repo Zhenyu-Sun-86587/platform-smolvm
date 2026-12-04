@@ -414,7 +414,7 @@ def main():
     parser.add_argument("--node", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--chromium", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--case", choices=("https-public", "named-https", "custom-proxy-domains", "https-bot", "raw-standby", "guest-raw", "host-bound-subdomains",
-                                          "private-dns", "isolated-network", "egress-allowlist"), required=True)
+                                          "private-dns", "isolated-network", "egress-allowlist", "organization-credentials"), required=True)
     parser.add_argument("--work-dir", default="/var/tmp", type=Path)
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -459,6 +459,9 @@ def main():
                 sdk_bot_ingress_fixture.exercise(platform, provider)
             elif args.case == "host-bound-subdomains":
                 host_bound_subdomains_kvm.exercise(platform, tls_origins)
+            elif args.case == "organization-credentials":
+                from organization_credentials_kvm import exercise as organization_credentials
+                organization_credentials(platform)
             else:
                 exercise(platform, args.case, args.sandboxctl, vanity, tls_origins)
         except BaseException:
