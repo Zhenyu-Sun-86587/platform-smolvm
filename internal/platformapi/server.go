@@ -159,6 +159,9 @@ func (s *Server) authenticate(r *http.Request) (auth.Principal, string, error) {
 			return auth.Principal{}, "", auth.ErrUnauthenticated
 		}
 		p, err := s.Auth.Authenticate(r.Context(), v)
+		if err == nil {
+			p, err = s.currentOrganization(r, p)
+		}
 		return p, "", err
 	}
 	c, err := r.Cookie(s.sessionCookie().Name)
@@ -166,6 +169,9 @@ func (s *Server) authenticate(r *http.Request) (auth.Principal, string, error) {
 		return auth.Principal{}, "", auth.ErrUnauthenticated
 	}
 	p, err := s.Auth.AuthenticateSession(r.Context(), c.Value)
+	if err == nil {
+		p, err = s.currentOrganization(r, p)
+	}
 	return p, c.Value, err
 }
 
@@ -335,6 +341,9 @@ func envelope(r *http.Request, p auth.Principal, v any) registry.MutationRequest
 func (s *Server) accept(w http.ResponseWriter, r *http.Request, p auth.Principal, v any, req registry.AcceptRequest) error {
 	env := envelope(r, p, v)
 	req.PrincipalID = p.ID
+	if req.OrganizationID == "" {
+		req.OrganizationID = p.OrganizationID
+	}
 	req.CredentialID = p.CredentialID
 	req.Epoch = env.Epoch
 	req.Key = env.Key
@@ -440,6 +449,7 @@ func list[T any](w http.ResponseWriter, r *http.Request, items []T, id func(T) s
 	return write(w, 200, map[string]any{"items": items[pos:end], "next_cursor": next})
 }
 func (s *Server) routes() {
+	s.organizationRoutes()
 	s.deviceAuthorizationRoutes()
 	s.personalAccountRoutes()
 	s.guestSelfDeleteReceiptRoutes()
