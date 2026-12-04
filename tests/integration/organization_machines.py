@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 from managed_system_vsock import request, wait_for
-from organization_fixture import organization_fixture
+from organization_fixture import fork_organization_machine, organization_fixture
 
 
 def organization_machine_case(platform):
@@ -35,16 +35,6 @@ def organization_machine_case(platform):
     def bearer(token, path, status=200):
         return request(platform.api_connection(), "GET", "/v1/" + path,
                        headers={"Authorization": "Bearer " + token}, status=status)[0]
-
-    def fork(account, source, name, visibility=None):
-        item = account.app("machines/" + source, organization=f.primary)
-        body = dict(child_name=name, expected_generation=item["binding_generation"], require_independent=True)
-        if visibility is not None:
-            body["visibility"] = visibility
-        op = account.change("machines/" + source + "/forks", body, organization=f.primary, status=202,
-                            headers=revision(item))
-        result = complete(account, f.primary, op)
-        return result["children"][0]["machine_id"]
 
     def paths(machine):
         return f"machines/{machine}"
@@ -88,8 +78,8 @@ def organization_machine_case(platform):
     assert private in ids(f.admin, f.primary) and private in ids(f.owner, f.primary)
     assert private not in ids(f.outsider, f.secondary)
 
-    child_private = fork(f.admin, private, "private-fork")
-    child_shared = fork(f.admin, private, "shared-fork", "shared")
+    child_private = fork_organization_machine(f.admin, f.primary, private, "private-fork")
+    child_shared = fork_organization_machine(f.admin, f.primary, private, "shared-fork", visibility="shared")
     assert {private, child_private, child_shared} <= ids(f.admin, f.primary)
     assert {private, child_shared} <= ids(f.member, f.primary) and child_private not in ids(f.member, f.primary)
     assert ids(f.outsider, f.secondary) == {outside}

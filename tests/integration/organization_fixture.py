@@ -31,6 +31,20 @@ class OrganizationAccount:
         })
 
 
+def fork_organization_machine(account, organization, source, name, *, visibility=None):
+    path = f"machines/{source}"
+    item = account.app(path, organization=organization)
+    body = {"child_name": name, "expected_generation": item["binding_generation"], "require_independent": True}
+    if visibility is not None:
+        body["visibility"] = visibility
+    accepted = account.change(path + "/forks", body, organization=organization, status=202,
+                              headers={"If-Match": f'"{item["revision"]}"'})
+    operation = account.app(f"operations/{accepted['operation_id']}/wait?until=terminal",
+                            organization=organization, timeout=175)
+    assert operation["state"] == "succeeded" and len(operation["children"]) == 1, operation
+    return operation["children"][0]["machine_id"]
+
+
 def login_organization_account(platform, username, password):
     response, cookie = request(platform.api_connection(), "POST", "/v1/auth/login",
                                {"username": username, "password": password}, {"Origin": platform.origin})

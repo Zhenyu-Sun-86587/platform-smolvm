@@ -4,7 +4,7 @@ from base64 import b64decode
 from uuid import uuid4
 
 from managed_system_vsock import wait_for
-from organization_fixture import organization_fixture
+from organization_fixture import fork_organization_machine, organization_fixture
 
 
 def exercise(platform):
@@ -80,13 +80,10 @@ def exercise(platform):
     f.member.change(f"machines/{private}/visibility", patch, organization=f.primary, method="PATCH")
     assert command(f.admin, f.primary, private, login) == b"empty"
 
-    source = f"machines/{shared}"
-    metadata = f.member.app(source, organization=f.primary)
-    fork = f.member.change(source + "/fork", {
-        "child_name": f"access-{run}-fork", "expected_generation": metadata["binding_generation"],
-    }, organization=f.primary, headers={"If-Match": f'"{metadata["revision"]}"'}, status=202)
-    result = complete(f.member, f.primary, fork)
-    child = result["result"]["child_machine_id"]
+    child = fork_organization_machine(f.member, f.primary, shared, f"access-{run}-fork")
+    child_path = f"machines/{child}"
+    ready = f.member.app(child_path + "/wait?until=exec", organization=f.primary, timeout=45)
+    assert ready["visibility"] == "private" and ready["owner_principal_id"] == f.member.principal_id, ready
     assert command(f.member, f.primary, child, login) == b"login"
-    f.admin.app(f"machines/{child}", organization=f.primary, status=404)
+    f.admin.app(child_path, organization=f.primary, status=404)
     print("Organization 13, 14 and 17: shared variables, exact secret grants, rotation, revocation and private Agent login")
