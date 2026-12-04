@@ -14,10 +14,19 @@ import (
 
 func (r AcceptRequest) mutation() MutationRequest {
 	return MutationRequest{
-		PrincipalID: r.PrincipalID, CredentialID: r.CredentialID, PrincipalScope: r.PrincipalScope,
+		OrganizationID: r.IdempotencyOrganizationID,
+		PrincipalID:    r.PrincipalID, CredentialID: r.CredentialID, PrincipalScope: r.PrincipalScope,
 		Epoch: r.Epoch, Key: r.Key, Scope: r.Scope, Request: r.Request,
 		ExpectedRevision: r.ExpectedRevision, ExpectedGeneration: r.ExpectedGeneration,
 	}
+}
+
+// StorageScope keeps each organization's use of an idempotency key independent.
+func (r MutationRequest) StorageScope() string {
+	if r.OrganizationID == "" {
+		return r.Scope
+	}
+	return r.Scope + "#" + r.OrganizationID
 }
 
 func validateMutation(r MutationRequest) error {
@@ -79,7 +88,7 @@ func mutationFingerprint(ctx context.Context, tx *sql.Tx, r MutationRequest, tar
 		Revision   int64
 		Generation int64
 		Target     any
-	}{scope, request, r.Scope, r.ExpectedRevision, r.ExpectedGeneration, target})
+	}{scope, request, r.StorageScope(), r.ExpectedRevision, r.ExpectedGeneration, target})
 	if err != nil {
 		return "", err
 	}
@@ -98,7 +107,7 @@ func readIdempotency(ctx context.Context, tx *sql.Tx, r MutationRequest) (idempo
 	var response string
 	err := tx.QueryRowContext(ctx, `SELECT request_hash, COALESCE(operation_id, ''), COALESCE(response_json, '')
 		FROM idempotency WHERE control_epoch = ? AND principal_id = ? AND scope = ? AND key = ?`,
-		r.Epoch, r.PrincipalID, r.Scope, r.Key).Scan(&record.Hash, &record.OperationID, &response)
+		r.Epoch, r.PrincipalID, r.StorageScope(), r.Key).Scan(&record.Hash, &record.OperationID, &response)
 	if errors.Is(err, sql.ErrNoRows) {
 		return record, false, nil
 	}
@@ -162,7 +171,7 @@ func (s *Store) Mutate(ctx context.Context, r MutationRequest, apply func(contex
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO idempotency
 		(control_epoch, principal_id, scope, key, request_hash, response_json) VALUES (?, ?, ?, ?, ?, ?)`,
-		r.Epoch, r.PrincipalID, r.Scope, r.Key, fingerprint, retry); err != nil {
+		r.Epoch, r.PrincipalID, r.StorageScope(), r.Key, fingerprint, retry); err != nil {
 		return nil, false, err
 	}
 	if err := s.Commit(ctx, tx); err != nil {
@@ -179,7 +188,7 @@ func (s *Store) CompleteMutation(ctx context.Context, r MutationRequest, reserva
 	}
 	result, err := s.writer.ExecContext(ctx, `UPDATE idempotency SET response_json=?
 		WHERE control_epoch=? AND principal_id=? AND scope=? AND key=? AND response_json=? AND operation_id IS NULL`,
-		string(receipt), r.Epoch, r.PrincipalID, r.Scope, r.Key, string(reservation))
+		string(receipt), r.Epoch, r.PrincipalID, r.StorageScope(), r.Key, string(reservation))
 	if err != nil {
 		return err
 	}

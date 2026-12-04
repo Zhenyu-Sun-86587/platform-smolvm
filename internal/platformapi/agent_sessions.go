@@ -141,7 +141,7 @@ func (s *Server) agentStart(w http.ResponseWriter, r *http.Request, p auth.Princ
 		var original sql.NullString
 		err = s.DB.ReadDB().QueryRowContext(ctx, `SELECT operation_id FROM idempotency
 			WHERE control_epoch=? AND principal_id=? AND scope=? AND key=?`, control.ControlEpoch,
-			p.ID, r.Method+" "+r.URL.EscapedPath(), r.Header.Get("Idempotency-Key")).Scan(&original)
+			p.ID, envelope(r, p, nil).StorageScope(), r.Header.Get("Idempotency-Key")).Scan(&original)
 		if err == nil && original.String != prior.OperationID {
 			return false, registry.ErrIdempotency
 		}

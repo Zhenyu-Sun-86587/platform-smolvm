@@ -110,7 +110,7 @@ func (s *Server) artifactRoutes() {
 			return err
 		}
 		op, _, err := s.DB.Accept(r.Context(), registry.AcceptRequest{Kind: "snapshot_import", Heavy: true, PrincipalID: p.ID,
-			CredentialID: p.CredentialID, Epoch: env.Epoch, Scope: env.Scope, Key: env.Key, Request: env.Request})
+			CredentialID: p.CredentialID, Epoch: env.Epoch, Scope: env.Scope, IdempotencyOrganizationID: env.OrganizationID, Key: env.Key, Request: env.Request})
 		if err != nil {
 			// An accepting connection may disappear after its commit. Keep
 			// staging until a proven rejection or the operation completes.
@@ -179,7 +179,7 @@ func (s *Server) artifactRoutes() {
 			}
 			env := envelope(r, p, v)
 			job["revision"], job["verification"] = rev, v.Verification
-			op, _, err := s.DB.Accept(ctx, registry.AcceptRequest{Kind: kind, MachineID: mid, Request: lifecycle.JSON(job), Scope: env.Scope, Epoch: env.Epoch, Key: env.Key, PrincipalID: p.ID, CredentialID: p.CredentialID, Heavy: action == "verify", AdmitRuntime: admitRuntime})
+			op, _, err := s.DB.Accept(ctx, registry.AcceptRequest{Kind: kind, MachineID: mid, Request: lifecycle.JSON(job), Scope: env.Scope, IdempotencyOrganizationID: env.OrganizationID, Epoch: env.Epoch, Key: env.Key, PrincipalID: p.ID, CredentialID: p.CredentialID, Heavy: action == "verify", AdmitRuntime: admitRuntime})
 			if err != nil {
 				return err
 			}

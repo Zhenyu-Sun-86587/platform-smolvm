@@ -756,7 +756,7 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO idempotency (control_epoch, principal_id, scope, key, request_hash, operation_id)
-		VALUES (?, ?, ?, ?, ?, ?)`, r.Epoch, r.PrincipalID, r.Scope, r.Key, fingerprint, op.ID); err != nil {
+		VALUES (?, ?, ?, ?, ?, ?)`, r.Epoch, r.PrincipalID, envelope.StorageScope(), r.Key, fingerprint, op.ID); err != nil {
 		return Operation{}, false, err
 	}
 	if warm.WarmRuntimeName != "" {

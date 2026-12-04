@@ -348,7 +348,7 @@ func revision(r *http.Request) (int64, error) {
 	return n, nil
 }
 func envelope(r *http.Request, p auth.Principal, v any) registry.MutationRequest {
-	return registry.MutationRequest{PrincipalID: p.ID, CredentialID: p.CredentialID, Epoch: r.Header.Get("If-Control-Epoch"), Key: r.Header.Get("Idempotency-Key"), Scope: r.Method + " " + r.URL.EscapedPath(), Request: lifecycle.JSON(v)}
+	return registry.MutationRequest{OrganizationID: p.OrganizationID, PrincipalID: p.ID, CredentialID: p.CredentialID, Epoch: r.Header.Get("If-Control-Epoch"), Key: r.Header.Get("Idempotency-Key"), Scope: r.Method + " " + r.URL.EscapedPath(), Request: lifecycle.JSON(v)}
 }
 func (s *Server) accept(w http.ResponseWriter, r *http.Request, p auth.Principal, v any, req registry.AcceptRequest) error {
 	env := envelope(r, p, v)
@@ -369,6 +369,7 @@ func (s *Server) accept(w http.ResponseWriter, r *http.Request, p auth.Principal
 	req.Epoch = env.Epoch
 	req.Key = env.Key
 	req.Scope = env.Scope
+	req.IdempotencyOrganizationID = env.OrganizationID
 	req.Request = env.Request
 	withOrganizationBackupDefaults(&req)
 	if req.AdmitRuntime == nil {

@@ -141,7 +141,7 @@ func TestDeletedMachineNameInOperationHistory(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
-	if operations, err := store.ListOperations(ctx, "", func(id string) bool { return id == "m_deleted" }); err != nil || len(operations) != 1 || operations[0].MachineName != "brisk-brook" {
+	if operations, err := store.ListOperations(ctx, "", func(item registry.Operation) bool { return item.MachineID == "m_deleted" }); err != nil || len(operations) != 1 || operations[0].MachineName != "brisk-brook" {
 		t.Fatalf("operation history = %+v, %v", operations, err)
 	}
 	if operation, err := store.GetOperation(ctx, "op_delete"); err != nil || operation.MachineName != "brisk-brook" {

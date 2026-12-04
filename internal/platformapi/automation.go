@@ -363,7 +363,7 @@ func (s *Server) acceptAutomationRun(ctx context.Context, p auth.Principal, mach
 		credentialID = "" // Guest dispatch authority has its own credential record.
 	}
 	request := registry.AcceptRequest{
-		PrincipalID: p.ID, CredentialID: credentialID, Epoch: env.Epoch, Key: env.Key, Scope: env.Scope, Kind: "task_start",
+		PrincipalID: p.ID, CredentialID: credentialID, Epoch: env.Epoch, Key: env.Key, Scope: env.Scope, IdempotencyOrganizationID: env.OrganizationID, Kind: "task_start",
 		MachineID: machine, ExpectedRevision: revision, ExpectedGeneration: m.BindingGeneration, Request: lifecycle.JSON(body),
 		AdmitRuntime: s.AdmitRuntime, AdmitNative: s.AdmitNativePower, AdmitGuest: input.admitGuest,
 		OnAccepted: func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {

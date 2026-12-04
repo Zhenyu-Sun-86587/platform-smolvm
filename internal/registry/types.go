@@ -263,10 +263,11 @@ type Lock struct {
 }
 
 type AcceptRequest struct {
-	OrganizationID   string
-	OwnerPrincipalID string
-	Visibility       string
-	OrganizationKey  bool
+	IdempotencyOrganizationID string
+	OrganizationID            string
+	OwnerPrincipalID          string
+	Visibility                string
+	OrganizationKey           bool
 	// CheckOrganizationMachine runs against the same transaction as acceptance.
 	CheckOrganizationMachine func(context.Context, *sql.Tx, string) error
 	MemoryForkBackend        string
@@ -388,6 +389,7 @@ type Event struct {
 
 // MutationRequest is the common envelope for a synchronous management change.
 type MutationRequest struct {
+	OrganizationID     string
 	PrincipalID        string
 	CredentialID       string
 	PrincipalScope     json.RawMessage

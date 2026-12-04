@@ -201,7 +201,7 @@ func (s *Server) acceptMachineBackup(ctx context.Context, env registry.MutationR
 	}
 	job := registry.AcceptRequest{
 		Kind: rt.VMSnapshot, MachineID: machine, Heavy: true, ExpectedRevision: revision, ExpectedGeneration: generation,
-		PrincipalID: env.PrincipalID, CredentialID: env.CredentialID, Epoch: env.Epoch, Key: env.Key, Scope: env.Scope,
+		PrincipalID: env.PrincipalID, CredentialID: env.CredentialID, Epoch: env.Epoch, Key: env.Key, Scope: env.Scope, IdempotencyOrganizationID: env.OrganizationID,
 		Request: lifecycle.JSON(body), AdmitRuntime: s.AdmitRuntime,
 		OnAccepted: func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
 			if err := updateMachineBackupDue(ctx, tx, machine, now, schedule); err != nil {
@@ -224,7 +224,7 @@ func (s *Server) acceptMachineBackup(ctx context.Context, env registry.MutationR
 func (s *Server) backupOperationAdmission(ctx context.Context, env registry.MutationRequest, machine, kind string) error {
 	var exists bool
 	err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM idempotency WHERE control_epoch=? AND
-		principal_id=? AND scope=? AND key=?)`, env.Epoch, env.PrincipalID, env.Scope, env.Key).Scan(&exists)
+		principal_id=? AND scope=? AND key=?)`, env.Epoch, env.PrincipalID, env.StorageScope(), env.Key).Scan(&exists)
 	if err != nil || exists {
 		return err
 	}
@@ -345,7 +345,7 @@ func (s *Server) acceptMachineBackupDelete(ctx context.Context, env registry.Mut
 		RuntimeBundleID   string `json:"runtime_bundle_id"`
 	}{item.SnapshotID, revision, item.ID, route.InstanceID, route.BundleID}
 	op, _, err := s.DB.Accept(ctx, registry.AcceptRequest{
-		Kind: rt.VMSnapshotDelete, MachineID: item.MachineID, Request: lifecycle.JSON(request), Scope: env.Scope, Epoch: env.Epoch,
+		Kind: rt.VMSnapshotDelete, MachineID: item.MachineID, Request: lifecycle.JSON(request), Scope: env.Scope, IdempotencyOrganizationID: env.OrganizationID, Epoch: env.Epoch,
 		Key: env.Key, PrincipalID: env.PrincipalID, CredentialID: env.CredentialID,
 		AdmitRuntime: s.AdmitRuntime,
 		OnAccepted: func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {

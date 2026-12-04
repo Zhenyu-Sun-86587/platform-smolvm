@@ -110,6 +110,7 @@ func (s *Server) startRestoreRetrieval(r *http.Request, p auth.Principal, restor
 	// Keep the optional retrieval separate from the subsequent restore and
 	// from an explicitly submitted transfer.
 	req.Scope = "POST /v1/restores/retrieve/" + url.PathEscape(id)
+	req.IdempotencyOrganizationID = p.OrganizationID
 	req.Request = lifecycle.JSON(request)
 	op, _, err := s.DB.Accept(ctx, req)
 	if errors.Is(err, registry.ErrOperationActive) || errors.Is(err, registry.ErrRevision) {

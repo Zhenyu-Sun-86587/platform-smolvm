@@ -77,7 +77,7 @@ func (s *Server) acceptMachineDiskBackup(ctx context.Context, env registry.Mutat
 	command machineDiskBackupCommand, now time.Time, retentionAt *time.Time) (registry.Operation, error) {
 	job := registry.AcceptRequest{
 		Kind: rt.DiskBackupOperation, MachineID: machine, Heavy: true, ExpectedGeneration: command.ExpectedGeneration,
-		PrincipalID: env.PrincipalID, CredentialID: env.CredentialID, Epoch: env.Epoch, Key: env.Key, Scope: env.Scope,
+		PrincipalID: env.PrincipalID, CredentialID: env.CredentialID, Epoch: env.Epoch, Key: env.Key, Scope: env.Scope, IdempotencyOrganizationID: env.OrganizationID,
 		Request: lifecycle.JSON(command),
 		AdmitRuntime: func(route rt.BundleRoute, _ string) error {
 			// Delete routes back to the original Worker that pinned the disks.

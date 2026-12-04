@@ -122,7 +122,7 @@ func (s *Server) configureMachineBucketStorage(w http.ResponseWriter, r *http.Re
 	env := envelope(r, p, command)
 	var replay bool
 	err = s.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM idempotency WHERE control_epoch=? AND
-		principal_id=? AND scope=? AND key=?)`, env.Epoch, env.PrincipalID, env.Scope, env.Key).Scan(&replay)
+		principal_id=? AND scope=? AND key=?)`, env.Epoch, env.PrincipalID, env.StorageScope(), env.Key).Scan(&replay)
 	if err != nil {
 		return err
 	}
