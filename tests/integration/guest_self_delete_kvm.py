@@ -154,12 +154,16 @@ def exercise(platform):
     }, status=200)
     stale = mint(200)
 
-    platform.complete(platform.change(victim_path + "/stop", "fixture-stop", {}, platform.app(victim_path)))
+    stop_ready = platform.wait_capability(victim_path, "lifecycle.stop")
+    assert stop_ready["capabilities"]["lifecycle.stop"]["supported"], stop_ready
+    platform.complete(platform.change(victim_path + "/stop", "fixture-stop", {}, stop_ready))
     platform.complete(platform.change(victim_path + "/start", "fixture-start", {}, platform.app(victim_path)))
     _, fresh = platform.context(victim)
     assert fresh["execution_epoch"] > execution["execution_epoch"]
     execution, probe = fresh, probe_for(fresh)
     active = mint(200)
+    ready_for_self_delete = platform.wait_capability(victim_path, "lifecycle.stop")
+    assert ready_for_self_delete["capabilities"]["lifecycle.stop"]["supported"], ready_for_self_delete
 
     def guest_delete(body, token=active, request_headers=headers):
         return guest_request(platform, execution, probe, "POST", SELF_DELETE, token=token,
