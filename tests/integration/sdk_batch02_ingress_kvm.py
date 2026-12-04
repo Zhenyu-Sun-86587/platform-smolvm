@@ -390,7 +390,7 @@ def main():
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--node", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--chromium", type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--case", choices=("https-public", "named-https", "https-bot", "raw-standby", "guest-raw",
+    parser.add_argument("--case", choices=("https-public", "named-https", "https-bot", "raw-standby", "guest-raw", "host-bound-subdomains",
                                           "private-dns", "isolated-network"), required=True)
     parser.add_argument("--work-dir", default="/var/tmp", type=Path)
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
@@ -418,12 +418,18 @@ def main():
         if args.case in ("https-public", "named-https"):
             configure_named_https_certificate(root, keys, gateway)
         provider = sdk_bot_ingress_fixture.setup(root, keys, gateway, stack) if args.case == "https-bot" else None
+        if args.case == "host-bound-subdomains":
+            import host_bound_subdomains_kvm
+
+            tls_origins = host_bound_subdomains_kvm.setup(root, keys, stack)
         gateway.update(raw_public_host="127.0.0.1", raw_port_range=[46040, 46059])
         platform = Platform(args, root, stack, (NETWORK,), tls=tls, gateway=gateway, default_network=NETWORK["network_id"])
         try:
             platform.start()
             if provider is not None:
                 sdk_bot_ingress_fixture.exercise(platform, provider)
+            elif args.case == "host-bound-subdomains":
+                host_bound_subdomains_kvm.exercise(platform, tls_origins)
             else:
                 exercise(platform, args.case, args.sandboxctl)
         except BaseException:
