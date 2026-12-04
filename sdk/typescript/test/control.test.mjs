@@ -254,3 +254,24 @@ test("Guest wait and output use operation or attested machine credentials", asyn
   assert.deepEqual(minted, [{ operation_id: "op" }, { action: "machine.read", target_machine_id: "vm" },
     { action: "machine.task", target_machine_id: "vm" }])
 })
+
+test("guest agent session and history select the owning session and child", async t => {
+  const issued = []
+  const guest = new GuestClient({ wire: async (url, init) => {
+    if (url.pathname === "/v1/guest/credential") {
+      issued.push(JSON.parse(init.body))
+      return json({ token: "sbg_" + "1".repeat(43), expires_at: new Date(Date.now() + 60000).toISOString() })
+    }
+    assert.match(new Headers(init.headers).get("authorization"), /^Bearer sbg_/)
+    if (url.pathname === "/v1/agents/session") return json({ session_id: "session" })
+    assert.equal(url.pathname, "/v1/agent-runs")
+    assert.equal(url.searchParams.get("machine_id"), "child")
+    return json({ items: [{ turn_id: "one" }] })
+  } })
+  t.after(() => guest.close())
+  assert.equal((await guest.agents.get("session")).session_id, "session")
+  const rows = []
+  for await (const turn of guest.machines.agents.history("child")) rows.push(turn.turn_id)
+  assert.deepEqual(rows, ["one"])
+  assert.deepEqual(issued, [{ action: "agent.session", session_id: "session" }, { action: "agent.session", target_machine_id: "child" }])
+})

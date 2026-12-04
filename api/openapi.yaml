@@ -7487,7 +7487,7 @@ components:
       properties:
         expected_generation: {type: integer, minimum: 1}
         request_id: {type: string, maxLength: 256}
-        harness: {type: string, enum: [codex, claude, antigravity]}
+        harness: {type: string, enum: [codex, claude, claude-code, antigravity], description: Both Claude names select Claude Code.}
         model: {type: string}
         effort: {type: string}
         cwd: {type: string}

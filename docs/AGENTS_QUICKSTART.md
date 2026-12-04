@@ -57,7 +57,7 @@ sandboxctl guest agent close "$SID" --when-done
 
 With the release CLI installed and no saved platform login, the same shell also accepts `sandboxctl new [NAME]`, `sandboxctl ls`, `sandboxctl exec` and `sandboxctl agent` directly. An explicit URL, token or client profile selects that connection.
 
-Before starting the session, install the desired harness on the child and sign in there. See [the Debian template instructions](../guest/templates/system-debian/README.md). The parent can disconnect after `send` and later use the same session ID. For a single reply, use `sandboxctl guest agent run review-child 'Read the README' --harness codex`.
+The first managed session installs a missing harness from the pinned official distribution on a managed Debian child. To prepare ahead of time, run `sudo sandboxctl-install-agent codex`, `claude-code` or `antigravity` on the child and sign in there. Both `claude-code` and `claude` select Claude Code. See [the Debian template instructions](../guest/templates/system-debian/README.md). The parent can disconnect after `send` and later use the same session ID. For a single reply, use `sandboxctl guest agent run review-child 'Read the README' --harness codex`.
 
 The owner can opt out at creation with `sandboxctl new --no-guest-access`, or grant an existing machine access with `sandboxctl machines guest-access MACHINE --enable`. Use `--disable` to revoke the bundled grants. Children share the permitted network and cannot create further machines with this grant. To remove the test child, run `sandboxctl guest stop review-child` followed by `sandboxctl guest delete review-child --yes`.
 

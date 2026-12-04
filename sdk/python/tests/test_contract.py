@@ -415,6 +415,28 @@ class ManagementContract(unittest.TestCase):
 
 
 class GuestContract(unittest.TestCase):
+    def test_agent_session_and_history_mint_separate_capabilities(self):
+        minted = []
+
+        def relay(request):
+            if request.url.path.endswith("/guest/credential"):
+                minted.append(json.loads(request.content))
+                return httpx.Response(200, json={"token": "sbg_" + "1" * 43,
+                    "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=4)).isoformat()})
+            self.assertTrue(request.headers.get("Authorization", "").startswith("Bearer sbg_"))
+            if request.url.path.endswith("/agent-runs"):
+                self.assertEqual(request.url.params["machine_id"], "child")
+                return httpx.Response(200, json={"items": [{"turn_id": "one"}]})
+            self.assertTrue(request.url.path.endswith("/agents/session"))
+            return httpx.Response(200, json={"session_id": "session"})
+
+        with patch("sandbox_platform.guest.GuestTransport", return_value=httpx.MockTransport(relay)):
+            with GuestClient() as client:
+                self.assertEqual(client.agents.get("session")["session_id"], "session")
+                self.assertEqual(list(client.machines.agents.history("child")), [{"turn_id": "one"}])
+        self.assertEqual(minted, [{"action": "agent.session", "session_id": "session"},
+                                  {"action": "agent.session", "target_machine_id": "child"}])
+
     def test_sync(self):
         self.check_relay(GuestClient)
 

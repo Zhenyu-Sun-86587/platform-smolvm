@@ -21,6 +21,7 @@ EOF
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
+if [ "${1-}" = claude-code ]; then shift; set -- claude "$@"; fi
 case "${1-}" in
     codex|claude|antigravity) [ "$#" = 1 ] || { usage >&2; exit 2; } ;;
     -h|--help) usage; exit 0 ;;
@@ -28,6 +29,9 @@ case "${1-}" in
 esac
 [ "$(id -u)" = 0 ] || fail 'Run inside the destination guest with sudo.'
 [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || fail 'This installer requires Linux x86-64.'
+
+exec 9>"/opt/.sandboxctl-install-$1.lock"
+flock -w 240 9 || fail "Another $1 installation is still running."
 
 work=$(mktemp -d /opt/.sandboxctl-agent.XXXXXXXX)
 temp=

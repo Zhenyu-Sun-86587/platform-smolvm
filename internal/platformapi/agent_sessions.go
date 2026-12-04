@@ -81,6 +81,9 @@ func (s *Server) agentStart(w http.ResponseWriter, r *http.Request, p auth.Princ
 	if err := decode(r, &input); err != nil {
 		return err
 	}
+	if input.Harness == "claude-code" {
+		input.Harness = "claude"
+	}
 	delegated := agentDelegationFrom(r.Context())
 	if delegated != nil {
 		if input.AccountID != "" || input.SourceSessionID != "" || input.ForkOperationID != "" {

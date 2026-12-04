@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -69,7 +72,43 @@ func discover(parent context.Context) Response {
 	return reply
 }
 
+// Managed Debian guests offer the pinned provider installer. Provision only
+// the explicitly selected provider, inside the target VM, on its first use.
+func ensureHarnessInstalled(ctx context.Context, harness, installer string) error {
+	var binary string
+	switch harness {
+	case "codex":
+		binary = "codex"
+	case "claude":
+		binary = filepath.Join(claudeBridgeDir, "bin", "node")
+	case "antigravity":
+		binary = "agy"
+	default:
+		return nil
+	}
+	if _, err := exec.LookPath(binary); err == nil {
+		return nil
+	}
+	if _, err := os.Stat(installer); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	setup, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(setup, installer, harness)
+	cmd.Dir = "/"
+	// Model accounts and per-session overrides are unnecessary for downloading
+	// publicly distributed provider binaries.
+	cmd.Env = []string{"HOME=/root", "PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
+	if err := cmd.Run(); err != nil {
+		return failure("CAPABILITY_UNSUPPORTED", "Could not install "+harness+" in the target machine. Run sudo sandboxctl-install-agent "+harness+" there to see the installer output.")
+	}
+	return nil
+}
+
 func (a *adapter) initialize() error {
+	if err := ensureHarnessInstalled(a.ctx, a.cfg.Harness, "/usr/local/sbin/sandboxctl-install-agent"); err != nil {
+		return err
+	}
 	if a.cfg.Harness == "codex" {
 		return a.initializeCodex()
 	}

@@ -14,16 +14,18 @@ import (
 // shortcut still goes through the attested relay and uses the same grants.
 const guestReleaseReceipt = "/usr/local/share/sandbox-platform/skills/sandboxctl-guest/release-sha256"
 
-func (c *client) useGuestDefaults() bool {
+func (c *client) useGuestDefaults(receipt string) bool {
 	if runtime.GOOS != "linux" || c.token != "" || c.explicitOrigin || c.explicitProfile || c.configDir != "" {
 		return false
 	}
-	if info, err := os.Stat(guestReleaseReceipt); err != nil || !info.Mode().IsRegular() {
+	if info, err := os.Stat(receipt); err != nil || !info.Mode().IsRegular() {
 		return false
 	}
 	dir, err := c.profileDirectory()
 	if err != nil {
-		return false
+		// An environment without a home or XDG config directory cannot have
+		// an implicit profile. Native guest exec commonly starts this way.
+		return os.Getenv("HOME") == "" && os.Getenv("XDG_CONFIG_HOME") == ""
 	}
 	_, err = os.Stat(filepath.Join(dir, "profile.json"))
 	return errors.Is(err, os.ErrNotExist)
