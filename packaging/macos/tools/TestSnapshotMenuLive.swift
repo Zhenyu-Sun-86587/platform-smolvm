@@ -159,8 +159,7 @@ private struct SnapshotMenuAX {
         while let item = pending.popLast(), result.count < 200 {
             guard !result.contains(where: { CFEqual(item, $0) }) else { continue }
             result.append(item)
-            for attribute in [kAXChildrenAttribute, kAXChildrenInNavigationOrderAttribute, kAXVisibleChildrenAttribute,
-                              kAXContentsAttribute, kAXWindowsAttribute] {
+            for attribute in [kAXChildrenAttribute, kAXVisibleChildrenAttribute, kAXContentsAttribute, kAXWindowsAttribute] {
                 pending.append(contentsOf: value(item, attribute) as? [AXUIElement] ?? [])
             }
             for attribute in [kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute, kAXMenuBarAttribute] {
