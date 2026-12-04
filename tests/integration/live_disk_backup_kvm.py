@@ -55,7 +55,6 @@ print(digest.hexdigest())
 class SiloFixture:
     def __init__(self, root, stack):
         self.root = root
-        self.root.mkdir()
         self.fail_writes = threading.Event()
         self.failed_write = threading.Event()
         self.missing = ""
@@ -165,7 +164,11 @@ class SiloFixture:
 class DiskBackupPlatform(Platform):
     def spawn(self, command, log):
         if log == "platform.log" and not hasattr(self, "silo"):
-            self.silo = SiloFixture(self.root / "offsite-objects", self.stack)
+            object_dir = self.args.silo_object_dir
+            if object_dir is None:
+                object_dir = self.root / "offsite-objects"
+                object_dir.mkdir()
+            self.silo = SiloFixture(object_dir, self.stack)
             cfg_file = Path(command[-1])
             cfg = json.loads(cfg_file.read_text())
             cfg["storage"]["silo"] = self.silo.config(self.root / "storage-transfer")
@@ -264,7 +267,10 @@ def exercise(platform):
     assert len({original_digest, before_upload_digest, later_digest}) == 3
     platform.silo.fail_writes.clear()
     platform.complete(second, timeout=240)
-    assert backup(second)["state"] == "ready"
+    retried = backup(second)
+    assert retried["state"] == "ready", retried
+    retried_manifest, _ = platform.silo.check_disk_manifest(retried)
+    assert retried_manifest != old_manifest, (retried_manifest, old_manifest)
     require_original_source()
     print(f"Silo upload retry kept the same source boot and all data despite control-plane power={outage_power}", flush=True)
 
@@ -293,6 +299,7 @@ def exercise(platform):
     restored_digest = read(after, "before-running-backup", original_digest)
     assert old_objects | {old_manifest} <= platform.silo.downloads, platform.silo.downloads
     print(json.dumps({"bundle": platform.bundle_id, "first_backup": old["backup_id"], "closure": old["remote"]["closure_digest"],
+                      "retry_closure": retried["remote"]["closure_digest"],
                       "upload_retried": True, "source_execution": ref["execution_epoch"], "cold_restore": after["execution_epoch"],
                       "remote_members_read": len(old_objects), "restored_data_bytes": DISK_BYTES,
                       "restored_data_sha256": restored_digest, "source_power_during_upload_failure": outage_power,
@@ -305,15 +312,37 @@ def exercise(platform):
     product.applied(machine, machine=machine, method="DELETE")
 
 
+def external_silo_dir(path, work_dir):
+    if any((Path("/proc/self/ns") / ns).samefile(Path("/proc/1/ns") / ns) for ns in ("mnt", "net")):
+        raise ValueError("--silo-object-dir requires isolated mount and network namespaces")
+    if path.is_symlink() or not path.is_dir() or any(path.iterdir()):
+        raise ValueError("--silo-object-dir must be a pre-created, empty directory")
+    root = path.resolve(strict=True)
+    if work_dir.resolve(strict=True).is_relative_to(root):
+        raise ValueError("--work-dir must be outside --silo-object-dir")
+    # Reserve the directory so a second fixture cannot use it concurrently.
+    (root / "objects").mkdir()
+    return root
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("bundle", "system-image", "platformd", "sandboxctl"):
         parser.add_argument("--" + name, type=lambda path: Path(path).resolve(strict=True), required=True)
     parser.add_argument("--work-dir", type=Path, default=Path("/var/tmp"))
+    parser.add_argument("--silo-object-dir", type=Path,
+                        help="Preserve Silo objects in a pre-created empty directory (isolated runs only)")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.silo_object_dir is not None and not args.isolated:
+        parser.error("--silo-object-dir requires an already isolated run with --isolated")
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():
         parser.error("requires local KVM and access to private mount and network namespaces")
+    if args.silo_object_dir is not None:
+        try:
+            args.silo_object_dir = external_silo_dir(args.silo_object_dir, args.work_dir)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     if not args.isolated:
         subprocess.run(["unshare", "--mount", "--propagation", "private", "--net", "--", sys.executable,
                         "-B", __file__, *sys.argv[1:], "--isolated"], check=True)
@@ -332,6 +361,8 @@ def main():
                 if (path := root / log).exists():
                     print(log, path.read_text(errors="replace")[-9000:], file=sys.stderr)
             raise
+    if args.silo_object_dir is not None:
+        print("Fixture cleaned up; Silo objects retained in", args.silo_object_dir, flush=True)
 
 
 if __name__ == "__main__":
