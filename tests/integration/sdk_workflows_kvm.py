@@ -19,6 +19,7 @@ import unittest
 
 from authorized_services_kvm import tls_setup
 from managed_system_vsock import Platform
+from organization_members_live import check_organization_members
 from sandbox_platform import Client, PlatformError
 from sdk_workflows_live import command, complete, delete, stop
 
@@ -264,7 +265,7 @@ def main():
     for name in ("workerd", "esbuild", "websockets-wheel", "grpc-test"):
         parser.add_argument("--" + name, type=Path)
     parser.add_argument("--work-dir", type=Path, default=Path("/var/tmp"))
-    parser.add_argument("--case", choices=(*CASES, "grpc"), action="append")
+    parser.add_argument("--case", choices=(*CASES, "grpc", "organization-members"), action="append")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     for name, value in vars(args).items():
@@ -311,7 +312,11 @@ def main():
                             desktop_profile="computer-use-v1" if "desktop" in selected else None)
         try:
             platform.start()
-            run_sdk_checks(args, selected, platform, keys)
+            if "organization-members" in selected:
+                check_organization_members(platform)
+            sdk_cases = [case for case in selected if case != "organization-members"]
+            if sdk_cases:
+                run_sdk_checks(args, sdk_cases, platform, keys)
         except BaseException:
             for name in ("platform.log", "worker.log", "serve.log"):
                 log = root / name
