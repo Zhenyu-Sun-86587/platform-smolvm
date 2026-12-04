@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create an OCI machine through sandboxctl using a pinned candidate Bundle and an offline image."""
+"""Create an OCI machine through sandboxctl with the pinned official runtime and an offline image."""
 
 import argparse
 from contextlib import ExitStack
@@ -14,7 +14,6 @@ import sys
 import tempfile
 
 from boxd_plan_cli_live import CommandFailure, Fixture
-from lifecycle_wake_collector_kvm import readonly_bind
 from managed_system_vsock import Platform, UnixHTTPConnection, digest, request, wait_for
 
 
@@ -23,17 +22,18 @@ SYSTEM_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 
 def exercise(args, root, stack):
     root.chmod(0o755)
-    for directory in ("bundle", "guest", "home", "images", "ipc", "platform", "runtime", "var-lib"):
+    for directory in ("stock", "home", "images", "ipc", "platform", "runtime", "var-lib"):
         (root / directory).mkdir()
-    bundle = root / "bundle"
-    readonly_bind(stack, args.bundle, bundle)
+    repo = Path(__file__).resolve().parents[2]
+    pin = json.loads((repo / "packaging/runtime-manifest.json").read_text())
+    archive_digest = digest(args.runtime_archive)
+    assert archive_digest == "sha256:" + pin["sha256"], f"wrong official runtime archive digest {archive_digest}"
+    subprocess.run(["tar", "-xzf", args.runtime_archive, "-C", root / "stock"], check=True)
+    stock = root / "stock" / pin["asset"].removesuffix(".tar.gz")
     subprocess.run(["mount", "--bind", root / "var-lib", "/var/lib"], check=True)
     stack.callback(subprocess.run, ["umount", "--lazy", "/var/lib"], check=True)
     subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
-    subprocess.run(["tar", "--no-overwrite-dir", "-xzf", args.oci_rootfs or bundle / "guest/oci-rootfs.tar.gz",
-                    "-C", root / "guest"], check=True)
 
-    repo = Path(__file__).resolve().parents[2]
     probe = args.probe
     if probe is None:
         probe = root / "probe"
@@ -65,15 +65,14 @@ def exercise(args, root, stack):
                     unit, "fail", "1", "MemoryAccounting", "b", "true", "0"], check=True, stdout=subprocess.DEVNULL)
     stack.callback(subprocess.run, ["systemctl", "stop", unit], check=True)
     platform.env = {"PATH": SYSTEM_PATH, "HOME": str(root / "home"), "LC_ALL": "C", "TMPDIR": str(root),
-                    "SANDBOX_OWNER_PASSWORD_FILE": str(secret), "SMOLVM_AGENT_ROOTFS": str(root / "guest"),
-                    "SMOLVM_LIB_DIR": str(bundle / "lib"), "LD_LIBRARY_PATH": str(bundle / "lib"),
-                    "XDG_RUNTIME_DIR": str(root / "ipc"), "SMOLVM_WORKER_SLICE_NAME": unit}
+                    "SANDBOX_OWNER_PASSWORD_FILE": str(secret), "XDG_RUNTIME_DIR": str(root / "ipc")}
     serve = root / "ipc/smolvm.sock"
     platform.spawn(["systemd-run", "--scope", "--quiet", f"--slice={unit}", f"--unit={unit.removesuffix('.slice')}-serve",
-                    bundle / "smolvm-bin", "--state-dir", root / "runtime", "serve", "start",
+                    stock / "smolvm", "--state-dir", root / "runtime", "serve", "start",
                     "--listen", f"unix://{serve}", "--local-image-dir", image.parent,
                     "--guest-rollout-port", "37567", "--shutdown-grace", "0"], "serve.log")
     health = wait_for(lambda: request(UnixHTTPConnection(serve), "GET", "/health")[0])
+    assert health["version"] == pin["version"], f"unexpected official runtime version {health['version']}"
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         platform.port = reservation.getsockname()[1]
@@ -88,7 +87,8 @@ def exercise(args, root, stack):
     platform.spawn([args.platformd, "--config", config], "platform.log")
     platform.login_owner(password)
     control = platform.app("control")
-    assert control["runtime_ready"] and control["runtime_version"] == health["version"], control
+    assert control["runtime_ready"] and control["runtime_version"] == pin["version"], (
+        control["runtime_ready"], control["runtime_version"])
     token = platform.change("tokens", "oci-cli-owner", {"label": "Isolated OCI CLI fixture", "scope": {"access": "manage"}}, status=200)
     stack.callback(platform.app, "tokens/" + token["token_id"], "DELETE", {}, {
         "If-Control-Epoch": platform.epoch, "Idempotency-Key": "oci-cli-revoke", "If-Match": f'"{token["revision"]}"',
@@ -113,19 +113,13 @@ def exercise(args, root, stack):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("bundle", "platformd", "sandboxctl"):
+    for name in ("runtime-archive", "platformd", "sandboxctl"):
         parser.add_argument("--" + name, type=lambda p: Path(p).resolve(strict=True), required=True)
-    parser.add_argument("--oci-rootfs", type=lambda p: Path(p).resolve(strict=True),
-                        help="Pinned OCI Agent rootfs tar.gz if the Bundle omits guest/oci-rootfs.tar.gz")
     parser.add_argument("--probe", type=lambda p: Path(p).resolve(strict=True), help="Prebuilt static oci-agent-workload probe")
     parser.add_argument("--cc", default="cc", help="Offline compiler for the static fixture workload")
     parser.add_argument("--work-dir", type=Path, default=Path("/var/tmp"))
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if not (args.bundle / "smolvm-bin").is_file() or not (args.bundle / "lib").is_dir():
-        parser.error("--bundle must provide the candidate smolvm-bin and lib directory")
-    if args.oci_rootfs is None and not (args.bundle / "guest/oci-rootfs.tar.gz").is_file():
-        parser.error("the Bundle has no OCI Agent rootfs; pass a pinned archive with --oci-rootfs")
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():
         parser.error("requires root and KVM for an isolated installation")
     if not args.isolated:
@@ -146,7 +140,7 @@ def main():
                 if log.is_file():
                     print(name, log.read_text(errors="replace")[-3500:], file=sys.stderr)
             raise
-        print(f"Candidate smolvm {version}: registered OCI template, sandboxctl creation, Guest command and deletion passed ({image_digest}).",
+        print(f"Pinned official smolvm {version}: registered OCI template, sandboxctl creation, Guest command and deletion passed ({image_digest}).",
               flush=True)
 
 
