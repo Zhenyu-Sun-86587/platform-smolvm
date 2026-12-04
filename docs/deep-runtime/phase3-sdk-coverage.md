@@ -79,7 +79,7 @@
 | 默认代理、命名 HTTP(S) 服务 | `proxies.get_default/set_default/list_named/get_named/create_named/update_named/delete_named` | `proxies.getDefault/setDefault/list/get/create/update/remove`，`services` | auto 为默认，可用 manual 指定端口与协议。命名走 Service 注册，变更保留 Operation 与真实连接／就绪状态。 |
 | 单机自定义域名 | `domains.list/get/plan/confirm/delete` | `domains.list/plan/confirm/remove` | 预览 DNS 计划，显式确认后以同一 DNS／证书状态观察。删除取域名 revision。未配置 issuer 报能力错误。 |
 | 私网、策略和 packet wake | `networks.list/get_machine/set_defaults/get_wake_rule/set_wake_rule/get_policy/set_policy` | `networks.list/getMachine/setDefaults/membership/replaceMembership`，保留 packet-wake 方法 | 组网和 ACL 配置来自安装。membership 使用独立 policy revision，区分 desired/applied/superseded，空列表清除。迁移时检查 Worker 能力与实际网络准备。 |
-| Desktop／Computer Use | `computer.display/screenshot/apps/drop_target/action/receipt/sequence` 与 viewer `get/renew/resize/launch_app` | `computer.display/screenshot/apps/dropTarget/action/receipt/sequence/viewer/renewViewer/resizeViewer/launchViewerApp` | 动作校验 binding、execution、display 代际。可按动作后截图顺序组合，未知派发查原 action ID。图像适配处理 Claude/OpenAI 数据格式。viewer 应用可返回 environment revision。MCP 使用有界截图响应。 |
+| Desktop／Computer Use | `computer.display/screenshot/apps/drop_target/action/receipt/sequence` 与 viewer `get/renew/resize/launch_app` | `computer.display/screenshot/apps/dropTarget/action/receipt/sequence/viewer/renewViewer/resizeViewer/launchViewerApp` | 动作校验 binding、execution、display 代际。可按动作后截图顺序组合，未知派发查原 action ID。图像适配处理 Claude/OpenAI 数据格式。viewer 应用可返回 environment revision。MCP 使用有界截图响应。浏览器用同源票据连接桌面，Python 和带令牌的 Node SDK 直接向配置的平台协商 RFB。 |
 
 ### 按标签查找和修改机器
 

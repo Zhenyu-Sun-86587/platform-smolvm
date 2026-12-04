@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
 import {
-  BrowserClient, fromClaudeComputerCall, fromOpenAIComputerCall, screenshotPoint,
+  NodeClient, fromClaudeComputerCall, fromOpenAIComputerCall, screenshotPoint,
   toClaudeComputerResult, toOpenAIComputerScreenshot,
-} from "../../sdk/typescript/dist/index.js"
+} from "../../sdk/typescript/dist/node.js"
 
 const machine = process.env.SDK_TEST_DESKTOP_MACHINE
-const client = new BrowserClient(process.env.SDK_TEST_ORIGIN, process.env.SDK_TEST_TOKEN)
+const client = new NodeClient(process.env.SDK_TEST_ORIGIN, process.env.SDK_TEST_TOKEN)
 const capture = { format: "png", scale: 0.25 }
 try {
   const viewer = await client.createDesktopSession(machine, "", 60)
