@@ -270,9 +270,9 @@ func (c *client) createNamedMachine(cmd *cobra.Command, path string, args []stri
 
 func (c *client) createMachine() *cobra.Command {
 	var fromSnapshot, template, bootMode, runtimeInstance, networkID, networkMode, workerID, lifecycleJSON, memoryProfile string
-	var size string
+	var size, restoreSpec string
 	var autoPlacement bool
-	var start, coldStart, idle, liveGrowth, connect, noConnect, noGuestAccess bool
+	var start, coldStart, idle, liveGrowth, connect, noConnect, noGuestAccess, isolated bool
 	var cpu, memory, storage, overlay, idleSeconds int
 	create := sub("new [NAME]", "Create a machine from a template or snapshot", cobra.MaximumNArgs(1), func(cmd *cobra.Command, args []string) error {
 		if connect && noConnect {
@@ -286,7 +286,20 @@ func (c *client) createMachine() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return c.createNamedMachine(cmd, "restores", args, map[string]any{key: ref}, createResult{source: "snapshot " + ref}, connect, noConnect)
+			body := map[string]any{key: ref}
+			if cmd.Flags().Changed("isolated") {
+				body["isolated"] = isolated
+			}
+			if cmd.Flags().Changed("spec") {
+				body["spec"], err = readMachineSpecYAML(cmd, restoreSpec, false)
+				if err != nil {
+					return err
+				}
+			}
+			return c.createNamedMachine(cmd, "restores", args, body, createResult{source: "snapshot " + ref}, connect, noConnect)
+		}
+		if cmd.Flags().Changed("spec") {
+			return errors.New("--spec requires --from-snapshot; use machines spec create to build from a full Spec")
 		}
 		if workerID != "" && autoPlacement {
 			return errors.New("--worker and --auto-placement are mutually exclusive")
@@ -311,6 +324,9 @@ func (c *client) createMachine() *cobra.Command {
 		body := map[string]any{
 			"template_id": selected.ID, "boot_mode": bootMode, "start": start,
 			"resources": resources,
+		}
+		if cmd.Flags().Changed("isolated") {
+			body["isolated"] = isolated
 		}
 		if coldStart {
 			body["cold_start"] = true
@@ -380,6 +396,8 @@ func (c *client) createMachine() *cobra.Command {
 	create.Aliases = []string{"create"}
 	create.Flags().StringVar(&template, "template", "", "Template ID (defaults to the latest usable template in the preferred boot mode)")
 	create.Flags().StringVar(&fromSnapshot, "from-snapshot", "", "Restore a snapshot ID, name or NAME@VERSION to a new machine")
+	create.Flags().StringVar(&restoreSpec, "spec", "", "Versioned Spec file for a snapshot restore (YAML, or - for standard input)")
+	create.Flags().BoolVar(&isolated, "isolated", false, "Enable machine isolation")
 	create.Flags().StringVar(&bootMode, "boot-mode", "", "Template boot mode (oci or system)")
 	create.Flags().StringVar(&memoryProfile, "memory-fork-profile", "", "System RAM profile (native or kernel_cow_anon_v1, automatically selected by default)")
 	create.Flags().BoolVar(&liveGrowth, "live-compute-growth", false, "Enable live CPU and RAM growth on a compatible System runtime and disable full VM state capture")
@@ -404,7 +422,9 @@ func (c *client) createMachine() *cobra.Command {
 	create.Flags().StringVar(&lifecycleJSON, "lifecycle-policy", "", "Worker lifecycle policy JSON override")
 	// Restore takes its configuration from the captured machine.
 	create.LocalNonPersistentFlags().VisitAll(func(flag *pflag.Flag) {
-		if flag.Name != "from-snapshot" && flag.Name != "connect" && flag.Name != "no-connect" {
+		switch flag.Name {
+		case "from-snapshot", "spec", "isolated", "connect", "no-connect":
+		default:
 			create.MarkFlagsMutuallyExclusive("from-snapshot", flag.Name)
 		}
 	})

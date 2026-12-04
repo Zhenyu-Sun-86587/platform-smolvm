@@ -239,7 +239,7 @@ func (c *client) machines() *cobra.Command {
 		group.AddCommand(c.machineFork(name))
 	}
 	var admission, volumePolicy, memoryBackend string
-	var managedAgentSessions, managedAutomations bool
+	var managedAgentSessions, managedAutomations, isolated bool
 	batch := sub("fork-batch MACHINE CHILD_NAME [CHILD_NAME...]", "Create independent children from one source capture", cobra.MinimumNArgs(2), func(cmd *cobra.Command, args []string) error {
 		m, err := c.machine(cmd.Context(), args[0])
 		if err != nil {
@@ -251,6 +251,9 @@ func (c *client) machines() *cobra.Command {
 		}
 		body := map[string]any{
 			"children": children, "expected_generation": m.Generation, "require_independent": true,
+		}
+		if cmd.Flags().Changed("isolated") {
+			body["isolated"] = isolated
 		}
 		if managedAgentSessions {
 			body["managed_agent_sessions"] = true
@@ -276,6 +279,7 @@ func (c *client) machines() *cobra.Command {
 		return c.mutation(cmd, "POST", res("machines", m.ID)+"/fork-batches", body, m.Revision)
 	})
 	batch.Flags().StringVar(&memoryBackend, "memory-fork-backend", "", memoryForkHelp)
+	batch.Flags().BoolVar(&isolated, "isolated", false, "Enable machine isolation for the children")
 	batch.Flags().BoolVar(&managedAgentSessions, "managed-agent-sessions", false, "Freeze managed Agent payloads and record their completed conversation boundaries")
 	batch.Flags().BoolVar(&managedAutomations, "managed-automations", false, "Copy managed Automation definitions to the children in the paused state")
 	batch.Flags().StringVar(&admission, "admission", "", "Worker budget policy (all_or_reject by default, or best_effort)")
@@ -306,6 +310,7 @@ func setMemoryForkBackend(body map[string]any, backend string) error {
 
 func (c *client) machineFork(name string) *cobra.Command {
 	var memoryBackend string
+	var isolated bool
 	independent := name == "live-fork"
 	suffix := "/forks"
 	if name == "clone" {
@@ -321,6 +326,9 @@ func (c *client) machineFork(name string) *cobra.Command {
 			return err
 		}
 		body := map[string]any{"child_name": args[1], "expected_generation": m.Generation}
+		if cmd.Flags().Changed("isolated") {
+			body["isolated"] = isolated
+		}
 		if name == "clone" {
 			body["copy_policy"] = "managed_clean"
 		}
@@ -340,6 +348,7 @@ func (c *client) machineFork(name string) *cobra.Command {
 	})
 	if name != "clone" {
 		child.Flags().StringVar(&memoryBackend, "memory-fork-backend", "", memoryForkHelp)
+		child.Flags().BoolVar(&isolated, "isolated", false, "Enable machine isolation for the child")
 	}
 	if name == "fork" {
 		child.Flags().BoolVar(&independent, "require-independent", false, "Require verified runtime resource independence")
