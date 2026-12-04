@@ -27,6 +27,7 @@ if (mode === "sdk") {
   try {
     const login = async () => {
       const page = await browser.newPage()
+      await page.addInitScript(() => localStorage.setItem("sandbox.lang", "en"))
       if (process.env.CONSOLE_DIST) {
         const dist = process.env.CONSOLE_DIST
         await page.route(data.origin + "/", route => route.fulfill({ path: join(dist, "index.html") }))
