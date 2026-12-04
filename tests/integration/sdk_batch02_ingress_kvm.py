@@ -326,7 +326,8 @@ def main():
         stack.callback(subprocess.run, ["systemctl", "stop", slice_name], check=True)
         os.environ["SMOLVM_WORKER_SLICE_NAME"] = slice_name
         keys, tls, gateway = tls_setup(root)
-        configure_named_https_certificate(root, keys, gateway)
+        if args.case in ("https-public", "named-https"):
+            configure_named_https_certificate(root, keys, gateway)
         gateway.update(raw_public_host="127.0.0.1", raw_port_range=[46040, 46059])
         platform = Platform(args, root, stack, (NETWORK,), tls=tls, gateway=gateway, default_network=NETWORK["network_id"])
         try:
