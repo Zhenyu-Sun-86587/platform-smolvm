@@ -3,7 +3,7 @@ set -euo pipefail
 umask 022
 
 if (( $# != 2 )); then
-    printf 'Usage: %s OFFLINE_WORKSPACE OUTPUT_DIRECTORY\n' "${0##*/}" >&2
+    printf 'Usage: %s OFFLINE_WORKSPACE OUTPUT_ARCHIVE\n' "${0##*/}" >&2
     exit 2
 fi
 workspace=$(realpath -- "$1")
@@ -25,5 +25,6 @@ sudo -n bwrap --unshare-net --ro-bind "$offline" / --proc /proc --dev /dev \
     /usr/local/bin/node /mnt/npm/bin/npm-cli.js ci --offline --omit=dev --ignore-scripts --no-audit --no-fund
 
 python3 -B "$scripts/composio_release.py" "$source_dir" "$stage/worker/node_modules" "$offline/usr/local/bin/node" "$stage/component"
-chmod 755 "$stage/component"
-mv -T -- "$stage/component" "$output"
+tar --format=gnu --sort=name --mtime=@1767225600 --owner=0 --group=0 --numeric-owner \
+    -I 'gzip -n' -C "$stage/component" -cf "$stage/composio.tar.gz" .
+mv -T -- "$stage/composio.tar.gz" "$output"

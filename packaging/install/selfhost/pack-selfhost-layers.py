@@ -10,7 +10,7 @@ import sys
 SCHEMA = "SelfHostReleaseManifest/1"
 ARCH = "linux-amd64"
 LAYERS = {
-    "platform": ("platformd", "sandbox-node", "deepfork-deploy", "setup.sh", "release-tag"),
+    "platform": ("platformd", "sandbox-node", "deepfork-deploy", "setup.sh", "release-tag", "composio.tar.gz"),
     "worker": ("runtime/smolvm-resourced",),
     "vmm-firmware": ("runtime/smolvm", "libkrun.so", "firmware/libkrunfw.so",
                      "firmware/vmlinux", "firmware/kernel.config", "guest/identity-helper"),

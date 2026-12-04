@@ -19,6 +19,7 @@ import (
 
 const manifestLimit = 64 << 10
 const monolithMarker = ".verified-monolith"
+const composioArchive = "composio.tar.gz"
 
 var errManifestAbsent = errors.New("release has no layered manifest")
 
@@ -38,9 +39,9 @@ type releaseLayer struct {
 }
 
 // The manifest cannot add paths to an archive or redirect installed-file reuse.
-// Older platform builds can omit the CLI and optional guest binaries.
+// Older platform builds can omit the CLI and optional Guest binaries.
 var layerPaths = map[string][]string{
-	"platform":     {"platformd", "sandbox-node", "deepfork-deploy", "setup.sh", "release-tag", "sandboxctl", "sandbox-taskd", "sandbox-agent-session"},
+	"platform":     {"platformd", "sandbox-node", "deepfork-deploy", "setup.sh", "release-tag", "sandboxctl", "sandbox-taskd", "sandbox-agent-session", composioArchive},
 	"worker":       {"runtime/smolvm-resourced"},
 	"vmm-firmware": {"runtime/smolvm", "libkrun.so", "firmware/libkrunfw.so", "firmware/vmlinux", "firmware/kernel.config", "guest/identity-helper"},
 	"rootfs":       {"guest/system-debian.tar.gz"},
@@ -412,7 +413,7 @@ func stageFile(dir, p, want string, r io.Reader) error {
 	}
 	mode := os.FileMode(0755)
 	switch p {
-	case "release-tag", "libkrun.so", "firmware/libkrunfw.so", "firmware/vmlinux", "firmware/kernel.config", "guest/system-debian.tar.gz":
+	case "release-tag", "libkrun.so", "firmware/libkrunfw.so", "firmware/vmlinux", "firmware/kernel.config", "guest/system-debian.tar.gz", composioArchive:
 		mode = 0644
 	}
 	h := sha256.New()

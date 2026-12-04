@@ -316,7 +316,7 @@ func TestLayeredLegacyFallback(t *testing.T) {
 }
 
 func TestLayeredInvalidManifest(t *testing.T) {
-	for _, issue := range []string{"checksum", "missing checksum", "JSON", "schema", "architecture", "tag", "missing layer", "missing file",
+	for _, issue := range []string{"checksum", "missing checksum", "JSON", "schema", "architecture", "tag", "missing layer", "missing file", "missing Composio",
 		"path traversal", "URL", "control character", "release tag", "foreign file", "bad file digest", "bad archive digest", "zero size"} {
 		t.Run(issue, func(t *testing.T) {
 			f := newReleaseFixture(t)
@@ -343,6 +343,8 @@ func TestLayeredInvalidManifest(t *testing.T) {
 				delete(m.Layers, "worker")
 			case "missing file":
 				delete(l.Files, "guest/system-debian.tar.gz")
+			case "missing Composio":
+				delete(m.Layers["platform"].Files, composioArchive)
 			case "path traversal":
 				l.Asset = "../escape"
 			case "URL":
@@ -487,7 +489,7 @@ func TestPackagedLayersInstallAcrossTags(t *testing.T) {
 	for _, paths := range layerPaths {
 		for _, p := range paths {
 			switch p {
-			case "setup.sh", "release-tag", "sandboxctl", "sandbox-taskd":
+			case "setup.sh", "release-tag", "sandboxctl", "sandbox-taskd", composioArchive:
 				continue // the packer supplies the bootstrap and accepts omitted optional tools
 			}
 			putFile(t, filepath.Join(art, p), []byte("packaged "+p))
@@ -496,6 +498,18 @@ func TestPackagedLayersInstallAcrossTags(t *testing.T) {
 	if err := os.Chmod(filepath.Join(art, "deepfork-deploy"), 0755); err != nil {
 		t.Fatal(err)
 	}
+	var worker []tarEntry
+	for _, p := range composioFiles {
+		body := "packaged " + p
+		switch p {
+		case "package-lock.json":
+			body = `{"lockfileVersion":3,"packages":{"node_modules/@composio/core":{"version":"1.0.0"}}}`
+		case "node_modules/@composio/core/package.json":
+			body = `{"version":"1.0.0"}`
+		}
+		worker = append(worker, tarEntry{p, tar.TypeReg, body})
+	}
+	putFile(t, filepath.Join(art, composioArchive), makeTar(t, worker...))
 	pack := func(tag string, args ...string) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "../../packaging/install/selfhost/pack-selfhost-release.sh",
@@ -519,6 +533,19 @@ func TestPackagedLayersInstallAcrossTags(t *testing.T) {
 	layers := []string{"platform", "worker", "vmm-firmware", "rootfs"}
 	f.checkDownloads(*m, true, layers...)
 	f.verifyFiles(*m, layers...)
+	if err := f.installComposio(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range composioFiles {
+		info, err := os.Stat(filepath.Join(f.o.Install, composioInstall, p))
+		want := os.FileMode(0644)
+		if p == "bin/node" {
+			want = 0755
+		}
+		if err != nil || info.Mode().Perm() != want {
+			t.Fatalf("installed Composio member %s: %v %v", p, info, err)
+		}
+	}
 }
 
 func TestManifestHTTPErrorDoesNotFallBack(t *testing.T) {

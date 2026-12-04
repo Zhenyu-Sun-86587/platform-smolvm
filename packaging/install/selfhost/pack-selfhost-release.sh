@@ -30,6 +30,7 @@ top=deepfork-smolvm-${tag}-linux-amd64
 tree=$stage/$top
 mkdir -p "$tree"/{runtime,firmware,guest} "$stage/assets"
 install -m755 "$scripts/../../../setup.sh" "$tree/setup.sh"
+install -m644 "$artifacts/composio.tar.gz" "$tree/composio.tar.gz"
 printf '%s\n' "$tag" > "$tree/release-tag"
 chmod 644 "$tree/release-tag"
 for file in platformd sandbox-node deepfork-deploy runtime/{smolvm,smolvm-resourced} guest/identity-helper; do

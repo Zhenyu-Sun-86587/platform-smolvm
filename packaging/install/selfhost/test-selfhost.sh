@@ -174,6 +174,13 @@ done
 # Verify the tarball, standalone checksum and fresh bootstrap download path offline.
 for name in platformd sandbox-node sandboxctl sandbox-taskd sandbox-agent-session; do printf "%s fixture\n" "$name" > "$tmp/art/$name"; done
 install -m755 "$DEEPFORK_DEPLOY_BIN" "$tmp/art/deepfork-deploy"
+mkdir -p art/composio/{bin,node_modules/@composio/core}
+printf '#!/bin/sh\nexit 0\n' >art/composio/bin/node
+chmod 755 art/composio/bin/node
+printf 'fixture\n' | tee art/composio/{catalogue,connections,worker}.mjs art/composio/package.json >/dev/null
+printf '%s\n' '{"lockfileVersion":3,"packages":{"node_modules/@composio/core":{"version":"1.0.0"}}}' >art/composio/package-lock.json
+printf '%s\n' '{"version":"1.0.0"}' >art/composio/node_modules/@composio/core/package.json
+tar -C art/composio -czf art/composio.tar.gz .
 printf 'disk fixture' >"$tmp/art/guest/system-debian.ext4"
 truncate -s 16M "$tmp/art/guest/system-debian.ext4"
 packer=$scripts/pack-selfhost-release.sh
@@ -206,7 +213,7 @@ import tarfile
 
 tree = Path(sys.argv[1])
 expected = {
-    "platform": {"platformd", "sandbox-node", "sandboxctl", "sandbox-taskd", "sandbox-agent-session", "deepfork-deploy", "setup.sh", "release-tag"},
+    "platform": {"platformd", "sandbox-node", "sandboxctl", "sandbox-taskd", "sandbox-agent-session", "deepfork-deploy", "setup.sh", "release-tag", "composio.tar.gz"},
     "worker": {"runtime/smolvm-resourced"},
     "vmm-firmware": {"runtime/smolvm", "libkrun.so", "firmware/libkrunfw.so", "firmware/vmlinux",
                      "firmware/kernel.config", "guest/identity-helper"},

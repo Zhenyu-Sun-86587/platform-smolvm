@@ -10,6 +10,8 @@ Group=sandbox-platform
 {{if .Local}}SupplementaryGroups=kvm{{end}}
 EnvironmentFile={{.Etc}}/owner.env
 Environment="SANDBOX_OWNER_PASSWORD_FILE={{.Etc}}/owner-password"
+Environment="SANDBOX_COMPOSIO_NODE={{.Install}}/current/composio/bin/node"
+Environment="SANDBOX_COMPOSIO_WORKER={{.Install}}/current/composio/worker.mjs"
 ExecStart={{.Install}}/bin/platformd -config {{.Etc}}/platform.yaml
 UMask=0077
 NoNewPrivileges=yes

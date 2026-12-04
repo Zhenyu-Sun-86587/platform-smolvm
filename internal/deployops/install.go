@@ -225,6 +225,12 @@ func installHelpers(dir string) error {
 }
 func (e *engine) prepare() error {
 	o := e.o
+	if HasConsole(o.Command) {
+		info, err := os.Lstat(filepath.Join(e.art, composioArchive))
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return errors.Join(errors.New("missing or invalid Composio release archive"), err)
+		}
+	}
 	if _, err := e.cmd("id", "-u", account); err != nil {
 		if err = e.run("useradd", "--system", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", "--user-group", account); err != nil {
 			return err
@@ -402,6 +408,9 @@ func (e *engine) login(args ...string) error {
 func (e *engine) console() error {
 	o := e.o
 	var err error
+	if err = e.installComposio(); err != nil {
+		return err
+	}
 	if err = e.installBin("platformd", o.Install+"/bin", true); err != nil {
 		return err
 	}
