@@ -166,6 +166,11 @@ def _result(session, op, request, turn, kept):
     )
 
 
+class _AgentEventStreamError(PlatformError):
+    def __init__(self, detail):
+        super().__init__(httpx.Response(detail["status"], json={"error": detail}))
+
+
 def _observe_events(page, after_seq, on_gap):
     if page.get("gap"):
         resume = page["resume_after_seq"]
@@ -327,6 +332,7 @@ class AgentSessionsResource:
             for line in response.iter_lines():
                 if line:
                     yield json.loads(line)
+            raise httpx.ReadError("Agent event stream closed before completion")
 
     def events(self, session_id, *, after_seq=0, follow=True, on_gap=None):
         """Observe Guest events, reconnecting after the last delivered sequence."""
@@ -336,7 +342,10 @@ class AgentSessionsResource:
             try:
                 with closing(self._event_pages(session_id, after_seq, follow)) as pages:
                     for page in pages:
-                        failures = 0
+                        if error := page.get("error"):
+                            raise _AgentEventStreamError(error)
+                        if page["next_after_seq"] > after_seq:
+                            failures = 0
                         yield from _observe_events(page, after_seq, on_gap)
                         next_seq = page["next_after_seq"]
                         if next_seq < after_seq:
@@ -345,7 +354,7 @@ class AgentSessionsResource:
                         if page.get("complete"):
                             return
             except Exception as error:
-                if not follow or not _retryable(error) or failures >= 5:
+                if isinstance(error, _AgentEventStreamError) or not follow or not _retryable(error) or failures >= 5:
                     raise
                 failures += 1
             if not follow and after_seq == initial:
@@ -559,6 +568,7 @@ class AsyncAgentSessionsResource:
             async for line in response.aiter_lines():
                 if line:
                     yield json.loads(line)
+            raise httpx.ReadError("Agent event stream closed before completion")
 
     async def events(self, session_id, *, after_seq=0, follow=True, on_gap=None):
         """Observe Guest events, reconnecting after the last delivered sequence."""
@@ -568,7 +578,10 @@ class AsyncAgentSessionsResource:
             try:
                 async with aclosing(self._event_pages(session_id, after_seq, follow)) as pages:
                     async for page in pages:
-                        failures = 0
+                        if error := page.get("error"):
+                            raise _AgentEventStreamError(error)
+                        if page["next_after_seq"] > after_seq:
+                            failures = 0
                         for event in _observe_events(page, after_seq, on_gap):
                             yield event
                         next_seq = page["next_after_seq"]
@@ -578,7 +591,7 @@ class AsyncAgentSessionsResource:
                         if page.get("complete"):
                             return
             except Exception as error:
-                if not follow or not _retryable(error) or failures >= 5:
+                if isinstance(error, _AgentEventStreamError) or not follow or not _retryable(error) or failures >= 5:
                     raise
                 failures += 1
             if not follow and after_seq == initial:

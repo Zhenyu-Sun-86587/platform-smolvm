@@ -176,6 +176,7 @@ type Request struct {
 	ClearQueue         bool            `json:"clear_queue,omitempty"`
 	ExpectedActiveTurn *string         `json:"expected_active_turn,omitempty"`
 	AfterSeq           uint64          `json:"after_seq,omitempty"`
+	WaitMillis         int             `json:"wait_ms,omitempty"`
 	Limit              int             `json:"limit,omitempty"`
 	TimeoutSecs        int             `json:"timeout_secs,omitempty"`
 	MaxSteps           int             `json:"max_steps,omitempty"`

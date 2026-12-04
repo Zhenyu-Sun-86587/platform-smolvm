@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -62,11 +63,22 @@ func TestBoxdAgentRunHistoryFromHibernatedMachine(t *testing.T) {
 type boxdAgentEventsGuest struct {
 	m12TestAdapter
 	rt.NativeGuestControl
-	last  atomic.Uint64
-	calls atomic.Uint64
+	mu      sync.Mutex
+	last    uint64
+	changed chan struct{}
+	waiting chan struct{}
+	calls   atomic.Uint64
 }
 
-func (g *boxdAgentEventsGuest) GuestExec(_ context.Context, ref rt.ExecutionRef, req rt.ExecRequest) (rt.ExecResult, error) {
+func (g *boxdAgentEventsGuest) publish(last uint64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.last = last
+	close(g.changed)
+	g.changed = make(chan struct{})
+}
+
+func (g *boxdAgentEventsGuest) GuestExec(ctx context.Context, ref rt.ExecutionRef, req rt.ExecRequest) (rt.ExecResult, error) {
 	var input agents.Request
 	if err := json.Unmarshal([]byte(req.Stdin), &input); err != nil {
 		return rt.ExecResult{}, err
@@ -75,7 +87,20 @@ func (g *boxdAgentEventsGuest) GuestExec(_ context.Context, ref rt.ExecutionRef,
 		return rt.ExecResult{}, fmt.Errorf("invalid session execution: %+v %+v", input, ref)
 	}
 	g.calls.Add(1)
-	last := g.last.Load()
+	g.mu.Lock()
+	last, changed := g.last, g.changed
+	g.mu.Unlock()
+	if input.AfterSeq >= last && input.WaitMillis > 0 {
+		g.waiting <- struct{}{}
+		select {
+		case <-ctx.Done():
+			return rt.ExecResult{}, ctx.Err()
+		case <-changed:
+		}
+		g.mu.Lock()
+		last = g.last
+		g.mu.Unlock()
+	}
 	page := &agents.EventPage{RetainedFrom: 5, LastSeq: last, ResumeAfter: input.AfterSeq}
 	if input.AfterSeq < 4 {
 		page.Gap, page.ResumeAfter = true, 4
@@ -88,7 +113,7 @@ func (g *boxdAgentEventsGuest) GuestExec(_ context.Context, ref rt.ExecutionRef,
 }
 
 func TestBoxdAgentEventStreamOrderGapCancelAndScope(t *testing.T) {
-	guest := &boxdAgentEventsGuest{}
+	guest := &boxdAgentEventsGuest{changed: make(chan struct{}), waiting: make(chan struct{}, 8)}
 	f := newM12StorageFixture(t, guest)
 	if _, err := f.DB.DB().Exec("UPDATE runtime_bindings SET power_state='running' WHERE id='m12-binding'"); err != nil {
 		t.Fatal(err)
@@ -140,7 +165,7 @@ func TestBoxdAgentEventStreamOrderGapCancelAndScope(t *testing.T) {
 	if guest.calls.Load() != 0 {
 		t.Fatal("unauthorized request reached the Guest")
 	}
-	guest.last.Store(5)
+	guest.publish(5)
 	watch, stop := context.WithCancel(ctx)
 	defer stop()
 	connection := open(watch, 1, f.readToken, 200)
@@ -160,13 +185,26 @@ func TestBoxdAgentEventStreamOrderGapCancelAndScope(t *testing.T) {
 	if page := read(decoder, 5); !page.Gap || page.Resume != 4 {
 		t.Fatalf("invalid gap: %+v", page)
 	}
-	guest.last.Store(6)
+	select {
+	case <-guest.waiting:
+	case <-ctx.Done():
+		t.Fatal("event connection did not start a blocking read")
+	}
+	select {
+	case <-guest.waiting:
+		t.Fatal("idle event connection repeatedly called the Guest")
+	case <-time.After(450 * time.Millisecond):
+	}
+	if got := guest.calls.Load(); got != 2 {
+		t.Fatalf("initial read and one blocking read expected, got %d", got)
+	}
+	guest.publish(6)
 	read(decoder, 6)
 	stop()
 	if err := decoder.Decode(new(agentEventPage)); err == nil {
 		t.Fatal("cancelled observation still readable")
 	}
-	guest.last.Store(7)
+	guest.publish(7)
 	next := open(ctx, 6, f.readToken, 200)
 	defer next.Body.Close()
 	if page := read(json.NewDecoder(next.Body), 7); page.Gap {
@@ -176,8 +214,9 @@ func TestBoxdAgentEventStreamOrderGapCancelAndScope(t *testing.T) {
 	if _, err := f.DB.DB().Exec("UPDATE credentials SET revoked_at=? WHERE id=?", time.Now().UnixMilli(), principal.CredentialID); err != nil {
 		t.Fatal(err)
 	}
-	guest.last.Store(8)
-	if err := json.NewDecoder(next.Body).Decode(new(agentEventPage)); err == nil {
-		t.Fatal("revoked observation still received an event")
+	var failed agentEventPage
+	if err := json.NewDecoder(next.Body).Decode(&failed); err != nil || failed.Error == nil ||
+		failed.Error.Status != 401 || failed.Error.Code != "UNAUTHENTICATED" || len(failed.Items) != 0 {
+		t.Fatalf("revocation did not terminate with a permission frame: %+v, %v", failed, err)
 	}
 }

@@ -1,6 +1,8 @@
 import { PlatformError, UnknownWriteError } from "./errors.js";
 import { checkedInteger, observeUntil, query } from "./streaming.js";
 import { pause } from "./transport.js";
+class AgentEventStreamError extends PlatformError {
+}
 const agentEventStream = "application/x-ndjson";
 const path = (id) => "agents/" + encodeURIComponent(id);
 const machinePath = (id) => "machines/" + encodeURIComponent(id) + "/agents";
@@ -148,7 +150,7 @@ export class AgentSessionsResource {
             for (;;) {
                 const { value, done } = await reader.read();
                 if (done)
-                    return;
+                    throw new TypeError("Agent event stream closed before completion");
                 pending += value;
                 let newline = pending.indexOf("\n");
                 while (newline >= 0) {
@@ -172,7 +174,10 @@ export class AgentSessionsResource {
             const initial = afterSeq;
             try {
                 for await (const page of this.eventPages(sessionId, afterSeq, follow, signal)) {
-                    failures = 0;
+                    if (page.error)
+                        throw new AgentEventStreamError(page.error.status, page.error);
+                    if (page.next_after_seq > afterSeq)
+                        failures = 0;
                     if (page.gap) {
                         const resume = checkedInteger(page.resume_after_seq ?? page.next_after_seq, "resumeAfterSeq", afterSeq);
                         if (!onGap)
@@ -194,7 +199,7 @@ export class AgentSessionsResource {
             }
             catch (error) {
                 signal?.throwIfAborted();
-                if (!follow || !retryableRead(error) || failures++ >= 5)
+                if (error instanceof AgentEventStreamError || !follow || !retryableRead(error) || failures++ >= 5)
                     throw error;
             }
             if (!follow && afterSeq === initial)

@@ -242,3 +242,49 @@ func TestBoxdInterruptCurrentTargetAndClearQueue(t *testing.T) {
 		})
 	}
 }
+
+func TestBoxdAgentEventWaitWakesOnPersistAndHonorsCancel(t *testing.T) {
+	a, _ := newHarnessFixture(t, "claude", true)
+	type result struct {
+		response Response
+		err      error
+	}
+	res := make(chan result, 1)
+	req := Request{Method: "events", SessionID: a.cfg.SessionID, OwnerEpoch: a.cfg.OwnerEpoch, AfterSeq: a.state.Session.LastSeq, WaitMillis: 2000}
+	read := func(ctx context.Context) {
+		response, err := a.waitEvents(ctx, req)
+		res <- result{response, err}
+	}
+	go read(t.Context())
+	select {
+	case early := <-res:
+		t.Fatalf("idle read returned early: %+v", early)
+	case <-time.After(50 * time.Millisecond):
+	}
+	closeReq := Request{Method: "close", SessionID: a.cfg.SessionID, OwnerEpoch: a.cfg.OwnerEpoch}
+	if _, err := a.request(closeReq); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-res:
+		page := got.response.EventPage
+		if got.err != nil || got.response.Session == nil || got.response.Session.State != "closed" ||
+			page == nil || len(page.Events) != 1 || page.Events[0].Type != "session.closed" {
+			t.Fatalf("unexpected final event page: %+v error=%v", got.response, got.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("persisted event did not wake blocking read")
+	}
+	b, _ := newHarnessFixture(t, "claude", true)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req.AfterSeq = b.state.Session.LastSeq
+	go func() {
+		_, err := b.waitEvents(ctx, req)
+		res <- result{err: err}
+	}()
+	cancel()
+	if got := <-res; !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("watch cancel returned %v", got.err)
+	}
+}

@@ -123,6 +123,7 @@ test("Boxd agent interrupt defaults to the current turn and can clear the queue"
 test("Boxd watch reconnects by sequence, reports retention gaps and closes the stream", async t => {
   const cursors = [], gaps = []
   let cancelled = false
+  let drop
   const encoder = new TextEncoder()
   const client = new BrowserClient("https://platform.invalid", "auth", { fetch: async (url, init) => {
     assert.equal(new Headers(init.headers).get("Accept"), "application/x-ndjson")
@@ -136,7 +137,7 @@ test("Boxd watch reconnects by sequence, reports retention gaps and closes the s
         const data = JSON.stringify(page) + "\n"
         controller.enqueue(encoder.encode(data.slice(0, 12)))
         controller.enqueue(encoder.encode(data.slice(12)))
-        if (after === 1) controller.close()
+        if (after === 1) drop = () => controller.error(new TypeError("connection reset"))
       },
       cancel() { cancelled = true },
     }), { headers: { "Content-Type": "application/x-ndjson" } })
@@ -145,6 +146,7 @@ test("Boxd watch reconnects by sequence, reports retention gaps and closes the s
   const events = []
   for await (const event of client.agents.watch("session", { afterSeq: 1, onGap: resume => gaps.push(resume) })) {
     events.push(event.seq)
+    if (event.seq === 4) drop()
     if (event.seq === 5) break
   }
   assert.deepEqual(cursors, [1, 4])
@@ -188,4 +190,21 @@ test("Boxd SDK subscription authorization uses the provider's actual flow", asyn
   }
   assert.equal((await agents.getLogin("claude")).connected, true)
   assert.equal((await agents.logout("claude")).disconnected, true)
+})
+
+test("Boxd watch exposes terminal authorization failure without reconnecting", async t => {
+  let calls = 0
+  const client = new BrowserClient("https://platform.invalid", "auth", { fetch: async () => {
+    calls++
+    return new Response([
+      JSON.stringify({ items: [{ seq: 1 }], next_after_seq: 1 }),
+      JSON.stringify({ error: { status: 401, code: "UNAUTHENTICATED", message: "revoked" }, next_after_seq: 1 }),
+      "",
+    ].join("\n"), { headers: { "Content-Type": "application/x-ndjson" } })
+  } })
+  t.after(() => client.close())
+  const stream = client.agents.watch("session")
+  assert.equal((await stream.next()).value.seq, 1)
+  await assert.rejects(stream.next(), { status: 401, code: "UNAUTHENTICATED" })
+  assert.equal(calls, 1)
 })

@@ -1,4 +1,4 @@
-import type { Client, MachineWriteOptions, Operation, WriteOptions } from "./index.js"
+import type { Client, ErrorDetail, MachineWriteOptions, Operation, WriteOptions } from "./index.js"
 import { PlatformError, UnknownWriteError } from "./errors.js"
 import { checkedInteger, observeUntil, query } from "./streaming.js"
 import type { WaitOptions } from "./streaming.js"
@@ -99,6 +99,7 @@ export interface AgentEventPage {
   gap?: boolean
   resume_after_seq?: number
   complete?: boolean
+  error?: ErrorDetail & { status: number }
 }
 
 export interface AgentRunSummary {
@@ -192,6 +193,8 @@ export interface AgentRunResult {
   kept: boolean
   close_error?: string
 }
+
+class AgentEventStreamError extends PlatformError {}
 
 const agentEventStream = "application/x-ndjson"
 const path = (id: string) => "agents/" + encodeURIComponent(id)
@@ -342,7 +345,7 @@ export class AgentSessionsResource {
     try {
       for (;;) {
         const { value, done } = await reader.read()
-        if (done) return
+        if (done) throw new TypeError("Agent event stream closed before completion")
         pending += value
         let newline = pending.indexOf("\n")
         while (newline >= 0) {
@@ -365,7 +368,8 @@ export class AgentSessionsResource {
       const initial = afterSeq
       try {
         for await (const page of this.eventPages(sessionId, afterSeq, follow, signal)) {
-          failures = 0
+          if (page.error) throw new AgentEventStreamError(page.error.status, page.error)
+          if (page.next_after_seq > afterSeq) failures = 0
           if (page.gap) {
             const resume = checkedInteger(page.resume_after_seq ?? page.next_after_seq, "resumeAfterSeq", afterSeq)
             if (!onGap) throw new AgentEventGap(resume)
@@ -384,7 +388,7 @@ export class AgentSessionsResource {
         }
       } catch (error) {
         signal?.throwIfAborted()
-        if (!follow || !retryableRead(error) || failures++ >= 5) throw error
+        if (error instanceof AgentEventStreamError || !follow || !retryableRead(error) || failures++ >= 5) throw error
       }
       if (!follow && afterSeq === initial) return
       if (follow && afterSeq === initial) await pause(400, signal)

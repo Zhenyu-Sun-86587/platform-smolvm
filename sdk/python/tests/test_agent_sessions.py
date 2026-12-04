@@ -5,7 +5,7 @@ import unittest
 
 import httpx
 
-from sandbox_platform import AsyncClient, Client, WaitCancelled
+from sandbox_platform import AsyncClient, Client, PlatformError, WaitCancelled
 
 
 class AgentSessionsTest(unittest.IsolatedAsyncioTestCase):
@@ -180,6 +180,30 @@ class BoxdAgentStreamTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cursors, [1, 4])
             self.assertEqual(gaps, [3])
             self.assertTrue(all(stream.closed for stream in streams))
+
+
+    def test_watch_reports_terminal_read_error_without_retry(self):
+        calls = 0
+
+        def handle(_request):
+            nonlocal calls
+            calls += 1
+            frames = [
+                {"items": [{"seq": 1}], "next_after_seq": 1},
+                {"error": {"status": 503, "code": "AGENT_EVENT_READ_FAILED", "message": "read failed"}},
+            ]
+            data = "".join(json.dumps(frame) + "\n" for frame in frames)
+            return httpx.Response(200, headers={"Content-Type": "application/x-ndjson"}, content=data)
+
+        with Client(AgentSessionsTest.origin, "fixture") as client:
+            client._http.close()
+            client._http = httpx.Client(base_url=AgentSessionsTest.origin + "/v1/", transport=httpx.MockTransport(handle))
+            stream = client.agents.watch("session")
+            self.assertEqual(next(stream)["seq"], 1)
+            with self.assertRaises(PlatformError) as error:
+                next(stream)
+            self.assertEqual(error.exception.code, "AGENT_EVENT_READ_FAILED")
+        self.assertEqual(calls, 1)
 
 
 class BoxdAgentLoginTest(unittest.IsolatedAsyncioTestCase):

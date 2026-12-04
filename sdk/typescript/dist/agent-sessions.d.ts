@@ -1,4 +1,4 @@
-import type { Client, MachineWriteOptions, Operation, WriteOptions } from "./index.js";
+import type { Client, ErrorDetail, MachineWriteOptions, Operation, WriteOptions } from "./index.js";
 import type { WaitOptions } from "./streaming.js";
 export type AgentState = "starting" | "idle" | "running" | "closed" | "failed" | "unknown" | "not_adopted";
 export type AgentFinishReason = "done" | "interrupted" | "timeout" | "max_steps" | "max_tokens" | "refused" | "failed" | "unknown";
@@ -93,6 +93,9 @@ export interface AgentEventPage {
     gap?: boolean;
     resume_after_seq?: number;
     complete?: boolean;
+    error?: ErrorDetail & {
+        status: number;
+    };
 }
 export interface AgentRunSummary {
     summary_id: string;

@@ -142,7 +142,13 @@ func serve(ctx context.Context, cfg Config) error {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		reply, err := a.request(request)
+		var reply Response
+		var err error
+		if request.Method == "events" && request.WaitMillis != 0 {
+			reply, err = a.waitEvents(r.Context(), request)
+		} else {
+			reply, err = a.request(request)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(withError(reply, err))
 	})

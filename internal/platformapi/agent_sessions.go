@@ -554,7 +554,7 @@ func (s *Server) agentEvents(w http.ResponseWriter, r *http.Request, p auth.Prin
 	if r.Header.Get("Accept") == agentEventStreamType {
 		return s.streamAgentEvents(w, r, p, row, after, limit)
 	}
-	page, err := s.readAgentEventPage(r.Context(), row, after, limit)
+	page, err := s.readAgentEventPage(r.Context(), row, after, limit, 0)
 	if err != nil {
 		return err
 	}
@@ -564,19 +564,20 @@ func (s *Server) agentEvents(w http.ResponseWriter, r *http.Request, p auth.Prin
 const agentEventStreamType = "application/x-ndjson"
 
 type agentEventPage struct {
-	Items    []agents.Event `json:"items"`
-	Next     uint64         `json:"next_after_seq"`
-	Gap      bool           `json:"gap"`
-	Resume   uint64         `json:"resume_after_seq"`
-	Complete bool           `json:"complete"`
+	Items    []agents.Event         `json:"items"`
+	Next     uint64                 `json:"next_after_seq"`
+	Gap      bool                   `json:"gap"`
+	Resume   uint64                 `json:"resume_after_seq"`
+	Complete bool                   `json:"complete"`
+	Error    *agentEventStreamError `json:"error,omitempty"`
 }
 
-func (s *Server) readAgentEventPage(ctx context.Context, row agentsindex.Record, after uint64, limit int) (agentEventPage, error) {
+func (s *Server) readAgentEventPage(ctx context.Context, row agentsindex.Record, after uint64, limit, waitMillis int) (agentEventPage, error) {
 	b, err := s.runningAgentBinding(ctx, row)
 	if err != nil {
 		return agentEventPage{}, err
 	}
-	res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "events", AfterSeq: after, Limit: limit})
+	res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "events", AfterSeq: after, Limit: limit, WaitMillis: waitMillis})
 	if err != nil {
 		return agentEventPage{}, agentRPCFailure(err)
 	}
@@ -586,6 +587,9 @@ func (s *Server) readAgentEventPage(ctx context.Context, row agentsindex.Record,
 	guest := res.EventPage
 	page := agentEventPage{Items: guest.Events, Next: after, Resume: guest.ResumeAfter, Gap: guest.Gap}
 	if page.Gap {
+		if guest.RetainedFrom == 0 {
+			return agentEventPage{}, agentFailure("SERVICE_NOT_READY", "The Guest returned an invalid Agent event retention cursor")
+		}
 		page.Resume = guest.RetainedFrom - 1
 		page.Next = page.Resume
 	}
@@ -595,17 +599,36 @@ func (s *Server) readAgentEventPage(ctx context.Context, row agentsindex.Record,
 	for _, item := range page.Items {
 		page.Next = max(page.Next, item.Seq)
 	}
+	if waitMillis > 0 && page.Next == after && res.Session != nil && res.Session.State == "unknown" {
+		return agentEventPage{}, agentFailure("SERVICE_NOT_READY", "The Guest Agent Session owner is unavailable")
+	}
 	page.Complete = res.Session != nil && (res.Session.State == "closed" || res.Session.State == "failed") && page.Next >= guest.LastSeq
 	return page, nil
 }
 
+type agentEventStreamError struct {
+	Status  int    `json:"status"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func agentEventReadError(err error) *agentEventStreamError {
+	switch {
+	case errors.Is(err, auth.ErrUnauthenticated), errors.Is(err, registry.ErrUnauthorized):
+		return &agentEventStreamError{http.StatusUnauthorized, "UNAUTHENTICATED", err.Error()}
+	case errors.Is(err, auth.ErrForbidden):
+		return &agentEventStreamError{http.StatusForbidden, "PERMISSION_DENIED", err.Error()}
+	}
+	var failure *lifecycle.Failure
+	if errors.As(err, &failure) {
+		return &agentEventStreamError{http.StatusConflict, failure.Code, failure.Message}
+	}
+	return &agentEventStreamError{http.StatusServiceUnavailable, "AGENT_EVENT_READ_FAILED", "Could not read events from the Agent Session execution"}
+}
+
 func (s *Server) streamAgentEvents(w http.ResponseWriter, r *http.Request, p auth.Principal, row agentsindex.Record, after uint64, limit int) error {
-	ctx := r.Context()
-	encoder, controller := json.NewEncoder(w), http.NewResponseController(w)
-	w.Header().Add("Vary", "Accept")
-	var lastFlush time.Time
-	tick := time.NewTicker(350 * time.Millisecond)
-	defer tick.Stop()
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
 	check := func() error {
 		if delegated := agentDelegationFrom(ctx); delegated != nil {
 			return delegated.check(ctx)
@@ -619,44 +642,83 @@ func (s *Server) streamAgentEvents(w http.ResponseWriter, r *http.Request, p aut
 		}
 		return current.Authorize(auth.ActionRead, row.MachineID)
 	}
-	for ctx.Err() == nil {
-		if err := check(); err != nil {
-			if lastFlush.IsZero() {
-				return err
+	page, err := s.readAgentEventPage(ctx, row, after, limit, 0)
+	if err != nil {
+		return err
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	w.Header().Add("Vary", "Accept")
+	w.Header().Set("Content-Type", agentEventStreamType)
+	w.Header().Set("X-Accel-Buffering", "no")
+	encoder, controller := json.NewEncoder(w), http.NewResponseController(w)
+	flush := func(page agentEventPage) bool {
+		return encoder.Encode(page) == nil && controller.Flush() == nil
+	}
+	if !flush(page) || page.Complete {
+		return nil
+	}
+	after = page.Next
+	reauth := time.NewTicker(time.Second)
+	defer reauth.Stop()
+	heartbeat := time.NewTicker(5 * time.Second)
+	defer heartbeat.Stop()
+
+	type readResult struct {
+		page agentEventPage
+		err  error
+	}
+	readNext := func(cursor uint64) <-chan readResult {
+		result := make(chan readResult, 1)
+		go func() {
+			page, err := s.readAgentEventPage(ctx, row, cursor, limit, 10000)
+			result <- readResult{page, err}
+		}()
+		return result
+	}
+	failStream := func(err error) error {
+		flush(agentEventPage{Next: after, Error: agentEventReadError(err)})
+		return nil
+	}
+	pending := readNext(after)
+	for {
+		select {
+		case <-ctx.Done():
+			if cause := context.Cause(r.Context()); errors.Is(cause, auth.ErrUnauthenticated) || errors.Is(cause, auth.ErrForbidden) {
+				return failStream(cause)
 			}
 			return nil
-		}
-		page, err := s.readAgentEventPage(ctx, row, after, limit)
-		if err != nil {
-			if lastFlush.IsZero() {
-				return err
+		case <-reauth.C:
+			if err := check(); err != nil {
+				return failStream(err)
 			}
-			return nil
-		}
-		if lastFlush.IsZero() || page.Next != after || page.Complete || time.Since(lastFlush) >= 2*time.Second {
-			if lastFlush.IsZero() {
-				w.Header().Set("Content-Type", agentEventStreamType)
-				w.Header().Set("X-Accel-Buffering", "no")
-			}
-			if err := encoder.Encode(page); err != nil {
+		case <-heartbeat.C:
+			if !flush(agentEventPage{Items: []agents.Event{}, Next: after}) {
 				return nil
 			}
-			if err := controller.Flush(); err != nil || page.Complete {
-				return nil
+		case result := <-pending:
+			if ctx.Err() != nil {
+				// Let the cancellation case report the delegated authority failure.
+				pending = nil
+				continue
 			}
-			lastFlush = time.Now()
-		}
-		caughtUp := page.Next == after
-		after = page.Next
-		if caughtUp {
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-tick.C:
+			if err := check(); err != nil {
+				return failStream(err)
 			}
+			if result.err != nil {
+				return failStream(result.err)
+			}
+			page := result.page
+			if page.Next != after || page.Complete || page.Gap {
+				if !flush(page) || page.Complete {
+					return nil
+				}
+				after = page.Next
+			}
+			pending = readNext(after)
 		}
 	}
-	return nil
 }
 
 type agentSendInput struct {

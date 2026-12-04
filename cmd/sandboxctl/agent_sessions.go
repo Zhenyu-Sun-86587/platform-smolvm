@@ -393,6 +393,10 @@ type agentCLIEventPage struct {
 	Gap      bool   `json:"gap"`
 	Resume   uint64 `json:"resume_after_seq"`
 	Complete bool   `json:"complete"`
+	Error    *struct {
+		Status int `json:"status"`
+		apiErrorDetail
+	} `json:"error"`
 }
 
 func (c *client) watchAgentEvents(cmd *cobra.Command, id string, after uint64, follow bool) error {
@@ -422,8 +426,13 @@ func (c *client) watchAgentEvents(cmd *cobra.Command, id string, after uint64, f
 			if err := decoder.Decode(&page); err != nil {
 				return retry(err)
 			}
-			failures = 0
+			if page.Error != nil {
+				return false, &apiError{Status: page.Error.Status, Detail: page.Error.apiErrorDetail}
+			}
 			initial := after
+			if page.Next > initial {
+				failures = 0
+			}
 			if page.Gap {
 				if err := c.print(cmd, map[string]any{"gap": true, "resume_after_seq": page.Resume}); err != nil {
 					return false, err
