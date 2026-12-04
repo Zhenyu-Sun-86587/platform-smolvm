@@ -184,6 +184,9 @@ func (s *Server) guestRelayExec(w http.ResponseWriter, r *http.Request, peer aut
 	if !ok {
 		return rt.ErrUnsupported
 	}
+	if err := s.RequireGuestTools(call, scope); err != nil {
+		return err
+	}
 	if err := check(call); err != nil {
 		return err
 	}

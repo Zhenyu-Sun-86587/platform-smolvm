@@ -18,13 +18,14 @@ const systemSSHCommand = "/usr/local/sbin/sandbox-system-ssh-sync"
 const SystemSSHPort = 2222
 
 type nativeSSHEvidence struct {
-	Hostname     string                      `json:"hostname,omitempty"`
-	Ready        bool                        `json:"ssh_ready"`
-	Key          string                      `json:"ssh_host_key,omitempty"`
-	KeysetDigest string                      `json:"ssh_keyset_digest,omitempty"`
-	Execution    rt.ExecutionRef             `json:"ssh_execution"`
-	FileTransfer *rt.GuestFileEvidence       `json:"file_transfer,omitempty"`
-	ExecStream   *rt.GuestExecStreamEvidence `json:"exec_stream,omitempty"`
+	Hostname         string                      `json:"hostname,omitempty"`
+	Ready            bool                        `json:"ssh_ready"`
+	Key              string                      `json:"ssh_host_key,omitempty"`
+	KeysetDigest     string                      `json:"ssh_keyset_digest,omitempty"`
+	Execution        rt.ExecutionRef             `json:"ssh_execution"`
+	GuestToolsDigest string                      `json:"guest_tools_digest,omitempty"`
+	FileTransfer     *rt.GuestFileEvidence       `json:"file_transfer,omitempty"`
+	ExecStream       *rt.GuestExecStreamEvidence `json:"exec_stream,omitempty"`
 }
 
 type nativeSSHRequest struct {
@@ -125,21 +126,21 @@ func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Bindin
 	if needsHostname {
 		var toolsReady, toolsDeadline <-chan struct{}
 		if e.GuestTools != nil && release == rt.SystemBootProfile && ref == binding.ExecutionRef() && binding.PowerState == registry.PowerRunning {
-			// Prepare the CLI alongside the initial hostname. An unavailable
-			// update gets retried independently of SSH after the first attempt.
-			install, stop := context.WithTimeout(ctx, 8*time.Second)
+			// Prepare the CLI alongside the initial hostname. The user command
+			// entry points will require the result for this execution.
+			install, stop := context.WithTimeout(ctx, guestToolsAdmissionTimeout)
 			defer stop()
 			done := make(chan struct{})
 			toolsReady = done
 			toolsDeadline = install.Done()
 			go func() {
 				defer close(done)
-				e.installGuestTools(install, adapter, binding)
+				_ = e.installGuestTools(install, binding)
 			}()
 		}
 		evidence.Hostname = e.reconcileGuestHostname(probe, guest, binding, ref, name)
 		if evidence.Hostname == "" {
-			x.GuestManagementEvidence = JSON(nativeSSHEvidence{Execution: ref})
+			x.GuestManagementEvidence = JSON(nativeSSHEvidence{Execution: ref, GuestToolsDigest: evidence.GuestToolsDigest})
 			return ""
 		}
 		if toolsReady != nil {
@@ -332,6 +333,6 @@ func (j *Job) driveNativeSSH(ctx context.Context, routeError error) error {
 	x := nativeObservation(j.Binding, ref, registry.PowerRunning, j.Binding.CapabilityProfileID)
 	x.GuestManagementStatus = "ready"
 	x.GuestManagementEvidence = JSON(nativeSSHEvidence{Ready: true, Key: key, KeysetDigest: request.KeysetDigest, Execution: ref,
-		Hostname: previous.Hostname, FileTransfer: previous.FileTransfer, ExecStream: previous.ExecStream})
+		Hostname: previous.Hostname, GuestToolsDigest: previous.GuestToolsDigest, FileTransfer: previous.FileTransfer, ExecStream: previous.ExecStream})
 	return j.Done(ctx, registry.TransitionRequest{Effect: registry.EffectApplied, Observation: &x})
 }

@@ -624,6 +624,9 @@ func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op registry.Op
 	ref := inventory.Execution.ExecutionRef
 	x := runningForkObservation(warmBinding(route, name), ref, inventory, inventory.ForkEvidence())
 	x.Native.VerifiedLaunch = true
+	if e.GuestTools != nil {
+		x.GuestManagementEvidence = JSON(nativeSSHEvidence{Execution: ref, GuestToolsDigest: e.GuestTools.Digest()})
+	}
 	if request.Network != nil {
 		x.Native.NetworkIdentity = "published"
 	}

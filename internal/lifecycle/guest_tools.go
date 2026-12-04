@@ -2,13 +2,12 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
-	"sync"
 	"time"
 
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
-	"sandbox-platform/internal/templates"
 )
 
 type GuestTools interface {
@@ -16,18 +15,39 @@ type GuestTools interface {
 	Install(context.Context, rt.Adapter, registry.Binding, func(context.Context) error) error
 }
 
-type guestToolsAttempt struct {
-	mu        sync.Mutex
+const GuestToolsSyncPending = "GUEST_TOOLS_SYNC_PENDING"
+const guestToolsAdmissionTimeout = 15 * time.Second
+
+type guestToolsKey struct {
+	binding   string
 	execution rt.ExecutionRef
-	retryAt   time.Time
 }
 
-func (a *guestToolsAttempt) due(execution rt.ExecutionRef) bool {
-	return a.execution != execution || !a.retryAt.IsZero() && !time.Now().Before(a.retryAt)
+type guestToolsAttempt struct {
+	lock    chan struct{}
+	done    bool
+	retryAt time.Time
+	err     error
 }
 
-// Installed warm children do not receive the binary again. Synchronization of
-// running machines is independent of Guest management and SSH readiness.
+func (a *guestToolsAttempt) due() bool {
+	return !a.done || a.err != nil && !time.Now().Before(a.retryAt)
+}
+
+// RequireGuestTools opens user execution only after the current guest has
+// the release tools. Repeated requests reuse the proof for this execution.
+func (e *Engine) RequireGuestTools(ctx context.Context, b registry.Binding) error {
+	if e.GuestTools == nil || bindingRuntime(b).Legacy() {
+		return nil
+	}
+	call, cancel := context.WithTimeout(ctx, guestToolsAdmissionTimeout)
+	defer cancel()
+	if err := e.installGuestTools(call, b); err != nil {
+		return &Failure{Code: GuestToolsSyncPending, Message: "The guest CLI is updating. Retry the command shortly."}
+	}
+	return nil
+}
+
 func (e *Engine) runGuestTools(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
@@ -46,81 +66,109 @@ func (e *Engine) syncGuestTools(ctx context.Context) {
 	if err != nil || ctl.Maintenance {
 		return
 	}
+	// Capture existing keys before reading the registry. A newly published
+	// execution admitted during the scan must retain its synchronization proof.
+	existing := make(map[guestToolsKey]*guestToolsAttempt)
+	e.guestToolsAttempts.Range(func(key, value any) bool {
+		existing[key.(guestToolsKey)] = value.(*guestToolsAttempt)
+		return true
+	})
 	machines, err := e.DB.ListMachines(ctx)
 	if err != nil {
 		return
 	}
-	active := make(map[string]bool, len(machines))
 	for _, m := range machines {
-		if m.CurrentBinding == nil || ctx.Err() != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		if m.CurrentBinding == nil {
 			continue
 		}
 		b := *m.CurrentBinding
-		active[b.ID] = true
+		key := guestToolsKey{b.ID, b.ExecutionRef()}
+		delete(existing, key)
 		if m.ActiveOperationID != "" || b.PowerState != registry.PowerRunning || b.GuestManagementStatus != "ready" || bindingRuntime(b).Legacy() {
 			continue
 		}
-		if value, ok := e.guestToolsAttempts.Load(b.ID); ok {
+		if value, ok := e.guestToolsAttempts.Load(key); ok {
 			attempt := value.(*guestToolsAttempt)
-			if !attempt.mu.TryLock() {
+			select {
+			case attempt.lock <- struct{}{}:
+			default:
 				continue
 			}
-			due := attempt.due(b.ExecutionRef())
-			attempt.mu.Unlock()
+			due := attempt.due()
+			<-attempt.lock
 			if !due {
 				continue
 			}
 		}
-		template, err := e.DB.GetTemplate(ctx, m.TemplateID)
-		if err != nil || template.GuestRelease != rt.SystemBootProfile {
-			continue
-		}
-		spec, err := templates.ReadSpec(template)
-		if err != nil || spec.BootMode != rt.BootSystem {
-			continue
-		}
-		adapter, err := e.ForBinding(b)
-		if err != nil {
-			continue
-		}
 		call, cancel := context.WithTimeout(ctx, 60*time.Second)
-		e.installGuestTools(call, adapter, b)
+		_ = e.installGuestTools(call, b)
 		cancel()
 	}
-	if ctx.Err() == nil {
-		e.guestToolsAttempts.Range(func(key, value any) bool {
-			if !active[key.(string)] {
-				e.guestToolsAttempts.CompareAndDelete(key, value)
-			}
-			return true
-		})
+	for key, value := range existing {
+		e.guestToolsAttempts.CompareAndDelete(key, value)
 	}
 }
 
-func (e *Engine) installGuestTools(ctx context.Context, adapter rt.Adapter, b registry.Binding) {
-	value, _ := e.guestToolsAttempts.LoadOrStore(b.ID, &guestToolsAttempt{})
-	attempt := value.(*guestToolsAttempt)
-	attempt.mu.Lock()
-	defer attempt.mu.Unlock()
+func (e *Engine) installGuestTools(ctx context.Context, b registry.Binding) error {
 	ref := b.ExecutionRef()
-	if ctx.Err() != nil || !attempt.due(ref) {
-		return
+	if b.PowerState != registry.PowerRunning || ref.InstanceID == "" || ref.IncarnationID == "" || ref.ExecutionEpoch < 1 {
+		return registry.ErrStaleObservation
 	}
-	err := e.GuestTools.Install(ctx, adapter, b, func(call context.Context) error {
+	// A warm claim has already verified the release installed on its source.
+	// The receipt applies to this child execution, including after a restart.
+	var evidence nativeSSHEvidence
+	if json.Unmarshal(b.GuestManagementEvidence, &evidence) == nil && evidence.Execution == ref && evidence.GuestToolsDigest == e.GuestTools.Digest() {
+		return nil
+	}
+	key := guestToolsKey{b.ID, ref}
+	value, ok := e.guestToolsAttempts.Load(key)
+	if !ok {
+		value, _ = e.guestToolsAttempts.LoadOrStore(key, &guestToolsAttempt{lock: make(chan struct{}, 1)})
+	}
+	attempt := value.(*guestToolsAttempt)
+	select {
+	case attempt.lock <- struct{}{}:
+		defer func() { <-attempt.lock }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if !attempt.due() {
+		return attempt.err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	attempt.err = e.applyGuestTools(ctx, b)
+	attempt.done = true
+	if attempt.err != nil {
+		attempt.retryAt = time.Now().Add(5 * time.Second)
+		slog.Warn("System Guest CLI synchronization failed", "machine", b.MachineID, "error", attempt.err)
+	}
+	return attempt.err
+}
+
+func (e *Engine) applyGuestTools(ctx context.Context, b registry.Binding) error {
+	profile, _, release, err := e.systemGuestProfile(ctx, b)
+	if err != nil || profile.BootMode != rt.BootSystem || release != rt.SystemBootProfile {
+		return err
+	}
+	adapter, err := e.ForBinding(b)
+	if err != nil {
+		return err
+	}
+	return e.GuestTools.Install(ctx, adapter, b, func(call context.Context) error {
 		current, err := e.DB.GetMachine(call, b.MachineID)
 		if err != nil {
 			return err
 		}
 		binding := current.CurrentBinding
-		if binding == nil || binding.ID != b.ID || binding.ExecutionRef() != ref ||
-			binding.PowerState != registry.PowerRunning || current.ActiveOperationID != "" {
+		if current.DeletedAt != nil || binding == nil || binding.ID != b.ID || binding.ExecutionRef() != b.ExecutionRef() ||
+			binding.PowerState != registry.PowerRunning {
 			return registry.ErrStaleObservation
 		}
 		return nil
 	})
-	attempt.execution, attempt.retryAt = ref, time.Time{}
-	if err != nil {
-		attempt.retryAt = time.Now().Add(15 * time.Second)
-		slog.Warn("System Guest CLI synchronization failed", "machine", b.MachineID, "error", err)
-	}
 }

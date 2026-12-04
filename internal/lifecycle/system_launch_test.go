@@ -33,6 +33,26 @@ func (w *publishedGuestRuntime) GuestExec(_ context.Context, ref rt.ExecutionRef
 
 func (*publishedGuestRuntime) LifecycleWorkerSocket() string { return "/test-worker" }
 
+type publishedGuestTools struct {
+	started chan rt.ExecutionRef
+	finish  chan struct{}
+}
+
+func (*publishedGuestTools) Digest() string { return "test-release" }
+
+func (p *publishedGuestTools) Install(ctx context.Context, _ rt.Adapter, binding registry.Binding, authorize func(context.Context) error) error {
+	if err := authorize(ctx); err != nil {
+		return err
+	}
+	p.started <- binding.ExecutionRef()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-p.finish:
+		return nil
+	}
+}
+
 func TestGuestIdentityOnAutomaticRestore(t *testing.T) {
 	ctx := t.Context()
 	e, _, _ := nativeForkFixture(t, ctx)
@@ -140,7 +160,7 @@ func TestSystemCreateReconcilesLostLaunchResponse(t *testing.T) {
 			if err := engine.DB.RegisterRuntime(ctx, route, "system-socket", json.RawMessage(`{"guest":{"boot_profiles":["system-debian-v1"]}}`)); err != nil {
 				t.Fatal(err)
 			}
-			tpl := registry.Template{ID: "system", Name: "System", Version: 1, ImageDigest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			tpl := registry.Template{ID: "system", Name: "System", Version: 1, ImageDigest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", GuestRelease: rt.SystemBootProfile,
 				Spec: json.RawMessage(`{"boot_mode":"system","root_generation_id":"debian-root"}`)}
 			if err := engine.DB.EnsureTemplate(ctx, tpl); err != nil {
 				t.Fatal(err)
@@ -176,9 +196,31 @@ func TestSystemCreateReconcilesLostLaunchResponse(t *testing.T) {
 				// with no HTTP waiter and no periodic monitor running.
 				guest := &publishedGuestRuntime{systemLaunchRuntime: worker, probed: make(chan rt.ExecutionRef, 1)}
 				engine.runtimes = rt.NewResolver(official, map[rt.BundleRoute]rt.Adapter{route: guest})
+				tools := &publishedGuestTools{started: make(chan rt.ExecutionRef, 1), finish: make(chan struct{})}
+				engine.GuestTools = tools
+				defer func() {
+					select {
+					case <-tools.finish:
+					default:
+						close(tools.finish)
+					}
+				}()
 				if err := engine.followOperation(ctx, dispatched.ID); err != nil {
 					t.Fatal(err)
 				}
+				select {
+				case ref := <-tools.started:
+					if ref != worker.execution {
+						t.Fatalf("CLI synchronization addressed the wrong execution: %+v", ref)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("the initial Guest handshake did not start CLI synchronization")
+				}
+				preparing, err := engine.DB.GetBinding(ctx, accepted.BindingID)
+				if err != nil || GuestHostnameApplied(preparing, request.Name) || preparing.GuestManagementStatus == "ready" {
+					t.Fatalf("Guest readiness published before synchronizing the CLI: %v (%v)", preparing.GuestManagementStatus, err)
+				}
+				close(tools.finish)
 				engine.workers.Wait()
 				if len(guest.identity.Command) != 5 || guest.identity.Command[4] != "system-machine" {
 					t.Fatalf("guest identity command: %q", guest.identity.Command)
@@ -211,6 +253,11 @@ func TestSystemCreateReconcilesLostLaunchResponse(t *testing.T) {
 				cancel()
 				if !published || guest.identity.Command[4] != "renamed-box" {
 					t.Fatalf("rename did not update the running execution: published=%t, command=%q", published, guest.identity.Command)
+				}
+				select {
+				case <-tools.started:
+					t.Fatal("renaming the machine synchronized the same execution again")
+				default:
 				}
 				status = "ready"
 			} else if err := engine.drive(ctx, dispatched); err != nil {

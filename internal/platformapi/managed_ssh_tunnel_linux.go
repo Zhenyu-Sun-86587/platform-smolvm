@@ -303,7 +303,10 @@ func (s *Server) awaitManagedSSHIdentity(ctx context.Context, admitted registry.
 	if ctx.Err() != nil {
 		return &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "Guest identity is not ready"}
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return s.RequireGuestTools(ctx, admitted)
 }
 
 func (s *Server) checkManagedSSHExecution(ctx context.Context, p auth.Principal, admitted registry.Binding, key string) error {

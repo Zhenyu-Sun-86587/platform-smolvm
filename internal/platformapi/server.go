@@ -220,6 +220,10 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		if errors.As(err, &x) {
 			code = x.Code
 			status = 409
+			if code == lifecycle.GuestToolsSyncPending {
+				status = http.StatusServiceUnavailable
+				w.Header().Set("Retry-After", "5")
+			}
 		}
 	}
 	msg := err.Error()

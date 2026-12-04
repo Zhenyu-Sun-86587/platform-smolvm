@@ -26,6 +26,9 @@ func (s *Server) dispatchGuestExec(ctx context.Context, p auth.Principal, x exec
 	if !ok || b.PowerState != registry.PowerRunning {
 		return rt.ErrUnsupported
 	}
+	if err := s.RequireGuestTools(ctx, b); err != nil {
+		return err
+	}
 	conn, err := client.OpenScopedGuest(ctx, lifecycle.WorkerExecution(b))
 	if err != nil {
 		return guestExecError(err)

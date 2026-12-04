@@ -610,7 +610,10 @@ func (s *Server) awaitNativeSSHKey(ctx context.Context, p auth.Principal, b regi
 	if ctx.Err() != nil {
 		return "", &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "binding SSH identity not yet verified"}
 	}
-	return key, err
+	if err != nil {
+		return "", err
+	}
+	return key, s.RequireGuestTools(ctx, b)
 }
 
 func (s *Server) serviceHTTP(w http.ResponseWriter, r *http.Request, host string) {

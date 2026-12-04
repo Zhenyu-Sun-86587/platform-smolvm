@@ -60,10 +60,11 @@ The self-host Control Plane uses the installed Linux `sandboxctl` release and
 the bundled guest Skill to synchronize managed System guests through their
 scoped Guest Agent. Warm inventory inherits them from the prepared source.
 Running machines synchronize in the background and sleeping machines on their
-next start. On a cold boot, the initial Guest handshake attempts installation
-alongside SSH hostname setup. If the attempt times out or fails, SSH can proceed
-and background synchronization retries. Updates are written to the machine's
-writable filesystem. The template image keeps its original digest.
+next start. On a cold boot, the initial Guest handshake starts installation
+alongside SSH hostname setup. Managed SSH and user exec wait for confirmation
+on the current execution. A synchronization failure returns a retryable error
+while the background update continues. Installation uses the machine's writable
+filesystem and the existing immutable template generation.
 
 The machine has one `sandboxctl-guest` Skill with links in the standard skill
 directories for Codex, Claude Code and OpenCode. User and repository instruction

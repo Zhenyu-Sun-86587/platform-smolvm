@@ -41,7 +41,7 @@ type Engine struct {
 	connectionClosers     chan struct{}
 	warmPoolWake          chan struct{}
 	warmPoolRetries       sync.Map // WarmPoolProfile -> *warmPoolRetry. Only the reconciler mutates entries.
-	guestToolsAttempts    sync.Map // Binding ID -> *guestToolsAttempt.
+	guestToolsAttempts    sync.Map // guestToolsKey -> *guestToolsAttempt.
 	activityMu            sync.Mutex
 	sshPublicKeys         sync.Map
 	connectionActivity    map[string]int64
