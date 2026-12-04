@@ -263,6 +263,33 @@ func (c *client) createNamedMachine(cmd *cobra.Command, path string, args []stri
 	return c.connect(cmd, []string{result.id}, sshOptions{user: defaultSSHUser})
 }
 
+func (c *client) defaultSnapshotTeam(ctx context.Context) (string, error) {
+	var control struct {
+		Principal struct {
+			OrganizationID string `json:"organization_id"`
+		} `json:"principal"`
+	}
+	if err := c.get(ctx, "control", &control); err != nil {
+		return "", err
+	}
+	if control.Principal.OrganizationID == "" {
+		return "", nil
+	}
+	teams, err := listAll[struct {
+		ID       string `json:"team_id"`
+		Snapshot string `json:"snapshot_name"`
+	}](ctx, c, res("organizations", control.Principal.OrganizationID)+"/team-default-snapshots")
+	if err != nil || len(teams) == 0 {
+		return "", err
+	}
+	for _, team := range teams[1:] {
+		if team.Snapshot != teams[0].Snapshot {
+			return "", errors.New("choose a source with --team, --template or --from-snapshot")
+		}
+	}
+	return teams[0].ID, nil
+}
+
 func (c *client) createMachine() *cobra.Command {
 	var deleteAfter string
 	var fromSnapshot, template, bootMode, runtimeInstance, networkID, networkMode, workerID, lifecycleJSON, memoryProfile string
@@ -278,20 +305,31 @@ func (c *client) createMachine() *cobra.Command {
 		if connect && (c.jsonOutput || c.noWait || !start) {
 			return errors.New("--connect cannot be combined with --json, --no-wait or --start=false")
 		}
-		if (cmd.Flags().Changed("from-snapshot") || cmd.Flags().Changed("team")) && (ownerPrincipal != "" || visibility != "") {
+		if cmd.Flags().Changed("from-snapshot") && (ownerPrincipal != "" || visibility != "") {
 			return errors.New("--owner and --visibility require creation from a template")
 		}
-		if cmd.Flags().Changed("team") {
-			if team == "" {
-				return errors.New("--team requires a team ID")
+		templateFlags := []string{"template", "from-snapshot", "boot-mode", "runtime-instance", "size", "cpu", "memory-mib",
+			"volume", "network", "network-mode", "worker", "auto-placement", "storage-gib", "overlay-gib", "idle", "idle-seconds",
+			"lifecycle-policy", "memory-fork-profile", "cold-start", "live-compute-growth", "no-guest-access", "delete-after", "owner", "visibility"}
+		var templateFlag string
+		for _, flag := range templateFlags {
+			if cmd.Flags().Changed(flag) {
+				templateFlag = flag
+				break
 			}
-			for _, flag := range []string{"template", "from-snapshot", "boot-mode", "runtime-instance", "size", "cpu", "memory-mib",
-				"volume", "network", "network-mode", "worker", "auto-placement", "storage-gib", "overlay-gib", "idle", "idle-seconds",
-				"lifecycle-policy", "memory-fork-profile", "cold-start", "live-compute-growth", "no-guest-access", "delete-after"} {
-				if cmd.Flags().Changed(flag) {
-					return fmt.Errorf("--team cannot be combined with --%s", flag)
-				}
+		}
+		useTeam := cmd.Flags().Changed("team")
+		if useTeam && (team == "" || !start || templateFlag != "") {
+			return errors.New("--team requires a team ID and cannot be combined with template options or --start=false")
+		}
+		if !useTeam && start && templateFlag == "" && !cmd.Flags().Changed("spec") {
+			defaultTeam, err := c.defaultSnapshotTeam(cmd.Context())
+			if err != nil {
+				return err
 			}
+			team, useTeam = defaultTeam, defaultTeam != ""
+		}
+		if useTeam {
 			body := map[string]any{"team_id": team}
 			if cmd.Flags().Changed("isolated") {
 				body["isolated"] = isolated

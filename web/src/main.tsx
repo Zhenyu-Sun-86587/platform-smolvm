@@ -443,7 +443,8 @@ function App() {
         <OrganizationSettings key={org?.organization_id + "/" + (background.id ?? "")}
           org={org} tab={background.id} principal={control?.principal?.principal_id} canWrite={managesWorkspace}
           platformAdmin={Boolean(control?.principal?.installation_owner)} actions={actions} revision={revision}
-          defaults={selected => <OrganizationDefaults organization={selected.organization_id} role={selected.role} revision={revision} actions={actions} />}
+          defaults={selected => <OrganizationDefaults organization={selected.organization_id}
+            role={managesWorkspace ? selected.role : "member"} revision={revision} actions={actions} />}
           teamSettings={(selected, team, editable) => <TeamDefaultSnapshot organization={selected.organization_id}
             team={team.team_id} editable={editable} revision={revision} actions={actions} />} />}
       {system && (fixtureScene || system !== "settings" || background.id === "platform" && control?.principal?.installation_owner) && <System machines={machines.items} key={system} tab={system} id={background.id} actions={actions} revision={revision}

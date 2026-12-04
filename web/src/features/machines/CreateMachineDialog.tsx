@@ -176,7 +176,8 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const launchPath = typeof current?.result?.launch_path === "string" ? current.result.launch_path : undefined
   const nameIssue = nameError(name)
   const loading = (!templates.items && !templates.error) || (system && !networks.items && !networks.error)
-  const valid = !nameIssue && !suggesting && (restore ? Boolean(team || snapshotName.trim())
+  const teamSourceLoading = organization && !teamSnapshots.items && !teamSnapshots.error && !selectedSource
+  const valid = !nameIssue && !suggesting && !teamSourceLoading && (restore ? Boolean(team || snapshotName.trim())
     : diskValid && !loading && Boolean(selected && (!system || runtime)) &&
       (inheritSize || positiveInteger(cpu) && positiveInteger(memory)) &&
       (!system || memoryProfileMode !== kernelCowProfile || !kernelCowBlock) &&
