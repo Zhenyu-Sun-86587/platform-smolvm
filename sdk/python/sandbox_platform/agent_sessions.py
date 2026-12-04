@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from inspect import isawaitable
 from contextlib import aclosing, closing
 from datetime import datetime
 from time import monotonic, sleep
@@ -134,6 +135,15 @@ def _target(message):
     if message.get("error_code") or message.get("queue_state") in ("discarded", "cancelled", "rejected"):
         raise RuntimeError(message.get("error_code") or "Agent message was " + message["queue_state"])
     return message.get("target_turn_id")
+
+
+def _run_time_left(deadline, cancel_event, request_id):
+    if cancel_event is not None and cancel_event.is_set():
+        raise WaitCancelled("agent request", request_id)
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise WaitTimeout("agent request", request_id)
+    return remaining
 
 
 def _validate_run(machine_id, session_id, session, start):
@@ -320,12 +330,13 @@ class AgentSessionsResource:
     def watch(self, session_id, *, after_seq=0, on_gap=None):
         return self.events(session_id, after_seq=after_seq, follow=True, on_gap=on_gap)
 
-    def _event_pages(self, session_id, after_seq, follow):
+    def _event_pages(self, session_id, after_seq, follow, timeout=None):
         if not follow:
             yield self.event_page(session_id, after_seq=after_seq)
             return
+        options = {} if timeout is None else {"timeout": timeout}
         with self._client._stream(_path(session_id) + "/events", params={"after_seq": after_seq},
-                                  headers={"Accept": _EVENT_STREAM}) as response:
+                                  headers={"Accept": _EVENT_STREAM}, **options) as response:
             if response.headers.get("Content-Type") != _EVENT_STREAM:
                 yield json.loads(response.read())
                 return
@@ -336,12 +347,18 @@ class AgentSessionsResource:
 
     def events(self, session_id, *, after_seq=0, follow=True, on_gap=None):
         """Observe Guest events, reconnecting after the last delivered sequence."""
+        return self._events(session_id, after_seq, follow, on_gap)
+
+    def _events(self, session_id, after_seq, follow, on_gap, check=None):
         failures = 0
         while True:
             initial = after_seq
+            timeout = check() if check else None
             try:
-                with closing(self._event_pages(session_id, after_seq, follow)) as pages:
+                with closing(self._event_pages(session_id, after_seq, follow, timeout)) as pages:
                     for page in pages:
+                        if check:
+                            check()
                         if error := page.get("error"):
                             raise _AgentEventStreamError(error)
                         if page["next_after_seq"] > after_seq:
@@ -354,13 +371,15 @@ class AgentSessionsResource:
                         if page.get("complete"):
                             return
             except Exception as error:
+                if check:
+                    check()
                 if isinstance(error, _AgentEventStreamError) or not follow or not _retryable(error) or failures >= 5:
                     raise
                 failures += 1
             if not follow and after_seq == initial:
                 return
             if follow and after_seq == initial:
-                sleep(0.4)
+                sleep(min(0.4, check()) if check else 0.4)
 
     def interrupt(self, session_id, *, turn_id=None, message_id=None, clear_queue=False, **options) -> AgentSession:
         return self._client.mutate(_path(session_id) + "/interrupt", _interrupt_target(turn_id, message_id, clear_queue), **options)
@@ -407,9 +426,38 @@ class AgentSessionsResource:
                 sleep(delay)
         raise WaitTimeout("agent request", request_id)
 
+    def _wait_with_events(self, session, sent, after_seq, timeout, cancel_event, on_event):
+        request_id = sent["request_id"]
+        deadline = monotonic() + timeout
+
+        def check():
+            return _run_time_left(deadline, cancel_event, request_id)
+
+        target = _target(sent)
+        while not target:
+            check()
+            target = _target(self.request(session, request_id))
+            if not target:
+                (cancel_event.wait if cancel_event is not None else sleep)(min(0.35, check()))
+        before = self.turn(session, target)
+        with closing(self._events(session, after_seq, not before.get("finish_reason"), None, check)) as events:
+            for event in events:
+                if event.get("turn_id") == target:
+                    on_event(event)
+                    check()
+                    if event["type"] == "turn.finished":
+                        break
+        turn = before if before.get("finish_reason") else self.turn(session, target)
+        if not turn.get("finish_reason"):
+            raise RuntimeError("Agent event stream ended before the turn completed")
+        return turn
+
     def run(self, machine_id, spec: AgentSend, *, session_id=None, start: AgentStart | None = None,
-            keep=False, timeout=180, cancel_event=None, **options) -> AgentRunResult:
-        _validate_run(machine_id, session_id, self.get(session_id) if session_id else None, start)
+            keep=False, timeout=180, cancel_event=None, on_event=None, **options) -> AgentRunResult:
+        """Run an Agent turn and optionally call on_event with each event for that turn."""
+        current = self.get(session_id) if session_id else None
+        _validate_run(machine_id, session_id, current, start)
+        after_seq = (current or {}).get("last_seq", 0)
         session = session_id
         operation = None
         close = not session_id and not keep
@@ -420,10 +468,14 @@ class AgentSessionsResource:
             if config is not None:
                 started = self.start(machine_id, config, timeout=timeout, cancel_event=cancel_event, **options)
                 session, operation = started["session_id"], started["operation_id"]
+                after_seq = started.get("last_seq", 0)
             if cancel_event is not None and cancel_event.is_set():
                 raise WaitCancelled("agent request", request_id)
-            self.send(session, payload)
-            turn = self.wait(session, request_id, timeout=timeout, cancel_event=cancel_event)
+            sent = self.send(session, payload)
+            if on_event is None:
+                turn = self.wait(session, request_id, timeout=timeout, cancel_event=cancel_event)
+            else:
+                turn = self._wait_with_events(session, sent, after_seq, timeout, cancel_event, on_event)
         except Exception as error:
             try:
                 if close and not session and config is not None:
@@ -640,9 +692,40 @@ class AsyncAgentSessionsResource:
             await asyncio.sleep(max(0, min(0.35, deadline - monotonic())))
         raise WaitTimeout("agent request", request_id)
 
+    async def _wait_with_events(self, session, sent, after_seq, timeout, cancel_event, on_event):
+        request_id = sent["request_id"]
+
+        async def read():
+            target = _target(sent)
+            while not target:
+                target = _target(await self.request(session, request_id))
+                if not target:
+                    await asyncio.sleep(0.35)
+            before = await self.turn(session, target)
+            async with aclosing(self.events(session, after_seq=after_seq, follow=not before.get("finish_reason"))) as events:
+                async for event in events:
+                    if event.get("turn_id") == target:
+                        value = on_event(event)
+                        if isawaitable(value):
+                            await value
+                        if event["type"] == "turn.finished":
+                            break
+            turn = before if before.get("finish_reason") else await self.turn(session, target)
+            if not turn.get("finish_reason"):
+                raise RuntimeError("Agent event stream ended before the turn completed")
+            return turn
+
+        try:
+            return await asyncio.wait_for(cancellable(read(), cancel_event, "agent request", request_id), timeout)
+        except asyncio.TimeoutError as error:
+            raise WaitTimeout("agent request", request_id) from error
+
     async def run(self, machine_id, spec: AgentSend, *, session_id=None, start: AgentStart | None = None,
-                  keep=False, timeout=180, cancel_event=None, **options) -> AgentRunResult:
-        _validate_run(machine_id, session_id, await self.get(session_id) if session_id else None, start)
+                  keep=False, timeout=180, cancel_event=None, on_event=None, **options) -> AgentRunResult:
+        """Run an Agent turn and optionally call or await on_event for each event for that turn."""
+        current = await self.get(session_id) if session_id else None
+        _validate_run(machine_id, session_id, current, start)
+        after_seq = (current or {}).get("last_seq", 0)
         session = session_id
         operation = None
         close = not session_id and not keep
@@ -653,10 +736,14 @@ class AsyncAgentSessionsResource:
             if config is not None:
                 started = await self.start(machine_id, config, timeout=timeout, cancel_event=cancel_event, **options)
                 session, operation = started["session_id"], started["operation_id"]
+                after_seq = started.get("last_seq", 0)
             if cancel_event is not None and cancel_event.is_set():
                 raise WaitCancelled("agent request", request_id)
-            await self.send(session, payload)
-            turn = await self.wait(session, request_id, timeout=timeout, cancel_event=cancel_event)
+            sent = await self.send(session, payload)
+            if on_event is None:
+                turn = await self.wait(session, request_id, timeout=timeout, cancel_event=cancel_event)
+            else:
+                turn = await self._wait_with_events(session, sent, after_seq, timeout, cancel_event, on_event)
         except (Exception, asyncio.CancelledError) as error:
             try:
                 if close and not session and config is not None:

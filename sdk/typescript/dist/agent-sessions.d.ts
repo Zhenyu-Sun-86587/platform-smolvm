@@ -167,6 +167,7 @@ export type AgentRunOptions = AgentStartOptions & {
     sessionId?: string;
     start?: AgentStart;
     keep?: boolean;
+    onEvent?: (event: AgentEvent) => void | Promise<void>;
 };
 export interface AgentEventOptions {
     afterSeq?: number;
@@ -223,6 +224,7 @@ export declare class AgentSessionsResource {
     runs(machineIdOrFilters?: string | AgentRunFilters, signal?: AbortSignal): AsyncGenerator<AgentRunSummary, any, any>;
     history(machineIdOrFilters?: string | AgentRunFilters, signal?: AbortSignal): AsyncGenerator<AgentRunSummary, any, any>;
     wait(sessionId: string, requestId: string, options?: WaitOptions<AgentTurn | undefined>): Promise<AgentTurn>;
+    private waitWithEvents;
     run(machineId: string, input: AgentSend, options?: AgentRunOptions): Promise<AgentRunResult>;
 }
 export declare class AgentEventGap extends Error {

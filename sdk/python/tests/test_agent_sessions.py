@@ -264,3 +264,62 @@ class BoxdAgentLoginTest(unittest.IsolatedAsyncioTestCase):
                     async with client:
                         await exercise(client.agents)
                 self.assertEqual(delay.call_args.args[0]["interval"], 1)
+
+
+class BoxdAgentRunEventsTest(unittest.IsolatedAsyncioTestCase):
+    async def test_run_delivers_only_own_turn_events_before_result(self):
+        from unittest.mock import AsyncMock
+
+        for client_type in (Client, AsyncClient):
+            cursors, seen = [], []
+
+            def handle(request):
+                path = request.url.path.removeprefix("/v1/")
+                response = None
+                if path == "control":
+                    response = {"control_epoch": "fixture"}
+                elif path == "agents/session":
+                    response = {"machine_id": "machine", "state": "running", "last_seq": 10}
+                elif path == "agents/session/messages":
+                    response = {"request_id": "work", "delivery": "queued"}
+                elif path == "agents/session/requests/work":
+                    response = {"request_id": "work", "delivery": "started", "target_turn_id": "ours"}
+                elif path == "agents/session/turns/ours":
+                    response = {"turn_id": "ours"}
+                    if "turn.finished" in seen:
+                        response.update(finish_reason="done", last_reply="answer")
+                elif path == "agents/session/events":
+                    self.assertEqual(request.headers["accept"], "application/x-ndjson")
+                    after = int(request.url.params["after_seq"])
+                    cursors.append(after)
+                    if after == 10:
+                        items = [{"seq": 11, "turn_id": "theirs", "type": "turn.finished"},
+                                 {"seq": 12, "turn_id": "ours", "type": "turn.started"}]
+                    else:
+                        self.assertEqual(seen, ["turn.started"])
+                        items = [{"seq": 13, "turn_id": "ours", "type": "message.delta"},
+                                 {"seq": 14, "turn_id": "ours", "type": "turn.finished"}]
+                    payload = json.dumps({"items": items, "next_after_seq": items[-1]["seq"]}) + "\n"
+                    return httpx.Response(200, headers={"Content-Type": "application/x-ndjson"}, content=payload)
+                self.assertIsNotNone(response, path)
+                return httpx.Response(200, json=response)
+
+            def on_event(event):
+                seen.append(event["type"])
+
+            client = client_type(AgentSessionsTest.origin, "fixture")
+            options = {"base_url": AgentSessionsTest.origin + "/v1/", "transport": httpx.MockTransport(handle)}
+            args = ("machine", {"input": "work", "request_id": "work"})
+            if client_type is Client:
+                client._http.close()
+                client._http = httpx.Client(**options)
+                with client:
+                    result = client.agents.run(*args, session_id="session", on_event=on_event)
+            else:
+                await client._http.aclose()
+                client._http = httpx.AsyncClient(**options)
+                async with client:
+                    result = await client.agents.run(*args, session_id="session", on_event=AsyncMock(side_effect=on_event))
+            self.assertEqual(cursors, [10, 12])
+            self.assertEqual(seen, ["turn.started", "message.delta", "turn.finished"])
+            self.assertEqual((result["turn"]["turn_id"], result["reason"], result["reply"]), ("ours", "done", "answer"))

@@ -174,6 +174,7 @@ export type AgentRunOptions = AgentStartOptions & {
   sessionId?: string
   start?: AgentStart
   keep?: boolean
+  onEvent?: (event: AgentEvent) => void | Promise<void>
 }
 
 export interface AgentEventOptions {
@@ -204,6 +205,13 @@ const unknown = (error: unknown) => error instanceof UnknownWriteError ||
 const retryableRead = (error: unknown) => error instanceof TypeError ||
   error instanceof PlatformError && (error.status >= 500 || ["SERVICE_NOT_READY", "OPERATION_IN_PROGRESS"].includes(error.code ?? ""))
 const closed = new Set<AgentState>(["closed", "failed", "not_adopted"])
+
+function targetTurn(message: AgentMessage) {
+  if (message.error_code || ["discarded", "cancelled", "rejected"].includes(message.queue_state ?? "")) {
+    throw new Error(message.error_code ?? `Agent message was ${message.queue_state}`)
+  }
+  return message.target_turn_id
+}
 
 async function verify<T>(read: () => Promise<T>, original: unknown, signal?: AbortSignal): Promise<T> {
   try { return await read() } catch { signal?.throwIfAborted(); throw original }
@@ -428,11 +436,8 @@ export class AgentSessionsResource {
     return observeUntil("agent request", requestId, async signal => {
       try {
         const message = await this.request(sessionId, requestId, signal)
-        let turn: AgentTurn | undefined
-        if (message.error_code || ["discarded", "cancelled", "rejected"].includes(message.queue_state ?? "")) {
-          throw new Error(message.error_code ?? `Agent message was ${message.queue_state}`)
-        }
-        if (message.target_turn_id) turn = await this.turn(sessionId, message.target_turn_id, signal)
+        const target = targetTurn(message)
+        const turn = target ? await this.turn(sessionId, target, signal) : undefined
         failures = 0
         return turn
       } catch (error) {
@@ -443,12 +448,36 @@ export class AgentSessionsResource {
     }, turn => Boolean(turn?.finish_reason), options) as Promise<AgentTurn>
   }
 
+  private waitWithEvents(sessionId: string, sent: AgentMessage, afterSeq: number,
+    onEvent: NonNullable<AgentRunOptions["onEvent"]>, options: WaitOptions<AgentTurn>): Promise<AgentTurn> {
+    const requestId = sent.request_id
+    return observeUntil("agent request", requestId, async signal => {
+      let target = targetTurn(sent)
+      while (!target) {
+        target = targetTurn(await this.request(sessionId, requestId, signal))
+        if (!target) await pause(350, signal)
+      }
+      const before = await this.turn(sessionId, target, signal)
+      for await (const event of this.events(sessionId, { afterSeq, follow: !before.finish_reason, signal })) {
+        if (event.turn_id === target) {
+          await onEvent(event)
+          if (event.type === "turn.finished") break
+        }
+      }
+      const turn = before.finish_reason ? before : await this.turn(sessionId, target, signal)
+      if (!turn.finish_reason) throw new Error("Agent event stream ended before the turn completed")
+      return turn
+    }, () => true, options, true)
+  }
+
   async run(machineId: string, input: AgentSend, options: AgentRunOptions = {}): Promise<AgentRunResult> {
-    const { sessionId, start, keep = false, signal, timeoutMs } = options
+    const { sessionId, start, keep = false, signal, timeoutMs, onEvent } = options
     if (sessionId && start) throw new TypeError("A reused agent session cannot accept start settings")
     if (!sessionId && !start) throw new TypeError("Start settings are required for a new agent session")
+    let afterSeq = 0
     if (sessionId) {
       const current = await this.get(sessionId, signal)
+      afterSeq = current.last_seq ?? 0
       if (current.machine_id !== machineId) throw new TypeError("The session belongs to a different machine")
       if (closed.has(current.state)) throw new Error(current.error_code ?? `Agent session is ${current.state}`)
     }
@@ -464,10 +493,13 @@ export class AgentSessionsResource {
         const session = await this.start(machineId, { ...start, request_id: startId }, options)
         id = session.session_id
         operationId = session.operation_id
+        afterSeq = session.last_seq ?? 0
       }
       if (!id) throw new Error("Agent start returned no session ID")
       sent = await this.send(id, { ...input, request_id: requestId }, { signal })
-      turn = await this.wait(id, requestId, { timeoutMs, signal })
+      turn = onEvent
+        ? await this.waitWithEvents(id, sent, afterSeq, onEvent, { timeoutMs, signal })
+        : await this.wait(id, requestId, { timeoutMs, signal })
     } catch (error) {
       const cleanup = AbortSignal.timeout(5000)
       if (close && !id && startId) {

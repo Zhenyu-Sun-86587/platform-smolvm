@@ -208,3 +208,43 @@ test("Boxd watch exposes terminal authorization failure without reconnecting", a
   await assert.rejects(stream.next(), { status: 401, code: "UNAUTHENTICATED" })
   assert.equal(calls, 1)
 })
+
+test("Boxd run calls onEvent for the queued turn before returning its result", async t => {
+  const cursors = [], seen = []
+  const client = new BrowserClient("https://platform.invalid", "auth", { fetch: async (url, init) => {
+    switch ((init.method ?? "GET") + " " + url.pathname) {
+      case "GET /v1/control": return Response.json({ control_epoch: "fixture" })
+      case "GET /v1/agents/session": return Response.json({ machine_id: "machine", state: "running", last_seq: 10 })
+      case "POST /v1/agents/session/messages": return Response.json({ request_id: "work", delivery: "queued" })
+      case "GET /v1/agents/session/requests/work":
+        return Response.json({ request_id: "work", delivery: "started", target_turn_id: "ours" })
+      case "GET /v1/agents/session/turns/ours":
+        return Response.json(seen.includes("turn.finished")
+          ? { turn_id: "ours", finish_reason: "done", last_reply: "answer" }
+          : { turn_id: "ours" })
+      case "GET /v1/agents/session/events": {
+        assert.equal(new Headers(init.headers).get("Accept"), "application/x-ndjson")
+        const after = Number(url.searchParams.get("after_seq"))
+        cursors.push(after)
+        const items = after === 10 ? [
+          { seq: 11, turn_id: "theirs", type: "turn.finished" },
+          { seq: 12, turn_id: "ours", type: "turn.started" },
+        ] : [
+          { seq: 13, turn_id: "ours", type: "message.delta" },
+          { seq: 14, turn_id: "ours", type: "turn.finished" },
+        ]
+        if (after === 12) assert.deepEqual(seen, ["turn.started"])
+        return new Response(JSON.stringify({ items, next_after_seq: items.at(-1).seq }) + "\n",
+          { headers: { "Content-Type": "application/x-ndjson" } })
+      }
+      default: assert.fail(`Unexpected ${init.method} ${url.pathname}`)
+    }
+  } })
+  t.after(() => client.close())
+  const result = await client.agents.run("machine", { input: "work", request_id: "work" }, {
+    sessionId: "session", onEvent: async event => { seen.push(event.type) },
+  })
+  assert.deepEqual(cursors, [10, 12])
+  assert.deepEqual(seen, ["turn.started", "message.delta", "turn.finished"])
+  assert.deepEqual([result.turn.turn_id, result.reason, result.reply], ["ours", "done", "answer"])
+})
