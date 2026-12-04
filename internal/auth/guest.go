@@ -27,6 +27,7 @@ const (
 	GuestAgentSession   = "agent.session"
 	GuestGitCredentials = "git.credentials.use"
 	GuestLocalBridge    = "local_bridge.read"
+	GuestPublishIngress = "machine.ingress.publish"
 
 	GuestScopeTarget  = "target"
 	GuestScopeSelf    = "self"
@@ -91,7 +92,7 @@ func guestTarget(action, target string) bool {
 	switch action {
 	case GuestCreate, GuestList:
 		return target == ""
-	case GuestFork, GuestExec, GuestRead, GuestTask, GuestFiles, GuestDelete, GuestAgentSession, GuestGitCredentials, GuestLocalBridge:
+	case GuestFork, GuestExec, GuestRead, GuestTask, GuestFiles, GuestDelete, GuestAgentSession, GuestGitCredentials, GuestLocalBridge, GuestPublishIngress:
 		return validMachineID(target)
 	case GuestProxy:
 		return config.ValidCredentialProxyID(target)
@@ -163,6 +164,9 @@ func (s *Service) createGuestGrantTx(ctx context.Context, tx *sql.Tx, owner Prin
 	if grant.Action == GuestLocalBridge {
 		validTarget = validTarget && grant.Scope == GuestScopeSelf &&
 			grant.MaximumUses <= 256 && grant.ExpiresAt.Before(time.Now().Add(24*time.Hour))
+	}
+	if grant.Action == GuestPublishIngress {
+		validTarget = validTarget && grant.Scope == GuestScopeSelf
 	}
 	if grant.MaximumConcurrent == 0 {
 		grant.MaximumConcurrent = 4

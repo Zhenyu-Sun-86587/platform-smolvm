@@ -37,7 +37,7 @@ func (e *Engine) accessGuest(ctx context.Context, principal auth.Principal, id, 
 func (e *Engine) AccessAt(ctx context.Context, p auth.Principal, id string, entry AccessEndpoint) (registry.Binding, func(), error) {
 	var zero registry.Binding
 	if entry.PublicIngress {
-		if entry.Reauthorize == nil || p.ID != "" || p.CredentialID != "" || entry.Trigger != "service_access" {
+		if entry.Reauthorize == nil || p.ID != "" || p.CredentialID != "" || entry.Trigger != "service_access" && entry.Trigger != RawIngressTrigger {
 			return zero, nil, auth.ErrForbidden
 		}
 		if err := entry.Reauthorize(ctx); err != nil {
@@ -92,7 +92,7 @@ func (e *Engine) AccessAt(ctx context.Context, p auth.Principal, id string, entr
 			err = routeErr
 		} else if client, ok := PolicyClient(adapter, *m.CurrentBinding); ok {
 			b, hostRelease, err = e.workerAccess(ctx, p, *m.CurrentBinding, client, entry)
-		} else if entry.guest {
+		} else if entry.guest || entry.Trigger == RawIngressTrigger {
 			err = rt.ErrUnsupported
 		} else {
 			b, err = e.waitForRunning(ctx, p, ctl, id, entry)

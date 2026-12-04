@@ -16,6 +16,7 @@ type WorkerLifecycleStatus struct {
 	HostBootID           string          `json:"host_boot_id"`
 	Observation          json.RawMessage `json:"-"`
 	FirstLaunchSupported bool            `json:"first_launch_supported"`
+	RawStandbyWake       bool            `json:"raw_standby_wake_supported"`
 	StatePoint           string          `json:"statepoint"`
 	CollectorGeneration  string          `json:"collector_generation"`
 	Instance             string          `json:"instance_id"`

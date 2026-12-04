@@ -43,6 +43,7 @@ type protectionReceipt struct {
 const (
 	StatePointWakeFailed         = "STATEPOINT_RESTORE_FAILED"
 	PressureEvictedStartRequired = "OOM_PRESSURE_EVICTED"
+	RawIngressTrigger            = "raw_ingress"
 )
 
 // CheckAccessPrincipal revalidates a live credential before continuing machine access.
@@ -187,6 +188,12 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 		}
 		if err != nil {
 			return none, nil, err
+		}
+		if entry.Trigger == RawIngressTrigger && st.Power != "RUNNING" && st.Power != "STANDBY" {
+			return none, nil, registry.ErrConflict
+		}
+		if entry.Trigger == RawIngressTrigger && st.Power == "STANDBY" && !st.RawStandbyWake {
+			return none, nil, &Failure{Code: "CAPABILITY_NOT_VERIFIED", Message: "the Worker has not advertised raw standby wake"}
 		}
 		if st.Power == "STOPPED" && st.StopReason == registry.ReasonOOMPressureEvicted {
 			return none, nil, pressureEvictedFailure()
