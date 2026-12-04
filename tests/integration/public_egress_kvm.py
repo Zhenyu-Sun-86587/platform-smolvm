@@ -136,9 +136,10 @@ def configure_guest_resolver(platform, execution):
     '''], stdin=program.read_text())
 
 
-def exercise(platform, serve):
+def exercise(platform, serve, tls_origins):
     from sandbox_platform import Client
     from sdk_workflows_live import complete, delete
+    from host_bound_subdomains_kvm import verify as verify_host_bound
 
     grant = platform.change("tokens", "egress-fixture-token", {
         "label": "Egress test client", "scope": {"access": "manage"},
@@ -181,6 +182,7 @@ def exercise(platform, serve):
         replace(peer, ["none"])
         connect(peer, RECORDS[OTHER], False)
         connect(peer, addresses[0]["machine_dns_name"])
+        verify_host_bound(client, peer[0], tls_origins)
         connect(source, EXACT)
         replace(source, ["*.wild.egress.test"])
         connect(source, CHILD)
@@ -199,7 +201,7 @@ def exercise(platform, serve):
         connect(peer, RECORDS[OTHER])
 
     print(json.dumps({"case": "egress-allowlist", "matched": ["hostname", "wildcard", "ip", "cidr"],
-                      "live_replacement": True, "private_dns_and_tcp_preserved": True,
+                      "live_replacement": True, "private_dns_and_tcp_preserved": True, "host_bound_preserved": True,
                       "independent_machines": True, "machines_reclaimed": True}))
 
 

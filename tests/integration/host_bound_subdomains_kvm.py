@@ -74,29 +74,32 @@ def exercise(platform, requests):
         cleanup.callback(client.tokens.revoke, grant["token_id"], grant["revision"])
         mid, _, _ = machine(platform, "host bound subdomains", "native")
         cleanup.callback(delete, client, mid)
-        real = secrets.token_urlsafe(20)
-        catalog = client.secrets.list()
-        selected = client.secrets.set("global", "HOST_BOUND_FIXTURE", real, revision=catalog["revision"],
-                                      domains=["*.bound.example.test"], replace_in=["headers"])
-        # Route the second origin through the same Guest-trusted TLS path with
-        # its own placeholder. It must receive the first credential unchanged.
-        client.secrets.set("global", "HOST_BOUND_OTHER", secrets.token_urlsafe(20), revision=selected["revision"],
-                           domains=[UNRELATED], replace_in=["headers"])
-        trust = client.environment.get_host_bound_trust(mid)
-        assert trust["status"] == "trust_required", trust
-        installed = client.environment.install_host_bound_trust(mid, revision=trust["machine_revision"],
-                                                               execution_epoch=trust["execution_epoch"], confirm=True)
-        assert installed["status"] == "installed"
-        _, raw_placeholder = command(client, mid, ["/bin/sh", "-ec", 'printf %s "$HOST_BOUND_FIXTURE"'])
-        placeholder = raw_placeholder.decode()
-        assert placeholder.startswith("SMOLVM_SECRET_") and placeholder != real
-        for host, expected in ((ALLOWED, real), (UNRELATED, placeholder)):
-            command(client, mid, ["/bin/sh", "-ec",
-                                  'curl -fsS --max-time 12 -H "X-Fixture-Token: $HOST_BOUND_FIXTURE" "$1"',
-                                  "host-bound", f"https://{host}/"])
-            received = requests.get(timeout=10)
-            assert received[0] == host and received[1] == expected, f"unexpected credential substitution at {host}"
-        for name in ("HOST_BOUND_FIXTURE", "HOST_BOUND_OTHER"):
-            catalog = client.secrets.list()
-            client.secrets.remove("global", name, revision=catalog["revision"])
+        verify(client, mid, requests)
         print("45 Guest curl verified the system trust chain and substituted the secret only for the approved subdomain", flush=True)
+
+
+def verify(client, mid, requests):
+    real = secrets.token_urlsafe(20)
+    catalog = client.secrets.list()
+    selected = client.secrets.set("global", "HOST_BOUND_FIXTURE", real, revision=catalog["revision"],
+                                  domains=["*.bound.example.test"], replace_in=["headers"])
+    # The second origin has its own placeholder and sees the first credential unchanged.
+    client.secrets.set("global", "HOST_BOUND_OTHER", secrets.token_urlsafe(20), revision=selected["revision"],
+                       domains=[UNRELATED], replace_in=["headers"])
+    trust = client.environment.get_host_bound_trust(mid)
+    assert trust["status"] == "trust_required", trust
+    installed = client.environment.install_host_bound_trust(mid, revision=trust["machine_revision"],
+                                                           execution_epoch=trust["execution_epoch"], confirm=True)
+    assert installed["status"] == "installed"
+    _, raw_placeholder = command(client, mid, ["/bin/sh", "-ec", 'printf %s "$HOST_BOUND_FIXTURE"'])
+    placeholder = raw_placeholder.decode()
+    assert placeholder.startswith("SMOLVM_SECRET_") and placeholder != real
+    for host, expected in ((ALLOWED, real), (UNRELATED, placeholder)):
+        command(client, mid, ["/bin/sh", "-ec",
+                              'curl -fsS --max-time 12 -H "X-Fixture-Token: $HOST_BOUND_FIXTURE" "$1"',
+                              "host-bound", f"https://{host}/"])
+        received = requests.get(timeout=10)
+        assert received[0] == host and received[1] == expected, f"unexpected credential substitution at {host}"
+    for name in ("HOST_BOUND_FIXTURE", "HOST_BOUND_OTHER"):
+        catalog = client.secrets.list()
+        client.secrets.remove("global", name, revision=catalog["revision"])
