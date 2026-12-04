@@ -30,8 +30,9 @@ func organizeHelp(root *cobra.Command) {
 }
 
 func (c *client) configCommand() *cobra.Command {
-	group := &cobra.Command{Use: "config", Short: "Manage CLI profiles, the local daemon, and SSH aliases"}
+	group := &cobra.Command{Use: "config", Short: "Read and change local CLI settings"}
 	group.AddCommand(c.profileStatus(), c.daemonCommand(), c.sshConfig())
+	c.addConfigSettings(group)
 	return group
 }
 

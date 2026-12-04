@@ -25,6 +25,8 @@ import (
 const daemonIPCVersion = 1
 
 type daemonSettings struct {
+	APIURL       string            `json:"api_url,omitempty"`
+	DeviceName   string            `json:"device_name,omitempty"`
 	SSHSync      bool              `json:"ssh_sync_enabled"`
 	Bridge       bool              `json:"bridge_enabled"`
 	BridgeDevice string            `json:"bridge_device_id,omitempty"`
