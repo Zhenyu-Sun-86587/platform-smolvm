@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 
-from boxd_plan_cli_live import CommandFailure, Fixture, cli_error
+from boxd_plan_cli_live import CommandFailure, Fixture
 from managed_system_vsock import Platform, UnixHTTPConnection, digest, request, wait_for
 
 
@@ -163,8 +163,11 @@ def check_stock_egress(fixture, machine, root, serve):
     connect(RECORDS[OTHER], False)
     for entries in (["none"], [RECORDS[OTHER]]):
         result = fixture.cli("--json", "machine", "egress", "set", machine, *entries, expected=1)
-        detail = cli_error(result.stderr)
-        assert detail.get("error", {}).get("code") == "CAPABILITY_UNSUPPORTED", detail
+        operation = json.loads(result.stdout)
+        assert (operation["state"], operation["effect"], operation["error"]["code"]) == (
+            "failed", "none", "CAPABILITY_UNSUPPORTED",
+        ), operation
+        assert operation["error"]["message"] == "network.egress_allowlist is unsupported for this runtime", operation
         assert state()["entries"] == [EXACT]
         connect(EXACT)
         connect(RECORDS[OTHER], False)
