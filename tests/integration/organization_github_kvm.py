@@ -3,7 +3,7 @@
 
 import argparse
 from base64 import b64decode, b64encode, urlsafe_b64decode, urlsafe_b64encode
-from contextlib import closing, contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack
 from datetime import datetime, timedelta, timezone
 from hmac import compare_digest
 from http.client import HTTPSConnection
@@ -11,10 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import re
-import sqlite3
 import ssl
-from stat import S_IMODE
 import subprocess
 import sys
 import tempfile
@@ -316,68 +313,9 @@ ca.chmod(0o644)
     return guest_env(f"http://127.0.0.1:{int(port)}", CA, "/home/sandbox")
 
 
-def report_failed_launch(platform, operation_id, secrets):
-    from managed_system_vsock import worker
-
-    def report(label, value):
-        message = json.dumps(value, sort_keys=True) if isinstance(value, dict) else value
-        for secret in secrets:
-            if secret:
-                message = message.replace(secret, "<fixture-secret>")
-        print(label, message, file=sys.stderr, flush=True)
-
-    def log_tail(path):
-        with path.open("rb") as log:
-            log.seek(max(0, path.stat().st_size - 4096))
-            return log.read(4096).decode(errors="replace").strip()
-
-    try:
-        receipt = worker(platform.worker, "QueryOperation", route_id="deep", bundle_digest=platform.bundle_id,
-                         operation_id=operation_id)
-        report("GitHub fixture Worker launch receipt", {
-            key: receipt[key] for key in ("operation_id", "instance_id", "kind", "phase", "decision", "revision")
-            if key in receipt
-        })
-    except (OSError, RuntimeError, ValueError, KeyError) as error:
-        report("GitHub fixture Worker launch receipt unavailable", type(error).__name__)
-
-    catalog = platform.root / "catalog/catalog.sqlite"
-    try:
-        with closing(sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
-            launch = db.execute("""SELECT incarnation_id, machine_name, vcpus, memory_mib
-                                   FROM managed_launches WHERE operation_id=?""", (operation_id,)).fetchone()
-    except sqlite3.Error as error:
-        report("GitHub fixture launch catalog unavailable", type(error).__name__)
-        launch = None
-    ids = [operation_id]
-    facts = {"fixture_mode": oct(S_IMODE(platform.root.stat().st_mode)),
-             "worker_socket_bytes": len(os.fsencode(platform.worker))}
-    if launch:
-        incarnation, name, cpus, memory = launch
-        ids.extend((incarnation, name))
-        facts.update(incarnation_id=incarnation, vcpus=cpus, memory_mib=memory)
-        if re.fullmatch(r"vmm-[0-9a-f]{32}", incarnation):
-            control = Path("/run/smolvm-custom/managed") / platform.serve_id / incarnation / "c.sock"
-            facts["vmm_socket_bytes"] = len(os.fsencode(control))
-            error_log = platform.root / "state/managed" / (incarnation + ".log")
-            try:
-                report("GitHub fixture VMM stderr", log_tail(error_log) or "(empty)")
-            except OSError as error:
-                report("GitHub fixture VMM stderr unavailable", type(error).__name__)
-    report("GitHub fixture launch paths", facts)
-    for name in ("serve.log", "worker.log"):
-        try:
-            lines = log_tail(platform.root / name).splitlines()
-        except OSError:
-            continue
-        for line in lines:
-            if any(identity in line for identity in ids):
-                report(f"GitHub fixture {name}", line)
-
-
 def exercise(platform, provider_root):
     from managed_system_vsock import wait_for
-    from organization_fixture import organization_fixture
+    from organization_fixture import organization_fixture, report_failed_launch
 
     f = organization_fixture(platform)
     tokens = json.loads((provider_root / "tokens.json").read_text())

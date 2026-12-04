@@ -30,7 +30,7 @@ from uuid import uuid4
 
 from authorized_services_kvm import NETWORK, SERVICE_PORT, tls_setup, write_service
 from managed_system_vsock import Platform, start_fixture_worker_slice, wait_for
-from organization_fixture import organization_fixture
+from organization_fixture import organization_fixture, report_failed_launch
 from sdk_batch02_ingress_kvm import serve
 
 
@@ -277,12 +277,15 @@ class VPNPlatform(Platform):
         return http.client.HTTPSConnection(PUBLIC, self.port, context=self.tls[2], timeout=timeout)
 
     def spawn(self, command, log):
+        if log == "worker.log":
+            self.worker.parent.chmod(0o711)
         if log == "platform.log":
             config = Path(command[-1])
             settings = json.loads(config.read_text())
             bind = "0.0.0.0" if self.args.listen_any else PUBLIC
             self.origin = f"https://{PUBLIC}:{self.port}"
             settings["api"].update(listen=f"{bind}:{self.port}", public_origin=self.origin)
+            config.chmod(0o600)
             config.write_text(json.dumps(settings))
         return super().spawn(command, log)
 
@@ -372,9 +375,15 @@ def launch(platform, account, organization, name):
         "resources": {"cpu_count": 1, "memory_mib": 512},
         "lifecycle_policy": {"auto_standby": False, "auto_hibernate": False},
     }, organization=organization, status=202)
-    settled = account.app(f"operations/{accepted['operation_id']}/wait?until=terminal",
-                          organization=organization, timeout=175)
-    assert settled["state"] == "succeeded", settled
+    operation_id = accepted["operation_id"]
+    try:
+        settled = account.app(f"operations/{operation_id}/wait?until=terminal",
+                              organization=organization, timeout=175)
+        assert settled["state"] == "succeeded", settled
+    except (AssertionError, OSError, RuntimeError):
+        report_failed_launch(platform, operation_id, (account.password, account.cookie, account.csrf),
+                             sanitize=lambda message: CREDENTIAL.sub("<test-key>", message))
+        raise
     mid = settled["machine_id"]
     path = "machines/" + mid
     view = account.app(path, organization=organization)
@@ -511,16 +520,29 @@ def expose_network_sysfs(root, stack):
         stack.callback(run, ["umount", target])
 
 
+def prepare_platform_paths(root):
+    # The per-VM UID needs search permission to load the bundle and reach the
+    # Worker socket. The VPN provider and control keys have private directories.
+    root.chmod(0o711)
+    runtime = root / "platform"
+    runtime.mkdir()
+    runtime.chmod(0o711)
+    control = root / "control"
+    control.mkdir(mode=0o700)
+    return runtime, control
+
+
 def start_platform(args, root, nodes, url):
+    root, control = prepare_platform_paths(root)
     with ExitStack() as stack:
         expose_network_sysfs(root, stack)
         assert (Path("/sys/class/net") / TUNNELS[args.provider] / "type").read_text().strip() == "65534"
         os.environ["SMOLVM_WORKER_SLICE_NAME"] = start_fixture_worker_slice(stack, "smolvmorgvpn")
-        enrollment = root / "organization-vpn-enrollments.json"
+        enrollment = control / "organization-vpn-enrollments.json"
         enrollment.touch(mode=0o600)
         enrollment.write_text("[]")
         os.environ["SANDBOX_ORGANIZATION_VPN_ENROLLMENTS"] = str(enrollment)
-        keys, tls, gateway = gateway_tls(root)
+        keys, tls, gateway = gateway_tls(control)
         platform = VPNPlatform(args, root, stack, (NETWORK,), tls=tls, gateway=gateway,
                                default_network=NETWORK["network_id"], use_installation=True)
         try:
