@@ -34,6 +34,7 @@ type adapter struct {
 	done          chan struct{}
 	stopOnce      sync.Once
 	timer         *time.Timer
+	idleTimer     *time.Timer
 	toolBudget    int
 	countedTools  map[string]struct{}
 }
@@ -668,6 +669,39 @@ func (a *adapter) checkClose() {
 	if s.CloseWhenDone && s.ActiveTurn == "" && len(a.state.Queue) == 0 && len(a.state.Tools) == 0 {
 		_ = a.markClosed()
 	}
+}
+
+func (a *adapter) canReclaimIdle() bool {
+	s := &a.state.Session
+	return a.cfg.IdleReclaim && s.State == "idle" && s.ActiveTurn == "" &&
+		len(a.state.Queue) == 0 && len(a.state.Tools) == 0 && a.fatal == nil
+}
+
+func (a *adapter) maintainIdleTimer() {
+	if !a.canReclaimIdle() {
+		if a.idleTimer != nil {
+			a.idleTimer.Stop()
+			a.idleTimer = nil
+		}
+		return
+	}
+	if a.idleTimer == nil {
+		var timer *time.Timer
+		timer = time.AfterFunc(60*time.Second, func() { a.reclaimIdle(timer) })
+		a.idleTimer = timer
+	}
+}
+
+func (a *adapter) reclaimIdle(timer *time.Timer) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.idleTimer != timer || !a.canReclaimIdle() || a.ctx.Err() != nil || !bindingMatches(a.state) {
+		return
+	}
+	a.state.Session.State = "dormant"
+	a.record("session.idle_reclaimed", "", nil)
+	_ = a.persist()
+	a.stop()
 }
 
 func (a *adapter) markClosed() error {

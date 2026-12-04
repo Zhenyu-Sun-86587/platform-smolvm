@@ -25,6 +25,8 @@ type Record struct {
 	SourceCredentialID string
 	SummaryOrdinal     uint64
 	SummaryPending     bool
+	ResumeOperationID  string
+	ResumeEpoch        int64
 }
 
 type storedSession struct {
@@ -32,10 +34,12 @@ type storedSession struct {
 	SummaryOrdinal     uint64 `json:"_summary_ordinal,omitempty"`
 	SummaryPending     bool   `json:"_summary_pending,omitempty"`
 	SourceCredentialID string `json:"_source_credential_id,omitempty"`
+	ResumeOperationID  string `json:"_resume_operation_id,omitempty"`
+	ResumeEpoch        int64  `json:"_resume_epoch,omitempty"`
 }
 
 func sessionDocument(r Record) ([]byte, error) {
-	return json.Marshal(storedSession{r.Session, r.SummaryOrdinal, r.SummaryPending, r.SourceCredentialID})
+	return json.Marshal(storedSession{r.Session, r.SummaryOrdinal, r.SummaryPending, r.SourceCredentialID, r.ResumeOperationID, r.ResumeEpoch})
 }
 
 type Summary struct {
@@ -105,11 +109,33 @@ func scanRecord(row scanner) (r Record, err error) {
 		err = json.Unmarshal(raw, &document)
 		r.Session, r.SummaryOrdinal, r.SummaryPending = document.Session, document.SummaryOrdinal, document.SummaryPending
 		r.SourceCredentialID = document.SourceCredentialID
+		r.ResumeOperationID, r.ResumeEpoch = document.ResumeOperationID, document.ResumeEpoch
 		if r.SourceBinding == "" {
 			r.SourceBinding = "unbound"
 		}
 	}
 	return r, err
+}
+
+// ReserveResume ties a replacement Task to the exact current execution. The
+// original public start receipt remains attached to the stable session ID.
+func ReserveResume(ctx context.Context, tx *sql.Tx, row Record, b registry.Binding, op registry.Operation) error {
+	result, err := tx.ExecContext(ctx, `UPDATE agent_sessions
+		SET document=json_set(document,'$._resume_operation_id',?,'$._resume_epoch',?)
+		WHERE id=? AND binding_id=? AND binding_generation=? AND owner_epoch=?
+		  AND json_extract(document,'$.state') NOT IN ('closed','failed')
+		  AND COALESCE(json_extract(document,'$._resume_epoch'),0) <= ?
+		  AND EXISTS(SELECT 1 FROM machines m JOIN runtime_bindings b ON b.id=m.current_binding_id
+			WHERE m.id=? AND b.id=? AND m.deleted_at IS NULL AND b.execution_epoch=?)`,
+		op.ID, b.ExecutionEpoch, row.ID, b.ID, b.Generation, row.OwnerEpoch, b.ExecutionEpoch, b.MachineID, b.ID, b.ExecutionEpoch)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err == nil && count != 1 {
+		return registry.ErrGeneration
+	}
+	return err
 }
 
 func (s Store) Get(ctx context.Context, id string) (Record, error) {
@@ -171,10 +197,11 @@ func (s Store) Observe(ctx context.Context, r Record, summaries []Summary) error
 	result, err := tx.ExecContext(ctx, `UPDATE agent_sessions SET document=?,updated_at=?,last_seq=?
 		WHERE id=? AND binding_id=? AND binding_generation=? AND owner_epoch=? AND updated_at<=? AND last_seq<=?
 		AND COALESCE(json_extract(document,'$._summary_ordinal'),0)<=?
+		AND COALESCE(json_extract(document,'$._resume_operation_id'),'')=?
 		AND EXISTS(SELECT 1 FROM machines m JOIN runtime_bindings b ON b.id=m.current_binding_id
 			WHERE m.id=? AND m.current_binding_id=? AND m.deleted_at IS NULL AND (?=0 OR b.execution_epoch=?))`,
 		raw, r.UpdatedAt.UnixMilli(), r.LastSeq, r.ID, r.BindingID, r.BindingGeneration, r.OwnerEpoch,
-		r.UpdatedAt.UnixMilli(), r.LastSeq, r.SummaryOrdinal, r.MachineID, r.BindingID, r.ExecutionEpoch, r.ExecutionEpoch)
+		r.UpdatedAt.UnixMilli(), r.LastSeq, r.SummaryOrdinal, r.ResumeOperationID, r.MachineID, r.BindingID, r.ExecutionEpoch, r.ExecutionEpoch)
 	if err != nil {
 		return err
 	}
@@ -337,6 +364,23 @@ func (s Store) CancelPending(ctx context.Context, session string) error {
 		SET state='complete', receipt=json_set(receipt,'$.queue_state','cancelled'), ciphertext=NULL
 		WHERE session_id=? AND state='pending'`, session)
 	return err
+}
+
+func (s Store) Sending(ctx context.Context, session string) ([]Inbox, error) {
+	rows, err := s.DB.ReadDB().QueryContext(ctx, "SELECT "+inboxFields+" FROM agent_inbox WHERE session_id=? AND state='sending' ORDER BY rowid", session)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Inbox
+	for rows.Next() {
+		item, err := scanInbox(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
 }
 
 func (s Store) Pending(ctx context.Context, machine string) ([]Inbox, error) {

@@ -346,6 +346,43 @@ func TestBoxdSessionStepLimitDefersClaudeReconfiguration(t *testing.T) {
 	}
 }
 
+func TestBoxdIdleReclaimUsesAnUnbrokenIdleInterval(t *testing.T) {
+	a, _ := newHarnessFixture(t, "claude", false)
+	if a.idleTimer != nil {
+		t.Fatal("idle reclaim was enabled by default")
+	}
+	a.cfg.IdleReclaim = true
+	if err := a.persist(); err != nil {
+		t.Fatal(err)
+	}
+	prior := a.idleTimer
+	if prior == nil {
+		t.Fatal("no timer for an opted-in idle session")
+	}
+	a.harnessNotification(harnessEvent{Type: "tool.started", Background: true, ItemID: "late-background"})
+	if a.idleTimer != nil {
+		t.Fatal("background work did not cancel idle collection")
+	}
+	a.reclaimIdle(prior)
+	if a.state.Session.State != "idle" {
+		t.Fatal("a stale timer reclaimed a background task")
+	}
+	a.harnessNotification(harnessEvent{Type: "tool.finished", Background: true, ItemID: "late-background"})
+	next := a.idleTimer
+	if next == nil || next == prior {
+		t.Fatal("background completion did not start a new idle interval")
+	}
+	a.reclaimIdle(prior)
+	if a.state.Session.State != "idle" {
+		t.Fatal("the earlier interval reclaimed a newly idle Agent")
+	}
+	a.reclaimIdle(next)
+	saved, err := load(a.dir)
+	if err != nil || saved.Session.State != "dormant" || saved.Session.ProviderSessionID != "provider" {
+		t.Fatalf("idle reclaim did not retain the session and context: %+v %v", saved.Session, err)
+	}
+}
+
 type fixtureSteeringHarness struct {
 	*fixtureHarness
 	steerErr error

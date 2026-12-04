@@ -102,6 +102,7 @@ func (a *adapter) persist() error {
 	if a.fatal != nil {
 		return a.fatal
 	}
+	a.maintainIdleTimer()
 	a.state.Session.UpdatedAt = time.Now().UTC()
 	a.state.Session.Queued = len(a.state.Queue)
 	a.state.Session.BackgroundCount = len(a.state.Tools)

@@ -16,7 +16,9 @@ import tarfile
 import tempfile
 import time
 
-from m05_agent_candidate import AGENT_FIXTURE, exercise_candidate, exercise_candidate_relay
+from m05_agent_candidate import (
+    AGENT_FIXTURE, exercise_candidate, exercise_candidate_relay, exercise_idle_reclaim, exercise_recovery,
+)
 from managed_system_vsock import Platform, digest, wait_for
 from m05_rex_guest_kvm import copy_image, inject_binary
 
@@ -40,7 +42,7 @@ enabled = false
 
 
 def create_machine(platform):
-    candidate = platform.args.scenario in ("candidate", "candidate-relay", "candidate-parallel")
+    candidate = platform.args.scenario in ("candidate", "candidate-relay", "candidate-parallel", "candidate-recovery", "candidate-idle")
     accepted = platform.change("machines", "m05-agents-create", {
         "template_id": "t_system", "name": "M05 Agent root fixture", "boot_mode": "system",
         "runtime_instance_id": platform.serve_id, "start": True,
@@ -443,14 +445,18 @@ def exercise(platform):
     scenario = platform.args.scenario
     report = {"bundle": platform.bundle_id, "fixture_image": digest(platform.args.system_image),
               "machine": machine, "create_operation": operation}
-    if scenario in ("candidate", "candidate-relay", "candidate-parallel"):
+    if scenario in ("candidate", "candidate-relay", "candidate-parallel", "candidate-recovery", "candidate-idle"):
         report["fixture_acp"] = platform.guest(ref, ["/usr/local/bin/agy", "--version"]).decode().strip()
         if scenario == "candidate":
             report["candidate"] = exercise_candidate(platform, machine, ref)
         elif scenario == "candidate-relay":
             report["candidate_relay"] = exercise_candidate_relay(platform, ref, remove_machine)
-        else:
+        elif scenario == "candidate-parallel":
             report["candidate_parallel"] = exercise_parallel_sdk(platform, ref)
+        elif scenario == "candidate-recovery":
+            report["candidate_recovery"] = exercise_recovery(platform, machine, ref)
+        else:
+            report["candidate_idle"] = exercise_idle_reclaim(platform, machine, ref)
     else:
         report["codex"] = setup_guest(platform, ref)
     if platform.args.scenario == "delegation":
@@ -489,13 +495,13 @@ def main():
         parser.add_argument("--" + name, required=True, type=existing_path)
     for name in ("sandboxctl", "node", "codex", "rex", "provider"):
         parser.add_argument("--" + name, type=existing_path)
-    parser.add_argument("--scenario", choices=("all", "sessions", "forks", "delegation", "candidate", "candidate-relay", "candidate-parallel"), default="all")
+    parser.add_argument("--scenario", choices=("all", "sessions", "forks", "delegation", "candidate", "candidate-relay", "candidate-parallel", "candidate-recovery", "candidate-idle"), default="all")
     parser.add_argument("--guest-python-deps", type=existing_path)
     parser.add_argument("--work-dir", default="/var/tmp", type=Path)
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    candidate = args.scenario in ("candidate", "candidate-relay", "candidate-parallel")
-    if args.scenario in ("delegation", "candidate", "candidate-relay") and not args.sandboxctl:
+    candidate = args.scenario in ("candidate", "candidate-relay", "candidate-parallel", "candidate-recovery", "candidate-idle")
+    if args.scenario in ("delegation", "candidate", "candidate-relay", "candidate-recovery", "candidate-idle") and not args.sandboxctl:
         parser.error(f"{args.scenario} requires --sandboxctl")
     if args.scenario == "candidate" and not args.node:
         parser.error("candidate requires --node and offline Python SDK dependencies on PYTHONPATH")

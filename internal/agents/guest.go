@@ -230,6 +230,17 @@ func guestRPC(ctx context.Context, req Request) (Response, error) {
 		switch req.Method {
 		case "status", "events", "turn", "request", "summaries":
 			return readOffline(req, true)
+		case "close":
+			return closeDormant(ctx, req)
+		case "interrupt":
+			status, err := readOffline(Request{Method: "status", SessionID: req.SessionID, OwnerEpoch: req.OwnerEpoch}, true)
+			if err == nil && status.Session != nil && status.Session.State == "dormant" {
+				if req.TurnID != "" || req.MessageID != "" || req.ExpectedActiveTurn != nil && *req.ExpectedActiveTurn != "" {
+					return Response{}, failure("NOT_FOUND", "there is no active turn or queued message")
+				}
+				return status, nil
+			}
+			return Response{}, failure("OUTCOME_UNKNOWN", "Guest Agent Session owner is unavailable")
 		default:
 			return Response{}, failure("OUTCOME_UNKNOWN", "Guest Agent Session owner is unavailable")
 		}
@@ -241,6 +252,36 @@ func guestRPC(ctx context.Context, req Request) (Response, error) {
 	var reply Response
 	err = decode(response.Body, &reply)
 	return reply, err
+}
+
+func closeDormant(ctx context.Context, req Request) (Response, error) {
+	dir := directory(req.SessionID)
+	if _, err := os.Stat(dir); err != nil {
+		return Response{}, err
+	}
+	lock, err := hold(dir)
+	if err != nil {
+		return Response{}, err
+	}
+	defer lock.Close()
+	state, err := load(dir)
+	if err != nil {
+		return Response{}, err
+	}
+	if state.Session.OwnerEpoch != req.OwnerEpoch || !bindingMatches(state) {
+		return Response{}, failure("STALE_OWNER", "Agent Session belongs to a different execution")
+	}
+	if state.Session.State == "closed" {
+		return Response{Session: &state.Session}, nil
+	}
+	if state.Session.State != "dormant" {
+		return Response{}, failure("OUTCOME_UNKNOWN", "Guest Agent Session owner is unavailable")
+	}
+	a := adapter{ctx: ctx, dir: dir, state: state, done: make(chan struct{}), eventsChanged: make(chan struct{})}
+	if err := a.markClosed(); err != nil {
+		return Response{}, err
+	}
+	return Response{Session: &a.state.Session}, nil
 }
 
 func readOffline(req Request, markOffline bool) (Response, error) {
@@ -255,7 +296,7 @@ func readOffline(req Request, markOffline bool) (Response, error) {
 	if state.Session.OwnerEpoch != req.OwnerEpoch || !bindingMatches(state) {
 		return Response{}, failure("STALE_OWNER", "Agent Session belongs to a different execution")
 	}
-	if markOffline && state.Session.State != "closed" && state.Session.State != "failed" {
+	if markOffline && state.Session.State != "closed" && state.Session.State != "failed" && state.Session.State != "dormant" {
 		state.Session.State, state.Session.Error = "unknown", "Agent Session owner is unavailable"
 	}
 	return state.view(dir, req)

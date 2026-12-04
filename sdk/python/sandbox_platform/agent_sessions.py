@@ -31,6 +31,7 @@ class AgentStart(TypedDict, total=False):
     guest_account: bool
     instructions: str
     max_steps: int
+    idle_reclaim: bool
     env: dict[str, str]
     request_id: str
     fork_operation_id: str

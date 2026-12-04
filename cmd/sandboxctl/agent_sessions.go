@@ -25,6 +25,7 @@ type agentCLIStart struct {
 	AccountID          string `json:"account_id,omitempty"`
 	GuestAccount       bool   `json:"guest_account,omitempty"`
 	MaxSteps           int    `json:"max_steps,omitempty"`
+	IdleReclaim        bool   `json:"idle_reclaim,omitempty"`
 	RequestID          string `json:"request_id,omitempty"`
 	ExpectedGeneration int64  `json:"expected_generation"`
 	ForkOperationID    string `json:"fork_operation_id,omitempty"`
@@ -102,6 +103,7 @@ func (c *client) agentSessions() *cobra.Command {
 	group.AddCommand(branch)
 	agentCLIStartFlags(start, &startFlags)
 	start.Flags().IntVar(&startFlags.MaxSteps, "max-steps", 0, "Default step limit for each turn")
+	start.Flags().BoolVar(&startFlags.IdleReclaim, "idle-reclaim", false, "Release the Agent process after 60 seconds idle")
 	start.Flags().StringVar(&startFlags.RequestID, "request-id", "", "Stable session creation request ID")
 	group.AddCommand(start)
 	group.AddCommand(sub("start-receipt MACHINE REQUEST", "Read the original Agent Session start receipt", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {

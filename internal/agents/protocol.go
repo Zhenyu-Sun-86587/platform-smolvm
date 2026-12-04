@@ -40,6 +40,7 @@ type Config struct {
 	GuestAccount          bool              `json:"guest_account,omitempty"`
 	Instructions          string            `json:"instructions,omitempty"`
 	MaxSteps              int               `json:"max_steps,omitempty"`
+	IdleReclaim           bool              `json:"idle_reclaim,omitempty"`
 	BranchSourceSessionID string            `json:"branch_source_session_id,omitempty"`
 	Boundary              *Boundary         `json:"boundary,omitempty"`
 	Env                   map[string]string `json:"-"`

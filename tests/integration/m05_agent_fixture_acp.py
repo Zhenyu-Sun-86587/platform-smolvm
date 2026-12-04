@@ -16,6 +16,8 @@ def send(**fields):
 
 def serve(gates=Path("/tmp/m05-agent-fixture")):
     gates.mkdir(mode=0o700, exist_ok=True)
+    history_dir = Path("/var/lib/sandbox-agents/fixture-provider")
+    history_dir.mkdir(mode=0o700, exist_ok=True)
     lines = Queue()
     def read_input():
         for line in sys.stdin:
@@ -46,23 +48,39 @@ def serve(gates=Path("/tmp/m05-agent-fixture")):
             ident, method, params = frame.get("id"), frame["method"], frame.get("params", {})
             if method == "initialize":
                 reply(ident, protocolVersion=1, agentInfo={"name": "Antigravity ACP Server", "version": "1.5.18"},
-                      agentCapabilities={"sessionCapabilities": {"close": {}}}, authMethods=[])
-            elif method == "session/new":
+                      agentCapabilities={"sessionCapabilities": {"close": {}, "resume": {}}}, authMethods=[])
+            elif method in ("session/new", "session/resume"):
+                if method == "session/new":
+                    (history_dir / f"{session}.history").touch()
+                else:
+                    session = params["sessionId"]
+                    if not re.fullmatch(r"[0-9a-f]{32}", session) or not (history_dir / f"{session}.history").is_file():
+                        send(id=ident, error={"code": -32002, "message": "Saved fixture session is unavailable"})
+                        continue
                 reply(ident, sessionId=session, models={"currentModelId": "fixture",
                       "availableModels": [{"modelId": "fixture"}]})
             elif method == "session/prompt":
                 if prompt is not None:
                     raise RuntimeError("Fixture received a concurrent prompt")
                 content = "".join(part.get("text", "") for part in params["prompt"])
-                match = re.fullmatch(r"fixture (hold|reply) ([a-z0-9-]+)", content)
+                match = re.fullmatch(r"fixture (hold|reply|context) ([a-z0-9-]+)", content)
                 if not match:
                     raise RuntimeError(f"Unexpected fixture prompt {content!r}")
                 mode, label = match.groups()
                 chunk(label, f"progress {label}\n")
                 if mode == "hold":
+                    with (history_dir / (label + ".invoked")).open("a") as journal:
+                        journal.write("once\n")
+                    (gates / (label + ".invoked")).touch()
                     prompt = (ident, label)
                 else:
-                    chunk(label, f"answer {label}")
+                    history = history_dir / f"{session}.history"
+                    if mode == "context":
+                        chunk(label, "context " + ",".join(history.read_text().splitlines()))
+                    else:
+                        chunk(label, f"answer {label}")
+                    with history.open("a") as journal:
+                        journal.write(label + "\n")
                     reply(ident, stopReason="end_turn")
             elif method == "session/cancel":
                 if prompt:

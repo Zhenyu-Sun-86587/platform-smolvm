@@ -99,7 +99,12 @@ func (s *Server) resolveAgentBridgeSource(ctx context.Context, peer auth.Atteste
 	if err != nil || guestContext(binding) != peer {
 		return bridgeSource{}, nil, auth.ErrUnauthenticated
 	}
-	op, err := s.DB.GetOperation(ctx, row.OperationID)
+	operation := row.OperationID
+	if row.ResumeEpoch == binding.ExecutionEpoch && row.ResumeOperationID != "" &&
+		row.TaskID == agentRecoveryTask(row.ResumeOperationID) {
+		operation = row.ResumeOperationID
+	}
+	op, err := s.DB.GetOperation(ctx, operation)
 	var launch struct {
 		Execution *runtime.ExecutionRef `json:"task_execution"`
 		Target    string                `json:"expected_state,omitempty"`

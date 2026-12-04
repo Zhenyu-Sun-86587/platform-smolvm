@@ -1,6 +1,7 @@
 """Candidate acceptance cases sharing the M05 isolated KVM launcher."""
 
 from contextlib import contextmanager
+import base64
 from datetime import datetime, timezone
 from http import HTTPStatus
 import json
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from urllib.parse import urlencode
 
 from managed_system_vsock import wait_for
@@ -300,6 +302,113 @@ def exercise_candidate_relay(platform, source, remove_machine):
         return {"child": child, "session": session, "resumed_after": cursor, "replayed": seqs}
     finally:
         remove_machine(platform, child)
+
+
+def exercise_recovery(platform, machine, ref):
+    candidate = Candidate(platform, machine, ref)
+    session = candidate.start("candidate-recovery")
+    path = f"machines/{machine}"
+    status = f"agents/{session}"
+    candidate.send(session, "before-power")
+    prior = candidate.wait(session, "before-power")
+    before = platform.app(status)
+    before_boot = platform.guest(ref, ["/bin/cat", "/proc/sys/kernel/random/boot_id"])
+
+    sleeping = platform.wait_capability(path, "state.hibernate")
+    platform.complete(platform.change(path + "/hibernate", "m05-recover-hibernate", {}, sleeping))
+    assert platform.app(path)["power_state"] == "hibernated"
+    candidate.send(session, "after-sleep", "context")
+    try:
+        warm = candidate.wait(session, "after-sleep")
+    except subprocess.CalledProcessError:
+        operations = platform.app(f"operations?machine_id={machine}")["items"]
+        _, current_ref = platform.context(machine)
+        guest_status = json.loads(platform.guest(current_ref, ["/bin/cat", f"/var/lib/sandbox-agents/{session}/session.json"]))
+        task_observations = []
+        for operation in operations:
+            if operation["kind"] != "task_start":
+                continue
+            task_id = "task_" + operation["operation_id"][3:]
+            try:
+                state = platform.app("tasks/" + task_id)
+                output = platform.app("tasks/" + task_id + "/output?stream=stderr")
+                task_observations.append({"task_id": task_id, "state": state.get("state"), "reason": state.get("reason"),
+                                          "stderr": base64.b64decode(output.get("data_base64", "")).decode(errors="replace")})
+            except RuntimeError as error:
+                task_observations.append({"task_id": task_id, "observation_error": str(error)})
+        print("Recovery observations", json.dumps({
+            "session": platform.app(status), "guest_session": guest_status.get("session"),
+            "operations": [{key: row[key] for key in ("operation_id", "kind", "state", "error")} for row in operations],
+            "tasks": task_observations,
+        }), flush=True)
+        raise
+    assert warm["finish_reason"] == "done" and "context before-power" in warm["last_reply"], warm
+    after_sleep = platform.app(status)
+    assert after_sleep["session_id"] == session and after_sleep["execution_epoch"] > before["execution_epoch"], after_sleep
+    assert after_sleep["task_id"] != before["task_id"], after_sleep
+    assert after_sleep["provider_session_id"] == before["provider_session_id"]
+    _, ref = platform.context(machine)
+    assert platform.guest(ref, ["/bin/cat", "/proc/sys/kernel/random/boot_id"]) == before_boot
+
+    candidate.send(session, "cold-uncertain", "hold")
+    pending = candidate.active(session, "cold-uncertain")
+    wait_for(lambda: platform.guest(ref, ["/usr/bin/test", "-f", GATES + "/cold-uncertain.invoked"]) == b"",
+             retry=(RuntimeError,))
+    stop = platform.wait_capability(path, "lifecycle.stop")
+    platform.complete(platform.change(path + "/stop", "m05-recover-cold-stop", {}, stop))
+    platform.complete(platform.change(path + "/start", "m05-recover-cold-start",
+                                      {"expected_power_state": "stopped"}, platform.app(path)))
+    candidate.send(session, "after-cold", "context")
+    cold = candidate.wait(session, "after-cold")
+    newest = platform.app(status)
+    assert cold["finish_reason"] == "done" and "context before-power,after-sleep" in cold["last_reply"], cold
+    assert newest["session_id"] == session and newest["execution_epoch"] > after_sleep["execution_epoch"], newest
+    assert newest["provider_session_id"] == before["provider_session_id"]
+    _, ref = platform.context(machine)
+    assert platform.guest(ref, ["/bin/cat", "/proc/sys/kernel/random/boot_id"]) != before_boot
+    assert platform.guest(ref, ["/bin/cat", "/var/lib/sandbox-agents/fixture-provider/cold-uncertain.invoked"]) == b"once\n"
+    assert platform.app(status + "/turns/" + pending)["finish_reason"] == "unknown"
+    assert platform.app(status + "/turns/" + prior["turn_id"])["last_reply"] == prior["last_reply"]
+    candidate.close(session)
+    return {"session": session, "epochs": [before["execution_epoch"], after_sleep["execution_epoch"],
+                                             newest["execution_epoch"]], "unknown": pending, "old_command_calls": 1}
+
+
+def exercise_idle_reclaim(platform, machine, ref):
+    candidate = Candidate(platform, machine, ref)
+    standard = candidate.start("candidate-default-idle")
+    reclaimed = candidate.cli("start", machine, "--harness", "antigravity", "--cwd", "/root",
+                              "--guest-account", "--idle-reclaim", "--request-id", "candidate-reclaim")
+    session = reclaimed["session_id"]
+    path = f"agents/{session}"
+    candidate.send(session, "held-past-idle", "hold")
+    held = candidate.active(session, "held-past-idle")
+    candidate.send(session, "after-hold", "reply")
+    time.sleep(62)
+    active = platform.app(path)
+    assert active["active_turn_id"] == held and active["queued"] == 1, active
+    assert platform.app(f"agents/{standard}")["state"] == "idle"
+    candidate.release("held-past-idle")
+    candidate.wait(session, "after-hold")
+    idle_from = time.monotonic()
+    time.sleep(50)
+    assert platform.app(path)["state"] == "idle"
+    parked = wait_for(lambda: (row if (row := platform.app(path))["state"] == "dormant" else None), timeout=30)
+    assert time.monotonic() - idle_from >= 58
+    terminal = {"succeeded", "failed", "cancelled", "interrupted"}
+    wait_for(lambda: platform.app("tasks/" + parked["task_id"])["state"] in terminal)
+    empty = platform.app(f"machines/{machine}")
+    assert empty["power_state"] == "running"
+    candidate.send(session, "resumed-idle", "context")
+    resumed = candidate.wait(session, "resumed-idle")
+    assert resumed["finish_reason"] == "done" and "context after-hold" in resumed["last_reply"], resumed
+    latest = platform.app(path)
+    assert latest["task_id"] != parked["task_id"] and latest["provider_session_id"] == parked["provider_session_id"], (parked, latest)
+    assert latest["execution_epoch"] == parked["execution_epoch"]
+    candidate.close(standard)
+    candidate.close(session)
+    return {"session": session, "original_task": parked["task_id"], "resumed_task": latest["task_id"],
+            "default_closed": False, "power_state": empty["power_state"]}
 
 
 if __name__ == "__main__":

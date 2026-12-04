@@ -126,6 +126,7 @@ type Hello struct {
 	Active              int      `json:"active"`
 	Unknown             int      `json:"unknown"`
 	IdleAutomationTasks []string `json:"idle_automation_tasks,omitempty"`
+	IdleAgentTasks      []string `json:"idle_agent_tasks,omitempty"`
 }
 
 type FrozenTask struct {

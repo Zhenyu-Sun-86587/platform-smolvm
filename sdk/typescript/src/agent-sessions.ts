@@ -4,7 +4,7 @@ import { checkedInteger, observeUntil, query } from "./streaming.js"
 import type { WaitOptions } from "./streaming.js"
 import { pause } from "./transport.js"
 
-export type AgentState = "starting" | "idle" | "running" | "closed" | "failed" | "unknown" | "not_adopted"
+export type AgentState = "starting" | "idle" | "running" | "dormant" | "closed" | "failed" | "unknown" | "not_adopted"
 export type AgentFinishReason = "done" | "interrupted" | "timeout" | "max_steps" | "max_tokens" | "refused" | "failed" | "unknown"
 export type AgentDelivery = "started" | "queued" | "joined" | "queued_fallback" | "unknown"
 
@@ -17,6 +17,7 @@ export interface AgentStart {
   guest_account?: boolean
   instructions?: string
   max_steps?: number
+  idle_reclaim?: boolean
   env?: Record<string, string>
   request_id?: string
   fork_operation_id?: string

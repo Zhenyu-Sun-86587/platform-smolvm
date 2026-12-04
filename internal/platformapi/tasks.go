@@ -24,6 +24,7 @@ type taskRequest struct {
 	ExpectedGeneration int64  `json:"expected_generation,omitempty"`
 	managedAgent       bool
 	managedAutomation  string
+	agentResumeEpoch   int64
 }
 
 type taskView struct {
@@ -325,6 +326,9 @@ func (s *Server) startTask(ctx context.Context, j *lifecycle.Job) error {
 	var managed *tasks.ManagedPayload
 	switch {
 	case req.managedAgent:
+		if req.agentResumeEpoch != 0 && req.agentResumeEpoch != j.Binding.ExecutionEpoch {
+			return registry.ErrGeneration
+		}
 		managed, err = s.prepareManagedAgentTask(ctx, j.Binding, req.Env, resolved.Values)
 	case req.managedAutomation != "":
 		if resolved.Values == nil {

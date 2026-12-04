@@ -209,7 +209,7 @@ func (a *adapter) observeHarness() {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.state.Session.State != "closed" && a.ctx.Err() == nil {
+	if a.state.Session.State != "closed" && a.state.Session.State != "dormant" && a.ctx.Err() == nil {
 		a.harnessDisconnected("Harness connection was lost")
 	}
 }
@@ -232,6 +232,19 @@ func (a *adapter) harnessNotification(e harnessEvent) {
 		return
 	}
 	t := a.state.Turns[s.ActiveTurn]
+	if e.Type == "tool.started" && e.Background && e.ItemID != "" {
+		turnID := ""
+		for _, turn := range a.state.Turns {
+			if turn.ProviderTurnID == e.TurnID && e.TurnID != "" {
+				turnID = turn.ID
+				break
+			}
+		}
+		a.state.Tools[e.ItemID] = toolActivity{TurnID: turnID, Background: true}
+		a.record(e.Type, turnID, harnessToolPayload(e))
+		_ = a.persist()
+		return
+	}
 	if e.Type == "tool.finished" {
 		if tool, ok := a.state.Tools[e.ItemID]; ok {
 			delete(a.state.Tools, e.ItemID)

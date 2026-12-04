@@ -27,6 +27,7 @@ type storedTask struct {
 	taskRequest
 	EnvDigest         string `json:"env_digest,omitempty"`
 	ManagedAgent      bool   `json:"managed_agent,omitempty"`
+	AgentResumeEpoch  int64  `json:"agent_resume_epoch,omitempty"`
 	ManagedAutomation string `json:"managed_automation,omitempty"`
 }
 
@@ -36,6 +37,7 @@ func (s *Server) loadTask(raw json.RawMessage) (taskRequest, error) {
 		return req.taskRequest, err
 	}
 	req.taskRequest.managedAgent = req.ManagedAgent
+	req.taskRequest.agentResumeEpoch = req.AgentResumeEpoch
 	req.taskRequest.managedAutomation = req.ManagedAutomation
 	if req.EnvDigest == "" {
 		return req.taskRequest, nil

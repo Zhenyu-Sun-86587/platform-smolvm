@@ -405,7 +405,7 @@ func (j *Job) checkNativeStandbyActivity(ctx context.Context) error {
 	if !held && activeTasks {
 		status, callErr := j.Call(ctx, j.Binding, tasks.Request{Method: "hello"})
 		if callErr == nil && status.Binding != nil && *status.Binding == *GuestBinding(j.Binding) {
-			idle := idleAutomationTaskIDs(status.Hello)
+			idle := idleManagedTaskIDs(status.Hello)
 			if idle != "[]" {
 				err := j.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE task_namespace=?
 					AND state NOT IN ('succeeded','failed','cancelled','interrupted')

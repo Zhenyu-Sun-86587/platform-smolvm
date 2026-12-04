@@ -57,6 +57,7 @@ type agentStartInput struct {
 	GuestAccount       bool              `json:"guest_account,omitempty"`
 	Instructions       string            `json:"instructions,omitempty"`
 	MaxSteps           int               `json:"max_steps,omitempty"`
+	IdleReclaim        bool              `json:"idle_reclaim,omitempty"`
 	Env                map[string]string `json:"env,omitempty"`
 	RequestID          string            `json:"request_id,omitempty"`
 	ExpectedGeneration int64             `json:"expected_generation"`
@@ -168,7 +169,7 @@ func (s *Server) agentStart(w http.ResponseWriter, r *http.Request, p auth.Princ
 	cfg := agents.Config{
 		SessionID: id, RequestID: input.RequestID, MachineID: machine, OwnerEpoch: ownerEpoch,
 		Harness: input.Harness, Model: input.Model, Effort: input.Effort, Cwd: input.Cwd,
-		AccountID: input.AccountID, GuestAccount: input.GuestAccount, Instructions: input.Instructions, MaxSteps: input.MaxSteps, Env: input.Env,
+		AccountID: input.AccountID, GuestAccount: input.GuestAccount, Instructions: input.Instructions, MaxSteps: input.MaxSteps, IdleReclaim: input.IdleReclaim, Env: input.Env,
 	}
 	branch, err := s.agentBranchStart(ctx, p, *m.CurrentBinding, input, &cfg)
 	if err != nil {
@@ -280,8 +281,12 @@ func currentAgentIndex(row agentsindex.Record, m registry.Machine) agentsindex.S
 	return item
 }
 
+func agentBindingIdentity(row agentsindex.Record, b registry.Binding) bool {
+	return b.MachineID == row.MachineID && b.ID == row.BindingID && b.Generation == row.BindingGeneration
+}
+
 func sameAgentBinding(row agentsindex.Record, b registry.Binding) bool {
-	return b.MachineID == row.MachineID && b.ID == row.BindingID && b.Generation == row.BindingGeneration &&
+	return agentBindingIdentity(row, b) &&
 		(row.ExecutionEpoch == 0 || b.ExecutionEpoch == row.ExecutionEpoch)
 }
 
@@ -403,35 +408,15 @@ func (s *Server) writeAgentStatus(w http.ResponseWriter, ctx context.Context, ro
 }
 
 func (s *Server) refreshAgentStatus(ctx context.Context, row agentsindex.Record, b registry.Binding) agentsindex.Record {
+	// The Guest socket is keyed by Session ID and can already answer for a
+	// replacement. Only the recovery operation may change the owning Task.
+	if agentReplacementPending(row, b) {
+		return row
+	}
 	res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "status"})
 	if err == nil && res.Session != nil {
-		g := res.Session
-		row.ExecutionEpoch, row.ProviderSessionID = g.ExecutionEpoch, g.ProviderSessionID
-		row.HarnessVersion, row.Model, row.Effort, row.AccountID = g.HarnessVersion, g.Model, g.Effort, g.AccountID
-		row.State, row.ActiveTurnID, row.Queued = g.State, g.ActiveTurn, g.Queued
-		row.LastSeq, row.BackgroundCount, row.CloseWhenDone = g.LastSeq, g.BackgroundCount, g.CloseWhenDone
-		row.RexSessionID, row.RexBlockID = g.RexSessionID, g.RexBlockID
-		row.RexError, row.ErrorCode = "", ""
-		if g.RexError != "" {
-			row.RexError = "REX_UNAVAILABLE"
-		}
-		if g.Error != "" {
-			row.ErrorCode = "AGENT_ADAPTER_ERROR"
-		}
-		row.UpdatedAt = g.UpdatedAt
-		// A branch keeps the source boundary recorded by its Fork receipt.
-		// The Guest's evolving boundary belongs to the child's own provider thread.
-		if row.SourceSessionID == "" && g.Boundary != nil {
-			row.Boundary = lifecycle.JSON(g.Boundary)
-		}
-		summaries, cursor, pending, summaryErr := s.readAgentSummaries(ctx, row, b)
-		if summaryErr == nil {
-			row.SummaryOrdinal, row.SummaryPending = cursor, pending
-		} else {
-			row.SummaryPending = true
-		}
-		_ = s.agentIndex().Observe(ctx, row, summaries)
-		return row
+		observed, _ := s.observeAgentStatus(ctx, row, b, res.Session)
+		return observed
 	}
 	if row.OperationID != "" && row.State == "unknown" {
 		op, err := s.DB.GetOperation(ctx, row.OperationID)
@@ -441,6 +426,35 @@ func (s *Server) refreshAgentStatus(ctx context.Context, row agentsindex.Record,
 		}
 	}
 	return row
+}
+
+func (s *Server) observeAgentStatus(ctx context.Context, row agentsindex.Record, b registry.Binding,
+	g *agents.Session) (agentsindex.Record, error) {
+	row.ExecutionEpoch, row.ProviderSessionID = g.ExecutionEpoch, g.ProviderSessionID
+	row.HarnessVersion, row.Model, row.Effort, row.AccountID = g.HarnessVersion, g.Model, g.Effort, g.AccountID
+	row.State, row.ActiveTurnID, row.Queued = g.State, g.ActiveTurn, g.Queued
+	row.LastSeq, row.BackgroundCount, row.CloseWhenDone = g.LastSeq, g.BackgroundCount, g.CloseWhenDone
+	row.RexSessionID, row.RexBlockID = g.RexSessionID, g.RexBlockID
+	row.RexError, row.ErrorCode = "", ""
+	if g.RexError != "" {
+		row.RexError = "REX_UNAVAILABLE"
+	}
+	if g.Error != "" {
+		row.ErrorCode = "AGENT_ADAPTER_ERROR"
+	}
+	row.UpdatedAt = g.UpdatedAt
+	// A branch keeps the source boundary recorded by its Fork receipt.
+	// The Guest's evolving boundary belongs to the child's own provider thread.
+	if row.SourceSessionID == "" && g.Boundary != nil {
+		row.Boundary = lifecycle.JSON(g.Boundary)
+	}
+	summaries, cursor, pending, summaryErr := s.readAgentSummaries(ctx, row, b)
+	if summaryErr == nil {
+		row.SummaryOrdinal, row.SummaryPending = cursor, pending
+	} else {
+		row.SummaryPending = true
+	}
+	return row, s.agentIndex().Observe(ctx, row, summaries)
 }
 
 func (s *Server) readAgentSummaries(ctx context.Context, row agentsindex.Record, b registry.Binding) ([]agentsindex.Summary, uint64, bool, error) {
@@ -852,6 +866,9 @@ func (s *Server) reconcileAgentMessage(ctx context.Context, row agentsindex.Reco
 		return result
 	}
 	finish := func(code string) agentsindex.Message {
+		if code == "AGENT_DELIVERY_UNKNOWN" {
+			result.Delivery = "unknown"
+		}
 		result.QueueState, result.ErrorCode = "rejected", code
 		if err := s.agentIndex().Complete(ctx, in, result); err != nil {
 			if prior, lookupErr := s.agentIndex().Inbox(ctx, in.SessionID, in.RequestID); lookupErr == nil {
@@ -896,7 +913,8 @@ func (s *Server) reconcileAgentMessage(ctx context.Context, row agentsindex.Reco
 		if err != nil {
 			return result
 		}
-		if m.DeletedAt != nil || m.CurrentBinding == nil || !sameAgentBinding(row, *m.CurrentBinding) {
+		if m.DeletedAt != nil || m.CurrentBinding == nil || !agentBindingIdentity(row, *m.CurrentBinding) ||
+			m.CurrentBinding.ExecutionEpoch < row.ExecutionEpoch {
 			return finish("AGENT_EXECUTION_CHANGED")
 		}
 		var release func()
@@ -913,8 +931,25 @@ func (s *Server) reconcileAgentMessage(ctx context.Context, row agentsindex.Reco
 			return result
 		}
 		defer release()
-		if !sameAgentBinding(row, b) {
+		row, err = s.agentIndex().Get(ctx, row.ID)
+		if err != nil {
+			return result
+		}
+		if !agentBindingIdentity(row, b) || b.ExecutionEpoch < row.ExecutionEpoch {
 			return finish("AGENT_EXECUTION_CHANGED")
+		}
+		if !sameAgentBinding(row, b) || row.State == "dormant" || agentReplacementPending(row, b) {
+			resumed, err := s.resumeAgentExecution(ctx, row, b, p, in)
+			if errors.Is(err, errAgentResumeProtocol) {
+				return finish("AGENT_RESUME_PROTOCOL_ERROR")
+			}
+			if errors.Is(err, errAgentResumeFailed) {
+				return finish("AGENT_RESUME_FAILED")
+			}
+			if err != nil || !sameAgentBinding(resumed, b) || resumed.State == "dormant" {
+				return result
+			}
+			row = resumed
 		}
 		// Status proves the adapter is ready before claiming the only dispatch.
 		if res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "status"}); err != nil || res.Session == nil {
@@ -972,6 +1007,17 @@ func (s *Server) reconcileAgentMessage(ctx context.Context, row agentsindex.Reco
 	if err != nil {
 		var failure *lifecycle.Failure
 		if in.State == "sending" && errors.As(err, &failure) && failure.Code == "AGENT_EXECUTION_CHANGED" {
+			m, lookup := s.DB.GetMachine(ctx, row.MachineID)
+			if lookup == nil && m.DeletedAt == nil && m.CurrentBinding != nil &&
+				agentBindingIdentity(row, *m.CurrentBinding) && m.CurrentBinding.ExecutionEpoch > row.ExecutionEpoch {
+				// A recoverable copy may still contain the original receipt.
+				if m.CurrentBinding.PowerState == registry.PowerRunning {
+					if receipt, err := s.recoverAgentDelivery(ctx, row, *m.CurrentBinding, in); err == nil {
+						return receipt
+					}
+				}
+				return result
+			}
 			return finish("AGENT_DELIVERY_UNKNOWN")
 		}
 		return result

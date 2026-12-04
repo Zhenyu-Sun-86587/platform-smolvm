@@ -185,6 +185,8 @@ func (m *manager) handle(ctx context.Context, request Request) (Response, error)
 				summary.Active++
 			} else if idle.AutomationRunID != "" {
 				summary.IdleAutomationTasks = append(summary.IdleAutomationTasks, task.ID)
+			} else if idle.SessionID != "" {
+				summary.IdleAgentTasks = append(summary.IdleAgentTasks, task.ID)
 			}
 		}
 		return Response{Hello: &summary, Binding: m.binding}, nil

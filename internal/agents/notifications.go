@@ -15,7 +15,7 @@ func (a *adapter) observe() {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.state.Session.State == "closed" {
+	if a.state.Session.State == "closed" || a.state.Session.State == "dormant" {
 		return
 	}
 	if a.ctx.Err() != nil {

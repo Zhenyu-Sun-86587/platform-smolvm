@@ -406,6 +406,11 @@ func (h *acpHarness) applyModelOptions(ctx context.Context, result acpSessionRes
 			continue
 		}
 		option := result.option(setting.category)
+		if setting.category == "model" && option.ID == "" && result.Models.Current == setting.requested {
+			// Older ACP catalogs confirm their current model without exposing
+			// a selector. A resumed session needs no mutation in that case.
+			continue
+		}
 		if option.ID == "" {
 			return result, failure("CAPABILITY_UNSUPPORTED", "Antigravity ACP did not advertise the requested configuration selector")
 		}
