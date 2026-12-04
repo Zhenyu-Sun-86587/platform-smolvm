@@ -1,4 +1,4 @@
-import type { Client, CreateMachine, ForkBatch, GuestFileEntry, GuestFileUpload, Machine, MachineWriteOptions, MemoryForkBackend, Operation, Page, ResourcePatch, Task, TaskSpec, WriteOptions } from "./index.js";
+import type { Client, CreateMachine, ForkBatch, GuestFileEntry, GuestFileUpload, Machine, MachineWriteOptions, Operation, Page, ResourcePatch, Task, TaskSpec, WriteOptions } from "./index.js";
 import type { WaitOptions } from "./streaming.js";
 import { MachineSpecsResource } from "./machine-spec.js";
 import type { SpecDeleteAfter, SpecExpectation } from "./machine-spec.js";
@@ -75,10 +75,7 @@ export declare class MachinesResource {
     removeLabels(id: string, keys: readonly string[], expected: SpecExpectation, options?: WriteOptions): Promise<import("./machine-spec.js").MachineLabels>;
     power(id: string, action: PowerAction, options?: MachineWriteOptions): Promise<Operation>;
     delete(id: string, options?: MachineWriteOptions): Promise<Operation>;
-    fork(id: string, name: string, options?: MachineWriteOptions & {
-        requireIndependent?: boolean;
-        memoryForkBackend?: MemoryForkBackend;
-    }): Promise<Operation>;
+    fork(id: string, name: string, options?: Parameters<Client["fork"]>[2]): Promise<Operation>;
     forkBatch(id: string, spec: ForkBatch, options?: MachineWriteOptions): Promise<Operation>;
 }
 export declare class OperationsResource {

@@ -22,6 +22,7 @@ export type MachineSpec = {
     secrets?: Record<string, string>;
     labels?: Record<string, string>;
     networks?: string[];
+    isolated?: boolean;
     packages?: string[];
     delete_after?: SpecDeleteAfter;
     auto_suspend?: boolean;
@@ -33,7 +34,8 @@ export type MachineSpec = {
 type NullableFields<T> = {
     [P in keyof T]?: T[P] | null;
 };
-export type MachineSpecPatch = NullableFields<Omit<MachineSpec, "size" | "env" | "secrets" | "labels" | "delete_after">> & {
+export type RestoreMachineSpec = Pick<MachineSpec, "version" | "labels" | "env" | "networks" | "isolated">;
+export type MachineSpecPatch = NullableFields<Omit<MachineSpec, "size" | "env" | "secrets" | "labels" | "delete_after" | "isolated">> & {
     size?: NullableFields<SpecSize> | null;
     env?: Record<string, string | null> | null;
     secrets?: Record<string, string | null> | null;
@@ -54,6 +56,7 @@ export declare class MachineSpecBuilder {
     withEnv(env: Readonly<Record<string, string>>): MachineSpecBuilder;
     withSecrets(secrets: Readonly<Record<string, string>>): MachineSpecBuilder;
     withLabels(labels: Readonly<Record<string, string>>): MachineSpecBuilder;
+    isolated(enabled?: boolean): MachineSpecBuilder;
     withNetworks(...networks: string[]): MachineSpecBuilder;
     withPackages(...packages: string[]): MachineSpecBuilder;
     withDeleteAfter(rule: SpecDeleteAfter): MachineSpecBuilder;
@@ -146,7 +149,7 @@ export type MachineLabelPatch = {
 export type LabeledMachine = Machine & {
     labels?: Record<string, string>;
 };
-type WithSpec = Pick<CreateMachine, "name" | "start" | "placement" | "boot_mode" | "runtime_instance_id" | "network">;
+type WithSpec = Pick<CreateMachine, "name" | "start" | "placement" | "boot_mode" | "runtime_instance_id" | "network" | "isolated">;
 export declare const machineSpecPath: (id: string) => string;
 export declare function machineLabelQuery(selectors: readonly string[]): string;
 export declare class MachineSpecsResource {

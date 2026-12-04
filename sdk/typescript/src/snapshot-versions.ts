@@ -1,4 +1,13 @@
 import type { CaptureMode, Client, MachineWriteOptions, Snapshot, VolumeRestorePolicy, WriteOptions } from "./index.js"
+import { MachineSpecBuilder } from "./machine-spec.js"
+import type { RestoreMachineSpec } from "./machine-spec.js"
+
+export type SnapshotRestoreOptions = WriteOptions & {
+  volumeRestorePolicy?: VolumeRestorePolicy
+  managedAutomations?: boolean
+  isolated?: boolean
+  spec?: RestoreMachineSpec | MachineSpecBuilder
+}
 
 export interface SnapshotVersion {
   name: string
@@ -89,8 +98,9 @@ export class SnapshotVersionsResource {
     }, { ...options, revision: options.revision ?? machine?.revision })
   }
 
-  restore(from: string, name: string, { volumeRestorePolicy, managedAutomations, ...options }: WriteOptions & { volumeRestorePolicy?: VolumeRestorePolicy; managedAutomations?: boolean } = {}) {
-    return this.client.mutate("restores", { from_snapshot: from, name, volume_restore_policy: volumeRestorePolicy, managed_automations: managedAutomations }, options)
+  restore(from: string, name: string, { volumeRestorePolicy, managedAutomations, isolated, spec, ...options }: SnapshotRestoreOptions = {}) {
+    return this.client.mutate("restores", { from_snapshot: from, name, volume_restore_policy: volumeRestorePolicy,
+      managed_automations: managedAutomations, isolated, spec: spec instanceof MachineSpecBuilder ? spec.build() : spec }, options)
   }
 
   capture: Client["capture"] = (...args) => this.client.capture(...args)

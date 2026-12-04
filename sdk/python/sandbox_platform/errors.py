@@ -37,6 +37,7 @@ class PlatformError(Exception):
         self.request_id = self.detail.get("request_id") or response.headers.get("X-Request-ID")
         self.code = self.detail.get("code")
         self.operation_id = self.detail.get("operation_id") or response.headers.get("X-Operation-ID")
+        self.snapshot_id = self.detail.get("snapshot_id")
         self.effect = self.detail.get("effect")
         self.retry = self.detail.get("retry")
         self.capability = self.detail.get("capability")

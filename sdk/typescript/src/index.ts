@@ -8,6 +8,8 @@ import type { ExecSession, ExecSpec, PageOptions, PowerAction } from "./resource
 import { FileSystemResource } from "./files.js"
 import { ComputerResource } from "./computer.js"
 import { SnapshotVersionsResource } from "./snapshot-versions.js"
+import type { SnapshotRestoreOptions } from "./snapshot-versions.js"
+import { MachineSpecBuilder } from "./machine-spec.js"
 import { MachineBackupsResource, MachineStorageResource } from "./machine-storage.js"
 import { AgentSessionsResource } from "./agent-sessions.js"
 import { ComposioResource } from "./composio.js"
@@ -191,6 +193,7 @@ export interface ForkBatch {
   managed_agent_sessions?: boolean
   managed_automations?: boolean
   memory_fork_backend?: MemoryForkBackend
+  isolated?: boolean
   children: { name: string }[]
   require_independent?: boolean
   admission?: "all_or_reject" | "best_effort"
@@ -203,6 +206,7 @@ export interface ErrorDetail {
   effect?: Effect
   retry?: string
   operation_id?: string
+  snapshot_id?: string
   request_id?: string
   exec_id?: string
   run_id?: string
@@ -394,6 +398,7 @@ export interface CreateMachine {
   boot_mode?: BootMode
   runtime_instance_id?: string
   network?: NetworkSelection
+  isolated?: boolean
   name: string
   template_id: string
   resources?: Resources
@@ -1163,15 +1168,16 @@ export class Client {
   clone(id: string, childName: string, options?: MachineWriteOptions) {
     return this.machineMutation(id, "clones", { child_name: childName, copy_policy: "managed_clean" }, options)
   }
-  async fork(id: string, childName: string, { requireIndependent, memoryForkBackend, ...options }: MachineWriteOptions & { requireIndependent?: boolean; memoryForkBackend?: MemoryForkBackend } = {}) {
+  async fork(id: string, childName: string, { requireIndependent, memoryForkBackend, isolated, ...options }: MachineWriteOptions & { requireIndependent?: boolean; memoryForkBackend?: MemoryForkBackend; isolated?: boolean } = {}) {
     if (memoryForkBackend && !requireIndependent) throw new TypeError("memoryForkBackend requires requireIndependent: true")
-    return this.machineMutation(id, "forks", { child_name: childName, require_independent: requireIndependent || undefined, memory_fork_backend: memoryForkBackend }, options)
+    return this.machineMutation(id, "forks", { child_name: childName, require_independent: requireIndependent || undefined, memory_fork_backend: memoryForkBackend, isolated }, options)
   }
   forkBatch(id: string, request: ForkBatch, options?: MachineWriteOptions) {
     return this.machineMutation(id, "fork-batches", { require_independent: true, ...request }, options)
   }
-  restore(snapshotID: string, name: string, { volumeRestorePolicy, managedAutomations, ...options }: WriteOptions & { volumeRestorePolicy?: VolumeRestorePolicy; managedAutomations?: boolean } = {}) {
-    return this.mutate("restores", { snapshot_id: snapshotID, name, volume_restore_policy: volumeRestorePolicy, managed_automations: managedAutomations }, options)
+  restore(snapshotID: string, name: string, { volumeRestorePolicy, managedAutomations, isolated, spec, ...options }: SnapshotRestoreOptions = {}) {
+    return this.mutate("restores", { snapshot_id: snapshotID, name, volume_restore_policy: volumeRestorePolicy,
+      managed_automations: managedAutomations, isolated, spec: spec instanceof MachineSpecBuilder ? spec.build() : spec }, options)
   }
   rollbackVM(id: string, snapshotID: string, volumeRestorePolicy: VolumeRestorePolicy = "clone_conflicts", options?: MachineWriteOptions) {
     return this.machineMutation(id, "rollback", { snapshot_id: snapshotID, volume_restore_policy: volumeRestorePolicy }, options)

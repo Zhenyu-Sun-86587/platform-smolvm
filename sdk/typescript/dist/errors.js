@@ -9,6 +9,7 @@ export class PlatformError extends Error {
     }
     get code() { return this.detail.code; }
     get operationId() { return this.detail.operation_id; }
+    get snapshotId() { return this.detail.snapshot_id; }
     get runId() { return this.detail.run_id; }
     get requestId() { return this.detail.request_id; }
     get execId() { return this.detail.exec_id; }

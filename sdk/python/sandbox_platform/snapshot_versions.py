@@ -5,10 +5,25 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Literal, TypedDict
 from urllib.parse import quote
 
+from .machine_spec import MachineSpecBuilder
+
 if TYPE_CHECKING:
     from . import Client
     from .async_client import AsyncClient
     from .types import Operation, Snapshot
+
+
+def _restore_request(selector, snapshot, name, *, volume_restore_policy, managed_automations, isolated, spec):
+    body = {selector: snapshot, "name": name}
+    if managed_automations:
+        body["managed_automations"] = True
+    if volume_restore_policy is not None:
+        body["volume_restore_policy"] = volume_restore_policy
+    if isolated is not None:
+        body["isolated"] = isolated
+    if spec is not None:
+        body["spec"] = spec.build() if isinstance(spec, MachineSpecBuilder) else spec
+    return body
 
 
 class SnapshotVersion(TypedDict):
@@ -80,12 +95,10 @@ class SnapshotVersionsResource:
             body["expected_alias_revision"] = alias_revision
         return self._client._machine_mutation(machine_id, "snapshots", body, **options)
 
-    def restore(self, from_snapshot: str, name: str, *, volume_restore_policy=None, managed_automations=False, **options) -> Operation:
-        body = {"from_snapshot": from_snapshot, "name": name}
-        if managed_automations:
-            body["managed_automations"] = True
-        if volume_restore_policy is not None:
-            body["volume_restore_policy"] = volume_restore_policy
+    def restore(self, from_snapshot: str, name: str, *, volume_restore_policy=None, managed_automations=False,
+                isolated: bool | None = None, spec=None, **options) -> Operation:
+        body = _restore_request("from_snapshot", from_snapshot, name, volume_restore_policy=volume_restore_policy,
+                                managed_automations=managed_automations, isolated=isolated, spec=spec)
         return self._client.mutate("restores", body, **options)
 
     def archive(self, snapshot_id: str, **options) -> Operation:
@@ -132,12 +145,10 @@ class AsyncSnapshotVersionsResource:
             body["expected_alias_revision"] = alias_revision
         return await self._client._machine_mutation(machine_id, "snapshots", body, **options)
 
-    async def restore(self, from_snapshot: str, name: str, *, volume_restore_policy=None, managed_automations=False, **options) -> Operation:
-        body = {"from_snapshot": from_snapshot, "name": name}
-        if managed_automations:
-            body["managed_automations"] = True
-        if volume_restore_policy is not None:
-            body["volume_restore_policy"] = volume_restore_policy
+    async def restore(self, from_snapshot: str, name: str, *, volume_restore_policy=None, managed_automations=False,
+                      isolated: bool | None = None, spec=None, **options) -> Operation:
+        body = _restore_request("from_snapshot", from_snapshot, name, volume_restore_policy=volume_restore_policy,
+                                managed_automations=managed_automations, isolated=isolated, spec=spec)
         return await self._client.mutate("restores", body, **options)
 
     async def archive(self, snapshot_id: str, **options) -> Operation:

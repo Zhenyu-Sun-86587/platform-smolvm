@@ -5,6 +5,7 @@ import { ExecsResource, FilesResource, MachinesResource, OperationsResource, Tas
 import { FileSystemResource } from "./files.js";
 import { ComputerResource } from "./computer.js";
 import { SnapshotVersionsResource } from "./snapshot-versions.js";
+import { MachineSpecBuilder } from "./machine-spec.js";
 import { MachineBackupsResource, MachineStorageResource } from "./machine-storage.js";
 import { AgentSessionsResource } from "./agent-sessions.js";
 import { ComposioResource } from "./composio.js";
@@ -555,16 +556,17 @@ export class Client {
     clone(id, childName, options) {
         return this.machineMutation(id, "clones", { child_name: childName, copy_policy: "managed_clean" }, options);
     }
-    async fork(id, childName, { requireIndependent, memoryForkBackend, ...options } = {}) {
+    async fork(id, childName, { requireIndependent, memoryForkBackend, isolated, ...options } = {}) {
         if (memoryForkBackend && !requireIndependent)
             throw new TypeError("memoryForkBackend requires requireIndependent: true");
-        return this.machineMutation(id, "forks", { child_name: childName, require_independent: requireIndependent || undefined, memory_fork_backend: memoryForkBackend }, options);
+        return this.machineMutation(id, "forks", { child_name: childName, require_independent: requireIndependent || undefined, memory_fork_backend: memoryForkBackend, isolated }, options);
     }
     forkBatch(id, request, options) {
         return this.machineMutation(id, "fork-batches", { require_independent: true, ...request }, options);
     }
-    restore(snapshotID, name, { volumeRestorePolicy, managedAutomations, ...options } = {}) {
-        return this.mutate("restores", { snapshot_id: snapshotID, name, volume_restore_policy: volumeRestorePolicy, managed_automations: managedAutomations }, options);
+    restore(snapshotID, name, { volumeRestorePolicy, managedAutomations, isolated, spec, ...options } = {}) {
+        return this.mutate("restores", { snapshot_id: snapshotID, name, volume_restore_policy: volumeRestorePolicy,
+            managed_automations: managedAutomations, isolated, spec: spec instanceof MachineSpecBuilder ? spec.build() : spec }, options);
     }
     rollbackVM(id, snapshotID, volumeRestorePolicy = "clone_conflicts", options) {
         return this.machineMutation(id, "rollback", { snapshot_id: snapshotID, volume_restore_policy: volumeRestorePolicy }, options);
