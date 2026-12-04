@@ -80,11 +80,11 @@ func scanExec(row execScanner) (execRecord, error) {
 func (s *Server) execRoutes() {
 	const machine = "/v1/machines/{machine}"
 	const session = "/v1/execs/{exec}"
-	s.route("GET "+machine+"/execs", s.listExecs)
-	s.route("POST "+machine+"/execs", s.startExec)
-	s.route("POST "+machine+"/exec", s.startExec)
+	s.routeMachineToken("GET "+machine+"/execs", s.listExecs)
+	s.routeMachineToken("POST "+machine+"/execs", s.startExec)
+	s.routeMachineToken("POST "+machine+"/exec", s.startExec)
 	register := func(method, suffix string, control bool, handle func(http.ResponseWriter, *http.Request, execRecord) error) {
-		s.route(method+" "+session+suffix, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		s.routeMachineToken(method+" "+session+suffix, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 			x, err := s.authorizedExec(r.Context(), p, r.PathValue("exec"), control)
 			if err != nil {
 				return err
@@ -131,14 +131,20 @@ func (s *Server) authorizedExec(ctx context.Context, p auth.Principal, id string
 	if err != nil {
 		return x, err
 	}
-	if write && (p.ID != x.Owner || !p.Allows(auth.ActionManage, x.Machine)) {
+	if write && (p.ID != x.Owner || !p.Allows(auth.ActionExec, x.Machine)) {
 		return x, auth.ErrForbidden
+	}
+	if p.Scope.Access == auth.AccessMachine {
+		return x, p.Authorize(auth.ActionExec, x.Machine)
 	}
 	return x, p.Authorize(auth.ActionRead, x.Machine)
 }
 
 func (s *Server) listExecs(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 	machine := r.PathValue("machine")
+	if p.Scope.Access == auth.AccessMachine && !p.Allows(auth.ActionExec, machine) {
+		return auth.ErrForbidden
+	}
 	if err := p.Authorize(auth.ActionRead, machine); err != nil {
 		return err
 	}
@@ -172,7 +178,7 @@ func (s *Server) listExecs(w http.ResponseWriter, r *http.Request, p auth.Princi
 
 func (s *Server) startExec(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 	machine := r.PathValue("machine")
-	if err := p.Authorize(auth.ActionManage, machine); err != nil {
+	if err := p.Authorize(auth.ActionExec, machine); err != nil {
 		return err
 	}
 	var spec execRequest

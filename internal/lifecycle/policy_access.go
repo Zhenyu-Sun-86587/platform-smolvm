@@ -66,7 +66,7 @@ func (e *Engine) checkAccessPrincipal(ctx context.Context, p auth.Principal, mac
 		var certificate struct {
 			ServiceIDs []string `json:"service_ids"`
 		}
-		if serviceID == "" || p.Scope != (auth.Scope{Access: "tunnel", MachineID: machine}) ||
+		if serviceID == "" || !p.Scope.Equal(auth.Scope{Access: "tunnel", MachineID: machine}) ||
 			json.Unmarshal([]byte(scope), &certificate) != nil || !slices.Contains(certificate.ServiceIDs, serviceID) {
 			return auth.ErrForbidden
 		}
@@ -86,7 +86,7 @@ func (e *Engine) checkAccessPrincipal(ctx context.Context, p auth.Principal, mac
 	if err = json.Unmarshal([]byte(scope), &actual); err != nil {
 		return err
 	}
-	if p.Scope != actual || actual.MachineID != "" && actual.MachineID != machine {
+	if !p.Scope.Equal(actual) || !actual.IncludesMachine(machine) {
 		return auth.ErrForbidden
 	}
 	return nil

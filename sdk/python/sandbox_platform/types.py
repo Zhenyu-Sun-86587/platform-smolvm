@@ -153,6 +153,12 @@ class Machine(TypedDict, total=False):
     lifecycle_policy: LifecycleStatus
 
 
+class MachineTokenScope(TypedDict):
+    access: Literal["machine"]
+    machine_ids: list[str]
+    actions: list[Literal["exec", "files"]]
+
+
 class RunningLease(TypedDict, total=False):
     lease_id: str
     machine_id: str

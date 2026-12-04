@@ -512,7 +512,7 @@ paths:
     post:
       operationId: post_tokens
       summary: Issue an API token
-      description: The token secret is returned on initial issue.
+      description: The token secret is returned on initial issue. Machine tokens default to one hour and expire in at most 24 hours.
       parameters:
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}
@@ -8719,8 +8719,10 @@ components:
     TokenScope:
       type: object
       properties:
-        access: {type: string, enum: [read, manage, tunnel]}
+        access: {type: string, enum: [read, manage, tunnel, machine]}
         machine_id: {type: string, minLength: 1}
+        machine_ids: {type: array, minItems: 1, maxItems: 100, uniqueItems: true, items: {type: string, minLength: 1}}
+        actions: {type: array, minItems: 1, maxItems: 2, uniqueItems: true, items: {type: string, enum: [exec, files]}}
       required:
       - access
       additionalProperties: false

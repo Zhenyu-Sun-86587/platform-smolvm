@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,18 +29,35 @@ const (
 	AccessRead     = "read"
 	AccessManage   = "manage"
 	AccessTunnel   = "tunnel"
+	AccessMachine  = "machine"
 	ActionRead     = "read"
 	ActionManage   = "manage"
 	ActionTunnel   = "tunnel"
 	ActionTokens   = "tokens"
 	ActionAdmin    = "admin"
+	ActionExec     = "exec"
+	ActionFiles    = "files"
 	kindAPIToken   = "api_token"
 	kindWebSession = "web_session"
 )
 
 type Scope struct {
-	Access    string `json:"access"`
-	MachineID string `json:"machine_id,omitempty"`
+	Access     string   `json:"access"`
+	MachineID  string   `json:"machine_id,omitempty"`
+	MachineIDs []string `json:"machine_ids,omitempty"`
+	Actions    []string `json:"actions,omitempty"`
+}
+
+func (s Scope) IncludesMachine(id string) bool {
+	if s.Access == AccessMachine {
+		return slices.Contains(s.MachineIDs, id)
+	}
+	return s.MachineID == "" || s.MachineID == id
+}
+
+func (s Scope) Equal(other Scope) bool {
+	return s.Access == other.Access && s.MachineID == other.MachineID &&
+		slices.Equal(s.MachineIDs, other.MachineIDs) && slices.Equal(s.Actions, other.Actions)
 }
 
 type Principal struct {
@@ -50,18 +68,25 @@ type Principal struct {
 	Scope        Scope  `json:"scope"`
 }
 
+func (p Principal) Equal(other Principal) bool {
+	return p.ID == other.ID && p.Username == other.Username && p.DeviceID == other.DeviceID &&
+		p.CredentialID == other.CredentialID && p.Scope.Equal(other.Scope)
+}
+
 func (p Principal) Allows(action, machineID string) bool {
-	if p.ID == "" || p.Scope.MachineID != "" && p.Scope.MachineID != machineID {
+	if p.ID == "" || !p.Scope.IncludesMachine(machineID) {
 		return false
 	}
 	switch p.Scope.Access {
 	case AccessManage:
-		return action == ActionRead || action == ActionManage || action == ActionTunnel ||
+		return action == ActionRead || action == ActionManage || action == ActionTunnel || action == ActionExec || action == ActionFiles ||
 			(p.Scope.MachineID == "" && (action == ActionTokens || action == ActionAdmin))
 	case AccessRead:
 		return action == ActionRead
 	case AccessTunnel:
 		return p.Scope.MachineID != "" && action == ActionTunnel
+	case AccessMachine:
+		return action == ActionRead || slices.Contains(p.Scope.Actions, action)
 	default:
 		return false
 	}
@@ -254,6 +279,28 @@ func (s *Service) authenticate(ctx context.Context, secret, kind string) (Princi
 }
 
 func validScope(scope Scope) bool {
+	if scope.Access == AccessMachine {
+		if scope.MachineID != "" || len(scope.MachineIDs) == 0 || len(scope.MachineIDs) > 100 ||
+			len(scope.Actions) == 0 || len(scope.Actions) > 2 {
+			return false
+		}
+		ids := make(map[string]bool, len(scope.MachineIDs))
+		for _, id := range scope.MachineIDs {
+			if !validMachineID(id) || ids[id] {
+				return false
+			}
+			ids[id] = true
+		}
+		for _, action := range scope.Actions {
+			if action != ActionExec && action != ActionFiles {
+				return false
+			}
+		}
+		return len(scope.Actions) == 1 || scope.Actions[0] != scope.Actions[1]
+	}
+	if len(scope.MachineIDs) != 0 || len(scope.Actions) != 0 {
+		return false
+	}
 	switch scope.Access {
 	case AccessRead, AccessManage:
 		return scope.MachineID == "" || validMachineID(scope.MachineID)

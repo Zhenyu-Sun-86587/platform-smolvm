@@ -13,8 +13,12 @@ import (
 )
 
 func (s *Server) waitRoutes(resource, key, defaultUntil string, read func(*http.Request, auth.Principal, string, int64) (any, bool, error)) {
+	register := s.route
+	if resource == "machines" {
+		register = s.routeMachineToken
+	}
 	for suffix, mode := range map[string]string{"": "", "/wait": defaultUntil} {
-		s.route("GET /v1/"+resource+"/{"+key+"}"+suffix, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		register("GET /v1/"+resource+"/{"+key+"}"+suffix, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 			first := true
 			return waitSnapshot(w, r, s.DB, r.PathValue(key), mode, func(until string, after int64) (any, bool, error) {
 				if !first {
@@ -44,6 +48,9 @@ func (s *Server) machineSnapshot(r *http.Request, p auth.Principal, until string
 		return registry.MachineIdentity{ID: m.ID, Name: m.Name}, true, nil
 	}
 	if until == "" && r.URL.Query().Get("view") == "ssh" {
+		if p.Scope.Access == auth.AccessMachine {
+			return nil, false, auth.ErrForbidden
+		}
 		v, err := s.sshMachineView(ctx, m, p)
 		return v, true, err
 	}

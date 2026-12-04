@@ -559,9 +559,12 @@ export interface Snapshot {
   created_at?: string
   [key: string]: unknown
 }
+export type MachineTokenAction = "exec" | "files"
+export type TokenScope = { access: "read" | "manage" | "tunnel"; machine_id?: string }
+  | { access: "machine"; machine_ids: string[]; actions: MachineTokenAction[] }
 export interface TokenSpec {
   label: string
-  scope: { access: "read" | "manage" | "tunnel"; machine_id?: string }
+  scope: TokenScope
   expires_at?: string
 }
 export interface VolumeSpec {

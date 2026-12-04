@@ -16,12 +16,26 @@ func (s *Service) IssueTokenTx(ctx context.Context, tx *sql.Tx, p Principal, lab
 	if err := p.Authorize(ActionTokens, ""); err != nil {
 		return Token{}, "", err
 	}
-	if !validScope(scope) || len(label) > 120 || (expiry != nil && !expiry.After(time.Now())) {
+	now := time.Now()
+	machines := scope.MachineIDs
+	if scope.Access == AccessMachine {
+		if expiry == nil {
+			at := now.Add(time.Hour)
+			expiry = &at
+		}
+		if expiry.After(now.Add(24 * time.Hour)) {
+			return Token{}, "", registry.ErrInvalid
+		}
+	}
+	if !validScope(scope) || len(label) > 120 || (expiry != nil && !expiry.After(now)) {
 		return Token{}, "", registry.ErrInvalid
 	}
 	if scope.MachineID != "" {
+		machines = []string{scope.MachineID}
+	}
+	for _, machine := range machines {
 		var id string
-		if err := tx.QueryRowContext(ctx, "SELECT id FROM machines WHERE id=? AND deleted_at IS NULL", scope.MachineID).Scan(&id); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT id FROM machines WHERE id=? AND deleted_at IS NULL", machine).Scan(&id); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				err = registry.ErrNotFound
 			}

@@ -48,9 +48,9 @@ type fileV2Authority struct {
 
 func (s *Server) fileV2Routes() {
 	for _, endpoint := range fileV2Endpoints {
-		s.route(endpoint.method+" "+fileV2Base+endpoint.suffix, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		s.routeMachineToken(endpoint.method+" "+fileV2Base+endpoint.suffix, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 			machine := r.PathValue("machine")
-			if err := p.Authorize(auth.ActionManage, machine); err != nil {
+			if err := p.Authorize(auth.ActionFiles, machine); err != nil {
 				return err
 			}
 			return s.serveFileV2(w, r, endpoint, fileV2Authority{
