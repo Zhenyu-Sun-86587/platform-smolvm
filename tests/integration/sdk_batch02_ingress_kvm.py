@@ -313,13 +313,13 @@ def private_policy(platform, case):
                       "first_exec_restores": ["cleared", "authorized"], "machines_reclaimed": True}))
 
 
-def exercise(platform, case, sandboxctl, vanity=None):
+def exercise(platform, case, sandboxctl, vanity=None, tls_origins=None):
     if case in ("private-dns", "isolated-network"):
         return private_policy(platform, case)
     if case == "egress-allowlist":
         import public_egress_kvm
 
-        return public_egress_kvm.exercise(platform, serve)
+        return public_egress_kvm.exercise(platform, serve, tls_origins)
     mid, _, ref = machine(platform, "sdk batch02 ingress", "native")
     if case in ("named-https", "custom-proxy-domains"):
         return named_https(platform, mid, ref, vanity)
@@ -441,7 +441,8 @@ def main():
         if args.case in ("https-public", "named-https"):
             configure_named_https_certificate(root, keys, gateway)
         provider = sdk_bot_ingress_fixture.setup(root, keys, gateway, stack) if args.case == "https-bot" else None
-        if args.case == "host-bound-subdomains":
+        tls_origins = None
+        if args.case in ("host-bound-subdomains", "egress-allowlist"):
             import host_bound_subdomains_kvm
 
             tls_origins = host_bound_subdomains_kvm.setup(root, keys, stack)
@@ -459,7 +460,7 @@ def main():
             elif args.case == "host-bound-subdomains":
                 host_bound_subdomains_kvm.exercise(platform, tls_origins)
             else:
-                exercise(platform, args.case, args.sandboxctl, vanity)
+                exercise(platform, args.case, args.sandboxctl, vanity, tls_origins)
         except BaseException:
             for name in ("platform.log", "worker.log", "serve.log"):
                 if (root / name).exists():
