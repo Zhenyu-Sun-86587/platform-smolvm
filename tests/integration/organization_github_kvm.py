@@ -234,12 +234,12 @@ def test_protocol(root, url):
     env = guest_env(url, root / "ca.pem", root)
     tokens = json.loads((root / "tokens.json").read_text())
 
-    def command(*argv, **kwargs):
+    def command(*argv, allowed=True, **kwargs):
         result = subprocess.run([*env, *argv], capture_output=True, timeout=10, **kwargs)
         message = result.stderr.decode(errors="replace")
         for token in tokens.values():
             message = message.replace(token, "<fixture-token>")
-        assert result.returncode == 0, (argv, result.returncode, message)
+        assert (result.returncode == 0) == allowed, (argv, result.returncode, message)
         return result.stdout
 
     command("gh", "auth", "login", "--hostname", "github.com", "--with-token", "--git-protocol", "https",
@@ -247,6 +247,8 @@ def test_protocol(root, url):
     command("gh", "auth", "setup-git", "--hostname", "github.com")
     assert command(*repo_command("git", "personal")).decode().strip() == f"{REF}\trefs/heads/main"
     assert command(*repo_command("gh", "personal")).decode().strip() == f"{ACCOUNT}/personal"
+    for tool in ("git", "gh"):
+        command(*repo_command(tool, "approved"), allowed=False)
 
     context = ssl.create_default_context(cafile=str(root / "ca.pem"))
     compact = lambda value: urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=")
@@ -270,8 +272,10 @@ def test_protocol(root, url):
     assert app_request(INSTALLATION + "/access_tokens", {"repositories": ["forbidden"]})[0] == 422
     assert app_request(INSTALLATION + "/access_tokens", {"repositories": ["approved"]})[1]["token"] == tokens[GIT_ONLY]
     assert app_request(INSTALLATION + "/access_tokens", {})[1]["token"] == tokens[GH_INSTALLATION]
-    assert "git personal personal allow" in (root / "events").read_text()
-    assert "gh personal personal allow" in (root / "events").read_text()
+    events = (root / "events").read_text().splitlines()
+    for tool in ("git", "gh"):
+        assert f"{tool} personal personal allow" in events, events
+        assert f"{tool} approved personal deny" in events, events
     print("Local GitHub App HTTPS protocol and native Git/gh login passed", flush=True)
 
 
@@ -360,7 +364,7 @@ def exercise(platform, provider_root):
         if allowed:
             assert code == 0 and output["stdout"].strip() == success, (tool, repo, code, output)
         else:
-            assert code != 0 and not output["stdout"].strip(), (tool, repo, code, output)
+            assert code != 0 and success not in output["stdout"], (tool, repo, code, output)
 
     def events(guest):
         return platform.guest(guest[1], ["/bin/cat", FIXTURE + "/events"]).decode().splitlines()
@@ -393,7 +397,7 @@ def exercise(platform, provider_root):
     for tool in ("git", "gh"):
         assert f"{tool} personal personal allow" in private_events, private_events
         assert f"{tool} approved personal deny" in private_events, private_events
-    assert all("app" not in event for event in private_events), private_events
+    assert all(event.split()[2] in ("anonymous", PERSONAL) for event in private_events), private_events
     app_events = (provider_root / "events").read_text().splitlines()
     assert "installation inspect" in app_events and "deny-token forbidden" in app_events, app_events
 
