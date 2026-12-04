@@ -51,25 +51,46 @@ def replay_arguments(receipt, fixture_id, chosen):
     return argv[6:]
 
 
-def save_capture(platform, source, version, secret, stack):
+def save_capture(platform, source, version, secret=None, *, staged=False):
     source_path = f"machines/{source}"
-    _, ref = platform.context(source)
-    platform.guest(ref, ["/bin/sh", "-ec", 'umask 022; base64 -d > "$1"; sync "$1"', "snapshot", MARKER],
-                   stdin=base64.b64encode(secret).decode("ascii"))
+    if secret is not None:
+        _, ref = platform.context(source)
+        platform.guest(ref, ["/bin/sh", "-ec", 'umask 022; base64 -d > "$1"; sync "$1"', "snapshot", MARKER],
+                       stdin=base64.b64encode(secret).decode("ascii"))
     receipt = platform.complete(platform.change(source_path + "/snapshots", f"save-{version}",
-                                {"name": SNAPSHOT_NAME, "purpose": "clone", "capture_mode": "vm"},
+                                {"name": SNAPSHOT_NAME, "purpose": "clone", "capture_mode": "vm", "staged": staged},
                                 platform.app(source_path)))
-    snapshot = receipt["result"]["snapshot_id"]
-    path = f"snapshots/{snapshot}"
+    return receipt["result"]["snapshot_id"]
 
-    def remove():
-        view = platform.app(path)
-        headers = {"If-Control-Epoch": platform.epoch, "Idempotency-Key": "delete-" + version,
-                   "If-Match": f'"{view["revision"]}"'}
-        platform.complete(platform.app(path, "DELETE", {}, headers, status=202))
 
-    stack.callback(remove)
-    return snapshot
+def reclaim_menu_snapshots(platform, recorded):
+    if not recorded:
+        return
+    path = f"snapshot-names/{SNAPSHOT_NAME}"
+    view = platform.app(path + "/versions")
+    current = view["current_snapshot_id"]
+    retained = recorded.get("teardown")
+    if retained is not None:
+        headers = {"If-Control-Epoch": platform.epoch, "Idempotency-Key": "promote-teardown",
+                   "If-Match": f'"{view["alias_revision"]}"'}
+        result = platform.app(path + "/current", "POST", {"snapshot_version": retained}, headers)
+        assert result["current_snapshot_id"] == retained, result
+        current = retained
+
+    # A published current VM version is pinned by its alias. Leave only the
+    # teardown snapshot for disposal with the private Worker and state tree.
+    for label, snapshot in recorded.items():
+        if snapshot == current:
+            continue
+        snapshot_path = f"snapshots/{snapshot}"
+        item = platform.app(snapshot_path)
+        headers = {"If-Control-Epoch": platform.epoch, "Idempotency-Key": "delete-" + label,
+                   "If-Match": f'"{item["revision"]}"'}
+        platform.complete(platform.app(snapshot_path, "DELETE", {}, headers, status=202))
+    final = platform.app(path + "/versions")
+    assert [item["snapshot_id"] for item in final["items"]] == [current], final
+    print(json.dumps({"menu_snapshots_deleted": sorted(set(recorded.values()) - {current}),
+                      "temporary_current": current}), flush=True)
 
 
 def exercise(platform, args, stack):
@@ -90,12 +111,15 @@ def exercise(platform, args, stack):
     current_bytes = b"current\x00" + secrets.token_bytes(20)
     fixture_id = secrets.token_hex(16)
 
+    captures = {}
     with ExitStack() as snapshots:
+        snapshots.callback(reclaim_menu_snapshots, platform, captures)
         with ExitStack() as machines:
             client.machines[root_name] = source
             machines.callback(client.cleanup)
-            chosen = save_capture(platform, source, "historical", old_bytes, snapshots)
-            current = save_capture(platform, source, "current", current_bytes, snapshots)
+            chosen = captures["historical"] = save_capture(platform, source, "historical", old_bytes)
+            current = captures["current"] = save_capture(platform, source, "current", current_bytes)
+            captures["teardown"] = save_capture(platform, source, "teardown", staged=True)
             versions = platform.app(f"snapshot-names/{SNAPSHOT_NAME}/versions")
             assert versions["current_snapshot_id"] == current and current != chosen, versions
             inventory = platform.app("snapshots")["items"]
@@ -131,8 +155,6 @@ def exercise(platform, args, stack):
             assert witness == old_bytes and witness != current_bytes, hashlib.sha256(witness).hexdigest()
             print(json.dumps({"replayed": replay, "machine": target, "first_exec": "cat",
                               "marker_sha256": hashlib.sha256(witness).hexdigest()}), flush=True)
-    assert not platform.app(f"snapshot-names/{SNAPSHOT_NAME}/versions")["items"]
-    print("Fixture machines and both fixed snapshot versions reclaimed.", flush=True)
 
 
 def main():
@@ -171,6 +193,8 @@ def main():
                 if (root / name).is_file():
                     print(name, (root / name).read_text(errors="replace")[-1600:], file=sys.stderr)
             raise
+    assert not root.exists(), "isolated Worker state still exists"
+    print("Fixture machines, both tested snapshot versions, and isolated Worker state reclaimed.", flush=True)
 
 
 if __name__ == "__main__":
