@@ -22,7 +22,7 @@ func TestRootHelpListsOnlyPublicCommands(t *testing.T) {
 		commands = append(commands, match[1])
 	}
 	slices.Sort(commands)
-	want := strings.Fields("agent auth completions config connect cp disks env fork list machine menubar new snapshots upgrade version")
+	want := strings.Fields("agent auth completions config connect cp desktop disks env fork list machine menubar new snapshots upgrade version")
 	if !slices.Equal(commands, want) {
 		t.Fatalf("commands %v\n%s", commands, out)
 	}
@@ -67,7 +67,7 @@ func TestPublicAndCompatibilityCommands(t *testing.T) {
 		})
 	}
 	root, _ := rootCommand()
-	for _, name := range strings.Fields("workers tasks operations services files leases desktops credentials templates settings lifecycle-policy events exec execs ssh-config ssh-host-key ssh-proxy port-forward install-ssh-aliases uninstall-ssh-aliases runtime-profiles networks metrics mcp backups guest ingress provider-accounts account automation deploy local-bridge client profile status daemon login pair logout rollback") {
+	for _, name := range strings.Fields("workers tasks operations services files leases credentials templates settings lifecycle-policy events exec execs ssh-config ssh-host-key ssh-proxy port-forward install-ssh-aliases uninstall-ssh-aliases runtime-profiles networks metrics mcp backups guest ingress provider-accounts account automation deploy local-bridge client profile status daemon login pair logout rollback") {
 		cmd, rest, err := root.Find([]string{name})
 		if err != nil || cmd == root || len(rest) > 0 || !cmd.Hidden {
 			t.Errorf("missing hidden command %s", name)
