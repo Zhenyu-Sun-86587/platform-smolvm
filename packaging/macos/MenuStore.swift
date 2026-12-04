@@ -1,10 +1,10 @@
 import AppKit
-import Combine
+import Observation
 
 struct InlineError {
     let title: String
     let message: String
-    var openInTerminal: (() -> Void)?
+    var openInTerminal: (@MainActor () -> Void)?
 }
 
 struct InlineConfirmation {
@@ -12,49 +12,45 @@ struct InlineConfirmation {
     let message: String
     let symbol: String
     let button: String
-    let perform: () -> Void
+    let perform: @MainActor () -> Void
 }
 
-@MainActor
-final class MenuStore: ObservableObject {
-    static let shared = MenuStore()
+@Observable @MainActor
+final class MenuStore {
     let settings: MenuSettings
-    let brandIcon: NSImage?
-    private let launcher = TerminalLauncher()
 
-    @Published private(set) var selectedProfile: String
-    @Published private(set) var profiles: [String] = []
-    @Published private(set) var profile: Profile?
-    @Published private(set) var machines: [Machine] = []
-    @Published private(set) var templates: [Template] = []
-    @Published private(set) var devices = DeviceList(devices: [], defaultDeviceId: nil)
-    @Published private(set) var daemonStatus: DaemonStatus?
-    @Published private(set) var inventoryAvailable = false
-    @Published private(set) var refreshing = false
-    @Published private(set) var busy: String?
-    @Published private(set) var feedback: String?
-    @Published var inlineError: InlineError?
-    @Published var confirmation: InlineConfirmation?
-    @Published var page: MenuPage = .machines {
+    private(set) var selectedProfile: String
+    private(set) var profiles: [String] = []
+    private(set) var profile: Profile?
+    private(set) var machines: [Machine] = []
+    private(set) var templates: [Template] = []
+    private(set) var devices = DeviceList(devices: [], defaultDeviceId: nil)
+    private(set) var daemonStatus: DaemonStatus?
+    private(set) var inventoryAvailable = false
+    private(set) var refreshing = false
+    private(set) var busy: String?
+    private(set) var activeMachineID: String?
+    private(set) var feedback: String?
+    var inlineError: InlineError?
+    var confirmation: InlineConfirmation?
+    var page: MenuPage = .machines {
         didSet { confirmation = nil }
     }
-    @Published var menuBarIconVisible: Bool {
+    var menuBarIconVisible: Bool {
         didSet { UserDefaults.standard.set(!menuBarIconVisible, forKey: "hideMenuBarIcon") }
     }
-    @Published var showsRunningCount: Bool {
+    var showsRunningCount: Bool {
         didSet { UserDefaults.standard.set(showsRunningCount, forKey: "showRunningCount") }
     }
-    @Published var terminalChoice: TerminalChoice {
+    var terminalChoice: TerminalChoice {
         didSet { UserDefaults.standard.set(terminalChoice.rawValue, forKey: "terminalChoice") }
     }
-    @Published private(set) var loginEnabled = LoginItem.isEnabled
-    @Published private(set) var loginApproval = LoginItem.requiresApproval
-    var panelOpen = false
-    var settingsOpen = false
+    private(set) var loginEnabled = LoginItem.isEnabled
+    private(set) var loginApproval = LoginItem.requiresApproval
 
-    private var refreshGeneration = 0
-    private var lastRefreshProblem: String?
-    private var feedbackTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshGeneration = 0
+    @ObservationIgnored private var lastRefreshProblem: String?
+    @ObservationIgnored private var feedbackTask: Task<Void, Never>?
 
     init(settings: MenuSettings = MenuSettings()) {
         self.settings = settings
@@ -64,9 +60,10 @@ final class MenuStore: ObservableObject {
         showsRunningCount = defaults.bool(forKey: "showRunningCount")
         menuBarIconVisible = !defaults.bool(forKey: "hideMenuBarIcon")
         terminalChoice = TerminalChoice(rawValue: defaults.string(forKey: "terminalChoice") ?? "") ?? .terminal
-        brandIcon = NSImage(contentsOf: settings.menuIcon)
-        brandIcon?.size = NSSize(width: 16, height: 16)
-        brandIcon?.isTemplate = true
+    }
+
+    func status(of machine: Machine) -> String {
+        activeMachineID == machine.machineId ? "Working…" : machine.status
     }
 
     var signedIn: Bool { profile?.saved == true }
@@ -118,26 +115,16 @@ final class MenuStore: ObservableObject {
         let name = selectedProfile
         let cli = settings.cli(for: name)
         Task {
-            let (names, account, inventory, daemon) = await Task.detached(priority: .utility) {
-                let names = settings.profileNames(including: name)
-                let account = Result { try cli.read(["profile", "status"]) as Profile }
-                let inventory = Result {
-                    let profile = try account.get()
-                    guard profile.saved, let origin = profile.origin else { return [Machine]() }
-                    let machines: [Machine] = try cli.list(["machines", "list"], at: origin)
-                    return machines.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-                }
-                return (names, account, inventory, Result { try cli.daemon(["status"]) })
+            let snapshot = await Task.detached(priority: .utility) {
+                MenuRefresh(cli: cli, settings: settings, name: name)
             }.value
             guard generation == refreshGeneration else { return }
-            refreshing = false
-            profiles = names
-            let next = try? account.get()
-            if profile != next, profile != nil { resetAccount() }
-            profile = next
-            daemonStatus = try? daemon.get()
+            profiles = snapshot.profileNames
+            if profile != snapshot.profile, profile != nil { resetAccount() }
+            profile = snapshot.profile
+            daemonStatus = try? snapshot.daemon.get()
             var problems: [String] = []
-            switch inventory {
+            switch snapshot.inventory {
             case .success(let values):
                 inventoryAvailable = true
                 machines = values
@@ -145,7 +132,7 @@ final class MenuStore: ObservableObject {
                 inventoryAvailable = false
                 problems.append(error.localizedDescription)
             }
-            if case .failure(let error) = daemon, !problems.contains(error.localizedDescription) {
+            if case .failure(let error) = snapshot.daemon, !problems.contains(error.localizedDescription) {
                 problems.append(error.localizedDescription)
             }
             let problem = problems.joined(separator: "\n")
@@ -156,6 +143,17 @@ final class MenuStore: ObservableObject {
                 if inlineError?.title == "Couldn’t refresh Sandbox Menu" { inlineError = nil }
                 lastRefreshProblem = nil
             }
+            // Publish the machines immediately; optional guest labels can arrive later.
+            let templateIDs = Set(machines.compactMap(\.templateId))
+            if inventoryAvailable, let origin = profile?.origin,
+               !templateIDs.isSubset(of: Set(templates.map(\.templateId))) {
+                let catalog = await Task.detached(priority: .utility) {
+                    try? cli.list(["templates", "list"], at: origin) as [Template]
+                }.value
+                guard generation == refreshGeneration else { return }
+                if let catalog { templates = catalog }
+            }
+            refreshing = false
         }
     }
 
@@ -163,17 +161,18 @@ final class MenuStore: ObservableObject {
         feedbackTask?.cancel()
         feedback = message
         feedbackTask = Task {
-            do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
             feedback = nil
         }
     }
 
-    private func perform<Value: Sendable>(_ status: String, errorTitle: String,
+    private func perform<Value: Sendable>(_ status: String, errorTitle: String, machineID: String? = nil,
                                           work: @escaping @Sendable (CLI) throws -> Value,
-                                          onError: ((Error) -> Void)? = nil,
-                                          success: @escaping (Value) -> Void) {
+                                          onError: (@MainActor (Error) -> Void)? = nil,
+                                          success: @escaping @MainActor (Value) -> Void) {
         guard busy == nil else { return }
         invalidateRefresh()
+        activeMachineID = machineID
         busy = status
         feedback = nil
         inlineError = nil
@@ -181,6 +180,7 @@ final class MenuStore: ObservableObject {
         let cli = settings.cli(for: selectedProfile)
         Task {
             let result = await Task.detached(priority: .userInitiated) { Result { try work(cli) } }.value
+            activeMachineID = nil
             busy = nil
             switch result {
             case .success(let value): success(value)
@@ -192,7 +192,7 @@ final class MenuStore: ObservableObject {
         }
     }
 
-    func report(_ title: String, _ error: Error) {
+    private func report(_ title: String, _ error: Error) {
         inlineError = InlineError(title: title, message: error.localizedDescription)
     }
 
@@ -205,15 +205,20 @@ final class MenuStore: ObservableObject {
         } success: { self.templates = $0 }
     }
 
-    func create(name: String, template: Template, size: MachineSize) {
+    func create(name: String, template: Template, size: MachineSize, connectAfter: Bool) {
         guard inventoryAvailable, let origin = profile?.origin else { return }
-        let entry = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = entry.isEmpty ? suggestedMachineName(excluding: Set(machines.map(\.name))) : entry
         perform("Creating \(name)…", errorTitle: "Couldn’t create \(name)") { cli in
             try cli.createMachine(named: name, template: template, size: size, at: origin)
-        } success: {
+        } success: { id in
             self.page = .machines
             self.announce("Created \(name).")
+            if connectAfter {
+                guard let id, !id.isEmpty else {
+                    self.inlineError = InlineError(title: "Created \(name)", message: "The server omitted the machine ID. Connect from the machine list.")
+                    return
+                }
+                self.openTerminal(["connect", "--", id], at: origin)
+            }
         }
     }
 
@@ -242,7 +247,7 @@ final class MenuStore: ObservableObject {
         }
         let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, let origin = currentOrigin(for: machine) else { return }
-        perform("\(status)…", errorTitle: status) { cli in
+        perform("\(status)…", errorTitle: status, machineID: machine.machineId) { cli in
             try cli.changeMachine(machine, command: command, name: value, at: origin)
         } success: {
             self.page = .machines
@@ -255,7 +260,7 @@ final class MenuStore: ObservableObject {
         let title = "\(action.rawValue) \(machine.name)"
         let run = {
             guard self.currentOrigin(for: machine) == origin else { return }
-            self.perform("\(title)…", errorTitle: title) { cli in
+            self.perform("\(title)…", errorTitle: title, machineID: machine.machineId) { cli in
                 try action.run(cli, machine: machine, at: origin)
             } success: {
                 self.announce("Completed · \(title)")
@@ -274,12 +279,16 @@ final class MenuStore: ObservableObject {
         else { power(.wake, machine: machine, connectAfter: true) }
     }
 
-    func pair(_ entry: String, success: @escaping () -> Void) {
+    func browserLogin(onSuccess: (@MainActor () -> Void)? = nil) {
+        openTerminal(["login", "--browser", "--no-ssh-config"], onSuccess: onSuccess)
+    }
+
+    func pair(_ entry: String, success: @escaping @MainActor () -> Void) {
         do { connect(using: try ConnectionInput(entry), success: success) }
         catch { report("Couldn’t pair server", error) }
     }
 
-    private func connect(using input: ConnectionInput, success: @escaping () -> Void) {
+    private func connect(using input: ConnectionInput, success: @escaping @MainActor () -> Void) {
         switch input {
         case .server(let url):
             if signedIn, let current = profile?.origin, !Self.sameOrigin(url, current) {
@@ -308,7 +317,7 @@ final class MenuStore: ObservableObject {
             && lhs.host?.lowercased() == rhs.host?.lowercased() && port(lhs) == port(rhs)
     }
 
-    private func confirmSwitch(_ input: ConnectionInput, success: @escaping () -> Void) {
+    private func confirmSwitch(_ input: ConnectionInput, success: @escaping @MainActor () -> Void) {
         confirmation = InlineConfirmation(title: "Switch servers?",
             message: "Sign out of \(profile?.displayName ?? selectedProfile) and connect this profile to the new server.",
             symbol: "arrow.triangle.2.circlepath", button: "Sign Out & Connect") {
@@ -325,22 +334,29 @@ final class MenuStore: ObservableObject {
     }
 
     func openTerminal(_ arguments: [String], at origin: URL? = nil, using choice: TerminalChoice? = nil,
-                      onSuccess: (() -> Void)? = nil) {
+                      onSuccess: (@MainActor () -> Void)? = nil) {
         guard busy == nil else { return }
         let terminal = choice ?? terminalChoice
         let command = settings.cli(for: selectedProfile).terminalCommand(arguments, at: origin)
+        invalidateRefresh()
         busy = "Opening \(terminal.title)…"
         inlineError = nil
-        launcher.open(terminal, custom: customTerminal, command: command) { result in
-            self.busy = nil
-            switch result {
-            case .success:
+        Task {
+            do {
+                try await TerminalLauncher.open(terminal, custom: customTerminal, command: command)
+                busy = nil
                 onSuccess?()
-                self.refresh()
-            case .failure(let error):
-                let retry = terminal == .ghostty || (error as? TerminalError)?.offerTerminal == true
-                self.inlineError = InlineError(title: "Couldn’t open \(terminal.title)", message: error.localizedDescription,
-                    openInTerminal: retry ? { self.openTerminal(arguments, at: origin, using: .terminal, onSuccess: onSuccess) } : nil)
+                refresh()
+            } catch {
+                busy = nil
+                var banner = InlineError(title: "Couldn’t open \(terminal.title)", message: error.localizedDescription)
+                if terminal == .ghostty || (error as? TerminalError)?.offerTerminal == true {
+                    banner.openInTerminal = { [weak self] in
+                        self?.openTerminal(arguments, at: origin, using: .terminal, onSuccess: onSuccess)
+                    }
+                }
+                inlineError = banner
+                refresh()
             }
         }
     }

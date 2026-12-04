@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [[ "$(uname -s)" != Darwin ]]; then
-    echo "Build Sandbox Menu.app on macOS with Xcode Command Line Tools." >&2
+    echo "Build Sandbox Menu.app on macOS 26 or later with the macOS 26 SDK." >&2
     exit 1
 fi
 
@@ -28,7 +28,7 @@ if [[ -n ${DEEPFORK_RELEASE_TAG:-} ]]; then
 fi
 
 # Render on the build host, including when packaging the other architecture.
-xcrun swiftc -swift-version 5 -strict-concurrency=complete -warnings-as-errors -O -target "$(uname -m)-apple-macos13.0" \
+xcrun swiftc -swift-version 5 -strict-concurrency=complete -warnings-as-errors -O -target "$(uname -m)-apple-macosx26.0" \
     "$source_dir/tools/GenerateAppIcon.swift" -o "$build_dir/generate-icon"
 "$build_dir/generate-icon" "$build_dir/AppIcon.iconset"
 /usr/bin/iconutil -c icns "$build_dir/AppIcon.iconset" -o "$contents/Resources/AppIcon.icns"
@@ -55,7 +55,7 @@ for arch in "${architectures[@]}"; do
         CGO_ENABLED=0 GOOS=darwin GOARCH="$go_arch" go build -mod=readonly -buildvcs=false -trimpath \
             -ldflags="$ldflags" -o "$build_dir/sandboxctl-$arch" ./cmd/sandboxctl
     )
-    xcrun swiftc -swift-version 5 -strict-concurrency=complete -warnings-as-errors -O -target "$arch-apple-macosx13.0" \
+    xcrun swiftc -swift-version 5 -strict-concurrency=complete -warnings-as-errors -O -target "$arch-apple-macosx26.0" \
         "$source_dir"/*.swift -framework SwiftUI -framework AppKit -framework ServiceManagement \
         -o "$build_dir/SandboxMenu-$arch"
 done

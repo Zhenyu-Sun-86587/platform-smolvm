@@ -1,55 +1,66 @@
 import SwiftUI
 
 struct CreateMachineView: View {
-    @ObservedObject var store: MenuStore
+    let store: MenuStore
     @State private var name = ""
+    @State private var suggestion: String
     @State private var templateID = ""
     @State private var size = MachineSize.standard
+    @State private var connectAfter = false
+
+    init(store: MenuStore) {
+        self.store = store
+        _suggestion = State(initialValue: suggestedMachineName(excluding: Set(store.machines.map(\.name))))
+    }
 
     private var template: Template? {
         store.templates.first { $0.templateId == templateID } ?? store.templates.first
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            TextField("Name (optional)", text: $name)
-            if let template {
-                Picker("Template", selection: Binding(get: { template.templateId }, set: { templateID = $0 })) {
-                    ForEach(store.templates, id: \.templateId) { Text($0.title).tag($0.templateId) }
+        VStack(alignment: .leading, spacing: 12) {
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                GridRow {
+                    Text("Name")
+                    TextField("Name", text: $name, prompt: Text(suggestion))
+                        .labelsHidden()
                 }
-            } else if store.busy == nil {
-                Text("No templates available. Register a template to create a machine.").foregroundStyle(.secondary)
-            }
-            Text("Size").font(.callout.weight(.semibold))
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
-                ForEach(MachineSize.presets.indices, id: \.self) { index in
-                    let preset = MachineSize.presets[index]
-                    let memory = preset.memoryMib == 512 ? "0.5" : String(preset.memoryMib / 1024)
-                    Button { size = preset } label: {
-                        Text("\(preset.cpu)c · \(memory)G").monospacedDigit()
-                            .frame(maxWidth: .infinity, minHeight: 24).contentShape(Rectangle())
+                GridRow {
+                    Text("Template")
+                    if let template {
+                        Picker("Template", selection: Binding(get: { template.templateId }, set: { templateID = $0 })) {
+                            ForEach(store.templates, id: \.templateId) { Text($0.title).tag($0.templateId) }
+                        }.labelsHidden()
+                    } else {
+                        Text(store.busy == nil ? "No templates available" : "Loading…").foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.plain)
-                    .background(Color.accentColor.opacity(preset == size ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(preset == size ? Color.accentColor : .secondary.opacity(0.3)))
-                    .accessibilityLabel(preset.title).accessibilityAddTraits(preset == size ? .isSelected : [])
+                }
+                GridRow {
+                    Text("Size")
+                    Picker("Size", selection: $size) {
+                        ForEach(MachineSize.presets, id: \.self) { Text($0.title).tag($0) }
+                    }.labelsHidden()
                 }
             }
+            Toggle("Connect in \(store.terminalChoice.title) after creation", isOn: $connectAfter)
+                .toggleStyle(.checkbox)
             HStack {
                 Spacer()
                 Button("Create machine") {
-                    if let template { store.create(name: name, template: template, size: size) }
+                    guard let template else { return }
+                    let entry = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    store.create(name: entry.isEmpty ? suggestion : entry, template: template, size: size, connectAfter: connectAfter)
                 }
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                 .disabled(template == nil || !store.inventoryAvailable)
             }
         }
-        .padding(12).disabled(store.busy != nil)
+        .padding(14).disabled(store.busy != nil)
     }
 }
 
 struct MachineNameView: View {
-    @ObservedObject var store: MenuStore
+    let store: MenuStore
     let page: MenuPage
     @State private var name: String
     private let fieldTitle: String
@@ -95,8 +106,8 @@ struct MachineNameView: View {
 }
 
 struct PairView: View {
-    @ObservedObject var store: MenuStore
-    let done: () -> Void
+    let store: MenuStore
+    let done: @MainActor () -> Void
     @State private var entry = ""
 
     var body: some View {
@@ -108,9 +119,13 @@ struct PairView: View {
                     store.open(ConnectionInput.serverURL(entry) ?? store.profile?.origin ?? URL(string: "https://127.0.0.1:8443"))
                 }.buttonStyle(.link)
                 Spacer()
-                Button("Pair") { store.pair(entry) { entry = ""; done() } }
-                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                    .disabled(entry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                let empty = entry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let browser = empty || ConnectionInput.serverURL(entry) != nil
+                Button(browser ? "Sign In in Browser…" : "Pair") {
+                    if empty { store.browserLogin(onSuccess: done) }
+                    else { store.pair(entry) { entry = ""; done() } }
+                }
+                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }
         }
         .padding(12).disabled(store.busy != nil)
@@ -118,17 +133,23 @@ struct PairView: View {
 }
 
 struct DevicesView: View {
-    @ObservedObject var store: MenuStore
+    let store: MenuStore
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Paired devices").font(.headline)
+                    Spacer()
+                    Button(action: store.loadDevices) { Label("Refresh devices", systemImage: "arrow.clockwise") }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(!store.signedIn)
+                }
                 ForEach(store.devices.devices ?? [], id: \.deviceId) { device in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(device.label.isEmpty ? device.deviceId : device.label)
                                 .fontWeight(.semibold).help(device.deviceId)
-                            let state = !device.enabled ? "Disabled" : device.connected ? "Connected" : "Offline"
+                            let state = device.enabled ? (device.connected ? "Connected" : "Offline") : "Disabled"
                             Text([state, device.platform, device.deviceId == store.profile?.deviceId ? "This Mac" : nil,
                                   device.deviceId == store.devices.defaultDeviceId ? "Default" : nil,
                                   device.connected ? nil : device.lastSeenAt.map { "Seen " + $0 }]
@@ -136,13 +157,14 @@ struct DevicesView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button("Revoke") { store.revoke(device) }
+                        Button("Revoke", role: .destructive) { store.revoke(device) }.disabled(!device.enabled)
                     }
                 }
                 if store.devices.devices?.isEmpty != false && store.busy == nil {
                     Text("No devices registered.").foregroundStyle(.secondary)
                 }
                 Divider()
+                Text("This Mac").font(.headline)
                 let daemon = store.daemonStatus
                 Toggle("Synchronize SSH aliases", isOn: Binding(get: { daemon?.sshSyncEnabled == true },
                         set: { store.changeDaemon(["settings", "--ssh-sync=\($0)"]) })).disabled(daemon == nil)
@@ -166,7 +188,7 @@ struct DevicesView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(12)
         }
-        .frame(height: 250)
+        .frame(height: 280)
         .disabled(store.busy != nil)
     }
 }

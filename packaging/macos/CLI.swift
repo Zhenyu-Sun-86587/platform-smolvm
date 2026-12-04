@@ -29,212 +29,12 @@ struct CLIError: LocalizedError {
     }
 }
 
-struct Profile: Decodable, Equatable {
-    let profile: String
-    let saved: Bool
-    let origin: URL?
-    let deviceId: String?
-    let username: String?
-    let certPinned: Bool?
-
-    var accountName: String {
-        if let username, !username.isEmpty { return username }
-        if let host = origin?.host, !host.isEmpty { return host }
-        return profile
-    }
-
-    var displayName: String {
-        guard saved else { return "Not signed in" }
-        guard let host = origin?.host, !host.isEmpty else { return accountName }
-        if let username, !username.isEmpty {
-            return "\(username) · \(host)"
-        }
-        return host
-    }
-}
-
-struct DaemonStatus: Decodable {
-    let ipcVersion: Int
-    let profile: String
-    let saved: Bool
-    let origin: URL?
-    let deviceId: String?
-    let running: Bool
-    let sshSyncEnabled: Bool
-    let bridgeEnabled: Bool
-    let platformConnected: Bool
-    let bridgeConnected: Bool
-    let lastSshSyncAt: String?
-    let sshAliasCount: Int?
-    let sshSyncError: String?
-    let platformError: String?
-    let bridgeError: String?
-
-    var description: String {
-        guard running else { return "Daemon stopped" }
-        return platformConnected ? "Daemon connected" : "Daemon running · platform offline"
-    }
-}
-
-struct DeviceList: Decodable {
-    struct Device: Decodable {
-        let deviceId: String
-        let label: String
-        let connected: Bool
-        let enabled: Bool
-        let platform: String?
-        let lastSeenAt: String?
-    }
-
-    let devices: [Device]?
-    let defaultDeviceId: String?
-}
-
-struct Page<Item: Decodable>: Decodable {
+private struct Page<Item: Decodable>: Decodable {
     let items: [Item]
     let nextCursor: String?
 }
 
-struct Machine: Decodable, Equatable {
-    struct Capability: Decodable, Equatable {
-        let supported: Bool
-        let status: String?
-    }
-
-    struct Resources: Decodable, Equatable {
-        let cpuCount: Int?
-        let memoryMib: Int?
-        let storageGib: Int?
-
-        var description: String {
-            var fields: [String] = []
-            if let cpuCount, cpuCount > 0 { fields.append("\(cpuCount) vCPU") }
-            if let memoryMib, memoryMib > 0 {
-                if memoryMib == 512 { fields.append("0.5 GiB") }
-                else if memoryMib.isMultiple(of: 1024) { fields.append("\(memoryMib / 1024) GiB") }
-                else { fields.append("\(memoryMib) MiB") }
-            }
-            return fields.joined(separator: " · ")
-        }
-    }
-
-    let machineId: String
-    let name: String
-    let powerState: String
-    let revision: Int64
-    let bindingGeneration: Int64
-    let webUrl: URL?
-    let desktopProfile: String?
-    let resources: Resources?
-    let memoryForkProfile: String?
-    let capabilities: [String: Capability]?
-    let blockedReasons: [String]?
-
-    let region: String?
-    let nodeName: String?
-    let workerId: String?
-
-    var usesKernelCoW: Bool { memoryForkProfile == "kernel_cow_anon_v1" }
-
-    var badge: String {
-        for candidate in [region, nodeName, workerId] {
-            guard let value = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty,
-                  value.caseInsensitiveCompare("local-worker") != .orderedSame else { continue }
-            return String(value.prefix(8)).uppercased()
-        }
-        return usesKernelCoW ? "CoW" : "KVM"
-    }
-
-    var operationInProgress: Bool {
-        blockedReasons?.contains("operation_in_progress") == true
-    }
-
-    var status: String {
-        operationInProgress ? "Working…" : powerState.capitalized
-    }
-
-    var terminalArguments: [String] {
-        ["ssh", "--", machineId]
-    }
-
-    var connectCommand: String {
-        let safe = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._"))
-        let ref = name.isEmpty ? machineId : name
-        let word = ref.unicodeScalars.allSatisfy(safe.contains) ? ref : CLI.shellWord(ref)
-        return "sandboxctl connect " + (ref.hasPrefix("-") ? "-- " : "") + word
-    }
-
-    var canConnect: Bool {
-        !operationInProgress && ["running", "standby", "hibernated"].contains(powerState)
-            && capabilities?["access.managed_ssh"]?.status != "unsupported"
-    }
-
-    var canFork: Bool {
-        switch powerState {
-        case "running", "standby": return true
-        case "unknown": return supports("state.independent_fork") || supports("state.clone_ready")
-        default: return false
-        }
-    }
-
-    var canSaveSnapshot: Bool {
-        supports("state.checkpoint") || ["running", "standby", "stopped"].contains(powerState)
-    }
-
-    var website: URL? {
-        guard let webUrl, webUrl.scheme == "https", let host = webUrl.host, !host.isEmpty,
-              webUrl.user == nil, webUrl.password == nil, webUrl.query == nil, webUrl.fragment == nil,
-              webUrl.path.isEmpty || webUrl.path == "/" else { return nil }
-        return webUrl
-    }
-
-    var hasDesktop: Bool {
-        guard let desktopProfile else { return false }
-        return !desktopProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    func consoleURL(at origin: URL) -> URL? { routeURL("machines", at: origin) }
-    func desktopURL(at origin: URL) -> URL? { routeURL("desktop", at: origin) }
-
-    private func routeURL(_ page: String, at origin: URL) -> URL? {
-        // The web router applies encodeURIComponent to the ID within the fragment.
-        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
-        guard !machineId.isEmpty, let id = machineId.addingPercentEncoding(withAllowedCharacters: allowed),
-              let server = ConnectionInput.serverURL(origin.absoluteString) else { return nil }
-        return URL(string: "/#/\(page)/\(id)", relativeTo: server)?.absoluteURL
-    }
-
-    func supports(_ key: String) -> Bool {
-        guard let capability = capabilities?[key] else { return false }
-        return capability.status.map { $0 == "supported" } ?? capability.supported
-    }
-}
-
-struct Template: Decodable {
-    struct Spec: Decodable {
-        let bootMode: String?
-    }
-
-    let templateId: String
-    let name: String
-    let version: Int?
-    let spec: Spec?
-
-    var title: String { version.map { "\(name) · v\($0)" } ?? name }
-}
-
-private struct RuntimeProfile: Decodable {
-    let runtimeInstanceId: String
-    let workerId: String?
-    let capabilities: [String: Machine.Capability]?
-
-    var supportsSystem: Bool {
-        guard let boot = capabilities?["boot.system"] else { return false }
-        return !runtimeInstanceId.isEmpty && boot.supported && (boot.status == nil || boot.status == "supported")
-    }
-}
-
-struct CLI {
+struct CLI: Sendable {
     let executable: URL
     let options: [String]
 
@@ -294,22 +94,21 @@ struct CLI {
         return stopped
     }
 
-    func createMachine(named name: String, template: Template, size: MachineSize, at origin: URL) throws {
+    func createMachine(named name: String, template: Template, size: MachineSize, at origin: URL) throws -> String? {
         var command = ["--strict-result", "machines", "create", "--template", template.templateId] + size.arguments
-        if let mode = template.spec?.bootMode, ["oci", "system"].contains(mode) {
-            command += ["--boot-mode", mode]
-            if mode == "system" {
-                let profiles: [RuntimeProfile] = try list(["runtime-profiles"], at: origin)
-                guard let runtime = profiles.first(where: \.supportsSystem) else {
-                    throw CLIError(message: "No runtime on this server supports starting a System machine.")
-                }
-                command += ["--runtime-instance", runtime.runtimeInstanceId]
-                if let worker = runtime.workerId, !worker.isEmpty, worker != "local-worker" {
-                    command += ["--worker", worker]
-                }
-            }
+        if let mode = template.spec?.bootMode { command += ["--boot-mode", mode] }
+        // sandboxctl selects the System runtime and waits for the operation to finish.
+        let data = try run(command + ["--", name], at: origin, timeout: 200)
+        struct Receipt: Decodable {
+            struct Result: Decodable { let machineId: String? }
+            let machineId: String?
+            let result: Result?
         }
-        try run(command + ["--", name], at: origin, timeout: 200)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let receipt = try? decoder.decode(Receipt.self, from: data)
+        if let id = receipt?.machineId, !id.isEmpty { return id }
+        return receipt?.result?.machineId
     }
 
     func daemon(_ command: [String]) throws -> DaemonStatus {
@@ -418,7 +217,7 @@ enum ConnectionInput {
     }
 }
 
-struct MachineSize: Equatable {
+struct MachineSize: Hashable, Sendable {
     let cpu: Int
     let memoryMib: Int
 

@@ -12,7 +12,7 @@ Press any key during the welcome to skip it. For a static welcome use `--no-anim
 
 ## Menu bar
 
-The [client installer](../../cmd/sandboxctl/USAGE.md#client-installation) installs the CLI and the menu bar app together on macOS 13 or newer. To build from source with Go and Xcode Command Line Tools, run the following from the repository root.
+Sandbox Menu.app requires **macOS 26.0 or later** on Apple Silicon or Intel. The client installer installs the app alongside the CLI. To build it, use a Mac running macOS 26 or later, Go, and Xcode 26 or Command Line Tools with the macOS 26 SDK. Run the following from the repository root. [Client installation](../../cmd/sandboxctl/USAGE.md#client-installation)
 
 ```sh
 packaging/macos/build.sh
@@ -21,19 +21,35 @@ open ".build/macos/Sandbox Menu.app"
 
 Once Launch Services recognizes the app, `sandboxctl --profile NAME menubar` opens it with that profile. The app uses its bundled CLI and shares the selected profile, server origin, and configured CA with the command line.
 
-The native menu bar panel fits the current machine list up to a scrollable maximum. Each row shows the machine’s location or node badge, CPU, memory, and power state. Hover over a row for terminal, browser, or start controls. Open **⋯** for all actions, including fork, snapshot, and power controls. Remove, Stop, and Reboot ask for confirmation above the list. **New machine** defaults to 2 vCPUs and 2 GiB. The other presets offer 1 vCPU with 0.5 or 1 GiB, 4 vCPUs with 4 or 8 GiB, and 8 vCPUs with 16 GiB. System templates select a runtime that supports System boot. Leaving the name blank generates a two-word name.
+The popover sizes to the machine list and scrolls for larger inventories. With five or more machines, filter by name or power state. Each row shows the guest release when the template supplies one, the location or runtime badge, CPU, memory and status. Hover or use keyboard focus for terminal, browser, Start and Wake shortcuts. The **⋯** menu and right-click menu offer the same actions. Remove, Stop and Reboot require inline confirmation.
+
+**New machine** suggests an available name and defaults to 2 vCPUs and 2 GiB. Six presets range from 1 vCPU with 0.5 GiB to 8 vCPUs with 16 GiB. The bundled CLI handles System runtime placement and instant start when a warm machine is available. Select the **Connect in … after creation** checkbox to launch your preferred terminal once the CLI confirms the new machine.
 
 When signed out, paste a Pair Code or a copied `sandboxctl pair` command from the Web Console and click **Pair**. Pair Codes require a bundled CLI with the `pair` command. Entering a server URL starts browser device approval in your preferred terminal. The account dropdown also offers browser sign-in, saved profiles, and sign-out.
 
 **Settings** offers Ghostty 1.3+, iTerm2, Terminal, and a custom executable. Sandbox Menu starts Ghostty or iTerm2 with the sandbox command. When the app is already running, Sandbox Menu uses AppleScript to create and focus a new window. macOS may ask for permission to control it. If access was denied, open **System Settings › Privacy & Security › Automation** and enable access for Sandbox Menu. Terminal opens the launcher file directly. If a selected terminal is missing or unavailable, Sandbox Menu can offer a one-time open in Terminal. [Ghostty AppleScript](https://ghostty.org/docs/features/applescript), [iTerm2 AppleScript](https://iterm2.com/documentation-scripting.html)
 
-For **Custom**, enter the absolute executable path and one argument per line. Use `{script}` on its own line where the launcher expects the path to the executable shell script. For example, use the path to a terminal’s command-line launcher as the executable, followed by that terminal’s command separator and `{script}` on separate lines. The executable receives each argument separately.
+For **Custom launcher**, enter the absolute executable path and one argument per line. Use `{script}` on its own line where the launcher expects the path to the executable shell script. For example, use the path to a terminal’s command-line launcher as the executable, followed by that terminal’s command separator and `{script}` on separate lines. The executable receives each argument separately.
 
 The gear opens **Sandbox Menu Settings**, where you can pair, sign in, and sign out. Under **Menu bar**, choose whether to show the running count beside the icon or hide the icon entirely. Reopen the running Sandbox Menu.app to restore the icon. **Launch at login** registers the app with macOS through `SMAppService.mainApp`. If approval is pending, use the link to **Login Items & Extensions** in System Settings.
 
-Start or stop the background sync daemon in Settings. **Devices…** shows connected, offline, and default devices, SSH alias sync, managed OpenSSH Include installation, local bridge controls, and clipboard image sharing. The red power button quits the menu app. The daemon can continue running independently.
+Start or stop the background sync daemon in Settings. **Devices…** shows device availability and the server-selected default. From there you can revoke a device, enable or disable this Mac’s local bridge or SSH alias sync, install the managed OpenSSH Include and explicitly share a clipboard image. Re-pair a revoked device to authorize it again. The power button quits the menu app. The daemon can continue running independently.
 
-The build produces an ad hoc signed universal development bundle for Apple Silicon and Intel. Set `SANDBOX_MENU_SIGN_IDENTITY` to a local Developer ID Application signing identity for distribution signing. The build script checks the app and nested CLI signatures. The GitHub Actions macOS workflow compiles, verifies its ad hoc signing, and archives an Apple Silicon development bundle for relevant pull-request changes or a manual run. Developer ID signing, notarization, and interaction on an installed Mac are separate checks. [Apple bundle layout](https://developer.apple.com/documentation/bundleresources/placing-content-in-a-bundle), [Apple distribution signing](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac)
+### How the app is organized
+
+| Source | Responsibility |
+| --- | --- |
+| `SandboxMenuApp.swift` | The application delegate owns the variable-length AppKit status item, transient popover, titled Settings window and refresh timer. The popover sizes to its SwiftUI content. The application retains the delegate throughout the run loop. |
+| `MenuStore.swift`, `MenuModels.swift` | A main-actor `@Observable` store holds the selected profile, inventory, commands, navigation, feedback and preferences. Refreshes carry a generation so a late result cannot replace a newer profile or command. |
+| `MenuPanelView.swift`, `MachineRowView.swift`, `MenuForms.swift`, `InlineFeedback.swift`, `SettingsView.swift` | SwiftUI renders the popover in the system appearance, shares forms and inline messages between surfaces, and binds Settings controls to the store in a grouped form. |
+| `CLI.swift`, `CLIModels.swift` | The process adapter invokes `Contents/Helpers/sandboxctl` and decodes its JSON. Profile reads, paginated lists and machine mutations run off the main actor. |
+| `Terminal.swift`, `LoginItem.swift` | Terminal launchers and macOS login item registration. |
+
+The status button displays a template image independently of popover presentation. `withObservationTracking` observes its visibility and running count. Reopening the app or posting `org.smolvm.sandbox-menu.show` restores a hidden icon. The corresponding `org.smolvm.sandbox-menu.hide` notification hides it.
+
+### Building a bundle
+
+Run `packaging/macos/build.sh [output_dir]` to produce an ad hoc signed universal bundle for Apple Silicon and Intel. The app and the host icon generator compile with `-swift-version 5 -strict-concurrency=complete -warnings-as-errors`. Set `DEEPFORK_RELEASE_TAG` to stamp the app and its bundled CLI with a release version. Set `SANDBOX_MENU_SIGN_IDENTITY` to a local Developer ID Application signing identity for distribution signing. The build script checks the app and nested CLI signatures. The GitHub Actions macOS workflow compiles, verifies its ad hoc signing, and archives an Apple Silicon development bundle for relevant pull-request changes or a manual run. Developer ID signing, notarization, and interaction on an installed Mac are separate checks. [Apple bundle layout](https://developer.apple.com/documentation/bundleresources/placing-content-in-a-bundle), [Apple distribution signing](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac)
 
 Set `SANDBOX_MENU_ARCH=arm64` or `SANDBOX_MENU_ARCH=x86_64` to select the target architecture for the app and its bundled CLI. The client release workflow builds both archives. For manual backfills of tags that predate this workflow, it builds the client from the selected workflow revision and records both commits in the run summary.
 

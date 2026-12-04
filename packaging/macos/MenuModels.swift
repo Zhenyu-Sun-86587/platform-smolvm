@@ -1,6 +1,6 @@
 import Foundation
 
-struct MenuSettings {
+struct MenuSettings: Sendable {
     let executable: URL
     let config: URL
     let initialProfile: String
@@ -46,6 +46,27 @@ struct MenuSettings {
     }
 }
 
+// Blocking CLI reads for one profile, collected off the main actor.
+struct MenuRefresh: Sendable {
+    let profileNames: [String]
+    let profile: Profile?
+    let inventory: Result<[Machine], Error>
+    let daemon: Result<DaemonStatus, Error>
+
+    init(cli: CLI, settings: MenuSettings, name: String) {
+        profileNames = settings.profileNames(including: name)
+        let account = Result { try cli.read(["profile", "status"]) as Profile }
+        profile = try? account.get()
+        inventory = Result {
+            let account = try account.get()
+            guard account.saved, let origin = account.origin else { return [] }
+            let machines: [Machine] = try cli.list(["machines", "list"], at: origin)
+            return machines.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        }
+        daemon = Result { try cli.daemon(["status"]) }
+    }
+}
+
 enum MenuPage: Equatable {
     case machines, create, fork(Machine), snapshot(Machine), pair, devices
 
@@ -61,9 +82,9 @@ enum MenuPage: Equatable {
     }
 }
 
-enum PowerAction: String {
+enum PowerAction: String, Sendable {
     case pause = "Pause", hibernate = "Hibernate", stop = "Stop", reboot = "Reboot"
-    case wake = "Wake", start = "Start Machine", remove = "Remove"
+    case wake = "Wake", start = "Start", remove = "Remove"
 
     static func available(for machine: Machine) -> [Self] {
         switch machine.powerState {

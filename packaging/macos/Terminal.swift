@@ -1,14 +1,14 @@
 import AppKit
 
-enum TerminalChoice: String, CaseIterable {
+enum TerminalChoice: String, CaseIterable, Sendable {
     case terminal, ghostty, iTerm2, custom
 
     var title: String {
         switch self {
         case .ghostty: return "Ghostty"
         case .iTerm2: return "iTerm2"
-        case .terminal: return "Terminal"
-        case .custom: return "Custom…"
+        case .terminal: return "Terminal.app"
+        case .custom: return "Custom launcher"
         }
     }
 
@@ -85,7 +85,7 @@ enum TerminalChoice: String, CaseIterable {
     }
 }
 
-struct CustomTerminal {
+struct CustomTerminal: Sendable {
     let executable: String
     let arguments: [String]
 
@@ -115,17 +115,12 @@ struct TerminalError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-final class TerminalLauncher {
-    @MainActor
-    func open(_ choice: TerminalChoice, custom: CustomTerminal, command: String,
-              completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
+@MainActor
+enum TerminalLauncher {
+    static func open(_ choice: TerminalChoice, custom: CustomTerminal, command: String) async throws {
         let manager = FileManager.default
         let directory = manager.temporaryDirectory.appendingPathComponent("sandbox-terminal-" + UUID().uuidString)
         let script = directory.appendingPathComponent("Sandbox.command")
-        let finish: @Sendable (Result<Void, Error>) -> Void = { result in
-            if case .failure = result { try? FileManager.default.removeItem(at: directory) }
-            DispatchQueue.main.async { completion(result) }
-        }
         do {
             let executable = try choice == .custom ? custom.validatedURL() : choice.application()
             try manager.createDirectory(at: directory, withIntermediateDirectories: false,
@@ -149,28 +144,23 @@ final class TerminalLauncher {
                 process.standardOutput = FileHandle.nullDevice
                 process.standardError = FileHandle.nullDevice
                 try process.run()
-                finish(Result {})
             case .terminal, .ghostty, .iTerm2:
                 let command = "/bin/sh " + CLI.shellWord(script.path)
                 if choice != .terminal && choice.isRunning {
-                    finish(Result { try Self.runAppleScript(for: choice, command: command) })
+                    try runAppleScript(for: choice, command: command)
                 } else {
                     let config = NSWorkspace.OpenConfiguration()
-                    let didOpen: @Sendable (NSRunningApplication?, Error?) -> Void = { _, error in
-                        if let error {
-                            finish(.failure(TerminalError(message: "\(choice.title): \(error.localizedDescription)",
-                                                          offerTerminal: choice != .terminal)))
+                    do {
+                        if let arguments = choice.launchArguments(for: command, in: executable) {
+                            config.createsNewApplicationInstance = true
+                            config.arguments = arguments
+                            _ = try await NSWorkspace.shared.openApplication(at: executable, configuration: config)
                         } else {
-                            finish(.success(()))
+                            // Terminal and older iTerm2 releases open executable .command documents.
+                            _ = try await NSWorkspace.shared.open([script], withApplicationAt: executable, configuration: config)
                         }
-                    }
-                    if let arguments = choice.launchArguments(for: command, in: executable) {
-                        config.createsNewApplicationInstance = true
-                        config.arguments = arguments
-                        NSWorkspace.shared.openApplication(at: executable, configuration: config, completionHandler: didOpen)
-                    } else {
-                        // Terminal and older iTerm2 releases accept executable .command documents.
-                        NSWorkspace.shared.open([script], withApplicationAt: executable, configuration: config, completionHandler: didOpen)
+                    } catch {
+                        throw TerminalError(message: "\(choice.title): \(error.localizedDescription)", offerTerminal: choice != .terminal)
                     }
                 }
             }
@@ -179,11 +169,11 @@ final class TerminalLauncher {
                 try? FileManager.default.removeItem(at: directory)
             }
         } catch {
-            finish(.failure(error))
+            try? manager.removeItem(at: directory)
+            throw error
         }
     }
 
-    @MainActor
     private static func runAppleScript(for choice: TerminalChoice, command: String) throws {
         let literal = "\"" + command.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"") + "\""

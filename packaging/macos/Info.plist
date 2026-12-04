@@ -23,7 +23,7 @@
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
+    <string>26.0</string>
     <key>NSAppleEventsUsageDescription</key>
     <string>Sandbox Menu opens a terminal window when you connect to a workspace or sign in.</string>
     <key>LSUIElement</key>

@@ -1,166 +1,156 @@
 import AppKit
-import Combine
+import Observation
 import SwiftUI
 
 @main
 @MainActor
 final class SandboxMenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
-    private let store = MenuStore.shared
+    private let store = MenuStore()
     private var statusItem: NSStatusItem?
-    private lazy var popover = makePopover()
+    private lazy var popover: NSPopover = {
+        let controller = NSHostingController(rootView: MenuPanelView(store: store) { [weak self] in
+            self?.openSettings()
+        })
+        controller.sizingOptions = [.preferredContentSize]
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.delegate = self
+        popover.contentViewController = controller
+        return popover
+    }()
     private var settingsWindow: NSWindow?
     private var timer: Timer?
-    private var cancellable: AnyCancellable?
 
     static func main() {
         let app = NSApplication.shared
         let delegate = SandboxMenuApp()
         app.delegate = delegate
-        withExtendedLifetime(delegate) {
-            app.run()
-        }
+        withExtendedLifetime(delegate) { app.run() }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        // Use AppKit's NSStatusItem + NSPopover shell to host the native SwiftUI
-        // views reliably on macOS 13–26 (avoids SwiftUI MenuBarExtra isInserted
-        // and HStack label visibility regressions on macOS 15/26).
+        installMainMenu()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem = item
         if let button = item.button {
+            let image = NSImage(contentsOf: store.settings.menuIcon)
+            image?.size = NSSize(width: 16, height: 16)
+            button.image = image ?? NSImage(systemSymbolName: "shippingbox.fill", accessibilityDescription: nil)
+            button.image?.isTemplate = true
+            button.setAccessibilityLabel("Sandbox Menu")
+            button.toolTip = "Sandbox Menu"
             button.target = self
             button.action = #selector(togglePopover(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
-        statusItem = item
-        updateStatusItem()
-
-        cancellable = store.objectWillChange
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.updateStatusItem()
-                }
-            }
+        observeStatusItem()
 
         let center = DistributedNotificationCenter.default()
-        center.addObserver(self, selector: #selector(showIcon), name: .init("org.smolvm.sandbox-menu.show"),
+        center.addObserver(self, selector: #selector(showIcon(_:)), name: .init("org.smolvm.sandbox-menu.show"),
                            object: nil, suspensionBehavior: .deliverImmediately)
-        center.addObserver(self, selector: #selector(hideIcon), name: .init("org.smolvm.sandbox-menu.hide"),
+        center.addObserver(self, selector: #selector(hideIcon(_:)), name: .init("org.smolvm.sandbox-menu.hide"),
                            object: nil, suspensionBehavior: .deliverImmediately)
-
-        let timer = Timer(timeInterval: 10, target: self, selector: #selector(poll), userInfo: nil, repeats: true)
+        let timer = Timer(timeInterval: 10, target: self, selector: #selector(poll(_:)), userInfo: nil, repeats: true)
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
         store.refresh()
     }
 
-    private func makePopover() -> NSPopover {
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.animates = true
-        popover.delegate = self
-        let root = MenuPanelView(store: store, onOpenSettings: { [weak self] in
-            self?.openSettings()
-        })
-        let controller = NSHostingController(rootView: root)
-        controller.sizingOptions = [.preferredContentSize]
-        popover.contentViewController = controller
-        return popover
+    // An accessory app still needs responder-chain shortcuts to paste a pair
+    // code or edit a name in fields hosted inside its popover and window.
+    private func installMainMenu() {
+        let menu = NSMenu()
+        let application = NSMenu(title: "Sandbox Menu")
+        let settings = application.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        settings.target = self
+        application.addItem(withTitle: "Quit Sandbox Menu", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(withTitle: application.title, action: nil, keyEquivalent: "").submenu = application
+
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        menu.addItem(withTitle: edit.title, action: nil, keyEquivalent: "").submenu = edit
+        NSApp.mainMenu = menu
     }
 
-    private func activateApp() {
-        if #available(macOS 14.0, *) { NSApp.activate() }
-        else { NSApp.activate(ignoringOtherApps: true) }
-    }
-
-    private func updateStatusItem() {
+    private func observeStatusItem() {
         guard let item = statusItem else { return }
-        item.isVisible = store.menuBarIconVisible
-        if !store.menuBarIconVisible && popover.isShown {
-            popover.performClose(nil)
+        let (visible, count) = withObservationTracking {
+            let count = store.showsRunningCount && store.inventoryAvailable ? store.runningCount : 0
+            return (store.menuBarIconVisible, count)
+        } onChange: { [weak self] in
+            // Observation fires before the write. Read the committed values and
+            // subscribe again on the next turn of the main actor.
+            Task { @MainActor [weak self] in self?.observeStatusItem() }
         }
-        guard let button = item.button else { return }
-        let image = store.brandIcon ?? NSImage(systemSymbolName: "shippingbox.fill", accessibilityDescription: "Sandbox Menu")
-        image?.isTemplate = true
-        button.image = image
-        button.imagePosition = .imageLeading
-        if store.showsRunningCount && store.inventoryAvailable && store.runningCount > 0 {
-            button.title = " \(store.runningCount)"
-        } else {
-            button.title = ""
+        if !visible && popover.isShown { popover.performClose(nil) }
+        if item.isVisible != visible { item.isVisible = visible }
+        if let button = item.button {
+            if button.image == nil {
+                button.title = count > 0 ? "Sandbox \(count)" : "Sandbox"
+                button.imagePosition = .noImage
+            } else {
+                button.title = count > 0 ? " \(count)" : ""
+                button.imagePosition = count > 0 ? .imageLeading : .imageOnly
+            }
         }
-        button.toolTip = "Sandbox Menu"
     }
 
-    @objc private func togglePopover(_ sender: AnyObject?) {
+    @objc private func togglePopover(_ sender: NSStatusBarButton) {
         if popover.isShown {
             popover.performClose(sender)
-            return
+        } else {
+            store.refresh()
+            NSApp.activate()
+            popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+            popover.contentViewController?.view.window?.makeKey()
         }
-        guard let button = statusItem?.button else { return }
-        store.panelOpen = true
-        store.refresh()
-        activateApp()
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        popover.contentViewController?.view.window?.makeKey()
     }
 
-    private func openSettings() {
+    @objc private func openSettings() {
         popover.performClose(nil)
-        let window: NSWindow
-        if let existing = settingsWindow {
-            window = existing
-        } else {
+        if settingsWindow == nil {
             let controller = NSHostingController(rootView: SettingsView(store: store))
             controller.sizingOptions = [.preferredContentSize]
-            let created = NSWindow(contentViewController: controller)
-            created.title = "Sandbox Menu Settings"
-            created.styleMask = [.titled, .closable]
-            created.isReleasedWhenClosed = false
-            created.isOpaque = true
-            created.backgroundColor = .windowBackgroundColor
-            created.center()
-            settingsWindow = created
-            window = created
+            let window = NSWindow(contentViewController: controller)
+            window.title = "Sandbox Menu Settings"
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.backgroundColor = .windowBackgroundColor
+            window.isOpaque = true
+            window.center()
+            settingsWindow = window
         }
-        activateApp()
-        window.makeKeyAndOrderFront(nil)
+        store.refresh()
+        NSApp.activate()
+        settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
     func popoverDidClose(_ notification: Notification) {
-        store.panelOpen = false
         store.confirmation = nil
     }
 
     @objc private func poll(_ timer: Timer) {
-        if store.panelOpen || store.settingsOpen || NSApp.isActive || (store.menuBarIconVisible && store.showsRunningCount) {
+        if NSApp.isActive || popover.isShown || settingsWindow?.isVisible == true || (store.menuBarIconVisible && store.showsRunningCount) {
             store.refresh()
         }
     }
 
-    @objc private func showIcon(_ notification: Notification) {
-        store.menuBarIconVisible = true
-        updateStatusItem()
-    }
-
-    @objc private func hideIcon(_ notification: Notification) {
-        store.menuBarIconVisible = false
-        popover.performClose(nil)
-        updateStatusItem()
-    }
+    @objc private func showIcon(_ notification: Notification) { store.menuBarIconVisible = true }
+    @objc private func hideIcon(_ notification: Notification) { store.menuBarIconVisible = false }
 
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         store.menuBarIconVisible = true
-        updateStatusItem()
         return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         timer?.invalidate()
-        cancellable?.cancel()
         DistributedNotificationCenter.default().removeObserver(self)
     }
 }
