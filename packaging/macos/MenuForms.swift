@@ -65,16 +65,21 @@ struct CreateMachineView: View {
                         if store.snapshots.isEmpty {
                             Text(store.busy == nil ? "No snapshots available" : "Loading…").foregroundStyle(.secondary)
                         } else {
+                            let titles = MachineSnapshot.menuTitles(for: store.snapshots)
                             Picker("Snapshot", selection: $snapshotID) {
                                 Text("Choose a snapshot").tag(nil as String?)
-                                ForEach(store.snapshots, id: \.snapshotId) { Text($0.title).tag(Optional($0.snapshotId)) }
+                                ForEach(store.snapshots, id: \.snapshotId) { item in
+                                    Text(titles[item.snapshotId, default: "Snapshot"]).tag(Optional(item.snapshotId))
+                                }
                             }.labelsHidden()
                         }
                     }
                     if let snapshot {
-                        GridRow {
-                            Text("Version")
-                            Text(snapshot.snapshotVersion?.version ?? snapshot.snapshotId).lineLimit(1).truncationMode(.middle)
+                        if let version = snapshot.displayVersion {
+                            GridRow {
+                                Text("Version")
+                                Text(version)
+                            }
                         }
                         GridRow {
                             Text("Size")

@@ -188,7 +188,7 @@ struct Template: Decodable, Hashable, Sendable {
 struct MachineSnapshot: Decodable, Sendable {
     struct Version: Decodable, Sendable {
         let name: String
-        let version: String
+        let current: Bool
     }
 
     struct Product: Decodable, Sendable {
@@ -209,6 +209,7 @@ struct MachineSnapshot: Decodable, Sendable {
     let snapshotId: String
     let snapshotVersion: Version?
     let label: String?
+    let createdAt: String?
     let state: String
     let captureMode: String?
     let taskContent: String?
@@ -217,11 +218,40 @@ struct MachineSnapshot: Decodable, Sendable {
     let manifest: Manifest?
 
     var canRestore: Bool { state == "ready" && (captureMode == "vm" || taskContent == "clean") }
-    var title: String {
-        let name = snapshotVersion?.name ?? label ?? ""
-        let shortID = String(snapshotId.prefix(13))
-        let entry = name.isEmpty ? shortID : "\(name) · \(shortID)"
-        return residency == "remote" ? "\(entry) (Archived)" : entry
+    private var displayName: String? {
+        [snapshotVersion?.name, label].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+    }
+    private var savedTime: String? {
+        guard let createdAt else { return nil }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: createdAt) { return date.formatted(date: .abbreviated, time: .standard) }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: createdAt)?.formatted(date: .abbreviated, time: .standard)
+    }
+    var displayVersion: String? {
+        guard let snapshotVersion else { return nil }
+        if let savedTime { return snapshotVersion.current ? "Current · \(savedTime)" : savedTime }
+        return snapshotVersion.current ? "Current" : nil
+    }
+
+    static func menuTitles(for items: [Self]) -> [String: String] {
+        let nameCounts = Dictionary(grouping: items, by: { $0.displayName ?? "Snapshot" }).mapValues(\.count)
+        let titles = items.map { item in
+            let name = item.displayName ?? "Snapshot"
+            let time = item.displayName == nil || nameCounts[name, default: 0] > 1 ? item.savedTime : nil
+            let title = time.map { "\(name) · \($0)" } ?? name
+            return item.residency == "remote" ? "\(title) (Archived)" : title
+        }
+        let counts = Dictionary(grouping: titles, by: { $0 }).mapValues(\.count)
+        var ordinals: [String: Int] = [:]
+        var labels: [String: String] = [:]
+        for (item, title) in zip(items, titles) {
+            ordinals[title, default: 0] += 1
+            labels[item.snapshotId] = counts[title, default: 0] == 1 ? title : "\(title) (\(ordinals[title, default: 0]))"
+        }
+        return labels
     }
     var size: String? {
         let resources = captureSummary?.configuration.spec?.resources ?? manifest?.productSpecCapture?.spec.size
