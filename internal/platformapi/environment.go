@@ -25,21 +25,6 @@ func (s *Server) organizationEnvironmentStore(p auth.Principal) environment.Stor
 	return store
 }
 
-func environmentAdministrator(p auth.Principal) error {
-	if p.OrganizationID != "" {
-		return p.AuthorizeOrganizationAdmin()
-	}
-	return p.Authorize(auth.ActionAdmin, "")
-}
-
-func environmentAdministratorTx(ctx context.Context, tx *sql.Tx, p auth.Principal) error {
-	if p.OrganizationID == "" {
-		return environmentAdministrator(p)
-	}
-	_, err := auth.OrganizationAdminTx(ctx, tx, p)
-	return err
-}
-
 func (s *Server) environmentRoutes() {
 	s.route("GET /v1/environment", s.getEnvironmentCatalog)
 	for pattern, action := range map[string]string{
@@ -57,7 +42,7 @@ func (s *Server) environmentRoutes() {
 }
 
 func (s *Server) getEnvironmentCatalog(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-	if err := environmentAdministrator(p); err != nil {
+	if err := p.AuthorizeOrganizationAdmin(); err != nil {
 		return err
 	}
 	catalog, err := s.organizationEnvironmentStore(p).Catalog(r.Context())
@@ -69,7 +54,7 @@ func (s *Server) getEnvironmentCatalog(w http.ResponseWriter, r *http.Request, p
 }
 
 func (s *Server) changeEnvironment(w http.ResponseWriter, r *http.Request, p auth.Principal, action string) error {
-	if err := environmentAdministrator(p); err != nil {
+	if err := p.AuthorizeOrganizationAdmin(); err != nil {
 		return err
 	}
 	expected, err := revision(r)
@@ -124,7 +109,7 @@ func (s *Server) changeEnvironment(w http.ResponseWriter, r *http.Request, p aut
 		}
 	}
 	raw, err := s.applyAccessMutation(r, p, fingerprintInput, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
-		if err := environmentAdministratorTx(ctx, tx, p); err != nil {
+		if _, err := auth.OrganizationAdminTx(ctx, tx, p); err != nil {
 			return registry.MutationResult{}, err
 		}
 		result, err := s.organizationEnvironmentStore(p).Change(ctx, tx, expected, change)
@@ -152,7 +137,7 @@ func (s *Server) getMachineEnvironment(w http.ResponseWriter, r *http.Request, p
 func (s *Server) putMachineEnvironment(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 	// Binding an unattached secret makes it available to commands on this
 	// machine. A machine-scoped token may consume but cannot attach it.
-	if err := environmentAdministrator(p); err != nil {
+	if err := p.AuthorizeOrganizationAdmin(); err != nil {
 		return err
 	}
 	expected, err := revision(r)
@@ -176,7 +161,7 @@ func (s *Server) putMachineEnvironment(w http.ResponseWriter, r *http.Request, p
 		input.Bindings[name] = ref
 	}
 	raw, err := s.applyAccessMutation(r, p, input, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
-		if err := environmentAdministratorTx(ctx, tx, p); err != nil {
+		if _, err := auth.OrganizationAdminTx(ctx, tx, p); err != nil {
 			return registry.MutationResult{}, err
 		}
 		config := environment.Configuration{Env: input.Env, Bindings: input.Bindings}

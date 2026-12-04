@@ -32,10 +32,7 @@ func (v *Vault) ForOrganization(id string) *Vault {
 	return &scoped
 }
 func (v *Vault) identity(kind, owner, provider string) string {
-	if v.organizationID != "" {
-		owner = v.organizationID + "/" + owner
-	}
-	return "agent-auth/" + kind + "/" + owner + "/" + provider
+	return "agent-auth/" + kind + "/" + v.organizationID + "/" + owner + "/" + provider
 }
 func (v *Vault) seal(kind, owner, provider string, value any) ([]byte, error) {
 	raw, err := json.Marshal(value)
@@ -128,10 +125,8 @@ func (v *Vault) Summary(ctx context.Context, q DBReader, owner, provider string)
 		return s, err
 	}
 	s.Expires, s.Updated = Timestamp(exp), Timestamp(updated)
-	rows, err := q.QueryContext(ctx, `SELECT m.id,m.name,d.error,d.synced_at,a.secret IS NOT NULL AND d.version=a.version AND d.execution=`+ExecutionKey+` AND d.error='' AND d.synced_at>0 FROM agent_account_deliveries d JOIN agent_accounts a USING(organization_id,principal_id,provider) JOIN machines m ON m.id=d.machine_id LEFT JOIN machine_ownership o ON o.machine_id=m.id LEFT JOIN runtime_bindings b ON b.id=m.current_binding_id WHERE m.deleted_at IS NULL AND d.organization_id=? AND (
-		(o.organization_id=d.organization_id AND o.owner_principal_id=d.principal_id AND o.visibility='private') OR
-		(o.machine_id IS NULL AND d.organization_id='' AND m.creator_principal_id=d.principal_id)
-	) AND d.principal_id=? AND d.provider=? ORDER BY m.name,m.id`, v.organizationID, owner, provider)
+	rows, err := q.QueryContext(ctx, `SELECT m.id,m.name,d.error,d.synced_at,a.secret IS NOT NULL AND d.version=a.version AND d.execution=`+ExecutionKey+` AND d.error='' AND d.synced_at>0 FROM agent_account_deliveries d JOIN agent_accounts a USING(organization_id,principal_id,provider) JOIN machines m ON m.id=d.machine_id JOIN machine_ownership o ON o.machine_id=m.id LEFT JOIN runtime_bindings b ON b.id=m.current_binding_id WHERE m.deleted_at IS NULL AND d.organization_id=? AND o.organization_id=d.organization_id AND o.owner_principal_id=d.principal_id
+	  AND o.visibility='private' AND d.principal_id=? AND d.provider=? ORDER BY m.name,m.id`, v.organizationID, owner, provider)
 	if err != nil {
 		return s, err
 	}

@@ -71,7 +71,11 @@ func agentFixture(t *testing.T) (m12StorageFixture, *agentGuest, string) {
 		t.Fatal(err)
 	}
 	token := issueScopedToken(t, f.Server, f.DB, owner, "agent-auth", auth.Scope{Access: auth.AccessManage})
-	if _, err = f.DB.DB().Exec("UPDATE machines SET creator_principal_id=? WHERE id='m_storage';UPDATE runtime_bindings SET power_state='running' WHERE id='m12-binding'", owner.ID); err != nil {
+	if _, err = f.DB.DB().Exec("UPDATE runtime_bindings SET power_state='running' WHERE id='m12-binding'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.DB.DB().Exec(`INSERT INTO machine_ownership SELECT 'm_storage', organization_id, principal_id, 'private'
+		FROM organization_members WHERE principal_id=?`, owner.ID); err != nil {
 		t.Fatal(err)
 	}
 	return f, g, token
@@ -328,7 +332,7 @@ func TestAgentAccountDeviceFlowHTTP(t *testing.T) {
 	if poll.Load() != 2 || guest.writes != 1 {
 		t.Fatal("device flow redeemed twice")
 	}
-	if _, err := f.DB.DB().Exec("UPDATE machines SET creator_principal_id=NULL WHERE id='m_storage'"); err != nil {
+	if _, err := f.DB.DB().Exec("UPDATE machine_ownership SET visibility='shared' WHERE machine_id='m_storage'"); err != nil {
 		t.Fatal(err)
 	}
 	f.request("GET", "/v1/machines/m_storage/agent-auth", "", "", token, 0, 404, nil)

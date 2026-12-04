@@ -3,7 +3,7 @@ ALTER TABLE agent_account_flows RENAME TO legacy_agent_account_flows;
 ALTER TABLE agent_accounts RENAME TO legacy_agent_accounts;
 
 CREATE TABLE agent_accounts (
-    organization_id TEXT NOT NULL DEFAULT '',
+    organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     principal_id TEXT NOT NULL REFERENCES principals(id),
     provider TEXT NOT NULL,
     secret BLOB,
@@ -17,7 +17,7 @@ CREATE TABLE agent_accounts (
     PRIMARY KEY (organization_id, principal_id, provider)
 );
 CREATE TABLE agent_account_flows (
-    organization_id TEXT NOT NULL DEFAULT '',
+    organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     id TEXT PRIMARY KEY,
     principal_id TEXT NOT NULL REFERENCES principals(id),
     provider TEXT NOT NULL,
@@ -27,7 +27,7 @@ CREATE TABLE agent_account_flows (
     UNIQUE (organization_id, principal_id, provider)
 );
 CREATE TABLE agent_account_deliveries (
-    organization_id TEXT NOT NULL DEFAULT '',
+    organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     principal_id TEXT NOT NULL,
     provider TEXT NOT NULL,
     machine_id TEXT NOT NULL REFERENCES machines(id),
@@ -40,9 +40,6 @@ CREATE TABLE agent_account_deliveries (
     PRIMARY KEY (organization_id, principal_id, provider, machine_id),
     FOREIGN KEY (organization_id, principal_id, provider) REFERENCES agent_accounts(organization_id, principal_id, provider)
 );
-INSERT INTO agent_accounts SELECT '', a.* FROM legacy_agent_accounts a;
-INSERT INTO agent_account_flows SELECT '', f.* FROM legacy_agent_account_flows f;
-INSERT INTO agent_account_deliveries SELECT '', d.* FROM legacy_agent_account_deliveries d;
 DROP TABLE legacy_agent_account_deliveries;
 DROP TABLE legacy_agent_account_flows;
 DROP TABLE legacy_agent_accounts;
@@ -52,13 +49,12 @@ ALTER TABLE host_bound_secret_options RENAME TO legacy_host_bound_secret_options
 ALTER TABLE environment_entries RENAME TO legacy_environment_entries;
 
 CREATE TABLE environment_catalog (
-    organization_id TEXT PRIMARY KEY,
+    organization_id TEXT PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
     revision INTEGER NOT NULL CHECK (revision > 0)
 );
-INSERT INTO environment_catalog SELECT '', revision FROM legacy_environment_catalog;
 
 CREATE TABLE environment_entries (
-    organization_id TEXT NOT NULL DEFAULT '',
+    organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     scope TEXT NOT NULL CHECK (scope IN ('global', 'unattached')),
     name TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('env', 'secret')),
@@ -70,10 +66,9 @@ CREATE TABLE environment_entries (
     CHECK ((kind = 'env' AND value IS NOT NULL AND secret_ref IS NULL)
         OR (kind = 'secret' AND value IS NULL AND secret_ref IS NOT NULL))
 );
-INSERT INTO environment_entries SELECT '', e.* FROM legacy_environment_entries e;
 
 CREATE TABLE host_bound_secret_options (
-    organization_id TEXT NOT NULL DEFAULT '',
+    organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     scope TEXT NOT NULL,
     name TEXT NOT NULL,
     placeholder TEXT NOT NULL UNIQUE,
@@ -82,7 +77,6 @@ CREATE TABLE host_bound_secret_options (
     PRIMARY KEY (organization_id, scope, name),
     FOREIGN KEY (organization_id, scope, name) REFERENCES environment_entries(organization_id, scope, name) ON UPDATE CASCADE ON DELETE CASCADE
 );
-INSERT INTO host_bound_secret_options SELECT '', h.* FROM legacy_host_bound_secret_options h;
 
 CREATE TABLE environment_machine_grants (
     organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -96,3 +90,4 @@ CREATE TABLE environment_machine_grants (
 DROP TABLE legacy_host_bound_secret_options;
 DROP TABLE legacy_environment_entries;
 DROP TABLE legacy_environment_catalog;
+

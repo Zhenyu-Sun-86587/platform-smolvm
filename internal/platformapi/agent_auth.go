@@ -23,10 +23,19 @@ func agentValue(v any) agentAction {
 	return agentAction{apply: func(context.Context, *sql.Tx) (any, error) { return v, nil }}
 }
 
+func (s *Server) agentAccountRoute(pattern string, run handler) {
+	s.route(pattern, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		if p.OrganizationID == "" || p.OrganizationKey {
+			return auth.ErrForbidden
+		}
+		return run(w, r, p)
+	})
+}
+
 func (s *Server) agentAuthRoutes() {
 	const accounts = "/v1/agent-accounts"
 	const machine = "/v1/machines/{machine}/agent-auth"
-	s.route("GET "+accounts, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	s.agentAccountRoute("GET "+accounts, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		if err := p.Authorize(auth.ActionRead, ""); err != nil {
 			return err
 		}
@@ -40,12 +49,12 @@ func (s *Server) agentAuthRoutes() {
 		}
 		return write(w, 200, map[string]any{"items": items})
 	})
-	s.route("GET "+machine, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	s.agentAccountRoute("GET "+machine, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		id := r.PathValue("machine")
 		if err := p.Authorize(auth.ActionRead, id); err != nil {
 			return err
 		}
-		targets, err := s.agentTargetsInOrganization(r.Context(), p.OrganizationID, p.ID, id)
+		targets, err := s.agentTargets(r.Context(), p.OrganizationID, p.ID, id)
 		if err != nil {
 			return err
 		}
@@ -59,7 +68,7 @@ func (s *Server) agentAuthRoutes() {
 		{"POST " + accounts + "/{provider}/start", "start"}, {"POST " + accounts + "/{provider}/complete", "complete"}, {"POST " + accounts + "/{provider}/poll", "poll"},
 		{"PATCH " + accounts + "/{provider}", "patch"}, {"POST " + accounts + "/{provider}/sync", "sync"}, {"DELETE " + accounts + "/{provider}", "delete"}, {"POST " + machine + "/sync", "machine-sync"},
 	} {
-		s.route(route.pattern, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		s.agentAccountRoute(route.pattern, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 			return s.agentMutation(w, r, p, route.action)
 		})
 	}
@@ -133,7 +142,10 @@ func (s *Server) agentMutation(w http.ResponseWriter, r *http.Request, p auth.Pr
 		return err
 	}
 	defer unlock()
-	raw, err := json.Marshal(in)
+	raw, err := json.Marshal(struct {
+		OrganizationID string       `json:"organization_id"`
+		Input          agentRequest `json:"input"`
+	}{p.OrganizationID, in})
 	if err != nil {
 		return err
 	}
@@ -142,9 +154,6 @@ func (s *Server) agentMutation(w http.ResponseWriter, r *http.Request, p auth.Pr
 		return err
 	}
 	env := envelope(r, p, hash)
-	if p.OrganizationID != "" {
-		env.Scope += " " + p.OrganizationID
-	}
 	prior, found, err := s.DB.CheckMutation(ctx, env)
 	if err != nil {
 		return err
@@ -331,7 +340,7 @@ func (s *Server) planAgentAction(ctx context.Context, org, owner, provider, mach
 		if in.Provider != "" && !slices.Contains(agentauth.Providers, in.Provider) {
 			return plan, 0, registry.ErrInvalid
 		}
-		targets, err := s.agentTargetsInOrganization(ctx, org, owner, machine)
+		targets, err := s.agentTargets(ctx, org, owner, machine)
 		if err != nil {
 			return plan, 0, err
 		}

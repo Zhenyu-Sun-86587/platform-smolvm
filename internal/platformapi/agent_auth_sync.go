@@ -19,18 +19,11 @@ type agentTarget struct {
 	SpecAgents                 []string
 }
 
-const agentTargetQuery = `SELECT m.id,m.name,` + agentauth.ExecutionKey + `,coalesce(b.power_state,''),coalesce(b.agent_auth_run,0),coalesce(json_extract(spec.current_json,'$.agents'),'[]') FROM machines m LEFT JOIN machine_ownership o ON o.machine_id=m.id LEFT JOIN machine_specs spec ON spec.machine_id=m.id LEFT JOIN runtime_bindings b ON b.id=m.current_binding_id WHERE m.deleted_at IS NULL AND (
-	(o.organization_id=? AND o.owner_principal_id=? AND o.visibility='private') OR
-	(?='' AND o.machine_id IS NULL AND m.creator_principal_id=?)
-)`
+const agentTargetQuery = `SELECT m.id,m.name,` + agentauth.ExecutionKey + `,coalesce(b.power_state,''),coalesce(b.agent_auth_run,0),coalesce(json_extract(spec.current_json,'$.agents'),'[]') FROM machines m JOIN machine_ownership o ON o.machine_id=m.id LEFT JOIN machine_specs spec ON spec.machine_id=m.id LEFT JOIN runtime_bindings b ON b.id=m.current_binding_id WHERE m.deleted_at IS NULL AND o.organization_id=? AND o.owner_principal_id=? AND o.visibility='private'`
 
-func (s *Server) agentTargets(ctx context.Context, owner, id string) ([]agentTarget, error) {
-	return s.agentTargetsInOrganization(ctx, "", owner, id)
-}
-
-func (s *Server) agentTargetsInOrganization(ctx context.Context, org, owner, id string) ([]agentTarget, error) {
+func (s *Server) agentTargets(ctx context.Context, org, owner, id string) ([]agentTarget, error) {
 	query := agentTargetQuery
-	args := []any{org, owner, org, owner}
+	args := []any{org, owner}
 	if id != "" {
 		query += " AND m.id=?"
 		args = append(args, id)
@@ -120,7 +113,7 @@ func (s *Server) deliverAgentToBinding(ctx context.Context, b registry.Binding, 
 
 // All callers serialize by principal across account rotation, guest writes and disconnect.
 func (s *Server) syncAgent(ctx context.Context, org, owner, provider, id string, automatic bool) ([]agentauth.MachineSync, error) {
-	targets, err := s.agentTargetsInOrganization(ctx, org, owner, id)
+	targets, err := s.agentTargets(ctx, org, owner, id)
 	if err != nil {
 		return nil, err
 	}
@@ -138,13 +131,11 @@ func (s *Server) syncAgent(ctx context.Context, org, owner, provider, id string,
 	if err != nil {
 		return nil, err
 	}
-	member := true
-	if org != "" {
-		err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM organization_members m
-			JOIN principals p ON p.id=m.principal_id AND p.disabled=0 WHERE m.organization_id=? AND m.principal_id=?)`, org, owner).Scan(&member)
-		if err != nil {
-			return nil, err
-		}
+	var member bool
+	err = s.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM organization_members m
+		JOIN principals p ON p.id=m.principal_id AND p.disabled=0 WHERE m.organization_id=? AND m.principal_id=?)`, org, owner).Scan(&member)
+	if err != nil {
+		return nil, err
 	}
 	var c agentauth.Credential
 	var loadErr error
@@ -267,20 +258,21 @@ func (s *Server) useAgentSubscription(ctx context.Context, owner string, b regis
 		provider = agentauth.Claude
 	}
 	ownership, err := s.DB.MachineOwnership(ctx, b.MachineID)
-	if err != nil && !errors.Is(err, registry.ErrNotFound) {
+	if errors.Is(err, registry.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
+	if ownership.Visibility != registry.MachinePrivate || ownership.OwnerPrincipalID != owner {
+		return nil
+	}
 	org := ownership.OrganizationID
-	if org != "" {
-		if ownership.Visibility != registry.MachinePrivate || ownership.OwnerPrincipalID != owner {
+	if _, err := s.DB.CurrentOrganization(ctx, owner, "", org); err != nil {
+		if errors.Is(err, registry.ErrNotFound) {
 			return nil
 		}
-		if _, err := s.DB.CurrentOrganization(ctx, owner, "", org); err != nil {
-			if errors.Is(err, registry.ErrNotFound) {
-				return nil
-			}
-			return err
-		}
+		return err
 	}
 	var auto bool
 	err = s.DB.ReadDB().QueryRowContext(ctx, `SELECT auto_sync FROM agent_accounts
@@ -296,7 +288,7 @@ func (s *Server) useAgentSubscription(ctx context.Context, owner string, b regis
 		return err
 	}
 	defer unlock()
-	targets, err := s.agentTargetsInOrganization(ctx, org, owner, b.MachineID)
+	targets, err := s.agentTargets(ctx, org, owner, b.MachineID)
 	if err != nil {
 		return err
 	}

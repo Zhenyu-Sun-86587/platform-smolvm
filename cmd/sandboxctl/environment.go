@@ -45,7 +45,7 @@ func (c *client) environmentCommands() []*cobra.Command {
 func (c *client) environmentCommand(use, kind, summary string) *cobra.Command {
 	root := &cobra.Command{Use: use, Short: summary}
 	var scope string
-	root.PersistentFlags().StringVar(&scope, "scope", environmentScopeGlobal, "Catalog scope (global or unattached)")
+	root.PersistentFlags().StringVar(&scope, "scope", environmentScopeGlobal, "Catalog scope (shared or unattached)")
 	revision := func(cmd *cobra.Command) (int64, error) {
 		if c.revision > 0 {
 			return c.revision, nil
@@ -71,7 +71,7 @@ func (c *client) environmentCommand(use, kind, summary string) *cobra.Command {
 			if err := json.Unmarshal(entry, &metadata); err != nil {
 				return err
 			}
-			if metadata.Kind == kind && (!cmd.Flags().Changed("scope") || metadata.Scope == scope) {
+			if metadata.Kind == kind && (!cmd.Flags().Changed("scope") || metadata.Scope == scope || scope == "shared" && metadata.Scope == environmentScopeGlobal) {
 				items = append(items, entry)
 			}
 		}

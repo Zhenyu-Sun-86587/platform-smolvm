@@ -45,6 +45,11 @@ func TestM03AccountAndHostBoundManagementPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO machine_ownership
+		SELECT 'machine',organization_id,principal_id,'private'
+		FROM organization_members WHERE principal_id=?`, owner.ID); err != nil {
+		t.Fatal(err)
+	}
 	_, token, err := s.Auth.IssueTokenTx(ctx, tx, owner, "fixture", owner.Scope, nil)
 	if err != nil {
 		t.Fatal(err)

@@ -330,7 +330,10 @@ func (s *Server) getHostBoundTrust(w http.ResponseWriter, r *http.Request, p aut
 }
 
 func (s *Server) installHostBoundCA(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-	if err := p.Authorize(auth.ActionAdmin, ""); err != nil {
+	if err := p.AuthorizeOrganizationAdmin(); err != nil {
+		return err
+	}
+	if err := p.Authorize(auth.ActionRead, r.PathValue("machine")); err != nil {
 		return err
 	}
 	var input struct {
@@ -366,7 +369,10 @@ func (s *Server) installHostBoundCA(w http.ResponseWriter, r *http.Request, p au
 	if len(plan) == 0 {
 		return &lifecycle.Failure{Code: "HOST_BOUND_CONFIGURATION_REQUIRED", Message: "configure a host-bound Secret for this machine first"}
 	}
-	_, err = s.applyMutation(r, p, input, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+	_, err = s.applyAccessMutation(r, p, input, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+		if _, err := auth.OrganizationAdminTx(ctx, tx, p); err != nil {
+			return registry.MutationResult{}, err
+		}
 		var current bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM machines
 			WHERE id=? AND revision=? AND current_binding_id=? AND deleted_at IS NULL)`, id, expected, b.ID).Scan(&current)

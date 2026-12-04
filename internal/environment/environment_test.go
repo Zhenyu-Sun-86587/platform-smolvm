@@ -36,12 +36,16 @@ func TestResolveEnvironmentAfterRotationForkAndScopeMove(t *testing.T) {
 		}
 	}
 	if _, err = db.DB().ExecContext(ctx, `
+		INSERT INTO principals(id,username,created_at) VALUES('owner','owner',0);
+		INSERT INTO organizations(id,name,created_at) VALUES('primary','Primary',0),('secondary','Secondary',0);
 		INSERT INTO templates(id,name,version,image_digest,spec_json,capabilities_json) VALUES('template','fixture',1,'x','{}','{}');
 		INSERT INTO machines(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running)
-		VALUES('source','source','template',1,0,'stopped','{}','{}',0)`); err != nil {
+		VALUES('source','source','template',1,0,'stopped','{}','{}',0);
+		INSERT INTO machine_ownership VALUES('source','primary','owner','shared')`); err != nil {
 		t.Fatal(err)
 	}
 	store := New(db, dir)
+	store.OrganizationID = "primary"
 	change := func(revision int64, in Change, want error) ChangeResult {
 		t.Helper()
 		tx, err := db.DB().BeginTx(ctx, nil)
@@ -67,6 +71,9 @@ func TestResolveEnvironmentAfterRotationForkAndScopeMove(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback()
+		if err := store.AuthorizeBindings(ctx, tx, machine, config); err != nil {
+			t.Fatal(err)
+		}
 		out, err := store.Configure(ctx, tx, machine, revision, config)
 		if !errors.Is(err, want) {
 			t.Fatalf("machine configuration error = %v, want %v", err, want)
@@ -102,7 +109,7 @@ func TestResolveEnvironmentAfterRotationForkAndScopeMove(t *testing.T) {
 		}
 	}
 	childSpec := "INSERT INTO machines(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running) " +
-		"SELECT 'fork','fork',template_id,1,0,'stopped',spec_json,idle_policy_json,keep_running FROM machines WHERE id='source'"
+		"SELECT 'fork','fork',template_id,1,0,'stopped',spec_json,idle_policy_json,keep_running FROM machines WHERE id='source'; INSERT INTO machine_ownership VALUES('fork','primary','owner','private')"
 	if _, err := db.DB().ExecContext(ctx, childSpec); err != nil {
 		t.Fatal(err)
 	}
@@ -121,6 +128,14 @@ func TestResolveEnvironmentAfterRotationForkAndScopeMove(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = old.Process.Kill() })
 	rotated := change(3, Change{Reference: secret, Action: "set", Value: "sealed-replacement", Version: first.Version}, nil)
+	if changed, err := store.Resolve(ctx, "source", nil); err != nil || changed.Values["TOKEN"] != "sealed-replacement" {
+		t.Fatal("authorized machine failed to resolve the latest version", err)
+	}
+	foreign := New(db, dir)
+	foreign.OrganizationID = "secondary"
+	if other, err := foreign.Catalog(ctx); err != nil || len(other.Items) != 0 || other.Revision != 1 {
+		t.Fatal("foreign organization received catalog data", other, err)
+	}
 	if rotated.Version <= first.Version {
 		t.Fatal("rotation did not advance the version")
 	}
@@ -128,8 +143,8 @@ func TestResolveEnvironmentAfterRotationForkAndScopeMove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.Values["TOKEN"] != "sealed-replacement" || after.Values["COLOR"] != "green" || after.Revision.Catalog <= before.Revision.Catalog {
-		t.Fatal("new fork process failed to resolve inherited bindings at the current version")
+	if after.Values["TOKEN"] != "" || after.Values["COLOR"] != "green" || after.Revision.Catalog <= before.Revision.Catalog {
+		t.Fatal("fork gained a machine-bound secret or lost its own literal")
 	}
 	if _, err = oldInput.Write([]byte("now\n")); err != nil {
 		t.Fatal(err)
@@ -161,8 +176,8 @@ func TestResolveEnvironmentAfterRotationForkAndScopeMove(t *testing.T) {
 	}
 	secret.Scope = Global
 	change(5, Change{Reference: secret, Action: "remove"}, nil)
-	if _, err = store.Resolve(ctx, "fork", nil); !errors.Is(err, ErrMissing) {
-		t.Fatal("removed explicit binding did not report missing")
+	if removed, err := store.Resolve(ctx, "source", nil); err != nil || removed.Values["TOKEN"] != "" {
+		t.Fatal("removed binding continued injecting a value", err)
 	}
 	resolved, err := store.Resolve(ctx, "fork", map[string]string{"TOKEN": "per-launch"})
 	if err != nil || resolved.Values["TOKEN"] != "per-launch" {

@@ -63,9 +63,8 @@ type Entry struct {
 }
 
 type Catalog struct {
-	Revision           int64   `json:"revision"`
-	Items              []Entry `json:"items"`
-	organizationScoped bool
+	Revision int64   `json:"revision"`
+	Items    []Entry `json:"items"`
 }
 
 type Reference struct {
@@ -174,7 +173,7 @@ func (config Configuration) Validate() error {
 }
 
 func readCatalog(ctx context.Context, tx *sql.Tx, organizationID, machine, visibility string) (Catalog, error) {
-	result := Catalog{Items: []Entry{}, organizationScoped: organizationID != ""}
+	result := Catalog{Items: []Entry{}}
 	if err := tx.QueryRowContext(ctx, "SELECT coalesce((SELECT revision FROM environment_catalog WHERE organization_id=?),1)", organizationID).Scan(&result.Revision); err != nil {
 		return result, err
 	}
@@ -191,7 +190,7 @@ func readCatalog(ctx context.Context, tx *sql.Tx, organizationID, machine, visib
 	}
 	query += " WHERE e.organization_id=?"
 	args := []any{organizationID}
-	if organizationID != "" && machine != "" {
+	if machine != "" {
 		query += ` AND ((e.scope='global' AND ?='shared') OR EXISTS (
 			SELECT 1 FROM environment_machine_grants g WHERE g.organization_id=e.organization_id
 				AND g.scope=e.scope AND g.name=e.name AND g.machine_id=?
@@ -237,6 +236,9 @@ func (s Store) Catalog(ctx context.Context) (Catalog, error) {
 		return Catalog{}, err
 	}
 	defer tx.Rollback()
+	if s.OrganizationID == "" {
+		return Catalog{}, registry.ErrNotFound
+	}
 	return readCatalog(ctx, tx, s.OrganizationID, "", "")
 }
 
@@ -335,7 +337,12 @@ func (s Store) readMachine(ctx context.Context, machine string) (Catalog, Config
 
 func (s Store) catalogForMachine(ctx context.Context, tx *sql.Tx, machine string) (Catalog, error) {
 	ownership, err := registry.MachineOwnershipTx(ctx, tx, machine)
-	if err != nil && !errors.Is(err, registry.ErrNotFound) {
+	if errors.Is(err, registry.ErrNotFound) && s.OrganizationID == "" {
+		// Runtime records can be inspected before a machine is admitted.
+		// Such a record has no organization environment.
+		return Catalog{Revision: 1, Items: []Entry{}}, nil
+	}
+	if err != nil {
 		return Catalog{}, err
 	}
 	if s.OrganizationID != "" && s.OrganizationID != ownership.OrganizationID {
@@ -347,9 +354,6 @@ func (s Store) catalogForMachine(ctx context.Context, tx *sql.Tx, machine string
 // AuthorizeBindings replaces grants for the exact machine. Spec changes and
 // Fork carry symbolic references without granting access to their values.
 func (s Store) AuthorizeBindings(ctx context.Context, tx *sql.Tx, machine string, config Configuration) error {
-	if s.OrganizationID == "" {
-		return nil
-	}
 	owner, err := registry.MachineOwnershipTx(ctx, tx, machine)
 	if err != nil {
 		return err
