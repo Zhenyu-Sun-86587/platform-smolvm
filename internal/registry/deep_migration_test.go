@@ -88,6 +88,68 @@ func TestPublicDefaultHTTPSMigrationKeepsExistingIngressPrivate(t *testing.T) {
 	}
 }
 
+func TestGuestIngressMigrationPreservesOldGrantsAndCredentials(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "platform.db")
+	old := legacyRegistry(t, path, 1060)
+	old.SetMaxOpenConns(1)
+	secret := "sbg_" + strings.Repeat("x", 43)
+	digest := sha256.Sum256([]byte(secret))
+	_, err := old.Exec(`PRAGMA foreign_keys=ON;
+		INSERT INTO meta(id,schema_version,installation_id,control_epoch) VALUES(1,1060,'install','control');
+		INSERT INTO principals(id,username,password_hash,created_at) VALUES('owner','owner','hash',1),('gp','gp',NULL,1);
+		INSERT INTO installation_owner(singleton,principal_id) VALUES(1,'owner');
+		INSERT INTO templates(id,name,version,image_digest,spec_json,capabilities_json) VALUES('t','base',1,'image','{}','{}');
+		INSERT INTO runtime_bundles(id,manifest_digest,manifest_json,verification_status,security_status,created_at)
+		VALUES('bundle','digest','{}','verified','unverified',1);
+		INSERT INTO runtime_instances(id,lane,runtime_bundle_id,endpoint_key,status,revision,local_instance_id,worker_endpoint_key)
+		VALUES('serve','deep','bundle','worker/local-worker/runtime/serve','registered',1,'serve','fixture');
+		INSERT INTO machines(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running)
+		VALUES('m_old','m_old','t',1,1,'running','{}','{}',0);
+		INSERT INTO runtime_bindings(id,machine_id,generation,runtime_name,status,task_namespace,spec_hash,runtime_instance_id,runtime_bundle_id,
+			runtime_instance_object_id,incarnation_id,execution_epoch,power_state)
+		VALUES('bind','m_old',1,'m_old','current','ns','digest','serve','bundle','object','inc',1,'running');
+		UPDATE machines SET current_binding_id='bind' WHERE id='m_old';
+		INSERT INTO guest_identities(machine_id,principal_id,owner_principal_id) VALUES('m_old','gp','owner');
+		INSERT INTO guest_grants(id,source_machine_id,action,scope,expires_at,revision,maximum_uses,used_count,automatic,managed_access)
+		VALUES ('g','m_old','machine.read','self',9999999999999,2,20,3,1,1);
+		INSERT INTO guest_credentials(id,digest,grant_id,binding_id,runtime_instance_id,runtime_bundle_id,runtime_object_id,incarnation_id,
+			execution_epoch,binding_generation,worker_id,expires_at)
+		VALUES('c',?,'g','bind','serve','bundle','object','inc',1,1,'local-worker',9999999999999);
+		INSERT INTO guest_call_leases (id,grant_id,expires_at) VALUES('lease','g',9999999999999)`, hex.EncodeToString(digest[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	db, err := registry.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	peer := auth.AttestedGuestContext{MachineID: "m_old", BindingID: "bind", RuntimeInstanceID: "serve", RuntimeBundleID: "bundle",
+		RuntimeObjectID: "object", IncarnationID: "inc", ExecutionEpoch: 1, WorkerID: registry.LocalWorkerID, Generation: 1}
+	service := auth.New(db)
+	granted, err := service.AuthenticateGuest(ctx, peer, secret, auth.GuestRead, peer.MachineID)
+	if err != nil || !granted.ManagedAccess || granted.Revision != 2 {
+		t.Fatalf("old Guest credential rejected: %+v %v", granted, err)
+	}
+	var count int
+	if err := db.ReadDB().QueryRowContext(ctx, "SELECT count(*) FROM pragma_foreign_key_check").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("foreign key check: %d %v", count, err)
+	}
+	if err := db.ReadDB().QueryRowContext(ctx, "SELECT used_count FROM guest_grants JOIN guest_call_leases ON guest_grants.id=guest_call_leases.grant_id WHERE guest_grants.id='g'").Scan(&count); err != nil || count != 3 {
+		t.Fatalf("old use count/lease: %d %v", count, err)
+	}
+	if err := service.RevokeGuestGrant(ctx, auth.Principal{ID: "owner", Scope: auth.Scope{Access: auth.AccessManage}}, "g", 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.AuthenticateGuest(ctx, peer, secret, auth.GuestRead, peer.MachineID); !errors.Is(err, auth.ErrUnauthenticated) {
+		t.Fatalf("revoked old credential accepted: %v", err)
+	}
+}
+
 func testDeepMigrationPreservesPauseEvidence(t *testing.T, version int) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "platform.db")
