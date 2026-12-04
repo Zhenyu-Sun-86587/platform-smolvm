@@ -41,7 +41,9 @@ private final class SnapshotMenuTest: NSObject {
         try await until("signed-in inventory") { self.store.signedIn && self.store.inventoryAvailable }
         button.performClick(nil)
         try await until("visible menu popover") { self.popover.isShown && controller.view.window != nil }
-        try await until("New machine button") { self.press("New machine", in: controller.view) }
+        try await until("New machine button") {
+            self.press("New machine", in: controller.view) || self.clickRenderedText("+", in: controller.view)
+        }
         try await until("template loading finished") { self.store.page == .create && self.store.busy == nil }
         try await until("Snapshot source segment") { self.selectSource(in: controller.view) }
         try await until("two fixed snapshots") { self.store.snapshots.count == 2 && self.store.busy == nil }
@@ -85,7 +87,10 @@ private final class SnapshotMenuTest: NSObject {
         let deadline = ContinuousClock.now + .seconds(10)
         repeat {
             if let failure = store.inlineError { throw problem("\(phase): \(failure.message)") }
-            if condition() { return }
+            if condition() {
+                print("Menu phase reached: \(phase)")
+                return
+            }
             try await Task.sleep(for: .milliseconds(50))
         } while ContinuousClock.now < deadline
         let roots = NSApp.windows.compactMap(\.contentView)
