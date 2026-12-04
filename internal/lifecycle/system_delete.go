@@ -180,6 +180,9 @@ func (j *Job) finishDelete(ctx context.Context, receipt *rt.OperationReceipt) er
 		if err != nil {
 			return err
 		}
+		if err := j.releaseMachineCheckpoints(ctx); err != nil {
+			return err
+		}
 	}
 	finish.Apply = func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, "UPDATE dependencies SET status='released' WHERE child_binding_id=? AND kind='live_branch_resource'", j.Binding.ID); err != nil {

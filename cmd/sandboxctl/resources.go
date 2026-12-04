@@ -185,7 +185,7 @@ func (c *client) machines() *cobra.Command {
 		return c.showMachine(cmd, args[0], "/network")
 	}))
 
-	group.AddCommand(c.createMachine(), c.ssh(), c.exec(), c.deleteMachine())
+	group.AddCommand(c.createMachine(), c.ssh(), c.exec(), c.deleteMachine(), c.machineCheckpoints())
 
 	for _, act := range []string{"start", "stop", "pause", "resume", "wake"} {
 		act := act
@@ -288,7 +288,7 @@ func (c *client) machines() *cobra.Command {
 	group.AddCommand(batch)
 	for _, cmd := range group.Commands() {
 		switch cmd.Name() {
-		case "new", "list", "get", "connect", "exec", "start", "stop", "reboot", "standby", "wake", "hibernate", "fork", "delete":
+		case "new", "list", "get", "connect", "exec", "start", "stop", "reboot", "standby", "wake", "hibernate", "fork", "checkpoint", "delete":
 		default:
 			cmd.Hidden = true
 		}

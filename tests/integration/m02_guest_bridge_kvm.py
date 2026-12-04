@@ -15,7 +15,7 @@ import tempfile
 
 from authorized_services_kvm import tls_setup
 from boxd_plan_cli_live import Fixture as LiveCLI
-from boxd_plan_cli_live import local_bridge, machine_reboot
+from boxd_plan_cli_live import local_bridge, machine_checkpoints, machine_reboot
 from guest_automatic_identity_kvm import guest_request
 from guest_self_delete_kvm import create_machine, device_login
 from managed_system_vsock import Platform, request, wait_for
@@ -280,9 +280,10 @@ ssh -F /dev/null -p 2222 -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent
 
 def exercise_live_cli(platform, ca):
     reboot = platform.args.scenario == "cli-reboot"
+    checkpoint = platform.args.scenario == "cli-checkpoint"
     with ExitStack() as resources:
         token = platform.change("tokens", "m02-cli-live-manage", {
-            "label": "M02 temporary CLI manage", "scope": {"access": "manage"}, "expires_at": due(1800 if reboot else 900),
+            "label": "M02 temporary CLI manage", "scope": {"access": "manage"}, "expires_at": due(1800 if reboot or checkpoint else 900),
         }, status=200)
         resources.callback(platform.app, "tokens/" + token["token_id"], "DELETE", {}, {
             "If-Control-Epoch": platform.epoch, "Idempotency-Key": "m02-live-revoke",
@@ -303,6 +304,8 @@ def exercise_live_cli(platform, ca):
                 machine.callback(fixture.cleanup)
                 if reboot:
                     machine_reboot(fixture)
+                elif checkpoint:
+                    machine_checkpoints(fixture)
                 else:
                     owner = fixture.api.browser_session(platform.cookie, platform.csrf)
                     local_bridge(fixture, owner)
@@ -313,8 +316,8 @@ def main():
     for name in ("bundle", "platformd", "system-image", "sandboxctl"):
         parser.add_argument("--" + name, type=lambda path: Path(path).resolve(strict=True), required=True)
     parser.add_argument("--probe", type=lambda path: Path(path).resolve(strict=True), help="Guest relay probe for the full scenario")
-    parser.add_argument("--scenario", choices=("full", "cli-live", "cli-reboot"), default="full",
-                        help="Run the two-device, Guest CLI, or three-client reboot scenario")
+    parser.add_argument("--scenario", choices=("full", "cli-live", "cli-reboot", "cli-checkpoint"), default="full",
+                        help="Run the two-device, Guest CLI, three-client reboot, or checkpoint scenario")
     parser.add_argument("--node", type=lambda path: Path(path).resolve(strict=True), help="Offline Node binary for cli-reboot")
     parser.add_argument("--python-deps", type=lambda path: Path(path).resolve(strict=True), help="Offline Python dependency directory for cli-reboot")
     parser.add_argument("--work-dir", type=Path, default=Path("/dev/shm"))

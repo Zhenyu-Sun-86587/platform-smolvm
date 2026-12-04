@@ -9,39 +9,9 @@ import (
 
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
-	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/runtime/workerclient"
 	"sandbox-platform/internal/snapshots"
 )
-
-func (s *Server) vmSnapshotWorker(ctx context.Context, snapshot snapshots.Snapshot) (workerclient.BindingControl, error) {
-	vm := snapshot.VM
-	if vm == nil || vm.RuntimeCaptureID == "" || snapshot.Hash == "" {
-		return nil, rt.ErrUnsupported
-	}
-	route, err := s.DB.GetRuntimeRoute(ctx, vm.RuntimeInstanceID)
-	if err != nil {
-		return nil, err
-	}
-	if route.BundleID != vm.RuntimeBundleID {
-		return nil, rt.ErrUnsupported
-	}
-	var reader string
-	if err = s.DB.ReadDB().QueryRowContext(ctx, `SELECT coalesce(json_extract(manifest_json,'$.contracts.state_reader_id'),'') FROM runtime_bundles WHERE id=?`, route.BundleID).Scan(&reader); err != nil {
-		return nil, err
-	}
-	if reader != vm.StateReaderID || reader == "" {
-		return nil, rt.ErrUnsupported
-	}
-	a, err := s.ForBinding(registry.Binding{WorkerID: route.WorkerID, RuntimeInstanceID: route.InstanceID, RuntimeBundleID: route.BundleID})
-	if err != nil {
-		return nil, err
-	}
-	if worker := workerclient.ForAdapter(a, route.BundleID); worker != nil {
-		return worker, nil
-	}
-	return nil, rt.ErrUnsupported
-}
 
 func (s *Server) deleteVMSnapshot(ctx context.Context, j *lifecycle.Job) error {
 	var request struct {
@@ -56,7 +26,7 @@ func (s *Server) deleteVMSnapshot(ctx context.Context, j *lifecycle.Job) error {
 	if err != nil {
 		return err
 	}
-	worker, err := s.vmSnapshotWorker(ctx, snapshot)
+	worker, err := s.StatePointStorageWorker(ctx, snapshot)
 	if err != nil {
 		return err
 	}

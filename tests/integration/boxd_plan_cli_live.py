@@ -681,9 +681,55 @@ try {
     print(f"Machine reboot ({client}): one operation, new Guest execution and persistent file verified.", flush=True)
 
 
+def machine_checkpoints(fixture):
+    machine = fixture.new("checkpoints")
+    fixture.ready(machine)
+    disk = "/home/dev/checkpoint-disk-marker"
+    memory = "/dev/shm/checkpoint-memory-marker"
+
+    def write(value):
+        fixture.exec(machine, "/bin/sh", "-ec", 'printf "%s" "$1" > "$2"; printf "%s" "$1" > "$3"; sync',
+                     "write", value, disk, memory)
+
+    def save(label, expected=0):
+        result = fixture.cli("--json", "machines", "checkpoint", "save", machine, "--label", label, expected=expected)
+        if expected:
+            error_code(result, "CHECKPOINT_LIMIT", status=409)
+            return None
+        saved = json.loads(result.stdout)
+        require(saved["state"] == "succeeded", f"checkpoint {label} did not complete")
+        return saved["result"]["checkpoint_id"]
+
+    payload = secrets.token_hex(24)
+    original = fixture.api.get(f"machines/{machine}")
+    write(payload)
+    points = [save(f"fixture-{i}") for i in range(10)]
+    save("refused-eleventh", expected=1)
+    entries = json.loads(fixture.cli("--json", "machines", "checkpoint", "list", machine).stdout)["items"]
+    require({entry["snapshot_id"] for entry in entries} == set(points), "original machine checkpoint list differs")
+    fixture.cli("--json", "machines", "checkpoint", "delete", machine, points[1])
+    save("replacement")
+
+    refused = fixture.cli("--json", "new", fixture.machine_name("refused-checkpoint"), "--from-snapshot", points[0], expected=1)
+    error_code(refused, "CHECKPOINT_REQUIRES_SOURCE", status=409)
+    other = fixture.new("unrelated-checkpoint")
+    refused = fixture.cli("--json", "machines", "checkpoint", "rollback", other, points[0], expected=1)
+    error_code(refused, "NOT_FOUND", status=404)
+
+    write("after-checkpoint")
+    rolled = json.loads(fixture.cli("--json", "machines", "checkpoint", "rollback", machine, points[0]).stdout)
+    require(rolled["state"] == "succeeded" and rolled["machine_id"] == machine, "rollback changed the machine ID")
+    fixture.ready(machine)
+    current = fixture.api.get(f"machines/{machine}")
+    require(current["name"] == original["name"] and current.get("web_url") == original.get("web_url"), "rollback changed the machine address")
+    for path in (disk, memory):
+        require(fixture.exec(machine, "/bin/cat", path).stdout == payload.encode(), f"checkpoint did not restore {path}")
+    print("Machine checkpoints: quota, delete and replace, original-only rollback, disk and memory bytes verified.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=("guest", "desktop", "bridge", "reboot"), required=True)
+    parser.add_argument("--case", choices=("guest", "desktop", "bridge", "reboot", "checkpoint"), required=True)
     parser.add_argument("--url", required=True, help="Explicit origin of an isolated Platform installation")
     parser.add_argument("--sandboxctl", type=lambda value: Path(value).resolve(strict=True), required=True)
     parser.add_argument("--template", required=True, help="Registered System template for the chosen case")
@@ -719,7 +765,9 @@ def main():
         fixture = Fixture(args, Path(directory))
         print(f"Fixture {fixture.prefix} ({args.case})", flush=True)
         stack.callback(fixture.cleanup)
-        {"guest": guest_copy, "desktop": desktop, "bridge": local_bridge, "reboot": machine_reboot}[args.case](fixture)
+        cases = {"guest": guest_copy, "desktop": desktop, "bridge": local_bridge,
+                 "reboot": machine_reboot, "checkpoint": machine_checkpoints}
+        cases[args.case](fixture)
 
 
 if __name__ == "__main__":

@@ -232,7 +232,7 @@ func (s *Server) copySnapshotClosure(ctx context.Context, item snapshots.Snapsho
 	if item.BundleDigest != item.VM.RuntimeBundleID || item.ReaderID != item.VM.StateReaderID {
 		return storage.Commit{}, storage.ErrIncompatible
 	}
-	if _, err := s.vmSnapshotWorker(ctx, item); err != nil {
+	if _, err := s.StatePointStorageWorker(ctx, item); err != nil {
 		return storage.Commit{}, err
 	}
 	// Native captures remain pinned on their original Worker. This publishes
@@ -246,7 +246,7 @@ func (s *Server) copySnapshotClosure(ctx context.Context, item snapshots.Snapsho
 }
 
 func (s *Server) nativeSnapshotBackup(ctx context.Context, item snapshots.Snapshot) (workerclient.BackupControl, error) {
-	worker, err := s.vmSnapshotWorker(ctx, item)
+	worker, err := s.StatePointStorageWorker(ctx, item)
 	if err != nil {
 		return nil, err
 	}

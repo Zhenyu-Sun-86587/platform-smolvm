@@ -1560,6 +1560,88 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/SnapshotPage'}
         default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/checkpoints:
+    get:
+      operationId: get_machine_checkpoints
+      summary: List checkpoints on the original machine
+      parameters:
+      - {$ref: '#/components/parameters/ScopedMachineID'}
+      - {$ref: '#/components/parameters/Cursor'}
+      - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Checkpoints owned by the machine
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SnapshotPage'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: post_machine_checkpoint
+      summary: Save a checkpoint for in-place rollback
+      description: A machine can hold ten checkpoints. Delete a checkpoint before creating another at the limit.
+      parameters: &machine_checkpoint_write
+      - {$ref: '#/components/parameters/ScopedMachineID'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_generation]
+              properties:
+                expected_generation: {type: integer, minimum: 1}
+                label: {type: string}
+              additionalProperties: false
+      responses:
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/checkpoints/{snap}:
+    parameters: &machine_checkpoint_id
+    - {name: snap, in: path, required: true, schema: {type: string, minLength: 1}}
+    get:
+      operationId: get_machine_checkpoint
+      summary: Read a checkpoint on its original machine
+      parameters:
+      - {$ref: '#/components/parameters/ScopedMachineID'}
+      responses:
+        '200':
+          description: Checkpoint record
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Snapshot'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: delete_machine_checkpoint
+      summary: Release a checkpoint from the original machine
+      description: Use the checkpoint revision for If-Match.
+      parameters: *machine_checkpoint_write
+      responses:
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/checkpoints/{snap}/rollback:
+    parameters: *machine_checkpoint_id
+    post:
+      operationId: post_machine_checkpoint_rollback
+      summary: Rewind the original machine to a checkpoint
+      parameters: *machine_checkpoint_write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_generation]
+              properties:
+                expected_generation: {type: integer, minimum: 1}
+                volume_restore_policy: {$ref: '#/components/schemas/VolumeRestorePolicy'}
+              additionalProperties: false
+      responses:
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
+        default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/snapshots:
     get:
       operationId: get_machines_machine_snapshots
@@ -8254,6 +8336,7 @@ components:
       type: object
       properties:
         snapshot_id: {type: string, minLength: 1}
+        checkpoint: {const: true, description: Original machine checkpoint limited to in-place rollback.}
         revision: {type: integer, minimum: 1}
         source_machine_id: {type: string, minLength: 1}
         capture_mode: {type: string, enum: [managed_tasks, vm]}

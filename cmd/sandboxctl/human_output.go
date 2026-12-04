@@ -199,6 +199,8 @@ func (c *client) showList(cmd *cobra.Command, resource, path string) error {
 			return showTable[machineDetails](cmd, c, path, "NAME\tSTATE\tSIZE\tMEMORY\tID", "No machines yet. Create one with: sandboxctl new")
 		case "snapshots":
 			return showTable[snapshotDetails](cmd, c, path, "NAME\tMACHINE\tSTATE\tCREATED\tID", "No snapshots yet.")
+		case "checkpoints":
+			return showTable[snapshotDetails](cmd, c, path, "NAME\tMACHINE\tSTATE\tCREATED\tID", "No checkpoints yet.")
 		case "volumes":
 			return showTable[diskDetails](cmd, c, path, "NAME\tSIZE\tATTACHED TO\tSTATE\tID", "No disks yet.")
 		case "operations":

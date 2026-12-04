@@ -63,6 +63,9 @@ func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v 
 	if err := p.Authorize(auth.ActionManage, item.MachineID); err != nil {
 		return resolved, err
 	}
+	if item.Checkpoint {
+		return resolved, &lifecycle.Failure{Code: "CHECKPOINT_REQUIRES_SOURCE", Message: "A checkpoint can only rewind the machine that created it."}
+	}
 	localErr := item.RequireLocal()
 	if localErr != nil && !errors.Is(localErr, snapshots.ErrSnapshotRemote) {
 		return resolved, localErr
