@@ -155,6 +155,12 @@ def private_policy(platform, case):
         stop(machine_path, key)
         delete(machine_path, key)
 
+    def current_exec(mid):
+        ready = platform.app(f"machines/{mid}/wait?until=exec", timeout=120)["binding"]
+        _, execution = platform.context(mid)
+        assert execution["execution_epoch"] == ready["execution_epoch"], (ready, execution)
+        return execution
+
     accepted = platform.change("machines", "create-network-source", dict(name="network test source", template_id="t_system",
                                runtime_instance_id=platform.serve_id, boot_mode="system", isolated=isolated, start=True,
                                resources=dict(cpu_count=1, memory_mib=512),
@@ -162,7 +168,7 @@ def private_policy(platform, case):
     platform.complete(accepted)
     source = accepted["machine_id"]
     path = f"machines/{source}"
-    _, ref = platform.context(source)
+    ref = current_exec(source)
     write_service(platform, ref)
     if isolated:
         assert_policy(source, [])
@@ -226,7 +232,7 @@ def private_policy(platform, case):
                              {"child_name": "isolated fork", "isolated": False, "require_independent": True}, fork_view))
     child, = fork["children"]
     assert_policy(child["machine_id"], ["team"])
-    reject_source_token(platform.context(child["machine_id"])[1])
+    reject_source_token(current_exec(child["machine_id"]))
     remove(f"machines/{child['machine_id']}", "fork")
 
     captured = platform.complete(platform.change(path + "/snapshots", "capture-isolated",
@@ -269,7 +275,9 @@ def private_policy(platform, case):
             assert stdout == (variant + ("\nreached\n" if networks else "\n")).encode(), stdout
             assert_policy(target, networks)
             assert platform.app(target_path)["labels"] == {"source": "original", "copy": variant}
-            reject_source_token(platform.context(target)[1])
+            _, target_ref = platform.context(target)
+            assert target_ref["execution_epoch"] == ready["binding"]["execution_epoch"], (ready, target_ref)
+            reject_source_token(target_ref)
             remove(target_path, "restore-" + variant)
         remove(other_path, "restore-peer")
         assert_policy(source, ["team"])
