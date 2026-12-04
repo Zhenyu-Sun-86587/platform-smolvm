@@ -20,7 +20,7 @@ const (
 	All         = "all-in-one"
 	Control     = "control-plane"
 	Worker      = "worker-node"
-	DefaultTag  = "v2026.12.04-boxd-tui-r17"
+	DefaultTag  = "v2026.12.05-boxd-tui-r18"
 	DefaultRepo = "Zhenyu-Sun-86587/platform-smolvm"
 )
 
