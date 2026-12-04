@@ -195,11 +195,23 @@ func (s Store) Observe(ctx context.Context, r Record, summaries []Summary) error
 	return tx.Commit()
 }
 
-func (s Store) Summaries(ctx context.Context, machine, principal string) ([]Summary, error) {
+type SummaryFilter struct {
+	MachineID   string
+	PrincipalID string
+	SessionID   string
+	Since       time.Time
+}
+
+func (s Store) Summaries(ctx context.Context, filter SummaryFilter) ([]Summary, error) {
 	rows, err := s.DB.ReadDB().QueryContext(ctx, `SELECT document FROM agent_run_summaries
-		WHERE finished_at>=? AND (?='' OR machine_id=?) AND (?='' OR EXISTS (SELECT 1 FROM agent_sessions s
-        WHERE s.id=json_extract(agent_run_summaries.document,'$.session_id') AND s.principal_id=?)) ORDER BY finished_at DESC,id`,
-		time.Now().Add(-SummaryRetention).UnixMilli(), machine, machine, principal, principal)
+		WHERE finished_at>=? AND (?='' OR machine_id=?)
+		AND (?='' OR json_extract(document,'$.session_id')=?)
+		AND (? OR finished_at - COALESCE(json_extract(document,'$.duration_ms'), 0)>=?)
+		AND (?='' OR EXISTS (SELECT 1 FROM agent_sessions s
+			WHERE s.id=json_extract(agent_run_summaries.document,'$.session_id') AND s.principal_id=?))
+		ORDER BY finished_at DESC,id`,
+		time.Now().Add(-SummaryRetention).UnixMilli(), filter.MachineID, filter.MachineID,
+		filter.SessionID, filter.SessionID, filter.Since.IsZero(), filter.Since.UnixMilli(), filter.PrincipalID, filter.PrincipalID)
 	if err != nil {
 		return nil, err
 	}

@@ -115,6 +115,12 @@ export interface AgentRunSummary {
   has_error?: boolean
 }
 
+export interface AgentRunFilters {
+  machineId?: string
+  sessionId?: string
+  since?: string | Date
+}
+
 export interface HarnessDescriptor {
   harness: string
   installed_version?: string
@@ -309,12 +315,18 @@ export class AgentSessionsResource {
     return this.client.mutate<AgentSession>(path(sessionId) + "/close", { when_done: whenDone }, options)
   }
 
-  runs(machineId?: string, signal?: AbortSignal) {
-    return this.client.pages<AgentRunSummary>(machineId ? query("agent-runs", { machine_id: machineId }) : "agent-runs", 100, signal)
+  runs(machineIdOrFilters?: string | AgentRunFilters, signal?: AbortSignal) {
+    const { machineId, sessionId, since } = typeof machineIdOrFilters === "string"
+      ? { machineId: machineIdOrFilters } : machineIdOrFilters ?? {}
+    const filters: Record<string, string> = {}
+    if (machineId) filters.machine_id = machineId
+    if (sessionId) filters.session_id = sessionId
+    if (since) filters.since = since instanceof Date ? since.toISOString() : since
+    return this.client.pages<AgentRunSummary>(Object.keys(filters).length ? query("agent-runs", filters) : "agent-runs", 100, signal)
   }
 
-  history(machineId?: string, signal?: AbortSignal) {
-    return this.runs(machineId, signal)
+  history(machineIdOrFilters?: string | AgentRunFilters, signal?: AbortSignal) {
+    return this.runs(machineIdOrFilters, signal)
   }
 
   wait(sessionId: string, requestId: string, options?: WaitOptions<AgentTurn | undefined>): Promise<AgentTurn> {

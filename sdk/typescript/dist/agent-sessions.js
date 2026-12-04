@@ -152,11 +152,20 @@ export class AgentSessionsResource {
     close(sessionId, whenDone = false, options) {
         return this.client.mutate(path(sessionId) + "/close", { when_done: whenDone }, options);
     }
-    runs(machineId, signal) {
-        return this.client.pages(machineId ? query("agent-runs", { machine_id: machineId }) : "agent-runs", 100, signal);
+    runs(machineIdOrFilters, signal) {
+        const { machineId, sessionId, since } = typeof machineIdOrFilters === "string"
+            ? { machineId: machineIdOrFilters } : machineIdOrFilters ?? {};
+        const filters = {};
+        if (machineId)
+            filters.machine_id = machineId;
+        if (sessionId)
+            filters.session_id = sessionId;
+        if (since)
+            filters.since = since instanceof Date ? since.toISOString() : since;
+        return this.client.pages(Object.keys(filters).length ? query("agent-runs", filters) : "agent-runs", 100, signal);
     }
-    history(machineId, signal) {
-        return this.runs(machineId, signal);
+    history(machineIdOrFilters, signal) {
+        return this.runs(machineIdOrFilters, signal);
     }
     wait(sessionId, requestId, options) {
         let failures = 0;

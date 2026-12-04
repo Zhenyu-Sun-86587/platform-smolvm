@@ -44,6 +44,8 @@ test("starts an available session and recovers accepted writes without resubmitt
       }
       case "GET /v1/agent-runs":
         assert.equal(url.searchParams.get("machine_id"), "child")
+        assert.equal(url.searchParams.get("session_id"), "session")
+        assert.equal(url.searchParams.get("since"), "2026-12-04T00:00:00.000Z")
         return Response.json({ items: [{ session_id: "session", turn_id: "turn" }] })
       default: assert.fail(`Unexpected ${path}`)
     }
@@ -73,7 +75,7 @@ test("starts an available session and recovers accepted writes without resubmitt
   const watch = await Array.fromAsync(agent.watch("session", { afterSeq: 9 }))
   assert.deepEqual(watch.map(event => event.seq), [10])
   assert.deepEqual(events, [9])
-  const history = await Array.fromAsync(agent.history("child"))
+  const history = await Array.fromAsync(agent.history({ machineId: "child", sessionId: "session", since: new Date("2026-12-04T00:00:00Z") }))
   assert.deepEqual(history.map(item => item.turn_id), ["turn"])
 })
 

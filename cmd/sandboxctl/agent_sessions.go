@@ -186,19 +186,31 @@ func (c *client) agentSessions() *cobra.Command {
 		}
 		return c.agentChange(cmd, args[0], "respond", map[string]any{"provider_request_id": args[1], "response": response})
 	}))
-	var machineRef string
+	var machineRef, sessionFilter, since string
 	runs := sub("runs", "List compact completed turns", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
-		path := "agent-runs"
+		query := url.Values{}
 		if machineRef != "" {
 			machine, err := c.machineID(cmd.Context(), machineRef)
 			if err != nil {
 				return err
 			}
-			path += "?machine_id=" + url.QueryEscape(machine)
+			query.Set("machine_id", machine)
+		}
+		if sessionFilter != "" {
+			query.Set("session_id", sessionFilter)
+		}
+		if since != "" {
+			query.Set("since", since)
+		}
+		path := "agent-runs"
+		if len(query) != 0 {
+			path += "?" + query.Encode()
 		}
 		return c.show(cmd, path)
 	})
 	runs.Flags().StringVar(&machineRef, "machine", "", "Filter by machine")
+	runs.Flags().StringVar(&sessionFilter, "session", "", "Filter by Agent session ID")
+	runs.Flags().StringVar(&since, "since", "", "Include turns started at or after this RFC3339 time")
 	group.AddCommand(runs)
 	var runStart agentCLIStart
 	var runInput agentCLIMessage

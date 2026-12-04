@@ -477,18 +477,26 @@ func (s *Server) readAgentSummaries(ctx context.Context, row agentsindex.Record,
 }
 
 func (s *Server) agentRuns(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-	machine := r.URL.Query().Get("machine_id")
+	query := r.URL.Query()
+	machine := query.Get("machine_id")
 	if machine == "" {
 		machine = p.Scope.MachineID
 	}
 	if err := p.Authorize(auth.ActionRead, machine); err != nil {
 		return err
 	}
-	principal := ""
-	if agentDelegationFrom(r.Context()) != nil {
-		principal = p.ID
+	filter := agentsindex.SummaryFilter{MachineID: machine, SessionID: query.Get("session_id")}
+	if query.Has("since") {
+		since, err := time.Parse(time.RFC3339, query.Get("since"))
+		if err != nil || since.IsZero() {
+			return registry.ErrInvalid
+		}
+		filter.Since = since
 	}
-	out, err := s.agentIndex().Summaries(r.Context(), machine, principal)
+	if agentDelegationFrom(r.Context()) != nil {
+		filter.PrincipalID = p.ID
+	}
+	out, err := s.agentIndex().Summaries(r.Context(), filter)
 	if err != nil {
 		return err
 	}

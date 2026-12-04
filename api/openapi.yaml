@@ -4680,6 +4680,8 @@ paths:
       - {$ref: '#/components/parameters/Limit'}
       - {$ref: '#/components/parameters/Cursor'}
       - {name: machine_id, in: query, schema: {type: string}}
+      - {name: session_id, in: query, schema: {type: string}}
+      - {name: since, in: query, description: Include runs started at or after this timestamp, schema: {type: string, format: date-time}}
       responses:
         '200':
           description: Completed runs remain available after machine deletion

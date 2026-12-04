@@ -36,3 +36,17 @@ func TestBoxdAgentInterruptArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestBoxdAgentHistoryFilters(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if r.URL.Path != "/v1/agent-runs" || query.Get("session_id") != "session" || query.Get("since") != "2026-12-04T12:00:00+08:00" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+		}
+		fmt.Fprint(w, `{"items":[],"next_cursor":""}`)
+	})
+	_, stderr, code := runCLI(t, handler, []string{"--json", "agent", "runs", "--session", "session", "--since", "2026-12-04T12:00:00+08:00"}, nil)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+}

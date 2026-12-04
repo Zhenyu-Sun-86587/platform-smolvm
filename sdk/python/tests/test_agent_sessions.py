@@ -70,7 +70,7 @@ class AgentSessionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.closes, [True])
         self.assertEqual([event["seq"] for event in await collect(agents.watch("session", after_seq=9))], [10])
         self.assertEqual(self.cursors, [9])
-        self.assertEqual([item["turn_id"] for item in await collect(agents.history("child"))], ["turn"])
+        self.assertEqual([item["turn_id"] for item in await collect(agents.history("child", session_id="session", since="2026-12-04T00:00:00Z"))], ["turn"])
 
     def handle(self, request):
         method, path = request.method, request.url.path.removeprefix("/v1/")
@@ -117,5 +117,7 @@ class AgentSessionsTest(unittest.IsolatedAsyncioTestCase):
                                              "next_after_seq": seq + 1, "complete": True})
         if method == "GET" and path == "agent-runs":
             self.assertEqual(request.url.params["machine_id"], "child")
+            self.assertEqual(request.url.params["session_id"], "session")
+            self.assertEqual(request.url.params["since"], "2026-12-04T00:00:00Z")
             return httpx.Response(200, json={"items": [{"session_id": "session", "turn_id": "turn"}]})
         self.fail(f"Unexpected {method} {path}")

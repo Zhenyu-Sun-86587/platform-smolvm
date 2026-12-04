@@ -107,6 +107,11 @@ export interface AgentRunSummary {
     usage?: Record<string, number>;
     has_error?: boolean;
 }
+export interface AgentRunFilters {
+    machineId?: string;
+    sessionId?: string;
+    since?: string | Date;
+}
 export interface HarnessDescriptor {
     harness: string;
     installed_version?: string;
@@ -179,8 +184,8 @@ export declare class AgentSessionsResource {
     interrupt(sessionId: string, target?: AgentInterrupt, options?: WriteOptions): Promise<AgentSession>;
     respond(sessionId: string, providerRequestId: string, response: Record<string, unknown>, options?: WriteOptions): Promise<AgentSession>;
     close(sessionId: string, whenDone?: boolean, options?: WriteOptions): Promise<AgentSession>;
-    runs(machineId?: string, signal?: AbortSignal): AsyncGenerator<AgentRunSummary, any, any>;
-    history(machineId?: string, signal?: AbortSignal): AsyncGenerator<AgentRunSummary, any, any>;
+    runs(machineIdOrFilters?: string | AgentRunFilters, signal?: AbortSignal): AsyncGenerator<AgentRunSummary, any, any>;
+    history(machineIdOrFilters?: string | AgentRunFilters, signal?: AbortSignal): AsyncGenerator<AgentRunSummary, any, any>;
     wait(sessionId: string, requestId: string, options?: WaitOptions<AgentTurn | undefined>): Promise<AgentTurn>;
     run(machineId: string, input: AgentSend, options?: AgentRunOptions): Promise<AgentRunResult>;
 }

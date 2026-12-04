@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from time import monotonic, sleep
 from typing import Literal, TypedDict
 from urllib.parse import quote
@@ -297,12 +298,16 @@ class AgentSessionsResource:
     def close(self, session_id, *, when_done=False, **options) -> AgentSession:
         return self._client.mutate(_path(session_id) + "/close", {"when_done": when_done}, **options)
 
-    def runs(self, machine_id=None, *, limit=100):
-        filters = {} if machine_id is None else {"machine_id": machine_id}
+    def runs(self, machine_id=None, *, session_id=None, since: datetime | str | None = None, limit=100):
+        """Read retained runs, optionally starting at or after an RFC3339 timestamp."""
+        if isinstance(since, datetime):
+            since = since.isoformat()
+        filters = {key: value for key, value in (("machine_id", machine_id), ("session_id", session_id), ("since", since))
+                   if value is not None}
         return self._client.pages("agent-runs", limit=limit, **filters)
 
-    def history(self, machine_id=None, *, limit=100):
-        return self.runs(machine_id, limit=limit)
+    def history(self, machine_id=None, *, session_id=None, since: datetime | str | None = None, limit=100):
+        return self.runs(machine_id, session_id=session_id, since=since, limit=limit)
 
     def wait(self, session_id, request_id, *, timeout=180, cancel_event=None) -> AgentTurn:
         deadline = monotonic() + timeout
@@ -479,12 +484,16 @@ class AsyncAgentSessionsResource:
     async def close(self, session_id, *, when_done=False, **options) -> AgentSession:
         return await self._client.mutate(_path(session_id) + "/close", {"when_done": when_done}, **options)
 
-    def runs(self, machine_id=None, *, limit=100):
-        filters = {} if machine_id is None else {"machine_id": machine_id}
+    def runs(self, machine_id=None, *, session_id=None, since: datetime | str | None = None, limit=100):
+        """Read retained runs, optionally starting at or after an RFC3339 timestamp."""
+        if isinstance(since, datetime):
+            since = since.isoformat()
+        filters = {key: value for key, value in (("machine_id", machine_id), ("session_id", session_id), ("since", since))
+                   if value is not None}
         return self._client.pages("agent-runs", limit=limit, **filters)
 
-    def history(self, machine_id=None, *, limit=100):
-        return self.runs(machine_id, limit=limit)
+    def history(self, machine_id=None, *, session_id=None, since: datetime | str | None = None, limit=100):
+        return self.runs(machine_id, session_id=session_id, since=since, limit=limit)
 
     async def wait(self, session_id, request_id, *, timeout=180, cancel_event=None) -> AgentTurn:
         deadline = monotonic() + timeout
