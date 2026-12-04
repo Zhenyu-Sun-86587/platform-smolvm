@@ -2,8 +2,9 @@
 """Capture and cold-restore the disks of a running System Guest through Silo."""
 
 import argparse
+import base64
 from contextlib import ExitStack
-from hashlib import sha256
+from hashlib import sha256, shake_256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -169,14 +170,25 @@ def exercise(platform):
         records = platform.app(machine + "/backups")["items"]
         return next(row for row in records if row["operation_id"] == accepted["operation_id"])
 
+    def sector(text):
+        return shake_256(text.encode()).digest(512)
+
     def write(execution, text):
         platform.guest(execution, ["sh", "-ec", 'printf "%s\n" "$1" >/root/a07-data; sync -f /root/a07-data',
                                    "a07", text])
-        product.write(execution, device, text)
+        platform.guest(execution, ["sh", "-ec", 'base64 -d | dd of="$1" bs=512 seek=8 conv=notrunc,fsync status=none',
+                                   "a07", device], base64.b64encode(sector(text)).decode())
 
     def read(execution, text):
         assert platform.guest(execution, ["cat", "/root/a07-data"]) == (text + "\n").encode()
-        assert product.read(execution, device, len(text)) == text.encode()
+        actual = product.read(execution, device, 512)
+        assert actual == sector(text), (text, len(actual), sha256(actual).hexdigest())
+        return sha256(actual).hexdigest()
+
+    def require_original_source():
+        source, current = platform.context(machine.split("/")[-1])
+        assert source["power_state"] == "running" and current == ref, (source["power_state"], current, ref)
+        assert platform.guest(ref, ["cat", "/proc/sys/kernel/random/boot_id"]) == boot
 
     write(ref, "before-running-backup")
     platform.guest(ref, ["touch", "/run/a07-ram-only"])
@@ -187,8 +199,9 @@ def exercise(platform):
     assert old["state"] == "ready" and old["kind"] == "disk" and not old["includes_ram"] and not old.get("snapshot_id"), old
     assert {disk["role"] for disk in old["disks"]} == {"root", "data"}, old
     old_manifest, old_objects = platform.silo.check_disk_manifest(old)
-    assert platform.context(machine.split("/")[-1])[1] == ref
+    require_original_source()
     read(ref, "before-running-backup")
+    print("Running source returned with the same execution and a committed disk-only closure", flush=True)
 
     # Keep uploads failing after the engine has already sealed the disk set.
     # The Guest must have resumed, and the previous manifest must stay readable.
@@ -198,14 +211,14 @@ def exercise(platform):
     assert platform.silo.failed_write.wait(180), platform.app("operations/" + second["operation_id"])
     assert backup(second)["state"] in {"dispatching", "observing", "recovery_required"}, backup(second)
     assert platform.silo.check_disk_manifest(old)[0] == old_manifest
-    assert platform.app(machine)["power_state"] == "running"
-    assert platform.context(machine.split("/")[-1])[1] == ref
+    require_original_source()
     write(ref, "after-second-cut")
     read(ref, "after-second-cut")
     platform.silo.fail_writes.clear()
     platform.complete(second, timeout=240)
     assert backup(second)["state"] == "ready"
-    assert platform.guest(ref, ["cat", "/proc/sys/kernel/random/boot_id"]) == boot
+    require_original_source()
+    print("Silo upload retry preserved the running source and the previous backup", flush=True)
 
     # A missing remote commit fails before replacing the stopped disk set.
     product.stop(machine, ref)
@@ -227,11 +240,12 @@ def exercise(platform):
     assert after["execution_epoch"] > newer["execution_epoch"] and after["incarnation_id"] != ref["incarnation_id"]
     assert platform.guest(after, ["cat", "/proc/sys/kernel/random/boot_id"]) != boot
     platform.guest(after, ["test", "!", "-e", "/run/a07-ram-only"])
-    read(after, "before-running-backup")
+    restored_sector = read(after, "before-running-backup")
     assert old_objects | {old_manifest} <= platform.silo.downloads, platform.silo.downloads
     print(json.dumps({"bundle": platform.bundle_id, "first_backup": old["backup_id"], "closure": old["remote"]["closure_digest"],
                       "upload_retried": True, "source_execution": ref["execution_epoch"], "cold_restore": after["execution_epoch"],
-                      "remote_members_read": len(old_objects), "failed_restore_effect": failure["effect"]}), flush=True)
+                      "remote_members_read": len(old_objects), "restored_data_sector_sha256": restored_sector,
+                      "failed_restore_effect": failure["effect"]}), flush=True)
     product.stop(machine, after)
     current = product.read_volume(volume["volume_id"])
     product.applied("volume-attachments/" + attachment["attachment_id"], {
