@@ -10,6 +10,17 @@ from managed_system_vsock import wait_for
 from organization_fixture import organization_fixture, wait_for_organization_execution
 
 
+def read_tool_output(exit_code, streams, denied=None):
+    if denied is not None:
+        assert exit_code != 0 and streams["stderr"], streams
+        fault = json.loads(streams["stderr"])
+        assert (fault.get("status"), fault["error"]["code"]) == denied, streams
+        return None
+
+    assert exit_code == 0, streams
+    return json.loads(streams["stdout"])
+
+
 def exercise(platform, provider, consent):
     f = organization_fixture(platform)
     base = "integrations/composio"
@@ -52,23 +63,18 @@ def exercise(platform, provider, consent):
                           timeout=70)
         streams = {name: b"".join(b64decode(row["data"]) for row in result["output"] if row["stream"] == name)
                    for name in ("stdout", "stderr")}
-        if denied is not None:
-            assert result["exit_code"] != 0 and denied.encode() in streams["stderr"], streams
-            assert json.loads(streams["stderr"])["error"]["code"] == denied, streams
-            return None
-        assert result["exit_code"] == 0, streams
-        return json.loads(streams["stdout"])
+        return read_tool_output(result["exit_code"], streams, denied)
 
     home = shared_machine(f.primary, "organization-composio-shared")
     foreign = shared_machine(f.secondary, "organization-composio-foreign")
     args = {"repo": "organization-script", "limit": 7}
-    run_tool(f.primary, home, "wrong", args, denied="NOT_FOUND")
-    run_tool(f.secondary, foreign, "billing", args, denied="NOT_FOUND")
-    executed = run_tool(f.primary, home, "billing", args)
-    assert executed["state"] == "completed" and executed["data"] == {"seen": args}, executed
+    run_tool(f.primary, home, "wrong", args, denied=(404, "NOT_FOUND"))
+    run_tool(f.secondary, foreign, "billing", args, denied=(404, "NOT_FOUND"))
+    data = run_tool(f.primary, home, "billing", args)
+    assert data == {"seen": args}, data
     assert provider.inputs == [args], provider.inputs
     revoked = f.admin.change(f"{base}/connections/{shared['id']}/cancel?scope=shared", {}, organization=f.primary)
     assert revoked["status"] == "canceled" and not provider.account_active, revoked
-    run_tool(f.primary, home, "billing", args, denied="COMPOSIO_REAUTH_REQUIRED")
+    run_tool(f.primary, home, "billing", args, denied=(409, "COMPOSIO_REAUTH_REQUIRED"))
     assert provider.inputs == [args], provider.inputs
     print("Organization 15 verified the named account, actual Guest tool execution, cross-organization denial and revocation")
