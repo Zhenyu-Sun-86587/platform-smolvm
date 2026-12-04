@@ -44,6 +44,17 @@ export class MachinesResource {
         return observeUntil("machine readiness", id, (signal, previous) => this.client.get(query(machine(id) + "/wait", options?.onUpdate
             ? { until: "change", after_revision: previous ? String(previous.readiness_revision) : "0" } : { until: "ready" }), signal), value => value.ready, options, true);
     }
+    /** Wait for the platform to verify Exec on the current boot. */
+    waitExecReady(id, options) {
+        return this.waitForAccess(id, "exec", options);
+    }
+    /** Wait for the platform to verify SSH on the current boot. */
+    waitSSHReady(id, options) {
+        return this.waitForAccess(id, "ssh", options);
+    }
+    waitForAccess(id, until, options) {
+        return observeUntil(`machine ${until} readiness`, id, signal => this.client.get(query(machine(id) + "/wait", { until }), signal), () => true, options, true);
+    }
     lifecycle(id, signal) { return this.client.getLifecycleStatus(id, signal); }
     setAutoSuspendTimeout(id, seconds, options) {
         checkedInteger(seconds, "seconds", 0, 31536000);

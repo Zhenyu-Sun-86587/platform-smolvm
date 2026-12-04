@@ -66,6 +66,16 @@ class Observations(Generic[OperationResult, MachineResult]):
                               lambda m: m["ready"], timeout, on_update, cancel_event,
                               change=revision_wait("ready", on_update, "readiness_revision"))
 
+    def wait_exec_ready(self, machine_id, timeout=180, *, cancel_event=None) -> MachineResult:
+        """Wait for the platform to verify Exec on the current boot."""
+        return self._wait_for(item("machines", machine_id) + "/wait", "machine Exec readiness", machine_id,
+                              lambda _: True, timeout, None, cancel_event, change=revision_wait("exec", None))
+
+    def wait_ssh_ready(self, machine_id, timeout=180, *, cancel_event=None) -> MachineResult:
+        """Wait for the platform to verify SSH on the current boot."""
+        return self._wait_for(item("machines", machine_id) + "/wait", "machine SSH readiness", machine_id,
+                              lambda _: True, timeout, None, cancel_event, change=revision_wait("ssh", None))
+
     def wait_task(self, task_id, timeout=180, *, on_update=None, cancel_event=None, **scope):
         return self._wait_for(item("tasks", task_id), "task", task_id, lambda task: task["state"] in TERMINAL_TASKS,
                               timeout, on_update, cancel_event, change=state_wait, **self._task_scope(**scope))
@@ -143,6 +153,7 @@ MACHINES = {
     "list": "list_machines", "get": "get_machine", "create": "create_machine", "delete": "delete_machine",
     "list_page": "list_machines_page",
     "wait_ready": "wait_ready", "action": "change_power", "metrics": "get_machine_metrics", "resources": "get_machine_resources",
+    "wait_exec_ready": "wait_exec_ready", "wait_ssh_ready": "wait_ssh_ready",
     "configure_resources": "configure_resources", "fork": "fork", "fork_batch": "fork_batch", "clone": "clone",
     "standby": "standby", "hibernate": "hibernate", "rollback": "rollback_vm", "lifecycle": "get_lifecycle_status",
     "update_lifecycle_policy": "update_lifecycle_policy", "activity": "activity",

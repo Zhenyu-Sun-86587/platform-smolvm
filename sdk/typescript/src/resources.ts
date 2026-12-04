@@ -58,6 +58,18 @@ export class MachinesResource {
         ? { until: "change", after_revision: previous ? String(previous.readiness_revision) : "0" } : { until: "ready" }), signal),
       value => value.ready, options, true)
   }
+  /** Wait for the platform to verify Exec on the current boot. */
+  waitExecReady(id: string, options?: WaitOptions<Machine>) {
+    return this.waitForAccess(id, "exec", options)
+  }
+  /** Wait for the platform to verify SSH on the current boot. */
+  waitSSHReady(id: string, options?: WaitOptions<Machine>) {
+    return this.waitForAccess(id, "ssh", options)
+  }
+  private waitForAccess(id: string, until: "exec" | "ssh", options?: WaitOptions<Machine>) {
+    return observeUntil(`machine ${until} readiness`, id, signal => this.client.get<Machine>(
+      query(machine(id) + "/wait", { until }), signal), () => true, options, true)
+  }
   lifecycle(id: string, signal?: AbortSignal) { return this.client.getLifecycleStatus(id, signal) }
   setAutoSuspendTimeout(id: string, seconds: number, options?: MachineWriteOptions & { policyRevision?: number }) {
     checkedInteger(seconds, "seconds", 0, 31536000)

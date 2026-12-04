@@ -40,6 +40,11 @@ export declare class MachinesResource {
     rename(id: string, name: string, options?: MachineWriteOptions): Promise<Operation>;
     clone(id: string, childName: string, options?: MachineWriteOptions): Promise<Operation>;
     waitReady(id: string, options?: WaitOptions<Machine>): Promise<Machine>;
+    /** Wait for the platform to verify Exec on the current boot. */
+    waitExecReady(id: string, options?: WaitOptions<Machine>): Promise<Machine>;
+    /** Wait for the platform to verify SSH on the current boot. */
+    waitSSHReady(id: string, options?: WaitOptions<Machine>): Promise<Machine>;
+    private waitForAccess;
     lifecycle(id: string, signal?: AbortSignal): Promise<import("./index.js").LifecycleStatus>;
     setAutoSuspendTimeout(id: string, seconds: number, options?: MachineWriteOptions & {
         policyRevision?: number;
