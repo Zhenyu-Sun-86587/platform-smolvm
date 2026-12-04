@@ -4,6 +4,7 @@
 import argparse
 import base64
 from contextlib import ExitStack, closing
+from datetime import datetime, timedelta, timezone
 import http.client
 import json
 import os
@@ -119,6 +120,7 @@ def private_policy(platform, case):
     peer_path = f"machines/{peer}"
     write_service(platform, peer_ref)
     serve(platform, peer_ref, "tcp", SERVICE_PORT)
+
     def published_address():
         result = platform.app(peer_path + "/network")
         return result if result.get("state") == "published" and result.get(dns_field) else None
@@ -133,22 +135,29 @@ def private_policy(platform, case):
         assert policy["isolated"] and policy["networks"] == networks and policy["status"] == "applied", policy
         assert not platform.app(f"machines/{mid}/guest-access")["enabled"]
 
-    def allow(machine_path, key):
+    def allow(machine_path, key, network="team"):
         network_path = machine_path + "/networks"
         revision = platform.app(network_path)["policy_revision"]
-        result = platform.app(network_path, "PUT", {"networks": ["team"]},
+        result = platform.app(network_path, "PUT", {"networks": [network]},
                               {"If-Control-Epoch": platform.epoch, "Idempotency-Key": key,
                                "If-Match": f'"{revision}"'})
         assert result["status"] == "applied", result
 
-    def remove(machine_path, key):
+    def stop(machine_path, key):
         ready = platform.wait_capability(machine_path, "lifecycle.stop", timeout=120)
         platform.complete(platform.change(machine_path + "/stop", f"stop-{key}", {}, ready))
+
+    def delete(machine_path, key):
         platform.complete(platform.change(machine_path, f"delete-{key}", {}, platform.app(machine_path), method="DELETE"))
+
+    def remove(machine_path, key):
+        stop(machine_path, key)
+        delete(machine_path, key)
 
     accepted = platform.change("machines", "create-network-source", dict(name="network test source", template_id="t_system",
                                runtime_instance_id=platform.serve_id, boot_mode="system", isolated=isolated, start=True,
-                               resources=dict(cpu_count=1, memory_mib=512)))
+                               resources=dict(cpu_count=1, memory_mib=512),
+                               spec={"version": 1, "env": {"FIXTURE_VALUE": "captured"}, "labels": {"source": "original"}}))
     platform.complete(accepted)
     source = accepted["machine_id"]
     path = f"machines/{source}"
@@ -156,12 +165,31 @@ def private_policy(platform, case):
     write_service(platform, ref)
     if isolated:
         assert_policy(source, [])
-        probe = platform.place_probe(ref, vsock_probe_binary(platform.args, platform.root))
+        probe_binary = vsock_probe_binary(platform.args, platform.root)
+        probe = platform.place_probe(ref, probe_binary)
         wait_for((platform.relay_dir / (ref["incarnation_id"] + ".sock")).is_socket)
         for action in ("machine.read", "local_bridge.read"):
             status, body = guest_request(platform, ref, probe, "POST", "guest/credential",
                                          body={"action": action, "target_machine_id": source})
-            assert status == 403 and json.loads(body)["error"]["code"] == "PERMISSION_DENIED", (action, status, body)
+            assert status == 403 and json.loads(body)["error"]["code"] == "PERMISSION_DENIED", (action, status)
+        expires = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+        platform.change("guest-grants", "source-read-grant", {
+            "source_machine_id": source, "action": "machine.read", "scope": "self", "automatic": True,
+            "expires_at": expires, "maximum_uses": 5,
+        }, status=200)
+        status, body = guest_request(platform, ref, probe, "POST", "guest/credential",
+                                     body={"action": "machine.read", "target_machine_id": source})
+        assert status == 200, (status, body)
+        source_credential = json.loads(body)
+        status, body = guest_request(platform, ref, probe, "GET", path, token=source_credential["token"])
+        assert status == 200 and json.loads(body)["machine_id"] == source, status
+
+        def reject_source_token(target_ref):
+            assert datetime.fromisoformat(source_credential["expires_at"]) > datetime.now(timezone.utc)
+            target_probe = platform.place_probe(target_ref, probe_binary)
+            wait_for((platform.relay_dir / (target_ref["incarnation_id"] + ".sock")).is_socket)
+            status, _ = guest_request(platform, target_ref, target_probe, "GET", path, token=source_credential["token"])
+            assert status in (401, 403), status
     else:
         assert platform.app(path + "/guest-access")["enabled"]
         assert platform.guest(ref, ["/usr/bin/perl", PROGRAM, "send-tcp", str(SERVICE_PORT), name, "default-network"]) == b"default-network\n"
@@ -178,36 +206,83 @@ def private_policy(platform, case):
     names = platform.guest(ref, ["getent", "ahostsv4", name]).decode().splitlines()
     assert {line.split()[0] for line in names} == {address["private_ipv4"]}, names
     assert platform.guest(ref, ["/usr/bin/perl", PROGRAM, "send-tcp", str(SERVICE_PORT), name, "named-success"]) == b"named-success\n"
-    remove(peer_path, "peer")
     if not isolated:
+        platform.complete(platform.change(peer_path, "rename-peer", {"name": "renamed peer"}, platform.app(peer_path), method="PATCH"))
+        new_name = "renamed-peer.machine.private"
+        renamed = wait_for(lambda: (item if (item := published_address()) and item[dns_field] == new_name else None))
+        assert renamed["private_ipv4"] == address["private_ipv4"], renamed
+        platform.guest(ref, ["/bin/sh", "-ec", 'if getent ahostsv4 "$1" >/dev/null; then exit 1; fi', "dns", name])
+        assert platform.guest(ref, ["/usr/bin/perl", PROGRAM, "send-tcp", str(SERVICE_PORT), new_name, "renamed"]) == b"renamed\n"
+        remove(peer_path, "peer")
         remove(path, "source")
         print(json.dumps({"case": case, "peer_dns": name, "default_network_tcp": True,
-                          "denied_dns_and_tcp": True, "authorized_peer_tcp": True, "machines_reclaimed": True}))
+                          "denied_dns_and_tcp": True, "authorized_peer_tcp": True, "renamed_dns": new_name,
+                          "machines_reclaimed": True}))
         return
+    remove(peer_path, "peer")
     fork_view = platform.wait_capability(path, "state.independent_fork")
-    fork = platform.complete(platform.change(path + "/forks", "fork-isolated", {"child_name": "isolated fork"}, fork_view))
+    fork = platform.complete(platform.change(path + "/forks", "fork-isolated",
+                             {"child_name": "isolated fork", "isolated": False, "require_independent": True}, fork_view))
     child, = fork["children"]
     assert_policy(child["machine_id"], ["team"])
+    reject_source_token(platform.context(child["machine_id"])[1])
     remove(f"machines/{child['machine_id']}", "fork")
 
     captured = platform.complete(platform.change(path + "/snapshots", "capture-isolated",
                                  {"name": "isolation-fixture", "purpose": "clone", "capture_mode": "vm", "staged": True}, platform.app(path)))
     snap = captured["result"]["snapshot_id"]
+    snapshot_path = f"snapshots/{snap}"
+    capture_revision = platform.app(snapshot_path)["revision"]
     try:
-        restored = platform.change("restores", "restore-isolated", {"from_snapshot": f"isolation-fixture@{snap}",
-                                   "name": "isolated restore", "spec": {"version": 1, "networks": []}})
-        platform.complete(restored)
-        assert_policy(restored["machine_id"], [])
-        remove(f"machines/{restored['machine_id']}", "restore")
+        stop(path, "source")
+        other, _, other_ref = machine(platform, "restore peer", "native")
+        other_path = f"machines/{other}"
+        write_service(platform, other_ref)
+        serve(platform, other_ref, "tcp", SERVICE_PORT)
+        allow(other_path, "restore-peer", "restore-only")
+        other_address = platform.app(other_path + "/network")
+        assert other_address["state"] == "published", other_address
+
+        for variant, networks in (("cleared", []), ("authorized", ["restore-only"])):
+            restored = platform.change("restores", "restore-" + variant, {
+                "from_snapshot": f"isolation-fixture@{snap}", "name": "isolated restore " + variant, "isolated": False,
+                "spec": {"version": 1, "networks": networks, "env": {"FIXTURE_VALUE": variant}, "labels": {"copy": variant}},
+            })
+            platform.complete(restored)
+            target = restored["machine_id"]
+            target_path = f"machines/{target}"
+            ready = platform.app(target_path + "/wait?until=exec", timeout=120)
+            assert ready["binding"]["execution_epoch"] == 1, ready
+            check = ('getent ahostsv4 "$2" >/dev/null; timeout 4 /usr/bin/perl "$1" send-tcp "$3" "$2" reached' if networks else
+                     'if getent ahostsv4 "$2" >/dev/null; then exit 1; fi; '
+                     'if timeout 2 /usr/bin/perl "$1" send-tcp "$3" "$4" denied; then exit 1; fi')
+            command = ["/bin/sh", "-ec", 'printf "%s\n" "$FIXTURE_VALUE"; ' + check,
+                       "network", PROGRAM, other_address["dns_name"], str(SERVICE_PORT), other_address["private_ipv4"]]
+            headers = {"If-Control-Epoch": platform.epoch, "Idempotency-Key": "first-exec-" + variant,
+                       "If-Match": f'"{ready["revision"]}"'}
+            started = platform.app(target_path + "/exec", "POST", {"argv": command, "wait_seconds": 10}, headers)
+            output_path = f"execs/{started['exec_id']}/output"
+            output = wait_for(lambda: (page if (page := platform.app(output_path)).get("done") else None), timeout=35)
+            assert output["exit_code"] == 0 and not output.get("gap"), output
+            stdout = b"".join(base64.b64decode(item["data"]) for item in output["output"] if item["stream"] == "stdout")
+            assert stdout == (variant + ("\nreached\n" if networks else "\n")).encode(), stdout
+            assert_policy(target, networks)
+            assert platform.app(target_path)["labels"] == {"source": "original", "copy": variant}
+            reject_source_token(platform.context(target)[1])
+            remove(target_path, "restore-" + variant)
+        remove(other_path, "restore-peer")
+        assert_policy(source, ["team"])
+        assert platform.app(path)["labels"] == {"source": "original"}
+        assert platform.app(snapshot_path)["revision"] == capture_revision
     finally:
-        snapshot_path = f"snapshots/{snap}"
         revision = platform.app(snapshot_path)["revision"]
         headers = {"If-Control-Epoch": platform.epoch, "Idempotency-Key": "delete-isolation-fixture",
                    "If-Match": f'"{revision}"'}
         platform.complete(platform.app(snapshot_path, "DELETE", {}, headers, status=202))
-    remove(path, "source")
+    delete(path, "source")
     print(json.dumps({"case": case, "peer_dns": name, "denied_dns_and_tcp": True, "denied_guest_credentials": True,
-                      "authorized_peer_tcp": True, "fork_and_fixed_restore_isolated": True, "machines_reclaimed": True}))
+                      "authorized_peer_tcp": True, "source_token_rejected": True, "fork_kept_isolation": True,
+                      "first_exec_restores": ["cleared", "authorized"], "machines_reclaimed": True}))
 
 
 def exercise(platform, case, sandboxctl):
