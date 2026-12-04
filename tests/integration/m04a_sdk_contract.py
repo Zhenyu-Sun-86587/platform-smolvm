@@ -12,6 +12,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 from threading import Event, Lock, Thread
+from time import sleep
 from urllib.parse import parse_qs, urlsplit
 
 from sandbox_platform import (
@@ -90,9 +91,12 @@ await fetch("/report", {method: "POST", body: JSON.stringify({error})});
             self.json({"kind": "git", "provider": "github", "auth_types": ["personal_token"],
                        "guest_login": "native", "browser_login": "configuration_required", "refresh": "reauthenticate",
                        "managed_use": "guest_relay_required", "reason_code": "ACCOUNT_CONFIGURATION_REQUIRED"})
-        elif path.path == "/v1/operations/pending":
-            self.json(operation("pending", "queued", "none"))
-        elif path.path == "/v1/operations/partial":
+        elif path.path == "/v1/operations/pending/wait":
+            assert query == {"until": ["terminal"]}, query
+            sleep(0.25)  # Clients must time out while the server holds the wait.
+            self.json(operation("pending", "succeeded", "applied"))
+        elif path.path == "/v1/operations/partial/wait":
+            assert query == {"until": ["terminal"]}, query
             self.json(operation("partial", "succeeded", "partial"))
         elif path.path == "/v1/operations/rejected":
             self.json({"error": {"request_id": "req_fixture", "operation_id": "active",
