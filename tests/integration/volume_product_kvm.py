@@ -252,6 +252,36 @@ def checkpoint_case(platform, *, check_catalog=True, source_disposition="running
         print("Hibernated topology stayed immutable. Exact wake retained the projected volume IDs and clone writes.", flush=True)
 
 
+def running_delete_case(platform):
+    product = Product(platform)
+    machine = product.machine("Running delete source")
+    target = product.machine("Running delete volume consumer")
+    volume = product.volume("Independent running-delete data")
+    volume_id = volume["volume_id"]
+    product.attach(machine, volume, "data")
+    source = product.start(machine)
+    assert platform.app(machine)["power_state"] == "running"
+    disks = product.disks(source)
+    marker = "independent-data-after-running-delete"
+    product.write(source, disks[volume_id][0], marker)
+    root_head, = [disk["writable_head_id"] for identity, (_, disk) in disks.items() if identity != volume_id]
+
+    deleted = product.applied(machine, machine=machine, method="DELETE")
+    stop = platform.native("/operations/" + deleted["operation_id"] + "-stop")
+    assert stop["phase"] == "COMPLETED" and stop["expected_execution_epoch"] == source["execution_epoch"], stop
+    assert platform.app(machine)["deleted_at"]
+    wait_for(lambda: product.head_collected(root_head))
+
+    detached = product.read_volume(volume_id)
+    assert detached["lifecycle"] == "persistent" and detached["attachments"] == [], detached
+    product.attach(target, detached, "data")
+    destination = product.start(target)
+    path, _ = product.disks(destination)[volume_id]
+    assert product.read(destination, path, len(marker)) == marker.encode()
+    print("One running-machine DELETE stopped and retired the source. A second machine read the independent volume's original bytes.",
+          flush=True)
+
+
 def lifecycle_case(platform):
     product = Product(platform)
     machine = product.machine("Volume lifecycle source")
@@ -861,7 +891,7 @@ def main():
     parser.add_argument("--checkpoint-data-only", action="store_true",
                         help="omit projection assertions when measuring a historical installation")
     parser.add_argument("--case", choices=("checkpoint", "detached-checkpoint", "deleted-checkpoint", "lifecycle",
-                                           "machine-fork", "native-roles", "growth-fault"),
+                                           "machine-fork", "native-roles", "growth-fault", "running-delete"),
                         default="checkpoint")
     parser.add_argument("--fsync-shim", type=lambda path: Path(path).resolve(strict=True),
                         help="prebuilt shared library from tests/fixtures/volume-fsync-fault.c")
@@ -912,6 +942,8 @@ def main():
                                 verify_retired_head=args.verify_retired_head)
             elif args.case == "lifecycle":
                 lifecycle_case(platform)
+            elif args.case == "running-delete":
+                running_delete_case(platform)
             elif args.case == "machine-fork":
                 machine_fork_case(platform)
             elif args.case == "native-roles":

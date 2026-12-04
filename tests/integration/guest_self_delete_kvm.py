@@ -6,7 +6,6 @@ import base64
 from contextlib import ExitStack, closing
 from datetime import datetime, timedelta, timezone
 import hashlib
-from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -250,7 +249,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("bundle", "platformd", "system-image", "probe", "sandboxctl"):
         parser.add_argument("--" + name, type=lambda path: Path(path).resolve(strict=True), required=True)
-    parser.add_argument("--work-dir", type=Path, default=Path("/tmp"))
+    parser.add_argument("--work-dir", type=Path, default=Path("/var/tmp"))
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():
@@ -262,7 +261,14 @@ def main():
     with tempfile.TemporaryDirectory(prefix="m01-self-delete-", dir=args.work_dir) as tmp, ExitStack() as stack:
         root = Path(tmp)
         root.chmod(0o755)
-        platform = Platform(args, root, stack, state_tmpfs=True, use_installation=True, managed_ssh=True)
+        unit = f"smolvmguestdelete{os.getpid()}_{os.urandom(4).hex()}.slice"
+        subprocess.run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                        "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
+                        unit, "fail", "1", "MemoryAccounting", "b", "true", "0"],
+                       check=True, stdout=subprocess.DEVNULL)
+        stack.callback(subprocess.run, ["systemctl", "stop", unit], check=False)
+        os.environ["SMOLVM_WORKER_SLICE_NAME"] = unit
+        platform = Platform(args, root, stack, use_installation=True, managed_ssh=True)
         try:
             platform.start()
             exercise(platform)
