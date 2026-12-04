@@ -109,6 +109,7 @@ func TestMachineTokenOnlyAllowsSelectedMachinesAndActions(t *testing.T) {
 	}
 	token := issue(`["exec","files"]`)
 	filesOnly := issue(`["files"]`)
+	execOnly := issue(`["exec"]`)
 	for _, name := range []string{"first", "second"} {
 		base := "/v1/machines/m_" + name
 		call(token.Secret, "PUT", base+"/files?path=/selected", "contents "+name, 200)
@@ -128,6 +129,18 @@ func TestMachineTokenOnlyAllowsSelectedMachinesAndActions(t *testing.T) {
 	call(token.Secret, "DELETE", "/v1/machines/m_first", "", 403)
 	call(token.Secret, "PUT", "/v1/machines/m_first/networks", "", 403)
 	call(token.Secret, "POST", "/v1/tokens", "", 403)
+	call(execOnly.Secret, "GET", "/v1/machines/m_first", "", 200)
+	call(execOnly.Secret, "GET", "/v1/machines/m_third", "", 403)
+	call(execOnly.Secret, "GET", "/v1/machines/m_first/files?path=/selected", "", 403)
+	call(execOnly.Secret, "GET", "/v1/machines/m_first/files/v2/stat?path=/selected", "", 403)
+	call(execOnly.Secret, "GET", "/v1/machines/m_first/desktop-sessions", "", 403)
+	call(execOnly.Secret, "GET", "/v1/settings", "", 403)
+	call(execOnly.Secret, "GET", "/v1/events", "", 403)
+	var control map[string]json.RawMessage
+	if err := json.Unmarshal(call(execOnly.Secret, "GET", "/v1/control", "", 200), &control); err != nil ||
+		len(control) != 2 || control["control_epoch"] == nil || control["principal"] == nil {
+		t.Fatalf("unexpected machine token control response: %v", err)
+	}
 	call(ownerToken, "PATCH", "/v1/machines/m_first", `{"name":"renamed","expected_generation":1}`, 202)
 	runCtx, stop := context.WithTimeout(ctx, 5*time.Second)
 	workerDone := make(chan struct{})

@@ -280,7 +280,7 @@ func (s *Service) authenticate(ctx context.Context, secret, kind string) (Princi
 
 func validScope(scope Scope) bool {
 	if scope.Access == AccessMachine {
-		if scope.MachineID != "" || len(scope.MachineIDs) == 0 || len(scope.MachineIDs) > 100 ||
+		if scope.MachineID != "" || len(scope.MachineIDs) == 0 ||
 			len(scope.Actions) == 0 || len(scope.Actions) > 2 {
 			return false
 		}

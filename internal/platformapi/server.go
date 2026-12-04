@@ -497,6 +497,9 @@ func (s *Server) routes() {
 		if err != nil {
 			return err
 		}
+		if p.Scope.Access == auth.AccessMachine {
+			return write(w, http.StatusOK, map[string]any{"control_epoch": c.ControlEpoch, "principal": p})
+		}
 		defaults, err := s.settings(r.Context())
 		if err != nil {
 			return err
