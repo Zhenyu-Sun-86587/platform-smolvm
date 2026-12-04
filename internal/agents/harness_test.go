@@ -426,3 +426,49 @@ func TestBoxdClaudeSteerWaitsForCurrentTurnAcknowledgment(t *testing.T) {
 		t.Fatalf("fallback did not execute on its own turn: %+v", message)
 	}
 }
+
+func TestBoxdDormantEventWaitBlocksAndSeesTheReplacement(t *testing.T) {
+	a, _ := fixtureAdapter(t)
+	a.state.Session.State = "dormant"
+	if err := a.persist(); err != nil {
+		t.Fatal(err)
+	}
+	req := Request{Method: "events", SessionID: a.cfg.SessionID, OwnerEpoch: a.cfg.OwnerEpoch, WaitMillis: 2000}
+	type result struct {
+		response Response
+		err      error
+	}
+	done := make(chan result, 1)
+	go func() {
+		response, err := waitOfflineEvents(t.Context(), a.dir, req)
+		done <- result{response, err}
+	}()
+	select {
+	case early := <-done:
+		t.Fatalf("dormant Agent returned without an event: %+v", early)
+	case <-time.After(35 * time.Millisecond):
+	}
+	a.state.Session.State = "starting"
+	if err := a.persist(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case early := <-done:
+		t.Fatalf("replacement startup without a socket interrupted the event wait: %+v", early)
+	case <-time.After(35 * time.Millisecond):
+	}
+	a.state.Session.State = "idle"
+	a.record("session.ready", "", nil)
+	if err := a.persist(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-done:
+		if got.err != nil || got.response.EventPage == nil || len(got.response.EventPage.Events) != 1 ||
+			got.response.EventPage.Events[0].Type != "session.ready" {
+			t.Fatalf("replacement notification: %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("replacement event did not wake the blocked dormant reader")
+	}
+}

@@ -111,6 +111,12 @@ func (j journal) readOutput(t Task, stream string, offset int64, limit int) (Out
 	}, nil
 }
 
+// WaitForJournal waits for an atomic update in a Guest journal directory.
+// read must report whether the state it observed is ready.
+func WaitForJournal(ctx context.Context, timeout time.Duration, path string, read func() (bool, error)) error {
+	return waitJournal(ctx, timeout, nil, []string{path}, read)
+}
+
 // waitJournal rechecks after subscribing to atomic journal renames. Readers
 // compute the current state under the manager lock on each read.
 func waitJournal(ctx context.Context, timeout time.Duration, lock *sync.Mutex, paths []string, read func() (bool, error)) error {

@@ -21,6 +21,8 @@ import (
 	"unicode"
 
 	"golang.org/x/sys/unix"
+
+	"sandbox-platform/internal/tasks"
 )
 
 func GuestCommand(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
@@ -209,8 +211,9 @@ func guestRPC(ctx context.Context, req Request) (Response, error) {
 	if !idPattern.MatchString(req.SessionID) || !idPattern.MatchString(req.OwnerEpoch) {
 		return Response{}, failure("INVALID_REQUEST", "session and owner identity are required")
 	}
+	dir := directory(req.SessionID)
 	if req.Method == "snapshot" {
-		return readOffline(req, false)
+		return readOffline(dir, req, false)
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -228,12 +231,24 @@ func guestRPC(ctx context.Context, req Request) (Response, error) {
 	response, err := (&http.Client{Transport: transport, Timeout: 18 * time.Second}).Do(request)
 	if err != nil {
 		switch req.Method {
-		case "status", "events", "turn", "request", "summaries":
-			return readOffline(req, true)
+		case "events":
+			if req.WaitMillis != 0 {
+				response, err := waitOfflineEvents(ctx, dir, req)
+				if err == nil && response.Session.State == "unknown" && response.EventPage.LastSeq <= req.AfterSeq {
+					// A replacement can open its socket without adding an event.
+					// Check it once before reporting that the owner is unavailable.
+					req.WaitMillis = 0
+					return guestRPC(ctx, req)
+				}
+				return response, err
+			}
+			return readOffline(dir, req, true)
+		case "status", "turn", "request", "summaries":
+			return readOffline(dir, req, true)
 		case "close":
 			return closeDormant(ctx, req)
 		case "interrupt":
-			status, err := readOffline(Request{Method: "status", SessionID: req.SessionID, OwnerEpoch: req.OwnerEpoch}, true)
+			status, err := readOffline(dir, Request{Method: "status", SessionID: req.SessionID, OwnerEpoch: req.OwnerEpoch}, true)
 			if err == nil && status.Session != nil && status.Session.State == "dormant" {
 				if req.TurnID != "" || req.MessageID != "" || req.ExpectedActiveTurn != nil && *req.ExpectedActiveTurn != "" {
 					return Response{}, failure("NOT_FOUND", "there is no active turn or queued message")
@@ -284,8 +299,30 @@ func closeDormant(ctx context.Context, req Request) (Response, error) {
 	return Response{Session: &a.state.Session}, nil
 }
 
-func readOffline(req Request, markOffline bool) (Response, error) {
-	dir := directory(req.SessionID)
+func waitOfflineEvents(ctx context.Context, dir string, req Request) (Response, error) {
+	if req.WaitMillis < 1 || req.WaitMillis > 10000 {
+		return Response{}, failure("INVALID_REQUEST", "Agent event wait must be between 1 and 10000 milliseconds")
+	}
+	var response Response
+	err := tasks.WaitForJournal(ctx, time.Duration(req.WaitMillis)*time.Millisecond, dir, func() (bool, error) {
+		var err error
+		response, err = readOffline(dir, req, true)
+		if err != nil || response.EventPage.LastSeq > req.AfterSeq {
+			return true, err
+		}
+		state := response.Session.State
+		return state != "dormant" && state != "unknown", nil
+	})
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		err = nil
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return response, err
+}
+
+func readOffline(dir string, req Request, markOffline bool) (Response, error) {
 	state, err := load(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return Response{}, failure("NOT_FOUND", "Agent Session does not exist on the Guest")

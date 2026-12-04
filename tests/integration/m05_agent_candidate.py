@@ -409,16 +409,27 @@ def exercise_idle_reclaim(platform, machine, ref):
     wait_for(lambda: platform.app("tasks/" + parked["task_id"])["state"] in terminal)
     empty = platform.app(f"machines/{machine}")
     assert empty["power_state"] == "running"
-    candidate.send(session, "resumed-idle", "context")
-    resumed = candidate.wait(session, "resumed-idle")
-    assert resumed["finish_reason"] == "done" and "context after-hold" in resumed["last_reply"], resumed
+    watch = [*candidate.cli_args, "watch", session, "--after-seq", str(parked["last_seq"] - 1)]
+    with candidate.process("candidate-dormant-watch", watch) as (process, output):
+        wait_for(lambda: any(event["type"] == "session.idle_reclaimed"
+                             for event in candidate.lines(process, output)))
+        candidate.send(session, "resumed-idle", "context")
+        resumed = candidate.wait(session, "resumed-idle")
+        assert resumed["finish_reason"] == "done" and "context after-hold" in resumed["last_reply"], resumed
+        def watched_turn():
+            events = candidate.lines(process, output)
+            if any(event["type"] == "turn.finished" and event.get("turn_id") == resumed["turn_id"] for event in events):
+                seqs = [event["seq"] for event in events]
+                assert seqs == list(range(parked["last_seq"], seqs[-1] + 1)), seqs
+                return seqs
+        watch_seq = wait_for(watched_turn)
     latest = platform.app(path)
     assert latest["task_id"] != parked["task_id"] and latest["provider_session_id"] == parked["provider_session_id"], (parked, latest)
     assert latest["execution_epoch"] == parked["execution_epoch"]
     candidate.close(standard)
     candidate.close(session)
     return {"session": session, "original_task": parked["task_id"], "resumed_task": latest["task_id"],
-            "default_closed": False, "power_state": empty["power_state"]}
+            "default_closed": False, "power_state": empty["power_state"], "watch_seq": watch_seq}
 
 
 if __name__ == "__main__":
