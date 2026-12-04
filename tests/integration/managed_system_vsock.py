@@ -122,7 +122,7 @@ class Platform:
             return HTTPSConnection("127.0.0.1", self.port, context=self.tls[2], timeout=timeout)
         return HTTPConnection("127.0.0.1", self.port, timeout=timeout)
 
-    def start(self, *, owner_password=None, reopen=False, keep_password_for_reboot=False):
+    def start(self, *, owner_password=None, reopen=False, keep_password_for_reboot=False, template_import_manifest=None):
         root = self.root
         for name in ("var-lib", "ipc", "runtime"):
             (root / name).mkdir(mode=0o755, exist_ok=reopen)
@@ -179,7 +179,14 @@ class Platform:
         self.stack.callback(self.kill_vms)
         image_hash = digest(self.args.system_image)
         if not reopen:
-            import_scope = dict(route_id="deep", bundle_digest=self.bundle_id,
+            import_bundle = self.bundle_id
+            if template_import_manifest is not None:
+                import_bundle = template_import_manifest["bundle_digest"]
+                assert import_bundle != self.bundle_id
+                executable = next(a["sha256"] for a in template_import_manifest["artifacts"] if a["path"] == "smolvm-bin")
+                worker(self.worker, "RegisterBundle", {"executable_sha256": "sha256:" + executable},
+                       bundle_digest=import_bundle)
+            import_scope = dict(route_id="deep", bundle_digest=import_bundle,
                                 operation_id="import-system-fixture", request_digest=image_hash,
                                 expected=dict(instance_id="template", incarnation_id=None, execution_epoch=0))
             worker(self.worker, "BeginOperation", {"kind": "catalog"}, **import_scope)
