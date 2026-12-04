@@ -329,14 +329,15 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 		}
 		var actual registry.Operation
 		if err := json.Unmarshal(call("POST", "/v1/machines", body, "warm-accept", "", 202), &actual); err != nil ||
-			actual.State != registry.Succeeded || actual.RuntimeName != "dfwchild-stock" || actual.WorkerID != warmRoute.WorkerID {
+			actual.State != registry.Dispatching || actual.RuntimeName != "dfwchild-stock" || actual.WorkerID != warmRoute.WorkerID {
 			t.Fatalf("warm admission %+v: %v", actual, err)
 		}
 		var warmSpec lifecycle.Create
 		machine, err := db.GetMachine(ctx, actual.MachineID)
-		if err != nil || json.Unmarshal(machine.Spec, &warmSpec) != nil || warmSpec.MemoryForkProfile != "" {
+		if err != nil || machine.CurrentBinding != nil || json.Unmarshal(machine.Spec, &warmSpec) != nil || warmSpec.MemoryForkProfile != "" {
 			t.Fatalf("ready native slot on CoW-capable worker acquired a different profile: %s, %v", machine.Spec, err)
 		}
+		actual = completeWarmFixture(t, db, actual.ID)
 		binding, err := db.GetBinding(ctx, actual.BindingID)
 		if err != nil || binding.Status != "current" || binding.IncarnationID != "stock-inc" || binding.RuntimeInstanceObjectID != "stock-vm" {
 			t.Fatalf("different warm binding %+v: %v", binding, err)
@@ -364,7 +365,7 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 		call("POST", "/v1/machines", nativeBody, "native-cannot-claim-cow", "", 409)
 		var cowOp registry.Operation
 		if err := json.Unmarshal(call("POST", "/v1/machines", cowBody, "warm-cow", "", 202), &cowOp); err != nil ||
-			cowOp.State != registry.Succeeded || cowOp.RuntimeName != "dfwchild-cow" {
+			cowOp.State != registry.Dispatching || cowOp.RuntimeName != "dfwchild-cow" {
 			t.Fatalf("warm CoW admission %+v: %v", cowOp, err)
 		}
 		cowMachine, err := db.GetMachine(ctx, cowOp.MachineID)
@@ -395,7 +396,7 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 		if err := server.guestCreate(out, r, delegatedPeer, secret); err != nil {
 			t.Fatal(err)
 		}
-		if err := json.Unmarshal(out.Body.Bytes(), &actual); err != nil || actual.State != registry.Succeeded ||
+		if err := json.Unmarshal(out.Body.Bytes(), &actual); err != nil || actual.State != registry.Dispatching ||
 			actual.RuntimeName != "dfwchild-delegated" || actual.WorkerID != warmRoute.WorkerID {
 			t.Fatalf("delegated warm acceptance %+v: %v", actual, err)
 		}
@@ -429,9 +430,10 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 		reportNetwork(network.RouteDomainID)
 		var netOp registry.Operation
 		if err := json.Unmarshal(call("POST", "/v1/machines", netBody, "placed-default-network", "", 202), &netOp); err != nil ||
-			netOp.State != registry.Succeeded || netOp.RuntimeName != "dfwchild-network" {
+			netOp.State != registry.Dispatching || netOp.RuntimeName != "dfwchild-network" {
 			t.Fatalf("default network warm claim: %+v %v", netOp, err)
 		}
+		netOp = completeWarmFixture(t, db, netOp.ID)
 		var view machineView
 		if err := json.Unmarshal(call("GET", "/v1/machines/"+netOp.MachineID, "", "", "", 200), &view); err != nil ||
 			view.Network == nil || view.Network.NetworkID != network.NetworkID || view.Network.Mode != rt.NativeNetwork || view.Health.NetworkIdentity != "published" {
@@ -452,4 +454,42 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 		t.Fatal("revoked enrollment reopened by handshake")
 	}
 
+}
+
+func completeWarmFixture(t *testing.T, db *registry.Store, id string) registry.Operation {
+	t.Helper()
+	ctx := t.Context()
+	op, err := db.GetOperation(ctx, id)
+	if err != nil || op.State != registry.Dispatching || op.Stage != "warm_organization_network" {
+		t.Fatalf("expected reserved warm stock before the Worker reply: %s/%s, %v", op.State, op.Stage, err)
+	}
+	machine, err := db.GetMachine(ctx, op.MachineID)
+	if err != nil || machine.CurrentBinding != nil {
+		t.Fatalf("warm stock published before the Worker reply: %+v, %v", machine.CurrentBinding, err)
+	}
+	var proof struct {
+		WarmAdmission registry.WarmAdmission `json:"warm_admission"`
+	}
+	if err := json.Unmarshal(op.Dispatch, &proof); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := db.MachineNetworkPolicy(ctx, op.MachineID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof.WarmAdmission.Native.InitialNetworkPolicy = policy.RuntimePolicy()
+	proof.WarmAdmission.Observation.Native = &proof.WarmAdmission.Native
+	initialEpoch := int64(0)
+	proof.WarmAdmission.Observation.ExpectedExecutionEpoch = &initialEpoch
+	if _, err := db.Transition(ctx, op.ID, registry.TransitionRequest{State: registry.Observing, Stage: "verify"}); err != nil {
+		t.Fatal(err)
+	}
+	op, err = db.Transition(ctx, op.ID, registry.TransitionRequest{
+		State: registry.Succeeded, Stage: "completed", PromoteBinding: true, Effect: registry.EffectApplied,
+		Observation: &proof.WarmAdmission.Observation, Result: proof.WarmAdmission.Result,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return op
 }

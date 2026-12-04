@@ -120,7 +120,7 @@ func (s *Server) guestToolConnection(r *http.Request, owner, machine, toolkit, n
 		return s.automation.accounts.ResolveConnection(ctx, owner, toolkit, name)
 	}
 	if name != "" {
-		return composio.Connection{}, registry.ErrNotFound
+		return composio.Connection{}, registry.ErrInvalid
 	}
 	connection, err := s.automation.accounts.ResolveMachineConnection(ctx, owner, machine, toolkit)
 	if errors.Is(err, registry.ErrNotFound) || errors.Is(err, composio.ErrConnectionInactive) {

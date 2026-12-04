@@ -391,10 +391,10 @@ func (s *Server) installHostBoundCA(w http.ResponseWriter, r *http.Request, p au
 	return write(w, http.StatusOK, map[string]any{"status": "installed", "execution_epoch": b.ExecutionEpoch, "ca_sha256": ca.digest})
 }
 
-func (s *Server) writeHostBoundEnvironmentMutation(w http.ResponseWriter, r *http.Request, raw json.RawMessage, machine string) error {
+func (s *Server) writeHostBoundEnvironmentMutation(w http.ResponseWriter, r *http.Request, raw json.RawMessage, organization, machine string) error {
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	attempted, syncErr := s.refreshHostBoundTrust(ctx, machine)
+	attempted, syncErr := s.refreshHostBoundTrust(ctx, organization, machine)
 	if !attempted && syncErr == nil {
 		return write(w, http.StatusOK, raw)
 	}
@@ -410,16 +410,18 @@ func (s *Server) writeHostBoundEnvironmentMutation(w http.ResponseWriter, r *htt
 	return write(w, http.StatusOK, response)
 }
 
-func (s *Server) refreshHostBoundTrust(ctx context.Context, machine string) (bool, error) {
+func (s *Server) refreshHostBoundTrust(ctx context.Context, organization, machine string) (bool, error) {
 	available, err := environment.HostBoundSchemaAvailable(ctx, s.DB.ReadDB())
 	if err != nil || !available {
 		return false, err
 	}
 	rows, err := s.DB.ReadDB().QueryContext(ctx, `SELECT m.id FROM machine_host_bound_trust h
 		JOIN machines m ON m.id=h.machine_id JOIN runtime_bindings b ON b.id=m.current_binding_id
+		JOIN machine_ownership o ON o.machine_id=m.id
 		WHERE m.deleted_at IS NULL AND h.binding_id=b.id AND h.incarnation_id=b.incarnation_id
 		  AND h.execution_epoch=b.execution_epoch AND b.power_state='running' AND (?='' OR m.id=?)
-		ORDER BY m.id`, machine, machine)
+		  AND (?='' OR o.organization_id=?)
+		ORDER BY m.id`, machine, machine, organization, organization)
 	if err != nil {
 		return false, err
 	}
@@ -462,7 +464,7 @@ func (s *Server) renewHostBoundTrust(ctx context.Context) {
 	defer tick.Stop()
 	for {
 		request, cancel := context.WithTimeout(ctx, time.Minute)
-		_, err := s.refreshHostBoundTrust(request, "")
+		_, err := s.refreshHostBoundTrust(request, "", "")
 		cancel()
 		if err != nil && ctx.Err() == nil {
 			slog.Warn("host-bound delivery reconciliation", "error", err)

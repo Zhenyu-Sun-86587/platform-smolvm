@@ -22,6 +22,7 @@ type networkPoolWorker struct {
 	attachment workerclient.NetworkAttachment
 	lookups    int
 	lookupErr  error
+	membership workerclient.NetworkMembershipRequest
 }
 
 func (w *networkPoolWorker) LookupAttachment(_ context.Context, ref workerclient.Execution) (workerclient.NetworkAttachment, error) {
@@ -34,6 +35,11 @@ func (w *networkPoolWorker) LookupAttachment(_ context.Context, ref workerclient
 	a := w.attachment
 	a.Lease.Execution = ref
 	return a, w.lookupErr
+}
+
+func (w *networkPoolWorker) ApplyMachineNetworkMembership(_ context.Context, request workerclient.NetworkMembershipRequest) (workerclient.NetworkMembership, error) {
+	w.membership = request
+	return request.Membership, nil
 }
 
 func TestWarmPoolClaimsChildOnPublishedDefaultNetwork(t *testing.T) {
@@ -178,6 +184,17 @@ func testWarmPoolDefaultNetwork(t *testing.T) {
 	}
 	lookups := worker.lookups
 	hit := accept("native-default", &network)
+	machine, err := e.DB.GetMachine(ctx, hit.MachineID)
+	if err != nil || hit.State != registry.Dispatching || hit.Stage != "warm_organization_network" || machine.CurrentBinding != nil {
+		t.Fatalf("warm stock escaped before its Worker policy was applied: %s/%s, binding %+v, %v", hit.State, hit.Stage, machine.CurrentBinding, err)
+	}
+	if err := e.drive(ctx, hit); err != nil {
+		t.Fatal(err)
+	}
+	hit, err = e.DB.GetOperation(ctx, hit.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var result struct {
 		Path    string `json:"launch_path"`
 		ChildOp string `json:"warm_child_operation_id"`
@@ -186,7 +203,7 @@ func testWarmPoolDefaultNetwork(t *testing.T) {
 		hit.State != registry.Succeeded || hit.RuntimeName != child.Target.InstanceID || worker.lookups != lookups {
 		t.Fatalf("claim did not transfer the prepared child directly: %+v", hit)
 	}
-	machine, err := e.DB.GetMachine(ctx, hit.MachineID)
+	machine, err = e.DB.GetMachine(ctx, hit.MachineID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,6 +219,12 @@ func testWarmPoolDefaultNetwork(t *testing.T) {
 	policy, err := e.DB.MachineNetworkPolicy(ctx, machine.ID)
 	if err != nil || len(policy.Networks) != 0 || policy.Status != "applied" {
 		t.Fatalf("unexpected network membership policy: %+v %v", policy, err)
+	}
+	expected := workerclient.Execution{InstanceID: b.RuntimeInstanceObjectID, IncarnationID: b.IncarnationID, Epoch: b.ExecutionEpoch}
+	witness := worker.membership
+	if witness.Expected != expected || witness.Membership.Isolated || len(witness.Membership.Networks) != 1 ||
+		!strings.HasPrefix(witness.Membership.Networks[0], "org-") {
+		t.Fatalf("Worker did not apply the organization default to the claimed execution: %+v", witness)
 	}
 	if _, err := e.DB.DB().ExecContext(ctx, `UPDATE meta SET settings_json=json_set(settings_json,'$.default_network_mode','fixed_internal')`); err != nil {
 		t.Fatal(err)

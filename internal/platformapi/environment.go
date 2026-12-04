@@ -118,7 +118,7 @@ func (s *Server) changeEnvironment(w http.ResponseWriter, r *http.Request, p aut
 	if err != nil {
 		return err
 	}
-	return s.writeHostBoundEnvironmentMutation(w, r, raw, "")
+	return s.writeHostBoundEnvironmentMutation(w, r, raw, p.OrganizationID, "")
 }
 
 func (s *Server) getMachineEnvironment(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -174,7 +174,7 @@ func (s *Server) putMachineEnvironment(w http.ResponseWriter, r *http.Request, p
 	if err != nil {
 		return err
 	}
-	return s.writeHostBoundEnvironmentMutation(w, r, raw, machine)
+	return s.writeHostBoundEnvironmentMutation(w, r, raw, p.OrganizationID, machine)
 }
 
 func environmentScope(scope string) string {

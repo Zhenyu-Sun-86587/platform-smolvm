@@ -187,34 +187,7 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 	if err != nil || len(bound) != 1 || bound[0].ConnectionID != "appconn_selected" {
 		t.Fatalf("first boot did not have the selected personal connection: %+v, %v", bound, err)
 	}
-	ready, err = db.GetOperation(ctx, ready.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var proof struct {
-		WarmAdmission registry.WarmAdmission `json:"warm_admission"`
-	}
-	if err := json.Unmarshal(ready.Dispatch, &proof); err != nil {
-		t.Fatal(err)
-	}
-	policy, err := db.MachineNetworkPolicy(ctx, ready.MachineID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	proof.WarmAdmission.Native.InitialNetworkPolicy = policy.RuntimePolicy()
-	proof.WarmAdmission.Observation.Native = &proof.WarmAdmission.Native
-	initialEpoch := int64(0)
-	proof.WarmAdmission.Observation.ExpectedExecutionEpoch = &initialEpoch
-	if _, err := db.Transition(ctx, ready.ID, registry.TransitionRequest{State: registry.Observing, Stage: "verify"}); err != nil {
-		t.Fatal(err)
-	}
-	ready, err = db.Transition(ctx, ready.ID, registry.TransitionRequest{
-		State: registry.Succeeded, Stage: "completed", PromoteBinding: true, Effect: registry.EffectApplied,
-		Observation: &proof.WarmAdmission.Observation, Result: proof.WarmAdmission.Result,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	ready = completeWarmFixture(t, db, ready.ID)
 	targets, err := s.agentTargets(ctx, org.ID, owner.ID, ready.MachineID)
 	if err != nil || len(targets) != 1 || !slices.Equal(targets[0].SpecAgents, []string{"codex"}) {
 		t.Fatalf("agent reconciliation did not select the specified account: %+v, %v", targets, err)
@@ -335,8 +308,8 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 	}
 	call(source, "DELETE", "/v1/machines/"+child.MachineID, `{"expected_generation":1}`, cleanup, "delete-child", 202)
 
-	const isolate = `INSERT INTO machine_network_memberships(machine_id,policy_revision,networks_json,applied_revision)
-		VALUES(?,2,'["private-group"]',1)`
+	const isolate = `UPDATE machine_network_memberships
+		SET policy_revision=policy_revision+1,networks_json='["private-group"]' WHERE machine_id=?`
 	if _, err := db.DB().ExecContext(ctx, isolate, ready.MachineID); err != nil {
 		t.Fatal(err)
 	}

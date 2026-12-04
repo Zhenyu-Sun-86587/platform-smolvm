@@ -121,6 +121,16 @@ func TestHostBoundApprovalSurvivesLostCommitAndRestarts(t *testing.T) {
 		return New(engine, &snapshots.Catalog{DB: db, Stage: state}, nil)
 	}
 	s := newServer()
+	owner, err := s.Auth.Bootstrap(ctx, "owner", "test password for host-bound delivery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureOwnsMachines(t, db, "machine")
+	if _, err := db.DB().ExecContext(ctx, "UPDATE machine_ownership SET visibility='shared' WHERE machine_id='machine'"); err != nil {
+		t.Fatal(err)
+	}
+	store := s.environmentStore()
+	store.OrganizationID = fixtureOrganization(t, db, owner.ID)
 	m, err := db.GetMachine(ctx, "machine")
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +143,7 @@ func TestHostBoundApprovalSurvivesLostCommitAndRestarts(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback()
-		_, err = s.environmentStore().Change(ctx, tx, revision, environment.Change{
+		_, err = store.Change(ctx, tx, revision, environment.Change{
 			Reference: environment.Reference{Kind: environment.Secret, Scope: environment.Global, Name: "TOKEN"},
 			Action:    "set", Value: "synthetic-host-bound-fixture",
 			HostBound: &environment.HostBoundOptions{Domains: domains, ReplaceIn: []string{"headers"}},

@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -222,7 +223,8 @@ func TestDormantForkKeepsSourceFencedAndChoosesSavedMemoryOrDisks(t *testing.T) 
 				if policy == nil || !policy.Isolated || policy.PolicyRevision != 2 || projected.Status != "applied" ||
 					projected.AppliedRevision != policy.PolicyRevision ||
 					(tc.isolatedTarget && len(policy.Networks) != 0) ||
-					(tc.isolatedSource && strings.Join(policy.Networks, ",") != "fixture-net") {
+					(tc.isolatedSource && (!slices.Equal(projected.Networks, []string{"fixture-net"}) ||
+						!slices.Equal(policy.Networks, projected.RuntimePolicy().Networks))) {
 					t.Fatalf("the first execution did not receive its network policy: %+v", policy)
 				}
 			}

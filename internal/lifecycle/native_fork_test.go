@@ -173,7 +173,7 @@ func nativeForkWorkerFixture(t *testing.T, ctx context.Context, workerID string)
 		t.Fatal(err)
 	}
 	if _, err := db.DB().ExecContext(ctx, `INSERT INTO machines(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running,worker_id)
-		VALUES ('source','source','t1',1,1,'running','{}','{}',0,?);
+		VALUES ('source','source','t1',1,1,'running','{"resources":{"cpu_count":1,"memory_mib":512}}','{}',0,?);
 		INSERT INTO runtime_bindings(id,machine_id,generation,runtime_name,status,task_namespace,spec_hash,runtime_instance_id,runtime_bundle_id,worker_id)
 		VALUES ('source-bind','source',1,'source','current','source-ns','digest',?,'managed',?);
 		UPDATE machines SET current_binding_id='source-bind' WHERE id='source';`, workerID, route.InstanceID, workerID); err != nil {
@@ -349,7 +349,8 @@ func TestNativeForkBatchPublishesEachChildWithItsInheritedNetworkPolicy(t *testi
 					t.Fatal(err)
 				}
 				if parameters.Children[index] != bindings[child.BindingID].RuntimeName || policy == nil ||
-					policy.PolicyRevision != 2 || policy.Isolated != tc.isolated || !slices.Equal(policy.Networks, desired.RuntimePolicy().Networks) {
+					policy.PolicyRevision != 2 || policy.Isolated != tc.isolated || !slices.Equal(policy.Networks, desired.RuntimePolicy().Networks) ||
+					(tc.isolated && len(tc.networks) == 0 && len(policy.Networks) != 0) {
 					t.Fatalf("child %d received network policy %+v", index, policy)
 				}
 			}
