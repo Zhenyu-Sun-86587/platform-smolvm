@@ -58,5 +58,23 @@ func TestMachineConsoleHistoryFollowAndAuthorization(t *testing.T) {
 	if err := json.NewDecoder(response.Body).Decode(&page); err != nil || string(page.Data) != "new line\n" || page.Next != 17 {
 		t.Fatal(page, err)
 	}
+	if err := response.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// An empty but current cursor still completes the HTTP handshake.
+	tail, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+path+"?follow=true&incarnation=boot&after=17", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail.Header.Set("Authorization", "Bearer "+f.readToken)
+	waiting, err := server.Client().Do(tail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer waiting.Body.Close()
+	if waiting.StatusCode != http.StatusOK || waiting.Header.Get("Content-Type") != "application/x-ndjson" {
+		t.Fatal(waiting.Status, waiting.Header)
+	}
 	cancel()
 }
