@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify default HTTPS, raw standby wake, and Guest raw publication on KVM."""
+"""Verify HTTPS, raw ingress, and private network policy on isolated KVM."""
 
 import argparse
 import base64
@@ -17,7 +17,8 @@ from authorized_services_kvm import (
     NETWORK, PROGRAM, RECEIPTS, SERVICE_PORT, create_service, identity, machine, tls_setup, token,
     wait_for, write_service,
 )
-from managed_system_vsock import Platform
+from guest_automatic_identity_kvm import guest_request
+from managed_system_vsock import Platform, vsock_probe_binary
 
 
 def serve(platform, ref, protocol, port):
@@ -111,7 +112,107 @@ def configure_named_https_certificate(platform_root, keys, gateway):
     assert gateway["named_service_tls"]["mode"] == "local_ca"
 
 
+def private_policy(platform, case):
+    isolated = case == "isolated-network"
+    dns_field = "dns_name" if isolated else "machine_dns_name"
+    peer, _, peer_ref = machine(platform, "allowed peer", "native")
+    peer_path = f"machines/{peer}"
+    write_service(platform, peer_ref)
+    serve(platform, peer_ref, "tcp", SERVICE_PORT)
+    def published_address():
+        result = platform.app(peer_path + "/network")
+        return result if result.get("state") == "published" and result.get(dns_field) else None
+
+    address = wait_for(published_address)
+    name = address[dns_field]
+    if not isolated:
+        assert name == "allowed-peer.machine.private", address
+
+    def assert_policy(mid, networks):
+        policy = platform.app(f"machines/{mid}/networks")
+        assert policy["isolated"] and policy["networks"] == networks and policy["status"] == "applied", policy
+        assert not platform.app(f"machines/{mid}/guest-access")["enabled"]
+
+    def allow(machine_path, key):
+        network_path = machine_path + "/networks"
+        revision = platform.app(network_path)["policy_revision"]
+        result = platform.app(network_path, "PUT", {"networks": ["team"]},
+                              {"If-Control-Epoch": platform.epoch, "Idempotency-Key": key,
+                               "If-Match": f'"{revision}"'})
+        assert result["status"] == "applied", result
+
+    def remove(machine_path, key):
+        ready = platform.wait_capability(machine_path, "lifecycle.stop", timeout=120)
+        platform.complete(platform.change(machine_path + "/stop", f"stop-{key}", {}, ready))
+        platform.complete(platform.change(machine_path, f"delete-{key}", {}, platform.app(machine_path), method="DELETE"))
+
+    accepted = platform.change("machines", "create-network-source", dict(name="network test source", template_id="t_system",
+                               runtime_instance_id=platform.serve_id, boot_mode="system", isolated=isolated, start=True,
+                               resources=dict(cpu_count=1, memory_mib=512)))
+    platform.complete(accepted)
+    source = accepted["machine_id"]
+    path = f"machines/{source}"
+    _, ref = platform.context(source)
+    write_service(platform, ref)
+    if isolated:
+        assert_policy(source, [])
+        probe = platform.place_probe(ref, vsock_probe_binary(platform.args, platform.root))
+        wait_for((platform.relay_dir / (ref["incarnation_id"] + ".sock")).is_socket)
+        for action in ("machine.read", "local_bridge.read"):
+            status, body = guest_request(platform, ref, probe, "POST", "guest/credential",
+                                         body={"action": action, "target_machine_id": source})
+            assert status == 403 and json.loads(body)["error"]["code"] == "PERMISSION_DENIED", (action, status, body)
+    else:
+        assert platform.app(path + "/guest-access")["enabled"]
+        assert platform.guest(ref, ["/usr/bin/perl", PROGRAM, "send-tcp", str(SERVICE_PORT), name, "default-network"]) == b"default-network\n"
+        allow(peer_path, "peer-team")
+
+    platform.guest(ref, ["/bin/sh", "-ec", 'if getent ahostsv4 "$1" >/dev/null; then exit 1; fi', "dns", name])
+    platform.guest(ref, ["/bin/sh", "-ec", 'if timeout 2 /usr/bin/perl "$1" send-tcp "$2" "$3" blocked; then exit 1; fi',
+                         "tcp", PROGRAM, str(SERVICE_PORT), address["private_ipv4"]])
+    if isolated:
+        allow(peer_path, "peer-team")
+    allow(path, "source-team")
+    if isolated:
+        assert_policy(source, ["team"])
+    names = platform.guest(ref, ["getent", "ahostsv4", name]).decode().splitlines()
+    assert {line.split()[0] for line in names} == {address["private_ipv4"]}, names
+    assert platform.guest(ref, ["/usr/bin/perl", PROGRAM, "send-tcp", str(SERVICE_PORT), name, "named-success"]) == b"named-success\n"
+    remove(peer_path, "peer")
+    if not isolated:
+        remove(path, "source")
+        print(json.dumps({"case": case, "peer_dns": name, "default_network_tcp": True,
+                          "denied_dns_and_tcp": True, "authorized_peer_tcp": True, "machines_reclaimed": True}))
+        return
+    fork_view = platform.wait_capability(path, "state.independent_fork")
+    fork = platform.complete(platform.change(path + "/forks", "fork-isolated", {"child_name": "isolated fork"}, fork_view))
+    child, = fork["children"]
+    assert_policy(child["machine_id"], ["team"])
+    remove(f"machines/{child['machine_id']}", "fork")
+
+    captured = platform.complete(platform.change(path + "/snapshots", "capture-isolated",
+                                 {"name": "isolation-fixture", "purpose": "clone", "capture_mode": "vm", "staged": True}, platform.app(path)))
+    snap = captured["result"]["snapshot_id"]
+    try:
+        restored = platform.change("restores", "restore-isolated", {"from_snapshot": f"isolation-fixture@{snap}",
+                                   "name": "isolated restore", "spec": {"version": 1, "networks": []}})
+        platform.complete(restored)
+        assert_policy(restored["machine_id"], [])
+        remove(f"machines/{restored['machine_id']}", "restore")
+    finally:
+        snapshot_path = f"snapshots/{snap}"
+        revision = platform.app(snapshot_path)["revision"]
+        headers = {"If-Control-Epoch": platform.epoch, "Idempotency-Key": "delete-isolation-fixture",
+                   "If-Match": f'"{revision}"'}
+        platform.complete(platform.app(snapshot_path, "DELETE", {}, headers, status=202))
+    remove(path, "source")
+    print(json.dumps({"case": case, "peer_dns": name, "denied_dns_and_tcp": True, "denied_guest_credentials": True,
+                      "authorized_peer_tcp": True, "fork_and_fixed_restore_isolated": True, "machines_reclaimed": True}))
+
+
 def exercise(platform, case, sandboxctl):
+    if case in ("private-dns", "isolated-network"):
+        return private_policy(platform, case)
     mid, _, ref = machine(platform, "sdk batch02 ingress", "native")
     if case == "named-https":
         return named_https(platform, mid, ref)
@@ -201,7 +302,9 @@ def main():
     for name in ("bundle", "platformd", "system-image"):
         parser.add_argument("--" + name, type=lambda value: Path(value).resolve(strict=True), required=True)
     parser.add_argument("--sandboxctl", type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--case", choices=("https-public", "named-https", "raw-standby", "guest-raw"), required=True)
+    parser.add_argument("--probe", type=lambda value: Path(value).resolve(strict=True))
+    parser.add_argument("--cc", default="cc")
+    parser.add_argument("--case", choices=("https-public", "named-https", "raw-standby", "guest-raw", "private-dns", "isolated-network"), required=True)
     parser.add_argument("--work-dir", default="/var/tmp", type=Path)
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -225,7 +328,7 @@ def main():
         keys, tls, gateway = tls_setup(root)
         configure_named_https_certificate(root, keys, gateway)
         gateway.update(raw_public_host="127.0.0.1", raw_port_range=[46040, 46059])
-        platform = Platform(args, root, stack, (NETWORK,), tls=tls, gateway=gateway)
+        platform = Platform(args, root, stack, (NETWORK,), tls=tls, gateway=gateway, default_network=NETWORK["network_id"])
         try:
             platform.start()
             exercise(platform, args.case, args.sandboxctl)
