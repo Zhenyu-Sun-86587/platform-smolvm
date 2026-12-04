@@ -9,6 +9,7 @@ from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, version
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 import secrets
 import signal
 import subprocess
@@ -225,6 +226,13 @@ def run_sdk_checks(args, selected, platform, keys):
             check_file_errors(args, client, platform, env)
         if "machine-token" in selected:
             check_machine_token(client, platform)
+        if "grpc" in selected:
+            with ExitStack() as guest:
+                machine = create(client, guest, "grpc-client")
+                run_check([args.grpc_test, "-test.run=^TestPublicGRPCLiveGuest$", "-test.v"], {
+                    **os.environ, "GRPC_TEST_ADDRESS": urlsplit(platform.origin).netloc,
+                    "GRPC_TEST_MACHINE": machine, "GRPC_TEST_CA": ca, "GRPC_TEST_TOKEN": grant["token"],
+                }, timeout=120)
         if "labels" in selected:
             check_labels(args, client, env)
         if "workers" in selected:
@@ -253,16 +261,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("bundle", "platformd", "system-image", "node"):
         parser.add_argument("--" + name, type=Path, required=True)
-    for name in ("workerd", "esbuild", "websockets-wheel"):
+    for name in ("workerd", "esbuild", "websockets-wheel", "grpc-test"):
         parser.add_argument("--" + name, type=Path)
     parser.add_argument("--work-dir", type=Path, default=Path("/var/tmp"))
-    parser.add_argument("--case", choices=CASES, action="append")
+    parser.add_argument("--case", choices=(*CASES, "grpc"), action="append")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     for name, value in vars(args).items():
         if isinstance(value, Path):
             setattr(args, name, value.resolve(strict=True))
     selected = args.case or CASES
+    if "grpc" in selected and not args.grpc_test:
+        parser.error("grpc requires the candidate platformapi Go test binary via --grpc-test")
     if "workers" in selected and not (args.workerd and args.esbuild):
         parser.error("workers requires --workerd and --esbuild")
     if "desktop" in selected and args.websockets_wheel:
