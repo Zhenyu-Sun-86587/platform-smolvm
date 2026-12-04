@@ -263,6 +263,12 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		detail["operation_id"] = active.OperationID
 		detail["retry"] = "poll_operation"
 	}
+	var retrieval *restoreRetrieval
+	if errors.As(err, &retrieval) {
+		detail["snapshot_id"] = retrieval.SnapshotID
+		detail["operation_id"] = retrieval.OperationID
+		detail["retry"] = retrieval.Retry
+	}
 	_ = write(w, status, map[string]any{"error": detail})
 }
 func decode(r *http.Request, v any) error {

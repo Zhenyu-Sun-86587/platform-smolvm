@@ -177,7 +177,7 @@ func (s *Server) snapshotRoutes() {
 				}
 				req.Name = v.ChildName
 			case "restore":
-				if hasSelector && v.SnapshotID != "" || !hasSelector && v.SnapshotID == "" {
+				if !validChildName(v.Name) || hasSelector && v.SnapshotID != "" || !hasSelector && v.SnapshotID == "" {
 					return registry.ErrInvalid
 				}
 				req.Name = v.Name
@@ -200,7 +200,7 @@ func (s *Server) snapshotRoutes() {
 					}
 					resolved, err := s.prepareVersionRestore(r.Context(), p, v, item)
 					if err != nil {
-						return err
+						return s.startRestoreRetrieval(r, p, err)
 					}
 					req.Kind, req.TemplateID, req.RuntimeInstanceID = resolved.Kind, resolved.TemplateID, resolved.RuntimeInstanceID
 					req.DesiredPower, req.MachineSpec, req.DefaultIdlePolicy = resolved.DesiredPower, resolved.MachineSpec, resolved.DefaultIdlePolicy
@@ -277,7 +277,11 @@ func (s *Server) snapshotRoutes() {
 				}
 				req.AllocateBinding = true
 			}
-			return s.accept(w, r, p, v, req)
+			err := s.accept(w, r, p, v, req)
+			if kind == "restore" && err != nil {
+				return s.startRestoreRetrieval(r, p, err)
+			}
+			return err
 		})
 	}
 	listSnapshots := func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {

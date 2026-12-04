@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"sandbox-platform/internal/auth"
@@ -62,8 +63,9 @@ func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v 
 	if err := p.Authorize(auth.ActionManage, item.MachineID); err != nil {
 		return resolved, err
 	}
-	if err := item.RequireLocal(); err != nil {
-		return resolved, snapshotUseError(err)
+	localErr := item.RequireLocal()
+	if localErr != nil && !errors.Is(localErr, snapshots.ErrSnapshotRemote) {
+		return resolved, localErr
 	}
 	if v.RequireCaptureMode == snapshots.CaptureVM && item.VM == nil {
 		return resolved, &lifecycle.Failure{Code: "CAPTURE_MODE_CONFLICT", Message: "this action requires a full VM state point"}
@@ -147,6 +149,9 @@ func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v 
 		resolved.DefaultIdlePolicy = lifecycle.JSON(lifecycle.IdlePolicy{Enabled: false})
 	}
 	v.SnapshotID, v.ManagedAutomations = item.ID, item.ManagedAutomations
+	if localErr != nil {
+		return resolved, &archivedRestore{item}
+	}
 	resolved.Request = lifecycle.JSON(v)
 	return resolved, nil
 }

@@ -37,8 +37,9 @@ type Transfer struct {
 	Updated          time.Time `json:"updated_at"`
 }
 
-const transferQuery = `SELECT operation_id,snapshot_id,direction,expected_snapshot_revision,state,attempt,bytes_transferred,
-	COALESCE(error_code,''),updated_at FROM snapshot_transfers WHERE operation_id=?`
+const transferProjection = `SELECT operation_id,snapshot_id,direction,expected_snapshot_revision,state,attempt,bytes_transferred,
+	COALESCE(error_code,''),updated_at FROM snapshot_transfers`
+const transferQuery = transferProjection + ` WHERE operation_id=?`
 
 func scanTransfer(row scanner) (Transfer, error) {
 	var a Transfer
@@ -50,6 +51,11 @@ func scanTransfer(row scanner) (Transfer, error) {
 
 func (c *Catalog) Transfer(ctx context.Context, id string) (Transfer, error) {
 	return scanTransfer(c.DB.ReadDB().QueryRowContext(ctx, transferQuery, id))
+}
+
+func (c *Catalog) ActiveUnarchive(ctx context.Context, snapshot string) (Transfer, error) {
+	return scanTransfer(c.DB.ReadDB().QueryRowContext(ctx, transferProjection+` WHERE snapshot_id=? AND direction='unarchive'
+		AND state IN ('queued','running','cancelling','aborting','committed')`, snapshot))
 }
 
 func ReserveTransfer(ctx context.Context, tx *sql.Tx, id, snapshot, direction string, revision int64) error {

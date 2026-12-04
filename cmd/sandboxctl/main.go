@@ -329,6 +329,7 @@ type apiErrorDetail = struct {
 	Code        string                `json:"code"`
 	Message     string                `json:"message"`
 	OperationID string                `json:"operation_id"`
+	SnapshotID  string                `json:"snapshot_id,omitempty"`
 	ExecID      string                `json:"exec_id,omitempty"`
 	Effect      string                `json:"effect"`
 	Retry       string                `json:"retry"`

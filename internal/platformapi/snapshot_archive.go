@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -20,6 +21,20 @@ import (
 	"sandbox-platform/internal/snapshots"
 	"sandbox-platform/internal/storage"
 )
+
+type snapshotTransferRequest struct {
+	ID       string `json:"snapshot_id"`
+	Revision int64  `json:"snapshot_revision"`
+}
+
+func (s *Server) snapshotTransferAcceptance(kind, direction string, request snapshotTransferRequest) registry.AcceptRequest {
+	return registry.AcceptRequest{Kind: kind, Heavy: true, OnAccepted: func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
+		if s.Snapshots.ArchiveProvider == nil {
+			return &lifecycle.Failure{Code: "ARCHIVE_NOT_CONFIGURED", Message: "snapshot archive storage is unavailable"}
+		}
+		return snapshots.ReserveTransfer(ctx, tx, op.ID, request.ID, direction, request.Revision)
+	}}
+}
 
 func (s *Server) snapshotArchiveRoutes() {
 	for direction, kind := range map[string]string{"archive": registry.SnapshotArchive, "unarchive": registry.SnapshotUnarchive} {
@@ -36,17 +51,8 @@ func (s *Server) snapshotArchiveRoutes() {
 			if err := decode(r, &body); err != nil {
 				return err
 			}
-			id := r.PathValue("snap")
-			request := struct {
-				ID       string `json:"snapshot_id"`
-				Revision int64  `json:"snapshot_revision"`
-			}{id, expected}
-			req := registry.AcceptRequest{Kind: kind, Heavy: true, OnAccepted: func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
-				if s.Snapshots.ArchiveProvider == nil {
-					return &lifecycle.Failure{Code: "ARCHIVE_NOT_CONFIGURED", Message: "snapshot archive storage is unavailable"}
-				}
-				return snapshots.ReserveTransfer(ctx, tx, op.ID, id, direction, expected)
-			}}
+			request := snapshotTransferRequest{r.PathValue("snap"), expected}
+			req := s.snapshotTransferAcceptance(kind, direction, request)
 			return s.accept(w, r, p, request, req)
 		})
 	}
@@ -60,6 +66,64 @@ func (s *Server) snapshotArchiveRoutes() {
 		}
 		return write(w, http.StatusOK, attempt)
 	})
+}
+
+type archivedRestore struct{ item snapshots.Snapshot }
+
+func (e *archivedRestore) Error() string { return snapshots.ErrSnapshotRemote.Error() }
+
+type restoreRetrieval struct {
+	*lifecycle.Failure
+	SnapshotID, OperationID, Retry string
+}
+
+func (e *restoreRetrieval) Unwrap() error { return e.Failure }
+
+func (s *Server) startRestoreRetrieval(r *http.Request, p auth.Principal, restoreErr error) error {
+	var archived *archivedRestore
+	if !errors.As(restoreErr, &archived) {
+		return restoreErr
+	}
+	ctx, id := r.Context(), archived.item.ID
+	request := snapshotTransferRequest{id, archived.item.Revision}
+	req := s.snapshotTransferAcceptance(registry.SnapshotUnarchive, "unarchive", request)
+	req.PrincipalID, req.CredentialID = p.ID, p.CredentialID
+	req.Epoch, req.Key = r.Header.Get("If-Control-Epoch"), r.Header.Get("Idempotency-Key")
+	// Keep the optional retrieval separate from the subsequent restore and
+	// from an explicitly submitted transfer.
+	req.Scope = "POST /v1/restores/retrieve/" + url.PathEscape(id)
+	req.Request = lifecycle.JSON(request)
+	op, _, err := s.DB.Accept(ctx, req)
+	if errors.Is(err, registry.ErrOperationActive) || errors.Is(err, registry.ErrRevision) {
+		transfer, transferErr := s.Snapshots.ActiveUnarchive(ctx, id)
+		if transferErr == nil {
+			op, err = s.DB.GetOperation(ctx, transfer.ID)
+		} else if errors.Is(transferErr, sql.ErrNoRows) {
+			current, readErr := s.Snapshots.Get(ctx, id)
+			if readErr != nil {
+				return readErr
+			}
+			if current.RequireLocal() == nil {
+				return &restoreRetrieval{&lifecycle.Failure{Code: "SNAPSHOT_RETRIEVED", Message: "The snapshot is ready. Retry creation from the same version."},
+					id, current.TransferAttemptID, "after_precondition"}
+			}
+		} else {
+			return transferErr
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if op.State == registry.Failed || op.State == registry.Cancelled || op.State == registry.RecoveryRequired {
+		return &restoreRetrieval{&lifecycle.Failure{Code: "SNAPSHOT_RETRIEVAL_FAILED", Message: "Snapshot retrieval did not complete. Inspect the operation before retrying."},
+			id, op.ID, "poll_operation"}
+	}
+	if op.State == registry.Succeeded {
+		return &restoreRetrieval{&lifecycle.Failure{Code: "SNAPSHOT_RETRIEVED", Message: "The snapshot is ready. Retry creation from the same version."},
+			id, op.ID, "after_precondition"}
+	}
+	return &restoreRetrieval{&lifecycle.Failure{Code: "SNAPSHOT_RETRIEVING", Message: "The snapshot is being retrieved. Wait for the operation, then retry creation from the same version."},
+		id, op.ID, "poll_operation"}
 }
 
 func (s *Server) transferSnapshot(ctx context.Context, j *lifecycle.Job) error {
