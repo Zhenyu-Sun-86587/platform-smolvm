@@ -122,6 +122,13 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   }, [preview])
   const [region, setRegion] = useState("fra")
   const [isolated, setIsolated] = useState(false)
+  const [owner, setOwner] = useState("")
+  const [shared, setShared] = useState(false)
+  const identity = control.data?.principal
+  const canDelegate = identity?.organization_role === "admin" || identity?.organization_role === "owner"
+  const members = useCollection<{principal_id: string; username: string}>(
+    !preview && canDelegate && identity?.organization_id ? "organizations/" + segment(identity.organization_id) + "/members" : "", revision,
+  )
   const [labels, setLabels] = useState("")
   const [custom, setCustom] = useState(false)
   const [inheritSize, setInheritSize] = useState(!preview)
@@ -162,7 +169,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const observation = useRemote<Operation>(operationID ? operation(operationID) : "", revision)
   const current = retry?.diskGiB ? undefined : observation.data ?? receipt
   const machine = useRemote<Machine>(
-    current?.state === "succeeded" && current.machine_id ? "machines/" + segment(current.machine_id) : "", revision,
+    current?.state === "succeeded" && current.machine_id && !owner ? "machines/" + segment(current.machine_id) : "", revision,
   )
   const ready = machine.data && machinePowerState(machine.data) === "running" &&
     (machine.data.health?.guest_management ?? machine.data.guest_management_status) === "ready"
@@ -207,6 +214,8 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
       template_id: selected.id,
       resources,
       start: dataDiskGiB ? false : start,
+      owner_principal_id: owner || undefined,
+      visibility: shared ? "shared" : undefined,
     }
     if (system && runtime) {
       if (isolated) body.isolated = true
@@ -323,6 +332,18 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
         {name && nameIssue && <span className={styles.fieldError} id="machine-name-error">{nameIssue}</span>}
       </label>
 
+      {!preview && identity?.organization_id && <>
+        {canDelegate && <label className={styles.field}><span>{t("Machine owner", "机器所有者")}</span>
+          <select value={owner} onChange={event => { setOwner(event.target.value); if (event.target.value) setShared(false) }} disabled={busy || uncertain}>
+            <option value="">{t("Me", "我")}</option>
+            {members.items?.filter(member => member.principal_id !== identity.principal_id).map(member =>
+              <option key={member.principal_id} value={member.principal_id}>{member.username}</option>)}
+          </select>
+          <Callout error={members.error} />
+        </label>}
+        <label className={styles.checkbox}><input type="checkbox" checked={shared} disabled={busy || uncertain || !!owner}
+          onChange={event => setShared(event.target.checked)} /> {t("Share with the organization", "与组织共享")}</label>
+      </>}
       {preview ? <label className={styles.field}><span className={styles.fieldCaption}>{t("Region", "地区")} <CircleHelp size={12} aria-hidden="true" /></span>
         <select value={region} disabled={busy || uncertain} onChange={event => setRegion(event.target.value)}><option value="fra">{t("Frankfurt (fra)", "法兰克福 (fra)")}</option><option value="nyc">{t("New York (nyc)", "纽约 (nyc)")}</option></select>
       </label> : <label className={styles.field}><span>{t("Machine source", "机器来源")}</span>

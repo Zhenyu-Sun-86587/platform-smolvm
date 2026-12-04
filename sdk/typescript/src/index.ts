@@ -193,6 +193,7 @@ export interface MemoryForkObservation {
   unavailable_reason?: string
 }
 export interface ForkBatch {
+  visibility?: MachineVisibility
   managed_agent_sessions?: boolean
   managed_automations?: boolean
   memory_fork_backend?: MemoryForkBackend
@@ -300,6 +301,8 @@ export interface SystemMetrics extends MetricObservation {
   used_disk_gb?: number; boot_id?: string; platform: PlatformMetrics
 }
 export interface Control {
+  principal?: { principal_id?: string; username?: string; organization_id?: string; organization_role?: OrganizationRole;
+    installation_owner?: boolean; organization_key?: boolean; scope?: { access: string; machine_id?: string } }
   installation_id?: string
   control_epoch: string
   default_boot_mode?: BootMode
@@ -395,7 +398,18 @@ export interface MachineNetwork extends Required<NetworkSelection> {
 }
 export interface NetworkDefaults { default_network_mode?: NetworkMode; default_network_id?: string }
 export interface CreateVolumeAttachment { volume_id: string; mount_path: string; mode?: "rw" | "ro" }
+export type OrganizationRole = "owner" | "admin" | "member"
+export type MachineVisibility = "private" | "shared"
+export interface Organization {
+  organization_id: string
+  name: string
+  role: OrganizationRole
+  created_at: string
+}
+
 export interface CreateMachine {
+  owner_principal_id?: string
+  visibility?: MachineVisibility
   memory_fork_profile?: MemoryForkProfile
   placement?: WorkerPlacement
   live_compute_growth?: boolean
@@ -419,6 +433,7 @@ export interface CreateMachineFromSnapshot {
   isolated?: boolean
 }
 export interface Machine extends Omit<CreateMachine, "lifecycle_policy" | "network"> {
+  organization_id?: string
   web_url?: string
   desktop_url?: string
   delete_at?: string
@@ -714,12 +729,38 @@ export class Client {
   readonly machineStorage = new MachineStorageResource(this)
   readonly agents = new AgentSessionsResource(this)
 
-  constructor(url: string, private readonly token?: string, options: ClientOptions = {}) {
+  constructor(url: string, private readonly token?: string, private readonly clientOptions: ClientOptions = {}) {
     this.base = new URL(url.replace(/\/$/, "") + "/v1/")
-    this.transport = new FetchTransport(options)
+    this.transport = new FetchTransport(clientOptions)
   }
 
   close() { this.transport.close() }
+
+  /** Scope calls from the returned client without changing any device's selection. */
+  withOrganization(organization: string): Client {
+    const scoped = new Client(this.base.origin, this.token, { ...this.clientOptions, organization })
+    scoped.csrf = this.csrf
+    return scoped
+  }
+
+  listOrganizations(signal?: AbortSignal) { return this.pages<Organization>("organizations", 100, signal) }
+
+  selectOrganization(organization: string, signal?: AbortSignal) {
+    return this.json<{ organization_id: string }>("organizations/current", {
+      method: "PUT", signal, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ organization_id: organization }),
+    })
+  }
+
+  acceptOrganizationInvitation(token: string, password: string) {
+    return this.json<{ organization_id: string }>("auth/organization-invitations/accept", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, password }),
+    })
+  }
+
+  setMachineVisibility(id: string, visibility: MachineVisibility, options?: WriteOptions) {
+    return this.mutate<{ visibility: MachineVisibility }>(machine(id) + "/visibility", { visibility }, { ...options, method: "PATCH" })
+  }
 
   private url(path: string): URL {
     const pathname = path.split("?")[0]
@@ -736,6 +777,7 @@ export class Client {
 
   async response(path: string, init: RequestInit = {}): Promise<Response> {
     const headers = new Headers(init.headers)
+    if (this.clientOptions.organization && !headers.has("X-Sandbox-Organization")) headers.set("X-Sandbox-Organization", this.clientOptions.organization)
     if (this.token) headers.set("Authorization", `Bearer ${this.token}`)
     if (this.csrf && !["GET", "HEAD"].includes(init.method ?? "GET")) {
       headers.set("X-CSRF-Token", this.csrf)
@@ -936,7 +978,9 @@ export class Client {
     if (!this.token) throw new Error("Bearer authentication is required for a header-based socket")
     const url = this.url(path)
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
-    return connect(url, protocol, new Headers({ Authorization: `Bearer ${this.token}` }))
+    const headers = new Headers({ Authorization: `Bearer ${this.token}` })
+    if (this.clientOptions.organization) headers.set("X-Sandbox-Organization", this.clientOptions.organization)
+    return connect(url, protocol, headers)
   }
 
   createMachine(spec: CreateMachine | CreateMachineFromSnapshot, options?: WriteOptions) { return this.mutate("machines", spec, options) }
@@ -1188,9 +1232,9 @@ export class Client {
   clone(id: string, childName: string, options?: MachineWriteOptions) {
     return this.machineMutation(id, "clones", { child_name: childName, copy_policy: "managed_clean" }, options)
   }
-  async fork(id: string, childName: string, { requireIndependent, memoryForkBackend, isolated, deleteAfter, ...options }: MachineWriteOptions & { requireIndependent?: boolean; memoryForkBackend?: MemoryForkBackend; isolated?: boolean; deleteAfter?: SpecDeleteAfter } = {}) {
+  async fork(id: string, childName: string, { requireIndependent, memoryForkBackend, isolated, deleteAfter, visibility, ...options }: MachineWriteOptions & { requireIndependent?: boolean; memoryForkBackend?: MemoryForkBackend; isolated?: boolean; deleteAfter?: SpecDeleteAfter; visibility?: MachineVisibility } = {}) {
     if (memoryForkBackend && !requireIndependent) throw new TypeError("memoryForkBackend requires requireIndependent: true")
-    return this.machineMutation(id, "forks", { child_name: childName, require_independent: requireIndependent || undefined, memory_fork_backend: memoryForkBackend, isolated, delete_after: deleteAfter }, options)
+    return this.machineMutation(id, "forks", { child_name: childName, require_independent: requireIndependent || undefined, memory_fork_backend: memoryForkBackend, isolated, delete_after: deleteAfter, visibility }, options)
   }
   forkBatch(id: string, request: ForkBatch, options?: MachineWriteOptions) {
     return this.machineMutation(id, "fork-batches", { require_independent: true, ...request }, options)

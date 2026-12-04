@@ -6,9 +6,9 @@ import type { ReactNode } from "react"
 import {
   Activity, Bot, Box, ChevronRight, ChevronUp, ChevronsLeft, Code2, Globe2, HardDrive, Home,
   Languages, KeyRound, Layers3, Link2, ListChecks, LockKeyhole, LogOut, Menu, Moon, PanelsTopLeft, Workflow,
-  Plus, Search, Server, Settings2, Smartphone, Sun, X,
+  Building2, Check, Plus, Search, Server, Settings2, Smartphone, Sun, X,
 } from "lucide-react"
-import type { Machine, Snapshot } from "../../sdk/typescript/src/index"
+import type { Machine, Snapshot, Organization } from "../../sdk/typescript/src/index"
 import { friendlyText } from "./display"
 import { fixtureScene, useCollection } from "./api"
 import { CommandPalette } from "./features/shell/CommandPalette"
@@ -80,12 +80,15 @@ function allowsShortcuts(target: EventTarget | null) {
   ))
 }
 
-export function Shell({ page, machines, runtime, ready, username, signOut, revision, children }: {
+export function Shell({ page, machines, runtime, ready, username, organizations, organization, selectOrganization, signOut, revision, children }: {
   page: string
   machines?: Machine[]
   runtime?: string
   ready?: boolean
   username?: string
+  organizations?: Organization[]
+  organization?: Organization
+  selectOrganization: (id: string) => void
   signOut: () => void
   revision: number
   children: (commands: { onSearch: () => void }) => ReactNode
@@ -202,11 +205,14 @@ export function Shell({ page, machines, runtime, ready, username, signOut, revis
           <button className="account" aria-label={t("Workspace account")}>
             <span className="avatar" aria-hidden="true">{username?.[0]?.toUpperCase() ?? "S"}</span>
             {!compact && <><span className="account-copy">{username ?? t("Local account")}
-              <small>{fixtureScene ? t("Sandbox workspace") : t("Self-hosted workspace")}</small>
+              <small>{fixtureScene ? t("Sandbox workspace") : organization?.name ?? t("Self-hosted workspace")}</small>
             </span><ChevronUp size={13} aria-hidden="true" /></>}
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent className="account-menu" side="top" align="start">
+          {organizations?.map(item => <DropdownMenuItem key={item.organization_id} onSelect={() => {
+            if (item.organization_id !== organization?.organization_id) selectOrganization(item.organization_id)
+          }}>{item.organization_id === organization?.organization_id ? <Check /> : <Building2 />}{item.name}</DropdownMenuItem>)}
           <DropdownMenuItem onSelect={() => setLanguage(lang === "en" ? "zh" : "en")}><Languages />中 / EN</DropdownMenuItem>
           <DropdownMenuItem onSelect={toggleTheme}>{dark ? <Sun /> : <Moon />}{dark ? t("Use light theme") : t("Use dark theme")}</DropdownMenuItem>
           <DropdownMenuItem asChild><a href="/assets/console-source.tar.gz" download><Code2 />{t("Source")}</a></DropdownMenuItem>
@@ -223,7 +229,7 @@ export function Shell({ page, machines, runtime, ready, username, signOut, revis
       <header className="topbar">
         {mobile
           ? <IconButton ref={navigationTrigger} aria-label={t("Open navigation")} aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><Menu size={19} /></IconButton>
-          : <><a className="workspace-crumb" href="#/dashboard">{t("Sandbox workspace")}</a><span className="crumb-separator" aria-hidden="true">/</span></>}
+          : <><a className="workspace-crumb" href="#/dashboard">{organization?.name ?? t("Sandbox workspace")}</a><span className="crumb-separator" aria-hidden="true">/</span></>}
         <span className="topbar-page">{title}</span>
         <div className="top-tools">
           <LanguageSwitcher />

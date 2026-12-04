@@ -166,6 +166,7 @@ export function copyDialog(m: Machine, actions: Actions, live: boolean, independ
         value: m.name + (live ? "-fork" : "-clone"),
         required: true,
       },
+      ...(live && m.visibility === "shared" ? [{ name: "shared", label: t("Share the Fork with the organization", "与组织共享分支"), type: "checkbox" as const }] : []),
       ...(independent ? [forkMemoryField(m.capabilities?.["state.independent_fork"])] : []),
       ...(live && deep ? [{ name: "isolated", label: t("Isolate the new machine", "隔离新机器"), type: "checkbox" as const }] : []),
     ],
@@ -175,6 +176,7 @@ export function copyDialog(m: Machine, actions: Actions, live: boolean, independ
         {
           child_name: str(f, "child_name"),
           expected_generation: m.binding_generation,
+          ...(live && f.has("shared") ? { visibility: "shared" } : {}),
           ...(live ? {} : { copy_policy: "managed_clean" }),
           ...(live && deep && f.has("isolated") ? { isolated: true } : {}),
           ...(independent ? { require_independent: true, ...forkMemoryRequest(f) } : {}),
@@ -259,6 +261,7 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
   const [managedAgents, setManagedAgents] = useState(false)
   const [managedAutomations, setManagedAutomations] = useState(true)
   const [isolated, setIsolated] = useState(false)
+  const [shared, setShared] = useState(false)
   const [bestEffort, setBestEffort] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>()
@@ -281,6 +284,7 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
       setNamesText("")
       setBackend("auto")
       setIsolated(false)
+      setShared(false)
     }
   }, [open, m.machine_id, m.name, initialCount, stoppedClone])
 
@@ -320,6 +324,7 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
         op = await actions.mutate<Operation>("machines/" + segment(m.machine_id) + "/fork-batches", {
           expected_generation: m.binding_generation,
           require_independent: true,
+          ...(shared ? { visibility: "shared" } : {}),
           ...(isolated ? { isolated: true } : {}),
           ...(chosenBackend ? { memory_fork_backend: chosenBackend } : {}),
           ...(power === "running" && managedAgents ? { managed_agent_sessions: true } : {}),
@@ -331,6 +336,7 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
         op = await actions.mutate<Operation>("machines/" + segment(m.machine_id) + "/forks", {
           child_name: targetNames[0],
           expected_generation: m.binding_generation,
+          ...(shared ? { visibility: "shared" } : {}),
           ...(deep && isolated ? { isolated: true } : {}),
           ...(deep && !managedAutomations ? { managed_automations: false } : {}),
           ...(supportsIndependent || dormantFork ? { require_independent: true, ...(canCapture && chosenBackend ? { memory_fork_backend: chosenBackend } : {}) } : {}),
@@ -424,6 +430,10 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
         </label>
       )}
 
+      {!stoppedClone && m.visibility === "shared" && <label className="row" style={{ gap: 8 }}>
+        <input type="checkbox" checked={shared} onChange={event => setShared(event.target.checked)} />
+        <span>{t("Share the Fork with the organization", "与组织共享分支")}</span>
+      </label>}
       {deep && canCapture && <details className="disclosure">
         <summary>{t("Advanced options", "高级选项")}</summary>
         <div className="stack" style={{ paddingTop: 8 }}>

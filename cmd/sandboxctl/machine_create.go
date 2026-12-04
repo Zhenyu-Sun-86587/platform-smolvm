@@ -267,7 +267,7 @@ func (c *client) createNamedMachine(cmd *cobra.Command, path string, args []stri
 func (c *client) createMachine() *cobra.Command {
 	var deleteAfter string
 	var fromSnapshot, template, bootMode, runtimeInstance, networkID, networkMode, workerID, lifecycleJSON, memoryProfile string
-	var size, restoreSpec, team string
+	var size, restoreSpec, team, ownerPrincipal, visibility string
 	var volumeArgs []string
 	var autoPlacement bool
 	var start, coldStart, idle, liveGrowth, connect, noConnect, noGuestAccess, isolated bool
@@ -278,6 +278,9 @@ func (c *client) createMachine() *cobra.Command {
 		}
 		if connect && (c.jsonOutput || c.noWait || !start) {
 			return errors.New("--connect cannot be combined with --json, --no-wait or --start=false")
+		}
+		if (cmd.Flags().Changed("from-snapshot") || cmd.Flags().Changed("team")) && (ownerPrincipal != "" || visibility != "") {
+			return errors.New("--owner and --visibility require creation from a template")
 		}
 		if cmd.Flags().Changed("team") {
 			if team == "" {
@@ -380,6 +383,12 @@ func (c *client) createMachine() *cobra.Command {
 			"template_id": selected.ID, "boot_mode": bootMode, "start": start,
 			"resources": resources,
 		}
+		if ownerPrincipal != "" {
+			body["owner_principal_id"] = ownerPrincipal
+		}
+		if visibility != "" {
+			body["visibility"] = visibility
+		}
 		if cmd.Flags().Changed("delete-after") {
 			rule, err := parseDeleteAfter(deleteAfter)
 			if err != nil {
@@ -463,6 +472,8 @@ func (c *client) createMachine() *cobra.Command {
 		}, connect, noConnect)
 	})
 	create.Aliases = []string{"create"}
+	create.Flags().StringVar(&ownerPrincipal, "owner", "", "Organization member principal ID for a delegated create")
+	create.Flags().StringVar(&visibility, "visibility", "", "Machine visibility (private or shared)")
 	create.Flags().StringVar(&deleteAfter, "delete-after", "", deleteAfterHelp)
 	create.Flags().StringVar(&template, "template", "", "Template ID (defaults to the latest usable template in the preferred boot mode)")
 	create.Flags().StringArrayVar(&volumeArgs, "volume", nil, "Mount a persistent volume as VOLUME_ID:/guest/path[:ro|rw] (repeatable)")

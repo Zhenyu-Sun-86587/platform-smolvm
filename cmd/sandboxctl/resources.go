@@ -171,7 +171,7 @@ func (c *client) machines() *cobra.Command {
 	group.AddCommand(c.machineBackupCommands(), c.machineStorageCommands())
 	group.AddCommand(c.machineMigrationCommands()...)
 	group.AddCommand(c.machineSpecCommand(), c.machineLabelsCommand(), c.machineGuestAccessCommand())
-	group.AddCommand(c.machineEgressCommand())
+	group.AddCommand(c.machineEgressCommand(), c.changeMachineVisibility())
 	group.AddCommand(c.listMachines(), c.showItem("machines"), c.update("patch MACHINE", "machines", "PATCH", true))
 	group.AddCommand(sub("dependencies MACHINE", "List lineage and native dependencies", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		return c.showMachine(cmd, args[0], "/dependencies")
@@ -314,6 +314,7 @@ func setMemoryForkBackend(body map[string]any, backend string) error {
 }
 
 func (c *client) machineFork(name string) *cobra.Command {
+	var visibility string
 	var memoryBackend, deleteAfter string
 	var isolated bool
 	independent := name == "live-fork"
@@ -331,6 +332,9 @@ func (c *client) machineFork(name string) *cobra.Command {
 			return err
 		}
 		body := map[string]any{"child_name": args[1], "expected_generation": m.Generation}
+		if visibility != "" {
+			body["visibility"] = visibility
+		}
 		if cmd.Flags().Changed("isolated") {
 			body["isolated"] = isolated
 		}
@@ -366,6 +370,7 @@ func (c *client) machineFork(name string) *cobra.Command {
 	if name == "fork" {
 		child.Flags().BoolVar(&independent, "require-independent", false, "Require verified runtime resource independence")
 	}
+	child.Flags().StringVar(&visibility, "visibility", "", "Visibility of the Fork (private or shared)")
 	return child
 }
 

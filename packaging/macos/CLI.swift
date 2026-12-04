@@ -39,7 +39,7 @@ struct CLI: Sendable {
     let options: [String]
 
     private static let profileEnvironment = [
-        "SANDBOX_URL", "SANDBOX_TOKEN", "SANDBOX_CA_FILE", "SANDBOX_PROFILE", "SANDBOXCTL_CONFIG_DIR"
+        "SANDBOX_URL", "SANDBOX_TOKEN", "SANDBOX_ORGANIZATION", "SANDBOX_CA_FILE", "SANDBOX_PROFILE", "SANDBOXCTL_CONFIG_DIR"
     ]
 
     func arguments(_ command: [String], at origin: URL?) -> [String] {

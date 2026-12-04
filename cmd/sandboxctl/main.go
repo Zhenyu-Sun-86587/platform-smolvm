@@ -27,7 +27,7 @@ import (
 
 type client struct {
 	origin, token, caFile, certSHA256, username  string
-	profileName, configDir                       string
+	profileName, configDir, organization         string
 	useProfiles, explicitOrigin, explicitProfile bool
 	jsonOutput, noWait                           bool
 	strictResult                                 bool
@@ -171,6 +171,7 @@ func rootCommand() (*cobra.Command, *client) {
 		profile = "default"
 	}
 	root.PersistentFlags().StringVar(&api.profileName, "profile", profile, "Saved Platform profile (SANDBOX_PROFILE)")
+	root.PersistentFlags().StringVar(&api.organization, "organization", os.Getenv("SANDBOX_ORGANIZATION"), "Organization for this command (SANDBOX_ORGANIZATION)")
 	root.PersistentFlags().StringVar(&api.configDir, "config-dir", os.Getenv("SANDBOXCTL_CONFIG_DIR"), "Local profile directory")
 	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		api.explicitOrigin = api.explicitOrigin || cmd.Flags().Changed("url")
@@ -189,6 +190,7 @@ func rootCommand() (*cobra.Command, *client) {
 	root.PersistentFlags().StringVar(&api.key, "idempotency-key", "", "Idempotency key for the mutation")
 	root.PersistentFlags().Int64Var(&api.revision, "revision", 0, "Original resource revision for a replay or explicit update")
 	root.PersistentFlags().Int64Var(&api.generation, "generation", 0, "Original machine generation for a replay")
+	root.AddCommand(api.organizations())
 	root.AddCommand(api.workers(), api.machines(), api.tasks(), api.operations(), api.snapshots(), api.volumes(), api.services(),
 		api.files(), api.fileV2CopyCommand(), api.leases(), api.desktops(), api.credentials(), api.templates(), api.settings(), api.lifecyclePolicy(), api.events(),
 		api.exec(), api.execs(), api.ssh(), api.sshConfig(), api.sshHostKey(), api.sshProxy(), api.portForward(),
@@ -290,7 +292,12 @@ func (c *client) request(ctx context.Context, method, path string, body io.Reade
 		}
 		req.Header[key] = values
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if c.organization != "" {
+		req.Header.Set("X-Sandbox-Organization", c.organization)
+	}
 	switch method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
 	default:

@@ -276,6 +276,9 @@ func (c *client) dialStream(ctx context.Context, path, protocol string, extraHea
 		headers = make(http.Header)
 	}
 	headers.Set("Authorization", "Bearer "+c.token)
+	if c.organization != "" {
+		headers.Set("X-Sandbox-Organization", c.organization)
+	}
 	connect, cancelConnect := context.WithTimeout(ctx, dialBudget)
 	ws, response, err := websocket.Dial(connect, endpoint.String(), &websocket.DialOptions{
 		HTTPClient: c.http, HTTPHeader: headers, Subprotocols: []string{protocol}, CompressionMode: websocket.CompressionDisabled,

@@ -6,7 +6,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { createRoot } from "react-dom/client"
 import { PlatformError, terminalStates } from "../../sdk/typescript/src/index"
-import type { Control, Machine, Mutation, Operation } from "../../sdk/typescript/src/index"
+import type { Control, Machine, Mutation, Operation, Organization, OrganizationRole } from "../../sdk/typescript/src/index"
 import { pause } from "../../sdk/typescript/src/transport"
 import { api, fixtureHash, fixtureScene, useCollection } from "./api"
 import { AgentsPage } from "./AgentSessions"
@@ -29,6 +29,7 @@ import { VolumeCatalog } from "./volumes"
 import { machineHref, pageHref, readRoute } from "./routes"
 import type { Route } from "./routes"
 import { DetailDrawer, Skeleton } from "./ui"
+import { OrganizationSettings } from "./features/settings/OrganizationSettings"
 import { DeviceAuthorization } from "./features/settings/DeviceAuthorization"
 import "./style.css"
 
@@ -47,7 +48,7 @@ export type Actions = {
   refresh: () => void
 }
 
-type PlatformControl = Control & { principal?: { username?: string; scope?: { access: string; machine_id?: string } } }
+type PlatformControl = Control & { principal?: { username?: string; principal_id?: string; installation_owner?: boolean; organization_role?: OrganizationRole; organization_id?: string; scope?: { access: string; machine_id?: string } } }
 type GlobalRoute = Extract<Route, { action?: "new" }>
 type View = { at: Route; background: GlobalRoute }
 const isGlobal = (route: Route): route is GlobalRoute =>
@@ -98,6 +99,34 @@ function needsOperationFeedback(operation: Operation) {
     operation.effect === "partial" || operation.effect === "unknown" || operation.result?.status === "requires_restart")
 }
 
+function JoinOrganization({ token }: { token: string }) {
+  const [error, setError] = useState<unknown>()
+  const [busy, setBusy] = useState(false)
+  const [accepted, setAccepted] = useState(false)
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    setBusy(true)
+    setError(undefined)
+    try {
+      await api.acceptOrganizationInvitation(token, str(form, "password"))
+      setAccepted(true)
+    } catch (error) { setError(error) } finally { setBusy(false) }
+  }
+  return <main className="login"><section><Brand /><h1>{t("Join organization", "加入组织")}</h1>
+    {accepted ? <>
+      <p>{t("Invitation accepted.", "已接受邀请。")}</p>
+      <a href="#/dashboard" onClick={() => { location.hash = "#/dashboard"; location.reload() }}>{t("Continue to workspace", "进入工作区")}</a>
+    </> : <form onSubmit={submit}>
+      <label className="field"><span>{t("Choose a password, or enter the password for your existing account", "设置密码，或输入已有账号的密码")}</span>
+        <input name="password" type="password" autoComplete="current-password" required maxLength={1024} autoFocus />
+      </label>
+      <Callout error={error} />
+      <button className="primary" disabled={busy}>{t("Accept invitation", "接受邀请")}</button>
+    </form>}
+  </section></main>
+}
+
 function App() {
   useI18n()
   const advanced = useAdvancedMode()
@@ -106,6 +135,16 @@ function App() {
   const [sessionError, setSessionError] = useState<unknown>()
   const [revision, setRevision] = useState(0)
   const [control, setControl] = useState<PlatformControl>()
+  const organizations = useCollection<Organization>(auth === "signed_in" && !fixtureScene ? "organizations" : "", revision)
+  const org = organizations.items?.find(item => item.organization_id === control?.principal?.organization_id)
+  async function selectOrganization(id: string) {
+    try {
+      await api.selectOrganization(id)
+      try { sessionStorage.removeItem(operationStorage) } catch {}
+      location.hash = "#/machines"
+      location.reload()
+    } catch (error) { setSessionError(error) }
+  }
   const [config, setDialog] = useState<DialogConfig>()
   const [operationIssue, setOperationIssue] = useState<Operation>()
   const [operationReadError, setOperationReadError] = useState<unknown>()
@@ -317,6 +356,10 @@ function App() {
     refresh,
   }
 
+  const invitation = location.hash.startsWith("#/join-organization?")
+    ? new URLSearchParams(location.hash.split("?")[1]).get("token") : null
+  if (invitation) return <JoinOrganization key={invitation} token={invitation} />
+
   if (auth === "checking") return <main className="login"><section><Brand /><p>{t("Connecting to platform")}</p><Callout error={sessionError} />
     {sessionError ? <button onClick={() => location.reload()}>{t("Try again")}</button> : null}
   </section></main>
@@ -360,18 +403,18 @@ function App() {
     page === "backups" || page === "api-keys" ||
     fixtureScene && (page === "agents" || page === "domains" || page === "environment")
     ? page as SystemTab : undefined
-  const machineProps = { rows: machines.items, error: machines.error, actions, revision, defaultBoot: control?.default_boot_mode,
+  const machineProps = { principal: control?.principal?.principal_id, rows: machines.items, error: machines.error, actions, revision, defaultBoot: control?.default_boot_mode,
     create: background.action === "new" && at.page !== "machine" }
   const accountScope = control?.principal?.scope
   const managesWorkspace = Boolean(fixtureScene || accountScope?.access === "manage" && !accountScope.machine_id)
   const restartRequired = operationIssue?.state === "succeeded" && operationIssue.effect === "applied" &&
     operationIssue.result?.status === "requires_restart"
   return <Shell page={page} machines={machines.items} runtime={control?.runtime_version} ready={control?.runtime_ready}
-    username={control?.principal?.username} signOut={signOut} revision={revision}>
+    username={control?.principal?.username} organizations={organizations.items} organization={org} selectOrganization={selectOrganization} signOut={signOut} revision={revision}>
     {({ onSearch }) => <SubscriptionAccounts canManage={managesWorkspace} revision={revision} machines={machines.items}
       active={!accountScope?.machine_id && (page === "dashboard" || page === "integrations" || at.page === "machine" && at.tab === "agents")}>
       {control?.maintenance && <div className="callout" role="status"><strong>{t("Maintenance mode")}</strong></div>}
-      <Callout error={streamError} />
+      <Callout error={sessionError ?? organizations.error ?? streamError} />
       <Callout error={operationReadError} />
       {operationIssue && <div className={`${restartRequired ? "feature-status" : "callout"} operation-feedback`} role={restartRequired ? "status" : "alert"}>
         <strong>{operationAction(operationIssue.kind)}</strong>
@@ -395,7 +438,11 @@ function App() {
         <ProviderAccounts key={background.id} initial={background.id} actions={actions} revision={revision} machines={machines.items} /> :
         <ComposioPage actions={actions} revision={revision} machines={machines.items}
           admin={managesWorkspace} />)}
-      {system && <System machines={machines.items} key={system} tab={system} id={background.id} actions={actions} revision={revision}
+      {system === "settings" && !fixtureScene && background.id !== "platform" &&
+        <OrganizationSettings key={org?.organization_id + "/" + (background.id ?? "")}
+          org={org} tab={background.id} principal={control?.principal?.principal_id} canWrite={managesWorkspace}
+          platformAdmin={Boolean(control?.principal?.installation_owner)} actions={actions} revision={revision} />}
+      {system && (fixtureScene || system !== "settings" || background.id === "platform" && control?.principal?.installation_owner) && <System machines={machines.items} key={system} tab={system} id={background.id} actions={actions} revision={revision}
         operationIds={ops} create={background.action === "new"} />}
       <DetailDrawer open={at.page === "machine"} onOpenChange={open => { if (!open) location.hash = pageHref(page, background.id) }}
         title={match.data?.name ?? t("Machine details")}>
@@ -403,7 +450,7 @@ function App() {
         {!match.data && !match.error && <Skeleton className="h-24" />}
         {at.page === "machine" && match.data &&
           <MachineView key={match.data.machine_id} machine={match.data} tab={at.tab} detailId={at.detailId} openWeb={at.openWeb}
-            savedFiles={at.savedFiles} actions={actions} revision={revision} />}
+            savedFiles={at.savedFiles} principal={control?.principal?.principal_id} actions={actions} revision={revision} />}
       </DetailDrawer>
       {dialog}
     </SubscriptionAccounts>}

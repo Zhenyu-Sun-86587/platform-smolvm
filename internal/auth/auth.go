@@ -77,7 +77,7 @@ type Principal struct {
 	OrganizationID    string             `json:"organization_id,omitempty"`
 	OrganizationRole  string             `json:"organization_role,omitempty"`
 	OrganizationKey   bool               `json:"organization_key,omitempty"`
-	InstallationOwner bool               `json:"-"`
+	InstallationOwner bool               `json:"installation_owner,omitempty"`
 	MachineAccess     func(string) error `json:"-"`
 	Scope             Scope              `json:"scope"`
 }

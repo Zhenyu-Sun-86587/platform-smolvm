@@ -30,7 +30,7 @@ import time
 EXT = "/api/v1/runtime-ext/v1"
 COW_BOOT_CASES = {"cow-prepare-reboot", "cow-restore-reboot"}
 COW_CASES = COW_BOOT_CASES | {"cow-legacy", "cow-kernel", "cow-native", "cow-auto", "cow-lifecycle", "cow-lease", "cow-early-anchor-loss"}
-INSTALLED_CASES = COW_CASES | {"post-reboot", "fork-lost-reply", "fork-repeat-standby", "task-fork-cancel-retry", "grant-rollback", "saved-wake-exact", "polish-files", "polish-capture", "polish-lease-fork", "polish-metrics", "polish-history", "polish-old-agent", "polish-metrics-epoch"}
+INSTALLED_CASES = COW_CASES | {"organization-machines", "post-reboot", "fork-lost-reply", "fork-repeat-standby", "task-fork-cancel-retry", "grant-rollback", "saved-wake-exact", "polish-files", "polish-capture", "polish-lease-fork", "polish-metrics", "polish-history", "polish-old-agent", "polish-metrics-epoch"}
 
 
 class UnixHTTPConnection(HTTPConnection):
@@ -1708,6 +1708,10 @@ def test(args, root, stack, case):
     if case == "polish-history":
         args.platformd = args.previous_platformd
     platform.start(reopen=case == "cow-restore-reboot", keep_password_for_reboot=case == "cow-prepare-reboot")
+    if case == "organization-machines":
+        from organization_machines import organization_machine_case
+        organization_machine_case(platform)
+        return
     intent = dict(
         name="System vsock fixture", template_id="t_system", boot_mode="system",
         runtime_instance_id=platform.serve_id, start=True, resources=dict(cpu_count=2, memory_mib=768),
@@ -1837,7 +1841,7 @@ def main():
     parser.add_argument("--previous-platformd", type=lambda p: Path(p).resolve(strict=True),
                         help="previous release used to create a genuine historical snapshot")
     cases = ("relay", "fork", "statepoint", "hibernate", "successive-captures")
-    parser.add_argument("--case", choices=(*cases, *sorted(COW_CASES), "post-reboot", "packet-native", "packet-fixed", "packet-cut-native", "packet-cut-fixed", "packet-activity",
+    parser.add_argument("--case", choices=(*cases, *sorted(COW_CASES), "organization-machines", "post-reboot", "packet-native", "packet-fixed", "packet-cut-native", "packet-cut-fixed", "packet-activity",
                         "policy", "protected-fork", "grant-rollback", "connection-recovery", "cpu-limit", "cpu-limit-historical",
                         "live-resources", "live-resources-hot", "gate-without-agent", "task-adoption", "task-adoption-delete",
                         "task-restore", "task-wake", "fork-cancel", "fork-lost-reply", "fork-repeat-standby", "task-fork-cancel-retry", "saved-wake-failure", "saved-wake-exact", "polish-files", "polish-capture", "polish-lease-fork", "polish-metrics", "polish-history", "polish-old-agent", "polish-metrics-epoch"), action="append")

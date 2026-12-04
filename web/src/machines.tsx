@@ -33,7 +33,8 @@ const regions = () => [
 ]
 const referenceRegion = (machine: Machine) => machine.machine_id === "fixture-cedar" ? "nyc" : "fra"
 
-type Props = { rows?: Machine[]; error: unknown; actions: Actions; revision: number; defaultBoot?: BootMode; create?: boolean }
+type Props = {
+  principal?: string; rows?: Machine[]; error: unknown; actions: Actions; revision: number; defaultBoot?: BootMode; create?: boolean }
 type Options = { value: string; label: string }[]
 type Filter = "status" | "runtime" | "region" | "search" | "ownership"
 
@@ -137,7 +138,7 @@ function useCreate(create: boolean | undefined, showFixture = false) {
   }
 }
 
-export function MachineList({ rows: allRows, error: listError, actions, revision, defaultBoot, create }: Props) {
+export function MachineList({ principal, rows: allRows, error: listError, actions, revision, defaultBoot, create }: Props) {
   const demo = Boolean(fixtureScene)
   const filteredRegions = ["02", "03", "04", "15", "19", "36", "41", "42", "43", "44"].includes(fixtureScene ?? "")
   const dialog = useCreate(create, true)
@@ -161,7 +162,10 @@ export function MachineList({ rows: allRows, error: listError, actions, revision
     (status === "all" || machinePowerState(m) === status) &&
     (runtime === "all" || m.binding?.runtime_instance_id === runtime) &&
     (region === "all" || referenceRegion(m) === region) &&
-    (ownership === "all" || ownership === "mine") &&
+    (ownership === "all" ||
+      ownership === "mine" && (!m.owner_principal_id || m.owner_principal_id === principal) ||
+      ownership === "organization" && m.visibility === "shared" ||
+      ownership === "others" && Boolean(m.owner_principal_id && m.owner_principal_id !== principal)) &&
     `${m.name} ${m.machine_id} ${m.template_id}`.toLowerCase().includes(search.trim().toLowerCase()),
   )
   const lastPage = Math.max(0, Math.ceil(matching.length / 10) - 1)

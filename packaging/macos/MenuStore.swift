@@ -21,6 +21,8 @@ final class MenuStore {
 
     private(set) var selectedProfile: String
     private(set) var profiles: [String] = []
+    private(set) var organizations: [MenuOrganization] = []
+    private(set) var activeOrganization: String?
     private(set) var profile: Profile?
     private(set) var machines: [Machine] = []
     private(set) var templates: [Template] = []
@@ -84,7 +86,24 @@ final class MenuStore {
         refresh()
     }
 
+    private var organizationPreference: String {
+        "organization:" + settings.config.path + ":" + selectedProfile
+    }
+
+    func selectOrganization(_ id: String) {
+        guard activeOrganization != id, organizations.contains(where: { $0.organizationId == id }), busy == nil else { return }
+        UserDefaults.standard.set(id, forKey: organizationPreference)
+        invalidateRefresh()
+        machines = []
+        templates = []
+        snapshots = []
+        inventoryAvailable = false
+        refresh()
+    }
+
     private func resetAccount() {
+        organizations = []
+        activeOrganization = nil
         machines = []
         templates = []
         snapshots = []
@@ -115,15 +134,18 @@ final class MenuStore {
         let generation = refreshGeneration
         let settings = self.settings
         let name = selectedProfile
-        let cli = settings.cli(for: name)
+        let selected = UserDefaults.standard.string(forKey: organizationPreference)
+            ?? activeOrganization
         Task {
             let snapshot = await Task.detached(priority: .utility) {
-                MenuRefresh(cli: cli, settings: settings, name: name)
+                MenuRefresh(settings: settings, name: name, selected: selected)
             }.value
             guard generation == refreshGeneration else { return }
             profiles = snapshot.profileNames
             if profile != snapshot.profile, profile != nil { resetAccount() }
             profile = snapshot.profile
+            organizations = snapshot.organizations
+            activeOrganization = snapshot.activeOrganization
             daemonStatus = try? snapshot.daemon.get()
             var problems: [String] = []
             switch snapshot.inventory {
@@ -169,7 +191,7 @@ final class MenuStore {
         feedback = nil
         inlineError = nil
         confirmation = nil
-        let cli = settings.cli(for: selectedProfile)
+        let cli = settings.cli(for: selectedProfile, organization: activeOrganization)
         Task {
             let result = await Task.detached(priority: .userInitiated) { Result { try work(cli) } }.value
             activeMachineID = nil
@@ -341,7 +363,7 @@ final class MenuStore {
                       onSuccess: (@MainActor () -> Void)? = nil) {
         guard busy == nil else { return }
         let terminal = choice ?? terminalChoice
-        let command = settings.cli(for: selectedProfile).terminalCommand(arguments, at: origin)
+        let command = settings.cli(for: selectedProfile, organization: activeOrganization).terminalCommand(arguments, at: origin)
         invalidateRefresh()
         busy = "Opening \(terminal.title)…"
         inlineError = nil

@@ -23,8 +23,9 @@ struct MenuSettings: Sendable {
         menuIcon = brand.appendingPathComponent("menu-icon.png")
     }
 
-    func cli(for profile: String) -> CLI {
-        CLI(executable: executable, options: ["--profile", profile, "--config-dir", config.path])
+    func cli(for profile: String, organization: String? = nil) -> CLI {
+        let scope = organization.map { ["--organization", $0] } ?? []
+        return CLI(executable: executable, options: ["--profile", profile, "--config-dir", config.path] + scope)
     }
 
     // Match sandboxctl's profile completion. Only sandboxctl reads the credentials.
@@ -46,17 +47,40 @@ struct MenuSettings: Sendable {
     }
 }
 
+struct MenuOrganization: Decodable, Sendable {
+    let organizationId: String
+    let name: String
+}
+
+private struct ActiveMenuOrganization: Decodable {
+    let organizationId: String?
+}
+
 // Blocking CLI reads for one profile, collected off the main actor.
 struct MenuRefresh: Sendable {
     let profileNames: [String]
     let profile: Profile?
     let inventory: Result<[Machine], Error>
+    let organizations: [MenuOrganization]
+    let activeOrganization: String?
     let daemon: Result<DaemonStatus, Error>
 
-    init(cli: CLI, settings: MenuSettings, name: String) {
+    init(settings: MenuSettings, name: String, selected: String?) {
+        let unscoped = settings.cli(for: name)
         profileNames = settings.profileNames(including: name)
-        let account = Result { try cli.read(["profile", "status"]) as Profile }
+        let account = Result { try unscoped.read(["profile", "status"]) as Profile }
         profile = try? account.get()
+        let available: [MenuOrganization]
+        if let profile, profile.saved, let origin = profile.origin {
+            available = (try? unscoped.list(["organization", "list"], at: origin)) ?? []
+            let current = try? unscoped.read(["organization", "current"], at: origin) as ActiveMenuOrganization
+            activeOrganization = available.contains(where: { $0.organizationId == selected }) ? selected : current?.organizationId
+        } else {
+            available = []
+            activeOrganization = nil
+        }
+        organizations = available
+        let cli = settings.cli(for: name, organization: activeOrganization)
         inventory = Result {
             let account = try account.get()
             guard account.saved, let origin = account.origin else { return [] }

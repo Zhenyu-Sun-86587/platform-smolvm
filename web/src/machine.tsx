@@ -73,8 +73,8 @@ function FeatureStatus({ reason }: { reason?: string }) {
   return reason ? <p className="feature-status" role="status">{reason}</p> : null
 }
 
-export function MachineView({ tab, detailId, openWeb, savedFiles, ...context }: Context & {
-  tab: string; detailId?: string; openWeb?: boolean; savedFiles?: boolean
+export function MachineView({ tab, detailId, openWeb, savedFiles, principal, ...context }: Context & {
+  tab: string; detailId?: string; openWeb?: boolean; savedFiles?: boolean; principal?: string
 }) {
   const { machine, actions } = context
   const base = machineHref(machine.machine_id)
@@ -101,6 +101,18 @@ export function MachineView({ tab, detailId, openWeb, savedFiles, ...context }: 
           {resources?.memory_mib != null && <span>{resources.memory_mib / 1024} GiB</span>}
           {resources?.storage_gib != null && <span>{resources.storage_gib} GiB</span>}
           <Lineage machine={machine} revision={context.revision} />
+          {machine.visibility && (principal && principal === machine.owner_principal_id
+            ? <Button size="sm" variant="outline" onClick={() => {
+              const share = machine.visibility === "private"
+              actions.dialog({
+                title: share ? t("Share machine", "共享机器") : t("Make machine private", "设为私有"),
+                description: share ? t("Organization members can access this machine after its personal Agent logins are cleared.", "清除个人智能体登录后，组织成员可以访问这台机器。") : undefined,
+                submit: share ? t("Share", "共享") : t("Make private", "设为私有"),
+                act: () => actions.mutate("machines/" + segment(machine.machine_id) + "/visibility",
+                  { visibility: share ? "shared" : "private" }, { method: "PATCH" }),
+              })
+            }}>{machine.visibility === "shared" ? t("Shared", "共享") : t("Private", "私有")}</Button>
+            : <span>{machine.visibility === "shared" ? t("Shared", "共享") : t("Private", "私有")}</span>)}
           {guest && guest !== "unknown" && <span className={styles.guest}>{t("Guest", "客户机")}{" "}<State value={guest} /></span>}
         </div>
       </div>

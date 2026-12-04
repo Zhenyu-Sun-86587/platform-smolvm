@@ -79,12 +79,19 @@ func (c *client) machineSpecCommand() *cobra.Command {
 
 	var start, coldStart, autoPlacement bool
 	var worker, bootMode, runtimeInstance, networkID, networkMode string
+	var ownerPrincipal, visibility string
 	create := sub("create NAME FILE", "Create a machine from a full Spec YAML file", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
 		raw, err := readMachineSpecYAML(cmd, args[1], false)
 		if err != nil {
 			return err
 		}
 		machine := map[string]any{"name": args[0], "spec": raw, "start": start}
+		if ownerPrincipal != "" {
+			machine["owner_principal_id"] = ownerPrincipal
+		}
+		if visibility != "" {
+			machine["visibility"] = visibility
+		}
 		if coldStart {
 			machine["cold_start"] = true
 		}
@@ -107,6 +114,8 @@ func (c *client) machineSpecCommand() *cobra.Command {
 		}
 		return c.mutation(cmd, http.MethodPost, "machines", machine, 0)
 	})
+	create.Flags().StringVar(&ownerPrincipal, "owner", "", "Organization member principal ID for a delegated create")
+	create.Flags().StringVar(&visibility, "visibility", "", "Machine visibility (private or shared)")
 	create.Flags().BoolVar(&start, "start", true, "Start the machine after creation")
 	create.Flags().BoolVar(&coldStart, "cold-start", false, "Boot a fresh System guest even if a template pool is ready")
 	create.Flags().StringVar(&bootMode, "boot-mode", "", "Template boot mode (oci or system)")

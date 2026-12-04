@@ -34,14 +34,37 @@ from .snapshot_versions import _restore_request
 
 class Client(Observations[Operation, Machine]):
     def __init__(self, url: str, token: str | None = None, *, timeout: float = 90, verify=True,
-                 connect_timeout=None, cookies=None, csrf_token: str | None = None):
+                 connect_timeout=None, cookies=None, csrf_token: str | None = None,
+                 organization: str | None = None):
         self._url = origin(url)
         self._verify = verify
         self._token = token
+        self._organization = organization
+        self._settings = dict(timeout=timeout, verify=verify, connect_timeout=connect_timeout, csrf_token=csrf_token)
         self._http = httpx.Client(**http_options(
             url, token, timeout, connect_timeout, verify, cookies=cookies, csrf_token=csrf_token,
         ))
         register_resources(self)
+        if organization is not None:
+            self._http.headers["X-Sandbox-Organization"] = organization
+
+    def with_organization(self, organization: str):
+        """Return a scoped client without changing the device selection."""
+        return type(self)(self._url.geturl(), self._token, cookies=self._http.cookies, organization=organization, **self._settings)
+
+    def select_organization(self, organization: str):
+        response = self._request("PUT", "organizations/current", json={"organization_id": organization})
+        return response.json()
+
+    def accept_organization_invitation(self, token: str, password: str):
+        response = self._request("POST", "auth/organization-invitations/accept",
+            json={"token": token, "password": password})
+        return response.json()
+
+    def set_machine_visibility(self, machine_id: str, visibility: str, **options):
+        return self.mutate(_item("machines", machine_id) + "/visibility",
+            {"visibility": visibility}, method="PATCH", **options)
+
 
     def __enter__(self):
         return self
@@ -253,7 +276,8 @@ class Client(Observations[Operation, Machine]):
             ("wss" if self._url.scheme == "https" else "ws", self._url.netloc, "/v1/" + rel.path, rel.query, "")
         )
         return connect(
-            url, subprotocols=[protocol], additional_headers={"Authorization": f"Bearer {self._token}"},
+            url, subprotocols=[protocol], additional_headers={name: self._http.headers[name] for name in ("Authorization", "X-Sandbox-Organization")
+                                if name in self._http.headers},
             **options
         )
 
@@ -526,10 +550,12 @@ class Client(Observations[Operation, Machine]):
         return self._machine_mutation(machine_id, "snapshots", body, **options)
 
     def fork(self, machine_id, child_name, *, require_independent=False, memory_fork_backend: MemoryForkBackend | None = None,
-             isolated: bool | None = None, delete_after=None, **options):
+             isolated: bool | None = None, delete_after=None, visibility: str | None = None, **options):
         if memory_fork_backend and not require_independent:
             raise ValueError("memory_fork_backend requires require_independent=True")
         body = {"child_name": child_name}
+        if visibility is not None:
+            body["visibility"] = visibility
         if delete_after is not None:
             body["delete_after"] = delete_after
         if isolated is not None:

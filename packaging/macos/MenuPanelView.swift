@@ -52,6 +52,17 @@ struct MenuPanelView: View {
                         }
                     }
                 }
+                if !store.organizations.isEmpty {
+                    Section("Organizations") {
+                        ForEach(store.organizations, id: \.organizationId) { organization in
+                            Button { store.selectOrganization(organization.organizationId) } label: {
+                                if organization.organizationId == store.activeOrganization {
+                                    Label(organization.name, systemImage: "checkmark")
+                                } else { Text(organization.name) }
+                            }
+                        }
+                    }
+                }
                 Button("Pair / Sign In…") { store.page = .pair }
                 if store.signedIn {
                     Button("Devices…") {
@@ -65,7 +76,7 @@ struct MenuPanelView: View {
                 Divider()
                 Button("Refresh", action: store.retryRefresh)
             } label: {
-                Label(store.profile?.displayName ?? store.selectedProfile, systemImage: "person.crop.circle")
+                Label(store.organizations.first(where: { $0.organizationId == store.activeOrganization })?.name ?? store.profile?.displayName ?? store.selectedProfile, systemImage: "person.crop.circle")
                     .font(.headline).lineLimit(1)
             }
             .menuStyle(.borderlessButton)
