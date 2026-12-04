@@ -70,6 +70,17 @@ def report_fork_failure(fixture, platform, power, error):
     print("Fork failure " + json.dumps(evidence).replace(fixture.token, "<redacted>"), flush=True)
 
 
+def join_fork_network(platform, machine, *, isolated):
+    path = f"machines/{machine}/networks"
+    revision = platform.app(path)["policy_revision"]
+    networks = [FORK_NETWORK["network_id"]]
+    updated = platform.app(path, "PUT", {"networks": networks}, {
+        "If-Control-Epoch": platform.epoch, "Idempotency-Key": secrets.token_hex(16), "If-Match": f'"{revision}"',
+    })
+    require(updated["isolated"] == isolated and updated["networks"] == networks and updated["status"] == "applied",
+            "the fixture machine did not join its explicit private network")
+
+
 def fork_from(fixture, platform, power, authorized):
     peer = None
     case = power + ("-authorized" if authorized else "")
@@ -77,12 +88,17 @@ def fork_from(fixture, platform, power, authorized):
     if authorized or explicit_isolation:
         peer_id = fixture.new("peer-" + case)
         fixture.ready(peer_id)
+        if authorized:
+            join_fork_network(platform, peer_id, isolated=False)
 
         def published_peer():
             value = fixture.api.get(f"machines/{peer_id}/network")
             return value if value.get("state") == "published" and value.get("dns_name") else None
 
         peer = wait_for(published_peer)
+        peer_name = peer.get("machine_dns_name") or peer["dns_name"]
+        print(json.dumps({"case": case, "dns_name": peer["dns_name"],
+                          "machine_dns_name": peer.get("machine_dns_name"), "lookup": peer_name}), flush=True)
     if authorized:
         name = fixture.machine_name("fork-isolated-parent")
         reply = fixture.cli("--json", "new", name, "--template", fixture.args.template, "--size", fixture.args.size,
@@ -93,12 +109,7 @@ def fork_from(fixture, platform, power, authorized):
     fixture.ready(source)
     path = "machines/" + source
     if authorized:
-        networks = path + "/networks"
-        revision = platform.app(networks)["policy_revision"]
-        updated = platform.app(networks, "PUT", {"networks": [FORK_NETWORK["network_id"]]}, {
-            "If-Control-Epoch": platform.epoch, "Idempotency-Key": secrets.token_hex(16), "If-Match": f'"{revision}"',
-        })
-        require(updated["isolated"] and updated["status"] == "applied", "the explicit source network was not applied")
+        join_fork_network(platform, source, isolated=True)
     token = secrets.token_hex(20)
     disk = "/home/dev/fork-source-marker"
     memory = "/dev/shm/fork-source-marker"
@@ -153,7 +164,7 @@ def fork_from(fixture, platform, power, authorized):
     if peer:
         check = ('getent ahostsv4 "$1" | awk "{print \\$1}" | sort -u | grep -Fxq "$2"; ' if authorized else
                  'if timeout 4 getent ahostsv4 "$1" >/dev/null; then exit 1; fi; ')
-        first = fixture.exec(child, "/bin/sh", "-ec", check + 'cat "$3"', "first-fork-exec", peer["dns_name"], peer["private_ipv4"], disk)
+        first = fixture.exec(child, "/bin/sh", "-ec", check + 'cat "$3"', "first-fork-exec", peer_name, peer["private_ipv4"], disk)
     else:
         first = fixture.exec(child, "/bin/cat", disk)
     require(first.stdout == token.encode(), "fork did not keep the exact disk bytes")
