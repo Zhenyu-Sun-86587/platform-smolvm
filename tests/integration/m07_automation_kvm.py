@@ -754,6 +754,42 @@ def exercise(platform):
             print("Deleted fixture", removed, flush=True)
 
 
+class M07Platform(Platform):
+    def spawn(self, command, log):
+        ratio = self.args.storage_oversub_ratio
+        if log != "worker.log" or ratio is None:
+            return super().spawn(command, log)
+        inherited = self.env
+        self.env = {**inherited, "SMOLVM_WORKER_STORAGE_OVERSUB_RATIO": str(ratio)}
+        try:
+            return super().spawn(command, log)
+        finally:
+            self.env = inherited
+
+    def sync_storage_oversubscription(self):
+        ratio = self.args.storage_oversub_ratio
+        if ratio is None:
+            return
+        path = "system/oversubscription"
+
+        def editable_policy():
+            current = self.app(path)
+            return current if current["editable"] else None
+
+        current = wait_for(editable_policy, timeout=15, retry=(OSError, RuntimeError))
+        updated = self.app(path, "PATCH", {"storage_ratio": ratio}, {
+            "If-Control-Epoch": self.epoch,
+            "If-Match": f'"{current["revision"]}"',
+            "Idempotency-Key": "m07-storage-oversubscription",
+        }, 200)
+        assert updated["storage_ratio"] == ratio, updated
+        assert (updated["cpu_ratio"], updated["memory_ratio"]) == (current["cpu_ratio"], current["memory_ratio"]), updated
+        print("Fixture storage oversubscription", json.dumps({
+            "storage_ratio": ratio, "effective_storage_bytes": updated["effective"]["storage_bytes"],
+            "cpu_ratio": updated["cpu_ratio"], "memory_ratio": updated["memory_ratio"],
+        }), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("bundle", "system-image", "platformd"):
@@ -763,6 +799,8 @@ def main():
                             help="Install a Guest overlay into a disposable image copy")
     image_mode.add_argument("--installed-guest", action="store_true",
                             help="Import the installed system image read-only and use an ext4 work directory")
+    parser.add_argument("--storage-oversub-ratio", type=float,
+                        help="Set the isolated installed Guest storage ratio, from 1 to 16")
     parser.add_argument("--sandboxctl", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--browser", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--browser-libs", type=lambda value: Path(value).resolve(strict=True))
@@ -773,6 +811,11 @@ def main():
     parser.add_argument("--scenario", choices=("sdk", "one-shot", "wake", "fork", "raw", "descriptions", "snapshot", "guest-launch", "guest-browser"), default="wake")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.storage_oversub_ratio is not None:
+        if not args.installed_guest:
+            parser.error("--storage-oversub-ratio requires --installed-guest")
+        if not 1 <= args.storage_oversub_ratio <= 16:
+            parser.error("--storage-oversub-ratio must be between 1 and 16")
     if args.installed_guest and args.codex:
         parser.error("--codex installs into the fixture and requires --guest-overlay")
     if args.scenario == "descriptions" and args.guest_overlay and args.codex is None:
@@ -783,6 +826,10 @@ def main():
         subprocess.run(["unshare", "--mount", "--propagation", "private", "--net", "--",
                         sys.executable, "-B", __file__, *sys.argv[1:], "--isolated"], check=True)
         return
+    if args.storage_oversub_ratio is not None and any(
+        (Path("/proc/self/ns") / ns).samefile(Path("/proc/1/ns") / ns) for ns in ("mnt", "net")
+    ):
+        parser.error("--storage-oversub-ratio requires isolated mount and network namespaces")
     with tempfile.TemporaryDirectory(prefix="m07-automation-", dir=args.work_dir) as directory, ExitStack() as stack:
         root = Path(directory)
         root.chmod(0o755)
@@ -812,10 +859,11 @@ def main():
             print("Fixture root image", digest(image), flush=True)
         if args.scenario == "descriptions":
             os.environ["SANDBOX_AUTOMATION_DESCRIPTION_HARNESS"] = "codex"
-        platform = Platform(args, root, stack, use_installation=True, state_tmpfs=not args.installed_guest,
-                            desktop_profile="computer-use-v1" if args.scenario == "guest-browser" else None)
+        platform = M07Platform(args, root, stack, use_installation=True, state_tmpfs=not args.installed_guest,
+                               desktop_profile="computer-use-v1" if args.scenario == "guest-browser" else None)
         try:
             platform.start()
+            platform.sync_storage_oversubscription()
             exercise(platform)
         except BaseException:
             for name in ("platform.log", "serve.log", "worker.log"):
