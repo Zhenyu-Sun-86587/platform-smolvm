@@ -9,7 +9,9 @@ struct TestSnapshotMenu {
           {"snapshot_id":"snap_a", "state":"ready", "capture_mode":"vm", "label":"Demo", "created_at":"2026-12-04T10:25:00.123Z",
            "snapshot_version":{"name":"Demo","version":"snap_a","current":true}},
           {"snapshot_id":"snap_b", "state":"ready", "capture_mode":"vm", "label":"Demo", "created_at":"2026-12-04T10:25:00.123Z"},
-          {"snapshot_id":"snap_c", "state":"ready", "capture_mode":"vm", "label":"Demo", "created_at":"2026-12-04T10:24:00Z"},
+          {"snapshot_id":"snap_c", "state":"ready", "capture_mode":"vm", "label":"Demo", "created_at":"2026-12-04T10:24:00Z",
+           "snapshot_version":{"name":"Demo","version":"snap_c","current":false},
+           "capture_summary":{"configuration":{"spec":{"resources":{"cpu_count":1,"memory_mib":512,"storage_gib":4}}}}},
           {"snapshot_id":"snap_unique", "state":"ready", "capture_mode":"vm", "label":"Database"}
         ]
         """.utf8)
@@ -26,5 +28,8 @@ struct TestSnapshotMenu {
         precondition(titles.values.allSatisfy { !$0.contains("snap_") })
         precondition(items[0].displayVersion == nil)
         precondition(items[1].displayVersion?.hasPrefix("Current · ") == true)
+        precondition(items[3].displayVersion != nil)
+        precondition(items[3].displayVersion?.hasPrefix("Current · ") == false)
+        precondition(items[3].size == "1 vCPU · 0.5 GiB · 4 GiB disk")
     }
 }
