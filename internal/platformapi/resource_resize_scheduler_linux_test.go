@@ -23,11 +23,19 @@ type scheduledResizeRuntime struct {
 	lostReplies int
 	operation   string
 	completed   bool
+	slot        rt.LaunchBinding
 }
 
 var resizeExecution = workerclient.Execution{InstanceID: "instance", IncarnationID: "execution", Epoch: 1}
 
 func (*scheduledResizeRuntime) Ready(context.Context) error { return nil }
+
+func (w *scheduledResizeRuntime) DiscoverLaunchBinding(_ context.Context, name string) (rt.LaunchBinding, error) {
+	if name != "machine" {
+		return rt.LaunchBinding{}, rt.ErrInvalid
+	}
+	return w.slot, nil
+}
 
 func (*scheduledResizeRuntime) Admit(kind string) error {
 	if kind == "configure" {
@@ -69,8 +77,8 @@ func (w *scheduledResizeRuntime) WaitOperationChange(_ context.Context, change r
 	return true, nil
 }
 
-func TestManagedResizeSettlesFromWorkerRevision(t *testing.T) {
-	for _, name := range []string{"new_receipt", "lost_submission_reply"} {
+func TestManagedResizeSettlesThroughScheduler(t *testing.T) {
+	for _, name := range []string{"new_receipt", "lost_submission_reply", "stopped", "stale_stopped_slot"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 			defer cancel()
@@ -94,9 +102,25 @@ func TestManagedResizeSettlesFromWorkerRevision(t *testing.T) {
 			UPDATE machines SET current_binding_id='binding' WHERE id='machine'`); err != nil {
 				t.Fatal(err)
 			}
-			worker := &scheduledResizeRuntime{}
-			if name == "lost_submission_reply" {
+			worker := &scheduledResizeRuntime{slot: rt.LaunchBinding{InstanceID: resizeExecution.InstanceID, ExecutionEpoch: resizeExecution.Epoch}}
+			request := `{"resources":{"balloon_target_mib":32},"expected_generation":1}`
+			wantResult, wantResources := `"actual_mib":32`, `"balloon_target_mib":32`
+			wantState, wantEffect := registry.Succeeded, registry.EffectApplied
+			switch name {
+			case "lost_submission_reply":
 				worker.lostReplies = 2
+			case "stopped", "stale_stopped_slot":
+				if _, err := db.DB().ExecContext(ctx, `UPDATE runtime_bindings SET power_state='stopped',observed_state='stopped';
+					UPDATE machines SET desired_power='stopped'`); err != nil {
+					t.Fatal(err)
+				}
+				request = `{"resources":{"cpu_count":2,"memory_mib":1536},"expected_generation":1}`
+				wantResult, wantResources = `"status":"applies_on_start"`, `"cpu_count":2,"memory_mib":1536`
+				if name == "stale_stopped_slot" {
+					worker.slot.ExecutionEpoch++
+					wantState, wantEffect = registry.Failed, registry.EffectNone
+					wantResult = `"code":"STATE_CONFLICT"`
+				}
 			}
 			cfg := config.Defaults()
 			cfg.StateDir = t.TempDir()
@@ -113,7 +137,7 @@ func TestManagedResizeSettlesFromWorkerRevision(t *testing.T) {
 			op, _, err := db.Accept(ctx, registry.AcceptRequest{
 				Kind: "configure", MachineID: "machine", PrincipalID: owner.ID, ExpectedGeneration: 1,
 				ExpectedRevision: 1, Epoch: control.ControlEpoch, Key: name, Scope: "PATCH /v1/machines/machine", Heavy: true,
-				Request: json.RawMessage(`{"resources":{"balloon_target_mib":32},"expected_generation":1}`), AdmitRuntime: s.AdmitRuntime,
+				Request: json.RawMessage(request), AdmitRuntime: s.AdmitRuntime,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -124,12 +148,12 @@ func TestManagedResizeSettlesFromWorkerRevision(t *testing.T) {
 			if err := db.Until(ctx, op.ID, func() (bool, error) {
 				op, err = db.GetOperation(ctx, op.ID)
 				return op.Terminal(), err
-			}); err != nil || op.State != registry.Succeeded || op.Effect != registry.EffectApplied || !strings.Contains(string(op.Result), `"actual_mib":32`) {
-				t.Fatalf("operation did not settle with the verified Worker result: %s/%s %s %v", op.State, op.Stage, op.Result, err)
+			}); err != nil || op.State != wantState || op.Effect != wantEffect || !strings.Contains(string(op.Result)+string(op.Error), wantResult) {
+				t.Fatalf("unexpected operation outcome: %s/%s %s %s %v", op.State, op.Stage, op.Result, op.Error, err)
 			}
 			machine, err := db.GetMachine(ctx, "machine")
-			if err != nil || !strings.Contains(string(machine.Spec), `"balloon_target_mib":32`) {
-				t.Fatalf("applied resources were not saved: %s %v", machine.Spec, err)
+			if err != nil || strings.Contains(string(machine.Spec), wantResources) != (wantState == registry.Succeeded) {
+				t.Fatalf("unexpected stored resources: %s %v", machine.Spec, err)
 			}
 		})
 	}

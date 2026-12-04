@@ -727,9 +727,43 @@ def machine_checkpoints(fixture):
     print("Machine checkpoints: quota, delete and replace, original-only rollback, disk and memory bytes verified.", flush=True)
 
 
+def stopped_machine_resize(fixture):
+    machine = fixture.new("stopped-resize")
+    fixture.ready(machine)
+    path = f"machines/{machine}"
+    before = fixture.wait_stop_capability(fixture.prefix + "-stopped-resize", machine, fixture.api.get(path))
+    cpus_path = "/sys/devices/system/cpu/online"
+    require(fixture.exec(machine, "/bin/cat", cpus_path).stdout.strip() == b"0", "expected a one-CPU initial Guest")
+
+    def guest_memory_kib():
+        return int(fixture.exec(machine, "/bin/cat", "/proc/meminfo").stdout.splitlines()[0].split()[1])
+
+    old_memory = guest_memory_kib()
+    fixture.cli("--json", "stop", machine)
+    stopped = fixture.api.get(path)
+    require(stopped["power_state"] == "stopped", "cold resize requires a stopped Guest")
+    response = fixture.cli("--json", "machines", "resize", machine, "--cpus", "2", "--memory-mib", "1536")
+    receipt = json.loads(response.stdout)
+    require(receipt["state"] == "succeeded" and receipt["result"]["status"] == "applies_on_start",
+            "cold resize did not save a next-launch configuration")
+    after = fixture.api.get(path)
+    require(after["power_state"] == "stopped" and after["binding_generation"] == before["binding_generation"] and
+            after["binding"]["execution_epoch"] == stopped["binding"]["execution_epoch"], "resize changed the stopped execution")
+    requested = fixture.api.get(f"{path}/resources")["requested"]
+    require(requested["cpu_count"] == 2 and requested["memory_mib"] == 1536, "saved configuration differs")
+    fixture.cli("--json", "start", machine)
+    fixture.ready(machine)
+    started = fixture.api.get(path)
+    require(started["binding_generation"] == before["binding_generation"] and
+            started["binding"]["execution_epoch"] > stopped["binding"]["execution_epoch"], "cold start changed machine binding")
+    require(fixture.exec(machine, "/bin/cat", cpus_path).stdout.strip() == b"0-1", "Guest did not boot with two online CPUs")
+    require(guest_memory_kib() >= old_memory + 384 * 1024, "Guest did not boot with the increased RAM")
+    print("Stopped resource change: CLI saved CPU/RAM without starting the machine and the next Guest boot used both.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=("guest", "desktop", "bridge", "reboot", "checkpoint"), required=True)
+    parser.add_argument("--case", choices=("guest", "desktop", "bridge", "reboot", "checkpoint", "stopped-resize"), required=True)
     parser.add_argument("--url", required=True, help="Explicit origin of an isolated Platform installation")
     parser.add_argument("--sandboxctl", type=lambda value: Path(value).resolve(strict=True), required=True)
     parser.add_argument("--template", required=True, help="Registered System template for the chosen case")
@@ -766,7 +800,7 @@ def main():
         print(f"Fixture {fixture.prefix} ({args.case})", flush=True)
         stack.callback(fixture.cleanup)
         cases = {"guest": guest_copy, "desktop": desktop, "bridge": local_bridge,
-                 "reboot": machine_reboot, "checkpoint": machine_checkpoints}
+                 "reboot": machine_reboot, "checkpoint": machine_checkpoints, "stopped-resize": stopped_machine_resize}
         cases[args.case](fixture)
 
 
