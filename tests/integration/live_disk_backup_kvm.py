@@ -157,7 +157,7 @@ def exercise(platform):
     def ctl(key, *args):
         env = {**platform.env, "SANDBOX_URL": platform.origin, "SANDBOX_TOKEN": token}
         result = subprocess.run([platform.args.sandboxctl, "--json", "--no-wait", "--config-dir", platform.root / "cli",
-            "--idempotency-key", key, "machine", "backups", *args],
+            "--control-epoch", platform.epoch, "--idempotency-key", key, "machine", "backups", *args],
             env=env, check=False, capture_output=True, text=True, timeout=35)
         assert result.returncode == 0, result.stderr.replace(token, "<redacted>")
         return json.loads(result.stdout)
