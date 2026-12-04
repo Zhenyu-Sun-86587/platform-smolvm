@@ -23,6 +23,10 @@ type managedHarness interface {
 	Close()
 }
 
+type steeringHarness interface {
+	Steer(context.Context, string, string, string) error
+}
+
 type harnessSession struct {
 	Descriptor        HarnessDescriptor
 	ProviderSessionID string
@@ -156,7 +160,7 @@ func (a *adapter) initializeHarness() error {
 			session.ProviderSessionID == source.ProviderSessionID) {
 		return failure("BRANCH_BOUNDARY_MISMATCH", "Harness did not prove the completed boundary in a distinct child session")
 	}
-	a.maxSteps, a.forkBoundary = session.MaxSteps, d.ForkBoundaryCapability
+	a.maxSteps, a.midTurn, a.forkBoundary = session.MaxSteps, d.MidTurnInput, d.ForkBoundaryCapability
 	s.ProviderSessionID, s.HarnessVersion = session.ProviderSessionID, d.InstalledVersion
 	s.Model, s.Effort, s.State, s.Error = session.Model, session.Effort, "idle", ""
 	s.GuestAccount = a.cfg.GuestAccount
@@ -293,6 +297,19 @@ func (a *adapter) harnessNotification(e harnessEvent) {
 	}
 	switch e.Type {
 	case "session.provider_bound":
+	case "message.joined", "message.steer_unknown":
+		for _, message := range a.state.Messages {
+			if message.ID != e.ItemID || message.TargetTurn != t.ID || message.QueueState != "dispatching" {
+				continue
+			}
+			if e.Type == "message.joined" {
+				a.confirmMessage(t, message, "joined")
+			} else {
+				message.QueueState, message.ErrorCode = "failed", "AGENT_DELIVERY_UNKNOWN"
+			}
+			a.record("message.delivery", t.ID, messageReceipt(message).Message)
+			break
+		}
 	case "message.delta":
 		a.record(e.Type, t.ID, map[string]string{"item_id": e.ItemID, "delta": e.Text})
 	case "message.completed":

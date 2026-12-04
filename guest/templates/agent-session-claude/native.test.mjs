@@ -115,10 +115,18 @@ test('official Claude root init, streamed permission, resume, interrupt and exac
     await parent.start({ turn_id: 'tool', input: 'start-bash' });
     const permission = await wait((event) => event.type === 'provider.blocked' && event.turn_id === 'tool');
     assert.equal(permission.payload.method, 'Bash');
+    await parent.steer({ turn_id: 'tool', message_id: 'fixture-steer', input: 'inserted-in-flight' });
+    assert.ok(!events.find((event) => event.type === 'message.joined'));
     parent.respond({ request_id: permission.request_id, response: { decision: 'deny' } });
     const toolResult = await wait((event) => event.type === 'turn.finished' && event.turn_id === 'tool');
     assert.equal(toolResult.finish_reason, 'done');
     assert.ok(toolResult.boundary_id);
+    const joined = events.find((event) => event.type === 'message.joined');
+    assert.equal(joined.turn_id, 'tool');
+    assert.equal(joined.item_id, 'fixture-steer');
+    assert.ok(events.indexOf(joined) < events.indexOf(toolResult));
+    assert.ok(requests.some(({ body }) => JSON.stringify(body.messages).includes('inserted-in-flight')));
+
     assert.ok(events.some((event) => event.type === 'tool.started' && event.item_id === 'toolu_fixture_bash'));
     assert.ok(events.some((event) => event.type === 'tool.finished' && event.item_id === 'toolu_fixture_bash' && event.payload.status === 'failed'));
     const beforeLimit = requests.length;
@@ -138,6 +146,8 @@ test('official Claude root init, streamed permission, resume, interrupt and exac
     assert.match(continuedContext, /start-bash with limit/);
     await parent.start({ turn_id: 'interrupted', input: 'interrupt-this-prompt' });
     await wait((event) => event.type === 'message.delta' && event.turn_id === 'interrupted');
+    await assert.rejects(parent.steer({ turn_id: 'interrupted', message_id: 'fallback', input: 'streaming fallback' }),
+      { code: 'NO_STEERING_WINDOW' });
     await parent.interrupt({ turn_id: 'interrupted' });
     const cancelled = await wait((event) => event.type === 'turn.finished' && event.turn_id === 'interrupted');
     assert.equal(cancelled.finish_reason, 'interrupted');

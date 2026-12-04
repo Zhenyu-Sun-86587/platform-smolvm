@@ -353,7 +353,9 @@ func (a *adapter) send(r Request) (Response, error) {
 		return Response{}, failure("CAPABILITY_UNSUPPORTED", a.harnessName()+" has no per-turn max steps limit")
 	}
 	active := a.state.Turns[a.state.Session.ActiveTurn]
-	if (r.TimeoutSecs > 0 || r.MaxSteps > 0) && r.When == "now" && active != nil && a.midTurn && active.ProviderTurnID != "" {
+	_, managedSteering := a.harness.(steeringHarness)
+	if !managedSteering && (r.TimeoutSecs > 0 || r.MaxSteps > 0) && r.When == "now" &&
+		active != nil && a.midTurn && active.ProviderTurnID != "" {
 		return Response{}, failure("CAPABILITY_UNSUPPORTED", "A message joining the current turn cannot set independent limits")
 	}
 	if len(a.state.Queue) >= 256 {
@@ -364,7 +366,7 @@ func (a *adapter) send(r Request) (Response, error) {
 		TimeoutSecs: r.TimeoutSecs, MaxSteps: r.MaxSteps}
 	a.state.Messages[r.RequestID] = msg
 	switch {
-	case active != nil && r.When == "now" && a.midTurn && active.ProviderTurnID != "":
+	case active != nil && r.When == "now" && a.midTurn && active.ProviderTurnID != "" && r.TimeoutSecs == 0 && r.MaxSteps == 0:
 		a.record("message.accepted", active.ID, map[string]string{"message_id": msg.ID, "request_id": msg.RequestID})
 		err := a.steer(active, msg)
 		return messageReceipt(msg), err
@@ -395,6 +397,20 @@ func (a *adapter) steer(turn *Turn, msg *Message) error {
 	msg.Delivery, msg.QueueState, msg.TargetTurn = "unknown", "dispatching", turn.ID
 	if err := a.persist(); err != nil {
 		return err
+	}
+	if h, ok := a.harness.(steeringHarness); ok {
+		ctx, cancel := context.WithTimeout(a.ctx, appRequestLimit)
+		defer cancel()
+		err := h.Steer(ctx, turn.ProviderTurnID, msg.ID, msg.Input)
+		var provider *RPCError
+		if errors.As(err, &provider) && provider.Code == "NO_STEERING_WINDOW" {
+			msg.Delivery, msg.QueueState, msg.TargetTurn = "queued_fallback", "queued", ""
+			a.state.Queue = append(a.state.Queue, msg.RequestID)
+		} else if isHarnessRejection(err) {
+			msg.QueueState, msg.ErrorCode = "failed", provider.Code
+		}
+		a.record("message.delivery", msg.TargetTurn, messageReceipt(msg).Message)
+		return a.persist()
 	}
 	var reply struct {
 		TurnID string `json:"turnId"`

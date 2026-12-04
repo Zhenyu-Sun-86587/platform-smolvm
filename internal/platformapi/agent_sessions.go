@@ -836,7 +836,12 @@ func (s *Server) agentInboxPrincipal(ctx context.Context, in agentsindex.Inbox, 
 
 func agentMessage(in agentsindex.Inbox, msg *agents.Message) agentsindex.Message {
 	message := in.Message
-	message.ID, message.Delivery, message.TargetTurnID, message.QueueState = msg.ID, msg.Delivery, msg.TargetTurn, msg.QueueState
+	message.ID, message.Delivery, message.QueueState, message.ErrorCode = msg.ID, msg.Delivery, msg.QueueState, msg.ErrorCode
+	message.TargetTurnID = msg.TargetTurn
+	if msg.QueueState == "dispatching" {
+		// A provider hint is not a confirmed target for wait or run.
+		message.TargetTurnID = ""
+	}
 	return message
 }
 

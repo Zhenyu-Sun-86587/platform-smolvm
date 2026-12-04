@@ -345,3 +345,47 @@ func TestBoxdSessionStepLimitDefersClaudeReconfiguration(t *testing.T) {
 		t.Fatalf("limit override was not delivered after background completion: %#v %v %+v", accepted.Message, err, h.started)
 	}
 }
+
+type fixtureSteeringHarness struct {
+	*fixtureHarness
+	steerErr error
+	steered  string
+}
+
+func (h *fixtureSteeringHarness) Steer(_ context.Context, turn, message, _ string) error {
+	h.steered = turn + ":" + message
+	return h.steerErr
+}
+
+func TestBoxdClaudeSteerWaitsForCurrentTurnAcknowledgment(t *testing.T) {
+	a, base := newHarnessFixture(t, "claude", false)
+	steering := &fixtureSteeringHarness{fixtureHarness: base}
+	a.harness, a.midTurn = steering, true
+	first, err := a.send(Request{RequestID: "first", Input: "pause"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := first.Message.TargetTurn
+	inserted, err := a.send(Request{RequestID: "insert", Input: "update", When: "now"})
+	if err != nil || inserted.Message.Delivery != "unknown" || inserted.Message.QueueState != "dispatching" ||
+		steering.steered != turn+":"+inserted.Message.ID {
+		t.Fatalf("early receipt: %+v %v (%s)", inserted.Message, err, steering.steered)
+	}
+	a.harnessNotification(harnessEvent{TurnID: "previous", Type: "message.joined", ItemID: inserted.Message.ID})
+	if message := a.state.Messages["insert"]; message.Delivery != "unknown" {
+		t.Fatalf("wrong turn claimed the insertion: %+v", message)
+	}
+	a.harnessNotification(harnessEvent{TurnID: turn, Type: "message.joined", ItemID: inserted.Message.ID})
+	if message := a.state.Messages["insert"]; message.Delivery != "joined" || message.TargetTurn != turn {
+		t.Fatalf("missing provider acknowledgement: %+v", message)
+	}
+	steering.steerErr = failure("NO_STEERING_WINDOW", "continue on the next turn")
+	fallback, err := a.send(Request{RequestID: "fallback", Input: "after", When: "now"})
+	if err != nil || fallback.Message.Delivery != "queued_fallback" || fallback.Message.TargetTurn != "" {
+		t.Fatalf("unsafe steering should wait in the local queue: %+v %v", fallback.Message, err)
+	}
+	a.harnessNotification(harnessEvent{TurnID: turn, Type: "turn.finished", FinishReason: "done"})
+	if message := a.state.Messages["fallback"]; message.Delivery != "started" || message.TargetTurn == turn {
+		t.Fatalf("fallback did not execute on its own turn: %+v", message)
+	}
+}

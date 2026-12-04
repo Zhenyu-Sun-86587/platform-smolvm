@@ -117,6 +117,7 @@ type Message struct {
 	Delivery    string    `json:"delivery"`
 	TargetTurn  string    `json:"target_turn,omitempty"`
 	QueueState  string    `json:"queue_state"`
+	ErrorCode   string    `json:"error_code,omitempty"`
 	TimeoutSecs int       `json:"timeout_secs,omitempty"`
 	MaxSteps    int       `json:"max_steps,omitempty"`
 }

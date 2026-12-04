@@ -31,22 +31,32 @@ function promptStream() {
         if (!queued) await new Promise((resolve) => { waiting = resolve; });
         if (ended) break;
         if (!queued) continue;
-        const prompt = queued;
+        const item = queued;
         queued = undefined;
-        yield prompt;
+        try {
+          yield item.prompt;
+          item.dispatched(true);
+        } finally {
+          // A disposed query can stop consuming this iteration at the yield.
+          item.dispatched(false);
+        }
       }
     },
     push(prompt) {
-      queued = prompt;
-      waiting?.();
+      return new Promise((dispatched) => {
+        queued = { prompt, dispatched };
+        waiting?.();
+      });
     },
     withdraw(id) {
-      if (queued?.uuid !== id) return false;
+      if (queued?.prompt.uuid !== id) return false;
+      queued.dispatched(false);
       queued = undefined;
       return true;
     },
     close() {
       ended = true;
+      queued?.dispatched(false);
       waiting?.();
     },
   };
@@ -131,7 +141,7 @@ export class ClaudeBridge {
       descriptor: {
         harness: 'claude', installed_version: sdkRelease, protocol_revision: `agent-sdk / Claude Code ${cliRelease}`,
         models, auth_modes: ['api_key', 'guest_login', 'provider_configuration'], auth_state: authentication(init.account),
-        mid_turn_input: false, fork_boundary_capability: true, root_permission_mode: 'default_with_permission_callback',
+        mid_turn_input: true, fork_boundary_capability: true, root_permission_mode: 'default_with_permission_callback',
         available: true,
       },
       provider_session_id: this.sessionID,
@@ -237,6 +247,22 @@ export class ClaudeBridge {
     return { turn_id };
   }
 
+  async steer({ turn_id, message_id, input }) {
+    const active = this.active;
+    if (!active || active.id !== turn_id || active.steering ||
+        ![...this.permissions.values()].some((request) => request.turnID === turn_id)) {
+      throw new BridgeError('NO_STEERING_WINDOW', 'Claude can take current-turn input while a tool request is paused');
+    }
+    const id = randomUUID();
+    active.steering = { id, messageID: message_id };
+    // "now" interrupts the existing query. "next" at a held tool boundary
+    // lets the native CLI merge this UUID into the same model turn.
+    const dispatched = await this.prompts.push({ type: 'user', message: { role: 'user', content: input },
+      uuid: id, priority: 'next', session_id: this.sessionID, parent_tool_use_id: null, client_composed: true });
+    if (!dispatched) throw new BridgeError('OUTCOME_UNKNOWN', 'The Claude steering receipt could not be confirmed');
+    return {};
+  }
+
   async interrupt({ turn_id }) {
     if (!this.active || this.active.id !== turn_id) throw new BridgeError('NOT_FOUND', 'Claude turn is no longer active');
     const active = this.active;
@@ -272,7 +298,7 @@ export class ClaudeBridge {
         resolve(decision);
       };
       const cancel = () => finish({ behavior: 'deny', message: 'Managed permission request was cancelled.' });
-      this.permissions.set(requestId, { finish, cancel, input, name, toolUseID });
+      this.permissions.set(requestId, { finish, cancel, input, name, toolUseID, turnID });
       signal.addEventListener('abort', cancel, { once: true });
       this.event('provider.blocked', { turn_id: turnID, request_id: requestId, payload: {
         kind: name === 'AskUserQuestion' ? 'question' : 'permission', method: name, tool_use_id: toolUseID,
@@ -316,6 +342,12 @@ export class ClaudeBridge {
     if (message.session_id !== this.sessionID) return;
     const active = this.active;
     const turnID = active?.id || '';
+    const uuids = message.user_message_uuids || [];
+    if (!message.parent_tool_use_id && active?.steering &&
+        uuids.includes(active.uuid) && uuids.includes(active.steering.id)) {
+      this.event('message.joined', { turn_id: turnID, item_id: active.steering.messageID });
+      active.steering = undefined;
+    }
     switch (message.type) {
       case 'user':
         this.toolResults(message, active);
@@ -431,7 +463,18 @@ export class ClaudeBridge {
         }
       }
     }
-    if (this.active === active) this.complete(active, reason, boundaryID);
+    if (this.active === active) {
+      if (active.steering) {
+        this.event('message.steer_unknown', { turn_id: active.id, item_id: active.steering.messageID });
+        this.complete(active, reason, boundaryID);
+        // Do not allow an unconfirmed provider-queued message to run as a
+        // fresh managed turn or to be replayed by the adapter.
+        this.close();
+        setImmediate(() => this.onDisconnect?.());
+      } else {
+        this.complete(active, reason, boundaryID);
+      }
+    }
   }
 
   complete(active, finishReason, boundaryID) {
@@ -471,6 +514,7 @@ async function serve() {
         switch (method) {
           case 'initialize': result = await bridge.initialize(params); break;
           case 'start': result = await bridge.start(params); break;
+          case 'steer': result = await bridge.steer(params); break;
           case 'interrupt': result = await bridge.interrupt(params); break;
           case 'respond': result = bridge.respond(params); break;
           default: throw new BridgeError('INVALID_REQUEST', 'Unknown Claude bridge method');

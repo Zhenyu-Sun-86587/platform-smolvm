@@ -253,6 +253,10 @@ func (h *claudeHarness) Start(ctx context.Context, prompt harnessPrompt) (string
 	return reply.TurnID, nil
 }
 
+func (h *claudeHarness) Steer(ctx context.Context, turn, message, text string) error {
+	return h.rpc(ctx, "steer", map[string]string{"turn_id": turn, "message_id": message, "input": text}, nil)
+}
+
 func (h *claudeHarness) Interrupt(ctx context.Context, turnID string) error {
 	return h.rpc(ctx, "interrupt", map[string]string{"turn_id": turnID}, nil)
 }
