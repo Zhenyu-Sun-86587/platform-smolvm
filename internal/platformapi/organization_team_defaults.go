@@ -18,6 +18,39 @@ type teamDefaultSnapshot struct {
 }
 
 func (s *Server) organizationTeamDefaultRoutes() {
+	s.organizationRoute("GET /v1/organizations/{organization}/team-default-snapshots", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		if err := readOrganization(p); err != nil {
+			return err
+		}
+		type choice struct {
+			Team     string `json:"team_id"`
+			Label    string `json:"team_name"`
+			Snapshot string `json:"snapshot_name"`
+		}
+		rows, err := s.DB.ReadDB().QueryContext(r.Context(), `SELECT t.id,t.name,d.snapshot_name
+			FROM organization_team_default_snapshots d JOIN organization_teams t ON t.id=d.team_id
+			JOIN organization_team_members m ON m.team_id=t.id AND m.principal_id=?
+			JOIN snapshot_names n ON n.organization_id=d.organization_id AND n.name=d.snapshot_name
+			JOIN snapshot_version_saves v ON v.snapshot_id=n.ready_snapshot_id AND v.shared=1
+			JOIN snapshots s ON s.id=v.snapshot_id AND s.state='ready'
+			WHERE d.organization_id=? ORDER BY t.name,t.id`, p.ID, p.OrganizationID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var choices []choice
+		for rows.Next() {
+			var v choice
+			if err := rows.Scan(&v.Team, &v.Label, &v.Snapshot); err != nil {
+				return err
+			}
+			choices = append(choices, v)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return list(w, r, choices, func(v choice) string { return v.Team })
+	})
 	const route = "/v1/organizations/{organization}/teams/{team}/default-snapshot"
 	s.organizationRoute("GET "+route, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		if err := readOrganization(p); err != nil {

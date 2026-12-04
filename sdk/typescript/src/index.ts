@@ -408,9 +408,15 @@ export interface CreateMachine {
   isolated?: boolean
   name: string
   template_id: string
-  resources?: Resources
+  resources?: Partial<Resources>
   idle_policy?: IdlePolicy
   start?: boolean
+}
+export interface CreateMachineFromSnapshot {
+  name: string
+  from_snapshot?: string
+  team_id?: string
+  isolated?: boolean
 }
 export interface Machine extends Omit<CreateMachine, "lifecycle_policy" | "network"> {
   web_url?: string
@@ -933,7 +939,7 @@ export class Client {
     return connect(url, protocol, new Headers({ Authorization: `Bearer ${this.token}` }))
   }
 
-  createMachine(spec: CreateMachine, options?: WriteOptions) { return this.mutate("machines", spec, options) }
+  createMachine(spec: CreateMachine | CreateMachineFromSnapshot, options?: WriteOptions) { return this.mutate("machines", spec, options) }
   getMachine(id: string, signal?: AbortSignal) { return this.get<Machine>(machine(id), signal) }
   getMachineMetrics(id: string, signal?: AbortSignal) { return this.get<MachineMetrics>(machine(id) + "/metrics", signal) }
   getSystemMetrics(signal?: AbortSignal) { return this.get<SystemMetrics>("system/metrics", signal) }

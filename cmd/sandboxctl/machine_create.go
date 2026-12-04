@@ -267,7 +267,7 @@ func (c *client) createNamedMachine(cmd *cobra.Command, path string, args []stri
 func (c *client) createMachine() *cobra.Command {
 	var deleteAfter string
 	var fromSnapshot, template, bootMode, runtimeInstance, networkID, networkMode, workerID, lifecycleJSON, memoryProfile string
-	var size, restoreSpec string
+	var size, restoreSpec, team string
 	var volumeArgs []string
 	var autoPlacement bool
 	var start, coldStart, idle, liveGrowth, connect, noConnect, noGuestAccess, isolated bool
@@ -278,6 +278,30 @@ func (c *client) createMachine() *cobra.Command {
 		}
 		if connect && (c.jsonOutput || c.noWait || !start) {
 			return errors.New("--connect cannot be combined with --json, --no-wait or --start=false")
+		}
+		if cmd.Flags().Changed("team") {
+			if team == "" {
+				return errors.New("--team requires a team ID")
+			}
+			for _, flag := range []string{"template", "from-snapshot", "boot-mode", "runtime-instance", "size", "cpu", "memory-mib",
+				"volume", "network", "network-mode", "worker", "auto-placement", "storage-gib", "overlay-gib", "idle", "idle-seconds",
+				"lifecycle-policy", "memory-fork-profile", "cold-start", "live-compute-growth", "no-guest-access", "delete-after"} {
+				if cmd.Flags().Changed(flag) {
+					return fmt.Errorf("--team cannot be combined with --%s", flag)
+				}
+			}
+			body := map[string]any{"team_id": team}
+			if cmd.Flags().Changed("isolated") {
+				body["isolated"] = isolated
+			}
+			if cmd.Flags().Changed("spec") {
+				spec, err := readMachineSpecYAML(cmd, restoreSpec, false)
+				if err != nil {
+					return err
+				}
+				body["spec"] = spec
+			}
+			return c.createNamedMachine(cmd, "machines", args, body, createResult{source: "team snapshot"}, connect, noConnect)
 		}
 		if cmd.Flags().Changed("from-snapshot") {
 			if cmd.Flags().Changed("delete-after") {
@@ -318,7 +342,13 @@ func (c *client) createMachine() *cobra.Command {
 		if cmd.Flags().Changed("memory-mib") {
 			preset.memory = memory
 		}
-		resources := map[string]int{"cpu_count": preset.cpu, "memory_mib": preset.memory}
+		resources := map[string]int{}
+		if cmd.Flags().Changed("size") || cmd.Flags().Changed("cpu") {
+			resources["cpu_count"] = preset.cpu
+		}
+		if cmd.Flags().Changed("size") || cmd.Flags().Changed("memory-mib") {
+			resources["memory_mib"] = preset.memory
+		}
 		mode := bootMode
 		var attachments []rt.CreateVolumeAttachment
 		for _, arg := range volumeArgs {
@@ -424,8 +454,12 @@ func (c *client) createMachine() *cobra.Command {
 		if start {
 			state = "running"
 		}
+		var displayedSize string
+		if resources["cpu_count"] != 0 && resources["memory_mib"] != 0 {
+			displayedSize = computeSize(preset.cpu, preset.memory)
+		}
 		return c.createNamedMachine(cmd, "machines", args, body, createResult{
-			size: computeSize(preset.cpu, preset.memory), state: state, source: selected.sourceLabel(),
+			size: displayedSize, state: state, source: selected.sourceLabel(),
 		}, connect, noConnect)
 	})
 	create.Aliases = []string{"create"}
@@ -433,6 +467,7 @@ func (c *client) createMachine() *cobra.Command {
 	create.Flags().StringVar(&template, "template", "", "Template ID (defaults to the latest usable template in the preferred boot mode)")
 	create.Flags().StringArrayVar(&volumeArgs, "volume", nil, "Mount a persistent volume as VOLUME_ID:/guest/path[:ro|rw] (repeatable)")
 	create.Flags().StringVar(&fromSnapshot, "from-snapshot", "", "Restore a snapshot ID, name or NAME@VERSION to a new machine")
+	create.Flags().StringVar(&team, "team", "", "Create from this team’s default shared snapshot")
 	create.Flags().StringVar(&restoreSpec, "spec", "", "Versioned Spec file for a snapshot restore (YAML, or - for standard input)")
 	create.Flags().BoolVar(&isolated, "isolated", false, "Enable machine isolation")
 	create.Flags().StringVar(&bootMode, "boot-mode", "", "Template boot mode (oci or system)")
@@ -443,7 +478,7 @@ func (c *client) createMachine() *cobra.Command {
 	create.Flags().StringVar(&runtimeInstance, "runtime-instance", "", "Registered Serve instance")
 	create.Flags().StringVar(&networkID, "network", "", "Registered Worker private network for System templates")
 	create.Flags().StringVar(&networkMode, "network-mode", "", "System network mode (native or fixed_internal), using the platform default when omitted")
-	create.Flags().StringVar(&size, "size", "2c2g", "CPU and memory preset ("+sizeChoices+")")
+	create.Flags().StringVar(&size, "size", "2c2g", "Override the organization defaults with a CPU and memory preset ("+sizeChoices+")")
 	create.Flags().IntVar(&cpu, "cpu", 2, "Override the preset vCPU count")
 	create.Flags().IntVar(&memory, "memory-mib", 2048, "Override the preset memory in MiB")
 	create.Flags().IntVar(&storage, "storage-gib", 20, "Guest disk space in GiB")

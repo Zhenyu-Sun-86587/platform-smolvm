@@ -5,10 +5,10 @@ import { useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { CircleHelp, RefreshCw } from "lucide-react"
 import { operation, PlatformError } from "../../../../sdk/typescript/src/index"
-import type { BootMode, Control, CreateMachine, Machine, MemoryForkProfile, Operation, PrivateNetwork, RuntimeProfile, Volume } from "../../../../sdk/typescript/src/index"
+import type { BootMode, Control, CreateMachine, CreateMachineFromSnapshot, Machine, MemoryForkProfile, Operation, PrivateNetwork, RuntimeProfile, Volume } from "../../../../sdk/typescript/src/index"
 import { suggestMachineName } from "../../../../sdk/typescript/src/machine-name"
-import { api, fixtureScene, useCollection } from "../../api"
-import { Callout, label, machinePowerState, networkModes, segment, useRemote } from "../../common"
+import { api, fixtureScene, segment, useCollection } from "../../api"
+import { Callout, label, machinePowerState, networkModes, useRemote } from "../../common"
 import type { Actions } from "../../main"
 import { kernelCowProfile, memoryForkProfileLabel } from "../../memory-fork"
 import { Button, Modal, StatusBadge } from "../../ui"
@@ -24,6 +24,12 @@ type Template = {
   root_disk_bytes?: number
   spec?: { boot_mode?: BootMode }
 }
+type TeamSnapshot = { team_id: string; team_name: string; snapshot_name: string }
+type OrganizationControl = Control & { principal?: { organization_id?: string } }
+type MachineRequest = CreateMachine | CreateMachineFromSnapshot
+
+const explicitSnapshot = "snapshot:"
+const teamSource = (team: string) => "team:" + team
 const presets = [
   { cpu: 1, memory: 512 },
   { cpu: 1, memory: 1024 },
@@ -53,7 +59,12 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const advanced = useAdvancedMode()
   const reference = ["03", "36", "43"].includes(fixtureScene ?? "")
   const preview = reference || fixtureScene === "create-suggesting"
-  const control = useRemote<Control>("control", revision)
+  const control = useRemote<OrganizationControl>("control", revision)
+  const organization = control.data?.principal?.organization_id
+  const teamSnapshots = useCollection<TeamSnapshot>(
+    organization ? "organizations/" + segment(organization) + "/team-default-snapshots" : "", revision)
+  const defaults = teamSnapshots.items ?? []
+  const singleDefault = defaults.length > 0 && defaults.every(item => item.snapshot_name === defaults[0].snapshot_name) ? defaults[0] : undefined
   const templates = useCollection<Template>("templates", revision)
   const choices = (templates.items ?? []).flatMap(template => {
     const id = template.template_id ?? template.id
@@ -68,8 +79,12 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const preferred = (matching.length ? matching : usable).reduce<typeof usable[number] | undefined>(
     (latest, item) => !latest || item.version > latest.version ? item : latest, undefined,
   )
-  const [templateID, setTemplateID] = useState("")
-  const selected = choices.find(item => item.id === (templateID || preferred?.id))
+  const [selectedSource, setSelectedSource] = useState("")
+  const [snapshotName, setSnapshotName] = useState("")
+  const source = selectedSource || (singleDefault ? teamSource(singleDefault.team_id) : preferred?.id || "")
+  const team = defaults.find(item => teamSource(item.team_id) === source)
+  const restore = source === explicitSnapshot || Boolean(team)
+  const selected = choices.find(item => item.id === source)
   const system = selected?.system === true
   const networks = useCollection<PrivateNetwork>(system ? "networks" : "", revision)
   const volumes = useCollection<Volume>(system ? "volumes" : "", revision)
@@ -109,6 +124,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const [isolated, setIsolated] = useState(false)
   const [labels, setLabels] = useState("")
   const [custom, setCustom] = useState(false)
+  const [inheritSize, setInheritSize] = useState(!preview)
   const [cpu, setCPU] = useState(2)
   const [memory, setMemory] = useState(2048)
   const [start, setStart] = useState(true)
@@ -135,7 +151,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
         (automatic ? t("No Worker has reported Kernel CoW launch support.", "尚无工作节点支持以内核写时复制模式启动。") : t("This Worker has not reported Kernel CoW launch support.", "此工作节点尚未报告对内核写时复制启动的支持。"))
   const [busy, setBusy] = useState(false)
   const inFlight = useRef(false)
-  const [retry, setRetry] = useState<{ body: CreateMachine; diskGiB: number }>()
+  const [retry, setRetry] = useState<{ body: MachineRequest; diskGiB: number }>()
   const [issue, setIssue] = useState<unknown>()
   const [receipt, setReceipt] = useState<Operation>()
   const [diskSetup, setDiskSetup] = useState<DiskSetup>()
@@ -153,9 +169,11 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const launchPath = typeof current?.result?.launch_path === "string" ? current.result.launch_path : undefined
   const nameIssue = nameError(name)
   const loading = (!templates.items && !templates.error) || (system && !networks.items && !networks.error)
-  const valid = diskValid && !nameIssue && !suggesting && !loading && Boolean(selected && (!system || runtime)) &&
-    positiveInteger(cpu) && positiveInteger(memory) && (!system || memoryProfileMode !== kernelCowProfile || !kernelCowBlock) &&
-    (system || (positiveInteger(storage) && positiveInteger(overlay) && (idlePolicy !== "enabled" || idleTimeout >= 60)))
+  const valid = !nameIssue && !suggesting && (restore ? Boolean(team || snapshotName.trim())
+    : diskValid && !loading && Boolean(selected && (!system || runtime)) &&
+      (inheritSize || positiveInteger(cpu) && positiveInteger(memory)) &&
+      (!system || memoryProfileMode !== kernelCowProfile || !kernelCowBlock) &&
+      (system || (positiveInteger(storage) && positiveInteger(overlay) && (idlePolicy !== "enabled" || idleTimeout >= 60))))
   const formId = "new-machine-form"
   const uncertain = Boolean(retry)
 
@@ -177,13 +195,17 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
     }
   }
 
-  function request(): CreateMachine | undefined {
-    if (!valid || !selected) return
+  function request(): MachineRequest | undefined {
+    if (!valid) return
+    if (team) return { name, team_id: team.team_id }
+    if (source === explicitSnapshot) return { name, from_snapshot: snapshotName.trim() }
+    if (!selected) return
+    const resources = inheritSize ? {} : { cpu_count: cpu, memory_mib: memory }
     const body: CreateMachine = {
       name,
       boot_mode: system ? "system" : "oci",
       template_id: selected.id,
-      resources: { cpu_count: cpu, memory_mib: memory },
+      resources,
       start: dataDiskGiB ? false : start,
     }
     if (system && runtime) {
@@ -200,7 +222,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
       if (advanced && coldStart && body.start) body.cold_start = true
       if (memoryProfileMode !== "auto") body.memory_fork_profile = memoryProfileMode
     } else {
-      body.resources = { cpu_count: cpu, memory_mib: memory, storage_gib: storage, overlay_gib: overlay }
+      body.resources = { ...resources, storage_gib: storage, overlay_gib: overlay }
       if (idlePolicy !== "default") body.idle_policy = { enabled: idlePolicy === "enabled", timeout_seconds: idleTimeout }
     }
     return body
@@ -303,27 +325,38 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
 
       {preview ? <label className={styles.field}><span className={styles.fieldCaption}>{t("Region", "地区")} <CircleHelp size={12} aria-hidden="true" /></span>
         <select value={region} disabled={busy || uncertain} onChange={event => setRegion(event.target.value)}><option value="fra">{t("Frankfurt (fra)", "法兰克福 (fra)")}</option><option value="nyc">{t("New York (nyc)", "纽约 (nyc)")}</option></select>
-      </label> : <label className={styles.field}><span>{t("Template", "模板")}</span>
-        <select aria-label={t("Template", "模板")} value={selected?.id ?? ""} disabled={busy || uncertain} onChange={event => setTemplateID(event.target.value)}>
+      </label> : <label className={styles.field}><span>{t("Machine source", "机器来源")}</span>
+        <select value={source} disabled={busy || uncertain} onChange={event => setSelectedSource(event.target.value)}>
           <option value="" disabled>{templates.items ? t("Select a template", "选择模板") : t("Loading templates…", "正在加载模板…")}</option>
+          {defaults.map(item => <option key={item.team_id} value={teamSource(item.team_id)}>
+            {item.team_name} · {item.snapshot_name}
+          </option>)}
+          <option value={explicitSnapshot}>{t("Named snapshot", "指定命名快照")}</option>
           {choices.map(item => <option key={item.id} value={item.id} disabled={item.system && !systemRuntimes.length}>{item.name} · v{item.version}{item.system ? t(" · System", " · 系统虚拟机") : ""}</option>)}
         </select>
-        {templates.items && !templates.items.length && <small>{t("Register a template on the Templates page to create a machine.", "请先在模板页注册模板，再创建机器。")}</small>}
-        {anySystem && !systemRuntimes.length && profiles.items && <small>{t("System templates require a verified runtime.", "系统模板需要已验证的运行时。")}</small>}
+        {!restore && templates.items && !templates.items.length && <small>{t("Register a template on the Templates page to create a machine.", "请先在模板页注册模板，再创建机器。")}</small>}
+        {!restore && anySystem && !systemRuntimes.length && profiles.items && <small>{t("System templates require a verified runtime.", "系统模板需要已验证的运行时。")}</small>}
       </label>}
 
-      <fieldset className={styles.sizes} disabled={busy || uncertain}>
+      {source === explicitSnapshot && <label className={styles.field}>
+        <span>{t("Snapshot name or name@version", "快照名称或 名称@版本")}</span>
+        <input value={snapshotName} onChange={event => setSnapshotName(event.target.value)} disabled={busy || uncertain} required />
+      </label>}
+      {!restore && <fieldset className={styles.sizes} disabled={busy || uncertain}>
         <legend>{t("Size", "规格")}</legend>
+        {!preview && <button type="button" className={styles.textButton} aria-pressed={inheritSize}
+          onClick={() => { setInheritSize(true); setCustom(false) }}>{t("Use organization default size", "使用组织默认规格")}</button>}
         <div className={styles.sizeOptions}>{presets.map(preset => <button type="button" key={`${preset.cpu}-${preset.memory}`}
-          aria-pressed={cpu === preset.cpu && memory === preset.memory} onClick={() => { setCPU(preset.cpu); setMemory(preset.memory) }}>
+          aria-pressed={!inheritSize && cpu === preset.cpu && memory === preset.memory}
+          onClick={() => { setInheritSize(false); setCustom(false); setCPU(preset.cpu); setMemory(preset.memory) }}>
           <strong>{preset.cpu}</strong> vCPU · <strong>{preset.memory / 1024}</strong> GiB
         </button>)}</div>
-        <button type="button" className={styles.textButton} aria-expanded={custom} onClick={() => setCustom(!custom)}>{t("Custom size", "自定义规格")}</button>
-        {!preview && !custom && !presets.some(preset => preset.cpu === cpu && preset.memory === memory) &&
+        <button type="button" className={styles.textButton} aria-expanded={custom} onClick={() => { setInheritSize(false); setCustom(!custom) }}>{t("Custom size", "自定义规格")}</button>
+        {!preview && !inheritSize && !custom && !presets.some(preset => preset.cpu === cpu && preset.memory === memory) &&
           <small>{cpu} vCPU · {memory} {t("MiB selected", "MiB 已选")}</small>}
-      </fieldset>
+      </fieldset>}
 
-      {custom && <div className={styles.sizeOptions}>
+      {!restore && custom && <div className={styles.sizeOptions}>
         <label className={styles.field}><span>vCPUs</span><input type="number" value={cpu || ""} min={1} disabled={busy || uncertain} onChange={event => setCPU(Number(event.target.value))} /></label>
         <label className={styles.field}><span>{t("Memory (MiB)", "内存（MiB）")}</span><input type="number" value={memory || ""} min={1} disabled={busy || uncertain} onChange={event => setMemory(Number(event.target.value))} /></label>
       </div>}
