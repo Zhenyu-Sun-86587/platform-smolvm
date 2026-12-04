@@ -91,3 +91,11 @@ DROP TABLE legacy_host_bound_secret_options;
 DROP TABLE legacy_environment_entries;
 DROP TABLE legacy_environment_catalog;
 
+CREATE TABLE organization_github_apps (
+    organization_id TEXT PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+    app_id INTEGER NOT NULL CHECK (app_id > 0),
+    installation_id INTEGER NOT NULL CHECK (installation_id > 0),
+    account TEXT NOT NULL,
+    config_id TEXT NOT NULL,
+    private_key BLOB NOT NULL
+);

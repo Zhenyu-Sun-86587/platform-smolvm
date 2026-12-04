@@ -1,6 +1,8 @@
 package platformapi
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -8,6 +10,7 @@ import (
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/gitcredentials"
 	"sandbox-platform/internal/registry"
+	"sandbox-platform/internal/sealed"
 )
 
 func (s *Server) guestGitCredentialRoutes(mux *http.ServeMux, peer auth.AttestedGuestContext, verify guestVerifier) {
@@ -26,6 +29,13 @@ func (s *Server) guestGitCredentialRoutes(mux *http.ServeMux, peer auth.Attested
 		defer release()
 		ctx, cancel := watchGuestAuthority(r.Context(), check)
 		defer cancel(nil)
+		owner, err := s.DB.MachineOwnership(ctx, peer.MachineID)
+		if err != nil && !errors.Is(err, registry.ErrNotFound) {
+			return err
+		}
+		if owner.Visibility == registry.MachineShared {
+			return s.sharedGitHubCredential(ctx, w, peer.MachineID, owner, request, check)
+		}
 		choice := accounts.Choice{Kind: accounts.Git, Provider: "github", MachineID: peer.MachineID}
 		if request.Tool == gitcredentials.Identity {
 			resolved, err := s.accounts.Resolve(ctx, choice)
@@ -74,4 +84,51 @@ func (s *Server) guestGitCredentialRoutes(mux *http.ServeMux, peer auth.Attested
 		}
 		return write(w, http.StatusOK, gitcredentials.Response{Username: username, Password: credential.Token})
 	}))
+}
+
+func (s *Server) sharedGitHubCredential(ctx context.Context, w http.ResponseWriter, machine string,
+	owner registry.MachineOwnership, request gitcredentials.Request, check func(context.Context) error) error {
+	installation, configID, record, err := s.organizationGitHubApp(ctx, owner.OrganizationID)
+	if errors.Is(err, registry.ErrNotFound) || request.Tool == gitcredentials.Identity ||
+		request.Username != "" && request.Username != "x-access-token" {
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	key, err := sealed.New(s.Config.StateDir).DecryptRecord(githubAppRecord(owner.OrganizationID, configID), record)
+	if err != nil {
+		return accountError(accounts.ErrUnavailable)
+	}
+	defer clear(key)
+	app, err := accounts.NewGitHubApp(installation, key)
+	if err != nil {
+		return accountError(accounts.ErrUnavailable)
+	}
+	token, err := app.Token(ctx, request.Path)
+	if errors.Is(err, accounts.ErrRepositoryOutsideInstallation) {
+		return auth.ErrForbidden
+	}
+	if err != nil {
+		return accountError(err)
+	}
+	current, err := s.DB.MachineOwnership(ctx, machine)
+	if err != nil {
+		return err
+	}
+	if current != owner {
+		return auth.ErrForbidden
+	}
+	_, currentConfig, _, err := s.organizationGitHubApp(ctx, owner.OrganizationID)
+	if err != nil {
+		return err
+	}
+	if currentConfig != configID {
+		return registry.ErrConflict
+	}
+	if err := check(ctx); err != nil {
+		return err
+	}
+	return write(w, http.StatusOK, gitcredentials.Response{Username: "x-access-token", Password: token})
 }

@@ -480,6 +480,7 @@ func (s *Server) routes() {
 	s.guestSelfDeleteReceiptRoutes()
 	s.localBridgeRoutes()
 	s.RegisterAccountRoutes(s.accounts)
+	s.organizationGitHubRoutes()
 	composioService := s.NewComposioService()
 	s.RegisterComposioRoutes(composioService)
 	s.agentAuthRoutes()

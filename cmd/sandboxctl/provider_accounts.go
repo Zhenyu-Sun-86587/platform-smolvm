@@ -41,7 +41,7 @@ func (c *client) providerAccounts() *cobra.Command {
 			}
 			return c.mutation(cmd, http.MethodDelete, path, nil, rev)
 		}),
-		c.providerAccountSelection(false), c.providerAccountSelection(true), c.githubAccountLogin(),
+		c.providerAccountSelection(false), c.providerAccountSelection(true), c.githubAccountLogin(), c.githubAppCommand(),
 		sub("github-login-status <login>", "Show the status of a GitHub browser login", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 			return c.show(cmd, providerAccountPath("credential-accounts", "git", "github", "oauth-logins", args[0]))
 		}),
@@ -216,4 +216,37 @@ func (c *client) githubAccountLogin() *cobra.Command {
 	cmd.Flags().StringVar(&input.CommitEmail, "commit-email", "", "Git author email")
 	cmd.Flags().StringVar(&input.AccountID, "account", "", "Existing account ID to authorize again")
 	return cmd
+}
+
+func (c *client) githubAppCommand() *cobra.Command {
+	const path = "integrations/github-app"
+	root := &cobra.Command{Use: "github-app", Short: "Manage the current organization's GitHub App"}
+	var appID, installationID int64
+	install := sub("install", "Authorize an existing GitHub App installation using a PEM key from stdin", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
+		key, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 16<<10+1))
+		if err != nil {
+			return err
+		}
+		defer clear(key)
+		if appID < 1 || installationID < 1 || len(key) == 0 || len(key) > 16<<10 {
+			return errors.New("provide --app-id, --installation-id, and the GitHub App PEM private key on stdin")
+		}
+		input := struct {
+			AppID          int64  `json:"app_id"`
+			InstallationID int64  `json:"installation_id"`
+			PrivateKey     string `json:"private_key"`
+		}{appID, installationID, string(key)}
+		return c.mutation(cmd, http.MethodPut, path, input, 0)
+	})
+	install.Flags().Int64Var(&appID, "app-id", 0, "GitHub App ID")
+	install.Flags().Int64Var(&installationID, "installation-id", 0, "GitHub App installation ID")
+	root.AddCommand(install,
+		sub("show", "Show the organization's installation metadata", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
+			return c.show(cmd, path)
+		}),
+		sub("disconnect", "Disconnect the organization's GitHub App", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
+			return c.mutation(cmd, http.MethodDelete, path, nil, 0)
+		}),
+	)
+	return root
 }
