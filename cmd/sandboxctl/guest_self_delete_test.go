@@ -49,7 +49,7 @@ func TestGuestSelfDeleteCLIPrintsIntentBeforeWriteAndRecoversOriginal(t *testing
 						t.Fatalf("unexpected Guest write %s %+v", r.Method, r.Header)
 					}
 					raw, err := io.ReadAll(r.Body)
-					if err != nil || string(raw) != `{"confirm":true}` {
+					if err != nil || string(raw) != `{"confirm":"current"}` {
 						t.Fatalf("unexpected self-delete body %s: %v", raw, err)
 					}
 					var intent map[string]string
@@ -83,7 +83,7 @@ func TestGuestSelfDeleteCLIPrintsIntentBeforeWriteAndRecoversOriginal(t *testing
 			if err := cmd.Execute(); err == nil || calls != 0 {
 				t.Fatalf("unconfirmed command sent traffic, calls=%d error=%v", calls, err)
 			}
-			cmd.SetArgs([]string{"--yes"})
+			cmd.SetArgs([]string{"current", "--yes"})
 			err := cmd.Execute()
 			if writes != 1 || calls != 3 {
 				t.Fatalf("Guest command sent %d calls and %d writes", calls, writes)

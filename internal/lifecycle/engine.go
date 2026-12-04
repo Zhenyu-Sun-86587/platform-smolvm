@@ -421,6 +421,9 @@ func (e *Engine) checkOperationControl(ctx context.Context, op registry.Operatio
 }
 
 func (e *Engine) drive(parent context.Context, op registry.Operation) error {
+	if op.State == registry.Queued && op.Stage == registry.GuestSelfDeleteReceiptPending {
+		return nil
+	}
 	ctx := parent
 	if !registry.IsSnapshotTransfer(op.Kind) && op.Kind != rt.MigrateMachine {
 		bounded, cancel := context.WithTimeout(parent, 15*time.Minute)

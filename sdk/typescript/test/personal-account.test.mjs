@@ -31,7 +31,7 @@ for (const outcome of ["accepted", "disconnected", "unknown-effect", "truncated-
       assert.equal(headers.get("X-Guest-Target-Machine"), null)
       assert.equal(headers.get("If-Control-Epoch"), expected.control_epoch)
       assert.equal(headers.get("Idempotency-Key"), expected.idempotency_key)
-      assert.deepEqual(JSON.parse(init.body), { confirm: true })
+      assert.deepEqual(JSON.parse(init.body), { confirm: "current" })
       if (outcome === "disconnected") throw new TypeError("Guest disconnected")
       if (outcome === "unknown-effect") return Response.json({ error: {
         code: "OUTCOME_UNKNOWN", effect: "unknown", operation_id: operation.operation_id, retry: "poll_operation",
@@ -42,9 +42,9 @@ for (const outcome of ["accepted", "disconnected", "unknown-effect", "truncated-
     t.after(() => guest.close())
     const receipt = await guest.prepareSelfDelete({ intent: mutation })
     assert.deepEqual(receipt, expected)
-    await assert.rejects(guest.deleteSelf({ confirm: false, receipt }), /requires explicit confirmation/)
+    await assert.rejects(guest.deleteSelf({ confirm: "", receipt }), /requires explicit confirmation/)
     assert.equal(writes, 0)
-    const result = guest.deleteSelf({ confirm: true, receipt })
+    const result = guest.deleteSelf({ confirm: "current", receipt })
     if (outcome === "accepted") assert.deepEqual(await result, operation)
     else await assert.rejects(result, error => {
       assert.ok(error instanceof GuestSelfDeleteUnknownError)

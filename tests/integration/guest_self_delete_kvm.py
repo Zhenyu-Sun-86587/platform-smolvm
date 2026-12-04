@@ -3,7 +3,6 @@
 
 import argparse
 import base64
-from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, closing
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -115,7 +114,8 @@ ssh -F /dev/null -p 2222 -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKey
 
 
 def exercise(platform):
-    victim = create_machine(platform, "m01-self-delete")
+    name = "m01-self-delete"
+    victim = create_machine(platform, name)
     neighbor = create_machine(platform, "m01-neighbor")
     _, neighbor_execution = platform.context(neighbor)
     credential = account_and_keys(platform, neighbor_execution)
@@ -162,10 +162,10 @@ def exercise(platform):
         return guest_request(platform, execution, probe, "POST", SELF_DELETE, token=token,
                              body=body, headers=request_headers)[0]
 
-    assert guest_delete({"confirm": True}, token=stale) == 401
-    assert guest_delete({"confirm": False}) == 400
-    assert guest_delete({"confirm": True, "machine_id": neighbor}) == 400
-    assert guest_delete({"confirm": True},
+    assert guest_delete({"confirm": name}, token=stale) == 401
+    assert guest_delete({"confirm": "m01-neighbor"}) == 400
+    assert guest_delete({"confirm": name, "machine_id": neighbor}) == 400
+    assert guest_delete({"confirm": name},
                         request_headers={**headers, "X-Guest-Target-Machine": neighbor}) == 400
     with closing(platform.api_connection()) as public:
         public.request("POST", relay_request_path, body='{"confirm":true}',
@@ -199,34 +199,18 @@ def exercise(platform):
         assert row["state"] in {"queued", "dispatching", "observing"}, row
         return row if row["stage"] == "guest_self_stopped" else None
 
-    def discard_guest_response():
-        # The management client retained the intent. Discard Guest stdout and
-        # leave the command connected until the VM is stopped.
-        return platform.guest(execution, [
-            "/bin/sh", "-ec", '"$@" >/dev/null; exec sleep 45', "delete-self",
-            GUEST_CLI, "guest", "delete-self", "--yes", "--json",
-            "--control-epoch", epoch, "--idempotency-key", key,
-        ])
-
-    with ThreadPoolExecutor(max_workers=1) as commands:
-        interrupted = commands.submit(discard_guest_response)
-        try:
-            checkpoint = wait_for(before_retirement, timeout=35)
-        except TimeoutError:
-            if interrupted.done():
-                interrupted.result()
-            raise
-        original = checkpoint["operation_id"]
-        assert checkpoint["machine_id"] == victim and checkpoint["kind"] == "delete"
-        assert checkpoint["effect"] == "partial" and checkpoint["source_disposition"] == "EXITED", checkpoint
-        assert platform.app(victim_path)["power_state"] == "stopped"
-        assert wait([interrupted], timeout=15).done == {interrupted}, "Guest transport stayed open after stop"
-        try:
-            interrupted.result()
-        except (HTTPException, OSError, RuntimeError):
-            pass
-        else:
-            raise AssertionError("Guest command received a reply after its execution had stopped")
+    accepted = json.loads(platform.guest(execution, [
+        GUEST_CLI, "guest", "delete-self", name, "--yes", "--json",
+        "--control-epoch", epoch, "--idempotency-key", key,
+    ]))
+    assert accepted["machine_id"] == victim and accepted["kind"] == "delete", accepted
+    assert accepted["state"] == "queued" and accepted["stage"] == "guest_receipt_pending", accepted
+    checkpoint = wait_for(before_retirement, timeout=35)
+    original = checkpoint["operation_id"]
+    assert original == accepted["operation_id"]
+    assert checkpoint["machine_id"] == victim and checkpoint["kind"] == "delete"
+    assert checkpoint["effect"] == "partial" and checkpoint["source_disposition"] == "EXITED", checkpoint
+    assert platform.app(victim_path)["power_state"] == "stopped"
 
     stop = platform.native("/operations/" + original + "-stop")
     assert stop["phase"] == "COMPLETED" and stop["kind"] == "stop", stop

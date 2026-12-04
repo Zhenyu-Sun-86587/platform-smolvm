@@ -230,7 +230,7 @@ func TestGuestSelfDeleteReconcilesExactOperationAcrossRestart(t *testing.T) {
 	}
 }
 
-func TestStopAndDeleteForkedSystemAfterRestart(t *testing.T) {
+func TestRunningForkedSystemDeletesInOneOperationAfterRestart(t *testing.T) {
 	ctx := t.Context()
 	e, source, request := nativeForkFixture(t, ctx)
 	db := e.DB
@@ -274,27 +274,19 @@ func TestStopAndDeleteForkedSystemAfterRestart(t *testing.T) {
 	}
 	worker := &guestSelfDeleteWorker{nativePowerRuntime: nativePowerRuntime{route: source.route, execution: b.ExecutionRef(), disposition: "RUNNING", stopBarrier: true, standbyBlocker: "standby unavailable"}}
 	e = New(db, rt.NewResolver(nil, map[rt.BundleRoute]rt.Adapter{source.route: worker}), e.Config)
-	for _, kind := range []string{"stop", "delete"} {
-		m, err = db.GetMachine(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		admit := e.AdmitNativePower
-		if kind == "delete" {
-			admit = e.AdmitNativeDelete
-		}
-		action, _, err := db.Accept(ctx, registry.AcceptRequest{Kind: kind, PrincipalID: request.PrincipalID, Epoch: request.Epoch, Key: kind,
-			Scope: "POST /v1/machines/" + id + "/" + kind, MachineID: id, ExpectedRevision: m.Revision, ExpectedGeneration: m.BindingGeneration, AdmitRuntime: e.AdmitRuntime, AdmitNative: admit})
-		if err != nil {
-			t.Fatal(kind, err)
-		}
-		for i := 0; i < 4 && !action.Terminal(); i++ {
-			action = drive(e, action)
-		}
-		if action.State != registry.Succeeded {
-			t.Fatalf("%s: %s %s %s", kind, action.State, action.Stage, action.Error)
-		}
+	action, _, err := db.Accept(ctx, registry.AcceptRequest{Kind: "delete", PrincipalID: request.PrincipalID,
+		Epoch: request.Epoch, Key: "delete", Scope: "DELETE /v1/machines/" + id, MachineID: id,
+		ExpectedRevision: m.Revision, ExpectedGeneration: m.BindingGeneration, AdmitRuntime: e.AdmitRuntime, AdmitNative: e.AdmitNativeDelete})
+	if err != nil {
+		t.Fatal(err)
 	}
+	for i := 0; i < 5 && !action.Terminal(); i++ {
+		action = drive(e, action)
+	}
+	if action.State != registry.Succeeded {
+		t.Fatalf("delete: %s %s %s", action.State, action.Stage, action.Error)
+	}
+
 	m, err = db.GetMachine(ctx, id)
 	if err != nil || m.DeletedAt == nil || worker.submissions != 1 || worker.retireCalls != 1 {
 		t.Fatal(m, worker.submissions, worker.retireCalls, err)

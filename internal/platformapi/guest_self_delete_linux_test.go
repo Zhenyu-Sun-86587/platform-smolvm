@@ -3,6 +3,8 @@ package platformapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -28,6 +30,17 @@ type selfDeleteAdmissionRuntime struct {
 
 func (*selfDeleteAdmissionRuntime) NativeStopContract() bool { return true }
 func (*selfDeleteAdmissionRuntime) Admit(string) error       { return nil }
+
+type blockedGuestReceipt struct {
+	*httptest.ResponseRecorder
+	started chan struct{}
+	release chan error
+}
+
+func (w *blockedGuestReceipt) FlushError() error {
+	close(w.started)
+	return <-w.release
+}
 
 func TestGuestSelfDeleteAdmissionAndReceipt(t *testing.T) {
 	ctx := t.Context()
@@ -140,7 +153,7 @@ func TestGuestSelfDeleteAdmissionAndReceipt(t *testing.T) {
 	}
 
 	const key = "caller-original-intent"
-	const confirmed = `{"confirm":true}`
+	const confirmed = `{"confirm":"m_source"}`
 	const path = registry.GuestSelfDeletePath
 	relay := attested(source, nil)
 	token := mintGuest(source, "m_source")
@@ -151,15 +164,55 @@ func TestGuestSelfDeleteAdmissionAndReceipt(t *testing.T) {
 	call(server.mux, "POST", path, confirmed, operator, key, "", 404)
 	call(relay, "POST", path, confirmed, "", key, "", 401)
 	call(relay, "POST", path, confirmed, foreign, key, "", 403)
-	call(relay, "POST", path, `{"confirm":false}`, token, key, "", 400)
-	call(relay, "POST", path, `{"confirm":true,"machine_id":"m_other"}`, token, key, "", 400)
+	call(relay, "POST", path, `{"confirm":"m_other"}`, token, key, "", 400)
+	call(relay, "POST", path, `{"confirm":"m_source","machine_id":"m_other"}`, token, key, "", 400)
 	call(relay, "POST", path+"?machine_id=m_other", confirmed, token, key, "", 400)
 	call(relay, "POST", path, confirmed, token, key, "m_other", 400)
 	call(relay, "POST", path, confirmed, token, "", "", 400)
 	call(relay, "DELETE", "/v1/machines/m_source", confirmed, token, key, "", 403)
 
-	accepted := requireOperation(call(relay, "POST", path, confirmed, token, key, "", 202))
+	writer := &blockedGuestReceipt{httptest.NewRecorder(), make(chan struct{}), make(chan error, 1)}
+	defer close(writer.release)
+	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(confirmed))
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("If-Control-Epoch", control.ControlEpoch)
+	request.Header.Set("Idempotency-Key", key)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		relay.ServeHTTP(writer, request)
+	}()
+	select {
+	case <-writer.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("relay did not reach receipt flush")
+	}
+	accepted := requireOperation(writer.ResponseRecorder)
+	pending := func() registry.Operation {
+		op, err := db.GetOperation(ctx, accepted.ID)
+		if err != nil || op.Stage != registry.GuestSelfDeleteReceiptPending || op.State != registry.Queued {
+			t.Fatalf("receipt advanced while it was unconfirmed: %+v (%v)", op, err)
+		}
+		return op
+	}
+	waiting := pending()
+	if _, err := db.Transition(ctx, waiting.ID, registry.TransitionRequest{
+		State: registry.Dispatching, Stage: "should-not-dispatch", Dispatch: json.RawMessage(`{}`),
+	}); !errors.Is(err, registry.ErrOperationState) {
+		t.Fatalf("dispatch latch returned %v", err)
+	}
+	writer.release <- io.ErrUnexpectedEOF
+	<-done
+	pending()
+	const recovering = "/v1/machines/m_source/guest-self-delete-operation"
+	gotPending := requireOperation(call(server.mux, "GET", recovering, "", operator, key, "", 200))
+	if gotPending.ID != accepted.ID || gotPending.Stage != registry.GuestSelfDeleteReceiptPending {
+		t.Fatal(gotPending, accepted)
+	}
 	replay := requireOperation(call(relay, "POST", path, confirmed, token, key, "", 202))
+	if released, err := db.GetOperation(ctx, replay.ID); err != nil || released.Stage != "accepted" {
+		t.Fatal(released, err)
+	}
 	if accepted.ID != replay.ID || accepted.ControlEpoch != control.ControlEpoch {
 		t.Fatal(accepted, replay)
 	}

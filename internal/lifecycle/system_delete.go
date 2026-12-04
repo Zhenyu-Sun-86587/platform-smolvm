@@ -36,17 +36,24 @@ func (r systemRetirement) submit(ctx context.Context, client workerclient.Lifecy
 }
 
 func (e *Engine) AdmitNativeDelete(b registry.Binding, _ string) error {
-	if b.PowerState != registry.PowerStopped {
-		return &Failure{"STATE_CONFLICT", "stop the System machine before deleting it"}
-	}
 	adapter, err := e.ForBinding(b)
 	if err != nil {
 		return err
 	}
+	if _, ok := adapter.(rt.NativeLauncher); !ok {
+		return rt.ErrUnsupported
+	}
 	if _, ok := PolicyClient(adapter, b); !ok {
 		return rt.ErrUnsupported
 	}
-	return nil
+	switch b.PowerState {
+	case registry.PowerStopped:
+		return nil
+	case registry.PowerRunning:
+		return e.AdmitNativePower(b, "stop")
+	default:
+		return &Failure{"STATE_CONFLICT", "System deletion requires a running or stopped machine"}
+	}
 }
 
 func (j *Job) driveSystemDelete(ctx context.Context, routeError error) error {
@@ -57,9 +64,64 @@ func (j *Job) driveSystemDelete(ctx context.Context, routeError error) error {
 		return err
 	}
 	if request.SelfDelete != nil {
-		return j.driveGuestSelfDelete(ctx, routeError, *request.SelfDelete)
+		if err := j.checkGuestSelfDelete(ctx, *request.SelfDelete); err != nil || j.Op.Terminal() || j.Op.State == registry.RecoveryRequired {
+			return err
+		}
+	}
+	if j.Intent.SelfStopped {
+		stop := j.Intent.Native
+		if stop == nil || stop.Kind != "stop" || stop.OperationID != j.Op.ID+"-stop" ||
+			stop.Expected.InstanceID != j.Binding.RuntimeInstanceObjectID || stop.Expected.ExecutionEpoch != j.Binding.ExecutionEpoch ||
+			j.Binding.PowerState != registry.PowerStopped || j.Op.SourceDisposition != registry.SourceExited {
+			j.Written = true
+			return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "the delete stop has no matching checkpoint"})
+		}
+	}
+	if j.Intent.Retirement == nil && !j.Intent.SelfStopped &&
+		(j.Intent.Native != nil || j.Binding.PowerState == registry.PowerRunning) {
+		return j.stopForSystemDelete(ctx, routeError, request.SelfDelete)
 	}
 	return j.driveSystemRetirement(ctx, routeError)
+}
+
+func (j *Job) stopForSystemDelete(ctx context.Context, routeError error, scope *GuestSelfDeleteRequest) error {
+	stopID := j.Op.ID + "-stop"
+	stop := j.Intent.Native
+	if stop != nil && (stop.Kind != "stop" || stop.OperationID != stopID || stop.Expected != j.Binding.ExecutionRef()) {
+		j.Written = true
+		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "stop intent differs from the accepted System execution"})
+	}
+	control, supported := j.Runtime.(rt.NativeStopControl)
+	if routeError != nil || !supported || !control.NativeStopContract() {
+		if routeError == nil {
+			routeError = rt.NativePowerUnavailable("stop")
+		}
+		return j.failRouteError(ctx, stop != nil, routeError)
+	}
+	if err := readyRuntime(ctx, j.Runtime); err != nil {
+		return err
+	}
+	if stop == nil {
+		if err := j.prepareDispatch(ctx); err != nil || j.Op.Terminal() {
+			return err
+		}
+		if err := j.checkSystemDeleteEligibility(ctx); err != nil {
+			return j.workerFailure(ctx, err)
+		}
+		request, err := j.nativePowerRequest(ctx, control, "stop", stopID)
+		if err != nil {
+			return j.workerFailure(ctx, err)
+		}
+		j.Intent.Native = &request
+		stage := "delete_stopping"
+		if scope != nil {
+			stage = "guest_self_stop"
+		}
+		if err := j.Stage(ctx, stage, "stopped"); err != nil {
+			return err
+		}
+	}
+	return j.reconcileNative(ctx, control)
 }
 
 func (j *Job) driveSystemRetirement(ctx context.Context, routeError error) error {
@@ -82,7 +144,7 @@ func (j *Job) driveSystemRetirement(ctx context.Context, routeError error) error
 			}
 		}
 		if j.Binding.PowerState != registry.PowerStopped {
-			return j.fail(ctx, &Failure{"STATE_CONFLICT", "stop the System machine before deleting it"})
+			return j.fail(ctx, &Failure{"STATE_CONFLICT", "retirement requires a stopped System machine"})
 		}
 		if err := j.checkSystemDeleteEligibility(ctx); err != nil {
 			return j.workerFailure(ctx, err)

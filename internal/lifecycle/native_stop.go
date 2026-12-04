@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -37,7 +38,16 @@ func (j *Job) confirmNativeStop(ctx context.Context, receipt rt.OperationReceipt
 	}
 	if j.Op.Kind == "delete" {
 		j.Intent.SelfStopped = true
-		j.Intent.Stage = "guest_self_stopped"
+		j.Intent.Stage = "delete_stopped"
+		var request struct {
+			SelfDelete *GuestSelfDeleteRequest `json:"guest_self_delete"`
+		}
+		if err := json.Unmarshal(j.Op.Request, &request); err != nil {
+			return err
+		}
+		if request.SelfDelete != nil {
+			j.Intent.Stage = "guest_self_stopped"
+		}
 		step.State, step.Stage = registry.Observing, j.Intent.Stage
 		step.Effect, step.Dispatch = registry.EffectPartial, JSON(j.Intent)
 		return j.transition(ctx, step)

@@ -8,11 +8,12 @@ import (
 )
 
 // GuestSelfDeleteRequest is the server-derived scope saved with the delete
-// Operation. The attested Guest supplies only explicit confirmation.
+// Operation. Name is an explicit confirmation from the attested Guest.
 type GuestSelfDeleteRequest struct {
 	BindingID         string          `json:"binding_id"`
 	BindingGeneration int64           `json:"binding_generation"`
 	Execution         rt.ExecutionRef `json:"execution"`
+	Name              string          `json:"name,omitempty"`
 }
 
 func (scope GuestSelfDeleteRequest) MatchesBinding(binding registry.Binding) bool {
@@ -21,70 +22,19 @@ func (scope GuestSelfDeleteRequest) MatchesBinding(binding registry.Binding) boo
 }
 
 func (e *Engine) AdmitGuestSelfDelete(binding registry.Binding) error {
-	if err := e.AdmitNativePower(binding, "stop"); err != nil {
-		return err
+	if binding.PowerState != registry.PowerRunning {
+		return &Failure{"STATE_CONFLICT", "Guest self-delete requires a running System machine"}
 	}
-	adapter, err := e.ForBinding(binding)
-	if err != nil {
-		return err
-	}
-	if _, ok := adapter.(rt.NativeLauncher); !ok {
-		return rt.ErrUnsupported
-	}
-	if _, ok := PolicyClient(adapter, binding); !ok {
-		return rt.ErrUnsupported
-	}
-	return nil
+	return e.AdmitNativeDelete(binding, "delete")
 }
 
-func (j *Job) driveGuestSelfDelete(ctx context.Context, routeError error, scope GuestSelfDeleteRequest) error {
-	if !scope.MatchesBinding(j.Binding) || j.Binding.Status != "current" || j.Binding.MachineID != j.Op.MachineID ||
-		j.Op.BindingGeneration != scope.BindingGeneration {
-		return j.failRouteError(ctx, j.Intent.Retirement != nil || j.Intent.Native != nil && !j.Intent.SelfStopped, registry.ErrStaleObservation)
+func (j *Job) checkGuestSelfDelete(ctx context.Context, scope GuestSelfDeleteRequest) error {
+	if j.Binding.Status != "current" || j.Binding.MachineID != j.Op.MachineID ||
+		j.Op.BindingGeneration != scope.BindingGeneration || (j.Intent.SelfStopped &&
+		(j.Intent.Native == nil || j.Intent.Native.Expected != scope.Execution ||
+			j.Binding.ID != scope.BindingID || j.Binding.Generation != scope.BindingGeneration)) ||
+		(!j.Intent.SelfStopped && !scope.MatchesBinding(j.Binding)) {
+		return j.failRouteError(ctx, j.Intent.Retirement != nil || j.Intent.Native != nil, registry.ErrStaleObservation)
 	}
-
-	// The Worker journals stop and retirement as different native mutations.
-	// The single Platform delete Operation retains its machine lock for both.
-	stopID := j.Op.ID + "-stop"
-	stop := j.Intent.Native
-	if stop != nil && (stop.Kind != "stop" || stop.OperationID != stopID || stop.Expected != scope.Execution) {
-		j.Written = true
-		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "stop intent differs from the attested Guest execution"})
-	}
-	if j.Intent.SelfStopped {
-		if stop == nil || j.Binding.PowerState != registry.PowerStopped || j.Op.SourceDisposition != registry.SourceExited {
-			j.Written = true
-			return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "the attested Guest stop has no matching checkpoint"})
-		}
-		return j.driveSystemRetirement(ctx, routeError)
-	}
-
-	control, supported := j.Runtime.(rt.NativeStopControl)
-	if routeError != nil || !supported || !control.NativeStopContract() {
-		if routeError == nil {
-			routeError = rt.NativePowerUnavailable("stop")
-		}
-		return j.failRouteError(ctx, stop != nil, routeError)
-	}
-	if err := readyRuntime(ctx, j.Runtime); err != nil {
-		return err
-	}
-
-	if stop == nil {
-		if err := j.prepareDispatch(ctx); err != nil || j.Op.Terminal() {
-			return err
-		}
-		if err := j.checkSystemDeleteEligibility(ctx); err != nil {
-			return j.fail(ctx, err)
-		}
-		request, err := j.nativePowerRequest(ctx, control, "stop", stopID)
-		if err != nil {
-			return j.workerFailure(ctx, err)
-		}
-		j.Intent.Native = &request
-		if err := j.Stage(ctx, "guest_self_stop", "stopped"); err != nil {
-			return err
-		}
-	}
-	return j.reconcileNative(ctx, control)
+	return nil
 }

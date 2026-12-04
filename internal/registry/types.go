@@ -300,7 +300,8 @@ type AcceptRequest struct {
 	// uses the original operation without resolving a changed alias.
 	ResolveSnapshotRestore func(context.Context, *sql.Tx) (SnapshotRestore, error)
 	// AdmitGuest verifies the attested caller and records its authority in this transaction.
-	AdmitGuest func(context.Context, *sql.Tx, Operation, bool) error
+	AdmitGuest                    func(context.Context, *sql.Tx, Operation, bool) error
+	RequireGuestSelfDeleteReceipt bool
 	// ResolveMachine resolves a machine-backed object in the acceptance transaction.
 	// On replay it receives the original machine ID for authorization even if the object is gone.
 	ResolveMachine func(context.Context, *sql.Tx, string) (string, error)
@@ -325,26 +326,27 @@ type SnapshotRestore struct {
 }
 
 type TransitionRequest struct {
-	State             string
-	Stage             string
-	Effect            string
-	SourceDisposition SourceDisposition
-	Result            json.RawMessage
-	Error             json.RawMessage
-	Dispatch          json.RawMessage
-	ExpectedVersion   int64
-	Observation       *Observation
-	PromoteBinding    bool
-	WarmRuntimeName   string
-	warmClaim         bool
-	MarkDeleted       bool
-	DesiredPower      string
-	WakePending       *bool
-	MaxHeavy          int
-	Apply             func(context.Context, *sql.Tx) error
-	ReleaseSourceLock bool
-	ForkChildren      []ForkChildTransition
-	ForkRetryOrdinals []int
+	confirmGuestSelfDeleteReceipt bool
+	State                         string
+	Stage                         string
+	Effect                        string
+	SourceDisposition             SourceDisposition
+	Result                        json.RawMessage
+	Error                         json.RawMessage
+	Dispatch                      json.RawMessage
+	ExpectedVersion               int64
+	Observation                   *Observation
+	PromoteBinding                bool
+	WarmRuntimeName               string
+	warmClaim                     bool
+	MarkDeleted                   bool
+	DesiredPower                  string
+	WakePending                   *bool
+	MaxHeavy                      int
+	Apply                         func(context.Context, *sql.Tx) error
+	ReleaseSourceLock             bool
+	ForkChildren                  []ForkChildTransition
+	ForkRetryOrdinals             []int
 	// FencedActivationFailure settles an unpublished native target whose Worker
 	// recorded commit before proving its exit. The guest-side effect is unknown.
 	FencedActivationFailure bool

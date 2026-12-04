@@ -43,7 +43,7 @@ class SelfDeleteAndAccountContract(unittest.TestCase):
             self.assertNotIn("X-Guest-Target-Machine", request.headers)
             self.assertEqual(request.headers["If-Control-Epoch"], RECEIPT.control_epoch)
             self.assertEqual(request.headers["Idempotency-Key"], RECEIPT.idempotency_key)
-            self.assertEqual(json.loads(request.content), {"confirm": True})
+            self.assertEqual(json.loads(request.content), {"confirm": "current"})
             if outcome == "disconnected":
                 raise httpx.RemoteProtocolError("Guest disconnected", request=request)
             if outcome == "unknown-effect":
@@ -97,13 +97,13 @@ class SelfDeleteAndAccountContract(unittest.TestCase):
                 receipt = guest.prepare_self_delete(intent=MUTATION)
                 self.assertEqual(receipt, RECEIPT)
                 with self.assertRaises(ValueError):
-                    guest.delete_self(confirm=False, receipt=receipt)
+                    guest.delete_self(confirm="", receipt=receipt)
                 self.assertEqual(writes, [])
                 if outcome == "accepted":
-                    self.assertEqual(guest.delete_self(confirm=True, receipt=receipt), OPERATION)
+                    self.assertEqual(guest.delete_self(confirm="current", receipt=receipt), OPERATION)
                 else:
                     with self.assertRaises(GuestSelfDeleteUnknownError) as error:
-                        guest.delete_self(confirm=True, receipt=receipt)
+                        guest.delete_self(confirm="current", receipt=receipt)
                     self.check_unknown(error.exception, outcome)
                 self.assertEqual(len(writes), 1)
                 original = management.operations.guest_self_delete(receipt)
@@ -128,13 +128,13 @@ class SelfDeleteAndAccountContract(unittest.TestCase):
                         receipt = await guest.prepare_self_delete(intent=MUTATION)
                         self.assertEqual(receipt, RECEIPT)
                         with self.assertRaises(ValueError):
-                            await guest.delete_self(confirm=False, receipt=receipt)
+                            await guest.delete_self(confirm="", receipt=receipt)
                         self.assertEqual(writes, [])
                         if outcome == "accepted":
-                            self.assertEqual(await guest.delete_self(confirm=True, receipt=receipt), OPERATION)
+                            self.assertEqual(await guest.delete_self(confirm="current", receipt=receipt), OPERATION)
                         else:
                             with self.assertRaises(GuestSelfDeleteUnknownError) as error:
-                                await guest.delete_self(confirm=True, receipt=receipt)
+                                await guest.delete_self(confirm="current", receipt=receipt)
                             self.check_unknown(error.exception, outcome)
                         self.assertEqual(len(writes), 1)
                         original = await management.operations.guest_self_delete(receipt)
