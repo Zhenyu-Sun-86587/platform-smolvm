@@ -8,6 +8,10 @@ export interface PageOptions {
     limit?: number;
     signal?: AbortSignal;
 }
+export interface MachineListOptions extends Omit<PageOptions, "cursor"> {
+    /** Match every selector. Use "env=preview" for equality or "gpu" for key existence. */
+    labels?: readonly string[];
+}
 export type PowerAction = "start" | "stop" | "pause" | "resume" | "wake" | "standby" | "hibernate";
 export declare class MachinesResource {
     private readonly client;
@@ -36,6 +40,13 @@ export declare class MachinesResource {
     rename(id: string, name: string, options?: MachineWriteOptions): Promise<Operation>;
     clone(id: string, childName: string, options?: MachineWriteOptions): Promise<Operation>;
     waitReady(id: string, options?: WaitOptions<Machine>): Promise<Machine>;
+    /** Wait for the platform to verify Exec on the current boot. */
+    waitExecReady(id: string, options?: WaitOptions<Machine>): Promise<Machine>;
+    /** Wait for the platform to verify SSH on the current boot. */
+    waitSSHReady(id: string, options?: WaitOptions<Machine>): Promise<Machine>;
+    /** Wait until the server verifies a capability on the current machine binding. */
+    waitCapability(id: string, capability: string, options?: WaitOptions<Machine>): Promise<Machine>;
+    private waitForAccess;
     lifecycle(id: string, signal?: AbortSignal): Promise<import("./index.js").LifecycleStatus>;
     setAutoSuspendTimeout(id: string, seconds: number, options?: MachineWriteOptions & {
         policyRevision?: number;
@@ -53,10 +64,15 @@ export declare class MachinesResource {
     setBotProtection(id: string, mode: "on" | "sleep_only" | "off", options: WriteOptions & {
         revision: number;
     }): Promise<import("./machine-ingress.js").IngressSettings>;
+    /** Discover the create fields for a System template. Remote Workers use platform placement. */
+    systemPlacement(signal?: AbortSignal): Promise<Pick<CreateMachine, "boot_mode" | "runtime_instance_id" | "placement">>;
     create(spec: CreateMachine, options?: WriteOptions): Promise<Operation>;
     get(id: string, signal?: AbortSignal): Promise<Machine>;
-    list(signal?: AbortSignal): AsyncGenerator<Machine, any, any>;
-    listPage(options?: PageOptions): Promise<Page<Machine>>;
+    list(options?: MachineListOptions | AbortSignal): AsyncGenerator<Machine, any, any>;
+    listPage({ labels, ...options }?: MachineListOptions & Pick<PageOptions, "cursor">): Promise<Page<Machine>>;
+    getLabels(id: string, signal?: AbortSignal): Promise<import("./machine-spec.js").MachineLabels>;
+    addLabels(id: string, labels: Record<string, string>, expected: SpecExpectation, options?: WriteOptions): Promise<import("./machine-spec.js").MachineLabels>;
+    removeLabels(id: string, keys: readonly string[], expected: SpecExpectation, options?: WriteOptions): Promise<import("./machine-spec.js").MachineLabels>;
     power(id: string, action: PowerAction, options?: MachineWriteOptions): Promise<Operation>;
     delete(id: string, options?: MachineWriteOptions): Promise<Operation>;
     fork(id: string, name: string, options?: MachineWriteOptions & {

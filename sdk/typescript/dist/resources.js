@@ -2,7 +2,7 @@ import { machine, task } from "./index.js";
 import { guestTargetHeader } from "./transport.js";
 import { PlatformError } from "./errors.js";
 import { checkedInteger, decodeBytes, observeUntil, query } from "./streaming.js";
-import { MachineSpecsResource } from "./machine-spec.js";
+import { MachineSpecsResource, machineLabelQuery } from "./machine-spec.js";
 import { suggestMachineName } from "./machine-name.js";
 import { guestSelfDeleteHeaders } from "./guest-self-delete.js";
 export class MachinesResource {
@@ -44,6 +44,21 @@ export class MachinesResource {
         return observeUntil("machine readiness", id, (signal, previous) => this.client.get(query(machine(id) + "/wait", options?.onUpdate
             ? { until: "change", after_revision: previous ? String(previous.readiness_revision) : "0" } : { until: "ready" }), signal), value => value.ready, options, true);
     }
+    /** Wait for the platform to verify Exec on the current boot. */
+    waitExecReady(id, options) {
+        return this.waitForAccess(id, "exec", options);
+    }
+    /** Wait for the platform to verify SSH on the current boot. */
+    waitSSHReady(id, options) {
+        return this.waitForAccess(id, "ssh", options);
+    }
+    /** Wait until the server verifies a capability on the current machine binding. */
+    waitCapability(id, capability, options) {
+        return observeUntil("machine capability", id, signal => this.client.get(query(machine(id) + "/wait", { until: "capability", capability }), signal), () => true, options, true);
+    }
+    waitForAccess(id, until, options) {
+        return observeUntil(`machine ${until} readiness`, id, signal => this.client.get(query(machine(id) + "/wait", { until }), signal), () => true, options, true);
+    }
     lifecycle(id, signal) { return this.client.getLifecycleStatus(id, signal); }
     setAutoSuspendTimeout(id, seconds, options) {
         checkedInteger(seconds, "seconds", 0, 31536000);
@@ -65,10 +80,38 @@ export class MachinesResource {
     setBotProtection(id, mode, options) {
         return this.ingress.configure(id, { bot_protection: mode }, options);
     }
+    /** Discover the create fields for a System template. Remote Workers use platform placement. */
+    async systemPlacement(signal) {
+        let local;
+        for await (const profile of this.client.listRuntimeProfiles(signal)) {
+            const boot = profile.capabilities?.["boot.system"];
+            if (!profile.runtime_instance_id || !(boot?.supported || boot?.status === "supported"))
+                continue;
+            if (profile.worker_id && profile.worker_id !== "local-worker") {
+                return { boot_mode: "system", placement: { mode: "auto" } };
+            }
+            local ??= profile.runtime_instance_id;
+        }
+        if (local)
+            return { boot_mode: "system", runtime_instance_id: local };
+        throw new Error("No registered runtime supports boot.system");
+    }
     create(spec, options) { return this.client.createMachine(spec, options); }
     get(id, signal) { return this.client.getMachine(id, signal); }
-    list(signal) { return this.client.listMachines(signal); }
-    listPage(options) { return this.client.page("machines", options); }
+    list(options = {}) {
+        const { labels = [], limit = 100, signal } = "aborted" in options ? { signal: options } : options;
+        return this.client.pages(machineLabelQuery(labels), limit, signal);
+    }
+    listPage({ labels = [], ...options } = {}) {
+        return this.client.page(machineLabelQuery(labels), options);
+    }
+    getLabels(id, signal) { return this.spec.getLabels(id, signal); }
+    addLabels(id, labels, expected, options) {
+        return this.spec.updateLabels(id, { set: labels }, expected, options);
+    }
+    removeLabels(id, keys, expected, options) {
+        return this.spec.updateLabels(id, { remove: keys }, expected, options);
+    }
     power(id, action, options) {
         return this.client.changePower(id, action, options);
     }

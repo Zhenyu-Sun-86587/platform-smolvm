@@ -498,8 +498,8 @@ class Client(Observations[Operation, Machine]):
     def close_desktop_session(self, session_id, *, intent=None):
         return self.mutate(_item("desktop-sessions", session_id), method="DELETE", intent=intent)
 
-    def desktop_socket(self, session_id, **options):
-        return self.tunnel(_item("desktop-sessions", session_id) + "/tunnel", **options)
+    def desktop_socket(self, session_id, *, protocol="sandbox.rfb.v1", **options):
+        return self.tunnel(_item("desktop-sessions", session_id) + "/tunnel", protocol=protocol, **options)
 
     def get_task(self, task_id, **scope) -> Task:
         response = self._request("GET", _item("tasks", task_id), **self._task_scope(**scope))

@@ -1,5 +1,6 @@
 import json
 import unittest
+from unittest.mock import patch
 
 import httpx
 
@@ -38,6 +39,11 @@ def handler(calls):
 
 
 class ComputerTests(unittest.TestCase):
+    def test_desktop_socket_uses_rfb_subprotocol(self):
+        with Client("https://platform.invalid", "token") as client, patch.object(client, "tunnel") as tunnel:
+            self.assertIs(client.desktop_socket("viewer", open_timeout=3), tunnel.return_value)
+            tunnel.assert_called_once_with("desktop-sessions/viewer/tunnel", protocol="sandbox.rfb.v1", open_timeout=3)
+
     def test_input_failure_stops_following_actions(self):
         calls = []
         origin = "https://platform.invalid"
@@ -65,6 +71,12 @@ class ComputerTests(unittest.TestCase):
 
 
 class AsyncComputerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_desktop_socket_uses_rfb_subprotocol(self):
+        async with AsyncClient("https://platform.invalid", "token") as client:
+            with patch.object(client, "tunnel") as tunnel:
+                self.assertIs(await client.desktop_socket("viewer"), tunnel.return_value)
+                tunnel.assert_awaited_once_with("desktop-sessions/viewer/tunnel", protocol="sandbox.rfb.v1")
+
     async def test_response_loss_retains_original_receipt(self):
         calls = []
         origin = "https://platform.invalid"

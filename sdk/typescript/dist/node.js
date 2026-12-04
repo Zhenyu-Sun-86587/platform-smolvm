@@ -3,14 +3,17 @@ import { mkdtemp, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { Agent } from "undici";
+import { Agent, WebSocket as NodeWebSocket } from "undici";
 import { Client } from "./index.js";
 import { checkedInteger } from "./streaming.js";
+import { combineSignals } from "./transport.js";
 export * from "./index.js";
 export * from "./node-guest.js";
 export * from "./guest-local-bridge.js";
 export class NodeClient extends Client {
     agent;
+    socketLifetime = new AbortController();
+    bearer;
     constructor(url, token, { connectTimeoutMs = 10000, ...options } = {}) {
         checkedInteger(connectTimeoutMs, "connectTimeoutMs", 1, 0x7fffffff);
         const agent = options.fetch ? undefined : new Agent({ connect: { timeout: connectTimeoutMs } });
@@ -22,10 +25,25 @@ export class NodeClient extends Client {
             }),
         });
         this.agent = agent;
+        this.bearer = !!token;
     }
     close() {
+        this.socketLifetime.abort();
         super.close();
         void this.agent?.destroy().catch(() => { });
+    }
+    async desktopSocket(id, signal) {
+        if (!this.bearer)
+            return super.desktopSocket(id, signal);
+        const lifetime = combineSignals(signal, this.socketLifetime.signal);
+        lifetime.throwIfAborted();
+        const path = "desktop-sessions/" + encodeURIComponent(id) + "/tunnel";
+        const socket = this.socket(path, "sandbox.rfb.v1", (url, protocol, headers) => new NodeWebSocket(url, { protocols: protocol, headers: Object.fromEntries(headers), dispatcher: this.agent }));
+        const close = () => socket.close();
+        lifetime.addEventListener("abort", close, { once: true });
+        socket.addEventListener("close", () => lifetime.removeEventListener("abort", close), { once: true });
+        // Undici's MessageEvent declaration differs from the DOM type in its MessagePort array.
+        return socket;
     }
     async uploadFromPath(id, path, filename, options) {
         options?.signal?.throwIfAborted();

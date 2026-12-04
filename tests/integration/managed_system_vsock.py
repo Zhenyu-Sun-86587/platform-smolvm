@@ -99,7 +99,7 @@ def digest(path):
 
 class Platform:
     def __init__(self, args, root, stack, networks=(), credential_proxies=(), state_tmpfs=False, use_installation=False,
-                 *, tls=None, gateway=None, managed_ssh=False):
+                 *, tls=None, gateway=None, managed_ssh=False, default_network=None, desktop_profile=None):
         self.args = args
         self.root = root
         self.stack = stack
@@ -116,6 +116,8 @@ class Platform:
         self.tls = tls
         self.gateway = gateway
         self.managed_ssh = managed_ssh
+        self.default_network = default_network
+        self.desktop_profile = desktop_profile
 
     def api_connection(self, timeout=15):
         if self.tls:
@@ -202,7 +204,8 @@ class Platform:
             template_id="t_system", name="Debian", version=1, image_digest=image_hash,
             guest_release="system-debian-v1",
             spec=dict(boot_mode="system", root_generation_id="fixture-system-root",
-                      **({"managed_ssh": True} if self.managed_ssh else {})),
+                      **({"managed_ssh": True} if self.managed_ssh else {}),
+                      **({"desktop_profile": self.desktop_profile} if self.desktop_profile else {})),
         )]))
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
@@ -226,6 +229,7 @@ class Platform:
                              manifest=str(self.bundle / "runtime-bundle.json"),
                              worker_socket=str(self.worker), guest_relay_dir=str(self.relay_dir),
                              private_networks=self.networks,
+                             **({"default_network_id": self.default_network} if self.default_network else {}),
                          )]),
         )))
         self.platform_command = [self.args.platformd, "--config", config]

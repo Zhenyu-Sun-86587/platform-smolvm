@@ -69,6 +69,9 @@
 | 方法或协议 | Python 同步／异步 | TypeScript Node／Browser | 参数、返回和适用性 |
 | --- | --- | --- | --- |
 | 名称建议与重命名 | `machines.suggest_name/rename` | `machines.suggestName/rename` | 建机建议是同步本地调用，沿用 Web 词表和 base36 后缀，无网络请求。重命名使用当前机器 revision 和 generation，返回 Operation。 |
+| 等待当前开机可执行命令或连接 SSH | `machines.wait_exec_ready/wait_ssh_ready` | `machines.waitExecReady/waitSSHReady` | 平台验证当前这次开机的 Exec 或 SSH 就绪后返回机器视图。需要发命令时先等 Exec，需要 SSH 时单独等 SSH。 |
+| 等待机器能力 | `machines.wait_capability` | `machines.waitCapability` | 平台在当前绑定上确认指定能力后返回。System 冷停机可等待 `lifecycle.stop`，再用返回的 revision 和 generation 发起停机。 |
+| System 模板的启动路由 | `machines.system_placement` | `machines.systemPlacement` | 查询平台公布的 `boot.system` 能力，返回可传入建机的字段。本地使用发现到的运行时 ID，远端 Worker 交给平台自动安置。 |
 | 到期、空闲和出站活动计数 | `machines.set_delete_after/set_auto_suspend_timeout/set_auto_hibernate_timeout/set_idle_ignore_outbound` | `machines.setDeleteAfter/setAutoSuspendTimeout/setAutoHibernateTimeout/setIdleIgnoreOutbound` | 以 Spec 和生命周期策略为准。到期秒数与 UTC cron 二选一，0 清除。Standby 和 Hibernate 采用相应空闲动作，0 关闭对应计时。出站计数参与 idle 观察配置。CLI／Web 走同一设置和计划。 |
 | Spec draft/created/current、plan/apply、YAML 和 Labels | `machines.spec.get/create/plan/apply/update/validate_yaml/export_yaml/retry_package/get_labels/update_labels/list_by_labels/list_page_by_labels` | Spec builder 与 `machines.spec.get/create/plan/apply/update/validateYAML/exportYAML/retryPackage/getLabels/updateLabels/listByLabels/listPageByLabels` | 可比较 expected revision/hash。Plan 无写入，apply 保留 live、重启、拒绝和子项。Label 查询支持相同筛选和分页。MCP `change_machine_spec` 对当前或指定版本条件写入。 |
 | 登录入口和入站保护 | `ingress.get/set_ssh/set_bot_protection` | `ingress.get/configure`、`machines.setSSH/setBotProtection` | 使用 ingress revision。SSH 关闭时撤销流但保留端口。bot protection 仅作用默认入口，off 为默认。未配置验证器时 on／sleep_only 返回能力错误。 |
@@ -76,7 +79,30 @@
 | 默认代理、命名 HTTP(S) 服务 | `proxies.get_default/set_default/list_named/get_named/create_named/update_named/delete_named` | `proxies.getDefault/setDefault/list/get/create/update/remove`，`services` | auto 为默认，可用 manual 指定端口与协议。命名走 Service 注册，变更保留 Operation 与真实连接／就绪状态。 |
 | 单机自定义域名 | `domains.list/get/plan/confirm/delete` | `domains.list/plan/confirm/remove` | 预览 DNS 计划，显式确认后以同一 DNS／证书状态观察。删除取域名 revision。未配置 issuer 报能力错误。 |
 | 私网、策略和 packet wake | `networks.list/get_machine/set_defaults/get_wake_rule/set_wake_rule/get_policy/set_policy` | `networks.list/getMachine/setDefaults/membership/replaceMembership`，保留 packet-wake 方法 | 组网和 ACL 配置来自安装。membership 使用独立 policy revision，区分 desired/applied/superseded，空列表清除。迁移时检查 Worker 能力与实际网络准备。 |
-| Desktop／Computer Use | `computer.display/screenshot/apps/drop_target/action/receipt/sequence` 与 viewer `get/renew/resize/launch_app` | `computer.display/screenshot/apps/dropTarget/action/receipt/sequence/viewer/renewViewer/resizeViewer/launchViewerApp` | 动作校验 binding、execution、display 代际。可按动作后截图顺序组合，未知派发查原 action ID。图像适配处理 Claude/OpenAI 数据格式。viewer 应用可返回 environment revision。MCP 使用有界截图响应。 |
+| Desktop／Computer Use | `computer.display/screenshot/apps/drop_target/action/receipt/sequence` 与 viewer `get/renew/resize/launch_app` | `computer.display/screenshot/apps/dropTarget/action/receipt/sequence/viewer/renewViewer/resizeViewer/launchViewerApp` | 动作校验 binding、execution、display 代际。可按动作后截图顺序组合，未知派发查原 action ID。图像适配处理 Claude/OpenAI 数据格式。viewer 应用可返回 environment revision。MCP 使用有界截图响应。浏览器用同源票据连接桌面，Python 和带令牌的 Node SDK 直接向配置的平台协商 RFB。 |
+
+### 按标签查找和修改机器
+
+列表由平台筛选，所有条件必须同时满足。`env=preview` 匹配标签值，`gpu` 只检查键是否存在，值可以为空。列表自动翻页，也可以用 `list_page`／`listPage` 传入同样的条件和游标逐页查询。修改标签时传入上次读取的标签 revision 或 hash。遇到 `REVISION_CONFLICT` 时重新读取，再决定是否提交这次修改。
+
+```python
+for machine in client.machines.list(labels=["env=preview", "gpu"]):
+    print(machine["name"])
+
+current = client.machines.get_labels(machine_id)
+updated = client.machines.add_labels(machine_id, {"env": "preview"}, expected_revision=current["revision"])
+client.machines.remove_labels(machine_id, ["obsolete"], expected_hash=updated["hash"])
+```
+
+```ts
+for await (const machine of client.machines.list({ labels: ["env=preview", "gpu"] })) {
+  console.log(machine.name)
+}
+
+const current = await client.machines.getLabels(machineId)
+const updated = await client.machines.addLabels(machineId, { env: "preview" }, { expected_revision: current.revision })
+await client.machines.removeLabels(machineId, ["obsolete"], { expected_hash: updated.hash })
+```
 
 ## Session、Automation、文件、存储与迁移
 

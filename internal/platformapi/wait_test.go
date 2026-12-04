@@ -118,6 +118,15 @@ func TestMachineWaitUsesPublishedExecution(t *testing.T) {
 			}
 		}
 	}
+	v.Ready, v.execReady, v.sshReady = false, false, false
+	v.Binding.GuestManagementEvidence = lifecycle.JSON(map[string]any{
+		"ssh_ready": true, "ssh_execution": old,
+		"exec_stream": rt.GuestExecStreamEvidence{Execution: b.ExecutionRef(), Supported: true},
+	})
+	v.projectReadiness()
+	if v.Ready || !v.execReady || v.sshReady {
+		t.Fatalf("current Exec evidence should satisfy only the Exec condition: %+v", v)
+	}
 	v.Binding.Generation--
 	v.Ready, v.execReady, v.sshReady = false, false, false
 	v.projectReadiness()

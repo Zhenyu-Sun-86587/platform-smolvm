@@ -35,6 +35,22 @@ OperationResult = TypeVar("OperationResult")
 MachineResult = TypeVar("MachineResult")
 
 
+def system_create_placement(profiles):
+    local = None
+    for profile in profiles:
+        boot = profile.get("capabilities", {}).get("boot.system", {})
+        runtime_id = profile.get("runtime_instance_id")
+        if not runtime_id or not (boot.get("supported") or boot.get("status") == "supported"):
+            continue
+        if profile.get("worker_id") not in (None, "", "local-worker"):
+            return {"boot_mode": "system", "placement": {"mode": "auto"}}
+        if local is None:
+            local = runtime_id
+    if local is not None:
+        return {"boot_mode": "system", "runtime_instance_id": local}
+    raise ValueError("No registered runtime supports boot.system")
+
+
 class Observations(Generic[OperationResult, MachineResult]):
     """Transport-independent resource reads shared by sync and async clients."""
 
@@ -65,6 +81,22 @@ class Observations(Generic[OperationResult, MachineResult]):
         return self._wait_for(item("machines", machine_id) + "/wait", "machine readiness", machine_id,
                               lambda m: m["ready"], timeout, on_update, cancel_event,
                               change=revision_wait("ready", on_update, "readiness_revision"))
+
+    def wait_exec_ready(self, machine_id, timeout=180, *, cancel_event=None) -> MachineResult:
+        """Wait for the platform to verify Exec on the current boot."""
+        return self._wait_for(item("machines", machine_id) + "/wait", "machine Exec readiness", machine_id,
+                              lambda _: True, timeout, None, cancel_event, change=revision_wait("exec", None))
+
+    def wait_ssh_ready(self, machine_id, timeout=180, *, cancel_event=None) -> MachineResult:
+        """Wait for the platform to verify SSH on the current boot."""
+        return self._wait_for(item("machines", machine_id) + "/wait", "machine SSH readiness", machine_id,
+                              lambda _: True, timeout, None, cancel_event, change=revision_wait("ssh", None))
+
+    def wait_capability(self, machine_id, capability, timeout=180, *, cancel_event=None) -> MachineResult:
+        """Wait until the server verifies a capability on the current machine binding."""
+        return self._wait_for(item("machines", machine_id) + "/wait", "machine capability", machine_id,
+                              lambda _: True, timeout, None, cancel_event,
+                              change=lambda _: {"until": "capability", "capability": capability})
 
     def wait_task(self, task_id, timeout=180, *, on_update=None, cancel_event=None, **scope):
         return self._wait_for(item("tasks", task_id), "task", task_id, lambda task: task["state"] in TERMINAL_TASKS,
@@ -114,14 +146,27 @@ class Observations(Generic[OperationResult, MachineResult]):
     def list_runtime_profiles(self, *, limit=100):
         return self.pages("runtime-profiles", limit=limit)
 
+    def system_placement(self):
+        """Discover the create fields for a System template."""
+        return system_create_placement(self.list_runtime_profiles())
+
     def list_desktop_sessions(self, machine_id, *, limit=100):
         return self.pages(item("machines", machine_id) + "/desktop-sessions", limit=limit)
 
     def list_tokens(self):
         return self.pages("tokens")
 
-    def list_machines(self, *, limit=100, **filters):
+    def list_machines(self, *, limit=100, labels: list[str] | tuple[str, ...] | None = None, **filters):
+        """Iterate machines matching every label selector, such as ("env=preview", "gpu")."""
+        if labels is not None:
+            if "label" in filters:
+                raise TypeError("use either labels or label")
+            filters["label"] = labels
         return self.pages("machines", limit=limit, **filters)
+
+    def list_machines_page(self, *, limit=100, cursor="", labels: list[str] | tuple[str, ...] = ()):
+        """Read one page with the same label selectors as list_machines."""
+        return self.get("machines", limit=limit, cursor=cursor, label=labels)
 
     def list_tasks(self, machine_id, *, limit=100):
         return self.pages(item("machines", machine_id) + "/tasks", limit=limit)
@@ -132,7 +177,11 @@ class Observations(Generic[OperationResult, MachineResult]):
 
 MACHINES = {
     "list": "list_machines", "get": "get_machine", "create": "create_machine", "delete": "delete_machine",
+    "system_placement": "system_placement",
+    "list_page": "list_machines_page",
     "wait_ready": "wait_ready", "action": "change_power", "metrics": "get_machine_metrics", "resources": "get_machine_resources",
+    "wait_exec_ready": "wait_exec_ready", "wait_ssh_ready": "wait_ssh_ready",
+    "wait_capability": "wait_capability",
     "configure_resources": "configure_resources", "fork": "fork", "fork_batch": "fork_batch", "clone": "clone",
     "standby": "standby", "hibernate": "hibernate", "rollback": "rollback_vm", "lifecycle": "get_lifecycle_status",
     "update_lifecycle_policy": "update_lifecycle_policy", "activity": "activity",
@@ -178,6 +227,8 @@ def register_resources(client, *, asynchronous=False):
         AsyncMigrationsResource(client) if asynchronous else MigrationsResource(client)
     )
     client.machines.spec = AsyncMachineSpecsResource(client) if asynchronous else MachineSpecsResource(client)
+    for method in ("get_labels", "add_labels", "remove_labels"):
+        setattr(client.machines, method, getattr(client.machines.spec, method))
     client.machine_backups = client.machines.backups = (
         AsyncMachineBackupsResource(client) if asynchronous else MachineBackupsResource(client)
     )

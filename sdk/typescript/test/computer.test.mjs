@@ -1,12 +1,72 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { once } from "node:events"
+import { createServer } from "node:http"
 import { test } from "node:test"
 import { Client } from "../dist/index.js"
+import { NodeClient } from "../dist/node.js"
 import { ComputerResource } from "../dist/computer.js"
 import { fromClaudeComputerCall, fromOpenAIComputerCall, toClaudeComputerResult } from "../dist/computer-models.js"
 
 const fence = { binding_generation: 2, execution_epoch: 4, display_generation: 9 }
 const image = { ...fence, format: "png", data: "YQ==", width: 100, height: 50,
   transform: { x: 40, y: 80, width: 200, height: 100, source_width: 400, source_height: 200 } }
+
+test("Desktop socket exchanges its session ticket for an RFB connection", async t => {
+  const client = new Client("https://platform.invalid", "token", { fetch: async (url, init) => {
+    assert.equal(url.pathname, "/v1/desktop-sessions/viewer/tunnel-tickets")
+    assert.equal(init.method, "POST")
+    assert.equal(init.headers.get("Authorization"), "Bearer token")
+    return Response.json({ ticket: "original" })
+  } })
+  const socket = Object.assign(new EventTarget(), { close() {} })
+  t.mock.method(globalThis, "WebSocket", function connect(url, protocols) {
+    assert.equal(url.href, "wss://platform.invalid/v1/desktop-sessions/viewer/tunnel")
+    assert.deepEqual(protocols, ["sandbox.rfb.v1", "ticket.original"])
+    return socket
+  })
+  t.after(() => client.close())
+  assert.equal(await client.desktopSocket("viewer"), socket)
+})
+
+test("Node desktop opens RFB directly on the configured API using the bearer credential", async t => {
+  const requests = []
+  let peer
+  const server = createServer((request, response) => {
+    requests.push(request)
+    response.writeHead(400).end()
+  })
+  server.on("upgrade", (request, socket) => {
+    requests.push(request)
+    peer = socket
+    const accept = createHash("sha1")
+      .update(request.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+      .digest("base64")
+    socket.write([
+      "HTTP/1.1 101 Switching Protocols", "Connection: Upgrade", "Upgrade: websocket",
+      `Sec-WebSocket-Accept: ${accept}`, "Sec-WebSocket-Protocol: sandbox.rfb.v1", "", "",
+    ].join("\r\n"))
+    socket.write(Buffer.concat([Buffer.from([0x82, 12]), Buffer.from("RFB 003.008\n")]))
+  })
+  server.listen(0, "127.0.0.1")
+  t.after(() => {
+    peer?.destroy()
+    return new Promise(resolve => server.close(resolve))
+  })
+  await once(server, "listening")
+  const client = new NodeClient("http://127.0.0.1:" + server.address().port, "desktop-token")
+  t.after(() => client.close())
+  const socket = await client.desktopSocket("viewer", AbortSignal.timeout(5_000))
+  socket.binaryType = "arraybuffer"
+  const [greeting] = await once(socket, "message", { signal: AbortSignal.timeout(5_000) })
+  assert.equal(new TextDecoder().decode(greeting.data), "RFB 003.008\n")
+  assert.equal(socket.protocol, "sandbox.rfb.v1")
+  const [request] = requests
+  assert.equal(requests.length, 1)
+  assert.equal(request.url, "/v1/desktop-sessions/viewer/tunnel")
+  assert.equal(request.headers.authorization, "Bearer desktop-token")
+  assert.equal(request.headers.origin, undefined)
+})
 
 test("Computer stops at failed or uncertain input and queries the original action ID", async t => {
   const calls = []

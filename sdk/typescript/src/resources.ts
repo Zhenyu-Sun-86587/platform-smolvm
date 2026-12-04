@@ -7,13 +7,17 @@ import { guestTargetHeader } from "./transport.js"
 import { PlatformError } from "./errors.js"
 import { checkedInteger, decodeBytes, observeUntil, query } from "./streaming.js"
 import type { WaitOptions } from "./streaming.js"
-import { MachineSpecsResource } from "./machine-spec.js"
+import { MachineSpecsResource, machineLabelQuery } from "./machine-spec.js"
 import { suggestMachineName } from "./machine-name.js"
 import type { SpecDeleteAfter, SpecExpectation } from "./machine-spec.js"
 import { guestSelfDeleteHeaders } from "./guest-self-delete.js"
 import type { GuestSelfDeleteIntent } from "./guest-self-delete.js"
 
 export interface PageOptions { cursor?: string; limit?: number; signal?: AbortSignal }
+export interface MachineListOptions extends Omit<PageOptions, "cursor"> {
+  /** Match every selector. Use "env=preview" for equality or "gpu" for key existence. */
+  labels?: readonly string[]
+}
 export type PowerAction = "start" | "stop" | "pause" | "resume" | "wake" | "standby" | "hibernate"
 
 export class MachinesResource {
@@ -54,6 +58,23 @@ export class MachinesResource {
         ? { until: "change", after_revision: previous ? String(previous.readiness_revision) : "0" } : { until: "ready" }), signal),
       value => value.ready, options, true)
   }
+  /** Wait for the platform to verify Exec on the current boot. */
+  waitExecReady(id: string, options?: WaitOptions<Machine>) {
+    return this.waitForAccess(id, "exec", options)
+  }
+  /** Wait for the platform to verify SSH on the current boot. */
+  waitSSHReady(id: string, options?: WaitOptions<Machine>) {
+    return this.waitForAccess(id, "ssh", options)
+  }
+  /** Wait until the server verifies a capability on the current machine binding. */
+  waitCapability(id: string, capability: string, options?: WaitOptions<Machine>) {
+    return observeUntil("machine capability", id, signal => this.client.get<Machine>(
+      query(machine(id) + "/wait", { until: "capability", capability }), signal), () => true, options, true)
+  }
+  private waitForAccess(id: string, until: "exec" | "ssh", options?: WaitOptions<Machine>) {
+    return observeUntil(`machine ${until} readiness`, id, signal => this.client.get<Machine>(
+      query(machine(id) + "/wait", { until }), signal), () => true, options, true)
+  }
   lifecycle(id: string, signal?: AbortSignal) { return this.client.getLifecycleStatus(id, signal) }
   setAutoSuspendTimeout(id: string, seconds: number, options?: MachineWriteOptions & { policyRevision?: number }) {
     checkedInteger(seconds, "seconds", 0, 31536000)
@@ -75,10 +96,36 @@ export class MachinesResource {
   setBotProtection(id: string, mode: "on" | "sleep_only" | "off", options: WriteOptions & { revision: number }) {
     return this.ingress.configure(id, { bot_protection: mode }, options)
   }
+  /** Discover the create fields for a System template. Remote Workers use platform placement. */
+  async systemPlacement(signal?: AbortSignal): Promise<Pick<CreateMachine, "boot_mode" | "runtime_instance_id" | "placement">> {
+    let local: string | undefined
+    for await (const profile of this.client.listRuntimeProfiles(signal)) {
+      const boot = profile.capabilities?.["boot.system"]
+      if (!profile.runtime_instance_id || !(boot?.supported || boot?.status === "supported")) continue
+      if (profile.worker_id && profile.worker_id !== "local-worker") {
+        return { boot_mode: "system", placement: { mode: "auto" } }
+      }
+      local ??= profile.runtime_instance_id
+    }
+    if (local) return { boot_mode: "system", runtime_instance_id: local }
+    throw new Error("No registered runtime supports boot.system")
+  }
   create(spec: CreateMachine, options?: WriteOptions) { return this.client.createMachine(spec, options) }
   get(id: string, signal?: AbortSignal) { return this.client.getMachine(id, signal) }
-  list(signal?: AbortSignal) { return this.client.listMachines(signal) }
-  listPage(options?: PageOptions) { return this.client.page<Machine>("machines", options) }
+  list(options: MachineListOptions | AbortSignal = {}) {
+    const { labels = [], limit = 100, signal } = "aborted" in options ? { signal: options } : options
+    return this.client.pages<Machine>(machineLabelQuery(labels), limit, signal)
+  }
+  listPage({ labels = [], ...options }: MachineListOptions & Pick<PageOptions, "cursor"> = {}) {
+    return this.client.page<Machine>(machineLabelQuery(labels), options)
+  }
+  getLabels(id: string, signal?: AbortSignal) { return this.spec.getLabels(id, signal) }
+  addLabels(id: string, labels: Record<string, string>, expected: SpecExpectation, options?: WriteOptions) {
+    return this.spec.updateLabels(id, { set: labels }, expected, options)
+  }
+  removeLabels(id: string, keys: readonly string[], expected: SpecExpectation, options?: WriteOptions) {
+    return this.spec.updateLabels(id, { remove: keys }, expected, options)
+  }
   power(id: string, action: PowerAction, options?: MachineWriteOptions) {
     return this.client.changePower(id, action, options)
   }

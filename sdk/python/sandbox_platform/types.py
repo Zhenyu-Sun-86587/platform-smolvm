@@ -118,6 +118,7 @@ class LifecycleStatus(TypedDict, total=False):
 
 
 class Machine(TypedDict, total=False):
+    labels: dict[str, str]
     ready: bool
     readiness_revision: int
     web_url: str
