@@ -121,3 +121,62 @@ class AgentSessionsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.url.params["since"], "2026-12-04T00:00:00Z")
             return httpx.Response(200, json={"items": [{"session_id": "session", "turn_id": "turn"}]})
         self.fail(f"Unexpected {method} {path}")
+
+
+class BoxdAgentStreamTest(unittest.IsolatedAsyncioTestCase):
+    async def test_watch_reconnects_and_closes_response(self):
+        class Stream(httpx.SyncByteStream, httpx.AsyncByteStream):
+            def __init__(self, *pages):
+                self.pages = pages
+                self.closed = False
+
+            def __iter__(self):
+                for page in self.pages:
+                    data = json.dumps(page).encode() + b"\n"
+                    yield data[:8]
+                    yield data[8:]
+
+            async def __aiter__(self):
+                for chunk in self:
+                    yield chunk
+
+            def close(self):
+                self.closed = True
+
+            async def aclose(self):
+                self.close()
+
+        for client_type in (Client, AsyncClient):
+            client = client_type(AgentSessionsTest.origin, "fixture")
+            streams, cursors, gaps = [], [], []
+
+            def handle(request):
+                self.assertEqual(request.headers["accept"], "application/x-ndjson")
+                after = int(request.url.params["after_seq"])
+                cursors.append(after)
+                if after == 1:
+                    stream = Stream({"gap": True, "resume_after_seq": 3, "items": [{"seq": 4}], "next_after_seq": 4})
+                else:
+                    stream = Stream({"items": [{"seq": 4}, {"seq": 5}], "next_after_seq": 5})
+                streams.append(stream)
+                return httpx.Response(200, headers={"Content-Type": "application/x-ndjson"}, stream=stream)
+
+            options = {"base_url": AgentSessionsTest.origin + "/v1/", "transport": httpx.MockTransport(handle)}
+            if client_type is Client:
+                from contextlib import closing
+
+                client._http.close()
+                client._http = httpx.Client(**options)
+                with client, closing(client.agents.watch("session", after_seq=1, on_gap=gaps.append)) as events:
+                    seen = [next(events)["seq"], next(events)["seq"]]
+            else:
+                from contextlib import aclosing
+
+                await client._http.aclose()
+                client._http = httpx.AsyncClient(**options)
+                async with client, aclosing(client.agents.watch("session", after_seq=1, on_gap=gaps.append)) as events:
+                    seen = [(await anext(events))["seq"], (await anext(events))["seq"]]
+            self.assertEqual(seen, [4, 5])
+            self.assertEqual(cursors, [1, 4])
+            self.assertEqual(gaps, [3])
+            self.assertTrue(all(stream.closed for stream in streams))

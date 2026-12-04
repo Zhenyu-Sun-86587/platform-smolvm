@@ -551,32 +551,112 @@ func (s *Server) agentEvents(w http.ResponseWriter, r *http.Request, p auth.Prin
 			return registry.ErrInvalid
 		}
 	}
-	b, err := s.runningAgentBinding(r.Context(), row)
+	if r.Header.Get("Accept") == agentEventStreamType {
+		return s.streamAgentEvents(w, r, p, row, after, limit)
+	}
+	page, err := s.readAgentEventPage(r.Context(), row, after, limit)
 	if err != nil {
 		return err
 	}
-	res, err := s.sessionRPC(r.Context(), row, b, agents.Request{Method: "events", AfterSeq: after, Limit: limit})
+	return write(w, http.StatusOK, page)
+}
+
+const agentEventStreamType = "application/x-ndjson"
+
+type agentEventPage struct {
+	Items    []agents.Event `json:"items"`
+	Next     uint64         `json:"next_after_seq"`
+	Gap      bool           `json:"gap"`
+	Resume   uint64         `json:"resume_after_seq"`
+	Complete bool           `json:"complete"`
+}
+
+func (s *Server) readAgentEventPage(ctx context.Context, row agentsindex.Record, after uint64, limit int) (agentEventPage, error) {
+	b, err := s.runningAgentBinding(ctx, row)
 	if err != nil {
-		return agentRPCFailure(err)
+		return agentEventPage{}, err
 	}
-	page := res.EventPage
-	if page == nil {
-		return agentFailure("SERVICE_NOT_READY", "The Guest did not provide an event page")
+	res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "events", AfterSeq: after, Limit: limit})
+	if err != nil {
+		return agentEventPage{}, agentRPCFailure(err)
 	}
-	next := after
+	if res.EventPage == nil {
+		return agentEventPage{}, agentFailure("SERVICE_NOT_READY", "The Guest did not provide an event page")
+	}
+	guest := res.EventPage
+	page := agentEventPage{Items: guest.Events, Next: after, Resume: guest.ResumeAfter, Gap: guest.Gap}
 	if page.Gap {
-		next = page.ResumeAfter
+		page.Resume = guest.RetainedFrom - 1
+		page.Next = page.Resume
 	}
-	items := page.Events
-	if items == nil {
-		items = []agents.Event{}
+	if page.Items == nil {
+		page.Items = []agents.Event{}
 	}
-	for _, item := range items {
-		next = max(next, item.Seq)
+	for _, item := range page.Items {
+		page.Next = max(page.Next, item.Seq)
 	}
-	complete := res.Session != nil && (res.Session.State == "closed" || res.Session.State == "failed") && next >= page.LastSeq
-	return write(w, http.StatusOK, map[string]any{"items": items, "next_after_seq": next, "gap": page.Gap,
-		"resume_after_seq": page.ResumeAfter, "complete": complete})
+	page.Complete = res.Session != nil && (res.Session.State == "closed" || res.Session.State == "failed") && page.Next >= guest.LastSeq
+	return page, nil
+}
+
+func (s *Server) streamAgentEvents(w http.ResponseWriter, r *http.Request, p auth.Principal, row agentsindex.Record, after uint64, limit int) error {
+	ctx := r.Context()
+	encoder, controller := json.NewEncoder(w), http.NewResponseController(w)
+	w.Header().Add("Vary", "Accept")
+	var lastFlush time.Time
+	tick := time.NewTicker(350 * time.Millisecond)
+	defer tick.Stop()
+	check := func() error {
+		if delegated := agentDelegationFrom(ctx); delegated != nil {
+			return delegated.check(ctx)
+		}
+		current, _, err := s.authenticate(r)
+		if err != nil {
+			return err
+		}
+		if current.ID != p.ID || current.CredentialID != p.CredentialID {
+			return auth.ErrForbidden
+		}
+		return current.Authorize(auth.ActionRead, row.MachineID)
+	}
+	for ctx.Err() == nil {
+		if err := check(); err != nil {
+			if lastFlush.IsZero() {
+				return err
+			}
+			return nil
+		}
+		page, err := s.readAgentEventPage(ctx, row, after, limit)
+		if err != nil {
+			if lastFlush.IsZero() {
+				return err
+			}
+			return nil
+		}
+		if lastFlush.IsZero() || page.Next != after || page.Complete || time.Since(lastFlush) >= 2*time.Second {
+			if lastFlush.IsZero() {
+				w.Header().Set("Content-Type", agentEventStreamType)
+				w.Header().Set("X-Accel-Buffering", "no")
+			}
+			if err := encoder.Encode(page); err != nil {
+				return nil
+			}
+			if err := controller.Flush(); err != nil || page.Complete {
+				return nil
+			}
+			lastFlush = time.Now()
+		}
+		caughtUp := page.Next == after
+		after = page.Next
+		if caughtUp {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-tick.C:
+			}
+		}
+	}
+	return nil
 }
 
 type agentSendInput struct {

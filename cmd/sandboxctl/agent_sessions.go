@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"strconv"
 	"time"
@@ -380,51 +381,74 @@ func retryAgentCLIRead(err error) bool {
 		info.Detail.Code == "SERVICE_NOT_READY" || info.Detail.Code == "OPERATION_IN_PROGRESS"
 }
 
+type agentCLIEventPage struct {
+	Items []struct {
+		Seq  uint64          `json:"seq"`
+		Type string          `json:"type"`
+		Data json.RawMessage `json:"payload,omitempty"`
+		Turn string          `json:"turn_id,omitempty"`
+		Time time.Time       `json:"time"`
+	} `json:"items"`
+	Next     uint64 `json:"next_after_seq"`
+	Gap      bool   `json:"gap"`
+	Resume   uint64 `json:"resume_after_seq"`
+	Complete bool   `json:"complete"`
+}
+
 func (c *client) watchAgentEvents(cmd *cobra.Command, id string, after uint64, follow bool) error {
 	failures := 0
-	return c.observeAgentCLI(cmd.Context(), func() (bool, error) {
-		var page struct {
-			Items []struct {
-				Seq  uint64          `json:"seq"`
-				Type string          `json:"type"`
-				Data json.RawMessage `json:"payload,omitempty"`
-				Turn string          `json:"turn_id,omitempty"`
-				Time time.Time       `json:"time"`
-			} `json:"items"`
-			Next     uint64 `json:"next_after_seq"`
-			Gap      bool   `json:"gap"`
-			Resume   uint64 `json:"resume_after_seq"`
-			Complete bool   `json:"complete"`
+	ctx := cmd.Context()
+	headers := http.Header{}
+	if follow {
+		headers.Set("Accept", "application/x-ndjson")
+	}
+	retry := func(err error) (bool, error) {
+		if follow && ctx.Err() == nil && retryAgentCLIRead(err) && failures < 5 {
+			failures++
+			return false, nil
 		}
+		return false, err
+	}
+	return c.observeAgentCLI(ctx, func() (bool, error) {
 		path := res("agents", id) + "/events?after_seq=" + strconv.FormatUint(after, 10)
-		if err := c.get(cmd.Context(), path, &page); err != nil {
-			if follow && retryAgentCLIRead(err) && failures < 5 {
-				failures++
-				return false, nil
-			}
-			return false, err
+		resp, err := c.request(ctx, http.MethodGet, path, nil, headers)
+		if err != nil {
+			return retry(err)
 		}
-		failures = 0
-		initial := after
-		if page.Gap {
-			if err := c.print(cmd, map[string]any{"gap": true, "resume_after_seq": page.Resume}); err != nil {
-				return false, err
+		defer resp.Body.Close()
+		decoder := json.NewDecoder(resp.Body)
+		for {
+			var page agentCLIEventPage
+			if err := decoder.Decode(&page); err != nil {
+				return retry(err)
 			}
-			after = page.Resume
-		}
-		for _, event := range page.Items {
-			if event.Seq > after {
-				if err := c.print(cmd, event); err != nil {
+			failures = 0
+			initial := after
+			if page.Gap {
+				if err := c.print(cmd, map[string]any{"gap": true, "resume_after_seq": page.Resume}); err != nil {
 					return false, err
 				}
-				after = event.Seq
+				after = page.Resume
+			}
+			for _, event := range page.Items {
+				if event.Seq > after {
+					if err := c.print(cmd, event); err != nil {
+						return false, err
+					}
+					after = event.Seq
+				}
+			}
+			if page.Next < after {
+				return false, errors.New("Agent event cursor regressed")
+			}
+			after = page.Next
+			if page.Complete || !follow {
+				return page.Complete || after == initial, nil
+			}
+			if resp.Header.Get("Content-Type") != "application/x-ndjson" {
+				return false, nil
 			}
 		}
-		if page.Next < after {
-			return false, errors.New("Agent event cursor regressed")
-		}
-		after = page.Next
-		return page.Complete || !follow && after == initial, nil
 	})
 }
 

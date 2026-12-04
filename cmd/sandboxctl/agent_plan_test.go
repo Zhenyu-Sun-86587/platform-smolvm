@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -48,5 +49,29 @@ func TestBoxdAgentHistoryFilters(t *testing.T) {
 	_, stderr, code := runCLI(t, handler, []string{"--json", "agent", "runs", "--session", "session", "--since", "2026-12-04T12:00:00+08:00"}, nil)
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
+	}
+}
+
+func TestBoxdAgentWatchStreamsAndReconnects(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Accept") != "application/x-ndjson" {
+			t.Error("missing Agent stream format")
+		}
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		switch r.URL.Query().Get("after_seq") {
+		case "1":
+			fmt.Fprintln(w, `{"gap":true,"resume_after_seq":2,"items":[{"seq":3,"type":"message.delta"}],"next_after_seq":3}`)
+			w.(http.Flusher).Flush()
+			fmt.Fprintln(w, `{"items":[{"seq":4,"type":"message.delta"}],"next_after_seq":4}`)
+		case "4":
+			fmt.Fprintln(w, `{"items":[{"seq":5,"type":"turn.finished"}],"next_after_seq":5,"complete":true}`)
+		default:
+			t.Errorf("unexpected resume %s", r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	})
+	out, stderr, code := runCLI(t, handler, []string{"--json", "agent", "watch", "session", "--after-seq", "1"}, nil)
+	if code != 0 || !strings.Contains(out, `"resume_after_seq":2`) || !strings.Contains(out, `"seq":5`) {
+		t.Fatalf("exit %d: %s, output %s", code, stderr, out)
 	}
 }

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from contextlib import aclosing, closing
 from datetime import datetime
 from time import monotonic, sleep
 from typing import Literal, TypedDict
@@ -13,6 +15,7 @@ import httpx
 
 from .errors import PlatformError, UnknownOutcomeError, WaitCancelled, WaitTimeout
 
+_EVENT_STREAM = "application/x-ndjson"
 _CLOSED = {"closed", "failed", "not_adopted"}
 AgentFinishReason = Literal["done", "interrupted", "timeout", "max_steps", "max_tokens", "refused", "failed", "unknown"]
 
@@ -264,28 +267,43 @@ class AgentSessionsResource:
     def watch(self, session_id, *, after_seq=0, on_gap=None):
         return self.events(session_id, after_seq=after_seq, follow=True, on_gap=on_gap)
 
+    def _event_pages(self, session_id, after_seq, follow):
+        if not follow:
+            yield self.event_page(session_id, after_seq=after_seq)
+            return
+        with self._client._stream(_path(session_id) + "/events", params={"after_seq": after_seq},
+                                  headers={"Accept": _EVENT_STREAM}) as response:
+            if response.headers.get("Content-Type") != _EVENT_STREAM:
+                yield json.loads(response.read())
+                return
+            for line in response.iter_lines():
+                if line:
+                    yield json.loads(line)
+
     def events(self, session_id, *, after_seq=0, follow=True, on_gap=None):
-        """Observe Guest events. Closing observation leaves the agent running."""
+        """Observe Guest events, reconnecting after the last delivered sequence."""
         failures = 0
         while True:
+            initial = after_seq
             try:
-                page = self.event_page(session_id, after_seq=after_seq)
+                with closing(self._event_pages(session_id, after_seq, follow)) as pages:
+                    for page in pages:
+                        failures = 0
+                        yield from _observe_events(page, after_seq, on_gap)
+                        next_seq = page["next_after_seq"]
+                        if next_seq < after_seq:
+                            raise RuntimeError("Agent event cursor regressed")
+                        after_seq = next_seq
+                        if page.get("complete"):
+                            return
             except Exception as error:
                 if not follow or not _retryable(error) or failures >= 5:
                     raise
                 failures += 1
-                sleep(0.4)
-                continue
-            failures = 0
-            yield from _observe_events(page, after_seq, on_gap)
-            next_seq = page["next_after_seq"]
-            if next_seq < after_seq:
-                raise RuntimeError("Agent event cursor regressed")
-            if page.get("complete") or not follow and next_seq == after_seq:
+            if not follow and after_seq == initial:
                 return
-            if next_seq == after_seq:
+            if follow and after_seq == initial:
                 sleep(0.4)
-            after_seq = next_seq
 
     def interrupt(self, session_id, *, turn_id=None, message_id=None, clear_queue=False, **options) -> AgentSession:
         return self._client.mutate(_path(session_id) + "/interrupt", _interrupt_target(turn_id, message_id, clear_queue), **options)
@@ -450,28 +468,44 @@ class AsyncAgentSessionsResource:
     def watch(self, session_id, *, after_seq=0, on_gap=None):
         return self.events(session_id, after_seq=after_seq, follow=True, on_gap=on_gap)
 
+    async def _event_pages(self, session_id, after_seq, follow):
+        if not follow:
+            yield await self.event_page(session_id, after_seq=after_seq)
+            return
+        async with self._client._stream(_path(session_id) + "/events", params={"after_seq": after_seq},
+                                        headers={"Accept": _EVENT_STREAM}) as response:
+            if response.headers.get("Content-Type") != _EVENT_STREAM:
+                yield json.loads(await response.aread())
+                return
+            async for line in response.aiter_lines():
+                if line:
+                    yield json.loads(line)
+
     async def events(self, session_id, *, after_seq=0, follow=True, on_gap=None):
+        """Observe Guest events, reconnecting after the last delivered sequence."""
         failures = 0
         while True:
+            initial = after_seq
             try:
-                page = await self.event_page(session_id, after_seq=after_seq)
+                async with aclosing(self._event_pages(session_id, after_seq, follow)) as pages:
+                    async for page in pages:
+                        failures = 0
+                        for event in _observe_events(page, after_seq, on_gap):
+                            yield event
+                        next_seq = page["next_after_seq"]
+                        if next_seq < after_seq:
+                            raise RuntimeError("Agent event cursor regressed")
+                        after_seq = next_seq
+                        if page.get("complete"):
+                            return
             except Exception as error:
                 if not follow or not _retryable(error) or failures >= 5:
                     raise
                 failures += 1
-                await asyncio.sleep(0.4)
-                continue
-            failures = 0
-            for event in _observe_events(page, after_seq, on_gap):
-                yield event
-            next_seq = page["next_after_seq"]
-            if next_seq < after_seq:
-                raise RuntimeError("Agent event cursor regressed")
-            if page.get("complete") or not follow and next_seq == after_seq:
+            if not follow and after_seq == initial:
                 return
-            if next_seq == after_seq:
+            if follow and after_seq == initial:
                 await asyncio.sleep(0.4)
-            after_seq = next_seq
 
     async def interrupt(self, session_id, *, turn_id=None, message_id=None, clear_queue=False, **options) -> AgentSession:
         return await self._client.mutate(_path(session_id) + "/interrupt", _interrupt_target(turn_id, message_id, clear_queue), **options)

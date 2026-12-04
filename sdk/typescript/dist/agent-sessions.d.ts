@@ -180,6 +180,7 @@ export declare class AgentSessionsResource {
     turn(sessionId: string, turnId: string, signal?: AbortSignal): Promise<AgentTurn>;
     eventPage(sessionId: string, afterSeq?: number, signal?: AbortSignal): Promise<AgentEventPage>;
     watch(sessionId: string, options?: Omit<AgentEventOptions, "follow">): AsyncGenerator<AgentEvent, any, any>;
+    private eventPages;
     events(sessionId: string, { afterSeq, follow, signal, onGap }?: AgentEventOptions): AsyncGenerator<AgentEvent>;
     interrupt(sessionId: string, target?: AgentInterrupt, options?: WriteOptions): Promise<AgentSession>;
     respond(sessionId: string, providerRequestId: string, response: Record<string, unknown>, options?: WriteOptions): Promise<AgentSession>;

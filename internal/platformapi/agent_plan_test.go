@@ -1,13 +1,21 @@
 package platformapi
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"sandbox-platform/internal/agents"
 	"sandbox-platform/internal/agentsindex"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
+	rt "sandbox-platform/internal/runtime"
 )
 
 func TestBoxdAgentRunHistoryFromHibernatedMachine(t *testing.T) {
@@ -48,5 +56,128 @@ func TestBoxdAgentRunHistoryFromHibernatedMachine(t *testing.T) {
 	var operations int
 	if err := f.DB.ReadDB().QueryRowContext(ctx, "SELECT count(*) FROM operations").Scan(&operations); err != nil || operations != 0 {
 		t.Fatalf("history scheduled lifecycle work: %d, %v", operations, err)
+	}
+}
+
+type boxdAgentEventsGuest struct {
+	m12TestAdapter
+	rt.NativeGuestControl
+	last  atomic.Uint64
+	calls atomic.Uint64
+}
+
+func (g *boxdAgentEventsGuest) GuestExec(_ context.Context, ref rt.ExecutionRef, req rt.ExecRequest) (rt.ExecResult, error) {
+	var input agents.Request
+	if err := json.Unmarshal([]byte(req.Stdin), &input); err != nil {
+		return rt.ExecResult{}, err
+	}
+	if input.Method != "events" || input.SessionID != "a_events" || input.OwnerEpoch != "owner-epoch" || ref.ExecutionEpoch != 1 {
+		return rt.ExecResult{}, fmt.Errorf("invalid session execution: %+v %+v", input, ref)
+	}
+	g.calls.Add(1)
+	last := g.last.Load()
+	page := &agents.EventPage{RetainedFrom: 5, LastSeq: last, ResumeAfter: input.AfterSeq}
+	if input.AfterSeq < 4 {
+		page.Gap, page.ResumeAfter = true, 4
+	}
+	for seq := page.ResumeAfter + 1; seq <= last; seq++ {
+		page.Events = append(page.Events, agents.Event{Seq: seq, Type: "message.delta"})
+		page.ResumeAfter = seq
+	}
+	return rt.ExecResult{Stdout: lifecycle.JSON(agents.Response{EventPage: page})}, nil
+}
+
+func TestBoxdAgentEventStreamOrderGapCancelAndScope(t *testing.T) {
+	guest := &boxdAgentEventsGuest{}
+	f := newM12StorageFixture(t, guest)
+	if _, err := f.DB.DB().Exec("UPDATE runtime_bindings SET power_state='running' WHERE id='m12-binding'"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	principal, err := f.Auth.Authenticate(ctx, f.readToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.DB.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	now := time.Now()
+	err = agentsindex.Insert(ctx, tx, agentsindex.Record{Session: agentsindex.Session{
+		ID: "a_events", MachineID: m12TestMachine, BindingGeneration: 1, ExecutionEpoch: 1,
+		Harness: "codex", State: "running", CreatedAt: now, UpdatedAt: now,
+	}, PrincipalID: principal.ID, BindingID: "m12-binding", OwnerEpoch: "owner-epoch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(f.Server)
+	defer srv.Close()
+	open := func(ctx context.Context, after int, token string, status int) *http.Response {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("%s/v1/agents/a_events/events?after_seq=%d", srv.URL, after), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = f.ManagementHost()
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Accept", agentEventStreamType)
+		res, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.StatusCode != status {
+			res.Body.Close()
+			t.Fatalf("unexpected HTTP status %d, want %d", res.StatusCode, status)
+		}
+		return res
+	}
+	open(ctx, 1, "wrong-token", 401).Body.Close()
+	if guest.calls.Load() != 0 {
+		t.Fatal("unauthorized request reached the Guest")
+	}
+	guest.last.Store(5)
+	watch, stop := context.WithCancel(ctx)
+	defer stop()
+	connection := open(watch, 1, f.readToken, 200)
+	defer connection.Body.Close()
+	if connection.Header.Get("Content-Type") != agentEventStreamType {
+		t.Fatal(connection.Header)
+	}
+	decoder := json.NewDecoder(connection.Body)
+	read := func(dec *json.Decoder, seq uint64) agentEventPage {
+		t.Helper()
+		var page agentEventPage
+		if err := dec.Decode(&page); err != nil || len(page.Items) != 1 || page.Items[0].Seq != seq || page.Next != seq {
+			t.Fatalf("expected seq %d, got %+v, %v", seq, page, err)
+		}
+		return page
+	}
+	if page := read(decoder, 5); !page.Gap || page.Resume != 4 {
+		t.Fatalf("invalid gap: %+v", page)
+	}
+	guest.last.Store(6)
+	read(decoder, 6)
+	stop()
+	if err := decoder.Decode(new(agentEventPage)); err == nil {
+		t.Fatal("cancelled observation still readable")
+	}
+	guest.last.Store(7)
+	next := open(ctx, 6, f.readToken, 200)
+	defer next.Body.Close()
+	if page := read(json.NewDecoder(next.Body), 7); page.Gap {
+		t.Fatalf("unexpected gap on reconnect: %+v", page)
+	}
+	// A credential revoked during the connection must not reveal the next event.
+	if _, err := f.DB.DB().Exec("UPDATE credentials SET revoked_at=? WHERE id=?", time.Now().UnixMilli(), principal.CredentialID); err != nil {
+		t.Fatal(err)
+	}
+	guest.last.Store(8)
+	if err := json.NewDecoder(next.Body).Decode(new(agentEventPage)); err == nil {
+		t.Fatal("revoked observation still received an event")
 	}
 }

@@ -165,6 +165,7 @@ export interface AgentRunResult {
   close_error?: string
 }
 
+const agentEventStream = "application/x-ndjson"
 const path = (id: string) => "agents/" + encodeURIComponent(id)
 const machinePath = (id: string) => "machines/" + encodeURIComponent(id) + "/agents"
 const unknown = (error: unknown) => error instanceof UnknownWriteError ||
@@ -266,38 +267,69 @@ export class AgentSessionsResource {
     return this.events(sessionId, { ...options, follow: true })
   }
 
+  private async *eventPages(sessionId: string, afterSeq: number, follow: boolean, signal?: AbortSignal) {
+    if (!follow) {
+      yield await this.eventPage(sessionId, afterSeq, signal)
+      return
+    }
+    const route = query(path(sessionId) + "/events", { after_seq: String(checkedInteger(afterSeq, "afterSeq")) })
+    const response = await this.client.response(route, { headers: { Accept: agentEventStream }, signal })
+    if (response.headers.get("Content-Type") !== agentEventStream) {
+      yield await response.json() as AgentEventPage
+      return
+    }
+    if (!response.body) throw new Error("Agent event stream has no body")
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+    let pending = ""
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) return
+        pending += value
+        let newline = pending.indexOf("\n")
+        while (newline >= 0) {
+          const line = pending.slice(0, newline)
+          pending = pending.slice(newline + 1)
+          if (line.trim()) yield JSON.parse(line) as AgentEventPage
+          newline = pending.indexOf("\n")
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => {})
+      reader.releaseLock()
+    }
+  }
+
   async *events(sessionId: string, { afterSeq = 0, follow = true, signal, onGap }: AgentEventOptions = {}): AsyncGenerator<AgentEvent> {
     let failures = 0
     for (;;) {
       signal?.throwIfAborted()
-      let page: AgentEventPage
+      const initial = afterSeq
       try {
-        page = await this.eventPage(sessionId, afterSeq, signal)
-        failures = 0
+        for await (const page of this.eventPages(sessionId, afterSeq, follow, signal)) {
+          failures = 0
+          if (page.gap) {
+            const resume = checkedInteger(page.resume_after_seq ?? page.next_after_seq, "resumeAfterSeq", afterSeq)
+            if (!onGap) throw new AgentEventGap(resume)
+            onGap(resume)
+            afterSeq = resume
+          }
+          for (const event of page.items) {
+            signal?.throwIfAborted()
+            if (event.seq > afterSeq) {
+              afterSeq = event.seq
+              yield event
+            }
+          }
+          afterSeq = checkedInteger(page.next_after_seq, "nextAfterSeq", afterSeq)
+          if (page.complete) return
+        }
       } catch (error) {
         signal?.throwIfAborted()
         if (!follow || !retryableRead(error) || failures++ >= 5) throw error
-        await pause(400, signal)
-        continue
       }
-      const initial = afterSeq
-      if (page.gap) {
-        const resume = checkedInteger(page.resume_after_seq ?? page.next_after_seq, "resumeAfterSeq", afterSeq)
-        if (!onGap) throw new AgentEventGap(resume)
-        onGap(resume)
-        afterSeq = resume
-      }
-      for (const event of page.items) {
-        if (event.seq > afterSeq) {
-          afterSeq = event.seq
-          yield event
-        }
-      }
-      const next = checkedInteger(page.next_after_seq, "nextAfterSeq", afterSeq)
-      const advanced = next > initial
-      afterSeq = next
-      if (page.complete || !follow && !advanced) return
-      if (!advanced) await pause(400, signal)
+      if (!follow && afterSeq === initial) return
+      if (follow && afterSeq === initial) await pause(400, signal)
     }
   }
 

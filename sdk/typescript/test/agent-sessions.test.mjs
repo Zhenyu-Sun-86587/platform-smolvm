@@ -119,3 +119,36 @@ test("Boxd agent interrupt defaults to the current turn and can clear the queue"
   await client.agents.interrupt("session", { clear_queue: true })
   assert.deepEqual(calls, [{}, { turn_id: "turn" }, { clear_queue: true }])
 })
+
+test("Boxd watch reconnects by sequence, reports retention gaps and closes the stream", async t => {
+  const cursors = [], gaps = []
+  let cancelled = false
+  const encoder = new TextEncoder()
+  const client = new BrowserClient("https://platform.invalid", "auth", { fetch: async (url, init) => {
+    assert.equal(new Headers(init.headers).get("Accept"), "application/x-ndjson")
+    const after = Number(url.searchParams.get("after_seq"))
+    cursors.push(after)
+    return new Response(new ReadableStream({
+      start(controller) {
+        const page = after === 1
+          ? { gap: true, resume_after_seq: 3, items: [{ seq: 4, type: "message.delta" }], next_after_seq: 4 }
+          : { items: [{ seq: 4, type: "message.delta" }, { seq: 5, type: "turn.finished" }], next_after_seq: 5 }
+        const data = JSON.stringify(page) + "\n"
+        controller.enqueue(encoder.encode(data.slice(0, 12)))
+        controller.enqueue(encoder.encode(data.slice(12)))
+        if (after === 1) controller.close()
+      },
+      cancel() { cancelled = true },
+    }), { headers: { "Content-Type": "application/x-ndjson" } })
+  } })
+  t.after(() => client.close())
+  const events = []
+  for await (const event of client.agents.watch("session", { afterSeq: 1, onGap: resume => gaps.push(resume) })) {
+    events.push(event.seq)
+    if (event.seq === 5) break
+  }
+  assert.deepEqual(cursors, [1, 4])
+  assert.deepEqual(gaps, [3])
+  assert.deepEqual(events, [4, 5])
+  assert.ok(cancelled)
+})

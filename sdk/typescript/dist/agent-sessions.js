@@ -1,6 +1,7 @@
 import { PlatformError, UnknownWriteError } from "./errors.js";
 import { checkedInteger, observeUntil, query } from "./streaming.js";
 import { pause } from "./transport.js";
+const agentEventStream = "application/x-ndjson";
 const path = (id) => "agents/" + encodeURIComponent(id);
 const machinePath = (id) => "machines/" + encodeURIComponent(id) + "/agents";
 const unknown = (error) => error instanceof UnknownWriteError ||
@@ -102,42 +103,77 @@ export class AgentSessionsResource {
     watch(sessionId, options = {}) {
         return this.events(sessionId, { ...options, follow: true });
     }
+    async *eventPages(sessionId, afterSeq, follow, signal) {
+        if (!follow) {
+            yield await this.eventPage(sessionId, afterSeq, signal);
+            return;
+        }
+        const route = query(path(sessionId) + "/events", { after_seq: String(checkedInteger(afterSeq, "afterSeq")) });
+        const response = await this.client.response(route, { headers: { Accept: agentEventStream }, signal });
+        if (response.headers.get("Content-Type") !== agentEventStream) {
+            yield await response.json();
+            return;
+        }
+        if (!response.body)
+            throw new Error("Agent event stream has no body");
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let pending = "";
+        try {
+            for (;;) {
+                const { value, done } = await reader.read();
+                if (done)
+                    return;
+                pending += value;
+                let newline = pending.indexOf("\n");
+                while (newline >= 0) {
+                    const line = pending.slice(0, newline);
+                    pending = pending.slice(newline + 1);
+                    if (line.trim())
+                        yield JSON.parse(line);
+                    newline = pending.indexOf("\n");
+                }
+            }
+        }
+        finally {
+            await reader.cancel().catch(() => { });
+            reader.releaseLock();
+        }
+    }
     async *events(sessionId, { afterSeq = 0, follow = true, signal, onGap } = {}) {
         let failures = 0;
         for (;;) {
             signal?.throwIfAborted();
-            let page;
+            const initial = afterSeq;
             try {
-                page = await this.eventPage(sessionId, afterSeq, signal);
-                failures = 0;
+                for await (const page of this.eventPages(sessionId, afterSeq, follow, signal)) {
+                    failures = 0;
+                    if (page.gap) {
+                        const resume = checkedInteger(page.resume_after_seq ?? page.next_after_seq, "resumeAfterSeq", afterSeq);
+                        if (!onGap)
+                            throw new AgentEventGap(resume);
+                        onGap(resume);
+                        afterSeq = resume;
+                    }
+                    for (const event of page.items) {
+                        signal?.throwIfAborted();
+                        if (event.seq > afterSeq) {
+                            afterSeq = event.seq;
+                            yield event;
+                        }
+                    }
+                    afterSeq = checkedInteger(page.next_after_seq, "nextAfterSeq", afterSeq);
+                    if (page.complete)
+                        return;
+                }
             }
             catch (error) {
                 signal?.throwIfAborted();
                 if (!follow || !retryableRead(error) || failures++ >= 5)
                     throw error;
-                await pause(400, signal);
-                continue;
             }
-            const initial = afterSeq;
-            if (page.gap) {
-                const resume = checkedInteger(page.resume_after_seq ?? page.next_after_seq, "resumeAfterSeq", afterSeq);
-                if (!onGap)
-                    throw new AgentEventGap(resume);
-                onGap(resume);
-                afterSeq = resume;
-            }
-            for (const event of page.items) {
-                if (event.seq > afterSeq) {
-                    afterSeq = event.seq;
-                    yield event;
-                }
-            }
-            const next = checkedInteger(page.next_after_seq, "nextAfterSeq", afterSeq);
-            const advanced = next > initial;
-            afterSeq = next;
-            if (page.complete || !follow && !advanced)
+            if (!follow && afterSeq === initial)
                 return;
-            if (!advanced)
+            if (follow && afterSeq === initial)
                 await pause(400, signal);
         }
     }
