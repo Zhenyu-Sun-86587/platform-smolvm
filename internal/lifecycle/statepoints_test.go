@@ -149,7 +149,10 @@ func TestCheckpointPersistsConfigurationFromDispatch(t *testing.T) {
 	engine, _, request := nativeForkFixture(t, ctx)
 	db := engine.DB
 	if _, err := db.DB().ExecContext(ctx, `UPDATE runtime_bundles SET manifest_json='{"contracts":{"state_reader_id":"reader"}}' WHERE id='managed';
-		UPDATE machines SET spec_json='{"boot_mode":"system","resources":{"cpu_count":1,"memory_mib":512},"idle_policy":{"enabled":true}}',revision=5 WHERE id='source'`); err != nil {
+		UPDATE machines SET spec_json='{"boot_mode":"system","resources":{"cpu_count":1,"memory_mib":512},"idle_policy":{"enabled":true}}',revision=5 WHERE id='source';
+		INSERT INTO machine_ingress (machine_id,revision,https_mode,https_port,https_protocol,ssh_enabled,ssh_revision,bot_protection,https_public)
+		VALUES ('source',1,'manual',18081,'http',0,1,'sleep_only',1)
+		ON CONFLICT(machine_id) DO UPDATE SET https_mode='manual',https_port=18081,https_protocol='http',bot_protection='sleep_only',https_public=1`); err != nil {
 		t.Fatal(err)
 	}
 	request.Kind, request.Key, request.Scope = rt.VMSnapshot, "snapshot-a", "POST /v1/machines/source/snapshots"
@@ -182,7 +185,15 @@ func TestCheckpointPersistsConfigurationFromDispatch(t *testing.T) {
 	if err := job.Stage(ctx, "statepoint_dispatch", ""); err != nil {
 		t.Fatal(err)
 	}
-	// Reconstruct the job from durable intent as on a process restart.
+	dispatchConfig := job.Intent.CaptureConfig
+	if dispatchConfig == nil {
+		t.Fatal("capture config missing from dispatch")
+	}
+	// Change the live settings after dispatch, then reconstruct as on restart.
+	if _, err := db.DB().ExecContext(ctx, `UPDATE machines SET spec_json='{"boot_mode":"system","resources":{"cpu_count":4,"memory_mib":2048}}',revision=10 WHERE id='source';
+		UPDATE machine_ingress SET https_mode='auto',https_port=0,https_protocol='',bot_protection='off',https_public=0 WHERE machine_id='source'`); err != nil {
+		t.Fatal(err)
+	}
 	job = &Job{Engine: engine, Op: job.Op, Binding: binding}
 	if err := json.Unmarshal(job.Op.Dispatch, &job.Intent); err != nil {
 		t.Fatal(err)
@@ -192,16 +203,15 @@ func TestCheckpointPersistsConfigurationFromDispatch(t *testing.T) {
 	if err := job.completeCheckpoint(ctx, point); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.DB().ExecContext(ctx, `UPDATE machines SET spec_json='{"boot_mode":"system","resources":{"cpu_count":4,"memory_mib":2048}}',revision=10 WHERE id='source'`); err != nil {
-		t.Fatal(err)
-	}
 	catalog := snapshots.Catalog{DB: db}
 	item, err := catalog.Get(ctx, "snap_"+strings.TrimPrefix(op.ID, "op_"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	config := snapshots.CapturedConfiguration(item)
-	if config == nil || config.SourceMachineRevision != source.Revision || string(config.Spec) != `{"template_id":"t1","boot_mode":"system","resources":{"cpu_count":1,"memory_mib":512}}` {
+	wantSpec := `{"template_id":"t1","boot_mode":"system","resources":{"cpu_count":1,"memory_mib":512},"default_https_policy":{"public":true,"bot_protection":"sleep_only","mode":"manual","port":18081,"protocol":"http"}}`
+	if config == nil || config.SourceMachineRevision != source.Revision || config.SpecDigest != dispatchConfig.SpecDigest ||
+		config.ManifestDigest != point.ManifestDigest || string(config.Spec) != wantSpec {
 		t.Fatalf("wrong capture config: %+v", config)
 	}
 }
