@@ -188,6 +188,51 @@ func TestManagedSSHStreamRejectsChangedExecutionAndRevokedCredential(t *testing.
 
 const testManagedPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
+func TestManagedSSHWaitsForClaimedIdentity(t *testing.T) {
+	s, _ := managedSSHTunnelFixture(t)
+	ctx := t.Context()
+	if _, err := s.DB.DB().ExecContext(ctx, "UPDATE runtime_bindings SET power_state='running' WHERE id='binding'"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.DB.GetBinding(ctx, "binding")
+	if err != nil {
+		t.Fatal(err)
+	}
+	observe := func(ref rt.ExecutionRef, hostname string) {
+		t.Helper()
+		err := s.DB.ObserveMachine(ctx, b.ID, registry.Observation{
+			GuestManagementStatus: "ready",
+			GuestManagementEvidence: lifecycle.JSON(map[string]any{
+				"ssh_execution": ref, "hostname": hostname,
+			}),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	stale := b.ExecutionRef()
+	stale.ExecutionEpoch--
+	observe(stale, "machine")
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.awaitManagedSSHIdentity(wait, b) }()
+	for _, hostname := range []string{"", "pool-child"} {
+		if hostname != "" {
+			observe(b.ExecutionRef(), hostname)
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("admitted stale or incomplete identity: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	observe(b.ExecutionRef(), "machine")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestManagedSSHAcceptsExactlyOnePlainCanonicalPublicKey(t *testing.T) {
 	for _, candidates := range [][]string{
 		nil,

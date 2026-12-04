@@ -4,6 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -22,6 +26,68 @@ func TestSanitizeGuestHostname(t *testing.T) {
 		if got := SanitizeGuestHostname(input); got != want {
 			t.Errorf("hostname(%q) = %q, want %q", input, got, want)
 		}
+	}
+}
+
+func TestGuestHostnameReconciliation(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("exercises the Debian guest shell script")
+	}
+	dir := t.TempDir()
+	write := func(file, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(data), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(file, want string) {
+		t.Helper()
+		got, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil || string(got) != want {
+			t.Fatalf("%s = %q, %v; want %q", file, got, err, want)
+		}
+	}
+	write("kernel", "pool-child\n")
+	write("hostname", "pool-child\n")
+	write("hosts", "127.0.0.1 localhost\n127.0.1.1 pool-child alias\n127.0.1.1 duplicate\n")
+	// Substitute only the guest filesystem and the privileged sethostname call.
+	script := strings.NewReplacer("/proc/sys/kernel/hostname", "./kernel", "/etc", ".").Replace(setGuestHostname)
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	write("bin/hostname", "#!/bin/sh\nprintf '%s\\n' \"$1\" >\"$FIXTURE/kernel\"\n")
+	write("bin/hostnamectl", "#!/bin/sh\ntouch \"$FIXTURE/hostnamed-activated\"\n")
+	run := func() {
+		t.Helper()
+		cmd := exec.Command("/bin/sh", "-ec", script, "identity", "my-box")
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "FIXTURE="+dir, "PATH="+bin+":"+os.Getenv("PATH"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("reconcile: %s: %v", out, err)
+		}
+		check("kernel", "my-box\n")
+		check("hostname", "my-box\n")
+		check("hosts", "127.0.0.1 localhost\n127.0.1.1 my-box\n")
+		if _, err := os.Stat(filepath.Join(dir, "hostnamed-activated")); !os.IsNotExist(err) {
+			t.Fatal("reconciliation invoked hostnamectl")
+		}
+	}
+	run()
+	info := func(file string) os.FileInfo {
+		t.Helper()
+		st, err := os.Stat(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	saved, hosts := info("hostname"), info("hosts")
+	write("kernel", "bench-saved-source\n")
+	run() // hibernate restored a different transient hostname
+	run() // already converged
+	if !os.SameFile(saved, info("hostname")) || !os.SameFile(hosts, info("hosts")) {
+		t.Fatal("replaced a current identity file")
 	}
 }
 

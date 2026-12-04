@@ -32,6 +32,14 @@ type nativeSSHRequest struct {
 	Execution    rt.ExecutionRef `json:"execution"`
 }
 
+// GuestHostnameApplied reports whether this execution has finished provisioning
+// the login account and applying the current machine display name.
+func GuestHostnameApplied(b registry.Binding, name string) bool {
+	var evidence nativeSSHEvidence
+	return b.ExecutionEpoch > 0 && json.Unmarshal(b.GuestManagementEvidence, &evidence) == nil &&
+		evidence.Execution == b.ExecutionRef() && evidence.Hostname == SanitizeGuestHostname(name)
+}
+
 func keysetDigest(data []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(data)) }
 
 func (e *Engine) systemGuestProfile(ctx context.Context, binding registry.Binding) (templates.Spec, string, error) {
@@ -85,11 +93,9 @@ func ObservedSystemSSHKey(b registry.Binding) (string, error) {
 
 func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Binding, adapter rt.Adapter, x *registry.Observation, timeout time.Duration) string {
 	ref := x.Native.Execution
-	if x.Native.VerifiedLaunch || x.Native.VerifiedRestore {
-		binding.RuntimeInstanceObjectID, binding.IncarnationID, binding.ExecutionEpoch = ref.InstanceID, ref.IncarnationID, ref.ExecutionEpoch
-	}
 	guest, ok := adapter.(rt.NativeGuestControl)
-	if !ok || binding.ExecutionEpoch == 0 || ref != binding.ExecutionRef() || x.Native.PowerState != registry.PowerRunning {
+	if !ok || ref.ExecutionEpoch == 0 || x.Native.PowerState != registry.PowerRunning ||
+		ref != binding.ExecutionRef() && !x.Native.VerifiedLaunch && !x.Native.VerifiedRestore {
 		return ""
 	}
 	profile, name, err := e.systemGuestProfile(ctx, binding)
@@ -99,25 +105,31 @@ func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Bindin
 	probe, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	x.GuestManagementStatus = "degraded"
+	var evidence nativeSSHEvidence
+	if json.Unmarshal(binding.GuestManagementEvidence, &evidence) != nil || evidence.Execution != ref {
+		evidence = nativeSSHEvidence{Execution: ref}
+	}
+	needsHostname := name != "" && evidence.Hostname != SanitizeGuestHostname(name)
 	var capabilities []string
 	if inspection, ok := adapter.(interface {
 		GuestCapabilities(context.Context, rt.ExecutionRef) ([]string, error)
 	}); ok {
 		capabilities, err = inspection.GuestCapabilities(probe, ref)
-	} else {
+	} else if !needsHostname {
+		// The scoped identity exec below also proves Guest Agent reachability.
 		err = guest.GuestPing(probe, ref)
 	}
 	if err != nil {
 		return ""
 	}
-	x.GuestManagementStatus = "ready"
-	var evidence nativeSSHEvidence
-	if json.Unmarshal(binding.GuestManagementEvidence, &evidence) != nil || evidence.Execution != ref {
-		evidence = nativeSSHEvidence{Execution: ref}
-	}
-	if name != "" && evidence.Hostname != SanitizeGuestHostname(name) {
+	if needsHostname {
 		evidence.Hostname = e.reconcileGuestHostname(probe, guest, binding, ref, name)
+		if evidence.Hostname == "" {
+			x.GuestManagementEvidence = JSON(nativeSSHEvidence{Execution: ref})
+			return ""
+		}
 	}
+	x.GuestManagementStatus = "ready"
 	evidence.FileTransfer = nil
 	evidence.ExecStream = nil
 	if _, ok := PolicyClient(adapter, binding); ok && capabilities != nil {
@@ -168,7 +180,7 @@ func (e *Engine) observePublishedGuest(ctx context.Context, machine, binding str
 		x := nativeObservation(*b, b.ExecutionRef(), b.PowerState, b.CapabilityProfileID)
 		x.ExpectedPowerState = b.PowerState
 		digest := e.observeSystemGuest(ctx, *b, adapter, &x, 30*time.Second)
-		if x.GuestManagementStatus == "ready" {
+		if x.GuestManagementStatus == "ready" || x.GuestManagementStatus == "degraded" {
 			if err := e.DB.ObserveMachine(ctx, b.ID, x); errors.Is(err, registry.ErrStaleObservation) {
 				return false, nil
 			} else if err == nil && digest != "" {
@@ -246,7 +258,7 @@ func (j *Job) driveNativeSSH(ctx context.Context, routeError error) error {
 	if routeError != nil || !canManage || !canInspect || request.KeysetDigest == "" {
 		return j.fail(ctx, rt.ErrUnsupported)
 	}
-	profile, _, err := j.systemGuestProfile(ctx, j.Binding)
+	profile, name, err := j.systemGuestProfile(ctx, j.Binding)
 	if err != nil {
 		return j.fail(ctx, err)
 	}
@@ -280,6 +292,17 @@ func (j *Job) driveNativeSSH(ctx context.Context, routeError error) error {
 			return err
 		}
 	}
+	// A replayed key-sync job can predate the first hostname observation.
+	var previous nativeSSHEvidence
+	if json.Unmarshal(j.Binding.GuestManagementEvidence, &previous) != nil || previous.Execution != ref {
+		previous = nativeSSHEvidence{}
+	}
+	if name != "" && previous.Hostname != SanitizeGuestHostname(name) {
+		previous.Hostname = j.reconcileGuestHostname(ctx, guest, j.Binding, ref, name)
+		if previous.Hostname == "" {
+			return j.fail(ctx, &Failure{"SSH_IDENTITY_UNCONFIRMED", "Guest hostname setup did not complete"})
+		}
+	}
 	key, err := installSystemSSH(ctx, ref, guest, private, public, keys)
 	if err != nil {
 		return j.finish(ctx, registry.Failed, registry.TransitionRequest{
@@ -288,10 +311,6 @@ func (j *Job) driveNativeSSH(ctx context.Context, routeError error) error {
 	}
 	x := nativeObservation(j.Binding, ref, registry.PowerRunning, j.Binding.CapabilityProfileID)
 	x.GuestManagementStatus = "ready"
-	var previous nativeSSHEvidence
-	if json.Unmarshal(j.Binding.GuestManagementEvidence, &previous) != nil || previous.Execution != ref {
-		previous = nativeSSHEvidence{}
-	}
 	x.GuestManagementEvidence = JSON(nativeSSHEvidence{Ready: true, Key: key, KeysetDigest: request.KeysetDigest, Execution: ref,
 		Hostname: previous.Hostname, FileTransfer: previous.FileTransfer, ExecStream: previous.ExecStream})
 	return j.Done(ctx, registry.TransitionRequest{Effect: registry.EffectApplied, Observation: &x})

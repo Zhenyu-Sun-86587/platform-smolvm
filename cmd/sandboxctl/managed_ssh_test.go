@@ -754,7 +754,11 @@ func TestConnectCancellation(t *testing.T) {
 			root, _ := rootCommand()
 			root.SetArgs([]string{"--url", server.URL, "--token", "fixture", "connect", "m_test"})
 			err := root.ExecuteContext(ctx)
-			if !errors.Is(err, context.Canceled) || reads.Load() != 1 || (attempts.Load() == 1) != (status == "ready") {
+			wantAttempts := int32(0)
+			if status == "ready" {
+				wantAttempts = 1
+			}
+			if !errors.Is(err, context.Canceled) || reads.Load() < 1 || attempts.Load() != wantAttempts {
 				t.Fatalf("reads=%d attempts=%d err=%v", reads.Load(), attempts.Load(), err)
 			}
 		})

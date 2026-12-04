@@ -143,15 +143,17 @@ func (c *client) waitForGuest(parent context.Context, current sshMachineDetails,
 		}
 		current = next
 	}
-	poll := time.NewTicker(400 * time.Millisecond)
-	defer poll.Stop()
+	// A warm claim can finish identity setup between discovery and admission.
+	// Keep the existing polling rate for longer cold boots.
+	delay := 25 * time.Millisecond
 	for current.awaitingGuest() {
 		select {
 		case <-ctx.Done():
 			// Registry observations can lag a live agent. Try admission once the
 			// polling budget expires, unless the caller cancelled.
 			return pin, parent.Err()
-		case <-poll.C:
+		case <-time.After(delay):
+			delay = min(2*delay, 400*time.Millisecond)
 		}
 		next, err := c.readSSHMachineView(ctx, current.ID, view)
 		if err != nil {

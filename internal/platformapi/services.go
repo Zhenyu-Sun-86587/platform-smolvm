@@ -595,6 +595,9 @@ func (s *Server) awaitNativeSSHKey(ctx context.Context, p auth.Principal, b regi
 		if m.DeletedAt != nil || m.CurrentBinding == nil || m.CurrentBinding.ID != b.ID || m.CurrentBinding.ExecutionRef() != b.ExecutionRef() {
 			return false, registry.ErrGeneration
 		}
+		if !lifecycle.GuestHostnameApplied(*m.CurrentBinding, m.Name) {
+			return false, nil
+		}
 		key, err = s.VerifiedNativeSSHKey(ctx, *m.CurrentBinding, lifecycle.SystemSSHPort)
 		if err == nil && key == "" && m.ActiveOperationID == "" {
 			err = s.RequestNativeSSH(ctx, *m.CurrentBinding)

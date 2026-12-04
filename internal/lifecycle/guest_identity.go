@@ -40,16 +40,21 @@ hosts_current() {
         $1 == "127.0.1.1" { count++; if (NF != 2 || ($2 "") != (name "")) wrong=1 }
         END { exit !(count == 1 && !wrong) }' /etc/hosts
 }
+saved_current() {
+    [ -f /etc/hostname ] &&
+        { IFS= read -r saved && [ "$saved" = "$name" ] && ! IFS= read -r saved && [ -z "$saved" ]; } </etc/hostname
+}
 IFS= read -r live </proc/sys/kernel/hostname
-if [ "$live" = "$name" ] && [ -f /etc/hostname ] &&
-    { IFS= read -r saved && [ "$saved" = "$name" ] && ! IFS= read -r saved && [ -z "$saved" ]; } </etc/hostname &&
-    hosts_current; then exit 0; fi
+if [ "$live" = "$name" ] && saved_current && hosts_current; then exit 0; fi
 
 exec 9</etc
 flock -x 9
-tmp=$(mktemp /etc/.sandbox-hostname.XXXXXX)
-trap 'rm -f -- "$tmp"' 0
+new_temp() {
+    tmp=$(mktemp /etc/.sandbox-hostname.XXXXXX)
+    trap 'rm -f -- "$tmp"' 0
+}
 if ! hosts_current; then
+    new_temp
     if [ -f /etc/hosts ]; then
         awk '$1 != "127.0.1.1"' /etc/hosts >"$tmp"
     else
@@ -58,13 +63,16 @@ if ! hosts_current; then
     printf '127.0.1.1 %s\n' "$name" >>"$tmp"
     chmod 0644 "$tmp"
     mv -fT -- "$tmp" /etc/hosts
-    tmp=$(mktemp /etc/.sandbox-hostname.XXXXXX)
 fi
-hostname "$name"
-if command -v hostnamectl >/dev/null 2>&1; then timeout 1 hostnamectl set-hostname "$name" >/dev/null 2>&1 || :; fi
-printf '%s\n' "$name" >"$tmp"
-chmod 0644 "$tmp"
-mv -fT -- "$tmp" /etc/hostname
+if ! saved_current; then
+    new_temp
+    printf '%s\n' "$name" >"$tmp"
+    chmod 0644 "$tmp"
+    mv -fT -- "$tmp" /etc/hostname
+fi
+trap - 0
+IFS= read -r live </proc/sys/kernel/hostname
+[ "$live" = "$name" ] || hostname "$name"
 `
 
 // SyncGuestMachineIdentity provisions an execution through its scoped Guest Agent.
@@ -94,9 +102,11 @@ func (e *Engine) reconcileGuestHostname(ctx context.Context, guest rt.NativeGues
 		if err := SyncGuestMachineIdentity(ctx, guest, ref, name); err != nil {
 			return ""
 		}
+		// An automatic restore probes ref before committing its transition
+		// from b. Fence against the binding state we actually read.
 		current, err := e.DB.GetMachine(ctx, b.MachineID)
 		if err != nil || current.DeletedAt != nil || current.CurrentBinding == nil || current.CurrentBinding.ID != b.ID ||
-			current.CurrentBinding.ExecutionRef() != ref || current.CurrentBinding.PowerState != registry.PowerRunning {
+			current.CurrentBinding.ExecutionRef() != b.ExecutionRef() || current.CurrentBinding.PowerState != b.PowerState {
 			return ""
 		}
 		applied := SanitizeGuestHostname(name)

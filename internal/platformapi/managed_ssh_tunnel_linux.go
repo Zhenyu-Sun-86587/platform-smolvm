@@ -95,6 +95,9 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 		return err
 	}
 	defer release()
+	if err := s.awaitManagedSSHIdentity(admission, b); err != nil {
+		return err
+	}
 	var key string
 	var hostKey []byte
 	if direct {
@@ -185,7 +188,7 @@ exec "$SHELL" "$@"`
 // Drop credentials in-place so the account shell retains the Guest PTY and
 // the environment supplied for this execution.
 const devSSHLogin = `
-exec /usr/bin/setpriv --reuid=dev --regid="$(id -g dev)" --init-groups -- /bin/sh -ec '
+exec /usr/bin/setpriv --reuid=dev --regid=dev --init-groups -- /bin/sh -ec '
 record=$(getent passwd dev)
 SHELL=${record##*:}; record=${record%:*}; HOME=${record##*:}
 export HOME SHELL USER=dev LOGNAME=dev
@@ -281,6 +284,26 @@ func (s *Server) currentManagedSSHBinding(ctx context.Context, before registry.B
 		return registry.Binding{}, registry.ErrGeneration
 	}
 	return *b, nil
+}
+
+// Access can hold the new execution before its first observation commits.
+// Both direct terminals and inetd-mode OpenSSH need the applied display name.
+func (s *Server) awaitManagedSSHIdentity(ctx context.Context, admitted registry.Binding) error {
+	err := s.DB.Until(ctx, admitted.MachineID, func() (bool, error) {
+		m, err := s.DB.GetMachine(ctx, admitted.MachineID)
+		if err != nil {
+			return false, err
+		}
+		b := m.CurrentBinding
+		if m.DeletedAt != nil || b == nil || b.ID != admitted.ID || b.ExecutionRef() != admitted.ExecutionRef() || b.PowerState != registry.PowerRunning {
+			return false, registry.ErrGeneration
+		}
+		return lifecycle.GuestHostnameApplied(*b, m.Name), nil
+	})
+	if ctx.Err() != nil {
+		return &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "Guest identity is not ready"}
+	}
+	return err
 }
 
 func (s *Server) checkManagedSSHExecution(ctx context.Context, p auth.Principal, admitted registry.Binding, key string) error {

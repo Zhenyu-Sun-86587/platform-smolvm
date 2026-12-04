@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -14,6 +15,7 @@ type publishedGuestRuntime struct {
 	rt.NativeGuestControl
 	probed   chan rt.ExecutionRef
 	identity rt.ExecRequest
+	exitCode int
 }
 
 func (w *publishedGuestRuntime) GuestCapabilities(_ context.Context, ref rt.ExecutionRef) ([]string, error) {
@@ -26,10 +28,47 @@ func (w *publishedGuestRuntime) GuestExec(_ context.Context, ref rt.ExecutionRef
 		return rt.ExecResult{}, rt.ErrInvalid
 	}
 	w.identity = request
-	return rt.ExecResult{}, nil
+	return rt.ExecResult{ExitCode: w.exitCode}, nil
 }
 
 func (*publishedGuestRuntime) LifecycleWorkerSocket() string { return "/test-worker" }
+
+func TestGuestIdentityOnAutomaticRestore(t *testing.T) {
+	ctx := t.Context()
+	e, _, _ := nativeForkFixture(t, ctx)
+	if _, err := e.DB.DB().ExecContext(ctx, `UPDATE templates SET image_digest='sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+		spec_json='{"boot_mode":"system","root_generation_id":"debian-root"}' WHERE id='t1';
+		UPDATE runtime_bindings SET power_state='hibernated' WHERE id='source-bind'`); err != nil {
+		t.Fatal(err)
+	}
+	b, err := e.DB.GetBinding(ctx, "source-bind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.GuestManagementEvidence = JSON(nativeSSHEvidence{Execution: b.ExecutionRef(), Hostname: "source"})
+	ref := b.ExecutionRef()
+	ref.ExecutionEpoch++
+	ref.IncarnationID = "restored"
+	g := &publishedGuestRuntime{systemLaunchRuntime: &systemLaunchRuntime{}, probed: make(chan rt.ExecutionRef, 2)}
+	g.execution = ref
+	for _, exit := range []int{1, 0} {
+		g.exitCode = exit
+		x := nativeObservation(b, ref, registry.PowerRunning, "")
+		x.Native.VerifiedRestore = true
+		e.observeSystemGuest(ctx, b, g, &x, time.Second)
+		var proof nativeSSHEvidence
+		if err := json.Unmarshal(x.GuestManagementEvidence, &proof); err != nil || proof.Execution != ref {
+			t.Fatal(proof, err)
+		}
+		if <-g.probed != ref || len(g.identity.Command) != 5 || g.identity.Command[4] != "source" {
+			t.Fatalf("restore did not recheck the new execution: %v", g.identity)
+		}
+		if exit != 0 && (x.GuestManagementStatus != "degraded" || proof.ExecStream != nil || proof.Hostname != "") ||
+			exit == 0 && (x.GuestManagementStatus != "ready" || proof.ExecStream == nil || proof.Hostname != "source") {
+			t.Fatalf("guest exit %d published %s: %+v", exit, x.GuestManagementStatus, proof)
+		}
+	}
+}
 
 type systemLaunchRuntime struct {
 	nativePowerRuntime

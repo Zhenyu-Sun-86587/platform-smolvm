@@ -404,11 +404,11 @@ func (e *Engine) projectAutoPower(ctx context.Context, b registry.Binding, adapt
 			x.Native.VerifiedLaunch = op.Kind == "launch"
 			x.Native.VerifiedRestore = !x.Native.VerifiedLaunch
 		}
-		b.IncarnationID, b.ExecutionEpoch = current.IncarnationID, current.ExecutionEpoch
 		keys := e.observeSystemGuest(ctx, b, adapter, &x, 30*time.Second)
 		if err := e.DB.ObserveOwnedMachine(ctx, b.ID, owner, x); err != nil || keys == "" {
 			return err
 		}
+		b.IncarnationID, b.ExecutionEpoch = current.IncarnationID, current.ExecutionEpoch
 		return e.queueNativeSSH(ctx, b, keys)
 	}
 	return nil

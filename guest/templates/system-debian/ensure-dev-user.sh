@@ -5,17 +5,20 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 rule=/etc/sudoers.d/90-sandbox-dev
 policy='dev ALL=(ALL) NOPASSWD:ALL'
 
-in_sudo_group() {
-    case " $(id -Gn dev) " in
-        *' sudo '*) return 0 ;;
+account_ready() {
+    case "$(LC_ALL=C id dev 2>/dev/null)" in
+        'uid=1002(dev) gid=1002(dev) groups='*'(sudo)'*) return 0 ;;
         *) return 1 ;;
     esac
 }
 ready() {
-    [ -d /home/dev ] && [ ! -L /home/dev ] && [ -f "$rule" ] && [ ! -L "$rule" ] &&
-        owner=$(stat -c '%u:%U:%G' /home/dev) && [ "${owner#*:}" = dev:dev ] &&
-        [ "${owner%%:*}" != 0 ] && in_sudo_group &&
-        [ "$(stat -c '%u:%g:%a' "$rule")" = 0:0:440 ] &&
+    [ -d /home/dev ] && [ ! -L /home/dev ] &&
+        [ -d /home/dev/workspace ] && [ ! -L /home/dev/workspace ] &&
+        [ ! -L /etc/sudoers.d ] && [ -f "$rule" ] && [ ! -L "$rule" ] || return 1
+    # One numeric stat for all three paths. No NSS lookups for file owners.
+    set -- $(stat -c '%u:%g:%a' /home/dev /home/dev/workspace "$rule")
+    [ "$#" = 3 ] && [ "${1%:*}" = 1002:1002 ] && [ "${2%:*}" = 1002:1002 ] &&
+        [ "$3" = 0:0:440 ] && account_ready &&
         { IFS= read -r line && [ "$line" = "$policy" ] && ! IFS= read -r line && [ -z "$line" ]; } <"$rule"
 }
 if ready; then exit 0; fi
@@ -25,19 +28,28 @@ if ready; then exit 0; fi
 exec 9</etc
 flock -x 9
 if ready; then exit 0; fi
-[ ! -L /home/dev ] && [ ! -L /etc/sudoers.d ] || exit 1
+[ ! -L /home/dev ] && [ ! -L /home/dev/workspace ] && [ ! -L /etc/sudoers.d ] || exit 1
+uid=$(id -u dev 2>/dev/null) || uid=
+[ "$uid" != 0 ] || exit 1
+if [ "$uid" != 1002 ] && getent passwd 1002 >/dev/null; then exit 1; fi
 getent group sudo >/dev/null || groupadd --system sudo
-if uid=$(id -u dev 2>/dev/null); then
-    [ "$uid" != 0 ] || exit 1
-    in_sudo_group || usermod -a -G sudo dev
+if group=$(getent group dev); then
+    gid=${group%:*}
+    gid=${gid##*:}
+    [ "$gid" != 0 ] || exit 1
+    [ "$gid" = 1002 ] || groupmod -g 1002 dev
+else
+    groupadd -g 1002 dev
+fi
+if [ -n "$uid" ]; then
+    account_ready || usermod -u 1002 -g dev -a -G sudo dev
 else
     # An impossible password hash permits key login without an empty password.
-    if getent group dev >/dev/null; then set -- -g dev; else set -- -U; fi
-    useradd -m "$@" -s /bin/bash -G sudo -p '*' dev
+    useradd -m -u 1002 -g dev -s /bin/bash -G sudo -p '*' dev
 fi
-getent group dev >/dev/null || groupadd dev
 if [ ! -d /home/dev ]; then mkdir -m 0750 /home/dev; fi
-chown -h dev:dev /home/dev
+if [ ! -d /home/dev/workspace ]; then mkdir -m 0755 /home/dev/workspace; fi
+chown -h dev:dev /home/dev /home/dev/workspace
 install -d -m 0755 /etc/sudoers.d
 tmp=$(mktemp /etc/sudoers.d/.sandbox-dev.XXXXXX)
 trap 'rm -f -- "$tmp"' 0
