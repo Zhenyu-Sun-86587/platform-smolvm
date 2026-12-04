@@ -2,6 +2,7 @@
 """Verify default HTTPS, raw standby wake, and Guest raw publication on KVM."""
 
 import argparse
+import base64
 from contextlib import ExitStack, closing
 import http.client
 import json
@@ -74,7 +75,14 @@ def exercise(platform, case, sandboxctl):
     if case == "guest-raw":
         cli = platform.place_probe(ref, sandboxctl)
         command = [str(cli), "--json", "guest", "publish-port", str(SERVICE_PORT), "--protocol", "tcp,udp"]
-        platform.guest(ref, command, expected=1)
+        guest_version = platform.guest(ref, [str(cli), "version"]).strip()
+        assert guest_version == subprocess.check_output([sandboxctl, "version"]).strip()
+        denied = platform.native(f"/instances/{ref['instance_id']}/guest/exec",
+                                 dict(expected=ref, request=dict(command=command, timeout_seconds=30)))["result"]
+        assert denied["exit_code"] != 0, denied
+        error = json.loads(base64.b64decode(denied["stderr"]))
+        assert error["status"] == 403 and error["error"]["code"] == "PERMISSION_DENIED", error
+        assert platform.app(path + "/ingress")["raw_ports"] == []
         platform.change("guest-grants", "guest-raw-self", {
             "source_machine_id": mid, "action": "machine.ingress.publish", "automatic": True, "scope": "self",
             "maximum_uses": 2, "expires_at": "2090-01-01T00:00:00Z",
@@ -131,8 +139,7 @@ def main():
                               sys.executable, "-B", __file__, *sys.argv[1:], "--isolated"])
     with tempfile.TemporaryDirectory(prefix="sdk-ingress-", dir=args.work_dir) as directory, ExitStack() as stack:
         root = Path(directory)
-        subprocess.run(["mount", "-t", "tmpfs", "-o", "size=8G,mode=0755,nosuid,nodev", "tmpfs", root], check=True)
-        stack.callback(subprocess.run, ["umount", "--lazy", root], check=True)
+        root.chmod(0o755)
         slice_name = f"smolvmsdkingress{os.getpid()}_{os.urandom(4).hex()}.slice"
         subprocess.run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
                         "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
