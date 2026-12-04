@@ -179,12 +179,15 @@ func (s *Server) configureManagedResources(ctx context.Context, j *lifecycle.Job
 		change := step.Change
 		progress := workerclient.ResourceProgress{Change: change, Stage: "unchanged", Observed: step.Unchanged}
 		if step.Unchanged == nil {
-			receipt, err := client.ResizeResources(ctx, j.Op.ID+"-"+change.Kind, plan.Execution, change)
+			workerID := j.Op.ID + "-" + change.Kind
+			receipt, err := client.ResizeResources(ctx, workerID, plan.Execution, change)
 			if err != nil {
 				return nil, settleResourceError(ctx, j, plan, err, nil)
 			}
 			if receipt.Phase == "NEW" && receipt.Decision == "NONE" {
-				return nil, nil
+				return nil, j.AwaitWorkerChange(ctx, rt.OperationChange{
+					OperationID: workerID, InstanceID: plan.Execution.InstanceID, Revision: receipt.Revision,
+				}, nil)
 			}
 			if receipt.Resize == nil {
 				return nil, fmt.Errorf("%w: the Worker omitted the resource outcome", rt.ErrUncertain)
@@ -261,8 +264,11 @@ func preflightResourceError(err error) error {
 }
 
 func managedSettingsError(ctx context.Context, j *lifecycle.Job, err error) error {
-	if err == nil || workerclient.RetryDelivery(err) {
+	if err == nil {
 		return nil
+	}
+	if workerclient.RetryDelivery(err) {
+		return j.AwaitWorkerChange(ctx, rt.OperationChange{}, err)
 	}
 	var failure *lifecycle.Failure
 	if errors.As(err, &failure) {
@@ -273,7 +279,7 @@ func managedSettingsError(ctx context.Context, j *lifecycle.Job, err error) erro
 
 func settleResourceError(ctx context.Context, j *lifecycle.Job, plan managedResourcePlan, err error, rejected *workerclient.ResourceProgress) error {
 	if rejected == nil && workerclient.RetryDelivery(err) {
-		return nil
+		return j.AwaitWorkerChange(ctx, rt.OperationChange{}, err)
 	}
 	failure := resourceFault(err)
 	if failure == nil {
