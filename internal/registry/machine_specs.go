@@ -407,7 +407,7 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 			networks = []string{}
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO machine_network_memberships(machine_id,policy_revision,networks_json,applied_revision)
-			VALUES(?,2,?,1)`, machine, mustSpecJSON(networks))
+			VALUES(?,2,?,1) ON CONFLICT(machine_id) DO UPDATE SET networks_json=excluded.networks_json`, machine, mustSpecJSON(networks))
 	}
 	return err
 }

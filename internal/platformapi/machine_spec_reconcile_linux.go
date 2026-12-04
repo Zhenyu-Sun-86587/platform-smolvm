@@ -127,13 +127,14 @@ func (s *Server) reconcileSpecNetworks(ctx context.Context, b registry.Binding) 
 	if worker == nil || b.RuntimeInstanceObjectID == "" || b.PowerState == registry.PowerHibernated {
 		return nil
 	}
+	desired := policy.RuntimePolicy()
 	receipt, err := worker.ApplyMachineNetworkMembership(ctx, workerclient.NetworkMembershipRequest{
-		Expected: lifecycle.WorkerExecution(b), Membership: *policy.RuntimePolicy(),
+		Expected: lifecycle.WorkerExecution(b), Membership: *desired,
 	})
 	if err != nil {
 		return err
 	}
-	if receipt.PolicyRevision != policy.PolicyRevision || receipt.Isolated != policy.Isolated || !slices.Equal(receipt.Networks, policy.Networks) {
+	if receipt.PolicyRevision != policy.PolicyRevision || receipt.Isolated != policy.Isolated || !slices.Equal(receipt.Networks, desired.Networks) {
 		return registry.ErrStaleObservation
 	}
 	return s.DB.RecordMachineNetworkPolicy(ctx, b, policy.PolicyRevision)

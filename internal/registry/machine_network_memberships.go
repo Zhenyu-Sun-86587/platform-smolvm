@@ -2,7 +2,9 @@ package registry
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -23,6 +25,7 @@ func CanonicalMachineNetworks(input []string) ([]string, error) {
 // MachineNetworkPolicy is a replacement set and its durable Worker receipt.
 // Revision one is the implicit default pool for pre-M11 machines.
 type MachineNetworkPolicy struct {
+	organizationID  string
 	MachineID       string   `json:"machine_id"`
 	Networks        []string `json:"networks"`
 	Isolated        bool     `json:"isolated"`
@@ -35,7 +38,20 @@ func (p MachineNetworkPolicy) RuntimePolicy() *rt.NetworkPolicy {
 	if p.PolicyRevision == 1 {
 		return nil
 	}
-	return &rt.NetworkPolicy{PolicyRevision: p.PolicyRevision, Networks: p.Networks, Isolated: p.Isolated}
+	networks := p.Networks
+	if p.organizationID != "" {
+		if len(networks) == 0 && !p.Isolated {
+			networks = []string{""}
+		}
+		encoded := make([]string, 0, len(networks))
+		for _, name := range networks {
+			digest := sha256.Sum256([]byte(p.organizationID + "\x00" + name))
+			encoded = append(encoded, "org-"+hex.EncodeToString(digest[:24]))
+		}
+		slices.Sort(encoded)
+		networks = encoded
+	}
+	return &rt.NetworkPolicy{PolicyRevision: p.PolicyRevision, Networks: networks, Isolated: p.Isolated}
 }
 
 func readMachineNetworkPolicy(ctx context.Context, q queryer, machine string) (MachineNetworkPolicy, error) {
@@ -44,10 +60,11 @@ func readMachineNetworkPolicy(ctx context.Context, q queryer, machine string) (M
 	var current bool
 	err := q.QueryRowContext(ctx, `SELECT COALESCE(n.networks_json,'[]'),COALESCE(n.policy_revision,1),
 		COALESCE(n.applied_revision,1),COALESCE(n.applied_binding_id=m.current_binding_id,0),
-		COALESCE(json_extract(spec.current_json,'$.isolated'),0)
+		COALESCE(json_extract(spec.current_json,'$.isolated'),0),coalesce(o.organization_id,'')
 		FROM machines m LEFT JOIN machine_network_memberships n ON n.machine_id=m.id
 		LEFT JOIN machine_specs spec ON spec.machine_id=m.id
-		WHERE m.id=? AND m.deleted_at IS NULL`, machine).Scan(&raw, &policy.PolicyRevision, &policy.AppliedRevision, &current, &policy.Isolated)
+  LEFT JOIN machine_ownership o ON o.machine_id=m.id
+		WHERE m.id=? AND m.deleted_at IS NULL`, machine).Scan(&raw, &policy.PolicyRevision, &policy.AppliedRevision, &current, &policy.Isolated, &policy.organizationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MachineNetworkPolicy{}, ErrNotFound
 	}
@@ -134,7 +151,8 @@ func recordInitialMachineNetworkPolicy(ctx context.Context, tx *sql.Tx, binding 
 	if err != nil {
 		return err
 	}
-	if policy.PolicyRevision != current.PolicyRevision || policy.Isolated != current.Isolated || !slices.Equal(policy.Networks, current.Networks) {
+	expected := current.RuntimePolicy()
+	if expected == nil || policy.PolicyRevision != expected.PolicyRevision || policy.Isolated != expected.Isolated || !slices.Equal(policy.Networks, expected.Networks) {
 		return ErrStaleObservation
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE machine_network_memberships SET applied_revision=policy_revision,applied_binding_id=?
@@ -158,7 +176,9 @@ const matchingMachineNetworkMembership = `
 		LEFT JOIN machine_network_memberships target_networks ON target_networks.machine_id=target.id
 		LEFT JOIN machine_specs source_spec ON source_spec.machine_id=m.id
 		LEFT JOIN machine_specs target_spec ON target_spec.machine_id=target.id
-		WHERE (source_networks.machine_id IS NULL OR (
+		LEFT JOIN machine_ownership source_owner ON source_owner.machine_id=m.id
+		LEFT JOIN machine_ownership target_owner ON target_owner.machine_id=target.id
+		WHERE coalesce(source_owner.organization_id,'')=coalesce(target_owner.organization_id,'') AND (source_networks.machine_id IS NULL OR (
 			source_networks.policy_revision=source_networks.applied_revision
 			AND source_networks.applied_binding_id=m.current_binding_id))
 		AND (target_networks.machine_id IS NULL OR (

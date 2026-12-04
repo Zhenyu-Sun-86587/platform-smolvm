@@ -153,5 +153,10 @@ func insertMachineOwnership(ctx context.Context, tx *sql.Tx, id string, r Accept
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO machine_ownership(machine_id,organization_id,owner_principal_id,visibility)
 		VALUES(?,?,?,?)`, id, r.OrganizationID, r.OwnerPrincipalID, r.Visibility)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO machine_network_memberships(machine_id,policy_revision,networks_json,applied_revision)
+		VALUES(?,2,'[]',1)`, id)
 	return err
 }

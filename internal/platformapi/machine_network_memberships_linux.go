@@ -38,7 +38,10 @@ func (s *Server) getMachineNetworkPolicy(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *Server) putMachineNetworkPolicy(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-	if err := p.Authorize(auth.ActionAdmin, ""); err != nil {
+	if err := p.AuthorizeOrganizationAdmin(); err != nil {
+		return err
+	}
+	if err := p.Authorize(auth.ActionRead, r.PathValue("machine")); err != nil {
 		return err
 	}
 	expected, err := revision(r)
@@ -79,6 +82,9 @@ func (s *Server) putMachineNetworkPolicy(w http.ResponseWriter, r *http.Request,
 		}}
 	}
 	raw, err := s.applyMutation(r, p, networks, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+		if _, err := auth.OrganizationAdminTx(ctx, tx, p); err != nil {
+			return registry.MutationResult{}, err
+		}
 		result, err := s.DB.ReplaceMachineNetworkPolicyTx(ctx, tx, id, binding.ID, expected, networks)
 		if err == nil {
 			err = s.DB.SyncMachineSpecNetworksTx(ctx, tx, id, result.Networks)
