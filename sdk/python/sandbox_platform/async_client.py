@@ -357,8 +357,8 @@ class AsyncClient(Observations[Awaitable[Operation], Awaitable[Machine]]):
     async def close_desktop_session(self, session_id, *, intent=None):
         return await self.mutate(_item("desktop-sessions", session_id), method="DELETE", intent=intent)
 
-    async def desktop_socket(self, session_id, **options):
-        return await self.tunnel(_item("desktop-sessions", session_id) + "/tunnel", **options)
+    async def desktop_socket(self, session_id, *, protocol="sandbox.rfb.v1", **options):
+        return await self.tunnel(_item("desktop-sessions", session_id) + "/tunnel", protocol=protocol, **options)
 
     async def get_task(self, task_id, **scope) -> Task:
         response = await self._request("GET", _item("tasks", task_id), **self._task_scope(**scope))

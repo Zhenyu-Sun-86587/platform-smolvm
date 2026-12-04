@@ -8,6 +8,23 @@ const fence = { binding_generation: 2, execution_epoch: 4, display_generation: 9
 const image = { ...fence, format: "png", data: "YQ==", width: 100, height: 50,
   transform: { x: 40, y: 80, width: 200, height: 100, source_width: 400, source_height: 200 } }
 
+test("Desktop socket exchanges its session ticket for an RFB connection", async t => {
+  const client = new Client("https://platform.invalid", "token", { fetch: async (url, init) => {
+    assert.equal(url.pathname, "/v1/desktop-sessions/viewer/tunnel-tickets")
+    assert.equal(init.method, "POST")
+    assert.equal(init.headers.get("Authorization"), "Bearer token")
+    return Response.json({ ticket: "original" })
+  } })
+  const socket = Object.assign(new EventTarget(), { close() {} })
+  t.mock.method(globalThis, "WebSocket", function connect(url, protocols) {
+    assert.equal(url.href, "wss://platform.invalid/v1/desktop-sessions/viewer/tunnel")
+    assert.deepEqual(protocols, ["sandbox.rfb.v1", "ticket.original"])
+    return socket
+  })
+  t.after(() => client.close())
+  assert.equal(await client.desktopSocket("viewer"), socket)
+})
+
 test("Computer stops at failed or uncertain input and queries the original action ID", async t => {
   const calls = []
   const client = new Client("https://platform.invalid", "token", { fetch: async (url, init) => {
