@@ -207,6 +207,36 @@ class Fixture:
         if failed:
             raise RuntimeError("fixture cleanup failed for " + "; ".join(failed))
 
+    def wait_stop_capability(self, name, mid, view, *, timeout=90):
+        generation = view["binding_generation"]
+        expected_epoch = None
+        deadline = monotonic() + timeout
+        while True:
+            require(view["machine_id"] == mid and view["name"] == name,
+                    f"refusing to delete changed identity for {mid}")
+            require(view["binding_generation"] == generation, f"{mid} changed binding while waiting to stop")
+            if view["boot_mode"] != "system" or view["power_state"] != "running":
+                return view
+            binding = view.get("binding") or {}
+            require(binding.get("status") == "current" and binding.get("binding_generation") == generation,
+                    f"{mid} has no current binding for stop")
+            epoch = binding.get("execution_epoch")
+            if expected_epoch is None and epoch:
+                expected_epoch = epoch
+            require(expected_epoch is None or epoch == expected_epoch,
+                    f"{mid} changed execution while waiting to stop")
+            capability = view["capabilities"].get("lifecycle.stop", {})
+            if capability.get("supported"):
+                require(epoch, f"{mid} reported lifecycle.stop without a current execution epoch")
+                return view
+            reason = capability.get("reason_code", "missing capability")
+            remaining = deadline - monotonic()
+            if reason not in ("STOP_BARRIER_UNAVAILABLE", "CAPABILITY_NOT_VERIFIED") or remaining <= 0:
+                raise RuntimeError(f"{mid} lifecycle.stop unavailable for binding {generation}, execution {epoch}: {reason}")
+            # A fresh machine read can refresh the Worker observation for this execution.
+            sleep(min(1, remaining))
+            view = self.api.get(f"machines/{mid}")
+
     def cleanup_machine(self, name, recorded):
         observed_cleanup = None
         uncertain = False
@@ -217,10 +247,9 @@ class Fixture:
                     return
                 require(not recorded or recorded == mid, f"refusing to delete changed identity {mid}")
                 recorded = mid
-                active = self.api.get(f"machines/{mid}").get("operation_id")
-                for operation in dict.fromkeys((observed_cleanup, active)):
-                    if not operation:
-                        continue
+                view = self.api.get(f"machines/{mid}")
+                operations = (observed_cleanup, view.get("operation_id"))
+                for operation in dict.fromkeys(filter(None, operations)):
                     receipt = self.api.get(f"operations/{operation}/wait?until=terminal")
                     if operation == observed_cleanup or uncertain and receipt.get("kind") in ("delete", "stop"):
                         require(receipt.get("state") == "succeeded" and receipt.get("effect") in ("none", "applied"),
@@ -231,7 +260,11 @@ class Fixture:
                     require(current == mid, f"refusing to delete changed identity {current}")
                     require(receipt.get("kind") != "delete" or receipt.get("state") != "succeeded",
                             f"delete operation {operation} completed but the machine is still listed")
-                self.cli("--json", "--strict-result", "delete", mid, "--force")
+                if any(operations):
+                    view = self.api.get(f"machines/{mid}")
+                view = self.wait_stop_capability(name, mid, view)
+                self.cli("--json", "--strict-result", "delete", mid, "--force",
+                         "--revision", str(view["revision"]), "--generation", str(view["binding_generation"]))
                 require(self.find(name) is None, "machine is still listed after delete")
                 return
             except CommandFailure as error:
