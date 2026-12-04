@@ -3,7 +3,7 @@
 import json
 import secrets
 
-from boxd_plan_cli_live import error_code, require
+from boxd_plan_cli_live import CommandFailure, error_code, require
 from managed_system_vsock import wait_for
 
 
@@ -30,6 +30,40 @@ def exercise_fork_states(fixture, platform):
                     fixture.cli("--json", "machines", "start", recorded)
             fixture.cleanup()
             fixture.machines.clear()
+
+
+def report_fork_failure(fixture, platform, power, error):
+    evidence = {"source_power": power}
+    try:
+        receipt = json.loads(error.stdout) if error.stdout else {}
+        operation = receipt.get("operation_id") or error.operation
+        if operation:
+            evidence["operation"] = operation
+            for key in ("state", "stage", "effect", "error", "source_disposition"):
+                evidence[key] = receipt.get(key)
+            current = fixture.api.get("operations/" + operation)
+            for key in ("state", "stage", "effect", "error", "source_disposition"):
+                if key in current:
+                    evidence[key] = current[key]
+            suffix = {"hibernated": "-saved", "stopped": "-cold"}.get(power, "")
+            try:
+                worker = platform.native("/operations/" + operation + suffix)
+                evidence["worker"] = {key: worker.get(key) for key in ("operation_id", "kind", "phase", "decision")}
+                point = worker.get("statepoint")
+                if point:
+                    evidence["worker"]["statepoint"] = {key: point.get(key) for key in (
+                        "capture_id", "stage", "activation_decision", "error_code", "error")}
+            except RuntimeError as worker_error:
+                detail = worker_error.args[0]
+                if isinstance(detail, tuple) and len(detail) == 3:
+                    status, payload = detail[1:]
+                    worker_fault = json.loads(payload).get("error", {})
+                    evidence["worker"] = {"status": status, "code": worker_fault.get("code")}
+                else:
+                    raise
+    except (OSError, RuntimeError, ValueError, AttributeError) as observation_error:
+        evidence["observation_error"] = str(observation_error)
+    print("Fork failure " + json.dumps(evidence).replace(fixture.token, "<redacted>"), flush=True)
 
 
 def fork_from(fixture, platform, power, authorized):
@@ -97,7 +131,11 @@ def fork_from(fixture, platform, power, authorized):
 
     name = fixture.machine_name("child-" + power)
     args = ("--isolated",) if explicit_isolation else ()
-    result = fixture.cli("--json", "fork", source, name, *args)
+    try:
+        result = fixture.cli("--json", "fork", source, name, *args)
+    except CommandFailure as error:
+        report_fork_failure(fixture, platform, power, error)
+        raise
     receipt = json.loads(result.stdout)
     require(receipt["state"] == "succeeded", "fork did not succeed")
     child = receipt["result"]["child_machine_id"]

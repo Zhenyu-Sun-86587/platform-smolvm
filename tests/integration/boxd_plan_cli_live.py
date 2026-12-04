@@ -49,8 +49,9 @@ def cli_error(stderr):
 
 
 class CommandFailure(RuntimeError):
-    def __init__(self, message, stderr):
+    def __init__(self, message, stderr, stdout=b""):
         super().__init__(message)
+        self.stdout = stdout
         envelope = cli_error(stderr)
         detail = envelope.get("error", {})
         code = detail.get("code")
@@ -139,7 +140,7 @@ class Fixture:
                     error = error.replace(secret, "<redacted>")
             detail = " ".join(str(part) for part in arguments[:4])
             raise CommandFailure(f"sandboxctl {detail} returned {result.returncode}, expected {expected}: {error[-1200:]}",
-                                 result.stderr)
+                                 result.stderr, result.stdout)
         return result
 
     def machine_name(self, suffix):
