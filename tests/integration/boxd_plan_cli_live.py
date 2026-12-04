@@ -739,7 +739,7 @@ def stopped_machine_resize(fixture):
         return int(fixture.exec(machine, "/bin/cat", "/proc/meminfo").stdout.splitlines()[0].split()[1])
 
     old_memory = guest_memory_kib()
-    fixture.cli("--json", "stop", machine)
+    fixture.cli("--json", "machines", "stop", machine)
     stopped = fixture.api.get(path)
     require(stopped["power_state"] == "stopped", "cold resize requires a stopped Guest")
     response = fixture.cli("--json", "machines", "resize", machine, "--cpus", "2", "--memory-mib", "1536")
@@ -751,7 +751,7 @@ def stopped_machine_resize(fixture):
             after["binding"]["execution_epoch"] == stopped["binding"]["execution_epoch"], "resize changed the stopped execution")
     requested = fixture.api.get(f"{path}/resources")["requested"]
     require(requested["cpu_count"] == 2 and requested["memory_mib"] == 1536, "saved configuration differs")
-    fixture.cli("--json", "start", machine)
+    fixture.cli("--json", "machines", "start", machine)
     fixture.ready(machine)
     started = fixture.api.get(path)
     require(started["binding_generation"] == before["binding_generation"] and
