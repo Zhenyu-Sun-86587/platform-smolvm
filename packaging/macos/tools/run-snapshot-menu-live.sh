@@ -26,6 +26,6 @@ for file in "$source_dir"/*.swift; do
 done
 xcrun --sdk macosx swiftc -swift-version 5 -strict-concurrency=complete -warnings-as-errors \
     -target "$(uname -m)-apple-macosx26.0" "${sources[@]}" "$source_dir/tools/TestSnapshotMenuLive.swift" \
-    -framework SwiftUI -framework AppKit -framework ServiceManagement -o "$app/Contents/MacOS/SandboxMenu"
+    -framework SwiftUI -framework AppKit -framework ServiceManagement -framework Vision -o "$app/Contents/MacOS/SandboxMenu"
 "$app/Contents/MacOS/SandboxMenu" --profile fixture --config-dir "$temporary/config"
 test -s "$SDK_MENU_RECEIPT"
