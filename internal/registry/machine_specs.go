@@ -460,17 +460,28 @@ func (c MachineSpecCapture) Validate() error {
 
 func (s *Store) WithMachineSpecCapture(ctx context.Context, machine string, launch json.RawMessage) (json.RawMessage, error) {
 	captured, err := s.captureMachineSpec(ctx, machine, true)
-	if err != nil || captured == nil {
-		return launch, err
+	if err != nil {
+		return nil, err
+	}
+	policy, err := s.DefaultHTTPSPolicy(ctx, machine)
+	if err != nil {
+		return nil, err
 	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(launch, &raw); err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(captured)
+	if captured != nil {
+		data, err := json.Marshal(captured)
+		if err != nil {
+			return nil, err
+		}
+		raw["product_spec_capture"] = data
+	}
+	data, err := json.Marshal(policy)
 	if err != nil {
 		return nil, err
 	}
-	raw["product_spec_capture"] = data
+	raw["default_https_policy"] = data
 	return json.Marshal(raw)
 }

@@ -70,6 +70,7 @@ type machineCaptureSpec struct {
 	Network           *rt.LaunchNetwork            `json:"network,omitempty"`
 	Resources         *capturedResources           `json:"resources,omitempty"`
 	Product           *registry.MachineSpecCapture `json:"product_spec_capture,omitempty"`
+	DefaultHTTPS      *registry.DefaultHTTPSPolicy `json:"default_https_policy,omitempty"`
 }
 
 type capturedResources struct {
@@ -97,6 +98,9 @@ func CaptureSpec(raw json.RawMessage, templateID string, revision int64, capture
 		if err := spec.Product.Validate(); err != nil {
 			return nil, err
 		}
+	}
+	if spec.DefaultHTTPS != nil && !spec.DefaultHTTPS.Valid() {
+		return nil, registry.ErrInvalid
 	}
 	spec.TemplateID = templateID
 	encoded, err := json.Marshal(spec)

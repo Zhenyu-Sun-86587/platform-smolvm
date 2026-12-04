@@ -129,9 +129,13 @@ func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 		}
 		if _, err := db.Transition(ctx, op.ID, registry.TransitionRequest{State: registry.Succeeded, Stage: "completed", Effect: registry.EffectApplied,
 			Apply: func(ctx context.Context, tx *sql.Tx) error {
+				manifest := snapshots.Manifest{TemplateID: "fixture"}
+				if id == "snap_v1" {
+					manifest.DefaultHTTPS = &registry.DefaultHTTPSPolicy{Public: true, BotProtection: "sleep_only"}
+				}
 				if _, err := tx.ExecContext(ctx, `INSERT INTO snapshots
 					(id,source_machine_id,purpose,task_content,state,relative_path,provenance,manifest_json,created_at)
-					VALUES(?,?,'clone','clean','ready',?,'local_record','{"template_id":"fixture"}',1)`, id, op.MachineID, id); err != nil {
+					VALUES(?,?,'clone','clean','ready',?,'local_record',?,1)`, id, op.MachineID, id, string(lifecycle.JSON(manifest))); err != nil {
 					return err
 				}
 				return snapshots.CompleteVersion(ctx, tx, op.ID, id, op.MachineID)
@@ -203,4 +207,10 @@ func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 	var historical registry.Operation
 	request("POST", "/v1/restores", `{"snapshot_name":"base","snapshot_version":"snap_v1","name":"from-history"}`, "fixed", 0, http.StatusAccepted, &historical)
 	assertFixed(historical, "snap_v1")
+	for _, op := range []registry.Operation{resolved, historical} {
+		policy, err := db.DefaultHTTPSPolicy(ctx, op.MachineID)
+		if err != nil || policy != (registry.DefaultHTTPSPolicy{Public: true, BotProtection: "sleep_only"}) {
+			t.Fatalf("restore %s lost the fixed snapshot's HTTPS policy: %+v %v", op.ID, policy, err)
+		}
+	}
 }

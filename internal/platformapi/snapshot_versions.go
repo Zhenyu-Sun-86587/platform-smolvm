@@ -93,10 +93,11 @@ func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v 
 			if err := manifest.Product.Validate(); err != nil {
 				return resolved, machineSpecError(err)
 			}
-			resolved.MachineSpec = lifecycle.JSON(struct {
-				Product *registry.MachineSpecCapture `json:"product_spec_capture"`
-			}{manifest.Product})
 		}
+		resolved.MachineSpec = lifecycle.JSON(struct {
+			Product      *registry.MachineSpecCapture `json:"product_spec_capture,omitempty"`
+			DefaultHTTPS *registry.DefaultHTTPSPolicy `json:"default_https_policy,omitempty"`
+		}{Product: manifest.Product, DefaultHTTPS: manifest.DefaultHTTPS})
 	} else {
 		if !validChildName(v.Name) || v.Disposition != "" || v.OldStatePolicy != "" ||
 			v.VolumeRestorePolicy != "" && v.VolumeRestorePolicy != rt.RestoreExact && v.VolumeRestorePolicy != rt.RestoreCloneConflicts ||

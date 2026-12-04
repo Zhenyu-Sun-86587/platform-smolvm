@@ -95,7 +95,9 @@ sandboxctl services create name:myapp web --protocol http --guest-port 3000
 sandboxctl --json machines get name:myapp | jq -r .web_url
 ```
 
-在浏览器打开该地址会经过控制台登录，再以限时预览凭据打开服务。脚本可在同一地址使用获准的 Bearer 凭据。已启用的 HTTP(S) 服务中，名称为 `web` 的服务优先，只有一个候选时可直接选用。多个候选缺少 `web` 时返回歧义错误，各服务自己的地址仍可单独使用。机器和服务详情中的地址只表示入口已分配，实际可访问状态来自授权连接的观察。
+新建机器的默认 HTTPS 地址可直接给访客，管理 API 和 SSH 继续各自鉴权。升级前已有机器保持原私有预览权限，浏览器可经控制台登录取得限时预览凭据，脚本可使用获准的 Bearer 凭据。管理员可在机器的 ingress settings 接口用 `https_public` 切换公开权限，用 `bot_protection` 选择 `on`、`sleep_only` 或 `off`。Fork 和快照恢复会保留默认 HTTPS 的公开权限及防爬设置。
+
+已启用的 HTTP(S) 服务中，名称为 `web` 的服务优先，只有一个候选时可直接选用。多个候选缺少 `web` 时返回歧义错误，各服务自己的地址仍可单独使用。机器和服务详情中的地址表示入口已分配，实际可访问状态来自连接观察。
 
 ### 复现验收
 

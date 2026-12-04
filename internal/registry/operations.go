@@ -519,12 +519,8 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 		if err = SeedLifecycle(ctx, tx, op.MachineID, op.SourceMachineID, r.Request, op.ID); err != nil {
 			return Operation{}, false, err
 		}
-		if r.Kind == "create" {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO machine_ingress
-				(machine_id,revision,https_mode,https_port,https_protocol,ssh_enabled,ssh_revision,bot_protection,https_public)
-				VALUES (?,1,'auto',0,'',1,1,'off',1)`, op.MachineID); err != nil {
-				return Operation{}, false, err
-			}
+		if err = seedDefaultHTTPS(ctx, tx, op.MachineID, op.SourceMachineID, r.Kind, r.MachineSpec); err != nil {
+			return Operation{}, false, err
 		}
 		if err = SeedMachineSpec(ctx, tx, op.MachineID, op.SourceMachineID, r.Name, op.Kind, r.Request, r.MachineSpec, now, r.PrincipalID, r.CredentialID); err != nil {
 			return Operation{}, false, err
@@ -606,6 +602,9 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 			return Operation{}, false, err
 		}
 		for i, child := range op.Children {
+			if err := seedDefaultHTTPS(ctx, tx, child.MachineID, prior.ID, op.Kind, nil); err != nil {
+				return Operation{}, false, err
+			}
 			if err := SeedMachineSpec(ctx, tx, child.MachineID, prior.ID, r.ForkChildren[i], op.Kind, op.Request, nil, now, r.PrincipalID, r.CredentialID); err != nil {
 				return Operation{}, false, err
 			}
