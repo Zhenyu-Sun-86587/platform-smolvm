@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/url"
+	"strings"
 	"time"
 
 	"sandbox-platform/internal/lifecycle"
@@ -28,6 +30,7 @@ type machineView struct {
 	Labels              map[string]string           `json:"labels,omitempty"`
 	DeleteAt            *time.Time                  `json:"delete_at,omitempty"`
 	WebURL              string                      `json:"web_url,omitempty"`
+	DesktopURL          string                      `json:"desktop_url,omitempty"`
 	OwnerStatus         string                      `json:"owner_status,omitempty"`
 	LastConfirmedPower  registry.PowerState         `json:"last_confirmed_power_state,omitempty"`
 	PowerState          registry.PowerState         `json:"power_state"`
@@ -90,6 +93,9 @@ func (s *Server) viewMachine(ctx context.Context, m registry.Machine, refreshPol
 	}
 	v.BootMode = boot.BootMode
 	v.DesktopProfile = boot.DesktopProfile
+	if templates.HasDesktop(boot.DesktopProfile) && m.DeletedAt == nil && s.Config.API.PublicOrigin != "" {
+		v.DesktopURL = strings.TrimRight(s.Config.API.PublicOrigin, "/") + "/#/desktop/" + url.PathEscape(m.ID)
+	}
 	if len(t.Capabilities) > 0 {
 		var raw map[string]json.RawMessage
 		if err = json.Unmarshal(t.Capabilities, &raw); err != nil {

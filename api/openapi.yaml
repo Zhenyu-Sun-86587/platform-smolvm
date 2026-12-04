@@ -8220,6 +8220,7 @@ components:
         labels: {$ref: '#/components/schemas/UserLabels'}
         delete_at: {type: string, format: date-time}
         web_url: {type: string, format: uri, description: Canonical HTTPS endpoint when the installation has an apps domain. Availability depends on the enabled HTTP service.}
+        desktop_url: {type: string, format: uri, description: Authenticated console link for a machine with a desktop profile.}
         worker_id: {type: string}
         lifecycle_policy: {$ref: '#/components/schemas/LifecycleStatus'}
         machine_id: {type: string, minLength: 1}

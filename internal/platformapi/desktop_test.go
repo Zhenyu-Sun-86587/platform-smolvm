@@ -88,6 +88,15 @@ func TestDesktopSessionFencesCredentialsAndExpiresLease(t *testing.T) {
 		}
 		return w.Body.Bytes()
 	}
+	for _, bearer := range []string{identity, other} {
+		var view machineView
+		raw := do(http.MethodGet, "/v1/machines/vm", "", bearer, http.StatusOK)
+		if err := json.Unmarshal(raw, &view); err != nil || view.ID != "vm" || view.DesktopURL != conf.API.PublicOrigin+"/#/desktop/vm" {
+			t.Fatalf("machine desktop link: %s (%v)", raw, err)
+		}
+	}
+	do(http.MethodGet, "/v1/machines/vm", "", "", http.StatusUnauthorized)
+	do(http.MethodPost, "/v1/machines/vm/desktop-sessions", "", "", http.StatusUnauthorized)
 	var services struct{ Items []service }
 	if err := json.Unmarshal(do(http.MethodGet, "/v1/machines/vm/services", "", identity, 200), &services); err != nil || len(services.Items) != 1 {
 		t.Fatalf("desktop services: %+v %v", services, err)

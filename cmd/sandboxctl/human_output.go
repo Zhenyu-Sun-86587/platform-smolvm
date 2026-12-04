@@ -66,6 +66,7 @@ type machineDetails struct {
 	RootDiskBytes uint64 `json:"root_disk_bytes"`
 	TemplateID    string `json:"template_id"`
 	RuntimeName   string `json:"runtime_name"`
+	DesktopURL    string `json:"desktop_url"`
 	Binding       struct {
 		RuntimeInstance string `json:"runtime_instance_id"`
 	} `json:"binding"`
@@ -114,6 +115,9 @@ func (c *client) showMachineDetails(cmd *cobra.Command, ref string) error {
 	w := columns(cmd.OutOrStdout())
 	fmt.Fprintf(w, "Name:\t%s\nID:\t%s\nState:\t%s\nSize:\t%s\nRoot Disk:\t%s\nMemory Mode:\t%s\nTemplate:\t%s\nRuntime:\t%s\n",
 		display(m.Name), display(m.ID), display(m.Power), m.size(), disk, m.memoryMode(), display(m.TemplateID), display(cmp.Or(m.Binding.RuntimeInstance, m.RuntimeName)))
+	if m.DesktopURL != "" {
+		fmt.Fprintf(w, "Desktop:\t%s\n", display(m.DesktopURL))
+	}
 	return w.Flush()
 }
 

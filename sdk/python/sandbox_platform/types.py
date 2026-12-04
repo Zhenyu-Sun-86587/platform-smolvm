@@ -122,6 +122,7 @@ class Machine(TypedDict, total=False):
     ready: bool
     readiness_revision: int
     web_url: str
+    desktop_url: str
     machine_id: str
     name: str
     template_id: str

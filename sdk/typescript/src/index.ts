@@ -413,6 +413,7 @@ export interface CreateMachine {
 }
 export interface Machine extends Omit<CreateMachine, "lifecycle_policy" | "network"> {
   web_url?: string
+  desktop_url?: string
   delete_at?: string
   labels?: Record<string, string>
   lifecycle_policy?: LifecycleStatus
