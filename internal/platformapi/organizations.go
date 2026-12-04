@@ -280,6 +280,12 @@ func memberCanSeeOrgMachine(ctx context.Context, tx *sql.Tx, p auth.Principal, m
 	if err != nil {
 		return err
 	}
+	if p.OrganizationKey {
+		if owner.VisibleTo(p.OrganizationID, "") {
+			return nil
+		}
+		return registry.ErrNotFound
+	}
 	if !owner.VisibleTo(p.OrganizationID, p.ID) {
 		return registry.ErrNotFound
 	}

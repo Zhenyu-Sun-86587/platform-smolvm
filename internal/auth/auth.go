@@ -76,6 +76,7 @@ type Principal struct {
 	CredentialID      string             `json:"-"`
 	OrganizationID    string             `json:"organization_id,omitempty"`
 	OrganizationRole  string             `json:"organization_role,omitempty"`
+	OrganizationKey   bool               `json:"organization_key,omitempty"`
 	InstallationOwner bool               `json:"-"`
 	MachineAccess     func(string) error `json:"-"`
 	Scope             Scope              `json:"scope"`
@@ -84,12 +85,12 @@ type Principal struct {
 func (p Principal) Equal(other Principal) bool {
 	return p.ID == other.ID && p.Username == other.Username && p.DeviceID == other.DeviceID &&
 		p.CredentialID == other.CredentialID && p.OrganizationID == other.OrganizationID &&
-		p.OrganizationRole == other.OrganizationRole && p.InstallationOwner == other.InstallationOwner &&
+		p.OrganizationRole == other.OrganizationRole && p.OrganizationKey == other.OrganizationKey && p.InstallationOwner == other.InstallationOwner &&
 		p.Scope.Equal(other.Scope)
 }
 
 func (p Principal) allowsScope(action, machineID string) bool {
-	if p.ID == "" || !p.Scope.IncludesMachine(machineID) {
+	if p.ID == "" || !p.Scope.IncludesMachine(machineID) || (p.OrganizationKey && (action == ActionTokens || action == ActionAdmin)) {
 		return false
 	}
 	switch p.Scope.Access {
@@ -296,12 +297,13 @@ func (s *Service) authenticate(ctx context.Context, secret, kind string) (Princi
 	var p Principal
 	var scope string
 	err := s.store.ReadDB().QueryRowContext(ctx, `SELECT p.id, p.username, c.id, c.scope_json, COALESCE(d.id, ''),
-		EXISTS(SELECT 1 FROM installation_owner WHERE principal_id=p.id)
+		EXISTS(SELECT 1 FROM installation_owner WHERE principal_id=p.id),COALESCE(k.organization_id,'')
 		FROM credentials c JOIN principals p ON p.id = c.principal_id
+		LEFT JOIN organization_keys k ON k.credential_id=c.id
 		LEFT JOIN devices d ON d.credential_id = c.id AND d.principal_id = p.id
 		WHERE c.kind = ? AND c.digest = ? AND p.disabled = 0 AND c.revoked_at IS NULL
 		AND (c.expires_at IS NULL OR c.expires_at > ?) AND `+MachineTokenIssuerActive, kind, credentialDigest(secret), time.Now().UnixMilli()).
-		Scan(&p.ID, &p.Username, &p.CredentialID, &scope, &p.DeviceID, &p.InstallationOwner)
+		Scan(&p.ID, &p.Username, &p.CredentialID, &scope, &p.DeviceID, &p.InstallationOwner, &p.OrganizationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, ErrUnauthenticated
 	}
@@ -311,6 +313,7 @@ func (s *Service) authenticate(ctx context.Context, secret, kind string) (Princi
 	if err := json.Unmarshal([]byte(scope), &p.Scope); err != nil {
 		return Principal{}, err
 	}
+	p.OrganizationKey = p.OrganizationID != ""
 	if !validScope(p.Scope) {
 		return Principal{}, ErrUnauthenticated
 	}

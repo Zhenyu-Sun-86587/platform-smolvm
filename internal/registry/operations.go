@@ -204,6 +204,32 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 			return Operation{}, false, ErrNotFound
 		}
 	}
+	if r.CheckOrganizationMachine != nil {
+		if r.MachineID != "" {
+			if err := r.CheckOrganizationMachine(ctx, tx, r.MachineID); err != nil {
+				return Operation{}, false, err
+			}
+		}
+		for _, lock := range r.Locks {
+			if err := r.CheckOrganizationMachine(ctx, tx, lock.MachineID); err != nil {
+				return Operation{}, false, err
+			}
+		}
+	}
+	if r.OrganizationID != "" && r.AdmitGuest == nil && r.CheckOrganizationMachine != nil && !r.OrganizationKey {
+		role, err := OrganizationRoleTx(ctx, tx, r.OrganizationID, r.PrincipalID)
+		if err != nil {
+			return Operation{}, false, err
+		}
+		if r.OwnerPrincipalID != "" && r.OwnerPrincipalID != r.PrincipalID {
+			if r.Kind != "create" || (role != OrganizationOwner && role != OrganizationAdmin) {
+				return Operation{}, false, ErrNotFound
+			}
+			if _, err := OrganizationRoleTx(ctx, tx, r.OrganizationID, r.OwnerPrincipalID); err != nil {
+				return Operation{}, false, err
+			}
+		}
+	}
 	type placementIntent struct {
 		Mode, WorkerID, RuntimeInstanceID string
 	}
@@ -213,6 +239,7 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 	}
 	target := struct {
 		Kind, MachineID, Name, TemplateID, DesiredPower string
+		OrganizationID, OwnerPrincipalID, Visibility    string
 		IdlePolicy                                      json.RawMessage
 		KeepRunning, Heavy, Allocate                    bool
 		Locks                                           []Lock
@@ -220,7 +247,7 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 		ForkChildren                                    []string         `json:",omitempty"`
 		WorkerID                                        string           `json:",omitempty"`
 		Placement                                       *placementIntent `json:",omitempty"`
-	}{r.Kind, r.MachineID, r.Name, r.TemplateID, r.DesiredPower, idleCanonical,
+	}{r.Kind, r.MachineID, r.Name, r.TemplateID, r.DesiredPower, r.OrganizationID, r.OwnerPrincipalID, r.Visibility, idleCanonical,
 		r.KeepRunning, r.Heavy, r.AllocateBinding, r.Locks, r.RuntimeInstanceID, r.ForkChildren, r.WorkerID, intent}
 	fingerprint, err := mutationFingerprint(ctx, tx, envelope, target)
 	if err != nil {
@@ -236,6 +263,11 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 			}
 		}
 		return replay, true, nil
+	}
+	if creates || rt.IsNativeFork(r.Kind) {
+		if err := prepareMachineOwnership(ctx, tx, &r); err != nil {
+			return Operation{}, false, err
+		}
 	}
 	if r.ResolveSnapshotRestore != nil {
 		if r.Kind != "restore" || r.MachineID != "" {
@@ -564,6 +596,9 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 			}
 			return Operation{}, false, err
 		}
+		if err = insertMachineOwnership(ctx, tx, op.MachineID, r); err != nil {
+			return Operation{}, false, err
+		}
 		if err = SeedLifecycle(ctx, tx, op.MachineID, op.SourceMachineID, r.Request, op.ID); err != nil {
 			return Operation{}, false, err
 		}
@@ -656,6 +691,9 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 			return Operation{}, false, err
 		}
 		for i, child := range op.Children {
+			if err := insertMachineOwnership(ctx, tx, child.MachineID, r); err != nil {
+				return Operation{}, false, err
+			}
 			if err := seedDefaultHTTPS(ctx, tx, child.MachineID, prior.ID, op.Kind, nil); err != nil {
 				return Operation{}, false, err
 			}

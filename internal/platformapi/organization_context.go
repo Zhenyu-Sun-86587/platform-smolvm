@@ -21,16 +21,27 @@ func (s *Server) currentOrganization(r *http.Request, p auth.Principal) (auth.Pr
 		id = requested[0]
 	}
 	ctx := r.Context()
-	org, err := s.DB.CurrentOrganization(ctx, p.ID, p.CredentialID, id)
-	if errors.Is(err, registry.ErrNotFound) && id != "" {
-		return p, auth.ErrForbidden
+	if p.OrganizationKey {
+		if id != "" && id != p.OrganizationID {
+			return p, auth.ErrForbidden
+		}
+	} else {
+		org, err := s.DB.CurrentOrganization(ctx, p.ID, p.CredentialID, id)
+		if errors.Is(err, registry.ErrNotFound) && id != "" {
+			return p, auth.ErrForbidden
+		}
+		if err != nil && !errors.Is(err, registry.ErrNotFound) {
+			return p, err
+		}
+		p.OrganizationID, p.OrganizationRole = org.ID, org.Role
 	}
-	if err != nil && !errors.Is(err, registry.ErrNotFound) {
-		return p, err
+	viewer := p.ID
+	if p.OrganizationKey {
+		viewer = ""
 	}
-	p.OrganizationID, p.OrganizationRole = org.ID, org.Role
+	organizationID := p.OrganizationID
 	p.MachineAccess = func(machineID string) error {
-		visible, err := s.DB.MachineVisible(ctx, machineID, org.ID, p.ID)
+		visible, err := s.DB.MachineVisible(ctx, machineID, organizationID, viewer)
 		if err != nil {
 			return err
 		}
