@@ -31,8 +31,21 @@ static int observe(void)
 static void connect_timed_out(int signal)
 {
     (void)signal;
-    (void)write(STDOUT_FILENO, "blocked\n", 8);
-    _exit(0);
+    _exit(write(STDOUT_FILENO, "blocked\n", 8) != 8);
+}
+
+static int display_resolver(void)
+{
+    FILE *resolver = fopen("/etc/resolv.conf", "r");
+    if (resolver == NULL) {
+        perror("/etc/resolv.conf");
+        return 1;
+    }
+    char line[256];
+    while (fgets(line, sizeof(line), resolver) != NULL)
+        fputs(line, stdout);
+    int failed = ferror(resolver);
+    return fclose(resolver) != 0 || failed;
 }
 
 static int connect_probe(const char *target, const char *port)
@@ -45,7 +58,8 @@ static int connect_probe(const char *target, const char *port)
     struct addrinfo hint = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM };
     struct addrinfo *addresses = NULL;
     int received = 0;
-    if (getaddrinfo(target, port, &hint, &addresses) == 0) {
+    int lookup = getaddrinfo(target, port, &hint, &addresses);
+    if (lookup == 0) {
         for (struct addrinfo *address = addresses; address != NULL; address = address->ai_next) {
             int fd = socket(address->ai_family, address->ai_socktype, address->ai_protocol);
             if (fd < 0)
@@ -59,7 +73,10 @@ static int connect_probe(const char *target, const char *port)
                 break;
         }
         freeaddrinfo(addresses);
-    }
+        if (!received)
+            fprintf(stderr, "Resolved %s but TCP exchange failed: %s\n", target, strerror(errno));
+    } else
+        fprintf(stderr, "DNS for %s: %s\n", target, gai_strerror(lookup));
     alarm(0);
     return puts(received ? "connected" : "blocked") == EOF;
 }
@@ -68,6 +85,8 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "observe") == 0)
         return observe();
+    if (argc == 2 && strcmp(argv[1], "resolver") == 0)
+        return display_resolver();
     if (argc == 4 && strcmp(argv[1], "connect") == 0)
         return connect_probe(argv[2], argv[3]);
     if (argc != 3 || strcmp(argv[1], "run") != 0)

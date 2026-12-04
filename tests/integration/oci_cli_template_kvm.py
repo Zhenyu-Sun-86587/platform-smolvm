@@ -9,15 +9,34 @@ from pathlib import Path
 import runpy
 import secrets
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 
-from boxd_plan_cli_live import CommandFailure, Fixture, cli_error
+from boxd_plan_cli_live import CommandFailure, Fixture
 from managed_system_vsock import Platform, UnixHTTPConnection, digest, request, wait_for
 
 
 SYSTEM_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+def configure_stock_resolver(root, resolver, stack):
+    # The pinned VMM's Landlock profile grants /etc. A bind mount on a
+    # systemd-resolved symlink still leaves its target under /run.
+    merged, upper, work = (root / name for name in ("resolver-etc", "resolver-upper", "resolver-work"))
+    for directory in (merged, upper, work):
+        directory.mkdir()
+    upper.chmod(stat.S_IMODE(Path("/etc").stat().st_mode))
+    subprocess.run(["mount", "-t", "overlay", "overlay", "-o", f"lowerdir=/etc,upperdir={upper},workdir={work}",
+                    merged], check=True)
+    stack.callback(subprocess.run, ["umount", merged], check=True)
+    configured = merged / "resolv.conf"
+    configured.unlink(missing_ok=True)
+    configured.write_bytes(resolver.read_bytes())
+    configured.chmod(0o644)
+    subprocess.run(["mount", "--bind", merged, "/etc"], check=True)
+    stack.callback(subprocess.run, ["umount", "/etc"], check=True)
 
 
 def exercise(args, root, stack):
@@ -37,7 +56,8 @@ def exercise(args, root, stack):
     probe = args.probe
     if probe is None:
         probe = root / "probe"
-        subprocess.run([args.cc, "-static", "-Os", "-s", "-o", probe, repo / "tests/fixtures/oci-agent-workload.c"], check=True)
+        compiler = args.cc or ("musl-gcc" if args.egress_contract else "cc")
+        subprocess.run([compiler, "-static", "-Os", "-s", "-o", probe, repo / "tests/fixtures/oci-agent-workload.c"], check=True)
     packaging = repo / "packaging/deep"
     sys.path.insert(0, str(packaging))
     image = root / "images/workload.tar"
@@ -63,8 +83,7 @@ def exercise(args, root, stack):
         from public_egress_kvm import prepare_external_network
 
         resolver = prepare_external_network(platform, stack)
-        subprocess.run(["mount", "--bind", resolver, "/etc/resolv.conf"], check=True)
-        stack.callback(subprocess.run, ["umount", "/etc/resolv.conf"], check=True)
+        configure_stock_resolver(root, resolver, stack)
     unit = f"smolvmoci{os.getpid()}_{secrets.token_hex(4)}.slice"
     subprocess.run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
                     "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
@@ -115,16 +134,23 @@ def exercise(args, root, stack):
     result = wait_for(lambda: fixture.exec(machine, "/probe", "observe").stdout, timeout=30, retry=(CommandFailure,))
     assert result.split()[0].decode() == marker, result
     if args.egress_contract:
-        check_stock_egress(fixture, machine)
+        check_stock_egress(fixture, machine, root, serve)
     return health["version"], image_digest
 
 
-def check_stock_egress(fixture, machine):
+def check_stock_egress(fixture, machine, root, serve):
     from public_egress_kvm import EXACT, OTHER, RECORDS, SERVICE_PORT
 
     def connect(target, allowed=True):
-        output = fixture.exec(machine, "/probe", "connect", target, str(SERVICE_PORT)).stdout
-        assert output.strip() == (b"connected" if allowed else b"blocked"), (target, output)
+        result = fixture.exec(machine, "/probe", "connect", target, str(SERVICE_PORT))
+        if result.stdout.strip() != (b"connected" if allowed else b"blocked"):
+            resolver = fixture.exec(machine, "/probe", "resolver").stdout.decode().strip()
+            view = fixture.api.get(f"machines/{machine}")
+            runtime = request(UnixHTTPConnection(serve), "GET", f"/api/v1/machines/{view['runtime_name']}")[0]
+            runtime_pid = runtime["runtime"]["pid"]
+            vmm_resolver = Path(f"/proc/{runtime_pid}/root/etc/resolv.conf").read_text().strip()
+            upstream = (root / "external-dns-queries").read_text().splitlines()
+            raise AssertionError((target, result.stdout, result.stderr, resolver, vmm_resolver, upstream))
 
     def state():
         return json.loads(fixture.cli("--json", "machine", "egress", "show", machine).stdout)
@@ -137,8 +163,11 @@ def check_stock_egress(fixture, machine):
     connect(RECORDS[OTHER], False)
     for entries in (["none"], [RECORDS[OTHER]]):
         result = fixture.cli("--json", "machine", "egress", "set", machine, *entries, expected=1)
-        detail = cli_error(result.stderr)
-        assert detail.get("error", {}).get("code") == "CAPABILITY_UNSUPPORTED", detail
+        operation = json.loads(result.stdout)
+        assert (operation["state"], operation["effect"], operation["error"]["code"]) == (
+            "failed", "none", "CAPABILITY_UNSUPPORTED",
+        ), operation
+        assert operation["error"]["message"] == "network.egress_allowlist is unsupported for this runtime", operation
         assert state()["entries"] == [EXACT]
         connect(EXACT)
         connect(RECORDS[OTHER], False)
@@ -153,8 +182,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("runtime-archive", "platformd", "sandboxctl"):
         parser.add_argument("--" + name, type=lambda p: Path(p).resolve(strict=True), required=True)
-    parser.add_argument("--probe", type=lambda p: Path(p).resolve(strict=True), help="Prebuilt static oci-agent-workload probe")
-    parser.add_argument("--cc", default="cc", help="Offline compiler for the static fixture workload")
+    parser.add_argument("--probe", type=lambda p: Path(p).resolve(strict=True),
+                        help="Prebuilt static oci-agent-workload probe; use a musl build for --egress-contract")
+    parser.add_argument("--cc", help="Offline compiler for the static workload (musl-gcc for egress, cc otherwise)")
     parser.add_argument("--egress-contract", action="store_true")
     parser.add_argument("--work-dir", type=Path, default=Path("/var/tmp"))
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)

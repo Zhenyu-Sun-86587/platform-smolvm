@@ -126,7 +126,7 @@ func TestOfficialEgressAllowlistRequiresAndChecksStrictReceipt(t *testing.T) {
 			switch capabilities {
 			case "stock":
 				var unsupported *runtime.CapabilityError
-				if writes.Load() != 0 || !errors.As(err, &unsupported) {
+				if writes.Load() != 0 || !errors.As(err, &unsupported) || unsupported.Status.ReasonCode != "RUNTIME_STRICT_EGRESS_UNSUPPORTED" {
 					t.Fatalf("stock writes=%d error=%v", writes.Load(), err)
 				}
 			case "confirmed":
