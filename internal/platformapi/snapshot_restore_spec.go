@@ -79,7 +79,7 @@ func (s *Server) mergeRestoreMachineSpec(ctx context.Context, p auth.Principal, 
 		if config == nil {
 			config = &environment.Configuration{Revision: 1}
 		}
-		updated, err := s.specEnvironment(ctx, *config, current, next)
+		updated, err := s.specEnvironment(ctx, p, *config, current, next)
 		if err != nil {
 			return nil, machineSpecError(err)
 		}

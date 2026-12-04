@@ -34,7 +34,7 @@ type ChangeResult struct {
 
 func (s Store) Change(ctx context.Context, tx *sql.Tx, expected int64, change Change) (ChangeResult, error) {
 	var current int64
-	if err := tx.QueryRowContext(ctx, "SELECT revision FROM environment_catalog WHERE singleton=1").Scan(&current); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT coalesce((SELECT revision FROM environment_catalog WHERE organization_id=?),1)", s.OrganizationID).Scan(&current); err != nil {
 		return ChangeResult{}, err
 	}
 	if current != expected {
@@ -43,7 +43,7 @@ func (s Store) Change(ctx context.Context, tx *sql.Tx, expected int64, change Ch
 	if !ValidName(change.Name) || !ValidKind(change.Kind) || !ValidScope(change.Scope) || change.Version < 0 {
 		return ChangeResult{}, registry.ErrInvalid
 	}
-	oldKind, oldVersion, err := readEntryIdentity(ctx, tx, change.Scope, change.Name)
+	oldKind, oldVersion, err := readEntryIdentity(ctx, tx, s.OrganizationID, change.Scope, change.Name)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -57,7 +57,7 @@ func (s Store) Change(ctx context.Context, tx *sql.Tx, expected int64, change Ch
 		if change.Kind != Secret || change.Action != "set" {
 			return ChangeResult{}, registry.ErrInvalid
 		}
-		change.HostBound, err = inheritHostBound(ctx, tx, change.Reference, change.HostBound)
+		change.HostBound, err = inheritHostBound(ctx, tx, s.OrganizationID, change.Reference, change.HostBound)
 		if err != nil {
 			return ChangeResult{}, err
 		}
@@ -103,19 +103,19 @@ func (s Store) Change(ctx context.Context, tx *sql.Tx, expected int64, change Ch
 		} else {
 			value = change.Value
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO environment_entries(scope,name,kind,value,secret_ref,version,updated_at)
-			VALUES(?,?,?,?,?,?,?) ON CONFLICT(scope,name) DO UPDATE SET value=excluded.value,
+		_, err = tx.ExecContext(ctx, `INSERT INTO environment_entries(organization_id,scope,name,kind,value,secret_ref,version,updated_at)
+			VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(organization_id,scope,name) DO UPDATE SET value=excluded.value,
 			secret_ref=excluded.secret_ref,version=excluded.version,updated_at=excluded.updated_at`,
-			change.Scope, change.Name, change.Kind, value, ref, next, time.Now().UTC().UnixMilli())
+			s.OrganizationID, change.Scope, change.Name, change.Kind, value, ref, next, time.Now().UTC().UnixMilli())
 		if err == nil && change.Kind == Secret {
-			err = writeHostBound(ctx, tx, change.Reference, change.HostBound)
+			err = writeHostBound(ctx, tx, s.OrganizationID, change.Reference, change.HostBound)
 		}
 		result.Version = next
 	case "remove":
 		if oldKind == "" {
 			return ChangeResult{}, registry.ErrNotFound
 		}
-		_, err = tx.ExecContext(ctx, "DELETE FROM environment_entries WHERE scope=? AND name=?", change.Scope, change.Name)
+		_, err = tx.ExecContext(ctx, "DELETE FROM environment_entries WHERE organization_id=? AND scope=? AND name=?", s.OrganizationID, change.Scope, change.Name)
 		result.Status = "removed"
 	case "move":
 		if !ValidScope(change.Target) || change.Target == change.Scope {
@@ -124,18 +124,18 @@ func (s Store) Change(ctx context.Context, tx *sql.Tx, expected int64, change Ch
 		if oldKind == "" {
 			return ChangeResult{}, registry.ErrNotFound
 		}
-		target, _, err := readEntryIdentity(ctx, tx, change.Target, change.Name)
+		target, _, err := readEntryIdentity(ctx, tx, s.OrganizationID, change.Target, change.Name)
 		if err != nil {
 			return ChangeResult{}, err
 		}
 		if target != "" {
 			return ChangeResult{}, registry.ErrConflict
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE environment_entries SET scope=?,updated_at=? WHERE scope=? AND name=?",
-			change.Target, time.Now().UTC().UnixMilli(), change.Scope, change.Name); err != nil {
+		if _, err = tx.ExecContext(ctx, "UPDATE environment_entries SET scope=?,updated_at=? WHERE organization_id=? AND scope=? AND name=?",
+			change.Target, time.Now().UTC().UnixMilli(), s.OrganizationID, change.Scope, change.Name); err != nil {
 			return ChangeResult{}, err
 		}
-		count, err := moveBindings(ctx, tx, change.Reference, change.Target)
+		count, err := moveBindings(ctx, tx, s.OrganizationID, change.Reference, change.Target)
 		if err != nil {
 			return ChangeResult{}, err
 		}
@@ -146,25 +146,26 @@ func (s Store) Change(ctx context.Context, tx *sql.Tx, expected int64, change Ch
 	if err != nil {
 		return ChangeResult{}, err
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE environment_catalog SET revision=? WHERE singleton=1", next)
+	_, err = tx.ExecContext(ctx, `INSERT INTO environment_catalog(organization_id,revision) VALUES(?,?) ON CONFLICT(organization_id) DO UPDATE SET revision=excluded.revision`, s.OrganizationID, next)
 	return result, err
 }
 
-func readEntryIdentity(ctx context.Context, tx *sql.Tx, scope, name string) (string, int64, error) {
+func readEntryIdentity(ctx context.Context, tx *sql.Tx, organizationID, scope, name string) (string, int64, error) {
 	var kind string
 	var version int64
-	err := tx.QueryRowContext(ctx, "SELECT kind,version FROM environment_entries WHERE scope=? AND name=?", scope, name).Scan(&kind, &version)
+	err := tx.QueryRowContext(ctx, "SELECT kind,version FROM environment_entries WHERE organization_id=? AND scope=? AND name=?", organizationID, scope, name).Scan(&kind, &version)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
 	return kind, version, err
 }
 
-func moveBindings(ctx context.Context, tx *sql.Tx, ref Reference, target string) (int, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id,json_extract(spec_json,'$.environment') FROM machines
-		WHERE deleted_at IS NULL AND EXISTS (SELECT 1 FROM json_each(spec_json,'$.environment.bindings')
+func moveBindings(ctx context.Context, tx *sql.Tx, organizationID string, ref Reference, target string) (int, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT m.id,json_extract(m.spec_json,'$.environment') FROM machines m
+		LEFT JOIN machine_ownership o ON o.machine_id=m.id
+		WHERE coalesce(o.organization_id,'')=? AND m.deleted_at IS NULL AND EXISTS (SELECT 1 FROM json_each(spec_json,'$.environment.bindings')
 		WHERE json_extract(value,'$.name')=? AND json_extract(value,'$.kind')=? AND json_extract(value,'$.scope')=?)`,
-		ref.Name, ref.Kind, ref.Scope)
+		organizationID, ref.Name, ref.Kind, ref.Scope)
 	if err != nil {
 		return 0, err
 	}

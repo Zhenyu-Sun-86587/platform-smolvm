@@ -138,11 +138,11 @@ func completeMachineSpecCreate(input lifecycle.Create, product *machinespec.Spec
 
 // Resolve catalog names together with the launch defaults after the existing
 // create Operation has checked for a replay.
-func (s *Server) createMachineSpecDefaults(input lifecycle.Create, boot templates.Spec, implicitBoot rt.BootMode, managed bool, spec *machinespec.Spec) func(context.Context, *sql.Tx) (json.RawMessage, json.RawMessage, error) {
+func (s *Server) createMachineSpecDefaults(p auth.Principal, input lifecycle.Create, boot templates.Spec, implicitBoot rt.BootMode, managed bool, spec *machinespec.Spec) func(context.Context, *sql.Tx) (json.RawMessage, json.RawMessage, error) {
 	return func(ctx context.Context, tx *sql.Tx) (json.RawMessage, json.RawMessage, error) {
 		resolved := input
 		if spec != nil && (len(spec.Env) != 0 || len(spec.Secrets) != 0) {
-			config, err := s.specEnvironment(ctx, environment.Configuration{}, machinespec.Spec{}, *spec)
+			config, err := s.specEnvironment(ctx, p, environment.Configuration{}, machinespec.Spec{}, *spec)
 			if err != nil {
 				return nil, nil, machineSpecError(err)
 			}
@@ -167,8 +167,8 @@ func (s *Server) bindMachineSpecAccounts(ctx context.Context, tx *sql.Tx, p auth
 		}
 		var connected bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_accounts
-			WHERE principal_id=? AND provider=? AND secret IS NOT NULL AND (expires_at=0 OR expires_at>?))`,
-			p.ID, provider, time.Now().Unix()).Scan(&connected)
+			WHERE organization_id=? AND principal_id=? AND provider=? AND secret IS NOT NULL AND (expires_at=0 OR expires_at>?))`,
+			p.OrganizationID, p.ID, provider, time.Now().Unix()).Scan(&connected)
 		if err != nil {
 			return err
 		}

@@ -174,7 +174,7 @@ func (s *Server) buildMachineSpecPlan(ctx context.Context, p auth.Principal, m r
 		if err != nil {
 			return plan, err
 		}
-		config, err := s.specEnvironment(ctx, existing.Configuration, current.Current, next)
+		config, err := s.specEnvironment(ctx, p, existing.Configuration, current.Current, next)
 		if err != nil {
 			plan.refuse("env", err.Error())
 			plan.refuse("secrets", err.Error())
@@ -325,7 +325,7 @@ func (s *Server) machineSpecSizePlan(ctx context.Context, m registry.Machine, bi
 	}
 }
 
-func (s *Server) specEnvironment(ctx context.Context, config environment.Configuration, current, next machinespec.Spec) (environment.Configuration, error) {
+func (s *Server) specEnvironment(ctx context.Context, p auth.Principal, config environment.Configuration, current, next machinespec.Spec) (environment.Configuration, error) {
 	env := make(map[string]string)
 	maps.Copy(env, config.Env)
 	bindings := make(map[string]environment.Reference)
@@ -343,7 +343,7 @@ func (s *Server) specEnvironment(ctx context.Context, config environment.Configu
 	var catalog environment.Catalog
 	if len(next.Secrets) != 0 {
 		var err error
-		catalog, err = s.environmentStore().Catalog(ctx)
+		catalog, err = s.organizationEnvironmentStore(p).Catalog(ctx)
 		if err != nil {
 			return config, err
 		}
@@ -371,11 +371,11 @@ func catalogHasReference(catalog environment.Catalog, ref environment.Reference)
 	})
 }
 
-func (s *Server) validateCapturedSpecEnvironment(ctx context.Context, config *environment.Configuration) error {
+func (s *Server) validateCapturedSpecEnvironment(ctx context.Context, p auth.Principal, config *environment.Configuration) error {
 	if config == nil || len(config.Bindings) == 0 {
 		return nil
 	}
-	catalog, err := s.environmentStore().Catalog(ctx)
+	catalog, err := s.organizationEnvironmentStore(p).Catalog(ctx)
 	if err != nil {
 		return err
 	}

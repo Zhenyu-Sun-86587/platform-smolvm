@@ -631,8 +631,9 @@ func (s *Store) CommitMachineMigration(ctx context.Context, op Operation) (Opera
 		}
 		if revision := m.Evidence.BootRevision; revision != nil {
 			var cur rt.EnvironmentRevision
-			if err := tx.QueryRowContext(ctx, `SELECT e.revision, COALESCE(NULLIF(json_extract(m.spec_json,'$.environment.revision'),0),1)
-				FROM environment_catalog e JOIN machines m ON m.id=? WHERE e.singleton=1`, m.Ticket.MachineID).
+			if err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT revision FROM environment_catalog e WHERE e.organization_id=coalesce(o.organization_id,'')),1), COALESCE(NULLIF(json_extract(m.spec_json,'$.environment.revision'),0),1)
+				FROM machines m LEFT JOIN machine_ownership o ON o.machine_id=m.id
+				WHERE m.id=?`, m.Ticket.MachineID).
 				Scan(&cur.Catalog, &cur.Machine); err != nil {
 				return "", "", nil, err
 			}

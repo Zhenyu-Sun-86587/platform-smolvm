@@ -370,6 +370,11 @@ func (j *Job) publishDormantFork(ctx context.Context, control rt.NativeControl, 
 	if err := verifyStoppedBinding(ctx, lookup.DiscoverLaunchBinding, j.Binding.RuntimeName, plan.Source); err != nil {
 		return j.workerFailure(ctx, err)
 	}
+	if prepare := j.Engine.PrepareForkCredentials; prepare != nil {
+		if err := prepare(ctx, j.Op.MachineID, child, *ref); err != nil {
+			return err
+		}
+	}
 	observation := runningNativeObservation(child, *ref, inventory)
 	var products []volumes.Volume
 	if point := receipt.StatePoint; point != nil {

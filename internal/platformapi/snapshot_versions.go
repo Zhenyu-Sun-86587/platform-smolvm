@@ -125,7 +125,7 @@ func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v 
 				return resolved, err
 			}
 		}
-		if err := s.validateCapturedSpecEnvironment(ctx, targetEnvironment); err != nil {
+		if err := s.validateCapturedSpecEnvironment(ctx, p, targetEnvironment); err != nil {
 			return resolved, err
 		}
 	} else {
@@ -154,7 +154,7 @@ func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v 
 		if err != nil {
 			return resolved, err
 		}
-		if err := s.validateCapturedSpecEnvironment(ctx, capturedEnvironment); err != nil {
+		if err := s.validateCapturedSpecEnvironment(ctx, p, capturedEnvironment); err != nil {
 			return resolved, err
 		}
 		resolved.Kind, resolved.TemplateID, resolved.MachineSpec = rt.VMRestore, template, spec
