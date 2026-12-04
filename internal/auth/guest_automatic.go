@@ -34,6 +34,7 @@ type GuestCredentialRequest struct {
 	Action      string `json:"action,omitempty"`
 	Target      string `json:"target_machine_id,omitempty"`
 	OperationID string `json:"operation_id,omitempty"`
+	SessionID   string `json:"session_id,omitempty"`
 	GrantID     string `json:"grant_id,omitempty"`
 }
 
@@ -96,6 +97,19 @@ func (s *Service) DiscoverGuestIdentity(ctx context.Context, peer AttestedGuestC
 func (s *Service) IssueAutomaticGuestCredential(ctx context.Context, peer AttestedGuestContext, request GuestCredentialRequest) (GuestCredential, error) {
 	if !peer.valid() || peer.Generation < 1 || peer.WorkerID == "" {
 		return GuestCredential{}, ErrUnauthenticated
+	}
+	if request.SessionID != "" {
+		if request.Action != GuestAgentSession || request.Target != "" || request.OperationID != "" || request.GrantID != "" || len(request.SessionID) > 128 {
+			return GuestCredential{}, registry.ErrInvalid
+		}
+		err := s.store.ReadDB().QueryRowContext(ctx, `SELECT s.machine_id FROM agent_sessions s JOIN guest_identities i
+            ON i.principal_id=s.principal_id WHERE i.machine_id=? AND s.id=?`, peer.MachineID, request.SessionID).Scan(&request.Target)
+		if errors.Is(err, sql.ErrNoRows) {
+			return GuestCredential{}, ErrForbidden
+		}
+		if err != nil {
+			return GuestCredential{}, err
+		}
 	}
 	if request.GrantID != "" && (request.Action != GuestLocalBridge || request.OperationID != "" || len(request.GrantID) > 128) {
 		return GuestCredential{}, registry.ErrInvalid

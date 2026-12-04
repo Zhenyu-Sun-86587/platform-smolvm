@@ -84,6 +84,7 @@ func (s *Server) guestRelayHandler(peer auth.AttestedGuestContext, verify guestV
 	s.guestDelegationRoutes(mux, peer, verify)
 	s.guestSelfDeleteRoutes(mux, peer, verify)
 	s.guestResourceRoutes(mux, peer, verify)
+	s.guestAgentRoutes(mux, peer, verify)
 	s.guestLocalBridgeRoutes(mux, peer, verify, s.resolveGuestBridgeSource)
 	s.guestAutomationRoutes(mux, peer, verify)
 	s.guestGitCredentialRoutes(mux, peer, verify)

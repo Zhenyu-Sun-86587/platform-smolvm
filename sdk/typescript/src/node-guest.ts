@@ -50,6 +50,7 @@ export interface GuestExecResult {
 interface GuestSelector {
   action?: string
   target_machine_id?: string
+  session_id?: string
   operation_id?: string
   grant_id?: string
 }
@@ -72,6 +73,15 @@ function selector(url: URL, method: string, headers: Headers): GuestSelector | u
   }
   if (resource === "guest" && id === "self-delete" && !suffix && method === "POST") {
     return { action: "machine.delete", target_machine_id: headers.get(targetHeader) ?? undefined }
+  }
+  if (resource === "agents" && id) return { action: "agent.session", session_id: id }
+  if (resource === "agent-runs") {
+    const machine = url.searchParams.get("machine_id")
+    if (!machine) throw new Error("Guest agent history requires a machine ID")
+    return { action: "agent.session", target_machine_id: machine }
+  }
+  if (resource === "machines" && id && (suffix === "agents" || suffix === "agent-harnesses")) {
+    return { action: "agent.session", target_machine_id: id }
   }
   if (resource === "machines") {
     if (!id && method === "POST") return { action: "machine.create" }

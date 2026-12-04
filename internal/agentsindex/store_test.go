@@ -158,7 +158,7 @@ func TestInboxOrderingReceiptAndSummaryRetention(t *testing.T) {
 		t.Fatalf("closed session has no summary pages left: %v, %v", machines, err)
 	}
 	exec("UPDATE machines SET deleted_at=? WHERE id=?", now.UnixMilli(), row.MachineID)
-	if summaries, err := store.Summaries(ctx, row.MachineID); err != nil || len(summaries) != 1 || summaries[0].ID != summary.ID {
+	if summaries, err := store.Summaries(ctx, row.MachineID, ""); err != nil || len(summaries) != 1 || summaries[0].ID != summary.ID {
 		t.Fatalf("retained run for deleted machine: %#v, %v", summaries, err)
 	}
 	if err := store.Prune(ctx); err != nil {

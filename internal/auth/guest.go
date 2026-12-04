@@ -378,8 +378,15 @@ func verifyGuestCredential(ctx context.Context, db interface {
 	if !peer.valid() || len(secret) != 47 || !strings.HasPrefix(secret, "sbg_") {
 		return p, ErrUnauthenticated
 	}
+	return verifyGuestDigest(ctx, db, peer, credentialDigest(secret))
+}
+
+func verifyGuestDigest(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, peer AttestedGuestContext, digest string) (GuestPrincipal, error) {
+	var p GuestPrincipal
 	now := time.Now().UnixMilli()
-	fields := append([]any{credentialDigest(secret), now, now}, peer.fields()...)
+	fields := append([]any{digest, now, now}, peer.fields()...)
 	err := db.QueryRowContext(ctx, `SELECT i.principal_id,i.owner_principal_id,g.id,c.id,g.action,
 		COALESCE(g.target_machine_id,g.proxy_id,''),g.revision,g.maximum_concurrent,g.limits_json,g.scope,g.automatic,COALESCE(c.receipt_operation_id,'')
 		FROM guest_credentials c JOIN guest_grants g ON g.id=c.grant_id

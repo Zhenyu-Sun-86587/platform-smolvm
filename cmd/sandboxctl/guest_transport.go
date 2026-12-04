@@ -19,6 +19,7 @@ type guestCredentialSelector struct {
 	Action    string `json:"action,omitempty"`
 	Target    string `json:"target_machine_id,omitempty"`
 	Operation string `json:"operation_id,omitempty"`
+	Session   string `json:"session_id,omitempty"`
 	Grant     string `json:"grant_id,omitempty"`
 }
 
@@ -138,6 +139,8 @@ func guestCredentialFor(req *http.Request) guestCredentialSelector {
 			return guestCredentialSelector{Action: "machine.read", Target: target}
 		case suffix == "forks" || suffix == "fork-batches":
 			return guestCredentialSelector{Action: "machine.fork", Target: target}
+		case suffix == "agent-harnesses" || suffix == "agents" || strings.HasPrefix(suffix, "agents/by-request/"):
+			return guestCredentialSelector{Action: "agent.session", Target: target}
 		case suffix == "exec":
 			return guestCredentialSelector{Action: "machine.exec", Target: target}
 		case suffix == "tasks":
@@ -147,6 +150,10 @@ func guestCredentialFor(req *http.Request) guestCredentialSelector {
 		}
 	case "tasks":
 		return guestCredentialSelector{Action: "machine.task", Target: req.Header.Get("X-Guest-Target-Machine")}
+	case "agents":
+		return guestCredentialSelector{Action: "agent.session", Session: target}
+	case "agent-runs":
+		return guestCredentialSelector{Action: "agent.session", Target: req.URL.Query().Get("machine_id")}
 	case "operations":
 		return guestCredentialSelector{Operation: target}
 	}

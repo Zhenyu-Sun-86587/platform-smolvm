@@ -15,6 +15,7 @@ import httpx
 
 from ._vsock import AsyncGuestTransport, GuestTransport, RELAY_HOST, relay_port, relay_socket
 from ._wire import Mutation, http_options, item as _item, mutation_headers
+from .agent_sessions import AgentSessionsResource, AsyncAgentSessionsResource
 from .async_client import AsyncClient
 from .client import Client
 from .errors import PlatformError
@@ -69,6 +70,16 @@ def _selector(method, path, target_machine=None):
     suffix = parts[2] if len(parts) > 2 else ""
     if resource == "guest" and target == "self-delete" and not suffix and method == "POST":
         return {"action": "machine.delete", "target_machine_id": target_machine}
+    if resource == "agents" and target:
+        return {"action": "agent.session", "session_id": target}
+    if resource == "agent-runs":
+        from urllib.parse import parse_qs
+        machine = parse_qs(urlsplit(path).query).get("machine_id", [target_machine])[0]
+        if not machine:
+            raise ValueError("Guest agent history requires a machine_id")
+        return {"action": "agent.session", "target_machine_id": machine}
+    if resource == "machines" and suffix in ("agents", "agent-harnesses"):
+        return {"action": "agent.session", "target_machine_id": target}
     if resource == "machines":
         if not target:
             return {"action": "machine.create" if method == "POST" else "machine.list"}
@@ -201,6 +212,7 @@ class GuestClient(_GuestResources, Client):
         self._init_guest(token, port)
         self.fs = self.machines.fs = self.files.v2 = FileSystemResource(self)
         self.local_bridge = GuestLocalBridgeResource(self)
+        self.agents = self.machines.agents = AgentSessionsResource(self)
         self._timeout = timeout
         self._credential_lock = Lock()
         self._http = httpx.Client(
@@ -337,6 +349,7 @@ class AsyncGuestClient(_GuestResources, AsyncClient):
         self._init_guest(token, port)
         self.fs = self.machines.fs = self.files.v2 = AsyncFileSystemResource(self)
         self.local_bridge = AsyncGuestLocalBridgeResource(self)
+        self.agents = self.machines.agents = AsyncAgentSessionsResource(self)
         self._credential_lock = asyncio.Lock()
         self._http = httpx.AsyncClient(
             **http_options(_RELAY_ORIGIN, None, timeout, connect_timeout, True),

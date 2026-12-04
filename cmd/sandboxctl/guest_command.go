@@ -90,6 +90,7 @@ func (c *client) guestCommand() *cobra.Command {
 			return guest.wait(cmd, args[0])
 		}),
 		guest.files(),
+		guest.agentSessions(),
 	)
 	group.AddCommand(sub("operation-intent METHOD PATH", "Find an accepted operation by its original mutation intent", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
 		if guest.epoch == "" || guest.key == "" {

@@ -26,19 +26,23 @@ import (
 )
 
 func (s *Server) agentSessionsRoutes() {
-	s.route("POST /v1/machines/{machine}/agents", s.agentStart)
-	s.route("GET /v1/machines/{machine}/agents", s.agentList)
-	s.route("GET /v1/machines/{machine}/agents/by-request/{request}", s.agentStartReceipt)
-	s.route("GET /v1/machines/{machine}/agent-harnesses", s.agentHarnesses)
-	s.route("GET /v1/agents/{session}", s.agentStatus)
-	s.route("GET /v1/agents/{session}/requests/{request}", s.agentMessageReceipt)
-	s.route("GET /v1/agents/{session}/turns/{turn}", s.agentTurn)
-	s.route("GET /v1/agents/{session}/events", s.agentEvents)
-	s.route("POST /v1/agents/{session}/messages", s.agentSend)
-	s.route("POST /v1/agents/{session}/interrupt", s.agentInterrupt)
-	s.route("POST /v1/agents/{session}/close", s.agentClose)
-	s.route("POST /v1/agents/{session}/respond", s.agentRespond)
-	s.route("GET /v1/agent-runs", s.agentRuns)
+	s.registerAgentRoutes(s.route)
+}
+
+func (s *Server) registerAgentRoutes(register func(string, handler)) {
+	register("POST /v1/machines/{machine}/agents", s.agentStart)
+	register("GET /v1/machines/{machine}/agents", s.agentList)
+	register("GET /v1/machines/{machine}/agents/by-request/{request}", s.agentStartReceipt)
+	register("GET /v1/machines/{machine}/agent-harnesses", s.agentHarnesses)
+	register("GET /v1/agents/{session}", s.agentStatus)
+	register("GET /v1/agents/{session}/requests/{request}", s.agentMessageReceipt)
+	register("GET /v1/agents/{session}/turns/{turn}", s.agentTurn)
+	register("GET /v1/agents/{session}/events", s.agentEvents)
+	register("POST /v1/agents/{session}/messages", s.agentSend)
+	register("POST /v1/agents/{session}/interrupt", s.agentInterrupt)
+	register("POST /v1/agents/{session}/close", s.agentClose)
+	register("POST /v1/agents/{session}/respond", s.agentRespond)
+	register("GET /v1/agent-runs", s.agentRuns)
 }
 
 func (s *Server) agentIndex() agentsindex.Store { return agentsindex.Store{DB: s.DB} }
@@ -76,6 +80,13 @@ func (s *Server) agentStart(w http.ResponseWriter, r *http.Request, p auth.Princ
 	var input agentStartInput
 	if err := decode(r, &input); err != nil {
 		return err
+	}
+	delegated := agentDelegationFrom(r.Context())
+	if delegated != nil {
+		if input.AccountID != "" || input.SourceSessionID != "" || input.ForkOperationID != "" {
+			return auth.ErrForbidden
+		}
+		input.GuestAccount = true
 	}
 	if input.RequestID == "" {
 		input.RequestID = r.Header.Get("Idempotency-Key")
@@ -175,7 +186,7 @@ func (s *Server) agentStart(w http.ResponseWriter, r *http.Request, p auth.Princ
 		EnvDigest:   digest, ManagedAgent: true,
 	}
 	source := principalBridgeSource(p)
-	err = s.accept(w, r, p, request, registry.AcceptRequest{
+	accept := registry.AcceptRequest{
 		Kind: "task_start", MachineID: machine, ExpectedGeneration: input.ExpectedGeneration,
 		OnAccepted: func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
 			return agentsindex.Insert(ctx, tx, agentsindex.Record{
@@ -192,7 +203,11 @@ func (s *Server) agentStart(w http.ResponseWriter, r *http.Request, p auth.Princ
 				SourceCredentialID: source.CredentialID,
 			})
 		},
-	})
+	}
+	if delegated != nil {
+		accept.AdmitGuest = delegated.admitStart
+	}
+	err = s.accept(w, r, p, request, accept)
 	if errors.Is(err, registry.ErrIdempotency) || errors.Is(err, registry.ErrRevision) || errors.Is(err, registry.ErrOperationActive) {
 		if found, lookupErr := replay(); found || lookupErr != nil {
 			return lookupErr
@@ -236,7 +251,12 @@ func (s *Server) agentList(w http.ResponseWriter, r *http.Request, p auth.Princi
 	}
 	items := make([]agentsindex.Session, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, currentAgentIndex(row, machine))
+		if agentDelegationFrom(r.Context()) == nil || row.PrincipalID == p.ID {
+			items = append(items, currentAgentIndex(row, machine))
+		}
+	}
+	if agentDelegationFrom(r.Context()) != nil {
+		return list(w, r, items, func(item agentsindex.Session) string { return item.ID })
 	}
 	inherited, err := s.agentIndex().RawCopies(r.Context(), id, machine.BindingGeneration)
 	if err != nil {
@@ -460,7 +480,11 @@ func (s *Server) agentRuns(w http.ResponseWriter, r *http.Request, p auth.Princi
 	if err := p.Authorize(auth.ActionRead, machine); err != nil {
 		return err
 	}
-	out, err := s.agentIndex().Summaries(r.Context(), machine)
+	principal := ""
+	if agentDelegationFrom(r.Context()) != nil {
+		principal = p.ID
+	}
+	out, err := s.agentIndex().Summaries(r.Context(), machine, principal)
 	if err != nil {
 		return err
 	}
@@ -581,6 +605,10 @@ func (s *Server) agentSend(w http.ResponseWriter, r *http.Request, p auth.Princi
 		SessionID: row.ID, PrincipalID: p.ID, CredentialID: p.CredentialID,
 		ControlEpoch: r.Header.Get("If-Control-Epoch"), Fingerprint: fingerprint,
 	}
+	delegated := agentDelegationFrom(r.Context())
+	if delegated != nil {
+		in.CredentialID = delegated.credential
+	}
 	cipher, err := s.taskEnvCipher(true)
 	if err != nil {
 		return err
@@ -592,6 +620,11 @@ func (s *Server) agentSend(w http.ResponseWriter, r *http.Request, p auth.Princi
 	in.Ciphertext = cipher.Seal(nonce, nonce, payload, agentInboxAAD(in))
 	_, err = s.applyMutation(r, p, map[string]string{"request_id": input.RequestID, "fingerprint": fingerprint},
 		func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+			if delegated != nil {
+				if err := delegated.admitMutation(ctx, tx); err != nil {
+					return registry.MutationResult{}, err
+				}
+			}
 			message, err := agentsindex.Reserve(ctx, tx, in)
 			return registry.MutationResult{Response: lifecycle.JSON(message)}, err
 		})
@@ -629,7 +662,10 @@ func (s *Server) agentMessageReceipt(w http.ResponseWriter, r *http.Request, p a
 	return write(w, http.StatusOK, message)
 }
 
-func (s *Server) agentInboxPrincipal(ctx context.Context, in agentsindex.Inbox) (auth.Principal, error) {
+func (s *Server) agentInboxPrincipal(ctx context.Context, in agentsindex.Inbox, machine string) (auth.Principal, error) {
+	if strings.HasPrefix(in.CredentialID, "gc_") {
+		return s.Auth.GuestAgentSender(ctx, in.PrincipalID, in.CredentialID, machine)
+	}
 	p := auth.Principal{ID: in.PrincipalID, CredentialID: in.CredentialID}
 	var scope []byte
 	err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT p.username,c.scope_json FROM principals p
@@ -677,8 +713,8 @@ func (s *Server) reconcileAgentMessage(ctx context.Context, row agentsindex.Reco
 		if control.ControlEpoch != in.ControlEpoch {
 			return finish("AGENT_CONTROL_EPOCH_CHANGED")
 		}
-		p, err := s.agentInboxPrincipal(ctx, in)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && !p.Allows(auth.ActionManage, row.MachineID) {
+		p, err := s.agentInboxPrincipal(ctx, in, row.MachineID)
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, auth.ErrForbidden) || errors.Is(err, auth.ErrUnauthenticated) || err == nil && !p.Allows(auth.ActionManage, row.MachineID) {
 			return finish("AGENT_SENDER_UNAUTHORIZED")
 		}
 		if err != nil {
@@ -695,7 +731,15 @@ func (s *Server) reconcileAgentMessage(ctx context.Context, row agentsindex.Reco
 			return finish("AGENT_EXECUTION_CHANGED")
 		}
 		var release func()
-		b, release, err = s.Access(ctx, p, row.MachineID)
+		if strings.HasPrefix(in.CredentialID, "gc_") {
+			recheck := func(checkCtx context.Context) error {
+				_, err := s.agentInboxPrincipal(checkCtx, in, row.MachineID)
+				return err
+			}
+			b, release, err = s.AccessGuest(ctx, p, row.MachineID, recheck)
+		} else {
+			b, release, err = s.Access(ctx, p, row.MachineID)
+		}
 		if err != nil {
 			return result
 		}
@@ -809,7 +853,7 @@ func (s *Server) agentInterrupt(w http.ResponseWriter, r *http.Request, p auth.P
 			return err
 		}
 	}
-	if in.PrincipalID != p.ID || in.CredentialID != p.CredentialID || in.Delivery == "joined" {
+	if in.PrincipalID != p.ID || (agentDelegationFrom(ctx) == nil && in.CredentialID != p.CredentialID) || in.Delivery == "joined" {
 		return auth.ErrForbidden
 	}
 	return s.changeAgent(w, r, p, row, b, agents.Request{Method: "interrupt", TurnID: body.TurnID, MessageID: body.MessageID})
@@ -831,7 +875,15 @@ func (s *Server) agentClose(w http.ResponseWriter, r *http.Request, p auth.Princ
 	if row.State == "closed" {
 		return s.changeAgent(w, r, p, row, registry.Binding{}, request)
 	}
-	b, release, err := s.Access(ctx, p, row.MachineID)
+	var b registry.Binding
+	var release func()
+	if delegated := agentDelegationFrom(ctx); delegated != nil {
+		p.CredentialID = delegated.credential
+		b, release, err = s.AccessGuest(ctx, p, row.MachineID, delegated.check)
+		p.CredentialID = ""
+	} else {
+		b, release, err = s.Access(ctx, p, row.MachineID)
+	}
 	if err != nil {
 		return err
 	}
@@ -885,7 +937,12 @@ func (s *Server) changeAgent(w http.ResponseWriter, r *http.Request, p auth.Prin
 	}
 	reservation := lifecycle.JSON(agentActionReceipt{})
 	start := false
-	raw, _, err := s.DB.Mutate(ctx, mutation, func(context.Context, *sql.Tx) (registry.MutationResult, error) {
+	raw, _, err := s.DB.Mutate(ctx, mutation, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+		if delegated := agentDelegationFrom(ctx); delegated != nil {
+			if err := delegated.admitMutation(ctx, tx); err != nil {
+				return registry.MutationResult{}, err
+			}
+		}
 		start = true
 		return registry.MutationResult{Response: reservation}, nil
 	})
