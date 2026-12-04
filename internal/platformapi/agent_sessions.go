@@ -753,8 +753,17 @@ func (s *Server) reconcileAgentMessage(ctx context.Context, row agentsindex.Reco
 		// Status proves the adapter is ready before claiming the only dispatch.
 		if res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "status"}); err != nil || res.Session == nil {
 			return result
-		} else if res.Session.State == "closed" || res.Session.State == "failed" {
-			return finish("AGENT_SESSION_UNAVAILABLE")
+		} else {
+			switch res.Session.State {
+			case "idle", "running":
+				// The live adapter is ready to accept a message.
+			case "closed", "failed":
+				return finish("AGENT_SESSION_UNAVAILABLE")
+			default:
+				// An offline status record can be read while the harness starts.
+				// Leave the original request pending until the live owner responds.
+				return result
+			}
 		}
 		cipher, err := s.taskEnvCipher(false)
 		if err != nil || len(in.Ciphertext) < cipher.NonceSize() {

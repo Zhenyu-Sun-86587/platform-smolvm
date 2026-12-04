@@ -299,7 +299,22 @@ func (c *client) agentStartForCLI(cmd *cobra.Command, machineRef string, start a
 	if err != nil {
 		return session, raw, operationObservationError(ctx, original.ID, original.Effect, err)
 	}
-	err = c.get(cmd.Context(), receipt, &session)
+	err = c.observeAgentCLI(ctx, func() (bool, error) {
+		if err := c.get(ctx, receipt, &session); err != nil {
+			return false, err
+		}
+		if session.ID == "" || session.OperationID != original.ID {
+			return false, errors.New("Agent start returned a different session receipt")
+		}
+		switch session.State {
+		case "idle", "running":
+			return true, nil
+		case "closed", "failed":
+			return false, fmt.Errorf("Agent session %s (%s)", session.State, session.ErrorCode)
+		default:
+			return false, nil
+		}
+	})
 	return session, raw, err
 }
 
