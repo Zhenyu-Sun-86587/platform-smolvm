@@ -25,6 +25,10 @@ func TestCreateVolumePlacementAndExclusiveClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	organization, err := db.CurrentOrganization(ctx, owner.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	route := rt.BundleRoute{InstanceID: "fixture-serve", BundleID: "fixture-bundle"}
 	if err := db.RegisterRuntime(ctx, route, "fixture.sock", json.RawMessage(`{}`)); err != nil {
 		t.Fatal(err)
@@ -50,6 +54,7 @@ func TestCreateVolumePlacementAndExclusiveClaim(t *testing.T) {
 		op, _, err := db.Accept(ctx, registry.AcceptRequest{
 			Kind: "create", Name: name, TemplateID: "fixture-system", Key: name, Scope: "POST /v1/machines",
 			Epoch: ctl.ControlEpoch, PrincipalID: owner.ID, DesiredPower: "stopped",
+			OrganizationID: organization.ID, IdempotencyOrganizationID: organization.ID,
 			Request:          json.RawMessage(`{"boot_mode":"system","volume_attachments":[{"volume_id":"vol_fixture","mount_path":"/data","mode":"ro"}]}`),
 			UseCreateRuntime: true,
 			ResolveCreateDefaults: func(context.Context, *sql.Tx) (json.RawMessage, json.RawMessage, error) {
@@ -85,6 +90,12 @@ func TestCreateVolumePlacementAndExclusiveClaim(t *testing.T) {
 	}
 	if first.op.RuntimeInstanceID != route.InstanceID || first.op.WorkerID != rt.LocalWorkerID {
 		t.Fatalf("unexpected Worker selection: %+v", first.op.BundleRoute())
+	}
+	ownership, err := db.MachineOwnership(ctx, first.op.MachineID)
+	if err != nil || first.op.OrganizationID != organization.ID || ownership.OrganizationID != organization.ID ||
+		ownership.OwnerPrincipalID != owner.ID || ownership.Visibility != registry.MachinePrivate {
+		t.Fatalf("volume-backed create ownership = %+v, operation organization = %q, err = %v",
+			ownership, first.op.OrganizationID, err)
 	}
 	replay, err := accept(first.op.MachineName)
 	if err != nil || replay.ID != first.op.ID {
