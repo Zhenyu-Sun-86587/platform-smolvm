@@ -55,7 +55,7 @@ def request(client, method, path, body=None, headers=None, status=200):
             if path.endswith("/credential"):
                 payload = b"<guest credential response>"
             raise RuntimeError((path, response.status, payload))
-        return json.loads(payload), response.getheader("Set-Cookie")
+        return (None if response.status == 204 else json.loads(payload)), response.getheader("Set-Cookie")
     finally:
         client.close()
 
