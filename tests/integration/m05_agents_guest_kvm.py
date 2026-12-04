@@ -343,6 +343,17 @@ def assert_cli_run(platform, machine):
     path = f"agents/{run['session_id']}"
     wait_for(lambda: platform.app(path)["state"] == "closed", timeout=20)
 
+    limited = json.loads(subprocess.check_output(command + ["m05 run gated tool", "--harness", "codex", "--cwd", "/root",
+        "--guest-account", "--keep", "--start-request-id", "cli-capped", "--request-id", "cli-capped-tool",
+        "--max-steps", "1"], env=env, text=True, timeout=90))
+    assert limited["reason"] == "max_steps", limited
+    same_session = limited["session_id"]
+    continued = json.loads(subprocess.check_output(command + ["m05 after capped tool", "--session", same_session,
+        "--request-id", "cli-after-cap"], env=env, text=True, timeout=90))
+    assert continued["reason"] == "done" and continued["session_id"] == same_session, continued
+    assert "m05 after capped tool" in continued["reply"], continued
+    subprocess.check_output([*command[:-2], "close", same_session], env=env, timeout=20)
+
     owner = Session(platform, machine, request="cli-reuse-owner")
     owner.send("owner-active", "m05 wait for interrupt")
     active = owner.message_turn("owner-active")
@@ -362,7 +373,9 @@ def assert_cli_run(platform, machine):
             waiting.communicate()
         owner.change("interrupt", "cli-owner-interrupt", {"turn_id": active})
         owner.change("close", "cli-owner-close", {"when_done": False})
-    return {"closed_session": run["session_id"], "preserved_session": owner.id, "preserved_turn": active}
+    return {"closed_session": run["session_id"], "preserved_session": owner.id, "preserved_turn": active,
+            "capped_turn": limited["turn"]["turn_id"], "capped_reason": limited["reason"],
+            "continued_turn": continued["turn"]["turn_id"], "continued_reason": continued["reason"]}
 
 
 def exercise_delegation(platform, source):

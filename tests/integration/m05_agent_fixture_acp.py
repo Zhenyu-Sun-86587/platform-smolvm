@@ -63,12 +63,18 @@ def serve(gates=Path("/tmp/m05-agent-fixture")):
                 if prompt is not None:
                     raise RuntimeError("Fixture received a concurrent prompt")
                 content = "".join(part.get("text", "") for part in params["prompt"])
-                match = re.fullmatch(r"fixture (hold|reply|context) ([a-z0-9-]+)", content)
+                match = re.fullmatch(r"fixture (hold|reply|context|tool) ([a-z0-9-]+)", content)
                 if not match:
                     raise RuntimeError(f"Unexpected fixture prompt {content!r}")
                 mode, label = match.groups()
                 chunk(label, f"progress {label}\n")
-                if mode == "hold":
+                if mode == "tool":
+                    send(method="session/update", params={"sessionId": session, "update": {
+                        "sessionUpdate": "tool_call", "toolCallId": label, "status": "pending",
+                        "title": "Fixture tool held until cancellation",
+                    }})
+                    prompt = (ident, label)
+                elif mode == "hold":
                     with (history_dir / (label + ".invoked")).open("a") as journal:
                         journal.write("once\n")
                     (gates / (label + ".invoked")).touch()

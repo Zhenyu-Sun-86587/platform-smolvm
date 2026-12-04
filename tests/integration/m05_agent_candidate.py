@@ -208,7 +208,9 @@ def exercise_candidate(platform, machine, ref):
     c.send(session, "current", "hold")
     current = c.active(session, "current")
     for label in ("queue-one", "queue-two"):
-        assert c.send(session, label)["queue_state"] == "queued"
+        fallback = c.cli("send", session, "fixture reply " + label, "--request-id", label, "--when", "now")
+        assert fallback["delivery"] == "queued_fallback" and fallback["queue_state"] == "queued", fallback
+        assert not fallback.get("target_turn_id"), fallback
     c.cli("interrupt", session)
     assert c.wait(session, "current")["finish_reason"] == "interrupted"
     first, second = (c.wait(session, label) for label in ("queue-one", "queue-two"))
@@ -238,6 +240,12 @@ def exercise_candidate(platform, machine, ref):
     original = platform.app(path + "/turns/" + prior["turn_id"])
     assert (original["finish_reason"], original["last_reply"]) == (prior["finish_reason"], prior["last_reply"])
 
+    c.cli("send", session, "fixture tool capped", "--max-steps", "1", "--request-id", "capped")
+    capped = c.wait(session, "capped")
+    assert capped["finish_reason"] == "max_steps", capped
+    c.send(session, "after-cap")
+    continued = c.wait(session, "after-cap")
+    assert continued["finish_reason"] == "done" and continued["turn_id"] != capped["turn_id"], continued
     sdk_progress = {name: c.sdk_run(name, session) for name in ("python", "typescript")}
     c.close(session)
     other = c.start("candidate-other-session")
@@ -267,7 +275,9 @@ def exercise_candidate(platform, machine, ref):
         unchanged["binding"].get(key) == hibernated["binding"].get(key) for key in binding
     ), unchanged
     return {"session": session, "resumed_after": cursor, "replayed": seqs, "relay_denial": 403,
-            "history_rows": len(rows), "power_state": unchanged["power_state"], "sdk_progress": sdk_progress}
+            "history_rows": len(rows), "power_state": unchanged["power_state"], "sdk_progress": sdk_progress,
+            "steer_delivery": fallback["delivery"], "capped_reason": capped["finish_reason"],
+            "continued_reason": continued["finish_reason"]}
 
 
 def exercise_candidate_relay(platform, source, remove_machine):
