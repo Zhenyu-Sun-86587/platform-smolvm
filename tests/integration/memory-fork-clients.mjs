@@ -63,7 +63,8 @@ async function checkSDK() {
     if (url.pathname === "/v1/machines/m_source") {
       return Response.json({ capabilities: { "state.independent_fork": inventory.kernel }, memory_fork_profile: profile })
     }
-    assert.equal(url.pathname, "/v1/operations/op_sdk")
+    assert.equal(url.pathname, "/v1/operations/op_sdk/wait")
+    assert.equal(url.searchParams.get("until"), "terminal")
     return Response.json(terminal)
   }
   try {

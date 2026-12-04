@@ -40,7 +40,8 @@ def main():
         if path == "/v1/machines/m_source":
             return httpx.Response(200, json={"revision": 7, "binding_generation": 3, "memory_fork_profile": PROFILE,
                                              "capabilities": {"state.independent_fork": {"memory_fork": MEMORY}}})
-        assert path == "/v1/operations/op_fork", request.url
+        assert path == "/v1/operations/op_fork/wait", request.url
+        assert request.url.params.get("until") == "terminal", request.url
         return httpx.Response(200, json=FORK)
 
     intent = Mutation("epoch", "intent")
