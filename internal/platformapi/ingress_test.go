@@ -355,9 +355,23 @@ func TestIngressBotCookieScopeAndMissingVerifier(t *testing.T) {
 	if !s.botChallenge(rec, req, mid, v) || rec.Code != http.StatusServiceUnavailable {
 		t.Fatal(rec.Code)
 	}
-	form := httptest.NewRequest(http.MethodPost, "https://"+host+botPath, strings.NewReader("cf-turnstile-response=verification&next=%2Fexample"))
-	form.Header.Set("Origin", "https://"+host)
-	form.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if policy := rec.Header().Get("Referrer-Policy"); policy != "same-origin" {
+		t.Fatalf("a browser cannot send its same-origin form Origin with this referrer policy: %q", policy)
+	}
+	origin := "https://" + host + ":8443"
+	newForm := func(submittedOrigin string) *http.Request {
+		form := httptest.NewRequest(http.MethodPost, origin+botPath, strings.NewReader("cf-turnstile-response=verification&next=%2Fexample"))
+		form.Header.Set("Origin", submittedOrigin)
+		form.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		return form
+	}
+	for _, invalid := range []string{"null", "https://" + host, "https://other.example.test:8443"} {
+		refused := httptest.NewRecorder()
+		if !s.botChallenge(refused, newForm(invalid), mid, v) || refused.Code != http.StatusForbidden {
+			t.Fatalf("accepted Origin %q with status %d", invalid, refused.Code)
+		}
+	}
+	form := newForm(origin)
 	rec = httptest.NewRecorder()
 	if !s.botChallenge(rec, form, mid, v) || rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/example" {
 		t.Fatal(rec.Code)

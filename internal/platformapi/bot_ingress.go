@@ -175,6 +175,9 @@ func (s *Server) botChallenge(w http.ResponseWriter, r *http.Request, mid string
 		return true
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// A native form POST sends Origin: null under no-referrer. Keep the
+	// same-origin Origin check and omit the referrer to the external widget.
+	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src https://challenges.cloudflare.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 	w.WriteHeader(http.StatusServiceUnavailable)
 	_ = botHTML.Execute(w, struct{ Next, SiteKey string }{botReturnPath(r.URL.RequestURI()), bot.siteKey})
