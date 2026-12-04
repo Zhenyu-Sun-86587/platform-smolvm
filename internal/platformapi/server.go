@@ -208,7 +208,8 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		code, status = "RESOURCE_LIMIT", http.StatusTooManyRequests
 	case errors.As(err, &upstream) && upstream.Code == "UPSTREAM_UNAVAILABLE" && upstream.Status == http.StatusBadGateway:
 		code, status = upstream.Code, upstream.Status
-	case errors.As(err, &upstream) && upstream.Code == "RESOURCE_LIMIT" && upstream.Status == http.StatusRequestEntityTooLarge:
+	case errors.As(err, &upstream) && upstream.Code == "RESOURCE_LIMIT" &&
+		(upstream.Status == http.StatusRequestEntityTooLarge || upstream.Status == http.StatusTooManyRequests):
 		code, status = upstream.Code, upstream.Status
 	case errors.Is(err, registry.ErrNotFound), errors.Is(err, rt.ErrNotFound), errors.Is(err, sql.ErrNoRows):
 		code, status = "NOT_FOUND", 404

@@ -116,9 +116,11 @@ func (a *Adapter) ReadSavedFiles(ctx context.Context, in rt.SavedFileRequest, ou
 		var fault *nodeproto.Failure
 		if errors.As(err, &fault) && nodeproto.SavedFileFault(fault.Code) {
 			msg := map[string]string{
+				"FILE_NOT_FOUND": "The path does not exist in the saved filesystem.",
 				"FILE_TYPE":      "The saved path has an unsupported file type.",
 				"FILE_TOO_LARGE": "The saved read exceeds its limit.",
 				"FILE_RANGE":     "The requested range falls outside the saved file.",
+				"RESOURCE_LIMIT": "The Worker has reached its saved file reader or scratch space limit.",
 			}[fault.Code]
 			if msg == "" {
 				msg = "This path is unavailable in the saved filesystem."

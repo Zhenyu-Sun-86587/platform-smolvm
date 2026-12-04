@@ -248,6 +248,8 @@ func savedFileError(err error) error {
 		switch upstream.Code {
 		case "FILE_NOT_FOUND":
 			return guestfiles.NewPathFailure(upstream.Code, rt.ErrNotFound, upstream.Message)
+		case "RESOURCE_LIMIT":
+			return &rt.Error{Code: upstream.Code, Message: upstream.Message, Status: http.StatusTooManyRequests}
 		case "SAVED_FILE_UNAVAILABLE", "FILE_TYPE", "FILE_TOO_LARGE":
 			return &lifecycle.Failure{Code: upstream.Code, Message: upstream.Message}
 		case "FILE_RANGE":

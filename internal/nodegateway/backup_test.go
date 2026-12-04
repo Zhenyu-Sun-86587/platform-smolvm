@@ -127,6 +127,31 @@ func TestRemoteBackupDigestAndIncompleteMembers(t *testing.T) {
 	badDigest.Close()
 }
 
+func TestRemoteSavedFilesPreserveMissingAndScratchLimit(t *testing.T) {
+	ca := newTestCA(t)
+	controller, pin := ca.leaf(t, nodeproto.ControllerURI(testAuthority), x509.ExtKeyUsageClientAuth)
+	journal := testState(t, filepath.Join(t.TempDir(), "journal"), testAuthority)
+	node := testNode(t, ca, testAuthority, testRoute, fake("worker-a"), journal, controller, pin,
+		func(s *Server, mux *http.ServeMux) {
+			backupRPC(s, mux, make(chan struct{}, 2), nodeproto.SavedFilesPath,
+				func(_ context.Context, _ nodeproto.Route, _ Route, in rt.SavedFileRequest) (backupSource, error) {
+					code := "FILE_NOT_FOUND"
+					if in.CaptureID == "budget-exhausted" {
+						code = "RESOURCE_LIMIT"
+					}
+					return backupSource{}, savedFileRPCError(&rt.Error{Code: code, Message: "raw Worker detail"})
+				})
+		})
+	adapter := node.client.Adapter(testRoute)
+	for capture, code := range map[string]string{"missing-file": "FILE_NOT_FOUND", "budget-exhausted": "RESOURCE_LIMIT"} {
+		_, err := adapter.ReadSavedFiles(t.Context(), rt.SavedFileRequest{CaptureID: capture}, io.Discard)
+		var failure *rt.Error
+		if !errors.As(err, &failure) || failure.Code != code || failure.Message == "" || failure.Message == "raw Worker detail" {
+			t.Fatalf("read %s: got %v, want scoped %s", capture, err, code)
+		}
+	}
+}
+
 func TestRemoteBackupLimitsLeaveControlAvailable(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()

@@ -227,13 +227,13 @@ func writeRPCFailure(w http.ResponseWriter, failure *nodeproto.Failure) {
 		status = http.StatusBadRequest
 	case nodeproto.CodeAuthority, nodeproto.CodeForbidden:
 		status = http.StatusForbidden
-	case nodeproto.CodeRoute, nodeproto.CodeNotFound:
+	case nodeproto.CodeRoute, nodeproto.CodeNotFound, "FILE_NOT_FOUND":
 		status = http.StatusNotFound
 	case nodeproto.CodeConflict, nodeproto.CodeGateClosed, nodeproto.CodeNativeRefused, nodeproto.CodeMigrationRootUnavailable, nodeproto.CodeMigrationPrecopyUnavailable:
 		status = http.StatusConflict
 	case nodeproto.CodeUnsupported:
 		status = http.StatusNotImplemented
-	case nodeproto.CodeBusy:
+	case nodeproto.CodeBusy, "RESOURCE_LIMIT":
 		status = http.StatusTooManyRequests
 	}
 	w.Header().Set("Content-Type", "application/json")

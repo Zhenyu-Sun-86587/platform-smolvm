@@ -136,10 +136,14 @@ func (s *Server) registerSavedFiles(mux *http.ServeMux) {
 			return backupSource{}, err
 		}
 		file, size, err := route.Worker.OpenSavedFiles(ctx, in)
-		var fault *rt.Error
-		if errors.As(err, &fault) && nodeproto.SavedFileFault(fault.Code) {
-			return backupSource{}, &nodeproto.Failure{Code: fault.Code}
-		}
-		return backupSource{file: file, size: size}, err
+		return backupSource{file: file, size: size}, savedFileRPCError(err)
 	})
+}
+
+func savedFileRPCError(err error) error {
+	var fault *rt.Error
+	if errors.As(err, &fault) && nodeproto.SavedFileFault(fault.Code) {
+		return &nodeproto.Failure{Code: fault.Code}
+	}
+	return err
 }

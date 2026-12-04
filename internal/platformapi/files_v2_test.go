@@ -32,6 +32,7 @@ func TestHTTPFileV2FileFailureEnvelope(t *testing.T) {
 		{&lifecycle.Failure{Code: "FILE_NOT_DIRECTORY", Message: "expected a directory"}, 409, "FILE_NOT_DIRECTORY", "FILE_NOT_DIRECTORY"},
 		{auth.ErrForbidden, 403, "PERMISSION_DENIED", ""},
 		{registry.ErrNotFound, 404, "NOT_FOUND", ""},
+		{savedFileError(&rt.Error{Code: "RESOURCE_LIMIT", Message: "saved file scratch budget exhausted"}), 429, "RESOURCE_LIMIT", ""},
 	} {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, "/v1/machines/machine/files/v2/read?path=/test", nil)

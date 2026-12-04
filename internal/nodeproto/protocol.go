@@ -401,7 +401,7 @@ func ValidMember(member string) bool {
 
 func SavedFileFault(code string) bool {
 	switch code {
-	case "SAVED_FILE_UNAVAILABLE", "FILE_TYPE", "FILE_TOO_LARGE", "FILE_RANGE":
+	case "SAVED_FILE_UNAVAILABLE", "FILE_NOT_FOUND", "FILE_TYPE", "FILE_TOO_LARGE", "FILE_RANGE", "RESOURCE_LIMIT":
 		return true
 	default:
 		return false
