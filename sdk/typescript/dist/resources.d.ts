@@ -13,6 +13,14 @@ export interface MachineListOptions extends Omit<PageOptions, "cursor"> {
     labels?: readonly string[];
 }
 export type PowerAction = "start" | "stop" | "reboot" | "pause" | "resume" | "wake" | "standby" | "hibernate";
+export interface MachineConsoleCursor {
+    incarnation?: string;
+    after?: number;
+}
+export interface MachineConsoleOptions extends MachineConsoleCursor {
+    follow?: boolean;
+    signal?: AbortSignal;
+}
 export declare class MachinesResource {
     private readonly client;
     readonly spec: MachineSpecsResource;
@@ -66,6 +74,8 @@ export declare class MachinesResource {
     }): Promise<import("./machine-ingress.js").IngressSettings>;
     /** Discover the create fields for a System template. Remote Workers use platform placement. */
     systemPlacement(signal?: AbortSignal): Promise<Pick<CreateMachine, "boot_mode" | "runtime_instance_id" | "placement">>;
+    logs(id: string, options?: MachineConsoleOptions): AsyncGenerator<Uint8Array>;
+    suggestAvailableName(signal?: AbortSignal): Promise<string>;
     create(spec: CreateMachine, options?: WriteOptions): Promise<Operation>;
     get(id: string, signal?: AbortSignal): Promise<Machine>;
     list(options?: MachineListOptions | AbortSignal): AsyncGenerator<Machine, any, any>;
@@ -141,6 +151,7 @@ export interface ExecSpec {
     rows?: number;
     wait_seconds?: number;
     timeout_seconds?: number;
+    foreground?: boolean;
 }
 export interface ExecFrame {
     stream: "stdout" | "stderr" | "pty";
@@ -188,14 +199,19 @@ export declare class ExecsResource {
     private readonly client;
     constructor(client: Client);
     start(id: string, spec: ExecSpec, options?: WriteOptions): Promise<ExecSession>;
+    run(id: string, spec: ExecSpec, { timeoutMs, onUpdate, ...options }?: WriteOptions & WaitOptions<ExecSession>): Promise<ExecSession>;
     get(id: string, signal?: AbortSignal): Promise<ExecSession>;
     list(id: string, signal?: AbortSignal): AsyncGenerator<ExecListItem, any, any>;
     listPage(id: string, options?: PageOptions): Promise<Page<ExecListItem>>;
-    wait(id: string, options?: WaitOptions<ExecSession>): Promise<ExecSession>;
+    wait(id: string, options?: WaitOptions<ExecSession> & {
+        foreground?: boolean;
+    }): Promise<ExecSession>;
     terminate(id: string, signal?: AbortSignal): Promise<ExecSession>;
     readOutput(id: string, { cursor, limit, wait, signal }?: ExecOutputOptions): Promise<ExecOutput>;
     output(id: string, options?: ExecOutputOptions): AsyncGenerator<ExecOutput>;
-    attach(id: string, signal?: AbortSignal): Promise<WebSocket>;
+    attach(id: string, signal?: AbortSignal, { foreground }?: {
+        foreground?: boolean | undefined;
+    }): Promise<WebSocket>;
 }
 export declare const maxUploadBytes: number;
 export interface FileReadOptions {

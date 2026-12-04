@@ -140,16 +140,16 @@ export class GuestClient extends Client {
         const { epoch, key } = intent ?? await this.intent(signal);
         return { machine_id: identity.machine_id, control_epoch: epoch, idempotency_key: key };
     }
-    /** Submit once and return the accepted Operation without waiting inside the Guest. */
+    /** Confirm this machine by name and return its accepted delete Operation. */
     async deleteSelf({ confirm, receipt, signal }) {
-        if (confirm !== true)
-            throw new Error("Guest self-delete requires explicit confirmation");
+        if (typeof confirm !== "string" || !confirm.trim())
+            throw new Error("Guest self-delete requires explicit confirmation by machine name");
         const original = { ...receipt };
         signal?.throwIfAborted();
         let response;
         try {
             response = await this.response("guest/self-delete", {
-                method: "POST", signal, body: JSON.stringify({ confirm: true }),
+                method: "POST", signal, body: JSON.stringify({ confirm }),
                 headers: { ...guestSelfDeleteHeaders(original), "Content-Type": "application/json", [targetHeader]: original.machine_id },
             });
             const op = await response.json();

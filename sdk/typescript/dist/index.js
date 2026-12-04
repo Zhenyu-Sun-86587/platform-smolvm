@@ -556,10 +556,10 @@ export class Client {
     clone(id, childName, options) {
         return this.machineMutation(id, "clones", { child_name: childName, copy_policy: "managed_clean" }, options);
     }
-    async fork(id, childName, { requireIndependent, memoryForkBackend, isolated, ...options } = {}) {
+    async fork(id, childName, { requireIndependent, memoryForkBackend, isolated, deleteAfter, ...options } = {}) {
         if (memoryForkBackend && !requireIndependent)
             throw new TypeError("memoryForkBackend requires requireIndependent: true");
-        return this.machineMutation(id, "forks", { child_name: childName, require_independent: requireIndependent || undefined, memory_fork_backend: memoryForkBackend, isolated }, options);
+        return this.machineMutation(id, "forks", { child_name: childName, require_independent: requireIndependent || undefined, memory_fork_backend: memoryForkBackend, isolated, delete_after: deleteAfter }, options);
     }
     forkBatch(id, request, options) {
         return this.machineMutation(id, "fork-batches", { require_independent: true, ...request }, options);
