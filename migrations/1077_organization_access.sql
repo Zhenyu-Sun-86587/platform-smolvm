@@ -119,3 +119,20 @@ CREATE TABLE composio_job_bindings (
     PRIMARY KEY (principal_id, job_id, toolkit)
 );
 DROP TABLE legacy_composio_job_bindings;
+
+CREATE TABLE organization_domains (
+    host TEXT PRIMARY KEY,
+    organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    claim_id TEXT NOT NULL UNIQUE,
+    verified INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0,1))
+);
+CREATE INDEX organization_domains_by_org ON organization_domains(organization_id, host);
+
+CREATE TABLE organization_vpn (
+    organization_id TEXT PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL CHECK (provider IN ('tailscale','netbird')),
+    interface TEXT NOT NULL UNIQUE,
+    address TEXT NOT NULL UNIQUE,
+    management_url TEXT NOT NULL DEFAULT '',
+    config_id TEXT NOT NULL UNIQUE
+);

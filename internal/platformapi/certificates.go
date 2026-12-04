@@ -122,10 +122,14 @@ func (s *Server) StartTCP(ctx context.Context) {
 		return
 	}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool, Certificates: []tls.Certificate{crt}, SessionTicketsDisabled: true}
-	listeners := map[string]net.Listener{}
+	type privateTCP struct {
+		listener net.Listener
+		vpn      organizationVPN
+	}
+	listeners := map[string]privateTCP{}
 	defer func() {
 		for _, l := range listeners {
-			l.Close()
+			l.listener.Close()
 		}
 	}()
 	tick := time.NewTicker(time.Second)
@@ -140,16 +144,31 @@ func (s *Server) StartTCP(ctx context.Context) {
 				if err != nil {
 					continue
 				}
-				seen[v.ID] = true
-				if listeners[v.ID] != nil {
-					continue
-				}
-				host, _, _ := net.SplitHostPort(s.Config.API.Listen)
-				l, err := tls.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(v.PublicPort)), cfg)
+				vpn, err := s.vpnForMachine(ctx, v.MachineID)
 				if err != nil {
 					continue
 				}
-				listeners[v.ID] = l
+				seen[v.ID] = true
+				if current, ok := listeners[v.ID]; ok {
+					if current.vpn == vpn {
+						continue
+					}
+					current.listener.Close()
+					delete(listeners, v.ID)
+				}
+				var base net.Listener
+				port := strconv.Itoa(v.PublicPort)
+				if vpn.ID != "" {
+					base, err = vpn.listenTCP(ctx, port)
+				} else {
+					host, _, _ := net.SplitHostPort(s.Config.API.Listen)
+					base, err = net.Listen("tcp", net.JoinHostPort(host, port))
+				}
+				if err != nil {
+					continue
+				}
+				l := tls.NewListener(base, cfg)
+				listeners[v.ID] = privateTCP{listener: l, vpn: vpn}
 				go func(id string, port int) {
 					for {
 						c, err := l.Accept()
@@ -158,7 +177,7 @@ func (s *Server) StartTCP(ctx context.Context) {
 						}
 						select {
 						case slots <- struct{}{}:
-							go func() { defer func() { <-slots }(); s.tcpClient(ctx, c.(*tls.Conn), id, port) }()
+							go func() { defer func() { <-slots }(); s.tcpClient(ctx, c.(*tls.Conn), id, port, vpn) }()
 						default:
 							c.Close()
 						}
@@ -168,7 +187,7 @@ func (s *Server) StartTCP(ctx context.Context) {
 			rows.Close()
 			for id, l := range listeners {
 				if !seen[id] {
-					l.Close()
+					l.listener.Close()
 					delete(listeners, id)
 				}
 			}
@@ -200,7 +219,7 @@ func (s *Server) certPrincipal(ctx context.Context, der []byte, v service) (auth
 	}
 	return p, auth.ErrForbidden
 }
-func (s *Server) tcpClient(ctx context.Context, c *tls.Conn, serviceID string, port int) {
+func (s *Server) tcpClient(ctx context.Context, c *tls.Conn, serviceID string, port int, vpn organizationVPN) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(10 * time.Second))
 	if c.HandshakeContext(ctx) != nil {
@@ -220,7 +239,11 @@ func (s *Server) tcpClient(ctx context.Context, c *tls.Conn, serviceID string, p
 	if err != nil {
 		return
 	}
-	b, check, end, err := s.resolve(ctx, p, v)
+	vpnGuard := func(ctx context.Context) error { return s.checkMachineVPN(ctx, v.MachineID, vpn) }
+	if vpnGuard(ctx) != nil {
+		return
+	}
+	b, check, end, err := s.resolveGuarded(ctx, p, v, vpnGuard)
 	if err != nil {
 		return
 	}

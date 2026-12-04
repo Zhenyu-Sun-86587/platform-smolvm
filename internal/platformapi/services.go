@@ -628,7 +628,11 @@ func (s *Server) awaitNativeSSHKey(ctx context.Context, p auth.Principal, b regi
 
 func (s *Server) serviceHTTP(w http.ResponseWriter, r *http.Request, host string) {
 	mid := s.webMachine(host)
-	defaultEntrance := mid != ""
+	organization, viaOrganization := s.organizationWebHost(r.Context(), host)
+	if viaOrganization {
+		mid = organization.Machine
+	}
+	defaultEntrance := mid != "" && organization.Proxy.ID == ""
 	domain, custom := s.activeDomain(r.Context(), host)
 	if custom {
 		mid = domain.MachineID
@@ -639,12 +643,25 @@ func (s *Server) serviceHTTP(w http.ResponseWriter, r *http.Request, host string
 	proxy, proxyParent, customProxy := s.customProxyForHost(r.Context(), host)
 	if customProxy {
 		v = proxy
+	} else if viaOrganization && organization.Proxy.ID != "" {
+		v = organization.Proxy
 	} else if mid == "" {
 		v, err = s.httpServiceForHost(r.Context(), host)
 	} else {
 		v, settings, err = s.defaultHTTPSTarget(r.Context(), mid)
 	}
 	v.publicHTTPS = defaultEntrance && settings.HTTPSPublic && r.URL.Path != "/.sandbox/session"
+	machine := v.MachineID
+	if machine == "" {
+		machine = mid
+	}
+	entrance, _ := r.Context().Value(vpnContextKey{}).(organizationVPN)
+	if machine == "" || errors.Is(err, registry.ErrNotFound) || errors.Is(err, sql.ErrNoRows) ||
+		s.checkMachineVPN(r.Context(), machine, entrance) != nil {
+		w.Header().Set(gateway.ForwardingHeader, "not_started")
+		http.NotFound(w, r)
+		return
+	}
 	if err != nil {
 		w.Header().Set(gateway.ForwardingHeader, "not_started")
 		if !v.publicHTTPS && s.machineWebNavigation(w, r, host) {
@@ -683,7 +700,26 @@ func (s *Server) serviceHTTP(w http.ResponseWriter, r *http.Request, host string
 		return
 	}
 	var guard func(context.Context) error
-	if customProxy {
+	if viaOrganization {
+		guard = func(ctx context.Context) error {
+			fresh, ok := s.organizationWebHost(ctx, host)
+			if !ok || fresh.Domain.Claim != organization.Domain.Claim || fresh.Machine != organization.Machine ||
+				fresh.Proxy.ID != organization.Proxy.ID || fresh.Proxy.Revision != organization.Proxy.Revision {
+				return registry.ErrRevision
+			}
+			if fresh.Proxy.ID != "" {
+				return nil
+			}
+			target, policy, err := s.defaultHTTPSTarget(ctx, mid)
+			if err != nil {
+				return err
+			}
+			if target.Revision != v.Revision || policy.Revision != settings.Revision {
+				return registry.ErrRevision
+			}
+			return s.checkBotAdmission(r, ctx, mid, settings)
+		}
+	} else if customProxy {
 		guard = func(ctx context.Context) error {
 			current, parent, ok := s.customProxyForHost(ctx, host)
 			if !ok || parent.ID != proxyParent.ID || parent.Revision != proxyParent.Revision || current.ID != v.ID || current.Revision != v.Revision {
@@ -714,6 +750,16 @@ func (s *Server) serviceHTTP(w http.ResponseWriter, r *http.Request, host string
 			}
 			return nil
 		}
+	}
+	routeGuard := guard
+	guard = func(ctx context.Context) error {
+		if err := s.checkMachineVPN(ctx, machine, entrance); err != nil {
+			return err
+		}
+		if routeGuard != nil {
+			return routeGuard(ctx)
+		}
+		return nil
 	}
 	if s.serveBrowserPreviewWake(w, r, p, v, settings, guard) {
 		return

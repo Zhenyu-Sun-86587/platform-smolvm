@@ -56,7 +56,7 @@ func testIngressServer(t *testing.T) (*Server, string, func(string, ...any)) {
 
 func TestIngressSettingsRawRevisionAndSSH(t *testing.T) {
 	ctx := context.Background()
-	s, mid, _ := testIngressServer(t)
+	s, mid, exec := testIngressServer(t)
 	s.Config.Gateway.RawPublicHost = "127.0.0.1"
 	s.Config.Gateway.RawPortRange = []int{45500, 45520}
 	p, err := s.Auth.Bootstrap(ctx, "test", "ingress-test-password")

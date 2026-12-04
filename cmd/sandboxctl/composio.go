@@ -24,15 +24,16 @@ type appAuthorization struct {
 
 func (c *client) composioCommand() *cobra.Command {
 	group := &cobra.Command{Use: "composio", Short: "Manage application connections and tools"}
+	group.PersistentFlags().Bool("shared", false, "Manage shared connections in the current organization")
 	group.AddCommand(c.composioConnect(), c.composioCatalogue(), c.composioExecute(),
 		sub("list", "List your app connections", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
-			return c.show(cmd, composioAPI+"/connections")
+			return c.show(cmd, composioConnectionPath(cmd, composioAPI+"/connections"))
 		}),
 		sub("status CONNECTION", "Refresh and show a connection's authorization status", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
-			return c.show(cmd, providerAccountPath(composioAPI+"/connections", args[0]))
+			return c.show(cmd, composioConnectionPath(cmd, providerAccountPath(composioAPI+"/connections", args[0])))
 		}),
 		sub("cancel CONNECTION", "Cancel pending app authorization", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
-			return c.mutation(cmd, http.MethodPost, providerAccountPath(composioAPI+"/connections", args[0], "cancel"), struct{}{}, 0)
+			return c.mutation(cmd, http.MethodPost, composioConnectionPath(cmd, providerAccountPath(composioAPI+"/connections", args[0], "cancel")), struct{}{}, 0)
 		}),
 		sub("bindings MACHINE", "Show the machine's selected app connections", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 			return c.show(cmd, providerAccountPath(composioAPI+"/machines", args[0], "bindings"))
@@ -50,6 +51,13 @@ func (c *client) composioCommand() *cobra.Command {
 	return group
 }
 
+func composioConnectionPath(cmd *cobra.Command, path string) string {
+	if shared, _ := cmd.Flags().GetBool("shared"); shared {
+		return path + "?scope=shared"
+	}
+	return path
+}
+
 func (c *client) composioConnect() *cobra.Command {
 	var alias string
 	var wait time.Duration
@@ -60,7 +68,7 @@ func (c *client) composioConnect() *cobra.Command {
 		}
 		payload := map[string]string{"toolkit": args[0], "alias": alias}
 		var current appAuthorization
-		raw, err := c.composioMutation(cmd, composioAPI+"/connections", payload, &current, "")
+		raw, err := c.composioMutation(cmd, composioConnectionPath(cmd, composioAPI+"/connections"), payload, &current, "")
 		if err != nil {
 			return err
 		}
@@ -79,7 +87,7 @@ func (c *client) composioConnect() *cobra.Command {
 		if wait == 0 {
 			return c.print(cmd, raw)
 		}
-		path := providerAccountPath(composioAPI+"/connections", current.ID)
+		path := composioConnectionPath(cmd, providerAccountPath(composioAPI+"/connections", current.ID))
 		timer := time.NewTimer(wait)
 		defer timer.Stop()
 		tick := time.NewTicker(2 * time.Second)

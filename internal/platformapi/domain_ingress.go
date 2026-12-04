@@ -93,6 +93,9 @@ func (s *Server) customHTTPSRequest(r *http.Request, host string) bool {
 	if !ok {
 		_, _, ok = s.customProxyForHost(r.Context(), host)
 	}
+	if !ok {
+		_, ok = s.organizationWebHost(r.Context(), host)
+	}
 	return ok
 }
 
@@ -220,6 +223,14 @@ func (s *Server) domainRoutes() {
 					}
 					_, err = tx.ExecContext(ctx, "DELETE FROM machine_domains WHERE domain_id=?", d.ID)
 				case errors.Is(err, sql.ErrNoRows):
+					var reserved bool
+					if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM organization_domains
+						WHERE host=?1 OR host LIKE '%.'||?1 OR ?1 LIKE '%.'||host)`, host).Scan(&reserved); err != nil {
+						return registry.MutationResult{}, err
+					}
+					if reserved {
+						return registry.MutationResult{}, registry.ErrConflict
+					}
 					id, idErr := registry.NewID("domain_")
 					if idErr != nil {
 						return registry.MutationResult{}, idErr
@@ -279,6 +290,9 @@ func (s *Server) IngressTLS() (*tls.Config, error) {
 				if _, ok := s.publishedNamedHTTPS(ctx, host); ok && s.Config.Gateway.NamedServiceTLS.Mode == "" {
 					return nil
 				}
+				if _, ok := s.organizationWebHost(ctx, host); ok && s.organizationCNAME(ctx, s.domainResolver(), host) {
+					return nil
+				}
 				d, err := s.domainByHost(ctx, host)
 				if err != nil || d.State != "pending_certificate" && d.State != "active" {
 					if proxy, parent, ok := s.customProxyForHost(ctx, host); ok && s.verifyCustomProxyDNS(ctx, s.domainResolver(), parent, proxy.PublicHost) == nil {
@@ -308,7 +322,7 @@ func (s *Server) IngressTLS() (*tls.Config, error) {
 			configured, _ = x509.ParseCertificate(first.Bytes)
 		}
 	}
-	return &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"h2", "http/1.1", acme.ALPNProto},
+	s.ingress.tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"h2", "http/1.1", acme.ALPNProto},
 		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			host := strings.ToLower(hello.ServerName)
 			if !config.DNSHostname(host) {
@@ -322,6 +336,17 @@ func (s *Server) IngressTLS() (*tls.Config, error) {
 			}
 			if proxy, parent, ok := s.customProxyForHost(hello.Context(), host); ok {
 				return s.customProxyCertificate(hello, proxy, parent, configured, s.domainResolver())
+			}
+			if route, ok := s.organizationWebHost(hello.Context(), host); ok {
+				ctx, cancel := context.WithTimeout(hello.Context(), 4*time.Second)
+				defer cancel()
+				if !s.organizationCNAME(ctx, s.domainResolver(), host) {
+					return nil, errors.New("the hostname does not resolve to the organization's entrance")
+				}
+				if slices.Equal(hello.SupportedProtos, []string{acme.ALPNProto}) {
+					return s.ingress.domainIssuer.challenge(hello)
+				}
+				return s.namedHTTPSCertificate(hello, route.certificateTarget(host), configured, s.ingress.domainIssuer)
 			}
 			if slices.Equal(hello.SupportedProtos, []string{acme.ALPNProto}) {
 				d, err := s.domainByHost(hello.Context(), host)
@@ -337,7 +362,8 @@ func (s *Server) IngressTLS() (*tls.Config, error) {
 			}
 			return nil, nil
 		},
-	}, nil
+	}
+	return s.ingress.tlsConfig, nil
 }
 
 type acmeDomainIssuer struct{ manager *autocert.Manager }
@@ -474,6 +500,11 @@ func (s *Server) reconcileDomainsOnce(ctx context.Context) {
 		if !live {
 			service, _, live = s.customProxyForHost(ctx, host)
 		}
+		if !live {
+			if route, ok := s.organizationWebHost(ctx, host); ok {
+				service, live = route.certificateTarget(host), true
+			}
+		}
 		if !live || service.ID != value.(liveDomainCertificate).ID {
 			s.ingress.namedCertificates.CompareAndDelete(key, value)
 		}
@@ -511,6 +542,7 @@ func (s *Server) reconcileDomainsOnce(ctx context.Context) {
 	})
 
 	resolver := s.domainResolver()
+	s.checkOrganizationDomains(ctx, resolver)
 	for _, d := range desired {
 		if ctx.Err() != nil {
 			return

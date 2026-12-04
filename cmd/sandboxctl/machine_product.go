@@ -140,7 +140,7 @@ func (c *client) lifecycleDefaults() *cobra.Command {
 func (c *client) networks() *cobra.Command {
 	group := c.list("networks", "networks", false)
 	group.Short = "Inspect registered Worker private networks and defaults"
-	group.AddCommand(c.list("list", "networks", false))
+	group.AddCommand(c.list("list", "networks", false), c.organizationDomains(), c.organizationVPN())
 	group.AddCommand(sub("attachment MACHINE", "Read the current workspace network attachment", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		return c.showMachine(cmd, args[0], "/network")
 	}))

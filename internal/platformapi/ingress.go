@@ -2,6 +2,7 @@ package platformapi
 
 import (
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 )
 
 type ingressRuntime struct {
+	vpnListeners      sync.Map
+	tlsConfig         *tls.Config
 	probes            sync.Map
 	raw               sync.Map
 	certificates      sync.Map
@@ -208,11 +211,14 @@ func (s *Server) machineIngressRoutes() {
 	s.defaultPreviewRoute()
 	s.rawIngressRoutes()
 	s.domainRoutes()
+	s.organizationDomainRoutes()
+	s.organizationVPNRoutes()
 }
 
 // StartIngress reconciles subnet publications without waiting for public traffic or waking a Guest.
 func (s *Server) StartIngress(ctx context.Context) {
 	go s.reconcileRawIngress(ctx)
+	go s.reconcileOrganizationVPN(ctx)
 	go s.reconcileDomains(ctx)
 	go s.renewHostBoundTrust(ctx)
 }

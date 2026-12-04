@@ -68,6 +68,7 @@ func rawProtocolNames(flags int) []string {
 type rawListenerKey struct{ ID, Protocol string }
 
 type rawListener struct {
+	vpn             organizationVPN
 	mu              sync.Mutex
 	stop            context.CancelFunc
 	mapping         rawMapping
@@ -76,7 +77,7 @@ type rawListener struct {
 	upstream        string
 }
 
-func (s *Server) rawView(m rawMapping, machine registry.Machine, wakeSupport string) map[string]any {
+func (s *Server) rawView(ctx context.Context, m rawMapping, machine registry.Machine, wakeSupport string) map[string]any {
 	port := strconv.Itoa(int(m.PublicPort))
 	infos := make(map[string]any)
 	for _, protocol := range rawProtocolNames(m.Protocols) {
@@ -114,10 +115,11 @@ func (s *Server) rawView(m rawMapping, machine registry.Machine, wakeSupport str
 		epoch = machine.CurrentBinding.ExecutionEpoch
 		generation = machine.CurrentBinding.Generation
 	}
+	host := s.rawEndpointHost(ctx, machine.ID)
 	return map[string]any{"mapping_id": m.ID, "guest_port": m.GuestPort, "public_port": m.PublicPort,
 		"revision": m.Revision, "protocols": rawProtocolNames(m.Protocols), "worker_id": machine.WorkerID,
 		"execution_epoch": epoch, "binding_generation": generation, "state": infos, "wake_support": wakeSupport,
-		"public_endpoint": net.JoinHostPort(s.Config.Gateway.RawPublicHost, port)}
+		"public_endpoint": net.JoinHostPort(host, port)}
 }
 
 func (s *Server) rawIngressViews(ctx context.Context, m registry.Machine) ([]map[string]any, error) {
@@ -144,7 +146,7 @@ func (s *Server) rawIngressViews(ctx context.Context, m registry.Machine) ([]map
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, s.rawView(v, m, wakeSupport))
+		out = append(out, s.rawView(ctx, v, m, wakeSupport))
 	}
 	return out, rows.Err()
 }
@@ -228,10 +230,20 @@ func (s *Server) mutateRawMapping(ctx context.Context, tx *sql.Tx, mid string, g
 	if remove {
 		out["deleted"] = true
 	} else {
-		out["public_endpoint"] = net.JoinHostPort(s.Config.Gateway.RawPublicHost, strconv.Itoa(int(v.PublicPort)))
+		out["public_endpoint"] = net.JoinHostPort(s.rawEndpointHost(ctx, mid), strconv.Itoa(int(v.PublicPort)))
 	}
 	err = registry.AppendEvent(ctx, tx, "machine", mid, "", map[string]any{"action": "raw_ingress", "mapping": out}, false)
 	return registry.MutationResult{Response: lifecycle.JSON(out)}, err
+}
+
+func (s *Server) rawEndpointHost(ctx context.Context, machine string) string {
+	if vpn, err := s.vpnForMachine(ctx, machine); err == nil && vpn.ID != "" {
+		if host := machineWebHost(machine, s.Config.Gateway.AppsDomain); host != "" {
+			return host
+		}
+		return vpn.Address
+	}
+	return s.Config.Gateway.RawPublicHost
 }
 
 func (s *Server) rawAddress(port uint16) string {
@@ -335,12 +347,18 @@ func (s *Server) reconcileRawIngressOnce(ctx context.Context, slots chan struct{
 		return
 	}
 	rows.Close()
+	listening := make(map[rawListenerKey]organizationVPN)
+	for key, mapping := range desired {
+		if vpn, err := s.vpnForMachine(ctx, mapping.MachineID); err == nil {
+			listening[key] = vpn
+		}
+	}
 	s.ingress.raw.Range(func(key, value any) bool {
 		l := value.(*rawListener)
 		l.mu.Lock()
 		failed := l.failed
 		l.mu.Unlock()
-		if _, ok := desired[key.(rawListenerKey)]; !ok || failed {
+		if vpn, ok := listening[key.(rawListenerKey)]; !ok || failed || l.vpn != vpn {
 			l.stop()
 			s.ingress.raw.Delete(key)
 		}
@@ -350,9 +368,19 @@ func (s *Server) reconcileRawIngressOnce(ctx context.Context, slots chan struct{
 		if _, ok := s.ingress.raw.Load(key); ok {
 			continue
 		}
+		vpn, ok := listening[key]
+		if !ok {
+			continue
+		}
 		child, cancel := context.WithCancel(ctx)
-		l := &rawListener{stop: cancel, mapping: v}
-		socket, err := bindRaw(key.Protocol, s.rawAddress(v.PublicPort))
+		l := &rawListener{stop: cancel, mapping: v, vpn: vpn}
+		var socket rawSocket
+		var err error
+		if vpn.ID != "" {
+			socket, err = vpn.listenRaw(ctx, key.Protocol, v.PublicPort)
+		} else {
+			socket, err = bindRaw(key.Protocol, s.rawAddress(v.PublicPort))
+		}
 		if err != nil {
 			l.failed = true
 			s.ingress.raw.Store(key, l)
@@ -426,6 +454,9 @@ func (s *Server) dialRaw(ctx context.Context, key rawListenerKey, l *rawListener
 	}
 	b := *m.CurrentBinding
 	checkMapping := func(ctx context.Context) error {
+		if err := s.checkMachineVPN(ctx, v.MachineID, l.vpn); err != nil {
+			return err
+		}
 		fresh, err := s.currentRawMapping(ctx, key.ID)
 		if err != nil {
 			return err
@@ -441,6 +472,9 @@ func (s *Server) dialRaw(ctx context.Context, key rawListenerKey, l *rawListener
 			return registry.ErrMaintenance
 		}
 		return nil
+	}
+	if err := checkMapping(admission); err != nil {
+		return nil, nil, nil, err
 	}
 	var release func()
 	switch servicePower(&b) {
