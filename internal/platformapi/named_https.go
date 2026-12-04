@@ -28,12 +28,12 @@ func (s *Server) publishedNamedHTTPS(ctx context.Context, host string) (service,
 	return v, err == nil
 }
 
-func (s *Server) namedHTTPSCertificate(hello *tls.ClientHelloInfo, service service, configured *x509.Certificate) (*tls.Certificate, error) {
+func (s *Server) namedHTTPSCertificate(hello *tls.ClientHelloInfo, service service, configured *x509.Certificate, issuer domainIssuer) (*tls.Certificate, error) {
 	host := service.PublicHost
 	if configured != nil && configured.VerifyHostname(host) == nil {
 		return nil, nil
 	}
-	if issuer, ok := s.ingress.namedIssuer.(acmeDomainIssuer); ok {
+	if issuer, ok := issuer.(acmeDomainIssuer); ok {
 		return issuer.manager.GetCertificate(hello)
 	}
 	if cached, ok := s.ingress.namedCertificates.Load(host); ok {
@@ -42,7 +42,7 @@ func (s *Server) namedHTTPSCertificate(hello *tls.ClientHelloInfo, service servi
 			return v.Certificate, nil
 		}
 	}
-	cert, err := s.ingress.namedIssuer.certificate(hello.Context(), host)
+	cert, err := issuer.certificate(hello.Context(), host)
 	if err != nil {
 		return nil, err
 	}

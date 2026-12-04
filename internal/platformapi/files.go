@@ -26,9 +26,9 @@ const uploadLimit = rt.PublicFileUploadLimit
 
 func (s *Server) fileRoutes() {
 	const files = "/v1/machines/{machine}/files"
-	s.route("GET "+files, s.downloadFile)
-	s.route("GET "+files+"/list", s.listFiles)
-	s.route("PUT "+files, s.uploadFile)
+	s.routeMachineToken("GET "+files, s.downloadFile)
+	s.routeMachineToken("GET "+files+"/list", s.listFiles)
+	s.routeMachineToken("PUT "+files, s.uploadFile)
 }
 
 func guestPath(r *http.Request, directory bool) (string, error) {
@@ -84,7 +84,7 @@ type guestFileEntry = guestfiles.Entry
 
 func (s *Server) listFiles(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 	machine := r.PathValue("machine")
-	if err := p.Authorize(auth.ActionManage, machine); err != nil {
+	if err := p.Authorize(auth.ActionFiles, machine); err != nil {
 		return err
 	}
 	target, err := guestPath(r, true)
@@ -133,7 +133,7 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request, p auth.Princi
 
 func (s *Server) downloadFile(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 	machine := r.PathValue("machine")
-	if err := p.Authorize(auth.ActionManage, machine); err != nil {
+	if err := p.Authorize(auth.ActionFiles, machine); err != nil {
 		return err
 	}
 	target, err := guestPath(r, false)
@@ -203,7 +203,7 @@ type uploadResult struct {
 
 func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 	machine := r.PathValue("machine")
-	if err := p.Authorize(auth.ActionManage, machine); err != nil {
+	if err := p.Authorize(auth.ActionFiles, machine); err != nil {
 		return err
 	}
 	return s.uploadFileWithAccess(w, r, p,

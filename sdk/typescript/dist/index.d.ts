@@ -19,7 +19,7 @@ import { DomainsResource, MachineIngressResource, PortsResource } from "./machin
 import { ApiKeysResource, DisksResource, RegionsResource } from "./management-resources.js";
 import { MigrationsResource } from "./migrations.js";
 import { NetworksResource, ProxiesResource, ServicesResource } from "./networks.js";
-export * from "./errors.js";
+export { FilesystemError, MachineFileExistsError, MachineFileNotFoundError, MachineIsADirectoryError, MachineNotADirectoryError, MachinePermissionError, OperationError, PlatformError, UnknownWriteError, WaitTimeoutError } from "./errors.js";
 export * from "./resources.js";
 export * from "./snapshot-versions.js";
 export * from "./machine-storage.js";
@@ -230,6 +230,7 @@ export interface ErrorDetail {
         reason: string;
     }[];
     code?: string;
+    file_code?: string;
     message?: string;
     effect?: Effect;
     retry?: string;
@@ -607,6 +608,7 @@ export interface CreateMachine {
 }
 export interface Machine extends Omit<CreateMachine, "lifecycle_policy" | "network"> {
     web_url?: string;
+    desktop_url?: string;
     delete_at?: string;
     labels?: Record<string, string>;
     lifecycle_policy?: LifecycleStatus;
@@ -783,12 +785,18 @@ export interface Snapshot {
     created_at?: string;
     [key: string]: unknown;
 }
+export type MachineTokenAction = "exec" | "files";
+export type TokenScope = {
+    access: "read" | "manage" | "tunnel";
+    machine_id?: string;
+} | {
+    access: "machine";
+    machine_ids: string[];
+    actions: MachineTokenAction[];
+};
 export interface TokenSpec {
     label: string;
-    scope: {
-        access: "read" | "manage" | "tunnel";
-        machine_id?: string;
-    };
+    scope: TokenScope;
     expires_at?: string;
 }
 export interface VolumeSpec {

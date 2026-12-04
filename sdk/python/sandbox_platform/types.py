@@ -122,6 +122,7 @@ class Machine(TypedDict, total=False):
     ready: bool
     readiness_revision: int
     web_url: str
+    desktop_url: str
     machine_id: str
     name: str
     template_id: str
@@ -150,6 +151,12 @@ class Machine(TypedDict, total=False):
     binding: dict[str, object]
     capabilities: dict[str, Capability]
     lifecycle_policy: LifecycleStatus
+
+
+class MachineTokenScope(TypedDict):
+    access: Literal["machine"]
+    machine_ids: list[str]
+    actions: list[Literal["exec", "files"]]
 
 
 class RunningLease(TypedDict, total=False):

@@ -2,7 +2,7 @@ import { t } from "../../i18n"
 import { useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { Copy, KeyRound, Plus } from "lucide-react"
-import type { Machine, Token, TokenSpec } from "../../../../sdk/typescript/src/index"
+import type { Machine, MachineTokenAction, Token, TokenSpec } from "../../../../sdk/typescript/src/index"
 import { useCollection } from "../../api"
 import { Callout, label, segment, time } from "../../common"
 import type { Actions } from "../../main"
@@ -43,7 +43,10 @@ export function ApiKeys({ actions, revision, create, machines }: { actions: Acti
       <thead><tr>{[t("Key"), t("Access", "权限"), t("Created"), t("Expires"), t("Actions")].map(column => <th key={column} scope="col">{column}</th>)}</tr></thead>
       <tbody>{keys.items.map(token => <tr key={token.token_id}>
         <td><strong>{token.label || t("API key", "API 密钥")}</strong></td>
-        <td>{label(token.scope.access)}{token.scope.machine_id && <small>{operationTarget(machines, token.scope.machine_id)}</small>}</td>
+        <td>{token.scope.access === "machine" ? <>
+          {t("Machine token", "机器令牌")} <small>{token.scope.actions.map(label).join(", ")}</small>
+          <small>{token.scope.machine_ids.map(id => operationTarget(machines, id)).join(", ")}</small>
+        </> : <>{label(token.scope.access)}{token.scope.machine_id && <small>{operationTarget(machines, token.scope.machine_id)}</small>}</>}</td>
         <td>{time(token.created_at)}</td><td>{token.expires_at ? time(token.expires_at) : t("No expiry")}</td>
         <td>{token.revoked_at ? t(`Revoked ${time(token.revoked_at)}`, `撤销于 ${time(token.revoked_at)}`) : <Button size="sm" variant="ghost"
           onClick={() => revoke(token)}>{t("Revoke")}</Button>}</td>
@@ -57,6 +60,9 @@ function NewKey({ actions, close, machines }: { actions: Actions; close: () => v
   const [name, setName] = useState("")
   const [access, setAccess] = useState<TokenSpec["scope"]["access"]>("read")
   const [machine, setMachine] = useState("")
+  const [selectedMachines, setSelectedMachines] = useState<string[]>([])
+  const [allowExec, setAllowExec] = useState(true)
+  const [allowFiles, setAllowFiles] = useState(true)
   const [expiry, setExpiry] = useState("")
   const [issued, setIssued] = useState<Token>()
   const [busy, setBusy] = useState(false)
@@ -65,8 +71,14 @@ function NewKey({ actions, close, machines }: { actions: Actions; close: () => v
   const inFlight = useRef(false)
   const expiryDate = !!expiry && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(expiry) && Date.parse(expiry)
   const validMachine = machines?.some(item => item.machine_id === machine)
-  const valid = Boolean(name.trim()) && new TextEncoder().encode(name).length <= 120 &&
-    (machine ? validMachine : access !== "tunnel") && (!expiry || (typeof expiryDate === "number" && expiryDate > Date.now()))
+  const machineScope = access === "machine"
+  const validScope = machineScope
+    ? selectedMachines.length > 0 && selectedMachines.every(id => machines?.some(item => item.machine_id === id)) && (allowExec || allowFiles)
+    : machine ? validMachine : access !== "tunnel"
+  const now = Date.now()
+  const validExpiry = !expiry || (typeof expiryDate === "number" && expiryDate > now &&
+    (!machineScope || expiryDate <= now + 24 * 60 * 60 * 1000))
+  const valid = Boolean(name.trim()) && new TextEncoder().encode(name).length <= 120 && validScope && validExpiry
   const title = issued ? t("API key created") : t("Create API key")
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -75,9 +87,13 @@ function NewKey({ actions, close, machines }: { actions: Actions; close: () => v
     inFlight.current = true
     setBusy(true)
     setError(undefined)
+    const permitted: MachineTokenAction[] = []
+    if (allowExec) permitted.push("exec")
+    if (allowFiles) permitted.push("files")
     const request: TokenSpec = {
       label: name,
-      scope: { access, ...(machine ? { machine_id: machine } : {}) },
+      scope: access === "machine" ? { access, machine_ids: selectedMachines, actions: permitted }
+        : { access, ...(machine ? { machine_id: machine } : {}) },
       ...(expiry ? { expires_at: expiry } : {}),
     }
     try {
@@ -117,15 +133,27 @@ function NewKey({ actions, close, machines }: { actions: Actions; close: () => v
       <label>{t("Label")}<input value={name} disabled={busy} required onChange={event => setName(event.target.value)} /></label>
       <label>{t("Access")}<select value={access} disabled={busy} onChange={event => {
         const value = event.target.value
-        if (value === "read" || value === "manage" || value === "tunnel") setAccess(value)
-      }}><option value="read">{t("Read")}</option><option value="manage">{t("Manage")}</option><option value="tunnel">{t("Tunnel")}</option></select></label>
-      <label>{t("Machine")}{access !== "tunnel" && t(" (optional)")}
+        if (value === "read" || value === "manage" || value === "tunnel" || value === "machine") setAccess(value)
+      }}><option value="read">{t("Read")}</option><option value="manage">{t("Manage")}</option>
+        <option value="tunnel">{t("Tunnel")}</option><option value="machine">{t("Machine token", "机器令牌")}</option></select></label>
+      {machineScope ? <>
+        <label>{t("Machines", "机器")}
+          <select multiple value={selectedMachines} disabled={busy} required
+            onChange={event => setSelectedMachines(Array.from(event.target.selectedOptions, option => option.value))}>
+            {machines?.map(item => <option key={item.machine_id} value={item.machine_id}>{item.name}</option>)}
+          </select></label>
+        <label><input type="checkbox" checked={allowExec} disabled={busy}
+          onChange={event => setAllowExec(event.target.checked)} />{t("Run commands", "执行命令")}</label>
+        <label><input type="checkbox" checked={allowFiles} disabled={busy}
+          onChange={event => setAllowFiles(event.target.checked)} />{t("Read and write files", "读写文件")}</label>
+      </> : <label>{t("Machine")}{access !== "tunnel" && t(" (optional)")}
         <select value={machine} disabled={busy} required={access === "tunnel"} onChange={event => setMachine(event.target.value)}>
           <option value="">{access === "tunnel" ? t("Select a machine…", "选择机器…") : t("All machines", "全部机器")}</option>
           {machines?.map(item => <option key={item.machine_id} value={item.machine_id}>{item.name}</option>)}
-        </select></label>
+        </select></label>}
       <label>{t("Expiry (RFC 3339, optional)")}<input value={expiry} placeholder="2027-01-01T00:00:00Z" disabled={busy}
         onChange={event => setExpiry(event.target.value)} /></label>
+      {machineScope && <p>{t("Machine tokens expire after one hour by default. The maximum is 24 hours.", "机器令牌默认一小时后到期，最长可设为 24 小时。")}</p>}
       <Callout error={error} />
     </form>}
   </Modal>

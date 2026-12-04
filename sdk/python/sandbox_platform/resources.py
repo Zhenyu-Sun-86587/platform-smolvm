@@ -5,7 +5,7 @@ from typing import Generic, TypeVar
 
 from ._wire import TERMINAL_OPERATIONS, TERMINAL_TASKS, exec_page, item, relative, revision_wait, state_wait, task_page
 
-from .errors import PlatformError
+from .errors import response_error
 from .agent_sessions import AgentSessionsResource, AsyncAgentSessionsResource
 from .automations import AsyncAutomationsResource, AutomationsResource
 from .credential_accounts import AsyncCredentialAccountsResource, CredentialAccountsResource
@@ -59,7 +59,7 @@ class Observations(Generic[OperationResult, MachineResult]):
     @staticmethod
     def _check(response):
         if not response.is_success:
-            raise PlatformError(response)
+            raise response_error(response)
         return response
 
     def get_operation(self, operation_id) -> OperationResult:

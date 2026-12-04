@@ -1,6 +1,6 @@
 import { combineSignals, FetchTransport } from "./transport.js"
 import type { ClientOptions } from "./transport.js"
-import { OperationError, PlatformError, UnknownWriteError } from "./errors.js"
+import { OperationError, PlatformError, UnknownWriteError, responseError } from "./errors.js"
 import { checkedInteger, followEvents, observeUntil, query as withQuery } from "./streaming.js"
 import type { FollowEventsOptions, WaitOptions } from "./streaming.js"
 import { ExecsResource, FilesResource, MachinesResource, OperationsResource, TasksResource } from "./resources.js"
@@ -24,7 +24,9 @@ import { ApiKeysResource, DisksResource, RegionsResource } from "./management-re
 import { MigrationsResource } from "./migrations.js"
 import { NetworksResource, ProxiesResource, ServicesResource } from "./networks.js"
 
-export * from "./errors.js"
+export { FilesystemError, MachineFileExistsError, MachineFileNotFoundError, MachineIsADirectoryError,
+  MachineNotADirectoryError, MachinePermissionError, OperationError, PlatformError, UnknownWriteError,
+  WaitTimeoutError } from "./errors.js"
 export * from "./resources.js"
 export * from "./snapshot-versions.js"
 export * from "./machine-storage.js"
@@ -203,6 +205,7 @@ export interface ForkBatch {
 export interface ErrorDetail {
   candidates?: { worker_id: string; runtime_instance_id?: string; reason: string }[]
   code?: string
+  file_code?: string
   message?: string
   effect?: Effect
   retry?: string
@@ -411,6 +414,7 @@ export interface CreateMachine {
 }
 export interface Machine extends Omit<CreateMachine, "lifecycle_policy" | "network"> {
   web_url?: string
+  desktop_url?: string
   delete_at?: string
   labels?: Record<string, string>
   lifecycle_policy?: LifecycleStatus
@@ -558,9 +562,12 @@ export interface Snapshot {
   created_at?: string
   [key: string]: unknown
 }
+export type MachineTokenAction = "exec" | "files"
+export type TokenScope = { access: "read" | "manage" | "tunnel"; machine_id?: string }
+  | { access: "machine"; machine_ids: string[]; actions: MachineTokenAction[] }
 export interface TokenSpec {
   label: string
-  scope: { access: "read" | "manage" | "tunnel"; machine_id?: string }
+  scope: TokenScope
   expires_at?: string
 }
 export interface VolumeSpec {
@@ -727,11 +734,12 @@ export class Client {
     if (this.csrf && !["GET", "HEAD"].includes(init.method ?? "GET")) {
       headers.set("X-CSRF-Token", this.csrf)
     }
-    const response = await this.transport.fetch(this.url(path), { ...init, credentials: "same-origin", headers })
+    const url = this.url(path)
+    const response = await this.transport.fetch(url, { ...init, credentials: "same-origin", headers })
     if (!response.ok) {
       const doc = await response.json().catch(() => ({}))
       const detail = doc?.error && typeof doc.error === "object" ? doc.error : {}
-      throw new PlatformError(response.status, detail)
+      throw responseError(response.status, detail, url, init)
     }
     return response
   }

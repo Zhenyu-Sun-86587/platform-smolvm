@@ -470,11 +470,11 @@ func decodeV2(reply response, into any) error {
 	case "error":
 		switch reply.Code {
 		case "NOT_FOUND":
-			return fmt.Errorf("%w: %s", rt.ErrNotFound, reply.Message)
+			return NewPathFailure("FILE_NOT_FOUND", rt.ErrNotFound, reply.Message)
 		case "INVALID_REQUEST":
 			return fmt.Errorf("%w: %s", rt.ErrInvalid, reply.Message)
 		case "FILE_PERMISSION_DENIED":
-			return fmt.Errorf("%w: %s", auth.ErrForbidden, reply.Message)
+			return NewPathFailure(reply.Code, auth.ErrForbidden, reply.Message)
 		case "FILE_OUTCOME_UNKNOWN":
 			return v2Uncertain(errors.New(reply.Message))
 		case "FILE_CANCELLED", "FILE_NOT_DIRECTORY", "FILE_IS_DIRECTORY", "FILE_SPECIAL_TYPE", "FILE_SYMLINK",
@@ -485,6 +485,31 @@ func decodeV2(reply response, into any) error {
 		}
 	}
 	return protocolError("unexpected v2 response")
+}
+
+// PathFailure distinguishes Guest filesystem failures from machine lookup and authorization.
+type PathFailure struct {
+	Code string
+	err  error
+}
+
+func NewPathFailure(code string, cause error, message string) *PathFailure {
+	return &PathFailure{Code: code, err: fmt.Errorf("%w: %s", cause, message)}
+}
+
+func (e *PathFailure) Error() string { return e.err.Error() }
+func (e *PathFailure) Unwrap() error { return e.err }
+
+func PathFailureCode(err error) string {
+	var pathFailure *PathFailure
+	if errors.As(err, &pathFailure) {
+		return pathFailure.Code
+	}
+	var failure *lifecycle.Failure
+	if errors.As(err, &failure) && strings.HasPrefix(failure.Code, "FILE_") {
+		return failure.Code
+	}
+	return ""
 }
 
 func v2Uncertain(err error) error {

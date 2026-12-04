@@ -11,8 +11,8 @@ export function machineIngress(client, machine) {
             remove: (port, options) => client.mutate(raw(port), {}, { ...options, method: "DELETE" }),
         },
         domains: {
-            plan: (host, signal) => client.get(domain(host) + "/plan", signal),
-            confirm: (host, options) => client.mutate(domain(host), { confirm: true }, { ...options, method: "PUT" }),
+            plan: (host, signal, proxySubdomains = false) => client.get(domain(host) + "/plan" + (proxySubdomains ? "?proxy_subdomains=true" : ""), signal),
+            confirm: (host, options) => client.mutate(domain(host), { confirm: true, proxy_subdomains: options?.proxySubdomains }, { ...options, method: "PUT" }),
             remove: (host, options) => client.mutate(domain(host), {}, { ...options, method: "DELETE" }),
         },
     };
@@ -50,8 +50,8 @@ export class DomainsResource {
     async list(id, signal) {
         return (await this.client.ingress.get(id, signal)).domains;
     }
-    plan(id, host, signal) {
-        return machineIngress(this.client, id).domains.plan(host, signal);
+    plan(id, host, signal, proxySubdomains = false) {
+        return machineIngress(this.client, id).domains.plan(host, signal, proxySubdomains);
     }
     confirm(id, host, options) {
         return machineIngress(this.client, id).domains.confirm(host, options);

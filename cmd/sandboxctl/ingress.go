@@ -100,12 +100,19 @@ func (c *client) ingressCommand() *cobra.Command {
 		}
 		return path + "/" + res("domains", args[1]), nil
 	}
+	planPath := func(path string, aliases bool) string {
+		if aliases {
+			return path + "/plan?proxy_subdomains=true"
+		}
+		return path + "/plan"
+	}
+	var planAliases, addAliases bool
 	plan := sub("plan MACHINE HOST", "Print the DNS records and certificate issuance mode", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
 		path, err := domainPath(cmd, args)
 		if err != nil {
 			return err
 		}
-		return c.show(cmd, path+"/plan")
+		return c.show(cmd, planPath(path, planAliases))
 	})
 	var confirm bool
 	add := sub("add MACHINE HOST", "Confirm a custom domain and start DNS verification", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
@@ -114,7 +121,7 @@ func (c *client) ingressCommand() *cobra.Command {
 			return err
 		}
 		if !confirm {
-			if err := c.show(cmd, path+"/plan"); err != nil {
+			if err := c.show(cmd, planPath(path, addAliases)); err != nil {
 				return err
 			}
 			if c.jsonOutput {
@@ -126,8 +133,14 @@ func (c *client) ingressCommand() *cobra.Command {
 				return nil
 			}
 		}
-		return c.mutation(cmd, http.MethodPut, path, map[string]bool{"confirm": true}, 0)
+		body := map[string]bool{"confirm": true}
+		if cmd.Flags().Changed("proxy-subdomains") {
+			body["proxy_subdomains"] = addAliases
+		}
+		return c.mutation(cmd, http.MethodPut, path, body, 0)
 	})
+	plan.Flags().BoolVar(&planAliases, "proxy-subdomains", false, "Plan a wildcard record for named HTTPS proxies")
+	add.Flags().BoolVar(&addAliases, "proxy-subdomains", false, "Use a wildcard record for named HTTPS proxies")
 	add.Flags().BoolVar(&confirm, "confirm", false, "Confirm the planned DNS records")
 	drop := sub("remove MACHINE HOST", "Unbind an HTTPS domain", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
 		path, err := domainPath(cmd, args)

@@ -16,6 +16,64 @@ export class PlatformError extends Error {
   get effect() { return this.detail.effect }
 }
 
+const fileErrnos: Readonly<Record<string, string>> = {
+  FILE_NOT_FOUND: "ENOENT",
+  FILE_PERMISSION_DENIED: "EACCES",
+  FILE_EXISTS: "EEXIST",
+  FILE_IS_DIRECTORY: "EISDIR",
+  FILE_NOT_DIRECTORY: "ENOTDIR",
+  FILE_IO_FAILED: "EIO",
+  FILE_NO_SPACE: "ENOSPC",
+  FILE_READ_ONLY: "EROFS",
+  FILE_MOUNTPOINT: "EBUSY",
+  FILE_CROSS_DEVICE: "EXDEV",
+  FILE_TOO_LARGE: "EFBIG",
+}
+
+export class FilesystemError extends PlatformError {
+  constructor(status: number, detail: ErrorDetail, readonly fileCode: string,
+    readonly path?: string | Uint8Array) {
+    super(status, detail)
+    this.name = new.target.name
+  }
+
+  get platformCode() { return super.code }
+  override get code() { return fileErrnos[this.fileCode] ?? this.fileCode }
+}
+
+export class MachineFileNotFoundError extends FilesystemError {}
+export class MachinePermissionError extends FilesystemError {}
+export class MachineFileExistsError extends FilesystemError {}
+export class MachineIsADirectoryError extends FilesystemError {}
+export class MachineNotADirectoryError extends FilesystemError {}
+
+const fileErrors: Readonly<Record<string, typeof FilesystemError>> = {
+  FILE_NOT_FOUND: MachineFileNotFoundError,
+  FILE_PERMISSION_DENIED: MachinePermissionError,
+  FILE_EXISTS: MachineFileExistsError,
+  FILE_IS_DIRECTORY: MachineIsADirectoryError,
+  FILE_NOT_DIRECTORY: MachineNotADirectoryError,
+}
+
+export function responseError(status: number, detail: ErrorDetail, url: URL, init: RequestInit): PlatformError {
+  const fileCode = detail.file_code ?? (/^\/v1\/machines\/[^/]+\/files\/v2\//.test(url.pathname) ? detail.code : undefined)
+  if (typeof fileCode !== "string" || !fileCode.startsWith("FILE_")) return new PlatformError(status, detail)
+  const ErrorType = fileErrors[fileCode] ?? FilesystemError
+  let path: string | Uint8Array | undefined = url.searchParams.get("path") ?? undefined
+  let pathBytes = url.searchParams.get("path_bytes")
+  try {
+    if (init.method === "POST" && url.pathname.endsWith("/operations") && typeof init.body === "string") {
+      const body = JSON.parse(init.body)
+      path = body.path
+      pathBytes = body.path_bytes
+    }
+    if (pathBytes) path = Uint8Array.from(atob(pathBytes), char => char.charCodeAt(0))
+  } catch {
+    // Preserve the server error if a generic request supplied malformed path data.
+  }
+  return new ErrorType(status, detail, fileCode, path)
+}
+
 export class UnknownWriteError extends PlatformError {
   constructor(readonly intent: Mutation, readonly method: string, readonly path: string, cause: unknown,
     readonly revision?: number, location?: string | null,

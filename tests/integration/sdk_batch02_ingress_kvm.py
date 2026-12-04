@@ -57,7 +57,7 @@ def raw_echo(public_port, protocol, payload, timeout):
         return conn.recv(4096)
 
 
-def named_https(platform, mid, ref):
+def named_https(platform, mid, ref, vanity=None):
     program = r"""
 use IO::Socket::INET;
 my ($port, $label) = @ARGV;
@@ -82,6 +82,25 @@ while (my $client = $listener->accept()) {
 
     api, web = publish("api", SERVICE_PORT), publish("web", SERVICE_PORT + 1)
     auth = token(platform, mid)
+    if vanity is not None:
+        from custom_proxy_domains_kvm import HOST
+
+        domain = path + "/ingress/domains/" + HOST
+        plan = platform.app(domain + "/plan?proxy_subdomains=true")
+        assert plan["proxy_subdomains"] and any(record["name"] == "*." + HOST for record in plan["dns_records"]), plan
+        initial = platform.change(domain, "confirm-proxy-subdomains", {"confirm": True, "proxy_subdomains": True},
+                                  status=200, method="PUT")
+        assert initial["state"] == "pending_dns", initial
+        for record in plan["dns_records"]:
+            vanity[record["name"]] = record["value"]
+        wait_for(lambda: any(domain["host"] == HOST and domain["state"] == "active"
+                             for domain in platform.app(path + "/ingress")["domains"]), timeout=60)
+        assert public_http(platform, "api." + HOST, "private-custom-proxy")[0] == 401
+        assert public_http(platform, HOST, "custom-main", auth) == (200, b"web")
+        assert public_http(platform, "api." + HOST, "custom-api", auth) == (200, b"api")
+        print(json.dumps({"case": "custom-proxy-domains", "hosts": [HOST, "api." + HOST],
+                          "tls_verified": True, "correct_guest_ports": [web["guest_port"], api["guest_port"]]}))
+        return
     for service, label in [(api, "api"), (web, "web")]:
         host = service["public_host"]
         assert host == f"{label}.sdk-batch02-ingress.owned-services.test", host
@@ -294,12 +313,12 @@ def private_policy(platform, case):
                       "first_exec_restores": ["cleared", "authorized"], "machines_reclaimed": True}))
 
 
-def exercise(platform, case, sandboxctl):
+def exercise(platform, case, sandboxctl, vanity=None):
     if case in ("private-dns", "isolated-network"):
         return private_policy(platform, case)
     mid, _, ref = machine(platform, "sdk batch02 ingress", "native")
-    if case == "named-https":
-        return named_https(platform, mid, ref)
+    if case in ("named-https", "custom-proxy-domains"):
+        return named_https(platform, mid, ref, vanity)
     path = f"machines/{mid}"
     host = f"vm-{mid.removeprefix('m_')}.owned-services.test"
     write_service(platform, ref)
@@ -390,7 +409,7 @@ def main():
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--node", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--chromium", type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--case", choices=("https-public", "named-https", "https-bot", "raw-standby", "guest-raw",
+    parser.add_argument("--case", choices=("https-public", "named-https", "custom-proxy-domains", "https-bot", "raw-standby", "guest-raw", "host-bound-subdomains",
                                           "private-dns", "isolated-network"), required=True)
     parser.add_argument("--work-dir", default="/var/tmp", type=Path)
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
@@ -418,14 +437,25 @@ def main():
         if args.case in ("https-public", "named-https"):
             configure_named_https_certificate(root, keys, gateway)
         provider = sdk_bot_ingress_fixture.setup(root, keys, gateway, stack) if args.case == "https-bot" else None
+        if args.case == "host-bound-subdomains":
+            import host_bound_subdomains_kvm
+
+            tls_origins = host_bound_subdomains_kvm.setup(root, keys, stack)
+        vanity = None
+        if args.case == "custom-proxy-domains":
+            import custom_proxy_domains_kvm
+
+            vanity = custom_proxy_domains_kvm.setup(keys, gateway, stack)
         gateway.update(raw_public_host="127.0.0.1", raw_port_range=[46040, 46059])
         platform = Platform(args, root, stack, (NETWORK,), tls=tls, gateway=gateway, default_network=NETWORK["network_id"])
         try:
             platform.start()
             if provider is not None:
                 sdk_bot_ingress_fixture.exercise(platform, provider)
+            elif args.case == "host-bound-subdomains":
+                host_bound_subdomains_kvm.exercise(platform, tls_origins)
             else:
-                exercise(platform, args.case, args.sandboxctl)
+                exercise(platform, args.case, args.sandboxctl, vanity)
         except BaseException:
             for name in ("platform.log", "worker.log", "serve.log"):
                 if (root / name).exists():

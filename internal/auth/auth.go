@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,22 +25,48 @@ var (
 	ErrForbidden       = errors.New("permission denied")
 )
 
+// MachineTokenIssuerActive applies to credential alias c. Only machine tokens
+// issued by an API credential carry an issuer ID.
+const MachineTokenIssuerActive = `(
+	COALESCE(json_extract(c.scope_json,'$.issuer_credential_id'),'') = '' OR EXISTS (
+		SELECT 1 FROM credentials issuer WHERE issuer.id=json_extract(c.scope_json,'$.issuer_credential_id')
+		AND issuer.kind='api_token' AND issuer.principal_id=c.principal_id AND issuer.revoked_at IS NULL
+		AND (issuer.expires_at IS NULL OR issuer.expires_at > CAST(unixepoch('subsec') * 1000 AS INTEGER))
+	))`
+
 const (
 	AccessRead     = "read"
 	AccessManage   = "manage"
 	AccessTunnel   = "tunnel"
+	AccessMachine  = "machine"
 	ActionRead     = "read"
 	ActionManage   = "manage"
 	ActionTunnel   = "tunnel"
 	ActionTokens   = "tokens"
 	ActionAdmin    = "admin"
+	ActionExec     = "exec"
+	ActionFiles    = "files"
 	kindAPIToken   = "api_token"
 	kindWebSession = "web_session"
 )
 
 type Scope struct {
-	Access    string `json:"access"`
-	MachineID string `json:"machine_id,omitempty"`
+	Access     string   `json:"access"`
+	MachineID  string   `json:"machine_id,omitempty"`
+	MachineIDs []string `json:"machine_ids,omitempty"`
+	Actions    []string `json:"actions,omitempty"`
+}
+
+func (s Scope) IncludesMachine(id string) bool {
+	if s.Access == AccessMachine {
+		return slices.Contains(s.MachineIDs, id)
+	}
+	return s.MachineID == "" || s.MachineID == id
+}
+
+func (s Scope) Equal(other Scope) bool {
+	return s.Access == other.Access && s.MachineID == other.MachineID &&
+		slices.Equal(s.MachineIDs, other.MachineIDs) && slices.Equal(s.Actions, other.Actions)
 }
 
 type Principal struct {
@@ -50,18 +77,25 @@ type Principal struct {
 	Scope        Scope  `json:"scope"`
 }
 
+func (p Principal) Equal(other Principal) bool {
+	return p.ID == other.ID && p.Username == other.Username && p.DeviceID == other.DeviceID &&
+		p.CredentialID == other.CredentialID && p.Scope.Equal(other.Scope)
+}
+
 func (p Principal) Allows(action, machineID string) bool {
-	if p.ID == "" || p.Scope.MachineID != "" && p.Scope.MachineID != machineID {
+	if p.ID == "" || !p.Scope.IncludesMachine(machineID) {
 		return false
 	}
 	switch p.Scope.Access {
 	case AccessManage:
-		return action == ActionRead || action == ActionManage || action == ActionTunnel ||
+		return action == ActionRead || action == ActionManage || action == ActionTunnel || action == ActionExec || action == ActionFiles ||
 			(p.Scope.MachineID == "" && (action == ActionTokens || action == ActionAdmin))
 	case AccessRead:
 		return action == ActionRead
 	case AccessTunnel:
 		return p.Scope.MachineID != "" && action == ActionTunnel
+	case AccessMachine:
+		return action == ActionRead || slices.Contains(p.Scope.Actions, action)
 	default:
 		return false
 	}
@@ -236,7 +270,7 @@ func (s *Service) authenticate(ctx context.Context, secret, kind string) (Princi
 		FROM credentials c JOIN principals p ON p.id = c.principal_id
 		LEFT JOIN devices d ON d.credential_id = c.id AND d.principal_id = p.id
 		WHERE c.kind = ? AND c.digest = ? AND p.disabled = 0 AND c.revoked_at IS NULL
-		AND (c.expires_at IS NULL OR c.expires_at > ?)`, kind, credentialDigest(secret), time.Now().UnixMilli()).
+		AND (c.expires_at IS NULL OR c.expires_at > ?) AND `+MachineTokenIssuerActive, kind, credentialDigest(secret), time.Now().UnixMilli()).
 		Scan(&p.ID, &p.Username, &p.CredentialID, &scope, &p.DeviceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, ErrUnauthenticated
@@ -254,6 +288,28 @@ func (s *Service) authenticate(ctx context.Context, secret, kind string) (Princi
 }
 
 func validScope(scope Scope) bool {
+	if scope.Access == AccessMachine {
+		if scope.MachineID != "" || len(scope.MachineIDs) == 0 ||
+			len(scope.Actions) == 0 || len(scope.Actions) > 2 {
+			return false
+		}
+		ids := make(map[string]bool, len(scope.MachineIDs))
+		for _, id := range scope.MachineIDs {
+			if !validMachineID(id) || ids[id] {
+				return false
+			}
+			ids[id] = true
+		}
+		for _, action := range scope.Actions {
+			if action != ActionExec && action != ActionFiles {
+				return false
+			}
+		}
+		return len(scope.Actions) == 1 || scope.Actions[0] != scope.Actions[1]
+	}
+	if len(scope.MachineIDs) != 0 || len(scope.Actions) != 0 {
+		return false
+	}
 	switch scope.Access {
 	case AccessRead, AccessManage:
 		return scope.MachineID == "" || validMachineID(scope.MachineID)

@@ -15,7 +15,11 @@ import (
 )
 
 func TestSelectedTLSDeliveryVerifiesOriginAndRotatesWithoutExposure(t *testing.T) {
-	const domain = "approved.example"
+	t.Run("exact", func(t *testing.T) { testSelectedTLSDelivery(t, "approved.example", "approved.example") })
+	t.Run("subdomain", func(t *testing.T) { testSelectedTLSDelivery(t, "api.approved.example", "*.approved.example") })
+}
+
+func testSelectedTLSDelivery(t *testing.T, domain, pattern string) {
 	placeholder := "SMOLVM_SECRET_" + strings.Repeat("a", 64)
 	secret := "exact.+&/ secret-value"
 	type request struct{ query, header, body string }
@@ -63,7 +67,7 @@ func TestSelectedTLSDeliveryVerifiesOriginAndRotatesWithoutExposure(t *testing.T
 			return dialer.DialContext(ctx, network, target.String())
 		}}
 	binding := Binding{
-		Ref: strings.Repeat("b", 64), Version: 2, Placeholder: placeholder, Domains: []string{domain},
+		Ref: strings.Repeat("b", 64), Version: 2, Placeholder: placeholder, Domains: []string{pattern},
 		Parts: []string{"url", "headers", "body"}, Value: []byte(secret),
 	}
 	proxy, err := Open([]Binding{binding}, transport)
@@ -132,6 +136,20 @@ func TestSelectedTLSDeliveryVerifiesOriginAndRotatesWithoutExposure(t *testing.T
 	if got := verified(); got != (request{secret, secret, secret}) {
 		t.Fatalf("controlled TLS origin saw incorrect replacement: %+v", got)
 	}
+	if pattern != domain {
+		for _, rejected := range []string{"approved.example", "deep.api.approved.example", "api.not-approved.example"} {
+			resp, err := client.Get("https://" + rejected)
+			if err == nil {
+				resp.Body.Close()
+				t.Fatalf("unapproved host %q completed its TLS connection", rejected)
+			}
+		}
+		select {
+		case got := <-requests:
+			t.Fatalf("unapproved TLS request reached the origin: %+v", got)
+		default:
+		}
+	}
 	binding.Ref, binding.Version, binding.Value = strings.Repeat("c", 64), 3, []byte("rotated-value")
 	binding.Parts = []string{"headers", "body"}
 	if updated, err := proxy.Update([]Binding{binding}); err != nil || !updated {
@@ -161,5 +179,16 @@ func TestSelectedTLSDeliveryVerifiesOriginAndRotatesWithoutExposure(t *testing.T
 	}
 	if len(requests) != 0 {
 		t.Fatal("denied request reached the controlled origin")
+	}
+}
+
+func TestHostBoundPatternRequiresARegistrableDomain(t *testing.T) {
+	for _, pattern := range []string{"*.com", "*.co.uk", "*.github.io", "a.*.example", "*.*.example", "*.127.0.0.1"} {
+		if ValidHostPattern(pattern) {
+			t.Errorf("accepted unsafe pattern %q", pattern)
+		}
+	}
+	if !ValidHostPattern("*.example.co.uk") || !ValidHostPattern("api.example.co.uk") {
+		t.Fatal("a single wildcard or an exact name below a registrable domain should be allowed")
 	}
 }

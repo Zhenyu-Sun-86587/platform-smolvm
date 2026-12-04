@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -297,17 +298,55 @@ func TestIngressDomainDNSLocalCertificateRenewAndUnbind(t *testing.T) {
 	intermediates := x509.NewCertPool()
 	intermediates.AddCert(issuer)
 	s.ingress.domainIssuer = &localDomainCA{tls.Certificate{Certificate: [][]byte{intDER}, PrivateKey: intKey, Leaf: issuer}, roots, intermediates}
-	d := domainBinding{ID: "for-test", MachineID: mid, Host: "app.vanity.example.test", State: "pending_dns", Revision: 1}
-	exec("INSERT INTO machine_domains(host,machine_id,revision,domain_id,state) VALUES(?,?,?,?,?)", d.Host, mid, d.Revision, d.ID, d.State)
+	const host = "app.vanity.example.test"
+	owner, err := s.Auth.Bootstrap(ctx, "owner", "domain-test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := issueScopedToken(t, s, s.DB, owner, "domain management", owner.Scope)
+	control, err := s.DB.Control(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	domainPath := s.Config.API.PublicOrigin + "/v1/machines/" + mid + "/ingress/domains/" + host
+	call := func(method, path, body string) []byte {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("If-Control-Epoch", control.ControlEpoch)
+		req.Header.Set("Idempotency-Key", "confirm-proxy-subdomains")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code != 200 {
+			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body.String())
+		}
+		return w.Body.Bytes()
+	}
+	if raw := call("GET", domainPath+"/plan?proxy_subdomains=true", ""); !strings.Contains(string(raw), "*."+host) {
+		t.Fatalf("DNS plan omitted wildcard: %s", raw)
+	}
+	call("PUT", domainPath, `{"confirm":true,"proxy_subdomains":true}`)
+	d, err := s.domainByHost(ctx, host)
+	if err != nil || !d.ProxySubdomains || d.State != "pending_dns" {
+		t.Fatal(d, err)
+	}
 	dns := fixtureCNAME{}
 	s.reconcileDomain(ctx, dns, d, now)
 	pending, err := s.domainByHost(ctx, d.Host)
 	if err != nil || pending.State != "pending_dns" || pending.ErrorStage != "dns" {
 		t.Fatal(pending, err)
 	}
-	for _, record := range s.domainDNSRecords(mid, d.Host) {
-		dns[record.Name+"."] = record.Value
+	for _, record := range s.domainDNSRecords(mid, d.Host, true) {
+		if !strings.HasPrefix(record.Name, "*.") {
+			dns[record.Name+"."] = record.Value
+		}
 	}
+	s.reconcileDomain(ctx, dns, pending, now)
+	if _, ok := s.activeDomain(ctx, d.Host); ok {
+		t.Fatal("activated without delegated proxy DNS")
+	}
+	target := machineWebHost(mid, s.Config.Gateway.AppsDomain) + "."
+	dns[domainWildcardProbe(d)+"."] = target
 	s.reconcileDomain(ctx, dns, pending, now)
 	active, ok := s.activeDomain(ctx, d.Host)
 	if !ok || active.RenewalStatus != "scheduled" || active.ExpiresAt <= now.UnixMilli() {
@@ -318,6 +357,7 @@ func TestIngressDomainDNSLocalCertificateRenewAndUnbind(t *testing.T) {
 	if _, err := cert.Certificate.Leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates, DNSName: d.Host}); err != nil {
 		t.Fatal(err)
 	}
+	testCustomDomainProxyPorts(t, s, mid, d.Host, roots, dns, token, exec)
 	old := *cert.Certificate
 	oldLeaf := *old.Leaf
 	oldLeaf.NotAfter = now.Add(time.Hour)
@@ -334,6 +374,89 @@ func TestIngressDomainDNSLocalCertificateRenewAndUnbind(t *testing.T) {
 	exec("DELETE FROM machine_domains WHERE host=?", d.Host)
 	if _, ok := s.activeDomain(ctx, d.Host); ok {
 		t.Fatal("unbound domain still active")
+	}
+}
+
+func testCustomDomainProxyPorts(t *testing.T, s *Server, mid, parent string, roots *x509.CertPool, dns fixtureCNAME, token string, exec func(string, ...any)) {
+	t.Helper()
+	exec(`INSERT INTO runtime_bindings(id,machine_id,generation,runtime_name,status,task_namespace,spec_hash,power_state)
+		VALUES('domain_binding',?,1,'domain','current','domain','test','running');
+		UPDATE machines SET current_binding_id='domain_binding',desired_power='running',binding_generation=1 WHERE id=?`, mid, mid)
+	runtime := &defaultHTTPSTestRuntime{observation: rt.Observation{
+		State: rt.StateRunning, Labels: map[string]string{"platform.binding": "domain_binding"},
+		Identity: &rt.Identity{PID: json.RawMessage("30"), StartTime: json.RawMessage("1")},
+	}}
+	s.Engine = lifecycle.New(s.DB, rt.NewResolver(runtime, nil), s.Config)
+	for n, name := range []string{"web", "api"} {
+		guest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "" {
+				t.Error("platform token reached Guest port")
+			}
+			_, _ = io.WriteString(w, name+" service")
+		}))
+		t.Cleanup(guest.Close)
+		guestPort, local := 8000+n, guest.Listener.Addr().(*net.TCPAddr).Port
+		exec(`INSERT INTO services(id,machine_id,name,revision,kind,guest_port,public_host,readiness_json,access_json,enabled)
+			VALUES(?,?,?,1,'http',?,?,'{}','{}',1);
+			INSERT INTO port_allocations(id,binding_id,service_id,protocol,host_port,guest_port,state)
+			VALUES(?,'domain_binding',?,'tcp',?,?,'bound')`,
+			name, mid, name, guestPort, name+".app."+s.Config.Gateway.AppsDomain, name, name, local, guestPort)
+		runtime.observation.Ports = append(runtime.observation.Ports, rt.Port{Guest: uint16(guestPort), Host: uint16(local), Protocol: "tcp"})
+	}
+	subdomain := "api." + parent
+	edge := httptest.NewUnstartedServer(s)
+	edge.TLS = &tls.Config{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		if proxy, binding, ok := s.customProxyForHost(hello.Context(), hello.ServerName); ok {
+			return s.customProxyCertificate(hello, proxy, binding, nil, dns)
+		}
+		if _, ok := s.activeDomain(hello.Context(), hello.ServerName); ok {
+			cert, _ := s.ingress.certificates.Load(hello.ServerName)
+			return cert.(liveDomainCertificate).Certificate, nil
+		}
+		return nil, errors.New("no verified domain")
+	}}
+	edge.StartTLS()
+	defer edge.Close()
+	var dialer net.Dialer
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots},
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, network, edge.Listener.Addr().String())
+		}}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	get := func(host, bearer string) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+host+"/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		return client.Do(req)
+	}
+	if response, err := get(subdomain, token); err == nil {
+		response.Body.Close()
+		t.Fatal("served proxy subdomain without its DNS proof")
+	}
+	dns[subdomain+"."] = machineWebHost(mid, s.Config.Gateway.AppsDomain) + "."
+	for host, expected := range map[string]string{parent: "web service", subdomain: "api service"} {
+		response, err := get(host, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil || response.StatusCode != http.StatusOK || string(body) != expected {
+			t.Fatalf("TLS request to %s: %d %s (%v)", host, response.StatusCode, body, err)
+		}
+	}
+	response, err := get(subdomain, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous custom proxy returned %d", response.StatusCode)
 	}
 }
 

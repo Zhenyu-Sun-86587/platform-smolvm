@@ -285,6 +285,34 @@ async function desktop() {
   return { width: 800, height: 480, reusedSession: true, closed: true, execution_epoch: session.execution_epoch }
 }
 
+async function desktopLink(opened) {
+  assert.equal(page.url(), network)
+  const response = await opened
+  assert.ok(response.ok(), "Open desktop session returned " + response.status())
+  const session = await response.json()
+  assert.equal(session.machine_id, machineOrRuntime)
+  const frame = await (await page.waitForFunction(() => {
+    const canvas = document.querySelector('[aria-label="Remote desktop"][data-frame-ready="true"] canvas')
+    if (!canvas?.width || !canvas.height) return false
+    const pixels = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data
+    const colors = new Set()
+    for (let offset = 0; offset < pixels.length; offset += 4) {
+      if (pixels[offset + 3] !== 255) continue
+      colors.add(pixels[offset] | (pixels[offset + 1] << 8) | (pixels[offset + 2] << 16))
+      if (colors.size > 1) return [canvas.width, canvas.height]
+    }
+    return false
+  })).jsonValue()
+  const vm = await get(path)
+  assert.equal(session.binding_id, vm.binding.binding_id)
+  assert.equal(session.execution_epoch, vm.binding.execution_epoch)
+  await screenshot("live-desktop-link")
+  await page.getByLabel("Desktop controls").click()
+  await page.getByRole("button", { name: "End session" }).click()
+  await page.getByText("Session closed", { exact: true }).waitFor()
+  return { machine_id: machineOrRuntime, signedOutLogin: true, desktopFrame: frame, closed: true }
+}
+
 async function observations() {
   // Re-enter Overview so this assertion compares the rendered sample to that exact response.
   await visitSection("Networking")
@@ -379,16 +407,28 @@ async function volume() {
 
 try {
   await page.addInitScript(() => localStorage.setItem("sandbox.lang", "en"))
-  await page.goto(origin + "/" + (["create", "data-disk", "suggest-name"].includes(scenario) ? "#/machines" : machineHash))
+  let desktopSession
+  if (scenario === "desktop-link") {
+    assert.equal(network, origin + "/#/desktop/" + encodeURIComponent(machineOrRuntime))
+    await page.goto(network)
+    await page.getByRole("heading", { name: "Sign in", exact: true }).waitFor()
+    assert.equal(await page.locator('[aria-label="Remote desktop"] canvas').count(), 0)
+    assert.equal((await page.request.get(origin + path + "/desktop-sessions")).status(), 401)
+    desktopSession = page.waitForResponse(response =>
+      response.request().method() === "POST" && new URL(response.url()).pathname === path + "/desktop-sessions", { timeout: 0 })
+  } else {
+    await page.goto(origin + "/" + (["create", "data-disk", "suggest-name"].includes(scenario) ? "#/machines" : machineHash))
+  }
   await page.getByLabel("Username").fill("owner")
   await page.getByLabel("Password").fill(readFileSync(0, "utf8"))
   await page.getByRole("button", { name: "Sign in" }).click()
-  assert.ok(["create", "data-disk", "guest", "desktop", "observe", "suggest-name"].includes(scenario))
+  assert.ok(["create", "data-disk", "suggest-name", "guest", "desktop", "desktop-link", "observe"].includes(scenario))
   let result
   if (scenario === "create") result = await createMachine()
   else if (scenario === "suggest-name") result = await createWithSuggestedName()
   else if (scenario === "data-disk") result = await createWithDataDisk()
   else if (scenario === "desktop") result = await desktop()
+  else if (scenario === "desktop-link") result = await desktopLink(desktopSession)
   else if (scenario === "observe") result = await observations()
   else {
     const fileResult = await files()

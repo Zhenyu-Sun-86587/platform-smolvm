@@ -23,7 +23,7 @@ func checkDisplay(t *testing.T, got, want string) {
 	}
 }
 
-const humanMachine = `{"machine_id":"m_box","name":"box","power_state":"running","resources":{"cpu_count":1,"memory_mib":512},"memory_fork_profile":"kernel_cow_anon_v1","root_disk_bytes":10737418240,"template_id":"tpl","binding":{"runtime_instance_id":"deep"},"readiness_revision":9007199254740993}`
+const humanMachine = `{"machine_id":"m_box","name":"box","power_state":"running","resources":{"cpu_count":1,"memory_mib":512},"memory_fork_profile":"kernel_cow_anon_v1","root_disk_bytes":10737418240,"template_id":"tpl","binding":{"runtime_instance_id":"deep"},"readiness_revision":9007199254740993,"desktop_url":"https://console.example.test/#/desktop/m_box"}`
 
 func TestInventoryOutput(t *testing.T) {
 	t.Setenv("SANDBOXCTL_CONFIG_DIR", t.TempDir())
@@ -35,7 +35,7 @@ func TestInventoryOutput(t *testing.T) {
 		{"ls", "machines", machines, "NAME STATE SIZE MEMORY ID\nbox running 1 vCPU · 0.5 GiB CoW m_box\nother stopped 4 vCPU · 8 GiB Native m_two\n— — — — m_old\nNext page: --cursor next"},
 		{"machines list", "machines", empty, "No machines yet. Create one with: sandboxctl new"},
 		{"list", "machines", empty, "No machines yet. Create one with: sandboxctl new"},
-		{"machine show m_box", "machines/m_box", humanMachine, "Name: box\nID: m_box\nState: running\nSize: 1 vCPU · 0.5 GiB\nRoot Disk: 10 GiB\nMemory Mode: CoW\nTemplate: tpl\nRuntime: deep"},
+		{"machine show m_box", "machines/m_box", humanMachine, "Name: box\nID: m_box\nState: running\nSize: 1 vCPU · 0.5 GiB\nRoot Disk: 10 GiB\nMemory Mode: CoW\nTemplate: tpl\nRuntime: deep\nDesktop: https://console.example.test/#/desktop/m_box"},
 		{"snap list m_box", "machines/m_box/snapshots", snapshots, "NAME MACHINE STATE CREATED ID\nsave m_box ready 2026-12-02T10:11:12Z snap_a\nlegacy — — — snap_b"},
 		{"snapshots list", "snapshots", empty, "No snapshots yet."},
 		{"disks list", "volumes", disks, "NAME SIZE ATTACHED TO STATE ID\ndata 1.5 GiB inst_box, m_two available vol_data\nempty 512 B — — vol_empty"},

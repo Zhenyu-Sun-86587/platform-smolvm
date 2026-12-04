@@ -25,11 +25,12 @@ export type RawIngress = {
 }
 
 export type DNSRecord = { name: string; type: "CNAME"; value: string }
-export type DomainPlan = { host: string; issuance: "local_ca" | "acme"; dns_records: DNSRecord[]; confirmation_required: boolean }
+export type DomainPlan = { host: string; issuance: "local_ca" | "acme"; dns_records: DNSRecord[]; confirmation_required: boolean; proxy_subdomains?: boolean }
 export type MachineDomain = {
   domain_id: string
   host: string
   revision: number
+  proxy_subdomains?: boolean
   state: "pending_dns" | "pending_certificate" | "active" | "error"
   dns_records: DNSRecord[]
   checked_at: string | null
@@ -75,9 +76,10 @@ export function machineIngress(client: Client, machine: string) {
         client.mutate<Pick<RawIngress, "mapping_id" | "guest_port" | "public_port" | "protocols" | "revision"> & { deleted: true }>(raw(port), {}, { ...options, method: "DELETE" }),
     },
     domains: {
-      plan: (host: string, signal?: AbortSignal) => client.get<DomainPlan>(domain(host) + "/plan", signal),
-      confirm: (host: string, options?: WriteOptions) =>
-        client.mutate<MachineDomain>(domain(host), { confirm: true }, { ...options, method: "PUT" }),
+      plan: (host: string, signal?: AbortSignal, proxySubdomains = false) =>
+        client.get<DomainPlan>(domain(host) + "/plan" + (proxySubdomains ? "?proxy_subdomains=true" : ""), signal),
+      confirm: (host: string, options?: WriteOptions & { proxySubdomains?: boolean }) =>
+        client.mutate<MachineDomain>(domain(host), { confirm: true, proxy_subdomains: options?.proxySubdomains }, { ...options, method: "PUT" }),
       remove: (host: string, options: WriteOptions & { revision: number }) =>
         client.mutate<MachineDomain & { deleted: true }>(domain(host), {}, { ...options, method: "DELETE" }),
     },
@@ -118,11 +120,11 @@ export class DomainsResource {
     return (await this.client.ingress.get(id, signal)).domains
   }
 
-  plan(id: string, host: string, signal?: AbortSignal) {
-    return machineIngress(this.client, id).domains.plan(host, signal)
+  plan(id: string, host: string, signal?: AbortSignal, proxySubdomains = false) {
+    return machineIngress(this.client, id).domains.plan(host, signal, proxySubdomains)
   }
 
-  confirm(id: string, host: string, options?: WriteOptions) {
+  confirm(id: string, host: string, options?: WriteOptions & { proxySubdomains?: boolean }) {
     return machineIngress(this.client, id).domains.confirm(host, options)
   }
 

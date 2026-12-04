@@ -23,8 +23,9 @@ import (
 
 type fileV2Item struct {
 	guestfiles.FilePath
-	State string `json:"state"`
-	Code  string `json:"code,omitempty"`
+	State    string `json:"state"`
+	Code     string `json:"code,omitempty"`
+	FileCode string `json:"file_code,omitempty"`
 }
 
 type fileV2Transfer struct {
@@ -35,6 +36,7 @@ type fileV2Transfer struct {
 	SHA256          string       `json:"sha256,omitempty"`
 	Items           []fileV2Item `json:"items,omitempty"`
 	Code            string       `json:"code,omitempty"`
+	FileCode        string       `json:"file_code,omitempty"`
 	Message         string       `json:"message,omitempty"`
 	CancelRequested bool         `json:"cancel_requested,omitempty"`
 }
@@ -332,12 +334,14 @@ func (s *Server) mutateFileV2(w http.ResponseWriter, r *http.Request, endpoint f
 		pending.Items[0].FilePath = receipt.FilePath
 	} else {
 		pending.State, pending.Code = fileV2FinalState(effectErr)
+		pending.FileCode = guestfiles.PathFailureCode(effectErr)
 		pending.Message = effectErr.Error()
 		if pending.Code == "FILE_TRANSFER_TIMEOUT" {
 			effectErr = &lifecycle.Failure{Code: pending.Code, Message: pending.Message}
 		}
 	}
 	pending.Items[0].State, pending.Items[0].Code = pending.State, pending.Code
+	pending.Items[0].FileCode = pending.FileCode
 	final, finish := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer finish()
 	if err := s.DB.CompleteMutation(final, env, raw, lifecycle.JSON(pending)); err != nil {

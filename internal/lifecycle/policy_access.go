@@ -54,7 +54,7 @@ func (e *Engine) CheckAccessPrincipal(ctx context.Context, p auth.Principal, mac
 func (e *Engine) checkAccessPrincipal(ctx context.Context, p auth.Principal, machine, serviceID string) error {
 	var kind, scope string
 	err := e.DB.ReadDB().QueryRowContext(ctx, `SELECT c.kind,c.scope_json FROM credentials c JOIN principals p ON p.id=c.principal_id
-        WHERE c.id=? AND p.id=? AND p.disabled=0 AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at>?)`,
+        WHERE c.id=? AND p.id=? AND p.disabled=0 AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at>?) AND `+auth.MachineTokenIssuerActive,
 		p.CredentialID, p.ID, time.Now().UnixMilli()).Scan(&kind, &scope)
 	if errors.Is(err, sql.ErrNoRows) {
 		return auth.ErrUnauthenticated
@@ -66,7 +66,7 @@ func (e *Engine) checkAccessPrincipal(ctx context.Context, p auth.Principal, mac
 		var certificate struct {
 			ServiceIDs []string `json:"service_ids"`
 		}
-		if serviceID == "" || p.Scope != (auth.Scope{Access: "tunnel", MachineID: machine}) ||
+		if serviceID == "" || !p.Scope.Equal(auth.Scope{Access: "tunnel", MachineID: machine}) ||
 			json.Unmarshal([]byte(scope), &certificate) != nil || !slices.Contains(certificate.ServiceIDs, serviceID) {
 			return auth.ErrForbidden
 		}
@@ -86,7 +86,7 @@ func (e *Engine) checkAccessPrincipal(ctx context.Context, p auth.Principal, mac
 	if err = json.Unmarshal([]byte(scope), &actual); err != nil {
 		return err
 	}
-	if p.Scope != actual || actual.MachineID != "" && actual.MachineID != machine {
+	if !p.Scope.Equal(actual) || !actual.IncludesMachine(machine) {
 		return auth.ErrForbidden
 	}
 	return nil

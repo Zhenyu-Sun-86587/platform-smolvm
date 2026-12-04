@@ -32,6 +32,8 @@ from .computer_models import (
     to_openai_computer_screenshot,
 )
 from .errors import (
+    FilesystemError, MachineFileExistsError, MachineFileNotFoundError, MachineIsADirectoryError,
+    MachineNotADirectoryError, MachinePermissionError,
     OperationCancelledError, OperationError, OperationPartialError, OperationUnknownError, PlatformError,
     ProcessError, UnknownOutcomeError, WaitCancelled, WaitTimeout,
 )
@@ -61,5 +63,5 @@ from .snapshot_versions import AsyncSnapshotVersionsResource, SnapshotVersionsRe
 from .machine_spec import AsyncMachineSpecsResource, MachineSpecBuilder, MachineSpecsResource
 from .types import (
     ExecChunk, ExecGap, ExecResult, GuestFileEntry, GuestFileUpload, GuestIdentity, LifecycleStatus, Machine, MachineMetrics, MemoryForkBackend,
-    Operation, RunningLease, Service, Snapshot, SystemMetrics, Task, TaskOutput,
+    MachineTokenScope, Operation, RunningLease, Service, Snapshot, SystemMetrics, Task, TaskOutput,
 )

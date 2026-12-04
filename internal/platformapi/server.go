@@ -27,6 +27,7 @@ import (
 	"sandbox-platform/internal/automation"
 	"sandbox-platform/internal/buildinfo"
 	"sandbox-platform/internal/gateway"
+	"sandbox-platform/internal/guestfiles"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/machinespec"
 	"sandbox-platform/internal/placement"
@@ -51,6 +52,7 @@ type Server struct {
 	Auth              *auth.Service
 	accounts          *accounts.Service
 	Web               http.Handler
+	publicRPC         http.Handler
 	mux               *http.ServeMux
 	loginSlots        chan struct{}
 	tickets           sync.Map
@@ -67,6 +69,7 @@ type Server struct {
 
 func New(e *lifecycle.Engine, catalog *snapshots.Catalog, web http.Handler) *Server {
 	s := &Server{Engine: e, Snapshots: catalog, Auth: auth.New(e.DB), Web: web, mux: http.NewServeMux(), loginSlots: make(chan struct{}, 4), uploadSlots: make(chan struct{}, 8)}
+	s.publicRPC = s.grpcHandler()
 	s.agentVault = agentauth.New(e.DB, e.Config.StateDir)
 	s.accounts = s.NewAccountService()
 	s.ReconcileWorkerLeases = s.recoverWorkerLeases
@@ -90,6 +93,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown host", http.StatusMisdirectedRequest)
 		return
 	}
+	if s.publicRPC != nil && r.TLS != nil && r.ProtoMajor == 2 &&
+		strings.HasPrefix(r.URL.Path, "/deepfork.platform.v1.PlatformService/") &&
+		strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc") {
+		s.publicRPC.ServeHTTP(w, r)
+		return
+	}
 	if !strings.HasPrefix(r.URL.Path, "/v1/") && r.URL.Path != "/v1" {
 		s.Web.ServeHTTP(w, r)
 		return
@@ -102,8 +111,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type handler func(http.ResponseWriter, *http.Request, auth.Principal) error
 
 func (s *Server) route(path string, h handler) {
+	s.registerRoute(path, h, false)
+}
+
+func (s *Server) routeMachineToken(path string, h handler) {
+	s.registerRoute(path, h, true)
+}
+
+func (s *Server) registerRoute(path string, h handler, machineTokenAllowed bool) {
 	s.mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 		p, secret, err := s.authenticate(r)
+		if err == nil && p.Scope.Access == auth.AccessMachine && !machineTokenAllowed {
+			err = auth.ErrForbidden
+		}
 		if err == nil && secret != "" && r.Method != "GET" && r.Method != "HEAD" {
 			if r.Header.Get("Origin") != s.Config.API.PublicOrigin || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(csrf(secret))) != 1 {
 				err = auth.ErrForbidden
@@ -234,6 +254,9 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	id, _ := registry.NewID("req_")
 	detail := map[string]any{"request_id": id, "code": code, "message": msg, "effect": "none", "retry": "after_precondition"}
+	if fileCode := guestfiles.PathFailureCode(err); fileCode != "" {
+		detail["file_code"] = fileCode
+	}
 	if errors.As(err, &rejected) {
 		detail["candidates"] = rejected.Candidates
 	}
@@ -477,10 +500,13 @@ func (s *Server) routes() {
 		http.SetCookie(w, c)
 		return write(w, 200, map[string]bool{"logged_out": true})
 	})
-	s.route("GET /v1/control", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	s.routeMachineToken("GET /v1/control", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		c, err := s.DB.Control(r.Context())
 		if err != nil {
 			return err
+		}
+		if p.Scope.Access == auth.AccessMachine {
+			return write(w, http.StatusOK, map[string]any{"control_epoch": c.ControlEpoch, "principal": p})
 		}
 		defaults, err := s.settings(r.Context())
 		if err != nil {
@@ -607,7 +633,7 @@ func (s *Server) routes() {
 	s.eventRoutes()
 }
 func (s *Server) machineRoutes() {
-	s.route("GET /v1/machines", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	s.routeMachineToken("GET /v1/machines", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		q := r.URL.Query()
 		if q.Get("view") == "identity" {
 			if q.Get("ref") == "" || q.Has("label") {

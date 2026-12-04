@@ -172,7 +172,7 @@ func bridgeCurrentPrincipal(s *Server, r *http.Request, admitted auth.Principal)
 	if err != nil {
 		return err
 	}
-	if current != admitted {
+	if !current.Equal(admitted) {
 		return auth.ErrForbidden
 	}
 	return nil

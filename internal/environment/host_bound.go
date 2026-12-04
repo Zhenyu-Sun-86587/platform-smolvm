@@ -39,7 +39,7 @@ func CanonicalHostBoundOptions(domains, parts []string) (HostBoundOptions, error
 			}
 		}
 		host := strings.ToLower(strings.TrimSuffix(input, "."))
-		if !hostbound.ValidHost(host) {
+		if !hostbound.ValidHostPattern(host) {
 			return HostBoundOptions{}, registry.ErrInvalid
 		}
 		result.Domains = append(result.Domains, host)
