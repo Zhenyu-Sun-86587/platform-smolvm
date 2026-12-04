@@ -111,6 +111,9 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	root, cli := rootCommand()
+	if cli.useGuestDefaults() {
+		root.SetArgs(guestShortcutArgs(root, os.Args[1:]))
+	}
 	if err := root.ExecuteContext(ctx); err != nil {
 		os.Exit(reportError(root.ErrOrStderr(), cli.jsonOutput, err))
 	}

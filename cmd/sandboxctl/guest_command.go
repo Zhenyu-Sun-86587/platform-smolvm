@@ -71,8 +71,8 @@ func (c *client) guestCommand() *cobra.Command {
 		sub("machine MACHINE", "Show an allowed machine", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 			return guest.showMachine(cmd, args[0], "")
 		}),
-		sub("create NAME", "Create a machine with the owner-approved profile", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
-			return guest.mutation(cmd, http.MethodPost, "machines", map[string]string{"name": args[0]}, 0)
+		sub("create [NAME]", "Create a machine with the owner-approved profile", cobra.MaximumNArgs(1), func(cmd *cobra.Command, args []string) error {
+			return guest.createNamedMachine(cmd, "machines", args, map[string]any{}, createResult{state: "running"}, false, true)
 		}),
 		sub("fork MACHINE NAME", "Create an independent Fork child", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
 			machine, err := guest.machine(cmd.Context(), args[0])
