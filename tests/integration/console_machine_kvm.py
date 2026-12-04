@@ -15,7 +15,7 @@ from volume_product_kvm import Product
 
 def run(args, root, stack):
     network = dict(network_id="console-net", route_domain_id="console-test", cidr="10.64.42.0/24")
-    platform = Platform(args, root, stack, (network,), state_tmpfs=True, use_installation=True)
+    platform = Platform(args, root, stack, (network,), state_tmpfs=args.state_tmpfs, use_installation=True)
     password = os.urandom(24).hex()
     platform.start(owner_password=password)
     catalog_path = root / "templates.json"
@@ -41,6 +41,11 @@ def run(args, root, stack):
             print(child.stdout.rstrip(), flush=True)
         child.check_returncode()
         return json.loads(child.stdout.splitlines()[-1])
+
+    if args.suite == "suggest-name":
+        result = browser("suggest-name", platform.serve_id)
+        assert platform.app("machines/" + result["machine_id"])["name"] == result["entered"], result
+        return
 
     if args.suite in ("data-disk", "all"):
         created = browser("data-disk", platform.serve_id)
@@ -106,10 +111,11 @@ def main():
     parser.add_argument("--web-dist", type=lambda value: Path(value).resolve(strict=True),
                         help="Override the embedded UI with local production assets at the same origin")
     parser.add_argument("--work-dir", type=Path, default=Path("/var/tmp"))
+    parser.add_argument("--state-tmpfs", action="store_true", help="Use private in-memory registry state")
     parser.add_argument("--chromium-library-dir", type=Path)
     parser.add_argument("--evidence-dir", type=lambda value: Path(value).resolve(strict=True),
                         help="Existing directory for screenshots from the disposable guest")
-    parser.add_argument("--suite", choices=["guest", "desktop", "observe", "data-disk", "all"], default="all",
+    parser.add_argument("--suite", choices=["guest", "desktop", "observe", "data-disk", "suggest-name", "all"], default="all",
                         help="The desktop check requires an image with Xvfb and x11vnc installed")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -120,6 +126,13 @@ def main():
     with tempfile.TemporaryDirectory(dir=args.work_dir, prefix="console-kvm-") as folder, ExitStack() as stack:
         root = Path(folder)
         root.chmod(0o755)
+        unit = f"smolvmconsole{os.getpid()}_{os.urandom(4).hex()}.slice"
+        subprocess.run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                        "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
+                        unit, "fail", "1", "MemoryAccounting", "b", "true", "0"],
+                       check=True, stdout=subprocess.DEVNULL)
+        stack.callback(subprocess.run, ["systemctl", "stop", unit], check=False)
+        os.environ["SMOLVM_WORKER_SLICE_NAME"] = unit
         run(args, root, stack)
 
 
