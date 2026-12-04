@@ -168,4 +168,18 @@ def fork_from(fixture, platform, power, authorized):
         require(policy["isolated"] and policy["networks"] == expected_networks and policy["status"] == "applied" and
                 policy["applied_revision"] == policy["policy_revision"],
                 "the child's first execution did not have the requested Worker network policy")
+    if power == "stopped":
+        fixture.exec(child, "/bin/sh", "-ec", 'printf %s "$1" > "$2"; sync', "write-child", token + "-child", disk)
+        fixture.wait_stop_capability(name, child, fixture.api.get(f"machines/{child}"))
+        fixture.cli("--json", "machines", "reboot", child)
+        fixture.ready(child)
+        require(fixture.exec(child, "/bin/cat", disk).stdout == (token + "-child").encode(),
+                "the cold fork lost its own disk writes after reboot")
+    if power in ("hibernated", "stopped"):
+        fixture.cli("--json", "machines", "start", source)
+        fixture.ready(source)
+        require(fixture.exec(source, "/bin/cat", disk).stdout == token.encode(), "fork changed the source disk")
+        if power == "hibernated":
+            require(fixture.exec(source, "/bin/cat", memory).stdout == token.encode(),
+                    "fork consumed the source machine's retained memory")
     print(f"Fork from {power}: exact disk, expected memory and process, and unchanged source verified.", flush=True)
