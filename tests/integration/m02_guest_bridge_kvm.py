@@ -7,9 +7,11 @@ from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import pwd
 from pathlib import Path
 import secrets
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,7 +32,7 @@ ACTION = "local_bridge.read"
 GUEST_CLI = "/usr/local/bin/sandboxctl"
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGM4YywIAALfARHxk3LHAAAAAElFTkSuQmCC")
 SYSTEM_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
-EXT4_SCENARIOS = {"cli-reboot", "cli-checkpoint", "cli-stopped-resize", "cli-create-volumes", "cli-fork-states"}
+EXT4_SCENARIOS = {"device-browser", "cli-reboot", "cli-checkpoint", "cli-stopped-resize", "cli-create-volumes", "cli-fork-states"}
 
 
 def due(seconds):
@@ -47,7 +49,7 @@ def ext4_mount_evidence(path):
 
 
 class Device:
-    def __init__(self, platform, ca, label):
+    def __init__(self, platform, ca, label, *, ordinary_user=False):
         self.id, self.credential = device_login(platform, label)
         self.home = platform.root / label
         self.home.mkdir(mode=0o700)
@@ -56,10 +58,24 @@ class Device:
         profile.mkdir(parents=True, mode=0o700)
         for directory in (self.config, profile.parent):
             directory.chmod(0o700)
+        self.process_identity = {}
+        if ordinary_user:
+            try:
+                account = pwd.getpwnam("dev")
+            except KeyError:
+                account = pwd.getpwnam("nobody")
+            assert account.pw_uid != 0
+            self.process_identity = {"user": account.pw_uid, "group": account.pw_gid, "extra_groups": []}
+            copied_ca = self.home / "ca.pem"
+            shutil.copyfile(ca, copied_ca)
+            ca = copied_ca
         config_file = profile / "profile.json"
         config_file.touch(mode=0o600)
         config_file.write_text(json.dumps(dict(origin=platform.origin, token=self.credential,
                                                device_id=self.id, ca_file=str(ca))))
+        if ordinary_user:
+            for target in (self.home, self.config, profile.parent, profile, config_file, ca):
+                os.chown(target, account.pw_uid, account.pw_gid)
         self.env = dict(PATH=os.defpath, HOME=str(self.home), XDG_CONFIG_HOME=str(self.config),
                         XDG_CACHE_HOME=str(self.home / "cache"), SSH_ASKPASS_REQUIRE="never",
                         TMPDIR=str(self.home))
@@ -68,7 +84,8 @@ class Device:
         self.daemon = None
 
     def run(self, args, code=0):
-        out = subprocess.run(args, env=self.env, stdin=subprocess.DEVNULL, capture_output=True, timeout=35)
+        out = subprocess.run(args, env=self.env, stdin=subprocess.DEVNULL, capture_output=True, timeout=35,
+                             **self.process_identity)
         error = out.stderr.decode(errors="replace").replace(self.credential, "<redacted>")
         assert out.returncode == code, (args, code, out.returncode, error)
         return out.stdout
@@ -76,28 +93,30 @@ class Device:
     def ctl(self, *args, code=0):
         return self.run([self.cli, "--config-dir", self.config, *args], code)
 
-    def start(self, stack, *, browser=None):
+    def start(self, stack, *, browser=None, seed_shares=True):
         if browser:
             bin_dir = self.home / "bin"
             bin_dir.mkdir(mode=0o700)
             wrapper = bin_dir / "google-chrome"
-            # The isolated test daemon runs as root. Normal device users run
-            # the installed Chrome with its sandbox enabled.
-            wrapper.write_text("#!/bin/sh\nexec " + shlex.quote(str(browser)) + ' --no-sandbox "$@"\n')
+            wrapper.write_text("#!/bin/sh\nexec " + shlex.quote(str(browser)) + ' "$@"\n')
             wrapper.chmod(0o700)
+            for target in (bin_dir, wrapper):
+                os.chown(target, self.process_identity["user"], self.process_identity["group"])
             self.env["PATH"] = str(bin_dir) + ":" + self.env["PATH"]
         self.ctl("daemon", "settings", "--ssh-sync=false", "--bridge=true")
         if browser:
             self.ctl("daemon", "settings", "--browser=true")
-        saved = self.home / "shared.txt"
-        saved.write_bytes(self.body)
-        self.ctl("local", "share", "add", "report", saved)
-        image = self.home / "sample.png"
-        image.write_bytes(PNG)
-        self.ctl("local", "clipboard", "publish", image)
+        if seed_shares:
+            saved = self.home / "shared.txt"
+            saved.write_bytes(self.body)
+            self.ctl("local", "share", "add", "report", saved)
+            image = self.home / "sample.png"
+            image.write_bytes(PNG)
+            self.ctl("local", "clipboard", "publish", image)
         log = stack.enter_context((self.home / "daemon.log").open("wb"))
         self.daemon = subprocess.Popen([self.cli, "--config-dir", self.config, "daemon", "run"],
-                                       env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+                                       env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                       **self.process_identity)
         stack.callback(self.stop)
 
     def stop(self):
@@ -305,15 +324,25 @@ ssh -F /dev/null -p 2222 -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent
 
 def exercise_device_browser(platform, ca, stack):
     machine_id = create_machine(platform, "m02-device-browser")
+    wait_for(lambda: platform.app("machines/" + machine_id).get("task_metadata_status") == "complete", timeout=35)
     _view, execution = platform.context(machine_id)
-    guest_probe(platform, execution)
     platform.change("guest-grants", "m02-browser-grant", {
         "source_machine_id": machine_id, "action": ACTION, "automatic": True, "scope": "self",
         "maximum_uses": 20, "expires_at": due(1200),
     }, status=200)
-    alpha, beta = Device(platform, ca, "alpha"), Device(platform, ca, "beta")
-    alpha.start(stack, browser=platform.args.browser_executable)
-    beta.start(stack)
+    def revoke(device):
+        route = "devices/" + device.id
+        current = platform.app(route)
+        platform.app(route, "DELETE", headers={
+            "If-Control-Epoch": platform.epoch, "If-Match": f'"{current["revision"]}"',
+            "Idempotency-Key": "m02-revoke-browser-device-" + device.id,
+        })
+
+    alpha, beta = (Device(platform, ca, label, ordinary_user=True) for label in ("alpha", "beta"))
+    stack.callback(revoke, alpha)
+    stack.callback(revoke, beta)
+    alpha.start(stack, browser=platform.args.browser_executable, seed_shares=False)
+    beta.start(stack, seed_shares=False)
     def ready():
         devices = {row["device_id"]: row for row in platform.app("local-bridge/devices")["devices"]}
         return (devices.get(alpha.id, {}).get("connected") and devices.get(beta.id, {}).get("connected")
@@ -348,6 +377,9 @@ console.log("Playwright used only the explicitly selected device’s dedicated C
     alpha.ctl("daemon", "settings", "--browser=false")
     wait_for(lambda: all("browser_cdp" not in row.get("capabilities", [])
                          for row in platform.app("local-bridge/devices")["devices"]), timeout=15)
+    denied = platform.guest(execution, ["/bin/sh", "-ec",
+        'if "$@" 2>&1; then exit 7; fi', "expect-denial", GUEST_CLI, "guest", "local", "browser", alpha.id])
+    assert b"BRIDGE_CAPABILITY_DISABLED" in denied, denied
     print(output.decode().strip(), flush=True)
 
 
