@@ -18,6 +18,7 @@ func (s *Service) IssueTokenTx(ctx context.Context, tx *sql.Tx, p Principal, lab
 	}
 	now := time.Now()
 	machines := scope.MachineIDs
+	var issuer string
 	if scope.Access == AccessMachine {
 		if expiry == nil {
 			at := now.Add(time.Hour)
@@ -25,6 +26,25 @@ func (s *Service) IssueTokenTx(ctx context.Context, tx *sql.Tx, p Principal, lab
 		}
 		if expiry.After(now.Add(24 * time.Hour)) {
 			return Token{}, "", registry.ErrInvalid
+		}
+		if p.CredentialID != "" {
+			var kind string
+			var expires sql.NullInt64
+			err := tx.QueryRowContext(ctx, `SELECT kind,expires_at FROM credentials WHERE id=? AND principal_id=?
+				AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)`, p.CredentialID, p.ID, now.UnixMilli()).Scan(&kind, &expires)
+			if errors.Is(err, sql.ErrNoRows) {
+				return Token{}, "", ErrUnauthenticated
+			}
+			if err != nil {
+				return Token{}, "", err
+			}
+			if kind == kindAPIToken {
+				issuer = p.CredentialID
+				if expires.Valid && expiry.UnixMilli() > expires.Int64 {
+					at := time.UnixMilli(expires.Int64).UTC()
+					expiry = &at
+				}
+			}
 		}
 	}
 	if !validScope(scope) || len(label) > 120 || (expiry != nil && !expiry.After(now)) {
@@ -42,9 +62,9 @@ func (s *Service) IssueTokenTx(ctx context.Context, tx *sql.Tx, p Principal, lab
 			return Token{}, "", err
 		}
 	}
-	return issue(ctx, tx, p, label, scope, expiry, kindAPIToken)
+	return issue(ctx, tx, p, label, scope, expiry, kindAPIToken, issuer)
 }
-func issue(ctx context.Context, tx *sql.Tx, p Principal, label string, scope Scope, expiry *time.Time, kind string) (Token, string, error) {
+func issue(ctx context.Context, tx *sql.Tx, p Principal, label string, scope Scope, expiry *time.Time, kind, issuer string) (Token, string, error) {
 	var t Token
 	var random [32]byte
 	if _, err := rand.Read(random[:]); err != nil {
@@ -60,7 +80,10 @@ func issue(ctx context.Context, tx *sql.Tx, p Principal, label string, scope Sco
 	if expiry != nil {
 		exp = expiry.UnixMilli()
 	}
-	raw, err := json.Marshal(scope)
+	raw, err := json.Marshal(struct {
+		Scope
+		IssuerCredentialID string `json:"issuer_credential_id,omitempty"`
+	}{scope, issuer})
 	if err != nil {
 		return t, "", err
 	}
@@ -73,7 +96,7 @@ func issue(ctx context.Context, tx *sql.Tx, p Principal, label string, scope Sco
 func (s *Service) Session(ctx context.Context, p Principal) (string, error) {
 	return registry.WriteResult(ctx, s.store, func(tx *sql.Tx) (string, error) {
 		exp := time.Now().Add(12 * time.Hour)
-		_, secret, err := issue(ctx, tx, p, "browser", p.Scope, &exp, kindWebSession)
+		_, secret, err := issue(ctx, tx, p, "browser", p.Scope, &exp, kindWebSession, "")
 		return secret, err
 	})
 }

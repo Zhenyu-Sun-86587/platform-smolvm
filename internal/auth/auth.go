@@ -25,6 +25,15 @@ var (
 	ErrForbidden       = errors.New("permission denied")
 )
 
+// MachineTokenIssuerActive applies to credential alias c. Only machine tokens
+// issued by an API credential carry an issuer ID.
+const MachineTokenIssuerActive = `(
+	COALESCE(json_extract(c.scope_json,'$.issuer_credential_id'),'') = '' OR EXISTS (
+		SELECT 1 FROM credentials issuer WHERE issuer.id=json_extract(c.scope_json,'$.issuer_credential_id')
+		AND issuer.kind='api_token' AND issuer.principal_id=c.principal_id AND issuer.revoked_at IS NULL
+		AND (issuer.expires_at IS NULL OR issuer.expires_at > CAST(unixepoch('subsec') * 1000 AS INTEGER))
+	))`
+
 const (
 	AccessRead     = "read"
 	AccessManage   = "manage"
@@ -261,7 +270,7 @@ func (s *Service) authenticate(ctx context.Context, secret, kind string) (Princi
 		FROM credentials c JOIN principals p ON p.id = c.principal_id
 		LEFT JOIN devices d ON d.credential_id = c.id AND d.principal_id = p.id
 		WHERE c.kind = ? AND c.digest = ? AND p.disabled = 0 AND c.revoked_at IS NULL
-		AND (c.expires_at IS NULL OR c.expires_at > ?)`, kind, credentialDigest(secret), time.Now().UnixMilli()).
+		AND (c.expires_at IS NULL OR c.expires_at > ?) AND `+MachineTokenIssuerActive, kind, credentialDigest(secret), time.Now().UnixMilli()).
 		Scan(&p.ID, &p.Username, &p.CredentialID, &scope, &p.DeviceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, ErrUnauthenticated

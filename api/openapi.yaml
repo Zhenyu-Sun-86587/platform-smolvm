@@ -512,7 +512,7 @@ paths:
     post:
       operationId: post_tokens
       summary: Issue an API token
-      description: The token secret is returned on initial issue. Machine tokens default to one hour and expire in at most 24 hours.
+      description: The token secret is returned on initial issue. Machine tokens default to one hour, expire in at most 24 hours, and inherit the expiry and revocation of their issuing API credential.
       parameters:
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/ControlEpoch'}

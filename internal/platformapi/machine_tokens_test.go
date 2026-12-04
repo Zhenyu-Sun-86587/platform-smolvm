@@ -169,4 +169,32 @@ func TestMachineTokenOnlyAllowsSelectedMachinesAndActions(t *testing.T) {
 		t.Fatal(err)
 	}
 	call(filesOnly.Secret, "GET", "/v1/machines/m_second/files?path=/selected", "", 401)
+
+	type issuedToken struct {
+		auth.Token
+		Secret string `json:"token"`
+	}
+	parentExpiry := time.Now().Add(20 * time.Minute).UTC().Truncate(time.Second)
+	parentRequest := `{"label":"scripting key","scope":{"access":"manage"},"expires_at":"` + parentExpiry.Format(time.RFC3339) + `"}`
+	var parent, child issuedToken
+	if err := json.Unmarshal(call(ownerToken, "POST", "/v1/tokens", parentRequest, 200), &parent); err != nil {
+		t.Fatal(err)
+	}
+	childRequest := `{"label":"script machine key","scope":{"access":"machine","machine_ids":["m_first"],"actions":["files"]}}`
+	if err := json.Unmarshal(call(parent.Secret, "POST", "/v1/tokens", childRequest, 200), &child); err != nil {
+		t.Fatal(err)
+	}
+	if child.ExpiresAt == nil || !child.ExpiresAt.Equal(parentExpiry) {
+		t.Fatal("child can outlive issuing API token")
+	}
+	childPrincipal, err := s.Auth.Authenticate(ctx, child.Secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call(child.Secret, "GET", "/v1/machines/m_first/files?path=/selected", "", 200)
+	call(ownerToken, "DELETE", "/v1/tokens/"+parent.ID, "", 200)
+	call(child.Secret, "GET", "/v1/machines/m_first/files?path=/selected", "", 401)
+	if err := s.CheckAccessPrincipal(ctx, childPrincipal, "m_first"); err != auth.ErrUnauthenticated {
+		t.Fatalf("revoked issuer did not end an admitted child credential: %v", err)
+	}
 }
