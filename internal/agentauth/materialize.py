@@ -17,6 +17,7 @@ os.umask(0o077)
 directory_flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
 root = os.open(sys.argv[1], directory_flags)
 clean = payload["clean"]
+clear_personal = payload.get("clear_personal", False)
 
 
 def directory(relative):
@@ -77,7 +78,7 @@ for path, filename in files:
         raise
     marker = ".platform-agent-account"
     previous = read(folder, marker)
-    if clean and not previous:
+    if clean and not previous and not clear_personal:
         os.close(folder)
         continue
     if not clean:
@@ -99,12 +100,15 @@ for path, filename in files:
             prefs = read(root, ".claude.json")
             account = prefs.get("oauthAccount")
             if isinstance(account, dict):
-                account.pop("emailAddress", None)
-                account.pop("accountUuid", None)
+                if clear_personal:
+                    account.clear()
+                else:
+                    account.pop("emailAddress", None)
+                    account.pop("accountUuid", None)
                 if not account:
                     prefs.pop("oauthAccount")
                 write(root, ".claude.json", prefs)
-        if payload.get("setup") or previous.get("setup"):
+        if payload.get("setup") or previous.get("setup") or clear_personal:
             settings = read(folder, "settings.json")
             env = settings.setdefault("env", {})
             if payload.get("setup") and not clean:
