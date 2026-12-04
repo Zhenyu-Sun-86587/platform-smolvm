@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -248,9 +249,23 @@ func TestPlatformCurrentSchemaAndStandaloneReaderSecurity(t *testing.T) {
 		len(o.Readers) != 1 || o.Readers[0].State != Missing || o.Readers[0].Security != "revoked" {
 		t.Fatalf("registry security and remote reader pin were lost: %+v", o)
 	}
+	for _, version := range []int{1061, 1062, 1065, 0} {
+		db := openTestDB(t, path)
+		execTestSQL(t, db, fmt.Sprintf("PRAGMA user_version=%d", version))
+		execTestSQL(t, db, "UPDATE meta SET schema_version=?", version)
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		unknown, err := Observe(t.Context(), target)
+		if err != nil || unknown.PlatformSchema == nil || unknown.PlatformSchema.State != Unknown ||
+			unknown.ReaderReferencesState.State != Unknown || len(unknown.ReaderReferences) != 0 ||
+			!strings.Contains(unknown.PlatformSchema.Detail, "catalog schema or reader records") {
+			t.Fatalf("unsupported Platform schema %d trusted: schema=%+v, observation=%+v, error=%v", version, unknown.PlatformSchema, unknown, err)
+		}
+	}
 }
 
-func TestWorkerSchema40RetainsMigrationAndHistoricalDiskReaders(t *testing.T) {
+func TestWorkerCatalogRetainsMigrationAndHistoricalDiskReaders(t *testing.T) {
 	root := t.TempDir()
 	dbPath := filepath.Join(root, "worker.sqlite")
 	history := filepath.Join(root, "bundles")
@@ -268,7 +283,7 @@ func TestWorkerSchema40RetainsMigrationAndHistoricalDiskReaders(t *testing.T) {
 	}
 	execTestSQL(t, db, "INSERT INTO machine_migrations VALUES ('held-target',?,'target','ready')", string(ticket))
 	target := Target{ID: "worker-fixture", Role: "worker", Paths: Paths{WorkerDB: dbPath, BundleHistory: history}}
-	for _, version := range []int{39, 40, 41, 42} {
+	for _, version := range []int{39, 40, 41, 42, 43, 44, 45, 46} {
 		switch version {
 		case 40:
 			execTestSQL(t, db, `PRAGMA user_version=40;
@@ -305,6 +320,26 @@ func TestWorkerSchema40RetainsMigrationAndHistoricalDiskReaders(t *testing.T) {
 					mtime_nsec INTEGER NOT NULL
 				);
 				INSERT INTO verified_block_digests VALUES ('old-head',?,'sha256:aa','sha256:bb',4096,4096,'sha256:cc','handle-v1:1:2:3:4',1,0,1,0)`, old.Digest)
+		case 43:
+			execTestSQL(t, db, `PRAGMA user_version=43;
+				CREATE TABLE statepoint_restore_leases(capture_id TEXT PRIMARY KEY, reader_identity TEXT)`)
+		case 44:
+			execTestSQL(t, db, `PRAGMA user_version=44;
+				CREATE TABLE managed_fork_children(operation_id TEXT PRIMARY KEY, hostname TEXT)`)
+		case 45:
+			execTestSQL(t, db, `PRAGMA user_version=45;
+				ALTER TABLE managed_fork_children ADD COLUMN network_policy TEXT CHECK(network_policy IS NULL OR json_valid(network_policy));
+				INSERT INTO managed_fork_children VALUES ('network-fork','child','{"isolated":true,"networks":[]}');
+				CREATE TABLE network_memberships(instance_id TEXT PRIMARY KEY, isolated INTEGER NOT NULL DEFAULT 0 CHECK(isolated IN (0,1)));
+				INSERT INTO network_memberships VALUES ('isolated-instance',1)`)
+		case 46:
+			execTestSQL(t, db, `PRAGMA user_version=46;
+				CREATE TABLE product_volume_attachments(attachment_id TEXT PRIMARY KEY, generation_id TEXT REFERENCES resources(resource_id));
+				CREATE TABLE product_volume_original_reads(attachment_id TEXT PRIMARY KEY REFERENCES product_volume_attachments(attachment_id));
+				INSERT INTO resources VALUES ('sealed-original','an-operation');
+				INSERT INTO product_volume_attachments VALUES ('original-read','sealed-original');
+				INSERT INTO product_volume_original_reads VALUES ('original-read');
+				INSERT INTO root_refs VALUES ('active','sealed-original')`)
 		}
 		observed, err := Observe(t.Context(), target)
 		if err != nil || observed.WorkerSchema == nil || observed.WorkerSchema.State != Present || observed.WorkerSchema.Version != version ||
@@ -318,6 +353,11 @@ func TestWorkerSchema40RetainsMigrationAndHistoricalDiskReaders(t *testing.T) {
 		}) {
 			t.Fatalf("schema %d pending volume return did not retain its old reader: %+v", version, observed)
 		}
+		if version == 46 && !slices.ContainsFunc(observed.ReaderReferences, func(ref Reference) bool {
+			return ref.Kind == "worker-resource" && ref.ID == "sealed-original" && ref.BundleDigest == old.Digest && ref.ReaderID == old.ReaderID
+		}) {
+			t.Fatalf("original read attachment did not retain its sealed generation reader: %+v", observed)
+		}
 	}
 	execTestSQL(t, db, "UPDATE machine_migrations SET state='complete'; DELETE FROM migration_volume_returns")
 	observed, err := Observe(t.Context(), target)
@@ -328,11 +368,14 @@ func TestWorkerSchema40RetainsMigrationAndHistoricalDiskReaders(t *testing.T) {
 	}) {
 		t.Fatalf("terminal migration or retained disk backup misreported: %v, %+v", err, observed)
 	}
-	execTestSQL(t, db, "PRAGMA user_version=44")
-	future, err := Observe(t.Context(), target)
-	if err != nil || future.WorkerSchema == nil || future.WorkerSchema.State != Unknown ||
-		future.ReaderReferencesState.State != Unknown {
-		t.Fatalf("future Worker schema was accepted: %v, %+v", err, future)
+	for _, version := range []int{47, 0} {
+		execTestSQL(t, db, fmt.Sprintf("PRAGMA user_version=%d", version))
+		unknown, err := Observe(t.Context(), target)
+		if err != nil || unknown.WorkerSchema == nil || unknown.WorkerSchema.State != Unknown ||
+			unknown.ReaderReferencesState.State != Unknown || unknown.WorkerActivity != Unknown ||
+			len(unknown.ReaderReferences) != 0 || !strings.Contains(unknown.WorkerSchema.Detail, "catalog schema or reader records") {
+			t.Fatalf("unsupported Worker schema %d trusted: %v, %+v", version, err, unknown)
+		}
 	}
 }
 

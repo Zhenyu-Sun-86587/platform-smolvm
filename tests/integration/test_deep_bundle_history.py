@@ -84,11 +84,21 @@ class BundleHistoryTests(unittest.TestCase):
         self.assertTrue(Path(retired["retired_path"]).is_dir())
 
     def test_unknown_worker_schema_refuses_retirement(self):
-        for unknown in (43, 999):
+        for unknown in (0, 47, 999):
             with self.subTest(worker_schema=unknown):
                 with sqlite3.connect(self.catalog) as catalog:
                     catalog.execute(f"PRAGMA user_version={unknown}")
                 with self.assertRaisesRegex(BundleError, "unknown Worker schema"):
+                    self.retire()
+                self.assertTrue(self.installation.exists())
+
+    def test_unassigned_and_future_platform_schemas_refuse_retirement(self):
+        for unknown in (0, 1061, 1062, 1065):
+            with self.subTest(platform_schema=unknown):
+                with sqlite3.connect(self.registry) as registry:
+                    registry.execute(f"PRAGMA user_version={unknown}")
+                    registry.execute("UPDATE meta SET schema_version=?", (unknown,))
+                with self.assertRaisesRegex(BundleError, "unknown platform schema"):
                     self.retire()
                 self.assertTrue(self.installation.exists())
 
@@ -134,10 +144,12 @@ class BundleHistoryTests(unittest.TestCase):
                 CREATE TABLE verified_block_digests(resource_id,bundle_digest,spec_digest,descriptor_digest,capacity_bytes,file_bytes,content_sha256,durable_identity,ctime_sec,ctime_nsec,mtime_sec,mtime_nsec);
                 """)
             catalog.execute("INSERT INTO disk_backups VALUES ('old-disk',?,0)", (BUNDLE,))
-        for version in (40, 41, 42):
-            with self.subTest(worker_schema=version):
-                with sqlite3.connect(self.catalog) as catalog:
-                    catalog.execute(f"PRAGMA user_version={version}")
+        for platform, worker in ((1046, 40), (1059, 41), (1060, 43), (1060, 44), (1063, 45), (1064, 46)):
+            with self.subTest(platform_schema=platform, worker_schema=worker):
+                with sqlite3.connect(self.registry) as registry, sqlite3.connect(self.catalog) as catalog:
+                    registry.execute(f"PRAGMA user_version={platform}")
+                    registry.execute("UPDATE meta SET schema_version=?", (platform,))
+                    catalog.execute(f"PRAGMA user_version={worker}")
                 state = self.references()
                 self.assertEqual(state["platform"]["archived_snapshots"], 1)
                 self.assertEqual(state["worker"]["disk_backups"], 1)
