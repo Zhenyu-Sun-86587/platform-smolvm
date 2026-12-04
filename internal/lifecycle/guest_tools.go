@@ -3,7 +3,9 @@ package lifecycle
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"sandbox-platform/internal/registry"
@@ -42,10 +44,28 @@ func (e *Engine) RequireGuestTools(ctx context.Context, b registry.Binding) erro
 	}
 	call, cancel := context.WithTimeout(ctx, guestToolsAdmissionTimeout)
 	defer cancel()
-	if err := e.installGuestTools(call, b); err != nil {
-		return &Failure{Code: GuestToolsSyncPending, Message: "The guest CLI is updating. Retry the command shortly."}
+	for {
+		err := e.installGuestTools(call, b)
+		if err == nil {
+			return nil
+		}
+		if !guestControlStarting(err) {
+			break
+		}
+		// A cold launch can be committed before the native Guest control socket
+		// exists. Wait here while the user command is still undispatched.
+		select {
+		case <-call.Done():
+			return &Failure{Code: GuestToolsSyncPending, Message: "The guest CLI is updating. Retry the command shortly."}
+		case <-time.After(time.Second):
+		}
 	}
-	return nil
+	return &Failure{Code: GuestToolsSyncPending, Message: "The guest CLI is updating. Retry the command shortly."}
+}
+
+func guestControlStarting(err error) bool {
+	var native *rt.Error
+	return errors.As(err, &native) && native.Status == http.StatusServiceUnavailable && native.NativeCode == "E_NATIVE_UNAVAILABLE"
 }
 
 func (e *Engine) runGuestTools(ctx context.Context) {
@@ -144,7 +164,11 @@ func (e *Engine) installGuestTools(ctx context.Context, b registry.Binding) erro
 	attempt.err = e.applyGuestTools(ctx, b)
 	attempt.done = true
 	if attempt.err != nil {
-		attempt.retryAt = time.Now().Add(5 * time.Second)
+		delay := 5 * time.Second
+		if guestControlStarting(attempt.err) {
+			delay = time.Second
+		}
+		attempt.retryAt = time.Now().Add(delay)
 		slog.Warn("System Guest CLI synchronization failed", "machine", b.MachineID, "error", attempt.err)
 	}
 	return attempt.err
