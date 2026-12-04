@@ -152,6 +152,14 @@ def exercise(platform, case, sandboxctl):
         mapping = platform.change(path + f"/ingress/raw/{SERVICE_PORT}", "sdk-raw", protocols, method="PUT", status=200)
     port = mapping["public_port"]
     wait_for(lambda: all(state["listener"] == "listening" for state in platform.app(path + "/ingress")["raw_ports"][0]["state"].values()))
+
+    def access_activity():
+        return platform.app(path + "/metrics")["platform"]
+
+    def no_access_activity():
+        activity = access_activity()
+        return activity["active_access_holds"] == 0 and activity["wake_waiters"] == 0
+
     for protocol in ("tcp", "udp"):
         if case == "raw-standby":
             wait_for(lambda: platform.app(path + "/ingress")["raw_ports"][0]["wake_support"] == "standby")
@@ -163,6 +171,12 @@ def exercise(platform, case, sandboxctl):
         assert identity(platform.context(mid)[1]) == identity(ref)
         receipts = platform.guest(ref, ["cat", RECEIPTS]).decode().splitlines()
         assert receipts.count(payload.decode().strip()) == 1, receipts
+        if case == "raw-standby":
+            if protocol == "udp":
+                # UDP has no FIN. Its public flow holds the live execution until the gateway's idle deadline.
+                activity = access_activity()
+                assert activity["active_access_holds"] > 0, activity
+            wait_for(no_access_activity, timeout=55, interval=0.5)
     if case == "raw-standby":
         platform.complete(platform.change(path + "/hibernate", "hibernate", {}, platform.app(path)))
         asleep = platform.app(path)
@@ -178,6 +192,7 @@ def exercise(platform, case, sandboxctl):
         _, recovered = platform.context(mid)
         assert recovered["execution_epoch"] > ref["execution_epoch"]
     print(json.dumps({"case": case, "machine_id": mid, "tcp_first_packet": True, "udp_first_datagram": True,
+                      "gateway_holds_drained": case == "raw-standby",
                       "hibernate_wake_via_https": case == "raw-standby"}))
 
 
