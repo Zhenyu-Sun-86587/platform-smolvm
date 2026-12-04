@@ -21,6 +21,7 @@ def exercise_create_volumes(fixture, platform, cleanup):
 
     cleanup.callback(delete_volume)
     cleanup.callback(fixture.cleanup)
+    placement = product.read_volume(vid)
     flags = ("--template", fixture.args.template, "--boot-mode", "system", "--size", fixture.args.size, "--no-connect")
     name = fixture.machine_name("volume-source")
     made = fixture.cli("--json", "new", name, *flags, "--start=false")
@@ -56,7 +57,8 @@ def exercise_create_volumes(fixture, platform, cleanup):
     for name, result in zip(targets, results, strict=True):
         if result.returncode == 1:
             denied = cli_error(result.stderr)
-            require(denied.get("status") == 409, "the other creation did not receive a volume conflict")
+            require(denied.get("status") == 409 and denied.get("error", {}).get("code") in ("OPERATION_IN_PROGRESS", "CONFLICT"),
+                    "the other creation did not receive a volume conflict")
             require(fixture.find(name) is None, "the rejected request left a machine registered")
         else:
             accepted = json.loads(result.stdout)
@@ -71,7 +73,8 @@ def exercise_create_volumes(fixture, platform, cleanup):
     require(lease["mode"] == "ro" and not readonly["snapshots"], "selected mode did not reserve the original volume")
     reader_ref = product.execution("machines/" + reader)
     view = fixture.api.get("machines/" + reader)
-    require(view["worker_id"] == volume["worker_id"] and view["binding"]["runtime_instance_id"] == volume["runtime_instance_id"],
+    require(view["worker_id"] == placement["worker_id"] and view["binding"]["runtime_instance_id"] == placement["runtime_instance_id"] and
+            view["binding"]["runtime_bundle_id"] == placement["runtime_bundle_id"],
             "creation did not select the volume's Worker and runtime")
     ro_disk = product.disks(reader_ref)[vid][0]
     require(platform.guest(reader_ref, ["/usr/sbin/blockdev", "--getro", ro_disk]) == b"1\n", "the VM device is writable")
