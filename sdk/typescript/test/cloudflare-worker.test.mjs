@@ -1,11 +1,82 @@
 import assert from "node:assert/strict"
+import { execFile, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { createServer } from "node:http"
 import { once } from "node:events"
+import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { join } from "node:path"
+import { createInterface } from "node:readline"
 import { test } from "node:test"
+import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
+import { BrowserClient } from "@sandbox-platform/client/browser"
 import worker from "../examples/cloudflare-worker/worker.mjs"
 
-test("Workers example uses fetch through build, query, file, Exec and cleanup", async t => {
+const workerd = process.env.SDK_TEST_WORKERD
+
+test("Browser transport rejects redirects without following them", async t => {
+  const client = new BrowserClient("https://platform.invalid", "token", { fetch: async (_url, init) => {
+    assert.equal(init.redirect, "manual")
+    return Response.redirect("https://other.invalid/", 307)
+  } })
+  t.after(() => client.close())
+  await assert.rejects(client.machines.get("vm"), /unexpected redirect/)
+})
+
+async function workerAddress(t, vars, { allow = "127.0.0.1/32", ca } = {}) {
+  const directory = await mkdtemp(fileURLToPath(new URL("../.workerd-test-", import.meta.url)))
+  let child
+  t.after(async () => {
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit")
+      child.kill()
+      await exited
+    }
+    await rm(directory, { recursive: true, force: true })
+  })
+  const script = fileURLToPath(new URL("../examples/cloudflare-worker/worker.mjs", import.meta.url))
+  const bundle = join(directory, "worker.mjs")
+  await promisify(execFile)(process.env.WORKERD_ESBUILD ?? "esbuild",
+    [script, "--bundle", "--format=esm", "--platform=browser", `--outfile=${bundle}`])
+  const config = join(directory, "worker.capnp")
+  const bindings = Object.entries(vars).map(([name, value]) =>
+    `(name = ${JSON.stringify(name)}, text = ${JSON.stringify(value)})`)
+  if (ca) await copyFile(ca, join(directory, "ca.pem"))
+  await writeFile(config, `using Workerd = import "/workerd/workerd.capnp";
+const config :Workerd.Config = (
+  services = [
+    (name = "worker", worker = (
+      compatibilityDate = "2026-12-02",
+      modules = [(name = "worker.mjs", esModule = embed "worker.mjs")],
+      bindings = [${bindings.join(", ")}],
+    )),
+    (name = "internet", network = (
+      allow = [${JSON.stringify(allow)}],
+      tlsOptions = (trustBrowserCas = true${ca ? ', trustedCertificates = [embed "ca.pem"]' : ""}),
+    )),
+  ],
+  sockets = [(name = "http", address = "127.0.0.1:0", http = (), service = "worker")],
+);`, { mode: 0o600 })
+  child = spawn(workerd, ["serve", config, "--control-fd", "3"],
+  { stdio: ["ignore", "ignore", "pipe", "pipe"] })
+  const lines = createInterface({ input: child.stdio[3] })
+  let stderr = ""
+  child.stderr.setEncoding("utf8").on("data", chunk => {
+    stderr += chunk
+    t.diagnostic(chunk.trim())
+  })
+  try {
+    const [line] = await Promise.race([
+      once(lines, "line", { signal: AbortSignal.timeout(10_000) }),
+      once(child, "exit").then(([code]) => { throw new Error(`workerd exited with status ${code}: ${stderr}`) }),
+    ])
+    return `http://127.0.0.1:${JSON.parse(line).port}/`
+  } finally {
+    lines.close()
+  }
+}
+
+test(`Workers example runs build, query, file, Exec and cleanup in ${workerd ? "workerd" : "Node fetch"}`, async t => {
   const marker = Buffer.from("worker-sdk-smoke")
   const output = { exec_id: "exec", done: true, exit_code: 0, next: marker.length, end: marker.length,
     output: [{ stream: "stdout", data: marker.toString("base64") }] }
@@ -92,11 +163,14 @@ test("Workers example uses fetch through build, query, file, Exec and cleanup", 
     SANDBOX_URL: "http://127.0.0.1:" + server.address().port, SANDBOX_TOKEN: "platform-token",
     SANDBOX_TEMPLATE_ID: "t_system", SDK_SMOKE_KEY: "worker-key",
   }
-  const url = "http://worker.example.test/"
-  assert.equal((await worker.fetch(new Request(url, { method: "POST" }), env)).status, 401)
-  const response = await worker.fetch(new Request(url, {
-    method: "POST", headers: { Authorization: "Bearer worker-key" },
-  }), env)
+  const url = workerd ? await workerAddress(t, env) : "http://worker.example.test/"
+  const call = headers => {
+    const request = new Request(url, { method: "POST", headers })
+    return workerd ? fetch(request) : worker.fetch(request, env)
+  }
+  assert.equal((await call()).status, 401)
+  const response = await call({ Authorization: "Bearer worker-key" })
+  assert.equal(response.status, 200, await response.clone().text())
   assert.deepEqual(await response.json(), { machineId: "vm", bytes: marker.length, exitCode: 0, stdout: marker.toString(), deleted: true })
   assert.deepEqual(routes, [
     "POST /v1/machines", "GET /v1/operations/create/wait", "GET /v1/machines/vm", "GET /v1/machines/vm/wait",
@@ -106,3 +180,24 @@ test("Workers example uses fetch through build, query, file, Exec and cleanup", 
     "GET /v1/machines/vm", "DELETE /v1/machines/vm", "GET /v1/operations/delete/wait",
   ])
 })
+
+if (process.env.SDK_TEST_WORKERD_LIVE === "1") {
+  test("workerd uses the browser SDK against the isolated platform", { timeout: 8 * 60_000 }, async t => {
+    assert.ok(workerd, "Set SDK_TEST_WORKERD to the workerd binary")
+    const vars = Object.fromEntries(["SANDBOX_URL", "SANDBOX_TOKEN", "SANDBOX_TEMPLATE_ID", "SDK_SMOKE_KEY"]
+      .map(name => {
+        assert.ok(process.env[name], `Set ${name}`)
+        return [name, process.env[name]]
+      }))
+    const address = await workerAddress(t, vars, {
+      allow: process.env.SDK_TEST_WORKERD_PLATFORM_CIDR ?? "public",
+      ca: process.env.SDK_TEST_WORKERD_PLATFORM_CA,
+    })
+    const response = await fetch(address, { method: "POST", headers: { Authorization: `Bearer ${vars.SDK_SMOKE_KEY}` } })
+    assert.equal(response.status, 200, await response.clone().text())
+    const { machineId, ...result } = await response.json()
+    assert.ok(machineId)
+    assert.deepEqual(result, { bytes: 16, exitCode: 0, stdout: "worker-sdk-smoke", deleted: true })
+    t.diagnostic(`Created, exercised and deleted ${machineId}`)
+  })
+}

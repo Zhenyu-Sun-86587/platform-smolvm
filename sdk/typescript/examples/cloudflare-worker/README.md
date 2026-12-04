@@ -23,3 +23,14 @@ curl --fail-with-body -X POST -H "Authorization: Bearer ${SDK_SMOKE_KEY}" http:/
 示例使用短命令和小 `Blob`，避免占用大量 Worker 内存。请求与平台各有时限，长任务可提交后另行查询，文件应按两边的大小限制分块或流式处理。此入口支持基于 HTTP 的 Exec 提交、等待和输出。宿主机文件路径、Node 本地文件工具、Linux Guest vsock 需要各自的运行环境。浏览器双向终端和桌面隧道未在此 Worker 用例中验收。
 
 [Cloudflare Fetch](https://developers.cloudflare.com/workers/runtime-apis/fetch/) · [Cloudflare Secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
+
+## 用已有的 workerd 复跑
+
+从 `sdk/typescript` 执行下方命令。测试会用 esbuild 打包同一份 Worker，在独立的 workerd 进程中通过 loopback HTTP 运行。网络权限只开放给本地夹具。
+
+```sh
+SDK_TEST_WORKERD=/path/to/workerd WORKERD_ESBUILD=/path/to/esbuild \
+  node --test test/cloudflare-worker.test.mjs
+```
+
+连接真实隔离平台时，在 shell 中设置上面的四个绑定变量，再增加 `SDK_TEST_WORKERD_LIVE=1`。连接私网平台时用 `SDK_TEST_WORKERD_PLATFORM_CIDR` 传入允许的地址范围，例如目标单 IP 的 `/32`。使用私有 CA 时用 `SDK_TEST_WORKERD_PLATFORM_CA` 指定 PEM 文件，平台 URL 需与证书名称匹配。

@@ -28,7 +28,12 @@ export class FetchTransport {
         }
         try {
             const fetcher = this.options.fetch ?? globalThis.fetch;
-            return await fetcher(url, { ...init, signal, redirect: "error" });
+            const response = await fetcher(url, { ...init, signal, redirect: "manual" });
+            if (response.type === "opaqueredirect" || [301, 302, 303, 307, 308].includes(response.status)) {
+                await response.body?.cancel();
+                throw new TypeError("The platform API returned an unexpected redirect");
+            }
+            return response;
         }
         finally {
             clearTimeout(timer);
