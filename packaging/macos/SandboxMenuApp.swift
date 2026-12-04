@@ -14,6 +14,7 @@ final class SandboxMenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         controller.sizingOptions = [.preferredContentSize]
         let popover = NSPopover()
         popover.behavior = .transient
+        popover.animates = false
         popover.delegate = self
         popover.contentViewController = controller
         return popover

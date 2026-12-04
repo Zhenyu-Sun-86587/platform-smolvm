@@ -4,17 +4,13 @@ struct CreateMachineView: View {
     let store: MenuStore
     @State private var name = ""
     @State private var suggestion: String
-    @State private var templateID = ""
+    @State private var template: Template?
     @State private var size = MachineSize.standard
     @State private var connectAfter = false
 
     init(store: MenuStore) {
         self.store = store
         _suggestion = State(initialValue: suggestedMachineName(excluding: Set(store.machines.map(\.name))))
-    }
-
-    private var template: Template? {
-        store.templates.first { $0.templateId == templateID } ?? store.templates.first
     }
 
     var body: some View {
@@ -27,12 +23,13 @@ struct CreateMachineView: View {
                 }
                 GridRow {
                     Text("Template")
-                    if let template {
-                        Picker("Template", selection: Binding(get: { template.templateId }, set: { templateID = $0 })) {
-                            ForEach(store.templates, id: \.templateId) { Text($0.title).tag($0.templateId) }
-                        }.labelsHidden()
-                    } else {
+                    if store.templates.isEmpty {
                         Text(store.busy == nil ? "No templates available" : "Loading…").foregroundStyle(.secondary)
+                    } else {
+                        Picker("Template", selection: $template) {
+                            Text("Automatic").tag(nil as Template?)
+                            ForEach(store.templates, id: \.templateId) { Text($0.title).tag(Optional($0)) }
+                        }.labelsHidden()
                     }
                 }
                 GridRow {
@@ -47,12 +44,11 @@ struct CreateMachineView: View {
             HStack {
                 Spacer()
                 Button("Create machine") {
-                    guard let template else { return }
                     let entry = name.trimmingCharacters(in: .whitespacesAndNewlines)
                     store.create(name: entry.isEmpty ? suggestion : entry, template: template, size: size, connectAfter: connectAfter)
                 }
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                .disabled(template == nil || !store.inventoryAvailable)
+                .disabled(store.templates.isEmpty || !store.inventoryAvailable)
             }
         }
         .padding(14).disabled(store.busy != nil)

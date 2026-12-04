@@ -143,12 +143,10 @@ private struct MachineListView: View {
             } else if matches.isEmpty {
                 Text("No matching machines").foregroundStyle(.secondary).padding(16)
             } else if let origin = store.profile?.origin {
-                let releases = store.templates.reduce(into: [String: String]()) { $0[$1.templateId] = $1.guestRelease }
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(matches, id: \.machineId) { machine in
-                            MachineRowView(store: store, machine: machine, origin: origin,
-                                           guestRelease: machine.templateId.flatMap { releases[$0] })
+                            MachineRowView(store: store, machine: machine, origin: origin)
                         }
                     }.padding(.horizontal, 6)
                 }

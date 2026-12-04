@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -156,7 +157,7 @@ func TestMachineMutationOutput(t *testing.T) {
 
 func TestPowerOutput(t *testing.T) {
 	t.Setenv("SANDBOXCTL_CONFIG_DIR", t.TempDir())
-	const applied = `{"operation_id":"op_test","state":"succeeded","effect":"applied","extra":42}`
+	const applied = `{"operation_id":"op_1f58a8ca5db789c0156c119db7274617","state":"succeeded","effect":"applied","extra":42}`
 	for action, want := range map[string]string{
 		"start": "Started box", "stop": "Stopped box", "wake": "Woke box",
 		"standby": "Put box in standby", "hibernate": "Hibernated box", "delete": "Deleted box",
@@ -168,7 +169,7 @@ func TestPowerOutput(t *testing.T) {
 		}
 		h := receiptHandler(t, target, applied, false)
 		out, stderr, code := runCLI(t, h, args, nil)
-		if out != "✓ "+want+" (op_test)\n" || stderr != "" || code != 0 {
+		if out != "✓ "+want+"\n" || stderr != "" || code != 0 {
 			t.Fatalf("%s: exit=%d stdout=%q stderr=%q", action, code, out, stderr)
 		}
 		out, stderr, code = runCLI(t, h, append(args, "--json"), nil)
@@ -184,10 +185,10 @@ func TestPendingAndUnsuccessfulMachineOperations(t *testing.T) {
 		receipt, flag, out, diagnostic string
 		code                           int
 	}{
-		{acceptedReceipt, "--no-wait", "Accepted operation op_test\n", "", 0},
-		{`{"operation_id":"op_test","state":"failed","effect":"none","error":{"code":"BUSY","message":"active tasks"}}`, "", "", "Operation op_test failed (effect: none): BUSY: active tasks\n", 1},
-		{`{"operation_id":"op_test","state":"succeeded","effect":"partial"}`, "", "", "Operation op_test succeeded (effect: partial)\n", 0},
-		{`{"operation_id":"op_test","state":"succeeded","effect":"unknown"}`, "--strict-result", "", "Operation op_test succeeded (effect: unknown)\n", 1},
+		{acceptedReceipt, "--no-wait", "Stop box: request accepted\n", "", 0},
+		{`{"operation_id":"op_test","state":"failed","effect":"none","error":{"code":"BUSY","message":"active tasks"}}`, "", "", "Stop box: failed: BUSY: active tasks\n", 1},
+		{`{"operation_id":"op_test","state":"succeeded","effect":"partial"}`, "", "", "Stop box: partially completed\n", 0},
+		{`{"operation_id":"op_test","state":"succeeded","effect":"unknown"}`, "--strict-result", "", "Stop box: result could not be confirmed\n", 1},
 	} {
 		h := receiptHandler(t, "POST /v1/machines/m_box/stop", tc.receipt, tc.flag != "--no-wait")
 		command := args
@@ -202,6 +203,87 @@ func TestPendingAndUnsuccessfulMachineOperations(t *testing.T) {
 		if out != tc.receipt+"\n" || stderr != "" || code != tc.code {
 			t.Fatalf("JSON exit=%d stdout=%q stderr=%q", code, out, stderr)
 		}
+	}
+}
+
+func TestOperationHistoryOutput(t *testing.T) {
+	t.Setenv("SANDBOXCTL_CONFIG_DIR", t.TempDir())
+	const id = "op_1f58a8ca5db789c0156c119db7274617"
+	const receipt = `{"operation_id":"` + id + `","state":"succeeded","kind":"delete","machine_id":"m_box","machine_name":"brisk-brook","effect":"applied","updated_at":"2026-12-04T10:11:12Z","revision":9007199254740993}`
+	const legacyReceipt = `{"operation_id":"op_legacy","state":"succeeded","kind":"delete","machine_id":"m_old","effect":"applied"}`
+	for _, tc := range []struct{ command, path, response, human string }{
+		{"operations list", "/v1/operations", `{"items":[` + receipt + `,` + legacyReceipt + `],"next_cursor":"` + id + `"}`, "ACTION MACHINE STATUS UPDATED\nDelete machine brisk-brook completed 2026-12-04T10:11:12Z\nDelete machine — completed —\nMore operations are available. Use --json to get the next page cursor."},
+		{"operations get " + id, "/v1/operations/" + id, receipt, "Delete machine · brisk-brook: completed"},
+		{"operations wait " + id, "/v1/operations/" + id + "/wait", receipt, "Delete machine · brisk-brook: completed"},
+		{"operations get op_legacy", "/v1/operations/op_legacy", legacyReceipt, "Delete machine · old-machine: completed"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			var identityLookups atomic.Int32
+			h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.response == legacyReceipt && r.Method == http.MethodGet && r.URL.Path == "/v1/machines/m_old" &&
+					r.URL.Query().Get("view") == "identity" {
+					identityLookups.Add(1)
+					fmt.Fprint(w, `{"machine_id":"m_old","name":"old-machine"}`)
+					return
+				}
+				if r.Method != http.MethodGet || r.URL.Path != tc.path {
+					t.Errorf("unexpected %s %s", r.Method, r.URL)
+				}
+				fmt.Fprint(w, tc.response)
+			})
+			args := strings.Fields(tc.command)
+			out, stderr, code := runCLI(t, h, args, nil)
+			if code != 0 || stderr != "" {
+				t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
+			}
+			checkDisplay(t, out, tc.human)
+			out, stderr, code = runCLI(t, h, append(args, "--json"), nil)
+			if out != tc.response+"\n" || stderr != "" || code != 0 {
+				t.Fatalf("JSON exit=%d stdout=%q stderr=%q", code, out, stderr)
+			}
+			if tc.response == legacyReceipt && identityLookups.Load() != 1 {
+				t.Fatalf("legacy identity lookups = %d, want 1", identityLookups.Load())
+			}
+		})
+	}
+}
+
+func TestOperationErrorOutput(t *testing.T) {
+	t.Setenv("SANDBOXCTL_CONFIG_DIR", t.TempDir())
+	const id = "op_1f58a8ca5db789c0156c119db7274617"
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		fmt.Fprintf(w, `{"error":{"code":"BUSY","message":"operation %s is still running","operation_id":%q}}`, id, id)
+	})
+	args := []string{"operations", "get", id}
+	out, stderr, code := runCLI(t, h, args, nil)
+	if code != 1 || out != "" || stderr != "BUSY: the original request is still running\n" {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+	out, stderr, code = runCLI(t, h, append(args, "--json"), nil)
+	if code != 1 || out != "" || !strings.Contains(stderr, `"operation_id":"`+id+`"`) {
+		t.Fatalf("JSON exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+}
+
+func TestOperationPlacementOutput(t *testing.T) {
+	t.Setenv("SANDBOXCTL_CONFIG_DIR", t.TempDir())
+	const id = "op_1f58a8ca5db789c0156c119db7274617"
+	const reply = `{"operation_id":"` + id + `","worker_id":"worker-west","resources":{"storage_bytes":9007199254740993}}`
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/operations/"+id+"/placement" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+		}
+		fmt.Fprint(w, reply)
+	})
+	args := []string{"operations", "placement", id}
+	out, stderr, code := runCLI(t, h, args, nil)
+	if code != 0 || stderr != "" || strings.Contains(out, id) || !strings.Contains(out, "worker-west") || !strings.Contains(out, "9007199254740993") {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+	out, stderr, code = runCLI(t, h, append(args, "--json"), nil)
+	if out != reply+"\n" || stderr != "" || code != 0 {
+		t.Fatalf("JSON exit=%d stdout=%q stderr=%q", code, out, stderr)
 	}
 }
 

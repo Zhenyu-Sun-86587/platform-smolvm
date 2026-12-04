@@ -5,7 +5,7 @@ import { ArrowLeft } from "lucide-react"
 import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { createRoot } from "react-dom/client"
-import { PlatformError } from "../../sdk/typescript/src/index"
+import { PlatformError, terminalStates } from "../../sdk/typescript/src/index"
 import type { Control, Machine, Mutation, Operation } from "../../sdk/typescript/src/index"
 import { pause } from "../../sdk/typescript/src/transport"
 import { api, fixtureHash, fixtureScene, useCollection } from "./api"
@@ -17,7 +17,7 @@ import { EnvironmentPage } from "./Environment"
 import { ProviderAccounts } from "./ProviderAccounts"
 import { DomainsPage } from "./features/machine/DomainsPage"
 import { operationAction, operationOutcome } from "./features/operations/OperationResults"
-import { Callout, Dialog, isAuthError, segment, State, str, useRemote } from "./common"
+import { Callout, Dialog, isAuthError, segment, str, useRemote } from "./common"
 import type { DialogConfig } from "./common"
 import { MachineView } from "./machine"
 import { System } from "./system"
@@ -28,7 +28,6 @@ import { Catalog } from "./catalog"
 import { VolumeCatalog } from "./volumes"
 import { machineHref, pageHref, readRoute } from "./routes"
 import type { Route } from "./routes"
-import { memoryForkBackendLabel } from "./memory-fork"
 import { DetailDrawer, Skeleton } from "./ui"
 import { DeviceAuthorization } from "./features/settings/DeviceAuthorization"
 import "./style.css"
@@ -94,6 +93,11 @@ const mayHaveEffect = (error: unknown) => !(error instanceof PlatformError) ||
   error.detail.effect === "unknown" || error.detail.effect === "partial" || error.detail.effect === "applied" ||
   Boolean(error.detail.operation_id) || error.detail.retry === "verify_original_intent" || error.status >= 500 || error.status === 408
 
+function needsOperationFeedback(operation: Operation) {
+  return terminalStates.has(operation.state) && (operation.state === "failed" || operation.state === "recovery_required" ||
+    operation.effect === "partial" || operation.effect === "unknown" || operation.result?.status === "requires_restart")
+}
+
 function App() {
   useI18n()
   const advanced = useAdvancedMode()
@@ -103,7 +107,7 @@ function App() {
   const [revision, setRevision] = useState(0)
   const [control, setControl] = useState<PlatformControl>()
   const [config, setDialog] = useState<DialogConfig>()
-  const [notice, setNotice] = useState<Operation>()
+  const [operationIssue, setOperationIssue] = useState<Operation>()
   const [operationReadError, setOperationReadError] = useState<unknown>()
   const [ops, setOps] = useState<string[]>(restoreOperations)
   const [streamError, setStreamError] = useState<unknown>()
@@ -126,11 +130,6 @@ function App() {
     window.addEventListener("hashchange", update)
     return () => window.removeEventListener("hashchange", update)
   }, [])
-  useEffect(() => {
-    if (notice?.state !== "succeeded") return
-    const timer = setTimeout(() => setNotice(undefined), 6500)
-    return () => clearTimeout(timer)
-  }, [notice])
   useEffect(() => { window.scrollTo(0, 0) }, [background.page])
 
   useEffect(() => {
@@ -228,7 +227,7 @@ function App() {
     if (result && typeof result === "object" && "operation_id" in result && typeof result.operation_id === "string") {
       const id = result.operation_id
       if (latestOperation.current !== id) {
-        setNotice(undefined)
+        setOperationIssue(undefined)
         setOperationReadError(undefined)
       }
       latestOperation.current = id
@@ -237,7 +236,9 @@ function App() {
         try { sessionStorage.setItem(operationStorage, JSON.stringify(next)) } catch {}
         return next
       })
-      if ("state" in result) setNotice(result as unknown as Operation)
+      if ("state" in result && needsOperationFeedback(result as unknown as Operation)) {
+        setOperationIssue(result as unknown as Operation)
+      }
       if (!watching.current.has(id)) {
         const abort = new AbortController()
         watching.current.set(id, abort)
@@ -248,7 +249,7 @@ function App() {
                 signal: abort.signal, timeoutMs: 0,
                 onUpdate: operation => {
                   if (!abort.signal.aborted && latestOperation.current === id) {
-                    setNotice(operation)
+                    if (needsOperationFeedback(operation)) setOperationIssue(operation)
                     setOperationReadError(undefined)
                   }
                 },
@@ -328,7 +329,7 @@ function App() {
       streamID.current = ""
       try { sessionStorage.removeItem(operationStorage) } catch {}
       setOps([])
-      setNotice(undefined)
+      setOperationIssue(undefined)
       setOperationReadError(undefined)
       setDialog(undefined)
       setStreamError(undefined)
@@ -363,6 +364,8 @@ function App() {
     create: background.action === "new" && at.page !== "machine" }
   const accountScope = control?.principal?.scope
   const managesWorkspace = Boolean(fixtureScene || accountScope?.access === "manage" && !accountScope.machine_id)
+  const restartRequired = operationIssue?.state === "succeeded" && operationIssue.effect === "applied" &&
+    operationIssue.result?.status === "requires_restart"
   return <Shell page={page} machines={machines.items} runtime={control?.runtime_version} ready={control?.runtime_ready}
     username={control?.principal?.username} signOut={signOut} revision={revision}>
     {({ onSearch }) => <SubscriptionAccounts canManage={managesWorkspace} revision={revision} machines={machines.items}
@@ -370,17 +373,13 @@ function App() {
       {control?.maintenance && <div className="callout" role="status"><strong>{t("Maintenance mode")}</strong></div>}
       <Callout error={streamError} />
       <Callout error={operationReadError} />
-      {notice && <div className={`operation-notice ${notice.error ? "operation-error" : ""}`} role="status">
-        <State value={notice.state} />
-        {(notice.effect === "partial" || notice.effect === "unknown") && <span>{operationOutcome(notice)}</span>}
-        {advanced ? <a href={`#/operations/${segment(notice.operation_id)}`}>{operationAction(notice.kind ?? "Operation")}</a> : <span>{operationAction(notice.kind ?? "Operation")}</span>}
-        {notice.error?.message && <span>{friendlyText(notice.error.message)}</span>}
-        {notice.result?.selected_memory_fork_backend && <span> {t("Memory backend ·")} {memoryForkBackendLabel(notice.result.selected_memory_fork_backend)}
-        </span>}
-        {typeof notice.result?.paused_automations === "number" && <span>{t("Paused automations ·")} {notice.result.paused_automations}</span>}
-        {notice.result?.status === "requires_restart" && <span>{t("Resource changes require restart")}</span>}
-        <button aria-label={t("Dismiss operation")} onClick={() => {
-          latestOperation.current = ""; setNotice(undefined); setOperationReadError(undefined)
+      {operationIssue && <div className={`${restartRequired ? "feature-status" : "callout"} operation-feedback`} role={restartRequired ? "status" : "alert"}>
+        <strong>{operationAction(operationIssue.kind)}</strong>
+        <span>{restartRequired ? t("Resource changes require restart") : operationOutcome(operationIssue)}</span>
+        {operationIssue.error?.message && <span>{friendlyText(operationIssue.error.message)}</span>}
+        {advanced && <a href={`#/operations/${segment(operationIssue.operation_id)}`}>{t("View operation", "查看操作")}</a>}
+        <button type="button" aria-label={t("Dismiss operation")} onClick={() => {
+          latestOperation.current = ""; setOperationIssue(undefined); setOperationReadError(undefined)
         }}>×</button>
       </div>}
       {page === "dashboard" && <Dashboard {...machineProps} onSearch={onSearch} username={control?.principal?.username} />}

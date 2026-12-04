@@ -207,7 +207,7 @@ function Operations({ actions, revision, id, operationIds, machines }: Omit<Prop
         const stage = operationStage(item)
         return <div key={item.operation_id} className={styles.operationRow}>
           <a href={"#/operations/" + segment(item.operation_id)}>{operationAction(item.kind)}</a>
-          <span>{operationTarget(machines, machineId)}</span>
+          <span>{item.machine_name || operationTarget(machines, machineId)}</span>
           <span><State value={item.state} />{stage && <small>{stage}</small>}</span>
           <time dateTime={timestamp} title={time(timestamp)}>{timestamp ? new Date(timestamp).toLocaleTimeString(locale(), {hour12: false}) : "—"}</time>
         </div>
@@ -267,7 +267,7 @@ function OperationDetail({ item, actions, revision, observationLost, machines }:
     <Details value={{
       [t("Action", "操作")]: operationAction(item.kind),
       ...(operationStage(item) ? { [t("Stage", "阶段")]: operationStage(item) } : {}),
-      [t("Machine", "机器")]: operationTarget(machines, item.machine_id ?? item.source_machine_id),
+      [t("Machine", "机器")]: item.machine_name || operationTarget(machines, item.machine_id ?? item.source_machine_id),
       [t("Updated", "更新时间")]: time(item.updated_at ?? item.created_at),
       [t("Binding generation", "绑定代次")]: item.binding_generation,
       ...(item.worker_id && !hasOpaqueID(item.worker_id) ? { [t("Worker", "工作节点")]: item.worker_id } : {}),

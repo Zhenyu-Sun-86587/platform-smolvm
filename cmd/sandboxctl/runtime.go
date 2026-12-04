@@ -3,6 +3,8 @@
 package main
 
 import (
+	"fmt"
+
 	"sandbox-platform/internal/runtime/customsmolvm"
 
 	"github.com/spf13/cobra"
@@ -39,6 +41,10 @@ func runtimeOperationCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			receipt, err := customsmolvm.QueryOperation(cmd.Context(), endpoint.socket, endpoint.bundle, endpoint.reader, args[0])
 			if err != nil {
+				return err
+			}
+			if jsonOutput, _ := cmd.Flags().GetBool("json"); !jsonOutput {
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s: %s (%s)\n", display(receipt.Kind), display(receipt.Phase), display(receipt.Decision))
 				return err
 			}
 			return writeLocalResult(cmd, receipt)

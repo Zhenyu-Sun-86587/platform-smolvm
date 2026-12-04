@@ -297,7 +297,7 @@ export function Dashboard({ rows, error, actions, revision, defaultBoot, create,
         <header><h2>{t("Recent operations", "最近操作")}</h2><a href="#/operations">{t("View all", "查看全部")} <ArrowUpRight size={13} /></a></header>
         <Callout error={ops.error} />
         {ops.data?.items.map(item => <a className={dashboard.operation} key={item.operation_id} href={`#/operations/${segment(item.operation_id)}`}>
-          <span>{operationAction(item.kind)}<small>{operationTarget(rows, item.machine_id ?? item.source_machine_id)}</small></span>
+          <span>{operationAction(item.kind)}<small>{item.machine_name || operationTarget(rows, item.machine_id ?? item.source_machine_id)}</small></span>
           <StatusBadge value={item.state} />
         </a>)}
         {ops.data?.items.length === 0 && <p>{t("No operations yet.", "暂无操作记录。")}</p>}

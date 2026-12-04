@@ -223,7 +223,7 @@ func (c *client) createNamedMachine(cmd *cobra.Command, path string, args []stri
 
 	startedAt := time.Now()
 	confirmed := false
-	err := c.mutationUntil(cmd, http.MethodPost, path, body, 0, "terminal", func(op machineReceipt) error {
+	summary := &operationSummary{action: "Create " + display(result.name), success: func(op machineReceipt) error {
 		confirmed = true
 		result.elapsed = time.Since(startedAt)
 		result.id = cmp.Or(op.MachineID, op.Result.MachineID)
@@ -239,7 +239,8 @@ func (c *client) createNamedMachine(cmd *cobra.Command, path string, args []stri
 			return nil // Show the connection options once installed SSH aliases have refreshed.
 		}
 		return printNewMachine(cmd, "Created "+display(result.name), display(result.size)+" · "+display(result.state), result.id, result.name)
-	})
+	}}
+	err := c.mutationUntil(cmd, http.MethodPost, path, body, 0, "terminal", summary)
 	if err != nil {
 		var failure *apiError
 		if editor != nil && len(args) == 0 && errors.As(err, &failure) && failure.Detail.Intent != nil {

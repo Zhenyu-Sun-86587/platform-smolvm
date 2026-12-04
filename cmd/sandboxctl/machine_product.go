@@ -75,7 +75,7 @@ func (c *client) stopForDeletion(cmd *cobra.Command, m machine) error {
 		return err
 	}
 	if op.ID == "" {
-		return errors.New("missing stop operation ID")
+		return errors.New("could not confirm that the stop request was accepted")
 	}
 	if !op.terminal() {
 		_, observed, err := stop.observeOperation(cmd.Context(), op.ID, op.Effect, "terminal")
@@ -84,8 +84,8 @@ func (c *client) stopForDeletion(cmd *cobra.Command, m machine) error {
 		}
 		op = observed
 	}
-	if op.State != "succeeded" || op.Effect == "partial" || op.Effect == "unknown" {
-		return fmt.Errorf("stop operation %s ended in %s (effect: %s)", display(op.ID), display(op.State), display(op.Effect))
+	if !op.complete() {
+		return fmt.Errorf("stop %s before deletion: %s", display(m.displayName(m.ID)), op.status())
 	}
 	return nil
 }

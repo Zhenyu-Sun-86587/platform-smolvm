@@ -69,12 +69,16 @@ func (e *apiError) Error() string {
 }
 
 type operation struct {
-	ID     string          `json:"operation_id"`
-	State  string          `json:"state"`
-	Kind   string          `json:"kind"`
-	Stage  string          `json:"stage"`
-	Effect string          `json:"effect"`
-	Result json.RawMessage `json:"result"`
+	ID          string          `json:"operation_id"`
+	State       string          `json:"state"`
+	Kind        string          `json:"kind"`
+	Stage       string          `json:"stage"`
+	Effect      string          `json:"effect"`
+	Result      json.RawMessage `json:"result"`
+	MachineID   string          `json:"machine_id"`
+	MachineName string          `json:"machine_name"`
+	CreatedAt   string          `json:"created_at"`
+	UpdatedAt   string          `json:"updated_at"`
 }
 
 func (o operation) terminal() bool {
@@ -135,7 +139,15 @@ func reportError(w io.Writer, jsonOutput bool, err error) int {
 	if jsonOutput {
 		_ = json.NewEncoder(w).Encode(map[string]any{"error": apiErrorDetail{Code: "CLI_ERROR", Message: err.Error()}})
 	} else {
-		_, _ = fmt.Fprintln(w, err)
+		message := err.Error()
+		id := ""
+		if failure != nil {
+			id = failure.Detail.OperationID
+			if failure.Detail.Code == "OPERATION_WAIT_TIMEOUT" {
+				message = "Timed out waiting for the operation. Check its current status before retrying."
+			}
+		}
+		_, _ = fmt.Fprintln(w, operationText(message, id))
 	}
 	return code
 }
@@ -355,7 +367,7 @@ func (c *client) show(cmd *cobra.Command, path string) error {
 	if err := c.get(cmd.Context(), path, &raw); err != nil {
 		return err
 	}
-	return c.print(cmd, raw)
+	return c.printManagementResult(cmd, raw)
 }
 
 func (c *client) intent(ctx context.Context, rev int64) (http.Header, error) {
@@ -416,7 +428,7 @@ func (c *client) mutation(cmd *cobra.Command, method, path string, payload any, 
 	return c.mutationUntil(cmd, method, path, payload, rev, "terminal", nil)
 }
 
-func (c *client) mutationUntil(cmd *cobra.Command, method, path string, payload any, rev int64, until string, summary operationSummary) error {
+func (c *client) mutationUntil(cmd *cobra.Command, method, path string, payload any, rev int64, until string, summary *operationSummary) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -437,7 +449,7 @@ func (c *client) write(cmd *cobra.Command, method, path string, body io.Reader, 
 	return c.writeUntil(cmd, method, path, body, headers, generation, "terminal", nil)
 }
 
-func (c *client) writeUntil(cmd *cobra.Command, method, path string, body io.Reader, headers http.Header, generation int64, until string, summary operationSummary) error {
+func (c *client) writeUntil(cmd *cobra.Command, method, path string, body io.Reader, headers http.Header, generation int64, until string, summary *operationSummary) error {
 	resp, err := c.request(cmd.Context(), method, path, body, headers)
 	if err != nil {
 		return c.mutationError(cmd, method, path, headers, generation, err)
@@ -458,21 +470,26 @@ func (c *client) writeUntil(cmd *cobra.Command, method, path string, body io.Rea
 		if op.terminal() {
 			return c.operationResult(cmd, raw, op, !c.noWait || c.strictResult, summary)
 		}
-		if c.noWait && summary != nil {
-			_, err := fmt.Fprintf(cmd.OutOrStdout(), "Accepted operation %s\n", display(op.ID))
-			return err
+		if c.noWait {
+			if op.State == "" {
+				op.State = "queued"
+			}
+			return c.printOperation(cmd, cmd.OutOrStdout(), raw, op, summary)
 		}
-		if !c.noWait && op.State != "" {
+		if op.State != "" {
 			if !c.jsonOutput && summary == nil {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Observing operation %s\n", op.ID)
+				fmt.Fprintln(cmd.ErrOrStderr(), op.displayAction()+" in progress…")
 			}
 			return c.waitOperation(cmd, op.ID, op.Effect, until, summary)
+		}
+		if summary == nil {
+			return c.printOperation(cmd, cmd.OutOrStdout(), raw, op, nil)
 		}
 	}
 	if summary != nil {
 		return c.mutationError(cmd, method, path, headers, generation, errors.New("invalid operation receipt"))
 	}
-	return c.print(cmd, raw)
+	return c.printManagementResult(cmd, raw)
 }
 
 func (c *client) mutationError(cmd *cobra.Command, method, path string, headers http.Header, generation int64, err error) error {
@@ -499,7 +516,7 @@ func (c *client) mutationError(cmd *cobra.Command, method, path string, headers 
 	}
 	if !c.jsonOutput {
 		c.printIntent(cmd, headers, generation)
-		fmt.Fprintf(cmd.ErrOrStderr(), "Original mutation target %s %s\n", method, path)
+		fmt.Fprintf(cmd.ErrOrStderr(), "Original mutation target %s %s\n", method, operationText(path, ""))
 	}
 	return failure
 }
@@ -525,12 +542,12 @@ func shellWord(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
-func (c *client) operationResult(cmd *cobra.Command, raw json.RawMessage, op operation, check bool, summary operationSummary) error {
-	if summary != nil {
-		if err := summary.print(cmd, raw, op); err != nil {
-			return err
-		}
-	} else if err := c.print(cmd, raw); err != nil {
+func (c *client) operationResult(cmd *cobra.Command, raw json.RawMessage, op operation, check bool, summary *operationSummary) error {
+	out := cmd.OutOrStdout()
+	if !op.complete() {
+		out = cmd.ErrOrStderr()
+	}
+	if err := c.printOperation(cmd, out, raw, op, summary); err != nil {
 		return err
 	}
 	c.refreshAliasesAfterOperation(cmd, op)
@@ -554,7 +571,7 @@ func (c *client) wait(cmd *cobra.Command, id string) error {
 	return c.waitOperation(cmd, id, "", "terminal", nil)
 }
 
-func (c *client) waitOperation(cmd *cobra.Command, id, effect, until string, summary operationSummary) error {
+func (c *client) waitOperation(cmd *cobra.Command, id, effect, until string, summary *operationSummary) error {
 	raw, op, err := c.observeOperation(cmd.Context(), id, effect, until)
 	if err != nil {
 		return err
@@ -562,7 +579,7 @@ func (c *client) waitOperation(cmd *cobra.Command, id, effect, until string, sum
 	if op.terminal() {
 		return c.operationResult(cmd, raw, op, true, summary)
 	}
-	return c.print(cmd, raw)
+	return c.printOperation(cmd, cmd.OutOrStdout(), raw, op, summary)
 }
 
 func (c *client) observeOperation(ctx context.Context, id, effect, until string) (json.RawMessage, operation, error) {

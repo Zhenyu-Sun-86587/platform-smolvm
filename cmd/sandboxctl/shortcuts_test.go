@@ -85,7 +85,8 @@ func TestShortcutRequests(t *testing.T) {
 			jsonMode := tc.args != "rollback demo point"
 			args := append([]string{"--no-wait", "--json=" + strconv.FormatBool(jsonMode)}, strings.Fields(tc.args)...)
 			out, stderr, code := runCLI(t, handler, args, nil)
-			if code != 0 || !strings.Contains(out, "op_ok") || jsonMode && stderr != "" || !jsonMode && !strings.Contains(stderr, "rescue StatePoint") {
+			if code != 0 || jsonMode && (!strings.Contains(out, "op_ok") || stderr != "") ||
+				!jsonMode && (out != "Operation: request accepted\n" || !strings.Contains(stderr, "rescue StatePoint")) {
 				t.Fatalf("exit=%d out=%q stderr=%q", code, out, stderr)
 			}
 			select {

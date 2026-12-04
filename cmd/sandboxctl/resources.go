@@ -31,6 +31,11 @@ func (c *client) showItem(resource string) *cobra.Command {
 		get.Aliases = []string{"show"}
 		return get
 	}
+	if resource == "operations" {
+		return sub("get OPERATION", "Read operation status", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+			return c.showOperation(cmd, res(resource, args[0]))
+		})
+	}
 	return sub("get ID", "Get resource details", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		return c.show(cmd, res(resource, args[0]))
 	})
@@ -327,7 +332,7 @@ func (c *client) machineFork(name string) *cobra.Command {
 		} else if memoryBackend != "" {
 			return errors.New("--memory-fork-backend on fork requires --require-independent")
 		}
-		var summary operationSummary
+		var summary *operationSummary
 		if name == "fork" {
 			summary = forkSummary(cmd, m, args[0], args[1], 1)
 		}

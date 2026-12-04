@@ -81,7 +81,10 @@ func (c *client) agentSessions() *cobra.Command {
 			return err
 		}
 		if c.noWait {
-			return c.print(cmd, op)
+			return c.printOperationReceipt(cmd, op, &operationSummary{action: "Start Agent session"})
+		}
+		if !c.jsonOutput {
+			session.OperationID, session.ForkOperationID = "", ""
 		}
 		return c.print(cmd, session)
 	}
@@ -246,6 +249,9 @@ func (c *client) agentChange(cmd *cobra.Command, session, action string, body an
 	if err := c.postReceipt(cmd, res("agents", session)+"/"+action, body, 0, 0, &state); err != nil {
 		return err
 	}
+	if !c.jsonOutput {
+		state.OperationID, state.ForkOperationID = "", ""
+	}
 	return c.print(cmd, state)
 }
 
@@ -288,7 +294,7 @@ func (c *client) agentStartForCLI(cmd *cobra.Command, machineRef string, start a
 		err = errors.New("invalid Agent start Operation observation")
 	}
 	if err == nil && (op.State != "succeeded" || op.Effect != "applied") {
-		err = fmt.Errorf("Agent start Operation %s ended in %s with effect %s", op.ID, op.State, op.Effect)
+		err = fmt.Errorf("Agent session start could not be confirmed (%s, effect %s)", op.status(), op.Effect)
 	}
 	if err != nil {
 		return session, raw, operationObservationError(ctx, original.ID, original.Effect, err)
@@ -473,6 +479,9 @@ func (c *client) runAgentCLI(cmd *cobra.Command, machineRef, reuse string, keep 
 	}
 	result := map[string]any{"session_id": session.ID, "operation_id": session.OperationID,
 		"request_id": input.RequestID, "turn": turn, "reply": turn.LastReply, "kept": keep || reuse != ""}
+	if !c.jsonOutput {
+		delete(result, "operation_id")
+	}
 	if !keep && reuse == "" {
 		if err := finish(true, false); err != nil {
 			result["kept"], result["close_error"] = true, err.Error()

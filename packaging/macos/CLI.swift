@@ -94,10 +94,23 @@ struct CLI: Sendable {
         return stopped
     }
 
-    func createMachine(named name: String, template: Template, size: MachineSize, at origin: URL) throws -> String? {
-        var command = ["--strict-result", "machines", "create", "--template", template.templateId] + size.arguments
-        if let mode = template.spec?.bootMode { command += ["--boot-mode", mode] }
-        // sandboxctl selects the System runtime and waits for the operation to finish.
+    func templates(at origin: URL) throws -> [Template] {
+        let templates: [Template] = try list(["templates", "list"], at: origin)
+        return templates.sorted { first, second in
+            let firstIsSystem = first.spec?.bootMode == "system"
+            let secondIsSystem = second.spec?.bootMode == "system"
+            if firstIsSystem != secondIsSystem { return firstIsSystem }
+            return (first.version ?? 0) > (second.version ?? 0)
+        }
+    }
+
+    func createMachine(named name: String, template: Template?, size: MachineSize, at origin: URL) throws -> String? {
+        var command = ["--strict-result", "machines", "create"] + size.arguments
+        // Omitting both flags lets sandboxctl choose the latest usable template.
+        if let template {
+            command += ["--template", template.templateId]
+            if let mode = template.spec?.bootMode { command += ["--boot-mode", mode] }
+        }
         let data = try run(command + ["--", name], at: origin, timeout: 200)
         struct Receipt: Decodable {
             struct Result: Decodable { let machineId: String? }

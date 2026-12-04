@@ -21,7 +21,8 @@ const operationColumns = `id, control_epoch, COALESCE(principal_id, ''), COALESC
 	COALESCE(error_json, ''), effect, created_at, updated_at, version, heavy, wake_pending,
 	COALESCE(source_disposition, ''), source_lock_released, worker_id,
 	COALESCE(runtime_instance_id,''), COALESCE(runtime_bundle_id,''),
-	COALESCE((SELECT i.local_instance_id FROM runtime_instances i WHERE i.id=operations.runtime_instance_id),'')`
+	COALESCE((SELECT i.local_instance_id FROM runtime_instances i WHERE i.id=operations.runtime_instance_id),''),
+	COALESCE((SELECT m.name FROM machines m WHERE m.id=operations.machine_id),'')`
 
 func scanOperation(row scanner) (Operation, error) {
 	var op Operation
@@ -30,7 +31,7 @@ func scanOperation(row scanner) (Operation, error) {
 	err := row.Scan(&op.ID, &op.ControlEpoch, &op.PrincipalID, &op.MachineID, &op.SourceMachineID, &op.BindingID,
 		&op.BindingGeneration, &op.RuntimeName, &op.Kind, &op.State, &op.Stage, &request, &dispatch, &result, &failure,
 		&op.Effect, &created, &updated, &op.Version, &op.Heavy, &op.WakePending, &op.SourceDisposition, &op.SourceLockReleased,
-		&op.WorkerID, &op.RuntimeInstanceID, &op.RuntimeBundleID, &op.LocalInstanceID)
+		&op.WorkerID, &op.RuntimeInstanceID, &op.RuntimeBundleID, &op.LocalInstanceID, &op.MachineName)
 	op.Request = json.RawMessage(request)
 	op.Dispatch = json.RawMessage(dispatch)
 	if result != "" {
@@ -300,11 +301,13 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 			}
 		}
 	}
+	op.MachineName = prior.Name
 	if creates {
 		op.MachineID, err = NewID("m_")
 		if err != nil {
 			return Operation{}, false, err
 		}
+		op.MachineName = r.Name
 	}
 	route := rt.BundleRoute{WorkerID: prior.WorkerID}
 	if prior.CurrentBinding != nil {

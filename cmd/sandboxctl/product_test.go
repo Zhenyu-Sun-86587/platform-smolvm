@@ -117,6 +117,10 @@ func TestOperationTimeoutKeepsAcceptedID(t *testing.T) {
 		t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
 	}
 	equalJSON(t, stderr, example.Stderr)
+	out, stderr, code = runCLI(t, handler, []string{"--wait-timeout", "100ms", "operations", "wait", "op_original"}, nil)
+	if code != example.Exit || out != "" || stderr != "Timed out waiting for the operation. Check its current status before retrying.\n" {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
 }
 
 func TestDifferentMachineIDsWithExactNameAreAmbiguous(t *testing.T) {

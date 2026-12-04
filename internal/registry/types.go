@@ -201,6 +201,7 @@ type Operation struct {
 	ControlEpoch       string            `json:"control_epoch"`
 	PrincipalID        string            `json:"-"`
 	MachineID          string            `json:"machine_id,omitempty"`
+	MachineName        string            `json:"machine_name,omitempty"`
 	SourceMachineID    string            `json:"source_machine_id,omitempty"`
 	BindingID          string            `json:"binding_id,omitempty"`
 	BindingGeneration  int64             `json:"binding_generation"`

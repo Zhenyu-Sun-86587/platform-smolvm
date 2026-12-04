@@ -43,10 +43,7 @@ func (c *client) guestDeleteSelfCommand() *cobra.Command {
 		}
 		defer response.Body.Close()
 		var raw json.RawMessage
-		var accepted struct {
-			operation
-			MachineID string `json:"machine_id"`
-		}
+		var accepted operation
 		decodeErr := json.NewDecoder(response.Body).Decode(&raw)
 		if decodeErr == nil {
 			decodeErr = json.Unmarshal(raw, &accepted)
@@ -66,7 +63,7 @@ func (c *client) guestDeleteSelfCommand() *cobra.Command {
 			}
 			return failure
 		}
-		return c.print(cmd, raw)
+		return c.printOperation(cmd, cmd.OutOrStdout(), raw, accepted, nil)
 	})
 	cmd.Flags().BoolVar(&confirm, "yes", false, "Confirm deletion of the currently attested Guest")
 	return cmd
@@ -106,6 +103,6 @@ func (c *client) guestSelfDeleteOperationCommand() *cobra.Command {
 		if err := json.NewDecoder(response.Body).Decode(&raw); err != nil {
 			return err
 		}
-		return c.print(cmd, raw)
+		return c.printOperationReceipt(cmd, raw, nil)
 	})
 }

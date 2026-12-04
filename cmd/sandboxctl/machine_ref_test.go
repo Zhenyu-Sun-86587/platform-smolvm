@@ -93,7 +93,11 @@ func TestMachineCommandsResolveBareName(t *testing.T) {
 				}
 			})
 			out, stderr, code := runCLI(t, handler, append([]string{"--no-wait"}, strings.Fields(tc.command)...), nil)
-			if code != 0 || !strings.Contains(out, "_ok") || stderr != "" {
+			want := "cloudy-shore: request accepted\n"
+			if strings.HasPrefix(tc.command, "exec ") {
+				want = "e_ok"
+			}
+			if code != 0 || !strings.Contains(out, want) || strings.Contains(out, "op_ok") || stderr != "" {
 				t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
 			}
 		})

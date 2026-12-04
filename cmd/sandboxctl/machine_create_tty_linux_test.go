@@ -192,7 +192,7 @@ func TestInteractiveCreateTTY(t *testing.T) {
 				}
 				return
 			case "no wait":
-				if out != "Accepted operation op_new\n" {
+				if out != "Create quick: request accepted\n" {
 					t.Fatalf("receipt %q", out)
 				}
 				return

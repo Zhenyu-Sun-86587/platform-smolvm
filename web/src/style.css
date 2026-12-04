@@ -1183,8 +1183,7 @@ td small {
 }
 .callout,
 .feature-status,
-.blockers span,
-.operation-notice {
+.blockers span {
   border: 1px solid var(--destructive-separator);
   background: var(--destructive-background);
   color: var(--destructive-foreground);
@@ -1207,23 +1206,9 @@ td small {
   color: var(--warning-foreground);
   border-color: var(--warning-separator);
 }
-.operation-notice {
-  position: fixed;
-  z-index: 45;
-  bottom: max(20px, env(safe-area-inset-bottom));
-  right: max(20px, env(safe-area-inset-right));
-  margin: 0;
-  max-width: min(610px, 90vw);
-  box-shadow: 0 4px 25px #0003;
-  border-color: var(--border);
-  background: var(--popover);
-  color: var(--foreground);
-}
-.operation-notice button {
+.operation-feedback button {
+  margin-inline-start: auto;
   padding: 1px 6px;
-}
-.operation-error {
-  border-color: var(--destructive-separator);
 }
 .quiet-danger {
   color: var(--destructive-foreground) !important;
@@ -1757,13 +1742,6 @@ button.language-switch {
   }
   .tree-canvas {
     padding: 10px;
-  }
-  .operation-notice {
-    inset-inline: 12px;
-    bottom: calc(env(safe-area-inset-bottom) + 12px);
-    width: fit-content;
-    margin-inline: auto;
-    max-width: calc(100% - 24px);
   }
   .workspace-summary {
     gap: 12px;

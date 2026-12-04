@@ -143,16 +143,6 @@ final class MenuStore {
                 if inlineError?.title == "Couldn’t refresh Sandbox Menu" { inlineError = nil }
                 lastRefreshProblem = nil
             }
-            // Publish the machines immediately; optional guest labels can arrive later.
-            let templateIDs = Set(machines.compactMap(\.templateId))
-            if inventoryAvailable, let origin = profile?.origin,
-               !templateIDs.isSubset(of: Set(templates.map(\.templateId))) {
-                let catalog = await Task.detached(priority: .utility) {
-                    try? cli.list(["templates", "list"], at: origin) as [Template]
-                }.value
-                guard generation == refreshGeneration else { return }
-                if let catalog { templates = catalog }
-            }
             refreshing = false
         }
     }
@@ -201,11 +191,11 @@ final class MenuStore {
         templates = []
         page = .create
         perform("Loading templates…", errorTitle: "Couldn’t load templates") { cli in
-            try cli.list(["templates", "list"], at: origin) as [Template]
+            try cli.templates(at: origin)
         } success: { self.templates = $0 }
     }
 
-    func create(name: String, template: Template, size: MachineSize, connectAfter: Bool) {
+    func create(name: String, template: Template?, size: MachineSize, connectAfter: Bool) {
         guard inventoryAvailable, let origin = profile?.origin else { return }
         perform("Creating \(name)…", errorTitle: "Couldn’t create \(name)") { cli in
             try cli.createMachine(named: name, template: template, size: size, at: origin)
@@ -217,7 +207,7 @@ final class MenuStore {
                     self.inlineError = InlineError(title: "Created \(name)", message: "The server omitted the machine ID. Connect from the machine list.")
                     return
                 }
-                self.openTerminal(["connect", "--", id], at: origin)
+                self.openMachineTerminal(id, at: origin)
             }
         }
     }
@@ -264,7 +254,7 @@ final class MenuStore {
                 try action.run(cli, machine: machine, at: origin)
             } success: {
                 self.announce("Completed · \(title)")
-                if connectAfter { self.openTerminal(machine.terminalArguments, at: origin) }
+                if connectAfter { self.openMachineTerminal(machine.machineId, at: origin) }
             }
         }
         if let prompt = action.prompt(for: machine) {
@@ -275,8 +265,12 @@ final class MenuStore {
 
     func connect(_ machine: Machine) {
         guard machine.canConnect, let origin = currentOrigin(for: machine) else { return }
-        if machine.powerState == "running" { openTerminal(machine.terminalArguments, at: origin) }
+        if machine.powerState == "running" { openMachineTerminal(machine.machineId, at: origin) }
         else { power(.wake, machine: machine, connectAfter: true) }
+    }
+
+    private func openMachineTerminal(_ id: String, at origin: URL) {
+        openTerminal(["connect", "--", id], at: origin)
     }
 
     func browserLogin(onSuccess: (@MainActor () -> Void)? = nil) {

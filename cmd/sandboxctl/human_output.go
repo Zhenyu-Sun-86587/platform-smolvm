@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math"
+	"regexp"
 	"strings"
 	"text/tabwriter"
 
@@ -180,6 +182,10 @@ func showTable[T interface{ row() []string }](cmd *cobra.Command, c *client, pat
 		}
 	}
 	if page.Next != "" {
+		if operationReference.FindString(page.Next) == page.Next {
+			_, err := fmt.Fprintln(out, "More operations are available. Use --json to get the next page cursor.")
+			return err
+		}
 		_, err := fmt.Fprintf(out, "Next page: --cursor %s\n", shellWord(terminalText(page.Next)))
 		return err
 	}
@@ -195,6 +201,8 @@ func (c *client) showList(cmd *cobra.Command, resource, path string) error {
 			return showTable[snapshotDetails](cmd, c, path, "NAME\tMACHINE\tSTATE\tCREATED\tID", "No snapshots yet.")
 		case "volumes":
 			return showTable[diskDetails](cmd, c, path, "NAME\tSIZE\tATTACHED TO\tSTATE\tID", "No disks yet.")
+		case "operations":
+			return showTable[operation](cmd, c, path, "ACTION\tMACHINE\tSTATUS\tUPDATED", "No operations yet.")
 		}
 	}
 	return c.show(cmd, path)
@@ -222,12 +230,13 @@ func printNewMachine(cmd *cobra.Command, title, detail, id, name string) error {
 // These fields are only decoded for human output. JSON callers receive the
 // original receipt, including fields unknown to this CLI.
 type machineReceipt struct {
-	ID        string                         `json:"operation_id"`
 	MachineID string                         `json:"machine_id"`
 	Error     struct{ Code, Message string } `json:"error"`
 	Result    struct {
 		MachineID  string `json:"machine_id"`
 		ChildID    string `json:"child_machine_id"`
+		SnapshotID string `json:"snapshot_id"`
+		TaskID     string `json:"task_id"`
 		PowerState string `json:"power_state"`
 		LaunchPath string `json:"launch_path"`
 		Backend    string `json:"selected_memory_fork_backend"`
@@ -239,43 +248,222 @@ type machineReceipt struct {
 	} `json:"children"`
 }
 
-type operationSummary func(machineReceipt) error
+type operationSummary struct {
+	action  string
+	success func(machineReceipt) error
+}
 
-func (summary operationSummary) print(cmd *cobra.Command, raw json.RawMessage, op operation) error {
+var operationReference = regexp.MustCompile(`(?i)\b(?:operation +)?op_[0-9a-f]{32}\b`)
+
+func operationText(value, id string) string {
+	if id != "" {
+		value = strings.ReplaceAll(value, " (operation "+id+")", "")
+		value = strings.ReplaceAll(value, "operation "+id, "the original request")
+		value = strings.ReplaceAll(value, id, "the original request")
+	}
+	return operationReference.ReplaceAllString(value, "the original request")
+}
+
+func (c *client) printManagementResult(cmd *cobra.Command, raw json.RawMessage) error {
+	if c.jsonOutput || !operationReference.Match(raw) {
+		return c.print(cmd, raw)
+	}
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return err
+	}
+	hideOperationReferences(value)
+	return c.print(cmd, value)
+}
+
+func hideOperationReferences(value any) {
+	switch item := value.(type) {
+	case map[string]any:
+		for key, field := range item {
+			if id, ok := field.(string); ok && strings.HasPrefix(id, "op_") && operationReference.FindString(id) == id &&
+				(key == "operation_id" || strings.HasSuffix(key, "_operation_id") || key == "created_by_operation" || key == "migration_id") {
+				delete(item, key)
+			} else {
+				hideOperationReferences(field)
+			}
+		}
+	case []any:
+		for _, field := range item {
+			hideOperationReferences(field)
+		}
+	}
+}
+
+func (op operation) action() string {
+	switch op.Kind {
+	case "":
+		return "Operation"
+	case "create", "delete", "start", "stop", "pause", "resume", "standby", "wake", "hibernate", "clone", "restore":
+		return display(strings.ToUpper(op.Kind[:1])+op.Kind[1:]) + " machine"
+	case "configure":
+		return "Update machine configuration"
+	case "fork", "branch", "independent_fork":
+		return "Fork machine"
+	case "fork_batch":
+		return "Fork machines"
+	case "machine_migrate":
+		return "Migrate machine"
+	case "vm_snapshot":
+		return "Capture checkpoint"
+	case "vm_restore":
+		return "Restore checkpoint"
+	case "vm_rollback":
+		return "Roll back checkpoint"
+	case "task_start":
+		return "Start task"
+	case "task_cancel":
+		return "Cancel task"
+	default:
+		return display(strings.ToUpper(op.Kind[:1]) + strings.ReplaceAll(op.Kind[1:], "_", " "))
+	}
+}
+
+func (op operation) complete() bool {
+	return op.State == "succeeded" && op.Effect != "partial" && op.Effect != "unknown"
+}
+
+func (op operation) displayAction() string {
+	action := op.action()
+	if op.MachineName != "" {
+		action += " · " + display(op.MachineName)
+	}
+	return action
+}
+
+func (op operation) status() string {
+	var status string
+	switch op.State {
+	case "queued":
+		return "request accepted"
+	case "dispatching", "observing":
+		if op.Kind == "machine_migrate" && migrationTargetAvailable(op) {
+			return "target is available, source cleanup continues"
+		}
+		return "in progress"
+	case "recovery_required":
+		return "needs recovery"
+	case "succeeded":
+		switch op.Effect {
+		case "partial":
+			return "partially completed"
+		case "unknown":
+			return "result could not be confirmed"
+		default:
+			return "completed"
+		}
+	case "failed", "cancelled":
+		status = op.State
+	default:
+		return "status unavailable"
+	}
+	switch op.Effect {
+	case "applied":
+		return status + " after applying changes"
+	case "partial":
+		return status + " after partial changes"
+	case "unknown":
+		return status + " with unconfirmed changes"
+	default:
+		return status
+	}
+}
+
+func (op operation) row() []string {
+	return []string{op.action(), op.MachineName, op.status(), cmp.Or(op.UpdatedAt, op.CreatedAt)}
+}
+
+func (c *client) showOperation(cmd *cobra.Command, path string) error {
+	var raw json.RawMessage
+	if err := c.get(cmd.Context(), path, &raw); err != nil {
+		return err
+	}
+	if c.jsonOutput {
+		return c.print(cmd, raw)
+	}
+	var op operation
+	if err := json.Unmarshal(raw, &op); err != nil {
+		return fmt.Errorf("could not read operation: %w", err)
+	}
+	if op.MachineName == "" && op.MachineID != "" {
+		// Older servers include the machine ID only. The identity view also reads deleted machines.
+		var identity struct{ Name string }
+		if err := c.get(cmd.Context(), res("machines", op.MachineID)+"?view=identity", &identity); err == nil {
+			op.MachineName = identity.Name
+		}
+	}
+	return c.printOperation(cmd, cmd.OutOrStdout(), raw, op, nil)
+}
+
+func (c *client) printOperationReceipt(cmd *cobra.Command, raw json.RawMessage, summary *operationSummary) error {
+	if c.jsonOutput {
+		return c.print(cmd, raw)
+	}
+	var op operation
+	if err := json.Unmarshal(raw, &op); err != nil {
+		return fmt.Errorf("could not read operation: %w", err)
+	}
+	return c.printOperation(cmd, cmd.OutOrStdout(), raw, op, summary)
+}
+
+func (c *client) printOperation(cmd *cobra.Command, out io.Writer, raw json.RawMessage, op operation, summary *operationSummary) error {
+	if c.jsonOutput {
+		return c.print(cmd, raw)
+	}
 	var receipt machineReceipt
 	if err := json.Unmarshal(raw, &receipt); err != nil {
-		return fmt.Errorf("could not read details of %s operation %s: %w", display(op.State), display(op.ID), err)
+		return fmt.Errorf("could not read operation details: %w", err)
 	}
-	if op.State == "succeeded" && op.Effect != "partial" && op.Effect != "unknown" {
-		return summary(receipt)
+	if summary != nil && summary.success != nil && op.complete() {
+		return summary.success(receipt)
 	}
-	message := fmt.Sprintf("Operation %s %s", display(op.ID), display(op.State))
-	if op.Effect != "" {
-		message += " (effect: " + display(op.Effect) + ")"
+	action := op.displayAction()
+	if summary != nil {
+		action = summary.action
 	}
+	message := action + ": " + op.status()
 	if receipt.Error.Code != "" {
-		message += ": " + display(receipt.Error.Code)
+		message += ": " + display(operationText(receipt.Error.Code, op.ID))
 	}
 	if receipt.Error.Message != "" {
-		message += ": " + display(receipt.Error.Message)
+		message += ": " + display(operationText(receipt.Error.Message, op.ID))
 	}
-	_, err := fmt.Fprintln(cmd.ErrOrStderr(), message)
+	if receipt.Result.SnapshotID != "" {
+		message += "\n  Snapshot: " + display(receipt.Result.SnapshotID)
+	}
+	if receipt.Result.TaskID != "" {
+		message += "\n  Task: " + display(receipt.Result.TaskID)
+	}
+	_, err := fmt.Fprintln(out, message)
 	return err
 }
 
-func powerSummary(cmd *cobra.Command, action, name string) operationSummary {
-	formats := map[string]string{
-		"start": "Started %s", "stop": "Stopped %s", "pause": "Paused %s", "resume": "Resumed %s",
-		"standby": "Put %s in standby", "wake": "Woke %s", "hibernate": "Hibernated %s", "delete": "Deleted %s",
+func powerSummary(cmd *cobra.Command, action, name string) *operationSummary {
+	formats := map[string][2]string{
+		"start": {"Start %s", "Started %s"}, "stop": {"Stop %s", "Stopped %s"},
+		"pause": {"Pause %s", "Paused %s"}, "resume": {"Resume %s", "Resumed %s"},
+		"standby": {"Put %s in standby", "Put %s in standby"}, "wake": {"Wake %s", "Woke %s"},
+		"hibernate": {"Hibernate %s", "Hibernated %s"}, "delete": {"Delete %s", "Deleted %s"},
 	}
-	return func(op machineReceipt) error {
-		_, err := fmt.Fprintf(cmd.OutOrStdout(), "✓ %s (%s)\n", fmt.Sprintf(formats[action], display(name)), display(op.ID))
-		return err
+	label, success := fmt.Sprintf(formats[action][0], display(name)), fmt.Sprintf(formats[action][1], display(name))
+	return &operationSummary{
+		action: label,
+		success: func(machineReceipt) error {
+			_, err := fmt.Fprintln(cmd.OutOrStdout(), "✓ "+success)
+			return err
+		},
 	}
 }
 
-func forkSummary(cmd *cobra.Command, source machine, sourceRef, target string, count int) operationSummary {
-	return func(op machineReceipt) error {
+func forkSummary(cmd *cobra.Command, source machine, sourceRef, target string, count int) *operationSummary {
+	sourceName := display(source.displayName(sourceRef))
+	return &operationSummary{action: "Fork " + sourceName, success: func(op machineReceipt) error {
 		backend := op.Result.LaunchPath
 		if backend == "" {
 			switch {
@@ -287,7 +475,6 @@ func forkSummary(cmd *cobra.Command, source machine, sourceRef, target string, c
 				backend = "CoW"
 			}
 		}
-		sourceName := display(source.displayName(sourceRef))
 		if count > 1 {
 			ids := make([]string, count)
 			for _, child := range op.Children {
@@ -316,5 +503,5 @@ func forkSummary(cmd *cobra.Command, source machine, sourceRef, target string, c
 			id = ""
 		}
 		return printNewMachine(cmd, "Forked "+display(target)+" from "+sourceName, backend, id, target)
-	}
+	}}
 }

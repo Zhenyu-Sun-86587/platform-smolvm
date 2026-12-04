@@ -120,3 +120,31 @@ func TestStartRejectsStandbyBeforeCreatingOperation(t *testing.T) {
 		t.Fatalf("rejected start created an operation: count=%d, %v", count, err)
 	}
 }
+
+func TestDeletedMachineNameInOperationHistory(t *testing.T) {
+	ctx := t.Context()
+	store, err := registry.Open(ctx, filepath.Join(t.TempDir(), "platform.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.EnsureTemplate(ctx, registry.Template{
+		ID: "t_history", Name: "history", Version: 1, ImageDigest: "sha256:fixture",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `
+		INSERT INTO machines(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running,deleted_at)
+		  VALUES('m_deleted','brisk-brook','t_history',2,1,'deleted','{}','{}',0,10);
+		INSERT INTO operations(id,control_epoch,machine_id,binding_generation,kind,state,stage,request_json,effect,created_at,updated_at,heavy)
+		  VALUES('op_delete','epoch','m_deleted',1,'delete','succeeded','completed','{}','applied',1,10,0);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if operations, err := store.ListOperations(ctx, "", func(id string) bool { return id == "m_deleted" }); err != nil || len(operations) != 1 || operations[0].MachineName != "brisk-brook" {
+		t.Fatalf("operation history = %+v, %v", operations, err)
+	}
+	if operation, err := store.GetOperation(ctx, "op_delete"); err != nil || operation.MachineName != "brisk-brook" {
+		t.Fatalf("operation = %+v, %v", operation, err)
+	}
+}

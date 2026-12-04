@@ -86,7 +86,6 @@ struct Machine: Decodable, Equatable, Sendable {
 
     let machineId: String
     let name: String
-    let templateId: String?
     let powerState: String
     let revision: Int64
     let bindingGeneration: Int64
@@ -118,10 +117,6 @@ struct Machine: Decodable, Equatable, Sendable {
 
     var status: String {
         operationInProgress ? "Working…" : powerState.capitalized
-    }
-
-    var terminalArguments: [String] {
-        ["ssh", "--", machineId]
     }
 
     var connectCommand: String {
@@ -177,15 +172,14 @@ struct Machine: Decodable, Equatable, Sendable {
     }
 }
 
-struct Template: Decodable, Sendable {
-    struct Spec: Decodable, Sendable {
+struct Template: Decodable, Hashable, Sendable {
+    struct Spec: Decodable, Hashable, Sendable {
         let bootMode: String?
     }
 
     let templateId: String
     let name: String
     let version: Int?
-    let guestRelease: String?
     let spec: Spec?
 
     var title: String { version.map { "\(name) · v\($0)" } ?? name }

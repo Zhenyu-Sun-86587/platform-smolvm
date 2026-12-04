@@ -68,7 +68,7 @@ func TestCreateSelectsTemplateAndSystemPlacement(t *testing.T) {
 				}
 			})
 			out, stderr, code := runCLI(t, h, append([]string{"--no-wait"}, strings.Fields(tc.command)...), nil)
-			if code != 0 || !strings.Contains(out, "op_created") {
+			if code != 0 || !strings.Contains(out, ": request accepted\n") || strings.Contains(out, "op_created") {
 				t.Fatalf("exit %d: %s %s", code, out, stderr)
 			}
 			body := <-posts

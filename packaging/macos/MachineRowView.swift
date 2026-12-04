@@ -1,14 +1,19 @@
 import SwiftUI
 
 struct MachineRowView: View {
+    private enum FocusTarget: Hashable {
+        case details
+        case shortcut(String)
+        case actions
+    }
+
     let store: MenuStore
     let machine: Machine
     let origin: URL
-    let guestRelease: String?
     @State private var hovered = false
-    @FocusState private var focused: Bool
+    @FocusState private var focus: FocusTarget?
 
-    private var controlsVisible: Bool { hovered || focused }
+    private var controlsVisible: Bool { hovered || focus != nil }
     private var canChange: Bool { store.inventoryAvailable && store.busy == nil && !machine.operationInProgress }
     private var running: Bool { machine.powerState == "running" }
     private var console: URL? { machine.consoleURL(at: origin) }
@@ -31,19 +36,13 @@ struct MachineRowView: View {
         HStack(spacing: 9) {
             Circle().fill(statusColor).frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(machine.name).fontWeight(.semibold).lineLimit(1).help(machine.name)
-                    if let guestRelease, !guestRelease.isEmpty {
-                        Text(guestRelease)
-                            .font(.caption2.weight(.medium)).lineLimit(1).truncationMode(.tail)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(.quaternary, in: Capsule())
-                            .help("Guest release · \(guestRelease)")
-                    }
-                }
+                Text(machine.name).fontWeight(.semibold).lineLimit(1).help(machine.name)
                 Text([machine.resources?.description, machine.badge].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
+            .focusable()
+            .focused($focus, equals: .details)
+            .focusEffectDisabled()
             Spacer(minLength: 0)
             ZStack(alignment: .trailing) {
                 Text(store.status(of: machine)).font(.caption.weight(.semibold)).foregroundStyle(statusColor)
@@ -67,20 +66,20 @@ struct MachineRowView: View {
             Menu { actions } label: { Image(systemName: "ellipsis").frame(width: 22, height: 24) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel("Actions for \(machine.name)").help("Machine actions")
+                .focused($focus, equals: .actions)
         }
         .padding(.horizontal, 8)
         .frame(height: Self.height)
         .background(Color.primary.opacity(controlsVisible ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 8))
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
-        .focusable()
-        .focused($focused)
         .contextMenu { actions }
     }
 
     private func shortcut(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: symbol).frame(width: 20, height: 22) }
             .buttonStyle(.borderless).accessibilityLabel(title).help(title)
+            .focused($focus, equals: .shortcut(symbol))
     }
 
     @ViewBuilder private var actions: some View {

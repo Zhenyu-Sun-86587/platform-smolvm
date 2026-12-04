@@ -7649,6 +7649,7 @@ components:
         operation_id: {type: string, minLength: 1}
         revision: {type: integer, minimum: 1}
         machine_id: {type: string, minLength: 1}
+        machine_name: {type: string, description: Display name of the target machine, including deleted machines.}
         kind: {type: string}
         stage: {type: string}
         state: {type: string, enum: [queued, dispatching, observing, succeeded, failed, cancelled, recovery_required]}

@@ -244,6 +244,7 @@ export interface Operation {
   revision: number
   state: OperationState
   machine_id?: string
+  machine_name?: string
   kind: string
   stage: string
   effect: Effect
