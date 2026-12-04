@@ -1,0 +1,555 @@
+#!/usr/bin/env python3
+"""Exercise candidate sandboxctl on explicitly selected, disposable Platform machines."""
+
+import argparse
+import base64
+from contextlib import ExitStack, closing
+from copy import copy
+from datetime import datetime, timedelta, timezone
+import hashlib
+from http.client import HTTPConnection, HTTPSConnection
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import ssl
+import struct
+import subprocess
+import sys
+import tempfile
+from time import monotonic, sleep
+from urllib.parse import urlencode, urlsplit
+import zlib
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def eventually(probe, message, timeout=60):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        if value := probe():
+            return value
+        sleep(1)
+    raise RuntimeError(message)
+
+
+class API:
+    def __init__(self, url, token, ca):
+        self.url = url.rstrip("/")
+        self.origin = urlsplit(self.url)
+        self.headers = {"Authorization": f"Bearer {token}"}
+        self.tls = ssl.create_default_context(cafile=ca) if self.origin.scheme == "https" else None
+
+    def request(self, method, path, body=None, *, headers=None, statuses=(200,), anonymous=False):
+        origin = self.origin
+        connection = (HTTPSConnection(origin.hostname, origin.port, timeout=75, context=self.tls)
+                      if self.tls else HTTPConnection(origin.hostname, origin.port, timeout=75))
+        auth = {} if anonymous else self.headers
+        with closing(connection):
+            connection.request(method, "/v1/" + path, None if body is None else json.dumps(body),
+                               {**auth, "Content-Type": "application/json", **(headers or {})})
+            with connection.getresponse() as reply:
+                raw, status, received = reply.read(), reply.status, reply.headers
+        if status not in statuses:
+            try:
+                code = json.loads(raw).get("error", {}).get("code", "")
+            except (ValueError, AttributeError):
+                code = ""
+            raise RuntimeError(f"{method} {path} returned HTTP {status} {code}")
+        return (json.loads(raw) if raw else {}), received, status
+
+    def get(self, path):
+        return self.request("GET", path)[0]
+
+    def change(self, method, path, body=None, *, revision=None, statuses=(200,)):
+        headers = {
+            "If-Control-Epoch": self.get("control")["control_epoch"],
+            "Idempotency-Key": secrets.token_hex(16),
+        }
+        if revision is not None:
+            headers["If-Match"] = f'"{revision}"'
+        return self.request(method, path, body, headers=headers, statuses=statuses)[0]
+
+    def owner_session(self, username, password):
+        reply, headers, _ = self.request("POST", "auth/login", {"username": username, "password": password},
+                                         headers={"Origin": self.url}, anonymous=True)
+        owner = copy(self)
+        owner.headers = {"Cookie": headers["Set-Cookie"].split(";", 1)[0], "Origin": self.url,
+                         "X-CSRF-Token": reply["csrf_token"]}
+        return owner
+
+
+class Fixture:
+    def __init__(self, args, root):
+        self.args, self.root = args, root
+        self.token = os.environ[args.token_env]
+        self.api = API(args.url, self.token, args.ca_file)
+        self.prefix = "boxd-cli-" + secrets.token_hex(8)
+        self.machines = {}
+        credentials = {args.token_env, args.owner_password_env, args.denied_token_env}
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("SANDBOX")
+                    and key not in credentials}
+        self.env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / "xdg"),
+                        SANDBOXCTL_CONFIG_DIR=str(root / "ctl"), SANDBOX_TOKEN=self.token,
+                        SANDBOX_URL=self.api.url)
+        if args.ca_file:
+            self.env["SANDBOX_CA_FILE"] = str(args.ca_file)
+
+    def cli(self, *arguments, stdin=None, expected=0, env=None, timeout=260):
+        result = subprocess.run([self.args.sandboxctl, *arguments], env=self.env if env is None else env,
+                                input=stdin, capture_output=True, timeout=timeout)
+        if result.returncode != expected:
+            error = result.stderr.decode(errors="replace")
+            for secret in (self.token, os.environ.get(self.args.denied_token_env or "")):
+                if secret:
+                    error = error.replace(secret, "<redacted>")
+            detail = " ".join(str(part) for part in arguments[:4])
+            raise RuntimeError(f"sandboxctl {detail} returned {result.returncode}, expected {expected}: {error[-1200:]}")
+        return result
+
+    def machine_name(self, suffix):
+        name = self.prefix + "-" + suffix
+        self.machines[name] = None  # Keep the exact name if creation commits before a response is delivered.
+        return name
+
+    def record_machine(self, name, raw):
+        receipt = json.loads(raw)
+        mid = receipt.get("machine_id") or receipt.get("result", {}).get("machine_id")
+        require(receipt.get("state") == "succeeded" and mid and mid.startswith("m_"),
+                f"{name}: missing successful machine creation receipt")
+        self.machines[name] = mid
+        return mid
+
+    def new(self, suffix, *, stopped=False):
+        name = self.machine_name(suffix)
+        options = ["--start=false"] if stopped else []
+        result = self.cli("--json", "new", name, "--template", self.args.template,
+                          "--size", self.args.size, "--no-connect", *options)
+        return self.record_machine(name, result.stdout)
+
+    def ready(self, mid):
+        self.api.get(f"machines/{mid}/wait?until=exec")
+
+    def exec(self, machine, *argv, expected=0):
+        return self.cli("exec", "--follow", "--cwd", "/", "--timeout-seconds", "180", machine, "--", *argv,
+                        expected=expected)
+
+    def stage_guest_cli(self, machine):
+        self.ready(machine)
+        remote = f"/tmp/{self.prefix}"
+        self.exec(machine, "install", "-d", "-m", "0755", remote)
+        self.exec(machine, "install", "-d", "-m", "0700", "-o", "dev", "-g", "dev", remote + "/home")
+        self.cli("files", "put", machine, self.args.sandboxctl, remote + "/sandboxctl")
+        self.exec(machine, "chmod", "0755", remote + "/sandboxctl")
+        return remote
+
+    def as_guest(self, machine, remote, *arguments, expected=0):
+        return self.exec(machine, "/usr/sbin/runuser", "-u", "dev", "--", "/usr/bin/env",
+                         "-u", "SANDBOX_TOKEN", "-u", "SANDBOX_URL", "-u", "SANDBOX_PROFILE",
+                         "-u", "SANDBOXCTL_CONFIG_DIR", "-u", "SANDBOX_CA_FILE", f"HOME={remote}/home",
+                         f"XDG_CONFIG_HOME={remote}/home/.config", remote + "/sandboxctl", *arguments,
+                         expected=expected)
+
+    def find(self, name):
+        cursor, seen, matches = "", set(), []
+        while cursor not in seen:
+            seen.add(cursor)
+            query = urlencode({"view": "identity", "ref": name, "limit": 100, "cursor": cursor})
+            page = self.api.get("machines?" + query)
+            matches.extend(row["machine_id"] for row in page["items"] if row["name"] == name)
+            cursor = page.get("next_cursor")
+            if not cursor:
+                require(len(matches) <= 1, f"ambiguous fixture machine name {name}")
+                return matches[0] if matches else None
+        raise RuntimeError(f"repeated machine inventory cursor while cleaning {name}")
+
+    def cleanup(self):
+        failed = []
+        for name, recorded in reversed(self.machines.items()):
+            for attempt in range(3):
+                try:
+                    mid = self.find(name)
+                    if mid:
+                        require(not recorded or recorded == mid, f"refusing to delete changed identity {mid}")
+                        active = self.api.get(f"machines/{mid}").get("operation_id")
+                        if active:
+                            self.api.get(f"operations/{active}/wait?until=terminal")
+                        self.cli("--json", "delete", mid, "--force")
+                        require(self.find(name) is None, "machine is still listed after delete")
+                    break
+                except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+                    if attempt == 2:
+                        failed.append(f"{name}: {error}")
+                    else:
+                        sleep(2)
+        if failed:
+            raise RuntimeError("fixture cleanup failed for " + "; ".join(failed))
+
+
+def error_code(result, *expected):
+    for line in reversed(result.stderr.splitlines()):
+        try:
+            code = json.loads(line).get("error", {}).get("code")
+        except (ValueError, AttributeError):
+            continue
+        if code in expected:
+            return
+    raise RuntimeError(f"expected one of {expected}, got {result.stderr[-1200:]!r}")
+
+
+def guest_copy(fixture):
+    source = fixture.new("source")
+    unrelated = fixture.new("unrelated", stopped=True)
+    remote = fixture.stage_guest_cli(source)
+
+    def guest(*args, expected=0):
+        return fixture.as_guest(source, remote, "--json", *args, expected=expected)
+
+    identity = json.loads(guest("identity").stdout)
+    require(identity["machine_id"] == source, "the CLI did not use the attested source identity")
+    required = {"machine.create", "machine.exec", "machine.files", "machine.delete"}
+    require(required.issubset(identity["actions"]), "source template did not provide the ordinary Guest grants")
+    name = fixture.machine_name("child")
+    child = fixture.record_machine(name, guest("new", name).stdout)
+    fixture.ready(child)
+    command = json.loads(guest("exec", child, "--", "/bin/printf", "delegated exec").stdout)
+    require(command["exit_code"] == 0 and base64.b64decode(command["stdout"]) == b"delegated exec",
+            "the Guest could not execute on its own child")
+
+    payload = b"report\r\n\x00\xff\n" + secrets.token_bytes(24)
+    tree_payload = b"tree\n" + secrets.token_bytes(24)
+    fixture.exec(source, "/usr/sbin/runuser", "-u", "dev", "--", "/usr/bin/python3", "-c", """
+import base64, pathlib, sys
+home = pathlib.Path(sys.argv[1])
+(home / "tree" / "empty").mkdir(parents=True)
+(home / "tree" / "nested").mkdir()
+(home / "report file.bin").write_bytes(base64.b64decode(sys.argv[2]))
+(home / "tree" / "nested" / "sample.bin").write_bytes(base64.b64decode(sys.argv[3]))
+""", remote + "/home", base64.b64encode(payload).decode(), base64.b64encode(tree_payload).decode())
+    fixture.exec(child, "mkdir", "-p", remote)
+    report = remote + "/home/report file.bin"
+    tree = remote + "/home/tree"
+    guest("cp", report, f"{child}:{remote}/")
+    guest("cp", "-r", tree, f"{child}:{remote}/")
+    require(fixture.exec(child, "cat", remote + "/report file.bin").stdout == payload, "wrong copied file bytes")
+    require(fixture.exec(child, "cat", remote + "/tree/nested/sample.bin").stdout == tree_payload,
+            "wrong copied directory bytes")
+    fixture.exec(child, "/bin/sh", "-ec", 'test -d "$1" && test -z "$(ls -A -- "$1")"', "empty-dir",
+                 remote + "/tree/empty")
+
+    for arguments in (
+        ("cp", report, f"{unrelated}:{remote}/"),
+        ("cp", "-r", tree, f"{unrelated}:{remote}/"),
+        ("exec", unrelated, "--", "/bin/true"),
+        ("agent", "start", unrelated, "--harness", "codex"),
+        ("delete", unrelated, "--yes"),
+    ):
+        error_code(guest(*arguments, expected=1), "FORBIDDEN")
+    require(fixture.find(fixture.prefix + "-unrelated") == unrelated, "the ungranted target was removed")
+    require(fixture.api.get(f"machines/{unrelated}")["power_state"] == "stopped",
+            "a denied request changed the unrelated machine's power state")
+
+    if fixture.args.agent:
+        marker = fixture.prefix + "-agent"
+        result = guest("agent", "run", child, "Reply with this verification marker: " + marker,
+                       "--harness", fixture.args.agent, "--cwd", fixture.args.agent_cwd)
+        require(marker in json.loads(result.stdout)["reply"], "the delegated Agent did not return the marker")
+    else:
+        print("Agent denial verified; positive Agent run requires --agent and a prepared harness.", flush=True)
+    guest("stop", child)
+    receipt = json.loads(guest("delete", child, "--yes").stdout)
+    require(receipt["state"] == "succeeded" and fixture.find(name) is None, "the Guest did not delete its child")
+    print("Guest CLI: attested creation, exec, file and tree bytes, denied access, and cleanup verified.", flush=True)
+
+
+GTK_PROBE = r"""
+from ctypes import CDLL, CFUNCTYPE, POINTER, byref, c_char_p, c_int, c_uint, c_void_p
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+gtk = CDLL("libgtk-3.so.0")
+gdk = CDLL("libgdk-3.so.0")
+glib = CDLL("libglib-2.0.so.0")
+
+def bind(library, name, result, *arguments):
+    method = getattr(library, name)
+    method.restype = result
+    method.argtypes = arguments
+    return method
+
+def widget(name, result, *arguments):
+    return bind(gtk, name, result, c_void_p, *arguments)
+
+bind(gtk, "gtk_init", None, c_void_p, c_void_p)(None, None)
+window = bind(gtk, "gtk_window_new", c_void_p, c_int)(0)
+widget("gtk_window_set_title", None, c_char_p)(window, b"CLI desktop fixture")
+widget("gtk_window_set_default_size", None, c_int, c_int)(window, 500, 160)
+box = bind(gtk, "gtk_box_new", c_void_p, c_int, c_int)(1, 20)
+entry_new = bind(gtk, "gtk_entry_new", c_void_p)
+first, target = entry_new(), entry_new()
+placeholder = widget("gtk_entry_set_placeholder_text", None, c_char_p)
+pack = widget("gtk_box_pack_start", None, c_void_p, c_int, c_int, c_uint)
+for entry, label in ((first, b"Initially focused"), (target, b"Click and type here")):
+    placeholder(entry, label)
+    pack(box, entry, 0, 0, 12)
+widget("gtk_container_add", None, c_void_p)(window, box)
+widget("gtk_widget_show_all", None)(window)
+widget("gtk_widget_grab_focus", None)(first)
+widget("gtk_window_present", None)(window)
+
+active = widget("gtk_window_is_active", c_int)
+has_focus = widget("gtk_widget_has_focus", c_int)
+text = widget("gtk_entry_get_text", c_char_p)
+window_handle = widget("gtk_widget_get_window", c_void_p)
+integer_pointer = POINTER(c_int)
+origin = bind(gdk, "gdk_window_get_origin", c_int, c_void_p, integer_pointer, integer_pointer)
+translate = widget("gtk_widget_translate_coordinates", c_int, c_void_p, c_int, c_int,
+                   integer_pointer, integer_pointer)
+width = widget("gtk_widget_get_allocated_width", c_int)
+height = widget("gtk_widget_get_allocated_height", c_int)
+
+def publish(name, value):
+    draft = root / (name + ".tmp")
+    draft.write_text(json.dumps(value))
+    draft.replace(root / name)
+
+ready, last = False, None
+tick_type = CFUNCTYPE(c_int, c_void_p)
+
+@tick_type
+def observe(_):
+    global ready, last
+    if not ready and (not active(window) or not has_focus(first)):
+        return 1
+    state = {"first": text(first).decode(), "target": text(target).decode(),
+             "target_focused": bool(has_focus(target))}
+    if state != last:
+        publish("input.json", state)
+        last = state
+    if not ready:
+        x, y, tx, ty = c_int(), c_int(), c_int(), c_int()
+        origin(window_handle(window), byref(x), byref(y))
+        if translate(target, window, 0, 0, byref(tx), byref(ty)):
+            publish("ready.json", {"x": x.value + tx.value + width(target) // 2,
+                                   "y": y.value + ty.value + height(target) // 2})
+            ready = True
+    return 1
+
+bind(glib, "g_timeout_add", c_uint, c_uint, tick_type, c_void_p)(100, observe, None)
+bind(gtk, "gtk_main", None)()
+"""
+
+
+def png_dimensions(path):
+    data = path.read_bytes()
+    require(data[:8] == b"\x89PNG\r\n\x1a\n", f"{path.name}: not a PNG")
+    cursor, shape, images = 8, None, 0
+    while cursor + 12 <= len(data):
+        length, tag = struct.unpack_from(">I4s", data, cursor)
+        end = cursor + 8 + length
+        require(end + 4 <= len(data) and zlib.crc32(data[cursor + 4:end]) == struct.unpack_from(">I", data, end)[0],
+                f"{path.name}: invalid PNG chunk")
+        if cursor == 8:
+            require(tag == b"IHDR" and length == 13, f"{path.name}: missing PNG header")
+            shape = struct.unpack_from(">II", data, cursor + 8)
+        if tag == b"IDAT":
+            images += 1
+        if tag == b"IEND":
+            require(length == 0 and end + 4 == len(data) and shape and min(shape) > 0 and images,
+                    f"{path.name}: incomplete PNG")
+            return shape
+        cursor = end + 4
+    raise RuntimeError(f"{path.name}: missing PNG end")
+
+
+def desktop(fixture):
+    machine = fixture.new("desktop")
+    fixture.ready(machine)
+    first, second = fixture.root / "before.png", fixture.root / "after.png"
+    fixture.cli("desktop", "screenshot", machine, "-o", first)
+    w, h = png_dimensions(first)
+    base = f"machines/{machine}/computer"
+    current = fixture.api.get(base + "/display")
+    key = secrets.token_hex(16)
+    generations = {field: current[field] for field in ("binding_generation", "execution_epoch", "display_generation")}
+    held = fixture.api.change("POST", base + "/actions", {
+        **generations, "action_id": key, "action": {"type": "hold", "width": w, "height": h},
+    })
+    require(held["status"] == "completed" and fixture.api.get(base + "/display")["held"],
+            "the desktop did not enter a held display state")
+
+    script = fixture.root / "input-probe.py"
+    script.write_text(GTK_PROBE)
+    remote = f"/tmp/{fixture.prefix}"
+    fixture.exec(machine, "install", "-d", "-m", "0755", "-o", "sandbox", "-g", "sandbox", remote)
+    fixture.cli("files", "put", machine, script, remote + "/input-probe.py")
+    fixture.exec(machine, "chmod", "0644", remote + "/input-probe.py")
+    unit = fixture.prefix + "-gtk"
+    fixture.exec(machine, "systemd-run", "--quiet", "--collect", "--unit=" + unit, "--uid=sandbox",
+                 "--setenv=DISPLAY=:54", "--setenv=XAUTHORITY=/run/sandbox-desktop/Xauthority",
+                 "--setenv=XDG_RUNTIME_DIR=/run/sandbox-desktop/session",
+                 "/usr/bin/python3", remote + "/input-probe.py", remote)
+
+    def read_probe(name):
+        raw = fixture.exec(machine, "/bin/sh", "-ec", 'if test -f "$1"; then cat -- "$1"; fi',
+                           "read-probe", remote + "/" + name).stdout
+        return json.loads(raw) if raw else None
+
+    try:
+        point = eventually(lambda: read_probe("ready.json"), "the GTK fixture never received initial focus")
+        x, y = point["x"], point["y"]
+        require(0 <= x < w and 0 <= y < h, "the input target was outside the captured display")
+        fixture.cli("desktop", "click", machine, str(x), str(y))
+        eventually(lambda: read_probe("input.json")["target_focused"], "the CLI click did not focus the second field")
+        marker = "桌面回读 " + fixture.prefix
+        fixture.cli("desktop", "type", machine, "-", stdin=marker.encode())
+        expected = {"first": "", "target": marker, "target_focused": True}
+        eventually(lambda: read_probe("input.json") == expected, "the focused field did not receive the CLI text")
+        fixture.cli("desktop", "screenshot", machine, "-o", second)
+        require(png_dimensions(second) == (w, h), "held screenshot size changed")
+        require(first.read_bytes() != second.read_bytes(), "the two screenshots show the same image")
+    finally:
+        fixture.exec(machine, "/bin/sh", "-ec", 'if systemctl --quiet is-active "$1"; then systemctl stop "$1"; fi',
+                     "stop-probe", unit)
+    released = json.loads(fixture.cli("--json", "desktop", "release", machine).stdout)
+    require(released["status"] == "completed" and not fixture.api.get(base + "/display")["held"],
+            "the CLI did not release the held display")
+    if fixture.args.denied_token_env:
+        denied_env = {**fixture.env, "SANDBOX_TOKEN": os.environ[fixture.args.denied_token_env]}
+        checks = (("screenshot", machine, "-o", fixture.root / "denied.png"),
+                  ("click", machine, str(x), str(y)), ("type", machine, "blocked"), ("release", machine))
+        for action in checks:
+            error_code(fixture.cli("--json", "desktop", *action, expected=1, env=denied_env), "FORBIDDEN")
+        require(not (fixture.root / "denied.png").exists(), "forbidden capture left a PNG")
+    print(f"Desktop CLI: {w}×{h} PNGs, real GTK focus and UTF-8 readback, and release verified.", flush=True)
+
+
+def stop_daemon(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def local_bridge(fixture):
+    machine = fixture.new("bridge")
+    remote = fixture.stage_guest_cli(machine)
+    args = fixture.args
+    owner = fixture.api.owner_session(args.owner_username, os.environ[args.owner_password_env])
+    with ExitStack() as resources:
+        resources.callback(owner.request, "POST", "auth/logout", {})
+        proof = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+        authorization = owner.request("POST", "auth/device-authorizations", {
+            "label": fixture.prefix, "platform": "integration", "client_version": "cli-live",
+            "exchange_challenge": hashlib.sha256(proof.encode()).hexdigest(),
+        }, anonymous=True, statuses=(201,))[0]
+        path = f"auth/device-authorizations/{authorization['authorization_id']}"
+        owner.change("POST", path + "/decision", {"user_code": authorization["user_code"], "decision": "approved"})
+        exchange = owner.request("POST", path + "/exchange", {"exchange_proof": proof}, anonymous=True)[0]
+        device = exchange["device"]["device_id"]
+
+        def revoke_device():
+            route = f"devices/{device}"
+            owner.change("DELETE", route, revision=owner.get(route)["revision"])
+
+        resources.callback(revoke_device)
+        grant = owner.change("POST", "guest-grants", {
+            "source_machine_id": machine, "action": "local_bridge.read", "scope": "self", "automatic": True,
+            "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(),
+            "maximum_uses": 24, "maximum_concurrent": 4, "limits": {"max_bridge_result_bytes": 1 << 20},
+        })
+        resources.callback(owner.change, "DELETE", "guest-grants/" + grant["grant_id"], {},
+                           revision=grant["revision"])
+
+        home = fixture.root / "bridge"
+        profile = home / "ctl/profiles/default"
+        profile.mkdir(parents=True)
+        saved = profile / "profile.json"
+        stored = {"origin": fixture.api.url, "device_id": device, "token": exchange["credential"]}
+        if args.ca_file:
+            stored["ca_file"] = str(args.ca_file)
+        with saved.open("x") as handle:
+            json.dump(stored, handle)
+
+        env = {key: value for key, value in fixture.env.items() if key not in {"SANDBOX_URL", "SANDBOX_TOKEN"}}
+        env.update(HOME=str(home), SANDBOXCTL_CONFIG_DIR=str(home / "ctl"))
+        fixture.cli("daemon", "settings", "--ssh-sync=false", "--bridge=true", env=env)
+        payload = b"authorized fixture share\n" + secrets.token_hex(16).encode() + b"\n"
+        shared = home / "report.txt"
+        shared.write_bytes(payload)
+        fixture.cli("local", "share", "add", "report", shared, env=env)
+        unshared = home / "unshared"
+        unshared.write_bytes(b"fixture file without a share")
+        daemon = subprocess.Popen([args.sandboxctl, "daemon", "run"], env=env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        resources.callback(stop_daemon, daemon)
+
+        def guest(*command, expected=0):
+            return fixture.as_guest(machine, remote, "--json", "guest", "local", *command, expected=expected)
+
+        def device_online():
+            require(daemon.poll() is None, "the fixture's device daemon exited")
+            available = json.loads(guest("devices").stdout)["devices"]
+            return any(row["device_id"] == device and row["connected"] for row in available)
+
+        eventually(device_online, "the attested Guest did not discover its fixture device", timeout=25)
+        shares = json.loads(guest("ls", "--device", device).stdout)
+        require(shares["device_id"] == device and shares["shares"] == ["report"], "unexpected device or shared files")
+        require(guest("read", "report", "--device", device).stdout == payload, "shared file bytes differ")
+        for name, code in (("unshared", "BRIDGE_SHARE_NOT_FOUND"), ("/etc/passwd", "CLI_ERROR")):
+            denied = guest("read", name, "--device", device, expected=1)
+            error_code(denied, code)
+            require(not denied.stdout, "denied shared path returned bytes")
+        print("Guest local: device selection, share list, exact bytes, and denied unshared paths verified.", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--case", choices=("guest", "desktop", "bridge"), required=True)
+    parser.add_argument("--url", required=True, help="Explicit origin of an isolated Platform installation")
+    parser.add_argument("--sandboxctl", type=lambda value: Path(value).resolve(strict=True), required=True)
+    parser.add_argument("--template", required=True, help="Registered System template for the chosen case")
+    parser.add_argument("--token-env", default="SANDBOX_TOKEN", help="Environment variable containing the fixture token")
+    parser.add_argument("--ca-file", type=lambda value: Path(value).resolve(strict=True))
+    parser.add_argument("--size", default="1c1g")
+    parser.add_argument("--agent", help="Optional prepared Guest Agent harness for the guest case")
+    parser.add_argument("--agent-cwd", default="/home/dev")
+    parser.add_argument("--denied-token-env", help="Desktop case: env variable containing a token without tunnel access")
+    parser.add_argument("--owner-username", help="Bridge case: owner authorized to create a temporary device and grant")
+    parser.add_argument("--owner-password-env", default="BOXD_CLI_TEST_OWNER_PASSWORD", help="Bridge case: owner password env variable")
+    args = parser.parse_args()
+    origin = urlsplit(args.url)
+    if (origin.scheme not in {"http", "https"} or not origin.hostname or origin.username is not None or
+            origin.path not in {"", "/"} or origin.query or origin.fragment or
+            origin.scheme == "http" and origin.hostname not in {"localhost", "127.0.0.1", "::1"}):
+        parser.error("--url must be an HTTPS origin or a loopback HTTP origin")
+    if not os.environ.get(args.token_env):
+        parser.error(f"set {args.token_env} to a manage credential for the isolated Platform")
+    if args.case == "bridge" and not (args.owner_username and os.environ.get(args.owner_password_env)):
+        parser.error(f"bridge requires --owner-username and {args.owner_password_env}")
+    if args.denied_token_env and not os.environ.get(args.denied_token_env):
+        parser.error(f"set {args.denied_token_env} to a credential without desktop access")
+    os.umask(0o077)
+
+    def terminate(_signal, _frame):
+        raise SystemExit("interrupted; cleaning fixture resources")
+
+    signal.signal(signal.SIGTERM, terminate)
+    with tempfile.TemporaryDirectory(prefix="df-cli-") as directory, ExitStack() as stack:
+        fixture = Fixture(args, Path(directory))
+        print(f"Fixture {fixture.prefix} ({args.case})", flush=True)
+        stack.callback(fixture.cleanup)
+        {"guest": guest_copy, "desktop": desktop, "bridge": local_bridge}[args.case](fixture)
+
+
+if __name__ == "__main__":
+    main()
