@@ -756,8 +756,13 @@ def exercise(platform):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("bundle", "system-image", "platformd", "guest-overlay"):
+    for name in ("bundle", "system-image", "platformd"):
         parser.add_argument("--" + name, required=True, type=lambda value: Path(value).resolve(strict=True))
+    image_mode = parser.add_mutually_exclusive_group(required=True)
+    image_mode.add_argument("--guest-overlay", type=lambda value: Path(value).resolve(strict=True),
+                            help="Install a Guest overlay into a disposable image copy")
+    image_mode.add_argument("--installed-guest", action="store_true",
+                            help="Import the installed system image read-only and use an ext4 work directory")
     parser.add_argument("--sandboxctl", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--browser", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--browser-libs", type=lambda value: Path(value).resolve(strict=True))
@@ -768,10 +773,12 @@ def main():
     parser.add_argument("--scenario", choices=("sdk", "one-shot", "wake", "fork", "raw", "descriptions", "snapshot", "guest-launch", "guest-browser"), default="wake")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.installed_guest and args.codex:
+        parser.error("--codex installs into the fixture and requires --guest-overlay")
+    if args.scenario == "descriptions" and args.guest_overlay and args.codex is None:
+        parser.error("the descriptions overlay scenario requires the pinned Guest Codex binary")
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():
         parser.error("requires KVM and privileges to create private mount and network namespaces")
-    if args.scenario == "descriptions" and args.codex is None:
-        parser.error("the descriptions scenario requires the pinned Guest Codex binary")
     if not args.isolated:
         subprocess.run(["unshare", "--mount", "--propagation", "private", "--net", "--",
                         sys.executable, "-B", __file__, *sys.argv[1:], "--isolated"], check=True)
@@ -779,25 +786,33 @@ def main():
     with tempfile.TemporaryDirectory(prefix="m07-automation-", dir=args.work_dir) as directory, ExitStack() as stack:
         root = Path(directory)
         root.chmod(0o755)
-        image = root / "automation-system.ext4"
-        copy_image(args.system_image, image)
-        extra_space = "+768M" if args.scenario == "descriptions" else "+512M"
-        subprocess.run(["truncate", "-s", extra_space, image], check=True)
-        subprocess.run(["resize2fs", image], check=True)
-        mountpoint = root / "image"
-        mountpoint.mkdir()
-        subprocess.run(["mount", "-o", "loop", image, mountpoint], check=True)
-        try:
-            subprocess.run(["cp", "-a", str(args.guest_overlay) + "/.", mountpoint], check=True)
-            if args.codex:
-                subprocess.run(["install", "-m", "0755", args.codex, mountpoint / "usr/local/bin/codex"], check=True)
-        finally:
-            subprocess.run(["umount", mountpoint], check=True)
-        args.system_image = image
-        print("Fixture root image", digest(image), flush=True)
+        if args.installed_guest:
+            filesystem = subprocess.check_output(
+                ["findmnt", "--noheadings", "--output", "FSTYPE", "--target", root], text=True).strip()
+            if filesystem != "ext4":
+                parser.error(f"--installed-guest needs --work-dir on ext4 (found {filesystem})")
+            # Platform.start passes the original path to Worker as a read-only descriptor.
+            print("Installed Guest image", args.system_image, args.system_image.stat().st_size, flush=True)
+        else:
+            image = root / "automation-system.ext4"
+            copy_image(args.system_image, image)
+            extra_space = "+768M" if args.scenario == "descriptions" else "+512M"
+            subprocess.run(["truncate", "-s", extra_space, image], check=True)
+            subprocess.run(["resize2fs", image], check=True)
+            mountpoint = root / "image"
+            mountpoint.mkdir()
+            subprocess.run(["mount", "-o", "loop", image, mountpoint], check=True)
+            try:
+                subprocess.run(["cp", "-a", str(args.guest_overlay) + "/.", mountpoint], check=True)
+                if args.codex:
+                    subprocess.run(["install", "-m", "0755", args.codex, mountpoint / "usr/local/bin/codex"], check=True)
+            finally:
+                subprocess.run(["umount", mountpoint], check=True)
+            args.system_image = image
+            print("Fixture root image", digest(image), flush=True)
         if args.scenario == "descriptions":
             os.environ["SANDBOX_AUTOMATION_DESCRIPTION_HARNESS"] = "codex"
-        platform = Platform(args, root, stack, use_installation=True, state_tmpfs=True,
+        platform = Platform(args, root, stack, use_installation=True, state_tmpfs=not args.installed_guest,
                             desktop_profile="computer-use-v1" if args.scenario == "guest-browser" else None)
         try:
             platform.start()
