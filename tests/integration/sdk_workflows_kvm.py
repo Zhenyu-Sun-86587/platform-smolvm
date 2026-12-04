@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import unittest
 
 from authorized_services_kvm import tls_setup
 from managed_system_vsock import Platform
@@ -23,7 +24,7 @@ from sdk_workflows_live import complete, delete, stop
 ROOT = Path(__file__).resolve().parents[2]
 TESTS = Path(__file__).resolve().parent
 NETWORK = {"network_id": "sdk-fixture", "route_domain_id": "sdk-fixture", "cidr": "10.47.23.0/24"}
-CASES = ("workflows", "labels", "workers", "desktop")
+CASES = ("workflows", "labels", "workers", "desktop", "file-errors")
 
 
 def create(client, cleanup, name, *, memory=768, start=True):
@@ -125,6 +126,39 @@ def check_labels(args, client, env):
         run_check([args.node, TESTS / "sdk-labels-live.mjs", *matches], env, timeout=90)
 
 
+def check_file_errors(args, client, platform, env):
+    with ExitStack() as cleanup:
+        machine = create(client, cleanup, "sdk-files-" + secrets.token_hex(4))
+        _, execution = platform.context(machine)
+        root = "/var/lib/sdk-files-fixture"
+        marker = root + "/marker"
+        platform.guest(execution, ["/bin/sh", "-ec",
+            'mkdir "$1"; printf source > "$1/marker"; chattr +i "$1/marker"', "setup", root])
+        limited = platform.change("tokens", "sdk-files-read", {
+            "label": "Read-only SDK file check", "scope": {"access": "read", "machine_id": machine},
+            "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
+        }, status=200)
+        cleanup.callback(client.tokens.revoke, limited["token_id"], limited["revision"])
+        check = unittest.TestCase()
+        with check.assertRaises(FileNotFoundError):
+            client.fs.stat(machine, root + "/missing")
+        check.assertFalse(client.fs.exists(machine, root + "/missing"))
+        with check.assertRaises(NotADirectoryError):
+            client.fs.list(machine, marker)
+        with check.assertRaises(PermissionError):
+            client.fs.remove(machine, marker, revision=client.machines.get(machine)["revision"])
+        with Client(platform.origin, limited["token"], verify=platform.tls[2]) as reader:
+            with check.assertRaises(PlatformError) as denied:
+                reader.fs.remove(machine, marker, revision=client.machines.get(machine)["revision"])
+            check.assertEqual((denied.exception.status, denied.exception.code), (403, "PERMISSION_DENIED"))
+            check.assertNotIsInstance(denied.exception, PermissionError)
+        run_check([args.node, TESTS / "sdk-file-errors-live.mjs", machine, root],
+                  {**env, "SDK_TEST_READ_TOKEN": limited["token"]}, timeout=60)
+        check.assertEqual(b"".join(client.fs.read(machine, marker)), b"source")
+        print("Python and TypeScript distinguished missing paths, filesystem denial, "
+              "non-directories and machine authorization; marker contents intact", flush=True)
+
+
 def run_sdk_checks(args, selected, platform, keys):
     expiry = (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat()
     grant = platform.change("tokens", "sdk-fixture-token", {
@@ -159,6 +193,8 @@ def run_sdk_checks(args, selected, platform, keys):
                 print(f"SDK fixed VM snapshot {identifier}", flush=True)
                 run_check([sys.executable, TESTS / "sdk_workflows_live.py"], workflow_env, timeout=900)
                 run_check([args.node, TESTS / "sdk-workflows-live.mjs"], workflow_env, timeout=900)
+        if "file-errors" in selected:
+            check_file_errors(args, client, platform, env)
         if "labels" in selected:
             check_labels(args, client, env)
         if "workers" in selected:
