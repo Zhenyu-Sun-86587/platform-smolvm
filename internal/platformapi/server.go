@@ -788,6 +788,17 @@ func (s *Server) machineRoutes() {
 		if err != nil {
 			return err
 		}
+		if product != nil && (len(product.Connections) != 0 || len(product.Agents) != 0) {
+			previous := req.OnAccepted
+			req.OnAccepted = func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
+				if previous != nil {
+					if err := previous(ctx, tx, op); err != nil {
+						return err
+					}
+				}
+				return s.bindMachineSpecAccounts(ctx, tx, p, op.MachineID, product)
+			}
+		}
 		if input.GuestAccess == nil || *input.GuestAccess {
 			previous := req.OnAccepted
 			req.OnAccepted = func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {

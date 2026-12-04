@@ -21,6 +21,7 @@ from managed_system_vsock import Platform, digest, request, wait_for, worker
 from m05_agents_guest_kvm import assert_raw_fork
 from m05_rex_guest_kvm import copy_image
 from m07_guest_browser import verify_guest_browser
+from m07_app_tools import AppProvider, CONNECTION, authorize_fixture, verify_app_tools
 
 
 INSTALL = "/opt/sandbox-automation"
@@ -706,10 +707,15 @@ def verify_managed_snapshot(platform, source, ref, credential):
 
 def exercise(platform):
     memory = {"snapshot": 512, "guest-browser": 1536}.get(platform.args.scenario, 1024)
+    spec = {}
+    if platform.args.scenario == "app-tools":
+        authorize_fixture(platform)
+        spec = {"spec": {"version": 1, "connections": {"github": CONNECTION}}}
     accepted = platform.change("machines", "m07-create", {
         "template_id": "t_system", "name": "M07 fixture", "boot_mode": "system",
         "runtime_instance_id": platform.serve_id, "start": True,
         "resources": {"cpu_count": 2, "memory_mib": memory},
+        **spec,
     })
     machine = platform.complete(accepted)["machine_id"]
     path = "machines/" + machine
@@ -719,6 +725,8 @@ def exercise(platform):
         wait_for(lambda: platform.app(path).get("task_metadata_status") == "complete")
         _, ref = platform.context(machine)
         platform.guest(ref, ["/usr/bin/mkdir", "-p", WORKSPACE])
+        if platform.args.scenario == "app-tools":
+            verify_app_tools(platform, machine, ref, platform.app_provider, WORKSPACE, INSTALL, write_guest)
         if platform.args.scenario == "guest-browser":
             verify_guest_browser(platform, machine, ref)
         if platform.args.scenario == "guest-launch":
@@ -806,11 +814,15 @@ def main():
     parser.add_argument("--browser-libs", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--codex", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--trace-worker", type=Path)
+    parser.add_argument("--composio-worker", type=lambda value: Path(value).resolve(strict=True),
+                        help="Installed Composio worker.mjs with its pinned dependencies")
     parser.add_argument("--node", default="node")
     parser.add_argument("--work-dir", default=Path("/var/tmp"), type=Path)
-    parser.add_argument("--scenario", choices=("sdk", "one-shot", "wake", "fork", "raw", "descriptions", "snapshot", "guest-launch", "guest-browser"), default="wake")
+    parser.add_argument("--scenario", choices=("sdk", "one-shot", "wake", "fork", "raw", "descriptions", "snapshot", "guest-launch", "guest-browser", "app-tools"), default="wake")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.scenario == "app-tools" and args.composio_worker is None:
+        parser.error("the app-tools scenario requires --composio-worker")
     if args.storage_oversub_ratio is not None:
         if not args.installed_guest:
             parser.error("--storage-oversub-ratio requires --installed-guest")
@@ -857,10 +869,20 @@ def main():
                 subprocess.run(["umount", mountpoint], check=True)
             args.system_image = image
             print("Fixture root image", digest(image), flush=True)
+        if args.scenario == "app-tools":
+            # The parent opens the network namespace; only loopback is used.
+            subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
+            app_provider = AppProvider()
+            app_provider.start(stack)
+            os.environ["SANDBOX_COMPOSIO_WORKER"] = str(args.composio_worker)
+            os.environ["SANDBOX_COMPOSIO_NODE"] = args.node
+            os.environ["SANDBOX_COMPOSIO_API_BASE_URL"] = app_provider.base_url
         if args.scenario == "descriptions":
             os.environ["SANDBOX_AUTOMATION_DESCRIPTION_HARNESS"] = "codex"
         platform = M07Platform(args, root, stack, use_installation=True, state_tmpfs=not args.installed_guest,
                                desktop_profile="computer-use-v1" if args.scenario == "guest-browser" else None)
+        if args.scenario == "app-tools":
+            platform.app_provider = app_provider
         try:
             platform.start()
             platform.sync_storage_oversubscription()

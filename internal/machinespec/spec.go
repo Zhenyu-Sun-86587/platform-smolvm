@@ -21,6 +21,8 @@ const Version = 1
 var (
 	ErrInvalid = errors.New("invalid machine spec")
 	envName    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+	appToolkit = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	appAccount = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 	labelName  = regexp.MustCompile(`^[a-z0-9][a-z0-9_./-]{0,62}$`)
 )
 
@@ -31,6 +33,8 @@ type Spec struct {
 	Env                map[string]string `json:"env,omitempty" yaml:"env,omitempty"`
 	Secrets            map[string]string `json:"secrets,omitempty" yaml:"secrets,omitempty"`
 	Labels             map[string]string `json:"labels,omitempty" yaml:"labels,omitempty"`
+	Connections        map[string]string `json:"connections,omitempty" yaml:"connections,omitempty"`
+	Agents             []string          `json:"agents,omitempty" yaml:"agents,omitempty"`
 	Networks           []string          `json:"networks,omitempty" yaml:"networks,omitempty"`
 	Isolated           *bool             `json:"isolated,omitempty" yaml:"isolated,omitempty"`
 	Packages           []string          `json:"packages,omitempty" yaml:"packages,omitempty"`
@@ -101,6 +105,27 @@ func decode(raw []byte, complete bool) (Spec, error) {
 	}
 	if err := validateMaps(object, spec, complete); err != nil {
 		return Spec{}, err
+	}
+	if len(spec.Connections) > 64 {
+		return Spec{}, invalid("connections", "allows at most 64 app bindings")
+	}
+	for toolkit, connection := range spec.Connections {
+		if !complete && connection == "" {
+			continue
+		}
+		if !appToolkit.MatchString(toolkit) || !appAccount.MatchString(connection) {
+			return Spec{}, invalid("connections."+toolkit, "must select an authorized connection ID or alias")
+		}
+	}
+	for _, provider := range spec.Agents {
+		if !appAccount.MatchString(provider) {
+			return Spec{}, invalid("agents", "contains an unsupported account provider")
+		}
+	}
+	slices.Sort(spec.Agents)
+	spec.Agents = slices.Compact(spec.Agents)
+	if complete && spec.Isolated != nil && *spec.Isolated && (len(spec.Connections) > 0 || len(spec.Agents) > 0) {
+		return Spec{}, invalid("isolated", "does not accept personal app connections or agent accounts")
 	}
 	spec.Networks, err = networklabels.Canonical(spec.Networks)
 	if err != nil {

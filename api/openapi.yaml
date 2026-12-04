@@ -8048,6 +8048,16 @@ components:
           type: object
           description: Map from Guest environment variable to the catalog Secret name.
           additionalProperties: {type: string}
+        connections:
+          type: object
+          description: Maps app toolkit slugs to active personal connection IDs or aliases. Set at creation.
+          maxProperties: 64
+          additionalProperties: {type: string}
+        agents:
+          type: array
+          description: Selects the caller's connected personal agent accounts at creation.
+          uniqueItems: true
+          items: {type: string, enum: [claude-code, codex, antigravity]}
         labels: {$ref: '#/components/schemas/UserLabels'}
         networks:
           type: array

@@ -139,16 +139,48 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 			t.Fatalf("pending network policy: %+v %v", policy, err)
 		}
 	}
-	ready := create("source", "")
+	if _, err := db.DB().ExecContext(ctx, `
+		INSERT INTO principals(id,username,created_at) VALUES('other-owner','other-owner',0);
+		INSERT INTO composio_connections(id,principal_id,provider_user_id,toolkit,alias,status,connected_account_id,authorize_key,authorize_request,expires_at,updated_at)
+		  VALUES ('appconn_selected',?,'owner-user','github','work','active','ca_selected','selected','{}',0,0),
+		         ('appconn_foreign','other-owner','other-user','github','work','active','ca_foreign','foreign','{}',0,0);
+		INSERT INTO agent_accounts(principal_id,provider,secret,method,email,plan,expires_at,auto_sync,version,updated_at)
+		  VALUES (?,'codex',X'01','import','','',0,0,1,0)`, owner.ID, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	specCreate := func(name, spec string) string {
+		return fmt.Sprintf(`{"name":%q,"template_id":"system","runtime_instance_id":"serve","start":true,
+			"resources":{"cpu_count":2,"memory_mib":2048},"spec":%s}`, name, spec)
+	}
+	call(s, "POST", "/v1/machines", specCreate("unavailable-connection", `{"version":1,"connections":{"github":"appconn_foreign"}}`),
+		admin, "foreign-app", http.StatusConflict)
+	call(s, "POST", "/v1/machines", specCreate("unavailable-agent", `{"version":1,"connections":{"github":"work"},"agents":["claude-code"]}`),
+		admin, "missing-agent", http.StatusConflict)
+	var partial int
+	if err := db.ReadDB().QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM machines WHERE name IN ('unavailable-connection','unavailable-agent'))+
+		(SELECT COUNT(*) FROM composio_machine_bindings)`).Scan(&partial); err != nil || partial != 0 {
+		t.Fatalf("refused accounts left partial machine state (%d): %v", partial, err)
+	}
+	const accountSpec = `,"spec":{"version":1,"connections":{"github":"work"},"agents":["codex"]}`
+	ready := create("source", accountSpec)
 	if ready.State != registry.Succeeded || ready.RuntimeName != "dfwchild-stock" {
 		t.Fatalf("did not use the ready warm guest: %+v", ready)
 	}
-	if replay := create("source", ""); replay.ID != ready.ID {
+	if replay := create("source", accountSpec); replay.ID != ready.ID {
 		t.Fatalf("warm replay %s, want %s", replay.ID, ready.ID)
 	}
 	var grants int
-	if err := db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM guest_grants WHERE source_machine_id=?`, ready.MachineID).Scan(&grants); err != nil || grants != 8 {
-		t.Fatalf("expected one set of default grants, got %d: %v", grants, err)
+	if err := db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM guest_grants WHERE source_machine_id=?`, ready.MachineID).Scan(&grants); err != nil || grants != 9 {
+		t.Fatalf("expected default grants plus the selected app tool grant, got %d: %v", grants, err)
+	}
+	bound, err := s.automation.accounts.ListMachineBindings(ctx, owner.ID, ready.MachineID)
+	if err != nil || len(bound) != 1 || bound[0].ConnectionID != "appconn_selected" {
+		t.Fatalf("first boot did not have the selected personal connection: %+v, %v", bound, err)
+	}
+	targets, err := s.agentTargets(ctx, owner.ID, ready.MachineID)
+	if err != nil || len(targets) != 1 || !slices.Equal(targets[0].SpecAgents, []string{"codex"}) {
+		t.Fatalf("agent reconciliation did not select the specified account: %+v, %v", targets, err)
 	}
 	status(ready.MachineID, true)
 	optedOut := create("opted-out", `,"guest_access":false`)
@@ -198,6 +230,11 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 			t.Fatalf("Guest credential for %s returned an invalid receipt: %v", action, err)
 		}
 		return out.Token
+	}
+	appToken := credential(source, auth.GuestAutomation, ready.MachineID, 200)
+	bindings := call(source, "GET", "/v1/guest/tools/bindings", "", appToken, "", 200)
+	if !strings.Contains(string(bindings), `"github"`) {
+		t.Fatalf("new Guest could not discover its selected app: %s", bindings)
 	}
 	isolatedRelay := relay(current(isolated))
 	call(isolatedRelay, "GET", "/v1/guest/identity", "", "", "", 403)

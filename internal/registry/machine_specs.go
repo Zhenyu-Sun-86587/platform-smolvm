@@ -328,6 +328,10 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 	if spec == nil {
 		return nil
 	}
+	if kind != "create" {
+		// A derivative needs its own authorization before it gets personal accounts.
+		spec.Agents, spec.Connections = nil, nil
+	}
 	// A derived machine can opt into isolation. An isolated source or
 	// snapshot keeps that guarantee on every derivative.
 	if input.Isolated != nil && (spec.Isolated == nil || !*spec.Isolated) {
