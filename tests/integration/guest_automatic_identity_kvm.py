@@ -41,8 +41,10 @@ def exercise_rename(platform, source, execution):
     view = wait_for(lambda: current if (current := platform.app(path)).get("guest_hostname_status") == "applied" else None)
     assert view["name"] == renamed
     ready = platform.app(path + "/wait?until=exec", timeout=35)
-    run = platform.change(path + "/execs", "m01-check-hostname",
-                          {"argv": ["/bin/hostname"], "wait_seconds": 5}, ready, status=200)
+    run = platform.app(path + "/execs", "POST", {"argv": ["/bin/hostname"], "wait_seconds": 5}, {
+        "If-Control-Epoch": platform.epoch, "Idempotency-Key": "m01-check-hostname",
+        "If-Match": f'"{ready["revision"]}"',
+    })
     output = wait_for(lambda: current if (current := platform.app("execs/" + run["exec_id"] + "/output"))["done"] else None)
     stdout = b"".join(base64.b64decode(chunk["data"]) for chunk in output["output"] if chunk["stream"] == "stdout")
     assert output["exit_code"] == 0 and stdout == b"m01-renamed-guest\n", output
