@@ -29,7 +29,7 @@ func (s *Server) resolveGuestBridgeSource(r *http.Request, peer auth.AttestedGue
 		return bridgeSource{}, nil, auth.ErrUnauthenticated
 	}
 	switch kind {
-	case "stream":
+	case string(bridgeExecStream), string(bridgeSSHStream):
 		if s.bridge == nil {
 			return bridgeSource{}, nil, auth.ErrUnauthenticated
 		}

@@ -126,7 +126,7 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 		return &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "the Worker could not open the current Guest Agent"}
 	}
 	defer agent.Close()
-	source, endSource, err := s.issueLiveBridgeSource(p, b, &resolved.Values, check)
+	source, endSource, err := s.issueLiveBridgeSource(bridgeSSHStream, p, b, &resolved.Values, check)
 	if err != nil {
 		return err
 	}

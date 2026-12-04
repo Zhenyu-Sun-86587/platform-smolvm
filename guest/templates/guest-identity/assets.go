@@ -16,3 +16,9 @@ var LinkSkill string
 
 //go:embed install-agent.sh
 var InstallAgent []byte
+
+//go:embed clipboard/xclip
+var ClipboardXClip []byte
+
+//go:embed clipboard/profile.sh
+var ClipboardProfile []byte

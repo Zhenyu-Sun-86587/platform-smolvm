@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,10 +25,11 @@ const (
 type guestBridgeSourceResolver func(*http.Request, auth.AttestedGuestContext) (bridgeSource, func(context.Context) error, error)
 
 type guestBridgeAccess struct {
-	caller      auth.GuestPrincipal
-	source      bridgeSource
-	sourceScope string
-	fenceSource func(context.Context) error
+	caller           auth.GuestPrincipal
+	source           bridgeSource
+	sourceScope      string
+	currentClipboard bool
+	fenceSource      func(context.Context) error
 }
 
 func (s *Server) guestLocalBridgeRoutes(mux *http.ServeMux, peer auth.AttestedGuestContext, verify guestVerifier, resolve guestBridgeSourceResolver) {
@@ -90,6 +92,7 @@ func (s *Server) guestBridgeAccess(r *http.Request, peer auth.AttestedGuestConte
 	}
 	if len(proofs) == 1 {
 		access.sourceScope = bridgeDigest([]byte(proofs[0]))
+		access.currentClipboard = strings.HasPrefix(proofs[0], string(bridgeSSHStream)+".")
 	}
 	if err := checkBridgeSource(ctx, s, caller.OwnerID, access.source); err != nil {
 		return guestBridgeAccess{}, err
@@ -111,6 +114,13 @@ func (s *Server) submitGuestBridge(w http.ResponseWriter, r *http.Request, peer 
 	if err := bridgeValidate(input); err != nil {
 		return err
 	}
+	if input.Type == bridgeCurrentPNG {
+		if !access.currentClipboard || access.source.DeviceID == "" ||
+			(input.Device != "" && input.Device != access.source.DeviceID) {
+			return auth.ErrForbidden
+		}
+		input.Device = access.source.DeviceID
+	}
 	status, err := s.queueGuestBridge(r.Context(), peer, secret, access, input)
 	if err != nil {
 		return err
@@ -123,6 +133,12 @@ func (s *Server) queueGuestBridge(ctx context.Context, peer auth.AttestedGuestCo
 	input bridgeInput) (bridgeStatus, error) {
 	b, caller := s.bridge, access.caller
 	digest := bridgeDigest(lifecycle.JSON(input))
+	receiptType := input.Type
+	if receiptType == bridgeCurrentPNG {
+		// The persisted result format is still PNG. Only the device request
+		// distinguishes a fresh clipboard read from a stored publication.
+		receiptType = "clipboard_png"
+	}
 	devices, err := b.devicesForOwner(ctx, s, caller.OwnerID)
 	if err != nil {
 		return bridgeStatus{}, err
@@ -155,12 +171,12 @@ func (s *Server) queueGuestBridge(ctx context.Context, peer auth.AttestedGuestCo
 		}
 		return s.checkGuestBridgeExecution(current, peer, caller)
 	}
-	return b.queueLocked(bridgeRequestKey{owner: caller.OwnerID, id: wireID}, input, auth.Principal{ID: caller.OwnerID},
+	status, err := b.queueLocked(bridgeRequestKey{owner: caller.OwnerID, id: wireID}, input, auth.Principal{ID: caller.OwnerID},
 		access.source, devices, fence, func(item *bridgeRequest) error {
 			receipt := guestBridgeReceipt{
 				bridgeStatus: bridgeStatus{
 					RequestID: input.RequestID, DeviceID: item.delivery.DeviceID, SourceDeviceID: access.source.DeviceID,
-					Type: input.Type, ExpiresAt: input.ExpiresAt, State: "queued", GrantID: caller.GrantID,
+					Type: receiptType, ExpiresAt: input.ExpiresAt, State: "queued", GrantID: caller.GrantID,
 				},
 				wireID: wireID, digest: digest,
 			}
@@ -179,6 +195,8 @@ func (s *Server) queueGuestBridge(ctx context.Context, peer auth.AttestedGuestCo
 			item.release = sync.OnceFunc(release)
 			return nil
 		})
+	status.Type = receiptType
+	return status, err
 }
 
 func (s *Server) checkGuestBridgeExecution(ctx context.Context, peer auth.AttestedGuestContext, caller auth.GuestPrincipal) error {

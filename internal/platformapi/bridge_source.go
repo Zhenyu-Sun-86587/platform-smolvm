@@ -11,6 +11,13 @@ import (
 const bridgeSourceHeader = "X-Sandbox-Bridge-Source-Proof"
 const bridgeSourceEnv = "SANDBOX_GUEST_BRIDGE_SOURCE_PROOF"
 
+type bridgeStreamKind string
+
+const (
+	bridgeExecStream bridgeStreamKind = "stream"
+	bridgeSSHStream  bridgeStreamKind = "ssh"
+)
+
 func principalBridgeSource(p auth.Principal) bridgeSource {
 	if p.DeviceID == "" {
 		return bridgeSource{}
@@ -34,12 +41,12 @@ type liveBridgeSource struct {
 // The Guest receives an opaque delegation, never the platform credential. The
 // delegation is usable only against the same attested Guest execution while
 // the originating stream and principal are still current.
-func (s *Server) issueLiveBridgeSource(p auth.Principal, b registry.Binding, env *map[string]string, check func(context.Context) error) (bridgeSource, func(), error) {
+func (s *Server) issueLiveBridgeSource(kind bridgeStreamKind, p auth.Principal, b registry.Binding, env *map[string]string, check func(context.Context) error) (bridgeSource, func(), error) {
 	source := principalBridgeSource(p)
 	if s.bridge == nil || source.DeviceID == "" {
 		return bridgeSource{}, func() {}, nil
 	}
-	proof, err := registry.NewID("stream.")
+	proof, err := registry.NewID(string(kind) + ".")
 	if err != nil {
 		return bridgeSource{}, nil, err
 	}

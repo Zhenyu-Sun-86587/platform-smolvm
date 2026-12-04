@@ -258,12 +258,12 @@ func (b *localBridge) connect(s *Server, w http.ResponseWriter, r *http.Request,
 	if err := enrollmentJSON(w, r, &input, 1024); err != nil {
 		return err
 	}
-	if len(input.Capabilities) > 2 {
+	if len(input.Capabilities) > 3 {
 		return registry.ErrInvalid
 	}
 	slices.Sort(input.Capabilities)
 	for index, value := range input.Capabilities {
-		if value != "files" && value != "clipboard_png" || index > 0 && value == input.Capabilities[index-1] {
+		if value != "files" && !bridgeClipboardType(value) || index > 0 && value == input.Capabilities[index-1] {
 			return registry.ErrInvalid
 		}
 	}
@@ -378,12 +378,18 @@ func (b *localBridge) prepareDelivery(ctx context.Context, s *Server, r *http.Re
 	return true, nil
 }
 
+const bridgeCurrentPNG = "clipboard_current_png"
+
+func bridgeClipboardType(kind string) bool {
+	return kind == "clipboard_png" || kind == bridgeCurrentPNG
+}
+
 func bridgeCapability(kind string) string {
 	switch kind {
 	case "file_read", "file_list":
 		return "files"
-	case "clipboard_png":
-		return "clipboard_png"
+	case "clipboard_png", bridgeCurrentPNG:
+		return kind
 	default:
 		return ""
 	}
@@ -573,6 +579,9 @@ func (b *localBridge) submit(s *Server, w http.ResponseWriter, r *http.Request, 
 		return err
 	}
 	input.ExpiresAt = input.ExpiresAt.UTC()
+	if input.Type == bridgeCurrentPNG {
+		return auth.ErrForbidden
+	}
 	if err := bridgeValidate(input); err != nil {
 		return err
 	}
@@ -750,7 +759,7 @@ func bridgeWriteResult(ctx context.Context, w http.ResponseWriter, delivery brid
 		defer controller.SetWriteDeadline(time.Time{})
 	}
 	contentType := "application/octet-stream"
-	if delivery.Type == "clipboard_png" {
+	if bridgeClipboardType(delivery.Type) {
 		contentType = "image/png"
 	}
 	w.Header().Set("X-Sandbox-Bridge-Device-ID", delivery.DeviceID)
@@ -885,7 +894,7 @@ func bridgeReadResult(stateDir string, w http.ResponseWriter, r *http.Request, d
 	}
 	limit := int64(bridgeMaxResult)
 	switch delivery.Type {
-	case "clipboard_png":
+	case "clipboard_png", bridgeCurrentPNG:
 		limit = bridgeMaxClipboard
 	case "file_list":
 		limit = bridgeMaxShareList
@@ -922,7 +931,7 @@ func bridgeReadResult(stateDir string, w http.ResponseWriter, r *http.Request, d
 		return bridgeResult{}, fmt.Errorf("%w: incomplete bridge result", registry.ErrInvalid)
 	}
 	switch delivery.Type {
-	case "clipboard_png":
+	case "clipboard_png", bridgeCurrentPNG:
 		config, err := png.DecodeConfig(io.NewSectionReader(file, 0, size))
 		if err != nil || config.Height < 1 || config.Width > 16_000_000/config.Height {
 			return bridgeResult{}, fmt.Errorf("%w: clipboard result must be PNG of at most 16 million pixels", registry.ErrInvalid)

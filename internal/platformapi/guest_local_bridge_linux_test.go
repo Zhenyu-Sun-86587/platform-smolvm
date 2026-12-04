@@ -3,7 +3,11 @@ package platformapi
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -112,7 +116,7 @@ func TestGuestLocalBridgeScopedReceipt(t *testing.T) {
 			switch r.Header.Get(guestBridgeProofHeader) {
 			case "":
 				return bridgeSource{}, nil, nil
-			case "synthetic-source-A", "synthetic-separate-session":
+			case "ssh.synthetic-source-A", "synthetic-separate-session":
 				return bridgeSource{DeviceID: alpha.Device.ID, CredentialID: alpha.Device.CredentialID}, nil, nil
 			default:
 				return bridgeSource{}, nil, auth.ErrForbidden
@@ -152,7 +156,7 @@ func TestGuestLocalBridgeScopedReceipt(t *testing.T) {
 		return credential.Token
 	}
 	credential := mint()
-	const proof = "synthetic-source-A"
+	const proof = "ssh.synthetic-source-A"
 	setPresence := func(device auth.DeviceExchange, seen time.Time) {
 		s.bridge.mu.Lock()
 		defer s.bridge.mu.Unlock()
@@ -242,4 +246,54 @@ func TestGuestLocalBridgeScopedReceipt(t *testing.T) {
 	}
 	expect(request(relay, "GET", ab, "", fresh, proof), 401, "UNAUTHENTICATED")
 	expect(put(alpha, staleDelivery, "bad"), 403, "PERMISSION_DENIED")
+
+	grant, err = s.Auth.CreateGuestGrant(ctx, owner, auth.GuestGrantSpec{SourceMachineID: peer.MachineID,
+		Action: auth.GuestLocalBridge, Scope: auth.GuestScopeSelf, Automatic: true, MaximumUses: 3,
+		ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential = mint()
+	s.bridge.mu.Lock()
+	for _, device := range []auth.DeviceExchange{alpha, beta} {
+		presence := s.bridge.presence[bridgeDeviceKey{owner.ID, device.Device.ID}]
+		presence.capabilities = append(presence.capabilities, bridgeCurrentPNG)
+	}
+	s.bridge.mu.Unlock()
+	live := bridgeInput{RequestID: "br_" + strings.Repeat("9", 32), Type: bridgeCurrentPNG, ExpiresAt: time.Now().Add(time.Minute)}
+	expect(request(relay, "POST", requests, encode(live), credential, ""), 403, "PERMISSION_DENIED")
+	expect(request(relay, "POST", requests, encode(live), credential, "synthetic-separate-session"), 403, "PERMISSION_DENIED")
+	wrong := live
+	wrong.Device = beta.Device.ID
+	expect(post(wrong), 403, "PERMISSION_DENIED")
+	expect(post(live), 202, alpha.Device.ID)
+	deliveryResponse := request(s, "POST", localBridgePath+"/connect",
+		`{"capabilities":["files","clipboard_png","clipboard_current_png"]}`, alpha.Credential, "")
+	expect(deliveryResponse, 200, bridgeCurrentPNG)
+	var liveDelivery bridgeDelivery
+	if err := json.Unmarshal(deliveryResponse.Body.Bytes(), &liveDelivery); err != nil || liveDelivery.DeviceID != alpha.Device.ID {
+		t.Fatalf("unexpected live clipboard delivery: %+v %v", liveDelivery, err)
+	}
+	picture := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	picture.Set(1, 1, color.RGBA{R: 173, G: 70, B: 99, A: 255})
+	var pngBytes bytes.Buffer
+	if err := png.Encode(&pngBytes, picture); err != nil {
+		t.Fatal(err)
+	}
+	expect(put(beta, liveDelivery, pngBytes.String()), 404, "NOT_FOUND")
+	expect(put(alpha, liveDelivery, pngBytes.String()), 204, "")
+	livePath := requests + "/" + live.RequestID
+	current := request(relay, "GET", livePath, "", credential, proof)
+	if current.Code != 200 || current.Header().Get("Content-Type") != "image/png" ||
+		!bytes.Equal(current.Body.Bytes(), pngBytes.Bytes()) {
+		t.Fatalf("current PNG changed in transit: %d %v", current.Code, current.Header())
+	}
+	if _, err := registry.WriteResult(ctx, db, func(tx *sql.Tx) (registry.Device, error) {
+		return s.Auth.RevokeDeviceTx(ctx, tx, owner, alpha.Device.ID, alpha.Device.Revision)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	expect(request(relay, "GET", livePath, "", credential, proof), 409, "BRIDGE_SOURCE_DEVICE_INACTIVE")
+	live.RequestID = "br_" + strings.Repeat("0", 32)
+	expect(post(live), 409, "BRIDGE_SOURCE_DEVICE_INACTIVE")
 }

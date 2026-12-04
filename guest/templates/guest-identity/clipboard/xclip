@@ -1,0 +1,20 @@
+#!/bin/sh
+
+case "${SANDBOX_GUEST_BRIDGE_SOURCE_PROOF:-}" in
+    ssh.*) ;;
+    *) exec /usr/bin/xclip "$@" ;;
+esac
+if [ "$#" -eq 5 ] && [ "$1" = -selection ] && [ "$2" = clipboard ] &&
+   [ "$3" = -o ] && [ "$4" = -t ]; then
+    case "$5" in
+        TARGETS)
+            if [ -x /usr/bin/xclip ]; then /usr/bin/xclip "$@" 2>/dev/null || :; fi
+            printf '\n%s\n' image/png
+            exit 0
+            ;;
+        image/png)
+            exec /usr/local/bin/sandboxctl guest local clipboard read --current 2>/dev/null
+            ;;
+    esac
+fi
+exec /usr/bin/xclip "$@"

@@ -35,6 +35,7 @@ const (
 	bridgeFileRead     = "file_read"
 	bridgeFileList     = "file_list"
 	bridgeClipboardPNG = "clipboard_png"
+	bridgeCurrentPNG   = "clipboard_current_png"
 )
 
 var bridgeRequestID = regexp.MustCompile(`^br_[0-9a-f]{32}$`)
@@ -286,6 +287,7 @@ func (c *client) bridgeReadCommand(kind string) *cobra.Command {
 
 func (c *client) bridgeReadCommandAt(path, kind string) *cobra.Command {
 	var request bridgeRequest
+	var currentClipboard bool
 	request.Type = kind
 	use, description, args := "ls", "List approved file share names on the selected device", cobra.NoArgs
 	if kind == bridgeFileRead {
@@ -309,10 +311,18 @@ func (c *client) bridgeReadCommandAt(path, kind string) *cobra.Command {
 			return err
 		}
 		current.ID = "br_" + hex.EncodeToString(id[:])
-		current.ExpiresAt = time.Now().UTC().Add(time.Minute)
+		lifetime := time.Minute
+		if currentClipboard {
+			current.Type, lifetime = bridgeCurrentPNG, 2700*time.Millisecond
+		}
+		current.ExpiresAt = time.Now().UTC().Add(lifetime)
 		return c.readRemoteBridge(cmd, path, current)
 	})
 	command.Flags().StringVar(&request.Device, "device", "", "Select a device by ID, exact label or unique prefix")
+	if kind == bridgeClipboardPNG && path == guestBridgePath {
+		command.Flags().BoolVar(&currentClipboard, "current", false, "Read the current source device clipboard")
+		_ = command.Flags().MarkHidden("current")
+	}
 	if kind == bridgeFileRead {
 		command.Flags().IntVar(&request.Head, "head", 0, "Read the first N lines")
 		command.Flags().IntVar(&request.Tail, "tail", 0, "Read the last N lines")
@@ -404,7 +414,7 @@ func (c *client) readRemoteBridge(cmd *cobra.Command, path string, request bridg
 			return nil
 		}
 		maximum := int64(bridgeMaximumBytes)
-		if request.Type == bridgeClipboardPNG {
+		if request.Type == bridgeClipboardPNG || request.Type == bridgeCurrentPNG {
 			maximum = bridgeMaximumPNG
 			if resp.Header.Get("Content-Type") != "image/png" {
 				return errors.New("local bridge did not return a PNG image")
@@ -437,7 +447,10 @@ func (c *client) pollLocalBridge(ctx context.Context, runtime *daemonRuntime, pr
 	const path = bridgePath + "/connect"
 	capabilities := struct {
 		Capabilities []string `json:"capabilities"`
-	}{[]string{"files", "clipboard_png"}}
+	}{[]string{"files", bridgeClipboardPNG}}
+	if canReadCurrentClipboard() {
+		capabilities.Capabilities = append(capabilities.Capabilities, bridgeCurrentPNG)
+	}
 	defer func() {
 		capabilities.Capabilities = []string{}
 		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 1500*time.Millisecond)
@@ -647,8 +660,14 @@ func (c *client) captureBridgeResult(ctx context.Context, delivery bridgeDeliver
 			return "", "BRIDGE_LOCAL_FAILURE"
 		}
 		return "application/octet-stream", ""
-	case bridgeClipboardPNG:
-		data, err := c.readBridgeClipboard(settings.BridgeOrigin, delivery.DeviceID)
+	case bridgeClipboardPNG, bridgeCurrentPNG:
+		var data []byte
+		var err error
+		if delivery.Type == bridgeCurrentPNG {
+			data, err = readCurrentClipboard(ctx)
+		} else {
+			data, err = c.readBridgeClipboard(settings.BridgeOrigin, delivery.DeviceID)
+		}
 		if err != nil {
 			return "", "BRIDGE_CLIPBOARD_UNAVAILABLE"
 		}

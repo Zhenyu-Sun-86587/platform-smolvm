@@ -16,8 +16,10 @@ fi
 
 skills=/usr/local/share/sandbox-platform/skills
 support=/usr/local/share/sandbox-platform/agent-tools/claude
+clipboard=/usr/local/share/sandbox-platform/agent-tools/clipboard
 for target in /usr/local/bin/sandboxctl /usr/local/share/sandbox-platform/guest-relay.json \
     "$skills/sandboxctl-guest/SKILL.md" "$skills/sandboxctl-automation/SKILL.md" "$skills/sandboxctl-desktop/SKILL.md" \
+    /etc/profile.d/sandbox-device-clipboard.sh "$clipboard/xclip" \
     /usr/local/sbin/sandboxctl-install-agent "$support/bridge.mjs" "$support/package.json" "$support/package-lock.json"; do
     target=$root$target
     resolved=$(realpath -m -- "$target")
@@ -36,6 +38,8 @@ for name in sandboxctl-guest sandboxctl-automation sandboxctl-desktop; do
     install -D -T -m 0644 -- "$source_dir/$name/SKILL.md" "$root$skills/$name/SKILL.md"
 done
 install -D -T -m 0755 -- "$source_dir/install-agent.sh" "$root/usr/local/sbin/sandboxctl-install-agent"
+install -D -T -m 0755 -- "$source_dir/clipboard/xclip" "$root$clipboard/xclip"
+install -D -T -m 0644 -- "$source_dir/clipboard/profile.sh" "$root/etc/profile.d/sandbox-device-clipboard.sh"
 for file in bridge.mjs package.json package-lock.json; do
     install -D -T -m 0644 -- "$source_dir/../agent-session-claude/$file" "$root$support/$file"
 done

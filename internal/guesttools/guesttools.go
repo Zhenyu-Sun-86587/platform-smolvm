@@ -36,6 +36,8 @@ const prepareRelease = `
 skill=/usr/local/share/sandbox-platform/skills/sandboxctl-guest
 if [ -x /usr/local/bin/sandboxctl ] && [ -r "$skill/SKILL.md" ] &&
    [ -r "$skill/../sandboxctl-automation/SKILL.md" ] && [ -r "$skill/../sandboxctl-desktop/SKILL.md" ] &&
+   [ -x /usr/local/share/sandbox-platform/agent-tools/clipboard/xclip ] &&
+   [ -r /etc/profile.d/sandbox-device-clipboard.sh ] &&
    { [ "$2" = false ] || [ -x /usr/local/bin/sandbox-agent-session ]; } &&
    [ "$(head -c 65 "$skill/release-sha256" 2>/dev/null || :)" = "$1" ]; then
     printf 'current\n'
@@ -110,6 +112,8 @@ func load(cli, adapter []byte) (*Release, error) {
 		{"automation-SKILL.md", 0644, []byte(guestidentity.AutomationSkill)},
 		{"desktop-SKILL.md", 0644, []byte(guestidentity.DesktopSkill)},
 		{"sandboxctl-install-agent", 0755, guestidentity.InstallAgent},
+		{"clipboard-xclip", 0755, guestidentity.ClipboardXClip},
+		{"clipboard-profile.sh", 0644, guestidentity.ClipboardProfile},
 	}
 	if adapter != nil {
 		files = append(files, payloadFile{"sandbox-agent-session", 0755, adapter})

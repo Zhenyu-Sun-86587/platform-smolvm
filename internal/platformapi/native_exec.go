@@ -40,7 +40,7 @@ func (s *Server) dispatchGuestExec(ctx context.Context, p auth.Principal, x exec
 		_, err := s.currentBridgeExecution(check, guestContext(b))
 		return err
 	}
-	source, endSource, err := s.issueLiveBridgeSource(p, b, &request.Env, check)
+	source, endSource, err := s.issueLiveBridgeSource(bridgeExecStream, p, b, &request.Env, check)
 	if err != nil {
 		_ = conn.Close()
 		return err
