@@ -130,12 +130,21 @@ use IO::Socket::INET;
 my $listener = IO::Socket::INET->new(LocalPort=>$ARGV[0], Listen=>8, ReuseAddr=>1) or die $!;
 while (my $client = $listener->accept()) {
     my $line = <$client>;
-    while (my $header = <$client>) { last if $header eq "\r\n"; }
-    if (($line // '') =~ /^GET \/receipt\/([a-z0-9-]+) HTTP\/1\.[01]\r?\n$/) {
-        my $body = "$1\n";
-        my $size = length($body);
-        print $client "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: $size\r\nConnection: close\r\n\r\n$body";
+    if (!defined($line)) {
+        close $client;
+        next;
     }
+    while (my $header = <$client>) { last if $header eq "\r\n"; }
+    my ($method, $path) = $line =~ /^(GET|HEAD) (\S+) HTTP\/1\.[01]\r?\n$/;
+    my ($status, $body) = ("404 Not Found", "not found\n");
+    if (defined($path) && $path eq "/") {
+        ($status, $body) = ("200 OK", "ready\n");
+    } elsif (defined($path) && $path =~ /^\/receipt\/([a-z0-9-]+)$/) {
+        ($status, $body) = ("200 OK", "$1\n");
+    }
+    my $size = length($body);
+    print $client "HTTP/1.1 $status\r\nContent-Type: text/plain\r\nContent-Length: $size\r\nConnection: close\r\n\r\n";
+    print $client $body if !defined($method) || $method ne "HEAD";
     close $client;
 }
 """
