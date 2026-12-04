@@ -39,6 +39,8 @@ class ExternalDNS(socketserver.BaseRequestHandler):
         if cursor + 5 > len(query):
             return
         name = b".".join(labels).decode("ascii", errors="replace")
+        with self.server.queries.open("a") as log:
+            log.write(name + "\n")
         address = RECORDS.get(name)
         answer = b""
         if address and query[cursor + 1:cursor + 5] == b"\0\1\0\1":
@@ -66,6 +68,8 @@ def origin(root):
     wait_for((root / "external-network-configured").exists)
     with socketserver.UDPServer((UPSTREAM, 53), ExternalDNS) as dns, \
             socketserver.ThreadingTCPServer(("0.0.0.0", SERVICE_PORT), ExternalTCP) as tcp:
+        dns.queries = root / "external-dns-queries"
+        dns.queries.touch()
         Thread(target=dns.serve_forever, daemon=True).start()
         (root / "external-services").touch()
         tcp.serve_forever()

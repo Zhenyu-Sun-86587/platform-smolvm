@@ -20,6 +20,22 @@ from managed_system_vsock import Platform, UnixHTTPConnection, digest, request, 
 SYSTEM_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 
 
+def configure_stock_resolver(root, resolver, stack):
+    # The pinned VMM's Landlock profile grants /etc. A bind mount on a
+    # systemd-resolved symlink still leaves its target under /run.
+    merged, upper, work = (root / name for name in ("resolver-etc", "resolver-upper", "resolver-work"))
+    for directory in (merged, upper, work):
+        directory.mkdir()
+    subprocess.run(["mount", "-t", "overlay", "overlay", "-o", f"lowerdir=/etc,upperdir={upper},workdir={work}",
+                    merged], check=True)
+    stack.callback(subprocess.run, ["umount", merged], check=True)
+    configured = merged / "resolv.conf"
+    configured.unlink(missing_ok=True)
+    configured.write_bytes(resolver.read_bytes())
+    subprocess.run(["mount", "--bind", merged, "/etc"], check=True)
+    stack.callback(subprocess.run, ["umount", "/etc"], check=True)
+
+
 def exercise(args, root, stack):
     root.chmod(0o755)
     for directory in ("stock", "home", "images", "ipc", "platform", "runtime", "var-lib"):
@@ -63,8 +79,7 @@ def exercise(args, root, stack):
         from public_egress_kvm import prepare_external_network
 
         resolver = prepare_external_network(platform, stack)
-        subprocess.run(["mount", "--bind", resolver, "/etc/resolv.conf"], check=True)
-        stack.callback(subprocess.run, ["umount", "/etc/resolv.conf"], check=True)
+        configure_stock_resolver(root, resolver, stack)
     unit = f"smolvmoci{os.getpid()}_{secrets.token_hex(4)}.slice"
     subprocess.run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
                     "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
@@ -115,16 +130,23 @@ def exercise(args, root, stack):
     result = wait_for(lambda: fixture.exec(machine, "/probe", "observe").stdout, timeout=30, retry=(CommandFailure,))
     assert result.split()[0].decode() == marker, result
     if args.egress_contract:
-        check_stock_egress(fixture, machine)
+        check_stock_egress(fixture, machine, root, serve)
     return health["version"], image_digest
 
 
-def check_stock_egress(fixture, machine):
+def check_stock_egress(fixture, machine, root, serve):
     from public_egress_kvm import EXACT, OTHER, RECORDS, SERVICE_PORT
 
     def connect(target, allowed=True):
-        output = fixture.exec(machine, "/probe", "connect", target, str(SERVICE_PORT)).stdout
-        assert output.strip() == (b"connected" if allowed else b"blocked"), (target, output)
+        result = fixture.exec(machine, "/probe", "connect", target, str(SERVICE_PORT))
+        if result.stdout.strip() != (b"connected" if allowed else b"blocked"):
+            resolver = fixture.exec(machine, "/probe", "resolver").stdout.decode().strip()
+            view = fixture.api.get(f"machines/{machine}")
+            runtime = request(UnixHTTPConnection(serve), "GET", f"/api/v1/machines/{view['runtime_name']}")[0]
+            runtime_pid = runtime["runtime"]["pid"]
+            vmm_resolver = Path(f"/proc/{runtime_pid}/root/etc/resolv.conf").read_text().strip()
+            upstream = (root / "external-dns-queries").read_text().splitlines()
+            raise AssertionError((target, result.stdout, result.stderr, resolver, vmm_resolver, upstream))
 
     def state():
         return json.loads(fixture.cli("--json", "machine", "egress", "show", machine).stdout)
