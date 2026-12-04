@@ -17,7 +17,7 @@ import tempfile
 from authorized_services_kvm import tls_setup
 from boxd_plan_cli_live import Fixture as LiveCLI
 from boxd_plan_cli_live import local_bridge, machine_checkpoints, machine_reboot, stopped_machine_resize
-from fork_states_cli_kvm import FORK_NETWORK, exercise_fork_states
+from fork_states_cli_kvm import FORK_NETWORK, FORK_POWERS, exercise_fork_states
 from guest_automatic_identity_kvm import guest_request
 from guest_self_delete_kvm import create_machine, device_login
 from managed_system_vsock import Platform, request, wait_for
@@ -407,6 +407,8 @@ def main():
     parser.add_argument("--probe", type=lambda path: Path(path).resolve(strict=True), help="Guest relay probe for the full scenario")
     parser.add_argument("--scenario", choices=("full", "cli-live", "claude-clipboard", "cli-reboot", "cli-checkpoint", "cli-stopped-resize", "cli-create-volumes", "cli-fork-states"), default="full",
                         help="Select an isolated Guest, device, or lifecycle check")
+    parser.add_argument("--fork-power", choices=FORK_POWERS,
+                        help="Limit cli-fork-states to one source state. Defaults to all source states.")
     parser.add_argument("--node", type=lambda path: Path(path).resolve(strict=True), help="Offline Node binary for cli-reboot")
     parser.add_argument("--python-deps", type=lambda path: Path(path).resolve(strict=True), help="Offline Python dependency directory for cli-reboot")
     for tool in ("claude-native", "clipboard-xclip", "xvfb"):
@@ -421,6 +423,8 @@ def main():
         parser.error("--claude-native, --clipboard-xclip and --xvfb are required for claude-clipboard")
     if args.scenario == "cli-reboot" and (args.node is None or args.python_deps is None):
         parser.error("cli-reboot requires --node and --python-deps")
+    if args.fork_power and args.scenario != "cli-fork-states":
+        parser.error("--fork-power requires --scenario cli-fork-states")
     use_ext4 = args.scenario in EXT4_SCENARIOS
     if args.work_dir is None:
         args.work_dir = Path("/var/tmp" if use_ext4 else "/dev/shm")

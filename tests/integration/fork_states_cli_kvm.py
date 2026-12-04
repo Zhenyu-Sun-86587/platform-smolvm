@@ -8,10 +8,13 @@ from managed_system_vsock import wait_for
 
 
 FORK_NETWORK = {"network_id": "fork-network", "route_domain_id": "fork-domain", "cidr": "10.44.80.0/24"}
+FORK_POWERS = ("running", "standby", "hibernated", "stopped")
 
 
 def exercise_fork_states(fixture, platform):
     for power, authorized in (("running", False), ("standby", False), ("hibernated", False), ("hibernated", True), ("stopped", False)):
+        if platform.args.fork_power and power != platform.args.fork_power:
+            continue
         try:
             fork_from(fixture, platform, power, authorized)
         finally:
