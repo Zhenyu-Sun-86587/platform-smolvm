@@ -18,6 +18,7 @@ type forkRuntime struct {
 	nativePowerRuntime
 	memoryFork   rt.MemoryForkObservation
 	references   map[string]rt.ExecutionRef
+	forkRequest  rt.ForkSubmission
 	forkReceipt  rt.OperationReceipt
 	retries      int
 	cancels      int
@@ -53,6 +54,7 @@ func (n *forkRuntime) NativeInventory(_ context.Context, ref rt.ExecutionRef) (r
 
 func (n *forkRuntime) SubmitFork(_ context.Context, input rt.ForkSubmission) (rt.OperationReceipt, error) {
 	n.submissions++
+	n.forkRequest = input
 	selected, err := n.memoryFork.Select(input.Parameters.MemoryForkBackend)
 	if err != nil {
 		return rt.OperationReceipt{}, err
@@ -286,6 +288,99 @@ func TestNativeForkBatchEvidencePreservesPublicationFences(t *testing.T) {
 			if err != nil || current.State != registry.RecoveryRequired ||
 				current.Children[0].State != "pending" || current.Children[1].State != "pending" {
 				t.Fatal(current, err)
+			}
+		})
+	}
+}
+
+func TestNativeForkBatchPublishesEachChildWithItsInheritedNetworkPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		isolated bool
+		networks []string
+	}{
+		{name: "ordinary default network"},
+		{name: "isolated without members", isolated: true, networks: []string{}},
+		{name: "isolated on explicit network", isolated: true, networks: []string{"team"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			engine, worker, request := nativeForkFixture(t, ctx)
+			if tc.isolated {
+				seed := JSON(map[string]any{"spec": map[string]any{"version": 1, "isolated": true, "networks": tc.networks}})
+				tx, err := engine.DB.DB().BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				if err := registry.SeedMachineSpec(ctx, tx, "source", "", "source", "create", seed, nil,
+					time.Now(), request.PrincipalID, ""); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				request.Request = json.RawMessage(`{"isolated":false,"children":[{"name":"first"},{"name":"second"}]}`)
+			}
+			op, _, err := engine.DB.Accept(ctx, request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := engine.drive(ctx, op); err != nil {
+				t.Fatal(err)
+			}
+			parameters := worker.forkRequest.Parameters
+			if !tc.isolated {
+				if len(parameters.ChildNetworkPolicies) != 0 || len(parameters.Children) != 2 {
+					t.Fatalf("ordinary Fork changed its default launch parameters: %+v", parameters)
+				}
+				return
+			}
+			if len(parameters.ChildNetworkPolicies) != len(op.Children) || len(op.Children) != 2 {
+				t.Fatalf("Fork dispatched the wrong policy vector: %+v", parameters)
+			}
+			bindings, err := engine.DB.ForkBindings(ctx, op.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, child := range op.Children {
+				index := child.Ordinal
+				if index < 0 || index >= len(parameters.ChildNetworkPolicies) {
+					t.Fatalf("unexpected child ordinal %d", index)
+				}
+				policy := parameters.ChildNetworkPolicies[index]
+				if parameters.Children[index] != bindings[child.BindingID].RuntimeName || policy == nil ||
+					policy.PolicyRevision != 2 || !policy.Isolated || !slices.Equal(policy.Networks, tc.networks) {
+					t.Fatalf("child %d received network policy %+v", index, policy)
+				}
+			}
+			worker.forkReceipt.Phase, worker.forkReceipt.Fork.Stage = "COMPLETED", "complete"
+			worker.forkReceipt.Fork.Children[1].Phase = "COMPLETED"
+			worker.forkReceipt.Revision++
+			op, err = engine.DB.GetOperation(ctx, op.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := engine.drive(ctx, op); err != nil {
+				t.Fatal(err)
+			}
+			op, err = engine.DB.GetOperation(ctx, op.ID)
+			if err != nil || !op.SourceLockReleased {
+				t.Fatalf("Fork did not release its source: %s, %v", op.State, err)
+			}
+			if err := engine.drive(ctx, op); err != nil {
+				t.Fatal(err)
+			}
+			op, err = engine.DB.GetOperation(ctx, op.ID)
+			if err != nil || op.State != registry.Succeeded {
+				t.Fatalf("Fork did not publish both children: state %s, stage %s, %v", op.State, op.Stage, err)
+			}
+			for _, child := range op.Children {
+				policy, err := engine.DB.MachineNetworkPolicy(ctx, child.MachineID)
+				if err != nil || child.State != "ready" || policy.Status != "applied" ||
+					!policy.Isolated || !slices.Equal(policy.Networks, tc.networks) {
+					t.Fatalf("child %d published with network policy %+v, %v", child.Ordinal, policy, err)
+				}
 			}
 		})
 	}
