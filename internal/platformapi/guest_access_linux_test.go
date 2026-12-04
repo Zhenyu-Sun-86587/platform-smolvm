@@ -209,7 +209,7 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	ready, err = db.Transition(ctx, ready.ID, registry.TransitionRequest{
-		State: registry.Succeeded, PromoteBinding: true, Effect: registry.EffectApplied,
+		State: registry.Succeeded, Stage: "completed", PromoteBinding: true, Effect: registry.EffectApplied,
 		Observation: &proof.WarmAdmission.Observation, Result: proof.WarmAdmission.Result,
 	})
 	if err != nil {
