@@ -54,7 +54,7 @@ def read_service(token, verify, url, host, marker):
     override = os.environ.get("SDK_TEST_INGRESS_ORIGIN")
     if override:
         endpoint = urlsplit(override)
-        assert endpoint.scheme == "http" and endpoint.hostname in ("127.0.0.1", "::1"), override
+        assert endpoint.scheme in ("http", "https") and endpoint.hostname in ("127.0.0.1", "::1"), override
     headers = {"Authorization": f"Bearer {token}", **({"Host": host} if override else {})}
     with httpx.Client(verify=verify, timeout=5, headers=headers) as http:
         while True:
@@ -110,23 +110,40 @@ def reconnect(client, origin, verify, machine):
         assert stdout == PAYLOAD
 
 
-def delete(client, machine):
+def stop(client, machine):
     current = client.machines.get(machine)
-    if current.get("power_state") != "stopped" and current["desired_power"] != "stopped":
-        complete(client, client.machines.action(machine, "stop"))
-    complete(client, client.machines.delete(machine))
+    if current["power_state"] == "stopped":
+        return current
+    capability = current.get("capabilities", {}).get("lifecycle.stop", {})
+    if capability.get("status") == "unsupported" and capability.get("reason_code") != "STOP_BARRIER_UNAVAILABLE":
+        raise RuntimeError(f"System stop is unsupported: {capability}")
+    ready = client.machines.wait_capability(machine, "lifecycle.stop", timeout=120)
+    generation = current["binding_generation"]
+    assert ready["binding_generation"] == generation
+    assert ready["binding"]["execution_epoch"] == current["binding"]["execution_epoch"]
+    complete(client, client.machines.action(machine, "stop", revision=ready["revision"], generation=generation))
+    stopped = client.machines.get(machine)
+    assert stopped["power_state"] == "stopped" and stopped["binding_generation"] == generation, stopped
+    return stopped
+
+
+def delete(client, machine):
+    stopped = stop(client, machine)
+    complete(client, client.machines.delete(machine, revision=stopped["revision"], generation=stopped["binding_generation"]))
     tombstone = client.machines.get(machine)
     assert tombstone["desired_power"] == "deleted" and tombstone["deleted_at"], tombstone
     assert all(row["machine_id"] != machine for row in client.machines.list())
 
 
 def fresh_machine(client, origin, domain, verify, template, suffix):
-    accepted = client.machines.create({"name": f"sdk-py-{suffix}", "template_id": template, "start": True})
+    accepted = client.machines.create({
+        **client.machines.system_placement(), "name": f"sdk-py-{suffix}", "template_id": template, "start": True,
+    })
     machine = accepted["machine_id"]
     try:
         complete(client, accepted)
         boot = first_command(client, machine)
-        complete(client, client.machines.action(machine, "stop"))
+        stop(client, machine)
         complete(client, client.machines.action(machine, "start"))
         restarted = first_command(client, machine)
         assert restarted > boot, (boot, restarted)

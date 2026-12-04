@@ -1,5 +1,8 @@
 import assert from "node:assert/strict"
 import { createHash, randomUUID } from "node:crypto"
+import { once } from "node:events"
+import { get as httpGet } from "node:http"
+import { get as httpsGet } from "node:https"
 import { setTimeout as sleep } from "node:timers/promises"
 import { BrowserClient, PlatformError } from "../../sdk/typescript/dist/index.js"
 
@@ -14,7 +17,7 @@ const client = new BrowserClient(origin, token)
 const suffix = randomUUID().slice(0, 8)
 if (ingressOrigin) {
   const endpoint = new URL(ingressOrigin)
-  assert.ok(endpoint.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(endpoint.hostname), ingressOrigin)
+  assert.ok(["http:", "https:"].includes(endpoint.protocol) && ["127.0.0.1", "[::1]"].includes(endpoint.hostname), ingressOrigin)
 }
 const path = "/tmp/sdk-workflow-bytes"
 const payload = Buffer.from([0, 115, 100, 107, 255, 10])
@@ -47,14 +50,17 @@ async function readService(address, host, secret, marker) {
   assert.equal(url.href, `https://${host}/`)
   const headers = { Authorization: `Bearer ${secret}`, ...(ingressOrigin && { Host: host }) }
   const deadline = Date.now() + 30_000
+  const endpoint = ingressOrigin ? new URL(ingressOrigin) : url
+  const get = endpoint.protocol === "https:" ? httpsGet : httpGet
   for (;;) {
-    const response = await fetch(ingressOrigin ?? url, { headers, signal: AbortSignal.timeout(5000), redirect: "error" })
-    if (![502, 503, 504].includes(response.status) || Date.now() >= deadline) {
-      assert.equal(response.status, 200, address)
-      assert.equal(await response.text(), marker)
+    const request = get(endpoint, { headers, signal: AbortSignal.timeout(5000) })
+    const [response] = await once(request, "response")
+    const body = (await Array.fromAsync(response.setEncoding("utf8"))).join("")
+    if (![502, 503, 504].includes(response.statusCode) || Date.now() >= deadline) {
+      assert.equal(response.statusCode, 200, address)
+      assert.equal(body, marker)
       return
     }
-    await response.body?.cancel()
     await sleep(250)
   }
 }
@@ -91,26 +97,59 @@ async function deploy(machine, marker) {
   return address
 }
 
-async function deleteMachine(machine) {
+async function stop(machine) {
   const current = await client.machines.get(machine)
-  if (current.power_state !== "stopped" && current.desired_power !== "stopped") {
-    await complete(await client.machines.power(machine, "stop"))
+  if (current.power_state === "stopped") return current
+  const capability = current.capabilities?.["lifecycle.stop"]
+  if (capability?.status === "unsupported" && capability.reason_code !== "STOP_BARRIER_UNAVAILABLE") {
+    throw new Error(`System stop is unsupported: ${JSON.stringify(capability)}`)
   }
-  await complete(await client.machines.delete(machine))
+  const ready = await client.machines.waitCapability(machine, "lifecycle.stop", { timeoutMs: 120_000 })
+  assert.equal(ready.binding_generation, current.binding_generation)
+  assert.equal(ready.binding?.execution_epoch, current.binding?.execution_epoch)
+  await complete(await client.machines.power(machine, "stop", { revision: ready.revision, generation: ready.binding_generation }))
+  const stopped = await client.machines.get(machine)
+  assert.equal(stopped.power_state, "stopped")
+  assert.equal(stopped.binding_generation, ready.binding_generation)
+  return stopped
+}
+
+async function deleteMachine(machine) {
+  const stopped = await stop(machine)
+  await complete(await client.machines.delete(machine, { revision: stopped.revision, generation: stopped.binding_generation }))
   const tombstone = await client.machines.get(machine)
   assert.equal(tombstone.desired_power, "deleted")
   assert.ok(tombstone.deleted_at)
   for await (const row of client.machines.list()) assert.notEqual(row.machine_id, machine)
 }
 
-async function freshMachine() {
-  const accepted = await client.machines.create({ name: `sdk-ts-${suffix}`, template_id: template, start: true })
+async function checkMachine(accepted, check) {
   const machine = accepted.machine_id
-  let execId
+  let failure
   try {
     await complete(accepted)
+    return await check(machine)
+  } catch (error) {
+    failure = error
+    throw error
+  } finally {
+    try {
+      await deleteMachine(machine)
+    } catch (error) {
+      if (failure) throw new AggregateError([failure, error], `Workflow and cleanup failed for ${machine}`)
+      throw error
+    }
+  }
+}
+
+async function freshMachine() {
+  const accepted = await client.machines.create({
+    ...await client.machines.systemPlacement(), name: `sdk-ts-${suffix}`, template_id: template, start: true,
+  })
+  const machine = accepted.machine_id
+  const execId = await checkMachine(accepted, async () => {
     const boot = await firstCommand(machine)
-    await complete(await client.machines.power(machine, "stop"))
+    await stop(machine)
     await complete(await client.machines.power(machine, "start"))
     const restarted = await firstCommand(machine)
     assert.ok(restarted > boot)
@@ -124,15 +163,13 @@ async function freshMachine() {
     const file = await client.fs.read(machine, path)
     assert.deepEqual(Buffer.from(await file.arrayBuffer()), payload)
     const output = await command(machine, ["/bin/cat", path])
-    execId = output.execId
     assert.deepEqual(output.stdout, payload)
     console.log("58 TypeScript: upload, read, stdout and exit code 0 verified")
 
     const address = await deploy(machine, `sdk-ts-${suffix}`)
     console.log(`59 TypeScript: service returned deployed bytes at ${address}`)
-  } finally {
-    await deleteMachine(machine)
-  }
+    return output.execId
+  })
   const receipt = await client.execs.wait(execId, { timeoutMs: 10_000 })
   assert.ok(receipt.done)
   assert.equal(receipt.exit_code, 0)
@@ -143,15 +180,10 @@ async function freshMachine() {
 
 async function previewMachine() {
   const accepted = await client.snapshots.restore(snapshot, `sdk-ts-preview-${suffix}`)
-  const machine = accepted.machine_id
-  let address
-  try {
-    await complete(accepted)
+  const address = await checkMachine(accepted, async machine => {
     await firstCommand(machine)
-    address = await deploy(machine, `sdk-ts-preview-${suffix}`)
-  } finally {
-    await deleteMachine(machine)
-  }
+    return deploy(machine, `sdk-ts-preview-${suffix}`)
+  })
   console.log(`79 TypeScript: fixed snapshot ${snapshot}, first Exec, served bytes at ${address}, then deleted`)
 }
 
