@@ -160,7 +160,7 @@ test("Boxd SDK subscription authorization uses the provider's actual flow", asyn
   const client = new BrowserClient("https://platform.invalid", "auth", { fetch: async (url, init) => {
     if (url.pathname === "/v1/control") return Response.json({ control_epoch: "test" })
     const [, , , provider, action] = url.pathname.split("/")
-    if (!provider) return Response.json({ items: [{ provider: "claude", connected: true }] })
+    if (!provider) return Response.json({ items: [{ provider: "claude-code", connected: true }] })
     const input = JSON.parse(init.body)
     if (action === "start") {
       assert.equal(input.method, provider === "codex" ? "device_code" : "oauth_pkce")
@@ -181,7 +181,9 @@ test("Boxd SDK subscription authorization uses the provider's actual flow", asyn
   t.after(() => client.close())
   const agents = client.agents
   for (const provider of ["codex", "claude", "antigravity"]) {
-    assert.equal((await agents.startLogin(provider)).flow_id, "flow")
+    const flow = await agents.startLogin(provider)
+    assert.equal(flow.flow_id, "flow")
+    assert.equal(flow.provider, provider === "claude" ? "claude-code" : provider)
   }
   assert.equal((await agents.waitForLogin("codex", "flow")).connected, true)
   assert.equal(polls, 2)

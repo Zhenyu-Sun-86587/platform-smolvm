@@ -135,7 +135,7 @@ export interface HarnessDescriptor {
   fork_boundary_capability?: boolean
 }
 
-export type AgentLoginProvider = "codex" | "claude" | "antigravity"
+export type AgentLoginProvider = "codex" | "claude" | "claude-code" | "antigravity"
 export type AgentLoginMethod = "device_code" | "oauth_pkce"
 
 export interface AgentLoginFlow {
@@ -157,6 +157,10 @@ export interface AgentLoginStatus {
   auto_sync: boolean
   supported_methods: string[]
 }
+
+const loginProvider = (provider: AgentLoginProvider) => provider === "claude" ? "claude-code" : provider
+
+const loginPath = (provider: AgentLoginProvider) => "agent-accounts/" + encodeURIComponent(loginProvider(provider))
 
 interface PendingAgentLogin {
   status: "pending"
@@ -222,18 +226,18 @@ export class AgentSessionsResource {
 
   startLogin(provider: AgentLoginProvider, options: Omit<WriteOptions, "method"> & { method?: AgentLoginMethod } = {}) {
     const { method = provider === "codex" ? "device_code" : "oauth_pkce", ...write } = options
-    return this.client.mutate<AgentLoginFlow>("agent-accounts/" + encodeURIComponent(provider) + "/start", { method }, write)
+    return this.client.mutate<AgentLoginFlow>(loginPath(provider) + "/start", { method }, write)
   }
 
   async getLogin(provider: AgentLoginProvider, signal?: AbortSignal): Promise<AgentLoginStatus> {
     const { items } = await this.client.get<{ items: AgentLoginStatus[] }>("agent-accounts", signal)
-    const status = items.find(item => item.provider === provider)
+    const status = items.find(item => item.provider === loginProvider(provider))
     if (!status) throw new RangeError("Unknown Agent subscription provider: " + provider)
     return status
   }
 
   completeLogin(provider: AgentLoginProvider, flowId: string, code: string, options?: Omit<WriteOptions, "method">) {
-    return this.client.mutate<AgentLoginStatus>("agent-accounts/" + encodeURIComponent(provider) + "/complete",
+    return this.client.mutate<AgentLoginStatus>(loginPath(provider) + "/complete",
       { flow_id: flowId, code }, options)
   }
 
@@ -247,7 +251,7 @@ export class AgentSessionsResource {
 
   logout(provider: AgentLoginProvider, options?: Omit<WriteOptions, "method">) {
     return this.client.mutate<{ provider: AgentLoginProvider; disconnected: boolean }>(
-      "agent-accounts/" + encodeURIComponent(provider), {}, { ...options, method: "DELETE" })
+      loginPath(provider), {}, { ...options, method: "DELETE" })
   }
 
   list(machineId: string, signal?: AbortSignal) {

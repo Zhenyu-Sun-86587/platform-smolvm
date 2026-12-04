@@ -1,6 +1,8 @@
 import { PlatformError, UnknownWriteError } from "./errors.js";
 import { checkedInteger, observeUntil, query } from "./streaming.js";
 import { pause } from "./transport.js";
+const loginProvider = (provider) => provider === "claude" ? "claude-code" : provider;
+const loginPath = (provider) => "agent-accounts/" + encodeURIComponent(loginProvider(provider));
 class AgentEventStreamError extends PlatformError {
 }
 const agentEventStream = "application/x-ndjson";
@@ -33,17 +35,17 @@ export class AgentSessionsResource {
     }
     startLogin(provider, options = {}) {
         const { method = provider === "codex" ? "device_code" : "oauth_pkce", ...write } = options;
-        return this.client.mutate("agent-accounts/" + encodeURIComponent(provider) + "/start", { method }, write);
+        return this.client.mutate(loginPath(provider) + "/start", { method }, write);
     }
     async getLogin(provider, signal) {
         const { items } = await this.client.get("agent-accounts", signal);
-        const status = items.find(item => item.provider === provider);
+        const status = items.find(item => item.provider === loginProvider(provider));
         if (!status)
             throw new RangeError("Unknown Agent subscription provider: " + provider);
         return status;
     }
     completeLogin(provider, flowId, code, options) {
-        return this.client.mutate("agent-accounts/" + encodeURIComponent(provider) + "/complete", { flow_id: flowId, code }, options);
+        return this.client.mutate(loginPath(provider) + "/complete", { flow_id: flowId, code }, options);
     }
     waitForLogin(provider, flowId, options = {}) {
         if (provider !== "codex")
@@ -55,7 +57,7 @@ export class AgentSessionsResource {
         }, state => !("status" in state), { timeoutMs: options.timeoutMs ?? 900000, signal: options.signal }, true);
     }
     logout(provider, options) {
-        return this.client.mutate("agent-accounts/" + encodeURIComponent(provider), {}, { ...options, method: "DELETE" });
+        return this.client.mutate(loginPath(provider), {}, { ...options, method: "DELETE" });
     }
     list(machineId, signal) {
         return this.client.pages(machinePath(machineId), 100, signal);

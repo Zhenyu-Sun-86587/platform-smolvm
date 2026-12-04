@@ -127,7 +127,7 @@ export interface HarnessDescriptor {
     auth_modes?: string[];
     fork_boundary_capability?: boolean;
 }
-export type AgentLoginProvider = "codex" | "claude" | "antigravity";
+export type AgentLoginProvider = "codex" | "claude" | "claude-code" | "antigravity";
 export type AgentLoginMethod = "device_code" | "oauth_pkce";
 export interface AgentLoginFlow {
     provider: AgentLoginProvider;

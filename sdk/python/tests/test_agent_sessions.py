@@ -219,7 +219,7 @@ class BoxdAgentLoginTest(unittest.IsolatedAsyncioTestCase):
                 if parts[-1] == "control":
                     return httpx.Response(200, json={"control_epoch": "fixture"})
                 if parts[-1] == "agent-accounts":
-                    return httpx.Response(200, json={"items": [{"provider": "claude", "connected": True}]})
+                    return httpx.Response(200, json={"items": [{"provider": "claude-code", "connected": True}]})
                 body = json.loads(request.content)
                 if parts[-1] == "start":
                     self.assertEqual(body["method"], "device_code" if parts[-2] == "codex" else "oauth_pkce")

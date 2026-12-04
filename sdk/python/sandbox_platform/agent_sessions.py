@@ -194,16 +194,20 @@ def _observe_events(page, after_seq, on_gap):
             yield event
 
 
-AgentLoginProvider = Literal["codex", "claude", "antigravity"]
+AgentLoginProvider = Literal["codex", "claude", "claude-code", "antigravity"]
+
+
+def _login_provider(provider):
+    return "claude-code" if provider == "claude" else provider
 
 
 def _login_path(provider, action=""):
-    return "agent-accounts/" + quote(provider, safe="") + action
+    return "agent-accounts/" + quote(_login_provider(provider), safe="") + action
 
 
 def _login_status(accounts, provider):
     for account in accounts["items"]:
-        if account["provider"] == provider:
+        if account["provider"] == _login_provider(provider):
             return account
     raise ValueError("Unknown Agent subscription provider: " + provider)
 

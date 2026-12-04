@@ -14,6 +14,13 @@ import (
 
 const agentAccountsPath = "agent-accounts"
 
+func agentLoginProvider(name string) string {
+	if name == "claude" {
+		return "claude-code"
+	}
+	return name
+}
+
 func (c *client) agentLogin() *cobra.Command {
 	group := &cobra.Command{Use: "login", Short: "Connect or revoke an Agent subscription"}
 	var method string
@@ -25,7 +32,7 @@ func (c *client) agentLogin() *cobra.Command {
 				selected = "device_code"
 			}
 		}
-		return c.printAgentLoginReceipt(cmd, providerAccountPath(agentAccountsPath, args[0], "start"), map[string]string{"method": selected})
+		return c.printAgentLoginReceipt(cmd, providerAccountPath(agentAccountsPath, agentLoginProvider(args[0]), "start"), map[string]string{"method": selected})
 	})
 	start.Flags().StringVar(&method, "method", "", "Authorization method (default: device_code for Codex, oauth_pkce otherwise)")
 	status := sub("status PROVIDER", "Show this subscription and its supported authorization methods", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
@@ -35,7 +42,7 @@ func (c *client) agentLogin() *cobra.Command {
 		}
 		for _, item := range accounts.Items {
 			var account struct{ Provider string }
-			if json.Unmarshal(item, &account) == nil && account.Provider == args[0] {
+			if json.Unmarshal(item, &account) == nil && account.Provider == agentLoginProvider(args[0]) {
 				return c.print(cmd, item)
 			}
 		}
@@ -47,7 +54,7 @@ func (c *client) agentLogin() *cobra.Command {
 		if !reader.Scan() || strings.TrimSpace(reader.Text()) == "" {
 			return errors.New("provide one authorization code or callback URL on stdin")
 		}
-		return c.printAgentLoginReceipt(cmd, providerAccountPath(agentAccountsPath, args[0], "complete"), map[string]string{
+		return c.printAgentLoginReceipt(cmd, providerAccountPath(agentAccountsPath, agentLoginProvider(args[0]), "complete"), map[string]string{
 			"flow_id": args[1], "code": strings.TrimSpace(reader.Text()),
 		})
 	})
@@ -58,7 +65,7 @@ func (c *client) agentLogin() *cobra.Command {
 		return c.waitAgentLogin(cmd, args[1])
 	})
 	revoke := sub("revoke PROVIDER", "Revoke the stored Agent subscription", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
-		return c.mutation(cmd, http.MethodDelete, providerAccountPath(agentAccountsPath, args[0]), struct{}{}, 0)
+		return c.mutation(cmd, http.MethodDelete, providerAccountPath(agentAccountsPath, agentLoginProvider(args[0])), struct{}{}, 0)
 	})
 	revoke.Aliases = []string{"logout"}
 	group.AddCommand(start, status, complete, wait, revoke)

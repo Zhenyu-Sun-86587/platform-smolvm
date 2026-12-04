@@ -93,7 +93,7 @@ func TestBoxdAgentSubscriptionCommands(t *testing.T) {
 				t.Errorf("unexpected Codex method: %v", body)
 			}
 			fmt.Fprint(w, `{"flow_id":"flow","user_code":"FIXTURE","verification_uri":"https://example.invalid/device"}`)
-		case "POST /v1/agent-accounts/claude/start", "POST /v1/agent-accounts/antigravity/start":
+		case "POST /v1/agent-accounts/claude-code/start", "POST /v1/agent-accounts/antigravity/start":
 			if body["method"] != "oauth_pkce" {
 				t.Errorf("unexpected authorization method: %v", body)
 			}
@@ -109,15 +109,15 @@ func TestBoxdAgentSubscriptionCommands(t *testing.T) {
 			} else {
 				fmt.Fprint(w, `{"provider":"codex","connected":true}`)
 			}
-		case "POST /v1/agent-accounts/claude/complete", "POST /v1/agent-accounts/antigravity/complete":
+		case "POST /v1/agent-accounts/claude-code/complete", "POST /v1/agent-accounts/antigravity/complete":
 			if body["code"] != "fixture-code" || body["flow_id"] != "flow" {
 				t.Errorf("missing completion data: %v", body)
 			}
 			fmt.Fprint(w, `{"connected":true}`)
 		case "GET /v1/agent-accounts":
-			fmt.Fprint(w, `{"items":[{"provider":"claude","connected":true},{"provider":"codex","connected":false}]}`)
-		case "DELETE /v1/agent-accounts/claude":
-			fmt.Fprint(w, `{"provider":"claude","disconnected":true}`)
+			fmt.Fprint(w, `{"items":[{"provider":"claude-code","connected":true},{"provider":"codex","connected":false}]}`)
+		case "DELETE /v1/agent-accounts/claude-code":
+			fmt.Fprint(w, `{"provider":"claude-code","disconnected":true}`)
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL)
 			w.WriteHeader(400)
@@ -133,7 +133,7 @@ func TestBoxdAgentSubscriptionCommands(t *testing.T) {
 		{[]string{"wait", "codex", "flow"}, `"connected":true`},
 		{[]string{"complete", "claude", "flow"}, `"connected":true`},
 		{[]string{"complete", "antigravity", "flow"}, `"connected":true`},
-		{[]string{"status", "claude"}, `"provider":"claude"`},
+		{[]string{"status", "claude"}, `"provider":"claude-code"`},
 		{[]string{"revoke", "claude"}, `"disconnected":true`},
 	} {
 		out, stderr, code := runCLI(t, handler, append([]string{"--json", "agent", "login"}, test.args...), strings.NewReader("fixture-code\n"))
