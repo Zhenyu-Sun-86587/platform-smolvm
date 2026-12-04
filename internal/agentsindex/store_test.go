@@ -120,6 +120,21 @@ func TestInboxOrderingReceiptAndSummaryRetention(t *testing.T) {
 	if err := store.Complete(ctx, second, second.Message); err != nil {
 		t.Fatal(err)
 	}
+	third := newInbox("request-pending-at-clear")
+	apply(func(ctx context.Context, tx *sql.Tx) error {
+		_, err := Reserve(ctx, tx, third)
+		return err
+	})
+	if err := store.CancelPending(ctx, row.ID); err != nil {
+		t.Fatal(err)
+	}
+	if cancelled, err := store.Inbox(ctx, row.ID, third.RequestID); err != nil || cancelled.QueueState != "cancelled" ||
+		cancelled.State != "complete" || len(cancelled.Ciphertext) != 0 {
+		t.Fatalf("cancelled pending receipt: %#v, %v", cancelled, err)
+	}
+	if claimed, err := store.Claim(ctx, third); err != nil || claimed {
+		t.Fatalf("cancelled message claimed: %v, %v", claimed, err)
+	}
 	exec(`INSERT INTO tasks(id,machine_id,binding_generation,task_namespace,guest_task_id,start_token,spec_hash,spec_json,state,observed_at,result_json)
 		VALUES('task_inherited','m_child',2,'child','task_inherited','key','hash','{}','running',?,?)`,
 		now.UnixMilli(), `{"origin_task_id":"task_source","origin_machine_id":"m_source"}`)
@@ -158,7 +173,7 @@ func TestInboxOrderingReceiptAndSummaryRetention(t *testing.T) {
 		t.Fatalf("closed session has no summary pages left: %v, %v", machines, err)
 	}
 	exec("UPDATE machines SET deleted_at=? WHERE id=?", now.UnixMilli(), row.MachineID)
-	if summaries, err := store.Summaries(ctx, row.MachineID, ""); err != nil || len(summaries) != 1 || summaries[0].ID != summary.ID {
+	if summaries, err := store.Summaries(ctx, SummaryFilter{MachineID: row.MachineID}); err != nil || len(summaries) != 1 || summaries[0].ID != summary.ID {
 		t.Fatalf("retained run for deleted machine: %#v, %v", summaries, err)
 	}
 	if err := store.Prune(ctx); err != nil {

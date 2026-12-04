@@ -16,6 +16,7 @@ import (
 
 	"sandbox-platform/internal/agents"
 	"sandbox-platform/internal/agentsindex"
+	"sandbox-platform/internal/apitypes"
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/lifecycle"
@@ -476,18 +477,26 @@ func (s *Server) readAgentSummaries(ctx context.Context, row agentsindex.Record,
 }
 
 func (s *Server) agentRuns(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-	machine := r.URL.Query().Get("machine_id")
+	query := r.URL.Query()
+	machine := query.Get("machine_id")
 	if machine == "" {
 		machine = p.Scope.MachineID
 	}
 	if err := p.Authorize(auth.ActionRead, machine); err != nil {
 		return err
 	}
-	principal := ""
-	if agentDelegationFrom(r.Context()) != nil {
-		principal = p.ID
+	filter := agentsindex.SummaryFilter{MachineID: machine, SessionID: query.Get("session_id")}
+	if query.Has("since") {
+		since, err := time.Parse(time.RFC3339, query.Get("since"))
+		if err != nil || since.IsZero() {
+			return registry.ErrInvalid
+		}
+		filter.Since = since
 	}
-	out, err := s.agentIndex().Summaries(r.Context(), machine, principal)
+	if agentDelegationFrom(r.Context()) != nil {
+		filter.PrincipalID = p.ID
+	}
+	out, err := s.agentIndex().Summaries(r.Context(), filter)
 	if err != nil {
 		return err
 	}
@@ -542,32 +551,174 @@ func (s *Server) agentEvents(w http.ResponseWriter, r *http.Request, p auth.Prin
 			return registry.ErrInvalid
 		}
 	}
-	b, err := s.runningAgentBinding(r.Context(), row)
+	if r.Header.Get("Accept") == agentEventStreamType {
+		return s.streamAgentEvents(w, r, p, row, after, limit)
+	}
+	page, err := s.readAgentEventPage(r.Context(), row, after, limit, 0)
 	if err != nil {
 		return err
 	}
-	res, err := s.sessionRPC(r.Context(), row, b, agents.Request{Method: "events", AfterSeq: after, Limit: limit})
+	return write(w, http.StatusOK, page)
+}
+
+const agentEventStreamType = "application/x-ndjson"
+
+type agentEventPage struct {
+	Items    []agents.Event         `json:"items"`
+	Next     uint64                 `json:"next_after_seq"`
+	Gap      bool                   `json:"gap"`
+	Resume   uint64                 `json:"resume_after_seq"`
+	Complete bool                   `json:"complete"`
+	Error    *agentEventStreamError `json:"error,omitempty"`
+}
+
+func (s *Server) readAgentEventPage(ctx context.Context, row agentsindex.Record, after uint64, limit, waitMillis int) (agentEventPage, error) {
+	b, err := s.runningAgentBinding(ctx, row)
 	if err != nil {
-		return agentRPCFailure(err)
+		return agentEventPage{}, err
 	}
-	page := res.EventPage
-	if page == nil {
-		return agentFailure("SERVICE_NOT_READY", "The Guest did not provide an event page")
+	res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "events", AfterSeq: after, Limit: limit, WaitMillis: waitMillis})
+	if err != nil {
+		return agentEventPage{}, agentRPCFailure(err)
 	}
-	next := after
+	if res.EventPage == nil {
+		return agentEventPage{}, agentFailure("SERVICE_NOT_READY", "The Guest did not provide an event page")
+	}
+	guest := res.EventPage
+	page := agentEventPage{Items: guest.Events, Next: after, Resume: guest.ResumeAfter, Gap: guest.Gap}
 	if page.Gap {
-		next = page.ResumeAfter
+		if guest.RetainedFrom == 0 {
+			return agentEventPage{}, agentFailure("SERVICE_NOT_READY", "The Guest returned an invalid Agent event retention cursor")
+		}
+		page.Resume = guest.RetainedFrom - 1
+		page.Next = page.Resume
 	}
-	items := page.Events
-	if items == nil {
-		items = []agents.Event{}
+	if page.Items == nil {
+		page.Items = []agents.Event{}
 	}
-	for _, item := range items {
-		next = max(next, item.Seq)
+	for _, item := range page.Items {
+		page.Next = max(page.Next, item.Seq)
 	}
-	complete := res.Session != nil && (res.Session.State == "closed" || res.Session.State == "failed") && next >= page.LastSeq
-	return write(w, http.StatusOK, map[string]any{"items": items, "next_after_seq": next, "gap": page.Gap,
-		"resume_after_seq": page.ResumeAfter, "complete": complete})
+	if waitMillis > 0 && page.Next == after && res.Session != nil && res.Session.State == "unknown" {
+		return agentEventPage{}, agentFailure("SERVICE_NOT_READY", "The Guest Agent Session owner is unavailable")
+	}
+	page.Complete = res.Session != nil && (res.Session.State == "closed" || res.Session.State == "failed") && page.Next >= guest.LastSeq
+	return page, nil
+}
+
+type agentEventStreamError struct {
+	Status  int    `json:"status"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func agentEventReadError(err error) *agentEventStreamError {
+	switch {
+	case errors.Is(err, auth.ErrUnauthenticated), errors.Is(err, registry.ErrUnauthorized):
+		return &agentEventStreamError{http.StatusUnauthorized, "UNAUTHENTICATED", err.Error()}
+	case errors.Is(err, auth.ErrForbidden):
+		return &agentEventStreamError{http.StatusForbidden, "PERMISSION_DENIED", err.Error()}
+	}
+	var failure *lifecycle.Failure
+	if errors.As(err, &failure) {
+		return &agentEventStreamError{http.StatusConflict, failure.Code, failure.Message}
+	}
+	return &agentEventStreamError{http.StatusServiceUnavailable, "AGENT_EVENT_READ_FAILED", "Could not read events from the Agent Session execution"}
+}
+
+func (s *Server) streamAgentEvents(w http.ResponseWriter, r *http.Request, p auth.Principal, row agentsindex.Record, after uint64, limit int) error {
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	check := func() error {
+		if delegated := agentDelegationFrom(ctx); delegated != nil {
+			return delegated.check(ctx)
+		}
+		current, _, err := s.authenticate(r)
+		if err != nil {
+			return err
+		}
+		if current.ID != p.ID || current.CredentialID != p.CredentialID {
+			return auth.ErrForbidden
+		}
+		return current.Authorize(auth.ActionRead, row.MachineID)
+	}
+	page, err := s.readAgentEventPage(ctx, row, after, limit, 0)
+	if err != nil {
+		return err
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	w.Header().Add("Vary", "Accept")
+	w.Header().Set("Content-Type", agentEventStreamType)
+	w.Header().Set("X-Accel-Buffering", "no")
+	encoder, controller := json.NewEncoder(w), http.NewResponseController(w)
+	flush := func(page agentEventPage) bool {
+		return encoder.Encode(page) == nil && controller.Flush() == nil
+	}
+	if !flush(page) || page.Complete {
+		return nil
+	}
+	after = page.Next
+	reauth := time.NewTicker(time.Second)
+	defer reauth.Stop()
+	heartbeat := time.NewTicker(5 * time.Second)
+	defer heartbeat.Stop()
+
+	type readResult struct {
+		page agentEventPage
+		err  error
+	}
+	readNext := func(cursor uint64) <-chan readResult {
+		result := make(chan readResult, 1)
+		go func() {
+			page, err := s.readAgentEventPage(ctx, row, cursor, limit, 10000)
+			result <- readResult{page, err}
+		}()
+		return result
+	}
+	failStream := func(err error) error {
+		flush(agentEventPage{Next: after, Error: agentEventReadError(err)})
+		return nil
+	}
+	pending := readNext(after)
+	for {
+		select {
+		case <-ctx.Done():
+			if cause := context.Cause(r.Context()); errors.Is(cause, auth.ErrUnauthenticated) || errors.Is(cause, auth.ErrForbidden) {
+				return failStream(cause)
+			}
+			return nil
+		case <-reauth.C:
+			if err := check(); err != nil {
+				return failStream(err)
+			}
+		case <-heartbeat.C:
+			if !flush(agentEventPage{Items: []agents.Event{}, Next: after}) {
+				return nil
+			}
+		case result := <-pending:
+			if ctx.Err() != nil {
+				// Let the cancellation case report the delegated authority failure.
+				pending = nil
+				continue
+			}
+			if err := check(); err != nil {
+				return failStream(err)
+			}
+			if result.err != nil {
+				return failStream(result.err)
+			}
+			page := result.page
+			if page.Next != after || page.Complete || page.Gap {
+				if !flush(page) || page.Complete {
+					return nil
+				}
+				after = page.Next
+			}
+			pending = readNext(after)
+		}
+	}
 }
 
 type agentSendInput struct {
@@ -709,6 +860,15 @@ func (s *Server) reconcileAgentMessage(ctx context.Context, row agentsindex.Reco
 		if !deliver {
 			return result
 		}
+		unlock, err := s.lockLeaseDelivery(ctx, "agent-inbox:"+row.ID)
+		if err != nil {
+			return result
+		}
+		defer unlock()
+		in, err = s.agentIndex().Inbox(ctx, row.ID, in.RequestID)
+		if err != nil || in.State != "pending" {
+			return in.Message
+		}
 		control, err := s.DB.Control(ctx)
 		if err != nil || control.Maintenance {
 			return result
@@ -831,44 +991,69 @@ func (s *Server) agentInterrupt(w http.ResponseWriter, r *http.Request, p auth.P
 	if err != nil {
 		return err
 	}
-	var body struct {
-		TurnID    string `json:"turn_id,omitempty"`
-		MessageID string `json:"message_id,omitempty"`
-	}
+	var body apitypes.AgentInterrupt
 	if err := decode(r, &body); err != nil {
 		return err
 	}
-	if (body.TurnID == "") == (body.MessageID == "") {
+	if body.TurnID != "" && body.MessageID != "" || body.ClearQueue && (body.TurnID != "" || body.MessageID != "") {
 		return registry.ErrInvalid
 	}
 	ctx := r.Context()
+	if body.ClearQueue {
+		if row.PrincipalID != p.ID {
+			return auth.ErrForbidden
+		}
+		unlock, err := s.lockLeaseDelivery(ctx, "agent-inbox:"+row.ID)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
 	b, err := s.runningAgentBinding(ctx, row)
 	if err != nil {
 		return err
 	}
-	var in agentsindex.Inbox
-	if body.TurnID != "" {
-		res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "turn", TurnID: body.TurnID})
+	return s.changeAgent(w, r, p, row, b, agents.Request{
+		Method: "interrupt", TurnID: body.TurnID, MessageID: body.MessageID, ClearQueue: body.ClearQueue,
+	})
+}
+
+func (s *Server) prepareAgentInterrupt(ctx context.Context, p auth.Principal, row agentsindex.Record, b registry.Binding, request *agents.Request) error {
+	turnID, messageID := request.TurnID, request.MessageID
+	if turnID == "" && messageID == "" {
+		res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "status"})
 		if err != nil {
 			return agentRPCFailure(err)
 		}
-		if res.Turn == nil || res.Turn.ID != body.TurnID || len(res.Turn.MessageIDs) == 0 {
+		if res.Session == nil {
+			return agentFailure("SERVICE_NOT_READY", "The Guest did not provide Agent Session status")
+		}
+		turnID = res.Session.ActiveTurn
+		request.ExpectedActiveTurn = &turnID
+	}
+	if turnID != "" {
+		res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "turn", TurnID: turnID})
+		if err != nil {
+			return agentRPCFailure(err)
+		}
+		if res.Turn == nil || res.Turn.ID != turnID || len(res.Turn.MessageIDs) == 0 {
 			return registry.ErrNotFound
 		}
-		in, err = s.agentIndex().MessageByID(ctx, row.ID, res.Turn.MessageIDs[0])
+		messageID = res.Turn.MessageIDs[0]
+	}
+	if messageID != "" {
+		in, err := s.agentIndex().MessageByID(ctx, row.ID, messageID)
 		if err != nil {
 			return err
 		}
-	} else {
-		in, err = s.agentIndex().MessageByID(ctx, row.ID, body.MessageID)
-		if err != nil {
-			return err
+		if in.PrincipalID != p.ID || (agentDelegationFrom(ctx) == nil && in.CredentialID != p.CredentialID) || in.Delivery == "joined" {
+			return auth.ErrForbidden
 		}
 	}
-	if in.PrincipalID != p.ID || (agentDelegationFrom(ctx) == nil && in.CredentialID != p.CredentialID) || in.Delivery == "joined" {
-		return auth.ErrForbidden
+	if request.ClearQueue {
+		return s.agentIndex().CheckClearQueue(ctx, row.ID)
 	}
-	return s.changeAgent(w, r, p, row, b, agents.Request{Method: "interrupt", TurnID: body.TurnID, MessageID: body.MessageID})
+	return nil
 }
 
 func (s *Server) agentClose(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -970,7 +1155,18 @@ func (s *Server) changeAgent(w http.ResponseWriter, r *http.Request, p auth.Prin
 			return write(w, http.StatusOK, receipt.Session)
 		}
 		if receipt.ErrorCode != "" {
-			return agentFailure(receipt.ErrorCode, "The Guest rejected the original Agent Session change")
+			message := "The Guest rejected the original Agent Session change"
+			if request.Method == "interrupt" {
+				switch receipt.ErrorCode {
+				case "FORBIDDEN":
+					return auth.ErrForbidden
+				case "AGENT_QUEUE_BUSY":
+					return registry.ErrConflict
+				default:
+					return agentRPCFailure(&agents.RPCError{Code: receipt.ErrorCode, Message: message})
+				}
+			}
+			return agentFailure(receipt.ErrorCode, message)
 		}
 		if request.Method == "close" {
 			seen := row
@@ -990,6 +1186,25 @@ func (s *Server) changeAgent(w http.ResponseWriter, r *http.Request, p auth.Prin
 		}
 		return write(w, http.StatusOK, row.Session)
 	}
+	if request.Method == "interrupt" {
+		if err := s.prepareAgentInterrupt(ctx, p, row, b, &request); err != nil {
+			var code string
+			switch {
+			case errors.Is(err, auth.ErrForbidden):
+				code = "FORBIDDEN"
+			case errors.Is(err, registry.ErrNotFound), errors.Is(err, sql.ErrNoRows):
+				code = "NOT_FOUND"
+			case errors.Is(err, registry.ErrConflict):
+				code = "AGENT_QUEUE_BUSY"
+			default:
+				return err
+			}
+			if save := s.DB.CompleteMutation(ctx, mutation, reservation, lifecycle.JSON(agentActionReceipt{ErrorCode: code})); save != nil {
+				return save
+			}
+			return err
+		}
+	}
 	_, err = s.sessionRPC(ctx, row, b, request)
 	if err != nil {
 		var rpc *agents.RPCError
@@ -1001,6 +1216,13 @@ func (s *Server) changeAgent(w http.ResponseWriter, r *http.Request, p auth.Prin
 			return agentRPCFailure(err)
 		}
 		return fmt.Errorf("%w: check the original Session and turn before proceeding", rt.ErrUncertain)
+	}
+	if request.ClearQueue {
+		final, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := s.agentIndex().CancelPending(final, row.ID); err != nil {
+			return err
+		}
 	}
 	row = s.refreshAgentStatus(ctx, row, b)
 	receipt := agentActionReceipt{Session: &row.Session}

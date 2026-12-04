@@ -1,6 +1,11 @@
 import { PlatformError, UnknownWriteError } from "./errors.js";
 import { checkedInteger, observeUntil, query } from "./streaming.js";
 import { pause } from "./transport.js";
+const loginProvider = (provider) => provider === "claude" ? "claude-code" : provider;
+const loginPath = (provider) => "agent-accounts/" + encodeURIComponent(loginProvider(provider));
+class AgentEventStreamError extends PlatformError {
+}
+const agentEventStream = "application/x-ndjson";
 const path = (id) => "agents/" + encodeURIComponent(id);
 const machinePath = (id) => "machines/" + encodeURIComponent(id) + "/agents";
 const unknown = (error) => error instanceof UnknownWriteError ||
@@ -8,6 +13,12 @@ const unknown = (error) => error instanceof UnknownWriteError ||
 const retryableRead = (error) => error instanceof TypeError ||
     error instanceof PlatformError && (error.status >= 500 || ["SERVICE_NOT_READY", "OPERATION_IN_PROGRESS"].includes(error.code ?? ""));
 const closed = new Set(["closed", "failed", "not_adopted"]);
+function targetTurn(message) {
+    if (message.error_code || ["discarded", "cancelled", "rejected"].includes(message.queue_state ?? "")) {
+        throw new Error(message.error_code ?? `Agent message was ${message.queue_state}`);
+    }
+    return message.target_turn_id;
+}
 async function verify(read, original, signal) {
     try {
         return await read();
@@ -21,6 +32,32 @@ export class AgentSessionsResource {
     client;
     constructor(client) {
         this.client = client;
+    }
+    startLogin(provider, options = {}) {
+        const { method = provider === "codex" ? "device_code" : "oauth_pkce", ...write } = options;
+        return this.client.mutate(loginPath(provider) + "/start", { method }, write);
+    }
+    async getLogin(provider, signal) {
+        const { items } = await this.client.get("agent-accounts", signal);
+        const status = items.find(item => item.provider === loginProvider(provider));
+        if (!status)
+            throw new RangeError("Unknown Agent subscription provider: " + provider);
+        return status;
+    }
+    completeLogin(provider, flowId, code, options) {
+        return this.client.mutate(loginPath(provider) + "/complete", { flow_id: flowId, code }, options);
+    }
+    waitForLogin(provider, flowId, options = {}) {
+        if (provider !== "codex")
+            throw new TypeError("Device authorization wait is only available for Codex");
+        return observeUntil("agent login", flowId, async (signal, previous) => {
+            if (previous && "status" in previous)
+                await pause(1000 * Math.max(1, previous.interval ?? 1), signal);
+            return this.client.mutate("agent-accounts/codex/poll", { flow_id: flowId }, { ...options, signal });
+        }, state => !("status" in state), { timeoutMs: options.timeoutMs ?? 900000, signal: options.signal }, true);
+    }
+    logout(provider, options) {
+        return this.client.mutate(loginPath(provider), {}, { ...options, method: "DELETE" });
     }
     list(machineId, signal) {
         return this.client.pages(machinePath(machineId), 100, signal);
@@ -102,46 +139,84 @@ export class AgentSessionsResource {
     watch(sessionId, options = {}) {
         return this.events(sessionId, { ...options, follow: true });
     }
+    async *eventPages(sessionId, afterSeq, follow, signal) {
+        if (!follow) {
+            yield await this.eventPage(sessionId, afterSeq, signal);
+            return;
+        }
+        const route = query(path(sessionId) + "/events", { after_seq: String(checkedInteger(afterSeq, "afterSeq")) });
+        const response = await this.client.response(route, { headers: { Accept: agentEventStream }, signal });
+        if (response.headers.get("Content-Type") !== agentEventStream) {
+            yield await response.json();
+            return;
+        }
+        if (!response.body)
+            throw new Error("Agent event stream has no body");
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let pending = "";
+        try {
+            for (;;) {
+                const { value, done } = await reader.read();
+                if (done)
+                    throw new TypeError("Agent event stream closed before completion");
+                pending += value;
+                let newline = pending.indexOf("\n");
+                while (newline >= 0) {
+                    const line = pending.slice(0, newline);
+                    pending = pending.slice(newline + 1);
+                    if (line.trim())
+                        yield JSON.parse(line);
+                    newline = pending.indexOf("\n");
+                }
+            }
+        }
+        finally {
+            await reader.cancel().catch(() => { });
+            reader.releaseLock();
+        }
+    }
     async *events(sessionId, { afterSeq = 0, follow = true, signal, onGap } = {}) {
         let failures = 0;
         for (;;) {
             signal?.throwIfAborted();
-            let page;
+            const initial = afterSeq;
             try {
-                page = await this.eventPage(sessionId, afterSeq, signal);
-                failures = 0;
+                for await (const page of this.eventPages(sessionId, afterSeq, follow, signal)) {
+                    if (page.error)
+                        throw new AgentEventStreamError(page.error.status, page.error);
+                    if (page.next_after_seq > afterSeq)
+                        failures = 0;
+                    if (page.gap) {
+                        const resume = checkedInteger(page.resume_after_seq ?? page.next_after_seq, "resumeAfterSeq", afterSeq);
+                        if (!onGap)
+                            throw new AgentEventGap(resume);
+                        onGap(resume);
+                        afterSeq = resume;
+                    }
+                    for (const event of page.items) {
+                        signal?.throwIfAborted();
+                        if (event.seq > afterSeq) {
+                            afterSeq = event.seq;
+                            yield event;
+                        }
+                    }
+                    afterSeq = checkedInteger(page.next_after_seq, "nextAfterSeq", afterSeq);
+                    if (page.complete)
+                        return;
+                }
             }
             catch (error) {
                 signal?.throwIfAborted();
-                if (!follow || !retryableRead(error) || failures++ >= 5)
+                if (error instanceof AgentEventStreamError || !follow || !retryableRead(error) || failures++ >= 5)
                     throw error;
-                await pause(400, signal);
-                continue;
             }
-            const initial = afterSeq;
-            if (page.gap) {
-                const resume = checkedInteger(page.resume_after_seq ?? page.next_after_seq, "resumeAfterSeq", afterSeq);
-                if (!onGap)
-                    throw new AgentEventGap(resume);
-                onGap(resume);
-                afterSeq = resume;
-            }
-            for (const event of page.items) {
-                if (event.seq > afterSeq) {
-                    afterSeq = event.seq;
-                    yield event;
-                }
-            }
-            const next = checkedInteger(page.next_after_seq, "nextAfterSeq", afterSeq);
-            const advanced = next > initial;
-            afterSeq = next;
-            if (page.complete || !follow && !advanced)
+            if (!follow && afterSeq === initial)
                 return;
-            if (!advanced)
+            if (follow && afterSeq === initial)
                 await pause(400, signal);
         }
     }
-    interrupt(sessionId, target, options) {
+    interrupt(sessionId, target = {}, options) {
         return this.client.mutate(path(sessionId) + "/interrupt", target, options);
     }
     respond(sessionId, providerRequestId, response, options) {
@@ -152,23 +227,28 @@ export class AgentSessionsResource {
     close(sessionId, whenDone = false, options) {
         return this.client.mutate(path(sessionId) + "/close", { when_done: whenDone }, options);
     }
-    runs(machineId, signal) {
-        return this.client.pages(machineId ? query("agent-runs", { machine_id: machineId }) : "agent-runs", 100, signal);
+    runs(machineIdOrFilters, signal) {
+        const { machineId, sessionId, since } = typeof machineIdOrFilters === "string"
+            ? { machineId: machineIdOrFilters } : machineIdOrFilters ?? {};
+        const filters = {};
+        if (machineId)
+            filters.machine_id = machineId;
+        if (sessionId)
+            filters.session_id = sessionId;
+        if (since)
+            filters.since = since instanceof Date ? since.toISOString() : since;
+        return this.client.pages(Object.keys(filters).length ? query("agent-runs", filters) : "agent-runs", 100, signal);
     }
-    history(machineId, signal) {
-        return this.runs(machineId, signal);
+    history(machineIdOrFilters, signal) {
+        return this.runs(machineIdOrFilters, signal);
     }
     wait(sessionId, requestId, options) {
         let failures = 0;
         return observeUntil("agent request", requestId, async (signal) => {
             try {
                 const message = await this.request(sessionId, requestId, signal);
-                let turn;
-                if (message.error_code || ["discarded", "cancelled", "rejected"].includes(message.queue_state ?? "")) {
-                    throw new Error(message.error_code ?? `Agent message was ${message.queue_state}`);
-                }
-                if (message.target_turn_id)
-                    turn = await this.turn(sessionId, message.target_turn_id, signal);
+                const target = targetTurn(message);
+                const turn = target ? await this.turn(sessionId, target, signal) : undefined;
                 failures = 0;
                 return turn;
             }
@@ -180,14 +260,39 @@ export class AgentSessionsResource {
             }
         }, turn => Boolean(turn?.finish_reason), options);
     }
+    waitWithEvents(sessionId, sent, afterSeq, onEvent, options) {
+        const requestId = sent.request_id;
+        return observeUntil("agent request", requestId, async (signal) => {
+            let target = targetTurn(sent);
+            while (!target) {
+                target = targetTurn(await this.request(sessionId, requestId, signal));
+                if (!target)
+                    await pause(350, signal);
+            }
+            const before = await this.turn(sessionId, target, signal);
+            for await (const event of this.events(sessionId, { afterSeq, follow: !before.finish_reason, signal })) {
+                if (event.turn_id === target) {
+                    await onEvent(event);
+                    if (event.type === "turn.finished")
+                        break;
+                }
+            }
+            const turn = before.finish_reason ? before : await this.turn(sessionId, target, signal);
+            if (!turn.finish_reason)
+                throw new Error("Agent event stream ended before the turn completed");
+            return turn;
+        }, () => true, options, true);
+    }
     async run(machineId, input, options = {}) {
-        const { sessionId, start, keep = false, signal, timeoutMs } = options;
+        const { sessionId, start, keep = false, signal, timeoutMs, onEvent } = options;
         if (sessionId && start)
             throw new TypeError("A reused agent session cannot accept start settings");
         if (!sessionId && !start)
             throw new TypeError("Start settings are required for a new agent session");
+        let afterSeq = 0;
         if (sessionId) {
             const current = await this.get(sessionId, signal);
+            afterSeq = current.last_seq ?? 0;
             if (current.machine_id !== machineId)
                 throw new TypeError("The session belongs to a different machine");
             if (closed.has(current.state))
@@ -205,11 +310,14 @@ export class AgentSessionsResource {
                 const session = await this.start(machineId, { ...start, request_id: startId }, options);
                 id = session.session_id;
                 operationId = session.operation_id;
+                afterSeq = session.last_seq ?? 0;
             }
             if (!id)
                 throw new Error("Agent start returned no session ID");
             sent = await this.send(id, { ...input, request_id: requestId }, { signal });
-            turn = await this.wait(id, requestId, { timeoutMs, signal });
+            turn = onEvent
+                ? await this.waitWithEvents(id, sent, afterSeq, onEvent, { timeoutMs, signal })
+                : await this.wait(id, requestId, { timeoutMs, signal });
         }
         catch (error) {
             const cleanup = AbortSignal.timeout(5000);

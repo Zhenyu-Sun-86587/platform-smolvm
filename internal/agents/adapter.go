@@ -17,22 +17,23 @@ import (
 const appRequestLimit = 12 * time.Second
 
 type adapter struct {
-	mu           sync.Mutex
-	ctx          context.Context
-	dir          string
-	cfg          Config
-	state        diskState
-	app          *appServer
-	harness      managedHarness
-	midTurn      bool
-	maxSteps     bool
-	forkBoundary bool
-	pending      []Event
-	approvals    map[string]json.RawMessage
-	fatal        error
-	done         chan struct{}
-	stopOnce     sync.Once
-	timer        *time.Timer
+	mu            sync.Mutex
+	ctx           context.Context
+	dir           string
+	cfg           Config
+	state         diskState
+	app           *appServer
+	harness       managedHarness
+	midTurn       bool
+	maxSteps      bool
+	forkBoundary  bool
+	pending       []Event
+	eventsChanged chan struct{}
+	approvals     map[string]json.RawMessage
+	fatal         error
+	done          chan struct{}
+	stopOnce      sync.Once
+	timer         *time.Timer
 }
 
 func (a *adapter) stop() { a.stopOnce.Do(func() { close(a.done) }) }
@@ -204,7 +205,7 @@ func selectModel(d HarnessDescriptor, wanted, effort string) (string, string, er
 }
 
 func newAdapter(ctx context.Context, dir string, cfg Config) (*adapter, error) {
-	a := &adapter{ctx: ctx, dir: dir, cfg: cfg, done: make(chan struct{}), approvals: map[string]json.RawMessage{}}
+	a := &adapter{ctx: ctx, dir: dir, cfg: cfg, done: make(chan struct{}), eventsChanged: make(chan struct{}), approvals: map[string]json.RawMessage{}}
 	var err error
 	a.state, err = load(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -255,17 +256,55 @@ func textInput(input string) []map[string]any {
 	return []map[string]any{{"type": "text", "text": input, "text_elements": []any{}}}
 }
 
+func (a *adapter) checkRequest(r Request) error {
+	if a.ctx.Err() != nil {
+		return failure("OUTCOME_UNKNOWN", "Agent Session owner is shutting down")
+	}
+	if r.OwnerEpoch != a.cfg.OwnerEpoch || r.SessionID != a.cfg.SessionID || !bindingMatches(a.state) {
+		return failure("STALE_OWNER", "Agent Session belongs to a different execution")
+	}
+	if a.fatal != nil {
+		return failure("OUTCOME_UNKNOWN", "Agent Session storage is unavailable")
+	}
+	return nil
+}
+
+func (a *adapter) waitEvents(ctx context.Context, r Request) (Response, error) {
+	if r.WaitMillis < 1 || r.WaitMillis > 10000 {
+		return Response{}, failure("INVALID_REQUEST", "Agent event wait must be between 1 and 10000 milliseconds")
+	}
+	a.mu.Lock()
+	if err := a.checkRequest(r); err != nil {
+		a.mu.Unlock()
+		return Response{}, err
+	}
+	session := a.state.Session
+	if session.LastSeq > r.AfterSeq || session.State == "closed" || session.State == "failed" {
+		response, err := a.state.events(a.dir, r)
+		a.mu.Unlock()
+		return response, err
+	}
+	changed := a.eventsChanged
+	a.mu.Unlock()
+	timer := time.NewTimer(time.Duration(r.WaitMillis) * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return Response{}, ctx.Err()
+	case <-a.ctx.Done():
+		return Response{}, a.ctx.Err()
+	case <-a.done:
+	case <-changed:
+	case <-timer.C:
+	}
+	return a.request(r)
+}
+
 func (a *adapter) request(r Request) (Response, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.ctx.Err() != nil {
-		return Response{}, failure("OUTCOME_UNKNOWN", "Agent Session owner is shutting down")
-	}
-	if r.OwnerEpoch != a.cfg.OwnerEpoch || r.SessionID != a.cfg.SessionID || !bindingMatches(a.state) {
-		return Response{}, failure("STALE_OWNER", "Agent Session belongs to a different execution")
-	}
-	if a.fatal != nil {
-		return Response{}, failure("OUTCOME_UNKNOWN", "Agent Session storage is unavailable")
+	if err := a.checkRequest(r); err != nil {
+		return Response{}, err
 	}
 	var reply Response
 	var err error
@@ -466,8 +505,8 @@ func (a *adapter) startTurn(t *Turn, msg *Message) (string, error) {
 }
 
 func (a *adapter) interrupt(r Request) error {
-	if (r.TurnID == "") == (r.MessageID == "") {
-		return failure("INVALID_REQUEST", "interrupt requires exactly one turn or queued message ID")
+	if r.TurnID != "" && r.MessageID != "" || r.ClearQueue && (r.TurnID != "" || r.MessageID != "") {
+		return failure("INVALID_REQUEST", "select one interrupt target, or clear the queue with the current turn")
 	}
 	if r.MessageID != "" {
 		for i, id := range a.state.Queue {
@@ -485,11 +524,23 @@ func (a *adapter) interrupt(r Request) error {
 		}
 		return failure("NOT_FOUND", "queued message is unavailable")
 	}
-	t := a.state.Turns[r.TurnID]
-	if t == nil || a.state.Session.ActiveTurn != r.TurnID {
+	active := a.state.Session.ActiveTurn
+	if r.TurnID != "" && r.TurnID != active || r.ExpectedActiveTurn != nil && *r.ExpectedActiveTurn != active {
 		return failure("NOT_FOUND", "specified turn is not active")
 	}
-	return a.interruptActive(t, "interrupted")
+	if t := a.state.Turns[active]; t != nil {
+		if err := a.interruptActive(t, "interrupted"); err != nil {
+			return err
+		}
+	}
+	if r.ClearQueue {
+		a.clearQueue()
+		if err := a.persist(); err != nil {
+			return err
+		}
+		a.checkClose()
+	}
+	return nil
 }
 
 func (a *adapter) interruptActive(t *Turn, reason string) error {
@@ -535,17 +586,21 @@ func (a *adapter) closeSession(whenDone bool) error {
 		a.record("session.close_pending", "", nil)
 		return a.persist()
 	}
+	a.clearQueue()
+	if t := a.state.Turns[s.ActiveTurn]; t != nil {
+		_ = a.interruptActive(t, "interrupted")
+		a.finish(t, "interrupted", "")
+	}
+	return a.markClosed()
+}
+
+func (a *adapter) clearQueue() {
 	for _, id := range a.state.Queue {
 		msg := a.state.Messages[id]
 		msg.QueueState = "cancelled"
 		a.record("message.cancelled", "", map[string]string{"message_id": msg.ID})
 	}
 	a.state.Queue = nil
-	if t := a.state.Turns[s.ActiveTurn]; t != nil {
-		_ = a.interruptActive(t, "interrupted")
-		a.finish(t, "interrupted", "")
-	}
-	return a.markClosed()
 }
 
 func (a *adapter) checkClose() {

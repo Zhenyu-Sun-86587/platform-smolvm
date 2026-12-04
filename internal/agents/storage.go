@@ -123,7 +123,11 @@ func (a *adapter) persist() error {
 		a.stop()
 		return err
 	}
-	a.pending = a.pending[:0]
+	if len(a.pending) != 0 {
+		close(a.eventsChanged)
+		a.eventsChanged = make(chan struct{})
+		a.pending = a.pending[:0]
+	}
 	return nil
 }
 
@@ -292,5 +296,6 @@ func (s *diskState) events(dir string, r Request) (Response, error) {
 			page.ResumeAfter = seq
 		}
 	}
-	return Response{Events: page.Events, EventPage: &page}, nil
+	session := s.Session
+	return Response{Session: &session, Events: page.Events, EventPage: &page}, nil
 }

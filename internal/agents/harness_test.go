@@ -184,3 +184,107 @@ func TestManagedHarnessRequiresVerifiedChildBoundary(t *testing.T) {
 		})
 	}
 }
+
+func TestBoxdInterruptCurrentTargetAndClearQueue(t *testing.T) {
+	for _, mode := range []string{"current", "target", "clear"} {
+		t.Run(mode, func(t *testing.T) {
+			a, h := newHarnessFixture(t, "claude", true)
+			send := func(id string) Message {
+				t.Helper()
+				res, err := a.send(Request{RequestID: id, Input: id, When: "next"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return *res.Message
+			}
+			finish := func(turn, reason string) {
+				a.harnessNotification(harnessEvent{TurnID: turn, Type: "turn.finished", FinishReason: reason})
+			}
+			prior := send("prior")
+			a.harnessNotification(harnessEvent{TurnID: prior.TargetTurn, Type: "message.completed", Text: "kept reply"})
+			finish(prior.TargetTurn, "done")
+			active, first, second := send("active"), send("first"), send("second")
+			if err := a.interrupt(Request{TurnID: prior.TargetTurn}); err == nil || h.interrupted != "" {
+				t.Fatalf("finished turn affected live work: %q, %v", h.interrupted, err)
+			}
+			if err := a.interrupt(Request{ExpectedActiveTurn: &prior.TargetTurn, ClearQueue: true}); err == nil || len(a.state.Queue) != 2 {
+				t.Fatalf("stale current selection cleared the queue: %v", err)
+			}
+			req := Request{ClearQueue: mode == "clear"}
+			if mode == "target" {
+				req.TurnID = active.TargetTurn
+			}
+			if err := a.interrupt(req); err != nil || h.interrupted != active.TargetTurn {
+				t.Fatalf("interruption targeted %q: %v", h.interrupted, err)
+			}
+			finish(active.TargetTurn, "interrupted")
+			if got := a.state.Turns[prior.TargetTurn]; got.FinishReason != "done" || got.LastReply != "kept reply" {
+				t.Fatalf("prior result changed: %+v", got)
+			}
+			if mode == "clear" {
+				for _, msg := range []Message{first, second} {
+					if got := a.state.Messages[msg.RequestID]; got == nil || got.QueueState != "cancelled" || got.TargetTurn != "" {
+						t.Fatalf("queued message was dispatched: %+v", got)
+					}
+				}
+				if a.state.Session.ActiveTurn != "" {
+					t.Fatalf("expected idle after clearing: %+v", a.state.Session)
+				}
+				return
+			}
+			for _, msg := range []Message{first, second} {
+				turn := a.state.Turns[a.state.Session.ActiveTurn]
+				if turn == nil || turn.MessageIDs[0] != msg.ID {
+					t.Fatalf("queue order changed, wanted %q, got %+v", msg.ID, turn)
+				}
+				finish(turn.ID, "done")
+			}
+		})
+	}
+}
+
+func TestBoxdAgentEventWaitWakesOnPersistAndHonorsCancel(t *testing.T) {
+	a, _ := newHarnessFixture(t, "claude", true)
+	type result struct {
+		response Response
+		err      error
+	}
+	res := make(chan result, 1)
+	req := Request{Method: "events", SessionID: a.cfg.SessionID, OwnerEpoch: a.cfg.OwnerEpoch, AfterSeq: a.state.Session.LastSeq, WaitMillis: 2000}
+	read := func(ctx context.Context) {
+		response, err := a.waitEvents(ctx, req)
+		res <- result{response, err}
+	}
+	go read(t.Context())
+	select {
+	case early := <-res:
+		t.Fatalf("idle read returned early: %+v", early)
+	case <-time.After(50 * time.Millisecond):
+	}
+	closeReq := Request{Method: "close", SessionID: a.cfg.SessionID, OwnerEpoch: a.cfg.OwnerEpoch}
+	if _, err := a.request(closeReq); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-res:
+		page := got.response.EventPage
+		if got.err != nil || got.response.Session == nil || got.response.Session.State != "closed" ||
+			page == nil || len(page.Events) != 1 || page.Events[0].Type != "session.closed" {
+			t.Fatalf("unexpected final event page: %+v error=%v", got.response, got.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("persisted event did not wake blocking read")
+	}
+	b, _ := newHarnessFixture(t, "claude", true)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req.AfterSeq = b.state.Session.LastSeq
+	go func() {
+		_, err := b.waitEvents(ctx, req)
+		res <- result{err: err}
+	}()
+	cancel()
+	if got := <-res; !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("watch cancel returned %v", got.err)
+	}
+}

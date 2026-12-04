@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"strconv"
 	"time"
@@ -66,7 +67,7 @@ func agentCLIMessageFlags(cmd *cobra.Command, input *agentCLIMessage, fromStdin 
 
 func (c *client) agentSessions() *cobra.Command {
 	group := &cobra.Command{Use: "agent", Aliases: []string{"agents"}, Short: "Run coding agents in a machine"}
-	group.AddCommand(c.list("list MACHINE", "agents", true), c.showItem("agents"))
+	group.AddCommand(c.list("list MACHINE", "agents", true), c.showItem("agents"), c.agentLogin())
 	group.AddCommand(sub("harnesses MACHINE", "Discover Guest harness versions and capabilities", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		path, err := c.machinePath(cmd.Context(), args[0], "/agent-harnesses")
 		if err != nil {
@@ -155,16 +156,16 @@ func (c *client) agentSessions() *cobra.Command {
 	})
 	watch.Flags().Uint64Var(&watchAfter, "after-seq", 0, "Resume strictly after this sequence")
 	group.AddCommand(watch)
-	var targetTurn, targetMessage string
-	interrupt := sub("interrupt SESSION", "Interrupt an owned turn or message", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
-		if (targetTurn == "") == (targetMessage == "") {
-			return errors.New("select exactly one --turn or --message")
+	var target apitypes.AgentInterrupt
+	interrupt := sub("interrupt SESSION", "Interrupt the current owned turn by default", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+		if target.TurnID != "" && target.MessageID != "" || target.ClearQueue && (target.TurnID != "" || target.MessageID != "") {
+			return errors.New("select one of --turn, --message or --clear-queue")
 		}
-		body := map[string]string{"turn_id": targetTurn, "message_id": targetMessage}
-		return c.agentChange(cmd, args[0], "interrupt", body)
+		return c.agentChange(cmd, args[0], "interrupt", target)
 	})
-	interrupt.Flags().StringVar(&targetTurn, "turn", "", "Interrupt this turn")
-	interrupt.Flags().StringVar(&targetMessage, "message", "", "Withdraw or interrupt this message")
+	interrupt.Flags().StringVar(&target.TurnID, "turn", "", "Interrupt this turn")
+	interrupt.Flags().StringVar(&target.MessageID, "message", "", "Withdraw this queued message")
+	interrupt.Flags().BoolVar(&target.ClearQueue, "clear-queue", false, "Also cancel pending messages in the session")
 	group.AddCommand(interrupt)
 	var whenDone bool
 	closeCmd := sub("close SESSION", "Close a managed session", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
@@ -186,19 +187,31 @@ func (c *client) agentSessions() *cobra.Command {
 		}
 		return c.agentChange(cmd, args[0], "respond", map[string]any{"provider_request_id": args[1], "response": response})
 	}))
-	var machineRef string
+	var machineRef, sessionFilter, since string
 	runs := sub("runs", "List compact completed turns", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
-		path := "agent-runs"
+		query := url.Values{}
 		if machineRef != "" {
 			machine, err := c.machineID(cmd.Context(), machineRef)
 			if err != nil {
 				return err
 			}
-			path += "?machine_id=" + url.QueryEscape(machine)
+			query.Set("machine_id", machine)
+		}
+		if sessionFilter != "" {
+			query.Set("session_id", sessionFilter)
+		}
+		if since != "" {
+			query.Set("since", since)
+		}
+		path := "agent-runs"
+		if len(query) != 0 {
+			path += "?" + query.Encode()
 		}
 		return c.show(cmd, path)
 	})
 	runs.Flags().StringVar(&machineRef, "machine", "", "Filter by machine")
+	runs.Flags().StringVar(&sessionFilter, "session", "", "Filter by Agent session ID")
+	runs.Flags().StringVar(&since, "since", "", "Include turns started at or after this RFC3339 time")
 	group.AddCommand(runs)
 	var runStart agentCLIStart
 	var runInput agentCLIMessage
@@ -368,51 +381,83 @@ func retryAgentCLIRead(err error) bool {
 		info.Detail.Code == "SERVICE_NOT_READY" || info.Detail.Code == "OPERATION_IN_PROGRESS"
 }
 
+type agentCLIEventPage struct {
+	Items []struct {
+		Seq  uint64          `json:"seq"`
+		Type string          `json:"type"`
+		Data json.RawMessage `json:"payload,omitempty"`
+		Turn string          `json:"turn_id,omitempty"`
+		Time time.Time       `json:"time"`
+	} `json:"items"`
+	Next     uint64 `json:"next_after_seq"`
+	Gap      bool   `json:"gap"`
+	Resume   uint64 `json:"resume_after_seq"`
+	Complete bool   `json:"complete"`
+	Error    *struct {
+		Status int `json:"status"`
+		apiErrorDetail
+	} `json:"error"`
+}
+
 func (c *client) watchAgentEvents(cmd *cobra.Command, id string, after uint64, follow bool) error {
 	failures := 0
-	return c.observeAgentCLI(cmd.Context(), func() (bool, error) {
-		var page struct {
-			Items []struct {
-				Seq  uint64          `json:"seq"`
-				Type string          `json:"type"`
-				Data json.RawMessage `json:"payload,omitempty"`
-				Turn string          `json:"turn_id,omitempty"`
-				Time time.Time       `json:"time"`
-			} `json:"items"`
-			Next     uint64 `json:"next_after_seq"`
-			Gap      bool   `json:"gap"`
-			Resume   uint64 `json:"resume_after_seq"`
-			Complete bool   `json:"complete"`
+	ctx := cmd.Context()
+	headers := http.Header{}
+	if follow {
+		headers.Set("Accept", "application/x-ndjson")
+	}
+	retry := func(err error) (bool, error) {
+		if follow && ctx.Err() == nil && retryAgentCLIRead(err) && failures < 5 {
+			failures++
+			return false, nil
 		}
+		return false, err
+	}
+	return c.observeAgentCLI(ctx, func() (bool, error) {
 		path := res("agents", id) + "/events?after_seq=" + strconv.FormatUint(after, 10)
-		if err := c.get(cmd.Context(), path, &page); err != nil {
-			if follow && retryAgentCLIRead(err) && failures < 5 {
-				failures++
-				return false, nil
-			}
-			return false, err
+		resp, err := c.request(ctx, http.MethodGet, path, nil, headers)
+		if err != nil {
+			return retry(err)
 		}
-		failures = 0
-		initial := after
-		if page.Gap {
-			if err := c.print(cmd, map[string]any{"gap": true, "resume_after_seq": page.Resume}); err != nil {
-				return false, err
+		defer resp.Body.Close()
+		decoder := json.NewDecoder(resp.Body)
+		for {
+			var page agentCLIEventPage
+			if err := decoder.Decode(&page); err != nil {
+				return retry(err)
 			}
-			after = page.Resume
-		}
-		for _, event := range page.Items {
-			if event.Seq > after {
-				if err := c.print(cmd, event); err != nil {
+			if page.Error != nil {
+				return false, &apiError{Status: page.Error.Status, Detail: page.Error.apiErrorDetail}
+			}
+			initial := after
+			if page.Next > initial {
+				failures = 0
+			}
+			if page.Gap {
+				if err := c.print(cmd, map[string]any{"gap": true, "resume_after_seq": page.Resume}); err != nil {
 					return false, err
 				}
-				after = event.Seq
+				after = page.Resume
+			}
+			for _, event := range page.Items {
+				if event.Seq > after {
+					if err := c.print(cmd, event); err != nil {
+						return false, err
+					}
+					after = event.Seq
+				}
+			}
+			if page.Next < after {
+				return false, errors.New("Agent event cursor regressed")
+			}
+			after = page.Next
+			if page.Complete || !follow {
+				return page.Complete || after == initial, nil
+			}
+			if resp.Header.Get("Content-Type") != "application/x-ndjson" {
+				return false, nil
 			}
 		}
-		if page.Next < after {
-			return false, errors.New("Agent event cursor regressed")
-		}
-		after = page.Next
-		return page.Complete || !follow && after == initial, nil
 	})
 }
 

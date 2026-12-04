@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from inspect import isawaitable
+from contextlib import aclosing, closing
+from datetime import datetime
 from time import monotonic, sleep
 from typing import Literal, TypedDict
 from urllib.parse import quote
@@ -10,8 +14,10 @@ from uuid import uuid4
 
 import httpx
 
+from ._wire import cancellable
 from .errors import PlatformError, UnknownOutcomeError, WaitCancelled, WaitTimeout
 
+_EVENT_STREAM = "application/x-ndjson"
 _CLOSED = {"closed", "failed", "not_adopted"}
 AgentFinishReason = Literal["done", "interrupted", "timeout", "max_steps", "max_tokens", "refused", "failed", "unknown"]
 
@@ -131,6 +137,15 @@ def _target(message):
     return message.get("target_turn_id")
 
 
+def _run_time_left(deadline, cancel_event, request_id):
+    if cancel_event is not None and cancel_event.is_set():
+        raise WaitCancelled("agent request", request_id)
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise WaitTimeout("agent request", request_id)
+    return remaining
+
+
 def _validate_run(machine_id, session_id, session, start):
     if session_id and start is not None:
         raise ValueError("A reused agent session cannot accept start settings")
@@ -161,6 +176,11 @@ def _result(session, op, request, turn, kept):
     )
 
 
+class _AgentEventStreamError(PlatformError):
+    def __init__(self, detail):
+        super().__init__(httpx.Response(detail["status"], json={"error": detail}))
+
+
 def _observe_events(page, after_seq, on_gap):
     if page.get("gap"):
         resume = page["resume_after_seq"]
@@ -174,15 +194,70 @@ def _observe_events(page, after_seq, on_gap):
             yield event
 
 
-def _interrupt_target(turn_id, message_id):
-    if bool(turn_id) == bool(message_id):
-        raise ValueError("Select exactly one turn_id or message_id")
-    return {"turn_id": turn_id} if turn_id else {"message_id": message_id}
+AgentLoginProvider = Literal["codex", "claude", "claude-code", "antigravity"]
+
+
+def _login_provider(provider):
+    return "claude-code" if provider == "claude" else provider
+
+
+def _login_path(provider, action=""):
+    return "agent-accounts/" + quote(_login_provider(provider), safe="") + action
+
+
+def _login_status(accounts, provider):
+    for account in accounts["items"]:
+        if account["provider"] == _login_provider(provider):
+            return account
+    raise ValueError("Unknown Agent subscription provider: " + provider)
+
+
+def _login_wait_delay(state, remaining):
+    return max(0, min(remaining, max(1, state.get("interval", 1))))
+
+
+def _interrupt_target(turn_id, message_id, clear_queue):
+    if sum(map(bool, (turn_id, message_id, clear_queue))) > 1:
+        raise ValueError("Select one of turn_id, message_id or clear_queue")
+    if turn_id:
+        return {"turn_id": turn_id}
+    if message_id:
+        return {"message_id": message_id}
+    return {"clear_queue": True} if clear_queue else {}
 
 
 class AgentSessionsResource:
     def __init__(self, client):
         self._client = client
+
+    def start_login(self, provider: AgentLoginProvider, *, method=None, **options):
+        """Start a Codex device flow or a browser authorization-code flow."""
+        method = method or ("device_code" if provider == "codex" else "oauth_pkce")
+        return self._client.mutate(_login_path(provider, "/start"), {"method": method}, **options)
+
+    def get_login(self, provider: AgentLoginProvider):
+        return _login_status(self._client.get("agent-accounts"), provider)
+
+    def complete_login(self, provider: AgentLoginProvider, flow_id, code, **options):
+        """Submit the code or callback URL returned by browser authorization."""
+        return self._client.mutate(_login_path(provider, "/complete"), {"flow_id": flow_id, "code": code}, **options)
+
+    def wait_for_login(self, provider: Literal["codex"], flow_id, *, timeout=900, cancel_event=None, **options):
+        if provider != "codex":
+            raise ValueError("Device authorization wait is only available for Codex")
+        deadline = monotonic() + timeout
+        while monotonic() < deadline:
+            if cancel_event is not None and cancel_event.is_set():
+                raise WaitCancelled("agent login", flow_id)
+            state = self._client.mutate(_login_path(provider, "/poll"), {"flow_id": flow_id}, **options)
+            if state.get("status") != "pending":
+                return state
+            delay = _login_wait_delay(state, deadline - monotonic())
+            (cancel_event.wait if cancel_event is not None else sleep)(delay)
+        raise WaitTimeout("agent login", flow_id)
+
+    def logout(self, provider: AgentLoginProvider, **options):
+        return self._client.mutate(_login_path(provider), {}, method="DELETE", **options)
 
     def list(self, machine_id, *, limit=100):
         return self._client.pages(_machine(machine_id) + "/agents", limit=limit)
@@ -259,31 +334,59 @@ class AgentSessionsResource:
     def watch(self, session_id, *, after_seq=0, on_gap=None):
         return self.events(session_id, after_seq=after_seq, follow=True, on_gap=on_gap)
 
+    def _event_pages(self, session_id, after_seq, follow, timeout=None):
+        if not follow:
+            yield self.event_page(session_id, after_seq=after_seq)
+            return
+        options = {} if timeout is None else {"timeout": timeout}
+        with self._client._stream(_path(session_id) + "/events", params={"after_seq": after_seq},
+                                  headers={"Accept": _EVENT_STREAM}, **options) as response:
+            if response.headers.get("Content-Type") != _EVENT_STREAM:
+                yield json.loads(response.read())
+                return
+            for line in response.iter_lines():
+                if line:
+                    yield json.loads(line)
+            raise httpx.ReadError("Agent event stream closed before completion")
+
     def events(self, session_id, *, after_seq=0, follow=True, on_gap=None):
-        """Observe Guest events. Closing observation leaves the agent running."""
+        """Observe Guest events, reconnecting after the last delivered sequence."""
+        return self._events(session_id, after_seq, follow, on_gap)
+
+    def _events(self, session_id, after_seq, follow, on_gap, check=None):
         failures = 0
         while True:
+            initial = after_seq
+            timeout = check() if check else None
             try:
-                page = self.event_page(session_id, after_seq=after_seq)
+                with closing(self._event_pages(session_id, after_seq, follow, timeout)) as pages:
+                    for page in pages:
+                        if check:
+                            check()
+                        if error := page.get("error"):
+                            raise _AgentEventStreamError(error)
+                        if page["next_after_seq"] > after_seq:
+                            failures = 0
+                        yield from _observe_events(page, after_seq, on_gap)
+                        next_seq = page["next_after_seq"]
+                        if next_seq < after_seq:
+                            raise RuntimeError("Agent event cursor regressed")
+                        after_seq = next_seq
+                        if page.get("complete"):
+                            return
             except Exception as error:
-                if not follow or not _retryable(error) or failures >= 5:
+                if check:
+                    check()
+                if isinstance(error, _AgentEventStreamError) or not follow or not _retryable(error) or failures >= 5:
                     raise
                 failures += 1
-                sleep(0.4)
-                continue
-            failures = 0
-            yield from _observe_events(page, after_seq, on_gap)
-            next_seq = page["next_after_seq"]
-            if next_seq < after_seq:
-                raise RuntimeError("Agent event cursor regressed")
-            if page.get("complete") or not follow and next_seq == after_seq:
+            if not follow and after_seq == initial:
                 return
-            if next_seq == after_seq:
-                sleep(0.4)
-            after_seq = next_seq
+            if follow and after_seq == initial:
+                sleep(min(0.4, check()) if check else 0.4)
 
-    def interrupt(self, session_id, *, turn_id=None, message_id=None, **options) -> AgentSession:
-        return self._client.mutate(_path(session_id) + "/interrupt", _interrupt_target(turn_id, message_id), **options)
+    def interrupt(self, session_id, *, turn_id=None, message_id=None, clear_queue=False, **options) -> AgentSession:
+        return self._client.mutate(_path(session_id) + "/interrupt", _interrupt_target(turn_id, message_id, clear_queue), **options)
 
     def respond(self, session_id, provider_request_id, response, **options) -> AgentSession:
         return self._client.mutate(_path(session_id) + "/respond", {
@@ -293,12 +396,16 @@ class AgentSessionsResource:
     def close(self, session_id, *, when_done=False, **options) -> AgentSession:
         return self._client.mutate(_path(session_id) + "/close", {"when_done": when_done}, **options)
 
-    def runs(self, machine_id=None, *, limit=100):
-        filters = {} if machine_id is None else {"machine_id": machine_id}
+    def runs(self, machine_id=None, *, session_id=None, since: datetime | str | None = None, limit=100):
+        """Read retained runs, optionally starting at or after an RFC3339 timestamp."""
+        if isinstance(since, datetime):
+            since = since.isoformat()
+        filters = {key: value for key, value in (("machine_id", machine_id), ("session_id", session_id), ("since", since))
+                   if value is not None}
         return self._client.pages("agent-runs", limit=limit, **filters)
 
-    def history(self, machine_id=None, *, limit=100):
-        return self.runs(machine_id, limit=limit)
+    def history(self, machine_id=None, *, session_id=None, since: datetime | str | None = None, limit=100):
+        return self.runs(machine_id, session_id=session_id, since=since, limit=limit)
 
     def wait(self, session_id, request_id, *, timeout=180, cancel_event=None) -> AgentTurn:
         deadline = monotonic() + timeout
@@ -323,9 +430,38 @@ class AgentSessionsResource:
                 sleep(delay)
         raise WaitTimeout("agent request", request_id)
 
+    def _wait_with_events(self, session, sent, after_seq, timeout, cancel_event, on_event):
+        request_id = sent["request_id"]
+        deadline = monotonic() + timeout
+
+        def check():
+            return _run_time_left(deadline, cancel_event, request_id)
+
+        target = _target(sent)
+        while not target:
+            check()
+            target = _target(self.request(session, request_id))
+            if not target:
+                (cancel_event.wait if cancel_event is not None else sleep)(min(0.35, check()))
+        before = self.turn(session, target)
+        with closing(self._events(session, after_seq, not before.get("finish_reason"), None, check)) as events:
+            for event in events:
+                if event.get("turn_id") == target:
+                    on_event(event)
+                    check()
+                    if event["type"] == "turn.finished":
+                        break
+        turn = before if before.get("finish_reason") else self.turn(session, target)
+        if not turn.get("finish_reason"):
+            raise RuntimeError("Agent event stream ended before the turn completed")
+        return turn
+
     def run(self, machine_id, spec: AgentSend, *, session_id=None, start: AgentStart | None = None,
-            keep=False, timeout=180, cancel_event=None, **options) -> AgentRunResult:
-        _validate_run(machine_id, session_id, self.get(session_id) if session_id else None, start)
+            keep=False, timeout=180, cancel_event=None, on_event=None, **options) -> AgentRunResult:
+        """Run an Agent turn and optionally call on_event with each event for that turn."""
+        current = self.get(session_id) if session_id else None
+        _validate_run(machine_id, session_id, current, start)
+        after_seq = (current or {}).get("last_seq", 0)
         session = session_id
         operation = None
         close = not session_id and not keep
@@ -336,10 +472,14 @@ class AgentSessionsResource:
             if config is not None:
                 started = self.start(machine_id, config, timeout=timeout, cancel_event=cancel_event, **options)
                 session, operation = started["session_id"], started["operation_id"]
+                after_seq = started.get("last_seq", 0)
             if cancel_event is not None and cancel_event.is_set():
                 raise WaitCancelled("agent request", request_id)
-            self.send(session, payload)
-            turn = self.wait(session, request_id, timeout=timeout, cancel_event=cancel_event)
+            sent = self.send(session, payload)
+            if on_event is None:
+                turn = self.wait(session, request_id, timeout=timeout, cancel_event=cancel_event)
+            else:
+                turn = self._wait_with_events(session, sent, after_seq, timeout, cancel_event, on_event)
         except Exception as error:
             try:
                 if close and not session and config is not None:
@@ -365,6 +505,37 @@ class AgentSessionsResource:
 class AsyncAgentSessionsResource:
     def __init__(self, client):
         self._client = client
+
+    async def start_login(self, provider: AgentLoginProvider, *, method=None, **options):
+        """Start a Codex device flow or a browser authorization-code flow."""
+        method = method or ("device_code" if provider == "codex" else "oauth_pkce")
+        return await self._client.mutate(_login_path(provider, "/start"), {"method": method}, **options)
+
+    async def get_login(self, provider: AgentLoginProvider):
+        return _login_status(await self._client.get("agent-accounts"), provider)
+
+    async def complete_login(self, provider: AgentLoginProvider, flow_id, code, **options):
+        """Submit the code or callback URL returned by browser authorization."""
+        return await self._client.mutate(_login_path(provider, "/complete"), {"flow_id": flow_id, "code": code}, **options)
+
+    async def wait_for_login(self, provider: Literal["codex"], flow_id, *, timeout=900, cancel_event=None, **options):
+        if provider != "codex":
+            raise ValueError("Device authorization wait is only available for Codex")
+
+        async def poll():
+            while True:
+                state = await self._client.mutate(_login_path(provider, "/poll"), {"flow_id": flow_id}, **options)
+                if state.get("status") != "pending":
+                    return state
+                await asyncio.sleep(_login_wait_delay(state, timeout))
+
+        try:
+            return await asyncio.wait_for(cancellable(poll(), cancel_event, "agent login", flow_id), timeout)
+        except asyncio.TimeoutError as error:
+            raise WaitTimeout("agent login", flow_id) from error
+
+    async def logout(self, provider: AgentLoginProvider, **options):
+        return await self._client.mutate(_login_path(provider), {}, method="DELETE", **options)
 
     def list(self, machine_id, *, limit=100):
         return self._client.pages(_machine(machine_id) + "/agents", limit=limit)
@@ -441,31 +612,51 @@ class AsyncAgentSessionsResource:
     def watch(self, session_id, *, after_seq=0, on_gap=None):
         return self.events(session_id, after_seq=after_seq, follow=True, on_gap=on_gap)
 
+    async def _event_pages(self, session_id, after_seq, follow):
+        if not follow:
+            yield await self.event_page(session_id, after_seq=after_seq)
+            return
+        async with self._client._stream(_path(session_id) + "/events", params={"after_seq": after_seq},
+                                        headers={"Accept": _EVENT_STREAM}) as response:
+            if response.headers.get("Content-Type") != _EVENT_STREAM:
+                yield json.loads(await response.aread())
+                return
+            async for line in response.aiter_lines():
+                if line:
+                    yield json.loads(line)
+            raise httpx.ReadError("Agent event stream closed before completion")
+
     async def events(self, session_id, *, after_seq=0, follow=True, on_gap=None):
+        """Observe Guest events, reconnecting after the last delivered sequence."""
         failures = 0
         while True:
+            initial = after_seq
             try:
-                page = await self.event_page(session_id, after_seq=after_seq)
+                async with aclosing(self._event_pages(session_id, after_seq, follow)) as pages:
+                    async for page in pages:
+                        if error := page.get("error"):
+                            raise _AgentEventStreamError(error)
+                        if page["next_after_seq"] > after_seq:
+                            failures = 0
+                        for event in _observe_events(page, after_seq, on_gap):
+                            yield event
+                        next_seq = page["next_after_seq"]
+                        if next_seq < after_seq:
+                            raise RuntimeError("Agent event cursor regressed")
+                        after_seq = next_seq
+                        if page.get("complete"):
+                            return
             except Exception as error:
-                if not follow or not _retryable(error) or failures >= 5:
+                if isinstance(error, _AgentEventStreamError) or not follow or not _retryable(error) or failures >= 5:
                     raise
                 failures += 1
-                await asyncio.sleep(0.4)
-                continue
-            failures = 0
-            for event in _observe_events(page, after_seq, on_gap):
-                yield event
-            next_seq = page["next_after_seq"]
-            if next_seq < after_seq:
-                raise RuntimeError("Agent event cursor regressed")
-            if page.get("complete") or not follow and next_seq == after_seq:
+            if not follow and after_seq == initial:
                 return
-            if next_seq == after_seq:
+            if follow and after_seq == initial:
                 await asyncio.sleep(0.4)
-            after_seq = next_seq
 
-    async def interrupt(self, session_id, *, turn_id=None, message_id=None, **options) -> AgentSession:
-        return await self._client.mutate(_path(session_id) + "/interrupt", _interrupt_target(turn_id, message_id), **options)
+    async def interrupt(self, session_id, *, turn_id=None, message_id=None, clear_queue=False, **options) -> AgentSession:
+        return await self._client.mutate(_path(session_id) + "/interrupt", _interrupt_target(turn_id, message_id, clear_queue), **options)
 
     async def respond(self, session_id, provider_request_id, response, **options) -> AgentSession:
         return await self._client.mutate(_path(session_id) + "/respond", {
@@ -475,12 +666,16 @@ class AsyncAgentSessionsResource:
     async def close(self, session_id, *, when_done=False, **options) -> AgentSession:
         return await self._client.mutate(_path(session_id) + "/close", {"when_done": when_done}, **options)
 
-    def runs(self, machine_id=None, *, limit=100):
-        filters = {} if machine_id is None else {"machine_id": machine_id}
+    def runs(self, machine_id=None, *, session_id=None, since: datetime | str | None = None, limit=100):
+        """Read retained runs, optionally starting at or after an RFC3339 timestamp."""
+        if isinstance(since, datetime):
+            since = since.isoformat()
+        filters = {key: value for key, value in (("machine_id", machine_id), ("session_id", session_id), ("since", since))
+                   if value is not None}
         return self._client.pages("agent-runs", limit=limit, **filters)
 
-    def history(self, machine_id=None, *, limit=100):
-        return self.runs(machine_id, limit=limit)
+    def history(self, machine_id=None, *, session_id=None, since: datetime | str | None = None, limit=100):
+        return self.runs(machine_id, session_id=session_id, since=since, limit=limit)
 
     async def wait(self, session_id, request_id, *, timeout=180, cancel_event=None) -> AgentTurn:
         deadline = monotonic() + timeout
@@ -501,9 +696,40 @@ class AsyncAgentSessionsResource:
             await asyncio.sleep(max(0, min(0.35, deadline - monotonic())))
         raise WaitTimeout("agent request", request_id)
 
+    async def _wait_with_events(self, session, sent, after_seq, timeout, cancel_event, on_event):
+        request_id = sent["request_id"]
+
+        async def read():
+            target = _target(sent)
+            while not target:
+                target = _target(await self.request(session, request_id))
+                if not target:
+                    await asyncio.sleep(0.35)
+            before = await self.turn(session, target)
+            async with aclosing(self.events(session, after_seq=after_seq, follow=not before.get("finish_reason"))) as events:
+                async for event in events:
+                    if event.get("turn_id") == target:
+                        value = on_event(event)
+                        if isawaitable(value):
+                            await value
+                        if event["type"] == "turn.finished":
+                            break
+            turn = before if before.get("finish_reason") else await self.turn(session, target)
+            if not turn.get("finish_reason"):
+                raise RuntimeError("Agent event stream ended before the turn completed")
+            return turn
+
+        try:
+            return await asyncio.wait_for(cancellable(read(), cancel_event, "agent request", request_id), timeout)
+        except asyncio.TimeoutError as error:
+            raise WaitTimeout("agent request", request_id) from error
+
     async def run(self, machine_id, spec: AgentSend, *, session_id=None, start: AgentStart | None = None,
-                  keep=False, timeout=180, cancel_event=None, **options) -> AgentRunResult:
-        _validate_run(machine_id, session_id, await self.get(session_id) if session_id else None, start)
+                  keep=False, timeout=180, cancel_event=None, on_event=None, **options) -> AgentRunResult:
+        """Run an Agent turn and optionally call or await on_event for each event for that turn."""
+        current = await self.get(session_id) if session_id else None
+        _validate_run(machine_id, session_id, current, start)
+        after_seq = (current or {}).get("last_seq", 0)
         session = session_id
         operation = None
         close = not session_id and not keep
@@ -514,10 +740,14 @@ class AsyncAgentSessionsResource:
             if config is not None:
                 started = await self.start(machine_id, config, timeout=timeout, cancel_event=cancel_event, **options)
                 session, operation = started["session_id"], started["operation_id"]
+                after_seq = started.get("last_seq", 0)
             if cancel_event is not None and cancel_event.is_set():
                 raise WaitCancelled("agent request", request_id)
-            await self.send(session, payload)
-            turn = await self.wait(session, request_id, timeout=timeout, cancel_event=cancel_event)
+            sent = await self.send(session, payload)
+            if on_event is None:
+                turn = await self.wait(session, request_id, timeout=timeout, cancel_event=cancel_event)
+            else:
+                turn = await self._wait_with_events(session, sent, after_seq, timeout, cancel_event, on_event)
         except (Exception, asyncio.CancelledError) as error:
             try:
                 if close and not session and config is not None:

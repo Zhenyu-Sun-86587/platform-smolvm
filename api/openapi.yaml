@@ -4661,7 +4661,7 @@ paths:
     get:
       operationId: list_agent_events
       summary: Read Guest-stored Agent events strictly after a sequence
-      description: Stopping observation leaves the Agent and Task running.
+      description: Request application/x-ndjson for a live connection. Each line is a page and may be empty during inactivity. complete indicates the end of the session. After headers, authorization and Guest read failures are sent in a final error frame with status, code and message. Resume transport disconnects with after_seq. Stopping observation leaves the Agent and Task running.
       parameters:
       - {name: after_seq, in: query, schema: {type: integer, minimum: 0, maximum: 9007199254740991, default: 0}}
       - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 100}}
@@ -4671,6 +4671,9 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/AgentEventPage'}
+            application/x-ndjson:
+              schema: {type: string}
+              description: AgentEventPage records delimited by newlines
         default: {$ref: '#/components/responses/Error'}
   /agent-runs:
     get:
@@ -4680,6 +4683,8 @@ paths:
       - {$ref: '#/components/parameters/Limit'}
       - {$ref: '#/components/parameters/Cursor'}
       - {name: machine_id, in: query, schema: {type: string}}
+      - {name: session_id, in: query, schema: {type: string}}
+      - {name: since, in: query, description: Include runs started at or after this timestamp, schema: {type: string, format: date-time}}
       responses:
         '200':
           description: Completed runs remain available after machine deletion
@@ -4696,13 +4701,14 @@ paths:
     parameters: [{$ref: '#/components/parameters/AgentSession'}]
     post:
       operationId: interrupt_agent_session
-      summary: Interrupt an owned Agent turn or message
+      summary: Interrupt the current owned Agent turn, an explicit turn, or a queued message
+      description: Omit both IDs to select the current turn. Only a session owner can also clear its queue.
       parameters: [{$ref: '#/components/parameters/ControlEpoch'}, {$ref: '#/components/parameters/IdempotencyKey'}, {$ref: '#/components/parameters/CSRF'}]
       requestBody:
         required: true
         content:
           application/json:
-            schema: {type: object, additionalProperties: false, properties: {turn_id: {type: string}, message_id: {type: string}}, oneOf: [{required: [turn_id]}, {required: [message_id]}]}
+            schema: {type: object, additionalProperties: false, properties: {turn_id: {type: string}, message_id: {type: string}, clear_queue: {type: boolean}}}
       responses:
         '200': {$ref: '#/components/responses/AgentSession'}
         default: {$ref: '#/components/responses/Error'}

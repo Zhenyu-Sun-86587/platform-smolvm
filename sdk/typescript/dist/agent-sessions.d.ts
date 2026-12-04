@@ -1,4 +1,4 @@
-import type { Client, MachineWriteOptions, Operation, WriteOptions } from "./index.js";
+import type { Client, ErrorDetail, MachineWriteOptions, Operation, WriteOptions } from "./index.js";
 import type { WaitOptions } from "./streaming.js";
 export type AgentState = "starting" | "idle" | "running" | "closed" | "failed" | "unknown" | "not_adopted";
 export type AgentFinishReason = "done" | "interrupted" | "timeout" | "max_steps" | "max_tokens" | "refused" | "failed" | "unknown";
@@ -93,6 +93,9 @@ export interface AgentEventPage {
     gap?: boolean;
     resume_after_seq?: number;
     complete?: boolean;
+    error?: ErrorDetail & {
+        status: number;
+    };
 }
 export interface AgentRunSummary {
     summary_id: string;
@@ -107,6 +110,11 @@ export interface AgentRunSummary {
     usage?: Record<string, number>;
     has_error?: boolean;
 }
+export interface AgentRunFilters {
+    machineId?: string;
+    sessionId?: string;
+    since?: string | Date;
+}
 export interface HarnessDescriptor {
     harness: string;
     installed_version?: string;
@@ -119,12 +127,38 @@ export interface HarnessDescriptor {
     auth_modes?: string[];
     fork_boundary_capability?: boolean;
 }
+export type AgentLoginProvider = "codex" | "claude" | "claude-code" | "antigravity";
+export type AgentLoginMethod = "device_code" | "oauth_pkce";
+export interface AgentLoginFlow {
+    provider: AgentLoginProvider;
+    flow_id: string;
+    method: AgentLoginMethod;
+    authorize_url?: string;
+    verification_uri?: string;
+    user_code?: string;
+    expires_in: number;
+    interval?: number;
+}
+export interface AgentLoginStatus {
+    provider: AgentLoginProvider;
+    connected: boolean;
+    account_email: string;
+    auth_method: string;
+    auto_sync: boolean;
+    supported_methods: string[];
+}
 export type AgentInterrupt = {
+    clear_queue?: boolean;
+    turn_id?: never;
+    message_id?: never;
+} | {
     turn_id: string;
     message_id?: never;
+    clear_queue?: never;
 } | {
     message_id: string;
     turn_id?: never;
+    clear_queue?: never;
 };
 export type AgentStartOptions = MachineWriteOptions & {
     timeoutMs?: number;
@@ -133,6 +167,7 @@ export type AgentRunOptions = AgentStartOptions & {
     sessionId?: string;
     start?: AgentStart;
     keep?: boolean;
+    onEvent?: (event: AgentEvent) => void | Promise<void>;
 };
 export interface AgentEventOptions {
     afterSeq?: number;
@@ -153,6 +188,18 @@ export interface AgentRunResult {
 export declare class AgentSessionsResource {
     private readonly client;
     constructor(client: Client);
+    startLogin(provider: AgentLoginProvider, options?: Omit<WriteOptions, "method"> & {
+        method?: AgentLoginMethod;
+    }): Promise<AgentLoginFlow>;
+    getLogin(provider: AgentLoginProvider, signal?: AbortSignal): Promise<AgentLoginStatus>;
+    completeLogin(provider: AgentLoginProvider, flowId: string, code: string, options?: Omit<WriteOptions, "method">): Promise<AgentLoginStatus>;
+    waitForLogin(provider: "codex", flowId: string, options?: Omit<WriteOptions, "method"> & {
+        timeoutMs?: number;
+    }): Promise<AgentLoginStatus>;
+    logout(provider: AgentLoginProvider, options?: Omit<WriteOptions, "method">): Promise<{
+        provider: AgentLoginProvider;
+        disconnected: boolean;
+    }>;
     list(machineId: string, signal?: AbortSignal): AsyncGenerator<AgentSession, any, any>;
     harnesses(machineId: string, signal?: AbortSignal): Promise<{
         items: HarnessDescriptor[];
@@ -169,13 +216,15 @@ export declare class AgentSessionsResource {
     turn(sessionId: string, turnId: string, signal?: AbortSignal): Promise<AgentTurn>;
     eventPage(sessionId: string, afterSeq?: number, signal?: AbortSignal): Promise<AgentEventPage>;
     watch(sessionId: string, options?: Omit<AgentEventOptions, "follow">): AsyncGenerator<AgentEvent, any, any>;
+    private eventPages;
     events(sessionId: string, { afterSeq, follow, signal, onGap }?: AgentEventOptions): AsyncGenerator<AgentEvent>;
-    interrupt(sessionId: string, target: AgentInterrupt, options?: WriteOptions): Promise<AgentSession>;
+    interrupt(sessionId: string, target?: AgentInterrupt, options?: WriteOptions): Promise<AgentSession>;
     respond(sessionId: string, providerRequestId: string, response: Record<string, unknown>, options?: WriteOptions): Promise<AgentSession>;
     close(sessionId: string, whenDone?: boolean, options?: WriteOptions): Promise<AgentSession>;
-    runs(machineId?: string, signal?: AbortSignal): AsyncGenerator<AgentRunSummary, any, any>;
-    history(machineId?: string, signal?: AbortSignal): AsyncGenerator<AgentRunSummary, any, any>;
+    runs(machineIdOrFilters?: string | AgentRunFilters, signal?: AbortSignal): AsyncGenerator<AgentRunSummary, any, any>;
+    history(machineIdOrFilters?: string | AgentRunFilters, signal?: AbortSignal): AsyncGenerator<AgentRunSummary, any, any>;
     wait(sessionId: string, requestId: string, options?: WaitOptions<AgentTurn | undefined>): Promise<AgentTurn>;
+    private waitWithEvents;
     run(machineId: string, input: AgentSend, options?: AgentRunOptions): Promise<AgentRunResult>;
 }
 export declare class AgentEventGap extends Error {
