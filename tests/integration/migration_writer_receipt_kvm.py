@@ -94,9 +94,13 @@ print(json.dumps(dict(receipt=ack, process_start=start, path=stat(path), fd=stat
 
 
 def execution(control, endpoint, path):
-    view = control.app(path + "/wait?until=exec", timeout=45)
+    from workloads import migration_execution
+
+    # The Node path provides synchronous Guest Exec, but does not project
+    # the streaming capability required by the public until=exec wait.
+    view, ref = migration_execution(control, endpoint, path)
     binding = view["binding"]
-    ref = endpoint.native(f"/machines/{view['runtime_name']}/execution")
+    assert binding["status"] == "current" and binding["binding_generation"] == view["binding_generation"], binding
     assert binding["worker_id"] == endpoint.worker_id, binding
     assert (binding["runtime_instance_object_id"], binding["incarnation_id"], binding["execution_epoch"]) == (
         ref["instance_id"], ref["incarnation_id"], ref["execution_epoch"]), (binding, ref)
@@ -242,7 +246,8 @@ def main():
         try:
             exercise(*start_cluster(args, root, stack), require_fallback=args.require_full_copy_fallback)
         except BaseException:
-            for name in ("platform.log", "a/node.log", "a/worker.log", "b/node.log", "b/worker.log"):
+            for name in ("platform.log", "a/node.log", "a/serve.log", "a/worker.log",
+                         "b/node.log", "b/serve.log", "b/worker.log"):
                 path = root / name
                 if path.is_file():
                     print(name, path.read_text(errors="replace")[-3000:], file=sys.stderr)
