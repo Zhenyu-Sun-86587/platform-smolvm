@@ -12,6 +12,9 @@ import httpx
 
 from .errors import PlatformError, UnknownOutcomeError, WaitCancelled, WaitTimeout
 
+_CLOSED = {"closed", "failed", "not_adopted"}
+AgentFinishReason = Literal["done", "interrupted", "timeout", "max_steps", "max_tokens", "refused", "failed", "unknown"]
+
 
 class AgentStart(TypedDict, total=False):
     harness: str
@@ -42,6 +45,7 @@ class AgentSession(TypedDict, total=False):
     machine_id: str
     task_id: str
     state: str
+    error_code: str
     active_turn_id: str
     last_seq: int
     fork_operation_id: str
@@ -62,7 +66,7 @@ class AgentMessage(TypedDict, total=False):
 
 class AgentTurn(TypedDict, total=False):
     turn_id: str
-    finish_reason: Literal["done", "interrupted", "timeout", "max_steps", "max_tokens", "refused", "failed", "unknown"]
+    finish_reason: AgentFinishReason
     last_reply: str
     usage: dict[str, int]
 
@@ -72,6 +76,7 @@ class AgentRunResult(TypedDict, total=False):
     operation_id: str
     request_id: str
     turn: AgentTurn
+    reason: AgentFinishReason
     reply: str
     kept: bool
     close_error: str
@@ -133,12 +138,26 @@ def _validate_run(machine_id, session_id, session, start):
         raise ValueError("Start settings are required for a new agent session")
     if session and session["machine_id"] != machine_id:
         raise ValueError("The session belongs to a different machine")
+    if session:
+        _check_session_state(session)
+
+
+def _check_session_state(session):
+    if session.get("state") in _CLOSED:
+        raise RuntimeError(session.get("error_code") or f"Agent session is {session['state']}")
+
+
+def _start_ready(session, operation):
+    if not session.get("session_id") or session.get("operation_id") != operation:
+        raise RuntimeError("Agent start returned a different session receipt")
+    _check_session_state(session)
+    return session.get("state") in ("idle", "running")
 
 
 def _result(session, op, request, turn, kept):
     return AgentRunResult(
         session_id=session, operation_id=op, request_id=request, turn=turn,
-        reply=turn.get("last_reply", ""), kept=kept,
+        reason=turn.get("finish_reason", "unknown"), reply=turn.get("last_reply", ""), kept=kept,
     )
 
 
@@ -177,16 +196,56 @@ class AgentSessionsResource:
     def by_request(self, machine_id, request_id) -> AgentSession:
         return self._client.get(_by_request(machine_id, request_id))
 
-    def start(self, machine_id, spec: AgentStart, **options):
+    def start_operation(self, machine_id, spec: AgentStart, **options):
+        """Submit the durable start operation and return its receipt immediately."""
         return self._client._machine_mutation(machine_id, "agents", _request_body(spec, options), **options)
+
+    def start(self, machine_id, spec: AgentStart, *, timeout=180, cancel_event=None, **options) -> AgentSession:
+        """Start a session and wait until it can receive its first message."""
+        config = _request_body(spec, options)
+        request_id = config["request_id"]
+        if cancel_event is not None and cancel_event.is_set():
+            raise WaitCancelled("agent session", request_id)
+        try:
+            operation = self.start_operation(machine_id, config, **options).get("operation_id")
+        except (UnknownOutcomeError, PlatformError) as error:
+            if not _unknown(error):
+                raise
+            try:
+                operation = error.operation_id or self.by_request(machine_id, request_id).get("operation_id")
+            except Exception:
+                raise error
+            if not operation:
+                raise error
+        if not operation:
+            raise RuntimeError("Agent start returned no operation receipt")
+        deadline = monotonic() + timeout
+        self._client.wait_operation_success(operation, timeout=timeout, cancel_event=cancel_event)
+        while monotonic() < deadline:
+            if cancel_event is not None and cancel_event.is_set():
+                raise WaitCancelled("agent session", request_id)
+            session = self.by_request(machine_id, request_id)
+            if _start_ready(session, operation):
+                return session
+            (cancel_event.wait if cancel_event is not None else sleep)(max(0, min(0.35, deadline - monotonic())))
+        raise WaitTimeout("agent session", request_id)
 
     def branch(self, machine_id, source_session_id, fork_operation_id, *, spec: AgentStart | None = None, **options):
         """Start from the managed Session boundary carried by a completed Fork."""
         body = {**(spec or {}), "source_session_id": source_session_id, "fork_operation_id": fork_operation_id}
-        return self.start(machine_id, body, **options)
+        return self.start_operation(machine_id, body, **options)
 
     def send(self, session_id, spec: AgentSend, **options) -> AgentMessage:
-        return self._client.mutate(_path(session_id) + "/messages", _request_body(spec, options), **options)
+        payload = _request_body(spec, options)
+        try:
+            return self._client.mutate(_path(session_id) + "/messages", payload, **options)
+        except (UnknownOutcomeError, PlatformError) as error:
+            if not _unknown(error):
+                raise
+            try:
+                return self.request(session_id, payload["request_id"])
+            except Exception:
+                raise error
 
     def request(self, session_id, request_id) -> AgentMessage:
         return self._client.get(_request_path(session_id, request_id))
@@ -196,6 +255,9 @@ class AgentSessionsResource:
 
     def event_page(self, session_id, *, after_seq=0, limit=100):
         return self._client.get(_path(session_id) + "/events", after_seq=after_seq, limit=limit)
+
+    def watch(self, session_id, *, after_seq=0, on_gap=None):
+        return self.events(session_id, after_seq=after_seq, follow=True, on_gap=on_gap)
 
     def events(self, session_id, *, after_seq=0, follow=True, on_gap=None):
         """Observe Guest events. Closing observation leaves the agent running."""
@@ -235,6 +297,9 @@ class AgentSessionsResource:
         filters = {} if machine_id is None else {"machine_id": machine_id}
         return self._client.pages("agent-runs", limit=limit, **filters)
 
+    def history(self, machine_id=None, *, limit=100):
+        return self.runs(machine_id, limit=limit)
+
     def wait(self, session_id, request_id, *, timeout=180, cancel_event=None) -> AgentTurn:
         deadline = monotonic() + timeout
         failures = 0
@@ -263,35 +328,23 @@ class AgentSessionsResource:
         _validate_run(machine_id, session_id, self.get(session_id) if session_id else None, start)
         session = session_id
         operation = None
+        close = not session_id and not keep
+        config = _request_body(start, options) if start is not None else None
         payload = _request_body(spec, {})
         request_id = payload["request_id"]
         try:
-            if start is not None:
-                config = _request_body(start, options)
-                try:
-                    operation = self.start(machine_id, config, **options)["operation_id"]
-                except (UnknownOutcomeError, PlatformError) as error:
-                    if not _unknown(error):
-                        raise
-                    try:
-                        operation = error.operation_id or self.by_request(machine_id, config["request_id"])["operation_id"]
-                    except Exception:
-                        raise error
-                session = self.by_request(machine_id, config["request_id"])["session_id"]
-                self._client.wait_operation_success(operation, timeout=timeout, cancel_event=cancel_event)
-            try:
-                self.send(session, payload)
-            except (UnknownOutcomeError, PlatformError) as error:
-                if not _unknown(error):
-                    raise
-                try:
-                    self.request(session, request_id)
-                except Exception:
-                    raise error
+            if config is not None:
+                started = self.start(machine_id, config, timeout=timeout, cancel_event=cancel_event, **options)
+                session, operation = started["session_id"], started["operation_id"]
+            if cancel_event is not None and cancel_event.is_set():
+                raise WaitCancelled("agent request", request_id)
+            self.send(session, payload)
             turn = self.wait(session, request_id, timeout=timeout, cancel_event=cancel_event)
         except Exception as error:
             try:
-                if session and not session_id:
+                if close and not session and config is not None:
+                    session = self.by_request(machine_id, config["request_id"])["session_id"]
+                if session and close:
                     self.close(session)
                 elif session and isinstance(error, WaitCancelled):
                     message = self.request(session, request_id)
@@ -300,7 +353,7 @@ class AgentSessionsResource:
             except Exception:
                 pass
             raise
-        result = _result(session, operation, request_id, turn, bool(keep or session_id))
+        result = _result(session, operation, request_id, turn, not close)
         if not result["kept"]:
             try:
                 self.close(session, when_done=True)
@@ -325,16 +378,56 @@ class AsyncAgentSessionsResource:
     async def by_request(self, machine_id, request_id) -> AgentSession:
         return await self._client.get(_by_request(machine_id, request_id))
 
-    async def start(self, machine_id, spec: AgentStart, **options):
+    async def start_operation(self, machine_id, spec: AgentStart, **options):
+        """Submit the durable start operation and return its receipt immediately."""
         return await self._client._machine_mutation(machine_id, "agents", _request_body(spec, options), **options)
+
+    async def start(self, machine_id, spec: AgentStart, *, timeout=180, cancel_event=None, **options) -> AgentSession:
+        """Start a session and wait until it can receive its first message."""
+        config = _request_body(spec, options)
+        request_id = config["request_id"]
+        if cancel_event is not None and cancel_event.is_set():
+            raise WaitCancelled("agent session", request_id)
+        try:
+            operation = (await self.start_operation(machine_id, config, **options)).get("operation_id")
+        except (UnknownOutcomeError, PlatformError) as error:
+            if not _unknown(error):
+                raise
+            try:
+                operation = error.operation_id or (await self.by_request(machine_id, request_id)).get("operation_id")
+            except Exception:
+                raise error
+            if not operation:
+                raise error
+        if not operation:
+            raise RuntimeError("Agent start returned no operation receipt")
+        deadline = monotonic() + timeout
+        await self._client.wait_operation_success(operation, timeout=timeout, cancel_event=cancel_event)
+        while monotonic() < deadline:
+            if cancel_event is not None and cancel_event.is_set():
+                raise WaitCancelled("agent session", request_id)
+            session = await self.by_request(machine_id, request_id)
+            if _start_ready(session, operation):
+                return session
+            await asyncio.sleep(max(0, min(0.35, deadline - monotonic())))
+        raise WaitTimeout("agent session", request_id)
 
     async def branch(self, machine_id, source_session_id, fork_operation_id, *, spec: AgentStart | None = None, **options):
         """Start from the managed Session boundary carried by a completed Fork."""
         body = {**(spec or {}), "source_session_id": source_session_id, "fork_operation_id": fork_operation_id}
-        return await self.start(machine_id, body, **options)
+        return await self.start_operation(machine_id, body, **options)
 
     async def send(self, session_id, spec: AgentSend, **options) -> AgentMessage:
-        return await self._client.mutate(_path(session_id) + "/messages", _request_body(spec, options), **options)
+        payload = _request_body(spec, options)
+        try:
+            return await self._client.mutate(_path(session_id) + "/messages", payload, **options)
+        except (UnknownOutcomeError, PlatformError) as error:
+            if not _unknown(error):
+                raise
+            try:
+                return await self.request(session_id, payload["request_id"])
+            except Exception:
+                raise error
 
     async def request(self, session_id, request_id) -> AgentMessage:
         return await self._client.get(_request_path(session_id, request_id))
@@ -344,6 +437,9 @@ class AsyncAgentSessionsResource:
 
     async def event_page(self, session_id, *, after_seq=0, limit=100):
         return await self._client.get(_path(session_id) + "/events", after_seq=after_seq, limit=limit)
+
+    def watch(self, session_id, *, after_seq=0, on_gap=None):
+        return self.events(session_id, after_seq=after_seq, follow=True, on_gap=on_gap)
 
     async def events(self, session_id, *, after_seq=0, follow=True, on_gap=None):
         failures = 0
@@ -383,6 +479,9 @@ class AsyncAgentSessionsResource:
         filters = {} if machine_id is None else {"machine_id": machine_id}
         return self._client.pages("agent-runs", limit=limit, **filters)
 
+    def history(self, machine_id=None, *, limit=100):
+        return self.runs(machine_id, limit=limit)
+
     async def wait(self, session_id, request_id, *, timeout=180, cancel_event=None) -> AgentTurn:
         deadline = monotonic() + timeout
         failures = 0
@@ -407,35 +506,24 @@ class AsyncAgentSessionsResource:
         _validate_run(machine_id, session_id, await self.get(session_id) if session_id else None, start)
         session = session_id
         operation = None
+        close = not session_id and not keep
+        config = _request_body(start, options) if start is not None else None
         payload = _request_body(spec, {})
         request_id = payload["request_id"]
         try:
-            if start is not None:
-                config = _request_body(start, options)
-                try:
-                    operation = (await self.start(machine_id, config, **options))["operation_id"]
-                except (UnknownOutcomeError, PlatformError) as error:
-                    if not _unknown(error):
-                        raise
-                    try:
-                        operation = error.operation_id or (await self.by_request(machine_id, config["request_id"]))["operation_id"]
-                    except Exception:
-                        raise error
-                session = (await self.by_request(machine_id, config["request_id"]))["session_id"]
-                await self._client.wait_operation_success(operation, timeout=timeout, cancel_event=cancel_event)
-            try:
-                await self.send(session, payload)
-            except (UnknownOutcomeError, PlatformError) as error:
-                if not _unknown(error):
-                    raise
-                try:
-                    await self.request(session, request_id)
-                except Exception:
-                    raise error
+            if config is not None:
+                started = await self.start(machine_id, config, timeout=timeout, cancel_event=cancel_event, **options)
+                session, operation = started["session_id"], started["operation_id"]
+            if cancel_event is not None and cancel_event.is_set():
+                raise WaitCancelled("agent request", request_id)
+            await self.send(session, payload)
             turn = await self.wait(session, request_id, timeout=timeout, cancel_event=cancel_event)
         except (Exception, asyncio.CancelledError) as error:
             try:
-                if session and not session_id:
+                if close and not session and config is not None:
+                    receipt = await asyncio.wait_for(self.by_request(machine_id, config["request_id"]), 5)
+                    session = receipt["session_id"]
+                if session and close:
                     await asyncio.wait_for(self.close(session), 5)
                 elif session and isinstance(error, (WaitCancelled, asyncio.CancelledError)):
                     message = await asyncio.wait_for(self.request(session, request_id), 5)
@@ -444,7 +532,7 @@ class AsyncAgentSessionsResource:
             except (Exception, asyncio.CancelledError):
                 pass
             raise
-        result = _result(session, operation, request_id, turn, bool(keep or session_id))
+        result = _result(session, operation, request_id, turn, not close)
         if not result["kept"]:
             try:
                 await self.close(session, when_done=True)

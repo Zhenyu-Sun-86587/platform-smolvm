@@ -7,6 +7,7 @@ const unknown = (error) => error instanceof UnknownWriteError ||
     error instanceof PlatformError && (error.effect === "unknown" || error.code === "OUTCOME_UNKNOWN");
 const retryableRead = (error) => error instanceof TypeError ||
     error instanceof PlatformError && (error.status >= 500 || ["SERVICE_NOT_READY", "OPERATION_IN_PROGRESS"].includes(error.code ?? ""));
+const closed = new Set(["closed", "failed", "not_adopted"]);
 async function verify(read, original, signal) {
     try {
         return await read();
@@ -33,7 +34,8 @@ export class AgentSessionsResource {
     byRequest(machineId, requestId, signal) {
         return this.client.get(machinePath(machineId) + "/by-request/" + encodeURIComponent(requestId), signal);
     }
-    async start(machineId, spec, options = {}) {
+    /** Submit the durable start operation and return its receipt immediately. */
+    async startOperation(machineId, spec, options = {}) {
         const current = options.revision === undefined || options.generation === undefined
             ? await this.client.getMachine(machineId, options.signal) : undefined;
         return this.client.mutate(machinePath(machineId), {
@@ -41,22 +43,64 @@ export class AgentSessionsResource {
             expected_generation: options.generation ?? current?.binding_generation,
         }, { ...options, revision: options.revision ?? current?.revision });
     }
+    /** Start a session and wait until it can receive its first message. */
+    async start(machineId, spec, { timeoutMs, ...options } = {}) {
+        const requestId = spec.request_id ?? options.intent?.key ?? crypto.randomUUID();
+        const { signal } = options;
+        let operationId;
+        try {
+            operationId = (await this.startOperation(machineId, { ...spec, request_id: requestId }, options)).operation_id;
+        }
+        catch (error) {
+            if (!unknown(error))
+                throw error;
+            operationId = error.operationId ??
+                (await verify(() => this.byRequest(machineId, requestId, signal), error, signal)).operation_id;
+            if (!operationId)
+                throw error;
+        }
+        if (!operationId)
+            throw new Error("Agent start returned no operation receipt");
+        const receipt = operationId;
+        let committed = false;
+        return observeUntil("agent session", requestId, async (observe) => {
+            if (!committed) {
+                await this.client.waitOperationSuccess(receipt, { timeoutMs: 0, signal: observe });
+                committed = true;
+            }
+            const session = await this.byRequest(machineId, requestId, observe);
+            if (!session.session_id || session.operation_id !== receipt)
+                throw new Error("Agent start returned a different session receipt");
+            if (closed.has(session.state))
+                throw new Error(session.error_code ?? `Agent session is ${session.state}`);
+            return session;
+        }, session => session.state === "idle" || session.state === "running", { timeoutMs, signal });
+    }
     branch(machineId, forkOperationId, sourceSessionId, spec, options) {
-        return this.start(machineId, { ...spec, fork_operation_id: forkOperationId, source_session_id: sourceSessionId }, options);
+        return this.startOperation(machineId, { ...spec, fork_operation_id: forkOperationId, source_session_id: sourceSessionId }, options);
     }
     request(sessionId, requestId, signal) {
         return this.client.get(path(sessionId) + "/requests/" + encodeURIComponent(requestId), signal);
     }
-    send(sessionId, input, options = {}) {
-        return this.client.mutate(path(sessionId) + "/messages", {
-            ...input, request_id: input.request_id ?? options.intent?.key ?? crypto.randomUUID(),
-        }, options);
+    async send(sessionId, input, options = {}) {
+        const requestId = input.request_id ?? options.intent?.key ?? crypto.randomUUID();
+        try {
+            return await this.client.mutate(path(sessionId) + "/messages", { ...input, request_id: requestId }, options);
+        }
+        catch (error) {
+            if (!unknown(error))
+                throw error;
+            return verify(() => this.request(sessionId, requestId, options.signal), error, options.signal);
+        }
     }
     turn(sessionId, turnId, signal) {
         return this.client.get(path(sessionId) + "/turns/" + encodeURIComponent(turnId), signal);
     }
     eventPage(sessionId, afterSeq = 0, signal) {
         return this.client.get(query(path(sessionId) + "/events", { after_seq: String(checkedInteger(afterSeq, "afterSeq")), limit: "100" }), signal);
+    }
+    watch(sessionId, options = {}) {
+        return this.events(sessionId, { ...options, follow: true });
     }
     async *events(sessionId, { afterSeq = 0, follow = true, signal, onGap } = {}) {
         let failures = 0;
@@ -111,6 +155,9 @@ export class AgentSessionsResource {
     runs(machineId, signal) {
         return this.client.pages(machineId ? query("agent-runs", { machine_id: machineId }) : "agent-runs", 100, signal);
     }
+    history(machineId, signal) {
+        return this.runs(machineId, signal);
+    }
     wait(sessionId, requestId, options) {
         let failures = 0;
         return observeUntil("agent request", requestId, async (signal) => {
@@ -139,49 +186,39 @@ export class AgentSessionsResource {
             throw new TypeError("A reused agent session cannot accept start settings");
         if (!sessionId && !start)
             throw new TypeError("Start settings are required for a new agent session");
-        if (sessionId && (await this.get(sessionId, signal)).machine_id !== machineId) {
-            throw new TypeError("The session belongs to a different machine");
+        if (sessionId) {
+            const current = await this.get(sessionId, signal);
+            if (current.machine_id !== machineId)
+                throw new TypeError("The session belongs to a different machine");
+            if (closed.has(current.state))
+                throw new Error(current.error_code ?? `Agent session is ${current.state}`);
         }
+        const close = !sessionId && !keep;
+        const startId = start && (start.request_id ?? options.intent?.key ?? crypto.randomUUID());
         let id = sessionId;
         let operationId;
         let sent;
         const requestId = input.request_id ?? crypto.randomUUID();
         let turn;
         try {
-            if (start) {
-                const startId = start.request_id ?? options.intent?.key ?? crypto.randomUUID();
-                try {
-                    operationId = (await this.start(machineId, { ...start, request_id: startId }, options)).operation_id;
-                }
-                catch (error) {
-                    if (!unknown(error))
-                        throw error;
-                    operationId = error.operationId ??
-                        (await verify(() => this.byRequest(machineId, startId, signal), error, signal)).operation_id;
-                    if (!operationId)
-                        throw error;
-                }
-                id = (await this.byRequest(machineId, startId, signal)).session_id;
-                await this.client.waitOperationSuccess(operationId, { timeoutMs, signal });
+            if (start && startId) {
+                const session = await this.start(machineId, { ...start, request_id: startId }, options);
+                id = session.session_id;
+                operationId = session.operation_id;
             }
             if (!id)
                 throw new Error("Agent start returned no session ID");
-            try {
-                sent = await this.send(id, { ...input, request_id: requestId }, { signal });
-            }
-            catch (error) {
-                if (!unknown(error))
-                    throw error;
-                const session = id;
-                sent = await verify(() => this.request(session, requestId, signal), error, signal);
-            }
+            sent = await this.send(id, { ...input, request_id: requestId }, { signal });
             turn = await this.wait(id, requestId, { timeoutMs, signal });
         }
         catch (error) {
-            if (id && !sessionId)
-                await this.close(id, false, { signal: AbortSignal.timeout(5000) }).catch(() => { });
-            if (id && sessionId && signal?.aborted) {
-                const cleanup = AbortSignal.timeout(5000);
+            const cleanup = AbortSignal.timeout(5000);
+            if (close && !id && startId) {
+                id = (await this.byRequest(machineId, startId, cleanup).catch(() => undefined))?.session_id;
+            }
+            if (id && close)
+                await this.close(id, false, { signal: cleanup }).catch(() => { });
+            if (id && !close && signal?.aborted) {
                 const owned = await this.request(id, requestId, cleanup).catch(() => sent);
                 if (owned?.message_id && owned.delivery !== "joined") {
                     await this.interrupt(id, { message_id: owned.message_id }, { signal: cleanup }).catch(() => { });
@@ -191,7 +228,7 @@ export class AgentSessionsResource {
         }
         const result = {
             session_id: id, operation_id: operationId, request_id: requestId, turn,
-            reply: turn.last_reply ?? "", kept: Boolean(keep || sessionId),
+            reason: turn.finish_reason ?? "unknown", reply: turn.last_reply ?? "", kept: !close,
         };
         if (!result.kept) {
             try {

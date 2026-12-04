@@ -113,6 +113,51 @@ with Client(os.environ["SANDBOX_URL"], os.environ["SANDBOX_TOKEN"]) as client:
 PY
 ```
 
+### Delegate from a guest
+
+Install the 0.1.1 SDK in a parent machine with Guest access enabled. Set `CHILD_MACHINE` to the ID of a running child that this parent created. The child needs a working harness login. `GuestClient` uses the parent machine's verified identity, so these examples do not require a platform token.
+
+```bash
+node --input-type=module <<'JS'
+import { GuestClient } from "@sandbox-platform/client/node"
+const child = process.env.CHILD_MACHINE
+if (!child) throw Error("Set CHILD_MACHINE to a child you created")
+const guest = new GuestClient()
+try {
+  const session = await guest.agents.start(child, { harness: "codex", guest_account: true })
+  await guest.agents.send(session.session_id, { input: "Review this workspace's tests.", when: "now" })
+  for await (const event of guest.agents.watch(session.session_id, { afterSeq: session.last_seq })) {
+    console.log(event)
+    if (event.type === "turn.finished") break
+  }
+  for await (const run of guest.agents.history(child)) console.log(run.finish_reason)
+  await guest.agents.close(session.session_id, true)
+} finally {
+  guest.close()
+}
+JS
+```
+
+```bash
+python - <<'PY'
+import os
+from sandbox_platform import GuestClient
+
+with GuestClient() as guest:
+    child = os.environ["CHILD_MACHINE"]
+    result = guest.agents.run(
+        child, {"input": "Review this workspace's tests."},
+        start={"harness": "codex", "guest_account": True}, keep=True,
+    )
+    session = result["session_id"]
+    follow_up = guest.agents.run(child, {"input": "Summarize the most important finding."}, session_id=session)
+    print(follow_up["reason"], follow_up["reply"])
+    guest.agents.close(session, when_done=True)
+PY
+```
+
+`start` returns a session ready for `send`. Use `startOperation` or `start_operation` to submit start and receive the operation ID immediately. `send` returns when the message is accepted. Use `when: "now"` to send an instruction during a turn. `watch` resumes from `afterSeq` or `after_seq` for a saved session ID, and `history` reads finished turns for the child machine. `run` closes a new session after the turn and any background work unless you pass `keep`. A reused session stays open.
+
 ## Run scheduled and webhook-triggered jobs
 
 Use a Guest with the Automation template and a writable `/workspace`. From the client, generate and upload a heartbeat that increments a persistent counter every 15 minutes.

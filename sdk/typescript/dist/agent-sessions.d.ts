@@ -126,17 +126,26 @@ export type AgentInterrupt = {
     message_id: string;
     turn_id?: never;
 };
-export type AgentRunOptions = MachineWriteOptions & {
+export type AgentStartOptions = MachineWriteOptions & {
     timeoutMs?: number;
+};
+export type AgentRunOptions = AgentStartOptions & {
     sessionId?: string;
     start?: AgentStart;
     keep?: boolean;
 };
+export interface AgentEventOptions {
+    afterSeq?: number;
+    follow?: boolean;
+    signal?: AbortSignal;
+    onGap?: (resumeAfterSeq: number) => void;
+}
 export interface AgentRunResult {
     session_id: string;
     operation_id?: string;
     request_id: string;
     turn: AgentTurn;
+    reason: AgentFinishReason;
     reply: string;
     kept: boolean;
     close_error?: string;
@@ -150,22 +159,22 @@ export declare class AgentSessionsResource {
     }>;
     get(sessionId: string, signal?: AbortSignal): Promise<AgentSession>;
     byRequest(machineId: string, requestId: string, signal?: AbortSignal): Promise<AgentSession>;
-    start(machineId: string, spec: AgentStart, options?: MachineWriteOptions): Promise<Operation>;
+    /** Submit the durable start operation and return its receipt immediately. */
+    startOperation(machineId: string, spec: AgentStart, options?: MachineWriteOptions): Promise<Operation>;
+    /** Start a session and wait until it can receive its first message. */
+    start(machineId: string, spec: AgentStart, { timeoutMs, ...options }?: AgentStartOptions): Promise<AgentSession>;
     branch(machineId: string, forkOperationId: string, sourceSessionId: string, spec: Omit<AgentStart, "fork_operation_id" | "source_session_id">, options?: MachineWriteOptions): Promise<Operation>;
     request(sessionId: string, requestId: string, signal?: AbortSignal): Promise<AgentMessage>;
     send(sessionId: string, input: AgentSend, options?: WriteOptions): Promise<AgentMessage>;
     turn(sessionId: string, turnId: string, signal?: AbortSignal): Promise<AgentTurn>;
     eventPage(sessionId: string, afterSeq?: number, signal?: AbortSignal): Promise<AgentEventPage>;
-    events(sessionId: string, { afterSeq, follow, signal, onGap }?: {
-        afterSeq?: number;
-        follow?: boolean;
-        signal?: AbortSignal;
-        onGap?: (resumeAfterSeq: number) => void;
-    }): AsyncGenerator<AgentEvent>;
+    watch(sessionId: string, options?: Omit<AgentEventOptions, "follow">): AsyncGenerator<AgentEvent, any, any>;
+    events(sessionId: string, { afterSeq, follow, signal, onGap }?: AgentEventOptions): AsyncGenerator<AgentEvent>;
     interrupt(sessionId: string, target: AgentInterrupt, options?: WriteOptions): Promise<AgentSession>;
     respond(sessionId: string, providerRequestId: string, response: Record<string, unknown>, options?: WriteOptions): Promise<AgentSession>;
     close(sessionId: string, whenDone?: boolean, options?: WriteOptions): Promise<AgentSession>;
     runs(machineId?: string, signal?: AbortSignal): AsyncGenerator<AgentRunSummary, any, any>;
+    history(machineId?: string, signal?: AbortSignal): AsyncGenerator<AgentRunSummary, any, any>;
     wait(sessionId: string, requestId: string, options?: WaitOptions<AgentTurn | undefined>): Promise<AgentTurn>;
     run(machineId: string, input: AgentSend, options?: AgentRunOptions): Promise<AgentRunResult>;
 }

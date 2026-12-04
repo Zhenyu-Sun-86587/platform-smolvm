@@ -1,0 +1,102 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { BrowserClient } from "@sandbox-platform/client/browser"
+
+test("starts an available session and recovers accepted writes without resubmitting", async t => {
+  const starts = [], messages = [], closes = [], events = []
+  const receipt = { operation_id: "op_start", state: "succeeded", effect: "applied" }
+  let started = false
+  const session = () => ({ session_id: "session", operation_id: receipt.operation_id, machine_id: "child",
+    state: started ? "idle" : "starting" })
+  const client = new BrowserClient("https://platform.invalid", "auth", { fetch: async (url, init) => {
+    const body = init.body ? JSON.parse(init.body) : {}
+    const path = `${init.method ?? "GET"} ${url.pathname}`
+    switch (path) {
+      case "GET /v1/control": return Response.json({ control_epoch: "test" })
+      case "POST /v1/machines/child/agents":
+        starts.push(body.request_id)
+        if (body.request_id === "recover") throw new TypeError("lost start response")
+        return Response.json(receipt)
+      case "GET /v1/machines/child/agents/by-request/recover":
+      case "GET /v1/machines/child/agents/by-request/run":
+      case "GET /v1/machines/child/agents/by-request/keep":
+      case "GET /v1/agents/session": return Response.json(session())
+      case "GET /v1/operations/op_start/wait":
+        started = true
+        return Response.json(receipt)
+      case "POST /v1/agents/session/messages":
+        messages.push(body)
+        if (body.request_id === "now") throw new TypeError("lost message response")
+        return Response.json({ request_id: body.request_id, delivery: "started" })
+      case "GET /v1/agents/session/requests/now":
+        return Response.json({ request_id: "now", delivery: "joined", target_turn_id: "turn" })
+      case "GET /v1/agents/session/requests/work":
+        return Response.json({ request_id: "work", delivery: "started", target_turn_id: "turn" })
+      case "GET /v1/agents/session/turns/turn":
+        return Response.json({ turn_id: "turn", finish_reason: "done", last_reply: "complete" })
+      case "POST /v1/agents/session/close":
+        closes.push(body.when_done)
+        return Response.json(session())
+      case "GET /v1/agents/session/events": {
+        const seq = Number(url.searchParams.get("after_seq"))
+        events.push(seq)
+        return Response.json({ items: [{ seq: seq + 1, type: "turn.finished" }], next_after_seq: seq + 1, complete: true })
+      }
+      case "GET /v1/agent-runs":
+        assert.equal(url.searchParams.get("machine_id"), "child")
+        return Response.json({ items: [{ session_id: "session", turn_id: "turn" }] })
+      default: assert.fail(`Unexpected ${path}`)
+    }
+  } })
+  t.after(() => client.close())
+  const agent = client.agents
+  const options = { revision: 2, generation: 3 }
+  const operation = await agent.startOperation("child", { harness: "codex", request_id: "receipt" }, options)
+  assert.equal(operation.operation_id, "op_start")
+  assert.equal(started, false)
+  assert.deepEqual(await agent.start("child", { harness: "codex", request_id: "recover" }, options), session())
+  assert.equal(started, true)
+  assert.equal((await agent.send("session", { input: "A correction", when: "now", request_id: "now" })).delivery, "joined")
+  assert.equal(messages[0].when, "now")
+  const reused = await agent.run("child", { input: "Continue", request_id: "work" }, { sessionId: "session" })
+  assert.deepEqual([reused.reply, reused.reason, reused.kept], ["complete", "done", true])
+  assert.deepEqual(closes, [])
+  const fresh = await agent.run("child", { input: "Do work", request_id: "work" }, { ...options, start: { harness: "codex", request_id: "run" } })
+  assert.equal(fresh.kept, false)
+  assert.deepEqual(closes, [true])
+  const kept = await agent.run("child", { input: "Keep it", request_id: "work" },
+    { ...options, keep: true, start: { harness: "codex", request_id: "keep" } })
+  assert.equal(kept.kept, true)
+  assert.deepEqual(closes, [true])
+  assert.deepEqual(starts, ["receipt", "recover", "run", "keep"])
+  assert.equal(messages.filter(message => message.request_id === "now").length, 1)
+  const watch = await Array.fromAsync(agent.watch("session", { afterSeq: 9 }))
+  assert.deepEqual(watch.map(event => event.seq), [10])
+  assert.deepEqual(events, [9])
+  const history = await Array.fromAsync(agent.history("child"))
+  assert.deepEqual(history.map(item => item.turn_id), ["turn"])
+})
+
+test("cancel a reused session's own request without closing or interrupting joined work", async t => {
+  const cancelled = new AbortController()
+  const reason = new Error("stop observing")
+  const paths = []
+  const client = new BrowserClient("https://platform.invalid", "auth", { fetch: async (url, init) => {
+    const path = `${init.method ?? "GET"} ${url.pathname}`
+    paths.push(path)
+    switch (path) {
+      case "GET /v1/control": return Response.json({ control_epoch: "test" })
+      case "GET /v1/agents/reused": return Response.json({ session_id: "reused", machine_id: "child", state: "running" })
+      case "POST /v1/agents/reused/messages": return Response.json({ request_id: "request", delivery: "joined" })
+      case "GET /v1/agents/reused/requests/request":
+        cancelled.abort(reason)
+        return Response.json({ message_id: "msg", delivery: "joined" })
+      default: assert.fail(`Unexpected ${path}`)
+    }
+  } })
+  t.after(() => client.close())
+  await assert.rejects(client.agents.run("child", { input: "Correct", request_id: "request" },
+    { sessionId: "reused", signal: cancelled.signal }), error => error === reason)
+  assert.equal(paths.filter(path => path.endsWith("/requests/request")).length, 2)
+  assert.ok(!paths.some(path => /\/(interrupt|close)$/.test(path)))
+})
