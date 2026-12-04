@@ -93,6 +93,9 @@ func (c *client) quickFork() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if count > 1 && (m.PowerState == "stopped" || m.PowerState == "hibernated") {
+			return fmt.Errorf("machine %s is %s; batch Fork requires a running or standby source. For a System machine, omit --count to fork one child", m.ID, m.PowerState)
+		}
 		body["expected_generation"] = m.Generation
 		path := res("machines", m.ID)
 		summary := forkSummary(cmd, m, args[0], args[1], count)

@@ -63,7 +63,10 @@ func (e *Engine) NativeForkCapability(b registry.Binding, kind string) rt.Capabi
 }
 
 func (e *Engine) AdmitNativeForkMemory(b registry.Binding, kind, requested string) error {
-	if kind == rt.IndependentFork && (b.PowerState == registry.PowerHibernated || b.PowerState == registry.PowerStopped) {
+	if b.PowerState == registry.PowerHibernated || b.PowerState == registry.PowerStopped {
+		if kind != rt.IndependentFork {
+			return &Failure{"STATE_CONFLICT", "batch Fork requires a running or standby source. Fork one child at a time from a hibernated or stopped System machine"}
+		}
 		if rt.MemoryForkBackend(requested) != "auto" {
 			return &Failure{"MEMORY_FORK_UNAVAILABLE", "select automatic memory handling for a hibernated or stopped source"}
 		}

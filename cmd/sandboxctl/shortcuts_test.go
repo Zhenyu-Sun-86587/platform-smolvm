@@ -20,7 +20,10 @@ func TestShortcutRequests(t *testing.T) {
 		args, machine, path, body string
 	}{
 		{"fork demo child", vm, "/v1/machines/m_source/forks", `{"child_name":"child","expected_generation":7,"require_independent":true,"memory_fork_backend":"auto"}`},
+		{"fork m_source stopped-child", strings.Replace(vm, `"running"`, `"stopped"`, 1), "/v1/machines/m_source/forks", `{"child_name":"stopped-child","expected_generation":7,"require_independent":true,"memory_fork_backend":"auto"}`},
+		{"fork m_source hibernated-child --isolated", strings.Replace(vm, `"running"`, `"hibernated"`, 1), "/v1/machines/m_source/forks", `{"child_name":"hibernated-child","expected_generation":7,"require_independent":true,"memory_fork_backend":"auto","isolated":true}`},
 		{"fork m_source child --count 2 --memory-fork-backend kernel_cow", vm, "/v1/machines/m_source/fork-batches", `{"children":[{"name":"child-1"},{"name":"child-2"}],"expected_generation":7,"require_independent":true,"memory_fork_backend":"kernel_cow"}`},
+		{"fork m_source child --count 2", strings.Replace(vm, `"running"`, `"standby"`, 1), "/v1/machines/m_source/fork-batches", `{"children":[{"name":"child-1"},{"name":"child-2"}],"expected_generation":7,"require_independent":true,"memory_fork_backend":"auto"}`},
 		{"snap save m_source point", vm, saved, `{"name":"point","expected_generation":7,"purpose":"clone","capture_mode":"vm"}`},
 		{"snapshot save name:demo point --clean", vm, saved, `{"name":"point","expected_generation":7,"purpose":"clone","capture_mode":"managed_tasks"}`},
 		{"snap save demo point --recovery", vm, saved, `{"name":"point","expected_generation":7,"purpose":"recovery","capture_mode":"managed_tasks"}`},
@@ -104,7 +107,7 @@ func TestShortcutRejectsInvalidInputBeforeMutation(t *testing.T) {
 		{"fork m_source x --count 0", "between 1 and 20"},
 		{"fork m_source x --count 21", "between 1 and 20"},
 		{"fork m_source x --memory-fork-backend invalid", "--memory-fork-backend"},
-		{"fork m_source x --count 20", "machines clone m_source"},
+		{"fork m_source x --count 20", "batch Fork requires a running or standby source. For a System machine, omit --count to fork one child"},
 		{"snap save m_source b --clean --recovery", "group"},
 		{"snap save m_source /", "snapshot name"},
 		{"machines create child --size unknown", "unknown --size"},
