@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/netip"
 	"strings"
 	"testing"
@@ -19,10 +20,12 @@ import (
 type networkPoolWorker struct {
 	*poolWorker
 	workerclient.BindingControl
-	attachment workerclient.NetworkAttachment
-	lookups    int
-	lookupErr  error
-	membership workerclient.NetworkMembershipRequest
+	attachment  workerclient.NetworkAttachment
+	lookups     int
+	lookupErr   error
+	membership  workerclient.NetworkMembershipRequest
+	dns         workerclient.PrivateDNSRequest
+	receiptName string
 }
 
 func (w *networkPoolWorker) LookupAttachment(_ context.Context, ref workerclient.Execution) (workerclient.NetworkAttachment, error) {
@@ -40,6 +43,17 @@ func (w *networkPoolWorker) LookupAttachment(_ context.Context, ref workerclient
 func (w *networkPoolWorker) ApplyMachineNetworkMembership(_ context.Context, request workerclient.NetworkMembershipRequest) (workerclient.NetworkMembership, error) {
 	w.membership = request
 	return request.Membership, nil
+}
+
+func (w *networkPoolWorker) SetPrivateMachineDNS(_ context.Context, request workerclient.PrivateDNSRequest) (workerclient.PrivateDNSReceipt, error) {
+	if request.Expected != w.membership.Expected {
+		return workerclient.PrivateDNSReceipt{}, registry.ErrStaleObservation
+	}
+	w.dns = request
+	if w.receiptName != "" {
+		return workerclient.PrivateDNSReceipt{Name: w.receiptName}, nil
+	}
+	return workerclient.PrivateDNSReceipt{Name: request.Name}, nil
 }
 
 func TestWarmPoolClaimsChildOnPublishedDefaultNetwork(t *testing.T) {
@@ -194,6 +208,19 @@ func testWarmPoolDefaultNetwork(t *testing.T) {
 	if err != nil || hit.State != registry.Dispatching || hit.Stage != "warm_organization_network" || machine.CurrentBinding != nil {
 		t.Fatalf("warm stock escaped before its Worker policy was applied: %s/%s, binding %+v, %v", hit.State, hit.Stage, machine.CurrentBinding, err)
 	}
+	worker.receiptName = "stock.machine.private"
+	if err := e.drive(ctx, hit); !errors.Is(err, registry.ErrStaleObservation) {
+		t.Fatalf("wrong DNS receipt was accepted: %v", err)
+	}
+	machine, err = e.DB.GetMachine(ctx, hit.MachineID)
+	if err != nil || machine.CurrentBinding != nil {
+		t.Fatalf("warm stock published without its requested DNS name: %+v, %v", machine.CurrentBinding, err)
+	}
+	hit, err = e.DB.GetOperation(ctx, hit.ID)
+	if err != nil || hit.State != registry.Dispatching || hit.Stage != "warm_organization_network" {
+		t.Fatalf("warm stock reservation was lost after the wrong DNS receipt: %s/%s, %v", hit.State, hit.Stage, err)
+	}
+	worker.receiptName = ""
 	if err := e.drive(ctx, hit); err != nil {
 		t.Fatal(err)
 	}
@@ -231,6 +258,9 @@ func testWarmPoolDefaultNetwork(t *testing.T) {
 	if witness.Expected != expected || witness.Membership.Isolated || len(witness.Membership.Networks) != 1 ||
 		!strings.HasPrefix(witness.Membership.Networks[0], "org-") {
 		t.Fatalf("Worker did not apply the organization default to the claimed execution: %+v", witness)
+	}
+	if worker.dns.Expected != expected || worker.dns.Name != "native-default.machine.private" {
+		t.Fatalf("Worker did not name the claimed execution: %+v", worker.dns)
 	}
 	if _, err := e.DB.DB().ExecContext(ctx, `UPDATE meta SET settings_json=json_set(settings_json,'$.default_network_mode','fixed_internal')`); err != nil {
 		t.Fatal(err)

@@ -8,11 +8,15 @@ import (
 	"sandbox-platform/internal/runtime/workerclient"
 )
 
+func privateMachineDNSName(name string) string {
+	return SanitizeGuestHostname(name) + ".machine.private"
+}
+
 func (e *Engine) reconcilePrivateMachineDNS(ctx context.Context, m registry.Machine, b registry.Binding, adapter rt.Adapter, status WorkerLifecycleStatus) {
 	if !status.PrivateMachineDNS || status.Power != "RUNNING" || status.Execution() != WorkerExecution(b) {
 		return
 	}
-	name := SanitizeGuestHostname(m.Name) + ".machine.private"
+	name := privateMachineDNSName(m.Name)
 	if status.MachineDNSName == name {
 		return
 	}

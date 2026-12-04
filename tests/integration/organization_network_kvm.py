@@ -58,8 +58,11 @@ def exercise(platform, physical_network, serve, *, warm=False):
     serve(platform, dst_ref, "tcp", SERVICE_PORT)
     network = f"machines/{destination}/network"
     endpoint = wait_for(lambda: view if (view := f.owner.app(network, organization=f.primary))["state"] == "published" else None)
-    name, address = endpoint["machine_dns_name"], endpoint["private_ipv4"]
-    assert name and address, endpoint
+    label = "warm-target" if warm else "target"
+    name = f"organization-{run}-{label}.machine.private"
+    assert endpoint.get("machine_dns_name") == name, endpoint
+    address = endpoint["private_ipv4"]
+    assert address, endpoint
     probe = r'''
 use IO::Socket::INET;
 $SIG{ALRM}=sub { exit 4; };

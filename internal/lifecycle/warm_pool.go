@@ -695,16 +695,30 @@ func (j *Job) publishOrganizationWarmCreate(ctx context.Context) error {
 		return err
 	}
 	execution := observation.Native.Execution
-	receipt, err := worker.ApplyMachineNetworkMembership(ctx, workerclient.NetworkMembershipRequest{
-		Expected:   workerclient.Execution{InstanceID: execution.InstanceID, IncarnationID: execution.IncarnationID, Epoch: execution.ExecutionEpoch},
-		Membership: *desired,
-	})
+	scope := workerclient.Execution{InstanceID: execution.InstanceID, IncarnationID: execution.IncarnationID, Epoch: execution.ExecutionEpoch}
+	receipt, err := worker.ApplyMachineNetworkMembership(ctx, workerclient.NetworkMembershipRequest{Expected: scope, Membership: *desired})
 	if err != nil {
 		// The stock reservation and exact execution remain durable across retries.
 		return err
 	}
 	if receipt.PolicyRevision != desired.PolicyRevision || receipt.Isolated != desired.Isolated || !slices.Equal(receipt.Networks, desired.Networks) {
 		return registry.ErrStaleObservation
+	}
+	if observation.Native.NetworkIdentity == "published" {
+		// A stock Fork has no launch hostname for Worker DNS to inherit.
+		// Set the user-visible name only after the organization policy is in place.
+		dns := workerclient.PrivateDNSForAdapter(j.Runtime, j.Binding.RuntimeBundleID)
+		if dns == nil {
+			return j.fail(ctx, rt.ErrUnsupported)
+		}
+		name := privateMachineDNSName(j.Op.MachineName)
+		named, err := dns.SetPrivateMachineDNS(ctx, workerclient.PrivateDNSRequest{Expected: scope, Name: name})
+		if err != nil {
+			return err
+		}
+		if named.Name != name {
+			return registry.ErrStaleObservation
+		}
 	}
 	if err := j.DB.CheckGuestDispatch(ctx, j.Op.ID); err != nil {
 		return err
