@@ -700,24 +700,24 @@ func (s *Server) machineRoutes() {
 		if err != nil {
 			return err
 		}
-		ms, err := s.DB.ListMachines(r.Context())
+		viewer := p.ID
+		if p.OrganizationKey {
+			viewer = ""
+		}
+		ms, err := s.DB.ListOrganizationMachines(r.Context(), p.OrganizationID, viewer)
+		scope := p
+		scope.MachineAccess = nil
 		if err != nil {
 			return err
 		}
 		visible := make([]machineView, 0, len(ms))
 		for _, m := range ms {
-			if p.Allows("read", m.ID) && machinespec.MatchLabels(metadata[m.ID].Labels, selectors) {
+			if scope.Allows("read", m.ID) && machinespec.MatchLabels(metadata[m.ID].Labels, selectors) {
 				v, err := s.viewMachine(r.Context(), m, false)
 				if err != nil {
 					return err
 				}
 				v.projectManagedSSHPrincipal(p)
-				if p.OrganizationID != "" {
-					v.MachineOwnership, err = s.DB.MachineOwnership(r.Context(), m.ID)
-					if err != nil {
-						return err
-					}
-				}
 				v.Labels, v.DeleteAt = metadata[m.ID].Labels, metadata[m.ID].DeleteAt
 				visible = append(visible, v)
 			}
@@ -995,7 +995,7 @@ func (s *Server) machineRoutes() {
 	s.waitRoutes("operations", "op", "terminal", func(r *http.Request, p auth.Principal, until string, after int64) (any, bool, error) {
 		op, err := s.DB.GetOperation(r.Context(), r.PathValue("op"))
 		if err == nil {
-			err = s.authorizeOperation(r.Context(), p, op)
+			err = s.authorizeOperation(r.Context(), p, op, auth.ActionRead)
 		}
 		if err != nil || until == "" {
 			return op, true, err

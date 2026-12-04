@@ -10,9 +10,10 @@ import (
 )
 
 type previewSession struct {
-	Target, CredentialID, PrincipalID, Host string
-	Scope                                   auth.Scope
-	Expiry                                  time.Time
+	Target, CredentialID, PrincipalID, Host, OrganizationID string
+	OrganizationKey                                         bool
+	Scope                                                   auth.Scope
+	Expiry                                                  time.Time
 }
 
 const previewCookie = "__Host-sandbox-preview"
@@ -56,7 +57,7 @@ func (s *Server) issuePreview(w http.ResponseWriter, p auth.Principal, target, h
 	if err != nil {
 		return err
 	}
-	s.tickets.Store(key, previewSession{Target: target, CredentialID: p.CredentialID, PrincipalID: p.ID, Host: host, Scope: p.Scope, Expiry: time.Now().Add(30 * time.Second)})
+	s.tickets.Store(key, previewSession{Target: target, CredentialID: p.CredentialID, PrincipalID: p.ID, Host: host, OrganizationID: p.OrganizationID, OrganizationKey: p.OrganizationKey, Scope: p.Scope, Expiry: time.Now().Add(30 * time.Second)})
 	time.AfterFunc(30*time.Second, func() { s.tickets.Delete(key) })
 	return write(w, 200, map[string]string{"ticket": key, "action": "https://" + host + "/.sandbox/session"})
 }
@@ -102,14 +103,14 @@ func (s *Server) previewAuth(w http.ResponseWriter, r *http.Request, v service) 
 		}
 		// The preview cookie is confined to the selected service and host above.
 		// AccessAt revalidates the underlying credential's exact original scope.
-		principal := auth.Principal{ID: session.PrincipalID, CredentialID: session.CredentialID, Scope: session.Scope}
+		principal := auth.Principal{ID: session.PrincipalID, CredentialID: session.CredentialID, OrganizationID: session.OrganizationID, OrganizationKey: session.OrganizationKey, Scope: session.Scope}
 		if err := s.CheckAccessPrincipal(r.Context(), principal, v.MachineID); err != nil {
 			return p, false, err
 		}
 		return principal, false, principal.Authorize(auth.ActionTunnel, v.MachineID)
 	}
 	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
-		p, err := s.Auth.Authenticate(r.Context(), strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		p, _, err := s.authenticate(r)
 		return p, false, err
 	}
 	return p, false, auth.ErrUnauthenticated

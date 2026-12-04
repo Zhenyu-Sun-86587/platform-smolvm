@@ -62,6 +62,7 @@ type Template struct {
 }
 
 type Machine struct {
+	MachineOwnership
 	ReadinessRevision  int64           `json:"readiness_revision"`
 	ID                 string          `json:"machine_id"`
 	WorkerID           string          `json:"worker_id"`
@@ -194,6 +195,7 @@ const (
 )
 
 type Operation struct {
+	OrganizationID     string            `json:"organization_id,omitempty"`
 	ID                 string            `json:"operation_id"`
 	WorkerID           string            `json:"worker_id"`
 	RuntimeInstanceID  string            `json:"runtime_instance_id,omitempty"`

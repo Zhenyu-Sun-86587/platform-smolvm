@@ -16,7 +16,7 @@ import (
 	rt "sandbox-platform/internal/runtime"
 )
 
-const operationColumns = `id, control_epoch, COALESCE(principal_id, ''), COALESCE(machine_id, ''),
+const operationColumns = `id, COALESCE(organization_id, ''), control_epoch, COALESCE(principal_id, ''), COALESCE(machine_id, ''),
 	COALESCE(source_machine_id, ''), COALESCE(binding_id, ''), binding_generation, runtime_name,
 	kind, state, stage, request_json, COALESCE(dispatch_json, ''), COALESCE(result_json, ''),
 	COALESCE(error_json, ''), effect, created_at, updated_at, version, heavy, wake_pending,
@@ -29,7 +29,7 @@ func scanOperation(row scanner) (Operation, error) {
 	var op Operation
 	var request, dispatch, result, failure string
 	var created, updated int64
-	err := row.Scan(&op.ID, &op.ControlEpoch, &op.PrincipalID, &op.MachineID, &op.SourceMachineID, &op.BindingID,
+	err := row.Scan(&op.ID, &op.OrganizationID, &op.ControlEpoch, &op.PrincipalID, &op.MachineID, &op.SourceMachineID, &op.BindingID,
 		&op.BindingGeneration, &op.RuntimeName, &op.Kind, &op.State, &op.Stage, &request, &dispatch, &result, &failure,
 		&op.Effect, &created, &updated, &op.Version, &op.Heavy, &op.WakePending, &op.SourceDisposition, &op.SourceLockReleased,
 		&op.WorkerID, &op.RuntimeInstanceID, &op.RuntimeBundleID, &op.LocalInstanceID, &op.MachineName)
@@ -337,7 +337,7 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 	}
 	now := time.Now().UTC()
 	op := Operation{
-		ID: id, ControlEpoch: r.Epoch, PrincipalID: r.PrincipalID, Kind: r.Kind, MachineID: r.MachineID,
+		OrganizationID: r.IdempotencyOrganizationID, ID: id, ControlEpoch: r.Epoch, PrincipalID: r.PrincipalID, Kind: r.Kind, MachineID: r.MachineID,
 		State: Queued, Stage: "accepted", Effect: EffectNone, Request: json.RawMessage(request),
 		CreatedAt: now, UpdatedAt: now, Version: 1, Heavy: r.Heavy,
 	}
@@ -679,9 +679,9 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 		}
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO operations
-		(id, control_epoch, principal_id, machine_id, source_machine_id, binding_id, binding_generation, runtime_name,
+		(id, organization_id, control_epoch, principal_id, machine_id, source_machine_id, binding_id, binding_generation, runtime_name,
 		kind, state, stage, request_json, dispatch_json, effect, created_at, updated_at, heavy, worker_id, runtime_instance_id, runtime_bundle_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, op.ID, op.ControlEpoch, op.PrincipalID, nullable(op.MachineID),
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, op.ID, nullable(op.OrganizationID), op.ControlEpoch, op.PrincipalID, nullable(op.MachineID),
 		nullable(op.SourceMachineID), nullable(op.BindingID), op.BindingGeneration, op.RuntimeName, op.Kind, op.State, op.Stage,
 		request, nullable(string(op.Dispatch)), op.Effect, now.UnixMilli(), now.UnixMilli(), op.Heavy,
 		op.WorkerID, nullable(op.RuntimeInstanceID), nullable(op.RuntimeBundleID))

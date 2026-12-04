@@ -21,7 +21,7 @@ func (s *Server) operationsRoutes() {
 			if err != nil {
 				return err
 			}
-			if err = p.Authorize("manage", op.MachineID); err != nil {
+			if err = s.authorizeOperation(r.Context(), p, op, auth.ActionManage); err != nil {
 				return err
 			}
 			var version int64
@@ -56,10 +56,7 @@ func (s *Server) operationsRoutes() {
 	for route, kind := range map[string]string{"GET /v1/operations": "", "GET /v1/restores": "restore"} {
 		s.route(route, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 			items, err := s.DB.ListOperations(r.Context(), kind, func(op registry.Operation) bool {
-				if op.MachineID == "" {
-					return op.PrincipalID == p.ID || p.Allows(auth.ActionAdmin, "")
-				}
-				return s.authorizeOperation(r.Context(), p, op) == nil
+				return s.authorizeOperation(r.Context(), p, op, auth.ActionRead) == nil
 			})
 			if err != nil {
 				return err

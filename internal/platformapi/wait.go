@@ -66,12 +66,6 @@ func (s *Server) machineSnapshot(r *http.Request, p auth.Principal, until string
 		return nil, false, err
 	}
 	v.projectManagedSSHPrincipal(p)
-	if p.OrganizationID != "" {
-		v.MachineOwnership, err = s.DB.MachineOwnership(ctx, id)
-		if err != nil {
-			return nil, false, err
-		}
-	}
 	if m.DeletedAt == nil {
 		product, err := s.DB.GetMachineSpec(ctx, id)
 		if err == nil {

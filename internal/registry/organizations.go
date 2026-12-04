@@ -72,9 +72,9 @@ func CreateOrganizationTx(ctx context.Context, tx *sql.Tx, name, ownerID string)
 }
 
 type MachineOwnership struct {
-	OrganizationID   string `json:"organization_id"`
-	OwnerPrincipalID string `json:"owner_principal_id"`
-	Visibility       string `json:"visibility"`
+	OrganizationID   string `json:"organization_id,omitempty"`
+	OwnerPrincipalID string `json:"owner_principal_id,omitempty"`
+	Visibility       string `json:"visibility,omitempty"`
 }
 
 func (o MachineOwnership) VisibleTo(organizationID, principalID string) bool {

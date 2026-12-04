@@ -104,7 +104,7 @@ func (s *Store) ListTemplates(ctx context.Context) ([]Template, error) {
 		ORDER BY name, version`, scanTemplate)
 }
 
-const machineColumns = `m.id, m.name, m.template_id, m.revision, m.binding_generation,
+const machineColumns = `m.id, COALESCE(own.organization_id,''), COALESCE(own.owner_principal_id,''), COALESCE(own.visibility,''), m.name, m.template_id, m.revision, m.binding_generation,
 	m.desired_power, m.spec_json, m.idle_policy_json, m.keep_running, m.last_user_activity_at,
 	m.deleted_at, COALESCE(m.current_binding_id, ''), COALESCE(l.operation_id, ''), m.worker_id, (SELECT COALESCE(MAX(seq),0) FROM events WHERE machine_id=m.id)`
 
@@ -112,7 +112,7 @@ func scanMachine(row scanner) (Machine, string, error) {
 	var m Machine
 	var bindingID, spec, idle string
 	var lastActivity, deleted sql.NullInt64
-	err := row.Scan(&m.ID, &m.Name, &m.TemplateID, &m.Revision, &m.BindingGeneration,
+	err := row.Scan(&m.ID, &m.OrganizationID, &m.OwnerPrincipalID, &m.Visibility, &m.Name, &m.TemplateID, &m.Revision, &m.BindingGeneration,
 		&m.DesiredPower, &spec, &idle, &m.KeepRunning, &lastActivity, &deleted, &bindingID, &m.ActiveOperationID, &m.WorkerID, &m.ReadinessRevision)
 	m.Spec = json.RawMessage(spec)
 	m.IdlePolicy = json.RawMessage(idle)
@@ -137,7 +137,8 @@ func attachBinding(m *Machine, b Binding) {
 
 func readMachine(ctx context.Context, q queryer, id string) (Machine, error) {
 	m, bindingID, err := scanMachine(q.QueryRowContext(ctx, "SELECT "+machineColumns+`
-		FROM machines m LEFT JOIN operation_locks l ON l.machine_id = m.id WHERE m.id = ?`, id))
+		FROM machines m LEFT JOIN operation_locks l ON l.machine_id = m.id
+		LEFT JOIN machine_ownership own ON own.machine_id=m.id WHERE m.id = ?`, id))
 	if err != nil || bindingID == "" {
 		return m, err
 	}
@@ -173,12 +174,24 @@ func (s *Store) MachineIdentitiesForRef(ctx context.Context, ref string) ([]Mach
 }
 
 func (s *Store) ListMachines(ctx context.Context) ([]Machine, error) {
+	return s.listMachines(ctx, false, "", "")
+}
+
+func (s *Store) ListOrganizationMachines(ctx context.Context, organization, visibleTo string) ([]Machine, error) {
+	return s.listMachines(ctx, true, organization, visibleTo)
+}
+
+func (s *Store) listMachines(ctx context.Context, scoped bool, organization, visibleTo string) ([]Machine, error) {
 	machines := []Machine{}
 	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
 		byBinding := make(map[string]int)
 		rows, err := tx.QueryContext(ctx, "SELECT "+machineColumns+`
 			FROM machines m LEFT JOIN operation_locks l ON l.machine_id = m.id
-			WHERE m.deleted_at IS NULL ORDER BY m.name, m.id`)
+			LEFT JOIN machine_ownership own ON own.machine_id=m.id
+			WHERE m.deleted_at IS NULL AND (NOT ? OR (own.organization_id=? AND (own.visibility='shared' OR own.owner_principal_id=?)
+				AND (?='' OR EXISTS(SELECT 1 FROM organization_members member
+					WHERE member.organization_id=own.organization_id AND member.principal_id=?))))
+			ORDER BY m.name, m.id`, scoped, organization, visibleTo, visibleTo, visibleTo)
 		if err != nil {
 			return err
 		}

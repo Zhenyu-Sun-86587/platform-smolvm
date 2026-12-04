@@ -105,9 +105,9 @@ type serviceEdit struct {
 	ExpectedGeneration int64         `json:"expected_generation,omitempty"`
 }
 type ticket struct {
-	Origin, Target, Secret string
-	Browser                bool
-	Expiry                 time.Time
+	Origin, Target, Secret, OrganizationID string
+	Browser                                bool
+	Expiry                                 time.Time
 }
 
 func (s *Server) serviceRoutes() {
@@ -272,7 +272,7 @@ func (s *Server) issueTicket(w http.ResponseWriter, r *http.Request, target stri
 	if r.Header.Get("Origin") != s.Config.API.PublicOrigin {
 		return auth.ErrForbidden
 	}
-	_, secret, err := s.authenticate(r)
+	p, secret, err := s.authenticate(r)
 	if err != nil {
 		return err
 	}
@@ -285,7 +285,7 @@ func (s *Server) issueTicket(w http.ResponseWriter, r *http.Request, target stri
 		return err
 	}
 	expiry := time.Now().Add(30 * time.Second)
-	s.tickets.Store(key, ticket{s.Config.API.PublicOrigin, target, secret, browser, expiry})
+	s.tickets.Store(key, ticket{s.Config.API.PublicOrigin, target, secret, p.OrganizationID, browser, expiry})
 	time.AfterFunc(30*time.Second, func() { s.tickets.Delete(key) })
 	return write(w, 200, map[string]any{"ticket": key, "expires_at": expiry.UTC()})
 }
@@ -314,10 +314,19 @@ func (s *Server) streamPrincipal(r *http.Request, target string) (auth.Principal
 		if t.Target != target || t.Origin != r.Header.Get("Origin") || time.Now().After(t.Expiry) {
 			return auth.Principal{}, auth.ErrForbidden
 		}
+		var p auth.Principal
+		var err error
 		if t.Browser {
-			return s.Auth.AuthenticateSession(r.Context(), t.Secret)
+			p, err = s.Auth.AuthenticateSession(r.Context(), t.Secret)
+		} else {
+			p, err = s.Auth.Authenticate(r.Context(), t.Secret)
 		}
-		return s.Auth.Authenticate(r.Context(), t.Secret)
+		if err != nil {
+			return p, err
+		}
+		r = r.Clone(r.Context())
+		r.Header.Set(OrganizationHeader, t.OrganizationID)
+		return s.currentOrganization(r, p)
 	}
 	return auth.Principal{}, auth.ErrUnauthenticated
 }

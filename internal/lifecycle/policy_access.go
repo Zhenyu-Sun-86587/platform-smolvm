@@ -52,15 +52,40 @@ func (e *Engine) CheckAccessPrincipal(ctx context.Context, p auth.Principal, mac
 }
 
 func (e *Engine) checkAccessPrincipal(ctx context.Context, p auth.Principal, machine, serviceID string) error {
-	var kind, scope string
-	err := e.DB.ReadDB().QueryRowContext(ctx, `SELECT c.kind,c.scope_json FROM credentials c JOIN principals p ON p.id=c.principal_id
+	var kind, scope, keyOrganization string
+	err := e.DB.ReadDB().QueryRowContext(ctx, `SELECT c.kind,c.scope_json,COALESCE(k.organization_id,'') FROM credentials c JOIN principals p ON p.id=c.principal_id
+		LEFT JOIN organization_keys k ON k.credential_id=c.id
         WHERE c.id=? AND p.id=? AND p.disabled=0 AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at>?) AND `+auth.MachineTokenIssuerActive,
-		p.CredentialID, p.ID, time.Now().UnixMilli()).Scan(&kind, &scope)
+		p.CredentialID, p.ID, time.Now().UnixMilli()).Scan(&kind, &scope, &keyOrganization)
 	if errors.Is(err, sql.ErrNoRows) {
 		return auth.ErrUnauthenticated
 	}
 	if err != nil {
 		return err
+	}
+	if machine != "" {
+		organizationID, viewer := p.OrganizationID, p.ID
+		if keyOrganization != "" {
+			if organizationID != "" && organizationID != keyOrganization {
+				return auth.ErrForbidden
+			}
+			organizationID, viewer = keyOrganization, ""
+		} else if organizationID == "" {
+			// Durable internal jobs retain the machine's organization even if
+			// their submitting device later switches.
+			ownership, err := e.DB.MachineOwnership(ctx, machine)
+			if err != nil {
+				return err
+			}
+			organizationID = ownership.OrganizationID
+		}
+		visible, err := e.DB.MachineVisible(ctx, machine, organizationID, viewer)
+		if err != nil {
+			return err
+		}
+		if !visible {
+			return registry.ErrNotFound
+		}
 	}
 	if kind == "client_certificate" {
 		var certificate struct {

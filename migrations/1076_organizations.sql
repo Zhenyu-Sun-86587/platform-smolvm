@@ -60,3 +60,5 @@ CREATE TABLE organization_keys (
     organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE
 );
 CREATE INDEX organization_keys_org ON organization_keys(organization_id, credential_id);
+ALTER TABLE operations ADD COLUMN organization_id TEXT REFERENCES organizations(id);
+CREATE INDEX operations_organization ON operations(organization_id, principal_id, created_at);

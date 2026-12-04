@@ -87,9 +87,18 @@ func (s *Server) changeMachineVisibility(w http.ResponseWriter, r *http.Request,
 
 // A delegated creator can observe their own create receipt in the same
 // organization. Access to the machine and subsequent operations is separate.
-func (s *Server) authorizeOperation(ctx context.Context, p auth.Principal, op registry.Operation) error {
-	err := p.Authorize(auth.ActionRead, op.MachineID)
-	if err == nil || !errors.Is(err, registry.ErrNotFound) || op.Kind != "create" || op.PrincipalID != p.ID {
+func (s *Server) authorizeOperation(ctx context.Context, p auth.Principal, op registry.Operation, action string) error {
+	if op.MachineID == "" {
+		if op.OrganizationID == "" {
+			return p.Authorize(auth.ActionAdmin, "")
+		}
+		if op.OrganizationID != p.OrganizationID || op.PrincipalID != p.ID {
+			return registry.ErrNotFound
+		}
+		return p.Authorize(action, "")
+	}
+	err := p.Authorize(action, op.MachineID)
+	if err == nil || !errors.Is(err, registry.ErrNotFound) || action != auth.ActionRead || op.Kind != "create" || op.PrincipalID != p.ID {
 		return err
 	}
 	o, err := s.DB.MachineOwnership(ctx, op.MachineID)
