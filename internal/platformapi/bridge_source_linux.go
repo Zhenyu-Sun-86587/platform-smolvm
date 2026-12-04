@@ -177,7 +177,7 @@ func (s *Server) automationBridgeFence(peer auth.AttestedGuestContext, expected 
 		if err := currentAutomationRun(ctx, s.DB.ReadDB(), run); err != nil {
 			return err
 		}
-		if _, err := s.automationActor(ctx, run.PrincipalID, run.CredentialID, run.MachineID); err != nil {
+		if _, err := s.automationActor(ctx, run.PrincipalID, run.CredentialID, run.GuestGrantID, run.MachineID); err != nil {
 			return err
 		}
 		return s.checkBridgeTask(ctx, b, run.TaskID)

@@ -179,7 +179,7 @@ func (s *Service) AuthorizeGuestOperation(ctx context.Context, tx *sql.Tx, peer 
 			children = append(children, child.MachineID)
 		}
 	case (op.Kind == "delete" || op.Kind == "stop") && p.Action == GuestDelete && p.Target == op.MachineID:
-	case (op.Kind == "task_start" || op.Kind == "task_cancel") && (p.Action == GuestTask || p.Action == GuestAgentSession) && p.Target == op.MachineID:
+	case (op.Kind == "task_start" || op.Kind == "task_cancel") && (p.Action == GuestTask || p.Action == GuestAgentSession || p.Action == GuestAutomation && op.Kind == "task_start") && p.Target == op.MachineID:
 	default:
 		return ErrForbidden
 	}

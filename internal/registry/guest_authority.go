@@ -81,6 +81,7 @@ func (s *Store) CheckGuestDispatch(ctx context.Context, operation string) error 
 		AND (o.kind='create' AND g.action='machine.create'
 			OR o.kind IN ('independent_fork','fork_batch','fork') AND g.action='machine.fork'
 			OR o.kind IN ('task_start','task_cancel') AND g.action IN ('machine.task','agent.session')
+			OR o.kind='task_start' AND g.action='automation.run'
 			OR o.kind IN ('delete','stop') AND g.action='machine.delete')
 		AND (g.action='machine.create' OR
 			(g.scope='target' AND g.target_machine_id=CASE o.kind WHEN 'fork' THEN o.source_machine_id ELSE o.machine_id END) OR

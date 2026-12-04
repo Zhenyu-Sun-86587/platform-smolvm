@@ -277,6 +277,90 @@ process.exitCode = 23;
         print("CLI one-shot preserved separate streams and exit 23", flush=True)
 
 
+def verify_guest_launch(platform, machine, ref):
+    """Use the product CLI from the Guest, with a dedicated and revocable self grant."""
+    cli = ["/usr/local/bin/sandboxctl", "guest", "run"]
+    once = f"{WORKSPACE}/guest-once.run.ts"
+    scheduled = f"{WORKSPACE}/guest-scheduled.run.ts"
+    write_guest(platform, ref, "guest-once.run.ts", """
+console.log("guest-once", process.argv.at(-1));
+console.error("guest stderr");
+process.exitCode = 23;
+""")
+    write_guest(platform, ref, "guest-scheduled.run.ts", """
+import { every } from "@sandbox-platform/automation";
+import { appendFileSync } from "node:fs";
+every("5s", () => appendFileSync("/root/m07/guest-ticks", "ran\\n"));
+""")
+
+    def run(*args, expected=0):
+        raw = platform.guest(ref, ["/usr/local/bin/sandboxctl", "--json", "guest", "run", *args], expected=expected)
+        return [json.loads(line) for line in raw.decode().splitlines()]
+
+    def rejected(*args):
+        raw = platform.guest(ref, ["/bin/sh", "-ec", 'if "$@" 2>"$0"; then exit 7; fi; cat "$0"',
+                                   f"{WORKSPACE}/guest-denied", *cli, *args])
+        return raw if b"PERMISSION_DENIED" in raw or b"403" in raw else None
+
+    assert rejected(once), "ungranted launch should be forbidden"
+
+    grant = platform.change("guest-grants", "m07-guest-automation-grant", {
+        "source_machine_id": machine, "action": "automation.run", "automatic": True, "scope": "self",
+        "maximum_uses": 100, "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+    }, status=200)
+
+    # Check the relay directly in addition to the product CLI.
+    code = """
+import http.client, json, socket, sys
+class GuestRelay(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+        self.sock.settimeout(10)
+        self.sock.connect((socket.VMADDR_CID_HOST, 6001))
+client = GuestRelay("guest-relay")
+client.request("POST", "/v1/guest/credential",
+               json.dumps({"action": "automation.run", "target_machine_id": sys.argv[1]}),
+               {"Content-Type": "application/json"})
+assert client.getresponse().status == 403
+"""
+    platform.guest(ref, [f"{INSTALL}/python/bin/python3", "-c", code, "m_unrelated"])
+    records = run(once, "--", "m07-argument", expected=23)
+    finished = records[-1]
+    assert finished["exit_code"] == 23 and not finished.get("job_id"), finished
+    chunks = {record["stream"]: base64.b64decode(record["data"]) for record in records[:-1]}
+    assert chunks == {"stdout": b"guest-once m07-argument\n", "stderr": b"guest stderr\n"}, records
+    assert run("receipt", finished["id"])[-1]["exit_code"] == 23
+
+    job = run(scheduled)[-1]["job_id"]
+    assert run("status", job)[-1]["state"] == "background"
+    marker = f"{WORKSPACE}/guest-ticks"
+    wait_for(lambda: platform.guest(ref, ["/usr/bin/test", "-s", marker]) == b"", retry=(RuntimeError,))
+    ticks = platform.guest(ref, ["/usr/bin/wc", "-l", marker]).decode().split()[0]
+    assert int(ticks) >= 1, ticks
+
+    path = f"machines/{machine}"
+    paused = platform.wait_capability(path, "state.hibernate")
+    platform.complete(platform.change(path + "/hibernate", "m07-guest-automation-hibernate", {}, paused))
+    assert platform.app(path)["power_state"] == "hibernated"
+    platform.app("guest-grants/" + grant["grant_id"], "DELETE", {},
+                 {"If-Control-Epoch": platform.epoch, "Idempotency-Key": "m07-guest-automation-revoke",
+                  "If-Match": f'"{grant["revision"]}"'}, 200)
+    time.sleep(6)
+    assert platform.app(path)["power_state"] == "hibernated"
+    platform.complete(platform.change(path + "/start", "m07-guest-automation-resume",
+                                      {"expected_power_state": "hibernated"}, platform.app(path)))
+    _, ref = platform.context(machine)
+    # A Worker that just resumed a snapshot can still be attaching its relay.
+    # Demand an actual authorization response after it becomes reachable.
+    wait_for(lambda: rejected("status", job), timeout=20)
+    time.sleep(6)
+    assert platform.guest(ref, ["/usr/bin/wc", "-l", marker]).decode().split()[0] == ticks
+    print("Guest automation launch", json.dumps({
+        "one_shot": finished["id"], "job": job, "ticks_before_revoke": int(ticks),
+        "ticks_after_revoke": int(ticks), "cross_machine": 403, "revoked": 403,
+    }), flush=True)
+
+
 def verify_ordinary_task(platform, machine):
     path = f"machines/{machine}"
     started = platform.change(path + "/tasks", "m07-ordinary-task", {
@@ -634,6 +718,8 @@ def exercise(platform):
         wait_for(lambda: platform.app(path).get("task_metadata_status") == "complete")
         _, ref = platform.context(machine)
         platform.guest(ref, ["/usr/bin/mkdir", "-p", WORKSPACE])
+        if platform.args.scenario == "guest-launch":
+            verify_guest_launch(platform, machine, ref)
         if platform.args.scenario == "sdk":
             verify_sdk_relay(platform, machine, ref)
         if platform.args.scenario != "sdk":
@@ -676,7 +762,7 @@ def main():
     parser.add_argument("--trace-worker", type=Path)
     parser.add_argument("--node", default="node")
     parser.add_argument("--work-dir", default=Path("/var/tmp"), type=Path)
-    parser.add_argument("--scenario", choices=("sdk", "one-shot", "wake", "fork", "raw", "descriptions", "snapshot"), default="wake")
+    parser.add_argument("--scenario", choices=("sdk", "one-shot", "wake", "fork", "raw", "descriptions", "snapshot", "guest-launch"), default="wake")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():

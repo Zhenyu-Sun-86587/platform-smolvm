@@ -40,6 +40,8 @@ type automationInput struct {
 	requireJob         bool
 	due                *time.Time
 	enable             bool
+	guestGrantID       string
+	admitGuest         func(context.Context, *sql.Tx, registry.Operation, bool) error
 	EntryPath          string   `json:"entry_path"`
 	Args               []string `json:"args,omitempty"`
 	RequestID          string   `json:"request_id,omitempty"`
@@ -63,7 +65,7 @@ func (s *Server) RegisterAutomationRoutes(accounts *composio.Service, tools *com
 		if err != nil {
 			return err
 		}
-		return s.automationLogs(w, r, run.Run)
+		return s.automationLogs(w, r, run.Run, nil)
 	})
 	s.route("POST /v1/automations", s.createAutomation)
 	s.route("GET /v1/machines/{machine}/automations", s.listAutomations)
@@ -83,7 +85,7 @@ func (s *Server) RegisterAutomationRoutes(accounts *composio.Service, tools *com
 		if err != nil {
 			return err
 		}
-		return s.automationLogs(w, r, automation.Run{MachineID: job.MachineID, TaskID: job.TaskID, Generation: job.Generation})
+		return s.automationLogs(w, r, automation.Run{MachineID: job.MachineID, TaskID: job.TaskID, Generation: job.Generation}, nil)
 	})
 	s.route("POST /v1/automations/{job}/restart", s.restartAutomation)
 	s.route("POST /v1/automations/{job}/stop", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -165,7 +167,7 @@ func (s *Server) readAutomationRun(w http.ResponseWriter, r *http.Request, p aut
 	return write(w, http.StatusOK, run.Run)
 }
 
-func (s *Server) automationLogs(w http.ResponseWriter, r *http.Request, run automation.Run) error {
+func (s *Server) automationLogs(w http.ResponseWriter, r *http.Request, run automation.Run, check func(context.Context) error) error {
 	if req := r.URL.Query().Get("generation"); req != "" && req != strconv.FormatInt(run.Generation, 10) {
 		return registry.ErrGeneration
 	}
@@ -186,10 +188,15 @@ func (s *Server) automationLogs(w http.ResponseWriter, r *http.Request, run auto
 		return err
 	}
 	return s.readMachineTask(w, r, t, "output",
-		map[string]any{"generation": run.Generation, "task_id": run.TaskID}, nil)
+		map[string]any{"generation": run.Generation, "task_id": run.TaskID}, check)
 }
 
 func (s *Server) runAutomation(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	return s.runAutomationRequest(w, r, p, "", nil)
+}
+
+func (s *Server) runAutomationRequest(w http.ResponseWriter, r *http.Request, p auth.Principal,
+	grantID string, admitGuest func(context.Context, *sql.Tx, registry.Operation, bool) error) error {
 	machine := r.PathValue("machine")
 	if err := p.Authorize(auth.ActionManage, machine); err != nil {
 		return err
@@ -206,10 +213,15 @@ func (s *Server) runAutomation(w http.ResponseWriter, r *http.Request, p auth.Pr
 		return registry.ErrInvalid
 	}
 	input.EntryPath = filepath.Clean(input.EntryPath)
-	rev, err := revision(r)
-	if err != nil {
-		return err
+	var rev int64
+	if admitGuest == nil {
+		var err error
+		rev, err = revision(r)
+		if err != nil {
+			return err
+		}
 	}
+	input.guestGrantID, input.admitGuest = grantID, admitGuest
 	env := envelope(r, p, input)
 	run, err := s.acceptAutomationRun(r.Context(), p, machine, input, env, rev, nil)
 	if err != nil {
@@ -242,8 +254,29 @@ func (s *Server) restartAutomation(w http.ResponseWriter, r *http.Request, p aut
 }
 
 func (s *Server) stopAutomation(w http.ResponseWriter, r *http.Request, p auth.Principal, remove bool) error {
+	return s.stopAutomationWithAdmission(w, r, p, remove, nil)
+}
+
+func (s *Server) stopAutomationWithAdmission(w http.ResponseWriter, r *http.Request, p auth.Principal, remove bool,
+	admitGuest func(context.Context, *sql.Tx) (func(), error)) error {
 	id := r.PathValue("job")
+	var release func()
+	if admitGuest != nil {
+		p.CredentialID = "" // The attested grant is verified in the mutation transaction.
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+	}
 	raw, err := s.applyMutation(r, p, map[string]bool{"remove": remove}, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+		if admitGuest != nil {
+			var err error
+			release, err = admitGuest(ctx, tx)
+			if err != nil {
+				return registry.MutationResult{}, err
+			}
+		}
 		current, err := automation.GetJob(ctx, tx, id)
 		if err != nil {
 			return registry.MutationResult{}, err
@@ -325,10 +358,14 @@ func (s *Server) acceptAutomationRun(ctx context.Context, p auth.Principal, mach
 		return automation.Run{}, registry.ErrGeneration
 	}
 	body := storedTask{taskRequest: taskRequest{Spec: spec, TaskKey: id}, ManagedAutomation: id}
+	credentialID := p.CredentialID
+	if input.admitGuest != nil {
+		credentialID = "" // Guest dispatch authority has its own credential record.
+	}
 	request := registry.AcceptRequest{
-		PrincipalID: p.ID, CredentialID: p.CredentialID, Epoch: env.Epoch, Key: env.Key, Scope: env.Scope, Kind: "task_start",
+		PrincipalID: p.ID, CredentialID: credentialID, Epoch: env.Epoch, Key: env.Key, Scope: env.Scope, Kind: "task_start",
 		MachineID: machine, ExpectedRevision: revision, ExpectedGeneration: m.BindingGeneration, Request: lifecycle.JSON(body),
-		AdmitRuntime: s.AdmitRuntime, AdmitNative: s.AdmitNativePower,
+		AdmitRuntime: s.AdmitRuntime, AdmitNative: s.AdmitNativePower, AdmitGuest: input.admitGuest,
 		OnAccepted: func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
 			if _, err := automation.GetRun(ctx, tx, id); !errors.Is(err, registry.ErrNotFound) {
 				if err != nil {
@@ -404,7 +441,7 @@ func (s *Server) acceptAutomationRun(ctx context.Context, p auth.Principal, mach
 			run := automation.RunRecord{Run: automation.Run{ID: id, MachineID: machine, EntryPath: input.EntryPath, Generation: generation,
 				TaskID: "task_" + strings.TrimPrefix(op.ID, "op_"), OperationID: op.ID, State: "running",
 				SourceDeviceID: source.DeviceID, SourceBinding: sourceBinding},
-				JobKey: jobID, Args: input.Args, PrincipalID: p.ID, CredentialID: p.CredentialID, SourceCredentialID: source.CredentialID,
+				JobKey: jobID, Args: input.Args, PrincipalID: p.ID, CredentialID: credentialID, GuestGrantID: input.guestGrantID, SourceCredentialID: source.CredentialID,
 				ControlEpoch: env.Epoch, BindingID: op.BindingID, BindingGeneration: op.BindingGeneration, Attempt: attempt}
 			if exists {
 				if previous.Enabled != nil {
@@ -422,7 +459,7 @@ func (s *Server) acceptAutomationRun(ctx context.Context, p auth.Principal, mach
 				now := s.automation.now().UTC()
 				previous.Generation, previous.Attempt, previous.State, previous.RunID = generation, attempt, "running", id
 				previous.TaskID, previous.Error, previous.NextAttemptAt, previous.LastRunAt = run.TaskID, "", nil, &now
-				previous.CredentialID = p.CredentialID
+				previous.CredentialID, previous.GuestGrantID = run.CredentialID, run.GuestGrantID
 				previous.SourceDeviceID, previous.SourceCredentialID, previous.SourceBinding = source.DeviceID, source.CredentialID, sourceBinding
 				previous.Args = input.Args
 				if err = automation.SaveJob(ctx, tx, previous); err != nil {
@@ -504,7 +541,8 @@ func (s *Server) prepareManagedAutomationTask(ctx context.Context, binding regis
 		return nil, err
 	}
 	config := automation.GuestConfig{RunID: run.ID, MachineID: run.MachineID, SourceDeviceID: run.SourceDeviceID,
-		BindingID: binding.ID, BindingGeneration: binding.Generation, IncarnationID: binding.IncarnationID, ExecutionEpoch: binding.ExecutionEpoch, Proof: proof, BridgeProof: bridgeProof}
+		BindingID: binding.ID, BindingGeneration: binding.Generation, IncarnationID: binding.IncarnationID, ExecutionEpoch: binding.ExecutionEpoch, Proof: proof, BridgeProof: bridgeProof,
+		AuthorizeSchedule: run.GuestGrantID != ""}
 	resolved[automation.ConfigEnv] = string(lifecycle.JSON(config))
 	return &tasks.ManagedPayload{AutomationRunID: run.ID}, nil
 }

@@ -25,6 +25,7 @@ const (
 	GuestFiles          = "machine.files"
 	GuestDelete         = "machine.delete"
 	GuestAgentSession   = "agent.session"
+	GuestAutomation     = "automation.run"
 	GuestGitCredentials = "git.credentials.use"
 	GuestLocalBridge    = "local_bridge.read"
 
@@ -91,7 +92,7 @@ func guestTarget(action, target string) bool {
 	switch action {
 	case GuestCreate, GuestList:
 		return target == ""
-	case GuestFork, GuestExec, GuestRead, GuestTask, GuestFiles, GuestDelete, GuestAgentSession, GuestGitCredentials, GuestLocalBridge:
+	case GuestFork, GuestExec, GuestRead, GuestTask, GuestFiles, GuestDelete, GuestAgentSession, GuestAutomation, GuestGitCredentials, GuestLocalBridge:
 		return validMachineID(target)
 	case GuestProxy:
 		return config.ValidCredentialProxyID(target)
@@ -159,6 +160,9 @@ func (s *Service) createGuestGrantTx(ctx context.Context, tx *sql.Tx, owner Prin
 	if grant.Action == GuestGitCredentials {
 		validTarget = validTarget && (grant.Scope == GuestScopeSelf ||
 			grant.Scope == GuestScopeTarget && grant.TargetMachineID == grant.SourceMachineID)
+	}
+	if grant.Action == GuestAutomation {
+		validTarget = validTarget && grant.Automatic && grant.Scope == GuestScopeSelf
 	}
 	if grant.Action == GuestLocalBridge {
 		validTarget = validTarget && grant.Scope == GuestScopeSelf &&

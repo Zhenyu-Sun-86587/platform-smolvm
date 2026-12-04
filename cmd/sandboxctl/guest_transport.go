@@ -127,8 +127,12 @@ func guestCredentialFor(req *http.Request) guestCredentialSelector {
 		if target == "self-delete" && suffix == "" && req.Method == http.MethodPost {
 			return guestCredentialSelector{Action: "machine.delete", Target: req.Header.Get("X-Guest-Target-Machine")}
 		}
+	case "automations", "automation-runs":
+		return guestCredentialSelector{Action: "automation.run"}
 	case "machines":
 		switch {
+		case suffix == "automations/run" || strings.HasPrefix(suffix, "automation-runs/by-request/"):
+			return guestCredentialSelector{Action: "automation.run", Target: target}
 		case target == "" && req.Method == http.MethodPost:
 			return guestCredentialSelector{Action: "machine.create"}
 		case target == "":

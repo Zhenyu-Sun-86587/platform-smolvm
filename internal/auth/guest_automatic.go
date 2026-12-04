@@ -111,10 +111,10 @@ func (s *Service) IssueAutomaticGuestCredential(ctx context.Context, peer Attest
 			return GuestCredential{}, err
 		}
 	}
-	if request.GrantID != "" && (request.Action != GuestLocalBridge || request.OperationID != "" || len(request.GrantID) > 128) {
+	if request.GrantID != "" && (request.Action != GuestLocalBridge && request.Action != GuestAutomation || request.OperationID != "" || len(request.GrantID) > 128) {
 		return GuestCredential{}, registry.ErrInvalid
 	}
-	if request.OperationID == "" && (request.Action == GuestGitCredentials || request.Action == GuestLocalBridge) {
+	if request.OperationID == "" && (request.Action == GuestGitCredentials || request.Action == GuestLocalBridge || request.Action == GuestAutomation) {
 		if request.Target != "" && request.Target != peer.MachineID {
 			return GuestCredential{}, ErrForbidden
 		}

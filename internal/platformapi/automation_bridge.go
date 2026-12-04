@@ -30,7 +30,7 @@ func (s *Server) automationDevice(w http.ResponseWriter, r *http.Request, peer a
 	if input.Type != "file_read" && input.Type != "clipboard_png" {
 		return registry.ErrInvalid
 	}
-	p, err := s.automationActor(r.Context(), run.PrincipalID, run.CredentialID, run.MachineID)
+	p, err := s.automationActor(r.Context(), run.PrincipalID, run.CredentialID, run.GuestGrantID, run.MachineID)
 	if err != nil {
 		return err
 	}

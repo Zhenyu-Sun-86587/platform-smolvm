@@ -31,6 +31,7 @@ func (s *Server) guestAutomationRoutes(mux *http.ServeMux, peer auth.AttestedGue
 	if s.automation == nil {
 		return
 	}
+	s.guestAutomationLaunchRoutes(mux, peer, verify)
 	mux.HandleFunc("POST /v1/guest/automation/{run}/{method}", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
 		run, err := s.authorizeAutomationGuest(r.Context(), peer, r.PathValue("run"), secret)
 		if err != nil {
@@ -60,7 +61,7 @@ func (s *Server) currentAutomationGuest(ctx context.Context, peer auth.AttestedG
 	if control.Maintenance || control.ControlEpoch != run.ControlEpoch {
 		return run, auth.ErrForbidden
 	}
-	if _, err := s.automationActor(ctx, run.PrincipalID, run.CredentialID, run.MachineID); err != nil {
+	if _, err := s.automationActor(ctx, run.PrincipalID, run.CredentialID, run.GuestGrantID, run.MachineID); err != nil {
 		return run, err
 	}
 	if err := currentAutomationRun(ctx, s.DB.ReadDB(), run); err != nil {
@@ -235,6 +236,9 @@ func (s *Server) resolveAutomationAccount(ctx context.Context, run automation.Ru
 }
 
 func (s *Server) preflightAutomation(w http.ResponseWriter, r *http.Request, run automation.RunRecord, input automation.Preflight) error {
+	if run.GuestGrantID != "" && !input.AuthorizeSchedule {
+		return agentFailure("CAPABILITY_UNSUPPORTED", "Upgrade the Guest automation runner to authorize scheduled work")
+	}
 	ctx := r.Context()
 	if !automationHash.MatchString(input.SourceHash) || len(input.Bindings) > 64 || run.Settled ||
 		(run.SourceHash != "" && run.SourceHash != input.SourceHash) {
@@ -434,7 +438,7 @@ func (s *Server) saveAutomationJob(ctx context.Context, tx *sql.Tx, run automati
 	job := automation.JobRecord{Job: automation.Job{ID: run.JobKey, MachineID: run.MachineID, EntryPath: run.EntryPath, Generation: run.Generation,
 		State: run.State, SourceHash: run.SourceHash, SourceDeviceID: run.SourceDeviceID, SourceBinding: run.SourceBinding, EnvRevision: run.EnvRevision,
 		Bindings: run.Bindings, Registrations: registrations, Attempt: run.Attempt, LastRunAt: &now, TaskID: run.TaskID,
-		Error: message, Name: current.Name, Definition: current.Definition}, ScriptContent: current.ScriptContent, RunID: run.ID, Args: run.Args, PrincipalID: run.PrincipalID, CredentialID: run.CredentialID, SourceCredentialID: run.SourceCredentialID}
+		Error: message, Name: current.Name, Definition: current.Definition}, ScriptContent: current.ScriptContent, RunID: run.ID, Args: run.Args, PrincipalID: run.PrincipalID, CredentialID: run.CredentialID, GuestGrantID: run.GuestGrantID, SourceCredentialID: run.SourceCredentialID}
 	return automation.SaveJob(ctx, tx, job)
 }
 

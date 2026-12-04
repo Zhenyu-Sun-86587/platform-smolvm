@@ -126,7 +126,10 @@ func (s *Server) reconcileAutomationRuns(ctx context.Context, now time.Time) err
 	return nil
 }
 
-func (s *Server) automationActor(ctx context.Context, id, credential, machine string) (auth.Principal, error) {
+func (s *Server) automationActor(ctx context.Context, id, credential, guestGrant, machine string) (auth.Principal, error) {
+	if guestGrant != "" {
+		return s.Auth.GuestAutomationActor(ctx, id, guestGrant, machine)
+	}
 	p := auth.Principal{ID: id, CredentialID: credential}
 	var scope []byte
 	err := s.DB.ReadDB().QueryRowContext(ctx, "SELECT scope_json FROM credentials WHERE id=? AND principal_id=?", credential, id).Scan(&scope)
@@ -145,6 +148,14 @@ func (s *Server) automationActor(ctx context.Context, id, credential, machine st
 	return p, s.CheckAccessPrincipal(ctx, p, machine)
 }
 
+func (s *Server) automationAccess(ctx context.Context, p auth.Principal, machine, guestGrant string,
+	check func(context.Context) error) (registry.Binding, func(), error) {
+	if guestGrant != "" {
+		return s.AccessGuest(ctx, p, machine, check)
+	}
+	return s.AccessAt(ctx, p, machine, lifecycle.AccessEndpoint{Trigger: "api_access", Revision: 1, Reauthorize: check})
+}
+
 func (s *Server) scheduleAutomation(parent context.Context, job automation.JobRecord) {
 	if _, loaded := s.automation.active.LoadOrStore(job.MachineID, struct{}{}); loaded {
 		return
@@ -159,7 +170,7 @@ func (s *Server) scheduleAutomation(parent context.Context, job automation.JobRe
 		defer func() { <-s.automation.slots; s.automation.active.Delete(job.MachineID) }()
 		ctx, stop := context.WithTimeout(parent, 2*time.Minute)
 		defer stop()
-		p, err := s.automationActor(ctx, job.PrincipalID, job.CredentialID, job.MachineID)
+		p, err := s.automationActor(ctx, job.PrincipalID, job.CredentialID, job.GuestGrantID, job.MachineID)
 		if err != nil {
 			return
 		}
@@ -171,17 +182,44 @@ func (s *Server) scheduleAutomation(parent context.Context, job automation.JobRe
 			if row.Generation != job.Generation || row.RunID != job.RunID || row.State != job.State {
 				return registry.ErrGeneration
 			}
-			return nil
+			_, err = s.automationActor(ctx, job.PrincipalID, job.CredentialID, job.GuestGrantID, job.MachineID)
+			return err
 		}
 		if err := check(ctx); err != nil {
 			return
 		}
 		if job.State == "background" {
-			_, release, err := s.AccessAt(ctx, p, job.MachineID, lifecycle.AccessEndpoint{Trigger: "api_access", Revision: 1, Reauthorize: check})
+			_, release, err := s.automationAccess(ctx, p, job.MachineID, job.GuestGrantID, check)
 			if err == nil {
 				release()
 			}
 			return
+		}
+
+		var input automationInput
+		if job.GuestGrantID != "" {
+			b, release, err := s.automationAccess(ctx, p, job.MachineID, job.GuestGrantID, check)
+			if err != nil {
+				return
+			}
+			defer release()
+			// Mint a dispatch-only credential for the current execution using the
+			// original grant. A new grant cannot revive a revoked schedule.
+			peer := guestContext(b)
+			ticket, err := s.Auth.IssueAutomaticGuestCredential(ctx, peer, auth.GuestCredentialRequest{
+				Action: auth.GuestAutomation, GrantID: job.GuestGrantID,
+			})
+			if err != nil {
+				return
+			}
+			caller, err := s.Auth.AuthenticateGuest(ctx, peer, ticket.Token, auth.GuestAutomation, b.MachineID)
+			if err != nil {
+				return
+			}
+			input.guestGrantID = job.GuestGrantID
+			input.admitGuest = func(ctx context.Context, tx *sql.Tx, op registry.Operation, replay bool) error {
+				return s.Auth.AuthorizeGuestOperation(ctx, tx, peer, ticket.Token, caller, op, replay, 0)
+			}
 		}
 
 		if job.State == "blocked" {
@@ -206,7 +244,7 @@ func (s *Server) scheduleAutomation(parent context.Context, job automation.JobRe
 			return
 		}
 		key := "retry_" + job.RunID
-		input := automationInput{EntryPath: job.EntryPath, Args: job.Args, RequestID: key}
+		input.EntryPath, input.Args, input.RequestID = job.EntryPath, job.Args, key
 		env := registry.MutationRequest{Epoch: control.ControlEpoch, Key: key, Scope: "POST /internal/automations/" + job.ID + "/recover"}
 		if job.CronDue(s.automation.now()) {
 			input.requireJob, input.due = true, job.NextScheduledAt
@@ -245,6 +283,19 @@ func (s *Server) reconcileAutomationRun(ctx context.Context, run automation.RunR
 	if err != nil {
 		return
 	}
+	if run.GuestGrantID != "" {
+		if _, err := s.automationActor(ctx, run.PrincipalID, run.CredentialID, run.GuestGrantID, run.MachineID); err != nil {
+			if errors.Is(err, auth.ErrForbidden) {
+				if b := m.CurrentBinding; b != nil && b.ID == run.BindingID && b.PowerState == registry.PowerRunning {
+					if err := s.cancelAutomationTask(ctx, *b, run); err != nil && !errors.Is(err, registry.ErrNotFound) {
+						return
+					}
+				}
+				s.finishAutomationRun(ctx, run, now, nil, "Guest automation grant was revoked or expired", true)
+			}
+			return
+		}
+	}
 	job, jobErr := automation.GetJob(ctx, s.DB.ReadDB(), run.JobKey)
 	current := jobErr == nil && job.Generation == run.Generation && job.RunID == run.ID
 	obsolete := jobErr == nil && !current || run.JobID != "" && (!current || job.State == "exited" || job.State == "paused")
@@ -257,12 +308,15 @@ func (s *Server) reconcileAutomationRun(ctx context.Context, run automation.RunR
 					return
 				}
 			case registry.PowerStandby, registry.PowerHibernated:
-				p, err := s.automationActor(ctx, run.PrincipalID, run.CredentialID, run.MachineID)
+				p, err := s.automationActor(ctx, run.PrincipalID, run.CredentialID, run.GuestGrantID, run.MachineID)
 				if err != nil {
 					return
 				}
 				call, stop := context.WithTimeout(ctx, 5*time.Second)
-				b, release, err := s.Access(call, p, run.MachineID)
+				b, release, err := s.automationAccess(call, p, run.MachineID, run.GuestGrantID, func(ctx context.Context) error {
+					_, err := s.automationActor(ctx, run.PrincipalID, run.CredentialID, run.GuestGrantID, run.MachineID)
+					return err
+				})
 				if err == nil {
 					err = s.cancelAutomationTask(call, b, run)
 					release()

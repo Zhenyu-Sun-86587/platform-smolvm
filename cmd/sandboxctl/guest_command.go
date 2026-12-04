@@ -247,6 +247,6 @@ func (c *client) guestCommand() *cobra.Command {
 		return guest.mutation(cmd, http.MethodPost, res("machines", machine.ID)+"/stop",
 			map[string]int64{"expected_generation": machine.Generation}, machine.Revision)
 	})
-	group.AddCommand(stop, cleanup, guest.guestDeleteSelfCommand(), guest.guestBridgeCommand())
+	group.AddCommand(stop, cleanup, guest.guestDeleteSelfCommand(), guest.guestBridgeCommand(), guest.guestAutomationCommand())
 	return group
 }

@@ -113,7 +113,7 @@ func (s *Server) guestDelegationRoutes(mux *http.ServeMux, peer auth.AttestedGue
 					return nil, false, auth.ErrForbidden
 				}
 				switch caller.Action {
-				case auth.GuestCreate, auth.GuestFork, auth.GuestTask, auth.GuestDelete, auth.GuestAgentSession:
+				case auth.GuestCreate, auth.GuestFork, auth.GuestTask, auth.GuestDelete, auth.GuestAgentSession, auth.GuestAutomation:
 				default:
 					return nil, false, auth.ErrForbidden
 				}

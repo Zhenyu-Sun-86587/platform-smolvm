@@ -149,17 +149,29 @@ func (c *client) runAutomation(cmd *cobra.Command, which, entry string, args []s
 	if err != nil {
 		return err
 	}
+	return c.runMachineAutomation(cmd, machine.ID, machine.Generation, machine.Revision, entry, args, false)
+}
+
+func (c *client) runMachineAutomation(cmd *cobra.Command, machineID string, generation, revision int64, entry string, args []string, guest bool) error {
 	timeout := c.waitTimeout
 	if timeout <= 0 && !c.noWait {
 		return errors.New("--wait-timeout must be positive")
 	}
-	target := res("machines", machine.ID) + "/automations/run"
-	input := &automationCLIRunRequest{EntryPath: entry, Args: args, ExpectedGeneration: machine.Generation}
-	raw, headers, err := c.automationMutation(cmd, http.MethodPost, target, input, machine.Revision)
+	target := res("machines", machineID) + "/automations/run"
+	input := &automationCLIRunRequest{EntryPath: entry, Args: args, ExpectedGeneration: generation}
+	command := "sandboxctl run"
+	if guest {
+		command = "sandboxctl guest run"
+	}
+	raw, headers, err := c.automationMutation(cmd, http.MethodPost, target, input, revision)
 	if err != nil {
 		var response *apiError
 		if !c.jsonOutput && headers != nil && (!errors.As(err, &response) || response.Status >= 500 || response.Detail.Effect == "unknown") {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Recover the run with sandboxctl run receipt %s --machine %s\n", input.RequestID, machine.ID)
+			if guest {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Recover the run with %s receipt %s --request\n", command, input.RequestID)
+			} else {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Recover the run with %s receipt %s --machine %s\n", command, input.RequestID, machineID)
+			}
 		}
 		return err
 	}
@@ -203,7 +215,7 @@ func (c *client) runAutomation(cmd *cobra.Command, which, entry string, args []s
 					fmt.Fprintf(cmd.ErrOrStderr(), "Connection required for %s (%s)\n", binding.Toolkit, alias)
 				}
 			}
-			fmt.Fprintln(cmd.ErrOrStderr(), "sandboxctl run logs "+run.JobID+" --follow")
+			fmt.Fprintln(cmd.ErrOrStderr(), command+" logs "+run.JobID+" --follow")
 			return nil
 		}
 		if run.TaskID != "" || run.State == "exited" {
@@ -230,7 +242,7 @@ func (c *client) runAutomation(cmd *cobra.Command, which, entry string, args []s
 			return nil
 		}
 		if err := waitAutomation(ctx, 400*time.Millisecond); err != nil {
-			return fmt.Errorf("observe run %s using sandboxctl run receipt %s: %w", run.ID, run.ID, err)
+			return fmt.Errorf("observe run %s using %s receipt %s: %w", run.ID, command, run.ID, err)
 		}
 		if err := c.get(ctx, res(automationRunsPath, run.ID), &raw); err != nil {
 			return err

@@ -81,6 +81,7 @@ type JobRecord struct {
 	Args               []string `json:"args,omitempty"`
 	PrincipalID        string   `json:"principal_id"`
 	CredentialID       string   `json:"credential_id"`
+	GuestGrantID       string   `json:"guest_grant_id,omitempty"`
 	SourceCredentialID string   `json:"source_credential_id,omitempty"`
 }
 
@@ -106,6 +107,7 @@ type RunRecord struct {
 	Args               []string        `json:"args,omitempty"`
 	PrincipalID        string          `json:"principal_id"`
 	CredentialID       string          `json:"credential_id"`
+	GuestGrantID       string          `json:"guest_grant_id,omitempty"`
 	SourceCredentialID string          `json:"source_credential_id,omitempty"`
 	BindingID          string          `json:"binding_id"`
 	BindingGeneration  int64           `json:"binding_generation"`
@@ -130,12 +132,14 @@ type GuestConfig struct {
 	SourceDeviceID    string `json:"source_device_id,omitempty"`
 	Proof             string `json:"proof"`
 	BridgeProof       string `json:"bridge_proof,omitempty"`
+	AuthorizeSchedule bool   `json:"authorize_schedule,omitempty"`
 }
 
 type Preflight struct {
-	SourceHash string       `json:"source_hash"`
-	Bindings   []Dependency `json:"bindings"`
-	Source     SourceBundle `json:"source,omitempty"`
+	SourceHash        string       `json:"source_hash"`
+	AuthorizeSchedule bool         `json:"authorize_schedule,omitempty"`
+	Bindings          []Dependency `json:"bindings"`
+	Source            SourceBundle `json:"source,omitempty"`
 }
 
 type Delivery struct {

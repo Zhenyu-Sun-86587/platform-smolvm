@@ -116,7 +116,7 @@ async function main() {
   if (config) {
     // The host verifies the private launch against its attested Guest peer.
     // The SDK still discovers its ordinary grant when the script uses it.
-    const decision = await api("preflight", plan)
+    const decision = await api("preflight", { ...plan, authorize_schedule: true })
     if (decision.blocked) {
       for (const dependency of decision.bindings) {
         if (dependency.connection_id) continue
@@ -213,8 +213,16 @@ async function main() {
     reportTimer.unref()
   }
 
+  const scheduleTimers = new Map()
+  const authorizationEnded = (error) => ["NOT_FOUND", "GENERATION_MISMATCH", "UNAUTHENTICATED", "PERMISSION_DENIED"].includes(error.code)
+  const stopSchedules = () => {
+    for (const timer of scheduleTimers.values()) clearTimeout(timer)
+    scheduleTimers.clear()
+  }
+
   function arm(registration, due) {
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      scheduleTimers.delete(registration.id)
       const now = Date.now()
       if (now < due) {
         arm(registration, due)
@@ -222,9 +230,20 @@ async function main() {
       }
       const next = registration.schedule.after(now)
       arm(registration, next)
-      report(registration, next)
-      void runHandler(registration, { scheduled_at: new Date(due).toISOString() })
+      const payload = { scheduled_at: new Date(due).toISOString() }
+      if (config?.authorize_schedule) {
+        void api("schedule", { next_at: { [registration.id]: new Date(next).toISOString() } })
+          .then(() => runHandler(registration, payload))
+          .catch((error) => {
+            if (authorizationEnded(error)) stopSchedules()
+            console.error(`Automation schedule was not authorized: ${error.message}`)
+          })
+      } else {
+        report(registration, next)
+        void runHandler(registration, payload)
+      }
     }, Math.min(Math.max(due - Date.now(), 0), 2147483647))
+    if (config?.authorize_schedule) scheduleTimers.set(registration.id, timer)
   }
 
   for (const registration of manifest) if (registration.kind === "schedule") {
@@ -264,7 +283,11 @@ async function main() {
           })().finally(() => activeEvents--)
         }
       }
-    } catch {
+    } catch (error) {
+      if (config?.authorize_schedule && authorizationEnded(error)) {
+        stopSchedules()
+        return
+      }
       // A paused or replaced execution cannot claim new events. Polling is
       // reconciled against the attested generation by the platform.
     }
