@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"sandbox-platform/internal/automation"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 )
@@ -89,21 +90,29 @@ func dormantWorkerReceipt(operation, kind, digest string) rt.OperationReceipt {
 }
 
 func TestDormantForkKeepsSourceFencedAndChoosesSavedMemoryOrDisks(t *testing.T) {
-	for _, name := range []string{"stopped", "hibernated", "explicit_isolation", "unreadable_memory", "fenced_activation", "missing_worker_error"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		stopped        bool
+		isolatedSource bool
+		isolatedTarget bool
+		memoryFailure  string
+	}{
+		{name: "stopped", stopped: true},
+		{name: "hibernated"},
+		{name: "stopped_inherits_isolation", stopped: true, isolatedSource: true},
+		{name: "hibernated_inherits_isolation", isolatedSource: true},
+		{name: "explicit_isolation", isolatedTarget: true},
+		{name: "stopped_explicit_isolation", stopped: true, isolatedTarget: true},
+		{name: "unreadable_memory", memoryFailure: "none"},
+		{name: "fenced_activation", memoryFailure: "commit"},
+		{name: "missing_worker_error", memoryFailure: "missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			engine, owner, epoch := runtimeTestEngine(t, ctx, &createRuntime{})
 			engine.Config.StateDir = t.TempDir()
 			engine.Config.Storage.MinBytes, engine.Config.Storage.MinPercent = 0, 0
-			worker := &dormantForkWorker{}
-			switch name {
-			case "unreadable_memory":
-				worker.memoryFailure = "none"
-			case "fenced_activation":
-				worker.memoryFailure = "commit"
-			case "missing_worker_error":
-				worker.memoryFailure = "missing"
-			}
+			worker := &dormantForkWorker{memoryFailure: tc.memoryFailure}
 			route := rt.BundleRoute{InstanceID: "fork-serve", BundleID: "fork-bundle"}
 			engine.runtimes = rt.NewResolver(engine.OfficialRuntime(), map[rt.BundleRoute]rt.Adapter{route: worker})
 			if err := engine.DB.RegisterRuntime(ctx, route, "fork.sock", json.RawMessage(`{}`)); err != nil {
@@ -114,7 +123,7 @@ func TestDormantForkKeepsSourceFencedAndChoosesSavedMemoryOrDisks(t *testing.T) 
 				t.Fatal(err)
 			}
 			power := registry.PowerHibernated
-			if name == "stopped" {
+			if tc.stopped {
 				power = registry.PowerStopped
 			}
 			if _, err := engine.DB.DB().ExecContext(ctx, `INSERT INTO machines(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running)
@@ -130,9 +139,10 @@ func TestDormantForkKeepsSourceFencedAndChoosesSavedMemoryOrDisks(t *testing.T) 
 				t.Fatal(err)
 			}
 			request := `{"child_name":"child","expected_generation":1}`
-			if name == "explicit_isolation" {
+			if tc.isolatedTarget {
 				request = `{"child_name":"child","expected_generation":1,"isolated":true}`
-			} else if worker.memoryFailure == "" {
+			}
+			if tc.isolatedSource {
 				tx, err := engine.DB.DB().BeginTx(ctx, nil)
 				if err != nil {
 					t.Fatal(err)
@@ -146,8 +156,11 @@ func TestDormantForkKeepsSourceFencedAndChoosesSavedMemoryOrDisks(t *testing.T) 
 					t.Fatal(err)
 				}
 			}
+			if tc.memoryFailure == "" {
+				seedDormantForkAutomation(t, engine, owner)
+			}
 			op, _, err := engine.DB.Accept(ctx, registry.AcceptRequest{Kind: "fork", MachineID: "original", Name: "child",
-				ExpectedGeneration: 1, ExpectedRevision: 1, PrincipalID: owner, Epoch: epoch, Scope: "POST /v1/machines/original/forks", Key: name,
+				ExpectedGeneration: 1, ExpectedRevision: 1, PrincipalID: owner, Epoch: epoch, Scope: "POST /v1/machines/original/forks", Key: tc.name,
 				Request: json.RawMessage(request),
 				AdmitNative: func(binding registry.Binding, kind string) error {
 					return engine.AdmitNativeForkMemory(binding, kind, "")
@@ -192,18 +205,25 @@ func TestDormantForkKeepsSourceFencedAndChoosesSavedMemoryOrDisks(t *testing.T) 
 			if finished.State != registry.Succeeded || len(finished.Children) != 1 || finished.Children[0].State != "ready" || !finished.SourceLockReleased {
 				t.Fatalf("the verified child did not publish: %s/%s %s", finished.State, finished.Stage, finished.Error)
 			}
+			childID := finished.Children[0].MachineID
+			isolated := tc.isolatedSource || tc.isolatedTarget
+			checkDormantForkAutomation(t, engine, finished, childID, owner, isolated)
+
 			policy := worker.launch.Parameters.NetworkPolicy
 			if power == registry.PowerHibernated {
 				policy = worker.restore.Parameters.NetworkPolicy
 			}
-			if policy == nil || !policy.Isolated || policy.PolicyRevision != 2 ||
-				(name == "explicit_isolation" && len(policy.Networks) != 0) ||
-				(name != "explicit_isolation" && strings.Join(policy.Networks, ",") != "fixture-net") {
-				t.Fatalf("the first execution did not receive its network policy: %+v", policy)
-			}
-			projected, err := engine.DB.MachineNetworkPolicy(ctx, finished.Children[0].MachineID)
-			if err != nil || projected.Status != "applied" || projected.AppliedRevision != policy.PolicyRevision {
+			projected, err := engine.DB.MachineNetworkPolicy(ctx, childID)
+			if err != nil || projected.Isolated != isolated {
 				t.Fatalf("published network policy = %+v %v", projected, err)
+			}
+			if isolated {
+				if policy == nil || !policy.Isolated || policy.PolicyRevision != 2 || projected.Status != "applied" ||
+					projected.AppliedRevision != policy.PolicyRevision ||
+					(tc.isolatedTarget && len(policy.Networks) != 0) ||
+					(tc.isolatedSource && strings.Join(policy.Networks, ",") != "fixture-net") {
+					t.Fatalf("the first execution did not receive its network policy: %+v", policy)
+				}
 			}
 			if power == registry.PowerHibernated {
 				if worker.restore.Parameters.CaptureID != "saved-point" || worker.restore.Parameters.Mode != rt.RestoreCloneConflicts || len(worker.backup) != 0 {
@@ -215,10 +235,79 @@ func TestDormantForkKeepsSourceFencedAndChoosesSavedMemoryOrDisks(t *testing.T) 
 				worker.backup[0].BackupID != worker.backup[1].BackupID || worker.launch.Parameters.Disks[0].GenerationID != "immutable-root" {
 				t.Fatalf("unexpected cold fork: %+v %+v", worker.backup, worker.launch)
 			}
-			child, err := engine.DB.GetMachine(ctx, finished.Children[0].MachineID)
+			child, err := engine.DB.GetMachine(ctx, childID)
 			if err != nil || !strings.Contains(string(child.Spec), "immutable-root") {
 				t.Fatalf("cold boot configuration was not saved: %s %v", child.Spec, err)
 			}
 		})
+	}
+}
+
+const dormantForkAutomationPath = "/workspace/report.run.ts"
+
+func seedDormantForkAutomation(t *testing.T, engine *Engine, owner string) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := engine.DB.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	enabled, next := true, time.Now().UTC().Add(time.Hour)
+	job := automation.JobRecord{
+		Job: automation.Job{
+			Definition: automation.Definition{Description: "Build a report", Schedule: "0 * * * *", Enabled: &enabled, NextScheduledAt: &next},
+			ID:         automation.JobID("original", dormantForkAutomationPath), MachineID: "original", EntryPath: dormantForkAutomationPath,
+			State: "background", Generation: 5, TaskID: "source-task", SourceDeviceID: "source-device", SourceBinding: "source-binding",
+			Bindings: []automation.Dependency{{Toolkit: "github", ConnectionID: "source-connection", AuthorizationURL: "https://example.test/authorize"}},
+		},
+		PrincipalID: owner, RunID: "source-run", CredentialID: "source-credential", GuestGrantID: "source-guest-grant",
+	}
+	if err := automation.SaveJob(ctx, tx, job); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkDormantForkAutomation(t *testing.T, engine *Engine, op registry.Operation, childID, owner string, isolated bool) {
+	t.Helper()
+	ctx, db := t.Context(), engine.DB.ReadDB()
+	source, err := automation.GetJob(ctx, db, automation.JobID("original", dormantForkAutomationPath))
+	if err != nil || source.State != "background" || source.Enabled == nil || !*source.Enabled || source.CredentialID != "source-credential" {
+		t.Fatalf("source Job changed: %+v %v", source, err)
+	}
+	var result struct {
+		Count int `json:"paused_automations"`
+	}
+	if err := json.Unmarshal(op.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	var jobs, runs int
+	if err := db.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM automation_jobs WHERE machine_id=?),
+		(SELECT COUNT(*) FROM automation_runs WHERE machine_id=?)`, childID, childID).Scan(&jobs, &runs); err != nil {
+		t.Fatal(err)
+	}
+	if isolated {
+		if result.Count != 0 || jobs != 0 || runs != 0 {
+			t.Fatalf("isolated child inherited Jobs: result %s, jobs %d, runs %d", op.Result, jobs, runs)
+		}
+		return
+	}
+	if result.Count != 1 || jobs != 1 || runs != 0 {
+		t.Fatalf("child did not receive just one definition: result %s, jobs %d, runs %d", op.Result, jobs, runs)
+	}
+	child, err := automation.GetJob(ctx, db, automation.JobID(childID, dormantForkAutomationPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child.State != "paused" || child.Generation != 1 || child.PrincipalID != owner || child.Enabled == nil || *child.Enabled ||
+		child.Schedule != source.Schedule || child.Description != source.Description || child.NextWake() != nil ||
+		child.RunID != "" || child.TaskID != "" || child.SourceDeviceID != "" || child.SourceBinding != "unbound" ||
+		child.CredentialID != "" || child.GuestGrantID != "" || len(child.Bindings) != 1 || child.Bindings[0].Toolkit != "github" ||
+		child.Bindings[0].ConnectionID != "" || child.Bindings[0].AuthorizationURL != "" {
+		t.Fatalf("child Job was not a paused definition with independent authority: %+v", child)
 	}
 }
