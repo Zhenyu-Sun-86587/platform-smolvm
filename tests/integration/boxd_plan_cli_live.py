@@ -633,9 +633,137 @@ def local_bridge(fixture, owner=None):
         print("Guest local: device selection, share list, exact bytes, and denied unshared paths verified.", flush=True)
 
 
+def machine_reboot(fixture):
+    mid = fixture.new("reboot")
+    fixture.ready(mid)
+    before = fixture.wait_stop_capability(fixture.prefix + "-reboot", mid, fixture.api.get(f"machines/{mid}"))
+    boot = fixture.exec(mid, "/bin/cat", "/proc/sys/kernel/random/boot_id").stdout
+    payload = secrets.token_hex(24)
+    path = "/home/dev/boxd-reboot-fixture"
+    fixture.exec(mid, "/bin/sh", "-ec", 'umask 077; printf "%s" "$1" > "$2"; sync', "write", payload, path)
+
+    client = fixture.args.reboot_client
+    if client == "cli":
+        accepted = json.loads(fixture.cli("--json", "--no-wait", "reboot", mid).stdout)
+    elif client == "python":
+        from sandbox_platform import Client
+        with Client(fixture.api.url, fixture.token, verify=fixture.api.tls or True) as sdk:
+            accepted = sdk.machines.reboot(mid)
+    else:
+        program = """
+import { BrowserClient } from './sdk/typescript/dist/index.js'
+const client = new BrowserClient(process.env.SANDBOX_URL, process.env.SANDBOX_TOKEN)
+try {
+  const accepted = await client.machines.reboot(process.env.BOXD_REBOOT_MACHINE)
+  process.stdout.write(JSON.stringify(accepted))
+} finally { await client.close() }
+"""
+        env = {**fixture.env, "BOXD_REBOOT_MACHINE": mid}
+        if fixture.args.ca_file:
+            env["NODE_EXTRA_CA_CERTS"] = str(fixture.args.ca_file)
+        result = subprocess.run([fixture.args.node, "--input-type=module", "-e", program],
+                                cwd=Path(__file__).resolve().parents[2], env=env, capture_output=True, timeout=75)
+        error = result.stderr.decode(errors="replace").replace(fixture.token, "<redacted>")
+        require(result.returncode == 0, f"TypeScript SDK reboot failed to return an operation: {error[-1000:]}")
+        accepted = json.loads(result.stdout)
+
+    operation = accepted["operation_id"]
+    outcome = fixture.api.get(f"operations/{operation}/wait?until=terminal")
+    require(outcome["kind"] == "reboot" and outcome["state"] == "succeeded" and outcome["machine_id"] == mid,
+            f"reboot operation {operation} did not complete for {mid}: {outcome.get('error')}")
+    fixture.ready(mid)
+    after = fixture.api.get(f"machines/{mid}")
+    require(after["binding_generation"] == before["binding_generation"] and
+            after["binding"]["execution_epoch"] == before["binding"]["execution_epoch"] + 1,
+            "the reboot did not start a new execution on the original binding")
+    require(fixture.exec(mid, "/bin/cat", "/proc/sys/kernel/random/boot_id").stdout != boot, "Guest boot ID is unchanged")
+    require(fixture.exec(mid, "/bin/cat", path).stdout == payload.encode(), "persistent file did not survive reboot")
+    print(f"Machine reboot ({client}): one operation, new Guest execution and persistent file verified.", flush=True)
+
+
+def machine_checkpoints(fixture):
+    machine = fixture.new("checkpoints")
+    fixture.ready(machine)
+    disk = "/home/dev/checkpoint-disk-marker"
+    memory = "/dev/shm/checkpoint-memory-marker"
+
+    def write(value):
+        fixture.exec(machine, "/bin/sh", "-ec", 'printf "%s" "$1" > "$2"; printf "%s" "$1" > "$3"; sync',
+                     "write", value, disk, memory)
+
+    def save(label, expected=0):
+        result = fixture.cli("--json", "machines", "checkpoint", "save", machine, "--label", label, expected=expected)
+        if expected:
+            error_code(result, "CHECKPOINT_LIMIT", status=409)
+            return None
+        saved = json.loads(result.stdout)
+        require(saved["state"] == "succeeded", f"checkpoint {label} did not complete")
+        return saved["result"]["checkpoint_id"]
+
+    payload = secrets.token_hex(24)
+    original = fixture.api.get(f"machines/{machine}")
+    write(payload)
+    points = [save(f"fixture-{i}") for i in range(10)]
+    save("refused-eleventh", expected=1)
+    entries = json.loads(fixture.cli("--json", "machines", "checkpoint", "list", machine).stdout)["items"]
+    require({entry["snapshot_id"] for entry in entries} == set(points), "original machine checkpoint list differs")
+    fixture.cli("--json", "machines", "checkpoint", "delete", machine, points[1])
+    save("replacement")
+
+    refused = fixture.cli("--json", "new", fixture.machine_name("refused-checkpoint"), "--from-snapshot", points[0], expected=1)
+    error_code(refused, "CHECKPOINT_REQUIRES_SOURCE", status=409)
+    other = fixture.new("unrelated-checkpoint")
+    refused = fixture.cli("--json", "machines", "checkpoint", "rollback", other, points[0], expected=1)
+    error_code(refused, "NOT_FOUND", status=404)
+
+    write("after-checkpoint")
+    rolled = json.loads(fixture.cli("--json", "machines", "checkpoint", "rollback", machine, points[0]).stdout)
+    require(rolled["state"] == "succeeded" and rolled["machine_id"] == machine, "rollback changed the machine ID")
+    fixture.ready(machine)
+    current = fixture.api.get(f"machines/{machine}")
+    require(current["name"] == original["name"] and current.get("web_url") == original.get("web_url"), "rollback changed the machine address")
+    for path in (disk, memory):
+        require(fixture.exec(machine, "/bin/cat", path).stdout == payload.encode(), f"checkpoint did not restore {path}")
+    print("Machine checkpoints: quota, delete and replace, original-only rollback, disk and memory bytes verified.", flush=True)
+
+
+def stopped_machine_resize(fixture):
+    machine = fixture.new("stopped-resize")
+    fixture.ready(machine)
+    path = f"machines/{machine}"
+    before = fixture.wait_stop_capability(fixture.prefix + "-stopped-resize", machine, fixture.api.get(path))
+    cpus_path = "/sys/devices/system/cpu/online"
+    require(fixture.exec(machine, "/bin/cat", cpus_path).stdout.strip() == b"0", "expected a one-CPU initial Guest")
+
+    def guest_memory_kib():
+        return int(fixture.exec(machine, "/bin/cat", "/proc/meminfo").stdout.splitlines()[0].split()[1])
+
+    old_memory = guest_memory_kib()
+    fixture.cli("--json", "machines", "stop", machine)
+    stopped = fixture.api.get(path)
+    require(stopped["power_state"] == "stopped", "cold resize requires a stopped Guest")
+    response = fixture.cli("--json", "machines", "resize", machine, "--cpus", "2", "--memory-mib", "1536")
+    receipt = json.loads(response.stdout)
+    require(receipt["state"] == "succeeded" and receipt["result"]["status"] == "applies_on_start",
+            "cold resize did not save a next-launch configuration")
+    after = fixture.api.get(path)
+    require(after["power_state"] == "stopped" and after["binding_generation"] == before["binding_generation"] and
+            after["binding"]["execution_epoch"] == stopped["binding"]["execution_epoch"], "resize changed the stopped execution")
+    requested = fixture.api.get(f"{path}/resources")["requested"]
+    require(requested["cpu_count"] == 2 and requested["memory_mib"] == 1536, "saved configuration differs")
+    fixture.cli("--json", "machines", "start", machine)
+    fixture.ready(machine)
+    started = fixture.api.get(path)
+    require(started["binding_generation"] == before["binding_generation"] and
+            started["binding"]["execution_epoch"] > stopped["binding"]["execution_epoch"], "cold start changed machine binding")
+    require(fixture.exec(machine, "/bin/cat", cpus_path).stdout.strip() == b"0-1", "Guest did not boot with two online CPUs")
+    require(guest_memory_kib() >= old_memory + 384 * 1024, "Guest did not boot with the increased RAM")
+    print("Stopped resource change: CLI saved CPU/RAM without starting the machine and the next Guest boot used both.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=("guest", "desktop", "bridge"), required=True)
+    parser.add_argument("--case", choices=("guest", "desktop", "bridge", "reboot", "checkpoint", "stopped-resize"), required=True)
     parser.add_argument("--url", required=True, help="Explicit origin of an isolated Platform installation")
     parser.add_argument("--sandboxctl", type=lambda value: Path(value).resolve(strict=True), required=True)
     parser.add_argument("--template", required=True, help="Registered System template for the chosen case")
@@ -647,6 +775,8 @@ def main():
     parser.add_argument("--denied-token-env", help="Desktop case: env variable containing a token without tunnel access")
     parser.add_argument("--owner-username", help="Bridge case: owner authorized to create a temporary device and grant")
     parser.add_argument("--owner-password-env", default="BOXD_CLI_TEST_OWNER_PASSWORD", help="Bridge case: owner password env variable")
+    parser.add_argument("--reboot-client", choices=("cli", "python", "typescript"), default="cli")
+    parser.add_argument("--node", default="node", help="Node binary for the TypeScript reboot case")
     args = parser.parse_args()
     origin = urlsplit(args.url)
     if (origin.scheme not in {"http", "https"} or not origin.hostname or origin.username is not None or
@@ -669,7 +799,9 @@ def main():
         fixture = Fixture(args, Path(directory))
         print(f"Fixture {fixture.prefix} ({args.case})", flush=True)
         stack.callback(fixture.cleanup)
-        {"guest": guest_copy, "desktop": desktop, "bridge": local_bridge}[args.case](fixture)
+        cases = {"guest": guest_copy, "desktop": desktop, "bridge": local_bridge,
+                 "reboot": machine_reboot, "checkpoint": machine_checkpoints, "stopped-resize": stopped_machine_resize}
+        cases[args.case](fixture)
 
 
 if __name__ == "__main__":

@@ -310,6 +310,7 @@ type AcceptRequest struct {
 	ResolvePlacement         func(context.Context, *sql.Tx, json.RawMessage) (*placement.Request, error)
 	UseRuntimeDefaultNetwork bool // Management Create can select the placed runtime's default.
 	PreferKernelCow          bool // Eligible System Create with omitted RAM profile (local support preflighted).
+	UseCreateRuntime         bool // Pin placement to the runtime selected in resolved creation defaults.
 	ClaimWarm                func(context.Context, *sql.Tx, Operation, rt.BundleRoute, string) (TransitionRequest, error)
 }
 

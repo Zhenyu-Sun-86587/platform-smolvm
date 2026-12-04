@@ -42,6 +42,7 @@ type ResourceProgress struct {
 type ResizeReceipt struct {
 	Phase    string            `json:"phase"`
 	Decision string            `json:"decision"`
+	Revision int64             `json:"revision"`
 	Resize   *ResourceProgress `json:"resize"`
 }
 

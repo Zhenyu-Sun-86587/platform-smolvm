@@ -1,4 +1,12 @@
 import type { CaptureMode, Client, MachineWriteOptions, Snapshot, VolumeRestorePolicy, WriteOptions } from "./index.js";
+import { MachineSpecBuilder } from "./machine-spec.js";
+import type { RestoreMachineSpec } from "./machine-spec.js";
+export type SnapshotRestoreOptions = WriteOptions & {
+    volumeRestorePolicy?: VolumeRestorePolicy;
+    managedAutomations?: boolean;
+    isolated?: boolean;
+    spec?: RestoreMachineSpec | MachineSpecBuilder;
+};
 export interface SnapshotVersion {
     name: string;
     version: string;
@@ -56,10 +64,7 @@ export declare class SnapshotVersionsResource {
         aliasRevision?: number;
         managedAutomations?: boolean;
     }): Promise<import("./index.js").Operation>;
-    restore(from: string, name: string, { volumeRestorePolicy, managedAutomations, ...options }?: WriteOptions & {
-        volumeRestorePolicy?: VolumeRestorePolicy;
-        managedAutomations?: boolean;
-    }): Promise<import("./index.js").Operation>;
+    restore(from: string, name: string, { volumeRestorePolicy, managedAutomations, isolated, spec, ...options }?: SnapshotRestoreOptions): Promise<import("./index.js").Operation>;
     capture: Client["capture"];
     checkpoint: Client["checkpoint"];
     archive(id: string, options?: WriteOptions): Promise<import("./index.js").Operation>;

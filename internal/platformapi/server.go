@@ -35,6 +35,7 @@ import (
 	"sandbox-platform/internal/servicehealth"
 	"sandbox-platform/internal/snapshots"
 	"sandbox-platform/internal/templates"
+	"sandbox-platform/internal/volumes"
 )
 
 type Server struct {
@@ -262,6 +263,12 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.As(err, &active) {
 		detail["operation_id"] = active.OperationID
 		detail["retry"] = "poll_operation"
+	}
+	var retrieval *restoreRetrieval
+	if errors.As(err, &retrieval) {
+		detail["snapshot_id"] = retrieval.SnapshotID
+		detail["operation_id"] = retrieval.OperationID
+		detail["retry"] = retrieval.Retry
 	}
 	_ = write(w, status, map[string]any{"error": detail})
 }
@@ -686,6 +693,27 @@ func (s *Server) machineRoutes() {
 			v.Resources.Memory = 512
 		}
 		req := registry.AcceptRequest{Kind: "create", Name: v.Name, TemplateID: v.TemplateID, Heavy: true, RuntimeInstanceID: v.RuntimeInstanceID}
+		requestedRuntime := v.RuntimeInstanceID
+		var volumeRoute rt.VolumeRoute
+		if len(v.VolumeAttachments) != 0 {
+			if boot.BootMode != rt.BootSystem {
+				return fmt.Errorf("%w: data volumes require a System template", registry.ErrInvalid)
+			}
+			if err := volumes.NormalizeCreateAttachments(v.VolumeAttachments); err != nil {
+				return err
+			}
+			var worker string
+			volumeRoute, worker, err = volumes.CreateRoute(r.Context(), s.DB.ReadDB(), p.ID, v.VolumeAttachments)
+			if err != nil {
+				return err
+			}
+			if requestedRuntime != "" && requestedRuntime != volumeRoute.RuntimeInstanceID ||
+				v.Placement != nil && v.Placement.WorkerID != "" && v.Placement.WorkerID != worker {
+				return fmt.Errorf("%w: the supplied placement is different from the selected volumes' Worker", registry.ErrConflict)
+			}
+			v.RuntimeInstanceID = volumeRoute.RuntimeInstanceID
+			req.UseCreateRuntime = true
+		}
 		if boot.BootMode == rt.BootSystem {
 			req.UseRuntimeDefaultNetwork = true
 			if err = s.prepareSystemCreate(r.Context(), &v, &req, tpl, boot); err != nil {
@@ -694,6 +722,21 @@ func (s *Server) machineRoutes() {
 			v.BootMode = rt.BootSystem
 			if err := v.ValidateSystemCreate(); err != nil {
 				return err
+			}
+			if req.UseCreateRuntime {
+				req.ClaimWarm = nil
+				if req.Placement != nil {
+					req.Placement.RuntimeInstanceID = requestedRuntime
+				}
+				prior := req.OnAccepted
+				req.OnAccepted = func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
+					if prior != nil {
+						if err := prior(ctx, tx, op); err != nil {
+							return err
+						}
+					}
+					return volumes.ClaimForCreate(ctx, s.DB, tx, op, v.VolumeAttachments)
+				}
 			}
 			req.DesiredPower = "stopped"
 			if v.Start {
@@ -732,6 +775,9 @@ func (s *Server) machineRoutes() {
 			implicitBoot = defaults.BootMode
 		}
 		req.ResolveCreateDefaults = s.createMachineSpecDefaults(v, boot, implicitBoot, tpl.GuestRelease != "", product)
+		if req.UseCreateRuntime {
+			v.RuntimeInstanceID = requestedRuntime
+		}
 		if v.IdlePolicy != nil {
 			if v.IdlePolicy.Enabled && v.IdlePolicy.Timeout < 1 {
 				return registry.ErrInvalid
@@ -758,7 +804,7 @@ func (s *Server) machineRoutes() {
 		}
 		return s.accept(w, r, p, v, req)
 	})
-	for _, kind := range []string{"start", "stop", "resume", "wake", "pause", "delete", "fork"} {
+	for _, kind := range []string{"start", "stop", "reboot", "resume", "wake", "pause", "delete", "fork"} {
 		path := "POST /v1/machines/{machine}/" + kind
 		if kind == "delete" {
 			path = "DELETE /v1/machines/{machine}"
@@ -806,6 +852,9 @@ func (s *Server) machineRoutes() {
 			var v lifecycle.Action
 			if err := decode(r, &v); err != nil {
 				return err
+			}
+			if kind == "reboot" && (v.ExpectedGeneration < 1 || v.AllowActive || v.CancelTasks) {
+				return registry.ErrInvalid
 			}
 			if v.ExpectedPowerState != "" {
 				allowed := kind == "start" && (v.ExpectedPowerState == registry.PowerStopped || v.ExpectedPowerState == registry.PowerHibernated) ||

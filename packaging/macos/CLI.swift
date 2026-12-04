@@ -77,8 +77,7 @@ struct CLI: Sendable {
         guard machine.powerState == "running" else {
             throw CLIError(message: "Reboot requires a running machine.")
         }
-        let stopped = try stopMachineIfNeeded(machine, at: origin)
-        try changeMachine(stopped, command: ["machines", "cold-start"], name: nil, at: origin)
+        try changeMachine(machine, command: ["machines", "reboot"], name: nil, at: origin)
     }
 
     private func stopMachineIfNeeded(_ machine: Machine, at origin: URL) throws -> Machine {
@@ -104,12 +103,21 @@ struct CLI: Sendable {
         }
     }
 
-    func createMachine(named name: String, template: Template?, size: MachineSize, at origin: URL) throws -> String? {
-        var command = ["--strict-result", "machines", "create"] + size.arguments
-        // Omitting both flags lets sandboxctl choose the latest usable template.
-        if let template {
-            command += ["--template", template.templateId]
-            if let mode = template.spec?.bootMode { command += ["--boot-mode", mode] }
+    func snapshots(at origin: URL) throws -> [MachineSnapshot] {
+        try list(["snapshots", "list"], at: origin).filter { (item: MachineSnapshot) in item.canRestore }
+    }
+
+    func createMachine(named name: String, source: MachineCreateSource, at origin: URL) throws -> String? {
+        var command = ["--strict-result", "machines", "create"]
+        switch source {
+        case .template(let template, let size):
+            command += size.arguments
+            if let template {
+                command += ["--template", template.templateId]
+                if let mode = template.spec?.bootMode { command += ["--boot-mode", mode] }
+            }
+        case .snapshot(let snapshot):
+            command += ["--from-snapshot", snapshot.snapshotId]
         }
         let data = try run(command + ["--", name], at: origin, timeout: 200)
         struct Receipt: Decodable {

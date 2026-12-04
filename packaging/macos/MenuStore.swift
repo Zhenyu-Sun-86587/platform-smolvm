@@ -24,6 +24,7 @@ final class MenuStore {
     private(set) var profile: Profile?
     private(set) var machines: [Machine] = []
     private(set) var templates: [Template] = []
+    private(set) var snapshots: [MachineSnapshot] = []
     private(set) var devices = DeviceList(devices: [], defaultDeviceId: nil)
     private(set) var daemonStatus: DaemonStatus?
     private(set) var inventoryAvailable = false
@@ -86,6 +87,7 @@ final class MenuStore {
     private func resetAccount() {
         machines = []
         templates = []
+        snapshots = []
         devices = DeviceList(devices: [], defaultDeviceId: nil)
         daemonStatus = nil
         inventoryAvailable = false
@@ -195,10 +197,18 @@ final class MenuStore {
         } success: { self.templates = $0 }
     }
 
-    func create(name: String, template: Template?, size: MachineSize, connectAfter: Bool) {
+    func loadSnapshots() {
+        guard inventoryAvailable, let origin = profile?.origin else { return }
+        snapshots = []
+        perform("Loading snapshots…", errorTitle: "Couldn’t load snapshots") { cli in
+            try cli.snapshots(at: origin)
+        } success: { self.snapshots = $0 }
+    }
+
+    func create(name: String, source: MachineCreateSource, connectAfter: Bool) {
         guard inventoryAvailable, let origin = profile?.origin else { return }
         perform("Creating \(name)…", errorTitle: "Couldn’t create \(name)") { cli in
-            try cli.createMachine(named: name, template: template, size: size, at: origin)
+            try cli.createMachine(named: name, source: source, at: origin)
         } success: { id in
             self.page = .machines
             self.announce("Created \(name).")

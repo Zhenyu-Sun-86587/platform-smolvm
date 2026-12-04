@@ -19,6 +19,7 @@ import (
 )
 
 type statePointRequest struct {
+	MachineCheckpoint   bool                   `json:"machine_checkpoint,omitempty"`
 	SnapshotID          string                 `json:"snapshot_id"`
 	Label               string                 `json:"label"`
 	Purpose             string                 `json:"purpose"`
@@ -332,10 +333,14 @@ func (j *Job) completeCheckpoint(ctx context.Context, point rt.StatePointProgres
 		rt.StatePointProgress
 		managedSnapshotMetadata
 		TaskMetadataStatus string                          `json:"task_metadata_status"`
+		MachineCheckpoint  bool                            `json:"machine_checkpoint,omitempty"`
 		Configuration      *snapshots.CaptureConfiguration `json:"captured_configuration,omitempty"`
 		Scope              *snapshots.CapturedScope        `json:"captured_scope,omitempty"`
-	}{StatePointProgress: point, TaskMetadataStatus: taskStatus, Configuration: config, Scope: j.observeCapturedScope(ctx, point)}
+	}{StatePointProgress: point, TaskMetadataStatus: taskStatus, MachineCheckpoint: v.MachineCheckpoint, Configuration: config, Scope: j.observeCapturedScope(ctx, point)}
 	result := map[string]any{"snapshot_id": id, "capture_id": point.CaptureID, "statepoint": point, "task_metadata_status": taskStatus}
+	if v.MachineCheckpoint {
+		result["checkpoint_id"] = id
+	}
 	if v.ManagedAutomations {
 		gate := j.Intent.ManagedSnapshot
 		if gate == nil || !j.Intent.SnapshotSourceThawed || gate.CaptureID != point.CaptureID || !statePointDigestValid(gate.BarrierDigest) {

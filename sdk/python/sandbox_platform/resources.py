@@ -183,7 +183,7 @@ MACHINES = {
     "wait_exec_ready": "wait_exec_ready", "wait_ssh_ready": "wait_ssh_ready",
     "wait_capability": "wait_capability",
     "configure_resources": "configure_resources", "fork": "fork", "fork_batch": "fork_batch", "clone": "clone",
-    "standby": "standby", "hibernate": "hibernate", "rollback": "rollback_vm", "lifecycle": "get_lifecycle_status",
+    "standby": "standby", "hibernate": "hibernate", "reboot": "reboot", "rollback": "rollback_vm", "lifecycle": "get_lifecycle_status",
     "update_lifecycle_policy": "update_lifecycle_policy", "activity": "activity",
     "running_leases": "list_running_leases", "acquire_running_lease": "acquire_running_lease",
     "renew_running_lease": "renew_running_lease", "release_running_lease": "release_running_lease",

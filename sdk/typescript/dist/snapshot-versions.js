@@ -1,3 +1,4 @@
+import { MachineSpecBuilder } from "./machine-spec.js";
 export class SnapshotVersionsResource {
     client;
     constructor(client) {
@@ -29,8 +30,9 @@ export class SnapshotVersionsResource {
             expected_generation: options.generation ?? machine?.binding_generation,
         }, { ...options, revision: options.revision ?? machine?.revision });
     }
-    restore(from, name, { volumeRestorePolicy, managedAutomations, ...options } = {}) {
-        return this.client.mutate("restores", { from_snapshot: from, name, volume_restore_policy: volumeRestorePolicy, managed_automations: managedAutomations }, options);
+    restore(from, name, { volumeRestorePolicy, managedAutomations, isolated, spec, ...options } = {}) {
+        return this.client.mutate("restores", { from_snapshot: from, name, volume_restore_policy: volumeRestorePolicy,
+            managed_automations: managedAutomations, isolated, spec: spec instanceof MachineSpecBuilder ? spec.build() : spec }, options);
     }
     capture = (...args) => this.client.capture(...args);
     checkpoint = (...args) => this.client.checkpoint(...args);

@@ -74,11 +74,15 @@ func (c *client) observeQuickMachine(ctx context.Context, ref string) (machine, 
 func (c *client) quickFork() *cobra.Command {
 	var backend string
 	var count int
+	var isolated bool
 	cmd := sub("fork MACHINE TARGET", "Fork a running machine into independent copies", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
 		if count < 1 || count > 20 {
 			return errors.New("--count must be between 1 and 20")
 		}
 		body := map[string]any{"require_independent": true}
+		if cmd.Flags().Changed("isolated") {
+			body["isolated"] = isolated
+		}
 		if backend == "" {
 			return errors.New("--memory-fork-backend must be native, kernel_cow or auto")
 		}
@@ -109,6 +113,7 @@ func (c *client) quickFork() *cobra.Command {
 	cmd.Flags().StringVar(&backend, "memory-fork-backend", "auto", "RAM provider (auto, native or kernel_cow)")
 	_ = cmd.RegisterFlagCompletionFunc("memory-fork-backend", cobra.FixedCompletions([]string{"auto", "native", "kernel_cow"}, cobra.ShellCompDirectiveNoFileComp))
 	cmd.Flags().IntVar(&count, "count", 1, "Number of children (1 to 20)")
+	cmd.Flags().BoolVar(&isolated, "isolated", false, "Enable machine isolation for the children")
 	return cmd
 }
 

@@ -5,6 +5,7 @@ export declare class PlatformError extends Error {
     constructor(status: number, detail: ErrorDetail);
     get code(): string | undefined;
     get operationId(): string | undefined;
+    get snapshotId(): string | undefined;
     get runId(): string | undefined;
     get requestId(): string | undefined;
     get execId(): string | undefined;

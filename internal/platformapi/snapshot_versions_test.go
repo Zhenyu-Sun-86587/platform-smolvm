@@ -122,7 +122,7 @@ func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 	// listing, alias promotion and the restore pin all use their HTTP paths.
 	publish := func(op registry.Operation, id, publication string) {
 		t.Helper()
-		_, err := db.Transition(ctx, op.ID, registry.TransitionRequest{State: registry.Dispatching, Stage: "capture", Dispatch: json.RawMessage(`{}`)})
+		_, err := db.Transition(ctx, op.ID, registry.TransitionRequest{State: registry.Dispatching, Stage: "capture", Dispatch: json.RawMessage(`{}`), MaxHeavy: 4})
 		if err != nil {
 			t.Fatal(err)
 		}

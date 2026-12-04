@@ -55,6 +55,7 @@ type Snapshot struct {
 	Restored       *time.Time      `json:"restore_verified_at"`
 	CaptureMode    CaptureMode     `json:"capture_mode"`
 	VM             *VMProvenance   `json:"vm_provenance,omitempty"`
+	Checkpoint     bool            `json:"checkpoint,omitempty"`
 	CaptureSummary *CaptureSummary `json:"capture_summary,omitempty"`
 	Version        *Version        `json:"snapshot_version,omitempty"`
 	Residency      string          `json:"residency"`
@@ -259,6 +260,12 @@ func scan(row scanner) (Snapshot, error) {
 		s.Restored = &t
 	}
 	if s.VM != nil {
+		var metadata struct {
+			Checkpoint bool `json:"machine_checkpoint"`
+		}
+		if json.Unmarshal(s.Manifest, &metadata) == nil {
+			s.Checkpoint = metadata.Checkpoint
+		}
 		summary := SummarizeCapture(s)
 		s.CaptureSummary = &summary
 		s.readManagedAutomations()
@@ -269,7 +276,18 @@ func (c *Catalog) Get(ctx context.Context, id string) (Snapshot, error) {
 	return scan(c.DB.ReadDB().QueryRowContext(ctx, "SELECT "+columns+fromSnapshots+" WHERE snapshots.id=?", id))
 }
 func (c *Catalog) List(ctx context.Context, mid string) ([]Snapshot, error) {
-	rows, err := c.DB.ReadDB().QueryContext(ctx, "SELECT "+columns+fromSnapshots+" WHERE (source_machine_id=? OR ?='') AND state!='deleted' ORDER BY created_at DESC,snapshots.id", mid, mid)
+	return c.list(ctx, mid, false)
+}
+
+func (c *Catalog) ListCheckpoints(ctx context.Context, mid string) ([]Snapshot, error) {
+	return c.list(ctx, mid, true)
+}
+
+const checkpointPredicate = `CASE WHEN v.snapshot_id IS NOT NULL AND json_valid(snapshots.manifest_json)
+	THEN COALESCE(json_extract(snapshots.manifest_json,'$.machine_checkpoint'),0) ELSE 0 END=1`
+
+func (c *Catalog) list(ctx context.Context, mid string, checkpoints bool) ([]Snapshot, error) {
+	rows, err := c.DB.ReadDB().QueryContext(ctx, "SELECT "+columns+fromSnapshots+" WHERE (source_machine_id=? OR ?='') AND state!='deleted' AND ("+checkpointPredicate+")=? ORDER BY created_at DESC,snapshots.id", mid, mid, checkpoints)
 	if err != nil {
 		return nil, err
 	}
@@ -283,6 +301,13 @@ func (c *Catalog) List(ctx context.Context, mid string) ([]Snapshot, error) {
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+func CheckCheckpointLimit(ctx context.Context, tx *sql.Tx, machine string) (bool, error) {
+	var full bool
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*)>=10 FROM snapshots JOIN vm_snapshot_provenance v ON v.snapshot_id=snapshots.id
+		WHERE source_machine_id=? AND snapshots.state IN ('ready','deleting') AND `+checkpointPredicate, machine).Scan(&full)
+	return full, err
 }
 func (c *Catalog) Reserve(ctx context.Context, id, mid, purpose, label string, gen int64) (string, error) {
 	var machine any

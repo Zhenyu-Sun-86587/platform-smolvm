@@ -199,6 +199,8 @@ func (c *client) showList(cmd *cobra.Command, resource, path string) error {
 			return showTable[machineDetails](cmd, c, path, "NAME\tSTATE\tSIZE\tMEMORY\tID", "No machines yet. Create one with: sandboxctl new")
 		case "snapshots":
 			return showTable[snapshotDetails](cmd, c, path, "NAME\tMACHINE\tSTATE\tCREATED\tID", "No snapshots yet.")
+		case "checkpoints":
+			return showTable[snapshotDetails](cmd, c, path, "NAME\tMACHINE\tSTATE\tCREATED\tID", "No checkpoints yet.")
 		case "volumes":
 			return showTable[diskDetails](cmd, c, path, "NAME\tSIZE\tATTACHED TO\tSTATE\tID", "No disks yet.")
 		case "operations":
@@ -447,7 +449,8 @@ func (c *client) printOperation(cmd *cobra.Command, out io.Writer, raw json.RawM
 func powerSummary(cmd *cobra.Command, action, name string) *operationSummary {
 	formats := map[string][2]string{
 		"start": {"Start %s", "Started %s"}, "stop": {"Stop %s", "Stopped %s"},
-		"pause": {"Pause %s", "Paused %s"}, "resume": {"Resume %s", "Resumed %s"},
+		"reboot": {"Reboot %s", "Rebooted %s"},
+		"pause":  {"Pause %s", "Paused %s"}, "resume": {"Resume %s", "Resumed %s"},
 		"standby": {"Put %s in standby", "Put %s in standby"}, "wake": {"Wake %s", "Woke %s"},
 		"hibernate": {"Hibernate %s", "Hibernated %s"}, "delete": {"Delete %s", "Deleted %s"},
 	}

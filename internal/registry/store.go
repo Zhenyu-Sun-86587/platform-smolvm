@@ -286,6 +286,7 @@ func (s *Store) migrate(ctx context.Context, marker string, hasMarker bool) (Con
 		{1059, "1059_guest_agent_access.sql"},
 		{1060, "1060_public_default_https.sql"},
 		{1063, "1063_guest_publish_ingress.sql"},
+		{1064, "1064_create_volume_attachments.sql"},
 	}
 	latest := files[len(files)-1].version
 	known := current == 0

@@ -163,7 +163,7 @@ func NativePowerCapability(kind string) string {
 		return "lifecycle.standby"
 	case Wake:
 		return "lifecycle.standby_wake"
-	case "stop":
+	case "stop", "reboot":
 		return "lifecycle.stop"
 	default:
 		return ""

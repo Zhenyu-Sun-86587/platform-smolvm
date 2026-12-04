@@ -27,6 +27,17 @@ func (c *client) guardedPower() []*cobra.Command {
 	return []*cobra.Command{wake, start}
 }
 
+func (c *client) rebootMachine() *cobra.Command {
+	return sub("reboot MACHINE", "Stop and restart a running machine in one operation", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+		m, err := c.machine(cmd.Context(), args[0])
+		if err != nil {
+			return err
+		}
+		body := map[string]any{"expected_generation": m.Generation}
+		return c.mutationUntil(cmd, http.MethodPost, res("machines", m.ID)+"/reboot", body, m.Revision, "terminal", powerSummary(cmd, "reboot", m.displayName(args[0])))
+	})
+}
+
 func (c *client) guardedPowerChange(cmd *cobra.Command, ref, action, state string) error {
 	m, err := c.machine(cmd.Context(), ref)
 	if err != nil {

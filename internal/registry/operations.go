@@ -265,6 +265,18 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 			return Operation{}, false, err
 		}
 		r.DefaultIdlePolicy = defaultIdle
+		if r.UseCreateRuntime {
+			var selected struct {
+				RuntimeInstanceID string `json:"runtime_instance_id"`
+			}
+			if err := json.Unmarshal([]byte(request), &selected); err != nil || selected.RuntimeInstanceID == "" {
+				return Operation{}, false, ErrInvalid
+			}
+			if r.RuntimeInstanceID != "" && r.RuntimeInstanceID != selected.RuntimeInstanceID {
+				return Operation{}, false, ErrConflict
+			}
+			r.RuntimeInstanceID = selected.RuntimeInstanceID
+		}
 	}
 	if len(r.IdlePolicy) == 0 && len(r.DefaultIdlePolicy) != 0 {
 		idle, err = ensureJSON(r.DefaultIdlePolicy, "{}")

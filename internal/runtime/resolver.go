@@ -74,6 +74,12 @@ func (r *Resolver) Official() Adapter { return r.official }
 // Admit checks whether the adapter implements the native dispatch path for a
 // binding operation. A wire capability alone cannot admit a mutation.
 func (r *Resolver) Admit(route BundleRoute, kind string) error {
+	if kind == "reboot" {
+		if err := r.Admit(route, "stop"); err != nil {
+			return err
+		}
+		return r.Admit(route, "start")
+	}
 	if kind == VolumeOperation {
 		adapter, err := r.ForBinding(BindingRuntime{BundleRoute: route})
 		if _, ok := adapter.(VolumeControl); err == nil && ok && !route.Legacy() {

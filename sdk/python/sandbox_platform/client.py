@@ -29,6 +29,7 @@ from .errors import (
 )
 from .guest_self_delete import GuestSelfDeleteIntent
 from .resources import Observations, register_resources
+from .snapshot_versions import _restore_request
 
 
 class Client(Observations[Operation, Machine]):
@@ -524,19 +525,26 @@ class Client(Observations[Operation, Machine]):
             body["managed_automations"] = True
         return self._machine_mutation(machine_id, "snapshots", body, **options)
 
-    def fork(self, machine_id, child_name, *, require_independent=False, memory_fork_backend: MemoryForkBackend | None = None, **options):
+    def fork(self, machine_id, child_name, *, require_independent=False, memory_fork_backend: MemoryForkBackend | None = None,
+             isolated: bool | None = None, **options):
         if memory_fork_backend and not require_independent:
             raise ValueError("memory_fork_backend requires require_independent=True")
         body = {"child_name": child_name}
+        if isolated is not None:
+            body["isolated"] = isolated
         if require_independent:
             body["require_independent"] = True
         if memory_fork_backend is not None:
             body["memory_fork_backend"] = memory_fork_backend
         return self._machine_mutation(machine_id, "forks", body, **options)
 
-    def fork_batch(self, machine_id, children, *, require_independent=True, managed_agent_sessions=False, managed_automations=False, volume_policy=None, admission=None, memory_fork_backend: MemoryForkBackend | None = None, **options):
+    def fork_batch(self, machine_id, children, *, require_independent=True, managed_agent_sessions=False,
+                   managed_automations=False, volume_policy=None, admission=None,
+                   memory_fork_backend: MemoryForkBackend | None = None, isolated: bool | None = None, **options):
         """Submit a single capture and keep the ordered child IDs through partial completion."""
         body = {"children": children, "require_independent": require_independent}
+        if isolated is not None:
+            body["isolated"] = isolated
         if managed_agent_sessions:
             body["managed_agent_sessions"] = True
         if managed_automations:
@@ -560,12 +568,10 @@ class Client(Observations[Operation, Machine]):
     def clone(self, machine_id, child_name, **options):
         return self._machine_mutation(machine_id, "clones", {"child_name": child_name, "copy_policy": "managed_clean"}, **options)
 
-    def restore(self, snapshot_id, name, *, volume_restore_policy=None, managed_automations=False, **options):
-        body = {"snapshot_id": snapshot_id, "name": name}
-        if managed_automations:
-            body["managed_automations"] = True
-        if volume_restore_policy is not None:
-            body["volume_restore_policy"] = volume_restore_policy
+    def restore(self, snapshot_id, name, *, volume_restore_policy=None, managed_automations=False,
+                isolated: bool | None = None, spec=None, **options):
+        body = _restore_request("snapshot_id", snapshot_id, name, volume_restore_policy=volume_restore_policy,
+                                managed_automations=managed_automations, isolated=isolated, spec=spec)
         return self.mutate("restores", body, **options)
 
     def rollback_vm(self, machine_id, snapshot_id, *, volume_restore_policy="clone_conflicts", **options):
@@ -593,9 +599,12 @@ class Client(Observations[Operation, Machine]):
                            method="DELETE", revision=revision, intent=intent)
 
     def change_power(self, machine_id, action, *, revision=None, generation=None, intent=None, **fields):
-        if action not in {"start", "stop", "pause", "resume", "wake"}:
+        if action not in {"start", "stop", "reboot", "pause", "resume", "wake"}:
             raise ValueError("unknown machine action")
         return self._machine_mutation(machine_id, action, fields, intent=intent, revision=revision, generation=generation)
+
+    def reboot(self, machine_id, **options):
+        return self.change_power(machine_id, "reboot", **options)
 
     def wait_task_success(self, task_id, timeout=180, **options):
         return successful_process(self.wait_task(task_id, timeout, **options))

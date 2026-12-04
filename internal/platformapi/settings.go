@@ -348,7 +348,7 @@ func (s *Server) configure(ctx context.Context, j *lifecycle.Job) error {
 	if err := json.Unmarshal(j.Op.Request, &v); err != nil {
 		return err
 	}
-	resourceDispatch := j.Intent.Stage == "managed_resource_cpu_limit" || j.Intent.Stage == "managed_resources"
+	resourceDispatch := j.Intent.Stage == "managed_resource_cpu_limit" || j.Intent.Stage == "managed_resources" || j.Intent.Stage == "managed_resource_boot"
 	if client, ok := lifecycle.PolicyClient(j.Runtime, j.Binding); ok && (v.Policy != nil || v.Idle != nil || v.Keep != nil) && !resourceDispatch {
 		if j.Intent.Stage != "apply_lifecycle_policy" {
 			if err := j.Stage(ctx, "apply_lifecycle_policy", ""); err != nil {
@@ -388,7 +388,13 @@ func (s *Server) configure(ctx context.Context, j *lifecycle.Job) error {
 		}
 	}
 	worker := workerclient.ForAdapter(j.Runtime, j.Binding.RuntimeBundleID)
-	if r != nil && worker != nil && (r.resizesMachine() || r.Balloon != nil) {
+	if r != nil && worker != nil && (r.resizesMachine() || r.Balloon != nil || len(r.Limit) != 0) &&
+		(j.Binding.PowerState == registry.PowerStopped || j.Intent.Stage == "managed_resource_boot") {
+		if err := configureStoppedSystemResources(ctx, j, *r); err != nil {
+			return managedSettingsError(ctx, j, err)
+		}
+		status = "applies_on_start"
+	} else if r != nil && worker != nil && (r.resizesMachine() || r.Balloon != nil) {
 		report, err := s.configureManagedResources(ctx, j, *r, limit, worker)
 		if err != nil || report == nil {
 			return managedSettingsError(ctx, j, err)
@@ -449,7 +455,7 @@ func (s *Server) configure(ctx context.Context, j *lifecycle.Job) error {
 		if v.Idle != nil {
 			idle = string(lifecycle.JSON(v.Idle))
 		}
-		if v.Resources != nil && status == "applied" {
+		if v.Resources != nil && (status == "applied" || status == "applies_on_start") {
 			res = string(lifecycle.JSON(v.Resources))
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE machines SET name=COALESCE(?,name),keep_running=COALESCE(?,keep_running),idle_policy_json=COALESCE(?,idle_policy_json),spec_json=CASE WHEN ? IS NULL THEN spec_json ELSE json_set(spec_json,'$.resources',json_patch(COALESCE(json_extract(spec_json,'$.resources'),'{}'),?)) END WHERE id=?`, v.Name, v.Keep, idle, res, res, j.Op.MachineID)

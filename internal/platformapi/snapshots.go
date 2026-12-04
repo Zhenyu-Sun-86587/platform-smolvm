@@ -23,6 +23,7 @@ import (
 )
 
 type copyRequest struct {
+	MachineCheckpoint     bool                   `json:"machine_checkpoint,omitempty"`
 	Spec                  json.RawMessage        `json:"spec,omitempty"`
 	Labels                map[string]string      `json:"labels,omitempty"`
 	CaptureMode           snapshots.CaptureMode  `json:"capture_mode,omitempty"`
@@ -101,7 +102,11 @@ func (s *Server) snapshotRoutes() {
 	for _, k := range []string{"clone", "restore"} {
 		s.Recover[k] = s.recoverImport
 	}
-	for route, kind := range map[string]string{"POST /v1/machines/{machine}/snapshots": "snapshot", "POST /v1/machines/{machine}/clones": "clone", "POST /v1/machines/{machine}/rollback": "rollback", "POST /v1/restores": "restore"} {
+	for route, kind := range map[string]string{
+		"POST /v1/machines/{machine}/snapshots": "snapshot", "POST /v1/machines/{machine}/checkpoints": "snapshot",
+		"POST /v1/machines/{machine}/clones": "clone", "POST /v1/machines/{machine}/rollback": "rollback",
+		"POST /v1/machines/{machine}/checkpoints/{snap}/rollback": "rollback", "POST /v1/restores": "restore",
+	} {
 		s.route(route, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 			mid := r.PathValue("machine")
 			if err := p.Authorize("manage", mid); err != nil {
@@ -113,6 +118,15 @@ func (s *Server) snapshotRoutes() {
 			var v copyRequest
 			if err := decode(r, &v); err != nil {
 				return err
+			}
+			if v.MachineCheckpoint {
+				return registry.ErrInvalid
+			}
+			if route == "POST /v1/machines/{machine}/checkpoints" {
+				if v.Name != "" || v.Purpose != "" || v.CaptureMode != "" || v.ManagedAutomations {
+					return registry.ErrInvalid
+				}
+				v.MachineCheckpoint, v.CaptureMode, v.Purpose = true, snapshots.CaptureVM, "recovery"
 			}
 			req := registry.AcceptRequest{Kind: kind, MachineID: mid, Heavy: true, ExpectedGeneration: v.ExpectedGeneration}
 			if kind != "snapshot" && v.CaptureMode != "" {
@@ -133,6 +147,9 @@ func (s *Server) snapshotRoutes() {
 			}
 			switch kind {
 			case "snapshot":
+				if v.MachineCheckpoint {
+					req.OnAccepted = admitMachineCheckpoint
+				}
 				if v.ManagedAutomations && v.CaptureMode != snapshots.CaptureVM {
 					return &lifecycle.Failure{Code: "CAPTURE_MODE_CONFLICT", Message: "managed Automations require a full VM state point"}
 				}
@@ -177,7 +194,7 @@ func (s *Server) snapshotRoutes() {
 				}
 				req.Name = v.ChildName
 			case "restore":
-				if hasSelector && v.SnapshotID != "" || !hasSelector && v.SnapshotID == "" {
+				if !validChildName(v.Name) || hasSelector && v.SnapshotID != "" || !hasSelector && v.SnapshotID == "" {
 					return registry.ErrInvalid
 				}
 				req.Name = v.Name
@@ -200,7 +217,7 @@ func (s *Server) snapshotRoutes() {
 					}
 					resolved, err := s.prepareVersionRestore(r.Context(), p, v, item)
 					if err != nil {
-						return err
+						return s.startRestoreRetrieval(r, p, err)
 					}
 					req.Kind, req.TemplateID, req.RuntimeInstanceID = resolved.Kind, resolved.TemplateID, resolved.RuntimeInstanceID
 					req.DesiredPower, req.MachineSpec, req.DefaultIdlePolicy = resolved.DesiredPower, resolved.MachineSpec, resolved.DefaultIdlePolicy
@@ -216,9 +233,18 @@ func (s *Server) snapshotRoutes() {
 					return snapshots.PinLocal(ctx, tx, fixed.SnapshotID, op.ID)
 				}
 			case "rollback":
+				if checkpoint := r.PathValue("snap"); checkpoint != "" {
+					if v.SnapshotID != "" {
+						return registry.ErrInvalid
+					}
+					v.SnapshotID = checkpoint
+				}
 				item, err := s.Snapshots.Get(r.Context(), v.SnapshotID)
 				if err != nil {
 					return err
+				}
+				if r.PathValue("snap") != "" && (!item.Checkpoint || item.MachineID != mid) {
+					return registry.ErrNotFound
 				}
 				if err := item.RequireLocal(); err != nil {
 					return snapshotUseError(err)
@@ -277,7 +303,11 @@ func (s *Server) snapshotRoutes() {
 				}
 				req.AllocateBinding = true
 			}
-			return s.accept(w, r, p, v, req)
+			err := s.accept(w, r, p, v, req)
+			if kind == "restore" && err != nil {
+				return s.startRestoreRetrieval(r, p, err)
+			}
+			return err
 		})
 	}
 	listSnapshots := func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -296,10 +326,14 @@ func (s *Server) snapshotRoutes() {
 	}
 	s.route("GET /v1/machines/{machine}/snapshots", listSnapshots)
 	s.route("GET /v1/snapshots", listSnapshots)
+	s.machineCheckpointReadRoutes()
 	s.route("GET /v1/snapshots/{snap}", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		item, err := s.Snapshots.Get(r.Context(), r.PathValue("snap"))
 		if err != nil {
 			return err
+		}
+		if item.Checkpoint {
+			return registry.ErrNotFound
 		}
 		if err = p.Authorize("read", item.MachineID); err != nil {
 			return err

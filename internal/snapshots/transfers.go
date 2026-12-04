@@ -37,8 +37,9 @@ type Transfer struct {
 	Updated          time.Time `json:"updated_at"`
 }
 
-const transferQuery = `SELECT operation_id,snapshot_id,direction,expected_snapshot_revision,state,attempt,bytes_transferred,
-	COALESCE(error_code,''),updated_at FROM snapshot_transfers WHERE operation_id=?`
+const transferProjection = `SELECT operation_id,snapshot_id,direction,expected_snapshot_revision,state,attempt,bytes_transferred,
+	COALESCE(error_code,''),updated_at FROM snapshot_transfers`
+const transferQuery = transferProjection + ` WHERE operation_id=?`
 
 func scanTransfer(row scanner) (Transfer, error) {
 	var a Transfer
@@ -50,6 +51,11 @@ func scanTransfer(row scanner) (Transfer, error) {
 
 func (c *Catalog) Transfer(ctx context.Context, id string) (Transfer, error) {
 	return scanTransfer(c.DB.ReadDB().QueryRowContext(ctx, transferQuery, id))
+}
+
+func (c *Catalog) ActiveUnarchive(ctx context.Context, snapshot string) (Transfer, error) {
+	return scanTransfer(c.DB.ReadDB().QueryRowContext(ctx, transferProjection+` WHERE snapshot_id=? AND direction='unarchive'
+		AND state IN ('queued','running','cancelling','aborting','committed')`, snapshot))
 }
 
 func ReserveTransfer(ctx context.Context, tx *sql.Tx, id, snapshot, direction string, revision int64) error {
@@ -66,10 +72,11 @@ func ReserveTransfer(ctx context.Context, tx *sql.Tx, id, snapshot, direction st
 func checkTransferAdmission(ctx context.Context, tx *sql.Tx, snapshot, direction string, expected int64) error {
 	var revision int64
 	var state, residency string
-	var busy bool
+	var busy, checkpoint bool
 	if err := tx.QueryRowContext(ctx, `SELECT s.revision,s.state,COALESCE(a.residency,'local'),
-		EXISTS(SELECT 1 FROM snapshot_transfers t WHERE t.snapshot_id=s.id AND t.state IN ('queued','running','cancelling','aborting','committed'))
-		FROM snapshots s LEFT JOIN snapshot_storage a ON a.snapshot_id=s.id WHERE s.id=?`, snapshot).Scan(&revision, &state, &residency, &busy); err != nil {
+		EXISTS(SELECT 1 FROM snapshot_transfers t WHERE t.snapshot_id=s.id AND t.state IN ('queued','running','cancelling','aborting','committed')),
+		CASE WHEN json_valid(s.manifest_json) THEN COALESCE(json_extract(s.manifest_json,'$.machine_checkpoint'),0) ELSE 0 END=1
+		FROM snapshots s LEFT JOIN snapshot_storage a ON a.snapshot_id=s.id WHERE s.id=?`, snapshot).Scan(&revision, &state, &residency, &busy, &checkpoint); err != nil {
 		return err
 	}
 	if revision != expected {
@@ -78,7 +85,7 @@ func checkTransferAdmission(ctx context.Context, tx *sql.Tx, snapshot, direction
 	if busy {
 		return registry.ErrOperationActive
 	}
-	if state != "ready" || direction == "archive" && residency == "remote" || direction == "unarchive" && residency == "local" {
+	if checkpoint || state != "ready" || direction == "archive" && residency == "remote" || direction == "unarchive" && residency == "local" {
 		return registry.ErrConflict
 	}
 	return nil

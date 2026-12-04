@@ -2,6 +2,8 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"testing"
 
 	"sandbox-platform/internal/config"
@@ -9,6 +11,141 @@ import (
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/runtime/workerclient"
 )
+
+type interruptedRebootWorker struct{ *recoveredSystemWorker }
+
+func (w *interruptedRebootWorker) SubmitNative(ctx context.Context, request rt.NativeSubmission) (rt.OperationReceipt, error) {
+	_, err := w.recoveredSystemWorker.SubmitNative(ctx, request)
+	if err == nil {
+		err = rt.ErrUnavailable
+	}
+	return rt.OperationReceipt{}, err
+}
+
+type legacyRebootWorker struct {
+	createRuntime
+	stops int
+}
+
+func (w *legacyRebootWorker) Observe(ctx context.Context, name string) (rt.Observation, error) {
+	o, err := w.createRuntime.Observe(ctx, name)
+	if w.stops != 0 && w.starts == 1 {
+		o.State, o.RawState = rt.StateStopped, rt.StateStopped
+	}
+	if w.starts == 2 {
+		o.Identity = &rt.Identity{PID: json.RawMessage("43"), StartTime: json.RawMessage("4")}
+	}
+	return o, err
+}
+
+func (w *legacyRebootWorker) Stop(ctx context.Context, name string) (rt.Receipt, error) {
+	w.stops++
+	o, err := w.Observe(ctx, name)
+	return rt.Receipt{Name: name, Observation: o}, err
+}
+
+func TestLegacyRebootPreservesBinding(t *testing.T) {
+	ctx := t.Context()
+	worker := &legacyRebootWorker{}
+	engine, owner, epoch := runtimeTestEngine(t, ctx, worker)
+	create, _, err := engine.DB.Accept(ctx, registry.AcceptRequest{PrincipalID: owner, Epoch: epoch,
+		Scope: "POST /v1/machines", Key: "create", Kind: "create", TemplateID: "t1", Name: "legacy",
+		Request: JSON(Create{Name: "legacy", TemplateID: "t1", Start: true})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.drive(ctx, create); err != nil {
+		t.Fatal(err)
+	}
+	m, err := engine.DB.GetMachine(ctx, create.MachineID)
+	if err != nil || m.CurrentBinding == nil {
+		t.Fatal(m, err)
+	}
+	start := m.CurrentBinding
+	op, _, err := engine.DB.Accept(ctx, registry.AcceptRequest{PrincipalID: owner, Epoch: epoch,
+		Scope: "POST /v1/machines/" + m.ID + "/reboot", Key: "reboot", Kind: "reboot", MachineID: m.ID,
+		ExpectedRevision: m.Revision, ExpectedGeneration: start.Generation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{registry.Observing, registry.Succeeded} {
+		if err := engine.drive(ctx, op); err != nil {
+			t.Fatal(err)
+		}
+		op, err = engine.DB.GetOperation(ctx, op.ID)
+		if err != nil || op.State != want {
+			t.Fatal(op.State, op.Stage, string(op.Error), err)
+		}
+	}
+	m, err = engine.DB.GetMachine(ctx, m.ID)
+	if err != nil || m.CurrentBinding == nil || m.CurrentBinding.ID != start.ID || m.DesiredPower != "running" || worker.starts != 2 || worker.stops != 1 {
+		t.Fatal(m, worker.starts, worker.stops, err)
+	}
+}
+
+func TestRebootReconcilesStopThenStartsSameMachine(t *testing.T) {
+	ctx := t.Context()
+	official := &createRuntime{}
+	engine, owner, epoch := runtimeTestEngine(t, ctx, official)
+	route := rt.BundleRoute{InstanceID: "serve", BundleID: "bundle"}
+	if err := engine.DB.RegisterRuntime(ctx, route, "socket", JSON(map[string]string{"schema": "RuntimeBundle/1"})); err != nil {
+		t.Fatal(err)
+	}
+	template := registry.Template{ID: "system", Name: "System", Version: 1, ImageDigest: snapshotManifestDigest,
+		Spec: []byte(`{"boot_mode":"system","root_generation_id":"base"}`)}
+	if err := engine.DB.EnsureTemplate(ctx, template); err != nil {
+		t.Fatal(err)
+	}
+	_, err := engine.DB.DB().ExecContext(ctx, `
+		INSERT INTO machines(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running)
+		VALUES ('m','machine','system',1,1,'running','{"boot_mode":"system","template_id":"system"}','{}',0);
+		INSERT INTO runtime_bindings(id,machine_id,generation,runtime_name,status,task_namespace,spec_hash,runtime_instance_id,runtime_bundle_id,
+			runtime_instance_object_id,execution_epoch,incarnation_id,power_state,observed_state,runtime_identity_json)
+		VALUES ('b','m',1,'machine','current','ns','digest','serve','bundle','instance',1,'first','running','running','{"pid":10,"start_time":12}');
+		UPDATE machines SET current_binding_id='b' WHERE id='m';`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inc := "first"
+	worker := &interruptedRebootWorker{&recoveredSystemWorker{warmDrainTestWorker: &warmDrainTestWorker{
+		binding: rt.LaunchBinding{InstanceID: "instance", IncarnationID: &inc, ExecutionEpoch: 1},
+		bundle:  "bundle", receipts: map[string]rt.OperationReceipt{}, disposition: "RUNNING",
+	}}}
+	engine.runtimes = rt.NewResolver(official, map[rt.BundleRoute]rt.Adapter{route: worker})
+	request := registry.AcceptRequest{PrincipalID: owner, Epoch: epoch, Kind: "reboot", Key: "reboot",
+		Scope: "POST /v1/machines/m/reboot", MachineID: "m", ExpectedRevision: 1, ExpectedGeneration: 1,
+		Request: JSON(Action{ExpectedGeneration: 1}), AdmitRuntime: engine.AdmitRuntime, AdmitNative: engine.AdmitNativePower}
+	op, _, err := engine.DB.Accept(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := op
+	for _, want := range []struct{ state, effect string }{
+		{registry.Observing, registry.EffectUnknown},
+		{registry.Observing, registry.EffectPartial},
+		{registry.Succeeded, registry.EffectApplied},
+	} {
+		engine = New(engine.DB, engine.runtimes, engine.Config)
+		if err := engine.drive(ctx, op); err != nil {
+			t.Fatal(err)
+		}
+		op, err = engine.DB.GetOperation(ctx, initial.ID)
+		if err != nil || op.State != want.state || op.Effect != want.effect {
+			t.Fatal(op.State, op.Stage, op.Effect, string(op.Error), err)
+		}
+	}
+	replayed, found, err := engine.DB.Accept(ctx, request)
+	if err != nil || !found || replayed.ID != initial.ID || !slices.Equal(worker.calls, []string{"stop"}) ||
+		worker.launch.OperationID != initial.ID || worker.receipts[initial.ID+"-stop"].Kind != "stop" {
+		t.Fatal(replayed, found, worker.calls, worker.launch.OperationID, err)
+	}
+	m, err := engine.DB.GetMachine(ctx, "m")
+	if err != nil || m.CurrentBinding == nil || m.CurrentBinding.ID != "b" || m.CurrentBinding.Generation != 1 ||
+		m.CurrentBinding.ExecutionEpoch != 2 || m.CurrentBinding.PowerState != registry.PowerRunning ||
+		worker.launch.Parameters.Disks[0].AttachmentID != "b-root" {
+		t.Fatal(m, err)
+	}
+}
 
 type recoveredSystemWorker struct {
 	*warmDrainTestWorker

@@ -34,6 +34,9 @@ export class MachineSpecBuilder {
     withLabels(labels) {
         return new MachineSpecBuilder({ ...this.#spec, labels: { ...this.#spec.labels, ...labels } });
     }
+    isolated(enabled = true) {
+        return new MachineSpecBuilder({ ...this.#spec, isolated: enabled });
+    }
     withNetworks(...networks) {
         return new MachineSpecBuilder({ ...this.#spec,
             networks: [...new Set([...(this.#spec.networks ?? []), ...networks].map(network => network.toLowerCase()))],

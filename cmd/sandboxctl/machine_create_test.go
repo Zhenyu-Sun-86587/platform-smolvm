@@ -121,6 +121,46 @@ func TestSystemTemplateWithoutRuntimeStopsBeforeCreate(t *testing.T) {
 	}
 }
 
+func TestCreateFromSnapshotSendsSpecAndExplicitIsolation(t *testing.T) {
+	type restoreRequest struct {
+		Snapshot string `json:"snapshot_id"`
+		Name     string `json:"name"`
+		Isolated *bool  `json:"isolated"`
+		Spec     struct {
+			Version  int               `json:"version"`
+			Env      map[string]string `json:"env"`
+			Networks []string          `json:"networks"`
+		} `json:"spec"`
+	}
+	requests := make(chan restoreRequest, 1)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/control":
+			fmt.Fprint(w, `{"control_epoch":"epoch"}`)
+		case "POST /v1/restores":
+			var body restoreRequest
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			requests <- body
+			fmt.Fprint(w, `{"operation_id":"op_restore","state":"queued"}`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+		}
+	})
+	stdin := strings.NewReader("version: 1\nenv:\n  TASK: restore\nnetworks: []\n")
+	out, stderr, code := runCLI(t, h, strings.Fields("--no-wait new restored --from-snapshot snap_base --spec - --isolated=false"), stdin)
+	if code != 0 {
+		t.Fatalf("exit %d: %s %s", code, out, stderr)
+	}
+	got := <-requests
+	if got.Snapshot != "snap_base" || got.Name != "restored" || got.Isolated == nil || *got.Isolated ||
+		got.Spec.Version != 1 || got.Spec.Env["TASK"] != "restore" || got.Spec.Networks == nil || len(got.Spec.Networks) != 0 {
+		t.Fatalf("request = %+v", got)
+	}
+}
+
 func TestUnnamedRestoreReplaysOriginalName(t *testing.T) {
 	var names []string
 	var intent string

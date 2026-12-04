@@ -42,5 +42,8 @@ func (j *Job) confirmNativeStop(ctx context.Context, receipt rt.OperationReceipt
 		step.Effect, step.Dispatch = registry.EffectPartial, JSON(j.Intent)
 		return j.transition(ctx, step)
 	}
+	if j.Op.Kind == "reboot" {
+		return j.recordRebootStopped(ctx, step)
+	}
 	return j.Done(ctx, step)
 }

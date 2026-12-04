@@ -1,4 +1,4 @@
-import type { Client, CreateMachine, ForkBatch, GuestFileEntry, GuestFileUpload, Machine, MachineWriteOptions, MemoryForkBackend, Operation, Page, ResourcePatch, Task, TaskSpec, WriteOptions } from "./index.js";
+import type { Client, CreateMachine, ForkBatch, GuestFileEntry, GuestFileUpload, Machine, MachineWriteOptions, Operation, Page, ResourcePatch, Task, TaskSpec, WriteOptions } from "./index.js";
 import type { WaitOptions } from "./streaming.js";
 import { MachineSpecsResource } from "./machine-spec.js";
 import type { SpecDeleteAfter, SpecExpectation } from "./machine-spec.js";
@@ -12,7 +12,7 @@ export interface MachineListOptions extends Omit<PageOptions, "cursor"> {
     /** Match every selector. Use "env=preview" for equality or "gpu" for key existence. */
     labels?: readonly string[];
 }
-export type PowerAction = "start" | "stop" | "pause" | "resume" | "wake" | "standby" | "hibernate";
+export type PowerAction = "start" | "stop" | "reboot" | "pause" | "resume" | "wake" | "standby" | "hibernate";
 export declare class MachinesResource {
     private readonly client;
     readonly spec: MachineSpecsResource;
@@ -74,11 +74,9 @@ export declare class MachinesResource {
     addLabels(id: string, labels: Record<string, string>, expected: SpecExpectation, options?: WriteOptions): Promise<import("./machine-spec.js").MachineLabels>;
     removeLabels(id: string, keys: readonly string[], expected: SpecExpectation, options?: WriteOptions): Promise<import("./machine-spec.js").MachineLabels>;
     power(id: string, action: PowerAction, options?: MachineWriteOptions): Promise<Operation>;
+    reboot(id: string, options?: MachineWriteOptions): Promise<Operation>;
     delete(id: string, options?: MachineWriteOptions): Promise<Operation>;
-    fork(id: string, name: string, options?: MachineWriteOptions & {
-        requireIndependent?: boolean;
-        memoryForkBackend?: MemoryForkBackend;
-    }): Promise<Operation>;
+    fork(id: string, name: string, options?: Parameters<Client["fork"]>[2]): Promise<Operation>;
     forkBatch(id: string, spec: ForkBatch, options?: MachineWriteOptions): Promise<Operation>;
 }
 export declare class OperationsResource {

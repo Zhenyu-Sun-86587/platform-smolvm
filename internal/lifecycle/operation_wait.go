@@ -19,14 +19,14 @@ type pendingOperation struct {
 	wait          func(context.Context) error
 }
 
-func noteOperationWait(ctx context.Context, op registry.Operation, adapter rt.Adapter, change rt.OperationChange) {
+func noteOperationWait(ctx context.Context, op registry.Operation, adapter rt.Adapter, change rt.OperationChange) bool {
 	pending, ok := ctx.Value(operationWaitKey{}).(*pendingOperation)
 	if !ok {
-		return
+		return false
 	}
 	waiter, ok := adapter.(rt.OperationWaiter)
 	if !ok || change.OperationID == "" || change.InstanceID == "" {
-		return
+		return false
 	}
 	pending.version = op.Version
 	pending.wait = func(ctx context.Context) error {
@@ -37,6 +37,23 @@ func noteOperationWait(ctx context.Context, op registry.Operation, adapter rt.Ad
 		}
 		return ctx.Err()
 	}
+	return true
+}
+
+// AwaitWorkerChange resumes a staged job when its Worker operation advances.
+// A missing version or unavailable delivery instead retries the same intent.
+func (j *Job) AwaitWorkerChange(ctx context.Context, change rt.OperationChange, cause error) error {
+	if cause == nil && change.Revision > 0 && noteOperationWait(ctx, j.Op, j.Runtime, change) {
+		return nil
+	}
+	if cause == nil {
+		cause = rt.ErrUnavailable
+	}
+	if pending, ok := ctx.Value(operationWaitKey{}).(*pendingOperation); ok {
+		pending.deliveryError = cause
+		return nil
+	}
+	return cause
 }
 
 // The durable intent survives a lost submission reply. Retry delivery against

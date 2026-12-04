@@ -1093,6 +1093,30 @@ paths:
       responses:
         '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/reboot:
+    post:
+      operationId: post_machines_machine_reboot
+      summary: Stop and restart a running machine in one operation
+      parameters:
+      - {$ref: '#/components/parameters/ScopedMachineID'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_generation]
+              properties:
+                expected_generation: {type: integer, minimum: 1}
+                reason: {type: string}
+              additionalProperties: false
+      responses:
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
+        default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/pause:
     post:
       operationId: post_machines_machine_pause
@@ -1535,6 +1559,88 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/SnapshotPage'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/checkpoints:
+    get:
+      operationId: get_machine_checkpoints
+      summary: List checkpoints on the original machine
+      parameters:
+      - {$ref: '#/components/parameters/ScopedMachineID'}
+      - {$ref: '#/components/parameters/Cursor'}
+      - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Checkpoints owned by the machine
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SnapshotPage'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: post_machine_checkpoint
+      summary: Save a checkpoint for in-place rollback
+      description: A machine can hold ten checkpoints. Delete a checkpoint before creating another at the limit.
+      parameters: &machine_checkpoint_write
+      - {$ref: '#/components/parameters/ScopedMachineID'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_generation]
+              properties:
+                expected_generation: {type: integer, minimum: 1}
+                label: {type: string}
+              additionalProperties: false
+      responses:
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/checkpoints/{snap}:
+    parameters: &machine_checkpoint_id
+    - {name: snap, in: path, required: true, schema: {type: string, minLength: 1}}
+    get:
+      operationId: get_machine_checkpoint
+      summary: Read a checkpoint on its original machine
+      parameters:
+      - {$ref: '#/components/parameters/ScopedMachineID'}
+      responses:
+        '200':
+          description: Checkpoint record
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Snapshot'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: delete_machine_checkpoint
+      summary: Release a checkpoint from the original machine
+      description: Use the checkpoint revision for If-Match.
+      parameters: *machine_checkpoint_write
+      responses:
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
+        default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/checkpoints/{snap}/rollback:
+    parameters: *machine_checkpoint_id
+    post:
+      operationId: post_machine_checkpoint_rollback
+      summary: Rewind the original machine to a checkpoint
+      parameters: *machine_checkpoint_write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_generation]
+              properties:
+                expected_generation: {type: integer, minimum: 1}
+                volume_restore_policy: {$ref: '#/components/schemas/VolumeRestorePolicy'}
+              additionalProperties: false
+      responses:
+        '202': {$ref: '#/components/responses/AcceptedOperation'}
         default: {$ref: '#/components/responses/Error'}
   /machines/{machine}/snapshots:
     get:
@@ -8057,6 +8163,17 @@ components:
         memory_fork_profile: {type: string, enum: [native, kernel_cow_anon_v1], description: System RAM layout. An omitted profile preserves eligible warm pool slots and selects kernel CoW for a fixed-size cold launch when the selected runtime supports it.}
         live_compute_growth: {type: boolean, default: false, description: "Opt in to live CPU and RAM growth on a compatible System runtime. This profile disables full VM state capture."}
         network: {$ref: '#/components/schemas/MachineNetwork'}
+        volume_attachments:
+          type: array
+          description: Mount existing persistent volumes during System machine creation. The selected volumes determine the Worker.
+          items:
+            type: object
+            required: [volume_id, mount_path]
+            properties:
+              volume_id: {type: string, minLength: 1}
+              mount_path: {type: string, minLength: 2, description: Absolute directory inside the Guest.}
+              mode: {type: string, enum: [rw, ro], default: rw}
+            additionalProperties: false
         runtime_instance_id: {type: string, minLength: 1, description: Operator-registered Serve instance. System templates require a verified System runtime.}
         resources: {$ref: '#/components/schemas/Resources'}
         idle_policy: {$ref: '#/components/schemas/IdlePolicy'}
@@ -8230,6 +8347,7 @@ components:
       type: object
       properties:
         snapshot_id: {type: string, minLength: 1}
+        checkpoint: {const: true, description: Original machine checkpoint limited to in-place rollback.}
         revision: {type: integer, minimum: 1}
         source_machine_id: {type: string, minLength: 1}
         capture_mode: {type: string, enum: [managed_tasks, vm]}

@@ -53,6 +53,9 @@ class MachineSpecBuilder:
         values = [*spec.get("networks", []), *networks]
         return MachineSpecBuilder({**spec, "networks": list(dict.fromkeys(network.lower() for network in values))})
 
+    def isolated(self, enabled: bool = True):
+        return MachineSpecBuilder({**self.build(), "isolated": enabled})
+
     def with_packages(self, *packages):
         spec = self.build()
         return MachineSpecBuilder({**spec, "packages": list(dict.fromkeys([*spec.get("packages", []), *packages]))})
@@ -110,10 +113,11 @@ class MachineSpecsResource:
         return self._client.get(_spec_path(machine_id))
 
     def create(
-        self, name, spec, *, start=None, placement=None, boot_mode=None, runtime_instance_id=None, network=None, intent=None,
+        self, name, spec, *, start=None, placement=None, boot_mode=None, runtime_instance_id=None, network=None,
+        isolated=None, intent=None,
     ):
         machine = _machine_document(name, spec, start=start, placement=placement, boot_mode=boot_mode,
-                                    runtime_instance_id=runtime_instance_id, network=network)
+                                    runtime_instance_id=runtime_instance_id, network=network, isolated=isolated)
         return self._client.mutate("machines", machine, intent=intent)
 
     def plan(self, machine_id, patch, *, expected_revision=None, expected_hash=None):
@@ -176,10 +180,11 @@ class AsyncMachineSpecsResource(MachineSpecsResource):
         return await self._client.get(_spec_path(machine_id))
 
     async def create(
-        self, name, spec, *, start=None, placement=None, boot_mode=None, runtime_instance_id=None, network=None, intent=None,
+        self, name, spec, *, start=None, placement=None, boot_mode=None, runtime_instance_id=None, network=None,
+        isolated=None, intent=None,
     ):
         machine = _machine_document(name, spec, start=start, placement=placement, boot_mode=boot_mode,
-                                    runtime_instance_id=runtime_instance_id, network=network)
+                                    runtime_instance_id=runtime_instance_id, network=network, isolated=isolated)
         return await self._client.mutate("machines", machine, intent=intent)
 
     async def apply(self, machine_id, patch, *, expected_revision=None, expected_hash=None, intent=None):

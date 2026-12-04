@@ -5,6 +5,7 @@ import type { ExecSession, ExecSpec, PageOptions, PowerAction } from "./resource
 import { FileSystemResource } from "./files.js";
 import { ComputerResource } from "./computer.js";
 import { SnapshotVersionsResource } from "./snapshot-versions.js";
+import type { SnapshotRestoreOptions } from "./snapshot-versions.js";
 import { MachineBackupsResource, MachineStorageResource } from "./machine-storage.js";
 import { AgentSessionsResource } from "./agent-sessions.js";
 import { ComposioResource } from "./composio.js";
@@ -211,6 +212,7 @@ export interface ForkBatch {
     managed_agent_sessions?: boolean;
     managed_automations?: boolean;
     memory_fork_backend?: MemoryForkBackend;
+    isolated?: boolean;
     children: {
         name: string;
     }[];
@@ -231,6 +233,7 @@ export interface ErrorDetail {
     effect?: Effect;
     retry?: string;
     operation_id?: string;
+    snapshot_id?: string;
     request_id?: string;
     exec_id?: string;
     run_id?: string;
@@ -579,6 +582,11 @@ export interface NetworkDefaults {
     default_network_mode?: NetworkMode;
     default_network_id?: string;
 }
+export interface CreateVolumeAttachment {
+    volume_id: string;
+    mount_path: string;
+    mode?: "rw" | "ro";
+}
 export interface CreateMachine {
     memory_fork_profile?: MemoryForkProfile;
     placement?: WorkerPlacement;
@@ -588,6 +596,8 @@ export interface CreateMachine {
     boot_mode?: BootMode;
     runtime_instance_id?: string;
     network?: NetworkSelection;
+    volume_attachments?: CreateVolumeAttachment[];
+    isolated?: boolean;
     name: string;
     template_id: string;
     resources?: Resources;
@@ -1090,15 +1100,13 @@ export declare class Client {
         managedAutomations?: boolean;
     }): Promise<Operation>;
     clone(id: string, childName: string, options?: MachineWriteOptions): Promise<Operation>;
-    fork(id: string, childName: string, { requireIndependent, memoryForkBackend, ...options }?: MachineWriteOptions & {
+    fork(id: string, childName: string, { requireIndependent, memoryForkBackend, isolated, ...options }?: MachineWriteOptions & {
         requireIndependent?: boolean;
         memoryForkBackend?: MemoryForkBackend;
+        isolated?: boolean;
     }): Promise<Operation>;
     forkBatch(id: string, request: ForkBatch, options?: MachineWriteOptions): Promise<Operation>;
-    restore(snapshotID: string, name: string, { volumeRestorePolicy, managedAutomations, ...options }?: WriteOptions & {
-        volumeRestorePolicy?: VolumeRestorePolicy;
-        managedAutomations?: boolean;
-    }): Promise<Operation>;
+    restore(snapshotID: string, name: string, { volumeRestorePolicy, managedAutomations, isolated, spec, ...options }?: SnapshotRestoreOptions): Promise<Operation>;
     rollbackVM(id: string, snapshotID: string, volumeRestorePolicy?: VolumeRestorePolicy, options?: MachineWriteOptions): Promise<Operation>;
     listTokens(signal?: AbortSignal): AsyncGenerator<Token, any, any>;
     issueToken(spec: TokenSpec, options?: WriteOptions): Promise<Token>;

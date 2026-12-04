@@ -127,6 +127,9 @@ func TestSnapshotArchiveRoundTripThroughOperation(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Close() })
 	installSnapshotStorageTestSchema(t, ctx, db)
+	if err := db.EnsureTemplate(ctx, registry.Template{ID: "fixture", Name: "Fixture", Version: 1, ImageDigest: "fixture-image"}); err != nil {
+		t.Fatal(err)
+	}
 	ctl, err := db.Control(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -172,9 +175,13 @@ func TestSnapshotArchiveRoundTripThroughOperation(t *testing.T) {
 	if err = tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	call := func(method, path, key string, revision int64, want int, out any) {
+	call := func(method, path, key string, revision int64, want int, out any, input ...string) {
 		t.Helper()
-		r := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader("{}"))
+		body := "{}"
+		if len(input) != 0 {
+			body = input[0]
+		}
+		r := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
 		r.Host = server.ManagementHost()
 		r.Header.Set("Authorization", "Bearer "+token)
 		r.Header.Set("Content-Type", "application/json")
@@ -250,12 +257,34 @@ func TestSnapshotArchiveRoundTripThroughOperation(t *testing.T) {
 		t.Fatalf("archive replay returned %q, want %q", replay.ID, archive.ID)
 	}
 	readStarted, resume := pauseNextCheckpointRead()
-	var unarchive registry.Operation
-	call(http.MethodPost, "/v1/snapshots/"+id+"/unarchive", "unarchive-fixture", remoteRevision, http.StatusAccepted, &unarchive)
+	var waiting struct {
+		Error struct {
+			SnapshotID  string `json:"snapshot_id"`
+			OperationID string `json:"operation_id"`
+			Code        string `json:"code"`
+			Retry       string `json:"retry"`
+		} `json:"error"`
+	}
+	create := fmt.Sprintf(`{"snapshot_id":%q,"name":"from-archived-snapshot"}`, id)
+	call(http.MethodPost, "/v1/restores", "restore-fixture", 0, http.StatusConflict, &waiting, create)
+	if waiting.Error.Code != "SNAPSHOT_RETRIEVING" || waiting.Error.SnapshotID != id || waiting.Error.OperationID == "" || waiting.Error.Retry != "poll_operation" {
+		t.Fatalf("retrieval response %+v", waiting.Error)
+	}
+	unarchive := registry.Operation{ID: waiting.Error.OperationID}
 	select {
 	case <-readStarted:
 	case <-ctx.Done():
 		t.Fatal("unarchive did not start reading")
+	}
+	for _, key := range []string{"restore-fixture", "second-restore-fixture"} {
+		call(http.MethodPost, "/v1/restores", key, 0, http.StatusConflict, &waiting, create)
+		if waiting.Error.OperationID != unarchive.ID || waiting.Error.Code != "SNAPSHOT_RETRIEVING" {
+			t.Fatalf("repeat restore returned %+v", waiting.Error)
+		}
+	}
+	var machines int
+	if err := db.ReadDB().QueryRowContext(ctx, "SELECT count(*) FROM machines WHERE name='from-archived-snapshot'").Scan(&machines); err != nil || machines != 0 {
+		t.Fatalf("restore allocated %d machines before retrieval: %v", machines, err)
 	}
 	configPath := filepath.Join(cfg.StateDir, "fixture.yaml")
 	if err := os.WriteFile(configPath, []byte("{}\n"), 0600); err != nil {
@@ -284,6 +313,10 @@ func TestSnapshotArchiveRoundTripThroughOperation(t *testing.T) {
 	call(http.MethodGet, transferPath, "", 0, http.StatusOK, &transfer)
 	if transfer.ID != failed.ID || transfer.Attempt != 1 || transfer.ErrorCode != "CLOSURE_MISSING" {
 		t.Fatalf("missing object attempt: %+v", transfer)
+	}
+	call(http.MethodPost, "/v1/restores", "restore-fixture", 0, http.StatusConflict, &waiting, create)
+	if waiting.Error.OperationID != unarchive.ID || waiting.Error.Code != "SNAPSHOT_RETRIEVAL_FAILED" {
+		t.Fatalf("failed retrieval state %+v", waiting.Error)
 	}
 	getSnapshot("remote")
 	if _, err = os.Stat(localPath); !os.IsNotExist(err) {
@@ -319,6 +352,9 @@ func TestSnapshotArchiveRoundTripThroughOperation(t *testing.T) {
 		t.Fatalf("reconciled transfer: %+v", transfer)
 	}
 	localRevision := getSnapshot("both")
+	if localRevision <= remoteRevision {
+		t.Fatalf("retrieval did not advance snapshot revision: %d <= %d", localRevision, remoteRevision)
+	}
 	restored, err := os.ReadFile(localPath)
 	if err != nil || string(restored) != checkpoint {
 		t.Fatalf("retrieved checkpoint differs: %q, %v", restored, err)
@@ -365,5 +401,36 @@ func TestSnapshotArchiveRoundTripThroughOperation(t *testing.T) {
 	restoredTransfer, err := recoveredCatalog.Transfer(recoveryCtx, unarchive.ID)
 	if err != nil || restoredTransfer.State != "cancelled" || restoredTransfer.ErrorCode != "CONTROL_EPOCH_CHANGED" {
 		t.Fatalf("portable recovery kept an active transfer in the prior epoch: %+v, %v", restoredTransfer, err)
+	}
+	if _, err := recoveredDB.SetMaintenance(recoveryCtx, false, "resume restore test"); err != nil {
+		t.Fatal(err)
+	}
+	control, err := recoveredDB.Control(recoveryCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recoveredServer := New(lifecycle.New(recoveredDB, rt.NewResolver(archiveFixtureRuntime{}, nil), cfg), recoveredCatalog, nil)
+	credentialTx, err := recoveredDB.DB().BeginTx(recoveryCtx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer credentialTx.Rollback()
+	_, recoveryToken, err := recoveredServer.Auth.IssueTokenTx(recoveryCtx, credentialTx, owner, "recovery-create", auth.Scope{Access: auth.AccessManage}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := credentialTx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequestWithContext(recoveryCtx, http.MethodPost, "/v1/restores", strings.NewReader(create))
+	request.Host = recoveredServer.ManagementHost()
+	request.Header.Set("Authorization", "Bearer "+recoveryToken)
+	request.Header.Set("If-Control-Epoch", control.ControlEpoch)
+	request.Header.Set("Idempotency-Key", "restore-after-retrieval")
+	reply := httptest.NewRecorder()
+	recoveredServer.ServeHTTP(reply, request)
+	var machine registry.Operation
+	if err := json.Unmarshal(reply.Body.Bytes(), &machine); err != nil || reply.Code != http.StatusAccepted || machine.Kind != "restore" || machine.MachineID == "" {
+		t.Fatalf("retry with available snapshot = %d %s, %v", reply.Code, reply.Body.String(), err)
 	}
 }

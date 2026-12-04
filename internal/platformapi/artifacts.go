@@ -125,11 +125,10 @@ func (s *Server) artifactRoutes() {
 	s.Extra["snapshot_delete"] = s.deleteSnapshot
 	s.Extra[rt.VMSnapshotDelete], s.Recover[rt.VMSnapshotDelete] = s.deleteVMSnapshot, s.deleteVMSnapshot
 	s.Extra["snapshot_verify"] = s.verifySnapshot
-	for _, action := range []string{"verify", "delete"} {
-		path := "POST /v1/snapshots/{snap}/verify"
-		if action == "delete" {
-			path = "DELETE /v1/snapshots/{snap}"
-		}
+	for path, action := range map[string]string{
+		"POST /v1/snapshots/{snap}/verify": "verify", "DELETE /v1/snapshots/{snap}": "delete",
+		"DELETE /v1/machines/{machine}/checkpoints/{snap}": "delete",
+	} {
 		s.route(path, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 			ctx := r.Context()
 			snap, err := s.Snapshots.Get(ctx, r.PathValue("snap"))
@@ -138,6 +137,10 @@ func (s *Server) artifactRoutes() {
 			}
 			if err = p.Authorize("manage", snap.MachineID); err != nil {
 				return err
+			}
+			mid := r.PathValue("machine")
+			if snap.Checkpoint != (mid != "") || (mid != "" && snap.MachineID != mid) {
+				return registry.ErrNotFound
 			}
 			if action == "verify" && snap.Residency == "remote" {
 				return snapshotUseError(snapshots.ErrSnapshotRemote)
@@ -150,7 +153,7 @@ func (s *Server) artifactRoutes() {
 					return rt.ErrUnsupported
 				}
 				admitRuntime = func(rt.BundleRoute, string) error {
-					_, err := s.vmSnapshotWorker(r.Context(), snap)
+					_, err := s.StatePointStorageWorker(r.Context(), snap)
 					return err
 				}
 				kind = rt.VMSnapshotDelete
@@ -172,7 +175,7 @@ func (s *Server) artifactRoutes() {
 			}
 			env := envelope(r, p, v)
 			job["revision"], job["verification"] = rev, v.Verification
-			op, _, err := s.DB.Accept(ctx, registry.AcceptRequest{Kind: kind, Request: lifecycle.JSON(job), Scope: env.Scope, Epoch: env.Epoch, Key: env.Key, PrincipalID: p.ID, CredentialID: p.CredentialID, Heavy: action == "verify", AdmitRuntime: admitRuntime})
+			op, _, err := s.DB.Accept(ctx, registry.AcceptRequest{Kind: kind, MachineID: mid, Request: lifecycle.JSON(job), Scope: env.Scope, Epoch: env.Epoch, Key: env.Key, PrincipalID: p.ID, CredentialID: p.CredentialID, Heavy: action == "verify", AdmitRuntime: admitRuntime})
 			if err != nil {
 				return err
 			}

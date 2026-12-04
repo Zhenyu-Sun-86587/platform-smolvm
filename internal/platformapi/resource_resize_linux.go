@@ -139,6 +139,52 @@ func (r machineResourcePatch) steps(compute workerclient.ComputeResources, limit
 	return steps, nil
 }
 
+func configureStoppedSystemResources(ctx context.Context, j *lifecycle.Job, patch machineResourcePatch) error {
+	if patch.Storage != 0 || patch.Overlay != 0 {
+		return &lifecycle.Failure{Code: "CAPABILITY_UNSUPPORTED", Message: "managed System disk capacity changes use the volume API"}
+	}
+	if patch.Balloon != nil || len(patch.Limit) != 0 {
+		return &lifecycle.Failure{Code: "MACHINE_NOT_RUNNING", Message: "balloon and CPU bandwidth changes require a running execution"}
+	}
+	launcher, ok := j.Runtime.(interface {
+		DiscoverLaunchBinding(context.Context, string) (rt.LaunchBinding, error)
+	})
+	if !ok {
+		return rt.ErrUnsupported
+	}
+	if j.Intent.Stage != "managed_resource_boot" {
+		if err := j.Stage(ctx, "managed_resource_boot", "stopped"); err != nil {
+			return err
+		}
+	}
+	before, err := launcher.DiscoverLaunchBinding(ctx, j.Binding.RuntimeName)
+	if err != nil {
+		return err
+	}
+	if j.Binding.PowerState != registry.PowerStopped || j.Binding.RuntimeInstanceObjectID == "" ||
+		before.InstanceID != j.Binding.RuntimeInstanceObjectID || before.ExecutionEpoch != j.Binding.ExecutionEpoch || before.IncarnationID != nil {
+		return &lifecycle.Failure{Code: "STATE_CONFLICT", Message: "boot resource changes require the exact stopped Worker binding"}
+	}
+	machine, err := j.DB.GetMachine(ctx, j.Op.MachineID)
+	if err != nil {
+		return err
+	}
+	var launch lifecycle.Create
+	if err := json.Unmarshal(machine.Spec, &launch); err != nil {
+		return err
+	}
+	if launch.BootMode != rt.BootSystem {
+		return rt.ErrUnsupported
+	}
+	if patch.CPU != 0 {
+		launch.Resources.CPUs = patch.CPU
+	}
+	if patch.Memory != 0 {
+		launch.Resources.Memory = patch.Memory
+	}
+	return launch.ValidateSystemCreate()
+}
+
 // Each step advances with its public projection in one registry transaction.
 // A lost reply reuses the same Worker operation and the originating execution.
 func (s *Server) configureManagedResources(ctx context.Context, j *lifecycle.Job, patch machineResourcePatch, limit *uint32, client workerclient.BindingControl) (map[string]any, error) {
@@ -179,12 +225,15 @@ func (s *Server) configureManagedResources(ctx context.Context, j *lifecycle.Job
 		change := step.Change
 		progress := workerclient.ResourceProgress{Change: change, Stage: "unchanged", Observed: step.Unchanged}
 		if step.Unchanged == nil {
-			receipt, err := client.ResizeResources(ctx, j.Op.ID+"-"+change.Kind, plan.Execution, change)
+			workerID := j.Op.ID + "-" + change.Kind
+			receipt, err := client.ResizeResources(ctx, workerID, plan.Execution, change)
 			if err != nil {
 				return nil, settleResourceError(ctx, j, plan, err, nil)
 			}
 			if receipt.Phase == "NEW" && receipt.Decision == "NONE" {
-				return nil, nil
+				return nil, j.AwaitWorkerChange(ctx, rt.OperationChange{
+					OperationID: workerID, InstanceID: plan.Execution.InstanceID, Revision: receipt.Revision,
+				}, nil)
 			}
 			if receipt.Resize == nil {
 				return nil, fmt.Errorf("%w: the Worker omitted the resource outcome", rt.ErrUncertain)
@@ -261,8 +310,11 @@ func preflightResourceError(err error) error {
 }
 
 func managedSettingsError(ctx context.Context, j *lifecycle.Job, err error) error {
-	if err == nil || workerclient.RetryDelivery(err) {
+	if err == nil {
 		return nil
+	}
+	if workerclient.RetryDelivery(err) {
+		return j.AwaitWorkerChange(ctx, rt.OperationChange{}, err)
 	}
 	var failure *lifecycle.Failure
 	if errors.As(err, &failure) {
@@ -273,7 +325,7 @@ func managedSettingsError(ctx context.Context, j *lifecycle.Job, err error) erro
 
 func settleResourceError(ctx context.Context, j *lifecycle.Job, plan managedResourcePlan, err error, rejected *workerclient.ResourceProgress) error {
 	if rejected == nil && workerclient.RetryDelivery(err) {
-		return nil
+		return j.AwaitWorkerChange(ctx, rt.OperationChange{}, err)
 	}
 	failure := resourceFault(err)
 	if failure == nil {

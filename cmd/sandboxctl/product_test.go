@@ -215,6 +215,35 @@ func TestKernelCowCreateSendsFixedSystemProfile(t *testing.T) {
 	}
 }
 
+func TestCreateVolumeLeavesPlacementToPlatform(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/machines" {
+			t.Fatalf("unexpected placement request %s %s", r.Method, r.URL)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if body["boot_mode"] != "system" || body["runtime_instance_id"] != nil || body["placement"] != nil {
+			t.Fatalf("volume lost its placement choice: %+v", body)
+		}
+		wanted := `[{"volume_id":"vol_data","mount_path":"/data","mode":"ro"},{"volume_id":"vol_logs","mount_path":"/logs","mode":"rw"}]`
+		attachments, err := json.Marshal(body["volume_attachments"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		equalJSON(t, string(attachments), json.RawMessage(wanted))
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"operation_id":"op_create","state":"queued","effect":"none"}`)
+	})
+	args := []string{"--json", "--no-wait", "--control-epoch", "epoch", "--idempotency-key", "intent", "new", "with-disks", "--no-connect",
+		"--template", "system", "--volume", "vol_data:/data:ro", "--volume", "vol_logs:/logs"}
+	out, stderr, code := runCLI(t, handler, args, nil)
+	if code != 0 || stderr != "" || !strings.Contains(out, "op_create") {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+}
+
 func TestMemoryForkResultAndCapabilityReason(t *testing.T) {
 	const forkResult = `{"operation_id":"op_fork","state":"succeeded","kind":"independent_fork","effect":"applied","result":{"requested_memory_fork_backend":"auto","selected_memory_fork_backend":"kernel_cow","memory_fork_profile":"kernel_cow_anon_v1"}}`
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -255,6 +284,30 @@ func TestMemoryForkResultAndCapabilityReason(t *testing.T) {
 		}
 		out, stderr, code = runCLI(t, handler, command, nil)
 		if code == 0 || out != "" || !strings.Contains(stderr, "MEMORY_FORK_BACKEND_UNAVAILABLE") {
+			t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
+		}
+	}
+}
+
+func TestRebootSendsOneBoundOperation(t *testing.T) {
+	for _, args := range [][]string{{"reboot", "m_source"}, {"machines", "reboot", "m_source"}} {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /v1/machines/m_source":
+				_, _ = io.WriteString(w, `{"machine_id":"m_source","revision":4,"binding_generation":2}`)
+			case "POST /v1/machines/m_source/reboot":
+				var body map[string]int
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["expected_generation"] != 2 || r.Header.Get("If-Match") != `"4"` {
+					t.Errorf("body %v, header %v, error %v", body, r.Header.Get("If-Match"), err)
+				}
+				_, _ = io.WriteString(w, `{"operation_id":"op_reboot","state":"queued"}`)
+			default:
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+				http.NotFound(w, r)
+			}
+		})
+		out, stderr, code := runCLI(t, handler, append([]string{"--json", "--no-wait", "--control-epoch", "epoch", "--idempotency-key", "reboot"}, args...), nil)
+		if code != 0 || stderr != "" || !strings.Contains(out, "op_reboot") {
 			t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
 		}
 	}
