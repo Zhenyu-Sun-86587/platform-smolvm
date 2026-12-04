@@ -214,18 +214,7 @@ func (c *client) addFilesV2(group *cobra.Command) {
 		group.AddCommand(command)
 	}
 
-	var recursive, follow bool
-	var overwrite string
-	cp := sub("cp SOURCE DESTINATION", "Copy local and Guest files (MACHINE:PATH)", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
-		if err := fileV2CheckOverwrite(overwrite); err != nil {
-			return err
-		}
-		return c.fileV2Copy(cmd, args[0], args[1], overwrite, recursive, follow)
-	})
-	cp.Flags().BoolVarP(&recursive, "recursive", "r", false, "Copy directories, preserving their names inside destination directories")
-	cp.Flags().BoolVar(&follow, "follow-target", false, "Follow an existing Guest destination symlink for file upload")
-	cp.Flags().StringVar(&overwrite, "overwrite", "reject", "Destination conflict policy: reject or replace")
-	group.AddCommand(cp)
+	group.AddCommand(c.fileV2CopyCommand())
 
 	for _, method := range []string{http.MethodGet, http.MethodDelete} {
 		name := "status"
@@ -257,6 +246,21 @@ func (c *client) addFilesV2(group *cobra.Command) {
 			return c.print(cmd, receipt)
 		}))
 	}
+}
+
+func (c *client) fileV2CopyCommand() *cobra.Command {
+	var recursive, follow bool
+	var overwrite string
+	cmd := sub("cp SOURCE DESTINATION", "Copy files to or from an authorized machine (MACHINE:PATH)", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
+		if err := fileV2CheckOverwrite(overwrite); err != nil {
+			return err
+		}
+		return c.fileV2Copy(cmd, args[0], args[1], overwrite, recursive, follow)
+	})
+	cmd.Flags().BoolVarP(&recursive, "recursive", "r", false, "Copy directories, preserving their names inside destination directories")
+	cmd.Flags().BoolVar(&follow, "follow-target", false, "Follow an existing Guest destination symlink for file upload")
+	cmd.Flags().StringVar(&overwrite, "overwrite", "reject", "Destination conflict policy: reject or replace")
+	return cmd
 }
 
 func fileV2CheckOverwrite(value string) error {

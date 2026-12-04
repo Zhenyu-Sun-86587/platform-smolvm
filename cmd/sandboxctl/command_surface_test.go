@@ -22,7 +22,7 @@ func TestRootHelpListsOnlyPublicCommands(t *testing.T) {
 		commands = append(commands, match[1])
 	}
 	slices.Sort(commands)
-	want := strings.Fields("agent auth completions config connect disks env fork list machine menubar new snapshots upgrade version")
+	want := strings.Fields("agent auth completions config connect cp disks env fork list machine menubar new snapshots upgrade version")
 	if !slices.Equal(commands, want) {
 		t.Fatalf("commands %v\n%s", commands, out)
 	}

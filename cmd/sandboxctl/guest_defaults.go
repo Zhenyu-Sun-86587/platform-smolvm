@@ -64,7 +64,7 @@ func guestShortcutArgs(root *cobra.Command, args []string) []string {
 			verb = "machines"
 		case "agent", "agents":
 			verb = "agent"
-		case "exec", "files", "stop", "delete", "identity":
+		case "exec", "files", "cp", "stop", "delete", "identity":
 			verb = arg
 		default:
 			return args
