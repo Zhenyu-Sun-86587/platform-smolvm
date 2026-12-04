@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,13 +33,14 @@ import (
 type domainBinding struct {
 	ID, MachineID, Host, State, ErrorStage, Reason, RenewalStatus string
 	Revision, ExpiresAt, CheckedAt                                int64
+	ProxySubdomains                                               bool
 }
 
-const domainFields = "domain_id,machine_id,host,state,error_stage,reason,renewal_status,revision,expires_at,checked_at"
+const domainFields = "domain_id,machine_id,host,state,error_stage,reason,renewal_status,revision,expires_at,checked_at,proxy_subdomains"
 
 func readDomain(r row) (domainBinding, error) {
 	var d domainBinding
-	err := r.Scan(&d.ID, &d.MachineID, &d.Host, &d.State, &d.ErrorStage, &d.Reason, &d.RenewalStatus, &d.Revision, &d.ExpiresAt, &d.CheckedAt)
+	err := r.Scan(&d.ID, &d.MachineID, &d.Host, &d.State, &d.ErrorStage, &d.Reason, &d.RenewalStatus, &d.Revision, &d.ExpiresAt, &d.CheckedAt, &d.ProxySubdomains)
 	return d, err
 }
 
@@ -48,9 +50,12 @@ type domainDNSRecord struct {
 	Value string `json:"value"`
 }
 
-func (s *Server) domainDNSRecords(mid, host string) []domainDNSRecord {
+func (s *Server) domainDNSRecords(mid, host string, subdomains bool) []domainDNSRecord {
 	target := machineWebHost(mid, s.Config.Gateway.AppsDomain) + "."
 	records := []domainDNSRecord{{Name: host, Type: "CNAME", Value: target}}
+	if subdomains {
+		records = append(records, domainDNSRecord{Name: "*." + host, Type: "CNAME", Value: target})
+	}
 	if s.Config.Gateway.Domains.Mode == "local_ca" {
 		records = append(records, domainDNSRecord{Name: "_acme-challenge." + host, Type: "CNAME", Value: "_acme-challenge." + target})
 	}
@@ -85,6 +90,9 @@ func (s *Server) customHTTPSRequest(r *http.Request, host string) bool {
 		return false
 	}
 	_, ok := s.activeDomain(r.Context(), host)
+	if !ok {
+		_, _, ok = s.customProxyForHost(r.Context(), host)
+	}
 	return ok
 }
 
@@ -99,7 +107,7 @@ func (s *Server) domainView(d domainBinding) map[string]any {
 		}
 	}
 	return map[string]any{"domain_id": d.ID, "host": d.Host, "revision": d.Revision,
-		"state": state, "dns_records": s.domainDNSRecords(d.MachineID, d.Host),
+		"state": state, "dns_records": s.domainDNSRecords(d.MachineID, d.Host, d.ProxySubdomains), "proxy_subdomains": d.ProxySubdomains,
 		"checked_at": ingressTime(d.CheckedAt), "expires_at": ingressTime(d.ExpiresAt),
 		"error_stage": stage, "reason": reason, "renewal_status": d.RenewalStatus}
 }
@@ -152,8 +160,15 @@ func (s *Server) domainRoutes() {
 		if s.ingress.domainIssuer == nil || machineWebHost(mid, s.Config.Gateway.AppsDomain) == "" {
 			return &lifecycle.Failure{Code: "CAPABILITY_NOT_VERIFIED", Message: "configure an ACME issuer or a constrained local domain CA"}
 		}
+		var subdomains bool
+		if raw := r.URL.Query().Get("proxy_subdomains"); raw != "" {
+			subdomains, err = strconv.ParseBool(raw)
+			if err != nil || subdomains && len(host) > 251 {
+				return registry.ErrInvalid
+			}
+		}
 		return write(w, http.StatusOK, map[string]any{"host": host, "issuance": s.Config.Gateway.Domains.Mode,
-			"dns_records": s.domainDNSRecords(mid, host), "confirmation_required": true})
+			"dns_records": s.domainDNSRecords(mid, host, subdomains), "proxy_subdomains": subdomains, "confirmation_required": true})
 	})
 	for _, method := range []string{http.MethodPut, http.MethodDelete} {
 		s.route(method+" /v1/machines/{machine}/ingress/domains/{host}", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -166,7 +181,8 @@ func (s *Server) domainRoutes() {
 				return err
 			}
 			var req struct {
-				Confirm bool `json:"confirm,omitempty"`
+				Confirm         bool  `json:"confirm,omitempty"`
+				ProxySubdomains *bool `json:"proxy_subdomains,omitempty"`
 			}
 			if err := decode(r, &req); err != nil {
 				return err
@@ -181,6 +197,9 @@ func (s *Server) domainRoutes() {
 				return &lifecycle.Failure{Code: "CAPABILITY_NOT_VERIFIED", Message: "configure an ACME issuer or a constrained local domain CA"}
 			} else if !req.Confirm {
 				return &lifecycle.Failure{Code: "DOMAIN_CONFIRMATION_REQUIRED", Message: "review the required DNS records and confirm the domain"}
+			}
+			if req.ProxySubdomains != nil && *req.ProxySubdomains && len(host) > 251 {
+				return registry.ErrInvalid
 			}
 			return s.mutate(w, r, p, req, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 				if err := liveIngressMachine(ctx, tx, mid); err != nil {
@@ -205,9 +224,16 @@ func (s *Server) domainRoutes() {
 					if idErr != nil {
 						return registry.MutationResult{}, idErr
 					}
-					d = domainBinding{ID: id, MachineID: mid, Host: host, Revision: 1, State: "pending_dns"}
-					_, err = tx.ExecContext(ctx, "INSERT INTO machine_domains(host,machine_id,revision,domain_id,state) VALUES(?,?,?,?,?)",
-						host, mid, d.Revision, d.ID, d.State)
+					d = domainBinding{ID: id, MachineID: mid, Host: host, Revision: 1, State: "pending_dns",
+						ProxySubdomains: req.ProxySubdomains != nil && *req.ProxySubdomains}
+					_, err = tx.ExecContext(ctx, "INSERT INTO machine_domains(host,machine_id,revision,domain_id,state,proxy_subdomains) VALUES(?,?,?,?,?,?)",
+						host, mid, d.Revision, d.ID, d.State, d.ProxySubdomains)
+				case req.ProxySubdomains != nil && d.ProxySubdomains != *req.ProxySubdomains:
+					d.ProxySubdomains, d.Revision, d.State = *req.ProxySubdomains, d.Revision+1, "pending_dns"
+					d.CheckedAt, d.ExpiresAt, d.Reason, d.ErrorStage, d.RenewalStatus = 0, 0, "", "", ""
+					_, err = tx.ExecContext(ctx, `UPDATE machine_domains SET proxy_subdomains=?,revision=?,state=?,
+						error_stage='',reason='',renewal_status='',checked_at=0,expires_at=0 WHERE domain_id=?`,
+						d.ProxySubdomains, d.Revision, d.State, d.ID)
 				}
 				if err != nil {
 					return registry.MutationResult{}, err
@@ -255,6 +281,9 @@ func (s *Server) IngressTLS() (*tls.Config, error) {
 				}
 				d, err := s.domainByHost(ctx, host)
 				if err != nil || d.State != "pending_certificate" && d.State != "active" {
+					if proxy, parent, ok := s.customProxyForHost(ctx, host); ok && s.verifyCustomProxyDNS(ctx, s.domainResolver(), parent, proxy.PublicHost) == nil {
+						return nil
+					}
 					return errors.New("domain has no verified DNS binding")
 				}
 				return nil
@@ -289,7 +318,10 @@ func (s *Server) IngressTLS() (*tls.Config, error) {
 				if slices.Equal(hello.SupportedProtos, []string{acme.ALPNProto}) {
 					return s.ingress.namedIssuer.challenge(hello)
 				}
-				return s.namedHTTPSCertificate(hello, service, configured)
+				return s.namedHTTPSCertificate(hello, service, configured, s.ingress.namedIssuer)
+			}
+			if proxy, parent, ok := s.customProxyForHost(hello.Context(), host); ok {
+				return s.customProxyCertificate(hello, proxy, parent, configured, s.domainResolver())
 			}
 			if slices.Equal(hello.SupportedProtos, []string{acme.ALPNProto}) {
 				d, err := s.domainByHost(hello.Context(), host)
@@ -439,6 +471,9 @@ func (s *Server) reconcileDomainsOnce(ctx context.Context) {
 	s.ingress.namedCertificates.Range(func(key, value any) bool {
 		host := key.(string)
 		service, live := s.publishedNamedHTTPS(ctx, host)
+		if !live {
+			service, _, live = s.customProxyForHost(ctx, host)
+		}
 		if !live || service.ID != value.(liveDomainCertificate).ID {
 			s.ingress.namedCertificates.CompareAndDelete(key, value)
 		}
@@ -509,8 +544,12 @@ func (s *Server) reconcileDomain(ctx context.Context, resolver domainResolver, d
 	d.CheckedAt = now.UnixMilli()
 	dnsContext, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	for _, record := range s.domainDNSRecords(d.MachineID, d.Host) {
-		target, err := resolver.LookupCNAME(dnsContext, record.Name+".")
+	for _, record := range s.domainDNSRecords(d.MachineID, d.Host, d.ProxySubdomains) {
+		name := record.Name
+		if strings.HasPrefix(name, "*.") {
+			name = domainWildcardProbe(d)
+		}
+		target, err := resolver.LookupCNAME(dnsContext, name+".")
 		if err != nil || !strings.EqualFold(target, record.Value) {
 			d.State, d.ErrorStage, d.Reason, d.RenewalStatus = "pending_dns", "dns", "DNS_CNAME_MISMATCH", ""
 			d.ExpiresAt = 0

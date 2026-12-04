@@ -5771,6 +5771,9 @@ paths:
       parameters:
         - {$ref: '#/components/parameters/ScopedMachineID'}
         - {$ref: '#/components/parameters/IngressDomainHost'}
+        - name: proxy_subdomains
+          in: query
+          schema: {type: boolean}
       responses:
         '200':
           description: Read required DNS records and certificate issuer for a custom domain
@@ -5793,7 +5796,9 @@ paths:
           application/json:
             schema:
               type: object
-              properties: {confirm: {const: true}}
+              properties:
+                confirm: {const: true}
+                proxy_subdomains: {type: boolean, description: Request named HTTPS proxies under the delegated wildcard CNAME.}
               required:
                 - confirm
               additionalProperties: false
@@ -6640,6 +6645,7 @@ components:
         host: {type: string, format: hostname}
         revision: {type: integer, minimum: 1}
         state: {type: string}
+        proxy_subdomains: {type: boolean}
         dns_records:
           type: array
           items:
@@ -6666,6 +6672,7 @@ components:
       properties:
         host: {type: string, format: hostname}
         issuance: {type: string, enum: [acme, local_ca]}
+        proxy_subdomains: {type: boolean}
         dns_records:
           type: array
           items:

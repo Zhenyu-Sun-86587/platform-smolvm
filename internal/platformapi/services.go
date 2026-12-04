@@ -627,7 +627,10 @@ func (s *Server) serviceHTTP(w http.ResponseWriter, r *http.Request, host string
 	var v service
 	var settings ingressSettings
 	var err error
-	if mid == "" {
+	proxy, proxyParent, customProxy := s.customProxyForHost(r.Context(), host)
+	if customProxy {
+		v = proxy
+	} else if mid == "" {
 		v, err = s.httpServiceForHost(r.Context(), host)
 	} else {
 		v, settings, err = s.defaultHTTPSTarget(r.Context(), mid)
@@ -671,7 +674,15 @@ func (s *Server) serviceHTTP(w http.ResponseWriter, r *http.Request, host string
 		return
 	}
 	var guard func(context.Context) error
-	if mid != "" {
+	if customProxy {
+		guard = func(ctx context.Context) error {
+			current, parent, ok := s.customProxyForHost(ctx, host)
+			if !ok || parent.ID != proxyParent.ID || parent.Revision != proxyParent.Revision || current.ID != v.ID || current.Revision != v.Revision {
+				return registry.ErrRevision
+			}
+			return nil
+		}
+	} else if mid != "" {
 		guard = func(ctx context.Context) error {
 			if custom {
 				current, ok := s.activeDomain(ctx, host)

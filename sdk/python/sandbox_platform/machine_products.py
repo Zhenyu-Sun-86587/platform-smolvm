@@ -228,14 +228,18 @@ class MachineIngressResource:
         domains = self.list_domains(machine_id)
         return next((domain for domain in domains if domain["host"] == host), None)
 
-    def plan_domain(self, machine_id, hostname):
-        return self._client.get(item(_ingress(machine_id) + "/domains", hostname) + "/plan")
+    def plan_domain(self, machine_id, hostname, *, proxy_subdomains=False):
+        query = {"proxy_subdomains": True} if proxy_subdomains else {}
+        return self._client.get(item(_ingress(machine_id) + "/domains", hostname) + "/plan", **query)
 
-    def confirm_domain(self, machine_id, hostname, *, confirm: Literal[True], intent=None):
+    def confirm_domain(self, machine_id, hostname, *, confirm: Literal[True], proxy_subdomains=None, intent=None):
         if confirm is not True:
             raise ValueError("domain issuance requires confirm=True")
         path = item(_ingress(machine_id) + "/domains", hostname)
-        return self._client.mutate(path, {"confirm": True}, method="PUT", intent=intent)
+        payload = {"confirm": True}
+        if proxy_subdomains is not None:
+            payload["proxy_subdomains"] = proxy_subdomains
+        return self._client.mutate(path, payload, method="PUT", intent=intent)
 
     def delete_domain(self, machine_id, hostname, *, revision, intent=None):
         path = item(_ingress(machine_id) + "/domains", hostname)
@@ -319,14 +323,18 @@ class AsyncMachineIngressResource:
         domains = await self.list_domains(machine_id)
         return next((domain for domain in domains if domain["host"] == host), None)
 
-    async def plan_domain(self, machine_id, hostname):
-        return await self._client.get(item(_ingress(machine_id) + "/domains", hostname) + "/plan")
+    async def plan_domain(self, machine_id, hostname, *, proxy_subdomains=False):
+        query = {"proxy_subdomains": True} if proxy_subdomains else {}
+        return await self._client.get(item(_ingress(machine_id) + "/domains", hostname) + "/plan", **query)
 
-    async def confirm_domain(self, machine_id, hostname, *, confirm: Literal[True], intent=None):
+    async def confirm_domain(self, machine_id, hostname, *, confirm: Literal[True], proxy_subdomains=None, intent=None):
         if confirm is not True:
             raise ValueError("domain issuance requires confirm=True")
         path = item(_ingress(machine_id) + "/domains", hostname)
-        return await self._client.mutate(path, {"confirm": True}, method="PUT", intent=intent)
+        payload = {"confirm": True}
+        if proxy_subdomains is not None:
+            payload["proxy_subdomains"] = proxy_subdomains
+        return await self._client.mutate(path, payload, method="PUT", intent=intent)
 
     async def delete_domain(self, machine_id, hostname, *, revision, intent=None):
         path = item(_ingress(machine_id) + "/domains", hostname)

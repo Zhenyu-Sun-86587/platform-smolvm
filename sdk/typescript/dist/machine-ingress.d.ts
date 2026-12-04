@@ -35,11 +35,13 @@ export type DomainPlan = {
     issuance: "local_ca" | "acme";
     dns_records: DNSRecord[];
     confirmation_required: boolean;
+    proxy_subdomains?: boolean;
 };
 export type MachineDomain = {
     domain_id: string;
     host: string;
     revision: number;
+    proxy_subdomains?: boolean;
     state: "pending_dns" | "pending_certificate" | "active" | "error";
     dns_records: DNSRecord[];
     checked_at: string | null;
@@ -85,8 +87,10 @@ export declare function machineIngress(client: Client, machine: string): {
         }>;
     };
     domains: {
-        plan: (host: string, signal?: AbortSignal) => Promise<DomainPlan>;
-        confirm: (host: string, options?: WriteOptions) => Promise<MachineDomain>;
+        plan: (host: string, signal?: AbortSignal, proxySubdomains?: boolean) => Promise<DomainPlan>;
+        confirm: (host: string, options?: WriteOptions & {
+            proxySubdomains?: boolean;
+        }) => Promise<MachineDomain>;
         remove: (host: string, options: WriteOptions & {
             revision: number;
         }) => Promise<MachineDomain & {
@@ -117,8 +121,10 @@ export declare class DomainsResource {
     private readonly client;
     constructor(client: Client);
     list(id: string, signal?: AbortSignal): Promise<MachineDomain[]>;
-    plan(id: string, host: string, signal?: AbortSignal): Promise<DomainPlan>;
-    confirm(id: string, host: string, options?: WriteOptions): Promise<MachineDomain>;
+    plan(id: string, host: string, signal?: AbortSignal, proxySubdomains?: boolean): Promise<DomainPlan>;
+    confirm(id: string, host: string, options?: WriteOptions & {
+        proxySubdomains?: boolean;
+    }): Promise<MachineDomain>;
     remove(id: string, host: string, options: WriteOptions & {
         revision: number;
     }): Promise<MachineDomain & {
