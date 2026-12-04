@@ -23,6 +23,7 @@ export interface ToolAddress {
   alias?: string
   slug: string
   schema_hash: string
+  machine_scoped?: true
 }
 
 interface Runtime {
@@ -121,10 +122,18 @@ export type DefinedToolkit<T extends Tools, E extends Events> = Toolkit<E> & Met
   scoped(alias: string): Toolkit<E> & Methods<T>
 }
 
+export function defineMachineToolkit<T extends Tools>(name: string, tools: T): Methods<T> {
+  return buildToolkit(name, tools, {}, true)
+}
+
 export function defineToolkit<T extends Tools, E extends Events>(name: string, tools: T, events: E): DefinedToolkit<T, E> {
+  return buildToolkit(name, tools, events)
+}
+
+function buildToolkit<T extends Tools, E extends Events>(name: string, tools: T, events: E, machineScoped?: true): DefinedToolkit<T, E> {
   const bind = (alias?: string): Toolkit<E> & Methods<T> => {
     function address(definition: Tool | Event): ToolAddress {
-      return { toolkit: name, alias, slug: definition.slug, schema_hash: definition.schemaHash }
+      return { toolkit: name, alias, slug: definition.slug, schema_hash: definition.schemaHash, machine_scoped: machineScoped }
     }
     async function tool<Input extends object, Output>(definition: Tool<Input, Output>, args: Input): Promise<Output> {
       try {

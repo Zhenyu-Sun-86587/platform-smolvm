@@ -45,7 +45,7 @@ func (c *client) guestAutomationCommand() *cobra.Command {
 		return c.show(cmd, res("machines", identity.MachineID)+"/automation-runs/by-request/"+url.PathEscape(args[0]))
 	})
 	receipt.Flags().BoolVar(&request, "request", false, "Look up the original submission request ID")
-	group.AddCommand(receipt, c.automationLogs(),
+	group.AddCommand(receipt, c.automationLogs(), c.guestToolsCommand(),
 		sub("status JOB", "Read local Automation Job status", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 			return c.show(cmd, res(automationJobsPath, args[0]))
 		}))

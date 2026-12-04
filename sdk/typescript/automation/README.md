@@ -13,6 +13,34 @@ sandboxctl run jobs --machine MACHINE
 sandboxctl run logs JOB --follow
 ```
 
+## Use machine app tools
+
+The platform owner selects an authorized connection for a machine with
+`sandboxctl auth composio bind MACHINE TOOLKIT CONNECTION`. Guest commands
+also require the existing automatic self grant for `automation.run`.
+
+```sh
+sandboxctl guest run tools search authenticated
+sandboxctl guest run tools tool github GITHUB_GET_THE_AUTHENTICATED_USER --help
+sandboxctl guest run tools tool github GITHUB_GET_THE_AUTHENTICATED_USER --arguments '{}'
+```
+
+Scripts can import an app directly from the shared tools package.
+
+```ts
+import { github } from "@sandbox-platform/tools/github"
+
+console.log(await github.getTheAuthenticatedUser({}))
+```
+
+Run the script in the Guest with `sandboxctl guest run /absolute/path.run.ts`.
+Run `sandboxctl guest run tools types` to refresh the definitions in your
+home directory for editors using TypeScript's NodeNext or Bundler resolution.
+The runner resolves the current catalogue wherever the script is stored.
+Revoked or missing machine bindings prevent access to the app.
+
+## Account aliases and events
+
 Tools use the versioned catalogue for an authorized account. Generate a typed
 module and import the generated toolkit from your script.
 

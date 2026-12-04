@@ -78,7 +78,7 @@ func (c *client) automationCommand() *cobra.Command {
 	})
 	receipt.Flags().StringVarP(&receiptMachine, "machine", "m", "", "Machine for an original request lookup")
 	group.AddCommand(receipt, c.automationInit(), connect, c.automationCatalogue("list"), c.automationCatalogue("search"),
-		c.automationCatalogue("toolkit"), c.automationTool(), c.automationJobs(), c.automationLogs(),
+		c.automationCatalogue("toolkit"), c.automationTool(false), c.automationJobs(), c.automationLogs(),
 		sub("status JOB", "Show the persisted Automation Job", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 			return c.show(cmd, res(automationJobsPath, args[0]))
 		}))
