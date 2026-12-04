@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from threading import Lock
 from types import SimpleNamespace
-from urllib.parse import unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 import httpx
 
@@ -73,7 +73,6 @@ def _selector(method, path, target_machine=None):
     if resource == "agents" and target:
         return {"action": "agent.session", "session_id": target}
     if resource == "agent-runs":
-        from urllib.parse import parse_qs
         machine = parse_qs(urlsplit(path).query).get("machine_id", [target_machine])[0]
         if not machine:
             raise ValueError("Guest agent history requires a machine_id")
@@ -181,6 +180,8 @@ class _GuestResources:
             return headers, {}, None
         if self._token is not None:
             return headers, {}, self._token
+        if urlsplit(path).path == "agent-runs":
+            target = (args.get("params") or {}).get("machine_id", target)
         selector = _selector(method, path, target)
         if not selector and urlsplit(path).path.startswith("tasks/"):
             raise ValueError("automatic Guest Task access requires machine_id")

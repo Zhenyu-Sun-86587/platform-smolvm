@@ -30,7 +30,7 @@ type guestAccessRuntime struct {
 
 func (*guestAccessRuntime) NativeStopContract() bool { return true }
 func (*guestAccessRuntime) Admit(kind string) error {
-	if kind != "delete" {
+	if kind != "delete" && kind != "task_start" {
 		return rt.ErrUnsupported
 	}
 	return nil
@@ -60,6 +60,7 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 	network := &rt.LaunchNetwork{NetworkID: "pool", Mode: rt.NativeNetwork, RouteDomainID: "egress", CIDR: "10.0.1.0/24"}
 	profile := config.WarmPoolProfile{TemplateID: tpl.ID, RuntimeInstanceID: route.InstanceID, CPUCount: 2, MemoryMiB: 2048}
 	cfg := config.Defaults()
+	cfg.StateDir = t.TempDir()
 	cfg.WarmPool = []config.WarmPoolProfile{profile}
 	cfg.Runtime.Custom = []customsmolvm.Route{{InstanceID: route.InstanceID, DefaultNetworkID: network.NetworkID,
 		PrivateNetworks: []customsmolvm.PrivateNetwork{{ID: network.NetworkID, RouteDomainID: network.RouteDomainID, CIDR: network.CIDR}}}}
@@ -88,11 +89,13 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 		r.Host = s.ManagementHost()
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("If-Control-Epoch", control.ControlEpoch)
-		if strings.HasSuffix(path, "/stop") {
-			r.Header.Set("If-Match", `"1"`)
-		}
-		if method == http.MethodDelete {
-			r.Header.Set("If-Match", `"2"`)
+		if strings.HasPrefix(path, "/v1/machines/") && (strings.HasSuffix(path, "/stop") || strings.HasSuffix(path, "/agents") && method == "POST" || method == "DELETE") {
+			id, _, _ := strings.Cut(strings.TrimPrefix(path, "/v1/machines/"), "/")
+			m, err := db.GetMachine(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Header.Set("If-Match", fmt.Sprintf(`"%d"`, m.Revision))
 		}
 		if bearer != "" {
 			r.Header.Set("Authorization", "Bearer "+bearer)
@@ -201,7 +204,34 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 		t.Fatalf("child lost the source network: %+v, %v", launchSpec.Network, err)
 	}
 	call(relay(current(child)), "GET", "/v1/guest/identity", "", "", "", 403)
-	credential(source, auth.GuestAgentSession, child.MachineID, 200)
+	agentSecret := credential(source, auth.GuestAgentSession, child.MachineID, 200)
+	agentPath := "/v1/machines/" + child.MachineID + "/agents"
+	call(source, "GET", agentPath, "", agentSecret, "", 200)
+	call(source, "GET", "/v1/agent-runs?machine_id="+child.MachineID, "", agentSecret, "", 200)
+	call(source, "POST", agentPath, `{"harness":"codex","account_id":"owner-account","expected_generation":1}`, agentSecret, "forbidden-account", 403)
+	call(source, "POST", agentPath, `{"harness":"codex","fork_operation_id":"other-op","source_session_id":"other-session","expected_generation":1}`, agentSecret, "forbidden-branch", 403)
+	var started registry.Operation
+	if err := json.Unmarshal(call(source, "POST", agentPath, `{"harness":"codex","cwd":"/root","request_id":"guest-session","expected_generation":1}`, agentSecret, "start-child-agent", 202), &started); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CheckGuestDispatch(ctx, started.ID); err != nil {
+		t.Fatal(err)
+	}
+	caller, err := s.Auth.AuthenticateGuest(ctx, guestContext(current(ready)), agentSecret, auth.GuestAgentSession, child.MachineID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Auth.GuestAgentSender(ctx, caller.ID, caller.CredentialID, child.MachineID); err != nil {
+		t.Fatal(err)
+	}
+	session := agentSessionID(child.MachineID, caller.ID, "guest-session")
+	call(source, "POST", "/v1/guest/credential", string(lifecycle.JSON(auth.GuestCredentialRequest{Action: auth.GuestAgentSession, SessionID: session})), "", "", 200)
+	call(source, "POST", "/v1/guest/credential", string(lifecycle.JSON(auth.GuestCredentialRequest{Action: auth.GuestAgentSession, SessionID: "someone-elses-session"})), "", "", 403)
+	call(source, "GET", "/v1/agents/"+session, "", agentSecret, "", 200)
+	if _, err := db.DB().ExecContext(ctx, `UPDATE operations SET state='succeeded',effect='applied' WHERE id=?; DELETE FROM operation_locks WHERE operation_id=?`, started.ID, started.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	credential(source, auth.GuestExec, child.MachineID, 200)
 	cleanup := credential(source, auth.GuestDelete, child.MachineID, 200)
 	var stop registry.Operation
@@ -221,6 +251,9 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	credential(source, auth.GuestAgentSession, child.MachineID, 403)
+	if _, err := s.Auth.GuestAgentSender(ctx, caller.ID, caller.CredentialID, child.MachineID); err == nil {
+		t.Fatal("queued sender retained access after source network changed")
+	}
 	call(source, "POST", "/v1/machines", `{"name":"blocked-after-isolation"}`, secret, "guest-isolated", 403)
 
 	grant, err := s.Auth.CreateGuestGrant(ctx, owner, auth.GuestGrantSpec{SourceMachineID: optedOut.MachineID,
@@ -238,7 +271,7 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 	status(optedOut.MachineID, false)
 	call(other, "POST", "/v1/machines", `{"name":"after-revoke"}`, otherSecret, "guest-revoked", 401)
 	manual := credential(other, auth.GuestRead, optedOut.MachineID, 200)
-	caller, err := s.Auth.AuthenticateGuest(ctx, guestContext(current(optedOut)), manual, auth.GuestRead, optedOut.MachineID)
+	caller, err = s.Auth.AuthenticateGuest(ctx, guestContext(current(optedOut)), manual, auth.GuestRead, optedOut.MachineID)
 	if err != nil || caller.GrantID != grant {
 		t.Fatalf("owner grant changed by bundled revocation: %+v %v", caller, err)
 	}

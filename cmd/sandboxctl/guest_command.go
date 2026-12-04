@@ -48,6 +48,19 @@ func (c *client) guestCommand() *cobra.Command {
 		return nil
 	}
 
+	agent := guest.agentSessions()
+	for _, command := range agent.Commands() {
+		switch command.Name() {
+		case "branch":
+			agent.RemoveCommand(command)
+		case "start", "run":
+			for _, name := range []string{"account", "source-session", "fork-operation"} {
+				_ = command.Flags().MarkHidden(name)
+			}
+		case "runs":
+			_ = command.MarkFlagRequired("machine")
+		}
+	}
 	group.AddCommand(
 		sub("identity", "Show the currently attested Guest identity", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
 			return guest.show(cmd, "guest/identity")
@@ -90,7 +103,7 @@ func (c *client) guestCommand() *cobra.Command {
 			return guest.wait(cmd, args[0])
 		}),
 		guest.files(),
-		guest.agentSessions(),
+		agent,
 	)
 	group.AddCommand(sub("operation-intent METHOD PATH", "Find an accepted operation by its original mutation intent", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
 		if guest.epoch == "" || guest.key == "" {

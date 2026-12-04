@@ -39,6 +39,26 @@ MSG=$(sandboxctl --json agents send "$SID" 'Review the workspace in more detail.
 sandboxctl agents interrupt "$SID" --message "$(jq -er .message_id <<<"$MSG")"
 ```
 
+## Delegate from inside a sandbox
+
+In a machine created with guest access, use its own attested identity. The CLI can create a child, run commands there and supervise agent sessions started by this parent. From the parent shell:
+
+```bash
+sandboxctl guest identity
+sandboxctl guest create review-child
+sandboxctl guest exec review-child -- pwd
+sandboxctl guest agent harnesses review-child
+SID=$(sandboxctl --json guest agent start review-child --harness codex | jq -er .session_id)
+MSG=$(sandboxctl --json guest agent send "$SID" 'Read the project README and summarize the setup steps.')
+sandboxctl guest agent wait "$SID" "$(jq -er .request_id <<<"$MSG")"
+sandboxctl guest agent runs --machine review-child
+sandboxctl guest agent close "$SID" --when-done
+```
+
+Before starting the session, install the desired harness on the child and sign in there. See [the Debian template instructions](../guest/templates/system-debian/README.md). The parent can disconnect after `send` and later use the same session ID. For a single reply, use `sandboxctl guest agent run review-child 'Read the README' --harness codex`.
+
+The owner can opt out at creation with `sandboxctl new --no-guest-access`, or grant an existing machine access with `sandboxctl machines guest-access MACHINE --enable`. Use `--disable` to revoke the bundled grants. Children share the permitted network and cannot create further machines with this grant. To remove the test child, run `sandboxctl guest stop review-child` followed by `sandboxctl guest delete review-child --yes`.
+
 ## Continue the captured conversation on a child
 
 Finish a turn and leave the source session open. Use a fresh child name. A managed session Fork records the conversation boundary in the operation. Use the **ready child's machine ID**, the **source session ID** and the **same operation ID** to start the child session with the captured configuration.

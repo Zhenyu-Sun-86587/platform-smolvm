@@ -66,9 +66,15 @@ paths:
               properties:
                 action: {type: string, minLength: 1}
                 target_machine_id: {type: string, minLength: 1}
+                session_id: {type: string, minLength: 1, description: An Agent Session created by this Guest on its own child.}
                 operation_id: {type: string, minLength: 1, maxLength: 128}
                 grant_id: {type: string, description: Exact previously approved local_bridge.read grant used to renew a receipt.}
               allOf:
+              - if: {required: [session_id]}
+                then:
+                  required: [action]
+                  properties: {action: {const: agent.session}}
+                  not: {anyOf: [{required: [target_machine_id]}, {required: [operation_id]}, {required: [grant_id]}]}
               - if: {required: [grant_id]}
                 then:
                   required: [action]

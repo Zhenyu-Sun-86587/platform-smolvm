@@ -203,6 +203,11 @@ func (e *engine) prepareBundleUpgrade() error {
 		return err
 	}
 	if e.previous == e.next {
+		// Verify installed bytes before preserving running services.
+		if err := e.run("diff", "-qr", "--no-dereference", e.o.Install+"/runtime", e.stage+"/new/runtime"); err != nil {
+			return fmt.Errorf("installed runtime differs from the staged bundle with the same identity: %w", err)
+		}
+		e.keepRuntime = true
 		return nil
 	}
 	if !slices.Contains(e.active, "deepfork-serve.service") || !slices.Contains(e.active, "deepfork-resourced.service") {

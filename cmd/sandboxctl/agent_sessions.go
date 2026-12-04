@@ -436,8 +436,8 @@ func (c *client) runAgentCLI(cmd *cobra.Command, machineRef, reuse string, keep 
 	}
 	path := res("agents", session.ID)
 	requestPath := path + "/" + res("requests", input.RequestID)
+	var closing apitypes.AgentSession
 	finish := func(whenDone, fresh bool) error {
-		var target apitypes.AgentSession
 		command := cmd
 		if fresh {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), 5*time.Second)
@@ -446,7 +446,7 @@ func (c *client) runAgentCLI(cmd *cobra.Command, machineRef, reuse string, keep 
 			command.SetContext(ctx)
 			command.SetErr(cmd.ErrOrStderr())
 		}
-		return c.postReceipt(command, path+"/close", map[string]bool{"when_done": whenDone}, 0, 0, &target)
+		return c.postReceipt(command, path+"/close", map[string]bool{"when_done": whenDone}, 0, 0, &closing)
 	}
 	var message apitypes.AgentMessage
 	err = c.postReceipt(cmd, path+"/messages", input, 0, 0, &message)
@@ -461,7 +461,7 @@ func (c *client) runAgentCLI(cmd *cobra.Command, machineRef, reuse string, keep 
 		turn, err = c.waitAgentTurn(cmd.Context(), session.ID, input.RequestID)
 	}
 	if err != nil {
-		if reuse == "" {
+		if reuse == "" && !keep {
 			_ = finish(false, true)
 		} else if errors.Is(cmd.Context().Err(), context.Canceled) {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), 5*time.Second)
@@ -477,7 +477,7 @@ func (c *client) runAgentCLI(cmd *cobra.Command, machineRef, reuse string, keep 
 		fmt.Fprintf(cmd.ErrOrStderr(), "Agent message request %s\n", input.RequestID)
 		return err
 	}
-	result := map[string]any{"session_id": session.ID, "operation_id": session.OperationID,
+	result := map[string]any{"session_id": session.ID, "machine_id": session.MachineID, "harness": session.Harness, "model": session.Model, "reason": turn.FinishReason, "operation_id": session.OperationID,
 		"request_id": input.RequestID, "turn": turn, "reply": turn.LastReply, "kept": keep || reuse != ""}
 	if !c.jsonOutput {
 		delete(result, "operation_id")
@@ -487,5 +487,21 @@ func (c *client) runAgentCLI(cmd *cobra.Command, machineRef, reuse string, keep 
 			result["kept"], result["close_error"] = true, err.Error()
 		}
 	}
-	return c.print(cmd, result)
+	result["closes_when_done"], result["background"] = closing.CloseWhenDone && closing.State != "closed", closing.BackgroundCount
+	if turn.Error != "" {
+		result["error"] = turn.Error
+	}
+	if c.jsonOutput {
+		return c.print(cmd, result)
+	}
+	if turn.LastReply != "" {
+		fmt.Fprintln(cmd.OutOrStdout(), turn.LastReply)
+	}
+	if closeErr, ok := result["close_error"]; ok {
+		fmt.Fprintf(cmd.ErrOrStderr(), "The session is still open: %v\n", closeErr)
+	}
+	if turn.FinishReason != "done" {
+		return fmt.Errorf("agent turn ended (%s): %s", turn.FinishReason, turn.Error)
+	}
+	return nil
 }

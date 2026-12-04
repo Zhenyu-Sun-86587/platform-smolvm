@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"sandbox-platform/internal/config"
+
 	assets "sandbox-platform/packaging/install/selfhost"
 )
 
@@ -298,11 +300,24 @@ func (e *engine) stageUpgrade() error {
 	}
 	return nil
 }
+func (e *engine) changingServices() []string {
+	if !e.keepRuntime {
+		return e.active
+	}
+	var changed []string
+	for _, unit := range e.active {
+		if unit != "deepfork-serve.service" && unit != "deepfork-resourced.service" {
+			changed = append(changed, unit)
+		}
+	}
+	return changed
+}
 func (e *engine) startActive() error {
-	if len(e.active) == 0 {
+	units := e.changingServices()
+	if len(units) == 0 {
 		return nil
 	}
-	return e.system(append([]string{"start"}, e.active...)...)
+	return e.system(append([]string{"start"}, units...)...)
 }
 func (e *engine) switchUpgrade() error {
 	for _, s := range e.h.RequiredServices() {
@@ -317,8 +332,17 @@ func (e *engine) switchUpgrade() error {
 		}
 	}
 	e.servicesStopped = true
-	if len(e.active) > 0 {
-		if err := e.system(append([]string{"stop"}, e.active...)...); err != nil {
+	if units := e.changingServices(); len(units) > 0 {
+		if err := e.system(append([]string{"stop"}, units...)...); err != nil {
+			return err
+		}
+	}
+	if HasConsole(e.h.Role) && e.upgradeServe == "" {
+		cfg, err := config.Load(e.o.Etc + "/platform.yaml")
+		if err != nil {
+			return err
+		}
+		if err = e.backupDatabase(cfg.Database.Path, "platform.db"); err != nil {
 			return err
 		}
 	}
@@ -337,7 +361,7 @@ func (e *engine) switchUpgrade() error {
 			names = append(names, dir+"/"+f.Name())
 		}
 	}
-	if HasWorker(e.h.Role) {
+	if HasWorker(e.h.Role) && !e.keepRuntime {
 		names = append(names, "runtime")
 	}
 	for _, name := range names {
@@ -357,7 +381,7 @@ func (e *engine) switchUpgrade() error {
 		}
 		e.installed = append(e.installed, name)
 	}
-	if HasWorker(e.h.Role) {
+	if HasWorker(e.h.Role) && !e.keepRuntime {
 		if err := e.updatePins(); err != nil {
 			return err
 		}
@@ -414,8 +438,8 @@ func (e *engine) restoreUpgrade() error {
 	if !e.servicesStopped {
 		return e.startActive()
 	}
-	if len(e.active) > 0 {
-		if err := e.system(append([]string{"stop"}, e.active...)...); err != nil {
+	if units := e.changingServices(); len(units) > 0 {
+		if err := e.system(append([]string{"stop"}, units...)...); err != nil {
 			e.keepStage = true
 			return fmt.Errorf("stop services before restoring %s: %w", e.stage, err)
 		}

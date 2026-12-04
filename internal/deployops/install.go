@@ -43,14 +43,14 @@ type engine struct {
 		Digest string `json:"bundle_digest"`
 		Reader string `json:"state_reader_id"`
 	}
-	image                    string
-	switched, keepStage      bool
-	configBackups            map[string]string
-	databases                []dbBackup
-	previous, next           releaseIdentity
-	upgradeServe, healthGate string
-	servicesStopped          bool
-	moved, installed, active []string
+	image                        string
+	switched, keepStage          bool
+	configBackups                map[string]string
+	databases                    []dbBackup
+	previous, next               releaseIdentity
+	upgradeServe, healthGate     string
+	servicesStopped, keepRuntime bool
+	moved, installed, active     []string
 }
 
 func (e *engine) cmd(name string, args ...string) (string, error) {

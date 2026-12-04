@@ -85,3 +85,33 @@ func TestRenewOnlySelectedControllerPins(t *testing.T) {
 		t.Fatal(string(data), err)
 	}
 }
+
+func TestUpgradeKeepsIdenticalRuntime(t *testing.T) {
+	dir := t.TempDir()
+	e := engine{ctx: t.Context(), stage: dir + "/stage", o: Options{Install: dir + "/installed"},
+		active: []string{"deepfork-platformd.service", "deepfork-resourced.service", "deepfork-serve.service"}}
+	for _, root := range []string{e.o.Install + "/runtime", e.stage + "/new/runtime"} {
+		if err := os.MkdirAll(root, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(root+"/runtime-bundle.json", []byte(`{"bundle_digest":"same","contracts":{"state_reader_id":"reader"}}`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(root+"/worker", []byte("release"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.prepareBundleUpgrade(); err != nil {
+		t.Fatal(err)
+	}
+	if units := e.changingServices(); !e.keepRuntime || len(units) != 1 || units[0] != "deepfork-platformd.service" {
+		t.Fatalf("would restart %v", units)
+	}
+	if err := os.WriteFile(e.o.Install+"/runtime/worker", []byte("different"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	e.keepRuntime = false
+	if err := e.prepareBundleUpgrade(); err == nil || e.keepRuntime {
+		t.Fatal("accepted mismatched runtime bytes")
+	}
+}
