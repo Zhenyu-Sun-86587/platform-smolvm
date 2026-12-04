@@ -29,9 +29,10 @@ type StatePointSubmission struct {
 }
 
 type StatePointParameters struct {
-	Name      string              `json:"name,omitempty"`
-	CaptureID string              `json:"capture_id"`
-	Mode      VolumeRestorePolicy `json:"mode,omitempty"`
+	Name          string              `json:"name,omitempty"`
+	CaptureID     string              `json:"capture_id"`
+	Mode          VolumeRestorePolicy `json:"mode,omitempty"`
+	NetworkPolicy *NetworkPolicy      `json:"network_policy,omitempty"`
 }
 
 type StatePointProgress struct {

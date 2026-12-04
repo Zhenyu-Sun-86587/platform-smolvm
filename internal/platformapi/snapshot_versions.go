@@ -105,6 +105,15 @@ func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v 
 			return resolved, err
 		}
 		resolved.MachineSpec = merged
+		var target struct {
+			Product *registry.MachineSpecCapture `json:"product_spec_capture"`
+		}
+		if err := json.Unmarshal(merged, &target); err != nil {
+			return resolved, err
+		}
+		if v.Isolated != nil && *v.Isolated || target.Product != nil && target.Product.Spec.Isolated != nil && *target.Product.Spec.Isolated {
+			return resolved, &lifecycle.Failure{Code: "ISOLATION_REQUIRES_VM_RESTORE", Message: "use a full VM snapshot to restore an isolated machine"}
+		}
 		if len(v.Spec) != 0 {
 			targetEnvironment, err = environment.FromSpec(merged)
 			if err != nil {

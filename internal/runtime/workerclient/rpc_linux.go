@@ -251,10 +251,7 @@ func (c Client) ReleaseImmutableClosure(ctx context.Context, id, closureDigest, 
 	return nil
 }
 
-type NetworkMembership struct {
-	PolicyRevision int64    `json:"policy_revision"`
-	Networks       []string `json:"networks"`
-}
+type NetworkMembership = rt.NetworkPolicy
 
 type NetworkMembershipRequest struct {
 	Expected   Execution         `json:"expected"`
@@ -280,7 +277,7 @@ func (c Client) ApplyMachineNetworkMembership(ctx context.Context, change Networ
 		}
 		return NetworkMembership{}, rt.ErrUncertain
 	}
-	if receipt.PolicyRevision != change.Membership.PolicyRevision || receipt.Networks == nil ||
+	if receipt.PolicyRevision != change.Membership.PolicyRevision || receipt.Isolated != change.Membership.Isolated || receipt.Networks == nil ||
 		!slices.Equal(receipt.Networks, change.Membership.Networks) {
 		return NetworkMembership{}, rt.ErrUncertain
 	}

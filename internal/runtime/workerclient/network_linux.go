@@ -17,6 +17,7 @@ type NetworkAttachment struct {
 	NetworkID      string       `json:"network_id"`
 	DNSName        string       `json:"dns_name"`
 	PolicyRevision int64        `json:"policy_revision"`
+	Isolated       bool         `json:"isolated"`
 }
 
 type NetworkLease struct {

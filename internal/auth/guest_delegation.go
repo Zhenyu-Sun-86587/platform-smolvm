@@ -216,6 +216,13 @@ func (s *Service) AuthorizeGuestOperation(ctx context.Context, tx *sql.Tx, peer 
 				return err
 			}
 			if limits.ChildIdentityUses > 0 {
+				child, err := s.store.GetMachineSpecTx(ctx, tx, machineID)
+				if err != nil {
+					return err
+				}
+				if child.Current.Isolated != nil && *child.Current.Isolated {
+					continue
+				}
 				owner := Principal{ID: p.OwnerID, Scope: Scope{Access: AccessManage}}
 				if _, err := s.CreateGuestGrantTx(ctx, tx, owner, GuestGrantSpec{SourceMachineID: machineID,
 					Action: GuestRead, Scope: GuestScopeSelf, Automatic: true, MaximumUses: limits.ChildIdentityUses,

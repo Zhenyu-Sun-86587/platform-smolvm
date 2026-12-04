@@ -300,7 +300,7 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 		if err != nil {
 			return err
 		}
-		if inherited.Revision > 0 {
+		if inherited.Revision > 0 || len(inherited.Current.Networks) != 0 {
 			spec = &inherited.Current
 			completed, err = capturedSpecPackages(ctx, tx, parent)
 			if err != nil {
@@ -383,9 +383,13 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 			return err
 		}
 	}
-	if len(value.Networks) != 0 {
+	if len(value.Networks) != 0 || value.Isolated != nil && *value.Isolated {
+		networks := value.Networks
+		if networks == nil {
+			networks = []string{}
+		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO machine_network_memberships(machine_id,policy_revision,networks_json,applied_revision)
-			VALUES(?,2,?,1)`, machine, mustSpecJSON(value.Networks))
+			VALUES(?,2,?,1)`, machine, mustSpecJSON(networks))
 	}
 	return err
 }

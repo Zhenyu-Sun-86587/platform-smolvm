@@ -354,16 +354,33 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 	}
 	var warm TransitionRequest
 	var placedNetwork *rt.LaunchNetwork
+	var warmNetworkSelection *rt.LaunchNetwork
+	canClaimWarm := r.Kind == "create" && r.ClaimWarm != nil
+	if canClaimWarm {
+		canClaimWarm, err = permitsWarmNetworkClaim(r.Request)
+		if err != nil {
+			return Operation{}, false, err
+		}
+		if canClaimWarm {
+			var plan struct {
+				Network *rt.LaunchNetwork `json:"network"`
+			}
+			if err := json.Unmarshal(op.Request, &plan); err != nil {
+				return Operation{}, false, err
+			}
+			warmNetworkSelection = plan.Network
+		}
+	}
 	tryWarm := func(selected placementSelection, hostBoot string) (bool, error) {
-		if r.ClaimWarm == nil || r.Kind != "create" || hostBoot == "" && selected.Owner() != LocalWorkerID {
+		if !canClaimWarm || hostBoot == "" && selected.Owner() != LocalWorkerID {
 			return false, nil
 		}
 		// Claim a ready slot matching the original request even at full capacity.
 		// Only try the negotiated profile if that slot is unavailable.
 		candidate := op
-		network, eligible, err := selected.warmNetwork(op.Request, r.UseRuntimeDefaultNetwork)
-		if err != nil || !eligible {
-			return false, err
+		network, eligible := selected.warmNetwork(warmNetworkSelection, r.UseRuntimeDefaultNetwork)
+		if !eligible {
+			return false, nil
 		}
 		if network != nil {
 			candidate.Request, err = resolvedCreateRequest(candidate.Request, "", false, network)

@@ -150,10 +150,15 @@ func (e *Engine) systemLaunchParameters(ctx context.Context, b registry.Binding,
 		return rt.LaunchParameters{}, err
 	}
 	disks := []rt.LaunchDisk{{AttachmentID: b.ID + "-root", DeviceID: "root", Role: "root", GenerationID: root}}
+	policy, err := e.DB.MachineNetworkPolicy(ctx, b.MachineID)
+	if err != nil {
+		return rt.LaunchParameters{}, err
+	}
 	return rt.LaunchParameters{
 		Name: b.RuntimeName, Hostname: SanitizeGuestHostname(request.Name), BootProfile: rt.SystemBootProfile, CPUs: request.Resources.CPUs,
 		MemoryMiB: request.Resources.Memory, Init: "/sbin/init", Args: []string{},
-		MemoryForkProfile: request.launchMemoryProfile(), Network: request.Network, LiveComputeGrowth: request.LiveComputeGrowth, Disks: append(disks, attachments...),
+		MemoryForkProfile: request.launchMemoryProfile(), Network: request.Network, NetworkPolicy: policy.RuntimePolicy(),
+		LiveComputeGrowth: request.LiveComputeGrowth, Disks: append(disks, attachments...),
 	}, nil
 }
 
@@ -345,6 +350,7 @@ func (j *Job) promoteSystemExecution(ctx context.Context, launcher rt.NativeLaun
 	}
 	observation := runningNativeObservation(j.Binding, ref, inventory)
 	observation.Native.VerifiedLaunch = true
+	observation.Native.InitialNetworkPolicy = j.Intent.Launch.Parameters.NetworkPolicy
 	return j.Done(ctx, registry.TransitionRequest{
 		Observation: &observation, Effect: registry.EffectApplied, PromoteBinding: j.Op.Kind == "create", DesiredPower: "running",
 		Result: JSON(result),

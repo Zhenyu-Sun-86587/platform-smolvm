@@ -48,6 +48,13 @@ type LaunchParameters struct {
 	Init              string         `json:"init"`
 	Args              []string       `json:"args"`
 	Network           *LaunchNetwork `json:"network,omitempty"`
+	NetworkPolicy     *NetworkPolicy `json:"network_policy,omitempty"`
+}
+
+type NetworkPolicy struct {
+	PolicyRevision int64    `json:"policy_revision"`
+	Networks       []string `json:"networks"`
+	Isolated       bool     `json:"isolated,omitempty"`
 }
 
 // LaunchNetwork combines the public selection with topology from trusted runtime configuration.

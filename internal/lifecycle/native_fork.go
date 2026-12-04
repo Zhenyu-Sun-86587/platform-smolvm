@@ -138,13 +138,24 @@ func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
 	if err != nil {
 		return j.fail(ctx, err)
 	}
-	for _, child := range j.Op.Children {
+	policies := make([]*rt.NetworkPolicy, len(j.Op.Children))
+	hasPolicy := false
+	for i, child := range j.Op.Children {
 		binding := bindings[child.BindingID]
 		if binding.ID == "" {
 			return j.fail(ctx, registry.ErrStaleObservation)
 		}
 		request.Parameters.Children = append(request.Parameters.Children, binding.RuntimeName)
 		request.Parameters.ChildHostnames = append(request.Parameters.ChildHostnames, SanitizeGuestHostname(child.MachineName))
+		policy, err := j.DB.MachineNetworkPolicy(ctx, child.MachineID)
+		if err != nil {
+			return j.failBeforeDispatch(ctx, err)
+		}
+		policies[i] = policy.RuntimePolicy()
+		hasPolicy = hasPolicy || policies[i] != nil
+	}
+	if hasPolicy {
+		request.Parameters.ChildNetworkPolicies = policies
 	}
 	request.RequestDigest = nativeForkDigest(request)
 	j.Intent.Fork = &nativeForkIntent{
@@ -658,6 +669,12 @@ func (j *Job) readForkChild(ctx context.Context, binding registry.Binding, child
 	x, disks, err := forkChildObservation(binding, j.Intent.Fork.Submission.Expected, receipt, proof)
 	if err != nil {
 		return forkChildEvidence{err: err}
+	}
+	if policies := j.Intent.Fork.Submission.Parameters.ChildNetworkPolicies; len(policies) != 0 {
+		if child.Ordinal < 0 || child.Ordinal >= len(policies) {
+			return forkChildEvidence{err: registry.ErrStaleObservation}
+		}
+		x.Native.InitialNetworkPolicy = policies[child.Ordinal]
 	}
 	result := forkChildEvidence{
 		binding: binding,

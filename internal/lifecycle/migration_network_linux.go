@@ -121,7 +121,7 @@ func (d *migrationDriver) inspectNetwork(ctx context.Context) error {
 		return fmt.Errorf("%w: source network membership has no matching applied receipt", registry.ErrConflict)
 	}
 	d.saveNetwork(migrationNetwork{Source: source, Historical: details.Historical,
-		Membership: wc.NetworkMembership{PolicyRevision: policy.PolicyRevision, Networks: policy.Networks}})
+		Membership: wc.NetworkMembership{PolicyRevision: policy.PolicyRevision, Networks: policy.Networks, Isolated: policy.Isolated}})
 	return nil
 }
 

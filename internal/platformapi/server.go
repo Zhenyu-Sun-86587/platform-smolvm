@@ -700,6 +700,9 @@ func (s *Server) machineRoutes() {
 				req.DesiredPower = "running"
 			}
 		} else {
+			if v.Isolated != nil && *v.Isolated {
+				return fmt.Errorf("%w: isolation requires a managed System template", registry.ErrInvalid)
+			}
 			if v.MemoryForkProfile != "" {
 				return fmt.Errorf("%w: memory_fork_profile requires a System template", registry.ErrInvalid)
 			}

@@ -129,6 +129,13 @@ func (j *Job) prepareStatePoint(ctx context.Context, control rt.StatePointContro
 		}
 		request.Expected = before
 		request.Parameters.Name = j.Binding.RuntimeName
+		if j.Op.Kind == rt.VMRestore {
+			policy, err := j.DB.MachineNetworkPolicy(ctx, j.Op.MachineID)
+			if err != nil {
+				return request, err
+			}
+			request.Parameters.NetworkPolicy = policy.RuntimePolicy()
+		}
 	} else if ref.InstanceID == "" || ref.IncarnationID == "" || ref.ExecutionEpoch < 1 {
 		return request, &Failure{"EXECUTION_EPOCH_UNKNOWN", "StatePoint capture requires a known Worker execution"}
 	}
@@ -441,6 +448,7 @@ func (j *Job) completeStatePointTarget(ctx context.Context, control rt.StatePoin
 	}
 	observation := runningNativeObservation(j.Binding, current, inventory)
 	observation.Native.VerifiedRestore = true
+	observation.Native.InitialNetworkPolicy = j.Intent.StatePoint.Parameters.NetworkPolicy
 	result := map[string]any{"machine_id": j.Op.MachineID, "execution_epoch": current.ExecutionEpoch,
 		"statepoint": point, "volume_map": point.VolumeMap}
 	transition := registry.TransitionRequest{Observation: &observation, Effect: registry.EffectApplied, DesiredPower: "running",

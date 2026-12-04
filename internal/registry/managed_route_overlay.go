@@ -24,6 +24,7 @@ type OverlayCandidate struct {
 	ExecutionEpoch    int64
 	PolicyRevision    int64
 	NetworksJSON      string
+	Isolated          bool
 }
 
 // OverlayCandidates reads registry ownership and policy in one SQLite view.
@@ -39,12 +40,13 @@ func overlayCandidates(ctx context.Context, db queryer, runtimeIDs []string) ([]
 	}
 	return queryRows(ctx, db, `SELECT m.id,m.worker_id,b.runtime_instance_id,r.local_instance_id,
 		b.runtime_bundle_id,b.id,COALESCE(m.migration_owner_epoch,m.binding_generation),b.runtime_instance_object_id,b.incarnation_id,b.execution_epoch,
-		COALESCE(n.policy_revision,1),COALESCE(n.networks_json,'[]')
+		COALESCE(n.policy_revision,1),COALESCE(n.networks_json,'[]'),COALESCE(json_extract(spec.current_json,'$.isolated'),0)
 		FROM machines m
 		JOIN runtime_bindings b ON b.id=m.current_binding_id AND b.machine_id=m.id AND b.status='current'
 			AND b.worker_id=m.worker_id AND b.generation=m.binding_generation
 		JOIN runtime_instances r ON r.id=b.runtime_instance_id AND r.worker_id=b.worker_id
 		LEFT JOIN machine_network_memberships n ON n.machine_id=m.id
+		LEFT JOIN machine_specs spec ON spec.machine_id=m.id
 		WHERE b.runtime_instance_id IN (SELECT value FROM json_each(?))
 			AND m.deleted_at IS NULL AND b.execution_epoch>0 AND b.incarnation_id<>''
 			AND b.runtime_instance_object_id IS NOT NULL AND b.runtime_bundle_id IS NOT NULL
@@ -53,7 +55,7 @@ func overlayCandidates(ctx context.Context, db queryer, runtimeIDs []string) ([]
 		var c OverlayCandidate
 		err := row.Scan(&c.MachineID, &c.WorkerID, &c.RuntimeInstanceID, &c.LocalInstanceID,
 			&c.BundleDigest, &c.BindingID, &c.OwnerEpoch, &c.InstanceID,
-			&c.IncarnationID, &c.ExecutionEpoch, &c.PolicyRevision, &c.NetworksJSON)
+			&c.IncarnationID, &c.ExecutionEpoch, &c.PolicyRevision, &c.NetworksJSON, &c.Isolated)
 		return c, err
 	}, string(runtimes))
 }
