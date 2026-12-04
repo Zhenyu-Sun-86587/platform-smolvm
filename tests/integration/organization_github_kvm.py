@@ -3,7 +3,7 @@
 
 import argparse
 from base64 import b64decode, b64encode, urlsafe_b64decode, urlsafe_b64encode
-from contextlib import contextmanager, ExitStack
+from contextlib import closing, contextmanager, ExitStack
 from datetime import datetime, timedelta, timezone
 from hmac import compare_digest
 from http.client import HTTPSConnection
@@ -11,7 +11,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
+import sqlite3
 import ssl
+from stat import S_IMODE
 import subprocess
 import sys
 import tempfile
@@ -313,11 +316,72 @@ ca.chmod(0o644)
     return guest_env(f"http://127.0.0.1:{int(port)}", CA, "/home/sandbox")
 
 
+def report_failed_launch(platform, operation_id, secrets):
+    from managed_system_vsock import worker
+
+    def report(label, value):
+        message = json.dumps(value, sort_keys=True) if isinstance(value, dict) else value
+        for secret in secrets:
+            if secret:
+                message = message.replace(secret, "<fixture-secret>")
+        print(label, message, file=sys.stderr, flush=True)
+
+    def log_tail(path):
+        with path.open("rb") as log:
+            log.seek(max(0, path.stat().st_size - 4096))
+            return log.read(4096).decode(errors="replace").strip()
+
+    try:
+        receipt = worker(platform.worker, "QueryOperation", route_id="deep", bundle_digest=platform.bundle_id,
+                         operation_id=operation_id)
+        report("GitHub fixture Worker launch receipt", {
+            key: receipt[key] for key in ("operation_id", "instance_id", "kind", "phase", "decision", "revision")
+            if key in receipt
+        })
+    except (OSError, RuntimeError, ValueError, KeyError) as error:
+        report("GitHub fixture Worker launch receipt unavailable", type(error).__name__)
+
+    catalog = platform.root / "catalog/catalog.sqlite"
+    try:
+        with closing(sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+            launch = db.execute("""SELECT incarnation_id, machine_name, vcpus, memory_mib
+                                   FROM managed_launches WHERE operation_id=?""", (operation_id,)).fetchone()
+    except sqlite3.Error as error:
+        report("GitHub fixture launch catalog unavailable", type(error).__name__)
+        launch = None
+    ids = [operation_id]
+    facts = {"fixture_mode": oct(S_IMODE(platform.root.stat().st_mode)),
+             "worker_socket_bytes": len(os.fsencode(platform.worker))}
+    if launch:
+        incarnation, name, cpus, memory = launch
+        ids.extend((incarnation, name))
+        facts.update(incarnation_id=incarnation, vcpus=cpus, memory_mib=memory)
+        if re.fullmatch(r"vmm-[0-9a-f]{32}", incarnation):
+            control = Path("/run/smolvm-custom/managed") / platform.serve_id / incarnation / "c.sock"
+            facts["vmm_socket_bytes"] = len(os.fsencode(control))
+            error_log = platform.root / "state/managed" / (incarnation + ".log")
+            try:
+                report("GitHub fixture VMM stderr", log_tail(error_log) or "(empty)")
+            except OSError as error:
+                report("GitHub fixture VMM stderr unavailable", type(error).__name__)
+    report("GitHub fixture launch paths", facts)
+    for name in ("serve.log", "worker.log"):
+        try:
+            lines = log_tail(platform.root / name).splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            if any(identity in line for identity in ids):
+                report(f"GitHub fixture {name}", line)
+
+
 def exercise(platform, provider_root):
     from managed_system_vsock import wait_for
     from organization_fixture import organization_fixture
 
     f = organization_fixture(platform)
+    tokens = json.loads((provider_root / "tokens.json").read_text())
+    secrets = (*tokens.values(), f.admin.password, f.member.password, f.outsider.password)
     path = "integrations/github-app"
     payload = {**APP, "private_key": (provider_root / "app.key").read_text()}
     f.member.change(path, payload, method="PUT", organization=f.primary, status=403)
@@ -332,9 +396,16 @@ def exercise(platform, provider_root):
             "runtime_instance_id": platform.serve_id, "start": True, "visibility": visibility,
             "resources": {"cpu_count": 1, "memory_mib": 512},
         }, organization=f.primary, status=202)
-        result = actor.app(f"operations/{operation['operation_id']}/wait?until=terminal", organization=f.primary,
-                           timeout=175)
-        assert result["state"] == "succeeded", result
+        operation_id = operation["operation_id"]
+        try:
+            result = actor.app(f"operations/{operation_id}/wait?until=terminal", organization=f.primary, timeout=175)
+        except (OSError, RuntimeError):
+            report_failed_launch(platform, operation_id, secrets)
+            raise
+        if result["state"] != "succeeded":
+            report_failed_launch(platform, operation_id, secrets)
+            code = (result.get("error") or {}).get("code") or result["state"]
+            raise RuntimeError(f"{visibility} machine launch {operation_id} failed with {code}")
         machine_id = result["machine_id"]
         current = actor.app(f"machines/{machine_id}/wait?until=exec", organization=f.primary, timeout=45)
         ref = platform.native(f"/machines/{current['runtime_name']}/execution")
@@ -376,7 +447,7 @@ def exercise(platform, provider_root):
         code, output = command(guest, ["id", "-un"])
         assert code == 0 and output["stdout"] == "sandbox\n", output
 
-    personal_token = json.loads((provider_root / "tokens.json").read_text())[PERSONAL]
+    personal_token = tokens[PERSONAL]
     login = [*private[2], "gh", "auth", "login", "--hostname", "github.com", "--with-token",
              "--git-protocol", "https", "--insecure-storage"]
     platform.guest(private[1], [*RUN_AS_SANDBOX, *login], stdin=personal_token + "\n")
@@ -436,7 +507,7 @@ def main():
         if os.stat("/proc/self/ns/net").st_ino == os.stat("/proc/1/ns/net").st_ino:
             parser.error("use a disposable network namespace")
         subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
-    with tempfile.TemporaryDirectory(prefix="org-github-", dir=args.work_dir) as temporary, ExitStack() as stack:
+    with tempfile.TemporaryDirectory(prefix="msv-gh-", dir=args.work_dir) as temporary, ExitStack() as stack:
         root = Path(temporary)
         keys = root / "provider"
         keys.mkdir(mode=0o700)
@@ -448,9 +519,21 @@ def main():
 
         from managed_system_vsock import Platform, start_fixture_worker_slice
 
+        class GitHubPlatform(Platform):
+            def spawn(self, command, log):
+                if command[0] != self.args.platformd:
+                    return super().spawn(command, log)
+                original = self.env
+                self.env = {**original, **proxy_env(url, keys / "ca.pem")}
+                try:
+                    return super().spawn(command, log)
+                finally:
+                    self.env = original
+
+        # The VMM drops privileges before loading the bundle and connecting to the Worker.
+        root.chmod(0o755)
         os.environ["SMOLVM_WORKER_SLICE_NAME"] = start_fixture_worker_slice(stack, "smolvmorggithub")
-        os.environ.update(proxy_env(url, keys / "ca.pem"))
-        platform = Platform(args, root, stack, use_installation=True)
+        platform = GitHubPlatform(args, root, stack, use_installation=True)
         platform.start()
         exercise(platform, keys)
 
