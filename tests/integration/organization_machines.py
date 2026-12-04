@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+from pathlib import Path
 
 from managed_system_vsock import request
 from organization_fixture import organization_fixture
@@ -106,11 +107,33 @@ with GuestClient() as guest:
         def cli(*args):
             return json.loads(subprocess.check_output([ctl, "--url", platform.origin, "--json", *args], env=env))
 
-        cli("organization", "use", f.secondary)
+        organization_name = next(item["name"] for item in f.member.app("organizations")["items"]
+                                 if item["organization_id"] == f.secondary)
+        cli("organization", "use", organization_name)
         assert {item["machine_id"] for item in cli("machines", "list")["items"]} == {outside}
         assert private in {item["machine_id"] for item in cli("--organization", f.primary, "machines", "list")["items"]}
         assert cli("organization", "current")["organization_id"] == f.secondary
         assert private in ids(f.member_device)
+        payload = dict(origin=platform.origin, token=cli_token, primary=f.primary, outside=outside, shared=private,
+                       secondaryName=organization_name, username=f.member_username, password=f.member.password)
+        if python := os.environ.get("ORGANIZATION_SDK_PYTHON"):
+            script = """
+import json, sys
+from sandbox_platform import Client
+data = json.load(sys.stdin)
+with Client(data["origin"], data["token"]) as client, client.with_organization(data["primary"]) as scoped:
+    def ids(c): return {item["machine_id"] for item in c.machines.list()}
+    assert ids(client) == {data["outside"]}
+    assert data["shared"] in ids(scoped)
+    assert ids(client) == {data["outside"]}
+"""
+            subprocess.run([python, "-c", script], input=json.dumps(payload), text=True, check=True, timeout=60)
+        if node := os.environ.get("ORGANIZATION_SDK_NODE"):
+            driver = Path(__file__).with_name("organization-clients.mjs")
+            for mode, required in (("sdk", ("ORGANIZATION_TS_SDK",)), ("web", ("PLAYWRIGHT_CORE", "CHROMIUM"))):
+                if all(os.environ.get(key) for key in required):
+                    subprocess.run([node, driver, mode], input=json.dumps(payload), text=True, check=True, timeout=180)
+
 
     f.member.change(paths(private) + "/visibility", {"visibility": "private"}, method="PATCH", organization=f.primary)
     f.admin.app(paths(private), organization=f.primary, status=404)

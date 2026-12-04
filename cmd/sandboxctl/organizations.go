@@ -1,31 +1,111 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/spf13/cobra"
 )
 
+type organizationSummary struct {
+	ID   string `json:"organization_id"`
+	Name string `json:"name"`
+	Role string `json:"role"`
+}
+
+func (o organizationSummary) row() []string { return []string{o.Name, o.Role, o.ID} }
+
+func (c *client) resolveOrganization(ctx context.Context, ref string) (organizationSummary, error) {
+	items, err := listAll[organizationSummary](ctx, c, "organizations")
+	if err != nil {
+		return organizationSummary{}, err
+	}
+	var matches []organizationSummary
+	for _, item := range items {
+		if item.ID == ref {
+			return item, nil
+		}
+		if item.Name == ref {
+			matches = append(matches, item)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	if len(matches) > 1 {
+		ids := make([]string, 0, len(matches))
+		for _, item := range matches {
+			ids = append(ids, item.ID)
+		}
+		return organizationSummary{}, fmt.Errorf("multiple organizations named %q, select an ID from %s", ref, strings.Join(ids, ", "))
+	}
+	return organizationSummary{}, fmt.Errorf("organization %q was not found", ref)
+}
+
 func (c *client) organizations() *cobra.Command {
 	group := &cobra.Command{Use: "organization", Aliases: []string{"org", "organizations"}, Short: "Manage organizations, members, teams and keys"}
-	group.AddCommand(c.list("list", "organizations", false))
+	var limit int
+	var cursor string
+	list := sub("list", "List your organizations", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
+		path := fmt.Sprintf("organizations?limit=%d&cursor=%s", limit, url.QueryEscape(cursor))
+		if c.jsonOutput {
+			return c.show(cmd, path)
+		}
+		return showTable[organizationSummary](cmd, c, path, "NAME\tROLE\tORGANIZATION ID", "No organizations found.")
+	})
+	list.Flags().IntVar(&limit, "limit", 100, "Maximum organizations in this page")
+	list.Flags().StringVar(&cursor, "cursor", "", "Cursor from the preceding page")
+	group.AddCommand(list)
 	group.AddCommand(sub("current", "Show the current organization", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
 		var control struct {
-			Principal struct {
-				ID   string `json:"organization_id"`
-				Role string `json:"organization_role"`
-			} `json:"principal"`
+			Principal organizationSummary `json:"principal"`
 		}
 		if err := c.get(cmd.Context(), "control", &control); err != nil {
 			return err
 		}
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(control.Principal)
+		if control.Principal.ID == "" {
+			if c.jsonOutput {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{})
+			}
+			return errors.New("no organization selected")
+		}
+		current, err := c.resolveOrganization(cmd.Context(), control.Principal.ID)
+		if err != nil {
+			return err
+		}
+		if c.jsonOutput {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(current)
+		}
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s (%s)\n", current.Name, current.Role)
+		return err
 	}))
-	group.AddCommand(sub("use ORGANIZATION", "Switch this device's current organization", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
-		return c.mutation(cmd, http.MethodPut, "organizations/current", map[string]string{"organization_id": args[0]}, 0)
+	group.AddCommand(sub("use NAME_OR_ID", "Switch this device's current organization", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+		item, err := c.resolveOrganization(cmd.Context(), args[0])
+		if err != nil {
+			return err
+		}
+		if c.jsonOutput {
+			return c.mutation(cmd, http.MethodPut, "organizations/current", map[string]string{"organization_id": item.ID}, 0)
+		}
+		raw, err := json.Marshal(map[string]string{"organization_id": item.ID})
+		if err != nil {
+			return err
+		}
+		headers := http.Header{"Content-Type": {"application/json"}}
+		resp, err := c.request(cmd.Context(), http.MethodPut, "organizations/current", bytes.NewReader(raw), headers)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Switched to %s (%s)\n", item.Name, item.Role)
+		return err
 	}))
 	group.AddCommand(sub("create NAME", "Create an organization", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		return c.mutation(cmd, http.MethodPost, "organizations", map[string]string{"name": args[0]}, 0)
