@@ -25,6 +25,7 @@ type machineHealth struct {
 }
 
 type machineView struct {
+	registry.MachineOwnership
 	Ready               bool `json:"ready"`
 	execReady, sshReady bool
 	Labels              map[string]string           `json:"labels,omitempty"`

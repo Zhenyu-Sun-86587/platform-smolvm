@@ -21,8 +21,10 @@ import (
 
 type machineSpecCreateRequest struct {
 	lifecycle.Create
-	ProductSpec json.RawMessage `json:"spec,omitempty"`
-	GuestAccess *bool           `json:"guest_access,omitempty"`
+	OwnerPrincipalID string          `json:"owner_principal_id,omitempty"`
+	Visibility       string          `json:"visibility,omitempty"`
+	ProductSpec      json.RawMessage `json:"spec,omitempty"`
+	GuestAccess      *bool           `json:"guest_access,omitempty"`
 }
 
 func (s *Server) resolveMachineSpecCreate(p auth.Principal, input *machineSpecCreateRequest) (*machinespec.Spec, error) {
