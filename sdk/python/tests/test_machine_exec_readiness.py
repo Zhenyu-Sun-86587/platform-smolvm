@@ -14,8 +14,11 @@ def transport(test, requests):
     def handle(request):
         requests.append(request.url.path)
         if request.url.path.endswith("/wait"):
-            condition = ("exec", "ssh")[len(requests) == 3]
-            test.assertEqual(list(request.url.params.multi_items()), [("until", condition)])
+            if len(requests) == 4:
+                test.assertEqual(dict(request.url.params), {"until": "capability", "capability": "lifecycle.stop"})
+            else:
+                condition = "ssh" if len(requests) == 3 else "exec"
+                test.assertEqual(list(request.url.params.multi_items()), [("until", condition)])
             return httpx.Response(200, json={"machine_id": "vm", "ready": False, "binding": {"execution_epoch": 9}})
         test.assertEqual(request.url.path, "/v1/machines/vm/execs")
         test.assertEqual(request.headers["If-Match"], '"4"')
@@ -33,7 +36,8 @@ class MachineExecReadiness(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(machine["ready"])
             self.assertEqual(client.execs.start("vm", {"argv": ["/bin/true"]}, intent=INTENT, revision=4)["exec_id"], "first")
             self.assertEqual(client.machines.wait_ssh_ready("vm")["binding"]["execution_epoch"], 9)
-        self.assertEqual(len(requests), 3)
+            self.assertEqual(client.machines.wait_capability("vm", "lifecycle.stop")["binding"]["execution_epoch"], 9)
+        self.assertEqual(len(requests), 4)
 
     async def test_async_public_wait_then_exec(self):
         requests = []
@@ -45,4 +49,6 @@ class MachineExecReadiness(unittest.IsolatedAsyncioTestCase):
             started = await client.execs.start("vm", {"argv": ["/bin/true"]}, intent=INTENT, revision=4)
             self.assertEqual(started["exec_id"], "first")
             self.assertEqual((await client.machines.wait_ssh_ready("vm"))["binding"]["execution_epoch"], 9)
-        self.assertEqual(len(requests), 3)
+            result = await client.machines.wait_capability("vm", "lifecycle.stop")
+            self.assertEqual(result["binding"]["execution_epoch"], 9)
+        self.assertEqual(len(requests), 4)

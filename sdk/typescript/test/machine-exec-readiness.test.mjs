@@ -19,6 +19,8 @@ test("Machine Exec and SSH waits use their own conditions", async t => {
   assert.equal((await client.execs.start("vm", { argv: ["/bin/true"] },
     { revision: 4, intent: { epoch: "epoch", key: "first-exec" } })).exec_id, "first")
   assert.equal((await client.machines.waitSSHReady("vm")).binding.execution_epoch, 9)
+  assert.equal((await client.machines.waitCapability("vm", "lifecycle.stop")).binding.execution_epoch, 9)
   assert.deepEqual(updates, [9])
-  assert.deepEqual(calls, ["/v1/machines/vm/wait?until=exec", "/v1/machines/vm/execs", "/v1/machines/vm/wait?until=ssh"])
+  assert.deepEqual(calls, ["/v1/machines/vm/wait?until=exec", "/v1/machines/vm/execs", "/v1/machines/vm/wait?until=ssh",
+    "/v1/machines/vm/wait?until=capability&capability=lifecycle.stop"])
 })

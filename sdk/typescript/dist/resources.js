@@ -52,6 +52,10 @@ export class MachinesResource {
     waitSSHReady(id, options) {
         return this.waitForAccess(id, "ssh", options);
     }
+    /** Wait until the server verifies a capability on the current machine binding. */
+    waitCapability(id, capability, options) {
+        return observeUntil("machine capability", id, signal => this.client.get(query(machine(id) + "/wait", { until: "capability", capability }), signal), () => true, options, true);
+    }
     waitForAccess(id, until, options) {
         return observeUntil(`machine ${until} readiness`, id, signal => this.client.get(query(machine(id) + "/wait", { until }), signal), () => true, options, true);
     }

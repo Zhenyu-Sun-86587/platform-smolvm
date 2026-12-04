@@ -79,6 +79,17 @@ export default {
           stage = "inspect"
           current = await client.machines.get(machineId)
           if (current.power_state !== "stopped") {
+            stage = "wait_stop"
+            const capability = current.capabilities?.["lifecycle.stop"]
+            if (capability?.status === "unsupported" && capability.reason_code !== "STOP_BARRIER_UNAVAILABLE") {
+              throw new Error("The runtime does not support safe System stop")
+            }
+            const ready = await client.machines.waitCapability(machineId, "lifecycle.stop", wait)
+            if (ready.binding_generation !== current.binding_generation ||
+                ready.binding?.execution_epoch !== current.binding?.execution_epoch) {
+              throw new Error("The machine execution changed while waiting for safe stop")
+            }
+            current = ready
             stage = "stop"
             const stop = await client.machines.power(machineId, "stop", {
               revision: current.revision, generation: current.binding_generation,

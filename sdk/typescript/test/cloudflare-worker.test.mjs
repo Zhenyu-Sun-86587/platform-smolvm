@@ -76,12 +76,16 @@ const config :Workerd.Config = (
   }
 }
 
-async function checkWorker(t, remote, failCleanup = false) {
+async function checkWorker(t, remote, mode = "success") {
   const marker = Buffer.from("worker-sdk-smoke")
   const output = { exec_id: "exec", done: true, exit_code: 0, next: marker.length, end: marker.length,
     output: [{ stream: "stdout", data: marker.toString("base64") }] }
+  const stopUnsupported = { status: "unsupported", supported: false,
+    reason_code: mode === "unsupported" ? "RUNTIME_EXT_REQUIRED" : "STOP_BARRIER_UNAVAILABLE" }
+  const stopSupported = { status: "supported", supported: true }
   const machine = { machine_id: "vm", revision: 3, binding_generation: 2, power_state: "running",
-    binding: { runtime_instance_id: "system-fixture" } }
+    binding: { runtime_instance_id: "system-fixture", execution_epoch: 1 },
+    capabilities: { "lifecycle.stop": stopUnsupported } }
   let uploaded
   const routes = []
   const server = createServer(async (req, res) => {
@@ -139,15 +143,23 @@ async function checkWorker(t, remote, failCleanup = false) {
           machine.revision++
           return json({ machine_id: "vm", state: "succeeded" })
         case "GET /v1/machines/vm": return json(machine)
-        case "GET /v1/machines/vm/wait":
-          assert.equal(url.searchParams.get("until"), "exec")
+        case "GET /v1/machines/vm/wait": {
+          if (url.searchParams.get("until") === "capability") {
+            assert.equal(url.searchParams.get("capability"), "lifecycle.stop")
+            assert.notEqual(mode, "unsupported")
+            machine.capabilities["lifecycle.stop"] = stopSupported
+            machine.revision++
+          } else {
+            assert.equal(url.searchParams.get("until"), "exec")
+          }
           return json(machine)
+        }
         case "PUT /v1/machines/vm/files/v2/write":
           assert.equal(url.searchParams.get("path"), "/tmp/worker-sdk-smoke")
           assert.equal(req.headers["x-content-sha256"], createHash("sha256").update(marker).digest("hex"))
           assert.equal(req.headers["x-file-size"], String(marker.length))
           assert.deepEqual(data, marker)
-          if (failCleanup) {
+          if (mode === "both") {
             res.statusCode = 409
             return json({ error: { code: "FILES_UNAVAILABLE", message: "The fixture rejected file access", request_id: "write" } })
           }
@@ -165,9 +177,9 @@ async function checkWorker(t, remote, failCleanup = false) {
         case "GET /v1/execs/exec/output":
           return json(output)
         case "POST /v1/machines/vm/stop":
-          assert.equal(req.headers["if-match"], '"3"')
+          assert.equal(req.headers["if-match"], '"4"')
           assert.deepEqual(JSON.parse(data), { expected_generation: 2 })
-          if (failCleanup) {
+          if (mode === "both") {
             res.statusCode = 409
             return json({ error: { code: "CAPABILITY_UNSUPPORTED", message: "The fixture rejected stop",
               request_id: "stop", capability: "lifecycle.stop", reason_code: "STOP_BARRIER_UNAVAILABLE" } })
@@ -175,7 +187,7 @@ async function checkWorker(t, remote, failCleanup = false) {
           return json({ operation_id: "stop" })
         case "DELETE /v1/machines/vm":
           assert.equal(machine.power_state, "stopped")
-          assert.equal(req.headers["if-match"], '"4"')
+          assert.equal(req.headers["if-match"], '"5"')
           assert.deepEqual(JSON.parse(data), { expected_generation: 2 })
           return json({ operation_id: "delete" })
         default: assert.fail(route)
@@ -200,17 +212,29 @@ async function checkWorker(t, remote, failCleanup = false) {
   }
   assert.equal((await call()).status, 401)
   const response = await call({ Authorization: "Bearer worker-key" })
-  if (failCleanup) {
+  if (mode === "both") {
     assert.equal(response.status, 502)
     assert.deepEqual(await response.json(), { machineId: "vm",
       businessError: { stage: "upload", status: 409, code: "FILES_UNAVAILABLE", message: "The fixture rejected file access", requestId: "write" },
       cleanup: { state: "failed", stage: "stop", status: 409, code: "CAPABILITY_UNSUPPORTED",
         message: "The fixture rejected stop", requestId: "stop", capability: "lifecycle.stop",
-        reasonCode: "STOP_BARRIER_UNAVAILABLE", powerState: "running", bindingGeneration: 2, runtimeInstanceId: "system-fixture" },
+        reasonCode: "STOP_BARRIER_UNAVAILABLE", powerState: "running", bindingGeneration: 2, runtimeInstanceId: "system-fixture",
+        stopCapability: stopSupported },
     })
-    assert.deepEqual(routes.slice(-3), [
-      "PUT /v1/machines/vm/files/v2/write", "GET /v1/machines/vm", "POST /v1/machines/vm/stop",
+    assert.deepEqual(routes.slice(-4), [
+      "PUT /v1/machines/vm/files/v2/write", "GET /v1/machines/vm", "GET /v1/machines/vm/wait", "POST /v1/machines/vm/stop",
     ])
+    assert.equal(routes.includes("DELETE /v1/machines/vm"), false)
+    return
+  }
+  if (mode === "unsupported") {
+    assert.equal(response.status, 502)
+    const error = await response.json()
+    assert.equal(error.result.stdout, marker.toString())
+    assert.equal(error.cleanup.stage, "wait_stop")
+    assert.deepEqual(error.cleanup.stopCapability, stopUnsupported)
+    assert.equal(routes.filter(route => route === "GET /v1/machines/vm/wait").length, 1)
+    assert.equal(routes.includes("POST /v1/machines/vm/stop"), false)
     assert.equal(routes.includes("DELETE /v1/machines/vm"), false)
     return
   }
@@ -221,7 +245,7 @@ async function checkWorker(t, remote, failCleanup = false) {
     "POST /v1/machines", "GET /v1/operations/create/wait", "GET /v1/machines/vm", "GET /v1/machines/vm/wait",
     "PUT /v1/machines/vm/files/v2/write", "GET /v1/machines/vm/files/v2/read", "POST /v1/machines/vm/execs",
     "GET /v1/execs/exec", "GET /v1/execs/exec/output",
-    "GET /v1/machines/vm", "POST /v1/machines/vm/stop", "GET /v1/operations/stop/wait",
+    "GET /v1/machines/vm", "GET /v1/machines/vm/wait", "POST /v1/machines/vm/stop", "GET /v1/operations/stop/wait",
     "GET /v1/machines/vm", "DELETE /v1/machines/vm", "GET /v1/operations/delete/wait", "GET /v1/machines/vm",
   ])
 }
@@ -232,7 +256,8 @@ for (const remote of [false, true]) {
     t => checkWorker(t, remote))
 }
 
-test("Workers example preserves both a workflow failure and its cleanup failure", t => checkWorker(t, false, true))
+test("Workers example preserves both a workflow failure and its cleanup failure", t => checkWorker(t, false, "both"))
+test("Workers example reports permanent stop refusal without waiting", t => checkWorker(t, false, "unsupported"))
 
 if (process.env.SDK_TEST_WORKERD_LIVE === "1") {
   test("workerd uses the browser SDK against the isolated platform", { timeout: 8 * 60_000 }, async t => {

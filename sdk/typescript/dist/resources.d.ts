@@ -44,6 +44,8 @@ export declare class MachinesResource {
     waitExecReady(id: string, options?: WaitOptions<Machine>): Promise<Machine>;
     /** Wait for the platform to verify SSH on the current boot. */
     waitSSHReady(id: string, options?: WaitOptions<Machine>): Promise<Machine>;
+    /** Wait until the server verifies a capability on the current machine binding. */
+    waitCapability(id: string, capability: string, options?: WaitOptions<Machine>): Promise<Machine>;
     private waitForAccess;
     lifecycle(id: string, signal?: AbortSignal): Promise<import("./index.js").LifecycleStatus>;
     setAutoSuspendTimeout(id: string, seconds: number, options?: MachineWriteOptions & {

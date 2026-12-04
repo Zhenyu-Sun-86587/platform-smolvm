@@ -92,6 +92,12 @@ class Observations(Generic[OperationResult, MachineResult]):
         return self._wait_for(item("machines", machine_id) + "/wait", "machine SSH readiness", machine_id,
                               lambda _: True, timeout, None, cancel_event, change=revision_wait("ssh", None))
 
+    def wait_capability(self, machine_id, capability, timeout=180, *, cancel_event=None) -> MachineResult:
+        """Wait until the server verifies a capability on the current machine binding."""
+        return self._wait_for(item("machines", machine_id) + "/wait", "machine capability", machine_id,
+                              lambda _: True, timeout, None, cancel_event,
+                              change=lambda _: {"until": "capability", "capability": capability})
+
     def wait_task(self, task_id, timeout=180, *, on_update=None, cancel_event=None, **scope):
         return self._wait_for(item("tasks", task_id), "task", task_id, lambda task: task["state"] in TERMINAL_TASKS,
                               timeout, on_update, cancel_event, change=state_wait, **self._task_scope(**scope))
@@ -175,6 +181,7 @@ MACHINES = {
     "list_page": "list_machines_page",
     "wait_ready": "wait_ready", "action": "change_power", "metrics": "get_machine_metrics", "resources": "get_machine_resources",
     "wait_exec_ready": "wait_exec_ready", "wait_ssh_ready": "wait_ssh_ready",
+    "wait_capability": "wait_capability",
     "configure_resources": "configure_resources", "fork": "fork", "fork_batch": "fork_batch", "clone": "clone",
     "standby": "standby", "hibernate": "hibernate", "rollback": "rollback_vm", "lifecycle": "get_lifecycle_status",
     "update_lifecycle_policy": "update_lifecycle_policy", "activity": "activity",
