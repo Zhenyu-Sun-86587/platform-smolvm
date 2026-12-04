@@ -32,7 +32,7 @@ func (s *Server) agentAuthRoutes() {
 		}
 		items := []agentauth.Summary{}
 		for _, provider := range agentauth.Providers {
-			item, err := s.agentVault.Summary(r.Context(), s.DB.ReadDB(), p.ID, provider)
+			item, err := s.agentVault.ForOrganization(p.OrganizationID).Summary(r.Context(), s.DB.ReadDB(), p.ID, provider)
 			if err != nil {
 				return err
 			}
@@ -45,11 +45,11 @@ func (s *Server) agentAuthRoutes() {
 		if err := p.Authorize(auth.ActionRead, id); err != nil {
 			return err
 		}
-		targets, err := s.agentTargets(r.Context(), p.ID, id)
+		targets, err := s.agentTargetsInOrganization(r.Context(), p.OrganizationID, p.ID, id)
 		if err != nil {
 			return err
 		}
-		items, err := s.agentMachineStatuses(r.Context(), p.ID, targets[0])
+		items, err := s.agentMachineStatuses(r.Context(), p.OrganizationID, p.ID, targets[0])
 		if err != nil {
 			return err
 		}
@@ -142,6 +142,9 @@ func (s *Server) agentMutation(w http.ResponseWriter, r *http.Request, p auth.Pr
 		return err
 	}
 	env := envelope(r, p, hash)
+	if p.OrganizationID != "" {
+		env.Scope += " " + p.OrganizationID
+	}
 	prior, found, err := s.DB.CheckMutation(ctx, env)
 	if err != nil {
 		return err
@@ -158,7 +161,7 @@ func (s *Server) agentMutation(w http.ResponseWriter, r *http.Request, p auth.Pr
 		}
 		return write(w, 200, json.RawMessage(body))
 	}
-	plan, interval, err := s.planAgentAction(ctx, p.ID, provider, r.PathValue("machine"), action, in)
+	plan, interval, err := s.planAgentAction(ctx, p.OrganizationID, p.ID, provider, r.PathValue("machine"), action, in)
 	if errors.Is(err, agentauth.ErrPending) {
 		return write(w, 202, map[string]any{"status": "pending", "interval": interval})
 	}
@@ -212,19 +215,20 @@ func (s *Server) agentMutation(w http.ResponseWriter, r *http.Request, p auth.Pr
 	}
 	return write(w, 200, body)
 }
-func (s *Server) planAgentAction(ctx context.Context, owner, provider, machine, action string, in agentRequest) (agentAction, int, error) {
+func (s *Server) planAgentAction(ctx context.Context, org, owner, provider, machine, action string, in agentRequest) (agentAction, int, error) {
+	vault := s.agentVault.ForOrganization(org)
 	var plan agentAction
 	summary := func(ctx context.Context, q agentauth.DBReader) (any, error) {
-		return s.agentVault.Summary(ctx, q, owner, provider)
+		return vault.Summary(ctx, q, owner, provider)
 	}
 	switch action {
 	case "start":
-		f, err := s.agentVault.OAuth.Start(ctx, provider, in.Method)
+		f, err := vault.OAuth.Start(ctx, provider, in.Method)
 		if err != nil {
 			return plan, 0, err
 		}
 		plan.apply = func(ctx context.Context, tx *sql.Tx) (any, error) {
-			return f.Start, s.agentVault.SaveFlow(ctx, tx, owner, f)
+			return f.Start, vault.SaveFlow(ctx, tx, owner, f)
 		}
 	case "complete", "poll":
 		var cred agentauth.Credential
@@ -237,7 +241,7 @@ func (s *Server) planAgentAction(ctx context.Context, owner, provider, machine, 
 			if in.SetupToken != "" || len(in.Credentials) > 0 {
 				return plan, 0, registry.ErrInvalid
 			}
-			f, next, err := s.agentVault.LoadFlow(ctx, owner, provider, in.FlowID)
+			f, next, err := vault.LoadFlow(ctx, owner, provider, in.FlowID)
 			if err != nil {
 				return plan, 0, err
 			}
@@ -251,9 +255,9 @@ func (s *Server) planAgentAction(ctx context.Context, owner, provider, machine, 
 			if next > time.Now().Unix() {
 				return plan, int(next - time.Now().Unix()), agentauth.ErrPending
 			}
-			cred, err = s.agentVault.OAuth.Exchange(ctx, &f, in.CompleteInput)
+			cred, err = vault.OAuth.Exchange(ctx, &f, in.CompleteInput)
 			if errors.Is(err, agentauth.ErrPending) {
-				if err := s.agentVault.Pending(ctx, owner, f); err != nil {
+				if err := vault.Pending(ctx, owner, f); err != nil {
 					return plan, 0, err
 				}
 				return plan, f.Interval, agentauth.ErrPending
@@ -281,13 +285,13 @@ func (s *Server) planAgentAction(ctx context.Context, owner, provider, machine, 
 			}
 		}
 		plan.apply = func(ctx context.Context, tx *sql.Tx) (any, error) {
-			if err := s.agentVault.Save(ctx, tx, owner, provider, method, cred, in.AutoSync); err != nil {
+			if err := vault.Save(ctx, tx, owner, provider, method, cred, in.AutoSync); err != nil {
 				return nil, err
 			}
 			return summary(ctx, tx)
 		}
 		plan.after = func(ctx context.Context) (any, error) {
-			if _, err := s.syncAgent(ctx, owner, provider, "", true); err != nil {
+			if _, err := s.syncAgent(ctx, org, owner, provider, "", true); err != nil {
 				return nil, err
 			}
 			return summary(ctx, s.DB.ReadDB())
@@ -297,28 +301,28 @@ func (s *Server) planAgentAction(ctx context.Context, owner, provider, machine, 
 			return plan, 0, registry.ErrInvalid
 		}
 		plan.apply = func(ctx context.Context, tx *sql.Tx) (any, error) {
-			if err := tx.QueryRowContext(ctx, "UPDATE agent_accounts SET auto_sync=?,updated_at=? WHERE principal_id=? AND provider=? AND secret IS NOT NULL RETURNING 1", *in.AutoSync, time.Now().Unix(), owner, provider).Scan(new(int)); err != nil {
+			if err := tx.QueryRowContext(ctx, "UPDATE agent_accounts SET auto_sync=?,updated_at=? WHERE organization_id=? AND principal_id=? AND provider=? AND secret IS NOT NULL RETURNING 1", *in.AutoSync, time.Now().Unix(), org, owner, provider).Scan(new(int)); err != nil {
 				return nil, err
 			}
 			return summary(ctx, tx)
 		}
 		if *in.AutoSync {
 			plan.after = func(ctx context.Context) (any, error) {
-				if _, err := s.syncAgent(ctx, owner, provider, "", true); err != nil {
+				if _, err := s.syncAgent(ctx, org, owner, provider, "", true); err != nil {
 					return nil, err
 				}
 				return summary(ctx, s.DB.ReadDB())
 			}
 		}
 	case "sync":
-		status, err := s.agentVault.Summary(ctx, s.DB.ReadDB(), owner, provider)
+		status, err := vault.Summary(ctx, s.DB.ReadDB(), owner, provider)
 		if err != nil {
 			return plan, 0, err
 		}
 		if !status.Connected {
 			return plan, 0, registry.ErrConflict
 		}
-		rows, err := s.syncAgent(ctx, owner, provider, in.MachineID, false)
+		rows, err := s.syncAgent(ctx, org, owner, provider, in.MachineID, false)
 		if err != nil {
 			return plan, 0, err
 		}
@@ -327,7 +331,7 @@ func (s *Server) planAgentAction(ctx context.Context, owner, provider, machine, 
 		if in.Provider != "" && !slices.Contains(agentauth.Providers, in.Provider) {
 			return plan, 0, registry.ErrInvalid
 		}
-		targets, err := s.agentTargets(ctx, owner, machine)
+		targets, err := s.agentTargetsInOrganization(ctx, org, owner, machine)
 		if err != nil {
 			return plan, 0, err
 		}
@@ -335,17 +339,17 @@ func (s *Server) planAgentAction(ctx context.Context, owner, provider, machine, 
 			if in.Provider != "" && id != in.Provider {
 				continue
 			}
-			account, err := s.agentVault.Summary(ctx, s.DB.ReadDB(), owner, id)
+			account, err := vault.Summary(ctx, s.DB.ReadDB(), owner, id)
 			if err != nil {
 				return plan, 0, err
 			}
 			if account.Connected {
-				if _, err := s.syncAgent(ctx, owner, id, machine, false); err != nil {
+				if _, err := s.syncAgent(ctx, org, owner, id, machine, false); err != nil {
 					return plan, 0, err
 				}
 			}
 		}
-		items, err := s.agentMachineStatuses(ctx, owner, targets[0])
+		items, err := s.agentMachineStatuses(ctx, org, owner, targets[0])
 		if err != nil {
 			return plan, 0, err
 		}
@@ -353,10 +357,10 @@ func (s *Server) planAgentAction(ctx context.Context, owner, provider, machine, 
 	case "delete":
 		result := map[string]any{"provider": provider, "disconnected": true, "cleaned_machines": []string{}, "sync_errors": []agentauth.MachineSync{}}
 		plan.apply = func(ctx context.Context, tx *sql.Tx) (any, error) {
-			return result, s.agentVault.Disconnect(ctx, tx, owner, provider)
+			return result, vault.Disconnect(ctx, tx, owner, provider)
 		}
 		plan.after = func(ctx context.Context) (any, error) {
-			rows, err := s.syncAgent(ctx, owner, provider, "", false)
+			rows, err := s.syncAgent(ctx, org, owner, provider, "", false)
 			if err != nil {
 				return nil, err
 			}

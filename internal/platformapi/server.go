@@ -71,6 +71,7 @@ func New(e *lifecycle.Engine, catalog *snapshots.Catalog, web http.Handler) *Ser
 	s := &Server{Engine: e, Snapshots: catalog, Auth: auth.New(e.DB), Web: web, mux: http.NewServeMux(), loginSlots: make(chan struct{}, 4), uploadSlots: make(chan struct{}, 8)}
 	s.publicRPC = s.grpcHandler()
 	s.agentVault = agentauth.New(e.DB, e.Config.StateDir)
+	s.PrepareForkCredentials = s.prepareForkCredentials
 	s.accounts = s.NewAccountService()
 	s.ReconcileWorkerLeases = s.recoverWorkerLeases
 	s.ReleaseDesktopLeases = s.recoverDesktopLeases

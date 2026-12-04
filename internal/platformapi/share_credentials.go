@@ -3,10 +3,12 @@ package platformapi
 import (
 	"context"
 	"database/sql"
+	"errors"
 
 	"sandbox-platform/internal/agentauth"
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/registry"
+	rt "sandbox-platform/internal/runtime"
 )
 
 // WithPersonalCredentialsCleared holds the same owner lock as Agent delivery
@@ -61,4 +63,76 @@ func (s *Server) WithPersonalCredentialsCleared(ctx context.Context, actor auth.
 		_, err = tx.ExecContext(ctx, "DELETE FROM agent_account_deliveries WHERE machine_id=?", machineID)
 		return err
 	})
+}
+
+// prepareForkCredentials runs while the child is still reserved. A shared
+// source may have acquired an independent login after its original handoff.
+func (s *Server) prepareForkCredentials(ctx context.Context, sourceID string, child registry.Binding, ref rt.ExecutionRef) error {
+	ownership, err := s.DB.MachineOwnership(ctx, child.MachineID)
+	if errors.Is(err, registry.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	source, err := s.DB.MachineOwnership(ctx, sourceID)
+	if err != nil {
+		return err
+	}
+	unlock, err := s.lockLeaseDelivery(ctx, "agent-auth:"+ownership.OwnerPrincipalID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	adapter, err := s.ForBinding(child)
+	if err != nil {
+		return err
+	}
+	guest, ok := adapter.(rt.NativeGuestControl)
+	if !ok {
+		return rt.ErrUnsupported
+	}
+	samePrivateOwner := ownership.Visibility == registry.MachinePrivate && ownership == source
+	var member bool
+	if ownership.Visibility == registry.MachinePrivate {
+		_, err = s.DB.CurrentOrganization(ctx, ownership.OwnerPrincipalID, "", ownership.OrganizationID)
+		if err != nil && !errors.Is(err, registry.ErrNotFound) {
+			return err
+		}
+		member = err == nil
+	}
+	vault := s.agentVault.ForOrganization(ownership.OrganizationID)
+	for _, provider := range agentauth.Providers {
+		if !samePrivateOwner || !member {
+			payload := agentauth.GuestDelivery{Provider: provider, Clean: true, ClearPersonal: true}
+			if err := payload.Apply(ctx, guest, ref); err != nil {
+				return err
+			}
+		}
+		if !member {
+			continue
+		}
+		account, err := vault.Summary(ctx, s.DB.ReadDB(), ownership.OwnerPrincipalID, provider)
+		if err != nil {
+			return err
+		}
+		if !account.Connected || !account.Auto {
+			continue
+		}
+		credential, _, connected, err := vault.Load(ctx, ownership.OwnerPrincipalID, provider)
+		if err != nil {
+			return err
+		}
+		if !connected {
+			continue
+		}
+		payload := agentauth.GuestDelivery{
+			Provider: provider, Credential: credential.File(provider), Setup: account.Method == "setup_token",
+			Email: credential.Email, AccountID: credential.AccountID,
+		}
+		if err := payload.Apply(ctx, guest, ref); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -49,6 +49,7 @@ type Engine struct {
 	Extra                 map[string]func(context.Context, *Job) error
 
 	CopyAutomationDescription func(context.Context, *sql.Tx, string, string, string) error
+	PrepareForkCredentials    func(context.Context, string, registry.Binding, rt.ExecutionRef) error
 }
 
 func New(db *registry.Store, r *rt.Resolver, c config.Config) *Engine {

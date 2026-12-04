@@ -590,6 +590,16 @@ func (j *Job) confirmForkChildren(ctx context.Context, receipt rt.OperationRecei
 					continue
 				}
 			}
+			if prepare := j.Engine.PrepareForkCredentials; prepare != nil {
+				if err := prepare(ctx, j.Op.MachineID, verified.binding, ref); err != nil {
+					if errors.Is(err, rt.ErrUnavailable) {
+						proofUnavailable = err
+					} else {
+						conflict = err
+					}
+					continue
+				}
+			}
 			step.ForkChildren = append(step.ForkChildren, verified.change)
 			if gate != nil && gate.CaptureAutomation && !gate.OmitAutomations || len(j.Intent.Fork.PausedJobs) != 0 {
 				pausedChildren = append(pausedChildren, child)

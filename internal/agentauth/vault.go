@@ -17,13 +17,24 @@ type DBReader interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 type Vault struct {
-	DB      *registry.Store
-	Secrets *sealed.Store
-	OAuth   *OAuth
+	DB             *registry.Store
+	Secrets        *sealed.Store
+	OAuth          *OAuth
+	organizationID string
 }
 
-func New(db *registry.Store, state string) *Vault { return &Vault{db, sealed.New(state), NewOAuth()} }
-func identity(kind, owner, provider string) string {
+func New(db *registry.Store, state string) *Vault {
+	return &Vault{DB: db, Secrets: sealed.New(state), OAuth: NewOAuth()}
+}
+func (v *Vault) ForOrganization(id string) *Vault {
+	scoped := *v
+	scoped.organizationID = id
+	return &scoped
+}
+func (v *Vault) identity(kind, owner, provider string) string {
+	if v.organizationID != "" {
+		owner = v.organizationID + "/" + owner
+	}
 	return "agent-auth/" + kind + "/" + owner + "/" + provider
 }
 func (v *Vault) seal(kind, owner, provider string, value any) ([]byte, error) {
@@ -31,10 +42,10 @@ func (v *Vault) seal(kind, owner, provider string, value any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return v.Secrets.EncryptRecord(identity(kind, owner, provider), raw)
+	return v.Secrets.EncryptRecord(v.identity(kind, owner, provider), raw)
 }
 func (v *Vault) open(kind, owner, provider string, secret []byte, out any) error {
-	raw, err := v.Secrets.DecryptRecord(identity(kind, owner, provider), secret)
+	raw, err := v.Secrets.DecryptRecord(v.identity(kind, owner, provider), secret)
 	if err != nil {
 		return err
 	}
@@ -49,14 +60,14 @@ func (v *Vault) SaveFlow(ctx context.Context, tx *sql.Tx, owner string, f Flow) 
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO agent_account_flows(id,principal_id,provider,expires_at,secret) VALUES(?,?,?,?,?) ON CONFLICT(principal_id,provider) DO UPDATE SET id=excluded.id,expires_at=excluded.expires_at,secret=excluded.secret,next_poll=0`, f.FlowID, owner, f.Provider, time.Now().Unix()+int64(f.ExpiresIn), body)
+	_, err = tx.ExecContext(ctx, `INSERT INTO agent_account_flows(organization_id,id,principal_id,provider,expires_at,secret) VALUES(?,?,?,?,?,?) ON CONFLICT(organization_id,principal_id,provider) DO UPDATE SET id=excluded.id,expires_at=excluded.expires_at,secret=excluded.secret,next_poll=0`, v.organizationID, f.FlowID, owner, f.Provider, time.Now().Unix()+int64(f.ExpiresIn), body)
 	return err
 }
 func (v *Vault) LoadFlow(ctx context.Context, owner, provider, id string) (Flow, int64, error) {
 	var f Flow
 	var secret []byte
 	var next int64
-	err := v.DB.ReadDB().QueryRowContext(ctx, "SELECT secret,next_poll FROM agent_account_flows WHERE principal_id=? AND provider=? AND id=? AND expires_at>?", owner, provider, id, time.Now().Unix()).Scan(&secret, &next)
+	err := v.DB.ReadDB().QueryRowContext(ctx, "SELECT secret,next_poll FROM agent_account_flows WHERE organization_id=? AND principal_id=? AND provider=? AND id=? AND expires_at>?", v.organizationID, owner, provider, id, time.Now().Unix()).Scan(&secret, &next)
 	if err != nil {
 		return f, 0, err
 	}
@@ -68,7 +79,7 @@ func (v *Vault) Pending(ctx context.Context, owner string, f Flow) error {
 	if err != nil {
 		return err
 	}
-	_, err = v.DB.DB().ExecContext(ctx, "UPDATE agent_account_flows SET next_poll=?,secret=? WHERE id=? AND principal_id=?", time.Now().Unix()+int64(f.Interval), secret, f.FlowID, owner)
+	_, err = v.DB.DB().ExecContext(ctx, "UPDATE agent_account_flows SET next_poll=?,secret=? WHERE id=? AND principal_id=? AND organization_id=?", time.Now().Unix()+int64(f.Interval), secret, f.FlowID, owner, v.organizationID)
 	return err
 }
 
@@ -109,7 +120,7 @@ const ExecutionKey = "json_array(b.id,b.runtime_instance_object_id,b.incarnation
 func (v *Vault) Summary(ctx context.Context, q DBReader, owner, provider string) (Summary, error) {
 	s := Summary{Provider: provider, Methods: Methods(provider), Machines: []MachineSync{}, Errors: []MachineSync{}}
 	var exp, updated int64
-	err := q.QueryRowContext(ctx, `SELECT secret IS NOT NULL,email,plan,method,auto_sync,expires_at,updated_at FROM agent_accounts WHERE principal_id=? AND provider=?`, owner, provider).Scan(&s.Connected, &s.Email, &s.Plan, &s.Method, &s.Auto, &exp, &updated)
+	err := q.QueryRowContext(ctx, `SELECT secret IS NOT NULL,email,plan,method,auto_sync,expires_at,updated_at FROM agent_accounts WHERE organization_id=? AND principal_id=? AND provider=?`, v.organizationID, owner, provider).Scan(&s.Connected, &s.Email, &s.Plan, &s.Method, &s.Auto, &exp, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, nil
 	}
@@ -117,7 +128,10 @@ func (v *Vault) Summary(ctx context.Context, q DBReader, owner, provider string)
 		return s, err
 	}
 	s.Expires, s.Updated = Timestamp(exp), Timestamp(updated)
-	rows, err := q.QueryContext(ctx, `SELECT m.id,m.name,d.error,d.synced_at,a.secret IS NOT NULL AND d.version=a.version AND d.execution=`+ExecutionKey+` AND d.error='' AND d.synced_at>0 FROM agent_account_deliveries d JOIN agent_accounts a USING(principal_id,provider) JOIN machines m ON m.id=d.machine_id AND m.creator_principal_id=d.principal_id LEFT JOIN runtime_bindings b ON b.id=m.current_binding_id WHERE m.deleted_at IS NULL AND d.principal_id=? AND d.provider=? ORDER BY m.name,m.id`, owner, provider)
+	rows, err := q.QueryContext(ctx, `SELECT m.id,m.name,d.error,d.synced_at,a.secret IS NOT NULL AND d.version=a.version AND d.execution=`+ExecutionKey+` AND d.error='' AND d.synced_at>0 FROM agent_account_deliveries d JOIN agent_accounts a USING(organization_id,principal_id,provider) JOIN machines m ON m.id=d.machine_id LEFT JOIN machine_ownership o ON o.machine_id=m.id LEFT JOIN runtime_bindings b ON b.id=m.current_binding_id WHERE m.deleted_at IS NULL AND d.organization_id=? AND (
+		(o.organization_id=d.organization_id AND o.owner_principal_id=d.principal_id AND o.visibility='private') OR
+		(o.machine_id IS NULL AND d.organization_id='' AND m.creator_principal_id=d.principal_id)
+	) AND d.principal_id=? AND d.provider=? ORDER BY m.name,m.id`, v.organizationID, owner, provider)
 	if err != nil {
 		return s, err
 	}
@@ -146,29 +160,29 @@ func (v *Vault) Save(ctx context.Context, tx *sql.Tx, owner, provider, method st
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO agent_accounts(principal_id,provider,secret,method,email,plan,expires_at,auto_sync,version,updated_at) VALUES(?,?,?,?,?,?,?,coalesce(?,1),1,?) ON CONFLICT(principal_id,provider) DO UPDATE SET secret=excluded.secret,method=excluded.method,email=excluded.email,plan=excluded.plan,expires_at=excluded.expires_at,auto_sync=coalesce(?,CASE WHEN agent_accounts.secret IS NULL THEN 1 ELSE agent_accounts.auto_sync END),version=agent_accounts.version+1,updated_at=excluded.updated_at`, owner, provider, secret, method, c.Email, c.Plan, c.Expires, auto, time.Now().Unix(), auto)
+	_, err = tx.ExecContext(ctx, `INSERT INTO agent_accounts(organization_id,principal_id,provider,secret,method,email,plan,expires_at,auto_sync,version,updated_at) VALUES(?,?,?,?,?,?,?,?,coalesce(?,1),1,?) ON CONFLICT(organization_id,principal_id,provider) DO UPDATE SET secret=excluded.secret,method=excluded.method,email=excluded.email,plan=excluded.plan,expires_at=excluded.expires_at,auto_sync=coalesce(?,CASE WHEN agent_accounts.secret IS NULL THEN 1 ELSE agent_accounts.auto_sync END),version=agent_accounts.version+1,updated_at=excluded.updated_at`, v.organizationID, owner, provider, secret, method, c.Email, c.Plan, c.Expires, auto, time.Now().Unix(), auto)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "DELETE FROM agent_account_flows WHERE principal_id=? AND provider=?", owner, provider)
+	_, err = tx.ExecContext(ctx, "DELETE FROM agent_account_flows WHERE organization_id=? AND principal_id=? AND provider=?", v.organizationID, owner, provider)
 	return err
 }
 
 func (v *Vault) Disconnect(ctx context.Context, tx *sql.Tx, owner, provider string) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM agent_account_flows WHERE principal_id=? AND provider=?`, owner, provider); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM agent_account_flows WHERE organization_id=? AND principal_id=? AND provider=?`, v.organizationID, owner, provider); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE agent_account_deliveries SET cleanup_pending=1 WHERE principal_id=? AND provider=?", owner, provider); err != nil {
+	if _, err := tx.ExecContext(ctx, "UPDATE agent_account_deliveries SET cleanup_pending=1 WHERE organization_id=? AND principal_id=? AND provider=?", v.organizationID, owner, provider); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE agent_accounts SET secret=NULL,method='',email='',plan='',expires_at=0,auto_sync=0,version=version+1,updated_at=? WHERE principal_id=? AND provider=? AND secret IS NOT NULL`, time.Now().Unix(), owner, provider)
+	_, err := tx.ExecContext(ctx, `UPDATE agent_accounts SET secret=NULL,method='',email='',plan='',expires_at=0,auto_sync=0,version=version+1,updated_at=? WHERE organization_id=? AND principal_id=? AND provider=? AND secret IS NOT NULL`, time.Now().Unix(), v.organizationID, owner, provider)
 	return err
 }
 func (v *Vault) Load(ctx context.Context, owner, provider string) (Credential, int64, bool, error) {
 	var secret []byte
 	var version int64
 	var c Credential
-	err := v.DB.ReadDB().QueryRowContext(ctx, "SELECT secret,version FROM agent_accounts WHERE principal_id=? AND provider=?", owner, provider).Scan(&secret, &version)
+	err := v.DB.ReadDB().QueryRowContext(ctx, "SELECT secret,version FROM agent_accounts WHERE organization_id=? AND principal_id=? AND provider=?", v.organizationID, owner, provider).Scan(&secret, &version)
 	if err != nil || secret == nil {
 		return c, version, false, err
 	}
@@ -185,7 +199,7 @@ func (v *Vault) Load(ctx context.Context, owner, provider string) (Credential, i
 			if err != nil {
 				return c, version, true, err
 			}
-			err = v.DB.DB().QueryRowContext(ctx, `UPDATE agent_accounts SET secret=?,email=?,plan=?,expires_at=?,updated_at=?,version=version+1 WHERE principal_id=? AND provider=? AND version=? RETURNING version`, encrypted, c.Email, c.Plan, c.Expires, time.Now().Unix(), owner, provider, version).Scan(&version)
+			err = v.DB.DB().QueryRowContext(ctx, `UPDATE agent_accounts SET secret=?,email=?,plan=?,expires_at=?,updated_at=?,version=version+1 WHERE organization_id=? AND principal_id=? AND provider=? AND version=? RETURNING version`, encrypted, c.Email, c.Plan, c.Expires, time.Now().Unix(), v.organizationID, owner, provider, version).Scan(&version)
 			if err != nil {
 				return c, version, true, err
 			}

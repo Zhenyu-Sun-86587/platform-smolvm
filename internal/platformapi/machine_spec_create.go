@@ -165,8 +165,8 @@ func (s *Server) bindMachineSpecAccounts(ctx context.Context, tx *sql.Tx, p auth
 		}
 		var connected bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_accounts
-			WHERE principal_id=? AND provider=? AND secret IS NOT NULL AND (expires_at=0 OR expires_at>?))`,
-			p.ID, provider, time.Now().Unix()).Scan(&connected)
+			WHERE organization_id=? AND principal_id=? AND provider=? AND secret IS NOT NULL AND (expires_at=0 OR expires_at>?))`,
+			p.OrganizationID, p.ID, provider, time.Now().Unix()).Scan(&connected)
 		if err != nil {
 			return err
 		}

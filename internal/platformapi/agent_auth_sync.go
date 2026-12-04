@@ -19,11 +19,18 @@ type agentTarget struct {
 	SpecAgents                 []string
 }
 
-const agentTargetQuery = `SELECT m.id,m.name,` + agentauth.ExecutionKey + `,coalesce(b.power_state,''),coalesce(b.agent_auth_run,0),coalesce(json_extract(spec.current_json,'$.agents'),'[]') FROM machines m LEFT JOIN machine_specs spec ON spec.machine_id=m.id LEFT JOIN runtime_bindings b ON b.id=m.current_binding_id WHERE m.creator_principal_id=? AND m.deleted_at IS NULL`
+const agentTargetQuery = `SELECT m.id,m.name,` + agentauth.ExecutionKey + `,coalesce(b.power_state,''),coalesce(b.agent_auth_run,0),coalesce(json_extract(spec.current_json,'$.agents'),'[]') FROM machines m LEFT JOIN machine_ownership o ON o.machine_id=m.id LEFT JOIN machine_specs spec ON spec.machine_id=m.id LEFT JOIN runtime_bindings b ON b.id=m.current_binding_id WHERE m.deleted_at IS NULL AND (
+	(o.organization_id=? AND o.owner_principal_id=? AND o.visibility='private') OR
+	(?='' AND o.machine_id IS NULL AND m.creator_principal_id=?)
+)`
 
 func (s *Server) agentTargets(ctx context.Context, owner, id string) ([]agentTarget, error) {
+	return s.agentTargetsInOrganization(ctx, "", owner, id)
+}
+
+func (s *Server) agentTargetsInOrganization(ctx context.Context, org, owner, id string) ([]agentTarget, error) {
 	query := agentTargetQuery
-	args := []any{owner}
+	args := []any{org, owner, org, owner}
 	if id != "" {
 		query += " AND m.id=?"
 		args = append(args, id)
@@ -66,12 +73,12 @@ type agentMachineStatus struct {
 	Paths     []string   `json:"target_paths"`
 }
 
-func (s *Server) agentMachineStatuses(ctx context.Context, owner string, t agentTarget) ([]agentMachineStatus, error) {
+func (s *Server) agentMachineStatuses(ctx context.Context, org, owner string, t agentTarget) ([]agentMachineStatus, error) {
 	list := []agentMachineStatus{}
 	for _, provider := range agentauth.Providers {
 		item := agentMachineStatus{Provider: provider, Paths: agentauth.Paths(provider)}
 		var at int64
-		err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT a.secret IS NOT NULL,a.email,coalesce(d.error,''),CASE WHEN a.secret IS NOT NULL AND d.version=a.version AND d.execution=? AND d.error='' THEN d.synced_at ELSE 0 END FROM agent_accounts a LEFT JOIN agent_account_deliveries d ON d.principal_id=a.principal_id AND d.provider=a.provider AND d.machine_id=? WHERE a.principal_id=? AND a.provider=?`, t.Execution, t.ID, owner, provider).Scan(&item.Connected, &item.Email, &item.Error, &at)
+		err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT a.secret IS NOT NULL,a.email,coalesce(d.error,''),CASE WHEN a.secret IS NOT NULL AND d.version=a.version AND d.execution=? AND d.error='' THEN d.synced_at ELSE 0 END FROM agent_accounts a LEFT JOIN agent_account_deliveries d ON d.organization_id=a.organization_id AND d.principal_id=a.principal_id AND d.provider=a.provider AND d.machine_id=? WHERE a.organization_id=? AND a.principal_id=? AND a.provider=?`, t.Execution, t.ID, org, owner, provider).Scan(&item.Connected, &item.Email, &item.Error, &at)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
@@ -112,8 +119,8 @@ func (s *Server) deliverAgentToBinding(ctx context.Context, b registry.Binding, 
 }
 
 // All callers serialize by principal across account rotation, guest writes and disconnect.
-func (s *Server) syncAgent(ctx context.Context, owner, provider, id string, automatic bool) ([]agentauth.MachineSync, error) {
-	targets, err := s.agentTargets(ctx, owner, id)
+func (s *Server) syncAgent(ctx context.Context, org, owner, provider, id string, automatic bool) ([]agentauth.MachineSync, error) {
+	targets, err := s.agentTargetsInOrganization(ctx, org, owner, id)
 	if err != nil {
 		return nil, err
 	}
@@ -124,41 +131,49 @@ func (s *Server) syncAgent(ctx context.Context, owner, provider, id string, auto
 	var connected, auto bool
 	var version, expiry int64
 	var method string
-	err = s.DB.ReadDB().QueryRowContext(ctx, "SELECT secret IS NOT NULL,auto_sync,version,expires_at,method FROM agent_accounts WHERE principal_id=? AND provider=?", owner, provider).Scan(&connected, &auto, &version, &expiry, &method)
+	err = s.DB.ReadDB().QueryRowContext(ctx, "SELECT secret IS NOT NULL,auto_sync,version,expires_at,method FROM agent_accounts WHERE organization_id=? AND principal_id=? AND provider=?", org, owner, provider).Scan(&connected, &auto, &version, &expiry, &method)
 	if errors.Is(err, sql.ErrNoRows) {
 		return results, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	member := true
+	if org != "" {
+		err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM organization_members m
+			JOIN principals p ON p.id=m.principal_id AND p.disabled=0 WHERE m.organization_id=? AND m.principal_id=?)`, org, owner).Scan(&member)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var c agentauth.Credential
 	var loadErr error
 	loaded := false
 	for _, t := range targets {
-		clean := !connected
+		clean := !connected || !member
 		if automatic {
 			var prevVersion, attempt, syncedAt int64
 			var pending bool
 			var exec, msg string
-			err := s.DB.ReadDB().QueryRowContext(ctx, "SELECT version,execution,error,attempted_at,synced_at,cleanup_pending FROM agent_account_deliveries WHERE principal_id=? AND provider=? AND machine_id=?", owner, provider, t.ID).Scan(&prevVersion, &exec, &msg, &attempt, &syncedAt, &pending)
+			err := s.DB.ReadDB().QueryRowContext(ctx, "SELECT version,execution,error,attempted_at,synced_at,cleanup_pending FROM agent_account_deliveries WHERE organization_id=? AND principal_id=? AND provider=? AND machine_id=?", org, owner, provider, t.ID).Scan(&prevVersion, &exec, &msg, &attempt, &syncedAt, &pending)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return nil, err
 			}
-			if connected && !auto && !slices.Contains(t.SpecAgents, provider) {
+			if !clean && !auto && !slices.Contains(t.SpecAgents, provider) {
 				if !pending {
 					continue
 				}
 				clean = true
 			}
 			nearExpiry := !clean && expiry > 0 && expiry <= time.Now().Add(5*time.Minute).Unix()
-			delivered := msg == "" && !pending && (clean || syncedAt > 0 && !nearExpiry)
+			delivered := msg == "" && !pending && (clean && syncedAt == 0 || !clean && syncedAt > 0 && !nearExpiry)
 			retryLater := (msg != "" || nearExpiry) && attempt > time.Now().Unix()-15
 			if prevVersion == version && exec == t.Execution && (delivered || retryLater) {
 				continue
 			}
 		}
 		if !clean && !loaded {
-			c, version, connected, loadErr = s.agentVault.Load(ctx, owner, provider)
+			c, version, connected, loadErr = s.agentVault.ForOrganization(org).Load(ctx, owner, provider)
 			loaded = true
 		}
 		row := agentauth.MachineSync{MachineID: t.ID, MachineName: t.Name}
@@ -184,7 +199,7 @@ func (s *Server) syncAgent(ctx context.Context, owner, provider, id string, auto
 		if row.Synced {
 			at = now
 		}
-		_, err := s.DB.DB().ExecContext(ctx, `INSERT INTO agent_account_deliveries(principal_id,provider,machine_id,execution,version,synced_at,error,attempted_at,cleanup_pending) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(principal_id,provider,machine_id) DO UPDATE SET execution=excluded.execution,version=excluded.version,synced_at=excluded.synced_at,error=excluded.error,attempted_at=excluded.attempted_at,cleanup_pending=excluded.cleanup_pending`, owner, provider, t.ID, t.Execution, version, at, row.Error, now, clean && row.Error != "")
+		_, err := s.DB.DB().ExecContext(ctx, `INSERT INTO agent_account_deliveries(organization_id,principal_id,provider,machine_id,execution,version,synced_at,error,attempted_at,cleanup_pending) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(organization_id,principal_id,provider,machine_id) DO UPDATE SET execution=excluded.execution,version=excluded.version,synced_at=excluded.synced_at,error=excluded.error,attempted_at=excluded.attempted_at,cleanup_pending=excluded.cleanup_pending`, org, owner, provider, t.ID, t.Execution, version, at, row.Error, now, clean && row.Error != "")
 		if err != nil {
 			return nil, err
 		}
@@ -212,19 +227,22 @@ func (s *Server) reconcileAgentAuth(ctx context.Context) {
 	if err != nil || control.Maintenance {
 		return
 	}
-	rows, err := s.DB.ReadDB().QueryContext(ctx, `SELECT a.principal_id,a.provider FROM agent_accounts a JOIN principals p ON p.id=a.principal_id
-		WHERE ((a.auto_sync=1 OR EXISTS (
-		        SELECT 1 FROM machines m JOIN machine_specs spec ON spec.machine_id=m.id
-		        JOIN json_each(spec.current_json,'$.agents') selected ON selected.value=a.provider
-		        WHERE m.creator_principal_id=a.principal_id AND m.deleted_at IS NULL
-		    )) AND p.disabled=0) OR a.secret IS NULL OR (p.disabled=0 AND EXISTS(SELECT 1 FROM agent_account_deliveries d WHERE d.principal_id=a.principal_id AND d.provider=a.provider AND d.cleanup_pending=1))`)
+	rows, err := s.DB.ReadDB().QueryContext(ctx, `SELECT a.organization_id,a.principal_id,a.provider
+		FROM agent_accounts a WHERE a.auto_sync=1 OR a.secret IS NULL OR EXISTS (
+			SELECT 1 FROM agent_account_deliveries d WHERE d.organization_id=a.organization_id
+			AND d.principal_id=a.principal_id AND d.provider=a.provider
+		) OR EXISTS (
+			SELECT 1 FROM machine_ownership o JOIN machine_specs spec ON spec.machine_id=o.machine_id
+			JOIN json_each(spec.current_json,'$.agents') selected ON selected.value=a.provider
+			WHERE o.organization_id=a.organization_id AND o.owner_principal_id=a.principal_id AND o.visibility='private'
+		)`)
 	if err != nil {
 		return
 	}
-	var accounts [][2]string
+	var accounts [][3]string
 	for rows.Next() {
-		var a [2]string
-		if rows.Scan(&a[0], &a[1]) != nil {
+		var a [3]string
+		if rows.Scan(&a[0], &a[1], &a[2]) != nil {
 			rows.Close()
 			return
 		}
@@ -232,11 +250,11 @@ func (s *Server) reconcileAgentAuth(ctx context.Context) {
 	}
 	rows.Close()
 	for _, a := range accounts {
-		unlock, err := s.lockLeaseDelivery(ctx, "agent-auth:"+a[0])
+		unlock, err := s.lockLeaseDelivery(ctx, "agent-auth:"+a[1])
 		if err != nil {
 			return
 		}
-		_, _ = s.syncAgent(ctx, a[0], a[1], "", true)
+		_, _ = s.syncAgent(ctx, a[0], a[1], a[2], "", true)
 		unlock()
 	}
 }
@@ -248,8 +266,25 @@ func (s *Server) useAgentSubscription(ctx context.Context, owner string, b regis
 	if harness == "claude" {
 		provider = agentauth.Claude
 	}
+	ownership, err := s.DB.MachineOwnership(ctx, b.MachineID)
+	if err != nil && !errors.Is(err, registry.ErrNotFound) {
+		return err
+	}
+	org := ownership.OrganizationID
+	if org != "" {
+		if ownership.Visibility != registry.MachinePrivate || ownership.OwnerPrincipalID != owner {
+			return nil
+		}
+		if _, err := s.DB.CurrentOrganization(ctx, owner, "", org); err != nil {
+			if errors.Is(err, registry.ErrNotFound) {
+				return nil
+			}
+			return err
+		}
+	}
 	var auto bool
-	err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT a.auto_sync FROM agent_accounts a JOIN machines m ON m.creator_principal_id=a.principal_id WHERE a.secret IS NOT NULL AND a.provider=? AND a.principal_id=? AND m.id=? AND m.current_binding_id=? AND m.deleted_at IS NULL`, provider, owner, b.MachineID, b.ID).Scan(&auto)
+	err = s.DB.ReadDB().QueryRowContext(ctx, `SELECT auto_sync FROM agent_accounts
+		WHERE secret IS NOT NULL AND provider=? AND principal_id=? AND organization_id=?`, provider, owner, org).Scan(&auto)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -261,17 +296,17 @@ func (s *Server) useAgentSubscription(ctx context.Context, owner string, b regis
 		return err
 	}
 	defer unlock()
-	targets, err := s.agentTargets(ctx, owner, b.MachineID)
+	targets, err := s.agentTargetsInOrganization(ctx, org, owner, b.MachineID)
 	if err != nil {
 		return err
 	}
 	auto = auto || slices.Contains(targets[0].SpecAgents, provider)
 	if auto {
-		if _, err := s.syncAgent(ctx, owner, provider, b.MachineID, true); err != nil {
+		if _, err := s.syncAgent(ctx, org, owner, provider, b.MachineID, true); err != nil {
 			return err
 		}
 	}
-	items, err := s.agentMachineStatuses(ctx, owner, targets[0])
+	items, err := s.agentMachineStatuses(ctx, org, owner, targets[0])
 	if err != nil {
 		return err
 	}
