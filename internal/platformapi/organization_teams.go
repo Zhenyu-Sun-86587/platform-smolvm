@@ -122,12 +122,13 @@ func (s *Server) changeOrganizationTeam(w http.ResponseWriter, r *http.Request, 
 		case http.MethodPost:
 			t.ID, err = registry.NewID("team_")
 			if err == nil {
-				_, err = tx.ExecContext(ctx, `INSERT INTO organization_teams(id,organization_id,name,created_at) 
+				var res sql.Result
+				res, err = tx.ExecContext(ctx, `INSERT INTO organization_teams(id,organization_id,name,created_at)
 					VALUES(?,?,?,?) ON CONFLICT(organization_id,name) DO NOTHING`, t.ID, p.OrganizationID, t.Name, time.Now().UnixMilli())
 				if err == nil {
-					var found bool
-					err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM organization_teams WHERE id=?)`, t.ID).Scan(&found)
-					if err == nil && !found {
+					var n int64
+					n, err = res.RowsAffected()
+					if err == nil && n != 1 {
 						err = registry.ErrConflict
 					}
 				}
