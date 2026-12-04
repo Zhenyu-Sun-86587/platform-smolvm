@@ -60,8 +60,10 @@ func (s *Server) WithPersonalCredentialsCleared(ctx context.Context, actor auth.
 		if !sameExecution {
 			return registry.ErrGeneration
 		}
-		_, err = tx.ExecContext(ctx, "DELETE FROM agent_account_deliveries WHERE machine_id=?", machineID)
-		return err
+		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_account_deliveries WHERE machine_id=?", machineID); err != nil {
+			return err
+		}
+		return s.Auth.EnsureSharedCredentialsTx(ctx, tx, machineID)
 	})
 }
 

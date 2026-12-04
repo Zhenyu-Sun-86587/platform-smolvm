@@ -129,7 +129,9 @@ func (c *client) automationTool(guest bool) *cobra.Command {
 		}
 		toolkit, slug := positionals[0], positionals[positionCount-1]
 		connection, base, receipt := "", guestToolsAPI, "guest-execution"
-		if !guest {
+		if guest {
+			connection, _ = cmd.InheritedFlags().GetString("connection")
+		} else {
 			connection, base, receipt = positionals[1], composioAPI, "execution"
 		}
 		params := url.Values{"toolkit": {toolkit}}

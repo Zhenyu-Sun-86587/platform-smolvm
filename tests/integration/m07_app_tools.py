@@ -119,10 +119,10 @@ def authorize_fixture(platform):
     with closing(sqlite3.connect(db_path, timeout=5)) as db, db:
         db.execute("""
             INSERT INTO composio_connections
-             (id,principal_id,provider_user_id,toolkit,alias,status,connected_account_id,
+             (id,organization_id,principal_id,provider_user_id,toolkit,alias,status,connected_account_id,
               authorize_key,authorize_request,expires_at,updated_at)
-            SELECT ?,principal_id,'usr_m07','github','fixture','active',?,'m07','{}',0,unixepoch()*1000
-            FROM installation_owner WHERE singleton=1""", (CONNECTION, ACCOUNT))
+            SELECT ?,o.organization_id,i.principal_id,'usr_m07','github','fixture','active',?,'m07','{}',0,unixepoch()*1000
+            FROM installation_owner i JOIN organization_members o ON o.principal_id=i.principal_id WHERE i.singleton=1""", (CONNECTION, ACCOUNT))
 
 
 def verify_app_tools(platform, machine, ref, provider, workspace, install, write_guest):

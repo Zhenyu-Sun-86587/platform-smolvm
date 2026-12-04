@@ -136,3 +136,17 @@ CREATE TABLE organization_vpn (
     management_url TEXT NOT NULL DEFAULT '',
     config_id TEXT NOT NULL UNIQUE
 );
+
+CREATE TABLE organization_shared_credential_grants (
+    grant_id TEXT PRIMARY KEY REFERENCES guest_grants(id) ON DELETE CASCADE,
+    machine_id TEXT NOT NULL REFERENCES machine_ownership(machine_id) ON DELETE CASCADE
+);
+CREATE TRIGGER revoke_organization_shared_credential_grants
+AFTER UPDATE OF visibility ON machine_ownership
+WHEN OLD.visibility='shared' AND NEW.visibility='private'
+BEGIN
+    UPDATE guest_grants SET revoked_at=unixepoch()*1000,revision=revision+1
+    WHERE id IN (SELECT grant_id FROM organization_shared_credential_grants WHERE machine_id=NEW.machine_id)
+      AND revoked_at IS NULL;
+    DELETE FROM organization_shared_credential_grants WHERE machine_id=NEW.machine_id;
+END;

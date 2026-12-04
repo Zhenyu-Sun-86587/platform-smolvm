@@ -391,6 +391,25 @@ func (s *Server) accept(w http.ResponseWriter, r *http.Request, p auth.Principal
 		}
 		req.ExpectedRevision = rev
 	}
+	if req.Visibility == registry.MachineShared {
+		accepted := req.OnAccepted
+		req.OnAccepted = func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
+			if accepted != nil {
+				if err := accepted(ctx, tx, op); err != nil {
+					return err
+				}
+			}
+			if len(op.Children) == 0 {
+				return s.Auth.EnsureSharedCredentialsTx(ctx, tx, op.MachineID)
+			}
+			for _, child := range op.Children {
+				if err := s.Auth.EnsureSharedCredentialsTx(ctx, tx, child.MachineID); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
 	op, _, err := s.DB.Accept(r.Context(), req)
 	var busy *registry.ActiveOperationError
 	if req.Kind == "task_start" && errors.As(err, &busy) {

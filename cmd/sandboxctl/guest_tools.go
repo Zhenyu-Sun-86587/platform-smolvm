@@ -23,6 +23,7 @@ func (c *client) guestToolkits(ctx context.Context) ([]string, error) {
 
 func (c *client) guestToolsCommand() *cobra.Command {
 	group := &cobra.Command{Use: "tools", Short: "Find and use this machine's authorized app tools"}
+	group.PersistentFlags().String("connection", "", "Select a named organization connection on a shared machine")
 	group.AddCommand(
 		c.guestToolSearch(false), c.guestToolSearch(true), c.automationTool(true), c.guestToolTypes(),
 		sub("receipt ID", "Read a local tool execution receipt", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
@@ -58,6 +59,9 @@ func (c *client) guestToolSearch(search bool) *cobra.Command {
 		for _, name := range names {
 			var catalogue automationToolCatalogue
 			params := url.Values{"toolkit": {name}}
+			if connection, _ := cmd.Flags().GetString("connection"); connection != "" {
+				params.Set("connection", connection)
+			}
 			if err := c.get(cmd.Context(), guestToolsAPI+"/catalogue?"+params.Encode(), &catalogue); err != nil {
 				return err
 			}

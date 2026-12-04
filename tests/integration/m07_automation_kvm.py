@@ -823,11 +823,11 @@ def main():
                         help="Installed Composio worker.mjs with its pinned dependencies")
     parser.add_argument("--node", default="node")
     parser.add_argument("--work-dir", default=Path("/var/tmp"), type=Path)
-    parser.add_argument("--scenario", choices=("sdk", "one-shot", "wake", "fork", "raw", "descriptions", "snapshot", "guest-launch", "guest-browser", "app-tools"), default="wake")
+    parser.add_argument("--scenario", choices=("sdk", "one-shot", "wake", "fork", "raw", "descriptions", "snapshot", "guest-launch", "guest-browser", "app-tools", "organization-shared-tools"), default="wake")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if args.scenario == "app-tools" and args.composio_worker is None:
-        parser.error("the app-tools scenario requires --composio-worker")
+    if args.scenario in ("app-tools", "organization-shared-tools") and args.composio_worker is None:
+        parser.error("app-tools and organization-shared-tools require --composio-worker")
     if args.storage_oversub_ratio is not None:
         if not args.installed_guest:
             parser.error("--storage-oversub-ratio requires --installed-guest")
@@ -874,10 +874,13 @@ def main():
                 subprocess.run(["umount", mountpoint], check=True)
             args.system_image = image
             print("Fixture root image", digest(image), flush=True)
-        if args.scenario == "app-tools":
+        if args.scenario in ("app-tools", "organization-shared-tools"):
             # The parent opens the network namespace; only loopback is used.
             subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
             app_provider = AppProvider()
+            if args.scenario == "organization-shared-tools":
+                from selfhost_composio import offer_consent
+                consent = offer_consent(stack, app_provider)
             app_provider.start(stack)
             os.environ["SANDBOX_COMPOSIO_WORKER"] = str(args.composio_worker)
             os.environ["SANDBOX_COMPOSIO_NODE"] = args.node
@@ -891,7 +894,11 @@ def main():
         try:
             platform.start()
             platform.sync_storage_oversubscription()
-            exercise(platform)
+            if args.scenario == "organization-shared-tools":
+                from organization_composio_kvm import exercise as organization_composio
+                organization_composio(platform, app_provider, consent)
+            else:
+                exercise(platform)
         except BaseException:
             for name in ("platform.log", "serve.log", "worker.log"):
                 log = root / name
