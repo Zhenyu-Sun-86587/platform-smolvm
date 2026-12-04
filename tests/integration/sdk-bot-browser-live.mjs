@@ -43,12 +43,44 @@ try {
   });
   const pages = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
   const socket = new WebSocket(pages.find(page => page.type === "page").webSocketDebuggerUrl);
+  const trace = [];
+  const tracked = new Set();
+  let evaluate;
+  const sameOriginPath = value => {
+    const address = new URL(value);
+    return address.origin === origin.origin ? address.pathname : undefined;
+  };
+  const header = (headers, name) => Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1];
   try {
     await Promise.race([once(socket, "open"), once(socket, "error").then(() => { throw new Error("DevTools connection failed"); })]);
     let seq = 0;
     const requests = new Map();
     socket.addEventListener("message", event => {
       const message = JSON.parse(event.data);
+      const eventData = message.params;
+      if (message.method === "Network.requestWillBeSent") {
+        const path = sameOriginPath(eventData.request.url);
+        if (path) {
+          tracked.add(eventData.requestId);
+          const from = eventData.redirectResponse;
+          if (from) trace.push({ redirect: from.status, from: new URL(from.url).pathname, to: path });
+          trace.push({ request: eventData.request.method, path });
+        }
+      }
+      if (message.method === "Network.requestWillBeSentExtraInfo") {
+        const submittedOrigin = header(eventData.headers, "origin");
+        if (tracked.has(eventData.requestId) && submittedOrigin !== undefined) {
+          trace.push({ formOrigin: submittedOrigin === origin.origin ? "same-origin" : submittedOrigin === "null" ? "null" : "other" });
+        }
+      }
+      if (message.method === "Network.responseReceived") {
+        const { response } = eventData;
+        const path = sameOriginPath(response.url);
+        if (path) trace.push({
+          path, status: response.status, forwarding: header(response.headers, "x-sandbox-forwarding"),
+          waking: header(response.headers, "x-sandbox-waking"),
+        });
+      }
       const finish = requests.get(message.id);
       if (finish) {
         requests.delete(message.id);
@@ -62,11 +94,12 @@ try {
         socket.send(JSON.stringify({ id, method, params }));
       });
     }
-    async function evaluate(expression) {
+    evaluate = async expression => {
       const result = await command("Runtime.evaluate", { expression, returnByValue: true });
       if (result.exceptionDetails) throw new Error(result.exceptionDetails.text);
       return result.result.value;
-    }
+    };
+    await command("Network.enable");
     await command("Page.navigate", { url });
     await waitFor("the real challenge page and controlled widget", () => evaluate(
       "document.querySelector('h1')?.textContent === 'Browser check' && " +
@@ -79,7 +112,16 @@ try {
     const { cookies } = await command("Network.getCookies", { urls: [url] });
     const cookie = cookies.find(item => item.name === "__Host-sandbox-bot");
     assert.ok(cookie?.secure && cookie.httpOnly && cookie.sameSite === "Lax" && cookie.domain === origin.hostname && cookie.path === "/");
-    console.log("Chromium completed the default HTTPS form and read " + receipt);
+    console.log(JSON.stringify({ receipt, browserTrace: trace.slice(-14) }));
+  } catch (error) {
+    const describePage = '(() => { let code; const body = document.body?.innerText ?? ""; ' +
+      'try { code = JSON.parse(body)?.error?.code; } catch {} ' +
+      'if (!/^[A-Z_]{2,80}$/.test(code ?? "")) code = ["Invalid browser check request", "Browser check failed"]' +
+      '.find(value => body.includes(value)); ' +
+      'return { url: location.origin + location.pathname, code, waking: document.title.startsWith("Waking ") }; })()';
+    const final = evaluate && await Promise.race([evaluate(describePage).catch(() => undefined), delay(1000)]);
+    console.error(JSON.stringify({ browserTrace: trace.slice(-30), final }));
+    throw error;
   } finally {
     socket.close();
   }

@@ -180,7 +180,7 @@ def exercise(platform, provider):
         status, forwarding, body = navigation(platform, target, receipt)
         assert (status, forwarding) == (503, "not_started") and b"Browser check" in body, (status, forwarding)
 
-    def solve(target, receipt):
+    def solve(target, receipt, machine_path):
         script = Path(__file__).with_name("sdk-bot-browser-live.mjs")
         url = f"https://{target}:{platform.port}/receipt/{receipt}"
         count = len(confirmations)
@@ -193,6 +193,8 @@ def exercise(platform, provider):
                     os.killpg(browser.pid, signal.SIGKILL)
                 raise
         if status != 0:
+            print(json.dumps({"browser_verifier_confirmations": len(confirmations) - count,
+                              "power_after_submit": platform.app(machine_path)["power_state"]}), flush=True)
             raise subprocess.CalledProcessError(status, command)
         assert confirmations[count:] == [target], confirmations
 
@@ -211,11 +213,11 @@ def exercise(platform, provider):
                                       platform.wait_capability(source, "lifecycle.standby")))
     challenged(host, "standby-without-cookie")
     assert platform.app(source)["power_state"] == "standby" and not confirmations
-    solve(host, "standby-browser")
+    solve(host, "standby-browser", source)
     assert identity(platform.context(mid)[1]) == identity(ref)
     setting("on")
     challenged(host, "on-without-cookie")
-    solve(host, "on-browser")
+    solve(host, "on-browser", source)
 
     capture = platform.complete(platform.change(source + "/snapshots", "capture-bot", {
         "name": "fixed-bot-check", "capture_mode": "vm", "purpose": "clone", "staged": True,
@@ -238,7 +240,7 @@ def exercise(platform, provider):
         settings = platform.app(target_path + "/ingress")["settings"]
         assert settings["bot_protection"] == "on" and settings["https_public"], settings
         challenged(target_host, "restore-without-cookie")
-        solve(target_host, "restore-browser")
+        solve(target_host, "restore-browser", target_path)
         stop(target_path, "restore")
         delete(target_path, "restore")
     finally:
