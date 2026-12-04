@@ -7,9 +7,11 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -121,6 +123,101 @@ func TestIngressSettingsRawRevisionAndSSH(t *testing.T) {
 		t.Fatal(before, after, err)
 	}
 	request(http.MethodDelete, "/raw/7777", `{}`, 2, http.StatusOK)
+}
+
+type defaultHTTPSTestRuntime struct {
+	rt.Adapter
+	observation rt.Observation
+	observe     func()
+}
+
+func (r *defaultHTTPSTestRuntime) Observe(context.Context, string) (rt.Observation, error) {
+	if r.observe != nil {
+		r.observe()
+	}
+	return r.observation, nil
+}
+
+func TestDefaultHTTPSNewMachineAdmitsVisitorsOnlyOnItsWebOrigin(t *testing.T) {
+	ctx := t.Context()
+	s, legacy, exec := testIngressServer(t)
+	p, err := s.Auth.Bootstrap(ctx, "owner", "public-ingress-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := issueScopedToken(t, s, s.DB, p, "create fixture", p.Scope)
+	control, err := s.DB.Control(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("X-Sandbox-Test") != "" {
+			t.Error("platform headers reached the Guest")
+		}
+		_, _ = w.Write([]byte("guest web response"))
+	}))
+	t.Cleanup(guest.Close)
+	_, port, err := net.SplitHostPort(guest.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostPort, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := &defaultHTTPSTestRuntime{}
+	s.Engine = lifecycle.New(s.DB, rt.NewResolver(runtime, nil), s.Config)
+	request := func(r *http.Request, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s %s: got %d, want %d (%s)", r.Method, r.URL, w.Code, want, w.Body)
+		}
+		return w
+	}
+	newMachine := httptest.NewRequest(http.MethodPost, s.Config.API.PublicOrigin+"/v1/machines",
+		strings.NewReader(`{"name":"public-web-test","template_id":"t"}`))
+	newMachine.Header.Set("Authorization", "Bearer "+token)
+	newMachine.Header.Set("If-Control-Epoch", control.ControlEpoch)
+	newMachine.Header.Set("Idempotency-Key", "new-public-web-test")
+	var op registry.Operation
+	if err := json.Unmarshal(request(newMachine, http.StatusAccepted).Body.Bytes(), &op); err != nil || op.MachineID == "" || op.BindingID == "" {
+		t.Fatalf("create: %+v %v", op, err)
+	}
+	exec(`UPDATE runtime_bindings SET status='current', observed_state='running',power_state='running' WHERE id=?;
+		UPDATE machines SET desired_power='running',current_binding_id=?,binding_generation=1 WHERE id=?;
+		DELETE FROM operation_locks WHERE operation_id=?`, op.BindingID, op.BindingID, op.MachineID, op.ID)
+	runtime.observation = rt.Observation{State: rt.StateRunning, Labels: map[string]string{"platform.binding": op.BindingID},
+		Identity: &rt.Identity{PID: json.RawMessage("42"), StartTime: json.RawMessage("42")},
+		Ports:    []rt.Port{{Guest: 8000, Host: uint16(hostPort), Protocol: "tcp"}}}
+	url := "https://" + machineWebHost(op.MachineID, s.Config.Gateway.AppsDomain)
+	browser := httptest.NewRequest(http.MethodGet, url+"/", nil)
+	browser.Header.Set("Sec-Fetch-Mode", "navigate")
+	browser.Header.Set("Sec-Fetch-Dest", "document")
+	browser.Header.Set("Accept", "text/html")
+	browser.Header.Set("X-Sandbox-Test", "remove me")
+	if body := request(browser, http.StatusOK).Body.String(); body != "guest web response" {
+		t.Fatal(body)
+	}
+	request(httptest.NewRequest(http.MethodGet, s.Config.API.PublicOrigin+"/v1/machines/"+op.MachineID, nil), http.StatusUnauthorized)
+	request(httptest.NewRequest(http.MethodGet, s.Config.API.PublicOrigin+"/v1/machines/"+op.MachineID+"/ssh-tunnel", nil), http.StatusUnauthorized)
+	request(httptest.NewRequest(http.MethodPost, url+"/.sandbox/session", nil), http.StatusForbidden)
+	request(httptest.NewRequest(http.MethodGet, "https://"+machineWebHost(legacy, s.Config.Gateway.AppsDomain)+"/", nil), http.StatusUnauthorized)
+
+	// Revoke after access observes a paused Guest. The gateway must recheck the
+	// ingress revision before queuing the wake or attempting the upstream.
+	exec("UPDATE runtime_bindings SET observed_state='paused',power_state='standby' WHERE id=?", op.BindingID)
+	runtime.observation.State = rt.StatePaused
+	runtime.observe = func() {
+		runtime.observe = nil
+		exec("UPDATE machine_ingress SET https_public=0,revision=revision+1 WHERE machine_id=?", op.MachineID)
+	}
+	request(httptest.NewRequest(http.MethodGet, url+"/", nil), http.StatusConflict)
+	var wakes int
+	if err := s.DB.ReadDB().QueryRowContext(ctx, "SELECT COUNT(*) FROM operations WHERE machine_id=? AND kind='wake'", op.MachineID).Scan(&wakes); err != nil || wakes != 0 {
+		t.Fatalf("wake operations after revoke: %d, %v", wakes, err)
+	}
 }
 
 type fixtureCNAME map[string]string

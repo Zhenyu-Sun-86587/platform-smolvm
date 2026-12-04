@@ -184,14 +184,16 @@ func (s *Server) resolveDefaultHTTPS(ctx context.Context, p auth.Principal, targ
 	var empty gateway.Backend
 	var wakeWait time.Duration
 	b, end, err := s.AccessAt(ctx, p, target.MachineID, lifecycle.AccessEndpoint{WakeWait: &wakeWait,
-		Trigger: "service_access", Revision: settings.Revision, Reauthorize: guard,
+		Trigger: "service_access", Revision: settings.Revision, Reauthorize: guard, PublicIngress: target.publicHTTPS,
 	})
 	if err != nil {
 		return empty, nil, nil, err
 	}
 	check := func(ctx context.Context) error {
-		if err := s.CheckAccessPrincipal(ctx, p, target.MachineID); err != nil {
-			return err
+		if !target.publicHTTPS {
+			if err := s.CheckAccessPrincipal(ctx, p, target.MachineID); err != nil {
+				return err
+			}
 		}
 		if err := s.currentIngressBinding(ctx, b); err != nil {
 			return err

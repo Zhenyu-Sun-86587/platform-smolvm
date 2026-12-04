@@ -58,6 +58,36 @@ func TestDeepMigrationPreservesPauseEvidence(t *testing.T) {
 	}
 }
 
+func TestPublicDefaultHTTPSMigrationKeepsExistingIngressPrivate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "platform.db")
+	legacy := legacyRegistry(t, path, 1059)
+	_, err := legacy.Exec(`INSERT INTO meta(id,schema_version,installation_id,control_epoch) VALUES(1,1059,'install','control');
+		INSERT INTO templates(id,name,version,image_digest,spec_json,capabilities_json) VALUES('t','base',1,'image','{}','{}');
+		INSERT INTO machines(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running)
+		VALUES('m','private fixture','t',1,0,'stopped','{}','{}',0);
+		INSERT INTO machine_ingress VALUES('m',3,'manual',8080,'http',0,2,'sleep_only')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := registry.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var public, ssh bool
+	var revision, port int
+	var bot string
+	err = db.ReadDB().QueryRowContext(t.Context(),
+		"SELECT https_public,ssh_enabled,revision,https_port,bot_protection FROM machine_ingress WHERE machine_id='m'").
+		Scan(&public, &ssh, &revision, &port, &bot)
+	if err != nil || public || ssh || revision != 3 || port != 8080 || bot != "sleep_only" {
+		t.Fatalf("reopened old ingress: public=%t ssh=%t rev=%d port=%d bot=%q err=%v", public, ssh, revision, port, bot, err)
+	}
+}
+
 func testDeepMigrationPreservesPauseEvidence(t *testing.T, version int) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "platform.db")

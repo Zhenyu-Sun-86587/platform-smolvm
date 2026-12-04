@@ -36,6 +36,7 @@ type service struct {
 	PublicHost  string                     `json:"public_host,omitempty"`
 	PublicPort  int                        `json:"public_port,omitempty"`
 	Enabled     bool                       `json:"enabled"`
+	publicHTTPS bool
 }
 
 const serviceCols = "id,machine_id,name,revision,kind,guest_port,coalesce(public_host,''),coalesce(public_port,0),enabled,readiness_json,access_json"
@@ -438,7 +439,7 @@ func (s *Server) resolveGuarded(ctx context.Context, p auth.Principal, v service
 	}
 	var wakeWait time.Duration
 	b, end, err := s.AccessAt(admission, p, v.MachineID, lifecycle.AccessEndpoint{WakeWait: &wakeWait,
-		Trigger: "service_access", Revision: v.Revision, ServiceID: v.ID, Reauthorize: reauthorize,
+		Trigger: "service_access", Revision: v.Revision, ServiceID: v.ID, Reauthorize: reauthorize, PublicIngress: v.publicHTTPS,
 	})
 	if err != nil {
 		obs := servicehealth.Diagnose(stage, err)
@@ -617,9 +618,6 @@ func (s *Server) awaitNativeSSHKey(ctx context.Context, p auth.Principal, b regi
 }
 
 func (s *Server) serviceHTTP(w http.ResponseWriter, r *http.Request, host string) {
-	if _, err := r.Cookie(previewCookie); err == http.ErrNoCookie && s.machineWebNavigation(w, r, host) {
-		return
-	}
 	mid := s.webMachine(host)
 	defaultEntrance := mid != ""
 	domain, custom := s.activeDomain(r.Context(), host)
@@ -634,8 +632,12 @@ func (s *Server) serviceHTTP(w http.ResponseWriter, r *http.Request, host string
 	} else {
 		v, settings, err = s.defaultHTTPSTarget(r.Context(), mid)
 	}
+	v.publicHTTPS = defaultEntrance && settings.HTTPSPublic && r.URL.Path != "/.sandbox/session"
 	if err != nil {
 		w.Header().Set(gateway.ForwardingHeader, "not_started")
+		if !v.publicHTTPS && s.machineWebNavigation(w, r, host) {
+			return
+		}
 		// Resolve ambiguity for an authorized caller without disclosing inventory
 		// or starting a Guest for anonymous visitors.
 		if mid != "" {
@@ -647,19 +649,23 @@ func (s *Server) serviceHTTP(w http.ResponseWriter, r *http.Request, host string
 		fail(w, r, auth.ErrUnauthenticated)
 		return
 	}
-	p, handled, err := s.previewAuth(w, r, v)
-	if errors.Is(err, auth.ErrUnauthenticated) && s.machineWebNavigation(w, r, host) {
-		return
-	}
-	if handled {
-		return
-	}
-	if err == nil {
-		err = p.Authorize("tunnel", v.MachineID)
-	}
-	if err != nil {
-		fail(w, r, err)
-		return
+	var p auth.Principal
+	if !v.publicHTTPS {
+		var handled bool
+		p, handled, err = s.previewAuth(w, r, v)
+		if errors.Is(err, auth.ErrUnauthenticated) && s.machineWebNavigation(w, r, host) {
+			return
+		}
+		if handled {
+			return
+		}
+		if err == nil {
+			err = p.Authorize(auth.ActionTunnel, v.MachineID)
+		}
+		if err != nil {
+			fail(w, r, err)
+			return
+		}
 	}
 	if defaultEntrance && s.botChallenge(w, r, mid, settings) {
 		return
@@ -679,6 +685,9 @@ func (s *Server) serviceHTTP(w http.ResponseWriter, r *http.Request, host string
 			}
 			if fresh.ID != v.ID || fresh.Revision != v.Revision || policy.Revision != settings.Revision {
 				return registry.ErrRevision
+			}
+			if v.publicHTTPS && !policy.HTTPSPublic {
+				return auth.ErrForbidden
 			}
 			if defaultEntrance {
 				return s.checkBotAdmission(r, ctx, mid, settings)

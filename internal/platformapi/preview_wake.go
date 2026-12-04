@@ -69,10 +69,11 @@ func (s *Server) serveBrowserPreviewWake(
 			wakeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			_, end, err := s.AccessAt(wakeCtx, p, v.MachineID, lifecycle.AccessEndpoint{
-				Trigger:     "service_access",
-				Revision:    rev,
-				ServiceID:   serviceID,
-				Reauthorize: guard,
+				Trigger:       "service_access",
+				Revision:      rev,
+				ServiceID:     serviceID,
+				Reauthorize:   guard,
+				PublicIngress: v.publicHTTPS,
 			})
 			if err == nil && end != nil {
 				end()

@@ -36,6 +36,14 @@ func (e *Engine) accessGuest(ctx context.Context, principal auth.Principal, id, 
 
 func (e *Engine) AccessAt(ctx context.Context, p auth.Principal, id string, entry AccessEndpoint) (registry.Binding, func(), error) {
 	var zero registry.Binding
+	if entry.PublicIngress {
+		if entry.Reauthorize == nil || p.ID != "" || p.CredentialID != "" || entry.Trigger != "service_access" {
+			return zero, nil, auth.ErrForbidden
+		}
+		if err := entry.Reauthorize(ctx); err != nil {
+			return zero, nil, err
+		}
+	}
 	ctl, err := e.DB.Control(ctx)
 	if err != nil {
 		return zero, nil, err
@@ -87,7 +95,7 @@ func (e *Engine) AccessAt(ctx context.Context, p auth.Principal, id string, entr
 		} else if entry.guest {
 			err = rt.ErrUnsupported
 		} else {
-			b, err = e.waitForRunning(ctx, p, ctl, id)
+			b, err = e.waitForRunning(ctx, p, ctl, id, entry)
 		}
 	} else if err == nil {
 		err = registry.ErrNotFound
@@ -110,7 +118,7 @@ func (e *Engine) AccessAt(ctx context.Context, p auth.Principal, id string, entr
 	}
 	return b, release, nil
 }
-func (e *Engine) waitForRunning(parent context.Context, p auth.Principal, ctl registry.Control, id string) (registry.Binding, error) {
+func (e *Engine) waitForRunning(parent context.Context, p auth.Principal, ctl registry.Control, id string, entry AccessEndpoint) (registry.Binding, error) {
 	var zero registry.Binding
 	ctx, cancel := context.WithTimeout(parent, time.Duration(e.Config.Gateway.WaitSeconds)*time.Second)
 	defer cancel()
@@ -119,6 +127,11 @@ func (e *Engine) waitForRunning(parent context.Context, p auth.Principal, ctl re
 		return zero, err
 	}
 	err = e.DB.Until(ctx, id, func() (bool, error) {
+		if entry.PublicIngress {
+			if err := entry.Reauthorize(ctx); err != nil {
+				return false, err
+			}
+		}
 		m, err := e.DB.GetMachine(ctx, id)
 		if err != nil {
 			return false, err
@@ -182,10 +195,21 @@ func (e *Engine) waitForRunning(parent context.Context, p auth.Principal, ctl re
 				if state != rt.StatePaused && !e.Config.Lifecycle.WakeStopped {
 					return false, &Failure{"SERVICE_NOT_READY", "cold wake is disabled"}
 				}
+				actor, reason := p.ID, "user_access"
+				if entry.PublicIngress {
+					if err := entry.Reauthorize(ctx); err != nil {
+						return false, err
+					}
+					reason = "public_ingress"
+					actor, err = e.DB.OwnerID(ctx)
+					if err != nil {
+						return false, err
+					}
+				}
 				op, _, err := e.DB.Accept(ctx, registry.AcceptRequest{
-					PrincipalID: p.ID, CredentialID: p.CredentialID, Epoch: ctl.ControlEpoch, Kind: rt.Wake,
+					PrincipalID: actor, CredentialID: p.CredentialID, Epoch: ctl.ControlEpoch, Kind: rt.Wake,
 					Scope: "POST /internal/access/" + id, Key: key, MachineID: id, ExpectedGeneration: b.Generation, Heavy: true,
-					Request: JSON(map[string]string{"reason": "user_access"}), AdmitRuntime: e.AdmitRuntime, AdmitNative: e.AdmitNativePower,
+					Request: JSON(map[string]string{"reason": reason}), AdmitRuntime: e.AdmitRuntime, AdmitNative: e.AdmitNativePower,
 				})
 				if err != nil && !errors.Is(err, registry.ErrOperationActive) {
 					return false, err

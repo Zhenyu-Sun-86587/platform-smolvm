@@ -26,6 +26,7 @@ type ingressSettings struct {
 	Mode          string `json:"https_mode"`
 	Port          uint16 `json:"https_port"`
 	Protocol      string `json:"https_protocol"`
+	HTTPSPublic   bool   `json:"https_public"`
 	SSHEnabled    bool   `json:"ssh_enabled"`
 	SSHRevision   int64  `json:"-"`
 	BotProtection string `json:"bot_protection"`
@@ -42,8 +43,8 @@ type ingressQuerier interface {
 func readIngress(ctx context.Context, db ingressQuerier, mid string) (ingressSettings, error) {
 	v := defaultIngressSettings()
 	err := db.QueryRowContext(ctx, `SELECT revision, https_mode, https_port, https_protocol,
-		ssh_enabled, ssh_revision, bot_protection FROM machine_ingress WHERE machine_id=?`, mid).
-		Scan(&v.Revision, &v.Mode, &v.Port, &v.Protocol, &v.SSHEnabled, &v.SSHRevision, &v.BotProtection)
+		ssh_enabled, ssh_revision, bot_protection, https_public FROM machine_ingress WHERE machine_id=?`, mid).
+		Scan(&v.Revision, &v.Mode, &v.Port, &v.Protocol, &v.SSHEnabled, &v.SSHRevision, &v.BotProtection, &v.HTTPSPublic)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, nil
 	}
@@ -138,6 +139,7 @@ func (s *Server) machineIngressRoutes() {
 			Mode          string `json:"https_mode"`
 			Port          uint16 `json:"https_port"`
 			Protocol      string `json:"https_protocol"`
+			HTTPSPublic   *bool  `json:"https_public"`
 			SSHEnabled    *bool  `json:"ssh_enabled"`
 			BotProtection string `json:"bot_protection"`
 		}
@@ -181,13 +183,16 @@ func (s *Server) machineIngressRoutes() {
 			if v.BotProtection != "" {
 				updated.BotProtection = v.BotProtection
 			}
+			if v.HTTPSPublic != nil {
+				updated.HTTPSPublic = *v.HTTPSPublic
+			}
 			if updated != current {
 				updated.Revision++
-				_, err = tx.ExecContext(ctx, `INSERT INTO machine_ingress VALUES(?,?,?,?,?,?,?,?)
+				_, err = tx.ExecContext(ctx, `INSERT INTO machine_ingress VALUES(?,?,?,?,?,?,?,?,?)
 					ON CONFLICT(machine_id) DO UPDATE SET revision=excluded.revision, https_mode=excluded.https_mode,
 					https_port=excluded.https_port, https_protocol=excluded.https_protocol, ssh_enabled=excluded.ssh_enabled,
-					ssh_revision=excluded.ssh_revision, bot_protection=excluded.bot_protection`, mid, updated.Revision,
-					updated.Mode, updated.Port, updated.Protocol, updated.SSHEnabled, updated.SSHRevision, updated.BotProtection)
+					ssh_revision=excluded.ssh_revision, bot_protection=excluded.bot_protection, https_public=excluded.https_public`, mid, updated.Revision,
+					updated.Mode, updated.Port, updated.Protocol, updated.SSHEnabled, updated.SSHRevision, updated.BotProtection, updated.HTTPSPublic)
 				if err != nil {
 					return registry.MutationResult{}, err
 				}

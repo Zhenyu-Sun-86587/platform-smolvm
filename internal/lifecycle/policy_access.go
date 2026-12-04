@@ -20,6 +20,8 @@ type AccessEndpoint struct {
 	Revision    int64
 	ServiceID   string
 	Reauthorize func(context.Context) error
+	// PublicIngress uses the gateway's revision-checked admission instead of a user credential.
+	PublicIngress bool
 	// WakeWait records access wait time when the binding was asleep on entry.
 	WakeWait    *time.Duration
 	operationID string
@@ -118,12 +120,17 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 	ctx, cancel := context.WithTimeout(parent, time.Duration(e.Config.Gateway.WaitSeconds)*time.Second)
 	defer cancel()
 	control := accessPolicyWorker{client}
+	// The protection label is used only by the Worker's wake and hold protocol.
+	protectionPrincipal := p.ID
+	if entry.PublicIngress {
+		protectionPrincipal = "public-ingress"
+	}
 	id, err := registry.NewID("access-")
 	if err != nil {
 		return none, nil, err
 	}
 	reauthorize := func() error {
-		if !entry.guest {
+		if !entry.guest && !entry.PublicIngress {
 			if err := e.checkAccessPrincipal(ctx, p, b.MachineID, entry.ServiceID); err != nil {
 				return err
 			}
@@ -155,7 +162,7 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 		}
 	}()
 	call := func(method, key string, scope workerclient.Execution, args map[string]any, out *protectionReceipt) error {
-		args["principal"], args["protection_id"] = p.ID, id
+		args["principal"], args["protection_id"] = protectionPrincipal, id
 		err := control.Lifecycle(ctx, method, key, scope, args, out)
 		if err == nil && (out.ID != id || out.Instance != scope.InstanceID || out.Revision < 1) {
 			return registry.ErrConflict
@@ -235,7 +242,7 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 				args["first_launch"] = plan
 			}
 		}
-		a, err := e.registerConnection(ctx, b, id, p.ID, scope, wakeKind)
+		a, err := e.registerConnection(ctx, b, id, protectionPrincipal, scope, wakeKind)
 		if errors.Is(err, registry.ErrGeneration) {
 			// The other access may have projected the same restore first.
 			// Recheck the original binding and admit against its latest epoch.
@@ -321,7 +328,7 @@ func (e *Engine) workerAccess(parent context.Context, p auth.Principal, b regist
 		if waiter == nil {
 			return none, nil, rt.ErrUnsupported
 		}
-		_, err := waiter.WaitOperationChange(ctx, rt.OperationChange{OperationID: id, InstanceID: scope.InstanceID, Revision: ack.Revision, Access: &rt.AccessChange{Principal: p.ID, WakeStage: ack.WakeStage}})
+		_, err := waiter.WaitOperationChange(ctx, rt.OperationChange{OperationID: id, InstanceID: scope.InstanceID, Revision: ack.Revision, Access: &rt.AccessChange{Principal: protectionPrincipal, WakeStage: ack.WakeStage}})
 		if err != nil {
 			return none, nil, err
 		}
