@@ -90,15 +90,59 @@ def protection_cut(platform, path, original, apply, protection, side):
                               owner_renewed=lease is not None, automatic_candidates=len(all_sleeps))), flush=True)
 
 
+def lease_idle(platform, path, ref, apply, during, status):
+    defaults = platform.app(path + "/lifecycle")["applied"]
+    assert defaults["auto_standby"] and defaults["standby_after_seconds"] == 300, defaults
+    assert defaults["auto_hibernate"] and defaults["hibernate_after_seconds"] == 1800, defaults
+    protection = defaults["activity"]
+    assert all(protection[key] for key in ("protect_running_tasks", "protect_exec_sessions",
+               "protect_inbound_connections", "protect_outbound_connections", "protect_running_leases")), defaults
+    during("RUNNING", ready=lambda state: not state["blockers"])
+
+    reason = "Owner idle fixture"
+    lease = platform.app(path + "/leases", "POST", {"reason": reason, "semantics_version": 2, "ttl_seconds": 60}, {
+        "If-Control-Epoch": platform.epoch,
+        "If-Match": f'"{platform.app(path)["revision"]}"',
+        "Idempotency-Key": "idle-lease-acquire",
+    })
+    assert lease["state"] == "active", lease
+    apply("idle-lease-short-policy", {"auto_standby": True, "auto_hibernate": True, "standby_after_seconds": 2,
+          "hibernate_after_seconds": 6, "min_running_after_wake_seconds": 0, "pressure_reclaim": "disabled"})
+    applied = platform.app(path + "/lifecycle")["applied"]
+    assert (applied["standby_after_seconds"], applied["hibernate_after_seconds"]) == (2, 6), applied
+    blocker = "lease:" + reason
+    deadline = time.monotonic() + 7
+    while time.monotonic() < deadline:
+        current = status()
+        assert current["power"] == "RUNNING" and blocker in current["blockers"], current
+        assert current["incarnation_id"] == ref["incarnation_id"]
+        time.sleep(0.25)
+
+    release = platform.app("leases/" + lease["lease_id"], "DELETE", {"lease_token": lease["lease_token"]}, {
+        "If-Control-Epoch": platform.epoch, "If-Match": f'"{lease["revision"]}"',
+        "Idempotency-Key": "idle-lease-release",
+    })
+    assert release["state"] == "released", release
+    standby = during("STANDBY", ready=lambda state: state["controlled_suspended"])
+    assert standby["incarnation_id"] == ref["incarnation_id"] and blocker not in standby["blockers"], standby
+    asleep = during("HIBERNATED", timeout=60, ready=lambda state: bool(state["statepoint"]))
+    assert asleep["incarnation_id"] is None and blocker not in asleep["blockers"], asleep
+    assert platform.app(path + "/wait?until=hibernated", timeout=45)["power_state"] == "hibernated"
+    print(json.dumps({"default_standby_seconds": 300, "default_hibernate_seconds": 1800,
+                      "lease_prevented_idle": True, "standby_after_release": True,
+                      "hibernate_after_release": True}), flush=True)
+
+
 def test(args, root, stack):
     network = dict(network_id="idle-net", route_domain_id="idle-route", cidr="10.64.39.0/24")
-    platform = Platform(args, root, stack, (network,), state_tmpfs=True, use_installation=True)
+    platform = Platform(args, root, stack, (network,), state_tmpfs=args.state_tmpfs, use_installation=True)
     platform.start()
     initial = dict(auto_standby=False, auto_hibernate=False, min_running_after_wake_seconds=0,
                    standby_after_seconds=2, hibernate_after_seconds=6, pressure_reclaim="disabled")
     created = platform.change("machines", "a28-create", dict(name="Idle policy fixture", template_id="t_system",
         boot_mode="system", runtime_instance_id=platform.serve_id, start=True, resources=dict(cpu_count=1, memory_mib=512),
-        network=dict(network_id="idle-net", mode="native"), lifecycle_policy=initial))
+        network=dict(network_id="idle-net", mode="native"),
+        **({} if args.lease_idle else {"lifecycle_policy": initial})))
     platform.complete(created)
     machine = created["machine_id"]
     path = "machines/" + machine
@@ -136,6 +180,8 @@ def test(args, root, stack):
             platform.complete(op)
         return op
 
+    if args.lease_idle:
+        return lease_idle(platform, path, ref, apply, during, status)
     if args.protection:
         return protection_cut(platform, path, ref, apply, args.protection, args.side)
 
@@ -283,7 +329,11 @@ def main():
     parser.add_argument("--work-dir", type=Path, default=Path("/var/tmp"))
     parser.add_argument("--protection", choices=("keep-running", "lease"))
     parser.add_argument("--side", choices=("before", "after"))
+    parser.add_argument("--lease-idle", action="store_true", help="verify default policy and protection by a running lease")
+    parser.add_argument("--state-tmpfs", action="store_true", help="use private tmpfs state for other scenarios")
     args = parser.parse_args()
+    if args.lease_idle and (args.protection or args.state_tmpfs):
+        parser.error("--lease-idle uses the ext4 fixture independently of the protection race")
     if bool(args.protection) != bool(args.side):
         parser.error("--protection and --side select a protection race together")
     if os.geteuid() != 0:
@@ -294,17 +344,20 @@ def main():
     with tempfile.TemporaryDirectory(dir=args.work_dir, prefix="iid-") as directory, ExitStack() as stack:
         root = Path(directory)
         root.chmod(0o755)
-        catalog = root / "catalog"
-        catalog.mkdir()
-        subprocess.run(["mount", "-t", "tmpfs", "-o", "size=4G,mode=0700,nosuid,nodev", "tmpfs", catalog], check=True)
-        stack.callback(subprocess.run, ["umount", "--lazy", catalog], check=True)
-        if args.protection:
-            unit = f"smolvmcutpolicy{os.getpid()}.slice"
-            subprocess.run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
-                            "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
-                            unit, "fail", "1", "MemoryAccounting", "b", "true", "0"], stdout=subprocess.DEVNULL, check=True)
-            stack.callback(subprocess.run, ["systemctl", "stop", unit], check=False)
-            os.environ["SMOLVM_WORKER_SLICE_NAME"] = unit
+        if args.lease_idle:
+            filesystem = subprocess.check_output(["findmnt", "-n", "-o", "FSTYPE", "--target", root], text=True).strip()
+            assert filesystem == "ext4", (root, filesystem)
+        if args.state_tmpfs:
+            catalog = root / "catalog"
+            catalog.mkdir()
+            subprocess.run(["mount", "-t", "tmpfs", "-o", "size=4G,mode=0700,nosuid,nodev", "tmpfs", catalog], check=True)
+            stack.callback(subprocess.run, ["umount", "--lazy", catalog], check=True)
+        unit = f"smolvmidle{os.getpid()}_{os.urandom(4).hex()}.slice"
+        subprocess.run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                        "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
+                        unit, "fail", "1", "MemoryAccounting", "b", "true", "0"], stdout=subprocess.DEVNULL, check=True)
+        stack.callback(subprocess.run, ["systemctl", "stop", unit], check=False)
+        os.environ["SMOLVM_WORKER_SLICE_NAME"] = unit
         try:
             test(args, root, stack)
         except BaseException:
