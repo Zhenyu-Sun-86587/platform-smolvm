@@ -86,9 +86,7 @@ func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v 
 			return resolved, err
 		}
 		resolved.TemplateID = manifest.TemplateID
-		if err := s.validateCapturedSpecEnvironment(ctx, manifest.Environment); err != nil {
-			return resolved, err
-		}
+		targetEnvironment := manifest.Environment
 		if manifest.Product != nil {
 			if err := manifest.Product.Validate(); err != nil {
 				return resolved, machineSpecError(err)
@@ -96,6 +94,24 @@ func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v 
 			resolved.MachineSpec = lifecycle.JSON(struct {
 				Product *registry.MachineSpecCapture `json:"product_spec_capture"`
 			}{manifest.Product})
+		}
+		if len(v.Spec) != 0 {
+			base := lifecycle.JSON(struct {
+				Product     *registry.MachineSpecCapture `json:"product_spec_capture,omitempty"`
+				Environment *environment.Configuration   `json:"environment,omitempty"`
+			}{manifest.Product, manifest.Environment})
+			merged, err := s.mergeRestoreMachineSpec(ctx, p, v, manifest.TemplateID, base, false)
+			if err != nil {
+				return resolved, err
+			}
+			resolved.MachineSpec = merged
+			targetEnvironment, err = environment.FromSpec(merged)
+			if err != nil {
+				return resolved, err
+			}
+		}
+		if err := s.validateCapturedSpecEnvironment(ctx, targetEnvironment); err != nil {
+			return resolved, err
 		}
 	} else {
 		if !validChildName(v.Name) || v.Disposition != "" || v.OldStatePolicy != "" ||
@@ -112,6 +128,10 @@ func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v 
 			return resolved, err
 		}
 		template, spec, err := s.vmRestoreConfiguration(ctx, item)
+		if err != nil {
+			return resolved, err
+		}
+		spec, err = s.mergeRestoreMachineSpec(ctx, p, v, template, spec, true)
 		if err != nil {
 			return resolved, err
 		}

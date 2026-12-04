@@ -14,6 +14,7 @@ import (
 
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/config"
+	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -131,7 +132,9 @@ func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 			Apply: func(ctx context.Context, tx *sql.Tx) error {
 				if _, err := tx.ExecContext(ctx, `INSERT INTO snapshots
 					(id,source_machine_id,purpose,task_content,state,relative_path,provenance,manifest_json,created_at)
-					VALUES(?,?,'clone','clean','ready',?,'local_record','{"template_id":"fixture"}',1)`, id, op.MachineID, id); err != nil {
+					VALUES(?,?,'clone','clean','ready',?,'local_record',?,1)`, id, op.MachineID, id,
+					`{"template_id":"fixture","environment":{"revision":8,"env":{"SAVED":"base","INHERITED":"setting"}},
+					  "product_spec_capture":{"spec":{"version":1,"labels":{"team":"original","keep":"value"},"env":{"SAVED":"base"}}}}`); err != nil {
 					return err
 				}
 				return snapshots.CompleteVersion(ctx, tx, op.ID, id, op.MachineID)
@@ -203,4 +206,31 @@ func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 	var historical registry.Operation
 	request("POST", "/v1/restores", `{"snapshot_name":"base","snapshot_version":"snap_v1","name":"from-history"}`, "fixed", 0, http.StatusAccepted, &historical)
 	assertFixed(historical, "snap_v1")
+	baseline, err := catalog.Get(ctx, "snap_v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, selector := range []string{`"snapshot_id":"snap_v1"`, `"from_snapshot":"base@snap_v1"`} {
+		name := fmt.Sprintf("with-spec-%d", i)
+		body := fmt.Sprintf(`{%s,"name":%q,"spec":{"version":1,"env":{"SAVED":%q},"labels":{"team":%q}}}`, selector, name, name, name)
+		var op registry.Operation
+		request("POST", "/v1/restores", body, name, 0, http.StatusAccepted, &op)
+		assertFixed(op, "snap_v1")
+		product, err := db.GetMachineSpec(ctx, op.MachineID)
+		if err != nil || product.Current.Env["SAVED"] != name || product.Current.Labels["team"] != name || product.Current.Labels["keep"] != "value" {
+			t.Fatal(product, err)
+		}
+		machine, err := db.GetMachine(ctx, op.MachineID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config, err := environment.FromSpec(machine.Spec)
+		if err != nil || config == nil || config.Env["SAVED"] != name || config.Env["INHERITED"] != "setting" {
+			t.Fatal(config, err)
+		}
+	}
+	unchanged, err := catalog.Get(ctx, baseline.ID)
+	if err != nil || string(unchanged.Manifest) != string(baseline.Manifest) {
+		t.Fatalf("original capture changed: %s, %v", unchanged.Manifest, err)
+	}
 }
