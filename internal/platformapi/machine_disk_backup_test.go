@@ -12,6 +12,7 @@ import (
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/storage"
 )
 
 type diskBackupTestWorker struct {
@@ -178,5 +179,84 @@ func TestRunningDiskBackupRequiresOffsiteStorage(t *testing.T) {
 		f.storageMachine().Revision, http.StatusConflict, nil)
 	if !strings.Contains(refused.Body.String(), "DISK_BACKUP_STORAGE_UNAVAILABLE") || len(worker.calls) != 0 {
 		t.Fatalf("running disk capture without independent storage: %s, worker calls: %d", refused.Body.String(), len(worker.calls))
+	}
+}
+
+type refusedLiveDiskBackupWorker struct {
+	m12TestAdapter
+	calls []rt.DiskBackupRequest
+}
+
+func (worker *refusedLiveDiskBackupWorker) WorkerSocket() string {
+	return "/unused-live-disk-backup.sock"
+}
+
+func (worker *refusedLiveDiskBackupWorker) DiskBackup(_ context.Context, req rt.DiskBackupRequest) (rt.DiskBackupReceipt, error) {
+	worker.calls = append(worker.calls, req)
+	receipt := rt.DiskBackupReceipt{AttemptID: req.AttemptID, BackupID: req.BackupID, Phase: "pending"}
+	if len(worker.calls) > 1 {
+		receipt.Phase = "failed"
+		receipt.ErrorCode = "DISK_BACKUP_CAPTURE_FAILED"
+		receipt.Error = "held pivot was rejected"
+	}
+	return receipt, nil
+}
+
+func TestRunningDiskBackupPublishesConfirmedCaptureFailure(t *testing.T) {
+	worker := &refusedLiveDiskBackupWorker{}
+	f := newM12StorageFixture(t, worker)
+	f.Snapshots.ArchiveProvider = storage.NewProvider(nil)
+	ctx := t.Context()
+	if _, err := f.DB.DB().ExecContext(ctx, `
+		UPDATE machines SET spec_json='{"boot_mode":"system"}' WHERE id='m_storage';
+		UPDATE runtime_bindings SET power_state='running' WHERE id='m12-binding'`); err != nil {
+		t.Fatal(err)
+	}
+	backups := "/v1/machines/" + m12TestMachine + "/backups"
+	var capture registry.Operation
+	f.request(http.MethodPost, backups, `{"kind":"disk","expected_generation":1}`, "live-capture-refused", f.manageToken,
+		f.storageMachine().Revision, http.StatusAccepted, &capture)
+	if err := f.driveMachineDiskBackup(ctx, f.storageJob(capture.ID)); !errors.Is(err, rt.ErrUnavailable) {
+		t.Fatalf("unconfirmed capture: %v", err)
+	}
+	operation := "/v1/operations/" + capture.ID
+	var pending registry.Operation
+	f.request(http.MethodGet, operation, "", "", f.manageToken, 0, http.StatusOK, &pending)
+	if pending.State != registry.Dispatching || pending.Effect != registry.EffectUnknown {
+		t.Fatalf("capture was settled before the Worker confirmed it: %+v", pending)
+	}
+
+	if err := f.driveMachineDiskBackup(ctx, f.storageJob(capture.ID)); err != nil {
+		t.Fatal(err)
+	}
+	var failed registry.Operation
+	f.request(http.MethodGet, operation+"/wait?until=terminal", "", "", f.manageToken, 0, http.StatusOK, &failed)
+	var problem struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	var receipt rt.DiskBackupReceipt
+	if err := json.Unmarshal(failed.Error, &problem); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(failed.Result, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	if failed.State != registry.Failed || failed.Effect != registry.EffectNone ||
+		problem.Code != "DISK_BACKUP_CAPTURE_FAILED" || problem.Message != "held pivot was rejected" ||
+		receipt.Phase != "failed" || receipt.AttemptID != capture.ID || receipt.BackupID != machineBackupID(capture.ID) ||
+		receipt.ErrorCode != problem.Code || receipt.Error != problem.Message || len(receipt.Disks) != 0 {
+		t.Fatalf("unexpected terminal capture: %+v %+v %+v", failed, problem, receipt)
+	}
+	var backup machineBackup
+	f.request(http.MethodGet, backups+"/"+receipt.BackupID, "", "", f.manageToken, 0, http.StatusOK, &backup)
+	if backup.State != "failed" || string(backup.Failure) != string(failed.Error) ||
+		backup.IncludesRAM || len(backup.Disks) != 0 || backup.Remote != nil {
+		t.Fatalf("unexpected public backup: %+v failure=%s", backup, backup.Failure)
+	}
+	source := f.storageJob(capture.ID).Binding
+	if source.PowerState != registry.PowerRunning || source.ExecutionEpoch != 1 || source.IncarnationID != "prior-inc" ||
+		len(worker.calls) != 2 || worker.calls[0] != worker.calls[1] || worker.calls[0].Expected != source.ExecutionRef() {
+		t.Fatalf("source execution or capture scope changed: %+v calls=%+v", source, worker.calls)
 	}
 }
