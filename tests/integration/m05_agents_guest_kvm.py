@@ -12,6 +12,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 
@@ -39,7 +40,7 @@ enabled = false
 
 
 def create_machine(platform):
-    candidate = platform.args.scenario in ("candidate", "candidate-relay")
+    candidate = platform.args.scenario in ("candidate", "candidate-relay", "candidate-parallel")
     accepted = platform.change("machines", "m05-agents-create", {
         "template_id": "t_system", "name": "M05 Agent root fixture", "boot_mode": "system",
         "runtime_instance_id": platform.serve_id, "start": True,
@@ -396,17 +397,60 @@ def exercise_delegation(platform, source):
         remove_machine(platform, child)
 
 
+def parallel_sdk_archive(path, python_dependencies):
+    tests = Path(__file__).resolve().parent
+    repo = tests.parent.parent
+
+    def filter_cache(member):
+        return None if "__pycache__" in member.name.split("/") else member
+
+    with tarfile.open(path, "w:gz") as archive:
+        archive.add(tests / "m05_agent_parallel.py", arcname="fixture.py")
+        archive.add(tests / "m05_agent_parallel.mjs", arcname="fixture.mjs")
+        archive.add(repo / "sdk/typescript/dist", arcname="ts/dist")
+        archive.add(repo / "sdk/typescript/package.json", arcname="ts/package.json")
+        archive.add(repo / "sdk/python/sandbox_platform", arcname="py/sandbox_platform", filter=filter_cache)
+        for name in ("anyio", "certifi", "h11", "httpcore", "httpx", "idna", "typing_extensions.py"):
+            archive.add(python_dependencies / name, arcname=f"py/{name}", filter=filter_cache)
+
+
+def exercise_parallel_sdk(platform, source):
+    root = "/tmp/m05-parallel-sdk"
+    node = "/opt/sandbox-automation/bin/node"
+    python = "/opt/sandbox-automation/python/bin/python3"
+    platform.guest(source, ["/bin/sh", "-ec", """
+        umask 077
+        mkdir -p "$1/node_modules"
+        tar -xzf /usr/local/share/m05-sdk-fixture.tar.gz -C "$1"
+        ln -s /opt/sandbox-automation/node_modules/undici "$1/node_modules/undici"
+    """, "m05", root])
+    results = {}
+    for language, command in (
+        ("python", ["/usr/bin/env", f"PYTHONPATH={root}/py", python, "-B", f"{root}/fixture.py"]),
+        ("typescript", [node, f"{root}/fixture.mjs"]),
+    ):
+        report = json.loads(platform.guest(source, command))
+        turns = report["turns"]
+        assert len(turns) == 2 and len({row["session"] for row in turns}) == 2, report
+        assert len({row["operation"] for row in turns}) == 2 and report["denied"] == 403, report
+        assert platform.app("operations/" + report["deleted"])["state"] == "succeeded", report
+        results[language] = report
+    return results
+
+
 def exercise(platform):
     machine, ref, operation = create_machine(platform)
     scenario = platform.args.scenario
     report = {"bundle": platform.bundle_id, "fixture_image": digest(platform.args.system_image),
               "machine": machine, "create_operation": operation}
-    if scenario in ("candidate", "candidate-relay"):
+    if scenario in ("candidate", "candidate-relay", "candidate-parallel"):
         report["fixture_acp"] = platform.guest(ref, ["/usr/local/bin/agy", "--version"]).decode().strip()
         if scenario == "candidate":
             report["candidate"] = exercise_candidate(platform, machine, ref)
-        else:
+        elif scenario == "candidate-relay":
             report["candidate_relay"] = exercise_candidate_relay(platform, ref, remove_machine)
+        else:
+            report["candidate_parallel"] = exercise_parallel_sdk(platform, ref)
     else:
         report["codex"] = setup_guest(platform, ref)
     if platform.args.scenario == "delegation":
@@ -445,15 +489,18 @@ def main():
         parser.add_argument("--" + name, required=True, type=existing_path)
     for name in ("sandboxctl", "node", "codex", "rex", "provider"):
         parser.add_argument("--" + name, type=existing_path)
-    parser.add_argument("--scenario", choices=("all", "sessions", "forks", "delegation", "candidate", "candidate-relay"), default="all")
+    parser.add_argument("--scenario", choices=("all", "sessions", "forks", "delegation", "candidate", "candidate-relay", "candidate-parallel"), default="all")
+    parser.add_argument("--guest-python-deps", type=existing_path)
     parser.add_argument("--work-dir", default="/var/tmp", type=Path)
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    candidate = args.scenario in ("candidate", "candidate-relay")
+    candidate = args.scenario in ("candidate", "candidate-relay", "candidate-parallel")
     if args.scenario in ("delegation", "candidate", "candidate-relay") and not args.sandboxctl:
         parser.error(f"{args.scenario} requires --sandboxctl")
     if args.scenario == "candidate" and not args.node:
         parser.error("candidate requires --node and offline Python SDK dependencies on PYTHONPATH")
+    if args.scenario == "candidate-parallel" and not args.guest_python_deps:
+        parser.error("candidate-parallel requires --guest-python-deps with offline httpx dependencies")
     if not candidate and not all((args.codex, args.rex, args.provider)):
         parser.error(f"{args.scenario} requires --codex, --rex and --provider")
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():
@@ -484,6 +531,10 @@ def main():
             inject_binary(image, args.codex, "/usr/local/bin/codex")
             inject_binary(image, args.rex, "/usr/local/bin/rex")
             inject_binary(image, args.provider, "/usr/local/bin/m05provider")
+        if args.scenario == "candidate-parallel":
+            fixture = root / "guest-sdk.tar.gz"
+            parallel_sdk_archive(fixture, args.guest_python_deps)
+            inject_binary(image, fixture, "/usr/local/share/m05-sdk-fixture.tar.gz")
         for name, binary in (("taskd", args.taskd), ("taskctl", args.taskctl), ("task-runner", args.task_runner)):
             destination = "/usr/local/bin/" + name
             subprocess.run(["debugfs", "-w", "-R", f"rm {destination}", image], check=True)
