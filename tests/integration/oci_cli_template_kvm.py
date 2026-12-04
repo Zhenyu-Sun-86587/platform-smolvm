@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 
-from boxd_plan_cli_live import CommandFailure, Fixture
+from boxd_plan_cli_live import CommandFailure, Fixture, cli_error
 from managed_system_vsock import Platform, UnixHTTPConnection, digest, request, wait_for
 
 
@@ -59,6 +59,12 @@ def exercise(args, root, stack):
     secret.touch(mode=0o600)
     secret.write_text(password + "\n")
     platform = Platform(args, root, stack)
+    if args.egress_contract:
+        from public_egress_kvm import prepare_external_network
+
+        resolver = prepare_external_network(platform, stack)
+        subprocess.run(["mount", "--bind", resolver, "/etc/resolv.conf"], check=True)
+        stack.callback(subprocess.run, ["umount", "/etc/resolv.conf"], check=True)
     unit = f"smolvmoci{os.getpid()}_{secrets.token_hex(4)}.slice"
     subprocess.run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
                     "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
@@ -108,7 +114,39 @@ def exercise(args, root, stack):
     assert not view["binding"].get("runtime_bundle_id"), view["binding"]
     result = wait_for(lambda: fixture.exec(machine, "/probe", "observe").stdout, timeout=30, retry=(CommandFailure,))
     assert result.split()[0].decode() == marker, result
+    if args.egress_contract:
+        check_stock_egress(fixture, machine)
     return health["version"], image_digest
+
+
+def check_stock_egress(fixture, machine):
+    from public_egress_kvm import EXACT, OTHER, RECORDS, SERVICE_PORT
+
+    def connect(target, allowed=True):
+        output = fixture.exec(machine, "/probe", "connect", target, str(SERVICE_PORT)).stdout
+        assert output.strip() == (b"connected" if allowed else b"blocked"), (target, output)
+
+    def state():
+        return json.loads(fixture.cli("--json", "machine", "egress", "show", machine).stdout)
+
+    connect(RECORDS[OTHER])
+    connect(EXACT)
+    fixture.cli("--json", "machine", "egress", "set", machine, EXACT)
+    assert state()["entries"] == [EXACT]
+    connect(EXACT)
+    connect(RECORDS[OTHER], False)
+    for entries in (["none"], [RECORDS[OTHER]]):
+        result = fixture.cli("--json", "machine", "egress", "set", machine, *entries, expected=1)
+        detail = cli_error(result.stderr)
+        assert detail.get("error", {}).get("code") == "CAPABILITY_UNSUPPORTED", detail
+        assert state()["entries"] == [EXACT]
+        connect(EXACT)
+        connect(RECORDS[OTHER], False)
+    fixture.cli("--json", "machine", "egress", "set", machine)
+    assert state()["entries"] == []
+    connect(RECORDS[OTHER])
+    print("Stock Serve live hostname filtering passed. Address-only and deny-all requests left the original policy in force.",
+          flush=True)
 
 
 def main():
@@ -117,6 +155,7 @@ def main():
         parser.add_argument("--" + name, type=lambda p: Path(p).resolve(strict=True), required=True)
     parser.add_argument("--probe", type=lambda p: Path(p).resolve(strict=True), help="Prebuilt static oci-agent-workload probe")
     parser.add_argument("--cc", default="cc", help="Offline compiler for the static fixture workload")
+    parser.add_argument("--egress-contract", action="store_true")
     parser.add_argument("--work-dir", type=Path, default=Path("/var/tmp"))
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()

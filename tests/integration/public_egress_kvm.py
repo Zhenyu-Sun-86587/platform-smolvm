@@ -65,7 +65,7 @@ def origin(root):
         tcp.serve_forever()
 
 
-def prepare_uplink(platform, cleanup):
+def prepare_external_network(platform, cleanup):
     root = platform.root
     if Path("/proc/self/ns/net").stat().st_ino == Path("/proc/1/ns/net").stat().st_ino:
         raise RuntimeError("public egress fixture must run in an isolated network namespace")
@@ -93,13 +93,18 @@ def prepare_uplink(platform, cleanup):
         subprocess.run([*peer, "ip", *argv], check=True)
     (root / "external-network-configured").touch()
     wait_for((root / "external-services").exists)
+    resolver = root / "egress-resolv.conf"
+    resolver.write_text(f"nameserver {UPSTREAM}\n")
+    return resolver
 
+
+def prepare_uplink(platform, cleanup):
+    root = platform.root
+    resolver = prepare_external_network(platform, cleanup)
     # The installer normally targets PID 1 and writes /run state. Give it
     # a private PID view whose PID 1 shares exactly this isolated network.
     private_run = root / "installer-run"
     private_run.mkdir()
-    resolver = root / "egress-resolv.conf"
-    resolver.write_text(f"nameserver {UPSTREAM}\n")
     script = REPO / "packaging/install/selfhost/selfhost-egress.sh"
     subnet = ip_network(NETWORK["cidr"])
     subprocess.run([

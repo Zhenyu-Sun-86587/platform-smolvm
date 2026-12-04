@@ -80,6 +80,68 @@ func TestNativeIdentityNeverFilledFromPID(t *testing.T) {
 	}
 }
 
+func TestOfficialEgressAllowlistRequiresAndChecksStrictReceipt(t *testing.T) {
+	for _, capabilities := range []string{"stock", "confirmed", "ignored"} {
+		t.Run(capabilities, func(t *testing.T) {
+			socket := filepath.Join(t.TempDir(), "api.sock")
+			listener, err := net.Listen("unix", socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var writes atomic.Int32
+			server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api-docs/openapi.json":
+					fields := map[string]any{}
+					if capabilities != "stock" {
+						fields["denyAll"], fields["denyUnlistedDns"] = map[string]any{}, map[string]any{}
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"components": map[string]any{"schemas": map[string]any{
+						"UpdateEgressRequest": map[string]any{"properties": fields},
+					}}})
+				case machinesPath + "/fixture/egress":
+					writes.Add(1)
+					var body struct{ ResetAllowList, DenyAll, DenyUnlistedDNS bool }
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !body.ResetAllowList || !body.DenyAll || !body.DenyUnlistedDNS {
+						t.Errorf("unexpected egress request %+v, %v", body, err)
+					}
+					switch capabilities {
+					case "confirmed":
+						fmt.Fprint(w, `{"name":"fixture","state":"created","allowedHosts":[],"allowedCidrs":[]}`)
+					case "ignored":
+						fmt.Fprint(w, `{"name":"fixture","state":"created","allowedHosts":null,"allowedCidrs":["0.0.0.0/0","::/0"]}`)
+					}
+				default:
+					t.Errorf("unexpected endpoint %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			})}
+			go server.Serve(listener)
+			t.Cleanup(func() { _ = server.Close() })
+			client, err := New(socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.SetEgressAllowlist(t.Context(), "fixture", runtime.EgressAllowlist{DenyAll: true})
+			switch capabilities {
+			case "stock":
+				var unsupported *runtime.CapabilityError
+				if writes.Load() != 0 || !errors.As(err, &unsupported) {
+					t.Fatalf("stock writes=%d error=%v", writes.Load(), err)
+				}
+			case "confirmed":
+				if writes.Load() != 1 || err != nil {
+					t.Fatalf("confirmed writes=%d error=%v", writes.Load(), err)
+				}
+			case "ignored":
+				if writes.Load() != 1 || !errors.Is(err, runtime.ErrUncertain) {
+					t.Fatalf("ignored writes=%d error=%v", writes.Load(), err)
+				}
+			}
+		})
+	}
+}
+
 type fixtureTransport struct {
 	handler http.HandlerFunc
 }

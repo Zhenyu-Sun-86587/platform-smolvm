@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -220,18 +221,62 @@ func (client *Client) SetEgressAllowlist(ctx context.Context, name string, polic
 	if err != nil {
 		return runtime.Observation{}, err
 	}
+	requireDNSFilter := len(policy.Hosts) == 0 && (policy.DenyAll || len(policy.CIDRs) != 0)
+	if requireDNSFilter {
+		if err := client.requireStrictEgress(ctx, policy.DenyAll); err != nil {
+			return runtime.Observation{}, err
+		}
+	}
 	if !policy.DenyAll && len(policy.Hosts) == 0 && len(policy.CIDRs) == 0 {
 		// Platform-launched machines keep the Worker filter active even when all
 		// regular destinations are allowed, so a later update can remain live.
 		policy.CIDRs = publicCIDRs()
 	}
 	body := struct {
-		Reset bool     `json:"resetAllowList"`
-		Deny  bool     `json:"denyAll,omitempty"`
-		Hosts []string `json:"allowHostPatterns,omitempty"`
-		CIDRs []string `json:"allowCidrs,omitempty"`
-	}{true, policy.DenyAll, policy.Hosts, policy.CIDRs}
-	return client.machine(ctx, http.MethodPost, path, name, nil, body)
+		Reset           bool     `json:"resetAllowList"`
+		Deny            bool     `json:"denyAll,omitempty"`
+		DenyUnlistedDNS bool     `json:"denyUnlistedDns,omitempty"`
+		Hosts           []string `json:"allowHostPatterns,omitempty"`
+		CIDRs           []string `json:"allowCidrs,omitempty"`
+	}{true, policy.DenyAll, requireDNSFilter, policy.Hosts, policy.CIDRs}
+	observation, err := client.machine(ctx, http.MethodPost, path, name, nil, body)
+	if err != nil {
+		return runtime.Observation{}, err
+	}
+	hosts := make([]string, len(policy.Hosts))
+	for i, name := range policy.Hosts {
+		hosts[i] = name
+		if !strings.HasPrefix(name, "*.") {
+			hosts[i] = "=" + name
+		}
+	}
+	if !slices.Equal(observation.AllowedHosts, hosts) || !slices.Equal(observation.AllowedCIDRs, policy.CIDRs) ||
+		requireDNSFilter && observation.AllowedHosts == nil || policy.DenyAll && observation.AllowedCIDRs == nil {
+		return runtime.Observation{}, protocolError("runtime did not confirm the requested outbound allowlist", true, nil)
+	}
+	return observation, nil
+}
+
+func (client *Client) requireStrictEgress(ctx context.Context, denyAll bool) error {
+	var schema struct {
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	err := client.json(ctx, http.MethodGet, "/api-docs/openapi.json", nil, nil, &schema)
+	if err != nil && !errors.Is(err, runtime.ErrNotFound) {
+		return err
+	}
+	fields := schema.Components.Schemas["UpdateEgressRequest"].Properties
+	if fields["denyUnlistedDns"] != nil && (!denyAll || fields["denyAll"] != nil) {
+		return nil
+	}
+	return &runtime.CapabilityError{Capability: "network.egress_allowlist", Status: runtime.Capability{
+		Status: "unsupported", ReasonCode: "RUNTIME_STRICT_EGRESS_UNSUPPORTED",
+		Message: "This runtime supports live hostname allowlists. An address-only or deny-all policy requires DNS filtering support.",
+	}}
 }
 
 func checkedPorts(ports []runtime.Port) ([]runtime.Port, error) {
