@@ -59,6 +59,9 @@ func (s *publicGRPC) call(ctx context.Context, method, path string, input any, h
 		req.Header[key] = values
 	}
 	req.Header.Set("Authorization", bearer)
+	for _, organization := range metadata.ValueFromIncomingContext(ctx, strings.ToLower(OrganizationHeader)) {
+		req.Header.Add(OrganizationHeader, organization)
+	}
 	response := grpcRouteResponse{header: make(http.Header)}
 	s.api.mux.ServeHTTP(&response, req)
 	if ctx.Err() != nil {
