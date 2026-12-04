@@ -238,10 +238,15 @@ def test(args, root, stack):
     wait_for(lambda: platform.guest(ref, ["/bin/sh", "-ec",
         'for pid; do [ ! -e "/proc/$pid/stat" ] || grep -q ") Z " "/proc/$pid/stat" || exit 1; done',
         "check", *timed_pids]) == b"", retry=(OSError, RuntimeError))
-    assert platform.app("tasks/" + task)["state"] == "running"
-    platform.complete(platform.change("tasks/" + task + "/cancel", "cancel-exec-independent-task", {},
-                                      platform.app(source)))
-    print("Closing the foreground Exec reaped its process group and the independent Task kept running.", flush=True)
+    task_path = "tasks/" + task
+    assert platform.app(task_path)["state"] == "running"
+    print("Closing and timing out foreground Exec reaped their process groups. The independent Task kept running.",
+          flush=True)
+    cancelled = platform.complete(platform.app(task_path + "/cancel", "POST", {"grace_seconds": 1}, {
+        "If-Control-Epoch": platform.epoch, "Idempotency-Key": "cancel-exec-independent-task",
+        "If-Match": f'"{platform.app(source)["revision"]}"',
+    }, 202))
+    assert cancelled["result"]["state"] == platform.app(task_path)["state"] == "cancelled"
 
     interrupted = start("platform-process-death", dict(argv=["/bin/sh", "-ec", 'echo $$ > /run/exec-reconnect.pid; '
         'printf running; exec /bin/sleep 90'], wait_seconds=10))
