@@ -155,32 +155,42 @@ def exercise(control, source, target, *, require_fallback):
         "setup", GUEST_DIR, block, GUEST_LOG, nonce], WRITER)
 
     evidence = {}
+    operation_id = None
     try:
         before = request_receipt(source, source_ref, "before")
         evidence["source"] = inspect(source, source_ref, volume_id, before)
+        assert evidence["source"]["contains"] == [True], evidence["source"]
+        original = (before["pid"], before["fd"], before["start"])
+        current = control.app(path)
+        assert current["binding"]["binding_id"] == old_binding["binding_id"], current["binding"]
 
-        # Hold only the isolated destination Node's preflight RPC while the
-        # original Guest confirms a write after the public operation was accepted.
+        # Keep the isolated destination Node paused from the public submission
+        # until the exact source execution has confirmed the next durable write.
         target.node.send_signal(signal.SIGSTOP)
         try:
-            revision = control.app(path)["revision"]
             accepted = control.app(path + "/migrations", "POST", {"target_worker_id": target.worker_id, "mode": "live"}, {
-                "If-Control-Epoch": control.epoch, "Idempotency-Key": "writer-live-migration", "If-Match": f'"{revision}"',
+                "If-Control-Epoch": control.epoch, "Idempotency-Key": "writer-live-migration",
+                "If-Match": f'"{current["revision"]}"',
             }, status=202)
-            migration = path + "/migrations/" + accepted["operation_id"]
-            wait_for(lambda: control.app(migration)["phase"] == "preflight_target", timeout=6, interval=0.05)
+            operation_id = accepted["operation_id"]
+            evidence["accepted"] = {key: accepted.get(key) for key in ("operation_id", "state", "stage", "error")}
             during = request_receipt(source, source_ref, "during")
             evidence["source_during"] = during
+            assert (during["pid"], during["fd"], during["start"]) == original and during["tick"] > before["tick"], during
         finally:
             target.node.send_signal(signal.SIGCONT)
 
-        result = control.complete(accepted)
+        operation = f"operations/{operation_id}"
+        migration = f"{path}/migrations/{operation_id}"
+        result = control.app(operation + "/wait?until=terminal", timeout=175)
+        evidence["operation"] = {key: result.get(key) for key in ("state", "stage", "effect", "error")}
         journal = control.app(migration)
-        assert result["effect"] == "applied" and journal["decision"] == "target", (result, journal)
-        assert (journal["source_worker_id"], journal["target_worker_id"]) == (source.worker_id, target.worker_id), journal
+        evidence["migration"] = {key: journal.get(key) for key in ("phase", "state", "decision", "error", "cleanup_error")}
         precopy = journal.get("precopy") or {}
-        evidence["migration"] = {"attempted": precopy.get("attempted", False), "completed": precopy.get("completed", False),
+        evidence["precopy"] = {"attempted": precopy.get("attempted", False), "completed": precopy.get("completed", False),
                                  "stop_reason": precopy.get("stop_reason"), "fallback_reason": precopy.get("fallback_reason")}
+        assert (result["state"], result["effect"], journal["decision"]) == ("succeeded", "applied", "target"), evidence
+        assert (journal["source_worker_id"], journal["target_worker_id"]) == (source.worker_id, target.worker_id), journal
         if require_fallback:
             assert precopy.get("attempted") and not precopy.get("completed") and precopy.get("stop_reason") == "fallback", precopy
         new_binding, target_ref = execution(control, target, path)
@@ -191,8 +201,6 @@ def exercise(control, source, target, *, require_fallback):
         after = request_receipt(target, target_ref, "after")
         evidence["target_after"] = inspect(target, target_ref, volume_id, before, during, after)
         assert before["tick"] < during["tick"] < after["tick"], (before, during, after)
-        original = (before["pid"], before["fd"], before["start"])
-        assert (during["pid"], during["fd"], during["start"]) == original, during
         for receipt in (before, during, after):
             assert receipt["record"] == f"{nonce}:{receipt['tick']}:{receipt['phase']}", receipt
         for key in ("source", "target", "target_after"):
@@ -209,9 +217,20 @@ def exercise(control, source, target, *, require_fallback):
         moved_volume = control.app("volumes/" + volume_id)
         assert moved_volume["worker_id"] == target.worker_id and any(
             item["attachment_id"] == attachment["attachment_id"] for item in moved_volume["attachments"]), moved_volume
-        print(json.dumps({"operation_id": accepted["operation_id"], "bindings": [old_binding["binding_id"], new_binding["binding_id"]],
+        print(json.dumps({"operation_id": operation_id, "bindings": [old_binding["binding_id"], new_binding["binding_id"]],
                           "receipts": evidence}), flush=True)
     except BaseException:
+        if operation_id is not None:
+            for name, route, fields in (
+                ("operation", f"operations/{operation_id}", ("state", "stage", "effect", "error")),
+                ("migration", f"{path}/migrations/{operation_id}", ("phase", "state", "decision", "error", "cleanup_error")),
+            ):
+                if name not in evidence:
+                    try:
+                        receipt = control.app(route, timeout=2)
+                        evidence[name] = {key: receipt.get(key) for key in fields}
+                    except (OSError, RuntimeError, ValueError) as error:
+                        evidence[name] = {"read_error": str(error)}
         print(json.dumps(evidence), file=sys.stderr, flush=True)
         raise
 
