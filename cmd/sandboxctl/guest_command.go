@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -72,7 +73,22 @@ func (c *client) guestCommand() *cobra.Command {
 			return guest.showMachine(cmd, args[0], "")
 		}),
 		sub("create [NAME]", "Create a machine with the owner-approved profile", cobra.MaximumNArgs(1), func(cmd *cobra.Command, args []string) error {
-			return guest.createNamedMachine(cmd, "machines", args, map[string]any{}, createResult{state: "running"}, false, true)
+			client := *guest
+			name := ""
+			if len(args) == 0 {
+				h, err := client.intent(cmd.Context(), 0)
+				if err != nil {
+					return err
+				}
+				client.epoch, client.key = h.Get("If-Control-Epoch"), h.Get("Idempotency-Key")
+				name = suggestedMachineName(client.key)
+			} else {
+				name = args[0]
+			}
+			return client.mutationUntil(cmd, http.MethodPost, "machines", map[string]string{"name": name}, 0, "terminal", &operationSummary{action: "Create " + display(name), success: func(machineReceipt) error {
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Created %s\n", display(name))
+				return err
+			}})
 		}),
 		sub("fork MACHINE NAME", "Create an independent Fork child", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
 			machine, err := guest.machine(cmd.Context(), args[0])

@@ -334,7 +334,9 @@ func (s *Server) accept(w http.ResponseWriter, r *http.Request, p auth.Principal
 			var release func()
 			var wakeErr error
 			if guest := agentDelegationFrom(r.Context()); guest != nil {
-				_, release, wakeErr = s.AccessGuest(r.Context(), p, req.MachineID, guest.check)
+				caller := p
+				caller.CredentialID = guest.credential
+				_, release, wakeErr = s.AccessGuest(r.Context(), caller, req.MachineID, guest.check)
 			} else {
 				_, release, wakeErr = s.Access(r.Context(), p, req.MachineID)
 			}

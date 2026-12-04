@@ -354,18 +354,46 @@ def assert_cli_run(platform, machine):
     return {"closed_session": run["session_id"], "preserved_session": owner.id, "preserved_turn": active}
 
 
+def exercise_delegation(platform, source):
+    def guest_cli(*args):
+        # Every call is a fresh process with only the source VM's identity.
+        return json.loads(platform.guest(source, ["/usr/local/bin/sandboxctl", "--json", "guest", *args]))
+
+    identity = guest_cli("identity")
+    assert "agent.session" in identity["actions"], identity
+    child_op = guest_cli("create", "m05-agent-child")
+    child = child_op["machine_id"]
+    _, child_ref = platform.context(child)
+    try:
+        setup_guest(platform, child_ref)
+        start = guest_cli("agent", "start", child, "--harness", "codex", "--cwd", "/root")
+        session = start["session_id"]
+        sent = guest_cli("agent", "send", session, "m05 delegated reply")
+        turn = guest_cli("agent", "wait", session, sent["request_id"])
+        assert turn["finish_reason"] == "done" and "m05 delegated reply" in turn["last_reply"], turn
+        events = guest_cli("agent", "events", session)
+        assert events, events
+        guest_cli("agent", "close", session, "--when-done")
+        wait_for(lambda: any(row["session_id"] == session for row in guest_cli("agent", "runs", "--machine", child)["items"]))
+        return dict(child=child, session=session, turn=turn["turn_id"])
+    finally:
+        remove_machine(platform, child)
+
+
 def exercise(platform):
     machine, ref, operation = create_machine(platform)
     version = setup_guest(platform, ref)
     report = {"bundle": platform.bundle_id, "fixture_image": digest(platform.args.system_image),
               "codex": version, "machine": machine, "create_operation": operation}
-    if platform.args.scenario != "forks":
+    if platform.args.scenario == "delegation":
+        report["delegation"] = exercise_delegation(platform, ref)
+    if platform.args.scenario in ("all","sessions"):
         report["agent"] = exercise_session(platform, machine, ref)
         print("Session lifecycle", json.dumps(report["agent"]), flush=True)
         if platform.args.sandboxctl:
             report["cli_run"] = assert_cli_run(platform, machine)
             print("CLI run", json.dumps(report["cli_run"]), flush=True)
-    if platform.args.scenario != "sessions":
+    if platform.args.scenario in ("all","forks"):
         report["managed_fork"] = assert_managed_fork(platform, machine, ref)
         print("Managed Fork", json.dumps(report["managed_fork"]), flush=True)
         report["raw_fork"] = assert_raw_fork(platform, machine, ref)
@@ -383,10 +411,12 @@ def main():
                  "taskd", "taskctl", "task-runner"):
         parser.add_argument("--" + name, required=True, type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--sandboxctl", type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--scenario", choices=("all", "sessions", "forks"), default="all")
+    parser.add_argument("--scenario", choices=("all", "sessions", "forks", "delegation"), default="all")
     parser.add_argument("--work-dir", default="/var/tmp", type=Path)
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.scenario == "delegation" and not args.sandboxctl:
+        parser.error("delegation requires --sandboxctl")
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():
         parser.error("requires KVM and privileges to create private mount and network namespaces")
     if not args.isolated:
@@ -400,6 +430,9 @@ def main():
         copy_image(args.system_image, image)
         subprocess.run(["truncate", "-s", "+512M", image], check=True)
         subprocess.run(["resize2fs", image], check=True)
+        if args.scenario == "delegation":
+            subprocess.run(["debugfs", "-w", "-R", "rm /usr/local/bin/sandboxctl", image], check=True)
+            inject_binary(image, args.sandboxctl, "/usr/local/bin/sandboxctl")
         inject_binary(image, args.agent, "/usr/local/bin/sandbox-agent-session")
         inject_binary(image, args.codex, "/usr/local/bin/codex")
         inject_binary(image, args.rex, "/usr/local/bin/rex")
