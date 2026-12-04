@@ -61,3 +61,18 @@ in the running operating system, so saving and restoring that operating system
 preserves hold while a fresh boot resets it. Screenshots support PNG, JPEG,
 and WebP. Reduce crop or scale if the encoded screenshot exceeds the 10 MiB
 capture limit.
+
+## 离线装入 Guest 浏览器
+
+在带桌面组件的 Debian v7 rootfs 上装入 Playwright Core 1.65.2 和 Chromium
+revision 1255（159.0.8154.6）。Playwright 使用其 driver 下的 `package`
+目录，Chromium 使用解包后的 `chrome-linux64` 目录。用同一批次的候选代码运行：
+
+```sh
+guest/templates/desktop/install-playwright.sh "$ROOTFS" "$CHROME_LINUX64" "$PLAYWRIGHT_CORE"
+guest/templates/guest-identity/install.sh "$ROOTFS" "$GUEST_BINARIES"
+```
+
+镜像已有的 Node 24.22.1 和 Firefox ESR 自带的 NSS、NSPR 库供浏览器使用。
+独立脚本从 `sandbox-playwright` 启动。常驻桌面浏览器由 `sandbox-browser`
+操作，使用桌面用户的持久配置目录。

@@ -27,7 +27,8 @@ umask 022
 printf '%s  %s\n' "$payload_sha" "$stage/guest-tools.tar.gz" | sha256sum -c --status
 tar --no-same-owner -xzf "$stage/guest-tools.tar.gz" -C "$stage"
 "$stage/sandboxctl" --version >/dev/null
-mkdir -p -- /usr/local/bin /usr/local/sbin "$skill" "$support/claude"
+mkdir -p -- /usr/local/bin /usr/local/sbin "$skill" "$support/claude" \
+    "$skill/../sandboxctl-automation" "$skill/../sandboxctl-desktop"
 receipt_tmp=$(mktemp "$skill/.release.XXXXXXXX")
 printf '%s\n' "$release_sha" >"$receipt_tmp"
 chmod 0644 "$receipt_tmp"
@@ -36,6 +37,8 @@ for file in bridge.mjs package.json package-lock.json; do
 done
 replace "$stage/sandboxctl-install-agent" /usr/local/sbin/sandboxctl-install-agent 0755
 replace "$stage/SKILL.md" "$skill/SKILL.md" 0644
+replace "$stage/automation-SKILL.md" "$skill/../sandboxctl-automation/SKILL.md" 0644
+replace "$stage/desktop-SKILL.md" "$skill/../sandboxctl-desktop/SKILL.md" 0644
 if [ -f "$stage/sandbox-agent-session" ]; then
     replace "$stage/sandbox-agent-session" /usr/local/bin/sandbox-agent-session 0755
 fi

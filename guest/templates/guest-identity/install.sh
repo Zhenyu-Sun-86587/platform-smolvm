@@ -14,9 +14,10 @@ if [ "$root" = / ] || [ ! -d "$root" ] || [ ! -x "$binary" ]; then
     exit 2
 fi
 
-skill=/usr/local/share/sandbox-platform/skills/sandboxctl-guest/SKILL.md
+skills=/usr/local/share/sandbox-platform/skills
 support=/usr/local/share/sandbox-platform/agent-tools/claude
-for target in /usr/local/bin/sandboxctl /usr/local/share/sandbox-platform/guest-relay.json "$skill" \
+for target in /usr/local/bin/sandboxctl /usr/local/share/sandbox-platform/guest-relay.json \
+    "$skills/sandboxctl-guest/SKILL.md" "$skills/sandboxctl-automation/SKILL.md" "$skills/sandboxctl-desktop/SKILL.md" \
     /usr/local/sbin/sandboxctl-install-agent "$support/bridge.mjs" "$support/package.json" "$support/package-lock.json"; do
     target=$root$target
     resolved=$(realpath -m -- "$target")
@@ -31,7 +32,9 @@ done
 
 install -D -T -m 0755 -- "$binary" "$root/usr/local/bin/sandboxctl"
 install -D -T -m 0644 -- "$source_dir/guest-relay.json" "$root/usr/local/share/sandbox-platform/guest-relay.json"
-install -D -T -m 0644 -- "$source_dir/sandboxctl-guest/SKILL.md" "$root$skill"
+for name in sandboxctl-guest sandboxctl-automation sandboxctl-desktop; do
+    install -D -T -m 0644 -- "$source_dir/$name/SKILL.md" "$root$skills/$name/SKILL.md"
+done
 install -D -T -m 0755 -- "$source_dir/install-agent.sh" "$root/usr/local/sbin/sandboxctl-install-agent"
 for file in bridge.mjs package.json package-lock.json; do
     install -D -T -m 0644 -- "$source_dir/../agent-session-claude/$file" "$root$support/$file"

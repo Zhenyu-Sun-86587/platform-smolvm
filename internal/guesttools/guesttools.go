@@ -35,6 +35,7 @@ mv -fT -- "$receipt_tmp" "$skill/release-sha256"
 const prepareRelease = `
 skill=/usr/local/share/sandbox-platform/skills/sandboxctl-guest
 if [ -x /usr/local/bin/sandboxctl ] && [ -r "$skill/SKILL.md" ] &&
+   [ -r "$skill/../sandboxctl-automation/SKILL.md" ] && [ -r "$skill/../sandboxctl-desktop/SKILL.md" ] &&
    { [ "$2" = false ] || [ -x /usr/local/bin/sandbox-agent-session ]; } &&
    [ "$(head -c 65 "$skill/release-sha256" 2>/dev/null || :)" = "$1" ]; then
     printf 'current\n'
@@ -106,6 +107,8 @@ func load(cli, adapter []byte) (*Release, error) {
 	files := []payloadFile{
 		{"sandboxctl", 0755, cli},
 		{"SKILL.md", 0644, []byte(guestidentity.Skill)},
+		{"automation-SKILL.md", 0644, []byte(guestidentity.AutomationSkill)},
+		{"desktop-SKILL.md", 0644, []byte(guestidentity.DesktopSkill)},
 		{"sandboxctl-install-agent", 0755, guestidentity.InstallAgent},
 	}
 	if adapter != nil {
