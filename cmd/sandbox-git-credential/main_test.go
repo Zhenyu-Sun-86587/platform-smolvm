@@ -126,17 +126,33 @@ func TestGitCredentialHelperWithLocalRelay(t *testing.T) {
 		}
 		return string(out)
 	}
-	if name := run("", filepath.Join(entrypoints, "git"), "var", "GIT_AUTHOR_IDENT"); !strings.HasPrefix(name, "Selected Committer <commits@example.test>") {
+	wrappedGit := filepath.Join(entrypoints, "git")
+	run("", nativeGit, "init", "--quiet")
+	run("", nativeGit, "config", "--local", "user.email", "local@example.test")
+	const githubHelper = "credential.https://github.com.helper"
+	run("", nativeGit, "config", "--local", githubHelper, "fixture-local-helper")
+	if name := run("", wrappedGit, "var", "GIT_AUTHOR_IDENT"); !strings.HasPrefix(name, "Selected Committer <commits@example.test>") {
 		t.Fatal("Git did not apply the selected commit identity")
 	}
-	if url := run("", filepath.Join(entrypoints, "git"), "ls-remote", "--get-url", "git@github.com:owner/repo.git"); url != "https://github.com/owner/repo.git\n" {
+	if name := run("", wrappedGit, "-c", "user.email=explicit@example.test", "var", "GIT_AUTHOR_IDENT"); !strings.HasPrefix(name, "Selected Committer <explicit@example.test>") {
+		t.Fatal("Git lost the caller's explicit configuration")
+	}
+	child := "alias.fixture-child=!" + shellQuote(nativeGit) + " config --get-all " + githubHelper
+	wantHelpers := "fixture-local-helper\n\n!" + shellQuote(helper) + "\n"
+	if helpers := run("", wrappedGit, "-c", child, "fixture-child"); helpers != wantHelpers {
+		t.Fatalf("child Git lost the managed helper reset or ordering: %q", helpers)
+	}
+	if email := run("", nativeGit, "config", "--local", "user.email"); email != "local@example.test\n" {
+		t.Fatal("managed Git rewrote the user's configuration")
+	}
+	if url := run("", wrappedGit, "ls-remote", "--get-url", "git@github.com:owner/repo.git"); url != "https://github.com/owner/repo.git\n" {
 		t.Fatal("GitHub SSH remote was not rewritten")
 	}
-	if url := run("", filepath.Join(entrypoints, "git"), "ls-remote", "--get-url", "git@unrelated.invalid:owner/repo.git"); url != "git@unrelated.invalid:owner/repo.git\n" {
+	if url := run("", wrappedGit, "ls-remote", "--get-url", "git@unrelated.invalid:owner/repo.git"); url != "git@unrelated.invalid:owner/repo.git\n" {
 		t.Fatal("unrelated SSH remote was rewritten")
 	}
 	in := "protocol=https\nhost=github.com\npath=owner/repo.git\n\n"
-	out := run(in, nativeGit, "-c", "credential.https://github.com.helper=!"+shellQuote(helper),
+	out := run(in, nativeGit, "-c", githubHelper+"=", "-c", githubHelper+"=!"+shellQuote(helper),
 		"-c", "credential.https://github.com.useHttpPath=true", "credential", "fill")
 	if !strings.Contains(out, "username=selected-account\n") || !strings.Contains(out, "password="+secret+"\n") {
 		t.Fatal("Git did not obtain the matching credential through the helper protocol")

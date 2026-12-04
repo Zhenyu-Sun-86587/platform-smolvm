@@ -89,41 +89,20 @@ func runGit(ctx context.Context, client gitcredentials.Client, args []string) er
 	env = setenv(env, "GIT_TRACE_REDACT", "1")
 	env = unsetenv(env, "GIT_TRACE_CURL")
 	env = unsetenv(env, "GIT_CURL_VERBOSE")
-	keys := [][2]string{
-		{"credential.https://github.com.helper", ""},
-		{"credential.https://github.com.helper", "!" + shellQuote(self)},
-		{"credential.https://github.com.useHttpPath", "true"},
-		{"url.https://github.com/.insteadOf", "git@github.com:"},
-		{"url.https://github.com/.insteadOf", "ssh://git@github.com/"},
+	managedArgs := []string{
+		"-c", "credential.https://github.com.helper=",
+		"-c", "credential.https://github.com.helper=!" + shellQuote(self),
+		"-c", "credential.https://github.com.useHttpPath=true",
+		"-c", "url.https://github.com/.insteadOf=git@github.com:",
+		"-c", "url.https://github.com/.insteadOf=ssh://git@github.com/",
 	}
 	if identity.CommitName != "" {
-		keys = append(keys, [2]string{"user.name", identity.CommitName})
+		managedArgs = append(managedArgs, "-c", "user.name="+identity.CommitName)
 	}
 	if identity.CommitEmail != "" {
-		keys = append(keys, [2]string{"user.email", identity.CommitEmail})
+		managedArgs = append(managedArgs, "-c", "user.email="+identity.CommitEmail)
 	}
-	count, err := configCount(os.Getenv("GIT_CONFIG_COUNT"))
-	if err != nil {
-		return err
-	}
-	for i, pair := range keys {
-		index := strconv.Itoa(count + i)
-		env = setenv(env, "GIT_CONFIG_KEY_"+index, pair[0])
-		env = setenv(env, "GIT_CONFIG_VALUE_"+index, pair[1])
-	}
-	env = setenv(env, "GIT_CONFIG_COUNT", strconv.Itoa(count+len(keys)))
-	return replace("git", args, env)
-}
-
-func configCount(value string) (int, error) {
-	if value == "" {
-		return 0, nil
-	}
-	count, err := strconv.Atoi(value)
-	if err != nil || count < 0 || count > 10000 {
-		return 0, gitcredentials.ErrInvalid
-	}
-	return count, nil
+	return replace("git", append(managedArgs, args...), env)
 }
 
 func shellQuote(value string) string {
