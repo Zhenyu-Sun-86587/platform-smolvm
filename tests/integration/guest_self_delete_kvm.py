@@ -5,6 +5,7 @@ import argparse
 import base64
 from contextlib import ExitStack, closing
 from datetime import datetime, timedelta, timezone
+import gzip
 import hashlib
 import json
 import os
@@ -18,7 +19,7 @@ from guest_automatic_identity_kvm import guest_request
 from managed_system_vsock import Platform, request, wait_for
 
 
-GUEST_CLI = "/usr/local/bin/sandboxctl"
+GUEST_CLI = "/tmp/m01-fixture-sandboxctl"
 SELF_DELETE = "guest/self-delete"
 DEVICE_AUTH = "auth/device-authorizations"
 
@@ -117,7 +118,10 @@ def exercise(platform):
     victim = create_machine(platform, name)
     neighbor = create_machine(platform, "m01-neighbor")
     _, neighbor_execution = platform.context(neighbor)
-    credential = account_and_keys(platform, neighbor_execution)
+    if platform.args.check_account_ssh:
+        credential = account_and_keys(platform, neighbor_execution)
+    else:
+        _, credential = device_login(platform, "m01-self-delete-client")
     epoch = platform.epoch
     key = "confirmed-self-delete"
     victim_path = "machines/" + victim
@@ -177,10 +181,14 @@ def exercise(platform):
           flush=True)
 
     db_path = platform.root / "platform" / "platform.db"
-    # The fixture's managed SSH template provisions its key set after boot
-    # through a normal operation. Wait for that operation to release the lock.
-    wait_for(lambda: platform.app(victim_path)["binding"]["guest_management_evidence"].get("ssh_ready") is True,
-             timeout=25)
+    wait_for(lambda: not platform.app(victim_path).get("operation_id"), timeout=25)
+    # Exercise the same candidate CLI inside the Guest and in management.
+    compressed = gzip.compress(platform.args.sandboxctl.read_bytes(), compresslevel=1)
+    platform.guest(execution, ["/bin/sh", "-ec", 'umask 077; : > "$1.gz"', "prepare", GUEST_CLI])
+    for offset in range(0, len(compressed), 32768):
+        data = base64.b64encode(compressed[offset:offset + 32768]).decode()
+        platform.guest(execution, ["/bin/sh", "-ec", 'base64 -d >> "$1.gz"', "append", GUEST_CLI], data)
+    platform.guest(execution, ["/bin/sh", "-ec", 'gzip -d "$1.gz"; chmod 700 "$1"', "install", GUEST_CLI])
     # Hold the normal retirement-dispatch transaction after the durable stop checkpoint.
     # This barrier only affects the disposable SQLite fixture.
     with closing(sqlite3.connect(db_path)) as db, db:
@@ -250,6 +258,7 @@ def main():
     for name in ("bundle", "platformd", "system-image", "probe", "sandboxctl"):
         parser.add_argument("--" + name, type=lambda path: Path(path).resolve(strict=True), required=True)
     parser.add_argument("--work-dir", type=Path, default=Path("/var/tmp"))
+    parser.add_argument("--check-account-ssh", action="store_true", help="also exercise the managed SSH key fixture")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():
@@ -268,7 +277,7 @@ def main():
                        check=True, stdout=subprocess.DEVNULL)
         stack.callback(subprocess.run, ["systemctl", "stop", unit], check=False)
         os.environ["SMOLVM_WORKER_SLICE_NAME"] = unit
-        platform = Platform(args, root, stack, use_installation=True, managed_ssh=True)
+        platform = Platform(args, root, stack, use_installation=True, managed_ssh=args.check_account_ssh)
         try:
             platform.start()
             exercise(platform)
