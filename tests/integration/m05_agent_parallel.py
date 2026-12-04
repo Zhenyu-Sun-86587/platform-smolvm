@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 
 from sandbox_platform import PlatformError
 from sandbox_platform.guest import AsyncGuestClient
@@ -21,6 +22,9 @@ async def exercise():
         sessions = []
         tasks = []
         try:
+            ready_machine = await client.get(f"machines/{child}/wait", until="capability", capability="persistent_task")
+            assert ready_machine["task_metadata_status"] == "complete", ready_machine
+            print(json.dumps({"child": child, "task_ready": ready_machine["binding"]["execution_epoch"]}), file=sys.stderr, flush=True)
             agent = client.agents
             labels = ("py-alpha", "py-beta")
             for label in labels:
@@ -67,6 +71,8 @@ async def exercise():
             deleted = await client.delete_machine(child)
             await client.wait_operation_success(deleted["operation_id"], 30)
         print(json.dumps({"source": source, "child": child, "created": created["operation_id"],
+                          "binding_generation": ready_machine["binding_generation"],
+                          "execution_epoch": ready_machine["binding"]["execution_epoch"],
                           "denied": 403, "deleted": deleted["operation_id"], "turns": turns}))
 
 

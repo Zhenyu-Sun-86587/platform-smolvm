@@ -11,8 +11,11 @@ try {
   const sessions = []
   const running = []
   const controller = new AbortController()
-  let deleted, turns
+  let deleted, turns, readyMachine
   try {
+    readyMachine = await client.get(`machines/${child}/wait?until=capability&capability=persistent_task`)
+    assert.equal(readyMachine.task_metadata_status, "complete")
+    console.error(JSON.stringify({ child, task_ready: readyMachine.binding.execution_epoch }))
     const labels = ["ts-alpha", "ts-beta"]
     for (const label of labels) {
       sessions.push(await client.agents.start(child, { harness: "antigravity", cwd: "/root", request_id: `start-${label}` }, { timeoutMs }))
@@ -59,7 +62,9 @@ try {
     deleted = await client.deleteMachine(child)
     await client.waitOperationSuccess(deleted.operation_id, { timeoutMs })
   }
-  console.log(JSON.stringify({ source, child, created: created.operation_id, deleted: deleted.operation_id, denied: 403, turns }))
+  console.log(JSON.stringify({ source, child, created: created.operation_id, deleted: deleted.operation_id,
+    binding_generation: readyMachine.binding_generation, execution_epoch: readyMachine.binding.execution_epoch,
+    denied: 403, turns }))
 } finally {
   await client.close()
 }
