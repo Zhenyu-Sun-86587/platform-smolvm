@@ -1,10 +1,11 @@
 """Fresh accounts and two organizations created over the installed platform API."""
 
 from dataclasses import dataclass
+import os
 from secrets import token_urlsafe
 from uuid import uuid4
 
-from managed_system_vsock import request
+from managed_system_vsock import configure_fixture_storage, request
 
 ORGANIZATION_HEADER = "X-Sandbox-Organization"
 
@@ -50,6 +51,8 @@ class OrganizationFixture:
 
 
 def organization_fixture(platform):
+    if ratio := os.environ.get("SMOLVM_WORKER_STORAGE_OVERSUB_RATIO"):
+        configure_fixture_storage(platform, float(ratio))
     owner_id = platform.app("control")["principal"]["principal_id"]
     owner = OrganizationAccount(platform, platform.cookie, platform.csrf, owner_id)
     primary, = [org["organization_id"] for org in owner.app("organizations")["items"]]

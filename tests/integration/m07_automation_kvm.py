@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 
+from managed_system_vsock import configure_fixture_storage
 from managed_system_vsock import Platform, digest, request, wait_for, worker
 from m05_agents_guest_kvm import assert_raw_fork
 from m05_rex_guest_kvm import copy_image
@@ -779,28 +780,6 @@ class M07Platform(Platform):
         finally:
             self.env = inherited
 
-    def sync_storage_oversubscription(self):
-        ratio = self.args.storage_oversub_ratio
-        if ratio is None:
-            return
-        path = "system/oversubscription"
-
-        def editable_policy():
-            current = self.app(path)
-            return current if current["editable"] else None
-
-        current = wait_for(editable_policy, timeout=15, retry=(OSError, RuntimeError))
-        updated = self.app(path, "PATCH", {"storage_ratio": ratio}, {
-            "If-Control-Epoch": self.epoch,
-            "If-Match": f'"{current["revision"]}"',
-            "Idempotency-Key": "m07-storage-oversubscription",
-        }, 200)
-        assert updated["storage_ratio"] == ratio, updated
-        assert (updated["cpu_ratio"], updated["memory_ratio"]) == (current["cpu_ratio"], current["memory_ratio"]), updated
-        print("Fixture storage oversubscription", json.dumps({
-            "storage_ratio": ratio, "effective_storage_bytes": updated["effective"]["storage_bytes"],
-            "cpu_ratio": updated["cpu_ratio"], "memory_ratio": updated["memory_ratio"],
-        }), flush=True)
 
 
 def main():
@@ -893,7 +872,7 @@ def main():
             platform.app_provider = app_provider
         try:
             platform.start()
-            platform.sync_storage_oversubscription()
+            configure_fixture_storage(platform, args.storage_oversub_ratio)
             if args.scenario == "organization-shared-tools":
                 from organization_composio_kvm import exercise as organization_composio
                 organization_composio(platform, app_provider, consent)

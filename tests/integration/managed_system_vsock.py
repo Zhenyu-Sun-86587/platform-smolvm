@@ -97,6 +97,30 @@ def digest(path):
         return "sha256:" + hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def configure_fixture_storage(platform, ratio):
+    if ratio is None:
+        return
+    path = "system/oversubscription"
+
+    def editable_policy():
+        current = platform.app(path)
+        return current if current["editable"] else None
+
+    current = wait_for(editable_policy, timeout=15, retry=(OSError, RuntimeError))
+    updated = platform.app(path, "PATCH", {"storage_ratio": ratio}, {
+        "If-Control-Epoch": platform.epoch,
+        "If-Match": f'"{current["revision"]}"',
+        "Idempotency-Key": "fixture-storage-oversubscription",
+    }, 200)
+    assert updated["storage_ratio"] == ratio, updated
+    assert (updated["cpu_ratio"], updated["memory_ratio"]) == (current["cpu_ratio"], current["memory_ratio"]), updated
+    print("Fixture storage oversubscription", json.dumps({
+        "storage_ratio": ratio, "effective_storage_bytes": updated["effective"]["storage_bytes"],
+        "cpu_ratio": updated["cpu_ratio"], "memory_ratio": updated["memory_ratio"],
+    }), flush=True)
+
+
+
 class Platform:
     def __init__(self, args, root, stack, networks=(), credential_proxies=(), state_tmpfs=False, use_installation=False,
                  *, tls=None, gateway=None, managed_ssh=False, default_network=None, desktop_profile=None):
