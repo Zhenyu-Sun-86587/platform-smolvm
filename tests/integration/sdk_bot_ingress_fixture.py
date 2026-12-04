@@ -118,10 +118,11 @@ def setup(root, keys, gateway, stack):
 def navigation(platform, host, receipt):
     with socket.create_connection(("127.0.0.1", platform.port), timeout=25) as raw:
         with platform.tls[2].wrap_socket(raw, server_hostname=host) as conn:
-            conn.sendall(f"GET /receipt/{receipt} HTTP/1.1\r\nHost: {host}:{platform.port}\r\nConnection: close\r\n".encode())
-            with closing(http.client.HTTPResponse(conn)) as response:
-                response.begin()
-                return response.status, response.getheader("X-Sandbox-Forwarding"), response.read()
+            with closing(http.client.HTTPConnection(host, platform.port)) as client:
+                client.sock = conn
+                client.request("GET", f"/receipt/{receipt}", headers={"Connection": "close"})
+                with closing(client.getresponse()) as response:
+                    return response.status, response.getheader("X-Sandbox-Forwarding"), response.read()
 
 
 GUEST_HTTP = r"""
