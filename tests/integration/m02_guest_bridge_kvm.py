@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ from boxd_plan_cli_live import local_bridge
 from guest_automatic_identity_kvm import guest_request
 from guest_self_delete_kvm import create_machine, device_login
 from managed_system_vsock import Platform, request, wait_for
+from m02_claude_clipboard import png as claude_image
 
 
 BRIDGE = "guest/local-bridge"
@@ -278,6 +280,70 @@ ssh -F /dev/null -p 2222 -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent
     print("Restarted Guest cannot recover a receipt from the previous execution", flush=True)
 
 
+def exercise_claude_clipboard(platform, ca, stack):
+    node = create_machine(platform, "m02-clipboard")
+    machine = "machines/" + node
+    grant = platform.change("guest-grants", "m02-live-clipboard-grant", {
+        "source_machine_id": node, "action": ACTION, "scope": "self", "automatic": True,
+        "expires_at": due(300), "maximum_uses": 12,
+    }, status=200)
+    alpha, beta = (Device(platform, ca, label) for label in ("alpha", "beta"))
+    # Run an independent X clipboard in the fixture network namespace.
+    reader, writer = os.pipe()
+    path = platform.root / "xvfb.log"
+    with os.fdopen(reader, "r") as display_name, path.open("wb") as log:
+        try:
+            display = subprocess.Popen([platform.args.xvfb, "-displayfd", str(writer), "-nolisten", "tcp",
+                                        "-screen", "0", "640x480x24", "-noreset"],
+                                       pass_fds=(writer,), stderr=log)
+        finally:
+            os.close(writer)
+        stack.callback(display.wait, 5)
+        stack.callback(display.terminate)
+        line = display_name.readline().strip()
+    assert line.isdecimal(), path.read_text(errors="replace")
+    alpha.env["DISPLAY"] = ":" + line
+    alpha.env["PATH"] = str(platform.args.clipboard_xclip.parent) + os.pathsep + SYSTEM_PATH
+    selection = subprocess.Popen([platform.args.clipboard_xclip, "-quiet", "-selection", "clipboard",
+                                  "-i", "-t", "image/png"], env=alpha.env, stdin=subprocess.PIPE,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    stack.callback(selection.wait, 5)
+    stack.callback(selection.terminate)
+    selection.stdin.write(claude_image())
+    selection.stdin.close()
+    wait_for(lambda: subprocess.check_output([platform.args.clipboard_xclip, "-selection", "clipboard",
+                                               "-o", "-t", "image/png"], env=alpha.env) == claude_image(),
+             timeout=8, retry=(subprocess.CalledProcessError,))
+    alpha.start(stack)
+    beta.start(stack)
+    wait_for(lambda: sum(item["connected"] for item in platform.app("local-bridge/devices")["devices"]) == 2, timeout=12)
+    for device in (beta, alpha):
+        scopes = json.loads(device.ctl("connect", node, "--", GUEST_CLI, "guest", "local", "devices", "--json"))
+        assert scopes["source_device_id"] == device.id, scopes
+    run_probe = "exec /usr/bin/python3 -B /opt/m02-clipboard/fixture.py /opt/m02-clipboard/claude --managed"
+    output = alpha.ctl("connect", node, "--", "/bin/bash", "-lc", shlex.quote(run_probe))
+    assert all(("native " + mode).encode() in output for mode in ("image", "plain", "mixed")), output
+    print(output.decode(), end="", flush=True)
+
+    # Beta can run its managed terminal but has no live clipboard; it must
+    # not get Alpha's picture. Revoking the machine grant also blocks Alpha.
+    fetch = "! xclip -selection clipboard -o -t image/png"
+    assert beta.ctl("connect", node, "--", "/bin/bash", "-lc", shlex.quote(fetch)) == b""
+    diagnostic = (r'out=$(/usr/local/bin/sandboxctl --json guest local clipboard read --current 2>&1); '
+                  r'rc=$?; printf "%s\n" "$out"; exit "$rc"')
+    denial = beta.ctl("connect", node, "--", "/bin/bash", "-lc", shlex.quote(diagnostic), code=1)
+    assert b"BRIDGE_CAPABILITY_DISABLED" in denial, denial
+    platform.app("guest-grants/" + grant["grant_id"], "DELETE", {}, {
+        "If-Control-Epoch": platform.epoch, "Idempotency-Key": "m02-live-clipboard-revoke",
+        "If-Match": f'"{grant["revision"]}"',
+    }, status=200)
+    assert alpha.ctl("connect", node, "--", "/bin/bash", "-lc", shlex.quote(fetch)) == b""
+    platform.complete(platform.change(machine + "/stop", "m02-clipboard-stop", {}, platform.app(machine)))
+    platform.complete(platform.change(machine, "m02-clipboard-delete", {}, platform.app(machine), method="DELETE"))
+    assert not platform.app("machines")["items"]
+    print("Managed connect used Alpha's live clipboard; unrelated device and revoked grant got no PNG", flush=True)
+
+
 def exercise_live_cli(platform, ca):
     root = platform.root / "cli-live"
     root.mkdir(mode=0o700)
@@ -303,13 +369,17 @@ def main():
     for name in ("bundle", "platformd", "system-image", "sandboxctl"):
         parser.add_argument("--" + name, type=lambda path: Path(path).resolve(strict=True), required=True)
     parser.add_argument("--probe", type=lambda path: Path(path).resolve(strict=True), help="Guest relay probe for the full scenario")
-    parser.add_argument("--scenario", choices=("full", "cli-live"), default="full",
-                        help="Run the two-device fixture or the public Guest CLI end to end")
+    parser.add_argument("--scenario", choices=("full", "cli-live", "claude-clipboard"), default="full",
+                        help="Select the paired-device, Guest CLI or Claude native clipboard scenario")
+    for tool in ("claude-native", "clipboard-xclip", "xvfb"):
+        parser.add_argument("--" + tool, type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument("--work-dir", type=Path, default=Path("/dev/shm"))
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.scenario == "full" and args.probe is None:
         parser.error("--probe is required for the full scenario")
+    if args.scenario == "claude-clipboard" and not (args.claude_native and args.clipboard_xclip and args.xvfb):
+        parser.error("--claude-native, --clipboard-xclip and --xvfb are required for claude-clipboard")
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():
         parser.error("requires KVM and privileges to create isolated mount and network namespaces")
     if not args.isolated:
@@ -324,7 +394,7 @@ def main():
         os.environ.clear()
         os.environ.update(PATH=SYSTEM_PATH, HOME=str(home), XDG_CONFIG_HOME=str(home), XDG_CACHE_HOME=str(home),
                           TMPDIR=str(home))
-        if args.scenario == "cli-live":
+        if args.scenario in ("cli-live", "claude-clipboard"):
             unit = f"smolvmcli{os.getpid()}_{secrets.token_hex(4)}.slice"
             subprocess.run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
                             "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
@@ -332,12 +402,27 @@ def main():
                            check=True, stdout=subprocess.DEVNULL)
             stack.callback(subprocess.run, ["systemctl", "stop", unit], check=True)
             os.environ["SMOLVM_WORKER_SLICE_NAME"] = unit
-        else:
+        if args.scenario != "cli-live":
             image = root / "system.ext4"
             subprocess.run(["cp", "--reflink=auto", "--sparse=always", args.system_image, image], check=True)
+            if args.scenario == "claude-clipboard":
+                with image.open("r+b") as disk:
+                    disk.truncate(image.stat().st_size + args.claude_native.stat().st_size + (128 << 20))
+                subprocess.run(["resize2fs", image], check=True)
             batch = root / "guest-cli.debugfs"
-            batch.write_text(f"rm {GUEST_CLI}\nwrite {args.sandboxctl} {GUEST_CLI}\n"
-                             f"set_inode_field {GUEST_CLI} mode 0100755\n")
+            commands = [f"rm {GUEST_CLI}", f"write {args.sandboxctl} {GUEST_CLI}", f"set_inode_field {GUEST_CLI} mode 0100755"]
+            if args.scenario == "claude-clipboard":
+                identity = Path(__file__).resolve().parents[2] / "guest/templates/guest-identity/clipboard"
+                guest_tools = "/usr/local/share/sandbox-platform/agent-tools"
+                commands.extend([f"mkdir {guest_tools}", f"mkdir {guest_tools}/clipboard", "mkdir /opt/m02-clipboard"])
+                for source, target, mode in (
+                    (args.claude_native, "/opt/m02-clipboard/claude", "0755"),
+                    (Path(__file__).with_name("m02_claude_clipboard.py").resolve(), "/opt/m02-clipboard/fixture.py", "0644"),
+                    (identity / "profile.sh", "/etc/profile.d/51-sandbox-agent-clipboard.sh", "0644"),
+                    (identity / "xclip", f"{guest_tools}/clipboard/xclip", "0755"),
+                ):
+                    commands.extend([f'write "{source}" {target}', f"set_inode_field {target} mode 010{mode}"])
+            batch.write_text("\n".join(commands) + "\n")
             subprocess.run(["debugfs", "-w", "-f", batch, image], check=True, stdout=subprocess.DEVNULL)
             args.system_image = image
         keys, tls, gateway = tls_setup(root)
@@ -347,6 +432,8 @@ def main():
             platform.start()
             if args.scenario == "cli-live":
                 exercise_live_cli(platform, keys / "ca.pem")
+            elif args.scenario == "claude-clipboard":
+                exercise_claude_clipboard(platform, keys / "ca.pem", stack)
             else:
                 exercise(platform, keys / "ca.pem", stack)
             print("Guest bridge KVM passed with bundle", platform.bundle_id, flush=True)

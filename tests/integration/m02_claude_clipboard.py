@@ -26,7 +26,7 @@ def png():
             chunk(b"IDAT", zlib.compress(b"\x00\x22\x55\x99\x11\x33\x55"*2)) + chunk(b"IEND", b""))
 
 
-def verify(binary, mode):
+def verify(binary, mode, managed=False):
     image = png()
     received = threading.Event()
     requests = []
@@ -74,35 +74,13 @@ def verify(binary, mode):
         workspace.mkdir()
         config = root / "config"
         config.mkdir()
-        tool = root / "bin"
-        tool.mkdir()
         for file in (home / ".claude.json", config / ".claude.json"):
             file.write_text(json.dumps({
                 "hasCompletedOnboarding": True, "theme": "dark",
                 "projects": {str(workspace): {"hasTrustDialogAccepted": True, "hasCompletedProjectOnboarding": True}},
             }))
-        (root / "image.png").write_bytes(image)
-        wrapper = Path(__file__).resolve().parents[2] / "guest/templates/guest-identity/clipboard/xclip"
-        system_xclip = tool / "system-xclip"
-        system_xclip.write_text("""#!/bin/sh
-case "$*" in
-    "-selection clipboard -o -t TARGETS") printf '%s\\n' UTF8_STRING text/plain;;
-    "-selection clipboard -o -t UTF8_STRING") printf '%s' 'terminal clipboard text';;
-    *) exit 1;;
-esac
-""")
-        guest_cli = tool / "sandboxctl"
-        guest_cli.write_text("""#!/bin/sh
-[ "$*" = 'guest local clipboard read --current' ] || exit 2
-printf '%s\\n' fresh-PNG >> "$PASTE_FIXTURE/requests"
-cat "$PASTE_FIXTURE/image.png"
-""")
-        (tool / "xclip").write_text(wrapper.read_text().replace("/usr/bin/xclip", str(system_xclip))
-                                    .replace("/usr/local/bin/sandboxctl", str(guest_cli)))
-        for command in (tool / "xclip", system_xclip, guest_cli):
-            command.chmod(0o755)
         env = {
-            "HOME": str(home), "PATH": str(tool) + ":/usr/bin:/bin",
+            "HOME": str(home),
             "TERM": "xterm-256color", "LANG": "C.UTF-8",
             "SANDBOX_GUEST_BRIDGE_SOURCE_PROOF": "ssh.fixture-stream",
             "CLAUDE_CONFIG_DIR": str(config), "PASTE_FIXTURE": folder,
@@ -110,10 +88,39 @@ cat "$PASTE_FIXTURE/image.png"
             "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_port}",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
         }
-        # The actual wrapper preserves standard clipboard text targets.
-        text_payload = subprocess.check_output(
-            [tool / "xclip", "-selection", "clipboard", "-o", "-t", "UTF8_STRING"], env=env)
-        assert text_payload == b"terminal clipboard text"
+        text_payload = b"terminal clipboard text"
+        if managed:
+            proof = os.environ["SANDBOX_GUEST_BRIDGE_SOURCE_PROOF"]
+            assert proof.startswith("ssh.")
+            env["SANDBOX_GUEST_BRIDGE_SOURCE_PROOF"] = proof
+            env["PATH"] = os.environ["PATH"]
+        else:
+            tool = root / "bin"
+            tool.mkdir()
+            (root / "image.png").write_bytes(image)
+            wrapper = Path(__file__).resolve().parents[2] / "guest/templates/guest-identity/clipboard/xclip"
+            system_xclip = tool / "system-xclip"
+            system_xclip.write_text("""#!/bin/sh
+case "$*" in
+    "-selection clipboard -o -t TARGETS") printf '%s\\n' UTF8_STRING text/plain;;
+    "-selection clipboard -o -t UTF8_STRING") printf '%s' 'terminal clipboard text';;
+    *) exit 1;;
+esac
+""")
+            guest_cli = tool / "sandboxctl"
+            guest_cli.write_text("""#!/bin/sh
+[ "$*" = 'guest local clipboard read --current' ] || exit 2
+printf '%s\\n' fresh-PNG >> "$PASTE_FIXTURE/requests"
+cat "$PASTE_FIXTURE/image.png"
+""")
+            (tool / "xclip").write_text(wrapper.read_text().replace("/usr/bin/xclip", str(system_xclip))
+                                        .replace("/usr/local/bin/sandboxctl", str(guest_cli)))
+            for command in (tool / "xclip", system_xclip, guest_cli):
+                command.chmod(0o755)
+            env["PATH"] = str(tool) + ":/usr/bin:/bin"
+            # Standard clipboard text targets still reach the system command.
+            assert subprocess.check_output(
+                [tool / "xclip", "-selection", "clipboard", "-o", "-t", "UTF8_STRING"], env=env) == text_payload
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 38, 120, 0, 0))
         process = subprocess.Popen([binary, "--setting-sources", "", "--model", "claude-sonnet-4-6"],
@@ -127,7 +134,7 @@ cat "$PASTE_FIXTURE/image.png"
                 pressed = False
                 entered = False
                 approved = False
-                while not received.is_set() and process.poll() is None and time.monotonic() - start < 16:
+                while not received.is_set() and process.poll() is None and time.monotonic() - start < 20:
                     for _, _ in poll.select(.15):
                         try:
                             capture.extend(os.read(master, 65536))
@@ -139,8 +146,10 @@ cat "$PASTE_FIXTURE/image.png"
                     if not pressed and approved and b"Claude Code" in capture and b"Sonnet 4.6" in capture:
                         if mode != "plain":
                             os.write(master, b"\x16")
-                        pressed = True
-                    if pressed and not entered and (mode == "plain" or (root / "requests").exists()):
+                        pressed = time.monotonic()
+                    ready = mode == "plain" or (root / "requests").exists() or (
+                        managed and pressed and time.monotonic() - pressed >= 3)
+                    if pressed and not entered and ready:
                         time.sleep(.25)
                         if mode in {"plain", "mixed"}:
                             os.write(master, b"\x1b[200~" + text_payload + b"\x1b[201~")
@@ -162,7 +171,8 @@ cat "$PASTE_FIXTURE/image.png"
                 assert pictures == [] and not (root / "requests").exists()
             else:
                 assert pictures == [("image/png", image)], [(mime, len(data)) for mime, data in pictures]
-                assert (root / "requests").read_text().splitlines() == ["fresh-PNG"]
+                if not managed:
+                    assert (root / "requests").read_text().splitlines() == ["fresh-PNG"]
             print(f"Claude native {mode} clipboard matched the expected model input", flush=True)
         finally:
             if process.poll() is None:
@@ -174,4 +184,4 @@ cat "$PASTE_FIXTURE/image.png"
 
 if __name__ == "__main__":
     for scenario in ("image", "plain", "mixed"):
-        verify(str(Path(sys.argv[1]).resolve()), scenario)
+        verify(str(Path(sys.argv[1]).resolve()), scenario, "--managed" in sys.argv[2:])

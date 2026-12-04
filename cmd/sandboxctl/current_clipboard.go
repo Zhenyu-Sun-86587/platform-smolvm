@@ -34,10 +34,10 @@ func currentClipboardCommand() (string, []string) {
 		return "/usr/bin/osascript", []string{"-l", "JavaScript", "-e", darwinPasteboardPNG}
 	case "linux":
 		if os.Getenv("WAYLAND_DISPLAY") != "" {
-			return "/usr/bin/wl-paste", []string{"--type", "image/png"}
+			return "wl-paste", []string{"--type", "image/png"}
 		}
 		if os.Getenv("DISPLAY") != "" {
-			return "/usr/bin/xclip", []string{"-selection", "clipboard", "-o", "-t", "image/png"}
+			return "xclip", []string{"-selection", "clipboard", "-o", "-t", "image/png"}
 		}
 	}
 	return "", nil
