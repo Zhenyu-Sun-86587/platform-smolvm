@@ -56,7 +56,8 @@ def exercise(args, root, stack):
     probe = args.probe
     if probe is None:
         probe = root / "probe"
-        subprocess.run([args.cc, "-static", "-Os", "-s", "-o", probe, repo / "tests/fixtures/oci-agent-workload.c"], check=True)
+        compiler = args.cc or ("musl-gcc" if args.egress_contract else "cc")
+        subprocess.run([compiler, "-static", "-Os", "-s", "-o", probe, repo / "tests/fixtures/oci-agent-workload.c"], check=True)
     packaging = repo / "packaging/deep"
     sys.path.insert(0, str(packaging))
     image = root / "images/workload.tar"
@@ -178,8 +179,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("runtime-archive", "platformd", "sandboxctl"):
         parser.add_argument("--" + name, type=lambda p: Path(p).resolve(strict=True), required=True)
-    parser.add_argument("--probe", type=lambda p: Path(p).resolve(strict=True), help="Prebuilt static oci-agent-workload probe")
-    parser.add_argument("--cc", default="cc", help="Offline compiler for the static fixture workload")
+    parser.add_argument("--probe", type=lambda p: Path(p).resolve(strict=True),
+                        help="Prebuilt static oci-agent-workload probe; use a musl build for --egress-contract")
+    parser.add_argument("--cc", help="Offline compiler for the static workload (musl-gcc for egress, cc otherwise)")
     parser.add_argument("--egress-contract", action="store_true")
     parser.add_argument("--work-dir", type=Path, default=Path("/var/tmp"))
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
