@@ -10,7 +10,6 @@ import (
 )
 
 const DefaultOrganizationMachineLimit = 50
-const DefaultOrganizationSnapshotVersions = 1
 
 type OrganizationMachineQuota struct {
 	Used    int                       `json:"used"`

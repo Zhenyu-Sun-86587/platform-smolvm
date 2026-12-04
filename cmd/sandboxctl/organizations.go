@@ -63,6 +63,7 @@ func (c *client) organizations() *cobra.Command {
 	list.Flags().IntVar(&limit, "limit", 100, "Maximum organizations in this page")
 	list.Flags().StringVar(&cursor, "cursor", "", "Cursor from the preceding page")
 	group.AddCommand(list)
+	group.AddCommand(c.organizationDefaultCommands()...)
 	group.AddCommand(sub("current", "Show the current organization", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
 		var control struct {
 			Principal organizationSummary `json:"principal"`

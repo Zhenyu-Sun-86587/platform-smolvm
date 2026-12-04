@@ -63,7 +63,7 @@ func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 		ImageDigest: "sha256:" + strings.Repeat("a", 64), Spec: json.RawMessage(`{}`)}); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"source-a", "source-b", "source-c", "source-d", "source-e"} {
+	for _, id := range []string{"source-a", "source-b", "source-c", "source-d", "source-e", "source-f", "source-g"} {
 		if _, err := db.DB().ExecContext(ctx, `INSERT INTO machines
 			(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running,last_user_activity_at)
 			VALUES(?,?,'fixture',1,0,'stopped','{}','{}',0,0)`, id, id); err != nil {
@@ -79,7 +79,7 @@ func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	org := ownOrganizationTestMachines(t, server, p, "source-a", "source-b", "source-c", "source-d", "source-e")
+	org := ownOrganizationTestMachines(t, server, p, "source-a", "source-b", "source-c", "source-d", "source-e", "source-f", "source-g")
 	tx, err := db.DB().BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -92,10 +92,12 @@ func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	selectedOrg := org
 	request := func(method, path, body, key string, expected int64, code int, result any) {
 		t.Helper()
 		r := httptest.NewRequest(method, conf.API.PublicOrigin+path, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set(OrganizationHeader, selectedOrg)
 		r.Header.Set("If-Control-Epoch", ctl.ControlEpoch)
 		r.Header.Set("Idempotency-Key", key)
 		if expected > 0 {
@@ -281,4 +283,38 @@ func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 	request("POST", "/v1/restores", `{"from_snapshot":"base@snap_v2","name":"restore-private",
 		"spec":{"version":1,"env":{"SAVED":"changed-private"}}}`, "restore-private", 0, http.StatusAccepted, &private)
 	assertPolicy(private, registry.DefaultHTTPSPolicy{BotProtection: "on", Mode: "auto"})
+
+	var other registry.Organization
+	request("POST", "/v1/organizations", `{"name":"Other"}`, "other", 0, http.StatusOK, &other)
+	if _, err := db.DB().ExecContext(ctx, "UPDATE machine_ownership SET organization_id=? WHERE machine_id IN ('source-f','source-g')", other.ID); err != nil {
+		t.Fatal(err)
+	}
+	selectedOrg = other.ID
+	publish(save("source-f", false), "snap_other_v1", "published")
+	publish(save("source-g", false), "snap_other_v2", "published")
+	current("snap_other_v2", 2)
+	request("GET", "/v1/snapshots/snap_v1", "", "", 0, http.StatusNotFound, nil)
+	selectedOrg = org
+	request("PATCH", "/v1/organizations/"+org+"/defaults", `{"keep_snapshot_versions":2}`, "keep-2", 0, http.StatusOK, nil)
+	current("snap_team", 4)
+	if _, err := db.DB().ExecContext(ctx, `UPDATE snapshots SET created_at = CASE id
+		WHEN 'snap_v1' THEN 1 WHEN 'snap_v2' THEN 2 WHEN 'snap_v3' THEN 3 WHEN 'snap_team' THEN 4
+		WHEN 'snap_other_v1' THEN 1 ELSE 2 END`); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.ReadDB().QueryContext(ctx, organizationSnapshotRetentionCTE+" SELECT id FROM excess_versions ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var excess []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		excess = append(excess, id)
+	}
+	if err := rows.Close(); err != nil || strings.Join(excess, ",") != "snap_other_v1,snap_v1" {
+		t.Fatalf("retention should keep a promoted predecessor and both current versions: %v (%v)", excess, err)
+	}
 }

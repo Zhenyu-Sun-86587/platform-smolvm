@@ -151,6 +151,8 @@ func TestInteractiveCreateTTY(t *testing.T) {
 						t.Error("unexpected wait")
 					}
 					fmt.Fprint(w, done)
+				case "GET /v1/control":
+					fmt.Fprint(w, `{"control_epoch":"epoch"}`)
 				case "GET /v1/machines/m_new":
 					fmt.Fprint(w, `{"machine_id":"m_new","power_state":"running","resources":{"cpu_count":1,"memory_mib":512}}`)
 				default:

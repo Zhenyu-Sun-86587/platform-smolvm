@@ -53,17 +53,14 @@ func (s *Server) organizationTeamDefaultRoutes() {
 	})
 	const route = "/v1/organizations/{organization}/teams/{team}/default-snapshot"
 	s.organizationRoute("GET "+route, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-		if err := readOrganization(p); err != nil {
+		team, err := s.visibleOrganizationTeam(r, p)
+		if err != nil {
 			return err
 		}
-		id := r.PathValue("team")
 		var result teamDefaultSnapshot
-		q := s.DB.ReadDB()
-		err := q.QueryRowContext(r.Context(), `SELECT COALESCE(d.snapshot_name,'') FROM organization_teams t
-			LEFT JOIN organization_team_default_snapshots d ON d.team_id=t.id
-			WHERE t.organization_id=? AND t.id=? AND (? OR EXISTS (
-				SELECT 1 FROM organization_team_members m WHERE m.team_id=t.id AND m.principal_id=?))`,
-			p.OrganizationID, id, p.AuthorizeOrganizationAdmin() == nil, p.ID).Scan(&result.Name)
+		err = s.DB.ReadDB().QueryRowContext(r.Context(), `SELECT COALESCE((
+			SELECT snapshot_name FROM organization_team_default_snapshots WHERE organization_id=? AND team_id=?),'')`,
+			p.OrganizationID, team.ID).Scan(&result.Name)
 		if err != nil {
 			return err
 		}
@@ -81,23 +78,19 @@ func (s *Server) organizationTeamDefaultRoutes() {
 			return registry.ErrInvalid
 		}
 		return s.mutate(w, r, p, v, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
-			team := r.PathValue("team")
 			role, err := registry.OrganizationRoleTx(ctx, tx, p.OrganizationID, p.ID)
 			if err != nil {
 				return registry.MutationResult{}, err
 			}
-			var memberRole string
-			err = tx.QueryRowContext(ctx, `SELECT COALESCE(m.role,'') FROM organization_teams t
-				LEFT JOIN organization_team_members m ON m.team_id=t.id AND m.principal_id=?
-				WHERE t.organization_id=? AND t.id=?`, p.ID, p.OrganizationID, team).Scan(&memberRole)
+			team, err := lookupOrganizationTeam(ctx, tx, p, r.PathValue("team"))
 			if err != nil {
 				return registry.MutationResult{}, err
 			}
-			if role != registry.OrganizationOwner && role != registry.OrganizationAdmin && memberRole != "admin" {
+			if role != registry.OrganizationOwner && role != registry.OrganizationAdmin && team.Role != "admin" {
 				return registry.MutationResult{}, auth.ErrForbidden
 			}
 			if v.Name == "" {
-				_, err = tx.ExecContext(ctx, "DELETE FROM organization_team_default_snapshots WHERE organization_id=? AND team_id=?", p.OrganizationID, team)
+				_, err = tx.ExecContext(ctx, "DELETE FROM organization_team_default_snapshots WHERE organization_id=? AND team_id=?", p.OrganizationID, team.ID)
 				return registry.MutationResult{Response: lifecycle.JSON(v)}, err
 			}
 			item, err := snapshots.ResolveVersion(ctx, tx, p.OrganizationID, v.Name, "")
@@ -114,7 +107,7 @@ func (s *Server) organizationTeamDefaultRoutes() {
 				return registry.MutationResult{}, snapshotUseError(err)
 			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO organization_team_default_snapshots(team_id,organization_id,snapshot_name)
-				VALUES(?,?,?) ON CONFLICT(team_id) DO UPDATE SET snapshot_name=excluded.snapshot_name`, team, p.OrganizationID, v.Name)
+				VALUES(?,?,?) ON CONFLICT(team_id) DO UPDATE SET snapshot_name=excluded.snapshot_name`, team.ID, p.OrganizationID, v.Name)
 			return registry.MutationResult{Response: lifecycle.JSON(v)}, err
 		})
 	})
@@ -123,6 +116,9 @@ func (s *Server) organizationTeamDefaultRoutes() {
 func resolveTeamDefaultSnapshot(ctx context.Context, tx *sql.Tx, organization, principal, team string) (string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT d.snapshot_name
 		FROM organization_team_default_snapshots d JOIN organization_team_members m ON m.team_id=d.team_id
+		JOIN snapshot_names n ON n.organization_id=d.organization_id AND n.name=d.snapshot_name
+		JOIN snapshot_version_saves v ON v.snapshot_id=n.ready_snapshot_id AND v.shared=1
+		JOIN snapshots s ON s.id=v.snapshot_id AND s.state='ready'
 		WHERE d.organization_id=? AND m.principal_id=? AND (?='' OR d.team_id=?) LIMIT 2`, organization, principal, team, team)
 	if err != nil {
 		return "", err

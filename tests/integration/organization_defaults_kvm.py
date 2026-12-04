@@ -182,7 +182,7 @@ def scenario(platform, quota=False):
 
     def scheduled():
         result = member.app(target + "/backups", organization=primary)
-        return any(item["trigger"] == "schedule" and item["state"] == "succeeded" for item in result["items"])
+        return any(item["trigger"] == "schedule" and item["state"] == "ready" for item in result["items"])
 
     wait_for(scheduled, timeout=150)
     defaults(primary, backup_schedule=None)

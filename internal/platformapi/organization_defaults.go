@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -89,11 +88,14 @@ func readOrganization(p auth.Principal) error {
 }
 
 func organizationRoleInTx(ctx context.Context, tx *sql.Tx, p auth.Principal, ownerOnly bool) error {
-	role, err := registry.OrganizationRoleTx(ctx, tx, p.OrganizationID, p.ID)
-	if errors.Is(err, registry.ErrNotFound) || err == nil && role != registry.OrganizationOwner && (ownerOnly || role != registry.OrganizationAdmin) {
+	role, err := auth.OrganizationAdminTx(ctx, tx, p)
+	if err != nil {
+		return err
+	}
+	if ownerOnly && role != registry.OrganizationOwner {
 		return auth.ErrForbidden
 	}
-	return err
+	return nil
 }
 
 func (s *Server) patchOrganizationDefaults(w http.ResponseWriter, r *http.Request, p auth.Principal) error {

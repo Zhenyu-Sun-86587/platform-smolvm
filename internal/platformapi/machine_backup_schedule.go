@@ -183,7 +183,7 @@ func (s *Server) ReconcileMachineBackups(ctx context.Context, now time.Time, ret
 			return ctx.Err()
 		}
 		machine, err := s.DB.GetMachine(ctx, record.machine)
-		if err == nil && machine.DeletedAt == nil && machine.CurrentBinding != nil && machine.ActiveOperationID == "" {
+		if err == nil && machine.DeletedAt == nil && machine.CurrentBinding != nil && !machine.CurrentBinding.BundleRoute().Legacy() && machine.ActiveOperationID == "" {
 			env := registry.MutationRequest{PrincipalID: owner, Epoch: control.ControlEpoch,
 				Key: fmt.Sprintf("schedule-%d-%d", record.revision, record.due), Scope: "POST /internal/machine-backups/" + record.machine}
 			_, err = s.acceptMachineBackup(ctx, env, record.machine, machine.Revision, machine.BindingGeneration, now, &record)

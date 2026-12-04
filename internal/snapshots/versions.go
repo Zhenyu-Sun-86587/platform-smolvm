@@ -206,6 +206,9 @@ func Promote(ctx context.Context, tx *sql.Tx, organization, actor, name, id stri
 	if _, err := tx.ExecContext(ctx, "UPDATE snapshot_names SET ready_snapshot_id=?,revision=revision+1 WHERE organization_id=? AND name=?", id, organization, name); err != nil {
 		return out, err
 	}
+	if _, err := tx.ExecContext(ctx, "UPDATE snapshot_version_saves SET publication='published' WHERE snapshot_id=?", id); err != nil {
+		return out, err
+	}
 	out.CurrentID, out.Revision, out.Changed = id, expected+1, true
 	return out, registry.AppendEvent(ctx, tx, "snapshot", item.MachineID, "", map[string]any{"snapshot_id": id, "snapshot_name": name, "alias_revision": out.Revision}, false)
 }

@@ -195,3 +195,28 @@ func TestUnnamedRestoreReplaysOriginalName(t *testing.T) {
 		t.Fatalf("restore names %v, exit %d: %s", names, code, stderr)
 	}
 }
+
+func TestCreateUsesOrganizationTeamDefault(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/control":
+			fmt.Fprint(w, `{"control_epoch":"epoch","principal":{"organization_id":"org_live"}}`)
+		case "GET /v1/organizations/org_live/team-default-snapshots":
+			fmt.Fprint(w, `{"items":[{"team_id":"team_a","snapshot_name":"baseline"}]}`)
+		case "POST /v1/machines":
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["name"] != "dev" ||
+				body["team_id"] != "team_a" || len(body) != 2 {
+				t.Errorf("create from team: %v %v", body, err)
+			}
+			fmt.Fprint(w, `{"operation_id":"op_created","state":"queued"}`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+		}
+	})
+	_, stderr, code := runCLI(t, handler, []string{"--no-wait", "new", "dev"}, nil)
+	if code != 0 {
+		t.Fatal(code, stderr)
+	}
+}

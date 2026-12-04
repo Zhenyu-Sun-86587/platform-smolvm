@@ -241,7 +241,10 @@ func TestOrganizationDefaultsAndQuotaThroughHTTP(t *testing.T) {
 	if _, err := db.Transition(ctx, winner.ID, registry.TransitionRequest{State: registry.Dispatching, Stage: "create", Dispatch: json.RawMessage(`{}`), MaxHeavy: 16}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Transition(ctx, winner.ID, registry.TransitionRequest{State: registry.Succeeded, Stage: "completed", Effect: registry.EffectApplied}); err != nil {
+	if _, err := db.Transition(ctx, winner.ID, registry.TransitionRequest{State: registry.Observing, Stage: "verify"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Transition(ctx, winner.ID, registry.TransitionRequest{State: registry.Succeeded, Stage: "completed", Effect: registry.EffectApplied, PromoteBinding: true}); err != nil {
 		t.Fatal(err)
 	}
 	machine, err := db.GetMachine(ctx, winner.MachineID)
@@ -251,6 +254,9 @@ func TestOrganizationDefaultsAndQuotaThroughHTTP(t *testing.T) {
 	var remove registry.Operation
 	check(request("DELETE", "machines/"+machine.ID, primary, memberToken, "delete", `{}`, machine.Revision), 202, &remove)
 	if _, err := db.Transition(ctx, remove.ID, registry.TransitionRequest{State: registry.Dispatching, Stage: "delete", Dispatch: json.RawMessage(`{}`), MaxHeavy: 16}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Transition(ctx, remove.ID, registry.TransitionRequest{State: registry.Observing, Stage: "verify"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Transition(ctx, remove.ID, registry.TransitionRequest{State: registry.Succeeded, Stage: "completed", Effect: registry.EffectApplied, MarkDeleted: true}); err != nil {
