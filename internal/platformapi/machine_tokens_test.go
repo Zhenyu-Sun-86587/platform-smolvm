@@ -26,6 +26,9 @@ func (r *machineTokenTestRuntime) Observe(_ context.Context, name string) (rt.Ob
 }
 
 func (r *machineTokenTestRuntime) Ready(context.Context) error { return nil }
+func (r *machineTokenTestRuntime) Health(context.Context) (rt.Health, error) {
+	return rt.Health{}, nil
+}
 
 func (r *machineTokenTestRuntime) StartExec(_ context.Context, name string, request rt.ExecSessionRequest) (rt.ExecSession, error) {
 	output := []byte(name + ":" + strings.Join(request.Command, " "))

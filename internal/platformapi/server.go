@@ -52,6 +52,7 @@ type Server struct {
 	Auth              *auth.Service
 	accounts          *accounts.Service
 	Web               http.Handler
+	publicRPC         http.Handler
 	mux               *http.ServeMux
 	loginSlots        chan struct{}
 	tickets           sync.Map
@@ -68,6 +69,7 @@ type Server struct {
 
 func New(e *lifecycle.Engine, catalog *snapshots.Catalog, web http.Handler) *Server {
 	s := &Server{Engine: e, Snapshots: catalog, Auth: auth.New(e.DB), Web: web, mux: http.NewServeMux(), loginSlots: make(chan struct{}, 4), uploadSlots: make(chan struct{}, 8)}
+	s.publicRPC = s.grpcHandler()
 	s.agentVault = agentauth.New(e.DB, e.Config.StateDir)
 	s.accounts = s.NewAccountService()
 	s.ReconcileWorkerLeases = s.recoverWorkerLeases
@@ -89,6 +91,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !strings.EqualFold(r.Host, s.ManagementHost()) {
 		http.Error(w, "unknown host", http.StatusMisdirectedRequest)
+		return
+	}
+	if s.publicRPC != nil && r.TLS != nil && r.ProtoMajor == 2 &&
+		strings.HasPrefix(r.URL.Path, "/deepfork.platform.v1.PlatformService/") &&
+		strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc") {
+		s.publicRPC.ServeHTTP(w, r)
 		return
 	}
 	if !strings.HasPrefix(r.URL.Path, "/v1/") && r.URL.Path != "/v1" {
