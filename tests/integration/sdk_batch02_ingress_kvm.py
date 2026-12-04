@@ -316,6 +316,10 @@ def private_policy(platform, case):
 def exercise(platform, case, sandboxctl, vanity=None):
     if case in ("private-dns", "isolated-network"):
         return private_policy(platform, case)
+    if case == "egress-allowlist":
+        import public_egress_kvm
+
+        return public_egress_kvm.exercise(platform, serve)
     mid, _, ref = machine(platform, "sdk batch02 ingress", "native")
     if case in ("named-https", "custom-proxy-domains"):
         return named_https(platform, mid, ref, vanity)
@@ -410,7 +414,7 @@ def main():
     parser.add_argument("--node", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--chromium", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--case", choices=("https-public", "named-https", "custom-proxy-domains", "https-bot", "raw-standby", "guest-raw", "host-bound-subdomains",
-                                          "private-dns", "isolated-network"), required=True)
+                                          "private-dns", "isolated-network", "egress-allowlist"), required=True)
     parser.add_argument("--work-dir", default="/var/tmp", type=Path)
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()

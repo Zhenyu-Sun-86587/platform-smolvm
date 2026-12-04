@@ -7,6 +7,11 @@ export interface MachineNetworkPolicy {
     applied_revision: number;
     status: "pending" | "applied" | "superseded";
 }
+export interface MachineEgressAllowlist {
+    entries: string[];
+    revision: number;
+    available: boolean;
+}
 export declare class NetworksResource {
     private readonly client;
     constructor(client: Client);
@@ -19,6 +24,10 @@ export declare class NetworksResource {
     replaceMembership(id: string, labels: string[], options: WriteOptions & {
         revision: number;
     }): Promise<MachineNetworkPolicy>;
+    getEgressAllowlist(id: string, signal?: AbortSignal): Promise<MachineEgressAllowlist>;
+    setEgressAllowlist(id: string, entries: readonly string[], options: WriteOptions & {
+        revision: number;
+    }): Promise<Operation>;
 }
 export declare class ServicesResource {
     private readonly client;

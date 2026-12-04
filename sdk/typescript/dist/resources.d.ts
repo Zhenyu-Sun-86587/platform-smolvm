@@ -44,6 +44,8 @@ export declare class MachinesResource {
     suggestName(existingNames?: Iterable<string>): string;
     usage(id: string, signal?: AbortSignal): Promise<import("./index.js").MachineMetrics>;
     resources(id: string, signal?: AbortSignal): Promise<import("./index.js").MachineResourceStatus>;
+    getEgressAllow(id: string, signal?: AbortSignal): Promise<import("./networks.js").MachineEgressAllowlist>;
+    setEgressAllow(id: string, entries: readonly string[], options?: WriteOptions): Promise<Operation>;
     resize(id: string, patch: ResourcePatch, options?: MachineWriteOptions): Promise<Operation>;
     rename(id: string, name: string, options?: MachineWriteOptions): Promise<Operation>;
     clone(id: string, childName: string, options?: MachineWriteOptions): Promise<Operation>;

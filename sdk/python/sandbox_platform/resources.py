@@ -300,6 +300,8 @@ def register_resources(client, *, asynchronous=False):
     client.ingress = client.machines.ingress = ingress
     client.machines.set_ssh = ingress.set_ssh
     client.machines.set_bot_protection = ingress.set_bot_protection
+    client.machines.get_egress_allow = ingress.get_egress_allowlist
+    client.machines.set_egress_allow = ingress.set_egress_allowlist
     client.ports = client.machines.ports = SimpleNamespace(
         list=ingress.list_ports, publish=ingress.publish_port, delete=ingress.delete_port,
     )
@@ -313,6 +315,8 @@ def register_resources(client, *, asynchronous=False):
     })
     client.networks.get_policy = ingress.get_network_policy
     client.networks.set_policy = ingress.set_network_policy
+    client.networks.get_egress_allowlist = ingress.get_egress_allowlist
+    client.networks.set_egress_allowlist = ingress.set_egress_allowlist
     client.tokens = group(client, {"list": "list_tokens", "issue": "issue_token", "revoke": "revoke_token"})
     client.api_keys = group(client, {"list": "list_tokens", "create": "issue_token", "delete": "revoke_token"})
     client.services = group(client, {"list": "list_services", "get": "get_service", "expose": "expose"})

@@ -215,6 +215,25 @@ func (client *Client) Create(ctx context.Context, request runtime.CreateRequest)
 
 func publicCIDRs() []string { return []string{"0.0.0.0/0", "::/0"} }
 
+func (client *Client) SetEgressAllowlist(ctx context.Context, name string, policy runtime.EgressAllowlist) (runtime.Observation, error) {
+	path, err := machinePath(name, "/egress")
+	if err != nil {
+		return runtime.Observation{}, err
+	}
+	if !policy.DenyAll && len(policy.Hosts) == 0 && len(policy.CIDRs) == 0 {
+		// Platform-launched machines keep the Worker filter active even when all
+		// regular destinations are allowed, so a later update can remain live.
+		policy.CIDRs = publicCIDRs()
+	}
+	body := struct {
+		Reset bool     `json:"resetAllowList"`
+		Deny  bool     `json:"denyAll,omitempty"`
+		Hosts []string `json:"allowHostPatterns,omitempty"`
+		CIDRs []string `json:"allowCidrs,omitempty"`
+	}{true, policy.DenyAll, policy.Hosts, policy.CIDRs}
+	return client.machine(ctx, http.MethodPost, path, name, nil, body)
+}
+
 func checkedPorts(ports []runtime.Port) ([]runtime.Port, error) {
 	result := make([]runtime.Port, len(ports))
 	hosts := make(map[uint16]bool, len(ports))

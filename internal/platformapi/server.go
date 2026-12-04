@@ -622,6 +622,7 @@ func (s *Server) routes() {
 	s.execRoutes()
 	s.fileRoutes()
 	s.fileV2Routes()
+	s.egressAllowlistRoutes()
 	s.machineRoutes()
 	s.registerMachineSpecRoutes()
 	s.registerMachineSpecYAMLRoutes()

@@ -13,6 +13,12 @@ export class NetworksResource {
     replaceMembership(id, labels, options) {
         return this.client.mutate(machine(id) + "/networks", { networks: labels }, { ...options, method: "PUT" });
     }
+    getEgressAllowlist(id, signal) {
+        return this.client.get(machine(id) + "/egress-allowlist", signal);
+    }
+    setEgressAllowlist(id, entries, options) {
+        return this.client.mutate(machine(id) + "/egress-allowlist", { entries }, { ...options, method: "PUT" });
+    }
 }
 export class ServicesResource {
     client;

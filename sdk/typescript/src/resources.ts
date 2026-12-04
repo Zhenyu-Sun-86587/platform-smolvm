@@ -47,6 +47,11 @@ export class MachinesResource {
   suggestName(existingNames?: Iterable<string>) { return suggestMachineName(existingNames) }
   usage(id: string, signal?: AbortSignal) { return this.client.getMachineMetrics(id, signal) }
   resources(id: string, signal?: AbortSignal) { return this.client.getMachineResources(id, signal) }
+  getEgressAllow(id: string, signal?: AbortSignal) { return this.networks.getEgressAllowlist(id, signal) }
+  async setEgressAllow(id: string, entries: readonly string[], options?: WriteOptions) {
+    const revision = options?.revision ?? (await this.getEgressAllow(id, options?.signal)).revision
+    return this.networks.setEgressAllowlist(id, entries, { ...options, revision })
+  }
   resize(id: string, patch: ResourcePatch, options?: MachineWriteOptions) {
     return this.client.configureResources(id, patch, options)
   }

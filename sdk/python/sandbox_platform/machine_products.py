@@ -303,6 +303,15 @@ class MachineIngressResource:
     def get_network_policy(self, machine_id):
         return self._client.get(item("machines", machine_id) + "/networks")
 
+    def get_egress_allowlist(self, machine_id):
+        return self._client.get(item("machines", machine_id) + "/egress-allowlist")
+
+    def set_egress_allowlist(self, machine_id, entries, *, revision=None, intent=None):
+        if revision is None:
+            revision = self.get_egress_allowlist(machine_id)["revision"]
+        return self._client.mutate(item("machines", machine_id) + "/egress-allowlist",
+                                   {"entries": list(entries)}, method="PUT", revision=revision, intent=intent)
+
     def set_network_policy(self, machine_id, networks, *, revision, intent=None):
         return self._client.mutate(item("machines", machine_id) + "/networks",
                                       {"networks": list(networks)}, method="PUT", revision=revision, intent=intent)
@@ -397,6 +406,15 @@ class AsyncMachineIngressResource:
 
     async def get_network_policy(self, machine_id):
         return await self._client.get(item("machines", machine_id) + "/networks")
+
+    async def get_egress_allowlist(self, machine_id):
+        return await self._client.get(item("machines", machine_id) + "/egress-allowlist")
+
+    async def set_egress_allowlist(self, machine_id, entries, *, revision=None, intent=None):
+        if revision is None:
+            revision = (await self.get_egress_allowlist(machine_id))["revision"]
+        return await self._client.mutate(item("machines", machine_id) + "/egress-allowlist",
+                                         {"entries": list(entries)}, method="PUT", revision=revision, intent=intent)
 
     async def set_network_policy(self, machine_id, networks, *, revision, intent=None):
         return await self._client.mutate(item("machines", machine_id) + "/networks",

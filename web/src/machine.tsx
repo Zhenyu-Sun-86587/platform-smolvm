@@ -1,7 +1,7 @@
 import { useAdvancedMode } from "./advanced-mode"
 import { Capabilities } from "./features/settings/Capabilities"
 import { lazy, Suspense, useEffect, useRef, useState } from "react"
-import type { Machine, MachineNetwork, MachineResourceStatus, Page, ResourcePatch, RunningLease, Service, Task } from "../../sdk/typescript/src/index"
+import type { Machine, MachineEgressAllowlist, MachineNetwork, MachineResourceStatus, Page, ResourcePatch, RunningLease, Service, Task } from "../../sdk/typescript/src/index"
 import type { SnapshotRecord } from "../../sdk/typescript/src/snapshot-versions"
 import { machine as machinePath, PlatformError, service, snapshot, task } from "../../sdk/typescript/src/index"
 import { t } from "./i18n"
@@ -512,6 +512,8 @@ export function Services({ machine, actions, revision, openWeb }: Context & { op
   const path = machinePath(machine.machine_id) + "/services"
   const list = useCollection<Service>(path, revision)
   const network = useRemote<MachineNetwork>(machine.network ? machinePath(machine.machine_id) + "/network" : "", revision)
+  const egressPath = machinePath(machine.machine_id) + "/egress-allowlist"
+  const egress = useRemote<MachineEgressAllowlist>(fixtureScene ? "" : egressPath, revision)
   const [error, setError] = useState<unknown>()
   const configure = (current?: Service, defaultProtocol: Service["protocol"] = "http") => actions.dialog({
     title: current ? t("Edit service", "编辑服务") : t("Create service", "创建服务"), submit: current ? t("Save", "保存") : t("Create", "创建"),
@@ -548,6 +550,31 @@ export function Services({ machine, actions, revision, openWeb }: Context & { op
         <p>{t("Published services are listed under Ports.", "已发布的服务列在「端口」中。")}</p>
       </>}
     </section>
+    {!fixtureScene && (egress.data || egress.error) && <section className={styles.networkGroup}>
+      <header>
+        <h2 className={styles.sectionTitle}>{t("Egress allowlist", "出网白名单")}</h2>
+        {egress.data?.available && <button type="button" onClick={() => {
+          const current = egress.data
+          if (!current?.available) return
+          actions.dialog({
+            title: t("Edit egress allowlist", "编辑出网白名单"),
+            submit: t("Save", "保存"),
+            fields: [{
+              name: "entries", type: "textarea", label: t("Allowed destinations", "允许的目标"),
+              value: current.entries.join("\n"),
+              note: t("Enter a hostname, wildcard, public IPv4 address or CIDR per line. Use none to block public egress, or leave blank to clear the allowlist.",
+                "每行填一个域名、通配域名、公共 IPv4 地址或网段。填 none 禁止普通公网出站，留空清除白名单。"),
+            }],
+            act: form => actions.mutate(egressPath, {
+              entries: str(form, "entries").split(/[\s,]+/).filter(Boolean),
+            }, { method: "PUT", revision: current.revision }),
+          })
+        }}>{t("Edit", "编辑")}</button>}
+      </header>
+      <Callout error={egress.error} />
+      {egress.data?.available && <p>{egress.data.entries.length > 0 ? egress.data.entries.join(", ") : t("Allow all", "允许全部")}</p>}
+      {egress.data?.available === false && <p>{t("This machine runtime does not provide an egress allowlist.", "此机器的运行时没有可用的出网白名单。")}</p>}
+    </section>}
     <section className={styles.networkGroup}>
       <header><h2 className={styles.sectionTitle}>SSH</h2>
         {list.items && <button type="button" onClick={() => configure(ssh, "ssh")}>{ssh ? t("Edit", "编辑") : t("Add SSH service", "添加 SSH 服务")}</button>}
