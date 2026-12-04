@@ -69,6 +69,19 @@ def remove(fd, name):
         pass
 
 
+if clear_personal and provider == "codex":
+    remove(root, ".git-credentials")
+    for path, filename in ((".config/git", "credentials"), (".config/gh", "hosts.yml"),
+                           (".local/share/opencode", "auth.json")):
+        try:
+            folder = directory(path)
+        except FileNotFoundError:
+            continue
+        try:
+            remove(folder, filename)
+        finally:
+            os.close(folder)
+
 for path, filename in files:
     try:
         folder = directory(path)
