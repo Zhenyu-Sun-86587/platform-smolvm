@@ -30,10 +30,20 @@ ACTION = "local_bridge.read"
 GUEST_CLI = "/usr/local/bin/sandboxctl"
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGM4YywIAALfARHxk3LHAAAAAElFTkSuQmCC")
 SYSTEM_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
+EXT4_SCENARIOS = {"cli-reboot", "cli-checkpoint", "cli-stopped-resize", "cli-create-volumes", "cli-fork-states"}
 
 
 def due(seconds):
     return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat(timespec="milliseconds")
+
+
+def ext4_mount_evidence(path):
+    mount = subprocess.check_output(["findmnt", "--noheadings", "--raw", "--output", "FSTYPE,TARGET",
+                                     "--target", path], text=True).strip()
+    filesystem, _, target = mount.partition(" ")
+    if filesystem != "ext4":
+        raise RuntimeError(f"{path} must be on ext4 for this scenario (found {mount})")
+    return f"{path.name}={filesystem} mount={target}"
 
 
 class Device:
@@ -401,7 +411,8 @@ def main():
     parser.add_argument("--python-deps", type=lambda path: Path(path).resolve(strict=True), help="Offline Python dependency directory for cli-reboot")
     for tool in ("claude-native", "clipboard-xclip", "xvfb"):
         parser.add_argument("--" + tool, type=lambda path: Path(path).resolve(strict=True))
-    parser.add_argument("--work-dir", type=Path, default=Path("/dev/shm"))
+    parser.add_argument("--work-dir", type=Path,
+                        help="Defaults to /var/tmp on ext4 for lifecycle checks, /dev/shm for device checks")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.scenario == "full" and args.probe is None:
@@ -410,6 +421,9 @@ def main():
         parser.error("--claude-native, --clipboard-xclip and --xvfb are required for claude-clipboard")
     if args.scenario == "cli-reboot" and (args.node is None or args.python_deps is None):
         parser.error("cli-reboot requires --node and --python-deps")
+    use_ext4 = args.scenario in EXT4_SCENARIOS
+    if args.work_dir is None:
+        args.work_dir = Path("/var/tmp" if use_ext4 else "/dev/shm")
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():
         parser.error("requires KVM and privileges to create isolated mount and network namespaces")
     if not args.isolated:
@@ -418,6 +432,8 @@ def main():
         return
     with tempfile.TemporaryDirectory(prefix="m02-", dir=args.work_dir) as tmp, ExitStack() as stack:
         root = Path(tmp)
+        if use_ext4:
+            ext4_mount_evidence(root)
         root.chmod(0o755)
         home = root / "home"
         home.mkdir(mode=0o700)
@@ -457,10 +473,13 @@ def main():
             args.system_image = image
         keys, tls, gateway = tls_setup(root)
         networks = (FORK_NETWORK,) if args.scenario == "cli-fork-states" else ()
-        platform = Platform(args, root, stack, networks, state_tmpfs=True, use_installation=True, managed_ssh=True,
+        platform = Platform(args, root, stack, networks, state_tmpfs=not use_ext4, use_installation=True, managed_ssh=True,
                             tls=tls, gateway=gateway, default_network=FORK_NETWORK["network_id"] if networks else None)
         try:
             platform.start()
+            if use_ext4:
+                print("Fixture state mounts", ext4_mount_evidence(root / "platform"),
+                      ext4_mount_evidence(root / "catalog"), flush=True)
             if args.scenario == "claude-clipboard":
                 exercise_claude_clipboard(platform, keys / "ca.pem", stack)
             elif args.scenario != "full":
