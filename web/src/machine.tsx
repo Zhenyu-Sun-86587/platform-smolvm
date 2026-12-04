@@ -3,7 +3,7 @@ import { Capabilities } from "./features/settings/Capabilities"
 import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import type { Machine, MachineNetwork, MachineResourceStatus, Page, ResourcePatch, RunningLease, Service, Task } from "../../sdk/typescript/src/index"
 import type { SnapshotRecord } from "../../sdk/typescript/src/snapshot-versions"
-import { machine as machinePath, service, snapshot, task } from "../../sdk/typescript/src/index"
+import { machine as machinePath, PlatformError, service, snapshot, task } from "../../sdk/typescript/src/index"
 import { t } from "./i18n"
 import type { Actions } from "./main"
 import { MachineAccounts } from "./AgentAuthModal"
@@ -641,6 +641,37 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
   const vmBlock = machine && checkpointBlocked(machine)
   const [error, setError] = useState<unknown>()
   const [transfers, setTransfers] = useState<Record<string, string>>({})
+  const restoreFields = (vm: boolean): Field[] => [
+    { name: "name", label: t("New machine name", "新机器名称"), required: true },
+    ...(vm ? [{ name: "isolated", label: t("Isolate the new machine", "隔离新机器"), type: "checkbox" as const }] : []),
+    { name: "spec", label: t("Spec overrides (JSON)", "覆盖 Spec（JSON）"), type: "textarea",
+      note: vm ? t("Use version 1 with labels, environment variables or private networks.", "使用第 1 版 Spec 填写标签、环境变量或私有网络。")
+        : t("Use version 1 with labels or environment variables.", "使用第 1 版 Spec 填写标签或环境变量。") },
+  ]
+  const restore = async (item: SnapshotRecord, form: FormData, body: Record<string, unknown>) => {
+    const input = str(form, "spec").trim()
+    let spec: unknown
+    if (input) {
+      try {
+        spec = JSON.parse(input)
+      } catch {
+        throw new Error(t("Enter a JSON object for the Spec overrides.", "请用 JSON 对象填写要覆盖的 Spec。"))
+      }
+      if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
+        throw new Error(t("Enter a JSON object for the Spec overrides.", "请用 JSON 对象填写要覆盖的 Spec。"))
+      }
+    }
+    try {
+      return await actions.mutate("restores", { ...body, name: str(form, "name"),
+        ...(form.has("isolated") ? { isolated: true } : {}), ...(spec ? { spec } : {}) })
+    } catch (err) {
+      if (err instanceof PlatformError && err.code === "SNAPSHOT_RETRIEVING" && err.operationId) {
+        const operationID = err.operationId
+        setTransfers(current => ({ ...current, [item.snapshot_id]: operationID }))
+      }
+      throw err
+    }
+  }
   const snapshotAction = (mode: string) => t(mode, ({
     Archive: "归档", Unarchive: "取消归档", Delete: "删除", Export: "导出", Verify: "验证", "Set current": "设为当前版本", Rollback: "回滚",
   } as Record<string, string>)[mode])
@@ -685,7 +716,7 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
           : item.managed_automations ? t(`Create a new machine with ${item.captured_automations} paused Automation jobs. Restart a job to run it on the new machine.`, `新机器将包含 ${item.captured_automations} 个已暂停的自动化任务，可按需重新启动。`)
           : t("Launch an independent new machine from this saved snapshot.", "从此快照启动一台独立的新机器。"),
         fields: [
-          ...(mode === "Restore" ? [{ name: "name", label: t("New machine name", "新机器名称"), required: true }] : []),
+          ...(mode === "Restore" ? restoreFields(true) : []),
           ...(policies.length ? [{ name: "volume_policy", label: t("Volume restore policy", "数据卷恢复策略"), value: preferred, options: policies.map(value => ({
             value, label: value === "clone_conflicts" ? t("Create independent writable volumes", "创建独立的可写数据卷") : t("Require exact volume generations", "仅使用完全匹配的数据卷版本"),
           })) }] : []),
@@ -698,8 +729,8 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
           const reference = item.managed_automations && version
             ? { from_snapshot: version.name + "@" + version.version }
             : { snapshot_id: item.snapshot_id }
-          return actions.mutate("restores", { ...reference, ...body,
-            ...(item.managed_automations ? { managed_automations: true } : {}), name: str(form, "name") })
+          return restore(item, form, { ...reference, ...body,
+            ...(item.managed_automations ? { managed_automations: true } : {}) })
         },
       })
       return
@@ -712,14 +743,14 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
         : mode === "Restore" ? t("Launch a new independent machine from this snapshot.", "从此快照启动一台独立的新机器。") : undefined,
       fields: mode === "Rollback" ? [{ name: "task_disposition", label: t("Captured tasks", "已保存的任务"), options: [
         { value: "cancel_captured", label: t("Cancel captured tasks", "取消已保存的任务") }, { value: "resume_captured", label: t("Resume eligible captured tasks", "恢复符合条件的任务") }
-      ] }] : mode === "Restore" ? [{ name: "name", label: t("New machine name", "新机器名称"), required: true }]
+      ] }] : mode === "Restore" ? restoreFields(false)
         : mode === "Verify" ? [{ name: "verification", label: t("Verification", "验证"), options: [{ value: "checksum" }, { value: "restore" }] }] : [],
       act: form => {
         if (mode === "Rollback" && machine) return actions.mutate(base + "/rollback", {
           snapshot_id: item.snapshot_id, expected_generation: machine.binding_generation,
           old_state_policy: "export_then_delete_on_paused", task_disposition: str(form, "task_disposition")
         }, { revision: machine.revision })
-        if (mode === "Restore") return actions.mutate("restores", { snapshot_id: item.snapshot_id, name: str(form, "name") })
+        if (mode === "Restore") return restore(item, form, { snapshot_id: item.snapshot_id })
         if (mode === "Verify") return actions.mutate(resource + "/verify", { verification: str(form, "verification") }, { revision: item.revision })
         return actions.mutate(resource, {}, { method: "DELETE", revision: item.revision })
       }
@@ -747,7 +778,7 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
           {item.managed_automations && <small>{t("Managed Automation ·", "托管自动化 ·")}{" "}{managedVerified ? t(`${item.captured_automations} saved jobs`, `${item.captured_automations} 个已保存任务`) : t("Saved job count unavailable", "暂无已保存任务数量")}</small>}</span>
         {!machine && item.source_machine_id && <a href={"#/machines/"+segment(item.source_machine_id)+"/snapshots"}>{operationTarget(machines, item.source_machine_id)}</a>}
         <div className="actions">
-          <Button variant="outline" size="sm" disabled={!ready || remote || !managedVerified || (!vm && item.task_content !== "clean")}
+          <Button variant="outline" size="sm" disabled={!ready || !managedVerified || (!vm && item.task_content !== "clean")}
             title={t("Launch a new machine from this snapshot", "从此快照启动新机器")} onClick={() => modal("Restore", item)}>{t("New machine", "新建机器")}</Button>
           {choices.length > 0 && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={t("Snapshot actions for ", "快照操作： ") + snapshotName}><Ellipsis/></Button></DropdownMenuTrigger>
             <DropdownMenuContent align="end">{choices.map(mode => <DropdownMenuItem key={mode} onSelect={() => modal(mode, item)}>{mode === "Rollback" ? t("Rollback in place", "原地回滚") : snapshotAction(mode)}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>}

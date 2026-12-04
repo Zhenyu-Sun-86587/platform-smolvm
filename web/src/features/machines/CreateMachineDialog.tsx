@@ -168,6 +168,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
       start: dataDiskGiB ? false : start,
     }
     if (system && runtime) {
+      if (isolated) body.isolated = true
       if (automatic) body.placement = { mode: "auto" }
       else {
         body.runtime_instance_id = runtime.runtime_instance_id
@@ -328,7 +329,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
       </>}
 
       {preview ? <>
-        <label className={styles.checkbox}><input type="checkbox" checked={isolated} disabled={busy || uncertain} onChange={event => setIsolated(event.target.checked)} /> {t("Isolated", "隔离环境")} <CircleHelp size={12} aria-hidden="true" /></label>
+        {system && <label className={styles.checkbox}><input type="checkbox" checked={isolated} disabled={busy || uncertain} onChange={event => setIsolated(event.target.checked)} /> {t("Isolated", "隔离环境")} <CircleHelp size={12} aria-hidden="true" /></label>}
         <label className={styles.field}><span className={styles.fieldCaption}>{t("Labels", "标签")} <CircleHelp size={12} aria-hidden="true" /></span><textarea value={labels} disabled={busy || uncertain} onChange={event => setLabels(event.target.value)} placeholder={"env=prod\nowner=ci"} rows={2} /></label>
       </> : selected && <div className={styles.advanced}>
         <label className={styles.checkbox}><input type="checkbox" checked={start} disabled={busy || uncertain} onChange={event => setStart(event.target.checked)} /> {t("Start after creation", "创建后启动")}</label>

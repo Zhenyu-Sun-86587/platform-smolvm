@@ -154,6 +154,7 @@ function forkMemoryRequest(form: FormData) {
 }
 
 export function copyDialog(m: Machine, actions: Actions, live: boolean, independent = false) {
+  const deep = bundleBound(m)
   actions.dialog({
     title: independent ? t("Fork machine", "创建机器分支") : live ? t("Live Fork", "创建实时分支") : t("Clone machine", "克隆机器"),
     submit: live ? t("Create fork", "创建分支") : t("Create clone", "创建克隆"),
@@ -169,6 +170,7 @@ export function copyDialog(m: Machine, actions: Actions, live: boolean, independ
         required: true,
       },
       ...(independent ? [forkMemoryField(m.capabilities?.["state.independent_fork"])] : []),
+      ...(live && deep ? [{ name: "isolated", label: t("Isolate the new machine", "隔离新机器"), type: "checkbox" as const }] : []),
     ],
     act: (f) =>
       actions.mutate(
@@ -177,6 +179,7 @@ export function copyDialog(m: Machine, actions: Actions, live: boolean, independ
           child_name: str(f, "child_name"),
           expected_generation: m.binding_generation,
           ...(live ? {} : { copy_policy: "managed_clean" }),
+          ...(live && deep && f.has("isolated") ? { isolated: true } : {}),
           ...(independent ? { require_independent: true, ...forkMemoryRequest(f) } : {}),
         },
         { revision: m.revision },
@@ -193,6 +196,7 @@ export function forkBatchDialog(m: Machine, actions: Actions) {
     submit: t("Fork batch", "批量创建分支"),
     fields: [{ name: "children", label: t("Child names, one per line", "子机器名称，每行一个"), type: "textarea", required: true },
       forkMemoryField(m.capabilities?.["state.fork_batch"]),
+      { name: "isolated", label: t("Isolate the new machines", "隔离新机器"), type: "checkbox" },
       ...(managedAvailable ? [
         { name: "managed_agent_sessions", label: t("Record Agent sessions for adoption", "记录可接管的智能体会话"), type: "checkbox" as const },
         { name: "managed_automations", label: t("Copy Automation jobs in the paused state", "复制自动化任务，初始状态为暂停"), type: "checkbox" as const },
@@ -202,6 +206,7 @@ export function forkBatchDialog(m: Machine, actions: Actions) {
       expected_generation: m.binding_generation,
       require_independent: true,
       ...forkMemoryRequest(f),
+      ...(f.has("isolated") ? { isolated: true } : {}),
       ...(managedAvailable && f.has("managed_agent_sessions") ? { managed_agent_sessions: true } : {}),
       ...(managedAvailable && f.has("managed_automations") ? { managed_automations: true } : {}),
       ...(f.has("best_effort") ? { admission: "best_effort" } : {}),
@@ -254,6 +259,7 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
   const [backend, setBackend] = useState<MemoryForkBackend | "">("auto")
   const [managedAgents, setManagedAgents] = useState(false)
   const [managedAutomations, setManagedAutomations] = useState(false)
+  const [isolated, setIsolated] = useState(false)
   const [bestEffort, setBestEffort] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>()
@@ -275,6 +281,7 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
       setCustomNames(false)
       setNamesText("")
       setBackend("auto")
+      setIsolated(false)
     }
   }, [open, m.machine_id, m.name, initialCount, stoppedClone])
 
@@ -314,6 +321,7 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
         op = await actions.mutate<Operation>("machines/" + segment(m.machine_id) + "/fork-batches", {
           expected_generation: m.binding_generation,
           require_independent: true,
+          ...(isolated ? { isolated: true } : {}),
           ...(chosenBackend ? { memory_fork_backend: chosenBackend } : {}),
           ...(power === "running" && managedAgents ? { managed_agent_sessions: true } : {}),
           ...(power === "running" && managedAutomations ? { managed_automations: true } : {}),
@@ -324,6 +332,7 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
         op = await actions.mutate<Operation>("machines/" + segment(m.machine_id) + "/forks", {
           child_name: targetNames[0],
           expected_generation: m.binding_generation,
+          ...(deep && isolated ? { isolated: true } : {}),
           ...(supportsIndependent ? { require_independent: true, ...(chosenBackend ? { memory_fork_backend: chosenBackend } : {}) } : {}),
         }, { revision: m.revision })
       }
@@ -416,6 +425,7 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
       {deep && canCapture && <details className="disclosure">
         <summary>{t("Advanced options", "高级选项")}</summary>
         <div className="stack" style={{ paddingTop: 8 }}>
+          <label className="row" style={{ gap: 8 }}><input type="checkbox" checked={isolated} onChange={event => setIsolated(event.target.checked)} /><span>{t("Isolate the new machines", "隔离新机器")}</span></label>
           <label className="field">
             <span>{t("Memory backend", "内存后端")}</span>
             <select aria-label={t("Memory backend", "内存后端")} value={backend} onChange={event => setBackend(event.target.value as MemoryForkBackend | "")}>
