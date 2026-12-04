@@ -99,6 +99,8 @@ sandboxctl --json machines get name:myapp | jq -r .web_url
 
 已启用的 HTTP(S) 服务中，名称为 `web` 的服务优先，只有一个候选时可直接选用。多个候选缺少 `web` 时返回歧义错误，各服务自己的地址仍可单独使用。机器和服务详情中的地址表示入口已分配，实际可访问状态来自连接观察。
 
+同一台机器可发布多个命名服务。例如机器 `demo` 上的 `api` 和 `web` 分别使用 `api.demo.<apps_domain>`、`web.demo.<apps_domain>`。改目标端口后地址保留。将这些名称解析到网关，并为它们配置匹配的 TLS 证书，或使用网关已配置的签发服务。只覆盖 `*.<apps_domain>` 的 TLS 证书不覆盖两级名称。
+
 ### 复现验收
 
 命令映射、脚本退出码与错误信封在 Go 测试中验证。真实 Guest 验收使用相同构建的两个二进制、匹配的 Runtime Bundle 和 System 镜像。需要 Linux/KVM、root、systemd、隔离网络和足够的临时空间。下列命令在平台仓库根目录运行，`WORK` 应是短路径的专用临时目录；若与其他验收共用主机，先按协调约定取得构建锁和 Worker 实验锁。

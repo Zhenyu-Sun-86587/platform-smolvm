@@ -715,17 +715,21 @@ func (s *Server) serviceHTTP(w http.ResponseWriter, r *http.Request, host string
 	b.HTTP(w, r, check)
 }
 
-func (s *Server) requestedService(j *lifecycle.Job) (service, error) {
+func (s *Server) requestedService(ctx context.Context, j *lifecycle.Job) (service, error) {
 	var v serviceEdit
 	if err := json.Unmarshal(j.Op.Request, &v); err != nil {
 		return service{}, err
 	}
 	svc := service{ID: "svc-" + j.Op.ID[3:], MachineID: j.Op.MachineID, Name: v.Name, Revision: 1, Protocol: v.Protocol, GuestPort: v.GuestPort}
 	if v.Protocol == "http" || v.Protocol == "https" {
-		if s.Config.Gateway.AppsDomain == "" {
-			return service{}, errors.New("gateway apps_domain is required")
+		machine, err := s.DB.GetMachine(ctx, svc.MachineID)
+		if err != nil {
+			return service{}, err
 		}
-		svc.PublicHost = svc.ID + "." + s.Config.Gateway.AppsDomain
+		svc.PublicHost = namedHTTPSHost(machine.Name, svc.Name, s.Config.Gateway.AppsDomain)
+		if svc.PublicHost == "" {
+			return service{}, &lifecycle.Failure{Code: "NAMED_HTTPS_ADDRESS_INVALID", Message: "configure an applications domain that fits the machine and service name"}
+		}
 	}
 	if v.Readiness != nil {
 		svc.Readiness = *v.Readiness
@@ -760,8 +764,18 @@ func (s *Server) insertService(ctx context.Context, tx *sql.Tx, svc service, ena
 			return errors.New("no free mTLS port")
 		}
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO services(id,machine_id,name,revision,kind,guest_port,public_host,public_port,readiness_json,access_json,enabled) VALUES(?,?,?,1,?,?,?,?,?, '{"private":true}',?)`, svc.ID, svc.MachineID, svc.Name, svc.Protocol, svc.GuestPort, domain, publicPort, string(lifecycle.JSON(svc.Readiness)), enabled)
-	return err
+	result, err := tx.ExecContext(ctx, `INSERT INTO services(id,machine_id,name,revision,kind,guest_port,public_host,public_port,readiness_json,access_json,enabled)
+		VALUES(?,?,?,1,?,?,?,?,?, '{"private":true}',?) ON CONFLICT(public_host) DO NOTHING`, svc.ID, svc.MachineID, svc.Name, svc.Protocol, svc.GuestPort, domain, publicPort, string(lifecycle.JSON(svc.Readiness)), enabled)
+	if err != nil {
+		return err
+	}
+	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+		if err != nil {
+			return err
+		}
+		return &lifecycle.Failure{Code: "NAMED_HTTPS_ADDRESS_IN_USE", Message: "this machine and service name resolve to an existing HTTPS address"}
+	}
+	return nil
 }
 
 func (s *Server) editService(ctx context.Context, j *lifecycle.Job) error {
@@ -779,7 +793,7 @@ func (s *Server) editService(ctx context.Context, j *lifecycle.Job) error {
 	var host uint16
 	desired := append([]rt.Port{}, o.Ports...)
 	if j.Op.Kind == "service_create" {
-		svc, err = s.requestedService(j)
+		svc, err = s.requestedService(ctx, j)
 		if err != nil {
 			return err
 		}

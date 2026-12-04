@@ -59,7 +59,8 @@ func (s *Server) machineWebNavigation(w http.ResponseWriter, r *http.Request, ho
 func (s *Server) httpServiceForHost(ctx context.Context, host string) (service, error) {
 	id := s.webMachine(host)
 	if id == "" {
-		return readService(s.DB.ReadDB().QueryRowContext(ctx, "SELECT "+serviceCols+" FROM services WHERE public_host=? AND kind IN ('http','https') AND enabled=1", host))
+		return readService(s.DB.ReadDB().QueryRowContext(ctx, "SELECT "+serviceCols+` FROM services WHERE public_host=? AND kind IN ('http','https') AND enabled=1
+			AND EXISTS (SELECT 1 FROM machines WHERE id=services.machine_id AND deleted_at IS NULL)`, host))
 	}
 	rows, err := s.DB.ReadDB().QueryContext(ctx, "SELECT "+serviceCols+` FROM services
 		WHERE machine_id=? AND enabled=1 AND kind IN ('http','https') AND public_host IS NOT NULL

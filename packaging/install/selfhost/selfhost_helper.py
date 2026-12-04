@@ -587,6 +587,69 @@ def san_for_host(host: str) -> str:
         return f"DNS:{host}"
 
 
+def named_service_issuer_paths(tls_dir: Path, domain: str) -> tuple[Path, Path]:
+    labels = domain.split(".")
+    if len(domain) > 253 or len(labels) < 2 or any(
+        not label.isascii() or not 1 <= len(label) <= 63 or not label[0].isalnum()
+        or not label[-1].isalnum() or not label.replace("-", "").isalnum() for label in labels
+    ):
+        raise ValueError("invalid applications domain")
+    digest = hashlib.sha256(domain.encode()).hexdigest()[:16]
+    return tls_dir / f"named-services-{digest}.pem", tls_dir / f"named-services-{digest}.key"
+
+
+def ensure_named_service_issuer(tls_dir: Path, domain: str) -> None:
+    cert, key = named_service_issuer_paths(tls_dir, domain)
+    if cert.is_file() and key.is_file():
+        return
+    with tempfile.TemporaryDirectory(dir=tls_dir) as directory:
+        staged = Path(directory)
+        csr, temporary_key, temporary_cert = (staged / name for name in ("issuer.csr", "issuer.key", "issuer.pem"))
+        extensions = staged / "extensions"
+        extensions.write_text("basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign\n"
+                              f"nameConstraints=critical,permitted;DNS:.{domain}\n", encoding="ascii")
+        _openssl("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                 "-subj", "/CN=Deepfork Named Services CA", "-keyout", str(temporary_key), "-out", str(csr))
+        _openssl("x509", "-req", "-sha256", "-in", str(csr), "-CA", str(tls_dir / "ca.pem"),
+                 "-CAkey", str(tls_dir / "ca.key"), "-set_serial", hex(secrets.randbits(128)), "-days", "3650",
+                 "-extfile", str(extensions), "-out", str(temporary_cert))
+        _install_file(temporary_key, key, 0o640)
+        _install_file(temporary_cert, cert, 0o644)
+
+
+def named_service_issuer_config(tls_dir: Path, domain: str) -> dict[str, str]:
+    cert, key = named_service_issuer_paths(tls_dir, domain)
+    return {
+        "mode": "local_ca",
+        "intermediate_cert_file": str(cert),
+        "intermediate_key_file": str(key),
+        "root_cert_file": str(tls_dir / "ca.pem"),
+    }
+
+
+def cmd_ensure_named_service_tls(args: argparse.Namespace) -> None:
+    path = Path(args.config)
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return
+    gateway = config.get("gateway", {})
+    domain = gateway.get("apps_domain")
+    cert = Path(config.get("api", {}).get("tls_cert_file", ""))
+    tls_dir = Path(args.tls_dir)
+    if not domain or "named_service_tls" in gateway or gateway.get("custom_domains") or cert != tls_dir / "server.pem":
+        return
+    ensure_named_service_issuer(tls_dir, domain)
+    gateway["named_service_tls"] = named_service_issuer_config(tls_dir, domain)
+    previous = path.stat()
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory) / path.name
+        staged.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+        staged.chmod(previous.st_mode & 0o777)
+        os.chown(staged, previous.st_uid, previous.st_gid)
+        staged.replace(path)
+
+
 def cmd_gen_server_tls(args: argparse.Namespace) -> None:
     tls_dir = Path(args.tls_dir)
     ca_pem, ca_key = ensure_ca(tls_dir)
@@ -596,6 +659,7 @@ def cmd_gen_server_tls(args: argparse.Namespace) -> None:
         if entry not in sans:
             sans.append(entry)
     if args.apps_domain:
+        ensure_named_service_issuer(tls_dir, args.apps_domain)
         for d in (f"DNS:{args.apps_domain}", f"DNS:*.{args.apps_domain}"):
             if d not in sans:
                 sans.append(d)
@@ -644,6 +708,11 @@ def cmd_write_platform_config(args: argparse.Namespace) -> None:
         cfg["api"]["tls_key_file"] = args.tls_key
     if args.apps_domain:
         cfg["gateway"] = {"apps_domain": args.apps_domain}
+        cert = Path(args.tls_cert)
+        if cert.name == "server.pem":
+            issuer = named_service_issuer_config(cert.parent, args.apps_domain)
+            if Path(issuer["intermediate_cert_file"]).is_file():
+                cfg["gateway"]["named_service_tls"] = issuer
     if args.serve_id and args.bundle_digest and args.state_reader_id and args.serve_sock and args.manifest:
         route: dict[str, Any] = {
             "instance_id": args.serve_id,
@@ -1109,6 +1178,11 @@ def main() -> None:
     tls.add_argument("--host", action="append", default=[])
     tls.add_argument("--apps-domain", default="")
     tls.set_defaults(func=cmd_gen_server_tls)
+
+    named_tls = sub.add_parser("ensure-named-service-tls")
+    named_tls.add_argument("--config", required=True)
+    named_tls.add_argument("--tls-dir", required=True)
+    named_tls.set_defaults(func=cmd_ensure_named_service_tls)
 
     pc = sub.add_parser("write-platform-config")
     pc.add_argument("--out", required=True)

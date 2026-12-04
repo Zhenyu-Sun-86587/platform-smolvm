@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	"encoding/pem"
 	"errors"
 	"math/big"
 	"net"
@@ -234,8 +235,6 @@ func (s *Server) IngressTLS() (*tls.Config, error) {
 	}
 	s.ingress.botVerifier = bot
 	switch cfg := s.Config.Gateway.Domains; cfg.Mode {
-	case "":
-		return nil, nil
 	case "local_ca":
 		issuer, err := loadLocalDomainCA(cfg)
 		if err != nil {
@@ -251,6 +250,9 @@ func (s *Server) IngressTLS() (*tls.Config, error) {
 			Prompt: autocert.AcceptTOS, Cache: autocert.DirCache(cache), Email: cfg.Email,
 			Client: &acme.Client{DirectoryURL: cfg.DirectoryURL},
 			HostPolicy: func(ctx context.Context, host string) error {
+				if _, ok := s.publishedNamedHTTPS(ctx, host); ok && s.Config.Gateway.NamedServiceTLS.Mode == "" {
+					return nil
+				}
 				d, err := s.domainByHost(ctx, host)
 				if err != nil || d.State != "pending_certificate" && d.State != "active" {
 					return errors.New("domain has no verified DNS binding")
@@ -260,15 +262,38 @@ func (s *Server) IngressTLS() (*tls.Config, error) {
 		}
 		s.ingress.domainIssuer = acmeDomainIssuer{manager}
 	}
+	s.ingress.namedIssuer = s.ingress.domainIssuer
+	if cfg := s.Config.Gateway.NamedServiceTLS; cfg.Mode == "local_ca" {
+		issuer, err := loadLocalDomainCA(cfg)
+		if err != nil {
+			return nil, err
+		}
+		s.ingress.namedIssuer = issuer
+	}
+	if s.ingress.domainIssuer == nil && s.ingress.namedIssuer == nil {
+		return nil, nil
+	}
+	var configured *x509.Certificate
+	if raw, err := os.ReadFile(s.Config.API.TLSCert); err == nil {
+		if first, _ := pem.Decode(raw); first != nil {
+			configured, _ = x509.ParseCertificate(first.Bytes)
+		}
+	}
 	return &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"h2", "http/1.1", acme.ALPNProto},
 		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			host := strings.ToLower(hello.ServerName)
 			if !config.DNSHostname(host) {
 				return nil, nil
 			}
+			if service, ok := s.publishedNamedHTTPS(hello.Context(), host); ok && s.ingress.namedIssuer != nil {
+				if slices.Equal(hello.SupportedProtos, []string{acme.ALPNProto}) {
+					return s.ingress.namedIssuer.challenge(hello)
+				}
+				return s.namedHTTPSCertificate(hello, service, configured)
+			}
 			if slices.Equal(hello.SupportedProtos, []string{acme.ALPNProto}) {
 				d, err := s.domainByHost(hello.Context(), host)
-				if err != nil || d.State != "pending_certificate" && d.State != "active" {
+				if s.ingress.domainIssuer == nil || err != nil || d.State != "pending_certificate" && d.State != "active" {
 					return nil, errors.New("unknown ACME challenge domain")
 				}
 				return s.ingress.domainIssuer.challenge(hello)
@@ -411,6 +436,14 @@ func (s *Server) reconcileDomains(ctx context.Context) {
 }
 
 func (s *Server) reconcileDomainsOnce(ctx context.Context) {
+	s.ingress.namedCertificates.Range(func(key, value any) bool {
+		host := key.(string)
+		service, live := s.publishedNamedHTTPS(ctx, host)
+		if !live || service.ID != value.(liveDomainCertificate).ID {
+			s.ingress.namedCertificates.CompareAndDelete(key, value)
+		}
+		return true
+	})
 	_, _ = s.DB.DB().ExecContext(ctx, `DELETE FROM machine_domains WHERE machine_id IN
 		(SELECT id FROM machines WHERE deleted_at IS NOT NULL)`)
 	if s.ingress.domainIssuer == nil {
@@ -441,6 +474,7 @@ func (s *Server) reconcileDomainsOnce(ctx context.Context) {
 		}
 		return true
 	})
+
 	resolver := s.domainResolver()
 	for _, d := range desired {
 		if ctx.Err() != nil {

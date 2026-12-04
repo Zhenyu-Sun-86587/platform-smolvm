@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 from authorized_services_kvm import (
-    NETWORK, PROGRAM, RECEIPTS, SERVICE_PORT, create_service, identity, machine, tls_setup,
+    NETWORK, PROGRAM, RECEIPTS, SERVICE_PORT, create_service, identity, machine, tls_setup, token,
     wait_for, write_service,
 )
 from managed_system_vsock import Platform
@@ -26,11 +26,12 @@ def serve(platform, ref, protocol, port):
     wait_for(lambda: f":{port:04X}".encode() in platform.guest(ref, ["cat", f"/proc/net/{table}"]))
 
 
-def public_http(platform, host, receipt):
+def public_http(platform, host, receipt, credential=None):
     context = platform.tls[2]
     with socket.create_connection(("127.0.0.1", platform.port), timeout=45) as plain:
         with context.wrap_socket(plain, server_hostname=host) as conn:
-            conn.sendall(f"POST /receipt/{receipt} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
+            auth = f"Authorization: Bearer {credential}\r\n" if credential else ""
+            conn.sendall(f"POST /receipt/{receipt} HTTP/1.1\r\nHost: {host}\r\n{auth}Content-Length: 0\r\nConnection: close\r\n\r\n".encode())
             with closing(http.client.HTTPResponse(conn)) as response:
                 response.begin()
                 return response.status, response.read()
@@ -53,8 +54,67 @@ def raw_echo(public_port, protocol, payload, timeout):
         return conn.recv(4096)
 
 
+def named_https(platform, mid, ref):
+    program = r"""
+use IO::Socket::INET;
+my ($port, $label) = @ARGV;
+my $listener = IO::Socket::INET->new(LocalPort=>$port, Listen=>4, ReuseAddr=>1) or die $!;
+while (my $client = $listener->accept()) {
+    while (my $line = <$client>) { last if $line eq "\r\n"; }
+    my $size = length($label);
+    print $client "HTTP/1.1 200 OK\r\nContent-Length: $size\r\nConnection: close\r\n\r\n$label";
+    close $client;
+}
+"""
+    path = f"machines/{mid}"
+    for offset, label in enumerate(("api", "web", "new-api")):
+        port = SERVICE_PORT + offset
+        platform.guest(ref, ["systemd-run", "--unit=named-https-" + label, "/usr/bin/perl", "-e", program, str(port), label])
+        wait_for(lambda: f":{port:04X}".encode() in platform.guest(ref, ["cat", "/proc/net/tcp"]))
+
+    def publish(label, port):
+        operation = platform.complete(platform.change(path + "/services", "publish-" + label,
+                                      dict(name=label, guest_port=port, protocol="http"), platform.app(path)))
+        return platform.app(f"services/{operation['result']['service_id']}")
+
+    api, web = publish("api", SERVICE_PORT), publish("web", SERVICE_PORT + 1)
+    auth = token(platform, mid)
+    for service, label in [(api, "api"), (web, "web")]:
+        host = service["public_host"]
+        assert host == f"{label}.sdk-batch02-ingress.owned-services.test", host
+        assert public_http(platform, host, label)[0] == 401
+        assert public_http(platform, host, label, auth) == (200, label.encode())
+    service_path = "services/" + api["service_id"]
+    headers = {"If-Control-Epoch": platform.epoch, "Idempotency-Key": "switch-api-port",
+               "If-Match": f'"{api["revision"]}"'}
+    platform.complete(platform.app(service_path, "PATCH", {"guest_port": SERVICE_PORT + 2}, headers, status=202))
+    updated = platform.app(service_path)
+    assert updated["public_host"] == api["public_host"] and updated["guest_port"] == SERVICE_PORT + 2
+    assert public_http(platform, updated["public_host"], "switched", auth) == (200, b"new-api")
+    assert public_http(platform, web["public_host"], "unchanged", auth) == (200, b"web")
+    print(json.dumps({"case": "named-https", "hosts": [api["public_host"], web["public_host"]], "changed_port": updated["guest_port"]}))
+
+
+def configure_named_https_certificate(platform_root, keys, gateway):
+    helper = Path(__file__).resolve().parents[2] / "packaging/install/selfhost/selfhost_helper.py"
+    command = [sys.executable, "-B", helper]
+    subprocess.check_output([*command, "gen-server-tls", "--tls-dir", keys,
+                             "--host", "127.0.0.1", "--apps-domain", gateway["apps_domain"]])
+    config = platform_root / "generated-named-service.json"
+    subprocess.check_output([*command, "write-platform-config", "--out", config,
+                             "--state-dir", platform_root / "platform", "--templates-file", platform_root / "templates.json",
+                             "--listen", "127.0.0.1:8333", "--public-origin", "https://127.0.0.1:8333",
+                             "--tls-cert", keys / "server.pem", "--tls-key", keys / "server.key",
+                             "--apps-domain", gateway["apps_domain"], "--official-sock", platform_root / "official.sock",
+                             "--official-data-dir", platform_root / "official"])
+    gateway.update(json.loads(config.read_text())["gateway"])
+    assert gateway["named_service_tls"]["mode"] == "local_ca"
+
+
 def exercise(platform, case, sandboxctl):
     mid, _, ref = machine(platform, "sdk batch02 ingress", "native")
+    if case == "named-https":
+        return named_https(platform, mid, ref)
     path = f"machines/{mid}"
     host = f"vm-{mid.removeprefix('m_')}.owned-services.test"
     write_service(platform, ref)
@@ -126,7 +186,7 @@ def main():
     for name in ("bundle", "platformd", "system-image"):
         parser.add_argument("--" + name, type=lambda value: Path(value).resolve(strict=True), required=True)
     parser.add_argument("--sandboxctl", type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--case", choices=("https-public", "raw-standby", "guest-raw"), required=True)
+    parser.add_argument("--case", choices=("https-public", "named-https", "raw-standby", "guest-raw"), required=True)
     parser.add_argument("--work-dir", default="/var/tmp", type=Path)
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -147,7 +207,8 @@ def main():
                        check=True, stdout=subprocess.DEVNULL)
         stack.callback(subprocess.run, ["systemctl", "stop", slice_name], check=True)
         os.environ["SMOLVM_WORKER_SLICE_NAME"] = slice_name
-        _, tls, gateway = tls_setup(root)
+        keys, tls, gateway = tls_setup(root)
+        configure_named_https_certificate(root, keys, gateway)
         gateway.update(raw_public_host="127.0.0.1", raw_port_range=[46040, 46059])
         platform = Platform(args, root, stack, (NETWORK,), tls=tls, gateway=gateway)
         try:

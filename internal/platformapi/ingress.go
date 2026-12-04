@@ -14,11 +14,13 @@ import (
 )
 
 type ingressRuntime struct {
-	probes       sync.Map
-	raw          sync.Map
-	certificates sync.Map
-	domainIssuer domainIssuer
-	botVerifier  *botVerifier
+	probes            sync.Map
+	raw               sync.Map
+	certificates      sync.Map
+	namedCertificates sync.Map
+	domainIssuer      domainIssuer
+	namedIssuer       domainIssuer
+	botVerifier       *botVerifier
 }
 
 type ingressSettings struct {
