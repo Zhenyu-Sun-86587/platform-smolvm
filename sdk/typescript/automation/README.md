@@ -68,3 +68,35 @@ carry `AutomationError.code` and may include an execution ID for recovery.
 top-level property to persist it. For example, use
 `state.items = [...state.items, result]`. Registration code may rerun after
 restart, so arrange external writes to tolerate retries.
+
+
+## Connect to a browser on a local device
+
+Pair the device and enable the local bridge and Chrome sharing in the macOS
+menu, or run this on the device with Chrome installed.
+
+```sh
+sandboxctl daemon settings --bridge=true --browser=true
+sandboxctl daemon start
+```
+
+After the owner gives the Guest a self-scoped `local_bridge.read` grant, list
+devices with `sandboxctl guest local devices`. Pass the ID or label of the
+device that advertises `browser_cdp`.
+
+```ts
+import { platform } from "@sandbox-platform/automation"
+import { chromium } from "playwright-core"
+
+const browser = await platform().localBridge.connectBrowser(chromium, { device: "my-mac" })
+try {
+  const page = await browser.contexts()[0].newPage()
+  await page.goto("https://example.com")
+  console.log(await page.title())
+} finally {
+  await browser.close()
+}
+```
+
+Chrome uses a separate profile for the paired device. The connection ends
+after two minutes or when the device’s browser sharing or authorization ends.

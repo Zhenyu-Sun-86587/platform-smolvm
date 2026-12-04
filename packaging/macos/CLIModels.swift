@@ -33,6 +33,7 @@ struct DaemonStatus: Decodable, Sendable {
     let running: Bool
     let sshSyncEnabled: Bool
     let bridgeEnabled: Bool
+    let browserEnabled: Bool?
     let platformConnected: Bool
     let bridgeConnected: Bool
     let lastSshSyncAt: String?

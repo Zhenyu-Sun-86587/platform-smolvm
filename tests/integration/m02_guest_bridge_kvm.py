@@ -76,8 +76,19 @@ class Device:
     def ctl(self, *args, code=0):
         return self.run([self.cli, "--config-dir", self.config, *args], code)
 
-    def start(self, stack):
+    def start(self, stack, *, browser=None):
+        if browser:
+            bin_dir = self.home / "bin"
+            bin_dir.mkdir(mode=0o700)
+            wrapper = bin_dir / "google-chrome"
+            # The isolated test daemon runs as root. Normal device users run
+            # the installed Chrome with its sandbox enabled.
+            wrapper.write_text("#!/bin/sh\nexec " + shlex.quote(str(browser)) + ' --no-sandbox "$@"\n')
+            wrapper.chmod(0o700)
+            self.env["PATH"] = str(bin_dir) + ":" + self.env["PATH"]
         self.ctl("daemon", "settings", "--ssh-sync=false", "--bridge=true")
+        if browser:
+            self.ctl("daemon", "settings", "--browser=true")
         saved = self.home / "shared.txt"
         saved.write_bytes(self.body)
         self.ctl("local", "share", "add", "report", saved)
@@ -292,6 +303,54 @@ ssh -F /dev/null -p 2222 -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent
     print("Restarted Guest cannot recover a receipt from the previous execution", flush=True)
 
 
+def exercise_device_browser(platform, ca, stack):
+    machine_id = create_machine(platform, "m02-device-browser")
+    _view, execution = platform.context(machine_id)
+    guest_probe(platform, execution)
+    platform.change("guest-grants", "m02-browser-grant", {
+        "source_machine_id": machine_id, "action": ACTION, "automatic": True, "scope": "self",
+        "maximum_uses": 20, "expires_at": due(1200),
+    }, status=200)
+    alpha, beta = Device(platform, ca, "alpha"), Device(platform, ca, "beta")
+    alpha.start(stack, browser=platform.args.browser_executable)
+    beta.start(stack)
+    def ready():
+        devices = {row["device_id"]: row for row in platform.app("local-bridge/devices")["devices"]}
+        return (devices.get(alpha.id, {}).get("connected") and devices.get(beta.id, {}).get("connected")
+                and "browser_cdp" in devices[alpha.id]["capabilities"]
+                and "browser_cdp" not in devices[beta.id]["capabilities"])
+    wait_for(ready, timeout=20)
+
+    script = r"""
+import assert from "node:assert/strict";
+import { GuestClient } from "/opt/sandbox-automation/node_modules/@sandbox-platform/client/dist/node-guest.js";
+import { chromium } from "/opt/sandbox-browser/playwright/index.mjs";
+const [enabled, disabled] = process.argv.slice(2);
+const bridge = new GuestClient().localBridge;
+await assert.rejects(bridge.connectBrowser(chromium, { device: disabled }), /BRIDGE_CAPABILITY_DISABLED/);
+const browser = await bridge.connectBrowser(chromium, { device: enabled });
+try {
+  const page = await browser.contexts()[0].newPage();
+  await page.goto("data:text/html,<title>Authorized device Chrome</title><h1>Browser relay</h1>");
+  assert.equal(await page.title(), "Authorized device Chrome");
+} finally {
+  await browser.close();
+}
+console.log("Playwright used only the explicitly selected device’s dedicated Chrome");
+"""
+    test_path = "/tmp/m02-local-browser.mjs"
+    platform.guest(execution, ["/bin/sh", "-ec", 'cat > "$1"', "stage", test_path], stdin=script)
+    output = platform.guest(execution, ["/opt/sandbox-automation/bin/node", test_path, alpha.id, beta.id])
+    assert b"dedicated Chrome" in output, output
+    profile = alpha.config / "profiles/default" / f"chrome-{alpha.id}"
+    assert profile.is_dir() and (profile / "Default").is_dir(), profile
+    assert not (beta.config / "profiles/default" / f"chrome-{beta.id}").exists()
+    alpha.ctl("daemon", "settings", "--browser=false")
+    wait_for(lambda: all("browser_cdp" not in row.get("capabilities", [])
+                         for row in platform.app("local-bridge/devices")["devices"]), timeout=15)
+    print(output.decode().strip(), flush=True)
+
+
 def exercise_claude_clipboard(platform, ca, stack):
     node = create_machine(platform, "m02-clipboard")
     machine = "machines/" + node
@@ -405,7 +464,7 @@ def main():
     for name in ("bundle", "platformd", "system-image", "sandboxctl"):
         parser.add_argument("--" + name, type=lambda path: Path(path).resolve(strict=True), required=True)
     parser.add_argument("--probe", type=lambda path: Path(path).resolve(strict=True), help="Guest relay probe for the full scenario")
-    parser.add_argument("--scenario", choices=("full", "cli-live", "claude-clipboard", "cli-reboot", "cli-checkpoint", "cli-stopped-resize", "cli-create-volumes", "cli-fork-states"), default="full",
+    parser.add_argument("--scenario", choices=("full", "cli-live", "claude-clipboard", "device-browser", "cli-reboot", "cli-checkpoint", "cli-stopped-resize", "cli-create-volumes", "cli-fork-states"), default="full",
                         help="Select an isolated Guest, device, or lifecycle check")
     parser.add_argument("--fork-power", choices=FORK_POWERS,
                         help="Limit cli-fork-states to one source state. Defaults to all source states.")
@@ -413,6 +472,8 @@ def main():
     parser.add_argument("--python-deps", type=lambda path: Path(path).resolve(strict=True), help="Offline Python dependency directory for cli-reboot")
     for tool in ("claude-native", "clipboard-xclip", "xvfb"):
         parser.add_argument("--" + tool, type=lambda path: Path(path).resolve(strict=True))
+    parser.add_argument("--browser-executable", type=lambda path: Path(path).resolve(strict=True),
+                        help="Offline Chrome/Chromium executable for the authorized local device")
     parser.add_argument("--work-dir", type=Path,
                         help="Defaults to /var/tmp on ext4 for lifecycle checks, /dev/shm for device checks")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
@@ -423,6 +484,8 @@ def main():
         parser.error("--claude-native, --clipboard-xclip and --xvfb are required for claude-clipboard")
     if args.scenario == "cli-reboot" and (args.node is None or args.python_deps is None):
         parser.error("cli-reboot requires --node and --python-deps")
+    if args.scenario == "device-browser" and not args.browser_executable:
+        parser.error("--browser-executable is required for device-browser")
     if args.fork_power and args.scenario != "cli-fork-states":
         parser.error("--fork-power requires --scenario cli-fork-states")
     use_ext4 = args.scenario in EXT4_SCENARIOS
@@ -452,7 +515,7 @@ def main():
                            check=True, stdout=subprocess.DEVNULL)
             stack.callback(subprocess.run, ["systemctl", "stop", unit], check=True)
             os.environ["SMOLVM_WORKER_SLICE_NAME"] = unit
-        if args.scenario in ("full", "claude-clipboard"):
+        if args.scenario in ("full", "claude-clipboard", "device-browser"):
             image = root / "system.ext4"
             subprocess.run(["cp", "--reflink=auto", "--sparse=always", args.system_image, image], check=True)
             if args.scenario == "claude-clipboard":
@@ -486,6 +549,8 @@ def main():
                       ext4_mount_evidence(root / "catalog"), flush=True)
             if args.scenario == "claude-clipboard":
                 exercise_claude_clipboard(platform, keys / "ca.pem", stack)
+            elif args.scenario == "device-browser":
+                exercise_device_browser(platform, keys / "ca.pem", stack)
             elif args.scenario != "full":
                 exercise_live_cli(platform, keys / "ca.pem")
             else:

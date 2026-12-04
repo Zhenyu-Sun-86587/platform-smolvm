@@ -223,6 +223,9 @@ struct DevicesView: View {
                 }
                 Toggle("Enable local bridge", isOn: Binding(get: { daemon?.bridgeEnabled == true },
                         set: { store.changeDaemon(["settings", "--bridge=\($0)"]) })).disabled(daemon == nil)
+                Toggle("Share Dedicated Chrome", isOn: Binding(get: { daemon?.browserEnabled == true },
+                        set: { store.changeDaemon(["settings", "--browser=\($0)"]) }))
+                    .disabled(daemon?.bridgeEnabled != true)
                 Button("Share Clipboard Image", action: store.shareClipboard)
                     .disabled(daemon?.running != true || daemon?.bridgeEnabled != true)
                 if let daemon, daemon.running && daemon.bridgeEnabled {

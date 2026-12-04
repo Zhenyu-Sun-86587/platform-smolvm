@@ -19,11 +19,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
+	"sandbox-platform/internal/localbrowser"
 )
 
 const (
@@ -191,10 +193,14 @@ func (c *client) setLocalBridge(settings *daemonSettings, enabled bool) error {
 		}
 		if settings.BridgeDevice != profile.DeviceID || settings.BridgeOrigin != profile.Origin {
 			settings.Shares = nil
+			settings.Browser = false
 		}
 		settings.BridgeDevice, settings.BridgeOrigin = profile.DeviceID, profile.Origin
 	}
 	settings.Bridge = enabled
+	if !enabled {
+		settings.Browser = false
+	}
 	return nil
 }
 
@@ -442,7 +448,7 @@ func (c *client) readRemoteBridge(cmd *cobra.Command, path string, request bridg
 	return ctx.Err()
 }
 
-func (c *client) pollLocalBridge(ctx context.Context, runtime *daemonRuntime, profile localProfile) {
+func (c *client) pollLocalBridge(ctx context.Context, runtime *daemonRuntime, profile localProfile, browserEnabled bool) {
 	api := profile.platformClient()
 	const path = bridgePath + "/connect"
 	capabilities := struct {
@@ -450,6 +456,12 @@ func (c *client) pollLocalBridge(ctx context.Context, runtime *daemonRuntime, pr
 	}{[]string{"files", bridgeClipboardPNG}}
 	if canReadCurrentClipboard() {
 		capabilities.Capabilities = append(capabilities.Capabilities, bridgeCurrentPNG)
+	}
+	var browserTasks sync.WaitGroup
+	defer browserTasks.Wait()
+	browserSlot := make(chan struct{}, 1)
+	if browserEnabled {
+		capabilities.Capabilities = append(capabilities.Capabilities, localbrowser.Capability)
 	}
 	defer func() {
 		capabilities.Capabilities = []string{}
@@ -496,7 +508,22 @@ func (c *client) pollLocalBridge(ctx context.Context, runtime *daemonRuntime, pr
 		})
 		if received && bridgeRequestID.MatchString(delivery.ID) && delivery.DeviceID == profile.DeviceID &&
 			time.Now().Before(delivery.ExpiresAt) && time.Until(delivery.ExpiresAt) <= 2*time.Minute {
-			c.deliverLocalBridge(ctx, api, delivery)
+			if delivery.Type == localbrowser.Capability {
+				if browserEnabled {
+					select {
+					case browserSlot <- struct{}{}:
+						browserTasks.Go(func() {
+							defer func() { <-browserSlot }()
+							if err := c.serveDeviceBrowser(ctx, api, delivery); err != nil && ctx.Err() == nil {
+								runtime.update(func(s *daemonStatus) { s.BridgeErr = daemonConnectionError(err) })
+							}
+						})
+					default:
+					}
+				}
+			} else {
+				c.deliverLocalBridge(ctx, api, delivery)
+			}
 		}
 		// Avoid a hot loop against a server that does not hold empty requests.
 		if !received && !daemonDelay(ctx, 250*time.Millisecond) {
