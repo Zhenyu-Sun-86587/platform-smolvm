@@ -34,6 +34,8 @@ class AppProvider(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), AppHandler)
         self.inputs = []
         self.account_active = True
+        self.consent_url = None
+        self.authorization = None
 
     @property
     def base_url(self):
@@ -67,7 +69,7 @@ class AppHandler(BaseHTTPRequestHandler):
             return self.reply({
                 "id": ACCOUNT, "toolkit": {"slug": "github"},
                 "auth_config": {"id": "ac_m07", "is_disabled": False},
-                "status": "ACTIVE" if self.server.account_active else "INACTIVE",
+                "status": "ACTIVE" if self.server.account_active else ("INITIATED" if self.server.authorization else "INACTIVE"),
                 "is_disabled": False,
             })
         if path == "/tools":
@@ -77,10 +79,15 @@ class AppHandler(BaseHTTPRequestHandler):
         if path == "/triggers_types":
             return self.reply({"items": [], "total_pages": 1})
         session = "/tool_router/session"
+        if path == f"{session}/trs_m07/link" and self.command == "POST" and self.server.consent_url:
+            self.server.authorization = self.body()
+            return self.reply({"connected_account_id": ACCOUNT, "redirect_url": self.server.consent_url})
         if path in (session, f"{session}/trs_m07"):
             if self.command == "POST":
                 body = self.body()
-                if body.get("connected_accounts") != {"github": [ACCOUNT]}:
+                accounts = body.get("connected_accounts")
+                authorizing = self.server.consent_url and not self.server.account_active
+                if (authorizing and accounts) or (not authorizing and accounts != {"github": [ACCOUNT]}):
                     return self.reply({"message": "Wrong session account"}, 400)
             return self.reply({
                 "session_id": "trs_m07", "mcp": {"type": "http", "url": self.server.base_url + "/mcp"},
