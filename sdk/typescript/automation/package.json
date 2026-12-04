@@ -1,6 +1,6 @@
 {
   "name": "@sandbox-platform/automation",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "TypeScript API for Sandbox Platform Guest automations",
   "type": "module",
   "exports": {
@@ -23,7 +23,7 @@
     "typescript": "5.7.3"
   },
   "peerDependencies": {
-    "@sandbox-platform/client": "^0.1.0"
+    "@sandbox-platform/client": "^0.2.0"
   },
   "peerDependenciesMeta": {
     "@sandbox-platform/client": { "optional": true }

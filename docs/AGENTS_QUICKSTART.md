@@ -117,7 +117,7 @@ PY
 
 ### Delegate from a guest
 
-Install the 0.1.1 SDK in a parent machine with Guest access enabled. Set `CHILD_MACHINE` to the ID of a running child that this parent created. The child needs a working harness login. `GuestClient` uses the parent machine's verified identity, so these examples do not require a platform token.
+Install the SDK bundled with this release in a parent machine with Guest access enabled. Set `CHILD_MACHINE` to the ID of a running child that this parent created. The child needs a working harness login. `GuestClient` uses the parent machine's verified identity, so these examples do not require a platform token.
 
 ```bash
 node --input-type=module <<'JS'
