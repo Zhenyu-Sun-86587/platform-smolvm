@@ -92,6 +92,29 @@ def wait_for(probe, timeout=90, retry=(OSError,), *, interval=0.2):
     raise TimeoutError(f"fixture command exceeded its deadline: {last_error}")
 
 
+def start_fixture_worker_slice(stack, prefix):
+    """Create the VM slice before the Worker reads its cgroup memory budget."""
+    unlimited = (1 << 64) - 1  # systemd's uint64 representation of infinity
+    raw_limit = os.environ.get("BENCH_SLICE_MEMORY_MAX_BYTES")
+    limit = unlimited if raw_limit is None else int(raw_limit)
+    if raw_limit is not None and not 0 < limit < unlimited:
+        raise ValueError("BENCH_SLICE_MEMORY_MAX_BYTES must be a finite positive byte count")
+
+    slice_name = f"{prefix}{os.getpid()}_{os.urandom(4).hex()}.slice"
+    subprocess.run([
+        "busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
+        slice_name, "fail", "3",
+        "MemoryAccounting", "b", "true",
+        "MemoryMax", "t", str(limit),
+        "MemoryHigh", "t", str(unlimited),
+        "0",
+    ], check=True, stdout=subprocess.DEVNULL)
+    stack.callback(subprocess.run, ["systemctl", "stop", slice_name], check=True)
+    wait_for(Path("/sys/fs/cgroup", slice_name, "memory.max").is_file, timeout=10)
+    return slice_name
+
+
 def digest(path):
     with path.open("rb") as source:
         return "sha256:" + hashlib.file_digest(source, "sha256").hexdigest()
@@ -1908,13 +1931,7 @@ def main():
         root = Path(directory)
         root.chmod(0o755)
         if selection[0].startswith("packet-cut-") or selection[0] == "packet-activity" or selection[0] in INSTALLED_CASES:
-            slice_name = f"smolvmcut{os.getpid()}_{os.urandom(4).hex()}.slice"
-            subprocess.run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
-                            "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
-                            slice_name, "fail", "1", "MemoryAccounting", "b", "true", "0"],
-                           check=True, stdout=subprocess.DEVNULL)
-            stack.callback(subprocess.run, ["systemctl", "stop", slice_name], check=False)
-            os.environ["SMOLVM_WORKER_SLICE_NAME"] = slice_name
+            os.environ["SMOLVM_WORKER_SLICE_NAME"] = start_fixture_worker_slice(stack, "smolvmcut")
         try:
             test(args, root, stack, selection[0])
         except BaseException:

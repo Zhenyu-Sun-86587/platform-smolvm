@@ -18,7 +18,7 @@ import tempfile
 import unittest
 
 from authorized_services_kvm import tls_setup
-from managed_system_vsock import Platform
+from managed_system_vsock import Platform, start_fixture_worker_slice
 from organization_members_live import check_organization_members
 from sandbox_platform import Client, PlatformError
 from sdk_workflows_live import command, complete, delete, stop
@@ -299,13 +299,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=args.work_dir, prefix="sdk-kvm-") as directory, ExitStack() as cleanup:
         root = Path(directory)
         root.chmod(0o755)
-        slice_name = f"smolvmsdk{os.getpid()}_{secrets.token_hex(3)}.slice"
-        subprocess.run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
-                        "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
-                        slice_name, "fail", "1", "MemoryAccounting", "b", "true", "0"],
-                       check=True, stdout=subprocess.DEVNULL)
-        cleanup.callback(subprocess.run, ["systemctl", "stop", slice_name], check=True)
-        os.environ["SMOLVM_WORKER_SLICE_NAME"] = slice_name
+        os.environ["SMOLVM_WORKER_SLICE_NAME"] = start_fixture_worker_slice(cleanup, "smolvmsdk")
         keys, tls, gateway = tls_setup(root)
         platform = Platform(args, root, cleanup, (NETWORK,), use_installation=True, tls=tls, gateway=gateway,
                             default_network=NETWORK["network_id"],

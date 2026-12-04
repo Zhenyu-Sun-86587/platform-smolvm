@@ -18,7 +18,7 @@ import tempfile
 import time
 
 from managed_system_vsock import configure_fixture_storage
-from managed_system_vsock import Platform, digest, request, wait_for, worker
+from managed_system_vsock import Platform, digest, request, start_fixture_worker_slice, wait_for, worker
 from m05_agents_guest_kvm import assert_raw_fork
 from m05_rex_guest_kvm import copy_image
 from m07_guest_browser import verify_guest_browser
@@ -859,6 +859,7 @@ def main():
             app_provider = AppProvider()
             if args.scenario == "organization-shared-tools":
                 from selfhost_composio import offer_consent
+                os.environ["SMOLVM_WORKER_SLICE_NAME"] = start_fixture_worker_slice(stack, "smolvmorgcomposio")
                 consent = offer_consent(stack, app_provider)
             app_provider.start(stack)
             os.environ["SANDBOX_COMPOSIO_WORKER"] = str(args.composio_worker)

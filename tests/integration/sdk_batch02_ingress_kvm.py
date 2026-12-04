@@ -19,7 +19,7 @@ from authorized_services_kvm import (
     wait_for, write_service,
 )
 from guest_automatic_identity_kvm import guest_request
-from managed_system_vsock import Platform, vsock_probe_binary
+from managed_system_vsock import Platform, start_fixture_worker_slice, vsock_probe_binary
 import sdk_bot_ingress_fixture
 
 
@@ -432,13 +432,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="sdk-ingress-", dir=args.work_dir) as directory, ExitStack() as stack:
         root = Path(directory)
         root.chmod(0o755)
-        slice_name = f"smolvmsdkingress{os.getpid()}_{os.urandom(4).hex()}.slice"
-        subprocess.run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
-                        "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
-                        slice_name, "fail", "1", "MemoryAccounting", "b", "true", "0"],
-                       check=True, stdout=subprocess.DEVNULL)
-        stack.callback(subprocess.run, ["systemctl", "stop", slice_name], check=True)
-        os.environ["SMOLVM_WORKER_SLICE_NAME"] = slice_name
+        os.environ["SMOLVM_WORKER_SLICE_NAME"] = start_fixture_worker_slice(stack, "smolvmsdkingress")
         keys, tls, gateway = tls_setup(root)
         if args.case in ("https-public", "named-https"):
             configure_named_https_certificate(root, keys, gateway)

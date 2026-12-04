@@ -446,15 +446,10 @@ def main():
             test_protocol(keys, url)
             return
 
-        from managed_system_vsock import Platform
+        from managed_system_vsock import Platform, start_fixture_worker_slice
 
-        slice_name = f"smolvmorggithub{os.getpid()}_{uuid4().hex[:8]}.slice"
-        subprocess.run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
-                        "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
-                        slice_name, "fail", "1", "MemoryAccounting", "b", "true", "0"],
-                       stdout=subprocess.DEVNULL, check=True)
-        stack.callback(subprocess.run, ["systemctl", "stop", slice_name], check=True)
-        os.environ.update(proxy_env(url, keys / "ca.pem"), SMOLVM_WORKER_SLICE_NAME=slice_name)
+        os.environ["SMOLVM_WORKER_SLICE_NAME"] = start_fixture_worker_slice(stack, "smolvmorggithub")
+        os.environ.update(proxy_env(url, keys / "ca.pem"))
         platform = Platform(args, root, stack, use_installation=True)
         platform.start()
         exercise(platform, keys)

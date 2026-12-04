@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from authorized_services_kvm import NETWORK, SERVICE_PORT, tls_setup, write_service
-from managed_system_vsock import Platform, wait_for
+from managed_system_vsock import Platform, start_fixture_worker_slice, wait_for
 from organization_fixture import organization_fixture
 from sdk_batch02_ingress_kvm import serve
 
@@ -515,12 +515,7 @@ def start_platform(args, root, nodes, url):
     with ExitStack() as stack:
         expose_network_sysfs(root, stack)
         assert (Path("/sys/class/net") / TUNNELS[args.provider] / "type").read_text().strip() == "65534"
-        slice_name = f"smolvmorgvpn{os.getpid()}_{uuid4().hex[:8]}.slice"
-        run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
-             "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
-             slice_name, "fail", "1", "MemoryAccounting", "b", "true", "0"])
-        stack.callback(run, ["systemctl", "stop", slice_name])
-        os.environ["SMOLVM_WORKER_SLICE_NAME"] = slice_name
+        os.environ["SMOLVM_WORKER_SLICE_NAME"] = start_fixture_worker_slice(stack, "smolvmorgvpn")
         enrollment = root / "organization-vpn-enrollments.json"
         enrollment.touch(mode=0o600)
         enrollment.write_text("[]")
