@@ -53,6 +53,7 @@ export function service(id) { return "services/" + segment(id); }
 export function operation(id) { return "operations/" + segment(id); }
 export class Client {
     token;
+    clientOptions;
     base;
     transport;
     csrf;
@@ -89,12 +90,36 @@ export class Client {
     machineBackups = new MachineBackupsResource(this);
     machineStorage = new MachineStorageResource(this);
     agents = new AgentSessionsResource(this);
-    constructor(url, token, options = {}) {
+    constructor(url, token, clientOptions = {}) {
         this.token = token;
+        this.clientOptions = clientOptions;
         this.base = new URL(url.replace(/\/$/, "") + "/v1/");
-        this.transport = new FetchTransport(options);
+        this.transport = new FetchTransport(clientOptions);
     }
     close() { this.transport.close(); }
+    /** Scope calls from the returned client without changing any device's selection. */
+    withOrganization(organization) {
+        return this.copySession(new Client(this.base.origin, this.token, { ...this.clientOptions, organization }));
+    }
+    copySession(client) {
+        client.csrf = this.csrf;
+        return client;
+    }
+    listOrganizations(signal) { return this.pages("organizations", 100, signal); }
+    selectOrganization(organization, signal) {
+        return this.json("organizations/current", {
+            method: "PUT", signal, headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ organization_id: organization }),
+        });
+    }
+    acceptOrganizationInvitation(token, password) {
+        return this.json("auth/organization-invitations/accept", {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, password }),
+        });
+    }
+    setMachineVisibility(id, visibility, options) {
+        return this.mutate(machine(id) + "/visibility", { visibility }, { ...options, method: "PATCH" });
+    }
     url(path) {
         const pathname = path.split("?")[0];
         if (!pathname || pathname.startsWith("/") || /[:\\]/.test(pathname) ||
@@ -109,6 +134,8 @@ export class Client {
     }
     async response(path, init = {}) {
         const headers = new Headers(init.headers);
+        if (this.clientOptions.organization && !headers.has("X-Sandbox-Organization"))
+            headers.set("X-Sandbox-Organization", this.clientOptions.organization);
         if (this.token)
             headers.set("Authorization", `Bearer ${this.token}`);
         if (this.csrf && !["GET", "HEAD"].includes(init.method ?? "GET")) {
@@ -304,7 +331,10 @@ export class Client {
             throw new Error("Bearer authentication is required for a header-based socket");
         const url = this.url(path);
         url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-        return connect(url, protocol, new Headers({ Authorization: `Bearer ${this.token}` }));
+        const headers = new Headers({ Authorization: `Bearer ${this.token}` });
+        if (this.clientOptions.organization)
+            headers.set("X-Sandbox-Organization", this.clientOptions.organization);
+        return connect(url, protocol, headers);
     }
     createMachine(spec, options) { return this.mutate("machines", spec, options); }
     getMachine(id, signal) { return this.get(machine(id), signal); }
@@ -557,10 +587,10 @@ export class Client {
     clone(id, childName, options) {
         return this.machineMutation(id, "clones", { child_name: childName, copy_policy: "managed_clean" }, options);
     }
-    async fork(id, childName, { requireIndependent, memoryForkBackend, isolated, deleteAfter, ...options } = {}) {
+    async fork(id, childName, { requireIndependent, memoryForkBackend, isolated, deleteAfter, visibility, ...options } = {}) {
         if (memoryForkBackend && !requireIndependent)
             throw new TypeError("memoryForkBackend requires requireIndependent: true");
-        return this.machineMutation(id, "forks", { child_name: childName, require_independent: requireIndependent || undefined, memory_fork_backend: memoryForkBackend, isolated, delete_after: deleteAfter }, options);
+        return this.machineMutation(id, "forks", { child_name: childName, require_independent: requireIndependent || undefined, memory_fork_backend: memoryForkBackend, isolated, delete_after: deleteAfter, visibility }, options);
     }
     forkBatch(id, request, options) {
         return this.machineMutation(id, "fork-batches", { require_independent: true, ...request }, options);

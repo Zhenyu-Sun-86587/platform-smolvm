@@ -210,6 +210,7 @@ export interface MemoryForkObservation {
     unavailable_reason?: string;
 }
 export interface ForkBatch {
+    visibility?: MachineVisibility;
     managed_agent_sessions?: boolean;
     managed_automations?: boolean;
     memory_fork_backend?: MemoryForkBackend;
@@ -371,6 +372,18 @@ export interface SystemMetrics extends MetricObservation {
     platform: PlatformMetrics;
 }
 export interface Control {
+    principal?: {
+        principal_id?: string;
+        username?: string;
+        organization_id?: string;
+        organization_role?: OrganizationRole;
+        installation_owner?: boolean;
+        organization_key?: boolean;
+        scope?: {
+            access: string;
+            machine_id?: string;
+        };
+    };
     installation_id?: string;
     control_epoch: string;
     default_boot_mode?: BootMode;
@@ -589,7 +602,17 @@ export interface CreateVolumeAttachment {
     mount_path: string;
     mode?: "rw" | "ro";
 }
+export type OrganizationRole = "owner" | "admin" | "member";
+export type MachineVisibility = "private" | "shared";
+export interface Organization {
+    organization_id: string;
+    name: string;
+    role: OrganizationRole;
+    created_at: string;
+}
 export interface CreateMachine {
+    owner_principal_id?: string;
+    visibility?: MachineVisibility;
     memory_fork_profile?: MemoryForkProfile;
     placement?: WorkerPlacement;
     live_compute_growth?: boolean;
@@ -602,11 +625,18 @@ export interface CreateMachine {
     isolated?: boolean;
     name: string;
     template_id: string;
-    resources?: Resources;
+    resources?: Partial<Resources>;
     idle_policy?: IdlePolicy;
     start?: boolean;
 }
+export interface CreateMachineFromSnapshot {
+    name: string;
+    from_snapshot?: string;
+    team_id?: string;
+    isolated?: boolean;
+}
 export interface Machine extends Omit<CreateMachine, "lifecycle_policy" | "network"> {
+    organization_id?: string;
     web_url?: string;
     desktop_url?: string;
     delete_at?: string;
@@ -929,8 +959,9 @@ export declare function volumeSnapshot(id: string): string;
 export declare function service(id: string): string;
 export declare function operation(id: string): string;
 export declare class Client {
-    private readonly token?;
-    private readonly base;
+    protected readonly token?: string | undefined;
+    private readonly clientOptions;
+    protected readonly base: URL;
     private readonly transport;
     private csrf?;
     readonly machines: MachinesResource;
@@ -966,8 +997,22 @@ export declare class Client {
     readonly machineBackups: MachineBackupsResource;
     readonly machineStorage: MachineStorageResource;
     readonly agents: AgentSessionsResource;
-    constructor(url: string, token?: string | undefined, options?: ClientOptions);
+    constructor(url: string, token?: string | undefined, clientOptions?: ClientOptions);
     close(): void;
+    /** Scope calls from the returned client without changing any device's selection. */
+    withOrganization(organization: string): Client;
+    protected copySession<T extends Client>(client: T): T;
+    listOrganizations(signal?: AbortSignal): AsyncGenerator<Organization, any, any>;
+    selectOrganization(organization: string, signal?: AbortSignal): Promise<{
+        organization_id: string;
+    }>;
+    acceptOrganizationInvitation(token: string, password: string): Promise<{
+        organization_id: string;
+        username: string;
+    }>;
+    setMachineVisibility(id: string, visibility: MachineVisibility, options?: WriteOptions): Promise<{
+        visibility: MachineVisibility;
+    }>;
     private url;
     response(path: string, init?: RequestInit): Promise<Response>;
     private json;
@@ -994,7 +1039,7 @@ export declare class Client {
     followEvents(options?: FollowEventsOptions): AsyncGenerator<PlatformEvent, any, any>;
     browserSocket(path: string, ticketPath: string, protocol: string, signal?: AbortSignal): Promise<WebSocket>;
     socket<T>(path: string, protocol: string, connect: (url: URL, protocol: string, headers: Headers) => T): T;
-    createMachine(spec: CreateMachine, options?: WriteOptions): Promise<Operation>;
+    createMachine(spec: CreateMachine | CreateMachineFromSnapshot, options?: WriteOptions): Promise<Operation>;
     getMachine(id: string, signal?: AbortSignal): Promise<Machine>;
     getMachineMetrics(id: string, signal?: AbortSignal): Promise<MachineMetrics>;
     getSystemMetrics(signal?: AbortSignal): Promise<SystemMetrics>;
@@ -1111,11 +1156,12 @@ export declare class Client {
         managedAutomations?: boolean;
     }): Promise<Operation>;
     clone(id: string, childName: string, options?: MachineWriteOptions): Promise<Operation>;
-    fork(id: string, childName: string, { requireIndependent, memoryForkBackend, isolated, deleteAfter, ...options }?: MachineWriteOptions & {
+    fork(id: string, childName: string, { requireIndependent, memoryForkBackend, isolated, deleteAfter, visibility, ...options }?: MachineWriteOptions & {
         requireIndependent?: boolean;
         memoryForkBackend?: MemoryForkBackend;
         isolated?: boolean;
         deleteAfter?: SpecDeleteAfter;
+        visibility?: MachineVisibility;
     }): Promise<Operation>;
     forkBatch(id: string, request: ForkBatch, options?: MachineWriteOptions): Promise<Operation>;
     restore(snapshotID: string, name: string, { volumeRestorePolicy, managedAutomations, isolated, spec, ...options }?: SnapshotRestoreOptions): Promise<Operation>;

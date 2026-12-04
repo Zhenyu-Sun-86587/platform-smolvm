@@ -14,6 +14,7 @@ export class NodeClient extends Client {
     agent;
     socketLifetime = new AbortController();
     bearer;
+    nodeOptions;
     constructor(url, token, { connectTimeoutMs = 10000, ...options } = {}) {
         checkedInteger(connectTimeoutMs, "connectTimeoutMs", 1, 0x7fffffff);
         const agent = options.fetch ? undefined : new Agent({ connect: { timeout: connectTimeoutMs } });
@@ -26,6 +27,10 @@ export class NodeClient extends Client {
         });
         this.agent = agent;
         this.bearer = !!token;
+        this.nodeOptions = { ...options, connectTimeoutMs };
+    }
+    withOrganization(organization) {
+        return this.copySession(new NodeClient(this.base.origin, this.token, { ...this.nodeOptions, organization }));
     }
     close() {
         this.socketLifetime.abort();

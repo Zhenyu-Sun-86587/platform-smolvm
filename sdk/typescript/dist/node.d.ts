@@ -12,7 +12,9 @@ export declare class NodeClient extends Client {
     private readonly agent?;
     private readonly socketLifetime;
     private readonly bearer;
+    private readonly nodeOptions;
     constructor(url: string, token?: string, { connectTimeoutMs, ...options }?: NodeClientOptions);
+    withOrganization(organization: string): NodeClient;
     close(): void;
     desktopSocket(id: string, signal?: AbortSignal): Promise<WebSocket>;
     uploadFromPath(id: string, path: string, filename: string, options?: FileUploadOptions): Promise<import("./index.js").GuestFileUpload>;
