@@ -9,7 +9,7 @@ from threading import Thread
 HOST = "machine.vanity.test"
 
 
-def setup(keys, gateway, cleanup):
+def setup(keys, gateway, cleanup, allowed_suffix=HOST):
     def openssl(*args):
         subprocess.run(["openssl", *args], cwd=keys, check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -17,7 +17,7 @@ def setup(keys, gateway, cleanup):
     openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=Fixture vanity intermediate",
             "-keyout", "vanity.key", "-out", "vanity.csr")
     (keys / "vanity.ext").write_text(
-        f"basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\nnameConstraints=critical,permitted;DNS:{HOST}\n",
+        f"basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\nnameConstraints=critical,permitted;DNS:{allowed_suffix}\n",
     )
     openssl("x509", "-req", "-in", "vanity.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial",
             "-days", "1", "-extfile", "vanity.ext", "-out", "vanity.pem")
@@ -39,13 +39,21 @@ def setup(keys, gateway, cleanup):
             if end > len(query):
                 return
             host = b".".join(labels).decode("ascii").lower()
-            label, _, parent = host.partition(".")
-            target = proof.get(host) or (proof.get("*." + parent) if label else None)
+            qtype = int.from_bytes(query[offset + 1:offset + 3], "big")
+            target = proof.get(host)
+            if qtype != 16:
+                while not target and "." in host:
+                    _, _, host = host.partition(".")
+                    target = proof.get("*." + host)
             count = bool(target)
             reply = query[:2] + struct.pack("!5H", 0x8180 if count else 0x8183, 1, count, 0, 0) + query[12:end]
             if target:
-                encoded = b"".join(bytes([len(part)]) + part.encode("ascii") for part in target.rstrip(".").split(".")) + b"\0"
-                reply += b"\xc0\x0c" + struct.pack("!HHIH", 5, 1, 1, len(encoded)) + encoded
+                if qtype == 16:
+                    value = target.encode("ascii")
+                    encoded = bytes([len(value)]) + value
+                else:
+                    encoded = b"".join(bytes([len(part)]) + part.encode("ascii") for part in target.rstrip(".").split(".")) + b"\0"
+                reply += b"\xc0\x0c" + struct.pack("!HHIH", 16 if qtype == 16 else 5, 1, 1, len(encoded)) + encoded
             listener.sendto(reply, self.client_address)
 
     server = UDPServer(("127.0.0.1", 0), DNS)

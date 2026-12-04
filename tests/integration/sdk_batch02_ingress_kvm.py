@@ -415,7 +415,8 @@ def main():
     parser.add_argument("--chromium", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--case", choices=("https-public", "named-https", "custom-proxy-domains", "https-bot", "raw-standby", "guest-raw", "host-bound-subdomains",
                                           "private-dns", "isolated-network", "egress-allowlist", "organization-credentials",
-                                          "organization-defaults", "organization-quota"), required=True)
+                                          "organization-defaults", "organization-quota", "organization-network",
+                                          "organization-domains"), required=True)
     parser.add_argument("--work-dir", default="/var/tmp", type=Path)
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -448,10 +449,12 @@ def main():
 
             tls_origins = host_bound_subdomains_kvm.setup(root, keys, stack)
         vanity = None
-        if args.case == "custom-proxy-domains":
+        if args.case in ("custom-proxy-domains", "organization-domains"):
             import custom_proxy_domains_kvm
+            import organization_domains_kvm
 
-            vanity = custom_proxy_domains_kvm.setup(keys, gateway, stack)
+            suffix = organization_domains_kvm.ZONE if args.case == "organization-domains" else custom_proxy_domains_kvm.HOST
+            vanity = custom_proxy_domains_kvm.setup(keys, gateway, stack, suffix)
         gateway.update(raw_public_host="127.0.0.1", raw_port_range=[46040, 46059])
         platform = Platform(args, root, stack, (NETWORK,), tls=tls, gateway=gateway, default_network=NETWORK["network_id"])
         try:
@@ -466,6 +469,11 @@ def main():
             elif args.case == "organization-credentials":
                 from organization_credentials_kvm import exercise as organization_credentials
                 organization_credentials(platform)
+            elif args.case == "organization-network":
+                from organization_network_kvm import exercise as organization_network
+                organization_network(platform, NETWORK, serve)
+            elif args.case == "organization-domains":
+                organization_domains_kvm.exercise(platform, vanity, serve, public_http)
             else:
                 exercise(platform, args.case, args.sandboxctl, vanity, tls_origins)
         except BaseException:
