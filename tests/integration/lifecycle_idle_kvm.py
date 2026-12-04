@@ -91,7 +91,7 @@ def protection_cut(platform, path, original, apply, protection, side):
 
 
 def lease_idle(platform, path, ref, apply, during, status):
-    defaults = platform.app(path + "/lifecycle")["applied"]
+    defaults = wait_for(lambda: platform.app(path + "/lifecycle").get("applied"))
     assert defaults["auto_standby"] and defaults["standby_after_seconds"] == 300, defaults
     assert defaults["auto_hibernate"] and defaults["hibernate_after_seconds"] == 1800, defaults
     protection = defaults["activity"]
@@ -139,10 +139,13 @@ def test(args, root, stack):
     platform.start()
     initial = dict(auto_standby=False, auto_hibernate=False, min_running_after_wake_seconds=0,
                    standby_after_seconds=2, hibernate_after_seconds=6, pressure_reclaim="disabled")
+    if args.lease_idle:
+        # Shorten only the active execution's startup grace. The inactivity
+        # deadlines and protection options still come from the defaults.
+        initial = {"min_running_after_wake_seconds": 0}
     created = platform.change("machines", "a28-create", dict(name="Idle policy fixture", template_id="t_system",
         boot_mode="system", runtime_instance_id=platform.serve_id, start=True, resources=dict(cpu_count=1, memory_mib=512),
-        network=dict(network_id="idle-net", mode="native"),
-        **({} if args.lease_idle else {"lifecycle_policy": initial})))
+        network=dict(network_id="idle-net", mode="native"), lifecycle_policy=initial))
     platform.complete(created)
     machine = created["machine_id"]
     path = "machines/" + machine
