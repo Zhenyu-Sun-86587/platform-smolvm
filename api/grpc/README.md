@@ -20,3 +20,10 @@ Regenerate the Go files from the repository root with protoc and the
 ```sh
 protoc --go_out=paths=source_relative:. --go-grpc_out=paths=source_relative:. api/grpc/v1/platform.proto
 ```
+
+Run the optional Guest contract against a disposable running machine with
+`go test ./internal/platformapi -run '^TestPublicGRPCLiveGuest$' -v`. Set
+`GRPC_TEST_ADDRESS` to the management host and port, `GRPC_TEST_MACHINE` to
+the machine ID, `GRPC_TEST_CA` to the PEM trust root, and `GRPC_TEST_TOKEN` to
+a bearer token for the machine with Exec access. Set `GRPC_TEST_SERVER_NAME`
+when the certificate name differs from the dial address.
