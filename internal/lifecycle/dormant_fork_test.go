@@ -67,7 +67,12 @@ func (w *dormantForkWorker) SubmitStatePoint(_ context.Context, request rt.State
 		RepresentationID: "point", ManifestDigest: "sha256:" + strings.Repeat("a", 64)}
 	if w.memoryFailure != "" {
 		receipt.Phase, receipt.Decision, receipt.Execution = "ABORTED", "ABORT", nil
-		receipt.StatePoint.Stage, receipt.StatePoint.ActivationDecision, receipt.StatePoint.Error = "aborted", w.memoryFailure, "saved memory could not be read"
+		receipt.StatePoint.Stage = "aborted"
+		receipt.StatePoint.ActivationDecision = ""
+		if w.memoryFailure != "missing" {
+			receipt.StatePoint.ActivationDecision = w.memoryFailure
+			receipt.StatePoint.ErrorCode, receipt.StatePoint.Error = "E_STATEPOINT_CORRUPT", "saved memory could not be read"
+		}
 	}
 	return receipt, nil
 }
@@ -84,7 +89,7 @@ func dormantWorkerReceipt(operation, kind, digest string) rt.OperationReceipt {
 }
 
 func TestDormantForkKeepsSourceFencedAndChoosesSavedMemoryOrDisks(t *testing.T) {
-	for _, name := range []string{"stopped", "hibernated", "explicit_isolation", "unreadable_memory", "fenced_activation"} {
+	for _, name := range []string{"stopped", "hibernated", "explicit_isolation", "unreadable_memory", "fenced_activation", "missing_worker_error"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			engine, owner, epoch := runtimeTestEngine(t, ctx, &createRuntime{})
@@ -96,6 +101,8 @@ func TestDormantForkKeepsSourceFencedAndChoosesSavedMemoryOrDisks(t *testing.T) 
 				worker.memoryFailure = "none"
 			case "fenced_activation":
 				worker.memoryFailure = "commit"
+			case "missing_worker_error":
+				worker.memoryFailure = "missing"
 			}
 			route := rt.BundleRoute{InstanceID: "fork-serve", BundleID: "fork-bundle"}
 			engine.runtimes = rt.NewResolver(engine.OfficialRuntime(), map[rt.BundleRoute]rt.Adapter{route: worker})
@@ -168,6 +175,17 @@ func TestDormantForkKeepsSourceFencedAndChoosesSavedMemoryOrDisks(t *testing.T) 
 				if finished.State != registry.Failed || finished.Effect != wantEffect || finished.Children[0].State != "quarantined" ||
 					len(worker.backup) != 0 || worker.launch.OperationID != "" || !strings.Contains(string(finished.Error), "MEMORY_FORK_UNAVAILABLE") {
 					t.Fatalf("failed memory fork fell back or hid its error: %+v", finished)
+				}
+				var detail map[string]string
+				if err := json.Unmarshal(finished.Error, &detail); err != nil {
+					t.Fatal(err)
+				}
+				if worker.memoryFailure == "missing" {
+					if detail["reason_code"] != "" || !strings.Contains(detail["message"], "before releasing the child") {
+						t.Fatalf("missing Worker diagnostics produced %v", detail)
+					}
+				} else if detail["reason_code"] != "E_STATEPOINT_CORRUPT" || !strings.Contains(detail["message"], "saved memory could not be read") {
+					t.Fatalf("Worker restore fault lost its code or detail: %v", detail)
 				}
 				return
 			}

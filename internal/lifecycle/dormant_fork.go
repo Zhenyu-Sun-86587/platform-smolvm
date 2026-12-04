@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -147,20 +148,24 @@ func (j *Job) restoreDormantFork(ctx context.Context, child registry.Binding) er
 	case "NEW":
 		return j.awaitNativeRevision(ctx, receipt, j.awaitStage(ctx, "dormant_fork", registry.SourceExited))
 	case "ABORTED":
-		if receipt.Decision != "ABORT" || receipt.Execution != nil || point.ActivationDecision == "commit" && point.Stage != "aborted" {
+		if receipt.Decision != "ABORT" || receipt.Execution != nil || point.Stage != "aborted" {
 			return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "the failed saved-memory fork lacks a fenced target outcome"})
 		}
 		const code = "MEMORY_FORK_UNAVAILABLE"
-		reason := "could not restore the retained execution: " + point.Error
-		if point.ActivationDecision == "commit" {
-			return j.Failed(ctx, registry.TransitionRequest{Effect: registry.EffectUnknown, FencedActivationFailure: true,
-				SourceDisposition: registry.SourceExited,
-				Error:             JSON(map[string]string{"code": code, "message": reason}),
-				ForkChildren:      []registry.ForkChildTransition{{Ordinal: 0, State: "quarantined", ErrorCode: code}},
-			})
+		reason := "the Worker aborted the retained execution before releasing the child"
+		if message := strings.TrimSpace(point.Error); message != "" {
+			reason = "could not restore the retained execution: " + message
 		}
-		j.Written = false
-		return j.fail(ctx, &Failure{code, reason})
+		detail := map[string]string{"code": code, "message": reason}
+		if point.ErrorCode != "" {
+			detail["reason_code"] = point.ErrorCode
+		}
+		step := registry.TransitionRequest{Effect: registry.EffectNone, SourceDisposition: registry.SourceExited, Error: JSON(detail)}
+		if point.ActivationDecision == "commit" {
+			step.Effect, step.FencedActivationFailure = registry.EffectUnknown, true
+		}
+		step.ForkChildren = []registry.ForkChildTransition{{Ordinal: 0, State: "quarantined", ErrorCode: code}}
+		return j.Failed(ctx, step)
 	case "COMPLETED":
 		if receipt.Execution == nil || receipt.Decision != "NONE" || point.Stage != "released" || point.ActivationDecision != "commit" ||
 			!statePointDigestValid(point.ManifestDigest) || point.RepresentationID == "" {
