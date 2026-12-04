@@ -117,7 +117,17 @@ class LifecycleStatus(TypedDict, total=False):
     worker: LifecycleWorkerStatus
 
 
+class Organization(TypedDict):
+    organization_id: str
+    name: str
+    role: Literal["owner", "admin", "member"]
+    created_at: str
+
+
 class Machine(TypedDict, total=False):
+    organization_id: str
+    owner_principal_id: str
+    visibility: Literal["private", "shared"]
     labels: dict[str, str]
     ready: bool
     readiness_revision: int

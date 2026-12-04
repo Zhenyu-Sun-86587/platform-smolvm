@@ -177,10 +177,10 @@ func (s *Server) guestCreate(w http.ResponseWriter, r *http.Request, peer auth.A
 		return err
 	}
 	accept.ResolveCreateDefaults = s.createDefaults(request, boot, "", true, false)
+	accept.AdmitGuest = s.guestOperationAdmission(peer, secret, caller, int64(profile.MemoryMiB))
 	if err := s.setGuestCreationOwnership(r.Context(), peer, caller, &accept); err != nil {
 		return err
 	}
-	accept.AdmitGuest = s.guestOperationAdmission(peer, secret, caller, int64(profile.MemoryMiB))
 	return s.accept(w, r, auth.Principal{ID: caller.ID}, request, accept)
 }
 
@@ -267,6 +267,17 @@ func (s *Server) setGuestCreationOwnership(ctx context.Context, peer auth.Attest
 		return auth.ErrForbidden
 	}
 	request.OrganizationID, request.OwnerPrincipalID, request.Visibility = o.OrganizationID, o.OwnerPrincipalID, o.Visibility
+	admit := request.AdmitGuest
+	request.AdmitGuest = func(ctx context.Context, tx *sql.Tx, op registry.Operation, replay bool) error {
+		current, err := registry.MachineOwnershipTx(ctx, tx, peer.MachineID)
+		if err != nil {
+			return err
+		}
+		if current != o {
+			return registry.ErrRevision
+		}
+		return admit(ctx, tx, op, replay)
+	}
 	request.CheckOrganizationMachine = func(ctx context.Context, tx *sql.Tx, machineID string) error {
 		target, err := registry.MachineOwnershipTx(ctx, tx, machineID)
 		if err != nil {

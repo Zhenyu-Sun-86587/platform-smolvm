@@ -421,18 +421,27 @@ func (s *Server) accept(w http.ResponseWriter, r *http.Request, p auth.Principal
 	w.Header().Set("Location", "/v1/operations/"+op.ID)
 	return write(w, 202, op)
 }
-func (s *Server) applyMutation(r *http.Request, p auth.Principal, v any, fn func(context.Context, *sql.Tx) (registry.MutationResult, error)) (json.RawMessage, error) {
+func mutationEnvelope(r *http.Request, p auth.Principal, v any) (registry.MutationRequest, error) {
 	env := envelope(r, p, v)
 	if r.Header.Get("If-Match") != "" {
 		rev, err := revision(r)
 		if err != nil {
-			return nil, err
+			return env, err
 		}
 		env.ExpectedRevision = rev
+	}
+	return env, nil
+}
+
+func (s *Server) applyMutation(r *http.Request, p auth.Principal, v any, fn func(context.Context, *sql.Tx) (registry.MutationResult, error)) (json.RawMessage, error) {
+	env, err := mutationEnvelope(r, p, v)
+	if err != nil {
+		return nil, err
 	}
 	raw, _, err := s.DB.Mutate(r.Context(), env, fn)
 	return raw, err
 }
+
 func (s *Server) mutate(w http.ResponseWriter, r *http.Request, p auth.Principal, v any, fn func(context.Context, *sql.Tx) (registry.MutationResult, error)) error {
 	raw, err := s.applyMutation(r, p, v, fn)
 	if err != nil {

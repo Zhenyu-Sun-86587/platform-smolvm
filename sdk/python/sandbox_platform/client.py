@@ -15,7 +15,7 @@ from uuid import uuid4
 import httpx
 
 from .types import (
-    ExecResult, GuestFileEntry, GuestFileUpload, LifecycleStatus, Machine, MachineMetrics, MemoryForkBackend,
+    ExecResult, GuestFileEntry, GuestFileUpload, LifecycleStatus, Machine, MachineMetrics, MemoryForkBackend, Organization,
     Operation, RunningLease, Service, Snapshot, SystemMetrics, Task, TaskOutput,
 )
 
@@ -39,7 +39,6 @@ class Client(Observations[Operation, Machine]):
         self._url = origin(url)
         self._verify = verify
         self._token = token
-        self._organization = organization
         self._settings = dict(timeout=timeout, verify=verify, connect_timeout=connect_timeout, csrf_token=csrf_token)
         self._http = httpx.Client(**http_options(
             url, token, timeout, connect_timeout, verify, cookies=cookies, csrf_token=csrf_token,
@@ -51,6 +50,9 @@ class Client(Observations[Operation, Machine]):
     def with_organization(self, organization: str):
         """Return a scoped client without changing the device selection."""
         return type(self)(self._url.geturl(), self._token, cookies=self._http.cookies, organization=organization, **self._settings)
+
+    def list_organizations(self, *, limit: int = 100) -> Iterator[Organization]:
+        return self.pages("organizations", limit=limit)
 
     def select_organization(self, organization: str):
         response = self._request("PUT", "organizations/current", json={"organization_id": organization})
@@ -64,7 +66,6 @@ class Client(Observations[Operation, Machine]):
     def set_machine_visibility(self, machine_id: str, visibility: str, **options):
         return self.mutate(_item("machines", machine_id) + "/visibility",
             {"visibility": visibility}, method="PATCH", **options)
-
 
     def __enter__(self):
         return self

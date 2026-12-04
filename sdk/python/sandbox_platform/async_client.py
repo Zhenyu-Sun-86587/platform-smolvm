@@ -26,7 +26,7 @@ from .guest_self_delete import GuestSelfDeleteIntent
 from .snapshot_versions import _restore_request
 from .resources import Observations, register_resources, system_create_placement
 from .types import (
-    ExecResult, GuestFileEntry, GuestFileUpload, LifecycleStatus, Machine, MachineMetrics, MemoryForkBackend,
+    ExecResult, GuestFileEntry, GuestFileUpload, LifecycleStatus, Machine, MachineMetrics, MemoryForkBackend, Organization,
     Operation, RunningLease, Service, Snapshot, SystemMetrics, Task, TaskOutput,
 )
 
@@ -37,7 +37,6 @@ class AsyncClient(Observations[Awaitable[Operation], Awaitable[Machine]]):
                  organization: str | None = None):
         self._url = origin(url)
         self._token = token
-        self._organization = organization
         self._settings = dict(timeout=timeout, verify=verify, connect_timeout=connect_timeout, csrf_token=csrf_token)
         self._http = httpx.AsyncClient(**http_options(
             url, token, timeout, connect_timeout, verify, cookies=cookies, csrf_token=csrf_token,
@@ -49,6 +48,9 @@ class AsyncClient(Observations[Awaitable[Operation], Awaitable[Machine]]):
     def with_organization(self, organization: str):
         """Return a scoped client without changing the device selection."""
         return type(self)(self._url.geturl(), self._token, cookies=self._http.cookies, organization=organization, **self._settings)
+
+    def list_organizations(self, *, limit: int = 100) -> AsyncIterator[Organization]:
+        return self.pages("organizations", limit=limit)
 
     async def select_organization(self, organization: str):
         response = await self._request("PUT", "organizations/current", json={"organization_id": organization})
@@ -62,7 +64,6 @@ class AsyncClient(Observations[Awaitable[Operation], Awaitable[Machine]]):
     async def set_machine_visibility(self, machine_id: str, visibility: str, **options):
         return await self.mutate(_item("machines", machine_id) + "/visibility",
             {"visibility": visibility}, method="PATCH", **options)
-
 
     async def __aenter__(self):
         return self

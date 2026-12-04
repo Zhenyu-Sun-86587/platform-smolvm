@@ -172,4 +172,11 @@ func TestOrganizationAccountsPermissionsAndReplay(t *testing.T) {
 	get(keySession, "", "m_shared", 200)
 	call(o, "DELETE", orgPath(org1, "/keys/"+key["token_id"].(string)), org1, "revoke-org-key", "", 200)
 	get(keySession, "", "m_shared", 401)
+	sharePath := "machines/m_shared/visibility"
+	call(o, "PATCH", sharePath, org1, "original-share", `{"visibility":"shared"}`, 200)
+	call(o, "PATCH", sharePath, org1, "make-private", `{"visibility":"private"}`, 200)
+	// Replaying the already applied share must not run profile cleanup again
+	// or make the private machine visible. This fixture has no execution.
+	call(o, "PATCH", sharePath, org1, "original-share", `{"visibility":"shared"}`, 200)
+	get(member, org1, "m_shared", 404)
 }

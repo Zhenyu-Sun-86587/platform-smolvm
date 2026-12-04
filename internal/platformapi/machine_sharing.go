@@ -77,8 +77,16 @@ func (s *Server) changeMachineVisibility(w http.ResponseWriter, r *http.Request,
 		})
 	}
 	if input.Visibility == registry.MachineShared && o.Visibility != registry.MachineShared {
-		if _, _, err := s.DB.CheckMutation(r.Context(), envelope(r, p, input)); err != nil {
+		env, err := mutationEnvelope(r, p, input)
+		if err != nil {
 			return err
+		}
+		raw, replay, err := s.DB.CheckMutation(r.Context(), env)
+		if err != nil {
+			return err
+		}
+		if replay {
+			return write(w, http.StatusOK, raw)
 		}
 		return s.WithPersonalCredentialsCleared(r.Context(), p, id, publish)
 	}

@@ -63,5 +63,5 @@ from .snapshot_versions import AsyncSnapshotVersionsResource, SnapshotVersionsRe
 from .machine_spec import AsyncMachineSpecsResource, MachineSpecBuilder, MachineSpecsResource
 from .types import (
     ExecChunk, ExecGap, ExecResult, GuestFileEntry, GuestFileUpload, GuestIdentity, LifecycleStatus, Machine, MachineMetrics, MemoryForkBackend,
-    MachineTokenScope, Operation, RunningLease, Service, Snapshot, SystemMetrics, Task, TaskOutput,
+    MachineTokenScope, Operation, Organization, RunningLease, Service, Snapshot, SystemMetrics, Task, TaskOutput,
 )

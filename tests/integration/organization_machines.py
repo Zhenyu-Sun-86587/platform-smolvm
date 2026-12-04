@@ -56,6 +56,7 @@ def organization_machine_case(platform):
     f.owner.app(paths(private), organization=f.primary, status=404)
     f.outsider.app(paths(private), organization=f.secondary, status=404)
     f.admin.change(paths(private) + "/execs", {"argv": ["/bin/true"]}, organization=f.primary, status=404)
+    f.admin.app(paths(private) + "/files?path=/etc/hostname", organization=f.primary, status=404)
     f.member.change(paths(private) + "/execs", {"argv": ["/bin/true"]}, organization=f.primary)
 
     execution = platform.native("/machines/" + own["runtime_name"] + "/execution")
@@ -63,7 +64,8 @@ def organization_machine_case(platform):
     platform.guest(execution, ["/bin/sh", "-ec", 'install -d -o sandbox -g sandbox /home/sandbox/.codex; printf "{}" >"$1"', "profile", profile])
     f.member.change(paths(private) + "/visibility", {"visibility": "shared"}, method="PATCH", organization=f.primary)
     platform.guest(execution, ["/usr/bin/test", "!", "-e", profile])
-    assert private in ids(f.admin, f.primary) and private not in ids(f.outsider, f.secondary)
+    assert private in ids(f.admin, f.primary) and private in ids(f.owner, f.primary)
+    assert private not in ids(f.outsider, f.secondary)
 
     child_private = fork(f.admin, private, "private-fork")
     child_shared = fork(f.admin, private, "shared-fork", "shared")
@@ -138,6 +140,17 @@ with Client(data["origin"], data["token"]) as client, client.with_organization(d
     f.member.change(paths(private) + "/visibility", {"visibility": "private"}, method="PATCH", organization=f.primary)
     f.admin.app(paths(private), organization=f.primary, status=404)
     f.member.app(paths(private), organization=f.primary)
+    platform.guest(execution, ["/opt/sandbox-automation/python/bin/python3", "-c", """
+import sys
+from sandbox_platform import GuestClient, PlatformError
+with GuestClient() as guest:
+    try:
+        guest.exec(sys.argv[1], ["/bin/true"])
+    except PlatformError as error:
+        assert error.status in (401, 403, 404), error
+    else:
+        raise AssertionError("the private source kept its shared access")
+""", child_shared])
     f.owner.change(f"organizations/{f.primary}/members/{f.admin.principal_id}", method="DELETE")
     bearer(key["token"], paths(child_shared))
     f.owner.change(f"organizations/{f.primary}/keys/{key['token_id']}", method="DELETE")
