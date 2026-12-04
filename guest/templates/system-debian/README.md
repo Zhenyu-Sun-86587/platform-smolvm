@@ -54,6 +54,50 @@ Use libkrun's block root and PID 1 settings to boot the Debian init from the roo
 
 On templates with Debian OpenSSH installed, the installer also configures `sandbox-managed-sshd.service` on guest TCP port 2222. This listener uses its own key and authorization files under `/etc/ssh/sandbox-managed`. Set `managed_ssh` to `true` in the registered System template specification to provision keys through the execution-scoped Agent. The guest helper verifies the key presented by the actual listener. A rotation restarts the managed listener only when it was active. Initial provisioning starts the listener when its unit is enabled.
 
+## Guest CLI and coding agent tools
+
+The self-host Control Plane uses the installed Linux `sandboxctl` release and
+the bundled guest Skill to synchronize managed System guests through their
+scoped Guest Agent. Warm inventory inherits them from the prepared source.
+Running machines synchronize in the background and sleeping machines on their
+next start. On a cold boot, the initial Guest handshake attempts installation
+alongside SSH hostname setup. If the attempt times out or fails, SSH can proceed
+and background synchronization retries. Updates are written to the machine's
+writable filesystem. The template image keeps its original digest.
+
+The machine has one `sandboxctl-guest` Skill with links in the standard skill
+directories for Codex, Claude Code and OpenCode. User and repository instruction
+files keep their original contents. From a source guest, run
+`sandboxctl guest agent harnesses CHILD` to check the destination before starting
+an agent session.
+
+On a Linux x86-64 child, the owner can prepare a missing provider tool.
+
+```sh
+sudo sandboxctl-install-agent codex
+sudo sandboxctl-install-agent claude
+sudo sandboxctl-install-agent antigravity /path/to/official/agy
+```
+
+The Codex installer downloads the [official 0.172.0 release](https://github.com/openai/codex/releases/tag/rust-v0.172.0).
+The Claude installer uses [Node.js 24.22.1](https://nodejs.org/dist/v24.22.1/)
+and the locked [Anthropic Agent SDK 0.3.332](https://github.com/anthropics/claude-agent-sdk-typescript/releases),
+which provides Claude Code 2.1.332. The installer verifies the downloaded
+archives against pinned hashes and the npm packages against the committed lock.
+It leaves existing provider installations in place. Agent packages are fetched
+on request inside the child, so a new release can reuse its existing Debian image.
+
+For Antigravity, keep an operator-controlled copy of the official Linux x86-64
+`agy` 1.5.18 binary. The [Google installer](https://antigravity.google/docs/cli/tutorial/)
+selects the latest release. The Sandbox Platform adapter requires the pinned
+ACP version and the helper verifies the retained binary's SHA-256 before use.
+
+After installing a tool, an owner can configure the child's model account in
+Sandbox Platform. To use a provider login already stored in the guest, sign in
+as the `sandbox` account on that child and select `--guest-account` when
+starting the session. For Codex use `sudo -u sandbox -H codex login --device-auth`.
+Check `sandboxctl guest agent harnesses CHILD` again before dispatching work.
+
 ## Software desktop
 
 The self-host importer recognizes enriched images containing the managed desktop helper and registers `computer-use-v1`. On v6, opening Desktop or using a Computer Use API starts the graphical session on demand. A gateway on TCP port 5900 forwards the private Worker connection to TigerVNC. The guest releases the desktop after five minutes without a viewer or desktop API activity.

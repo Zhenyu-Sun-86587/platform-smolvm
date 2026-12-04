@@ -18,6 +18,7 @@ import (
 	"strings"
 	"text/template"
 
+	"sandbox-platform/internal/buildinfo"
 	assets "sandbox-platform/packaging/install/selfhost"
 )
 
@@ -276,15 +277,38 @@ func (e *engine) prepare() error {
 	return e.unit("deepfork-smolvm.conf")
 }
 func (e *engine) installBin(name, bin string, required bool) error {
-	for _, p := range []string{filepath.Join(e.art, name), filepath.Join(e.art, "bin", name)} {
-		if exists(p) {
-			return copyFile(p, filepath.Join(bin, name), 0755)
-		}
+	if p := e.releaseBinary(name); p != "" {
+		return copyFile(p, filepath.Join(bin, name), 0755)
 	}
 	if required {
 		return fmt.Errorf("missing release binary %s", name)
 	}
 	return nil
+}
+
+func (e *engine) releaseBinary(name string) string {
+	for _, p := range []string{filepath.Join(e.art, name), filepath.Join(e.art, "bin", name)} {
+		if exists(p) {
+			return p
+		}
+	}
+	return ""
+}
+
+func (e *engine) installConsoleClient(bin string) error {
+	var receipt string
+	if src := e.releaseBinary("sandboxctl"); src != "" {
+		dst := filepath.Join(bin, "sandboxctl")
+		if err := copyFile(src, dst, 0755); err != nil {
+			return err
+		}
+		digest := binaryInfo(dst)
+		if digest == "" {
+			return errors.New("could not checksum installed sandboxctl")
+		}
+		receipt = digest + "\n"
+	}
+	return writeFile(filepath.Join(bin, buildinfo.GuestClientChecksumFile), receipt, 0644)
 }
 func (e *engine) enable(names ...string) error {
 	if err := e.system("daemon-reload"); err != nil {
@@ -374,7 +398,7 @@ func (e *engine) console() error {
 	if err = e.installBin("platformd", o.Install+"/bin", true); err != nil {
 		return err
 	}
-	if err = e.installBin("sandboxctl", o.Install+"/bin", false); err != nil {
+	if err = e.installConsoleClient(o.Install + "/bin"); err != nil {
 		return err
 	}
 	if exists(o.Etc+"/platform.yaml") && exists(o.Etc+"/owner-password") {

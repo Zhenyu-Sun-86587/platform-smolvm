@@ -17,6 +17,7 @@ import (
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/backups"
 	"sandbox-platform/internal/config"
+	"sandbox-platform/internal/guesttools"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/nodes"
 	"sandbox-platform/internal/platformapi"
@@ -138,6 +139,17 @@ func run() error {
 		return err
 	}
 	engine := lifecycle.New(db, runtime.NewResolver(official, custom), c)
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	guestRelease, err := guesttools.LoadInstalled(executable)
+	if err != nil {
+		return fmt.Errorf("load installed System Guest CLI: %w", err)
+	}
+	if guestRelease != nil {
+		engine.GuestTools = guestRelease
+	}
 	engine.ManagedOverlay, err = nodes.OverlayController(db, c.ManagedRouteDomains, workers)
 	if err != nil {
 		return err

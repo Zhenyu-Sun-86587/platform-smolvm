@@ -283,10 +283,15 @@ func (e *engine) stageUpgrade() error {
 			return err
 		}
 	}
-	for _, n := range []string{"sandboxctl", "sandbox-taskd"} {
-		if err = e.installBin(n, bin, false); err != nil {
+	if HasConsole(e.h.Role) {
+		if err = e.installConsoleClient(bin); err != nil {
 			return err
 		}
+	} else if err = e.installBin("sandboxctl", bin, false); err != nil {
+		return err
+	}
+	if err = e.installBin("sandbox-taskd", bin, false); err != nil {
+		return err
 	}
 	if HasWorker(e.h.Role) {
 		if err = e.run("python3", "-B", dir+"/new/lib/selfhost_helper.py", "build-bundle", "--artifacts-dir", e.art, "--bundle-dir", dir+"/new/runtime"); err != nil {

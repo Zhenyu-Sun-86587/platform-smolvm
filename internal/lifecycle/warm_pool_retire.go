@@ -63,12 +63,12 @@ func readWarmSlots(ctx context.Context, db interface {
 
 // Match the profile using the topology recorded at launch. Its current default
 // may have changed or its node may be offline when the operator requests a drain.
-func (slot warmSlot) matchesProfile(installation string, profile config.WarmPoolProfile, route rt.BundleRoute, image string) bool {
+func (e *Engine) warmSlotMatchesProfile(slot warmSlot, installation string, profile config.WarmPoolProfile, route rt.BundleRoute, image string) bool {
 	var launch rt.LaunchSubmission
 	if json.Unmarshal([]byte(slot.launchJSON), &launch) != nil {
 		return false
 	}
-	prefix := WarmPoolPrefixForNetwork(installation, profile, route, image, launch.Parameters.Network)
+	prefix := e.WarmPoolPrefix(installation, profile, route, image, launch.Parameters.Network)
 	return slot.name == prefix || strings.HasPrefix(slot.name, prefix+"-")
 }
 
@@ -131,7 +131,7 @@ func (e *Engine) maintainWarmPool(ctx context.Context) error {
 		if err != nil {
 			failures = errors.Join(failures, fmt.Errorf("resolve warm network on %s: %w", route.InstanceID, err))
 			for _, slot := range slots {
-				if slot.claim == "" && slot.matchesProfile(ctl.InstallationID, profile, route, template.ImageDigest) {
+				if slot.claim == "" && e.warmSlotMatchesProfile(slot, ctl.InstallationID, profile, route, template.ImageDigest) {
 					// Keep the private instance until the desired topology is known.
 					// Its old witness cannot stay claimable while checks are suspended.
 					active[slot.name] = func(call context.Context) error {
@@ -149,7 +149,7 @@ func (e *Engine) maintainWarmPool(ctx context.Context) error {
 		if !eligibleWarmNetwork(network) {
 			continue
 		}
-		prefix := WarmPoolPrefixForNetwork(ctl.InstallationID, profile, route, template.ImageDigest, network)
+		prefix := e.WarmPoolPrefix(ctl.InstallationID, profile, route, template.ImageDigest, network)
 		for i := 0; i < target.TargetReady; i++ {
 			name := warmGoldenSlotName(slots, warmSlotBase(prefix, i))
 			slot := slots[name]

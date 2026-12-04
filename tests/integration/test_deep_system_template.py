@@ -83,6 +83,16 @@ class SystemTemplateTest(unittest.TestCase):
                 "[Match]\nName=smol-uplink\n\n[Link]\nUnmanaged=yes\n",
             )
 
+    def test_system_template_includes_the_guest_cli_skill(self):
+        cli = self.binaries / "sandboxctl"
+        cli.write_text("#!/bin/sh\necho test-cli\n")
+        cli.chmod(0o755)
+        result = self.install(self.root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "usr/local/bin/sandboxctl").read_bytes(), cli.read_bytes())
+        skill = self.root / "usr/local/share/sandbox-platform/skills/sandboxctl-guest/SKILL.md"
+        self.assertIn("name: sandboxctl-guest", skill.read_text())
+
     def test_managed_ssh_uses_a_private_unit_and_keeps_distribution_configuration(self):
         sshd = self.root / "usr/sbin/sshd"
         sshd.parent.mkdir(parents=True)

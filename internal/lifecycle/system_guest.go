@@ -42,17 +42,17 @@ func GuestHostnameApplied(b registry.Binding, name string) bool {
 
 func keysetDigest(data []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(data)) }
 
-func (e *Engine) systemGuestProfile(ctx context.Context, binding registry.Binding) (templates.Spec, string, error) {
+func (e *Engine) systemGuestProfile(ctx context.Context, binding registry.Binding) (templates.Spec, string, string, error) {
 	machine, err := e.DB.GetMachine(ctx, binding.MachineID)
 	if err != nil {
-		return templates.Spec{}, "", err
+		return templates.Spec{}, "", "", err
 	}
 	template, err := e.DB.GetTemplate(ctx, machine.TemplateID)
 	if err != nil {
-		return templates.Spec{}, "", err
+		return templates.Spec{}, "", "", err
 	}
 	spec, err := templates.ReadSpec(template)
-	return spec, machine.Name, err
+	return spec, machine.Name, template.GuestRelease, err
 }
 
 func systemSSHEvidence(b registry.Binding) (nativeSSHEvidence, error) {
@@ -98,7 +98,7 @@ func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Bindin
 		ref != binding.ExecutionRef() && !x.Native.VerifiedLaunch && !x.Native.VerifiedRestore {
 		return ""
 	}
-	profile, name, err := e.systemGuestProfile(ctx, binding)
+	profile, name, release, err := e.systemGuestProfile(ctx, binding)
 	if err != nil || profile.BootMode != rt.BootSystem {
 		return ""
 	}
@@ -123,10 +123,30 @@ func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Bindin
 		return ""
 	}
 	if needsHostname {
+		var toolsReady, toolsDeadline <-chan struct{}
+		if e.GuestTools != nil && release == rt.SystemBootProfile && ref == binding.ExecutionRef() && binding.PowerState == registry.PowerRunning {
+			// Prepare the CLI alongside the initial hostname. An unavailable
+			// update gets retried independently of SSH after the first attempt.
+			install, stop := context.WithTimeout(ctx, 8*time.Second)
+			defer stop()
+			done := make(chan struct{})
+			toolsReady = done
+			toolsDeadline = install.Done()
+			go func() {
+				defer close(done)
+				e.installGuestTools(install, adapter, binding)
+			}()
+		}
 		evidence.Hostname = e.reconcileGuestHostname(probe, guest, binding, ref, name)
 		if evidence.Hostname == "" {
 			x.GuestManagementEvidence = JSON(nativeSSHEvidence{Execution: ref})
 			return ""
+		}
+		if toolsReady != nil {
+			select {
+			case <-toolsReady:
+			case <-toolsDeadline:
+			}
 		}
 	}
 	x.GuestManagementStatus = "ready"
@@ -197,7 +217,7 @@ func (e *Engine) RequestNativeSSH(ctx context.Context, binding registry.Binding)
 	if binding.Status != "current" || binding.ExecutionEpoch == 0 {
 		return registry.ErrStaleObservation
 	}
-	profile, _, err := e.systemGuestProfile(ctx, binding)
+	profile, _, _, err := e.systemGuestProfile(ctx, binding)
 	if err != nil {
 		return err
 	}
@@ -258,7 +278,7 @@ func (j *Job) driveNativeSSH(ctx context.Context, routeError error) error {
 	if routeError != nil || !canManage || !canInspect || request.KeysetDigest == "" {
 		return j.fail(ctx, rt.ErrUnsupported)
 	}
-	profile, name, err := j.systemGuestProfile(ctx, j.Binding)
+	profile, name, _, err := j.systemGuestProfile(ctx, j.Binding)
 	if err != nil {
 		return j.fail(ctx, err)
 	}

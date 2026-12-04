@@ -38,6 +38,19 @@ func WarmPoolPrefix(installation string, profile config.WarmPoolProfile, route r
 }
 
 func WarmPoolPrefixForNetwork(installation string, profile config.WarmPoolProfile, route rt.BundleRoute, image string, network *rt.LaunchNetwork) string {
+	return warmPoolPrefix(installation, profile, route, image, network, "")
+}
+
+// WarmPoolPrefix identifies inventory compatible with this Platform release.
+func (e *Engine) WarmPoolPrefix(installation string, profile config.WarmPoolProfile, route rt.BundleRoute, image string, network *rt.LaunchNetwork) string {
+	var digest string
+	if e.GuestTools != nil {
+		digest = e.GuestTools.Digest()
+	}
+	return warmPoolPrefix(installation, profile, route, image, network, digest)
+}
+
+func warmPoolPrefix(installation string, profile config.WarmPoolProfile, route rt.BundleRoute, image string, network *rt.LaunchNetwork, guestTools string) string {
 	type legacyProfile struct {
 		TemplateID, RuntimeInstanceID string
 		CPUCount                      uint8
@@ -49,7 +62,8 @@ func WarmPoolPrefixForNetwork(installation string, profile config.WarmPoolProfil
 		Profile             legacyProfile
 		Route               rt.BundleRoute
 		Network             *rt.LaunchNetwork `json:",omitempty"`
-	}{installation, image, legacyProfile(profile), route, network})
+		GuestTools          string            `json:",omitempty"`
+	}{installation, image, legacyProfile(profile), route, network, guestTools})
 	digest := sha256.Sum256(append([]byte("keyless-golden-v1\x00"), key...))
 	return fmt.Sprintf("dfwarm-%x", digest[:12])
 }
@@ -180,7 +194,7 @@ func (e *Engine) setWarmPoolPause(ctx context.Context, templateID, runtimeInstan
 				return err
 			}
 			for _, slot := range slots {
-				if slot.claim == "" && slot.matchesProfile(installation, p, route, image) {
+				if slot.claim == "" && e.warmSlotMatchesProfile(slot, installation, p, route, image) {
 					if _, err := tx.ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation=?,ready_incarnation=''
 						WHERE name=? AND claimed_operation=''`, warmSlotDraining, slot.name); err != nil {
 						return err
@@ -259,6 +273,13 @@ func (e *Engine) warmGolden(ctx context.Context, slot warmSlot, profile config.W
 		slot.guestID, err = prepareGolden(ctx, guest, ref)
 		if err != nil {
 			return fmt.Errorf("prepare golden guest: %w", err)
+		}
+		if e.GuestTools != nil {
+			b.RuntimeInstanceObjectID, b.IncarnationID, b.ExecutionEpoch = ref.InstanceID, ref.IncarnationID, ref.ExecutionEpoch
+			b.PowerState = registry.PowerRunning
+			if err := e.GuestTools.Install(ctx, adapter, b, context.Context.Err); err != nil {
+				return fmt.Errorf("install golden guest CLI: %w", err)
+			}
 		}
 		if _, err := e.DB.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET guest_machine_id=? WHERE name=?`, slot.guestID, slot.name); err != nil {
 			return err
@@ -563,7 +584,7 @@ func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op registry.Op
 	if err != nil {
 		return registry.TransitionRequest{}, err
 	}
-	base := WarmPoolPrefixForNetwork(installation, profile, route, image, request.Network)
+	base := e.WarmPoolPrefix(installation, profile, route, image, request.Network)
 	var networkJSON any
 	if request.Network != nil {
 		networkJSON = string(JSON(request.Network))
