@@ -15,6 +15,8 @@ func TestGuestShortcutArgs(t *testing.T) {
 		"--json new child": "--json guest create child",
 		"--wait-timeout 30s agent runs --machine child": "--wait-timeout 30s guest agent runs --machine child",
 		"exec child -- env --profile":                   "guest exec child -- env --profile",
+		"cp -r ./reports child:/tmp/":                   "guest cp -r ./reports child:/tmp/",
+		"cp --profile personal ./report child:/tmp/":    "cp --profile personal ./report child:/tmp/",
 		"guest agents runs":                             "guest agents runs",
 		"new child --profile home":                      "new child --profile home",
 		"--url=https://example.test ls":                 "--url=https://example.test ls",

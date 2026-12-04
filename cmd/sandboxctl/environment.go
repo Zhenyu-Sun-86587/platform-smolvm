@@ -36,7 +36,7 @@ type environmentReference struct {
 // environmentCommands is called from the root command registry.
 func (c *client) environmentCommands() []*cobra.Command {
 	env := c.environmentCommand("env", environmentKindVariable, "Manage environment variables and secrets for machines")
-	env.AddCommand(c.environmentCommand("secrets", environmentKindSecret, "Manage sealed secrets and machine bindings"))
+	env.AddCommand(c.environmentCommand("secrets", environmentKindSecret, "Manage sealed secrets and machine bindings"), c.envPush())
 	return []*cobra.Command{env,
 		c.environmentCommand("secrets", environmentKindSecret, "Manage sealed environment secrets and machine bindings"),
 	}

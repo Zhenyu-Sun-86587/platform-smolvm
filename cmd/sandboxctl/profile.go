@@ -98,17 +98,18 @@ func (c *client) readProfile() (localProfile, error) {
 
 func (c *client) applyProfile() error {
 	profile, err := c.readProfile()
-	if errors.Is(err, os.ErrNotExist) && (!c.explicitProfile || c.token != "") {
-		return nil
-	}
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if c.explicitProfile && c.token == "" {
 			return fmt.Errorf("profile %q does not exist; run sandboxctl login", c.profileName)
 		}
-		return err
 	}
-	if !c.explicitOrigin && c.token == "" {
+	if !c.explicitOrigin && c.token == "" && profile.Origin != "" {
 		c.origin = profile.Origin
+	} else if err := c.applyConfiguredOrigin(); err != nil {
+		return err
 	}
 	base, err := platformOrigin(c.origin)
 	if err != nil {
@@ -223,6 +224,9 @@ func (c *client) login(pair bool) *cobra.Command {
 		}
 		existing, err := c.readProfile()
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := c.applyConfiguredOrigin(); err != nil {
 			return err
 		}
 		if useBrowser {

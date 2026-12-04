@@ -14,6 +14,8 @@ import sys
 import tempfile
 
 from authorized_services_kvm import tls_setup
+from boxd_plan_cli_live import Fixture as LiveCLI
+from boxd_plan_cli_live import local_bridge
 from guest_automatic_identity_kvm import guest_request
 from guest_self_delete_kvm import create_machine, device_login
 from managed_system_vsock import Platform, request, wait_for
@@ -276,13 +278,38 @@ ssh -F /dev/null -p 2222 -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent
     print("Restarted Guest cannot recover a receipt from the previous execution", flush=True)
 
 
+def exercise_live_cli(platform, ca):
+    root = platform.root / "cli-live"
+    root.mkdir(mode=0o700)
+    with ExitStack() as resources:
+        token = platform.change("tokens", "m02-cli-live-manage", {
+            "label": "M02 temporary CLI manage", "scope": {"access": "manage"}, "expires_at": due(900),
+        }, status=200)
+        resources.callback(platform.app, "tokens/" + token["token_id"], "DELETE", {}, {
+            "If-Control-Epoch": platform.epoch, "Idempotency-Key": "m02-live-revoke",
+            "If-Match": f'"{token["revision"]}"',
+        })
+        args = argparse.Namespace(url=platform.origin, sandboxctl=platform.args.sandboxctl,
+                                  ca_file=ca, template="t_system", size="1c1g",
+                                  token_env="SANDBOX_TOKEN", owner_password_env=None, denied_token_env=None)
+        fixture = LiveCLI(args, root, token=token["token"])
+        resources.callback(fixture.cleanup)
+        owner = fixture.api.browser_session(platform.cookie, platform.csrf)
+        local_bridge(fixture, owner)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("bundle", "platformd", "system-image", "probe", "sandboxctl"):
+    for name in ("bundle", "platformd", "system-image", "sandboxctl"):
         parser.add_argument("--" + name, type=lambda path: Path(path).resolve(strict=True), required=True)
+    parser.add_argument("--probe", type=lambda path: Path(path).resolve(strict=True), help="Guest relay probe for the full scenario")
+    parser.add_argument("--scenario", choices=("full", "cli-live"), default="full",
+                        help="Run the two-device fixture or the public Guest CLI end to end")
     parser.add_argument("--work-dir", type=Path, default=Path("/dev/shm"))
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.scenario == "full" and args.probe is None:
+        parser.error("--probe is required for the full scenario")
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():
         parser.error("requires KVM and privileges to create isolated mount and network namespaces")
     if not args.isolated:
@@ -297,19 +324,31 @@ def main():
         os.environ.clear()
         os.environ.update(PATH=SYSTEM_PATH, HOME=str(home), XDG_CONFIG_HOME=str(home), XDG_CACHE_HOME=str(home),
                           TMPDIR=str(home))
-        image = root / "system.ext4"
-        subprocess.run(["cp", "--reflink=auto", "--sparse=always", args.system_image, image], check=True)
-        batch = root / "guest-cli.debugfs"
-        batch.write_text(f"rm {GUEST_CLI}\nwrite {args.sandboxctl} {GUEST_CLI}\n"
-                         f"set_inode_field {GUEST_CLI} mode 0100755\n")
-        subprocess.run(["debugfs", "-w", "-f", batch, image], check=True, stdout=subprocess.DEVNULL)
-        args.system_image = image
+        if args.scenario == "cli-live":
+            unit = f"smolvmcli{os.getpid()}_{secrets.token_hex(4)}.slice"
+            subprocess.run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                            "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
+                            unit, "fail", "1", "MemoryAccounting", "b", "true", "0"],
+                           check=True, stdout=subprocess.DEVNULL)
+            stack.callback(subprocess.run, ["systemctl", "stop", unit], check=True)
+            os.environ["SMOLVM_WORKER_SLICE_NAME"] = unit
+        else:
+            image = root / "system.ext4"
+            subprocess.run(["cp", "--reflink=auto", "--sparse=always", args.system_image, image], check=True)
+            batch = root / "guest-cli.debugfs"
+            batch.write_text(f"rm {GUEST_CLI}\nwrite {args.sandboxctl} {GUEST_CLI}\n"
+                             f"set_inode_field {GUEST_CLI} mode 0100755\n")
+            subprocess.run(["debugfs", "-w", "-f", batch, image], check=True, stdout=subprocess.DEVNULL)
+            args.system_image = image
         keys, tls, gateway = tls_setup(root)
         platform = Platform(args, root, stack, state_tmpfs=True, use_installation=True, managed_ssh=True,
                             tls=tls, gateway=gateway)
         try:
             platform.start()
-            exercise(platform, keys / "ca.pem", stack)
+            if args.scenario == "cli-live":
+                exercise_live_cli(platform, keys / "ca.pem")
+            else:
+                exercise(platform, keys / "ca.pem", stack)
             print("Guest bridge KVM passed with bundle", platform.bundle_id, flush=True)
         except BaseException:
             for log in ("platform.log", "worker.log", "serve.log", "alpha/daemon.log", "beta/daemon.log"):

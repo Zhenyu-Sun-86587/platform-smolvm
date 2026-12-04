@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -108,7 +109,10 @@ func (c *client) browserLogin(cmd *cobra.Command, open bool, previousToken strin
 	}
 	defer httpClient.CloseIdleConnections()
 
-	label := deviceLabel()
+	label, err := c.registrationDeviceLabel()
+	if err != nil {
+		return deviceProfile{}, err
+	}
 	result, secret, err := (deviceLoginTransport{base, httpClient}).exchange(cmd.Context(), label, previousToken, func(uri, code string) {
 		c.loginBanner(cmd)
 		if open && openLoginBrowser(cmd.Context(), uri) {
@@ -132,6 +136,11 @@ func deviceLabel() string {
 		label = "sandboxctl"
 	}
 	return label
+}
+
+func (c *client) registrationDeviceLabel() (string, error) {
+	settings, err := c.readDaemonSettings()
+	return cmp.Or(settings.DeviceName, deviceLabel()), err
 }
 
 func (t deviceLoginTransport) exchange(ctx context.Context, label, currentToken string, show func(string, string)) (loginDevice, string, error) {
@@ -314,6 +323,10 @@ type deviceStartError struct{ error }
 func (e *deviceStartError) Unwrap() error { return e.error }
 
 func (c *client) redeemPair(ctx context.Context, base *url.URL, token string) (deviceProfile, error) {
+	label, err := c.registrationDeviceLabel()
+	if err != nil {
+		return deviceProfile{}, err
+	}
 	httpClient, err := platformHTTPClient(base, c.caFile, c.certSHA256)
 	if err != nil {
 		return deviceProfile{}, err
@@ -323,7 +336,7 @@ func (c *client) redeemPair(ctx context.Context, base *url.URL, token string) (d
 	defer cancel()
 	var result clientpair.Credential
 	err = (deviceLoginTransport{base, httpClient}).post(ctx, clientpair.Path+"/redeem", "", map[string]string{
-		"pair_token": token, "label": deviceLabel(), "platform": runtime.GOOS + "/" + runtime.GOARCH, "client_version": buildinfo.Version,
+		"pair_token": token, "label": label, "platform": runtime.GOOS + "/" + runtime.GOARCH, "client_version": buildinfo.Version,
 	}, &result)
 	if err != nil {
 		return deviceProfile{}, err

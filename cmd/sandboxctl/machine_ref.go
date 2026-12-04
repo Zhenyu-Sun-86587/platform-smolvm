@@ -20,6 +20,12 @@ func validResourceID(value string) bool {
 // name: explicitly addresses a display name that looks like a generated ID.
 var safeMachineID = regexp.MustCompile(`^m_[A-Za-z0-9_-]+$`)
 
+type machineNameNotFound string
+
+func (name machineNameNotFound) Error() string {
+	return fmt.Sprintf("machine name %q was not found", string(name))
+}
+
 type inventoryMachine struct {
 	ID           string          `json:"machine_id"`
 	Name         string          `json:"name"`
@@ -111,7 +117,7 @@ func (c *client) resolveMachineID(ctx context.Context, ref string, specGuard boo
 		return originalID, nil
 	}
 	if match == "" {
-		return "", fmt.Errorf("machine name %q was not found", name)
+		return "", machineNameNotFound(name)
 	}
 	return match, nil
 }
