@@ -13,6 +13,7 @@ import signal
 import socket
 import ssl
 import subprocess
+import sys
 from threading import Thread
 from urllib.parse import parse_qs
 
@@ -205,6 +206,20 @@ def exercise(platform, provider):
     def delete(path, key):
         platform.complete(platform.change(path, "delete-" + key, {}, platform.app(path), method="DELETE"))
 
+    def reclaim(path, key):
+        if platform.app(path)["power_state"] != "stopped":
+            stop(path, key)
+        delete(path, key)
+
+    def cleanup(callback, *arguments):
+        primary = sys.exception()
+        try:
+            callback(*arguments)
+        except Exception as error:
+            if primary is None:
+                raise
+            primary.add_note(f"Cleanup of {arguments[0]} failed: {error}")
+
     setting("off")
     reaches(host, "off")
     setting("sleep_only")
@@ -224,6 +239,13 @@ def exercise(platform, provider):
     }, platform.app(source)))
     snap = capture["result"]["snapshot_id"]
     snapshot_path = f"snapshots/{snap}"
+
+    def delete_snapshot(path):
+        revision = platform.app(path)["revision"]
+        headers = {"If-Control-Epoch": platform.epoch, "Idempotency-Key": "delete-fixed-bot",
+                   "If-Match": f'"{revision}"'}
+        platform.complete(platform.app(path, "DELETE", {}, headers, status=202))
+
     try:
         # Changing the source after capture must not rewrite the fixed version.
         ingress = platform.app(source + "/ingress")["settings"]
@@ -231,24 +253,24 @@ def exercise(platform, provider):
                    "If-Match": f'"{ingress["revision"]}"'}
         platform.app(source + "/ingress/settings", "PUT", {"bot_protection": "off"}, headers)
         stop(source, "source")
-        restored = platform.complete(platform.change("restores", "restore-bot", {
+        restored = platform.change("restores", "restore-bot", {
             "from_snapshot": f"fixed-bot-check@{snap}", "name": "restored browser bot check",
-        }))
+        })
         target = restored["machine_id"]
         target_path = "machines/" + target
-        target_host = hostname(target)
-        settings = platform.app(target_path + "/ingress")["settings"]
-        assert settings["bot_protection"] == "on" and settings["https_public"], settings
-        challenged(target_host, "restore-without-cookie")
-        solve(target_host, "restore-browser", target_path)
-        stop(target_path, "restore")
-        delete(target_path, "restore")
+        try:
+            platform.complete(restored)
+            target_host = hostname(target)
+            settings = platform.app(target_path + "/ingress")["settings"]
+            assert settings["bot_protection"] == "on" and settings["https_public"], settings
+            assert (settings["https_mode"], settings["https_port"], settings["https_protocol"]) == ("manual", SERVICE_PORT, "http"), settings
+            challenged(target_host, "restore-without-cookie")
+            solve(target_host, "restore-browser", target_path)
+        finally:
+            cleanup(reclaim, target_path, "restore")
     finally:
-        revision = platform.app(snapshot_path)["revision"]
-        headers = {"If-Control-Epoch": platform.epoch, "Idempotency-Key": "delete-fixed-bot",
-                   "If-Match": f'"{revision}"'}
-        platform.complete(platform.app(snapshot_path, "DELETE", {}, headers, status=202))
+        cleanup(delete_snapshot, snapshot_path)
     delete(source, "source")
     print(json.dumps({"case": "https-bot", "controlled_verifier": True, "real_chromium_form": True, "off_and_running_passed": True,
                       "standby_unchanged_before_verification": True, "woke_same_execution": True,
-                      "fixed_restore_inherited_challenge": True, "machines_and_snapshot_reclaimed": True}))
+                      "fixed_restore_inherited_challenge_and_manual_upstream": True, "machines_and_snapshot_reclaimed": True}))
