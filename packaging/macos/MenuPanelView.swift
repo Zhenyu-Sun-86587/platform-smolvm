@@ -2,7 +2,7 @@ import SwiftUI
 
 struct MenuPanelView: View {
     @ObservedObject var store: MenuStore
-    @Environment(\.openWindow) private var openWindow
+    var onOpenSettings: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -111,11 +111,7 @@ struct MenuPanelView: View {
             Spacer(minLength: 0)
             Button { store.open(store.profile?.origin) } label: { Label("Console", systemImage: "arrow.up.right.square") }
                 .disabled(store.profile?.origin == nil)
-            Button {
-                if #available(macOS 14.0, *) { NSApp.activate() }
-                else { NSApp.activate(ignoringOtherApps: true) }
-                openWindow(id: "settings")
-            } label: { Image(systemName: "gearshape") }
+            Button(action: onOpenSettings) { Image(systemName: "gearshape") }
             .accessibilityLabel("Settings").help("Settings")
             Button { NSApp.terminate(nil) } label: { Image(systemName: "power").foregroundStyle(.red) }
                 .accessibilityLabel("Quit Sandbox Menu").help("Quit Sandbox Menu")
