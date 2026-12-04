@@ -78,7 +78,7 @@ func TestWarmClaimRecoveryDoesNotPublishOrReforkAnUnprovenChild(t *testing.T) {
 			ctx := t.Context()
 			engine, source, owner := nativeForkFixture(t, ctx)
 			accepted, _, err := engine.DB.Accept(ctx, registry.AcceptRequest{
-				Kind: "create", PrincipalID: owner.PrincipalID, Epoch: owner.Epoch, Key: "warm", Scope: "POST /v1/machines",
+				Kind: "create", OrganizationID: owner.OrganizationID, PrincipalID: owner.PrincipalID, Epoch: owner.Epoch, Key: "warm", Scope: "POST /v1/machines",
 				Name: "child", TemplateID: "t1", RuntimeInstanceID: source.route.InstanceID,
 				Request: JSON(Create{Name: "child", TemplateID: "t1", Start: true}), AdmitRuntime: func(rt.BundleRoute, string) error { return nil },
 			})
@@ -175,7 +175,7 @@ func TestWarmAcceptTransfersOnlyOneExactPrivateExecution(t *testing.T) {
 	request := func(name string, cold bool) registry.AcceptRequest {
 		input := Create{Name: name, TemplateID: tpl.ID, BootMode: rt.BootSystem, Start: true, ColdStart: cold}
 		input.Resources.CPUs, input.Resources.Memory = 1, 512
-		return registry.AcceptRequest{Kind: "create", PrincipalID: owner.PrincipalID, Epoch: owner.Epoch,
+		return registry.AcceptRequest{Kind: "create", OrganizationID: owner.OrganizationID, PrincipalID: owner.PrincipalID, Epoch: owner.Epoch,
 			Key: name, Scope: "POST /v1/machines", Name: name, TemplateID: tpl.ID, DesiredPower: "running",
 			RuntimeInstanceID: source.route.InstanceID, Request: JSON(input), ClaimWarm: recovered.ClaimWarmCreate,
 			AdmitRuntime: func(rt.BundleRoute, string) error { return nil }}

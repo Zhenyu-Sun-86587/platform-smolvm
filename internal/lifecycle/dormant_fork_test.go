@@ -138,6 +138,7 @@ func TestDormantForkKeepsSourceFencedAndChoosesSavedMemoryOrDisks(t *testing.T) 
 			if _, err := engine.DB.DB().ExecContext(ctx, `UPDATE machines SET current_binding_id='source-binding' WHERE id='original'`); err != nil {
 				t.Fatal(err)
 			}
+			organization := ownLifecycleFixtureMachine(t, ctx, engine.DB, owner, "original")
 			request := `{"child_name":"child","expected_generation":1}`
 			if tc.isolatedTarget {
 				request = `{"child_name":"child","expected_generation":1,"isolated":true}`
@@ -159,7 +160,7 @@ func TestDormantForkKeepsSourceFencedAndChoosesSavedMemoryOrDisks(t *testing.T) 
 			if tc.memoryFailure == "" {
 				seedDormantForkAutomation(t, engine, owner)
 			}
-			op, _, err := engine.DB.Accept(ctx, registry.AcceptRequest{Kind: "fork", MachineID: "original", Name: "child",
+			op, _, err := engine.DB.Accept(ctx, registry.AcceptRequest{Kind: "fork", OrganizationID: organization, MachineID: "original", Name: "child",
 				ExpectedGeneration: 1, ExpectedRevision: 1, PrincipalID: owner, Epoch: epoch, Scope: "POST /v1/machines/original/forks", Key: tc.name,
 				Request: json.RawMessage(request),
 				AdmitNative: func(binding registry.Binding, kind string) error {

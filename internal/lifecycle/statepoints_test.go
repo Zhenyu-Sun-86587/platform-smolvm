@@ -58,7 +58,7 @@ func TestAbortedStatePointTargetSettlesWithoutResubmission(t *testing.T) {
 			worker := &abortedStatePointRuntime{forkRuntime: original}
 			engine.runtimes = rt.NewResolver(engine.OfficialRuntime(), map[rt.BundleRoute]rt.Adapter{worker.route: worker})
 			request := registry.AcceptRequest{Kind: tc.kind, Key: "restore-with-exit", Scope: "POST /v1/restore-with-exit",
-				PrincipalID: fork.PrincipalID, Epoch: fork.Epoch, AdmitRuntime: engine.AdmitRuntime}
+				OrganizationID: fork.OrganizationID, PrincipalID: fork.PrincipalID, Epoch: fork.Epoch, AdmitRuntime: engine.AdmitRuntime}
 			const capture = "test-saved-state"
 			if tc.kind == "start" {
 				binding, err := db.GetBinding(ctx, "source-bind")

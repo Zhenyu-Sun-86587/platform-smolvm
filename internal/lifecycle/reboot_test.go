@@ -48,7 +48,7 @@ func TestLegacyRebootPreservesBinding(t *testing.T) {
 	ctx := t.Context()
 	worker := &legacyRebootWorker{}
 	engine, owner, epoch := runtimeTestEngine(t, ctx, worker)
-	create, _, err := engine.DB.Accept(ctx, registry.AcceptRequest{PrincipalID: owner, Epoch: epoch,
+	create, _, err := engine.DB.Accept(ctx, registry.AcceptRequest{OrganizationID: lifecycleFixtureOrganization(t, ctx, engine.DB, owner), PrincipalID: owner, Epoch: epoch,
 		Scope: "POST /v1/machines", Key: "create", Kind: "create", TemplateID: "t1", Name: "legacy",
 		Request: JSON(Create{Name: "legacy", TemplateID: "t1", Start: true})})
 	if err != nil {

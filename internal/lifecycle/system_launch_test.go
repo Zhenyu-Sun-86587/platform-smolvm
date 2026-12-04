@@ -168,7 +168,7 @@ func TestSystemCreateReconcilesLostLaunchResponse(t *testing.T) {
 			request := Create{Name: "System Machine", TemplateID: tpl.ID, RuntimeInstanceID: route.InstanceID, BootMode: rt.BootSystem, Start: true}
 			request.Resources.CPUs, request.Resources.Memory = 2, 1024
 			accepted, _, err := engine.DB.Accept(ctx, registry.AcceptRequest{
-				Kind: "create", PrincipalID: owner, Epoch: epoch, Key: "system", Scope: "POST /v1/machines", Name: request.Name,
+				Kind: "create", OrganizationID: lifecycleFixtureOrganization(t, ctx, engine.DB, owner), PrincipalID: owner, Epoch: epoch, Key: "system", Scope: "POST /v1/machines", Name: request.Name,
 				TemplateID: request.TemplateID, RuntimeInstanceID: route.InstanceID, Request: JSON(request), Heavy: true,
 				AdmitRuntime: func(rt.BundleRoute, string) error { return nil },
 			})

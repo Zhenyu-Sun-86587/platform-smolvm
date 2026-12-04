@@ -99,14 +99,15 @@ func TestDriveResolvesStoredBindingBeforeDispatch(t *testing.T) {
 	for _, name := range []string{"legacy", "custom"} {
 		t.Run(name, func(t *testing.T) {
 			request := registry.AcceptRequest{
-				PrincipalID: owner,
-				Epoch:       epoch,
-				Key:         "create-" + name,
-				Scope:       "POST /v1/machines",
-				Kind:        "create",
-				TemplateID:  "t1",
-				Name:        name,
-				Request:     JSON(Create{Name: name, TemplateID: "t1"}),
+				OrganizationID: lifecycleFixtureOrganization(t, ctx, db, owner),
+				PrincipalID:    owner,
+				Epoch:          epoch,
+				Key:            "create-" + name,
+				Scope:          "POST /v1/machines",
+				Kind:           "create",
+				TemplateID:     "t1",
+				Name:           name,
+				Request:        JSON(Create{Name: name, TemplateID: "t1"}),
 			}
 			if name == "custom" {
 				request.RuntimeInstanceID = customRoute.InstanceID
@@ -176,7 +177,7 @@ func TestStartWorkloadFailureSurvivesReconciliation(t *testing.T) {
 	engine, owner, epoch := runtimeTestEngine(t, ctx, official)
 	db := engine.DB
 	op, _, err := db.Accept(ctx, registry.AcceptRequest{
-		PrincipalID: owner, Epoch: epoch, Key: "create-with-start", Scope: "POST /v1/machines",
+		OrganizationID: lifecycleFixtureOrganization(t, ctx, db, owner), PrincipalID: owner, Epoch: epoch, Key: "create-with-start", Scope: "POST /v1/machines",
 		Kind: "create", TemplateID: "t1", Name: "example",
 		Request: JSON(Create{Name: "example", TemplateID: "t1", Start: true}),
 	})
@@ -230,4 +231,23 @@ func TestStartWorkloadFailureSurvivesReconciliation(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertHealth()
+}
+
+func lifecycleFixtureOrganization(t *testing.T, ctx context.Context, db *registry.Store, owner string) string {
+	t.Helper()
+	org, err := db.CurrentOrganization(ctx, owner, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return org.ID
+}
+
+func ownLifecycleFixtureMachine(t *testing.T, ctx context.Context, db *registry.Store, owner, machine string) string {
+	t.Helper()
+	org := lifecycleFixtureOrganization(t, ctx, db, owner)
+	if _, err := db.DB().ExecContext(ctx, `INSERT INTO machine_ownership(machine_id,organization_id,owner_principal_id,visibility)
+		VALUES(?,?,?,'private')`, machine, org, owner); err != nil {
+		t.Fatal(err)
+	}
+	return org
 }

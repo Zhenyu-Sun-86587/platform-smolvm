@@ -179,11 +179,12 @@ func nativeForkWorkerFixture(t *testing.T, ctx context.Context, workerID string)
 		UPDATE machines SET current_binding_id='source-bind' WHERE id='source';`, workerID, route.InstanceID, workerID); err != nil {
 		t.Fatal(err)
 	}
+	organization := ownLifecycleFixtureMachine(t, ctx, db, owner, "source")
 	binding, err := db.GetBinding(ctx, "source-bind")
 	if err != nil || !engine.observeNativePower(ctx, binding, worker) {
 		t.Fatal("source lacks verified fork evidence", err)
 	}
-	request := registry.AcceptRequest{Kind: rt.ForkBatch, PrincipalID: owner, Epoch: epoch, Key: "fork-key", Scope: "POST /v1/machines/source/fork-batches",
+	request := registry.AcceptRequest{Kind: rt.ForkBatch, OrganizationID: organization, PrincipalID: owner, Epoch: epoch, Key: "fork-key", Scope: "POST /v1/machines/source/fork-batches",
 		MachineID: "source", ExpectedGeneration: 1, Heavy: true, Request: json.RawMessage(`{"children":[{"name":"first"},{"name":"second"}]}`),
 		ForkChildren: []string{"first", "second"}, AdmitRuntime: engine.AdmitRuntime,
 		AdmitNative: func(binding registry.Binding, kind string) error {

@@ -39,6 +39,7 @@ func TestRevokedGuestCreateNeverReachesNativeLaunch(t *testing.T) {
 		UPDATE machines SET current_binding_id='source-bind' WHERE id='m_source'`); err != nil {
 		t.Fatal(err)
 	}
+	org := ownLifecycleFixtureMachine(t, ctx, engine.DB, ownerID, "m_source")
 	peer := auth.AttestedGuestContext{MachineID: "m_source", BindingID: "source-bind", RuntimeInstanceID: "serve",
 		RuntimeBundleID: "bundle", RuntimeObjectID: "source-vm", IncarnationID: "source-1", ExecutionEpoch: 1}
 	owner := auth.Principal{ID: ownerID, Scope: auth.Scope{Access: auth.AccessManage}}
@@ -60,7 +61,7 @@ func TestRevokedGuestCreateNeverReachesNativeLaunch(t *testing.T) {
 	}
 	request := Create{Name: "delegated", TemplateID: template.ID, RuntimeInstanceID: route.InstanceID, BootMode: rt.BootSystem, Start: true}
 	request.Resources.CPUs, request.Resources.Memory = 1, 512
-	accepted, _, err := engine.DB.Accept(ctx, registry.AcceptRequest{Kind: "create", PrincipalID: guest.ID,
+	accepted, _, err := engine.DB.Accept(ctx, registry.AcceptRequest{Kind: "create", OrganizationID: org, OwnerPrincipalID: ownerID, PrincipalID: guest.ID,
 		Epoch: epoch, Key: "one", Scope: "POST /v1/machines", Name: request.Name, TemplateID: request.TemplateID,
 		RuntimeInstanceID: route.InstanceID, Request: JSON(request), Heavy: true,
 		AdmitRuntime: func(rt.BundleRoute, string) error { return nil },

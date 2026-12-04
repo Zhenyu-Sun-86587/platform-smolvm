@@ -150,7 +150,7 @@ func testWarmPoolDefaultNetwork(t *testing.T) {
 		t.Helper()
 		request := Create{Name: name, TemplateID: tpl.ID, BootMode: rt.BootSystem, Start: true, Network: net}
 		request.Resources.CPUs, request.Resources.Memory = profile.CPUCount, profile.MemoryMiB
-		op, _, err := e.DB.Accept(ctx, registry.AcceptRequest{Kind: "create", Name: name, Key: name, Scope: "POST /v1/machines",
+		op, _, err := e.DB.Accept(ctx, registry.AcceptRequest{Kind: "create", OrganizationID: lifecycleFixtureOrganization(t, ctx, e.DB, owner), Name: name, Key: name, Scope: "POST /v1/machines",
 			PrincipalID: owner, Epoch: ctl.ControlEpoch, TemplateID: tpl.ID, DesiredPower: "running",
 			RuntimeInstanceID: route.InstanceID, Request: JSON(request), ClaimWarm: e.ClaimWarmCreate,
 			AdmitRuntime: func(rt.BundleRoute, string) error { return nil }})

@@ -254,7 +254,7 @@ func testManagedAutomationSnapshot(t *testing.T, isolated bool) {
 	if result.State != registry.Failed || !strings.Contains(string(result.Error), "MANAGED_AUTOMATION_ROLLBACK_UNSUPPORTED") || w.submissions != 1 {
 		t.Fatal("unsafe in-place rollback reached the Worker", result, w.submissions)
 	}
-	restore := registry.AcceptRequest{Kind: rt.VMRestore, Scope: "POST /v1/restores", Key: "managed-restore",
+	restore := registry.AcceptRequest{Kind: rt.VMRestore, OrganizationID: request.OrganizationID, Scope: "POST /v1/restores", Key: "managed-restore",
 		PrincipalID: request.PrincipalID, Epoch: request.Epoch, Name: "restored-child", TemplateID: "t1", RuntimeInstanceID: w.route.InstanceID,
 		AllocateBinding: true, Request: JSON(map[string]any{"snapshot_id": id, "isolated": isolated}), AdmitRuntime: request.AdmitRuntime}
 	child, _, err := db.Accept(ctx, restore)
