@@ -40,8 +40,7 @@ func (s *Server) snapshotVersionRoutes() {
 		if err := decode(r, &req); err != nil {
 			return err
 		}
-		intent := struct{ Organization, Version string }{p.OrganizationID, req.Version}
-		return s.mutate(w, r, p, intent, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+		return s.mutate(w, r, p, req, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 			result, err := snapshots.Promote(ctx, tx, p.OrganizationID, p.ID, r.PathValue("name"), req.Version, expected)
 			return registry.MutationResult{Response: lifecycle.JSON(result)}, snapshotUseError(err)
 		})
@@ -56,8 +55,14 @@ func (s *Server) authorizeSnapshot(p auth.Principal, item snapshots.Snapshot, ac
 		}
 		return p.Authorize(action, item.MachineID)
 	}
-	if item.OrganizationID != p.OrganizationID || (!item.Shared && item.CapturedBy != p.ID) {
+	if item.OrganizationID != p.OrganizationID || (!item.Shared && (p.OrganizationKey || item.CapturedBy != p.ID)) {
 		return registry.ErrNotFound
+	}
+	if p.Scope.MachineID != "" || len(p.Scope.MachineIDs) != 0 {
+		if item.MachineID == "" {
+			return registry.ErrNotFound
+		}
+		return p.Authorize(action, item.MachineID)
 	}
 	return p.Authorize(action, "")
 }

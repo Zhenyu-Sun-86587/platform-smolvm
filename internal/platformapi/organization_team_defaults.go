@@ -104,6 +104,9 @@ func (s *Server) organizationTeamDefaultRoutes() {
 			if err != nil {
 				return registry.MutationResult{}, err
 			}
+			if err := s.authorizeSnapshot(p, item, auth.ActionRead); err != nil {
+				return registry.MutationResult{}, err
+			}
 			if !item.Shared {
 				return registry.MutationResult{}, &lifecycle.Failure{Code: "TEAM_SNAPSHOT_MUST_BE_SHARED", Message: "select a shared snapshot in this organization"}
 			}

@@ -322,10 +322,7 @@ func TestCreateAndConnect(t *testing.T) {
 			}
 		})
 		out, stderr, code := runCLI(t, h, args, strings.NewReader("shell input\n"))
-		size := "2 vCPU · 2 GiB"
-		if args[0] == "create" {
-			size = "1 vCPU · 0.5 GiB"
-		}
+		size := "1 vCPU · 0.5 GiB"
 		want := "✓ Created box (" + size + " · running)\n  ID: m_box\n  Connect: sandboxctl connect box\nconnected to m_box\nshell input\n"
 		if code != 17 || stderr != "Creating box…\n" || out != want {
 			t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)

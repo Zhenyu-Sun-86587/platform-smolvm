@@ -152,9 +152,6 @@ func TestInteractiveCreateTTY(t *testing.T) {
 					}
 					fmt.Fprint(w, done)
 				case "GET /v1/machines/m_new":
-					if !tc.connect && tc.label != "restore" {
-						t.Errorf("unexpected discovery %s", r.URL)
-					}
 					fmt.Fprint(w, `{"machine_id":"m_new","power_state":"running","resources":{"cpu_count":1,"memory_mib":512}}`)
 				default:
 					t.Errorf("unexpected %s %s", r.Method, r.URL)
@@ -197,10 +194,7 @@ func TestInteractiveCreateTTY(t *testing.T) {
 				}
 				return
 			}
-			size := "2 vCPU · 2 GiB"
-			if tc.label == "restore" {
-				size = "1 vCPU · 0.5 GiB"
-			}
+			size := "1 vCPU · 0.5 GiB"
 			name := tc.name
 			if color {
 				name = "\x1b[35m" + name + "\x1b[0m"

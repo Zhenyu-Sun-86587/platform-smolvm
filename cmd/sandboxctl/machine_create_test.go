@@ -18,16 +18,16 @@ func TestCreateSelectsTemplateAndSystemPlacement(t *testing.T) {
 		command, preference, profiles, template, mode, runtime, placement string
 		cpu, memory                                                       int
 	}{
-		{"new test", "system", local, "t_system", "system", "deep", "", 2, 2048},
-		{"machines create --template t_system --boot-mode system -- test", "", local, "t_system", "system", "deep", "", 2, 2048},
+		{"new test", "system", local, "t_system", "system", "deep", "", 0, 0},
+		{"machines create --template t_system --boot-mode system -- test", "", local, "t_system", "system", "deep", "", 0, 0},
 		{"create --template t_system --size 4c8g", "", remote, "t_system", "system", "", "auto", 4, 8192},
 		{"m new test --size 1c0.5g --cpu 3", "system", remote, "t_system", "system", "", "auto", 3, 512},
 		{"new test --boot-mode system --size 1c1g --memory-mib 768", "", local, "t_system", "system", "deep", "", 1, 768},
 		{"machine create test --template t_system --worker worker-9 --size 8c16g", "", "", "t_system", "system", "", "pinned", 8, 16384},
 		{"new test --template t_old --runtime-instance chosen --size 4c4g", "", "", "t_old", "system", "chosen", "", 4, 4096},
-		{"new test --template t_system --auto-placement", "", "", "t_system", "system", "", "auto", 2, 2048},
-		{"new test", "oci", "", "t_oci", "oci", "", "", 2, 2048},
-		{"create test", "system", `{"items":[]}`, "t_oci", "oci", "", "", 2, 2048},
+		{"new test --template t_system --auto-placement", "", "", "t_system", "system", "", "auto", 0, 0},
+		{"new test", "oci", "", "t_oci", "oci", "", "", 0, 0},
+		{"create test", "system", `{"items":[]}`, "t_oci", "oci", "", "", 0, 0},
 	} {
 		t.Run(tc.command+"/"+tc.preference, func(t *testing.T) {
 			posts := make(chan map[string]any, 1)
@@ -90,10 +90,10 @@ func TestCreateSelectsTemplateAndSystemPlacement(t *testing.T) {
 				t.Fatal(body)
 			}
 			resources := body["resources"].(map[string]any)
-			if resources["cpu_count"] != float64(tc.cpu) || resources["memory_mib"] != float64(tc.memory) {
-				t.Fatal(resources)
-			}
-			if tc.mode == "system" && len(resources) != 2 {
+			cpu, _ := resources["cpu_count"].(float64)
+			memory, _ := resources["memory_mib"].(float64)
+			if cpu != float64(tc.cpu) || memory != float64(tc.memory) ||
+				(tc.mode == "system" && (resources["storage_gib"] != nil || resources["overlay_gib"] != nil)) {
 				t.Fatal(resources)
 			}
 		})

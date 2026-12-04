@@ -92,7 +92,7 @@ func (s *Server) artifactRoutes() {
 		if err = f.Close(); err != nil {
 			return err
 		}
-		identity := sha256.Sum256([]byte(strings.Join([]string{p.ID, ctl.ControlEpoch, r.Header.Get("Idempotency-Key"), digest}, "\x00")))
+		identity := sha256.Sum256([]byte(strings.Join([]string{p.ID, p.OrganizationID, ctl.ControlEpoch, r.Header.Get("Idempotency-Key"), digest}, "\x00")))
 		stageKey := hex.EncodeToString(identity[:])
 		stagePath := filepath.Join(dir, stageKey)
 		linkErr := os.Link(f.Name(), stagePath)

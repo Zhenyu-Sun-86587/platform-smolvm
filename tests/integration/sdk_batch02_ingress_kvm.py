@@ -414,7 +414,8 @@ def main():
     parser.add_argument("--node", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--chromium", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--case", choices=("https-public", "named-https", "custom-proxy-domains", "https-bot", "raw-standby", "guest-raw", "host-bound-subdomains",
-                                          "private-dns", "isolated-network", "egress-allowlist", "organization-credentials"), required=True)
+                                          "private-dns", "isolated-network", "egress-allowlist", "organization-credentials",
+                                          "organization-defaults", "organization-quota"), required=True)
     parser.add_argument("--work-dir", default="/var/tmp", type=Path)
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -440,7 +441,7 @@ def main():
         keys, tls, gateway = tls_setup(root)
         if args.case in ("https-public", "named-https"):
             configure_named_https_certificate(root, keys, gateway)
-        provider = sdk_bot_ingress_fixture.setup(root, keys, gateway, stack) if args.case == "https-bot" else None
+        provider = sdk_bot_ingress_fixture.setup(root, keys, gateway, stack) if args.case in ("https-bot", "organization-defaults", "organization-quota") else None
         tls_origins = None
         if args.case in ("host-bound-subdomains", "egress-allowlist"):
             import host_bound_subdomains_kvm
@@ -455,7 +456,10 @@ def main():
         platform = Platform(args, root, stack, (NETWORK,), tls=tls, gateway=gateway, default_network=NETWORK["network_id"])
         try:
             platform.start()
-            if provider is not None:
+            if args.case in ("organization-defaults", "organization-quota"):
+                from organization_defaults_kvm import scenario
+                scenario(platform, quota=args.case == "organization-quota")
+            elif provider is not None:
                 sdk_bot_ingress_fixture.exercise(platform, provider)
             elif args.case == "host-bound-subdomains":
                 host_bound_subdomains_kvm.exercise(platform, tls_origins)

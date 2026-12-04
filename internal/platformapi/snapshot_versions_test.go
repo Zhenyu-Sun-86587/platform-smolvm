@@ -63,7 +63,7 @@ func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 		ImageDigest: "sha256:" + strings.Repeat("a", 64), Spec: json.RawMessage(`{}`)}); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"source-a", "source-b", "source-c", "source-d"} {
+	for _, id := range []string{"source-a", "source-b", "source-c", "source-d", "source-e"} {
 		if _, err := db.DB().ExecContext(ctx, `INSERT INTO machines
 			(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running,last_user_activity_at)
 			VALUES(?,?,'fixture',1,0,'stopped','{}','{}',0,0)`, id, id); err != nil {
@@ -79,6 +79,7 @@ func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	org := ownOrganizationTestMachines(t, server, p, "source-a", "source-b", "source-c", "source-d", "source-e")
 	tx, err := db.DB().BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +123,7 @@ func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 	// listing, alias promotion and the restore pin all use their HTTP paths.
 	publish := func(op registry.Operation, id, publication string) {
 		t.Helper()
-		_, err := db.Transition(ctx, op.ID, registry.TransitionRequest{State: registry.Dispatching, Stage: "capture", Dispatch: json.RawMessage(`{}`), MaxHeavy: 4})
+		_, err := db.Transition(ctx, op.ID, registry.TransitionRequest{State: registry.Dispatching, Stage: "capture", Dispatch: json.RawMessage(`{}`), MaxHeavy: 16})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -256,6 +257,26 @@ func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 	if err != nil || string(unchanged.Manifest) != string(baseline.Manifest) {
 		t.Fatalf("original capture changed: %s, %v", unchanged.Manifest, err)
 	}
+	var team struct {
+		ID string `json:"team_id"`
+	}
+	request("POST", "/v1/organizations/"+org+"/teams", `{"name":"Engineering"}`, "team", 0, http.StatusOK, &team)
+	request("PUT", "/v1/organizations/"+org+"/teams/"+team.ID+"/default-snapshot",
+		`{"snapshot_name":"base"}`, "private-team-default", 0, http.StatusConflict, nil)
+	// The saved versions keep the scope they had at capture time.
+	if _, err := db.DB().ExecContext(ctx, "UPDATE machine_ownership SET visibility='shared' WHERE machine_id='source-e'"); err != nil {
+		t.Fatal(err)
+	}
+	publish(save("source-e", false), "snap_team", "published")
+	request("PUT", "/v1/organizations/"+org+"/teams/"+team.ID+"/members/"+p.ID,
+		`{"role":"member"}`, "team-member", 0, http.StatusOK, nil)
+	request("PUT", "/v1/organizations/"+org+"/teams/"+team.ID+"/default-snapshot",
+		`{"snapshot_name":"base"}`, "shared-team-default", 0, http.StatusOK, nil)
+	var teamRestore, explicitRestore registry.Operation
+	request("POST", "/v1/machines", `{"name":"team-default-create"}`, "team-default", 0, http.StatusAccepted, &teamRestore)
+	request("POST", "/v1/machines", `{"name":"explicit-snapshot-create","from_snapshot":"base@snap_v2"}`, "explicit-snap", 0, http.StatusAccepted, &explicitRestore)
+	assertFixed(teamRestore, "snap_team")
+	assertFixed(explicitRestore, "snap_v2")
 	var private registry.Operation
 	request("POST", "/v1/restores", `{"from_snapshot":"base@snap_v2","name":"restore-private",
 		"spec":{"version":1,"env":{"SAVED":"changed-private"}}}`, "restore-private", 0, http.StatusAccepted, &private)

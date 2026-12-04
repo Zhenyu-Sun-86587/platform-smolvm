@@ -224,11 +224,10 @@ func (c *client) createNamedMachine(cmd *cobra.Command, path string, args []stri
 		result.elapsed = time.Since(startedAt)
 		result.id = cmp.Or(op.MachineID, op.Result.MachineID)
 		result.state = cmp.Or(op.Result.PowerState, result.state)
-		// A restore inherits resources from its snapshot instead of the CLI preset.
-		if path == "restores" && validResourceID(result.id) {
-			var restored machineDetails
-			if err := c.get(cmd.Context(), res("machines", result.id), &restored); err == nil && restored.ID == result.id {
-				result.size, result.state = restored.size(), cmp.Or(restored.Power, result.state)
+		if result.size == "" && validResourceID(result.id) {
+			var machine machineDetails
+			if err := c.get(cmd.Context(), res("machines", result.id), &machine); err == nil && machine.ID == result.id {
+				result.size, result.state = machine.size(), cmp.Or(result.state, machine.Power)
 			}
 		}
 		if editor != nil {

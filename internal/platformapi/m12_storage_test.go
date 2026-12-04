@@ -138,6 +138,7 @@ func newM12StorageFixture(t *testing.T, adapters ...rt.Adapter) m12StorageFixtur
 	if err != nil {
 		t.Fatal(err)
 	}
+	ownOrganizationTestMachines(t, server, p, m12TestMachine)
 	token := func(access string) string {
 		tx, err := db.DB().BeginTx(ctx, nil)
 		if err != nil {
@@ -316,8 +317,9 @@ func TestM12SavedFilesFollowFixedViewAcrossAliasSwitch(t *testing.T) {
 		var op registry.Operation
 		f.request(http.MethodPost, root+"/backups", `{"expected_generation":1}`, key, f.manageToken, current.Revision, http.StatusAccepted, &op)
 		f.finishCapture(op, snap, point)
-		if _, err := f.DB.DB().ExecContext(ctx, `INSERT INTO snapshot_names(name,ready_snapshot_id) VALUES('files',?)
-			ON CONFLICT(name) DO UPDATE SET ready_snapshot_id=excluded.ready_snapshot_id,revision=snapshot_names.revision+1`, snap); err != nil {
+		if _, err := f.DB.DB().ExecContext(ctx, `INSERT INTO snapshot_names(organization_id,name,ready_snapshot_id)
+			SELECT organization_id,'files',? FROM machine_ownership WHERE machine_id='m_storage'
+			ON CONFLICT(organization_id,name) DO UPDATE SET ready_snapshot_id=excluded.ready_snapshot_id,revision=snapshot_names.revision+1`, snap); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -40,9 +40,9 @@ func organizationMachineCount(ctx context.Context, q queryer, org string) (Organ
 	err := q.QueryRowContext(ctx, `SELECT COALESCE(d.machine_limit,?),
 		(SELECT count(*) FROM machine_ownership own JOIN machines m ON m.id=own.machine_id
 		 WHERE own.organization_id=o.id AND (m.deleted_at IS NULL OR EXISTS (
-		    SELECT 1 FROM operation_children c JOIN operations f ON f.id=c.operation_id
-		    WHERE c.machine_id=m.id AND c.state='quarantined' AND c.error_code='NATIVE_CHILD_ABORTED'
-		    AND f.state NOT IN ('succeeded','failed','cancelled') AND f.stage IN ('fork_retry','worker_fork_retry'))))
+			SELECT 1 FROM operation_children c JOIN operations f ON f.id=c.operation_id JOIN runtime_bindings b ON b.id=c.binding_id
+			WHERE b.machine_id=m.id AND c.state='quarantined' AND c.error_code='NATIVE_CHILD_ABORTED'
+			AND f.state NOT IN ('succeeded','failed','cancelled') AND f.stage IN ('fork_retry','worker_fork_retry'))))
 		FROM organizations o LEFT JOIN organization_defaults d ON d.organization_id=o.id WHERE o.id=?`,
 		DefaultOrganizationMachineLimit, org).Scan(&out.Limit, &out.Used)
 	return out, notFound(err)

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/guestfiles"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
@@ -51,7 +52,7 @@ func (s *Server) serveSavedFileV2(w http.ResponseWriter, r *http.Request, endpoi
 	}
 	go watchSavedFileAuthority(ctx, cancel, authority.check)
 	machine := r.PathValue("machine")
-	item, reader, view, err := s.openSavedFileView(ctx, machine, r.URL.Query(), endpoint.suffix == "/list")
+	item, reader, view, err := s.openSavedFileView(ctx, machine, r.URL.Query(), authority.principal, endpoint.suffix == "/list")
 	if err != nil {
 		return err
 	}
@@ -81,7 +82,7 @@ func watchSavedFileAuthority(ctx context.Context, cancel context.CancelCauseFunc
 	}
 }
 
-func (s *Server) openSavedFileView(ctx context.Context, machine string, q url.Values, persist bool) (savedFileCapture, rt.SavedFileReader, guestfiles.FileView, error) {
+func (s *Server) openSavedFileView(ctx context.Context, machine string, q url.Values, principal auth.Principal, persist bool) (savedFileCapture, rt.SavedFileReader, guestfiles.FileView, error) {
 	var capture savedFileCapture
 	var view guestfiles.FileView
 	observed, err := s.DB.GetMachine(ctx, machine)
@@ -90,6 +91,17 @@ func (s *Server) openSavedFileView(ctx context.Context, machine string, q url.Va
 	}
 	if observed.DeletedAt != nil {
 		return capture, nil, view, registry.ErrNotFound
+	}
+	organization, viewer := principal.OrganizationID, principal.ID
+	if principal.OrganizationKey {
+		viewer = ""
+	}
+	if organization == "" {
+		owner, err := s.DB.MachineOwnership(ctx, machine)
+		if err != nil {
+			return capture, nil, view, err
+		}
+		organization, viewer = owner.OrganizationID, ""
 	}
 	view.SourceKind, view.ReadOnly = "saved_filesystem", true
 	now := time.Now()
@@ -112,13 +124,22 @@ func (s *Server) openSavedFileView(ctx context.Context, machine string, q url.Va
 		if q.Get("cursor") != "" {
 			return capture, nil, view, registry.ErrInvalid
 		}
-		capture, err = s.selectSavedFileCapture(ctx, machine, q)
+		capture, err = s.selectSavedFileCapture(ctx, machine, organization, viewer, q)
 		if errors.Is(err, sql.ErrNoRows) && !q.Has("snapshot_id") && !q.Has("snapshot_name") {
 			err = savedFileUnavailable()
 		}
 	}
 	if err != nil {
 		return capture, nil, view, err
+	}
+	if capture.snapshot != "" && q.Has("view_id") {
+		item, err := s.Snapshots.Get(ctx, capture.snapshot)
+		if err != nil {
+			return capture, nil, view, err
+		}
+		if item.OrganizationID != "" && (item.OrganizationID != organization || !item.Shared && item.CapturedBy != viewer) {
+			return capture, nil, view, registry.ErrNotFound
+		}
 	}
 	if capture.instance == "" || capture.route.InstanceID == "" || capture.route.BundleID == "" {
 		return capture, nil, view, savedFileUnavailable()
@@ -185,7 +206,7 @@ func (s *Server) openSavedFileView(ctx context.Context, machine string, q url.Va
 	return capture, reader, view, tx.Commit()
 }
 
-func (s *Server) selectSavedFileCapture(ctx context.Context, machine string, q url.Values) (savedFileCapture, error) {
+func (s *Server) selectSavedFileCapture(ctx context.Context, machine, organization, viewer string, q url.Values) (savedFileCapture, error) {
 	var capture savedFileCapture
 	selector := ""
 	var args []any
@@ -203,9 +224,9 @@ func (s *Server) selectSavedFileCapture(ctx context.Context, machine string, q u
 			return capture, err
 		}
 		if version == "" {
-			selector, args = " AND EXISTS(SELECT 1 FROM snapshot_names n WHERE n.name=? AND n.ready_snapshot_id=sn.id)", []any{name}
+			selector, args = " AND EXISTS(SELECT 1 FROM snapshot_names n WHERE n.organization_id=? AND n.name=? AND n.ready_snapshot_id=sn.id)", []any{organization, name}
 		} else {
-			selector, args = " AND sn.id=? AND EXISTS(SELECT 1 FROM snapshot_version_saves v WHERE v.snapshot_id=sn.id AND v.name=?)", []any{version, name}
+			selector, args = " AND sn.id=? AND EXISTS(SELECT 1 FROM snapshot_version_saves v WHERE v.snapshot_id=sn.id AND v.organization_id=? AND v.name=?)", []any{version, organization, name}
 		}
 	}
 	// The dispatch object is preferred to the binding's current observation.
@@ -218,9 +239,10 @@ func (s *Server) selectSavedFileCapture(ctx context.Context, machine string, q u
 		JOIN runtime_instances i ON i.id=r.runtime_instance_id
 		LEFT JOIN vm_snapshot_provenance v ON v.runtime_instance_id=r.runtime_instance_id AND v.runtime_capture_id=r.capture_id
 		LEFT JOIN snapshots sn ON sn.id=v.snapshot_id
-		WHERE b.machine_id=? AND (r.purpose='hibernate' OR sn.state='ready')
+		LEFT JOIN snapshot_version_saves sv ON sv.snapshot_id=sn.id
+		WHERE (sv.snapshot_id IS NULL OR (sv.organization_id=? AND (sv.shared=1 OR sv.captured_by=?))) AND b.machine_id=? AND (r.purpose='hibernate' OR sn.state='ready')
 		AND NOT EXISTS(SELECT 1 FROM snapshot_storage ss WHERE ss.snapshot_id=sn.id AND ss.residency='remote')`+selector+
-		" ORDER BY COALESCE(sn.created_at,o.updated_at) DESC, r.capture_id DESC LIMIT 1", append([]any{machine}, args...)...).
+		" ORDER BY COALESCE(sn.created_at,o.updated_at) DESC, r.capture_id DESC LIMIT 1", append([]any{organization, viewer, machine}, args...)...).
 		Scan(&capture.id, &capture.operation, &capture.snapshot, &capture.instance, &capture.digest, &capture.capturedAt,
 			&capture.route.WorkerID, &capture.route.InstanceID, &capture.route.BundleID, &capture.route.LocalInstanceID)
 	return capture, err

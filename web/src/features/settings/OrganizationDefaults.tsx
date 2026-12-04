@@ -73,7 +73,18 @@ export function OrganizationDefaults({ organization, role, revision, actions }: 
     const patch = Object.fromEntries(Object.entries(next).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(current[key as keyof Defaults])))
     if (!Object.keys(patch).length) return
     if ("bot_protection" in patch) patch.new_machines_only = values.get("new_machines_only") === "on"
-    void run(() => actions.mutate(path + "/defaults", patch, { method: "PATCH" }))
+    const saveDefaults = () => actions.mutate(path + "/defaults", patch, { method: "PATCH" })
+    if ((next.keep_snapshot_versions ?? 1) < (current.keep_snapshot_versions ?? 1)) {
+      actions.dialog({
+        title: t("Reduce snapshot history", "减少快照历史版本"),
+        description: t("Older versions outside the new limit will be deleted.", "超出新保留数的旧版本将被删除。"),
+        submit: t("Reduce history", "减少保留版本"),
+        destructive: true,
+        act: saveDefaults,
+      })
+      return
+    }
+    void run(saveDefaults)
   }
 
   function requestQuota(event: FormEvent<HTMLFormElement>) {

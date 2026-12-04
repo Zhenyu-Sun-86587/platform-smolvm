@@ -190,7 +190,7 @@ func TestGuardedCommandsUseExpectedPowerAndVMOnlyModes(t *testing.T) {
 func TestKernelCowCreateSendsFixedSystemProfile(t *testing.T) {
 	want := map[string]any{
 		"name": "source", "template_id": "system", "boot_mode": "system", "runtime_instance_id": "worker",
-		"resources": map[string]any{"cpu_count": float64(2), "memory_mib": float64(2048)},
+		"resources": map[string]any{},
 		"start":     false, "memory_fork_profile": "kernel_cow_anon_v1",
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

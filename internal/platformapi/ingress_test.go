@@ -63,6 +63,7 @@ func TestIngressSettingsRawRevisionAndSSH(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ownOrganizationTestMachines(t, s, p, mid)
 	tx, err := s.DB.DB().BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -303,6 +304,7 @@ func TestIngressDomainDNSLocalCertificateRenewAndUnbind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ownOrganizationTestMachines(t, s, owner, mid)
 	token := issueScopedToken(t, s, s.DB, owner, "domain management", owner.Scope)
 	control, err := s.DB.Control(ctx)
 	if err != nil {

@@ -247,6 +247,9 @@ func (s *Server) snapshotRoutes() {
 				if err != nil {
 					return err
 				}
+				if err := s.authorizeSnapshot(p, item, auth.ActionManage); err != nil {
+					return err
+				}
 				if r.PathValue("snap") != "" && (!item.Checkpoint || item.MachineID != mid) {
 					return registry.ErrNotFound
 				}
