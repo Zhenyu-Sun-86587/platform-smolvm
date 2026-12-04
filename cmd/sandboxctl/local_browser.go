@@ -138,6 +138,22 @@ func readChromeCDP(profile string) (string, error) {
 	return (&url.URL{Scheme: "ws", Host: net.JoinHostPort("127.0.0.1", parts[0]), Path: parts[1]}).String(), nil
 }
 
+type chromeStderr struct{ tail []byte }
+
+func (out *chromeStderr) Write(data []byte) (int, error) {
+	const limit = 2048
+	n := len(data)
+	if n >= limit {
+		out.tail = append(out.tail[:0], data[n-limit:]...)
+		return n, nil
+	}
+	if excess := len(out.tail) + n - limit; excess > 0 {
+		out.tail = out.tail[:copy(out.tail, out.tail[excess:])]
+	}
+	out.tail = append(out.tail, data...)
+	return n, nil
+}
+
 func (c *client) serveDeviceBrowser(ctx context.Context, api *client, delivery bridgeDelivery) error {
 	binary, err := chromeExecutable()
 	if err != nil {
@@ -152,8 +168,15 @@ func (c *client) serveDeviceBrowser(ctx context.Context, api *client, delivery b
 	}
 	defer lock.Close()
 	profile := filepath.Join(filepath.Dir(lock.Name()), "chrome-"+delivery.DeviceID)
-	if err := os.MkdirAll(profile, 0o700); err != nil {
+	if err := os.Mkdir(profile, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
+	}
+	info, err := os.Lstat(profile)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+		return errors.New("dedicated Chrome profile must be a private directory")
 	}
 	if err := os.Remove(filepath.Join(profile, "DevToolsActivePort")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -161,6 +184,8 @@ func (c *client) serveDeviceBrowser(ctx context.Context, api *client, delivery b
 	browser := exec.CommandContext(ctx, binary, "--user-data-dir="+profile, "--headless=new",
 		"--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--no-first-run", "about:blank")
 	browser.Env = localClientProcessEnv()
+	var diagnostics chromeStderr
+	browser.Stderr = &diagnostics
 	browser.Cancel = func() error { return browser.Process.Signal(syscall.SIGTERM) }
 	browser.WaitDelay = 2 * time.Second
 	if err := browser.Start(); err != nil {
@@ -196,7 +221,11 @@ func (c *client) serveDeviceBrowser(ctx context.Context, api *client, delivery b
 		select {
 		case err := <-exited:
 			exited <- err
-			return fmt.Errorf("dedicated Chrome exited before it opened DevTools: %v", err)
+			detail := strings.TrimSpace(string(diagnostics.tail))
+			if detail != "" {
+				return fmt.Errorf("dedicated Chrome exited before opening DevTools: %v. %s", err, detail)
+			}
+			return fmt.Errorf("dedicated Chrome exited before opening DevTools: %v", err)
 		case <-started.Done():
 			return started.Err()
 		case <-poll.C:

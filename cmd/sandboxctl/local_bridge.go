@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -515,6 +516,7 @@ func (c *client) pollLocalBridge(ctx context.Context, runtime *daemonRuntime, pr
 						browserTasks.Go(func() {
 							defer func() { <-browserSlot }()
 							if err := c.serveDeviceBrowser(ctx, api, delivery); err != nil && ctx.Err() == nil {
+								slog.Warn("dedicated Chrome session failed", "error", err)
 								runtime.update(func(s *daemonStatus) { s.BridgeErr = daemonConnectionError(err) })
 							}
 						})

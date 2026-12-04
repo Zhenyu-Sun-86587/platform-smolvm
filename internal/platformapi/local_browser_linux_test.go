@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -59,7 +60,20 @@ func TestGuestLocalBrowserSelectsAuthorizedDeviceAndRevokesStream(t *testing.T) 
 		credential: beta.Device.CredentialID, capabilities: []string{"files"}, seen: time.Now(),
 	}
 	f.bridge.mu.Unlock()
-	guest := httptest.NewServer(f.guestRelayHandler(peer, f.verifiedGuestRelay(binding, func(context.Context) error { return nil })))
+	// A real Guest verifier can only use the attested Unix connection on
+	// this request. The separate device long poll carries no such context.
+	proof := new(int)
+	verify := f.verifiedGuestRelay(binding, func(ctx context.Context) error {
+		if ctx.Value(guestTransportKey{}) != proof {
+			return auth.ErrUnauthenticated
+		}
+		return nil
+	})
+	guest := httptest.NewUnstartedServer(f.guestRelayHandler(peer, verify))
+	guest.Config.ConnContext = func(ctx context.Context, _ net.Conn) context.Context {
+		return context.WithValue(ctx, guestTransportKey{}, proof)
+	}
+	guest.Start()
 	defer guest.Close()
 	device := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Host = f.ManagementHost()
@@ -150,4 +164,9 @@ func TestGuestLocalBrowserSelectsAuthorizedDeviceAndRevokesStream(t *testing.T) 
 	if _, _, err := approved.Read(closed); err == nil || closed.Err() != nil {
 		t.Fatalf("revocation did not close the device stream: %v", err)
 	}
+	if _, err := f.DB.DB().ExecContext(ctx, `UPDATE runtime_bindings SET execution_epoch=2,incarnation_id='new-incarnation'
+		WHERE id='m12-binding'`); err != nil {
+		t.Fatal(err)
+	}
+	expectDenied(guest.URL, guestBridgePath+"/browser/"+alpha.Device.ID, credential.Token, 401)
 }

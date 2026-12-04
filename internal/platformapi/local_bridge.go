@@ -797,7 +797,7 @@ func (b *localBridge) put(s *Server, w http.ResponseWriter, r *http.Request, p a
 	b.mu.Lock()
 	item := b.requests[key]
 	switch {
-	case item == nil || item.delivery.DeviceID != p.DeviceID || item.targetCredential != p.CredentialID:
+	case item == nil || item.browser != nil || item.delivery.DeviceID != p.DeviceID || item.targetCredential != p.CredentialID:
 		b.mu.Unlock()
 		return registry.ErrNotFound
 	case !time.Now().Before(item.delivery.ExpiresAt):
