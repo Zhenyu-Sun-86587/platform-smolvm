@@ -360,6 +360,7 @@ def ssh_identity(platform, reference, keys):
         ''', "vpn-ssh", key.with_suffix(".pub").read_text().strip(),
     ]
     host_key = platform.guest(reference, command).decode().split()[:2]
+    wait_for(lambda: b":0016 " in platform.guest(reference, ["cat", "/proc/net/tcp"]), timeout=18)
     assert len(host_key) == 2 and host_key[0] == "ssh-ed25519", host_key
     return key, " ".join(host_key)
 
