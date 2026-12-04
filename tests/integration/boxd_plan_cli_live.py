@@ -55,7 +55,9 @@ class CommandFailure(RuntimeError):
         detail = envelope.get("error", {})
         code = detail.get("code")
         self.operation = detail.get("operation_id")
-        self.uncertain = envelope.get("status") not in (401, 403) and code not in ("UNAUTHORIZED", "FORBIDDEN") and (
+        self.uncertain = envelope.get("status") not in (401, 403) and code not in (
+            "UNAUTHENTICATED", "UNAUTHORIZED", "FORBIDDEN", "PERMISSION_DENIED"
+        ) and (
             code in ("OUTCOME_UNKNOWN", "OPERATION_WAIT_TIMEOUT") or
             detail.get("retry") == "verify_original_intent" and detail.get("effect") == "unknown" or
             code == "OPERATION_OBSERVE_FAILED" and self.operation is not None
@@ -125,11 +127,12 @@ class Fixture:
             self.env["SANDBOX_CA_FILE"] = str(args.ca_file)
 
     def cli(self, *arguments, stdin=None, expected=0, env=None, timeout=260):
-        result = subprocess.run([self.args.sandboxctl, *arguments], env=self.env if env is None else env,
+        environment = self.env if env is None else env
+        result = subprocess.run([self.args.sandboxctl, *arguments], env=environment,
                                 input=stdin, capture_output=True, timeout=timeout)
         if result.returncode != expected:
             error = result.stderr.decode(errors="replace")
-            for secret in (self.token, os.environ.get(self.args.denied_token_env or "")):
+            for secret in (self.token, environment.get("SANDBOX_TOKEN")):
                 if secret:
                     error = error.replace(secret, "<redacted>")
             detail = " ".join(str(part) for part in arguments[:4])
@@ -150,11 +153,10 @@ class Fixture:
         self.machines[name] = mid
         return mid
 
-    def new(self, suffix, *, stopped=False):
+    def new(self, suffix):
         name = self.machine_name(suffix)
-        options = ["--start=false"] if stopped else []
         result = self.cli("--json", "new", name, "--template", self.args.template,
-                          "--size", self.args.size, "--no-connect", *options)
+                          "--size", self.args.size, "--no-connect")
         return self.record_machine(name, result.stdout)
 
     def ready(self, mid):
@@ -245,14 +247,16 @@ class Fixture:
             sleep(2)
 
 
-def error_code(result, *expected):
-    if cli_error(result.stderr).get("error", {}).get("code") not in expected:
-        raise RuntimeError(f"expected one of {expected}, got {result.stderr[-1200:]!r}")
+def error_code(result, *expected, status=None):
+    envelope = cli_error(result.stderr)
+    if envelope.get("error", {}).get("code") not in expected or status is not None and envelope.get("status") != status:
+        condition = f"HTTP {status} with code" if status is not None else "code"
+        raise RuntimeError(f"expected {condition} in {expected}, got {result.stderr[-1200:]!r}")
 
 
 def guest_copy(fixture):
     source = fixture.new("source")
-    unrelated = fixture.new("unrelated", stopped=True)
+    unrelated = fixture.new("unrelated")
     remote = fixture.stage_guest_cli(source)
 
     def guest(*args, expected=0):
@@ -290,17 +294,35 @@ home = pathlib.Path(sys.argv[1])
     fixture.exec(child, "/bin/sh", "-ec", 'test -d "$1" && test -z "$(ls -A -- "$1")"', "empty-dir",
                  remote + "/tree/empty")
 
+    unrelated_name = fixture.prefix + "-unrelated"
+    deny_id, deny_name = remote + "/denied-id", remote + "/denied-name"
+    fixture.ready(unrelated)
+    fixture.exec(unrelated, "mkdir", "-p", deny_id, deny_name)
+    for target, directory, codes in (
+        (unrelated, deny_id, ("PERMISSION_DENIED",)),
+        (unrelated_name, deny_name, ("FORBIDDEN", "PERMISSION_DENIED")),
+    ):
+        for copy_args in ((report,), ("-r", tree)):
+            result = guest("cp", *copy_args, f"{target}:{directory}/", expected=1)
+            error_code(result, *codes, status=403)
+            require(not result.stdout, "denied copy returned a transfer result")
+
     for arguments in (
-        ("cp", report, f"{unrelated}:{remote}/"),
-        ("cp", "-r", tree, f"{unrelated}:{remote}/"),
-        ("exec", unrelated, "--", "/bin/true"),
+        ("exec", unrelated, "--", "/usr/bin/touch", deny_id + "/exec-marker"),
         ("agent", "start", unrelated, "--harness", "codex"),
         ("delete", unrelated, "--yes"),
     ):
-        error_code(guest(*arguments, expected=1), "FORBIDDEN")
-    require(fixture.find(fixture.prefix + "-unrelated") == unrelated, "the ungranted target was removed")
-    require(fixture.api.get(f"machines/{unrelated}")["power_state"] == "stopped",
-            "a denied request changed the unrelated machine's power state")
+        error_code(guest(*arguments, expected=1), "PERMISSION_DENIED", status=403)
+    require(fixture.find(unrelated_name) == unrelated, "the ungranted target was removed")
+    require(not fixture.api.get(f"machines/{unrelated}/agents")["items"], "a denied request created an Agent session")
+    fixture.exec(unrelated, "/bin/sh", "-ec", '''
+for directory do
+    test -d "$directory" && test -z "$(ls -A -- "$directory")" || {
+        printf 'unexpected effect at %s\n' "$directory" >&2
+        exit 1
+    }
+done
+''', "no-denied-writes", deny_id, deny_name)
 
     if fixture.args.agent:
         marker = fixture.prefix + "-agent"
@@ -312,7 +334,7 @@ home = pathlib.Path(sys.argv[1])
     guest("stop", child)
     receipt = json.loads(guest("delete", child, "--yes").stdout)
     require(receipt["state"] == "succeeded" and fixture.find(name) is None, "the Guest did not delete its child")
-    print("Guest CLI: attested creation, exec, file and tree bytes, denied access, and cleanup verified.", flush=True)
+    print("Guest CLI: creation, exec, copied bytes, HTTP 403 by ID and name, and no denied writes verified.", flush=True)
 
 
 GTK_PROBE = r"""
@@ -469,14 +491,27 @@ def desktop(fixture):
     released = json.loads(fixture.cli("--json", "desktop", "release", machine).stdout)
     require(released["status"] == "completed" and not fixture.api.get(base + "/display")["held"],
             "the CLI did not release the held display")
-    if fixture.args.denied_token_env:
-        denied_env = {**fixture.env, "SANDBOX_TOKEN": os.environ[fixture.args.denied_token_env]}
+    with ExitStack() as credentials:
+        if fixture.args.denied_token_env:
+            token = os.environ[fixture.args.denied_token_env]
+        else:
+            scope = {"access": "read", "machine_id": machine}
+            issued = fixture.api.change("POST", "tokens", {
+                "label": fixture.prefix + "-desktop-read", "scope": scope,
+                "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
+            })
+            credentials.callback(fixture.api.change, "DELETE", f"tokens/{issued['token_id']}",
+                                 revision=issued["revision"])
+            require(issued["scope"] == scope, "the deny-test token was not scoped to read this test machine")
+            token = issued["token"]
+        denied_env = {**fixture.env, "SANDBOX_TOKEN": token}
         checks = (("screenshot", machine, "-o", fixture.root / "denied.png"),
                   ("click", machine, str(x), str(y)), ("type", machine, "blocked"), ("release", machine))
         for action in checks:
-            error_code(fixture.cli("--json", "desktop", *action, expected=1, env=denied_env), "FORBIDDEN")
+            error_code(fixture.cli("--json", "desktop", *action, expected=1, env=denied_env),
+                       "PERMISSION_DENIED", status=403)
         require(not (fixture.root / "denied.png").exists(), "forbidden capture left a PNG")
-    print(f"Desktop CLI: {w}×{h} PNGs, real GTK focus and UTF-8 readback, and release verified.", flush=True)
+    print(f"Desktop CLI: {w}×{h} PNGs, GTK focus and UTF-8 readback, release, and four HTTP 403 checks.", flush=True)
 
 
 def stop_daemon(process):
