@@ -25,7 +25,7 @@ export declare class NetworksResource {
         revision: number;
     }): Promise<MachineNetworkPolicy>;
     getEgressAllowlist(id: string, signal?: AbortSignal): Promise<MachineEgressAllowlist>;
-    setEgressAllowlist(id: string, entries: string[], options: WriteOptions & {
+    setEgressAllowlist(id: string, entries: readonly string[], options: WriteOptions & {
         revision: number;
     }): Promise<Operation>;
 }

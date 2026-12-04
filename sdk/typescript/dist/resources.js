@@ -31,6 +31,11 @@ export class MachinesResource {
     suggestName(existingNames) { return suggestMachineName(existingNames); }
     usage(id, signal) { return this.client.getMachineMetrics(id, signal); }
     resources(id, signal) { return this.client.getMachineResources(id, signal); }
+    getEgressAllow(id, signal) { return this.networks.getEgressAllowlist(id, signal); }
+    async setEgressAllow(id, entries, options) {
+        const revision = options?.revision ?? (await this.getEgressAllow(id, options?.signal)).revision;
+        return this.networks.setEgressAllowlist(id, entries, { ...options, revision });
+    }
     resize(id, patch, options) {
         return this.client.configureResources(id, patch, options);
     }

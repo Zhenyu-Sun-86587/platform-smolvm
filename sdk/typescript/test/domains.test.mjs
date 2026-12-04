@@ -34,6 +34,8 @@ for (const Client of [BrowserClient, NodeClient]) {
         { policy_revision: 10, applied_revision: 9, status: "pending" }, 9],
       ["GET", "/v1/machines/vm_fixture/egress-allowlist", undefined,
         { available: true, entries: ["203.0.113.9"], revision: 8 }],
+      ["GET", "/v1/machines/vm_fixture/egress-allowlist", undefined,
+        { available: true, entries: ["203.0.113.9"], revision: 8 }],
       ["PUT", "/v1/machines/vm_fixture/egress-allowlist", { entries: ["none"] },
         { operation_id: "op_egress" }, 8, 202],
       ["PUT", "/v1/machines/vm_fixture/ingress/settings", { bot_protection: "sleep_only" },
@@ -96,8 +98,8 @@ for (const Client of [BrowserClient, NodeClient]) {
     assert.equal((await client.secrets.set("unattached", "KEY", "synthetic", { version: 1, revision: 5,
       domains: ["synthetic.invalid"], intent })).version, 2)
     assert.equal((await client.machines.networks.replaceMembership("vm_fixture", ["configured"], { revision: 9, intent })).status, "pending")
-    assert.deepEqual((await client.machines.networks.getEgressAllowlist("vm_fixture")).entries, ["203.0.113.9"])
-    assert.equal((await client.machines.networks.setEgressAllowlist("vm_fixture", ["none"], { revision: 8, intent })).operation_id, "op_egress")
+    assert.deepEqual((await client.machines.getEgressAllow("vm_fixture")).entries, ["203.0.113.9"])
+    assert.equal((await client.machines.setEgressAllow("vm_fixture", ["none"], { intent })).operation_id, "op_egress")
     await assert.rejects(client.machines.setBotProtection("vm_fixture", "sleep_only", { revision: 4, intent }),
       error => error instanceof PlatformError && error.code === "CAPABILITY_NOT_VERIFIED")
     const options = { intent, revision: 4, generation: 2 }

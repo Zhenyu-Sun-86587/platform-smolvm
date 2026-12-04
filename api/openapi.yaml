@@ -5825,7 +5825,7 @@ paths:
   /machines/{machine}/egress-allowlist:
     get:
       operationId: get_machine_egress_allowlist
-      summary: Read the machine's active outbound filter
+      summary: Read the machine's active public egress allowlist
       parameters:
         - {$ref: '#/components/parameters/ScopedMachineID'}
       responses:
@@ -5837,7 +5837,8 @@ paths:
         default: {$ref: '#/components/responses/Error'}
     put:
       operationId: set_machine_egress_allowlist
-      summary: Replace the machine's outbound filter
+      summary: Replace the machine's public egress allowlist
+      description: Changes apply to the current machine. Private network and host-bound Secret access keep their existing authorization.
       parameters:
         - {$ref: '#/components/parameters/ScopedMachineID'}
         - {$ref: '#/components/parameters/ControlEpoch'}
@@ -5851,7 +5852,7 @@ paths:
             schema:
               type: object
               properties:
-                entries: {type: array, maxItems: 256, items: {type: string}, description: An empty array allows all destinations. Use none to block all egress.}
+                entries: {type: array, maxItems: 256, items: {type: string}, description: Name hostnames or wildcards and public IPv4 addresses or CIDRs. An empty array restores unrestricted public egress. Use none to deny ordinary public egress.}
               required: [entries]
               additionalProperties: false
       responses:

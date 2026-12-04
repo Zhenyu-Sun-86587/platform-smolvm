@@ -7,15 +7,15 @@ import (
 )
 
 func (c *client) machineEgressCommand() *cobra.Command {
-	group := &cobra.Command{Use: "egress", Short: "Read or replace one machine's outbound allowlist"}
-	group.AddCommand(sub("show MACHINE", "Show the machine's active allowlist", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+	group := &cobra.Command{Use: "egress", Short: "Read or replace one machine's public egress allowlist"}
+	group.AddCommand(sub("show MACHINE", "Show the machine's public egress allowlist", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		path, err := c.machinePath(cmd.Context(), args[0], "/egress-allowlist")
 		if err != nil {
 			return err
 		}
 		return c.show(cmd, path)
 	}))
-	group.AddCommand(sub("set MACHINE [ENTRY...]", "Replace the allowlist, use none to deny all, or omit entries to allow all", cobra.MinimumNArgs(1), func(cmd *cobra.Command, args []string) error {
+	group.AddCommand(sub("set MACHINE [ENTRY...]", "Replace the allowlist, use none to deny public egress, or omit entries to clear it", cobra.MinimumNArgs(1), func(cmd *cobra.Command, args []string) error {
 		machine, err := c.machine(cmd.Context(), args[0])
 		if err != nil {
 			return err

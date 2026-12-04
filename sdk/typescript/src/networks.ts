@@ -35,7 +35,7 @@ export class NetworksResource {
     return this.client.get<MachineEgressAllowlist>(machine(id) + "/egress-allowlist", signal)
   }
 
-  setEgressAllowlist(id: string, entries: string[], options: WriteOptions & { revision: number }) {
+  setEgressAllowlist(id: string, entries: readonly string[], options: WriteOptions & { revision: number }) {
     return this.client.mutate<Operation>(machine(id) + "/egress-allowlist", { entries }, { ...options, method: "PUT" })
   }
 }

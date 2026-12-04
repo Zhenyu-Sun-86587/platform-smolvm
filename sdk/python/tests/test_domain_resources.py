@@ -73,9 +73,9 @@ class DomainsContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await call(client.migrations.start, "m", "worker-b", mode="live",
                                      revision=5, intent=_INTENT))["operation_id"], "op_migration")
         self.assertEqual((await call(client.migrations.get, "m", "op_migration"))["connections"], "reconnect")
-        egress = await call(client.networks.get_egress_allowlist, "m")
+        egress = await call(client.machines.get_egress_allow, "m")
         self.assertEqual(egress, {"available": True, "entries": ["203.0.113.9"], "revision": 8})
-        operation = await call(client.networks.set_egress_allowlist, "m", ["none"], revision=8, intent=_INTENT)
+        operation = await call(client.machines.set_egress_allow, "m", ["none"], intent=_INTENT)
         self.assertEqual(operation["operation_id"], "op_egress")
         with self.assertRaises(PlatformError) as rejected:
             await call(client.machines.set_bot_protection, "m", "on", revision=3, intent=_INTENT)

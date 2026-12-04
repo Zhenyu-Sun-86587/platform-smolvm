@@ -186,7 +186,14 @@ func testMachineEgressAllowlist(t *testing.T, managed bool) {
 		return state.Revision
 	}
 	request("PUT", "m_left", readOnly, `{"entries":["none"]}`, `"1"`, 403)
-	request("PUT", "m_left", token, `{"entries":["*.co.uk"]}`, `"1"`, 400)
+	machineOnly := issueScopedToken(t, s, db, owner, "machine", auth.Scope{
+		Access: auth.AccessMachine, MachineIDs: []string{"m_left"}, Actions: []string{auth.ActionExec},
+	})
+	request("PUT", "m_left", machineOnly, `{"entries":["none"]}`, `"1"`, 403)
+	for _, invalid := range []string{"*.co.uk", "*.amazonaws.com", "10.0.0.1", "192.0.0.0/12", "127.0.0.1",
+		"169.254.12.3", "224.0.0.0/24", "0.0.0.0/0", "2001:db8::8", "::ffff:203.0.113.8"} {
+		request("PUT", "m_left", token, fmt.Sprintf(`{"entries":[%q]}`, invalid), `"1"`, 400)
+	}
 	replace("m_left", `{"entries":["none","bücher.de","*.example.test","203.0.113.8","203.0.114.5/24"]}`, `"1"`)
 	check("m_left", "*.example.test", "203.0.113.8", "203.0.114.0/24", "xn--bcher-kva.de")
 	check("m_right")

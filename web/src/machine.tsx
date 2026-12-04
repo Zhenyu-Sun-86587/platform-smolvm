@@ -559,8 +559,8 @@ export function Services({ machine, actions, revision, openWeb }: Context & { op
             fields: [{
               name: "entries", type: "textarea", label: t("Allowed destinations", "允许的目标"),
               value: current.entries.join("\n"),
-              note: t("Enter one hostname, wildcard, IP or CIDR per line. Use none to block all egress, or leave blank to allow all.",
-                "每行填一个域名、通配域名、IP 或网段。填 none 禁止出网，留空允许全部。"),
+              note: t("Enter a hostname, wildcard, public IPv4 address or CIDR per line. Use none to block public egress, or leave blank to clear the allowlist.",
+                "每行填一个域名、通配域名、公共 IPv4 地址或网段。填 none 禁止普通公网出站，留空清除白名单。"),
             }],
             act: form => actions.mutate(egressPath, {
               entries: str(form, "entries").split(/[\s,]+/).filter(Boolean),

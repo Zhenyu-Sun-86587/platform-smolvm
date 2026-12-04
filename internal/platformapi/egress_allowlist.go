@@ -226,20 +226,25 @@ func normalizeEgressAllowlist(input []string) ([]string, rt.EgressAllowlist, err
 		return nil, policy, fmt.Errorf("%w: the allowlist supports up to 256 entries", registry.ErrInvalid)
 	}
 	for _, raw := range input {
-		entry := strings.ToLower(strings.TrimSpace(raw))
+		entry := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".")
 		switch {
 		case entry == "none":
 			policy.DenyAll = true
 		default:
 			if address, err := netip.ParseAddr(entry); err == nil && address.Zone() == "" {
-				address = address.Unmap()
 				prefix := netip.PrefixFrom(address, address.BitLen())
+				if !publicEgressPrefix(prefix) {
+					return nil, policy, fmt.Errorf("%w: egress addresses must be public IPv4 addresses", registry.ErrInvalid)
+				}
 				entries = append(entries, address.String())
 				policy.CIDRs = append(policy.CIDRs, prefix.String())
 				continue
 			}
 			if prefix, err := netip.ParsePrefix(entry); err == nil {
 				prefix = prefix.Masked()
+				if !publicEgressPrefix(prefix) {
+					return nil, policy, fmt.Errorf("%w: egress ranges must contain only public IPv4 addresses", registry.ErrInvalid)
+				}
 				entries = append(entries, prefix.String())
 				policy.CIDRs = append(policy.CIDRs, prefix.String())
 				continue
@@ -250,7 +255,7 @@ func normalizeEgressAllowlist(input []string) ([]string, rt.EgressAllowlist, err
 				return nil, policy, fmt.Errorf("%w: invalid egress hostname, IP or CIDR", registry.ErrInvalid)
 			}
 			if wildcard {
-				if _, err := publicsuffix.EffectiveTLDPlusOne(base); err != nil {
+				if _, err := publicsuffix.EffectiveTLDPlusOne(base); err != nil || sharedEgressWildcard(base) {
 					return nil, policy, fmt.Errorf("%w: a wildcard must be below a registrable domain", registry.ErrInvalid)
 				}
 				base = "*." + base
@@ -267,6 +272,27 @@ func normalizeEgressAllowlist(input []string) ([]string, rt.EgressAllowlist, err
 	policy.Hosts = uniqueEgressEntries(policy.Hosts)
 	policy.CIDRs = uniqueEgressEntries(policy.CIDRs)
 	return uniqueEgressEntries(entries), policy, nil
+}
+
+var nonPublicIPv4Ranges = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("224.0.0.0/3"),
+}
+
+func publicEgressPrefix(prefix netip.Prefix) bool {
+	return prefix.Addr().Is4() && !slices.ContainsFunc(nonPublicIPv4Ranges, prefix.Overlaps)
+}
+
+func sharedEgressWildcard(host string) bool {
+	switch host {
+	case "amazonaws.com", "cloudfront.net", "github.io", "herokuapp.com", "pages.dev", "vercel.app", "workers.dev":
+		return true
+	default:
+		return false
+	}
 }
 
 func observedEgressAllowlist(observation rt.Observation) []string {
