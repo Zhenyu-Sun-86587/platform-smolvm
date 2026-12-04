@@ -478,7 +478,9 @@ def cmd_import_template(args: argparse.Namespace) -> None:
 
     lean = image_contains("/etc/systemd/system/selfhost-dns.service")
     default_version = 1
-    if lean and image_contains("/usr/local/libexec/sandbox-desktop-gateway.py"):
+    if image_hash == "sha256:19d3104ad1dfd7d3a01979cb5bd4009ca922a5fbf50d8f72c955b7c10b9e91dd":
+        default_version = 7
+    elif lean and image_contains("/usr/local/libexec/sandbox-desktop-gateway.py"):
         default_version = 6
     elif lean and image_contains("/usr/share/themes/BoxdDark/openbox-3/themerc"):
         default_version = 5
