@@ -36,4 +36,7 @@ for file in bridge.mjs package.json package-lock.json; do
 done
 replace "$stage/sandboxctl-install-agent" /usr/local/sbin/sandboxctl-install-agent 0755
 replace "$stage/SKILL.md" "$skill/SKILL.md" 0644
+if [ -f "$stage/sandbox-agent-session" ]; then
+    replace "$stage/sandbox-agent-session" /usr/local/bin/sandbox-agent-session 0755
+fi
 replace "$stage/sandboxctl" /usr/local/bin/sandboxctl 0755

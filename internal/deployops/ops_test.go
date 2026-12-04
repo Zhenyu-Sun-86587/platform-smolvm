@@ -3,11 +3,48 @@ package deployops
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"sandbox-platform/internal/buildinfo"
 )
+
+func TestGuestArtifactReceiptOnlyUsesThisRelease(t *testing.T) {
+	artifacts, installed := t.TempDir(), t.TempDir()
+	cli := "sandboxctl"
+	adapter := "sandbox-agent-session"
+	for _, name := range []string{cli, adapter} {
+		if err := os.WriteFile(filepath.Join(artifacts, name), []byte(name+" fixture"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := engine{art: artifacts}
+	if err := e.installConsoleClient(installed); err != nil {
+		t.Fatal(err)
+	}
+	for name, receipt := range map[string]string{cli: buildinfo.GuestClientChecksumFile, adapter: buildinfo.GuestAdapterChecksumFile} {
+		body, err := os.ReadFile(filepath.Join(installed, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := read(filepath.Join(installed, receipt)); got != fmt.Sprintf("%x", sha256.Sum256(body)) {
+			t.Fatalf("receipt for %s %q differs from installed bytes", name, got)
+		}
+	}
+	if err := os.Remove(filepath.Join(artifacts, adapter)); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.installConsoleClient(installed); err != nil {
+		t.Fatal(err)
+	}
+	if body, err := os.ReadFile(filepath.Join(installed, buildinfo.GuestAdapterChecksumFile)); err != nil || len(body) != 0 {
+		t.Fatalf("old layer still advertises a guest adapter: %q (%v)", body, err)
+	}
+}
 
 func TestRecommend(t *testing.T) {
 	for _, v := range []struct {

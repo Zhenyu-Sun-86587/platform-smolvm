@@ -40,6 +40,13 @@ func TestLoadInstalledRelease(t *testing.T) {
 	if err := os.WriteFile(receipt, []byte(want+"\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	adapter := []byte("release guest adapter")
+	if err := os.WriteFile(filepath.Join(dir, "sandbox-agent-session"), adapter, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, buildinfo.GuestAdapterChecksumFile), []byte(fmt.Sprintf("%x\n", sha256.Sum256(adapter))), 0644); err != nil {
+		t.Fatal(err)
+	}
 	release, err := LoadInstalled(platformd)
 	if err != nil {
 		t.Fatal(err)
@@ -56,6 +63,19 @@ func TestLoadInstalledRelease(t *testing.T) {
 	digest := sha256.New()
 	if got, err := io.Copy(digest, files); err != nil || got != int64(len(cli)) || fmt.Sprintf("%x", digest.Sum(nil)) != want {
 		t.Fatal("compressed payload does not preserve the release CLI")
+	}
+	for {
+		header, err := files.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if header.Name == "sandbox-agent-session" {
+			body, err := io.ReadAll(files)
+			if err != nil || header.Mode != 0755 || !bytes.Equal(body, adapter) {
+				t.Fatal("compressed payload does not preserve the release agent adapter")
+			}
+			break
+		}
 	}
 }
 

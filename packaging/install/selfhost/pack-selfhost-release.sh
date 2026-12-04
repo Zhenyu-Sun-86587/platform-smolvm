@@ -35,7 +35,7 @@ chmod 644 "$tree/release-tag"
 for file in platformd sandbox-node deepfork-deploy runtime/{smolvm,smolvm-resourced} guest/identity-helper; do
     install -m755 "$artifacts/$file" "$tree/$file"
 done
-for file in sandboxctl sandbox-taskd; do
+for file in sandboxctl sandbox-taskd sandbox-agent-session; do
     if [[ -f $artifacts/$file ]]; then install -m755 "$artifacts/$file" "$tree/$file"; fi
 done
 for file in libkrun.so firmware/{libkrunfw.so,vmlinux,kernel.config}; do

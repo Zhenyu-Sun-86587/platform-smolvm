@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	acpRelease   = "1.5.18"
-	acpBinaryEnv = "SANDBOX_AGY_BINARY"
+	acpRelease        = "1.5.18"
+	acpCurrentRelease = "1.5.24"
+	acpBinaryEnv      = "SANDBOX_AGY_BINARY"
 	// ACPProfileEnv identifies the private HOME selected for an M03 account.
 	ACPProfileEnv = "SANDBOX_AGENT_SESSION_AGY_PROFILE"
 )
@@ -84,6 +85,7 @@ type acpSessionResult struct {
 
 type acpHarness struct {
 	cfg          Config
+	version      string
 	mu           sync.Mutex
 	closeOnce    sync.Once
 	transport    *acpTransport
@@ -179,7 +181,7 @@ func startACPHarness(ctx context.Context, cfg Config, env []string) (*acpHarness
 	probe, cancel := context.WithTimeout(ctx, appRequestLimit)
 	defer cancel()
 	version, err := acpVersion(probe, binary, env)
-	if err != nil || version != acpRelease {
+	if err != nil || version != acpRelease && version != acpCurrentRelease {
 		return nil, version, failure("CAPABILITY_UNSUPPORTED", "installed Antigravity release has no verified managed ACP schema")
 	}
 	if err := setupACPProfile(env); err != nil {
@@ -192,7 +194,7 @@ func startACPHarness(ctx context.Context, cfg Config, env []string) (*acpHarness
 			"XDG_DATA_HOME="+filepath.Join(profile, ".local", "share"),
 			"XDG_STATE_HOME="+filepath.Join(profile, ".local", "state"))
 	}
-	h := &acpHarness{cfg: cfg, events: make(chan harnessEvent, 1024),
+	h := &acpHarness{cfg: cfg, version: version, events: make(chan harnessEvent, 1024),
 		requests: make(map[string]acpProviderRequest), tools: make(map[string]string)}
 	h.mu.Lock()
 	h.transport, err = openACPTransport(ctx, binary, cfg.Cwd, env, h.receive, h.disconnected)
@@ -248,7 +250,7 @@ func discoverACPHarness(ctx context.Context, env []string) HarnessDescriptor {
 }
 
 func (h *acpHarness) Initialize(ctx context.Context, savedID string) (harnessSession, error) {
-	result := harnessSession{Descriptor: HarnessDescriptor{Harness: "antigravity", InstalledVersion: acpRelease}}
+	result := harnessSession{Descriptor: HarnessDescriptor{Harness: "antigravity", InstalledVersion: h.version}}
 	desc := &result.Descriptor
 	var init struct {
 		Version      int             `json:"protocolVersion"`
@@ -269,7 +271,7 @@ func (h *acpHarness) Initialize(ctx context.Context, savedID string) (harnessSes
 	if err != nil {
 		return result, err
 	}
-	if init.Version != 1 || init.Agent.Name != "Antigravity ACP Server" || init.Agent.Version != acpRelease {
+	if init.Version != 1 || init.Agent.Name != "Antigravity ACP Server" || init.Agent.Version != h.version {
 		return result, failure("CAPABILITY_UNSUPPORTED", "Antigravity did not negotiate the verified ACP protocol")
 	}
 	desc.ProtocolRevision = "acp-v1"

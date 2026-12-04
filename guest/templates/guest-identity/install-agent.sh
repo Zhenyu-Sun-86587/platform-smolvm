@@ -5,26 +5,24 @@ umask 022
 
 codex_version=0.172.0
 claude_version=2.1.332
-agy_version=1.5.18
+agy_version=1.5.24
 node_version=24.22.1
 support=/usr/local/share/sandbox-platform/agent-tools
 
 usage() {
     cat <<EOF
-Usage: sandboxctl-install-agent codex|claude|antigravity [AGY_BINARY]
+Usage: sandboxctl-install-agent codex|claude|antigravity
 
-Install Codex $codex_version or the Claude Agent SDK with Claude Code $claude_version
-from their official distributions. For Antigravity supply the original Linux
-x86-64 agy $agy_version binary obtained from Google. Run inside the destination
-Debian guest with sudo. Use the provider's normal login inside the guest.
+Install Codex $codex_version, the Claude Agent SDK with Claude Code $claude_version
+or Antigravity $agy_version from their official distributions. Run inside the
+destination Debian guest with sudo. Use the provider's normal login inside the guest.
 EOF
 }
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 case "${1-}" in
-    codex|claude) [ "$#" = 1 ] || { usage >&2; exit 2; } ;;
-    antigravity) [ "$#" = 2 ] || { usage >&2; exit 2; } ;;
+    codex|claude|antigravity) [ "$#" = 1 ] || { usage >&2; exit 2; } ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
 esac
@@ -36,8 +34,8 @@ temp=
 trap 'if [ -n "$temp" ]; then rm -f -- "$temp"; fi; rm -rf -- "$work"' EXIT
 
 fetch() {
-    curl -fLsS --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 -o "$work/download" "$1"
-    printf '%s  %s\n' "$2" "$work/download" | sha256sum -c --status || fail 'Provider archive checksum mismatch.'
+    curl -fLsS --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 --max-time 300 -o "$work/download" "$1"
+    printf '%s  %s\n' "$2" "$work/download" | "${3:-sha256sum}" -c --status || fail 'Provider archive checksum mismatch.'
 }
 
 publish_binary() {
@@ -95,9 +93,17 @@ case "$1" in
         [ ! -e "$prepared" ] || fail "$destination appeared during installation."
         ;;
     antigravity)
-        install -T -m 0755 -- "$2" "$work/agent"
-        printf '%s  %s\n' 7c96ad8c944c1a8d195ca34d2041a3d74d5166c96662b52183b748a3c455d52f "$work/agent" |
-            sha256sum -c --status || fail 'Expected the verified Antigravity Linux x86-64 binary.'
+        if [ -e /usr/local/bin/agy ] || [ -L /usr/local/bin/agy ]; then
+            [ -x /usr/local/bin/agy ] || fail '/usr/local/bin/agy already exists and is not executable.'
+            case "$(/usr/local/bin/agy --version)" in
+                "$agy_version"|1.5.18) exit 0 ;;
+                *) fail '/usr/local/bin/agy already exists. Keep it or move it before installing this version.' ;;
+            esac
+        fi
+        fetch 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.24-5270640559783936/linux-x64/cli_linux_x64.tar.gz' \
+            00366289579d1e30e65a8b98ffff59ede938f3c2faf0b216701e2c78f0e9b71406026a93fced86aec98746e52f4c509cf7f5a2a96831d0441de1f34da1e20fe4 sha512sum
+        tar -xOzf "$work/download" antigravity >"$work/agent"
+        chmod 0755 "$work/agent"
         [ "$("$work/agent" --version)" = "$agy_version" ] || fail 'Unexpected Antigravity version.'
         publish_binary /usr/local/bin/agy
         ;;

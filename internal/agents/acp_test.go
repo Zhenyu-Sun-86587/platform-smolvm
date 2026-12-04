@@ -18,13 +18,17 @@ import (
 func acpFixture(t *testing.T, mode string) []string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "agy")
-	entry := `#!/bin/sh
+	version := acpRelease
+	if mode == "auth-current" || mode == "auth-mismatch" {
+		version = acpCurrentRelease
+	}
+	entry := fmt.Sprintf(`#!/bin/sh
 if [ "$1" = --version ]; then
-	printf '1.5.18\n'
+	printf '%%s\n' '%s'
 	exit
 fi
 exec "$ACP_TEST_BINARY" -test.run '^TestACPFixtureProcess$' -- "$@"
-`
+`, version)
 	if err := os.WriteFile(binary, []byte(entry), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -176,6 +180,14 @@ func TestACPRecoveryAndDiscovery(t *testing.T) {
 		descriptor.InstalledVersion != acpRelease || len(descriptor.Models) != 0 || len(descriptor.AuthModes) != 2 {
 		t.Fatalf("no-auth descriptor %#v", descriptor)
 	}
+	current := discoverACPHarness(ctx, acpFixture(t, "auth-current"))
+	if current.AuthState != "auth_required" || current.ProtocolRevision != "acp-v1" || current.InstalledVersion != acpCurrentRelease {
+		t.Fatalf("current release no-auth descriptor %#v", current)
+	}
+	mismatch := discoverACPHarness(ctx, acpFixture(t, "auth-mismatch"))
+	if mismatch.Available || mismatch.AuthState != "" || mismatch.ProtocolRevision != "" {
+		t.Fatalf("accepted mismatched ACP version %#v", mismatch)
+	}
 	if _, err := openACPHarness(ctx, Config{Boundary: &Boundary{ProviderTurnID: "completed"}}, nil); err == nil {
 		t.Fatal("unverified history fork accepted")
 	}
@@ -274,14 +286,18 @@ func TestACPFixtureProcess(t *testing.T) {
 			if mode != "load-only" {
 				capabilities["resume"] = struct{}{}
 			}
+			version := acpRelease
+			if mode == "auth-current" {
+				version = acpCurrentRelease
+			}
 			reply(frame.ID, map[string]any{
-				"protocolVersion": 1, "agentInfo": map[string]string{"name": "Antigravity ACP Server", "version": "1.5.18"},
+				"protocolVersion": 1, "agentInfo": map[string]string{"name": "Antigravity ACP Server", "version": version},
 				"agentCapabilities": map[string]any{"loadSession": mode != "resume-only", "sessionCapabilities": capabilities,
 					"_meta": map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]bool{"append": true}}}},
 				"authMethods": []map[string]string{{"id": "oauth-personal"}, {"id": "gemini-api-key"}},
 			})
 		case "session/new":
-			if mode == "auth" {
+			if mode == "auth" || mode == "auth-current" {
 				fail(frame, -32000)
 				continue
 			}

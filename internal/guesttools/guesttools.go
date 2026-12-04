@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,6 +35,7 @@ mv -fT -- "$receipt_tmp" "$skill/release-sha256"
 const prepareRelease = `
 skill=/usr/local/share/sandbox-platform/skills/sandboxctl-guest
 if [ -x /usr/local/bin/sandboxctl ] && [ -r "$skill/SKILL.md" ] &&
+   { [ "$2" = false ] || [ -x /usr/local/bin/sandbox-agent-session ]; } &&
    [ "$(head -c 65 "$skill/release-sha256" 2>/dev/null || :)" = "$1" ]; then
     printf 'current\n'
 else
@@ -48,12 +50,25 @@ type Release struct {
 	payload    []byte // Compressed once for all managed guests on this server.
 	payloadSHA string
 	digest     string
+	adapter    bool
 }
 
 // LoadInstalled loads the release CLI only when its installer supplied a receipt.
 func LoadInstalled(platformd string) (*Release, error) {
 	dir := filepath.Dir(platformd)
-	receipt, err := os.ReadFile(filepath.Join(dir, buildinfo.GuestClientChecksumFile))
+	cli, err := readReleaseBinary(dir, "sandboxctl", buildinfo.GuestClientChecksumFile)
+	if err != nil || cli == nil {
+		return nil, err
+	}
+	adapter, err := readReleaseBinary(dir, "sandbox-agent-session", buildinfo.GuestAdapterChecksumFile)
+	if err != nil {
+		return nil, err
+	}
+	return load(cli, adapter)
+}
+
+func readReleaseBinary(dir, name, receiptFile string) ([]byte, error) {
+	receipt, err := os.ReadFile(filepath.Join(dir, receiptFile))
 	if errors.Is(err, os.ErrNotExist) || err == nil && len(receipt) == 0 {
 		return nil, nil
 	}
@@ -62,36 +77,39 @@ func LoadInstalled(platformd string) (*Release, error) {
 	}
 	expected := strings.TrimSpace(string(receipt))
 	if !checksum.MatchString(expected) {
-		return nil, errors.New("invalid installed guest sandboxctl checksum")
+		return nil, fmt.Errorf("invalid installed guest %s checksum", name)
 	}
-	cli, err := os.Open(filepath.Join(dir, "sandboxctl"))
+	file, err := os.Open(filepath.Join(dir, name))
 	if err != nil {
 		return nil, err
 	}
-	defer cli.Close()
-	return load(cli, expected)
-}
-
-func load(cli io.Reader, expected string) (*Release, error) {
-	binary, err := io.ReadAll(io.LimitReader(cli, guestfiles.MaxUpload+1))
+	defer file.Close()
+	binary, err := io.ReadAll(io.LimitReader(file, guestfiles.MaxUpload+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(binary) == 0 || len(binary) > guestfiles.MaxUpload {
-		return nil, errors.New("installed guest sandboxctl exceeds file transfer limits or is empty")
+		return nil, fmt.Errorf("installed guest %s exceeds file transfer limits or is empty", name)
 	}
 	if fmt.Sprintf("%x", sha256.Sum256(binary)) != expected {
-		return nil, errors.New("installed guest sandboxctl SHA-256 differs from the release receipt")
+		return nil, fmt.Errorf("installed guest %s SHA-256 differs from the release receipt", name)
 	}
+	return binary, nil
+}
+
+func load(cli, adapter []byte) (*Release, error) {
 	type payloadFile struct {
 		name string
 		mode int64
 		data []byte
 	}
 	files := []payloadFile{
-		{"sandboxctl", 0755, binary},
+		{"sandboxctl", 0755, cli},
 		{"SKILL.md", 0644, []byte(guestidentity.Skill)},
 		{"sandboxctl-install-agent", 0755, guestidentity.InstallAgent},
+	}
+	if adapter != nil {
+		files = append(files, payloadFile{"sandbox-agent-session", 0755, adapter})
 	}
 	for _, name := range []string{"bridge.mjs", "package.json", "package-lock.json"} {
 		data, err := claudeassets.Files.ReadFile(name)
@@ -122,7 +140,7 @@ func load(cli io.Reader, expected string) (*Release, error) {
 	}
 	payloadSHA := fmt.Sprintf("%x", sha256.Sum256(payload.Bytes()))
 	digest := sha256.Sum256([]byte(payloadSHA + "\x00" + installRelease))
-	return &Release{payload: payload.Bytes(), payloadSHA: payloadSHA, digest: fmt.Sprintf("%x", digest)}, nil
+	return &Release{payload: payload.Bytes(), payloadSHA: payloadSHA, digest: fmt.Sprintf("%x", digest), adapter: adapter != nil}, nil
 }
 
 func (r *Release) Digest() string { return r.digest }
@@ -139,7 +157,7 @@ func (r *Release) Install(ctx context.Context, adapter rt.Adapter, binding regis
 		return err
 	}
 	result, err := guest.GuestExec(ctx, ref, rt.ExecRequest{Cwd: "/", Command: []string{
-		"/bin/sh", "-eu", "-c", prepareRelease, "sandboxctl-prepare", r.digest,
+		"/bin/sh", "-eu", "-c", prepareRelease, "sandboxctl-prepare", r.digest, strconv.FormatBool(r.adapter),
 	}})
 	if err != nil {
 		return err

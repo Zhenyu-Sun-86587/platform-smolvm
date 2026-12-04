@@ -37,7 +37,7 @@ def pack(tag, tree, out, reuse):
     layers = {}
     for name, paths in LAYERS.items():
         if name == "platform":
-            paths += tuple(p for p in ("sandboxctl", "sandbox-taskd") if (tree / p).is_file())
+            paths += tuple(p for p in ("sandboxctl", "sandbox-taskd", "sandbox-agent-session") if (tree / p).is_file())
         files = {p: digest(tree / p) for p in sorted(paths)}
         if name in previous and previous[name]["files"] == files:
             old = previous[name]

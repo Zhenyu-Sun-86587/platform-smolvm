@@ -76,7 +76,7 @@ On a Linux x86-64 child, the owner can prepare a missing provider tool.
 ```sh
 sudo sandboxctl-install-agent codex
 sudo sandboxctl-install-agent claude
-sudo sandboxctl-install-agent antigravity /path/to/official/agy
+sudo sandboxctl-install-agent antigravity
 ```
 
 The Codex installer downloads the [official 0.172.0 release](https://github.com/openai/codex/releases/tag/rust-v0.172.0).
@@ -87,10 +87,9 @@ archives against pinned hashes and the npm packages against the committed lock.
 It leaves existing provider installations in place. Agent packages are fetched
 on request inside the child, so a new release can reuse its existing Debian image.
 
-For Antigravity, keep an operator-controlled copy of the official Linux x86-64
-`agy` 1.5.18 binary. The [Google installer](https://antigravity.google/docs/cli/tutorial/)
-selects the latest release. The Sandbox Platform adapter requires the pinned
-ACP version and the helper verifies the retained binary's SHA-256 before use.
+For Antigravity, the helper downloads `agy` 1.5.24 from [Google's CLI distribution](https://antigravity.google/docs/cli/tutorial/)
+and verifies its pinned SHA-512. The updated Platform release supplies the
+matching guest adapter and keeps support for the previously verified 1.5.18.
 
 After installing a tool, an owner can configure the child's model account in
 Sandbox Platform. To use a provider login already stored in the guest, sign in

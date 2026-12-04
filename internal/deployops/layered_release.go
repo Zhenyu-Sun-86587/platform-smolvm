@@ -38,12 +38,16 @@ type releaseLayer struct {
 }
 
 // The manifest cannot add paths to an archive or redirect installed-file reuse.
-// sandboxctl and sandbox-taskd are optional in older platform builds.
+// Older platform builds can omit the CLI and optional guest binaries.
 var layerPaths = map[string][]string{
-	"platform":     {"platformd", "sandbox-node", "deepfork-deploy", "setup.sh", "release-tag", "sandboxctl", "sandbox-taskd"},
+	"platform":     {"platformd", "sandbox-node", "deepfork-deploy", "setup.sh", "release-tag", "sandboxctl", "sandbox-taskd", "sandbox-agent-session"},
 	"worker":       {"runtime/smolvm-resourced"},
 	"vmm-firmware": {"runtime/smolvm", "libkrun.so", "firmware/libkrunfw.so", "firmware/vmlinux", "firmware/kernel.config", "guest/identity-helper"},
 	"rootfs":       {"guest/system-debian.tar.gz"},
+}
+
+func optionalPlatformArtifact(path string) bool {
+	return path == "sandboxctl" || path == "sandbox-taskd" || path == "sandbox-agent-session"
 }
 
 var installedPaths = map[string]string{
@@ -94,7 +98,7 @@ func parseManifest(path, tag string) (*releaseManifest, error) {
 		count := 0
 		for _, p := range paths {
 			d, ok := l.Files[p]
-			if !ok && (p == "sandboxctl" || p == "sandbox-taskd") {
+			if !ok && optionalPlatformArtifact(p) {
 				continue
 			}
 			if !validDigest(d) {
@@ -258,7 +262,7 @@ func completeMonolith(dest string) bool {
 	}
 	for _, paths := range layerPaths {
 		for _, p := range paths {
-			if p == "sandboxctl" || p == "sandbox-taskd" {
+			if optionalPlatformArtifact(p) {
 				continue
 			}
 			fi, err := os.Lstat(filepath.Join(dest, p))

@@ -296,19 +296,26 @@ func (e *engine) releaseBinary(name string) string {
 }
 
 func (e *engine) installConsoleClient(bin string) error {
+	if err := e.installGuestArtifact(bin, "sandboxctl", buildinfo.GuestClientChecksumFile); err != nil {
+		return err
+	}
+	return e.installGuestArtifact(bin, "sandbox-agent-session", buildinfo.GuestAdapterChecksumFile)
+}
+
+func (e *engine) installGuestArtifact(bin, name, receiptName string) error {
 	var receipt string
-	if src := e.releaseBinary("sandboxctl"); src != "" {
-		dst := filepath.Join(bin, "sandboxctl")
+	if src := e.releaseBinary(name); src != "" {
+		dst := filepath.Join(bin, name)
 		if err := copyFile(src, dst, 0755); err != nil {
 			return err
 		}
 		digest := binaryInfo(dst)
 		if digest == "" {
-			return errors.New("could not checksum installed sandboxctl")
+			return fmt.Errorf("could not checksum installed %s", name)
 		}
 		receipt = digest + "\n"
 	}
-	return writeFile(filepath.Join(bin, buildinfo.GuestClientChecksumFile), receipt, 0644)
+	return writeFile(filepath.Join(bin, receiptName), receipt, 0644)
 }
 func (e *engine) enable(names ...string) error {
 	if err := e.system("daemon-reload"); err != nil {

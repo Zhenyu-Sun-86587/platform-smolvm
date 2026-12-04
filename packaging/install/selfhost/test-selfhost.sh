@@ -172,7 +172,7 @@ do
 done
 
 # Verify the tarball, standalone checksum and fresh bootstrap download path offline.
-for name in platformd sandbox-node sandboxctl sandbox-taskd; do printf "%s fixture\n" "$name" > "$tmp/art/$name"; done
+for name in platformd sandbox-node sandboxctl sandbox-taskd sandbox-agent-session; do printf "%s fixture\n" "$name" > "$tmp/art/$name"; done
 install -m755 "$DEEPFORK_DEPLOY_BIN" "$tmp/art/deepfork-deploy"
 printf 'disk fixture' >"$tmp/art/guest/system-debian.ext4"
 truncate -s 16M "$tmp/art/guest/system-debian.ext4"
@@ -206,7 +206,7 @@ import tarfile
 
 tree = Path(sys.argv[1])
 expected = {
-    "platform": {"platformd", "sandbox-node", "sandboxctl", "sandbox-taskd", "deepfork-deploy", "setup.sh", "release-tag"},
+    "platform": {"platformd", "sandbox-node", "sandboxctl", "sandbox-taskd", "sandbox-agent-session", "deepfork-deploy", "setup.sh", "release-tag"},
     "worker": {"runtime/smolvm-resourced"},
     "vmm-firmware": {"runtime/smolvm", "libkrun.so", "firmware/libkrunfw.so", "firmware/vmlinux",
                      "firmware/kernel.config", "guest/identity-helper"},
