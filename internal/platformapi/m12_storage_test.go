@@ -226,7 +226,21 @@ func TestM12MachineBackupScheduleAndPins(t *testing.T) {
 	}
 	f.request(http.MethodPut, root+"/schedule", `{"interval_seconds":30,"retention_seconds":60}`, "forbidden", f.readToken, 0, http.StatusForbidden, nil)
 	f.request(http.MethodPut, root+"/schedule", `{"interval_seconds":30,"cron":"* * * * *","retention_seconds":60}`, "invalid", f.manageToken, 0, http.StatusBadRequest, nil)
-	f.request(http.MethodPut, root+"/schedule", `{"interval_seconds":30,"retention_seconds":60}`, "schedule", f.manageToken, 0, http.StatusOK, &schedule)
+	owner, err := f.Auth.Login(ctx, "owner", "storage-test-fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	orgToken := issueScopedToken(t, f.Server, f.DB, owner, "organization schedules", owner.Scope)
+	org, err := f.DB.CurrentOrganization(ctx, owner.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.request(http.MethodPatch, "/v1/organizations/"+org.ID+"/defaults",
+		`{"backup_schedule":{"interval_seconds":30,"retention_seconds":60}}`, "organization-schedule", orgToken, 0, http.StatusOK, nil)
+	f.request(http.MethodGet, root+"/schedule", "", "", f.readToken, 0, http.StatusOK, &schedule)
+	if !schedule.Enabled || schedule.IntervalSeconds != 30 || schedule.NextAt == nil {
+		t.Fatalf("organization schedule was not inherited: %+v", schedule)
+	}
 	f.request(http.MethodPost, root, `{"kind":"disk","expected_generation":1}`, "unavailable", f.manageToken, 1, http.StatusConflict, nil)
 	due := *schedule.NextAt
 	if err := f.ReconcileMachineBackups(ctx, due.Add(-time.Millisecond), false); err != nil {
