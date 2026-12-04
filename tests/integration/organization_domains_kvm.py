@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from authorized_services_kvm import SERVICE_PORT, token, write_service
 from managed_system_vsock import wait_for
-from organization_fixture import organization_fixture
+from organization_fixture import organization_fixture, wait_for_organization_execution
 
 
 ZONE = "team.vanity.test"
@@ -27,8 +27,10 @@ def exercise(platform, records, serve, public_http):
         "name": name, "template_id": "t_system", "start": True, "runtime_instance_id": platform.serve_id,
         "boot_mode": "system", "visibility": "shared", "resources": {"cpu_count": 1, "memory_mib": 512},
     }, organization=f.primary, status=202)
-    mid = platform.complete(op)["machine_id"]
-    _, ref = platform.context(mid)
+    completed = f.owner.app(f"operations/{op['operation_id']}/wait?until=terminal", organization=f.primary, timeout=175)
+    assert completed["state"] == "succeeded", completed
+    mid = completed["machine_id"]
+    ref = wait_for_organization_execution(platform, f.owner, f.primary, mid)
     write_service(platform, ref)
     serve(platform, ref, "http", SERVICE_PORT)
     machine = f.owner.app(f"machines/{mid}", organization=f.primary)

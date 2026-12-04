@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from authorized_services_kvm import SERVICE_PORT, write_service
 from managed_system_vsock import wait_for
-from organization_fixture import organization_fixture
+from organization_fixture import organization_fixture, wait_for_organization_execution
 
 
 def exercise(platform, physical_network, serve, *, warm=False):
@@ -27,8 +27,7 @@ def exercise(platform, physical_network, serve, *, warm=False):
         if expect_warm:
             assert op["result"]["launch_path"] == "warm_pool", op
         mid = op["machine_id"]
-        view = account.app(f"machines/{mid}", organization=org)
-        ref = platform.native(f"/machines/{view['runtime_name']}/execution")
+        ref = wait_for_organization_execution(platform, account, org, mid)
         policy = account.app(f"machines/{mid}/networks", organization=org)
         assert policy["status"] == "applied" and policy["networks"] == ([] if membership is None else [membership]), policy
         return mid, ref

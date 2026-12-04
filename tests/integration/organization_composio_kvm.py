@@ -1,13 +1,13 @@
 """Authorize a named shared provider account and use it from a real Guest."""
 
+from base64 import b64decode
 import json
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
-from guest_automatic_identity_kvm import guest_request
-from m07_app_tools import ACCOUNT, KEY, SCHEMA, TOOL
-from managed_system_vsock import vsock_probe_binary, wait_for
-from organization_fixture import organization_fixture
+from m07_app_tools import ACCOUNT, KEY, TOOL
+from managed_system_vsock import wait_for
+from organization_fixture import organization_fixture, wait_for_organization_execution
 
 
 def exercise(platform, provider, consent):
@@ -24,34 +24,51 @@ def exercise(platform, provider, consent):
     path = f"{base}/catalogue?" + urlencode({"toolkit": "github", "connection": "shared:billing"})
     f.member.app(path, organization=f.secondary, status=404)
 
-    op = f.owner.change("machines", {
-        "name": "organization-composio-shared", "template_id": "t_system", "boot_mode": "system",
-        "runtime_instance_id": platform.serve_id, "start": True, "visibility": "shared",
-        "resources": {"cpu_count": 1, "memory_mib": 512},
-    }, organization=f.primary, status=202)
-    mid = platform.complete(op)["machine_id"]
-    _, execution = platform.context(mid)
-    from types import SimpleNamespace
-    binary = vsock_probe_binary(SimpleNamespace(probe=None, cc="cc"), platform.root)
-    probe = platform.place_probe(execution, binary)
-    wait_for((platform.relay_dir / (execution["incarnation_id"] + ".sock")).is_socket)
+    def shared_machine(organization, name):
+        op = f.owner.change("machines", {
+            "name": name, "template_id": "t_system", "boot_mode": "system",
+            "runtime_instance_id": platform.serve_id, "start": True, "visibility": "shared",
+            "resources": {"cpu_count": 1, "memory_mib": 512},
+        }, organization=organization, status=202)
+        result = f.owner.app(f"operations/{op['operation_id']}/wait?until=terminal",
+                             organization=organization, timeout=175)
+        assert result["state"] == "succeeded", result
+        machine = result["machine_id"]
+        execution = wait_for_organization_execution(platform, f.member, organization, machine)
+        wait_for((platform.relay_dir / (execution["incarnation_id"] + ".sock")).is_socket, timeout=45)
+        return machine
 
-    def guest(method, path, expected=200, **options):
-        status, raw = guest_request(platform, execution, probe, method, path, **options)
-        assert status == expected, (path, status, expected)
-        return json.loads(raw)
+    def run_tool(organization, machine, connection, arguments, *, denied=None):
+        machine_path = f"machines/{machine}"
+        current = f.member.app(machine_path, organization=organization)
+        script = 'exec /usr/local/bin/sandboxctl --json guest run tools tool --connection "$1" github "$2" --repo "$3" --limit "$4"'
+        started = f.member.change(machine_path + "/execs", {
+            "argv": ["/usr/sbin/runuser", "-u", "sandbox", "--", "/bin/sh", "-ec", script, "composio-fixture",
+                     connection, TOOL, arguments["repo"], str(arguments["limit"])],
+            "cwd": "/home/sandbox", "wait_seconds": 10, "timeout_seconds": 60,
+        }, organization=organization, headers={"If-Match": f'"{current["revision"]}"'})
+        output = f"execs/{started['exec_id']}/output"
+        result = wait_for(lambda: value if (value := f.member.app(output, organization=organization))["done"] else None,
+                          timeout=70)
+        streams = {name: b"".join(b64decode(row["data"]) for row in result["output"] if row["stream"] == name)
+                   for name in ("stdout", "stderr")}
+        if denied is not None:
+            assert result["exit_code"] != 0 and denied.encode() in streams["stderr"], streams
+            assert json.loads(streams["stderr"])["error"]["code"] == denied, streams
+            return None
+        assert result["exit_code"] == 0, streams
+        return json.loads(streams["stdout"])
 
-    token = guest("POST", "guest/credential", body={"action": "automation.run"})["token"]
-    guest("GET", "guest/tools/catalogue?toolkit=github&connection=wrong", expected=404, token=token)
-    catalogue = guest("GET", "guest/tools/catalogue?toolkit=github&connection=billing", token=token)
-    tool, = catalogue["tools"]
-    assert tool["slug"] == TOOL and tool["input_schema"] == SCHEMA["input_parameters"]
+    home = shared_machine(f.primary, "organization-composio-shared")
+    foreign = shared_machine(f.secondary, "organization-composio-foreign")
     args = {"repo": "organization-script", "limit": 7}
-    executed = guest("POST", f"guest/tools/{TOOL}/execute", token=token, headers={
-        "If-Control-Epoch": platform.epoch, "Idempotency-Key": "organization-composio-guest",
-    }, body={"toolkit": "github", "connection": "billing", "schema_hash": tool["schema_hash"], "arguments": args})
+    run_tool(f.primary, home, "wrong", args, denied="NOT_FOUND")
+    run_tool(f.secondary, foreign, "billing", args, denied="NOT_FOUND")
+    executed = run_tool(f.primary, home, "billing", args)
     assert executed["state"] == "completed" and executed["data"] == {"seen": args}, executed
     assert provider.inputs == [args], provider.inputs
-    f.admin.change(f"{base}/connections/{shared['id']}/cancel?scope=shared", {}, organization=f.primary)
-    guest("GET", "guest/tools/catalogue?toolkit=github&connection=billing", expected=409, token=token)
+    revoked = f.admin.change(f"{base}/connections/{shared['id']}/cancel?scope=shared", {}, organization=f.primary)
+    assert revoked["status"] == "canceled" and not provider.account_active, revoked
+    run_tool(f.primary, home, "billing", args, denied="COMPOSIO_REAUTH_REQUIRED")
+    assert provider.inputs == [args], provider.inputs
     print("Organization 15 verified the named account, actual Guest tool execution, cross-organization denial and revocation")

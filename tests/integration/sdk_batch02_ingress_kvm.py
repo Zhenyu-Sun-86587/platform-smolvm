@@ -450,7 +450,8 @@ def main():
             suffix = organization_domains_kvm.ZONE if args.case == "organization-domains" else custom_proxy_domains_kvm.HOST
             vanity = custom_proxy_domains_kvm.setup(keys, gateway, stack, suffix)
         gateway.update(raw_public_host="127.0.0.1", raw_port_range=[46040, 46059])
-        platform = Platform(args, root, stack, (NETWORK,), tls=tls, gateway=gateway, default_network=NETWORK["network_id"])
+        platform = Platform(args, root, stack, (NETWORK,), tls=tls, gateway=gateway,
+                            default_network=NETWORK["network_id"], managed_ssh=args.case == "organization-warm-network")
         try:
             platform.start()
             if args.case in ("organization-defaults", "organization-quota"):

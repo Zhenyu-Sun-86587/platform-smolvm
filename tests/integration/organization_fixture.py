@@ -31,6 +31,16 @@ class OrganizationAccount:
         })
 
 
+def wait_for_organization_execution(platform, account, organization, machine):
+    current = account.app(f"machines/{machine}/wait?until=exec", organization=organization, timeout=45)
+    binding = current["binding"]
+    execution = platform.native(f"/machines/{current['runtime_name']}/execution")
+    assert execution["instance_id"] == binding["runtime_instance_object_id"] and (
+        execution["incarnation_id"], execution["execution_epoch"]
+    ) == (binding["incarnation_id"], binding["execution_epoch"]), (binding, execution)
+    return execution
+
+
 def fork_organization_machine(account, organization, source, name, *, visibility=None):
     path = f"machines/{source}"
     item = account.app(path, organization=organization)
