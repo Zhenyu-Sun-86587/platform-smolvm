@@ -15,6 +15,7 @@ export default {
     let machineId
     try {
       const create = await client.machines.create({
+        ...await client.machines.systemPlacement(),
         name: `sdk-worker-${crypto.randomUUID().slice(0, 8)}`,
         template_id: env.SANDBOX_TEMPLATE_ID,
         start: true,

@@ -11,7 +11,7 @@ SANDBOX_TEMPLATE_ID=t_system
 SDK_SMOKE_KEY=replace-with-a-local-test-secret
 ```
 
-平台令牌需要建机、查询、写文件、Exec 和删除的权限。选择启用了 Exec 与 Files v2 的 Linux 系统模板，Guest 里需要有 `/bin/cat`。本地 workerd 要能访问平台 API。云端部署需要可达且证书受信的 HTTPS 地址，或已配置的私网连接。在部署配置中使用 Cloudflare secret 保存两个令牌。
+平台令牌需要查询运行时及建机、查询、写文件、Exec 和删除的权限。选择启用了 Exec 与 Files v2 的 Linux System 模板，Guest 里需要有 `/bin/cat`。示例按已公布的 `boot.system` 能力发现本地运行时，远端 Worker 由平台自动安置。本地 workerd 要能访问平台 API。云端部署需要可达且证书受信的 HTTPS 地址，或已配置的私网连接。在部署配置中使用 Cloudflare secret 保存两个令牌。
 
 ```sh
 wrangler dev --config examples/cloudflare-worker/wrangler.toml --ip 127.0.0.1 --port 8796

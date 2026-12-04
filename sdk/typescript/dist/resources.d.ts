@@ -62,6 +62,8 @@ export declare class MachinesResource {
     setBotProtection(id: string, mode: "on" | "sleep_only" | "off", options: WriteOptions & {
         revision: number;
     }): Promise<import("./machine-ingress.js").IngressSettings>;
+    /** Discover the create fields for a System template. Remote Workers use platform placement. */
+    systemPlacement(signal?: AbortSignal): Promise<Pick<CreateMachine, "boot_mode" | "runtime_instance_id" | "placement">>;
     create(spec: CreateMachine, options?: WriteOptions): Promise<Operation>;
     get(id: string, signal?: AbortSignal): Promise<Machine>;
     list(options?: MachineListOptions | AbortSignal): AsyncGenerator<Machine, any, any>;

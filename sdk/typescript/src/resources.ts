@@ -91,6 +91,20 @@ export class MachinesResource {
   setBotProtection(id: string, mode: "on" | "sleep_only" | "off", options: WriteOptions & { revision: number }) {
     return this.ingress.configure(id, { bot_protection: mode }, options)
   }
+  /** Discover the create fields for a System template. Remote Workers use platform placement. */
+  async systemPlacement(signal?: AbortSignal): Promise<Pick<CreateMachine, "boot_mode" | "runtime_instance_id" | "placement">> {
+    let local: string | undefined
+    for await (const profile of this.client.listRuntimeProfiles(signal)) {
+      const boot = profile.capabilities?.["boot.system"]
+      if (!profile.runtime_instance_id || !(boot?.supported || boot?.status === "supported")) continue
+      if (profile.worker_id && profile.worker_id !== "local-worker") {
+        return { boot_mode: "system", placement: { mode: "auto" } }
+      }
+      local ??= profile.runtime_instance_id
+    }
+    if (local) return { boot_mode: "system", runtime_instance_id: local }
+    throw new Error("No registered runtime supports boot.system")
+  }
   create(spec: CreateMachine, options?: WriteOptions) { return this.client.createMachine(spec, options) }
   get(id: string, signal?: AbortSignal) { return this.client.getMachine(id, signal) }
   list(options: MachineListOptions | AbortSignal = {}) {

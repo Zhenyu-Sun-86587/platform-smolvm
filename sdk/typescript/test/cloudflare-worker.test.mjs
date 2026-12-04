@@ -76,7 +76,7 @@ const config :Workerd.Config = (
   }
 }
 
-test(`Workers example runs build, query, file, Exec and cleanup in ${workerd ? "workerd" : "Node fetch"}`, async t => {
+async function checkWorker(t, remote) {
   const marker = Buffer.from("worker-sdk-smoke")
   const output = { exec_id: "exec", done: true, exit_code: 0, next: marker.length, end: marker.length,
     output: [{ stream: "stdout", data: marker.toString("base64") }] }
@@ -103,11 +103,29 @@ test(`Workers example runs build, query, file, Exec and cleanup in ${workerd ? "
       if (route !== "GET /v1/control") routes.push(route)
       switch (route) {
         case "GET /v1/control": return json({ control_epoch: "epoch" })
+        case "GET /v1/runtime-profiles": {
+          const cursor = url.searchParams.get("cursor") ?? ""
+          if (!cursor) return json({
+            items: [{ runtime_instance_id: "oci-fixture", capabilities: { "boot.oci": { supported: true } } }],
+            next_cursor: "oci-fixture",
+          })
+          if (cursor === "oci-fixture") return json({
+            items: [{ runtime_instance_id: "system-fixture", worker_id: "local-worker",
+              capabilities: { "boot.system": { supported: true } } }],
+            next_cursor: remote ? "system-fixture" : "",
+          })
+          assert.equal(cursor, "system-fixture")
+          return json({ items: [{ runtime_instance_id: "remote-fixture", worker_id: "enrolled-worker",
+            capabilities: { "boot.system": { status: "supported" } } }] })
+        }
         case "POST /v1/machines": {
           const body = JSON.parse(data)
           assert.match(body.name, /^sdk-worker-/)
           assert.equal(body.template_id, "t_system")
           assert.equal(body.start, true)
+          assert.equal(body.boot_mode, "system")
+          assert.equal(body.runtime_instance_id, remote ? undefined : "system-fixture")
+          assert.deepEqual(body.placement, remote ? { mode: "auto" } : undefined)
           return json({ machine_id: "vm", operation_id: "create" })
         }
         case "GET /v1/operations/create/wait":
@@ -173,13 +191,20 @@ test(`Workers example runs build, query, file, Exec and cleanup in ${workerd ? "
   assert.equal(response.status, 200, await response.clone().text())
   assert.deepEqual(await response.json(), { machineId: "vm", bytes: marker.length, exitCode: 0, stdout: marker.toString(), deleted: true })
   assert.deepEqual(routes, [
+    "GET /v1/runtime-profiles", "GET /v1/runtime-profiles", ...(remote ? ["GET /v1/runtime-profiles"] : []),
     "POST /v1/machines", "GET /v1/operations/create/wait", "GET /v1/machines/vm", "GET /v1/machines/vm/wait",
     "PUT /v1/machines/vm/files/v2/write", "GET /v1/machines/vm/files/v2/read", "POST /v1/machines/vm/execs",
     "GET /v1/execs/exec", "GET /v1/execs/exec/output",
     "GET /v1/machines/vm", "POST /v1/machines/vm/stop", "GET /v1/operations/stop/wait",
     "GET /v1/machines/vm", "DELETE /v1/machines/vm", "GET /v1/operations/delete/wait",
   ])
-})
+}
+
+for (const remote of [false, true]) {
+  const runtime = remote ? "remote placement" : "local runtime"
+  test(`Workers example runs create, query, file, Exec and cleanup using ${runtime} in ${workerd ? "workerd" : "Node fetch"}`,
+    t => checkWorker(t, remote))
+}
 
 if (process.env.SDK_TEST_WORKERD_LIVE === "1") {
   test("workerd uses the browser SDK against the isolated platform", { timeout: 8 * 60_000 }, async t => {

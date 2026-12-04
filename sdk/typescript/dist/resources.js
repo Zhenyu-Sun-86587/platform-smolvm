@@ -76,6 +76,22 @@ export class MachinesResource {
     setBotProtection(id, mode, options) {
         return this.ingress.configure(id, { bot_protection: mode }, options);
     }
+    /** Discover the create fields for a System template. Remote Workers use platform placement. */
+    async systemPlacement(signal) {
+        let local;
+        for await (const profile of this.client.listRuntimeProfiles(signal)) {
+            const boot = profile.capabilities?.["boot.system"];
+            if (!profile.runtime_instance_id || !(boot?.supported || boot?.status === "supported"))
+                continue;
+            if (profile.worker_id && profile.worker_id !== "local-worker") {
+                return { boot_mode: "system", placement: { mode: "auto" } };
+            }
+            local ??= profile.runtime_instance_id;
+        }
+        if (local)
+            return { boot_mode: "system", runtime_instance_id: local };
+        throw new Error("No registered runtime supports boot.system");
+    }
     create(spec, options) { return this.client.createMachine(spec, options); }
     get(id, signal) { return this.client.getMachine(id, signal); }
     list(options = {}) {

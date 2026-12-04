@@ -23,7 +23,7 @@ from .errors import (
     PlatformError, UnknownOutcomeError, WaitTimeout, successful_operation, successful_process,
 )
 from .guest_self_delete import GuestSelfDeleteIntent
-from .resources import Observations, register_resources
+from .resources import Observations, register_resources, system_create_placement
 from .types import (
     ExecResult, GuestFileEntry, GuestFileUpload, LifecycleStatus, Machine, MachineMetrics, MemoryForkBackend,
     Operation, RunningLease, Service, Snapshot, SystemMetrics, Task, TaskOutput,
@@ -135,6 +135,10 @@ class AsyncClient(Observations[Awaitable[Operation], Awaitable[Machine]]):
 
     def pages(self, path, *, limit=100, **filters) -> AsyncIterator[dict]:
         return self._pages(path, limit, filters)
+
+    async def system_placement(self):
+        """Discover the create fields for a System template."""
+        return system_create_placement([profile async for profile in self.list_runtime_profiles()])
 
     async def _output(self, read, cursor, wait, page):
         while True:

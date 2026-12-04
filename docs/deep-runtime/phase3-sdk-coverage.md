@@ -70,6 +70,7 @@
 | --- | --- | --- | --- |
 | 名称建议与重命名 | `machines.suggest_name/rename` | `machines.suggestName/rename` | 建机建议是同步本地调用，沿用 Web 词表和 base36 后缀，无网络请求。重命名使用当前机器 revision 和 generation，返回 Operation。 |
 | 等待当前开机可执行命令或连接 SSH | `machines.wait_exec_ready/wait_ssh_ready` | `machines.waitExecReady/waitSSHReady` | 平台验证当前这次开机的 Exec 或 SSH 就绪后返回机器视图。需要发命令时先等 Exec，需要 SSH 时单独等 SSH。 |
+| System 模板的启动路由 | `machines.system_placement` | `machines.systemPlacement` | 查询平台公布的 `boot.system` 能力，返回可传入建机的字段。本地使用发现到的运行时 ID，远端 Worker 交给平台自动安置。 |
 | 到期、空闲和出站活动计数 | `machines.set_delete_after/set_auto_suspend_timeout/set_auto_hibernate_timeout/set_idle_ignore_outbound` | `machines.setDeleteAfter/setAutoSuspendTimeout/setAutoHibernateTimeout/setIdleIgnoreOutbound` | 以 Spec 和生命周期策略为准。到期秒数与 UTC cron 二选一，0 清除。Standby 和 Hibernate 采用相应空闲动作，0 关闭对应计时。出站计数参与 idle 观察配置。CLI／Web 走同一设置和计划。 |
 | Spec draft/created/current、plan/apply、YAML 和 Labels | `machines.spec.get/create/plan/apply/update/validate_yaml/export_yaml/retry_package/get_labels/update_labels/list_by_labels/list_page_by_labels` | Spec builder 与 `machines.spec.get/create/plan/apply/update/validateYAML/exportYAML/retryPackage/getLabels/updateLabels/listByLabels/listPageByLabels` | 可比较 expected revision/hash。Plan 无写入，apply 保留 live、重启、拒绝和子项。Label 查询支持相同筛选和分页。MCP `change_machine_spec` 对当前或指定版本条件写入。 |
 | 登录入口和入站保护 | `ingress.get/set_ssh/set_bot_protection` | `ingress.get/configure`、`machines.setSSH/setBotProtection` | 使用 ingress revision。SSH 关闭时撤销流但保留端口。bot protection 仅作用默认入口，off 为默认。未配置验证器时 on／sleep_only 返回能力错误。 |

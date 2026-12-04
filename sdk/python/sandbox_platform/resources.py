@@ -35,6 +35,22 @@ OperationResult = TypeVar("OperationResult")
 MachineResult = TypeVar("MachineResult")
 
 
+def system_create_placement(profiles):
+    local = None
+    for profile in profiles:
+        boot = profile.get("capabilities", {}).get("boot.system", {})
+        runtime_id = profile.get("runtime_instance_id")
+        if not runtime_id or not (boot.get("supported") or boot.get("status") == "supported"):
+            continue
+        if profile.get("worker_id") not in (None, "", "local-worker"):
+            return {"boot_mode": "system", "placement": {"mode": "auto"}}
+        if local is None:
+            local = runtime_id
+    if local is not None:
+        return {"boot_mode": "system", "runtime_instance_id": local}
+    raise ValueError("No registered runtime supports boot.system")
+
+
 class Observations(Generic[OperationResult, MachineResult]):
     """Transport-independent resource reads shared by sync and async clients."""
 
@@ -124,6 +140,10 @@ class Observations(Generic[OperationResult, MachineResult]):
     def list_runtime_profiles(self, *, limit=100):
         return self.pages("runtime-profiles", limit=limit)
 
+    def system_placement(self):
+        """Discover the create fields for a System template."""
+        return system_create_placement(self.list_runtime_profiles())
+
     def list_desktop_sessions(self, machine_id, *, limit=100):
         return self.pages(item("machines", machine_id) + "/desktop-sessions", limit=limit)
 
@@ -151,6 +171,7 @@ class Observations(Generic[OperationResult, MachineResult]):
 
 MACHINES = {
     "list": "list_machines", "get": "get_machine", "create": "create_machine", "delete": "delete_machine",
+    "system_placement": "system_placement",
     "list_page": "list_machines_page",
     "wait_ready": "wait_ready", "action": "change_power", "metrics": "get_machine_metrics", "resources": "get_machine_resources",
     "wait_exec_ready": "wait_exec_ready", "wait_ssh_ready": "wait_ssh_ready",
