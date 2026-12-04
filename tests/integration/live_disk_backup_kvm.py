@@ -2,9 +2,8 @@
 """Capture and cold-restore the disks of a running System Guest through Silo."""
 
 import argparse
-import base64
 from contextlib import ExitStack
-from hashlib import sha256, shake_256
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -25,6 +24,32 @@ PREFIX = "/backup-fixture/a07/closure/v1/"
 OBJECT = re.compile(r"(?:objects/sha256/[0-9a-f]{64}|manifests/[0-9a-f]{64}\.json)")
 CHUNK = 1 << 20
 ZERO = bytes(CHUNK)
+DISK_BYTES = 8 << 20
+DISK_IO = """
+from hashlib import sha256, shake_256
+import os
+import sys
+
+action, device, size, label = sys.argv[1:]
+size = int(size)
+digest = sha256()
+with open(device, "r+b" if action == "write" else "rb", buffering=0) as disk:
+    chunk = 1 << 20
+    for offset in range(0, size, chunk):
+        count = min(chunk, size - offset)
+        if action == "write":
+            data = shake_256(f"{label}:{offset}".encode()).digest(count)
+            assert disk.write(data) == count
+        else:
+            data = disk.read(count)
+            assert len(data) == count
+        digest.update(data)
+    if action == "write":
+        os.fsync(disk.fileno())
+    else:
+        assert disk.read(1) == b"", "fixture read did not cover the whole disk"
+print(digest.hexdigest())
+"""
 
 
 class SiloFixture:
@@ -58,10 +83,13 @@ class SiloFixture:
                 path = fixture.root / key
                 if key == fixture.missing or not path.is_file():
                     return self.reply(404)
-                fixture.downloads.add(key)
                 with path.open("rb") as source:
                     self.reply(200, path.stat().st_size)
-                    shutil.copyfileobj(source, self.wfile, CHUNK)
+                    try:
+                        shutil.copyfileobj(source, self.wfile, CHUNK)
+                    except (BrokenPipeError, ConnectionResetError):
+                        return
+                fixture.downloads.add(key)
 
             def do_PUT(self):
                 key = self.key()
@@ -129,6 +157,10 @@ class SiloFixture:
         return manifest, {closure_key, *("objects/sha256/" + member["digest"].removeprefix("sha256:")
                                         for member in document["members"].values())}
 
+    def disk_object(self, manifest, generation_id):
+        member = json.loads((self.root / manifest).read_text())["members"][f"blocks/{generation_id}/data"]
+        return "objects/sha256/" + member["digest"].removeprefix("sha256:")
+
 
 class DiskBackupPlatform(Platform):
     def spawn(self, command, log):
@@ -146,7 +178,8 @@ def exercise(platform):
     platform.start()
     product = Product(platform)
     machine = product.machine("A07 running disk backup")
-    volume = product.volume("A07 offsite data disk")
+    volume = product.volume("A07 offsite data disk", DISK_BYTES)
+    assert volume["capacity_bytes"] == DISK_BYTES, volume
     attachment = product.attach(machine, volume, "backup-data")
     ref = product.start(machine)
     device = product.disks(ref)[volume["volume_id"]][0]
@@ -155,12 +188,13 @@ def exercise(platform):
         "label": "A07 temporary CLI", "scope": {"access": "manage", "machine_id": machine.split("/")[-1]},
     }, status=200)["token"]
 
-    def ctl(key, *args):
+    def ctl(key, *args, exit_code=0):
         env = {**platform.env, "SANDBOX_URL": platform.origin, "SANDBOX_TOKEN": token}
-        result = subprocess.run([platform.args.sandboxctl, "--json", "--no-wait", "--config-dir", platform.root / "cli",
+        observe = ["--no-wait"] if exit_code == 0 else ["--wait-timeout", "180s"]
+        result = subprocess.run([platform.args.sandboxctl, "--json", *observe, "--config-dir", platform.root / "cli",
             "--control-epoch", platform.epoch, "--idempotency-key", key, "machine", "backups", *args],
-            env=env, check=False, capture_output=True, text=True, timeout=35)
-        assert result.returncode == 0, result.stderr.replace(token, "<redacted>")
+            env=env, check=False, capture_output=True, text=True, timeout=190 if exit_code else 35)
+        assert result.returncode == exit_code, (result.returncode, result.stderr.replace(token, "<redacted>"))
         return json.loads(result.stdout)
 
     def capture(key):
@@ -170,27 +204,37 @@ def exercise(platform):
         records = platform.app(machine + "/backups")["items"]
         return next(row for row in records if row["operation_id"] == accepted["operation_id"])
 
-    def sector(text):
-        return shake_256(text.encode()).digest(512)
+    def disk_digest(execution, action, label=""):
+        path = product.disks(execution)[volume["volume_id"]][0]
+        assert path == device, (path, device)
+        return platform.guest(execution, ["/usr/bin/python3", "-c", DISK_IO, action, path, str(DISK_BYTES), label]).decode().strip()
 
     def write(execution, text):
         platform.guest(execution, ["sh", "-ec", 'printf "%s\n" "$1" >/root/a07-data; sync -f /root/a07-data',
                                    "a07", text])
-        platform.guest(execution, ["sh", "-ec", 'base64 -d | dd of="$1" bs=512 seek=8 conv=notrunc,fsync status=none',
-                                   "a07", device], base64.b64encode(sector(text)).decode())
+        return disk_digest(execution, "write", text)
 
-    def read(execution, text):
+    def read(execution, text, expected):
         assert platform.guest(execution, ["cat", "/root/a07-data"]) == (text + "\n").encode()
-        actual = product.read(execution, device, 512)
-        assert actual == sector(text), (text, len(actual), sha256(actual).hexdigest())
-        return sha256(actual).hexdigest()
+        actual = disk_digest(execution, "read")
+        assert actual == expected, (text, actual, expected)
+        return actual
 
-    def require_original_source():
+    def require_original_source(*, uploading=False):
+        if not uploading:
+            platform.app(machine + "/wait?until=running", timeout=35)
         source, current = platform.context(machine.split("/")[-1])
-        assert source["power_state"] == "running" and current == ref, (source["power_state"], current, ref)
+        assert current == ref, (current, ref)
+        # Normal power observation is fenced while the backup owns the machine.
+        # Only the active upload check accepts stale power, and then probes the Guest.
+        blocked = source["blocked_reasons"]
+        stale_upload = (uploading and source["power_state"] == "unknown"
+                        and {"observation_stale", "operation_in_progress"} <= set(blocked))
+        assert source["power_state"] == "running" or stale_upload, (source["power_state"], blocked)
         assert platform.guest(ref, ["cat", "/proc/sys/kernel/random/boot_id"]) == boot
+        return source["power_state"]
 
-    write(ref, "before-running-backup")
+    original_digest = write(ref, "before-running-backup")
     platform.guest(ref, ["touch", "/run/a07-ram-only"])
     first = capture("a07-first-running")
     first_op = platform.complete(first, timeout=240)
@@ -199,37 +243,43 @@ def exercise(platform):
     assert old["state"] == "ready" and old["kind"] == "disk" and not old["includes_ram"] and not old.get("snapshot_id"), old
     assert {disk["role"] for disk in old["disks"]} == {"root", "data"}, old
     old_manifest, old_objects = platform.silo.check_disk_manifest(old)
+    data_generation = next(disk["generation_id"] for disk in old["disks"] if disk["role"] == "data")
+    data_object = platform.silo.disk_object(old_manifest, data_generation)
     require_original_source()
-    read(ref, "before-running-backup")
+    read(ref, "before-running-backup", original_digest)
     print("Running source returned with the same execution and a committed disk-only closure", flush=True)
 
     # Keep uploads failing after the engine has already sealed the disk set.
     # The Guest must have resumed, and the previous manifest must stay readable.
-    write(ref, "when-silo-was-down")
+    before_upload_digest = write(ref, "when-silo-was-down")
     platform.silo.fail_writes.set()
     second = capture("a07-upload-retry")
     assert platform.silo.failed_write.wait(180), platform.app("operations/" + second["operation_id"])
     assert backup(second)["state"] in {"dispatching", "observing", "recovery_required"}, backup(second)
     assert platform.silo.check_disk_manifest(old)[0] == old_manifest
-    require_original_source()
-    write(ref, "after-second-cut")
-    read(ref, "after-second-cut")
+    outage_power = require_original_source(uploading=True)
+    read(ref, "when-silo-was-down", before_upload_digest)
+    later_digest = write(ref, "after-second-cut")
+    read(ref, "after-second-cut", later_digest)
+    assert len({original_digest, before_upload_digest, later_digest}) == 3
     platform.silo.fail_writes.clear()
     platform.complete(second, timeout=240)
     assert backup(second)["state"] == "ready"
     require_original_source()
-    print("Silo upload retry preserved the running source and the previous backup", flush=True)
+    print(f"Silo upload retry kept the same source boot and all data despite control-plane power={outage_power}", flush=True)
 
-    # A missing remote commit fails before replacing the stopped disk set.
+    # The manifest remains present. A missing data disk member must still fail before the swap.
     product.stop(machine, ref)
-    platform.silo.missing = old_manifest
-    broken = ctl("a07-missing-restore", "restore", machine.split("/")[-1], old["backup_id"], "--confirm")
-    failure = platform.wait_operation(broken)
+    platform.silo.missing = data_object
+    failure = ctl("a07-missing-restore", "restore", machine.split("/")[-1], old["backup_id"], "--confirm", exit_code=1)
     assert failure["state"] == "failed" and failure["effect"] == "none", failure
     assert failure["error"]["code"] == "DISK_BACKUP_REMOTE_CONTENT_INVALID", failure
+    recorded = platform.app("operations/" + failure["operation_id"])
+    assert (recorded["state"], recorded["effect"], recorded["error"]) == (failure["state"], failure["effect"], failure["error"])
     assert platform.app(machine)["power_state"] == "stopped"
     newer = product.start(machine)
-    read(newer, "after-second-cut")
+    read(newer, "after-second-cut", later_digest)
+    print(f"Missing remote data disk returned {failure['error']['code']} with effect=none and kept all current disk bytes", flush=True)
     product.stop(machine, newer)
 
     platform.silo.missing = ""
@@ -240,11 +290,12 @@ def exercise(platform):
     assert after["execution_epoch"] > newer["execution_epoch"] and after["incarnation_id"] != ref["incarnation_id"]
     assert platform.guest(after, ["cat", "/proc/sys/kernel/random/boot_id"]) != boot
     platform.guest(after, ["test", "!", "-e", "/run/a07-ram-only"])
-    restored_sector = read(after, "before-running-backup")
+    restored_digest = read(after, "before-running-backup", original_digest)
     assert old_objects | {old_manifest} <= platform.silo.downloads, platform.silo.downloads
     print(json.dumps({"bundle": platform.bundle_id, "first_backup": old["backup_id"], "closure": old["remote"]["closure_digest"],
                       "upload_retried": True, "source_execution": ref["execution_epoch"], "cold_restore": after["execution_epoch"],
-                      "remote_members_read": len(old_objects), "restored_data_sector_sha256": restored_sector,
+                      "remote_members_read": len(old_objects), "restored_data_bytes": DISK_BYTES,
+                      "restored_data_sha256": restored_digest, "source_power_during_upload_failure": outage_power,
                       "failed_restore_effect": failure["effect"]}), flush=True)
     product.stop(machine, after)
     current = product.read_volume(volume["volume_id"])
