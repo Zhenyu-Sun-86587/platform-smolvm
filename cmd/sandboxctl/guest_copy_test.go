@@ -27,8 +27,9 @@ func TestPlanCLIGuestCopyUsesTargetFileGrant(t *testing.T) {
 	if err := os.WriteFile(file, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	const token = "sbg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	var writes, rejected int
+	const fileToken = "sbg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const listToken = "sbg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	var writes, rejected, lookups int
 	wire := guestBridgeTestWire(func(r *http.Request) (*http.Response, error) {
 		reply := func(status int, jsonBody string) (*http.Response, error) {
 			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(jsonBody))}, nil
@@ -36,13 +37,21 @@ func TestPlanCLIGuestCopyUsesTargetFileGrant(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/guest/credential":
 			var selector guestCredentialSelector
-			if err := json.NewDecoder(r.Body).Decode(&selector); err != nil || selector.Action != "machine.files" ||
-				r.Header.Get("Authorization") != "" {
+			if err := json.NewDecoder(r.Body).Decode(&selector); err != nil || r.Header.Get("Authorization") != "" {
 				t.Fatalf("unexpected credential request: %+v, %v", selector, err)
+			}
+			mint := func(token string) (*http.Response, error) {
+				return reply(200, fmt.Sprintf(`{"token":%q,"expires_at":%q}`, token, time.Now().Add(time.Minute).Format(time.RFC3339)))
+			}
+			if selector.Action == "machine.list" && selector.Target == "" {
+				return mint(listToken)
+			}
+			if selector.Action != "machine.files" {
+				t.Fatalf("unexpected action: %s", selector.Action)
 			}
 			switch selector.Target {
 			case "m_allowed":
-				return reply(200, fmt.Sprintf(`{"token":%q,"expires_at":%q}`, token, time.Now().Add(time.Minute).Format(time.RFC3339)))
+				return mint(fileToken)
 			case "m_denied":
 				rejected++
 				return reply(403, `{"error":{"code":"FORBIDDEN","message":"permission denied"}}`)
@@ -54,8 +63,21 @@ func TestPlanCLIGuestCopyUsesTargetFileGrant(t *testing.T) {
 				t.Fatal("control request carried a personal or file credential")
 			}
 			return reply(200, `{"control_epoch":"epoch"}`)
+		case "/v1/machines":
+			lookups++
+			if r.Header.Get("Authorization") != "Bearer "+listToken {
+				t.Fatal("name lookup did not use the separate inventory credential")
+			}
+			switch r.URL.Query().Get("ref") {
+			case "allowed":
+				return reply(200, `{"items":[{"machine_id":"m_allowed","name":"allowed"}]}`)
+			case "unavailable":
+				return reply(200, `{"items":[]}`)
+			default:
+				t.Fatalf("unexpected lookup: %s", r.URL)
+			}
 		}
-		if r.Header.Get("Authorization") != "Bearer "+token || !strings.HasPrefix(r.URL.Path, "/v1/machines/m_allowed/files/v2/") {
+		if r.Header.Get("Authorization") != "Bearer "+fileToken || !strings.HasPrefix(r.URL.Path, "/v1/machines/m_allowed/files/v2/") {
 			t.Fatalf("wrong credential or target: %s", r.URL.Path)
 		}
 		switch r.Method + " " + filepath.Base(r.URL.Path) {
@@ -105,8 +127,8 @@ func TestPlanCLIGuestCopyUsesTargetFileGrant(t *testing.T) {
 	})
 	client := &client{base: &url.URL{Scheme: "http", Host: guestRelayAuthority}, token: "personal-token", jsonOutput: true,
 		http: &http.Client{Transport: &guestRelayTransport{wire: wire, cache: make(map[guestCredentialSelector]guestRelayCredential)}}}
-	for _, args := range [][]string{{file, "m_allowed:/tmp/incoming"}, {"-r", tree, "m_allowed:/tmp/incoming"},
-		{file, "m_denied:/tmp/incoming"}, {"-r", tree, "m_denied:/tmp/incoming"}} {
+	for _, args := range [][]string{{file, "allowed:/tmp/incoming"}, {"-r", tree, "m_allowed:/tmp/incoming"},
+		{file, "m_denied:/tmp/incoming"}, {"-r", tree, "m_denied:/tmp/incoming"}, {file, "unavailable:/tmp/incoming"}} {
 		cmd := client.fileV2CopyCommand()
 		cmd.SetArgs(args)
 		var out bytes.Buffer
@@ -114,7 +136,7 @@ func TestPlanCLIGuestCopyUsesTargetFileGrant(t *testing.T) {
 		cmd.SetErr(&out)
 		cmd.SilenceErrors, cmd.SilenceUsage = true, true
 		err := cmd.ExecuteContext(t.Context())
-		if strings.HasPrefix(args[len(args)-1], "m_denied:") {
+		if destination := args[len(args)-1]; strings.HasPrefix(destination, "m_denied:") || strings.HasPrefix(destination, "unavailable:") {
 			if err == nil || !strings.Contains(err.Error(), "FORBIDDEN") || out.Len() != 0 {
 				t.Fatalf("denied copy produced %s, %v", &out, err)
 			}
@@ -122,7 +144,7 @@ func TestPlanCLIGuestCopyUsesTargetFileGrant(t *testing.T) {
 			t.Fatalf("authorized copy produced %s, %v", &out, err)
 		}
 	}
-	if writes != 2 || rejected != 2 {
-		t.Fatalf("got %d writes and %d refused credential requests", writes, rejected)
+	if writes != 2 || rejected != 2 || lookups != 2 {
+		t.Fatalf("got %d writes, %d refused credential requests and %d name lookups", writes, rejected, lookups)
 	}
 }

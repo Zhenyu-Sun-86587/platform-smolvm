@@ -255,7 +255,15 @@ func (c *client) fileV2CopyCommand() *cobra.Command {
 		if err := fileV2CheckOverwrite(overwrite); err != nil {
 			return err
 		}
-		return c.fileV2Copy(cmd, args[0], args[1], overwrite, recursive, follow)
+		err := c.fileV2Copy(cmd, args[0], args[1], overwrite, recursive, follow)
+		var missing machineNameNotFound
+		if errors.As(err, &missing) {
+			if _, guest := c.http.Transport.(*guestRelayTransport); guest {
+				return &apiError{Status: http.StatusForbidden, Detail: apiErrorDetail{Code: "FORBIDDEN",
+					Message: fmt.Sprintf("machine name %q is unavailable to this Guest; use the ID of an authorized machine", string(missing))}}
+			}
+		}
+		return err
 	})
 	cmd.Flags().BoolVarP(&recursive, "recursive", "r", false, "Copy directories, preserving their names inside destination directories")
 	cmd.Flags().BoolVar(&follow, "follow-target", false, "Follow an existing Guest destination symlink for file upload")
