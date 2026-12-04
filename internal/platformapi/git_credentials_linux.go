@@ -89,29 +89,32 @@ func (s *Server) guestGitCredentialRoutes(mux *http.ServeMux, peer auth.Attested
 func (s *Server) sharedGitHubCredential(ctx context.Context, w http.ResponseWriter, machine string,
 	owner registry.MachineOwnership, request gitcredentials.Request, check func(context.Context) error) error {
 	installation, configID, record, err := s.organizationGitHubApp(ctx, owner.OrganizationID)
-	if errors.Is(err, registry.ErrNotFound) || request.Tool == gitcredentials.Identity ||
-		request.Username != "" && request.Username != "x-access-token" {
+	if errors.Is(err, registry.ErrNotFound) || request.Username != "" && request.Username != "x-access-token" {
 		w.WriteHeader(http.StatusNoContent)
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	key, err := sealed.New(s.Config.StateDir).DecryptRecord(githubAppRecord(owner.OrganizationID, configID), record)
-	if err != nil {
-		return accountError(accounts.ErrUnavailable)
-	}
-	defer clear(key)
-	app, err := accounts.NewGitHubApp(installation, key)
-	if err != nil {
-		return accountError(accounts.ErrUnavailable)
-	}
-	token, err := app.Token(ctx, request.Path)
-	if errors.Is(err, accounts.ErrRepositoryOutsideInstallation) {
-		return auth.ErrForbidden
-	}
-	if err != nil {
-		return accountError(err)
+	response := gitcredentials.Response{Managed: true}
+	if request.Tool != gitcredentials.Identity {
+		key, err := sealed.New(s.Config.StateDir).DecryptRecord(githubAppRecord(owner.OrganizationID, configID), record)
+		if err != nil {
+			return accountError(accounts.ErrUnavailable)
+		}
+		defer clear(key)
+		app, err := accounts.NewGitHubApp(installation, key)
+		if err != nil {
+			return accountError(accounts.ErrUnavailable)
+		}
+		token, err := app.Token(ctx, request.Path)
+		if errors.Is(err, accounts.ErrRepositoryOutsideInstallation) {
+			return auth.ErrForbidden
+		}
+		if err != nil {
+			return accountError(err)
+		}
+		response = gitcredentials.Response{Username: "x-access-token", Password: token}
 	}
 	current, err := s.DB.MachineOwnership(ctx, machine)
 	if err != nil {
@@ -130,5 +133,5 @@ func (s *Server) sharedGitHubCredential(ctx context.Context, w http.ResponseWrit
 	if err := check(ctx); err != nil {
 		return err
 	}
-	return write(w, http.StatusOK, gitcredentials.Response{Username: "x-access-token", Password: token})
+	return write(w, http.StatusOK, response)
 }
