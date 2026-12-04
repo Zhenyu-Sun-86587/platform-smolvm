@@ -140,7 +140,9 @@ def outbound_check(platform, member, organization, first, custom, defaults):
     wait_for(lambda: machine(member, organization, first)["power_state"] == "standby", timeout=60)
     assert machine(member, organization, custom)["power_state"] == "running" and protects(custom)
     set_lifecycle(member, organization, first, auto_standby=False)
-    mutate_machine(member, organization, first, "POST", "/resume")
+    mutate_machine(member, organization, first, "POST", "/wake")
+    awake = machine(member, organization, first)
+    assert awake["power_state"] == "running", awake
 
 
 def scenario(platform, quota=False):
@@ -244,22 +246,34 @@ def scenario(platform, quota=False):
     platform.guest(guest, ["systemd-run", "--unit=org-default-http", "/usr/bin/perl", "-e", GUEST_HTTP, str(SERVICE_PORT)])
     wait_for(lambda: f":{SERVICE_PORT:04X} ".encode() in platform.guest(guest, ["cat", "/proc/net/tcp"]))
     host = f"vm-{first.removeprefix('m_')}.{platform.gateway['apps_domain']}"
-    settings = member.app(target + "/ingress", organization=primary)["settings"]
-    member.change(target + "/ingress/settings", {"https_mode": "manual", "https_port": SERVICE_PORT, "https_protocol": "http"},
-                  method="PUT", organization=primary, headers=revision(settings["revision"]))
-    assert navigation(platform, host, "org-on")[:2] == (503, "not_started")
+    ingress = member.app(target + "/ingress", organization=primary)
+    assert ingress["bot_protection_available"], ingress
+    member.change(target + "/ingress/settings", {
+        "https_public": True, "https_mode": "manual", "https_port": SERVICE_PORT, "https_protocol": "http",
+    }, method="PUT", organization=primary, headers=revision(ingress["settings"]["revision"]))
+
+    def challenged(receipt):
+        status, forwarding, body = navigation(platform, host, receipt)
+        assert (status, forwarding) == (503, "not_started") and b"Browser check" in body, (status, forwarding, body)
+
+    def forwarded(receipt):
+        status, forwarding, body = navigation(platform, host, receipt)
+        assert status == 200 and body == (receipt + "\n").encode(), (status, forwarding, body)
+
+    challenged("org-on")
     defaults(primary, bot_protection="sleep_only")
-    assert navigation(platform, host, "org-running")[0] == 200
+    forwarded("org-running")
+    member.app(target + "/wait?until=capability&capability=lifecycle.standby", organization=primary, timeout=35)
     mutate_machine(member, primary, first, "POST", "/standby")
-    assert navigation(platform, host, "org-sleep")[:2] == (503, "not_started")
+    challenged("org-sleep")
     assert machine(member, primary, first)["power_state"] == "standby"
     defaults(primary, bot_protection="off")
-    assert navigation(platform, host, "org-off")[0] == 200
+    forwarded("org-off")
     settings = member.app(target + "/ingress", organization=primary)["settings"]
     member.change(target + "/ingress/settings", {"bot_protection": "off"}, method="PUT",
                   organization=primary, headers=revision(settings["revision"]))
     defaults(primary, bot_protection="on")
-    assert navigation(platform, host, "org-override")[0] == 200
+    forwarded("org-override")
     mutate_machine(member, primary, first, "DELETE")
     print(json.dumps({"case": "organization-defaults", "checks": [7, 22, 23, 24, 25, 26]}), flush=True)
 
