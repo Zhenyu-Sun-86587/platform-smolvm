@@ -51,14 +51,13 @@ def replay_arguments(receipt, fixture_id, chosen):
     return argv[6:]
 
 
-def save_capture(platform, source, version, secret=None, *, staged=False):
+def save_capture(platform, source, version, secret):
     source_path = f"machines/{source}"
-    if secret is not None:
-        _, ref = platform.context(source)
-        platform.guest(ref, ["/bin/sh", "-ec", 'umask 022; base64 -d > "$1"; sync "$1"', "snapshot", MARKER],
-                       stdin=base64.b64encode(secret).decode("ascii"))
+    _, ref = platform.context(source)
+    platform.guest(ref, ["/bin/sh", "-ec", 'umask 022; base64 -d > "$1"; sync "$1"', "snapshot", MARKER],
+                   stdin=base64.b64encode(secret).decode("ascii"))
     receipt = platform.complete(platform.change(source_path + "/snapshots", f"save-{version}",
-                                {"name": SNAPSHOT_NAME, "purpose": "clone", "capture_mode": "vm", "staged": staged},
+                                {"name": SNAPSHOT_NAME, "purpose": "clone", "capture_mode": "vm"},
                                 platform.app(source_path)))
     return receipt["result"]["snapshot_id"]
 
@@ -69,16 +68,8 @@ def reclaim_menu_snapshots(platform, recorded):
     path = f"snapshot-names/{SNAPSHOT_NAME}"
     view = platform.app(path + "/versions")
     current = view["current_snapshot_id"]
-    retained = recorded.get("teardown")
-    if retained is not None:
-        headers = {"If-Control-Epoch": platform.epoch, "Idempotency-Key": "promote-teardown",
-                   "If-Match": f'"{view["alias_revision"]}"'}
-        result = platform.app(path + "/current", "POST", {"snapshot_version": retained}, headers)
-        assert result["current_snapshot_id"] == retained, result
-        current = retained
-
-    # A published current VM version is pinned by its alias. Leave only the
-    # teardown snapshot for disposal with the private Worker and state tree.
+    # The current VM version stays pinned by its alias until the private
+    # Worker and state tree are disposed.
     for label, snapshot in recorded.items():
         if snapshot == current:
             continue
@@ -119,7 +110,6 @@ def exercise(platform, args, stack):
             machines.callback(client.cleanup)
             chosen = captures["historical"] = save_capture(platform, source, "historical", old_bytes)
             current = captures["current"] = save_capture(platform, source, "current", current_bytes)
-            captures["teardown"] = save_capture(platform, source, "teardown", staged=True)
             versions = platform.app(f"snapshot-names/{SNAPSHOT_NAME}/versions")
             assert versions["current_snapshot_id"] == current and current != chosen, versions
             inventory = platform.app("snapshots")["items"]
@@ -157,6 +147,28 @@ def exercise(platform, args, stack):
                               "marker_sha256": hashlib.sha256(witness).hexdigest()}), flush=True)
 
 
+
+def own_mount_id(target):
+    result = subprocess.run(["findmnt", "--first-only", "--noheadings", "--output", "ID", "--mountpoint", target],
+                            capture_output=True, text=True)
+    if result.returncode == 1 and not result.stderr:
+        return None
+    result.check_returncode()
+    return result.stdout.strip()
+
+
+def unmount_fixture(target, original):
+    if own_mount_id(target) != original:
+        subprocess.run(["umount", target], check=True)
+    assert own_mount_id(target) == original, target
+
+
+def stop_slice(name):
+    subprocess.run(["systemctl", "stop", name], check=True)
+    result = subprocess.run(["systemctl", "is-active", "--quiet", name], check=False)
+    assert result.returncode in (3, 4), (name, result.returncode)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("bundle", "system-image", "platformd", "sandboxctl", "bridge"):
@@ -182,7 +194,9 @@ def main():
                         "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
                         slice_name, "fail", "1", "MemoryAccounting", "b", "true", "0"],
                        check=True, stdout=subprocess.DEVNULL)
-        stack.callback(subprocess.run, ["systemctl", "stop", slice_name], check=True)
+        stack.callback(stop_slice, slice_name)
+        for target in ("/var/lib", "/run/smolvm-custom"):
+            stack.callback(unmount_fixture, target, own_mount_id(target))
         os.environ["SMOLVM_WORKER_SLICE_NAME"] = slice_name
         platform = Platform(args, root, stack)
         try:
@@ -194,7 +208,7 @@ def main():
                     print(name, (root / name).read_text(errors="replace")[-1600:], file=sys.stderr)
             raise
     assert not root.exists(), "isolated Worker state still exists"
-    print("Fixture machines, both tested snapshot versions, and isolated Worker state reclaimed.", flush=True)
+    print("Fixture machines, historical snapshot, and private state (including current snapshot) reclaimed.", flush=True)
 
 
 if __name__ == "__main__":
