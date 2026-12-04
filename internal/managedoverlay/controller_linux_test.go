@@ -22,6 +22,25 @@ import (
 
 const bundle = "bundle"
 
+func TestOverlayWorkerCapabilitiesPreserveExistingRoutes(t *testing.T) {
+	routes := []wc.OverlayRoute{
+		{MachineID: "ordinary", DNSName: "original.private", MachineDNSName: "web.machine.private"},
+		{MachineID: "isolated", Isolated: true, DNSName: "isolated.private", MachineDNSName: "db.machine.private"},
+	}
+	old := overlayRoutesForWorker(routes, wc.OverlayStatus{})
+	if len(old) != 1 || old[0].DNSName != "original.private" || old[0].MachineDNSName != "" {
+		t.Fatalf("older Worker received the wrong routes: %+v", old)
+	}
+	justIsolated := overlayRoutesForWorker(routes, wc.OverlayStatus{IsolatedMembership: true})
+	if len(justIsolated) != 2 || !justIsolated[1].Isolated || justIsolated[1].MachineDNSName != "" {
+		t.Fatalf("Worker with isolation received the wrong routes: %+v", justIsolated)
+	}
+	all := overlayRoutesForWorker(routes, wc.OverlayStatus{IsolatedMembership: true, MachineDNSNames: true})
+	if len(all) != len(routes) || all[0].MachineDNSName != "web.machine.private" || all[1].MachineDNSName != "db.machine.private" {
+		t.Fatalf("current Worker lost any of its routes: %+v", all)
+	}
+}
+
 type overlayEndpoint struct {
 	mu          sync.Mutex
 	lookups     int

@@ -17,6 +17,8 @@ type WorkerLifecycleStatus struct {
 	Observation          json.RawMessage `json:"-"`
 	FirstLaunchSupported bool            `json:"first_launch_supported"`
 	RawStandbyWake       bool            `json:"raw_standby_wake_supported"`
+	PrivateMachineDNS    bool            `json:"private_machine_dns_supported"`
+	MachineDNSName       string          `json:"machine_dns_name"`
 	StatePoint           string          `json:"statepoint"`
 	CollectorGeneration  string          `json:"collector_generation"`
 	Instance             string          `json:"instance_id"`

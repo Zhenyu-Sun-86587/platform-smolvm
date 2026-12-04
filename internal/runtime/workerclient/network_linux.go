@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	rt "sandbox-platform/internal/runtime"
 )
 
 type NetworkAttachment struct {
@@ -16,8 +18,32 @@ type NetworkAttachment struct {
 	RequestDigest  string       `json:"request_digest"`
 	NetworkID      string       `json:"network_id"`
 	DNSName        string       `json:"dns_name"`
+	MachineDNSName string       `json:"machine_dns_name,omitempty"`
 	PolicyRevision int64        `json:"policy_revision"`
 	Isolated       bool         `json:"isolated"`
+}
+
+type PrivateDNSRequest struct {
+	Expected Execution `json:"expected"`
+	Name     string    `json:"name"`
+}
+
+type PrivateDNSReceipt struct {
+	Name string `json:"machine_dns_name"`
+}
+
+type PrivateDNSControl interface {
+	SetPrivateMachineDNS(context.Context, PrivateDNSRequest) (PrivateDNSReceipt, error)
+}
+
+func PrivateDNSForAdapter(adapter rt.Adapter, bundle string) PrivateDNSControl {
+	return adapterAs[PrivateDNSControl](adapter, bundle)
+}
+
+func (c Client) SetPrivateMachineDNS(ctx context.Context, in PrivateDNSRequest) (PrivateDNSReceipt, error) {
+	return callJSON[PrivateDNSReceipt](c, ctx, request{
+		Method: "SetPrivateMachineDNS", Expected: &in.Expected, Payload: map[string]string{"name": in.Name},
+	})
 }
 
 type NetworkLease struct {

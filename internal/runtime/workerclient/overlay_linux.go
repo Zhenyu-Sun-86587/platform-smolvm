@@ -36,6 +36,7 @@ type OverlayStatus struct {
 	AcceptedRevision      int64        `json:"accepted_revision"`
 	AttachmentStateDigest string       `json:"attachment_state_digest,omitempty"`
 	IsolatedMembership    bool         `json:"isolated_membership,omitempty"`
+	MachineDNSNames        bool         `json:"machine_dns_names,omitempty"`
 }
 
 type OverlayRoute struct {
@@ -50,6 +51,7 @@ type OverlayRoute struct {
 	Isolated           bool       `json:"isolated,omitempty"`
 	PrivateAddress     netip.Addr `json:"private_ipv4"`
 	DNSName            string     `json:"dns_name"`
+	MachineDNSName     string     `json:"machine_dns_name,omitempty"`
 }
 
 type OverlaySnapshot struct {

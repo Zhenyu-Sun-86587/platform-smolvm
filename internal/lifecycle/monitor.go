@@ -78,6 +78,7 @@ func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
 					e.ReconcileWorkerLeases(ctx, b, client)
 				}
 				if status, err := e.ObservePolicy(ctx, b, client); err == nil {
+					e.reconcilePrivateMachineDNS(ctx, m, b, adapter, status)
 					if status.confirmsInactive(b) {
 						_ = observe(b.ID, registry.Observation{
 							ExpectedExecutionEpoch: &b.ExecutionEpoch, ExpectedPowerState: b.PowerState,

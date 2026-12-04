@@ -196,7 +196,7 @@ func (d *domain) lookup(ctx context.Context, member Member, candidate registry.O
 	return routeEvidence{candidate: candidate, attachment: attachment, route: wc.OverlayRoute{
 		Execution: execution, MachineID: candidate.MachineID, WorkerID: candidate.WorkerID, OwnerEpoch: candidate.OwnerEpoch,
 		AttachmentID: a.ID, AttachmentRevision: attachment.Lease.Revision, PolicyRevision: attachment.PolicyRevision,
-		Networks: labels, Isolated: candidate.Isolated, PrivateAddress: a.Address, DNSName: attachment.DNSName,
+		Networks: labels, Isolated: candidate.Isolated, PrivateAddress: a.Address, DNSName: attachment.DNSName, MachineDNSName: attachment.MachineDNSName,
 	}}, true
 }
 
@@ -415,7 +415,7 @@ func (c *Controller) submitPublication(ctx context.Context, d *domain, plan publ
 			return
 		}
 		candidate := snapshot
-		if !observation.status.IsolatedMembership {
+		if !observation.status.IsolatedMembership || !observation.status.MachineDNSNames {
 			candidate.Routes = overlayRoutesForWorker(routes, observation.status)
 		}
 		receipt, err := observation.member.Endpoint.ApplyOverlaySnapshot(ctx, candidate)
@@ -443,6 +443,9 @@ func overlayRoutesForWorker(routes []wc.OverlayRoute, status wc.OverlayStatus) [
 	for _, route := range routes {
 		if route.Isolated && !status.IsolatedMembership {
 			continue
+		}
+		if !status.MachineDNSNames {
+			route.MachineDNSName = ""
 		}
 		result = append(result, route)
 	}

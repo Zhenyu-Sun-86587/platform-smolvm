@@ -184,7 +184,7 @@ func workerReplyError(method string, err error) error {
 	switch method {
 	case "SetMemoryOptions", diskBackupMethod, "MachineMigrationStep", "SubmitNativeResize", "SetManagedCPULimit", "ApplyPrivatePacketWakeRule", "ReleaseStatePoint",
 		"PrepareBackupClosure", "ReleaseBackupClosure", "ImportImmutableClosure", "ReleaseImmutableClosure", "RegisterBucketBase", "BucketConfigure",
-		"ApplyMachineNetworkMembership", "ApplyHostBoundDelivery", "ReserveNetworkAttachment", ApplyOverlayRoutes, FenceOverlayTransfer, PrepareTransfer, CommitTransfer, AbortTransfer:
+		"ApplyMachineNetworkMembership", "SetPrivateMachineDNS", "ApplyHostBoundDelivery", "ReserveNetworkAttachment", ApplyOverlayRoutes, FenceOverlayTransfer, PrepareTransfer, CommitTransfer, AbortTransfer:
 		mutates = true
 	default:
 		mutates = lifecycleMethod(method) && !LifecycleReadOnly(method)

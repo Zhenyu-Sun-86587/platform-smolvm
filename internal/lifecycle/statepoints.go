@@ -130,6 +130,11 @@ func (j *Job) prepareStatePoint(ctx context.Context, control rt.StatePointContro
 		request.Expected = before
 		request.Parameters.Name = j.Binding.RuntimeName
 		if j.Op.Kind == rt.VMRestore {
+			target, err := j.DB.GetMachine(ctx, j.Op.MachineID)
+			if err != nil {
+				return request, err
+			}
+			request.Parameters.Hostname = SanitizeGuestHostname(target.Name)
 			policy, err := j.DB.MachineNetworkPolicy(ctx, j.Op.MachineID)
 			if err != nil {
 				return request, err

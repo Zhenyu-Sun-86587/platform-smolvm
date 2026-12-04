@@ -30,6 +30,7 @@ type StatePointSubmission struct {
 
 type StatePointParameters struct {
 	Name          string              `json:"name,omitempty"`
+	Hostname      string              `json:"hostname,omitempty"`
 	CaptureID     string              `json:"capture_id"`
 	Mode          VolumeRestorePolicy `json:"mode,omitempty"`
 	NetworkPolicy *NetworkPolicy      `json:"network_policy,omitempty"`
