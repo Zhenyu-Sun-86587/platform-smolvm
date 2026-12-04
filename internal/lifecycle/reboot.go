@@ -2,7 +2,6 @@ package lifecycle
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 
 	"sandbox-platform/internal/registry"
@@ -32,8 +31,8 @@ func (j *Job) driveReboot(ctx context.Context, routeErr error) error {
 		if err != nil {
 			return err
 		}
-		var launch Create
-		if err := json.Unmarshal(machine.Spec, &launch); err != nil {
+		launch, err := storedSystemLaunch(machine.Spec)
+		if err != nil {
 			return j.fail(ctx, err)
 		}
 		launch.Name = machine.Name

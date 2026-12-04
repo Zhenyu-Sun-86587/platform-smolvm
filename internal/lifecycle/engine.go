@@ -115,6 +115,7 @@ type Create struct {
 	Start      bool        `json:"start"`
 
 	VolumeAttachments []rt.CreateVolumeAttachment `json:"volume_attachments,omitempty"`
+	forkBootDisks     []rt.LaunchDisk
 }
 type IdlePolicy struct {
 	Enabled bool `json:"enabled"`
@@ -128,6 +129,7 @@ type Action struct {
 	CancelTasks        bool                `json:"cancel_tasks,omitempty"`
 }
 type Intent struct {
+	DormantFork       *dormantForkIntent              `json:"dormant_fork,omitempty"`
 	CreateVolumes     *createVolumeIntent             `json:"create_volumes,omitempty"`
 	WarmFork          *warmChild                      `json:"warm_fork,omitempty"`
 	BootEnvironment   *bootEnvironmentIntent          `json:"boot_environment,omitempty"`
@@ -507,8 +509,8 @@ func (e *Engine) drive(parent context.Context, op registry.Operation) error {
 		if loadErr != nil {
 			return loadErr
 		}
-		var request Create
-		if loadErr := json.Unmarshal(machine.Spec, &request); loadErr != nil {
+		request, loadErr := storedSystemLaunch(machine.Spec)
+		if loadErr != nil {
 			return loadErr
 		}
 		if request.BootMode == rt.BootSystem {

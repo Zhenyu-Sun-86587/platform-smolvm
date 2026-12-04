@@ -75,7 +75,7 @@ func (c *client) quickFork() *cobra.Command {
 	var backend string
 	var count int
 	var isolated bool
-	cmd := sub("fork MACHINE TARGET", "Fork a running machine into independent copies", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
+	cmd := sub("fork MACHINE TARGET", "Fork a machine into independent copies", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {
 		if count < 1 || count > 20 {
 			return errors.New("--count must be between 1 and 20")
 		}
@@ -92,9 +92,6 @@ func (c *client) quickFork() *cobra.Command {
 		m, err := c.observeQuickMachine(cmd.Context(), args[0])
 		if err != nil {
 			return err
-		}
-		if m.PowerState == "stopped" {
-			return fmt.Errorf("machine %s is stopped; use sandboxctl machines clone %s CHILD_NAME or start the source first", m.ID, m.ID)
 		}
 		body["expected_generation"] = m.Generation
 		path := res("machines", m.ID)

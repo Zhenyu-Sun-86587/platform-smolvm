@@ -319,7 +319,7 @@ func (s *Server) accept(w http.ResponseWriter, r *http.Request, p auth.Principal
 		req.AdmitRuntime = s.AdmitRuntime
 	}
 	req.AdmitNative = s.AdmitNativePower
-	if rt.IsNativeFork(req.Kind) {
+	if rt.IsNativeFork(req.Kind) || req.Kind == "fork" {
 		req.AdmitNative = func(b registry.Binding, kind string) error {
 			return s.AdmitNativeForkMemory(b, kind, req.MemoryForkBackend)
 		}

@@ -230,6 +230,7 @@ export function canForkMachine(m: Machine) {
   if (power === "stopped" && !deep) {
     return m.capabilities?.independent_clone?.supported !== false
   }
+  if (deep && (power === "stopped" || power === "hibernated")) return true
   return false
 }
 
@@ -244,10 +245,11 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
   const deep = bundleBound(m)
   const canCapture = power === "running" || power === "standby"
   const stoppedClone = !canCapture && power === "stopped" && !deep
+  const dormantFork = deep && (power === "hibernated" || power === "stopped")
   const independentCap = m.capabilities?.["state.independent_fork"]
   const batchCap = m.capabilities?.["state.fork_batch"]
   const supportsIndependent = deep && fullStateBlock(m, "state.independent_fork") === undefined
-  const supportsBatch = deep && fullStateBlock(m, "state.fork_batch") === undefined
+  const supportsBatch = canCapture && deep && fullStateBlock(m, "state.fork_batch") === undefined
   const memCap = supportsBatch ? batchCap : independentCap
   const memSupport = forkMemorySupport(memCap)
   const autoAvailable = memSupport.native || memSupport.kernelCow
@@ -299,7 +301,7 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
     ? namesText.split("\n").map(line => line.trim()).filter(Boolean)
     : generatedNames.filter(Boolean)
   const batchMode = supportsBatch && !stoppedClone && (targetNames.length > 1 || (customNames && targetNames.length > 0))
-  const canSubmit = targetNames.length > 0 && new Set(targetNames).size === targetNames.length && (canCapture || stoppedClone)
+  const canSubmit = targetNames.length > 0 && new Set(targetNames).size === targetNames.length && (canCapture || stoppedClone || dormantFork)
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -333,7 +335,7 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
           child_name: targetNames[0],
           expected_generation: m.binding_generation,
           ...(deep && isolated ? { isolated: true } : {}),
-          ...(supportsIndependent ? { require_independent: true, ...(chosenBackend ? { memory_fork_backend: chosenBackend } : {}) } : {}),
+          ...(supportsIndependent || dormantFork ? { require_independent: true, ...(canCapture && chosenBackend ? { memory_fork_backend: chosenBackend } : {}) } : {}),
         }, { revision: m.revision })
       }
       setReceipt(op)
@@ -351,8 +353,10 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
 
   return <Modal open={open} onOpenChange={next => { if (!busy) onOpenChange(next) }} busy={busy} size="md"
     title={stoppedClone ? t(`Clone ${m.name}`, `克隆 ${m.name}`) : t(`Fork ${m.name}`, `从 ${m.name} 创建分支`)}
-    description={stoppedClone
+    description={power === "stopped"
       ? t("Source is stopped. Cloning copies the retained disk and cold-starts a fresh machine.", "源机器已停止。将复制其磁盘并冷启动一台独立机器。")
+      : power === "hibernated"
+      ? t("Restore the saved disk and memory in a new machine. The source stays hibernated.", "在新机器中恢复已保存的磁盘和内存，源机器继续休眠。")
       : t("Branch the live memory and disk state into independent machine(s). The optimal memory engine is selected automatically.", "从当前内存和磁盘状态创建独立的子机器。平台会自动选择内存后端。")}
     footer={current ? <Button variant="secondary" onClick={() => onOpenChange(false)}>{t("Done", "完成")}</Button> : <>
       <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>{t("Cancel", "取消")}</Button>

@@ -107,8 +107,8 @@ func (e *Engine) FirstSystemLaunch(ctx context.Context, m registry.Machine, b re
 		b.PowerState != registry.PowerStopped || b.ExecutionEpoch != 0 || b.IncarnationID != "" || b.RuntimeInstanceObjectID == "" {
 		return rt.LaunchParameters{}, registry.ErrStaleObservation
 	}
-	var request Create
-	if err := json.Unmarshal(m.Spec, &request); err != nil {
+	request, err := storedSystemLaunch(m.Spec)
+	if err != nil {
 		return rt.LaunchParameters{}, err
 	}
 	request.Name, request.TemplateID = m.Name, m.TemplateID
@@ -117,6 +117,16 @@ func (e *Engine) FirstSystemLaunch(ctx context.Context, m registry.Machine, b re
 		return rt.LaunchParameters{}, err
 	}
 	return e.systemLaunchParameters(ctx, b, b.RuntimeInstanceObjectID, request, spec.RootGenerationID)
+}
+
+func storedSystemLaunch(raw json.RawMessage) (Create, error) {
+	var config struct {
+		Create
+		Disks []rt.LaunchDisk `json:"fork_boot_disks"`
+	}
+	err := json.Unmarshal(raw, &config)
+	config.Create.forkBootDisks = config.Disks
+	return config.Create, err
 }
 
 func (e *Engine) systemLaunchParameters(ctx context.Context, b registry.Binding, instance string, request Create, root string) (rt.LaunchParameters, error) {
@@ -150,6 +160,9 @@ func (e *Engine) systemLaunchParameters(ctx context.Context, b registry.Binding,
 		return rt.LaunchParameters{}, err
 	}
 	disks := []rt.LaunchDisk{{AttachmentID: b.ID + "-root", DeviceID: "root", Role: "root", GenerationID: root}}
+	if len(request.forkBootDisks) != 0 {
+		disks = slices.Clone(request.forkBootDisks)
+	}
 	policy, err := e.DB.MachineNetworkPolicy(ctx, b.MachineID)
 	if err != nil {
 		return rt.LaunchParameters{}, err

@@ -84,7 +84,15 @@ func advanceNativeFork(ctx context.Context, tx *sql.Tx, op *Operation, r Transit
 	}
 	var events []string
 	if r.ReleaseSourceLock && !op.SourceLockReleased {
-		if r.SourceDisposition != SourceRunning && r.SourceDisposition != SourceStandby {
+		stable := r.SourceDisposition == SourceRunning || r.SourceDisposition == SourceStandby
+		if r.SourceDisposition == SourceExited && r.State == Succeeded {
+			binding, err := readBinding(ctx, tx, op.BindingID)
+			if err != nil {
+				return nil, err
+			}
+			stable = binding.PowerState == PowerHibernated || binding.PowerState == PowerStopped
+		}
+		if !stable {
 			return nil, fmt.Errorf("%w: releasing a fork source requires its stable disposition", ErrInvalid)
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM operation_locks WHERE machine_id=? AND operation_id=?", op.MachineID, op.ID); err != nil {

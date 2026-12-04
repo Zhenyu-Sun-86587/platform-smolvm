@@ -471,6 +471,14 @@ func operationPlacementRequest(ctx context.Context, tx *sql.Tx, r AcceptRequest,
 	if rt.IsNativeFork(r.Kind) {
 		count = int64(len(r.ForkChildren))
 		capability = rt.FullStateOperationCapability(r.Kind)
+		if r.Kind == rt.IndependentFork {
+			switch prior.CurrentBinding.PowerState {
+			case PowerHibernated:
+				capability = rt.FullStateOperationCapability(rt.VMRestore)
+			case PowerStopped:
+				capability = rt.SystemBootCapability
+			}
+		}
 	} else if r.Kind == rt.Wake {
 		capability = rt.NativePowerCapability(r.Kind)
 	} else if r.Kind == "start" && prior.CurrentBinding.PowerState == PowerHibernated {
@@ -480,7 +488,8 @@ func operationPlacementRequest(ctx context.Context, tx *sql.Tx, r AcceptRequest,
 	if err != nil {
 		return nil, err
 	}
-	if rt.IsNativeFork(r.Kind) {
+	dormantFork := r.Kind == rt.IndependentFork && (prior.CurrentBinding.PowerState == PowerHibernated || prior.CurrentBinding.PowerState == PowerStopped)
+	if rt.IsNativeFork(r.Kind) && !dormantFork {
 		if err := setForkPlacementStorage(ctx, tx, prior.CurrentBinding, route, count, req); err != nil {
 			return nil, err
 		}

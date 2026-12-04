@@ -63,6 +63,15 @@ func (e *Engine) NativeForkCapability(b registry.Binding, kind string) rt.Capabi
 }
 
 func (e *Engine) AdmitNativeForkMemory(b registry.Binding, kind, requested string) error {
+	if kind == rt.IndependentFork && (b.PowerState == registry.PowerHibernated || b.PowerState == registry.PowerStopped) {
+		if rt.MemoryForkBackend(requested) != "auto" {
+			return &Failure{"MEMORY_FORK_UNAVAILABLE", "select automatic memory handling for a hibernated or stopped source"}
+		}
+		if b.PowerState == registry.PowerHibernated && b.LastCaptureID == "" {
+			return &Failure{"MEMORY_FORK_UNAVAILABLE", "the hibernated source has no retained memory point"}
+		}
+		return nil
+	}
 	capability := e.NativeForkCapability(b, kind)
 	if !capability.Supported {
 		return &rt.CapabilityError{Capability: rt.FullStateOperationCapability(kind), Status: capability}
@@ -75,6 +84,9 @@ func (e *Engine) AdmitNativeForkMemory(b registry.Binding, kind, requested strin
 }
 
 func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
+	if j.Intent.DormantFork != nil || j.Intent.Fork == nil && (j.Binding.PowerState == registry.PowerHibernated || j.Binding.PowerState == registry.PowerStopped) {
+		return j.driveDormantFork(ctx, routeError)
+	}
 	control, ok := j.Runtime.(rt.NativeForkControl)
 	if routeError != nil || !ok || bindingRuntime(j.Binding).Legacy() {
 		return j.failRouteError(ctx, j.Intent.Fork != nil, rt.FullStateUnavailable(j.Op.Kind, bindingRuntime(j.Binding).Legacy()))

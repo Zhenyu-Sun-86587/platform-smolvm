@@ -324,10 +324,19 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 	route := rt.BundleRoute{WorkerID: prior.WorkerID}
 	if prior.CurrentBinding != nil {
 		route = prior.CurrentBinding.BundleRoute()
+		if r.Kind == "fork" && !route.Legacy() {
+			if !validateLabel(r.Name, 255) {
+				return Operation{}, false, ErrInvalid
+			}
+			r.Kind, op.Kind = rt.IndependentFork, rt.IndependentFork
+			r.ForkChildren = []string{r.Name}
+			creates, fromSource = false, false
+			op.MachineID, op.MachineName = prior.ID, prior.Name
+		}
 		if r.Kind == "start" && prior.CurrentBinding.PowerState == PowerStandby {
 			return Operation{}, false, fmt.Errorf("%w: use wake to resume a standby machine", ErrPowerState)
 		}
-		if !route.Legacy() && rt.CapturesLiveState(r.Kind) {
+		if !route.Legacy() && rt.CapturesLiveState(r.Kind) && !(rt.IsNativeFork(r.Kind) && prior.CurrentBinding.PowerState == PowerStopped) {
 			var spec struct {
 				LiveComputeGrowth bool `json:"live_compute_growth"`
 			}

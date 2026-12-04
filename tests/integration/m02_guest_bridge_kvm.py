@@ -17,6 +17,7 @@ import tempfile
 from authorized_services_kvm import tls_setup
 from boxd_plan_cli_live import Fixture as LiveCLI
 from boxd_plan_cli_live import local_bridge, machine_checkpoints, machine_reboot, stopped_machine_resize
+from fork_states_cli_kvm import FORK_NETWORK, exercise_fork_states
 from guest_automatic_identity_kvm import guest_request
 from guest_self_delete_kvm import create_machine, device_login
 from managed_system_vsock import Platform, request, wait_for
@@ -350,9 +351,11 @@ def exercise_live_cli(platform, ca):
     checkpoint = platform.args.scenario == "cli-checkpoint"
     stopped_resize = platform.args.scenario == "cli-stopped-resize"
     creation_volumes = platform.args.scenario == "cli-create-volumes"
+    fork_states = platform.args.scenario == "cli-fork-states"
     with ExitStack() as resources:
         token = platform.change("tokens", "m02-cli-live-manage", {
-            "label": "M02 temporary CLI manage", "scope": {"access": "manage"}, "expires_at": due(1800 if reboot or checkpoint else 900),
+            "label": "M02 temporary CLI manage", "scope": {"access": "manage"},
+            "expires_at": due(1800 if reboot or checkpoint or fork_states else 900),
         }, status=200)
         resources.callback(platform.app, "tokens/" + token["token_id"], "DELETE", {}, {
             "If-Control-Epoch": platform.epoch, "Idempotency-Key": "m02-live-revoke",
@@ -380,6 +383,8 @@ def exercise_live_cli(platform, ca):
                     machine_checkpoints(fixture)
                 elif stopped_resize:
                     stopped_machine_resize(fixture)
+                elif fork_states:
+                    exercise_fork_states(fixture, platform)
                 else:
                     owner = fixture.api.browser_session(platform.cookie, platform.csrf)
                     local_bridge(fixture, owner)
@@ -390,7 +395,7 @@ def main():
     for name in ("bundle", "platformd", "system-image", "sandboxctl"):
         parser.add_argument("--" + name, type=lambda path: Path(path).resolve(strict=True), required=True)
     parser.add_argument("--probe", type=lambda path: Path(path).resolve(strict=True), help="Guest relay probe for the full scenario")
-    parser.add_argument("--scenario", choices=("full", "cli-live", "claude-clipboard", "cli-reboot", "cli-checkpoint", "cli-stopped-resize", "cli-create-volumes"), default="full",
+    parser.add_argument("--scenario", choices=("full", "cli-live", "claude-clipboard", "cli-reboot", "cli-checkpoint", "cli-stopped-resize", "cli-create-volumes", "cli-fork-states"), default="full",
                         help="Select an isolated Guest, device, or lifecycle check")
     parser.add_argument("--node", type=lambda path: Path(path).resolve(strict=True), help="Offline Node binary for cli-reboot")
     parser.add_argument("--python-deps", type=lambda path: Path(path).resolve(strict=True), help="Offline Python dependency directory for cli-reboot")
@@ -451,8 +456,9 @@ def main():
             subprocess.run(["debugfs", "-w", "-f", batch, image], check=True, stdout=subprocess.DEVNULL)
             args.system_image = image
         keys, tls, gateway = tls_setup(root)
-        platform = Platform(args, root, stack, state_tmpfs=True, use_installation=True, managed_ssh=True,
-                            tls=tls, gateway=gateway)
+        networks = (FORK_NETWORK,) if args.scenario == "cli-fork-states" else ()
+        platform = Platform(args, root, stack, networks, state_tmpfs=True, use_installation=True, managed_ssh=True,
+                            tls=tls, gateway=gateway, default_network=FORK_NETWORK["network_id"] if networks else None)
         try:
             platform.start()
             if args.scenario == "claude-clipboard":

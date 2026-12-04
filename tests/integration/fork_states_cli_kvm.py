@@ -1,0 +1,130 @@
+"""Exercise the same sandboxctl Fork command for four System source states."""
+
+import json
+import secrets
+
+from boxd_plan_cli_live import error_code, require
+from managed_system_vsock import wait_for
+
+
+FORK_NETWORK = {"network_id": "fork-network", "route_domain_id": "fork-domain", "cidr": "10.44.80.0/24"}
+
+
+def exercise_fork_states(fixture, platform):
+    for power, authorized in (("running", False), ("standby", False), ("hibernated", False), ("hibernated", True), ("stopped", False)):
+        try:
+            fork_from(fixture, platform, power, authorized)
+        finally:
+            # Product deletion requires a cold stop. First bring back only exact,
+            # newly created fixture machines whose source state we just checked.
+            for name, recorded in fixture.machines.items():
+                if recorded is None or fixture.find(name) != recorded:
+                    continue
+                state = fixture.api.get(f"machines/{recorded}")["power_state"]
+                if state == "standby":
+                    fixture.cli("--json", "machines", "wake", recorded)
+                elif state == "hibernated":
+                    fixture.cli("--json", "machines", "start", recorded)
+            fixture.cleanup()
+            fixture.machines.clear()
+
+
+def fork_from(fixture, platform, power, authorized):
+    peer = None
+    explicit_isolation = power in ("hibernated", "stopped") and not authorized
+    if authorized or explicit_isolation:
+        peer_id = fixture.new("fork-peer")
+        fixture.ready(peer_id)
+
+        def published_peer():
+            value = fixture.api.get(f"machines/{peer_id}/network")
+            return value if value.get("state") == "published" and value.get("dns_name") else None
+
+        peer = wait_for(published_peer)
+    if authorized:
+        name = fixture.machine_name("fork-isolated-parent")
+        reply = fixture.cli("--json", "new", name, "--template", fixture.args.template, "--size", fixture.args.size,
+                            "--no-connect", "--isolated")
+        source = fixture.record_machine(name, reply.stdout)
+    else:
+        source = fixture.new("fork-" + power)
+    fixture.ready(source)
+    path = "machines/" + source
+    if authorized:
+        networks = path + "/networks"
+        revision = platform.app(networks)["policy_revision"]
+        updated = platform.app(networks, "PUT", {"networks": [FORK_NETWORK["network_id"]]}, {
+            "If-Control-Epoch": platform.epoch, "Idempotency-Key": secrets.token_hex(16), "If-Match": f'"{revision}"',
+        })
+        require(updated["isolated"] and updated["status"] == "applied", "the explicit source network was not applied")
+    token = secrets.token_hex(20)
+    disk = "/home/dev/fork-source-marker"
+    memory = "/dev/shm/fork-source-marker"
+    boot_file = "/proc/sys/kernel/random/boot_id"
+    boot = fixture.exec(source, "/bin/cat", boot_file).stdout
+    pid = fixture.exec(source, "/bin/sh", "-ec", '''
+        printf %s "$1" > "$2"
+        printf %s "$1" > "$3"
+        sync
+        nohup /bin/sleep 600 </dev/null >/tmp/fork-source-sleep.log 2>&1 &
+        echo "$!"
+    ''', "seed", token, disk, memory).stdout.strip().decode()
+    require(pid.isdigit(), "did not start the fixture's memory witness")
+
+    if power == "standby":
+        platform.wait_capability(path, "lifecycle.standby")
+        fixture.cli("--json", "machines", "standby", source)
+    elif power == "hibernated":
+        platform.wait_capability(path, "state.hibernate")
+        fixture.cli("--json", "machines", "hibernate", source)
+    elif power == "stopped":
+        view = fixture.api.get(path)
+        fixture.wait_stop_capability(view["name"], source, view)
+        fixture.cli("--json", "machines", "stop", source)
+
+    before = fixture.api.get(path)
+    require(before["power_state"] == power, "the source did not reach its requested power state")
+    if power in ("running", "standby"):
+        platform.wait_capability(path, "state.independent_fork")
+    if power == "hibernated":
+        denied_name = fixture.machine_name("force-memory-refused")
+        denied = fixture.cli("--json", "fork", source, denied_name, "--memory-fork-backend", "kernel_cow", expected=1)
+        error_code(denied, "MEMORY_FORK_UNAVAILABLE", status=409)
+        require(fixture.find(denied_name) is None, "a refused memory backend created a machine")
+
+    name = fixture.machine_name("child-" + power)
+    args = ("--isolated",) if explicit_isolation else ()
+    result = fixture.cli("--json", "fork", source, name, *args)
+    receipt = json.loads(result.stdout)
+    require(receipt["state"] == "succeeded", "fork did not succeed")
+    child = receipt["result"]["child_machine_id"]
+    require(child.startswith("m_") and child != source, "fork did not publish an independent child")
+    fixture.machines[name] = child
+    after = fixture.api.get(path)
+    require(after["power_state"] == power and after["binding_generation"] == before["binding_generation"] and
+            after["binding"]["execution_epoch"] == before["binding"]["execution_epoch"], "fork changed the source execution")
+    fixture.ready(child)
+    if peer:
+        check = ('getent ahostsv4 "$1" | awk "{print \\$1}" | sort -u | grep -Fxq "$2"; ' if authorized else
+                 'if timeout 4 getent ahostsv4 "$1" >/dev/null; then exit 1; fi; ')
+        first = fixture.exec(child, "/bin/sh", "-ec", check + 'cat "$3"', "first-fork-exec", peer["dns_name"], peer["private_ipv4"], disk)
+    else:
+        first = fixture.exec(child, "/bin/cat", disk)
+    require(first.stdout == token.encode(), "fork did not keep the exact disk bytes")
+    child_boot = fixture.exec(child, "/bin/cat", boot_file).stdout
+    if power == "stopped":
+        require(child_boot != boot, "the stopped-machine fork did not cold boot")
+        fixture.exec(child, "/usr/bin/test", "!", "-e", memory)
+    else:
+        require(child_boot == boot, "the saved execution did not resume in the child")
+        require(fixture.exec(child, "/bin/cat", memory).stdout == token.encode(), "fork lost the live-memory witness")
+        require(fixture.exec(child, "/bin/cat", f"/proc/{pid}/comm").stdout == b"sleep\n", "fork lost the existing process")
+    if explicit_isolation or authorized:
+        spec = fixture.api.get(f"machines/{child}/spec")
+        require(spec["current"]["isolated"] is True, "the child did not keep the requested isolation")
+        policy = fixture.api.get(f"machines/{child}/networks")
+        expected_networks = [FORK_NETWORK["network_id"]] if authorized else []
+        require(policy["isolated"] and policy["networks"] == expected_networks and policy["status"] == "applied" and
+                policy["applied_revision"] == policy["policy_revision"],
+                "the child's first execution did not have the requested Worker network policy")
+    print(f"Fork from {power}: exact disk, expected memory and process, and unchanged source verified.", flush=True)
