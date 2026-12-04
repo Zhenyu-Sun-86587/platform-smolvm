@@ -9,6 +9,7 @@ from pathlib import Path
 import runpy
 import secrets
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -26,12 +27,14 @@ def configure_stock_resolver(root, resolver, stack):
     merged, upper, work = (root / name for name in ("resolver-etc", "resolver-upper", "resolver-work"))
     for directory in (merged, upper, work):
         directory.mkdir()
+    upper.chmod(stat.S_IMODE(Path("/etc").stat().st_mode))
     subprocess.run(["mount", "-t", "overlay", "overlay", "-o", f"lowerdir=/etc,upperdir={upper},workdir={work}",
                     merged], check=True)
     stack.callback(subprocess.run, ["umount", merged], check=True)
     configured = merged / "resolv.conf"
     configured.unlink(missing_ok=True)
     configured.write_bytes(resolver.read_bytes())
+    configured.chmod(0o644)
     subprocess.run(["mount", "--bind", merged, "/etc"], check=True)
     stack.callback(subprocess.run, ["umount", "/etc"], check=True)
 
