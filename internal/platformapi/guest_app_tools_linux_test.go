@@ -82,11 +82,12 @@ func TestGuestAppToolsRequireCurrentMachineBinding(t *testing.T) {
 	if _, err := s.automation.accounts.ConfigureProject(ctx, composio.ProjectConfig{APIKey: "fixture-key"}); err != nil {
 		t.Fatal(err)
 	}
+	organization := fixtureOrganization(t, s.DB, owner.ID)
 	if _, err := s.DB.DB().ExecContext(ctx, `
-		INSERT INTO composio_connections(id,principal_id,provider_user_id,toolkit,alias,status,connected_account_id,authorize_key,authorize_request,expires_at,updated_at)
-		  VALUES ('appconn_bound',?,'user','github','fixture','active','ca_bound','fixture','{}',0,unixepoch()*1000),
-		         ('appconn_other',?,'user','github','other','active','ca_other','other','{}',0,unixepoch()*1000)`,
-		owner.ID, owner.ID); err != nil {
+		INSERT INTO composio_connections(id,principal_id,provider_user_id,toolkit,alias,status,connected_account_id,authorize_key,authorize_request,expires_at,updated_at,organization_id)
+		  VALUES ('appconn_bound',?,'user','github','fixture','active','ca_bound','fixture','{}',0,unixepoch()*1000,?),
+		         ('appconn_other',?,'user','github','other','active','ca_other','other','{}',0,unixepoch()*1000,?)`,
+		owner.ID, organization, owner.ID, organization); err != nil {
 		t.Fatal(err)
 	}
 	type guest struct {
@@ -170,7 +171,7 @@ func TestGuestAppToolsRequireCurrentMachineBinding(t *testing.T) {
 	}
 	executePath := guestToolsPath + "/" + tool.Slug + "/execute"
 	validInput := string(lifecycle.JSON(composio.ToolCall{Toolkit: "github", SchemaHash: catalogue.Tools[0].Hash, Arguments: json.RawMessage(`{"name":"fixture"}`)}))
-	call(allowed, "POST", executePath, strings.Replace(validInput, `"connection":""`, `"connection":"appconn_other"`, 1), allowed.token, "account-override", 400)
+	call(allowed, "POST", executePath, strings.Replace(validInput, `"connection":""`, `"connection":"appconn_other"`, 1), allowed.token, "account-override", 404)
 	bad := call(allowed, "POST", executePath, strings.Replace(validInput, `"name":"fixture"`, `"name":1`, 1), allowed.token, "invalid-schema-input", 200)
 	if !strings.Contains(string(bad), "COMPOSIO_INVALID_ARGUMENTS") || calls != 0 {
 		t.Fatalf("invalid schema input was dispatched: %s (%d calls)", bad, calls)

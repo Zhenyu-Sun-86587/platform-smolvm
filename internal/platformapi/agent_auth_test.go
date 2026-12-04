@@ -74,10 +74,6 @@ func agentFixture(t *testing.T) (m12StorageFixture, *agentGuest, string) {
 	if _, err = f.DB.DB().Exec("UPDATE runtime_bindings SET power_state='running' WHERE id='m12-binding'"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.DB.DB().Exec(`INSERT INTO machine_ownership SELECT 'm_storage', organization_id, principal_id, 'private'
-		FROM organization_members WHERE principal_id=?`, owner.ID); err != nil {
-		t.Fatal(err)
-	}
 	return f, g, token
 }
 

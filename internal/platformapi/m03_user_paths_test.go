@@ -61,7 +61,6 @@ func TestM03AccountAndHostBoundManagementPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixtureOwnsMachines(t, db, "machine")
 	call := func(server *Server, method, path, body, key, revision string, status int, out any) {
 		t.Helper()
 		request := httptest.NewRequest(method, cfg.API.PublicOrigin+path, strings.NewReader(body))
