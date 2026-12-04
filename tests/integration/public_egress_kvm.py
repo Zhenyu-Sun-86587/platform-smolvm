@@ -52,6 +52,12 @@ class ExternalTCP(socketserver.StreamRequestHandler):
     def handle(self):
         self.request.settimeout(5)
         message = self.rfile.readline(256)
+        if message.startswith(b"GET / HTTP/1."):
+            for line in self.rfile:
+                if line == b"\r\n":
+                    break
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nreached")
+            return
         self.wfile.write(message)
 
 
@@ -82,13 +88,13 @@ def prepare_external_network(platform, cleanup):
     def ip(*args):
         subprocess.run(["ip", *args], check=True)
 
-    ip("link", "add", "fixture-wan", "type", "veth", "peer", "name", "fixture-external", "netns", str(external.pid))
-    cleanup.callback(ip, "link", "del", "fixture-wan")
-    ip("addr", "add", "198.51.100.1/24", "dev", "fixture-wan")
-    ip("link", "set", "fixture-wan", "up")
-    ip("route", "add", "default", "via", UPSTREAM, "dev", "fixture-wan")
-    for argv in [("link", "set", "lo", "up"), ("addr", "add", UPSTREAM + "/24", "dev", "fixture-external"),
-                 ("link", "set", "fixture-external", "up"), ("route", "add", "default", "via", "198.51.100.1"),
+    ip("link", "add", "df-test-wan", "type", "veth", "peer", "name", "df-test-peer", "netns", str(external.pid))
+    cleanup.callback(ip, "link", "del", "df-test-wan")
+    ip("addr", "add", "198.51.100.1/24", "dev", "df-test-wan")
+    ip("link", "set", "df-test-wan", "up")
+    ip("route", "add", "default", "via", UPSTREAM, "dev", "df-test-wan")
+    for argv in [("link", "set", "lo", "up"), ("addr", "add", UPSTREAM + "/24", "dev", "df-test-peer"),
+                 ("link", "set", "df-test-peer", "up"), ("route", "add", "default", "via", "198.51.100.1"),
                  *(("addr", "add", address + "/32", "dev", "lo") for address in RECORDS.values())]:
         subprocess.run([*peer, "ip", *argv], check=True)
     (root / "external-network-configured").touch()
