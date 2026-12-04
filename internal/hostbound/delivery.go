@@ -24,6 +24,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 const requestLimit = 16 << 20
@@ -111,7 +113,11 @@ func Open(bindings []Binding, upstream *http.Transport) (*Delivery, error) {
 	d.http, d.tls = server(d.forward), server(d.forward)
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"},
 		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			cert := certs[strings.ToLower(hello.ServerName)]
+			host := strings.ToLower(hello.ServerName)
+			cert := certs[host]
+			if cert == nil {
+				cert = certs[wildcardHost(host)]
+			}
 			if cert == nil {
 				return nil, errors.New("host-bound TLS requires an approved server name")
 			}
@@ -246,8 +252,8 @@ func checkBindings(bindings []Binding) ([]string, error) {
 		}
 		seen[binding.Placeholder] = true
 		for _, host := range binding.Domains {
-			if !ValidHost(host) {
-				return nil, errors.New("host-bound delivery requires exact DNS names")
+			if !ValidHostPattern(host) {
+				return nil, errors.New("host-bound delivery requires a DNS name or a wildcard below a registrable domain")
 			}
 			domains[host] = true
 		}
@@ -258,7 +264,7 @@ func checkBindings(bindings []Binding) ([]string, error) {
 		}
 	}
 	if len(domains) > 32 {
-		return nil, errors.New("host-bound delivery supports up to 32 exact domains per execution")
+		return nil, errors.New("host-bound delivery supports up to 32 destinations per execution")
 	}
 	out := make([]string, 0, len(domains))
 	for host := range domains {
@@ -286,6 +292,39 @@ func ValidHost(host string) bool {
 		}
 	}
 	return true
+}
+
+func ValidHostPattern(pattern string) bool {
+	base, wildcard := strings.CutPrefix(pattern, "*.")
+	if !ValidHost(base) {
+		return false
+	}
+	if !wildcard {
+		return true
+	}
+	_, err := publicsuffix.EffectiveTLDPlusOne(base)
+	return len(pattern) <= 253 && err == nil
+}
+
+func wildcardHost(host string) string {
+	_, suffix, ok := strings.Cut(host, ".")
+	if !ok || !ValidHost(host) {
+		return ""
+	}
+	return "*." + suffix
+}
+
+func coversHost(patterns []string, host string) bool {
+	return slices.Contains(patterns, host) || slices.Contains(patterns, wildcardHost(host))
+}
+
+func DNSConstraints(patterns []string) []string {
+	constraints := make([]string, 0, len(patterns))
+	for _, pattern := range patterns {
+		constraints = append(constraints, strings.TrimPrefix(pattern, "*"))
+	}
+	slices.Sort(constraints)
+	return slices.Compact(constraints)
 }
 
 func publicDial(ctx context.Context, network, address string) (net.Conn, error) {
@@ -335,7 +374,7 @@ func issuer(hosts []string) (map[string]*tls.Certificate, string, error) {
 	ca.IsCA, ca.MaxPathLenZero = true, true
 	ca.KeyUsage = x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature
 	ca.PermittedDNSDomainsCritical = true
-	ca.PermittedDNSDomains = hosts
+	ca.PermittedDNSDomains = DNSConstraints(hosts)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, "", err
@@ -376,7 +415,7 @@ func (d *Delivery) forward(w http.ResponseWriter, r *http.Request) {
 		}
 		host = explicit
 	}
-	if !slices.Contains(d.hosts, host) || r.URL.IsAbs() || r.URL.Host != "" ||
+	if !coversHost(d.hosts, host) || r.URL.IsAbs() || r.URL.Host != "" ||
 		r.Method == http.MethodConnect || r.Header.Get("Upgrade") != "" ||
 		(r.TLS != nil && !strings.EqualFold(r.TLS.ServerName, host)) {
 		http.Error(w, "host-bound request authority refused", http.StatusForbidden)
@@ -402,7 +441,7 @@ func (d *Delivery) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	var bindings []Binding
 	for _, binding := range d.current {
-		if slices.Contains(binding.Domains, host) {
+		if coversHost(binding.Domains, host) {
 			binding.Value = bytes.Clone(binding.Value)
 			bindings = append(bindings, binding)
 		}

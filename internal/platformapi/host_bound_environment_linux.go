@@ -133,7 +133,7 @@ func validateHostBoundCA(certificate string, domains []string) (hostBoundCA, err
 	cert, err := x509.ParseCertificate(raw.Bytes)
 	now := time.Now()
 	if err != nil || !cert.IsCA || cert.KeyUsage&x509.KeyUsageCertSign == 0 || !cert.PermittedDNSDomainsCritical ||
-		!slices.Equal(cert.PermittedDNSDomains, domains) || now.Before(cert.NotBefore) || !now.Before(cert.NotAfter) {
+		!slices.Equal(cert.PermittedDNSDomains, hostbound.DNSConstraints(domains)) || now.Before(cert.NotBefore) || !now.Before(cert.NotAfter) {
 		return hostBoundCA{}, &lifecycle.Failure{Code: "HOST_BOUND_CA_INVALID", Message: "the Worker CA is expired or its DNS name constraints do not match the configured destinations"}
 	}
 	checksum := sha256.Sum256(cert.Raw)
