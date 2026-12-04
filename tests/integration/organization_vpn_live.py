@@ -81,7 +81,10 @@ class Node:
     def command(self, arguments, hosts=None):
         prefix = self.enter
         if hosts:
-            prefix += ("bwrap", "--die-with-parent", "--ro-bind", "/", "/", "--ro-bind", str(hosts), "/etc/hosts", "--")
+            # The read-only root mount does not expose usable devices. Give
+            # clients a private /dev for OpenSSH's /dev/null and randomness.
+            prefix += ("bwrap", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev",
+                       "--ro-bind", str(hosts), "/etc/hosts", "--")
         return [*prefix, *arguments]
 
 
