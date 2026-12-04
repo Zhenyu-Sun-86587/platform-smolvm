@@ -16,6 +16,10 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if name := filepath.Base(os.Args[0]); name == "git" || name == "gh" {
+		main()
+		os.Exit(0)
+	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "get", "store", "erase", "git", "gh":
@@ -27,7 +31,8 @@ func TestMain(m *testing.M) {
 }
 
 func TestGitCredentialHelperWithLocalRelay(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
+	nativeGit, err := exec.LookPath("git")
+	if err != nil {
 		t.Skip("local git is unavailable")
 	}
 	helper, err := os.Executable()
@@ -35,6 +40,17 @@ func TestGitCredentialHelperWithLocalRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
+	entrypoints := filepath.Join(dir, "bin")
+	if err := os.Mkdir(entrypoints, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"git", "gh"} {
+		if err := os.Symlink(helper, filepath.Join(entrypoints, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pathList := strings.Join([]string{entrypoints, dir, os.Getenv("PATH")}, string(os.PathListSeparator))
+	t.Setenv("PATH", pathList)
 	grant := filepath.Join(dir, "grant")
 	if err := os.WriteFile(grant, []byte("fixture-grant"), 0600); err != nil {
 		t.Fatal(err)
@@ -103,24 +119,24 @@ func TestGitCredentialHelperWithLocalRelay(t *testing.T) {
 		cmd.Stderr = &stderr
 		out, err := cmd.Output()
 		if err != nil {
-			t.Fatal("local command failed", err)
+			t.Fatalf("local command failed: %v: %s", err, strings.ReplaceAll(stderr.String(), secret, "[redacted]"))
 		}
 		if strings.Contains(stderr.String(), secret) {
 			t.Fatal("credential leaked to stderr")
 		}
 		return string(out)
 	}
-	if name := run("", helper, "git", "var", "GIT_AUTHOR_IDENT"); !strings.HasPrefix(name, "Selected Committer <commits@example.test>") {
+	if name := run("", filepath.Join(entrypoints, "git"), "var", "GIT_AUTHOR_IDENT"); !strings.HasPrefix(name, "Selected Committer <commits@example.test>") {
 		t.Fatal("Git did not apply the selected commit identity")
 	}
-	if url := run("", helper, "git", "ls-remote", "--get-url", "git@github.com:owner/repo.git"); url != "https://github.com/owner/repo.git\n" {
+	if url := run("", filepath.Join(entrypoints, "git"), "ls-remote", "--get-url", "git@github.com:owner/repo.git"); url != "https://github.com/owner/repo.git\n" {
 		t.Fatal("GitHub SSH remote was not rewritten")
 	}
-	if url := run("", helper, "git", "ls-remote", "--get-url", "git@unrelated.invalid:owner/repo.git"); url != "git@unrelated.invalid:owner/repo.git\n" {
+	if url := run("", filepath.Join(entrypoints, "git"), "ls-remote", "--get-url", "git@unrelated.invalid:owner/repo.git"); url != "git@unrelated.invalid:owner/repo.git\n" {
 		t.Fatal("unrelated SSH remote was rewritten")
 	}
 	in := "protocol=https\nhost=github.com\npath=owner/repo.git\n\n"
-	out := run(in, "git", "-c", "credential.https://github.com.helper=!"+shellQuote(helper),
+	out := run(in, nativeGit, "-c", "credential.https://github.com.helper=!"+shellQuote(helper),
 		"-c", "credential.https://github.com.useHttpPath=true", "credential", "fill")
 	if !strings.Contains(out, "username=selected-account\n") || !strings.Contains(out, "password="+secret+"\n") {
 		t.Fatal("Git did not obtain the matching credential through the helper protocol")
@@ -151,19 +167,18 @@ printf '%s\n' 'scope checked'
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("EXPECT_GH_TEST_TOKEN", secret)
-	if out := run("", helper, "gh", "repo", "view", "owner/repo"); out != "scope checked\n" || ghCalls.Load() != 1 {
+	if out := run("", filepath.Join(entrypoints, "gh"), "repo", "view", "owner/repo"); out != "scope checked\n" || ghCalls.Load() != 1 {
 		t.Fatal("gh did not receive the selected credential in its environment")
 	}
 	t.Setenv("FIXTURE_NATIVE_LOGIN", "1")
 	t.Setenv("EXPECT_GH_TEST_TOKEN", "")
-	if out := run("", helper, "gh", "repo", "view", "owner/repo"); out != "scope checked\n" || ghCalls.Load() != 1 {
+	if out := run("", filepath.Join(entrypoints, "gh"), "repo", "view", "owner/repo"); out != "scope checked\n" || ghCalls.Load() != 1 {
 		t.Fatal("managed selection overrode the native gh credential")
 	}
 	t.Setenv("GH_TOKEN", "fixture-independent")
 	t.Setenv("EXPECT_GH_TEST_TOKEN", "fixture-independent")
-	if out := run("", helper, "gh", "repo", "view", "owner/repo"); out != "scope checked\n" || ghCalls.Load() != 1 {
+	if out := run("", filepath.Join(entrypoints, "gh"), "repo", "view", "owner/repo"); out != "scope checked\n" || ghCalls.Load() != 1 {
 		t.Fatal("managed selection overrode the explicit gh environment")
 	}
 
