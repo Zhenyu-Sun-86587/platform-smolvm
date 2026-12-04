@@ -3,23 +3,78 @@
 
 import argparse
 import base64
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
+import sqlite3
 import subprocess
 import sys
 import tempfile
 
 from authorized_services_kvm import machine
 from boxd_plan_cli_live import Fixture
-from managed_system_vsock import Platform
+from managed_system_vsock import Platform, worker
 
 
 MARKER = "/var/lib/fixed-snapshot-acceptance"
 SNAPSHOT_NAME = "fixed-snapshot-fixture"
+
+
+def launch_diagnostics(platform, operation_id):
+    report = {"operation_id": operation_id, "launch": None}
+    try:
+        report["image_file_bytes"] = platform.args.system_image.stat().st_size
+    except OSError as error:
+        report["image_stat_error"] = str(error)
+    try:
+        report["worker_receipt"] = worker(platform.worker, "QueryOperation", route_id="deep",
+                                          bundle_digest=platform.bundle_id, operation_id=operation_id)
+    except (OSError, ValueError, RuntimeError) as error:
+        report["worker_receipt_error"] = str(error)
+
+    catalog = platform.root / "catalog/catalog.sqlite"
+    try:
+        with closing(sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+            db.row_factory = sqlite3.Row
+            report["imported_root"] = [dict(row) for row in db.execute(
+                """SELECT resource_id, json_extract(spec_json, '$.capacity_bytes') AS capacity_bytes
+                     FROM managed_blocks WHERE resource_id='fixture-system-root'""")]
+            launch = db.execute(
+                """SELECT l.incarnation_id, l.claim_pid, l.disks_attached, l.vcpus, l.memory_mib,
+                          json_extract(l.spec_json, '$.boot_profile') AS boot_profile,
+                          json_extract(l.spec_json, '$.memory_fork_profile') AS memory_fork_profile,
+                          l.devices_json, b.storage_bytes, b.state AS budget_state
+                     FROM managed_launches l LEFT JOIN managed_budget_holds b USING(operation_id)
+                    WHERE l.operation_id=?""", (operation_id,)).fetchone()
+            if launch is not None:
+                report["launch"] = dict(launch)
+                report["launch"]["devices"] = json.loads(report["launch"].pop("devices_json"))
+                incarnation = launch["incarnation_id"]
+                if re.fullmatch(r"vmm-[0-9a-f]{32}", incarnation):
+                    log = platform.root / "state/managed" / (incarnation + ".log")
+                    if log.is_file():
+                        with log.open("rb") as stream:
+                            stream.seek(max(0, log.stat().st_size - 8192))
+                            report["vmm_log_tail"] = stream.read(8192).decode(errors="replace")
+                    else:
+                        report["vmm_log_missing"] = log.name
+    except (OSError, ValueError, sqlite3.Error) as error:
+        report["catalog_error"] = str(error)
+    print("Fixed snapshot source launch diagnostic " + json.dumps(report), file=sys.stderr, flush=True)
+
+
+class FixedSnapshotPlatform(Platform):
+    def complete(self, accepted, *, timeout=175):
+        try:
+            return super().complete(accepted, timeout=timeout)
+        except (OSError, RuntimeError):
+            if accepted.get("kind") == "create":
+                launch_diagnostics(self, accepted["operation_id"])
+            raise
 
 
 def save_capture(platform, source, version, secret):
@@ -144,7 +199,7 @@ def main():
         for target in ("/var/lib", "/run/smolvm-custom"):
             stack.callback(unmount_fixture, target, own_mount_id(target))
         os.environ["SMOLVM_WORKER_SLICE_NAME"] = slice_name
-        platform = Platform(args, root, stack)
+        platform = FixedSnapshotPlatform(args, root, stack)
         try:
             platform.start()
             exercise(platform, args, stack)
