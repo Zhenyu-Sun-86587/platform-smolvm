@@ -1,9 +1,11 @@
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -26,10 +28,48 @@ static int observe(void)
     return line == NULL || fputs(line, stdout) == EOF;
 }
 
+static void connect_timed_out(int signal)
+{
+    (void)signal;
+    (void)write(STDOUT_FILENO, "blocked\n", 8);
+    _exit(0);
+}
+
+static int connect_probe(const char *target, const char *port)
+{
+    struct sigaction timeout = { .sa_handler = connect_timed_out };
+    sigemptyset(&timeout.sa_mask);
+    if (sigaction(SIGALRM, &timeout, NULL) < 0)
+        return 1;
+    alarm(5);
+    struct addrinfo hint = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM };
+    struct addrinfo *addresses = NULL;
+    int received = 0;
+    if (getaddrinfo(target, port, &hint, &addresses) == 0) {
+        for (struct addrinfo *address = addresses; address != NULL; address = address->ai_next) {
+            int fd = socket(address->ai_family, address->ai_socktype, address->ai_protocol);
+            if (fd < 0)
+                continue;
+            char response = 0;
+            if (connect(fd, address->ai_addr, address->ai_addrlen) == 0 &&
+                write(fd, "k\n", 2) == 2 && read(fd, &response, 1) == 1 && response == 'k')
+                received = 1;
+            close(fd);
+            if (received)
+                break;
+        }
+        freeaddrinfo(addresses);
+    }
+    alarm(0);
+    return puts(received ? "connected" : "blocked") == EOF;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "observe") == 0)
         return observe();
+    if (argc == 4 && strcmp(argv[1], "connect") == 0)
+        return connect_probe(argv[2], argv[3]);
     if (argc != 3 || strcmp(argv[1], "run") != 0)
         return 2;
 
