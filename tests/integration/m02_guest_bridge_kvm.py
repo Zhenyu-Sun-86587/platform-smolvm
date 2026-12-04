@@ -7,9 +7,11 @@ from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import pwd
 from pathlib import Path
 import secrets
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,7 +32,7 @@ ACTION = "local_bridge.read"
 GUEST_CLI = "/usr/local/bin/sandboxctl"
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGM4YywIAALfARHxk3LHAAAAAElFTkSuQmCC")
 SYSTEM_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
-EXT4_SCENARIOS = {"cli-reboot", "cli-checkpoint", "cli-stopped-resize", "cli-create-volumes", "cli-fork-states"}
+EXT4_SCENARIOS = {"device-browser", "cli-reboot", "cli-checkpoint", "cli-stopped-resize", "cli-create-volumes", "cli-fork-states"}
 
 
 def due(seconds):
@@ -47,7 +49,7 @@ def ext4_mount_evidence(path):
 
 
 class Device:
-    def __init__(self, platform, ca, label):
+    def __init__(self, platform, ca, label, *, ordinary_user=False):
         self.id, self.credential = device_login(platform, label)
         self.home = platform.root / label
         self.home.mkdir(mode=0o700)
@@ -56,10 +58,24 @@ class Device:
         profile.mkdir(parents=True, mode=0o700)
         for directory in (self.config, profile.parent):
             directory.chmod(0o700)
+        self.process_identity = {}
+        if ordinary_user:
+            try:
+                account = pwd.getpwnam("dev")
+            except KeyError:
+                account = pwd.getpwnam("nobody")
+            assert account.pw_uid != 0
+            self.process_identity = {"user": account.pw_uid, "group": account.pw_gid, "extra_groups": []}
+            copied_ca = self.home / "ca.pem"
+            shutil.copyfile(ca, copied_ca)
+            ca = copied_ca
         config_file = profile / "profile.json"
         config_file.touch(mode=0o600)
         config_file.write_text(json.dumps(dict(origin=platform.origin, token=self.credential,
                                                device_id=self.id, ca_file=str(ca))))
+        if ordinary_user:
+            for target in (self.home, self.config, profile.parent, profile, config_file, ca):
+                os.chown(target, account.pw_uid, account.pw_gid)
         self.env = dict(PATH=os.defpath, HOME=str(self.home), XDG_CONFIG_HOME=str(self.config),
                         XDG_CACHE_HOME=str(self.home / "cache"), SSH_ASKPASS_REQUIRE="never",
                         TMPDIR=str(self.home))
@@ -68,7 +84,8 @@ class Device:
         self.daemon = None
 
     def run(self, args, code=0):
-        out = subprocess.run(args, env=self.env, stdin=subprocess.DEVNULL, capture_output=True, timeout=35)
+        out = subprocess.run(args, env=self.env, stdin=subprocess.DEVNULL, capture_output=True, timeout=35,
+                             **self.process_identity)
         error = out.stderr.decode(errors="replace").replace(self.credential, "<redacted>")
         assert out.returncode == code, (args, code, out.returncode, error)
         return out.stdout
@@ -76,17 +93,30 @@ class Device:
     def ctl(self, *args, code=0):
         return self.run([self.cli, "--config-dir", self.config, *args], code)
 
-    def start(self, stack):
+    def start(self, stack, *, browser=None, seed_shares=True):
+        if browser:
+            bin_dir = self.home / "bin"
+            bin_dir.mkdir(mode=0o700)
+            wrapper = bin_dir / "google-chrome"
+            wrapper.write_text("#!/bin/sh\nexec " + shlex.quote(str(browser)) + ' "$@"\n')
+            wrapper.chmod(0o700)
+            for target in (bin_dir, wrapper):
+                os.chown(target, self.process_identity["user"], self.process_identity["group"])
+            self.env["PATH"] = str(bin_dir) + ":" + self.env["PATH"]
         self.ctl("daemon", "settings", "--ssh-sync=false", "--bridge=true")
-        saved = self.home / "shared.txt"
-        saved.write_bytes(self.body)
-        self.ctl("local", "share", "add", "report", saved)
-        image = self.home / "sample.png"
-        image.write_bytes(PNG)
-        self.ctl("local", "clipboard", "publish", image)
+        if browser:
+            self.ctl("daemon", "settings", "--browser=true")
+        if seed_shares:
+            saved = self.home / "shared.txt"
+            saved.write_bytes(self.body)
+            self.ctl("local", "share", "add", "report", saved)
+            image = self.home / "sample.png"
+            image.write_bytes(PNG)
+            self.ctl("local", "clipboard", "publish", image)
         log = stack.enter_context((self.home / "daemon.log").open("wb"))
         self.daemon = subprocess.Popen([self.cli, "--config-dir", self.config, "daemon", "run"],
-                                       env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+                                       env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                       **self.process_identity)
         stack.callback(self.stop)
 
     def stop(self):
@@ -292,6 +322,70 @@ ssh -F /dev/null -p 2222 -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent
     print("Restarted Guest cannot recover a receipt from the previous execution", flush=True)
 
 
+def exercise_device_browser(platform, ca, stack):
+    machine_id = create_machine(platform, "m02-device-browser")
+    wait_for(lambda: platform.app("machines/" + machine_id).get("task_metadata_status") == "complete", timeout=35)
+    _view, execution = platform.context(machine_id)
+    platform.change("guest-grants", "m02-browser-grant", {
+        "source_machine_id": machine_id, "action": ACTION, "automatic": True, "scope": "self",
+        "maximum_uses": 20, "expires_at": due(1200),
+    }, status=200)
+    def revoke(device):
+        route = "devices/" + device.id
+        current = platform.app(route)
+        platform.app(route, "DELETE", headers={
+            "If-Control-Epoch": platform.epoch, "If-Match": f'"{current["revision"]}"',
+            "Idempotency-Key": "m02-revoke-browser-device-" + device.id,
+        })
+
+    alpha, beta = (Device(platform, ca, label, ordinary_user=True) for label in ("alpha", "beta"))
+    stack.callback(revoke, alpha)
+    stack.callback(revoke, beta)
+    alpha.start(stack, browser=platform.args.browser_executable, seed_shares=False)
+    beta.start(stack, seed_shares=False)
+    def ready():
+        devices = {row["device_id"]: row for row in platform.app("local-bridge/devices")["devices"]}
+        return (devices.get(alpha.id, {}).get("connected") and devices.get(beta.id, {}).get("connected")
+                and "browser_cdp" in devices[alpha.id]["capabilities"]
+                and "browser_cdp" not in devices[beta.id]["capabilities"])
+    wait_for(ready, timeout=20)
+
+    script = r"""
+import assert from "node:assert/strict";
+import { GuestClient } from "/opt/sandbox-automation/node_modules/@sandbox-platform/client/dist/node-guest.js";
+import { chromium } from "/opt/sandbox-browser/playwright/index.mjs";
+const [enabled, disabled] = process.argv.slice(2);
+const bridge = new GuestClient().localBridge;
+await assert.rejects(bridge.connectBrowser(chromium, { device: disabled }), /BRIDGE_CAPABILITY_DISABLED/);
+const browser = await bridge.connectBrowser(chromium, { device: enabled });
+try {
+  const page = await browser.contexts()[0].newPage();
+  await page.goto("data:text/html,<title>Authorized device Chrome</title><h1>Browser relay</h1>");
+  assert.equal(await page.title(), "Authorized device Chrome");
+  await page.goto("chrome://sandbox");
+  assert.match(await page.locator("body").innerText(), /Seccomp-BPF sandbox\s+Yes/i);
+
+} finally {
+  await browser.close();
+}
+console.log("Playwright used only the explicitly selected device’s dedicated Chrome");
+"""
+    test_path = "/tmp/m02-local-browser.mjs"
+    platform.guest(execution, ["/bin/sh", "-ec", 'cat > "$1"', "stage", test_path], stdin=script)
+    output = platform.guest(execution, ["/opt/sandbox-automation/bin/node", test_path, alpha.id, beta.id])
+    assert b"dedicated Chrome" in output, output
+    profile = alpha.config / "profiles/default" / f"chrome-{alpha.id}"
+    assert profile.is_dir() and (profile / "Default").is_dir(), profile
+    assert not (beta.config / "profiles/default" / f"chrome-{beta.id}").exists()
+    alpha.ctl("daemon", "settings", "--browser=false")
+    wait_for(lambda: all("browser_cdp" not in row.get("capabilities", [])
+                         for row in platform.app("local-bridge/devices")["devices"]), timeout=15)
+    denied = platform.guest(execution, ["/bin/sh", "-ec",
+        'if "$@" 2>&1; then exit 7; fi', "expect-denial", GUEST_CLI, "guest", "local", "browser", alpha.id])
+    assert b"BRIDGE_CAPABILITY_DISABLED" in denied, denied
+    print(output.decode().strip(), flush=True)
+
+
 def exercise_claude_clipboard(platform, ca, stack):
     node = create_machine(platform, "m02-clipboard")
     machine = "machines/" + node
@@ -405,7 +499,7 @@ def main():
     for name in ("bundle", "platformd", "system-image", "sandboxctl"):
         parser.add_argument("--" + name, type=lambda path: Path(path).resolve(strict=True), required=True)
     parser.add_argument("--probe", type=lambda path: Path(path).resolve(strict=True), help="Guest relay probe for the full scenario")
-    parser.add_argument("--scenario", choices=("full", "cli-live", "claude-clipboard", "cli-reboot", "cli-checkpoint", "cli-stopped-resize", "cli-create-volumes", "cli-fork-states"), default="full",
+    parser.add_argument("--scenario", choices=("full", "cli-live", "claude-clipboard", "device-browser", "cli-reboot", "cli-checkpoint", "cli-stopped-resize", "cli-create-volumes", "cli-fork-states"), default="full",
                         help="Select an isolated Guest, device, or lifecycle check")
     parser.add_argument("--fork-power", choices=FORK_POWERS,
                         help="Limit cli-fork-states to one source state. Defaults to all source states.")
@@ -413,6 +507,8 @@ def main():
     parser.add_argument("--python-deps", type=lambda path: Path(path).resolve(strict=True), help="Offline Python dependency directory for cli-reboot")
     for tool in ("claude-native", "clipboard-xclip", "xvfb"):
         parser.add_argument("--" + tool, type=lambda path: Path(path).resolve(strict=True))
+    parser.add_argument("--browser-executable", type=lambda path: Path(path).resolve(strict=True),
+                        help="Offline Chrome/Chromium executable for the authorized local device")
     parser.add_argument("--work-dir", type=Path,
                         help="Defaults to /var/tmp on ext4 for lifecycle checks, /dev/shm for device checks")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
@@ -423,6 +519,8 @@ def main():
         parser.error("--claude-native, --clipboard-xclip and --xvfb are required for claude-clipboard")
     if args.scenario == "cli-reboot" and (args.node is None or args.python_deps is None):
         parser.error("cli-reboot requires --node and --python-deps")
+    if args.scenario == "device-browser" and not args.browser_executable:
+        parser.error("--browser-executable is required for device-browser")
     if args.fork_power and args.scenario != "cli-fork-states":
         parser.error("--fork-power requires --scenario cli-fork-states")
     use_ext4 = args.scenario in EXT4_SCENARIOS
@@ -452,7 +550,7 @@ def main():
                            check=True, stdout=subprocess.DEVNULL)
             stack.callback(subprocess.run, ["systemctl", "stop", unit], check=True)
             os.environ["SMOLVM_WORKER_SLICE_NAME"] = unit
-        if args.scenario in ("full", "claude-clipboard"):
+        if args.scenario in ("full", "claude-clipboard", "device-browser"):
             image = root / "system.ext4"
             subprocess.run(["cp", "--reflink=auto", "--sparse=always", args.system_image, image], check=True)
             if args.scenario == "claude-clipboard":
@@ -486,6 +584,8 @@ def main():
                       ext4_mount_evidence(root / "catalog"), flush=True)
             if args.scenario == "claude-clipboard":
                 exercise_claude_clipboard(platform, keys / "ca.pem", stack)
+            elif args.scenario == "device-browser":
+                exercise_device_browser(platform, keys / "ca.pem", stack)
             elif args.scenario != "full":
                 exercise_live_cli(platform, keys / "ca.pem")
             else:

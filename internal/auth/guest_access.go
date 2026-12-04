@@ -42,7 +42,7 @@ func (s *Service) MachineGuestAccess(ctx context.Context, owner Principal, machi
 func machineGuestAccess(ctx context.Context, db guestAccessQueryer, owner, machine string, now time.Time) (GuestAccess, *GuestCreateProfile, error) {
 	var actions, expiry, remaining int64
 	var raw string
-	err := db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT g.action),COALESCE(MIN(g.expires_at),0),
+	err := db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT CASE WHEN g.action<>'automation.run' THEN g.action END),COALESCE(MIN(g.expires_at),0),
 		COALESCE(MAX(CASE WHEN g.action='machine.create' THEN g.maximum_uses-g.used_count END),0),
 		COALESCE(MAX(CASE WHEN g.action='machine.create' THEN g.limits_json END),'{}')
 		FROM machines m LEFT JOIN guest_identities i ON i.machine_id=m.id AND i.owner_principal_id=?
@@ -109,6 +109,19 @@ func (s *Service) SetMachineGuestAccessTx(ctx context.Context, tx *sql.Tx, owner
 			grant.Limits = GuestLimits{MaximumChildren: guestAccessMaxChildren,
 				MaximumMemoryMiB: guestAccessMaxChildren * int64(profile.MemoryMiB), Create: profile}
 		}
+		if _, err := s.createGuestGrantTx(ctx, tx, owner, grant, true); err != nil {
+			return GuestAccess{}, err
+		}
+	}
+	var apps bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM machine_specs
+		WHERE machine_id=? AND json_type(current_json,'$.connections')='object')`, machine).Scan(&apps)
+	if err != nil {
+		return GuestAccess{}, err
+	}
+	if apps {
+		grant := GuestGrantSpec{SourceMachineID: machine, Action: GuestAutomation, Automatic: true, Scope: GuestScopeSelf,
+			ExpiresAt: expiresAt, MaximumUses: 8192}
 		if _, err := s.createGuestGrantTx(ctx, tx, owner, grant, true); err != nil {
 			return GuestAccess{}, err
 		}

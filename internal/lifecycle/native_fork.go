@@ -14,6 +14,8 @@ import (
 )
 
 type nativeForkIntent struct {
+	PausedJobs             json.RawMessage            `json:"paused_jobs,omitempty"`
+	PausedJobCount         int                        `json:"paused_job_count,omitempty"`
 	AgentGate              *managedAgentFork          `json:"managed_agent_gate,omitempty"`
 	RequestedMemoryBackend string                     `json:"requested_memory_fork_backend,omitempty"`
 	SelectedMemoryBackend  string                     `json:"selected_memory_fork_backend,omitempty"`
@@ -132,7 +134,7 @@ func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
 		Admission            string `json:"admission"`
 		MemoryForkBackend    string `json:"memory_fork_backend"`
 		ManagedAgentSessions bool   `json:"managed_agent_sessions"`
-		ManagedAutomations   bool   `json:"managed_automations"`
+		ManagedAutomations   *bool  `json:"managed_automations"`
 	}
 	if len(j.Op.Request) != 0 {
 		if err := json.Unmarshal(j.Op.Request, &input); err != nil {
@@ -178,15 +180,34 @@ func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
 		Submission: request, SourceDisks: evidence.Disks, SourceDisposition: registry.SourceDisposition(inventory.Inventory.SourceDisposition),
 	}
 	j.Intent.SourceTaskBinding = GuestBinding(j.Binding)
-	if input.ManagedAgentSessions || input.ManagedAutomations {
-		if j.Binding.PowerState != registry.PowerRunning {
-			return j.fail(ctx, &Failure{"STATE_CONFLICT", "managed fork requires a running source"})
+	hasJobs, err := j.hasCopyableAutomations(ctx)
+	if err != nil {
+		return err
+	}
+	// Fork batch admission has one isolation setting for all children.
+	isolated, err := j.IsolatedMachine(ctx, j.Op.Children[0].MachineID)
+	if err != nil {
+		return err
+	}
+	copyJobs := !isolated && (input.ManagedAutomations == nil || *input.ManagedAutomations)
+	if j.Binding.PowerState == registry.PowerRunning && (input.ManagedAgentSessions || hasJobs || input.ManagedAutomations != nil && *input.ManagedAutomations) {
+		j.Intent.Fork.AgentGate = &managedAgentFork{
+			CaptureAutomation: hasJobs || input.ManagedAutomations != nil && *input.ManagedAutomations,
+			AutomationOnly:    !input.ManagedAgentSessions, OmitAutomations: !copyJobs,
 		}
-		j.Intent.Fork.AgentGate = &managedAgentFork{CaptureAutomation: input.ManagedAutomations, AutomationOnly: input.ManagedAutomations && !input.ManagedAgentSessions}
 		if err := j.Stage(ctx, "managed_agent_prepare", ""); err != nil {
 			return err
 		}
 		return j.advanceAgentFork(ctx, control)
+	}
+	if input.ManagedAgentSessions {
+		return j.fail(ctx, &Failure{"STATE_CONFLICT", "managed Agent fork requires a running source"})
+	}
+	if hasJobs && copyJobs {
+		j.Intent.Fork.PausedJobs, j.Intent.Fork.PausedJobCount, err = j.CapturePausedJobDefinitions(ctx, j.Binding.MachineID)
+		if err != nil {
+			return err
+		}
 	}
 	if err := j.Stage(ctx, "worker_fork", ""); err != nil {
 		return err
@@ -570,7 +591,7 @@ func (j *Job) confirmForkChildren(ctx context.Context, receipt rt.OperationRecei
 				}
 			}
 			step.ForkChildren = append(step.ForkChildren, verified.change)
-			if gate != nil && gate.CaptureAutomation {
+			if gate != nil && gate.CaptureAutomation && !gate.OmitAutomations || len(j.Intent.Fork.PausedJobs) != 0 {
 				pausedChildren = append(pausedChildren, child)
 			}
 			if verified.projection != nil {
@@ -584,7 +605,11 @@ func (j *Job) confirmForkChildren(ctx context.Context, receipt rt.OperationRecei
 	if len(projections) != 0 || len(pausedChildren) != 0 {
 		step.Apply = func(ctx context.Context, tx *sql.Tx) error {
 			for _, child := range pausedChildren {
-				if err := j.savePausedForkAutomations(ctx, tx, child.MachineID, gate.Automations); err != nil {
+				if gate != nil {
+					if err := j.savePausedForkAutomations(ctx, tx, child.MachineID, gate.Automations); err != nil {
+						return err
+					}
+				} else if err := j.RestorePausedJobDefinitions(ctx, tx, child.MachineID, j.Intent.Fork.PausedJobs); err != nil {
 					return err
 				}
 			}
@@ -600,8 +625,12 @@ func (j *Job) confirmForkChildren(ctx context.Context, receipt rt.OperationRecei
 			return nil
 		}
 	}
+	count := j.Intent.Fork.PausedJobCount
 	if gate != nil && gate.CaptureAutomation {
-		result["paused_automations"] = ready * len(gate.Automations)
+		count = len(gate.Automations)
+	}
+	if count > 0 {
+		result["paused_automations"] = ready * count
 		result["automation_restore_command"] = "sandboxctl run restart JOB"
 		step.Result = JSON(result)
 	}

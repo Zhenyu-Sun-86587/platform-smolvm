@@ -115,6 +115,24 @@ paths:
                   default_device_id: {type: string}
                   source_device_id: {type: string}
         default: {$ref: '#/components/responses/Error'}
+  /guest/local-bridge/browser/{device}:
+    servers:
+    - url: http://guest-relay/v1
+    get:
+      operationId: connect_guest_local_browser
+      summary: Upgrade to the explicitly selected device’s dedicated Chrome DevTools WebSocket
+      description: Requires a Guest local bridge grant and browser sharing enabled on the target device. The session closes when authorization is revoked, the device disconnects, or the bridge session expires.
+      security: [{bearer: []}]
+      parameters:
+      - name: device
+        in: path
+        required: true
+        schema: {type: string}
+      - {$ref: '#/components/parameters/GuestBridgeSourceProof'}
+      responses:
+        '101':
+          description: Upgraded Chrome DevTools Protocol connection
+        default: {$ref: '#/components/responses/Error'}
   /guest/local-bridge/requests:
     servers:
     - url: http://guest-relay/v1
@@ -6790,7 +6808,7 @@ components:
         label: {type: string}
         platform: {type: string}
         client_version: {type: string}
-        capabilities: {type: array, items: {type: string, enum: [files, clipboard_png]}}
+        capabilities: {type: array, items: {type: string, enum: [files, clipboard_png, clipboard_current_png, browser_cdp]}}
         enabled: {type: boolean}
         connected: {type: boolean}
         last_seen_at: {type: string, format: date-time}
@@ -8100,6 +8118,16 @@ components:
           type: object
           description: Map from Guest environment variable to the catalog Secret name.
           additionalProperties: {type: string}
+        connections:
+          type: object
+          description: Maps app toolkit slugs to active personal connection IDs or aliases. Set at creation.
+          maxProperties: 64
+          additionalProperties: {type: string}
+        agents:
+          type: array
+          description: Selects the caller's connected personal agent accounts at creation.
+          uniqueItems: true
+          items: {type: string, enum: [claude-code, codex, antigravity]}
         labels: {$ref: '#/components/schemas/UserLabels'}
         networks:
           type: array

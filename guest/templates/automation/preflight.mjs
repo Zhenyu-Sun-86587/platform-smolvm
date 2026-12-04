@@ -5,6 +5,7 @@ import ts from "typescript"
 import { sanitizeAutomationSource } from "@sandbox-platform/automation/redact"
 
 const projectPackage = "@sandbox-platform/automation"
+export const machineToolkitPrefix = "@sandbox-platform/tools/"
 const hostOptions = {
   allowJs: true,
   noLib: true,
@@ -52,6 +53,7 @@ export function preflight(filename) {
   if (!isAbsolute(filename) || !filename.endsWith(".run.ts")) throw new TypeError("Use the absolute Guest path to a .run.ts file")
   const entry = realpathSync(filename)
   const files = new Map()
+  const machineToolkits = new Set()
   let bytes = 0
   const visitFile = path => {
     if (files.has(path)) return
@@ -75,6 +77,12 @@ export function preflight(filename) {
         value = node.moduleReference.expression
       }
       const specifier = literal(value)
+      if (specifier?.startsWith(machineToolkitPrefix)) {
+        const toolkit = specifier.slice(machineToolkitPrefix.length)
+        if (!/^[a-z][a-z0-9_]{0,63}$/.test(toolkit)) throw new Error(`${location(value)}: tool package imports require an app slug`)
+        machineToolkits.add(toolkit)
+        if (machineToolkits.size > 64) throw new RangeError("Automation can import at most 64 app toolkits")
+      }
       if (specifier?.startsWith("./") || specifier?.startsWith("../")) {
         const found = resolveLocal(resolve(dirname(path), specifier))
         if (!found) throw new Error(`${location(value)}: unresolved local import ${specifier}`)
@@ -201,6 +209,7 @@ export function preflight(filename) {
   const sourceHash = digest.digest("hex")
   return {
     source_hash: sourceHash,
+    machine_toolkits: [...machineToolkits].sort(),
     bindings: [...bindings].sort().map(([, value]) => value),
     source: { entry: relative(dirname(entry), entry), source_hash: sourceHash, files: selected, truncated },
   }

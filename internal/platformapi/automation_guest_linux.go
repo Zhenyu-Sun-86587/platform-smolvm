@@ -32,12 +32,19 @@ func (s *Server) guestAutomationRoutes(mux *http.ServeMux, peer auth.AttestedGue
 		return
 	}
 	s.guestAutomationLaunchRoutes(mux, peer, verify)
+	s.guestToolRoutes(mux, peer, verify)
 	mux.HandleFunc("POST /v1/guest/automation/{run}/{method}", guestHandler(verify, func(w http.ResponseWriter, r *http.Request, secret string) error {
 		run, err := s.authorizeAutomationGuest(r.Context(), peer, r.PathValue("run"), secret)
 		if err != nil {
 			return err
 		}
-		err = s.callGuestAutomation(w, r, peer, run)
+		err = s.callGuestAutomation(w, r, peer, run, func(ctx context.Context) error {
+			if _, err := verify(r.WithContext(ctx)); err != nil {
+				return err
+			}
+			_, err := s.currentAutomationGuest(ctx, peer, run)
+			return err
+		})
 		return composioError(err)
 	}))
 }
@@ -142,7 +149,7 @@ func (s *Server) updateAutomationRun(ctx context.Context, expected automation.Ru
 	return tx.Commit()
 }
 
-func (s *Server) callGuestAutomation(w http.ResponseWriter, r *http.Request, peer auth.AttestedGuestContext, run automation.RunRecord) error {
+func (s *Server) callGuestAutomation(w http.ResponseWriter, r *http.Request, peer auth.AttestedGuestContext, run automation.RunRecord, check func(context.Context) error) error {
 	ctx := r.Context()
 	switch r.PathValue("method") {
 	case "preflight":
@@ -182,6 +189,8 @@ func (s *Server) callGuestAutomation(w http.ResponseWriter, r *http.Request, pee
 			return err
 		}
 		return write(w, http.StatusOK, result)
+	case "machine-toolkit", "machine-tool":
+		return s.automationMachineTool(w, r, run, check)
 	case "schedule":
 		var input struct {
 			NextAt map[string]time.Time `json:"next_at"`

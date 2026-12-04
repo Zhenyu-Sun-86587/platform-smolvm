@@ -29,26 +29,28 @@ const (
 )
 
 type Manifest struct {
-	Version          int                          `json:"version"`
-	RuntimeVersion   string                       `json:"runtime_version"`
-	Architecture     string                       `json:"architecture"`
-	TemplateID       string                       `json:"template_id"`
-	TemplateDigest   string                       `json:"template_digest"`
-	SourceMachineID  string                       `json:"source_machine_id"`
-	SourceGeneration int64                        `json:"source_generation"`
-	OperationID      string                       `json:"operation_id"`
-	Purpose          string                       `json:"purpose"`
-	TaskContent      string                       `json:"task_content"`
-	GuestStatus      string                       `json:"guest_management_status"`
-	CaptureReceipt   json.RawMessage              `json:"capture_receipt"`
-	Encoding         string                       `json:"encoding"`
-	Dependencies     []string                     `json:"external_dependencies"`
-	Digest           string                       `json:"sha256"`
-	Size             int64                        `json:"size_bytes"`
-	CapturedAt       time.Time                    `json:"captured_at"`
-	Environment      *environment.Configuration   `json:"environment,omitempty"`
-	Product          *registry.MachineSpecCapture `json:"product_spec_capture,omitempty"`
-	DefaultHTTPS     *registry.DefaultHTTPSPolicy `json:"default_https_policy,omitempty"`
+	Version            int                          `json:"version"`
+	RuntimeVersion     string                       `json:"runtime_version"`
+	Architecture       string                       `json:"architecture"`
+	TemplateID         string                       `json:"template_id"`
+	TemplateDigest     string                       `json:"template_digest"`
+	SourceMachineID    string                       `json:"source_machine_id"`
+	SourceGeneration   int64                        `json:"source_generation"`
+	OperationID        string                       `json:"operation_id"`
+	Purpose            string                       `json:"purpose"`
+	TaskContent        string                       `json:"task_content"`
+	GuestStatus        string                       `json:"guest_management_status"`
+	CaptureReceipt     json.RawMessage              `json:"capture_receipt"`
+	Encoding           string                       `json:"encoding"`
+	Dependencies       []string                     `json:"external_dependencies"`
+	Digest             string                       `json:"sha256"`
+	Size               int64                        `json:"size_bytes"`
+	CapturedAt         time.Time                    `json:"captured_at"`
+	Environment        *environment.Configuration   `json:"environment,omitempty"`
+	Product            *registry.MachineSpecCapture `json:"product_spec_capture,omitempty"`
+	JobDefinitions     json.RawMessage              `json:"automation_definitions,omitempty"`
+	JobDefinitionCount int                          `json:"automation_definition_count,omitempty"`
+	DefaultHTTPS       *registry.DefaultHTTPSPolicy `json:"default_https_policy,omitempty"`
 }
 type Signature struct {
 	Version   int    `json:"version"`

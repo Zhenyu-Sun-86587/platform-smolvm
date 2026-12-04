@@ -44,14 +44,14 @@ func (j *Job) resolveManagedSnapshot(request statePointRequest, operation captur
 	if err := json.Unmarshal([]byte(manifest), &policy); err != nil {
 		return err
 	}
-	selected := registry.IsManagedAutomationSnapshot(registry.Operation{Kind: operation.Kind.String, Request: []byte(operation.Request.String)})
-	if j.Op.Kind == rt.VMRollback && (policy.ManagedAutomations || selected || request.ManagedAutomations) {
+	selected := registry.IsManagedAutomationSnapshot(registry.Operation{Kind: operation.Kind.String, Request: []byte(operation.Request.String), Dispatch: []byte(operation.Dispatch.String)})
+	if j.Op.Kind == rt.VMRollback && (policy.ManagedAutomations || selected || request.ManagedAutomations != nil && *request.ManagedAutomations) {
 		// The native rescue fence stops the old VM, but the rollback reuses
 		// its binding and Job IDs. It cannot publish an independent ownership
 		// namespace or safely adopt a historical managed capture under it.
 		return &Failure{"MANAGED_AUTOMATION_ROLLBACK_UNSUPPORTED", "managed Automation snapshots require restore to a new machine"}
 	}
-	if !policy.ManagedAutomations && !selected && !request.ManagedAutomations {
+	if !policy.ManagedAutomations && !selected && (request.ManagedAutomations == nil || !*request.ManagedAutomations) {
 		return nil
 	}
 
@@ -126,13 +126,9 @@ func (j *Job) disposeManagedSnapshot(ctx context.Context, ref rt.ExecutionRef, g
 	return reply.Tasks, nil
 }
 
-func (j *Job) savePausedSnapshotAutomations(ctx context.Context, tx *sql.Tx, saved []capturedSnapshotAutomation) error {
+func (j *Job) savePausedSnapshotAutomations(ctx context.Context, tx *sql.Tx, machine string, saved []capturedSnapshotAutomation) error {
 	for _, item := range saved {
-		// The opaque actor reference also supports verification of legacy source bindings.
-		job := pausedAutomation(j.Op.MachineID, item.Definition)
-		for i := range job.Bindings {
-			job.Bindings[i].ConnectionID = ""
-		}
+		job := j.derivePausedAutomation(machine, item.Definition)
 		if err := automation.SaveJob(ctx, tx, job); err != nil {
 			return err
 		}

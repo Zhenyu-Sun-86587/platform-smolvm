@@ -61,6 +61,11 @@ func (w *automationForkRuntime) GuestExec(_ context.Context, ref rt.ExecutionRef
 }
 
 func TestManagedAutomationForkPublishesPausedDefinitionsOnlyAfterDisposition(t *testing.T) {
+	t.Run("default", func(t *testing.T) { testManagedAutomationFork(t, false) })
+	t.Run("isolated targets", func(t *testing.T) { testManagedAutomationFork(t, true) })
+}
+
+func testManagedAutomationFork(t *testing.T, isolated bool) {
 	ctx := t.Context()
 	engine, base, req := nativeForkFixture(t, ctx)
 	worker := &automationForkRuntime{forkRuntime: base}
@@ -109,7 +114,7 @@ func TestManagedAutomationForkPublishesPausedDefinitionsOnlyAfterDisposition(t *
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	req.Request = JSON(map[string]bool{"managed_automations": true})
+	req.Request = JSON(map[string]bool{"isolated": isolated})
 	op, _, err := engine.DB.Accept(ctx, req)
 	if err != nil {
 		t.Fatal(err)
@@ -141,6 +146,22 @@ func TestManagedAutomationForkPublishesPausedDefinitionsOnlyAfterDisposition(t *
 		t.Fatal(err)
 	}
 	current := read()
+	if isolated {
+		if !worker.disposed || current.Children[0].State != "ready" {
+			t.Fatalf("isolated child published without disposing the copied process: %s", current.Result)
+		}
+		for _, target := range current.Children {
+			spec, err := engine.DB.GetMachineSpec(ctx, target.MachineID)
+			if err != nil || spec.Current.Isolated == nil || !*spec.Current.Isolated {
+				t.Fatalf("batch child has different isolation: %+v %v", target, err)
+			}
+			rows, err := readCopyableAutomationJobs(ctx, engine.DB.ReadDB(), target.MachineID)
+			if err != nil || len(rows) != 0 {
+				t.Fatalf("isolated batch child received automations: %+v %v", rows, err)
+			}
+		}
+		return
+	}
 	childJob, err := automation.GetJob(ctx, engine.DB.ReadDB(), childJobID)
 	if err != nil || !worker.disposed || current.Children[0].State != "ready" || childJob.State != "paused" || childJob.TaskID != "" ||
 		childJob.Generation != 1 || childJob.SourceDeviceID != "device_source" || len(childJob.Registrations) != 1 || childJob.Registrations[0].ProviderID != "" {

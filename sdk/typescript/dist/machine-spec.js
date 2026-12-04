@@ -37,6 +37,12 @@ export class MachineSpecBuilder {
     isolated(enabled = true) {
         return new MachineSpecBuilder({ ...this.#spec, isolated: enabled });
     }
+    withConnections(connections) {
+        return new MachineSpecBuilder({ ...this.#spec, connections: { ...this.#spec.connections, ...connections } });
+    }
+    withAgents(...agents) {
+        return new MachineSpecBuilder({ ...this.#spec, agents: [...new Set([...(this.#spec.agents ?? []), ...agents])] });
+    }
     withNetworks(...networks) {
         return new MachineSpecBuilder({ ...this.#spec,
             networks: [...new Set([...(this.#spec.networks ?? []), ...networks].map(network => network.toLowerCase()))],

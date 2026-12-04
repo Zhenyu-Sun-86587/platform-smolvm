@@ -34,10 +34,16 @@ export const object = (name) => runtime().object(name);
 export const panic = (message) => runtime().panic(message);
 export const defineTool = (slug, schemaHash) => ({ slug, schemaHash });
 export const defineEvent = (slug, schemaHash, required) => ({ slug, schemaHash, required });
+export function defineMachineToolkit(name, tools) {
+    return buildToolkit(name, tools, {}, true);
+}
 export function defineToolkit(name, tools, events) {
+    return buildToolkit(name, tools, events);
+}
+function buildToolkit(name, tools, events, machineScoped) {
     const bind = (alias) => {
         function address(definition) {
-            return { toolkit: name, alias, slug: definition.slug, schema_hash: definition.schemaHash };
+            return { toolkit: name, alias, slug: definition.slug, schema_hash: definition.schemaHash, machine_scoped: machineScoped };
         }
         async function tool(definition, args) {
             try {

@@ -26,7 +26,7 @@ func (c *client) snapshotVersionCommands() []*cobra.Command {
 		// A guarded replay can supply both revision and generation without
 		// reading the machine. Boot-mode inference still needs its metadata.
 		read := c.machine
-		inferMode := !cmd.Flags().Changed("capture-mode") && !clean && !recovery && !captureAutomations
+		inferMode := !cmd.Flags().Changed("capture-mode") && !clean && !recovery && !cmd.Flags().Changed("managed-automations")
 		if inferMode {
 			read = c.observeQuickMachine
 		}
@@ -41,7 +41,7 @@ func (c *client) snapshotVersionCommands() []*cobra.Command {
 		if clean || recovery || (inferMode && m.BootMode != "system") {
 			mode = "managed_tasks"
 		}
-		if captureAutomations && mode != "vm" {
+		if cmd.Flags().Changed("managed-automations") && captureAutomations && mode != "vm" {
 			return errors.New("--managed-automations requires --capture-mode=vm")
 		}
 		snapshotPurpose := purpose
@@ -58,8 +58,8 @@ func (c *client) snapshotVersionCommands() []*cobra.Command {
 		if aliasRevision > 0 {
 			body["expected_alias_revision"] = aliasRevision
 		}
-		if captureAutomations {
-			body["managed_automations"] = true
+		if cmd.Flags().Changed("managed-automations") {
+			body["managed_automations"] = captureAutomations
 		}
 		return c.mutation(cmd, http.MethodPost, res("machines", m.ID)+"/snapshots", body, m.Revision)
 	})
@@ -69,7 +69,7 @@ func (c *client) snapshotVersionCommands() []*cobra.Command {
 	save.Flags().Int64Var(&aliasRevision, "alias-revision", 0, "Expected alias revision")
 	save.Flags().StringVar(&captureMode, "capture-mode", "", "Capture mode (defaults to vm on System or managed_tasks on OCI)")
 	save.Flags().StringVar(&purpose, "purpose", "clone", "Snapshot purpose (clone or recovery)")
-	save.Flags().BoolVar(&captureAutomations, "managed-automations", false, "Save managed Automations for paused restore")
+	save.Flags().BoolVar(&captureAutomations, "managed-automations", true, "Save managed Automations for paused restore")
 	save.MarkFlagsMutuallyExclusive("clean", "recovery", "capture-mode")
 	save.MarkFlagsMutuallyExclusive("recovery", "purpose")
 	versions := sub("versions NAME", "List a snapshot's fixed versions and current alias", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {

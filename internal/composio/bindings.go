@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 
 	"sandbox-platform/internal/registry"
 )
@@ -62,6 +63,29 @@ func (s *Service) BindMachineTx(ctx context.Context, tx *sql.Tx, principal, mach
 	}
 	return MachineBinding{MachineID: machine, Toolkit: connection.Toolkit, ConnectionID: connection.ID,
 		Alias: connection.Alias, Status: "active"}, nil
+}
+
+// BindMachineSelectorTx selects a local active personal account during
+// creation without making provider calls while the store transaction is held.
+func (s *Service) BindMachineSelectorTx(ctx context.Context, tx *sql.Tx, principal, machine, toolkit, selector string) (MachineBinding, error) {
+	if !toolkitName.MatchString(toolkit) || !validToken(selector) {
+		return MachineBinding{}, registry.ErrInvalid
+	}
+	field := "alias"
+	if strings.HasPrefix(selector, connectionPrefix) {
+		field = "id"
+	}
+	var selected Connection
+	err := tx.QueryRowContext(ctx, `SELECT id,toolkit,alias FROM composio_connections
+		WHERE principal_id=? AND toolkit=? AND status='active' AND connected_account_id<>'' AND `+field+`=?`,
+		principal, toolkit, selector).Scan(&selected.ID, &selected.Toolkit, &selected.Alias)
+	if errors.Is(err, sql.ErrNoRows) {
+		return MachineBinding{}, ErrConnectionInactive
+	}
+	if err != nil {
+		return MachineBinding{}, err
+	}
+	return s.BindMachineTx(ctx, tx, principal, machine, selected)
 }
 
 func (s *Service) ResolveMachineConnection(ctx context.Context, principal, machine, toolkit string) (Connection, error) {

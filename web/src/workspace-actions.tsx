@@ -257,7 +257,7 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
   const [namesText, setNamesText] = useState("")
   const [backend, setBackend] = useState<MemoryForkBackend | "">("auto")
   const [managedAgents, setManagedAgents] = useState(false)
-  const [managedAutomations, setManagedAutomations] = useState(false)
+  const [managedAutomations, setManagedAutomations] = useState(true)
   const [isolated, setIsolated] = useState(false)
   const [bestEffort, setBestEffort] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -323,7 +323,7 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
           ...(isolated ? { isolated: true } : {}),
           ...(chosenBackend ? { memory_fork_backend: chosenBackend } : {}),
           ...(power === "running" && managedAgents ? { managed_agent_sessions: true } : {}),
-          ...(power === "running" && managedAutomations ? { managed_automations: true } : {}),
+          ...(!managedAutomations ? { managed_automations: false } : {}),
           ...(bestEffort ? { admission: "best_effort" } : {}),
           children: targetNames.map(name => ({ name })),
         }, { revision: m.revision })
@@ -332,6 +332,7 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
           child_name: targetNames[0],
           expected_generation: m.binding_generation,
           ...(deep && isolated ? { isolated: true } : {}),
+          ...(deep && !managedAutomations ? { managed_automations: false } : {}),
           ...(supportsIndependent || dormantFork ? { require_independent: true, ...(canCapture && chosenBackend ? { memory_fork_backend: chosenBackend } : {}) } : {}),
         }, { revision: m.revision })
       }
@@ -438,8 +439,8 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
           </label>
           {supportsBatch && power === "running" && <>
             <label className="row" style={{ gap: 8 }}><input type="checkbox" checked={managedAgents} onChange={event => setManagedAgents(event.target.checked)} /><span>{t("Record Agent sessions for adoption", "记录可接管的智能体会话")}</span></label>
-            <label className="row" style={{ gap: 8 }}><input type="checkbox" checked={managedAutomations} onChange={event => setManagedAutomations(event.target.checked)} /><span>{t("Copy Automation jobs in paused state", "复制自动化任务，初始状态为暂停")}</span></label>
           </>}
+          <label className="row" style={{ gap: 8 }}><input type="checkbox" checked={managedAutomations && !isolated} disabled={isolated} onChange={event => setManagedAutomations(event.target.checked)} /><span>{t("Copy Automation jobs in paused state", "复制自动化任务，初始状态为暂停")}</span></label>
           {supportsBatch && effectiveCount > 1 && (
             <label className="row" style={{ gap: 8 }}><input type="checkbox" checked={bestEffort} onChange={event => setBestEffort(event.target.checked)} /><span>{t("Best-effort admission (create as many as fit)", "尽力创建（以节点容量为限）")}</span></label>
           )}

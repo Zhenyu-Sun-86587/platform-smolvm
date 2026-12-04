@@ -13,6 +13,7 @@ import (
 
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/lifecycle"
+	"sandbox-platform/internal/localbrowser"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 )
@@ -61,6 +62,9 @@ func (s *Server) guestLocalBridgeRoutes(mux *http.ServeMux, peer auth.AttestedGu
 			devices[i].CredentialID = ""
 		}
 		return bridgeWriteDevices(w, devices, defaultDevice, access.source.DeviceID)
+	}))
+	mux.HandleFunc("GET "+guestBridgePath+"/browser/{device}", handler(func(w http.ResponseWriter, r *http.Request, secret string, access guestBridgeAccess) error {
+		return s.connectGuestBrowser(w, r, peer, verify, secret, access)
 	}))
 	mux.HandleFunc("POST "+guestBridgePath+"/requests", handler(func(w http.ResponseWriter, r *http.Request, secret string, access guestBridgeAccess) error {
 		return s.submitGuestBridge(w, r, peer, secret, access)
@@ -113,6 +117,9 @@ func (s *Server) submitGuestBridge(w http.ResponseWriter, r *http.Request, peer 
 	input.ExpiresAt = input.ExpiresAt.UTC()
 	if err := bridgeValidate(input); err != nil {
 		return err
+	}
+	if input.Type == localbrowser.Capability {
+		return registry.ErrInvalid
 	}
 	if input.Type == bridgeCurrentPNG {
 		if !access.currentClipboard || access.source.DeviceID == "" ||

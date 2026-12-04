@@ -8,15 +8,21 @@ import ts from "typescript"
 import { GuestClient } from "@sandbox-platform/client/node"
 import { vsockFetch } from "./node_modules/@sandbox-platform/client/dist/vsock.js"
 import { openObjects } from "./objects.mjs"
-import { preflight, resolveLocal } from "./preflight.mjs"
+import { machineToolkitPrefix, preflight, resolveLocal } from "./preflight.mjs"
 import { parseSchedule } from "./schedule.mjs"
 
 const runtimeKey = Symbol.for("@sandbox-platform/automation.runtime")
 
-function installLoader() {
+function installLoader(toolModules) {
   const installedPackages = new Set(["@sandbox-platform/automation", "@sandbox-platform/client"])
   return registerHooks({
     resolve(specifier, context, nextResolve) {
+      if (specifier.startsWith(machineToolkitPrefix)) {
+        const toolkit = specifier.slice(machineToolkitPrefix.length)
+        const module = toolModules.get(toolkit)
+        if (!module) throw new Error(`Import the app ${toolkit} with a literal module path in a managed automation`)
+        return nextResolve(module, context)
+      }
       const base = specifier.split("/").slice(0, 2).join("/")
       if (installedPackages.has(base)) return nextResolve(specifier, { ...context, parentURL: import.meta.url })
       try {
@@ -58,7 +64,7 @@ function guestAPI(config) {
       body: JSON.stringify(body ?? {}),
     }
     for (let attempt = 0; ; attempt++) {
-      const response = await wire(url, { ...request, signal: AbortSignal.timeout(method === "tool" ? 120000 : 20000) })
+      const response = await wire(url, { ...request, signal: AbortSignal.timeout(["tool", "machine-tool"].includes(method) ? 120000 : 20000) })
       const value = await response.json().catch(error => {
         if (response.ok) throw error
         return {}
@@ -102,9 +108,9 @@ async function main() {
     process.exitCode = 2
     return
   }
-  const plan = preflight(entry)
+  const { machine_toolkits: machineToolkits, ...plan } = preflight(entry)
   if (mode === "preflight") {
-    console.log(JSON.stringify(plan))
+    console.log(JSON.stringify({ ...plan, machine_toolkits: machineToolkits }))
     return
   }
 
@@ -125,8 +131,17 @@ async function main() {
       }
       return
     }
-  } else if (plan.bindings.length) {
+  } else if (plan.bindings.length || machineToolkits.length) {
     throw new Error("Toolkit use requires a managed Automation launch")
+  }
+
+  const toolModules = new Map()
+  for (const toolkit of machineToolkits) {
+    const { source } = await api("machine-toolkit", { toolkit })
+    const code = ts.transpileModule(source, { compilerOptions: {
+      module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext, isolatedModules: true,
+    } }).outputText
+    toolModules.set(toolkit, "data:text/javascript;base64," + Buffer.from(code).toString("base64"))
   }
 
   let objects
@@ -171,16 +186,16 @@ async function main() {
       add({ kind: "schedule", spec: schedule.spec }, callback, schedule)
     },
     on(trigger, callback) { add({ kind: "trigger", ...trigger }, callback) },
-    async tool(tool) {
+    async tool({ machine_scoped, ...tool }) {
       if (!api) throw new Error("Toolkit use requires a managed Automation launch")
-      const result = await api("tool", { ...tool, invocation_id: "inv_" + randomUUID() })
+      const result = await api(machine_scoped ? "machine-tool" : "tool", { ...tool, invocation_id: "inv_" + randomUUID() })
       if (result.state === "completed" && !result.code) return result.data
       throw Object.assign(new Error(result.code || "Tool execution failed"), result)
     },
   })
   Object.defineProperty(globalThis, runtimeKey, { value: runtime })
   publishActivity(true)
-  installLoader()
+  installLoader(toolModules)
   process.chdir(dirname(entry))
   process.argv = [process.argv[0], entry, ...args]
   await import(pathToFileURL(entry).href)

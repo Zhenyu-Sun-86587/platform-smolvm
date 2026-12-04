@@ -1,7 +1,8 @@
 import { Client, machine, task } from "./index.js"
 import type { MachineWriteOptions, Mutation, Operation, Task, TaskSpec, WriteOptions } from "./index.js"
 import { PlatformError } from "./errors.js"
-import { GuestLocalBridgeResource } from "./guest-local-bridge.js"
+import { NodeGuestLocalBridgeResource } from "./node-local-browser.js"
+export type { LocalBrowserConnector, LocalBrowserOptions, LocalCDPBrowser } from "./node-local-browser.js"
 import { GuestSelfDeleteUnknownError, guestSelfDeleteHeaders } from "./guest-self-delete.js"
 import type { GuestSelfDeleteIntent } from "./guest-self-delete.js"
 import { checkedInteger, decodeBytes, query } from "./streaming.js"
@@ -152,13 +153,14 @@ class GuestTransport {
 }
 
 export class GuestClient extends Client {
-  readonly localBridge = new GuestLocalBridgeResource(this)
+  readonly localBridge: NodeGuestLocalBridgeResource
 
   constructor({ port = 6001, connectTimeoutMs = 10000, python = "python3", wire, ...options }: GuestClientOptions = {}) {
     checkedInteger(port, "port", 1, 0xffffffff)
     checkedInteger(connectTimeoutMs, "connectTimeoutMs", 1, 0x7fffffff)
     const transport = new GuestTransport(wire ?? vsockFetch(port, connectTimeoutMs, python))
     super(relay.origin, undefined, { ...options, fetch: transport.fetch })
+    this.localBridge = new NodeGuestLocalBridgeResource(this, port)
   }
 
   identity(signal?: AbortSignal) { return this.get<GuestIdentity>("guest/identity", signal) }

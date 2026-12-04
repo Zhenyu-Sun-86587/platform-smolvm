@@ -28,6 +28,7 @@ type daemonSettings struct {
 	APIURL       string            `json:"api_url,omitempty"`
 	DeviceName   string            `json:"device_name,omitempty"`
 	SSHSync      bool              `json:"ssh_sync_enabled"`
+	Browser      bool              `json:"browser_enabled,omitempty"`
 	Bridge       bool              `json:"bridge_enabled"`
 	BridgeDevice string            `json:"bridge_device_id,omitempty"`
 	BridgeOrigin string            `json:"bridge_origin,omitempty"`
@@ -42,6 +43,7 @@ type daemonStatus struct {
 	Origin            string     `json:"origin,omitempty"`
 	Running           bool       `json:"running"`
 	SSHSync           bool       `json:"ssh_sync_enabled"`
+	Browser           bool       `json:"browser_enabled"`
 	Bridge            bool       `json:"bridge_enabled"`
 	Connected         bool       `json:"platform_connected"`
 	BridgeConnected   bool       `json:"bridge_connected"`
@@ -107,6 +109,7 @@ func (c *client) daemonLocalStatus() (daemonStatus, localProfile, daemonSettings
 	// Authorization belongs to the device that enabled it, including across
 	// logout or a subsequent sign-in under the same local profile name.
 	status.Bridge = settings.Bridge && profile.DeviceID != "" && settings.BridgeDevice == profile.DeviceID && settings.BridgeOrigin == profile.Origin
+	status.Browser = status.Bridge && settings.Browser
 	return status, profile, settings, nil
 }
 
@@ -265,17 +268,31 @@ func localClientProcessEnv() []string {
 
 func (c *client) daemonCommand() *cobra.Command {
 	command := &cobra.Command{Use: "daemon", Short: "Manage the per-user Platform daemon"}
-	var sshSync, bridge bool
+	var sshSync, bridge, browser bool
 	settings := sub("settings", "Read or change independent daemon feature settings", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
 		sshChanged := cmd.Flags().Changed("ssh-sync")
 		bridgeChanged := cmd.Flags().Changed("bridge")
-		if sshChanged || bridgeChanged {
+		browserChanged := cmd.Flags().Changed("browser")
+		if sshChanged || bridgeChanged || browserChanged {
 			err := c.editDaemonSettings(cmd.Context(), func(settings *daemonSettings) error {
 				if sshChanged {
 					settings.SSHSync = sshSync
 				}
 				if bridgeChanged {
-					return c.setLocalBridge(settings, bridge)
+					if err := c.setLocalBridge(settings, bridge); err != nil {
+						return err
+					}
+				}
+				if browserChanged && browser {
+					if !settings.Bridge {
+						return errors.New("enable the local bridge on this device before sharing Chrome")
+					}
+					if _, err := chromeExecutable(); err != nil {
+						return err
+					}
+				}
+				if browserChanged {
+					settings.Browser = browser
 				}
 				return nil
 			})
@@ -287,6 +304,7 @@ func (c *client) daemonCommand() *cobra.Command {
 	})
 	settings.Flags().BoolVar(&sshSync, "ssh-sync", true, "Set background OpenSSH Include synchronization")
 	settings.Flags().BoolVar(&bridge, "bridge", false, "Set owner-device local sharing")
+	settings.Flags().BoolVar(&browser, "browser", false, "Allow access to this device’s dedicated Chrome profile")
 	command.AddCommand(
 		settings,
 		sub("status", "Show profile and daemon status", cobra.NoArgs, c.daemonStatusCommand(c.daemonObservedStatus)),
@@ -396,7 +414,7 @@ func (c *client) runDaemon(parent context.Context) error {
 				if local, _, _, err := c.daemonLocalStatus(); err == nil {
 					changeIdentity := status.Origin != local.Origin || status.CredentialID != local.CredentialID || status.Saved != local.Saved
 					status.Saved, status.Origin, status.deviceProfile = local.Saved, local.Origin, local.deviceProfile
-					status.SSHSync, status.Bridge = local.SSHSync, local.Bridge
+					status.SSHSync, status.Bridge, status.Browser = local.SSHSync, local.Bridge, local.Browser
 					status.BridgeConnected = status.Bridge && status.BridgeConnected && !changeIdentity
 					if changeIdentity || !status.SSHSync && !status.Bridge {
 						status.Connected = false
@@ -437,6 +455,7 @@ func (c *client) superviseDaemon(ctx context.Context, runtime *daemonRuntime) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	var previous localProfile
+	var previousBrowser bool
 	var ssh, bridge daemonWorker
 	defer ssh.stop()
 	defer bridge.stop()
@@ -448,7 +467,7 @@ func (c *client) superviseDaemon(ctx context.Context, runtime *daemonRuntime) {
 		if identityChanged || !wantSSH {
 			ssh.stop()
 		}
-		if identityChanged || !wantBridge {
+		if identityChanged || !wantBridge || local.Browser != previousBrowser {
 			bridge.stop()
 		}
 		runtime.update(func(current *daemonStatus) {
@@ -458,7 +477,7 @@ func (c *client) superviseDaemon(ctx context.Context, runtime *daemonRuntime) {
 				return
 			}
 			current.Saved, current.Origin, current.deviceProfile = local.Saved, local.Origin, local.deviceProfile
-			current.SSHSync, current.Bridge = local.SSHSync, local.Bridge
+			current.SSHSync, current.Bridge, current.Browser = local.SSHSync, local.Bridge, local.Browser
 			if identityChanged {
 				current.LastSSHSync, current.SSHAliasCount = local.LastSSHSync, nil
 				current.SSHAliasConflicts = nil
@@ -471,12 +490,12 @@ func (c *client) superviseDaemon(ctx context.Context, runtime *daemonRuntime) {
 				current.BridgeConnected, current.BridgeErr = false, ""
 			}
 		})
-		previous = profile
+		previous, previousBrowser = profile, local.Browser
 		if wantSSH && ssh.cancel == nil {
 			ssh.start(ctx, func(work context.Context) { c.watchDaemonSSH(work, runtime, profile) })
 		}
 		if wantBridge && bridge.cancel == nil {
-			bridge.start(ctx, func(work context.Context) { c.pollLocalBridge(work, runtime, profile) })
+			bridge.start(ctx, func(work context.Context) { c.pollLocalBridge(work, runtime, profile, local.Browser) })
 		}
 		select {
 		case <-ctx.Done():

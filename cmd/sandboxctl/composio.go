@@ -190,6 +190,13 @@ func (c *client) composioExecute() *cobra.Command {
 	return cmd
 }
 
+func composioReceiptCommand(mode string) string {
+	if mode == "guest-execution" {
+		return "sandboxctl guest run tools receipt"
+	}
+	return "sandboxctl auth composio execution"
+}
+
 func (c *client) composioMutation(cmd *cobra.Command, path string, payload, dest any, recovery string) (json.RawMessage, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -205,8 +212,8 @@ func (c *client) composioMutation(cmd *cobra.Command, path string, payload, dest
 		if recovery != "" {
 			var upstream *apiError
 			if !errors.As(err, &upstream) || upstream.Status >= 500 || upstream.Detail.Effect == "unknown" {
-				return nil, fmt.Errorf("tool execution outcome is unknown. Query it with sandboxctl auth composio execution %s: %w",
-					headers.Get("Idempotency-Key"), err)
+				return nil, fmt.Errorf("tool execution outcome is unknown. Query it with %s %s: %w",
+					composioReceiptCommand(recovery), headers.Get("Idempotency-Key"), err)
 			}
 			return nil, err
 		}
@@ -219,8 +226,8 @@ func (c *client) composioMutation(cmd *cobra.Command, path string, payload, dest
 		err = json.Unmarshal(raw, dest)
 	}
 	if err != nil && recovery != "" {
-		return nil, fmt.Errorf("tool execution receipt is unavailable. Query it with sandboxctl auth composio execution %s: %w",
-			headers.Get("Idempotency-Key"), err)
+		return nil, fmt.Errorf("tool execution receipt is unavailable. Query it with %s %s: %w",
+			composioReceiptCommand(recovery), headers.Get("Idempotency-Key"), err)
 	}
 	return raw, err
 }

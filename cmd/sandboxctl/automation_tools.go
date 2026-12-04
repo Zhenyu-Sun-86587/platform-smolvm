@@ -111,22 +111,33 @@ func (c *client) automationToolsList(cmd *cobra.Command, toolkit, connection, qu
 	return nil
 }
 
-func (c *client) automationTool() *cobra.Command {
-	cmd := sub("tool TOOLKIT CONNECTION SLUG [--FIELD VALUE...]", "Inspect or invoke a tool using its generated schema flags", nil, func(cmd *cobra.Command, args []string) error {
-		positionals, flags, help, err := c.automationExtractToolFlags(cmd, args)
+func (c *client) automationTool(guest bool) *cobra.Command {
+	use, positionCount := "tool TOOLKIT CONNECTION SLUG [--FIELD VALUE...]", 3
+	if guest {
+		use, positionCount = "tool TOOLKIT SLUG [--FIELD VALUE...]", 2
+	}
+	cmd := sub(use, "Inspect or invoke a tool using its generated schema flags", nil, func(cmd *cobra.Command, args []string) error {
+		positionals, flags, help, err := c.automationExtractToolFlags(cmd, args, positionCount)
 		if err != nil {
 			return err
 		}
 		if len(positionals) == 0 && (help || len(args) == 0) {
 			return cmd.Help()
 		}
-		if len(positionals) != 3 {
-			return errors.New("provide TOOLKIT CONNECTION SLUG. Append --help for schema and arguments")
+		if len(positionals) != positionCount {
+			return fmt.Errorf("usage: %s. Append --help for schema and arguments", use)
 		}
-		toolkit, connection, slug := positionals[0], positionals[1], positionals[2]
-		params := url.Values{"toolkit": {toolkit}, "connection": {connection}}
+		toolkit, slug := positionals[0], positionals[positionCount-1]
+		connection, base, receipt := "", guestToolsAPI, "guest-execution"
+		if !guest {
+			connection, base, receipt = positionals[1], composioAPI, "execution"
+		}
+		params := url.Values{"toolkit": {toolkit}}
+		if connection != "" {
+			params.Set("connection", connection)
+		}
 		var catalogue automationToolCatalogue
-		if err := c.get(cmd.Context(), composioAPI+"/catalogue?"+params.Encode(), &catalogue); err != nil {
+		if err := c.get(cmd.Context(), base+"/catalogue?"+params.Encode(), &catalogue); err != nil {
 			return err
 		}
 		i := slices.IndexFunc(catalogue.Tools, func(tool composioapi.ToolSchema) bool { return strings.EqualFold(tool.Slug, slug) })
@@ -159,7 +170,11 @@ func (c *client) automationTool() *cobra.Command {
 		}
 		call := composioapi.ToolCall{Toolkit: toolkit, Connection: connection, SchemaHash: tool.Hash, Arguments: arguments}
 		var execution composioapi.ToolExecution
-		raw, err := c.composioMutation(cmd, providerAccountPath(composioAPI+"/tools", tool.Slug, "execute"), call, &execution, "execution")
+		tools := base
+		if !guest {
+			tools += "/tools"
+		}
+		raw, err := c.composioMutation(cmd, providerAccountPath(tools, tool.Slug, "execute"), call, &execution, receipt)
 		if err != nil {
 			return err
 		}
@@ -172,8 +187,8 @@ func (c *client) automationTool() *cobra.Command {
 		if err := c.print(cmd, raw); err != nil {
 			return err
 		}
-		return fmt.Errorf("tool execution %s is %s (%s). Query it with sandboxctl auth composio execution %s",
-			execution.ID, execution.State, execution.Code, execution.ID)
+		return fmt.Errorf("tool execution %s is %s (%s). Query it with %s %s",
+			execution.ID, execution.State, execution.Code, composioReceiptCommand(receipt), execution.ID)
 	})
 	// These flags are driven by the fetched catalogue, so Cobra does not parse them ahead of RunE.
 	cmd.DisableFlagParsing = true
@@ -181,7 +196,7 @@ func (c *client) automationTool() *cobra.Command {
 	return cmd
 }
 
-func (c *client) automationExtractToolFlags(cmd *cobra.Command, args []string) (positionals, tool []string, help bool, err error) {
+func (c *client) automationExtractToolFlags(cmd *cobra.Command, args []string, positionCount int) (positionals, tool []string, help bool, err error) {
 	global := cmd.InheritedFlags()
 	for i := 0; i < len(args); i++ {
 		name, value, hasValue := strings.Cut(args[i], "=")
@@ -189,7 +204,7 @@ func (c *client) automationExtractToolFlags(cmd *cobra.Command, args []string) (
 			help = true
 			continue
 		}
-		beforeFields := len(positionals) < 3
+		beforeFields := len(positionals) < positionCount
 		if beforeFields && !strings.HasPrefix(name, "-") {
 			positionals = append(positionals, args[i])
 			continue

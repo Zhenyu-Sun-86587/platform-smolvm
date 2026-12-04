@@ -157,9 +157,15 @@ func managedAutomationSnapshotFixture(t *testing.T) (*Engine, *managedSnapshotRu
 }
 
 func TestManagedAutomationSnapshotUsesFixedGateAndDefinitions(t *testing.T) {
+	t.Run("default", func(t *testing.T) { testManagedAutomationSnapshot(t, false) })
+	t.Run("isolated target", func(t *testing.T) { testManagedAutomationSnapshot(t, true) })
+}
+
+func testManagedAutomationSnapshot(t *testing.T, isolated bool) {
 	ctx := t.Context()
 	e, w, request := managedAutomationSnapshotFixture(t)
 	w.losePrepare, w.loseThaw, w.loseAdopt = true, true, true
+	request.Request = JSON(map[string]any{"capture_mode": "vm"})
 	db := e.DB
 	tx, err := db.DB().BeginTx(ctx, nil)
 	if err != nil {
@@ -250,7 +256,7 @@ func TestManagedAutomationSnapshotUsesFixedGateAndDefinitions(t *testing.T) {
 	}
 	restore := registry.AcceptRequest{Kind: rt.VMRestore, Scope: "POST /v1/restores", Key: "managed-restore",
 		PrincipalID: request.PrincipalID, Epoch: request.Epoch, Name: "restored-child", TemplateID: "t1", RuntimeInstanceID: w.route.InstanceID,
-		AllocateBinding: true, Request: JSON(map[string]string{"snapshot_id": id}), AdmitRuntime: request.AdmitRuntime}
+		AllocateBinding: true, Request: JSON(map[string]any{"snapshot_id": id, "isolated": isolated}), AdmitRuntime: request.AdmitRuntime}
 	child, _, err := db.Accept(ctx, restore)
 	if err != nil {
 		t.Fatal(err)
@@ -266,10 +272,16 @@ func TestManagedAutomationSnapshotUsesFixedGateAndDefinitions(t *testing.T) {
 	}
 	child = drive(child.ID, nil)
 	job, err := automation.GetJob(ctx, db.ReadDB(), childJobID)
+	if isolated {
+		if child.State != registry.Succeeded || !errors.Is(err, registry.ErrNotFound) || strings.Contains(string(child.Result), "paused_automations") {
+			t.Fatalf("isolated restore projected automations: %s %+v %v", child.Result, job, err)
+		}
+		return
+	}
 	if err != nil || child.State != registry.Succeeded || !strings.Contains(string(child.Result), `"paused_automations":5`) ||
-		job.State != "paused" || job.Generation != 1 || job.RunID != "" || job.TaskID != "" || job.CredentialID != background.CredentialID ||
+		job.State != "paused" || job.Generation != 1 || job.RunID != "" || job.TaskID != "" || job.CredentialID != "" ||
 		job.Registrations[0].ProviderID != "" || job.Bindings[0].ConnectionID != "" || job.SourceDeviceID != background.SourceDeviceID {
-		t.Fatal("restored Job owns stale resources or has a different definition", child, job, err)
+		t.Fatalf("restored Job has unexpected state or resources: %s %+v %v", child.Result, job, err)
 	}
 	var display string
 	if err := db.ReadDB().QueryRowContext(ctx, `SELECT name FROM automation_display_names WHERE job_id=?`, childJobID).Scan(&display); err != nil || display != "saved name" {

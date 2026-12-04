@@ -14,13 +14,15 @@ import (
 )
 
 type dormantForkIntent struct {
-	Power       registry.PowerState      `json:"source_power"`
-	Source      rt.LaunchBinding         `json:"source"`
-	Target      rt.LaunchBinding         `json:"target"`
-	Restore     *rt.StatePointSubmission `json:"restore,omitempty"`
-	DiskCapture *rt.DiskBackupRequest    `json:"disk_capture,omitempty"`
-	DiskReceipt *rt.DiskBackupReceipt    `json:"disk_receipt,omitempty"`
-	Failure     *Failure                 `json:"failure,omitempty"`
+	Power          registry.PowerState      `json:"source_power"`
+	Source         rt.LaunchBinding         `json:"source"`
+	Target         rt.LaunchBinding         `json:"target"`
+	Restore        *rt.StatePointSubmission `json:"restore,omitempty"`
+	DiskCapture    *rt.DiskBackupRequest    `json:"disk_capture,omitempty"`
+	DiskReceipt    *rt.DiskBackupReceipt    `json:"disk_receipt,omitempty"`
+	PausedJobs     json.RawMessage          `json:"paused_jobs,omitempty"`
+	PausedJobCount int                      `json:"paused_job_count,omitempty"`
+	Failure        *Failure                 `json:"failure,omitempty"`
 }
 
 type forkSlotLookup interface {
@@ -49,14 +51,14 @@ func (j *Job) driveDormantFork(ctx context.Context, routeErr error) error {
 			return err
 		}
 		var input struct {
-			ManagedAgentSessions bool `json:"managed_agent_sessions"`
-			ManagedAutomations   bool `json:"managed_automations"`
+			ManagedAgentSessions bool  `json:"managed_agent_sessions"`
+			ManagedAutomations   *bool `json:"managed_automations"`
 		}
 		if err := json.Unmarshal(j.Op.Request, &input); err != nil {
 			return j.fail(ctx, registry.ErrInvalid)
 		}
-		if input.ManagedAgentSessions || input.ManagedAutomations {
-			return j.fail(ctx, &Failure{"STATE_CONFLICT", "managed Agent and Automation forks require a running source"})
+		if input.ManagedAgentSessions {
+			return j.fail(ctx, &Failure{"STATE_CONFLICT", "managed Agent fork requires a running source"})
 		}
 		if source.InstanceID == "" || source.ExecutionEpoch < 1 {
 			return j.fail(ctx, &Failure{"STATE_CONFLICT", "fork needs an initialized System machine with a verified disk set"})
@@ -72,6 +74,16 @@ func (j *Job) driveDormantFork(ctx context.Context, routeErr error) error {
 			return j.fail(ctx, &Failure{"STATE_CONFLICT", "the fork child does not have a fresh Worker binding"})
 		}
 		plan := &dormantForkIntent{Power: j.Binding.PowerState, Source: source, Target: target}
+		isolated, err := j.IsolatedMachine(ctx, child.MachineID)
+		if err != nil {
+			return err
+		}
+		if !isolated && (input.ManagedAutomations == nil || *input.ManagedAutomations) {
+			plan.PausedJobs, plan.PausedJobCount, err = j.CapturePausedJobDefinitions(ctx, j.Binding.MachineID)
+			if err != nil {
+				return err
+			}
+		}
 		if plan.Power == registry.PowerHibernated {
 			if j.Binding.LastCaptureID == "" {
 				return j.fail(ctx, &Failure{"MEMORY_FORK_UNAVAILABLE", "the hibernated source has no retained memory point"})
@@ -382,8 +394,12 @@ func (j *Job) publishDormantFork(ctx context.Context, control rt.NativeControl, 
 			return err
 		}
 	}
+	result := map[string]any{"machine_id": j.Op.MachineID, "child_machine_id": child.MachineID, "fork_mode": mode}
+	if plan.PausedJobCount != 0 {
+		result["paused_automations"] = plan.PausedJobCount
+	}
 	return j.Done(ctx, registry.TransitionRequest{Effect: registry.EffectApplied, SourceDisposition: registry.SourceExited, ReleaseSourceLock: true,
-		Result:       JSON(map[string]string{"machine_id": j.Op.MachineID, "child_machine_id": child.MachineID, "fork_mode": mode}),
+		Result:       JSON(result),
 		ForkChildren: []registry.ForkChildTransition{{Ordinal: 0, State: "ready", Observation: &observation, ResourceProof: proof}},
 		Apply: func(ctx context.Context, tx *sql.Tx) error {
 			for _, product := range products {
@@ -391,6 +407,9 @@ func (j *Job) publishDormantFork(ctx context.Context, control rt.NativeControl, 
 					receipt.StatePoint.ProductAttachments[product.ID], "attach", product.VolumeObservation); err != nil {
 					return err
 				}
+			}
+			if err := j.RestorePausedJobDefinitions(ctx, tx, child.MachineID, plan.PausedJobs); err != nil {
+				return err
 			}
 			if j.Intent.Launch == nil {
 				return nil

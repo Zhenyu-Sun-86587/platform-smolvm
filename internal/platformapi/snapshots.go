@@ -28,7 +28,7 @@ type copyRequest struct {
 	Labels                map[string]string      `json:"labels,omitempty"`
 	CaptureMode           snapshots.CaptureMode  `json:"capture_mode,omitempty"`
 	RequireCaptureMode    snapshots.CaptureMode  `json:"require_capture_mode,omitempty"`
-	ManagedAutomations    bool                   `json:"managed_automations,omitempty"`
+	ManagedAutomations    *bool                  `json:"managed_automations,omitempty"`
 	FromSnapshot          string                 `json:"from_snapshot,omitempty"`
 	SnapshotName          string                 `json:"snapshot_name,omitempty"`
 	SnapshotVersion       string                 `json:"snapshot_version,omitempty"`
@@ -46,6 +46,10 @@ type copyRequest struct {
 	VolumeRestorePolicy   rt.VolumeRestorePolicy `json:"volume_restore_policy,omitempty"`
 	NetworkMode           string                 `json:"network_mode,omitempty"`
 	Isolated              *bool                  `json:"isolated,omitempty"`
+}
+
+func (v copyRequest) includesAutomations() bool {
+	return v.ManagedAutomations != nil && *v.ManagedAutomations
 }
 
 // A historical snapshot can continue using its pinned reader and immutable
@@ -123,7 +127,7 @@ func (s *Server) snapshotRoutes() {
 				return registry.ErrInvalid
 			}
 			if route == "POST /v1/machines/{machine}/checkpoints" {
-				if v.Name != "" || v.Purpose != "" || v.CaptureMode != "" || v.ManagedAutomations {
+				if v.Name != "" || v.Purpose != "" || v.CaptureMode != "" || v.includesAutomations() {
 					return registry.ErrInvalid
 				}
 				v.MachineCheckpoint, v.CaptureMode, v.Purpose = true, snapshots.CaptureVM, "recovery"
@@ -150,7 +154,7 @@ func (s *Server) snapshotRoutes() {
 				if v.MachineCheckpoint {
 					req.OnAccepted = admitMachineCheckpoint
 				}
-				if v.ManagedAutomations && v.CaptureMode != snapshots.CaptureVM {
+				if v.includesAutomations() && v.CaptureMode != snapshots.CaptureVM {
 					return &lifecycle.Failure{Code: "CAPTURE_MODE_CONFLICT", Message: "managed Automations require a full VM state point"}
 				}
 				if v.Name != "" {
@@ -186,7 +190,7 @@ func (s *Server) snapshotRoutes() {
 					return registry.ErrInvalid
 				}
 			case "clone":
-				if v.ManagedAutomations {
+				if v.includesAutomations() {
 					return registry.ErrInvalid
 				}
 				if v.CopyPolicy != "" && v.CopyPolicy != "managed_clean" {
@@ -252,7 +256,7 @@ func (s *Server) snapshotRoutes() {
 				if v.RequireCaptureMode == snapshots.CaptureVM && item.VM == nil {
 					return &lifecycle.Failure{Code: "CAPTURE_MODE_CONFLICT", Message: "this action requires a full VM state point"}
 				}
-				if v.ManagedAutomations && !item.ManagedAutomations {
+				if v.includesAutomations() && !item.ManagedAutomations {
 					return managedAutomationPolicyMismatch()
 				}
 				req.OnAccepted = func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
@@ -405,7 +409,15 @@ func (s *Server) copyJob(ctx context.Context, j *lifecycle.Job) error {
 		}
 		v.SnapshotID = id
 		if j.Op.Kind == "snapshot" {
-			return j.Done(ctx, registry.TransitionRequest{Effect: "applied", Result: lifecycle.JSON(map[string]string{"snapshot_id": id}),
+			result := map[string]any{"snapshot_id": id}
+			item, err := s.Snapshots.Get(ctx, id)
+			if err != nil {
+				return err
+			}
+			if item.CapturedAutomations != nil {
+				result["captured_automations"] = *item.CapturedAutomations
+			}
+			return j.Done(ctx, registry.TransitionRequest{Effect: "applied", Result: lifecycle.JSON(result),
 				Apply: func(ctx context.Context, tx *sql.Tx) error {
 					return snapshots.CompleteVersion(ctx, tx, j.Op.ID, id, j.Op.MachineID)
 				}})
@@ -491,6 +503,20 @@ func (s *Server) capture(ctx context.Context, j *lifecycle.Job, b registry.Bindi
 	if err != nil {
 		return "", err
 	}
+	var definitions json.RawMessage
+	var count int
+	if (j.Op.Kind == "snapshot" || j.Op.Kind == "clone") && !paused {
+		var input copyRequest
+		if err := json.Unmarshal(j.Op.Request, &input); err != nil {
+			return "", err
+		}
+		if input.ManagedAutomations == nil || *input.ManagedAutomations {
+			definitions, count, err = j.CapturePausedJobDefinitions(ctx, m.ID)
+			if err != nil {
+				return "", err
+			}
+		}
+	}
 	pr, pw := io.Pipe()
 	go func() {
 		var err error
@@ -505,7 +531,7 @@ func (s *Server) capture(ctx context.Context, j *lifecycle.Job, b registry.Bindi
 		}
 		pw.CloseWithError(err)
 	}()
-	manifest := snapshots.Manifest{TemplateID: m.TemplateID, TemplateDigest: tpl.ImageDigest, SourceMachineID: m.ID, SourceGeneration: b.Generation, OperationID: j.Op.ID, Purpose: purpose, TaskContent: content, GuestStatus: guest, CaptureReceipt: evidence, Dependencies: []string{}, Environment: capturedEnvironment, Product: product, DefaultHTTPS: &defaultHTTPS}
+	manifest := snapshots.Manifest{TemplateID: m.TemplateID, TemplateDigest: tpl.ImageDigest, SourceMachineID: m.ID, SourceGeneration: b.Generation, OperationID: j.Op.ID, Purpose: purpose, TaskContent: content, GuestStatus: guest, CaptureReceipt: evidence, Dependencies: []string{}, Environment: capturedEnvironment, Product: product, DefaultHTTPS: &defaultHTTPS, JobDefinitions: definitions, JobDefinitionCount: count}
 	artifact, err := snapshots.Capture(dir, pr, 1<<40, manifest, s.Snapshots.KeyID, s.Snapshots.Key)
 	pr.CloseWithError(err)
 	if err != nil {
@@ -712,7 +738,15 @@ func (s *Server) restore(ctx context.Context, j *lifecycle.Job, old *registry.Bi
 	x := lifecycle.Evidence(o)
 	x.GuestManagementStatus = "ready"
 	x.GuestManagementEvidence = lifecycle.JSON(map[string]any{"task_manager": reply.Binding, "ssh_ready": true, "ssh_host_key": pub, "ssh_key_revision": keyRev})
-	result := map[string]string{"machine_id": m.ID, "snapshot_id": item.ID}
+	result := map[string]any{"machine_id": m.ID, "snapshot_id": item.ID}
+	isolated, err := j.IsolatedMachine(ctx, m.ID)
+	if err != nil {
+		return err
+	}
+	copyJobs := j.Op.Kind != "rollback" && !isolated && len(manifest.JobDefinitions) > 0
+	if copyJobs {
+		result["paused_automations"] = manifest.JobDefinitionCount
+	}
 	if fence.artifact != "" {
 		result["pre_replacement_snapshot_id"] = fence.artifact
 	}
@@ -744,6 +778,11 @@ func (s *Server) restore(ctx context.Context, j *lifecycle.Job, old *registry.Bi
 		}
 		if targetEnvironment != nil {
 			if err := environment.RestoreConfiguration(ctx, tx, m.ID, *targetEnvironment); err != nil {
+				return err
+			}
+		}
+		if copyJobs {
+			if err := j.RestorePausedJobDefinitions(ctx, tx, m.ID, manifest.JobDefinitions); err != nil {
 				return err
 			}
 		}

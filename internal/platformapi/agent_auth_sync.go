@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"sandbox-platform/internal/agentauth"
@@ -15,9 +16,10 @@ import (
 type agentTarget struct {
 	ID, Name, Execution, Power string
 	Run                        int64
+	SpecAgents                 []string
 }
 
-const agentTargetQuery = `SELECT m.id,m.name,` + agentauth.ExecutionKey + `,coalesce(b.power_state,''),coalesce(b.agent_auth_run,0) FROM machines m LEFT JOIN runtime_bindings b ON b.id=m.current_binding_id WHERE m.creator_principal_id=? AND m.deleted_at IS NULL`
+const agentTargetQuery = `SELECT m.id,m.name,` + agentauth.ExecutionKey + `,coalesce(b.power_state,''),coalesce(b.agent_auth_run,0),coalesce(json_extract(spec.current_json,'$.agents'),'[]') FROM machines m LEFT JOIN machine_specs spec ON spec.machine_id=m.id LEFT JOIN runtime_bindings b ON b.id=m.current_binding_id WHERE m.creator_principal_id=? AND m.deleted_at IS NULL`
 
 func (s *Server) agentTargets(ctx context.Context, owner, id string) ([]agentTarget, error) {
 	query := agentTargetQuery
@@ -36,7 +38,11 @@ func (s *Server) agentTargets(ctx context.Context, owner, id string) ([]agentTar
 	targets := []agentTarget{}
 	for rows.Next() {
 		var t agentTarget
-		if err := rows.Scan(&t.ID, &t.Name, &t.Execution, &t.Power, &t.Run); err != nil {
+		var agents string
+		if err := rows.Scan(&t.ID, &t.Name, &t.Execution, &t.Power, &t.Run, &agents); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(agents), &t.SpecAgents); err != nil {
 			return nil, err
 		}
 		targets = append(targets, t)
@@ -153,7 +159,7 @@ func (s *Server) syncAgent(ctx context.Context, owner, provider, id string, auto
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return nil, err
 			}
-			if connected && !auto {
+			if connected && !auto && !slices.Contains(t.SpecAgents, provider) {
 				if !pending {
 					continue
 				}
@@ -221,7 +227,12 @@ func (s *Server) reconcileAgentAuth(ctx context.Context) {
 	if err != nil || control.Maintenance {
 		return
 	}
-	rows, err := s.DB.ReadDB().QueryContext(ctx, `SELECT a.principal_id,a.provider FROM agent_accounts a JOIN principals p ON p.id=a.principal_id WHERE (a.auto_sync=1 AND p.disabled=0) OR a.secret IS NULL OR (p.disabled=0 AND EXISTS(SELECT 1 FROM agent_account_deliveries d WHERE d.principal_id=a.principal_id AND d.provider=a.provider AND d.cleanup_pending=1))`)
+	rows, err := s.DB.ReadDB().QueryContext(ctx, `SELECT a.principal_id,a.provider FROM agent_accounts a JOIN principals p ON p.id=a.principal_id
+		WHERE ((a.auto_sync=1 OR EXISTS (
+		        SELECT 1 FROM machines m JOIN machine_specs spec ON spec.machine_id=m.id
+		        JOIN json_each(spec.current_json,'$.agents') selected ON selected.value=a.provider
+		        WHERE m.creator_principal_id=a.principal_id AND m.deleted_at IS NULL
+		    )) AND p.disabled=0) OR a.secret IS NULL OR (p.disabled=0 AND EXISTS(SELECT 1 FROM agent_account_deliveries d WHERE d.principal_id=a.principal_id AND d.provider=a.provider AND d.cleanup_pending=1))`)
 	if err != nil {
 		return
 	}
@@ -265,14 +276,15 @@ func (s *Server) useAgentSubscription(ctx context.Context, owner string, b regis
 		return err
 	}
 	defer unlock()
+	targets, err := s.agentTargets(ctx, owner, b.MachineID)
+	if err != nil {
+		return err
+	}
+	auto = auto || slices.Contains(targets[0].SpecAgents, provider)
 	if auto {
 		if _, err := s.syncAgent(ctx, owner, provider, b.MachineID, true); err != nil {
 			return err
 		}
-	}
-	targets, err := s.agentTargets(ctx, owner, b.MachineID)
-	if err != nil {
-		return err
 	}
 	items, err := s.agentMachineStatuses(ctx, owner, targets[0])
 	if err != nil {

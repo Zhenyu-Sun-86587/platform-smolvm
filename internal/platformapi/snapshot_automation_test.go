@@ -100,7 +100,7 @@ func TestManagedAutomationPolicyFollowsFixedSnapshotVersion(t *testing.T) {
 			t.Fatal(err)
 		}
 		var request copyRequest
-		if err := json.Unmarshal(restored.Request, &request); err != nil || request.SnapshotID != id || request.ManagedAutomations != managed {
+		if err := json.Unmarshal(restored.Request, &request); err != nil || request.SnapshotID != id || request.includesAutomations() != managed {
 			t.Fatalf("fixed restore intent = %s, want %s managed=%t (%v)", restored.Request, id, managed, err)
 		}
 		var pin string

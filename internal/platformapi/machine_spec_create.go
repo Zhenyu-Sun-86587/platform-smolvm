@@ -5,7 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
+	"time"
 
+	"sandbox-platform/internal/agentauth"
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/lifecycle"
@@ -85,6 +89,14 @@ func (s *Server) resolveMachineSpecCreate(p auth.Principal, input *machineSpecCr
 		}
 
 	}
+	if len(spec.Connections) != 0 || len(spec.Agents) != 0 {
+		if err := p.Authorize(auth.ActionManage, ""); err != nil {
+			return nil, err
+		}
+		if spec.Isolated != nil && *spec.Isolated {
+			return nil, conflict("isolated machines cannot use personal app connections or agent accounts")
+		}
+	}
 	if len(spec.Networks) != 0 {
 		if err := p.Authorize(auth.ActionAdmin, ""); err != nil {
 			return nil, err
@@ -108,6 +120,9 @@ func completeMachineSpecCreate(input lifecycle.Create, product *machinespec.Spec
 	}
 	if boot != rt.BootSystem && (len(product.Networks) != 0 || product.AutoSuspend != nil || product.AutoHibernate != nil || product.IdleIgnoreOutbound != nil) {
 		return nil, fmt.Errorf("%w: Networks and Spec lifecycle options require a managed System machine", registry.ErrInvalid)
+	}
+	if (len(product.Connections) != 0 || len(product.Agents) != 0) && (boot != rt.BootSystem || guestRelease == "") {
+		return nil, fmt.Errorf("%w: Spec app connections and agent accounts require a managed System template", registry.ErrInvalid)
 	}
 	spec := *product
 	spec.Base = input.TemplateID
@@ -133,4 +148,31 @@ func (s *Server) createMachineSpecDefaults(input lifecycle.Create, boot template
 		}
 		return s.createDefaults(resolved, boot, implicitBoot, managed, true)(ctx, tx)
 	}
+}
+
+// Bind personal dependencies inside create admission so failing one leaves
+// neither a machine nor any partial bindings.
+func (s *Server) bindMachineSpecAccounts(ctx context.Context, tx *sql.Tx, p auth.Principal, machine string, spec *machinespec.Spec) error {
+	for _, toolkit := range slices.Sorted(maps.Keys(spec.Connections)) {
+		selector := spec.Connections[toolkit]
+		if _, err := s.automation.accounts.BindMachineSelectorTx(ctx, tx, p.ID, machine, toolkit, selector); err != nil {
+			return composioError(err)
+		}
+	}
+	for _, provider := range spec.Agents {
+		if !slices.Contains(agentauth.Providers, provider) {
+			return fmt.Errorf("%w: unsupported agent account %q", registry.ErrInvalid, provider)
+		}
+		var connected bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_accounts
+			WHERE principal_id=? AND provider=? AND secret IS NOT NULL AND (expires_at=0 OR expires_at>?))`,
+			p.ID, provider, time.Now().Unix()).Scan(&connected)
+		if err != nil {
+			return err
+		}
+		if !connected {
+			return &lifecycle.Failure{Code: "AGENT_ACCOUNT_UNAVAILABLE", Message: "Connect your " + provider + " agent account before selecting it in this machine Spec"}
+		}
+	}
+	return nil
 }

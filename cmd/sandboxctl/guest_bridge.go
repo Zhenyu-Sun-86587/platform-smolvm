@@ -48,7 +48,7 @@ func (c *client) guestBridgeCommand() *cobra.Command {
 	})
 	receipt.Flags().StringVar(&grant, "grant", "", "Renew the grant recorded in the original receipt")
 	group.AddCommand(c.bridgeDevicesCommand(guestBridgePath), c.bridgeReadCommandAt(guestBridgePath, bridgeFileList),
-		c.bridgeReadCommandAt(guestBridgePath, bridgeFileRead), clipboard, receipt)
+		c.bridgeReadCommandAt(guestBridgePath, bridgeFileRead), c.guestBrowserCommand(), clipboard, receipt)
 	return group
 }
 

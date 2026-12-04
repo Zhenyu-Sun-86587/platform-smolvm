@@ -35,6 +35,11 @@ The gear opens **Sandbox Menu Settings**, where you can pair, sign in, and sign 
 
 Start or stop the background sync daemon in Settings. **Devices…** shows device availability and the server-selected default. From there you can revoke a device, enable or disable this Mac’s local bridge or SSH alias sync, install the managed OpenSSH Include and explicitly share a clipboard image. Re-pair a revoked device to authorize it again. The power button quits the menu app. The daemon can continue running independently.
 
+Enable **Share Dedicated Chrome** in Settings to allow an authorized Guest
+to connect through Playwright. Chrome uses a separate profile for the paired
+device. Turn off **Share Dedicated Chrome** to close its access.
+
+
 ### How the app is organized
 
 | Source | Responsibility |

@@ -258,7 +258,7 @@ type providerToolResult struct {
 }
 
 func (s *ToolService) Execute(ctx context.Context, intent registry.MutationRequest, slug string, call ToolCall) (ToolExecution, error) {
-	return s.execute(ctx, intent, slug, call, nil, func(ctx context.Context) (Connection, error) {
+	return s.execute(ctx, intent, slug, call, toolDispatchFence{}, func(ctx context.Context) (Connection, error) {
 		return s.connection(ctx, intent.PrincipalID, call.Toolkit, call.Connection)
 	})
 }
@@ -289,12 +289,35 @@ func (s *ToolService) ExecuteJobTool(ctx context.Context, job JobToolScope, tool
 		PrincipalID: job.PrincipalID, Epoch: job.ControlEpoch, Key: job.InvocationID, Request: request,
 		Scope: fmt.Sprintf("POST /internal/composio/jobs/%s/generations/%d/tools/%s", url.PathEscape(job.JobID), job.Generation, slug),
 	}
-	return s.execute(ctx, intent, slug, call, &job, func(ctx context.Context) (Connection, error) {
+	return s.execute(ctx, intent, slug, call, toolDispatchFence{job: &job}, func(ctx context.Context) (Connection, error) {
 		return s.provider.ResolveJobConnection(ctx, job.PrincipalID, job.JobID, job.Generation, toolkit)
 	})
 }
 
-func (s *ToolService) execute(ctx context.Context, intent registry.MutationRequest, slug string, call ToolCall, job *JobToolScope, resolve func(context.Context) (Connection, error)) (ToolExecution, error) {
+// MachineToolScope is derived from the attested Guest and the host's
+// selected machine binding. The Guest cannot substitute a personal account.
+type MachineToolScope struct {
+	OwnerID, MachineID string
+	Connection         Connection
+	Check              func(context.Context) error
+}
+
+type toolDispatchFence struct {
+	job     *JobToolScope
+	machine *MachineToolScope
+}
+
+func (s *ToolService) ExecuteMachineTool(ctx context.Context, intent registry.MutationRequest, machine MachineToolScope, slug string, call ToolCall) (ToolExecution, error) {
+	if call.Connection != "" || machine.OwnerID == "" || machine.MachineID == "" ||
+		machine.Connection.ID == "" || machine.Connection.Toolkit != call.Toolkit || machine.Check == nil {
+		return ToolExecution{}, registry.ErrInvalid
+	}
+	return s.execute(ctx, intent, slug, call, toolDispatchFence{machine: &machine}, func(ctx context.Context) (Connection, error) {
+		return s.connection(ctx, machine.OwnerID, call.Toolkit, machine.Connection.ID)
+	})
+}
+
+func (s *ToolService) execute(ctx context.Context, intent registry.MutationRequest, slug string, call ToolCall, fence toolDispatchFence, resolve func(context.Context) (Connection, error)) (ToolExecution, error) {
 	if !executionID.MatchString(intent.Key) || !toolkitSlug.MatchString(call.Toolkit) ||
 		!catalogueSlug.MatchString(slug) || (call.SchemaHash != "" && !hexHash.MatchString(call.SchemaHash)) {
 		return ToolExecution{}, registry.ErrInvalid
@@ -334,7 +357,7 @@ func (s *ToolService) execute(ctx context.Context, intent registry.MutationReque
 	}
 
 	dispatchCtx, stop := context.WithTimeout(ctx, toolDispatchTimeout)
-	execution, err = s.dispatch(dispatchCtx, intent, execution, call, args, job, resolve)
+	execution, err = s.dispatch(dispatchCtx, intent, execution, call, args, fence, resolve)
 	stop()
 	// The remote call may finish as the client disconnects. Preserve any refs
 	// and outcome with a bounded context independent of the request.
@@ -353,7 +376,7 @@ func (s *ToolService) execute(ctx context.Context, intent registry.MutationReque
 	return execution, nil
 }
 
-func (s *ToolService) dispatch(ctx context.Context, intent registry.MutationRequest, execution ToolExecution, call ToolCall, args map[string]any, job *JobToolScope, resolve func(context.Context) (Connection, error)) (ToolExecution, error) {
+func (s *ToolService) dispatch(ctx context.Context, intent registry.MutationRequest, execution ToolExecution, call ToolCall, args map[string]any, fence toolDispatchFence, resolve func(context.Context) (Connection, error)) (ToolExecution, error) {
 	conn, err := resolve(ctx)
 	if err != nil {
 		return execution, err
@@ -391,7 +414,7 @@ func (s *ToolService) dispatch(ctx context.Context, intent registry.MutationRequ
 	}
 	execution.ProviderSessionID = session.ID
 	execution.State, execution.Effect = "dispatching", "unknown"
-	if err := s.markDispatching(ctx, intent, &execution, conn, job); err != nil {
+	if err := s.markDispatching(ctx, intent, &execution, conn, fence); err != nil {
 		return execution, err
 	}
 	input["session_id"], input["arguments"] = session.ID, call.Arguments
@@ -432,7 +455,7 @@ func (s *ToolService) dispatch(ctx context.Context, intent registry.MutationRequ
 	return execution, nil
 }
 
-func (s *ToolService) markDispatching(ctx context.Context, intent registry.MutationRequest, execution *ToolExecution, conn Connection, job *JobToolScope) error {
+func (s *ToolService) markDispatching(ctx context.Context, intent registry.MutationRequest, execution *ToolExecution, conn Connection, fence toolDispatchFence) error {
 	execution.UpdatedAt = time.Now().UnixMilli()
 	query := `UPDATE composio_tool_executions SET connection_id=?,schema_hash=?,
 		state='dispatching',effect='unknown',provider_session_id=?,updated_at=?
@@ -440,7 +463,7 @@ func (s *ToolService) markDispatching(ctx context.Context, intent registry.Mutat
 		AND EXISTS (SELECT 1 FROM meta WHERE id=1 AND control_epoch=? AND maintenance=0)`
 	args := []any{conn.ID, execution.SchemaHash, execution.ProviderSessionID, execution.UpdatedAt,
 		intent.PrincipalID, execution.ID, intent.Epoch}
-	if job != nil {
+	if job := fence.job; job != nil {
 		// Fence a job generation in the same statement that commits the
 		// dispatch intent. Preparing a provider session can take several seconds.
 		query += ` AND EXISTS (SELECT 1 FROM composio_job_bindings b
@@ -448,6 +471,17 @@ func (s *ToolService) markDispatching(ctx context.Context, intent registry.Mutat
 			WHERE b.principal_id=? AND b.job_id=? AND b.toolkit=? AND b.job_generation=?
 			AND b.connection_id=? AND c.connected_account_id=? AND c.status='active')`
 		args = append(args, job.PrincipalID, job.JobID, conn.Toolkit, job.Generation, conn.ID, conn.ConnectedAccountID)
+	}
+	if machine := fence.machine; machine != nil {
+		if err := machine.Check(ctx); err != nil {
+			return err
+		}
+		query += ` AND EXISTS (SELECT 1 FROM composio_machine_bindings b
+			JOIN composio_connections c ON c.id=b.connection_id AND c.principal_id=b.principal_id
+			JOIN machines m ON m.id=b.machine_id AND m.deleted_at IS NULL
+			WHERE b.principal_id=? AND b.machine_id=? AND b.toolkit=? AND b.connection_id=?
+			AND c.connected_account_id=? AND c.status='active')`
+		args = append(args, machine.OwnerID, machine.MachineID, conn.Toolkit, conn.ID, conn.ConnectedAccountID)
 	}
 	result, err := s.store.DB().ExecContext(ctx, query, args...)
 	if err != nil {

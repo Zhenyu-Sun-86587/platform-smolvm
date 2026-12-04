@@ -19,6 +19,7 @@ import (
 
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/lifecycle"
+	"sandbox-platform/internal/localbrowser"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 )
@@ -110,6 +111,7 @@ type bridgeRequest struct {
 	targetCredential string
 	fence            func(context.Context) error
 	receipt          *guestBridgeReceipt
+	browser          *bridgeBrowserSession
 	maxResultBytes   int64
 	release          func()
 	redeliverAt      time.Time
@@ -146,6 +148,7 @@ func (s *Server) localBridgeRoutes() {
 	s.route("POST "+localBridgePath+"/connect", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		return b.connect(s, w, r, p)
 	})
+	s.route("GET "+localBridgePath+"/requests/{request}/browser", s.attachDeviceBrowser)
 	s.route("GET "+localBridgePath+"/devices", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		return b.devices(s, w, r, p)
 	})
@@ -190,7 +193,7 @@ func (b *localBridge) checkRequest(ctx context.Context, s *Server, item *bridgeR
 	if !time.Now().Before(item.delivery.ExpiresAt) {
 		return bridgeExpired()
 	}
-	if item.receipt == nil {
+	if item.receipt == nil && item.browser == nil {
 		if err := s.CheckAccessPrincipal(ctx, item.source, ""); err != nil {
 			return err
 		}
@@ -258,12 +261,12 @@ func (b *localBridge) connect(s *Server, w http.ResponseWriter, r *http.Request,
 	if err := enrollmentJSON(w, r, &input, 1024); err != nil {
 		return err
 	}
-	if len(input.Capabilities) > 3 {
+	if len(input.Capabilities) > 4 {
 		return registry.ErrInvalid
 	}
 	slices.Sort(input.Capabilities)
 	for index, value := range input.Capabilities {
-		if value != "files" && !bridgeClipboardType(value) || index > 0 && value == input.Capabilities[index-1] {
+		if value != "files" && value != localbrowser.Capability && !bridgeClipboardType(value) || index > 0 && value == input.Capabilities[index-1] {
 			return registry.ErrInvalid
 		}
 	}
@@ -388,7 +391,7 @@ func bridgeCapability(kind string) string {
 	switch kind {
 	case "file_read", "file_list":
 		return "files"
-	case "clipboard_png", bridgeCurrentPNG:
+	case "clipboard_png", bridgeCurrentPNG, localbrowser.Capability:
 		return kind
 	default:
 		return ""
@@ -579,7 +582,7 @@ func (b *localBridge) submit(s *Server, w http.ResponseWriter, r *http.Request, 
 		return err
 	}
 	input.ExpiresAt = input.ExpiresAt.UTC()
-	if input.Type == bridgeCurrentPNG {
+	if input.Type == bridgeCurrentPNG || input.Type == localbrowser.Capability {
 		return auth.ErrForbidden
 	}
 	if err := bridgeValidate(input); err != nil {
@@ -794,7 +797,7 @@ func (b *localBridge) put(s *Server, w http.ResponseWriter, r *http.Request, p a
 	b.mu.Lock()
 	item := b.requests[key]
 	switch {
-	case item == nil || item.delivery.DeviceID != p.DeviceID || item.targetCredential != p.CredentialID:
+	case item == nil || item.browser != nil || item.delivery.DeviceID != p.DeviceID || item.targetCredential != p.CredentialID:
 		b.mu.Unlock()
 		return registry.ErrNotFound
 	case !time.Now().Before(item.delivery.ExpiresAt):

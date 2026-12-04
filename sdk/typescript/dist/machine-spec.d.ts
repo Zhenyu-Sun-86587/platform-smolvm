@@ -14,6 +14,7 @@ export type SpecDeleteAfter = {
     cron: string;
     seconds?: never;
 };
+export type SpecAgent = "claude-code" | "codex" | "antigravity";
 export type MachineSpec = {
     version: 1;
     base?: string;
@@ -21,6 +22,8 @@ export type MachineSpec = {
     env?: Record<string, string>;
     secrets?: Record<string, string>;
     labels?: Record<string, string>;
+    connections?: Record<string, string>;
+    agents?: SpecAgent[];
     networks?: string[];
     isolated?: boolean;
     packages?: string[];
@@ -35,7 +38,7 @@ type NullableFields<T> = {
     [P in keyof T]?: T[P] | null;
 };
 export type RestoreMachineSpec = Pick<MachineSpec, "version" | "labels" | "env" | "networks" | "isolated">;
-export type MachineSpecPatch = NullableFields<Omit<MachineSpec, "size" | "env" | "secrets" | "labels" | "delete_after" | "isolated">> & {
+export type MachineSpecPatch = NullableFields<Omit<MachineSpec, "size" | "env" | "secrets" | "labels" | "delete_after" | "isolated" | "connections" | "agents">> & {
     size?: NullableFields<SpecSize> | null;
     env?: Record<string, string | null> | null;
     secrets?: Record<string, string | null> | null;
@@ -57,6 +60,8 @@ export declare class MachineSpecBuilder {
     withSecrets(secrets: Readonly<Record<string, string>>): MachineSpecBuilder;
     withLabels(labels: Readonly<Record<string, string>>): MachineSpecBuilder;
     isolated(enabled?: boolean): MachineSpecBuilder;
+    withConnections(connections: Readonly<Record<string, string>>): MachineSpecBuilder;
+    withAgents(...agents: SpecAgent[]): MachineSpecBuilder;
     withNetworks(...networks: string[]): MachineSpecBuilder;
     withPackages(...packages: string[]): MachineSpecBuilder;
     withDeleteAfter(rule: SpecDeleteAfter): MachineSpecBuilder;

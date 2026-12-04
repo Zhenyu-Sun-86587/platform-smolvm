@@ -1,6 +1,7 @@
 import { Client } from "./index.js";
 import type { MachineWriteOptions, Mutation, Operation, Task, TaskSpec, WriteOptions } from "./index.js";
-import { GuestLocalBridgeResource } from "./guest-local-bridge.js";
+import { NodeGuestLocalBridgeResource } from "./node-local-browser.js";
+export type { LocalBrowserConnector, LocalBrowserOptions, LocalCDPBrowser } from "./node-local-browser.js";
 import type { GuestSelfDeleteIntent } from "./guest-self-delete.js";
 import { type ClientOptions, type Fetcher } from "./transport.js";
 export interface GuestClientOptions extends Omit<ClientOptions, "fetch"> {
@@ -34,7 +35,7 @@ export interface GuestExecResult {
     exit_code: number;
 }
 export declare class GuestClient extends Client {
-    readonly localBridge: GuestLocalBridgeResource;
+    readonly localBridge: NodeGuestLocalBridgeResource;
     constructor({ port, connectTimeoutMs, python, wire, ...options }?: GuestClientOptions);
     identity(signal?: AbortSignal): Promise<GuestIdentity>;
     /** Prepare an intent that management can use even if the Guest exits before its reply. */

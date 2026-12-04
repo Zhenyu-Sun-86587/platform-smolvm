@@ -73,7 +73,7 @@ func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v 
 	if v.RequireCaptureMode == snapshots.CaptureVM && item.VM == nil {
 		return resolved, &lifecycle.Failure{Code: "CAPTURE_MODE_CONFLICT", Message: "this action requires a full VM state point"}
 	}
-	if v.ManagedAutomations && !item.ManagedAutomations {
+	if v.includesAutomations() && !item.ManagedAutomations {
 		return resolved, managedAutomationPolicyMismatch()
 	}
 	if item.ManagedAutomations && item.CapturedAutomations == nil {
@@ -161,7 +161,7 @@ func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v 
 		resolved.RuntimeInstanceID, resolved.DesiredPower = item.VM.RuntimeInstanceID, "running"
 		resolved.DefaultIdlePolicy = lifecycle.JSON(lifecycle.IdlePolicy{Enabled: false})
 	}
-	v.SnapshotID, v.ManagedAutomations = item.ID, item.ManagedAutomations
+	v.SnapshotID, v.ManagedAutomations = item.ID, &item.ManagedAutomations
 	if localErr != nil {
 		return resolved, &archivedRestore{item}
 	}

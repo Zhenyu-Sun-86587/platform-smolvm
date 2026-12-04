@@ -44,6 +44,13 @@ class MachineSpecBuilder:
     def with_labels(self, labels):
         return self._with_mapping("labels", labels)
 
+    def with_connections(self, connections):
+        return self._with_mapping("connections", connections)
+
+    def with_agents(self, *agents):
+        spec = self.build()
+        return MachineSpecBuilder({**spec, "agents": list(dict.fromkeys([*spec.get("agents", []), *agents]))})
+
     def _with_mapping(self, key, values):
         spec = self.build()
         return MachineSpecBuilder({**spec, key: {**spec.get(key, {}), **values}})
