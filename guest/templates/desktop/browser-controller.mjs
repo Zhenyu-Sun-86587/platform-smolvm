@@ -11,7 +11,7 @@ let context;
 async function browser() {
   if (!context) {
     context = await chromium.launchPersistentContext(join(process.env.HOME, '.config/sandbox-browser'), {
-      channel: 'chromium', headless: false,
+      channel: 'chromium', headless: false, timeout: 20_000,
     });
     context.on('close', () => { context = undefined; });
   }
@@ -74,7 +74,7 @@ async function invoke(args) {
   if (args.length === 0) command = ['open', startPage];
   else if (String(args[0]).includes('://') || args[0].startsWith('about:')) command = ['open', ...args];
   const raw = await new Promise((resolve, reject) => {
-    const outgoing = request({ socketPath, path: '/', method: 'POST', timeout: 25_000 }, (incoming) => {
+    const outgoing = request({ socketPath, path: '/', method: 'POST', timeout: 40_000 }, (incoming) => {
       incoming.setEncoding('utf8');
       let result = '';
       incoming.on('data', (chunk) => { result += chunk; });

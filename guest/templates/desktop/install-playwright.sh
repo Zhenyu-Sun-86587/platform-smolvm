@@ -36,3 +36,7 @@ install -Dm755 "$source_dir/sandbox-playwright" "$root/usr/local/bin/sandbox-pla
 install -Dm755 "$source_dir/sandbox-browser" "$root/usr/local/bin/sandbox-browser"
 install -Dm755 "$source_dir/start-session" "$root/usr/local/libexec/sandbox-desktop-session"
 install -Dm644 "$source_dir/browser-controller.mjs" "$root$destination/controller.mjs"
+
+# Offline extraction may preserve the development user's ownership and mode.
+chown -hR 0:0 "$root$destination"
+find "$root$destination" \( -type d -o -type f \) -exec chmod go-w -- {} +

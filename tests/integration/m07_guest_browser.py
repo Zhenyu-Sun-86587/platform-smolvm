@@ -80,7 +80,12 @@ def verify_guest_browser(platform, machine, ref):
         return platform.guest(ref, args, stdin)
 
     def browser(*args):
-        return json.loads(guest(["/usr/local/bin/sandbox-browser", *args]))
+        try:
+            return json.loads(guest(["/usr/local/bin/sandbox-browser", *args]))
+        except RuntimeError:
+            diagnostics = guest(["/usr/bin/journalctl", "-u", "sandbox-desktop.service", "-n", "35", "--no-pager"])
+            print("Guest desktop controller", diagnostics.decode(errors="replace"), flush=True)
+            raise
 
     def visible(title):
         return guest(["/usr/bin/env", "DISPLAY=:54", "XAUTHORITY=/run/sandbox-desktop/Xauthority",
