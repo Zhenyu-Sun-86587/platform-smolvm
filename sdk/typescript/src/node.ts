@@ -23,6 +23,7 @@ export class NodeClient extends Client {
   private readonly agent?: Agent
   private readonly socketLifetime = new AbortController()
   private readonly bearer: boolean
+  private readonly nodeOptions: NodeClientOptions
 
   constructor(url: string, token?: string, { connectTimeoutMs = 10000, ...options }: NodeClientOptions = {}) {
     checkedInteger(connectTimeoutMs, "connectTimeoutMs", 1, 0x7fffffff)
@@ -36,6 +37,11 @@ export class NodeClient extends Client {
     })
     this.agent = agent
     this.bearer = !!token
+    this.nodeOptions = { ...options, connectTimeoutMs }
+  }
+
+  override withOrganization(organization: string): NodeClient {
+    return this.copySession(new NodeClient(this.base.origin, this.token, { ...this.nodeOptions, organization }))
   }
 
   override close() {

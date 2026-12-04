@@ -692,7 +692,7 @@ export function service(id: string) { return "services/" + segment(id) }
 export function operation(id: string) { return "operations/" + segment(id) }
 
 export class Client {
-  private readonly base: URL
+  protected readonly base: URL
   private readonly transport: FetchTransport
   private csrf?: string
   readonly machines = new MachinesResource(this)
@@ -729,7 +729,7 @@ export class Client {
   readonly machineStorage = new MachineStorageResource(this)
   readonly agents = new AgentSessionsResource(this)
 
-  constructor(url: string, private readonly token?: string, private readonly clientOptions: ClientOptions = {}) {
+  constructor(url: string, protected readonly token?: string, private readonly clientOptions: ClientOptions = {}) {
     this.base = new URL(url.replace(/\/$/, "") + "/v1/")
     this.transport = new FetchTransport(clientOptions)
   }
@@ -738,9 +738,12 @@ export class Client {
 
   /** Scope calls from the returned client without changing any device's selection. */
   withOrganization(organization: string): Client {
-    const scoped = new Client(this.base.origin, this.token, { ...this.clientOptions, organization })
-    scoped.csrf = this.csrf
-    return scoped
+    return this.copySession(new Client(this.base.origin, this.token, { ...this.clientOptions, organization }))
+  }
+
+  protected copySession<T extends Client>(client: T): T {
+    client.csrf = this.csrf
+    return client
   }
 
   listOrganizations(signal?: AbortSignal) { return this.pages<Organization>("organizations", 100, signal) }
