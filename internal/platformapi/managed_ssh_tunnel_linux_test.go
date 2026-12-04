@@ -66,6 +66,7 @@ func managedSSHTunnelFixture(t *testing.T) (*Server, auth.Principal) {
 		UPDATE machines SET current_binding_id='binding' WHERE id='m_managed_ssh'`); err != nil {
 		t.Fatal(err)
 	}
+	fixtureOwnsMachines(t, db, "m_managed_ssh")
 	return s, owner
 }
 

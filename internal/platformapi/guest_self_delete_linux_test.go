@@ -74,6 +74,7 @@ func TestGuestSelfDeleteAdmissionAndReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fixtureOwnsMachines(t, db, "m_source", "m_other")
 	expiry := time.Now().Add(time.Hour)
 	grant, err := server.Auth.CreateGuestGrant(ctx, owner, auth.GuestGrantSpec{
 		SourceMachineID: "m_source", Automatic: true, Action: auth.GuestDelete, Scope: auth.GuestScopeSelf, MaximumUses: 2, ExpiresAt: expiry,

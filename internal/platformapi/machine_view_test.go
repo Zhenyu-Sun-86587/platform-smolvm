@@ -117,6 +117,7 @@ func TestMachineGetAndExecWaitProjectOneVerifiedStatePointHandshake(t *testing.T
 		bundle, ref.InstanceID, ref.ExecutionEpoch, ref.IncarnationID, time.Now().UnixMilli(), string(proof)); err != nil {
 		t.Fatal(err)
 	}
+	fixtureOwnsMachines(t, db, "m_view", "m_different")
 	request := func(path, bearer string) *httptest.ResponseRecorder {
 		t.Helper()
 		req, cancel := context.WithTimeout(ctx, 3*time.Second)

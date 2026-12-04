@@ -12,7 +12,7 @@ import (
 
 func TestVMRestoreSpecPreservesLaunchSettingsAndMergesPrivateNetworks(t *testing.T) {
 	server := &Server{}
-	owner := auth.Principal{ID: "test-owner", Scope: auth.Scope{Access: auth.AccessManage}}
+	owner := auth.Principal{InstallationOwner: true, ID: "test-owner", Scope: auth.Scope{Access: auth.AccessManage}}
 	base := json.RawMessage(`{"resources":{"cpu_count":4},"network":{"network_id":"captured-uplink"},"future":{"keep":7},
 	  "environment":{"revision":8,"env":{"FOO":"base","GREETING":"hi"}},
 	  "product_spec_capture":{"spec":{"version":1,"env":{"FOO":"base"},"isolated":true,"networks":["previous"]}}}`)

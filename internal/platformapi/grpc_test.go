@@ -39,6 +39,7 @@ func TestPublicGRPCGeneratedClientUsesManagementContracts(t *testing.T) {
 		UPDATE machines SET current_binding_id='b_rpc' WHERE id='m_rpc'`); err != nil {
 		t.Fatal(err)
 	}
+	fixtureOwnsMachines(t, db, "m_rpc")
 	limited := issueScopedToken(t, s, db, owner, "files only",
 		auth.Scope{Access: auth.AccessMachine, MachineIDs: []string{"m_rpc"}, Actions: []string{auth.ActionFiles}})
 	server := httptest.NewUnstartedServer(s)

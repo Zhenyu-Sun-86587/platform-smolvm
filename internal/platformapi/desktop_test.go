@@ -72,6 +72,7 @@ func TestDesktopSessionFencesCredentialsAndExpiresLease(t *testing.T) {
 		UPDATE machines SET current_binding_id='binding' WHERE id='vm'`); err != nil {
 		t.Fatal(err)
 	}
+	fixtureOwnsMachines(t, db, "vm")
 	key := "test-desktop"
 	do := func(method, path, requestBody, bearer string, status int) []byte {
 		t.Helper()

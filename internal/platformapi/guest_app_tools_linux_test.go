@@ -43,6 +43,7 @@ func TestGuestAppToolsRequireCurrentMachineBinding(t *testing.T) {
 		UPDATE machines SET current_binding_id='other-binding' WHERE id='m_other';`); err != nil {
 		t.Fatal(err)
 	}
+	fixtureOwnsMachines(t, s.DB, "m_tools", "m_other")
 	calls := 0
 	revokeDuringSession := false
 	tool := composio.ToolSchema{Slug: "GITHUB_READ_FIXTURE", Name: "Read fixture", Toolkit: "github",

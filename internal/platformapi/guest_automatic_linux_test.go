@@ -53,6 +53,7 @@ func TestGuestAutomaticIdentityRequiresCurrentRelayProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fixtureOwnsMachines(t, db, "m_source")
 	expiry := time.Now().Add(time.Hour)
 	_, err = server.Auth.CreateGuestGrant(ctx, owner, auth.GuestGrantSpec{SourceMachineID: "m_source", Automatic: true,
 		Action: auth.GuestCreate, MaximumUses: 1, ExpiresAt: expiry, Limits: auth.GuestLimits{
@@ -198,7 +199,7 @@ func TestGuestAutomaticIdentityRequiresCurrentRelayProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	op, _, err := db.Accept(ctx, registry.AcceptRequest{Kind: "create", PrincipalID: caller.ID,
+	op, _, err := db.Accept(ctx, registry.AcceptRequest{Kind: "create", OrganizationID: fixtureOrganization(t, db, owner.ID), OwnerPrincipalID: owner.ID, PrincipalID: caller.ID,
 		Epoch: control.ControlEpoch, Key: "child", Scope: "POST /v1/machines", Name: "new child", TemplateID: template.ID,
 		RuntimeInstanceID: route.InstanceID, Request: lifecycle.JSON(map[string]string{"name": "new child"}),
 		AdmitRuntime: func(rt.BundleRoute, string) error { return nil },

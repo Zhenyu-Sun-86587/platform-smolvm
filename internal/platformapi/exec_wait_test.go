@@ -104,6 +104,7 @@ func TestOfflineTaskStatusUsesCommittedReceiptAndGuestReplyCheck(t *testing.T) {
 		VALUES ('task_wait','m_111111111111',1,'ns','guest','token','hash','{}','running','{"state":"running"}','{"revision":7}')`); err != nil {
 		t.Fatal(err)
 	}
+	fixtureOwnsMachines(t, db, "m_111111111111")
 	r := httptest.NewRequestWithContext(ctx, "GET", "/v1/tasks/task_wait?after_state=running", nil)
 	r.Header.Set("Authorization", "Bearer "+token)
 	w := httptest.NewRecorder()

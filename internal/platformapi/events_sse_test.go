@@ -138,6 +138,7 @@ func TestEventsSSEStreamsLiveAndReplaysLastEventID(t *testing.T) {
 	appendTestEvent(t, db, "auth", "", "", map[string]string{"action": "token_issued", "credential_id": "c1"})
 
 	// 1. Tunnel-scoped token must be rejected on /v1/events.
+	fixtureOwnsMachines(t, db, "m_111111111111", "m_222222222222")
 	tunnelToken := issueScopedToken(t, s, db, owner, "tunnel", auth.Scope{Access: auth.AccessTunnel, MachineID: "m_111111111111"})
 	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/events", nil)
 	req.Header.Set("Authorization", "Bearer "+tunnelToken)

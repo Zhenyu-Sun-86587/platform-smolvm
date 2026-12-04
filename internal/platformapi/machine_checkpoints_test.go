@@ -80,6 +80,7 @@ func TestMachineCheckpointsAreQuotaBoundAndOriginalOnly(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	fixtureOwnsMachines(t, db, "source")
 	call := func(method, path, body, key string, revision int64, want int, out any) string {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))

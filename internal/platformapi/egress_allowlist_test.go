@@ -129,6 +129,7 @@ func testMachineEgressAllowlist(t *testing.T, managed bool) {
 			t.Fatal(err)
 		}
 	}
+	fixtureOwnsMachines(t, db, "m_left", "m_right")
 	control, err := db.Control(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -31,7 +31,11 @@ func TestAcceptedCreateSurvivesLostResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := registry.AcceptRequest{PrincipalID: p.ID, PrincipalScope: []byte(`{"access":"manage"}`), Kind: "create", Name: "example", TemplateID: "t1", Key: "lost-response", Epoch: ctl.ControlEpoch, Scope: "POST /v1/machines", Heavy: true, Request: []byte(`{"name":"example"}`)}
+	org, err := s.CurrentOrganization(ctx, p.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := registry.AcceptRequest{OrganizationID: org.ID, PrincipalID: p.ID, PrincipalScope: []byte(`{"access":"manage"}`), Kind: "create", Name: "example", TemplateID: "t1", Key: "lost-response", Epoch: ctl.ControlEpoch, Scope: "POST /v1/machines", Heavy: true, Request: []byte(`{"name":"example"}`)}
 	req.ResolveCreateDefaults = func(context.Context, *sql.Tx) (json.RawMessage, json.RawMessage, error) {
 		return []byte(`{"name":"example","network":{"network_id":"test","mode":"native"}}`), []byte(`{"enabled":true,"timeout_seconds":1800}`), nil
 	}

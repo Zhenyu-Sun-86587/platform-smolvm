@@ -64,6 +64,7 @@ func TestMachineSpecApplyCASDryRunLabelsAndExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fixtureOwnsMachines(t, db, "legacy", "second")
 	call := func(method, path, body, key string, code int, into any) string {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -136,6 +137,7 @@ func TestMachineSpecApplyCASDryRunLabelsAndExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fixtureOwnsMachines(t, db, "env-only", "gpu-only")
 	call(http.MethodPatch, "/v1/machines/env-only/labels", `{"expected_revision":0,"set":{"env":"preview"}}`, "env-only", 200, nil)
 	call(http.MethodPatch, "/v1/machines/gpu-only/labels", `{"expected_revision":0,"set":{"env":"production","gpu":""}}`, "gpu-only", 200, nil)
 	const selectors = "/v1/machines?label=env%3Dpreview&label=gpu&limit=1"

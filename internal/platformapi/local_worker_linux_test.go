@@ -159,7 +159,7 @@ func TestLocalWorkerObservation(t *testing.T) {
 		if preview.Memory != 4 || preview.MaxRatios != (placement.CapacityRatios{CPU: 16, Memory: 16, Storage: 16}) || preview.Effective.MemoryMiB != 21708 {
 			t.Fatal(preview)
 		}
-		req := registry.AcceptRequest{Kind: "create", Name: "needs-memory", TemplateID: "test", Epoch: ctl.ControlEpoch, PrincipalID: owner.ID, Key: "memory", Scope: "POST /v1/machines", Request: lifecycle.JSON(map[string]any{"resources": map[string]int{"memory_mib": 32768}})}
+		req := registry.AcceptRequest{OrganizationID: fixtureOrganization(t, db, owner.ID), Kind: "create", Name: "needs-memory", TemplateID: "test", Epoch: ctl.ControlEpoch, PrincipalID: owner.ID, Key: "memory", Scope: "POST /v1/machines", Request: lifecycle.JSON(map[string]any{"resources": map[string]int{"memory_mib": 32768}})}
 		if _, _, err := db.Accept(t.Context(), req); !errors.Is(err, rt.ErrResourcePressure) {
 			t.Fatalf("default admission: %v", err)
 		}
@@ -247,7 +247,7 @@ func TestLiveOversubscription(t *testing.T) {
 	if err := db.EnsureTemplate(ctx, registry.Template{ID: "quota", Name: "quota", Version: 1, ImageDigest: "image"}); err != nil {
 		t.Fatal(err)
 	}
-	request := registry.AcceptRequest{Kind: "create", Name: "first", TemplateID: "quota", Epoch: ctl.ControlEpoch, PrincipalID: owner.ID, Key: "first", Scope: "POST /v1/machines",
+	request := registry.AcceptRequest{OrganizationID: fixtureOrganization(t, db, owner.ID), Kind: "create", Name: "first", TemplateID: "quota", Epoch: ctl.ControlEpoch, PrincipalID: owner.ID, Key: "first", Scope: "POST /v1/machines",
 		Request: lifecycle.JSON(map[string]any{"resources": map[string]int64{"cpu_count": cap.VCPUs}})}
 	if _, _, err := db.Accept(ctx, request); err != nil {
 		t.Fatal(err)

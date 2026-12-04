@@ -96,6 +96,25 @@ func TestOrganizationAccountsPermissionsAndReplay(t *testing.T) {
 			t.Fatalf("replay for %s returned %v", org, got)
 		}
 	}
+	s.route("POST /v1/fixture/organization-operation", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+		return s.accept(w, r, p, struct{}{}, registry.AcceptRequest{Kind: "fixture_processing"})
+	})
+	first := call(member, "POST", "fixture/organization-operation", org1, "receipt", "{}", 202)["operation_id"].(string)
+	second := call(member, "POST", "fixture/organization-operation", org2, "receipt", "{}", 202)["operation_id"].(string)
+	if first == second {
+		t.Fatal("operation receipt leaked across organizations")
+	}
+	receipt := "operations/" + first
+	call(member, "GET", receipt, org1, "", "", 200)
+	call(member, "GET", receipt, org2, "", "", 404)
+	call(member, "GET", receipt+"/wait", org2, "", "", 404)
+	call(admin, "GET", receipt, org1, "", "", 404)
+	call(member, "POST", receipt+"/cancel", org2, "cancel", "{}", 404)
+	call(member, "POST", receipt+"/cancel", org1, "cancel", "{}", 200)
+	call(member, "GET", receipt+"/wait", org1, "", "", 200)
+	if items := call(member, "GET", "operations", org2, "", "", 200)["items"].([]any); len(items) != 1 || items[0].(map[string]any)["operation_id"] != second {
+		t.Fatalf("operations for second organization: %+v", items)
+	}
 	revoked := invite(admin, org1, "revoked", "member")
 	call(admin, "DELETE", orgPath(org1, "/invitations/"+revoked["invitation_id"].(string)), org1, "revoke-invite", "", 200)
 	accept(revoked, 404)

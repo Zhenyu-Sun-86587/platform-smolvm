@@ -267,6 +267,7 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		fixtureOwnsMachines(t, db, "m_source")
 		peer := auth.AttestedGuestContext{MachineID: "m_source", BindingID: "g-bind", RuntimeInstanceID: "global-worker-a",
 			RuntimeBundleID: bundle, RuntimeObjectID: "g-vm", IncarnationID: "g-inc", ExecutionEpoch: 1}
 		delegatedPeer = peer

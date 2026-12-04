@@ -68,6 +68,7 @@ func automationFixture(t *testing.T) (*Server, automation.RunRecord, *time.Time)
         VALUES('op_fixture',?,?,'fixture',0,'task_start','succeeded','done','{}','applied',0,0,0)`, ctl.ControlEpoch, owner.ID); err != nil {
 		t.Fatal(err)
 	}
+	fixtureOwnsMachines(t, db, "fixture")
 	run := automation.RunRecord{Run: automation.Run{ID: "arun_fixture", MachineID: "fixture", EntryPath: "/workspace/test.run.ts", Generation: 1,
 		State: "background", OperationID: "op_fixture", TaskID: "task_fixture", SourceHash: "hash"},
 		JobKey: automation.JobID("fixture", "/workspace/test.run.ts"), PrincipalID: owner.ID, Attempt: 1, Settled: true}

@@ -68,6 +68,7 @@ func TestFullStateAdmissionPreservesLegacyAndRefusesBeforeWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fixtureOwnsMachines(t, db, "legacy", "deep")
 	post := func(path, body, key string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+token)

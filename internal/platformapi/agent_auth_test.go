@@ -121,7 +121,7 @@ func TestAgentAccountDistribution(t *testing.T) {
 			if bytes.Contains(status.Body.Bytes(), []byte(tc.secret)) {
 				t.Fatal("credential in API")
 			}
-			for _, query := range []string{"SELECT secret FROM agent_accounts WHERE provider=?", "SELECT response_json FROM idempotency WHERE scope='POST /v1/agent-accounts/'||?||'/complete'"} {
+			for _, query := range []string{"SELECT secret FROM agent_accounts WHERE provider=?", "SELECT response_json FROM idempotency WHERE scope GLOB ('POST /v1/agent-accounts/'||?||'/complete#org_*')"} {
 				var blob []byte
 				if err := f.DB.ReadDB().QueryRow(query, tc.id).Scan(&blob); err != nil || bytes.Contains(blob, []byte(tc.secret)) {
 					t.Fatal("credential storage", err)

@@ -182,7 +182,11 @@ func TestWorkerPinsRejectCrossNodeResources(t *testing.T) {
 	if _, _, err := store.Accept(ctx, attach); !errors.Is(err, registry.ErrConflict) {
 		t.Fatal(err)
 	}
-	req := registry.AcceptRequest{Kind: rt.VMRestore, PrincipalID: owner.ID, Epoch: control.ControlEpoch,
+	org, err := store.CurrentOrganization(ctx, owner.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := registry.AcceptRequest{Kind: rt.VMRestore, OrganizationID: org.ID, PrincipalID: owner.ID, Epoch: control.ControlEpoch,
 		Scope: "POST /v1/restores", Key: "restore", Name: "target", TemplateID: "tpl",
 		RuntimeInstanceID: remote.InstanceID, Request: json.RawMessage(`{"snapshot_id":"snapshot"}`),
 		AdmitRuntime: func(rt.BundleRoute, string) error { t.Fatal("cross-Worker restore reached admission"); return nil }}

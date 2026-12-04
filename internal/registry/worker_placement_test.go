@@ -17,8 +17,8 @@ import (
 )
 
 type placementFixture struct {
-	db                 *registry.Store
-	path, actor, epoch string
+	db                               *registry.Store
+	path, actor, epoch, organization string
 }
 
 func placementDB(t *testing.T) placementFixture {
@@ -41,7 +41,11 @@ func placementDB(t *testing.T) placementFixture {
 	if err := db.EnsureTemplate(ctx, registry.Template{ID: "template", Name: "System", Version: 1, ImageDigest: "example@sha256:test"}); err != nil {
 		t.Fatal(err)
 	}
-	return placementFixture{db, path, owner.ID, control.ControlEpoch}
+	org, err := db.CurrentOrganization(ctx, owner.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return placementFixture{db, path, owner.ID, control.ControlEpoch, org.ID}
 }
 
 func (f placementFixture) worker(t *testing.T, name string) placement.Sample {
@@ -82,7 +86,7 @@ func queryFor(sample placement.Sample) placement.Query {
 }
 
 func (f placementFixture) request(key string) registry.AcceptRequest {
-	return registry.AcceptRequest{PrincipalID: f.actor, PrincipalScope: []byte(`{"access":"manage"}`), Epoch: f.epoch,
+	return registry.AcceptRequest{OrganizationID: f.organization, PrincipalID: f.actor, PrincipalScope: []byte(`{"access":"manage"}`), Epoch: f.epoch,
 		Key: key, Scope: "POST /v1/machines", Kind: "create", Name: key, TemplateID: "template", Request: []byte(`{"start":true}`),
 		Placement: &placement.Request{Mode: placement.Auto, Architecture: "x86_64", Hypervisor: "kvm", Reader: "reader",
 			Capabilities: []string{rt.SystemBootCapability}, ArtifactDigest: "image",
