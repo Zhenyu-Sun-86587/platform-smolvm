@@ -33,8 +33,9 @@ var (
 )
 
 type Store struct {
-	DB      *registry.Store
-	Secrets *sealed.Store
+	DB             *registry.Store
+	Secrets        *sealed.Store
+	OrganizationID string
 }
 
 func New(db *registry.Store, stateDir string) Store {
@@ -62,8 +63,9 @@ type Entry struct {
 }
 
 type Catalog struct {
-	Revision int64   `json:"revision"`
-	Items    []Entry `json:"items"`
+	Revision           int64   `json:"revision"`
+	Items              []Entry `json:"items"`
+	organizationScoped bool
 }
 
 type Reference struct {
@@ -171,9 +173,9 @@ func (config Configuration) Validate() error {
 	return nil
 }
 
-func readCatalog(ctx context.Context, tx *sql.Tx) (Catalog, error) {
-	result := Catalog{Items: []Entry{}}
-	if err := tx.QueryRowContext(ctx, "SELECT revision FROM environment_catalog WHERE singleton=1").Scan(&result.Revision); err != nil {
+func readCatalog(ctx context.Context, tx *sql.Tx, organizationID, machine, visibility string) (Catalog, error) {
+	result := Catalog{Items: []Entry{}, organizationScoped: organizationID != ""}
+	if err := tx.QueryRowContext(ctx, "SELECT coalesce((SELECT revision FROM environment_catalog WHERE organization_id=?),1)", organizationID).Scan(&result.Revision); err != nil {
 		return result, err
 	}
 	hasHostBound, err := HostBoundSchemaAvailable(ctx, tx)
@@ -183,11 +185,20 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (Catalog, error) {
 	query := "SELECT e.kind,e.name,e.scope,e.value,coalesce(e.secret_ref,''),e.version,e.updated_at"
 	if hasHostBound {
 		query += `,h.placeholder,h.domains_json,h.parts_json FROM environment_entries e
-			LEFT JOIN host_bound_secret_options h ON e.scope=h.scope AND e.name=h.name`
+			LEFT JOIN host_bound_secret_options h ON e.organization_id=h.organization_id AND e.scope=h.scope AND e.name=h.name`
 	} else {
 		query += " FROM environment_entries e"
 	}
-	rows, err := tx.QueryContext(ctx, query+" ORDER BY e.scope,e.name")
+	query += " WHERE e.organization_id=?"
+	args := []any{organizationID}
+	if organizationID != "" && machine != "" {
+		query += ` AND ((e.scope='global' AND ?='shared') OR EXISTS (
+			SELECT 1 FROM environment_machine_grants g WHERE g.organization_id=e.organization_id
+				AND g.scope=e.scope AND g.name=e.name AND g.machine_id=?
+		))`
+		args = append(args, visibility, machine)
+	}
+	rows, err := tx.QueryContext(ctx, query+" ORDER BY e.scope,e.name", args...)
 	if err != nil {
 		return result, err
 	}
@@ -226,7 +237,7 @@ func (s Store) Catalog(ctx context.Context) (Catalog, error) {
 		return Catalog{}, err
 	}
 	defer tx.Rollback()
-	return readCatalog(ctx, tx)
+	return readCatalog(ctx, tx, s.OrganizationID, "", "")
 }
 
 // FromSpec returns the symbolic environment captured in a product Spec.
@@ -301,7 +312,7 @@ func (s Store) Configure(ctx context.Context, tx *sql.Tx, machine string, expect
 	if err = writeConfiguration(ctx, tx, machine, config); err != nil {
 		return MachineView{}, err
 	}
-	catalog, err := readCatalog(ctx, tx)
+	catalog, err := s.catalogForMachine(ctx, tx, machine)
 	if err != nil {
 		return MachineView{}, err
 	}
@@ -318,8 +329,45 @@ func (s Store) readMachine(ctx context.Context, machine string) (Catalog, Config
 	if err != nil {
 		return Catalog{}, config, err
 	}
-	catalog, err := readCatalog(ctx, tx)
+	catalog, err := s.catalogForMachine(ctx, tx, machine)
 	return catalog, config, err
+}
+
+func (s Store) catalogForMachine(ctx context.Context, tx *sql.Tx, machine string) (Catalog, error) {
+	ownership, err := registry.MachineOwnershipTx(ctx, tx, machine)
+	if err != nil && !errors.Is(err, registry.ErrNotFound) {
+		return Catalog{}, err
+	}
+	if s.OrganizationID != "" && s.OrganizationID != ownership.OrganizationID {
+		return Catalog{}, registry.ErrNotFound
+	}
+	return readCatalog(ctx, tx, ownership.OrganizationID, machine, ownership.Visibility)
+}
+
+// AuthorizeBindings replaces grants for the exact machine. Spec changes and
+// Fork carry symbolic references without granting access to their values.
+func (s Store) AuthorizeBindings(ctx context.Context, tx *sql.Tx, machine string, config Configuration) error {
+	if s.OrganizationID == "" {
+		return nil
+	}
+	owner, err := registry.MachineOwnershipTx(ctx, tx, machine)
+	if err != nil {
+		return err
+	}
+	if owner.OrganizationID != s.OrganizationID {
+		return registry.ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM environment_machine_grants WHERE organization_id=? AND machine_id=?`, s.OrganizationID, machine); err != nil {
+		return err
+	}
+	for _, ref := range config.Bindings {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO environment_machine_grants
+			SELECT organization_id,scope,name,? FROM environment_entries WHERE organization_id=? AND scope=? AND name=? AND kind=?`,
+			machine, s.OrganizationID, ref.Scope, ref.Name, ref.Kind); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s Store) Machine(ctx context.Context, machine string) (MachineView, error) {

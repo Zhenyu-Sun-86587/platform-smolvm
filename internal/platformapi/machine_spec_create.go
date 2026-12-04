@@ -136,11 +136,11 @@ func completeMachineSpecCreate(input lifecycle.Create, product *machinespec.Spec
 
 // Resolve catalog names together with the launch defaults after the existing
 // create Operation has checked for a replay.
-func (s *Server) createMachineSpecDefaults(input lifecycle.Create, boot templates.Spec, implicitBoot rt.BootMode, managed bool, spec *machinespec.Spec) func(context.Context, *sql.Tx) (json.RawMessage, json.RawMessage, error) {
+func (s *Server) createMachineSpecDefaults(p auth.Principal, input lifecycle.Create, boot templates.Spec, implicitBoot rt.BootMode, managed bool, spec *machinespec.Spec) func(context.Context, *sql.Tx) (json.RawMessage, json.RawMessage, error) {
 	return func(ctx context.Context, tx *sql.Tx) (json.RawMessage, json.RawMessage, error) {
 		resolved := input
 		if spec != nil && (len(spec.Env) != 0 || len(spec.Secrets) != 0) {
-			config, err := s.specEnvironment(ctx, environment.Configuration{}, machinespec.Spec{}, *spec)
+			config, err := s.specEnvironment(ctx, p, environment.Configuration{}, machinespec.Spec{}, *spec)
 			if err != nil {
 				return nil, nil, machineSpecError(err)
 			}

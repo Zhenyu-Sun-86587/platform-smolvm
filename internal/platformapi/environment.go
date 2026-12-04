@@ -19,6 +19,27 @@ func (s *Server) environmentStore() environment.Store {
 	return environment.New(s.DB, s.Config.StateDir)
 }
 
+func (s *Server) organizationEnvironmentStore(p auth.Principal) environment.Store {
+	store := s.environmentStore()
+	store.OrganizationID = p.OrganizationID
+	return store
+}
+
+func environmentAdministrator(p auth.Principal) error {
+	if p.OrganizationID != "" {
+		return p.AuthorizeOrganizationAdmin()
+	}
+	return p.Authorize(auth.ActionAdmin, "")
+}
+
+func environmentAdministratorTx(ctx context.Context, tx *sql.Tx, p auth.Principal) error {
+	if p.OrganizationID == "" {
+		return environmentAdministrator(p)
+	}
+	_, err := auth.OrganizationAdminTx(ctx, tx, p)
+	return err
+}
+
 func (s *Server) environmentRoutes() {
 	s.route("GET /v1/environment", s.getEnvironmentCatalog)
 	for pattern, action := range map[string]string{
@@ -36,10 +57,10 @@ func (s *Server) environmentRoutes() {
 }
 
 func (s *Server) getEnvironmentCatalog(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-	if err := p.Authorize(auth.ActionRead, ""); err != nil {
+	if err := environmentAdministrator(p); err != nil {
 		return err
 	}
-	catalog, err := s.environmentStore().Catalog(r.Context())
+	catalog, err := s.organizationEnvironmentStore(p).Catalog(r.Context())
 	if err != nil {
 		return err
 	}
@@ -48,7 +69,7 @@ func (s *Server) getEnvironmentCatalog(w http.ResponseWriter, r *http.Request, p
 }
 
 func (s *Server) changeEnvironment(w http.ResponseWriter, r *http.Request, p auth.Principal, action string) error {
-	if err := p.Authorize(auth.ActionAdmin, ""); err != nil {
+	if err := environmentAdministrator(p); err != nil {
 		return err
 	}
 	expected, err := revision(r)
@@ -70,8 +91,8 @@ func (s *Server) changeEnvironment(w http.ResponseWriter, r *http.Request, p aut
 		return registry.ErrInvalid
 	}
 	change := environment.Change{
-		Reference: environment.Reference{Kind: r.PathValue("kind"), Scope: r.PathValue("scope"), Name: r.PathValue("name")},
-		Action:    action, Target: input.Scope, Version: input.Version,
+		Reference: environment.Reference{Kind: r.PathValue("kind"), Scope: environmentScope(r.PathValue("scope")), Name: r.PathValue("name")},
+		Action:    action, Target: environmentScope(input.Scope), Version: input.Version,
 	}
 	if len(input.Domains) != 0 || len(input.ReplaceIn) != 0 || input.PreserveHostBound {
 		if action != "set" || change.Kind != environment.Secret {
@@ -102,8 +123,11 @@ func (s *Server) changeEnvironment(w http.ResponseWriter, r *http.Request, p aut
 			}{fingerprint}
 		}
 	}
-	raw, err := s.applyMutation(r, p, fingerprintInput, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
-		result, err := s.environmentStore().Change(ctx, tx, expected, change)
+	raw, err := s.applyAccessMutation(r, p, fingerprintInput, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+		if err := environmentAdministratorTx(ctx, tx, p); err != nil {
+			return registry.MutationResult{}, err
+		}
+		result, err := s.organizationEnvironmentStore(p).Change(ctx, tx, expected, change)
 		return registry.MutationResult{Response: lifecycle.JSON(result)}, environmentError(err)
 	})
 	if err != nil {
@@ -117,7 +141,7 @@ func (s *Server) getMachineEnvironment(w http.ResponseWriter, r *http.Request, p
 	if err := p.Authorize(auth.ActionRead, machine); err != nil {
 		return err
 	}
-	view, err := s.environmentStore().Machine(r.Context(), machine)
+	view, err := s.organizationEnvironmentStore(p).Machine(r.Context(), machine)
 	if err != nil {
 		return err
 	}
@@ -128,7 +152,7 @@ func (s *Server) getMachineEnvironment(w http.ResponseWriter, r *http.Request, p
 func (s *Server) putMachineEnvironment(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 	// Binding an unattached secret makes it available to commands on this
 	// machine. A machine-scoped token may consume but cannot attach it.
-	if err := p.Authorize(auth.ActionAdmin, ""); err != nil {
+	if err := environmentAdministrator(p); err != nil {
 		return err
 	}
 	expected, err := revision(r)
@@ -143,14 +167,36 @@ func (s *Server) putMachineEnvironment(w http.ResponseWriter, r *http.Request, p
 		return err
 	}
 	machine := r.PathValue("machine")
-	raw, err := s.applyMutation(r, p, input, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
-		result, err := s.environmentStore().Configure(ctx, tx, machine, expected, environment.Configuration{Env: input.Env, Bindings: input.Bindings})
+	if err := p.Authorize(auth.ActionRead, machine); err != nil {
+		return err
+	}
+	store := s.organizationEnvironmentStore(p)
+	for name, ref := range input.Bindings {
+		ref.Scope = environmentScope(ref.Scope)
+		input.Bindings[name] = ref
+	}
+	raw, err := s.applyAccessMutation(r, p, input, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+		if err := environmentAdministratorTx(ctx, tx, p); err != nil {
+			return registry.MutationResult{}, err
+		}
+		config := environment.Configuration{Env: input.Env, Bindings: input.Bindings}
+		if err := store.AuthorizeBindings(ctx, tx, machine, config); err != nil {
+			return registry.MutationResult{}, environmentError(err)
+		}
+		result, err := store.Configure(ctx, tx, machine, expected, config)
 		return registry.MutationResult{Response: lifecycle.JSON(result)}, environmentError(err)
 	})
 	if err != nil {
 		return err
 	}
 	return s.writeHostBoundEnvironmentMutation(w, r, raw, machine)
+}
+
+func environmentScope(scope string) string {
+	if scope == "shared" {
+		return environment.Global
+	}
+	return scope
 }
 
 func (s *Server) resolveEnvironment(ctx context.Context, binding registry.Binding, overrides map[string]string) (environment.Resolved, error) {

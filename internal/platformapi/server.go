@@ -815,7 +815,7 @@ func (s *Server) machineRoutes() {
 			}
 			implicitBoot = defaults.BootMode
 		}
-		req.ResolveCreateDefaults = s.createMachineSpecDefaults(v, boot, implicitBoot, tpl.GuestRelease != "", product)
+		req.ResolveCreateDefaults = s.createMachineSpecDefaults(p, v, boot, implicitBoot, tpl.GuestRelease != "", product)
 		if req.UseCreateRuntime {
 			v.RuntimeInstanceID = requestedRuntime
 		}

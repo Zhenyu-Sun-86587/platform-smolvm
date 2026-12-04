@@ -76,6 +76,9 @@ func (s Store) Resolve(ctx context.Context, machine string, overrides map[string
 	}
 	for key, entry := range effective {
 		if entry.Status == "missing" {
+			if catalog.organizationScoped {
+				continue
+			}
 			return Resolved{}, fmt.Errorf("%w: %s (%s %s/%s)", ErrMissing, key, entry.Kind, entry.Scope, entry.Name)
 		}
 		if entry.Kind == Env && entry.Value != nil {

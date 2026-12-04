@@ -78,7 +78,7 @@ func HostBoundSchemaAvailable(ctx context.Context, db hostBoundQuery) (bool, err
 	return present, err
 }
 
-func writeHostBound(ctx context.Context, tx *sql.Tx, ref Reference, options *HostBoundOptions) error {
+func writeHostBound(ctx context.Context, tx *sql.Tx, organizationID string, ref Reference, options *HostBoundOptions) error {
 	present, err := HostBoundSchemaAvailable(ctx, tx)
 	if err != nil {
 		return err
@@ -90,7 +90,7 @@ func writeHostBound(ctx context.Context, tx *sql.Tx, ref Reference, options *Hos
 		return nil
 	}
 	if options == nil || len(options.Domains) == 0 {
-		_, err = tx.ExecContext(ctx, `DELETE FROM host_bound_secret_options WHERE scope=? AND name=?`, ref.Scope, ref.Name)
+		_, err = tx.ExecContext(ctx, `DELETE FROM host_bound_secret_options WHERE organization_id=? AND scope=? AND name=?`, organizationID, ref.Scope, ref.Name)
 		return err
 	}
 	var id [32]byte
@@ -105,15 +105,15 @@ func writeHostBound(ctx context.Context, tx *sql.Tx, ref Reference, options *Hos
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO host_bound_secret_options(scope,name,placeholder,domains_json,parts_json)
-		VALUES(?,?,?,?,?) ON CONFLICT(scope,name) DO UPDATE SET domains_json=excluded.domains_json,parts_json=excluded.parts_json`,
-		ref.Scope, ref.Name, "SMOLVM_SECRET_"+hex.EncodeToString(id[:]), string(domains), string(parts))
+	_, err = tx.ExecContext(ctx, `INSERT INTO host_bound_secret_options(organization_id,scope,name,placeholder,domains_json,parts_json)
+		VALUES(?,?,?,?,?,?) ON CONFLICT(organization_id,scope,name) DO UPDATE SET domains_json=excluded.domains_json,parts_json=excluded.parts_json`,
+		organizationID, ref.Scope, ref.Name, "SMOLVM_SECRET_"+hex.EncodeToString(id[:]), string(domains), string(parts))
 	return err
 }
 
 // inheritHostBound merges rotation options in the catalog transaction. A nil
 // field inherits while an explicit empty list resets that field.
-func inheritHostBound(ctx context.Context, tx *sql.Tx, ref Reference, options *HostBoundOptions) (*HostBoundOptions, error) {
+func inheritHostBound(ctx context.Context, tx *sql.Tx, organizationID string, ref Reference, options *HostBoundOptions) (*HostBoundOptions, error) {
 	var next HostBoundOptions
 	if options != nil {
 		next = *options
@@ -127,8 +127,8 @@ func inheritHostBound(ctx context.Context, tx *sql.Tx, ref Reference, options *H
 	}
 	var domains, parts string
 	if present {
-		err = tx.QueryRowContext(ctx, `SELECT domains_json,parts_json FROM host_bound_secret_options WHERE scope=? AND name=?`,
-			ref.Scope, ref.Name).Scan(&domains, &parts)
+		err = tx.QueryRowContext(ctx, `SELECT domains_json,parts_json FROM host_bound_secret_options WHERE organization_id=? AND scope=? AND name=?`,
+			organizationID, ref.Scope, ref.Name).Scan(&domains, &parts)
 		if err != nil && err != sql.ErrNoRows {
 			return nil, err
 		}
