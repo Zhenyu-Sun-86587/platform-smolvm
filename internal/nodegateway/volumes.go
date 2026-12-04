@@ -70,7 +70,7 @@ func validateVolume(in nodeproto.VolumeMutation) error {
 	case "attach":
 		if in.ExpectedRevision > 0 && hasConsumer && c.DeviceKey != "" && c.DeviceKey != "root" &&
 			(c.CapturePolicy == "include" || c.CapturePolicy == "external") &&
-			((c.Mode == "ro" && c.SnapshotID != "" && (c.ForkPolicy == "share_immutable" || c.ForkPolicy == "reject")) ||
+			((c.Mode == "ro" && (c.ForkPolicy == "reject" || c.SnapshotID != "" && c.ForkPolicy == "share_immutable")) ||
 				(c.Mode == "rw" && c.SnapshotID == "" && (c.ForkPolicy == "clone" || c.ForkPolicy == "reject"))) {
 			return nil
 		}

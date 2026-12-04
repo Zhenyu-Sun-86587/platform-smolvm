@@ -389,6 +389,7 @@ export interface MachineNetwork extends Required<NetworkSelection> {
   dns_name?: string
 }
 export interface NetworkDefaults { default_network_mode?: NetworkMode; default_network_id?: string }
+export interface CreateVolumeAttachment { volume_id: string; mount_path: string; mode?: "rw" | "ro" }
 export interface CreateMachine {
   memory_fork_profile?: MemoryForkProfile
   placement?: WorkerPlacement
@@ -398,6 +399,7 @@ export interface CreateMachine {
   boot_mode?: BootMode
   runtime_instance_id?: string
   network?: NetworkSelection
+  volume_attachments?: CreateVolumeAttachment[]
   isolated?: boolean
   name: string
   template_id: string

@@ -15,6 +15,12 @@ type VolumeRoute struct {
 	RuntimeBundleID   string `json:"runtime_bundle_id"`
 }
 
+type CreateVolumeAttachment struct {
+	VolumeID  string `json:"volume_id"`
+	MountPath string `json:"mount_path"`
+	Mode      string `json:"mode,omitempty"`
+}
+
 type VolumeSnapshot struct {
 	ID             string `json:"snapshot_id"`
 	GenerationID   string `json:"generation_id"`

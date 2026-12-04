@@ -271,6 +271,7 @@ func (c *client) createNamedMachine(cmd *cobra.Command, path string, args []stri
 func (c *client) createMachine() *cobra.Command {
 	var fromSnapshot, template, bootMode, runtimeInstance, networkID, networkMode, workerID, lifecycleJSON, memoryProfile string
 	var size, restoreSpec string
+	var volumeArgs []string
 	var autoPlacement bool
 	var start, coldStart, idle, liveGrowth, connect, noConnect, noGuestAccess, isolated bool
 	var cpu, memory, storage, overlay, idleSeconds int
@@ -282,6 +283,9 @@ func (c *client) createMachine() *cobra.Command {
 			return errors.New("--connect cannot be combined with --json, --no-wait or --start=false")
 		}
 		if cmd.Flags().Changed("from-snapshot") {
+			if len(volumeArgs) != 0 {
+				return errors.New("--volume requires creation from a System template")
+			}
 			key, ref, err := snapshotSelector(fromSnapshot)
 			if err != nil {
 				return err
@@ -315,8 +319,29 @@ func (c *client) createMachine() *cobra.Command {
 			preset.memory = memory
 		}
 		resources := map[string]int{"cpu_count": preset.cpu, "memory_mib": preset.memory}
-		discoverPlacement := !cmd.Flags().Changed("runtime-instance") && !cmd.Flags().Changed("worker") && !cmd.Flags().Changed("auto-placement")
-		selected, route, err := c.selectMachineTemplate(cmd.Context(), template, bootMode, discoverPlacement)
+		mode := bootMode
+		var attachments []rt.CreateVolumeAttachment
+		for _, arg := range volumeArgs {
+			id, mount, ok := strings.Cut(arg, ":")
+			if !ok || id == "" || !strings.HasPrefix(mount, "/") {
+				return errors.New("--volume expects VOLUME_ID:/guest/path[:ro|rw]")
+			}
+			access := "rw"
+			if path, readonly := strings.CutSuffix(mount, ":ro"); readonly {
+				mount, access = path, "ro"
+			} else {
+				mount, _ = strings.CutSuffix(mount, ":rw")
+			}
+			attachments = append(attachments, rt.CreateVolumeAttachment{VolumeID: id, MountPath: mount, Mode: access})
+		}
+		if len(attachments) != 0 {
+			if mode != "" && mode != "system" {
+				return errors.New("--volume requires a System template")
+			}
+			mode = "system"
+		}
+		discoverPlacement := len(attachments) == 0 && !cmd.Flags().Changed("runtime-instance") && !cmd.Flags().Changed("worker") && !cmd.Flags().Changed("auto-placement")
+		selected, route, err := c.selectMachineTemplate(cmd.Context(), template, mode, discoverPlacement)
 		if err != nil {
 			return err
 		}
@@ -324,6 +349,9 @@ func (c *client) createMachine() *cobra.Command {
 		body := map[string]any{
 			"template_id": selected.ID, "boot_mode": bootMode, "start": start,
 			"resources": resources,
+		}
+		if len(attachments) != 0 {
+			body["volume_attachments"] = attachments
 		}
 		if cmd.Flags().Changed("isolated") {
 			body["isolated"] = isolated
@@ -395,6 +423,7 @@ func (c *client) createMachine() *cobra.Command {
 	})
 	create.Aliases = []string{"create"}
 	create.Flags().StringVar(&template, "template", "", "Template ID (defaults to the latest usable template in the preferred boot mode)")
+	create.Flags().StringArrayVar(&volumeArgs, "volume", nil, "Mount a persistent volume as VOLUME_ID:/guest/path[:ro|rw] (repeatable)")
 	create.Flags().StringVar(&fromSnapshot, "from-snapshot", "", "Restore a snapshot ID, name or NAME@VERSION to a new machine")
 	create.Flags().StringVar(&restoreSpec, "spec", "", "Versioned Spec file for a snapshot restore (YAML, or - for standard input)")
 	create.Flags().BoolVar(&isolated, "isolated", false, "Enable machine isolation")

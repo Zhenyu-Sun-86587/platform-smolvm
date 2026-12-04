@@ -113,6 +113,8 @@ type Create struct {
 	} `json:"resources"`
 	IdlePolicy *IdlePolicy `json:"idle_policy,omitempty"`
 	Start      bool        `json:"start"`
+
+	VolumeAttachments []rt.CreateVolumeAttachment `json:"volume_attachments,omitempty"`
 }
 type IdlePolicy struct {
 	Enabled bool `json:"enabled"`
@@ -126,6 +128,7 @@ type Action struct {
 	CancelTasks        bool                `json:"cancel_tasks,omitempty"`
 }
 type Intent struct {
+	CreateVolumes     *createVolumeIntent             `json:"create_volumes,omitempty"`
 	WarmFork          *warmChild                      `json:"warm_fork,omitempty"`
 	BootEnvironment   *bootEnvironmentIntent          `json:"boot_environment,omitempty"`
 	SelfStopped       bool                            `json:"guest_self_stop_confirmed,omitempty"`

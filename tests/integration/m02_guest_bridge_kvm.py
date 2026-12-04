@@ -19,6 +19,7 @@ from boxd_plan_cli_live import local_bridge, machine_checkpoints, machine_reboot
 from guest_automatic_identity_kvm import guest_request
 from guest_self_delete_kvm import create_machine, device_login
 from managed_system_vsock import Platform, request, wait_for
+from volume_create_cli_kvm import exercise_create_volumes
 
 
 BRIDGE = "guest/local-bridge"
@@ -282,6 +283,7 @@ def exercise_live_cli(platform, ca):
     reboot = platform.args.scenario == "cli-reboot"
     checkpoint = platform.args.scenario == "cli-checkpoint"
     stopped_resize = platform.args.scenario == "cli-stopped-resize"
+    creation_volumes = platform.args.scenario == "cli-create-volumes"
     with ExitStack() as resources:
         token = platform.change("tokens", "m02-cli-live-manage", {
             "label": "M02 temporary CLI manage", "scope": {"access": "manage"}, "expires_at": due(1800 if reboot or checkpoint else 900),
@@ -302,6 +304,9 @@ def exercise_live_cli(platform, ca):
                                       reboot_client=client, node=platform.args.node)
             fixture = LiveCLI(args, root, token=token["token"])
             with ExitStack() as machine:
+                if creation_volumes:
+                    exercise_create_volumes(fixture, platform, machine)
+                    continue
                 machine.callback(fixture.cleanup)
                 if reboot:
                     machine_reboot(fixture)
@@ -319,7 +324,7 @@ def main():
     for name in ("bundle", "platformd", "system-image", "sandboxctl"):
         parser.add_argument("--" + name, type=lambda path: Path(path).resolve(strict=True), required=True)
     parser.add_argument("--probe", type=lambda path: Path(path).resolve(strict=True), help="Guest relay probe for the full scenario")
-    parser.add_argument("--scenario", choices=("full", "cli-live", "cli-reboot", "cli-checkpoint", "cli-stopped-resize"), default="full",
+    parser.add_argument("--scenario", choices=("full", "cli-live", "cli-reboot", "cli-checkpoint", "cli-stopped-resize", "cli-create-volumes"), default="full",
                         help="Run the two-device, Guest CLI, reboot, checkpoint, or stopped resource change scenario")
     parser.add_argument("--node", type=lambda path: Path(path).resolve(strict=True), help="Offline Node binary for cli-reboot")
     parser.add_argument("--python-deps", type=lambda path: Path(path).resolve(strict=True), help="Offline Python dependency directory for cli-reboot")

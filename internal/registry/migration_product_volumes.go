@@ -240,7 +240,15 @@ func (s *Store) CheckVolumeMutationTx(ctx context.Context, tx *sql.Tx, op Operat
 		return nil
 	}
 	var active, machine string
-	err := tx.QueryRowContext(ctx, `SELECT j.operation_id,j.machine_id FROM machine_migration_volumes v
+	err := tx.QueryRowContext(ctx, `SELECT o.id,o.machine_id FROM create_volume_claims c JOIN operations o ON o.id=c.operation_id
+		WHERE c.volume_id=? AND o.id!=?`, id, op.ID).Scan(&active, &machine)
+	if err == nil {
+		return &ActiveOperationError{MachineID: machine, OperationID: active}
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT j.operation_id,j.machine_id FROM machine_migration_volumes v
 		JOIN machine_migrations j USING(operation_id) JOIN operation_locks l USING(operation_id)
 		WHERE v.volume_id=? LIMIT 1`, id).Scan(&active, &machine)
 	if err == nil {

@@ -215,6 +215,35 @@ func TestKernelCowCreateSendsFixedSystemProfile(t *testing.T) {
 	}
 }
 
+func TestCreateVolumeLeavesPlacementToPlatform(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/machines" {
+			t.Fatalf("unexpected placement request %s %s", r.Method, r.URL)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if body["boot_mode"] != "system" || body["runtime_instance_id"] != nil || body["placement"] != nil {
+			t.Fatalf("volume lost its placement choice: %+v", body)
+		}
+		wanted := `[{"volume_id":"vol_data","mount_path":"/data","mode":"ro"},{"volume_id":"vol_logs","mount_path":"/logs","mode":"rw"}]`
+		attachments, err := json.Marshal(body["volume_attachments"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		equalJSON(t, string(attachments), json.RawMessage(wanted))
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"operation_id":"op_create","state":"queued","effect":"none"}`)
+	})
+	args := []string{"--json", "--no-wait", "--control-epoch", "epoch", "--idempotency-key", "intent", "new", "with-disks", "--no-connect",
+		"--template", "system", "--volume", "vol_data:/data:ro", "--volume", "vol_logs:/logs"}
+	out, stderr, code := runCLI(t, handler, args, nil)
+	if code != 0 || stderr != "" || !strings.Contains(out, "op_create") {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+}
+
 func TestMemoryForkResultAndCapabilityReason(t *testing.T) {
 	const forkResult = `{"operation_id":"op_fork","state":"succeeded","kind":"independent_fork","effect":"applied","result":{"requested_memory_fork_backend":"auto","selected_memory_fork_backend":"kernel_cow","memory_fork_profile":"kernel_cow_anon_v1"}}`
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

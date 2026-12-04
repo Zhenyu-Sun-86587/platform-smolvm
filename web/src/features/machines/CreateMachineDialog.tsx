@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { CircleHelp, RefreshCw } from "lucide-react"
 import { operation, PlatformError } from "../../../../sdk/typescript/src/index"
-import type { BootMode, Control, CreateMachine, Machine, MemoryForkProfile, Operation, PrivateNetwork, RuntimeProfile } from "../../../../sdk/typescript/src/index"
+import type { BootMode, Control, CreateMachine, Machine, MemoryForkProfile, Operation, PrivateNetwork, RuntimeProfile, Volume } from "../../../../sdk/typescript/src/index"
 import { suggestMachineName } from "../../../../sdk/typescript/src/machine-name"
 import { fixtureScene, useCollection } from "../../api"
 import { Callout, label, machinePowerState, networkModes, segment, useRemote } from "../../common"
@@ -72,11 +72,20 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const selected = choices.find(item => item.id === (templateID || preferred?.id))
   const system = selected?.system === true
   const networks = useCollection<PrivateNetwork>(system ? "networks" : "", revision)
+  const volumes = useCollection<Volume>(system ? "volumes" : "", revision)
+  const [diskChoice, setDiskChoice] = useState("0")
+  const [volumeID, setVolumeID] = useState("")
+  const [volumePath, setVolumePath] = useState("/data")
+  const [volumeReadOnly, setVolumeReadOnly] = useState(false)
+  const independentVolumes = (volumes.items ?? []).filter(volume => volume.lifecycle === "persistent" && volume.state === "available")
+  const inUse = (volume: Volume) => volume.attachments.some(attachment => attachment.mode === "rw" ||
+    !volume.snapshots.some(snapshot => snapshot.generation_id === attachment.generation_id))
+  const selectedVolume = diskChoice === "existing" ? independentVolumes.find(volume => volume.volume_id === volumeID && !inUse(volume)) : undefined
   const [runtimeID, setRuntimeID] = useState("")
   const remoteRuntimes = systemRuntimes.filter(item => item.worker_id && item.worker_id !== "local-worker")
   const hasWorkers = remoteRuntimes.length > 0
-  const automatic = hasWorkers && !runtimeID
-  const runtime = systemRuntimes.find(profile => profile.runtime_instance_id === runtimeID) ?? systemRuntimes[0]
+  const automatic = hasWorkers && !runtimeID && !selectedVolume
+  const runtime = systemRuntimes.find(profile => profile.runtime_instance_id === (selectedVolume?.runtime_instance_id ?? runtimeID)) ?? systemRuntimes[0]
   const placementRuntimes = automatic ? remoteRuntimes : [runtime]
   const growthSupported = placementRuntimes.some(item => supports(item, "boot.live_compute_growth"))
   const kernelCowSupported = placementRuntimes.some(item => supports(item, "boot.kernel_cow_ram"))
@@ -109,11 +118,12 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const [idleTimeout, setIdleTimeout] = useState(1800)
   const [storage, setStorage] = useState(20)
   const [overlay, setOverlay] = useState(10)
-  const [diskChoice, setDiskChoice] = useState("0")
   const [customDisk, setCustomDisk] = useState("")
-  const selectedDiskGiB = Number(diskChoice === "custom" ? customDisk : diskChoice)
+  const selectedDiskGiB = diskChoice === "existing" ? 0 : Number(diskChoice === "custom" ? customDisk : diskChoice)
   const dataDiskGiB = system ? selectedDiskGiB : 0
-  const diskValid = !system || diskChoice === "0" || (positiveInteger(dataDiskGiB) && dataDiskGiB <= 4096)
+  const diskValid = !system || diskChoice === "0" || (diskChoice === "existing"
+    ? Boolean(selectedVolume && runtime?.runtime_instance_id === selectedVolume.runtime_instance_id && /^\/.+/.test(volumePath))
+    : positiveInteger(dataDiskGiB) && dataDiskGiB <= 4096)
   const [network, setNetwork] = useState("")
   const [networkMode, setNetworkMode] = useState("")
   const [growth, setGrowth] = useState(false)
@@ -169,7 +179,8 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
     }
     if (system && runtime) {
       if (isolated) body.isolated = true
-      if (automatic) body.placement = { mode: "auto" }
+      if (selectedVolume) body.volume_attachments = [{ volume_id: selectedVolume.volume_id, mount_path: volumePath, mode: volumeReadOnly ? "ro" : "rw" }]
+      else if (automatic) body.placement = { mode: "auto" }
       else {
         body.runtime_instance_id = runtime.runtime_instance_id
         if (runtime.worker_id && runtime.worker_id !== "local-worker") body.placement = { mode: "pinned", worker_id: runtime.worker_id }
@@ -315,6 +326,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
         <label className={styles.field}><span>{t("Data disk", "数据盘")}</span>
           <select aria-label={t("Data disk", "数据盘")} value={diskChoice} disabled={busy || uncertain} onChange={event => setDiskChoice(event.target.value)}>
             <option value="0">{t("None (root disk only)", "无（仅系统盘）")}</option>
+            {independentVolumes.length > 0 && <option value="existing">{t("Use an existing disk", "使用已有数据盘")}</option>}
             {[10, 20, 40, 80].map(size => <option key={size} value={size}>{size} GiB</option>)}
             <option value="custom">{t("Custom", "自定义")}</option>
           </select>
@@ -325,7 +337,22 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
             disabled={busy || uncertain} onChange={event => setCustomDisk(event.target.value)} />
           {customDisk && !diskValid && <small className={styles.fieldError} id="data-disk-error">{t("Enter a whole number from 1 to 4096.", "请输入 1 到 4096 之间的整数。")}</small>}
         </label>}
-        {diskChoice !== "0" && <small>{t("The machine is created stopped to attach the disk. Format and mount the new device inside the guest.", "机器将先以停止状态创建并连接数据盘。请在虚拟机内格式化并挂载新设备。")}</small>}
+        {diskChoice === "existing" && <>
+          <label className={styles.field}><span>{t("Existing data disk", "已有数据盘")}</span>
+            <select value={volumeID} required disabled={busy || uncertain} onChange={event => { setVolumeID(event.target.value); setNetwork(""); setNetworkMode(""); setGrowth(false) }}>
+              <option value="">{t("Select a disk", "选择数据盘")}</option>
+              {independentVolumes.map(volume => <option key={volume.volume_id} value={volume.volume_id} disabled={inUse(volume)}>
+                {volume.name}{inUse(volume) ? t(" (in use)", "（占用中）") : ""}
+              </option>)}
+            </select>
+          </label>
+          <label className={styles.field}><span>{t("Mount directory", "挂载目录")}</span>
+            <input value={volumePath} required placeholder="/data" disabled={busy || uncertain} onChange={event => setVolumePath(event.target.value)} />
+          </label>
+          <label className={styles.checkbox}><input type="checkbox" checked={volumeReadOnly} disabled={busy || uncertain}
+            onChange={event => setVolumeReadOnly(event.target.checked)} /> {t("Mount read-only", "只读挂载")}</label>
+        </>}
+        {dataDiskGiB > 0 && <small>{t("The machine is created stopped to attach the disk. Format and mount the new device inside the guest.", "机器将先以停止状态创建并连接数据盘。请在虚拟机内格式化并挂载新设备。")}</small>}
       </>}
 
       {preview ? <>
@@ -338,7 +365,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
           <fieldset disabled={busy || uncertain} className={styles.advancedFields}>
             {system ? <>
               {systemRuntimes.length > 0 && <label className={styles.field}><span>{t("Placement / Runtime", "调度与运行时")}</span>
-                <select aria-label={t("Runtime", "运行时")} value={automatic ? "" : runtime?.runtime_instance_id ?? ""} onChange={event => { setRuntimeID(event.target.value); setNetwork(""); setNetworkMode(""); setGrowth(false) }}>
+                <select aria-label={t("Runtime", "运行时")} value={automatic ? "" : runtime?.runtime_instance_id ?? ""} disabled={Boolean(selectedVolume)} onChange={event => { setRuntimeID(event.target.value); setNetwork(""); setNetworkMode(""); setGrowth(false) }}>
                   {hasWorkers && <option value="">{t("Automatic placement", "自动调度")}</option>}
                   {systemRuntimes.map((item, index) => <option key={item.runtime_instance_id} value={item.runtime_instance_id}>{runtimeOptionLabel(item, index, systemRuntimes)}</option>)}
                 </select>

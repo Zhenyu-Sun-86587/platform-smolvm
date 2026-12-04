@@ -160,7 +160,15 @@ func (e *Engine) systemLaunchParameters(ctx context.Context, b registry.Binding,
 func (j *Job) driveSystemLaunch(ctx context.Context, request Create, routeError error) error {
 	launcher, ok := j.Runtime.(rt.NativeLauncher)
 	if routeError != nil || !ok || bindingRuntime(j.Binding).Legacy() {
-		return j.failRouteError(ctx, j.Intent.Launch != nil, rt.SystemBootUnavailable(bindingRuntime(j.Binding).Legacy()))
+		written := j.Intent.Launch != nil || j.Intent.CreateVolumes != nil && (j.Intent.CreateVolumes.Attached > 0 || j.Intent.CreateVolumes.Pending != nil)
+		return j.failRouteError(ctx, written, rt.SystemBootUnavailable(bindingRuntime(j.Binding).Legacy()))
+	}
+	if plan := j.Intent.CreateVolumes; plan != nil && plan.Failure != nil {
+		control, ok := j.Runtime.(rt.VolumeControl)
+		if !ok {
+			return j.failRouteError(ctx, true, rt.ErrUnsupported)
+		}
+		return j.undoCreateVolumes(ctx, control)
 	}
 	if j.Intent.Launch != nil {
 		return j.reconcileSystemLaunch(ctx, launcher)
@@ -187,6 +195,12 @@ func (j *Job) driveSystemLaunch(ctx context.Context, request Create, routeError 
 		j.Binding.PowerState == registry.PowerHibernated {
 		return j.failBeforeDispatch(ctx, &Failure{"STATE_CONFLICT", "System cold launch requires the exact stopped Worker binding"})
 	}
+	if j.Op.Kind == "create" && len(request.VolumeAttachments) != 0 {
+		ready, err := j.attachCreateVolumes(ctx, request.VolumeAttachments, binding)
+		if err != nil || !ready {
+			return err
+		}
+	}
 	if j.Op.Kind == "create" && !request.Start {
 		if err := j.Stage(ctx, "stopped_binding", "stopped"); err != nil {
 			return err
@@ -199,11 +213,11 @@ func (j *Job) driveSystemLaunch(ctx context.Context, request Create, routeError 
 	}
 	parameters, err := j.systemLaunchParameters(ctx, j.Binding, binding.InstanceID, request, spec.RootGenerationID)
 	if err != nil {
-		return j.failBeforeDispatch(ctx, err)
+		return j.rejectSystemWithVolumes(ctx, err)
 	}
 	intent := rt.LaunchSubmission{OperationID: j.Op.ID, Expected: binding, Kind: rt.Launch, Parameters: parameters}
 	if err := j.freezeBootEnvironment(ctx, launcher, &intent); err != nil {
-		return j.failBeforeDispatch(ctx, err)
+		return j.rejectSystemWithVolumes(ctx, err)
 	}
 	intent.RequestDigest = j.systemLaunchDigest(intent)
 	j.Intent.Launch = &intent
@@ -240,8 +254,7 @@ func (j *Job) submitSystemLaunch(ctx context.Context, launcher rt.NativeLauncher
 	}
 	receipt, refused, reconciled := submittedReceipt(ctx, launcher, j.Op.ID, receipt, err, refusal)
 	if refused {
-		j.Written = false
-		return j.fail(ctx, reconciled)
+		return j.rejectSystemWithVolumes(ctx, reconciled)
 	}
 	if reconciled != nil {
 		return j.awaitSubmission(ctx, "worker_launch", err)
@@ -304,6 +317,9 @@ func (j *Job) confirmSystemLaunch(ctx context.Context, launcher rt.NativeLaunche
 		if j.Intent.BootEnvironment != nil {
 			code, message = "BOOT_ENVIRONMENT_LAUNCH_ABORTED", "Worker aborted the launch before confirming a running System with its boot environment"
 		}
+		if j.Intent.CreateVolumes != nil {
+			return j.rejectSystemWithVolumes(ctx, &Failure{code, message})
+		}
 		effect := registry.EffectNone
 		var result json.RawMessage
 		if j.Intent.RebootStopped {
@@ -337,6 +353,12 @@ func (j *Job) promoteSystemExecution(ctx context.Context, launcher rt.NativeLaun
 	if !validRunningInventory(inventory, ref, j.Binding.RuntimeBundleID) ||
 		!slices.ContainsFunc(inventory.Inventory.Devices, func(device rt.NativeDevice) bool { return device.VirtioType == 2 }) {
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "new execution lacks verified running block-root inventory"})
+	}
+	if len(j.Intent.Launch.Parameters.Disks) > 1 {
+		ready, err := j.mountSystemVolumes(ctx, ref, inventory)
+		if err != nil || !ready {
+			return err
+		}
 	}
 	if backup := j.Intent.DiskBackup; backup != nil {
 		writers, err := verifyDiskBackupLaunch(backup, inventory)

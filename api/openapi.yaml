@@ -8163,6 +8163,17 @@ components:
         memory_fork_profile: {type: string, enum: [native, kernel_cow_anon_v1], description: System RAM layout. An omitted profile preserves eligible warm pool slots and selects kernel CoW for a fixed-size cold launch when the selected runtime supports it.}
         live_compute_growth: {type: boolean, default: false, description: "Opt in to live CPU and RAM growth on a compatible System runtime. This profile disables full VM state capture."}
         network: {$ref: '#/components/schemas/MachineNetwork'}
+        volume_attachments:
+          type: array
+          description: Mount existing persistent volumes during System machine creation. The selected volumes determine the Worker.
+          items:
+            type: object
+            required: [volume_id, mount_path]
+            properties:
+              volume_id: {type: string, minLength: 1}
+              mount_path: {type: string, minLength: 2, description: Absolute directory inside the Guest.}
+              mode: {type: string, enum: [rw, ro], default: rw}
+            additionalProperties: false
         runtime_instance_id: {type: string, minLength: 1, description: Operator-registered Serve instance. System templates require a verified System runtime.}
         resources: {$ref: '#/components/schemas/Resources'}
         idle_policy: {$ref: '#/components/schemas/IdlePolicy'}
