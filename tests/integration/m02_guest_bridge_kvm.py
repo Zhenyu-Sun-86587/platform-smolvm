@@ -15,7 +15,7 @@ import tempfile
 
 from authorized_services_kvm import tls_setup
 from boxd_plan_cli_live import Fixture as LiveCLI
-from boxd_plan_cli_live import local_bridge
+from boxd_plan_cli_live import local_bridge, machine_reboot
 from guest_automatic_identity_kvm import guest_request
 from guest_self_delete_kvm import create_machine, device_login
 from managed_system_vsock import Platform, request, wait_for
@@ -279,23 +279,33 @@ ssh -F /dev/null -p 2222 -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent
 
 
 def exercise_live_cli(platform, ca):
-    root = platform.root / "cli-live"
-    root.mkdir(mode=0o700)
+    reboot = platform.args.scenario == "cli-reboot"
     with ExitStack() as resources:
         token = platform.change("tokens", "m02-cli-live-manage", {
-            "label": "M02 temporary CLI manage", "scope": {"access": "manage"}, "expires_at": due(900),
+            "label": "M02 temporary CLI manage", "scope": {"access": "manage"}, "expires_at": due(1800 if reboot else 900),
         }, status=200)
         resources.callback(platform.app, "tokens/" + token["token_id"], "DELETE", {}, {
             "If-Control-Epoch": platform.epoch, "Idempotency-Key": "m02-live-revoke",
             "If-Match": f'"{token["revision"]}"',
         })
-        args = argparse.Namespace(url=platform.origin, sandboxctl=platform.args.sandboxctl,
-                                  ca_file=ca, template="t_system", size="1c1g",
-                                  token_env="SANDBOX_TOKEN", owner_password_env=None, denied_token_env=None)
-        fixture = LiveCLI(args, root, token=token["token"])
-        resources.callback(fixture.cleanup)
-        owner = fixture.api.browser_session(platform.cookie, platform.csrf)
-        local_bridge(fixture, owner)
+        if reboot:
+            sdk = Path(__file__).resolve().parents[2] / "sdk/python"
+            sys.path[:0] = [str(sdk), str(platform.args.python_deps)]
+        for client in ("cli", "python", "typescript") if reboot else (None,):
+            root = platform.root / ("cli-live" if client is None else "reboot-" + client)
+            root.mkdir(mode=0o700)
+            args = argparse.Namespace(url=platform.origin, sandboxctl=platform.args.sandboxctl,
+                                      ca_file=ca, template="t_system", size="1c1g",
+                                      token_env="SANDBOX_TOKEN", owner_password_env=None, denied_token_env=None,
+                                      reboot_client=client, node=platform.args.node)
+            fixture = LiveCLI(args, root, token=token["token"])
+            with ExitStack() as machine:
+                machine.callback(fixture.cleanup)
+                if reboot:
+                    machine_reboot(fixture)
+                else:
+                    owner = fixture.api.browser_session(platform.cookie, platform.csrf)
+                    local_bridge(fixture, owner)
 
 
 def main():
@@ -303,13 +313,17 @@ def main():
     for name in ("bundle", "platformd", "system-image", "sandboxctl"):
         parser.add_argument("--" + name, type=lambda path: Path(path).resolve(strict=True), required=True)
     parser.add_argument("--probe", type=lambda path: Path(path).resolve(strict=True), help="Guest relay probe for the full scenario")
-    parser.add_argument("--scenario", choices=("full", "cli-live"), default="full",
-                        help="Run the two-device fixture or the public Guest CLI end to end")
+    parser.add_argument("--scenario", choices=("full", "cli-live", "cli-reboot"), default="full",
+                        help="Run the two-device, Guest CLI, or three-client reboot scenario")
+    parser.add_argument("--node", type=lambda path: Path(path).resolve(strict=True), help="Offline Node binary for cli-reboot")
+    parser.add_argument("--python-deps", type=lambda path: Path(path).resolve(strict=True), help="Offline Python dependency directory for cli-reboot")
     parser.add_argument("--work-dir", type=Path, default=Path("/dev/shm"))
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.scenario == "full" and args.probe is None:
         parser.error("--probe is required for the full scenario")
+    if args.scenario == "cli-reboot" and (args.node is None or args.python_deps is None):
+        parser.error("cli-reboot requires --node and --python-deps")
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():
         parser.error("requires KVM and privileges to create isolated mount and network namespaces")
     if not args.isolated:
@@ -324,7 +338,7 @@ def main():
         os.environ.clear()
         os.environ.update(PATH=SYSTEM_PATH, HOME=str(home), XDG_CONFIG_HOME=str(home), XDG_CACHE_HOME=str(home),
                           TMPDIR=str(home))
-        if args.scenario == "cli-live":
+        if args.scenario != "full":
             unit = f"smolvmcli{os.getpid()}_{secrets.token_hex(4)}.slice"
             subprocess.run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
                             "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
@@ -345,11 +359,11 @@ def main():
                             tls=tls, gateway=gateway)
         try:
             platform.start()
-            if args.scenario == "cli-live":
+            if args.scenario != "full":
                 exercise_live_cli(platform, keys / "ca.pem")
             else:
                 exercise(platform, keys / "ca.pem", stack)
-            print("Guest bridge KVM passed with bundle", platform.bundle_id, flush=True)
+            print(args.scenario, "KVM passed with bundle", platform.bundle_id, flush=True)
         except BaseException:
             for log in ("platform.log", "worker.log", "serve.log", "alpha/daemon.log", "beta/daemon.log"):
                 if (file := root / log).exists():
