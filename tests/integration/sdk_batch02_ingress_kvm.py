@@ -442,7 +442,7 @@ def main():
         keys, tls, gateway = tls_setup(root)
         if args.case in ("https-public", "named-https"):
             configure_named_https_certificate(root, keys, gateway)
-        provider = sdk_bot_ingress_fixture.setup(root, keys, gateway, stack) if args.case in ("https-bot", "organization-defaults", "organization-quota") else None
+        provider = sdk_bot_ingress_fixture.setup(root, keys, gateway, stack) if args.case in ("https-bot", "organization-defaults") else None
         tls_origins = None
         if args.case in ("host-bound-subdomains", "egress-allowlist"):
             import host_bound_subdomains_kvm

@@ -1,91 +1,189 @@
-"""Organization policy checks on two organizations in one isolated KVM installation."""
+"""Organization policies and quota on fresh KVM installations."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
-import socket
+import sqlite3
+from uuid import uuid4
 
 from authorized_services_kvm import SERVICE_PORT, wait_for
-from organization_fixture import organization_fixture
+from organization_fixture import ORGANIZATION_HEADER, organization_fixture
 from sdk_bot_ingress_fixture import GUEST_HTTP, navigation
+
+
+def revision(value):
+    return {"If-Match": f'"{value}"'}
+
+
+def machine(account, organization, mid):
+    return account.app(f"machines/{mid}", organization=organization)
+
+
+def accepted(account, organization, operation):
+    result = account.app(f"operations/{operation['operation_id']}/wait?until=terminal",
+                         organization=organization, timeout=175)
+    assert result["state"] == "succeeded", result
+    return result
+
+
+def launch(platform, account, organization, name, *, resources=None, policy=None, start=True):
+    body = {
+        "name": name, "template_id": "t_system", "boot_mode": "system",
+        "runtime_instance_id": platform.serve_id, "start": start,
+        "lifecycle_policy": {"auto_standby": False, "auto_hibernate": False, **(policy or {})},
+    }
+    if resources is not None:
+        body["resources"] = resources
+    op = account.change("machines", body, organization=organization, status=202)
+    return accepted(account, organization, op)["machine_id"]
+
+
+def mutate_machine(account, organization, mid, method, suffix="", **body):
+    view = machine(account, organization, mid)
+    operation = account.change(f"machines/{mid}{suffix}", {
+        **body, "expected_generation": view["binding_generation"],
+    }, method=method, organization=organization, status=202, headers=revision(view["revision"]))
+    return accepted(account, organization, operation)
+
+
+def execution(platform, account, organization, mid):
+    view = machine(account, organization, mid)
+    return platform.native(f"/machines/{view['runtime_name']}/execution")
+
+
+def effective_policy(account, organization, mid):
+    def applied():
+        status = account.app(f"machines/{mid}/lifecycle", organization=organization)
+        if status.get("applied") and status["applied_revision"] == status["desired_revision"]:
+            return status
+    return wait_for(applied, timeout=45)
+
+
+def set_lifecycle(account, organization, mid, **patch):
+    prior = effective_policy(account, organization, mid)
+    mutate_machine(account, organization, mid, "PATCH",
+                   expected_policy_revision=prior["desired_revision"], lifecycle_policy=patch)
+    return effective_policy(account, organization, mid)
+
+
+def check_compute(account, organization, mid, cpu, memory, protects_outbound):
+    view = machine(account, organization, mid)
+    assert (view["resources"]["cpu_count"], view["resources"]["memory_mib"]) == (cpu, memory), view
+    status = effective_policy(account, organization, mid)
+    assert status["applied"]["activity"]["protect_outbound_connections"] is protects_outbound, status
+
+
+LISTENER = r'''
+use strict;
+use IO::Socket::INET;
+my $server = IO::Socket::INET->new(LocalPort => $ARGV[0], Listen => 1, Proto => "tcp", ReuseAddr => 1) or die $!;
+alarm 240;
+my $peer = $server->accept() or die $!;
+my $challenge = <$peer>;
+die "unexpected handshake" unless defined($challenge) && $challenge eq "organization-outbound\n";
+syswrite($peer, "receipt\n") == 8 or die $!;
+sleep 220;
+'''
+
+CLIENT = r'''
+use strict;
+use IO::Socket::INET;
+my $peer = IO::Socket::INET->new(PeerAddr => $ARGV[0], PeerPort => $ARGV[1], Proto => "tcp", Timeout => 8) or die $!;
+alarm 240;
+syswrite($peer, "organization-outbound\n") == 22 or die $!;
+my $receipt = <$peer>;
+die "unexpected receipt" unless defined($receipt) && $receipt eq "receipt\n";
+chomp $receipt;
+open(my $file, ">", $ARGV[2]) or die $!;
+print {$file} $receipt;
+close($file);
+sleep 220;
+'''
+
+
+def outbound_check(platform, member, organization, first, custom, defaults):
+    refs = {mid: execution(platform, member, organization, mid) for mid in (first, custom)}
+    port = SERVICE_PORT + 5
+    marker = "/run/organization-outbound-connected"
+
+    def endpoint(mid):
+        record = member.app(f"machines/{mid}/network", organization=organization)
+        if record.get("state") == "published":
+            return record.get("private_ipv4")
+
+    addresses = {mid: wait_for(lambda: endpoint(mid), timeout=45) for mid in refs}
+    assert addresses[first] != addresses[custom], addresses
+    for ref in refs.values():
+        platform.guest(ref, ["systemd-run", "--unit=organization-idle-listener", "/usr/bin/perl", "-e", LISTENER, str(port)])
+        wait_for(lambda: f":{port:04X} ".encode() in platform.guest(ref, ["cat", "/proc/net/tcp"]))
+    for source, target in ((first, custom), (custom, first)):
+        platform.guest(refs[source], ["systemd-run", "--unit=organization-idle-client",
+                       "/usr/bin/perl", "-e", CLIENT, addresses[target], str(port), marker])
+        wait_for(lambda: platform.guest(refs[source], ["cat", marker]) == b"receipt",
+                 timeout=20, retry=(RuntimeError, OSError))
+
+    # Both machines have one established inbound and one outbound TCP socket.
+    # Ignore inbound as an idle criterion so the outbound rule decides.
+    for mid in refs:
+        set_lifecycle(member, organization, mid, auto_standby=True, standby_after_seconds=12,
+                      min_running_after_wake_seconds=0, activity={"protect_inbound_connections": False})
+
+    def protects(mid):
+        status = member.app(f"machines/{mid}/lifecycle", organization=organization)
+        blockers = status.get("effective_blockers") or []
+        return any(blocker in blockers for blocker in ("guest:outbound", "host:outbound"))
+
+    wait_for(lambda: protects(first) and protects(custom), timeout=35)
+    defaults(organization, idle_ignore_outbound=True)
+    status = effective_policy(member, organization, first)
+    assert status["applied"]["activity"]["protect_outbound_connections"] is False, status
+    wait_for(lambda: machine(member, organization, first)["power_state"] == "standby", timeout=60)
+    assert machine(member, organization, custom)["power_state"] == "running" and protects(custom)
+    set_lifecycle(member, organization, first, auto_standby=False)
+    mutate_machine(member, organization, first, "POST", "/resume")
 
 
 def scenario(platform, quota=False):
     fixture = organization_fixture(platform)
+    if quota:
+        quota_scenario(platform, fixture)
+        return
+
     primary, secondary = fixture.primary, fixture.secondary
     owner, member = fixture.owner, fixture.member
-
-    def accepted(operation, org=primary, account=member):
-        result = account.app(f"operations/{operation['operation_id']}/wait?until=terminal", organization=org, timeout=175)
-        assert result["state"] == "succeeded", result
-        return result
-
-    def launch(name, org=primary, *, resources=None, lifecycle=None, start=True, wait=True):
-        body = {
-            "name": name, "template_id": "t_system", "boot_mode": "system",
-            "runtime_instance_id": platform.serve_id, "start": start,
-        }
-        if resources is not None:
-            body["resources"] = resources
-        if lifecycle is not None:
-            body["lifecycle_policy"] = lifecycle
-        op = member.change("machines", body, organization=org, status=202)
-        if wait:
-            accepted(op, org)
-        return op
-
-    def machine(mid, org=primary):
-        return member.app(f"machines/{mid}", organization=org)
-
-    def lifecycle(mid, org=primary):
-        return member.app(f"machines/{mid}/lifecycle", organization=org)
 
     def defaults(org, **values):
         return owner.change(f"organizations/{org}/defaults", values, method="PATCH", organization=org)
 
-    def revision(value):
-        return {"If-Match": f'"{value}"'}
-
-    def execution(mid, org=primary):
-        return platform.native(f"/machines/{machine(mid, org)['runtime_name']}/execution")
-
-    def snapshots(mid, alias, org=primary, marker=None):
+    def capture(mid, org, alias, marker=None):
+        ref = execution(platform, member, org, mid)
         if marker is not None:
-            platform.guest(execution(mid, org), ["/bin/sh", "-c", 'printf %s "$1" >/run/org-snapshot-marker', "marker", marker])
-        view = machine(mid, org)
-        completed = accepted(member.change(f"machines/{mid}/snapshots",
-            {"name": alias, "purpose": "clone", "capture_mode": "vm", "expected_generation": view["binding_generation"]},
-            organization=org, status=202, headers=revision(view["revision"])), org)
-        return completed["result"]["snapshot_id"]
+            platform.guest(ref, ["/bin/sh", "-c", 'printf %s "$1" >/run/org-snapshot-marker', "marker", marker])
+        return mutate_machine(member, org, mid, "POST", "/snapshots", name=alias, purpose="clone",
+                              capture_mode="vm")["result"]["snapshot_id"]
 
-    primary_defaults = dict(cpu_count=2, memory_mib=768, idle_ignore_outbound=True, keep_snapshot_versions=2)
-    defaults(primary, **primary_defaults, bot_protection="on")
+    def share(mid, org):
+        view = machine(member, org, mid)
+        member.change(f"machines/{mid}/visibility", {"visibility": "shared"}, method="PATCH",
+                      organization=org, headers=revision(view["revision"]))
+
+    defaults(primary, cpu_count=2, memory_mib=768, idle_ignore_outbound=True, keep_snapshot_versions=2, bot_protection="on")
     defaults(secondary, cpu_count=1, memory_mib=512, idle_ignore_outbound=False, keep_snapshot_versions=1)
-    first = launch("org-default-machine")["machine_id"]
-    custom = launch("org-override-machine", resources={"cpu_count": 1, "memory_mib": 640},
-                    lifecycle={"activity": {"protect_outbound_connections": True}})["machine_id"]
-    other = launch("other-org-machine", secondary)["machine_id"]
-    for mid, org, cpu, memory, protected in (
-        (first, primary, 2, 768, False), (custom, primary, 1, 640, True), (other, secondary, 1, 512, True),
-    ):
-        view = machine(mid, org)
-        assert (view["resources"]["cpu_count"], view["resources"]["memory_mib"]) == (cpu, memory), view
-        status = wait_for(lambda: (p := lifecycle(mid, org))["applied_revision"] == p["desired_revision"] and p)
-        assert status["applied"]["activity"]["protect_outbound_connections"] is protected, status
-
-    # A private capture remains private after sharing the source.
-    private = snapshots(first, "private-dev")
+    first = launch(platform, member, primary, "org-default-machine")
+    check_compute(member, primary, first, 2, 768, False)
+    private = capture(first, primary, "private-dev")
     team = owner.change(f"organizations/{primary}/teams", {"name": "Development"}, organization=primary)["team_id"]
     team_path = f"organizations/{primary}/teams/{team}"
     owner.change(f"{team_path}/members/{member.principal_id}", {"role": "member"}, method="PUT", organization=primary)
     denied = owner.change(team_path + "/default-snapshot", {"snapshot_name": "private-dev"},
                           method="PUT", organization=primary, status=404)
     assert denied["error"]["code"] == "NOT_FOUND", denied
-    for mid, org in ((first, primary), (other, secondary)):
-        view = machine(mid, org)
-        member.change(f"machines/{mid}/visibility", {"visibility": "shared"}, method="PATCH",
-                      organization=org, headers=revision(view["revision"]))
-    sources = [snapshots(first, "dev-base", marker=f"source-{n}") for n in range(3)]
-    second_sources = [snapshots(other, "dev-base", secondary) for _ in range(2)]
+    share(first, primary)
+    sources = [capture(first, primary, "dev-base", marker=f"source-{n}") for n in range(3)]
+    other = launch(platform, member, secondary, "other-org-machine")
+    check_compute(member, secondary, other, 1, 512, True)
+    share(other, secondary)
+    second_sources = [capture(other, secondary, "dev-base") for _ in range(2)]
     owner.change(team_path + "/default-snapshot", {"snapshot_name": "dev-base"}, method="PUT", organization=primary)
     fixture.admin.app(f"snapshots/{private}", organization=primary, status=404)
     member.app(f"snapshots/{sources[-1]}", organization=secondary, status=404)
@@ -96,64 +194,55 @@ def scenario(platform, quota=False):
         return observed["current_snapshot_id"] == versions[-1] and ids == set(versions)
 
     wait_for(lambda: retained(primary, sources[-2:]) and retained(secondary, second_sources[-1:]), timeout=150)
+    print(json.dumps({"case": "organization-defaults", "snapshot_versions_by_organization": [2, 1]}), flush=True)
+
+    backup_path = f"machines/{first}/backups"
+    defaults(primary, backup_schedule={"interval_seconds": 25, "retention_seconds": 300})
+    assert not member.app(f"machines/{other}/backups/schedule", organization=secondary)["enabled"]
+
+    def scheduled():
+        result = member.app(backup_path, organization=primary)
+        return any(item["trigger"] == "schedule" and item["state"] == "ready" for item in result["items"])
+
+    wait_for(scheduled, timeout=150)
+    member.change(backup_path + "/schedule", {"interval_seconds": 120, "retention_seconds": 600}, method="PUT", organization=primary)
+    defaults(primary, backup_schedule={"interval_seconds": 40, "retention_seconds": 300})
+    assert member.app(backup_path + "/schedule", organization=primary)["interval_seconds"] == 120
+    defaults(primary, backup_schedule=None)
+    member.change(backup_path + "/schedule", {}, method="DELETE", organization=primary)
+
+    def backups_idle():
+        result = member.app(backup_path, organization=primary)
+        return all(item["state"] in ("ready", "deleted", "failed", "cancelled") for item in result["items"])
+
+    wait_for(backups_idle, timeout=120)
+    mutate_machine(member, secondary, other, "DELETE")
+
+    # Reclaim each working copy before starting the next. A retained
+    # StatePoint stays independently available after the copy is deleted.
     for name, fields, marker in (
         ("org-team-default", {}, b"source-2"),
         ("org-team-override", {"from_snapshot": "dev-base@" + sources[-2]}, b"source-1"),
     ):
-        op = accepted(member.change("machines", {"name": name, **fields}, organization=primary, status=202))
-        assert platform.guest(execution(op["machine_id"]), ["cat", "/run/org-snapshot-marker"]) == marker, op
+        op = accepted(member, primary, member.change("machines", {"name": name, **fields}, organization=primary, status=202))
+        copy = op["machine_id"]
+        ref = execution(platform, member, primary, copy)
+        wait_for(lambda: platform.guest(ref, ["cat", "/run/org-snapshot-marker"]) == marker,
+                 timeout=30, retry=(RuntimeError, OSError))
+        mutate_machine(member, primary, copy, "DELETE")
 
     defaults(primary, cpu_count=3, idle_ignore_outbound=False)
-    assert machine(first)["resources"]["cpu_count"] == 2
-    status = wait_for(lambda: (p := lifecycle(first))["applied_revision"] == p["desired_revision"] and p)
-    assert status["applied"]["activity"]["protect_outbound_connections"] is True, status
+    check_compute(member, primary, first, 2, 768, True)
+    custom = launch(platform, member, primary, "org-override-machine", resources={"cpu_count": 1, "memory_mib": 640},
+                    policy={"activity": {"protect_outbound_connections": True}})
+    check_compute(member, primary, custom, 1, 640, True)
+    outbound_check(platform, member, primary, first, custom, defaults)
+    mutate_machine(member, primary, custom, "DELETE")
 
-    # Hold a TCP socket from each Guest to the host-side private gateway while
-    # both machines use the same idle window. Only the per-machine override
-    # should keep its Guest running once the organization ignores outbound.
-    refs = {first: execution(first), custom: execution(custom)}
-    endpoint = json.loads(platform.guest(refs[first], ["ip", "-4", "-j", "route", "show", "default"]))
-    gateway = endpoint[0]["gateway"]
-    with socket.create_server((gateway, 0)) as listener:
-        listener.settimeout(25)
-        ports = []
-        for mid, label in ((first, "inherit"), (custom, "override")):
-            platform.guest(refs[mid], ["systemd-run", "--unit=org-outbound-"+label, "/usr/bin/perl",
-                "-MIO::Socket::INET", "-e", '$s=IO::Socket::INET->new(PeerAddr=>$ARGV[0],PeerPort=>$ARGV[1],Proto=>"tcp") or die $!; sleep 120',
-                gateway, str(listener.getsockname()[1])])
-            connection, _ = listener.accept()
-            ports.append(connection)
-        try:
-            defaults(primary, idle_ignore_outbound=True)
-            for mid in (first, custom):
-                observed = machine(mid)
-                applied = lifecycle(mid)
-                accepted(member.change(f"machines/{mid}", {"expected_generation": observed["binding_generation"],
-                    "expected_policy_revision": applied["desired_revision"],
-                    "lifecycle_policy": {"auto_standby": True, "standby_after_seconds": 12, "min_running_after_wake_seconds": 0,
-                                         "auto_hibernate": False}},
-                    method="PATCH", organization=primary, status=202, headers=revision(observed["revision"])))
-            wait_for(lambda: machine(first)["power_state"] == "standby", timeout=80)
-            assert machine(custom)["power_state"] == "running"
-        finally:
-            for connection in ports:
-                connection.close()
-    # Re-enter running without relying on the denied HTTPS request below.
-    observed = machine(first)
-    accepted(member.change(f"machines/{first}/resume", {"expected_generation": observed["binding_generation"]},
-                           organization=primary, status=202, headers=revision(observed["revision"])))
-    observed = machine(first)
-    applied = lifecycle(first)
-    accepted(member.change(f"machines/{first}", {"expected_generation": observed["binding_generation"],
-        "expected_policy_revision": applied["desired_revision"], "lifecycle_policy": {"auto_standby": False}},
-        method="PATCH", organization=primary, status=202, headers=revision(observed["revision"])))
-
-    # The configured mode is used by the same default HTTPS route that
-    # forwards to the Guest service.
     target = f"machines/{first}"
-    _, guest = platform.context(first)
+    guest = execution(platform, member, primary, first)
     platform.guest(guest, ["systemd-run", "--unit=org-default-http", "/usr/bin/perl", "-e", GUEST_HTTP, str(SERVICE_PORT)])
-    wait_for(lambda: f":{SERVICE_PORT:04X}".encode() in platform.guest(guest, ["cat", "/proc/net/tcp"]))
+    wait_for(lambda: f":{SERVICE_PORT:04X} ".encode() in platform.guest(guest, ["cat", "/proc/net/tcp"]))
     host = f"vm-{first.removeprefix('m_')}.{platform.gateway['apps_domain']}"
     settings = member.app(target + "/ingress", organization=primary)["settings"]
     member.change(target + "/ingress/settings", {"https_mode": "manual", "https_port": SERVICE_PORT, "https_protocol": "http"},
@@ -161,11 +250,9 @@ def scenario(platform, quota=False):
     assert navigation(platform, host, "org-on")[:2] == (503, "not_started")
     defaults(primary, bot_protection="sleep_only")
     assert navigation(platform, host, "org-running")[0] == 200
-    observed = machine(first)
-    accepted(member.change(target + "/standby", {"expected_generation": observed["binding_generation"]},
-                           organization=primary, status=202, headers=revision(observed["revision"])))
+    mutate_machine(member, primary, first, "POST", "/standby")
     assert navigation(platform, host, "org-sleep")[:2] == (503, "not_started")
-    assert machine(first)["power_state"] == "standby"
+    assert machine(member, primary, first)["power_state"] == "standby"
     defaults(primary, bot_protection="off")
     assert navigation(platform, host, "org-off")[0] == 200
     settings = member.app(target + "/ingress", organization=primary)["settings"]
@@ -173,40 +260,32 @@ def scenario(platform, quota=False):
                   organization=primary, headers=revision(settings["revision"]))
     defaults(primary, bot_protection="on")
     assert navigation(platform, host, "org-override")[0] == 200
-
-    backup_path = f"machines/{custom}/backups"
-    member.change(backup_path + "/schedule", {"interval_seconds": 120, "retention_seconds": 600}, method="PUT", organization=primary)
-    defaults(primary, backup_schedule={"interval_seconds": 10, "retention_seconds": 300})
-    assert member.app(backup_path + "/schedule", organization=primary)["interval_seconds"] == 120
-    assert not member.app(f"machines/{other}/backups/schedule", organization=secondary)["enabled"]
-
-    def scheduled():
-        result = member.app(target + "/backups", organization=primary)
-        return any(item["trigger"] == "schedule" and item["state"] == "ready" for item in result["items"])
-
-    wait_for(scheduled, timeout=150)
-    defaults(primary, backup_schedule=None)
+    mutate_machine(member, primary, first, "DELETE")
     print(json.dumps({"case": "organization-defaults", "checks": [7, 22, 23, 24, 25, 26]}), flush=True)
 
-    if quota:
-        quota_scenario(fixture, launch, accepted, machine)
 
-
-def quota_scenario(fixture, launch, accepted, machine):
-    primary, owner, member = fixture.primary, fixture.owner, fixture.member
+def quota_scenario(platform, fixture):
+    primary, secondary = fixture.primary, fixture.secondary
+    owner, member = fixture.owner, fixture.member
     path = f"organizations/{primary}/machine-quota"
-    observed = member.app(path, organization=primary)
-    for number in range(observed["limit"] - observed["used"] - 1):
-        launch(f"quota-stopped-{number}", start=False)
-    body = {"template_id": "t_system", "boot_mode": "system", "runtime_instance_id": fixture.owner.platform.serve_id, "start": False}
+    other = f"organizations/{secondary}/machine-quota"
+    assert member.app(path, organization=primary) == {"used": 0, "limit": 50}
+    assert member.app(other, organization=secondary) == {"used": 0, "limit": 50}
+
+    # Set only the initial cap for this fresh fixture organization. Fifty
+    # copies of the ordinary system image can hit Worker limits first.
+    database = platform.root / "platform" / "platform.db"
+    with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True, timeout=10)) as registry:
+        with registry:
+            registry.execute("PRAGMA foreign_keys=ON")
+            registry.execute("INSERT INTO organization_defaults(organization_id,machine_limit) VALUES(?,1)", (primary,))
+    assert member.app(path, organization=primary) == {"used": 0, "limit": 1}
+    body = {"template_id": "t_system", "boot_mode": "system", "runtime_instance_id": platform.serve_id, "start": False}
 
     def compete(n):
-        from uuid import uuid4
-        platform = fixture.owner.platform
         headers = {"Origin": platform.origin, "Cookie": member.cookie, "X-CSRF-Token": member.csrf,
-                   "X-Sandbox-Organization": primary, "If-Control-Epoch": platform.epoch,
-                   "Idempotency-Key": str(uuid4())}
-        with platform.api_connection() as conn:
+                   ORGANIZATION_HEADER: primary, "If-Control-Epoch": platform.epoch, "Idempotency-Key": str(uuid4())}
+        with closing(platform.api_connection()) as conn:
             conn.request("POST", "/v1/machines", json.dumps({**body, "name": f"quota-race-{n}"}),
                          {"Content-Type": "application/json", **headers})
             response = conn.getresponse()
@@ -215,16 +294,19 @@ def quota_scenario(fixture, launch, accepted, machine):
     with ThreadPoolExecutor(max_workers=2) as pool:
         race = dict(pool.map(compete, (1, 2)))
     assert set(race) == {202, 429}, race
-    final = accepted(race[202])
-    assert race[429]["error"]["used"] == race[429]["error"]["limit"] == observed["limit"]
-    mid = final["machine_id"]
-    view = machine(mid)
-    accepted(member.change(f"machines/{mid}", {"expected_generation": view["binding_generation"]}, method="DELETE",
-                           organization=primary, status=202, headers={"If-Match": f'"{view["revision"]}"'}))
-    launch("quota-freed", start=False)
-    increase = owner.change(path + "/requests", {"requested_limit": observed["limit"] + 1}, organization=primary)
+    final = accepted(member, primary, race[202])
+    error = race[429]["error"]
+    assert error["code"] == "ORGANIZATION_MACHINE_LIMIT" and error["used"] == error["limit"] == 1, error
+    mutate_machine(member, primary, final["machine_id"], "DELETE")
+    assert member.app(path, organization=primary) == {"used": 0, "limit": 1}
+    replacement = launch(platform, member, primary, "quota-freed", start=False)
+    increase = owner.change(path + "/requests", {"requested_limit": 2}, organization=primary)
     owner.change(f"operator/{path}/requests/{increase['id']}/decision", {"approve": True}, organization=primary)
-    launch("quota-approved", start=False)
+    extra = launch(platform, member, primary, "quota-approved", start=False)
     updated = member.app(path, organization=primary)
-    assert updated["used"] == updated["limit"] == observed["limit"] + 1, updated
-    print(json.dumps({"case": "organization-quota", "checks": [29], "used": updated["used"], "limit": updated["limit"]}), flush=True)
+    assert updated["used"] == updated["limit"] == 2 and updated["request"]["approved"] is True, updated
+    assert member.app(other, organization=secondary) == {"used": 0, "limit": 50}
+    for mid in (extra, replacement):
+        mutate_machine(member, primary, mid, "DELETE")
+    print(json.dumps({"case": "organization-quota", "checks": [29], "default_limit": 50,
+                      "used_after_approval": updated["used"], "approved_limit": updated["limit"]}), flush=True)
