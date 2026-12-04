@@ -54,6 +54,15 @@ func (s *Service) IssueTokenTx(ctx context.Context, tx *sql.Tx, p Principal, lab
 		machines = []string{scope.MachineID}
 	}
 	for _, machine := range machines {
+		if p.OrganizationID != "" {
+			owner, err := registry.MachineOwnershipTx(ctx, tx, machine)
+			if err != nil {
+				return Token{}, "", err
+			}
+			if !owner.VisibleTo(p.OrganizationID, p.ID) {
+				return Token{}, "", registry.ErrNotFound
+			}
+		}
 		var id string
 		if err := tx.QueryRowContext(ctx, "SELECT id FROM machines WHERE id=? AND deleted_at IS NULL", machine).Scan(&id); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {

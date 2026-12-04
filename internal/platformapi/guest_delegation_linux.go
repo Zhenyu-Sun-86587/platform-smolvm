@@ -177,6 +177,9 @@ func (s *Server) guestCreate(w http.ResponseWriter, r *http.Request, peer auth.A
 		return err
 	}
 	accept.ResolveCreateDefaults = s.createDefaults(request, boot, "", true, false)
+	if err := s.setGuestCreationOwnership(r.Context(), peer, caller, &accept); err != nil {
+		return err
+	}
 	accept.AdmitGuest = s.guestOperationAdmission(peer, secret, caller, int64(profile.MemoryMiB))
 	return s.accept(w, r, auth.Principal{ID: caller.ID}, request, accept)
 }
@@ -197,6 +200,9 @@ func (s *Server) guestFork(w http.ResponseWriter, r *http.Request, peer auth.Att
 	}
 	accept := registry.AcceptRequest{MachineID: source, Heavy: true,
 		AdmitGuest: s.guestOperationAdmission(peer, secret, caller, int64(spec.Resources.Memory))}
+	if err := s.setGuestCreationOwnership(r.Context(), peer, caller, &accept); err != nil {
+		return err
+	}
 	var request any
 	if strings.HasSuffix(r.URL.Path, "/fork-batches") {
 		if !caller.Automatic {
@@ -250,6 +256,28 @@ func (s *Server) guestFork(w http.ResponseWriter, r *http.Request, peer auth.Att
 		request = input
 	}
 	return s.accept(w, r, auth.Principal{ID: caller.ID}, request, accept)
+}
+
+func (s *Server) setGuestCreationOwnership(ctx context.Context, peer auth.AttestedGuestContext, caller auth.GuestPrincipal, request *registry.AcceptRequest) error {
+	o, err := s.DB.MachineOwnership(ctx, peer.MachineID)
+	if err != nil {
+		return err
+	}
+	if o.OwnerPrincipalID != caller.OwnerID {
+		return auth.ErrForbidden
+	}
+	request.OrganizationID, request.OwnerPrincipalID, request.Visibility = o.OrganizationID, o.OwnerPrincipalID, o.Visibility
+	request.CheckOrganizationMachine = func(ctx context.Context, tx *sql.Tx, machineID string) error {
+		target, err := registry.MachineOwnershipTx(ctx, tx, machineID)
+		if err != nil {
+			return err
+		}
+		if target.OrganizationID != o.OrganizationID || (o.Visibility == registry.MachineShared && target.Visibility != registry.MachineShared) {
+			return auth.ErrForbidden
+		}
+		return nil
+	}
+	return nil
 }
 
 func (s *Server) guestCleanup(w http.ResponseWriter, r *http.Request, peer auth.AttestedGuestContext, secret, kind string) error {

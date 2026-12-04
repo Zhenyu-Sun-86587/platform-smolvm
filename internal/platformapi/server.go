@@ -128,6 +128,9 @@ func (s *Server) registerRoute(path string, h handler, machineTokenAllowed bool)
 		if err == nil && p.Scope.Access == auth.AccessMachine && !machineTokenAllowed {
 			err = auth.ErrForbidden
 		}
+		if err == nil && r.PathValue("machine") != "" && p.Scope.IncludesMachine(r.PathValue("machine")) && p.MachineAccess != nil {
+			err = p.MachineAccess(r.PathValue("machine"))
+		}
 		if err == nil && secret != "" && r.Method != "GET" && r.Method != "HEAD" {
 			if r.Header.Get("Origin") != s.Config.API.PublicOrigin || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(csrf(secret))) != 1 {
 				err = auth.ErrForbidden
@@ -463,6 +466,7 @@ func list[T any](w http.ResponseWriter, r *http.Request, items []T, id func(T) s
 func (s *Server) routes() {
 	s.organizationRoutes()
 	s.organizationKeyRoutes()
+	s.organizationTeamRoutes()
 	s.machineSharingRoutes()
 	s.deviceAuthorizationRoutes()
 	s.personalAccountRoutes()

@@ -414,8 +414,7 @@ func verifyGuestDigest(ctx context.Context, db interface {
 		JOIN principals p ON p.id=i.principal_id JOIN machines m ON m.id=i.machine_id
 		JOIN runtime_bindings b ON b.id=m.current_binding_id AND b.machine_id=m.id
 		WHERE c.digest=? AND c.expires_at>? AND g.expires_at>? AND g.revoked_at IS NULL AND p.disabled=0
-			AND EXISTS (SELECT 1 FROM installation_owner owner JOIN principals op ON op.id=owner.principal_id
-				WHERE owner.singleton=1 AND owner.principal_id=i.owner_principal_id AND op.disabled=0)
+			AND (`+registry.GuestOwnerCurrent+`)
 			AND c.binding_id=b.id AND c.runtime_instance_id=b.runtime_instance_id
 			AND c.runtime_bundle_id=b.runtime_bundle_id AND c.runtime_object_id=b.runtime_instance_object_id
 			AND c.incarnation_id=b.incarnation_id AND c.execution_epoch=b.execution_epoch
