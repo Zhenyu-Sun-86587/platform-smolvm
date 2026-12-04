@@ -30,9 +30,11 @@ import tarfile
 repo, commit, version, input_file, stage = sys.argv[1:]
 repo, stage = Path(repo), Path(stage)
 sys.path.insert(0, str(repo / "packaging/deep"))
+sys.path.insert(0, str(repo / "packaging/install"))
 from bundle import verify_bundle
-from bundle_inputs import BundleError, fields, file_digest, read_json, require, unique_object
+from bundle_inputs import BundleError, fields, file_digest, read_json, require
 from catalog_readers import supports_schema
+from composio_release import worker_files
 from managed_evidence import EVIDENCE, SYSTEM_TEMPLATE
 
 role_units = {
@@ -94,33 +96,8 @@ def check_binary(filename, command):
 
 
 def copy_composio(modules):
-    src = repo / "internal/composio/worker"
-    names = ("worker.mjs", "connections.mjs", "catalogue.mjs", "package.json", "package-lock.json")
-    for name in names:
-        copy(src / name, f"composio/{name}")
-    lock = json.loads((src / "package-lock.json").read_text(encoding="utf-8"), object_pairs_hook=unique_object)
-    require(lock.get("lockfileVersion") == 3 and isinstance(lock.get("packages"), dict), "invalid Composio npm lock")
-    for name, package in lock["packages"].items():
-        if not name or package.get("dev"):
-            continue
-        require(name.startswith("node_modules/"), "invalid Composio npm lock path")
-        path = modules / name.removeprefix("node_modules/") / "package.json"
-        if package.get("optional") and not path.exists():
-            continue
-        installed = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
-        require(installed["version"] == package["version"], f"Composio dependency {name} differs from the npm lock")
-    require(modules.is_dir(), "Composio production node_modules is missing")
-    for directory, folders, files in os.walk(modules):
-        root = Path(directory)
-        if root == modules:
-            # npm creates executable links and an internal cache index. The
-            # Composio worker imports its dependencies directly.
-            folders[:] = [name for name in folders if name != ".bin"]
-            files = [name for name in files if name != ".package-lock.json"]
-        require(not any((root / name).is_symlink() for name in folders + files), "Composio dependency tree contains a symlink")
-        for filename in sorted(files):
-            path = root / filename
-            copy(path, f"composio/node_modules/{path.relative_to(modules).as_posix()}")
+    for path, name in worker_files(repo / "internal/composio/worker", modules):
+        copy(path, f"composio/{name}")
 
 
 def package():
