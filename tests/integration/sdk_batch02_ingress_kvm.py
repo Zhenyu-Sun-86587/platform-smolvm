@@ -416,7 +416,7 @@ def main():
     parser.add_argument("--case", choices=("https-public", "named-https", "custom-proxy-domains", "https-bot", "raw-standby", "guest-raw", "host-bound-subdomains",
                                           "private-dns", "isolated-network", "egress-allowlist", "organization-credentials",
                                           "organization-defaults", "organization-quota", "organization-network",
-                                          "organization-domains"), required=True)
+                                          "organization-warm-network", "organization-domains"), required=True)
     parser.add_argument("--work-dir", default="/var/tmp", type=Path)
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -469,9 +469,9 @@ def main():
             elif args.case == "organization-credentials":
                 from organization_credentials_kvm import exercise as organization_credentials
                 organization_credentials(platform)
-            elif args.case == "organization-network":
+            elif args.case in ("organization-network", "organization-warm-network"):
                 from organization_network_kvm import exercise as organization_network
-                organization_network(platform, NETWORK, serve)
+                organization_network(platform, NETWORK, serve, warm=args.case == "organization-warm-network")
             elif args.case == "organization-domains":
                 organization_domains_kvm.exercise(platform, vanity, serve, public_http)
             else:

@@ -190,15 +190,16 @@ func TestWarmAcceptTransfersOnlyOneExactPrivateExecution(t *testing.T) {
 	if cold, _, err := engine.DB.Accept(ctx, request("explicit-cold", true)); err != nil || cold.State != registry.Queued {
 		t.Fatalf("explicit cold consumed stock: %+v %v", cold, err)
 	}
-	if _, err := engine.DB.DB().ExecContext(ctx, `INSERT INTO organizations(id,name,created_at) VALUES('warm-fixture','Warm pool test',0);
-		INSERT INTO environment_entries(organization_id,scope,name,kind,value,secret_ref,version,updated_at)
-		VALUES('warm-fixture','global','BOOT_ENV','env','required',NULL,1,0)`); err != nil {
+	if _, err := engine.DB.DB().ExecContext(ctx, `INSERT INTO environment_entries(organization_id,scope,name,kind,value,secret_ref,version,updated_at)
+		VALUES(?,'global','BOOT_ENV','env','required',NULL,1,0)`, owner.OrganizationID); err != nil {
 		t.Fatal(err)
 	}
-	if cold, _, err := engine.DB.Accept(ctx, request("inherited-env", false)); err != nil || cold.State != registry.Queued {
+	withEnvironment := request("inherited-env", false)
+	withEnvironment.Visibility = registry.MachineShared
+	if cold, _, err := engine.DB.Accept(ctx, withEnvironment); err != nil || cold.State != registry.Queued {
 		t.Fatalf("boot environment consumed stock: %+v %v", cold, err)
 	}
-	if _, err := engine.DB.DB().ExecContext(ctx, `DELETE FROM environment_entries`); err != nil {
+	if _, err := engine.DB.DB().ExecContext(ctx, `DELETE FROM environment_entries WHERE organization_id=? AND scope='global' AND name='BOOT_ENV'`, owner.OrganizationID); err != nil {
 		t.Fatal(err)
 	}
 

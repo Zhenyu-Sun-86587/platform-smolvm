@@ -445,6 +445,7 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 		// Claim a ready slot matching the original request even at full capacity.
 		// Only try the negotiated profile if that slot is unavailable.
 		candidate := op
+		candidate.OrganizationID = r.OrganizationID
 		network, eligible := selected.warmNetwork(warmNetworkSelection, r.UseRuntimeDefaultNetwork)
 		if !eligible {
 			return false, nil

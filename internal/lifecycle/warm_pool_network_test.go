@@ -182,6 +182,12 @@ func testWarmPoolDefaultNetwork(t *testing.T) {
 	if _, err := e.DB.DB().ExecContext(ctx, "UPDATE warm_pool_slots SET launch_json=? WHERE name=?", prepared.launchJSON, name); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := e.DB.DB().ExecContext(ctx, `
+		INSERT INTO organizations(id,name,created_at) VALUES('other-org','Other organization',0);
+		INSERT INTO environment_entries(organization_id,scope,name,kind,value,version,updated_at)
+			VALUES('other-org','global','OTHER_SETTING','env','fixture',1,0)`); err != nil {
+		t.Fatal(err)
+	}
 	lookups := worker.lookups
 	hit := accept("native-default", &network)
 	machine, err := e.DB.GetMachine(ctx, hit.MachineID)

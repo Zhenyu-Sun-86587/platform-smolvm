@@ -577,8 +577,9 @@ func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op registry.Op
 	err = tx.QueryRowContext(ctx, `SELECT t.image_digest,m.installation_id,
 		COALESCE(CASE WHEN ? THEN json_extract(t.spec_json,'$.root_generation_id') ELSE a.local_generation_id END,'')
 		FROM templates t JOIN meta m ON m.id=1 LEFT JOIN artifact_placements a ON a.runtime_instance_id=?
-		AND a.content_digest=t.image_digest WHERE t.id=? AND NOT EXISTS (SELECT 1 FROM environment_entries WHERE scope='global')`,
-		route.Owner() == registry.LocalWorkerID, route.InstanceID, profile.TemplateID).Scan(&image, &installation, &generation)
+		AND a.content_digest=t.image_digest WHERE t.id=?
+		AND NOT EXISTS (SELECT 1 FROM environment_entries WHERE organization_id=? AND scope='global')`,
+		route.Owner() == registry.LocalWorkerID, route.InstanceID, profile.TemplateID, op.OrganizationID).Scan(&image, &installation, &generation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return registry.TransitionRequest{}, nil
 	}
