@@ -357,7 +357,10 @@ def assert_cli_run(platform, machine):
 def exercise_delegation(platform, source):
     def guest_cli(*args):
         # Every call is a fresh process with only the source VM's identity.
-        return json.loads(platform.guest(source, ["/usr/local/bin/sandboxctl", "--json", "guest", *args]))
+        raw = platform.guest(source, ["/usr/local/bin/sandboxctl", "--json", "guest", *args])
+        if args[:2] == ("agent", "events"):
+            return [json.loads(event) for event in raw.splitlines()]
+        return json.loads(raw)
 
     identity = guest_cli("identity")
     assert "agent.session" in identity["actions"], identity
@@ -387,13 +390,13 @@ def exercise(platform):
               "codex": version, "machine": machine, "create_operation": operation}
     if platform.args.scenario == "delegation":
         report["delegation"] = exercise_delegation(platform, ref)
-    if platform.args.scenario in ("all","sessions"):
+    if platform.args.scenario in ("all", "sessions"):
         report["agent"] = exercise_session(platform, machine, ref)
         print("Session lifecycle", json.dumps(report["agent"]), flush=True)
         if platform.args.sandboxctl:
             report["cli_run"] = assert_cli_run(platform, machine)
             print("CLI run", json.dumps(report["cli_run"]), flush=True)
-    if platform.args.scenario in ("all","forks"):
+    if platform.args.scenario in ("all", "forks"):
         report["managed_fork"] = assert_managed_fork(platform, machine, ref)
         print("Managed Fork", json.dumps(report["managed_fork"]), flush=True)
         report["raw_fork"] = assert_raw_fork(platform, machine, ref)
