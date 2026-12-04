@@ -134,7 +134,7 @@ func TestMachineTokenOnlyAllowsSelectedMachinesAndActions(t *testing.T) {
 	call(execOnly.Secret, "GET", "/v1/machines/m_first/files?path=/selected", "", 403)
 	call(execOnly.Secret, "GET", "/v1/machines/m_first/files/v2/stat?path=/selected", "", 403)
 	call(execOnly.Secret, "GET", "/v1/machines/m_first/desktop-sessions", "", 403)
-	call(execOnly.Secret, "GET", "/v1/settings", "", 403)
+	call(execOnly.Secret, "GET", "/v1/system/settings", "", 403)
 	call(execOnly.Secret, "GET", "/v1/events", "", 403)
 	var control map[string]json.RawMessage
 	if err := json.Unmarshal(call(execOnly.Secret, "GET", "/v1/control", "", 200), &control); err != nil ||
