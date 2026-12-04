@@ -181,7 +181,7 @@ func (e *engine) installKernel(boot string) error {
 	}
 	var deb string
 	if image == nil || image.Size() == 0 {
-		deb, err = e.runKernelWizard("--find-deb")
+		deb, err = runKernelWizard(e.ctx, e.o.Artifacts, "--find-deb")
 		if err != nil {
 			return err
 		}
@@ -228,17 +228,17 @@ func (e *engine) kernelWizard(deb string) error {
 		args = append(args, "--stock-release", o.Stock)
 	}
 	var err error
-	e.output, err = e.runKernelWizard(args...)
+	e.output, err = runKernelWizard(e.ctx, e.o.Artifacts, args...)
 	return err
 }
-func (e *engine) runKernelWizard(args ...string) (string, error) {
+func runKernelWizard(ctx context.Context, artifacts string, args ...string) (string, error) {
 	script, err := assets.Files.ReadFile("kernel-cow-wizard.sh")
 	if err != nil {
 		return "", err
 	}
-	cmd := exec.CommandContext(e.ctx, "bash", append([]string{"-s", "--"}, args...)...)
-	if e.o.Artifacts != "" {
-		cmd.Env = append(os.Environ(), "ARTIFACTS_DIR="+e.o.Artifacts)
+	cmd := exec.CommandContext(ctx, "bash", append([]string{"-s", "--"}, args...)...)
+	if artifacts != "" {
+		cmd.Env = append(os.Environ(), "ARTIFACTS_DIR="+artifacts)
 	}
 	cmd.Stdin = bytes.NewReader(script)
 	out, err := cmd.CombinedOutput()

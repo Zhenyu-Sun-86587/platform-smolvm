@@ -3,6 +3,39 @@ set -euo pipefail
 pmd=6.18.65-smolvm-cow-pmd-ksm
 release=$pmd
 legacy=6.18.65-smolvm-cow-canary
+# Sysfs identifies the syscall ABI. Its QUERY operation returns the feature mask.
+query_pmd() {
+    python3 -I - <<'PYQUERY'
+import ctypes
+import os
+import platform
+import struct
+from pathlib import Path
+
+marker = Path("/sys/kernel/smolvm_cow/abi")
+expected = (
+    "abi_id=smolvm_cow_v1",
+    "syscall_nr=500",
+    "layout_sha256=03e38c51fd9ac381993e22a9e9116060a0d867f39da57de3b717a2c6fa3a37a2",
+)
+if platform.machine() != "x86_64" or not marker.is_file() or marker.read_text().splitlines() != list(expected):
+    raise SystemExit("Kernel CoW ABI v1 unavailable.")
+reply = struct.Struct("=4I4Q")
+buffer = ctypes.create_string_buffer(reply.size)
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+if libc.syscall(500, 0, ctypes.byref(buffer), ctypes.c_size_t(reply.size)) != 0:
+    raise SystemExit("Kernel CoW QUERY: " + os.strerror(ctypes.get_errno()))
+version, features, import_size, page_size, *reserved = reply.unpack(buffer.raw)
+if (version, import_size, page_size) != (1, 56, 4096) or any(reserved):
+    raise SystemExit("Unexpected Kernel CoW QUERY reply.")
+print("pmd_2mb=" + str(int(features & 7 == 7)))
+PYQUERY
+}
+if [[ $# == 1 && $1 == --query-pmd ]]; then
+    query_pmd
+    exit
+fi
 usage() {
     cat <<'HELP'
 Usage: kernel-cow-wizard.sh [--dry-run | --apply | --find-deb] [--rollback | --verify | --promote] [--deb FILE] [--stock-release RELEASE]
@@ -177,12 +210,9 @@ verify_cow() {
     [[ "$running" == "$release" ]] || fail "Boot $release using the one-shot test first."
     bootable "$stock" && bootable "$release" && [[ -n "$stock_entry" && -n "$cow_entry" ]] || fail 'Stock and tested images, initrds and unique GRUB entries are required.'
     [[ -f "$fallback" ]] && grep -Fxq "GRUB_DEFAULT='$stock_entry'" "$fallback" || fail 'Verified stock fallback missing.'
-    grep -Fxq 'abi_id=smolvm_cow_v1' /sys/kernel/smolvm_cow/abi &&
-        grep -Fxq 'syscall_nr=500' /sys/kernel/smolvm_cow/abi || fail 'Kernel CoW ABI v1 unavailable.'
-    { cat /sys/kernel/smolvm_cow/abi; if [[ -r /sys/kernel/smolvm_cow/features ]]; then cat /sys/kernel/smolvm_cow/features; fi; } | awk '
-        {gsub(/features=/,""); n=split(tolower($0),tokens,/[,[:space:]]+/);
-         for (i=1;i<=n;i++) if (tokens[i] ~ /pmd/ && tokens[i] !~ /=(0|false|no|disabled)$/) found=1}
-        END {exit !found}' || fail '2 MiB PMD capability unavailable.'
+    local features
+    features=$(query_pmd) || return 1
+    [[ "$features" == pmd_2mb=1 ]] || fail '2 MiB PMD capability unavailable.'
     [[ -r /sys/kernel/mm/ksm/run ]] || fail 'KSM is unavailable in this kernel.'
     echo "Verified running PMD CoW + KSM kernel and bootable stock fallback: $stock"
 }

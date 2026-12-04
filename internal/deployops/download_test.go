@@ -204,7 +204,7 @@ func TestKernelLocalSearch(t *testing.T) {
 	}
 	for _, want := range []string{filepath.Join(root, "kernel", kernelAsset), filepath.Join(cwd, kernelAsset), ""} {
 		e := engine{ctx: t.Context()}
-		got, err := e.runKernelWizard("--find-deb")
+		got, err := runKernelWizard(e.ctx, e.o.Artifacts, "--find-deb")
 		if err != nil || got != want {
 			t.Fatal(got, err, want)
 		}

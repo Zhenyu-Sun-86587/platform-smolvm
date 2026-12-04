@@ -208,7 +208,10 @@ func inspectServices(ctx context.Context, h *Host) {
 }
 
 func Probe(ctx context.Context, o Options) Host {
-	h := Host{CPUs: runtime.NumCPU(), Kernel: read("/proc/sys/kernel/osrelease"), ABI: read("/sys/kernel/smolvm_cow/abi"), Features: read("/sys/kernel/smolvm_cow/features"), THP: read("/sys/kernel/mm/transparent_hugepage/enabled"), KSM: read("/sys/kernel/mm/ksm/run"), Systemd: exists("/run/systemd/system")}
+	h := Host{CPUs: runtime.NumCPU(), Kernel: read("/proc/sys/kernel/osrelease"), ABI: read("/sys/kernel/smolvm_cow/abi"), THP: read("/sys/kernel/mm/transparent_hugepage/enabled"), KSM: read("/sys/kernel/mm/ksm/run"), Systemd: exists("/run/systemd/system")}
+	if KernelMode(h.ABI, "") != "Stock" {
+		h.Features, _ = runKernelWizard(ctx, "", "--query-pmd")
+	}
 	h.ArmedKernel = armedKernel(ctx, "/boot")
 	h.Name, _ = os.Hostname()
 	h.IP, h.Route = primaryIP()
