@@ -72,6 +72,7 @@ func (s *Server) reconcileSnapshotVersionRetention(ctx context.Context, now time
 		_, _, err = s.DB.Accept(ctx, registry.AcceptRequest{
 			Kind: kind, PrincipalID: owner, Epoch: epoch, Scope: "DELETE /internal/snapshot-versions/" + id,
 			Key: fmt.Sprintf("retention-%d-%d", item.Revision, now.Unix()/60), Request: lifecycle.JSON(input),
+			AdmitRuntime: s.AdmitRuntime,
 			OnAccepted: func(ctx context.Context, tx *sql.Tx, _ registry.Operation) error {
 				var eligible bool
 				if err := tx.QueryRowContext(ctx, organizationSnapshotRetentionCTE+`

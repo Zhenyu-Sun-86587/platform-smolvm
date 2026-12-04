@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/config"
@@ -24,6 +25,13 @@ type checkpointAPIRuntime struct {
 	statePointProfileRuntime
 	workerclient.BindingControl
 	released string
+}
+
+func (*checkpointAPIRuntime) Admit(kind string) error {
+	if kind == rt.VMSnapshotDelete {
+		return nil
+	}
+	return rt.ErrUnsupported
 }
 
 func (worker *checkpointAPIRuntime) ReleaseStatePoint(_ context.Context, id, digest, operation string) error {
@@ -189,6 +197,28 @@ func TestMachineCheckpointsAreQuotaBoundAndOriginalOnly(t *testing.T) {
 	}
 	call(http.MethodGet, base+"/snap_checkpoint_1", "", "", 0, http.StatusNotFound, nil)
 	capture("snap_checkpoint_replacement", true)
+	capture("snap_named_v2", false)
+	if err := s.ReconcileMachineBackups(ctx, time.Now(), true); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := db.ListPending(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].Kind != rt.VMSnapshotDelete {
+		t.Fatalf("unexpected retention operations: %+v", pending)
+	}
+	if err := s.deleteVMSnapshot(ctx, &lifecycle.Job{Engine: s.Engine, Op: pending[0], Runtime: worker}); err != nil {
+		t.Fatal(err)
+	}
+	if worker.released != "capture-snap_named" {
+		t.Fatalf("retention released %q", worker.released)
+	}
+	saved.Items = nil
+	call(http.MethodGet, "/v1/machines/source/snapshots", "", "", 0, http.StatusOK, &saved)
+	if len(saved.Items) != 1 || saved.Items[0].ID != "snap_named_v2" {
+		t.Fatalf("snapshots after retention: %+v", saved.Items)
+	}
 	call(http.MethodPost, "/v1/machines/other/checkpoints/snap_checkpoint_0/rollback", request, "wrong-parent", 1, http.StatusNotFound, nil)
 	var rollback registry.Operation
 	call(http.MethodPost, base+"/snap_checkpoint_0/rollback", request, "right-parent", revision(), http.StatusAccepted, &rollback)
