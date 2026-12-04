@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the real Guest Codex app-server with a local Responses fixture."""
+"""Exercise Guest Agent workflows with deterministic local provider fixtures."""
 
 import argparse
 from contextlib import ExitStack
@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 
+from m05_agent_candidate import AGENT_FIXTURE, exercise_candidate, exercise_candidate_relay
 from managed_system_vsock import Platform, digest, wait_for
 from m05_rex_guest_kvm import copy_image, inject_binary
 
@@ -38,10 +39,11 @@ enabled = false
 
 
 def create_machine(platform):
+    candidate = platform.args.scenario in ("candidate", "candidate-relay")
     accepted = platform.change("machines", "m05-agents-create", {
-        "template_id": "t_system", "name": "M05 Codex root fixture", "boot_mode": "system",
+        "template_id": "t_system", "name": "M05 Agent root fixture", "boot_mode": "system",
         "runtime_instance_id": platform.serve_id, "start": True,
-        "resources": {"cpu_count": 2, "memory_mib": 1536},
+        "resources": {"cpu_count": 1, "memory_mib": 768} if candidate else {"cpu_count": 2, "memory_mib": 1536},
     })
     machine = platform.complete(accepted)["machine_id"]
 
@@ -78,10 +80,16 @@ def rex_command(*args):
 
 def remove_machine(platform, machine):
     path = f"machines/{machine}"
-    before = platform.wait_capability(path, "lifecycle.stop", timeout=40)
-    platform.complete(platform.change(path + "/stop", "m05-agents-stop-" + machine, {}, before))
-    after = platform.app(path)
-    removed = platform.change(path, "m05-agents-delete-" + machine, {}, after, method="DELETE")
+    view = platform.app(path)
+    if view["power_state"] == "hibernated":
+        platform.complete(platform.change(path + "/start", "m05-agents-wake-cleanup-" + machine,
+                                          {"expected_power_state": "hibernated"}, view))
+        view = platform.app(path)
+    if view["power_state"] != "stopped":
+        before = platform.wait_capability(path, "lifecycle.stop", timeout=40)
+        platform.complete(platform.change(path + "/stop", "m05-agents-stop-" + machine, {}, before))
+        view = platform.app(path)
+    removed = platform.change(path, "m05-agents-delete-" + machine, {}, view, method="DELETE")
     platform.complete(removed)
     return removed["operation_id"]
 
@@ -390,9 +398,17 @@ def exercise_delegation(platform, source):
 
 def exercise(platform):
     machine, ref, operation = create_machine(platform)
-    version = setup_guest(platform, ref)
+    scenario = platform.args.scenario
     report = {"bundle": platform.bundle_id, "fixture_image": digest(platform.args.system_image),
-              "codex": version, "machine": machine, "create_operation": operation}
+              "machine": machine, "create_operation": operation}
+    if scenario in ("candidate", "candidate-relay"):
+        report["fixture_acp"] = platform.guest(ref, ["/usr/local/bin/agy", "--version"]).decode().strip()
+        if scenario == "candidate":
+            report["candidate"] = exercise_candidate(platform, machine, ref)
+        else:
+            report["candidate_relay"] = exercise_candidate_relay(platform, ref, remove_machine)
+    else:
+        report["codex"] = setup_guest(platform, ref)
     if platform.args.scenario == "delegation":
         report["delegation"] = exercise_delegation(platform, ref)
     if platform.args.scenario in ("all", "sessions"):
@@ -413,18 +429,33 @@ def exercise(platform):
         assert report["agent"]["rex_session"], "managed Rex pane did not become available"
 
 
+def stop_candidate_slice(unit):
+    cgroup = Path("/sys/fs/cgroup") / unit
+    if cgroup.exists():
+        subprocess.run(["systemctl", "stop", unit], check=True)
+        wait_for(lambda: not cgroup.exists(), timeout=10)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("bundle", "system-image", "platformd", "agent", "codex", "rex", "provider",
-                 "taskd", "taskctl", "task-runner"):
-        parser.add_argument("--" + name, required=True, type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--sandboxctl", type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--scenario", choices=("all", "sessions", "forks", "delegation"), default="all")
+    def existing_path(value):
+        return Path(value).resolve(strict=True)
+
+    for name in ("bundle", "system-image", "platformd", "agent", "taskd", "taskctl", "task-runner"):
+        parser.add_argument("--" + name, required=True, type=existing_path)
+    for name in ("sandboxctl", "node", "codex", "rex", "provider"):
+        parser.add_argument("--" + name, type=existing_path)
+    parser.add_argument("--scenario", choices=("all", "sessions", "forks", "delegation", "candidate", "candidate-relay"), default="all")
     parser.add_argument("--work-dir", default="/var/tmp", type=Path)
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if args.scenario == "delegation" and not args.sandboxctl:
-        parser.error("delegation requires --sandboxctl")
+    candidate = args.scenario in ("candidate", "candidate-relay")
+    if args.scenario in ("delegation", "candidate", "candidate-relay") and not args.sandboxctl:
+        parser.error(f"{args.scenario} requires --sandboxctl")
+    if args.scenario == "candidate" and not args.node:
+        parser.error("candidate requires --node and offline Python SDK dependencies on PYTHONPATH")
+    if not candidate and not all((args.codex, args.rex, args.provider)):
+        parser.error(f"{args.scenario} requires --codex, --rex and --provider")
     if os.geteuid() != 0 or not Path("/dev/kvm").exists():
         parser.error("requires KVM and privileges to create private mount and network namespaces")
     if not args.isolated:
@@ -434,17 +465,25 @@ def main():
     with tempfile.TemporaryDirectory(prefix="m05-agents-", dir=args.work_dir) as directory, ExitStack() as cleanup:
         root = Path(directory)
         root.chmod(0o755)
+        if candidate:
+            unit = "smolvmciagent" + root.name.rsplit("-", 1)[-1] + ".slice"
+            os.environ["SMOLVM_WORKER_SLICE_NAME"] = unit
+            cleanup.callback(stop_candidate_slice, unit)
         image = root / "codex-system.ext4"
         copy_image(args.system_image, image)
         subprocess.run(["truncate", "-s", "+512M", image], check=True)
         subprocess.run(["resize2fs", image], check=True)
-        if args.scenario == "delegation":
+        if args.scenario in ("delegation", "candidate-relay"):
             subprocess.run(["debugfs", "-w", "-R", "rm /usr/local/bin/sandboxctl", image], check=True)
             inject_binary(image, args.sandboxctl, "/usr/local/bin/sandboxctl")
+        subprocess.run(["debugfs", "-w", "-R", "rm /usr/local/bin/sandbox-agent-session", image], check=True)
         inject_binary(image, args.agent, "/usr/local/bin/sandbox-agent-session")
-        inject_binary(image, args.codex, "/usr/local/bin/codex")
-        inject_binary(image, args.rex, "/usr/local/bin/rex")
-        inject_binary(image, args.provider, "/usr/local/bin/m05provider")
+        if candidate:
+            inject_binary(image, AGENT_FIXTURE, "/usr/local/bin/agy")
+        else:
+            inject_binary(image, args.codex, "/usr/local/bin/codex")
+            inject_binary(image, args.rex, "/usr/local/bin/rex")
+            inject_binary(image, args.provider, "/usr/local/bin/m05provider")
         for name, binary in (("taskd", args.taskd), ("taskctl", args.taskctl), ("task-runner", args.task_runner)):
             destination = "/usr/local/bin/" + name
             subprocess.run(["debugfs", "-w", "-R", f"rm {destination}", image], check=True)
