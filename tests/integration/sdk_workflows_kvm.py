@@ -2,6 +2,7 @@
 """Run the SDK workflow, Workers and desktop checks in an isolated KVM installation."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta, timezone
 from importlib.metadata import PackageNotFoundError, version
@@ -15,38 +16,47 @@ import tempfile
 
 from authorized_services_kvm import tls_setup
 from managed_system_vsock import Platform
-from sandbox_platform import Client
+from sandbox_platform import Client, PlatformError
 from sdk_workflows_live import complete, delete, stop
 
 
 ROOT = Path(__file__).resolve().parents[2]
 TESTS = Path(__file__).resolve().parent
 NETWORK = {"network_id": "sdk-fixture", "route_domain_id": "sdk-fixture", "cidr": "10.47.23.0/24"}
-CASES = ("workflows", "workers", "desktop")
+CASES = ("workflows", "labels", "workers", "desktop")
 
 
-def create(client, cleanup, name, *, memory=768):
+def create(client, cleanup, name, *, memory=768, start=True):
     accepted = client.machines.create({
         **client.machines.system_placement(),
-        "name": name, "template_id": "t_system", "start": True,
+        "name": name, "template_id": "t_system", "start": start,
         "resources": {"cpu_count": 2, "memory_mib": memory},
     })
     machine = accepted["machine_id"]
     cleanup.callback(delete, client, machine)
     complete(client, accepted)
-    client.machines.wait_exec_ready(machine, timeout=120)
+    if start:
+        client.machines.wait_exec_ready(machine, timeout=120)
     return machine
 
 
 def fixed_snapshot(client, cleanup):
     name = "sdk-preview-" + secrets.token_hex(4)
     source = create(client, cleanup, name + "-source")
-    accepted = client.snapshot_versions.create(source, name, capture_mode="vm", purpose="clone")
+    accepted = client.snapshot_versions.create(source, name, capture_mode="vm", purpose="clone", staged=True)
     result = complete(client, accepted)["result"]
     snapshot = result["snapshot_id"]
-    cleanup.callback(lambda: complete(client, client.snapshots.delete(snapshot)))
+    def retire_snapshot():
+        complete(client, client.snapshots.delete(snapshot))
+        assert not client.snapshot_versions.versions(name)["items"], "fixture snapshot still listed"
+        print(f"SDK fixed VM snapshot {name}@{snapshot} deleted", flush=True)
+
+    cleanup.callback(retire_snapshot)
     assert result["statepoint"]["phase"] == "durable", result
-    assert client.snapshot_versions.versions(name)["current_snapshot_id"] == snapshot
+    versions = client.snapshot_versions.versions(name)
+    assert not versions.get("current_snapshot_id")
+    saved, = versions["items"]
+    assert saved["snapshot_id"] == snapshot and saved["snapshot_version"]["publication"] == "staged", saved
     stop(client, source)
     return f"{name}@{snapshot}"
 
@@ -62,6 +72,57 @@ def run_check(command, env, timeout):
             with suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             raise
+
+
+def check_python_labels(client, machines):
+    selectors = ["env=preview", "gpu"]
+    matches = [row["machine_id"] for row in client.machines.list(labels=selectors, limit=1)]
+    assert matches == machines, matches
+    first = client.machines.list_page(labels=selectors, limit=1)
+    assert [row["machine_id"] for row in first["items"]] == machines[:1] and first["next_cursor"], first
+    last = client.machines.list_page(labels=selectors, limit=1, cursor=first["next_cursor"])
+    assert [row["machine_id"] for row in last["items"]] == machines[1:] and not last["next_cursor"], last
+    print("51 Python: combined label selectors match two machines on two pages", flush=True)
+
+    machine = machines[0]
+    before = client.machines.get_labels(machine)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        writes = [executor.submit(client.machines.add_labels, machine, {key: "yes"},
+                                  expected_revision=before["revision"]) for key in ("winner-a", "winner-b")]
+        success, conflicts = [], []
+        for write in writes:
+            try:
+                success.append(write.result())
+            except PlatformError as error:
+                conflicts.append((error.status, error.code))
+    assert len(success) == 1 and conflicts == [(409, "REVISION_CONFLICT")], (success, conflicts)
+    updated = client.machines.remove_labels(machine, ["obsolete"], expected_hash=success[0]["hash"])
+    after = client.machines.get(machine)["labels"]
+    assert after == updated["labels"] and "obsolete" not in after
+    assert after["env"] == "preview" and after["gpu"] == "" and after["keep"] == "yes"
+    assert sum(key in after for key in ("winner-a", "winner-b")) == 1
+    print("72 Python: one concurrent write succeeded; one conflicted; unrelated labels survived removal", flush=True)
+
+    without_gpu = client.machines.remove_labels(machine, ["gpu"], expected_hash=updated["hash"])
+    assert [row["machine_id"] for row in client.machines.list(labels=selectors)] == machines[1:]
+    wrong_env = client.machines.add_labels(machine, {"gpu": "", "env": "prod"}, expected_hash=without_gpu["hash"])
+    assert [row["machine_id"] for row in client.machines.list(labels=selectors)] == machines[1:]
+    client.machines.add_labels(machine, {"env": "preview"}, expected_hash=wrong_env["hash"])
+    print("51 Python: removing gpu or changing env independently excludes that machine", flush=True)
+
+
+def check_labels(args, client, env):
+    with ExitStack() as cleanup:
+        matches = []
+        suffix = secrets.token_hex(4)
+        for index in range(2):
+            machine = create(client, cleanup, f"sdk-label-{index}-{suffix}", start=False)
+            revision = client.machines.get_labels(machine)["revision"]
+            client.machines.add_labels(machine, {"env": "preview", "gpu": "", "keep": "yes", "obsolete": "yes"},
+                                       expected_revision=revision)
+            matches.append(machine)
+        check_python_labels(client, matches)
+        run_check([args.node, TESTS / "sdk-labels-live.mjs", *matches], env, timeout=90)
 
 
 def run_sdk_checks(args, selected, platform, keys):
@@ -98,6 +159,8 @@ def run_sdk_checks(args, selected, platform, keys):
                 print(f"SDK fixed VM snapshot {identifier}", flush=True)
                 run_check([sys.executable, TESTS / "sdk_workflows_live.py"], workflow_env, timeout=900)
                 run_check([args.node, TESTS / "sdk-workflows-live.mjs"], workflow_env, timeout=900)
+        if "labels" in selected:
+            check_labels(args, client, env)
         if "workers" in selected:
             worker_env = {
                 **env, "SDK_TEST_WORKERD_LIVE": "1", "SDK_TEST_WORKERD": str(args.workerd),
@@ -111,13 +174,13 @@ def run_sdk_checks(args, selected, platform, keys):
         if "desktop" in selected:
             with ExitStack() as desktop:
                 machine = create(client, desktop, "sdk-desktop-" + secrets.token_hex(4), memory=1536)
-                complete(client, client.services.expose(machine, {"name": "vnc", "protocol": "vnc", "guest_port": 5900}))
-                vnc, = [svc for svc in client.services.list(machine) if svc["name"] == "vnc"]
-                assert not vnc.get("public_host") and not vnc.get("public_port"), vnc
+                vnc, = [svc for svc in client.services.list(machine) if svc["protocol"] == "vnc" and svc["guest_port"] == 5900]
+                assert vnc["enabled"] and not vnc.get("public_host") and not vnc.get("public_port"), vnc
                 desktop_env = {**env, "SDK_TEST_DESKTOP_MACHINE": machine}
                 run_check([sys.executable, TESTS / "sdk_computer_live.py"], desktop_env, timeout=180)
                 run_check([args.node, TESTS / "sdk-computer-live.mjs"], desktop_env, timeout=180)
         assert list(client.machines.list()) == [], "the isolated fixture still has machines"
+        print("SDK isolated fixture has no remaining machines", flush=True)
 
 
 def main():
