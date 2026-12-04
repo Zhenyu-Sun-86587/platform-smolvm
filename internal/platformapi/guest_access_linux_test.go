@@ -1,0 +1,245 @@
+package platformapi
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/config"
+	"sandbox-platform/internal/lifecycle"
+	"sandbox-platform/internal/registry"
+	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/runtime/customsmolvm"
+	"sandbox-platform/internal/runtime/workerclient"
+	"sandbox-platform/internal/snapshots"
+)
+
+type guestAccessRuntime struct {
+	localLaunchRuntime
+	rt.NativeControl
+	workerclient.LifecycleControl
+}
+
+func (*guestAccessRuntime) NativeStopContract() bool { return true }
+func (*guestAccessRuntime) Admit(kind string) error {
+	if kind != "delete" {
+		return rt.ErrUnsupported
+	}
+	return nil
+}
+
+func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
+	ctx := t.Context()
+	db, err := registry.Open(ctx, filepath.Join(t.TempDir(), "guest-access.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	control, err := db.Control(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := rt.BundleRoute{WorkerID: rt.LocalWorkerID, InstanceID: "serve", BundleID: "bundle", LocalInstanceID: "serve"}
+	if err := db.RegisterRuntime(ctx, route, "/run/test-serve.sock", json.RawMessage(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	tpl := registry.Template{ID: "system", Name: "System", Version: 1, GuestRelease: rt.SystemBootProfile,
+		ImageDigest: "sha256:" + strings.Repeat("a", 64), RootDiskBytes: 1 << 30,
+		Spec: json.RawMessage(`{"boot_mode":"system","root_generation_id":"root"}`)}
+	if err := db.EnsureTemplate(ctx, tpl); err != nil {
+		t.Fatal(err)
+	}
+	network := &rt.LaunchNetwork{NetworkID: "pool", Mode: rt.NativeNetwork, RouteDomainID: "egress", CIDR: "10.0.1.0/24"}
+	profile := config.WarmPoolProfile{TemplateID: tpl.ID, RuntimeInstanceID: route.InstanceID, CPUCount: 2, MemoryMiB: 2048}
+	cfg := config.Defaults()
+	cfg.WarmPool = []config.WarmPoolProfile{profile}
+	cfg.Runtime.Custom = []customsmolvm.Route{{InstanceID: route.InstanceID, DefaultNetworkID: network.NetworkID,
+		PrivateNetworks: []customsmolvm.PrivateNetwork{{ID: network.NetworkID, RouteDomainID: network.RouteDomainID, CIDR: network.CIDR}}}}
+	launcher := &guestAccessRuntime{}
+	s := New(lifecycle.New(db, rt.NewResolver(nil, map[rt.BundleRoute]rt.Adapter{route: launcher}), cfg), &snapshots.Catalog{DB: db}, nil)
+	owner, err := s.Auth.Bootstrap(ctx, "owner", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := issueScopedToken(t, s, db, owner, "manage", auth.Scope{Access: auth.AccessManage})
+	reader := issueScopedToken(t, s, db, owner, "read", auth.Scope{Access: auth.AccessRead})
+
+	slot := lifecycle.WarmPoolPrefixForNetwork(control.InstallationID, profile, route, tpl.ImageDigest, network)
+	stock := `{"fork":{"operation_id":"warm_stock","parameters":{"children":["dfwchild-stock"]}},"target":{"instance_id":"stock-vm"},
+		"network_published":true,"ready":{"operation_id":"stock-op","observation":{"execution":{"instance_id":"stock-vm",
+		"incarnation_id":"stock-inc","execution_epoch":1},"guest_identity":{"machine_id":"0123456789abcdef0123456789abcdef","hostname":"stock"}}}}`
+	launch := lifecycle.JSON(rt.LaunchSubmission{Parameters: rt.LaunchParameters{Network: network, Disks: []rt.LaunchDisk{{GenerationID: "root"}}}})
+	if _, err := db.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json,ready_incarnation,child_fork)
+		VALUES(?,?,?,'stock-inc',?)`, slot, string(lifecycle.JSON(route)), string(launch), stock); err != nil {
+		t.Fatal(err)
+	}
+
+	call := func(h http.Handler, method, path, body, bearer, key string, want int) []byte {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Host = s.ManagementHost()
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("If-Control-Epoch", control.ControlEpoch)
+		if strings.HasSuffix(path, "/stop") {
+			r.Header.Set("If-Match", `"1"`)
+		}
+		if method == http.MethodDelete {
+			r.Header.Set("If-Match", `"2"`)
+		}
+		if bearer != "" {
+			r.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		if key != "" {
+			r.Header.Set("Idempotency-Key", key)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s %s returned %d, want %d: %s", method, path, w.Code, want, w.Body.String())
+		}
+		return w.Body.Bytes()
+	}
+	create := func(name, extra string) registry.Operation {
+		t.Helper()
+		body := fmt.Sprintf(`{"name":%q,"template_id":"system","runtime_instance_id":"serve","start":true,"resources":{"cpu_count":2,"memory_mib":2048}%s}`, name, extra)
+		var op registry.Operation
+		if err := json.Unmarshal(call(s, "POST", "/v1/machines", body, admin, name, 202), &op); err != nil {
+			t.Fatal(err)
+		}
+		return op
+	}
+	status := func(machine string, enabled bool) {
+		t.Helper()
+		var state auth.GuestAccess
+		body := call(s, "GET", "/v1/machines/"+machine+"/guest-access", "", admin, "", 200)
+		if err := json.Unmarshal(body, &state); err != nil || state.Enabled != enabled {
+			t.Fatalf("Guest access for %s = %s, want enabled=%v (%v)", machine, body, enabled, err)
+		}
+	}
+	ready := create("source", "")
+	if ready.State != registry.Succeeded || ready.RuntimeName != "dfwchild-stock" {
+		t.Fatalf("did not use the ready warm guest: %+v", ready)
+	}
+	if replay := create("source", ""); replay.ID != ready.ID {
+		t.Fatalf("warm replay %s, want %s", replay.ID, ready.ID)
+	}
+	var grants int
+	if err := db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM guest_grants WHERE source_machine_id=?`, ready.MachineID).Scan(&grants); err != nil || grants != 8 {
+		t.Fatalf("expected one set of default grants, got %d: %v", grants, err)
+	}
+	status(ready.MachineID, true)
+	optedOut := create("opted-out", `,"guest_access":false`)
+	status(optedOut.MachineID, false)
+	isolated := create("isolated", `,"spec":{"version":1,"networks":["private-group"]}`)
+	status(isolated.MachineID, false)
+	call(s, "POST", "/v1/machines/"+isolated.MachineID+"/guest-access", `{"enabled":true}`, admin, "isolated-enable", 400)
+
+	current := func(op registry.Operation) registry.Binding {
+		t.Helper()
+		// Publish a cold launch of the test adapter so the verified relay has a live binding.
+		if op.State != registry.Succeeded {
+			if _, err := db.DB().ExecContext(ctx, `UPDATE runtime_bindings SET status='current',runtime_instance_object_id=?,
+				incarnation_id=?,execution_epoch=1,power_state='running' WHERE id=?;
+				UPDATE machines SET current_binding_id=?,binding_generation=1 WHERE id=?;
+				UPDATE operations SET state='succeeded',effect='applied' WHERE id=?;
+				DELETE FROM operation_locks WHERE operation_id=?`, op.MachineID+"-vm", op.MachineID+"-inc", op.BindingID,
+				op.BindingID, op.MachineID, op.ID, op.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		machine, err := db.GetMachine(ctx, op.MachineID)
+		if err != nil || machine.CurrentBinding == nil {
+			t.Fatalf("published machine %+v: %v", machine, err)
+		}
+		return *machine.CurrentBinding
+	}
+	relay := func(binding registry.Binding) http.Handler {
+		return s.guestRelayHandler(guestContext(binding), s.verifiedGuestRelay(binding, func(context.Context) error { return nil }))
+	}
+	source := relay(current(ready))
+	other := relay(current(optedOut))
+	call(other, "GET", "/v1/guest/identity", "", "", "", 403)
+	var identity auth.GuestIdentity
+	if err := json.Unmarshal(call(source, "GET", "/v1/guest/identity", "", "", "", 200), &identity); err != nil ||
+		!slices.Contains(identity.Actions, auth.GuestCreate) || !slices.Contains(identity.Actions, auth.GuestAgentSession) || slices.Contains(identity.Actions, auth.GuestFork) {
+		t.Fatalf("unexpected source identity %+v: %v", identity, err)
+	}
+	credential := func(h http.Handler, action, target string, want int) string {
+		t.Helper()
+		body := lifecycle.JSON(auth.GuestCredentialRequest{Action: action, Target: target})
+		result := call(h, "POST", "/v1/guest/credential", string(body), "", "", want)
+		if want != 200 {
+			return ""
+		}
+		var out auth.GuestCredential
+		if err := json.Unmarshal(result, &out); err != nil || out.Token == "" {
+			t.Fatalf("Guest credential for %s returned an invalid receipt: %v", action, err)
+		}
+		return out.Token
+	}
+	credential(source, auth.GuestAgentSession, ready.MachineID, 403)
+	credential(source, auth.GuestAgentSession, optedOut.MachineID, 403)
+	secret := credential(source, auth.GuestCreate, "", 200)
+	var child registry.Operation
+	if err := json.Unmarshal(call(source, "POST", "/v1/machines", `{"name":"child"}`, secret, "guest-child", 202), &child); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CheckGuestDispatch(ctx, child.ID); err != nil {
+		t.Fatalf("guest create cannot dispatch: %v", err)
+	}
+	childMachine, err := db.GetMachine(ctx, child.MachineID)
+	var launchSpec lifecycle.Create
+	if err != nil || json.Unmarshal(childMachine.Spec, &launchSpec) != nil || launchSpec.Network == nil || *launchSpec.Network != *network {
+		t.Fatalf("child lost the source network: %+v, %v", launchSpec.Network, err)
+	}
+	call(relay(current(child)), "GET", "/v1/guest/identity", "", "", "", 403)
+	credential(source, auth.GuestAgentSession, child.MachineID, 200)
+	credential(source, auth.GuestExec, child.MachineID, 200)
+	cleanup := credential(source, auth.GuestDelete, child.MachineID, 200)
+	var stop registry.Operation
+	if err := json.Unmarshal(call(source, "POST", "/v1/machines/"+child.MachineID+"/stop", `{"expected_generation":1}`, cleanup, "stop-child", 202), &stop); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB().ExecContext(ctx, `UPDATE runtime_bindings SET power_state='stopped' WHERE id=?;
+		UPDATE operations SET state='succeeded',effect='applied' WHERE id=?;
+		DELETE FROM operation_locks WHERE operation_id=?`, child.BindingID, stop.ID, stop.ID); err != nil {
+		t.Fatal(err)
+	}
+	call(source, "DELETE", "/v1/machines/"+child.MachineID, `{"expected_generation":1}`, cleanup, "delete-child", 202)
+
+	const isolate = `INSERT INTO machine_network_memberships(machine_id,policy_revision,networks_json,applied_revision)
+		VALUES(?,2,'["private-group"]',1)`
+	if _, err := db.DB().ExecContext(ctx, isolate, ready.MachineID); err != nil {
+		t.Fatal(err)
+	}
+	credential(source, auth.GuestAgentSession, child.MachineID, 403)
+	call(source, "POST", "/v1/machines", `{"name":"blocked-after-isolation"}`, secret, "guest-isolated", 403)
+
+	grant, err := s.Auth.CreateGuestGrant(ctx, owner, auth.GuestGrantSpec{SourceMachineID: optedOut.MachineID,
+		Action: auth.GuestRead, Scope: auth.GuestScopeSelf, Automatic: true, MaximumUses: 4, ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldPath := "/v1/machines/" + optedOut.MachineID + "/guest-access"
+	call(s, "POST", oldPath, `{"enabled":true}`, reader, "read-enable", 403)
+	call(s, "POST", oldPath, `{"enabled":true}`, admin, "enable", 200)
+	status(optedOut.MachineID, true)
+	otherSecret := credential(other, auth.GuestCreate, "", 200)
+	credential(other, auth.GuestAgentSession, child.MachineID, 403)
+	call(s, "POST", oldPath, `{"enabled":false}`, admin, "disable", 200)
+	status(optedOut.MachineID, false)
+	call(other, "POST", "/v1/machines", `{"name":"after-revoke"}`, otherSecret, "guest-revoked", 401)
+	manual := credential(other, auth.GuestRead, optedOut.MachineID, 200)
+	caller, err := s.Auth.AuthenticateGuest(ctx, guestContext(current(optedOut)), manual, auth.GuestRead, optedOut.MachineID)
+	if err != nil || caller.GrantID != grant {
+		t.Fatalf("owner grant changed by bundled revocation: %+v %v", caller, err)
+	}
+}

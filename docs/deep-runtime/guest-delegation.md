@@ -1,8 +1,26 @@
 # Guest delegation and host credential proxy
 
+## Manage child machines from a System guest
+
+New managed System machines created by the installation owner receive Guest permissions when they use the ordinary network policy. This also applies when a warm pool supplies the machine. Inside the machine, `sandboxctl guest` uses its verified execution to obtain short-lived credentials automatically.
+
+```sh
+sandboxctl guest create child
+sandboxctl guest machines
+sandboxctl guest exec child -- uname -a
+sandboxctl guest stop child
+sandboxctl guest delete child --yes
+```
+
+Each source can create up to four concurrent children on its System template, runtime and underlying network. Each child starts with two vCPUs and 2048 MiB of RAM. The bundled permissions last 30 days and include up to 128 creates. A Guest can manage and delegate coding sessions to children it created. Children receive these permissions only if the owner enables them explicitly. Machines with named network isolation are ineligible for bundled permissions.
+
+Set `sandboxctl new NAME --no-guest-access` or `guest_access: false` in a create request to opt out. The owner can inspect the permissions of any machine, enable them on an eligible pre-existing machine, or revoke them with `sandboxctl machines guest-access MACHINE`, `--enable`, or `--disable`. Revocation also invalidates short-lived credentials issued from these permissions. Separately issued grants retain their own settings and expiry.
+
+## Explicit grants
+
 The installation owner creates a grant at `POST /v1/guest-grants` and issues its credential at `POST /v1/guest-grants/{grant}/credential`. Issuance returns the bearer once. Deliver the short-lived bearer to the designated Guest. Worker attestation binds each request to the Guest's current execution, including its incarnation and epoch. The public API and a forked Guest both reject that bearer.
 
-An owner can grant `machine.create`, `machine.fork`, `machine.read`, `machine.exec`, or `credential_proxy.use`. Each grant defines an expiration, total uses, and a concurrent request limit. The default concurrency limit is four. Running relay calls and pending or uncertain delegated operations count toward the source Guest's concurrency. The authorization transaction checks the grant and reserves quota together with the operation. Retrying the same accepted intent reuses its operation ID and quota reservation.
+An owner can grant actions such as `machine.create`, `machine.fork`, `machine.read`, `machine.exec`, or `credential_proxy.use`. The `agent.session` action requires an automatic grant with `scope: created`. Each grant defines an expiration, total uses, and a concurrent request limit. The default concurrency limit is four. Running relay calls and pending or uncertain delegated operations count toward the source Guest's concurrency. The authorization transaction checks the grant and reserves quota together with the operation. Retrying the same accepted intent reuses its operation ID and quota reservation.
 
 For `machine.create`, set `limits.create` to the approved System template, runtime, vCPU count, memory in MiB, and optional native `network_id`. Set `limits.max_children` and `limits.max_total_memory_mib` to bound the Guest's delegated fleet. The relay accepts only the new machine's name. For `machine.fork`, set `target_machine_id` to the approved source and set the same two fleet limits. The relay accepts one independent child for that source and requires its current revision and binding generation. The installation owner owns the resulting machines, and the registry records the Guest principal that created them.
 

@@ -1009,6 +1009,32 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Operation'}
         default: {$ref: '#/components/responses/Error'}
+  /machines/{machine}/guest-access:
+    parameters:
+    - {name: machine, in: path, required: true, schema: {type: string}}
+    get:
+      operationId: get_machine_guest_access
+      summary: Read the machine's bundled Guest permissions as the installation owner
+      responses: &guest_access_response
+        '200':
+          description: Current bundled permissions
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MachineGuestAccess'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: set_machine_guest_access
+      summary: Enable or revoke the machine's bundled Guest permissions as the installation owner
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/ControlEpoch'}
+      - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [enabled], properties: {enabled: {type: boolean}}, additionalProperties: false}
+      responses: *guest_access_response
   /machines/{machine}/start:
     post:
       operationId: post_machines_machine_start
@@ -6327,7 +6353,7 @@ components:
       properties:
         source_machine_id: {type: string}
         action: {type: string, enum: [machine.create, machine.fork, machine.exec, machine.read, machine.list, machine.task, machine.files,
-            machine.delete, credential_proxy.use, git.credentials.use, local_bridge.read]}
+            machine.delete, credential_proxy.use, git.credentials.use, local_bridge.read, agent.session]}
         target_machine_id: {type: string}
         expires_at: {type: string, format: date-time}
         maximum_uses: {type: integer, minimum: 1}
@@ -6350,6 +6376,7 @@ components:
                 cpu_count: {type: integer, minimum: 1}
                 memory_mib: {type: integer, minimum: 1}
                 network_id: {type: string}
+                network_mode: {type: string, enum: [native, fixed_internal]}
               required:
                 - template_id
                 - runtime_instance_id
@@ -8006,6 +8033,7 @@ components:
       type: object
       properties:
         spec: {$ref: '#/components/schemas/MachineSpec'}
+        guest_access: {type: boolean, description: Bundled access to create and manage child machines from this Guest. Defaults to enabled for eligible managed System machines created by the owner.}
         placement:
           oneOf:
           - {type: object, required: [mode], properties: {mode: {const: auto}}, additionalProperties: false}
@@ -8025,6 +8053,14 @@ components:
       required: [name]
       anyOf: [{required: [template_id]}, {required: [spec]}]
       additionalProperties: false
+    MachineGuestAccess:
+      type: object
+      required: [enabled]
+      properties:
+        enabled: {type: boolean}
+        expires_at: {type: string, format: date-time}
+        max_children: {type: integer, minimum: 1}
+        remaining_creates: {type: integer, minimum: 0}
     BootMode:
       type: string
       enum: [oci, system]

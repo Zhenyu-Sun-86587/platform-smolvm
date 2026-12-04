@@ -42,6 +42,25 @@ func guestDataNetworkAllowed(ctx context.Context, db queryer, source, target str
 	return allowed, err
 }
 
+// Default Guest create permissions remain on the source's approved runtime
+// and underlying network. A pending or active isolation policy blocks them.
+const managedGuestCreateRoute = `g.managed_access=0 OR (
+	json_extract(g.limits_json,'$.create.runtime_instance_id')=b.runtime_instance_id
+	AND COALESCE(json_extract(g.limits_json,'$.create.network_id'),'')=COALESCE(json_extract(m.spec_json,'$.network.network_id'),'')
+	AND COALESCE(NULLIF(json_extract(g.limits_json,'$.create.network_mode'),''),'native')=
+		COALESCE(NULLIF(json_extract(m.spec_json,'$.network.mode'),''),'native')
+	AND NOT EXISTS (SELECT 1 FROM machine_network_memberships n WHERE n.machine_id=m.id AND (
+		json_array_length(n.networks_json)>0 OR n.policy_revision<>n.applied_revision OR n.applied_binding_id IS NOT b.id))
+)`
+
+func ManagedGuestCreateAllowedTx(ctx context.Context, tx *sql.Tx, source, grant string) (bool, error) {
+	var allowed bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM guest_grants g JOIN machines m ON m.id=g.source_machine_id
+		JOIN runtime_bindings b ON b.id=m.current_binding_id
+		WHERE m.id=? AND g.id=? AND (`+managedGuestCreateRoute+`))`, source, grant).Scan(&allowed)
+	return allowed, err
+}
+
 // CheckGuestDispatch revalidates the exact credential recorded at acceptance.
 // Owner and internal operations use the existing authorization path.
 func (s *Store) CheckGuestDispatch(ctx context.Context, operation string) error {
@@ -61,7 +80,7 @@ func (s *Store) CheckGuestDispatch(ctx context.Context, operation string) error 
 		AND (c.binding_generation=0 OR c.binding_generation=b.generation) AND (c.worker_id='' OR c.worker_id=b.worker_id AND c.worker_id=m.worker_id)
 		AND (o.kind='create' AND g.action='machine.create'
 			OR o.kind IN ('independent_fork','fork_batch','fork') AND g.action='machine.fork'
-			OR o.kind IN ('task_start','task_cancel') AND g.action='machine.task'
+			OR o.kind IN ('task_start','task_cancel') AND g.action IN ('machine.task','agent.session')
 			OR o.kind IN ('delete','stop') AND g.action='machine.delete')
 		AND (g.action='machine.create' OR
 			(g.scope='target' AND g.target_machine_id=CASE o.kind WHEN 'fork' THEN o.source_machine_id ELSE o.machine_id END) OR
@@ -71,6 +90,7 @@ func (s *Store) CheckGuestDispatch(ctx context.Context, operation string) error 
 				AND child.creator_principal_id=i.principal_id AND child.owner_principal_id=i.owner_principal_id)))
 		AND EXISTS (SELECT 1 FROM installation_owner owner JOIN principals principal ON principal.id=owner.principal_id
 			WHERE owner.singleton=1 AND owner.principal_id=i.owner_principal_id AND principal.disabled=0)
+		AND (g.action<>'machine.create' OR (`+managedGuestCreateRoute+`))
 		AND (o.kind NOT IN ('task_start','task_cancel') OR EXISTS (`+guestDataNetwork+`o.machine_id`+matchingGuestDataNetwork+`))
 		AND i.principal_id=o.principal_id
 	) FROM guest_operation_authority a JOIN operations o ON o.id=a.operation_id WHERE o.id=?`, now, now, operation).Scan(&authorized)

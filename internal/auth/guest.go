@@ -24,6 +24,7 @@ const (
 	GuestTask           = "machine.task"
 	GuestFiles          = "machine.files"
 	GuestDelete         = "machine.delete"
+	GuestAgentSession   = "agent.session"
 	GuestGitCredentials = "git.credentials.use"
 	GuestLocalBridge    = "local_bridge.read"
 
@@ -74,6 +75,7 @@ type GuestCreateProfile struct {
 	CPUs              uint8  `json:"cpu_count"`
 	MemoryMiB         uint32 `json:"memory_mib"`
 	NetworkID         string `json:"network_id,omitempty"`
+	NetworkMode       string `json:"network_mode,omitempty"`
 }
 
 type GuestPrincipal struct {
@@ -81,6 +83,7 @@ type GuestPrincipal struct {
 	Action, Target, LimitsJSON         string
 	Scope, ReceiptOperation            string
 	Automatic                          bool
+	ManagedAccess                      bool
 	Revision, MaximumConcurrent        int64
 }
 
@@ -88,7 +91,7 @@ func guestTarget(action, target string) bool {
 	switch action {
 	case GuestCreate, GuestList:
 		return target == ""
-	case GuestFork, GuestExec, GuestRead, GuestTask, GuestFiles, GuestDelete, GuestGitCredentials, GuestLocalBridge:
+	case GuestFork, GuestExec, GuestRead, GuestTask, GuestFiles, GuestDelete, GuestAgentSession, GuestGitCredentials, GuestLocalBridge:
 		return validMachineID(target)
 	case GuestProxy:
 		return config.ValidCredentialProxyID(target)
@@ -97,7 +100,9 @@ func guestTarget(action, target string) bool {
 	}
 }
 
-func requireGrantOwner(ctx context.Context, tx *sql.Tx, owner Principal) error {
+func requireGrantOwner(ctx context.Context, tx interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, owner Principal) error {
 	if err := owner.Authorize(ActionAdmin, ""); err != nil {
 		return err
 	}
@@ -125,6 +130,13 @@ func (s *Service) CreateGuestGrant(ctx context.Context, owner Principal, grant G
 }
 
 func (s *Service) CreateGuestGrantTx(ctx context.Context, tx *sql.Tx, owner Principal, grant GuestGrantSpec) (string, error) {
+	if err := requireGrantOwner(ctx, tx, owner); err != nil {
+		return "", err
+	}
+	return s.createGuestGrantTx(ctx, tx, owner, grant, false)
+}
+
+func (s *Service) createGuestGrantTx(ctx context.Context, tx *sql.Tx, owner Principal, grant GuestGrantSpec, managed bool) (string, error) {
 	targetID := grant.TargetMachineID
 	if grant.Action == GuestProxy {
 		targetID = grant.ProxyID
@@ -139,6 +151,9 @@ func (s *Service) CreateGuestGrantTx(ctx context.Context, tx *sql.Tx, owner Prin
 			(guestTarget(grant.Action, grant.SourceMachineID) || grant.Action == GuestList)
 	}
 	if grant.Action == GuestList && (!grant.Automatic || grant.Scope == GuestScopeTarget) {
+		validTarget = false
+	}
+	if grant.Action == GuestAgentSession && grant.Scope != GuestScopeCreated {
 		validTarget = false
 	}
 	if grant.Action == GuestGitCredentials {
@@ -158,9 +173,6 @@ func (s *Service) CreateGuestGrantTx(ctx context.Context, tx *sql.Tx, owner Prin
 		return "", registry.ErrInvalid
 	}
 	if err := grant.validateLimits(); err != nil {
-		return "", err
-	}
-	if err := requireGrantOwner(ctx, tx, owner); err != nil {
 		return "", err
 	}
 	if create := grant.Limits.Create; create != nil {
@@ -214,9 +226,9 @@ func (s *Service) CreateGuestGrantTx(ctx context.Context, tx *sql.Tx, owner Prin
 		proxy = grant.ProxyID
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO guest_grants
-		(id,source_machine_id,action,target_machine_id,expires_at,maximum_uses,revision,proxy_id,maximum_concurrent,limits_json,automatic,scope)
-		VALUES(?,?,?,?,?,?,1,?,?,?,?,?)`, id, source, grant.Action, target, grant.ExpiresAt.UnixMilli(), grant.MaximumUses,
-		proxy, grant.MaximumConcurrent, string(limits), grant.Automatic, grant.Scope); err != nil {
+		(id,source_machine_id,action,target_machine_id,expires_at,maximum_uses,revision,proxy_id,maximum_concurrent,limits_json,automatic,scope,managed_access)
+		VALUES(?,?,?,?,?,?,1,?,?,?,?,?,?)`, id, source, grant.Action, target, grant.ExpiresAt.UnixMilli(), grant.MaximumUses,
+		proxy, grant.MaximumConcurrent, string(limits), grant.Automatic, grant.Scope, managed); err != nil {
 		return "", err
 	}
 	if err = registry.AppendEvent(ctx, tx, "auth", source, "", map[string]string{"action": "guest_grant_created", "grant_id": id}, true); err != nil {
@@ -388,7 +400,7 @@ func verifyGuestDigest(ctx context.Context, db interface {
 	now := time.Now().UnixMilli()
 	fields := append([]any{digest, now, now}, peer.fields()...)
 	err := db.QueryRowContext(ctx, `SELECT i.principal_id,i.owner_principal_id,g.id,c.id,g.action,
-		COALESCE(g.target_machine_id,g.proxy_id,''),g.revision,g.maximum_concurrent,g.limits_json,g.scope,g.automatic,COALESCE(c.receipt_operation_id,'')
+		COALESCE(g.target_machine_id,g.proxy_id,''),g.revision,g.maximum_concurrent,g.limits_json,g.scope,g.automatic,g.managed_access,COALESCE(c.receipt_operation_id,'')
 		FROM guest_credentials c JOIN guest_grants g ON g.id=c.grant_id
 		JOIN guest_identities i ON i.machine_id=g.source_machine_id
 		JOIN principals p ON p.id=i.principal_id JOIN machines m ON m.id=i.machine_id
@@ -402,7 +414,7 @@ func verifyGuestDigest(ctx context.Context, db interface {
 			AND (c.binding_generation=0 OR c.binding_generation=b.generation)
 			AND (c.worker_id='' OR c.worker_id=b.worker_id) AND `+currentGuest,
 		fields...).Scan(&p.ID, &p.OwnerID, &p.GrantID, &p.CredentialID, &p.Action, &p.Target,
-		&p.Revision, &p.MaximumConcurrent, &p.LimitsJSON, &p.Scope, &p.Automatic, &p.ReceiptOperation)
+		&p.Revision, &p.MaximumConcurrent, &p.LimitsJSON, &p.Scope, &p.Automatic, &p.ManagedAccess, &p.ReceiptOperation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrUnauthenticated
 	}
@@ -432,7 +444,8 @@ func (grant GuestGrantSpec) validateLimits() error {
 	if grant.Action == GuestCreate {
 		create := limits.Create
 		if create == nil || create.TemplateID == "" || create.RuntimeInstanceID == "" ||
-			create.CPUs == 0 || create.MemoryMiB == 0 || int64(create.MemoryMiB) > limits.MaximumMemoryMiB {
+			create.CPUs == 0 || create.MemoryMiB == 0 || int64(create.MemoryMiB) > limits.MaximumMemoryMiB ||
+			(create.NetworkMode != "" && (create.NetworkID == "" || create.NetworkMode != "native" && create.NetworkMode != "fixed_internal")) {
 			return registry.ErrInvalid
 		}
 	} else if limits.Create != nil {

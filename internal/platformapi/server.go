@@ -582,6 +582,7 @@ func (s *Server) routes() {
 	s.registerMachineSpecYAMLRoutes()
 	s.networkRoutes()
 	s.guestGrantRoutes()
+	s.machineGuestAccessRoutes()
 	s.operationsRoutes()
 	s.migrationRoutes()
 	s.eventRoutes()
@@ -726,8 +727,19 @@ func (s *Server) machineRoutes() {
 		if err != nil {
 			return err
 		}
-		if raw != nil {
-			return s.accept(w, r, p, machineSpecCreateRequest{Create: v, ProductSpec: raw}, req)
+		if input.GuestAccess == nil || *input.GuestAccess {
+			previous := req.OnAccepted
+			req.OnAccepted = func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
+				if previous != nil {
+					if err := previous(ctx, tx, op); err != nil {
+						return err
+					}
+				}
+				return s.enableCreatedMachineGuestAccess(ctx, tx, p, op, input.GuestAccess == nil)
+			}
+		}
+		if raw != nil || input.GuestAccess != nil {
+			return s.accept(w, r, p, machineSpecCreateRequest{Create: v, ProductSpec: raw, GuestAccess: input.GuestAccess}, req)
 		}
 		return s.accept(w, r, p, v, req)
 	})

@@ -162,6 +162,15 @@ func (s *Service) AuthorizeGuestOperation(ctx context.Context, tx *sql.Tx, peer 
 	var children []string
 	switch {
 	case op.Kind == "create" && p.Action == GuestCreate:
+		if p.ManagedAccess {
+			allowed, err := registry.ManagedGuestCreateAllowedTx(ctx, tx, peer.MachineID, p.GrantID)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return ErrForbidden
+			}
+		}
 		children = []string{op.MachineID}
 	case op.Kind == "fork" && p.Action == GuestFork && p.Target == op.SourceMachineID && p.Automatic:
 		children = []string{op.MachineID}
@@ -170,7 +179,7 @@ func (s *Service) AuthorizeGuestOperation(ctx context.Context, tx *sql.Tx, peer 
 			children = append(children, child.MachineID)
 		}
 	case (op.Kind == "delete" || op.Kind == "stop") && p.Action == GuestDelete && p.Target == op.MachineID:
-	case (op.Kind == "task_start" || op.Kind == "task_cancel") && p.Action == GuestTask && p.Target == op.MachineID:
+	case (op.Kind == "task_start" || op.Kind == "task_cancel") && (p.Action == GuestTask || p.Action == GuestAgentSession) && p.Target == op.MachineID:
 	default:
 		return ErrForbidden
 	}

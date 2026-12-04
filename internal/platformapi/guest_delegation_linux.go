@@ -113,7 +113,7 @@ func (s *Server) guestDelegationRoutes(mux *http.ServeMux, peer auth.AttestedGue
 					return nil, false, auth.ErrForbidden
 				}
 				switch caller.Action {
-				case auth.GuestCreate, auth.GuestFork, auth.GuestTask, auth.GuestDelete:
+				case auth.GuestCreate, auth.GuestFork, auth.GuestTask, auth.GuestDelete, auth.GuestAgentSession:
 				default:
 					return nil, false, auth.ErrForbidden
 				}
@@ -162,7 +162,11 @@ func (s *Server) guestCreate(w http.ResponseWriter, r *http.Request, peer auth.A
 		BootMode: rt.BootSystem, Start: true}
 	request.Resources.CPUs, request.Resources.Memory = profile.CPUs, profile.MemoryMiB
 	if profile.NetworkID != "" {
-		request.Network = &rt.LaunchNetwork{NetworkID: profile.NetworkID, Mode: "native"}
+		mode := profile.NetworkMode
+		if mode == "" {
+			mode = rt.NativeNetwork
+		}
+		request.Network = &rt.LaunchNetwork{NetworkID: profile.NetworkID, Mode: mode}
 	}
 	if err := request.ValidateSystemCreate(); err != nil {
 		return err
@@ -269,7 +273,7 @@ func (s *Server) guestCleanup(w http.ResponseWriter, r *http.Request, peer auth.
 func (s *Server) guestOperationAdmission(peer auth.AttestedGuestContext, secret string, caller auth.GuestPrincipal,
 	memoryMiB int64) func(context.Context, *sql.Tx, registry.Operation, bool) error {
 	return func(ctx context.Context, tx *sql.Tx, op registry.Operation, replay bool) error {
-		if caller.Action == auth.GuestTask && !replay {
+		if (caller.Action == auth.GuestTask || caller.Action == auth.GuestAgentSession) && !replay {
 			allowed, err := registry.GuestDataNetworkAllowedTx(ctx, tx, peer.MachineID, op.MachineID)
 			if err != nil {
 				return err

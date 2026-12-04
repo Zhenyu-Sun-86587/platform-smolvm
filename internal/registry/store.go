@@ -283,6 +283,7 @@ func (s *Store) migrate(ctx context.Context, marker string, hasMarker bool) (Con
 		{1056, "1056_agent_accounts.sql"},
 		{1057, "1057_template_archives.sql"},
 		{1058, "1058_runtime_bundle_upgrade.sql"},
+		{1059, "1059_guest_agent_access.sql"},
 	}
 	latest := files[len(files)-1].version
 	known := current == 0

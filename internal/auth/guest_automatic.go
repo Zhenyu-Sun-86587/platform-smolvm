@@ -162,6 +162,15 @@ func (s *Service) IssueAutomaticGuestCredential(ctx context.Context, peer Attest
 		if err != nil {
 			return GuestCredential{}, err
 		}
+		if request.Action == GuestAgentSession {
+			allowed, err := registry.GuestDataNetworkAllowedTx(ctx, tx, peer.MachineID, request.Target)
+			if err != nil {
+				return GuestCredential{}, err
+			}
+			if peer.MachineID == request.Target || !allowed {
+				return GuestCredential{}, ErrForbidden
+			}
+		}
 		return mintGuestCredential(ctx, tx, peer, id, owner, request.OperationID, automaticGuestCredentialTTL)
 	})
 }

@@ -272,7 +272,7 @@ func (c *client) createMachine() *cobra.Command {
 	var fromSnapshot, template, bootMode, runtimeInstance, networkID, networkMode, workerID, lifecycleJSON, memoryProfile string
 	var size string
 	var autoPlacement bool
-	var start, coldStart, idle, liveGrowth, connect, noConnect bool
+	var start, coldStart, idle, liveGrowth, connect, noConnect, noGuestAccess bool
 	var cpu, memory, storage, overlay, idleSeconds int
 	create := sub("new [NAME]", "Create a machine from a template or snapshot", cobra.MaximumNArgs(1), func(cmd *cobra.Command, args []string) error {
 		if connect && noConnect {
@@ -314,6 +314,9 @@ func (c *client) createMachine() *cobra.Command {
 		}
 		if coldStart {
 			body["cold_start"] = true
+		}
+		if noGuestAccess {
+			body["guest_access"] = false
 		}
 		if memoryProfile != "" {
 			if bootMode != "system" || (memoryProfile != "native" && (memoryProfile != rt.KernelCowProfile || liveGrowth)) {
@@ -392,6 +395,7 @@ func (c *client) createMachine() *cobra.Command {
 	create.Flags().IntVar(&overlay, "overlay-gib", 10, "Overlay size in GiB")
 	create.Flags().BoolVarP(&connect, "connect", "c", false, "Open an interactive shell after the machine starts")
 	create.Flags().BoolVar(&noConnect, "no-connect", false, "Skip the interactive connection prompt")
+	create.Flags().BoolVar(&noGuestAccess, "no-guest-access", false, "Disable automatic access to create and manage child machines from this guest")
 	create.Flags().BoolVar(&start, "start", true, "Start the workspace after creating it")
 	create.Flags().BoolVar(&coldStart, "cold-boot", false, "Bypass the System template warm pool (automatic by default)")
 	create.Flags().BoolVar(&coldStart, "cold-start", false, "Boot a fresh System guest even if a template pool is ready")

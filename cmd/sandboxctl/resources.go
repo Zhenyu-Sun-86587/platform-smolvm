@@ -170,7 +170,7 @@ func (c *client) machines() *cobra.Command {
 	group.AddCommand(c.machineProductCommands()...)
 	group.AddCommand(c.machineBackupCommands(), c.machineStorageCommands())
 	group.AddCommand(c.machineMigrationCommands()...)
-	group.AddCommand(c.machineSpecCommand(), c.machineLabelsCommand())
+	group.AddCommand(c.machineSpecCommand(), c.machineLabelsCommand(), c.machineGuestAccessCommand())
 	group.AddCommand(c.listMachines(), c.showItem("machines"), c.update("patch MACHINE", "machines", "PATCH", true))
 	group.AddCommand(sub("dependencies MACHINE", "List lineage and native dependencies", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		return c.showMachine(cmd, args[0], "/dependencies")
