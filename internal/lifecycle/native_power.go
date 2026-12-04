@@ -466,13 +466,16 @@ func (j *Job) reconcileNative(ctx context.Context, control rt.NativeControl) err
 	j.Written = true
 	id := j.Op.ID
 	selfDelete := j.Op.Kind == "delete"
+	deleteWake := selfDelete && j.Intent.Native != nil && j.Intent.Native.Kind == rt.Wake
 	reboot := j.Op.Kind == "reboot"
-	if selfDelete || reboot {
+	if deleteWake {
+		id += "-wake"
+	} else if selfDelete || reboot {
 		id += "-stop"
 	}
-	stop := selfDelete || reboot || j.Op.Kind == "stop"
+	stop := selfDelete && !deleteWake || reboot || j.Op.Kind == "stop"
 	receipt, err := control.QueryOperation(ctx, id)
-	if stop && launchReceiptMissing(err) {
+	if (stop || deleteWake) && launchReceiptMissing(err) {
 		if j.Intent.Native == nil || j.Intent.Native.Expected != j.Binding.ExecutionRef() {
 			return j.fail(ctx, registry.ErrStaleObservation)
 		}
@@ -485,6 +488,9 @@ func (j *Job) reconcileNative(ctx context.Context, control rt.NativeControl) err
 			}
 		}
 		if prior == nil {
+			if deleteWake {
+				j.Written = false
+			}
 			err = j.submitNative(ctx, control, id)
 		} else {
 			err = j.recordNativeReceipt(ctx, *prior, id)
@@ -556,6 +562,14 @@ func (j *Job) recordNativeReceipt(ctx context.Context, receipt rt.OperationRecei
 		power := registry.PowerState(strings.ToLower(progress.SourceDisposition))
 		observation := nativeObservation(j.Binding, request.Expected, power, j.Binding.CapabilityProfileID)
 		result.Effect, result.Observation = registry.EffectApplied, &observation
+		if j.Op.Kind == "delete" && request.Kind == rt.Wake {
+			j.Intent.Native = nil
+			j.Intent.DeleteWoke = true
+			j.Intent.Stage = "delete_woke"
+			result.State, result.Stage = registry.Observing, j.Intent.Stage
+			result.Effect, result.Dispatch = registry.EffectPartial, JSON(j.Intent)
+			return j.transition(ctx, result)
+		}
 		result.Result = JSON(map[string]any{
 			"machine_id": j.Op.MachineID, "mode": progress.Mode, "execution_epoch": request.Expected.ExecutionEpoch,
 		})

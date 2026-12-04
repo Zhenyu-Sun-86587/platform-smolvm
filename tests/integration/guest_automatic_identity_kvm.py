@@ -40,6 +40,17 @@ def exercise(platform, probe_binary, check_installed_cli):
     _, execution = platform.context(source)
     wait_for(lambda: platform.guest(execution, ["cat", "/proc/1/comm"]) == b"systemd\n",
              retry=(RuntimeError, OSError))
+    source_path = "machines/" + source
+    renamed = "M01 Renamed guest"
+    change = platform.change(source_path, "m01-rename", {"name": renamed}, platform.app(source_path), method="PATCH")
+    receipt = platform.complete(change)["result"]
+    assert receipt["name"] == renamed and receipt["guest_hostname"] == "m01-renamed-guest", receipt
+    assert receipt["guest_hostname_status"] in ("pending", "applied"), receipt
+    wait_for(lambda: platform.guest(execution, ["hostname"]) == b"m01-renamed-guest\n",
+             retry=(RuntimeError, OSError))
+    assert platform.context(source)[1] == execution
+    wait_for(lambda: platform.app(source_path).get("guest_hostname_status") == "applied")
+    assert platform.app(source_path)["name"] == renamed
     probe = platform.place_probe(execution, probe_binary)
     wait_for((platform.relay_dir / (execution["incarnation_id"] + ".sock")).is_socket)
 

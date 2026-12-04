@@ -7,7 +7,7 @@ import { CircleHelp, RefreshCw } from "lucide-react"
 import { operation, PlatformError } from "../../../../sdk/typescript/src/index"
 import type { BootMode, Control, CreateMachine, Machine, MemoryForkProfile, Operation, PrivateNetwork, RuntimeProfile, Volume } from "../../../../sdk/typescript/src/index"
 import { suggestMachineName } from "../../../../sdk/typescript/src/machine-name"
-import { fixtureScene, useCollection } from "../../api"
+import { api, fixtureScene, useCollection } from "../../api"
 import { Callout, label, machinePowerState, networkModes, segment, useRemote } from "../../common"
 import type { Actions } from "../../main"
 import { kernelCowProfile, memoryForkProfileLabel } from "../../memory-fork"
@@ -96,17 +96,15 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
     matchingNetworks.findIndex(item => item.network_id === network.network_id) === index)
 
   const [name, setName] = useState(() =>
-    fixtureScene === "36" ? "invalid name " + "x".repeat(250) : fixtureScene === "03" ? "amber-cedar" : preview ? "" : suggestMachineName(machines?.map(machine => machine.name))
+    fixtureScene === "36" ? "invalid name " + "x".repeat(250) : fixtureScene === "03" ? "amber-cedar" : ""
   )
-  const autoName = useRef(!preview)
+  const [suggesting, setSuggesting] = useState(!preview || fixtureScene === "create-suggesting")
+  const [suggestionError, setSuggestionError] = useState<unknown>()
+  const suggestion = useRef<AbortController | undefined>(undefined)
   useEffect(() => {
-    if (autoName.current && machines?.some(machine => machine.name === name)) {
-      setName(suggestMachineName(machines.map(machine => machine.name)))
-    }
-  }, [machines, name])
-  const [suggesting, setSuggesting] = useState(fixtureScene === "create-suggesting")
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  useEffect(() => () => clearTimeout(timer.current), [])
+    if (!preview) suggest("")
+    return () => suggestion.current?.abort()
+  }, [preview])
   const [region, setRegion] = useState("fra")
   const [isolated, setIsolated] = useState(false)
   const [labels, setLabels] = useState("")
@@ -161,11 +159,22 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const formId = "new-machine-form"
   const uncertain = Boolean(retry)
 
-  function suggest() {
-    autoName.current = true
+  async function suggest(previous: string) {
+    suggestion.current?.abort()
+    const controller = new AbortController()
+    suggestion.current = controller
     setSuggesting(true)
-    clearTimeout(timer.current)
-    timer.current = setTimeout(() => { setName(suggestMachineName([name, ...(machines ?? []).map(machine => machine.name)])); setSuggesting(false) }, 180)
+    setSuggestionError(undefined)
+    try {
+      const result = fixtureScene
+        ? { name: suggestMachineName([previous, ...(machines ?? []).map(machine => machine.name)]) }
+        : await api.get<{ name: string }>("machines/suggest-name?previous=" + encodeURIComponent(previous), controller.signal)
+      if (!controller.signal.aborted) setName(result.name)
+    } catch (error) {
+      if (!controller.signal.aborted) setSuggestionError(error)
+    } finally {
+      if (!controller.signal.aborted) setSuggesting(false)
+    }
   }
 
   function request(): CreateMachine | undefined {
@@ -283,11 +292,12 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
         <div className={styles.nameField}>
           <input autoFocus value={name} placeholder="my-machine" autoComplete="off" aria-invalid={Boolean(name && nameIssue)}
             aria-describedby={name && nameIssue ? "machine-name-error" : undefined} disabled={busy || uncertain}
-            onChange={event => { autoName.current = false; clearTimeout(timer.current); setSuggesting(false); setName(event.target.value) }} />
-          <button type="button" aria-label={t("Suggest a name", "随机命名")} title={t("Suggest a name", "随机命名")} disabled={busy || uncertain || suggesting} onClick={suggest}>
+            onChange={event => { suggestion.current?.abort(); setSuggestionError(undefined); setSuggesting(false); setName(event.target.value) }} />
+          <button type="button" aria-label={t("Suggest a name", "随机命名")} title={t("Suggest a name", "随机命名")} disabled={busy || uncertain || suggesting} onClick={() => void suggest(name)}>
             <RefreshCw size={14} className={suggesting ? styles.spinning : undefined} />
           </button>
         </div>
+        {suggestionError ? <Callout error={suggestionError} /> : null}
         {name && nameIssue && <span className={styles.fieldError} id="machine-name-error">{nameIssue}</span>}
       </label>
 

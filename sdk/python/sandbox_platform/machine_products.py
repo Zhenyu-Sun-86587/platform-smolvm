@@ -1,5 +1,8 @@
 """Machine convenience methods that share existing product routes."""
 
+from base64 import b64decode
+from contextlib import aclosing, closing
+import json
 from secrets import randbits
 from typing import Literal, TypedDict
 
@@ -48,6 +51,32 @@ class DesktopAppLaunch(TypedDict, total=False):
 class MachineProductResource:
     def __init__(self, client):
         self._client = client
+
+    def logs(self, machine_id, *, follow=False, incarnation="", after=0):
+        """Yield bytes from the machine boot console."""
+        path = item("machines", machine_id) + "/console"
+        if follow:
+            response = self._client._request("GET", path, stream=True, timeout=None, params={
+                "incarnation": incarnation, "after": after, "follow": "true",
+            })
+            with closing(response):
+                if response.is_error:
+                    response.read()
+                    self._client._check(response)
+                for line in response.iter_lines():
+                    if data := json.loads(line).get("data"):
+                        yield b64decode(data)
+            return
+        while True:
+            page = self._client.get(path, incarnation=incarnation, after=after)
+            if data := page.get("data"):
+                yield b64decode(data)
+            if not page["more"]:
+                return
+            incarnation, after = page["incarnation"], page["next"]
+
+    def suggest_available_name(self):
+        return self._client.get("machines/suggest-name")["name"]
 
     def rename(self, machine_id, name, *, revision=None, generation=None, intent=None) -> Operation:
         if revision is None or generation is None:
@@ -114,6 +143,32 @@ class MachineProductResource:
 class AsyncMachineProductResource:
     def __init__(self, client):
         self._client = client
+
+    async def logs(self, machine_id, *, follow=False, incarnation="", after=0):
+        """Yield bytes from the machine boot console."""
+        path = item("machines", machine_id) + "/console"
+        if follow:
+            response = await self._client._request("GET", path, stream=True, timeout=None, params={
+                "incarnation": incarnation, "after": after, "follow": "true",
+            })
+            async with aclosing(response):
+                if response.is_error:
+                    await response.aread()
+                    self._client._check(response)
+                async for line in response.aiter_lines():
+                    if data := json.loads(line).get("data"):
+                        yield b64decode(data)
+            return
+        while True:
+            page = await self._client.get(path, incarnation=incarnation, after=after)
+            if data := page.get("data"):
+                yield b64decode(data)
+            if not page["more"]:
+                return
+            incarnation, after = page["incarnation"], page["next"]
+
+    async def suggest_available_name(self):
+        return (await self._client.get("machines/suggest-name"))["name"]
 
     async def rename(self, machine_id, name, *, revision=None, generation=None, intent=None) -> Operation:
         if revision is None or generation is None:

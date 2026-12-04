@@ -45,7 +45,7 @@ func terminalSize(input io.Reader) (uint16, uint16) {
 
 func (c *client) attachTerminal(cmd *cobra.Command, output execOutput) error {
 	id := output.ID
-	path := res("execs", id) + "/attach?cursor=" + strconv.FormatUint(output.Next, 10)
+	path := res("execs", id) + "/attach?foreground=true&cursor=" + strconv.FormatUint(output.Next, 10)
 	ws, seq, err := c.dialTerminal(cmd.Context(), path, id, nil, 15*time.Second)
 	if err != nil {
 		return err

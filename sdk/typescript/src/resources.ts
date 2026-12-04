@@ -20,6 +20,10 @@ export interface MachineListOptions extends Omit<PageOptions, "cursor"> {
 }
 export type PowerAction = "start" | "stop" | "reboot" | "pause" | "resume" | "wake" | "standby" | "hibernate"
 
+export interface MachineConsoleCursor { incarnation?: string; after?: number }
+export interface MachineConsoleOptions extends MachineConsoleCursor { follow?: boolean; signal?: AbortSignal }
+interface MachineConsolePage { incarnation: string; next: number; data: string | null; more: boolean }
+
 export class MachinesResource {
   readonly spec: MachineSpecsResource
   constructor(private readonly client: Client) { this.spec = new MachineSpecsResource(client) }
@@ -109,6 +113,43 @@ export class MachinesResource {
     }
     if (local) return { boot_mode: "system", runtime_instance_id: local }
     throw new Error("No registered runtime supports boot.system")
+  }
+  async *logs(id: string, options: MachineConsoleOptions = {}): AsyncGenerator<Uint8Array> {
+    const path = machine(id) + "/console"
+    const { follow, signal } = options
+    let { incarnation = "", after = 0 } = options
+    checkedInteger(after, "after")
+    if (follow) {
+      const response = await this.client.response(query(path, { incarnation, after: String(after), follow: "true" }), { signal })
+      if (!response.body) throw new TypeError("Machine console stream has no body")
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+      let buffered = ""
+      try {
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) return
+          buffered += value
+          for (let newline = buffered.indexOf("\n"); newline >= 0; newline = buffered.indexOf("\n")) {
+            const page = JSON.parse(buffered.slice(0, newline)) as MachineConsolePage
+            buffered = buffered.slice(newline + 1)
+            if (page.data) yield decodeBytes(page.data)
+          }
+        }
+      } finally {
+        await reader.cancel().catch(() => undefined)
+        reader.releaseLock()
+      }
+    }
+    for (;;) {
+      const page = await this.client.get<MachineConsolePage>(query(path, { incarnation, after: String(after) }), signal)
+      if (page.data) yield decodeBytes(page.data)
+      if (!page.more) return
+      incarnation = page.incarnation
+      after = page.next
+    }
+  }
+  async suggestAvailableName(signal?: AbortSignal) {
+    return (await this.client.get<{ name: string }>("machines/suggest-name", signal)).name
   }
   create(spec: CreateMachine, options?: WriteOptions) { return this.client.createMachine(spec, options) }
   get(id: string, signal?: AbortSignal) { return this.client.getMachine(id, signal) }
@@ -241,6 +282,7 @@ export interface ExecSpec {
   rows?: number
   wait_seconds?: number
   timeout_seconds?: number
+  foreground?: boolean
 }
 
 export interface ExecFrame { stream: "stdout" | "stderr" | "pty"; offset: number; data: string }
@@ -277,11 +319,15 @@ export interface ExecOutputOptions { cursor?: number; limit?: number; wait?: boo
 export class ExecsResource {
   constructor(private readonly client: Client) {}
   start(id: string, spec: ExecSpec, options?: WriteOptions) { return this.client.startExec(id, spec, options) }
+  async run(id: string, spec: ExecSpec, { timeoutMs, onUpdate, ...options }: WriteOptions & WaitOptions<ExecSession> = {}) {
+    const started = await this.start(id, { ...spec, foreground: true }, options)
+    return started.done ? started : this.wait(started.exec_id, { timeoutMs, onUpdate, signal: options.signal, foreground: true })
+  }
   get(id: string, signal?: AbortSignal) { return this.client.get<ExecSession>("execs/" + encodeURIComponent(id), signal) }
   list(id: string, signal?: AbortSignal) { return this.client.pages<ExecListItem>(machine(id) + "/execs", 100, signal) }
   listPage(id: string, options?: PageOptions) { return this.client.page<ExecListItem>(machine(id) + "/execs", options) }
-  wait(id: string, options?: WaitOptions<ExecSession>) {
-    const path = "execs/" + encodeURIComponent(id)
+  wait(id: string, options?: WaitOptions<ExecSession> & { foreground?: boolean }) {
+    const path = "execs/" + encodeURIComponent(id) + (options?.foreground ? "?foreground=true" : "")
     return observeUntil("exec", id, (signal, prior?: ExecSession) => this.client.get<ExecSession>(
       prior ? query(path, { after_state: prior.state }) : path, signal), value => value.done, options, true)
   }
@@ -305,9 +351,10 @@ export class ExecsResource {
       page => page.done && page.next >= page.end, (page, cursor) => options.wait === false && page.next === cursor)
   }
 
-  attach(id: string, signal?: AbortSignal) {
+  attach(id: string, signal?: AbortSignal, { foreground = false } = {}) {
     const path = "execs/" + encodeURIComponent(id)
-    return this.client.browserSocket(path + "/attach", path + "/attach-ticket", "sandbox.terminal.v1", signal)
+    return this.client.browserSocket(path + "/attach" + (foreground ? "?foreground=true" : ""),
+      path + "/attach-ticket", "sandbox.terminal.v1", signal)
   }
 }
 

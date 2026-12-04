@@ -113,8 +113,9 @@ class AsyncClient(Observations[Awaitable[Operation], Awaitable[Machine]]):
     async def wait_task(self, task_id, timeout=180, *, on_update=None, cancel_event=None, **scope):
         return await super().wait_task(task_id, timeout, on_update=on_update, cancel_event=cancel_event, **scope)
 
-    async def wait_exec(self, exec_id, timeout=180, *, on_update=None, cancel_event=None):
-        return await super().wait_exec(exec_id, timeout, on_update=on_update, cancel_event=cancel_event)
+    async def wait_exec(self, exec_id, timeout=180, *, on_update=None, cancel_event=None, foreground=False):
+        return await super().wait_exec(exec_id, timeout, on_update=on_update, cancel_event=cancel_event,
+                                       foreground=foreground)
 
     async def wait_operation_success(self, operation_id, timeout=180, **options) -> Operation:
         return successful_operation(await self.wait_operation(operation_id, timeout, **options))
@@ -390,10 +391,12 @@ class AsyncClient(Observations[Awaitable[Operation], Awaitable[Machine]]):
         return await self._machine_mutation(machine_id, "snapshots", body, **options)
 
     async def fork(self, machine_id, child_name, *, require_independent=False, memory_fork_backend: MemoryForkBackend | None = None,
-                   isolated: bool | None = None, **options):
+                   isolated: bool | None = None, delete_after=None, **options):
         if memory_fork_backend and not require_independent:
             raise ValueError("memory_fork_backend requires require_independent=True")
         body = {"child_name": child_name}
+        if delete_after is not None:
+            body["delete_after"] = delete_after
         if isolated is not None:
             body["isolated"] = isolated
         if require_independent:
@@ -475,6 +478,16 @@ class AsyncClient(Observations[Awaitable[Operation], Awaitable[Machine]]):
 
     async def start_exec(self, machine_id, spec, *, intent=None, revision=None) -> ExecResult:
         return await self.mutate(_item("machines", machine_id) + "/execs", spec, intent=intent, revision=revision)
+
+    async def run_exec(self, machine_id, spec, *, timeout=180, cancel_event=None, on_update=None,
+                       intent=None, revision=None) -> ExecResult:
+        """Run a foreground command. Cancelling its observation stops that command."""
+        started = await self.start_exec(machine_id, {**spec, "foreground": True, "wait_seconds": 0},
+                                     intent=intent, revision=revision)
+        if started["done"]:
+            return started
+        return await self.wait_exec(started["exec_id"], timeout, on_update=on_update,
+                               cancel_event=cancel_event, foreground=True)
 
     async def get_exec(self, exec_id) -> ExecResult:
         return await self.get(_item("execs", exec_id))

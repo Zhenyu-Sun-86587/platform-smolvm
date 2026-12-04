@@ -38,6 +38,7 @@ type execRequest struct {
 	Rows        uint16            `json:"rows,omitempty"`
 	Wait        uint64            `json:"wait_seconds,omitempty"`
 	Timeout     uint64            `json:"timeout_seconds,omitempty"`
+	Foreground  bool              `json:"foreground,omitempty"`
 }
 
 type execRecord struct {
@@ -85,9 +86,17 @@ func (s *Server) execRoutes() {
 	s.route("POST "+machine+"/exec", s.startExec)
 	register := func(method, suffix string, control bool, handle func(http.ResponseWriter, *http.Request, execRecord) error) {
 		s.route(method+" "+session+suffix, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
-			x, err := s.authorizedExec(r.Context(), p, r.PathValue("exec"), control)
+			foreground := r.Method == http.MethodGet && r.URL.Query().Get("foreground") == "true"
+			x, err := s.authorizedExec(r.Context(), p, r.PathValue("exec"), control || foreground)
 			if err != nil {
 				return err
+			}
+			if foreground {
+				defer func() {
+					if r.Context().Err() != nil {
+						s.cancelForegroundExec(r.Context(), x)
+					}
+				}()
 			}
 			return handle(w, r, x)
 		})
@@ -260,6 +269,13 @@ func (s *Server) startExec(w http.ResponseWriter, r *http.Request, p auth.Princi
 		return err
 	}
 	if !replay {
+		if spec.Foreground {
+			defer func() {
+				if ctx.Err() != nil {
+					s.cancelForegroundExec(ctx, x)
+				}
+			}()
+		}
 		x, err = s.dispatchExec(ctx, p, x, spec, stream)
 		if err != nil {
 			return err
@@ -525,19 +541,31 @@ func (s *Server) applyExecFrame(ctx context.Context, x execRecord, in terminalIn
 	return map[string]uint64{"stdin_seq": seq}, err
 }
 
-func (s *Server) deleteExec(w http.ResponseWriter, r *http.Request, x execRecord) error {
-	ctx := r.Context()
+func (s *Server) cancelForegroundExec(parent context.Context, x execRecord) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+	defer cancel()
+	if err := s.stopExecSession(ctx, x, "foreground exec cancelled"); err != nil && !errors.Is(err, registry.ErrNotFound) {
+		slog.WarnContext(ctx, "Foreground Exec cancellation failed", "exec_id", x.ID, "error", err)
+	}
+}
+
+// stopExecSession retains the receipt. Explicit dismissal can remove it after a confirmed stop.
+func (s *Server) stopExecSession(ctx context.Context, x execRecord, message string) error {
 	unlock, err := s.lockLeaseDelivery(ctx, "exec:"+x.ID)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	x, err = scanExec(s.DB.ReadDB().QueryRowContext(ctx, "SELECT "+execColumns+execTables+" WHERE x.id=?", x.ID))
+	return s.stopExecSessionLocked(ctx, x, message)
+}
+
+func (s *Server) stopExecSessionLocked(ctx context.Context, x execRecord, message string) error {
+	x, err := scanExec(s.DB.ReadDB().QueryRowContext(ctx, "SELECT "+execColumns+execTables+" WHERE x.id=?", x.ID))
 	if err != nil {
 		return err
 	}
 	if value, ok := s.guestExecs.Load(x.ID); ok {
-		value.(*guestExec).session.Close("Guest exec session terminated")
+		value.(*guestExec).session.Close(message)
 	} else if x.Bundle == "" && x.Binding == x.Current && !execTerminal(x.State) && x.State != "reserved" {
 		adapter, err := s.execRuntime(ctx, x)
 		if err != nil {
@@ -546,6 +574,19 @@ func (s *Server) deleteExec(w http.ResponseWriter, r *http.Request, x execRecord
 		if err := adapter.DeleteExec(ctx, x.Runtime, x.Upstream); err != nil && !errors.Is(err, rt.ErrNotFound) {
 			return err
 		}
+	}
+	return nil
+}
+
+func (s *Server) deleteExec(w http.ResponseWriter, r *http.Request, x execRecord) error {
+	ctx := r.Context()
+	unlock, err := s.lockLeaseDelivery(ctx, "exec:"+x.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := s.stopExecSessionLocked(ctx, x, "Guest exec session terminated"); err != nil {
+		return err
 	}
 	if _, err := s.DB.DB().ExecContext(ctx, "DELETE FROM exec_sessions WHERE id=?", x.ID); err != nil {
 		return err
@@ -562,7 +603,8 @@ func (s *Server) attachExec(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	x, err := s.authorizedExec(r.Context(), p, id, false)
+	foreground := r.URL.Query().Get("foreground") == "true"
+	x, err := s.authorizedExec(r.Context(), p, id, foreground)
 	if err != nil {
 		return err
 	}
@@ -580,6 +622,9 @@ func (s *Server) attachExec(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	defer conn.CloseNow()
+	if foreground {
+		defer s.cancelForegroundExec(r.Context(), x)
+	}
 	conn.SetReadLimit(96 << 10)
 	ctx, stop := context.WithCancel(r.Context())
 	defer stop()

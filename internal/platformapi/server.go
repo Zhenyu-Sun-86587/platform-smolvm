@@ -652,6 +652,8 @@ func (s *Server) machineRoutes() {
 		return list(w, r, visible, func(m machineView) string { return m.ID })
 	})
 	s.waitRoutes("machines", "machine", "ready", s.machineSnapshot)
+	s.route("GET /v1/machines/suggest-name", s.suggestMachineName)
+	s.route("GET /v1/machines/{machine}/console", s.machineConsole)
 	s.route("POST /v1/machines", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		if err := p.Authorize("manage", ""); err != nil {
 			return err
@@ -823,19 +825,25 @@ func (s *Server) machineRoutes() {
 					return auth.ErrForbidden
 				}
 				var v struct {
-					LifecyclePolicy    json.RawMessage   `json:"lifecycle_policy,omitempty"`
-					ChildName          string            `json:"child_name"`
-					Labels             map[string]string `json:"labels,omitempty"`
-					ExpectedGeneration int64             `json:"expected_generation"`
-					RequireIndependent bool              `json:"require_independent,omitempty"`
-					MemoryForkBackend  string            `json:"memory_fork_backend,omitempty"`
-					Isolated           *bool             `json:"isolated,omitempty"`
+					LifecyclePolicy    json.RawMessage          `json:"lifecycle_policy,omitempty"`
+					ChildName          string                   `json:"child_name"`
+					DeleteAfter        *machinespec.DeleteAfter `json:"delete_after,omitempty"`
+					Labels             map[string]string        `json:"labels,omitempty"`
+					ExpectedGeneration int64                    `json:"expected_generation"`
+					RequireIndependent bool                     `json:"require_independent,omitempty"`
+					MemoryForkBackend  string                   `json:"memory_fork_backend,omitempty"`
+					Isolated           *bool                    `json:"isolated,omitempty"`
 				}
 				if err := decode(r, &v); err != nil {
 					return err
 				}
 				if !rt.ValidMemoryForkBackend(v.MemoryForkBackend) || (v.MemoryForkBackend != "" && !v.RequireIndependent) {
 					return registry.ErrInvalid
+				}
+				if v.DeleteAfter != nil {
+					if _, err := v.DeleteAfter.Deadline(time.Now()); err != nil {
+						return machineSpecError(err)
+					}
 				}
 				req.Name = v.ChildName
 				req.ExpectedGeneration = v.ExpectedGeneration

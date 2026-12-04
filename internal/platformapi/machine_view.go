@@ -39,15 +39,17 @@ type machineView struct {
 	Network             *rt.LaunchNetwork           `json:"network,omitempty"`
 	Lifecycle           *registry.LifecycleSettings `json:"lifecycle_policy,omitempty"`
 	registry.Machine
-	Binding       *registry.Binding        `json:"binding,omitempty"`
-	RuntimeName   string                   `json:"runtime_name,omitempty"`
-	Resources     json.RawMessage          `json:"resources,omitempty"`
-	RootDiskBytes uint64                   `json:"root_disk_bytes,omitempty"`
-	GuestStatus   string                   `json:"guest_management_status"`
-	TaskMetadata  string                   `json:"task_metadata_status,omitempty"`
-	Blocked       []string                 `json:"blocked_reasons"`
-	Capabilities  map[string]rt.Capability `json:"capabilities"`
-	managedSSH    managedSSHView
+	Binding             *registry.Binding        `json:"binding,omitempty"`
+	RuntimeName         string                   `json:"runtime_name,omitempty"`
+	Resources           json.RawMessage          `json:"resources,omitempty"`
+	RootDiskBytes       uint64                   `json:"root_disk_bytes,omitempty"`
+	GuestStatus         string                   `json:"guest_management_status"`
+	GuestHostname       string                   `json:"guest_hostname,omitempty"`
+	GuestHostnameStatus string                   `json:"guest_hostname_status,omitempty"`
+	TaskMetadata        string                   `json:"task_metadata_status,omitempty"`
+	Blocked             []string                 `json:"blocked_reasons"`
+	Capabilities        map[string]rt.Capability `json:"capabilities"`
+	managedSSH          managedSSHView
 }
 
 func (s *Server) viewMachine(ctx context.Context, m registry.Machine, refreshPolicy bool) (machineView, error) {
@@ -145,6 +147,18 @@ func (s *Server) viewMachine(ctx context.Context, m registry.Machine, refreshPol
 			}
 			if boot.BootMode == rt.BootSystem {
 				v.Capabilities[rt.NativePowerCapability("stop")] = s.NativePowerCapability(*b, "stop")
+				v.GuestHostname = lifecycle.SanitizeGuestHostname(m.Name)
+				switch b.PowerState {
+				case registry.PowerRunning:
+					v.GuestHostnameStatus = "pending"
+					if lifecycle.GuestHostnameApplied(*b, m.Name) {
+						v.GuestHostnameStatus = "applied"
+					}
+				case registry.PowerStopped:
+					v.GuestHostnameStatus = "on_start"
+				case registry.PowerStandby, registry.PowerHibernated:
+					v.GuestHostnameStatus = "on_wake"
+				}
 			}
 			if adapter, err := s.ForBinding(*b); err == nil {
 				rt.ProjectStatePointCapabilities(ctx, adapter, v.Capabilities)

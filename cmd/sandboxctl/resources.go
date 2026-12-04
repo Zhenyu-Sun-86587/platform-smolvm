@@ -185,7 +185,10 @@ func (c *client) machines() *cobra.Command {
 		return c.showMachine(cmd, args[0], "/network")
 	}))
 
-	group.AddCommand(c.createMachine(), c.ssh(), c.exec(), c.deleteMachine(), c.machineCheckpoints())
+	group.AddCommand(c.createMachine(), c.ssh(), c.exec(), c.deleteMachine(), c.machineCheckpoints(), c.machineDeleteAfter(), c.machineConsole(),
+		sub("suggest-name", "Suggest a currently available machine name", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
+			return c.show(cmd, "machines/suggest-name")
+		}))
 
 	for _, act := range []string{"start", "stop", "pause", "resume", "wake"} {
 		act := act
@@ -310,7 +313,7 @@ func setMemoryForkBackend(body map[string]any, backend string) error {
 }
 
 func (c *client) machineFork(name string) *cobra.Command {
-	var memoryBackend string
+	var memoryBackend, deleteAfter string
 	var isolated bool
 	independent := name == "live-fork"
 	suffix := "/forks"
@@ -330,6 +333,13 @@ func (c *client) machineFork(name string) *cobra.Command {
 		if cmd.Flags().Changed("isolated") {
 			body["isolated"] = isolated
 		}
+		if cmd.Flags().Changed("delete-after") {
+			rule, err := parseDeleteAfter(deleteAfter)
+			if err != nil {
+				return err
+			}
+			body["delete_after"] = rule
+		}
 		if name == "clone" {
 			body["copy_policy"] = "managed_clean"
 		}
@@ -348,6 +358,7 @@ func (c *client) machineFork(name string) *cobra.Command {
 		return c.mutationUntil(cmd, "POST", res("machines", m.ID)+suffix, body, m.Revision, "terminal", summary)
 	})
 	if name != "clone" {
+		child.Flags().StringVar(&deleteAfter, "delete-after", "", deleteAfterHelp)
 		child.Flags().StringVar(&memoryBackend, "memory-fork-backend", "", memoryForkHelp)
 		child.Flags().BoolVar(&isolated, "isolated", false, "Enable machine isolation for the child")
 	}
