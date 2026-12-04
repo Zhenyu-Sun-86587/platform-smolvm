@@ -27,6 +27,7 @@ import (
 	"sandbox-platform/internal/automation"
 	"sandbox-platform/internal/buildinfo"
 	"sandbox-platform/internal/gateway"
+	"sandbox-platform/internal/guestfiles"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/machinespec"
 	"sandbox-platform/internal/placement"
@@ -234,6 +235,9 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	id, _ := registry.NewID("req_")
 	detail := map[string]any{"request_id": id, "code": code, "message": msg, "effect": "none", "retry": "after_precondition"}
+	if fileCode := guestfiles.PathFailureCode(err); fileCode != "" {
+		detail["file_code"] = fileCode
+	}
 	if errors.As(err, &rejected) {
 		detail["candidates"] = rejected.Candidates
 	}

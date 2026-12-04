@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 )
@@ -53,6 +54,28 @@ func TestSystemFileV2RequiresAdvertisedCapability(t *testing.T) {
 	var fault *rt.CapabilityError
 	if !errors.As(err, &fault) || fault.Status.Status != "unsupported" {
 		t.Fatalf("v2 stat on v1 = %v", err)
+	}
+}
+
+func TestSystemFileV2PreservesPathFailure(t *testing.T) {
+	for _, tc := range []struct {
+		guestCode, fileCode string
+		cause               error
+	}{
+		{"NOT_FOUND", "FILE_NOT_FOUND", rt.ErrNotFound},
+		{"FILE_PERMISSION_DENIED", "FILE_PERMISSION_DENIED", auth.ErrForbidden},
+		{"FILE_NOT_DIRECTORY", "FILE_NOT_DIRECTORY", nil},
+	} {
+		t.Run(tc.guestCode, func(t *testing.T) {
+			session := fakeAgentV2(t, allow, func(conn net.Conn) {
+				expectRequest(t, conn, "system_files_v2")
+				replyFrame(t, conn, response{Status: "error", Code: tc.guestCode, Message: "guest path failure"})
+			})
+			_, err := session.StatV2([]byte("/workspace/data"), false)
+			if PathFailureCode(err) != tc.fileCode || tc.cause != nil && !errors.Is(err, tc.cause) {
+				t.Fatalf("stat returned %v (file code %q)", err, PathFailureCode(err))
+			}
+		})
 	}
 }
 

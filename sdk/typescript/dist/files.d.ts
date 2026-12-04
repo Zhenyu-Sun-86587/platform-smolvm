@@ -63,8 +63,10 @@ export interface FileTransfer {
         path_bytes?: string;
         state: string;
         code?: string;
+        file_code?: string;
     }[];
     code?: string;
+    file_code?: string;
     message?: string;
     cancel_requested?: boolean;
 }

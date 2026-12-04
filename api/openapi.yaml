@@ -7474,6 +7474,7 @@ components:
         request_id: {type: string, minLength: 1}
         operation_id: {type: string, minLength: 1}
         code: {type: string, minLength: 1}
+        file_code: {type: string, description: Filesystem failure code when the error originated from a file operation.}
         capability: {type: string}
         reason_code: {type: string}
         stage: {type: string}
@@ -8905,6 +8906,7 @@ components:
         properties:
           state: {type: string}
           code: {type: string}
+          file_code: {type: string}
     FileV2Transfer:
       type: object
       required: [id, state, bytes]
@@ -8916,6 +8918,7 @@ components:
         sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
         items: {type: array, items: {$ref: '#/components/schemas/FileV2TransferItem'}}
         code: {type: string}
+        file_code: {type: string}
         message: {type: string}
         cancel_requested: {type: boolean}
     GuestFileCapability:

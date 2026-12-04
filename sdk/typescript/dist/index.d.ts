@@ -18,7 +18,7 @@ import { DomainsResource, MachineIngressResource, PortsResource } from "./machin
 import { ApiKeysResource, DisksResource, RegionsResource } from "./management-resources.js";
 import { MigrationsResource } from "./migrations.js";
 import { NetworksResource, ProxiesResource, ServicesResource } from "./networks.js";
-export * from "./errors.js";
+export { FilesystemError, MachineFileExistsError, MachineFileNotFoundError, MachineIsADirectoryError, MachineNotADirectoryError, MachinePermissionError, OperationError, PlatformError, UnknownWriteError, WaitTimeoutError } from "./errors.js";
 export * from "./resources.js";
 export * from "./snapshot-versions.js";
 export * from "./machine-storage.js";
@@ -229,6 +229,7 @@ export interface ErrorDetail {
         reason: string;
     }[];
     code?: string;
+    file_code?: string;
     message?: string;
     effect?: Effect;
     retry?: string;

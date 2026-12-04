@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import re
+import errno
+import json
+from base64 import b64decode
 
 import httpx
 
@@ -20,20 +23,14 @@ _RECEIPT_FIELDS = {
 
 
 class PlatformError(Exception):
-    def __init__(self, response: httpx.Response):
+    def __init__(self, response: httpx.Response, *, detail=None):
         self.response = response
         try:
             self.request = response.request
         except RuntimeError:
             self.request = None
         self.status = response.status_code
-        self.detail = {"message": f"HTTP {self.status}"}
-        try:
-            detail = response.json()["error"]
-            if isinstance(detail, dict):
-                self.detail = detail
-        except (KeyError, ValueError, TypeError):
-            pass
+        self.detail = _error_detail(response) if detail is None else detail
         self.request_id = self.detail.get("request_id") or response.headers.get("X-Request-ID")
         self.code = self.detail.get("code")
         self.operation_id = self.detail.get("operation_id") or response.headers.get("X-Operation-ID")
@@ -46,6 +43,102 @@ class PlatformError(Exception):
         self.method = None
         self.path = None
         super().__init__(self.detail.get("message", str(self.detail)))
+
+
+def _error_detail(response):
+    try:
+        detail = response.json()["error"]
+        if isinstance(detail, dict):
+            return detail
+    except (KeyError, ValueError, TypeError):
+        pass
+    return {"message": f"HTTP {response.status_code}"}
+
+
+class FilesystemError(PlatformError, OSError):
+    """A remote filesystem error with the original platform response."""
+
+    def __init__(self, response, *, detail=None):
+        super().__init__(response, detail=detail)
+        self.file_code = self.detail.get("file_code", self.code)
+        self.errno = _FILE_ERRNOS.get(self.file_code)
+        self.strerror = self.detail.get("message")
+        self.filename = _filesystem_path(self.request)
+
+
+class MachineFileNotFoundError(FilesystemError, FileNotFoundError):
+    pass
+
+
+class MachinePermissionError(FilesystemError, PermissionError):
+    pass
+
+
+class MachineFileExistsError(FilesystemError, FileExistsError):
+    pass
+
+
+class MachineIsADirectoryError(FilesystemError, IsADirectoryError):
+    pass
+
+
+class MachineNotADirectoryError(FilesystemError, NotADirectoryError):
+    pass
+
+
+_FILE_ERRORS = {
+    "FILE_NOT_FOUND": MachineFileNotFoundError,
+    "FILE_PERMISSION_DENIED": MachinePermissionError,
+    "FILE_EXISTS": MachineFileExistsError,
+    "FILE_IS_DIRECTORY": MachineIsADirectoryError,
+    "FILE_NOT_DIRECTORY": MachineNotADirectoryError,
+}
+_FILE_ERRNOS = {
+    "FILE_NOT_FOUND": errno.ENOENT,
+    "FILE_PERMISSION_DENIED": errno.EACCES,
+    "FILE_EXISTS": errno.EEXIST,
+    "FILE_IS_DIRECTORY": errno.EISDIR,
+    "FILE_NOT_DIRECTORY": errno.ENOTDIR,
+    "FILE_IO_FAILED": errno.EIO,
+    "FILE_NO_SPACE": errno.ENOSPC,
+    "FILE_READ_ONLY": errno.EROFS,
+    "FILE_MOUNTPOINT": errno.EBUSY,
+    "FILE_CROSS_DEVICE": errno.EXDEV,
+    "FILE_TOO_LARGE": errno.EFBIG,
+}
+_FILE_ROUTE = re.compile(r"^/v1/machines/[^/]+/files/v2/")
+
+
+def _filesystem_path(request):
+    if request is None:
+        return None
+    fields = request.url.params
+    if request.method == "POST" and request.url.path.endswith("/operations"):
+        try:
+            fields = json.loads(request.content)
+        except (ValueError, httpx.RequestNotRead):
+            return None
+    if raw := fields.get("path_bytes"):
+        try:
+            return b64decode(raw, validate=True)
+        except ValueError:
+            return None
+    return fields.get("path")
+
+
+def response_error(response):
+    detail = _error_detail(response)
+    code = detail.get("file_code")
+    if not isinstance(code, str):
+        try:
+            route = response.request.url.raw_path.decode("ascii")
+        except RuntimeError:
+            route = ""
+        code = detail.get("code") if _FILE_ROUTE.match(route) else None
+    error = PlatformError
+    if isinstance(code, str) and code.startswith("FILE_"):
+        error = _FILE_ERRORS.get(code, FilesystemError)
+    return error(response, detail=detail)
 
 
 class UnknownOutcomeError(httpx.RequestError):

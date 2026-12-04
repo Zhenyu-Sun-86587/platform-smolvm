@@ -65,6 +65,7 @@ class FileTransferItem(TypedDict, total=False):
     path_bytes: str
     state: str
     code: str
+    file_code: str
 
 
 class FileTransfer(TypedDict, total=False):
@@ -75,6 +76,7 @@ class FileTransfer(TypedDict, total=False):
     sha256: str
     items: list[FileTransferItem]
     code: str
+    file_code: str
     message: str
     cancel_requested: bool
 

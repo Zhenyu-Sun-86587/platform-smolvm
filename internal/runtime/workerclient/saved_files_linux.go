@@ -94,7 +94,7 @@ func savedFilesFault(err error) error {
 		return context.Canceled
 	case "E_SAVED_FILE_TIMEOUT":
 		return context.DeadlineExceeded
-	case "E_SAVED_FILE_UNAVAILABLE", "E_RESOURCE_LIMIT", "E_FILE_TYPE", "E_FILE_TOO_LARGE", "E_FILE_RANGE":
+	case "E_SAVED_FILE_UNAVAILABLE", "E_RESOURCE_LIMIT", "E_FILE_NOT_FOUND", "E_FILE_TYPE", "E_FILE_TOO_LARGE", "E_FILE_RANGE":
 		return &rt.Error{Code: fault.Code[2:], Message: fault.Message}
 	default:
 		return err

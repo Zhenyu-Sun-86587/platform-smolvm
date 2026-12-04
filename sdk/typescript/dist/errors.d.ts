@@ -12,6 +12,24 @@ export declare class PlatformError extends Error {
     get retry(): string | undefined;
     get effect(): import("./index.js").Effect | undefined;
 }
+export declare class FilesystemError extends PlatformError {
+    readonly fileCode: string;
+    readonly path?: (string | Uint8Array) | undefined;
+    constructor(status: number, detail: ErrorDetail, fileCode: string, path?: (string | Uint8Array) | undefined);
+    get platformCode(): string | undefined;
+    get code(): string;
+}
+export declare class MachineFileNotFoundError extends FilesystemError {
+}
+export declare class MachinePermissionError extends FilesystemError {
+}
+export declare class MachineFileExistsError extends FilesystemError {
+}
+export declare class MachineIsADirectoryError extends FilesystemError {
+}
+export declare class MachineNotADirectoryError extends FilesystemError {
+}
+export declare function responseError(status: number, detail: ErrorDetail, url: URL, init: RequestInit): PlatformError;
 export declare class UnknownWriteError extends PlatformError {
     readonly intent: Mutation;
     readonly method: string;

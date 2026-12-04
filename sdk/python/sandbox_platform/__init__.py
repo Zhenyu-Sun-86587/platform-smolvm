@@ -32,6 +32,8 @@ from .computer_models import (
     to_openai_computer_screenshot,
 )
 from .errors import (
+    FilesystemError, MachineFileExistsError, MachineFileNotFoundError, MachineIsADirectoryError,
+    MachineNotADirectoryError, MachinePermissionError,
     OperationCancelledError, OperationError, OperationPartialError, OperationUnknownError, PlatformError,
     ProcessError, UnknownOutcomeError, WaitCancelled, WaitTimeout,
 )

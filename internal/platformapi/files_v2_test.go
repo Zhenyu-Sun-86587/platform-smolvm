@@ -15,10 +15,39 @@ import (
 
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/config"
+	"sandbox-platform/internal/guestfiles"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 )
+
+func TestHTTPFileV2FileFailureEnvelope(t *testing.T) {
+	for _, tc := range []struct {
+		err            error
+		status         int
+		code, fileCode string
+	}{
+		{guestfiles.NewPathFailure("FILE_NOT_FOUND", rt.ErrNotFound, "missing"), 404, "NOT_FOUND", "FILE_NOT_FOUND"},
+		{guestfiles.NewPathFailure("FILE_PERMISSION_DENIED", auth.ErrForbidden, "blocked"), 403, "PERMISSION_DENIED", "FILE_PERMISSION_DENIED"},
+		{&lifecycle.Failure{Code: "FILE_NOT_DIRECTORY", Message: "expected a directory"}, 409, "FILE_NOT_DIRECTORY", "FILE_NOT_DIRECTORY"},
+		{auth.ErrForbidden, 403, "PERMISSION_DENIED", ""},
+		{registry.ErrNotFound, 404, "NOT_FOUND", ""},
+	} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, "/v1/machines/machine/files/v2/read?path=/test", nil)
+		fail(w, r, tc.err)
+		var result struct {
+			Error struct {
+				Code     string `json:"code"`
+				FileCode string `json:"file_code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != tc.status ||
+			result.Error.Code != tc.code || result.Error.FileCode != tc.fileCode {
+			t.Fatalf("%v: got status %d body %s (decode: %v)", tc.err, w.Code, w.Body.String(), err)
+		}
+	}
+}
 
 func TestHTTPFileV2PinnedViewNeverWakes(t *testing.T) {
 	for _, query := range []string{"view=saved", "view=live&view_id=capture"} {
