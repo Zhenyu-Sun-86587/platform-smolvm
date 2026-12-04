@@ -100,3 +100,20 @@ test("cancel a reused session's own request without closing or interrupting join
   assert.equal(paths.filter(path => path.endsWith("/requests/request")).length, 2)
   assert.ok(!paths.some(path => /\/(interrupt|close)$/.test(path)))
 })
+
+
+test("Boxd agent interrupt defaults to the current turn and can clear the queue", async t => {
+  const calls = []
+  const client = new BrowserClient("https://platform.invalid", "auth", { fetch: async (url, init) => {
+    if (url.pathname === "/v1/control") return Response.json({ control_epoch: "test" })
+    assert.equal(url.pathname, "/v1/agents/session/interrupt")
+    assert.equal(init.method, "POST")
+    calls.push(JSON.parse(init.body))
+    return Response.json({ session_id: "session" })
+  } })
+  t.after(() => client.close())
+  await client.agents.interrupt("session")
+  await client.agents.interrupt("session", { turn_id: "turn" })
+  await client.agents.interrupt("session", { clear_queue: true })
+  assert.deepEqual(calls, [{}, { turn_id: "turn" }, { clear_queue: true }])
+})

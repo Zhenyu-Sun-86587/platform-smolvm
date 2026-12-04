@@ -466,8 +466,8 @@ func (a *adapter) startTurn(t *Turn, msg *Message) (string, error) {
 }
 
 func (a *adapter) interrupt(r Request) error {
-	if (r.TurnID == "") == (r.MessageID == "") {
-		return failure("INVALID_REQUEST", "interrupt requires exactly one turn or queued message ID")
+	if r.TurnID != "" && r.MessageID != "" || r.ClearQueue && (r.TurnID != "" || r.MessageID != "") {
+		return failure("INVALID_REQUEST", "select one interrupt target, or clear the queue with the current turn")
 	}
 	if r.MessageID != "" {
 		for i, id := range a.state.Queue {
@@ -485,11 +485,23 @@ func (a *adapter) interrupt(r Request) error {
 		}
 		return failure("NOT_FOUND", "queued message is unavailable")
 	}
-	t := a.state.Turns[r.TurnID]
-	if t == nil || a.state.Session.ActiveTurn != r.TurnID {
+	active := a.state.Session.ActiveTurn
+	if r.TurnID != "" && r.TurnID != active || r.ExpectedActiveTurn != nil && *r.ExpectedActiveTurn != active {
 		return failure("NOT_FOUND", "specified turn is not active")
 	}
-	return a.interruptActive(t, "interrupted")
+	if t := a.state.Turns[active]; t != nil {
+		if err := a.interruptActive(t, "interrupted"); err != nil {
+			return err
+		}
+	}
+	if r.ClearQueue {
+		a.clearQueue()
+		if err := a.persist(); err != nil {
+			return err
+		}
+		a.checkClose()
+	}
+	return nil
 }
 
 func (a *adapter) interruptActive(t *Turn, reason string) error {
@@ -535,17 +547,21 @@ func (a *adapter) closeSession(whenDone bool) error {
 		a.record("session.close_pending", "", nil)
 		return a.persist()
 	}
+	a.clearQueue()
+	if t := a.state.Turns[s.ActiveTurn]; t != nil {
+		_ = a.interruptActive(t, "interrupted")
+		a.finish(t, "interrupted", "")
+	}
+	return a.markClosed()
+}
+
+func (a *adapter) clearQueue() {
 	for _, id := range a.state.Queue {
 		msg := a.state.Messages[id]
 		msg.QueueState = "cancelled"
 		a.record("message.cancelled", "", map[string]string{"message_id": msg.ID})
 	}
 	a.state.Queue = nil
-	if t := a.state.Turns[s.ActiveTurn]; t != nil {
-		_ = a.interruptActive(t, "interrupted")
-		a.finish(t, "interrupted", "")
-	}
-	return a.markClosed()
 }
 
 func (a *adapter) checkClose() {

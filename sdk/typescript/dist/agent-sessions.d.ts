@@ -120,11 +120,17 @@ export interface HarnessDescriptor {
     fork_boundary_capability?: boolean;
 }
 export type AgentInterrupt = {
+    clear_queue?: boolean;
+    turn_id?: never;
+    message_id?: never;
+} | {
     turn_id: string;
     message_id?: never;
+    clear_queue?: never;
 } | {
     message_id: string;
     turn_id?: never;
+    clear_queue?: never;
 };
 export type AgentStartOptions = MachineWriteOptions & {
     timeoutMs?: number;
@@ -170,7 +176,7 @@ export declare class AgentSessionsResource {
     eventPage(sessionId: string, afterSeq?: number, signal?: AbortSignal): Promise<AgentEventPage>;
     watch(sessionId: string, options?: Omit<AgentEventOptions, "follow">): AsyncGenerator<AgentEvent, any, any>;
     events(sessionId: string, { afterSeq, follow, signal, onGap }?: AgentEventOptions): AsyncGenerator<AgentEvent>;
-    interrupt(sessionId: string, target: AgentInterrupt, options?: WriteOptions): Promise<AgentSession>;
+    interrupt(sessionId: string, target?: AgentInterrupt, options?: WriteOptions): Promise<AgentSession>;
     respond(sessionId: string, providerRequestId: string, response: Record<string, unknown>, options?: WriteOptions): Promise<AgentSession>;
     close(sessionId: string, whenDone?: boolean, options?: WriteOptions): Promise<AgentSession>;
     runs(machineId?: string, signal?: AbortSignal): AsyncGenerator<AgentRunSummary, any, any>;

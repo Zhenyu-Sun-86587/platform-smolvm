@@ -184,3 +184,61 @@ func TestManagedHarnessRequiresVerifiedChildBoundary(t *testing.T) {
 		})
 	}
 }
+
+func TestBoxdInterruptCurrentTargetAndClearQueue(t *testing.T) {
+	for _, mode := range []string{"current", "target", "clear"} {
+		t.Run(mode, func(t *testing.T) {
+			a, h := newHarnessFixture(t, "claude", true)
+			send := func(id string) Message {
+				t.Helper()
+				res, err := a.send(Request{RequestID: id, Input: id, When: "next"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return *res.Message
+			}
+			finish := func(turn, reason string) {
+				a.harnessNotification(harnessEvent{TurnID: turn, Type: "turn.finished", FinishReason: reason})
+			}
+			prior := send("prior")
+			a.harnessNotification(harnessEvent{TurnID: prior.TargetTurn, Type: "message.completed", Text: "kept reply"})
+			finish(prior.TargetTurn, "done")
+			active, first, second := send("active"), send("first"), send("second")
+			if err := a.interrupt(Request{TurnID: prior.TargetTurn}); err == nil || h.interrupted != "" {
+				t.Fatalf("finished turn affected live work: %q, %v", h.interrupted, err)
+			}
+			if err := a.interrupt(Request{ExpectedActiveTurn: &prior.TargetTurn, ClearQueue: true}); err == nil || len(a.state.Queue) != 2 {
+				t.Fatalf("stale current selection cleared the queue: %v", err)
+			}
+			req := Request{ClearQueue: mode == "clear"}
+			if mode == "target" {
+				req.TurnID = active.TargetTurn
+			}
+			if err := a.interrupt(req); err != nil || h.interrupted != active.TargetTurn {
+				t.Fatalf("interruption targeted %q: %v", h.interrupted, err)
+			}
+			finish(active.TargetTurn, "interrupted")
+			if got := a.state.Turns[prior.TargetTurn]; got.FinishReason != "done" || got.LastReply != "kept reply" {
+				t.Fatalf("prior result changed: %+v", got)
+			}
+			if mode == "clear" {
+				for _, msg := range []Message{first, second} {
+					if got := a.state.Messages[msg.RequestID]; got == nil || got.QueueState != "cancelled" || got.TargetTurn != "" {
+						t.Fatalf("queued message was dispatched: %+v", got)
+					}
+				}
+				if a.state.Session.ActiveTurn != "" {
+					t.Fatalf("expected idle after clearing: %+v", a.state.Session)
+				}
+				return
+			}
+			for _, msg := range []Message{first, second} {
+				turn := a.state.Turns[a.state.Session.ActiveTurn]
+				if turn == nil || turn.MessageIDs[0] != msg.ID {
+					t.Fatalf("queue order changed, wanted %q, got %+v", msg.ID, turn)
+				}
+				finish(turn.ID, "done")
+			}
+		})
+	}
+}

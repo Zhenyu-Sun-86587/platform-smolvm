@@ -15,6 +15,7 @@ class AgentSessionsTest(unittest.IsolatedAsyncioTestCase):
         self.starts, self.messages, self.closes, self.cursors = [], [], [], []
         self.started = False
         self.cancelled = threading.Event()
+        self.interruptions = []
 
     async def test_sync(self):
         with Client(self.origin, "fixture") as client:
@@ -37,6 +38,9 @@ class AgentSessionsTest(unittest.IsolatedAsyncioTestCase):
             return [item async for item in items] if inspect.isasyncgen(items) else list(items)
 
         agents = client.agents
+        for target in ({}, {"turn_id": "turn"}, {"clear_queue": True}):
+            await call(agents.interrupt, "session", **target)
+        self.assertEqual(self.interruptions, [{}, {"turn_id": "turn"}, {"clear_queue": True}])
         options = {"revision": 2, "generation": 3}
         op = await call(agents.start_operation, "child", {"harness": "codex", "request_id": "receipt"}, **options)
         self.assertEqual(op["operation_id"], "op_start")
@@ -100,6 +104,9 @@ class AgentSessionsTest(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json=receipt)
         if method == "GET" and path == "agents/session/turns/turn":
             return httpx.Response(200, json={"turn_id": "turn", "finish_reason": "done", "last_reply": "complete"})
+        if method == "POST" and path == "agents/session/interrupt":
+            self.interruptions.append(body)
+            return httpx.Response(200, json={"session_id": "session", "state": "running"})
         if method == "POST" and path == "agents/session/close":
             self.closes.append(body["when_done"])
             return httpx.Response(200, json={"session_id": "session", "state": "closed"})

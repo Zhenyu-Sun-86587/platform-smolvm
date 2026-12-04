@@ -155,16 +155,16 @@ func (c *client) agentSessions() *cobra.Command {
 	})
 	watch.Flags().Uint64Var(&watchAfter, "after-seq", 0, "Resume strictly after this sequence")
 	group.AddCommand(watch)
-	var targetTurn, targetMessage string
-	interrupt := sub("interrupt SESSION", "Interrupt an owned turn or message", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
-		if (targetTurn == "") == (targetMessage == "") {
-			return errors.New("select exactly one --turn or --message")
+	var target apitypes.AgentInterrupt
+	interrupt := sub("interrupt SESSION", "Interrupt the current owned turn by default", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+		if target.TurnID != "" && target.MessageID != "" || target.ClearQueue && (target.TurnID != "" || target.MessageID != "") {
+			return errors.New("select one of --turn, --message or --clear-queue")
 		}
-		body := map[string]string{"turn_id": targetTurn, "message_id": targetMessage}
-		return c.agentChange(cmd, args[0], "interrupt", body)
+		return c.agentChange(cmd, args[0], "interrupt", target)
 	})
-	interrupt.Flags().StringVar(&targetTurn, "turn", "", "Interrupt this turn")
-	interrupt.Flags().StringVar(&targetMessage, "message", "", "Withdraw or interrupt this message")
+	interrupt.Flags().StringVar(&target.TurnID, "turn", "", "Interrupt this turn")
+	interrupt.Flags().StringVar(&target.MessageID, "message", "", "Withdraw this queued message")
+	interrupt.Flags().BoolVar(&target.ClearQueue, "clear-queue", false, "Also cancel pending messages in the session")
 	group.AddCommand(interrupt)
 	var whenDone bool
 	closeCmd := sub("close SESSION", "Close a managed session", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {

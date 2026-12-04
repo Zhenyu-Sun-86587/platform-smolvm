@@ -16,6 +16,7 @@ import (
 
 	"sandbox-platform/internal/agents"
 	"sandbox-platform/internal/agentsindex"
+	"sandbox-platform/internal/apitypes"
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/lifecycle"
@@ -709,6 +710,15 @@ func (s *Server) reconcileAgentMessage(ctx context.Context, row agentsindex.Reco
 		if !deliver {
 			return result
 		}
+		unlock, err := s.lockLeaseDelivery(ctx, "agent-inbox:"+row.ID)
+		if err != nil {
+			return result
+		}
+		defer unlock()
+		in, err = s.agentIndex().Inbox(ctx, row.ID, in.RequestID)
+		if err != nil || in.State != "pending" {
+			return in.Message
+		}
 		control, err := s.DB.Control(ctx)
 		if err != nil || control.Maintenance {
 			return result
@@ -831,44 +841,69 @@ func (s *Server) agentInterrupt(w http.ResponseWriter, r *http.Request, p auth.P
 	if err != nil {
 		return err
 	}
-	var body struct {
-		TurnID    string `json:"turn_id,omitempty"`
-		MessageID string `json:"message_id,omitempty"`
-	}
+	var body apitypes.AgentInterrupt
 	if err := decode(r, &body); err != nil {
 		return err
 	}
-	if (body.TurnID == "") == (body.MessageID == "") {
+	if body.TurnID != "" && body.MessageID != "" || body.ClearQueue && (body.TurnID != "" || body.MessageID != "") {
 		return registry.ErrInvalid
 	}
 	ctx := r.Context()
+	if body.ClearQueue {
+		if row.PrincipalID != p.ID {
+			return auth.ErrForbidden
+		}
+		unlock, err := s.lockLeaseDelivery(ctx, "agent-inbox:"+row.ID)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
 	b, err := s.runningAgentBinding(ctx, row)
 	if err != nil {
 		return err
 	}
-	var in agentsindex.Inbox
-	if body.TurnID != "" {
-		res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "turn", TurnID: body.TurnID})
+	return s.changeAgent(w, r, p, row, b, agents.Request{
+		Method: "interrupt", TurnID: body.TurnID, MessageID: body.MessageID, ClearQueue: body.ClearQueue,
+	})
+}
+
+func (s *Server) prepareAgentInterrupt(ctx context.Context, p auth.Principal, row agentsindex.Record, b registry.Binding, request *agents.Request) error {
+	turnID, messageID := request.TurnID, request.MessageID
+	if turnID == "" && messageID == "" {
+		res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "status"})
 		if err != nil {
 			return agentRPCFailure(err)
 		}
-		if res.Turn == nil || res.Turn.ID != body.TurnID || len(res.Turn.MessageIDs) == 0 {
+		if res.Session == nil {
+			return agentFailure("SERVICE_NOT_READY", "The Guest did not provide Agent Session status")
+		}
+		turnID = res.Session.ActiveTurn
+		request.ExpectedActiveTurn = &turnID
+	}
+	if turnID != "" {
+		res, err := s.sessionRPC(ctx, row, b, agents.Request{Method: "turn", TurnID: turnID})
+		if err != nil {
+			return agentRPCFailure(err)
+		}
+		if res.Turn == nil || res.Turn.ID != turnID || len(res.Turn.MessageIDs) == 0 {
 			return registry.ErrNotFound
 		}
-		in, err = s.agentIndex().MessageByID(ctx, row.ID, res.Turn.MessageIDs[0])
+		messageID = res.Turn.MessageIDs[0]
+	}
+	if messageID != "" {
+		in, err := s.agentIndex().MessageByID(ctx, row.ID, messageID)
 		if err != nil {
 			return err
 		}
-	} else {
-		in, err = s.agentIndex().MessageByID(ctx, row.ID, body.MessageID)
-		if err != nil {
-			return err
+		if in.PrincipalID != p.ID || (agentDelegationFrom(ctx) == nil && in.CredentialID != p.CredentialID) || in.Delivery == "joined" {
+			return auth.ErrForbidden
 		}
 	}
-	if in.PrincipalID != p.ID || (agentDelegationFrom(ctx) == nil && in.CredentialID != p.CredentialID) || in.Delivery == "joined" {
-		return auth.ErrForbidden
+	if request.ClearQueue {
+		return s.agentIndex().CheckClearQueue(ctx, row.ID)
 	}
-	return s.changeAgent(w, r, p, row, b, agents.Request{Method: "interrupt", TurnID: body.TurnID, MessageID: body.MessageID})
+	return nil
 }
 
 func (s *Server) agentClose(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -970,7 +1005,18 @@ func (s *Server) changeAgent(w http.ResponseWriter, r *http.Request, p auth.Prin
 			return write(w, http.StatusOK, receipt.Session)
 		}
 		if receipt.ErrorCode != "" {
-			return agentFailure(receipt.ErrorCode, "The Guest rejected the original Agent Session change")
+			message := "The Guest rejected the original Agent Session change"
+			if request.Method == "interrupt" {
+				switch receipt.ErrorCode {
+				case "FORBIDDEN":
+					return auth.ErrForbidden
+				case "AGENT_QUEUE_BUSY":
+					return registry.ErrConflict
+				default:
+					return agentRPCFailure(&agents.RPCError{Code: receipt.ErrorCode, Message: message})
+				}
+			}
+			return agentFailure(receipt.ErrorCode, message)
 		}
 		if request.Method == "close" {
 			seen := row
@@ -990,6 +1036,25 @@ func (s *Server) changeAgent(w http.ResponseWriter, r *http.Request, p auth.Prin
 		}
 		return write(w, http.StatusOK, row.Session)
 	}
+	if request.Method == "interrupt" {
+		if err := s.prepareAgentInterrupt(ctx, p, row, b, &request); err != nil {
+			var code string
+			switch {
+			case errors.Is(err, auth.ErrForbidden):
+				code = "FORBIDDEN"
+			case errors.Is(err, registry.ErrNotFound), errors.Is(err, sql.ErrNoRows):
+				code = "NOT_FOUND"
+			case errors.Is(err, registry.ErrConflict):
+				code = "AGENT_QUEUE_BUSY"
+			default:
+				return err
+			}
+			if save := s.DB.CompleteMutation(ctx, mutation, reservation, lifecycle.JSON(agentActionReceipt{ErrorCode: code})); save != nil {
+				return save
+			}
+			return err
+		}
+	}
 	_, err = s.sessionRPC(ctx, row, b, request)
 	if err != nil {
 		var rpc *agents.RPCError
@@ -1001,6 +1066,13 @@ func (s *Server) changeAgent(w http.ResponseWriter, r *http.Request, p auth.Prin
 			return agentRPCFailure(err)
 		}
 		return fmt.Errorf("%w: check the original Session and turn before proceeding", rt.ErrUncertain)
+	}
+	if request.ClearQueue {
+		final, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := s.agentIndex().CancelPending(final, row.ID); err != nil {
+			return err
+		}
 	}
 	row = s.refreshAgentStatus(ctx, row, b)
 	receipt := agentActionReceipt{Session: &row.Session}

@@ -141,7 +141,7 @@ export class AgentSessionsResource {
                 await pause(400, signal);
         }
     }
-    interrupt(sessionId, target, options) {
+    interrupt(sessionId, target = {}, options) {
         return this.client.mutate(path(sessionId) + "/interrupt", target, options);
     }
     respond(sessionId, providerRequestId, response, options) {

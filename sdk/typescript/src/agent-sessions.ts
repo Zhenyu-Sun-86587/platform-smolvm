@@ -128,7 +128,10 @@ export interface HarnessDescriptor {
   fork_boundary_capability?: boolean
 }
 
-export type AgentInterrupt = { turn_id: string; message_id?: never } | { message_id: string; turn_id?: never }
+export type AgentInterrupt =
+  | { clear_queue?: boolean; turn_id?: never; message_id?: never }
+  | { turn_id: string; message_id?: never; clear_queue?: never }
+  | { message_id: string; turn_id?: never; clear_queue?: never }
 export type AgentStartOptions = MachineWriteOptions & {
   timeoutMs?: number
 }
@@ -292,7 +295,7 @@ export class AgentSessionsResource {
     }
   }
 
-  interrupt(sessionId: string, target: AgentInterrupt, options?: WriteOptions) {
+  interrupt(sessionId: string, target: AgentInterrupt = {}, options?: WriteOptions) {
     return this.client.mutate<AgentSession>(path(sessionId) + "/interrupt", target, options)
   }
 

@@ -4696,13 +4696,14 @@ paths:
     parameters: [{$ref: '#/components/parameters/AgentSession'}]
     post:
       operationId: interrupt_agent_session
-      summary: Interrupt an owned Agent turn or message
+      summary: Interrupt the current owned Agent turn, an explicit turn, or a queued message
+      description: Omit both IDs to select the current turn. Only a session owner can also clear its queue.
       parameters: [{$ref: '#/components/parameters/ControlEpoch'}, {$ref: '#/components/parameters/IdempotencyKey'}, {$ref: '#/components/parameters/CSRF'}]
       requestBody:
         required: true
         content:
           application/json:
-            schema: {type: object, additionalProperties: false, properties: {turn_id: {type: string}, message_id: {type: string}}, oneOf: [{required: [turn_id]}, {required: [message_id]}]}
+            schema: {type: object, additionalProperties: false, properties: {turn_id: {type: string}, message_id: {type: string}, clear_queue: {type: boolean}}}
       responses:
         '200': {$ref: '#/components/responses/AgentSession'}
         default: {$ref: '#/components/responses/Error'}

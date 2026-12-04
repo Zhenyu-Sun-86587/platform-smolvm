@@ -174,10 +174,14 @@ def _observe_events(page, after_seq, on_gap):
             yield event
 
 
-def _interrupt_target(turn_id, message_id):
-    if bool(turn_id) == bool(message_id):
-        raise ValueError("Select exactly one turn_id or message_id")
-    return {"turn_id": turn_id} if turn_id else {"message_id": message_id}
+def _interrupt_target(turn_id, message_id, clear_queue):
+    if sum(map(bool, (turn_id, message_id, clear_queue))) > 1:
+        raise ValueError("Select one of turn_id, message_id or clear_queue")
+    if turn_id:
+        return {"turn_id": turn_id}
+    if message_id:
+        return {"message_id": message_id}
+    return {"clear_queue": True} if clear_queue else {}
 
 
 class AgentSessionsResource:
@@ -282,8 +286,8 @@ class AgentSessionsResource:
                 sleep(0.4)
             after_seq = next_seq
 
-    def interrupt(self, session_id, *, turn_id=None, message_id=None, **options) -> AgentSession:
-        return self._client.mutate(_path(session_id) + "/interrupt", _interrupt_target(turn_id, message_id), **options)
+    def interrupt(self, session_id, *, turn_id=None, message_id=None, clear_queue=False, **options) -> AgentSession:
+        return self._client.mutate(_path(session_id) + "/interrupt", _interrupt_target(turn_id, message_id, clear_queue), **options)
 
     def respond(self, session_id, provider_request_id, response, **options) -> AgentSession:
         return self._client.mutate(_path(session_id) + "/respond", {
@@ -464,8 +468,8 @@ class AsyncAgentSessionsResource:
                 await asyncio.sleep(0.4)
             after_seq = next_seq
 
-    async def interrupt(self, session_id, *, turn_id=None, message_id=None, **options) -> AgentSession:
-        return await self._client.mutate(_path(session_id) + "/interrupt", _interrupt_target(turn_id, message_id), **options)
+    async def interrupt(self, session_id, *, turn_id=None, message_id=None, clear_queue=False, **options) -> AgentSession:
+        return await self._client.mutate(_path(session_id) + "/interrupt", _interrupt_target(turn_id, message_id, clear_queue), **options)
 
     async def respond(self, session_id, provider_request_id, response, **options) -> AgentSession:
         return await self._client.mutate(_path(session_id) + "/respond", {

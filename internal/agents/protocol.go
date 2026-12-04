@@ -165,21 +165,23 @@ type Summary struct {
 }
 
 type Request struct {
-	Method            string          `json:"method"`
-	SessionID         string          `json:"session_id,omitempty"`
-	OwnerEpoch        string          `json:"owner_epoch,omitempty"`
-	RequestID         string          `json:"request_id,omitempty"`
-	Input             string          `json:"input,omitempty"`
-	When              string          `json:"when,omitempty"`
-	TurnID            string          `json:"turn_id,omitempty"`
-	MessageID         string          `json:"message_id,omitempty"`
-	AfterSeq          uint64          `json:"after_seq,omitempty"`
-	Limit             int             `json:"limit,omitempty"`
-	TimeoutSecs       int             `json:"timeout_secs,omitempty"`
-	MaxSteps          int             `json:"max_steps,omitempty"`
-	WhenDone          bool            `json:"when_done,omitempty"`
-	ProviderRequestID string          `json:"provider_request_id,omitempty"`
-	ProviderResponse  json.RawMessage `json:"provider_response,omitempty"`
+	Method             string          `json:"method"`
+	SessionID          string          `json:"session_id,omitempty"`
+	OwnerEpoch         string          `json:"owner_epoch,omitempty"`
+	RequestID          string          `json:"request_id,omitempty"`
+	Input              string          `json:"input,omitempty"`
+	When               string          `json:"when,omitempty"`
+	TurnID             string          `json:"turn_id,omitempty"`
+	MessageID          string          `json:"message_id,omitempty"`
+	ClearQueue         bool            `json:"clear_queue,omitempty"`
+	ExpectedActiveTurn *string         `json:"expected_active_turn,omitempty"`
+	AfterSeq           uint64          `json:"after_seq,omitempty"`
+	Limit              int             `json:"limit,omitempty"`
+	TimeoutSecs        int             `json:"timeout_secs,omitempty"`
+	MaxSteps           int             `json:"max_steps,omitempty"`
+	WhenDone           bool            `json:"when_done,omitempty"`
+	ProviderRequestID  string          `json:"provider_request_id,omitempty"`
+	ProviderResponse   json.RawMessage `json:"provider_response,omitempty"`
 }
 
 type Response struct {

@@ -43,6 +43,12 @@ type AgentSession struct {
 	VMCapturedAt      *time.Time      `json:"vm_captured_at,omitempty"`
 }
 
+type AgentInterrupt struct {
+	TurnID     string `json:"turn_id,omitempty"`
+	MessageID  string `json:"message_id,omitempty"`
+	ClearQueue bool   `json:"clear_queue,omitempty"`
+}
+
 type AgentMessage struct {
 	ID           string    `json:"message_id,omitempty"`
 	RequestID    string    `json:"request_id"`

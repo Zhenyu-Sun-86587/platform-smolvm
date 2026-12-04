@@ -310,6 +310,23 @@ func (s Store) Requeue(ctx context.Context, in Inbox) error {
 	return err
 }
 
+func (s Store) CheckClearQueue(ctx context.Context, session string) error {
+	var sending bool
+	err := s.DB.ReadDB().QueryRowContext(ctx,
+		"SELECT EXISTS (SELECT 1 FROM agent_inbox WHERE session_id=? AND state='sending')", session).Scan(&sending)
+	if sending {
+		return registry.ErrConflict
+	}
+	return err
+}
+
+func (s Store) CancelPending(ctx context.Context, session string) error {
+	_, err := s.DB.DB().ExecContext(ctx, `UPDATE agent_inbox
+		SET state='complete', receipt=json_set(receipt,'$.queue_state','cancelled'), ciphertext=NULL
+		WHERE session_id=? AND state='pending'`, session)
+	return err
+}
+
 func (s Store) Pending(ctx context.Context, machine string) ([]Inbox, error) {
 	rows, err := s.DB.ReadDB().QueryContext(ctx, "SELECT "+inboxFields+" FROM agent_inbox WHERE session_id IN (SELECT id FROM agent_sessions WHERE machine_id=?) "+
 		"AND state IN ('pending','sending') ORDER BY rowid LIMIT 32", machine)
