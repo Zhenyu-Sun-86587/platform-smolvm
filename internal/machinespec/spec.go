@@ -32,6 +32,7 @@ type Spec struct {
 	Secrets            map[string]string `json:"secrets,omitempty" yaml:"secrets,omitempty"`
 	Labels             map[string]string `json:"labels,omitempty" yaml:"labels,omitempty"`
 	Networks           []string          `json:"networks,omitempty" yaml:"networks,omitempty"`
+	Isolated           *bool             `json:"isolated,omitempty" yaml:"isolated,omitempty"`
 	Packages           []string          `json:"packages,omitempty" yaml:"packages,omitempty"`
 	DeleteAfter        *DeleteAfter      `json:"delete_after,omitempty" yaml:"delete_after,omitempty"`
 	AutoSuspend        *bool             `json:"auto_suspend,omitempty" yaml:"auto_suspend,omitempty"`
@@ -50,6 +51,17 @@ type Size struct {
 
 func invalid(field, reason string) error {
 	return fmt.Errorf("%w: %s %s", ErrInvalid, field, reason)
+}
+
+// ResolveIsolation reconciles the two forms of the same creation setting.
+func ResolveIsolation(explicit, inSpec *bool) (*bool, error) {
+	if explicit == nil {
+		return inSpec, nil
+	}
+	if inSpec != nil && *explicit != *inSpec {
+		return nil, invalid("isolated", "conflicts with spec.isolated")
+	}
+	return explicit, nil
 }
 
 func Decode(raw []byte) (Spec, error) {

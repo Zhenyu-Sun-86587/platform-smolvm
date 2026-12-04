@@ -14,7 +14,9 @@ import (
 
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/config"
+	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/lifecycle"
+	"sandbox-platform/internal/machinespec"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/snapshots"
@@ -129,9 +131,16 @@ func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 		}
 		if _, err := db.Transition(ctx, op.ID, registry.TransitionRequest{State: registry.Succeeded, Stage: "completed", Effect: registry.EffectApplied,
 			Apply: func(ctx context.Context, tx *sql.Tx) error {
-				manifest := snapshots.Manifest{TemplateID: "fixture"}
+				manifest := snapshots.Manifest{
+					TemplateID:  "fixture",
+					Environment: &environment.Configuration{Revision: 8, Env: map[string]string{"SAVED": "base", "INHERITED": "setting"}},
+					Product: &registry.MachineSpecCapture{Spec: machinespec.Spec{Version: 1,
+						Labels: map[string]string{"team": "original", "keep": "value"}, Env: map[string]string{"SAVED": "base"}}},
+				}
 				if id == "snap_v1" {
 					manifest.DefaultHTTPS = &registry.DefaultHTTPSPolicy{Public: true, BotProtection: "sleep_only"}
+				} else if id == "snap_v2" {
+					manifest.DefaultHTTPS = &registry.DefaultHTTPSPolicy{BotProtection: "on"}
 				}
 				if _, err := tx.ExecContext(ctx, `INSERT INTO snapshots
 					(id,source_machine_id,purpose,task_content,state,relative_path,provenance,manifest_json,created_at)
@@ -207,10 +216,46 @@ func TestNamedSnapshotPublicationAndFixedRestore(t *testing.T) {
 	var historical registry.Operation
 	request("POST", "/v1/restores", `{"snapshot_name":"base","snapshot_version":"snap_v1","name":"from-history"}`, "fixed", 0, http.StatusAccepted, &historical)
 	assertFixed(historical, "snap_v1")
-	for _, op := range []registry.Operation{resolved, historical} {
+	assertPolicy := func(op registry.Operation, want registry.DefaultHTTPSPolicy) {
+		t.Helper()
 		policy, err := db.DefaultHTTPSPolicy(ctx, op.MachineID)
-		if err != nil || policy != (registry.DefaultHTTPSPolicy{Public: true, BotProtection: "sleep_only"}) {
+		if err != nil || policy != want {
 			t.Fatalf("restore %s lost the fixed snapshot's HTTPS policy: %+v %v", op.ID, policy, err)
 		}
 	}
+	want := registry.DefaultHTTPSPolicy{Public: true, BotProtection: "sleep_only"}
+	assertPolicy(resolved, want)
+	assertPolicy(historical, want)
+	baseline, err := catalog.Get(ctx, "snap_v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, selector := range []string{`"snapshot_id":"snap_v1"`, `"from_snapshot":"base@snap_v1"`} {
+		name := fmt.Sprintf("with-spec-%d", i)
+		body := fmt.Sprintf(`{%s,"name":%q,"spec":{"version":1,"env":{"SAVED":%q},"labels":{"team":%q}}}`, selector, name, name, name)
+		var op registry.Operation
+		request("POST", "/v1/restores", body, name, 0, http.StatusAccepted, &op)
+		assertFixed(op, "snap_v1")
+		assertPolicy(op, want)
+		product, err := db.GetMachineSpec(ctx, op.MachineID)
+		if err != nil || product.Current.Env["SAVED"] != name || product.Current.Labels["team"] != name || product.Current.Labels["keep"] != "value" {
+			t.Fatal(product, err)
+		}
+		machine, err := db.GetMachine(ctx, op.MachineID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config, err := environment.FromSpec(machine.Spec)
+		if err != nil || config == nil || config.Env["SAVED"] != name || config.Env["INHERITED"] != "setting" {
+			t.Fatal(config, err)
+		}
+	}
+	unchanged, err := catalog.Get(ctx, baseline.ID)
+	if err != nil || string(unchanged.Manifest) != string(baseline.Manifest) {
+		t.Fatalf("original capture changed: %s, %v", unchanged.Manifest, err)
+	}
+	var private registry.Operation
+	request("POST", "/v1/restores", `{"from_snapshot":"base@snap_v2","name":"restore-private",
+		"spec":{"version":1,"env":{"SAVED":"changed-private"}}}`, "restore-private", 0, http.StatusAccepted, &private)
+	assertPolicy(private, registry.DefaultHTTPSPolicy{BotProtection: "on"})
 }

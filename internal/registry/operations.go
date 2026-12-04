@@ -522,6 +522,12 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 		if err = seedDefaultHTTPS(ctx, tx, op.MachineID, op.SourceMachineID, r.Kind, r.MachineSpec); err != nil {
 			return Operation{}, false, err
 		}
+		if r.Kind == "restore" && len(r.MachineSpec) != 0 {
+			if _, err := tx.ExecContext(ctx, `UPDATE machines SET spec_json=json_set(spec_json,'$.environment',json_extract(?,'$.environment'))
+				WHERE id=? AND json_type(?,'$.environment')='object'`, string(r.MachineSpec), op.MachineID, string(r.MachineSpec)); err != nil {
+				return Operation{}, false, err
+			}
+		}
 		if err = SeedMachineSpec(ctx, tx, op.MachineID, op.SourceMachineID, r.Name, op.Kind, r.Request, r.MachineSpec, now, r.PrincipalID, r.CredentialID); err != nil {
 			return Operation{}, false, err
 		}

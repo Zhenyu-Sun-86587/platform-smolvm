@@ -23,6 +23,7 @@ import (
 )
 
 type copyRequest struct {
+	Spec                  json.RawMessage        `json:"spec,omitempty"`
 	Labels                map[string]string      `json:"labels,omitempty"`
 	CaptureMode           snapshots.CaptureMode  `json:"capture_mode,omitempty"`
 	RequireCaptureMode    snapshots.CaptureMode  `json:"require_capture_mode,omitempty"`
@@ -43,6 +44,7 @@ type copyRequest struct {
 	OldStatePolicy        string                 `json:"old_state_policy,omitempty"`
 	VolumeRestorePolicy   rt.VolumeRestorePolicy `json:"volume_restore_policy,omitempty"`
 	NetworkMode           string                 `json:"network_mode,omitempty"`
+	Isolated              *bool                  `json:"isolated,omitempty"`
 }
 
 // A historical snapshot can continue using its pinned reader and immutable
@@ -114,6 +116,9 @@ func (s *Server) snapshotRoutes() {
 			}
 			req := registry.AcceptRequest{Kind: kind, MachineID: mid, Heavy: true, ExpectedGeneration: v.ExpectedGeneration}
 			if kind != "snapshot" && v.CaptureMode != "" {
+				return registry.ErrInvalid
+			}
+			if kind != "restore" && (v.Isolated != nil || len(v.Spec) != 0) {
 				return registry.ErrInvalid
 			}
 			if kind != "restore" && kind != "rollback" && (v.VolumeRestorePolicy != "" || v.NetworkMode != "" || v.RequireCaptureMode != "") {
@@ -539,6 +544,13 @@ func (s *Server) restore(ctx context.Context, j *lifecycle.Job, old *registry.Bi
 	if err != nil {
 		return err
 	}
+	targetEnvironment := manifest.Environment
+	if j.Op.Kind == "restore" && len(v.Spec) != 0 {
+		targetEnvironment, err = environment.FromSpec(m.Spec)
+		if err != nil {
+			return err
+		}
+	}
 	tpl, err := s.DB.GetTemplate(ctx, m.TemplateID)
 	if err != nil {
 		return err
@@ -696,8 +708,8 @@ func (s *Server) restore(ctx context.Context, j *lifecycle.Job, old *registry.Bi
 				return err
 			}
 		}
-		if manifest.Environment != nil {
-			if err := environment.RestoreConfiguration(ctx, tx, m.ID, *manifest.Environment); err != nil {
+		if targetEnvironment != nil {
+			if err := environment.RestoreConfiguration(ctx, tx, m.ID, *targetEnvironment); err != nil {
 				return err
 			}
 		}
