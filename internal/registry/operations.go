@@ -446,7 +446,7 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 		// Only try the negotiated profile if that slot is unavailable.
 		candidate := op
 		network, eligible := selected.warmNetwork(warmNetworkSelection, r.UseRuntimeDefaultNetwork)
-		if !eligible || r.OrganizationID != "" && network != nil {
+		if !eligible {
 			return false, nil
 		}
 		if network != nil {
@@ -490,6 +490,9 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 		bindingSpec = request
 	}
 	op.RuntimeName = warm.WarmRuntimeName
+	if warm.WarmRuntimeName != "" && r.OrganizationID != "" {
+		op.Heavy = false
+	}
 	if r.WorkerID != "" && r.WorkerID != route.Owner() || prior.ID != "" && prior.WorkerID != route.Owner() {
 		return Operation{}, false, fmt.Errorf("%w: requested Worker differs from the pinned runtime owner", ErrConflict)
 	}
@@ -759,7 +762,17 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 		VALUES (?, ?, ?, ?, ?, ?)`, r.Epoch, r.PrincipalID, envelope.StorageScope(), r.Key, fingerprint, op.ID); err != nil {
 		return Operation{}, false, err
 	}
-	if warm.WarmRuntimeName != "" {
+	if warm.WarmRuntimeName != "" && r.OrganizationID != "" {
+		intent, marshalErr := json.Marshal(struct {
+			WarmAdmission WarmAdmission `json:"warm_admission"`
+		}{WarmAdmission{Observation: *warm.Observation, Native: *warm.Observation.Native, Result: warm.Result}})
+		if marshalErr != nil {
+			return Operation{}, false, marshalErr
+		}
+		op, err = s.TransitionTx(ctx, tx, op.ID, TransitionRequest{
+			State: Dispatching, Stage: "warm_organization_network", Dispatch: intent,
+		})
+	} else if warm.WarmRuntimeName != "" {
 		warm.warmClaim = true
 		op, err = s.TransitionTx(ctx, tx, op.ID, warm)
 	} else {

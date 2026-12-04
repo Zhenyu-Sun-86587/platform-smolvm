@@ -17,6 +17,7 @@ import (
 	"sandbox-platform/internal/config"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/runtime/workerclient"
 	"sandbox-platform/internal/templates"
 )
 
@@ -669,4 +670,47 @@ func (j *Job) reconcileLegacyWarmCreate(ctx context.Context, launcher rt.NativeL
 			_, err := tx.ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation=CASE WHEN guest_machine_id<>'' AND ready_proof IS NULL THEN '@draining' ELSE '' END WHERE claimed_operation=?`, j.Op.ID)
 			return err
 		}})
+}
+
+func (j *Job) publishOrganizationWarmCreate(ctx context.Context) error {
+	admission := j.Intent.WarmAdmission
+	observation := admission.Observation
+	observation.Native = &admission.Native
+	observation.ExpectedExecutionEpoch = &j.Binding.ExecutionEpoch
+	if j.Binding.ExecutionEpoch != 0 || observation.Native.PowerState != registry.PowerRunning ||
+		!observation.Native.VerifiedLaunch || j.Binding.Status != "candidate" {
+		return j.fail(ctx, registry.ErrStaleObservation)
+	}
+	policy, err := j.DB.MachineNetworkPolicy(ctx, j.Op.MachineID)
+	if err != nil {
+		return err
+	}
+	desired := policy.RuntimePolicy()
+	worker := workerclient.MembershipForAdapter(j.Runtime, j.Binding.RuntimeBundleID)
+	if desired == nil || worker == nil {
+		return j.fail(ctx, rt.ErrUnsupported)
+	}
+	if err := j.DB.CheckGuestDispatch(ctx, j.Op.ID); err != nil {
+		return err
+	}
+	execution := observation.Native.Execution
+	receipt, err := worker.ApplyMachineNetworkMembership(ctx, workerclient.NetworkMembershipRequest{
+		Expected:   workerclient.Execution{InstanceID: execution.InstanceID, IncarnationID: execution.IncarnationID, Epoch: execution.ExecutionEpoch},
+		Membership: *desired,
+	})
+	if err != nil {
+		// The stock reservation and exact execution remain durable across retries.
+		return err
+	}
+	if receipt.PolicyRevision != desired.PolicyRevision || receipt.Isolated != desired.Isolated || !slices.Equal(receipt.Networks, desired.Networks) {
+		return registry.ErrStaleObservation
+	}
+	if err := j.DB.CheckGuestDispatch(ctx, j.Op.ID); err != nil {
+		return err
+	}
+	observation.Native.InitialNetworkPolicy = desired
+	return j.Done(ctx, registry.TransitionRequest{
+		Observation: &observation, Result: admission.Result, PromoteBinding: true,
+		Effect: registry.EffectApplied, DesiredPower: "running",
+	})
 }

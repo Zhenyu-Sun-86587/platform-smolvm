@@ -130,6 +130,7 @@ type Action struct {
 	CancelTasks        bool                `json:"cancel_tasks,omitempty"`
 }
 type Intent struct {
+	WarmAdmission     *registry.WarmAdmission         `json:"warm_admission,omitempty"`
 	DormantFork       *dormantForkIntent              `json:"dormant_fork,omitempty"`
 	CreateVolumes     *createVolumeIntent             `json:"create_volumes,omitempty"`
 	WarmFork          *warmChild                      `json:"warm_fork,omitempty"`

@@ -334,6 +334,14 @@ type SnapshotRestore struct {
 	DefaultIdlePolicy json.RawMessage
 }
 
+// WarmAdmission reserves a ready stock execution until its organization
+// network policy is installed and the candidate can become visible.
+type WarmAdmission struct {
+	Observation Observation       `json:"observation"`
+	Native      NativeObservation `json:"native"`
+	Result      json.RawMessage   `json:"result"`
+}
+
 type TransitionRequest struct {
 	confirmGuestSelfDeleteReceipt bool
 	State                         string

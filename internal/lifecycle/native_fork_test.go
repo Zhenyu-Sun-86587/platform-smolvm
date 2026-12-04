@@ -330,12 +330,6 @@ func TestNativeForkBatchPublishesEachChildWithItsInheritedNetworkPolicy(t *testi
 				t.Fatal(err)
 			}
 			parameters := worker.forkRequest.Parameters
-			if !tc.isolated {
-				if len(parameters.ChildNetworkPolicies) != 0 || len(parameters.Children) != 2 {
-					t.Fatalf("ordinary Fork changed its default launch parameters: %+v", parameters)
-				}
-				return
-			}
 			if len(parameters.ChildNetworkPolicies) != len(op.Children) || len(op.Children) != 2 {
 				t.Fatalf("Fork dispatched the wrong policy vector: %+v", parameters)
 			}
@@ -349,8 +343,12 @@ func TestNativeForkBatchPublishesEachChildWithItsInheritedNetworkPolicy(t *testi
 					t.Fatalf("unexpected child ordinal %d", index)
 				}
 				policy := parameters.ChildNetworkPolicies[index]
+				desired, err := engine.DB.MachineNetworkPolicy(ctx, child.MachineID)
+				if err != nil {
+					t.Fatal(err)
+				}
 				if parameters.Children[index] != bindings[child.BindingID].RuntimeName || policy == nil ||
-					policy.PolicyRevision != 2 || !policy.Isolated || !slices.Equal(policy.Networks, tc.networks) {
+					policy.PolicyRevision != 2 || policy.Isolated != tc.isolated || !slices.Equal(policy.Networks, desired.RuntimePolicy().Networks) {
 					t.Fatalf("child %d received network policy %+v", index, policy)
 				}
 			}
@@ -378,7 +376,7 @@ func TestNativeForkBatchPublishesEachChildWithItsInheritedNetworkPolicy(t *testi
 			for _, child := range op.Children {
 				policy, err := engine.DB.MachineNetworkPolicy(ctx, child.MachineID)
 				if err != nil || child.State != "ready" || policy.Status != "applied" ||
-					!policy.Isolated || !slices.Equal(policy.Networks, tc.networks) {
+					policy.Isolated != tc.isolated || !slices.Equal(policy.Networks, tc.networks) {
 					t.Fatalf("child %d published with network policy %+v, %v", child.Ordinal, policy, err)
 				}
 			}

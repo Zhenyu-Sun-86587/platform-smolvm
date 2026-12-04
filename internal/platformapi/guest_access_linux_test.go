@@ -169,8 +169,12 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 	}
 	const accountSpec = `,"spec":{"version":1,"connections":{"github":"work"},"agents":["codex"]}`
 	ready := create("source", accountSpec)
-	if ready.State != registry.Succeeded || ready.RuntimeName != "dfwchild-stock" {
-		t.Fatalf("did not use the ready warm guest: %+v", ready)
+	if ready.State != registry.Dispatching || ready.Stage != "warm_organization_network" || ready.RuntimeName != "dfwchild-stock" {
+		t.Fatalf("did not reserve the ready warm guest before network publication: %+v", ready)
+	}
+	candidate, err := db.GetMachine(ctx, ready.MachineID)
+	if err != nil || candidate.CurrentBinding != nil {
+		t.Fatalf("reserved guest was visible before its network policy: %+v %v", candidate, err)
 	}
 	if replay := create("source", accountSpec); replay.ID != ready.ID {
 		t.Fatalf("warm replay %s, want %s", replay.ID, ready.ID)
@@ -182,6 +186,34 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 	bound, err := s.automation.accounts.ListMachineBindings(composio.WithOrganization(ctx, org.ID, false), owner.ID, ready.MachineID)
 	if err != nil || len(bound) != 1 || bound[0].ConnectionID != "appconn_selected" {
 		t.Fatalf("first boot did not have the selected personal connection: %+v, %v", bound, err)
+	}
+	ready, err = db.GetOperation(ctx, ready.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var proof struct {
+		WarmAdmission registry.WarmAdmission `json:"warm_admission"`
+	}
+	if err := json.Unmarshal(ready.Dispatch, &proof); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := db.MachineNetworkPolicy(ctx, ready.MachineID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof.WarmAdmission.Native.InitialNetworkPolicy = policy.RuntimePolicy()
+	proof.WarmAdmission.Observation.Native = &proof.WarmAdmission.Native
+	initialEpoch := int64(0)
+	proof.WarmAdmission.Observation.ExpectedExecutionEpoch = &initialEpoch
+	if _, err := db.Transition(ctx, ready.ID, registry.TransitionRequest{State: registry.Observing, Stage: "verify"}); err != nil {
+		t.Fatal(err)
+	}
+	ready, err = db.Transition(ctx, ready.ID, registry.TransitionRequest{
+		State: registry.Succeeded, PromoteBinding: true, Effect: registry.EffectApplied,
+		Observation: &proof.WarmAdmission.Observation, Result: proof.WarmAdmission.Result,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	targets, err := s.agentTargets(ctx, org.ID, owner.ID, ready.MachineID)
 	if err != nil || len(targets) != 1 || !slices.Equal(targets[0].SpecAgents, []string{"codex"}) {
@@ -201,8 +233,9 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 				incarnation_id=?,execution_epoch=1,power_state='running' WHERE id=?;
 				UPDATE machines SET current_binding_id=?,binding_generation=1 WHERE id=?;
 				UPDATE operations SET state='succeeded',effect='applied' WHERE id=?;
-				DELETE FROM operation_locks WHERE operation_id=?`, op.MachineID+"-vm", op.MachineID+"-inc", op.BindingID,
-				op.BindingID, op.MachineID, op.ID, op.ID); err != nil {
+				DELETE FROM operation_locks WHERE operation_id=?;
+				UPDATE machine_network_memberships SET applied_binding_id=?,applied_revision=policy_revision WHERE machine_id=?`, op.MachineID+"-vm", op.MachineID+"-inc", op.BindingID,
+				op.BindingID, op.MachineID, op.ID, op.ID, op.BindingID, op.MachineID); err != nil {
 				t.Fatal(err)
 			}
 		}

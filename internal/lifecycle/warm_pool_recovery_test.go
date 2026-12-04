@@ -11,7 +11,32 @@ import (
 	"sandbox-platform/internal/config"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/runtime/workerclient"
 )
+
+type orgWarmWorker struct {
+	*forkRuntime
+	membership  workerclient.NetworkMembershipRequest
+	beforeApply func()
+}
+
+func (w *orgWarmWorker) SystemBoot(context.Context) (rt.Capability, error) {
+	return rt.Capability{Supported: true}, nil
+}
+
+func (w *orgWarmWorker) DiscoverLaunchBinding(context.Context, string) (rt.LaunchBinding, error) {
+	panic("a warm Create must not launch a new execution")
+}
+
+func (w *orgWarmWorker) SubmitLaunch(context.Context, rt.LaunchSubmission) (rt.OperationReceipt, error) {
+	panic("a warm Create must not launch a new execution")
+}
+
+func (w *orgWarmWorker) ApplyMachineNetworkMembership(_ context.Context, requested workerclient.NetworkMembershipRequest) (workerclient.NetworkMembership, error) {
+	w.beforeApply()
+	w.membership = requested
+	return requested.Membership, nil
+}
 
 type unpublishedWarmWorker struct {
 	*warmDrainTestWorker
@@ -194,14 +219,28 @@ func TestWarmAcceptTransfersOnlyOneExactPrivateExecution(t *testing.T) {
 		if got.err != nil {
 			t.Fatal(got.err)
 		}
-		if got.op.State == registry.Succeeded && hit.ID == "" {
+		if got.op.State == registry.Dispatching && hit.ID == "" {
 			hit = got.op
 		} else if got.op.State != registry.Queued {
 			t.Fatalf("two successful claims or failed cold fallback: %+v", got.op)
 		}
 	}
-	if hit.ID == "" || hit.Stage != warmCreateStage || hit.RuntimeName != privateName || !strings.Contains(string(hit.Result), child.Ready.OperationID) {
+	if hit.ID == "" || hit.Stage != "warm_organization_network" || hit.RuntimeName != privateName || !strings.Contains(string(hit.Dispatch), child.Ready.OperationID) {
 		t.Fatalf("no exact stock published: %+v", hit)
+	}
+	worker := &orgWarmWorker{forkRuntime: source, beforeApply: func() {
+		machine, err := engine.DB.GetMachine(ctx, hit.MachineID)
+		if err != nil || machine.CurrentBinding != nil {
+			t.Fatalf("warm execution was published before the Worker installed network policy: %+v %v", machine, err)
+		}
+	}}
+	recovered.runtimes = rt.NewResolver(nil, map[rt.BundleRoute]rt.Adapter{source.route: worker})
+	if err := recovered.drive(ctx, hit); err != nil {
+		t.Fatal(err)
+	}
+	if worker.membership.Expected.InstanceID != ref.InstanceID || len(worker.membership.Membership.Networks) != 1 ||
+		!strings.HasPrefix(worker.membership.Membership.Networks[0], "org-") {
+		t.Fatal("expected scoped policy on the exact warm execution", worker.membership)
 	}
 	binding, err := engine.DB.GetBinding(ctx, hit.BindingID)
 	if err != nil || binding.RuntimeName != privateName || binding.ExecutionRef() != ref || binding.Status != "current" {

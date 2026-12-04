@@ -191,6 +191,9 @@ func (j *Job) driveSystemLaunch(ctx context.Context, request Create, routeError 
 	if j.Intent.Launch != nil {
 		return j.reconcileSystemLaunch(ctx, launcher)
 	}
+	if j.Intent.WarmAdmission != nil {
+		return j.publishOrganizationWarmCreate(ctx)
+	}
 	if j.Intent.WarmFork != nil {
 		return j.reconcileLegacyWarmCreate(ctx, launcher)
 	}
