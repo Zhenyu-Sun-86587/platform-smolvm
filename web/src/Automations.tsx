@@ -230,8 +230,11 @@ function AutomationDetail({ job, machineId, name, revision, actions, refresh, re
         {t("Description unavailable", "暂无说明")}{current.state === "failed" && current.reason && " · " + friendlyText(t(current.reason))}
       </p>}
       {tab === "Overview" && <>
-        {doc?.summary && <p>{doc.summary}</p>}
-        {doc?.overview && <p>{doc.overview}</p>}
+        {(doc?.summary || doc?.overview || job.description) && <section className={styles.subsection} aria-label={t("Job purpose", "任务用途")}>
+          {(doc?.summary || job.description) && <p>{doc?.summary || job.description}</p>}
+          {doc?.overview && <p>{doc.overview}</p>}
+        </section>}
+        <Manifest registrations={job.registrations} schedule={job.schedule} explanation={doc?.trigger_explanation} />
         <div className={styles.metadata}>
           <span>{t("Last execution", "上次执行")} {time(job.last_run_at)}</span>
           <span>{t("Local bridge source", "本地桥接来源")} {job.source_binding === "unverified" ? t("Unverified", "未验证") : job.source_device_id ? t("Connected device", "已连接设备") : t("Unbound", "未绑定")}</span>
@@ -243,13 +246,11 @@ function AutomationDetail({ job, machineId, name, revision, actions, refresh, re
           <Button disabled={saving} onClick={() => setRenaming(false)}>{t("Cancel", "取消")}</Button>
         </form> : <Button size="sm" onClick={() => { setCustomName(current?.name ?? doc?.name ?? ""); setRenaming(true) }}>{t("Rename", "重命名")}</Button>}
         <Callout error={nameError} />
-        <Manifest registrations={job.registrations} />
         <AutomationLogs job={job} />
       </>}
       {tab === "Behaviour" && <>
         {doc?.behaviour && <p>{doc.behaviour}</p>}
-        {doc?.trigger_explanation && <p>{doc.trigger_explanation}</p>}
-        <Manifest registrations={job.registrations} />
+        <Manifest registrations={job.registrations} schedule={job.schedule} />
         <AutomationDeliveries id={job.id} revision={revision} />
         {doc?.nodes?.length ? <FlowGraph nodes={doc.nodes} edges={doc.edges ?? []} /> : null}
       </>}
@@ -259,10 +260,13 @@ function AutomationDetail({ job, machineId, name, revision, actions, refresh, re
   </Section>
 }
 
-function Manifest({ registrations }: { registrations?: Registration[] }) {
-  return <div className={styles.subsection}>
-    <h3>{t("Registered triggers and schedules", "触发器与定时计划")}</h3>
-    {!registrations?.length && <p className="muted">{t("No registrations reported.", "暂无触发器或定时计划。")}</p>}
+function Manifest({ registrations, schedule, explanation }: { registrations?: Registration[]; schedule?: string; explanation?: string }) {
+  const showsSchedule = schedule && !registrations?.some(registration => registration.kind === "schedule")
+  return <section className={styles.subsection} aria-label={t("When it runs", "触发条件")}>
+    <h3>{t("When it runs", "触发条件")}</h3>
+    {explanation && <p>{explanation}</p>}
+    {showsSchedule && <p>{schedule === "manual" ? t("Manual trigger", "手动触发") : schedule + " UTC"}</p>}
+    {!registrations?.length && !schedule && !explanation && <p className="muted">{t("No registrations reported.", "暂无触发器或定时计划。")}</p>}
     <ul className={styles.list}>
       {registrations?.map((registration, index) => <li key={registration.id || index}>
         <strong>{registration.kind === "schedule" ? t("Schedule", "定时计划") : t("Event", "事件")}</strong>
@@ -272,7 +276,7 @@ function Manifest({ registrations }: { registrations?: Registration[] }) {
         {registration.config != null && <details><summary>{t("Configuration", "配置")}</summary><Records value={registration.config} /></details>}
       </li>)}
     </ul>
-  </div>
+  </section>
 }
 
 type Delivery = { id: string; event_id?: string; provider_log_id?: string; generation: number; state: string;

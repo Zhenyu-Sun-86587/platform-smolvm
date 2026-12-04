@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-const [binary, origin, machine, job] = process.argv.slice(2);
+const [binary, origin, machine, job, expectedDescription] = process.argv.slice(2);
 assert.ok(binary && origin && machine && job);
 let cookie = "";
 for await (const chunk of process.stdin) cookie += chunk;
@@ -68,14 +68,25 @@ try {
       name: cookie.slice(0, separator), value: cookie.slice(separator + 1), httpOnly: true });
     assert.equal(set.success, true);
     await command("Page.navigate", { url: origin + "/#/automations/" + job });
-    await waitFor(() => evaluate(`document.body.innerText.includes('scheduled.run.ts') &&
-      document.body.innerText.includes('30s') && document.body.innerText.includes('sandboxctl run logs ${job}')`));
-    await evaluate(`[...document.querySelectorAll('button')].find(x => x.textContent === 'Behaviour').click()`);
-    await waitFor(() => evaluate(`document.body.innerText.includes('30s') && /deliveries/i.test(document.body.innerText)`));
-    await command("Page.navigate", { url: origin + "/#/machines/" + machine + "/automations" });
-    await waitFor(() => evaluate(`document.body.innerText.includes('scheduled.run.ts') &&
-      /persistent tasks/i.test(document.body.innerText)`));
-    console.log("Chromium observed the live job, schedule, delivery section, log command and ordinary Tasks.");
+    if (expectedDescription) {
+      const { summary, explanation, schedule } = JSON.parse(expectedDescription);
+      await waitFor(() => evaluate(`
+        [...document.querySelectorAll('section[aria-label]')].some(section =>
+          section.textContent.includes(${JSON.stringify(summary)})) &&
+        [...document.querySelectorAll('section[aria-label]')].some(section =>
+          section.textContent.includes(${JSON.stringify(explanation)}) &&
+          section.textContent.includes(${JSON.stringify(schedule)}))`));
+      console.log("Chromium observed the generated purpose and actual trigger on the Job overview.");
+    } else {
+      await waitFor(() => evaluate(`document.body.innerText.includes('scheduled.run.ts') &&
+        document.body.innerText.includes('30s') && document.body.innerText.includes('sandboxctl run logs ${job}')`));
+      await evaluate(`[...document.querySelectorAll('button')].find(x => x.textContent === 'Behaviour').click()`);
+      await waitFor(() => evaluate(`document.body.innerText.includes('30s') && /deliveries/i.test(document.body.innerText)`));
+      await command("Page.navigate", { url: origin + "/#/machines/" + machine + "/automations" });
+      await waitFor(() => evaluate(`document.body.innerText.includes('scheduled.run.ts') &&
+        /persistent tasks/i.test(document.body.innerText)`));
+      console.log("Chromium observed the live job, schedule, delivery section, log command and ordinary Tasks.");
+    }
   } finally {
     socket.close();
   }

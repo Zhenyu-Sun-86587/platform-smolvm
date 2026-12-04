@@ -422,6 +422,8 @@ every("1h", () => {{}});
         assert received == {"containsFakeKey": False, "sawSource": True}, received
         job = platform.app(job_resource)
         assert job["state"] == "background" and job["registrations"][0]["spec"] == "1h", job
+        if sample == "normal":
+            verify_browser(platform, machine, job, description=description["document"])
         print("Guest Codex description", json.dumps({"sample": sample, "job": job["id"],
               "source_hash": description["source_hash"], "state": description["state"], **received}), flush=True)
         remove_job(platform, job)
@@ -467,14 +469,18 @@ def verify_schedule(platform, machine, ref, device_id, credential, *, suspend):
     return after
 
 
-def verify_browser(platform, machine, job):
+def verify_browser(platform, machine, job, *, description=None):
     args = platform.args
     if args.browser:
         script = Path(__file__).with_name("m07_automation_browser.mjs")
         env = dict(os.environ)
         if args.browser_libs:
             env["LD_LIBRARY_PATH"] = str(args.browser_libs)
-        subprocess.run([args.node, script, args.browser, platform.origin, machine, job["id"]],
+        expected = [json.dumps({
+            "summary": description["summary"], "explanation": description["trigger_explanation"],
+            "schedule": job["registrations"][0]["spec"],
+        })] if description else []
+        subprocess.run([args.node, script, args.browser, platform.origin, machine, job["id"], *expected],
                        input=platform.cookie, text=True, check=True, timeout=70, env=env)
 
 
@@ -733,7 +739,7 @@ def exercise(platform):
             verify_guest_launch(platform, machine, ref)
         if platform.args.scenario == "sdk":
             verify_sdk_relay(platform, machine, ref)
-        if platform.args.scenario != "sdk":
+        if platform.args.scenario not in ("sdk", "app-tools"):
             verify_ordinary_task(platform, machine)
         if platform.args.scenario == "raw":
             platform.guest(ref, ["/usr/bin/mkdir", "-p", "/tmp/m05-provider"])
