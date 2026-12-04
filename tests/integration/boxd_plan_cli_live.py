@@ -7,7 +7,7 @@ from contextlib import ExitStack, closing
 from copy import copy
 from datetime import datetime, timedelta, timezone
 import hashlib
-from http.client import HTTPConnection, HTTPSConnection
+from http.client import HTTPConnection, HTTPSConnection, IncompleteRead
 import json
 import os
 from pathlib import Path
@@ -35,6 +35,31 @@ def eventually(probe, message, timeout=60):
             return value
         sleep(1)
     raise RuntimeError(message)
+
+
+def cli_error(stderr):
+    for line in reversed(stderr.splitlines()):
+        try:
+            decoded = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(decoded, dict) and isinstance(decoded.get("error"), dict):
+            return decoded
+    return {}
+
+
+class CommandFailure(RuntimeError):
+    def __init__(self, message, stderr):
+        super().__init__(message)
+        envelope = cli_error(stderr)
+        detail = envelope.get("error", {})
+        code = detail.get("code")
+        self.operation = detail.get("operation_id")
+        self.uncertain = envelope.get("status") not in (401, 403) and code not in ("UNAUTHORIZED", "FORBIDDEN") and (
+            code in ("OUTCOME_UNKNOWN", "OPERATION_WAIT_TIMEOUT") or
+            detail.get("retry") == "verify_original_intent" and detail.get("effect") == "unknown" or
+            code == "OPERATION_OBSERVE_FAILED" and self.operation is not None
+        )
 
 
 class API:
@@ -108,7 +133,8 @@ class Fixture:
                 if secret:
                     error = error.replace(secret, "<redacted>")
             detail = " ".join(str(part) for part in arguments[:4])
-            raise RuntimeError(f"sandboxctl {detail} returned {result.returncode}, expected {expected}: {error[-1200:]}")
+            raise CommandFailure(f"sandboxctl {detail} returned {result.returncode}, expected {expected}: {error[-1200:]}",
+                                 result.stderr)
         return result
 
     def machine_name(self, suffix):
@@ -170,35 +196,58 @@ class Fixture:
     def cleanup(self):
         failed = []
         for name, recorded in reversed(self.machines.items()):
-            for attempt in range(3):
-                try:
-                    mid = self.find(name)
-                    if mid:
-                        require(not recorded or recorded == mid, f"refusing to delete changed identity {mid}")
-                        active = self.api.get(f"machines/{mid}").get("operation_id")
-                        if active:
-                            self.api.get(f"operations/{active}/wait?until=terminal")
-                        self.cli("--json", "delete", mid, "--force")
-                        require(self.find(name) is None, "machine is still listed after delete")
-                    break
-                except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
-                    if attempt == 2:
-                        failed.append(f"{name}: {error}")
-                    else:
-                        sleep(2)
+            try:
+                self.cleanup_machine(name, recorded)
+            except Exception as error:
+                failed.append(f"{name}: {error}")
         if failed:
             raise RuntimeError("fixture cleanup failed for " + "; ".join(failed))
 
+    def cleanup_machine(self, name, recorded):
+        observed_cleanup = None
+        uncertain = False
+        for attempt in range(3):
+            try:
+                mid = self.find(name)
+                if mid is None:
+                    return
+                require(not recorded or recorded == mid, f"refusing to delete changed identity {mid}")
+                recorded = mid
+                active = self.api.get(f"machines/{mid}").get("operation_id")
+                for operation in dict.fromkeys((observed_cleanup, active)):
+                    if not operation:
+                        continue
+                    receipt = self.api.get(f"operations/{operation}/wait?until=terminal")
+                    if operation == observed_cleanup or uncertain and receipt.get("kind") in ("delete", "stop"):
+                        require(receipt.get("state") == "succeeded" and receipt.get("effect") in ("none", "applied"),
+                                f"cleanup operation {operation} ended in {receipt.get('state')}/{receipt.get('effect')}")
+                    current = self.find(name)
+                    if current is None:
+                        return
+                    require(current == mid, f"refusing to delete changed identity {current}")
+                    require(receipt.get("kind") != "delete" or receipt.get("state") != "succeeded",
+                            f"delete operation {operation} completed but the machine is still listed")
+                self.cli("--json", "--strict-result", "delete", mid, "--force")
+                require(self.find(name) is None, "machine is still listed after delete")
+                return
+            except CommandFailure as error:
+                if not error.uncertain or attempt == 2:
+                    raise
+                observed_cleanup = error.operation
+                uncertain = True
+            except subprocess.TimeoutExpired:
+                if attempt == 2:
+                    raise
+                uncertain = True
+            except (ConnectionError, TimeoutError, IncompleteRead):
+                if attempt == 2:
+                    raise
+            sleep(2)
+
 
 def error_code(result, *expected):
-    for line in reversed(result.stderr.splitlines()):
-        try:
-            code = json.loads(line).get("error", {}).get("code")
-        except (ValueError, AttributeError):
-            continue
-        if code in expected:
-            return
-    raise RuntimeError(f"expected one of {expected}, got {result.stderr[-1200:]!r}")
+    if cli_error(result.stderr).get("error", {}).get("code") not in expected:
+        raise RuntimeError(f"expected one of {expected}, got {result.stderr[-1200:]!r}")
 
 
 def guest_copy(fixture):
