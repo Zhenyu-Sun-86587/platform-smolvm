@@ -57,8 +57,12 @@ def report_fork_failure(fixture, platform, power, error):
                 detail = worker_error.args[0]
                 if isinstance(detail, tuple) and len(detail) == 3:
                     status, payload = detail[1:]
-                    worker_fault = json.loads(payload).get("error", {})
-                    evidence["worker"] = {"status": status, "code": worker_fault.get("code")}
+                    evidence["worker"] = {"status": status}
+                    worker_fault = json.loads(payload).get("error")
+                    if isinstance(worker_fault, dict):
+                        evidence["worker"].update({key: worker_fault.get(key) for key in ("code", "message")})
+                    elif isinstance(worker_fault, str):
+                        evidence["worker"]["message"] = worker_fault
                 else:
                     raise
     except (OSError, RuntimeError, ValueError, AttributeError) as observation_error:
