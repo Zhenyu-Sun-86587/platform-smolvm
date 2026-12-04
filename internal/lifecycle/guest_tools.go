@@ -44,6 +44,7 @@ func (e *Engine) RequireGuestTools(ctx context.Context, b registry.Binding) erro
 	}
 	call, cancel := context.WithTimeout(ctx, guestToolsAdmissionTimeout)
 	defer cancel()
+waitForControl:
 	for {
 		err := e.installGuestTools(call, b)
 		if err == nil {
@@ -56,7 +57,7 @@ func (e *Engine) RequireGuestTools(ctx context.Context, b registry.Binding) erro
 		// exists. Wait here while the user command is still undispatched.
 		select {
 		case <-call.Done():
-			return &Failure{Code: GuestToolsSyncPending, Message: "The guest CLI is updating. Retry the command shortly."}
+			break waitForControl
 		case <-time.After(time.Second):
 		}
 	}

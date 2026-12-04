@@ -18,10 +18,11 @@ import (
 )
 
 type guestToolsFixture struct {
-	started chan rt.ExecutionRef
-	finish  chan struct{}
-	err     error
-	calls   atomic.Int32
+	started   chan rt.ExecutionRef
+	finish    chan struct{}
+	err       error
+	coldStart bool
+	calls     atomic.Int32
 }
 
 func (*guestToolsFixture) Digest() string { return "guest-tool-release" }
@@ -30,12 +31,15 @@ func (f *guestToolsFixture) Install(ctx context.Context, _ rt.Adapter, b registr
 	if err := authorize(ctx); err != nil {
 		return err
 	}
-	f.calls.Add(1)
+	attempt := f.calls.Add(1)
 	f.started <- b.ExecutionRef()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-f.finish:
+		if f.coldStart && attempt == 1 {
+			return &rt.Error{Status: http.StatusServiceUnavailable, NativeCode: "E_NATIVE_UNAVAILABLE"}
+		}
 		return f.err
 	}
 }
@@ -52,7 +56,7 @@ func (f *guestToolsExecFixture) OpenScopedGuest(context.Context, workerclient.Ex
 }
 
 func TestColdExecAndManagedSSHRequireGuestRelease(t *testing.T) {
-	for _, name := range []string{"sync", "retryable failure"} {
+	for _, name := range []string{"sync", "cold control starting", "retryable failure"} {
 		t.Run(name, func(t *testing.T) {
 			s, owner := managedSSHTunnelFixture(t)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -70,7 +74,7 @@ func TestColdExecAndManagedSSHRequireGuestRelease(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			tools := &guestToolsFixture{started: make(chan rt.ExecutionRef, 1), finish: make(chan struct{})}
+			tools := &guestToolsFixture{started: make(chan rt.ExecutionRef, 3), finish: make(chan struct{}), coldStart: name == "cold control starting"}
 			if name == "retryable failure" {
 				tools.err = rt.ErrUnavailable
 			}
@@ -100,14 +104,18 @@ func TestColdExecAndManagedSSHRequireGuestRelease(t *testing.T) {
 			}
 			close(tools.finish)
 			execErr, sshErr := <-execDone, <-sshDone
-			if tools.calls.Load() != 1 {
+			wantCalls := int32(1)
+			if tools.coldStart {
+				wantCalls++
+			}
+			if tools.calls.Load() != wantCalls {
 				t.Fatalf("synchronized the same execution %d times", tools.calls.Load())
 			}
 			if tools.err == nil {
 				if !errors.Is(execErr, rt.ErrInvalid) || sshErr != nil || adapter.opens.Load() != 1 {
 					t.Fatalf("execution did not continue after release proof: exec=%v, ssh=%v", execErr, sshErr)
 				}
-				if err := dispatch(); !errors.Is(err, rt.ErrInvalid) || tools.calls.Load() != 1 || adapter.opens.Load() != 2 {
+				if err := dispatch(); !errors.Is(err, rt.ErrInvalid) || tools.calls.Load() != wantCalls || adapter.opens.Load() != 2 {
 					t.Fatalf("repeated exec did not reuse the release check: %v", err)
 				}
 				if _, err := s.DB.DB().ExecContext(ctx, `UPDATE runtime_bindings SET execution_epoch=5,incarnation_id='vmm-5' WHERE id='binding'`); err != nil {
@@ -118,13 +126,13 @@ func TestColdExecAndManagedSSHRequireGuestRelease(t *testing.T) {
 					t.Fatal(err)
 				}
 				newExecution.GuestManagementEvidence = lifecycle.JSON(map[string]any{"ssh_execution": b.ExecutionRef(), "guest_tools_digest": tools.Digest()})
-				if err := s.RequireGuestTools(ctx, newExecution); err != nil || tools.calls.Load() != 2 {
+				if err := s.RequireGuestTools(ctx, newExecution); err != nil || tools.calls.Load() != wantCalls+1 {
 					t.Fatalf("new execution reused a stale release check: %v", err)
 				}
 				warm := b
 				warm.ExecutionEpoch, warm.IncarnationID = 6, "warm-vmm"
 				warm.GuestManagementEvidence = lifecycle.JSON(map[string]any{"ssh_execution": warm.ExecutionRef(), "guest_tools_digest": tools.Digest()})
-				if err := s.RequireGuestTools(ctx, warm); err != nil || tools.calls.Load() != 2 {
+				if err := s.RequireGuestTools(ctx, warm); err != nil || tools.calls.Load() != wantCalls+1 {
 					t.Fatalf("warm release proof caused another guest call: %v", err)
 				}
 				return
