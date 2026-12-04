@@ -30,7 +30,9 @@ export default {
       const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()))
       const sha256 = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("")
       const file = await client.fs.write(machineId, path, blob, { sha256 })
-      if (file.state !== "completed") throw new Error("File upload did not complete")
+      if (file.state !== "completed" || file.bytes !== blob.size || file.sha256 !== sha256) {
+        throw new Error("File upload receipt did not match the request")
+      }
       const read = await client.fs.read(machineId, path)
       if (await read.text() !== marker) throw new Error("File content mismatch")
 
@@ -49,6 +51,13 @@ export default {
     } finally {
       try {
         if (machineId) {
+          const current = await client.machines.get(machineId)
+          if (current.power_state !== "stopped" && current.desired_power !== "stopped") {
+            const stop = await client.machines.power(machineId, "stop", {
+              revision: current.revision, generation: current.binding_generation,
+            })
+            await client.operations.waitSuccess(stop.operation_id, wait)
+          }
           const deletion = await client.machines.delete(machineId)
           await client.operations.waitSuccess(deletion.operation_id, wait)
         }

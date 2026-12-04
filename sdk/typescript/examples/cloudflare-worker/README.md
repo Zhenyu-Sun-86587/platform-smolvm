@@ -1,6 +1,6 @@
 # 在 Cloudflare Workers 调用 TS SDK
 
-在 Worker 的请求处理函数内使用 `@sandbox-platform/client/browser` 的 `BrowserClient`。示例会新建一台机器，查询机器和 Exec 就绪状态，写入并回读一个文件，用 Exec 读取同一个文件，最后删除机器。
+在 Worker 的请求处理函数内使用 `@sandbox-platform/client/browser` 的 `BrowserClient`。示例会新建一台机器，查询机器和 Exec 就绪状态，写入并回读一个文件，用 Exec 读取同一个文件，最后先停机再删除。
 
 用已经安装的 Wrangler，在 `sdk/typescript` 运行 `npm run build`。在 `examples/cloudflare-worker/.dev.vars` 配置下面四项。平台地址填写 API 根地址，由 SDK 加上 `/v1`。
 

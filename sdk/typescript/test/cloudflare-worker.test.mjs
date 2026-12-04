@@ -9,7 +9,7 @@ test("Workers example uses fetch through build, query, file, Exec and cleanup", 
   const marker = Buffer.from("worker-sdk-smoke")
   const output = { exec_id: "exec", done: true, exit_code: 0, next: marker.length, end: marker.length,
     output: [{ stream: "stdout", data: marker.toString("base64") }] }
-  const machine = { machine_id: "vm", revision: 3, binding_generation: 2 }
+  const machine = { machine_id: "vm", revision: 3, binding_generation: 2, power_state: "running" }
   let uploaded
   const routes = []
   const server = createServer(async (req, res) => {
@@ -42,6 +42,10 @@ test("Workers example uses fetch through build, query, file, Exec and cleanup", 
         case "GET /v1/operations/create/wait":
         case "GET /v1/operations/delete/wait":
           return json({ machine_id: "vm", state: "succeeded" })
+        case "GET /v1/operations/stop/wait":
+          machine.power_state = "stopped"
+          machine.revision++
+          return json({ machine_id: "vm", state: "succeeded" })
         case "GET /v1/machines/vm": return json(machine)
         case "GET /v1/machines/vm/wait":
           assert.equal(url.searchParams.get("until"), "exec")
@@ -52,7 +56,8 @@ test("Workers example uses fetch through build, query, file, Exec and cleanup", 
           assert.equal(req.headers["x-file-size"], String(marker.length))
           assert.deepEqual(data, marker)
           uploaded = data
-          return json({ id: "upload", state: "completed" })
+          return json({ id: "upload", state: "completed", bytes: data.length,
+            sha256: req.headers["x-content-sha256"] })
         case "GET /v1/machines/vm/files/v2/read":
           assert.equal(url.searchParams.get("path"), "/tmp/worker-sdk-smoke")
           return res.end(uploaded)
@@ -63,7 +68,13 @@ test("Workers example uses fetch through build, query, file, Exec and cleanup", 
         case "GET /v1/execs/exec":
         case "GET /v1/execs/exec/output":
           return json(output)
+        case "POST /v1/machines/vm/stop":
+          assert.equal(req.headers["if-match"], '"3"')
+          assert.deepEqual(JSON.parse(data), { expected_generation: 2 })
+          return json({ operation_id: "stop" })
         case "DELETE /v1/machines/vm":
+          assert.equal(machine.power_state, "stopped")
+          assert.equal(req.headers["if-match"], '"4"')
           assert.deepEqual(JSON.parse(data), { expected_generation: 2 })
           return json({ operation_id: "delete" })
         default: assert.fail(route)
@@ -91,6 +102,7 @@ test("Workers example uses fetch through build, query, file, Exec and cleanup", 
     "POST /v1/machines", "GET /v1/operations/create/wait", "GET /v1/machines/vm", "GET /v1/machines/vm/wait",
     "PUT /v1/machines/vm/files/v2/write", "GET /v1/machines/vm/files/v2/read", "POST /v1/machines/vm/execs",
     "GET /v1/execs/exec", "GET /v1/execs/exec/output",
+    "GET /v1/machines/vm", "POST /v1/machines/vm/stop", "GET /v1/operations/stop/wait",
     "GET /v1/machines/vm", "DELETE /v1/machines/vm", "GET /v1/operations/delete/wait",
   ])
 })
