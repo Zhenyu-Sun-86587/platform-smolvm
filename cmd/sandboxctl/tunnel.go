@@ -71,6 +71,9 @@ func (c *client) sshHelperCommand() (string, error) {
 	if c.configDir != "" {
 		command += " --config-dir " + openSSHCommandWord(c.configDir)
 	}
+	if c.organization != "" {
+		command += " --organization " + openSSHCommandWord(c.organization)
+	}
 	if c.caFile != "" {
 		command += " --ca-file " + openSSHCommandWord(c.caFile)
 	}

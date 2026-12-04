@@ -110,13 +110,19 @@ function JoinOrganization({ token }: { token: string }) {
     setBusy(true)
     setError(undefined)
     try {
-      await api.acceptOrganizationInvitation(token, str(form, "password"))
+      const password = str(form, "password")
+      const identity = await api.acceptOrganizationInvitation(token, password)
       setAccepted(true)
+      await api.login(identity.username, password)
+      await api.selectOrganization(identity.organization_id)
+      location.hash = "#/machines"
+      location.reload()
     } catch (error) { setError(error) } finally { setBusy(false) }
   }
   return <main className="login"><section><Brand /><h1>{t("Join organization", "加入组织")}</h1>
     {accepted ? <>
       <p>{t("Invitation accepted.", "已接受邀请。")}</p>
+      <Callout error={error} />
       <a href="#/dashboard" onClick={() => { location.hash = "#/dashboard"; location.reload() }}>{t("Continue to workspace", "进入工作区")}</a>
     </> : <form onSubmit={submit}>
       <label className="field"><span>{t("Choose a password, or enter the password for your existing account", "设置密码，或输入已有账号的密码")}</span>

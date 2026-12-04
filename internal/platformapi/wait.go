@@ -102,7 +102,7 @@ func waitSnapshot(w http.ResponseWriter, r *http.Request, db *registry.Store, id
 			return registry.ErrInvalid
 		}
 	}
-	return db.Until(r.Context(), id, func() (bool, error) {
+	return db.UntilAuthorized(r.Context(), id, func() (bool, error) {
 		v, ready, err := read(until, after)
 		if ready && err == nil {
 			err = write(w, 200, v)

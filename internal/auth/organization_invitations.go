@@ -129,21 +129,26 @@ func (s *Service) RevokeOrganizationInvitationTx(ctx context.Context, tx *sql.Tx
 	return err
 }
 
+type OrganizationInvitationAcceptance struct {
+	OrganizationID string `json:"organization_id"`
+	Username       string `json:"username"`
+}
+
 // AcceptOrganizationInvitation creates a password identity or authenticates
 // the existing identity with the invited username before adding membership.
-func (s *Service) AcceptOrganizationInvitation(ctx context.Context, secret, password string) (string, error) {
+func (s *Service) AcceptOrganizationInvitation(ctx context.Context, secret, password string) (OrganizationInvitationAcceptance, error) {
 	if len(secret) != 43 || len(password) < 1 || len(password) > 1024 {
-		return "", registry.ErrInvalid
+		return OrganizationInvitationAcceptance{}, registry.ErrInvalid
 	}
 	digest := credentialDigest(secret)
 	const live = `FROM organization_invitations WHERE digest=? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at>?`
 	var username string
 	err := s.store.ReadDB().QueryRowContext(ctx, "SELECT username "+live, digest, time.Now().UnixMilli()).Scan(&username)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", registry.ErrNotFound
+		return OrganizationInvitationAcceptance{}, registry.ErrNotFound
 	}
 	if err != nil {
-		return "", err
+		return OrganizationInvitationAcceptance{}, err
 	}
 	var id, existingHash, newHash string
 	var disabled bool
@@ -153,19 +158,19 @@ func (s *Service) AcceptOrganizationInvitation(ctx context.Context, secret, pass
 	case errors.Is(err, sql.ErrNoRows):
 		newHash, err = hashPassword(password)
 		if err != nil {
-			return "", err
+			return OrganizationInvitationAcceptance{}, err
 		}
 		id, err = registry.NewID("p_")
 		if err != nil {
-			return "", err
+			return OrganizationInvitationAcceptance{}, err
 		}
 	case err != nil:
-		return "", err
+		return OrganizationInvitationAcceptance{}, err
 	case disabled || !verifyPassword(existingHash, password):
-		return "", ErrUnauthenticated
+		return OrganizationInvitationAcceptance{}, ErrUnauthenticated
 	}
 
-	return registry.WriteResult(ctx, s.store, func(tx *sql.Tx) (string, error) {
+	organization, err := registry.WriteResult(ctx, s.store, func(tx *sql.Tx) (string, error) {
 		now := time.Now().UnixMilli()
 		var invID, org, role string
 		if err := tx.QueryRowContext(ctx, "SELECT id,organization_id,role "+live, digest, now).Scan(&invID, &org, &role); err != nil {
@@ -205,4 +210,8 @@ func (s *Service) AcceptOrganizationInvitation(ctx context.Context, secret, pass
 			"action": "organization_invitation_accepted", "organization_id": org, "principal_id": id,
 		}, true)
 	})
+	if err != nil {
+		return OrganizationInvitationAcceptance{}, err
+	}
+	return OrganizationInvitationAcceptance{OrganizationID: organization, Username: username}, nil
 }

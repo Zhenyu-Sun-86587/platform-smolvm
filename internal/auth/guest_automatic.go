@@ -256,12 +256,7 @@ func guestOrganizationTarget(ctx context.Context, db interface {
 		return nil
 	}
 	var allowed bool
-	err := db.QueryRowContext(ctx, `SELECT COALESCE((
-		SELECT EXISTS(SELECT 1 FROM machine_ownership dst
-			WHERE dst.machine_id=? AND dst.organization_id=src.organization_id
-			AND (src.visibility='private' OR dst.visibility='shared'))
-		FROM machine_ownership src WHERE src.machine_id=?),
-		NOT EXISTS(SELECT 1 FROM machine_ownership WHERE machine_id=?))`, target, source, target).Scan(&allowed)
+	err := db.QueryRowContext(ctx, `SELECT `+registry.GuestTargetBoundarySQL("?1", "?2"), source, target).Scan(&allowed)
 	if err != nil {
 		return err
 	}

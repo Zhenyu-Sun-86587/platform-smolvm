@@ -267,11 +267,11 @@ func (s *Server) acceptOrganizationInvitation(w http.ResponseWriter, r *http.Req
 	if err := enrollmentJSON(w, r, &input, 4096); err != nil {
 		return err
 	}
-	org, err := s.Auth.AcceptOrganizationInvitation(r.Context(), input.Token, input.Password)
+	accepted, err := s.Auth.AcceptOrganizationInvitation(r.Context(), input.Token, input.Password)
 	if err != nil {
 		return err
 	}
-	return write(w, http.StatusOK, map[string]string{"organization_id": org})
+	return write(w, http.StatusOK, accepted)
 }
 
 func memberCanSeeOrgMachine(ctx context.Context, tx *sql.Tx, p auth.Principal, machineID string) error {

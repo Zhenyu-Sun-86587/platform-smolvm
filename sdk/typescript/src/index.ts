@@ -753,7 +753,7 @@ export class Client {
   }
 
   acceptOrganizationInvitation(token: string, password: string) {
-    return this.json<{ organization_id: string }>("auth/organization-invitations/accept", {
+    return this.json<{ organization_id: string; username: string }>("auth/organization-invitations/accept", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, password }),
     })
   }

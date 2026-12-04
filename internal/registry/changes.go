@@ -28,17 +28,36 @@ func (s *Store) Watch(key string) (<-chan struct{}, func()) {
 }
 
 func (s *Store) Until(ctx context.Context, key string, read func() (bool, error)) error {
+	return s.until(ctx, key, false, read)
+}
+
+// UntilAuthorized also repeats a management read when credential or
+// membership authority changes, even if the resource itself is still idle.
+func (s *Store) UntilAuthorized(ctx context.Context, key string, read func() (bool, error)) error {
+	return s.until(ctx, key, true, read)
+}
+
+func (s *Store) until(ctx context.Context, key string, authorization bool, read func() (bool, error)) error {
 	for {
 		changed, release := s.Watch(key)
+		var authChanged <-chan struct{}
+		var releaseAuth func()
+		if authorization {
+			authChanged, releaseAuth = s.Watch("authorization")
+		}
 		done, err := read()
 		if !done && err == nil {
 			select {
 			case <-ctx.Done():
 				err = ctx.Err()
 			case <-changed:
+			case <-authChanged:
 			}
 		}
 		release()
+		if releaseAuth != nil {
+			releaseAuth()
+		}
 		if done || err != nil {
 			return err
 		}

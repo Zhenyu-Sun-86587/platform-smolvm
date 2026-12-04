@@ -105,7 +105,7 @@ func guestTarget(action, target string) bool {
 func requireGrantOwner(ctx context.Context, tx interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, owner Principal) error {
-	if err := owner.Authorize(ActionAdmin, ""); err != nil {
+	if err := owner.Authorize(ActionTokens, ""); err != nil {
 		return err
 	}
 	var current bool
@@ -134,6 +134,21 @@ func (s *Service) CreateGuestGrant(ctx context.Context, owner Principal, grant G
 func (s *Service) CreateGuestGrantTx(ctx context.Context, tx *sql.Tx, owner Principal, grant GuestGrantSpec) (string, error) {
 	if err := requireGrantOwner(ctx, tx, owner); err != nil {
 		return "", err
+	}
+	if owner.OrganizationID != "" {
+		for _, machine := range []string{grant.SourceMachineID, grant.TargetMachineID} {
+			if machine == "" {
+				continue
+			}
+			o, err := registry.MachineOwnershipTx(ctx, tx, machine)
+			if err != nil {
+				return "", err
+			}
+			if !o.VisibleTo(owner.OrganizationID, owner.ID) ||
+				(machine == grant.SourceMachineID && o.OwnerPrincipalID != owner.ID) {
+				return "", registry.ErrNotFound
+			}
+		}
 	}
 	return s.createGuestGrantTx(ctx, tx, owner, grant, false)
 }

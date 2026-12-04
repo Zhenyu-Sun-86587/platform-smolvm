@@ -92,6 +92,7 @@ func (s *Store) CheckGuestDispatch(ctx context.Context, operation string) error 
 			(g.managed_access=1 AND g.action='machine.task' AND `+GuestSharedTargetSQL("m.id", "o.machine_id")+`))
 		AND (`+GuestOwnerCurrent+`)
 		AND (g.action<>'machine.create' OR (`+managedGuestCreateRoute+`))
+		AND (o.kind='create' OR `+GuestTargetBoundarySQL("m.id", "CASE o.kind WHEN 'fork' THEN o.source_machine_id ELSE o.machine_id END")+`)
 		AND (o.kind NOT IN ('task_start','task_cancel') OR EXISTS (`+guestDataNetwork+`o.machine_id`+matchingGuestDataNetwork+`))
 		AND i.principal_id=o.principal_id
 	) FROM guest_operation_authority a JOIN operations o ON o.id=a.operation_id WHERE o.id=?`, now, now, operation).Scan(&authorized)
@@ -156,4 +157,15 @@ func GuestSharedTarget(ctx context.Context, db interface {
 	var allowed bool
 	err := db.QueryRowContext(ctx, `SELECT `+GuestSharedTargetSQL("?", "?"), source, target).Scan(&allowed)
 	return allowed, err
+}
+
+// GuestTargetBoundarySQL checks organization and visibility even when a
+// previously issued grant named the target explicitly.
+func GuestTargetBoundarySQL(source, target string) string {
+	return `(` + source + `=` + target + ` OR COALESCE((
+		SELECT EXISTS(SELECT 1 FROM machine_ownership guest_dst
+			WHERE guest_dst.machine_id=` + target + ` AND guest_dst.organization_id=guest_src.organization_id
+			AND (guest_src.visibility='private' OR guest_dst.visibility='shared'))
+		FROM machine_ownership guest_src WHERE guest_src.machine_id=` + source + `),
+		NOT EXISTS(SELECT 1 FROM machine_ownership WHERE machine_id=` + target + `)))`
 }

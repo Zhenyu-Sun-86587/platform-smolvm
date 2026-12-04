@@ -1031,7 +1031,12 @@ func (s *Server) eventRoutes() {
 					started = true
 				}
 				for _, ev := range events {
-					if permitsEvent(p, ev) {
+					permitted := permitsEvent(p, ev)
+					if ev.Type == "operation" && ev.MachineID == "" && ev.OperationID != "" {
+						op, err := s.DB.GetOperation(r.Context(), ev.OperationID)
+						permitted = err == nil && s.authorizeOperation(r.Context(), p, op, auth.ActionRead) == nil
+					}
+					if permitted {
 						if _, err = fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", ev.ID, ev.Type, lifecycle.JSON(ev)); err != nil {
 							return true, err
 						}

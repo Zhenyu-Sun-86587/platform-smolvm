@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"strings"
 	"time"
 
 	"sandbox-platform/internal/auth"
@@ -53,7 +54,8 @@ func (s *Server) organizationKeyRoutes() {
 }
 
 func organizationKeyRoute(r *http.Request) bool {
-	if r.PathValue("machine") != "" || r.PathValue("op") != "" {
+	if r.PathValue("machine") != "" || r.PathValue("op") != "" ||
+		strings.HasPrefix(r.Pattern, "GET /v1/execs/{exec}") || r.Pattern == "DELETE /v1/execs/{exec}" {
 		// Keys can operate on an existing shared machine and read its
 		// operation receipt. Fork and visibility require a member identity.
 		switch r.Pattern {
