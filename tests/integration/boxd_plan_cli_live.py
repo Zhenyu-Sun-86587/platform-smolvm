@@ -104,16 +104,18 @@ class API:
     def owner_session(self, username, password):
         reply, headers, _ = self.request("POST", "auth/login", {"username": username, "password": password},
                                          headers={"Origin": self.url}, anonymous=True)
+        return self.browser_session(headers["Set-Cookie"].split(";", 1)[0], reply["csrf_token"])
+
+    def browser_session(self, cookie, csrf):
         owner = copy(self)
-        owner.headers = {"Cookie": headers["Set-Cookie"].split(";", 1)[0], "Origin": self.url,
-                         "X-CSRF-Token": reply["csrf_token"]}
+        owner.headers = {"Cookie": cookie, "Origin": self.url, "X-CSRF-Token": csrf}
         return owner
 
 
 class Fixture:
-    def __init__(self, args, root):
+    def __init__(self, args, root, *, token=None):
         self.args, self.root = args, root
-        self.token = os.environ[args.token_env]
+        self.token = os.environ[args.token_env] if token is None else token
         self.api = API(args.url, self.token, args.ca_file)
         self.prefix = "boxd-cli-" + secrets.token_hex(8)
         self.machines = {}
@@ -524,13 +526,14 @@ def stop_daemon(process):
             process.wait(timeout=5)
 
 
-def local_bridge(fixture):
+def local_bridge(fixture, owner=None):
     machine = fixture.new("bridge")
     remote = fixture.stage_guest_cli(machine)
     args = fixture.args
-    owner = fixture.api.owner_session(args.owner_username, os.environ[args.owner_password_env])
     with ExitStack() as resources:
-        resources.callback(owner.request, "POST", "auth/logout", {})
+        if owner is None:
+            owner = fixture.api.owner_session(args.owner_username, os.environ[args.owner_password_env])
+            resources.callback(owner.request, "POST", "auth/logout", {})
         proof = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
         authorization = owner.request("POST", "auth/device-authorizations", {
             "label": fixture.prefix, "platform": "integration", "client_version": "cli-live",
@@ -556,12 +559,13 @@ def local_bridge(fixture):
 
         home = fixture.root / "bridge"
         profile = home / "ctl/profiles/default"
-        profile.mkdir(parents=True)
+        for directory in (home, home / "ctl", profile.parent, profile):
+            directory.mkdir(mode=0o700)
         saved = profile / "profile.json"
         stored = {"origin": fixture.api.url, "device_id": device, "token": exchange["credential"]}
         if args.ca_file:
             stored["ca_file"] = str(args.ca_file)
-        with saved.open("x") as handle:
+        with os.fdopen(os.open(saved, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
             json.dump(stored, handle)
 
         env = {key: value for key, value in fixture.env.items() if key not in {"SANDBOX_URL", "SANDBOX_TOKEN"}}
