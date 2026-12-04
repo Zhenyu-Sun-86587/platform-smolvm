@@ -24,7 +24,7 @@ type statePointRequest struct {
 	Label               string                 `json:"label"`
 	Purpose             string                 `json:"purpose"`
 	VolumeRestorePolicy rt.VolumeRestorePolicy `json:"volume_restore_policy"`
-	ManagedAutomations  bool                   `json:"managed_automations,omitempty"`
+	ManagedAutomations  *bool                  `json:"managed_automations,omitempty"`
 }
 
 func (e *Engine) StatePointCapability(ctx context.Context, b registry.Binding, kind string) (rt.Capability, error) {
@@ -63,6 +63,33 @@ func (j *Job) driveStatePoint(ctx context.Context, routeError error) error {
 	}
 	if registry.IsManagedAutomationSnapshot(j.Op) {
 		return j.driveManagedAutomationCheckpoint(ctx, control)
+	}
+	if j.Op.Kind == rt.VMSnapshot && j.Intent.StatePoint == nil {
+		var input statePointRequest
+		if err := json.Unmarshal(j.Op.Request, &input); err != nil {
+			return err
+		}
+		if !input.MachineCheckpoint && input.ManagedAutomations == nil {
+			hasJobs, err := j.hasCopyableAutomations(ctx)
+			if err != nil {
+				return err
+			}
+			if hasJobs {
+				isolated, err := j.IsolatedMachine(ctx, j.Binding.MachineID)
+				if err != nil {
+					return err
+				}
+				if !isolated && j.Binding.PowerState == registry.PowerRunning {
+					return j.driveManagedAutomationCheckpoint(ctx, control)
+				}
+				if !isolated {
+					j.Intent.VMJobDefinitions, j.Intent.VMJobDefinitionCount, err = j.CapturePausedJobDefinitions(ctx, j.Binding.MachineID)
+					if err != nil {
+						return err
+					}
+				}
+			}
+		}
 	}
 	if j.Intent.StatePoint == nil {
 		if err := j.prepareDispatch(ctx); err != nil || j.Op.Terminal() {
@@ -182,7 +209,16 @@ func (j *Job) prepareStatePoint(ctx context.Context, control rt.StatePointContro
 				j.Intent.SourceTaskBinding = GuestBinding(binding)
 			}
 		}
-		if err := j.resolveManagedSnapshot(v, captured, machine, request.Parameters.CaptureID, manifest, manifestDigest); err != nil {
+		var recordedJobs struct {
+			Definitions json.RawMessage `json:"automation_definitions"`
+			Count       int             `json:"automation_definition_count"`
+		}
+		if err := json.Unmarshal([]byte(manifest), &recordedJobs); err != nil {
+			return request, err
+		}
+		if j.Op.Kind == rt.VMRestore && recordedJobs.Count > 0 && len(recordedJobs.Definitions) != 0 {
+			j.Intent.VMJobDefinitions, j.Intent.VMJobDefinitionCount = recordedJobs.Definitions, recordedJobs.Count
+		} else if err := j.resolveManagedSnapshot(v, captured, machine, request.Parameters.CaptureID, manifest, manifestDigest); err != nil {
 			return request, err
 		}
 	default:
@@ -332,16 +368,22 @@ func (j *Job) completeCheckpoint(ctx context.Context, point rt.StatePointProgres
 	manifest := struct {
 		rt.StatePointProgress
 		managedSnapshotMetadata
+		JobDefinitions     json.RawMessage                 `json:"automation_definitions,omitempty"`
+		JobDefinitionCount int                             `json:"automation_definition_count,omitempty"`
 		TaskMetadataStatus string                          `json:"task_metadata_status"`
 		MachineCheckpoint  bool                            `json:"machine_checkpoint,omitempty"`
 		Configuration      *snapshots.CaptureConfiguration `json:"captured_configuration,omitempty"`
 		Scope              *snapshots.CapturedScope        `json:"captured_scope,omitempty"`
-	}{StatePointProgress: point, TaskMetadataStatus: taskStatus, MachineCheckpoint: v.MachineCheckpoint, Configuration: config, Scope: j.observeCapturedScope(ctx, point)}
+	}{StatePointProgress: point, TaskMetadataStatus: taskStatus, MachineCheckpoint: v.MachineCheckpoint, Configuration: config, Scope: j.observeCapturedScope(ctx, point),
+		JobDefinitions: j.Intent.VMJobDefinitions, JobDefinitionCount: j.Intent.VMJobDefinitionCount}
 	result := map[string]any{"snapshot_id": id, "capture_id": point.CaptureID, "statepoint": point, "task_metadata_status": taskStatus}
 	if v.MachineCheckpoint {
 		result["checkpoint_id"] = id
 	}
-	if v.ManagedAutomations {
+	if j.Intent.VMJobDefinitionCount != 0 {
+		result["captured_automations"] = j.Intent.VMJobDefinitionCount
+	}
+	if j.Intent.ManagedSnapshot != nil || v.ManagedAutomations != nil && *v.ManagedAutomations {
 		gate := j.Intent.ManagedSnapshot
 		if gate == nil || !j.Intent.SnapshotSourceThawed || gate.CaptureID != point.CaptureID || !statePointDigestValid(gate.BarrierDigest) {
 			return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "managed snapshot has no saved gate and source release"})
@@ -475,6 +517,13 @@ func (j *Job) completeStatePointTarget(ctx context.Context, control rt.StatePoin
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "restore target manifest differs from the captured configuration"})
 	}
 	var adopted []tasks.Task
+	isolated, err := j.IsolatedMachine(ctx, j.Op.MachineID)
+	if err != nil {
+		return err
+	}
+	if !isolated && j.Intent.VMJobDefinitionCount != 0 {
+		result["paused_automations"] = j.Intent.VMJobDefinitionCount
+	}
 	if gate := j.Intent.ManagedSnapshot; gate != nil {
 		if j.Op.Kind != rt.VMRestore || point.CaptureID != gate.CaptureID || point.ManifestDigest != gate.ManifestDigest {
 			return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "restore target differs from its fixed managed Automation snapshot"})
@@ -487,8 +536,10 @@ func (j *Job) completeStatePointTarget(ctx context.Context, control rt.StatePoin
 			}
 			return err
 		}
-		result["managed_automations"], result["paused_automations"] = true, len(gate.Jobs)
-		result["automation_restore_command"] = "sandboxctl run restart JOB"
+		if !isolated {
+			result["managed_automations"], result["paused_automations"] = true, len(gate.Jobs)
+			result["automation_restore_command"] = "sandboxctl run restart JOB"
+		}
 	}
 	if j.Op.Kind == rt.VMRestore || j.Op.Kind == rt.VMRollback {
 		if configuration == nil {
@@ -516,7 +567,13 @@ func (j *Job) completeStatePointTarget(ctx context.Context, control rt.StatePoin
 				if err := SaveAdopted(ctx, tx, j.Binding, adopted); err != nil {
 					return err
 				}
-				if err := j.savePausedSnapshotAutomations(ctx, tx, gate.Jobs); err != nil {
+				if !isolated {
+					if err := j.savePausedSnapshotAutomations(ctx, tx, j.Op.MachineID, gate.Jobs); err != nil {
+						return err
+					}
+				}
+			} else if !isolated && len(j.Intent.VMJobDefinitions) != 0 {
+				if err := j.RestorePausedJobDefinitions(ctx, tx, j.Op.MachineID, j.Intent.VMJobDefinitions); err != nil {
 					return err
 				}
 			}

@@ -259,8 +259,8 @@ func (c *client) machines() *cobra.Command {
 		if managedAgentSessions {
 			body["managed_agent_sessions"] = true
 		}
-		if managedAutomations {
-			body["managed_automations"] = true
+		if cmd.Flags().Changed("managed-automations") {
+			body["managed_automations"] = managedAutomations
 		}
 		if err := setMemoryForkBackend(body, memoryBackend); err != nil {
 			return err
@@ -282,7 +282,7 @@ func (c *client) machines() *cobra.Command {
 	batch.Flags().StringVar(&memoryBackend, "memory-fork-backend", "", memoryForkHelp)
 	batch.Flags().BoolVar(&isolated, "isolated", false, "Enable machine isolation for the children")
 	batch.Flags().BoolVar(&managedAgentSessions, "managed-agent-sessions", false, "Freeze managed Agent payloads and record their completed conversation boundaries")
-	batch.Flags().BoolVar(&managedAutomations, "managed-automations", false, "Copy managed Automation definitions to the children in the paused state")
+	batch.Flags().BoolVar(&managedAutomations, "managed-automations", true, "Copy managed Automation definitions to the children in the paused state")
 	batch.Flags().StringVar(&admission, "admission", "", "Worker budget policy (all_or_reject by default, or best_effort)")
 	batch.Flags().StringVar(&volumePolicy, "volume-policy", "", "Explicit default volume policy (clone)")
 	group.AddCommand(batch)

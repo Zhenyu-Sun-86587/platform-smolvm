@@ -542,7 +542,7 @@ func (s *Server) prepareManagedAutomationTask(ctx context.Context, binding regis
 	}
 	config := automation.GuestConfig{RunID: run.ID, MachineID: run.MachineID, SourceDeviceID: run.SourceDeviceID,
 		BindingID: binding.ID, BindingGeneration: binding.Generation, IncarnationID: binding.IncarnationID, ExecutionEpoch: binding.ExecutionEpoch, Proof: proof, BridgeProof: bridgeProof,
-		AuthorizeSchedule: run.GuestGrantID != ""}
+		AuthorizeSchedule: true}
 	resolved[automation.ConfigEnv] = string(lifecycle.JSON(config))
 	return &tasks.ManagedPayload{AutomationRunID: run.ID}, nil
 }

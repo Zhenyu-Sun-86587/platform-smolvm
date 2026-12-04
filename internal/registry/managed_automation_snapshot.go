@@ -9,10 +9,22 @@ import (
 const ManagedAutomationSnapshotCancelling = "automation_snapshot_cancelling"
 
 func IsManagedAutomationSnapshot(op Operation) bool {
-	var request struct {
-		ManagedAutomations bool `json:"managed_automations"`
+	if op.Kind != rt.VMSnapshot {
+		return false
 	}
-	return op.Kind == rt.VMSnapshot && json.Unmarshal(op.Request, &request) == nil && request.ManagedAutomations
+	var request struct {
+		ManagedAutomations *bool `json:"managed_automations"`
+	}
+	if json.Unmarshal(op.Request, &request) != nil {
+		return false
+	}
+	if request.ManagedAutomations != nil {
+		return *request.ManagedAutomations
+	}
+	var dispatch struct {
+		Gate *json.RawMessage `json:"managed_automation_snapshot"`
+	}
+	return json.Unmarshal(op.Dispatch, &dispatch) == nil && dispatch.Gate != nil
 }
 
 func verifiedManagedAutomationSnapshotCancellation(op Operation, step TransitionRequest) bool {

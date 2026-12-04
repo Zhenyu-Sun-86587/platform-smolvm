@@ -840,6 +840,7 @@ func (s *Server) machineRoutes() {
 					ExpectedGeneration int64             `json:"expected_generation"`
 					RequireIndependent bool              `json:"require_independent,omitempty"`
 					MemoryForkBackend  string            `json:"memory_fork_backend,omitempty"`
+					ManagedAutomations *bool             `json:"managed_automations,omitempty"`
 					Isolated           *bool             `json:"isolated,omitempty"`
 				}
 				if err := decode(r, &v); err != nil {

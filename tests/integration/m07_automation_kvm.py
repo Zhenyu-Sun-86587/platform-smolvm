@@ -550,7 +550,6 @@ def verify_managed_fork(platform, source, ref, job):
         platform.stack.callback(detach)
     fork = platform.change(path + "/fork-batches", "m07-managed-fork", {
         "children": [{"name": "M07 managed child"}], "require_independent": True,
-        "managed_automations": True,
     }, platform.wait_capability(path, "state.fork_batch"))
     try:
         completed = platform.complete(fork)
@@ -641,7 +640,7 @@ def verify_managed_snapshot(platform, source, ref, credential):
     before = wait_for(lambda: tick(ref), retry=retries)
     platform.guest(ref, ["/bin/sync"])
     source_view = platform.wait_capability(path, "state.checkpoint")
-    save_body = {"capture_mode": "vm", "purpose": "clone", "name": "m07-snapshot", "managed_automations": True}
+    save_body = {"capture_mode": "vm", "purpose": "clone", "name": "m07-snapshot"}
     save = platform.change(path + "/snapshots", "m07-managed-snapshot", save_body, source_view)
     saved = platform.complete(save)["result"]
     assert saved["managed_automations"] is True and saved["captured_automations"] == 1, saved

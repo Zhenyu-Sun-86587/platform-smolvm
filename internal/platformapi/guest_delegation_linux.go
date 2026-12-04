@@ -227,6 +227,7 @@ func (s *Server) guestFork(w http.ResponseWriter, r *http.Request, peer auth.Att
 			ChildName          string `json:"child_name"`
 			ExpectedGeneration int64  `json:"expected_generation"`
 			RequireIndependent *bool  `json:"require_independent,omitempty"`
+			ManagedAutomations *bool  `json:"managed_automations,omitempty"`
 			MemoryForkBackend  string `json:"memory_fork_backend,omitempty"`
 		}
 		if err := decode(r, &input); err != nil {

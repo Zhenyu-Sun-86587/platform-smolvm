@@ -268,8 +268,8 @@ func scan(row scanner) (Snapshot, error) {
 		}
 		summary := SummarizeCapture(s)
 		s.CaptureSummary = &summary
-		s.readManagedAutomations()
 	}
+	s.readManagedAutomations()
 	return s, err
 }
 func (c *Catalog) Get(ctx context.Context, id string) (Snapshot, error) {

@@ -21,14 +21,14 @@ func (c *client) vmSnapshotCommands() []*cobra.Command {
 		body := map[string]any{
 			"expected_generation": m.Generation, "capture_mode": "vm", "purpose": purpose, "label": label,
 		}
-		if captureAutomations {
-			body["managed_automations"] = true
+		if cmd.Flags().Changed("managed-automations") {
+			body["managed_automations"] = captureAutomations
 		}
 		return c.mutation(cmd, http.MethodPost, res("machines", m.ID)+"/snapshots", body, m.Revision)
 	})
 	capture.Flags().StringVar(&label, "label", "", "Snapshot label")
 	capture.Flags().StringVar(&purpose, "purpose", "recovery", "Snapshot purpose (recovery or clone)")
-	capture.Flags().BoolVar(&captureAutomations, "managed-automations", false, "Save managed Automations for paused restore")
+	capture.Flags().BoolVar(&captureAutomations, "managed-automations", true, "Save managed Automations for paused restore")
 
 	var restorePolicy, rollbackPolicy string
 	restore := sub("restore-vm SNAPSHOT NAME", "Create a machine from a verified full VM state point", cobra.ExactArgs(2), func(cmd *cobra.Command, args []string) error {

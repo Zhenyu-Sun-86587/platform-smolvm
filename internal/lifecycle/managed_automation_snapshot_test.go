@@ -160,6 +160,7 @@ func TestManagedAutomationSnapshotUsesFixedGateAndDefinitions(t *testing.T) {
 	ctx := t.Context()
 	e, w, request := managedAutomationSnapshotFixture(t)
 	w.losePrepare, w.loseThaw, w.loseAdopt = true, true, true
+	request.Request = JSON(map[string]any{"capture_mode": "vm"})
 	db := e.DB
 	tx, err := db.DB().BeginTx(ctx, nil)
 	if err != nil {
@@ -267,9 +268,9 @@ func TestManagedAutomationSnapshotUsesFixedGateAndDefinitions(t *testing.T) {
 	child = drive(child.ID, nil)
 	job, err := automation.GetJob(ctx, db.ReadDB(), childJobID)
 	if err != nil || child.State != registry.Succeeded || !strings.Contains(string(child.Result), `"paused_automations":5`) ||
-		job.State != "paused" || job.Generation != 1 || job.RunID != "" || job.TaskID != "" || job.CredentialID != background.CredentialID ||
+		job.State != "paused" || job.Generation != 1 || job.RunID != "" || job.TaskID != "" || job.CredentialID != "" ||
 		job.Registrations[0].ProviderID != "" || job.Bindings[0].ConnectionID != "" || job.SourceDeviceID != background.SourceDeviceID {
-		t.Fatal("restored Job owns stale resources or has a different definition", child, job, err)
+		t.Fatalf("restored Job has unexpected state or resources: %s %+v %v", child.Result, job, err)
 	}
 	var display string
 	if err := db.ReadDB().QueryRowContext(ctx, `SELECT name FROM automation_display_names WHERE job_id=?`, childJobID).Scan(&display); err != nil || display != "saved name" {

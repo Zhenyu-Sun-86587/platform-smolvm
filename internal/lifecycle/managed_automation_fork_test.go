@@ -109,7 +109,7 @@ func TestManagedAutomationForkPublishesPausedDefinitionsOnlyAfterDisposition(t *
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	req.Request = JSON(map[string]bool{"managed_automations": true})
+	req.Request = JSON(map[string]bool{})
 	op, _, err := engine.DB.Accept(ctx, req)
 	if err != nil {
 		t.Fatal(err)

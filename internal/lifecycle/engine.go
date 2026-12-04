@@ -156,6 +156,8 @@ type Intent struct {
 	BindingID         string                          `json:"binding_id"`
 	WorkloadFailure   *workloadStartFailure           `json:"workload_failure,omitempty"`
 
+	VMJobDefinitions        json.RawMessage           `json:"vm_automation_definitions,omitempty"`
+	VMJobDefinitionCount    int                       `json:"vm_automation_definition_count,omitempty"`
 	ManagedSnapshot         *managedAutomationCapture `json:"managed_automation_snapshot,omitempty"`
 	SnapshotCancelRequested bool                      `json:"snapshot_cancel_requested,omitempty"`
 	SnapshotSendAttempted   bool                      `json:"snapshot_send_attempted,omitempty"`

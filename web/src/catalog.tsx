@@ -109,7 +109,7 @@ function NewSnapshot({ machines, actions, close }: { machines: Machine[]; action
   const [name, setName] = useState("")
   const [mode, setMode] = useState("")
   const [staged, setStaged] = useState(false)
-  const [managedAutomations, setManagedAutomations] = useState(false)
+  const [managedAutomations, setManagedAutomations] = useState(true)
   const control = useRemote<{ principal?: { scope?: { access?: string; machine_id?: string } } }>("control", 0)
   const scope = control.data?.principal?.scope
   const named = scope?.access === "manage" && !scope.machine_id
@@ -130,9 +130,8 @@ function NewSnapshot({ machines, actions, close }: { machines: Machine[]; action
   const running = machine && machinePowerState(machine) === "running"
   const selected = options.some(option => option.value === mode) ? mode : options[0]?.value
   const validName = !named || /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(name)
-  const managedUnavailable = managedAutomations && (selected !== "vm" || !running)
   const original = error instanceof PlatformError && error.effect === "unknown" ? error.operationId : undefined
-  const capture = Boolean(name.trim() && validName && selected && machine && !machine.operation_id && !managedUnavailable && !original)
+  const capture = Boolean(name.trim() && validName && selected && machine && !machine.operation_id && !original)
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -144,10 +143,11 @@ function NewSnapshot({ machines, actions, close }: { machines: Machine[]; action
       const operation = await actions.mutate(`machines/${segment(machine.machine_id)}/snapshots`, {
         label: name.trim(),
         ...(named ? { name, staged } : {}),
-        ...(selected === "vm" ? { capture_mode: "vm", ...(managedAutomations ? { managed_automations: true } : {}) } : { purpose: selected }),
+        ...(selected === "vm" ? { capture_mode: "vm" } : { purpose: selected }),
+        ...(!managedAutomations ? { managed_automations: false } : {}),
         expected_generation: machine.binding_generation,
       }, { revision: machine.revision })
-      if (managedAutomations) rememberManagedSnapshot(operation)
+      if (managedAutomations && selected === "vm" && running) rememberManagedSnapshot(operation)
       close()
     } catch (reason) {
       setError(reason)
@@ -165,7 +165,7 @@ function NewSnapshot({ machines, actions, close }: { machines: Machine[]; action
       <label>{t("Machine", "机器")}<select aria-label={t("Machine", "机器")} value={source} disabled={busy} onChange={event => {
         setSource(event.target.value)
         setMode("")
-        setManagedAutomations(false)
+        setManagedAutomations(true)
       }}>
         <option value="">{t("Select a machine…", "选择机器…")}</option>
         {machines.map(item => <option key={item.machine_id} value={item.machine_id}>{item.name}</option>)}
@@ -174,16 +174,15 @@ function NewSnapshot({ machines, actions, close }: { machines: Machine[]; action
       {named && <label><input type="checkbox" checked={staged} disabled={busy} onChange={event => setStaged(event.target.checked)} /> {t("Keep the current version", "保留当前版本")}</label>}
       {options.length > 1 && <label>{t("Capture type", "快照类型")}<select aria-label={t("Capture type", "快照类型")} value={selected} disabled={busy} onChange={event => {
         setMode(event.target.value)
-        setManagedAutomations(false)
+        setManagedAutomations(true)
       }}>
         {options.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
       </select></label>}
       {selected === "vm" && <>
         <p>{t("Capture RAM and supported disks for a System machine.", "保存系统虚拟机的内存和支持的磁盘。")}</p>
-        {(running || managedAutomations) && <label><input type="checkbox" checked={managedAutomations} disabled={busy} onChange={event => setManagedAutomations(event.target.checked)} /> {t("Restore Automation jobs paused", "恢复后暂停自动化任务")}</label>}
       </>}
+      {selected && <label><input type="checkbox" checked={managedAutomations} disabled={busy} onChange={event => setManagedAutomations(event.target.checked)} /> {t("Restore Automation jobs paused", "恢复后暂停自动化任务")}</label>}
       {machine && !options.length && <p role="status">{t("No capture mode is available for this machine.", "这台机器当前无法创建快照。")}</p>}
-      {managedUnavailable && <p role="status">{t("Managed Automation capture requires an available VM checkpoint on a running machine.", "要保存自动化任务，请选择运行中且支持虚拟机检查点的机器。")}</p>}
       {machine?.operation_id && <p role="status">{t("Wait for the active machine operation to finish.", "请等待机器的当前操作完成。")}</p>}
       <Callout error={error} onFollowOperation={close} />
     </form>

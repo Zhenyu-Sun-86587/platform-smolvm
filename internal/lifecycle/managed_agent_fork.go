@@ -18,6 +18,7 @@ type managedAgentFork struct {
 	CaptureObservedAt *time.Time             `json:"capture_observed_at,omitempty"`
 	Sessions          []capturedAgent        `json:"sessions"`
 	CaptureAutomation bool                   `json:"capture_automation,omitempty"`
+	OmitAutomations   bool                   `json:"omit_automations,omitempty"`
 	AutomationOnly    bool                   `json:"automation_only,omitempty"`
 	Automations       []automation.JobRecord `json:"automations,omitempty"`
 }
@@ -202,7 +203,7 @@ func (j *Job) prepareAgentForkSource(ctx context.Context) error {
 			Model: session.Model, Effort: session.Effort, Cwd: session.Cwd, AccountID: session.AccountID,
 			GuestAccount: session.GuestAccount, Boundary: session.Boundary})
 	}
-	if gate.CaptureAutomation {
+	if gate.CaptureAutomation && !gate.OmitAutomations {
 		var err error
 		gate.Automations, err = j.captureAutomationDefinitions(ctx, j.DB.ReadDB(), seen)
 		if err != nil {
