@@ -6,6 +6,7 @@ import base64
 from contextlib import ExitStack, closing
 from datetime import datetime, timedelta, timezone
 import http.client
+from ipaddress import ip_network
 import json
 import os
 from pathlib import Path
@@ -313,9 +314,81 @@ def private_policy(platform, case):
                       "first_exec_restores": ["cleared", "authorized"], "machines_reclaimed": True}))
 
 
+def egress_allowlist(platform):
+    from sandbox_platform import Client
+    from sdk_workflows_live import complete, delete
+
+    grant = platform.change("tokens", "egress-fixture-token", {
+        "label": "Egress test client", "scope": {"access": "manage"},
+    }, status=200)
+    with Client(platform.origin, grant["token"], verify=platform.tls[2]) as client, ExitStack() as cleanup:
+        cleanup.callback(client.tokens.revoke, grant["token_id"], grant["revision"])
+        machines = []
+        for label in ("egress source", "egress peer", "egress alternate"):
+            mid, _, execution = machine(platform, label, "native")
+            cleanup.callback(delete, client, mid)
+            address = platform.app(f"machines/{mid}/network")
+            assert address["state"] == "published" and address["machine_dns_name"], address
+            machines.append((mid, execution, address))
+            write_service(platform, execution)
+            serve(platform, execution, "tcp", SERVICE_PORT)
+
+        source, peer, alternate = machines
+        peer_name = peer[2]["machine_dns_name"]
+        peer_ip = peer[2]["private_ipv4"]
+        alternate_ip = alternate[2]["private_ipv4"]
+
+        def replace(target, entries):
+            mid, expected, _ = target
+            rules = client.networks.get_egress_allowlist(mid)
+            assert rules["available"], rules
+            complete(client, client.networks.set_egress_allowlist(mid, entries, revision=rules["revision"]))
+            active = client.networks.get_egress_allowlist(mid)
+            assert active["available"] and active["entries"] == entries, active
+            _, execution = platform.context(mid)
+            assert identity(execution) == identity(expected), (expected, execution)
+
+        def connect(target, destination, allowed=True):
+            script = 'exec timeout 4 /usr/bin/perl "$1" send-tcp "$2" "$3" reached'
+            if not allowed:
+                script = 'if timeout 2 /usr/bin/perl "$1" send-tcp "$2" "$3" unexpected; then echo unexpected; fi'
+            output = platform.guest(target[1], ["/bin/sh", "-ec", script, "egress", PROGRAM, str(SERVICE_PORT), destination])
+            assert output == (b"reached\n" if allowed else b""), (target[0], destination, allowed, output)
+
+        connect(source, peer_name)
+        connect(source, alternate_ip)
+        connect(peer, alternate_ip)
+        replace(source, [peer_name])
+        connect(source, peer_name)
+        connect(source, alternate_ip, False)
+        connect(peer, alternate_ip)
+        replace(peer, ["none"])
+        connect(peer, alternate_ip, False)
+        connect(source, peer_name)
+        replace(source, ["*.machine.private"])
+        connect(source, alternate[2]["machine_dns_name"])
+        replace(source, [peer_ip])
+        connect(source, peer_ip)
+        connect(source, alternate_ip, False)
+        subnet = str(ip_network(alternate_ip + "/31", strict=False))
+        replace(source, [subnet])
+        connect(source, alternate_ip)
+        replace(source, [])
+        connect(source, peer_ip)
+        connect(source, alternate_ip)
+        connect(peer, alternate_ip, False)
+        replace(peer, [])
+        connect(peer, alternate_ip)
+
+    print(json.dumps({"case": "egress-allowlist", "matched": ["hostname", "wildcard", "ip", "cidr"],
+                      "hot_replacement": True, "independent_machines": True, "machines_reclaimed": True}))
+
+
 def exercise(platform, case, sandboxctl, vanity=None):
     if case in ("private-dns", "isolated-network"):
         return private_policy(platform, case)
+    if case == "egress-allowlist":
+        return egress_allowlist(platform)
     mid, _, ref = machine(platform, "sdk batch02 ingress", "native")
     if case in ("named-https", "custom-proxy-domains"):
         return named_https(platform, mid, ref, vanity)
@@ -410,7 +483,7 @@ def main():
     parser.add_argument("--node", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--chromium", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--case", choices=("https-public", "named-https", "custom-proxy-domains", "https-bot", "raw-standby", "guest-raw", "host-bound-subdomains",
-                                          "private-dns", "isolated-network"), required=True)
+                                          "private-dns", "isolated-network", "egress-allowlist"), required=True)
     parser.add_argument("--work-dir", default="/var/tmp", type=Path)
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
