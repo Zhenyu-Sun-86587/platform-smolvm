@@ -268,6 +268,13 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 		if err := prepareMachineOwnership(ctx, tx, &r); err != nil {
 			return Operation{}, false, err
 		}
+		count := 1
+		if rt.IsNativeFork(r.Kind) {
+			count = len(r.ForkChildren)
+		}
+		if err := CheckOrganizationMachineQuotaTx(ctx, tx, r.OrganizationID, count); err != nil {
+			return Operation{}, false, err
+		}
 	}
 	if r.ResolveSnapshotRestore != nil {
 		if r.Kind != "restore" || r.MachineID != "" {
@@ -599,10 +606,10 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 		if err = insertMachineOwnership(ctx, tx, op.MachineID, r); err != nil {
 			return Operation{}, false, err
 		}
-		if err = SeedLifecycle(ctx, tx, op.MachineID, op.SourceMachineID, r.Request, op.ID); err != nil {
+		if err = SeedLifecycle(ctx, tx, op.MachineID, op.SourceMachineID, r.Request, op.ID, r.OrganizationID); err != nil {
 			return Operation{}, false, err
 		}
-		if err = seedDefaultHTTPS(ctx, tx, op.MachineID, op.SourceMachineID, r.Kind, r.MachineSpec); err != nil {
+		if err = seedDefaultHTTPS(ctx, tx, op.MachineID, op.SourceMachineID, r.Kind, r.MachineSpec, r.OrganizationID); err != nil {
 			return Operation{}, false, err
 		}
 		if r.Kind == "restore" && len(r.MachineSpec) != 0 {

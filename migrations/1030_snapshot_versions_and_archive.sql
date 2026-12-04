@@ -1,19 +1,26 @@
 CREATE TABLE snapshot_names (
-    name TEXT PRIMARY KEY,
+    organization_id TEXT NOT NULL REFERENCES organizations(id),
+    name TEXT NOT NULL,
     ready_snapshot_id TEXT REFERENCES snapshots(id),
-    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1)
+    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
+    PRIMARY KEY(organization_id,name)
 );
 
 CREATE TABLE snapshot_version_saves (
     operation_id TEXT PRIMARY KEY REFERENCES operations(id),
-    name TEXT NOT NULL REFERENCES snapshot_names(name),
+    organization_id TEXT NOT NULL,
+    name TEXT NOT NULL,
     expected_alias_revision INTEGER NOT NULL CHECK(expected_alias_revision >= 1),
-    staged INTEGER NOT NULL CHECK(staged IN (0, 1)),
+    staged INTEGER NOT NULL CHECK(staged IN (0,1)),
     snapshot_id TEXT UNIQUE REFERENCES snapshots(id),
-    publication TEXT CHECK(publication IN ('published', 'staged', 'revision_conflict')),
+    publication TEXT CHECK(publication IN ('published','staged','revision_conflict')),
+    captured_by TEXT NOT NULL,
+    shared INTEGER NOT NULL CHECK(shared IN (0,1)),
+    FOREIGN KEY(organization_id,name) REFERENCES snapshot_names(organization_id,name),
     CHECK((snapshot_id IS NULL) = (publication IS NULL))
 );
-CREATE INDEX snapshot_versions_by_name ON snapshot_version_saves(name, snapshot_id);
+
+CREATE INDEX snapshot_versions_by_name ON snapshot_version_saves(organization_id,name,snapshot_id);
 
 CREATE TABLE snapshot_transfers (
     operation_id TEXT PRIMARY KEY REFERENCES operations(id),

@@ -45,22 +45,38 @@ type VersionPublication struct {
 
 // ReserveVersion records the revision seen when a capture is accepted. Captures
 // on different machines can proceed in parallel against the same alias.
-func ReserveVersion(ctx context.Context, tx *sql.Tx, operationID, name string, staged bool, expected int64) error {
+func ReserveVersion(ctx context.Context, tx *sql.Tx, operationID, organization, actor, machine, name string, staged bool, expected int64) error {
 	if !ValidName(name) || expected < 0 {
 		return registry.ErrInvalid
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO snapshot_names(name) VALUES(?) ON CONFLICT DO NOTHING", name); err != nil {
+	owner, err := registry.MachineOwnershipTx(ctx, tx, machine)
+	if err != nil {
+		return err
+	}
+	if owner.OrganizationID != organization || organization == "" {
+		return registry.ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO snapshot_names(organization_id,name) VALUES(?,?) ON CONFLICT DO NOTHING", organization, name); err != nil {
 		return err
 	}
 	var revision int64
-	if err := tx.QueryRowContext(ctx, "SELECT revision FROM snapshot_names WHERE name=?", name).Scan(&revision); err != nil {
+	var ready *string
+	err = tx.QueryRowContext(ctx, `SELECT n.revision,n.ready_snapshot_id FROM snapshot_names n
+		LEFT JOIN snapshot_version_saves v ON v.snapshot_id=n.ready_snapshot_id
+		WHERE n.organization_id=? AND n.name=? AND (v.snapshot_id IS NULL OR v.shared=1 OR v.captured_by=?)`,
+		organization, name, actor).Scan(&revision, &ready)
+	if err != nil {
 		return err
 	}
 	if expected != 0 && expected != revision {
 		return registry.ErrRevision
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO snapshot_version_saves(operation_id,name,expected_alias_revision,staged)
-		VALUES(?,?,?,?)`, operationID, name, revision, staged)
+	if staged && ready == nil {
+		return registry.ErrConflict
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO snapshot_version_saves
+		(operation_id,organization_id,name,expected_alias_revision,staged,captured_by,shared)
+		VALUES(?,?,?,?,?,?,?)`, operationID, organization, name, revision, staged, actor, owner.Visibility == registry.MachineShared)
 	return err
 }
 
@@ -70,8 +86,9 @@ func PublishVersion(ctx context.Context, tx *sql.Tx, operationID, id string) (*V
 	var out VersionPublication
 	var expected int64
 	var staged bool
-	err := tx.QueryRowContext(ctx, `SELECT name,expected_alias_revision,staged FROM snapshot_version_saves
-		WHERE operation_id=? AND snapshot_id IS NULL`, operationID).Scan(&out.Name, &expected, &staged)
+	var organization string
+	err := tx.QueryRowContext(ctx, `SELECT name,organization_id,expected_alias_revision,staged FROM snapshot_version_saves
+		WHERE operation_id=? AND snapshot_id IS NULL`, operationID).Scan(&out.Name, &organization, &expected, &staged)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -81,8 +98,8 @@ func PublishVersion(ctx context.Context, tx *sql.Tx, operationID, id string) (*V
 	out.Status = "staged"
 	if !staged {
 		result, err := tx.ExecContext(ctx, `UPDATE snapshot_names SET ready_snapshot_id=?,revision=revision+1
-			WHERE name=? AND revision=? AND EXISTS(SELECT 1 FROM snapshots WHERE id=? AND state='ready')`,
-			id, out.Name, expected, id)
+			WHERE organization_id=? AND name=? AND revision=? AND EXISTS(SELECT 1 FROM snapshots WHERE id=? AND state='ready')`,
+			id, organization, out.Name, expected, id)
 		if err != nil {
 			return nil, err
 		}
@@ -99,7 +116,7 @@ func PublishVersion(ctx context.Context, tx *sql.Tx, operationID, id string) (*V
 		id, out.Status, operationID); err != nil {
 		return nil, err
 	}
-	err = tx.QueryRowContext(ctx, "SELECT revision FROM snapshot_names WHERE name=?", out.Name).Scan(&out.Revision)
+	err = tx.QueryRowContext(ctx, "SELECT revision FROM snapshot_names WHERE organization_id=? AND name=?", organization, out.Name).Scan(&out.Revision)
 	return &out, err
 }
 
@@ -121,14 +138,14 @@ func SnapshotSelector(from, name, version string) (string, string, error) {
 	return name, version, nil
 }
 
-func ResolveVersion(ctx context.Context, tx *sql.Tx, name, version string) (Snapshot, error) {
+func ResolveVersion(ctx context.Context, tx *sql.Tx, organization, name, version string) (Snapshot, error) {
 	if version == "" {
-		return scan(tx.QueryRowContext(ctx, "SELECT "+columns+fromSnapshots+" WHERE n.name=? AND n.ready_snapshot_id=snapshots.id AND snapshots.state!='deleted'", name))
+		return scan(tx.QueryRowContext(ctx, "SELECT "+columns+fromSnapshots+" WHERE n.organization_id=? AND n.name=? AND n.ready_snapshot_id=snapshots.id AND snapshots.state!='deleted'", organization, name))
 	}
-	return scan(tx.QueryRowContext(ctx, "SELECT "+columns+fromSnapshots+" WHERE n.name=? AND snapshots.id=? AND snapshots.state!='deleted'", name, version))
+	return scan(tx.QueryRowContext(ctx, "SELECT "+columns+fromSnapshots+" WHERE n.organization_id=? AND n.name=? AND snapshots.id=? AND snapshots.state!='deleted'", organization, name, version))
 }
 
-func (c *Catalog) ListVersions(ctx context.Context, name string) (Versions, error) {
+func (c *Catalog) ListVersions(ctx context.Context, organization, actor, name string) (Versions, error) {
 	out := Versions{Name: name, Items: []Snapshot{}}
 	if !ValidName(name) {
 		return out, registry.ErrInvalid
@@ -138,11 +155,13 @@ func (c *Catalog) ListVersions(ctx context.Context, name string) (Versions, erro
 		return out, err
 	}
 	defer tx.Rollback()
-	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(ready_snapshot_id,''),revision FROM snapshot_names WHERE name=?", name).
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(n.ready_snapshot_id,''),n.revision FROM snapshot_names n
+		LEFT JOIN snapshot_version_saves v ON v.snapshot_id=n.ready_snapshot_id
+		WHERE n.organization_id=? AND n.name=? AND (v.snapshot_id IS NULL OR v.shared=1 OR v.captured_by=?)`, organization, name, actor).
 		Scan(&out.CurrentID, &out.Revision); err != nil {
 		return out, err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT "+columns+fromSnapshots+" WHERE n.name=? AND snapshots.state!='deleted' ORDER BY snapshots.created_at DESC,snapshots.id", name)
+	rows, err := tx.QueryContext(ctx, "SELECT "+columns+fromSnapshots+" WHERE n.organization_id=? AND n.name=? AND (sv.shared=1 OR sv.captured_by=?) AND snapshots.state!='deleted' ORDER BY snapshots.created_at DESC,snapshots.id", organization, name, actor)
 	if err != nil {
 		return out, err
 	}
@@ -157,21 +176,26 @@ func (c *Catalog) ListVersions(ctx context.Context, name string) (Versions, erro
 	return out, rows.Err()
 }
 
-func Promote(ctx context.Context, tx *sql.Tx, name, id string, expected int64) (Promotion, error) {
+func Promote(ctx context.Context, tx *sql.Tx, organization, actor, name, id string, expected int64) (Promotion, error) {
 	out := Promotion{Name: name}
 	if !ValidName(name) || !ValidName(id) || expected < 1 {
 		return out, registry.ErrInvalid
 	}
-	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(ready_snapshot_id,''),revision FROM snapshot_names WHERE name=?", name).
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(n.ready_snapshot_id,''),n.revision FROM snapshot_names n
+		LEFT JOIN snapshot_version_saves v ON v.snapshot_id=n.ready_snapshot_id
+		WHERE n.organization_id=? AND n.name=? AND (v.snapshot_id IS NULL OR v.shared=1 OR v.captured_by=?)`, organization, name, actor).
 		Scan(&out.CurrentID, &out.Revision); err != nil {
 		return out, err
 	}
 	if out.Revision != expected {
 		return out, registry.ErrRevision
 	}
-	item, err := ResolveVersion(ctx, tx, name, id)
+	item, err := ResolveVersion(ctx, tx, organization, name, id)
 	if err != nil {
 		return out, err
+	}
+	if !item.Shared && item.CapturedBy != actor {
+		return out, registry.ErrNotFound
 	}
 	if err := item.RequireLocal(); err != nil {
 		return out, err
@@ -179,7 +203,7 @@ func Promote(ctx context.Context, tx *sql.Tx, name, id string, expected int64) (
 	if out.CurrentID == id {
 		return out, nil
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE snapshot_names SET ready_snapshot_id=?,revision=revision+1 WHERE name=?", id, name); err != nil {
+	if _, err := tx.ExecContext(ctx, "UPDATE snapshot_names SET ready_snapshot_id=?,revision=revision+1 WHERE organization_id=? AND name=?", id, organization, name); err != nil {
 		return out, err
 	}
 	out.CurrentID, out.Revision, out.Changed = id, expected+1, true

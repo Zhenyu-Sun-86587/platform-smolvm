@@ -165,7 +165,7 @@ func (s *Server) snapshotRoutes() {
 						return err
 					}
 					req.OnAccepted = func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
-						return snapshots.ReserveVersion(ctx, tx, op.ID, v.Name, v.Staged, v.ExpectedAliasRevision)
+						return snapshots.ReserveVersion(ctx, tx, op.ID, p.OrganizationID, p.ID, op.MachineID, v.Name, v.Staged, v.ExpectedAliasRevision)
 					}
 				}
 				switch v.CaptureMode {
@@ -208,7 +208,7 @@ func (s *Server) snapshotRoutes() {
 						return err
 					}
 					req.ResolveSnapshotRestore = func(ctx context.Context, tx *sql.Tx) (registry.SnapshotRestore, error) {
-						item, err := snapshots.ResolveVersion(ctx, tx, alias, version)
+						item, err := snapshots.ResolveVersion(ctx, tx, p.OrganizationID, alias, version)
 						if err != nil {
 							return registry.SnapshotRestore{}, err
 						}
@@ -326,7 +326,17 @@ func (s *Server) snapshotRoutes() {
 		if err != nil {
 			return err
 		}
-		return list(w, r, out, func(s snapshots.Snapshot) string { return s.ID })
+		visible := out[:0]
+		for _, item := range out {
+			if err := s.authorizeSnapshot(p, item, auth.ActionRead); err != nil {
+				if errors.Is(err, auth.ErrForbidden) || errors.Is(err, registry.ErrNotFound) {
+					continue
+				}
+				return err
+			}
+			visible = append(visible, item)
+		}
+		return list(w, r, visible, func(s snapshots.Snapshot) string { return s.ID })
 	}
 	s.route("GET /v1/machines/{machine}/snapshots", listSnapshots)
 	s.route("GET /v1/snapshots", listSnapshots)
@@ -339,7 +349,7 @@ func (s *Server) snapshotRoutes() {
 		if item.Checkpoint {
 			return registry.ErrNotFound
 		}
-		if err = p.Authorize("read", item.MachineID); err != nil {
+		if err = s.authorizeSnapshot(p, item, auth.ActionRead); err != nil {
 			return err
 		}
 		return write(w, 200, item)
@@ -350,7 +360,7 @@ func (s *Server) snapshotRoutes() {
 		if err != nil {
 			return err
 		}
-		if err = p.Authorize("manage", item.MachineID); err != nil {
+		if err = s.authorizeSnapshot(p, item, auth.ActionManage); err != nil {
 			return err
 		}
 		if item.VM != nil {

@@ -61,10 +61,17 @@ func (s *Server) preparePlacement(input *lifecycle.Create, accept *registry.Acce
 	accept.ResolvePlacement = func(ctx context.Context, tx *sql.Tx, accepted json.RawMessage) (*placement.Request, error) {
 		resolved := req
 		var spec struct {
-			Network *rt.LaunchNetwork `json:"network"`
+			Network   *rt.LaunchNetwork `json:"network"`
+			Resources struct {
+				CPUs   int64 `json:"cpu_count"`
+				Memory int64 `json:"memory_mib"`
+			} `json:"resources"`
 		}
 		if err := json.Unmarshal(accepted, &spec); err != nil {
 			return nil, err
+		}
+		if start {
+			resolved.Resources.VCPUs, resolved.Resources.MemoryMiB = spec.Resources.CPUs, spec.Resources.Memory
 		}
 		if spec.Network != nil {
 			if spec.Network.Mode != "" && spec.Network.Mode != rt.NativeNetwork && spec.Network.Mode != rt.FixedInternalNetwork {

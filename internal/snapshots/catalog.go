@@ -38,6 +38,9 @@ const (
 )
 
 type Snapshot struct {
+	OrganizationID string          `json:"-"`
+	CapturedBy     string          `json:"-"`
+	Shared         bool            `json:"shared"`
 	ID             string          `json:"snapshot_id"`
 	MachineID      string          `json:"source_machine_id,omitempty"`
 	Generation     int64           `json:"source_generation,omitempty"`
@@ -210,12 +213,14 @@ const columns = `id,COALESCE(source_machine_id,''),COALESCE(source_generation,0)
 	COALESCE(v.state_reader_id,''),COALESCE(v.runtime_capture_id,''),
 	COALESCE((SELECT i.worker_id FROM runtime_instances i WHERE i.id=v.runtime_instance_id),''),
 	COALESCE((SELECT i.local_instance_id FROM runtime_instances i WHERE i.id=v.runtime_instance_id),''),
+	COALESCE(sv.organization_id,si.organization_id,''),COALESCE(sv.captured_by,si.imported_by,''),COALESCE(sv.shared,0),
 	COALESCE(n.name,''),COALESCE(n.ready_snapshot_id,''),COALESCE(n.revision,0),COALESCE(sv.publication,''),
 	COALESCE(a.residency,'local'),COALESCE(a.closure_digest,''),COALESCE(a.bundle_digest,''),COALESCE(a.reader_id,''),
 	COALESCE(a.disk_generations_json,'[]'),a.remote_committed_at,COALESCE(a.transfer_operation_id,'')`
 const fromSnapshots = ` FROM snapshots LEFT JOIN vm_snapshot_provenance v ON v.snapshot_id=snapshots.id
 	LEFT JOIN snapshot_version_saves sv ON sv.snapshot_id=snapshots.id
-	LEFT JOIN snapshot_names n ON n.name=sv.name
+	LEFT JOIN snapshot_names n ON n.organization_id=sv.organization_id AND n.name=sv.name
+	LEFT JOIN snapshot_import_ownership si ON si.snapshot_id=snapshots.id
 	LEFT JOIN snapshot_storage a ON a.snapshot_id=snapshots.id`
 
 type scanner interface{ Scan(...any) error }
@@ -229,7 +234,7 @@ func scan(row scanner) (Snapshot, error) {
 	var vm VMProvenance
 	err := row.Scan(&s.ID, &s.MachineID, &s.Generation, &s.Purpose, &s.Content, &s.State, &s.Hash, &s.Size, &s.Provenance, &s.Revision, &s.Label, &raw, &created, &closure, &restored,
 		&vm.OperationID, &vm.RuntimeInstanceID, &vm.RuntimeBundleID, &vm.StateReaderID, &vm.RuntimeCaptureID, &vm.WorkerID, &vm.LocalInstanceID,
-		&version.Name, &currentID, &version.AliasRevision, &version.Publication,
+		&s.OrganizationID, &s.CapturedBy, &s.Shared, &version.Name, &currentID, &version.AliasRevision, &version.Publication,
 		&s.Residency, &s.ClosureDigest, &s.BundleDigest, &s.ReaderID, &generations, &remote, &s.TransferAttemptID)
 	if err != nil {
 		return s, err
@@ -273,8 +278,14 @@ func scan(row scanner) (Snapshot, error) {
 	return s, err
 }
 func (c *Catalog) Get(ctx context.Context, id string) (Snapshot, error) {
-	return scan(c.DB.ReadDB().QueryRowContext(ctx, "SELECT "+columns+fromSnapshots+" WHERE snapshots.id=?", id))
+	return Get(ctx, c.DB.ReadDB(), id)
 }
+func Get(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, id string) (Snapshot, error) {
+	return scan(q.QueryRowContext(ctx, "SELECT "+columns+fromSnapshots+" WHERE snapshots.id=?", id))
+}
+
 func (c *Catalog) List(ctx context.Context, mid string) ([]Snapshot, error) {
 	return c.list(ctx, mid, false)
 }

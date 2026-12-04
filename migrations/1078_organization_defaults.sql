@@ -31,42 +31,15 @@ CREATE TABLE machine_bot_protection_overrides (
     machine_id TEXT PRIMARY KEY REFERENCES machines(id) ON DELETE CASCADE
 );
 
-ALTER TABLE snapshot_version_saves RENAME TO prior_snapshot_version_saves;
-ALTER TABLE snapshot_names RENAME TO prior_snapshot_names;
-
-CREATE TABLE snapshot_names (
-    organization_id TEXT NOT NULL DEFAULT '',
-    name TEXT NOT NULL,
-    ready_snapshot_id TEXT REFERENCES snapshots(id),
-    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
-    PRIMARY KEY(organization_id,name)
-);
-
-CREATE TABLE snapshot_version_saves (
-    operation_id TEXT PRIMARY KEY REFERENCES operations(id),
-    organization_id TEXT NOT NULL DEFAULT '',
-    name TEXT NOT NULL,
-    expected_alias_revision INTEGER NOT NULL CHECK(expected_alias_revision >= 1),
-    staged INTEGER NOT NULL CHECK(staged IN (0,1)),
-    snapshot_id TEXT UNIQUE REFERENCES snapshots(id),
-    publication TEXT CHECK(publication IN ('published','staged','revision_conflict')),
-    captured_by TEXT NOT NULL DEFAULT '',
-    shared INTEGER NOT NULL DEFAULT 0 CHECK(shared IN (0,1)),
-    FOREIGN KEY(organization_id,name) REFERENCES snapshot_names(organization_id,name),
-    CHECK((snapshot_id IS NULL) = (publication IS NULL))
-);
-
-INSERT INTO snapshot_names(name,ready_snapshot_id,revision)
-SELECT name,ready_snapshot_id,revision FROM prior_snapshot_names;
-INSERT INTO snapshot_version_saves(operation_id,name,expected_alias_revision,staged,snapshot_id,publication)
-SELECT operation_id,name,expected_alias_revision,staged,snapshot_id,publication FROM prior_snapshot_version_saves;
-DROP TABLE prior_snapshot_version_saves;
-DROP TABLE prior_snapshot_names;
-CREATE INDEX snapshot_versions_by_name ON snapshot_version_saves(organization_id,name,snapshot_id);
-
 CREATE TABLE organization_team_default_snapshots (
     team_id TEXT PRIMARY KEY REFERENCES organization_teams(id) ON DELETE CASCADE,
     organization_id TEXT NOT NULL,
     snapshot_name TEXT NOT NULL,
     FOREIGN KEY(organization_id,snapshot_name) REFERENCES snapshot_names(organization_id,name)
+);
+
+CREATE TABLE snapshot_import_ownership (
+    snapshot_id TEXT PRIMARY KEY REFERENCES snapshots(id) ON DELETE CASCADE,
+    organization_id TEXT NOT NULL REFERENCES organizations(id),
+    imported_by TEXT NOT NULL REFERENCES principals(id)
 );

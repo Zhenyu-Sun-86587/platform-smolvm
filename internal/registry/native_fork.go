@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -217,12 +218,26 @@ func (s *Store) BeginNativeForkRetryTx(ctx context.Context, tx *sql.Tx, id strin
 		!oneOf(op.State, Succeeded, Failed) || !oneOf(op.Effect, EffectNone, EffectPartial, EffectUnknown) || !json.Valid(dispatch) {
 		return Operation{}, ErrOperationState
 	}
-	retryable := false
+	retryable := 0
+	var organization string
 	for _, child := range op.Children {
-		retryable = retryable || (child.State == "quarantined" && child.ErrorCode == "NATIVE_CHILD_ABORTED")
+		if child.State != "quarantined" || child.ErrorCode != "NATIVE_CHILD_ABORTED" {
+			continue
+		}
+		retryable++
+		if organization == "" {
+			owner, err := MachineOwnershipTx(ctx, tx, child.MachineID)
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return Operation{}, err
+			}
+			organization = owner.OrganizationID
+		}
 	}
-	if !retryable {
+	if retryable == 0 {
 		return Operation{}, ErrOperationState
+	}
+	if err := CheckOrganizationMachineQuotaTx(ctx, tx, organization, retryable); err != nil {
+		return Operation{}, err
 	}
 	if err := reserveForkRetry(ctx, tx, op); err != nil {
 		return Operation{}, err

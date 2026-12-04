@@ -311,6 +311,14 @@ func SeedMachineSpec(ctx context.Context, tx *sql.Tx, machine, parent, name, kin
 	}
 	if kind == "create" && input.Spec != nil {
 		spec = input.Spec
+		var size machinespec.Size
+		if err := tx.QueryRowContext(ctx, `SELECT json_extract(spec_json,'$.resources.cpu_count'),
+			json_extract(spec_json,'$.resources.memory_mib'),COALESCE(json_extract(spec_json,'$.resources.storage_gib'),0),
+			COALESCE(json_extract(spec_json,'$.resources.overlay_gib'),0) FROM machines WHERE id=?`, machine).
+			Scan(&size.CPUs, &size.Memory, &size.Storage, &size.Overlay); err != nil {
+			return err
+		}
+		spec.Size = &size
 		if spec.MemoryForkProfile == "" {
 			// Placement and warm-pool admission have resolved the launch profile.
 			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(json_extract(spec_json,'$.memory_fork_profile'),'')

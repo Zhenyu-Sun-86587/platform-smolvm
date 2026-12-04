@@ -103,7 +103,7 @@ func LifecycleOverrides(requested json.RawMessage) (json.RawMessage, string, err
 	return encoded, source, err
 }
 
-func SeedLifecycle(ctx context.Context, tx *sql.Tx, machine, parent string, requested json.RawMessage, op string) error {
+func SeedLifecycle(ctx context.Context, tx *sql.Tx, machine, parent string, requested json.RawMessage, op string, organization ...string) error {
 	override, overrideSource, err := LifecycleOverrides(requested)
 	if err != nil {
 		return err
@@ -123,6 +123,15 @@ func SeedLifecycle(ctx context.Context, tx *sql.Tx, machine, parent string, requ
 	value, e := rt.DefaultLifecyclePolicy().WithPatch(defaults.Policy)
 	if e != nil {
 		return e
+	}
+	if len(organization) != 0 {
+		org, err := readOrganizationDefaults(ctx, tx, organization[0])
+		if err != nil {
+			return err
+		}
+		if org.IdleIgnoreOutbound != nil {
+			value.Activity.Outbound = !*org.IdleIgnoreOutbound
+		}
 	}
 	source := "default"
 	inherited := json.RawMessage("{}")

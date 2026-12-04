@@ -180,6 +180,9 @@ func (s *Server) machineIngressRoutes() {
 				updated.SSHRevision++
 			}
 			if v.BotProtection != "" {
+				if _, err := tx.ExecContext(ctx, "INSERT INTO machine_bot_protection_overrides(machine_id) VALUES(?) ON CONFLICT DO NOTHING", mid); err != nil {
+					return registry.MutationResult{}, err
+				}
 				updated.BotProtection = v.BotProtection
 			}
 			if v.HTTPSPublic != nil {

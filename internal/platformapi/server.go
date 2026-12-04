@@ -196,6 +196,7 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	var capability *rt.CapabilityError
 	var upstream *rt.Error
 	var rejected *placement.Rejections
+	var quota *registry.OrganizationMachineQuotaError
 	switch {
 	case errors.As(err, &capability):
 		code, status = "CAPABILITY_UNKNOWN", 409
@@ -204,6 +205,8 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		}
 	case errors.Is(err, rt.ErrUncertain):
 		code, status = "OUTCOME_UNKNOWN", 409
+	case errors.As(err, &quota):
+		code, status = "ORGANIZATION_MACHINE_LIMIT", http.StatusTooManyRequests
 	case errors.Is(err, rt.ErrResourcePressure):
 		code, status = "RESOURCE_PRESSURE", http.StatusTooManyRequests
 	case errors.Is(err, placement.ErrNoCandidate):
@@ -273,6 +276,9 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	if errors.As(err, &rejected) {
 		detail["candidates"] = rejected.Candidates
+	}
+	if quota != nil {
+		detail["used"], detail["limit"], detail["requested"] = quota.Used, quota.Limit, quota.Requested
 	}
 	if code == "RESOURCE_PRESSURE" {
 		w.Header().Set("Retry-After", "1")
@@ -364,6 +370,7 @@ func (s *Server) accept(w http.ResponseWriter, r *http.Request, p auth.Principal
 	req.Key = env.Key
 	req.Scope = env.Scope
 	req.Request = env.Request
+	withOrganizationBackupDefaults(&req)
 	if req.AdmitRuntime == nil {
 		req.AdmitRuntime = s.AdmitRuntime
 	}
@@ -641,6 +648,7 @@ func (s *Server) routes() {
 	s.desktopRoutes()
 	s.computerRoutes()
 	s.serviceRoutes()
+	s.organizationDefaultRoutes()
 	s.machineIngressRoutes()
 	s.registerMachineNetworkPolicyRoutes()
 	s.snapshotRoutes()
@@ -725,12 +733,18 @@ func (s *Server) machineRoutes() {
 		if err := decode(r, &input); err != nil {
 			return err
 		}
+		if input.FromSnapshot != "" || input.TemplateID == "" && len(input.ProductSpec) == 0 {
+			return s.createFromOrganizationSnapshot(w, r, p, input)
+		}
 		product, err := s.resolveMachineSpecCreate(p, &input)
 		if err != nil {
 			return err
 		}
 		v := input.Create
-		if v.Name == "" || v.TemplateID == "" {
+		if v.TemplateID == "" {
+			return s.createFromOrganizationSnapshot(w, r, p, input)
+		}
+		if v.Name == "" || input.TeamID != "" {
 			return registry.ErrInvalid
 		}
 		if v.Network != nil && (v.Network.CIDR != "" || v.Network.RouteDomainID != "") {
@@ -751,12 +765,6 @@ func (s *Server) machineRoutes() {
 			return fmt.Errorf("%w: boot mode differs from the selected template", registry.ErrInvalid)
 		}
 		useDefaultBoot := v.BootMode == "" && !boot.BootModeExplicit
-		if v.Resources.CPUs == 0 {
-			v.Resources.CPUs = 1
-		}
-		if v.Resources.Memory == 0 {
-			v.Resources.Memory = 512
-		}
 		req := registry.AcceptRequest{Kind: "create", Name: v.Name, TemplateID: v.TemplateID, Heavy: true, RuntimeInstanceID: v.RuntimeInstanceID,
 			OwnerPrincipalID: input.OwnerPrincipalID, Visibility: input.Visibility}
 		assigned := input.OwnerPrincipalID != "" && input.OwnerPrincipalID != p.ID

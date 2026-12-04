@@ -53,6 +53,17 @@ func (s *Server) snapshotArchiveRoutes() {
 			}
 			request := snapshotTransferRequest{r.PathValue("snap"), expected}
 			req := s.snapshotTransferAcceptance(kind, direction, request)
+			reserve := req.OnAccepted
+			req.OnAccepted = func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
+				item, err := snapshots.Get(ctx, tx, request.ID)
+				if err != nil {
+					return err
+				}
+				if err := s.authorizeSnapshot(p, item, auth.ActionManage); err != nil {
+					return err
+				}
+				return reserve(ctx, tx, op)
+			}
 			return s.accept(w, r, p, request, req)
 		})
 	}
@@ -62,6 +73,13 @@ func (s *Server) snapshotArchiveRoutes() {
 		}
 		attempt, err := s.Snapshots.Transfer(r.Context(), r.PathValue("op"))
 		if err != nil {
+			return err
+		}
+		item, err := s.Snapshots.Get(r.Context(), attempt.SnapshotID)
+		if err != nil {
+			return err
+		}
+		if err := s.authorizeSnapshot(p, item, auth.ActionRead); err != nil {
 			return err
 		}
 		return write(w, http.StatusOK, attempt)

@@ -23,6 +23,8 @@ type machineSpecCreateRequest struct {
 	lifecycle.Create
 	OwnerPrincipalID string          `json:"owner_principal_id,omitempty"`
 	Visibility       string          `json:"visibility,omitempty"`
+	FromSnapshot     string          `json:"from_snapshot,omitempty"`
+	TeamID           string          `json:"team_id,omitempty"`
 	ProductSpec      json.RawMessage `json:"spec,omitempty"`
 	GuestAccess      *bool           `json:"guest_access,omitempty"`
 }
@@ -148,7 +150,7 @@ func (s *Server) createMachineSpecDefaults(p auth.Principal, input lifecycle.Cre
 			}
 			resolved.Environment = &config
 		}
-		return s.createDefaults(resolved, boot, implicitBoot, managed, true)(ctx, tx)
+		return s.createDefaults(resolved, boot, implicitBoot, managed, true, p.OrganizationID)(ctx, tx)
 	}
 }
 

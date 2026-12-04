@@ -72,6 +72,9 @@ func (s *Server) machineBackupScheduleRoutes() {
 			if err := requireBackupScheduleMachine(ctx, tx, machine); err != nil {
 				return registry.MutationResult{}, err
 			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO machine_backup_schedule_overrides(machine_id) VALUES(?) ON CONFLICT DO NOTHING", machine); err != nil {
+				return registry.MutationResult{}, err
+			}
 			var nextRevision int64
 			err := tx.QueryRowContext(ctx, `INSERT INTO machine_backup_schedules
 				(machine_id,revision,interval_seconds,cron,retention_seconds,next_at) VALUES(?,1,NULLIF(?,0),NULLIF(?,''),?,?)
@@ -92,6 +95,9 @@ func (s *Server) machineBackupScheduleRoutes() {
 		}
 		return s.mutate(w, r, p, body, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 			if err := requireBackupScheduleMachine(ctx, tx, machine); err != nil {
+				return registry.MutationResult{}, err
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO machine_backup_schedule_overrides(machine_id) VALUES(?) ON CONFLICT DO NOTHING", machine); err != nil {
 				return registry.MutationResult{}, err
 			}
 			_, err := tx.ExecContext(ctx, "DELETE FROM machine_backup_schedules WHERE machine_id=?", machine)
@@ -187,7 +193,8 @@ func (s *Server) ReconcileMachineBackups(ctx context.Context, now time.Time, ret
 		}
 	}
 	if retention {
-		allErrors = errors.Join(allErrors, s.retireMachineBackups(ctx, now, owner, control.ControlEpoch))
+		allErrors = errors.Join(allErrors, s.retireMachineBackups(ctx, now, owner, control.ControlEpoch),
+			s.reconcileSnapshotVersionRetention(ctx, now, owner, control.ControlEpoch))
 	}
 	return allErrors
 }

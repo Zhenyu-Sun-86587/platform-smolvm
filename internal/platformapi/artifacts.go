@@ -24,9 +24,10 @@ import (
 )
 
 type blobRequest struct {
-	Digest   string `json:"sha256"`
-	Size     int64  `json:"size_bytes"`
-	StageKey string `json:"stage_key,omitempty"`
+	Digest         string `json:"sha256"`
+	Size           int64  `json:"size_bytes"`
+	StageKey       string `json:"stage_key,omitempty"`
+	OrganizationID string `json:"organization_id,omitempty"`
 }
 
 func (s *Server) artifactRoutes() {
@@ -35,6 +36,9 @@ func (s *Server) artifactRoutes() {
 	s.route("POST /v1/snapshots/import", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		if err := p.Authorize("manage", ""); err != nil {
 			return err
+		}
+		if p.OrganizationID == "" {
+			return auth.ErrForbidden
 		}
 		ctl, err := s.DB.Control(r.Context())
 		if err != nil {
@@ -95,7 +99,7 @@ func (s *Server) artifactRoutes() {
 		if linkErr != nil && !errors.Is(linkErr, os.ErrExist) {
 			return linkErr
 		}
-		env := envelope(r, p, blobRequest{Digest: digest, Size: size, StageKey: stageKey})
+		env := envelope(r, p, blobRequest{Digest: digest, Size: size, StageKey: stageKey, OrganizationID: p.OrganizationID})
 		d, err := os.Open(dir)
 		if err != nil {
 			return err
@@ -135,7 +139,7 @@ func (s *Server) artifactRoutes() {
 			if err != nil {
 				return err
 			}
-			if err = p.Authorize("manage", snap.MachineID); err != nil {
+			if err = s.authorizeSnapshot(p, snap, auth.ActionManage); err != nil {
 				return err
 			}
 			mid := r.PathValue("machine")
@@ -234,6 +238,12 @@ func (s *Server) importSnapshot(ctx context.Context, j *lifecycle.Job) error {
 	if err != nil {
 		return err
 	}
+	if v.OrganizationID != "" {
+		if _, err := s.DB.DB().ExecContext(ctx, `INSERT INTO snapshot_import_ownership(snapshot_id,organization_id,imported_by)
+			VALUES(?,?,?) ON CONFLICT DO NOTHING`, id, v.OrganizationID, j.Op.PrincipalID); err != nil {
+			return err
+		}
+	}
 	a, err := snapshots.Import(dir, f, v.Size, cat.Trust)
 	if err != nil {
 		if e := cat.Quarantine(ctx, id); e != nil {
@@ -258,8 +268,9 @@ func (s *Server) importSnapshot(ctx context.Context, j *lifecycle.Job) error {
 }
 func (s *Server) deleteSnapshot(ctx context.Context, j *lifecycle.Job) error {
 	var v struct {
-		ID       string `json:"snapshot_id"`
-		Revision int64  `json:"revision"`
+		ID               string `json:"snapshot_id"`
+		Revision         int64  `json:"revision"`
+		VersionRetention bool   `json:"version_retention"`
 	}
 	if err := json.Unmarshal(j.Op.Request, &v); err != nil {
 		return err
@@ -267,12 +278,13 @@ func (s *Server) deleteSnapshot(ctx context.Context, j *lifecycle.Job) error {
 	if err := j.Stage(ctx, "delete_artifact", ""); err != nil {
 		return err
 	}
-	res, err := s.DB.DB().ExecContext(ctx, `UPDATE snapshots SET state='deleting',revision=revision+1 WHERE id=? AND revision=? AND state IN ('ready','quarantined')
+	prefix, filter := snapshotDeleteRetentionSQL(v.VersionRetention)
+	res, err := s.DB.DB().ExecContext(ctx, prefix+`UPDATE snapshots SET state='deleting',revision=revision+1 WHERE id=? AND revision=? AND state IN ('ready','quarantined')
 		AND NOT EXISTS (SELECT 1 FROM vm_snapshot_provenance WHERE snapshot_id=snapshots.id)
 		AND NOT EXISTS (SELECT 1 FROM snapshot_names WHERE ready_snapshot_id=snapshots.id)
 		AND NOT EXISTS (SELECT 1 FROM snapshot_pins WHERE snapshot_id=?)
 		AND NOT EXISTS (SELECT 1 FROM operations WHERE kind IN ('restore','rollback','snapshot_verify')
-			AND state NOT IN ('succeeded','failed','cancelled') AND json_extract(request_json,'$.snapshot_id')=?)`,
+			AND state NOT IN ('succeeded','failed','cancelled') AND json_extract(request_json,'$.snapshot_id')=?)`+filter,
 		v.ID, v.Revision, v.ID, v.ID)
 	if err != nil {
 		return err

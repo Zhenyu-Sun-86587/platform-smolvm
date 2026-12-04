@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -38,7 +39,10 @@ func organizationMachineCount(ctx context.Context, q queryer, org string) (Organ
 	var out OrganizationMachineQuota
 	err := q.QueryRowContext(ctx, `SELECT COALESCE(d.machine_limit,?),
 		(SELECT count(*) FROM machine_ownership own JOIN machines m ON m.id=own.machine_id
-		 WHERE own.organization_id=o.id AND m.deleted_at IS NULL)
+		 WHERE own.organization_id=o.id AND (m.deleted_at IS NULL OR EXISTS (
+		    SELECT 1 FROM operation_children c JOIN operations f ON f.id=c.operation_id
+		    WHERE c.machine_id=m.id AND c.state='quarantined' AND c.error_code='NATIVE_CHILD_ABORTED'
+		    AND f.state NOT IN ('succeeded','failed','cancelled') AND f.stage IN ('fork_retry','worker_fork_retry'))))
 		FROM organizations o LEFT JOIN organization_defaults d ON d.organization_id=o.id WHERE o.id=?`,
 		DefaultOrganizationMachineLimit, org).Scan(&out.Limit, &out.Used)
 	return out, notFound(err)
@@ -111,4 +115,49 @@ func DecideOrganizationMachineQuota(ctx context.Context, tx *sql.Tx, org, id, ap
 			ON CONFLICT(organization_id) DO UPDATE SET machine_limit=max(machine_limit,excluded.machine_limit)`, org, out.RequestedLimit)
 	}
 	return out, err
+}
+
+type OrganizationDefaults struct {
+	CPUCount             *uint8          `json:"cpu_count"`
+	MemoryMiB            *uint32         `json:"memory_mib"`
+	BackupSchedule       json.RawMessage `json:"backup_schedule"`
+	KeepSnapshotVersions *int            `json:"keep_snapshot_versions"`
+	IdleIgnoreOutbound   *bool           `json:"idle_ignore_outbound"`
+	BotProtection        *string         `json:"bot_protection"`
+}
+
+func readOrganizationDefaults(ctx context.Context, q queryer, org string) (OrganizationDefaults, error) {
+	var out OrganizationDefaults
+	if org == "" {
+		return out, nil
+	}
+	var schedule *string
+	err := q.QueryRowContext(ctx, `SELECT cpu_count,memory_mib,backup_schedule_json,keep_snapshot_versions,idle_ignore_outbound,bot_protection
+		FROM organization_defaults WHERE organization_id=?`, org).
+		Scan(&out.CPUCount, &out.MemoryMiB, &schedule, &out.KeepSnapshotVersions, &out.IdleIgnoreOutbound, &out.BotProtection)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	if schedule != nil {
+		out.BackupSchedule = json.RawMessage(*schedule)
+	}
+	return out, err
+}
+
+func (s *Store) OrganizationDefaults(ctx context.Context, org string) (OrganizationDefaults, error) {
+	return readOrganizationDefaults(ctx, s.reader, org)
+}
+
+func OrganizationDefaultsTx(ctx context.Context, tx *sql.Tx, org string) (OrganizationDefaults, error) {
+	return readOrganizationDefaults(ctx, tx, org)
+}
+
+func SaveOrganizationDefaults(ctx context.Context, tx *sql.Tx, org string, v OrganizationDefaults) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO organization_defaults
+			(organization_id,cpu_count,memory_mib,backup_schedule_json,keep_snapshot_versions,idle_ignore_outbound,bot_protection)
+		VALUES(?,?,?,?,?,?,?) ON CONFLICT(organization_id) DO UPDATE SET
+		cpu_count=excluded.cpu_count,memory_mib=excluded.memory_mib,backup_schedule_json=excluded.backup_schedule_json,
+		keep_snapshot_versions=excluded.keep_snapshot_versions,idle_ignore_outbound=excluded.idle_ignore_outbound,bot_protection=excluded.bot_protection`,
+		org, v.CPUCount, v.MemoryMiB, nullable(string(v.BackupSchedule)), v.KeepSnapshotVersions, v.IdleIgnoreOutbound, v.BotProtection)
+	return err
 }

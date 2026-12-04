@@ -15,9 +15,10 @@ import (
 
 func (s *Server) deleteVMSnapshot(ctx context.Context, j *lifecycle.Job) error {
 	var request struct {
-		ID              string `json:"snapshot_id"`
-		Revision        int64  `json:"revision"`
-		MachineBackupID string `json:"machine_backup_id"`
+		ID               string `json:"snapshot_id"`
+		Revision         int64  `json:"revision"`
+		MachineBackupID  string `json:"machine_backup_id"`
+		VersionRetention bool   `json:"version_retention"`
 	}
 	if err := json.Unmarshal(j.Op.Request, &request); err != nil {
 		return err
@@ -47,12 +48,13 @@ func (s *Server) deleteVMSnapshot(ctx context.Context, j *lifecycle.Job) error {
 			args = append(args, request.MachineBackupID, j.Op.ID)
 		}
 		args = append(args, request.ID)
-		mark, err := tx.ExecContext(ctx, `UPDATE snapshots SET state='deleting',revision=revision+1
+		prefix, filter := snapshotDeleteRetentionSQL(request.VersionRetention)
+		mark, err := tx.ExecContext(ctx, prefix+`UPDATE snapshots SET state='deleting',revision=revision+1
 			WHERE id=? AND revision=? AND state='ready'
 			AND NOT EXISTS(SELECT 1 FROM snapshot_names WHERE ready_snapshot_id=snapshots.id)
 			AND NOT EXISTS(`+pinCheck+`)
 			AND NOT EXISTS(SELECT 1 FROM operations WHERE kind IN ('vm_restore','vm_rollback','restore','rollback','snapshot_verify')
-				AND state NOT IN ('succeeded','failed','cancelled') AND json_extract(request_json,'$.snapshot_id')=?)`,
+				AND state NOT IN ('succeeded','failed','cancelled') AND json_extract(request_json,'$.snapshot_id')=?)`+filter,
 			args...)
 		if err != nil {
 			return err

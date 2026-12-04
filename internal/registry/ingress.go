@@ -47,11 +47,20 @@ func (s *Store) DefaultHTTPSPolicy(ctx context.Context, machine string) (Default
 	return readDefaultHTTPSPolicy(ctx, s.reader, machine)
 }
 
-func seedDefaultHTTPS(ctx context.Context, tx *sql.Tx, machine, source, kind string, captured json.RawMessage) error {
+func seedDefaultHTTPS(ctx context.Context, tx *sql.Tx, machine, source, kind string, captured json.RawMessage, organization ...string) error {
 	policy := DefaultHTTPSPolicy{Mode: "auto", BotProtection: "off"}
 	switch {
 	case kind == "create":
 		policy.Public = true
+		if len(organization) != 0 {
+			org, err := readOrganizationDefaults(ctx, tx, organization[0])
+			if err != nil {
+				return err
+			}
+			if org.BotProtection != nil {
+				policy.BotProtection = *org.BotProtection
+			}
+		}
 	case kind == "restore" || kind == rt.VMRestore:
 		if len(captured) != 0 {
 			var meta struct {

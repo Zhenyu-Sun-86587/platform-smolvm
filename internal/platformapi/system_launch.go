@@ -68,7 +68,7 @@ func (s *Server) prepareSystemCreate(ctx context.Context, input *lifecycle.Creat
 
 // Resolve operator defaults under the registry writer transaction. The
 // idempotency check precedes this callback, including on a recovered request.
-func (s *Server) createDefaults(input lifecycle.Create, boot templates.Spec, implicitBoot rt.BootMode, managed, useDefaultNetwork bool) func(context.Context, *sql.Tx) (json.RawMessage, json.RawMessage, error) {
+func (s *Server) createDefaults(input lifecycle.Create, boot templates.Spec, implicitBoot rt.BootMode, managed, useDefaultNetwork bool, organization ...string) func(context.Context, *sql.Tx) (json.RawMessage, json.RawMessage, error) {
 	return func(ctx context.Context, tx *sql.Tx) (json.RawMessage, json.RawMessage, error) {
 		defaults, err := s.readSettings(ctx, tx)
 		if err != nil {
@@ -81,6 +81,30 @@ func (s *Server) createDefaults(input lifecycle.Create, boot templates.Spec, imp
 			return nil, nil, errors.Join(registry.ErrInvalid, errors.New("the selected template cannot use the default boot mode"))
 		}
 		resolved := input
+		var org registry.OrganizationDefaults
+		if len(organization) != 0 {
+			org, err = registry.OrganizationDefaultsTx(ctx, tx, organization[0])
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		if resolved.Resources.CPUs == 0 {
+			resolved.Resources.CPUs = 1
+			if org.CPUCount != nil {
+				resolved.Resources.CPUs = *org.CPUCount
+			}
+		}
+		if resolved.Resources.Memory == 0 {
+			resolved.Resources.Memory = 512
+			if org.MemoryMiB != nil {
+				resolved.Resources.Memory = *org.MemoryMiB
+			}
+		}
+		if boot.BootMode == rt.BootSystem {
+			if err := resolved.ValidateSystemCreate(); err != nil {
+				return nil, nil, err
+			}
+		}
 		if input.Environment != nil {
 			config := *input.Environment
 			if config.Revision != 0 {

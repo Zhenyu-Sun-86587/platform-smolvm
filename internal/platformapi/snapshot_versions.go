@@ -20,7 +20,7 @@ func (s *Server) snapshotVersionRoutes() {
 		if err := p.Authorize(auth.ActionRead, ""); err != nil {
 			return err
 		}
-		result, err := s.Snapshots.ListVersions(r.Context(), r.PathValue("name"))
+		result, err := s.Snapshots.ListVersions(r.Context(), p.OrganizationID, p.ID, r.PathValue("name"))
 		if err != nil {
 			return err
 		}
@@ -40,11 +40,26 @@ func (s *Server) snapshotVersionRoutes() {
 		if err := decode(r, &req); err != nil {
 			return err
 		}
-		return s.mutate(w, r, p, req, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
-			result, err := snapshots.Promote(ctx, tx, r.PathValue("name"), req.Version, expected)
+		intent := struct{ Organization, Version string }{p.OrganizationID, req.Version}
+		return s.mutate(w, r, p, intent, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+			result, err := snapshots.Promote(ctx, tx, p.OrganizationID, p.ID, r.PathValue("name"), req.Version, expected)
 			return registry.MutationResult{Response: lifecycle.JSON(result)}, snapshotUseError(err)
 		})
 	})
+}
+
+// Named versions and imported artifacts carry their own organization and reader.
+func (s *Server) authorizeSnapshot(p auth.Principal, item snapshots.Snapshot, action string) error {
+	if item.OrganizationID == "" {
+		if item.MachineID == "" {
+			return registry.ErrNotFound
+		}
+		return p.Authorize(action, item.MachineID)
+	}
+	if item.OrganizationID != p.OrganizationID || (!item.Shared && item.CapturedBy != p.ID) {
+		return registry.ErrNotFound
+	}
+	return p.Authorize(action, "")
 }
 
 func snapshotUseError(err error) error {
@@ -60,7 +75,7 @@ func managedAutomationPolicyMismatch() error {
 
 func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v copyRequest, item snapshots.Snapshot) (registry.SnapshotRestore, error) {
 	resolved := registry.SnapshotRestore{Kind: "restore"}
-	if err := p.Authorize(auth.ActionManage, item.MachineID); err != nil {
+	if err := s.authorizeSnapshot(p, item, auth.ActionManage); err != nil {
 		return resolved, err
 	}
 	if item.Checkpoint {
