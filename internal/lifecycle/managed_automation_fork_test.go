@@ -156,6 +156,12 @@ func testManagedAutomationFork(t *testing.T, isolated bool) {
 				t.Fatalf("batch child has different isolation: %+v %v", target, err)
 			}
 			rows, err := readCopyableAutomationJobs(ctx, engine.DB.ReadDB(), target.MachineID)
+			if target.State != "ready" {
+				if err != nil || len(rows) != 0 {
+					t.Fatalf("unpublished isolated child received definitions: %+v %v", rows, err)
+				}
+				continue
+			}
 			if err != nil || len(rows) != 2 {
 				t.Fatalf("isolated batch child did not receive the paused definitions: %+v %v", rows, err)
 			}
