@@ -186,6 +186,7 @@ truncate -s 16M "$tmp/art/guest/system-debian.ext4"
 packer=$scripts/pack-selfhost-release.sh
 "$packer" --tag vtest --artifacts-dir art --out-dir release --monolith >pack-log
 cmp "$tmp/art/kernel/$kernel_asset" "$tmp/release/$kernel_asset"
+cmp "$setup" "$tmp/release/setup.sh"
 test -s "$tmp/release/$kernel_asset.sha256"
 (cd "$tmp/release" && sha256sum -c ./*.sha256)
 tar -xzf "$tmp/release/deepfork-smolvm-vtest-linux-amd64.tar.gz"
@@ -264,14 +265,67 @@ cp "$TEST_RELEASE_DIR/${src##*/}" "$out"
 CURL
 chmod +x "$tmp/bin/curl"
 # Exclude an installed /usr/local/bin/deepfork-deploy to exercise fresh bootstrap.
-env -u DEEPFORK_DEPLOY_BIN PATH="$tmp/bin:$(getconf PATH)" TEST_RELEASE_DIR="$tmp/release" XDG_CACHE_HOME="$tmp/cache" \
-    "$tmp/bootstrap/setup.sh" --release-tag vtest --artifacts-dir "$tmp/path with spaces" --dry-run control-plane --yes >downloaded
+bootstrap=(env -u DEEPFORK_DEPLOY_BIN PATH="$tmp/bin:$(getconf PATH)" TEST_RELEASE_DIR="$tmp/release" XDG_CACHE_HOME="$tmp/cache")
+"${bootstrap[@]}" "$tmp/bootstrap/setup.sh" --release-tag vtest --artifacts-dir "$tmp/path with spaces" --dry-run control-plane --yes >downloaded
 grep -Fq "$tmp/path with spaces" downloaded
 if LC_ALL=C grep -q $'\033' downloaded; then exit 1; fi
+
+cat "$tmp/release/setup.sh" | "${bootstrap[@]}" bash -s -- --release-tag vtest control-plane --dry-run >piped
+grep -Fq 'Dry run' piped
+if LC_ALL=C grep -q $'\033' piped; then exit 1; fi
+"${bootstrap[@]}" XDG_CACHE_HOME="$tmp/pty-cache" TERM=xterm python3 - "$tmp/release/setup.sh" <<'PY'
+import errno
+import os
+import pty
+import select
+import signal
+import sys
+import time
+
+pid, terminal = pty.fork()
+if pid == 0:
+    os.execlp("bash", "bash", "-c", 'cat "$1" | bash -s -- --release-tag vtest --dry-run', "bootstrap", sys.argv[1])
+
+output = bytearray()
+
+def read_until(sequence):
+    deadline = time.monotonic() + 10
+    while sequence not in output:
+        timeout = max(0, deadline - time.monotonic())
+        assert select.select([terminal], [], [], timeout)[0], output
+        try:
+            chunk = os.read(terminal, 4096)
+        except OSError as error:
+            if error.errno != errno.EIO:
+                raise
+            chunk = b""
+        assert chunk, output
+        output.extend(chunk)
+
+waited = False
+try:
+    read_until(b"\x1b[?1049h")
+    assert b"Downloading the deployment installer" in output
+    os.write(terminal, b"\x03")
+    read_until(b"\x1b[?1049l")
+    _, status = os.waitpid(pid, 0)
+    waited = True
+    assert os.waitstatus_to_exitcode(status) in (0, 130), output
+finally:
+    os.close(terminal)
+    if not waited:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        os.waitpid(pid, 0)
+PY
+test -x "$tmp/pty-cache/deepfork-deploy/Zhenyu-Sun-86587/platform-smolvm/vtest/deepfork-deploy-linux-amd64"
+
 printf 'bad checksum\n' >"$tmp/release/deepfork-deploy-linux-amd64.sha256"
 if env -u DEEPFORK_DEPLOY_BIN PATH="$tmp/bin:$(getconf PATH)" TEST_RELEASE_DIR="$tmp/release" XDG_CACHE_HOME="$tmp/badcache" \
     "$tmp/bootstrap/setup.sh" --release-tag vtest --help >/dev/null 2>&1; then exit 1; fi
-echo 'PASS standalone binary, release checksums, offline bootstrap and argv forwarding'
+echo 'PASS standalone bootstrap, release checksums, argv forwarding and interactive pipe'
 
 (umask 077; python3 "$helper" build-bundle --artifacts-dir "$tmp/art" --bundle-dir "$tmp/bundle") >bundle-out.json
 for directory in "$tmp/bundle" "$tmp/bundle/lib" "$tmp/bundle/guest"; do

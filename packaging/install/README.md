@@ -1,5 +1,15 @@
 # Sandbox Platform release and maintenance
 
+## 自托管安装
+
+在 Linux x86-64 服务器的终端里运行这一行，进入安装向导。
+
+```sh
+curl -fsSL https://github.com/Zhenyu-Sun-86587/platform-smolvm/releases/latest/download/setup.sh | sudo bash
+```
+
+脚本下载并核验单文件 Go 安装器。向导会根据所选角色下载对应的发布包，适用于全量安装、独立控制面和独立计算节点。已经是 root 时可以直接用 `bash`。自动化可以用 `sudo bash -s -- --yes` 传参，带 `--dry-run` 可先查看计划。
+
 ## Managed releases
 
 Build the platform binaries on Linux x86-64 with CGO from a clean checkout of the release commit. Set the build version with `-ldflags "-X sandbox-platform/internal/buildinfo.Version=$version"` and keep Go VCS metadata. The managed inputs JSON specifies absolute paths to the following build inputs.

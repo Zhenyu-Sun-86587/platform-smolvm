@@ -56,6 +56,7 @@ if "$monolith"; then
     chmod 755 "$tree" "$tree"/{runtime,firmware,guest}
     tar "${tar_flags[@]}" -C "$stage" -cf "$stage/assets/$top.tar.gz" "$top"
 fi
+install -m755 "$tree/setup.sh" "$stage/assets/setup.sh"
 install -m755 "$tree/deepfork-deploy" "$stage/assets/deepfork-deploy-linux-amd64"
 kernel=linux-image-6.18.65-smolvm-cow-pmd-ksm-amd64.deb
 if [[ -f $artifacts/kernel/$kernel ]]; then
