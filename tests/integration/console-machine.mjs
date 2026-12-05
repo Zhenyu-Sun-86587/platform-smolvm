@@ -14,8 +14,8 @@ const page = await browser.newPage({ viewport: { width: 1117, height: 897 } })
 // streams and WebSockets use the running binary, including its normal session/CSRF checks.
 const dist = process.env.CONSOLE_DIST
 if (dist) {
-  await page.route(origin + "/", route => route.fulfill({ path: join(dist, "index.html") }))
-  await page.route(origin + "/assets/*", route => {
+  await page.context().route(origin + "/", route => route.fulfill({ path: join(dist, "index.html") }))
+  await page.context().route(origin + "/assets/*", route => {
     const name = basename(new URL(route.request().url()).pathname)
     return /^[\w.-]+$/.test(name) ? route.fulfill({ path: join(dist, "assets", name) }) : route.abort()
   })
@@ -160,53 +160,60 @@ async function terminal() {
   let output = ""
   let resize = false
   let count = 0
-  page.on("websocket", socket => {
-    if (!socket.url().includes("/attach?")) return
-    count++
-    socket.on("framereceived", ({ payload }) => { if (Buffer.isBuffer(payload)) output += payload.toString() })
-    socket.on("framesent", ({ payload }) => {
-      if (typeof payload === "string" && JSON.parse(payload).type === "resize") resize = true
+  const popup = page.waitForEvent("popup").then(terminalPage => {
+    terminalPage.on("websocket", socket => {
+      if (!socket.url().includes("/attach?")) return
+      count++
+      socket.on("framereceived", ({ payload }) => { if (Buffer.isBuffer(payload)) output += payload.toString() })
+      socket.on("framesent", ({ payload }) => {
+        if (typeof payload === "string" && JSON.parse(payload).type === "resize") resize = true
+      })
     })
+    return terminalPage
   })
-  const started = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === path + "/execs")
-  await page.getByRole("button", { name: /Web terminal/i }).click()
+  const started = page.context().waitForEvent("response", { predicate: r =>
+    r.request().method() === "POST" && new URL(r.url()).pathname === path + "/execs" })
+  await page.getByRole("dialog").last().getByRole("link", { name: /Web terminal/i }).click()
+  const terminalPage = await popup
   const response = await started
   assert.ok(response.ok(), "Start PTY returned " + response.status())
   const { exec_id } = await response.json()
   const startRequest = response.request().postDataJSON()
   assert.deepEqual([startRequest.tty, startRequest.interactive, startRequest.cwd, startRequest.user], [true, true, "/", "root"])
   assert.equal(startRequest.env.TERM, "xterm-256color")
-  await page.getByText("Connected", { exact: true }).first().waitFor()
-  assert.ok(new URL(page.url()).hash.endsWith("/" + exec_id))
-  await page.setViewportSize({ width: 860, height: 700 })
-  const input = page.locator(".xterm-helper-textarea")
+  await terminalPage.getByText("Connected", { exact: true }).first().waitFor()
+  assert.ok(new URL(terminalPage.url()).hash.endsWith("/" + exec_id))
+  await terminalPage.setViewportSize({ width: 860, height: 700 })
+  const input = terminalPage.locator(".xterm-helper-textarea")
   await input.focus()
-  await page.keyboard.type(String.raw`printf 'console-%s:%s:%s\n' "$(id -un)" "$HOME" "$PWD"`)
-  await page.keyboard.press("Enter")
+  await terminalPage.keyboard.type(String.raw`printf 'console-%s:%s:%s\n' "$(id -un)" "$HOME" "$PWD"`)
+  await terminalPage.keyboard.press("Enter")
   const identity = "console-pock:/home/pock:/home/pock/workspace"
   for (let i = 0; i < 60 && !output.includes(identity); i++) await delay(150)
   assert.ok(output.includes(identity), "Unexpected login, home, or workspace")
-  await page.keyboard.type("cd /tmp")
-  await page.keyboard.press("Enter")
-  await page.keyboard.type("ls -d /tmp")
-  await page.keyboard.press("Enter")
-  await page.keyboard.press("ArrowUp")
-  await page.keyboard.press("Enter")
+  await terminalPage.keyboard.type("cd /tmp")
+  await terminalPage.keyboard.press("Enter")
+  await terminalPage.keyboard.type("ls -d /tmp")
+  await terminalPage.keyboard.press("Enter")
+  await terminalPage.keyboard.press("ArrowUp")
+  await terminalPage.keyboard.press("Enter")
   const plain = () => output.replace(/\x1b\[[0-9;?]*[A-Za-z~]/g, "").replace(/\r/g, "")
   for (let i = 0; i < 60 && plain().split("\n/tmp\n").length < 3; i++) await delay(150)
   assert.match(plain(), /pock@Console-verification:\/tmp\$ /, "Missing working-directory prompt")
   assert.ok(plain().split("\n/tmp\n").length >= 3, "Up-arrow should repeat the previous command")
   assert.ok(resize, "Missing PTY resize")
-  await screenshot("live-terminal")
-  await page.reload()
-  await page.getByText("Connected", { exact: true }).first().waitFor()
-  assert.ok(new URL(page.url()).hash.endsWith("/" + exec_id))
+  if (process.env.CONSOLE_EVIDENCE)
+    await terminalPage.screenshot({ path: join(process.env.CONSOLE_EVIDENCE, "live-terminal.png"), animations: "disabled" })
+  await terminalPage.reload()
+  await terminalPage.getByText("Connected", { exact: true }).first().waitFor()
+  assert.ok(new URL(terminalPage.url()).hash.endsWith("/" + exec_id))
   assert.equal(count, 2, "Refresh must attach to the same exec")
-  await page.locator(".xterm-helper-textarea").focus()
-  await page.keyboard.type("exit 7")
-  await page.keyboard.press("Enter")
-  await page.getByText(/Session exited \(7\)/).waitFor()
+  await terminalPage.locator(".xterm-helper-textarea").focus()
+  await terminalPage.keyboard.type("exit 7")
+  await terminalPage.keyboard.press("Enter")
+  await terminalPage.getByText(/Session exited \(7\)/).waitFor()
   assert.equal((await get(path + "/execs")).items.filter(item => item.exec_id === exec_id).length, 1)
+  await terminalPage.close()
   return { exec_id, attachCount: count, resize, shellOutput: true, exit: 7 }
 }
 
@@ -430,7 +437,7 @@ async function volume() {
 }
 
 try {
-  await page.addInitScript(() => localStorage.setItem("sandbox.lang", "en"))
+  await page.context().addInitScript(() => localStorage.setItem("sandbox.lang", "en"))
   let desktopSession
   if (scenario === "desktop-link") {
     assert.equal(network, origin + "/#/desktop/" + encodeURIComponent(machineOrRuntime))
@@ -446,7 +453,7 @@ try {
   await page.getByLabel("Username").fill("owner")
   await page.getByLabel("Password").fill(readFileSync(0, "utf8"))
   await page.getByRole("button", { name: "Sign in" }).click()
-  assert.ok(["create", "data-disk", "suggest-name", "guest", "desktop", "desktop-link", "observe"].includes(scenario))
+  assert.ok(["create", "data-disk", "suggest-name", "guest", "terminal-backup", "desktop", "desktop-link", "observe"].includes(scenario))
   let result
   if (scenario === "create") result = await createMachine()
   else if (scenario === "suggest-name") result = await createWithSuggestedName()
@@ -454,10 +461,11 @@ try {
   else if (scenario === "desktop") result = await desktop()
   else if (scenario === "desktop-link") result = await desktopLink(desktopSession)
   else if (scenario === "observe") result = await observations()
+  else if (scenario === "terminal-backup") result = { terminal: await terminal(), backups: await backups() }
   else {
     const fileResult = await files()
     await page.getByRole("navigation", { name: "Machine sections" }).getByRole("link", { name: "Overview" }).click()
-    result = { files: fileResult, terminal: await terminal(), backups: await backups() }
+    result = { files: fileResult, terminal: await terminal() }
   }
   assert.deepEqual(errors, [])
   console.log(JSON.stringify(result))

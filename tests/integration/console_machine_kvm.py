@@ -98,7 +98,7 @@ def run(args, root, stack):
     wait_for(lambda: platform.guest(execution, ["/bin/cat", "/proc/1/comm"]) == b"systemd\n",
              retry=(OSError, RuntimeError))
     failed = []
-    for suite in ("guest", "observe"):
+    for suite in ("guest", "observe", "terminal-backup"):
         if args.suite in (suite, "all"):
             try:
                 browser(suite, machine)
@@ -106,7 +106,7 @@ def run(args, root, stack):
                 if args.suite != "all":
                     raise
                 failed.append(suite)
-    if args.suite in ("guest", "observe"):
+    if args.suite in ("guest", "observe", "terminal-backup"):
         assert platform.context(machine)[1] == execution
         print(json.dumps(dict(bundle=platform.bundle_id, execution_epoch=execution["execution_epoch"],
                               suite=args.suite)), flush=True)
@@ -145,7 +145,7 @@ def main():
     parser.add_argument("--chromium-library-dir", type=Path)
     parser.add_argument("--evidence-dir", type=lambda value: Path(value).resolve(strict=True),
                         help="Existing directory for screenshots from the disposable guest")
-    parser.add_argument("--suite", choices=["guest", "desktop", "desktop-link", "observe", "data-disk", "suggest-name", "all"], default="all",
+    parser.add_argument("--suite", choices=["guest", "terminal-backup", "desktop", "desktop-link", "observe", "data-disk", "suggest-name", "all"], default="all",
                         help="The desktop check requires an image with Xvfb and x11vnc installed")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
