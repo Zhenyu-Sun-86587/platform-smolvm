@@ -9,6 +9,7 @@ import { api, useCollection } from "./api"
 import { Callout, label, Records, Section, State, useRemote } from "./common"
 import { guestWorkspace } from "./guest-workspace"
 import { CommandPreview } from "./features/catalog/CommandPreview"
+import { SettingsSwitch } from "./features/settings/SettingsSwitch"
 import { machineHref } from "./routes"
 import { Button, EmptyState, Modal, PageHeader, Skeleton } from "./ui"
 
@@ -90,6 +91,7 @@ function StartAgentSessionModal({ open, onOpenChange, machineId, harnesses, harn
   const [cwd, setCwd] = useState<string>(guestWorkspace)
   const [instructions, setInstructions] = useState("")
   const [prompt, setPrompt] = useState("")
+  const [idleReclaim, setIdleReclaim] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>()
 
@@ -107,6 +109,7 @@ function StartAgentSessionModal({ open, onOpenChange, machineId, harnesses, harn
         ...(model.trim() ? { model: model.trim() } : {}),
         ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
         ...(instructions.trim() ? { instructions: instructions.trim() } : {}),
+        ...(idleReclaim ? { idle_reclaim: true } : {}),
         request_id: requestId,
       })
       let sessionId: string | undefined
@@ -121,6 +124,7 @@ function StartAgentSessionModal({ open, onOpenChange, machineId, harnesses, harn
       }
       void op
       setPrompt("")
+      setIdleReclaim(false)
       onStarted(sessionId)
     } catch (err) {
       setError(err)
@@ -129,11 +133,17 @@ function StartAgentSessionModal({ open, onOpenChange, machineId, harnesses, harn
     }
   }
 
-  return <Modal open={open} onOpenChange={next => { if (!busy) onOpenChange(next) }} busy={busy} size="md"
+  function changeOpen(next: boolean) {
+    if (busy) return
+    if (!next) setIdleReclaim(false)
+    onOpenChange(next)
+  }
+
+  return <Modal open={open} onOpenChange={changeOpen} busy={busy} size="md"
     title={t("Start agent session", "启动智能体会话")}
     description={t("Launch an interactive coding agent inside this machine.", "在这台机器中启动交互式编程智能体。")}
     footer={<>
-      <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>{t("Cancel", "取消")}</Button>
+      <Button variant="ghost" onClick={() => changeOpen(false)} disabled={busy}>{t("Cancel", "取消")}</Button>
       <Button variant="primary" type="submit" form="start-agent-session-form" disabled={busy || !chosenHarness.trim()}>
         {busy ? t("Starting…", "正在启动…") : t("Start session", "启动会话")}
       </Button>
@@ -170,9 +180,18 @@ function StartAgentSessionModal({ open, onOpenChange, machineId, harnesses, harn
           onChange={event => setPrompt(event.target.value)} />
       </label>
       <details className="disclosure">
-        <summary>{t("System instructions (optional)", "系统指令（选填）")}</summary>
+        <summary>{t("Session settings", "会话设置")}</summary>
+        <div className="field-pair">
+          <div>
+            <strong>{t("Reclaim idle process", "空闲时回收进程")}</strong>
+            <p className="muted" id="agent-idle-reclaim-description">{t("Stop the agent process after 60 seconds idle. The next message resumes the same session.",
+              "持续空闲 60 秒后停止进程。下次发消息时继续原会话。")}</p>
+          </div>
+          <SettingsSwitch label={t("Reclaim idle process", "空闲时回收进程")} description="agent-idle-reclaim-description"
+            checked={idleReclaim} disabled={busy} onChange={() => setIdleReclaim(value => !value)} />
+        </div>
         <label className="field" style={{ paddingTop: 8 }}>
-          <span>{t("Instructions", "指令")}</span>
+          <span>{t("System instructions (optional)", "系统指令（选填）")}</span>
           <textarea rows={2} value={instructions} disabled={busy} placeholder={t("Additional harness instructions…", "输入智能体工具的补充指令…")}
             onChange={event => setInstructions(event.target.value)} />
         </label>
