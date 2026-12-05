@@ -184,12 +184,7 @@ func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
 	if err != nil {
 		return err
 	}
-	// Fork batch admission has one isolation setting for all children.
-	isolated, err := j.IsolatedMachine(ctx, j.Op.Children[0].MachineID)
-	if err != nil {
-		return err
-	}
-	copyJobs := !isolated && (input.ManagedAutomations == nil || *input.ManagedAutomations)
+	copyJobs := input.ManagedAutomations == nil || *input.ManagedAutomations
 	if j.Binding.PowerState == registry.PowerRunning && (input.ManagedAgentSessions || hasJobs || input.ManagedAutomations != nil && *input.ManagedAutomations) {
 		j.Intent.Fork.AgentGate = &managedAgentFork{
 			CaptureAutomation: hasJobs || input.ManagedAutomations != nil && *input.ManagedAutomations,

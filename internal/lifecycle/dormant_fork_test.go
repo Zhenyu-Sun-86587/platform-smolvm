@@ -209,7 +209,7 @@ func TestDormantForkKeepsSourceFencedAndChoosesSavedMemoryOrDisks(t *testing.T) 
 			}
 			childID := finished.Children[0].MachineID
 			isolated := tc.isolatedSource || tc.isolatedTarget
-			checkDormantForkAutomation(t, engine, finished, childID, owner, isolated)
+			checkDormantForkAutomation(t, engine, finished, childID, owner)
 
 			policy := worker.launch.Parameters.NetworkPolicy
 			if power == registry.PowerHibernated {
@@ -274,7 +274,7 @@ func seedDormantForkAutomation(t *testing.T, engine *Engine, owner string) {
 	}
 }
 
-func checkDormantForkAutomation(t *testing.T, engine *Engine, op registry.Operation, childID, owner string, isolated bool) {
+func checkDormantForkAutomation(t *testing.T, engine *Engine, op registry.Operation, childID, owner string) {
 	t.Helper()
 	ctx, db := t.Context(), engine.DB.ReadDB()
 	source, err := automation.GetJob(ctx, db, automation.JobID("original", dormantForkAutomationPath))
@@ -292,12 +292,6 @@ func checkDormantForkAutomation(t *testing.T, engine *Engine, op registry.Operat
 		(SELECT COUNT(*) FROM automation_jobs WHERE machine_id=?),
 		(SELECT COUNT(*) FROM automation_runs WHERE machine_id=?)`, childID, childID).Scan(&jobs, &runs); err != nil {
 		t.Fatal(err)
-	}
-	if isolated {
-		if result.Count != 0 || jobs != 0 || runs != 0 {
-			t.Fatalf("isolated child inherited Jobs: result %s, jobs %d, runs %d", op.Result, jobs, runs)
-		}
-		return
 	}
 	if result.Count != 1 || jobs != 1 || runs != 0 {
 		t.Fatalf("child did not receive just one definition: result %s, jobs %d, runs %d", op.Result, jobs, runs)

@@ -156,15 +156,24 @@ func testManagedAutomationFork(t *testing.T, isolated bool) {
 				t.Fatalf("batch child has different isolation: %+v %v", target, err)
 			}
 			rows, err := readCopyableAutomationJobs(ctx, engine.DB.ReadDB(), target.MachineID)
-			if err != nil || len(rows) != 0 {
-				t.Fatalf("isolated batch child received automations: %+v %v", rows, err)
+			if err != nil || len(rows) != 2 {
+				t.Fatalf("isolated batch child did not receive the paused definitions: %+v %v", rows, err)
+			}
+			for _, job := range rows {
+				if job.State != "paused" || job.SourceDeviceID != "" || job.SourceBinding != "unbound" || job.TaskID != "" ||
+					job.RunID != "" || job.SourceCredentialID != "" {
+					t.Fatalf("isolated batch child retained execution authority: %+v", job)
+				}
 			}
 		}
-		return
+	}
+	wantDevice := active.SourceDeviceID
+	if isolated {
+		wantDevice = ""
 	}
 	childJob, err := automation.GetJob(ctx, engine.DB.ReadDB(), childJobID)
 	if err != nil || !worker.disposed || current.Children[0].State != "ready" || childJob.State != "paused" || childJob.TaskID != "" ||
-		childJob.Generation != 1 || childJob.SourceDeviceID != "device_source" || len(childJob.Registrations) != 1 || childJob.Registrations[0].ProviderID != "" {
+		childJob.Generation != 1 || childJob.SourceDeviceID != wantDevice || len(childJob.Registrations) != 1 || childJob.Registrations[0].ProviderID != "" {
 		t.Fatalf("managed child projection %+v %#v: %v", childJob, current, err)
 	}
 	source, err := automation.GetJob(ctx, engine.DB.ReadDB(), active.ID)

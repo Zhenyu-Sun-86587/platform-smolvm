@@ -64,10 +64,6 @@ func (j *Job) IsolatedMachine(ctx context.Context, machine string) (bool, error)
 // Save just the definitions and descriptions for copies without a live Job
 // barrier, such as a stopped source or a clean task snapshot.
 func (j *Job) CapturePausedJobDefinitions(ctx context.Context, machine string) (json.RawMessage, int, error) {
-	isolated, err := j.IsolatedMachine(ctx, machine)
-	if err != nil || isolated {
-		return nil, 0, err
-	}
 	tx, err := j.DB.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, 0, err
@@ -106,8 +102,13 @@ func (j *Job) RestorePausedJobDefinitions(ctx context.Context, tx *sql.Tx, machi
 }
 
 func (j *Job) savePausedForkAutomations(ctx context.Context, tx *sql.Tx, child string, jobs []automation.JobRecord) error {
+	spec, err := j.DB.GetMachineSpecTx(ctx, tx, child)
+	if err != nil {
+		return err
+	}
+	isolated := spec.Current.Isolated != nil && *spec.Current.Isolated
 	for _, source := range jobs {
-		job := j.derivePausedAutomation(child, source)
+		job := j.derivePausedAutomation(child, source, isolated)
 		if err := automation.SaveJob(ctx, tx, job); err != nil {
 			return err
 		}
@@ -120,9 +121,9 @@ func (j *Job) savePausedForkAutomations(ctx context.Context, tx *sql.Tx, child s
 	return nil
 }
 
-func (j *Job) derivePausedAutomation(child string, source automation.JobRecord) automation.JobRecord {
+func (j *Job) derivePausedAutomation(child string, source automation.JobRecord, isolated bool) automation.JobRecord {
 	job := pausedAutomation(child, source)
-	if job.PrincipalID != j.Op.PrincipalID {
+	if isolated || job.PrincipalID != j.Op.PrincipalID {
 		job.SourceDeviceID, job.SourceBinding = "", ""
 	}
 	job.PrincipalID = j.Op.PrincipalID

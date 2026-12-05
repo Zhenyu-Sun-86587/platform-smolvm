@@ -127,8 +127,13 @@ func (j *Job) disposeManagedSnapshot(ctx context.Context, ref rt.ExecutionRef, g
 }
 
 func (j *Job) savePausedSnapshotAutomations(ctx context.Context, tx *sql.Tx, machine string, saved []capturedSnapshotAutomation) error {
+	spec, err := j.DB.GetMachineSpecTx(ctx, tx, machine)
+	if err != nil {
+		return err
+	}
+	isolated := spec.Current.Isolated != nil && *spec.Current.Isolated
 	for _, item := range saved {
-		job := j.derivePausedAutomation(machine, item.Definition)
+		job := j.derivePausedAutomation(machine, item.Definition, isolated)
 		if err := automation.SaveJob(ctx, tx, job); err != nil {
 			return err
 		}

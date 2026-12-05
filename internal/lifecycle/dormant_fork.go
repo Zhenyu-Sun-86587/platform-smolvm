@@ -74,11 +74,7 @@ func (j *Job) driveDormantFork(ctx context.Context, routeErr error) error {
 			return j.fail(ctx, &Failure{"STATE_CONFLICT", "the fork child does not have a fresh Worker binding"})
 		}
 		plan := &dormantForkIntent{Power: j.Binding.PowerState, Source: source, Target: target}
-		isolated, err := j.IsolatedMachine(ctx, child.MachineID)
-		if err != nil {
-			return err
-		}
-		if !isolated && (input.ManagedAutomations == nil || *input.ManagedAutomations) {
+		if input.ManagedAutomations == nil || *input.ManagedAutomations {
 			plan.PausedJobs, plan.PausedJobCount, err = j.CapturePausedJobDefinitions(ctx, j.Binding.MachineID)
 			if err != nil {
 				return err

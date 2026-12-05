@@ -272,15 +272,14 @@ func testManagedAutomationSnapshot(t *testing.T, isolated bool) {
 	}
 	child = drive(child.ID, nil)
 	job, err := automation.GetJob(ctx, db.ReadDB(), childJobID)
+	wantDevice := background.SourceDeviceID
 	if isolated {
-		if child.State != registry.Succeeded || !errors.Is(err, registry.ErrNotFound) || strings.Contains(string(child.Result), "paused_automations") {
-			t.Fatalf("isolated restore projected automations: %s %+v %v", child.Result, job, err)
-		}
-		return
+		wantDevice = ""
 	}
 	if err != nil || child.State != registry.Succeeded || !strings.Contains(string(child.Result), `"paused_automations":5`) ||
 		job.State != "paused" || job.Generation != 1 || job.RunID != "" || job.TaskID != "" || job.CredentialID != "" ||
-		job.Registrations[0].ProviderID != "" || job.Bindings[0].ConnectionID != "" || job.SourceDeviceID != background.SourceDeviceID {
+		job.Registrations[0].ProviderID != "" || job.Bindings[0].ConnectionID != "" || job.SourceDeviceID != wantDevice ||
+		isolated && job.SourceBinding != "unbound" {
 		t.Fatalf("restored Job has unexpected state or resources: %s %+v %v", child.Result, job, err)
 	}
 	var display string

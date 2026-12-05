@@ -752,11 +752,7 @@ func (s *Server) restore(ctx context.Context, j *lifecycle.Job, old *registry.Bi
 	x.GuestManagementStatus = "ready"
 	x.GuestManagementEvidence = lifecycle.JSON(map[string]any{"task_manager": reply.Binding, "ssh_ready": true, "ssh_host_key": pub, "ssh_key_revision": keyRev})
 	result := map[string]any{"machine_id": m.ID, "snapshot_id": item.ID}
-	isolated, err := j.IsolatedMachine(ctx, m.ID)
-	if err != nil {
-		return err
-	}
-	copyJobs := j.Op.Kind != "rollback" && !isolated && len(manifest.JobDefinitions) > 0
+	copyJobs := j.Op.Kind != "rollback" && len(manifest.JobDefinitions) > 0
 	if copyJobs {
 		result["paused_automations"] = manifest.JobDefinitionCount
 	}
