@@ -137,7 +137,7 @@ func TestGuestAppToolsRequireCurrentMachineBinding(t *testing.T) {
 	}
 	cataloguePath := guestToolsPath + "/catalogue?toolkit=github"
 	denied := call(allowed, "GET", cataloguePath, "", allowed.token, "", 409)
-	if !strings.Contains(string(denied), "sandboxctl auth composio bind m_tools github") {
+	if !strings.Contains(string(denied), "pock auth composio bind m_tools github") {
 		t.Fatalf("missing authorization instructions: %s", denied)
 	}
 

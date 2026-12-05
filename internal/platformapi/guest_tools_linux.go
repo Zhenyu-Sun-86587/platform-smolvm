@@ -11,6 +11,7 @@ import (
 
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/automation"
+	"sandbox-platform/internal/brand"
 	"sandbox-platform/internal/composio"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
@@ -20,8 +21,8 @@ const guestToolsPath = "/v1/guest/tools"
 
 func guestToolAuthorization(machine, toolkit string) error {
 	return &lifecycle.Failure{Code: "COMPOSIO_REAUTH_REQUIRED", Message: fmt.Sprintf(
-		"Ask the machine owner to connect the app with sandboxctl auth composio connect %s, then run sandboxctl auth composio bind %s %s CONNECTION.",
-		toolkit, machine, toolkit)}
+		"Ask the machine owner to connect the app with %[1]s auth composio connect %[2]s, then run %[1]s auth composio bind %[3]s %[2]s CONNECTION.",
+		brand.Command, toolkit, machine)}
 }
 
 func (s *Server) guestToolRoutes(mux *http.ServeMux, peer auth.AttestedGuestContext, verify guestVerifier) {

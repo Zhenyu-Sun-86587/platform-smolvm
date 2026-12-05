@@ -67,7 +67,7 @@ func TestUntrustedLoginShowsFingerprintWithoutSaving(t *testing.T) {
 	root.SetOut(io.Discard)
 	root.SetArgs([]string{"--config-dir", t.TempDir(), "auth", "login", host.URL, "--json", "--browser"})
 	err := root.Execute()
-	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%x", sha256.Sum256(host.Certificate().Raw))) || !strings.Contains(err.Error(), "sandboxctl pair") {
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%x", sha256.Sum256(host.Certificate().Raw))) || !strings.Contains(err.Error(), "pock pair") {
 		t.Fatalf("missing TLS guidance: %v", err)
 	}
 	if cli.certSHA256 != "" {

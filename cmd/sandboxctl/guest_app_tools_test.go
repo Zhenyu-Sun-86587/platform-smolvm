@@ -40,7 +40,7 @@ func TestGuestRunDiscoversInspectsAndInvokesAppTools(t *testing.T) {
 			return reply(200, `{"toolkits":["github"]}`)
 		case "/v1/guest/tools/catalogue":
 			if r.URL.Query().Get("toolkit") == "slack" {
-				return reply(409, `{"error":{"code":"COMPOSIO_REAUTH_REQUIRED","message":"Ask the machine owner to run sandboxctl auth composio bind m_tools slack CONNECTION."}}`)
+				return reply(409, `{"error":{"code":"COMPOSIO_REAUTH_REQUIRED","message":"Ask the machine owner to run pock auth composio bind m_tools slack CONNECTION."}}`)
 			}
 			return reply(200, `{"tools":[{"slug":"GITHUB_READ","toolkit":"github","name":"Read item","schema_hash":"schema","input_schema":{"type":"object","required":["itemName"],"properties":{"itemName":{"type":"string","description":"Name of item"}}}}]}`)
 		case "/v1/guest/tools/GITHUB_READ/execute":

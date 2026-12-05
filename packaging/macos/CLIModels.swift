@@ -124,7 +124,7 @@ struct Machine: Decodable, Equatable, Sendable {
         let safe = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._"))
         let ref = name.isEmpty ? machineId : name
         let word = ref.unicodeScalars.allSatisfy(safe.contains) ? ref : CLI.shellWord(ref)
-        return "sandboxctl connect " + (ref.hasPrefix("-") ? "-- " : "") + word
+        return "pock connect " + (ref.hasPrefix("-") ? "-- " : "") + word
     }
 
     var canConnect: Bool {

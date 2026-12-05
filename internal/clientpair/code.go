@@ -7,6 +7,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"sandbox-platform/internal/brand"
 )
 
 const Path = "/v1/auth/client-pair-codes"
@@ -27,8 +29,13 @@ func (c Code) Encode() (string, error) {
 }
 
 func Decode(value string) (Code, error) {
-	value = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(value), "sandboxctl pair "))
-	encoded, ok := strings.CutPrefix(value, prefix)
+	value = strings.TrimSpace(value)
+	if code, ok := strings.CutPrefix(value, brand.Command+" pair "); ok {
+		value = code
+	} else {
+		value = strings.TrimPrefix(value, "sandboxctl pair ")
+	}
+	encoded, ok := strings.CutPrefix(strings.TrimSpace(value), prefix)
 	if !ok || len(encoded) > 8192 {
 		return Code{}, errors.New("expected a dfp1_ pair code from the Web Console")
 	}

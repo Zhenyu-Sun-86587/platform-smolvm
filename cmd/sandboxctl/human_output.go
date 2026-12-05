@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"sandbox-platform/internal/brand"
 	rt "sandbox-platform/internal/runtime"
 )
 
@@ -200,7 +201,7 @@ func (c *client) showList(cmd *cobra.Command, resource, path string) error {
 	if !c.jsonOutput {
 		switch resource {
 		case "machines":
-			return showTable[machineDetails](cmd, c, path, "NAME\tSTATE\tSIZE\tMEMORY\tID", "No machines yet. Create one with: sandboxctl new")
+			return showTable[machineDetails](cmd, c, path, "NAME\tSTATE\tSIZE\tMEMORY\tID", "No machines yet. Create one with: "+brand.Command+" new")
 		case "snapshots":
 			return showTable[snapshotDetails](cmd, c, path, "NAME\tMACHINE\tSTATE\tCREATED\tID", "No snapshots yet.")
 		case "checkpoints":
@@ -221,7 +222,7 @@ func connectCommand(name, id string) string {
 	} else if safeMachineID.MatchString(ref) || strings.HasPrefix(ref, "name:") || strings.HasPrefix(ref, "-") {
 		ref = "name:" + ref
 	}
-	return "sandboxctl connect " + shellWord(terminalText(ref))
+	return brand.Command + " connect " + shellWord(terminalText(ref))
 }
 
 func printNewMachine(cmd *cobra.Command, title, detail, id, name string) error {

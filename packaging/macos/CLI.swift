@@ -25,7 +25,7 @@ struct CLIError: LocalizedError {
            !line.hasPrefix("{"), !line.hasPrefix("[") {
             return CLIError(message: String(line.prefix(1024)).trimmingCharacters(in: .whitespaces))
         }
-        return CLIError(message: "sandboxctl exited with status \(status).")
+        return CLIError(message: "pock exited with status \(status).")
     }
 }
 
@@ -215,7 +215,7 @@ enum ConnectionInput {
 
     init(_ input: String) throws {
         var words = input.split(whereSeparator: \.isWhitespace).map(String.init)
-        if words.starts(with: ["sandboxctl", "pair"]) {
+        if words.starts(with: ["pock", "pair"]) || words.starts(with: ["sandboxctl", "pair"]) {
             words.removeFirst(2)
             if words.last == "--no-open" { words.removeLast() }
         }
@@ -224,7 +224,7 @@ enum ConnectionInput {
         } else if let url = Self.serverURL(input) {
             self = .server(url)
         } else {
-            throw CLIError(message: "Paste a Pair Code, a sandboxctl pair command, or the http(s) URL of your server.")
+            throw CLIError(message: "Paste a Pair Code, a pock pair command, or the http(s) URL of your server.")
         }
     }
 

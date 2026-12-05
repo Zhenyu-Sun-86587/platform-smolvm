@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"sandbox-platform/internal/brand"
 )
 
 const composioAPI = "integrations/composio"
@@ -200,9 +202,9 @@ func (c *client) composioExecute() *cobra.Command {
 
 func composioReceiptCommand(mode string) string {
 	if mode == "guest-execution" {
-		return "sandboxctl guest run tools receipt"
+		return brand.Command + " guest run tools receipt"
 	}
-	return "sandboxctl auth composio execution"
+	return brand.Command + " auth composio execution"
 }
 
 func (c *client) composioMutation(cmd *cobra.Command, path string, payload, dest any, recovery string) (json.RawMessage, error) {

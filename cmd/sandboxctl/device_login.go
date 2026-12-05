@@ -23,6 +23,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"sandbox-platform/internal/brand"
 	"sandbox-platform/internal/buildinfo"
 	"sandbox-platform/internal/clientpair"
 )
@@ -133,7 +134,7 @@ func deviceLabel() string {
 	label, _ := os.Hostname()
 	label = strings.TrimSpace(label)
 	if label == "" || len(label) > 120 {
-		label = "sandboxctl"
+		label = brand.Command
 	}
 	return label
 }

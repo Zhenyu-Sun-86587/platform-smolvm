@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"sandbox-platform/internal/apitypes"
+	"sandbox-platform/internal/brand"
 
 	"github.com/spf13/cobra"
 )
@@ -159,9 +160,9 @@ func (c *client) runMachineAutomation(cmd *cobra.Command, machineID string, gene
 	}
 	target := res("machines", machineID) + "/automations/run"
 	input := &automationCLIRunRequest{EntryPath: entry, Args: args, ExpectedGeneration: generation}
-	command := "sandboxctl run"
+	command := brand.Command + " run"
 	if guest {
-		command = "sandboxctl guest run"
+		command = brand.Command + " guest run"
 	}
 	raw, headers, err := c.automationMutation(cmd, http.MethodPost, target, input, revision)
 	if err != nil {

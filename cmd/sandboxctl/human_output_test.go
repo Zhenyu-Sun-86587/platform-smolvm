@@ -135,10 +135,10 @@ func TestMachineMutationOutput(t *testing.T) {
 	const forked = `{"operation_id":"op_test","state":"succeeded","kind":"independent_fork","machine_id":"m_box","result":{"machine_id":"m_box","child_machine_id":"m_child","selected_memory_fork_backend":"kernel_cow"},"effect":"applied"}`
 	const batch = `{"operation_id":"op_test","state":"succeeded","children":[{"ordinal":1,"machine_id":"m_b"},{"ordinal":0,"machine_id":"m_a"}],"result":{"selected_memory_fork_backend":"native"}}`
 	for _, tc := range []struct{ command, target, receipt, out, stderr string }{
-		{"machine create tiny --template tpl --boot-mode oci --size 1c0.5g --start=false", "POST /v1/machines", created, "✓ Created tiny (1 vCPU · 0.5 GiB · stopped)\n  ID: m_new\n  Connect: sandboxctl connect tiny\n", "Creating tiny…\n"},
-		{"fork m_box child", "POST /v1/machines/m_box/forks", forked, "✓ Forked child from box (CoW)\n  ID: m_child\n  Connect: sandboxctl connect child\n", ""},
-		{"machine fork m_box m_child", "POST /v1/machines/m_box/forks", `{"operation_id":"op_test","state":"succeeded","machine_id":"m_new","result":{"launch_path":"branch"}}`, "✓ Forked m_child from box (branch)\n  ID: m_new\n  Connect: sandboxctl connect name:m_child\n", ""},
-		{"fork m_box box --count 2", "POST /v1/machines/m_box/fork-batches", batch, "✓ Forked box-1 from box (Native)\n  ID: m_a\n  Connect: sandboxctl connect box-1\n✓ Forked box-2 from box (Native)\n  ID: m_b\n  Connect: sandboxctl connect box-2\n", ""},
+		{"machine create tiny --template tpl --boot-mode oci --size 1c0.5g --start=false", "POST /v1/machines", created, "✓ Created tiny (1 vCPU · 0.5 GiB · stopped)\n  ID: m_new\n  Connect: pock connect tiny\n", "Creating tiny…\n"},
+		{"fork m_box child", "POST /v1/machines/m_box/forks", forked, "✓ Forked child from box (CoW)\n  ID: m_child\n  Connect: pock connect child\n", ""},
+		{"machine fork m_box m_child", "POST /v1/machines/m_box/forks", `{"operation_id":"op_test","state":"succeeded","machine_id":"m_new","result":{"launch_path":"branch"}}`, "✓ Forked m_child from box (branch)\n  ID: m_new\n  Connect: pock connect name:m_child\n", ""},
+		{"fork m_box box --count 2", "POST /v1/machines/m_box/fork-batches", batch, "✓ Forked box-1 from box (Native)\n  ID: m_a\n  Connect: pock connect box-1\n✓ Forked box-2 from box (Native)\n  ID: m_b\n  Connect: pock connect box-2\n", ""},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			args := strings.Fields(tc.command)
@@ -323,7 +323,7 @@ func TestCreateAndConnect(t *testing.T) {
 		})
 		out, stderr, code := runCLI(t, h, args, strings.NewReader("shell input\n"))
 		size := "1 vCPU · 0.5 GiB"
-		want := "✓ Created box (" + size + " · running)\n  ID: m_box\n  Connect: sandboxctl connect box\nconnected to m_box\nshell input\n"
+		want := "✓ Created box (" + size + " · running)\n  ID: m_box\n  Connect: pock connect box\nconnected to m_box\nshell input\n"
 		if code != 17 || stderr != "Creating box…\n" || out != want {
 			t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
 		}

@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"sandbox-platform/internal/brand"
 )
 
 func decodeCertPin(pin string) ([]byte, error) {
@@ -112,7 +114,7 @@ func (c *client) confirmLoginCertificate(cmd *cobra.Command, base *url.URL, caus
 	if selfSigned {
 		description = "uses a self-signed TLS certificate"
 	}
-	message := fmt.Sprintf("%s %s.\nSHA-256: %s\nCompare this fingerprint with your server before approving it.\nTip: You can also copy a one-time Pair Code from Web Console -> Settings -> Devices and run: sandboxctl pair <code>", base, description, fingerprint)
+	message := fmt.Sprintf("%s %s.\nSHA-256: %s\nCompare this fingerprint with your server before approving it.\nTip: You can also copy a one-time Pair Code from Web Console -> Settings -> Devices and run: %s pair <code>", base, description, fingerprint, brand.Command)
 	input, output, interactive := commandTerminal(cmd)
 	if !interactive || c.jsonOutput {
 		return errors.New(message)

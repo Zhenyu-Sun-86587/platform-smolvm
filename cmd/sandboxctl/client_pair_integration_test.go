@@ -89,7 +89,7 @@ func TestPairCodeOverTLS(t *testing.T) {
 	}
 
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256(host.Certificate().Raw))
-	issue := func() string {
+	issue := func() (string, string) {
 		t.Helper()
 		req, err := http.NewRequest("POST", host.URL+clientpair.Path, nil)
 		if err != nil {
@@ -113,13 +113,17 @@ func TestPairCodeOverTLS(t *testing.T) {
 		}
 		code, err := clientpair.Decode(result.Code)
 		if err != nil || code.Origin != host.URL || code.CertSHA256 != fingerprint || code.Token == "" ||
-			result.Command != "sandboxctl pair "+result.Code || result.Cert != fingerprint || result.Origin != host.URL {
+			result.Command != "pock pair "+result.Code || result.Cert != fingerprint || result.Origin != host.URL {
 			t.Fatal("incorrect pairing envelope")
+		}
+		legacy, err := clientpair.Decode("sandboxctl pair " + result.Code)
+		if err != nil || legacy != code {
+			t.Fatal("old copied command did not decode to the same code")
 		}
 		if ttl := time.Until(result.ExpiresAt); ttl < 4*time.Minute+50*time.Second || ttl > 5*time.Minute {
 			t.Fatalf("pair code TTL %s", ttl)
 		}
-		return result.Code
+		return result.Code, result.Command
 	}
 	run := func(args ...string) (*client, string, error) {
 		root, cli := rootCommand()
@@ -130,8 +134,8 @@ func TestPairCodeOverTLS(t *testing.T) {
 		err := root.ExecuteContext(ctx)
 		return cli, out.String(), err
 	}
-	code := issue()
-	cli, out, err := run("pair", " \n sandboxctl pair "+code+" \t", "--no-ssh-config")
+	code, copied := issue()
+	cli, out, err := run("pair", " \n "+copied+" \t", "--no-ssh-config")
 	if err != nil || !strings.Contains(out, "✓ Signed in to "+host.URL+" as owner") {
 		t.Fatalf("CLI pair: %v", err)
 	}
@@ -160,7 +164,8 @@ func TestPairCodeOverTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws.CloseNow()
-	for _, candidate := range []string{code, issue()} {
+	expired, _ := issue()
+	for _, candidate := range []string{code, expired} {
 		if candidate != code {
 			_, err := db.DB().ExecContext(ctx, `UPDATE device_authorizations SET created_at=?, expires_at=? WHERE state='approved'`,
 				time.Now().Add(-6*time.Minute).UnixMilli(), time.Now().Add(-time.Second).UnixMilli())
@@ -201,7 +206,8 @@ func TestPairCodeOverTLS(t *testing.T) {
 	if _, err := cli.readProfile(); !os.IsNotExist(err) {
 		t.Fatal("logout did not remove profile")
 	}
-	if _, _, err := run("auth", "login", "--pair", issue(), "--no-ssh-config"); err != nil {
+	newCode, _ := issue()
+	if _, _, err := run("auth", "login", "--pair", newCode, "--no-ssh-config"); err != nil {
 		t.Fatal(err)
 	}
 }

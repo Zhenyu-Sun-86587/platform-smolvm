@@ -1,6 +1,6 @@
 # Sandbox Platform Automation
 
-Create a typed project with `sandboxctl run init`. Run the generated
+Create a typed project with `pock run init`. Run the generated
 `heartbeat.run.ts` from a machine that has the Sandbox Platform Automation
 template installed. The CLI takes the file's absolute path inside the Guest.
 For editing on another machine, point `run init --automation-package` and
@@ -8,21 +8,21 @@ For editing on another machine, point `run init --automation-package` and
 `npm run check` in the generated project.
 
 ```sh
-sandboxctl run /home/sandbox/workspace/heartbeat.run.ts --machine MACHINE
-sandboxctl run jobs --machine MACHINE
-sandboxctl run logs JOB --follow
+pock run /home/sandbox/workspace/heartbeat.run.ts --machine MACHINE
+pock run jobs --machine MACHINE
+pock run logs JOB --follow
 ```
 
 ## Use machine app tools
 
 The platform owner selects an authorized connection for a machine with
-`sandboxctl auth composio bind MACHINE TOOLKIT CONNECTION`. Guest commands
+`pock auth composio bind MACHINE TOOLKIT CONNECTION`. Guest commands
 also require the existing automatic self grant for `automation.run`.
 
 ```sh
-sandboxctl guest run tools search authenticated
-sandboxctl guest run tools tool github GITHUB_GET_THE_AUTHENTICATED_USER --help
-sandboxctl guest run tools tool github GITHUB_GET_THE_AUTHENTICATED_USER --arguments '{}'
+pock guest run tools search authenticated
+pock guest run tools tool github GITHUB_GET_THE_AUTHENTICATED_USER --help
+pock guest run tools tool github GITHUB_GET_THE_AUTHENTICATED_USER --arguments '{}'
 ```
 
 Scripts can import an app directly from the shared tools package.
@@ -33,8 +33,8 @@ import { github } from "@sandbox-platform/tools/github"
 console.log(await github.getTheAuthenticatedUser({}))
 ```
 
-Run the script in the Guest with `sandboxctl guest run /absolute/path.run.ts`.
-Run `sandboxctl guest run tools types` to refresh the definitions in your
+Run the script in the Guest with `pock guest run /absolute/path.run.ts`.
+Run `pock guest run tools types` to refresh the definitions in your
 home directory for editors using TypeScript's NodeNext or Bundler resolution.
 The runner resolves the current catalogue wherever the script is stored.
 Revoked or missing machine bindings prevent access to the app.
@@ -45,8 +45,8 @@ Tools use the versioned catalogue for an authorized account. Generate a typed
 module and import the generated toolkit from your script.
 
 ```sh
-sandboxctl run auth github --alias work
-sandboxctl run toolkit github work --typescript > github.ts
+pock run auth github --alias work
+pock run toolkit github work --typescript > github.ts
 ```
 
 ```ts
@@ -76,12 +76,12 @@ Pair the device and enable the local bridge and Chrome sharing in the macOS
 menu, or run this on the device with Chrome installed.
 
 ```sh
-sandboxctl daemon settings --bridge=true --browser=true
-sandboxctl daemon start
+pock daemon settings --bridge=true --browser=true
+pock daemon start
 ```
 
 After the owner gives the Guest a self-scoped `local_bridge.read` grant, list
-devices with `sandboxctl guest local devices`. Pass the ID or label of the
+devices with `pock guest local devices`. Pass the ID or label of the
 device that advertises `browser_cdp`.
 
 ```ts

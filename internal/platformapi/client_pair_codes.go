@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/brand"
 	"sandbox-platform/internal/clientpair"
 	"sandbox-platform/internal/registry"
 )
@@ -50,7 +51,7 @@ func (s *Server) createClientPairCode(w http.ResponseWriter, r *http.Request, p 
 		return err
 	}
 	return write(w, http.StatusCreated, map[string]any{
-		"pair_code": encoded, "command": "sandboxctl pair " + encoded, "origin": code.Origin,
+		"pair_code": encoded, "command": brand.Command + " pair " + encoded, "origin": code.Origin,
 		"cert_sha256": code.CertSHA256, "expires_at": token.ExpiresAt,
 	})
 }

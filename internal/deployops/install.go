@@ -376,7 +376,7 @@ func (e *engine) importImage() error {
 		}
 	}
 	if image != "" {
-		e.phase("Extracting and importing the Debian v6 system image…", "解压并导入 Debian v6 系统镜像…")
+		e.phase("Extracting and importing the Debian system image…", "解压并导入 Debian 系统镜像…")
 		b, err := e.helper("import-template", "--worker-sock", o.Run+"/worker.sock", "--serve-sock", o.Run+"/api/serve.sock", "--images-dir", o.Data+"/images", "--system-image", image, "--templates-out", o.Etc+"/templates.json")
 		if err != nil {
 			return err
