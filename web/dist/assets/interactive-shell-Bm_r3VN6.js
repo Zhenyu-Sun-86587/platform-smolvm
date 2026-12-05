@@ -1,4 +1,4 @@
-import{G as u,H as f,t as k}from"./console.module-CZ94cQjb.js";const n="/home/pock",s=n+"/workspace";async function m(e){for(const t of[s,n])try{return{path:t,page:await e(t)}}catch(o){if(!(o instanceof u)||o.code!=="NOT_FOUND"&&o.code!=="GUEST_LIST_FAILED")throw o}return{path:"/",page:await e("/")}}const c=String.raw`set -eu
+import{G as u,H as f,t as k}from"./console.module-CZ94cQjb.js";const h="pock",n="/home/"+h,s=n+"/workspace";async function $(e){for(const t of[s,n])try{return{path:t,page:await e(t)}}catch(o){if(!(o instanceof u)||o.code!=="NOT_FOUND"&&o.code!=="GUEST_LIST_FAILED")throw o}return{path:"/",page:await e("/")}}const c=String.raw`set -eu
 export HOME=${n}
 SHELL=/bin/bash
 if [ ! -x "$SHELL" ]; then SHELL=/bin/sh; fi
@@ -46,7 +46,7 @@ fi
 if [ -d /etc/sudoers.d ] && [ ! -e /etc/sudoers.d/pock ]; then
   printf 'pock ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/pock && chmod 0440 /etc/sudoers.d/pock
 fi`,d=String.raw`export USER=pock LOGNAME=pock
-cd "${s}"`,h=String.raw`if [ "$SHELL" = /bin/bash ]; then
+cd "${s}"`,l=String.raw`if [ "$SHELL" = /bin/bash ]; then
   export PS1='\[\033[1;32m\]\u@'"$SANDBOX_HOST"'\[\033[0m\]:\[\033[1;34m\]\w\[\033[0m\]\$ '
   set -- /bin/bash --norc -i
 else
@@ -57,6 +57,6 @@ gid=$(id -g pock)
 [ "$uid" -ne 0 ]
 if command -v setpriv >/dev/null; then exec setpriv --reuid="$uid" --regid="$gid" --init-groups -- "$@"; fi
 if command -v runuser >/dev/null; then exec runuser -u pock -- "$@"; fi
-exec su -m -s /bin/sh -c 'exec "$@"' pock sh "$@"`;function $(e){return{argv:["/bin/sh","-c",[c,`if [ ! -d "${s}" ] || [ "$(stat -c %U:%G "${s}")" != pock:pock ]; then`,i,"fi",d,p].join(`
-`),"sandbox-workspace",...e],cwd:"/",user:"root"}}async function g(e,t){const o=(e.name||"pock").replace(/[^a-zA-Z0-9._-]/g,"-")||"pock",a=[c,i,d,h,p].join(`
-`),r=await t.mutate(f(e.machine_id)+"/execs",{argv:["/bin/sh","-c",a],cwd:"/",user:"root",env:{TERM:"xterm-256color",LANG:"C.UTF-8",SANDBOX_HOST:o},tty:!0,interactive:!0,cols:120,rows:36},{revision:e.revision});if(!r?.exec_id)throw new Error(k("Missing terminal session ID.","终端未返回会话 ID。"));return r.exec_id}export{$ as a,s as g,m as l,g as o};
+exec su -m -s /bin/sh -c 'exec "$@"' pock sh "$@"`;function g(e){return{argv:["/bin/sh","-c",[c,`if [ ! -d "${s}" ] || [ "$(stat -c %U:%G "${s}")" != pock:pock ]; then`,i,"fi",d,p].join(`
+`),"sandbox-workspace",...e],cwd:"/",user:"root"}}async function v(e,t){const o=(e.name||"pock").replace(/[^a-zA-Z0-9._-]/g,"-")||"pock",a=[c,i,d,l,p].join(`
+`),r=await t.mutate(f(e.machine_id)+"/execs",{argv:["/bin/sh","-c",a],cwd:"/",user:"root",env:{TERM:"xterm-256color",LANG:"C.UTF-8",SANDBOX_HOST:o},tty:!0,interactive:!0,cols:120,rows:36},{revision:e.revision});if(!r?.exec_id)throw new Error(k("Missing terminal session ID.","终端未返回会话 ID。"));return r.exec_id}export{h as a,g as b,s as g,$ as l,v as o};
