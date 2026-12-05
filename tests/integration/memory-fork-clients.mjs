@@ -110,6 +110,7 @@ async function checkConsole(origin) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM })
   try {
     const page = await browser.newPage()
+    await page.addInitScript(() => localStorage.setItem("sandbox.lang", "en"))
     page.setDefaultTimeout(8000)
     const errors = []
     page.on("pageerror", error => errors.push(error.message))
