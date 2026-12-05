@@ -30,7 +30,7 @@ import time
 EXT = "/api/v1/runtime-ext/v1"
 COW_BOOT_CASES = {"cow-prepare-reboot", "cow-restore-reboot"}
 COW_CASES = COW_BOOT_CASES | {"cow-legacy", "cow-kernel", "cow-native", "cow-auto", "cow-lifecycle", "cow-lease", "cow-early-anchor-loss"}
-INSTALLED_CASES = COW_CASES | {"organization-machines", "post-reboot", "fork-lost-reply", "fork-repeat-standby", "task-fork-cancel-retry", "grant-rollback", "saved-wake-exact", "polish-files", "polish-capture", "polish-lease-fork", "polish-metrics", "polish-history", "polish-old-agent", "polish-metrics-epoch"}
+INSTALLED_CASES = COW_CASES | {"organization-machines", "post-reboot", "fork-lost-reply", "fork-repeat-standby", "statepoint-standby", "task-fork-cancel-retry", "grant-rollback", "saved-wake-exact", "polish-files", "polish-capture", "polish-lease-fork", "polish-metrics", "polish-history", "polish-old-agent", "polish-metrics-epoch"}
 
 
 class UnixHTTPConnection(HTTPConnection):
@@ -1039,6 +1039,55 @@ def statepoint_case(platform, source, ref, probe, seen_cids):
     print("A durable System StatePoint restored with an independent Agent socket and CID.")
 
 
+def standby_statepoint_case(platform, source, ref):
+    memory = "/run/standby-snapshot-marker"
+    disk = "/var/tmp/standby-snapshot-marker"
+    platform.guest(ref, ["/bin/sh", "-ec", 'printf RAM > "$1"; printf disk > "$2"; sync', "mark", memory, disk])
+    original = platform.change("automations", "standby-snapshot-job", {
+        "machine_id": source.removeprefix("machines/"), "name": "Paused snapshot Job",
+        "schedule": "manual", "command": "printf held", "enabled": False,
+    }, status=201)
+    standby = platform.wait_capability(source, "lifecycle.standby")
+    platform.complete(platform.change(source + "/standby", "park-snapshot-source", {}, standby))
+    fork = platform.complete(platform.change(source + "/forks", "fork-parked-source", {
+        "child_name": "Fork from the same Standby", "require_independent": True,
+    }, platform.app(source)))
+    assert fork["source_disposition"] == "STANDBY", fork
+
+    snapshots = []
+    for ordinal in range(2):
+        view = platform.app(source)
+        assert view["power_state"] == "standby", view
+        accepted = platform.change(source + "/snapshots", f"parked-snapshot-{ordinal}", {
+            "name": f"standby-snapshot-{ordinal}", "capture_mode": "vm", "purpose": "clone",
+        }, view)
+        try:
+            saved = platform.complete(accepted, timeout=45)
+        except TimeoutError as error:
+            native = platform.native(f"/operations/{accepted['operation_id']}")
+            raise AssertionError((native["phase"], native.get("statepoint"))) from error
+        point = saved["result"]["statepoint"]
+        assert saved["source_disposition"] == "STANDBY" and point["phase"] == "durable", saved
+        snapshots.append(saved["result"]["snapshot_id"])
+    assert snapshots[0] != snapshots[1]
+    assert platform.app(source)["power_state"] == "standby"
+
+    forked = f"machines/{fork['children'][0]['machine_id']}"
+    platform.complete(platform.change(forked + "/stop", "stop-parked-fork", {}, platform.app(forked)))
+    platform.complete(platform.change(forked, "remove-parked-fork", {}, platform.app(forked), method="DELETE"))
+    restore = platform.complete(platform.change("restores", "restore-parked-snapshot", {
+        "snapshot_id": snapshots[-1], "name": "Restored Standby snapshot", "isolated": True,
+    }))
+    _, child = platform.context(restore["machine_id"])
+    assert platform.guest(child, ["/bin/cat", memory, disk]) == b"RAMdisk"
+    jobs = platform.app(f"automations?machine_id={restore['machine_id']}")["items"]
+    assert len(jobs) == 1 and jobs[0]["id"] != original["id"] and jobs[0]["state"] == "paused", jobs
+    platform.complete(platform.change(source + "/wake", "wake-snapshot-source", {}, platform.app(source)))
+    _, resumed = platform.context(source.removeprefix("machines/"))
+    assert resumed == ref and platform.guest(resumed, ["/bin/cat", memory, disk]) == b"RAMdisk", resumed
+    print("Fork and two snapshots of the same Standby preserved its execution. Restore read the RAM and disk markers and kept the paused Job.", flush=True)
+
+
 def hibernate_case(platform, source, ref, probe, seen_cids):
     inventory = platform.native(f"/instances/{ref['instance_id']}/inventory")
     original = os.pidfd_open(inventory["execution"]["pid"])
@@ -1763,7 +1812,7 @@ def test(args, root, stack, case):
         name="System vsock fixture", template_id="t_system", boot_mode="system",
         runtime_instance_id=platform.serve_id, start=True, resources=dict(cpu_count=2, memory_mib=768),
     )
-    if case in ("task-fork-cancel-retry", "fork-lost-reply", "grant-rollback", "fork-repeat-standby"):
+    if case in ("task-fork-cancel-retry", "fork-lost-reply", "grant-rollback", "fork-repeat-standby", "statepoint-standby"):
         intent["resources"] = dict(cpu_count=1, memory_mib=512)
     if epoch_check:
         intent.update(resources=dict(cpu_count=1, memory_mib=512), network=dict(network_id="idle-net", mode="native"),
@@ -1832,6 +1881,9 @@ def test(args, root, stack, case):
     if case == "fork-repeat-standby":
         fork_repeat_standby(platform, source, ref)
         return
+    if case == "statepoint-standby":
+        standby_statepoint_case(platform, source, ref)
+        return
     if case == "fork-lost-reply":
         fork_after_lost_reply(platform, source, ref)
         return
@@ -1887,7 +1939,7 @@ def main():
                         help="Debian ext4 fixture with smolvm-agent and the measured helper installed")
     parser.add_argument("--previous-platformd", type=lambda p: Path(p).resolve(strict=True),
                         help="previous release used to create a genuine historical snapshot")
-    cases = ("relay", "fork", "statepoint", "hibernate", "successive-captures")
+    cases = ("relay", "fork", "statepoint", "hibernate", "successive-captures", "statepoint-standby")
     parser.add_argument("--case", choices=(*cases, *sorted(COW_CASES), "organization-machines", "post-reboot", "packet-native", "packet-fixed", "packet-cut-native", "packet-cut-fixed", "packet-activity",
                         "policy", "protected-fork", "grant-rollback", "connection-recovery", "cpu-limit", "cpu-limit-historical",
                         "live-resources", "live-resources-hot", "gate-without-agent", "task-adoption", "task-adoption-delete",
