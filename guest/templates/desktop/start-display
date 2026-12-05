@@ -3,8 +3,8 @@ set -euo pipefail
 
 runtime=/run/sandbox-desktop
 export DISPLAY=:54 XAUTHORITY=$runtime/Xauthority XDG_RUNTIME_DIR=$runtime/session SHELL=/bin/bash
-install -d -m 0700 -o sandbox -g sandbox "$XDG_RUNTIME_DIR"
-install -d -m 2750 -o sandbox-desktop -g sandbox "$runtime/server"
+install -d -m 0700 -o pock -g pock "$XDG_RUNTIME_DIR"
+install -d -m 2750 -o sandbox-desktop -g pock "$runtime/server"
 # FamilyWild, empty hostname, display "54", MIT-MAGIC-COOKIE-1. No hostname
 # resolution is needed, even if the VM was renamed during a warm claim.
 umask 077
@@ -20,7 +20,7 @@ chmod 0644 /run/sandbox-desktop.lock
 # writes a second notification once its wallpaper and window manager are ready.
 mkfifo "$runtime/ready"
 exec 3<>"$runtime/ready"
-as_display=(setpriv --reuid=sandbox-desktop --regid=sandbox-desktop --init-groups)
+as_display=(setpriv --reuid=pock-desktop --regid=pock-desktop --init-groups)
 "${as_display[@]}" Xtigervnc "$DISPLAY" -displayfd 3 -geometry 1280x800 -depth 24 \
     -auth "$XAUTHORITY" -nolisten tcp -noreset -rfbport -1 -rfbunixpath "$runtime/server/geometry.sock" \
     -rfbunixmode 0660 -SecurityTypes None -AlwaysShared -desktop 'Sandbox Desktop' &
@@ -28,8 +28,8 @@ read -rt 20 number <&3
 [[ $number == 54 ]]
 echo 'X display ready'
 chmod 0620 "$runtime/ready"
-chgrp sandbox "$runtime/ready"
-setpriv --reuid=sandbox --regid=sandbox --init-groups env HOME=/home/sandbox USER=sandbox LOGNAME=sandbox \
+chgrp pock "$runtime/ready"
+setpriv --reuid=pock --regid=pock --init-groups env HOME=/home/pock USER=pock LOGNAME=pock \
     dbus-run-session -- /usr/local/libexec/sandbox-desktop-session 3>&- &
 read -rt 20 state <&3
 [[ $state == ready ]]

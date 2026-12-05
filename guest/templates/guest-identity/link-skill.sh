@@ -2,7 +2,7 @@
 
 link_sandboxctl_skill() {
     # Link as the account itself so existing home paths keep their permissions.
-    for account in dev sandbox root; do
+    for account in dev pock root; do
         if ! id "$account" >/dev/null 2>&1; then continue; fi
         runuser -u "$account" -- /bin/sh -c '
             case "$HOME" in /root|/home/*) ;; *) exit 0;; esac

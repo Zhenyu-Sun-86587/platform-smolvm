@@ -17,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
 
+	"sandbox-platform/internal/brand"
 	"sandbox-platform/internal/buildinfo"
 )
 
@@ -73,7 +74,7 @@ func (p mcpPage) query() (url.Values, error) {
 }
 
 func (c *client) mcpCommand() *cobra.Command {
-	return sub("mcp", "Serve Sandbox Platform tools over Model Context Protocol stdio", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
+	return sub("mcp", "Serve "+brand.Name+" tools over Model Context Protocol stdio", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
 		if err := c.setup(); err != nil {
 			return err
 		}

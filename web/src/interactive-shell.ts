@@ -10,27 +10,27 @@ SHELL=/bin/bash
 if [ ! -x "$SHELL" ]; then SHELL=/bin/sh; fi
 export SHELL`
 
-const provisionWorkspace = String.raw`if ! id -u sandbox >/dev/null 2>&1; then
+const provisionWorkspace = String.raw`if ! id -u pock >/dev/null 2>&1; then
   if command -v useradd >/dev/null; then
-    if getent group sandbox >/dev/null; then
-      useradd -m -d "$HOME" -g sandbox -s "$SHELL" sandbox
+    if getent group pock >/dev/null; then
+      useradd -m -d "$HOME" -g pock -s "$SHELL" pock
     else
-      useradd -m -d "$HOME" -U -s "$SHELL" sandbox
+      useradd -m -d "$HOME" -U -s "$SHELL" pock
     fi
   else
-    adduser -D -h "$HOME" -s "$SHELL" sandbox
-  fi || id -u sandbox >/dev/null
+    adduser -D -h "$HOME" -s "$SHELL" pock
+  fi || id -u pock >/dev/null
 elif command -v usermod >/dev/null; then
-  account=$(getent passwd sandbox)
-  if [ "$(echo "$account" | cut -d: -f6)" != "$HOME" ]; then usermod -d "$HOME" sandbox; fi
-  if [ "$(echo "$account" | cut -d: -f7)" != "$SHELL" ]; then usermod -s "$SHELL" sandbox; fi
+  account=$(getent passwd pock)
+  if [ "$(echo "$account" | cut -d: -f6)" != "$HOME" ]; then usermod -d "$HOME" pock; fi
+  if [ "$(echo "$account" | cut -d: -f7)" != "$SHELL" ]; then usermod -s "$SHELL" pock; fi
 fi
 
-if ! grep -q '^sandbox:' /etc/group; then
-  if command -v groupadd >/dev/null; then groupadd -f sandbox; else addgroup sandbox; fi
+if ! grep -q '^pock:' /etc/group; then
+  if command -v groupadd >/dev/null; then groupadd -f pock; else addgroup pock; fi
 fi
 mkdir -p "$HOME/.cache" "${guestWorkspace}"
-chown -h sandbox:sandbox "$HOME" "$HOME/.cache" "${guestWorkspace}"
+chown -h pock:pock "$HOME" "$HOME/.cache" "${guestWorkspace}"
 rmdir /workspace 2>/dev/null || true
 
 desktop_home=/home/sandbox-desktop
@@ -51,11 +51,11 @@ if [ -d "$desktop_home" ]; then
   fi
 fi
 
-if [ -d /etc/sudoers.d ] && [ ! -e /etc/sudoers.d/sandbox ]; then
-  printf 'sandbox ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/sandbox && chmod 0440 /etc/sudoers.d/sandbox
+if [ -d /etc/sudoers.d ] && [ ! -e /etc/sudoers.d/pock ]; then
+  printf 'pock ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/pock && chmod 0440 /etc/sudoers.d/pock
 fi`
 
-const enterWorkspace = String.raw`export USER=sandbox LOGNAME=sandbox
+const enterWorkspace = String.raw`export USER=pock LOGNAME=pock
 cd "${guestWorkspace}"`
 
 const interactiveBash = String.raw`if [ "$SHELL" = /bin/bash ]; then
@@ -66,29 +66,29 @@ else
   set -- /bin/sh -i
 fi`
 
-const execAsSandbox = String.raw`uid=$(id -u sandbox)
-gid=$(id -g sandbox)
+const execAsPock = String.raw`uid=$(id -u pock)
+gid=$(id -g pock)
 [ "$uid" -ne 0 ]
 if command -v setpriv >/dev/null; then exec setpriv --reuid="$uid" --regid="$gid" --init-groups -- "$@"; fi
-if command -v runuser >/dev/null; then exec runuser -u sandbox -- "$@"; fi
-exec su -m -s /bin/sh -c 'exec "$@"' sandbox sh "$@"`
+if command -v runuser >/dev/null; then exec runuser -u pock -- "$@"; fi
+exec su -m -s /bin/sh -c 'exec "$@"' pock sh "$@"`
 
 // The saved argv is passed as positional parameters and runs only after switching users.
 export function guestWorkspaceCommand(argv: string[]) {
   const script = [
     guestEnvironment,
-    `if [ ! -d "${guestWorkspace}" ] || [ "$(stat -c %U:%G "${guestWorkspace}")" != sandbox:sandbox ]; then`,
+    `if [ ! -d "${guestWorkspace}" ] || [ "$(stat -c %U:%G "${guestWorkspace}")" != pock:pock ]; then`,
     provisionWorkspace,
     "fi",
     enterWorkspace,
-    execAsSandbox,
+    execAsPock,
   ].join("\n")
   return { argv: ["/bin/sh", "-c", script, "sandbox-workspace", ...argv], cwd: "/", user: "root" }
 }
 
 export async function openInteractiveShell(machine: Machine, actions: Actions) {
-  const safeHost = (machine.name || "sandbox").replace(/[^a-zA-Z0-9._-]/g, "-") || "sandbox"
-  const shellScript = [guestEnvironment, provisionWorkspace, enterWorkspace, interactiveBash, execAsSandbox].join("\n")
+  const safeHost = (machine.name || "pock").replace(/[^a-zA-Z0-9._-]/g, "-") || "pock"
+  const shellScript = [guestEnvironment, provisionWorkspace, enterWorkspace, interactiveBash, execAsPock].join("\n")
   // Bootstrap from an existing directory so fresh guests can create their workspace.
   const session = await actions.mutate<{ exec_id: string }>(machinePath(machine.machine_id) + "/execs", {
     argv: ["/bin/sh", "-c", shellScript], cwd: "/", user: "root",

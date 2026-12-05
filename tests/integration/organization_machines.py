@@ -71,8 +71,8 @@ def organization_machine_case(platform):
     assert done["exit_code"] == 0, done
 
     execution = platform.native("/machines/" + own["runtime_name"] + "/execution")
-    profile = "/home/sandbox/.codex/auth.json"
-    platform.guest(execution, ["/bin/sh", "-ec", 'install -d -o sandbox -g sandbox /home/sandbox/.codex; printf "{}" >"$1"', "profile", profile])
+    profile = "/home/pock/.codex/auth.json"
+    platform.guest(execution, ["/bin/sh", "-ec", 'install -d -o pock -g pock /home/pock/.codex; printf "{}" >"$1"', "profile", profile])
     visibility(f.member, private, "shared")
     platform.guest(execution, ["/usr/bin/test", "!", "-e", profile])
     assert private in ids(f.admin, f.primary) and private in ids(f.owner, f.primary)

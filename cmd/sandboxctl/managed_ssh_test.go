@@ -309,7 +309,7 @@ func TestManagedOpenSSHAliasAfterCreate(t *testing.T) {
 			}
 			tunneled.Add(1)
 			config := &ssh.ServerConfig{PublicKeyCallback: func(conn ssh.ConnMetadata, presented ssh.PublicKey) (*ssh.Permissions, error) {
-				if conn.User() != "dev" || ssh.FingerprintSHA256(key) != ssh.FingerprintSHA256(presented) {
+				if conn.User() != "pock" || ssh.FingerprintSHA256(key) != ssh.FingerprintSHA256(presented) {
 					return nil, errors.New("wrong key for this tunnel")
 				}
 				return nil, nil
@@ -344,7 +344,7 @@ func TestManagedOpenSSHAliasAfterCreate(t *testing.T) {
 	}
 	path := filepath.Join(profile, "managed-ssh.conf")
 	data, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(data), "\n    User dev\n") || strings.Contains(string(data), token) || strings.Contains(string(data), "CertificateFile") || strings.Contains(string(data), "Match ") {
+	if err != nil || !strings.Contains(string(data), "\n    User pock\n") || strings.Contains(string(data), token) || strings.Contains(string(data), "CertificateFile") || strings.Contains(string(data), "Match ") {
 		t.Fatalf("invalid managed SSH config: %v\n%s", err, data)
 	}
 	keyFiles, err := os.ReadDir(filepath.Join(profile, "profiles", "default", "ssh"))
@@ -367,7 +367,7 @@ func TestManagedOpenSSHAliasAfterCreate(t *testing.T) {
 	}
 	reads := inventoryReads.Load()
 	check := exec.CommandContext(ctx, stockSSH, "-G", "-F", sshConfig, "myapp.sandbox")
-	if out, err := check.Output(); err != nil || !strings.Contains(string(out), "\nuser dev\n") || !strings.Contains(string(out), "hostkeyalias sandbox-m_exact") || inventoryReads.Load() != reads {
+	if out, err := check.Output(); err != nil || !strings.Contains(string(out), "\nuser pock\n") || !strings.Contains(string(out), "hostkeyalias sandbox-m_exact") || inventoryReads.Load() != reads {
 		t.Fatalf("ssh -G did not resolve passively: %v\n%s", err, out)
 	}
 	cmd := exec.CommandContext(ctx, stockSSH, "-F", sshConfig, "myapp.sandbox", "test")
@@ -580,7 +580,7 @@ func TestConnectWaitsForGuestAndRetriesAdmission(t *testing.T) {
 	for _, jsonOutput := range []bool{false, true} {
 		t.Run(fmt.Sprintf("json=%v", jsonOutput), func(t *testing.T) {
 			var reads, attempts atomic.Int32
-			wantUser := "dev"
+			wantUser := "pock"
 			if jsonOutput {
 				wantUser = "root"
 			}

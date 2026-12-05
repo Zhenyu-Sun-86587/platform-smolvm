@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	systemdebian "sandbox-platform/guest/templates/system-debian"
 	"sandbox-platform/internal/agentauth"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -315,15 +316,15 @@ func (s *Server) useAgentSubscription(ctx context.Context, owner string, b regis
 		switch provider {
 		case agentauth.Codex:
 			if env["CODEX_HOME"] == "" {
-				env["CODEX_HOME"] = "/home/sandbox/.codex"
+				env["CODEX_HOME"] = systemdebian.WorkspaceHome + "/.codex"
 			}
 		case agentauth.Claude:
 			if env["CLAUDE_CONFIG_DIR"] == "" {
-				env["CLAUDE_CONFIG_DIR"] = "/home/sandbox/.claude"
+				env["CLAUDE_CONFIG_DIR"] = systemdebian.WorkspaceHome + "/.claude"
 			}
 		case agentauth.Google:
 			if env["HOME"] == "" {
-				env["HOME"] = "/home/sandbox"
+				env["HOME"] = systemdebian.WorkspaceHome
 			}
 		}
 	}

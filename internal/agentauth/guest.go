@@ -1,6 +1,10 @@
 package agentauth
 
-import _ "embed"
+import (
+	_ "embed"
+
+	systemdebian "sandbox-platform/guest/templates/system-debian"
+)
 
 // GuestScript runs as the sandbox user; stdin carries the private payload.
 //
@@ -8,7 +12,7 @@ import _ "embed"
 var GuestScript string
 
 func Paths(provider string) []string {
-	root := "/home/sandbox/"
+	root := systemdebian.WorkspaceHome + "/"
 	switch provider {
 	case Codex:
 		return []string{root + ".codex/auth.json"}

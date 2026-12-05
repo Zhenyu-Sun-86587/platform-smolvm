@@ -187,14 +187,18 @@ exec "$SHELL" "$@"`
 
 // Drop credentials in-place so the account shell retains the Guest PTY and
 // the environment supplied for this execution.
-const devSSHLogin = `
-exec /usr/bin/setpriv --reuid=dev --regid=dev --init-groups -- /bin/sh -ec '
-record=$(getent passwd dev)
+const workspaceSSHLogin = `
+account=$1
+shift
+exec /usr/bin/setpriv --reuid="$account" --regid="$account" --init-groups -- /bin/sh -ec '
+account=$1
+shift
+record=$(getent passwd "$account")
 SHELL=${record##*:}; record=${record%:*}; HOME=${record##*:}
-export HOME SHELL USER=dev LOGNAME=dev
+export HOME SHELL USER="$account" LOGNAME="$account"
 cd "$HOME"
 exec "$SHELL" "$@"
-' sandbox-ssh "$@"`
+' sandbox-ssh "$account" "$@"`
 
 func serveSSHTerminal(parent context.Context, conn *websocket.Conn, agent net.Conn, env map[string]string, key string, check func(context.Context) error) error {
 	ctx, stop := context.WithCancel(parent)
@@ -219,8 +223,10 @@ func serveSSHTerminal(parent context.Context, conn *websocket.Conn, agent net.Co
 	switch spec.User {
 	case "root":
 		args = []string{"/bin/sh", "-c", rootSSHLogin, "sandbox-ssh"}
-	case "", "dev":
-		args = []string{"/bin/sh", "-ec", systemdebian.EnsureDevUser + devSSHLogin, "sandbox-ssh"}
+	case "", systemdebian.WorkspaceUser:
+		args = []string{"/bin/sh", "-ec", workspaceSSHLogin, "sandbox-ssh", systemdebian.WorkspaceUser}
+	case "dev":
+		args = []string{"/bin/sh", "-ec", systemdebian.EnsureDevUser + workspaceSSHLogin, "sandbox-ssh", "dev"}
 	default:
 		return registry.ErrInvalid
 	}

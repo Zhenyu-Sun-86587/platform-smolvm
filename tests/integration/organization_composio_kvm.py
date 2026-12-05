@@ -54,9 +54,9 @@ def exercise(platform, provider, consent):
         current = f.member.app(machine_path, organization=organization)
         script = 'exec /usr/local/bin/sandboxctl --json guest run tools tool --connection "$1" github "$2" --repo "$3" --limit "$4"'
         started = f.member.change(machine_path + "/execs", {
-            "argv": ["/usr/sbin/runuser", "-u", "sandbox", "--", "/bin/sh", "-ec", script, "composio-fixture",
+            "argv": ["/usr/sbin/runuser", "-u", "pock", "--", "/bin/sh", "-ec", script, "composio-fixture",
                      connection, TOOL, arguments["repo"], str(arguments["limit"])],
-            "cwd": "/home/sandbox", "wait_seconds": 10, "timeout_seconds": 60,
+            "cwd": "/home/pock", "wait_seconds": 10, "timeout_seconds": 60,
         }, organization=organization, headers={"If-Match": f'"{current["revision"]}"'})
         output = f"execs/{started['exec_id']}/output"
         result = wait_for(lambda: value if (value := f.member.app(output, organization=organization))["done"] else None,

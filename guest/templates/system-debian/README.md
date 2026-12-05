@@ -10,7 +10,7 @@ The installer enables `smolvm-agent.service` and `sandbox-taskd.service` in the 
 
 When run as root against a prepared guest, the installer configures the Bash
 account `sandbox` and its passwordless sudo rule. UID 1000 is used when free.
-The shell and saved-file views use the directory `/home/sandbox/workspace`.
+The shell and saved-file views use the directory `/home/pock/workspace`.
 The installer migrates any existing `/workspace` contents there and leaves
 `/workspace` as a relative symlink for existing task, shell and Files API
 clients. Both paths also resolve inside a mounted offline image. Name

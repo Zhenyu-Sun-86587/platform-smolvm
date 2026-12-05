@@ -24,16 +24,18 @@ directory_or_absent() {
 
 desktop_home=/var/lib/sandbox-desktop
 legacy_home=/home/sandbox-desktop
-sandbox_home=/home/sandbox
-home_workspace=$sandbox_home/workspace
-workspace_link=home/sandbox/workspace
-sudoers=/etc/sudoers.d/sandbox
-rule_text='sandbox ALL=(ALL:ALL) NOPASSWD: ALL'
+legacy_login_home=/home/sandbox
+pock_home=/home/pock
+home_workspace=$pock_home/workspace
+workspace_link=home/pock/workspace
+sudoers=/etc/sudoers.d/pock
+rule_text='pock ALL=(ALL:ALL) NOPASSWD: ALL'
 directory_or_absent /home
+directory_or_absent /etc/sudoers.d
 for entry in /home/* /home/.[!.]* /home/..?*; do
     [ -e "$entry" ] || [ -L "$entry" ] || continue
     case "$entry" in
-        "$sandbox_home"|"$legacy_home"|/home/dev) directory_or_absent "$entry" ;;
+        "$pock_home"|"$legacy_login_home"|"$legacy_home"|/home/dev) directory_or_absent "$entry" ;;
         *) fail "unexpected home entry $entry; preserve or migrate it first" ;;
     esac
 done
@@ -50,15 +52,15 @@ fi
 if [ "$action" = --check ]; then
     # Used on a read-only, unbooted image, including before /proc is mounted.
     [ -e /etc/hosts ] || [ -L /etc/hosts ] || exit 1
-    sandbox_entry=$(getent passwd sandbox) || exit 1
-    [ "$(printf '%s\n' "$sandbox_entry" | cut -d: -f6,7)" = "$sandbox_home:/bin/bash" ] || exit 1
-    uid=$(id -u sandbox)
-    gid=$(id -g sandbox)
+    pock_entry=$(getent passwd pock) || exit 1
+    [ "$(printf '%s\n' "$pock_entry" | cut -d: -f6,7)" = "$pock_home:/bin/bash" ] || exit 1
+    uid=$(id -u pock)
+    gid=$(id -g pock)
     [ "$uid" != 0 ] && [ "$gid" != 0 ] || exit 1
-    for dir in "$sandbox_home" "$sandbox_home/.cache" "$home_workspace"; do
+    for dir in "$pock_home" "$pock_home/.cache" "$home_workspace"; do
         [ ! -L "$dir" ] && [ -d "$dir" ] && [ "$(stat -c '%u:%g' "$dir")" = "$uid:$gid" ] || exit 1
     done
-    [ "$(readlink /workspace)" = "$workspace_link" ] && [ ! -e "$legacy_home" ] || exit 1
+    [ "$(readlink /workspace)" = "$workspace_link" ] && [ ! -e "$legacy_home" ] && [ ! -e "$legacy_login_home" ] || exit 1
     if entry=$(getent passwd sandbox-desktop); then
         [ "$(printf '%s\n' "$entry" | cut -d: -f6,7)" = "$desktop_home:/usr/sbin/nologin" ] || exit 1
         uid=$(id -u sandbox-desktop)
@@ -110,29 +112,41 @@ elif [ "$desktop_required" = yes ]; then
         --shell /usr/sbin/nologin sandbox-desktop
 fi
 
-if sandbox_entry=$(getent passwd sandbox); then
-    [ "$(printf '%s\n' "$sandbox_entry" | cut -d: -f6)" = "$sandbox_home" ] ||
-        fail "unexpected home for sandbox"
-    [ "$(id -u sandbox)" != 0 ] && [ "$(id -g sandbox)" != 0 ] ||
-        fail "sandbox requires a non-root UID and GID"
-    if [ "$(printf '%s\n' "$sandbox_entry" | cut -d: -f7)" != /bin/bash ]; then
-        usermod --shell /bin/bash sandbox
+if saved_account=$(getent passwd sandbox); then
+    [ "$(printf '%s\n' "$saved_account" | cut -d: -f6)" = "$legacy_login_home" ] &&
+        [ "$(id -u sandbox)" != 0 ] && [ "$(id -gn sandbox)" = sandbox ] && [ "$(id -g sandbox)" != 0 ] &&
+        [ ! -e "$pock_home" ] && ! getent passwd pock >/dev/null && ! getent group pock >/dev/null ||
+        fail "cannot rename the login account in this image"
+    groupmod -n pock sandbox
+    usermod --login pock --home "$pock_home" --move-home sandbox
+    rm -f -- /etc/sudoers.d/sandbox
+elif [ -e "$legacy_login_home" ]; then
+    fail "login data exists without its account"
+fi
+
+if pock_entry=$(getent passwd pock); then
+    [ "$(printf '%s\n' "$pock_entry" | cut -d: -f6)" = "$pock_home" ] ||
+        fail "unexpected home for pock"
+    [ "$(id -u pock)" != 0 ] && [ "$(id -g pock)" != 0 ] ||
+        fail "pock requires a non-root UID and GID"
+    if [ "$(printf '%s\n' "$pock_entry" | cut -d: -f7)" != /bin/bash ]; then
+        usermod --shell /bin/bash pock
     fi
 else
-    set -- --create-home --home-dir "$sandbox_home" --shell /bin/bash
-    if group_entry=$(getent group sandbox); then
-        [ "$(printf '%s\n' "$group_entry" | cut -d: -f3)" != 0 ] || fail "sandbox group has GID 0"
-        set -- "$@" --gid sandbox
+    set -- --create-home --home-dir "$pock_home" --shell /bin/bash
+    if group_entry=$(getent group pock); then
+        [ "$(printf '%s\n' "$group_entry" | cut -d: -f3)" != 0 ] || fail "pock group has GID 0"
+        set -- "$@" --gid pock
     else
         set -- "$@" --user-group
     fi
     if ! getent passwd 1000 >/dev/null; then set -- "$@" --uid 1000; fi
-    useradd "$@" sandbox
+    useradd "$@" pock
 fi
-gid=$(id -g sandbox)
-directory_or_absent "$sandbox_home/.cache"
-mkdir -p -m 0700 -- "$sandbox_home" "$sandbox_home/.cache"
-chown sandbox:"$gid" "$sandbox_home" "$sandbox_home/.cache"
+gid=$(id -g pock)
+directory_or_absent "$pock_home/.cache"
+mkdir -p -m 0700 -- "$pock_home" "$pock_home/.cache"
+chown pock:"$gid" "$pock_home" "$pock_home/.cache"
 
 # Saved views and the shell both use the physical home workspace. Keep a
 # relative alias for callers that still use the older /workspace path.
@@ -144,7 +158,7 @@ fi
 directory_or_absent "$home_workspace"
 if [ -L /workspace ]; then
     case "$(readlink /workspace)" in
-        "$workspace_link"|"$home_workspace") ;;
+        "$workspace_link"|"$home_workspace"|home/sandbox/workspace|/home/sandbox/workspace) ;;
         *) fail "/workspace points to an unexpected destination" ;;
     esac
 elif [ -d /workspace ] && [ ! -d "$home_workspace" ]; then
@@ -167,12 +181,11 @@ elif [ -e /workspace ]; then
     fail "expected a directory at /workspace"
 fi
 mkdir -p -- "$home_workspace"
-chown sandbox:"$gid" "$home_workspace"
+chown pock:"$gid" "$home_workspace"
 ln -sfnT -- "$workspace_link" /workspace
 
-directory_or_absent /etc/sudoers.d
 mkdir -p /etc/sudoers.d
-rule=$(mktemp /etc/sudoers.d/.sandbox.XXXXXXXX)
+rule=$(mktemp /etc/sudoers.d/.pock.XXXXXXXX)
 trap 'rm -f -- "$rule"' EXIT
 printf '%s\n' "$rule_text" >"$rule"
 chmod 0440 "$rule"

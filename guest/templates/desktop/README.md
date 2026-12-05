@@ -39,7 +39,7 @@ a fresh display and desktop session.
 
 The installer moves an older `/home/sandbox-desktop` and its contents to the
 service home, preserving the desktop account's UID and GID. The interactive
-account `sandbox` works in `/home/sandbox/workspace`. The legacy path
+account `pock` works in `/home/pock/workspace`. The legacy path
 `/workspace` points to this directory.
 
 The graphical launcher and Openbox menu offer Browser, Terminal, and Files.

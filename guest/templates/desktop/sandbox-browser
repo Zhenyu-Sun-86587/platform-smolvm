@@ -4,7 +4,7 @@ if [ -r /opt/sandbox-browser/controller.mjs ]; then
     case "$(id -un)" in
         root)
             printf '{}' | /usr/local/libexec/sandbox-desktop display >/dev/null
-            exec runuser -u sandbox -- /usr/local/bin/sandbox-playwright /opt/sandbox-browser/controller.mjs "$@"
+            exec runuser -u pock -- /usr/local/bin/sandbox-playwright /opt/sandbox-browser/controller.mjs "$@"
             ;;
         sandbox)
             exec /usr/local/bin/sandbox-playwright /opt/sandbox-browser/controller.mjs "$@"

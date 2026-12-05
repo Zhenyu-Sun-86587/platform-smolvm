@@ -257,7 +257,7 @@ func TestManagedSSHAcceptsExactlyOnePlainCanonicalPublicKey(t *testing.T) {
 }
 
 func TestManagedSSHTerminalAgentStream(t *testing.T) {
-	for _, mode := range []string{"pipe", "pty", "dev-pipe", "dev-login", "root-login", "invalid-user", "revoke", "disconnect", "stale-pin", "revoke-during-handshake", "agent-starting", "lost-start-ack"} {
+	for _, mode := range []string{"pipe", "pty", "dev-pipe", "default-login", "root-login", "invalid-user", "revoke", "disconnect", "stale-pin", "revoke-during-handshake", "agent-starting", "lost-start-ack"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -290,19 +290,19 @@ func TestManagedSSHTerminalAgentStream(t *testing.T) {
 			if mode == "stale-pin" {
 				pin = "old-key"
 			}
-			isTTY := mode == "pty" || mode == "dev-login" || mode == "root-login"
+			isTTY := mode == "pty" || mode == "default-login" || mode == "root-login"
 			user := "root"
 			argv := []string{"echo", "$HOME"}
 			if mode == "dev-pipe" {
 				user = "dev"
 			}
-			if mode == "dev-login" {
+			if mode == "default-login" {
 				user = ""
 			}
 			if mode == "invalid-user" {
 				user = "nobody"
 			}
-			if mode == "dev-login" || mode == "root-login" {
+			if mode == "default-login" || mode == "root-login" {
 				argv = nil
 			}
 			if err := wsjson.Write(ctx, ws, map[string]any{"user": user, "argv": argv, "tty": isTTY, "cols": 101, "rows": 50, "ssh_host_key": pin}); err != nil {
@@ -383,9 +383,13 @@ func TestManagedSSHTerminalAgentStream(t *testing.T) {
 				if script != rootSSHLogin {
 					t.Fatal("unexpected root login", script)
 				}
+			case "dev":
+				if !strings.HasSuffix(script, workspaceSSHLogin) || script == workspaceSSHLogin || command[4] != "dev" {
+					t.Fatal("unexpected explicit dev login")
+				}
 			default:
-				if !strings.Contains(script, "--reuid=dev") || strings.Contains(script, "/etc/hostname") {
-					t.Fatal("unexpected dev login", script)
+				if script != workspaceSSHLogin || command[4] != "pock" {
+					t.Fatal("unexpected default workspace login")
 				}
 			}
 			if admit["method"] != "vm_exec_controlled" || command[len(command)-1] != last || (session["terminal"] != nil) != isTTY {

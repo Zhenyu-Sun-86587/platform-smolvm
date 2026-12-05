@@ -15,9 +15,11 @@ import (
 	"github.com/coder/websocket"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
+
+	"sandbox-platform/guest/templates/system-debian"
 )
 
-const defaultSSHUser = "dev"
+const defaultSSHUser = systemdebian.WorkspaceUser
 
 type sshOptions struct {
 	user, identity string
@@ -51,7 +53,7 @@ func (c *client) connect(cmd *cobra.Command, args []string, opts sshOptions) err
 	if err := c.setup(); err != nil {
 		return err
 	}
-	discoverManaged := opts.identity == "" && !opts.legacy && (opts.user == defaultSSHUser || opts.user == "root")
+	discoverManaged := opts.identity == "" && !opts.legacy && (opts.user == defaultSSHUser || opts.user == "dev" || opts.user == "root")
 	if discoverManaged || !c.jsonOutput {
 		current, readErr := c.readSSHMachine(cmd.Context(), id)
 		// Legacy SSH can still connect when the optional status read fails.

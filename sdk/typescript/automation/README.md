@@ -8,7 +8,7 @@ For editing on another machine, point `run init --automation-package` and
 `npm run check` in the generated project.
 
 ```sh
-pock run /home/sandbox/workspace/heartbeat.run.ts --machine MACHINE
+pock run /home/pock/workspace/heartbeat.run.ts --machine MACHINE
 pock run jobs --machine MACHINE
 pock run logs JOB --follow
 ```

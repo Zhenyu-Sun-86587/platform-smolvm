@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	systemdebian "sandbox-platform/guest/templates/system-debian"
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/automation"
 	"sandbox-platform/internal/lifecycle"
@@ -20,7 +21,7 @@ import (
 	rt "sandbox-platform/internal/runtime"
 )
 
-const automationWorkspace = "/home/sandbox/workspace"
+const automationWorkspace = systemdebian.WorkspaceHome + "/workspace"
 
 type automationDefinitionInput struct {
 	MachineID     string `json:"machine_id"`
@@ -200,7 +201,7 @@ func (s *Server) stageAutomationScript(ctx context.Context, b registry.Binding, 
 	// runner never sees a partial script after a timeout or concurrent staging.
 	const install = `import os, pathlib, sys, tempfile
 dest = pathlib.Path(sys.argv[1])
-root = pathlib.Path("/home/sandbox/workspace").resolve()
+root = pathlib.Path(sys.argv[2]).resolve()
 dest.parent.resolve().relative_to(root)
 dest.parent.mkdir(parents=True, exist_ok=True)
 with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as f:
@@ -213,7 +214,7 @@ with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as f:
 `
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	reply, err := guest.GuestExec(ctx, b.ExecutionRef(), rt.ExecRequest{Command: []string{"/usr/sbin/runuser", "-u", "sandbox", "--", "/usr/bin/python3", "-c", install, job.EntryPath}, Stdin: job.ScriptContent, TimeoutSeconds: 15})
+	reply, err := guest.GuestExec(ctx, b.ExecutionRef(), rt.ExecRequest{Command: []string{"/usr/sbin/runuser", "-u", systemdebian.WorkspaceUser, "--", "/usr/bin/python3", "-c", install, job.EntryPath, automationWorkspace}, Stdin: job.ScriptContent, TimeoutSeconds: 15})
 	if err != nil {
 		return err
 	}

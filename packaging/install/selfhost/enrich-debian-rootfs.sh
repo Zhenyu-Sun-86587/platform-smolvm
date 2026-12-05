@@ -158,12 +158,12 @@ if guest test -x /usr/local/libexec/sandbox-desktop; then
 fi
 agent_dirs() {
     guest /bin/sh -seu -- "$1" <<'DIRS'
-for path in /home/sandbox/.claude /home/sandbox/.codex /home/sandbox/.gemini /home/sandbox/.gemini/antigravity; do
+for path in /home/pock/.claude /home/pock/.codex /home/pock/.gemini /home/pock/.gemini/antigravity; do
     [ ! -L "$path" ] || exit 1
     if [ "$1" = install ]; then
-        install -d -m 0700 -o sandbox -g sandbox "$path"
+        install -d -m 0700 -o pock -g pock "$path"
     fi
-    [ "$(stat -c '%U:%G:%a' "$path")" = sandbox:sandbox:700 ]
+    [ "$(stat -c '%U:%G:%a' "$path")" = pock:pock:700 ]
 done
 DIRS
 }
@@ -178,7 +178,7 @@ if [[ -z $missing && $fsck_result == 0 ]] &&
         [ -z "$(find /var/lib/apt/lists -mindepth 1 -print -quit)" ] &&
         [ -z "$(find /var/cache/apt/archives -type f ! -name lock -print -quit)" ] &&
         visudo -c >/dev/null &&
-        [ "$(runuser -u sandbox -- sudo -n /usr/bin/id -u)" = 0 ] &&
+        [ "$(runuser -u pock -- sudo -n /usr/bin/id -u)" = 0 ] &&
         [ "$(runuser -u dev -- sudo -n /usr/bin/id -u)" = 0 ]'; then
     echo "Image already enriched"
     sha256sum "$image"
@@ -269,8 +269,8 @@ guest /bin/sh -ec 'apt-get clean && find /var/lib/apt/lists -mindepth 1 -delete'
 missing=$(missing_packages)
 [[ -z $missing ]] || die "Package verification failed for: $missing"
 guest visudo -c
-uid=$(guest runuser -u sandbox -- sudo -n /usr/bin/id -u)
-[[ $uid == 0 ]] || die "Sandbox passwordless sudo check failed"
+uid=$(guest runuser -u pock -- sudo -n /usr/bin/id -u)
+[[ $uid == 0 ]] || die "Pock passwordless sudo check failed"
 uid=$(guest runuser -u dev -- sudo -n /usr/bin/id -u)
 [[ $uid == 0 ]] || die "Dev passwordless sudo check failed"
 umount -R "$root"

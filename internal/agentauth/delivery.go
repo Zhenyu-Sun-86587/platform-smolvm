@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
+	systemdebian "sandbox-platform/guest/templates/system-debian"
 	rt "sandbox-platform/internal/runtime"
 )
 
@@ -27,7 +28,7 @@ func (d GuestDelivery) Apply(ctx context.Context, guest rt.NativeGuestControl, r
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	result, err := guest.GuestExec(ctx, ref, rt.ExecRequest{
-		Command: []string{"/usr/sbin/runuser", "-u", "sandbox", "--", "/usr/bin/python3", "-I", "-c", GuestScript, "/home/sandbox"},
+		Command: []string{"/usr/sbin/runuser", "-u", systemdebian.WorkspaceUser, "--", "/usr/bin/python3", "-I", "-c", GuestScript, systemdebian.WorkspaceHome},
 		Stdin:   string(raw), TimeoutSeconds: 10,
 	})
 	if err != nil || result.ExitCode != 0 {

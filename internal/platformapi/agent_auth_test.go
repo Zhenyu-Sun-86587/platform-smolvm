@@ -35,7 +35,7 @@ func (g *agentGuest) GuestExec(ctx context.Context, ref rt.ExecutionRef, req rt.
 	if g.offline {
 		return rt.ExecResult{}, rt.ErrUnavailable
 	}
-	if ref.InstanceID != "worker-object" || len(req.Command) != 9 || strings.Join(req.Command[:7], " ") != "/usr/sbin/runuser -u sandbox -- /usr/bin/python3 -I -c" || req.Command[8] != "/home/sandbox" {
+	if ref.InstanceID != "worker-object" || len(req.Command) != 9 || strings.Join(req.Command[:7], " ") != "/usr/sbin/runuser -u pock -- /usr/bin/python3 -I -c" || req.Command[8] != "/home/pock" {
 		return rt.ExecResult{}, fmt.Errorf("invalid guest target")
 	}
 	cmd := exec.CommandContext(ctx, "python3", "-I", "-c", req.Command[7], g.home)
@@ -124,7 +124,7 @@ func TestAgentAccountDistribution(t *testing.T) {
 				}
 			}
 			for _, path := range agentauth.Paths(tc.id) {
-				name := filepath.Join(g.home, strings.TrimPrefix(path, "/home/sandbox/"))
+				name := filepath.Join(g.home, strings.TrimPrefix(path, "/home/pock/"))
 				st, err := os.Stat(name)
 				if err != nil || st.Mode().Perm() != 0600 {
 					t.Fatal(path, err)
@@ -139,7 +139,7 @@ func TestAgentAccountDistribution(t *testing.T) {
 					}
 				}
 			}
-			if data, err := os.ReadFile(filepath.Join(g.home, strings.TrimPrefix(agentauth.Paths(tc.id)[0], "/home/sandbox/"))); err != nil || !bytes.Contains(data, []byte(tc.secret)) {
+			if data, err := os.ReadFile(filepath.Join(g.home, strings.TrimPrefix(agentauth.Paths(tc.id)[0], "/home/pock/"))); err != nil || !bytes.Contains(data, []byte(tc.secret)) {
 				t.Fatal("wrong guest credential", err)
 			}
 			f.request("POST", url+"/sync", `{"machine_id":"unknown"}`, "wrong-target", token, 0, 404, nil)
@@ -188,7 +188,7 @@ func TestAgentAccountDistribution(t *testing.T) {
 		if len(receipt.Cleaned) != 1 {
 			t.Fatal(receipt)
 		}
-		if _, err := os.Stat(filepath.Join(g.home, strings.TrimPrefix(agentauth.Paths(tc.id)[0], "/home/sandbox/"))); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(g.home, strings.TrimPrefix(agentauth.Paths(tc.id)[0], "/home/pock/"))); !os.IsNotExist(err) {
 			t.Fatal("credential survived disconnect")
 		}
 	}

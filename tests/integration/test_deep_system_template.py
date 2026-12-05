@@ -59,11 +59,11 @@ class SystemTemplateTest(unittest.TestCase):
         self.assertEqual(self.install(alias).returncode, 2)
 
     def test_reinstall_preserves_the_offline_and_live_workspace_paths(self):
-        canonical = self.root / "home/sandbox/workspace"
+        canonical = self.root / "home/pock/workspace"
         canonical.mkdir(parents=True)
         (canonical / "saved-file").write_text("before reinstall")
         legacy = self.root / "workspace"
-        legacy.symlink_to("home/sandbox/workspace")
+        legacy.symlink_to("home/pock/workspace")
         result = self.install(self.root)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(canonical.is_symlink())
@@ -104,7 +104,9 @@ class SystemTemplateTest(unittest.TestCase):
         result = self.install(self.root)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(config.read_text(), "Port 22\n")
-        self.assertIn("Port 2222\n", (config.parent / "sandbox-managed/sshd_config").read_text())
+        managed = (config.parent / "sandbox-managed/sshd_config").read_text()
+        self.assertIn("Port 2222\n", managed)
+        self.assertIn("AllowUsers pock dev root\n", managed)
         units = self.root / "etc/systemd/system"
         unit = units / "sandbox-managed-sshd.service"
         self.assertEqual((units / "multi-user.target.wants" / unit.name).resolve(), unit)

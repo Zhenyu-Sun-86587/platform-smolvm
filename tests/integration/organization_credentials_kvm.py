@@ -69,7 +69,7 @@ def exercise(platform):
         "tokens": {"id_token": "fixture", "access_token": run, "refresh_token": "fixture", "account_id": "fixture"},
     }}
     f.member.change("agent-accounts/codex/complete", payload, organization=f.primary)
-    auth_path = "/home/sandbox/.codex/auth.json"
+    auth_path = "/home/pock/.codex/auth.json"
     login = f"test ! -e {auth_path} || grep -q {run} {auth_path} && printf '%s' \"$(test -s {auth_path} && echo login || echo empty)\""
     assert command(f.member, f.primary, private, login) == b"login"
     assert command(f.member, f.primary, shared, login) == b"empty"

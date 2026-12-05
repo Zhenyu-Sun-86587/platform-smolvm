@@ -1,6 +1,6 @@
 import { PlatformError } from "../../sdk/typescript/src/index"
 
-export const guestHome = "/home/sandbox"
+export const guestHome = "/home/pock"
 export const guestWorkspace = guestHome + "/workspace"
 
 export async function listGuestWorkspace<T>(list: (path: string) => Promise<T>) {

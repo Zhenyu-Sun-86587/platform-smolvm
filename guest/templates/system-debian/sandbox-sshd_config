@@ -8,7 +8,7 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitEmptyPasswords no
 UsePAM yes
-AllowUsers dev root
+AllowUsers pock dev root
 AuthorizedKeysFile none
 AuthorizedKeysCommandUser root
 AuthorizedKeysCommand /bin/cat /etc/ssh/sandbox-managed/authorized_keys

@@ -38,7 +38,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   const lang = useSyncExternalStore(subscribe, getLanguage)
   useLayoutEffect(() => {
     document.documentElement.lang = locale()
-    document.title = t("Sandbox Console", "Sandbox 控制台")
+    document.title = t("Pocket Console", "Pocket 控制台")
   }, [lang])
   return <LanguageContext.Provider value={{ lang, setLanguage, t }}>{children}</LanguageContext.Provider>
 }

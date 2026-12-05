@@ -3,6 +3,11 @@ package systemdebian
 
 import _ "embed"
 
+const (
+	WorkspaceUser = "pock"
+	WorkspaceHome = "/home/" + WorkspaceUser
+)
+
 // EnsureDevUser runs in a subshell so that a login command can follow it
 // without inheriting its umask, traps or lock descriptor.
 //

@@ -471,28 +471,36 @@ def cmd_import_template(args: argparse.Namespace) -> None:
             or block.get("capacity_bytes") != ext4_path.stat().st_size):
         raise SystemExit(f"Worker generation {resource_id} does not contain the selected image")
 
+    def read_image(command: str) -> str:
+        return subprocess.run(["debugfs", "-R", command, str(ext4_path)], check=True,
+                              capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"}).stdout
+
     def image_contains(path: str) -> bool:
-        result = subprocess.run(["debugfs", "-R", "stat " + path, str(ext4_path)], check=True,
-                                capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
-        return result.stdout.startswith("Inode:")
+        return read_image("stat " + path).startswith("Inode:")
 
     lean = image_contains("/etc/systemd/system/selfhost-dns.service")
-    default_version = 1
-    if image_hash == "sha256:19d3104ad1dfd7d3a01979cb5bd4009ca922a5fbf50d8f72c955b7c10b9e91dd":
-        default_version = 7
-    elif lean and image_contains("/usr/local/libexec/sandbox-desktop-gateway.py"):
-        default_version = 6
-    elif lean and image_contains("/usr/share/themes/BoxdDark/openbox-3/themerc"):
-        default_version = 5
-    elif lean:
-        default_version = 4 if image_contains("/usr/local/share/sandbox-desktop/wallpaper.png") else 3
+    version = args.template_version
+    if version is None:
+        declared = read_image("cat /usr/local/share/sandbox-platform/system-template-version").strip()
+        if declared:
+            version = int(declared)
+        elif image_hash == "sha256:19d3104ad1dfd7d3a01979cb5bd4009ca922a5fbf50d8f72c955b7c10b9e91dd":
+            version = 7
+        elif lean and image_contains("/usr/local/libexec/sandbox-desktop-gateway.py"):
+            version = 6
+        elif lean and image_contains("/usr/share/themes/BoxdDark/openbox-3/themerc"):
+            version = 5
+        elif lean:
+            version = 4 if image_contains("/usr/local/share/sandbox-desktop/wallpaper.png") else 3
+        else:
+            version = 1
     profile = args.desktop_profile
     if not profile and lean and image_contains("/usr/local/libexec/sandbox-desktop"):
         profile = "computer-use-v1"
     tpl = [{
         "template_id": args.template_id,
         "name": args.template_name,
-        "version": args.template_version if args.template_version is not None else default_version,
+        "version": version,
         "image_digest": image_hash,
         "guest_release": "system-debian-v1",
         "spec": {

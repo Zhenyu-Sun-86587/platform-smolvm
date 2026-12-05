@@ -62,16 +62,16 @@ fi
 seed() {
     asset "$1" "/usr/share/sandbox-desktop/$1" 644
     if [ "$mode" = --check ]; then
-        cmp -s "$src/$1" "$root/home/sandbox/$2"
+        cmp -s "$src/$1" "$root/home/pock/$2"
     else
-        chroot "$root" runuser -u sandbox -- install -Dm644 "/usr/share/sandbox-desktop/$1" "/home/sandbox/$2"
+        chroot "$root" runuser -u pock -- install -Dm644 "/usr/share/sandbox-desktop/$1" "/home/pock/$2"
     fi
 }
 seed gtk.css .config/gtk-3.0/gtk.css
 seed terminalrc .config/xfce4/terminal/terminalrc
 seed accels.scm .config/xfce4/terminal/accels.scm
 if [ "$mode" != --check ]; then
-    chroot "$root" runuser -u sandbox -- install -d -m 0700 /home/sandbox/.mozilla/firefox/sandbox
+    chroot "$root" runuser -u pock -- install -d -m 0700 /home/pock/.mozilla/firefox/sandbox
 fi
 seed firefox/user.js .mozilla/firefox/sandbox/user.js
 seed firefox/userChrome.css .mozilla/firefox/sandbox/chrome/userChrome.css
@@ -84,12 +84,12 @@ visible = {a.get_id() for a in Gio.AppInfo.get_all() if a.should_show()}
 assert visible == {"browser.desktop", "terminal.desktop", "files.desktop"}, visible
 APPS
     grep -q '<name>BoxdDark</name>' "$root/etc/xdg/openbox/rc.xml"
-    cmp "$root/etc/xdg/openbox/rc.xml" "$root/home/sandbox/.config/openbox/rc.xml"
+    cmp "$root/etc/xdg/openbox/rc.xml" "$root/home/pock/.config/openbox/rc.xml"
     exit
 fi
 # Retain the distro's keyboard navigation and mouse bindings.
 chroot "$root" /usr/bin/python3 - <"$src/configure-openbox.py"
-chroot "$root" runuser -u sandbox -- install -Dm644 /etc/xdg/openbox/rc.xml /home/sandbox/.config/openbox/rc.xml
+chroot "$root" runuser -u pock -- install -Dm644 /etc/xdg/openbox/rc.xml /home/pock/.config/openbox/rc.xml
 chroot "$root" fc-cache -f /usr/local/share/fonts/inter
 # XDG local overrides survive upgrades to the distro-provided launchers.
 appdir="$root/usr/local/share/applications"

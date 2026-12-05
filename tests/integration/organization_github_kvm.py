@@ -32,7 +32,7 @@ GH = ["gh", "api"]
 GIT_ONLY = "git-app"
 GH_INSTALLATION = "gh-app"
 PERSONAL = "personal"
-RUN_AS_SANDBOX = ["/usr/sbin/runuser", "-u", "sandbox", "--"]
+RUN_AS_POCK = ["/usr/sbin/runuser", "-u", "pock", "--"]
 
 
 def openssl(*args, **kwargs):
@@ -310,7 +310,7 @@ ca.chmod(0o644)
 
     platform.stack.callback(cleanup)
     port = wait_for(lambda: platform.guest(ref, ["/bin/cat", FIXTURE + "/port"]), timeout=15, retry=(RuntimeError,))
-    return guest_env(f"http://127.0.0.1:{int(port)}", CA, "/home/sandbox")
+    return guest_env(f"http://127.0.0.1:{int(port)}", CA, "/home/pock")
 
 
 def exercise(platform, provider_root):
@@ -357,8 +357,8 @@ def exercise(platform, provider_root):
         started = f.member.change(machine_path + "/execs", {
             # The System exec transport starts the command as root. Run the
             # installed user-facing tools in sandbox's shell environment.
-            "argv": [*RUN_AS_SANDBOX, *env, "/bin/sh", "-c", 'exec "$@"', "github-fixture", *argv],
-            "cwd": "/home/sandbox", "wait_seconds": 10, "timeout_seconds": 20,
+            "argv": [*RUN_AS_POCK, *env, "/bin/sh", "-c", 'exec "$@"', "github-fixture", *argv],
+            "cwd": "/home/pock", "wait_seconds": 10, "timeout_seconds": 20,
         }, organization=f.primary, headers={"If-Match": f'"{current["revision"]}"'})
         output = "execs/" + started["exec_id"] + "/output"
         result = wait_for(lambda: value if (value := f.member.app(output, organization=f.primary))["done"] else None,
@@ -388,7 +388,7 @@ def exercise(platform, provider_root):
     personal_token = tokens[PERSONAL]
     login = [*private[2], "gh", "auth", "login", "--hostname", "github.com", "--with-token",
              "--git-protocol", "https", "--insecure-storage"]
-    platform.guest(private[1], [*RUN_AS_SANDBOX, *login], stdin=personal_token + "\n")
+    platform.guest(private[1], [*RUN_AS_POCK, *login], stdin=personal_token + "\n")
     code, output = command(private, ["gh", "auth", "setup-git", "--hostname", "github.com"])
     assert code == 0, output
 
