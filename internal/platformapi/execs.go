@@ -17,6 +17,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"sandbox-platform/guest/templates/system-debian"
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/environment"
 	"sandbox-platform/internal/execbridge"
@@ -307,7 +308,7 @@ func (s *Server) dispatchExec(ctx context.Context, p auth.Principal, x execRecor
 			s.failExec(x.ID, stream, err)
 		}
 	}()
-	if x.Bundle != "" && (x.BootMode != rt.BootSystem || spec.User != "0:0") {
+	if x.Bundle != "" && (x.BootMode != rt.BootSystem || spec.User != "0:0" && spec.User != systemdebian.WorkspaceUser) {
 		return x, rt.ErrUnsupported
 	}
 	b, release, err := s.Access(ctx, p, x.Machine)
@@ -336,6 +337,12 @@ func (s *Server) dispatchExec(ctx context.Context, p auth.Principal, x execRecor
 		WaitSeconds: spec.Wait, MaxBytes: 64 << 10,
 	}
 	if x.Bundle != "" {
+		if spec.User == systemdebian.WorkspaceUser {
+			// The scoped System Agent starts as root. Switch accounts inside
+			// the Guest while keeping argv, the working directory and the stream.
+			request.Command = append([]string{"/usr/sbin/runuser", "-u", systemdebian.WorkspaceUser, "--"}, request.Command...)
+			request.User = "0:0"
+		}
 		return x, s.dispatchGuestExec(ctx, p, x, b, adapter, request, stream, release)
 	}
 	native, err := adapter.StartExec(ctx, x.Runtime, request)
