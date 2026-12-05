@@ -37,9 +37,6 @@ main() {
     for candidate in "${candidates[@]}"; do
         [[ -f $candidate && -x $candidate ]] && launch "$candidate" "$@"
     done
-    if [[ -n $entry_file ]] && command -v deepfork-deploy >/dev/null; then
-        launch deepfork-deploy "$@"
-    fi
     [[ $(uname -s) == Linux ]] || { echo 'deepfork-deploy requires Linux' >&2; exit 1; }
     case $(uname -m) in
         x86_64) arch=amd64 ;;

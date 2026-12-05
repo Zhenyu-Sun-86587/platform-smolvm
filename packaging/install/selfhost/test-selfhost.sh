@@ -269,7 +269,9 @@ done
 cp "$TEST_RELEASE_DIR/${src##*/}" "$out"
 CURL
 chmod +x "$tmp/bin/curl"
-# Exclude an installed /usr/local/bin/deepfork-deploy to exercise fresh bootstrap.
+# A standalone launcher must fetch the selected release even on an installed host.
+printf '%s\n' '#!/bin/sh' 'exit 23' >"$tmp/bin/deepfork-deploy"
+chmod +x "$tmp/bin/deepfork-deploy"
 bootstrap=(env -u DEEPFORK_DEPLOY_BIN PATH="$tmp/bin:$(getconf PATH)" TEST_RELEASE_DIR="$tmp/release" XDG_CACHE_HOME="$tmp/cache")
 "${bootstrap[@]}" "$tmp/bootstrap/setup.sh" --release-tag vtest --artifacts-dir "$tmp/path with spaces" --dry-run control-plane --yes >downloaded
 grep -Fq "$tmp/path with spaces" downloaded

@@ -149,7 +149,7 @@ func request[In, Out any](ctx context.Context, c *Client, scope nodeproto.Route,
 	switch path {
 	case nodeproto.WorkerPath + "resources", nodeproto.WorkerPath + "resize":
 		timeout = 35 * time.Second
-	case nodeproto.GuestPingPath, nodeproto.GuestExecPath, nodeproto.GuestUploadPath, nodeproto.VolumeApplyPath, nodeproto.WorkerPath + "disk-backup", nodeproto.MigrationSendPath:
+	case nodeproto.GuestPingPath, nodeproto.GuestCapabilitiesPath, nodeproto.GuestExecPath, nodeproto.GuestUploadPath, nodeproto.VolumeApplyPath, nodeproto.WorkerPath + "disk-backup", nodeproto.MigrationSendPath:
 		timeout = 135 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
