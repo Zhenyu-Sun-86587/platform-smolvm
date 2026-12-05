@@ -328,6 +328,14 @@ func (e *engine) startActive() error {
 	if len(units) == 0 {
 		return nil
 	}
+	return e.startUpgradeServices(units...)
+}
+func (e *engine) startUpgradeServices(units ...string) error {
+	if e.servicesStopped && (slices.Contains(units, "deepfork-resourced.service") || slices.Contains(units, "deepfork-serve.service")) {
+		if err := e.refreshWorkerMemoryLimit(); err != nil {
+			return err
+		}
+	}
 	return e.system(append([]string{"start"}, units...)...)
 }
 func (e *engine) switchUpgrade() error {
@@ -336,12 +344,12 @@ func (e *engine) switchUpgrade() error {
 			e.active = append(e.active, s.Unit)
 		}
 	}
-	e.switched = true
 	if HasWorker(e.h.Role) {
 		if err := e.prepareBundleUpgrade(); err != nil {
 			return err
 		}
 	}
+	e.switched = true
 	e.servicesStopped = true
 	if units := e.changingServices(); len(units) > 0 {
 		if err := e.system(append([]string{"stop"}, units...)...); err != nil {

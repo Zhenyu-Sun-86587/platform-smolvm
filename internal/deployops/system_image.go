@@ -90,7 +90,7 @@ func (e *engine) upgradeSystemImage() error {
 		return errors.New("start the installed Serve before upgrading its system image")
 	}
 	if !e.keepRuntime {
-		if err := e.system("start", "deepfork-serve.service"); err != nil {
+		if err := e.startUpgradeServices("deepfork-serve.service"); err != nil {
 			return err
 		}
 	}

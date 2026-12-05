@@ -211,7 +211,11 @@ func (e *engine) prepareBundleUpgrade() error {
 	if e.identity.Digest != e.previous.Digest || e.identity.Reader != e.previous.Contracts.Reader {
 		return errors.New("running Serve differs from installed manifest")
 	}
+	if _, err := workerMemoryLimit(os.DirFS("/")); err != nil {
+		return err
+	}
 	e.upgradeServe = e.identity.Serve
+	e.switched = true
 	for _, unit := range []string{"deepfork-platformd.service", "deepfork-node.service"} {
 		if slices.Contains(e.active, unit) {
 			if err = e.system("stop", unit); err != nil {

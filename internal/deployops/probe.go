@@ -207,6 +207,23 @@ func inspectServices(ctx context.Context, h *Host) {
 	}
 }
 
+func hostMemoryKiB(info string) (total, available uint64) {
+	for _, line := range strings.Split(info, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 2 {
+			continue
+		}
+		n, _ := strconv.ParseUint(f[1], 10, 64)
+		switch f[0] {
+		case "MemAvailable:":
+			available = n
+		case "MemTotal:":
+			total = n
+		}
+	}
+	return total, available
+}
+
 func Probe(ctx context.Context, o Options) Host {
 	h := Host{CPUs: runtime.NumCPU(), Kernel: read("/proc/sys/kernel/osrelease"), ABI: read("/sys/kernel/smolvm_cow/abi"), THP: read("/sys/kernel/mm/transparent_hugepage/enabled"), KSM: read("/sys/kernel/mm/ksm/run"), Systemd: exists("/run/systemd/system")}
 	if KernelMode(h.ABI, "") != "Stock" {
@@ -222,19 +239,8 @@ func Probe(ctx context.Context, o Options) Host {
 			break
 		}
 	}
-	for _, line := range strings.Split(read("/proc/meminfo"), "\n") {
-		f := strings.Fields(line)
-		if len(f) < 2 {
-			continue
-		}
-		n, _ := strconv.ParseUint(f[1], 10, 64)
-		switch f[0] {
-		case "MemAvailable:":
-			h.FreeRAM = n / 1024
-		case "MemTotal:":
-			h.RAM = n / 1024
-		}
-	}
+	total, available := hostMemoryKiB(read("/proc/meminfo"))
+	h.RAM, h.FreeRAM = total/1024, available/1024
 	storage(o.Data, &h)
 	if fi, e := os.Stat("/dev/kvm"); e == nil && fi.Mode()&os.ModeCharDevice != 0 {
 		f, e := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
