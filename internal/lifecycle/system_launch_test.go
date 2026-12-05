@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -217,11 +218,20 @@ func TestSystemCreateReconcilesLostLaunchResponse(t *testing.T) {
 					t.Fatal("the initial Guest handshake did not start CLI synchronization")
 				}
 				preparing, err := engine.DB.GetBinding(ctx, accepted.BindingID)
-				if err != nil || GuestHostnameApplied(preparing, request.Name) || preparing.GuestManagementStatus == "ready" {
-					t.Fatalf("Guest readiness published before synchronizing the CLI: %v (%v)", preparing.GuestManagementStatus, err)
+				if err != nil || !GuestHostnameApplied(preparing, request.Name) || preparing.GuestManagementStatus != "ready" {
+					t.Fatalf("verified Guest Agent readiness was not published: %v (%v)", preparing.GuestManagementStatus, err)
+				}
+				deadline, stop := context.WithCancel(ctx)
+				stop()
+				var pending *Failure
+				if err := engine.RequireGuestTools(deadline, preparing); !errors.As(err, &pending) || pending.Code != GuestToolsSyncPending {
+					t.Fatalf("user command admitted before the tools were ready: %v", err)
 				}
 				close(tools.finish)
 				engine.workers.Wait()
+				if err := engine.RequireGuestTools(ctx, preparing); err != nil {
+					t.Fatalf("user command blocked after the tools synchronized: %v", err)
+				}
 				if len(guest.identity.Command) != 5 || guest.identity.Command[4] != "system-machine" {
 					t.Fatalf("guest identity command: %q", guest.identity.Command)
 				}
