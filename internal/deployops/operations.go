@@ -294,11 +294,17 @@ func (e *engine) stageUpgrade() error {
 		return err
 	}
 	if HasWorker(e.h.Role) {
+		if !e.skipRootfs && e.systemImage() == "" {
+			return errors.New("Worker upgrade requires the Debian system image")
+		}
 		if err = e.run("python3", "-B", dir+"/new/lib/selfhost_helper.py", "build-bundle", "--artifacts-dir", e.art, "--bundle-dir", dir+"/new/runtime"); err != nil {
 			return err
 		}
 	}
 	if HasConsole(e.h.Role) {
+		if err = e.extractComposio(dir + "/new/" + composioInstall); err != nil {
+			return err
+		}
 		if err = e.run(bin+"/platformd", "-config", o.Etc+"/platform.yaml", "-check-config"); err != nil {
 			return err
 		}
@@ -369,8 +375,14 @@ func (e *engine) switchUpgrade() error {
 	if HasWorker(e.h.Role) && !e.keepRuntime {
 		names = append(names, "runtime")
 	}
+	if HasConsole(e.h.Role) {
+		names = append(names, composioInstall)
+	}
 	for _, name := range names {
 		dst := e.o.Install + "/" + name
+		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+			return err
+		}
 		old := e.stage + "/old/" + name
 		if exists(dst) {
 			if err := os.MkdirAll(filepath.Dir(old), 0755); err != nil {
@@ -402,6 +414,11 @@ func (e *engine) switchUpgrade() error {
 			if err := e.beginUpgradeHealth(); err != nil {
 				return err
 			}
+		}
+	}
+	if HasWorker(e.h.Role) && !e.skipRootfs {
+		if err := e.upgradeSystemImage(); err != nil {
+			return err
 		}
 	}
 	return e.startActive()

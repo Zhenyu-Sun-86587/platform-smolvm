@@ -267,6 +267,12 @@ class UnixHTTPConnection(http.client.HTTPConnection):
         self.sock.connect(self.socket_path)
 
 
+class WorkerFault(RuntimeError):
+    def __init__(self, fault: dict[str, Any]) -> None:
+        super().__init__(json.dumps(fault))
+        self.code = fault["code"]
+
+
 def worker_rpc(endpoint: Path, method: str, payload: dict[str, Any] | None = None, fd: int | None = None, **scope: Any) -> dict[str, Any]:
     packet: dict[str, Any] = {
         "protocol": "WorkerResource/1",
@@ -286,7 +292,7 @@ def worker_rpc(endpoint: Path, method: str, payload: dict[str, Any] | None = Non
         raw = conn.recv(65536)
     resp = json.loads(raw)
     if "error" in resp:
-        raise RuntimeError(json.dumps(resp["error"]))
+        raise WorkerFault(resp["error"])
     return resp["result"]
 
 
@@ -409,10 +415,6 @@ def cmd_import_template(args: argparse.Namespace) -> None:
     images_dir = Path(args.images_dir)
     images_dir.mkdir(parents=True, exist_ok=True)
 
-    caps = serve_get_json(serve_sock, "/capabilities")
-    bundle_digest = caps["bundle_digest"]
-    # Trigger smolvm serve's bundle registration with smolvm-resourced before catalog import.
-    serve_get_json(serve_sock, "/machines/import-template/binding")
     ext4_path = images_dir / "system-debian.ext4"
     image_hash: str | None = None
 
@@ -435,7 +437,23 @@ def cmd_import_template(args: argparse.Namespace) -> None:
 
     if image_hash is None:
         image_hash = "sha256:" + sha256_file(ext4_path)
+
+    existing = json.loads(Path(args.templates_from).read_text()) if args.templates_from else []
+    previous = next((t for t in existing if "_selfhost_rootfs" in t), None)
+    if previous is None and args.templates_from:
+        previous = next((t for t in existing if t.get("template_id") == args.template_id
+                         and t.get("spec", {}).get("root_generation_id") == args.root_generation_id), None)
+    changed = previous is not None and previous["image_digest"] != image_hash
     resource_id = args.root_generation_id
+    if changed:
+        resource_id = f"selfhost-system-root-{image_hash.removeprefix('sha256:')}"
+    elif previous is not None:
+        resource_id = previous["spec"]["root_generation_id"]
+
+    caps = serve_get_json(serve_sock, "/capabilities")
+    bundle_digest = caps["bundle_digest"]
+    # Ensure the Serve has registered its bundle before catalog import.
+    serve_get_json(serve_sock, "/machines/import-template/binding")
     op_id = f"import-{resource_id}"
     scope = {
         "route_id": "deep",
@@ -445,6 +463,10 @@ def cmd_import_template(args: argparse.Namespace) -> None:
         "expected": {"instance_id": "template", "incarnation_id": None, "execution_epoch": 0},
     }
     try:
+        resource = worker_rpc(worker_sock, "QueryResource", {"resource_id": resource_id})
+    except WorkerFault as exc:
+        if exc.code != "E_NOT_FOUND":
+            raise
         begin = worker_rpc(worker_sock, "BeginOperation", {"kind": "catalog"}, **scope)
         if begin.get("phase") != "COMPLETED":
             with ext4_path.open("rb") as fh:
@@ -460,12 +482,7 @@ def cmd_import_template(args: argparse.Namespace) -> None:
                     **scope,
                 )
             worker_rpc(worker_sock, "FinishOperation", {"abort": False, "expected_revision": 1}, **scope)
-    except RuntimeError as exc:
-        # Already imported idempotently with same content digest
-        if "already exists" not in str(exc).lower() and "completed" not in str(exc).lower():
-            raise
-
-    resource = worker_rpc(worker_sock, "QueryResource", {"resource_id": resource_id})
+        resource = worker_rpc(worker_sock, "QueryResource", {"resource_id": resource_id})
     block = resource.get("descriptor", {}).get("object", {})
     if (resource.get("state") != "available" or block.get("content_sha256") != image_hash
             or block.get("capacity_bytes") != ext4_path.stat().st_size):
@@ -497,8 +514,12 @@ def cmd_import_template(args: argparse.Namespace) -> None:
     profile = args.desktop_profile
     if not profile and lean and image_contains("/usr/local/libexec/sandbox-desktop"):
         profile = "computer-use-v1"
-    tpl = [{
-        "template_id": args.template_id,
+    template_id = args.template_id
+    if changed:
+        version = max(version, 1 + max(t["version"] for t in existing if t["name"] == args.template_name))
+        template_id = f"t_system_v{version}_{image_hash[7:19]}"
+    template = {
+        "template_id": template_id,
         "name": args.template_name,
         "version": version,
         "image_digest": image_hash,
@@ -508,20 +529,30 @@ def cmd_import_template(args: argparse.Namespace) -> None:
             "root_generation_id": resource_id,
             "managed_ssh": True,
         },
-    }]
+    }
     if profile:
-        tpl[0]["spec"]["desktop_profile"] = profile
+        template["spec"]["desktop_profile"] = profile
+    if previous is not None and not changed:
+        template = previous
+    elif previous is not None:
+        previous.pop("_selfhost_rootfs", None)
+    if template is not previous:
+        existing.append(template)
+    if args.templates_from or args.rootfs_stamp is not None:
+        template["_selfhost_rootfs"] = args.rootfs_stamp or ""
     if args.templates_out:
         out_path = Path(args.templates_out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(tpl, indent=2) + "\n", encoding="utf-8")
+        out_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
         out_path.chmod(0o644)
 
     print(json.dumps({
-        "template_id": args.template_id,
+        "template_id": template["template_id"],
+        "previous_template_id": previous["template_id"] if previous else "",
         "image_digest": image_hash,
         "root_generation_id": resource_id,
         "bundle_digest": bundle_digest,
+        "serve_id": caps["runtime_instance_id"],
     }))
 
 
@@ -997,7 +1028,16 @@ def cmd_pair_import(args: argparse.Namespace) -> None:
     bundle_digest = caps["bundle_digest"]
     state_reader_id = caps["state_reader_id"]
 
-    root_gens = [args.root_generation_id] if args.root_generation_id else []
+    node_cfg_path = Path(args.node_config)
+    catalog = node_cfg_path.with_name("templates.json")
+    templates = json.loads(catalog.read_text()) if catalog.is_file() else []
+    artifacts_map = {
+        tpl["image_digest"]: tpl["spec"]["root_generation_id"]
+        for tpl in templates if tpl.get("spec", {}).get("root_generation_id")
+    }
+    if args.image_digest and args.root_generation_id:
+        artifacts_map[args.image_digest] = args.root_generation_id
+    root_gens = sorted(set(artifacts_map.values()))
     node_cfg = {
         "authority": {
             "worker_id": meta["worker_id"],
@@ -1025,14 +1065,9 @@ def cmd_pair_import(args: argparse.Namespace) -> None:
             "root_generations": root_gens,
         }],
     }
-    node_cfg_path = Path(args.node_config)
     node_cfg_path.parent.mkdir(parents=True, exist_ok=True)
     node_cfg_path.write_text(json.dumps(node_cfg, indent=2) + "\n", encoding="utf-8")
     node_cfg_path.chmod(0o640)
-
-    artifacts_map: dict[str, str] = {}
-    if args.image_digest and args.root_generation_id:
-        artifacts_map[args.image_digest] = args.root_generation_id
 
     receipt = {
         "schema": "DeepforkSelfHostNodeReceipt/1",
@@ -1050,14 +1085,16 @@ def cmd_pair_import(args: argparse.Namespace) -> None:
         }],
         "manifest_json": Path(args.manifest).read_text(encoding="utf-8"),
     }
-    catalog = Path(args.node_config).with_name("templates.json")
-    if catalog.is_file():
-        receipt["templates"] = [t for t in json.loads(catalog.read_text()) if t["image_digest"] in artifacts_map]
+    receipt["templates"] = [t for t in templates if t["image_digest"] in artifacts_map]
     prefs = Path(args.node_config).with_name("worker-local.env")
-    if prefs.is_file() and receipt.get("templates"):
+    default = next((tpl for tpl in templates if tpl["image_digest"] == args.image_digest
+                    and "_selfhost_rootfs" in tpl), None)
+    if default is None:
+        default = next((tpl for tpl in templates if tpl["image_digest"] == args.image_digest), None)
+    if prefs.is_file() and default is not None:
         settings = dict(line.split("=", 1) for line in prefs.read_text().splitlines() if "=" in line)
         if settings.get("WARM_POOL") == "1":
-            receipt["warm_pool"] = {"template_id": receipt["templates"][0]["template_id"],
+            receipt["warm_pool"] = {"template_id": default["template_id"],
                                     "runtime_instance_id": meta["runtime_instance_id"],
                                     "cpu_count": int(settings["WARM_POOL_CPU"]),
                                     "memory_mib": int(settings["WARM_POOL_MEM"])}
@@ -1066,6 +1103,57 @@ def cmd_pair_import(args: argparse.Namespace) -> None:
     receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     receipt_path.chmod(0o600)
     print(json.dumps({"node_config": str(node_cfg_path), "receipt": str(receipt_path), "worker_id": meta["worker_id"]}))
+
+
+def merge_paired_images(cfg: dict, receipt: dict, routes: list[dict], templates: list[dict]) -> None:
+    artifacts = {image: root for route in routes for image, root in route.get("artifacts", {}).items()}
+    published_ids: dict[str, str] = {}
+    for offered in receipt.get("templates", []):
+        image = offered["image_digest"]
+        if offered.get("spec", {}).get("root_generation_id") != artifacts.get(image) or image not in artifacts:
+            continue
+        installed = next((t for t in templates if t["image_digest"] == image), None)
+        if installed is None:
+            installed = {key: value for key, value in offered.items() if key != "_selfhost_rootfs"}
+            if any(t["template_id"] == installed["template_id"] or
+                   (t["name"], t["version"]) == (installed["name"], installed["version"]) for t in templates):
+                version = max(installed["version"], 1 + max(
+                    (t["version"] for t in templates if t["name"] == installed["name"]), default=0))
+                installed.update(template_id=f"t_system_v{version}_{image[7:19]}", version=version)
+            templates.append(installed)
+        published_ids[offered["template_id"]] = installed["template_id"]
+    warm = receipt.get("warm_pool")
+    if warm and warm["template_id"] in published_ids:
+        profile = {**warm, "template_id": published_ids[warm["template_id"]]}
+        profiles = cfg.setdefault("warm_pool", [])
+        owned = {t["template_id"] for t in templates if t["image_digest"] in artifacts}
+        matched = False
+        for current in profiles:
+            if current["runtime_instance_id"] == profile["runtime_instance_id"]:
+                matched = True
+                if (current["template_id"] in owned
+                        and current["cpu_count"] == profile["cpu_count"]
+                        and current["memory_mib"] == profile["memory_mib"]
+                        and not current.get("memory_fork_profile")
+                        and profile not in profiles):
+                    current["template_id"] = profile["template_id"]
+        if not matched:
+            profiles.append(profile)
+
+
+def cmd_pair_images(args: argparse.Namespace) -> None:
+    """Publish the new image alongside the renewed runtime identity."""
+    config_path = Path(args.config)
+    cfg = load_yaml_or_json(config_path)
+    receipt = json.loads(Path(args.receipt).read_text())
+    node = next(n for n in cfg["nodes"] if n["worker_id"] == receipt["worker_id"])
+    for incoming in receipt["routes"]:
+        route = next(r for r in node["routes"] if r["runtime_instance_id"] == incoming["runtime_instance_id"])
+        route.setdefault("artifacts", {}).update(incoming.get("artifacts", {}))
+    templates = json.loads(Path(args.catalog).read_text())
+    merge_paired_images(cfg, receipt, node["routes"], templates)
+    Path(args.catalog_out).write_text(json.dumps(templates, indent=2) + "\n")
+    config_path.write_text(json.dumps(cfg, indent=2) + "\n")
 
 
 def cmd_pair_bind(args: argparse.Namespace) -> None:
@@ -1111,13 +1199,7 @@ def cmd_pair_bind(args: argparse.Namespace) -> None:
     # Ensure default Debian template is registered on control plane if receipt carried an image digest.
     templates_path = Path(cfg["templates_file"])
     existing_tpls = json.loads(templates_path.read_text(encoding="utf-8")) if templates_path.is_file() else []
-    allowed_images = {digest for route in routes for digest in route.get("artifacts", {})}
-    for tpl in receipt.get("templates", []):
-        if tpl.get("image_digest") in allowed_images and not any(t["template_id"] == tpl["template_id"] for t in existing_tpls):
-            existing_tpls.append(tpl)
-    warm = receipt.get("warm_pool")
-    if warm and not any(p["runtime_instance_id"] == warm["runtime_instance_id"] for p in cfg.get("warm_pool", [])):
-        cfg.setdefault("warm_pool", []).append(warm)
+    merge_paired_images(cfg, receipt, routes, existing_tpls)
     for r in routes:
         for img_digest, root_gen in r.get("artifacts", {}).items():
             if not any(t.get("image_digest") == img_digest or t.get("template_id") == "t_system" for t in existing_tpls):
@@ -1174,6 +1256,8 @@ def main() -> None:
     imp.add_argument("--template-version", type=int)
     imp.add_argument("--desktop-profile", choices=["computer-use-v1", "software-vnc-v1"])
     imp.add_argument("--root-generation-id", default="selfhost-system-root")
+    imp.add_argument("--rootfs-stamp")
+    imp.add_argument("--templates-from")
     imp.add_argument("--templates-out", default="")
     imp.set_defaults(func=cmd_import_template)
 
@@ -1258,6 +1342,13 @@ def main() -> None:
     pb.add_argument("--tls-dir", required=True)
     pb.add_argument("--manifests-dir", required=True)
     pb.set_defaults(func=cmd_pair_bind)
+
+    pi_images = sub.add_parser("pair-images")
+    pi_images.add_argument("--config", required=True)
+    pi_images.add_argument("--receipt", required=True)
+    pi_images.add_argument("--catalog", required=True)
+    pi_images.add_argument("--catalog-out", required=True)
+    pi_images.set_defaults(func=cmd_pair_images)
 
     args = p.parse_args()
     args.func(args)

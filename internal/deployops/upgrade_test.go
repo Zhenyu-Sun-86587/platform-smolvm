@@ -12,7 +12,7 @@ import (
 func TestHealthFailureRestoresStoppedRelease(t *testing.T) {
 	dir := t.TempDir()
 	e := engine{ctx: t.Context(), stage: dir + "/stage", o: Options{Install: dir + "/install"}, active: []string{"deepfork-node.service"}, servicesStopped: true}
-	for _, p := range []string{e.stage + "/old", e.o.Install} {
+	for _, p := range []string{e.stage + "/old/" + composioInstall, e.o.Install + "/" + composioInstall} {
 		if err := os.MkdirAll(p, 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -25,10 +25,12 @@ func TestHealthFailureRestoresStoppedRelease(t *testing.T) {
 	}
 	put(dir+"/systemctl", "#!/bin/sh\ncase \"$1\" in is-active) exit 1;; esac\n", 0755)
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-	e.installed = []string{"platformd"}
-	e.moved = []string{"platformd"}
+	e.installed = []string{"platformd", composioInstall}
+	e.moved = []string{"platformd", composioInstall}
 	put(e.stage+"/old/platformd", "binary A", 0755)
 	put(e.o.Install+"/platformd", "binary B", 0755)
+	put(e.stage+"/old/"+composioInstall+"/worker.mjs", "worker A", 0644)
+	put(e.o.Install+"/"+composioInstall+"/worker.mjs", "worker B", 0644)
 	cfg := dir + "/platform.yaml"
 	put(cfg, "config B", 0640)
 	put(e.stage+"/old/platform.yaml", "config A", 0600)
@@ -56,7 +58,7 @@ func TestHealthFailureRestoresStoppedRelease(t *testing.T) {
 	if err := e.restoreUpgrade(); err != nil {
 		t.Fatal(err)
 	}
-	for path, want := range map[string]string{cfg: "config A", e.o.Install + "/platformd": "binary A"} {
+	for path, want := range map[string]string{cfg: "config A", e.o.Install + "/platformd": "binary A", e.o.Install + "/" + composioInstall + "/worker.mjs": "worker A"} {
 		got, err := os.ReadFile(path)
 		if err != nil || string(got) != want {
 			t.Fatal(path, string(got), err)

@@ -85,6 +85,22 @@ func (e *engine) applyPairUpgrade(path string, raw []byte, databasePath string, 
 	if err = os.WriteFile(e.configBackups[old.Manifest], previous, 0600); err != nil {
 		return err
 	}
+	catalog := filepath.Join(e.o.Etc, "templates.json")
+	stagedConfig := filepath.Join(e.stage, "platform.yaml")
+	stagedCatalog := filepath.Join(e.stage, "templates.json")
+	if err = os.WriteFile(stagedConfig, updated, 0600); err != nil {
+		return err
+	}
+	if _, err = e.helper("pair-images", "--config", stagedConfig, "--receipt", e.o.Receipt, "--catalog", catalog, "--catalog-out", stagedCatalog); err != nil {
+		return err
+	}
+	if updated, err = os.ReadFile(stagedConfig); err != nil {
+		return err
+	}
+	catalogData, err := os.ReadFile(stagedCatalog)
+	if err != nil {
+		return err
+	}
 	unit := "deepfork-platformd.service"
 	if err = e.system("is-active", "--quiet", unit); err != nil {
 		return fmt.Errorf("start controller before renewal: %w", err)
@@ -102,6 +118,9 @@ func (e *engine) applyPairUpgrade(path string, raw []byte, databasePath string, 
 		return err
 	}
 	if err = replaceConfig(path, updated); err != nil {
+		return err
+	}
+	if err = e.changeUpgradeConfig(catalog, catalogData); err != nil {
 		return err
 	}
 	e.upgradeServe = next.Instance

@@ -20,6 +20,7 @@ import (
 const manifestLimit = 64 << 10
 const monolithMarker = ".verified-monolith"
 const composioArchive = "composio.tar.gz"
+const rootfsArchive = "guest/system-debian.tar.gz"
 
 var errManifestAbsent = errors.New("release has no layered manifest")
 
@@ -44,7 +45,7 @@ var layerPaths = map[string][]string{
 	"platform":     {"platformd", "sandbox-node", "deepfork-deploy", "setup.sh", "release-tag", "sandboxctl", "sandbox-taskd", "sandbox-agent-session", composioArchive},
 	"worker":       {"runtime/smolvm-resourced"},
 	"vmm-firmware": {"runtime/smolvm", "libkrun.so", "firmware/libkrunfw.so", "firmware/vmlinux", "firmware/kernel.config", "guest/identity-helper"},
-	"rootfs":       {"guest/system-debian.tar.gz"},
+	"rootfs":       {rootfsArchive},
 }
 
 func optionalPlatformArtifact(path string) bool {
@@ -66,9 +67,9 @@ func (e *engine) requiredLayers() []string {
 	cmd := e.o.Command
 	if HasWorker(cmd) || cmd == "upgrade" && HasWorker(e.h.Role) {
 		names = append(names, "worker", "vmm-firmware")
-	}
-	if HasWorker(cmd) && e.o.SystemImage == "" {
-		names = append(names, "rootfs")
+		if e.o.SystemImage == "" && !e.skipRootfs {
+			names = append(names, "rootfs")
+		}
 	}
 	return names
 }
@@ -194,14 +195,21 @@ func (e *engine) releaseArtifacts() error {
 	defer os.RemoveAll(work)
 	m, err := e.loadManifest(base, work, dest)
 	if errors.Is(err, errManifestAbsent) {
-		return e.fetchRelease(dest)
+		if err := e.fetchRelease(dest); err != nil {
+			return err
+		}
+		return e.selectSystemImage()
 	}
 	if err != nil {
 		return err
 	}
 	if m == nil {
 		e.art = dest
-		return nil
+		return e.selectSystemImage()
+	}
+	e.rootfsStamp = m.Layers["rootfs"].Files[rootfsArchive]
+	if err := e.selectSystemImage(); err != nil {
+		return err
 	}
 
 	cache := filepath.Join(root, ".layers")

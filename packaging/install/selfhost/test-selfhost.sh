@@ -183,6 +183,11 @@ printf '%s\n' '{"version":"1.0.0"}' >art/composio/node_modules/@composio/core/pa
 tar -C art/composio -czf art/composio.tar.gz .
 printf 'disk fixture' >"$tmp/art/guest/system-debian.ext4"
 truncate -s 16M "$tmp/art/guest/system-debian.ext4"
+cc -shared -x c -o "$tmp/art/libkrun.so" - <<'C'
+void krun_set_hugepage_2mb(void) {}
+void krun_set_trusted_memory_merge(void) {}
+void krun_import_worker_kernel_cow_anchor_pmd_v1(void) {}
+C
 packer=$scripts/pack-selfhost-release.sh
 "$packer" --tag vtest --artifacts-dir art --out-dir release --monolith >pack-log
 cmp "$tmp/art/kernel/$kernel_asset" "$tmp/release/$kernel_asset"

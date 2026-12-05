@@ -22,6 +22,14 @@ export LC_ALL=C
 [[ $tag =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ && -d $artifacts && -n $out ]] || { usage >&2; exit 2; }
 [[ -x $artifacts/deepfork-deploy ]] || { echo "Stage the executable deepfork-deploy in $artifacts" >&2; exit 1; }
 
+vmm_exports=$(nm -D --defined-only --format=posix "$artifacts/libkrun.so" | cut -d' ' -f1)
+for symbol in krun_set_hugepage_2mb krun_set_trusted_memory_merge krun_import_worker_kernel_cow_anchor_pmd_v1; do
+    if ! grep -Fxq -- "$symbol" <<<"$vmm_exports"; then
+        echo "Cannot package the Worker: libkrun.so lacks $symbol" >&2
+        exit 1
+    fi
+done
+
 scripts=$(cd -- "$(dirname -- "$0")" && pwd)
 mkdir -p -- "$out"
 stage=$(mktemp -d "$out/.pack-XXXXXXXX")

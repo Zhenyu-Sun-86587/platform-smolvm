@@ -85,7 +85,7 @@ func BuildPlan(o Options, h Host) (Plan, error) {
 			return p, errors.New(t("No installed services found to upgrade.", "未检测到可升级的安装。"))
 		}
 		artifactStep()
-		add("Stage binaries and embedded web console", "预备二进制与内嵌控制台", o.Install+" · "+h.Role, t("Check free space and release contents.", "检查磁盘空间和发布包内容。"), (*engine).stageUpgrade)
+		add("Stage release components", "准备发布组件", o.Install+" · "+h.Role, t("Check free space and release contents.", "检查磁盘空间和发布包内容。"), (*engine).stageUpgrade)
 		add("Stop services and switch release", "停止服务并切换版本", t("Keep data, database, TLS and operator settings", "保留数据、数据库、TLS 和运行配置"), t("Inspect service stop and start logs.", "检查服务启停日志。"), (*engine).switchUpgrade)
 		add("Verify health and commit release", "验证健康状态并完成升级", t("Restore the previous release and migrated databases if health checks fail", "健康检查失败时恢复上一版本及迁移前的数据库"), t("Check the reported failure and retry the upgrade.", "修复报错后重试升级。"), (*engine).verifyUpgrade)
 	case role == "pair-export":

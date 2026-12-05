@@ -1,7 +1,6 @@
 package deployops
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,11 +78,7 @@ func refreshPins(raw []byte, manifest string, previous, next releaseIdentity, re
 	if !changed {
 		return nil, nil
 	}
-	if json.Valid(raw) {
-		b, e := json.MarshalIndent(cfg, "", "  ")
-		return append(b, '\n'), e
-	}
-	return yaml.Marshal(cfg)
+	return encodeConfig(raw, cfg)
 }
 func replaceConfig(path string, data []byte) error {
 	fi, err := os.Stat(path)
@@ -122,7 +117,6 @@ func (e *engine) updatePins() error {
 	if prev == next {
 		return nil
 	}
-	e.configBackups = make(map[string]string)
 	for _, name := range []string{"platform.yaml", "node.yaml"} {
 		path := filepath.Join(e.o.Etc, name)
 		raw, err := os.ReadFile(path)
@@ -139,12 +133,7 @@ func (e *engine) updatePins() error {
 		if updated == nil {
 			continue
 		}
-		backup := e.stage + "/old/" + name
-		if err = replaceFile(backup, 0600, bytes.NewReader(raw)); err != nil {
-			return err
-		}
-		e.configBackups[path] = backup
-		if err = replaceConfig(path, updated); err != nil {
+		if err = e.changeUpgradeConfig(path, updated); err != nil {
 			return err
 		}
 		if name == "node.yaml" {

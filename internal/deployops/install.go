@@ -44,7 +44,8 @@ type engine struct {
 		Digest string `json:"bundle_digest"`
 		Reader string `json:"state_reader_id"`
 	}
-	image                        string
+	image, rootfsStamp           string
+	skipRootfs                   bool
 	switched, keepStage          bool
 	configBackups                map[string]string
 	databases                    []dbBackup
@@ -121,7 +122,7 @@ func (e *engine) artifacts() error {
 			for _, f := range []string{"platformd", "bin/platformd", "runtime/smolvm", "smolvm"} {
 				if exists(filepath.Join(dir, f)) {
 					e.art = dir
-					return nil
+					return e.selectSystemImage()
 				}
 			}
 		}
@@ -366,28 +367,13 @@ func (e *engine) importImage() error {
 	if e.h.Origin != "" && exists(o.Etc+"/templates.json") && exists(o.Data+"/platform/platform.db") {
 		return nil
 	}
-	image := o.SystemImage
-	if image == "" {
-		for _, n := range []string{"guest/system-debian.ext4", "guest/system-debian.tar.gz", "system-debian.tar.gz"} {
-			if p := filepath.Join(e.art, n); exists(p) {
-				image = p
-				break
-			}
-		}
-	}
+	image := e.systemImage()
 	if image != "" {
-		e.phase("Extracting and importing the Debian system image…", "解压并导入 Debian 系统镜像…")
-		b, err := e.helper("import-template", "--worker-sock", o.Run+"/worker.sock", "--serve-sock", o.Run+"/api/serve.sock", "--images-dir", o.Data+"/images", "--system-image", image, "--templates-out", o.Etc+"/templates.json")
+		b, err := e.importSystemTemplate(image, o.Data+"/images", o.Etc+"/templates.json", "")
 		if err != nil {
 			return err
 		}
-		var result struct {
-			Digest string `json:"image_digest"`
-		}
-		if err = json.Unmarshal([]byte(b), &result); err != nil {
-			return err
-		}
-		e.image = result.Digest
+		e.image = b.Digest
 	} else if !exists(o.Etc + "/templates.json") {
 		if err := writeFile(o.Etc+"/templates.json", "[]\n", 0644); err != nil {
 			return err

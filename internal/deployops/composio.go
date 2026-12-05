@@ -39,6 +39,26 @@ func (e *engine) installComposio() error {
 		}
 	}()
 	tree := filepath.Join(stage, "new")
+	if err := e.extractComposio(tree); err != nil {
+		return err
+	}
+	// A resumed fresh installation may already have installed this component.
+	previous := filepath.Join(stage, "previous")
+	err = os.Rename(dest, previous)
+	hadPrevious := err == nil
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	err = os.Rename(tree, dest)
+	if err != nil && hadPrevious {
+		restoreErr := os.Rename(previous, dest)
+		keepStage = restoreErr != nil
+		return errors.Join(err, restoreErr)
+	}
+	return err
+}
+
+func (e *engine) extractComposio(tree string) error {
 	copyEntry := func(name string, content io.Reader) error {
 		if !slices.Contains(composioFiles, name) && !strings.HasPrefix(name, "node_modules/") {
 			return fmt.Errorf("unexpected Composio release member %q", name)
@@ -57,7 +77,7 @@ func (e *engine) installComposio() error {
 		return replaceFile(path, mode, content)
 	}
 	source := filepath.Join(e.art, composioArchive)
-	err = e.readWithProgress(source, T(e.o.Lang, "Extracting Composio…", "正在解压 Composio…"), func(r io.Reader) error {
+	err := e.readWithProgress(source, T(e.o.Lang, "Extracting Composio…", "正在解压 Composio…"), func(r io.Reader) error {
 		return readReleaseTar(r, func(name string, h *tar.Header, content io.Reader) error {
 			if h.Typeflag == tar.TypeDir {
 				return nil
@@ -73,26 +93,10 @@ func (e *engine) installComposio() error {
 			return fmt.Errorf("missing or empty Composio release member %q", name)
 		}
 	}
-	if err := filepath.WalkDir(tree, func(path string, entry fs.DirEntry, err error) error {
+	return filepath.WalkDir(tree, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || !entry.IsDir() {
 			return err
 		}
 		return os.Chmod(path, 0755)
-	}); err != nil {
-		return err
-	}
-	// A resumed fresh installation may already have installed this component.
-	previous := filepath.Join(stage, "previous")
-	err = os.Rename(dest, previous)
-	hadPrevious := err == nil
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	err = os.Rename(tree, dest)
-	if err != nil && hadPrevious {
-		restoreErr := os.Rename(previous, dest)
-		keepStage = restoreErr != nil
-		return errors.Join(err, restoreErr)
-	}
-	return err
+	})
 }

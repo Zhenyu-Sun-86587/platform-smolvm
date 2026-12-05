@@ -31,7 +31,7 @@ type releaseFixture struct {
 func newReleaseFixture(t *testing.T) *releaseFixture {
 	t.Helper()
 	f := &releaseFixture{t: t, web: t.TempDir(), engine: &engine{
-		ctx: t.Context(), o: Options{Repo: DefaultRepo, Command: All, Install: t.TempDir()},
+		ctx: t.Context(), o: Options{Repo: DefaultRepo, Command: All, Install: t.TempDir(), Etc: t.TempDir()},
 		cacheRoot: t.TempDir(), cacheUID: uint32(os.Geteuid()),
 	}}
 	files := http.FileServer(http.Dir(f.web))
@@ -139,6 +139,11 @@ func (f *releaseFixture) publish(tag string, previous *releaseManifest) releaseM
 	return m
 }
 
+func (f *releaseFixture) recordRootfs(m releaseManifest) {
+	stamp := m.Layers["rootfs"].Files[rootfsArchive]
+	putFile(f.t, filepath.Join(f.o.Etc, "templates.json"), []byte(fmt.Sprintf(`[{"_selfhost_rootfs":%q}]`, stamp)))
+}
+
 func (f *releaseFixture) checkRequests(paths ...string) {
 	f.t.Helper()
 	f.mu.Lock()
@@ -214,14 +219,34 @@ func TestLayeredIncrementalUpgrade(t *testing.T) {
 	f.progress = func(p Progress) { phases = append(phases, p.Phase) }
 	f.fetch("v2", "upgrade", All)
 	f.checkDownloads(second, true, "platform")
-	f.verifyFiles(second, all[:3]...)
+	f.verifyFiles(second, all...)
+	if f.skipRootfs {
+		t.Fatal("upgrade trusted a release tag without an applied image receipt")
+	}
 	for _, name := range []string{"worker", "vmm-firmware"} {
 		if !strings.Contains(strings.Join(phases, "\n"), "Reusing cached "+name+" (") {
 			t.Fatalf("missing cache status for %s", name)
 		}
 	}
-	if exists(filepath.Join(f.art, "guest/system-debian.tar.gz")) {
-		t.Fatal("upgrade extracted rootfs")
+	f.recordRootfs(second)
+	f.fetch("v2", "upgrade", All)
+	f.checkRequests()
+	if !f.skipRootfs || slices.Contains(f.requiredLayers(), "rootfs") {
+		t.Fatal("upgrade selected an already applied rootfs")
+	}
+	next := f.publish("v3", &second)
+	disk := "updated release image"
+	body := makeTar(t, tarEntry{rootfsArchive, tar.TypeReg, disk})
+	layer := releaseLayer{Asset: "new-rootfs.tar.gz", ReleaseTag: next.Tag, Size: int64(len(body)),
+		SHA256: hashBytes(body), Files: map[string]string{rootfsArchive: hashBytes([]byte(disk))}}
+	next.Layers["rootfs"] = layer
+	putFile(t, f.asset(next.Tag, layer.Asset), body)
+	f.publishManifest(next)
+	f.fetch("v3", "upgrade", All)
+	f.checkDownloads(next, true, "platform", "rootfs")
+	f.verifyFiles(next, all...)
+	if f.skipRootfs {
+		t.Fatal("upgrade skipped a changed rootfs")
 	}
 }
 
@@ -231,6 +256,7 @@ func TestLayeredInstalledRuntimeAndSameTagInstall(t *testing.T) {
 			f := newReleaseFixture(t)
 			old := f.publish("v1", nil)
 			m := f.publish("v2", &old)
+			f.recordRootfs(old)
 			for p, installed := range installedPaths {
 				body := p
 				if p == stale {
@@ -497,6 +523,15 @@ func TestPackagedLayersInstallAcrossTags(t *testing.T) {
 	}
 	if err := os.Chmod(filepath.Join(art, "deepfork-deploy"), 0755); err != nil {
 		t.Fatal(err)
+	}
+	source := filepath.Join(art, "krun.c")
+	putFile(t, source, []byte(`
+void krun_set_hugepage_2mb(void) {}
+void krun_set_trusted_memory_merge(void) {}
+void krun_import_worker_kernel_cow_anchor_pmd_v1(void) {}
+`))
+	if out, err := exec.CommandContext(t.Context(), "cc", "-shared", "-o", filepath.Join(art, "libkrun.so"), source).CombinedOutput(); err != nil {
+		t.Fatalf("compile VMM fixture: %v\n%s", err, out)
 	}
 	var worker []tarEntry
 	for _, p := range composioFiles {
