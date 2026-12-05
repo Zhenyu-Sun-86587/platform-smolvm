@@ -193,8 +193,12 @@ func (s *Server) patchOrganizationDefaults(w http.ResponseWriter, r *http.Reques
 			current.IdleIgnoreOutbound = values.IdleIgnoreOutbound
 		}
 		if _, ok := patch["bot_protection"]; ok {
-			if values.BotProtection != nil && !newMachinesOnly {
-				if err := applyOrganizationBotMode(ctx, tx, org, p.ID, *values.BotProtection); err != nil {
+			if !newMachinesOnly {
+				mode := defaultIngressSettings().BotProtection
+				if values.BotProtection != nil {
+					mode = *values.BotProtection
+				}
+				if err := applyOrganizationBotMode(ctx, tx, org, p.ID, mode); err != nil {
 					return registry.MutationResult{}, err
 				}
 			}
@@ -230,11 +234,17 @@ func (s *Server) setOrganizationOutboundDefault(ctx context.Context, tx *sql.Tx,
 }
 
 func applyOrganizationBotMode(ctx context.Context, tx *sql.Tx, org, principal, mode string) error {
-	_, err := tx.ExecContext(ctx, `UPDATE machine_ingress SET bot_protection=?,revision=revision+1
-		WHERE bot_protection NOT IN ('off',?) AND machine_id IN (
-			SELECT own.machine_id FROM machine_ownership own JOIN machines m ON m.id=own.machine_id
-			WHERE own.organization_id=? AND m.deleted_at IS NULL AND (own.visibility='shared' OR own.owner_principal_id=?))
-		AND NOT EXISTS(SELECT 1 FROM machine_bot_protection_overrides WHERE machine_id=machine_ingress.machine_id)`,
-		mode, mode, org, principal)
+	defaults := defaultIngressSettings()
+	_, err := tx.ExecContext(ctx, `INSERT INTO machine_ingress
+		(machine_id,revision,https_mode,https_port,https_protocol,ssh_enabled,ssh_revision,bot_protection,https_public)
+		SELECT m.id,?,?,?,?,?,?,?,? FROM machine_ownership own
+		JOIN machines m ON m.id=own.machine_id
+		LEFT JOIN machine_ingress ingress ON ingress.machine_id=m.id
+		WHERE own.organization_id=? AND m.deleted_at IS NULL AND (own.visibility='shared' OR own.owner_principal_id=?)
+		AND COALESCE(ingress.bot_protection,?)<>?
+		AND NOT EXISTS(SELECT 1 FROM machine_bot_protection_overrides WHERE machine_id=m.id)
+		ON CONFLICT(machine_id) DO UPDATE SET bot_protection=excluded.bot_protection,revision=machine_ingress.revision+1`,
+		defaults.Revision+1, defaults.Mode, defaults.Port, defaults.Protocol, defaults.SSHEnabled,
+		defaults.SSHRevision, mode, defaults.HTTPSPublic, org, principal, defaults.BotProtection, mode)
 	return err
 }

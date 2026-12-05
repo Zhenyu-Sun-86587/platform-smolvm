@@ -73,6 +73,25 @@ func (s *Server) diskBackupControl(binding registry.Binding) (rt.DiskBackupContr
 	return control, nil
 }
 
+func (s *Server) machineDiskBackupCapability(binding registry.Binding) rt.Capability {
+	_, err := s.diskBackupControl(binding)
+	if err == nil && binding.PowerState == registry.PowerRunning {
+		err = s.checkLiveDiskBackupStorage(binding)
+	}
+	if err == nil {
+		return rt.Capability{Status: "supported", Supported: true}
+	}
+	var unavailable *lifecycle.Failure
+	if errors.As(err, &unavailable) {
+		return rt.Capability{Status: "unsupported", ReasonCode: unavailable.Code, Message: unavailable.Message}
+	}
+	var capability *rt.CapabilityError
+	if errors.As(err, &capability) {
+		return capability.Status
+	}
+	return rt.Capability{Status: "unknown", ReasonCode: "CAPABILITY_NOT_VERIFIED"}
+}
+
 func (s *Server) acceptMachineDiskBackup(ctx context.Context, env registry.MutationRequest, machine string, revision int64,
 	command machineDiskBackupCommand, now time.Time, retentionAt *time.Time) (registry.Operation, error) {
 	job := registry.AcceptRequest{
@@ -206,10 +225,7 @@ func (s *Server) recordDiskBackupAttempt(ctx context.Context, tx *sql.Tx, op reg
 			if expected.IncarnationID == "" {
 				return registry.ErrGeneration
 			}
-			if s.Snapshots == nil || s.Snapshots.ArchiveProvider == nil {
-				return &lifecycle.Failure{Code: "DISK_BACKUP_STORAGE_UNAVAILABLE", Message: "Running disk backups require configured Silo object storage."}
-			}
-			if _, err := s.diskBackupArchiveWorker(registry.Binding{WorkerID: op.WorkerID,
+			if err := s.checkLiveDiskBackupStorage(registry.Binding{WorkerID: op.WorkerID,
 				RuntimeInstanceID: op.RuntimeInstanceID, RuntimeBundleID: op.RuntimeBundleID, LocalInstanceID: op.LocalInstanceID}); err != nil {
 				return err
 			}
@@ -397,6 +413,14 @@ func (s *Server) diskBackupArchiveWorker(b registry.Binding) (wc.Client, error) 
 		return wc.Client{}, &lifecycle.Failure{Code: "DISK_BACKUP_STORAGE_UNAVAILABLE", Message: "This route cannot import an offsite disk backup."}
 	}
 	return worker, nil
+}
+
+func (s *Server) checkLiveDiskBackupStorage(b registry.Binding) error {
+	if s.Snapshots == nil || s.Snapshots.ArchiveProvider == nil {
+		return &lifecycle.Failure{Code: "DISK_BACKUP_STORAGE_UNAVAILABLE", Message: "Running disk backups require configured Silo object storage."}
+	}
+	_, err := s.diskBackupArchiveWorker(b)
+	return err
 }
 
 func diskBackupPin(id string) string { return "offsite-" + id }

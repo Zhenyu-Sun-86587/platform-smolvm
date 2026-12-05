@@ -134,8 +134,8 @@ func TestOrganizationDefaultsAndQuotaThroughHTTP(t *testing.T) {
 			fmt.Sprintf(`{"template_id":"org-template","name":%q%s}`, name, resource), 0), 202, &op)
 		return op
 	}
-	inherited := create("inherited", primary, "")
-	override := create("explicit", primary, `,"resources":{"cpu_count":2,"memory_mib":1024},
+	inherited := create("inherited", primary, `,"visibility":"shared"`)
+	override := create("explicit", primary, `,"visibility":"shared","resources":{"cpu_count":2,"memory_mib":1024},
 		"lifecycle_policy":{"activity":{"protect_outbound_connections":true}}`)
 	other := create("other", secondary.ID, "")
 	for _, fixture := range []struct {
@@ -175,9 +175,29 @@ func TestOrganizationDefaultsAndQuotaThroughHTTP(t *testing.T) {
 	check(request("DELETE", schedulePath(inherited.MachineID), primary, memberToken, "disable-backup", `{}`, 0), 200, nil)
 	check(request("PUT", "machines/"+override.MachineID+"/ingress/settings", primary, memberToken, "bot-override",
 		`{"bot_protection":"off"}`, 1), 200, nil)
+	check(request("PUT", "machines/"+inherited.MachineID+"/ingress/settings", primary, memberToken, "manual-upstream",
+		`{"https_mode":"manual","https_port":8080,"https_protocol":"http","ssh_enabled":false}`, 1), 200, nil)
+	checkBot := func(machine, mode string) ingressSettings {
+		t.Helper()
+		settings, err := readIngress(ctx, db.ReadDB(), machine)
+		if err != nil || settings.BotProtection != mode {
+			t.Fatalf("browser check for %s: %+v %v, want %s", machine, settings, err, mode)
+		}
+		return settings
+	}
+	check(request("PATCH", policyPath, primary, ownerToken, "clear-bot-default", `{"bot_protection":null}`, 0), 200, nil)
+	checkBot(inherited.MachineID, "off")
+	check(request("PATCH", policyPath, primary, ownerToken, "new-machines-only",
+		`{"bot_protection":"on","new_machines_only":true}`, 0), 200, nil)
+	checkBot(inherited.MachineID, "off")
 	check(request("PATCH", policyPath, primary, ownerToken, "change-defaults",
 		`{"cpu_count":4,"idle_ignore_outbound":false,"bot_protection":"sleep_only",
 		   "backup_schedule":{"interval_seconds":6,"retention_seconds":180}}`, 0), 200, nil)
+	settings := checkBot(inherited.MachineID, "sleep_only")
+	if !settings.HTTPSPublic || settings.Mode != "manual" || settings.Port != 8080 || settings.Protocol != "http" ||
+		settings.SSHEnabled || settings.SSHRevision != 2 || settings.Revision != 4 {
+		t.Fatalf("organization change modified the machine's ingress settings: %+v", settings)
+	}
 	check(request("GET", schedulePath(inherited.MachineID), primary, memberToken, "", "", 0), 200, &schedule)
 	if schedule.Enabled {
 		t.Fatal(schedule)
@@ -200,10 +220,18 @@ func TestOrganizationDefaultsAndQuotaThroughHTTP(t *testing.T) {
 	if err != nil || !policy.Desired.Activity.Outbound {
 		t.Fatalf("updated existing standby policy %+v %v", policy, err)
 	}
-	bot, err := db.DefaultHTTPSPolicy(ctx, override.MachineID)
-	if err != nil || bot.BotProtection != "off" {
-		t.Fatalf("explicit browser check was overwritten: %+v %v", bot, err)
+	// A restore without a captured ingress policy leaves an implicit default.
+	if _, err := db.DB().ExecContext(ctx, "DELETE FROM machine_ingress WHERE machine_id=?", inherited.MachineID); err != nil {
+		t.Fatal(err)
 	}
+	check(request("PATCH", policyPath, primary, ownerToken, "include-implicit-ingress", `{"bot_protection":"on"}`, 0), 200, nil)
+	settings = checkBot(inherited.MachineID, "on")
+	if settings.HTTPSPublic || settings.Mode != "auto" || !settings.SSHEnabled || settings.SSHRevision != 1 || settings.Revision != 2 {
+		t.Fatalf("implicit ingress defaults were not preserved: %+v", settings)
+	}
+	checkBot(override.MachineID, "off")
+	checkBot(fresh.MachineID, "sleep_only")
+	checkBot(other.MachineID, "off")
 	// Set a small tenant cap in the fixture. Concurrent requests still go
 	// through the normal create endpoint and writer admission.
 	if _, err := db.DB().ExecContext(ctx, "UPDATE organization_defaults SET machine_limit=4 WHERE organization_id=?", primary); err != nil {

@@ -152,6 +152,7 @@ func (s *Server) viewMachine(ctx context.Context, m registry.Machine, refreshPol
 				v.Capabilities[rt.NativePowerCapability(kind)] = s.NativePowerCapability(*b, kind)
 			}
 			if boot.BootMode == rt.BootSystem {
+				v.Capabilities[rt.DiskBackupOperation] = s.machineDiskBackupCapability(*b)
 				v.Capabilities[rt.NativePowerCapability("stop")] = s.NativePowerCapability(*b, "stop")
 				v.GuestHostname = lifecycle.SanitizeGuestHostname(m.Name)
 				switch b.PowerState {

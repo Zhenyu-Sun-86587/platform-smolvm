@@ -184,7 +184,7 @@ func (s *Server) triggerMachineBackup(w http.ResponseWriter, r *http.Request, p 
 }
 
 func machineDiskBackupUnavailable() error {
-	return &rt.CapabilityError{Capability: "machine_disk_backup", Status: rt.Capability{
+	return &rt.CapabilityError{Capability: rt.DiskBackupOperation, Status: rt.Capability{
 		Status: "unsupported", ReasonCode: "DISK_BACKUP_RUNTIME_UNAVAILABLE",
 		Message: "This Worker cannot capture and cold-restore an in-place disk backup.",
 	}}

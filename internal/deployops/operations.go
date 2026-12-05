@@ -509,20 +509,28 @@ func (e *engine) uninstall() error {
 	} else if d := Defaults(); o.Install != d.Install || o.Etc != d.Etc || o.Run != d.Run || o.Data != d.Data {
 		return errors.New("cannot verify legacy installation at custom paths")
 	}
+	var installedUnits []string
 	for _, unit := range []string{"deepfork-guest-egress.timer", "deepfork-guest-egress.path", "deepfork-guest-egress.service", "deepfork-platformd.service", "deepfork-node.service", "deepfork-serve.service", "deepfork-resourced.service", "smolvmdeep.slice"} {
-		p := filepath.Join(unitsDir, unit)
-		if !exists(p) {
+		if !exists(filepath.Join(unitsDir, unit)) {
 			continue
 		}
 		if err := e.system("stop", unit); err != nil {
 			return err
 		}
+		installedUnits = append(installedUnits, unit)
+	}
+	if o.Purge && HasWorker(e.h.Role) {
+		if err := unmountWorkerNetworkPins(o.Data); err != nil {
+			return err
+		}
+	}
+	for _, unit := range installedUnits {
 		if unit != "smolvmdeep.slice" {
 			if err := e.system("disable", unit); err != nil {
 				return err
 			}
 		}
-		if err := os.Remove(p); err != nil {
+		if err := os.Remove(filepath.Join(unitsDir, unit)); err != nil {
 			return err
 		}
 	}

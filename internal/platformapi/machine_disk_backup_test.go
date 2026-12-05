@@ -168,17 +168,33 @@ func TestRunningDiskBackupRequiresOffsiteStorage(t *testing.T) {
 	worker := &diskBackupTestWorker{}
 	f := newM12StorageFixture(t, worker)
 	ctx := t.Context()
-	if _, err := f.DB.DB().ExecContext(ctx, `UPDATE machines SET spec_json='{"boot_mode":"system"}' WHERE id=?`, m12TestMachine); err != nil {
+	if _, err := f.DB.DB().ExecContext(ctx, `
+		UPDATE templates SET spec_json='{"boot_mode":"system","root_generation_id":"root"}',image_digest=? WHERE id='m12';
+		UPDATE machines SET spec_json='{"boot_mode":"system"}' WHERE id='m_storage';
+		UPDATE runtime_bindings SET power_state='running',observed_at=? WHERE id='m12-binding'`,
+		"sha256:"+strings.Repeat("1", 64), time.Now().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.DB.DB().ExecContext(ctx, "UPDATE runtime_bindings SET power_state='running' WHERE id='m12-binding'"); err != nil {
-		t.Fatal(err)
+	url := "/v1/machines/" + m12TestMachine
+	var view machineView
+	f.request(http.MethodGet, url, "", "", f.readToken, 0, http.StatusOK, &view)
+	capability := view.Capabilities[rt.DiskBackupOperation]
+	if view.PowerState != registry.PowerRunning || capability.Supported || capability.Status != "unsupported" ||
+		capability.ReasonCode != "DISK_BACKUP_STORAGE_UNAVAILABLE" {
+		t.Fatalf("running disk backup capability: %+v", capability)
 	}
-	url := "/v1/machines/" + m12TestMachine + "/backups"
-	refused := f.request(http.MethodPost, url, `{"kind":"disk","expected_generation":1}`, "live-without-silo", f.manageToken,
+	refused := f.request(http.MethodPost, url+"/backups", `{"kind":"disk","expected_generation":1}`, "live-without-silo", f.manageToken,
 		f.storageMachine().Revision, http.StatusConflict, nil)
-	if !strings.Contains(refused.Body.String(), "DISK_BACKUP_STORAGE_UNAVAILABLE") || len(worker.calls) != 0 {
+	if !strings.Contains(refused.Body.String(), capability.ReasonCode) || len(worker.calls) != 0 {
 		t.Fatalf("running disk capture without independent storage: %s, worker calls: %d", refused.Body.String(), len(worker.calls))
+	}
+	if _, err := f.DB.DB().ExecContext(ctx, "UPDATE runtime_bindings SET power_state='stopped' WHERE id='m12-binding'"); err != nil {
+		t.Fatal(err)
+	}
+	f.request(http.MethodGet, url, "", "", f.readToken, 0, http.StatusOK, &view)
+	if capability := view.Capabilities[rt.DiskBackupOperation]; view.PowerState != registry.PowerStopped ||
+		!capability.Supported || capability.Status != "supported" {
+		t.Fatalf("stopped disk backup capability: %+v", capability)
 	}
 }
 

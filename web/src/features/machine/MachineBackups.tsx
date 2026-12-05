@@ -23,7 +23,7 @@ export function MachineBackups({ machine, revision, actions }: Props) {
     pendingRestore.item.state === "recovery_required"))
   const diskCapability = machine.capabilities?.machine_disk_backup
   const diskBlock = !bundleBound(machine) || machine.boot_mode !== "system" ? t("Disk backups require a managed System machine.")
-    : diskCapability?.status === "unsupported" ? diskCapability.message || diskCapability.reason_code || t("Disk backups are unavailable on this Worker.")
+    : diskCapability?.status === "unsupported" ? t(diskCapability.message || diskCapability.reason_code || "Disk backups are unavailable on this Worker.")
     : undefined
   const power = machinePowerState(machine)
   const diskCaptureBlock = diskBlock || (power !== "running" && power !== "stopped" ? t("Start or stop this machine before capturing its disks.", "请将机器启动或停止后再备份磁盘。") : undefined)
