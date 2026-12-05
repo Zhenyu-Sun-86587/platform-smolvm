@@ -30,7 +30,7 @@ import time
 EXT = "/api/v1/runtime-ext/v1"
 COW_BOOT_CASES = {"cow-prepare-reboot", "cow-restore-reboot"}
 COW_CASES = COW_BOOT_CASES | {"cow-legacy", "cow-kernel", "cow-native", "cow-auto", "cow-lifecycle", "cow-lease", "cow-early-anchor-loss"}
-INSTALLED_CASES = COW_CASES | {"organization-machines", "post-reboot", "fork-lost-reply", "fork-repeat-standby", "statepoint-standby", "task-fork-cancel-retry", "grant-rollback", "saved-wake-exact", "polish-files", "polish-capture", "polish-lease-fork", "polish-metrics", "polish-history", "polish-old-agent", "polish-metrics-epoch"}
+INSTALLED_CASES = COW_CASES | {"organization-machines", "post-reboot", "fork-lost-reply", "fork-repeat-standby", "statepoint-standby", "warm-root-reattach", "task-fork-cancel-retry", "grant-rollback", "saved-wake-exact", "polish-files", "polish-capture", "polish-lease-fork", "polish-metrics", "polish-history", "polish-old-agent", "polish-metrics-epoch"}
 
 
 class UnixHTTPConnection(HTTPConnection):
@@ -1039,6 +1039,53 @@ def statepoint_case(platform, source, ref, probe, seen_cids):
     print("A durable System StatePoint restored with an independent Agent socket and CID.")
 
 
+def warm_root_reattach_case(platform, intent):
+    from post_reboot import rows
+
+    pool = platform.app("warm-pool")
+    platform.app("warm-pool/config", "PUT", {"profiles": [dict(
+        template_id="t_system", runtime_instance_id=platform.serve_id, cpu_count=1,
+        memory_mib=512, target_ready=1,
+    )]}, {"If-Control-Epoch": platform.epoch, "If-Match": f'"{pool["revision"]}"',
+          "Idempotency-Key": "reattach-warm-profile"})
+    wait_for(lambda: any(item["ready_slots"] for item in platform.app("warm-pool")["items"]), timeout=150)
+
+    intent.pop("resources")
+    created = platform.complete(platform.change("machines", "claim-warm", intent))
+    assert created["result"]["launch_path"] == "warm_pool", created
+    machine_id = created["machine_id"]
+    source = f"machines/{machine_id}"
+    _, original = platform.context(machine_id)
+    marker = "/root/warm-root-marker"
+    platform.guest(original, ["/bin/sh", "-ec", f"printf source > {marker}; sync"])
+    platform.complete(platform.change(source + "/stop", "stop-warm", {}, platform.app(source)))
+    platform.complete(platform.change(source + "/start", "start-warm", {}, platform.app(source)))
+    _, restarted = platform.context(machine_id)
+    assert restarted["execution_epoch"] == original["execution_epoch"] + 1
+    assert wait_for(lambda: platform.guest(restarted, ["cat", marker]), retry=(OSError, RuntimeError)) == b"source"
+    catalog = platform.root / "catalog/catalog.sqlite"
+    [(declared, attached)] = rows(catalog, "SELECT json_extract(spec_json,'$.disks[0].attachment_id'),"
+        "json_extract(devices_json,'$[0].attachment_id') FROM managed_launches WHERE incarnation_id=?",
+        restarted["incarnation_id"])
+    assert declared.startswith("bind_") and attached.startswith("dfwarm-"), (declared, attached)
+
+    fork = platform.complete(platform.change(source + "/forks", "fork-restarted-warm", {
+        "child_name": "Restarted warm fork", "require_independent": True, "memory_fork_backend": "native",
+    }, platform.wait_capability(source, "state.fork_batch")))
+    _, child = platform.context(fork["children"][0]["machine_id"])
+    assert wait_for(lambda: platform.guest(child, ["cat", marker]), retry=(OSError, RuntimeError)) == b"source"
+    platform.guest(child, ["/bin/sh", "-ec", f"printf child > {marker}; sync"])
+    assert platform.guest(restarted, ["cat", marker]) == b"source"
+
+    memory = "/run/warm-root-marker"
+    platform.guest(restarted, ["/bin/sh", "-ec", f"printf memory > {memory}"])
+    platform.complete(platform.change(source + "/hibernate", "hibernate-restarted-warm", {}, platform.app(source)))
+    platform.complete(platform.change(source + "/start", "wake-restarted-warm", {}, platform.app(source)))
+    _, resumed = platform.context(machine_id)
+    assert wait_for(lambda: platform.guest(resumed, ["cat", marker, memory]), retry=(OSError, RuntimeError)) == b"sourcememory"
+    print("Warm claim, stop/start, independent Fork and exact Hibernate wake preserved the root and RAM markers.")
+
+
 def standby_statepoint_case(platform, source, ref):
     memory = "/run/standby-snapshot-marker"
     disk = "/var/tmp/standby-snapshot-marker"
@@ -1799,7 +1846,7 @@ def test(args, root, stack, case):
         networks = (dict(network_id="cow-test", route_domain_id="cow-domain", cidr="10.64.83.0/24"),)
     platform = Platform(args, root, stack, networks, gateway={"apps_domain": "polish-idle.test"} if epoch_check else None,
                         state_tmpfs=case in ("saved-wake-failure", "saved-wake-exact", "grant-rollback"),
-                        use_installation=case in INSTALLED_CASES, managed_ssh=case == "post-reboot")
+                        use_installation=case in INSTALLED_CASES, managed_ssh=case in ("post-reboot", "warm-root-reattach"))
     candidate = args.platformd
     if case == "polish-history":
         args.platformd = args.previous_platformd
@@ -1812,6 +1859,9 @@ def test(args, root, stack, case):
         name="System vsock fixture", template_id="t_system", boot_mode="system",
         runtime_instance_id=platform.serve_id, start=True, resources=dict(cpu_count=2, memory_mib=768),
     )
+    if case == "warm-root-reattach":
+        warm_root_reattach_case(platform, intent)
+        return
     if case in ("task-fork-cancel-retry", "fork-lost-reply", "grant-rollback", "fork-repeat-standby", "statepoint-standby"):
         intent["resources"] = dict(cpu_count=1, memory_mib=512)
     if epoch_check:
@@ -1939,7 +1989,7 @@ def main():
                         help="Debian ext4 fixture with smolvm-agent and the measured helper installed")
     parser.add_argument("--previous-platformd", type=lambda p: Path(p).resolve(strict=True),
                         help="previous release used to create a genuine historical snapshot")
-    cases = ("relay", "fork", "statepoint", "hibernate", "successive-captures", "statepoint-standby")
+    cases = ("relay", "fork", "statepoint", "hibernate", "successive-captures", "statepoint-standby", "warm-root-reattach")
     parser.add_argument("--case", choices=(*cases, *sorted(COW_CASES), "organization-machines", "post-reboot", "packet-native", "packet-fixed", "packet-cut-native", "packet-cut-fixed", "packet-activity",
                         "policy", "protected-fork", "grant-rollback", "connection-recovery", "cpu-limit", "cpu-limit-historical",
                         "live-resources", "live-resources-hot", "gate-without-agent", "task-adoption", "task-adoption-delete",
