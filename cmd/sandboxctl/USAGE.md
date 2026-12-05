@@ -182,10 +182,10 @@ Install the release client on Linux or macOS (Intel or arm64) with this command.
 curl -fsSL https://raw.githubusercontent.com/Zhenyu-Sun-86587/platform-smolvm/main/install-client.sh | sh
 ```
 
-The installer verifies each download, places `pock` in `~/.local/bin`
-and installs its CLI Skill. On first install it configures PATH and completions
-for Bash, Zsh or Fish. On macOS it also installs and opens
-`~/Applications/Sandbox Menu.app`. Open a new terminal and sign in with
+The installer verifies each download, places `pock` in `~/.local/bin`,
+and installs its CLI Skill. The macOS installer uses one Pocket Menu archive
+for both the app and the CLI. On first install it configures PATH and completions
+for Bash, Zsh or Fish. Open a new terminal and sign in with
 `pock login https://<your-host>:8443`.
 
 Pass options after `sh -s --`. Use `--tag TAG` for a particular release,
@@ -194,7 +194,7 @@ to change the CLI destination. For an offline install, put the assets for your
 platform and their matching `.sha256` files in one directory and run
 `sh install-client.sh --local-dir DIR`.
 
-`pock client install --binary ./sandboxctl` installs a local release binary
+`pock client install --binary ./pock` installs a local release binary
 under `~/.local/bin` by default. PATH integration, completions, the per-user daemon,
 local sharing, the current CLI Skill and the macOS app have separate install
 options. Use `pock client install --help` for the options. The daemon's

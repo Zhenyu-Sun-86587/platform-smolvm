@@ -305,7 +305,7 @@ def read_until(sequence):
 waited = False
 try:
     read_until(b"\x1b[?1049h")
-    assert b"Downloading the deployment installer" in output
+    assert b"Downloading the Pocket deployment installer" in output
     os.write(terminal, b"\x03")
     read_until(b"\x1b[?1049l")
     _, status = os.waitpid(pid, 0)

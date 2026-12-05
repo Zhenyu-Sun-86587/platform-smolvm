@@ -95,14 +95,14 @@ func Colors() Palette {
 type ink struct{ r, g, b, index int }
 
 var (
-	rose  = ink{244, 63, 94, 204}
-	brand = ink{225, 29, 72, 161}
-	green = ink{16, 185, 129, 42}
-	amber = ink{245, 158, 11, 214}
-	red   = ink{239, 68, 68, 203}
-	muted = ink{161, 161, 170, 247}
-	line  = ink{63, 63, 70, 238}
-	white = ink{250, 250, 250, 255}
+	rose     = ink{244, 63, 94, 204}
+	badgeInk = ink{225, 29, 72, 161}
+	green    = ink{16, 185, 129, 42}
+	amber    = ink{245, 158, 11, 214}
+	red      = ink{239, 68, 68, 203}
+	muted    = ink{161, 161, 170, 247}
+	line     = ink{63, 63, 70, 238}
+	white    = ink{250, 250, 250, 255}
 )
 
 func (p Palette) paint(c ink, s string, bold bool) string {
@@ -126,7 +126,7 @@ func (p Palette) badge(s string) string {
 	}
 	code := "48;5;161"
 	if p.mode == 24 {
-		code = fmt.Sprintf("48;2;%d;%d;%d", brand.r, brand.g, brand.b)
+		code = fmt.Sprintf("48;2;%d;%d;%d", badgeInk.r, badgeInk.g, badgeInk.b)
 	}
 	return "\x1b[1;38;5;255;" + code + "m " + s + " \x1b[0m"
 }

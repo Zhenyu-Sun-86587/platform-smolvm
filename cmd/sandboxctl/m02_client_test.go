@@ -366,7 +366,7 @@ func TestM02BridgeCallerRetriesSameTargetAndRequest(t *testing.T) {
 }
 
 func releaseArtifact(version string) []byte {
-	return []byte("#!/bin/sh\ncase \"$1\" in\ncompletion) echo '# completion " + version + "' ;;\nclient) echo 'sandboxctl machines " + version + "' ;;\n*) exit 1 ;;\nesac\n")
+	return []byte("#!/bin/sh\ncase \"$1\" in\ncompletion) echo '# completion " + version + "' ;;\nclient) echo 'pock machines " + version + "' ;;\n*) exit 1 ;;\nesac\n")
 }
 
 func TestM02ClientUpdatePreservesOptions(t *testing.T) {
@@ -378,7 +378,7 @@ func TestM02ClientUpdatePreservesOptions(t *testing.T) {
 	if err := os.WriteFile(source, releaseArtifact("initial"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	binary := filepath.Join(home, ".local", "bin", "sandboxctl")
+	binary := filepath.Join(home, ".local", "bin", "pock")
 	skill := filepath.Join(c.configDir, "skills", "sandboxctl", "SKILL.md")
 	args := []string{"client", "install", "--binary", source, "--path", "--completions", "--skills"}
 	if _, _, err := m02Command(t, c, args...); err != nil {
@@ -399,7 +399,7 @@ func TestM02ClientUpdatePreservesOptions(t *testing.T) {
 	if raw, err := os.ReadFile(binary); err != nil || !bytes.Equal(raw, update) {
 		t.Fatalf("updated binary differs: %s, %v", raw, err)
 	}
-	if raw, err := os.ReadFile(skill); err != nil || !bytes.Contains(raw, []byte("sandboxctl machines updated")) {
+	if raw, err := os.ReadFile(skill); err != nil || !bytes.Contains(raw, []byte("pock machines updated")) {
 		t.Fatalf("missing current skill: %s, %v", raw, err)
 	}
 	if raw, err := os.ReadFile(filepath.Join(home, ".bashrc")); err != nil || bytes.Count(raw, []byte("# sandboxctl client integration")) != 1 {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start the standalone Linux deployment console from a local build or a release.
+# Start the Pocket Linux deployment console from a local build or a release.
 set -euo pipefail
 entry_file=${BASH_SOURCE[0]:-}
 
@@ -58,7 +58,7 @@ main() {
     mkdir -p -- "$cache"
     if [[ ! -x $cache/$asset ]]; then
         if [[ -t 2 ]]; then
-            printf 'Downloading the deployment installer…\n' >&2
+            printf 'Downloading the Pocket deployment installer…\n' >&2
         fi
         tmp=$(mktemp -d "$cache/.download.XXXXXX")
         trap 'rm -rf -- "$tmp"' EXIT

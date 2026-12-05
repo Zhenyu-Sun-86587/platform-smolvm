@@ -37,15 +37,14 @@ cp "$installer" "$webroot/install-client.sh"
         -o "$assets/pock-linux-$arch" ./cmd/sandboxctl
 )
 
-# Each Darwin executable stands in for client install on Linux. Require the
-# extracted bundle to reach --menubar-app, and verify exactly which pair was chosen.
+# Each Darwin executable stands in for client install on Linux. Verify the CLI
+# comes from the signed bundle when the macOS app is selected.
 for cpu in arm64 amd64; do
     binary="$assets/pock-darwin-$cpu"
     cat > "$binary" <<'MOCK'
 #!/bin/sh
 set -eu
 if [ "$1" = --version ]; then echo 'pock version v-client-test'; exit 0; fi
-test "$(basename "$0")" = "pock-darwin-$EXPECT_ARCH"
 test "$1 $2" = 'client install'
 shift 2
 menu=false
@@ -64,18 +63,22 @@ while [ "$#" -gt 0 ]; do
 done
 test "$menu" = "$EXPECT_MENU"
 if [ "$menu" = true ]; then
+    test "$0" = "$app/Contents/Helpers/sandboxctl"
     test "$(cat "$app/Contents/arch")" = "$EXPECT_ARCH"
     grep -Fxq "clear $app" "$MAC_EVENTS"
     mkdir -p "$HOME/Applications"
     cp -R "$app" "$HOME/Applications/Sandbox Menu.app"
+else
+    test "$(basename "$0")" = "pock-darwin-$EXPECT_ARCH"
 fi
 mkdir -p "$bin"
 cp "$0" "$bin/pock"
 MOCK
-    python3 - "$assets/Pocket-Menu-macos-$cpu.zip" "$cpu" <<'PY'
+    python3 - "$assets/Pocket-Menu-macos-$cpu.zip" "$cpu" "$binary" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as archive:
     archive.writestr("Sandbox Menu.app/Contents/arch", sys.argv[2])
+    archive.write(sys.argv[3], "Sandbox Menu.app/Contents/Helpers/sandboxctl")
 PY
 done
 (cd "$assets" && for asset in pock-* *.zip; do sha256sum "$asset" > "$asset.sha256"; done)
@@ -130,6 +133,7 @@ cat > "$shim/ditto" <<'MOCK'
 set -eu
 test "$1 $2" = '-x -k'
 python3 -m zipfile -e "$3" "$4"
+chmod 755 "$4/Sandbox Menu.app/Contents/Helpers/sandboxctl"
 MOCK
 cat > "$shim/codesign" <<'MOCK'
 #!/bin/sh
@@ -238,6 +242,9 @@ for pair in 'arm64 arm64' 'x86_64 amd64'; do
     if [[ $cpu == arm64 ]]; then
         "${mac[@]}" EXPECT_MENU=true DEEPFORK_RELEASE_TAG=wrong sh -s -- --tag "$tag" < "$installer" > "$work/result"
         grep -Fxq "open $app" "$events"
+        grep -Fq "GET /$repo/releases/download/$tag/Pocket-Menu-macos-$cpu.zip HTTP/" "$work/http.log"
+        grep -Fq "GET /$repo/releases/download/$tag/Pocket-Menu-macos-$cpu.zip.sha256 HTTP/" "$work/http.log"
+        ! grep -Fq "GET /$repo/releases/download/$tag/pock-darwin-$cpu" "$work/http.log" || exit 1
     else
         "${mac[@]}" EXPECT_MENU=true OFFLINE=1 sh -s -- --local-dir "$assets" --no-open < "$installer" > "$work/result"
         ! grep -q '^open ' "$events" || exit 1
@@ -245,6 +252,7 @@ for pair in 'arm64 arm64' 'x86_64 amd64'; do
     grep -Fxq "Installed Pocket Menu in $mac_home/Applications" "$work/result"
     test "$(cat "$app/Contents/arch")" = "$cpu"
     test -x "$mac_home/.local/bin/pock"
+    cmp "$app/Contents/Helpers/sandboxctl" "$mac_home/.local/bin/pock"
     # The checksum names another asset with a valid digest. Reject before invoking the CLI.
     cp "$assets/pock-darwin-$cpu.sha256" "$assets/Pocket-Menu-macos-$cpu.zip.sha256"
     reject "${mac[@]}" EXPECT_MENU=true OFFLINE=1 sh -s -- --local-dir "$assets" --bin-dir "$work/rejected"

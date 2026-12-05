@@ -1,4 +1,4 @@
-# Sandbox Platform release and maintenance
+# Pocket release and maintenance
 
 ## 自托管安装
 

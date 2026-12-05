@@ -177,33 +177,36 @@ main() {
     trap 'finish_status; rm -rf "$stage"' EXIT
     trap 'exit 1' HUP INT TERM
     show_brand
-    cli=pock-$os-$arch
-    verified_asset "$cli" "pock CLI"
-    set -- client install --yes --skills --source "$stage/$cli" --bin-dir "$bin_dir"
+    set -- client install --yes --skills --bin-dir "$bin_dir"
     if [ "$menu" = true ]; then
         archive=Pocket-Menu-macos-$arch.zip
-        verified_asset "$archive" "Pocket Menu"
+        verified_asset "$archive" "Pocket for macOS"
         ditto -x -k "$stage/$archive" "$stage/menu"
         app="$stage/menu/Sandbox Menu.app"
         [ -d "$app" ] || fail "$archive is missing Sandbox Menu.app"
+        source_binary="$app/Contents/Helpers/sandboxctl"
+        [ -x "$source_binary" ] || fail "$archive is missing the pock CLI"
         codesign --verify --deep --strict "$app"
         if command -v xattr >/dev/null && ! xattr -dr com.apple.quarantine "$app" 2>/dev/null; then
             # Some versions report missing attributes on unquarantined bundle members.
             xattr -lr "$app" > "$stage/attributes"
             if grep -q 'com.apple.quarantine:' "$stage/attributes"; then
-                fail "could not remove quarantine from the verified Sandbox Menu.app"
+                fail "could not remove quarantine from the verified Pocket Menu bundle"
             fi
         fi
         set -- "$@" --menubar --menubar-app "$app"
     else
+        cli=pock-$os-$arch
+        verified_asset "$cli" "pock CLI"
+        source_binary="$stage/$cli"
+        if [ "$os" = darwin ] && command -v xattr >/dev/null && xattr -p com.apple.quarantine "$source_binary" >/dev/null 2>&1; then
+            xattr -d com.apple.quarantine "$source_binary"
+        fi
+        chmod 755 "$source_binary"
         set -- "$@" --menubar=false
     fi
-    if [ "$os" = darwin ] && command -v xattr >/dev/null && xattr -p com.apple.quarantine "$stage/$cli" >/dev/null 2>&1; then
-        xattr -d com.apple.quarantine "$stage/$cli"
-    fi
-    chmod 755 "$stage/$cli"
     status "Installing Pocket…"
-    "$stage/$cli" "$@" </dev/null > "$stage/choices"
+    "$source_binary" "$@" --source "$source_binary" </dev/null > "$stage/choices"
     finish_status
     "$bin_dir/pock" --version
     printf 'Installed %s\n' "$bin_dir/pock"
