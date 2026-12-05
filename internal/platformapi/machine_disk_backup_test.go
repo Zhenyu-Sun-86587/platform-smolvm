@@ -16,9 +16,11 @@ import (
 )
 
 type diskBackupTestWorker struct {
-	m12TestAdapter
+	rt.Adapter
 	calls []rt.DiskBackupRequest
 }
+
+func (*diskBackupTestWorker) Admit(string) error { return nil }
 
 func (worker *diskBackupTestWorker) DiskBackup(_ context.Context, req rt.DiskBackupRequest) (rt.DiskBackupReceipt, error) {
 	worker.calls = append(worker.calls, req)
