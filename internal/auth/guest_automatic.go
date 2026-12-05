@@ -131,18 +131,12 @@ func (s *Service) IssueAutomaticGuestCredential(ctx context.Context, peer Attest
 		WHERE o.id=? AND a.grant_id=g.id AND o.principal_id=i.principal_id)`
 		fields = append(fields, request.OperationID)
 		if request.OperationID == "" {
-			filter = liveGuestTarget + ` AND g.action=? AND (g.used_count<g.maximum_uses OR g.action='local_bridge.read') AND (
-			(g.scope='target' AND COALESCE(g.target_machine_id,g.proxy_id,'')=?) OR
-			(g.action='machine.list') OR
-			(g.scope IN ('self','self_and_created') AND m.id=?) OR
-			(g.scope IN ('created','self_and_created') AND EXISTS (
-				SELECT 1 FROM guest_created_machines c JOIN machines cm ON cm.id=c.machine_id
-				WHERE c.machine_id=? AND c.creator_principal_id=i.principal_id AND c.owner_principal_id=i.owner_principal_id
-				AND cm.deleted_at IS NULL)) OR
-			(g.managed_access=1 AND g.action IN ('machine.read','machine.exec','machine.task','machine.files') AND
-			  ` + registry.GuestSharedTargetSQL("m.id", "?") + `))`
+			filter = ` AND g.action=? AND (g.used_count<g.maximum_uses OR g.action='local_bridge.read') AND (
+				g.action IN ('machine.create','machine.list')
+				OR (g.action='credential_proxy.use' AND g.proxy_id=:guest_target)
+				OR ` + registry.GuestGrantMachineTargetSQL(":guest_target") + `)`
 			fields[len(fields)-1] = request.Action
-			fields = append(fields, request.Target, request.Target, request.Target, request.Target)
+			fields = append(fields, sql.Named("guest_target", request.Target))
 			if request.GrantID != "" {
 				filter += ` AND g.id=?`
 				fields = append(fields, request.GrantID)
@@ -162,9 +156,6 @@ func (s *Service) IssueAutomaticGuestCredential(ctx context.Context, peer Attest
 		if err != nil {
 			return GuestCredential{}, err
 		}
-		if err := guestOrganizationTarget(ctx, tx, peer.MachineID, request.Action, request.Target); err != nil {
-			return GuestCredential{}, err
-		}
 		if request.Action == GuestAgentSession {
 			allowed, err := registry.GuestDataNetworkAllowedTx(ctx, tx, peer.MachineID, request.Target)
 			if err != nil {
@@ -181,35 +172,27 @@ func (s *Service) IssueAutomaticGuestCredential(ctx context.Context, peer Attest
 func guestScopeAllows(ctx context.Context, db interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, peer AttestedGuestContext, principal GuestPrincipal, target string) error {
-	if err := guestOrganizationTarget(ctx, db, peer.MachineID, principal.Action, target); err != nil {
+	switch principal.Action {
+	case GuestCreate, GuestList:
+		return nil
+	case GuestProxy:
+		if principal.Target == target {
+			return nil
+		}
+		return ErrForbidden
+	}
+	var allowed bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM guest_grants g
+		JOIN guest_identities i ON i.machine_id=g.source_machine_id
+		WHERE g.id=?1 AND g.source_machine_id=?2 AND `+registry.GuestGrantMachineTargetSQL("?3")+`)`,
+		principal.GrantID, peer.MachineID, target).Scan(&allowed)
+	if err != nil {
 		return err
 	}
-	if principal.ManagedAccess && sharedGuestAction(principal.Action) {
-		allowed, err := registry.GuestSharedTarget(ctx, db, peer.MachineID, target)
-		if err != nil {
-			return err
-		}
-		if allowed {
-			return nil
-		}
+	if !allowed {
+		return ErrForbidden
 	}
-	if principal.Scope == GuestScopeTarget && principal.Target == target ||
-		principal.Action == GuestList && target == "" ||
-		(principal.Scope == GuestScopeSelf || principal.Scope == GuestScopeBoth) && peer.MachineID == target {
-		return nil
-	}
-	if principal.Scope == GuestScopeCreated || principal.Scope == GuestScopeBoth {
-		var allowed bool
-		err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM guest_created_machines
-			WHERE machine_id=? AND creator_principal_id=? AND owner_principal_id=?)`, target, principal.ID, principal.OwnerID).Scan(&allowed)
-		if err != nil {
-			return err
-		}
-		if allowed {
-			return nil
-		}
-	}
-	return ErrForbidden
+	return nil
 }
 
 // ObserveGuestOperationIntent finds an accepted operation for this attested
@@ -239,29 +222,4 @@ func (s *Service) ObserveGuestOperationIntent(ctx context.Context, peer Attested
 		return registry.Operation{}, err
 	}
 	return s.store.GuestOperation(ctx, operation, principal, grant)
-}
-
-func sharedGuestAction(action string) bool {
-	switch action {
-	case GuestRead, GuestExec, GuestTask, GuestFiles:
-		return true
-	}
-	return false
-}
-
-func guestOrganizationTarget(ctx context.Context, db interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, source, action, target string) error {
-	if target == "" || target == source || action == GuestProxy {
-		return nil
-	}
-	var allowed bool
-	err := db.QueryRowContext(ctx, `SELECT `+registry.GuestTargetBoundarySQL("?1", "?2"), source, target).Scan(&allowed)
-	if err != nil {
-		return err
-	}
-	if !allowed {
-		return ErrForbidden
-	}
-	return nil
 }

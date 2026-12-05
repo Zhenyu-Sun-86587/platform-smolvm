@@ -36,10 +36,14 @@ func GuestDataNetworkAllowedTx(ctx context.Context, tx *sql.Tx, source, target s
 
 func guestDataNetworkAllowed(ctx context.Context, db queryer, source, target string) (bool, error) {
 	var allowed bool
-	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM machines m WHERE m.id=?
-		AND m.deleted_at IS NULL AND EXISTS(`+guestDataNetwork+`?`+matchingGuestDataNetwork+`))`,
+	err := db.QueryRowContext(ctx, "SELECT "+guestDataNetworkSQL("?1", "?2"),
 		source, target).Scan(&allowed)
 	return allowed, err
+}
+
+func guestDataNetworkSQL(source, target string) string {
+	return `EXISTS (SELECT 1 FROM machines m WHERE m.id=` + source + `
+		AND m.deleted_at IS NULL AND EXISTS(` + guestDataNetwork + target + matchingGuestDataNetwork + `))`
 }
 
 // Default Guest create permissions remain on the source's approved runtime
@@ -66,6 +70,7 @@ func ManagedGuestCreateAllowedTx(ctx context.Context, tx *sql.Tx, source, grant 
 func (s *Store) CheckGuestDispatch(ctx context.Context, operation string) error {
 	var authorized bool
 	now := time.Now().UnixMilli()
+	const target = "CASE o.kind WHEN 'fork' THEN o.source_machine_id ELSE o.machine_id END"
 	err := s.reader.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM guest_credentials c JOIN guest_grants g ON g.id=c.grant_id
 		JOIN guest_identities i ON i.machine_id=g.source_machine_id
@@ -83,17 +88,10 @@ func (s *Store) CheckGuestDispatch(ctx context.Context, operation string) error 
 			OR o.kind IN ('task_start','task_cancel') AND g.action IN ('machine.task','agent.session')
 			OR o.kind='task_start' AND g.action='automation.run'
 			OR o.kind IN ('delete','stop') AND g.action='machine.delete')
-		AND (g.action='machine.create' OR
-			(g.scope='target' AND g.target_machine_id=CASE o.kind WHEN 'fork' THEN o.source_machine_id ELSE o.machine_id END) OR
-			(g.scope IN ('self','self_and_created') AND m.id=CASE o.kind WHEN 'fork' THEN o.source_machine_id ELSE o.machine_id END) OR
-			(g.scope IN ('created','self_and_created') AND EXISTS (SELECT 1 FROM guest_created_machines child
-				WHERE child.machine_id=CASE o.kind WHEN 'fork' THEN o.source_machine_id ELSE o.machine_id END
-				AND child.creator_principal_id=i.principal_id AND child.owner_principal_id=i.owner_principal_id)) OR
-			(g.managed_access=1 AND g.action='machine.task' AND `+GuestSharedTargetSQL("m.id", "o.machine_id")+`))
+		AND (g.action='machine.create' OR `+GuestGrantMachineTargetSQL(target)+`)
 		AND (`+GuestOwnerCurrent+`)
 		AND (g.action<>'machine.create' OR (`+managedGuestCreateRoute+`))
-		AND (o.kind='create' OR `+GuestTargetBoundarySQL("m.id", "CASE o.kind WHEN 'fork' THEN o.source_machine_id ELSE o.machine_id END")+`)
-		AND (o.kind NOT IN ('task_start','task_cancel') OR EXISTS (`+guestDataNetwork+`o.machine_id`+matchingGuestDataNetwork+`))
+		AND (o.kind NOT IN ('task_start','task_cancel') OR `+guestDataNetworkSQL("g.source_machine_id", "o.machine_id")+`)
 		AND i.principal_id=o.principal_id
 	) FROM guest_operation_authority a JOIN operations o ON o.id=a.operation_id WHERE o.id=?`, now, now, operation).Scan(&authorized)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -138,30 +136,36 @@ const GuestOwnerCurrent = `EXISTS (
 		WHERE owner.id=i.owner_principal_id AND owner.disabled=0)
 )`
 
-// GuestSharedTargetSQL accepts SQL expressions naming a host-attested source
-// and target. Both machines must be shared in one organization.
-func GuestSharedTargetSQL(source, target string) string {
-	return `EXISTS (SELECT 1 FROM machine_ownership guest_source JOIN machine_ownership guest_target
-		ON guest_target.organization_id=guest_source.organization_id
-		JOIN machines guest_machine ON guest_machine.id=guest_target.machine_id
-		LEFT JOIN machine_specs guest_source_spec ON guest_source_spec.machine_id=guest_source.machine_id
-		WHERE guest_source.machine_id=` + source + ` AND guest_target.machine_id=` + target + `
-		AND guest_source.visibility='shared' AND guest_target.visibility='shared'
-		AND COALESCE(json_extract(guest_source_spec.current_json,'$.isolated'),0)=0
-		AND guest_machine.deleted_at IS NULL)`
+// GuestGrantMachineTargetSQL uses the attested grant and Guest identity aliases
+// g and i. Managed permissions follow live ownership. Explicit grants follow
+// their saved scope inside the organization's machine visibility boundary.
+func GuestGrantMachineTargetSQL(target string) string {
+	const source = "g.source_machine_id"
+	const managed = "g.managed_access=1 AND g.scope='created'"
+	target = "(" + target + ")"
+	return `EXISTS (SELECT 1 FROM machines guest_machine
+		WHERE guest_machine.id=` + target + ` AND guest_machine.deleted_at IS NULL AND (
+		(` + managed + ` AND EXISTS (
+			SELECT 1 FROM machine_ownership guest_source JOIN machine_ownership guest_target
+				ON guest_target.organization_id=guest_source.organization_id
+			LEFT JOIN machine_specs guest_source_spec ON guest_source_spec.machine_id=guest_source.machine_id
+			WHERE guest_source.machine_id=` + source + ` AND guest_target.machine_id=guest_machine.id
+			AND COALESCE(json_extract(guest_source_spec.current_json,'$.isolated'),0)=0
+			AND ((guest_source.visibility='private' AND guest_target.owner_principal_id=guest_source.owner_principal_id)
+				OR (guest_source.visibility='shared' AND guest_target.visibility='shared')))
+			AND (g.action<>'machine.fork' OR ` + guestDataNetworkSQL(source, "guest_machine.id") + `)
+			AND (g.action<>'agent.session' OR guest_machine.id<>` + source + `))
+		OR (NOT (` + managed + `) AND ` + guestTargetBoundarySQL(source, "guest_machine.id") + ` AND (
+			(g.scope='target' AND g.target_machine_id=guest_machine.id)
+			OR (g.scope IN ('self','self_and_created') AND ` + source + `=guest_machine.id)
+			OR (g.scope IN ('created','self_and_created') AND EXISTS (
+				SELECT 1 FROM guest_created_machines child WHERE child.machine_id=guest_machine.id
+				AND child.creator_principal_id=i.principal_id AND child.owner_principal_id=i.owner_principal_id))))))`
 }
 
-func GuestSharedTarget(ctx context.Context, db interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, source, target string) (bool, error) {
-	var allowed bool
-	err := db.QueryRowContext(ctx, `SELECT `+GuestSharedTargetSQL("?", "?"), source, target).Scan(&allowed)
-	return allowed, err
-}
-
-// GuestTargetBoundarySQL checks organization and visibility even when a
+// guestTargetBoundarySQL checks organization and visibility even when a
 // previously issued grant named the target explicitly.
-func GuestTargetBoundarySQL(source, target string) string {
+func guestTargetBoundarySQL(source, target string) string {
 	return `(` + source + `=` + target + ` OR COALESCE((
 		SELECT EXISTS(SELECT 1 FROM machine_ownership guest_dst
 			WHERE guest_dst.machine_id=` + target + ` AND guest_dst.organization_id=guest_src.organization_id

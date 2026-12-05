@@ -9,7 +9,7 @@ import (
 
 func (c *client) machineGuestAccessCommand() *cobra.Command {
 	var enable, disable bool
-	command := sub("guest-access MACHINE", "View or change the guest's permission to manage its child machines", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+	command := sub("guest-access MACHINE", "View or change the guest's automatic machine permissions", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
 		machine, err := c.machine(cmd.Context(), args[0])
 		if err != nil {
 			return err
@@ -37,13 +37,13 @@ func (c *client) machineGuestAccessCommand() *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "Guest access for %s is off.\n", name)
 			return nil
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "Guest access for %s is on. It can manage up to %d of its own child machines.\n", name, status.MaximumChildren)
+		fmt.Fprintf(cmd.OutOrStdout(), "Guest access for %s is on. It can keep up to %d created or forked child machines.\n", name, status.MaximumChildren)
 		if status.ExpiresAt != nil && status.RemainingCreates != nil {
 			fmt.Fprintf(cmd.OutOrStdout(), "%d creates left through %s.\n", *status.RemainingCreates, status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"))
 		}
 		return nil
 	})
-	command.Flags().BoolVar(&enable, "enable", false, "Allow the guest to create and manage its own child machines")
+	command.Flags().BoolVar(&enable, "enable", false, "Grant automatic access to the owner's machines or the organization's shared machines")
 	command.Flags().BoolVar(&disable, "disable", false, "Revoke the bundled guest permissions")
 	command.MarkFlagsMutuallyExclusive("enable", "disable")
 	return command

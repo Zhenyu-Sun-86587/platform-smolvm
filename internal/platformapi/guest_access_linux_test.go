@@ -3,6 +3,7 @@ package platformapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -180,7 +181,7 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 		t.Fatalf("warm replay %s, want %s", replay.ID, ready.ID)
 	}
 	var grants int
-	if err := db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM guest_grants WHERE source_machine_id=?`, ready.MachineID).Scan(&grants); err != nil || grants != 9 {
+	if err := db.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM guest_grants WHERE source_machine_id=?`, ready.MachineID).Scan(&grants); err != nil || grants != 10 {
 		t.Fatalf("expected default grants plus the selected app tool grant, got %d: %v", grants, err)
 	}
 	bound, err := s.automation.accounts.ListMachineBindings(composio.WithOrganization(ctx, org.ID, false), owner.ID, ready.MachineID)
@@ -226,7 +227,7 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 	call(other, "GET", "/v1/guest/identity", "", "", "", 403)
 	var identity auth.GuestIdentity
 	if err := json.Unmarshal(call(source, "GET", "/v1/guest/identity", "", "", "", 200), &identity); err != nil ||
-		!slices.Contains(identity.Actions, auth.GuestCreate) || !slices.Contains(identity.Actions, auth.GuestAgentSession) || slices.Contains(identity.Actions, auth.GuestFork) {
+		!slices.Contains(identity.Actions, auth.GuestCreate) || !slices.Contains(identity.Actions, auth.GuestAgentSession) || !slices.Contains(identity.Actions, auth.GuestFork) {
 		t.Fatalf("unexpected source identity %+v: %v", identity, err)
 	}
 	credential := func(h http.Handler, action, target string, want int) string {
@@ -252,7 +253,78 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 	credential(isolatedRelay, auth.GuestRead, isolated.MachineID, 403)
 	credential(isolatedRelay, auth.GuestLocalBridge, isolated.MachineID, 403)
 	credential(source, auth.GuestAgentSession, ready.MachineID, 403)
-	credential(source, auth.GuestAgentSession, optedOut.MachineID, 403)
+	credential(source, auth.GuestAgentSession, optedOut.MachineID, 200)
+	credential(source, auth.GuestFork, ready.MachineID, 200)
+	credential(source, auth.GuestFork, isolated.MachineID, 403)
+	selfDelete := credential(source, auth.GuestDelete, ready.MachineID, 200)
+	call(source, "POST", "/v1/machines/"+ready.MachineID+"/stop", `{"expected_generation":1}`, selfDelete, "self-stop", 403)
+	call(source, "DELETE", "/v1/machines/"+ready.MachineID, `{"expected_generation":1}`, selfDelete, "direct-self-delete", 403)
+
+	privatePeer := create("peer-private", `,"guest_access":false`)
+	sharedSource := create("shared-source", `,"visibility":"shared"`)
+	sharedPeer := create("peer-shared", `,"visibility":"shared","guest_access":false`)
+	foreign := create("outside-org", `,"visibility":"shared","guest_access":false`)
+	if _, err := db.DB().ExecContext(ctx, `
+		INSERT INTO organization_members(organization_id,principal_id,role,created_at) VALUES(?,'other-owner','member',0);
+		UPDATE machine_ownership SET owner_principal_id='other-owner' WHERE machine_id IN (?,?);
+		INSERT INTO organizations(id,name,created_at) VALUES('o_guest_outside','Outside',0);
+		INSERT INTO organization_members(organization_id,principal_id,role,created_at) VALUES('o_guest_outside',?,'owner',?);
+		UPDATE machine_ownership SET organization_id='o_guest_outside' WHERE machine_id=?`,
+		org.ID, privatePeer.MachineID, sharedPeer.MachineID, owner.ID, time.Now().UnixMilli(), foreign.MachineID); err != nil {
+		t.Fatal(err)
+	}
+	current(privatePeer)
+	current(sharedPeer)
+	current(foreign)
+	shared := relay(current(sharedSource))
+	checkList := func(h http.Handler, visible, hidden []string) {
+		t.Helper()
+		listToken := credential(h, auth.GuestList, "", 200)
+		var page struct{ Items []machineView }
+		if err := json.Unmarshal(call(h, "GET", "/v1/machines", "", listToken, "", 200), &page); err != nil {
+			t.Fatal(err)
+		}
+		ids := map[string]bool{}
+		for _, machine := range page.Items {
+			ids[machine.ID] = true
+		}
+		for _, id := range visible {
+			if !ids[id] {
+				t.Fatalf("Guest listing excluded %s: %v", id, ids)
+			}
+		}
+		for _, id := range hidden {
+			if ids[id] {
+				t.Fatalf("Guest listing exposed %s: %v", id, ids)
+			}
+		}
+	}
+	checkList(source, []string{ready.MachineID, optedOut.MachineID}, []string{privatePeer.MachineID, sharedPeer.MachineID, foreign.MachineID})
+	checkList(shared, []string{sharedSource.MachineID, sharedPeer.MachineID}, []string{ready.MachineID, privatePeer.MachineID, foreign.MachineID})
+	for _, action := range []string{auth.GuestRead, auth.GuestExec, auth.GuestTask, auth.GuestFiles, auth.GuestDelete, auth.GuestFork} {
+		credential(source, action, optedOut.MachineID, 200)
+		credential(source, action, privatePeer.MachineID, 403)
+		credential(source, action, sharedPeer.MachineID, 403)
+		credential(shared, action, sharedPeer.MachineID, 200)
+		credential(shared, action, privatePeer.MachineID, 403)
+		credential(shared, action, foreign.MachineID, 403)
+	}
+	sharedDelete := credential(shared, auth.GuestDelete, sharedPeer.MachineID, 200)
+	var sharedStop registry.Operation
+	if err := json.Unmarshal(call(shared, "POST", "/v1/machines/"+sharedPeer.MachineID+"/stop", `{"expected_generation":1}`, sharedDelete, "guest-shared-stop", 202), &sharedStop); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CheckGuestDispatch(ctx, sharedStop.ID); err != nil {
+		t.Fatalf("shared Guest stop cannot dispatch: %v", err)
+	}
+	if _, err := db.DB().ExecContext(ctx, "UPDATE machine_ownership SET visibility='private' WHERE machine_id=?", sharedPeer.MachineID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CheckGuestDispatch(ctx, sharedStop.ID); !errors.Is(err, registry.ErrGuestAuthorityRevoked) {
+		t.Fatalf("an already queued Guest stop retained authority after sharing was withdrawn: %v", err)
+	}
+	call(shared, "POST", "/v1/machines/"+sharedPeer.MachineID+"/stop", `{"expected_generation":1}`, sharedDelete, "guest-private-stop", 403)
+
 	secret := credential(source, auth.GuestCreate, "", 200)
 	var child registry.Operation
 	if err := json.Unmarshal(call(source, "POST", "/v1/machines", `{"name":"child"}`, secret, "guest-child", 202), &child); err != nil {
@@ -329,7 +401,8 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 	call(s, "POST", oldPath, `{"enabled":true}`, admin, "enable", 200)
 	status(optedOut.MachineID, true)
 	otherSecret := credential(other, auth.GuestCreate, "", 200)
-	credential(other, auth.GuestAgentSession, child.MachineID, 403)
+	otherAgent := credential(other, auth.GuestAgentSession, child.MachineID, 200)
+	call(other, "GET", "/v1/agents/"+session, "", otherAgent, "", 403)
 	call(s, "POST", oldPath, `{"enabled":false}`, admin, "disable", 200)
 	status(optedOut.MachineID, false)
 	call(other, "POST", "/v1/machines", `{"name":"after-revoke"}`, otherSecret, "guest-revoked", 401)

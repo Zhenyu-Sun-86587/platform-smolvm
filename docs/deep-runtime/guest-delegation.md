@@ -1,18 +1,21 @@
 # Guest delegation and host credential proxy
 
-## Manage child machines from a System guest
+## Manage machines from a System guest
 
-New managed System machines created by the installation owner receive Guest permissions when they use the ordinary network policy. This also applies when a warm pool supplies the machine. Inside the machine, `sandboxctl guest` uses its verified execution to obtain short-lived credentials automatically.
+New managed System machines that members create for themselves receive Guest permissions on the ordinary network. This also applies when a warm pool supplies the machine. Inside the machine, `pock guest` uses the verified execution to obtain short-lived credentials automatically.
 
 ```sh
-sandboxctl guest create child
-sandboxctl guest machines
-sandboxctl guest exec child -- uname -a
-sandboxctl guest stop child
-sandboxctl guest delete child --yes
+pock guest create child
+pock guest machines
+pock guest exec child -- uname -a
+pock guest fork child experiment
+pock guest stop child
+pock guest delete child --yes
 ```
 
-Each source can create up to four concurrent children on its System template, runtime and underlying network. Each child starts with two vCPUs and 2048 MiB of RAM. The bundled permissions last 30 days and include up to 128 creates. A Guest can manage and delegate coding sessions to children it created. Children receive these permissions only if the owner enables them explicitly. Machines with named network isolation are ineligible for bundled permissions.
+A private Guest can manage its owner's machines in the same organization. A shared Guest can manage the organization's shared machines. Both can Fork allowed machines and start their own coding sessions on allowed targets. Execution, files, tasks and managed Forks also follow the applied network policy. A Guest can request deletion of itself through `pock guest delete-self MACHINE_NAME --yes`.
+
+Each source can keep up to four created or forked children. New machines use its approved System template, runtime and network, with two vCPUs and 2048 MiB RAM. The bundled permissions last 30 days and allow up to 128 creates and 128 Forks each. Children can receive machine-management permissions when their owner enables them. Machines with named network isolation are ineligible for bundled permissions.
 
 Set `sandboxctl new NAME --no-guest-access` or `guest_access: false` in a create request to opt out. The owner can inspect the permissions of any machine, enable them on an eligible pre-existing machine, or revoke them with `sandboxctl machines guest-access MACHINE`, `--enable`, or `--disable`. Revocation also invalidates short-lived credentials issued from these permissions. Separately issued grants retain their own settings and expiry.
 

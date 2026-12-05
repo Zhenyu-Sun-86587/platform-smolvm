@@ -297,6 +297,9 @@ func (s *Server) guestCleanup(w http.ResponseWriter, r *http.Request, peer auth.
 	if err != nil {
 		return err
 	}
+	if kind == "stop" && target == peer.MachineID && caller.ManagedAccess {
+		return auth.ErrForbidden
+	}
 	var input struct {
 		ExpectedGeneration int64 `json:"expected_generation"`
 	}

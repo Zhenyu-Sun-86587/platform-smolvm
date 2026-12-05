@@ -59,13 +59,9 @@ func (s *Server) guestMachineList(w http.ResponseWriter, r *http.Request, peer a
 	var views []machineView
 	ctx := r.Context()
 	err := s.Auth.UseGuestGrant(ctx, peer, secret, auth.GuestList, "", func(tx *sql.Tx, caller auth.GuestPrincipal) error {
-		rows, err := tx.QueryContext(ctx, `SELECT id FROM machines WHERE deleted_at IS NULL AND (
-			(?1 AND id=?2) OR (?3 AND EXISTS (SELECT 1 FROM guest_created_machines c
-			WHERE c.machine_id=machines.id AND c.creator_principal_id=?4 AND c.owner_principal_id=?5))
-			OR `+registry.GuestSharedTargetSQL("?2", "machines.id")+`) AND `+
-			registry.GuestTargetBoundarySQL("?2", "machines.id")+` ORDER BY id`,
-			caller.Scope == auth.GuestScopeSelf || caller.Scope == auth.GuestScopeBoth, peer.MachineID,
-			caller.Scope == auth.GuestScopeCreated || caller.Scope == auth.GuestScopeBoth, caller.ID, caller.OwnerID)
+		rows, err := tx.QueryContext(ctx, `SELECT m.id FROM guest_grants g
+			JOIN guest_identities i ON i.machine_id=g.source_machine_id
+			JOIN machines m ON `+registry.GuestGrantMachineTargetSQL("m.id")+` WHERE g.id=? ORDER BY m.id`, caller.GrantID)
 		if err != nil {
 			return err
 		}

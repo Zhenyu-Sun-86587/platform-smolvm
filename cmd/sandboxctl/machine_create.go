@@ -533,7 +533,7 @@ func (c *client) createMachine() *cobra.Command {
 	create.Flags().IntVar(&overlay, "overlay-gib", 10, "Overlay size in GiB")
 	create.Flags().BoolVarP(&connect, "connect", "c", false, "Open an interactive shell after the machine starts")
 	create.Flags().BoolVar(&noConnect, "no-connect", false, "Skip the interactive connection prompt")
-	create.Flags().BoolVar(&noGuestAccess, "no-guest-access", false, "Disable automatic access to create and manage child machines from this guest")
+	create.Flags().BoolVar(&noGuestAccess, "no-guest-access", false, "Disable the guest's automatic machine permissions")
 	create.Flags().BoolVar(&start, "start", true, "Start the workspace after creating it")
 	create.Flags().BoolVar(&coldStart, "cold-boot", false, "Bypass the System template warm pool (automatic by default)")
 	create.Flags().BoolVar(&coldStart, "cold-start", false, "Boot a fresh System guest even if a template pool is ready")

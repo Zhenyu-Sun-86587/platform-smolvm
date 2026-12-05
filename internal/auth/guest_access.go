@@ -16,7 +16,7 @@ const (
 )
 
 var guestAccessActions = [...]string{
-	GuestCreate, GuestList, GuestRead, GuestExec, GuestTask, GuestFiles, GuestDelete, GuestAgentSession,
+	GuestCreate, GuestFork, GuestList, GuestRead, GuestExec, GuestTask, GuestFiles, GuestDelete, GuestAgentSession,
 }
 
 type GuestAccess struct {
@@ -100,14 +100,20 @@ func (s *Service) SetMachineGuestAccessTx(ctx context.Context, tx *sql.Tx, owner
 	}
 	const maximumCreates = 128
 	expiresAt := now.Add(guestAccessLifetime).UTC().Truncate(time.Millisecond)
+	childLimits := GuestLimits{MaximumChildren: guestAccessMaxChildren,
+		MaximumMemoryMiB: guestAccessMaxChildren * int64(profile.MemoryMiB)}
 	for _, action := range guestAccessActions {
 		grant := GuestGrantSpec{SourceMachineID: machine, Action: action, Automatic: true,
 			Scope: GuestScopeCreated, ExpiresAt: expiresAt, MaximumUses: 8192}
-		if action == GuestCreate {
+		switch action {
+		case GuestCreate:
 			grant.Scope = GuestScopeTarget
 			grant.MaximumUses = maximumCreates
-			grant.Limits = GuestLimits{MaximumChildren: guestAccessMaxChildren,
-				MaximumMemoryMiB: guestAccessMaxChildren * int64(profile.MemoryMiB), Create: profile}
+			grant.Limits = childLimits
+			grant.Limits.Create = profile
+		case GuestFork:
+			grant.MaximumUses = maximumCreates
+			grant.Limits = childLimits
 		}
 		if _, err := s.createGuestGrantTx(ctx, tx, owner, grant, true); err != nil {
 			return GuestAccess{}, err
