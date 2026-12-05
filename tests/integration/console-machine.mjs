@@ -70,12 +70,12 @@ async function createMachine() {
   await page.getByRole("button", { name: /new machine/i }).first().click()
   const dialog = page.getByRole("dialog")
   await dialog.getByPlaceholder("my-machine").fill(keyName)
-  await dialog.getByRole("combobox", { name: /^Template\b/ }).selectOption("t_console_desktop")
-  await dialog.getByRole("combobox", { name: /^Runtime\b/ }).selectOption(machineOrRuntime)
+  await dialog.getByRole("combobox", { name: /^Machine source\b/ }).selectOption("t_console_desktop")
   await dialog.getByRole("button", { name: "Custom size" }).click()
   await dialog.getByLabel("vCPUs", { exact: true }).fill("1")
   await dialog.getByLabel("Memory (MiB)", { exact: true }).fill("512")
   await dialog.getByText("Advanced options", { exact: true }).click()
+  await dialog.getByRole("combobox", { name: /^Runtime\b/ }).selectOption(machineOrRuntime)
   await dialog.getByRole("combobox", { name: /^Private network\b/ }).selectOption(network)
   await dialog.getByRole("combobox", { name: /^Network mode\b/ }).selectOption("native")
   const accepted = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/v1/machines")
@@ -106,7 +106,7 @@ async function createWithSuggestedName() {
 
   const entered = "Console user-entered name"
   await name.fill(entered)
-  await dialog.getByLabel("Template", { exact: true }).selectOption("t_system")
+  await dialog.getByRole("combobox", { name: /^Machine source\b/ }).selectOption("t_system")
   await dialog.getByRole("button", { name: "1 vCPU · 0.5 GiB", exact: true }).click()
   await dialog.getByRole("checkbox", { name: "Start after creation" }).uncheck()
   const submitted = page.waitForResponse(r => r.request().method() === "POST" &&
@@ -127,7 +127,7 @@ async function createWithSuggestedName() {
 async function createWithDataDisk() {
   await page.getByRole("button", { name: /new machine/i }).first().click()
   const dialog = page.getByRole("dialog")
-  await dialog.getByLabel("Template", { exact: true }).selectOption("t_system")
+  await dialog.getByRole("combobox", { name: /^Machine source\b/ }).selectOption("t_system")
   await dialog.getByRole("button", { name: "1 vCPU · 0.5 GiB", exact: true }).click()
   await dialog.getByLabel("Data disk", { exact: true }).selectOption("custom")
   await dialog.getByLabel("Data disk size (GiB)", { exact: true }).fill("1")

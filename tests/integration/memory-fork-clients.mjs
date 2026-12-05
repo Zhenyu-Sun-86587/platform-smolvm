@@ -156,6 +156,7 @@ async function checkConsole(origin) {
       if (group === "runtime-profiles") return route.fulfill({ json: { items: runtimes } })
       if (group === "operations" && id) return route.fulfill({ json: operations.get(id) })
       if (group === "machines" && !id) return route.fulfill({ json: { items: [...machines.values()] } })
+      if (group === "machines" && id === "suggest-name") return route.fulfill({ json: { name: "memory-check" } })
       if (group === "machines" && !action) return route.fulfill({ json: machines.get(id) })
       if (group === "machines" && action === "dependencies") {
         const items = !emptyGraph && machines.has(id)
@@ -168,8 +169,8 @@ async function checkConsole(origin) {
     const newMachine = async () => {
       await page.getByRole("button", { name: "New machine", exact: true }).first().click()
       const dialog = page.getByRole("dialog", { name: "New machine" })
-      await dialog.getByLabel("Runtime", { exact: true }).waitFor()
       await dialog.getByText("Advanced options", { exact: true }).click()
+      await dialog.getByLabel("Runtime", { exact: true }).waitFor()
       return dialog
     }
     await page.goto(origin + "/#/machines")
@@ -178,7 +179,7 @@ async function checkConsole(origin) {
     await dialog.getByText("KERNEL_COW_PROFILE_UNVERIFIED", { exact: true }).waitFor()
     assert.equal(await optionDisabled(ram, profile), true)
     await dialog.getByRole("button", { name: "Create", exact: true }).click()
-    await dialog.getByRole("button", { name: "Done" }).click()
+    await dialog.waitFor({ state: "hidden" })
     assert.equal("memory_fork_profile" in posted[0], false)
 
     dialog = await newMachine()
@@ -197,11 +198,10 @@ async function checkConsole(origin) {
     assert.equal(await ram.inputValue(), profile)
     await runtime.selectOption("verified-worker")
     await create.click()
-    await dialog.getByText("Configured RAM profile · Kernel CoW (fixed anonymous RAM)", { exact: true }).waitFor()
+    await dialog.waitFor({ state: "hidden" })
     assert.equal(posted[1].memory_fork_profile, profile)
     assert.equal(posted[1].runtime_instance_id, "verified-worker")
     assert.equal("live_compute_growth" in posted[1], false)
-    await dialog.getByRole("button", { name: "Done" }).click()
 
     for (const id of ["m_old", "m_native", "m_kernel"]) {
       await page.goto(origin + "/#/machines/" + id + "/forks")
