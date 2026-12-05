@@ -12,9 +12,9 @@ const workspaceTips = () => [
   { category: t("Integrations", "集成"), title: t("Connect your accounts", "连接账户"),
     description: t("Browse connections that make your tools available to machines and agents.", "连接常用工具，让机器和智能体可直接使用。"), href: "#/integrations" },
   { category: t("Command line", "命令行"), title: t("Manage machines from the CLI", "通过命令行管理机器"),
-    description: t("Use the CLI to create machines, list running guests, and inspect operations.", "在命令行创建机器、查看运行中的虚拟机和操作记录。"), command: "sandboxctl machines list" },
+    description: t("Use the CLI to create machines, list running guests, and inspect operations.", "在命令行创建机器、查看运行中的虚拟机和操作记录。"), command: "pock machines list" },
   { category: t("Connect", "连接"), title: t("SSH into a machine", "通过 SSH 连接机器"),
-    description: t("If you have manage access, you can use this command on machines that support managed SSH. Open the machine’s connection options to check.", "拥有管理权限后，即可使用此命令连接支持托管 SSH 的机器。可在机器连接选项中查看支持情况。"), command: "sandboxctl ssh MACHINE" },
+    description: t("If you have manage access, you can use this command on machines that support managed SSH. Open the machine’s connection options to check.", "拥有管理权限后，即可使用此命令连接支持托管 SSH 的机器。可在机器连接选项中查看支持情况。"), command: "pock ssh MACHINE" },
   { category: t("Reusable images", "可复用镜像"), title: t("Create a reusable snapshot", "创建可复用快照"),
     description: t("Capture a machine as a snapshot to preserve a restore point.", "为机器创建快照，保留可恢复的状态。"), href: "#/snapshots" },
 ]

@@ -190,7 +190,7 @@ enum TerminalLauncher {
                                 offerTerminal: true)
         }
         if code == -1743 || code == -1744 {
-            throw TerminalError(message: "Allow Sandbox Menu to control \(choice.title) in System Settings › Privacy & Security › Automation.",
+            throw TerminalError(message: "Allow Pocket Menu to control \(choice.title) in System Settings › Privacy & Security › Automation.",
                                 offerTerminal: true)
         }
         throw TerminalError(message: "\(choice.title): \(detail)", offerTerminal: true)

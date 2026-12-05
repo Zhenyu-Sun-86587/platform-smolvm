@@ -397,8 +397,8 @@ function Browser({ machine, actions, current, autoload }: {
       </footer>
     </div>
     <CommandPanel commands={[
-      "sandboxctl files put " + machineCLIArg(machine.name) + " ./local-file.txt " + shellPath(child(path, "local-file.txt")),
-      "sandboxctl files get " + machineCLIArg(machine.name) + " " + shellPath(child(path, "guest-file.txt")) + " ./guest-file.txt",
+      "pock files put " + machineCLIArg(machine.name) + " ./local-file.txt " + shellPath(child(path, "local-file.txt")),
+      "pock files get " + machineCLIArg(machine.name) + " " + shellPath(child(path, "guest-file.txt")) + " ./guest-file.txt",
     ]} />
     <Modal open={Boolean(transfer)} onOpenChange={open => { if (!open) setTransfer(undefined) }} title={transferTitle}
       description={transfer?.mode === "preview" ? transfer.path : uploadLimit ? t("Maximum upload size ") + bytes(uploadLimit) : undefined}

@@ -21,6 +21,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"sandbox-platform/internal/brand"
 	"sandbox-platform/internal/buildinfo"
 	"sandbox-platform/internal/placement"
 )
@@ -161,7 +162,7 @@ func rootCommand() (*cobra.Command, *client) {
 	if origin == "" {
 		origin = "https://127.0.0.1:8443"
 	}
-	root := &cobra.Command{Use: "sandboxctl", Short: "Manage Sandbox Platform workspaces", Version: buildinfo.Version, SilenceUsage: true, SilenceErrors: true}
+	root := &cobra.Command{Use: brand.Command, Short: "Manage " + brand.Name + " workspaces", Version: buildinfo.Version, SilenceUsage: true, SilenceErrors: true}
 	root.PersistentFlags().StringVar(&api.origin, "url", origin, "Platform URL (SANDBOX_URL)")
 	root.PersistentFlags().StringVar(&api.token, "token", os.Getenv("SANDBOX_TOKEN"), "Platform access token (prefer SANDBOX_TOKEN)")
 	root.PersistentFlags().StringVar(&api.caFile, "ca-file", os.Getenv("SANDBOX_CA_FILE"), "Additional trusted server CA PEM file")
@@ -241,7 +242,7 @@ func (c *client) setup() error {
 	}
 	c.origin = base.String()
 	if c.token == "" {
-		return errors.New("run sandboxctl login or provide a platform token through SANDBOX_TOKEN or --token")
+		return errors.New("run pock login or provide a platform token through SANDBOX_TOKEN or --token")
 	}
 	if c.epoch != "" && c.key == "" || c.epoch == "" && c.key != "" {
 		return errors.New("provide --control-epoch and --idempotency-key together")

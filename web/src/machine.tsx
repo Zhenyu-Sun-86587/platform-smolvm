@@ -188,7 +188,7 @@ function Backups() {
     <WorkspaceGuide label={t("Backup policies", "备份策略")} title={t("Disaster recovery for your machines", "机器灾难恢复")}
       description={t("The administrator can run configured backup policies and review verified recovery artifacts.", "管理员可以执行已配置的备份策略，查看已验证的恢复文件。")}
       actions={<a className={styles.documentButton} href="#/backups">{t("View backup runs", "查看备份记录")}</a>}
-      commands={[t("# Show local backup commands", "# 查看本地备份命令"), "sandboxctl admin backup --help"]} />
+      commands={[t("# Show local backup commands", "# 查看本地备份命令"), "pock admin backup --help"]} />
   </>
 }
 
@@ -593,7 +593,7 @@ export function Services({ machine, actions, revision, openWeb }: Context & { op
       </header>
       <p>{ssh ? <>{t("The published SSH service forwards to Guest port", "SSH 服务转发到客户机端口")}{" "}<code>{ssh.guest_port}</code>.</>
         : list.items ? t("No SSH service is published for this machine.", "此机器尚未发布 SSH 服务。") : t("Published SSH service information is unavailable.", "暂时无法读取 SSH 服务信息。")}</p>
-      {hasManagedSSH(machine) ? <p>{t("Connect through the Guest Agent with", "通过客户机代理连接：")}{" "}<code>sandboxctl ssh {machineCLIArg(machine.name, true)}</code>.</p>
+      {hasManagedSSH(machine) ? <p>{t("Connect through the Guest Agent with", "通过客户机代理连接：")}{" "}<code>pock ssh {machineCLIArg(machine.name, true)}</code>.</p>
         : ssh && <p>{t("Connect using your enrolled Guest SSH key.", "使用已登记的客户机 SSH 密钥连接。")}</p>}
     </section>
     <MachineWebAddress machine={machine} services={list.items} openWeb={openWeb} servicesError={list.error} actions={actions} revision={revision} />
@@ -609,9 +609,9 @@ export function Services({ machine, actions, revision, openWeb }: Context & { op
       const ssh = item.protocol === "ssh"
       const http = item.protocol === "http" || item.protocol === "https"
       const url = item.public_host && http ? `https://${item.public_host}${item.public_port ? ":" + item.public_port : ""}` : undefined
-      const connect = ssh ? `sandboxctl ${item.enabled !== false && hasVerifiedSSHHostKey(machine) ? "ssh --legacy" : "ssh-config"} ${machineCLIArg(machine.name, item.enabled !== false && hasVerifiedSSHHostKey(machine))}` : url
+      const connect = ssh ? `pock ${item.enabled !== false && hasVerifiedSSHHostKey(machine) ? "ssh --legacy" : "ssh-config"} ${machineCLIArg(machine.name, item.enabled !== false && hasVerifiedSSHHostKey(machine))}` : url
         ? `curl -H "Authorization: Bearer \$SANDBOX_TOKEN" "${url}"`
-        : `sandboxctl port-forward ${item.service_id} --local-port 8080`
+        : `pock port-forward ${item.service_id} --local-port 8080`
       return <div className={styles.port} key={item.service_id}>
         <span className={styles.portIcon}><Globe2 size={16} /></span>
         <div className={styles.portInfo}><div><strong>{item.public_host && !hasOpaqueID(item.public_host) ? item.public_host : item.name}</strong><code className="state">{item.protocol}</code></div>
@@ -840,13 +840,13 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
     const vm = bundleBound(machine)
     const blocked = vm ? vmBlock : cleanBlock && recoveryBlock
     const captureCommand = vm && fullStateBlock(machine, "state.checkpoint") === undefined
-      ? "sandboxctl snapshots capture-vm " + machineCLIArg(machine.name)
-      : "sandboxctl snapshots capture " + machineCLIArg(machine.name) + (vm ? " --capture-mode vm" : "")
+      ? "pock snapshots capture-vm " + machineCLIArg(machine.name)
+      : "pock snapshots capture " + machineCLIArg(machine.name) + (vm ? " --capture-mode vm" : "")
     return <WorkspaceGuide label={t("No checkpoints", "暂无检查点")} title={t("Save this machine’s state", "保存机器状态")}
       description={t("Capture the supported Guest state and restore it at a later point.", "保存当前支持的客户机状态，以便稍后恢复。")}
       actions={<Button disabled={Boolean(blocked)} title={blocked} onClick={() => captureMachine(machine, actions, vm)}>{t("Checkpoint", "创建检查点")}</Button>}
       commands={[t("# Save this machine's state", "# 保存机器状态"), captureCommand,
-        "", t("# List its checkpoints", "# 列出机器检查点"), "sandboxctl snapshots list " + machineCLIArg(machine.name)]} />
+        "", t("# List its checkpoints", "# 列出机器检查点"), "pock snapshots list " + machineCLIArg(machine.name)]} />
   }
   return <>
     <Section title={machine ? t("Checkpoints", "检查点") : t("Snapshot history", "快照历史")} actions={<>

@@ -1,15 +1,15 @@
-# Sandbox Platform CLI
+# Pocket CLI
 
-Run bare `sandboxctl` in a terminal to open the interactive shell and its
+Run bare `pock` in a terminal to open the interactive shell and its
 first-login prompt. Use `--no-animation` for a static welcome. The shell
 shares the commands and saved profiles described below. See the
 [terminal and macOS guide](../../packaging/macos/README.md) for details.
 
-For a self-signed HTTPS server, open **Settings → Devices** in the Web Console, generate a pair code, and run the displayed `sandboxctl pair dfp1_…` command. The code expires in five minutes and signs in one device. The profile saves the exact server certificate fingerprint. After a certificate rotation, generate a fresh code.
+For a self-signed HTTPS server, open **Settings → Devices** in the Web Console, generate a pair code, and run the displayed `pock pair dfp1_…` command. The code expires in five minutes and signs in one device. The profile saves the exact server certificate fingerprint. After a certificate rotation, generate a fresh code.
 
-For browser sign-in, run `sandboxctl auth login https://your-host:8443`. If prompted about a self-signed certificate, compare the SHA-256 fingerprint with the server's fingerprint before accepting. Use `sandboxctl auth status --json` to inspect the profile and `sandboxctl auth logout` to revoke its device credential.
+For browser sign-in, run `pock auth login https://your-host:8443`. If prompted about a self-signed certificate, compare the SHA-256 fingerprint with the server's fingerprint before accepting. Use `pock auth status --json` to inspect the profile and `pock auth logout` to revoke its device credential.
 
-Run `sandboxctl login --url https://PLATFORM --token-stdin` and send a
+Run `pock login --url https://PLATFORM --token-stdin` and send a
 Platform API token on stdin. The CLI can also read `SANDBOX_TOKEN`. Use
 `--ca-file` for a Platform CA missing from your system trust store. Use generated resource IDs in scripts
 and arbitrated writes. Workspace commands also accept `name:DISPLAY NAME`
@@ -37,8 +37,8 @@ use exit status 1. A succeeded operation retains exit status 0 when its effect
 is partial or unknown. Pass `--strict-result` to require a confirmed complete result and
 return 1 for partial or unknown effects. The operation's stage, effect and child results are
 preserved in JSON output. A local operation wait timeout uses exit status
-124. Use the ID in the JSON error or `sandboxctl --json operations list` to
-find the original operation, then run `sandboxctl operations wait OPERATION`.
+124. Use the ID in the JSON error or `pock --json operations list` to
+find the original operation, then run `pock operations wait OPERATION`.
 When the server cannot confirm a mutation
 effect, keep the original control epoch, idempotency key, revision, request
 and target. The CLI prints the intent flags for a lost or uncertain reply. In JSON mode,
@@ -56,7 +56,7 @@ An interrupted stream may have given the recipient a prefix of the output.
 
 ## Shortcuts
 
-`sandboxctl new [NAME]` creates a machine from the latest usable template for
+`pock new [NAME]` creates a machine from the latest usable template for
 the server’s preferred boot mode. In a terminal, omitting the name prompts
 with an available two-word suggestion. Press Enter to accept it, or type a
 name. Scripts that omit the name receive an automatically generated slug. Pass
@@ -84,7 +84,7 @@ dimension with `--cpu` or `--memory-mib`.
 | `machines create NAME --from-snapshot SNAPSHOT` | Creates a machine from a snapshot ID, current name or NAME@VERSION. The snapshot supplies the configuration. |
 | `machines create NAME --template TEMPLATE [--cold-boot]` | Uses an eligible warm template pool by default. `--cold-boot` (also `--cold-start`) requests a fresh boot. The Worker selects the best eligible memory fork profile automatically. Use `--memory-fork-profile native` to opt out, or `--memory-fork-profile kernel_cow_anon_v1` to require fixed anonymous memory on a compatible System Worker. |
 
-The three top-level machine shortcuts accept bare display names, `name:DISPLAY NAME` and machine IDs. Use `name:` for display names starting with `m_` or snapshot names starting with `snap_`. A name used for rollback resolves to its current fixed snapshot ID before the write. Use fixed IDs for replay. Machine IDs, snapshot selectors and Fork backend values are available through `sandboxctl completion bash|zsh|fish|powershell`.
+The three top-level machine shortcuts accept bare display names, `name:DISPLAY NAME` and machine IDs. Use `name:` for display names starting with `m_` or snapshot names starting with `snap_`. A name used for rollback resolves to its current fixed snapshot ID before the write. Use fixed IDs for replay. Machine IDs, snapshot selectors and Fork backend values are available through `pock completion bash|zsh|fish|powershell`.
 
 Use `agents` or `agent` for managed Agent Sessions. `agents watch SESSION [--after-seq N]` follows events. `agents branch CHILD_MACHINE SOURCE_SESSION FORK_OPERATION` starts from a managed Fork boundary. See the [Agents quickstart](../../docs/AGENTS_QUICKSTART.md).
 
@@ -92,14 +92,14 @@ For a self-hosted Worker, run `packaging/install/selfhost/doctor.sh --json` to i
 
 ## Managed OpenSSH
 
-`sandboxctl login --url https://PLATFORM --token-stdin` verifies and saves
+`pock login --url https://PLATFORM --token-stdin` verifies and saves
 the token in a private profile and installs a single Include in your
 OpenSSH config. `--no-ssh-config` saves only the profile.
 Use `--ssh-config PATH` to choose a separate OpenSSH configuration file
 and point ssh, scp or VS Code Remote SSH at that file. The default profile
 is named `default`. Select another using `--profile NAME` or `SANDBOX_PROFILE`.
 The generated aliases pin the selected saved origin and use that profile's
-credential. Use `sandboxctl ssh-config sync --install` to switch the Include
+credential. Use `pock ssh-config sync --install` to switch the Include
 to a different saved profile or origin.
 
 Use `ssh myapp.sandbox`, `scp file myapp.sandbox:/tmp/`, or select
@@ -115,15 +115,15 @@ without contacting the Platform.
 Aliases come from unique visible workspaces whose names are ASCII DNS
 labels. With the OpenSSH Include installed, successful local machine
 creation, fork, restore, rename, and deletion refresh aliases. After
-`--no-wait`, use `sandboxctl operations wait OPERATION` or
-`sandboxctl machines list` to refresh once changes are visible. The daemon
+`--no-wait`, use `pock operations wait OPERATION` or
+`pock machines list` to refresh once changes are visible. The daemon
 refreshes aliases after machine changes from other clients. Use
-`sandboxctl ssh-config sync` for a manual refresh. An older mapping rejects a
+`pock ssh-config sync` for a manual refresh. An older mapping rejects a
 changed, deleted or ambiguous target.
 The sync command prints the generated config path for use with
 `ssh -F PATH` or an OpenSSH Include.
 
-`sandboxctl ssh myapp` resolves the display name directly and uses
+`pock ssh myapp` resolves the display name directly and uses
 the saved profile key, or generates a temporary managed key when
 there is no matching profile. The direct command uses the published SSH
 service for non-root users or when the same machine's authenticated view
@@ -139,25 +139,25 @@ lifecycle policy.
 
 ## Background client and owner-device sharing
 
-`sandboxctl daemon start` starts this profile's per-user daemon. `daemon status` also
+`pock daemon start` starts this profile's per-user daemon. `daemon status` also
 works when it is stopped. Use `daemon settings --ssh-sync=false` to pause background
 OpenSSH synchronization. Restore it with `--ssh-sync=true`. To create the Include
-on a fresh profile, use `sandboxctl ssh-config sync --install`. The Include and
+on a fresh profile, use `pock ssh-config sync --install`. The Include and
 standard SSH, SCP and rsync commands remain available after `daemon stop`.
 
 Local sharing stays off until a browser-authorized device enables it with
-`sandboxctl daemon settings --bridge=true`. Share individual files by name with
-`sandboxctl local share add NAME /path/inside/home`. Remove an approval with
-`sandboxctl local share remove NAME`. A remote device can only request an approved
+`pock daemon settings --bridge=true`. Share individual files by name with
+`pock local share add NAME /path/inside/home`. Remove an approval with
+`pock local share remove NAME`. A remote device can only request an approved
 name. The daemon rejects symlink paths and files over 100 MiB. Clipboard sharing
-requires explicitly publishing a PNG with `sandboxctl local clipboard publish FILE`
+requires explicitly publishing a PNG with `pock local clipboard publish FILE`
 or the menu bar app. The published image can be requested for two minutes.
 
 ```sh
-sandboxctl local devices
-sandboxctl local ls --device DEVICE
-sandboxctl local read NAME --device DEVICE --head 20
-sandboxctl local clipboard read --device DEVICE > clipboard.png
+pock local devices
+pock local ls --device DEVICE
+pock local read NAME --device DEVICE --head 20
+pock local clipboard read --device DEVICE > clipboard.png
 ```
 
 An explicit device selector is an ID, exact label or unique prefix. An unavailable
@@ -166,14 +166,14 @@ source device when present, or the recently connected account device otherwise.
 Read output is a byte stream. `--json` reports the selected device on stderr for
 file and image streams.
 
-On macOS, `sandboxctl menubar`, `menubar start`, and `menubar show` show the
+On macOS, `pock menubar`, `menubar start`, and `menubar show` show the
 menu bar app. Use `menubar hide` to hide its icon, `menubar stop` to quit it,
 and `menubar restart` to relaunch it. `menubar status --json` reports the
 installation path and whether the app is running.
 
 ## Client installation
 
-`sandboxctl version` prints the installed CLI version. `sandboxctl upgrade`
+`pock version` prints the installed CLI version. `pock upgrade`
 prints the command to install the latest release.
 
 Install the release client on Linux or macOS (Intel or arm64) with this command.
@@ -182,11 +182,11 @@ Install the release client on Linux or macOS (Intel or arm64) with this command.
 curl -fsSL https://raw.githubusercontent.com/Zhenyu-Sun-86587/platform-smolvm/main/install-client.sh | sh
 ```
 
-The installer verifies each download, places `sandboxctl` in `~/.local/bin`
+The installer verifies each download, places `pock` in `~/.local/bin`
 and installs its CLI Skill. On first install it configures PATH and completions
 for Bash, Zsh or Fish. On macOS it also installs and opens
 `~/Applications/Sandbox Menu.app`. Open a new terminal and sign in with
-`sandboxctl login https://<your-host>:8443`.
+`pock login https://<your-host>:8443`.
 
 Pass options after `sh -s --`. Use `--tag TAG` for a particular release,
 `--cli-only` to skip the app, `--no-open` to leave it closed, or `--bin-dir DIR`
@@ -194,10 +194,10 @@ to change the CLI destination. For an offline install, put the assets for your
 platform and their matching `.sha256` files in one directory and run
 `sh install-client.sh --local-dir DIR`.
 
-`sandboxctl client install --binary ./sandboxctl` installs a local release binary
+`pock client install --binary ./sandboxctl` installs a local release binary
 under `~/.local/bin` by default. PATH integration, completions, the per-user daemon,
 local sharing, the current CLI Skill and the macOS app have separate install
-options. Use `sandboxctl client install --help` for the options. The daemon's
+options. Use `pock client install --help` for the options. The daemon's
 login startup uses the macOS user LaunchAgent or Linux user systemd service.
-`sandboxctl client update --binary ./sandboxctl` keeps prior installation selections.
+`pock client update --binary ./sandboxctl` keeps prior installation selections.
 `--sha256` verifies the CLI against a separately supplied release digest.

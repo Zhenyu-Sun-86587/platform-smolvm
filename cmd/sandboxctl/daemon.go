@@ -245,7 +245,7 @@ func (c *client) waitDaemon(ctx context.Context, exited <-chan error) (daemonSta
 		}
 		select {
 		case err := <-exited:
-			return daemonStatus{}, fmt.Errorf("daemon exited during startup: %v; try sandboxctl daemon run", err)
+			return daemonStatus{}, fmt.Errorf("daemon exited during startup: %v; try pock daemon run", err)
 		case <-ctx.Done():
 			return daemonStatus{}, ctx.Err()
 		case <-tick.C:

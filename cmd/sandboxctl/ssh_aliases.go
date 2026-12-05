@@ -77,9 +77,9 @@ func (c *client) requireSSHAlias(ctx context.Context, alias, machine string) err
 		return nil
 	}
 	if slices.Contains(conflicts, alias) {
-		return fmt.Errorf("SSH alias %s is ambiguous; use a machine ID with sandboxctl ssh", alias)
+		return fmt.Errorf("SSH alias %s is ambiguous; use a machine ID with pock ssh", alias)
 	}
-	return fmt.Errorf("SSH alias %s no longer identifies its configured machine; run sandboxctl ssh-config sync", alias)
+	return fmt.Errorf("SSH alias %s no longer identifies its configured machine; run pock ssh-config sync", alias)
 }
 
 func (c *client) installSSHAliasesCommand() *cobra.Command {
@@ -345,7 +345,7 @@ func (c *client) refreshSSHAliases(cmd *cobra.Command) {
 	ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Second)
 	defer cancel()
 	if _, err := c.refreshInstalledSSHState(ctx, c.origin, ""); err != nil {
-		warning := "could not refresh managed SSH aliases; run sandboxctl ssh-config sync: " + err.Error()
+		warning := "could not refresh managed SSH aliases; run pock ssh-config sync: " + err.Error()
 		if c.jsonOutput {
 			_ = json.NewEncoder(cmd.ErrOrStderr()).Encode(map[string]string{"warning": warning})
 		} else {
@@ -527,7 +527,7 @@ func (c *client) managedAliasCommand(proxy bool) *cobra.Command {
 
 func missingSSHAlias() *cobra.Command {
 	cmd := sub("managed-ssh-missing-alias", "Refuse an unsynced .sandbox alias", cobra.NoArgs, func(_ *cobra.Command, _ []string) error {
-		return errors.New("managed SSH alias is not configured; run sandboxctl ssh-config sync")
+		return errors.New("managed SSH alias is not configured; run pock ssh-config sync")
 	})
 	cmd.Hidden = true
 	return cmd

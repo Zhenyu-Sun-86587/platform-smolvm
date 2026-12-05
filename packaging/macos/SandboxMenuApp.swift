@@ -35,12 +35,14 @@ final class SandboxMenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem = item
         if let button = item.button {
-            let image = NSImage(contentsOf: store.settings.menuIcon)
+            let bundledIcon = Bundle.main.url(forResource: "PocketMark", withExtension: "png")
+                .flatMap { NSImage(contentsOf: $0) }
+            let image = NSImage(contentsOf: store.settings.menuIcon) ?? bundledIcon
             image?.size = NSSize(width: 16, height: 16)
-            button.image = image ?? NSImage(systemSymbolName: "shippingbox.fill", accessibilityDescription: nil)
+            button.image = image
             button.image?.isTemplate = true
-            button.setAccessibilityLabel("Sandbox Menu")
-            button.toolTip = "Sandbox Menu"
+            button.setAccessibilityLabel("Pocket Menu")
+            button.toolTip = "Pocket Menu"
             button.target = self
             button.action = #selector(togglePopover(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -62,10 +64,10 @@ final class SandboxMenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     // code or edit a name in fields hosted inside its popover and window.
     private func installMainMenu() {
         let menu = NSMenu()
-        let application = NSMenu(title: "Sandbox Menu")
+        let application = NSMenu(title: "Pocket Menu")
         let settings = application.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
-        application.addItem(withTitle: "Quit Sandbox Menu", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        application.addItem(withTitle: "Quit Pocket Menu", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(withTitle: application.title, action: nil, keyEquivalent: "").submenu = application
 
         let edit = NSMenu(title: "Edit")
@@ -91,7 +93,7 @@ final class SandboxMenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if item.isVisible != visible { item.isVisible = visible }
         if let button = item.button {
             if button.image == nil {
-                button.title = count > 0 ? "Sandbox \(count)" : "Sandbox"
+                button.title = count > 0 ? "Pocket \(count)" : "Pocket"
                 button.imagePosition = .noImage
             } else {
                 button.title = count > 0 ? " \(count)" : ""
@@ -117,7 +119,7 @@ final class SandboxMenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let controller = NSHostingController(rootView: SettingsView(store: store))
             controller.sizingOptions = [.preferredContentSize]
             let window = NSWindow(contentViewController: controller)
-            window.title = "Sandbox Menu Settings"
+            window.title = "Pocket Menu Settings"
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
             window.backgroundColor = .windowBackgroundColor

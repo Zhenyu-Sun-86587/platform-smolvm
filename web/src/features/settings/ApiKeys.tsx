@@ -37,7 +37,7 @@ export function ApiKeys({ actions, revision, create, machines }: { actions: Acti
       <div><span className={catalog.panelKicker}>{t("No API keys")}</span>
         <h2>{t("Create an API key")}</h2><p>{t("Use a key in CI or scripts that call the platform API.")}</p>
         <Button className={catalog.neutralPrimary} variant="primary" onClick={() => setNewKey(true)}>{t("Create key")}</Button></div>
-      <div><CommandPreview command="sandboxctl credentials tokens create --help" /></div>
+      <div><CommandPreview command="pock credentials tokens create --help" /></div>
     </section>}
     {!!keys.items?.length && <div className={catalog.tableFrame}><table className={catalog.table}>
       <thead><tr>{[t("Key"), t("Access", "权限"), t("Created"), t("Expires"), t("Actions")].map(column => <th key={column} scope="col">{column}</th>)}</tr></thead>

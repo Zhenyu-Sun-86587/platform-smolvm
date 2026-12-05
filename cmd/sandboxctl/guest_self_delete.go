@@ -84,7 +84,7 @@ func (c *client) printSelfDeleteIntent(cmd *cobra.Command, machineID string, hea
 			IdempotencyKey string `json:"idempotency_key"`
 		}{machineID, headers.Get("If-Control-Epoch"), headers.Get("Idempotency-Key")})
 	}
-	_, err := fmt.Fprintf(cmd.ErrOrStderr(), "Recover from management with sandboxctl operations guest-self-delete using machine %q, --control-epoch %q and --idempotency-key %q\n",
+	_, err := fmt.Fprintf(cmd.ErrOrStderr(), "Recover from management with pock operations guest-self-delete using machine %q, --control-epoch %q and --idempotency-key %q\n",
 		machineID, headers.Get("If-Control-Epoch"), headers.Get("Idempotency-Key"))
 	return err
 }

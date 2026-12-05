@@ -34,18 +34,18 @@ cp "$installer" "$webroot/install-client.sh"
     cd "$root"
     CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
         -ldflags="-s -w -X sandbox-platform/internal/buildinfo.Version=$tag" \
-        -o "$assets/sandboxctl-linux-$arch" ./cmd/sandboxctl
+        -o "$assets/pock-linux-$arch" ./cmd/sandboxctl
 )
 
 # Each Darwin executable stands in for client install on Linux. Require the
 # extracted bundle to reach --menubar-app, and verify exactly which pair was chosen.
 for cpu in arm64 amd64; do
-    binary="$assets/sandboxctl-darwin-$cpu"
+    binary="$assets/pock-darwin-$cpu"
     cat > "$binary" <<'MOCK'
 #!/bin/sh
 set -eu
-if [ "$1" = --version ]; then echo 'sandboxctl version v-client-test'; exit 0; fi
-test "$(basename "$0")" = "sandboxctl-darwin-$EXPECT_ARCH"
+if [ "$1" = --version ]; then echo 'pock version v-client-test'; exit 0; fi
+test "$(basename "$0")" = "pock-darwin-$EXPECT_ARCH"
 test "$1 $2" = 'client install'
 shift 2
 menu=false
@@ -70,15 +70,15 @@ if [ "$menu" = true ]; then
     cp -R "$app" "$HOME/Applications/Sandbox Menu.app"
 fi
 mkdir -p "$bin"
-cp "$0" "$bin/sandboxctl"
+cp "$0" "$bin/pock"
 MOCK
-    python3 - "$assets/Sandbox-Menu-macos-$cpu.zip" "$cpu" <<'PY'
+    python3 - "$assets/Pocket-Menu-macos-$cpu.zip" "$cpu" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as archive:
     archive.writestr("Sandbox Menu.app/Contents/arch", sys.argv[2])
 PY
 done
-(cd "$assets" && for asset in sandboxctl-* *.zip; do sha256sum "$asset" > "$asset.sha256"; done)
+(cd "$assets" && for asset in pock-* *.zip; do sha256sum "$asset" > "$asset.sha256"; done)
 
 cat > "$work/server.py" <<'PY'
 from functools import partial
@@ -162,27 +162,26 @@ linux=("${common[@]}" PATH="$work/http-bin:$PATH")
 verify_shell() {
     "${linux[@]}" bash -es -- "$1" <<'BASH'
 . "$HOME/.bashrc"
-test "$(command -v sandboxctl)" = "$1"
-complete -p sandboxctl >/dev/null
+test "$(command -v pock)" = "$1"
+complete -p pock >/dev/null
 BASH
 }
 "$real_curl" -fsSL "$base/install-client.sh" | "${linux[@]}" sh > "$work/result"
-bin="$test_home/.local/bin/sandboxctl"
-test "$("$bin" --version)" = "sandboxctl version $tag"
+bin="$test_home/.local/bin/pock"
+test "$("$bin" --version)" = "pock version $tag"
 grep -Fqx "Installed $bin" "$work/result"
-grep -Fxq "sandboxctl version $tag" "$work/result"
-test "$(grep -Fxc '    Deepfork' "$work/result")" = 1
-grep -Fxq '     ⣀⣤⣶⣶⣤⣀' "$work/result"
+grep -Fxq "pock version $tag" "$work/result"
+grep -Fxq '██████▄    ▄████▄    ▄█████  ██   ▄██' "$work/result"
 if grep -Fq $'\033[' "$work/result"; then
     echo 'Piped installer output contains terminal escapes.' >&2
     exit 1
 fi
 grep -Fq 'Shell completions enabled' "$work/result"
 grep -Fq 'CLI skill installed' "$work/result"
-grep -Fq 'sandboxctl pair <pair-code>' "$work/result"
-grep -Fq 'sandboxctl login https://your-host:8443' "$work/result"
+grep -Fq 'pock pair <pair-code>' "$work/result"
+grep -Fq 'pock login https://your-host:8443' "$work/result"
 grep -Fq "HEAD /$repo/releases/latest" "$work/http.log"
-grep -Fq "GET /$repo/releases/download/$tag/sandboxctl-linux-$arch.sha256" "$work/http.log"
+grep -Fq "GET /$repo/releases/download/$tag/pock-linux-$arch.sha256" "$work/http.log"
 grep -Fq "$tag" "$config/skills/sandboxctl/SKILL.md"
 verify_shell "$bin"
 
@@ -198,7 +197,7 @@ master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
 with open(installer, "rb") as script:
     child = subprocess.Popen(["sh", "-s", "--", "--local-dir", assets, "--bin-dir", destination],
-                             stdin=script, stdout=slave, env=env)
+                             stdin=script, stdout=slave, stderr=slave, env=env)
 os.close(slave)
 output = bytearray()
 try:
@@ -210,11 +209,13 @@ except OSError as error:
 finally:
     os.close(master)
 assert child.wait() == 0
-assert output.count(b"\x1b[9A") == 4 and output.count(b"Deepfork") == 1, output
+assert output.count(b"\x1b[5A") == 4, output
+for phase in ("Downloading pock CLI", "Verifying pock CLI", "Installing Pocket"):
+    assert b"\r\x1b[2K" + phase.encode() in output, output
 PY
-test "$("$custom/sandboxctl" --version)" = "sandboxctl version $tag"
+test "$("$custom/pock" --version)" = "pock version $tag"
 test "$(grep -Fc '# sandboxctl client integration' "$test_home/.bashrc")" = 1
-verify_shell "$custom/sandboxctl"
+verify_shell "$custom/pock"
 
 reject() {
     if "$@" < "$installer" > "$work/failure" 2>&1; then
@@ -223,7 +224,7 @@ reject() {
     fi
     grep -Fq 'SHA-256 verification failed' "$work/failure"
 }
-printf 'changed\n' >> "$assets/sandboxctl-linux-$arch"
+printf 'changed\n' >> "$assets/pock-linux-$arch"
 reject "${linux[@]}" OFFLINE=1 sh -s -- --local-dir "$assets" --bin-dir "$work/rejected"
 test ! -e "$work/rejected"
 
@@ -241,11 +242,11 @@ for pair in 'arm64 arm64' 'x86_64 amd64'; do
         "${mac[@]}" EXPECT_MENU=true OFFLINE=1 sh -s -- --local-dir "$assets" --no-open < "$installer" > "$work/result"
         ! grep -q '^open ' "$events" || exit 1
     fi
-    grep -Fxq "Installed $app" "$work/result"
+    grep -Fxq "Installed Pocket Menu in $mac_home/Applications" "$work/result"
     test "$(cat "$app/Contents/arch")" = "$cpu"
-    test -x "$mac_home/.local/bin/sandboxctl"
+    test -x "$mac_home/.local/bin/pock"
     # The checksum names another asset with a valid digest. Reject before invoking the CLI.
-    cp "$assets/sandboxctl-darwin-$cpu.sha256" "$assets/Sandbox-Menu-macos-$cpu.zip.sha256"
+    cp "$assets/pock-darwin-$cpu.sha256" "$assets/Pocket-Menu-macos-$cpu.zip.sha256"
     reject "${mac[@]}" EXPECT_MENU=true OFFLINE=1 sh -s -- --local-dir "$assets" --bin-dir "$work/rejected"
     test ! -e "$work/rejected"
     for skip in --cli-only --no-menubar; do

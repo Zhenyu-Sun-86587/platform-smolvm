@@ -477,11 +477,11 @@ function ConnectionInfo({ machine }: { machine: Machine }) {
   const [copiedCommand, setCopiedCommand] = useState(""),
     [copyError, setError] = useState<unknown>()
   const service = items?.find((item) => item.protocol === "ssh" && item.enabled !== false)
-  const commands = "sandboxctl ssh " + machineCLIArg(machine.name, true)
+  const commands = "pock ssh " + machineCLIArg(machine.name, true)
   const managed = hasManagedSSH(machine)
   const direct = hasVerifiedSSHHostKey(machine)
   const copied = commands === copiedCommand
-  return <section aria-label={t("SSH with sandboxctl", "使用 sandboxctl 连接 SSH")}>
+  return <section aria-label={t("SSH with pock", "使用 pock 连接 SSH")}>
     <div className={consoleStyles.connectionLabel}><h3>SSH</h3><span>{t("Connect using OpenSSH", "使用 OpenSSH 连接")}</span></div>
     <Callout error={error || copyError} />
     {managed || service ? <>
@@ -497,8 +497,8 @@ function ConnectionInfo({ machine }: { machine: Machine }) {
         {machine.capabilities?.["access.managed_ssh"]?.constraints?.host_key_status === "observed" && t(" The platform has observed the host key for this execution.", " 平台已记录当前运行实例的主机密钥。")}
         {" "}{t("After CLI login, OpenSSH and editors can use the generated", "登录 CLI 后，OpenSSH 和编辑器可使用")}{" "}<code>NAME.sandbox</code>{" "}{t("alias for a unique eligible name.", "别名访问名称唯一的机器。")}</p>
         : direct && <p className={consoleStyles.sshHint}>{t("Use a public key authorized for your Guest SSH user.", "使用已获客户机 SSH 用户授权的公钥。")}</p>}
-      {!managed && service && <p className={consoleStyles.sshHint}>{t("Save the output of", "将以下命令的输出保存到")} <code>sandboxctl ssh-host-key {machineCLIArg(machine.name)}</code> {t("in", "文件")} <code>~/.ssh/sandbox_known_hosts</code>. {t("Generate the OpenSSH configuration with", "生成 OpenSSH 配置：")} <code>sandboxctl ssh-config {machineCLIArg(machine.name)}</code>.</p>}
-      {service && <p className={consoleStyles.sshHint}>{t("For a published SSH service with an enrolled key, run", "使用已登记的密钥连接已发布的 SSH 服务：")}{" "}<code>sandboxctl ssh --legacy {machineCLIArg(machine.name, true)}</code>.</p>}
+      {!managed && service && <p className={consoleStyles.sshHint}>{t("Save the output of", "将以下命令的输出保存到")} <code>pock ssh-host-key {machineCLIArg(machine.name)}</code> {t("in", "文件")} <code>~/.ssh/sandbox_known_hosts</code>. {t("Generate the OpenSSH configuration with", "生成 OpenSSH 配置：")} <code>pock ssh-config {machineCLIArg(machine.name)}</code>.</p>}
+      {service && <p className={consoleStyles.sshHint}>{t("For a published SSH service with an enrolled key, run", "使用已登记的密钥连接已发布的 SSH 服务：")}{" "}<code>pock ssh --legacy {machineCLIArg(machine.name, true)}</code>.</p>}
       </details>
     </> : !items && !error ? <p role="status">{t("Checking published services…", "正在检查已发布的服务…")}</p> : items ? <p className={consoleStyles.sshHint}><a href={"#/machines/" + segment(machine.machine_id) + "/networking"}>{t("Publish an SSH service", "发布 SSH 服务")}</a>{" "}{t("for guest port 22 to connect.", "到客户机的 22 端口，即可连接。")}</p> : null}
   </section>
@@ -542,7 +542,7 @@ function LiveEditorAndMobileGuide({ machine }: { machine: Machine }) {
   const managed = hasManagedSSH(machine)
   const aliasName = machine.name.toLowerCase()
   const hostAlias = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(aliasName) ? aliasName + ".sandbox" : undefined
-  const sshCmd = "sandboxctl ssh " + machineCLIArg(machine.name, true)
+  const sshCmd = "pock ssh " + machineCLIArg(machine.name, true)
   const editors = [
     { name: "VS Code", icon: CodeXml, cmd: `code --remote ssh-remote+${hostAlias} ${guestWorkspace}` },
     { name: "Cursor", icon: Box, cmd: `cursor --remote ssh-remote+${hostAlias} ${guestWorkspace}` },

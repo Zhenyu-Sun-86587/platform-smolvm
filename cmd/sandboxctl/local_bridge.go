@@ -211,7 +211,7 @@ func (c *client) requireBridgeEnabled(device string) (localProfile, error) {
 		return profile, err
 	}
 	if !status.Bridge || device != "" && device != profile.DeviceID {
-		return profile, errors.New("local bridge is disabled for this device profile; use sandboxctl daemon settings --bridge=true")
+		return profile, errors.New("local bridge is disabled for this device profile; use pock daemon settings --bridge=true")
 	}
 	return profile, nil
 }
@@ -307,7 +307,7 @@ func (c *client) bridgeReadCommandAt(path, kind string) *cobra.Command {
 		if len(args) != 0 {
 			current.Share = args[0]
 			if !bridgeShareName.MatchString(current.Share) {
-				return errors.New("select a shared name from sandboxctl local ls")
+				return errors.New("select a shared name from pock local ls")
 			}
 		}
 		if _, _, err := current.lineRange(); err != nil {

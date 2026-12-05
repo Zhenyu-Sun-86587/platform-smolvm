@@ -34,7 +34,7 @@ mv -fT -- "$receipt_tmp" "$skill/release-sha256"
 
 var prepareRelease = `
 skill=/usr/local/share/sandbox-platform/skills/sandboxctl-guest
-if [ -x /usr/local/bin/sandboxctl ] && [ -r "$skill/SKILL.md" ] &&
+if [ -x /usr/local/bin/sandboxctl ] && [ -x /usr/local/bin/pock ] && [ -r "$skill/SKILL.md" ] &&
    [ -r "$skill/../sandboxctl-automation/SKILL.md" ] && [ -r "$skill/../sandboxctl-desktop/SKILL.md" ] &&
    [ -x /usr/local/sbin/sandboxctl-install-agent ] &&
    [ -x /usr/local/share/sandbox-platform/agent-tools/clipboard/xclip ] &&

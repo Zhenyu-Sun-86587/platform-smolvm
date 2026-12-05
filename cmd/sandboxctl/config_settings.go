@@ -77,7 +77,7 @@ func (c *client) addConfigSettings(group *cobra.Command) {
 			}
 			value, found := values[args[0]]
 			if !found {
-				return fmt.Errorf("unknown setting %q; run sandboxctl config list", args[0])
+				return fmt.Errorf("unknown setting %q; run pock config list", args[0])
 			}
 			if c.jsonOutput {
 				return c.print(cmd, value)
@@ -114,7 +114,7 @@ func (c *client) addConfigSettings(group *cobra.Command) {
 					}
 					settings.DeviceName = value
 				default:
-					return fmt.Errorf("unknown setting %q; run sandboxctl config list", key)
+					return fmt.Errorf("unknown setting %q; run pock config list", key)
 				}
 				return nil
 			})

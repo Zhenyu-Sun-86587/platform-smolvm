@@ -258,9 +258,8 @@
 .brand-mark {
   width: 24px;
   height: 24px;
-  border-radius: 5px;
-  color: var(--brand-ink);
-  background: var(--brand-fill);
+  background: currentColor;
+  mask: url("./pocket-a2.png") center / contain no-repeat;
 }
 .sidebar button.finder {
   height: 36px;

@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 )
 
-var errManagedSSHOrigin = errors.New("SSH Include belongs to a different Platform origin; run sandboxctl ssh-config sync --install")
+var errManagedSSHOrigin = errors.New("SSH Include belongs to a different Platform origin; run pock ssh-config sync --install")
 
 func managedSSHOriginPin(origin string) string {
 	digest := sha256.Sum256([]byte(origin))

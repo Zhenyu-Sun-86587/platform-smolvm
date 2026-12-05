@@ -62,9 +62,9 @@ function save(key: string, value: string) {
 }
 
 export function Brand({ collapsed = false }: { collapsed?: boolean }) {
-  return <a className="brand" href="#/dashboard" aria-label={t("Sandbox dashboard")}>
-    <span className="brand-mark"><Box size={18} strokeWidth={1.75} /></span>
-    {!collapsed && <span>Sandbox</span>}
+  return <a className="brand" href="#/dashboard" aria-label={"Pocket · " + t("Dashboard")}>
+    <span className="brand-mark" aria-hidden="true" />
+    {!collapsed && <span>Pocket</span>}
   </a>
 }
 export function SourceLinks() {

@@ -112,7 +112,7 @@ struct SettingsView: View {
             HStack {
                 Button(store.menuBarIconVisible ? "Hide from Menu Bar" : "Show in Menu Bar") { store.menuBarIconVisible.toggle() }
                 Spacer()
-                Button("Quit Sandbox Menu") { NSApp.terminate(nil) }
+                Button("Quit Pocket Menu") { NSApp.terminate(nil) }
             }
         }
     }

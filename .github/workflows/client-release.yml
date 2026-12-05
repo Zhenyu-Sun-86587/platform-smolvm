@@ -58,7 +58,7 @@ jobs:
             for arch in arm64 amd64; do
               CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -mod=readonly -trimpath \
                 -ldflags="-s -w -X sandbox-platform/internal/buildinfo.Version=$TAG" \
-                -o "$RUNNER_TEMP/client-assets/sandboxctl-$os-$arch" ./cmd/sandboxctl
+                -o "$RUNNER_TEMP/client-assets/pock-$os-$arch" ./cmd/sandboxctl
             done
           done
       - name: Build, sign and archive both menu apps
@@ -70,14 +70,14 @@ jobs:
             app="$output/Sandbox Menu.app"
             lipo "$app/Contents/MacOS/SandboxMenu" -verify_arch "$arch"
             lipo "$app/Contents/Helpers/sandboxctl" -verify_arch "$arch"
-            archive="Sandbox-Menu-macos-${arch/x86_64/amd64}.zip"
+            archive="Pocket-Menu-macos-${arch/x86_64/amd64}.zip"
             ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/client-assets/$archive"
           done
       - name: Verify checksums and native installation
         shell: bash
         run: |
           cd "$RUNNER_TEMP/client-assets"
-          for asset in sandboxctl-{darwin,linux}-{arm64,amd64} Sandbox-Menu-macos-{arm64,amd64}.zip; do
+          for asset in pock-{darwin,linux}-{arm64,amd64} Pocket-Menu-macos-{arm64,amd64}.zip; do
             shasum -a 256 "$asset" > "$asset.sha256"
           done
           shasum -a 256 -c ./*.sha256
@@ -86,15 +86,16 @@ jobs:
             sh "$GITHUB_WORKSPACE/install-client.sh" --local-dir "$PWD" --no-open </dev/null
           app="$test_home/Applications/Sandbox Menu.app"
           codesign --verify --deep --strict "$app"
-          test "$("$test_home/.local/bin/sandboxctl" --version)" = "sandboxctl version $TAG"
-          test "$("$app/Contents/Helpers/sandboxctl" --version)" = "sandboxctl version $TAG"
+          cmp "$GITHUB_WORKSPACE/web/src/pocket-a2.png" "$app/Contents/Resources/PocketMark.png"
+          test "$("$test_home/.local/bin/pock" --version)" = "pock version $TAG"
+          test "$("$app/Contents/Helpers/sandboxctl" --version)" = "pock version $TAG"
           test -s "$test_home/config/skills/sandboxctl/SKILL.md"
           test -s "$test_home/.zshrc"
           bash_home=$(mktemp -d "$RUNNER_TEMP/client-bash.XXXXXXXX")
           touch "$bash_home/.profile"
           env HOME="$bash_home" SHELL=/bin/bash SANDBOXCTL_CONFIG_DIR="$bash_home/config" \
             sh "$GITHUB_WORKSPACE/install-client.sh" --local-dir "$PWD" --cli-only </dev/null
-          env HOME="$bash_home" /bin/bash --login -ec 'test "$(command -v sandboxctl)" = "$HOME/.local/bin/sandboxctl"'
+          env HOME="$bash_home" /bin/bash --login -ec 'test "$(command -v pock)" = "$HOME/.local/bin/pock"'
       - name: Upload to the release
         if: github.event_name == 'release' || inputs.upload
         env:

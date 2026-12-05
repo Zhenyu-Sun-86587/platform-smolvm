@@ -115,7 +115,7 @@ func (c *client) addInteractiveShell(root *cobra.Command) {
 	shell := sub("shell", "Open the interactive workspace shell", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
 		input, output, interactive := commandTerminal(cmd)
 		if !interactive || c.jsonOutput {
-			return errors.New("sandboxctl shell requires a terminal on stdin and stdout")
+			return errors.New("pock shell requires a terminal on stdin and stdout")
 		}
 		return c.runInteractiveShell(cmd, input, output, shellSkip)
 	})
@@ -181,7 +181,7 @@ func (c *client) runInteractiveShell(cmd *cobra.Command, input, output *os.File,
 	fmt.Fprintln(output, "Type help for commands, new to create a machine, or exit to leave.")
 
 	for cmd.Context().Err() == nil {
-		line, err := editor.read("sandboxctl> ")
+		line, err := editor.read("pock> ")
 		if errors.Is(err, io.EOF) {
 			fmt.Fprintln(output)
 			return nil

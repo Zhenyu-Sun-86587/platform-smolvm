@@ -59,6 +59,6 @@ export function ClientPairCode() {
       <small>{t(`Expires in ${remaining}`, `${remaining} 后过期`)}{pair.cert_sha256 && <> · SHA-256 <code title={pair.cert_sha256}>{pair.cert_sha256.slice(0, 16)}…</code></>}</small>
       <button type="button" className="text-button" onClick={() => setPair(undefined)}>{t("Hide code", "隐藏配对码")}</button>
     </div>}
-    <p>{t("With a trusted certificate on your domain, sign in directly with", "为域名配置受信任的证书后，可直接运行")} <code>sandboxctl login https://your-domain.example</code></p>
+    <p>{t("With a trusted certificate on your domain, sign in directly with", "为域名配置受信任的证书后，可直接运行")} <code>pock login https://your-domain.example</code></p>
   </Section>
 }

@@ -5,7 +5,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Sandbox Menu</string>
+    <string>Pocket Menu</string>
     <key>CFBundleExecutable</key>
     <string>SandboxMenu</string>
     <key>CFBundleIconFile</key>
@@ -15,7 +15,7 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Sandbox Menu</string>
+    <string>Pocket Menu</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -25,7 +25,7 @@
     <key>LSMinimumSystemVersion</key>
     <string>26.0</string>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Sandbox Menu opens a terminal window when you connect to a workspace or sign in.</string>
+    <string>Pocket Menu opens a terminal window when you connect to a workspace or sign in.</string>
     <key>LSUIElement</key>
     <true/>
 </dict>

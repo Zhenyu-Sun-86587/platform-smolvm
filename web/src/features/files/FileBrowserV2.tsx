@@ -93,7 +93,7 @@ async function saveDownload(response: Response, filename: string, signal: AbortS
     transform(chunk, output) {
       received += chunk.byteLength
       if (!file && received > browserDownloadLimit) {
-        throw new Error(t("This browser can download up to 256 MiB in Files. Use sandboxctl files cp for larger downloads."))
+        throw new Error(t("This browser can download up to 256 MiB in Files. Use pock files cp for larger downloads."))
       }
       progress(received)
       output.enqueue(chunk)

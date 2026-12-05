@@ -109,8 +109,8 @@ struct MenuPanelView: View {
                 .disabled(store.profile?.origin == nil)
             Button(action: onOpenSettings) { Label("Settings", systemImage: "gearshape") }
                 .labelStyle(.iconOnly).help("Settings")
-            Button { NSApp.terminate(nil) } label: { Label("Quit Sandbox Menu", systemImage: "power") }
-                .labelStyle(.iconOnly).help("Quit Sandbox Menu")
+            Button { NSApp.terminate(nil) } label: { Label("Quit Pocket Menu", systemImage: "power") }
+                .labelStyle(.iconOnly).help("Quit Pocket Menu")
         }
         .buttonStyle(.borderless).controlSize(.small)
         .padding(.horizontal, 14).padding(.vertical, 9)

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"sandbox-platform/internal/brand"
 	"sandbox-platform/internal/deployops"
 )
 
@@ -532,7 +533,7 @@ func (m *Model) Render(cols, height int, p Palette) string {
 	if m.O.Lang == "zh" {
 		lang = "中文"
 	}
-	top := []string{"", spread(p.badge("DEEPFORK")+"  "+s.bright("smolvm")+s.dim("  /  ")+context, mode+s.dim("  ·  "+lang), w), ""}
+	top := []string{"", spread(p.badge(brand.Name)+s.dim("  /  ")+context, mode+s.dim("  ·  "+lang), w), ""}
 	if !ops {
 		labels := []string{t("Probe", "探测环境"), t("Role", "部署形态"), t("Account", "访问与账号"), t("Deploy", "确认执行")}
 		if m.O.Command == deployops.Worker {

@@ -24,7 +24,7 @@ set --
 if [ -x "$bin/sandbox-git-credential" ]; then
     set -- "$git_helper" /usr/local/bin/git /usr/local/bin/gh "$native_git/git" "$native_git/gh"
 fi
-for target in "$@" /usr/local/bin/sandboxctl /usr/local/share/sandbox-platform/guest-relay.json \
+for target in "$@" /usr/local/bin/sandboxctl /usr/local/bin/pock /usr/local/share/sandbox-platform/guest-relay.json \
     "$skills/sandboxctl-guest/SKILL.md" "$skills/sandboxctl-automation/SKILL.md" "$skills/sandboxctl-desktop/SKILL.md" \
     /etc/profile.d/sandbox-device-clipboard.sh "$clipboard/xclip" \
     /usr/local/sbin/sandboxctl-install-agent "$support/bridge.mjs" "$support/package.json" "$support/package-lock.json"; do
@@ -40,6 +40,7 @@ for target in "$@" /usr/local/bin/sandboxctl /usr/local/share/sandbox-platform/g
 done
 
 install -D -T -m 0755 -- "$binary" "$root/usr/local/bin/sandboxctl"
+ln -sfnT -- sandboxctl "$root/usr/local/bin/pock"
 if [ -x "$bin/sandbox-git-credential" ]; then
     install -D -T -m 0755 -- "$bin/sandbox-git-credential" "$root$git_helper"
     for name in git gh; do

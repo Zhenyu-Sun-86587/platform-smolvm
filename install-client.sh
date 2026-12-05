@@ -7,7 +7,7 @@ usage() {
 Usage: sh -s -- [--tag TAG] [--cli-only | --no-menubar] [--bin-dir DIR]
                 [--local-dir DIR] [--no-open]
 
-Install sandboxctl on Linux or macOS, and Sandbox Menu.app on macOS.
+Install pock on Linux or macOS, and Pocket Menu on macOS.
 DEEPFORK_REPO defaults to Zhenyu-Sun-86587/platform-smolvm.
 DEEPFORK_RELEASE_TAG defaults to latest. --tag overrides it.
 --local-dir reads all assets and checksums from DIR without network access.
@@ -15,25 +15,44 @@ HELP
 }
 
 fail() {
+    finish_status
     printf 'install-client: %s\n' "$*" >&2
     exit 1
+}
+
+status() {
+    if [ "$redraw_status" = true ]; then
+        printf '\r\033[2K%s' "$1" >&2
+        status_visible=true
+    else
+        printf '%s\n' "$1" >&2
+    fi
+}
+
+finish_status() {
+    if [ "${status_visible:-false}" = true ]; then
+        printf '\r\033[2K' >&2
+        status_visible=false
+    fi
 }
 
 fetch() {
     if [ -n "$local_dir" ]; then
         cp "$local_dir/$1" "$stage/$1"
-    elif [ -t 2 ]; then
-        curl -q -fL --progress-bar --retry 2 --proto '=https' --proto-redir '=https' \
-            -o "$stage/$1" "$release_url/$1"
     else
-        curl -q -fsSL --retry 2 --proto '=https' --proto-redir '=https' \
-            -o "$stage/$1" "$release_url/$1"
+        if ! curl -q -fsSL --retry 2 --proto '=https' --proto-redir '=https' \
+            -o "$stage/$1" "$release_url/$1" 2>"$stage/download-error"; then
+            finish_status
+            cat "$stage/download-error" >&2
+            fail "could not download $1"
+        fi
     fi
 }
 
 verified_asset() {
-    printf 'Preparing %s\n' "$1" >&2
+    status "Downloading $2…"
     fetch "$1"
+    status "Verifying $2…"
     fetch "$1.sha256"
     if [ "$os" = darwin ]; then
         sum=$(shasum -a 256 < "$stage/$1")
@@ -48,17 +67,13 @@ verified_asset() {
     ' "$stage/$1.sha256" || fail "SHA-256 verification failed for $1"
 }
 
-cube_logo() {
+wordmark() {
     cat <<'LOGO'
-     ⣀⣤⣶⣶⣤⣀
- ⢀⣤⣶⣶⣤⣉⠛⠿⣿⣿⣿⣶⣤⡀
- ⣦⣉⠛⠿⣿⣿⣿⣶⣤⣉⠛⠛⣉⣴
- ⣿⣿⣿⣶⣤⣉⠛⠛⣉⣤⣶⣿⣿⣿
- ⣿⣿⣿⣿⣿⣿⡇⢸⣿⣿⣿⣿⣿⣿
- ⢿⣿⣿⣿⣿⣿⡇⢸⣿⣿⣿⣿⣿⡿
-  ⠉⠛⠿⣿⣿⡇⢸⣿⣿⠿⠛⠉
-      ⠉⠃⠘⠉
-    Deepfork
+██████▄    ▄████▄    ▄█████  ██   ▄██
+██   ██   ██    ██  ██       ██  ▄██
+██████▀   ██    ██  ██       █████▀
+██        ██    ██  ██       ██  ▀██
+██         ▀████▀    ▀█████  ██   ▀██
 LOGO
 }
 
@@ -68,19 +83,23 @@ show_brand() {
         # stdout inside command substitution is a pipe. Keep the terminal on fd 3.
         { dimensions=$(stty size <&3 2>/dev/null) || dimensions=; } 3>&1
         set -- $dimensions
-        if [ "${1:-0}" -gt 10 ] && [ "${2:-0}" -gt 15 ]; then
+        if [ "${2:-0}" -gt 0 ] && [ "$2" -lt 37 ]; then
+            printf 'POCK\n\n'
+            return
+        fi
+        if [ "${1:-0}" -gt 7 ] && [ "${2:-0}" -ge 37 ]; then
             case ${SANDBOXCTL_REDUCE_MOTION:-} in
                 1|true|yes) ;;
                 *)
-                    for visible in 2 4 6 8; do
-                        cube_logo | awk -v n="$visible" '{ if (NR <= n) print $0; else print "" }'
+                    for visible in 1 2 3 4; do
+                        wordmark | awk -v n="$visible" '{ if (NR <= n) print $0; else print "" }'
                         sleep 0.12
-                        printf '\033[9A'
+                        printf '\033[5A'
                     done ;;
             esac
         fi
     fi
-    cube_logo
+    wordmark
     printf '\n'
 }
 
@@ -151,14 +170,19 @@ main() {
     fi
 
     stage=$(mktemp -d "${TMPDIR:-/tmp}/sandbox-client.XXXXXXXX")
-    trap 'rm -rf "$stage"' EXIT
+    redraw_status=false
+    if [ -t 2 ] && [ "${TERM:-dumb}" != dumb ]; then
+        redraw_status=true
+    fi
+    trap 'finish_status; rm -rf "$stage"' EXIT
     trap 'exit 1' HUP INT TERM
-    cli=sandboxctl-$os-$arch
-    verified_asset "$cli"
+    show_brand
+    cli=pock-$os-$arch
+    verified_asset "$cli" "pock CLI"
     set -- client install --yes --skills --source "$stage/$cli" --bin-dir "$bin_dir"
     if [ "$menu" = true ]; then
-        archive=Sandbox-Menu-macos-$arch.zip
-        verified_asset "$archive"
+        archive=Pocket-Menu-macos-$arch.zip
+        verified_asset "$archive" "Pocket Menu"
         ditto -x -k "$stage/$archive" "$stage/menu"
         app="$stage/menu/Sandbox Menu.app"
         [ -d "$app" ] || fail "$archive is missing Sandbox Menu.app"
@@ -178,33 +202,34 @@ main() {
         xattr -d com.apple.quarantine "$stage/$cli"
     fi
     chmod 755 "$stage/$cli"
+    status "Installing Pocket…"
     "$stage/$cli" "$@" </dev/null > "$stage/choices"
-    show_brand
-    "$bin_dir/sandboxctl" --version
-    printf 'Installed %s\n' "$bin_dir/sandboxctl"
+    finish_status
+    "$bin_dir/pock" --version
+    printf 'Installed %s\n' "$bin_dir/pock"
     if [ "$menu" = true ]; then
         installed_app="$HOME/Applications/Sandbox Menu.app"
-        printf 'Installed %s\n' "$installed_app"
+        printf 'Installed Pocket Menu in %s\n' "$HOME/Applications"
         if [ "$launch" = true ]; then
             osascript -e 'tell application id "org.smolvm.sandbox-menu" to quit' >/dev/null 2>&1 || true
             pkill -x SandboxMenu >/dev/null 2>&1 || true
             sleep 0.3 2>/dev/null || sleep 1
-            open "$installed_app" || printf 'Open %s from Finder to launch it.\n' "$installed_app" >&2
+            open "$installed_app" || printf 'Open Pocket Menu from Finder to launch it.\n' >&2
         else
-            printf 'Open %s from Finder when ready.\n' "$installed_app"
+            printf 'Open Pocket Menu from Finder when ready.\n'
         fi
     fi
     case ${SHELL##*/} in
         bash|fish|zsh) ;;
         *) printf 'Add %s to PATH in your shell startup file.\n' "$bin_dir" ;;
     esac
-    printf 'CLI skill installed. View it with sandboxctl client skill.\n'
+    printf 'CLI skill installed. View it with pock client skill.\n'
     if grep -Eq '"completions"[[:space:]]*:[[:space:]]*true' "$stage/choices"; then
         printf 'Shell completions enabled in new terminals.\n'
     else
         printf 'Shell completions disabled.\n'
     fi
-    printf '\nSign in from a new terminal\n\n  sandboxctl pair <pair-code>\n  sandboxctl login https://your-host:8443\n'
+    printf '\nSign in from a new terminal\n\n  pock pair <pair-code>\n  pock login https://your-host:8443\n'
 }
 
 # A piped shell must receive the entire program before it starts installing.

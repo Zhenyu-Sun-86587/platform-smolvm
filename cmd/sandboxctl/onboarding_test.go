@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"sandbox-platform/internal/brand"
 )
 
 func TestBareCommandKeepsHelpForPipedInputAndJSON(t *testing.T) {
@@ -20,7 +22,7 @@ func TestBareCommandKeepsHelpForPipedInputAndJSON(t *testing.T) {
 			t.Fatal(err)
 		}
 		if result := stdout.String(); !strings.Contains(result, "Usage:") ||
-			strings.Contains(result, "sandboxctl>") || strings.Contains(result, "\x1b") {
+			strings.Contains(result, "pock>") || strings.Contains(result, "\x1b") {
 			t.Fatalf("bare %q output %q", args, result)
 		}
 	}
@@ -55,17 +57,17 @@ func TestBrandOverrideAcceptsOnlyStaticCellMasks(t *testing.T) {
 	if art := wordmark(dir, 40); !reflect.DeepEqual(art, []string{"██ ██", " █  █"}) {
 		t.Fatalf("wordmark %q", art)
 	}
-	if art := wordmark(dir, 4); !reflect.DeepEqual(art, strings.Split(deepforkLogo, "\n")) {
+	if art := wordmark(dir, 4); !reflect.DeepEqual(art, brandRows(brand.Wordmark)) {
 		t.Fatalf("narrow terminal wordmark %q", art)
 	}
 	if err := os.WriteFile(path, []byte("##\x1b[A\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if art := wordmark(dir, 40); !reflect.DeepEqual(art, strings.Split(deepforkLogo, "\n")) {
+	if art := wordmark(dir, 40); !reflect.DeepEqual(art, brandRows(brand.Wordmark)) {
 		t.Fatalf("invalid mask wordmark %q", art)
 	}
 	var out bytes.Buffer
-	if err := renderBrand(t.Context(), strings.Split(deepforkLogo, "\n"), nil, &out, false); err != nil || out.String() != "\n"+deepforkLogo+"\n" {
-		t.Fatalf("static cube: %q, %v", out.String(), err)
+	if err := renderBrand(t.Context(), brandRows(brand.Mark), nil, &out, false); err != nil || out.String() != "\n"+brand.Mark {
+		t.Fatalf("static Pocket mark: %q, %v", out.String(), err)
 	}
 }

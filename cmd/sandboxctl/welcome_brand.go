@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
+	"sandbox-platform/internal/brand"
 )
 
 const (
@@ -35,7 +36,7 @@ func (c *client) brandDirectory() string {
 }
 
 func wordmark(directory string, width int) []string {
-	fallback := strings.Split(deepforkLogo, "\n")
+	fallback := brandRows(brand.Wordmark)
 	if directory == "" {
 		return fallback
 	}
@@ -79,15 +80,9 @@ func reducedMotion(ctx context.Context) bool {
 	return strings.TrimSpace(string(value)) == "1"
 }
 
-const deepforkLogo = `     ⣀⣤⣶⣶⣤⣀
- ⢀⣤⣶⣶⣤⣉⠛⠿⣿⣿⣿⣶⣤⡀
- ⣦⣉⠛⠿⣿⣿⣿⣶⣤⣉⠛⠛⣉⣴
- ⣿⣿⣿⣶⣤⣉⠛⠛⣉⣤⣶⣿⣿⣿
- ⣿⣿⣿⣿⣿⣿⡇⢸⣿⣿⣿⣿⣿⣿
- ⢿⣿⣿⣿⣿⣿⡇⢸⣿⣿⣿⣿⣿⡿
-  ⠉⠛⠿⣿⣿⡇⢸⣿⣿⠿⠛⠉
-      ⠉⠃⠘⠉
-    Deepfork`
+func brandRows(art string) []string {
+	return strings.Split(strings.TrimSuffix(art, "\n"), "\n")
+}
 
 func (c *client) showWelcome(ctx context.Context, input, output *os.File, skip bool) error {
 	width, _, _ := term.GetSize(int(output.Fd()))
@@ -97,7 +92,7 @@ func (c *client) showWelcome(ctx context.Context, input, output *os.File, skip b
 
 func (c *client) loginBanner(cmd *cobra.Command) {
 	if !c.jsonOutput {
-		_ = renderBrand(cmd.Context(), strings.Split(deepforkLogo, "\n"), nil, cmd.ErrOrStderr(), false)
+		_ = renderBrand(cmd.Context(), brandRows(brand.Mark), nil, cmd.ErrOrStderr(), false)
 	}
 }
 

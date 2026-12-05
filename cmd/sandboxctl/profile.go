@@ -103,7 +103,7 @@ func (c *client) applyProfile() error {
 			return err
 		}
 		if c.explicitProfile && c.token == "" {
-			return fmt.Errorf("profile %q does not exist; run sandboxctl login", c.profileName)
+			return fmt.Errorf("profile %q does not exist; run pock login", c.profileName)
 		}
 	}
 	if !c.explicitOrigin && c.token == "" && profile.Origin != "" {

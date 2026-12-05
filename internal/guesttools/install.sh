@@ -45,3 +45,4 @@ if [ -f "$stage/sandbox-agent-session" ]; then
     replace "$stage/sandbox-agent-session" /usr/local/bin/sandbox-agent-session 0755
 fi
 replace "$stage/sandboxctl" /usr/local/bin/sandboxctl 0755
+ln -sfnT -- sandboxctl /usr/local/bin/pock

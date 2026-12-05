@@ -1,18 +1,14 @@
 import AppKit
 import QuartzCore
 
-// Run on the build Mac so the bundle uses the same SF Symbol as the status item.
+// Render the Pocket mark into each size required by iconutil.
 @MainActor
-func renderIcon(points: Int, scale: Int) throws -> Data {
+func renderIcon(mark: NSImage, points: Int, scale: Int) throws -> Data {
     let pixels = points * scale
-    let config = NSImage.SymbolConfiguration(pointSize: CGFloat(pixels) * 0.55, weight: .regular)
-        .applying(.init(paletteColors: [.white]))
     guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-          let context = NSGraphicsContext(bitmapImageRep: bitmap),
-          let symbol = NSImage(systemSymbolName: "shippingbox.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(config) else {
+          let context = NSGraphicsContext(bitmapImageRep: bitmap) else {
         throw CocoaError(.coderInvalidValue)
     }
     NSGraphicsContext.saveGraphicsState()
@@ -32,19 +28,22 @@ func renderIcon(points: Int, scale: Int) throws -> Data {
     tile.render(in: cg)
     cg.restoreGState()
 
-    let factor = side * 0.55 / max(symbol.size.width, symbol.size.height)
-    let size = NSSize(width: symbol.size.width * factor, height: symbol.size.height * factor)
+    let factor = side * 0.68 / max(mark.size.width, mark.size.height)
+    let size = NSSize(width: mark.size.width * factor, height: mark.size.height * factor)
     let rect = NSRect(x: (side - size.width) / 2, y: (side - size.height) / 2, width: size.width, height: size.height)
-    symbol.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+    mark.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
     guard let png = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
     return png
 }
 
 let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+guard let mark = NSImage(contentsOfFile: CommandLine.arguments[2]) else {
+    throw CocoaError(.fileReadCorruptFile)
+}
 for points in [16, 32, 128, 256, 512] {
     for scale in [1, 2] {
         let suffix = scale == 2 ? "@2x" : ""
         let file = directory.appendingPathComponent("icon_\(points)x\(points)\(suffix).png")
-        try renderIcon(points: points, scale: scale).write(to: file)
+        try renderIcon(mark: mark, points: points, scale: scale).write(to: file)
     }
 }

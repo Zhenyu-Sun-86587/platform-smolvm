@@ -332,7 +332,7 @@ function AutomationLogs({ job }: { job: Job }) {
   const [stream, setStream] = useState("stdout")
   return <div className={styles.subsection}>
     <h3>{t("Logs", "日志")}</h3>
-    <CommandPreview command={`sandboxctl run logs ${job.id} --follow`} displayCommand="sandboxctl run logs JOB --follow" />
+    <CommandPreview command={`pock run logs ${job.id} --follow`} displayCommand="pock run logs JOB --follow" />
     {job.task_id ? <>
       <label>{t("Stream", "日志流")} <select value={stream} onChange={event => setStream(event.target.value)}>
         <option value="stdout">stdout</option><option value="stderr">stderr</option>

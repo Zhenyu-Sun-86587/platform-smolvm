@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
+	"sandbox-platform/internal/brand"
 	"sandbox-platform/internal/deployops"
 )
 
@@ -278,7 +279,7 @@ func Plain(ctx context.Context, w io.Writer, o deployops.Options, h deployops.Ho
 	if p.ReadOnly() {
 		mode = t("Dry run", "演练")
 	}
-	fmt.Fprintf(w, "Deepfork / %s / %s\n", mode, (&Model{O: o}).actionName(o.Command))
+	fmt.Fprintf(w, "%s / %s / %s\n", brand.Name, mode, (&Model{O: o}).actionName(o.Command))
 	for i, s := range p.Steps {
 		fmt.Fprintf(w, "%02d  %s\n%s\n", i+1, s.Title, s.Detail)
 	}

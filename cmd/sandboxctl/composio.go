@@ -187,7 +187,7 @@ func (c *client) composioExecute() *cobra.Command {
 			return err
 		}
 		if execution.State != "completed" || execution.Code != "" || len(execution.Data) == 0 {
-			return fmt.Errorf("tool execution %s is %s (%s). Query it with sandboxctl auth composio execution %s",
+			return fmt.Errorf("tool execution %s is %s (%s). Query it with pock auth composio execution %s",
 				execution.ID, execution.State, execution.Code, execution.ID)
 		}
 		return nil

@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 
+	"sandbox-platform/internal/brand"
 	"sandbox-platform/internal/buildinfo"
 )
 
@@ -41,7 +42,7 @@ type clientInstallChoices struct {
 }
 
 func (c *client) clientInstallCommand() *cobra.Command {
-	client := &cobra.Command{Use: "client", Short: "Install or update local Sandbox Platform client components"}
+	client := &cobra.Command{Use: "client", Short: "Install or update local Pocket client components"}
 	client.AddCommand(sub("skill", "Print this release's CLI Skill", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
 		_, err := io.WriteString(cmd.OutOrStdout(), strings.ReplaceAll(clientSkill, "CLIENT_RELEASE_VERSION", buildinfo.Version))
 		return err
@@ -67,7 +68,7 @@ func (c *client) clientInstallCommand() *cobra.Command {
 			}
 			defer lock.Close()
 			manifest := filepath.Join(config, "client-install.json")
-			choices := clientInstallChoices{Version: 1, Binary: filepath.Join(home, ".local", "bin", "sandboxctl"), Shell: filepath.Base(os.Getenv("SHELL"))}
+			choices := clientInstallChoices{Version: 1, Binary: filepath.Join(home, ".local", "bin", brand.Command), Shell: filepath.Base(os.Getenv("SHELL"))}
 			existing, err := readPrivate(manifest, 32<<10)
 			if err == nil {
 				if json.Unmarshal(existing, &choices) != nil || choices.Version != 1 || !filepath.IsAbs(choices.Binary) {
@@ -76,7 +77,7 @@ func (c *client) clientInstallCommand() *cobra.Command {
 			} else if !errors.Is(err, os.ErrNotExist) {
 				return err
 			} else if verb == "update" {
-				return errors.New("run sandboxctl client install before updating")
+				return errors.New("run pock client install before updating")
 			} else if yes {
 				switch choices.Shell {
 				case "bash", "zsh", "fish":
@@ -84,11 +85,12 @@ func (c *client) clientInstallCommand() *cobra.Command {
 				}
 			}
 			prior := choices
+			choices.Binary = filepath.Join(filepath.Dir(choices.Binary), brand.Command)
 			if cmd.Flags().Changed("bin-dir") {
 				if !filepath.IsAbs(binaryDir) {
 					return errors.New("--bin-dir requires an absolute path")
 				}
-				choices.Binary = filepath.Join(binaryDir, "sandboxctl")
+				choices.Binary = filepath.Join(binaryDir, brand.Command)
 			}
 			if cmd.Flags().Changed("path") {
 				choices.Path = path
@@ -125,7 +127,7 @@ func (c *client) clientInstallCommand() *cobra.Command {
 			}
 			if source == "" {
 				if verb == "update" {
-					return errors.New("provide the new release's sandboxctl with --binary")
+					return errors.New("provide the new release's pock with --binary")
 				}
 				source, err = os.Executable()
 				if err != nil {
@@ -167,17 +169,17 @@ func (c *client) clientInstallCommand() *cobra.Command {
 			}
 			return c.print(cmd, choices)
 		})
-		command.Flags().StringVar(&source, "binary", "", "Local sandboxctl release binary")
-		command.Flags().StringVar(&source, "source", "", "Local sandboxctl release binary (alias for --binary)")
+		command.Flags().StringVar(&source, "binary", "", "Local pock release binary")
+		command.Flags().StringVar(&source, "source", "", "Local pock release binary (alias for --binary)")
 		command.MarkFlagsMutuallyExclusive("binary", "source")
 		command.Flags().StringVar(&binaryDir, "bin-dir", "", "Install the CLI into this absolute directory")
 		command.Flags().StringVar(&checksum, "sha256", "", "Verify the local CLI against this SHA-256 digest")
 		command.Flags().BoolVar(&path, "path", false, "Add the installed CLI directory to PATH")
-		command.Flags().BoolVar(&completions, "completions", false, "Install completions from the sandboxctl command tree")
+		command.Flags().BoolVar(&completions, "completions", false, "Install completions from the pock command tree")
 		command.Flags().BoolVar(&daemon, "daemon", false, "Enable the per-user daemon at login")
 		command.Flags().BoolVar(&bridge, "bridge", false, "Enable owner-device file and clipboard sharing")
 		command.Flags().BoolVar(&menu, "menubar", false, "Keep the menu bar app among selected components")
-		command.Flags().StringVar(&menuSource, "menubar-app", "", "Local macOS Sandbox Menu.app bundle")
+		command.Flags().StringVar(&menuSource, "menubar-app", "", "Local macOS Pocket Menu bundle")
 		command.Flags().BoolVar(&skills, "skills", false, "Install the current CLI Skill in the local client directory")
 		command.Flags().BoolVar(&yes, "yes", false, "Enable PATH and completions for a first install on a supported shell")
 		client.AddCommand(command)
@@ -381,7 +383,7 @@ func installClientMenu(ctx context.Context, source, home string) (string, error)
 	}
 	appID, err := exec.CommandContext(ctx, "/usr/bin/plutil", "-extract", "CFBundleIdentifier", "raw", "-o", "-", filepath.Join(source, "Contents", "Info.plist")).Output()
 	if err != nil || strings.TrimSpace(string(appID)) != menuBarBundleID {
-		return "", errors.New("choose a Sandbox Menu.app release bundle")
+		return "", errors.New("choose a Pocket Menu release bundle")
 	}
 	target := filepath.Join(home, "Applications", "Sandbox Menu.app")
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {

@@ -121,14 +121,14 @@ export function Branches({
   const [forkOpen, setForkOpen] = useState(false)
   const forkable = canForkMachine(machine)
   if (graph && graph.edges.length === 0 && graph.errors.length === 0) {
-    const forkCommand = native && independent === undefined ? "sandboxctl machines live-fork " + machineCLIArg(machine.name) + " child-name"
-      : "sandboxctl machines fork " + machineCLIArg(machine.name) + " child-name" + (native ? " --require-independent" : "")
+    const forkCommand = native && independent === undefined ? "pock machines live-fork " + machineCLIArg(machine.name) + " child-name"
+      : "pock machines fork " + machineCLIArg(machine.name) + " child-name" + (native ? " --require-independent" : "")
     return <>
       <WorkspaceGuide label={t("No forks")} title={t("Branch this machine")}
         description={t("Create 1 or more independent machines from this execution. The optimal memory engine is chosen automatically.")}
         actions={<Button disabled={!forkable} title={independent} onClick={() => setForkOpen(true)}><GitFork />{t("Fork")}</Button>}
         commands={[t("# Fork this machine into a new one"), forkCommand,
-          "", t("# Show parent and children"), "sandboxctl machines dependencies " + machineCLIArg(machine.name)]} />
+          "", t("# Show parent and children"), "pock machines dependencies " + machineCLIArg(machine.name)]} />
       <ForkMachineDialog machine={machine} actions={actions} open={forkOpen} onOpenChange={setForkOpen} />
     </>
   }

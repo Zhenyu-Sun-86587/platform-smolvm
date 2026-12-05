@@ -79,7 +79,7 @@ try {
       console.log("Chromium observed the generated purpose and actual trigger on the Job overview.");
     } else {
       await waitFor(() => evaluate(`document.body.innerText.includes('scheduled.run.ts') &&
-        document.body.innerText.includes('30s') && document.body.innerText.includes('sandboxctl run logs ${job}')`));
+        document.body.innerText.includes('30s') && document.body.innerText.includes('pock run logs ${job}')`));
       await evaluate(`[...document.querySelectorAll('button')].find(x => x.textContent === 'Behaviour').click()`);
       await waitFor(() => evaluate(`document.body.innerText.includes('30s') && /deliveries/i.test(document.body.innerText)`));
       await command("Page.navigate", { url: origin + "/#/machines/" + machine + "/automations" });

@@ -56,7 +56,7 @@ func TestPublicAndCompatibilityCommands(t *testing.T) {
 		{"runtime-profiles", "/v1/runtime-profiles"}, {"connect --legacy m_test", "ssh-proxy --machine m_test"},
 		{"machine ssh --legacy m_test", "ssh-proxy --machine m_test"}, {"ssh-proxy --help", "--machine"},
 		{"client skill", "sandboxctl"}, {"daemon status", `"running":false`}, {"config daemon status", `"running":false`},
-		{"upgrade", "install-client.sh"}, {"update", "--tag latest"}, {"version", "sandboxctl version "},
+		{"upgrade", "install-client.sh"}, {"update", "--tag latest"}, {"version", "pock version "},
 		{"completions bash", "complete"}, {"completion zsh", "compdef"}, {"snap list --help", "snapshots list"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {

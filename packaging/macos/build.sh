@@ -23,6 +23,7 @@ app="$build_dir/Sandbox Menu.app"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Helpers" "$contents/Resources" "$build_dir/AppIcon.iconset"
 cp "$source_dir/Info.plist" "$contents/Info.plist"
+install -m 0644 "$repository/web/src/pocket-a2.png" "$contents/Resources/PocketMark.png"
 if [[ -n ${DEEPFORK_RELEASE_TAG:-} ]]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $DEEPFORK_RELEASE_TAG" "$contents/Info.plist"
 fi
@@ -30,7 +31,7 @@ fi
 # Render on the build host, including when packaging the other architecture.
 xcrun swiftc -swift-version 5 -strict-concurrency=complete -warnings-as-errors -O -target "$(uname -m)-apple-macosx26.0" \
     "$source_dir/tools/GenerateAppIcon.swift" -o "$build_dir/generate-icon"
-"$build_dir/generate-icon" "$build_dir/AppIcon.iconset"
+"$build_dir/generate-icon" "$build_dir/AppIcon.iconset" "$repository/web/src/pocket-a2-light.png"
 /usr/bin/iconutil -c icns "$build_dir/AppIcon.iconset" -o "$contents/Resources/AppIcon.icns"
 
 case ${SANDBOX_MENU_ARCH:-universal} in

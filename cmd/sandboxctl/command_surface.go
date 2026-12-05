@@ -47,7 +47,7 @@ func clientUpgradeCommand() *cobra.Command {
 
 func versionCommand() *cobra.Command {
 	return sub("version", "Show the CLI version", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
-		_, err := fmt.Fprintln(cmd.OutOrStdout(), "sandboxctl version", buildinfo.Version)
+		_, err := fmt.Fprintln(cmd.OutOrStdout(), cmd.Root().Name(), "version", buildinfo.Version)
 		return err
 	})
 }

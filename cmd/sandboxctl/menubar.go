@@ -133,7 +133,7 @@ func (c *client) menuBarCommand() *cobra.Command {
 func (c *client) menuBarCommands(platform string, m menuBarTools) *cobra.Command {
 	run := func(cmd *cobra.Command, _ []string) error {
 		if platform != "darwin" {
-			return errors.New("the Sandbox Platform menu bar app requires macOS")
+			return errors.New("Pocket Menu requires macOS")
 		}
 		ctx := cmd.Context()
 		switch cmd.Name() {
@@ -157,7 +157,7 @@ func (c *client) menuBarCommands(platform string, m menuBarTools) *cobra.Command
 			if running {
 				state = "running"
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Sandbox Menu.app: %s (%s)\n", state, location)
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Pocket Menu: %s (%s)\n", state, location)
 			return err
 		case "hide":
 			if _, err := m.run(ctx, "defaults", "write", menuBarBundleID, "hideMenuBarIcon", "-bool", "true"); err != nil {
@@ -171,7 +171,7 @@ func (c *client) menuBarCommands(platform string, m menuBarTools) *cobra.Command
 			if c.jsonOutput {
 				return c.print(cmd, map[string]bool{"running": false})
 			}
-			_, err := fmt.Fprintln(cmd.OutOrStdout(), "Sandbox Menu.app is stopped.")
+			_, err := fmt.Fprintln(cmd.OutOrStdout(), "Pocket Menu is stopped.")
 			return err
 		case "restart":
 			if err := m.stop(ctx); err != nil {

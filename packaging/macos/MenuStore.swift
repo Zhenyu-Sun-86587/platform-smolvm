@@ -161,10 +161,10 @@ final class MenuStore {
             }
             let problem = problems.joined(separator: "\n")
             if !problem.isEmpty, lastRefreshProblem != problem, inlineError == nil {
-                inlineError = InlineError(title: "Couldn’t refresh Sandbox Menu", message: problem)
+                inlineError = InlineError(title: "Couldn’t refresh Pocket Menu", message: problem)
                 lastRefreshProblem = problem
             } else if problem.isEmpty {
-                if inlineError?.title == "Couldn’t refresh Sandbox Menu" { inlineError = nil }
+                if inlineError?.title == "Couldn’t refresh Pocket Menu" { inlineError = nil }
                 lastRefreshProblem = nil
             }
             refreshing = false

@@ -959,7 +959,7 @@ export const chinese: Readonly<Record<string, string>> = {
   "The upload receipt did not match the submitted file. Check the saved bytes before writing again.": "上传回执与提交的文件不符，再次写入前请核对已保存的内容。",
   "This Guest does not advertise desktop file drop.": "此客户机未启用桌面文件拖放。",
   "This Guest does not support directory upload.": "此客户机不支持上传目录。",
-  "This browser can download up to 256 MiB in Files. Use sandboxctl files cp for larger downloads.": "浏览器支持下载最大 256 MiB 的文件，更大的文件请使用 sandboxctl files cp。",
+  "This browser can download up to 256 MiB in Files. Use pock files cp for larger downloads.": "浏览器支持下载最大 256 MiB 的文件，更大的文件请使用 pock files cp。",
   "This device already signed in.": "此设备已登录。",
   "This directory is empty.": "此目录为空。",
   "This file contains binary data. Download it to inspect its contents.": "这是一个二进制文件，请下载后查看。",
