@@ -454,7 +454,9 @@ function App() {
           teamSettings={(selected, team, editable) => <TeamDefaultSnapshot organization={selected.organization_id}
             team={team.team_id} editable={editable} revision={revision} actions={actions} />} />}
       {system && (fixtureScene || system !== "settings" || background.id === "platform" && control?.principal?.installation_owner) && <System machines={machines.items} key={system} tab={system} id={background.id} actions={actions} revision={revision}
-        operationIds={ops} create={background.action === "new"} />}
+        operationIds={ops} create={background.action === "new"}
+        platformBackupAccess={managesWorkspace && Boolean(control?.principal?.installation_owner)}
+        organizationBackupAccess={managesWorkspace && Boolean(org && org.role !== "member")} />}
       <DetailDrawer open={at.page === "machine"} onOpenChange={open => { if (!open) location.hash = pageHref(page, background.id) }}
         title={match.data?.name ?? t("Machine details")}>
         <Callout error={match.error} />

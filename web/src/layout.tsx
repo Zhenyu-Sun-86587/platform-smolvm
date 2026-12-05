@@ -21,6 +21,7 @@ const core = [
   { page: "dashboard", name: "Dashboard", icon: Home },
   { page: "machines", name: "Machines", icon: Server, keywords: "vm workspaces environments" },
   { page: "snapshots", name: "Snapshots", icon: Layers3, keywords: "capture restore" },
+  { page: "backups", name: "Backups", icon: HardDrive, keywords: "backup policies disaster recovery", liveOnly: true },
   { page: "volumes", name: "Volumes", icon: HardDrive, keywords: "volume disks storage" },
 
   { page: "automations", name: "Automations", icon: Workflow, keywords: "schedule events jobs" },
@@ -36,7 +37,6 @@ const workspace = [
 ]
 const platform = [
   { page: "templates", name: "Templates", icon: PanelsTopLeft, keywords: "images warm pool", liveOnly: true },
-  { page: "backups", name: "Backups", icon: HardDrive, keywords: "backup policies disaster recovery", liveOnly: true },
   { page: "operations", name: "Operations", icon: Activity, keywords: "operation progress", liveOnly: true },
   { page: "diagnostics", name: "Diagnostics", icon: Activity },
   { page: "settings", name: "Settings", icon: Settings2 },
@@ -50,8 +50,8 @@ const groups = [
 const all = [...core, ...workspace, ...platform]
 const inSidebar = (item: NavigationItem) => !(fixtureScene && "liveOnly" in item && item.liveOnly)
 const itemName = (item: NavigationItem) => t(item.name)
-const secondaryPages = new Set(["tasks", "networking", "backups"])
-const searchOnly = new Set(["networking", "templates", "backups"])
+const secondaryPages = new Set(["tasks", "networking"])
+const searchOnly = new Set(["networking", "templates"])
 const initiallyOpen = ["14", "20", "35"].includes(fixtureScene ?? "")
 
 function stored(key: string) {

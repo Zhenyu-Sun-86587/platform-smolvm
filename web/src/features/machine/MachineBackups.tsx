@@ -54,7 +54,7 @@ export function MachineBackups({ machine, revision, actions }: Props) {
   function capture(kind: MachineBackup["kind"]) {
     const disk = kind === "disk"
     actions.dialog({
-      title: disk ? t("Capture disk backup") : t("Capture full StatePoint"),
+      title: disk ? t("Capture disk backup") : t("Capture full backup", "创建完整备份"),
       description: disk ? (power === "running"
         ? t("Save the running machine’s system and managed disks to offsite storage.", "将运行机的系统盘和托管数据盘备份到独立存储。")
         : t("Save the stopped machine’s system disk and its attached managed disks.")) : t("Save this machine’s disks and RAM."),
@@ -97,7 +97,7 @@ export function MachineBackups({ machine, revision, actions }: Props) {
       </>}
     </Section>
     <Section title={t("Machine backups")} actions={<>
-      <Button type="button" disabled={busy} onClick={() => capture("statepoint")}>{t("Capture backup")}</Button>
+      <Button type="button" disabled={busy} onClick={() => capture("statepoint")}>{t("Capture backup", "立即备份")}</Button>
       <Button type="button" variant="outline" disabled={busy || Boolean(diskCaptureBlock)} onClick={() => capture("disk")}>{t("Capture disk backup")}</Button>
     </>}>
       {diskCaptureBlock && <p role="status">{friendlyText(diskCaptureBlock)}</p>}

@@ -144,7 +144,7 @@ export function OrganizationSettings({ org, tab, principal, canWrite, platformAd
     setEditor(undefined)
   }
 
-  const actionButton = (mode: Editor) => <Button variant="primary" onClick={() => openEditor(mode)}>
+  const actionButton = (mode: Editor) => <Button variant={mode === "organization" ? "secondary" : "primary"} onClick={() => openEditor(mode)}>
     {mode === "invitation" ? <MailPlus size={15} /> : <Plus size={15} />} {names[mode]}
   </Button>
   const change = (url: string, body: unknown, method: string) => run(async () => {

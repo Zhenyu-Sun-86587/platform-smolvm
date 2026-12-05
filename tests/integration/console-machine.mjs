@@ -83,8 +83,8 @@ async function createMachine() {
   const response = await accepted
   assert.equal(response.status(), 202)
   const receipt = await response.json()
-  await dialog.getByRole("link", { name: /^(open|view) machine$/i }).waitFor({ timeout: 160000 })
-  const op = await get("/v1/operations/" + receipt.operation_id)
+  await dialog.waitFor({ state: "hidden", timeout: 160000 })
+  const op = await get("/v1/operations/" + receipt.operation_id + "/wait?until=terminal")
   assert.equal(op.state, "succeeded")
   const vm = await get("/v1/machines/" + op.machine_id)
   assert.equal(vm.name, keyName)
@@ -119,6 +119,7 @@ async function createWithSuggestedName() {
   const machine = await get("/v1/machines/" + result.machine_id)
   assert.equal(result.state, "succeeded")
   assert.equal(machine.name, entered)
+  await dialog.waitFor({ state: "hidden" })
   await screenshot("live-suggested-name")
   return { machine_id: machine.machine_id, operation_id: result.operation_id, suggested: suggestion, entered }
 }
@@ -130,12 +131,15 @@ async function createWithDataDisk() {
   await dialog.getByRole("button", { name: "1 vCPU · 0.5 GiB", exact: true }).click()
   await dialog.getByLabel("Data disk", { exact: true }).selectOption("custom")
   await dialog.getByLabel("Data disk size (GiB)", { exact: true }).fill("1")
+  const submitted = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/v1/machines")
   await dialog.getByRole("button", { name: "Create", exact: true }).click()
-  const status = dialog.getByRole("status")
-  await dialog.getByRole("button", { name: "Done", disabled: false }).waitFor({ timeout: 165000 })
-  assert.equal(await status.textContent(), "Machine started with its data disk attached.", await dialog.innerText())
-  const href = await dialog.getByRole("link", { name: "View machine" }).getAttribute("href")
-  const id = href.split("/").pop()
+  const accepted = await submitted
+  assert.equal(accepted.status(), 202)
+  const receipt = await accepted.json()
+  await dialog.waitFor({ state: "hidden", timeout: 165000 })
+  const result = await get("/v1/operations/" + receipt.operation_id + "/wait?until=terminal")
+  assert.equal(result.state, "succeeded")
+  const id = result.machine_id
   const machine = await get("/v1/machines/" + id)
   const leases = await get("/v1/machines/" + id + "/volume-attachments")
   assert.equal(machine.power_state, "running")
@@ -247,6 +251,25 @@ async function files() {
   assert.equal(await read.text(), edited)
   await screenshot("live-files")
   return { binaryBytes: contents.length, binarySha256: createHash("sha256").update(contents).digest("hex"), utf8Edit: true }
+}
+
+async function backups() {
+  await page.goto(origin + "/#/backups")
+  await page.getByLabel("Machine", { exact: true }).selectOption(machineOrRuntime)
+  await page.getByRole("button", { name: "Open machine backups", exact: true }).click()
+  assert.ok(new URL(page.url()).hash.endsWith("/" + machineOrRuntime + "/backups"))
+  await page.getByRole("button", { name: "Set schedule", exact: true }).waitFor()
+  await page.getByRole("button", { name: "Capture backup", exact: true }).click()
+  const dialog = page.getByRole("dialog", { name: "Capture full backup" })
+  const submitted = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === path + "/backups")
+  await dialog.getByRole("button", { name: "Capture", exact: true }).click()
+  const accepted = await submitted
+  assert.equal(accepted.status(), 202)
+  const receipt = await accepted.json()
+  const completed = await get("/v1/operations/" + receipt.operation_id + "/wait?until=terminal")
+  assert.equal(completed.state, "succeeded")
+  assert.ok((await get(path + "/backups")).items.some(item => item.operation_id === receipt.operation_id && item.state === "ready"))
+  return { backup: "ready" }
 }
 
 async function desktop() {
@@ -434,7 +457,7 @@ try {
   else {
     const fileResult = await files()
     await page.getByRole("navigation", { name: "Machine sections" }).getByRole("link", { name: "Overview" }).click()
-    result = { files: fileResult, terminal: await terminal() }
+    result = { files: fileResult, terminal: await terminal(), backups: await backups() }
   }
   assert.deepEqual(errors, [])
   console.log(JSON.stringify(result))

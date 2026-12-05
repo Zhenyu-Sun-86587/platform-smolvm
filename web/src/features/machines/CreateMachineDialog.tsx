@@ -8,7 +8,7 @@ import { operation, PlatformError } from "../../../../sdk/typescript/src/index"
 import type { BootMode, Control, CreateMachine, CreateMachineFromSnapshot, Machine, MemoryForkProfile, Operation, PrivateNetwork, RuntimeProfile, Volume } from "../../../../sdk/typescript/src/index"
 import { suggestMachineName } from "../../../../sdk/typescript/src/machine-name"
 import { api, fixtureScene, segment, useCollection } from "../../api"
-import { Callout, label, machinePowerState, networkModes, useRemote } from "../../common"
+import { Callout, label, networkModes, useRemote } from "../../common"
 import type { Actions } from "../../main"
 import { kernelCowProfile, memoryForkProfileLabel } from "../../memory-fork"
 import { Button, Modal, StatusBadge } from "../../ui"
@@ -168,12 +168,9 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const operationID = receipt?.operation_id ?? (!diskSetup ? issueDetail?.operation_id : undefined)
   const observation = useRemote<Operation>(operationID ? operation(operationID) : "", revision)
   const current = retry?.diskGiB ? undefined : observation.data ?? receipt
-  const machine = useRemote<Machine>(
-    current?.state === "succeeded" && current.machine_id && !owner ? "machines/" + segment(current.machine_id) : "", revision,
-  )
-  const ready = machine.data && machinePowerState(machine.data) === "running" &&
-    (machine.data.health?.guest_management ?? machine.data.guest_management_status) === "ready"
-  const launchPath = typeof current?.result?.launch_path === "string" ? current.result.launch_path : undefined
+  const complete = !busy && (diskSetup ? diskSetup.step === "done" :
+    current?.state === "succeeded" && current.effect !== "partial" && current.effect !== "unknown")
+  useEffect(() => { if (complete) close() }, [complete, close])
   const nameIssue = nameError(name)
   const loading = (!templates.items && !templates.error) || (system && !networks.items && !networks.error)
   const teamSourceLoading = organization && !teamSnapshots.items && !teamSnapshots.error && !selectedSource
@@ -273,6 +270,8 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
     }
   }
 
+  if (complete) return null
+
   const diskSteps = {
     machine: t("Creating machine", "正在创建机器"),
     volume: t(`Creating ${selectedDiskGiB} GiB data disk`, `正在创建 ${selectedDiskGiB} GiB 数据盘`),
@@ -300,23 +299,15 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
       </div>
     </div> : current ? <div className={styles.createForm} role="status">
       <StatusBadge value={current.state} />
-      <p>{current.state === "succeeded"
-        ? ready ? t("Machine created. Guest management is ready.", "机器已创建，虚拟机管理服务已就绪。")
-          : machine.data ? t(`Machine created. Power is ${label(machinePowerState(machine.data)).toLowerCase()}.`, `机器已创建。电源状态：${label(machinePowerState(machine.data))}。`)
-            : t("Machine created. Waiting for machine status.", "机器已创建，正在获取机器状态。")
-        : current.state === "failed" || current.state === "cancelled" || current.state === "recovery_required"
-          ? t("Creation needs attention.", "创建过程需要处理。")
-          : t("Creation accepted. Waiting for the operation to finish.", "创建请求已受理，正在等待操作完成。")}</p>
+      <p>{current.state === "failed" || current.state === "cancelled" || current.state === "recovery_required" ||
+        current.effect === "partial" || current.effect === "unknown"
+        ? t("Creation needs attention.", "创建过程需要处理。")
+        : t("Creating machine…", "正在创建机器…")}</p>
       {current.effect !== "none" && current.effect !== "applied" && <p>{t("Effect", "影响")} {label(current.effect)}</p>}
-      {advanced && (launchPath === "warm_pool"
-        ? <p>{t("Launch path ·", "启动方式 ·")} <strong>{t("Instant start (warm pool)", "快速启动（预热池）")}</strong></p>
-        : current.state === "succeeded" && start && system && <p>{t("Launch path · Cold boot", "启动方式 · 冷启动")}</p>)}
-      {machine.data?.memory_fork_profile && <p>{t("Memory engine ·", "内存引擎 ·")} {memoryForkProfileLabel(machine.data.memory_fork_profile)}</p>}
       {current.error && <div role="alert"><p>{friendlyText(current.error.message ?? current.error.code)}</p>{current.error.retry && <p>{t("Retry", "重试")} {label(current.error.retry)}</p>}</div>}
-      <Callout error={observation.error} /><Callout error={machine.error} />
+      <Callout error={observation.error} />
       <div className={styles.createLinks}>
         {advanced && <a href={"#/operations/" + segment(current.operation_id)}>{t("View operation", "查看操作")}</a>}
-        {machine.data && <a href={"#/machines/" + segment(machine.data.machine_id)}>{ready ? t("Open machine", "打开机器") : t("View machine", "查看机器")}</a>}
         {current.state === "failed" && current.effect === "none" && <Button variant="secondary" onClick={() => { setRetry(undefined); setIssue(undefined); setReceipt(undefined) }}>{t("Edit request", "编辑请求")}</Button>}
       </div>
     </div> : <form id={formId} className={styles.createForm} onSubmit={submit}>

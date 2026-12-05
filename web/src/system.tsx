@@ -1,4 +1,5 @@
 import { friendlyText, hasOpaqueID, runtimeLabel } from "./display"
+import { machineHref } from "./routes"
 import { WarmPoolProfiles } from "./features/settings/WarmPoolProfiles"
 import { MemoryOptions } from "./features/settings/MemoryOptions"
 import { ClientPairCode } from "./features/settings/ClientPairCode"
@@ -29,14 +30,15 @@ import { memoryForkBackendLabel, memoryForkProfileLabel } from "./memory-fork"
 
 export type SystemTab = "operations" | "settings" | "diagnostics" | "templates" | "backups" | "api-keys"
   | "agents" | "domains" | "environment"
-type Props = { tab: SystemTab; machines?: Machine[]; id?: string; actions: Actions; revision: number; operationIds: string[]; create?: boolean }
+type Props = { tab: SystemTab; machines?: Machine[]; id?: string; actions: Actions; revision: number; operationIds: string[]; create?: boolean;
+  platformBackupAccess?: boolean; organizationBackupAccess?: boolean }
 
 const systemPages = () => ({
   operations: { title: t("Operations", "操作"), Icon: FileClock, description: t("Inspect platform operations, results, and recovery.", "查看平台操作、执行结果和恢复进度。") },
   settings: { title: t("Settings", "设置"), Icon: Settings2, description: t("Manage credentials and defaults for this deployment.", "管理平台凭据和默认配置。") },
   diagnostics: { title: t("Diagnostics", "诊断"), Icon: Stethoscope, description: t("Inspect control status, runtime profiles, and observations.", "查看控制服务状态、运行时配置和采样指标。") },
   templates: { title: t("Templates", "模板"), Icon: Layers3, description: t("Manage the template versions available for new machines.", "管理新建机器所用的模板版本。") },
-  backups: { title: t("Backups", "备份"), Icon: Archive, description: t("Review backup policy schedules and recent backup runs.", "查看备份计划和执行记录。") },
+  backups: { title: t("Backups", "备份"), Icon: Archive, description: t("Back up a machine or set an automatic backup schedule.", "备份机器，或设置自动备份计划。") },
 })
 export function System({ tab, ...props }: Props) {
   if (tab === "api-keys") return <ApiKeys machines={props.machines} actions={props.actions} revision={props.revision} create={props.create} />
@@ -149,21 +151,39 @@ function Workers({ actions, revision }: Pick<Props, "actions" | "revision">) {
   </Section>
 }
 
-function Backups({ actions, revision }: Omit<Props,"tab">) {
-  const policies = useCollection<BackupPolicy>("backups/policies", revision)
-  const runs = useCollection<BackupRun>("backups", revision)
+function Backups({ actions, revision, machines, platformBackupAccess, organizationBackupAccess }: Omit<Props,"tab">) {
+  const policies = useCollection<BackupPolicy>(platformBackupAccess ? "backups/policies" : "", revision)
+  const runs = useCollection<BackupRun>(platformBackupAccess ? "backups" : "", revision)
+  const [machineID, selectMachine] = useState("")
+  const selected = machines?.find(machine => machine.machine_id === machineID) ?? machines?.[0]
   return <>
-    <Section title={t("Backup policies", "备份策略")}><Callout error={policies.error} />
+    <Section title={t("Machine backups", "机器备份")} actions={organizationBackupAccess && <a href="#/settings/defaults">
+      {t("Set the organization backup schedule", "设置组织默认备份计划")}
+    </a>}>
+      {selected ? <form className={catalog.form + " " + styles.organizationForm} onSubmit={event => {
+        event.preventDefault()
+        location.hash = machineHref(selected.machine_id, "backups")
+      }}>
+        <label><span>{t("Machine", "机器")}</span><select aria-label={t("Machine", "机器")} value={selected.machine_id}
+          onChange={event => selectMachine(event.target.value)}>
+          {machines?.map(machine => <option key={machine.machine_id} value={machine.machine_id}>{machine.name}</option>)}
+        </select></label>
+        <div><Button type="submit" variant="primary">{t("Open machine backups", "打开机器备份")}</Button></div>
+      </form> : machines && <EmptyState icon={<Server size={18} />} title={t("No machines to back up", "暂无可备份的机器")}
+        action={<a href="#/machines">{t("Go to machines", "前往机器列表")}</a>} />}
+    </Section>
+    {platformBackupAccess && <>
+    <Section title={t("Platform backup policies", "平台备份策略")}><Callout error={policies.error} />
       {!policies.items && !policies.error && <p role="status">{t("Loading backup policies…", "正在加载备份策略…")}</p>}
       {policies.items?.length === 0 && <EmptyState icon={<Archive size={18} />} title={t("No scheduled backups", "暂无备份计划")}
-        description={t("Configure a backup policy in platformd to schedule backups.", "在平台配置中添加备份策略，即可定期备份。")} />}
+        description={t("The installation administrator configures platform backup destinations and schedules in the server settings.", "安装管理员可在服务器配置中设置平台备份位置和计划。机器备份可在上方直接打开。")} />}
       <div className="rows">{policies.items?.map(policy => <div className="row" key={policy.policy_id}>
         <strong>{hasOpaqueID(policy.policy_id) ? t("Backup policy", "备份策略") : policy.policy_id}</strong><span>{label(policy.scope)}</span><span>{t("Every", "每")} {policy.interval_seconds} {t("seconds", "秒")}</span><span>{t("Keep", "保留份数")} {policy.retain}</span>
         <Button variant="secondary" disabled={!runs.items || runs.items.some(run => run.policy_id === policy.policy_id && run.state === "running")}
           onClick={() => actions.dialog({title:t("Run backup", "执行备份"),act:() => actions.mutate("backups/policies/" + segment(policy.policy_id) + "/runs")})}>{t("Run now", "立即备份")}</Button>
       </div>)}</div>
     </Section>
-    <Section title={t("Backup history", "备份记录")}><Callout error={runs.error} />
+    <Section title={t("Platform backup history", "平台备份记录")}><Callout error={runs.error} />
       {!runs.items && !runs.error && <p role="status">{t("Loading backup runs…", "正在加载备份记录…")}</p>}
       {runs.items?.length === 0 && <EmptyState icon={<Archive size={18} />} title={t("No backup history", "暂无备份记录")}
         description={t("Scheduled and manual backups appear here once they start.", "计划备份和手动备份开始后，可在此查看进度。")} />}
@@ -172,6 +192,7 @@ function Backups({ actions, revision }: Omit<Props,"tab">) {
         {run.failure_code && <span>{label(run.failure_code)}</span>}
       </div>)}</div>
     </Section>
+    </>}
   </>
 }
 
@@ -340,26 +361,26 @@ function Diagnostics({ actions, revision, machines }: Pick<Props, "actions" | "r
   return <>
     <Section title={t("Control status", "控制服务状态")}><Callout error={status.error} />
       {control && <><Details value={{
-        [t("Runtime", "运行时")]: control.runtime_ready ? t("Ready", "就绪") : t("Unavailable", "不可用"),
-        [t("Version", "版本")]: control.runtime_version,
+        [t("Virtual machine service", "虚拟机服务")]: control.runtime_ready ? t("Ready", "就绪") : t("Unavailable", "不可用"),
         [t("Maintenance mode", "维护模式")]: control.maintenance ? t("Enabled", "已开启") : t("Disabled", "已关闭"),
         [t("Default boot mode", "默认启动模式")]: bootLabel(control.default_boot_mode),
       }} />
         <details className="disclosure"><summary>{t("Technical details", "技术详情")}</summary><Details value={{
-          [t("Build", "构建版本")]: control.build, [t("Installation ID", "安装 ID")]: control.installation_id,
+          [t("Engine version", "引擎版本")]: control.runtime_version, [t("Build", "构建版本")]: control.build, [t("Installation ID", "安装 ID")]: control.installation_id,
         }} /></details></>}
     </Section>
     <Capabilities values={control?.capabilities} />
     <Workers actions={actions} revision={revision} />
-    <Section title={t("Registered runtime profiles", "已注册的运行时配置")}>
+    <Section title={t("Virtual machine engines", "虚拟机引擎")}>
       <Callout error={profiles.error} />
-      {profiles.items?.length === 0 && <EmptyState icon={<Server size={18} />} title={t("No runtime profiles", "暂无运行时配置")}
-        description={t("Profiles appear when a worker registers its runtime.", "工作节点注册运行时后，其配置将显示在此处。")} />}
+      {profiles.items?.length === 0 && <EmptyState icon={<Server size={18} />} title={t("No engines connected", "暂无已连接的引擎")}
+        description={t("Connect a worker to start and manage virtual machines.", "连接工作节点后即可启动和管理虚拟机。")} />}
       {profiles.items?.map((profile, index) => <div className="service-row" key={profile.runtime_instance_id}>
         <div className="row"><Server size={16} aria-hidden="true" /><strong>{runtimeLabel(profile, index)}</strong>
           {profile.status !== "unknown" && <State value={profile.status} />}</div>
         <details className="disclosure"><summary>{t("Technical details", "技术详情")}</summary><Details value={{
           [t("Runtime instance", "运行时实例")]: profile.runtime_instance_id,
+          [t("Boot profiles", "启动协议")]: profile.boot_profiles?.join(", "),
           [t("Runtime bundle", "运行时包")]: profile.runtime_bundle_id, [t("State reader", "状态读取器")]: profile.state_reader_id,
           [t("Verification", "验证状态")]: ["unknown", "unverified"].includes(profile.verification_status) ? t("No verification result reported") : label(profile.verification_status), [t("Security", "安全状态")]: label(profile.security_status),
           [t("Running", "运行中")]: profile.running_bindings, [t("Standby", "待机")]: profile.standby_bindings,
@@ -483,7 +504,7 @@ function Templates({ actions, revision, id }: Omit<Props, "tab">) {
     submit: t("Drain", "清空"), destructive: true, act: () => request("drain", slot),
   })
   return <>
-    <Section title={t("Instant-start warm pool", "快速启动预热池")} actions={pool?.items.length ? <>
+    <Section title={t("Instant start", "快速启动")} actions={pool?.items.length ? <>
       <button disabled={!!pending} onClick={() => warm()}>{t("Warm all", "全部预热")}</button>
       <button disabled={!!pending} onClick={() => drain()}>{t("Drain all", "全部清空")}</button>
     </> : undefined}>
@@ -491,6 +512,7 @@ function Templates({ actions, revision, id }: Omit<Props, "tab">) {
       {!pool && !readError && <p role="status">{t("Loading warm pool status…", "正在加载预热池状态…")}</p>}
       {(pending || receipt) && <p role="status">{pending ? t("Sending request…") :
         t(receipt === "warm" ? "Warm request accepted." : "Drain request accepted.")}</p>}
+      <p>{t("Keep spare machines ready so new machines can start faster.", "提前准备空闲机器，新建时可更快进入系统。")}</p>
       <WarmPoolProfiles templates={list.items} slots={pool?.items} configRevision={pool?.revision} revision={revision}
         actions={actions} focus={id === "warm-pool"} busy={!!pending} warm={warm} drain={drain} />
     </Section>

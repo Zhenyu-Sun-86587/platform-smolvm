@@ -42,15 +42,20 @@ export function WarmPoolProfiles({ templates, slots, configRevision, revision, a
     const value = template.template_id || template.id
     if (!value || template.spec?.boot_mode !== "system" || !template.spec.managed_ssh || template.guest_release !== "system-debian-v1") return []
     const name = template.name && !hasOpaqueID(template.name) ? template.name : t("System template", "系统模板")
-    return [{ value, label: name + (template.version ? " · v" + template.version : "") }]
+    return [{ value, label: name, version: template.version }]
   })
-  const nameOf = (profile: Profile, fallback?: string) => choices.find(item => item.value === profile.template_id)?.label
+  const templateOptions = choices.map(choice => ({
+    ...choice,
+    label: choices.some(other => other.value !== choice.value && other.label === choice.label)
+      ? choice.label + " · v" + choice.version : choice.label,
+  }))
+  const nameOf = (profile: Profile, fallback?: string) => templateOptions.find(item => item.value === profile.template_id)?.label
     ?? (fallback && !hasOpaqueID(fallback) ? fallback : t("Unavailable template", "模板已不可用"))
   const save = (next: Profile[]) => actions.mutate(path, { profiles: next }, { method: "PUT", revision: configRevision })
   function edit(index?: number) {
     const previous = index === undefined ? undefined : profiles[index]
-    const options = previous && !choices.some(choice => choice.value === previous.template_id)
-      ? [{ value: previous.template_id, label: nameOf(previous) }, ...choices] : choices
+    const options = previous && !templateOptions.some(choice => choice.value === previous.template_id)
+      ? [{ value: previous.template_id, label: nameOf(previous) }, ...templateOptions] : templateOptions
     actions.dialog({
       title: previous ? t("Edit warm pool profile", "编辑预热配置") : t("Add warm pool profile", "添加预热配置"),
       submit: t("Save profile", "保存配置"),

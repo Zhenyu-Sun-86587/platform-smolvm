@@ -22,12 +22,10 @@ export function machineCLIArg(name: string, ssh = false) {
 
 export function runtimeLabel(profile: RuntimeProfile, index: number) {
   const profiles = profile.boot_profiles ?? []
-  const debian = profiles.map(name => /^system-debian-(v[0-9]+)$/i.exec(name)).find(Boolean)
-  if (debian) return t("Debian System Runtime", "Debian 系统运行时") + " · " + debian[1]
-  if (profiles.includes("system")) return t("System runtime", "系统运行时")
-  const oci = profiles.map(name => /^oci(?:-(v[0-9]+))?$/i.exec(name)).find(Boolean)
-  if (oci) return [t("OCI runtime", "OCI 运行时"), oci[1]].filter(Boolean).join(" · ")
-  return t(`Runtime ${index + 1}`, `运行时 ${index + 1}`)
+  if (profiles.some(name => /^system-debian-v[0-9]+$/i.test(name))) return t("Debian virtual machines", "Debian 虚拟机")
+  if (profiles.includes("system")) return t("System virtual machines", "系统虚拟机")
+  if (profiles.some(name => /^oci(?:-v[0-9]+)?$/i.test(name))) return t("OCI machines", "OCI 机器")
+  return t(`Engine ${index + 1}`, `引擎 ${index + 1}`)
 }
 
 export function runtimeOptionLabel(profile: RuntimeProfile, index: number, profiles: RuntimeProfile[]) {

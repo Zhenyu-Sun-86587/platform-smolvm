@@ -62,7 +62,7 @@ func TestPlanCLIEnvPushAtomicModeAndBytes(t *testing.T) {
 					if err := json.NewDecoder(r.Body).Decode(&request); err != nil || !request.Interactive || request.TTY ||
 						request.User != "root" || r.Header.Get("If-Match") != `"2"` ||
 						strings.Contains(strings.Join(request.Argv, " "), "FIXTURE_SECRET") || len(request.Argv) < 5 ||
-						!slices.Equal(request.Argv[:4], []string{"/usr/sbin/runuser", "-u", "dev", "--"}) {
+						!slices.Equal(request.Argv[:4], []string{"/usr/sbin/runuser", "-u", "pock", "--"}) {
 						t.Errorf("unexpected execution request: %+v, %v", request, err)
 						http.Error(w, "unexpected execution", 400)
 						return
