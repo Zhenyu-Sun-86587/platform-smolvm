@@ -72,9 +72,19 @@ to connect immediately. Piped commands and `--json` run without prompts.
 `machine get MACHINE` and `auth status` summarize the machine and saved profile.
 Pass `--json` to any of these commands for the complete structured result.
 
-`--size` accepts `1c0.5g`, `1c1g`, `2c2g` (default), `4c4g`, `4c8g`, and
-`8c16g`. The two numbers specify vCPUs and GiB of memory. Override either
-dimension with `--cpu` or `--memory-mib`.
+Without sizing flags or organization size defaults, `pock new` uses a ready,
+compatible System warm instance at its existing size if one is available;
+otherwise it cold-boots with 2 vCPUs and 4 GiB of memory. `--size` accepts
+`1c0.5g`, `1c1g`, `2c2g`, `2c4g`, `4c4g`, `4c8g`, and `8c16g`. Override either
+dimension with `--cpu` or `--memory-mib`. Explicit sizing only uses warm stock
+matching the resolved size.
+
+Inside a managed sandbox, `pock new [NAME]` without management credentials or a
+profile uses Guest access. It takes compatible warm stock within its granted
+CPU and memory limits before falling back to the granted size (2 vCPUs and
+4 GiB for newly enabled Guest access). For previously enabled Guest access,
+the owner can reapply it to adopt the new limit. Manually issued grants retain
+their specified size.
 
 | Command | Behavior |
 | --- | --- |

@@ -327,6 +327,8 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		explicit := strings.Replace(body, `"start":true`, `"start":true,"resources":{"cpu_count":2,"memory_mib":4096}`, 1)
+		call("POST", "/v1/machines", explicit, "explicit-size-cannot-claim-smaller", "", 409)
 		var actual registry.Operation
 		if err := json.Unmarshal(call("POST", "/v1/machines", body, "warm-accept", "", 202), &actual); err != nil ||
 			actual.State != registry.Dispatching || actual.RuntimeName != "dfwchild-stock" || actual.WorkerID != warmRoute.WorkerID {
@@ -334,8 +336,18 @@ func TestHTTPPlacementAndWorkerMaintenance(t *testing.T) {
 		}
 		var warmSpec lifecycle.Create
 		machine, err := db.GetMachine(ctx, actual.MachineID)
-		if err != nil || machine.CurrentBinding != nil || json.Unmarshal(machine.Spec, &warmSpec) != nil || warmSpec.MemoryForkProfile != "" {
-			t.Fatalf("ready native slot on CoW-capable worker acquired a different profile: %s, %v", machine.Spec, err)
+		if err != nil || machine.CurrentBinding != nil {
+			t.Fatalf("warm binding published too early: %+v, %v", machine.CurrentBinding, err)
+		}
+		accepted, err := db.GetOperation(ctx, actual.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, spec := range []json.RawMessage{machine.Spec, accepted.Request} {
+			if err := json.Unmarshal(spec, &warmSpec); err != nil || warmSpec.MemoryForkProfile != "" ||
+				warmSpec.Resources.CPUs != 1 || warmSpec.Resources.Memory != 512 {
+				t.Fatalf("accepted spec does not match the ready native 1c0.5g slot: %s, %v", spec, err)
+			}
 		}
 		actual = completeWarmFixture(t, db, actual.ID)
 		binding, err := db.GetBinding(ctx, actual.BindingID)

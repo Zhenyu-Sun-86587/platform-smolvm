@@ -96,7 +96,7 @@ func machineGuestCreateProfile(ctx context.Context, tx *sql.Tx, machine, accepte
 	if isolated || guestRelease == "" || launch.BootMode != rt.BootSystem || profile.RuntimeInstanceID == "" || networks != 0 {
 		return nil, errMachineGuestAccessUnavailable
 	}
-	profile.CPUs, profile.MemoryMiB = 2, 2048
+	profile.CPUs, profile.MemoryMiB = defaultCreateCPUs, defaultCreateMemoryMiB
 	if launch.Network != nil && launch.Network.NetworkID != "" {
 		profile.NetworkID, profile.NetworkMode = launch.Network.NetworkID, launch.Network.Mode
 	}

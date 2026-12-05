@@ -12,6 +12,11 @@ import (
 	"sandbox-platform/internal/templates"
 )
 
+const (
+	defaultCreateCPUs      = 2
+	defaultCreateMemoryMiB = 4096
+)
+
 // Both management and delegated Guest creation use the same route checks
 // and reserve remote capacity inside the operation acceptance transaction.
 func (s *Server) prepareSystemCreate(ctx context.Context, input *lifecycle.Create, accept *registry.AcceptRequest, tpl registry.Template, boot templates.Spec) error {
@@ -89,13 +94,13 @@ func (s *Server) createDefaults(input lifecycle.Create, boot templates.Spec, imp
 			}
 		}
 		if resolved.Resources.CPUs == 0 {
-			resolved.Resources.CPUs = 1
+			resolved.Resources.CPUs = defaultCreateCPUs
 			if org.CPUCount != nil {
 				resolved.Resources.CPUs = *org.CPUCount
 			}
 		}
 		if resolved.Resources.Memory == 0 {
-			resolved.Resources.Memory = 512
+			resolved.Resources.Memory = defaultCreateMemoryMiB
 			if org.MemoryMiB != nil {
 				resolved.Resources.Memory = *org.MemoryMiB
 			}

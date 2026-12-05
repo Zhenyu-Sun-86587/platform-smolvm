@@ -173,11 +173,29 @@ func (s *Server) guestCreate(w http.ResponseWriter, r *http.Request, peer auth.A
 	}
 	accept := registry.AcceptRequest{Kind: "create", Name: request.Name, TemplateID: request.TemplateID,
 		RuntimeInstanceID: request.RuntimeInstanceID, Heavy: true, DesiredPower: "running"}
+	if caller.ManagedAccess {
+		accept.WarmSize = registry.WarmSizeWithinRequest
+	}
 	if err := s.prepareSystemCreate(r.Context(), &request, &accept, template, boot); err != nil {
 		return err
 	}
 	accept.ResolveCreateDefaults = s.createDefaults(request, boot, "", true, false)
-	accept.AdmitGuest = s.guestOperationAdmission(peer, secret, caller, int64(profile.MemoryMiB))
+	accept.AdmitGuest = func(ctx context.Context, tx *sql.Tx, op registry.Operation, replay bool) error {
+		var memoryMiB int64
+		if !replay {
+			var accepted lifecycle.Create
+			if err := json.Unmarshal(op.Request, &accepted); err != nil {
+				return err
+			}
+			cpu, memory := accepted.Resources.CPUs, accepted.Resources.Memory
+			if cpu > profile.CPUs || memory > profile.MemoryMiB ||
+				!caller.ManagedAccess && (cpu != profile.CPUs || memory != profile.MemoryMiB) {
+				return auth.ErrForbidden
+			}
+			memoryMiB = int64(memory)
+		}
+		return s.Auth.AuthorizeGuestOperation(ctx, tx, peer, secret, caller, op, replay, memoryMiB)
+	}
 	if err := s.setGuestCreationOwnership(r.Context(), peer, caller, &accept); err != nil {
 		return err
 	}

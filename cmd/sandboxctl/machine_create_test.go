@@ -19,6 +19,7 @@ func TestCreateSelectsTemplateAndSystemPlacement(t *testing.T) {
 		cpu, memory                                                       int
 	}{
 		{"new test", "system", local, "t_system", "system", "deep", "", 0, 0},
+		{"new test --size 2c4g", "system", local, "t_system", "system", "deep", "", 2, 4096},
 		{"machines create --template t_system --boot-mode system -- test", "", local, "t_system", "system", "deep", "", 0, 0},
 		{"create --template t_system --size 4c8g", "", remote, "t_system", "system", "", "auto", 4, 8192},
 		{"m new test --size 1c0.5g --cpu 3", "system", remote, "t_system", "system", "", "auto", 3, 512},

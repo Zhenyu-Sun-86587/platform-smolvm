@@ -321,8 +321,17 @@ type AcceptRequest struct {
 	UseRuntimeDefaultNetwork bool // Management Create can select the placed runtime's default.
 	PreferKernelCow          bool // Eligible System Create with omitted RAM profile (local support preflighted).
 	UseCreateRuntime         bool // Pin placement to the runtime selected in resolved creation defaults.
-	ClaimWarm                func(context.Context, *sql.Tx, Operation, rt.BundleRoute, string) (TransitionRequest, error)
+	WarmSize                 WarmSizePolicy
+	ClaimWarm                func(context.Context, *sql.Tx, *Operation, rt.BundleRoute, string, WarmSizePolicy) (TransitionRequest, error)
 }
+
+type WarmSizePolicy uint8
+
+const (
+	WarmSizeExact          WarmSizePolicy = iota
+	WarmSizeIfUnconfigured                // Use any eligible size unless the organization configured a size.
+	WarmSizeWithinRequest                 // Use an eligible size at or below the authorized Guest profile.
+)
 
 type SnapshotRestore struct {
 	Kind              string

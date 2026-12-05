@@ -545,7 +545,7 @@ func (child warmChild) reconcile(ctx context.Context, adapter rt.Adapter, bundle
 	return r, nil
 }
 
-func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op registry.Operation, route rt.BundleRoute, hostBoot string) (registry.TransitionRequest, error) {
+func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op *registry.Operation, route rt.BundleRoute, hostBoot string, sizePolicy registry.WarmSizePolicy) (registry.TransitionRequest, error) {
 	var request Create
 	if err := json.Unmarshal(op.Request, &request); err != nil {
 		return registry.TransitionRequest{}, err
@@ -561,18 +561,35 @@ func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op registry.Op
 	if err != nil {
 		return registry.TransitionRequest{}, err
 	}
-	var count int
-	for _, target := range targets {
-		if target.WarmPoolProfile == profile {
-			count = target.TargetReady
-			break
+	if sizePolicy == registry.WarmSizeIfUnconfigured {
+		defaults, err := registry.OrganizationDefaultsTx(ctx, tx, op.OrganizationID)
+		if err != nil {
+			return registry.TransitionRequest{}, err
+		}
+		if defaults.CPUCount != nil || defaults.MemoryMiB != nil {
+			sizePolicy = registry.WarmSizeExact
 		}
 	}
-	paused, err := e.IsWarmPoolPaused(ctx, tx, profile)
-	if err != nil {
-		return registry.TransitionRequest{}, err
+	var candidates []config.WarmPoolTarget
+	for _, target := range targets {
+		p := target.WarmPoolProfile
+		if target.TargetReady == 0 || p.TemplateID != profile.TemplateID || p.RuntimeInstanceID != profile.RuntimeInstanceID ||
+			p.MemoryForkProfile != profile.MemoryForkProfile {
+			continue
+		}
+		if sizePolicy == registry.WarmSizeExact && p != profile || sizePolicy == registry.WarmSizeWithinRequest &&
+			(p.CPUCount > profile.CPUCount || p.MemoryMiB > profile.MemoryMiB) {
+			continue
+		}
+		paused, err := e.IsWarmPoolPaused(ctx, tx, p)
+		if err != nil {
+			return registry.TransitionRequest{}, err
+		}
+		if !paused {
+			candidates = append(candidates, target)
+		}
 	}
-	if count == 0 || paused {
+	if len(candidates) == 0 {
 		return registry.TransitionRequest{}, nil
 	}
 	var image, installation, generation, raw string
@@ -588,13 +605,11 @@ func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op registry.Op
 	if err != nil {
 		return registry.TransitionRequest{}, err
 	}
-	base := e.WarmPoolPrefix(installation, profile, route, image, request.Network)
 	var networkJSON any
 	if request.Network != nil {
 		networkJSON = string(JSON(request.Network))
 	}
-	for i := 0; i < count; i++ {
-		err = tx.QueryRowContext(ctx, `WITH ready AS MATERIALIZED (
+	const claimReady = `WITH ready AS MATERIALIZED (
 		SELECT name,child_fork FROM warm_pool_slots WHERE (name=?1 OR name GLOB (?1||'-[1-9]*'))
 		AND claimed_operation='' AND ready_incarnation<>''
 		AND json_extract(child_fork,'$.ready.observation.execution.incarnation_id')=ready_incarnation
@@ -608,16 +623,28 @@ func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op registry.Op
 			AND json_extract(launch_json,'$.parameters.network.cidr')=json_extract(?4,'$.cidr')))
 		ORDER BY name LIMIT 1
 	) UPDATE warm_pool_slots SET child_fork=NULL,ready_incarnation='',preparation_started_ms=unixepoch()*1000 WHERE name=(SELECT name FROM ready)
-		RETURNING (SELECT child_fork FROM ready)`, warmSlotBase(base, i), generation, hostBoot, networkJSON).Scan(&raw)
-		if !errors.Is(err, sql.ErrNoRows) {
+		RETURNING (SELECT child_fork FROM ready)`
+	for _, target := range candidates {
+		base := e.WarmPoolPrefix(installation, target.WarmPoolProfile, route, image, request.Network)
+		for i := 0; i < target.TargetReady; i++ {
+			err = tx.QueryRowContext(ctx, claimReady, warmSlotBase(base, i), generation, hostBoot, networkJSON).Scan(&raw)
+			if !errors.Is(err, sql.ErrNoRows) {
+				break
+			}
+		}
+		if err == nil {
+			if profile != target.WarmPoolProfile {
+				request.Resources.CPUs, request.Resources.Memory = target.CPUCount, target.MemoryMiB
+				op.Request = JSON(request)
+			}
 			break
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return registry.TransitionRequest{}, err
 		}
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return registry.TransitionRequest{}, nil
-	}
-	if err != nil {
-		return registry.TransitionRequest{}, err
 	}
 	var child warmChild
 	if err := json.Unmarshal([]byte(raw), &child); err != nil {

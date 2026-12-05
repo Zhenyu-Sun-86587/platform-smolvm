@@ -442,7 +442,7 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 		if !canClaimWarm || hostBoot == "" && selected.Owner() != LocalWorkerID {
 			return false, nil
 		}
-		// Claim a ready slot matching the original request even at full capacity.
+		// Claim a compatible ready slot even at full capacity.
 		// Only try the negotiated profile if that slot is unavailable.
 		candidate := op
 		candidate.OrganizationID = r.OrganizationID
@@ -456,13 +456,13 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 				return false, err
 			}
 		}
-		warm, err = r.ClaimWarm(ctx, tx, candidate, selected.BundleRoute, hostBoot)
+		warm, err = r.ClaimWarm(ctx, tx, &candidate, selected.BundleRoute, hostBoot, r.WarmSize)
 		if err == nil && warm.WarmRuntimeName == "" && preferKernelCow(selected) {
 			candidate.Request, err = resolvedCreateRequest(candidate.Request, "", true, nil)
 			if err != nil {
 				return false, err
 			}
-			warm, err = r.ClaimWarm(ctx, tx, candidate, selected.BundleRoute, hostBoot)
+			warm, err = r.ClaimWarm(ctx, tx, &candidate, selected.BundleRoute, hostBoot, r.WarmSize)
 		}
 		if err == nil && warm.WarmRuntimeName != "" {
 			op.Request = candidate.Request
@@ -487,6 +487,8 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 		if err != nil {
 			return Operation{}, false, err
 		}
+	}
+	if r.Kind == "create" && (reservation != nil || r.PreferKernelCow || warm.WarmRuntimeName != "") {
 		request = string(op.Request)
 		bindingSpec = request
 	}

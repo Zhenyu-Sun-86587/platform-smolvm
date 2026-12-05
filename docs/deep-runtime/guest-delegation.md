@@ -17,7 +17,9 @@ A private Guest can manage its owner's machines in the same organization. A shar
 
 For a self-Fork, `pock --no-wait guest fork SOURCE CHILD` requests the operation receipt. Use `pock guest wait OPERATION_ID` after the source resumes.
 
-Each source can keep up to four created or forked children. New machines use its approved System template, runtime and network, with two vCPUs and 2048 MiB RAM. The bundled permissions last 30 days and allow up to 128 creates and 128 Forks each. Children can receive machine-management permissions when their owner enables them. Machines with named network isolation are ineligible for bundled permissions.
+Each source can keep up to four created or forked children. `pock guest create` (also `pock new` in a managed guest without a management profile) takes a compatible ready warm machine within the grant's CPU and memory limits, using the approved System template, runtime and network. It charges the child's actual memory. Without eligible stock, it cold-boots at the granted size: two vCPUs and 4096 MiB RAM for new bundled grants. To adopt that size for an existing bundled grant, the owner can reapply Guest access with `pock machines guest-access MACHINE --enable`.
+
+The bundled permissions last 30 days and allow up to 128 creates and 128 Forks each. Children can receive machine-management permissions when their owner enables them. Machines with named network isolation are ineligible for bundled permissions.
 
 Set `pock new NAME --no-guest-access` or `guest_access: false` in a create request to opt out. The owner can inspect a machine's permissions with `pock machines guest-access MACHINE`, add `--enable` for an eligible machine, or add `--disable` to revoke them. Revocation also invalidates short-lived credentials issued from these permissions. Separately issued grants retain their own settings and expiry.
 

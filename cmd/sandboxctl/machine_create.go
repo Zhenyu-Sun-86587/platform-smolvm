@@ -18,10 +18,10 @@ import (
 	rt "sandbox-platform/internal/runtime"
 )
 
-const sizeChoices = "1c0.5g, 1c1g, 2c2g, 4c4g, 4c8g, 8c16g"
+const sizeChoices = "1c0.5g, 1c1g, 2c2g, 2c4g, 4c4g, 4c8g, 8c16g"
 
 var machineSizes = map[string]struct{ cpu, memory int }{
-	"1c0.5g": {1, 512}, "1c1g": {1, 1024}, "2c2g": {2, 2048}, "4c4g": {4, 4096}, "4c8g": {4, 8192}, "8c16g": {8, 16384},
+	"1c0.5g": {1, 512}, "1c1g": {1, 1024}, "2c2g": {2, 2048}, "2c4g": {2, 4096}, "4c4g": {4, 4096}, "4c8g": {4, 8192}, "8c16g": {8, 16384},
 }
 
 func machineNamePair(seed [32]byte, offset int) string {
@@ -372,9 +372,14 @@ func (c *client) createMachine() *cobra.Command {
 		if workerID != "" && autoPlacement {
 			return errors.New("--worker and --auto-placement are mutually exclusive")
 		}
-		preset, ok := machineSizes[size]
-		if !ok {
-			return fmt.Errorf("unknown --size %q (choose %s)", size, sizeChoices)
+		var preset struct{ cpu, memory int }
+		explicitSize := cmd.Flags().Changed("size")
+		if explicitSize {
+			var ok bool
+			preset, ok = machineSizes[size]
+			if !ok {
+				return fmt.Errorf("unknown --size %q (choose %s)", size, sizeChoices)
+			}
 		}
 		if cmd.Flags().Changed("cpu") {
 			preset.cpu = cpu
@@ -383,10 +388,10 @@ func (c *client) createMachine() *cobra.Command {
 			preset.memory = memory
 		}
 		resources := map[string]int{}
-		if cmd.Flags().Changed("size") || cmd.Flags().Changed("cpu") {
+		if explicitSize || cmd.Flags().Changed("cpu") {
 			resources["cpu_count"] = preset.cpu
 		}
-		if cmd.Flags().Changed("size") || cmd.Flags().Changed("memory-mib") {
+		if explicitSize || cmd.Flags().Changed("memory-mib") {
 			resources["memory_mib"] = preset.memory
 		}
 		mode := bootMode
@@ -526,9 +531,9 @@ func (c *client) createMachine() *cobra.Command {
 	create.Flags().StringVar(&runtimeInstance, "runtime-instance", "", "Registered Serve instance")
 	create.Flags().StringVar(&networkID, "network", "", "Registered Worker private network for System templates")
 	create.Flags().StringVar(&networkMode, "network-mode", "", "System network mode (native or fixed_internal), using the platform default when omitted")
-	create.Flags().StringVar(&size, "size", "2c2g", "Override the organization defaults with a CPU and memory preset ("+sizeChoices+")")
-	create.Flags().IntVar(&cpu, "cpu", 2, "Override the preset vCPU count")
-	create.Flags().IntVar(&memory, "memory-mib", 2048, "Override the preset memory in MiB")
+	create.Flags().StringVar(&size, "size", "", "CPU and memory preset ("+sizeChoices+"); omit sizing flags to use server defaults")
+	create.Flags().IntVar(&cpu, "cpu", 0, "Specify the vCPU count explicitly")
+	create.Flags().IntVar(&memory, "memory-mib", 0, "Specify the memory in MiB explicitly")
 	create.Flags().IntVar(&storage, "storage-gib", 20, "Guest disk space in GiB")
 	create.Flags().IntVar(&overlay, "overlay-gib", 10, "Overlay size in GiB")
 	create.Flags().BoolVarP(&connect, "connect", "c", false, "Open an interactive shell after the machine starts")

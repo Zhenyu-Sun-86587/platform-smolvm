@@ -827,6 +827,9 @@ func (s *Server) machineRoutes() {
 		}
 		if boot.BootMode == rt.BootSystem {
 			req.UseRuntimeDefaultNetwork = true
+			if product == nil && v.Resources.CPUs == 0 && v.Resources.Memory == 0 {
+				req.WarmSize = registry.WarmSizeIfUnconfigured
+			}
 			if err = s.prepareSystemCreate(r.Context(), &v, &req, tpl, boot); err != nil {
 				return err
 			}

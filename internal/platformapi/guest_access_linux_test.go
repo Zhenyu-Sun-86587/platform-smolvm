@@ -82,7 +82,8 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 	slot := lifecycle.WarmPoolPrefixForNetwork(control.InstallationID, profile, route, tpl.ImageDigest, network)
 	stock := `{"fork":{"operation_id":"warm_stock","parameters":{"children":["dfwchild-stock"]}},"target":{"instance_id":"stock-vm"},
 		"network_published":true,"ready":{"operation_id":"stock-op","observation":{"execution":{"instance_id":"stock-vm",
-		"incarnation_id":"stock-inc","execution_epoch":1},"guest_identity":{"machine_id":"0123456789abcdef0123456789abcdef","hostname":"stock"}}}}`
+		"incarnation_id":"stock-inc","execution_epoch":1},"inventory":{"stop_barrier":true},
+		"guest_identity":{"machine_id":"0123456789abcdef0123456789abcdef","hostname":"stock"}}}}`
 	launch := lifecycle.JSON(rt.LaunchSubmission{Parameters: rt.LaunchParameters{Network: network, Disks: []rt.LaunchDisk{{GenerationID: "root"}}}})
 	if _, err := db.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json,ready_incarnation,child_fork)
 		VALUES(?,?,?,'stock-inc',?)`, slot, string(lifecycle.JSON(route)), string(launch), stock); err != nil {
@@ -326,17 +327,50 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 	call(shared, "POST", "/v1/machines/"+sharedPeer.MachineID+"/stop", `{"expected_generation":1}`, sharedDelete, "guest-private-stop", 403)
 
 	secret := credential(source, auth.GuestCreate, "", 200)
+	if _, err := db.DB().ExecContext(ctx, `UPDATE warm_pool_slots SET ready_incarnation='guest-inc',child_fork=? WHERE name=?`,
+		strings.NewReplacer("stock", "guest", "0123456789abcdef0123456789abcdef", strings.Repeat("a", 32)).Replace(stock), slot); err != nil {
+		t.Fatal(err)
+	}
 	var child registry.Operation
 	if err := json.Unmarshal(call(source, "POST", "/v1/machines", `{"name":"child"}`, secret, "guest-child", 202), &child); err != nil {
 		t.Fatal(err)
 	}
+	if child.Stage != "warm_organization_network" || child.RuntimeName != "dfwchild-guest" {
+		t.Fatalf("managed Guest skipped compatible 2c2g stock: %+v", child)
+	}
 	if err := db.CheckGuestDispatch(ctx, child.ID); err != nil {
 		t.Fatalf("guest create cannot dispatch: %v", err)
 	}
+	child = completeWarmFixture(t, db, child.ID)
 	childMachine, err := db.GetMachine(ctx, child.MachineID)
 	var launchSpec lifecycle.Create
-	if err != nil || json.Unmarshal(childMachine.Spec, &launchSpec) != nil || launchSpec.Network == nil || *launchSpec.Network != *network {
-		t.Fatalf("child lost the source network: %+v, %v", launchSpec.Network, err)
+	if err != nil || json.Unmarshal(childMachine.Spec, &launchSpec) != nil || launchSpec.Network == nil || *launchSpec.Network != *network ||
+		launchSpec.Resources.CPUs != 2 || launchSpec.Resources.Memory != 2048 {
+		t.Fatalf("child did not inherit the network and 2c2g size: %s, %v", childMachine.Spec, err)
+	}
+	oversized := profile
+	oversized.CPUCount = 4
+	s.Config.WarmPool = append(s.Config.WarmPool, oversized)
+	if _, err := db.DB().ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json,ready_incarnation,child_fork)
+		VALUES(?,?,?,'oversized-inc',?)`, lifecycle.WarmPoolPrefixForNetwork(control.InstallationID, oversized, route, tpl.ImageDigest, network),
+		string(lifecycle.JSON(route)), string(launch), strings.ReplaceAll(stock, "stock", "oversized")); err != nil {
+		t.Fatal(err)
+	}
+	var cold registry.Operation
+	if err := json.Unmarshal(call(source, "POST", "/v1/machines", `{"name":"cold-child"}`, secret, "guest-child-cold", 202), &cold); err != nil {
+		t.Fatal(err)
+	}
+	cold, err = db.GetOperation(ctx, cold.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(cold.Request, &launchSpec); err != nil || cold.State != registry.Queued ||
+		launchSpec.Resources.CPUs != 2 || launchSpec.Resources.Memory != 4096 {
+		t.Fatalf("Guest should skip oversized stock and cold-boot 2c4g: %+v, %v", cold, err)
+	}
+	var charged int
+	if err := db.ReadDB().QueryRowContext(ctx, `SELECT reserved_memory_mib FROM guest_created_machines WHERE machine_id=?`, child.MachineID).Scan(&charged); err != nil || charged != 2048 {
+		t.Fatalf("2c2g warm child charged %d MiB: %v", charged, err)
 	}
 	call(relay(current(child)), "GET", "/v1/guest/identity", "", "", "", 403)
 	agentSecret := credential(source, auth.GuestAgentSession, child.MachineID, 200)

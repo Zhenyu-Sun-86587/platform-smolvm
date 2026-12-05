@@ -145,7 +145,7 @@ func TestOrganizationDefaultsAndQuotaThroughHTTP(t *testing.T) {
 		outbound bool
 		bot      string
 	}{
-		{inherited, 3, 1536, false, "on"}, {override, 2, 1024, true, "on"}, {other, 1, 512, true, "off"},
+		{inherited, 3, 1536, false, "on"}, {override, 2, 1024, true, "on"}, {other, 2, 4096, true, "off"},
 	} {
 		m, err := db.GetMachine(ctx, fixture.op.MachineID)
 		if err != nil {
