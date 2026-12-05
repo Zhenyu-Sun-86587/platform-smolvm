@@ -1,7 +1,7 @@
 import { useState } from "react"
 import type { FormEvent } from "react"
 import { segment, useCollection } from "../../api"
-import { Callout, useRemote } from "../../common"
+import { Callout, Section, useRemote } from "../../common"
 import { t } from "../../i18n"
 import type { Actions } from "../../main"
 import { Button } from "../../ui"
@@ -98,14 +98,14 @@ export function OrganizationDefaults({ organization, role, revision, actions }: 
   const data = defaults.data
   const usage = quota.data
   const request = usage?.request
-  return <div>
+  return <div className={styles.organizationDefaults}>
     <Callout error={defaults.error ?? quota.error ?? status.error} />
     {status.message && <p role="status">{status.message}</p>}
-    {data && <section className={styles.previewSection}>
-      <h2>{t("Machine defaults", "机器默认设置")}</h2>
-      <form key={organization + JSON.stringify(data)} onSubmit={save}>
-        <fieldset className={catalog.form} disabled={!editable || busy}>
+    {data && <Section title={t("Machine defaults", "机器默认设置")}>
+      <form className={catalog.form} key={organization + JSON.stringify(data)} onSubmit={save}>
+        <fieldset className={styles.organizationFields} disabled={!editable || busy}>
           <legend>{t("Resources and policies", "规格与策略")}</legend>
+          <div className={styles.organizationGrid}>
           <label>vCPU<input name="cpu_count" type="number" min={1} max={255} defaultValue={data.cpu_count ?? ""} placeholder={t("Installation default", "安装默认值")} /></label>
           <label>{t("Memory (MiB)", "内存（MiB）")}<input name="memory_mib" type="number" min={1} max={4294967295} defaultValue={data.memory_mib ?? ""} placeholder={t("Installation default", "安装默认值")} /></label>
           <label>{t("Snapshot versions to keep", "保留快照版本数")}<input name="keep_snapshot_versions" type="number" min={1} max={10} defaultValue={data.keep_snapshot_versions ?? ""} placeholder="1" /></label>
@@ -124,26 +124,34 @@ export function OrganizationDefaults({ organization, role, revision, actions }: 
               <option value="off">{t("Off", "关闭")}</option>
             </select>
           </label>
-          <label><input type="checkbox" name="new_machines_only" /> {t("Apply browser check changes to new machines only", "只对新机器应用浏览器检查改动")}</label>
+          </div>
+          <label className={styles.organizationCheckbox}><input type="checkbox" name="new_machines_only" /> {t("Apply browser check changes to new machines only", "只对新机器应用浏览器检查改动")}</label>
+        </fieldset>
+        <fieldset className={styles.organizationFields} disabled={!editable || busy}>
+          <legend>{t("Backup schedule", "备份计划")}</legend>
+          <div className={styles.organizationGrid}>
           <label>{t("Backup interval (seconds)", "备份间隔（秒）")}<input name="interval_seconds" type="number" min={1} defaultValue={data.backup_schedule?.interval_seconds ?? ""} /></label>
           <label>{t("Backup cron (UTC)", "备份 Cron（UTC）")}<input name="cron" defaultValue={data.backup_schedule?.cron ?? ""} placeholder="0 3 * * *" /></label>
           <label>{t("Backup retention (seconds)", "备份保留时间（秒）")}<input name="retention_seconds" type="number" min={1} defaultValue={data.backup_schedule?.retention_seconds ?? ""} /></label>
-          {editable && <Button variant="primary" type="submit">{t("Save defaults", "保存默认设置")}</Button>}
+          </div>
         </fieldset>
+        {editable && <div className={styles.organizationActions}><Button variant="primary" type="submit" disabled={busy}>{t("Save defaults", "保存默认设置")}</Button></div>}
       </form>
-    </section>}
-    {usage && <section className={styles.previewSection}>
-      <h2>{t("Machine quota", "机器配额")}</h2>
-      <p>{t(`${usage.used} of ${usage.limit} machines used`, `已用 ${usage.used} / ${usage.limit} 台`)}</p>
+    </Section>}
+    {usage && <Section title={t("Machine quota", "机器配额")}>
+      <div className={styles.organizationQuota}>
+        <strong>{t(`${usage.used} of ${usage.limit} machines used`, `已用 ${usage.used} / ${usage.limit} 台`)}</strong>
+        <progress value={usage.used} max={usage.limit} aria-label={t("Machine quota usage", "已用机器配额")} />
+      </div>
       {request && <p>{t(`Requested limit ${request.requested_limit}`, `申请上限 ${request.requested_limit} 台`)} · {request.approved == null
         ? t("Pending", "待审批") : request.approved ? t("Approved", "已批准") : t("Declined", "已拒绝")}</p>}
       {role === "owner" && (!request || request.approved != null) && usage.limit < 1000 &&
-        <form className={catalog.form} onSubmit={requestQuota}>
+        <form className={catalog.form + " " + styles.organizationForm} onSubmit={requestQuota}>
           <label>{t("Requested limit", "申请上限")}<input name="requested_limit" required type="number" min={usage.limit + 1} max={1000} /></label>
           <label>{t("Reason", "原因")}<textarea name="reason" maxLength={2000} /></label>
-          <Button type="submit" disabled={busy}>{t("Request a higher quota", "申请扩额")}</Button>
+          <div className={styles.organizationActions}><Button type="submit" disabled={busy}>{t("Request a higher quota", "申请扩额")}</Button></div>
         </form>}
-    </section>}
+    </Section>}
   </div>
 }
 
@@ -172,16 +180,15 @@ export function TeamDefaultSnapshot({ organization, team, editable, revision, ac
       setBusy(false)
     }
   }
-  return <section className={styles.previewSection}>
-    <h2>{t("Default snapshot", "默认快照")}</h2>
+  return <Section title={t("Default snapshot", "默认快照")}>
     <Callout error={current.error ?? candidates.error ?? error} />
-    {editable && selected !== undefined ? <form key={selected} className={catalog.form} onSubmit={save}>
+    {editable && selected !== undefined ? <form key={selected} className={catalog.form + " " + styles.organizationForm} onSubmit={save}>
       <label>{t("Shared snapshot", "共享快照")}<select name="snapshot_name" defaultValue={selected}>
         <option value="">{t("None", "无")}</option>
         {selected && !options.includes(selected) && <option value={selected}>{selected}</option>}
         {options.map(name => <option key={name}>{name}</option>)}
       </select></label>
-      <Button type="submit" disabled={busy}>{t("Save default snapshot", "保存默认快照")}</Button>
+      <div className={styles.organizationActions}><Button type="submit" disabled={busy}>{t("Save default snapshot", "保存默认快照")}</Button></div>
     </form> : selected !== undefined && <p>{selected || t("None", "无")}</p>}
-  </section>
+  </Section>
 }

@@ -33,8 +33,8 @@ func TestInventoryOutput(t *testing.T) {
 	const disks = `{"items":[{"volume_id":"vol_data","name":"data","capacity_bytes":1610612736,"state":"available","attachments":[{"instance_id":"inst_box","state":"reserved"},{"instance_id":"inst_two","machine_id":"m_two","state":"attached"},{"instance_id":"inst_old","state":"detached"}]},{"volume_id":"vol_empty","name":"empty","capacity_bytes":512}],"extra":42}`
 	for _, tc := range []struct{ command, path, response, human string }{
 		{"ls", "machines", machines, "NAME STATE SIZE MEMORY ID\nbox running 1 vCPU · 0.5 GiB CoW m_box\nother stopped 4 vCPU · 8 GiB Native m_two\n— — — — m_old\nNext page: --cursor next"},
-		{"machines list", "machines", empty, "No machines yet. Create one with: sandboxctl new"},
-		{"list", "machines", empty, "No machines yet. Create one with: sandboxctl new"},
+		{"machines list", "machines", empty, "No machines yet. Create one with: pock new"},
+		{"list", "machines", empty, "No machines yet. Create one with: pock new"},
 		{"machine show m_box", "machines/m_box", humanMachine, "Name: box\nID: m_box\nState: running\nSize: 1 vCPU · 0.5 GiB\nRoot Disk: 10 GiB\nMemory Mode: CoW\nTemplate: tpl\nRuntime: deep\nDesktop: https://console.example.test/#/desktop/m_box"},
 		{"snap list m_box", "machines/m_box/snapshots", snapshots, "NAME MACHINE STATE CREATED ID\nsave m_box ready 2026-12-02T10:11:12Z snap_a\nlegacy — — — snap_b"},
 		{"snapshots list", "snapshots", empty, "No snapshots yet."},
