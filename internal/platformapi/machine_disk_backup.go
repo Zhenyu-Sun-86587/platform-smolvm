@@ -248,10 +248,31 @@ func (s *Server) driveMachineDiskBackup(ctx context.Context, j *lifecycle.Job) e
 		return err
 	}
 	binding := j.Binding
-	if attempt.Action == rt.DiskBackupDelete {
-		binding, err = s.DB.GetBinding(ctx, attempt.BindingID)
+	var item machineBackup
+	if attempt.Action != rt.DiskBackupCapture {
+		item, err = getMachineBackup(ctx, s.DB.ReadDB(), j.Op.MachineID, attempt.BackupID)
 		if err != nil {
 			return err
+		}
+	}
+	if attempt.Action == rt.DiskBackupDelete {
+		// A cold upgrade can rewrite the binding's bundle. The capture operation
+		// still records the original Worker and the bundle that owns the pin.
+		source, err := s.DB.GetOperation(ctx, item.OperationID)
+		if err != nil {
+			return err
+		}
+		route, err := s.DB.GetRuntimeRoute(ctx, source.RuntimeInstanceID)
+		if err != nil {
+			return err
+		}
+		if source.BundleRoute().Owner() != route.Owner() || source.RuntimeBundleID == "" {
+			return registry.ErrConflict
+		}
+		binding.WorkerID, binding.LocalInstanceID = route.WorkerID, route.LocalID()
+		binding.RuntimeInstanceID, binding.RuntimeBundleID = route.InstanceID, route.BundleID
+		if route.BundleID != source.RuntimeBundleID {
+			attempt.SourceBundle = source.RuntimeBundleID
 		}
 	}
 	control, err := s.diskBackupControl(binding)
@@ -281,13 +302,6 @@ func (s *Server) driveMachineDiskBackup(ctx context.Context, j *lifecycle.Job) e
 	request := attempt.DiskBackupRequest
 	if !attempt.Live {
 		request.Expected.IncarnationID = ""
-	}
-	var item machineBackup
-	if attempt.Action != rt.DiskBackupCapture {
-		item, err = getMachineBackup(ctx, s.DB.ReadDB(), j.Op.MachineID, request.BackupID)
-		if err != nil {
-			return err
-		}
 	}
 	if attempt.Action == rt.DiskBackupRestore && item.Remote != nil && j.Intent.Stage != "disk_backup_remote_verified" {
 		err := s.retrieveDiskBackup(ctx, binding, j.Op.ID, *item.Remote)
@@ -376,6 +390,9 @@ func (s *Server) driveMachineDiskBackup(ctx context.Context, j *lifecycle.Job) e
 			client, err := s.diskBackupArchiveWorker(binding)
 			if err != nil {
 				return err
+			}
+			if attempt.SourceBundle != "" {
+				client.Bundle = attempt.SourceBundle
 			}
 			if err := client.ReleaseBackup(ctx, diskBackupPin(request.BackupID)); err != nil {
 				return err

@@ -43,6 +43,9 @@ func (m12TestAdapter) ReadSavedFiles(_ context.Context, req rt.SavedFileRequest,
 	if req.SourceOperationID == "" || req.ManifestDigest != m12TestDigest || req.InstanceID != "worker-object" {
 		return result, rt.ErrInvalid
 	}
+	if req.Operation == "read" && req.SourceBundle != "m12-bundle" {
+		return result, rt.ErrConflict
+	}
 	switch req.Operation {
 	case "scope":
 		result.Mounts = []rt.SavedFileMount{{Path: "/vol", PathBytes: []byte("/vol"), VolumeID: "vol1", GenerationID: req.CaptureID, Filesystem: "ext4"}}
@@ -351,6 +354,11 @@ func TestM12SavedFilesFollowFixedViewAcrossAliasSwitch(t *testing.T) {
 	if newest.View == nil || newest.View.CaptureID != "capture-2" || newest.View.ViewID == first.View.ViewID {
 		t.Fatalf("new selection did not follow new alias: %+v", newest)
 	}
+	next := rt.BundleRoute{InstanceID: "m12-serve", BundleID: "new-m12-bundle"}
+	if err := f.DB.UpgradeRuntimeBundle(ctx, next, "/test/socket", "m12-bundle", json.RawMessage(`{"contracts":{"state_reader_id":"new-reader"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	f.Server = New(lifecycle.New(f.DB, rt.NewResolver(nil, map[rt.BundleRoute]rt.Adapter{next: m12TestAdapter{}}), f.Config), f.Snapshots, nil)
 	params := url.Values{"view_id": {first.View.ViewID}, "path": {"/vol/a"}, "offset": {"8"}, "length": {"1"}}
 	read := f.request(http.MethodGet, fileRoot+"/read?"+params.Encode(), "", "", f.manageToken, 0, http.StatusOK, nil)
 	if read.Body.String() != "1" || read.Header().Get("Content-Type") != "application/octet-stream" ||

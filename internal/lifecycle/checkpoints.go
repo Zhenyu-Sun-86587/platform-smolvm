@@ -10,33 +10,31 @@ import (
 	"sandbox-platform/internal/snapshots"
 )
 
-func (e *Engine) StatePointStorageWorker(ctx context.Context, snapshot snapshots.Snapshot) (workerclient.BindingControl, error) {
-	vm := snapshot.VM
-	if vm == nil || vm.RuntimeCaptureID == "" || snapshot.Hash == "" {
-		return nil, rt.ErrUnsupported
-	}
-	route, err := e.DB.GetRuntimeRoute(ctx, vm.RuntimeInstanceID)
+func (e *Engine) StatePointReleaseWorker(ctx context.Context, snapshot snapshots.Snapshot) (workerclient.BindingControl, error) {
+	a, bundle, err := e.StatePointStorageAdapter(ctx, snapshot)
 	if err != nil {
 		return nil, err
 	}
-	if route.BundleID != vm.RuntimeBundleID {
-		return nil, rt.ErrUnsupported
-	}
-	var reader string
-	if err = e.DB.ReadDB().QueryRowContext(ctx, `SELECT coalesce(json_extract(manifest_json,'$.contracts.state_reader_id'),'') FROM runtime_bundles WHERE id=?`, route.BundleID).Scan(&reader); err != nil {
-		return nil, err
-	}
-	if reader != vm.StateReaderID || reader == "" {
-		return nil, rt.ErrUnsupported
-	}
-	a, err := e.ForBinding(registry.Binding{WorkerID: route.WorkerID, RuntimeInstanceID: route.InstanceID, RuntimeBundleID: route.BundleID})
-	if err != nil {
-		return nil, err
-	}
-	if worker := workerclient.ForAdapter(a, route.BundleID); worker != nil {
+	if worker := workerclient.ForAdapter(a, bundle); worker != nil {
 		return worker, nil
 	}
 	return nil, rt.ErrUnsupported
+}
+
+// StatePointStorageAdapter resolves the currently registered endpoint of the
+// original Serve. Storage callers separately scope the resource to its capture bundle.
+func (e *Engine) StatePointStorageAdapter(ctx context.Context, snapshot snapshots.Snapshot) (rt.Adapter, string, error) {
+	vm := snapshot.VM
+	if vm == nil || vm.RuntimeCaptureID == "" || vm.RuntimeBundleID == "" || snapshot.Hash == "" {
+		return nil, "", rt.ErrUnsupported
+	}
+	route, err := e.DB.GetRuntimeRoute(ctx, vm.RuntimeInstanceID)
+	if err != nil {
+		return nil, "", err
+	}
+	a, err := e.ForBinding(registry.Binding{WorkerID: route.WorkerID, LocalInstanceID: route.LocalID(),
+		RuntimeInstanceID: route.InstanceID, RuntimeBundleID: route.BundleID})
+	return a, route.BundleID, err
 }
 
 func (j *Job) releaseMachineCheckpoints(ctx context.Context) error {
@@ -49,11 +47,11 @@ func (j *Job) releaseMachineCheckpoints(ctx context.Context) error {
 		if err := j.reserveCheckpointRelease(ctx, point); err != nil {
 			return err
 		}
-		worker, err := j.StatePointStorageWorker(ctx, point)
+		worker, err := j.StatePointReleaseWorker(ctx, point)
 		if err != nil {
 			return err
 		}
-		if err := worker.ReleaseStatePoint(ctx, point.VM.RuntimeCaptureID, point.Hash, point.VM.OperationID); err != nil {
+		if err := worker.ReleaseStatePoint(ctx, point.VM.RuntimeCaptureID, point.Hash, point.VM.OperationID, point.VM.RuntimeBundleID); err != nil {
 			return err
 		}
 		if err := j.markReleasedMachineCheckpoint(ctx, point.ID); err != nil {

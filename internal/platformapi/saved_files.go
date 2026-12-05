@@ -28,6 +28,7 @@ const savedFileViewLifetime = 24 * time.Hour
 type savedFileCapture struct {
 	id, operation, snapshot, instance, digest string
 	route                                     rt.BundleRoute
+	sourceBundle                              string
 	capturedAt                                int64
 }
 
@@ -144,9 +145,19 @@ func (s *Server) openSavedFileView(ctx context.Context, machine string, q url.Va
 	if capture.instance == "" || capture.route.InstanceID == "" || capture.route.BundleID == "" {
 		return capture, nil, view, savedFileUnavailable()
 	}
+	installed, err := s.DB.GetRuntimeRoute(ctx, capture.route.InstanceID)
+	if err != nil {
+		return capture, nil, view, err
+	}
+	if installed.Owner() != capture.route.Owner() || installed.LocalID() != capture.route.LocalID() {
+		return capture, nil, view, savedFileUnavailable()
+	}
+	if installed.BundleID != capture.route.BundleID {
+		capture.sourceBundle = capture.route.BundleID
+	}
 	adapter, err := s.ForBinding(registry.Binding{
-		WorkerID: capture.route.WorkerID, RuntimeInstanceID: capture.route.InstanceID,
-		RuntimeBundleID: capture.route.BundleID, LocalInstanceID: capture.route.LocalInstanceID,
+		WorkerID: installed.WorkerID, RuntimeInstanceID: installed.InstanceID,
+		RuntimeBundleID: installed.BundleID, LocalInstanceID: installed.LocalInstanceID,
 	})
 	if err != nil {
 		return capture, nil, view, err
@@ -250,7 +261,7 @@ func (s *Server) selectSavedFileCapture(ctx context.Context, machine, organizati
 
 func (c savedFileCapture) request(operation string) rt.SavedFileRequest {
 	return rt.SavedFileRequest{CaptureID: c.id, ManifestDigest: c.digest, Operation: operation,
-		SourceOperationID: c.operation, InstanceID: c.instance}
+		SourceOperationID: c.operation, SourceBundle: c.sourceBundle, InstanceID: c.instance}
 }
 
 type savedFileSession struct {

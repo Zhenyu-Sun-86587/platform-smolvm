@@ -62,7 +62,7 @@ func (s *Server) reconcileSnapshotVersionRetention(ctx context.Context, now time
 		kind := "snapshot_delete"
 		input := map[string]any{"snapshot_id": id, "revision": item.Revision, "version_retention": true}
 		if item.VM != nil {
-			if _, err := s.StatePointStorageWorker(ctx, item); err != nil {
+			if _, err := s.StatePointReleaseWorker(ctx, item); err != nil {
 				allErrors = errors.Join(allErrors, err)
 				continue
 			}

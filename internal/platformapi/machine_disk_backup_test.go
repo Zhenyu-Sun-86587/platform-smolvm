@@ -143,6 +143,11 @@ func TestMachineDiskBackupPinsAttemptAndRejectsWriterChanges(t *testing.T) {
 		t.Fatalf("changed writer reached the Worker or lost its original receipt: %+v calls=%+v", replay, worker.calls)
 	}
 
+	next := rt.BundleRoute{InstanceID: "m12-serve", BundleID: "new-m12-bundle"}
+	if err := f.DB.UpgradeRuntimeBundle(ctx, next, "/test/socket", "m12-bundle", json.RawMessage(`{"contracts":{"state_reader_id":"new-reader"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	f.Server = New(lifecycle.New(f.DB, rt.NewResolver(nil, map[rt.BundleRoute]rt.Adapter{next: worker}), f.Config), f.Snapshots, nil)
 	f.request(http.MethodPut, backupsURL+"/schedule", `{"interval_seconds":86400,"retention_seconds":60}`, "retention", f.manageToken, 0, http.StatusOK, nil)
 	if err := f.ReconcileMachineBackups(ctx, saved.FinishedAt.Add(59*time.Second), true); err != nil {
 		t.Fatal(err)
@@ -161,7 +166,8 @@ func TestMachineDiskBackupPinsAttemptAndRejectsWriterChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.request(http.MethodGet, backupsURL+"/"+backupID, "", "", f.manageToken, 0, http.StatusOK, &saved)
-	if saved.State != "deleted" || worker.calls[2].Action != rt.DiskBackupDelete || worker.calls[2].OwnerEpoch != 1 {
+	if saved.State != "deleted" || len(worker.calls) != 3 || worker.calls[2].Action != rt.DiskBackupDelete ||
+		worker.calls[2].OwnerEpoch != 1 || worker.calls[2].SourceBundle != "m12-bundle" {
 		t.Fatalf("retention did not release the original pin: %+v calls=%+v", saved, worker.calls)
 	}
 }

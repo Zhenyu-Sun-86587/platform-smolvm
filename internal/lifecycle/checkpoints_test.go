@@ -20,8 +20,8 @@ type checkpointRetirementWorker struct {
 	attempts  []string
 }
 
-func (w *checkpointRetirementWorker) ReleaseStatePoint(_ context.Context, id, digest, operation string) error {
-	if digest != "sha256:fixture" || id != "capture-"+operation {
+func (w *checkpointRetirementWorker) ReleaseStatePoint(_ context.Context, id, digest, operation, bundle string) error {
+	if digest != "sha256:fixture" || id != "capture-"+operation || bundle != "bundle" {
 		return rt.ErrInvalid
 	}
 	w.attempts = append(w.attempts, id)
@@ -64,10 +64,15 @@ func TestMachineDeleteResumesCheckpointReleaseWithoutListingReleasedPoints(t *te
 			t.Fatal(err)
 		}
 	}
+	next := route
+	next.BundleID = "new-bundle"
+	if err := e.DB.UpgradeRuntimeBundle(ctx, next, "socket", route.BundleID, json.RawMessage(`{"contracts":{"state_reader_id":"new-reader"}}`)); err != nil {
+		t.Fatal(err)
+	}
 	worker := &checkpointRetirementWorker{recoveredSystemWorker: &recoveredSystemWorker{warmDrainTestWorker: &warmDrainTestWorker{
-		binding: rt.LaunchBinding{InstanceID: "instance", ExecutionEpoch: 1}, bundle: "bundle", receipts: map[string]rt.OperationReceipt{},
+		binding: rt.LaunchBinding{InstanceID: "instance", ExecutionEpoch: 1}, bundle: next.BundleID, receipts: map[string]rt.OperationReceipt{},
 	}}, decisions: map[string]bool{}}
-	e.runtimes = rt.NewResolver(official, map[rt.BundleRoute]rt.Adapter{route: worker})
+	e.runtimes = rt.NewResolver(official, map[rt.BundleRoute]rt.Adapter{next: worker})
 	deleteRequest := registry.AcceptRequest{PrincipalID: owner, Epoch: epoch, Kind: "delete", Key: "delete",
 		Scope: "DELETE /v1/machines/m", MachineID: "m", ExpectedRevision: 1, ExpectedGeneration: 1,
 		AdmitRuntime: e.AdmitRuntime, AdmitNative: e.AdmitNativeDelete}

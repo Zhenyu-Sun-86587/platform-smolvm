@@ -85,8 +85,17 @@ func backupStream[T any](ctx context.Context, a *Adapter, path string, in T) (_ 
 	return &backupReader{response: r, hash: sha256.New(), remaining: size, ctx: ctx, cancel: cancel}, size, r.Header.Get(nodeproto.BackupManifestHeader), nil
 }
 
+func (a Adapter) StatePointBackup(bundle string) wc.BackupControl {
+	a.backupSourceBundle = bundle
+	return &a
+}
+
 func (a *Adapter) BackupManifest(ctx context.Context, in wc.BackupSelection) (io.ReadCloser, string, error) {
-	r, size, d, err := backupStream(ctx, a, nodeproto.BackupManifestPath, nodeproto.BackupSelection{ID: in.ID, Reader: in.Reader, Captures: in.Captures, Generations: in.Generations, RequireMemberDigests: in.RequireMemberDigests})
+	selection := nodeproto.BackupSelection{ID: in.ID, Reader: in.Reader, Captures: in.Captures, Generations: in.Generations, RequireMemberDigests: in.RequireMemberDigests}
+	if a.backupSourceBundle != "" {
+		selection.SourceBundle, selection.SourceManifest = a.backupSourceBundle, in.BundleManifest
+	}
+	r, size, d, err := backupStream(ctx, a, nodeproto.BackupManifestPath, selection)
 	if err == nil && (!nodeproto.ValidDigest(d) || size > 16<<20) {
 		r.Close()
 		return nil, "", errors.New("invalid pinned manifest receipt")
@@ -94,11 +103,11 @@ func (a *Adapter) BackupManifest(ctx context.Context, in wc.BackupSelection) (io
 	return r, d, err
 }
 func (a *Adapter) BackupMember(ctx context.Context, id, name string) (io.ReadCloser, int64, error) {
-	r, n, _, err := backupStream(ctx, a, nodeproto.BackupMemberPath, nodeproto.BackupMember{ID: id, Member: name})
+	r, n, _, err := backupStream(ctx, a, nodeproto.BackupMemberPath, nodeproto.BackupMember{ID: id, Member: name, SourceBundle: a.backupSourceBundle})
 	return r, n, err
 }
 func (a *Adapter) ReleaseBackup(ctx context.Context, id string) error {
-	r, err := call[nodeproto.BackupMember, nodeproto.WorkerResult[nodeproto.Empty]](ctx, a, nodeproto.BackupReleasePath, nodeproto.BackupMember{ID: id})
+	r, err := call[nodeproto.BackupMember, nodeproto.WorkerResult[nodeproto.Empty]](ctx, a, nodeproto.BackupReleasePath, nodeproto.BackupMember{ID: id, SourceBundle: a.backupSourceBundle})
 	if err == nil && r.Fault != nil {
 		return r.Fault
 	}

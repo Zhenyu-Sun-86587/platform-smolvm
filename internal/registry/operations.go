@@ -400,14 +400,24 @@ func (s *Store) Accept(ctx context.Context, r AcceptRequest) (Operation, bool, e
 			return Operation{}, false, err
 		}
 	}
-	if r.Kind == rt.VMRestore || r.Kind == rt.VMRollback || r.Kind == rt.VMSnapshotDelete {
+	if r.Kind == rt.VMSnapshotDelete {
+		// A storage release uses the current endpoint of the original runtime.
+		// The capture's original bundle remains part of the Worker release proof.
+		var instanceID string
+		if err := tx.QueryRowContext(ctx, `SELECT runtime_instance_id FROM vm_snapshot_provenance
+			WHERE snapshot_id=json_extract(?,'$.snapshot_id')`, request).Scan(&instanceID); err != nil {
+			return Operation{}, false, notFound(err)
+		}
+		route, err = loadRuntimeRoute(ctx, tx, instanceID)
+		if err != nil {
+			return Operation{}, false, err
+		}
+	} else if r.Kind == rt.VMRestore || r.Kind == rt.VMRollback {
 		pinned, err := snapshotRuntimeRoute(ctx, tx, request)
 		if err != nil {
 			return Operation{}, false, err
 		}
-		if r.Kind == rt.VMSnapshotDelete {
-			route = pinned
-		} else if route.Key() != pinned.Key() {
+		if route.Key() != pinned.Key() {
 			return Operation{}, false, fmt.Errorf("%w: StatePoint requires its original Worker route and Bundle", ErrConflict)
 		}
 	}

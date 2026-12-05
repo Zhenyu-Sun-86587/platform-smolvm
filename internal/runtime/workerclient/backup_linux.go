@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	rt "sandbox-platform/internal/runtime"
 )
 
 type BackupCapture struct {
@@ -95,6 +97,19 @@ type BackupControl interface {
 	BackupManifest(context.Context, BackupSelection) (io.ReadCloser, string, error)
 	BackupMember(context.Context, string, string) (io.ReadCloser, int64, error)
 	ReleaseBackup(context.Context, string) error
+}
+
+func StatePointBackupForAdapter(adapter rt.Adapter, installedBundle, captureBundle string) BackupControl {
+	if installedBundle != captureBundle {
+		if remote, ok := adapter.(interface{ StatePointBackup(string) BackupControl }); ok {
+			return remote.StatePointBackup(captureBundle)
+		}
+		if local, ok := adapter.(interface{ WorkerSocket() string }); ok && local.WorkerSocket() != "" {
+			return Client{Socket: local.WorkerSocket(), Bundle: captureBundle}
+		}
+		return nil
+	}
+	return adapterAs[BackupControl](adapter, captureBundle)
 }
 
 func (c Client) BackupManifest(ctx context.Context, selection BackupSelection) (io.ReadCloser, string, error) {

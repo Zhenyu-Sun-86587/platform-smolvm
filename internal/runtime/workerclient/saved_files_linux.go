@@ -14,6 +14,9 @@ import (
 )
 
 func (c Client) OpenSavedFiles(ctx context.Context, in rt.SavedFileRequest) (*os.File, int64, error) {
+	if in.SourceBundle != "" {
+		c.Bundle, in.SourceBundle = in.SourceBundle, ""
+	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	var token [16]byte

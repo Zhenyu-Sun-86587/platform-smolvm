@@ -27,7 +27,7 @@ type BindingControl interface {
 	ComputeResources(context.Context, Execution) (ComputeResources, error)
 	ResizeResources(context.Context, string, Execution, ResourceChange) (ResizeReceipt, error)
 	StatePointCapture(context.Context, Execution, string, string, string) (json.RawMessage, error)
-	ReleaseStatePoint(context.Context, string, string, string) error
+	ReleaseStatePoint(ctx context.Context, captureID, manifestDigest, operationID, sourceBundle string) error
 }
 
 func ForAdapter(adapter rt.Adapter, bundle string) BindingControl {
@@ -186,6 +186,12 @@ func BucketFault(err error) error {
 const diskBackupMethod = "DiskBackup"
 
 func (c Client) DiskBackup(ctx context.Context, in rt.DiskBackupRequest) (rt.DiskBackupReceipt, error) {
+	if in.SourceBundle != "" {
+		if in.Action != rt.DiskBackupDelete {
+			return rt.DiskBackupReceipt{}, rt.ErrInvalid
+		}
+		c.Bundle = in.SourceBundle
+	}
 	expected := BucketExecution(in.Expected)
 	out, err := callJSON[rt.DiskBackupReceipt](c, ctx, request{
 		Method: diskBackupMethod, OperationID: in.AttemptID, Expected: &expected,
@@ -395,7 +401,10 @@ type statePointIdentity struct {
 	ManifestDigest string `json:"manifest_digest"`
 }
 
-func (c Client) ReleaseStatePoint(ctx context.Context, captureID, manifestDigest, _ string) error {
+func (c Client) ReleaseStatePoint(ctx context.Context, captureID, manifestDigest, _ string, sourceBundle string) error {
+	// The connection selects the Worker; the RPC bundle selects the capture's
+	// historical scope in that Worker's catalog, not the installed Serve.
+	c.Bundle = sourceBundle
 	identity := statePointIdentity{CaptureID: captureID, ManifestDigest: manifestDigest}
 	receipt, err := callJSON[struct {
 		statePointIdentity

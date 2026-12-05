@@ -36,6 +36,9 @@ func (s *Server) registerExtraWorkerRPC(mux *http.ServeMux) {
 			if !nodeproto.OwnsManagedInstance(scope.LocalInstanceID, in.Expected.InstanceID) {
 				return workerResult(empty, &nodeproto.Failure{Code: nodeproto.CodeRoute})
 			}
+			if in.SourceBundle != "" && (in.Action != rt.DiskBackupDelete || !nodeproto.ValidDigest(in.SourceBundle)) {
+				return workerResult(empty, rt.ErrInvalid)
+			}
 			if in.Action != rt.DiskBackupDelete {
 				expected := wc.Execution{InstanceID: in.Expected.InstanceID, IncarnationID: in.Expected.IncarnationID, Epoch: in.Expected.ExecutionEpoch}
 				if err := requireWorkerExecution(ctx, scope, route, expected); err != nil {
@@ -131,11 +134,18 @@ func (s *Server) registerSavedFiles(mux *http.ServeMux) {
 		if !nodeproto.OwnsManagedInstance(scope.LocalInstanceID, in.InstanceID) {
 			return backupSource{}, &nodeproto.Failure{Code: nodeproto.CodeRoute}
 		}
+		worker := route.Worker
+		if in.SourceBundle != "" {
+			if !nodeproto.ValidDigest(in.SourceBundle) {
+				return backupSource{}, rt.ErrInvalid
+			}
+			worker.Bundle, scope.BundleDigest = in.SourceBundle, in.SourceBundle
+		}
 		selection := []wc.BackupCapture{{CaptureID: in.CaptureID, OperationID: in.SourceOperationID, ManifestDigest: in.ManifestDigest}}
-		if err := verifyBackupCaptures(ctx, scope, selection, route.Worker.QueryOperation); err != nil {
+		if err := verifyBackupCaptures(ctx, scope, selection, worker.QueryOperation); err != nil {
 			return backupSource{}, err
 		}
-		file, size, err := route.Worker.OpenSavedFiles(ctx, in)
+		file, size, err := worker.OpenSavedFiles(ctx, in)
 		return backupSource{file: file, size: size}, savedFileRPCError(err)
 	})
 }

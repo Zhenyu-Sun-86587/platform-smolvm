@@ -251,11 +251,8 @@ func (s *Server) copySnapshotClosure(ctx context.Context, item snapshots.Snapsho
 	if item.BundleDigest != item.VM.RuntimeBundleID || item.ReaderID != item.VM.StateReaderID {
 		return storage.Commit{}, storage.ErrIncompatible
 	}
-	if _, err := s.StatePointStorageWorker(ctx, item); err != nil {
-		return storage.Commit{}, err
-	}
-	// Native captures remain pinned on their original Worker. This publishes
-	// a checked management copy, preserving that Worker catalog and route.
+	// Download only publishes a verified management copy. It does not ask a
+	// Worker to open or restore the StatePoint.
 	destination := catalog.NativeArchivePath(item.ID)
 	if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
 		return storage.Commit{}, err
@@ -265,15 +262,14 @@ func (s *Server) copySnapshotClosure(ctx context.Context, item snapshots.Snapsho
 }
 
 func (s *Server) nativeSnapshotBackup(ctx context.Context, item snapshots.Snapshot) (workerclient.BackupControl, error) {
-	worker, err := s.StatePointStorageWorker(ctx, item)
+	adapter, bundle, err := s.StatePointStorageAdapter(ctx, item)
 	if err != nil {
 		return nil, err
 	}
-	backup, ok := worker.(workerclient.BackupControl)
-	if !ok {
-		return nil, rt.ErrUnsupported
+	if backup := workerclient.StatePointBackupForAdapter(adapter, bundle, item.VM.RuntimeBundleID); backup != nil {
+		return backup, nil
 	}
-	return backup, nil
+	return nil, rt.ErrUnsupported
 }
 
 func snapshotBackupID(item snapshots.Snapshot, attempt snapshots.Transfer) string {

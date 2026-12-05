@@ -20,6 +20,8 @@ A native run seals its registry snapshot and records the exact Worker routes. Ea
 
 For a remote route, the Node checks each StatePoint against the original capture operation, Serve namespace and manifest digest in resourced. Two private Serve processes on one Worker may use the same Bundle. Their StatePoints retain their original Serve owner. An immutable block generation selected by the platform registry can be shared by routes on the same Worker and Bundle. The Node checks that an explicitly selected generation is available and was created under the pinned Bundle. The Worker validates and pins the complete block ancestry.
 
+After an in-place runtime upgrade, deleting an individual VM checkpoint or reading or archiving its saved data still uses the original capture identity on the same Worker, even if Serve now runs a different Bundle. Downloading an existing snapshot archive verifies its original manifest and members without consulting a running Serve. These storage operations do not change restore compatibility. A scheduled `durable_runtime` backup still needs the actual Bundle files for every selected StatePoint so the result can be recovered.
+
 ```sh
 sandboxctl admin backup verify --archive "$archive" --recovery-key-file "$key"
 sandboxctl admin backup recover-native --archive "$archive" --recovery-key-file "$key" --output "$new_directory"

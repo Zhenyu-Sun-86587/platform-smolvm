@@ -27,7 +27,7 @@ func (s *Server) deleteVMSnapshot(ctx context.Context, j *lifecycle.Job) error {
 	if err != nil {
 		return err
 	}
-	worker, err := s.StatePointStorageWorker(ctx, snapshot)
+	worker, err := s.StatePointReleaseWorker(ctx, snapshot)
 	if err != nil {
 		return err
 	}
@@ -104,7 +104,7 @@ func (s *Server) deleteVMSnapshot(ctx context.Context, j *lifecycle.Job) error {
 		}
 	}
 	j.Written = true
-	if err := worker.ReleaseStatePoint(ctx, snapshot.VM.RuntimeCaptureID, snapshot.Hash, snapshot.VM.OperationID); err != nil {
+	if err := worker.ReleaseStatePoint(ctx, snapshot.VM.RuntimeCaptureID, snapshot.Hash, snapshot.VM.OperationID, snapshot.VM.RuntimeBundleID); err != nil {
 		var fault *workerclient.Fault
 		if errors.As(err, &fault) && (fault.Code == "E_RESOURCE_PINNED" || fresh && fault.Code == "E_CAPABILITY_UNSUPPORTED") {
 			code := "DEPENDENCY_BLOCKED"

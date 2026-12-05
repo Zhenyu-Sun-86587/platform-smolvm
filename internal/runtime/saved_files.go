@@ -19,6 +19,7 @@ type SavedFileRequest struct {
 	CaptureID         string `json:"capture_id"`
 	ManifestDigest    string `json:"manifest_digest"`
 	SourceOperationID string `json:"source_operation_id"`
+	SourceBundle      string `json:"source_bundle_digest,omitempty"`
 	InstanceID        string `json:"instance_id"`
 	Operation         string `json:"operation"`
 	Path              []byte `json:"path,omitempty"`

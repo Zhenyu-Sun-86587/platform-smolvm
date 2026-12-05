@@ -70,7 +70,12 @@ func (a *Adapter) SetManagedCPULimit(ctx context.Context, id string, expected wc
 func (a *Adapter) StatePointCapture(ctx context.Context, expected wc.Execution, id, digest, capture string) (json.RawMessage, error) {
 	return workerCall[nodeproto.CaptureRef, json.RawMessage](ctx, a, "statepoint", nodeproto.CaptureRef{Expected: expected, OperationID: id, Digest: digest, CaptureID: capture})
 }
-func (a *Adapter) ReleaseStatePoint(ctx context.Context, capture, digest, operation string) error {
-	_, err := workerCall[nodeproto.ReleaseCapture, nodeproto.Empty](ctx, a, "release-statepoint", nodeproto.ReleaseCapture{CaptureID: capture, Digest: digest, OperationID: operation})
+func (a *Adapter) ReleaseStatePoint(ctx context.Context, capture, digest, operation, sourceBundle string) error {
+	if sourceBundle == a.scope.BundleDigest {
+		sourceBundle = "" // Keep the existing wire request for an unchanged route.
+	}
+	_, err := workerCall[nodeproto.ReleaseCapture, nodeproto.Empty](ctx, a, "release-statepoint", nodeproto.ReleaseCapture{
+		CaptureID: capture, Digest: digest, OperationID: operation, SourceBundle: sourceBundle,
+	})
 	return err
 }

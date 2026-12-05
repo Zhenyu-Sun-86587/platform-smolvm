@@ -16,8 +16,9 @@ import (
 // Adapter addresses one registered runtime route on one enrolled Worker.
 type Adapter struct {
 	rt.UnsupportedOperations
-	client *Client
-	scope  nodeproto.Route
+	client             *Client
+	scope              nodeproto.Route
+	backupSourceBundle string
 }
 
 var (

@@ -17,6 +17,7 @@ type DiskBackupRequest struct {
 	Action            string       `json:"action"`
 	AttemptID         string       `json:"attempt_id"`
 	BackupID          string       `json:"backup_id"`
+	SourceBundle      string       `json:"source_bundle_digest,omitempty"`
 	Expected          ExecutionRef `json:"expected"`
 	OwnerEpoch        int64        `json:"owner_epoch"`
 	BindingGeneration int64        `json:"binding_generation"`

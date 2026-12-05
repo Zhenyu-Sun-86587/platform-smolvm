@@ -415,10 +415,13 @@ type BackupSelection struct {
 	Captures             []workerclient.BackupCapture `json:"captures"`
 	Generations          []string                     `json:"generation_ids"`
 	RequireMemberDigests bool                         `json:"require_member_digests,omitempty"`
+	SourceBundle         string                       `json:"source_bundle_digest,omitempty"`
+	SourceManifest       json.RawMessage              `json:"source_bundle_manifest,omitempty"`
 }
 type BackupMember struct {
-	ID     string `json:"backup_id"`
-	Member string `json:"member,omitempty"`
+	ID           string `json:"backup_id"`
+	Member       string `json:"member,omitempty"`
+	SourceBundle string `json:"source_bundle_digest,omitempty"`
 }
 
 type BootEnvironment struct {
@@ -543,7 +546,8 @@ type CaptureRef struct {
 	CaptureID   string                 `json:"capture_id"`
 }
 type ReleaseCapture struct {
-	OperationID string `json:"source_operation_id"`
-	CaptureID   string `json:"capture_id"`
-	Digest      string `json:"manifest_digest"`
+	OperationID  string `json:"source_operation_id"`
+	CaptureID    string `json:"capture_id"`
+	Digest       string `json:"manifest_digest"`
+	SourceBundle string `json:"source_bundle_digest,omitempty"`
 }

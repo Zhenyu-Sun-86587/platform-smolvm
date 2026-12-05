@@ -145,10 +145,16 @@ func (s *Server) registerWorkerRPC(mux *http.ServeMux) {
 		})
 	scopedRPC(s, mux, nodeproto.WorkerPath+"release-statepoint", func(ctx context.Context, scope nodeproto.Route, r Route, in nodeproto.ReleaseCapture) (nodeproto.WorkerResult[nodeproto.Empty], error) {
 		var out nodeproto.Empty
-		if !nodeproto.ValidID(in.OperationID) || !nodeproto.ValidID(in.CaptureID) || !nodeproto.ValidDigest(in.Digest) {
+		bundle := in.SourceBundle
+		if bundle == "" {
+			bundle = scope.BundleDigest
+		}
+		if !nodeproto.ValidID(in.OperationID) || !nodeproto.ValidID(in.CaptureID) || !nodeproto.ValidDigest(in.Digest) || !nodeproto.ValidDigest(bundle) {
 			return workerResult(out, rt.ErrInvalid)
 		}
-		receipt, err := r.Worker.QueryOperation(ctx, in.OperationID)
+		worker := r.Worker
+		worker.Bundle = bundle
+		receipt, err := worker.QueryOperation(ctx, in.OperationID)
 		if err != nil {
 			return workerResult(out, err)
 		}
@@ -156,10 +162,11 @@ func (s *Server) registerWorkerRPC(mux *http.ServeMux) {
 			return workerResult(out, &nodeproto.Failure{Code: nodeproto.CodeRoute})
 		}
 		point := receipt.StatePoint
-		if receipt.Kind != rt.VMSnapshot || receipt.Phase != "COMPLETED" || point == nil ||
+		if receipt.OperationID != in.OperationID || receipt.RouteID != "deep" || receipt.BundleDigest != bundle ||
+			receipt.Kind != rt.VMSnapshot || receipt.Phase != "COMPLETED" || point == nil ||
 			point.CaptureID != in.CaptureID || point.ManifestDigest != in.Digest {
 			return workerResult(out, rt.ErrConflict)
 		}
-		return workerResult(out, r.Worker.ReleaseStatePoint(ctx, in.CaptureID, in.Digest, in.OperationID))
+		return workerResult(out, worker.ReleaseStatePoint(ctx, in.CaptureID, in.Digest, in.OperationID, bundle))
 	})
 }

@@ -34,8 +34,8 @@ func (*checkpointAPIRuntime) Admit(kind string) error {
 	return rt.ErrUnsupported
 }
 
-func (worker *checkpointAPIRuntime) ReleaseStatePoint(_ context.Context, id, digest, operation string) error {
-	if digest != "sha256:fixture" || operation == "" {
+func (worker *checkpointAPIRuntime) ReleaseStatePoint(_ context.Context, id, digest, operation, bundle string) error {
+	if digest != "sha256:fixture" || operation == "" || bundle != "checkpoint-bundle" {
 		return rt.ErrInvalid
 	}
 	worker.released = id
@@ -225,4 +225,32 @@ func TestMachineCheckpointsAreQuotaBoundAndOriginalOnly(t *testing.T) {
 	if rollback.Kind != rt.VMRollback || rollback.MachineID != "source" || rollback.BindingID != "binding" {
 		t.Fatal(rollback)
 	}
+	if _, err := db.Cancel(ctx, rollback.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB().ExecContext(ctx, `UPDATE runtime_bindings SET power_state='stopped',observed_state='stopped' WHERE id='binding'`); err != nil {
+		t.Fatal(err)
+	}
+	next := route
+	next.BundleID = "upgraded-checkpoint-bundle"
+	if err := db.UpgradeRuntimeBundle(ctx, next, "checkpoint.sock", route.BundleID, json.RawMessage(`{"contracts":{"state_reader_id":"test-reader","managed_statepoint":1}}`)); err != nil {
+		t.Fatal(err)
+	}
+	s = New(lifecycle.New(db, rt.NewResolver(nil, map[rt.BundleRoute]rt.Adapter{next: worker}), config.Defaults()), catalog, nil)
+	call(http.MethodPost, base+"/snap_checkpoint_0/rollback", request, "old-rollback", revision(), http.StatusConflict, nil)
+	call(http.MethodDelete, base+"/snap_checkpoint_0", `{}`, "delete-after-upgrade", 1, http.StatusAccepted, &removed)
+	if removed.RuntimeBundleID != next.BundleID {
+		t.Fatalf("deletion did not use installed route: %+v", removed)
+	}
+	removed, err = db.GetOperation(ctx, removed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.deleteVMSnapshot(ctx, &lifecycle.Job{Engine: s.Engine, Op: removed, Runtime: worker}); err != nil {
+		t.Fatal(err)
+	}
+	if worker.released != "capture-snap_checkpoint_0" {
+		t.Fatalf("released %q after upgrade", worker.released)
+	}
+	call(http.MethodGet, base+"/snap_checkpoint_0", "", "", 0, http.StatusNotFound, nil)
 }

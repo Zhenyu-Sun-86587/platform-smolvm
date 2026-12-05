@@ -157,7 +157,7 @@ func (s *Server) artifactRoutes() {
 					return rt.ErrUnsupported
 				}
 				admitRuntime = func(rt.BundleRoute, string) error {
-					_, err := s.StatePointStorageWorker(r.Context(), snap)
+					_, err := s.StatePointReleaseWorker(r.Context(), snap)
 					return err
 				}
 				kind = rt.VMSnapshotDelete

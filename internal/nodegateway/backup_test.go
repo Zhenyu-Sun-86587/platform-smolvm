@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,6 +26,89 @@ import (
 
 func backupID(scope nodeproto.Route) string {
 	return "test-backup-" + nodeproto.BackupSuffix(scope.RuntimeInstanceID, scope.BundleDigest)
+}
+
+func TestRemoteStatePointReleaseUsesHistoricalBundleOnOriginalServe(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("Worker transport requires root peer credentials")
+	}
+	socket := filepath.Join(t.TempDir(), "worker.sock")
+	listener, err := net.ListenUnix("unixpacket", &net.UnixAddr{Name: socket, Net: "unixpacket"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	oldBundle := "sha256:" + strings.Repeat("a", 64)
+	if oldBundle == testRoute.BundleDigest {
+		oldBundle = "sha256:" + strings.Repeat("b", 64)
+	}
+	requests := make(chan string, 8)
+	go func() {
+		for {
+			conn, err := listener.AcceptUnix()
+			if err != nil {
+				return
+			}
+			func() {
+				defer conn.Close()
+				var in struct {
+					Protocol  string `json:"protocol"`
+					RequestID string `json:"request_id"`
+					Method    string `json:"method"`
+					Bundle    string `json:"bundle_digest"`
+					Operation string `json:"operation_id"`
+				}
+				if err := json.NewDecoder(conn).Decode(&in); err != nil {
+					t.Error(err)
+					return
+				}
+				requests <- in.Method + ":" + in.Bundle
+				var result any
+				switch in.Method {
+				case "QueryOperation":
+					serve := testRoute.LocalInstanceID
+					if in.Operation == "other-capture" {
+						serve = "other-serve"
+					}
+					result = rt.OperationReceipt{OperationID: in.Operation, RouteID: "deep", BundleDigest: oldBundle,
+						InstanceID: nodeproto.ManagedInstanceID(serve, "same-name"), Kind: rt.VMSnapshot, Phase: "COMPLETED", Revision: 1,
+						StatePoint: &rt.StatePointProgress{CaptureID: "point", ManifestDigest: testDigest}}
+				case "ReleaseStatePoint":
+					result = map[string]string{"capture_id": "point", "manifest_digest": testDigest, "phase": "released"}
+				default:
+					t.Errorf("unexpected Worker method %s", in.Method)
+					return
+				}
+				if err := json.NewEncoder(conn).Encode(map[string]any{"protocol": in.Protocol, "request_id": in.RequestID, "result": result}); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+	}()
+	ca := newTestCA(t)
+	controller, pin := ca.leaf(t, nodeproto.ControllerURI(testAuthority), x509.ExtKeyUsageClientAuth)
+	node := testNode(t, ca, testAuthority, testRoute, fake("worker-a"), testState(t, filepath.Join(t.TempDir(), "journal"), testAuthority), controller, pin,
+		func(s *Server, _ *http.ServeMux) {
+			r := s.routes[testRoute]
+			r.Worker = workerclient.Client{Socket: socket, Bundle: testRoute.BundleDigest}
+			s.routes[testRoute] = r
+		})
+	adapter := node.client.Adapter(testRoute)
+	if err := adapter.ReleaseStatePoint(t.Context(), "point", testDigest, "own-capture", oldBundle); err != nil {
+		t.Fatal(err)
+	}
+	var failure *nodeproto.Failure
+	if err := adapter.ReleaseStatePoint(t.Context(), "point", testDigest, "other-capture", oldBundle); !errors.As(err, &failure) || failure.Code != nodeproto.CodeRoute {
+		t.Fatalf("release was not denied for a different Serve: %v", err)
+	}
+	want := []string{"QueryOperation:" + oldBundle, "ReleaseStatePoint:" + oldBundle, "QueryOperation:" + oldBundle}
+	var got []string
+	for len(requests) > 0 {
+		got = append(got, <-requests)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Worker requests = %v, want %v", got, want)
+	}
 }
 
 func TestBackupCapturesRequireOriginalServeAndSourceOperation(t *testing.T) {

@@ -20,6 +20,18 @@ func scopedBackup(id string, scope nodeproto.Route) bool {
 	return nodeproto.ValidID(id) && strings.HasSuffix(id, "-"+nodeproto.BackupSuffix(scope.RuntimeInstanceID, scope.BundleDigest))
 }
 
+func backupScope(id, sourceBundle string, scope nodeproto.Route) (nodeproto.Route, bool) {
+	if sourceBundle != "" {
+		// Only StatePoint archives have a historical scope. General backup
+		// selections (including standalone disk generations) use the installed bundle.
+		if !strings.HasPrefix(id, "archive-") || !nodeproto.ValidDigest(sourceBundle) {
+			return scope, false
+		}
+		scope.BundleDigest = sourceBundle
+	}
+	return scope, scopedBackup(id, scope)
+}
+
 type backupSource struct {
 	file     *os.File
 	size     int64
@@ -104,12 +116,28 @@ func backupRPC[T any](s *Server, mux *http.ServeMux, slots chan struct{}, path s
 func (s *Server) registerBackups(mux *http.ServeMux) {
 	slots := make(chan struct{}, 2)
 	backupRPC(s, mux, slots, nodeproto.BackupManifestPath, func(ctx context.Context, scope nodeproto.Route, r Route, in nodeproto.BackupSelection) (backupSource, error) {
-		if !scopedBackup(in.ID, scope) || r.LoadManifest == nil || r.Reader != in.Reader || len(in.Captures)+len(in.Generations) == 0 || len(in.Captures)+len(in.Generations) > 4096 {
+		source, ok := backupScope(in.ID, in.SourceBundle, scope)
+		if !ok || len(in.Captures)+len(in.Generations) == 0 || len(in.Captures)+len(in.Generations) > 4096 {
 			return backupSource{}, rt.ErrInvalid
 		}
+		raw := in.SourceManifest
+		if in.SourceBundle == "" {
+			if len(raw) != 0 || r.LoadManifest == nil || r.Reader != in.Reader {
+				return backupSource{}, rt.ErrInvalid
+			}
+			var err error
+			raw, err = r.LoadManifest()
+			if err != nil {
+				return backupSource{}, err
+			}
+		} else if len(in.Captures) != 1 || len(in.Generations) != 0 || len(raw) == 0 {
+			return backupSource{}, rt.ErrInvalid
+		}
+		worker := r.Worker
+		worker.Bundle = source.BundleDigest
 		proof, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
-		if err := verifyBackupCaptures(proof, scope, in.Captures, r.Worker.QueryOperation); err != nil {
+		if err := verifyBackupCaptures(proof, source, in.Captures, worker.QueryOperation); err != nil {
 			return backupSource{}, err
 		}
 		for _, id := range in.Generations {
@@ -120,11 +148,7 @@ func (s *Server) registerBackups(mux *http.ServeMux) {
 				return backupSource{}, backupOwnershipError(err)
 			}
 		}
-		raw, err := r.LoadManifest()
-		if err != nil {
-			return backupSource{}, err
-		}
-		f, d, err := r.Worker.PrepareBackup(ctx, wc.BackupSelection{ID: in.ID, Reader: r.Reader, Captures: in.Captures, Generations: in.Generations, BundleManifest: raw, RequireMemberDigests: in.RequireMemberDigests})
+		f, d, err := worker.PrepareBackup(ctx, wc.BackupSelection{ID: in.ID, Reader: in.Reader, Captures: in.Captures, Generations: in.Generations, BundleManifest: raw, RequireMemberDigests: in.RequireMemberDigests})
 		if err != nil {
 			if in.RequireMemberDigests && wc.UnsupportedBackupDigests(err) {
 				return backupSource{}, rt.ErrUnsupported
@@ -139,17 +163,23 @@ func (s *Server) registerBackups(mux *http.ServeMux) {
 		return backupSource{file: f, size: info.Size(), manifest: d}, nil
 	})
 	backupRPC(s, mux, slots, nodeproto.BackupMemberPath, func(ctx context.Context, scope nodeproto.Route, r Route, in nodeproto.BackupMember) (backupSource, error) {
-		if !scopedBackup(in.ID, scope) || !nodeproto.ValidMember(in.Member) {
+		source, ok := backupScope(in.ID, in.SourceBundle, scope)
+		if !ok || !nodeproto.ValidMember(in.Member) {
 			return backupSource{}, rt.ErrInvalid
 		}
-		f, size, err := r.Worker.OpenBackupMember(ctx, in.ID, in.Member)
+		worker := r.Worker
+		worker.Bundle = source.BundleDigest
+		f, size, err := worker.OpenBackupMember(ctx, in.ID, in.Member)
 		return backupSource{file: f, size: size}, err
 	})
 	scopedRPC(s, mux, nodeproto.BackupReleasePath, func(ctx context.Context, scope nodeproto.Route, r Route, in nodeproto.BackupMember) (nodeproto.WorkerResult[nodeproto.Empty], error) {
-		if !scopedBackup(in.ID, scope) || in.Member != "" {
+		source, ok := backupScope(in.ID, in.SourceBundle, scope)
+		if !ok || in.Member != "" {
 			return workerResult(nodeproto.Empty{}, rt.ErrInvalid)
 		}
-		return workerResult(nodeproto.Empty{}, r.Worker.ReleaseBackup(ctx, in.ID))
+		worker := r.Worker
+		worker.Bundle = source.BundleDigest
+		return workerResult(nodeproto.Empty{}, worker.ReleaseBackup(ctx, in.ID))
 	})
 }
 
