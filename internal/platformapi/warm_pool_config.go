@@ -46,6 +46,7 @@ func (s *Server) putWarmPoolConfig(w http.ResponseWriter, r *http.Request, princ
 			return registry.MutationResult{}, registry.ErrRevision
 		}
 		targets := make([]config.WarmPoolTarget, 0, len(body.Profiles))
+		profileKeys := make([]string, 0, len(body.Profiles))
 		seen := map[config.WarmPoolProfile]bool{}
 		for _, input := range body.Profiles {
 			p := input.WarmPoolProfile
@@ -83,8 +84,10 @@ func (s *Server) putWarmPoolConfig(w http.ResponseWriter, r *http.Request, princ
 			}
 			seen[p] = true
 			targets = append(targets, config.WarmPoolTarget{WarmPoolProfile: p, TargetReady: count})
+			profileKeys = append(profileKeys, string(lifecycle.JSON(p)))
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM warm_pool_pauses"); err != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM warm_pool_pauses WHERE profile NOT IN (SELECT value FROM json_each(?))",
+			string(lifecycle.JSON(profileKeys))); err != nil {
 			return registry.MutationResult{}, err
 		}
 		v.WarmPool = &targets

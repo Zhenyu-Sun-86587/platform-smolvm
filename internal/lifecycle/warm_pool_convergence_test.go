@@ -144,7 +144,7 @@ func TestWarmPoolBackoffSurvivesRetirement(t *testing.T) {
 		}
 		tick()
 		tick()
-		if matched, err := e.TriggerWarmPool(t.Context(), p.TemplateID, p.RuntimeInstanceID); err != nil || matched != 1 {
+		if matched, err := e.TriggerWarmPool(t.Context(), WarmPoolFilter{Profile: &p}); err != nil || matched != 1 {
 			t.Fatal(matched, err)
 		}
 		<-e.warmPoolWake
@@ -286,12 +286,12 @@ func testWarmPoolRestartResizeAndDrain(t *testing.T) {
 	tick()
 	e = New(e.DB, e.runtimes, e.Config)
 	converge(1)
-	if count, err := e.DrainWarmPool(ctx, p.TemplateID, p.RuntimeInstanceID); err != nil || count != 1 {
+	if count, err := e.DrainWarmPool(ctx, WarmPoolFilter{Profile: &p}); err != nil || count != 1 {
 		t.Fatal(count, err)
 	}
 	e = New(e.DB, e.runtimes, e.Config)
 	converge(0)
-	if _, err := e.TriggerWarmPool(ctx, p.TemplateID, p.RuntimeInstanceID); err != nil {
+	if _, err := e.TriggerWarmPool(ctx, WarmPoolFilter{Profile: &p}); err != nil {
 		t.Fatal(err)
 	}
 	e = New(e.DB, e.runtimes, e.Config)

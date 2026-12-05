@@ -95,7 +95,7 @@ matching guest adapter and keeps support for the previously verified 1.5.18.
 After installing a tool, an owner can configure the child's model account in
 Sandbox Platform. To use a provider login already stored in the guest, sign in
 as the `sandbox` account on that child and select `--guest-account` when
-starting the session. For Codex use `sudo -u sandbox -H codex login --device-auth`.
+starting the session. For Codex use `sudo -u pock -H codex login --device-auth`.
 Check `sandboxctl guest agent harnesses CHILD` again before dispatching work.
 
 ## Software desktop

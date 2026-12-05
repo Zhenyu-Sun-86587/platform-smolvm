@@ -11,3 +11,7 @@ type NativeGuestControl interface {
 	GuestExec(context.Context, ExecutionRef, ExecRequest) (ExecResult, error)
 	GuestUpload(context.Context, ExecutionRef, string, io.Reader, FileOptions) error
 }
+
+type GuestCapabilityReader interface {
+	GuestCapabilities(context.Context, ExecutionRef) ([]string, error)
+}

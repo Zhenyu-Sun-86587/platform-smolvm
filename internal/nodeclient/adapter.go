@@ -21,19 +21,19 @@ type Adapter struct {
 }
 
 var (
-	_ rt.Adapter                        = (*Adapter)(nil)
-	_ rt.NativeStopControl              = (*Adapter)(nil)
-	_ rt.NativeLauncher                 = (*Adapter)(nil)
-	_ rt.NativeForkControl              = (*Adapter)(nil)
-	_ rt.ForkRetryControl               = (*Adapter)(nil)
-	_ rt.ForkCancelControl              = (*Adapter)(nil)
-	_ rt.StatePointControl              = (*Adapter)(nil)
-	_ rt.NativeGuestControl             = (*Adapter)(nil)
-	_ rt.BootEnvironmentLauncher        = (*Adapter)(nil)
+	_ rt.Adapter                          = (*Adapter)(nil)
+	_ rt.NativeStopControl                = (*Adapter)(nil)
+	_ rt.NativeLauncher                   = (*Adapter)(nil)
+	_ rt.NativeForkControl                = (*Adapter)(nil)
+	_ rt.ForkRetryControl                 = (*Adapter)(nil)
+	_ rt.ForkCancelControl                = (*Adapter)(nil)
+	_ rt.StatePointControl                = (*Adapter)(nil)
+	_ rt.NativeGuestControl               = (*Adapter)(nil)
+	_ rt.BootEnvironmentLauncher          = (*Adapter)(nil)
 	_ rt.MigrationBootEnvironmentLauncher = (*Adapter)(nil)
-	_ rt.GuestRelayBridge               = (*Adapter)(nil)
-	_ rt.VolumeControl                  = (*Adapter)(nil)
-	_ rt.VolumeConsumerResolver         = (*Adapter)(nil)
+	_ rt.GuestRelayBridge                 = (*Adapter)(nil)
+	_ rt.VolumeControl                    = (*Adapter)(nil)
+	_ rt.VolumeConsumerResolver           = (*Adapter)(nil)
 )
 
 func (c *Client) Adapter(route nodeproto.Route) *Adapter {
@@ -58,7 +58,9 @@ func (a *Adapter) AcceptGuestRelay(ctx context.Context, in rt.GuestRelayScope) (
 	return openStream(ctx, a, nodeproto.GuestRelayStreamPath, in)
 }
 
-func (a *Adapter) AuthorizeGuestRelay(ctx context.Context) error { return a.client.authorizeRequest(ctx) }
+func (a *Adapter) AuthorizeGuestRelay(ctx context.Context) error {
+	return a.client.authorizeRequest(ctx)
+}
 
 func (c *Client) Sample(ctx context.Context, in nodeproto.SampleRequest) (nodeproto.SampleReply, error) {
 	return request[nodeproto.SampleRequest, nodeproto.SampleReply](ctx, c, nodeproto.Route{}, nodeproto.SamplePath, in)
@@ -174,6 +176,10 @@ func (a *Adapter) SystemLaunchCapabilities(ctx context.Context) (rt.SystemLaunch
 func (a *Adapter) GuestPing(ctx context.Context, ref rt.ExecutionRef) error {
 	_, err := call[rt.ExecutionRef, nodeproto.Empty](ctx, a, nodeproto.GuestPingPath, ref)
 	return err
+}
+
+func (a *Adapter) GuestCapabilities(ctx context.Context, ref rt.ExecutionRef) ([]string, error) {
+	return call[rt.ExecutionRef, []string](ctx, a, nodeproto.GuestCapabilitiesPath, ref)
 }
 
 func (a *Adapter) GuestExec(ctx context.Context, ref rt.ExecutionRef, in rt.ExecRequest) (rt.ExecResult, error) {

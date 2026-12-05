@@ -33,14 +33,14 @@ func typedRPC[A, In, Out any](s *Server, mux *http.ServeMux, path string, f func
 	})
 }
 
-func typedGuestRPC[In, Out any](s *Server, mux *http.ServeMux, path string, refOf func(In) rt.ExecutionRef,
-	f func(context.Context, rt.NativeGuestControl, In) (Out, error)) {
+func typedGuestRPC[A, In, Out any](s *Server, mux *http.ServeMux, path string, refOf func(In) rt.ExecutionRef,
+	f func(context.Context, A, In) (Out, error)) {
 	guestRPC(s, mux, path, func(ctx context.Context, route Route, in In) (Out, error) {
 		var zero Out
 		if !nodeproto.ValidExecution(refOf(in)) {
 			return zero, rt.ErrInvalid
 		}
-		a, err := require[rt.NativeGuestControl](route)
+		a, err := require[A](route)
 		if err != nil {
 			return zero, err
 		}
@@ -100,6 +100,10 @@ func (s *Server) registerRuntimeRPC(mux *http.ServeMux) {
 	typedGuestRPC(s, mux, nodeproto.GuestPingPath, func(in rt.ExecutionRef) rt.ExecutionRef { return in },
 		func(ctx context.Context, a rt.NativeGuestControl, in rt.ExecutionRef) (nodeproto.Empty, error) {
 			return nodeproto.Empty{}, a.GuestPing(ctx, in)
+		})
+	typedGuestRPC(s, mux, nodeproto.GuestCapabilitiesPath, func(in rt.ExecutionRef) rt.ExecutionRef { return in },
+		func(ctx context.Context, a rt.GuestCapabilityReader, in rt.ExecutionRef) ([]string, error) {
+			return a.GuestCapabilities(ctx, in)
 		})
 	typedGuestRPC(s, mux, nodeproto.GuestExecPath, func(in nodeproto.GuestExec) rt.ExecutionRef { return in.Expected },
 		func(ctx context.Context, a rt.NativeGuestControl, in nodeproto.GuestExec) (rt.ExecResult, error) {

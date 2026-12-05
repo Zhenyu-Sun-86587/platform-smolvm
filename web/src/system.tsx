@@ -454,7 +454,8 @@ function Templates({ actions, revision, id }: Omit<Props, "tab">) {
   const [pending, setPending] = useState<"warm" | "drain">()
   const [receipt, setReceipt] = useState<"warm" | "drain">()
   const polling = useRef(false)
-  const warmCheck = useRef<{ template_id?: string; runtime_instance_id?: string; until: number } | undefined>(undefined)
+  type Profile = Pick<WarmPoolStatus, "template_id" | "runtime_instance_id" | "cpu_count" | "memory_mib" | "memory_fork_profile">
+  const warmCheck = useRef<{ profile?: Profile; until: number } | undefined>(undefined)
   useEffect(() => {
     const abort = new AbortController()
     let timer: number
@@ -466,8 +467,10 @@ function Templates({ actions, revision, id }: Omit<Props, "tab">) {
         setReadError(undefined)
         // A warm request wakes the scheduler before it allocates the first slot.
         const check = warmCheck.current
+        const profile = check?.profile
         const awaitingStart = check && Date.now() < check.until && next.items.some(slot =>
-          (!check.template_id || slot.template_id === check.template_id && slot.runtime_instance_id === check.runtime_instance_id)
+          (!profile || slot.template_id === profile.template_id && slot.runtime_instance_id === profile.runtime_instance_id
+            && slot.cpu_count === profile.cpu_count && slot.memory_mib === profile.memory_mib && slot.memory_fork_profile === profile.memory_fork_profile)
           && (slot.status === "idle" || slot.status === "ready") && slot.ready_slots < (slot.target_ready ?? 1))
         if (!awaitingStart) warmCheck.current = undefined
         polling.current = Boolean(awaitingStart) || next.items.some(slot => slot.warming_slots > 0 || slot.draining_slots > 0)
@@ -484,13 +487,16 @@ function Templates({ actions, revision, id }: Omit<Props, "tab">) {
   }, [revision])
 
   async function request(action: "warm" | "drain", slot?: WarmPoolStatus) {
-    const filter = slot ? { template_id: slot.template_id, runtime_instance_id: slot.runtime_instance_id } : {}
+    const profile: Profile | undefined = slot && {
+      template_id: slot.template_id, runtime_instance_id: slot.runtime_instance_id, cpu_count: slot.cpu_count,
+      memory_mib: slot.memory_mib, memory_fork_profile: slot.memory_fork_profile,
+    }
     setPending(action)
     setReceipt(undefined)
     setActionError(undefined)
     try {
-      const result = await actions.mutate<Pick<Pool, "items">>("warm-pool/" + action, filter)
-      warmCheck.current = action === "warm" ? { ...filter, until: Date.now() + 30000 } : undefined
+      const result = await actions.mutate<Pick<Pool, "items">>("warm-pool/" + action, { profile })
+      warmCheck.current = action === "warm" ? { profile, until: Date.now() + 30000 } : undefined
       polling.current = action === "warm" || result.items.some(slot => slot.warming_slots > 0 || slot.draining_slots > 0)
       setPool(previous => ({ ...previous, items: result.items }))
       setReceipt(action)
@@ -498,8 +504,8 @@ function Templates({ actions, revision, id }: Omit<Props, "tab">) {
   }
   const warm = (slot?: WarmPoolStatus) => { void request("warm", slot).catch(setActionError) }
   const drain = (slot?: WarmPoolStatus) => actions.dialog({
-    title: slot ? t("Drain template warm pool", "清空模板预热池") : t("Drain warm pool", "清空预热池"),
-    description: slot ? t(`Drain idle warm-pool slots for ${slot.template_name || t("Template", "模板")} and pause automatic warming for this template.`, `清空模板 ${slot.template_name || t("Template", "模板")} 的空闲预热实例，并暂停自动预热。`)
+    title: slot ? t("Drain warm-pool profile", "清空选中的预热规格") : t("Drain warm pool", "清空预热池"),
+    description: slot ? t(`Drain the idle instances for this ${slot.cpu_count} vCPU / ${slot.memory_mib} MiB profile and pause its automatic warming.`, `回收该 ${slot.cpu_count} vCPU / ${slot.memory_mib} MiB 规格的空闲预热实例，并暂停此规格的自动预热。`)
       : t("Reclaim all idle warm-pool standby instances and pause automatic pre-warming until you warm the pool again.", "回收预热池中的空闲待机实例，并暂停自动预热。再次预热后将恢复。"),
     submit: t("Drain", "清空"), destructive: true, act: () => request("drain", slot),
   })

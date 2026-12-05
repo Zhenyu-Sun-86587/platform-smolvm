@@ -112,9 +112,7 @@ func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Bindin
 	}
 	needsHostname := name != "" && evidence.Hostname != SanitizeGuestHostname(name)
 	var capabilities []string
-	if inspection, ok := adapter.(interface {
-		GuestCapabilities(context.Context, rt.ExecutionRef) ([]string, error)
-	}); ok {
+	if inspection, ok := adapter.(rt.GuestCapabilityReader); ok {
 		capabilities, err = inspection.GuestCapabilities(probe, ref)
 	} else if !needsHostname {
 		// The scoped identity exec below also proves Guest Agent reachability.

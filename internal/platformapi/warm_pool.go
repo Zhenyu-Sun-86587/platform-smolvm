@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/lifecycle"
+	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 )
 
@@ -29,13 +31,8 @@ type warmPoolStatus struct {
 	PreparationMS     *int64 `json:"preparation_ms,omitempty"`
 }
 
-type warmPoolActionRequest struct {
-	TemplateID        string `json:"template_id,omitempty"`
-	RuntimeInstanceID string `json:"runtime_instance_id,omitempty"`
-}
-
-func decodeOptionalWarmPoolAction(r *http.Request) (warmPoolActionRequest, error) {
-	var req warmPoolActionRequest
+func decodeOptionalWarmPoolAction(r *http.Request) (lifecycle.WarmPoolFilter, error) {
+	var req lifecycle.WarmPoolFilter
 	if r.Body == nil {
 		return req, nil
 	}
@@ -48,6 +45,10 @@ func decodeOptionalWarmPoolAction(r *http.Request) (warmPoolActionRequest, error
 	}
 	req.TemplateID = strings.TrimSpace(req.TemplateID)
 	req.RuntimeInstanceID = strings.TrimSpace(req.RuntimeInstanceID)
+	if p := req.Profile; p != nil &&
+		(p.TemplateID == "" || p.RuntimeInstanceID == "" || p.CPUCount == 0 || p.MemoryMiB < 128) {
+		return req, registry.ErrInvalid
+	}
 	return req, nil
 }
 
@@ -71,7 +72,7 @@ func (s *Server) registerWarmPoolRoutes() {
 		if err != nil {
 			return err
 		}
-		matched, err := s.TriggerWarmPool(r.Context(), req.TemplateID, req.RuntimeInstanceID)
+		matched, err := s.TriggerWarmPool(r.Context(), req)
 		if err != nil {
 			return err
 		}
@@ -89,7 +90,7 @@ func (s *Server) registerWarmPoolRoutes() {
 		if err != nil {
 			return err
 		}
-		matched, err := s.DrainWarmPool(r.Context(), req.TemplateID, req.RuntimeInstanceID)
+		matched, err := s.DrainWarmPool(r.Context(), req)
 		if err != nil {
 			return err
 		}

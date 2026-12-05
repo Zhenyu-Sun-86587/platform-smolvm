@@ -38,6 +38,7 @@ const (
 	BootCapabilityPath    = Prefix + "/capabilities/system-launch"
 	StatePointCapPath     = Prefix + "/capabilities/statepoint"
 	GuestPingPath         = Prefix + "/guest/ping"
+	GuestCapabilitiesPath = Prefix + "/guest/capabilities"
 	GuestExecPath         = Prefix + "/guest/exec"
 	GuestUploadPath       = Prefix + "/guest/upload"
 	ServiceStreamPath     = Prefix + "/streams/service"

@@ -225,12 +225,30 @@ func TestPutWarmPoolConfig(t *testing.T) {
 	if list.Revision != 2 || len(list.Items) != 2 || list.Items[0].TargetReady != 8 || list.Items[1].CPUCount != 1 {
 		t.Fatal(list)
 	}
+	var action struct{ Matched int }
+	profile := `{"profile":{"template_id":"debian","runtime_instance_id":"serve","cpu_count":2,"memory_mib":2048}}`
+	f.request("POST", "/v1/warm-pool/drain", profile, "drain-one", token, 0, 200, &action)
+	if action.Matched != 1 {
+		t.Fatalf("drain matched %d profiles", action.Matched)
+	}
+	assertPaused := func(index int, want bool) {
+		t.Helper()
+		paused, err := s.IsWarmPoolPaused(ctx, db.ReadDB(), resp.Profiles[index].WarmPoolProfile)
+		if err != nil || paused != want {
+			t.Fatalf("profile %d paused=%t, want %t: %v", index, paused, want, err)
+		}
+	}
+	assertPaused(0, true)
+	assertPaused(1, false)
 	f.request("PUT", path, strings.Replace(profiles, `"target_ready":8`, `"target_ready":0`, 1), "zero", token, 2, 200, nil)
+	assertPaused(0, true)
+	assertPaused(1, false)
 	targets, _, err := s.WarmPoolTargets(ctx, db.ReadDB())
 	if err != nil || len(targets) != 2 || targets[0].TargetReady != 0 {
 		t.Fatal(targets, err)
 	}
 	f.request("PUT", path, `{"profiles":[]}`, "clear", token, 3, 200, nil)
+	assertPaused(0, false)
 	f.request("GET", "/v1/warm-pool", "", "", token, 0, 200, &list)
 	if len(list.Items) != 0 || list.Revision != 4 {
 		t.Fatal(list)

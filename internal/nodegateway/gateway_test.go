@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -107,6 +108,12 @@ func (f *fakeRuntime) Observe(context.Context, string) (rt.Observation, error) {
 	return rt.Observation{Name: "same-vm", Image: f.name, State: rt.StateRunning}, nil
 }
 func (f *fakeRuntime) GuestPing(context.Context, rt.ExecutionRef) error { return nil }
+func (f *fakeRuntime) GuestCapabilities(_ context.Context, ref rt.ExecutionRef) ([]string, error) {
+	if ref != testRef {
+		return nil, rt.ErrConflict
+	}
+	return []string{f.name, rt.SystemFileTransferCapability, rt.SystemExecStreamCapability}, nil
+}
 func (f *fakeRuntime) GuestExec(_ context.Context, ref rt.ExecutionRef, _ rt.ExecRequest) (rt.ExecResult, error) {
 	if ref != testRef {
 		return rt.ExecResult{}, rt.ErrConflict
@@ -491,6 +498,15 @@ func TestIdentityScopeAndTypedRequests(t *testing.T) {
 		res, err := client.GuestExec(ctx, testRef, rt.ExecRequest{Command: []string{"hostname"}})
 		if err != nil || string(res.Stdout) != want {
 			t.Fatalf("shared local name/identity resolved to the wrong Worker: %+v / %v", res, err)
+		}
+		capabilities, err := client.GuestCapabilities(ctx, testRef)
+		if err != nil || !slices.Equal(capabilities, []string{want, rt.SystemFileTransferCapability, rt.SystemExecStreamCapability}) {
+			t.Fatalf("Guest capabilities resolved to the wrong Worker: %v / %v", capabilities, err)
+		}
+		stale := testRef
+		stale.ExecutionEpoch++
+		if _, err := client.GuestCapabilities(ctx, stale); err == nil {
+			t.Fatal("Guest capabilities accepted a stale execution")
 		}
 	}
 }

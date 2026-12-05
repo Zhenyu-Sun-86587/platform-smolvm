@@ -34,7 +34,7 @@ import { Branches } from "./branches"
 import { SnapshotTransferStatus } from "./features/catalog/SnapshotTransferStatus"
 import { MachineSpecPanel } from "./features/machine-spec/MachineSpecPanel"
 import { friendlyText, hasOpaqueID, machineCLIArg } from "./display"
-import { guestWorkspace } from "./guest-workspace"
+import { guestUser, guestWorkspace } from "./guest-workspace"
 import { guestWorkspaceCommand } from "./interactive-shell"
 import { operationTarget, rememberManagedSnapshot } from "./features/operations/OperationResults"
 const Terminal = lazy(() => import("./Terminal"))
@@ -53,13 +53,13 @@ const aliases: Record<string, string> = { services: "networking", snapshots: "ch
 const commandFields = () => [
   { name: "command", label: t("Command", "命令"), type: "textarea" as const, required: true },
   { name: "cwd", label: t("Guest working directory", "客户机工作目录"), value: guestWorkspace },
-  { name: "user", label: t("Guest user", "客户机用户"), value: "sandbox" }
+  { name: "user", label: t("Guest user", "客户机用户"), value: guestUser }
 ]
 function command(form: FormData) {
   const argv = ["/bin/sh", "-c", str(form, "command")]
   const cwd = str(form, "cwd") || undefined
   const user = str(form, "user") || undefined
-  return cwd === guestWorkspace && user === "sandbox" ? guestWorkspaceCommand(argv) : { argv, cwd, user }
+  return cwd === guestWorkspace && user === guestUser ? guestWorkspaceCommand(argv) : { argv, cwd, user }
 }
 const taskID = (value: Task) => value.task_id ?? value.id ?? ""
 

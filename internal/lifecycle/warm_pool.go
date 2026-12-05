@@ -115,14 +115,16 @@ func (e *Engine) runWarmPool(ctx context.Context) {
 	}
 }
 
-func matchWarmPoolFilter(p config.WarmPoolProfile, templateID, runtimeInstanceID string) bool {
-	if templateID != "" && p.TemplateID != templateID {
-		return false
-	}
-	if runtimeInstanceID != "" && p.RuntimeInstanceID != runtimeInstanceID {
-		return false
-	}
-	return true
+type WarmPoolFilter struct {
+	TemplateID        string                  `json:"template_id,omitempty"`
+	RuntimeInstanceID string                  `json:"runtime_instance_id,omitempty"`
+	Profile           *config.WarmPoolProfile `json:"profile,omitempty"`
+}
+
+func (f WarmPoolFilter) matches(p config.WarmPoolProfile) bool {
+	return (f.TemplateID == "" || p.TemplateID == f.TemplateID) &&
+		(f.RuntimeInstanceID == "" || p.RuntimeInstanceID == f.RuntimeInstanceID) &&
+		(f.Profile == nil || p == *f.Profile)
 }
 
 func (e *Engine) ApplyWarmPoolConfig() {
@@ -149,15 +151,15 @@ func (e *Engine) IsWarmPoolPaused(ctx context.Context, q interface {
 	return paused, err
 }
 
-func (e *Engine) TriggerWarmPool(ctx context.Context, templateID, runtimeInstanceID string) (int, error) {
-	return e.setWarmPoolPause(ctx, templateID, runtimeInstanceID, false)
+func (e *Engine) TriggerWarmPool(ctx context.Context, filter WarmPoolFilter) (int, error) {
+	return e.setWarmPoolPause(ctx, filter, false)
 }
 
-func (e *Engine) DrainWarmPool(ctx context.Context, templateID, runtimeInstanceID string) (int, error) {
-	return e.setWarmPoolPause(ctx, templateID, runtimeInstanceID, true)
+func (e *Engine) DrainWarmPool(ctx context.Context, filter WarmPoolFilter) (int, error) {
+	return e.setWarmPoolPause(ctx, filter, true)
 }
 
-func (e *Engine) setWarmPoolPause(ctx context.Context, templateID, runtimeInstanceID string, pause bool) (int, error) {
+func (e *Engine) setWarmPoolPause(ctx context.Context, filter WarmPoolFilter, pause bool) (int, error) {
 	var matched []config.WarmPoolProfile
 	err := e.DB.Write(ctx, func(tx *sql.Tx) error {
 		targets, _, err := e.WarmPoolTargets(ctx, tx)
@@ -173,7 +175,7 @@ func (e *Engine) setWarmPoolPause(ctx context.Context, templateID, runtimeInstan
 		}
 		for _, target := range targets {
 			p := target.WarmPoolProfile
-			if !matchWarmPoolFilter(p, templateID, runtimeInstanceID) {
+			if !filter.matches(p) {
 				continue
 			}
 			matched = append(matched, p)
