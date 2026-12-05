@@ -99,7 +99,7 @@ func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Bindin
 		ref != binding.ExecutionRef() && !x.Native.VerifiedLaunch && !x.Native.VerifiedRestore {
 		return ""
 	}
-	profile, name, release, err := e.systemGuestProfile(ctx, binding)
+	profile, name, _, err := e.systemGuestProfile(ctx, binding)
 	if err != nil || profile.BootMode != rt.BootSystem {
 		return ""
 	}
@@ -124,30 +124,10 @@ func (e *Engine) observeSystemGuest(ctx context.Context, binding registry.Bindin
 		return ""
 	}
 	if needsHostname {
-		var toolsReady, toolsDeadline <-chan struct{}
-		if e.GuestTools != nil && release == rt.SystemBootProfile && ref == binding.ExecutionRef() && binding.PowerState == registry.PowerRunning {
-			// Prepare the CLI alongside the initial hostname. The user command
-			// entry points will require the result for this execution.
-			install, stop := context.WithTimeout(ctx, guestToolsAdmissionTimeout)
-			defer stop()
-			done := make(chan struct{})
-			toolsReady = done
-			toolsDeadline = install.Done()
-			go func() {
-				defer close(done)
-				_ = e.installGuestTools(install, binding)
-			}()
-		}
 		evidence.Hostname = e.reconcileGuestHostname(probe, guest, binding, ref, name)
 		if evidence.Hostname == "" {
 			x.GuestManagementEvidence = JSON(nativeSSHEvidence{Execution: ref, GuestToolsDigest: evidence.GuestToolsDigest})
 			return ""
-		}
-		if toolsReady != nil {
-			select {
-			case <-toolsReady:
-			case <-toolsDeadline:
-			}
 		}
 	}
 	x.GuestManagementStatus = "ready"
@@ -204,7 +184,17 @@ func (e *Engine) observePublishedGuest(ctx context.Context, machine, binding str
 		if x.GuestManagementStatus == "ready" || x.GuestManagementStatus == "degraded" {
 			if err := e.DB.ObserveMachine(ctx, b.ID, x); errors.Is(err, registry.ErrStaleObservation) {
 				return false, nil
-			} else if err == nil && digest != "" {
+			} else if err != nil {
+				return true, err
+			}
+			if e.GuestTools != nil && x.GuestManagementStatus == "ready" {
+				e.workers.Go(func() {
+					install, stop := context.WithTimeout(ctx, guestToolsAdmissionTimeout)
+					defer stop()
+					_ = e.installGuestTools(install, *b)
+				})
+			}
+			if digest != "" {
 				return true, e.queueNativeSSH(ctx, *b, digest)
 			}
 		}

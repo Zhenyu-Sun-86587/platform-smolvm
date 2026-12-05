@@ -32,28 +32,41 @@ var installRelease = install + "\n" + guestidentity.LinkSkill + `
 mv -fT -- "$receipt_tmp" "$skill/release-sha256"
 `
 
-const prepareRelease = `
+var prepareRelease = `
 skill=/usr/local/share/sandbox-platform/skills/sandboxctl-guest
 if [ -x /usr/local/bin/sandboxctl ] && [ -r "$skill/SKILL.md" ] &&
    [ -r "$skill/../sandboxctl-automation/SKILL.md" ] && [ -r "$skill/../sandboxctl-desktop/SKILL.md" ] &&
+   [ -x /usr/local/sbin/sandboxctl-install-agent ] &&
    [ -x /usr/local/share/sandbox-platform/agent-tools/clipboard/xclip ] &&
    [ -r /etc/profile.d/sandbox-device-clipboard.sh ] &&
-   { [ "$2" = false ] || [ -x /usr/local/bin/sandbox-agent-session ]; } &&
-   [ "$(head -c 65 "$skill/release-sha256" 2>/dev/null || :)" = "$1" ]; then
-    printf 'current\n'
-else
-    mktemp -d /var/tmp/.sandboxctl-release.XXXXXXXX
+   { [ "$2" = false ] || [ -x /usr/local/bin/sandbox-agent-session ]; }; then
+    if [ "$(head -c 65 "$skill/release-sha256" 2>/dev/null || :)" = "$1" ]; then
+        printf 'current\n'
+        exit 0
+    fi
+    if printf '%s' "$3" | sha256sum --check --status 2>/dev/null; then
+        receipt_tmp=$(mktemp "$skill/.release.XXXXXXXX")
+        trap 'rm -f -- "$receipt_tmp"' EXIT
+        printf '%s\n' "$1" >"$receipt_tmp"
+        chmod 0644 "$receipt_tmp"
+` + guestidentity.LinkSkill + `
+        mv -fT -- "$receipt_tmp" "$skill/release-sha256"
+        printf 'current\n'
+        exit 0
+    fi
 fi
+mktemp -d /var/tmp/.sandboxctl-release.XXXXXXXX
 `
 
 var checksum = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var stagingDirectory = regexp.MustCompile(`^/var/tmp/\.sandboxctl-release\.[A-Za-z0-9]{8}$`)
 
 type Release struct {
-	payload    []byte // Compressed once for all managed guests on this server.
-	payloadSHA string
-	digest     string
-	adapter    bool
+	payload           []byte // Compressed once for all managed guests on this server.
+	payloadSHA        string
+	digest            string
+	installedManifest string
+	adapter           bool
 }
 
 // LoadInstalled loads the release CLI only when its installer supplied a receipt.
@@ -102,30 +115,33 @@ func readReleaseBinary(dir, name, receiptFile string) ([]byte, error) {
 
 func load(cli, adapter []byte) (*Release, error) {
 	type payloadFile struct {
-		name string
-		mode int64
-		data []byte
+		name, installed string
+		mode            int64
+		data            []byte
 	}
+	const skills = "/usr/local/share/sandbox-platform/skills/"
+	const support = "/usr/local/share/sandbox-platform/agent-tools/"
 	files := []payloadFile{
-		{"sandboxctl", 0755, cli},
-		{"SKILL.md", 0644, []byte(guestidentity.Skill)},
-		{"automation-SKILL.md", 0644, []byte(guestidentity.AutomationSkill)},
-		{"desktop-SKILL.md", 0644, []byte(guestidentity.DesktopSkill)},
-		{"sandboxctl-install-agent", 0755, guestidentity.InstallAgent},
-		{"clipboard-xclip", 0755, guestidentity.ClipboardXClip},
-		{"clipboard-profile.sh", 0644, guestidentity.ClipboardProfile},
+		{"sandboxctl", "/usr/local/bin/sandboxctl", 0755, cli},
+		{"SKILL.md", skills + "sandboxctl-guest/SKILL.md", 0644, []byte(guestidentity.Skill)},
+		{"automation-SKILL.md", skills + "sandboxctl-automation/SKILL.md", 0644, []byte(guestidentity.AutomationSkill)},
+		{"desktop-SKILL.md", skills + "sandboxctl-desktop/SKILL.md", 0644, []byte(guestidentity.DesktopSkill)},
+		{"sandboxctl-install-agent", "/usr/local/sbin/sandboxctl-install-agent", 0755, guestidentity.InstallAgent},
+		{"clipboard-xclip", support + "clipboard/xclip", 0755, guestidentity.ClipboardXClip},
+		{"clipboard-profile.sh", "/etc/profile.d/sandbox-device-clipboard.sh", 0644, guestidentity.ClipboardProfile},
 	}
 	if adapter != nil {
-		files = append(files, payloadFile{"sandbox-agent-session", 0755, adapter})
+		files = append(files, payloadFile{"sandbox-agent-session", "/usr/local/bin/sandbox-agent-session", 0755, adapter})
 	}
 	for _, name := range []string{"bridge.mjs", "package.json", "package-lock.json"} {
 		data, err := claudeassets.Files.ReadFile(name)
 		if err != nil {
 			return nil, err
 		}
-		files = append(files, payloadFile{"claude/" + name, 0644, data})
+		files = append(files, payloadFile{"claude/" + name, support + "claude/" + name, 0644, data})
 	}
 	var payload bytes.Buffer
+	var installedManifest strings.Builder
 	compressed, err := gzip.NewWriterLevel(&payload, gzip.BestSpeed)
 	if err != nil {
 		return nil, err
@@ -138,6 +154,7 @@ func load(cli, adapter []byte) (*Release, error) {
 		if _, err := archive.Write(f.data); err != nil {
 			return nil, err
 		}
+		fmt.Fprintf(&installedManifest, "%x  %s\n", sha256.Sum256(f.data), f.installed)
 	}
 	if err = errors.Join(archive.Close(), compressed.Close()); err != nil {
 		return nil, err
@@ -147,13 +164,14 @@ func load(cli, adapter []byte) (*Release, error) {
 	}
 	payloadSHA := fmt.Sprintf("%x", sha256.Sum256(payload.Bytes()))
 	digest := sha256.Sum256([]byte(payloadSHA + "\x00" + installRelease))
-	return &Release{payload: payload.Bytes(), payloadSHA: payloadSHA, digest: fmt.Sprintf("%x", digest), adapter: adapter != nil}, nil
+	return &Release{payload: payload.Bytes(), payloadSHA: payloadSHA, digest: fmt.Sprintf("%x", digest),
+		installedManifest: installedManifest.String(), adapter: adapter != nil}, nil
 }
 
 func (r *Release) Digest() string { return r.digest }
 
 // Install uses the same exact-execution Guest Agent stream as file uploads.
-// A matching on-disk receipt avoids transferring the CLI to a warm child.
+// A matching on-disk receipt or the exact installed files avoid a transfer.
 func (r *Release) Install(ctx context.Context, adapter rt.Adapter, binding registry.Binding, authorize func(context.Context) error) error {
 	guest, ok := adapter.(rt.NativeGuestControl)
 	if !ok {
@@ -164,7 +182,7 @@ func (r *Release) Install(ctx context.Context, adapter rt.Adapter, binding regis
 		return err
 	}
 	result, err := guest.GuestExec(ctx, ref, rt.ExecRequest{Cwd: "/", Command: []string{
-		"/bin/sh", "-eu", "-c", prepareRelease, "sandboxctl-prepare", r.digest, strconv.FormatBool(r.adapter),
+		"/bin/sh", "-eu", "-c", prepareRelease, "sandboxctl-prepare", r.digest, strconv.FormatBool(r.adapter), r.installedManifest,
 	}})
 	if err != nil {
 		return err

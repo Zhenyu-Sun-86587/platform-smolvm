@@ -44,22 +44,8 @@ func (e *Engine) RequireGuestTools(ctx context.Context, b registry.Binding) erro
 	}
 	call, cancel := context.WithTimeout(ctx, guestToolsAdmissionTimeout)
 	defer cancel()
-waitForControl:
-	for {
-		err := e.installGuestTools(call, b)
-		if err == nil {
-			return nil
-		}
-		if !guestControlStarting(err) {
-			break
-		}
-		// A cold launch can be committed before the native Guest control socket
-		// exists. Wait here while the user command is still undispatched.
-		select {
-		case <-call.Done():
-			break waitForControl
-		case <-time.After(time.Second):
-		}
+	if err := e.installGuestTools(call, b); err == nil {
+		return nil
 	}
 	return &Failure{Code: GuestToolsSyncPending, Message: "The guest CLI is updating. Retry the command shortly."}
 }
@@ -69,24 +55,7 @@ func guestControlStarting(err error) bool {
 	return errors.As(err, &native) && native.Status == http.StatusServiceUnavailable && native.NativeCode == "E_NATIVE_UNAVAILABLE"
 }
 
-func (e *Engine) runGuestTools(ctx context.Context) {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	for ctx.Err() == nil {
-		e.syncGuestTools(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
-func (e *Engine) syncGuestTools(ctx context.Context) {
-	ctl, err := e.DB.Control(ctx)
-	if err != nil || ctl.Maintenance {
-		return
-	}
+func (e *Engine) snapshotGuestToolsAttempts() map[guestToolsKey]*guestToolsAttempt {
 	// Capture existing keys before reading the registry. A newly published
 	// execution admitted during the scan must retain its synchronization proof.
 	existing := make(map[guestToolsKey]*guestToolsAttempt)
@@ -94,10 +63,10 @@ func (e *Engine) syncGuestTools(ctx context.Context) {
 		existing[key.(guestToolsKey)] = value.(*guestToolsAttempt)
 		return true
 	})
-	machines, err := e.DB.ListMachines(ctx)
-	if err != nil {
-		return
-	}
+	return existing
+}
+
+func (e *Engine) syncGuestTools(ctx context.Context, machines []registry.Machine, existing map[guestToolsKey]*guestToolsAttempt) {
 	for _, m := range machines {
 		if ctx.Err() != nil {
 			return
@@ -163,13 +132,9 @@ func (e *Engine) installGuestTools(ctx context.Context, b registry.Binding) erro
 		return err
 	}
 	attempt.err = e.applyGuestTools(ctx, b)
-	attempt.done = true
-	if attempt.err != nil {
-		delay := 5 * time.Second
-		if guestControlStarting(attempt.err) {
-			delay = time.Second
-		}
-		attempt.retryAt = time.Now().Add(delay)
+	attempt.done = attempt.err == nil || ctx.Err() == nil
+	if attempt.err != nil && attempt.done {
+		attempt.retryAt = time.Now().Add(5 * time.Second)
 		slog.Warn("System Guest CLI synchronization failed", "machine", b.MachineID, "error", attempt.err)
 	}
 	return attempt.err
@@ -184,7 +149,7 @@ func (e *Engine) applyGuestTools(ctx context.Context, b registry.Binding) error 
 	if err != nil {
 		return err
 	}
-	return e.GuestTools.Install(ctx, adapter, b, func(call context.Context) error {
+	authorize := func(call context.Context) error {
 		current, err := e.DB.GetMachine(call, b.MachineID)
 		if err != nil {
 			return err
@@ -195,5 +160,18 @@ func (e *Engine) applyGuestTools(ctx context.Context, b registry.Binding) error 
 			return registry.ErrStaleObservation
 		}
 		return nil
-	})
+	}
+	err = e.GuestTools.Install(ctx, adapter, b, authorize)
+	if !guestControlStarting(err) {
+		return err
+	}
+	guest, ok := adapter.(rt.NativeGuestControl)
+	if !ok {
+		return rt.ErrUnsupported
+	}
+	// Ping waits on the exact execution's Guest Agent readiness bell.
+	if err = guest.GuestPing(ctx, b.ExecutionRef()); err != nil {
+		return err
+	}
+	return e.GuestTools.Install(ctx, adapter, b, authorize)
 }

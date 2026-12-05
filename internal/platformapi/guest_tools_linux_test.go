@@ -55,10 +55,27 @@ func (f *guestToolsExecFixture) OpenScopedGuest(context.Context, workerclient.Ex
 	return nil, rt.ErrInvalid
 }
 
+type warmingGuestToolsRuntime struct {
+	managedSSHTunnelRuntime
+	started chan rt.ExecutionRef
+	ready   chan struct{}
+}
+
+func (f warmingGuestToolsRuntime) GuestPing(ctx context.Context, ref rt.ExecutionRef) error {
+	f.started <- ref
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-f.ready:
+		return nil
+	}
+}
+
 func TestColdExecAndManagedSSHRequireGuestRelease(t *testing.T) {
 	for _, name := range []string{"sync", "cold control starting", "retryable failure"} {
 		t.Run(name, func(t *testing.T) {
-			s, owner := managedSSHTunnelFixture(t)
+			runtime := warmingGuestToolsRuntime{started: make(chan rt.ExecutionRef, 1), ready: make(chan struct{})}
+			s, owner := managedSSHTunnelFixtureWithRuntime(t, runtime)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			if _, err := s.DB.DB().ExecContext(ctx, `UPDATE templates SET guest_release='system-debian-v1' WHERE id='system';
@@ -103,6 +120,17 @@ func TestColdExecAndManagedSSHRequireGuestRelease(t *testing.T) {
 			case <-time.After(25 * time.Millisecond):
 			}
 			close(tools.finish)
+			if tools.coldStart {
+				select {
+				case ref := <-runtime.started:
+					if ref != b.ExecutionRef() || tools.calls.Load() != 1 || adapter.opens.Load() != 0 {
+						t.Fatalf("not waiting for the exact cold execution: %v", ref)
+					}
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				close(runtime.ready)
+			}
 			execErr, sshErr := <-execDone, <-sshDone
 			wantCalls := int32(1)
 			if tools.coldStart {

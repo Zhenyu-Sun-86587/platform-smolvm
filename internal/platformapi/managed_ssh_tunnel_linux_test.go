@@ -34,6 +34,10 @@ type managedSSHTunnelRuntime struct {
 func (managedSSHTunnelRuntime) LifecycleWorkerSocket() string { return "/unused-managed-ssh-test.sock" }
 
 func managedSSHTunnelFixture(t *testing.T) (*Server, auth.Principal) {
+	return managedSSHTunnelFixtureWithRuntime(t, managedSSHTunnelRuntime{})
+}
+
+func managedSSHTunnelFixtureWithRuntime(t *testing.T, adapter rt.Adapter) (*Server, auth.Principal) {
 	t.Helper()
 	ctx := context.Background()
 	db, err := registry.Open(ctx, filepath.Join(t.TempDir(), "registry.db"))
@@ -45,7 +49,7 @@ func managedSSHTunnelFixture(t *testing.T) (*Server, auth.Principal) {
 	conf.StateDir = t.TempDir()
 	conf.API.PublicOrigin = "https://sandbox.test"
 	route := rt.BundleRoute{InstanceID: "serve", BundleID: "bundle"}
-	runtimes := rt.NewResolver(nil, map[rt.BundleRoute]rt.Adapter{route: managedSSHTunnelRuntime{}})
+	runtimes := rt.NewResolver(nil, map[rt.BundleRoute]rt.Adapter{route: adapter})
 	s := New(lifecycle.New(db, runtimes, conf), &snapshots.Catalog{DB: db}, nil)
 	owner, err := s.Auth.Bootstrap(ctx, "owner", "fixture-password")
 	if err != nil {

@@ -42,6 +42,7 @@ type Engine struct {
 	warmPoolWake          chan struct{}
 	warmPoolRetries       sync.Map // WarmPoolProfile -> *warmPoolRetry. Only the reconciler mutates entries.
 	guestToolsAttempts    sync.Map // guestToolsKey -> *guestToolsAttempt.
+	guestToolsSync        sync.Mutex
 	activityMu            sync.Mutex
 	sshPublicKeys         sync.Map
 	connectionActivity    map[string]int64
@@ -233,9 +234,6 @@ func (e *Engine) Run(ctx context.Context) {
 	e.workers.Go(func() { e.monitor(ctx) })
 	e.workers.Go(func() { e.recoverConnections(ctx) })
 	e.workers.Go(func() { e.runWarmPool(ctx) })
-	if e.GuestTools != nil {
-		e.workers.Go(func() { e.runGuestTools(ctx) })
-	}
 	// A dirty bit hands a commit racing a worker's last read back to that worker.
 	var lock sync.Mutex
 	active := map[string]bool{}

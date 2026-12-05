@@ -44,7 +44,21 @@ func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
 		return
 	}
 	officialReady := readyRuntime(ctx, e.OfficialRuntime()) == nil
+	var guestAttempts map[guestToolsKey]*guestToolsAttempt
+	if e.GuestTools != nil && e.guestToolsSync.TryLock() {
+		guestAttempts = e.snapshotGuestToolsAttempts()
+	}
 	ms, err := e.DB.ListMachines(ctx)
+	if guestAttempts != nil {
+		if err == nil {
+			e.workers.Go(func() {
+				defer e.guestToolsSync.Unlock()
+				e.syncGuestTools(ctx, ms, guestAttempts)
+			})
+		} else {
+			e.guestToolsSync.Unlock()
+		}
+	}
 	if err != nil {
 		return
 	}
