@@ -53,7 +53,7 @@ const emptyPaths = new Set([
   "backups", "backups/policies", "client-certificates", "operations", "restores", "snapshots", "ssh-keys", "tokens", "volumes", "warm-pool", "workers",
 ])
 const emptyMachinePaths = new Set([
-  "backups", "dependencies", "desktop-sessions", "execs", "leases", "snapshots", "tasks", "volume-attachments",
+  "backups", "checkpoints", "dependencies", "desktop-sessions", "execs", "leases", "snapshots", "tasks", "volume-attachments",
 ])
 const stoppedScenes = new Set(["04", "15", "19", "21", "22", "23", "24", "25", "26", "27", "28", "29"])
 const desktopRegionalScenes = new Set(["02", "03", "04", "15", "19", "36"])

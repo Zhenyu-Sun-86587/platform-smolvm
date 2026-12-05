@@ -56,6 +56,8 @@ execFileSync(
     "migrations",
     "guest",
     "packaging",
+    "client_installer.go",
+    "install-client.sh",
     "go.mod",
     "go.sum",
   ],

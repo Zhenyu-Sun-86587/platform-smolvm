@@ -15,6 +15,7 @@ export function operationHref(id: string) {
 const actionNames: Record<string, [string, string]> = {
   create: ["Create machine", "创建机器"], delete: ["Delete machine", "删除机器"],
   start: ["Start machine", "启动机器"], stop: ["Stop machine", "停止机器"],
+  reboot: ["Reboot machine", "重启机器"], vm_snapshot_delete: ["Delete snapshot or checkpoint", "删除快照或检查点"],
   pause: ["Pause machine", "暂停机器"], resume: ["Resume machine", "继续运行"],
   standby: ["Enter standby", "进入待机"], wake: ["Wake machine", "唤醒机器"],
   hibernate: ["Hibernate machine", "休眠机器"], idle_pause: ["Pause idle machine", "暂停空闲机器"],

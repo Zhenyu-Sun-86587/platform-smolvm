@@ -192,34 +192,7 @@ func (c *client) machines() *cobra.Command {
 		}))
 
 	for _, act := range []string{"start", "stop", "pause", "resume", "wake"} {
-		act := act
-		var reason string
-		var cancel, allow bool
-		power := sub(act+" MACHINE", "Change machine power or lifetime", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
-			m, err := c.machine(cmd.Context(), args[0])
-			if err != nil {
-				return err
-			}
-			path := res("machines", m.ID)
-			summary := powerSummary(cmd, act, m.displayName(args[0]))
-			body := map[string]any{"expected_generation": m.Generation}
-			if reason != "" {
-				body["reason"] = reason
-			}
-			if cancel {
-				body["cancel_tasks"] = cancel
-			}
-			if allow {
-				body["allow_active_tasks"] = allow
-			}
-			return c.mutationUntil(cmd, "POST", path+"/"+act, body, m.Revision, "terminal", summary)
-		})
-		power.Flags().StringVar(&reason, "reason", "", "Reason recorded with the operation")
-		if act == "stop" || act == "pause" {
-			power.Flags().BoolVar(&cancel, "cancel-tasks", false, "Cancel active tasks")
-			power.Flags().BoolVar(&allow, "allow-active-tasks", false, "Permit the action with active tasks")
-		}
-		group.AddCommand(power)
+		group.AddCommand(c.machinePower(act))
 	}
 	group.AddCommand(c.guardedPower()...)
 	group.AddCommand(c.rebootMachine())

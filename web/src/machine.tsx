@@ -29,7 +29,7 @@ import { machineHref, terminalHref } from "./routes"
 import type { Field } from "./common"
 import { policyFields, policyOverrides } from "./lifecycle-policy"
 import { memoryForkProfileLabel } from "./memory-fork"
-import { hasManagedSSH, hasVerifiedSSHHostKey, powerDialog, WorkspaceActions } from "./workspace-actions"
+import { changePower, hasManagedSSH, hasVerifiedSSHHostKey, WorkspaceActions } from "./workspace-actions"
 import { Branches } from "./branches"
 import { SnapshotTransferStatus } from "./features/catalog/SnapshotTransferStatus"
 import { MachineSpecPanel } from "./features/machine-spec/MachineSpecPanel"
@@ -124,7 +124,7 @@ export function MachineView({ tab, detailId, openWeb, savedFiles, principal, ...
     {pressure && <div className="callout" role="status">
       <strong>{pressure.badge}</strong>
       <span>{friendlyText(pressure.detail)}</span>
-      <Button size="sm" variant="outline" onClick={() => powerDialog(machine, actions, pressure.action)}>
+      <Button size="sm" variant="outline" disabled={actions.powerPending.has(machine.machine_id)} onClick={() => changePower(machine, actions, pressure.action)}>
         {pressure.action === "wake" ? t("Wake machine", "唤醒机器") : t("Start machine", "启动机器")}
       </Button>
     </div>}
@@ -159,7 +159,7 @@ export function MachineView({ tab, detailId, openWeb, savedFiles, principal, ...
         : selected === "spec" ? <MachineSpecPanel {...context} />
         : selected === "networking" ? <Services {...context} openWeb={openWeb} />
         : selected === "forks" ? <Branches {...context} />
-        : selected === "checkpoints" ? <Snapshots {...context} />
+        : selected === "checkpoints" ? <><MachineCheckpoints {...context} /><Snapshots {...context} /></>
         : selected === "backups" && !fixtureScene ? <>
           <MachineBackups {...context} />
           <MachineStorage {...context} />
@@ -290,6 +290,7 @@ function Overview({ machine, actions, revision }: Context) {
 function PowerSettings({ machine, actions }: Pick<Context, "machine" | "actions">) {
   const power = machinePowerState(machine)
   const native = bundleBound(machine)
+  const pending = actions.powerPending.has(machine.machine_id)
   const actionsForPower = power === "running" ? (native ? [
     { kind: "standby", title: t("Standby", "待机"), description: t("Suspend in memory and retain the current host allocation.", "暂停运行，保留内存及宿主机资源。"), reason: fullStateBlock(machine, "lifecycle.standby") },
     { kind: "hibernate", title: t("Hibernate", "休眠"), description: t("Save memory and guest state before releasing compute.", "保存内存和客户机状态后释放计算资源。"), reason: fullStateBlock(machine, "state.hibernate") },
@@ -306,11 +307,11 @@ function PowerSettings({ machine, actions }: Pick<Context, "machine" | "actions"
   return <section><h2 className={styles.sectionTitle}>{t("Power", "电源")}</h2>
     {actionsForPower.length ? <div className={styles.powerOptions}>{actionsForPower.map(item => <div className={styles.powerOption} key={item.kind}>
       <div><strong>{item.title}</strong><p>{item.reason ?? item.description}</p></div>
-      <Button size="sm" variant="outline" disabled={Boolean(item.reason)} onClick={() => powerDialog(machine, actions, item.kind)}>{item.title}</Button>
+      <Button size="sm" variant="outline" disabled={pending || Boolean(item.reason)} onClick={() => changePower(machine, actions, item.kind)}>{item.title}</Button>
     </div>)}</div> : <p className={styles.note}>{t("Power actions will be available once the machine reports its state.", "等待机器上报状态后即可执行电源操作。")}</p>}
     <div className={styles.deleteRow}>
       <p>{t("Permanently remove this machine and its runtime binding.", "永久删除此机器及其运行时绑定。")}</p>
-      <Button size="sm" variant="destructive" onClick={() => powerDialog(machine, actions, "delete")}>{t("Delete machine", "删除机器")}</Button>
+      <Button size="sm" variant="destructive" disabled={pending} onClick={() => changePower(machine, actions, "delete")}>{t("Delete machine", "删除机器")}</Button>
     </div>
   </section>
 }
@@ -647,12 +648,50 @@ function checkpointBlocked(machine: Machine) {
     (power === "running" || power === "standby" ? undefined : t("Start this machine before capturing its execution.", "请先启动机器，再保存当前运行状态。"))
 }
 
+function MachineCheckpoints({ machine, actions, revision }: Context) {
+  const path = machinePath(machine.machine_id) + "/checkpoints"
+  const { items, error } = useCollection<SnapshotRecord>(path, revision)
+  const block = checkpointBlocked(machine)
+  const create = () => actions.dialog({
+    title: t("Save machine checkpoint", "保存原机检查点"), submit: t("Save", "保存"),
+    fields: [{ name: "label", label: t("Label", "标签") }],
+    act: form => actions.mutate(path, { label: str(form, "label"), expected_generation: machine.binding_generation }, { revision: machine.revision }),
+  })
+  function change(item: SnapshotRecord, rollback: boolean) {
+    const target = path + "/" + segment(item.snapshot_id)
+    actions.dialog({
+      title: rollback ? t("Roll back to checkpoint", "回滚到检查点") : t("Delete checkpoint", "删除检查点"),
+      submit: rollback ? t("Rollback", "回滚") : t("Delete", "删除"),
+      description: rollback ? t("Replace this machine’s current execution with the saved state.", "用保存的状态替换这台机器的当前运行状态。")
+        : t("Permanently delete this checkpoint. It can no longer be used to roll back this machine.", "永久删除此检查点，之后无法用它回滚这台机器。"),
+      destructive: true, fields: [],
+      act: () => rollback
+        ? actions.mutate(target + "/rollback", { expected_generation: machine.binding_generation }, { revision: machine.revision })
+        : actions.mutate(target, {}, { method: "DELETE", revision: item.revision }),
+    })
+  }
+  return <Section title={t("Machine checkpoints", "原机检查点")} actions={<Button size="sm" disabled={Boolean(block) || Boolean(machine.operation_id)}
+    title={block} onClick={create}>{t("Save checkpoint", "保存检查点")}</Button>}>
+    <p className="subtle">{t("Use these checkpoints to roll back this machine, not to create another machine.", "原机检查点只用于回滚这台机器，不能用来创建其他机器。")}</p>
+    <FeatureStatus reason={block} /><Callout error={error} />
+    {!items?.length && !error && <p className="empty" role="status">{items ? t("No machine checkpoints yet", "暂无原机检查点") : t("Loading checkpoints…", "正在加载检查点…")}</p>}
+    {!!items?.length && <div className="rows">{items.map(item => <div className="row snapshot-row" key={item.snapshot_id}>
+      <div><strong>{friendlyText(item.label) || t("Checkpoint", "检查点")}</strong><small>{time(item.created_at)}</small></div>
+      <State value={item.state} />
+      <div className="actions">
+        <Button size="sm" variant="outline" disabled={item.state !== "ready" || Boolean(machine.operation_id)} onClick={() => change(item, true)}>{t("Rollback", "回滚")}</Button>
+        <Button size="sm" variant="outline" disabled={item.state !== "ready"} onClick={() => change(item, false)}>{t("Delete", "删除")}</Button>
+      </div>
+    </div>)}</div>}
+  </Section>
+}
+
 function captureMachine(machine: Machine, actions: Actions, vm: boolean) {
   const clean = capabilityReason(machine, "clean_checkpoint")
   const recovery = capabilityReason(machine, "active_recovery")
   const managedAvailable = !fixtureScene && vm && machinePowerState(machine) === "running"
   actions.dialog({
-    title: vm ? t("Capture VM checkpoint", "创建虚拟机检查点") : t("Capture snapshot", "创建快照"), submit: t("Capture", "保存"),
+    title: vm ? t("Capture VM snapshot", "创建虚拟机快照") : t("Capture snapshot", "创建快照"), submit: t("Capture", "保存"),
     fields: [{ name: "label", label: t("Label", "标签") }, ...(managedAvailable ? [{
       name: "managed_automations", label: t("Restore Automation jobs paused", "恢复时暂停自动化任务"), type: "checkbox" as const,
     }] : []), ...(!vm ? [{
@@ -782,6 +821,7 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
       submit: mode === "Restore" ? t("Create machine", "创建机器") : snapshotAction(mode),
       destructive: ["Delete", "Rollback"].includes(mode),
       description: mode === "Rollback" ? t("Rewind this machine in place. A paused source is exported and retained as a rescue artifact.", "将机器恢复到此快照。已暂停的源机器将导出为应急恢复副本。")
+        : mode === "Delete" ? t("Permanently delete this snapshot. You will no longer be able to restore from it.", "永久删除此快照。删除后，将无法再从此快照恢复。")
         : mode === "Restore" ? t("Launch a new independent machine from this snapshot.", "从此快照启动一台独立的新机器。") : undefined,
       fields: mode === "Rollback" ? [{ name: "task_disposition", label: t("Captured tasks", "已保存的任务"), options: [
         { value: "cancel_captured", label: t("Cancel captured tasks", "取消已保存的任务") }, { value: "resume_captured", label: t("Resume eligible captured tasks", "恢复符合条件的任务") }
@@ -807,7 +847,7 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
     const vm = (item.capture_mode ?? item.capture_summary?.capture_mode) === "vm"
     const transfer = transfers[item.snapshot_id] ?? item.transfer_attempt_id
     const choices = remote ? [] : vm ? (machine && !item.managed_automations ? ["Rollback"] : []) : ["Export", "Verify", ...(machine ? ["Rollback"] : [])]
-    if (!vm && !version?.current) choices.push("Delete")
+    if (!version?.current && (!vm || ready)) choices.push("Delete")
     if (ready && item.residency) choices.push(remote || item.residency === "both" ? "Unarchive" : "Archive")
     if (ready && item.residency === "both") choices.push("Archive")
     if (ready && !remote && version && !version.current) choices.push("Set current")
@@ -842,14 +882,14 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
     const captureCommand = vm && fullStateBlock(machine, "state.checkpoint") === undefined
       ? "pock snapshots capture-vm " + machineCLIArg(machine.name)
       : "pock snapshots capture " + machineCLIArg(machine.name) + (vm ? " --capture-mode vm" : "")
-    return <WorkspaceGuide label={t("No checkpoints", "暂无检查点")} title={t("Save this machine’s state", "保存机器状态")}
+    return <WorkspaceGuide label={t("No snapshots yet", "暂无快照")} title={t("Save this machine’s state", "保存机器状态")}
       description={t("Capture the supported Guest state and restore it at a later point.", "保存当前支持的客户机状态，以便稍后恢复。")}
-      actions={<Button disabled={Boolean(blocked)} title={blocked} onClick={() => captureMachine(machine, actions, vm)}>{t("Checkpoint", "创建检查点")}</Button>}
+      actions={<Button disabled={Boolean(blocked)} title={blocked} onClick={() => captureMachine(machine, actions, vm)}>{t("Create snapshot", "创建快照")}</Button>}
       commands={[t("# Save this machine's state", "# 保存机器状态"), captureCommand,
-        "", t("# List its checkpoints", "# 列出机器检查点"), "pock snapshots list " + machineCLIArg(machine.name)]} />
+        "", t("# List its snapshots", "# 列出机器快照"), "pock snapshots list " + machineCLIArg(machine.name)]} />
   }
   return <>
-    <Section title={machine ? t("Checkpoints", "检查点") : t("Snapshot history", "快照历史")} actions={<>
+    <Section title={t("Snapshot history", "快照历史")} actions={<>
       <button onClick={() => actions.dialog({
         title: t("Import snapshot", "导入快照"), fields: [{ name: "archive", label: t("Snapshot archive", "快照归档文件"), type: "file", required: true }],
         act: async form => {
@@ -859,12 +899,12 @@ export function Snapshots({ machine, machines, actions, revision, directory = fa
         }
       })}>{t("Import", "导入")}</button>
       {machine && <button className="primary" disabled={Boolean(cleanBlock && recoveryBlock)} onClick={() => captureMachine(machine, actions, false)}>{t("Capture", "保存")}</button>}
-      {machine && bundleBound(machine) && <button disabled={Boolean(vmBlock)} onClick={() => captureMachine(machine, actions, true)}>{t("Capture VM checkpoint", "创建虚拟机检查点")}</button>}</>}>
+      {machine && bundleBound(machine) && <button disabled={Boolean(vmBlock)} onClick={() => captureMachine(machine, actions, true)}>{t("Capture VM snapshot", "创建虚拟机快照")}</button>}</>}>
       <FeatureStatus reason={cleanBlock && t("Clean checkpoint · ", "干净检查点 · ") + cleanBlock} />
       <FeatureStatus reason={recoveryBlock && t("Active recovery · ", "状态恢复 · ") + recoveryBlock} />
       {machine && bundleBound(machine) && <FeatureStatus reason={vmBlock && t("VM checkpoint · ", "虚拟机检查点 · ") + vmBlock} />}
       <Callout error={history.error} /><Callout error={error} />
-      {!captures?.length && !history.error && <p className="empty" role="status">{captures ? t("No snapshots yet.", "暂无快照。") : t("Loading checkpoints…", "正在加载检查点…")}</p>}
+      {!captures?.length && !history.error && <p className="empty" role="status">{captures ? t("No snapshots yet.", "暂无快照。") : t("Loading snapshots…", "正在加载快照…")}</p>}
       {rows}
     </Section>
   </>

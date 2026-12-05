@@ -110,14 +110,16 @@ main() {
     bin_dir=${HOME:?HOME must be set}/.local/bin
     menu=true
     launch=true
+    update_from=
     while [ "$#" -gt 0 ]; do
         case $1 in
-            --tag|--bin-dir|--local-dir)
+            --tag|--bin-dir|--local-dir|--update-from)
                 case ${2-} in ''|--*) fail "$1 needs a value" ;; esac
                 case $1 in
                     --tag) tag=$2 ;;
                     --bin-dir) bin_dir=$2 ;;
                     --local-dir) local_dir=$2 ;;
+                    --update-from) update_from=$2 ;;
                 esac
                 shift ;;
             --cli-only|--no-menubar) menu=false ;;
@@ -156,6 +158,10 @@ main() {
                 "$releases/tag/"?*) tag_path=${redirect#"$releases/tag/"} ;;
                 *) fail "could not resolve $releases/latest to a release tag" ;;
             esac
+            if [ "$update_from" = "$tag_path" ]; then
+                printf 'Pocket is already up to date (%s).\n' "$update_from"
+                return
+            fi
             # GitHub can leave slashes in tag page URLs. Downloads take a single segment.
             tag_path=$(printf '%s' "$tag_path" | sed 's|/|%2F|g')
         else
@@ -176,8 +182,15 @@ main() {
     fi
     trap 'finish_status; rm -rf "$stage"' EXIT
     trap 'exit 1' HUP INT TERM
-    show_brand
-    set -- client install --yes --skills --bin-dir "$bin_dir"
+    if [ -n "$update_from" ]; then
+        set -- client update --bin-dir "$bin_dir"
+        if [ "$menu" = true ] && ! pgrep -u "$(id -u)" -x SandboxMenu >/dev/null; then
+            launch=false
+        fi
+    else
+        show_brand
+        set -- client install --yes --skills --bin-dir "$bin_dir"
+    fi
     if [ "$menu" = true ]; then
         archive=Pocket-Menu-macos-$arch.zip
         verified_asset "$archive" "Pocket for macOS"
@@ -203,7 +216,9 @@ main() {
             xattr -d com.apple.quarantine "$source_binary"
         fi
         chmod 755 "$source_binary"
-        set -- "$@" --menubar=false
+        if [ -z "$update_from" ]; then
+            set -- "$@" --menubar=false
+        fi
     fi
     status "Installing Pocket…"
     "$source_binary" "$@" --source "$source_binary" </dev/null > "$stage/choices"
@@ -226,6 +241,9 @@ main() {
         bash|fish|zsh) ;;
         *) printf 'Add %s to PATH in your shell startup file.\n' "$bin_dir" ;;
     esac
+    if [ -n "$update_from" ]; then
+        return
+    fi
     printf 'CLI skill installed. View it with pock client skill.\n'
     if grep -Eq '"completions"[[:space:]]*:[[:space:]]*true' "$stage/choices"; then
         printf 'Shell completions enabled in new terminals.\n'

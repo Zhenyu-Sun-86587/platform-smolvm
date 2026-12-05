@@ -11,6 +11,7 @@ import { CommandPreview } from "../catalog/CommandPreview"
 import { operationTarget } from "../operations/OperationResults"
 import { DocumentationLink } from "../catalog/DocumentationLink"
 import catalog from "../catalog/catalog.module.css"
+import styles from "./settings.module.css"
 
 export function ApiKeys({ actions, revision, create, machines }: { actions: Actions; revision: number; create?: boolean; machines?: Machine[] }) {
   const keys = useCollection<Token>("tokens", revision)
@@ -64,20 +65,22 @@ function NewKey({ actions, close, machines }: { actions: Actions; close: () => v
   const [allowExec, setAllowExec] = useState(true)
   const [allowFiles, setAllowFiles] = useState(true)
   const [expiry, setExpiry] = useState("")
+  const [lifetime, setLifetime] = useState("60")
+  const [machineExpiry, setMachineExpiry] = useState("")
   const [issued, setIssued] = useState<Token>()
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState<unknown>()
   const inFlight = useRef(false)
-  const expiryDate = !!expiry && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(expiry) && Date.parse(expiry)
   const validMachine = machines?.some(item => item.machine_id === machine)
   const machineScope = access === "machine"
+  const customLifetime = machineScope && lifetime === "custom"
+  const expiryDate = Date.parse(machineScope ? machineExpiry : expiry)
   const validScope = machineScope
     ? selectedMachines.length > 0 && selectedMachines.every(id => machines?.some(item => item.machine_id === id)) && (allowExec || allowFiles)
     : machine ? validMachine : access !== "tunnel"
-  const now = Date.now()
-  const validExpiry = !expiry || (typeof expiryDate === "number" && expiryDate > now &&
-    (!machineScope || expiryDate <= now + 24 * 60 * 60 * 1000))
+  const validExpiry = machineScope ? !customLifetime || (expiryDate > Date.now() && expiryDate <= Date.now() + 86_400_000)
+    : !expiry || expiryDate > Date.now()
   const valid = Boolean(name.trim()) && new TextEncoder().encode(name).length <= 120 && validScope && validExpiry
   const title = issued ? t("API key created") : t("Create API key")
 
@@ -90,11 +93,13 @@ function NewKey({ actions, close, machines }: { actions: Actions; close: () => v
     const permitted: MachineTokenAction[] = []
     if (allowExec) permitted.push("exec")
     if (allowFiles) permitted.push("files")
+    const expiresAt = customLifetime || (!machineScope && expiry) ? new Date(expiryDate).toISOString()
+      : machineScope && lifetime !== "60" ? new Date(Date.now() + Number(lifetime) * 60_000).toISOString() : undefined
     const request: TokenSpec = {
       label: name,
       scope: access === "machine" ? { access, machine_ids: selectedMachines, actions: permitted }
         : { access, ...(machine ? { machine_id: machine } : {}) },
-      ...(expiry ? { expires_at: expiry } : {}),
+      ...(expiresAt ? { expires_at: expiresAt } : {}),
     }
     try {
       setIssued(await actions.mutate<Token>("tokens", request))
@@ -116,7 +121,8 @@ function NewKey({ actions, close, machines }: { actions: Actions; close: () => v
     }
   }
 
-  return <Modal open busy={busy} onOpenChange={open => { if (!open) close() }} title={title} className={catalog.smallModal}
+  return <Modal open busy={busy} onOpenChange={open => { if (!open) close() }} title={title} className={styles.keyModal}
+    description={issued ? undefined : t("Choose what this key can access and how long it is valid.", "设置密钥的访问范围和有效期。")}
     footer={issued ? <Button variant="primary" onClick={close}>{t("Done")}</Button> : <>
       <Button variant="ghost" onClick={close} disabled={busy}>{t("Cancel")}</Button>
       <Button variant="primary" type="submit" form="api-key-form" disabled={!valid || busy}>{busy ? t("Creating…") : t("Create key")}</Button>
@@ -129,31 +135,45 @@ function NewKey({ actions, close, machines }: { actions: Actions; close: () => v
       {issued.token && <Button onClick={copy}><Copy size={14} /> {copied ? t("Copied") : t("Copy key")}</Button>}
       <span role="status" className="sr-only">{copied ? t("API key copied") : ""}</span>
       <Callout error={error} />
-    </div> : <form id="api-key-form" className={catalog.form} onSubmit={submit}>
-      <label>{t("Label")}<input value={name} disabled={busy} required onChange={event => setName(event.target.value)} /></label>
+    </div> : <form id="api-key-form" className={`${catalog.form} ${styles.keyForm}`} onSubmit={submit}>
+      <label>{t("Label")}<input value={name} placeholder={t("e.g. CI deployment", "例如：CI 部署")} disabled={busy} required onChange={event => setName(event.target.value)} /></label>
       <label>{t("Access")}<select value={access} disabled={busy} onChange={event => {
         const value = event.target.value
         if (value === "read" || value === "manage" || value === "tunnel" || value === "machine") setAccess(value)
       }}><option value="read">{t("Read")}</option><option value="manage">{t("Manage")}</option>
         <option value="tunnel">{t("Tunnel")}</option><option value="machine">{t("Machine token", "机器令牌")}</option></select></label>
-      {machineScope ? <>
-        <label>{t("Machines", "机器")}
-          <select multiple value={selectedMachines} disabled={busy} required
-            onChange={event => setSelectedMachines(Array.from(event.target.selectedOptions, option => option.value))}>
-            {machines?.map(item => <option key={item.machine_id} value={item.machine_id}>{item.name}</option>)}
-          </select></label>
-        <label><input type="checkbox" checked={allowExec} disabled={busy}
-          onChange={event => setAllowExec(event.target.checked)} />{t("Run commands", "执行命令")}</label>
-        <label><input type="checkbox" checked={allowFiles} disabled={busy}
-          onChange={event => setAllowFiles(event.target.checked)} />{t("Read and write files", "读写文件")}</label>
-      </> : <label>{t("Machine")}{access !== "tunnel" && t(" (optional)")}
+      {machineScope ? <div className={styles.keyScope}>
+        <fieldset disabled={busy}>
+          <legend>{t("Machines", "机器")}</legend>
+          {machines?.length ? <div className={styles.keyMachineList}>{machines.map(item => <label key={item.machine_id}>
+            <input type="checkbox" checked={selectedMachines.includes(item.machine_id)} onChange={event => {
+              setSelectedMachines(event.target.checked ? [...selectedMachines, item.machine_id] : selectedMachines.filter(id => id !== item.machine_id))
+            }} /> <span>{item.name}</span>
+          </label>)}</div> : <p>{machines ? t("No machines available. Create a machine before issuing a machine token.", "目前没有可选机器。请先创建机器，再签发机器令牌。")
+            : t("Loading machines…", "正在加载机器…")}</p>}
+        </fieldset>
+        <fieldset disabled={busy}>
+          <legend>{t("Allowed actions", "允许的操作")}</legend>
+          <div className={styles.keyActions}>
+            <label><input type="checkbox" checked={allowExec} onChange={event => setAllowExec(event.target.checked)} />{t("Run commands", "执行命令")}</label>
+            <label><input type="checkbox" checked={allowFiles} onChange={event => setAllowFiles(event.target.checked)} />{t("Read and write files", "读写文件")}</label>
+          </div>
+        </fieldset>
+      </div> : <label>{t("Machine")}{access !== "tunnel" && t(" (optional)")}
         <select value={machine} disabled={busy} required={access === "tunnel"} onChange={event => setMachine(event.target.value)}>
           <option value="">{access === "tunnel" ? t("Select a machine…", "选择机器…") : t("All machines", "全部机器")}</option>
           {machines?.map(item => <option key={item.machine_id} value={item.machine_id}>{item.name}</option>)}
         </select></label>}
-      <label>{t("Expiry (RFC 3339, optional)")}<input value={expiry} placeholder="2027-01-01T00:00:00Z" disabled={busy}
-        onChange={event => setExpiry(event.target.value)} /></label>
-      {machineScope && <p>{t("Machine tokens expire after one hour by default. The maximum is 24 hours.", "机器令牌默认一小时后到期，最长可设为 24 小时。")}</p>}
+      {machineScope ? <label>{t("Valid for", "有效期")}<select value={lifetime} disabled={busy} onChange={event => setLifetime(event.target.value)}>
+        <option value="15">{t("15 minutes", "15 分钟")}</option><option value="60">{t("1 hour", "1 小时")}</option>
+        <option value="240">{t("4 hours", "4 小时")}</option><option value="1440">{t("24 hours", "24 小时")}</option>
+        <option value="custom">{t("Custom time", "自定义时间")}</option>
+      </select></label> : <label>{t("Expiry (optional)", "到期时间（可选）")}<input type="datetime-local" value={expiry} disabled={busy}
+        onChange={event => setExpiry(event.target.value)} /><small>{expiry && !validExpiry ? t("Choose a future time.", "请选择将来的时间。")
+          : t("Your local time. Leave empty for no expiry.", "使用本地时间，留空则不过期。")}</small></label>}
+      {customLifetime && <label>{t("Expiry", "到期时间")}<input type="datetime-local" value={machineExpiry} disabled={busy} required
+        onChange={event => setMachineExpiry(event.target.value)} />
+        <small>{t("Choose a local time within the next 24 hours.", "请选择未来 24 小时内的本地时间。")}</small></label>}
       <Callout error={error} />
     </form>}
   </Modal>

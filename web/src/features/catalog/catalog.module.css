@@ -113,20 +113,34 @@
   color: var(--muted-foreground);
 }
 
-.form :is(input, textarea, select) {
+.form :is(input:not([type=checkbox]):not([type=radio]), textarea, select) {
   width: 100%;
   min-width: 0;
   color: var(--foreground);
-  background: var(--surface-input);
+  background-color: var(--surface-input);
   padding: 8px 10px;
   min-height: 32px;
   border: 1px solid var(--border);
   border-radius: 6px;
 }
 
-.form input, .form textarea {
+.form :is(input:not([type=checkbox]):not([type=radio]), textarea) {
   min-height: 44px;
   font-family: var(--mono);
+}
+
+.form label:has(> input[type=checkbox]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.form input[type=checkbox] {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin: 0;
+  accent-color: var(--primary);
 }
 
 .form p {
@@ -269,12 +283,16 @@
   color: var(--muted-foreground);
 }
 
-.form :is(input, textarea) {
+.form :is(input:not([type=checkbox]):not([type=radio]), textarea) {
   background: var(--background);
 }
 
 .form select, .segments {
-  background: var(--popover);
+  background-color: var(--popover);
+}
+
+.form select:not([multiple]):not([size]) {
+  padding-inline-end: 32px;
 }
 
 .neutralPrimary {

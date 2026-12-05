@@ -77,7 +77,7 @@ func TestProfileOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ command, pin, user, server, tls, json string }{
-		{"auth status", "", "not signed in", "—", "—", `{"profile":"test","saved":false,"cert_pinned":false}`},
+		{"auth status", "", "no local profile", "—", "—", `{"profile":"test","saved":false,"cert_pinned":false}`},
 		{"profile show", "", "owner", "https://test.local", "system", `{"device_id":"device","profile":"test","saved":true,"origin":"https://test.local","username":"owner","cert_pinned":false}`},
 		{"auth status", strings.Repeat("ab", 32), "owner", "https://test.local", "pinned", `{"device_id":"device","profile":"test","saved":true,"origin":"https://test.local","username":"owner","cert_pinned":true}`},
 	} {
@@ -92,7 +92,7 @@ func TestProfileOutput(t *testing.T) {
 		if code != 0 || stderr != "" {
 			t.Fatalf("exit=%d stderr=%q", code, stderr)
 		}
-		checkDisplay(t, out, fmt.Sprintf("Profile: test\nServer: %s (TLS: %s)\nSigned in as: %s", tc.server, tc.tls, tc.user))
+		checkDisplay(t, out, fmt.Sprintf("Profile: test\nServer: %s (TLS: %s)\nSaved identity (not verified): %s", tc.server, tc.tls, tc.user))
 		out, stderr, code = runCLI(t, nil, append(args, "--json"), nil)
 		if out != tc.json+"\n" || code != 0 || stderr != "" {
 			t.Fatalf("JSON exit=%d stdout=%q stderr=%q", code, out, stderr)
@@ -159,12 +159,15 @@ func TestPowerOutput(t *testing.T) {
 	t.Setenv("SANDBOXCTL_CONFIG_DIR", t.TempDir())
 	const applied = `{"operation_id":"op_1f58a8ca5db789c0156c119db7274617","state":"succeeded","effect":"applied","extra":42}`
 	for action, want := range map[string]string{
-		"start": "Started box", "stop": "Stopped box", "wake": "Woke box",
-		"standby": "Put box in standby", "hibernate": "Hibernated box", "delete": "Deleted box",
+		"start": "Started box", "stop": "Stopped box", "machine wake": "Woke box",
+		"machine start": "Started box", "machine stop": "Stopped box",
+		"machine standby": "Put box in standby", "machine hibernate": "Hibernated box", "machine delete": "Deleted box",
 	} {
-		args := []string{"machine", action, "m_box"}
-		target := "POST /v1/machines/m_box/" + action
-		if action == "delete" {
+		verbs := strings.Fields(action)
+		verb := verbs[len(verbs)-1]
+		args := append(verbs, "m_box")
+		target := "POST /v1/machines/m_box/" + verb
+		if verb == "delete" {
 			args, target = append(args, "--yes"), "DELETE /v1/machines/m_box"
 		}
 		h := receiptHandler(t, target, applied, false)

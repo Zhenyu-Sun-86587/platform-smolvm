@@ -42,7 +42,7 @@ type clientInstallChoices struct {
 }
 
 func (c *client) clientInstallCommand() *cobra.Command {
-	client := &cobra.Command{Use: "client", Short: "Install or update local Pocket client components"}
+	client := &cobra.Command{Use: "client", Short: "Manage client components from local release artifacts"}
 	client.AddCommand(sub("skill", "Print this release's CLI Skill", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
 		_, err := io.WriteString(cmd.OutOrStdout(), strings.ReplaceAll(clientSkill, "CLIENT_RELEASE_VERSION", buildinfo.Version))
 		return err

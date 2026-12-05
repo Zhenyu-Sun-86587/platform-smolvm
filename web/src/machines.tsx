@@ -14,7 +14,7 @@ import { MachineLabelFilter, machineLabelQuery } from "./features/machine-spec/M
 import { Callout, label, machinePowerState, machinePressureNotice, segment, time, useRemote } from "./common"
 import { operationAction, operationTarget } from "./features/operations/OperationResults"
 import { terminalHref } from "./routes"
-import { ConnectDialog, hasManagedSSH, powerDialog, WorkspaceActions } from "./workspace-actions"
+import { changePower, ConnectDialog, hasManagedSSH, WorkspaceActions } from "./workspace-actions"
 import { Button, EmptyState, PageHeader, StatusBadge } from "./ui"
 import { CreateMachineDialog } from "./features/machines/CreateMachineDialog"
 import { DocumentationLink } from "./features/catalog/DocumentationLink"
@@ -111,7 +111,7 @@ function MachineCard({ machine, actions, revision }: { machine: Machine; actions
       {lineage && <span className={styles.mobileLineage} title={lineage}><GitFork size={12} />{lineage}</span>}
     </div>
     <div className={styles.machineActions}>
-      {pressure && <Button size="sm" variant="primary" onClick={() => powerDialog(machine, actions, pressure.action)}>
+      {pressure && <Button size="sm" variant="primary" disabled={actions.powerPending.has(machine.machine_id)} onClick={() => changePower(machine, actions, pressure.action)}>
         {pressure.action === "wake" ? t("Wake", "唤醒") : t("Start", "启动")}
       </Button>}
       <WorkspaceActions machine={machine} actions={actions} compact surface="row" />

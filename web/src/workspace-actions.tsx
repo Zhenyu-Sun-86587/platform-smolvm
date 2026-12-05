@@ -16,6 +16,7 @@ import {
   Moon,
   Play,
   Power,
+  RotateCw,
   SquareTerminal,
   Waypoints,
   Trash2,
@@ -77,49 +78,35 @@ async function stopMachine(machine: Machine, actions: Actions, cancelTasks: bool
   return change("stop", cancelTasks ? { cancel_tasks: true } : {})
 }
 
-export function powerDialog(m: Machine, actions: Actions, kind: string) {
+export function changePower(m: Machine, actions: Actions, kind: string) {
+  const path = "machines/" + segment(m.machine_id)
+  const mutate = (action: string, fields = {}) => actions.mutate<Operation>(path + "/" + action,
+    { expected_generation: m.binding_generation, ...fields }, { revision: m.revision })
+  if (["start", "resume", "wake", "standby", "stop", "reboot"].includes(kind)) {
+    actions.runPower(m.machine_id, () => kind === "stop" ? stopMachine(m, actions, false) : mutate(kind))
+    return
+  }
   const deleting = kind === "delete"
-  const managed = bundleBound(m)
-  const captures = kind === "pause" || kind === "hibernate"
+  const cancelTasks = kind === "stop-and-cancel"
   const needsStop = ["running", "standby", "hibernated"].includes(machinePowerState(m))
   actions.dialog({
-    title: deleting ? t("Delete machine", "删除机器") : kind === "stop" ? t("Cold stop", "停止机器")
-      : kind === "pause" || kind === "hibernate" ? t("Hibernate machine", "休眠机器")
-      : kind === "standby" ? t("Put machine in standby", "让机器进入待机")
-      : kind === "start" ? t("Start machine", "启动机器") : t("Wake machine", "唤醒机器"),
+    title: deleting ? t("Delete machine", "删除机器") : cancelTasks ? t("Stop and cancel tasks", "停止并取消任务")
+      : t("Hibernate machine", "休眠机器"),
     submit: deleting && needsStop ? t("Stop & delete", "停止并删除") : deleting ? t("Delete", "删除")
-      : captures ? t("Hibernate", "休眠") : label(kind),
-    description:
-      captures
-        ? t("Save the complete running state, including memory, for a later resume.", "保存包括内存在内的完整运行状态，稍后可从此恢复。")
-        : kind === "standby"
-          ? t("Suspend the execution in memory. The host keeps its current allocation.", "暂停运行，保留内存及宿主机资源。")
-        : kind === "stop"
-          ? t("This ends the running execution. The guest disk is retained.", "结束当前运行，保留客户机磁盘。")
-          : deleting
-            ? (needsStop ? t("This machine will be stopped and permanently deleted.", "将先停止该机器，然后永久删除。")
-              : t("This machine will be permanently deleted.", "将永久删除该机器。"))
-            : undefined,
-    destructive: deleting || kind === "stop",
-    fields:
-      captures
-        ? [{ name: "allow_active_tasks", label: t("Include active persistent tasks", "包含正在运行的持久任务"), type: "checkbox" }]
-        : kind === "stop" && !managed
-          ? [{ name: "cancel_tasks", label: t("Cancel active persistent tasks first", "先取消正在运行的持久任务"), type: "checkbox" }]
-          : [],
+      : cancelTasks ? t("Stop and cancel tasks", "停止并取消任务") : t("Hibernate", "休眠"),
+    description: deleting
+      ? (needsStop ? t("This machine will be stopped and permanently deleted.", "将先停止该机器，然后永久删除。")
+        : t("This machine will be permanently deleted.", "将永久删除该机器。"))
+      : cancelTasks ? t("Cancel active persistent tasks and end the current execution. The guest disk is retained.", "取消正在运行的持久任务并结束当前运行。客户机磁盘将保留。")
+        : t("Save the complete running state, including memory, for a later resume.", "保存包括内存在内的完整运行状态，稍后可从此恢复。"),
+    destructive: deleting || cancelTasks,
+    fields: deleting || cancelTasks ? [] : [{ name: "allow_active_tasks", label: t("Include active persistent tasks", "包含正在运行的持久任务"), type: "checkbox" }],
     act: (f) => deleting
-      ? actions.mutate("machines/" + segment(m.machine_id), { expected_generation: m.binding_generation },
+      ? actions.mutate(path, { expected_generation: m.binding_generation },
         { method: "DELETE", revision: m.revision })
-      : kind === "stop" ? stopMachine(m, actions, f.has("cancel_tasks")) :
-      actions.mutate(
-        "machines/" + segment(m.machine_id) + "/" + kind,
-        {
-          expected_generation: m.binding_generation,
-          ...(f.has("allow_active_tasks") ? (kind === "hibernate"
-            ? { activity_policy: { allow_active_tasks: true } } : { allow_active_tasks: true }) : {}),
-        },
-        { revision: m.revision },
-      ),
+      : cancelTasks ? stopMachine(m, actions, true)
+        : mutate(kind, f.has("allow_active_tasks") ? (kind === "hibernate"
+          ? { activity_policy: { allow_active_tasks: true } } : { allow_active_tasks: true }) : {}),
   })
 }
 
@@ -634,6 +621,8 @@ export function WorkspaceActions({
   }
   const power = machinePowerState(m)
   const deep = bundleBound(m)
+  const pending = actions.powerPending.has(m.machine_id)
+  const change = (kind: string) => changePower(m, actions, kind)
   const running = power === "running",
     paused = !deep && (power === "hibernated" || m.observed_state === "paused" && m.availability !== "unknown"),
     cold = ["created", "stopped"].includes(power)
@@ -641,8 +630,8 @@ export function WorkspaceActions({
   const forkable = canForkMachine(m)
   const forkLabel = !canCapture && power === "stopped" && !deep ? t("Clone", "克隆") : t("Fork", "创建分支")
   const nativePowerActions = [
-    { key: "lifecycle.standby", name: t("Standby", "待机"), icon: Moon, available: running, act: () => powerDialog(m, actions, "standby") },
-    { key: "state.hibernate", name: t("Hibernate", "休眠"), icon: Moon, available: canCapture, act: () => powerDialog(m, actions, "hibernate") },
+    { key: "lifecycle.standby", name: t("Standby", "待机"), icon: Moon, available: running, act: () => change("standby") },
+    { key: "state.hibernate", name: t("Hibernate", "休眠"), icon: Moon, available: canCapture, act: () => change("hibernate") },
   ]
   return (
     <div className={consoleStyles.workspaceActions} data-surface={surface}>
@@ -656,18 +645,18 @@ export function WorkspaceActions({
       {surface === "detail" && <div className={consoleStyles.powerActions}>
         <Button variant="outline" size="sm" disabled={!forkable} onClick={() => setForkOpen(true)}><GitFork size={13} />{forkLabel}</Button>
         <Button variant="outline" size="sm" disabled={Boolean(captureBlock)} title={captureBlock} onClick={capture}>{t("Snapshot", "快照")}</Button>
-        {cold && <Button variant="outline" size="sm" onClick={() => powerDialog(m, actions, "start")}>{t("Start", "启动")}</Button>}
+        {cold && <Button variant="outline" size="sm" disabled={pending} onClick={() => change("start")}>{t("Start", "启动")}</Button>}
         {running && deep && nativePowerActions.map(({ key, name, available, act }) => {
           const reason = fullStateBlock(m, key)
-          return <Button key={key} variant="outline" size="sm" disabled={!available || Boolean(reason)} title={reason} onClick={act}>{name}</Button>
+          return <Button key={key} variant="outline" size="sm" disabled={pending || !available || Boolean(reason)} title={reason} onClick={act}>{name}</Button>
         })}
-        {running && !deep && <Button variant="outline" size="sm" disabled={m.capabilities?.pause?.supported === false}
-          onClick={() => powerDialog(m, actions, "pause")}>{t("Hibernate", "休眠")}</Button>}
-        {canCapture && <Button variant="outline" size="sm" disabled={running && deep && Boolean(fullStateBlock(m, "lifecycle.stop"))}
-          onClick={() => powerDialog(m, actions, "stop")}>{t("Stop", "停止")}</Button>}
+        {running && !deep && <Button variant="outline" size="sm" disabled={pending || m.capabilities?.pause?.supported === false}
+          onClick={() => change("pause")}>{t("Hibernate", "休眠")}</Button>}
+        {canCapture && <Button variant="outline" size="sm" disabled={pending || running && deep && Boolean(fullStateBlock(m, "lifecycle.stop"))}
+          onClick={() => change("stop")}>{t("Stop", "停止")}</Button>}
         {(power === "standby" || power === "hibernated") && <Button variant="outline" size="sm"
-          disabled={deep && power === "standby" && Boolean(fullStateBlock(m, "lifecycle.standby_wake"))}
-          onClick={() => powerDialog(m, actions, wakeAction(m))}>{t("Wake", "唤醒")}</Button>}
+          disabled={pending || deep && power === "standby" && Boolean(fullStateBlock(m, "lifecycle.standby_wake"))}
+          onClick={() => change(wakeAction(m))}>{t("Wake", "唤醒")}</Button>}
       </div>}
       {surface === "detail" && <div className={consoleStyles.mobileConsoles}>
         <Button variant="outline" asChild><a href={terminalHref(m.machine_id)} target="_blank" rel="noopener noreferrer"><SquareTerminal />{t("Web terminal", "网页终端")}</a></Button>
@@ -692,44 +681,52 @@ export function WorkspaceActions({
           <DropdownMenuSeparator />
           {deep && nativePowerActions.map(({ key, name, icon: Icon, available, act }) => {
             const reason = fullStateBlock(m, key)
-            return <DropdownMenuItem key={key} disabled={!available || Boolean(reason)} title={reason} onSelect={act}>
+            return <DropdownMenuItem key={key} disabled={pending || !available || Boolean(reason)} title={reason} onSelect={act}>
               <Icon />{name}
             </DropdownMenuItem>
           })}
           {!deep && running && (
-            <DropdownMenuItem disabled={m.capabilities?.pause?.supported === false} onSelect={() => powerDialog(m, actions, "pause")}>
+            <DropdownMenuItem disabled={pending || m.capabilities?.pause?.supported === false} onSelect={() => change("pause")}>
               <Moon />
               {t("Hibernate", "休眠")}
             </DropdownMenuItem>
           )}
           {paused && (
-            <DropdownMenuItem onSelect={() => powerDialog(m, actions, "resume")}>
+            <DropdownMenuItem disabled={pending} onSelect={() => change("resume")}>
               <Play />
               {t("Resume", "恢复运行")}
             </DropdownMenuItem>
           )}
           {cold && (
-            <DropdownMenuItem onSelect={() => powerDialog(m, actions, "start")}>
+            <DropdownMenuItem disabled={pending} onSelect={() => change("start")}>
               <Play />
               {t("Start", "启动")}
             </DropdownMenuItem>
           )}
           {!paused && (power === "standby" || power === "hibernated") && <DropdownMenuItem
-            disabled={deep && power === "standby" && Boolean(fullStateBlock(m, "lifecycle.standby_wake"))}
+            disabled={pending || deep && power === "standby" && Boolean(fullStateBlock(m, "lifecycle.standby_wake"))}
             title={deep && power === "standby" ? fullStateBlock(m, "lifecycle.standby_wake") : undefined}
-            onSelect={() => powerDialog(m, actions, wakeAction(m))}>
+            onSelect={() => change(wakeAction(m))}>
             <Zap />{t("Wake", "唤醒")}
           </DropdownMenuItem>}
           {canCapture && (
-            <DropdownMenuItem disabled={running && deep && Boolean(fullStateBlock(m, "lifecycle.stop"))} title={deep ? fullStateBlock(m, "lifecycle.stop") : undefined} onSelect={() => powerDialog(m, actions, "stop")}>
+            <DropdownMenuItem disabled={pending || running && deep && Boolean(fullStateBlock(m, "lifecycle.stop"))} title={deep ? fullStateBlock(m, "lifecycle.stop") : undefined} onSelect={() => change("stop")}>
               <Power />
               {t("Cold stop", "冷关机")}
             </DropdownMenuItem>
           )}
+          {running && <DropdownMenuItem disabled={pending || deep && Boolean(fullStateBlock(m, "lifecycle.stop"))}
+            title={deep ? fullStateBlock(m, "lifecycle.stop") : undefined} onSelect={() => change("reboot")}>
+            <RotateCw />{t("Reboot", "重启")}
+          </DropdownMenuItem>}
+          {!deep && canCapture && <DropdownMenuItem disabled={pending} onSelect={() => change("stop-and-cancel")}>
+            <Power />{t("Stop and cancel tasks…", "停止并取消任务…")}
+          </DropdownMenuItem>}
           <DropdownMenuSeparator />
           <DropdownMenuItem
             className="text-destructive-foreground"
-            onSelect={() => powerDialog(m, actions, "delete")}
+            disabled={pending}
+            onSelect={() => change("delete")}
           >
             <Trash2 />
             {t("Delete machine", "删除机器")}

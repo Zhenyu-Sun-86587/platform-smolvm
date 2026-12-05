@@ -38,6 +38,23 @@
 .organizationGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; max-width: 44rem; }
 .organizationFields .organizationCheckbox { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
 .organizationCheckbox input[type=checkbox] { width: auto; min-height: 0; }
+
+.keyModal { --modal-width: 480px; }
+.keyForm :is(input:not([type=checkbox]), select) { font-family: inherit; min-height: 38px; }
+.keyScope {
+  display: grid;
+  gap: 14px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-input);
+}
+.keyScope fieldset { min-width: 0; }
+.keyScope legend { margin-bottom: 6px; color: var(--foreground); font-weight: 600; }
+.keyMachineList { max-height: 128px; overflow: auto; }
+.keyScope label { min-height: 30px; cursor: pointer; }
+.keyMachineList span { overflow-wrap: anywhere; }
+.keyActions { display: flex; flex-wrap: wrap; gap: 0 18px; }
 .organizationQuota { display: grid; gap: 8px; max-width: 34rem; margin-bottom: 16px; }
 .organizationQuota progress { width: 100%; height: 6px; accent-color: var(--primary); }
 @media (max-width: 640px) { .organizationGrid { grid-template-columns: 1fr; } }

@@ -46,6 +46,8 @@ export type Actions = {
   dialog: (config: DialogConfig) => void
   mutate: <T = Operation>(path: string, body?: unknown, options?: WriteOptions) => Promise<T>
   tracked: <T>(action: (intent: Mutation) => Promise<T>, options?: TrackedOptions) => Promise<T>
+  runPower: (machineID: string, action: () => Promise<Operation>) => void
+  powerPending: ReadonlySet<string>
   refresh: () => void
 }
 
@@ -154,6 +156,9 @@ function App() {
   }
   const [config, setDialog] = useState<DialogConfig>()
   const [operationIssue, setOperationIssue] = useState<Operation>()
+  const powerRequests = useRef(new Set<string>())
+  const [powerPending, setPowerPending] = useState<ReadonlySet<string>>(powerRequests.current)
+  const [powerError, setPowerError] = useState<unknown>()
   const [operationReadError, setOperationReadError] = useState<unknown>()
   const [ops, setOps] = useState<string[]>(restoreOperations)
   const [streamError, setStreamError] = useState<unknown>()
@@ -360,6 +365,20 @@ function App() {
     ),
     tracked: <T,>(action: (intent: Mutation) => Promise<T>, options?: TrackedOptions) =>
       send(action, options?.key === undefined ? undefined : "tracked:" + options.key, options?.intent),
+    runPower(machineID, action) {
+      if (powerRequests.current.has(machineID)) return
+      const startedIn = session.current
+      powerRequests.current.add(machineID)
+      setPowerPending(new Set(powerRequests.current))
+      setPowerError(undefined)
+      void action().catch(error => {
+        if (!startedIn?.signal.aborted) setPowerError(error)
+      }).finally(() => {
+        powerRequests.current.delete(machineID)
+        setPowerPending(new Set(powerRequests.current))
+      })
+    },
+    powerPending,
     refresh,
   }
 
@@ -383,6 +402,7 @@ function App() {
       setOperationReadError(undefined)
       setDialog(undefined)
       setStreamError(undefined)
+      setPowerError(undefined)
       setAuth("signed_out")
     }).catch(setStreamError)
   }
@@ -416,22 +436,26 @@ function App() {
   const managesWorkspace = Boolean(fixtureScene || accountScope?.access === "manage" && !accountScope.machine_id)
   const restartRequired = operationIssue?.state === "succeeded" && operationIssue.effect === "applied" &&
     operationIssue.result?.status === "requires_restart"
+  const operationFeedback = <>
+    <Callout error={operationReadError} />
+    <Callout error={powerError} />
+    {operationIssue && <div className={`${restartRequired ? "feature-status" : "callout"} operation-feedback`} role={restartRequired ? "status" : "alert"}>
+      <strong>{operationAction(operationIssue.kind)}</strong>
+      <span>{restartRequired ? t("Resource changes require restart") : operationOutcome(operationIssue)}</span>
+      {operationIssue.error?.message && <span>{friendlyText(operationIssue.error.message)}</span>}
+      {advanced && <a href={`#/operations/${segment(operationIssue.operation_id)}`}>{t("View operation", "查看操作")}</a>}
+      <button type="button" aria-label={t("Dismiss operation")} onClick={() => {
+        latestOperation.current = ""; setOperationIssue(undefined); setOperationReadError(undefined)
+      }}>×</button>
+    </div>}
+  </>
   return <Shell page={page} machines={machines.items} runtime={control?.runtime_version} ready={control?.runtime_ready}
     username={control?.principal?.username} organizations={organizations.items} organization={org} selectOrganization={selectOrganization} signOut={signOut} revision={revision}>
     {({ onSearch }) => <SubscriptionAccounts canManage={managesWorkspace} revision={revision} machines={machines.items}
       active={!accountScope?.machine_id && (page === "dashboard" || page === "integrations" || at.page === "machine" && at.tab === "agents")}>
       {control?.maintenance && <div className="callout" role="status"><strong>{t("Maintenance mode")}</strong></div>}
       <Callout error={sessionError ?? organizations.error ?? streamError} />
-      <Callout error={operationReadError} />
-      {operationIssue && <div className={`${restartRequired ? "feature-status" : "callout"} operation-feedback`} role={restartRequired ? "status" : "alert"}>
-        <strong>{operationAction(operationIssue.kind)}</strong>
-        <span>{restartRequired ? t("Resource changes require restart") : operationOutcome(operationIssue)}</span>
-        {operationIssue.error?.message && <span>{friendlyText(operationIssue.error.message)}</span>}
-        {advanced && <a href={`#/operations/${segment(operationIssue.operation_id)}`}>{t("View operation", "查看操作")}</a>}
-        <button type="button" aria-label={t("Dismiss operation")} onClick={() => {
-          latestOperation.current = ""; setOperationIssue(undefined); setOperationReadError(undefined)
-        }}>×</button>
-      </div>}
+      {at.page !== "machine" && operationFeedback}
       {page === "dashboard" && <Dashboard {...machineProps} onSearch={onSearch} username={control?.principal?.username} />}
       {page === "machines" && <MachineList {...machineProps} />}
       {catalog && <><Callout error={machines.error} /><Catalog key={catalog} page={catalog} machines={machines.items} actions={actions} revision={revision} /></>}
@@ -459,6 +483,7 @@ function App() {
         organizationBackupAccess={managesWorkspace && Boolean(org && org.role !== "member")} />}
       <DetailDrawer open={at.page === "machine"} onOpenChange={open => { if (!open) location.hash = pageHref(page, background.id) }}
         title={match.data?.name ?? t("Machine details")}>
+        {at.page === "machine" && operationFeedback}
         <Callout error={match.error} />
         {!match.data && !match.error && <Skeleton className="h-24" />}
         {at.page === "machine" && match.data &&

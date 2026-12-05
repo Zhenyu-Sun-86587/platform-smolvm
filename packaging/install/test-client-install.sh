@@ -23,7 +23,7 @@ cleanup() {
 }
 trap cleanup EXIT
 tag=v-client-test
-repo=fixture/client
+repo=Zhenyu-Sun-86587/platform-smolvm
 webroot="$work/http"
 assets="$webroot/$repo/releases/download/$tag"
 shim="$work/commands"
@@ -221,6 +221,21 @@ test "$("$custom/pock" --version)" = "pock version $tag"
 test "$(grep -Fc '# sandboxctl client integration' "$test_home/.bashrc")" = 1
 verify_shell "$custom/pock"
 
+# The installed CLI should update the registered path, not create another copy
+# or reset the selected components. Use a real client stamped with an older tag.
+CGO_ENABLED=0 go build -trimpath -ldflags='-X sandbox-platform/internal/buildinfo.Version=v-client-old' \
+    -o "$work/old-pock" "$root/cmd/sandboxctl"
+"${linux[@]}" "$custom/pock" client update --binary "$work/old-pock" > /dev/null
+cp "$config/client-install.json" "$work/prior-choices"
+"${linux[@]}" "$custom/pock" update > "$work/updated"
+grep -Fxq "pock version $tag" "$work/updated"
+test "$("$custom/pock" --version)" = "pock version $tag"
+cmp "$work/prior-choices" "$config/client-install.json"
+downloads=$(grep -c "GET /$repo/releases/download/$tag/pock-linux-$arch" "$work/http.log")
+"${linux[@]}" "$custom/pock" upgrade > "$work/current"
+grep -Fq 'already up to date' "$work/current"
+test "$downloads" = "$(grep -c "GET /$repo/releases/download/$tag/pock-linux-$arch" "$work/http.log")"
+
 reject() {
     if "$@" < "$installer" > "$work/failure" 2>&1; then
         echo 'Expected verification to reject the asset.' >&2
@@ -231,6 +246,9 @@ reject() {
 printf 'changed\n' >> "$assets/pock-linux-$arch"
 reject "${linux[@]}" OFFLINE=1 sh -s -- --local-dir "$assets" --bin-dir "$work/rejected"
 test ! -e "$work/rejected"
+"${linux[@]}" "$custom/pock" client update --binary "$work/old-pock" > /dev/null
+reject "${linux[@]}" "$custom/pock" update
+test "$("$custom/pock" --version)" = 'pock version v-client-old'
 
 for pair in 'arm64 arm64' 'x86_64 amd64'; do
     read -r machine cpu <<< "$pair"

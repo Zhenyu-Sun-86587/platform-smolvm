@@ -22,7 +22,7 @@ func TestRootHelpListsOnlyPublicCommands(t *testing.T) {
 		commands = append(commands, match[1])
 	}
 	slices.Sort(commands)
-	want := strings.Fields("agent auth completions config connect cp desktop disks env fork list machine menubar new reboot snapshots upgrade version")
+	want := strings.Fields("agent auth client completions config connect cp desktop disks env fork list local machine menubar new reboot snapshots start stop update version")
 	if !slices.Equal(commands, want) {
 		t.Fatalf("commands %v\n%s", commands, out)
 	}
@@ -56,7 +56,7 @@ func TestPublicAndCompatibilityCommands(t *testing.T) {
 		{"runtime-profiles", "/v1/runtime-profiles"}, {"connect --legacy m_test", "ssh-proxy --machine m_test"},
 		{"machine ssh --legacy m_test", "ssh-proxy --machine m_test"}, {"ssh-proxy --help", "--machine"},
 		{"client skill", "sandboxctl"}, {"daemon status", `"running":false`}, {"config daemon status", `"running":false`},
-		{"upgrade", "install-client.sh"}, {"update", "--tag latest"}, {"version", "pock version "},
+		{"upgrade --print", "install-client.sh"}, {"update --print", "--tag latest"}, {"version", "pock version "},
 		{"completions bash", "complete"}, {"completion zsh", "compdef"}, {"snap list --help", "snapshots list"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
@@ -67,7 +67,7 @@ func TestPublicAndCompatibilityCommands(t *testing.T) {
 		})
 	}
 	root, _ := rootCommand()
-	for _, name := range strings.Fields("workers tasks operations services files leases credentials templates settings lifecycle-policy events exec execs ssh-config ssh-host-key ssh-proxy port-forward install-ssh-aliases uninstall-ssh-aliases runtime-profiles networks metrics mcp backups guest ingress provider-accounts account automation deploy local-bridge client profile status daemon login pair logout rollback") {
+	for _, name := range strings.Fields("workers tasks operations services files leases credentials templates settings lifecycle-policy events exec execs ssh-config ssh-host-key ssh-proxy port-forward install-ssh-aliases uninstall-ssh-aliases runtime-profiles networks metrics mcp backups guest ingress provider-accounts account automation deploy profile status daemon login pair logout rollback") {
 		cmd, rest, err := root.Find([]string{name})
 		if err != nil || cmd == root || len(rest) > 0 || !cmd.Hidden {
 			t.Errorf("missing hidden command %s", name)

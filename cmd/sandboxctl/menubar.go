@@ -200,7 +200,7 @@ func (c *client) profileStatus() *cobra.Command {
 }
 
 func (c *client) statusCommand() *cobra.Command {
-	return sub("status", "Show whether the selected profile is saved", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
+	return sub("status", "Show the saved profile without contacting the server", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
 		profile, err := c.readProfile()
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -209,7 +209,7 @@ func (c *client) statusCommand() *cobra.Command {
 			tls, username := "system", display(profile.Username)
 			switch {
 			case errors.Is(err, os.ErrNotExist):
-				tls, username = "—", "not signed in"
+				tls, username = "—", "no local profile"
 			case profile.CertSHA256 != "":
 				tls = "pinned"
 			case strings.HasPrefix(profile.Origin, "http://"):
@@ -218,7 +218,7 @@ func (c *client) statusCommand() *cobra.Command {
 				tls = "custom CA"
 			}
 			w := columns(cmd.OutOrStdout())
-			fmt.Fprintf(w, "Profile:\t%s\nServer:\t%s (TLS: %s)\nSigned in as:\t%s\n",
+			fmt.Fprintf(w, "Profile:\t%s\nServer:\t%s (TLS: %s)\nSaved identity (not verified):\t%s\n",
 				display(c.profileName), display(profile.Origin), tls, username)
 			return w.Flush()
 		}

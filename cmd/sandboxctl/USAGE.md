@@ -69,8 +69,12 @@ Enter at the connection prompt to open the running machine’s shell, or type
 to connect immediately. Piped commands and `--json` run without prompts.
 
 `ls`, `snapshots list [MACHINE]` and `disks list` show one page as a table.
-`machine get MACHINE` and `auth status` summarize the machine and saved profile.
+`machine get MACHINE` summarizes the machine. `auth status` shows the saved
+profile without checking whether the server still accepts the credential.
 Pass `--json` to any of these commands for the complete structured result.
+
+`pock start MACHINE`, `pock stop MACHINE`, and `pock reboot MACHINE` are
+shortcuts for the corresponding `pock machine` commands, with the same flags.
 
 Without sizing flags or organization size defaults, `pock new` uses a ready,
 compatible System warm instance at its existing size if one is available;
@@ -183,8 +187,10 @@ installation path and whether the app is running.
 
 ## Client installation
 
-`pock version` prints the installed CLI version. `pock upgrade`
-prints the command to install the latest release.
+`pock version` prints the installed CLI version. `pock update` (`pock upgrade`)
+checks for the latest release and updates the local installation in place,
+including Pocket Menu if installed. It keeps your existing settings and does not
+update the server. `pock update --print` only prints the manual installer command.
 
 Install the release client on Linux or macOS (Intel or arm64) with this command.
 
