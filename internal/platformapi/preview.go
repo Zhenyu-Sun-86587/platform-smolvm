@@ -34,7 +34,7 @@ func (s *Server) previewRoutes() {
 		switch r.URL.Query().Get("address") {
 		case "":
 		case "machine":
-			host = machineWebHost(v.MachineID, s.Config.Gateway.AppsDomain)
+			host = s.machineWebHost(r.Context(), v.MachineID)
 			if host == "" {
 				return registry.ErrNotFound
 			}

@@ -83,7 +83,7 @@ func SyncGuestMachineIdentity(ctx context.Context, guest rt.NativeGuestControl, 
 		hostname = SanitizeGuestHostname(machineName)
 	}
 	result, err := guest.GuestExec(ctx, ref, rt.ExecRequest{
-		Command:        []string{"/bin/sh", "-ec", systemdebian.EnsureDevUser + setGuestHostname, "sandbox-guest-identity", hostname},
+		Command:        []string{"/bin/sh", "-ec", systemdebian.RetireLegacyLogin + setGuestHostname, "sandbox-guest-identity", hostname},
 		TimeoutSeconds: 5,
 	})
 	if err != nil {

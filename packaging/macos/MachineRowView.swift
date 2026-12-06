@@ -13,7 +13,8 @@ struct MachineRowView: View {
     @State private var hovered = false
     @FocusState private var focus: FocusTarget?
 
-    private var controlsVisible: Bool { hovered || focus != nil }
+    private var expanded: Bool { store.expandedMachineActionsID == machine.machineId }
+    private var controlsVisible: Bool { expanded || hovered || focus != nil }
     private var canChange: Bool { store.inventoryAvailable && store.busy == nil && !machine.operationInProgress }
     private var running: Bool { machine.powerState == "running" }
     private var console: URL? { machine.consoleURL(at: origin) }
@@ -33,6 +34,22 @@ struct MachineRowView: View {
     static let height: CGFloat = 52
 
     var body: some View {
+        VStack(spacing: 0) {
+            row
+            if expanded {
+                VStack(alignment: .leading, spacing: 6) {
+                    actions
+                }
+                .buttonStyle(.borderless)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                .padding(.bottom, 4)
+            }
+        }
+    }
+
+    private var row: some View {
         HStack(spacing: 9) {
             Circle().fill(statusColor).frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 2) {
@@ -63,10 +80,15 @@ struct MachineRowView: View {
                 .opacity(controlsVisible ? 1 : 0)
             }
             .fixedSize()
-            Menu { actions } label: { Image(systemName: "ellipsis").frame(width: 22, height: 24) }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .accessibilityLabel("Actions for \(machine.name)").help("Machine actions")
-                .focused($focus, equals: .actions)
+            // Keep the action panel in the status-item popover. A nested
+            // tracking menu can close when the parent refreshes or takes focus.
+            Button {
+                store.expandedMachineActionsID = expanded ? nil : machine.machineId
+            } label: { Image(systemName: "ellipsis").frame(width: 22, height: 24) }
+            .buttonStyle(.borderless).fixedSize()
+            .accessibilityLabel("Actions for \(machine.name)")
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed").help("Machine actions")
+            .focused($focus, equals: .actions)
         }
         .padding(.horizontal, 8)
         .frame(height: Self.height)
@@ -82,23 +104,28 @@ struct MachineRowView: View {
             .focused($focus, equals: .shortcut(symbol))
     }
 
+    private func choose(_ action: () -> Void) {
+        store.expandedMachineActionsID = nil
+        action()
+    }
+
     @ViewBuilder private var actions: some View {
-        Button("Connect in \(store.terminalChoice.title)") { store.connect(machine) }.disabled(!canConnect)
-        if let website = machine.website { Button("Open website") { store.open(website) } }
+        Button("Connect in \(store.terminalChoice.title)") { choose { store.connect(machine) } }.disabled(!canConnect)
+        if let website = machine.website { Button("Open website") { choose { store.open(website) } } }
         if machine.hasDesktop {
-            Button("Open desktop") { store.open(machine.desktopURL(at: origin)) }
+            Button("Open desktop") { choose { store.open(machine.desktopURL(at: origin)) } }
                 .disabled(!running || machine.desktopURL(at: origin) == nil)
         }
-        Button("Open in console") { store.open(console) }.disabled(console == nil)
+        Button("Open in console") { choose { store.open(console) } }.disabled(console == nil)
         Divider()
-        Button("Copy URL") { if let browserURL { store.copy(browserURL.absoluteString) } }.disabled(browserURL == nil)
-        Button("Copy connect command") { store.copy(machine.connectCommand) }
+        Button("Copy URL") { choose { if let browserURL { store.copy(browserURL.absoluteString) } } }.disabled(browserURL == nil)
+        Button("Copy connect command") { choose { store.copy(machine.connectCommand) } }
         Divider()
-        Button("Fork machine…") { store.page = .fork(machine) }.disabled(!canChange || !machine.canFork)
-        Button("Save snapshot…") { store.page = .snapshot(machine) }.disabled(!canChange || !machine.canSaveSnapshot)
+        Button("Fork machine…") { choose { store.page = .fork(machine) } }.disabled(!canChange || !machine.canFork)
+        Button("Save snapshot…") { choose { store.page = .snapshot(machine) } }.disabled(!canChange || !machine.canSaveSnapshot)
         Divider()
         ForEach(PowerAction.available(for: machine), id: \.self) { action in
-            Button(action.rawValue, role: action == .remove ? .destructive : nil) { store.power(action, machine: machine) }
+            Button(action.rawValue, role: action == .remove ? .destructive : nil) { choose { store.power(action, machine: machine) } }
                 .disabled(!canChange || !action.enabled(for: machine))
         }
     }

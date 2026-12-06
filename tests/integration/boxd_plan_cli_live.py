@@ -640,7 +640,7 @@ def machine_reboot(fixture):
     before = fixture.wait_stop_capability(fixture.prefix + "-reboot", mid, fixture.api.get(f"machines/{mid}"))
     boot = fixture.exec(mid, "/bin/cat", "/proc/sys/kernel/random/boot_id").stdout
     payload = secrets.token_hex(24)
-    path = "/home/dev/boxd-reboot-fixture"
+    path = "/home/pock/boxd-reboot-fixture"
     fixture.exec(mid, "/bin/sh", "-ec", 'umask 077; printf "%s" "$1" > "$2"; sync', "write", payload, path)
 
     client = fixture.args.reboot_client
@@ -685,7 +685,7 @@ try {
 def machine_checkpoints(fixture):
     machine = fixture.new("checkpoints")
     fixture.ready(machine)
-    disk = "/home/dev/checkpoint-disk-marker"
+    disk = "/home/pock/checkpoint-disk-marker"
     memory = "/dev/shm/checkpoint-memory-marker"
 
     def write(value):
@@ -772,7 +772,7 @@ def main():
     parser.add_argument("--ca-file", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--size", default="1c1g")
     parser.add_argument("--agent", help="Optional prepared Guest Agent harness for the guest case")
-    parser.add_argument("--agent-cwd", default="/home/dev")
+    parser.add_argument("--agent-cwd", default="/home/pock")
     parser.add_argument("--denied-token-env", help="Desktop case: env variable containing a token without tunnel access")
     parser.add_argument("--owner-username", help="Bridge case: owner authorized to create a temporary device and grant")
     parser.add_argument("--owner-password-env", default="BOXD_CLI_TEST_OWNER_PASSWORD", help="Bridge case: owner password env variable")

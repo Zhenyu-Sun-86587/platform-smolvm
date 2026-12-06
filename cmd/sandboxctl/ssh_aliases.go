@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,72 +18,18 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/crypto/ssh"
 
 	"sandbox-platform/internal/brand"
 )
 
-const aliasSuffix = ".sandbox"
-
 var sshAliasLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+var errNativeSSHDevice = errors.New("native SSH aliases require a device login; run pock login --browser")
 
-type sshAlias struct {
-	name, machine string
-}
-
-func (c *client) visibleSSHAliases(ctx context.Context) ([]sshAlias, []string, error) {
-	aliases := map[string]string{}
-	machines := map[string]string{}
-	ambiguous := map[string]bool{}
-	for item, err := range c.machineInventory(ctx, "") {
-		if err != nil {
-			return nil, nil, err
-		}
-		label := strings.ToLower(item.Name)
-		if !sshAliasLabel.MatchString(label) || !safeMachineID.MatchString(item.ID) {
-			continue
-		}
-		host := label + aliasSuffix
-		// Reserve collisions even if one entry is not a System machine.
-		if previous, exists := machines[host]; exists && previous != item.ID {
-			ambiguous[host] = true
-		}
-		machines[host] = item.ID
-		managed := item.Capabilities.ManagedSSH
-		if item.BootMode == "system" && managed != nil && managed.Status == "supported" && managed.Constraints.ManageAllowed != nil && *managed.Constraints.ManageAllowed {
-			aliases[host] = item.ID
-		}
-	}
-
-	result := make([]sshAlias, 0, len(aliases))
-	var conflicts []string
-	for host, machine := range aliases {
-		if ambiguous[host] {
-			conflicts = append(conflicts, host)
-		} else {
-			result = append(result, sshAlias{host, machine})
-		}
-	}
-	sort.Slice(result, func(i, j int) bool { return result[i].name < result[j].name })
-	sort.Strings(conflicts)
-	return result, conflicts, nil
-}
-
-func (c *client) requireSSHAlias(ctx context.Context, alias, machine string) error {
-	label, allowed := strings.CutSuffix(alias, aliasSuffix)
-	if !allowed || !sshAliasLabel.MatchString(label) || !safeMachineID.MatchString(machine) {
-		return errors.New("invalid managed SSH alias")
-	}
-	aliases, conflicts, err := c.visibleSSHAliases(ctx)
-	if err != nil {
-		return err
-	}
-	if slices.Contains(aliases, sshAlias{alias, machine}) {
-		return nil
-	}
-	if slices.Contains(conflicts, alias) {
-		return fmt.Errorf("SSH alias %s is ambiguous; use a machine ID with pock ssh", alias)
-	}
-	return fmt.Errorf("SSH alias %s no longer identifies its configured machine; run pock ssh-config sync", alias)
+func (c *client) sshConfig() *cobra.Command {
+	cmd := &cobra.Command{Use: "ssh-config", Short: "Manage native OpenSSH aliases"}
+	cmd.AddCommand(c.sshAliasSyncCommand(false))
+	return cmd
 }
 
 func (c *client) installSSHAliasesCommand() *cobra.Command {
@@ -89,14 +37,9 @@ func (c *client) installSSHAliasesCommand() *cobra.Command {
 	cmd.Use, cmd.Short = "install-ssh-aliases", "Install managed machine aliases in OpenSSH"
 	return cmd
 }
-
-func (c *client) sshConfigSync() *cobra.Command {
-	return c.sshAliasSyncCommand(false)
-}
-
 func (c *client) sshAliasSyncCommand(install bool) *cobra.Command {
 	var target string
-	cmd := sub("sync", "Refresh managed NAME.sandbox aliases from the selected profile", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
+	cmd := sub("sync", "Refresh managed NAME.pock aliases from the selected profile", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
 		ctx, cancel := context.WithTimeout(cmd.Context(), 25*time.Second)
 		defer cancel()
 		if target != "" && !install {
@@ -140,8 +83,10 @@ func (c *client) uninstallSSHAliasesCommand() *cobra.Command {
 		if err := removeSSHInclude(cmd.Context(), state.Target, generated); err != nil {
 			return err
 		}
-		if err := os.Remove(generated); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+		for _, path := range []string{generated, filepath.Join(dir, "managed-known-hosts")} {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
 		return os.Remove(marker)
 	})
@@ -304,40 +249,177 @@ func readInstalledSSH(marker string) (installedSSH, error) {
 }
 
 func (c *client) writeSSHAliases(ctx context.Context, pinned *client, dir, generated string) (*sshSyncResult, error) {
-	aliases, conflicts, err := pinned.visibleSSHAliases(ctx)
-	if err != nil {
+	var discovered nativeSSHDiscovery
+	if err := pinned.get(ctx, "ssh-endpoints", &discovered); err != nil && !sshEndpointNotFound(err) {
 		return nil, err
+	}
+	if !discovered.Enabled {
+		check := func() error { return c.checkSSHProfile(pinned) }
+		if err := writePrivateChecked(filepath.Join(dir, "managed-known-hosts"), nil, check); err != nil {
+			return nil, err
+		}
+		return &sshSyncResult{}, writePrivateChecked(generated, []byte("# Native SSH is unavailable on this platform.\n"), check)
+	}
+	return c.writeNativeSSHAliases(ctx, pinned, dir, generated, discovered)
+}
+
+func (c *client) checkSSHProfile(pinned *client) error {
+	current, err := c.connectionProfile()
+	if err != nil {
+		return err
+	}
+	if pinned.origin != current.Origin || pinned.token != current.Token || pinned.certSHA256 != current.CertSHA256 {
+		return errors.New("SSH profile changed during synchronization")
+	}
+	return nil
+}
+
+type nativeSSHDiscovery struct {
+	Enabled bool `json:"enabled"`
+	Device  bool `json:"device"`
+	Items   []struct {
+		Machine string `json:"machine_id"`
+		Name    string `json:"name"`
+		Host    string `json:"hostname"`
+		Port    int    `json:"port"`
+		HostKey string `json:"host_key"`
+	} `json:"items"`
+}
+
+func sshEndpointNotFound(err error) bool {
+	var api *apiError
+	return errors.As(err, &api) && api.Status == http.StatusNotFound
+}
+
+func (c *client) writeNativeSSHAliases(ctx context.Context, pinned *client, dir, generated string, discovered nativeSSHDiscovery) (*sshSyncResult, error) {
+	var identities string
+	knownHosts := filepath.Join(dir, "managed-known-hosts")
+	configs := "# Generated by " + brand.Command + " ssh-config sync.\n"
+	var hostKeys strings.Builder
+	result := &sshSyncResult{}
+	if !discovered.Device {
+		return nil, errNativeSSHDevice
 	}
 	profile, err := c.profileDirectory()
 	if err != nil {
 		return nil, err
 	}
-	binary, err := os.Executable()
+	identities, err = ensureManagedSSHIdentity(ctx, filepath.Join(profile, "ssh"))
 	if err != nil {
 		return nil, err
 	}
-	identity, err := ensureManagedSSHIdentity(ctx, filepath.Join(profile, "ssh"))
-	if err != nil {
-		return nil, err
-	}
-	config, err := managedSSHConfig(binary, dir, c.profileName, pinned.origin, identity, aliases)
-	if err != nil {
-		return nil, err
-	}
-	if len(conflicts) != 0 {
-		config = "# Skipped ambiguous aliases: " + strings.Join(conflicts, ", ") + "\n" + config
-	}
-	err = writePrivateChecked(generated, []byte(config), func() error {
-		current, err := c.connectionProfile()
-		if err != nil {
-			return err
+	for _, path := range []string{identities, knownHosts} {
+		if !filepath.IsAbs(path) || strings.ContainsAny(path, "\r\n\x00") || strings.Contains(path, "${") {
+			return nil, errors.New("OpenSSH integration requires absolute paths without newlines or environment substitutions")
 		}
-		if pinned.origin != current.Origin || pinned.token != current.Token || pinned.certSHA256 != current.CertSHA256 {
-			return errors.New("SSH profile changed during synchronization")
+	}
+	counts := make(map[string]int, len(discovered.Items))
+	for _, item := range discovered.Items {
+		counts[strings.ToLower(item.Name)]++
+	}
+	var entries strings.Builder
+	for _, item := range discovered.Items {
+		label := strings.ToLower(item.Name)
+		if !sshAliasLabel.MatchString(label) {
+			continue
 		}
-		return nil
-	})
-	return &sshSyncResult{Count: len(aliases), Conflicts: conflicts}, err
+		alias := label + ".pock"
+		if counts[label] > 1 {
+			if !slices.Contains(result.Conflicts, alias) {
+				result.Conflicts = append(result.Conflicts, alias)
+			}
+			continue
+		}
+		domain := strings.Split(item.Host, ".")
+		validHost := len(item.Host) <= 253 && len(domain) >= 2 && net.ParseIP(item.Host) == nil &&
+			!slices.ContainsFunc(domain, func(label string) bool { return !sshAliasLabel.MatchString(label) })
+		key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(item.HostKey))
+		if err != nil || key.Type() != ssh.KeyAlgoED25519 || strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))) != item.HostKey ||
+			!safeMachineID.MatchString(item.Machine) || !validHost || item.Port < 1024 || item.Port > 65535 {
+			return nil, errors.New("platform returned an invalid native SSH endpoint")
+		}
+		result.Count++
+		pin := "pock-" + item.Machine
+		fmt.Fprintf(&hostKeys, "%s %s\n", pin, item.HostKey)
+		fmt.Fprintf(&entries, `Host %s
+    HostName %s
+    Port %d
+    User %s
+    HostKeyAlias %s
+    ConnectTimeout 120
+    BatchMode yes
+    IdentitiesOnly yes
+    IdentityAgent none
+    IdentityFile %s
+    PreferredAuthentications publickey
+    StrictHostKeyChecking yes
+    CheckHostIP no
+    UpdateHostKeys no
+    UserKnownHostsFile %s
+    GlobalKnownHostsFile none
+    ProxyCommand none
+    ProxyJump none
+    KnownHostsCommand none
+    CanonicalizeHostname no
+    ControlPath none
+
+`, alias, item.Host, item.Port, defaultSSHUser, pin, sshConfigArg(strings.ReplaceAll(identities, "%", "%%")),
+			sshConfigArg(strings.ReplaceAll(knownHosts, "%", "%%")))
+	}
+	if err := pinned.ensureNativeSSHKey(ctx, identities); err != nil {
+		return nil, err
+	}
+	sort.Strings(result.Conflicts)
+	if len(result.Conflicts) != 0 {
+		configs += "# Skipped ambiguous aliases: " + strings.Join(result.Conflicts, ", ") + "\n"
+	}
+	configs += entries.String() + "Host *\n"
+	check := func() error { return c.checkSSHProfile(pinned) }
+	// Install pins first. If a write is interrupted, stale aliases fail
+	// closed instead of trusting a replacement machine at a reused port.
+	if err := writePrivateChecked(knownHosts, []byte(hostKeys.String()), check); err != nil {
+		return nil, err
+	}
+	return result, writePrivateChecked(generated, []byte(configs), check)
+}
+
+func (c *client) ensureNativeSSHKey(ctx context.Context, identity string) error {
+	key, err := managedSSHPublicKey(identity)
+	if err != nil {
+		return err
+	}
+	const path = "account/ssh-key?purpose=aliases"
+	var linked struct {
+		Key string `json:"public_key"`
+	}
+	if err := c.get(ctx, path, &linked); err == nil {
+		if linked.Key == key {
+			return nil
+		}
+	} else if !sshEndpointNotFound(err) {
+		return err
+	}
+	h, err := c.intent(ctx, 0)
+	if err != nil {
+		return err
+	}
+	h.Set("Content-Type", "application/json")
+	body, err := json.Marshal(map[string]string{"public_key": key})
+	if err != nil {
+		return err
+	}
+	resp, err := c.request(ctx, http.MethodPut, path, bytes.NewReader(body), h)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(&linked); err != nil {
+		return err
+	}
+	if linked.Key != key {
+		return errors.New("platform did not confirm the alias SSH key")
+	}
+	return nil
 }
 
 func (c *client) refreshSSHAliases(cmd *cobra.Command) {
@@ -377,63 +459,17 @@ func (c *client) installedMachineAlias(name, id string) string {
 		return ""
 	}
 	config, err = readSSHConfig(generated)
-	alias := label + aliasSuffix
-	_, host, found := strings.Cut("\n"+string(config), "\nHost "+alias+"\n")
-	if err != nil || !found {
+	if err != nil {
 		return ""
 	}
-	host, _, _ = strings.Cut(host, "\nHost ")
-	proxy := " managed-ssh-proxy --origin-sha256 " + managedSSHOriginPin(c.origin) + " " + id + " " + alias + "\n"
-	if !strings.Contains(host, proxy) {
-		return ""
-	}
-	return alias
-}
-
-func managedSSHConfig(binary, dir, profile, origin, identity string, aliases []sshAlias) (string, error) {
-	for _, value := range []string{binary, dir, identity} {
-		if !filepath.IsAbs(value) || strings.ContainsAny(value, "\r\n\x00") || strings.Contains(value, "${") {
-			return "", errors.New("OpenSSH integration requires absolute paths without newlines or environment substitutions")
+	native := label + ".pock"
+	if _, entry, ok := strings.Cut("\n"+string(config), "\nHost "+native+"\n"); ok {
+		entry, _, _ = strings.Cut(entry, "\nHost ")
+		if strings.Contains(entry, "\n    HostKeyAlias pock-"+id+"\n") {
+			return native
 		}
 	}
-	exec := openSSHCommandWord(binary) + " --config-dir " + openSSHCommandWord(dir) + " --profile " + profile
-	originFlag := " --origin-sha256 " + managedSSHOriginPin(origin)
-	var config strings.Builder
-	config.WriteString("# Generated by " + brand.Command + " ssh-config sync.\n")
-	for _, alias := range aliases {
-		label, ok := strings.CutSuffix(alias.name, aliasSuffix)
-		if !ok || !sshAliasLabel.MatchString(label) || !safeMachineID.MatchString(alias.machine) {
-			return "", errors.New("unsafe OpenSSH alias")
-		}
-		proxy := exec + " managed-ssh-proxy" + originFlag + " " + alias.machine + " " + alias.name
-		hostKey := exec + " managed-ssh-host-key" + originFlag + " " + alias.machine
-		fmt.Fprintf(&config, `Host %s
-    HostName %s
-    User %s
-    ConnectTimeout 90
-    BatchMode yes
-    CanonicalizeHostname no
-    ControlMaster no
-    ControlPath none
-    ControlPersist no
-    IdentityAgent none
-    IdentitiesOnly yes
-    IdentityFile %s
-    PreferredAuthentications publickey
-    StrictHostKeyChecking yes
-    CheckHostIP no
-    UpdateHostKeys no
-    UserKnownHostsFile /dev/null
-    GlobalKnownHostsFile /dev/null
-    HostKeyAlias sandbox-%s
-    ProxyCommand %s
-    KnownHostsCommand %s
-
-`, alias.name, alias.name, defaultSSHUser, sshConfigArg(strings.ReplaceAll(identity, "%", "%%")), alias.machine,
-			proxy, hostKey)
-	}
-	fmt.Fprintf(&config, "Host *.sandbox\n    ProxyCommand %s managed-ssh-missing-alias\nHost *\n", exec)
-	return config.String(), nil
+	return ""
 }
 
 func sshConfigArg(value string) string {
@@ -499,38 +535,4 @@ func ownsSSHConfig(info os.FileInfo) bool {
 
 func readSSHConfig(path string) ([]byte, error) {
 	return readProtected(path, 1<<20, 0o022, true)
-}
-
-func (c *client) managedAliasCommand(proxy bool) *cobra.Command {
-	use, help, count := "managed-ssh-host-key MACHINE", "Read a host pin for an installed OpenSSH alias", 1
-	if proxy {
-		use, help, count = "managed-ssh-proxy MACHINE ALIAS", "Proxy an installed OpenSSH alias", 2
-	}
-	var expectedOrigin string
-	cmd := sub(use, help, cobra.ExactArgs(count), func(cmd *cobra.Command, args []string) error {
-		pinned, err := c.pinnedManagedSSHClient(expectedOrigin)
-		if err != nil {
-			return err
-		}
-		if !proxy {
-			return pinned.printSSHHostKey(cmd, args[0], true)
-		}
-		verify, cancel := context.WithTimeout(cmd.Context(), 15*time.Second)
-		defer cancel()
-		if err := pinned.requireSSHAlias(verify, args[1], args[0]); err != nil {
-			return err
-		}
-		return pinned.proxySSH(cmd, args[0], true, "")
-	})
-	cmd.Flags().StringVar(&expectedOrigin, "origin-sha256", "", "Saved Platform origin fingerprint")
-	cmd.Hidden = true
-	return cmd
-}
-
-func missingSSHAlias() *cobra.Command {
-	cmd := sub("managed-ssh-missing-alias", "Refuse an unsynced .sandbox alias", cobra.NoArgs, func(_ *cobra.Command, _ []string) error {
-		return errors.New("managed SSH alias is not configured; run pock ssh-config sync")
-	})
-	cmd.Hidden = true
-	return cmd
 }

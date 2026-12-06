@@ -32,8 +32,9 @@ func (s *Server) customProxyCertificate(hello *tls.ClientHelloInfo, proxy servic
 func (s *Server) verifyCustomProxyDNS(ctx context.Context, resolver domainResolver, domain domainBinding, host string) error {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
+	entrance := s.machineWebHost(ctx, domain.MachineID)
 	target, err := resolver.LookupCNAME(ctx, host+".")
-	if err != nil || !strings.EqualFold(target, machineWebHost(domain.MachineID, s.Config.Gateway.AppsDomain)+".") {
+	if entrance == "" || err != nil || !strings.EqualFold(target, entrance+".") {
 		return errors.New("the proxy subdomain does not resolve to the machine entrance")
 	}
 	return nil

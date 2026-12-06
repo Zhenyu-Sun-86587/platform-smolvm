@@ -76,10 +76,15 @@ def deploy(client, machine, domain, verify, marker):
     service = next(svc for svc in client.services.list(machine) if svc["name"] == "web")
     host = f"{service['service_id']}.{domain}"
     assert service["machine_id"] == machine and service["public_host"] == host, service
-    address = client.machines.get(machine)["web_url"]
+    deadline = monotonic() + 30
+    while not (address := client.machines.get(machine).get("web_url")):
+        assert monotonic() < deadline, "machine hostname was not published"
+        sleep(0.25)
+    machine_host = urlsplit(address).hostname
+    assert machine_host.endswith("." + domain) and not machine_host.startswith("vm-"), address
     with scoped_token(client, machine, "tunnel") as token:
         read_service(token, verify, f"https://{service['public_host']}/", host, marker)
-        read_service(token, verify, address, f"vm-{machine.removeprefix('m_')}.{domain}", marker)
+        read_service(token, verify, address, machine_host, marker)
     return address
 
 

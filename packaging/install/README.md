@@ -151,7 +151,11 @@ gateway:
   tcp_mtls_port_range: [21000, 21063]
 ```
 
-The client CA signs service-scoped CSRs for TCP mTLS. Keep the private files readable by the installed platform service account and restrict other users. HTTP/SSH tunnels use the management and service listener. TCP mTLS binds its allocated port on the address configured for the API listener. DNS, TLS material and external port forwarding belong to the deployment.
+The client CA signs service-scoped CSRs for TCP mTLS. Keep the private files readable by the installed platform service account and restrict other users. TCP mTLS binds its allocated port on the address configured for the API listener. DNS, TLS material and external port forwarding belong to the deployment.
+
+To enable [native OpenSSH](../../cmd/sandboxctl/USAGE.md#managed-openssh), add `gateway.ssh.listen_ip` and `gateway.ssh.port_range`. HTTPS and OpenSSH share the same per-machine hostname under `gateway.apps_domain`. Forward the SSH port range as raw TCP from the wildcard DNS destination to the SSH listener; it does not go through the HTTPS reverse proxy. There is no separate SSH DNS domain.
+
+The shared hostnames are based on machine names. Previous ID-based URLs no longer route; update any custom-domain CNAMEs or private DNS records to the new target shown in the machine's networking settings.
 
 If a reverse proxy serves a different, publicly trusted TLS certificate for `api.public_origin`, set `api.pair_code_use_system_trust: true`. Pair codes then use normal client certificate verification rather than pinning the backend leaf. Leave this off for direct self-hosted deployments that rely on certificate pins.
 

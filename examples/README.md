@@ -30,10 +30,10 @@ sandboxctl snapshots capture MACHINE_ID --purpose clone
 
 An operation wait timeout can be recovered by resuming observation of the original operation ID with `sandboxctl operations wait OPERATION_ID`. When replaying a mutation after a lost response, pass its original `--control-epoch`, `--idempotency-key`, and applicable `--revision` and `--generation`.
 
-For an SSH service, write the platform-verified host key to the dedicated known-hosts file and include the generated OpenSSH host entry in your SSH config.
+For a managed terminal, use `pock ssh agent-demo`. If the platform has the native SSH gateway enabled, use device login and sync the OpenSSH aliases to connect with `ssh` directly:
 
 ```sh
-sandboxctl ssh-host-key MACHINE_ID >> ~/.ssh/sandbox_known_hosts
-sandboxctl ssh-config MACHINE_ID
-ssh sandbox-MACHINE_ID
+pock login --url "$SANDBOX_URL" --browser
+pock ssh-config sync --install
+ssh agent-demo.pock
 ```

@@ -251,21 +251,7 @@ func (s *Server) serviceRoutes() {
 			}
 			return
 		}
-		p, _, err := s.authenticate(r)
-		if err == nil {
-			err = p.Authorize("tunnel", mid)
-		}
-		if err != nil {
-			fail(w, r, err)
-			return
-		}
-		v, err := readService(s.DB.ReadDB().QueryRowContext(r.Context(), "SELECT "+serviceCols+" FROM services WHERE machine_id=? AND kind='ssh' AND enabled=1 ORDER BY id LIMIT 1", mid))
-		if err == nil {
-			err = s.tunnel(w, r, v)
-		}
-		if err != nil {
-			fail(w, r, err)
-		}
+		fail(w, r, registry.ErrNotFound)
 	})
 }
 func (s *Server) issueTicket(w http.ResponseWriter, r *http.Request, target string) error {
@@ -627,7 +613,8 @@ func (s *Server) awaitNativeSSHKey(ctx context.Context, p auth.Principal, b regi
 }
 
 func (s *Server) serviceHTTP(w http.ResponseWriter, r *http.Request, host string) {
-	mid := s.webMachine(host)
+	direct := s.webMachine(r.Context(), host)
+	mid := direct
 	organization, viaOrganization := s.organizationWebHost(r.Context(), host)
 	if viaOrganization {
 		mid = organization.Machine
@@ -664,7 +651,7 @@ func (s *Server) serviceHTTP(w http.ResponseWriter, r *http.Request, host string
 	}
 	if err != nil {
 		w.Header().Set(gateway.ForwardingHeader, "not_started")
-		if !v.publicHTTPS && s.machineWebNavigation(w, r, host) {
+		if !v.publicHTTPS && s.machineWebNavigation(w, r, direct) {
 			return
 		}
 		// Resolve ambiguity for an authorized caller without disclosing inventory
@@ -682,7 +669,7 @@ func (s *Server) serviceHTTP(w http.ResponseWriter, r *http.Request, host string
 	if !v.publicHTTPS {
 		var handled bool
 		p, handled, err = s.previewAuth(w, r, v)
-		if errors.Is(err, auth.ErrUnauthenticated) && s.machineWebNavigation(w, r, host) {
+		if errors.Is(err, auth.ErrUnauthenticated) && s.machineWebNavigation(w, r, direct) {
 			return
 		}
 		if handled {

@@ -22,7 +22,7 @@ machine ID.
 | Workflow | Commands and defaults |
 | --- | --- |
 | Workspace | `machines create NAME --template TEMPLATE` starts the new workspace by default. Use `--start=false` to leave it stopped. `machines show MACHINE`, `machines rename MACHINE NAME`, `machines config get MACHINE`, `machines config set MACHINE --body JSON`, and `machines resources MACHINE` expose requested and applied settings. Existing `machines patch` and `machines resize` remain available. |
-| Guest | `exec MACHINE -- COMMAND ...` retains its bounded initial wait. `exec --follow MACHINE -- COMMAND ...` follows stdout and stderr through the Guest exit. `exec --tty MACHINE -- COMMAND ...` attaches a raw terminal. `ssh MACHINE [--identity FILE] [--batch-mode] [-- COMMAND ...]` opens OpenSSH using the platform tunnel and a verified Guest host key. It uses standard SSH remote shell semantics. The existing `ssh-config`, `ssh-host-key`, `execs output`, and `files list/get/put` remain available. `files list` accepts `--limit` and `--cursor`. `files get MACHINE PATH -` writes raw file bytes. |
+| Guest | `exec MACHINE -- COMMAND ...` retains its bounded initial wait. `exec --follow MACHINE -- COMMAND ...` follows stdout and stderr through the Guest exit. `exec --tty MACHINE -- COMMAND ...` attaches a raw terminal. `ssh MACHINE [--user pock\|root] [-- COMMAND ...]` opens the managed API terminal. `ssh-config sync` manages native OpenSSH aliases. `execs output` and `files list/get/put` remain available. `files list` accepts `--limit` and `--cursor`. `files get MACHINE PATH -` writes raw file bytes. |
 | Live Fork | `machines live-fork MACHINE CHILD_NAME` requires native resource independence. `machines fork-batch MACHINE CHILD... [--admission all_or_reject\|best_effort] [--volume-policy clone]` requires native independent children and defaults to all-or-reject admission. `operations retry OPERATION` retries eligible failed targets from the original fork cut. |
 | VM state | `snapshots capture-vm MACHINE [--label LABEL]`, `snapshots restore-vm SNAPSHOT NAME`, and `snapshots rollback-vm MACHINE SNAPSHOT` require a full VM state point. Restore and rollback accept `--volume-restore-policy exact\|clone_conflicts` and default to `clone_conflicts`. Use `snapshots get SNAPSHOT` for capture evidence and `operations get OPERATION --json` for the restore result and volume map. |
 | Power | `machines standby` and `machines hibernate` preserve a qualified live execution. `machines wake-full MACHINE --from standby\|hibernated` restores the specified kind of preserved state. `machines cold-start MACHINE` requires a stopped source. Existing `start`, `stop`, `pause`, `resume`, and `wake` retain their prior dispatch rules. |
@@ -108,50 +108,65 @@ For a self-hosted Worker, run `packaging/install/selfhost/doctor.sh --json` to i
 
 ## Managed OpenSSH
 
-`pock login --url https://PLATFORM --token-stdin` verifies and saves
-the token in a private profile and installs a single Include in your
-OpenSSH config. `--no-ssh-config` saves only the profile.
+`pock login --url https://PLATFORM --browser` authorizes this device,
+saves its profile, and installs a single Include in `~/.ssh/config`.
+`--no-ssh-config` saves only the profile. An API token can use `pock ssh`
+but cannot enroll the native SSH device key.
 Use `--ssh-config PATH` to choose a separate OpenSSH configuration file
 and point ssh, scp or VS Code Remote SSH at that file. The default profile
 is named `default`. Select another using `--profile NAME` or `SANDBOX_PROFILE`.
-The generated aliases pin the selected saved origin and use that profile's
-credential. Use `pock ssh-config sync --install` to switch the Include
-to a different saved profile or origin.
+Use `pock ssh-config sync --install` to switch the Include to a different
+saved profile or origin.
 
-Use `ssh myapp.sandbox`, `scp file myapp.sandbox:/tmp/`, or select
-`myapp.sandbox` in VS Code Remote SSH. Managed SSH uses a qualified
-System Guest with an authenticated Guest Agent and a machine-scoped
-manage token. Your private Ed25519 key stays in the local profile.
-The proxy submits its public key for a single managed tunnel, and
-OpenSSH verifies the platform's current Guest host key. The generated
-configuration contains static IDs and paths. The token stays in the
-private profile. `ssh -G myapp.sandbox` reads the local configuration
-without contacting the Platform.
+Use `ssh myapp.pock`, `ssh root@myapp.pock`, `scp file myapp.pock:/tmp/`,
+or select `myapp.pock` in VS Code Remote SSH. The Include records the real
+hostname, dedicated TCP port, `pock` user, local identity file, and pinned
+machine host key. OpenSSH connects directly to the SSH gateway; neither
+the CLI nor the menu bar app needs to run. The gateway checks the enrolled
+device key and machine permission before requesting wake. It supports SSH
+sessions, SFTP, and local/dynamic forwarding, not reverse forwarding.
 
 Aliases come from unique visible workspaces whose names are ASCII DNS
 labels. With the OpenSSH Include installed, successful local machine
 creation, fork, restore, rename, and deletion refresh aliases. After
 `--no-wait`, use `pock operations wait OPERATION` or
-`pock machines list` to refresh once changes are visible. The daemon
-refreshes aliases after machine changes from other clients. Use
-`pock ssh-config sync` for a manual refresh. An older mapping rejects a
-changed, deleted or ambiguous target.
+`pock machines list` to refresh once changes are visible. A new alias can
+appear after the operation completes: the daemon also refreshes when the
+gateway announces a ready SSH endpoint or another client changes a machine.
+Use `pock ssh-config sync` for a manual refresh. A deleted machine stops
+admitting connections immediately; an older pin rejects any replacement
+machine that reuses its TCP port. An ambiguous name gets no `.pock` alias.
 The sync command prints the generated config path for use with
 `ssh -F PATH` or an OpenSSH Include.
 
-`pock ssh myapp` resolves the display name directly and uses
-the saved profile key, or generates a temporary managed key when
-there is no matching profile. The direct command uses the published SSH
-service for non-root users or when the same machine's authenticated view
-confirms managed SSH is unsupported or comes from an older Platform.
-Pass `--legacy` to select the published service with an SSH agent, or
-`--identity FILE` to use a registered private key. An explicit token uses
-the explicit URL or the usual localhost default.
+`pock ssh myapp` (also `pock connect myapp`) opens the separate API terminal
+over HTTPS with the profile credential or an explicit API token. It works
+without the native SSH gateway and supports `pock` (default) and `root`.
+It does not fall back to an OpenSSH proxy. When the native gateway is
+disabled, alias sync writes no host entries.
 
-The SSH shortcut uses OpenSSH with `KnownHostsCommand` support. The host-key
-callback requires read access. Opening the managed tunnel requires manage
-access to the machine. The proxy can wake the Guest under its existing
-lifecycle policy.
+Self-hosted deployments opt in on the Platform:
+
+```yaml
+gateway:
+  apps_domain: apps.cluster.example.com
+  ssh:
+    listen_ip: 10.10.0.112
+    port_range: [10000, 19999]
+```
+
+Point `*.apps.cluster.example.com` at the shared edge. Route HTTPS on 443
+with a matching wildcard certificate and forward the configured SSH port
+range as raw TCP to the platform listener; an HTTP reverse proxy does not
+forward native SSH. The management origin stays separate.
+
+The HTTPS URL and native SSH endpoint share a machine-name hostname, for
+example `quiet-summit.apps.cluster.example.com`. Names are normalized to
+DNS labels; collisions get a numeric suffix such as `quiet-summit-2`.
+Committed machine changes trigger background hostname and SSH port allocation
+without creating per-machine DNS records. Creation, start, and fork do not wait for either;
+HTTPS does not wait for SSH. A rename keeps the assigned hostname and
+port but updates the local `.pock` alias. Deleted hostnames are not reused.
 
 ## Background client and owner-device sharing
 

@@ -403,7 +403,7 @@ def exercise(platform, keys, nodes, management_url, enrollment):
     case = platform.args.provider
     ca = keys / "ca.pem"
     path, machine, reference = launch(platform, member, primary, "vpn-fixture-primary")
-    second_path, second_machine, second_ref = launch(platform, member, secondary, "vpn-fixture-secondary")
+    second_path, _, second_ref = launch(platform, member, secondary, "vpn-fixture-secondary")
     def setup_https(organization, target, ref):
         write_service(platform, ref)
         serve(platform, ref, "http", SERVICE_PORT + 1)
@@ -415,10 +415,11 @@ def exercise(platform, keys, nodes, management_url, enrollment):
 
     setup_https(primary, path, reference)
     setup_https(secondary, second_path, second_ref)
-    host = urlsplit(machine["web_url"]).hostname
-    second_host = urlsplit(second_machine["web_url"]).hostname
-    assert host and second_host and host != second_host and host.endswith("." + platform.gateway["apps_domain"])
-    unknown = f"vm-{uuid4().hex}.{platform.gateway['apps_domain']}"
+    host = urlsplit(wait_for(lambda: member.app(path, organization=primary).get("web_url"))).hostname
+    second_host = urlsplit(wait_for(lambda: member.app(second_path, organization=secondary).get("web_url"))).hostname
+    app_domain = platform.gateway["apps_domain"]
+    assert (host, second_host) == (f"vpn-fixture-primary.{app_domain}", f"vpn-fixture-secondary.{app_domain}")
+    unknown = f"unknown-{uuid4().hex}.{app_domain}"
 
     def https(node, machine_host, receipt, **options):
         return probe(node, ca, "https", machine_host, platform.port, path="/receipt/" + receipt, **options)

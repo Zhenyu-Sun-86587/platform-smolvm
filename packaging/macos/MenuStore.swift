@@ -36,8 +36,12 @@ final class MenuStore {
     private(set) var feedback: String?
     var inlineError: InlineError?
     var confirmation: InlineConfirmation?
+    var expandedMachineActionsID: String?
     var page: MenuPage = .machines {
-        didSet { confirmation = nil }
+        didSet {
+            confirmation = nil
+            expandedMachineActionsID = nil
+        }
     }
     var menuBarIconVisible: Bool {
         didSet { UserDefaults.standard.set(!menuBarIconVisible, forKey: "hideMenuBarIcon") }
@@ -95,6 +99,7 @@ final class MenuStore {
         UserDefaults.standard.set(id, forKey: organizationPreference)
         invalidateRefresh()
         machines = []
+        expandedMachineActionsID = nil
         templates = []
         snapshots = []
         inventoryAvailable = false
@@ -151,7 +156,10 @@ final class MenuStore {
             switch snapshot.inventory {
             case .success(let values):
                 inventoryAvailable = true
-                machines = values
+                if machines != values { machines = values }
+                if let id = expandedMachineActionsID, !values.contains(where: { $0.machineId == id }) {
+                    expandedMachineActionsID = nil
+                }
             case .failure(let error):
                 inventoryAvailable = false
                 problems.append(error.localizedDescription)

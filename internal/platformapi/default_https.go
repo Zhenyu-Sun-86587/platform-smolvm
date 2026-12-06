@@ -47,7 +47,7 @@ type defaultHTTPSRecorded struct {
 }
 
 func (s *Server) defaultHTTPSTarget(ctx context.Context, mid string) (service, ingressSettings, error) {
-	host := machineWebHost(mid, s.Config.Gateway.AppsDomain)
+	host := s.machineWebHost(ctx, mid)
 	if host == "" {
 		return service{}, ingressSettings{}, registry.ErrNotFound
 	}
@@ -56,7 +56,7 @@ func (s *Server) defaultHTTPSTarget(ctx context.Context, mid string) (service, i
 		return service{}, settings, err
 	}
 	if settings.Mode == "auto" {
-		target, err := s.httpServiceForHost(ctx, host)
+		target, err := s.httpServiceForMachine(ctx, mid)
 		if !errors.Is(err, sql.ErrNoRows) {
 			return target, settings, err
 		}
@@ -73,7 +73,7 @@ func (s *Server) defaultHTTPSTarget(ctx context.Context, mid string) (service, i
 
 func (s *Server) defaultHTTPSView(ctx context.Context, m registry.Machine, settings ingressSettings) (map[string]any, error) {
 	v := map[string]any{"priority_ports": autoHTTPSPorts, "fallback_port": 8000, "upstream_readiness": "unavailable"}
-	host := machineWebHost(m.ID, s.Config.Gateway.AppsDomain)
+	host := s.machineWebHost(ctx, m.ID)
 	if host == "" {
 		return v, nil
 	}
@@ -129,7 +129,7 @@ func (s *Server) defaultPreviewRoute() {
 		if r.Header.Get("Origin") != s.Config.API.PublicOrigin {
 			return auth.ErrForbidden
 		}
-		host := machineWebHost(mid, s.Config.Gateway.AppsDomain)
+		host := s.machineWebHost(r.Context(), mid)
 		if custom := r.URL.Query().Get("domain"); custom != "" {
 			d, ok := s.activeDomain(r.Context(), custom)
 			if !ok || d.MachineID != mid {

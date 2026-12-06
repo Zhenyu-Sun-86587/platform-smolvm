@@ -214,6 +214,7 @@ func (s *Server) machineIngressRoutes() {
 	s.domainRoutes()
 	s.organizationDomainRoutes()
 	s.organizationVPNRoutes()
+	s.nativeSSHRoutes()
 }
 
 // StartIngress reconciles subnet publications without waiting for public traffic or waking a Guest.
@@ -222,6 +223,9 @@ func (s *Server) StartIngress(ctx context.Context) {
 	go s.reconcileOrganizationVPN(ctx)
 	go s.reconcileDomains(ctx)
 	go s.renewHostBoundTrust(ctx)
+	if s.Config.Gateway.AppsDomain != "" {
+		go s.runMachineEntrances(ctx)
+	}
 }
 
 func ingressTime(ms int64) *time.Time {

@@ -266,8 +266,14 @@ def exercise(platform, ca, stack):
     path.chmod(0o600)
     alpha.ctl("ssh-config", "sync", "--install", "--ssh-config", path)
     assert "Include " in path.read_text() and "# fixture user config" in path.read_text()
-    alias = "m02-bridge.sandbox"
-    ssh = ["ssh", "-F", path, "-oBatchMode=yes", alias]
+    alias = "m02-bridge.pock"
+
+    def has_alias():
+        generated = Path(json.loads(alpha.ctl("--json", "ssh-config", "sync"))["ssh_config"])
+        return f"Host {alias}\n" in generated.read_text()
+
+    wait_for(has_alias)
+    ssh = ["ssh", "-F", path, "-oHostName=127.0.0.1", "-oBatchMode=yes", alias]
     make_beta_default()
     observed = json.loads(alpha.run([*ssh, *guest_cli("devices"), "--json"]))
     assert observed["source_device_id"] == alpha.id, observed
@@ -277,12 +283,12 @@ def exercise(platform, ca, stack):
     source = alpha.home / "shared.txt"
     remote = alias + ":/tmp/m02-scp-sample"
     downloaded = alpha.home / "downloaded.txt"
-    alpha.run(["scp", "-q", "-F", path, "-oBatchMode=yes", source, remote])
-    alpha.run(["scp", "-q", "-F", path, "-oBatchMode=yes", remote, downloaded])
+    alpha.run(["scp", "-q", "-F", path, "-oHostName=127.0.0.1", "-oBatchMode=yes", source, remote])
+    alpha.run(["scp", "-q", "-F", path, "-oHostName=127.0.0.1", "-oBatchMode=yes", remote, downloaded])
     assert downloaded.read_bytes() == alpha.body
     alpha.ctl("local", "device", "revoke", alpha.id)
     denied(payload(device=alpha.id), "BRIDGE_DEVICE_DISABLED")
-    alpha.run(["ssh", "-F", path, "-oBatchMode=yes", alias, "true"], code=255)
+    alpha.run([*ssh, "true"], code=255)
     assert beta.ctl("ssh", node, "--", *guest_cli("read", "report")) == beta.body
     print("Stock OpenSSH Include binds its source and retains exit status and scp after stopping the daemon",
           flush=True)
@@ -574,6 +580,7 @@ def main():
             subprocess.run(["debugfs", "-w", "-f", batch, image], check=True, stdout=subprocess.DEVNULL)
             args.system_image = image
         keys, tls, gateway = tls_setup(root)
+        gateway["ssh"] = dict(listen_ip="127.0.0.1", port_range=[12000, 12100])
         networks = (FORK_NETWORK,) if args.scenario == "cli-fork-states" else ()
         platform = Platform(args, root, stack, networks, state_tmpfs=not use_ext4, use_installation=True, managed_ssh=True,
                             tls=tls, gateway=gateway, default_network=FORK_NETWORK["network_id"] if networks else None)

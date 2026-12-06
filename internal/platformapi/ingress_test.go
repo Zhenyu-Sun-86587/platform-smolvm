@@ -51,6 +51,9 @@ func testIngressServer(t *testing.T) (*Server, string, func(string, ...any)) {
 		}
 	}
 	exec("INSERT INTO machines(id,name,template_id,revision,binding_generation,desired_power,spec_json,idle_policy_json,keep_running) VALUES(?, 'app','t',1,0,'stopped','{}','{}',0)", mid)
+	if err := s.reconcileMachineHostnames(ctx); err != nil {
+		t.Fatal(err)
+	}
 	return s, mid, exec
 }
 
@@ -193,7 +196,15 @@ func TestDefaultHTTPSNewMachineAdmitsVisitorsOnlyOnItsWebOrigin(t *testing.T) {
 	runtime.observation = rt.Observation{State: rt.StateRunning, Labels: map[string]string{"platform.binding": op.BindingID},
 		Identity: &rt.Identity{PID: json.RawMessage("42"), StartTime: json.RawMessage("42")},
 		Ports:    []rt.Port{{Guest: 8000, Host: uint16(hostPort), Protocol: "tcp"}}}
-	url := "https://" + machineWebHost(op.MachineID, s.Config.Gateway.AppsDomain)
+	const url = "https://public-web-test.apps.example.test"
+	if host := s.machineWebHost(ctx, op.MachineID); host != "" {
+		t.Fatalf("create published a hostname inline: %s", host)
+	}
+	request(httptest.NewRequest(http.MethodGet, url+"/", nil), http.StatusNotFound)
+	if err := s.reconcileMachineHostnames(ctx); err != nil {
+		t.Fatal(err)
+	}
+	request(httptest.NewRequest(http.MethodGet, "https://vm-"+strings.TrimPrefix(op.MachineID, "m_")+".apps.example.test/", nil), http.StatusNotFound)
 	browser := httptest.NewRequest(http.MethodGet, url+"/", nil)
 	browser.Header.Set("Sec-Fetch-Mode", "navigate")
 	browser.Header.Set("Sec-Fetch-Dest", "document")
@@ -203,9 +214,9 @@ func TestDefaultHTTPSNewMachineAdmitsVisitorsOnlyOnItsWebOrigin(t *testing.T) {
 		t.Fatal(body)
 	}
 	request(httptest.NewRequest(http.MethodGet, s.Config.API.PublicOrigin+"/v1/machines/"+op.MachineID, nil), http.StatusUnauthorized)
-	request(httptest.NewRequest(http.MethodGet, s.Config.API.PublicOrigin+"/v1/machines/"+op.MachineID+"/ssh-tunnel", nil), http.StatusUnauthorized)
+	request(httptest.NewRequest(http.MethodGet, s.Config.API.PublicOrigin+"/v1/machines/"+op.MachineID+"/ssh-tunnel?managed=1", nil), http.StatusUnauthorized)
 	request(httptest.NewRequest(http.MethodPost, url+"/.sandbox/session", nil), http.StatusForbidden)
-	request(httptest.NewRequest(http.MethodGet, "https://"+machineWebHost(legacy, s.Config.Gateway.AppsDomain)+"/", nil), http.StatusUnauthorized)
+	request(httptest.NewRequest(http.MethodGet, "https://"+s.machineWebHost(ctx, legacy)+"/", nil), http.StatusUnauthorized)
 
 	s.ingress.botVerifier = &botVerifier{"site", "secret", func(_ context.Context, h, token string) bool {
 		return h == browser.Host && token == "verified"
@@ -338,7 +349,7 @@ func TestIngressDomainDNSLocalCertificateRenewAndUnbind(t *testing.T) {
 	if err != nil || pending.State != "pending_dns" || pending.ErrorStage != "dns" {
 		t.Fatal(pending, err)
 	}
-	for _, record := range s.domainDNSRecords(mid, d.Host, true) {
+	for _, record := range s.domainDNSRecords("app.apps.example.test", d.Host, true) {
 		if !strings.HasPrefix(record.Name, "*.") {
 			dns[record.Name+"."] = record.Value
 		}
@@ -347,7 +358,7 @@ func TestIngressDomainDNSLocalCertificateRenewAndUnbind(t *testing.T) {
 	if _, ok := s.activeDomain(ctx, d.Host); ok {
 		t.Fatal("activated without delegated proxy DNS")
 	}
-	target := machineWebHost(mid, s.Config.Gateway.AppsDomain) + "."
+	target := "app.apps.example.test."
 	dns[domainWildcardProbe(d)+"."] = target
 	s.reconcileDomain(ctx, dns, pending, now)
 	active, ok := s.activeDomain(ctx, d.Host)
@@ -440,7 +451,7 @@ func testCustomDomainProxyPorts(t *testing.T, s *Server, mid, parent string, roo
 		response.Body.Close()
 		t.Fatal("served proxy subdomain without its DNS proof")
 	}
-	dns[subdomain+"."] = machineWebHost(mid, s.Config.Gateway.AppsDomain) + "."
+	dns[subdomain+"."] = "app.apps.example.test."
 	for host, expected := range map[string]string{parent: "web service", subdomain: "api service"} {
 		response, err := get(host, token)
 		if err != nil {
@@ -464,7 +475,7 @@ func testCustomDomainProxyPorts(t *testing.T, s *Server, mid, parent string, roo
 
 func TestIngressBotCookieScopeAndMissingVerifier(t *testing.T) {
 	s, mid, _ := testIngressServer(t)
-	host := machineWebHost(mid, s.Config.Gateway.AppsDomain)
+	host := "app.apps.example.test"
 	v := defaultIngressSettings()
 	v.BotProtection = "on"
 	req := httptest.NewRequest(http.MethodGet, "https://"+host+"/", nil)

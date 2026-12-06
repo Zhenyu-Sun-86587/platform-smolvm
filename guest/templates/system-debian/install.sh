@@ -85,7 +85,7 @@ install -d -m 0755 "$commands" "$enabled" "$network"
 mkdir -p -- "$root/workspace"
 if [ "$(id -u)" = 0 ] && [ -f "$root/etc/passwd" ]; then
     chroot "$root" /bin/sh -s <"$source_dir/configure-sandbox-user.sh"
-    chroot "$root" /bin/sh -s <"$source_dir/ensure-dev-user.sh"
+    chroot "$root" /bin/sh -s <"$source_dir/retire-legacy-login.sh"
 fi
 for command in smolvm-agent taskd taskctl task-runner; do
     install -T -m 0755 "$bin/$command" "$commands/$command"

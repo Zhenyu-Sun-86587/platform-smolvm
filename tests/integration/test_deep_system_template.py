@@ -106,7 +106,7 @@ class SystemTemplateTest(unittest.TestCase):
         self.assertEqual(config.read_text(), "Port 22\n")
         managed = (config.parent / "sandbox-managed/sshd_config").read_text()
         self.assertIn("Port 2222\n", managed)
-        self.assertIn("AllowUsers pock dev root\n", managed)
+        self.assertIn("AllowUsers pock root\n", managed)
         units = self.root / "etc/systemd/system"
         unit = units / "sandbox-managed-sshd.service"
         self.assertEqual((units / "multi-user.target.wants" / unit.name).resolve(), unit)

@@ -56,7 +56,7 @@ asset firefox/policies.json /usr/lib/firefox-esr/distribution/policies.json 644
 asset firefox/start.html /usr/share/sandbox-desktop/start.html 644
 if [ "$mode" != --check ]; then
     chroot "$root" /bin/sh -s -- --desktop <"$src/../system-debian/configure-sandbox-user.sh"
-    chroot "$root" /bin/sh -s <"$src/../system-debian/ensure-dev-user.sh"
+    chroot "$root" /bin/sh -s <"$src/../system-debian/retire-legacy-login.sh"
 fi
 
 seed() {

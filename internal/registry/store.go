@@ -291,6 +291,8 @@ func (s *Store) migrate(ctx context.Context, marker string, hasMarker bool) (Con
 		{1076, "1076_organizations.sql"},
 		{1077, "1077_organization_access.sql"},
 		{1078, "1078_organization_defaults.sql"},
+		{1079, "1079_machine_ssh_endpoints.sql"},
+		{1080, "1080_machine_hostnames.sql"},
 	}
 	latest := files[len(files)-1].version
 	known := current == 0

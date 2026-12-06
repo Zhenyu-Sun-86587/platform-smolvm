@@ -18,7 +18,7 @@ const managedSSHChunkSize = 64 << 10
 const managedSSHReapWait = 2 * time.Second
 
 // Read the private host key before consuming any SSH transport bytes.
-var managedSSHLauncher = "set -eu\n" + systemdebian.EnsureDevUser + `
+var managedSSHLauncher = "set -eu\n" + systemdebian.RetireLegacyLogin + `
 mask=$(umask)
 umask 077
 dir=/run/sandbox-ssh-inetd
@@ -43,7 +43,7 @@ exit $?`
 
 // Both parts of the key are fixed-format tokens. No shell, client
 // comment, authorization file, or user-controlled option is involved.
-const managedSSHDConfig = `AllowUsers dev root
+const managedSSHDConfig = `AllowUsers ` + systemdebian.WorkspaceUser + ` root
 PermitRootLogin prohibit-password
 AuthenticationMethods publickey
 PasswordAuthentication no

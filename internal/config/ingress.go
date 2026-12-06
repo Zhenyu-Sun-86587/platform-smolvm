@@ -25,6 +25,11 @@ type BotIngress struct {
 	Hostname   string `yaml:"hostname"`
 }
 
+type SSHIngress struct {
+	ListenIP string `yaml:"listen_ip"`
+	Ports    []int  `yaml:"port_range"`
+}
+
 var dnsLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 func DNSHostname(host string) bool {
@@ -40,6 +45,25 @@ func DNSHostname(host string) bool {
 }
 
 func (c Config) validateIngress() error {
+	// Reserve room in the FQDN for a full machine DNS label and a dot.
+	if domain := c.Gateway.AppsDomain; domain != "" && (!DNSHostname(domain) || len(domain) > 189) {
+		return errors.New("invalid gateway.apps_domain")
+	}
+	if s := c.Gateway.SSH; s.ListenIP != "" || len(s.Ports) != 0 {
+		if c.Gateway.AppsDomain == "" {
+			return errors.New("SSH ingress requires gateway.apps_domain")
+		}
+		ip := net.ParseIP(s.ListenIP)
+		if ip == nil || !ip.IsGlobalUnicast() && !ip.IsLoopback() ||
+			len(s.Ports) != 2 || s.Ports[0] < 1024 || s.Ports[0] > s.Ports[1] || s.Ports[1] > 65535 {
+			return errors.New("SSH ingress requires a specific listen IP and unprivileged port range")
+		}
+		for _, other := range [][]int{c.Gateway.BackendRange, c.Gateway.TCPRange, c.Gateway.RawPortRange} {
+			if s.Ports[0] <= other[1] && other[0] <= s.Ports[1] {
+				return errors.New("SSH ingress port range must be separate from reserved ranges")
+			}
+		}
+	}
 	if c.Gateway.RawPublicHost != "" {
 		if !DNSHostname(c.Gateway.RawPublicHost) && net.ParseIP(c.Gateway.RawPublicHost) == nil || c.Gateway.RawLimit < 1 {
 			return errors.New("invalid raw ingress host or limit")

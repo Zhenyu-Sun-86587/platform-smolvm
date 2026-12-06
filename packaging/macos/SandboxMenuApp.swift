@@ -134,6 +134,7 @@ final class SandboxMenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         store.confirmation = nil
+        store.expandedMachineActionsID = nil
     }
 
     @objc private func poll(_ timer: Timer) {

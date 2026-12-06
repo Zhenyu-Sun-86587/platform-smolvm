@@ -234,27 +234,15 @@ func (s *Server) organizationVPNView(ctx context.Context, v organizationVPN) map
 		kind = "AAAA"
 	}
 	records := []domainDNSRecord{}
-	rows, err := s.DB.ReadDB().QueryContext(ctx, `SELECT m.id FROM machines m JOIN machine_ownership o ON o.machine_id=m.id
-		WHERE o.organization_id=? AND m.deleted_at IS NULL`, v.Organization)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var id string
-			if rows.Scan(&id) == nil {
-				if host := machineWebHost(id, s.Config.Gateway.AppsDomain); host != "" {
-					records = append(records, domainDNSRecord{Name: host, Type: kind, Value: v.Address})
-				}
-			}
-		}
-	}
 	hosts, err := s.DB.ReadDB().QueryContext(ctx, `WITH live AS (
 		SELECT m.id FROM machines m JOIN machine_ownership o ON o.machine_id=m.id
 		WHERE o.organization_id=?1 AND m.deleted_at IS NULL
 	)
 	SELECT public_host FROM services WHERE machine_id IN live AND enabled=1 AND kind IN ('http','https') AND public_host IS NOT NULL
+	UNION SELECT label||'.'||?2 FROM machine_hostnames WHERE machine_id IN live AND ?2!=''
 	UNION SELECT host FROM machine_domains WHERE machine_id IN live AND state='active'
 	UNION SELECT '*.'||host FROM organization_domains WHERE organization_id=?1 AND verified=1
-	ORDER BY 1`, v.Organization)
+	ORDER BY 1`, v.Organization, s.Config.Gateway.AppsDomain)
 	if err == nil {
 		defer hosts.Close()
 		for hosts.Next() {

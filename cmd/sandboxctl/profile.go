@@ -148,8 +148,8 @@ func (p localProfile) platformClient() *client {
 	return &client{origin: p.Origin, token: p.Token, caFile: p.CAFile, certSHA256: p.CertSHA256}
 }
 
-// Configured OpenSSH callbacks stay pinned to their saved origin and token
-// even when another shell uses SANDBOX_URL or SANDBOX_TOKEN.
+// OpenSSH sync uses the saved origin and token even when another shell
+// uses SANDBOX_URL or SANDBOX_TOKEN.
 func (c *client) pinnedClient() (*client, error) {
 	profile, err := c.connectionProfile()
 	if err != nil {
@@ -245,11 +245,6 @@ func (c *client) login(pair bool) *cobra.Command {
 		if existing.Origin != "" && c.origin != existing.Origin {
 			return errors.New("this profile is bound to a different origin; choose a new profile name")
 		}
-		if existing.Origin == "" {
-			if err := c.protectLegacySSHInstall(cmd.Context()); err != nil {
-				return err
-			}
-		}
 		if !pairing && c.certSHA256 == "" && !cmd.Flags().Changed("cert-sha256") {
 			c.certSHA256 = existing.CertSHA256
 		}
@@ -320,6 +315,13 @@ func (c *client) login(pair bool) *cobra.Command {
 			ctx, cancel := context.WithTimeout(cmd.Context(), 15*time.Second)
 			defer cancel()
 			path, sync, err := c.syncSSHAliases(ctx, true, sshConfig)
+			if errors.Is(err, errNativeSSHDevice) {
+				result["ssh_warning"] = err.Error()
+				if !c.jsonOutput {
+					fmt.Fprintln(cmd.ErrOrStderr(), err)
+				}
+				return c.printLogin(cmd, result)
+			}
 			if err != nil {
 				return fmt.Errorf("profile saved; could not configure SSH aliases: %w", err)
 			}
@@ -337,7 +339,7 @@ func (c *client) login(pair bool) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&noOpen, "no-open", false, "Print the approval URL without opening a browser")
 	cmd.Flags().BoolVar(&noSSH, "no-ssh-config", false, "Save the profile without installing OpenSSH aliases")
-	cmd.Flags().BoolVar(&installSSH, "install-ssh-config", true, "Install NAME.sandbox aliases in your OpenSSH configuration")
+	cmd.Flags().BoolVar(&installSSH, "install-ssh-config", true, "Install NAME.pock aliases in your OpenSSH configuration")
 	cmd.Flags().StringVar(&sshConfig, "ssh-config", "", "Override the OpenSSH configuration file")
 	return cmd
 }

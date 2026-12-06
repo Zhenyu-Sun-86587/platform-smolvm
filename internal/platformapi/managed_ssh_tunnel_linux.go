@@ -12,37 +12,15 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
-	"golang.org/x/crypto/ssh"
 	systemdebian "sandbox-platform/guest/templates/system-debian"
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/execbridge"
-	"sandbox-platform/internal/gateway"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 )
 
-const managedSSHProtocol = "sandbox.tunnel.v1"
-const managedSSHKeyHeader = "X-Sandbox-SSH-Public-Key"
-
-func managedSSHUserKey(h http.Header) (ssh.PublicKey, error) {
-	values := h.Values(managedSSHKeyHeader)
-	// Plain Ed25519 is always the same-sized OpenSSH blob. The exact encoding
-	// excludes certs, authorized_keys options, comments and request ambiguity.
-	if len(values) != 1 || len(values[0]) != 80 || !strings.HasPrefix(values[0], "ssh-ed25519 ") {
-		return nil, registry.ErrInvalid
-	}
-	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(values[0]))
-	if err != nil || key.Type() != ssh.KeyAlgoED25519 ||
-		strings.TrimSuffix(string(ssh.MarshalAuthorizedKey(key)), "\n") != values[0] {
-		return nil, registry.ErrInvalid
-	}
-	return key, nil
-}
-
-// Managed SSH is an intrinsic System management path. The manage permission
-// already authorizes root Guest exec. Publication permissions and settings
-// govern the unflagged tunnel. The machine SSH ingress switch gates both paths.
+// The API terminal authenticates the caller before waking a managed System Guest.
 func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid string) error {
 	if r.Header.Get("Authorization") == "" {
 		return auth.ErrUnauthenticated
@@ -62,16 +40,8 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 	for i := range protocols {
 		protocols[i] = strings.TrimSpace(protocols[i])
 	}
-	direct := slices.Contains(protocols, terminalProtocol)
-	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || !direct && !slices.Contains(protocols, managedSSHProtocol) {
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || !slices.Contains(protocols, terminalProtocol) {
 		return registry.ErrInvalid
-	}
-	var userKey ssh.PublicKey
-	if !direct {
-		userKey, err = managedSSHUserKey(r.Header)
-		if err != nil {
-			return err
-		}
 	}
 	admission, cancel := context.WithTimeout(r.Context(), time.Duration(s.Config.Gateway.WaitSeconds)*time.Second)
 	defer cancel()
@@ -98,16 +68,7 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 	if err := s.awaitManagedSSHIdentity(admission, b); err != nil {
 		return err
 	}
-	var key string
-	var hostKey []byte
-	if direct {
-		key, err = s.SSHHostPublicKey(mid)
-	} else {
-		var public []byte
-		hostKey, public, err = s.SSHHostKey(mid)
-		defer clear(hostKey)
-		key = strings.TrimSpace(string(public))
-	}
+	key, err := s.SSHHostPublicKey(mid)
 	if err != nil {
 		return err
 	}
@@ -131,39 +92,12 @@ func (s *Server) managedSSHTunnel(w http.ResponseWriter, r *http.Request, mid st
 		return err
 	}
 	defer endSource()
-	var stream *execbridge.SSHDStream
-	protocol := terminalProtocol
-	if !direct {
-		protocol = managedSSHProtocol
-		stream, err = execbridge.OpenManagedSSHD(admission, agent, userKey, hostKey, resolved.Values, check)
-		clear(hostKey)
-		switch {
-		case errors.Is(err, execbridge.ErrSSHEnvironment):
-			return &lifecycle.Failure{Code: "ENVIRONMENT_SSH_VALUE_UNSUPPORTED", Message: err.Error()}
-		case errors.Is(err, rt.ErrUnsupported):
-			return managedSSHCapability("MANAGED_SSH_AGENT_REQUIRED", "managed SSH requires a System Agent with bidirectional exec")
-		case err != nil:
-			if fenced := check(admission); fenced != nil {
-				return fenced
-			}
-			return &lifecycle.Failure{Code: "SERVICE_NOT_READY", Message: "the Guest Agent could not start managed SSH"}
-		}
-		defer stream.Close()
-		if err := check(admission); err != nil {
-			return err
-		}
-		s.managedSSHPins.Store(mid, sshManagedPin{Key: key, Execution: b.ExecutionRef(), bindingID: b.ID})
-	}
 	addBridgeSourceResponse(w.Header(), source)
 	w.Header().Set("X-Sandbox-SSH-Host-Key", key)
 	w.Header().Set("X-Sandbox-SSH-Execution-Epoch", fmt.Sprint(b.ExecutionEpoch))
 	w.Header().Set("X-Sandbox-Environment-Revision", fmt.Sprintf("%d/%d", resolved.Revision.Catalog, resolved.Revision.Machine))
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{protocol}})
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{terminalProtocol}})
 	if err != nil {
-		return nil
-	}
-	if stream != nil {
-		_ = gateway.TunnelStream(r.Context(), conn, check, true, stream.Send, stream, stream.CloseWrite)
 		return nil
 	}
 	defer conn.CloseNow()
@@ -225,8 +159,6 @@ func serveSSHTerminal(parent context.Context, conn *websocket.Conn, agent net.Co
 		args = []string{"/bin/sh", "-c", rootSSHLogin, "sandbox-ssh"}
 	case "", systemdebian.WorkspaceUser:
 		args = []string{"/bin/sh", "-ec", workspaceSSHLogin, "sandbox-ssh", systemdebian.WorkspaceUser}
-	case "dev":
-		args = []string{"/bin/sh", "-ec", systemdebian.EnsureDevUser + workspaceSSHLogin, "sandbox-ssh", "dev"}
 	default:
 		return registry.ErrInvalid
 	}

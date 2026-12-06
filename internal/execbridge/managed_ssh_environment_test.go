@@ -23,7 +23,7 @@ func TestManagedSSHEnvironmentConfigPreservesOpenSSHValues(t *testing.T) {
 
 func TestManagedSSHDAccounts(t *testing.T) {
 	lines := strings.Split(managedSSHDConfig, "\n")
-	for _, directive := range []string{"AllowUsers dev root", "PermitRootLogin prohibit-password", "AuthenticationMethods publickey", "PasswordAuthentication no"} {
+	for _, directive := range []string{"AllowUsers pock root", "PermitRootLogin prohibit-password", "AuthenticationMethods publickey", "PasswordAuthentication no"} {
 		if !slices.Contains(lines, directive) {
 			t.Errorf("missing sshd directive %q", directive)
 		}

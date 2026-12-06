@@ -10,7 +10,10 @@ import subprocess
 import tempfile
 import time
 import uuid
+from contextlib import ExitStack
 from http.client import HTTPSConnection
+
+from authorized_services_kvm import forwarded_service_port
 
 
 def main():
@@ -55,7 +58,7 @@ def main():
     res,login=call("POST","auth/login",{"username":"owner","password":args.password_file.read_text().strip()})
     headers.update({"Cookie":res.getheader("Set-Cookie").split(";")[0],"X-CSRF-Token":login["csrf_token"]})
     headers["If-Control-Epoch"]=get("control")["control_epoch"]
-    with tempfile.TemporaryDirectory(prefix="ingress-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="ingress-") as tmp, ExitStack() as stack:
         stage=pathlib.Path(tmp);key=stage/"identity"
         subprocess.run(["ssh-keygen","-qt","ed25519","-N","","-f",str(key)],check=True)
         pk=change("ssh-keys",{"label":"ingress fixture","public_key":key.with_suffix(".pub").read_text()})
@@ -68,8 +71,9 @@ def main():
         known=stage/"known_hosts";known.write_text("sandbox-"+mid+" "+pub+"\n")
         proxy=stage/"sandboxctl"
         subprocess.run(["go","build","-o",str(proxy),"./cmd/sandboxctl"],check=True)
-        ssh_cmd=["ssh","-F","/dev/null","-i",str(key),"-o","IdentitiesOnly=yes","-o","StrictHostKeyChecking=yes","-o",f"UserKnownHostsFile={known}","-o","BatchMode=yes","-o",f"HostKeyAlias=sandbox-{mid}","-o",f"ProxyCommand={proxy} ssh-proxy --machine {mid}","root@workspace"]
         env=os.environ|{"SANDBOX_TOKEN":cred["token"],"SANDBOX_CA_FILE":str(ca),"SANDBOX_URL":origin}
+        local_port=forwarded_service_port(stack, proxy, ssh, env)
+        ssh_cmd=["ssh","-F","/dev/null","-i",str(key),"-o","IdentitiesOnly=yes","-o","StrictHostKeyChecking=yes","-o",f"UserKnownHostsFile={known}","-o","BatchMode=yes","-o",f"HostKeyAlias=sandbox-{mid}","-p",local_port,"root@127.0.0.1"]
         uid=subprocess.check_output(ssh_cmd+["id -u"],env=env,timeout=30).strip()
         assert uid==b"0",uid
         binary=stage/"counter"

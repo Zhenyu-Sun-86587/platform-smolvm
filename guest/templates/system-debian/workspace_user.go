@@ -8,8 +8,8 @@ const (
 	WorkspaceHome = "/home/" + WorkspaceUser
 )
 
-// EnsureDevUser runs in a subshell so that a login command can follow it
+// RetireLegacyLogin runs in a subshell so that a login command can follow it
 // without inheriting its umask, traps or lock descriptor.
 //
-//go:embed ensure-dev-user.sh
-var EnsureDevUser string
+//go:embed retire-legacy-login.sh
+var RetireLegacyLogin string

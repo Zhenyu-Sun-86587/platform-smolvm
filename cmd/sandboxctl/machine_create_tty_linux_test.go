@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -87,13 +88,8 @@ func runCreateTTY(t *testing.T, args []string, replies []ttyReply) string {
 }
 
 func TestInteractiveCreateTTY(t *testing.T) {
-	dir := t.TempDir()
 	t.Setenv("SANDBOX_PROFILE", "default")
 	t.Setenv("TERM", "xterm-256color")
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte("#!/bin/sh\nfor arg do last=$arg; done\necho \"shell $last\"\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
 	const key = "test-intent"
 	seed := sha256.Sum256([]byte(key))
 	base, next := machineNamePair(seed, 0), machineNamePair(seed, 1)
@@ -121,6 +117,8 @@ func TestInteractiveCreateTTY(t *testing.T) {
 			if color {
 				os.Unsetenv("NO_COLOR")
 			}
+			var linked atomic.Pointer[string]
+			hostKey := fixtureSSHPublicKey(t)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.Method + " " + r.URL.Path {
 				case "GET /v1/templates":
@@ -129,6 +127,14 @@ func TestInteractiveCreateTTY(t *testing.T) {
 					fmt.Fprint(w, `{"default_boot_mode":"system"}`)
 				case "GET /v1/runtime-profiles":
 					fmt.Fprint(w, `{"items":[{"runtime_instance_id":"deep","capabilities":{"boot.system":{"supported":true}}}]}`)
+				case "GET /v1/ssh-endpoints":
+					if tc.installed {
+						fmt.Fprintf(w, `{"enabled":true,"device":true,"items":[{"machine_id":"m_new","name":"warm-dawn","hostname":"warm-dawn.ssh.example","port":14217,"host_key":%q}]}`, hostKey)
+					} else {
+						fmt.Fprint(w, `{"enabled":false,"items":[]}`)
+					}
+				case "GET /v1/account/ssh-key", "PUT /v1/account/ssh-key":
+					fixtureAliasKey(w, r, &linked)
 				case "GET /v1/machines":
 					switch {
 					case tc.installed:
@@ -154,7 +160,9 @@ func TestInteractiveCreateTTY(t *testing.T) {
 				case "GET /v1/control":
 					fmt.Fprint(w, `{"control_epoch":"epoch"}`)
 				case "GET /v1/machines/m_new":
-					fmt.Fprint(w, `{"machine_id":"m_new","power_state":"running","resources":{"cpu_count":1,"memory_mib":512}}`)
+					fmt.Fprint(w, `{"machine_id":"m_new","power_state":"running","guest_management_status":"ready","resources":{"cpu_count":1,"memory_mib":512},"capabilities":{"access.managed_ssh":{"status":"supported","constraints":{"manage_allowed":true}}}}`)
+				case "GET /v1/machines/m_new/ssh-tunnel":
+					serveCreateTerminal(t, w, r, "shell m_new\n", 0, false)
 				default:
 					t.Errorf("unexpected %s %s", r.Method, r.URL)
 					http.NotFound(w, r)
@@ -203,7 +211,7 @@ func TestInteractiveCreateTTY(t *testing.T) {
 			}
 			ssh := ""
 			if tc.installed {
-				ssh = "  ssh      ssh warm-dawn.sandbox\n"
+				ssh = "  ssh      ssh warm-dawn.pock\n"
 			}
 			want := fmt.Sprintf("    name: %s\n      id: m_new\n    size: %s\n  source: %s\n    boot: ", name, size, tc.source)
 			links := "ms\n\nConnect:\n" + ssh + "  cli      " + connectCommand(tc.name, "m_new") + "\n  browser  " + server.URL + "/#/machines/m_new\n"

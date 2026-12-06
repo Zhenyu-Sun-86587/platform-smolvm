@@ -58,7 +58,7 @@ type Server struct {
 	tickets           sync.Map
 	execStreams       sync.Map
 	guestExecs        sync.Map
-	managedSSHPins    sync.Map
+	nativeSSH         sync.Map // machine ID -> listening nativeSSHEndpoint
 	templateRootBytes sync.Map // verified System image digest -> byte length
 	leaseDeliveries   sync.Map
 	previewWakes      sync.Map

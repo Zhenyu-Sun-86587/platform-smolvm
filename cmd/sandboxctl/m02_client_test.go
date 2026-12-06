@@ -66,6 +66,8 @@ func TestM02DaemonSSHEventAndReconnect(t *testing.T) {
 	var revision atomic.Int32
 	streams := make(chan chan string, 4)
 	created := make(chan struct{}, 1)
+	var linked atomic.Pointer[string]
+	hostKey := fixtureSSHPublicKey(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
 		if auth != "Bearer "+m02ControlToken && auth != "Bearer "+creatorToken {
@@ -79,6 +81,8 @@ func TestM02DaemonSSHEventAndReconnect(t *testing.T) {
 			fmt.Fprint(w, `{"items":[{"runtime_instance_id":"local","capabilities":{"boot.system":{"supported":true}}}]}`)
 		case "/v1/control":
 			fmt.Fprint(w, `{"control_epoch":"m02-test-epoch"}`)
+		case "/v1/account/ssh-key":
+			fixtureAliasKey(w, r, &linked)
 		case "/v1/operations/op_m02/wait":
 			fmt.Fprint(w, `{"kind":"create","operation_id":"op_m02","state":"succeeded","effect":"applied"}`)
 		case "/v1/machines":
@@ -93,6 +97,8 @@ func TestM02DaemonSSHEventAndReconnect(t *testing.T) {
 				fmt.Fprint(w, `{"kind":"create","operation_id":"op_m02","state":"succeeded","effect":"applied"}`)
 				return
 			}
+			fmt.Fprint(w, `{"items":[]}`)
+		case "/v1/ssh-endpoints":
 			var name string
 			switch revision.Load() {
 			case 0:
@@ -102,7 +108,7 @@ func TestM02DaemonSSHEventAndReconnect(t *testing.T) {
 			default:
 				name = "after-disconnect"
 			}
-			fmt.Fprintf(w, `{"items":[{"machine_id":"m_m02","name":%q,"boot_mode":"system","capabilities":{"access.managed_ssh":{"status":"supported","constraints":{"manage_allowed":true}}}}]}`, name)
+			fmt.Fprintf(w, `{"enabled":true,"device":true,"items":[{"machine_id":"m_m02","name":%q,"hostname":"initial.ssh.example","port":14217,"host_key":%q}]}`, name, hostKey)
 		case "/v1/events":
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprint(w, ": heartbeat\n\n")
@@ -170,7 +176,7 @@ func TestM02DaemonSSHEventAndReconnect(t *testing.T) {
 		t.Helper()
 		for {
 			raw, err := os.ReadFile(generated)
-			if err == nil && strings.Contains(string(raw), "Host "+host+".sandbox\n") {
+			if err == nil && strings.Contains(string(raw), "Host "+host+".pock\n") {
 				return
 			}
 			if !daemonDelay(ctx, 35*time.Millisecond) {

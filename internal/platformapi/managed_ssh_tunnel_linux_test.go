@@ -103,12 +103,9 @@ func TestManagedSSHTunnelRejectsInvalidAdmissionsBeforeAccess(t *testing.T) {
 		if bearer != "" {
 			r.Header.Set("Authorization", "Bearer "+bearer)
 		}
-		if reason == "MANAGED_SSH_PROFILE_REQUIRED" {
-			r.Header.Set(managedSSHKeyHeader, testManagedPublicKey)
-		}
 		if upgrade {
 			r.Header.Set("Upgrade", "websocket")
-			r.Header.Set("Sec-WebSocket-Protocol", managedSSHProtocol)
+			r.Header.Set("Sec-WebSocket-Protocol", terminalProtocol)
 		}
 		w := httptest.NewRecorder()
 		s.mux.ServeHTTP(w, r)
@@ -119,22 +116,32 @@ func TestManagedSSHTunnelRejectsInvalidAdmissionsBeforeAccess(t *testing.T) {
 	call("?managed=1", "", true, http.StatusUnauthorized, "UNAUTHENTICATED")
 	call("?managed=1", tunnel, true, http.StatusForbidden, "PERMISSION_DENIED")
 	call("?managed=1&managed=0", manage, true, http.StatusBadRequest, "INVALID_ARGUMENT")
-	call("?managed=1", manage, true, http.StatusBadRequest, "INVALID_ARGUMENT")
+	call("?managed=1", manage, false, http.StatusBadRequest, "INVALID_ARGUMENT")
 	call("", tunnel, false, http.StatusNotFound, "NOT_FOUND")
+	oldProxy := httptest.NewRequest(http.MethodGet, path+"?managed=1", nil)
+	oldProxy.Header.Set("Authorization", "Bearer "+manage)
+	oldProxy.Header.Set("Upgrade", "websocket")
+	oldProxy.Header.Set("Sec-WebSocket-Protocol", "sandbox.tunnel.v1")
+	oldProxy.Header.Set("X-Sandbox-SSH-Public-Key", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+	w := httptest.NewRecorder()
+	s.mux.ServeHTTP(w, oldProxy)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "INVALID_ARGUMENT") {
+		t.Fatalf("legacy proxy was not rejected: %d %s", w.Code, w.Body.String())
+	}
 
 	ctx := context.Background()
 	if _, err := s.DB.DB().ExecContext(ctx, `INSERT INTO services(id,machine_id,name,revision,kind,guest_port,readiness_json,access_json,enabled)
 		VALUES ('published','m_managed_ssh','Published SSH',1,'ssh',2201,'{}','{"private":true}',1)`); err != nil {
 		t.Fatal(err)
 	}
-	call("", tunnel, false, http.StatusBadRequest, "INVALID_ARGUMENT")
+	call("", tunnel, false, http.StatusNotFound, "NOT_FOUND")
 	call("?managed=1", tunnel, true, http.StatusForbidden, "PERMISSION_DENIED")
-	call("?managed=1", manage, true, http.StatusBadRequest, "INVALID_ARGUMENT")
+	call("?managed=1", manage, false, http.StatusBadRequest, "INVALID_ARGUMENT")
 	if _, err := s.DB.DB().ExecContext(ctx, "UPDATE services SET enabled=0,revision=2 WHERE id='published'"); err != nil {
 		t.Fatal(err)
 	}
 	call("", tunnel, false, http.StatusNotFound, "NOT_FOUND")
-	call("?managed=1", manage, true, http.StatusBadRequest, "INVALID_ARGUMENT")
+	call("?managed=1", manage, false, http.StatusBadRequest, "INVALID_ARGUMENT")
 
 	// A non-managed profile fails even if an SSH service happens to be present.
 	if _, err := s.DB.DB().ExecContext(ctx, `UPDATE templates SET spec_json=json_remove(spec_json,'$.managed_ssh') WHERE id='system'`); err != nil {
@@ -191,8 +198,6 @@ func TestManagedSSHStreamRejectsChangedExecutionAndRevokedCredential(t *testing.
 	}
 }
 
-const testManagedPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-
 func TestManagedSSHWaitsForClaimedIdentity(t *testing.T) {
 	s, _ := managedSSHTunnelFixture(t)
 	ctx := t.Context()
@@ -238,26 +243,8 @@ func TestManagedSSHWaitsForClaimedIdentity(t *testing.T) {
 	}
 }
 
-func TestManagedSSHAcceptsExactlyOnePlainCanonicalPublicKey(t *testing.T) {
-	for _, candidates := range [][]string{
-		nil,
-		{testManagedPublicKey, testManagedPublicKey},
-		{testManagedPublicKey + " comment"},
-		{"restrict " + testManagedPublicKey},
-		{testManagedPublicKey + "\n"},
-		{strings.Replace(testManagedPublicKey, "AAAA", "AA%!", 1)},
-		{testManagedPublicKey},
-	} {
-		_, err := managedSSHUserKey(http.Header{http.CanonicalHeaderKey(managedSSHKeyHeader): candidates})
-		want := len(candidates) == 1 && candidates[0] == testManagedPublicKey
-		if (err == nil) != want {
-			t.Fatalf("%q: %v", candidates, err)
-		}
-	}
-}
-
 func TestManagedSSHTerminalAgentStream(t *testing.T) {
-	for _, mode := range []string{"pipe", "pty", "dev-pipe", "default-login", "root-login", "invalid-user", "revoke", "disconnect", "stale-pin", "revoke-during-handshake", "agent-starting", "lost-start-ack"} {
+	for _, mode := range []string{"pipe", "pty", "pock-pipe", "default-login", "root-login", "invalid-user", "revoke", "disconnect", "stale-pin", "revoke-during-handshake", "agent-starting", "lost-start-ack"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -293,14 +280,14 @@ func TestManagedSSHTerminalAgentStream(t *testing.T) {
 			isTTY := mode == "pty" || mode == "default-login" || mode == "root-login"
 			user := "root"
 			argv := []string{"echo", "$HOME"}
-			if mode == "dev-pipe" {
-				user = "dev"
+			if mode == "pock-pipe" {
+				user = "pock"
 			}
 			if mode == "default-login" {
 				user = ""
 			}
 			if mode == "invalid-user" {
-				user = "nobody"
+				user = "dev"
 			}
 			if mode == "default-login" || mode == "root-login" {
 				argv = nil
@@ -382,10 +369,6 @@ func TestManagedSSHTerminalAgentStream(t *testing.T) {
 			case "root":
 				if script != rootSSHLogin {
 					t.Fatal("unexpected root login", script)
-				}
-			case "dev":
-				if !strings.HasSuffix(script, workspaceSSHLogin) || script == workspaceSSHLogin || command[4] != "dev" {
-					t.Fatal("unexpected explicit dev login")
 				}
 			default:
 				if script != workspaceSSHLogin || command[4] != "pock" {

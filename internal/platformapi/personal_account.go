@@ -183,20 +183,25 @@ func personalKeyDevice(ctx context.Context, q interface {
 
 func readPersonalSSHKey(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, p auth.Principal) (accountSSHKey, error) {
+}, p auth.Principal, purpose string) (accountSSHKey, error) {
 	v := accountSSHKey{DeviceID: p.DeviceID, Revision: 1}
 	err := q.QueryRowContext(ctx, `SELECT id,public_material FROM credentials
 		WHERE principal_id=? AND kind='ssh_public_key' AND revoked_at IS NULL
-		AND json_extract(scope_json,'$.account_device_id')=?`, p.ID, p.DeviceID).Scan(&v.ID, &v.PublicKey)
+		AND json_extract(scope_json,'$.account_device_id')=?
+		AND COALESCE(json_extract(scope_json,'$.purpose'),'')=?`, p.ID, p.DeviceID, purpose).Scan(&v.ID, &v.PublicKey)
 	return v, err
 }
 
 func (s *Server) personalSSHKey(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 	ctx := r.Context()
+	purpose := r.URL.Query().Get("purpose")
+	if purpose != "" && purpose != "aliases" {
+		return registry.ErrInvalid
+	}
 	if _, err := personalKeyDevice(ctx, s.DB.ReadDB(), p); err != nil {
 		return err
 	}
-	key, err := readPersonalSSHKey(ctx, s.DB.ReadDB(), p)
+	key, err := readPersonalSSHKey(ctx, s.DB.ReadDB(), p, purpose)
 	if err != nil {
 		return err
 	}
@@ -204,6 +209,10 @@ func (s *Server) personalSSHKey(w http.ResponseWriter, r *http.Request, p auth.P
 }
 
 func (s *Server) linkPersonalSSHKey(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	purpose := r.URL.Query().Get("purpose")
+	if purpose != "" && purpose != "aliases" {
+		return registry.ErrInvalid
+	}
 	if _, err := personalKeyDevice(r.Context(), s.DB.ReadDB(), p); err != nil {
 		return err
 	}
@@ -220,18 +229,21 @@ func (s *Server) linkPersonalSSHKey(w http.ResponseWriter, r *http.Request, p au
 	// Bind replay to the authenticated device even if another device chooses
 	// the same idempotency key under the installation owner's principal.
 	intent := map[string]string{"public_key": pub, "device_id": p.DeviceID}
+	if purpose != "" {
+		intent["purpose"] = purpose
+	}
 	return s.mutate(w, r, p, intent, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 		device, err := personalKeyDevice(ctx, tx, p)
 		if err != nil {
 			return registry.MutationResult{}, err
 		}
-		key, err := upsertPersonalSSHKey(ctx, tx, p, device.Label, pub)
+		key, err := upsertPersonalSSHKey(ctx, tx, p, device.Label, pub, purpose)
 		return registry.MutationResult{Response: lifecycle.JSON(key)}, err
 	})
 }
 
-func upsertPersonalSSHKey(ctx context.Context, tx *sql.Tx, p auth.Principal, label, pub string) (accountSSHKey, error) {
-	current, err := readPersonalSSHKey(ctx, tx, p)
+func upsertPersonalSSHKey(ctx context.Context, tx *sql.Tx, p auth.Principal, label, pub, purpose string) (accountSSHKey, error) {
+	current, err := readPersonalSSHKey(ctx, tx, p, purpose)
 	if err == nil && current.PublicKey == pub {
 		return current, nil
 	}
@@ -254,7 +266,11 @@ func upsertPersonalSSHKey(ctx context.Context, tx *sql.Tx, p auth.Principal, lab
 	// Credential digests are globally unique. A device credential is distinct
 	// even when another device or a legacy registration uses the same key.
 	digest := sha256.Sum256([]byte("account-device-ssh-key:" + id + ":" + pub))
-	scope := lifecycle.JSON(map[string]string{"account_device_id": p.DeviceID})
+	attributes := map[string]string{"account_device_id": p.DeviceID}
+	if purpose != "" {
+		attributes["purpose"] = purpose
+	}
+	scope := lifecycle.JSON(attributes)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO credentials(id,principal_id,kind,digest,public_material,label,scope_json,created_at)
 		VALUES(?,?,'ssh_public_key',?,?,?,?,?)`, id, p.ID, hex.EncodeToString(digest[:]), pub, label, string(scope), now); err != nil {
 		return accountSSHKey{}, err

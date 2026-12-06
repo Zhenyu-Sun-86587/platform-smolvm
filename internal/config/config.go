@@ -63,6 +63,7 @@ type Config struct {
 		RawPublicHost   string        `yaml:"raw_public_host"`
 		RawPortRange    []int         `yaml:"raw_port_range"`
 		RawLimit        int           `yaml:"raw_limit_per_machine"`
+		SSH             SSHIngress    `yaml:"ssh"`
 		Domains         DomainIngress `yaml:"custom_domains"`
 		NamedServiceTLS DomainIngress `yaml:"named_service_tls"`
 		Bot             BotIngress    `yaml:"bot_protection"`

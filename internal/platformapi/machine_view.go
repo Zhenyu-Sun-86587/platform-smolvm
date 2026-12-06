@@ -57,7 +57,7 @@ type machineView struct {
 
 func (s *Server) viewMachine(ctx context.Context, m registry.Machine, refreshPolicy bool) (machineView, error) {
 	v := machineView{Machine: m, PowerState: registry.PowerUnknown, Health: machineHealth{VM: "unknown", GuestManagement: "unknown", Workload: "unknown", NetworkIdentity: "unknown", Services: "unknown"}, GuestStatus: "unknown", Blocked: []string{}, Capabilities: map[string]rt.Capability{}}
-	if host := machineWebHost(m.ID, s.Config.Gateway.AppsDomain); host != "" && m.DeletedAt == nil {
+	if host := s.machineWebHost(ctx, m.ID); host != "" {
 		v.WebURL = "https://" + host
 	}
 	verifiedSSHKey := false

@@ -260,7 +260,7 @@ func (c *client) createNamedMachine(cmd *cobra.Command, path string, args []stri
 	if !safeMachineID.MatchString(result.id) {
 		return errors.New("cannot connect without a confirmed new machine ID")
 	}
-	return c.connect(cmd, []string{result.id}, sshOptions{user: defaultSSHUser})
+	return c.connect(cmd, []string{result.id}, defaultSSHUser)
 }
 
 func (c *client) defaultSnapshotTeam(ctx context.Context) (string, error) {

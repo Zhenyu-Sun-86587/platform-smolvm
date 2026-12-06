@@ -150,10 +150,6 @@ func TestPairCodeOverTLS(t *testing.T) {
 			t.Fatal("invalid profile status", err)
 		}
 	}
-	_, proxy, err := run("ssh-config", "m_test")
-	if err != nil || !strings.Contains(proxy, "--cert-sha256") || !strings.Contains(proxy, fingerprint) || !strings.Contains(proxy, host.URL) {
-		t.Fatal("missing trust settings in SSH proxy command", err)
-	}
 	api, out, err := run("account", "get", "--json")
 	if err != nil || !strings.Contains(out, profile.DeviceID) {
 		t.Fatal("account request", err)

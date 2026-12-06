@@ -50,8 +50,11 @@ type domainDNSRecord struct {
 	Value string `json:"value"`
 }
 
-func (s *Server) domainDNSRecords(mid, host string, subdomains bool) []domainDNSRecord {
-	target := machineWebHost(mid, s.Config.Gateway.AppsDomain) + "."
+func (s *Server) domainDNSRecords(entrance, host string, subdomains bool) []domainDNSRecord {
+	if entrance == "" {
+		return []domainDNSRecord{}
+	}
+	target := entrance + "."
 	records := []domainDNSRecord{{Name: host, Type: "CNAME", Value: target}}
 	if subdomains {
 		records = append(records, domainDNSRecord{Name: "*." + host, Type: "CNAME", Value: target})
@@ -99,7 +102,7 @@ func (s *Server) customHTTPSRequest(r *http.Request, host string) bool {
 	return ok
 }
 
-func (s *Server) domainView(d domainBinding) map[string]any {
+func (s *Server) domainView(d domainBinding, entrance string) map[string]any {
 	state := d.State
 	stage, reason := d.ErrorStage, d.Reason
 	if state == "active" {
@@ -110,12 +113,13 @@ func (s *Server) domainView(d domainBinding) map[string]any {
 		}
 	}
 	return map[string]any{"domain_id": d.ID, "host": d.Host, "revision": d.Revision,
-		"state": state, "dns_records": s.domainDNSRecords(d.MachineID, d.Host, d.ProxySubdomains), "proxy_subdomains": d.ProxySubdomains,
+		"state": state, "dns_records": s.domainDNSRecords(entrance, d.Host, d.ProxySubdomains), "proxy_subdomains": d.ProxySubdomains,
 		"checked_at": ingressTime(d.CheckedAt), "expires_at": ingressTime(d.ExpiresAt),
 		"error_stage": stage, "reason": reason, "renewal_status": d.RenewalStatus}
 }
 
 func (s *Server) domainViews(ctx context.Context, mid string) ([]map[string]any, error) {
+	entrance := s.machineWebHost(ctx, mid)
 	rows, err := s.DB.ReadDB().QueryContext(ctx, "SELECT "+domainFields+" FROM machine_domains WHERE machine_id=? ORDER BY host", mid)
 	if err != nil {
 		return nil, err
@@ -127,7 +131,7 @@ func (s *Server) domainViews(ctx context.Context, mid string) ([]map[string]any,
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, s.domainView(d))
+		out = append(out, s.domainView(d, entrance))
 	}
 	return out, rows.Err()
 }
@@ -160,8 +164,12 @@ func (s *Server) domainRoutes() {
 		if m.DeletedAt != nil {
 			return registry.ErrNotFound
 		}
-		if s.ingress.domainIssuer == nil || machineWebHost(mid, s.Config.Gateway.AppsDomain) == "" {
+		if s.ingress.domainIssuer == nil {
 			return &lifecycle.Failure{Code: "CAPABILITY_NOT_VERIFIED", Message: "configure an ACME issuer or a constrained local domain CA"}
+		}
+		entrance := s.machineWebHost(r.Context(), mid)
+		if entrance == "" {
+			return registry.ErrNotFound
 		}
 		var subdomains bool
 		if raw := r.URL.Query().Get("proxy_subdomains"); raw != "" {
@@ -171,7 +179,7 @@ func (s *Server) domainRoutes() {
 			}
 		}
 		return write(w, http.StatusOK, map[string]any{"host": host, "issuance": s.Config.Gateway.Domains.Mode,
-			"dns_records": s.domainDNSRecords(mid, host, subdomains), "proxy_subdomains": subdomains, "confirmation_required": true})
+			"dns_records": s.domainDNSRecords(entrance, host, subdomains), "proxy_subdomains": subdomains, "confirmation_required": true})
 	})
 	for _, method := range []string{http.MethodPut, http.MethodDelete} {
 		s.route(method+" /v1/machines/{machine}/ingress/domains/{host}", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -191,13 +199,16 @@ func (s *Server) domainRoutes() {
 				return err
 			}
 			var expected int64
+			entrance := s.machineWebHost(r.Context(), mid)
 			if r.Method == http.MethodDelete {
 				expected, err = revision(r)
 				if err != nil {
 					return err
 				}
-			} else if s.ingress.domainIssuer == nil || machineWebHost(mid, s.Config.Gateway.AppsDomain) == "" {
+			} else if s.ingress.domainIssuer == nil {
 				return &lifecycle.Failure{Code: "CAPABILITY_NOT_VERIFIED", Message: "configure an ACME issuer or a constrained local domain CA"}
+			} else if entrance == "" {
+				return registry.ErrNotFound
 			} else if !req.Confirm {
 				return &lifecycle.Failure{Code: "DOMAIN_CONFIRMATION_REQUIRED", Message: "review the required DNS records and confirm the domain"}
 			}
@@ -249,7 +260,7 @@ func (s *Server) domainRoutes() {
 				if err != nil {
 					return registry.MutationResult{}, err
 				}
-				out := s.domainView(d)
+				out := s.domainView(d, entrance)
 				if r.Method == http.MethodDelete {
 					out["deleted"] = true
 				}
@@ -573,10 +584,14 @@ func (s *Server) setDomainState(ctx context.Context, d domainBinding) bool {
 }
 
 func (s *Server) reconcileDomain(ctx context.Context, resolver domainResolver, d domainBinding, now time.Time) {
+	entrance := s.machineWebHost(ctx, d.MachineID)
+	if entrance == "" {
+		return
+	}
 	d.CheckedAt = now.UnixMilli()
 	dnsContext, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	for _, record := range s.domainDNSRecords(d.MachineID, d.Host, d.ProxySubdomains) {
+	for _, record := range s.domainDNSRecords(entrance, d.Host, d.ProxySubdomains) {
 		name := record.Name
 		if strings.HasPrefix(name, "*.") {
 			name = domainWildcardProbe(d)

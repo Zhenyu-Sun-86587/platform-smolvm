@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 
-from authorized_services_kvm import NETWORK, Platform, create_service, identity, machine, prepare_openssh, tls_setup, token, witness
+from authorized_services_kvm import NETWORK, Platform, create_service, forwarded_service_port, identity, machine, prepare_openssh, tls_setup, token, witness
 from managed_system_vsock import digest, wait_for
 
 
@@ -292,10 +292,10 @@ def ssh_case(platform, keys):
     known.write_text(f"{hostname} {host_key}\n")
     environment = {**os.environ, "SANDBOX_TOKEN": token(platform, mid), "SANDBOX_URL": platform.origin,
                    "SANDBOX_CA_FILE": str(keys / "ca.pem")}
-    proxy = f"{shlex.quote(str(platform.args.sandboxctl))} ssh-proxy --machine {mid}"
+    port = forwarded_service_port(platform.stack, platform.args.sandboxctl, sid, environment)
     ssh = ["ssh", "-F", "/dev/null", "-i", ssh_key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
            "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known}", "-o", f"HostKeyAlias={hostname}",
-           "-o", f"ProxyCommand={proxy}", "root@workspace"]
+           "-p", port, "root@127.0.0.1"]
     marker = "ssh-revision-" + secrets.token_hex(12)
     stream = "i=0; while :; do i=$((i+1)); printf 'a22-ssh:%s\\n' \"$i\"; sleep .15; done"
     with subprocess.Popen([*ssh, stream], env=environment, stdout=subprocess.PIPE,

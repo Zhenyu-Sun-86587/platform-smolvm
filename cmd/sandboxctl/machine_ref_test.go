@@ -3,18 +3,11 @@ package main
 import (
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestSSHResolvesMachineTarget(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte("#!/bin/sh\nfor arg do last=$arg; done\nprintf '%s' \"$last\"\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir)
 	for _, tc := range []struct {
 		ref, name, secondPage, wantErr string
 	}{
@@ -55,7 +48,7 @@ func TestSSHResolvesMachineTarget(t *testing.T) {
 				if code == 0 || out != "" || !strings.Contains(stderr, tc.wantErr) {
 					t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
 				}
-			} else if code != 0 || out != "m_exact" || stderr != "" {
+			} else if code == 0 || out != "" || !strings.Contains(stderr, "managed SSH is not supported for m_exact") {
 				t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
 			}
 		})
@@ -101,19 +94,6 @@ func TestMachineCommandsResolveBareName(t *testing.T) {
 				t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
 			}
 		})
-	}
-}
-
-func TestSSHConfigUsesNameAndPinsID(t *testing.T) {
-	out, stderr, code := runCLI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/machines" {
-			t.Error(r.URL)
-		}
-		fmt.Fprint(w, `{"items":[{"machine_id":"m_exact","name":"cloudy-shore"}]}`)
-	}), []string{"ssh-config", "cloudy-shore"}, nil)
-	if code != 0 || stderr != "" || !strings.HasPrefix(out, "Host cloudy-shore.sandbox sandbox-m_exact\n") ||
-		!strings.Contains(out, "HostKeyAlias sandbox-m_exact\n") || !strings.Contains(out, "ssh-proxy --machine m_exact\n") {
-		t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
 	}
 }
 

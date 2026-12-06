@@ -15,8 +15,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const managedSSHKeyHeader = "X-Sandbox-SSH-Public-Key"
-
 func managedSSHIdentity(dir string) string {
 	return filepath.Join(dir, "ssh-ed25519")
 }

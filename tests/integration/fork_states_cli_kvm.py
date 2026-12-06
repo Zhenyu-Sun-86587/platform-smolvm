@@ -111,7 +111,7 @@ def fork_from(fixture, platform, power, authorized):
     if authorized:
         join_fork_network(platform, source, isolated=True)
     token = secrets.token_hex(20)
-    disk = "/home/dev/fork-source-marker"
+    disk = "/home/pock/fork-source-marker"
     memory = "/dev/shm/fork-source-marker"
     boot_file = "/proc/sys/kernel/random/boot_id"
     boot = fixture.exec(source, "/bin/cat", boot_file).stdout

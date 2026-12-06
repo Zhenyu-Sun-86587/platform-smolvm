@@ -238,7 +238,7 @@ func (s *Server) mutateRawMapping(ctx context.Context, tx *sql.Tx, mid string, g
 
 func (s *Server) rawEndpointHost(ctx context.Context, machine string) string {
 	if vpn, err := s.vpnForMachine(ctx, machine); err == nil && vpn.ID != "" {
-		if host := machineWebHost(machine, s.Config.Gateway.AppsDomain); host != "" {
+		if host := s.machineWebHost(ctx, machine); host != "" {
 			return host
 		}
 		return vpn.Address

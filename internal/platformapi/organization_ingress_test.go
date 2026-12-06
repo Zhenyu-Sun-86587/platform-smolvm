@@ -108,7 +108,7 @@ func TestOrganizationVPNPublicIngressReturnsUnknownHost(t *testing.T) {
 	}
 	exec("INSERT INTO machine_ownership(machine_id,organization_id,owner_principal_id,visibility) VALUES(?,?,?,'shared')", mid, org.ID, owner.ID)
 	exec("INSERT INTO organization_vpn(organization_id,provider,interface,address,management_url,config_id) VALUES(?,'netbird','wt0','100.90.0.4','https://netbird.example.test','test-vpn')", org.ID)
-	host := machineWebHost(mid, s.Config.Gateway.AppsDomain)
+	host := "app.apps.example.test"
 	request := func(host string, entrance organizationVPN) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", "https://"+host+"/", nil)
 		r.Header.Set("X-Forwarded-For", "100.90.0.10")

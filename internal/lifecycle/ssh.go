@@ -191,7 +191,11 @@ func (e *Engine) InstallSSH(ctx context.Context, b registry.Binding) (string, er
 }
 
 func (e *Engine) authorizedSSHKeys(ctx context.Context) ([]byte, error) {
-	keys, err := e.DB.ReadDB().QueryContext(ctx, "SELECT public_material FROM credentials WHERE kind='ssh_public_key' AND revoked_at IS NULL ORDER BY id")
+	// Alias keys are scoped by the gateway at sign-in, not authorized on
+	// every Guest through the older published SSH service's global key set.
+	keys, err := e.DB.ReadDB().QueryContext(ctx, `SELECT public_material FROM credentials
+		WHERE kind='ssh_public_key' AND revoked_at IS NULL
+		AND COALESCE(json_extract(scope_json,'$.purpose'),'')!='aliases' ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}

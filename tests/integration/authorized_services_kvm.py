@@ -335,6 +335,18 @@ def token(platform, mid):
                            "scope": {"access": "tunnel", "machine_id": mid}}, status=200)["token"]
 
 
+def forwarded_service_port(stack, sandboxctl, service, environment):
+    forwarder = subprocess.Popen([sandboxctl, "port-forward", service, "--local-port", "0"],
+                                 env=environment, stderr=subprocess.PIPE)
+    stack.callback(forwarder.stderr.close)
+    stack.callback(forwarder.wait, 10)
+    stack.callback(forwarder.terminate)
+    assert select.select([forwarder.stderr], [], [], 10)[0], "port-forward did not start"
+    banner = forwarder.stderr.readline().decode()
+    assert banner.startswith("Forwarding 127.0.0.1:"), banner
+    return banner.split()[1].rsplit(":", 1)[1]
+
+
 def service_client(platform, mid, case, sid, keys, ssh_key, sandboxctl):
     service = platform.app(f"services/{sid}")
     if case == "http":
@@ -383,10 +395,10 @@ def service_client(platform, mid, case, sid, keys, ssh_key, sandboxctl):
     known.write_text(hostname + " " + key + "\n")
     environment = {**os.environ, "SANDBOX_TOKEN": credential, "SANDBOX_URL": platform.origin,
                    "SANDBOX_CA_FILE": str(keys / "ca.pem")}
-    proxy = f"{shlex.quote(str(sandboxctl))} ssh-proxy --machine {mid}"
+    port = forwarded_service_port(platform.stack, sandboxctl, sid, environment)
     args = ["ssh", "-F", "/dev/null", "-i", ssh_key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
             "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known}",
-            "-o", f"HostKeyAlias={hostname}", "-o", f"ProxyCommand={proxy}", "root@workspace"]
+            "-o", f"HostKeyAlias={hostname}", "-p", port, "root@127.0.0.1"]
 
     def ssh(request):
         value = shlex.quote(request)
@@ -558,6 +570,8 @@ def main():
         os.environ["SMOLVM_WORKER_SLICE_NAME"] = slice_name
         system = args.case in SYSTEM
         keys, tls, gateway = (None, None, None) if system or args.case in DIRECT else tls_setup(root)
+        if args.case == "managed-ssh":
+            gateway["ssh"] = dict(listen_ip="127.0.0.1", port_range=[12000, 12100])
         if args.check_forwarding and args.case == "http":
             gateway["max_waiters_per_machine"] = HTTP_WAKE_WAITERS
         platform = Platform(args, root, stack, () if system or args.case == "managed-ssh-isolated" else (NETWORK,),
@@ -575,7 +589,7 @@ def main():
                 check(platform, args, keys)
             elif args.case == "cli-terminal":
                 from polish_cli_terminal import check
-                check(platform, args, keys, prepare_openssh(platform, keys))
+                check(platform, args, keys)
             else:
                 ssh_key = prepare_openssh(platform, keys) if args.case == "ssh" else None
                 service_access(platform, args.case, keys, ssh_key, args.sandboxctl, args.mode)

@@ -194,8 +194,7 @@ func rootCommand() (*cobra.Command, *client) {
 	root.AddCommand(api.organizations())
 	root.AddCommand(api.workers(), api.machines(), api.tasks(), api.operations(), api.snapshots(), api.volumes(), api.services(),
 		api.files(), api.fileV2CopyCommand(), api.leases(), api.desktops(), api.credentials(), api.templates(), api.settings(), api.lifecyclePolicy(), api.events(),
-		api.exec(), api.execs(), api.ssh(), api.sshConfig(), api.sshHostKey(), api.sshProxy(), api.portForward(),
-		api.login(false), api.login(true), api.deviceLogout(), api.managedAliasCommand(true), api.managedAliasCommand(false), missingSSHAlias())
+		api.exec(), api.execs(), api.ssh(), api.sshConfig(), api.portForward(), api.login(false), api.login(true), api.deviceLogout())
 	profiles := api.list("runtime-profiles", "runtime-profiles", false)
 	profiles.Short = "List registered runtime profiles and bundle references"
 	networks := api.networks()

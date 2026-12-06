@@ -154,14 +154,21 @@ private struct MachineListView: View {
             } else if matches.isEmpty {
                 Text("No matching machines").foregroundStyle(.secondary).padding(16)
             } else if let origin = store.profile?.origin {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(matches, id: \.machineId) { machine in
-                            MachineRowView(store: store, machine: machine, origin: origin)
-                        }
-                    }.padding(.horizontal, 6)
+                let expandedID = store.expandedMachineActionsID
+                let hasExpanded = matches.contains { $0.machineId == expandedID }
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(matches, id: \.machineId) { machine in
+                                MachineRowView(store: store, machine: machine, origin: origin)
+                            }
+                        }.padding(.horizontal, 6)
+                    }
+                    .frame(height: hasExpanded ? 364 : min(364, CGFloat(matches.count) * MachineRowView.height))
+                    .onChange(of: expandedID) { _, id in
+                        if let id, hasExpanded { scroll.scrollTo(id, anchor: .top) }
+                    }
                 }
-                .frame(height: min(364, CGFloat(matches.count) * MachineRowView.height))
             }
         }
         .padding(.vertical, 4)

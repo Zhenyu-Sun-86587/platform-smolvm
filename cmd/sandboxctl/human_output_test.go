@@ -291,13 +291,7 @@ func TestOperationPlacementOutput(t *testing.T) {
 }
 
 func TestCreateAndConnect(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("SANDBOXCTL_CONFIG_DIR", dir)
-	script := "#!/bin/sh\nfor last do :; done\necho \"connected to $last\"\ncat\nexit 17\n"
-	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("SANDBOXCTL_CONFIG_DIR", t.TempDir())
 	for _, args := range [][]string{
 		{"new", "box", "-c", "--template", "tpl", "--boot-mode", "oci"},
 		{"create", "box", "--connect", "--from-snapshot", "snap_base"},
@@ -318,7 +312,13 @@ func TestCreateAndConnect(t *testing.T) {
 			case "GET /v1/control":
 				fmt.Fprint(w, `{"control_epoch":"epoch"}`)
 			case "GET /v1/machines/m_box":
-				fmt.Fprint(w, humanMachine)
+				if r.URL.Query().Get("view") == "ssh" {
+					fmt.Fprint(w, `{"machine_id":"m_box","power_state":"running","guest_management_status":"ready","capabilities":{"access.managed_ssh":{"status":"supported","constraints":{"manage_allowed":true}}}}`)
+				} else {
+					fmt.Fprint(w, humanMachine)
+				}
+			case "GET /v1/machines/m_box/ssh-tunnel":
+				serveCreateTerminal(t, w, r, "connected to m_box\n", 17, true)
 			default:
 				t.Errorf("unexpected %s %s", r.Method, r.URL)
 				http.NotFound(w, r)

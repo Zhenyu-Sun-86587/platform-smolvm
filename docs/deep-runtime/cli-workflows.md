@@ -46,7 +46,7 @@ rmdir "$dir"
 
 ### 进入 Guest 时的凭据
 
-`sandboxctl exec --tty --cwd / MACHINE -- /bin/sh` 使用平台 token 和 Guest Agent，适合只需要交互 shell 的场景。`sandboxctl ssh MACHINE` 使用 OpenSSH，通过平台隧道连接。具备托管 SSH 能力时，CLI 自动准备本地身份；Guest 原有的授权公钥及 SSH agent 继续用于 `--legacy` 或 `--identity` 指定的已发布服务。
+`sandboxctl exec --tty --cwd / MACHINE -- /bin/sh` 使用平台 token 和 Guest Agent，适合只需要交互 shell 的场景。`pock ssh MACHINE` 是使用平台凭据的 API 终端。需要 OpenSSH、SCP 或编辑器集成时，使用设备登录生成的 `机器名.pock` 本机别名。
 
 ### 脚本如何判断下一步
 
@@ -77,18 +77,18 @@ sandboxctl snapshots delete "$sid"
 
 ### 从新电脑连接机器
 
-假设机器名为 `myapp`，管理员已给你平台地址和拥有该机器 `manage` 权限的 token。用匹配版本的 CLI 登录一次。登录会校验平台 TLS，把凭据存入当前用户的私有配置，并安装 OpenSSH 的 Include。使用自签证书的安装另传 `--ca-file /path/to/ca.pem`。
+假设机器名为 `myapp`，平台已开启原生 SSH，且你对该机器有 `manage` 权限。用匹配版本的 CLI 完成一次设备登录。登录会校验平台 TLS，注册本机的 SSH 公钥，并安装 OpenSSH 的 Include。使用自签证书的安装另传 `--ca-file /path/to/ca.pem`。
 
 ```bash
-sandboxctl login --url "$SANDBOX_URL" --token-stdin < /path/to/platform-token
-ssh myapp.sandbox
-scp ./report.csv myapp.sandbox:/tmp/report.csv
-sandboxctl ssh myapp -- id -u
+pock login --url "$SANDBOX_URL" --browser
+ssh myapp.pock
+scp ./report.csv myapp.pock:/tmp/report.csv
+pock ssh myapp -- id -u
 ```
 
-VS Code Remote SSH 使用同一个 `myapp.sandbox` 主机。可用 `--no-ssh-config` 只保存登录，再用 `sandboxctl ssh myapp`。安装时已存在的、名称唯一且能映射到 DNS 标签的 System 机器会生成别名。本地 CLI 完成创建或改名会更新已安装的别名，其他客户端的改动可用 `sandboxctl ssh-config sync` 同步。旧别名指向的机器身份发生变化时，客户端会拒绝连接。
+VS Code Remote SSH 使用同一个 `myapp.pock` 别名。生成的配置写入真实域名、分配端口和主机密钥；连线时不需要 CLI、菜单栏或同步守护进程运行。使用 `pock daemon start` 跟随云端新增、改名和删除，或用 `pock ssh-config sync` 手动同步。旧端口被另一台机器复用时，旧主机密钥不会验证通过。
 
-托管 SSH 需要启用 managed SSH 的 Native/System 模板、支持双向执行流的 Guest Agent，以及当前机器的 `manage` 权限。本机保管 Ed25519 私钥。每次连接通过带权限复核的 Worker 通道，客户端校验 Guest 的主机密钥，Guest 中仅服务于本次连接的 OpenSSH 进程校验客户端的持钥证明。显式连接遵循已有唤醒策略，休眠恢复后的时钟由 Guest 原有策略管理。已有公钥仍可通过 `sandboxctl ssh --legacy MACHINE` 或 `--identity FILE` 使用已发布的 SSH 服务。
+托管 SSH 允许 `pock` 和 `root`，并在唤醒前复核设备公钥和机器权限。原生 SSH 与 `web_url` 共用按机器名分配的域名，例如 `myapp.<apps_domain>`：HTTPS 走 443，SSH 走每机专用 TCP 端口。通配 DNS 在部署时一次配置，域名和 SSH 端口在后台分配，不阻塞创建、启动或 Fork。域名冲突时加数字后缀，已分配的域名不随改名变动，删除后也不分配给其他机器。`pock ssh myapp` 仍是独立的 API 终端。自架配置见 [Managed OpenSSH](../../cmd/sandboxctl/USAGE.md#managed-openssh)。
 
 配置 `apps_domain`、通配 DNS 和匹配的 TLS 证书后，机器详情会返回稳定的 `web_url`。在 Guest 启动 Web 应用后，发布对应端口即可使用。机器改名后地址继续有效。
 

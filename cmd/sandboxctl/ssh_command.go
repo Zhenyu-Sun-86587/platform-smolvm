@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 	"unicode"
@@ -21,91 +20,45 @@ import (
 
 const defaultSSHUser = systemdebian.WorkspaceUser
 
-type sshOptions struct {
-	user, identity string
-	batch, legacy  bool
-}
-
 func (c *client) ssh() *cobra.Command {
-	var opts sshOptions
+	var user string
 	command := sub("connect MACHINE [-- COMMAND [ARG...]]", "Open an interactive shell in a machine", cobra.MinimumNArgs(1), func(cmd *cobra.Command, args []string) error {
 		if len(args) > 1 && cmd.ArgsLenAtDash() != 1 {
 			return errors.New("put the remote SSH command after --")
 		}
-		return c.connect(cmd, args, opts)
+		return c.connect(cmd, args, user)
 	})
 	command.Aliases = []string{"ssh"}
-	command.Flags().StringVar(&opts.user, "user", defaultSSHUser, "Guest SSH user")
-	command.Flags().StringVar(&opts.identity, "identity", "", "Use an enrolled OpenSSH private key on the legacy tunnel")
-	command.Flags().BoolVar(&opts.legacy, "legacy", false, "Use enrolled keys or an SSH agent on the published SSH service")
-	command.Flags().BoolVar(&opts.batch, "batch-mode", false, "Disable OpenSSH password and confirmation prompts")
+	command.Flags().StringVar(&user, "user", defaultSSHUser, "Guest user (pock or root)")
 	return command
 }
 
-func (c *client) connect(cmd *cobra.Command, args []string, opts sshOptions) error {
+func (c *client) connect(cmd *cobra.Command, args []string, user string) error {
+	if user != defaultSSHUser && user != "root" {
+		return errors.New("managed SSH supports only pock and root")
+	}
 	id, err := c.machineID(cmd.Context(), args[0])
 	if err != nil {
 		return err
 	}
-	if !safeMachineID.MatchString(id) || !safeSSHUser.MatchString(opts.user) {
-		return errors.New("invalid machine ID or SSH user")
-	}
 	if err := c.setup(); err != nil {
 		return err
 	}
-	discoverManaged := opts.identity == "" && !opts.legacy && (opts.user == defaultSSHUser || opts.user == "dev" || opts.user == "root")
-	if discoverManaged || !c.jsonOutput {
-		current, readErr := c.readSSHMachine(cmd.Context(), id)
-		// Legacy SSH can still connect when the optional status read fails.
-		if !c.jsonOutput && readErr == nil && (current.PowerState == "hibernated" || current.PowerState == "standby") {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Waking machine %s…\n", current.displayName())
-		}
-		if discoverManaged {
-			if readErr != nil {
-				return readErr
-			}
-			managed, pin, err := current.managedSSH()
-			if err != nil {
-				return err
-			}
-			if managed {
-				return c.connectManaged(cmd, current, pin, opts.user, args[1:])
-			}
-		}
-	}
-	base, err := c.sshHelperCommand()
+	current, err := c.readSSHMachine(cmd.Context(), id)
 	if err != nil {
 		return err
 	}
-	options := []string{
-		"-F", os.DevNull,
-		"-o", "StrictHostKeyChecking=yes",
-		"-o", "CheckHostIP=no",
-		"-o", "UpdateHostKeys=no",
-		"-o", "GlobalKnownHostsFile=" + os.DevNull,
-		"-o", "UserKnownHostsFile=" + os.DevNull,
-		"-o", "HostKeyAlias=sandbox-" + id,
-		"-o", "ProxyCommand=" + base + " ssh-proxy --machine " + id,
-		"-o", "KnownHostsCommand=" + base + " ssh-host-key --if-ready " + id,
-		"-l", opts.user,
+	if !c.jsonOutput && (current.PowerState == "hibernated" || current.PowerState == "standby") {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Waking machine %s…\n", current.displayName())
 	}
-	if opts.identity != "" {
-		options = append(options, "-i", opts.identity, "-o", "IdentitiesOnly=yes")
+	managed, pin, err := current.managedSSH()
+	if err != nil {
+		return err
 	}
-	if opts.batch {
-		options = append(options, "-o", "BatchMode=yes")
+	if !managed {
+		return fmt.Errorf("managed SSH is not supported for %s", current.displayName())
 	}
-	options = append(options, "--", id)
-	options = append(options, args[1:]...)
-	process := exec.CommandContext(cmd.Context(), "ssh", options...)
-	process.Env = append(os.Environ(), "SANDBOX_TOKEN="+c.token)
-	process.Stdin, process.Stdout, process.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
-	err = process.Run()
-	var status *exec.ExitError
-	if errors.As(err, &status) && status.ExitCode() > 0 {
-		return exitStatus(status.ExitCode())
-	}
-	return err
+	return c.connectManaged(cmd, current, pin, user, args[1:])
 }
 
 func (current sshMachineDetails) displayName() string {
@@ -300,10 +253,6 @@ func (current sshMachineDetails) managedSSH() (bool, string, error) {
 	case "unsupported":
 		return false, "", nil
 	default:
-		return false, "", fmt.Errorf("managed SSH support is unverified for %s; use --legacy to select a published SSH service", current.ID)
+		return false, "", fmt.Errorf("managed SSH support is unverified for %s", current.ID)
 	}
-}
-
-func openSSHCommandWord(value string) string {
-	return shellWord(strings.ReplaceAll(value, "%", "%%"))
 }
