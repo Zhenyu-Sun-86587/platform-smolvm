@@ -5,9 +5,10 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"time"
+	"syscall"
 )
 
 // During rollback-capable verification only login and controller/Worker health
@@ -44,21 +45,66 @@ func (h *upgradeHealth) await(ctx context.Context, failed <-chan error) error {
 	if !h.pending.Load() {
 		return nil
 	}
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
+	fd, err := syscall.InotifyInit1(syscall.IN_CLOEXEC | syscall.IN_NONBLOCK)
+	if err != nil {
+		return err
+	}
+	watchFile := os.NewFile(uintptr(fd), "upgrade-health-inotify")
+	if _, err := syscall.InotifyAddWatch(fd, filepath.Dir(h.path), syscall.IN_DELETE|syscall.IN_MOVED_FROM|syscall.IN_DELETE_SELF|syscall.IN_MOVE_SELF); err != nil {
+		_ = watchFile.Close()
+		return err
+	}
+	checkGone := func() (bool, error) {
+		_, err := os.Stat(h.path)
+		if errors.Is(err, os.ErrNotExist) {
+			h.pending.Store(false)
+			return true, nil
+		}
+		return false, err
+	}
+	if gone, err := checkGone(); gone || err != nil {
+		_ = watchFile.Close()
+		return err
+	}
+
+	events := make(chan struct{}, 1)
+	readErr := make(chan error, 1)
+	done := make(chan struct{})
+	defer func() {
+		_ = watchFile.Close()
+		<-done
+	}()
+	go func() {
+		defer close(done)
+		buf := make([]byte, 4096)
+		for {
+			n, err := watchFile.Read(buf)
+			if n > 0 {
+				select {
+				case events <- struct{}{}:
+				default:
+				}
+			}
+			if err != nil {
+				readErr <- err
+				return
+			}
+		}
+	}()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case err := <-failed:
 			return err
-		case <-ticker.C:
-			_, err := os.Stat(h.path)
-			if errors.Is(err, os.ErrNotExist) {
-				h.pending.Store(false)
-				return nil
+		case err := <-readErr:
+			if gone, statErr := checkGone(); gone || statErr != nil {
+				return statErr
 			}
-			if err != nil {
+			return err
+		case <-events:
+			if gone, err := checkGone(); gone || err != nil {
 				return err
 			}
 		}

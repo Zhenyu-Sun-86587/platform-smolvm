@@ -155,6 +155,7 @@ func (m *manager) cancel(r Request, index taskIndex, t Task) (Response, error) {
 	if err := m.driveCancel(t, intent); err != nil {
 		return Response{Task: &t}, err
 	}
+	m.wakeCancellations()
 	t, err := m.inspect(*m.binding, index)
 	return Response{Task: &t}, err
 }
@@ -183,21 +184,47 @@ func (m *manager) driveCancel(t Task, intent cancelIntent) error {
 }
 
 func (m *manager) reconcile(ctx context.Context) {
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
 	prune := time.NewTicker(max(time.Second, min(10*time.Minute, m.retention)))
 	defer prune.Stop()
+	var (
+		cancelTimer *time.Timer
+		cancelCh    <-chan time.Time
+	)
+	stopCancelTimer := func() {
+		if cancelTimer != nil {
+			cancelTimer.Stop()
+			cancelTimer = nil
+			cancelCh = nil
+		}
+	}
+	defer stopCancelTimer()
+	schedule := func() {
+		stopCancelTimer()
+		m.mu.Lock()
+		nextKill, err := m.advanceCancellations()
+		m.mu.Unlock()
+		if err != nil {
+			slog.Warn("task cancellation reconciliation", "error", err)
+			retry := time.Now().Add(250 * time.Millisecond)
+			if nextKill.IsZero() || retry.Before(nextKill) {
+				nextKill = retry
+			}
+		}
+		if !nextKill.IsZero() {
+			wait := max(time.Millisecond, time.Until(nextKill))
+			cancelTimer = time.NewTimer(wait)
+			cancelCh = cancelTimer.C
+		}
+	}
+	schedule()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			m.mu.Lock()
-			err := m.advanceCancellations()
-			m.mu.Unlock()
-			if err != nil {
-				slog.Warn("task cancellation reconciliation", "error", err)
-			}
+		case <-m.cancelWake:
+			schedule()
+		case <-cancelCh:
+			schedule()
 		case <-prune.C:
 			m.mu.Lock()
 			if m.barrier == nil {
@@ -210,31 +237,39 @@ func (m *manager) reconcile(ctx context.Context) {
 	}
 }
 
-func (m *manager) advanceCancellations() error {
+func (m *manager) advanceCancellations() (time.Time, error) {
 	if m.binding == nil || m.barrier != nil {
-		return nil
+		return time.Time{}, nil
 	}
 	indexes, err := m.j.taskIndices(m.binding.Namespace)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
-	var failures error
+	now := time.Now()
+	var (
+		nextKill time.Time
+		failures error
+	)
 	for _, index := range indexes {
 		var intent cancelIntent
 		err := readJSON(m.j.run(index.RunID, "cancel.json"), &intent)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err == nil && time.Now().After(intent.KillAt) {
-			var task Task
-			task, err = m.inspect(*m.binding, index)
-			if err == nil {
-				err = m.driveCancel(task, intent)
+		if err == nil {
+			if !now.Before(intent.KillAt) {
+				var task Task
+				task, err = m.inspect(*m.binding, index)
+				if err == nil {
+					err = m.driveCancel(task, intent)
+				}
+			} else if nextKill.IsZero() || intent.KillAt.Before(nextKill) {
+				nextKill = intent.KillAt
 			}
 		}
 		if err != nil {
 			failures = errors.Join(failures, fmt.Errorf("%s: %w", index.ID, err))
 		}
 	}
-	return failures
+	return nextKill, failures
 }

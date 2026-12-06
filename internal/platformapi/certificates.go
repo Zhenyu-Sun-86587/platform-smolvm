@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/gateway"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 )
@@ -132,12 +133,13 @@ func (s *Server) StartTCP(ctx context.Context) {
 			l.listener.Close()
 		}
 	}()
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
 	slots := make(chan struct{}, 128)
 	for {
+		retrySoon := false
 		rows, err := s.DB.ReadDB().QueryContext(ctx, "SELECT "+serviceCols+" FROM services WHERE kind='tcp-mtls' AND enabled=1 AND public_port IS NOT NULL")
-		if err == nil {
+		if err != nil {
+			retrySoon = true
+		} else {
 			seen := map[string]bool{}
 			for rows.Next() {
 				v, err := readService(rows)
@@ -146,6 +148,7 @@ func (s *Server) StartTCP(ctx context.Context) {
 				}
 				vpn, err := s.vpnForMachine(ctx, v.MachineID)
 				if err != nil {
+					retrySoon = true
 					continue
 				}
 				seen[v.ID] = true
@@ -165,6 +168,7 @@ func (s *Server) StartTCP(ctx context.Context) {
 					base, err = net.Listen("tcp", net.JoinHostPort(host, port))
 				}
 				if err != nil {
+					retrySoon = true
 					continue
 				}
 				l := tls.NewListener(base, cfg)
@@ -192,10 +196,18 @@ func (s *Server) StartTCP(ctx context.Context) {
 				}
 			}
 		}
+		wait := 30 * time.Second
+		if retrySoon {
+			wait = 2 * time.Second
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-tick.C:
+		case <-s.privateTCPWake:
+			timer.Stop()
+		case <-timer.C:
 		}
 	}
 }
@@ -258,26 +270,15 @@ func (s *Server) tcpClient(ctx context.Context, c *tls.Conn, serviceID string, p
 		return
 	}
 	defer backend.Close()
-	done := make(chan struct{})
-	go func() {
-		tick := time.NewTicker(time.Second)
-		defer tick.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-			case <-done:
-				return
-			case <-tick.C:
-				if check(ctx) == nil {
-					continue
-				}
-			}
-			c.Close()
-			backend.Close()
-			return
-		}
-	}()
-	defer close(done)
+	recheckCtx, stopRecheck := context.WithCancel(ctx)
+	defer stopRecheck()
+	closeBoth := func() {
+		c.Close()
+		backend.Close()
+	}
+	stopOnParent := context.AfterFunc(ctx, closeBoth)
+	defer stopOnParent()
+	go gateway.RecheckWhileActive(recheckCtx, check, func(error) { closeBoth() })
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {

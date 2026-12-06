@@ -214,6 +214,9 @@ func (s *Server) agentStart(w http.ResponseWriter, r *http.Request, p auth.Princ
 		accept.AdmitGuest = delegated.admitStart
 	}
 	err = s.accept(w, r, p, request, accept)
+	if err == nil {
+		s.notifyAgentSessions()
+	}
 	if errors.Is(err, registry.ErrIdempotency) || errors.Is(err, registry.ErrRevision) || errors.Is(err, registry.ErrOperationActive) {
 		if found, lookupErr := replay(); found || lookupErr != nil {
 			return lookupErr
@@ -809,6 +812,7 @@ func (s *Server) agentSend(w http.ResponseWriter, r *http.Request, p auth.Princi
 	status := http.StatusOK
 	if message.QueueState == "pending" || message.QueueState == "sending" {
 		status = http.StatusAccepted
+		s.notifyAgentSessions()
 	}
 	return write(w, status, message)
 }
@@ -1287,15 +1291,15 @@ func (s *Server) changeAgent(w http.ResponseWriter, r *http.Request, p auth.Prin
 // RunAgentSessions projects compact Guest observations and dispatches accepted
 // inbox requests with their original authority. It never wakes for observation.
 func (s *Server) RunAgentSessions(ctx context.Context) {
-	tick := time.NewTicker(2 * time.Second)
-	defer tick.Stop()
 	var cursor string
 	var lastPrune time.Time
 	for ctx.Err() == nil {
+		active := false
 		control, err := s.DB.Control(ctx)
 		if err == nil && !control.Maintenance {
 			ids, err := s.agentIndex().ActiveMachines(ctx, cursor)
 			if err == nil {
+				active = len(ids) > 0
 				for _, id := range ids {
 					if ctx.Err() != nil {
 						break
@@ -1312,10 +1316,18 @@ func (s *Server) RunAgentSessions(ctx context.Context) {
 				lastPrune = time.Now()
 			}
 		}
+		wait := 30 * time.Second
+		if active {
+			wait = 2 * time.Second
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-tick.C:
+		case <-s.agentSessionsWake:
+			timer.Stop()
+		case <-timer.C:
 		}
 	}
 }

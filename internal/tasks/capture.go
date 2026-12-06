@@ -205,6 +205,7 @@ func (m *manager) clearBarrier() error {
 		return err
 	}
 	m.barrier = nil
+	m.wakeCancellations()
 	return nil
 }
 

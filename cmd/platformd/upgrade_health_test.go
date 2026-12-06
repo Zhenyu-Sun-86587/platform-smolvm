@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestUpgradeAdmissionUntilVerified(t *testing.T) {
@@ -37,4 +39,42 @@ func TestUpgradeAdmissionUntilVerified(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("POST", "/v1/machines", 200)
+}
+
+func TestUpgradeAwaitEventDrivenRemovalAndCancel(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "platform.yaml.upgrade-pending")
+	if err := os.WriteFile(path, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	h, err := newUpgradeHealth(path, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- h.await(t.Context(), nil) }()
+	time.Sleep(15 * time.Millisecond)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("await returned error: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("await did not wake promptly after sentinel removal")
+	}
+
+	if err := os.WriteFile(path, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	h2, err := newUpgradeHealth(path, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := h2.await(ctx, nil); err != context.Canceled {
+		t.Fatalf("got %v, want context.Canceled", err)
+	}
 }

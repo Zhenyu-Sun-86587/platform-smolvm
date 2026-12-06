@@ -65,10 +65,38 @@ type Server struct {
 	uploadSlots       chan struct{}
 	serviceHealth     servicehealth.Tracker
 	ingress           ingressRuntime
+	privateTCPWake    chan struct{}
+	vpnWake           chan struct{}
+	agentSessionsWake chan struct{}
 }
 
+func signalWake(ch chan struct{}) {
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) notifyPrivateTCP()    { signalWake(s.privateTCPWake) }
+func (s *Server) notifyVPN()           { signalWake(s.vpnWake); signalWake(s.privateTCPWake) }
+func (s *Server) notifyAgentSessions() { signalWake(s.agentSessionsWake) }
+
 func New(e *lifecycle.Engine, catalog *snapshots.Catalog, web http.Handler) *Server {
-	s := &Server{Engine: e, Snapshots: catalog, Auth: auth.New(e.DB), Web: web, mux: http.NewServeMux(), loginSlots: make(chan struct{}, 4), uploadSlots: make(chan struct{}, 8)}
+	s := &Server{
+		Engine:            e,
+		Snapshots:         catalog,
+		Auth:              auth.New(e.DB),
+		Web:               web,
+		mux:               http.NewServeMux(),
+		loginSlots:        make(chan struct{}, 4),
+		uploadSlots:       make(chan struct{}, 8),
+		privateTCPWake:    make(chan struct{}, 1),
+		vpnWake:           make(chan struct{}, 1),
+		agentSessionsWake: make(chan struct{}, 1),
+	}
 	s.publicRPC = s.grpcHandler()
 	s.agentVault = agentauth.New(e.DB, e.Config.StateDir)
 	s.PrepareForkCredentials = s.prepareForkCredentials

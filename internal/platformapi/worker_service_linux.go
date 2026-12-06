@@ -58,7 +58,7 @@ func (s *Server) editWorkerService(ctx context.Context, j *lifecycle.Job, worker
 		} else if _, err := workerServiceAttachment(ctx, worker, j.Binding); err != nil {
 			return err
 		}
-		return j.Done(ctx, registry.TransitionRequest{
+		err = j.Done(ctx, registry.TransitionRequest{
 			Effect: registry.EffectApplied,
 			Result: lifecycle.JSON(map[string]string{"service_id": svc.ID}),
 			Apply: func(ctx context.Context, tx *sql.Tx) error {
@@ -75,6 +75,10 @@ func (s *Server) editWorkerService(ctx context.Context, j *lifecycle.Job, worker
 				return registry.AppendEvent(ctx, tx, "service", j.Op.MachineID, j.Op.ID, map[string]string{"service_id": svc.ID}, false)
 			},
 		})
+		if err == nil && svc.Protocol == "tcp-mtls" {
+			s.notifyPrivateTCP()
+		}
+		return err
 	}
 	var request struct {
 		ID       string `json:"service_id"`
@@ -83,7 +87,7 @@ func (s *Server) editWorkerService(ctx context.Context, j *lifecycle.Job, worker
 	if err := json.Unmarshal(j.Op.Request, &request); err != nil {
 		return err
 	}
-	return j.Done(ctx, registry.TransitionRequest{
+	err := j.Done(ctx, registry.TransitionRequest{
 		Effect: registry.EffectApplied,
 		Result: lifecycle.JSON(map[string]string{"service_id": request.ID}),
 		Apply: func(ctx context.Context, tx *sql.Tx) error {
@@ -98,6 +102,10 @@ func (s *Server) editWorkerService(ctx context.Context, j *lifecycle.Job, worker
 			return registry.AppendEvent(ctx, tx, "service", j.Op.MachineID, j.Op.ID, map[string]string{"service_id": request.ID}, false)
 		},
 	})
+	if err == nil {
+		s.notifyPrivateTCP()
+	}
+	return err
 }
 
 func (s *Server) admitOfflineDesktopService(ctx context.Context, j *lifecycle.Job, svc service) error {

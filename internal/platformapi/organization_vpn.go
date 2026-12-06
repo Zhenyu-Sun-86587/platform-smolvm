@@ -140,6 +140,7 @@ func (s *Server) organizationVPNRoutes() {
 		if err != nil {
 			return err
 		}
+		s.notifyVPN()
 		w.WriteHeader(http.StatusNoContent)
 		return nil
 	})
@@ -184,6 +185,7 @@ func (s *Server) setOrganizationVPN(w http.ResponseWriter, r *http.Request, p au
 	if err != nil {
 		return err
 	}
+	s.notifyVPN()
 	vpn, err := readOrganizationVPN(s.DB.ReadDB().QueryRowContext(r.Context(), "SELECT "+vpnColumns+" FROM organization_vpn WHERE organization_id=?", p.OrganizationID))
 	if err != nil {
 		return err
@@ -279,8 +281,6 @@ func (s *Server) reconcileOrganizationVPN(ctx context.Context) {
 	if err != nil || s.Config.API.TLSCert == "" {
 		return
 	}
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
 	for {
 		desired, err := s.organizationVPNs(ctx)
 		if err == nil {
@@ -321,6 +321,7 @@ func (s *Server) reconcileOrganizationVPN(ctx context.Context) {
 						s.ingress.vpnFailures.Store(id, vpnListenerFailure{vpn, err.Error()})
 					}
 					s.ingress.vpnListeners.CompareAndDelete(id, vpn)
+					s.notifyVPN()
 				}()
 			}
 		}
@@ -329,10 +330,22 @@ func (s *Server) reconcileOrganizationVPN(ctx context.Context) {
 				closeEndpoint(id)
 			}
 		}
+		if err == nil && len(desired) == 0 && len(active) == 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.vpnWake:
+			}
+			continue
+		}
+		timer := time.NewTimer(2 * time.Second)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-tick.C:
+		case <-s.vpnWake:
+			timer.Stop()
+		case <-timer.C:
 		}
 	}
 }

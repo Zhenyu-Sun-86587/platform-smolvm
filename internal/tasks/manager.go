@@ -25,15 +25,26 @@ type DaemonConfig struct {
 }
 
 type manager struct {
-	mu        sync.Mutex
-	j         journal
-	root      string
-	runner    string
-	boot      string
-	probe     error
-	binding   *Binding
-	barrier   *Capture
-	retention time.Duration
+	mu         sync.Mutex
+	j          journal
+	root       string
+	runner     string
+	boot       string
+	probe      error
+	binding    *Binding
+	barrier    *Capture
+	retention  time.Duration
+	cancelWake chan struct{}
+}
+
+func (m *manager) wakeCancellations() {
+	if m.cancelWake == nil {
+		return
+	}
+	select {
+	case m.cancelWake <- struct{}{}:
+	default:
+	}
 }
 
 func Serve(ctx context.Context, config DaemonConfig) error {
@@ -70,7 +81,7 @@ func Serve(ctx context.Context, config DaemonConfig) error {
 	if err != nil {
 		return err
 	}
-	m := &manager{j: journal{config.StateDir}, root: filepath.Clean(config.CgroupRoot), runner: config.Runner, boot: boot, retention: config.LogRetention}
+	m := &manager{j: journal{config.StateDir}, root: filepath.Clean(config.CgroupRoot), runner: config.Runner, boot: boot, retention: config.LogRetention, cancelWake: make(chan struct{}, 1)}
 	if m.binding, err = optionalRecord[Binding](filepath.Join(config.StateDir, "binding.json")); err != nil {
 		return err
 	}
@@ -254,6 +265,7 @@ func (m *manager) setBinding(binding Binding) error {
 		return err
 	}
 	m.binding = &binding
+	m.wakeCancellations()
 	return nil
 }
 

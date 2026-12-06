@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -194,7 +195,12 @@ func (c *client) daemonStop(ctx context.Context) (daemonStatus, error) {
 	}
 	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return c.waitDaemon(wait, nil)
+	lock, err := c.lockProfile(wait, ".daemon-run.lock")
+	if err != nil {
+		return daemonStatus{}, err
+	}
+	_ = lock.Close()
+	return c.daemonObservedStatus(wait)
 }
 
 func (c *client) daemonStart(ctx context.Context) (daemonStatus, error) {
@@ -217,40 +223,65 @@ func (c *client) daemonStart(ctx context.Context) (daemonStatus, error) {
 	if err != nil {
 		return daemonStatus{}, err
 	}
+	readyR, readyW, err := os.Pipe()
+	if err != nil {
+		return daemonStatus{}, err
+	}
+	defer readyR.Close()
 	args := []string{"--config-dir", base, "--profile", c.profileName, "daemon", "run"}
 	if c.certSHA256 != "" {
 		args = append(args, "--cert-sha256", c.certSHA256)
 	}
 	process := exec.Command(binary, args...)
 	process.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	process.Env = localClientProcessEnv()
+	process.ExtraFiles = []*os.File{readyW}
+	process.Env = append(localClientProcessEnv(), "POCK_DAEMON_READY_FD=3")
 	if err := process.Start(); err != nil {
+		_ = readyW.Close()
 		return daemonStatus{}, err
 	}
+	_ = readyW.Close()
 	exited := make(chan error, 1)
 	go func() { exited <- process.Wait() }()
-	return c.waitDaemon(wait, exited)
+	ready := make(chan bool, 1)
+	go func() {
+		var buf [1]byte
+		n, _ := readyR.Read(buf[:])
+		ready <- n > 0
+	}()
+	select {
+	case ok := <-ready:
+		if !ok {
+			select {
+			case err := <-exited:
+				return daemonStatus{}, fmt.Errorf("daemon exited during startup: %v; try pock daemon run", err)
+			case <-wait.Done():
+				return daemonStatus{}, wait.Err()
+			}
+		}
+	case err := <-exited:
+		return daemonStatus{}, fmt.Errorf("daemon exited during startup: %v; try pock daemon run", err)
+	case <-wait.Done():
+		return daemonStatus{}, wait.Err()
+	}
+	return c.daemonObservedStatus(wait)
 }
 
-func (c *client) waitDaemon(ctx context.Context, exited <-chan error) (daemonStatus, error) {
-	tick := time.NewTicker(50 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		status, err := c.daemonObservedStatus(ctx)
-		if err == nil && status.Running == (exited != nil) {
-			return status, nil
-		}
-		if err != nil && (exited != nil || !(errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE))) {
-			return status, err
-		}
-		select {
-		case err := <-exited:
-			return daemonStatus{}, fmt.Errorf("daemon exited during startup: %v; try pock daemon run", err)
-		case <-ctx.Done():
-			return daemonStatus{}, ctx.Err()
-		case <-tick.C:
-		}
+func notifyDaemonReady() {
+	raw := os.Getenv("POCK_DAEMON_READY_FD")
+	if raw == "" {
+		return
 	}
+	fd, err := strconv.Atoi(raw)
+	if err != nil || fd < 3 {
+		return
+	}
+	file := os.NewFile(uintptr(fd), "daemon-ready")
+	if file == nil {
+		return
+	}
+	_, _ = file.Write([]byte("1"))
+	_ = file.Close()
 }
 
 func localClientProcessEnv() []string {
@@ -258,7 +289,7 @@ func localClientProcessEnv() []string {
 	for _, pair := range os.Environ() {
 		name, _, _ := strings.Cut(pair, "=")
 		switch name {
-		case "SANDBOX_TOKEN", "SANDBOX_URL", "SANDBOX_CA_FILE":
+		case "SANDBOX_TOKEN", "SANDBOX_URL", "SANDBOX_CA_FILE", "POCK_DAEMON_READY_FD":
 			continue
 		}
 		env = append(env, pair)
@@ -394,6 +425,7 @@ func (c *client) runDaemon(parent context.Context) error {
 	defer supervisor.stop()
 	onStop := context.AfterFunc(ctx, func() { listener.Close() })
 	defer onStop()
+	notifyDaemonReady()
 	for {
 		conn, err := listener.AcceptUnix()
 		if ctx.Err() != nil {

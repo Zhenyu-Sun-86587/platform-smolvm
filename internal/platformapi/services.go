@@ -917,7 +917,7 @@ func (s *Server) editService(ctx context.Context, j *lifecycle.Job) error {
 		return fmt.Errorf("port update did not match desired publication")
 	}
 	obs := lifecycle.Evidence(o)
-	return j.Done(ctx, registry.TransitionRequest{Effect: "applied", Observation: &obs, Result: lifecycle.JSON(map[string]string{"service_id": svc.ID}), Apply: func(ctx context.Context, tx *sql.Tx) error {
+	err = j.Done(ctx, registry.TransitionRequest{Effect: "applied", Observation: &obs, Result: lifecycle.JSON(map[string]string{"service_id": svc.ID}), Apply: func(ctx context.Context, tx *sql.Tx) error {
 		if j.Op.Kind == "service_create" {
 			if _, err := tx.ExecContext(ctx, "UPDATE services SET enabled=1 WHERE id=?", svc.ID); err != nil {
 				return err
@@ -935,6 +935,10 @@ func (s *Server) editService(ctx context.Context, j *lifecycle.Job) error {
 		}
 		return registry.AppendEvent(ctx, tx, "service", j.Op.MachineID, j.Op.ID, map[string]string{"service_id": svc.ID}, false)
 	}})
+	if err == nil && svc.Protocol == "tcp-mtls" {
+		s.notifyPrivateTCP()
+	}
+	return err
 }
 
 func serviceObservationIdentity(v service, b *registry.Binding) servicehealth.Identity {

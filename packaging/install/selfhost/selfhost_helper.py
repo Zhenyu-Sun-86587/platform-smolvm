@@ -34,8 +34,11 @@ EXT = "/api/v1/runtime-ext/v1"
 
 
 def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
     with path.open("rb") as fh:
-        return hashlib.file_digest(fh, "sha256").hexdigest()
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def canonical_json(value: Any) -> str:

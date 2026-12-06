@@ -1,5 +1,6 @@
 /* Copyright Daytona Platforms Inc. SPDX-License-Identifier: AGPL-3.0. Adapted 2026-11-25. */
 @import "tailwindcss" source("../");
+@source not "../dist";
 @import 'tw-animate-css';
 
 
