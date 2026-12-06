@@ -34,11 +34,10 @@ func suggestedMachineName(key string) string {
 }
 
 type machineTemplate struct {
-	ID       string `json:"template_id"`
-	LegacyID string `json:"id"`
-	Name     string `json:"name"`
-	Version  int    `json:"version"`
-	Spec     struct {
+	ID      string `json:"template_id"`
+	Name    string `json:"name"`
+	Version int    `json:"version"`
+	Spec    struct {
 		BootMode string `json:"boot_mode"`
 	} `json:"spec"`
 }
@@ -95,12 +94,7 @@ func (c *client) defaultBootMode(ctx context.Context) (string, error) {
 	var settings struct {
 		Mode string `json:"default_boot_mode"`
 	}
-	err := c.get(ctx, "system/settings", &settings)
-	var failure *apiError
-	if errors.As(err, &failure) && (failure.Status == http.StatusForbidden || failure.Status == http.StatusNotFound) {
-		// Control also exposes the preference to non-admin machine creators.
-		err = c.get(ctx, "control", &settings)
-	}
+	err := c.get(ctx, "control", &settings)
 	if settings.Mode == "" {
 		settings.Mode = "oci"
 	}
@@ -131,9 +125,6 @@ func (c *client) selectMachineTemplate(ctx context.Context, id, mode string, dis
 		}
 		latest := make(map[string]machineTemplate)
 		for _, t := range templates {
-			if t.ID == "" {
-				t.ID = t.LegacyID
-			}
 			if t.Spec.BootMode == "" {
 				t.Spec.BootMode = "oci"
 			}

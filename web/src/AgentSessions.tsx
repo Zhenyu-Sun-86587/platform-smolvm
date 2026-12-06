@@ -37,10 +37,19 @@ export function MachineAgentSessions({ machineId, machines, revision }: { machin
   const [selected, setSelected] = useState("")
   const [startOpen, setStartOpen] = useState(false)
   const list = useCollection<AgentSession>(`machines/${encodeURIComponent(machineId)}/agents`, revision + refresh)
-  const harnesses = useRemote<{ items: HarnessDescriptor[] }>(`machines/${encodeURIComponent(machineId)}/agent-harnesses`, revision + refresh)
+  const harnesses = useRemote<{ items: HarnessDescriptor[] }>(`machines/${encodeURIComponent(machineId)}/agent-harnesses`, revision)
   useEffect(() => {
-    const timer = setInterval(() => setRefresh(value => value + 1), 4000)
-    return () => clearInterval(timer)
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") setRefresh(value => value + 1)
+    }, 4000)
+    const onVisible = () => {
+      if (document.visibilityState === "visible") setRefresh(value => value + 1)
+    }
+    document.addEventListener("visibilitychange", onVisible)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener("visibilitychange", onVisible)
+    }
   }, [])
   const selectedSession = list.items?.find(item => item.session_id === selected) ?? list.items?.find(active)
   return <>

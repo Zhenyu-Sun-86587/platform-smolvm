@@ -82,6 +82,10 @@ export function ComposioPage({ actions, revision, machines, admin }: { admin: bo
     const ids = pendingIDs.split(",")
     let timer: ReturnType<typeof setTimeout>
     const refresh = async () => {
+      if (document.visibilityState !== "visible") {
+        timer = setTimeout(refresh, 3000)
+        return
+      }
       const results = await Promise.allSettled(ids.map(id => composio.connection(id, abort.signal)))
       if (abort.signal.aborted) return
       const current = new Map<string, ComposioConnection>()
@@ -93,8 +97,19 @@ export function ComposioPage({ actions, revision, machines, admin }: { admin: bo
       setNotice(value => value?.status === "pending" ? current.get(value.id) ?? value : value)
       timer = setTimeout(refresh, 3000)
     }
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        clearTimeout(timer)
+        void refresh()
+      }
+    }
+    document.addEventListener("visibilitychange", onVisible)
     timer = setTimeout(refresh, 3000)
-    return () => { abort.abort(); clearTimeout(timer) }
+    return () => {
+      abort.abort()
+      clearTimeout(timer)
+      document.removeEventListener("visibilitychange", onVisible)
+    }
   }, [pendingIDs])
 
   const start = (expired?: ComposioConnection, toolkit?: string) => actions.dialog({

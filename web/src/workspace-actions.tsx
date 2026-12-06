@@ -22,10 +22,10 @@ import {
   Trash2,
   Zap,
 } from "lucide-react"
-import { operation, terminalStates } from "../../sdk/typescript/src/index"
+import { terminalStates } from "../../sdk/typescript/src/index"
 import type { Capability, Machine, MemoryForkBackend, Operation, Service } from "../../sdk/typescript/src/index"
 import type { Actions } from "./main"
-import { bundleBound, Callout, fullStateBlock, label, machinePowerState, segment, State, str, useRemote } from "./common"
+import { bundleBound, Callout, fullStateBlock, label, machinePowerState, segment, State, str } from "./common"
 import type { Field } from "./common"
 import { forkMemorySupport, memoryForkBackendLabel } from "./memory-fork"
 import { Button } from "./daytona/button"
@@ -38,6 +38,7 @@ import { api, fixtureScene, useCollection } from "./api"
 import consoleStyles from "./features/console/console.module.css"
 import { MachineWebAddress } from "./features/machine/MachineWebAddress"
 import { PreviewQR } from "./features/console/PreviewQR"
+import { useOperation } from "./features/operations/OperationResults"
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -253,11 +254,10 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>()
   const [receipt, setReceipt] = useState<Operation>()
-  const [poll, setPoll] = useState(0)
 
   const opId = receipt?.operation_id
-  const observed = useRemote<Operation>(opId ? operation(opId) : "", poll)
-  const current = observed.data ?? receipt
+  const observed = useOperation(open ? opId : undefined, 0)
+  const current = observed?.item ?? receipt
   const activeOp = Boolean(current && !terminalStates.has(current.state))
 
   useEffect(() => {
@@ -274,12 +274,6 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
       setShared(false)
     }
   }, [open, m.machine_id, m.name, initialCount, stoppedClone])
-
-  useEffect(() => {
-    if (!activeOp || !open) return
-    const timer = setInterval(() => setPoll(value => value + 1), 600)
-    return () => clearInterval(timer)
-  }, [activeOp, open])
 
   const effectiveCount = supportsBatch && !stoppedClone ? Math.max(1, Math.min(20, count)) : 1
   const generatedNames = effectiveCount === 1

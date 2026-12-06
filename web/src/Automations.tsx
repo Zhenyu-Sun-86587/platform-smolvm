@@ -64,10 +64,20 @@ export function AutomationsPage({ machines, revision, machineId, selectedId, act
   const path = machineId ? "automations?" + new URLSearchParams({ machine_id: machineId }) : "automations"
   const list = useCollection<Job>(path, revision + refresh)
   const jobKeys = list.items?.map(job => job.id).join(",") ?? ""
+  const jobFingerprint = list.items?.map(job => `${job.id}:${job.state}:${job.entry_path}:${job.name ?? ""}`).join(",") ?? ""
   useEffect(() => setSelected(selectedId ?? ""), [selectedId, machineId])
   useEffect(() => {
-    const id = setInterval(() => setRefresh(value => value + 1), 4000)
-    return () => clearInterval(id)
+    const id = setInterval(() => {
+      if (document.visibilityState === "visible") setRefresh(value => value + 1)
+    }, 4000)
+    const onVisible = () => {
+      if (document.visibilityState === "visible") setRefresh(value => value + 1)
+    }
+    document.addEventListener("visibilitychange", onVisible)
+    return () => {
+      clearInterval(id)
+      document.removeEventListener("visibilitychange", onVisible)
+    }
   }, [])
   useEffect(() => {
     const keys = jobKeys ? jobKeys.split(",") : []
@@ -87,7 +97,7 @@ export function AutomationsPage({ machines, revision, machineId, selectedId, act
       if (!abort.signal.aborted) setDescriptions({})
     })
     return () => abort.abort()
-  }, [jobKeys, revision, refresh])
+  }, [jobKeys, jobFingerprint, revision])
   const machineNames = new Map(machines?.map(machine => [machine.machine_id, machine.name]))
   const query = search.trim().toLocaleLowerCase()
   const items = list.items?.filter(job => {

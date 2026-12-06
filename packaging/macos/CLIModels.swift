@@ -135,7 +135,8 @@ struct Machine: Decodable, Equatable, Sendable {
     var canFork: Bool {
         switch powerState {
         case "running", "standby": return true
-        case "unknown": return supports("state.independent_fork") || supports("state.clone_ready")
+        case "hibernated", "stopped", "unknown":
+            return supports("state.independent_fork") || supports("state.clone_ready")
         default: return false
         }
     }

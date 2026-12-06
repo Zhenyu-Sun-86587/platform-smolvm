@@ -245,7 +245,7 @@ struct MachineSize: Hashable, Sendable {
     static let standard = MachineSize(cpu: 2, memoryMib: 2048)
     static let presets = [
         MachineSize(cpu: 1, memoryMib: 512), MachineSize(cpu: 1, memoryMib: 1024),
-        standard, MachineSize(cpu: 4, memoryMib: 4096),
+        standard, MachineSize(cpu: 2, memoryMib: 4096), MachineSize(cpu: 4, memoryMib: 4096),
         MachineSize(cpu: 4, memoryMib: 8192), MachineSize(cpu: 8, memoryMib: 16384)
     ]
 

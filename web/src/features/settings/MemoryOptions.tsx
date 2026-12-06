@@ -22,13 +22,22 @@ export function MemoryOptions({ actions, revision }: { actions: Actions; revisio
   const [saved, setSaved] = useState<MemorySettings>()
   const [busy, setBusy] = useState<Option>()
   const [error, setError] = useState<unknown>()
+  const data = remote.data && saved && saved.revision > remote.data.revision ? saved : remote.data
+  const shouldPoll = Boolean(data?.pending_apply || data?.telemetry.ksm_active)
   useEffect(() => {
+    if (!shouldPoll) return
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") setPoll(n => n + 1)
     }, 15000)
-    return () => window.clearInterval(timer)
-  }, [])
-  const data = remote.data && saved && saved.revision > remote.data.revision ? saved : remote.data
+    const onVisible = () => {
+      if (document.visibilityState === "visible") setPoll(n => n + 1)
+    }
+    document.addEventListener("visibilitychange", onVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", onVisible)
+    }
+  }, [shouldPoll])
   async function toggle(option: Option) {
     if (!data?.editable || busy) return
     setBusy(option)

@@ -34,6 +34,10 @@ export function useDesktopDisplay(machine: string, session: ViewerSession | unde
     const control = new AbortController()
     let timer: number | undefined
     function update() {
+      if (document.visibilityState !== "visible") {
+        if (!control.signal.aborted) timer = window.setTimeout(update, 2500)
+        return
+      }
       void computer.display(machine, AbortSignal.any([control.signal, AbortSignal.timeout(5000)])).then(response => {
         if (control.signal.aborted || response.binding_generation !== binding || response.execution_epoch !== execution) return
         setObserved(previous => previous?.viewer === currentViewer &&
@@ -42,8 +46,19 @@ export function useDesktopDisplay(machine: string, session: ViewerSession | unde
         if (!control.signal.aborted) timer = window.setTimeout(update, 2500)
       })
     }
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        clearTimeout(timer)
+        update()
+      }
+    }
+    document.addEventListener("visibilitychange", onVisible)
     update()
-    return () => { control.abort(); clearTimeout(timer) }
+    return () => {
+      control.abort()
+      clearTimeout(timer)
+      document.removeEventListener("visibilitychange", onVisible)
+    }
   }, [machine, viewer, binding, execution])
 
   const generation = display?.display_generation

@@ -20,6 +20,7 @@ final class SandboxMenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         return popover
     }()
     private var settingsWindow: NSWindow?
+    private var backgroundPollTicks = 0
     private var timer: Timer?
 
     static func main() {
@@ -138,8 +139,15 @@ final class SandboxMenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func poll(_ timer: Timer) {
-        if NSApp.isActive || popover.isShown || settingsWindow?.isVisible == true || (store.menuBarIconVisible && store.showsRunningCount) {
+        if NSApp.isActive || popover.isShown || settingsWindow?.isVisible == true {
+            backgroundPollTicks = 0
             store.refresh()
+        } else if store.menuBarIconVisible && store.showsRunningCount {
+            backgroundPollTicks += 1
+            if backgroundPollTicks >= 6 {
+                backgroundPollTicks = 0
+                store.refresh()
+            }
         }
     }
 
