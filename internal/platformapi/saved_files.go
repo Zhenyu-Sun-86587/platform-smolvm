@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/gateway"
 	"sandbox-platform/internal/guestfiles"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
@@ -51,7 +52,7 @@ func (s *Server) serveSavedFileV2(w http.ResponseWriter, r *http.Request, endpoi
 	if err := authority.check(ctx); err != nil {
 		return err
 	}
-	go watchSavedFileAuthority(ctx, cancel, authority.check)
+	go gateway.RecheckWhileActive(ctx, authority.check, cancel)
 	machine := r.PathValue("machine")
 	item, reader, view, err := s.openSavedFileView(ctx, machine, r.URL.Query(), authority.principal, endpoint.suffix == "/list")
 	if err != nil {
@@ -65,22 +66,6 @@ func (s *Server) serveSavedFileV2(w http.ResponseWriter, r *http.Request, endpoi
 	}
 	session := savedFileSession{ctx: ctx, check: authority.check, reader: reader, capture: item, view: view}
 	return serveFileV2Session(w, r.WithContext(ctx), endpoint.suffix, session)
-}
-
-func watchSavedFileAuthority(ctx context.Context, cancel context.CancelCauseFunc, check func(context.Context) error) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if err := check(ctx); err != nil {
-				cancel(err)
-				return
-			}
-		}
-	}
 }
 
 func (s *Server) openSavedFileView(ctx context.Context, machine string, q url.Values, principal auth.Principal, persist bool) (savedFileCapture, rt.SavedFileReader, guestfiles.FileView, error) {

@@ -67,6 +67,7 @@ type Server struct {
 	ingress           ingressRuntime
 	privateTCPWake    chan struct{}
 	vpnWake           chan struct{}
+	rawIngressWake    chan struct{}
 	agentSessionsWake chan struct{}
 }
 
@@ -81,7 +82,8 @@ func signalWake(ch chan struct{}) {
 }
 
 func (s *Server) notifyPrivateTCP()    { signalWake(s.privateTCPWake) }
-func (s *Server) notifyVPN()           { signalWake(s.vpnWake); signalWake(s.privateTCPWake) }
+func (s *Server) notifyRawIngress()    { signalWake(s.rawIngressWake) }
+func (s *Server) notifyVPN()           { signalWake(s.vpnWake); signalWake(s.privateTCPWake); signalWake(s.rawIngressWake) }
 func (s *Server) notifyAgentSessions() { signalWake(s.agentSessionsWake) }
 
 func New(e *lifecycle.Engine, catalog *snapshots.Catalog, web http.Handler) *Server {
@@ -95,6 +97,7 @@ func New(e *lifecycle.Engine, catalog *snapshots.Catalog, web http.Handler) *Ser
 		uploadSlots:       make(chan struct{}, 8),
 		privateTCPWake:    make(chan struct{}, 1),
 		vpnWake:           make(chan struct{}, 1),
+		rawIngressWake:    make(chan struct{}, 1),
 		agentSessionsWake: make(chan struct{}, 1),
 	}
 	s.publicRPC = s.grpcHandler()

@@ -492,19 +492,28 @@ func (s *Server) domainResolver() domainResolver {
 }
 
 func (s *Server) reconcileDomains(ctx context.Context) {
-	tick := time.NewTicker(5 * time.Second)
-	defer tick.Stop()
 	for {
-		s.reconcileDomainsOnce(ctx)
+		changed, release := s.DB.Watch("events")
+		hasDomains := s.reconcileDomainsOnce(ctx)
+		wait := 30 * time.Second
+		if hasDomains {
+			wait = 5 * time.Second
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
+			release()
 			return
-		case <-tick.C:
+		case <-changed:
+			timer.Stop()
+		case <-timer.C:
 		}
+		release()
 	}
 }
 
-func (s *Server) reconcileDomainsOnce(ctx context.Context) {
+func (s *Server) reconcileDomainsOnce(ctx context.Context) bool {
 	s.ingress.namedCertificates.Range(func(key, value any) bool {
 		host := key.(string)
 		service, live := s.publishedNamedHTTPS(ctx, host)
@@ -524,24 +533,24 @@ func (s *Server) reconcileDomainsOnce(ctx context.Context) {
 	_, _ = s.DB.DB().ExecContext(ctx, `DELETE FROM machine_domains WHERE machine_id IN
 		(SELECT id FROM machines WHERE deleted_at IS NOT NULL)`)
 	if s.ingress.domainIssuer == nil {
-		return
+		return false
 	}
 	rows, err := s.DB.ReadDB().QueryContext(ctx, "SELECT "+domainFields+" FROM machine_domains ORDER BY checked_at")
 	if err != nil {
-		return
+		return true
 	}
 	desired := map[string]domainBinding{}
 	for rows.Next() {
 		d, err := readDomain(rows)
 		if err != nil {
 			rows.Close()
-			return
+			return true
 		}
 		desired[d.Host] = d
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return
+		return true
 	}
 	rows.Close()
 	s.ingress.certificates.Range(func(key, value any) bool {
@@ -556,7 +565,7 @@ func (s *Server) reconcileDomainsOnce(ctx context.Context) {
 	s.checkOrganizationDomains(ctx, resolver)
 	for _, d := range desired {
 		if ctx.Err() != nil {
-			return
+			return true
 		}
 		if d.CheckedAt != 0 && time.Since(time.UnixMilli(d.CheckedAt)) < 15*time.Second {
 			if _, loaded := s.ingress.certificates.Load(d.Host); loaded || d.State != "active" {
@@ -565,6 +574,7 @@ func (s *Server) reconcileDomainsOnce(ctx context.Context) {
 		}
 		s.reconcileDomain(ctx, resolver, d, time.Now())
 	}
+	return len(desired) > 0
 }
 
 func domainCertificateCurrent(cert *tls.Certificate, now time.Time) bool {

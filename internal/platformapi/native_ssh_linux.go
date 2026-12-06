@@ -20,6 +20,7 @@ import (
 	systemdebian "sandbox-platform/guest/templates/system-debian"
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/execbridge"
+	"sandbox-platform/internal/gateway"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 )
@@ -454,21 +455,7 @@ func (s *Server) serveNativeSSH(parent context.Context, conn net.Conn, ep native
 	}()
 	stopDown := context.AfterFunc(ctx, func() { down.Close(); up.Close() })
 	defer stopDown()
-	go func() {
-		tick := time.NewTicker(2 * time.Second)
-		defer tick.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-tick.C:
-				if check(ctx) != nil {
-					cancel()
-					return
-				}
-			}
-		}
-	}()
+	go gateway.RecheckWhileActive(ctx, check, func(error) { cancel() })
 	relayNativeSSH(ctx, up, channels, check)
 }
 

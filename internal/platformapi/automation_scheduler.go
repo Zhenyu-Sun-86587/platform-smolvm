@@ -20,22 +20,45 @@ func (s *Server) RunAutomations(ctx context.Context) {
 	if s.automation == nil {
 		return
 	}
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
 	defer s.automation.wakes.Wait()
 	for {
+		changed, release := s.DB.Watch("events")
 		scan, stop := context.WithTimeout(ctx, 10*time.Second)
-		err := s.automationTick(scan, ctx, s.automation.now().UTC())
+		now := s.automation.now().UTC()
+		err := s.automationTick(scan, ctx, now)
+		wait := s.nextAutomationWait(scan, now)
 		stop()
 		if err != nil && ctx.Err() == nil {
 			slog.Warn("automation reconciliation", "error", err)
+			wait = time.Second
 		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
+			release()
 			return
-		case <-tick.C:
+		case <-changed:
+			timer.Stop()
+		case <-timer.C:
 		}
+		release()
 	}
+}
+
+func (s *Server) nextAutomationWait(ctx context.Context, now time.Time) time.Duration {
+	var hasWork bool
+	err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM automation_jobs j JOIN machines m ON m.id=j.machine_id WHERE m.deleted_at IS NULL
+		UNION ALL
+		SELECT 1 FROM automation_deliveries WHERE state IN ('pending','claimed')
+		UNION ALL
+		SELECT 1 FROM automation_runs WHERE state IN ('accepted','starting','running','cancelling')
+	)`).Scan(&hasWork)
+	if err != nil || hasWork {
+		return time.Second
+	}
+	return 30 * time.Second
 }
 
 func (s *Server) automationTick(ctx, runCtx context.Context, now time.Time) error {

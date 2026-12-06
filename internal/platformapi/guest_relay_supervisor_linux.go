@@ -104,16 +104,20 @@ func (s *Server) superviseGuestRelays(ctx context.Context, routes map[rt.BundleR
 			}
 		}
 	}
-	reconcile()
-	timer := time.NewTicker(time.Second)
-	defer timer.Stop()
 	for {
+		changed, release := s.DB.Watch("events")
+		reconcile()
+		timer := time.NewTimer(30 * time.Second)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
+			release()
 			return
+		case <-changed:
+			timer.Stop()
 		case <-timer.C:
-			reconcile()
 		}
+		release()
 	}
 }
 

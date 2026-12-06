@@ -305,38 +305,49 @@ func (s *Server) allocateRawPort(ctx context.Context, tx *sql.Tx, mid string, gu
 }
 
 func (s *Server) reconcileRawIngress(ctx context.Context) {
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
 	defer s.ingress.raw.Range(func(key, value any) bool { value.(*rawListener).stop(); s.ingress.raw.Delete(key); return true })
 	slots := make(chan struct{}, s.Config.Gateway.MaxConnections)
 	for {
-		s.reconcileRawIngressOnce(ctx, slots)
+		changed, release := s.DB.Watch("events")
+		retrySoon := s.reconcileRawIngressOnce(ctx, slots)
+		wait := 30 * time.Second
+		if retrySoon {
+			wait = 2 * time.Second
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
+			release()
 			return
-		case <-tick.C:
+		case <-changed:
+			timer.Stop()
+		case <-s.rawIngressWake:
+			timer.Stop()
+		case <-timer.C:
 		}
+		release()
 	}
 }
 
-func (s *Server) reconcileRawIngressOnce(ctx context.Context, slots chan struct{}) {
+func (s *Server) reconcileRawIngressOnce(ctx context.Context, slots chan struct{}) bool {
 	// Machines are soft-deleted. Flow checks reject the deleted binding
 	// immediately, and the reconciler releases its durable port reservation.
 	_, _ = s.DB.DB().ExecContext(ctx, `DELETE FROM machine_raw_ports WHERE machine_id IN
 		(SELECT id FROM machines WHERE deleted_at IS NOT NULL)`)
 	if s.Config.Gateway.RawPublicHost == "" {
-		return
+		return false
 	}
 	rows, err := s.DB.ReadDB().QueryContext(ctx, "SELECT "+rawFields+" FROM machine_raw_ports")
 	if err != nil {
-		return
+		return true
 	}
 	desired := map[rawListenerKey]rawMapping{}
 	for rows.Next() {
 		v, err := readRawMapping(rows)
 		if err != nil {
 			rows.Close()
-			return
+			return true
 		}
 		for _, protocol := range rawProtocolNames(v.Protocols) {
 			desired[rawListenerKey{v.ID, protocol}] = v
@@ -344,13 +355,16 @@ func (s *Server) reconcileRawIngressOnce(ctx context.Context, slots chan struct{
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return
+		return true
 	}
 	rows.Close()
+	retrySoon := false
 	listening := make(map[rawListenerKey]organizationVPN)
 	for key, mapping := range desired {
 		if vpn, err := s.vpnForMachine(ctx, mapping.MachineID); err == nil {
 			listening[key] = vpn
+		} else {
+			retrySoon = true
 		}
 	}
 	s.ingress.raw.Range(func(key, value any) bool {
@@ -383,6 +397,7 @@ func (s *Server) reconcileRawIngressOnce(ctx context.Context, slots chan struct{
 		}
 		if err != nil {
 			l.failed = true
+			retrySoon = true
 			s.ingress.raw.Store(key, l)
 			continue
 		}
@@ -403,8 +418,10 @@ func (s *Server) reconcileRawIngressOnce(ctx context.Context, slots chan struct{
 			l.mu.Lock()
 			l.failed = true
 			l.mu.Unlock()
+			s.notifyRawIngress()
 		}()
 	}
+	return retrySoon
 }
 
 func (s *Server) serveRawTCP(ctx context.Context, listener net.Listener, slots chan struct{}, dial gateway.RawDatagramDial) {
