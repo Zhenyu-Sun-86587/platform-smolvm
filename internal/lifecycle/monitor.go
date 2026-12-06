@@ -62,15 +62,15 @@ func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
 	if err != nil {
 		return
 	}
-	hasLegacy := false
+	hasOfficial := false
 	for _, m := range ms {
 		if m.CurrentBinding != nil && bindingRuntime(*m.CurrentBinding).Legacy() {
-			hasLegacy = true
+			hasOfficial = true
 			break
 		}
 	}
 	officialReady := false
-	if hasLegacy {
+	if hasOfficial {
 		officialReady = readyRuntime(ctx, e.OfficialRuntime()) == nil
 		if officialReady {
 			_, _ = e.DB.DB().ExecContext(ctx, "UPDATE leases SET state='suspect',revision=revision+1 WHERE state='active' AND worker_revision IS NULL AND expires_at<=?", time.Now().UnixMilli())
