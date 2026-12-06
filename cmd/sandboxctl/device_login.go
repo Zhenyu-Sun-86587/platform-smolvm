@@ -259,26 +259,35 @@ func deviceLoginWaitError(ctx context.Context, err error) error {
 }
 
 func (c *client) deviceLogout() *cobra.Command {
-	return sub("logout", "Revoke this profile's device credential and remove the local profile", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
-		profile, err := c.connectionProfile()
-		if err != nil {
-			return err
-		}
+	var localOnly bool
+	cmd := sub("logout", "Revoke this profile's device credential and remove the local profile", cobra.NoArgs, func(cmd *cobra.Command, _ []string) error {
 		dir, err := c.profileDirectory()
 		if err != nil {
 			return err
 		}
-		api := profile.platformClient()
-		ctx, cancel := context.WithTimeout(cmd.Context(), 15*time.Second)
-		defer cancel()
-		if err := revokeProfileDevice(ctx, api); err != nil {
-			return err
+		if !localOnly {
+			profile, err := c.connectionProfile()
+			if err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), 15*time.Second)
+			defer cancel()
+			if err := revokeProfileDevice(ctx, profile.platformClient()); err != nil {
+				return fmt.Errorf("%w; to remove the local profile without revoking the device, run %s auth logout --profile %s --local-only", err, brand.Command, c.profileName)
+			}
 		}
 		if err := os.Remove(filepath.Join(dir, "profile.json")); err != nil {
 			return err
 		}
-		return c.print(cmd, map[string]any{"profile": c.profileName, "logged_out": true})
+		result := map[string]any{"profile": c.profileName, "logged_out": true}
+		if localOnly {
+			result["local_only"] = true
+			fmt.Fprintln(cmd.ErrOrStderr(), "Removed the local profile only. Revoke the old device in Web Console → Settings → Devices if it is still active.")
+		}
+		return c.print(cmd, result)
 	})
+	cmd.Flags().BoolVar(&localOnly, "local-only", false, "Remove only the local profile; do not revoke the device on the server")
+	return cmd
 }
 
 func revokeProfileDevice(ctx context.Context, api *client) error {

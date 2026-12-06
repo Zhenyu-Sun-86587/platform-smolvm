@@ -153,6 +153,8 @@ gateway:
 
 The client CA signs service-scoped CSRs for TCP mTLS. Keep the private files readable by the installed platform service account and restrict other users. HTTP/SSH tunnels use the management and service listener. TCP mTLS binds its allocated port on the address configured for the API listener. DNS, TLS material and external port forwarding belong to the deployment.
 
+If a reverse proxy serves a different, publicly trusted TLS certificate for `api.public_origin`, set `api.pair_code_use_system_trust: true`. Pair codes then use normal client certificate verification rather than pinning the backend leaf. Leave this off for direct self-hosted deployments that rely on certificate pins.
+
 Checksum verification uses the local signed catalog. For an online test restore, configure `runtime.verify_socket` with the private socket of a separate smolvm 1.37.1 serve instance. Give the verifier its own data directory, socket and guest-rollout port, and grant the platform service account access to that socket. The verifier imports into a temporary named candidate, checks the recovered guest and disposes of the candidate. A single-runtime installation reports the missing verification prerequisite.
 
 

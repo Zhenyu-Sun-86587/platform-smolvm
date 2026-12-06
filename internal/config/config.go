@@ -25,10 +25,11 @@ type Config struct {
 	TemplatesFile       string `yaml:"templates_file"`
 	StateDir            string `yaml:"state_dir"`
 	API                 struct {
-		Listen       string
-		PublicOrigin string `yaml:"public_origin"`
-		TLSCert      string `yaml:"tls_cert_file"`
-		TLSKey       string `yaml:"tls_key_file"`
+		Listen                 string
+		PublicOrigin           string `yaml:"public_origin"`
+		TLSCert                string `yaml:"tls_cert_file"`
+		TLSKey                 string `yaml:"tls_key_file"`
+		PairCodeUseSystemTrust bool   `yaml:"pair_code_use_system_trust"`
 	}
 	Runtime struct {
 		LocalImageDir               string `yaml:"local_image_dir"`

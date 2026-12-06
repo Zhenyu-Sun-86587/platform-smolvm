@@ -89,7 +89,7 @@ func TestPairCodeOverTLS(t *testing.T) {
 	}
 
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256(host.Certificate().Raw))
-	issue := func() (string, string) {
+	issue := func(expectedPin string) (string, string) {
 		t.Helper()
 		req, err := http.NewRequest("POST", host.URL+clientpair.Path, nil)
 		if err != nil {
@@ -112,8 +112,8 @@ func TestPairCodeOverTLS(t *testing.T) {
 			t.Fatal("could not issue pair code", res.Status)
 		}
 		code, err := clientpair.Decode(result.Code)
-		if err != nil || code.Origin != host.URL || code.CertSHA256 != fingerprint || code.Token == "" ||
-			result.Command != "pock pair "+result.Code || result.Cert != fingerprint || result.Origin != host.URL {
+		if err != nil || code.Origin != host.URL || code.CertSHA256 != expectedPin || code.Token == "" ||
+			result.Command != "pock pair "+result.Code || result.Cert != expectedPin || result.Origin != host.URL {
 			t.Fatal("incorrect pairing envelope")
 		}
 		legacy, err := clientpair.Decode("sandboxctl pair " + result.Code)
@@ -134,7 +134,7 @@ func TestPairCodeOverTLS(t *testing.T) {
 		err := root.ExecuteContext(ctx)
 		return cli, out.String(), err
 	}
-	code, copied := issue()
+	code, copied := issue(fingerprint)
 	cli, out, err := run("pair", " \n "+copied+" \t", "--no-ssh-config")
 	if err != nil || !strings.Contains(out, "✓ Signed in to "+host.URL+" as owner") {
 		t.Fatalf("CLI pair: %v", err)
@@ -164,7 +164,7 @@ func TestPairCodeOverTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws.CloseNow()
-	expired, _ := issue()
+	expired, _ := issue(fingerprint)
 	for _, candidate := range []string{code, expired} {
 		if candidate != code {
 			_, err := db.DB().ExecContext(ctx, `UPDATE device_authorizations SET created_at=?, expires_at=? WHERE state='approved'`,
@@ -206,9 +206,50 @@ func TestPairCodeOverTLS(t *testing.T) {
 	if _, err := cli.readProfile(); !os.IsNotExist(err) {
 		t.Fatal("logout did not remove profile")
 	}
-	newCode, _ := issue()
-	if _, _, err := run("auth", "login", "--pair", newCode, "--no-ssh-config"); err != nil {
+	newCode, _ := issue(fingerprint)
+	cli, _, err = run("auth", "login", "--pair", newCode, "--no-ssh-config")
+	if err != nil {
 		t.Fatal(err)
+	}
+	profile, err = cli.readProfile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileDir, err := cli.profileDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile.CertSHA256 = strings.Repeat("0", 64)
+	if err := writePrivateJSON(filepath.Join(profileDir, "profile.json"), profile); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := run("auth", "logout"); err == nil || !strings.Contains(err.Error(), "pinned SHA-256") {
+		t.Fatalf("default logout with a stale pin should fail: %v", err)
+	}
+	if _, _, err := run("auth", "logout", "--local-only"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.readProfile(); !os.IsNotExist(err) {
+		t.Fatal("local-only logout did not remove the profile")
+	}
+	if _, err := server.Auth.Authenticate(ctx, profile.Token); err != nil {
+		t.Fatal("local-only logout unexpectedly revoked the device", err)
+	}
+
+	// A proxy-backed deployment deliberately leaves certificate verification to
+	// PKI. An unknown issuer still fails, and the same code works with a trusted CA.
+	server.Config.API.PairCodeUseSystemTrust = true
+	proxyCode, _ := issue("")
+	if _, _, err := run("pair", proxyCode, "--no-ssh-config"); err == nil || !strings.Contains(err.Error(), "unknown authority") {
+		t.Fatalf("untrusted proxy certificate: %v", err)
+	}
+	cli, _, err = run("pair", proxyCode, "--ca-file", cfg.API.TLSCert, "--no-ssh-config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err = cli.readProfile()
+	if err != nil || profile.CertSHA256 != "" {
+		t.Fatal("proxy-backed profile should not save a leaf pin", err)
 	}
 }
 

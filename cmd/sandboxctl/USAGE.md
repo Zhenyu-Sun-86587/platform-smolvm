@@ -9,6 +9,8 @@ For a self-signed HTTPS server, open **Settings → Devices** in the Web Console
 
 For browser sign-in, run `pock auth login https://your-host:8443`. If prompted about a self-signed certificate, compare the SHA-256 fingerprint with the server's fingerprint before accepting. Use `pock auth status --json` to inspect the profile and `pock auth logout` to revoke its device credential.
 
+When a server changes URL, sign in to a new profile, or use `pock auth logout --local-only` to clear the old local profile if the old URL is unreachable. Local-only logout does not revoke the device; revoke it in **Settings → Devices**.
+
 Run `pock login --url https://PLATFORM --token-stdin` and send a
 Platform API token on stdin. The CLI can also read `SANDBOX_TOKEN`. Use
 `--ca-file` for a Platform CA missing from your system trust store. Use generated resource IDs in scripts

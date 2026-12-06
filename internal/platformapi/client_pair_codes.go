@@ -22,7 +22,7 @@ func (s *Server) createClientPairCode(w http.ResponseWriter, r *http.Request, p 
 		return err
 	}
 	code := clientpair.Code{Origin: s.Config.API.PublicOrigin}
-	if path := s.Config.API.TLSCert; path != "" {
+	if path := s.Config.API.TLSCert; path != "" && !s.Config.API.PairCodeUseSystemTrust {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			return err
