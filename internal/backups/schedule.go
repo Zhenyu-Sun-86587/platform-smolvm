@@ -45,7 +45,7 @@ func Run(ctx context.Context, db *registry.Store, cfg config.Config, configPath 
 				slog.Warn("backup policy awaits reconciliation", "policy_id", policy.ID, "error", err)
 			}
 		}
-		wait := nextBackupWait(ctx, db, cfg, now)
+		wait := nextBackupWait(ctx, db, cfg, time.Now().UTC())
 		if hadErr && wait > time.Second {
 			wait = time.Second
 		}
@@ -69,7 +69,10 @@ func nextBackupWait(ctx context.Context, db *registry.Store, cfg config.Config, 
 		return time.Second
 	}
 	var nextAt sql.NullInt64
-	if err := db.ReadDB().QueryRowContext(ctx, "SELECT MIN(next_at) FROM machine_backup_schedules").Scan(&nextAt); err != nil {
+	if err := db.ReadDB().QueryRowContext(ctx, `SELECT MIN(s.next_at) FROM machine_backup_schedules s
+		JOIN machines m ON m.id=s.machine_id
+		JOIN runtime_bindings b ON b.id=m.current_binding_id
+		WHERE m.deleted_at IS NULL AND m.active_operation_id='' AND b.runtime_bundle_id<>''`).Scan(&nextAt); err != nil {
 		return time.Second
 	}
 	if !nextAt.Valid {

@@ -14,42 +14,43 @@ import (
 	"sandbox-platform/internal/lifecycle"
 )
 
-func TestTaskEnvironmentSecretRejectsLegacyPlaintextAndDetectsTampering(t *testing.T) {
+func TestTaskEnvironmentSecretMigratesVerifiedPlaintextAndDetectsTampering(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.StateDir = t.TempDir()
 	server := &Server{Engine: &lifecycle.Engine{Config: cfg}}
 	secrets := filepath.Join(cfg.StateDir, "secrets")
-	legacy := []byte(`{"TOKEN":"historical-fixture-value"}`)
-	legacySum := sha256.Sum256(legacy)
-	legacyID := hex.EncodeToString(legacySum[:])
+	historical := []byte(`{"TOKEN":"historical-fixture-value"}`)
+	historicalSum := sha256.Sum256(historical)
+	historicalID := hex.EncodeToString(historicalSum[:])
 	if err := os.MkdirAll(filepath.Join(secrets, "task-env"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(secrets, "task-env", legacyID), legacy, 0600); err != nil {
+	// Tampered historical blob must be rejected even if digest filename exists.
+	if err := os.WriteFile(filepath.Join(secrets, "task-env", historicalID), []byte(`{"TOKEN":"tampered"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	request := json.RawMessage(`{"env_digest":"` + legacyID + `"}`)
+	request := json.RawMessage(`{"env_digest":"` + historicalID + `"}`)
 	if _, err := server.loadTask(request); err == nil {
-		t.Fatal("legacy plaintext task environment was unexpectedly accepted")
+		t.Fatal("tampered historical plaintext task environment was accepted")
 	}
-	id, err := server.storeEnv(map[string]string{"TOKEN": "sealed-fixture-value"})
-	if err != nil {
+	// Valid historical blob is verified by digest and transparently re-sealed to SAE1.
+	if err := os.WriteFile(filepath.Join(secrets, "task-env", historicalID), historical, 0600); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(secrets, "task-env-v1", id)
-	sealed, err := os.ReadFile(path)
-	if err != nil || bytes.Contains(sealed, []byte("sealed-fixture-value")) {
-		t.Fatal("new environment material was not encrypted", err)
-	}
-	decoded, err := server.loadTask(json.RawMessage(`{"env_digest":"` + id + `"}`))
-	if err != nil || decoded.Env["TOKEN"] != "sealed-fixture-value" {
+	decoded, err := server.loadTask(request)
+	if err != nil || decoded.Env["TOKEN"] != "historical-fixture-value" {
 		t.Fatal(decoded.Env, err)
+	}
+	path := filepath.Join(secrets, "task-env-v1", historicalID)
+	sealed, err := os.ReadFile(path)
+	if err != nil || bytes.Contains(sealed, []byte("historical-fixture-value")) {
+		t.Fatal("historical environment material was not transparently sealed", err)
 	}
 	sealed[len(sealed)-1] ^= 1
 	if err := os.WriteFile(path, sealed, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := server.loadTask(json.RawMessage(`{"env_digest":"` + id + `"}`)); err == nil {
+	if _, err := server.loadTask(request); err == nil {
 		t.Fatal("tampered encrypted environment was accepted")
 	}
 	fresh, err := server.storeEnv(map[string]string{"TOKEN": "new-fixture-value"})

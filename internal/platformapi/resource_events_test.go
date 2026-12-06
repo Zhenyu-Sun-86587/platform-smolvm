@@ -22,4 +22,14 @@ func TestEventAudienceFollowsOwnerAndMachineScope(t *testing.T) {
 	if permitsEvent(owner, registry.Event{Type: "auth", Audience: "admin"}) || permitsEvent(guest, registry.Event{Type: "auth", Audience: "admin"}) {
 		t.Fatal("limited token can observe an administrator event")
 	}
+	admin := auth.Principal{ID: "admin", InstallationOwner: true, Scope: auth.Scope{Access: auth.AccessManage}}
+	for _, aud := range []string{"legacy", "unknown_future_audience"} {
+		ev := registry.Event{Type: "auth", Audience: aud}
+		if permitsEvent(owner, ev) || permitsEvent(guest, ev) {
+			t.Fatalf("non-admin principal could observe audience=%q event", aud)
+		}
+		if !permitsEvent(admin, ev) {
+			t.Fatalf("admin principal could not observe audience=%q event", aud)
+		}
+	}
 }

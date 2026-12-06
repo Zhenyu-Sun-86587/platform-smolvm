@@ -72,10 +72,8 @@ func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
 	officialReady := false
 	if hasOfficial {
 		officialReady = readyRuntime(ctx, e.OfficialRuntime()) == nil
-		if officialReady {
-			_, _ = e.DB.DB().ExecContext(ctx, "UPDATE leases SET state='suspect',revision=revision+1 WHERE state='active' AND worker_revision IS NULL AND expires_at<=?", time.Now().UnixMilli())
-		}
 	}
+	_, _ = e.DB.DB().ExecContext(ctx, "UPDATE leases SET state='suspect',revision=revision+1 WHERE state='active' AND worker_revision IS NULL AND expires_at<=?", time.Now().UnixMilli())
 	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
 	for _, m := range ms {

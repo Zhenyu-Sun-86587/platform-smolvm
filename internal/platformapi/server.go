@@ -660,24 +660,38 @@ func (s *Server) routes() {
 		if err != nil {
 			return err
 		}
+		page, next, err := paginate(r, profiles, func(profile registry.RuntimeProfile) string { return profile.RuntimeInstanceID })
+		if err != nil {
+			return err
+		}
 		status, err := s.runtimeStatus(r.Context())
 		if err != nil {
 			return err
 		}
+		sem := make(chan struct{}, 8)
 		var wg sync.WaitGroup
-		for i := range profiles {
-			profile := profiles[i]
+		for i := range page {
+			profile := page[i]
 			route := rt.BundleRoute{WorkerID: profile.WorkerID, LocalInstanceID: profile.LocalInstanceID,
 				InstanceID: profile.RuntimeInstanceID, BundleID: profile.RuntimeBundleID}
 			observed := status.Profiles[route]
 			maps.Copy(profile.Capabilities, observed)
 			if observed != nil && route.Owner() != rt.LocalWorkerID {
+				select {
+				case sem <- struct{}{}:
+				case <-r.Context().Done():
+					wg.Wait()
+					return r.Context().Err()
+				}
 				wg.Add(1)
 				go func(prof registry.RuntimeProfile, rRoute rt.BundleRoute, obs map[string]rt.Capability) {
 					defer wg.Done()
+					defer func() { <-sem }()
+					probeCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+					defer cancel()
 					// Worker samples list supported names. Preserve the exact launch
 					// contract versions and profiles exposed by the remote adapter.
-					if launch, err := s.SystemLaunchCapabilities(r.Context(), rRoute); err == nil {
+					if launch, err := s.SystemLaunchCapabilities(probeCtx, rRoute); err == nil {
 						for name, c := range map[string]rt.Capability{rt.SystemBootCapability: launch.Boot,
 							rt.LiveComputeGrowthCapability: launch.Growth, rt.KernelCowLaunchCapability: launch.KernelCow} {
 							if c.Status != "unknown" || !obs[name].Supported {
@@ -689,7 +703,7 @@ func (s *Server) routes() {
 			}
 		}
 		wg.Wait()
-		return list(w, r, profiles, func(profile registry.RuntimeProfile) string { return profile.RuntimeInstanceID })
+		return write(w, 200, map[string]any{"items": page, "next_cursor": next})
 	})
 	s.route("GET /v1/tokens", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		tokens, err := s.Auth.ListTokens(r.Context(), p)
@@ -727,6 +741,9 @@ func (s *Server) routes() {
 		var receipt issueReceipt
 		if err := json.Unmarshal(raw, &receipt); err != nil {
 			return err
+		}
+		if receipt.Revision == 0 {
+			receipt.Revision = 1
 		}
 		return write(w, http.StatusOK, receipt)
 	})
@@ -1168,7 +1185,16 @@ func permitsEvent(p auth.Principal, event registry.Event) bool {
 		return p.Allows(auth.ActionAdmin, "")
 	case "owner":
 		return p.ID == event.AudienceOwner && p.Allows(auth.ActionRead, event.MachineID)
+	case "legacy":
+		if event.Type == "auth" || event.Type == "maintenance" || (event.MachineID == "" && event.Type == "operation") {
+			return p.Allows(auth.ActionAdmin, "")
+		}
+		return p.Allows(auth.ActionRead, event.MachineID)
+	case "read":
+		return p.Allows(auth.ActionRead, event.MachineID)
+	default:
+		// Fail closed on unrecognized event audiences.
+		return p.Allows(auth.ActionAdmin, "")
 	}
-	return p.Allows(auth.ActionRead, event.MachineID)
 }
 func (s *Server) ManagementHost() string { u, _ := url.Parse(s.Config.API.PublicOrigin); return u.Host }

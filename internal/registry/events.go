@@ -159,6 +159,15 @@ func (s *Store) Events(ctx context.Context, cursor string, limit int) ([]Event, 
 			&event.ResourceKind, &event.ResourceID, &event.Name, &event.SchemaVersion, &event.Audience, &event.AudienceOwner); err != nil {
 			return event, err
 		}
+		if event.ResourceKind == "" && event.Type != "" {
+			event.ResourceKind, event.Name = event.Type, event.Type+".updated"
+			switch event.Type {
+			case "machine":
+				event.ResourceID = event.MachineID
+			case "operation":
+				event.ResourceID = event.OperationID
+			}
+		}
 		event.ControlEpoch = control.ControlEpoch
 		event.ID = eventID(event.ControlEpoch, event.Seq)
 		event.Payload = json.RawMessage(payload)

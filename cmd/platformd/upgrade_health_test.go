@@ -109,10 +109,18 @@ func TestUpgradeAwaitReattachesAcrossDirectoryReplacement(t *testing.T) {
 	if err := os.Rename(cfgDir, filepath.Join(parent, "cfg-old")); err != nil {
 		t.Fatal(err)
 	}
+	// Directory is briefly absent between the two renames; gate MUST remain closed.
+	time.Sleep(40 * time.Millisecond)
+	if !h.pending.Load() {
+		t.Fatal("upgrade gate opened prematurely while config directory was transiently absent")
+	}
 	if err := os.Rename(replacement, cfgDir); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(60 * time.Millisecond)
+	if !h.pending.Load() {
+		t.Fatal("upgrade gate opened while replacement directory still held marker")
+	}
 	if err := os.Remove(marker); err != nil {
 		t.Fatal(err)
 	}

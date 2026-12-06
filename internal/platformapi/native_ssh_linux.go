@@ -65,9 +65,13 @@ func (s *Server) nativeSSHRoutes() {
 				return err
 			}
 			rows.Close()
+			// Organization visibility was enforced by ListOrganizationMachines above;
+			// avoid an N+1 MachineVisible DB lookup per endpoint on discovery.
+			scopeCheck := p
+			scopeCheck.MachineAccess = nil
 			for _, m := range machines {
 				entry, live := s.nativeSSH.Load(m.ID)
-				if !live || !p.Allows(auth.ActionManage, m.ID) || disabledSSH[m.ID] {
+				if !live || !scopeCheck.Allows(auth.ActionManage, m.ID) || disabledSSH[m.ID] {
 					continue
 				}
 				ep := entry.(*nativeSSHListener).nativeSSHEndpoint

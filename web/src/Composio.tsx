@@ -80,31 +80,42 @@ export function ComposioPage({ actions, revision, machines, admin }: { admin: bo
     if (!pendingIDs) return
     const abort = new AbortController()
     const ids = pendingIDs.split(",")
-    let timer: ReturnType<typeof setTimeout>
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let inFlight = false
+    const schedule = () => {
+      clearTimeout(timer)
+      if (!abort.signal.aborted && document.visibilityState === "visible") {
+        timer = setTimeout(() => void refresh(), 3000)
+      }
+    }
     const refresh = async () => {
-      if (document.visibilityState !== "visible") {
-        timer = setTimeout(refresh, 3000)
-        return
+      if (abort.signal.aborted || inFlight || document.visibilityState !== "visible") return
+      clearTimeout(timer)
+      inFlight = true
+      try {
+        const results = await Promise.allSettled(ids.map(id => composio.connection(id, abort.signal)))
+        if (abort.signal.aborted) return
+        const current = new Map<string, ComposioConnection>()
+        for (const result of results) {
+          if (result.status === "fulfilled") current.set(result.value.id, result.value)
+        }
+        setConnections(values => values?.map(item =>
+          item.status === "pending" ? current.get(item.id) ?? item : item))
+        setNotice(value => value?.status === "pending" ? current.get(value.id) ?? value : value)
+      } finally {
+        inFlight = false
+        schedule()
       }
-      const results = await Promise.allSettled(ids.map(id => composio.connection(id, abort.signal)))
-      if (abort.signal.aborted) return
-      const current = new Map<string, ComposioConnection>()
-      for (const result of results) {
-        if (result.status === "fulfilled") current.set(result.value.id, result.value)
-      }
-      setConnections(values => values?.map(item =>
-        item.status === "pending" ? current.get(item.id) ?? item : item))
-      setNotice(value => value?.status === "pending" ? current.get(value.id) ?? value : value)
-      timer = setTimeout(refresh, 3000)
     }
     const onVisible = () => {
       if (document.visibilityState === "visible") {
-        clearTimeout(timer)
         void refresh()
+      } else {
+        clearTimeout(timer)
       }
     }
     document.addEventListener("visibilitychange", onVisible)
-    timer = setTimeout(refresh, 3000)
+    schedule()
     return () => {
       abort.abort()
       clearTimeout(timer)

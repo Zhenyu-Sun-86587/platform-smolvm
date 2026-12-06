@@ -194,6 +194,9 @@ func (j *Job) driveSystemLaunch(ctx context.Context, request Create, routeError 
 	if j.Intent.WarmAdmission != nil {
 		return j.publishOrganizationWarmCreate(ctx)
 	}
+	if j.Intent.WarmFork != nil {
+		return j.retireUnpublishedWarmCreate(ctx, launcher)
+	}
 	if err := j.checkDispatchPreconditions(ctx); err != nil || j.Op.Terminal() {
 		return err
 	}

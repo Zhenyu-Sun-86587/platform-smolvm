@@ -19,26 +19,48 @@ type controlRuntime struct {
 }
 
 type controlRuntimeCache struct {
-	mu      sync.Mutex
-	expires time.Time
-	status  controlRuntime
+	mu       sync.Mutex
+	expires  time.Time
+	status   controlRuntime
+	inFlight chan struct{}
 }
 
 // Clients read control before each write. Share a brief health observation
 // across concurrent reads while fetching the epoch and maintenance flag live.
 func (s *Server) runtimeStatus(ctx context.Context) (controlRuntime, error) {
 	cache := &s.controlRuntimeCache
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	if time.Now().Before(cache.expires) {
-		return cache.status, nil
+	for {
+		cache.mu.Lock()
+		if time.Now().Before(cache.expires) {
+			status := cache.status
+			cache.mu.Unlock()
+			return status, nil
+		}
+		if waitCh := cache.inFlight; waitCh != nil {
+			cache.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return controlRuntime{}, ctx.Err()
+			case <-waitCh:
+				continue
+			}
+		}
+		waitCh := make(chan struct{})
+		cache.inFlight = waitCh
+		cache.mu.Unlock()
+
+		status, err := s.observeRuntimeStatus(ctx)
+
+		cache.mu.Lock()
+		if err == nil && ctx.Err() == nil {
+			cache.status = status
+			cache.expires = time.Now().Add(2 * time.Second)
+		}
+		cache.inFlight = nil
+		close(waitCh)
+		cache.mu.Unlock()
+		return status, err
 	}
-	status, err := s.observeRuntimeStatus(ctx)
-	if err == nil && ctx.Err() == nil {
-		cache.status = status
-		cache.expires = time.Now().Add(2 * time.Second)
-	}
-	return status, err
 }
 
 // Report host capability observations. Admission still checks the target
@@ -70,13 +92,17 @@ func (s *Server) observeRuntimeStatus(ctx context.Context) (controlRuntime, erro
 		caps   map[string]rt.Capability
 	}
 	probes := make([]routeProbe, len(routes))
+	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
 	for i, route := range routes {
+		if ctx.Err() != nil {
+			break
+		}
 		adapter, err := s.ForBinding(route.Binding)
 		if err != nil || adapter == nil {
 			continue
 		}
-		if sample := route.Sample; sample != nil {
+		if sample := route.Sample; sample != nil && sample.RuntimeVersion != "" {
 			// NodeGateway has already verified the runtime identity and readyz.
 			caps := make(map[string]rt.Capability, len(sample.Capabilities))
 			for _, name := range sample.Capabilities {
@@ -90,11 +116,31 @@ func (s *Server) observeRuntimeStatus(ctx context.Context) (controlRuntime, erro
 			}
 			continue
 		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return status, ctx.Err()
+		}
 		wg.Add(1)
+		sample := route.Sample
 		go func(idx int, rtRoute rt.BundleRoute, ad rt.Adapter) {
 			defer wg.Done()
+			defer func() { <-sem }()
 			probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			defer cancel()
+			if sample != nil {
+				caps := make(map[string]rt.Capability, len(sample.Capabilities))
+				for _, name := range sample.Capabilities {
+					caps[name] = rt.Capability{Status: "supported", Supported: true}
+				}
+				health := rt.Health{Status: "ok"}
+				if h, err := ad.Health(probeCtx); err == nil && h.Version != "" {
+					health = h
+				}
+				probes[idx] = routeProbe{ok: true, route: rtRoute, health: health, caps: caps}
+				return
+			}
 			if reporter, ok := ad.(interface {
 				RuntimeStatus(context.Context) (rt.Health, map[string]rt.Capability, error)
 			}); ok {

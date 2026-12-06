@@ -72,6 +72,76 @@ func (w *unpublishedWarmWorker) QueryOperation(ctx context.Context, id string) (
 	return r, nil
 }
 
+func TestWarmClaimRecoveryDoesNotPublishOrReforkAnUnprovenChild(t *testing.T) {
+	for _, tc := range []string{"absent", "completed", "missing_identity", "empty_page", "tampered_identity"} {
+		t.Run(tc, func(t *testing.T) {
+			ctx := t.Context()
+			engine, source, owner := nativeForkFixture(t, ctx)
+			accepted, _, err := engine.DB.Accept(ctx, registry.AcceptRequest{
+				Kind: "create", OrganizationID: owner.OrganizationID, PrincipalID: owner.PrincipalID, Epoch: owner.Epoch, Key: "warm", Scope: "POST /v1/machines",
+				Name: "child", TemplateID: "t1", RuntimeInstanceID: source.route.InstanceID,
+				Request: JSON(Create{Name: "child", TemplateID: "t1", Start: true}), AdmitRuntime: func(rt.BundleRoute, string) error { return nil },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := engine.DB.GetBinding(ctx, accepted.BindingID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inc := "unpublished-incarnation"
+			worker := &unpublishedWarmWorker{evidenceMode: tc, warmDrainTestWorker: &warmDrainTestWorker{bundle: b.RuntimeBundleID, disposition: "RUNNING", launch: rt.LaunchSubmission{OperationID: "child-op"},
+				binding: rt.LaunchBinding{InstanceID: "child-slot", IncarnationID: &inc, ExecutionEpoch: 1}, receipts: map[string]rt.OperationReceipt{}}}
+			fork := rt.ForkSubmission{OperationID: accepted.ID + "-warm", Kind: rt.IndependentFork, Expected: source.references["source"]}
+			fork.Parameters.Children = []string{b.RuntimeName}
+			fork.RequestDigest = nativeForkDigest(fork)
+			intent := warmChild{Target: rt.LaunchBinding{InstanceID: "child-slot"}, Fork: fork}
+			if tc != "absent" {
+				r := worker.receipt(fork.OperationID, fork.Kind, fork.RequestDigest, fork.Expected.ExecutionEpoch, &fork.Expected.IncarnationID)
+				r.InstanceID = fork.Expected.InstanceID
+				r.Fork = &rt.ForkProgress{OriginalSourceDisposition: "STANDBY", SourceReleased: true, Children: []rt.ForkChildReceipt{{
+					Name: b.RuntimeName, InstanceID: "child-slot", IncarnationID: &inc, ExecutionEpoch: 1, Phase: "COMPLETED", OperationID: "child-op",
+				}}}
+				worker.receipts[r.OperationID] = r
+			}
+			j := Job{Engine: engine, Runtime: worker, Op: accepted, Binding: b, Intent: Intent{WarmFork: &intent}}
+			err = j.StageApply(ctx, "worker_warm_fork", "running", func(ctx context.Context, tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, `INSERT INTO warm_pool_slots(name,route_json,launch_json,claimed_operation) VALUES('private','{}','{}',?)`, accepted.ID)
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for attempt := 0; attempt < 4 && !j.Op.Terminal(); attempt++ {
+				if err := json.Unmarshal(j.Op.Dispatch, &j.Intent); err != nil {
+					t.Fatal(err)
+				}
+				if err := j.retireUnpublishedWarmCreate(ctx, worker); err != nil && !errors.Is(err, rt.ErrUnavailable) {
+					t.Fatal(err)
+				}
+				j.Op, err = engine.DB.GetOperation(ctx, accepted.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			var claim string
+			if err := engine.DB.ReadDB().QueryRowContext(ctx, `SELECT claimed_operation FROM warm_pool_slots WHERE name='private'`).Scan(&claim); err != nil {
+				t.Fatal(err)
+			}
+			if j.Op.State != registry.Failed || j.Op.Effect != registry.EffectNone || !strings.Contains(string(j.Op.Error), "WARM_IDENTITY_UNPROVEN") || claim != "" {
+				t.Fatalf("unsettled warm claim: %#v %q", j.Op, claim)
+			}
+			want := "stop,retire"
+			if tc == "absent" {
+				want = ""
+			}
+			if strings.Join(worker.calls, ",") != want {
+				t.Fatalf("worker cleanup: %v", worker.calls)
+			}
+		})
+	}
+}
+
 func TestWarmAcceptTransfersOnlyOneExactPrivateExecution(t *testing.T) {
 	ctx := t.Context()
 	engine, source, owner := nativeForkFixture(t, ctx)

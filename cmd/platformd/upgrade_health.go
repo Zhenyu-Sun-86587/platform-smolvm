@@ -50,12 +50,16 @@ func (h *upgradeHealth) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.next.ServeHTTP(w, r)
 }
 
-func inotifyHasInvalidation(buf []byte) bool {
+func inotifyHasInvalidation(buf []byte, activeWD int32) bool {
 	const headerSize = 16
 	for off := 0; off+headerSize <= len(buf); {
+		wd := int32(binary.NativeEndian.Uint32(buf[off : off+4]))
 		mask := binary.NativeEndian.Uint32(buf[off+4 : off+8])
 		nameLen := int(binary.NativeEndian.Uint32(buf[off+12 : off+16]))
-		if mask&upgradeInvalidateMask != 0 {
+		if mask&syscall.IN_Q_OVERFLOW != 0 {
+			return true
+		}
+		if wd == activeWD && mask&upgradeInvalidateMask != 0 {
 			return true
 		}
 		step := headerSize + nameLen
@@ -71,9 +75,28 @@ func (h *upgradeHealth) await(ctx context.Context, failed <-chan error) error {
 	if !h.pending.Load() {
 		return nil
 	}
+	dir := filepath.Dir(h.path)
 	checkGone := func() (bool, error) {
 		_, err := os.Stat(h.path)
 		if errors.Is(err, os.ErrNotExist) {
+			// Guard against an atomic parent directory swap (rename old away,
+			// rename new into place): only clear pending when the config
+			// directory itself is present and confirmed to lack the marker.
+			info, dirErr := os.Stat(dir)
+			if dirErr != nil {
+				if errors.Is(dirErr, os.ErrNotExist) {
+					return false, nil
+				}
+				return false, dirErr
+			}
+			if !info.IsDir() {
+				return false, nil
+			}
+			if _, reErr := os.Stat(h.path); reErr == nil {
+				return false, nil
+			} else if !errors.Is(reErr, os.ErrNotExist) {
+				return false, reErr
+			}
 			h.pending.Store(false)
 			return true, nil
 		}
@@ -83,29 +106,28 @@ func (h *upgradeHealth) await(ctx context.Context, failed <-chan error) error {
 		return err
 	}
 
-	dir := filepath.Dir(h.path)
 	var (
 		watchFile      *os.File
 		watchFD        = -1
-		watchWD        = -1
+		watchWD        atomic.Int32
 		events         <-chan struct{}
 		readErr        <-chan error
 		reattachNeeded atomic.Bool
 		done           chan struct{}
 	)
+	watchWD.Store(-1)
 	reattach := func() bool {
 		if watchFD < 0 {
 			return false
 		}
-		if watchWD >= 0 {
-			_, _ = syscall.InotifyRmWatch(watchFD, uint32(watchWD))
-			watchWD = -1
+		if prev := watchWD.Swap(-1); prev >= 0 {
+			_, _ = syscall.InotifyRmWatch(watchFD, uint32(prev))
 		}
 		wd, err := syscall.InotifyAddWatch(watchFD, dir, upgradeWatchMask)
 		if err != nil {
 			return false
 		}
-		watchWD = wd
+		watchWD.Store(int32(wd))
 		return true
 	}
 
@@ -128,7 +150,7 @@ func (h *upgradeHealth) await(ctx context.Context, failed <-chan error) error {
 			for {
 				n, err := watchFile.Read(buf)
 				if n > 0 {
-					if inotifyHasInvalidation(buf[:n]) {
+					if inotifyHasInvalidation(buf[:n], watchWD.Load()) {
 						reattachNeeded.Store(true)
 					}
 					select {
@@ -150,7 +172,7 @@ func (h *upgradeHealth) await(ctx context.Context, failed <-chan error) error {
 	}
 
 	nextInterval := func() time.Duration {
-		if watchFD >= 0 && watchWD >= 0 {
+		if watchFD >= 0 && watchWD.Load() >= 0 {
 			return upgradeRecheckWatch
 		}
 		return upgradeRecheckDegrade
@@ -176,7 +198,7 @@ func (h *upgradeHealth) await(ctx context.Context, failed <-chan error) error {
 		case <-readErr:
 			// Switch to bounded re-stat checks rather than aborting startup on watcher failure.
 			watchFD = -1
-			watchWD = -1
+			watchWD.Store(-1)
 			events = nil
 			readErr = nil
 			if gone, err := checkGone(); gone || err != nil {
@@ -184,7 +206,7 @@ func (h *upgradeHealth) await(ctx context.Context, failed <-chan error) error {
 			}
 			resetRecheck()
 		case <-events:
-			if reattachNeeded.Swap(false) || watchWD < 0 {
+			if reattachNeeded.Swap(false) || watchWD.Load() < 0 {
 				reattach()
 			}
 			if gone, err := checkGone(); gone || err != nil {
@@ -192,7 +214,7 @@ func (h *upgradeHealth) await(ctx context.Context, failed <-chan error) error {
 			}
 			resetRecheck()
 		case <-recheck.C:
-			if watchFD >= 0 && (watchWD < 0 || reattachNeeded.Swap(false)) {
+			if watchFD >= 0 && (watchWD.Load() < 0 || reattachNeeded.Swap(false)) {
 				reattach()
 			}
 			if gone, err := checkGone(); gone || err != nil {

@@ -45,7 +45,7 @@ jobs:
           match() { grep -Eq "$1" <<<"$changed" && echo true || echo false; }
           {
             echo "go=$(match '^(\.github/workflows/ci\.yml|cmd/|internal/|guest/|migrations/|go\.(mod|sum)$|client_installer\.go$|install-client\.sh$|web/handler\.go$|web/dist/|packaging/install/selfhost/)')"
-            echo "web=$(match '^(\.github/workflows/ci\.yml|web/|cmd/|internal/|go\.(mod|sum)$|LICENSE$)')"
+            echo "web=$(match '^(\.github/workflows/ci\.yml|web/|api/|cmd/|internal/|migrations/|guest/|packaging/|sdk/typescript/src/|client_installer\.go$|install-client\.sh$|go\.(mod|sum)$|LICENSE$)')"
             echo "sdk_ts=$(match '^(\.github/workflows/ci\.yml|sdk/typescript/)')"
             echo "sdk_py=$(match '^(\.github/workflows/ci\.yml|sdk/python/)')"
             echo "macos=$(match '^(\.github/workflows/ci\.yml|packaging/macos/|cmd/sandboxctl/|internal/|go\.(mod|sum)$|web/public/)')"
@@ -88,9 +88,9 @@ jobs:
       - name: Verify embedded web/dist and console-source.tar.gz are synced
         run: |
           set -euo pipefail
-          git diff --exit-code -- web/dist/index.html
+          git diff --exit-code -- web/dist/index.html web/dist/assets/console-notices.txt
           python3 - <<'PY'
-          import hashlib, subprocess, tarfile, io
+          import hashlib, pathlib, subprocess, tarfile, io
           def archive_hashes(blob: bytes) -> dict[str, str]:
               out = {}
               with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tf:
@@ -99,6 +99,16 @@ jobs:
                           f = tf.extractfile(m)
                           out[m.name] = hashlib.sha256(f.read()).hexdigest() if f else ""
               return out
+          # Verify full web/dist file set (excluding console-source.tar.gz compared by member hash below)
+          tracked = set(subprocess.check_output(["git", "ls-files", "web/dist"], text=True).splitlines())
+          actual = {str(p) for p in pathlib.Path("web/dist").rglob("*") if p.is_file()}
+          diff_files = sorted((tracked ^ actual) - {"web/dist/assets/console-source.tar.gz"})
+          if diff_files:
+              raise SystemExit(f"web/dist file set drift: {diff_files[:10]}")
+          for rel in sorted(actual - {"web/dist/assets/console-source.tar.gz"}):
+              committed_bytes = subprocess.check_output(["git", "show", f"HEAD:{rel}"])
+              if committed_bytes != pathlib.Path(rel).read_bytes():
+                  raise SystemExit(f"web/dist asset out of sync: {rel}")
           committed = subprocess.check_output(["git", "show", "HEAD:web/dist/assets/console-source.tar.gz"])
           with open("web/dist/assets/console-source.tar.gz", "rb") as fh:
               rebuilt = fh.read()

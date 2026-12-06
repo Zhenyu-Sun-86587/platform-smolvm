@@ -26,7 +26,7 @@ func (s *Server) RunAutomations(ctx context.Context) {
 		scan, stop := context.WithTimeout(ctx, 10*time.Second)
 		now := s.automation.now().UTC()
 		err := s.automationTick(scan, ctx, now)
-		wait := s.nextAutomationWait(scan, now)
+		wait := s.nextAutomationWait(scan, s.automation.now().UTC())
 		stop()
 		if err != nil && ctx.Err() == nil {
 			slog.Warn("automation reconciliation", "error", err)

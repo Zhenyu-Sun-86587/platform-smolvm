@@ -15,12 +15,13 @@ import (
 )
 
 const (
-	KeyName     = "sealed-key-v1"
-	BlobDir     = "sealed-v1"
-	TaskKeyName = "task-env-key-v1"
-	TaskBlobDir = "task-env-v1"
-	keySize     = 32
-	format      = "SAE1"
+	KeyName          = "sealed-key-v1"
+	BlobDir          = "sealed-v1"
+	TaskKeyName      = "task-env-key-v1"
+	TaskBlobDir      = "task-env-v1"
+	PlaintextTaskDir = "task-env"
+	keySize          = 32
+	format           = "SAE1"
 )
 
 var (
@@ -136,6 +137,19 @@ func (s *Store) OpenTaskEnv(id string) ([]byte, error) {
 		return nil, ErrInvalidRef
 	}
 	body, err := os.ReadFile(filepath.Join(s.dir, TaskBlobDir, id))
+	if errors.Is(err, os.ErrNotExist) {
+		raw, readErr := os.ReadFile(filepath.Join(s.dir, PlaintextTaskDir, id))
+		if readErr != nil {
+			return nil, readErr
+		}
+		verified, checkErr := CheckTaskEnv(id, raw)
+		if checkErr != nil {
+			return nil, checkErr
+		}
+		// Transparently re-seal verified historical task environments to SAE1.
+		_, _ = s.PutTaskEnv(verified)
+		return verified, nil
+	}
 	if err != nil {
 		return nil, err
 	}

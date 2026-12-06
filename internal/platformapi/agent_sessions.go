@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -673,23 +674,61 @@ func (s *Server) streamAgentEvents(w http.ResponseWriter, r *http.Request, p aut
 	w.Header().Set("Content-Type", agentEventStreamType)
 	w.Header().Set("X-Accel-Buffering", "no")
 	encoder, controller := json.NewEncoder(w), http.NewResponseController(w)
+	var (
+		writeMu      sync.Mutex
+		streamClosed bool
+		inWrite      bool
+	)
 	stopWrite := context.AfterFunc(ctx, func() {
-		_ = controller.SetWriteDeadline(time.Now())
+		writeMu.Lock()
+		if !streamClosed && inWrite {
+			_ = controller.SetWriteDeadline(time.Now())
+		}
+		writeMu.Unlock()
 	})
-	defer stopWrite()
-	flush := func(page agentEventPage) bool {
-		_ = controller.SetWriteDeadline(time.Now().Add(15 * time.Second))
-		return encoder.Encode(page) == nil && controller.Flush() == nil
+	defer func() {
+		stopWrite()
+		writeMu.Lock()
+		streamClosed = true
+		writeMu.Unlock()
+	}()
+	writePage := func(page agentEventPage, timeout time.Duration, interruptible bool) bool {
+		writeMu.Lock()
+		if streamClosed || (interruptible && ctx.Err() != nil) {
+			writeMu.Unlock()
+			return false
+		}
+		_ = controller.SetWriteDeadline(time.Now().Add(timeout))
+		inWrite = interruptible
+		writeMu.Unlock()
+		ok := encoder.Encode(page) == nil && controller.Flush() == nil
+		writeMu.Lock()
+		inWrite = false
+		writeMu.Unlock()
+		return ok
 	}
-	if !flush(page) || page.Complete {
+	flush := func(page agentEventPage) bool {
+		return writePage(page, 15*time.Second, true)
+	}
+	failStream := func(err error) error {
+		writePage(agentEventPage{Next: after, Error: agentEventReadError(err)}, 2*time.Second, false)
 		return nil
 	}
-	after = page.Next
 	var recheckErr atomic.Pointer[error]
 	go gateway.RecheckWhileActive(ctx, check, func(err error) {
 		recheckErr.CompareAndSwap(nil, &err)
 		cancel(err)
 	})
+	if !flush(page) {
+		if ptr := recheckErr.Load(); ptr != nil && *ptr != nil {
+			return failStream(*ptr)
+		}
+		return nil
+	}
+	if page.Complete {
+		return nil
+	}
+	after = page.Next
 	heartbeat := time.NewTicker(5 * time.Second)
 	defer heartbeat.Stop()
 
@@ -704,11 +743,6 @@ func (s *Server) streamAgentEvents(w http.ResponseWriter, r *http.Request, p aut
 			result <- readResult{page, err}
 		}()
 		return result
-	}
-	failStream := func(err error) error {
-		_ = controller.SetWriteDeadline(time.Now().Add(2 * time.Second))
-		flush(agentEventPage{Next: after, Error: agentEventReadError(err)})
-		return nil
 	}
 	pending := readNext(after)
 	for {

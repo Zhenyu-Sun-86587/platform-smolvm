@@ -671,6 +671,37 @@ func (e *Engine) ClaimWarmCreate(ctx context.Context, tx *sql.Tx, op *registry.O
 		})}, nil
 }
 
+// Resolve pre-upgrade user dispatches by receipt. They cannot publish a new
+// warm execution or submit a replacement Fork after this upgrade.
+func (j *Job) retireUnpublishedWarmCreate(ctx context.Context, launcher rt.NativeLauncher) error {
+	child := *j.Intent.WarmFork
+	if child.Fork.OperationID != j.Op.ID+"-warm" || !slices.Equal(child.Fork.Parameters.Children, []string{j.Binding.RuntimeName}) ||
+		j.Binding.Status != "candidate" && j.Binding.Status != "unknown" || j.Binding.RuntimeInstanceObjectID != "" {
+		j.Written = true
+		return j.fail(ctx, registry.ErrStaleObservation)
+	}
+	receipt, err := child.reconcile(ctx, j.Runtime, j.Binding.RuntimeBundleID, false)
+	if err != nil {
+		return err
+	}
+	if receipt.Phase == "NEW" {
+		return j.awaitNativeRevision(ctx, receipt, nil)
+	}
+	done, err := child.retire(ctx, j.Binding, launcher, j.Runtime, receipt)
+	if err != nil {
+		return err
+	}
+	if !done {
+		return rt.ErrUnavailable
+	}
+	return j.Failed(ctx, registry.TransitionRequest{Effect: registry.EffectNone,
+		Error: JSON(map[string]string{"code": "WARM_IDENTITY_UNPROVEN", "message": "unpublished warm Create retired during upgrade", "retry": "after_precondition"}),
+		Apply: func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `UPDATE warm_pool_slots SET claimed_operation=CASE WHEN guest_machine_id<>'' AND ready_proof IS NULL THEN '@draining' ELSE '' END WHERE claimed_operation=?`, j.Op.ID)
+			return err
+		}})
+}
+
 func (j *Job) publishOrganizationWarmCreate(ctx context.Context) error {
 	admission := j.Intent.WarmAdmission
 	observation := admission.Observation

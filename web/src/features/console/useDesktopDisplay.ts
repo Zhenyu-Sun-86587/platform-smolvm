@@ -33,23 +33,31 @@ export function useDesktopDisplay(machine: string, session: ViewerSession | unde
     setResizeError(undefined)
     const control = new AbortController()
     let timer: number | undefined
-    function update() {
-      if (document.visibilityState !== "visible") {
-        if (!control.signal.aborted) timer = window.setTimeout(update, 2500)
-        return
+    let inFlight = false
+    const schedule = () => {
+      clearTimeout(timer)
+      if (!control.signal.aborted && document.visibilityState === "visible") {
+        timer = window.setTimeout(update, 2500)
       }
+    }
+    function update() {
+      if (control.signal.aborted || inFlight || document.visibilityState !== "visible") return
+      clearTimeout(timer)
+      inFlight = true
       void computer.display(machine, AbortSignal.any([control.signal, AbortSignal.timeout(5000)])).then(response => {
         if (control.signal.aborted || response.binding_generation !== binding || response.execution_epoch !== execution) return
         setObserved(previous => previous?.viewer === currentViewer &&
           previous.display.display_generation > response.display_generation ? previous : { viewer: currentViewer, display: response })
       }).catch(() => {}).finally(() => {
-        if (!control.signal.aborted) timer = window.setTimeout(update, 2500)
+        inFlight = false
+        schedule()
       })
     }
     const onVisible = () => {
       if (document.visibilityState === "visible") {
-        clearTimeout(timer)
         update()
+      } else {
+        clearTimeout(timer)
       }
     }
     document.addEventListener("visibilitychange", onVisible)

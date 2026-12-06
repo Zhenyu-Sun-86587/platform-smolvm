@@ -14,33 +14,43 @@ export function SnapshotTransferStatus({ operation, revision = 0, link = true }:
   useEffect(() => {
     const controller = new AbortController()
     let retry: number | undefined
+    let inFlight = false
+    let terminal = false
+    let seq = 0
     const schedule = (ms: number) => {
-      if (controller.signal.aborted) return
-      retry = window.setTimeout(() => {
-        if (document.visibilityState === "visible") void read()
-        else schedule(ms)
-      }, ms)
+      window.clearTimeout(retry)
+      if (controller.signal.aborted || terminal || document.visibilityState !== "visible") return
+      retry = window.setTimeout(() => { void read() }, ms)
     }
     const read = async () => {
+      if (controller.signal.aborted || terminal || inFlight || document.visibilityState !== "visible") return
+      window.clearTimeout(retry)
+      inFlight = true
+      const reqSeq = ++seq
       try {
         const transfer = await versions.transfer(operation, controller.signal)
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || reqSeq !== seq || terminal) return
         setCurrent({ id: operation, attempt: transfer })
-        if (!["succeeded", "failed", "cancelled"].includes(transfer.state)) {
+        if (["succeeded", "failed", "cancelled"].includes(transfer.state)) {
+          terminal = true
+        } else {
           schedule(1000)
         }
       } catch (error) {
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || reqSeq !== seq || terminal) return
         setCurrent(previous => ({ id: operation, attempt: previous?.id === operation ? previous.attempt : undefined, unavailable: true }))
         if (!(error instanceof PlatformError) || error.status >= 500 || error.status === 408) {
           schedule(2500)
         }
+      } finally {
+        inFlight = false
       }
     }
     const onVisible = () => {
       if (document.visibilityState === "visible") {
-        window.clearTimeout(retry)
         void read()
+      } else {
+        window.clearTimeout(retry)
       }
     }
     document.addEventListener("visibilitychange", onVisible)

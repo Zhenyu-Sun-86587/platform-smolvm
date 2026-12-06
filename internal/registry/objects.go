@@ -324,7 +324,8 @@ func (s *Store) ObserveOwnedMachine(ctx context.Context, bindingID, operationID 
 		!native.VerifiedStop && !native.StoppedAfterRollback && !native.PressureEvicted && native.HibernatedCapture == "") {
 		writer = s.observations
 	}
-	return s.withDBTx(ctx, writer, nil, func(tx *sql.Tx) error {
+	var wakeAuth bool
+	err := s.withDBTx(ctx, writer, nil, func(tx *sql.Tx) error {
 		binding, err := readBinding(ctx, tx, bindingID)
 		if err != nil {
 			return err
@@ -348,12 +349,19 @@ func (s *Store) ObserveOwnedMachine(ctx context.Context, bindingID, operationID 
 			if err := retireStoppedExecution(ctx, tx, binding, reason); err != nil {
 				return err
 			}
+			wakeAuth = true
+		} else if native != nil && (native.PowerState != binding.PowerState || native.Execution != binding.ExecutionRef()) {
+			wakeAuth = true
 		}
 		if changed {
 			return appendMachineEvent(ctx, tx, binding.MachineID, "", false)
 		}
 		return nil
 	})
+	if err == nil && wakeAuth {
+		s.signal("authorization")
+	}
+	return err
 }
 
 func persistObservation(ctx context.Context, tx *sql.Tx, old Binding, o Observation) (bool, error) {

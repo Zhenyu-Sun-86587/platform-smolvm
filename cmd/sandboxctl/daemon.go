@@ -192,6 +192,11 @@ func (c *client) daemonObservedStatus(ctx context.Context) (daemonStatus, error)
 func (c *client) daemonStop(ctx context.Context) (daemonStatus, error) {
 	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	startLock, err := c.lockProfile(wait, ".daemon-start.lock")
+	if err != nil {
+		return daemonStatus{}, err
+	}
+	defer startLock.Close()
 	for {
 		if _, err := c.daemonCall(wait, "stop"); err != nil && !errors.Is(err, errDaemonStopped) {
 			return daemonStatus{}, err
@@ -201,7 +206,17 @@ func (c *client) daemonStop(ctx context.Context) (daemonStatus, error) {
 		stopProbe()
 		if err == nil {
 			_ = lock.Close()
-			return c.daemonObservedStatus(wait)
+			status, statusErr := c.daemonObservedStatus(wait)
+			if statusErr != nil {
+				return daemonStatus{}, statusErr
+			}
+			if status.Running {
+				return status, errors.New("daemon is still running after stop")
+			}
+			return status, nil
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			return daemonStatus{}, err
 		}
 		if wait.Err() != nil {
 			return daemonStatus{}, wait.Err()
